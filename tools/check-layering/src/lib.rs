@@ -27,22 +27,61 @@ pub fn ui_packages_in(tree_output: &str) -> Vec<String> {
 
 pub const FORBIDDEN_ROPEY_FEATURES: &[&str] = &["cr_lines", "unicode_lines"];
 
-pub fn forbidden_ropey_features(features_tree_output: &str) -> Vec<String> {
-    let mut found: Vec<String> = features_tree_output
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("ropey feature \""))
-        .filter_map(|rest| rest.split('"').next())
-        .filter(|feature| FORBIDDEN_ROPEY_FEATURES.contains(feature))
-        .map(str::to_owned)
+pub fn resolved_features_of(
+    package: &str,
+    metadata_json: &str,
+) -> Result<Vec<Vec<String>>, String> {
+    let metadata: serde_json::Value =
+        serde_json::from_str(metadata_json).map_err(|error| error.to_string())?;
+    let packages = metadata["packages"]
+        .as_array()
+        .ok_or("cargo metadata output has no packages array")?;
+    let ids: Vec<&str> = packages
+        .iter()
+        .filter(|candidate| candidate["name"] == package)
+        .filter_map(|candidate| candidate["id"].as_str())
+        .collect();
+    let nodes = metadata["resolve"]["nodes"]
+        .as_array()
+        .ok_or("cargo metadata output has no resolve.nodes array")?;
+    nodes
+        .iter()
+        .filter(|node| node["id"].as_str().is_some_and(|id| ids.contains(&id)))
+        .map(|node| {
+            node["features"]
+                .as_array()
+                .ok_or_else(|| format!("resolve node {} has no features array", node["id"]))
+                .map(|features| {
+                    features
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+        })
+        .collect()
+}
+
+pub fn forbidden_ropey_features(feature_sets: &[Vec<String>]) -> Vec<String> {
+    let mut found: Vec<String> = feature_sets
+        .iter()
+        .flatten()
+        .filter(|feature| FORBIDDEN_ROPEY_FEATURES.contains(&feature.as_str()))
+        .cloned()
         .collect();
     found.sort();
     found.dedup();
     found
 }
 
-pub fn cargo_tree_failure_message(args: &[&str], workspace: &str, stderr: &str) -> String {
+pub fn cargo_failure_message(
+    subcommand: &str,
+    args: &[&str],
+    workspace: &str,
+    stderr: &str,
+) -> String {
     format!(
-        "cargo tree {args:?} in {workspace} failed. These tests run cargo tree --offline: \
+        "cargo {subcommand} {args:?} in {workspace} failed. These tests run cargo with --offline: \
          run `cargo fetch` in the workspace first, then rerun the tests.\n{stderr}"
     )
 }
@@ -53,33 +92,84 @@ mod tests {
 
     #[test]
     fn failure_message_tells_the_reader_to_run_cargo_fetch() {
-        let message = cargo_tree_failure_message(
+        let message = cargo_failure_message(
+            "tree",
             &["--workspace"],
             "/v",
             "error: failed to download `cpufeatures v0.3.1`",
         );
         assert!(message.contains("run `cargo fetch` in the workspace first"));
-        assert!(message.contains("[\"--workspace\"] in /v failed"));
+        assert!(message.starts_with("cargo tree [\"--workspace\"] in /v failed"));
         assert!(message.ends_with("failed to download `cpufeatures v0.3.1`"));
+    }
+
+    const METADATA: &str = r#"{
+        "packages": [
+            {"name": "ropey", "id": "ropey-1.6.1"},
+            {"name": "ropey", "id": "ropey-2.0.0"},
+            {"name": "ropey-extra", "id": "ropey-extra-1.0.0"},
+            {"name": "strata-text", "id": "strata-text-0.1.0"}
+        ],
+        "resolve": {"nodes": [
+            {"id": "ropey-1.6.1", "features": ["simd"]},
+            {"id": "ropey-2.0.0", "features": ["cr_lines", "default", "unicode_lines"]},
+            {"id": "ropey-extra-1.0.0", "features": ["cr_lines"]},
+            {"id": "strata-text-0.1.0", "features": ["unicode_lines"]}
+        ]}
+    }"#;
+
+    #[test]
+    fn resolved_features_cover_every_version_of_the_package_only() {
+        assert_eq!(
+            resolved_features_of("ropey", METADATA),
+            Ok(vec![
+                vec!["simd".to_owned()],
+                vec![
+                    "cr_lines".to_owned(),
+                    "default".to_owned(),
+                    "unicode_lines".to_owned()
+                ],
+            ])
+        );
+        assert_eq!(resolved_features_of("absent", METADATA), Ok(vec![]));
+    }
+
+    #[test]
+    fn malformed_metadata_is_an_error() {
+        assert!(resolved_features_of("ropey", "not json").is_err());
+        assert_eq!(
+            resolved_features_of("ropey", "{}"),
+            Err("cargo metadata output has no packages array".to_owned())
+        );
+        assert_eq!(
+            resolved_features_of("ropey", r#"{"packages": []}"#),
+            Err("cargo metadata output has no resolve.nodes array".to_owned())
+        );
+        assert_eq!(
+            resolved_features_of(
+                "ropey",
+                r#"{"packages": [{"name": "ropey", "id": "r"}], "resolve": {"nodes": [{"id": "r"}]}}"#
+            ),
+            Err("resolve node \"r\" has no features array".to_owned())
+        );
     }
 
     #[test]
     fn plain_ropey_features_pass() {
-        let out = "ropey v1.6.1\nropey feature \"simd\"\nstrata-text v0.1.0 (/v)\n";
-        assert!(forbidden_ropey_features(out).is_empty());
+        assert!(forbidden_ropey_features(&[vec!["simd".to_owned()]]).is_empty());
+        assert!(forbidden_ropey_features(&[]).is_empty());
     }
 
     #[test]
-    fn line_break_features_are_reported_sorted_once() {
-        let out = "ropey feature \"unicode_lines\"\nropey feature \"default\"\n\
-                   ropey feature \"cr_lines\"\nropey feature \"unicode_lines\"\n";
-        assert_eq!(forbidden_ropey_features(out), ["cr_lines", "unicode_lines"]);
-    }
-
-    #[test]
-    fn other_packages_with_the_same_feature_names_do_not_count() {
-        let out = "ropey-extra feature \"cr_lines\"\nxropey feature \"unicode_lines\"\n";
-        assert!(forbidden_ropey_features(out).is_empty());
+    fn line_break_features_are_reported_sorted_once_across_versions() {
+        let sets = [
+            vec!["unicode_lines".to_owned(), "default".to_owned()],
+            vec!["cr_lines".to_owned(), "unicode_lines".to_owned()],
+        ];
+        assert_eq!(
+            forbidden_ropey_features(&sets),
+            ["cr_lines", "unicode_lines"]
+        );
     }
 
     #[test]

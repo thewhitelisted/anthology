@@ -2,27 +2,33 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use check_layering::{
-    UI_MEMBER, cargo_tree_failure_message, forbidden_ropey_features, package_names, ui_packages_in,
+    UI_MEMBER, cargo_failure_message, forbidden_ropey_features, package_names,
+    resolved_features_of, ui_packages_in,
 };
 
-fn cargo_tree(workspace: &Path, args: &[&str]) -> String {
+fn run_cargo_offline(workspace: &Path, subcommand: &str, args: &[&str]) -> String {
     let output = Command::new(env!("CARGO"))
-        .args(["tree", "--offline", "--target", "all", "--all-features"])
-        .args(["--prefix", "none"])
+        .args([subcommand, "--offline", "--all-features"])
         .args(args)
         .current_dir(workspace)
         .output()
-        .expect("run cargo tree");
+        .expect("run cargo");
     assert!(
         output.status.success(),
         "{}",
-        cargo_tree_failure_message(
+        cargo_failure_message(
+            subcommand,
             args,
             &workspace.display().to_string(),
             &String::from_utf8_lossy(&output.stderr)
         )
     );
-    String::from_utf8(output.stdout).expect("cargo tree output is UTF-8")
+    String::from_utf8(output.stdout).expect("cargo output is UTF-8")
+}
+
+fn cargo_tree(workspace: &Path, args: &[&str]) -> String {
+    let args = [&["--target", "all", "--prefix", "none"], args].concat();
+    run_cargo_offline(workspace, "tree", &args)
 }
 
 fn violations(workspace: &Path) -> Vec<String> {
@@ -45,6 +51,10 @@ fn manifest_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+fn fixture(name: &str) -> PathBuf {
+    manifest_dir().join("tests/fixtures").join(name)
+}
+
 #[test]
 fn only_strata_app_depends_on_ui_packages() {
     let found = violations(&manifest_dir());
@@ -59,7 +69,7 @@ fn only_strata_app_depends_on_ui_packages() {
 
 #[test]
 fn detects_dev_optional_other_target_and_via_app_dependencies() {
-    let mut found = violations(&manifest_dir().join("tests/fixtures/violations"));
+    let mut found = violations(&fixture("violations"));
     found.sort();
     assert_eq!(
         found,
@@ -72,30 +82,65 @@ fn detects_dev_optional_other_target_and_via_app_dependencies() {
     );
 }
 
-fn ropey_line_features(workspace: &Path) -> Vec<String> {
-    forbidden_ropey_features(&cargo_tree(workspace, &["--workspace", "-e", "features"]))
+fn ropey_feature_sets(workspace: &Path) -> Vec<Vec<String>> {
+    let metadata = run_cargo_offline(workspace, "metadata", &["--format-version", "1"]);
+    resolved_features_of("ropey", &metadata).expect("cargo metadata output is well formed")
 }
 
 #[test]
-fn ropey_never_resolves_line_break_features_beyond_lf() {
-    let found = ropey_line_features(&manifest_dir());
+fn ropey_is_resolved_without_line_break_features_beyond_lf() {
+    let sets = ropey_feature_sets(&manifest_dir());
+    assert!(
+        !sets.is_empty(),
+        "ropey is not in this workspace, so the line-feature check below would pass for \
+         nothing. If strata-text stopped using ropey, update this test."
+    );
+    let found = forbidden_ropey_features(&sets);
     assert!(
         found.is_empty(),
         "ropey resolves with {found:?} in this workspace. Those features make lone CR, \
          U+2028 and friends split lines, which breaks strata-text's line model. Depend on \
-         ropey with default-features = false, features = [\"simd\"] everywhere."
+         ropey with default-features = false, features = [\"simd\"], and do not enable \
+         ropey features from any [features] table."
     );
 }
 
 #[test]
-fn detects_ropey_line_features_enabled_by_any_member() {
-    assert_eq!(
-        ropey_line_features(&manifest_dir().join("tests/fixtures/ropey-features")),
-        ["cr_lines", "unicode_lines"]
-    );
+fn detects_ropey_line_features_on_every_enabling_path() {
+    let cases = [
+        (
+            "ropey-via-dev-dependency",
+            &["cr_lines", "unicode_lines"][..],
+        ),
+        ("ropey-via-build-dependency", &["cr_lines", "unicode_lines"]),
+        (
+            "ropey-via-target-dependency",
+            &["cr_lines", "unicode_lines"],
+        ),
+        (
+            "ropey-via-optional-dependency",
+            &["cr_lines", "unicode_lines"],
+        ),
+        (
+            "ropey-via-member-default-feature",
+            &["cr_lines", "unicode_lines"],
+        ),
+        ("ropey-via-renamed-member-feature", &["cr_lines"]),
+        (
+            "ropey-via-non-default-member-feature",
+            &["cr_lines", "unicode_lines"],
+        ),
+    ];
+    for (name, expected) in cases {
+        let sets = ropey_feature_sets(&fixture(name));
+        assert_eq!(sets.len(), 1, "{name}");
+        assert_eq!(forbidden_ropey_features(&sets), expected, "{name}");
+    }
 }
 
 #[test]
 fn ropey_without_default_features_passes() {
-    assert!(ropey_line_features(&manifest_dir().join("tests/fixtures/ropey-plain")).is_empty());
+    let sets = ropey_feature_sets(&fixture("ropey-plain"));
+    assert_eq!(sets, [["simd".to_owned()]]);
+    assert!(forbidden_ropey_features(&sets).is_empty());
 }
