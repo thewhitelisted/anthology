@@ -1,0 +1,3 @@
+[workspace]
+resolver = "3"
+members = ["strata-app", "strata-vault", "strata-layout", "strata-cli", "strata-text"]
