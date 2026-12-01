@@ -22,7 +22,6 @@ pub fn ui_packages_in(tree_output: &str) -> Vec<String> {
         .filter(|name| UI_PACKAGES.contains(&name.as_str()))
         .collect();
     found.sort();
-    found.dedup();
     found
 }
 
