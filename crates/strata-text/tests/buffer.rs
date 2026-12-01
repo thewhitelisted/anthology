@@ -1072,6 +1072,19 @@ fn group_whose_steps_cancel_out_records_nothing_and_restores_the_style() {
 }
 
 #[test]
+fn group_cancelled_by_a_plain_edit_restores_the_style_the_reload_changed() {
+    let mut buffer = editable(b"a\nb");
+    buffer.group(|group| {
+        group.reload(b"a\r\nb").unwrap();
+        assert_eq!(group.line_ending(), LineEnding::CrLf);
+        group.apply(&[Edit::new(1..2, "")]).unwrap();
+    });
+    assert_eq!(buffer.to_bytes(), b"a\nb");
+    assert!(!buffer.can_undo());
+    assert_eq!(buffer.line_ending(), LineEnding::Lf);
+}
+
+#[test]
 fn reload_that_toggles_only_the_bom_keeps_a_drifted_line_ending() {
     let mut buffer = editable(b"");
     buffer.apply(&[Edit::new(0..0, "a\r\nb")]).unwrap();
