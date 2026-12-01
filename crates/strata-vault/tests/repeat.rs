@@ -25,12 +25,23 @@ const INPUT_SPACE: &[(&str, &str)] = &[
         "month step where the first candidate month is today's month but earlier day",
         "table",
     ),
-    ("sched after due keeps the negative gap", "table"),
+    (
+        "sched after due (deferred) heals to due == sched, all units",
+        "table",
+    ),
+    (
+        "month step with both dates keeps the day gap, not the month gap",
+        "table",
+    ),
+    (
+        "huge negative gap that used to reach before 0000-01-01",
+        "table",
+    ),
     ("due-only and no-date repeats, @every and @after", "table"),
     ("@after ignores how far behind the dates are", "table"),
     ("placement far in the future still takes one step", "table"),
     (
-        "results past 9999-12-31 for every unit and u32::MAX counts, @after gaps reaching before 0000-01-01",
+        "results past 9999-12-31 for every unit and u32::MAX counts, and due pushed past 9999-12-31 by the gap",
         "out_of_range",
     ),
     (
@@ -271,7 +282,7 @@ fn table() {
             "2026-11-18",
             "2026-12-01",
             "2026-12-04",
-            "2026-12-02",
+            "2026-12-04",
         ),
         (
             "every 1m",
@@ -279,7 +290,7 @@ fn table() {
             "2026-01-31",
             "2026-01-30",
             "2026-02-28",
-            "2026-02-28",
+            "2026-03-01",
         ),
         (
             "every 1y",
@@ -320,7 +331,7 @@ fn table() {
             "2026-10-01",
             "2026-12-01",
             "2026-12-08",
-            "2026-12-04",
+            "2026-12-08",
         ),
         (
             "after 1m",
@@ -346,6 +357,46 @@ fn table() {
             "2028-02-29",
             "2029-02-28",
             "2029-04-29",
+        ),
+        (
+            "every 1m",
+            "2026-11-15",
+            "2026-10-31",
+            "2026-12-01",
+            "2026-12-15",
+            "2026-12-15",
+        ),
+        (
+            "every 1y",
+            "2026-11-30",
+            "2025-01-01",
+            "2026-12-01",
+            "2027-11-30",
+            "2027-11-30",
+        ),
+        (
+            "every 1d",
+            "2026-12-05",
+            "2026-12-01",
+            "2026-12-01",
+            "2026-12-06",
+            "2026-12-06",
+        ),
+        (
+            "after 1d",
+            "6159-12-27",
+            "2001-08-30",
+            "2026-12-01",
+            "2026-12-02",
+            "2026-12-02",
+        ),
+        (
+            "after 1m",
+            "9999-12-31",
+            "0000-01-01",
+            "0001-01-01",
+            "0001-02-01",
+            "0001-02-01",
         ),
     ];
     for (r, sched, due, today, want_sched, want_due) in cases {
@@ -374,7 +425,7 @@ fn table() {
 fn error_message() {
     assert_eq!(
         AdvanceError::OutOfRange.to_string(),
-        "advanced date would be outside 0000-01-01..=9999-12-31"
+        "advanced date would be after 9999-12-31"
     );
 }
 
@@ -392,8 +443,7 @@ fn out_of_range() {
         ("after 4294967295y", "-", "-", "2026-01-01"),
         ("after 1d", "9999-12-01", "9999-12-31", "9999-12-25"),
         ("every 1d", "9999-12-30", "9999-12-31", "9999-12-30"),
-        ("after 1d", "6159-12-27", "2001-08-30", "2026-12-01"),
-        ("after 1m", "9999-12-31", "0000-01-01", "0001-01-01"),
+        ("every 1m", "9999-11-01", "9999-12-31", "9999-10-15"),
     ];
     for (r, sched, due, today) in cases {
         assert_eq!(
@@ -424,41 +474,53 @@ fn one_step(date: Date, interval: Interval) -> Date {
 }
 
 fn reference(dates: TaskDates, rule: RepeatRule, today: Date) -> TaskDates {
-    match (rule, dates.placement()) {
-        (RepeatRule::Every(iv), Some(_)) => {
-            let mut cur = dates;
-            loop {
-                cur = TaskDates {
-                    sched: cur.sched.map(|s| one_step(s, iv)),
-                    due: cur.due.map(|x| one_step(x, iv)),
-                };
-                if cur.placement().expect("test input is a valid fixture") >= today {
-                    return cur;
-                }
+    let placed = match (rule, dates.placement()) {
+        (RepeatRule::Every(iv), Some(placement)) => {
+            let mut cur = one_step(placement, iv);
+            while cur < today {
+                cur = one_step(cur, iv);
+            }
+            cur
+        }
+        (RepeatRule::Every(iv) | RepeatRule::After(iv), _) => one_step(today, iv),
+    };
+    match (dates.sched, dates.due) {
+        (Some(s), Some(x)) => {
+            let gap = if x > s { x - s } else { Span::new() };
+            TaskDates {
+                sched: Some(placed),
+                due: Some(
+                    placed
+                        .checked_add(gap)
+                        .expect("generated dates stay far from 9999-12-31"),
+                ),
             }
         }
-        (RepeatRule::Every(iv) | RepeatRule::After(iv), _) => {
-            let placed = one_step(today, iv);
-            match (dates.sched, dates.due) {
-                (Some(s), Some(x)) => TaskDates {
-                    sched: Some(placed),
-                    due: Some(
-                        placed
-                            .checked_add(x - s)
-                            .expect("test input is a valid fixture"),
-                    ),
-                },
-                (None, Some(_)) => TaskDates {
-                    sched: None,
-                    due: Some(placed),
-                },
-                _ => TaskDates {
-                    sched: Some(placed),
-                    due: None,
-                },
-            }
-        }
+        (None, Some(_)) => TaskDates {
+            sched: None,
+            due: Some(placed),
+        },
+        _ => TaskDates {
+            sched: Some(placed),
+            due: None,
+        },
     }
+}
+
+fn check_invariant(input: TaskDates, out: TaskDates, today: Date) -> Result<(), TestCaseError> {
+    let placement = out.placement().expect("advance always sets a placement");
+    prop_assert!(placement >= today);
+    if let (Some(s), Some(d)) = (input.sched, input.due) {
+        let (s2, d2) = (out.sched.expect("sched kept"), out.due.expect("due kept"));
+        prop_assert!(d2 >= s2);
+        prop_assert_eq!((d2 - s2).get_days(), (d - s).get_days().max(0));
+    }
+    prop_assert_eq!(
+        out.sched.is_some(),
+        input.sched.is_some() || input.due.is_none()
+    );
+    prop_assert_eq!(out.due.is_some(), input.due.is_some());
+    Ok(())
 }
 
 fn boundary_date() -> impl Strategy<Value = Date> {
@@ -520,12 +582,16 @@ proptest! {
         iv in interval(),
     ) {
         let rule = RepeatRule::Every(iv);
-        prop_assert_eq!(advance(dates, rule, today), Ok(reference(dates, rule, today)));
+        let out = advance(dates, rule, today);
+        prop_assert_eq!(out, Ok(reference(dates, rule, today)));
+        check_invariant(dates, out.expect("in range"), today)?;
     }
 
     #[test]
     fn after_matches_reference(dates in dates(), today in boundary_date(), iv in interval()) {
         let rule = RepeatRule::After(iv);
-        prop_assert_eq!(advance(dates, rule, today), Ok(reference(dates, rule, today)));
+        let out = advance(dates, rule, today);
+        prop_assert_eq!(out, Ok(reference(dates, rule, today)));
+        check_invariant(dates, out.expect("in range"), today)?;
     }
 }

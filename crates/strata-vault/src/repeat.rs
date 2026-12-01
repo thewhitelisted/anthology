@@ -24,7 +24,7 @@ pub enum AdvanceError {
 
 impl fmt::Display for AdvanceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "advanced date would be outside 0000-01-01..=9999-12-31")
+        write!(f, "advanced date would be after 9999-12-31")
     }
 }
 
@@ -33,31 +33,21 @@ impl std::error::Error for AdvanceError {}
 const CLAMP_PERIOD_MONTHS: i64 = 4800;
 
 pub fn advance(dates: TaskDates, rule: RepeatRule, today: Date) -> Result<TaskDates, AdvanceError> {
-    match (rule, dates.placement()) {
+    let placement = match (rule, dates.placement()) {
         (RepeatRule::Every(interval), Some(placement)) => {
             let steps = steps_to_reach(placement, interval, today)?;
-            let shift = |date: Option<Date>| date.map(|d| jump(d, interval, steps)).transpose();
-            Ok(TaskDates {
-                sched: shift(dates.sched)?,
-                due: shift(dates.due)?,
-            })
+            jump(placement, interval, steps)?
         }
-        (RepeatRule::Every(interval) | RepeatRule::After(interval), _) => {
-            from_completion(dates, interval, today)
-        }
-    }
+        (RepeatRule::Every(interval) | RepeatRule::After(interval), _) => jump(today, interval, 1)?,
+    };
+    place(dates, placement)
 }
 
-fn from_completion(
-    dates: TaskDates,
-    interval: Interval,
-    completed: Date,
-) -> Result<TaskDates, AdvanceError> {
-    let placement = jump(completed, interval, 1)?;
+fn place(dates: TaskDates, placement: Date) -> Result<TaskDates, AdvanceError> {
     match (dates.sched, dates.due) {
         (Some(sched), Some(due)) => Ok(TaskDates {
             sched: Some(placement),
-            due: Some(add_days(placement, days_between(sched, due))?),
+            due: Some(add_days(placement, days_between(sched, due).max(0))?),
         }),
         (None, Some(_)) => Ok(TaskDates {
             sched: None,
@@ -158,10 +148,7 @@ pub(crate) fn add_days(date: Date, days: i64) -> Result<Date, AdvanceError> {
     let span = Span::new()
         .try_days(days)
         .map_err(|_| AdvanceError::OutOfRange)?;
-    date.checked_add(span)
-        .ok()
-        .filter(|result| result.year() >= 0)
-        .ok_or(AdvanceError::OutOfRange)
+    date.checked_add(span).map_err(|_| AdvanceError::OutOfRange)
 }
 
 pub(crate) fn days_between(from: Date, to: Date) -> i64 {
