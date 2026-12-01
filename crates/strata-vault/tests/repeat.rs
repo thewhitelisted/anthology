@@ -1,0 +1,489 @@
+use jiff::civil::Date;
+use jiff::{Span, ToSpan};
+use proptest::prelude::*;
+use strata_vault::dates::{Interval, RepeatRule, Unit, parse_date, parse_interval};
+use strata_vault::repeat::{AdvanceError, TaskDates, advance};
+
+const INPUT_SPACE: &[(&str, &str)] = &[
+    ("today == sched takes exactly one step", "table"),
+    (
+        "month end Jan 31 + 1m, leap and non-leap Februaries",
+        "table",
+    ),
+    (
+        "Feb 29 + 1y and Feb 29 + 4y across a non-leap century",
+        "table",
+    ),
+    ("year rollover Dec 31 + 1d and Dec + 1m", "table"),
+    ("catch-up over thousands of missed occurrences", "table"),
+    (
+        "catch-up through a clamped month keeps the clamped day",
+        "table",
+    ),
+    ("placement lands exactly on today", "table"),
+    (
+        "month step where the first candidate month is today's month but earlier day",
+        "table",
+    ),
+    ("sched after due keeps the negative gap", "table"),
+    ("due-only and no-date repeats, @every and @after", "table"),
+    ("@after ignores how far behind the dates are", "table"),
+    ("placement far in the future still takes one step", "table"),
+    (
+        "results past 9999-12-31 for every unit and u32::MAX counts",
+        "out_of_range",
+    ),
+    (
+        "DST does not apply: dates are civil, no time zone is involved",
+        "table",
+    ),
+    (
+        "random dates 1995..2105 aimed at month ends vs one-step-at-a-time reference",
+        "matches_reference",
+    ),
+    ("random @after vs reference", "after_matches_reference"),
+];
+
+#[test]
+fn input_space_entries_name_real_tests() {
+    let source = include_str!("repeat.rs");
+    for (_, test) in INPUT_SPACE {
+        assert!(source.contains(&format!("fn {test}(")), "{test}");
+    }
+}
+
+fn d(text: &str) -> Date {
+    parse_date(text).expect("test input is a valid fixture")
+}
+
+fn opt(text: &str) -> Option<Date> {
+    (text != "-").then(|| d(text))
+}
+
+fn rule(text: &str) -> RepeatRule {
+    let (kind, arg) = text.split_once(' ').expect("test input is a valid fixture");
+    let interval = parse_interval(arg).expect("test input is a valid fixture");
+    match kind {
+        "every" => RepeatRule::Every(interval),
+        "after" => RepeatRule::After(interval),
+        _ => panic!("{kind}"),
+    }
+}
+
+#[test]
+fn table() {
+    let cases = [
+        (
+            "every 1d",
+            "2026-12-01",
+            "-",
+            "2026-12-01",
+            "2026-12-02",
+            "-",
+        ),
+        (
+            "every 1w",
+            "2026-11-03",
+            "-",
+            "2026-12-01",
+            "2026-12-01",
+            "-",
+        ),
+        (
+            "every 1w",
+            "2026-11-02",
+            "-",
+            "2026-12-01",
+            "2026-12-07",
+            "-",
+        ),
+        (
+            "every 1m",
+            "2026-01-31",
+            "-",
+            "2026-01-31",
+            "2026-02-28",
+            "-",
+        ),
+        (
+            "every 1m",
+            "2028-01-31",
+            "-",
+            "2028-01-15",
+            "2028-02-29",
+            "-",
+        ),
+        (
+            "every 1y",
+            "2024-02-29",
+            "-",
+            "2024-02-29",
+            "2025-02-28",
+            "-",
+        ),
+        (
+            "every 4y",
+            "2024-02-29",
+            "-",
+            "2024-03-01",
+            "2028-02-29",
+            "-",
+        ),
+        (
+            "every 4y",
+            "2096-02-29",
+            "-",
+            "2097-01-01",
+            "2100-02-28",
+            "-",
+        ),
+        (
+            "every 1m",
+            "2026-01-31",
+            "-",
+            "2026-03-15",
+            "2026-03-28",
+            "-",
+        ),
+        (
+            "every 1d",
+            "2026-12-31",
+            "-",
+            "2026-12-31",
+            "2027-01-01",
+            "-",
+        ),
+        (
+            "every 1m",
+            "2026-12-15",
+            "-",
+            "2026-12-15",
+            "2027-01-15",
+            "-",
+        ),
+        (
+            "every 1d",
+            "2020-01-01",
+            "-",
+            "2026-12-01",
+            "2026-12-01",
+            "-",
+        ),
+        (
+            "every 1y",
+            "2016-02-29",
+            "-",
+            "2026-12-01",
+            "2027-02-28",
+            "-",
+        ),
+        (
+            "every 1m",
+            "2026-03-31",
+            "-",
+            "2026-04-30",
+            "2026-04-30",
+            "-",
+        ),
+        (
+            "every 1m",
+            "2026-03-31",
+            "-",
+            "2026-05-01",
+            "2026-05-30",
+            "-",
+        ),
+        (
+            "every 1m",
+            "2026-01-10",
+            "-",
+            "2026-03-20",
+            "2026-04-10",
+            "-",
+        ),
+        (
+            "every 6m",
+            "2026-01-31",
+            "-",
+            "2026-02-01",
+            "2026-07-31",
+            "-",
+        ),
+        (
+            "every 6m",
+            "0000-01-31",
+            "-",
+            "9999-07-01",
+            "9999-07-31",
+            "-",
+        ),
+        (
+            "every 7m",
+            "0000-01-31",
+            "-",
+            "9999-07-01",
+            "9999-07-28",
+            "-",
+        ),
+        (
+            "every 1w",
+            "2027-06-01",
+            "-",
+            "2026-12-01",
+            "2027-06-08",
+            "-",
+        ),
+        (
+            "every 1w",
+            "2026-11-20",
+            "2026-11-18",
+            "2026-12-01",
+            "2026-12-04",
+            "2026-12-02",
+        ),
+        (
+            "every 1m",
+            "2026-01-30",
+            "2026-01-31",
+            "2026-01-30",
+            "2026-02-28",
+            "2026-02-28",
+        ),
+        (
+            "every 1y",
+            "2025-12-31",
+            "2026-01-02",
+            "2026-12-01",
+            "2026-12-31",
+            "2027-01-02",
+        ),
+        (
+            "every 2w",
+            "-",
+            "2026-11-01",
+            "2026-12-01",
+            "-",
+            "2026-12-13",
+        ),
+        (
+            "every 1m",
+            "-",
+            "2026-10-31",
+            "2026-12-01",
+            "-",
+            "2026-12-30",
+        ),
+        ("every 1w", "-", "-", "2026-12-01", "2026-12-08", "-"),
+        (
+            "after 1w",
+            "2026-10-01",
+            "2026-10-05",
+            "2026-12-01",
+            "2026-12-08",
+            "2026-12-12",
+        ),
+        (
+            "after 1w",
+            "2026-10-05",
+            "2026-10-01",
+            "2026-12-01",
+            "2026-12-08",
+            "2026-12-04",
+        ),
+        (
+            "after 1m",
+            "-",
+            "2026-11-01",
+            "2027-01-31",
+            "-",
+            "2027-02-28",
+        ),
+        ("after 1d", "-", "-", "2026-12-31", "2027-01-01", "-"),
+        (
+            "after 3d",
+            "2027-05-01",
+            "-",
+            "2026-12-01",
+            "2026-12-04",
+            "-",
+        ),
+        (
+            "after 1y",
+            "2020-01-01",
+            "2020-03-01",
+            "2028-02-29",
+            "2029-02-28",
+            "2029-04-29",
+        ),
+    ];
+    for (r, sched, due, today, want_sched, want_due) in cases {
+        let input = TaskDates {
+            sched: opt(sched),
+            due: opt(due),
+        };
+        let got = advance(input, rule(r), d(today));
+        assert_eq!(
+            got,
+            Ok(reference(input, rule(r), d(today))),
+            "{r} {sched} {due} {today}"
+        );
+        assert_eq!(
+            got,
+            Ok(TaskDates {
+                sched: opt(want_sched),
+                due: opt(want_due)
+            }),
+            "{r} sched={sched} due={due} today={today}"
+        );
+    }
+}
+
+#[test]
+fn out_of_range() {
+    let cases = [
+        ("every 1d", "9999-12-31", "-", "9999-12-31"),
+        ("every 1w", "9999-12-25", "-", "9999-12-31"),
+        ("every 1m", "9999-12-01", "-", "9999-12-01"),
+        ("every 1y", "9999-01-01", "-", "9999-01-01"),
+        ("every 4294967295d", "2026-01-01", "-", "2026-01-01"),
+        ("every 4294967295w", "2026-01-01", "-", "2026-01-01"),
+        ("every 4294967295m", "2026-01-01", "-", "2026-01-01"),
+        ("every 4294967295y", "2026-01-01", "-", "2026-01-01"),
+        ("after 4294967295y", "-", "-", "2026-01-01"),
+        ("after 1d", "9999-12-01", "9999-12-31", "9999-12-25"),
+        ("every 1d", "9999-12-30", "9999-12-31", "9999-12-30"),
+    ];
+    for (r, sched, due, today) in cases {
+        assert_eq!(
+            advance(
+                TaskDates {
+                    sched: opt(sched),
+                    due: opt(due)
+                },
+                rule(r),
+                d(today)
+            ),
+            Err(AdvanceError::OutOfRange),
+            "{r} {sched} {due} {today}"
+        );
+    }
+}
+
+fn one_step(date: Date, interval: Interval) -> Date {
+    let n = i64::from(interval.count.get());
+    let span: Span = match interval.unit {
+        Unit::Day => n.days(),
+        Unit::Week => (7 * n).days(),
+        Unit::Month => n.months(),
+        Unit::Year => (12 * n).months(),
+    };
+    date.checked_add(span)
+        .expect("test input is a valid fixture")
+}
+
+fn reference(dates: TaskDates, rule: RepeatRule, today: Date) -> TaskDates {
+    match (rule, dates.placement()) {
+        (RepeatRule::Every(iv), Some(_)) => {
+            let mut cur = dates;
+            loop {
+                cur = TaskDates {
+                    sched: cur.sched.map(|s| one_step(s, iv)),
+                    due: cur.due.map(|x| one_step(x, iv)),
+                };
+                if cur.placement().expect("test input is a valid fixture") >= today {
+                    return cur;
+                }
+            }
+        }
+        (RepeatRule::Every(iv) | RepeatRule::After(iv), _) => {
+            let placed = one_step(today, iv);
+            match (dates.sched, dates.due) {
+                (Some(s), Some(x)) => TaskDates {
+                    sched: Some(placed),
+                    due: Some(
+                        placed
+                            .checked_add(x - s)
+                            .expect("test input is a valid fixture"),
+                    ),
+                },
+                (None, Some(_)) => TaskDates {
+                    sched: None,
+                    due: Some(placed),
+                },
+                _ => TaskDates {
+                    sched: Some(placed),
+                    due: None,
+                },
+            }
+        }
+    }
+}
+
+fn boundary_date() -> impl Strategy<Value = Date> {
+    (
+        1995i16..2105,
+        1i8..=12,
+        prop_oneof![1i8..=3, 27i8..=31, 1i8..=31],
+    )
+        .prop_map(|(y, m, day)| {
+            let first = Date::new(y, m, 1).expect("test input is a valid fixture");
+            Date::new(y, m, day.min(first.days_in_month())).expect("test input is a valid fixture")
+        })
+}
+
+fn interval() -> impl Strategy<Value = Interval> {
+    (
+        prop_oneof![Just(1u32), Just(2), 1u32..=40],
+        prop_oneof![
+            Just(Unit::Day),
+            Just(Unit::Week),
+            Just(Unit::Month),
+            Just(Unit::Year)
+        ],
+    )
+        .prop_map(|(n, unit)| Interval {
+            count: std::num::NonZeroU32::new(n).expect("test input is a valid fixture"),
+            unit,
+        })
+}
+
+fn dates() -> impl Strategy<Value = TaskDates> {
+    (
+        proptest::option::of(boundary_date()),
+        proptest::option::of(boundary_date()),
+    )
+        .prop_map(|(sched, due)| TaskDates { sched, due })
+}
+
+fn today_near(dates: TaskDates) -> BoxedStrategy<Date> {
+    match dates.placement() {
+        Some(p) => prop_oneof![
+            Just(p),
+            (-40i64..=40).prop_map(move |k| p
+                .checked_add(k.days())
+                .expect("test input is a valid fixture")),
+            boundary_date(),
+        ]
+        .boxed(),
+        None => boundary_date().boxed(),
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(4000))]
+
+    #[test]
+    fn matches_reference(
+        (dates, today) in dates().prop_flat_map(|t| (Just(t), today_near(t))),
+        iv in interval(),
+    ) {
+        let rule = RepeatRule::Every(iv);
+        prop_assert_eq!(advance(dates, rule, today), Ok(reference(dates, rule, today)));
+    }
+
+    #[test]
+    fn after_matches_reference(dates in dates(), today in boundary_date(), iv in interval()) {
+        let rule = RepeatRule::After(iv);
+        prop_assert_eq!(advance(dates, rule, today), Ok(reference(dates, rule, today)));
+    }
+}
