@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use check_layering::{UI_MEMBER, package_names, ui_packages_in};
+use check_layering::{
+    UI_MEMBER, cargo_tree_failure_message, forbidden_ropey_features, package_names, ui_packages_in,
+};
 
 fn cargo_tree(workspace: &Path, args: &[&str]) -> String {
     let output = Command::new(env!("CARGO"))
@@ -13,9 +15,12 @@ fn cargo_tree(workspace: &Path, args: &[&str]) -> String {
         .expect("run cargo tree");
     assert!(
         output.status.success(),
-        "cargo tree {args:?} in {} failed:\n{}",
-        workspace.display(),
-        String::from_utf8_lossy(&output.stderr)
+        "{}",
+        cargo_tree_failure_message(
+            args,
+            &workspace.display().to_string(),
+            &String::from_utf8_lossy(&output.stderr)
+        )
     );
     String::from_utf8(output.stdout).expect("cargo tree output is UTF-8")
 }
@@ -65,4 +70,32 @@ fn detects_dev_optional_other_target_and_via_app_dependencies() {
             "strata-vault depends on gpui",
         ]
     );
+}
+
+fn ropey_line_features(workspace: &Path) -> Vec<String> {
+    forbidden_ropey_features(&cargo_tree(workspace, &["--workspace", "-e", "features"]))
+}
+
+#[test]
+fn ropey_never_resolves_line_break_features_beyond_lf() {
+    let found = ropey_line_features(&manifest_dir());
+    assert!(
+        found.is_empty(),
+        "ropey resolves with {found:?} in this workspace. Those features make lone CR, \
+         U+2028 and friends split lines, which breaks strata-text's line model. Depend on \
+         ropey with default-features = false, features = [\"simd\"] everywhere."
+    );
+}
+
+#[test]
+fn detects_ropey_line_features_enabled_by_any_member() {
+    assert_eq!(
+        ropey_line_features(&manifest_dir().join("tests/fixtures/ropey-features")),
+        ["cr_lines", "unicode_lines"]
+    );
+}
+
+#[test]
+fn ropey_without_default_features_passes() {
+    assert!(ropey_line_features(&manifest_dir().join("tests/fixtures/ropey-plain")).is_empty());
 }

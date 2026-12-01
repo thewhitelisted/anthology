@@ -1,0 +1,10 @@
+[package]
+name = "ropey"
+version = "1.6.1"
+edition = "2024"
+
+[features]
+default = ["unicode_lines", "simd"]
+cr_lines = []
+unicode_lines = ["cr_lines"]
+simd = []

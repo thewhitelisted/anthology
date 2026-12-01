@@ -25,9 +25,62 @@ pub fn ui_packages_in(tree_output: &str) -> Vec<String> {
     found
 }
 
+pub const FORBIDDEN_ROPEY_FEATURES: &[&str] = &["cr_lines", "unicode_lines"];
+
+pub fn forbidden_ropey_features(features_tree_output: &str) -> Vec<String> {
+    let mut found: Vec<String> = features_tree_output
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("ropey feature \""))
+        .filter_map(|rest| rest.split('"').next())
+        .filter(|feature| FORBIDDEN_ROPEY_FEATURES.contains(feature))
+        .map(str::to_owned)
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+pub fn cargo_tree_failure_message(args: &[&str], workspace: &str, stderr: &str) -> String {
+    format!(
+        "cargo tree {args:?} in {workspace} failed. These tests run cargo tree --offline: \
+         run `cargo fetch` in the workspace first, then rerun the tests.\n{stderr}"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failure_message_tells_the_reader_to_run_cargo_fetch() {
+        let message = cargo_tree_failure_message(
+            &["--workspace"],
+            "/v",
+            "error: failed to download `cpufeatures v0.3.1`",
+        );
+        assert!(message.contains("run `cargo fetch` in the workspace first"));
+        assert!(message.contains("[\"--workspace\"] in /v failed"));
+        assert!(message.ends_with("failed to download `cpufeatures v0.3.1`"));
+    }
+
+    #[test]
+    fn plain_ropey_features_pass() {
+        let out = "ropey v1.6.1\nropey feature \"simd\"\nstrata-text v0.1.0 (/v)\n";
+        assert!(forbidden_ropey_features(out).is_empty());
+    }
+
+    #[test]
+    fn line_break_features_are_reported_sorted_once() {
+        let out = "ropey feature \"unicode_lines\"\nropey feature \"default\"\n\
+                   ropey feature \"cr_lines\"\nropey feature \"unicode_lines\"\n";
+        assert_eq!(forbidden_ropey_features(out), ["cr_lines", "unicode_lines"]);
+    }
+
+    #[test]
+    fn other_packages_with_the_same_feature_names_do_not_count() {
+        let out = "ropey-extra feature \"cr_lines\"\nxropey feature \"unicode_lines\"\n";
+        assert!(forbidden_ropey_features(out).is_empty());
+    }
 
     #[test]
     fn package_names_takes_first_token_and_dedupes() {
