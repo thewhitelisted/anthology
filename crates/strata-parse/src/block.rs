@@ -148,7 +148,6 @@ fn raw_tree(window: &str, base: usize) -> Vec<Raw> {
                     attach(&mut stack, &mut roots, node);
                 }
             }
-            Event::Rule if hidden > 0 => {}
             Event::Rule => {
                 close_open_paragraph(&mut stack);
                 attach(&mut stack, &mut roots, Raw::new(RawKind::Rule, start, end));

@@ -71,7 +71,6 @@ fn scalar(value: String, style: TScalarStyle) -> Value {
 #[derive(Default)]
 struct Extractor {
     depth: usize,
-    root_is_mapping: bool,
     expect_key: bool,
     field: Option<Field>,
     collecting: Option<Field>,
@@ -174,16 +173,17 @@ impl Extractor {
         }
         match event {
             Event::DocumentStart => self.documents += 1,
-            Event::MappingStart(..) if self.depth == 0 && self.documents == 1 => {
-                self.root_is_mapping = true;
+            _ if self.documents != 1 => {}
+            Event::MappingStart(..) if self.depth == 0 => {
                 self.expect_key = true;
                 self.depth = 1;
             }
-            Event::MappingEnd if self.depth == 1 && self.root_is_mapping => {
-                self.root_is_mapping = false;
-                self.depth = 0;
+            Event::SequenceStart(..) if self.depth == 0 => {
+                self.skip_from = Some(0);
+                self.depth = 1;
             }
-            event if self.depth == 1 && self.root_is_mapping => self.on_root_mapping_entry(event),
+            Event::MappingEnd if self.depth == 1 => self.depth = 0,
+            event if self.depth == 1 => self.on_root_mapping_entry(event),
             _ => {}
         }
     }
@@ -292,6 +292,12 @@ mod tests {
             (vec!["a".into()], vec![])
         );
         assert_eq!(ok("- x\n...\ntags: [b]\n"), (vec![], vec![]));
+        assert_eq!(ok("- tags: [x]\n  aliases: [y]"), (vec![], vec![]));
+        assert_eq!(ok("other: [x]\ntags: [t]"), (vec!["t".into()], vec![]));
+        assert_eq!(
+            ok("other: [[a], {b: c}]\naliases: [z]"),
+            (vec![], vec!["z".into()])
+        );
         assert_eq!(ok("? [k]\n: v\ntags: [t]"), (vec!["t".into()], vec![]));
     }
 
