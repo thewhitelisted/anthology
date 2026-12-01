@@ -239,3 +239,4 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
 * **Math coverage additions:** `matrix`, `array`, `\boxed`, and `pmatrix`/`bmatrix`/`vmatrix`. Glyphs missing from the math font (e.g. CJK in `\text{}`) are a visible error, never tofu. `\color` stays unsupported.
 * **Latency endpoint for M0:** keystroke → frame submitted to the GPU. In M3, try Instruments (Metal System Trace) for true keystroke → present before patching GPUI.
 * **Generated files:** `Cargo.lock` stays tracked and is exempt from the no-comments rule.
+* **Math M0 result:** MiTeX → Typst is the renderer (cold inline render ~0.05 ms; errors carry byte ranges into the TeX). Fidelity gaps found in the M0 spike review are tracked as `strata-math` issues. `strata-math` runs MiTeX and Typst on a worker thread with a large stack in addition to pre-parse limits, so no input can abort the app.
