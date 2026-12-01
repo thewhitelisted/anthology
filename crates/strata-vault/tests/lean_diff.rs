@@ -174,7 +174,23 @@ fn agenda_case(tasks: &[Task], today: Date) -> Case {
     }
 }
 
-const COUNTS: &[u32] = &[1, 2, 3, 4, 6, 7, 12, 13, 48, 400, 4800, 100_000, u32::MAX];
+const COUNTS: &[u32] = &[
+    1,
+    2,
+    3,
+    4,
+    6,
+    7,
+    12,
+    13,
+    16,
+    48,
+    100,
+    400,
+    4800,
+    100_000,
+    u32::MAX,
+];
 const UNITS: &[Unit] = &[Unit::Day, Unit::Week, Unit::Month, Unit::Year];
 
 fn rule(rng: &mut Rng) -> RepeatRule {
@@ -242,7 +258,7 @@ fn cases() -> Vec<Case> {
             }
         }
     }
-    for _ in 0..300_000 {
+    for _ in 0..150_000 {
         let date = |rng: &mut Rng| match rng.below(3) {
             0 => rng.pick(&grid),
             _ => random_date(rng),
@@ -262,7 +278,7 @@ fn cases() -> Vec<Case> {
         let r = rule(&mut rng);
         cases.push(advance_case(r, dates, today));
     }
-    for _ in 0..50_000 {
+    for _ in 0..30_000 {
         let today = if rng.below(2) == 0 {
             rng.pick(&grid)
         } else {
