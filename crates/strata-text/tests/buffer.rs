@@ -250,14 +250,14 @@ fn insert_newline_rejects_bad_positions() {
     let mut buffer = editable("é".as_bytes());
     assert_eq!(
         buffer.insert_newline(1),
-        Err(TransactionError {
+        Err(TransactionError::InvalidEdit {
             index: 0,
             reason: RangeError::NotCharBoundary { offset: 1 }
         })
     );
     assert_eq!(
         buffer.insert_newline(3),
-        Err(TransactionError {
+        Err(TransactionError::InvalidEdit {
             index: 0,
             reason: RangeError::OutOfBounds { offset: 3, len: 2 }
         })
@@ -325,7 +325,7 @@ fn each_range_error_is_reported_with_the_failing_edit_index() {
         let result = buffer.apply(&[Edit::new(0..1, "z"), bad.clone()]);
         assert_eq!(
             result,
-            Err(TransactionError { index: 1, reason }),
+            Err(TransactionError::InvalidEdit { index: 1, reason }),
             "{bad:?}"
         );
         assert_eq!(buffer.text(), "aé");
@@ -335,7 +335,7 @@ fn each_range_error_is_reported_with_the_failing_edit_index() {
 
 #[test]
 fn transaction_error_exposes_its_reason_as_source() {
-    let error = TransactionError {
+    let error = TransactionError::InvalidEdit {
         index: 0,
         reason: RangeError::NotCharBoundary { offset: 1 },
     };
@@ -900,18 +900,144 @@ fn reload_of_own_bytes_records_nothing_even_after_line_ending_drift() {
     assert_eq!(buffer.to_bytes(), b"");
 }
 
+type Attempt = (&'static str, fn(&mut TextBuffer));
+
 #[test]
-fn reload_of_own_bytes_records_nothing_when_text_starts_with_a_bom_char() {
-    let mut buffer = editable(b"x");
-    buffer.apply(&[Edit::new(0..0, "\u{feff}")]).unwrap();
+fn leading_bom_char_without_a_bom_is_rejected_without_side_effects() {
+    let mut buffer = editable(b"x\xEF\xBB\xBFy");
+    buffer.apply(&[Edit::new(5..5, "1")]).unwrap();
     buffer.mark_saved();
-    let own_bytes = buffer.to_bytes();
-    assert_eq!(own_bytes, b"\xEF\xBB\xBFx");
-    let revision = buffer.revision();
-    assert_eq!(buffer.reload(&own_bytes), Ok(vec![]));
-    assert_eq!(buffer.revision(), revision);
-    assert!(!buffer.is_dirty());
-    assert_eq!(buffer.to_bytes(), own_bytes);
+    buffer.apply(&[Edit::new(6..6, "2")]).unwrap();
+    buffer.undo().unwrap();
+    buffer.apply(&[Edit::new(6..6, "3")]).unwrap();
+    buffer.apply(&[Edit::new(7..7, "4")]).unwrap();
+    buffer.undo().unwrap();
+    let before = (
+        buffer.to_bytes(),
+        buffer.revision(),
+        buffer.is_dirty(),
+        buffer.can_undo(),
+        buffer.can_redo(),
+    );
+    assert_eq!(before.0, "x\u{feff}y13".as_bytes());
+    assert!(before.2 && before.3 && before.4);
+
+    let attempts: [Attempt; 5] = [
+        ("insert at start", |b| {
+            assert_eq!(
+                b.apply(&[Edit::new(0..0, "\u{feff}")]),
+                Err(TransactionError::LeadingBomChar)
+            )
+        }),
+        ("delete what precedes it", |b| {
+            assert_eq!(
+                b.apply(&[Edit::new(0..1, "")]),
+                Err(TransactionError::LeadingBomChar)
+            )
+        }),
+        ("valid edits followed by the exposing one", |b| {
+            assert_eq!(
+                b.apply(&[Edit::new(6..6, "z"), Edit::new(0..1, "")]),
+                Err(TransactionError::LeadingBomChar)
+            )
+        }),
+        ("replace_ranges", |b| {
+            assert_eq!(
+                b.replace_ranges(&[Edit::new(0..1, ""), Edit::new(5..6, "")]),
+                Err(ReplaceRangesError::Invalid(
+                    TransactionError::LeadingBomChar
+                ))
+            )
+        }),
+        ("inside a group", |b| {
+            b.group(|group| {
+                assert_eq!(
+                    group.apply(&[Edit::new(0..1, "")]),
+                    Err(TransactionError::LeadingBomChar)
+                )
+            })
+        }),
+    ];
+    for (name, attempt) in attempts {
+        attempt(&mut buffer);
+        let after = (
+            buffer.to_bytes(),
+            buffer.revision(),
+            buffer.is_dirty(),
+            buffer.can_undo(),
+            buffer.can_redo(),
+        );
+        assert_eq!(after, before, "{name}");
+    }
+    buffer.redo().unwrap();
+    assert_eq!(buffer.text(), "x\u{feff}y134");
+}
+
+#[test]
+fn transactions_may_expose_a_bom_char_in_between_edits() {
+    let mut buffer = editable(b"x");
+    buffer
+        .apply(&[Edit::new(0..0, "\u{feff}"), Edit::new(0..0, "a")])
+        .unwrap();
+    assert_eq!(buffer.text(), "a\u{feff}x");
+    buffer
+        .apply(&[Edit::new(0..1, ""), Edit::new(0..3, "")])
+        .unwrap();
+    assert_eq!(buffer.text(), "x");
+    buffer
+        .replace_ranges(&[Edit::new(0..0, "b"), Edit::new(0..0, "\u{feff}")])
+        .unwrap();
+    assert_eq!(buffer.text(), "b\u{feff}x");
+    buffer.insert_newline(0).unwrap();
+    assert_eq!(buffer.text(), "\nb\u{feff}x");
+}
+
+#[test]
+fn group_checks_each_transaction_separately() {
+    let mut buffer = editable(b"y");
+    buffer.group(|group| {
+        group.apply(&[Edit::new(0..0, "a\u{feff}")]).unwrap();
+        assert_eq!(
+            group.apply(&[Edit::new(0..1, "")]),
+            Err(TransactionError::LeadingBomChar)
+        );
+        group.apply(&[Edit::new(0..1, "b")]).unwrap();
+    });
+    assert_eq!(buffer.text(), "b\u{feff}y");
+    buffer.undo().unwrap();
+    assert_eq!(buffer.text(), "y");
+}
+
+#[test]
+fn double_bom_file_loads_edits_and_round_trips() {
+    let file = b"\xEF\xBB\xBF\xEF\xBB\xBFx\r\n";
+    let mut buffer = editable(file);
+    assert_eq!(buffer.bom_len(), 3);
+    assert_eq!(buffer.text(), "\u{feff}x\r\n");
+    assert_eq!(buffer.to_bytes(), file);
+    buffer.apply(&[Edit::new(4..4, "y")]).unwrap();
+    buffer.apply(&[Edit::new(0..3, "")]).unwrap();
+    buffer.apply(&[Edit::new(0..0, "\u{feff}")]).unwrap();
+    assert_eq!(buffer.to_bytes(), b"\xEF\xBB\xBF\xEF\xBB\xBFxy\r\n");
+    while buffer.undo().is_some() {}
+    assert_eq!(buffer.to_bytes(), file);
+
+    let mut plain = editable(b"x");
+    plain.reload(file).unwrap();
+    assert_eq!(plain.to_bytes(), file);
+    assert_eq!(plain.bom_len(), 3);
+    plain.undo().unwrap();
+    assert_eq!(plain.to_bytes(), b"x");
+    plain.redo().unwrap();
+    assert_eq!(plain.to_bytes(), file);
+    assert_eq!(
+        plain.reload(b"\xEF\xBB\xBFz"),
+        Ok(vec![AppliedEdit {
+            replaced: 0..6,
+            inserted: 0..1
+        }])
+    );
+    assert_eq!(plain.to_bytes(), b"\xEF\xBB\xBFz");
 }
 
 #[test]
@@ -1132,7 +1258,7 @@ fn replace_ranges_rejects_overlapping_or_unsorted_ranges() {
     );
     assert_eq!(
         buffer.replace_ranges(&[Edit::new(0..1, ""), Edit::new(2..9, "")]),
-        Err(ReplaceRangesError::Invalid(TransactionError {
+        Err(ReplaceRangesError::Invalid(TransactionError::InvalidEdit {
             index: 1,
             reason: RangeError::OutOfBounds { offset: 9, len: 6 }
         }))

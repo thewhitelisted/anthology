@@ -17,11 +17,15 @@ pub enum RangeError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error("edit {index} of the transaction is invalid")]
-pub struct TransactionError {
-    pub index: usize,
-    #[source]
-    pub reason: RangeError,
+pub enum TransactionError {
+    #[error("edit {index} of the transaction is invalid")]
+    InvalidEdit {
+        index: usize,
+        #[source]
+        reason: RangeError,
+    },
+    #[error("the text would start with U+FEFF in a file without a byte-order mark")]
+    LeadingBomChar,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]

@@ -87,10 +87,12 @@ fn model_check(text: &str, range: &Range<usize>) -> Result<(), RangeError> {
     }
 }
 
-fn model_replace_ranges(text: &str, edits: &[Edit]) -> Result<String, ReplaceRangesError> {
+fn model_replace_ranges(state: &ModelState, edits: &[Edit]) -> Result<String, ReplaceRangesError> {
+    let text = state.text.as_str();
     let mut previous_end = 0;
     for (index, edit) in edits.iter().enumerate() {
-        model_check(text, &edit.range).map_err(|reason| TransactionError { index, reason })?;
+        model_check(text, &edit.range)
+            .map_err(|reason| TransactionError::InvalidEdit { index, reason })?;
         if edit.range.start < previous_end {
             return Err(ReplaceRangesError::Overlapping {
                 index,
@@ -108,6 +110,11 @@ fn model_replace_ranges(text: &str, edits: &[Edit]) -> Result<String, ReplaceRan
         copied_up_to = edit.range.end;
     }
     result.push_str(&text[copied_up_to..]);
+    if !state.bom && result.starts_with('\u{feff}') {
+        return Err(ReplaceRangesError::Invalid(
+            TransactionError::LeadingBomChar,
+        ));
+    }
     Ok(result)
 }
 
@@ -129,8 +136,12 @@ impl Model {
     fn edited(&self, edits: &[Edit]) -> Result<String, TransactionError> {
         let mut text = self.current.state.text.clone();
         for (index, edit) in edits.iter().enumerate() {
-            model_check(&text, &edit.range).map_err(|reason| TransactionError { index, reason })?;
+            model_check(&text, &edit.range)
+                .map_err(|reason| TransactionError::InvalidEdit { index, reason })?;
             text.replace_range(edit.range.clone(), &edit.text);
+        }
+        if !self.current.state.bom && text.starts_with('\u{feff}') {
+            return Err(TransactionError::LeadingBomChar);
         }
         Ok(text)
     }
@@ -211,15 +222,13 @@ impl Model {
                     Err(error) => (Outcome::Applied(Err(error)), false),
                 }
             }
-            Step::ReplaceRanges(edits) => {
-                match model_replace_ranges(&self.current.state.text, edits) {
-                    Ok(text) => {
-                        self.current.state.text = text;
-                        (Outcome::ReplacedRanges(Ok(())), !edits.is_empty())
-                    }
-                    Err(error) => (Outcome::ReplacedRanges(Err(error)), false),
+            Step::ReplaceRanges(edits) => match model_replace_ranges(&self.current.state, edits) {
+                Ok(text) => {
+                    self.current.state.text = text;
+                    (Outcome::ReplacedRanges(Ok(())), !edits.is_empty())
                 }
-            }
+                Err(error) => (Outcome::ReplacedRanges(Err(error)), false),
+            },
             Step::ReloadOwnBytes => self.step(&Step::Reload(self.current.state.bytes())),
             Step::Reload(bytes) => match model_decode(bytes) {
                 Ok(mut reloaded) => {
@@ -397,6 +406,8 @@ fn assert_matches_model(buffer: &TextBuffer, model: &Model) {
     assert_eq!(buffer.can_undo(), !model.undo.is_empty());
     assert_eq!(buffer.can_redo(), !model.redo.is_empty());
     assert_eq!(buffer.is_dirty(), model.is_dirty());
+    assert!(state.bom || !state.text.starts_with('\u{feff}'));
+    assert!(buffer.bom_len() > 0 || !buffer.text().starts_with('\u{feff}'));
 }
 
 fn model_common_prefix(old: &str, new: &str) -> usize {

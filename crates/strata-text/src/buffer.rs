@@ -6,6 +6,7 @@ use ropey::Rope;
 use crate::error::{InvalidUtf8, PositionError, RangeError, ReplaceRangesError, TransactionError};
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";
+const BOM_CHAR: char = '\u{feff}';
 
 pub fn strip_bom(file_bytes: &[u8]) -> (usize, &[u8]) {
     match file_bytes.strip_prefix(BOM) {
@@ -408,12 +409,16 @@ impl TextBuffer {
         let mut rope = self.rope.clone();
         let mut recorded = Vec::with_capacity(edits.len());
         for (index, edit) in edits.iter().enumerate() {
-            check_range(&rope, &edit.range).map_err(|reason| TransactionError { index, reason })?;
+            check_range(&rope, &edit.range)
+                .map_err(|reason| TransactionError::InvalidEdit { index, reason })?;
             recorded.push(replace_checked_range(
                 &mut rope,
                 edit.range.clone(),
                 &edit.text,
             ));
+        }
+        if !self.format.bom && rope.get_char(0) == Some(BOM_CHAR) {
+            return Err(TransactionError::LeadingBomChar);
         }
         self.rope = rope;
         Ok(recorded)
@@ -447,7 +452,7 @@ impl Group<'_> {
         let mut previous_end = 0;
         for (index, edit) in edits.iter().enumerate() {
             check_range(&self.buffer.rope, &edit.range)
-                .map_err(|reason| TransactionError { index, reason })?;
+                .map_err(|reason| TransactionError::InvalidEdit { index, reason })?;
             if edit.range.start < previous_end {
                 return Err(ReplaceRangesError::Overlapping {
                     index,
@@ -458,9 +463,12 @@ impl Group<'_> {
             previous_end = edit.range.end;
         }
         let back_to_front: Vec<Edit> = edits.iter().rev().cloned().collect();
-        Ok(self.apply(&back_to_front).expect(
-            "sorted, non-overlapping ranges valid in the pre-edit text stay valid when applied back to front",
-        ))
+        self.apply(&back_to_front).map_err(|error| match error {
+            TransactionError::InvalidEdit { .. } => unreachable!(
+                "sorted, non-overlapping ranges valid in the pre-edit text stay valid when applied back to front"
+            ),
+            TransactionError::LeadingBomChar => ReplaceRangesError::Invalid(error),
+        })
     }
 
     pub fn reload(&mut self, file_bytes: &[u8]) -> Result<Vec<AppliedEdit>, InvalidUtf8> {
@@ -468,20 +476,20 @@ impl Group<'_> {
         if file_bytes == self.buffer.to_bytes() {
             return Ok(Vec::new());
         }
+        if self.buffer.format.bom != bom {
+            self.buffer.format.bom = bom;
+            self.format_changed = true;
+        }
         let applied = match changed_middle(&self.buffer.text(), text) {
             Some(edit) => {
                 let applied = self.apply(&[edit]).expect(
-                    "changed_middle yields one in-bounds range on char boundaries of the current text",
+                    "changed_middle yields one valid range, and decoded file text starts with U+FEFF only when the file has a BOM",
                 );
                 self.buffer.format.line_ending = LineEnding::of_first_line_break(text);
                 applied
             }
             None => Vec::new(),
         };
-        if self.buffer.format.bom != bom {
-            self.buffer.format.bom = bom;
-            self.format_changed = true;
-        }
         Ok(applied)
     }
 }
