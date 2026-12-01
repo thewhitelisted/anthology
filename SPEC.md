@@ -247,11 +247,17 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
 * **Block parser:** `pulldown-cmark` (with byte offsets) finds block structure; Strata's own inline scanner finds math spans, links, `@token(...)`, `!prio` and `#tags`. Incremental parsing re-runs it over the affected blocks only.
 * **Syntax vs meaning:** `strata-parse` reports tokens with their raw argument text and byte ranges. Dates, intervals and repeat rules are validated and interpreted in `strata-vault`, so an invalid token is a vault-level diagnostic, never a parse failure.
 * **Repeat units:** `d`, `w`, `m`, `y` with a positive integer count (`@every(2w)`, `@after(1m)`). Month and year steps clamp to the last day of the target month (Jan 31 + 1m = Feb 28/29). Each advance starts from the current date on disk, so a 31st drifts after a short month; no anchor is stored.
-* **Advancing a repeat:** completion shifts `sched` and `due` by the same number of steps, keeping their gap. `@every` steps from `sched` (else `due`); `@after` steps from the completion date. At least one step is always taken, then steps continue until the date that drives placement is ≥ today. A repeating task with neither date is advanced from the completion date.
+* **Advancing a repeat:** the completion date is always today (passed in, never read from the clock). `@every` steps from `sched` (else `due`); `@after` steps from the completion date. At least one step is always taken, then steps continue one at a time (each month/year step clamps from the previous result, so Jan 31 → Feb 28 → Mar 28) until the date that drives placement is ≥ today. When both dates exist, the new `due` is the new `sched` plus `max(0, old due − old sched)` days, so `new due ≥ new sched ≥ today`: completing a repeating task never lands it in Overdue, and a deferred task whose `sched` passed its `due` is healed. A repeating task with only `due` advances `due`. A repeating task with neither date is advanced from the completion date and written as `sched`.
 * **Upcoming:** all open tasks placed after today, grouped by date, with no horizon.
 * **Agenda sections are a partition:** every open task is in exactly one of Overdue, Today, Upcoming or Inbox; done and cancelled tasks are in none. Overdue wins over placement (a task past `due` is Overdue even if `sched` is in the future).
+* **Agenda ordering:** priority ranks `!high` > `!med` > none > `!low`. The final tie-breaker is always `(file path, byte_offset)`, never discovery or insertion order.
+  * Overdue: `due` earliest first, then priority.
+  * Today: priority first, then oldest placement date first.
+  * Upcoming: date ascending, then priority.
+  * Inbox: priority.
 * **Dates library:** `jiff` civil dates.
 * **One byte-offset space:** every `byte_offset` in Strata (buffer, parser, index, SQLite `tasks`) is relative to the text after a leading UTF-8 BOM, via one shared BOM-strip helper. Disk reads and write-back add `bom_len` (0 or 3) only at the file boundary. `disk_hash` hashes the raw on-disk bytes, BOM included, so adding or removing a BOM externally is a detected change.
+* **Leading U+FEFF:** a buffer without a BOM may never have text starting with U+FEFF; an edit that would leave it so is rejected with no side effects (checked per transaction, not per sub-edit). The editor's paste handler strips a leading U+FEFF so pasting never fails.
 * **Generated files** (`Cargo.lock`, `*.proptest-regressions`) are exempt from the no-comments rule. Proptest regression persistence stays on.
 * **Offline tests:** tests never touch the network. Any CI runs `cargo fetch` before `cargo test`.
 * **Natural-language dates** (case-insensitive; full names like `monday`, `december` accepted):
