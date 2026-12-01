@@ -807,3 +807,72 @@ fn reparse_reuses_blocks_after_the_edit() {
     assert_eq!(re, parse(new));
     assert_eq!(re.blocks.last().unwrap().span, Span::new(26, 34));
 }
+
+fn parse_on_small_stack(text: String) {
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let doc = strata_parse::parse(&text);
+            support::check_invariants(&text, &doc).unwrap();
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn nesting_beyond_the_limit_becomes_one_marked_block() {
+    let text = format!("{} x #t\n\npara", ">".repeat(strata_parse::MAX_NESTING + 5));
+    let doc = strata_parse::parse(&text);
+    support::check_invariants(&text, &doc).unwrap();
+    let mut node = &doc.blocks[0];
+    let mut quotes = 0;
+    while node.kind == strata_parse::BlockKind::BlockQuote {
+        quotes += 1;
+        node = &node.children[0];
+    }
+    assert_eq!(quotes, strata_parse::MAX_NESTING);
+    assert_eq!(node.kind, strata_parse::BlockKind::NestingLimit);
+    assert_eq!(node.span.slice(&text), Some(">>>>> x #t\n"));
+    assert!(node.children.is_empty() && node.inlines.is_empty());
+    assert_eq!(doc.blocks[1].kind, strata_parse::BlockKind::Paragraph);
+
+    let at_limit = format!("{} x", ">".repeat(strata_parse::MAX_NESTING - 1));
+    let doc = strata_parse::parse(&at_limit);
+    let mut node = &doc.blocks[0];
+    while let Some(child) = node.children.first() {
+        node = child;
+    }
+    assert_eq!(node.kind, strata_parse::BlockKind::Paragraph);
+}
+
+#[test]
+fn deeply_nested_block_quotes() {
+    parse_on_small_stack(">".repeat(100_000));
+}
+
+#[test]
+fn deeply_nested_lists() {
+    let mut text = String::new();
+    for depth in 0..1_000 {
+        text.push_str(&"  ".repeat(depth));
+        text.push_str("- a\n");
+    }
+    parse_on_small_stack(text);
+}
+
+#[test]
+fn many_unclosed_openers() {
+    parse_on_small_stack("[".repeat(100_000) + &"(".repeat(1000));
+    parse_on_small_stack("$a ".repeat(50_000));
+    parse_on_small_stack("<!-- ".repeat(50_000));
+    parse_on_small_stack("`a ``b ".repeat(50_000));
+    parse_on_small_stack("- [ ] @due(".repeat(10_000));
+    parse_on_small_stack("*".repeat(100_000));
+}
+
+#[test]
+fn frontmatter_with_deep_yaml() {
+    parse_on_small_stack(format!("---\n{}\n---\nx", "[".repeat(100_000)));
+    parse_on_small_stack(format!("---\ntags: {}\n---\nx", "- ".repeat(50_000)));
+}

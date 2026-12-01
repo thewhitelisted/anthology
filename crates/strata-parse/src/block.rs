@@ -8,6 +8,8 @@ use crate::model::{Block, BlockKind, ListItem, Span, Task, TaskState};
 
 const INITIAL_WINDOW: usize = 16 * 1024;
 
+pub const MAX_NESTING: usize = 64;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RawKind {
     Paragraph,
@@ -19,6 +21,7 @@ enum RawKind {
     List(bool),
     Item,
     Rule,
+    NestingLimit,
 }
 
 #[derive(Debug)]
@@ -111,10 +114,12 @@ fn on_inline(window: &str, base: usize, stack: &mut [Raw], local: usize, end: us
 fn raw_tree(window: &str, base: usize) -> Vec<Raw> {
     let mut roots = Vec::new();
     let mut stack: Vec<Raw> = Vec::new();
+    let mut hidden = 0usize;
     for (event, range) in Parser::new_ext(window, Options::empty()).into_offset_iter() {
         let (start, end) = (base + range.start, base + range.end);
         match event {
             Event::Start(tag) => match block_kind(&tag) {
+                Some(_) if hidden > 0 => hidden += 1,
                 Some(kind) => {
                     close_open_paragraph(&mut stack);
                     let start = if matches!(window.as_bytes().get(range.start), Some(b'\n' | b'\r'))
@@ -123,11 +128,19 @@ fn raw_tree(window: &str, base: usize) -> Vec<Raw> {
                     } else {
                         start
                     };
+                    let kind = if stack.len() >= MAX_NESTING {
+                        hidden = 1;
+                        RawKind::NestingLimit
+                    } else {
+                        kind
+                    };
                     stack.push(Raw::new(kind, start, end.max(start)));
                 }
                 None => on_inline(window, base, &mut stack, range.start, end),
             },
+            Event::End(tag) if is_block_end(&tag) && hidden > 1 => hidden -= 1,
             Event::End(tag) if is_block_end(&tag) => {
+                hidden = 0;
                 if let Some(mut node) = stack.pop() {
                     if let (RawKind::List(_), Some(last)) = (node.kind, node.children.last()) {
                         node.end = last.end;
@@ -135,6 +148,7 @@ fn raw_tree(window: &str, base: usize) -> Vec<Raw> {
                     attach(&mut stack, &mut roots, node);
                 }
             }
+            Event::Rule if hidden > 0 => {}
             Event::Rule => {
                 close_open_paragraph(&mut stack);
                 attach(&mut stack, &mut roots, Raw::new(RawKind::Rule, start, end));
@@ -401,6 +415,7 @@ impl<'a> BlockParser<'a> {
                 None => leaf(span, BlockKind::Html),
             },
             RawKind::Rule => leaf(span, BlockKind::ThematicBreak),
+            RawKind::NestingLimit => leaf(span, BlockKind::NestingLimit),
         }
     }
 

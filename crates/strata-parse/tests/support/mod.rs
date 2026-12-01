@@ -83,6 +83,7 @@ fn kind(text: &str, block: &Block) -> String {
         BlockKind::ThematicBreak => "rule".into(),
         BlockKind::Html => "html".into(),
         BlockKind::LinkDefinitions => "defs".into(),
+        BlockKind::NestingLimit => "nesting-limit".into(),
     }
 }
 

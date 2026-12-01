@@ -1,4 +1,6 @@
 mod block;
+
+pub use block::MAX_NESTING;
 mod frontmatter;
 mod inline;
 mod lines;

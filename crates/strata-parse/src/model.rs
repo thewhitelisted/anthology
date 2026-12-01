@@ -57,6 +57,7 @@ pub enum BlockKind {
     ThematicBreak,
     Html,
     LinkDefinitions,
+    NestingLimit,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -212,7 +213,8 @@ impl Block {
             | BlockKind::IndentedCode
             | BlockKind::ThematicBreak
             | BlockKind::Html
-            | BlockKind::LinkDefinitions => {}
+            | BlockKind::LinkDefinitions
+            | BlockKind::NestingLimit => {}
         }
         for child in &mut self.children {
             child.shift(delta);
