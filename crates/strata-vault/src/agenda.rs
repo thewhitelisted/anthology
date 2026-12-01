@@ -1,5 +1,7 @@
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
+use std::path::PathBuf;
 
 use jiff::civil::Date;
 
@@ -27,6 +29,25 @@ pub struct Task {
     pub repeat: Option<RepeatRule>,
     pub priority: Option<Priority>,
     pub tags: Vec<String>,
+    pub path: PathBuf,
+    pub byte_offset: usize,
+}
+
+fn priority_rank(priority: Option<Priority>) -> u8 {
+    match priority {
+        Some(Priority::High) => 0,
+        Some(Priority::Med) => 1,
+        None => 2,
+        Some(Priority::Low) => 3,
+    }
+}
+
+fn rank_then_location(task: &Task) -> (u8, &[u8], usize) {
+    (
+        priority_rank(task.priority),
+        task.path.as_os_str().as_encoded_bytes(),
+        task.byte_offset,
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,14 +116,21 @@ pub fn agenda(tasks: &[Task], today: Date) -> Agenda {
             Some(Section::Inbox) => inbox.push(index),
         }
     }
-    overdue.sort_by_key(|&index| tasks[index].dates.due);
-    today_entries.sort_by_key(|entry| std::cmp::Reverse(entry.scheduled_days_ago));
+    overdue.sort_by_key(|&index| (tasks[index].dates.due, rank_then_location(&tasks[index])));
+    today_entries.sort_by_key(|entry| {
+        let (rank, path, offset) = rank_then_location(&tasks[entry.task]);
+        (rank, Reverse(entry.scheduled_days_ago), path, offset)
+    });
+    inbox.sort_by_key(|&index| rank_then_location(&tasks[index]));
     Agenda {
         overdue,
         today: today_entries,
         upcoming: upcoming
             .into_iter()
-            .map(|(date, tasks)| UpcomingDay { date, tasks })
+            .map(|(date, mut day)| {
+                day.sort_by_key(|&index| rank_then_location(&tasks[index]));
+                UpcomingDay { date, tasks: day }
+            })
             .collect(),
         inbox,
     }

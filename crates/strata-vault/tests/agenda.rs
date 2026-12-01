@@ -1,4 +1,5 @@
 use std::num::NonZeroU32;
+use std::path::PathBuf;
 
 use jiff::ToSpan;
 use jiff::civil::Date;
@@ -31,16 +32,25 @@ const INPUT_SPACE: &[(&str, &str)] = &[
     ),
     ("no dates", "classification_table"),
     (
-        "ordering ties keep input order in every section",
+        "ordering: due, priority (high > med > none > low), days ago, then path bytes and offset",
         "ordering",
+    ),
+    (
+        "path ties compared byte-wise: uppercase before lowercase, '.' before '/', non-ASCII last",
+        "paths_compare_as_bytes",
+    ),
+    ("same path, different byte offsets", "ordering"),
+    (
+        "random lists: agenda is the same for every permutation of the input",
+        "permutation_invariant",
     ),
     ("upcoming far in the future, no horizon", "ordering"),
     (
-        "priority and tags do not affect placement",
-        "priority_and_tags_are_ignored",
+        "priority and tags do not affect which section a task is in",
+        "priority_and_tags_do_not_change_sections",
     ),
     (
-        "random task lists: partition and section definitions",
+        "random task lists: partition, section definitions and sort keys",
         "partition",
     ),
     (
@@ -72,6 +82,17 @@ fn task(state: TaskState, sched: &str, due: &str) -> Task {
         repeat: None,
         priority: None,
         tags: Vec::new(),
+        path: PathBuf::from("note.md"),
+        byte_offset: 0,
+    }
+}
+
+fn at(sched: &str, due: &str, priority: Option<Priority>, path: &str, byte_offset: usize) -> Task {
+    Task {
+        priority,
+        path: PathBuf::from(path),
+        byte_offset,
+        ..open(sched, due)
     }
 }
 
@@ -148,22 +169,29 @@ fn closed_tasks_are_in_no_section() {
 
 #[test]
 fn ordering() {
+    use Priority::{High, Low, Med};
     let today = d("2026-12-01");
     let tasks = [
-        open("-", "2026-11-20"),
-        open("2026-12-01", "-"),
-        open("2026-12-09", "-"),
-        open("-", "2026-11-10"),
-        open("-", "-"),
-        open("2026-11-25", "-"),
-        open("-", "2026-11-20"),
-        open("2026-12-03", "-"),
-        open("-", "-"),
-        open("2026-11-30", "-"),
-        open("-", "2026-12-01"),
-        open("2026-12-09", "2026-12-20"),
-        open("2026-11-25", "2026-12-02"),
-        open("2126-01-01", "-"),
+        at("-", "2026-11-20", None, "b.md", 10),
+        at("-", "2026-11-10", Some(Low), "a.md", 0),
+        at("-", "2026-11-20", Some(High), "z.md", 5),
+        at("-", "2026-11-20", None, "a.md", 99),
+        at("-", "2026-11-20", None, "b.md", 2),
+        at("2026-12-01", "-", Some(High), "c.md", 0),
+        at("2026-11-25", "-", None, "a.md", 0),
+        at("2026-11-30", "-", Some(High), "a.md", 0),
+        at("2026-11-25", "-", Some(Low), "a.md", 1),
+        at("-", "2026-12-01", None, "A.md", 0),
+        at("2026-11-25", "-", None, "B.md", 0),
+        at("2026-12-09", "-", None, "b.md", 0),
+        at("2026-12-03", "-", Some(Med), "a.md", 2),
+        at("2026-12-09", "-", Some(High), "c.md", 1),
+        at("2026-12-09", "2026-12-20", None, "a.md", 7),
+        at("2126-01-01", "-", Some(Low), "x", 0),
+        at("-", "-", None, "b.md", 3),
+        at("-", "-", Some(Low), "a.md", 4),
+        at("-", "-", Some(Med), "z.md", 0),
+        at("-", "-", None, "a.md", 3),
     ];
     let got = agenda(&tasks, today);
     let entry = |task, n| TodayEntry {
@@ -177,26 +205,40 @@ fn ordering() {
     assert_eq!(
         got,
         Agenda {
-            overdue: vec![3, 0, 6],
+            overdue: vec![1, 2, 3, 4, 0],
             today: vec![
-                entry(5, 6),
-                entry(12, 6),
-                entry(9, 1),
-                entry(1, 0),
-                entry(10, 0)
+                entry(7, 1),
+                entry(5, 0),
+                entry(10, 6),
+                entry(6, 6),
+                entry(9, 0),
+                entry(8, 6),
             ],
             upcoming: vec![
-                day("2026-12-03", vec![7]),
-                day("2026-12-09", vec![2, 11]),
-                day("2126-01-01", vec![13]),
+                day("2026-12-03", vec![12]),
+                day("2026-12-09", vec![13, 14, 11]),
+                day("2126-01-01", vec![15]),
             ],
-            inbox: vec![4, 8],
+            inbox: vec![18, 19, 16, 17],
         }
     );
 }
 
 #[test]
-fn priority_and_tags_are_ignored() {
+fn paths_compare_as_bytes() {
+    let today = d("2026-12-01");
+    let tasks = [
+        at("-", "-", None, "z.md", 0),
+        at("-", "-", None, "é.md", 0),
+        at("-", "-", None, "a/b.md", 0),
+        at("-", "-", None, "a.b.md", 0),
+        at("-", "-", None, "Z.md", 0),
+    ];
+    assert_eq!(agenda(&tasks, today).inbox, vec![4, 3, 2, 0, 1]);
+}
+
+#[test]
+fn priority_and_tags_do_not_change_sections() {
     let today = d("2026-12-01");
     let plain = [
         open("-", "2026-11-30"),
@@ -234,21 +276,89 @@ fn any_task() -> impl Strategy<Value = Task> {
         ],
         proptest::option::of(date_near()),
         proptest::option::of(date_near()),
+        prop_oneof![
+            Just(None),
+            Just(Some(Priority::High)),
+            Just(Some(Priority::Med)),
+            Just(Some(Priority::Low))
+        ],
+        prop_oneof![
+            Just("a.md"),
+            Just("b.md"),
+            Just("A.md"),
+            Just("a/b.md"),
+            Just("a.b.md"),
+            Just("é.md")
+        ],
+        0usize..4,
     )
-        .prop_map(|(state, sched, due)| Task {
+        .prop_map(|(state, sched, due, priority, path, offset)| Task {
             state,
             dates: TaskDates { sched, due },
             repeat: None,
-            priority: None,
+            priority,
             tags: Vec::new(),
+            path: PathBuf::from(path),
+            byte_offset: offset,
         })
+}
+
+fn unique_tasks() -> impl Strategy<Value = Vec<Task>> {
+    proptest::collection::vec(any_task(), 0..30).prop_map(|mut tasks| {
+        for (i, t) in tasks.iter_mut().enumerate() {
+            t.byte_offset = t.byte_offset * 100 + i;
+        }
+        tasks
+    })
+}
+
+fn rank(task: &Task) -> usize {
+    [
+        Some(Priority::High),
+        Some(Priority::Med),
+        None,
+        Some(Priority::Low),
+    ]
+    .iter()
+    .position(|p| *p == task.priority)
+    .expect("every priority is listed")
+}
+
+fn location(task: &Task) -> (Vec<u8>, usize) {
+    (
+        task.path.as_os_str().as_encoded_bytes().to_vec(),
+        task.byte_offset,
+    )
+}
+
+type Keyed = (
+    Vec<(Vec<u8>, usize)>,
+    Vec<((Vec<u8>, usize), Option<NonZeroU32>)>,
+    Vec<(Date, Vec<(Vec<u8>, usize)>)>,
+    Vec<(Vec<u8>, usize)>,
+);
+
+fn keyed(a: &Agenda, tasks: &[Task]) -> Keyed {
+    let loc = |i: usize| location(&tasks[i]);
+    (
+        a.overdue.iter().map(|&i| loc(i)).collect(),
+        a.today
+            .iter()
+            .map(|e| (loc(e.task), e.scheduled_days_ago))
+            .collect(),
+        a.upcoming
+            .iter()
+            .map(|u| (u.date, u.tasks.iter().map(|&i| loc(i)).collect()))
+            .collect(),
+        a.inbox.iter().map(|&i| loc(i)).collect(),
+    )
 }
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(2000))]
 
     #[test]
-    fn partition(tasks in proptest::collection::vec(any_task(), 0..30), today in date_near()) {
+    fn partition(tasks in unique_tasks(), today in date_near()) {
         let a = agenda(&tasks, today);
         let mut seen = vec![0usize; tasks.len()];
         for &i in &a.overdue {
@@ -276,25 +386,48 @@ proptest! {
                 prop_assert!(!t.dates.due.is_some_and(|x| x < today));
                 prop_assert_eq!(t.dates.placement(), Some(day.date));
             }
-            prop_assert!(day.tasks.windows(2).all(|w| w[0] < w[1]));
+            let day_sorted = day
+                .tasks
+                .windows(2)
+                .all(|w| (rank(&tasks[w[0]]), location(&tasks[w[0]])) < (rank(&tasks[w[1]]), location(&tasks[w[1]])));
+            prop_assert!(day_sorted);
         }
         prop_assert!(a.upcoming.windows(2).all(|w| w[0].date < w[1].date));
         for &i in &a.inbox {
             seen[i] += 1;
             prop_assert_eq!(tasks[i].dates, TaskDates::default());
         }
-        prop_assert!(a.inbox.windows(2).all(|w| w[0] < w[1]));
-        let overdue_sorted = a
-            .overdue
-            .windows(2)
-            .all(|w| (tasks[w[0]].dates.due, w[0]) < (tasks[w[1]].dates.due, w[1]));
+        let inbox_key = |i: usize| (rank(&tasks[i]), location(&tasks[i]));
+        let inbox_sorted = a.inbox.windows(2).all(|w| inbox_key(w[0]) < inbox_key(w[1]));
+        prop_assert!(inbox_sorted);
+        let overdue_key = |i: usize| (tasks[i].dates.due, rank(&tasks[i]), location(&tasks[i]));
+        let overdue_sorted = a.overdue.windows(2).all(|w| overdue_key(w[0]) < overdue_key(w[1]));
         prop_assert!(overdue_sorted);
-        let today_key = |e: &TodayEntry| (std::cmp::Reverse(e.scheduled_days_ago), e.task);
+        let today_key = |e: &TodayEntry| {
+            let t = &tasks[e.task];
+            (rank(t), t.dates.placement(), location(t))
+        };
         let today_sorted = a.today.windows(2).all(|w| today_key(&w[0]) < today_key(&w[1]));
         prop_assert!(today_sorted);
+        let ago_matches = a.today.iter().all(|e| {
+            let p = tasks[e.task].dates.placement();
+            p.is_some_and(|p| e.scheduled_days_ago.map_or(0, |n| i64::from(n.get())) == i64::from((today - p).get_days()))
+        });
+        prop_assert!(ago_matches);
         for (i, t) in tasks.iter().enumerate() {
             let want = usize::from(t.state == TaskState::Open);
             prop_assert_eq!(seen[i], want, "task {}", i);
         }
+    }
+
+    #[test]
+    fn permutation_invariant(
+        (tasks, shuffled) in unique_tasks().prop_flat_map(|t| (Just(t.clone()), Just(t).prop_shuffle())),
+        today in date_near(),
+    ) {
+        prop_assert_eq!(
+            keyed(&agenda(&tasks, today), &tasks),
+            keyed(&agenda(&shuffled, today), &shuffled)
+        );
     }
 }

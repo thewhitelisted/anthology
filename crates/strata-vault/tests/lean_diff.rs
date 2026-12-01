@@ -292,6 +292,8 @@ fn cases() -> Vec<Case> {
                 repeat: None,
                 priority: None,
                 tags: Vec::new(),
+                path: std::path::PathBuf::from(format!("n{}.md", rng.below(5))),
+                byte_offset: rng.below(1000),
             })
             .collect();
         cases.push(agenda_case(&tasks, today));
