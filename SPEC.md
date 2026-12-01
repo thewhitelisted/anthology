@@ -230,3 +230,12 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
 > **Status (2026-12-01):** the storage, Git, vault-registry, and filesystem rules above are **frozen for MVP**. Further edge cases go into an issue list, not this spec, unless they cause data loss.
 * Missing vaults can also be **removed**, which deletes their Application Support and Caches folders after a confirmation stating that snapshot history cannot be recovered.
 * All per-vault state is **rebuildable from the vault files** except snapshot history (`repo.git` / the hidden ref).
+
+### M0 decisions (2026-12-01)
+
+* **Snapshot filenames:** tree entry names follow the repo's `core.precomposeUnicode` (NFC when true, on-disk bytes when false), so auto-snapshots and Git commits agree on accented paths. Fresh vaults set `core.precomposeUnicode = true` explicitly in `repo.git/config`.
+* **Linked worktrees:** a linked Git worktree cannot be opened as a vault in MVP. There is one canonical ref, `refs/strata/snapshots`; post-MVP worktree support uses Git's per-worktree ref namespace, never a vault-UUID ref.
+* **MiTeX panics:** contained with `catch_unwind` and shown as an inline math error; reported upstream. Builds must use `panic = "unwind"`; a `compile_error!` rejects `panic = "abort"`.
+* **Math coverage additions:** `matrix`, `array`, `\boxed`, and `pmatrix`/`bmatrix`/`vmatrix`. Glyphs missing from the math font (e.g. CJK in `\text{}`) are a visible error, never tofu. `\color` stays unsupported.
+* **Latency endpoint for M0:** keystroke → frame submitted to the GPU. In M3, try Instruments (Metal System Trace) for true keystroke → present before patching GPUI.
+* **Generated files:** `Cargo.lock` stays tracked and is exempt from the no-comments rule.

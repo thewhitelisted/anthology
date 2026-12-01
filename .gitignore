@@ -1,2 +1,3 @@
 /target
 /tools/check-layering/tests/fixtures/*/Cargo.lock
+.DS_Store
