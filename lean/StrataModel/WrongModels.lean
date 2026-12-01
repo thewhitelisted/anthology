@@ -58,16 +58,30 @@ theorem wrong_overshoot_fails_first_step_months :
 theorem wrong_independent_fails_gap :
     ¬ ∀ (s d today : Date) (iv : Interval), IsDayUnit iv.unit → 0 < iv.count →
       ∀ s' d', advanceIndependent ⟨some s, some d⟩ iv today = ⟨some s', some d'⟩ →
-        toDays d' - toDays s' = toDays d - toDays s := by
+        toDays d' - toDays s' = max 0 (toDays d - toDays s) := by
   intro h
   have := h ⟨2026, 11, 30⟩ ⟨2026, 11, 20⟩ ⟨2026, 12, 1⟩ ⟨1, .week⟩ (Or.inr rfl) (by decide)
     ⟨2026, 12, 7⟩ ⟨2026, 12, 4⟩ (by decide)
   revert this
   decide
 
-theorem real_model_keeps_that_gap :
-    advance ⟨some ⟨2026, 11, 30⟩, some ⟨2026, 11, 20⟩⟩ (.every ⟨1, .week⟩) ⟨2026, 12, 1⟩ =
-      ⟨some ⟨2026, 12, 7⟩, some ⟨2026, 11, 27⟩⟩ := by
+def placeSigned (dates : TaskDates) (placement : Date) : TaskDates :=
+  match dates.sched, dates.due with
+  | some sched, some due => ⟨some placement, some (addDays placement (toDays due - toDays sched))⟩
+  | none, some _ => ⟨none, some placement⟩
+  | _, none => ⟨some placement, none⟩
+
+def advanceSigned (dates : TaskDates) (rule : Rule) (today : Date) : TaskDates :=
+  placeSigned dates (newPlacement dates rule today)
+
+theorem wrong_signed_gap_fails_gap :
+    ¬ ∀ (s d today : Date) (rule : Rule) s' d',
+      advanceSigned ⟨some s, some d⟩ rule today = ⟨some s', some d'⟩ →
+        toDays d' - toDays s' = max 0 (toDays d - toDays s) ∧ toDays s' ≤ toDays d' := by
+  intro h
+  have := h ⟨2026, 11, 30⟩ ⟨2026, 11, 20⟩ ⟨2026, 12, 1⟩ (.every ⟨1, .week⟩)
+    ⟨2026, 12, 7⟩ ⟨2026, 11, 27⟩ (by decide)
+  revert this
   decide
 
 def agendaOverlap (tasks : List Task) (today : Date) : Agenda :=

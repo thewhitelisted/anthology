@@ -66,8 +66,34 @@ def maxDate : Date := ⟨9999, 12, 31⟩
 
 theorem bounded_calendar_walk :
     ofDays (toDays minDate) = minDate ∧
-      calendarWalk (toDays minDate) (toDays maxDate - toDays minDate).toNat = true := by
+      calendarWalk (toDays minDate) (toDays maxDate - toDays minDate + 1).toNat = true := by
   native_decide
+
+theorem calendarWalk_sound (z : Int) (n : Nat) (h : calendarWalk z n = true) :
+    ∀ i : Nat, i < n → toDays (ofDays (z + i)) = z + i := by
+  induction n generalizing z with
+  | zero => intro i hi; omega
+  | succ n ih =>
+    intro i hi
+    unfold calendarWalk at h
+    dsimp only at h
+    split at h
+    · rename_i hc
+      cases i with
+      | zero => simpa using hc.1
+      | succ j =>
+        have := ih (z + 1) h j (by omega)
+        have he : z + ((j + 1 : Nat) : Int) = z + 1 + (j : Int) := by omega
+        rw [he]
+        exact this
+    · cases h
+
+theorem toDays_ofDays_in_range (z : Int) (h : toDays minDate ≤ z ∧ z ≤ toDays maxDate) :
+    toDays (ofDays z) = z := by
+  have hw := calendarWalk_sound _ _ bounded_calendar_walk.2 (z - toDays minDate).toNat (by omega)
+  have he : toDays minDate + ((z - toDays minDate).toNat : Int) = z := by omega
+  rw [he] at hw
+  exact hw
 
 theorem monthIndex_of_index (t : Int) :
     monthIndex ⟨t / 12, t % 12 + 1, 0⟩ = t := by

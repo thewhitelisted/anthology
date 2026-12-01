@@ -66,20 +66,21 @@ def stepsToReach (placement : Date) (iv : Interval) (today : Date) : Int :=
     let steps := atLeastOneCeil (monthIndex today - monthIndex placement) step
     if before (jump placement iv steps) today then steps + 1 else steps
 
-def fromCompletion (dates : TaskDates) (iv : Interval) (completed : Date) : TaskDates :=
-  let placement := jump completed iv 1
+def place (dates : TaskDates) (placement : Date) : TaskDates :=
   match dates.sched, dates.due with
-  | some sched, some due => ⟨some placement, some (addDays placement (toDays due - toDays sched))⟩
+  | some sched, some due =>
+    ⟨some placement, some (addDays placement (max 0 (toDays due - toDays sched)))⟩
   | none, some _ => ⟨none, some placement⟩
   | _, none => ⟨some placement, none⟩
 
-def advance (dates : TaskDates) (rule : Rule) (today : Date) : TaskDates :=
+def newPlacement (dates : TaskDates) (rule : Rule) (today : Date) : Date :=
   match rule, dates.placement with
-  | .every iv, some placement =>
-    let steps := stepsToReach placement iv today
-    ⟨dates.sched.map (jump · iv steps), dates.due.map (jump · iv steps)⟩
-  | .every iv, none => fromCompletion dates iv today
-  | .after iv, _ => fromCompletion dates iv today
+  | .every iv, some placement => jump placement iv (stepsToReach placement iv today)
+  | .every iv, none => jump today iv 1
+  | .after iv, _ => jump today iv 1
+
+def advance (dates : TaskDates) (rule : Rule) (today : Date) : TaskDates :=
+  place dates (newPlacement dates rule today)
 
 def IsDayUnit (u : TimeUnit) : Prop := u = .day ∨ u = .week
 
@@ -119,21 +120,20 @@ theorem ceil_facts (behind step : Int) (hs : 0 < step) :
     rw [Int.sub_mul]
     omega
 
+theorem place_placement (dates : TaskDates) (placement : Date) :
+    (place dates placement).placement = some placement := by
+  unfold place
+  cases dates.sched <;> cases dates.due <;> simp [TaskDates.placement, Option.or]
+
+theorem advance_placement (dates : TaskDates) (rule : Rule) (today : Date) :
+    (advance dates rule today).placement = some (newPlacement dates rule today) :=
+  place_placement _ _
+
 theorem advance_every_placement (dates : TaskDates) (iv : Interval) (today p : Date)
     (hp : dates.placement = some p) :
     (advance dates (.every iv) today).placement = some (jump p iv (stepsToReach p iv today)) := by
-  unfold advance
-  rw [hp]
-  simp only [TaskDates.placement] at hp ⊢
-  cases hs : dates.sched <;> cases hd : dates.due <;> simp_all [Option.or]
-
-theorem advance_every_shifts_both (dates : TaskDates) (iv : Interval) (today p : Date)
-    (hp : dates.placement = some p) :
-    advance dates (.every iv) today =
-      ⟨dates.sched.map (jump · iv (stepsToReach p iv today)),
-       dates.due.map (jump · iv (stepsToReach p iv today))⟩ := by
-  unfold advance
-  rw [hp]
+  rw [advance_placement]
+  simp [newPlacement, hp]
 
 theorem steps_at_least_one (p : Date) (iv : Interval) (today : Date) (hc : 0 < iv.count) :
     1 ≤ stepsToReach p iv today := by
@@ -226,41 +226,10 @@ theorem month_first_step (p : Date) (iv : Interval) (today : Date)
       rw [hj.1]
       omega
 
-theorem day_gap_preserved (dates : TaskDates) (iv : Interval) (today s d : Date)
-    (hu : IsDayUnit iv.unit) (hs : dates.sched = some s) (hd : dates.due = some d) :
-    let k := stepsToReach s iv today
-    advance dates (.every iv) today =
-        ⟨some (ofDays (toDays s + k * dayStep iv)), some (ofDays (toDays d + k * dayStep iv))⟩ ∧
-      (toDays d + k * dayStep iv) - (toDays s + k * dayStep iv) = toDays d - toDays s := by
-  intro k
-  have hp : dates.placement = some s := by simp [TaskDates.placement, hs, Option.or]
-  refine ⟨?_, by omega⟩
-  rw [advance_every_shifts_both dates iv today s hp, hs, hd]
-  simp [jump_day _ _ _ hu, k]
-
-theorem month_gap_in_months_preserved (dates : TaskDates) (iv : Interval) (today s d : Date)
-    (hu : IsMonthUnit iv.unit) (hs : dates.sched = some s) (hd : dates.due = some d)
-    (s' d' : Date) (hr : advance dates (.every iv) today = ⟨some s', some d'⟩) :
-    monthIndex d' - monthIndex s' = monthIndex d - monthIndex s ∧
-      s'.d ≤ s.d ∧ d'.d ≤ d.d := by
-  have hp : dates.placement = some s := by simp [TaskDates.placement, hs, Option.or]
-  rw [advance_every_shifts_both dates iv today s hp, hs, hd] at hr
-  simp only [Option.map_some, TaskDates.mk.injEq, Option.some.injEq] at hr
-  rcases hr with ⟨rfl, rfl⟩
-  have h1 := jump_month_index s iv (stepsToReach s iv today) hu
-  have h2 := jump_month_index d iv (stepsToReach s iv today) hu
-  refine ⟨by omega, ?_, ?_⟩ <;>
-    rcases hu with hu | hu <;> simp only [jump, hu] <;> exact Int.min_le_left _ _
-
-theorem month_day_gap_not_preserved :
-    advance ⟨some ⟨2026, 1, 30⟩, some ⟨2026, 1, 31⟩⟩ (.every ⟨1, .month⟩) ⟨2026, 1, 30⟩ =
-      ⟨some ⟨2026, 2, 28⟩, some ⟨2026, 2, 28⟩⟩ := by
-  decide
-
 theorem after_takes_one_step (dates : TaskDates) (iv : Interval) (today : Date) :
     (advance dates (.after iv) today).placement = some (jump today iv 1) := by
-  unfold advance fromCompletion
-  cases dates.sched <;> cases dates.due <;> simp [TaskDates.placement, Option.or]
+  rw [advance_placement]
+  rfl
 
 theorem after_reaches_today (iv : Interval) (today : Date) (hc : 0 < iv.count)
     (ht : 1 ≤ today.m ∧ today.m ≤ 12) :
@@ -274,15 +243,85 @@ theorem after_reaches_today (iv : Interval) (today : Date) (hc : 0 < iv.count)
   apply not_before_of_index_gt _ _ ⟨hj.2.1, hj.2.2⟩ ht
   omega
 
-theorem after_gap_preserved (dates : TaskDates) (iv : Interval) (today s d : Date)
-    (hs : dates.sched = some s) (hd : dates.due = some d) :
-    advance dates (.after iv) today =
-      ⟨some (jump today iv 1), some (addDays (jump today iv 1) (toDays d - toDays s))⟩ := by
-  simp [advance, fromCompletion, hs, hd]
-
 theorem every_without_dates (dates : TaskDates) (iv : Interval) (today : Date)
     (hs : dates.sched = none) (hd : dates.due = none) :
     advance dates (.every iv) today = ⟨some (jump today iv 1), none⟩ := by
-  simp [advance, fromCompletion, TaskDates.placement, hs, hd, Option.or]
+  simp [advance, place, newPlacement, TaskDates.placement, hs, hd, Option.or]
+
+theorem due_only_moves_due (dates : TaskDates) (rule : Rule) (today : Date)
+    (hs : dates.sched = none) (hd : dates.due ≠ none) :
+    advance dates rule today = ⟨none, some (newPlacement dates rule today)⟩ := by
+  cases h : dates.due with
+  | none => exact absurd h hd
+  | some d => simp [advance, place, hs, h]
+
+theorem gap_clamped (dates : TaskDates) (rule : Rule) (today s d : Date)
+    (hs : dates.sched = some s) (hd : dates.due = some d) :
+    advance dates rule today =
+      ⟨some (newPlacement dates rule today),
+       some (addDays (newPlacement dates rule today) (max 0 (toDays d - toDays s)))⟩ ∧
+      0 ≤ max 0 (toDays d - toDays s) := by
+  refine ⟨?_, by omega⟩
+  simp [advance, place, hs, hd]
+
+theorem gap_in_days (dates : TaskDates) (rule : Rule) (today s d s' d' : Date)
+    (hs : dates.sched = some s) (hd : dates.due = some d)
+    (hr : advance dates rule today = ⟨some s', some d'⟩)
+    (hrange : toDays minDate ≤ toDays s' + max 0 (toDays d - toDays s) ∧
+      toDays s' + max 0 (toDays d - toDays s) ≤ toDays maxDate) :
+    toDays d' - toDays s' = max 0 (toDays d - toDays s) ∧ toDays s' ≤ toDays d' := by
+  rw [(gap_clamped dates rule today s d hs hd).1] at hr
+  simp only [TaskDates.mk.injEq, Option.some.injEq] at hr
+  obtain ⟨rfl, rfl⟩ := hr
+  have := toDays_ofDays_in_range _ hrange
+  simp only [addDays]
+  omega
+
+theorem every_day_invariant (dates : TaskDates) (iv : Interval) (today s d s' d' : Date)
+    (hu : IsDayUnit iv.unit) (hc : 0 < iv.count)
+    (hs : dates.sched = some s) (hd : dates.due = some d)
+    (hr : advance dates (.every iv) today = ⟨some s', some d'⟩)
+    (hrange : toDays minDate ≤ toDays s + stepsToReach s iv today * dayStep iv ∧
+      toDays s + stepsToReach s iv today * dayStep iv + max 0 (toDays d - toDays s) ≤
+        toDays maxDate) :
+    toDays today ≤ toDays s' ∧ toDays s' ≤ toDays d' ∧
+      toDays d' - toDays s' = max 0 (toDays d - toDays s) := by
+  have hp : dates.placement = some s := by simp [TaskDates.placement, hs, Option.or]
+  have hpl := advance_every_placement dates iv today s hp
+  rw [hr] at hpl
+  simp only [TaskDates.placement, Option.some_or, Option.some.injEq] at hpl
+  have hs' : toDays s' = toDays s + stepsToReach s iv today * dayStep iv := by
+    rw [hpl, jump_day _ _ _ hu]
+    exact toDays_ofDays_in_range _ ⟨hrange.1, by omega⟩
+  have hreach := day_reaches_today s iv today hu hc
+  have hgap := gap_in_days dates (.every iv) today s d s' d' hs hd hr (by omega)
+  omega
+
+theorem every_month_invariant (dates : TaskDates) (iv : Interval) (today s d s' d' : Date)
+    (hu : IsMonthUnit iv.unit) (hc : 0 < iv.count) (ht : 1 ≤ today.m ∧ today.m ≤ 12)
+    (hs : dates.sched = some s) (hd : dates.due = some d)
+    (hr : advance dates (.every iv) today = ⟨some s', some d'⟩)
+    (hrange : toDays minDate ≤ toDays s' + max 0 (toDays d - toDays s) ∧
+      toDays s' + max 0 (toDays d - toDays s) ≤ toDays maxDate) :
+    before s' today = false ∧ toDays s' ≤ toDays d' ∧
+      toDays d' - toDays s' = max 0 (toDays d - toDays s) := by
+  have hp : dates.placement = some s := by simp [TaskDates.placement, hs, Option.or]
+  have hpl := advance_every_placement dates iv today s hp
+  rw [hr] at hpl
+  simp only [TaskDates.placement, Option.some_or, Option.some.injEq] at hpl
+  have hgap := gap_in_days dates (.every iv) today s d s' d' hs hd hr hrange
+  refine ⟨?_, hgap.2, hgap.1⟩
+  rw [hpl]
+  exact month_reaches_today s iv today hu hc ht
+
+theorem deferred_task_is_healed :
+    advance ⟨some ⟨2026, 11, 30⟩, some ⟨2026, 11, 20⟩⟩ (.every ⟨1, .week⟩) ⟨2026, 12, 1⟩ =
+      ⟨some ⟨2026, 12, 7⟩, some ⟨2026, 12, 7⟩⟩ := by
+  decide
+
+theorem month_step_keeps_day_gap :
+    advance ⟨some ⟨2026, 1, 30⟩, some ⟨2026, 1, 31⟩⟩ (.every ⟨1, .month⟩) ⟨2026, 1, 30⟩ =
+      ⟨some ⟨2026, 2, 28⟩, some ⟨2026, 3, 1⟩⟩ := by
+  decide
 
 end Strata
