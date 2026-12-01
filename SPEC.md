@@ -251,3 +251,9 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
 * **Upcoming:** all open tasks placed after today, grouped by date, with no horizon.
 * **Agenda sections are a partition:** every open task is in exactly one of Overdue, Today, Upcoming or Inbox; done and cancelled tasks are in none. Overdue wins over placement (a task past `due` is Overdue even if `sched` is in the future).
 * **Dates library:** `jiff` civil dates.
+* **Natural-language dates** (case-insensitive; full names like `monday`, `december` accepted):
+  * `today`, `tomorrow`, ISO `YYYY-MM-DD`.
+  * A weekday (`tue`) is the first such day after today (1–7 days ahead). `next tue` means the same.
+  * `dec 5` is the next Dec 5 on or after today.
+  * `+3d` / `+2w` / `+1m` / `+1y` count from today, with the month-end clamp above.
+  * `every mon` writes `@every(1w)` and schedules the next Monday; `every 2w` writes `@every(2w)` and keeps an existing `sched`, else schedules today; `after 1w` writes `@after(1w)`.
