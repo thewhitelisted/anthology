@@ -3,9 +3,16 @@ use std::ops::{Deref, Range};
 
 use ropey::Rope;
 
-use crate::error::{InvalidUtf8, PositionError, RangeError, TransactionError};
+use crate::error::{InvalidUtf8, PositionError, RangeError, ReplaceRangesError, TransactionError};
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";
+
+pub fn strip_bom(file_bytes: &[u8]) -> (usize, &[u8]) {
+    match file_bytes.strip_prefix(BOM) {
+        Some(text_bytes) => (BOM.len(), text_bytes),
+        None => (0, file_bytes),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineEnding {
@@ -70,6 +77,10 @@ impl ReadOnlyText {
     pub fn error(&self) -> InvalidUtf8 {
         self.error
     }
+
+    pub fn bom_len(&self) -> usize {
+        strip_bom(&self.bytes).0
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +107,7 @@ impl RecordedEdit {
 
 #[derive(Debug, Clone)]
 struct UndoUnit {
+    revision: u64,
     edits: Vec<RecordedEdit>,
     format_before: Format,
     format_after: Format,
@@ -107,18 +119,18 @@ pub struct TextBuffer {
     format: Format,
     undo: Vec<UndoUnit>,
     redo: Vec<UndoUnit>,
+    next_revision: u64,
+    saved_revision: u64,
 }
 
-fn decode(bytes: &[u8]) -> Result<(bool, &str), InvalidUtf8> {
-    let (bom, body) = match bytes.strip_prefix(BOM) {
-        Some(body) => (true, body),
-        None => (false, bytes),
-    };
-    let body_start = bytes.len() - body.len();
-    std::str::from_utf8(body)
-        .map(|text| (bom, text))
+const LOADED_REVISION: u64 = 0;
+
+fn decode(file_bytes: &[u8]) -> Result<(bool, &str), InvalidUtf8> {
+    let (bom_len, text_bytes) = strip_bom(file_bytes);
+    std::str::from_utf8(text_bytes)
+        .map(|text| (bom_len > 0, text))
         .map_err(|error| InvalidUtf8 {
-            offset: body_start + error.valid_up_to(),
+            file_offset: bom_len + error.valid_up_to(),
         })
 }
 
@@ -202,6 +214,8 @@ impl TextBuffer {
                 },
                 undo: Vec::new(),
                 redo: Vec::new(),
+                next_revision: LOADED_REVISION + 1,
+                saved_revision: LOADED_REVISION,
             }),
             Err(error) => Loaded::ReadOnly(ReadOnlyText { bytes, error }),
         }
@@ -237,8 +251,22 @@ impl TextBuffer {
         self.rope.len_bytes() == 0
     }
 
-    pub fn has_bom(&self) -> bool {
-        self.format.bom
+    pub fn bom_len(&self) -> usize {
+        if self.format.bom { BOM.len() } else { 0 }
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.undo
+            .last()
+            .map_or(LOADED_REVISION, |unit| unit.revision)
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.saved_revision = self.revision();
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.revision() != self.saved_revision
     }
 
     pub fn line_ending(&self) -> LineEnding {
@@ -288,17 +316,20 @@ impl TextBuffer {
         if !self.is_char_boundary(offset) {
             return Err(PositionError::NotCharBoundary { offset });
         }
+        if offset > 0
+            && offset < len
+            && self.rope.byte(offset - 1) == b'\r'
+            && self.rope.byte(offset) == b'\n'
+        {
+            return Err(PositionError::InsideLineBreak { offset });
+        }
         let line = self.rope.byte_to_line(offset);
         Ok((line, offset - self.rope.line_to_byte(line)))
     }
 
     pub fn offset(&self, line: usize, column: usize) -> Result<usize, PositionError> {
-        let range = self.line_range(line)?;
-        let max = if line + 1 == self.line_count() {
-            range.len()
-        } else {
-            range.len() - 1
-        };
+        let range = self.line_content_range(line)?;
+        let max = range.len();
         if column > max {
             return Err(PositionError::ColumnOutOfBounds { line, column, max });
         }
@@ -310,14 +341,12 @@ impl TextBuffer {
     }
 
     pub fn group<R>(&mut self, build: impl FnOnce(&mut Group<'_>) -> R) -> R {
-        let format = self.format;
+        let format_before = self.format;
         let mut group = Group {
             buffer: self,
-            unit: UndoUnit {
-                edits: Vec::new(),
-                format_before: format,
-                format_after: format,
-            },
+            edits: Vec::new(),
+            format_before,
+            format_changed: false,
         };
         build(&mut group)
     }
@@ -330,8 +359,15 @@ impl TextBuffer {
         self.group(|group| group.insert_newline(at))
     }
 
-    pub fn reload(&mut self, bytes: &[u8]) -> Result<Vec<AppliedEdit>, InvalidUtf8> {
-        self.group(|group| group.reload(bytes))
+    pub fn replace_ranges(
+        &mut self,
+        edits: &[Edit],
+    ) -> Result<Vec<AppliedEdit>, ReplaceRangesError> {
+        self.group(|group| group.replace_ranges(edits))
+    }
+
+    pub fn reload(&mut self, file_bytes: &[u8]) -> Result<Vec<AppliedEdit>, InvalidUtf8> {
+        self.group(|group| group.reload(file_bytes))
     }
 
     pub fn undo(&mut self) -> Option<Vec<AppliedEdit>> {
@@ -386,14 +422,16 @@ impl TextBuffer {
 
 pub struct Group<'a> {
     buffer: &'a mut TextBuffer,
-    unit: UndoUnit,
+    edits: Vec<RecordedEdit>,
+    format_before: Format,
+    format_changed: bool,
 }
 
 impl Group<'_> {
     pub fn apply(&mut self, edits: &[Edit]) -> Result<Vec<AppliedEdit>, TransactionError> {
         let recorded = self.buffer.apply_atomically(edits)?;
         let applied = recorded.iter().map(RecordedEdit::applied).collect();
-        self.unit.edits.extend(recorded);
+        self.edits.extend(recorded);
         Ok(applied)
     }
 
@@ -402,18 +440,48 @@ impl Group<'_> {
         self.apply(&[Edit::new(at..at, line_break)])
     }
 
-    pub fn reload(&mut self, bytes: &[u8]) -> Result<Vec<AppliedEdit>, InvalidUtf8> {
-        let (bom, text) = decode(bytes)?;
-        let edits: Vec<Edit> = changed_middle(&self.buffer.text(), text)
-            .into_iter()
-            .collect();
-        let applied = self.apply(&edits).expect(
-            "changed_middle yields one in-bounds range on char boundaries of the current text",
-        );
-        self.buffer.format = Format {
-            bom,
-            line_ending: LineEnding::of_first_line_break(text),
+    pub fn replace_ranges(
+        &mut self,
+        edits: &[Edit],
+    ) -> Result<Vec<AppliedEdit>, ReplaceRangesError> {
+        let mut previous_end = 0;
+        for (index, edit) in edits.iter().enumerate() {
+            check_range(&self.buffer.rope, &edit.range)
+                .map_err(|reason| TransactionError { index, reason })?;
+            if edit.range.start < previous_end {
+                return Err(ReplaceRangesError::Overlapping {
+                    index,
+                    start: edit.range.start,
+                    previous_end,
+                });
+            }
+            previous_end = edit.range.end;
+        }
+        let back_to_front: Vec<Edit> = edits.iter().rev().cloned().collect();
+        Ok(self.apply(&back_to_front).expect(
+            "sorted, non-overlapping ranges valid in the pre-edit text stay valid when applied back to front",
+        ))
+    }
+
+    pub fn reload(&mut self, file_bytes: &[u8]) -> Result<Vec<AppliedEdit>, InvalidUtf8> {
+        let (bom, text) = decode(file_bytes)?;
+        if file_bytes == self.buffer.to_bytes() {
+            return Ok(Vec::new());
+        }
+        let applied = match changed_middle(&self.buffer.text(), text) {
+            Some(edit) => {
+                let applied = self.apply(&[edit]).expect(
+                    "changed_middle yields one in-bounds range on char boundaries of the current text",
+                );
+                self.buffer.format.line_ending = LineEnding::of_first_line_break(text);
+                applied
+            }
+            None => Vec::new(),
         };
+        if self.buffer.format.bom != bom {
+            self.buffer.format.bom = bom;
+            self.format_changed = true;
+        }
         Ok(applied)
     }
 }
@@ -428,15 +496,17 @@ impl Deref for Group<'_> {
 
 impl Drop for Group<'_> {
     fn drop(&mut self) {
-        let format_after = self.buffer.format;
-        let unit = UndoUnit {
-            edits: mem::take(&mut self.unit.edits),
-            format_before: self.unit.format_before,
-            format_after,
-        };
-        if !unit.edits.is_empty() || unit.format_before != unit.format_after {
-            self.buffer.undo.push(unit);
-            self.buffer.redo.clear();
+        if self.edits.is_empty() && !self.format_changed {
+            return;
         }
+        let revision = self.buffer.next_revision;
+        self.buffer.next_revision += 1;
+        self.buffer.undo.push(UndoUnit {
+            revision,
+            edits: mem::take(&mut self.edits),
+            format_before: self.format_before,
+            format_after: self.buffer.format,
+        });
+        self.buffer.redo.clear();
     }
 }

@@ -2,7 +2,8 @@ use std::ops::Range;
 
 use proptest::prelude::*;
 use strata_text::{
-    AppliedEdit, Edit, InvalidUtf8, LineEnding, Loaded, RangeError, TextBuffer, TransactionError,
+    AppliedEdit, Edit, InvalidUtf8, LineEnding, Loaded, PositionError, RangeError,
+    ReplaceRangesError, TextBuffer, TransactionError, strip_bom,
 };
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";
@@ -26,10 +27,18 @@ impl ModelState {
 }
 
 #[derive(Debug, Clone)]
+struct Version {
+    state: ModelState,
+    id: u64,
+}
+
+#[derive(Debug, Clone)]
 struct Model {
-    current: ModelState,
-    undo: Vec<ModelState>,
-    redo: Vec<ModelState>,
+    current: Version,
+    undo: Vec<Version>,
+    redo: Vec<Version>,
+    versions_created: u64,
+    saved_id: u64,
 }
 
 fn model_line_ending(text: &str) -> LineEnding {
@@ -51,7 +60,7 @@ fn model_decode(bytes: &[u8]) -> Result<ModelState, InvalidUtf8> {
             text,
         }),
         Err(error) => Err(InvalidUtf8 {
-            offset: skipped + error.utf8_error().valid_up_to(),
+            file_offset: skipped + error.utf8_error().valid_up_to(),
         }),
     }
 }
@@ -78,17 +87,47 @@ fn model_check(text: &str, range: &Range<usize>) -> Result<(), RangeError> {
     }
 }
 
+fn model_replace_ranges(text: &str, edits: &[Edit]) -> Result<String, ReplaceRangesError> {
+    let mut previous_end = 0;
+    for (index, edit) in edits.iter().enumerate() {
+        model_check(text, &edit.range).map_err(|reason| TransactionError { index, reason })?;
+        if edit.range.start < previous_end {
+            return Err(ReplaceRangesError::Overlapping {
+                index,
+                start: edit.range.start,
+                previous_end,
+            });
+        }
+        previous_end = edit.range.end;
+    }
+    let mut result = String::new();
+    let mut copied_up_to = 0;
+    for edit in edits {
+        result.push_str(&text[copied_up_to..edit.range.start]);
+        result.push_str(&edit.text);
+        copied_up_to = edit.range.end;
+    }
+    result.push_str(&text[copied_up_to..]);
+    Ok(result)
+}
+
 impl Model {
     fn new(state: ModelState) -> Self {
         Model {
-            current: state,
+            current: Version { state, id: 0 },
             undo: Vec::new(),
             redo: Vec::new(),
+            versions_created: 0,
+            saved_id: 0,
         }
     }
 
+    fn is_dirty(&self) -> bool {
+        self.current.id != self.saved_id
+    }
+
     fn edited(&self, edits: &[Edit]) -> Result<String, TransactionError> {
-        let mut text = self.current.text.clone();
+        let mut text = self.current.state.text.clone();
         for (index, edit) in edits.iter().enumerate() {
             model_check(&text, &edit.range).map_err(|reason| TransactionError { index, reason })?;
             text.replace_range(edit.range.clone(), &edit.text);
@@ -113,34 +152,42 @@ impl Model {
                 }
                 None => Outcome::Stepped(false),
             },
+            Operation::MarkSaved => {
+                self.saved_id = self.current.id;
+                Outcome::Stepped(true)
+            }
             Operation::Step(step) => {
-                let before = self.current.clone();
-                let (outcome, edited) = self.step(step);
-                self.record_unit(before, edited);
+                let before = self.current.state.clone();
+                let (outcome, changed) = self.step(step);
+                self.finish_unit(before, changed);
                 outcome
             }
             Operation::Group(steps) => {
-                let before = self.current.clone();
-                let mut edited = false;
+                let before = self.current.state.clone();
+                let mut changed = false;
                 let outcomes = steps
                     .iter()
                     .map(|step| {
-                        let (outcome, step_edited) = self.step(step);
-                        edited |= step_edited;
+                        let (outcome, step_changed) = self.step(step);
+                        changed |= step_changed;
                         outcome
                     })
                     .collect();
-                self.record_unit(before, edited);
+                self.finish_unit(before, changed);
                 Outcome::Group(outcomes)
             }
         }
     }
 
-    fn record_unit(&mut self, before: ModelState, edited: bool) {
-        let format_changed =
-            before.bom != self.current.bom || before.line_ending != self.current.line_ending;
-        if edited || format_changed {
-            self.undo.push(before);
+    fn finish_unit(&mut self, before: ModelState, changed: bool) {
+        if changed {
+            self.versions_created += 1;
+            let previous = Version {
+                state: before,
+                id: self.current.id,
+            };
+            self.current.id = self.versions_created;
+            self.undo.push(previous);
             self.redo.clear();
         }
     }
@@ -149,26 +196,41 @@ impl Model {
         match step {
             Step::Apply(edits) => match self.edited(edits) {
                 Ok(text) => {
-                    self.current.text = text;
+                    self.current.state.text = text;
                     (Outcome::Applied(Ok(())), !edits.is_empty())
                 }
                 Err(error) => (Outcome::Applied(Err(error)), false),
             },
             Step::InsertNewline(at) => {
-                let line_break = self.current.line_ending.as_str();
+                let line_break = self.current.state.line_ending.as_str();
                 match self.edited(&[Edit::new(*at..*at, line_break)]) {
                     Ok(text) => {
-                        self.current.text = text;
+                        self.current.state.text = text;
                         (Outcome::Applied(Ok(())), true)
                     }
                     Err(error) => (Outcome::Applied(Err(error)), false),
                 }
             }
+            Step::ReplaceRanges(edits) => {
+                match model_replace_ranges(&self.current.state.text, edits) {
+                    Ok(text) => {
+                        self.current.state.text = text;
+                        (Outcome::ReplacedRanges(Ok(())), !edits.is_empty())
+                    }
+                    Err(error) => (Outcome::ReplacedRanges(Err(error)), false),
+                }
+            }
+            Step::ReloadOwnBytes => self.step(&Step::Reload(self.current.state.bytes())),
             Step::Reload(bytes) => match model_decode(bytes) {
-                Ok(state) => {
-                    let text_changed = state.text != self.current.text;
-                    self.current = state;
-                    (Outcome::Reloaded(Ok(())), text_changed)
+                Ok(mut reloaded) => {
+                    if bytes[..] == self.current.state.bytes()[..] {
+                        return (Outcome::Reloaded(Ok(())), false);
+                    }
+                    if reloaded.text == self.current.state.text {
+                        reloaded.line_ending = self.current.state.line_ending;
+                    }
+                    self.current.state = reloaded;
+                    (Outcome::Reloaded(Ok(())), true)
                 }
                 Err(error) => (Outcome::Reloaded(Err(error)), false),
             },
@@ -180,7 +242,9 @@ impl Model {
 enum Step {
     Apply(Vec<Edit>),
     InsertNewline(usize),
+    ReplaceRanges(Vec<Edit>),
     Reload(Vec<u8>),
+    ReloadOwnBytes,
 }
 
 #[derive(Debug, Clone)]
@@ -189,11 +253,13 @@ enum Operation {
     Group(Vec<Step>),
     Undo,
     Redo,
+    MarkSaved,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Outcome {
     Applied(Result<(), TransactionError>),
+    ReplacedRanges(Result<(), ReplaceRangesError>),
     Reloaded(Result<(), InvalidUtf8>),
     Stepped(bool),
     Group(Vec<Outcome>),
@@ -203,7 +269,14 @@ fn run_buffer_step(buffer: &mut strata_text::Group<'_>, step: &Step) -> Outcome 
     match step {
         Step::Apply(edits) => Outcome::Applied(buffer.apply(edits).map(drop)),
         Step::InsertNewline(at) => Outcome::Applied(buffer.insert_newline(*at).map(drop)),
+        Step::ReplaceRanges(edits) => {
+            Outcome::ReplacedRanges(buffer.replace_ranges(edits).map(drop))
+        }
         Step::Reload(bytes) => Outcome::Reloaded(buffer.reload(bytes).map(drop)),
+        Step::ReloadOwnBytes => {
+            let own_bytes = buffer.to_bytes();
+            Outcome::Reloaded(buffer.reload(&own_bytes).map(drop))
+        }
     }
 }
 
@@ -211,6 +284,10 @@ fn run_buffer(buffer: &mut TextBuffer, operation: &Operation) -> Outcome {
     match operation {
         Operation::Undo => Outcome::Stepped(buffer.undo().is_some()),
         Operation::Redo => Outcome::Stepped(buffer.redo().is_some()),
+        Operation::MarkSaved => {
+            buffer.mark_saved();
+            Outcome::Stepped(true)
+        }
         Operation::Step(step) => buffer.group(|group| run_buffer_step(group, step)),
         Operation::Group(steps) => buffer.group(|group| {
             Outcome::Group(
@@ -267,11 +344,26 @@ fn edit_strategy() -> impl Strategy<Value = Edit> {
         })
 }
 
+fn replace_ranges_strategy() -> impl Strategy<Value = Vec<Edit>> {
+    (
+        prop::collection::vec(edit_strategy(), 0..4),
+        prop::bool::weighted(0.8),
+    )
+        .prop_map(|(mut edits, sorted)| {
+            if sorted {
+                edits.sort_by_key(|edit| (edit.range.start, edit.range.end));
+            }
+            edits
+        })
+}
+
 fn step_strategy() -> impl Strategy<Value = Step> {
     prop_oneof![
         6 => prop::collection::vec(edit_strategy(), 0..4).prop_map(Step::Apply),
         1 => (0usize..40).prop_map(Step::InsertNewline),
+        2 => replace_ranges_strategy().prop_map(Step::ReplaceRanges),
         1 => reload_bytes_strategy().prop_map(Step::Reload),
+        1 => Just(Step::ReloadOwnBytes),
     ]
 }
 
@@ -281,6 +373,7 @@ fn operation_strategy() -> impl Strategy<Value = Operation> {
         1 => prop::collection::vec(step_strategy(), 0..4).prop_map(Operation::Group),
         3 => Just(Operation::Undo),
         2 => Just(Operation::Redo),
+        1 => Just(Operation::MarkSaved),
     ]
 }
 
@@ -296,12 +389,14 @@ fn with_bom(text: &str) -> Vec<u8> {
 }
 
 fn assert_matches_model(buffer: &TextBuffer, model: &Model) {
-    assert_eq!(buffer.to_bytes(), model.current.bytes());
-    assert_eq!(buffer.text(), model.current.text);
-    assert_eq!(buffer.has_bom(), model.current.bom);
-    assert_eq!(buffer.line_ending(), model.current.line_ending);
+    let state = &model.current.state;
+    assert_eq!(buffer.to_bytes(), state.bytes());
+    assert_eq!(buffer.text(), state.text);
+    assert_eq!(buffer.bom_len(), if state.bom { 3 } else { 0 });
+    assert_eq!(buffer.line_ending(), state.line_ending);
     assert_eq!(buffer.can_undo(), !model.undo.is_empty());
     assert_eq!(buffer.can_redo(), !model.redo.is_empty());
+    assert_eq!(buffer.is_dirty(), model.is_dirty());
 }
 
 fn model_common_prefix(old: &str, new: &str) -> usize {
@@ -333,25 +428,41 @@ proptest! {
         let mut buffer = editable(initial.clone());
         let mut model = Model::new(model_decode(&initial).unwrap());
         assert_matches_model(&buffer, &model);
+        let mut highest_revision = buffer.revision();
+        let mut revision_of_version = std::collections::HashMap::from([(model.current.id, buffer.revision())]);
         for operation in &operations {
+            let revision_before = buffer.revision();
+            let created_before = model.versions_created;
             let actual = run_buffer(&mut buffer, operation);
             let expected = model.run(operation);
             prop_assert_eq!(actual, expected, "{:?}", operation);
             assert_matches_model(&buffer, &model);
+            if model.versions_created > created_before {
+                prop_assert!(buffer.revision() > highest_revision, "{:?}", operation);
+                highest_revision = buffer.revision();
+                revision_of_version.insert(model.current.id, buffer.revision());
+            } else if !matches!(operation, Operation::Undo | Operation::Redo) {
+                prop_assert_eq!(buffer.revision(), revision_before, "{:?}", operation);
+            }
+            prop_assert_eq!(revision_of_version.get(&model.current.id), Some(&buffer.revision()));
         }
     }
 
     #[test]
-    fn undoing_everything_restores_the_original_bytes(
+    fn undoing_everything_restores_the_original_bytes_and_clean_state(
         initial in file_strategy(),
         operations in prop::collection::vec(operation_strategy(), 0..30),
     ) {
         let mut buffer = editable(initial.clone());
+        let never_marked_saved = !operations.iter().any(|operation| matches!(operation, Operation::MarkSaved));
         for operation in &operations {
             run_buffer(&mut buffer, operation);
         }
         while buffer.undo().is_some() {}
         prop_assert_eq!(buffer.to_bytes(), initial);
+        if never_marked_saved {
+            prop_assert!(!buffer.is_dirty());
+        }
     }
 
     #[test]
@@ -363,11 +474,18 @@ proptest! {
         for operation in &operations {
             run_buffer(&mut buffer, operation);
         }
-        let before = (buffer.to_bytes(), buffer.line_ending(), buffer.can_undo());
+        let snapshot = |buffer: &TextBuffer| (
+            buffer.to_bytes(),
+            buffer.line_ending(),
+            buffer.can_undo(),
+            buffer.revision(),
+            buffer.is_dirty(),
+        );
+        let before = snapshot(&buffer);
         if buffer.undo().is_some() {
             buffer.redo().unwrap();
         }
-        prop_assert_eq!((buffer.to_bytes(), buffer.line_ending(), buffer.can_undo()), before);
+        prop_assert_eq!(snapshot(&buffer), before);
     }
 
     #[test]
@@ -378,10 +496,18 @@ proptest! {
             prop::collection::vec(any::<u8>(), 0..64),
         ],
     ) {
+        let (bom_len, text_bytes) = strip_bom(&bytes);
+        prop_assert_eq!(&bytes[bom_len..], text_bytes);
         match TextBuffer::load(bytes.clone()) {
-            Loaded::Editable(buffer) => prop_assert_eq!(buffer.to_bytes(), bytes),
+            Loaded::Editable(buffer) => {
+                prop_assert_eq!(buffer.to_bytes(), bytes.clone());
+                prop_assert_eq!(buffer.bom_len(), bom_len);
+                prop_assert_eq!(buffer.text().into_bytes(), text_bytes.to_vec());
+                prop_assert!(!buffer.is_dirty());
+            }
             Loaded::ReadOnly(read_only) => {
                 prop_assert_eq!(read_only.bytes(), &bytes[..]);
+                prop_assert_eq!(read_only.bom_len(), bom_len);
                 prop_assert_eq!(read_only.error(), model_decode(&bytes).unwrap_err());
             }
         }
@@ -395,19 +521,36 @@ proptest! {
     ) {
         let mut buffer = editable(initial);
         let _ = buffer.apply(&edits);
-        let previous = (buffer.to_bytes(), buffer.line_ending());
+        let previous = (buffer.to_bytes(), buffer.line_ending(), buffer.revision());
         match buffer.reload(&reloaded) {
             Ok(_) => {
-                prop_assert_eq!(buffer.to_bytes(), reloaded);
-                if buffer.to_bytes() != previous.0 {
+                prop_assert_eq!(buffer.to_bytes(), reloaded.clone());
+                if reloaded != previous.0 {
+                    buffer.mark_saved();
                     buffer.undo().unwrap();
+                    prop_assert!(buffer.is_dirty());
                 }
             }
             Err(error) => {
                 prop_assert_eq!(error, model_decode(&reloaded).unwrap_err());
             }
         }
-        prop_assert_eq!((buffer.to_bytes(), buffer.line_ending()), previous);
+        prop_assert_eq!((buffer.to_bytes(), buffer.line_ending(), buffer.revision()), previous);
+    }
+
+    #[test]
+    fn reloading_own_bytes_is_a_no_op(
+        initial in file_strategy(),
+        operations in prop::collection::vec(operation_strategy(), 0..20),
+    ) {
+        let mut buffer = editable(initial);
+        for operation in &operations {
+            run_buffer(&mut buffer, operation);
+        }
+        let before = (buffer.revision(), buffer.is_dirty(), buffer.can_redo(), buffer.line_ending());
+        let own_bytes = buffer.to_bytes();
+        prop_assert_eq!(buffer.reload(&own_bytes), Ok(vec![]));
+        prop_assert_eq!((buffer.revision(), buffer.is_dirty(), buffer.can_redo(), buffer.line_ending()), before);
     }
 
     #[test]
@@ -443,12 +586,33 @@ proptest! {
     }
 
     #[test]
+    fn replace_ranges_reports_back_to_front_edits_in_pre_edit_coordinates(
+        initial in text_strategy(12),
+        edits in replace_ranges_strategy(),
+    ) {
+        let mut buffer = editable(with_bom(&initial));
+        if let Ok(applied) = buffer.replace_ranges(&edits) {
+            let expected: Vec<AppliedEdit> = edits
+                .iter()
+                .rev()
+                .map(|edit| AppliedEdit {
+                    replaced: edit.range.clone(),
+                    inserted: edit.range.start..edit.range.start + edit.text.len(),
+                })
+                .collect();
+            prop_assert_eq!(applied, expected);
+            prop_assert_eq!(buffer.can_undo(), !edits.is_empty());
+        }
+    }
+
+    #[test]
     fn position_queries_match_naive_line_scan(text in text_strategy(16)) {
         let buffer = editable(with_bom(&text));
         let line_starts: Vec<usize> = std::iter::once(0)
             .chain(text.match_indices('\n').map(|(index, _)| index + 1))
             .collect();
         prop_assert_eq!(buffer.line_count(), line_starts.len());
+        let mut content_lengths = Vec::new();
         for (line, &start) in line_starts.iter().enumerate() {
             let end = line_starts.get(line + 1).copied().unwrap_or(text.len());
             prop_assert_eq!(buffer.line_range(line), Ok(start..end));
@@ -457,15 +621,27 @@ proptest! {
                 .map(|rest| rest.strip_suffix('\r').unwrap_or(rest))
                 .unwrap_or(&text[start..end]);
             prop_assert_eq!(buffer.line_content_range(line), Ok(start..start + content.len()));
+            content_lengths.push(content.len());
         }
         for offset in 0..=text.len() + 2 {
             prop_assert_eq!(buffer.is_char_boundary(offset), text.is_char_boundary(offset));
             if text.is_char_boundary(offset) {
-                let line = line_starts.iter().rposition(|&start| start <= offset).unwrap();
-                let column = offset - line_starts[line];
-                prop_assert_eq!(buffer.line_column(offset), Ok((line, column)));
-                prop_assert_eq!(buffer.offset(line, column), Ok(offset));
+                let inside_crlf = text[..offset].ends_with('\r') && text[offset..].starts_with('\n');
+                if inside_crlf {
+                    prop_assert_eq!(buffer.line_column(offset), Err(PositionError::InsideLineBreak { offset }));
+                } else {
+                    let line = line_starts.iter().rposition(|&start| start <= offset).unwrap();
+                    let column = offset - line_starts[line];
+                    prop_assert_eq!(buffer.line_column(offset), Ok((line, column)));
+                    prop_assert_eq!(buffer.offset(line, column), Ok(offset));
+                }
             }
+        }
+        for (line, &content_len) in content_lengths.iter().enumerate() {
+            prop_assert_eq!(
+                buffer.offset(line, content_len + 1),
+                Err(PositionError::ColumnOutOfBounds { line, column: content_len + 1, max: content_len })
+            );
         }
     }
 }
