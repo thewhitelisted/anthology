@@ -264,5 +264,6 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
   * `today`, `tomorrow`, ISO `YYYY-MM-DD`.
   * A weekday (`tue`) is the first such day after today (1–7 days ahead). `next tue` means the same.
   * `dec 5` is the next Dec 5 on or after today.
+  * Day of month is 1–2 digits (`dec 5`, `dec 05`); `00` and 3+ digits are errors. `sept` is accepted alongside `sep`. These looser forms exist only in the popover parser; on-disk tokens stay strict ISO.
   * `+3d` / `+2w` / `+1m` / `+1y` count from today, with the month-end clamp above.
   * `every mon` writes `@every(1w)` and schedules the next Monday; `every 2w` writes `@every(2w)` and keeps an existing `sched`, else schedules today; `after 1w` writes `@after(1w)`.
