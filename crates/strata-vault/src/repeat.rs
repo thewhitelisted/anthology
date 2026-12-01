@@ -24,7 +24,7 @@ pub enum AdvanceError {
 
 impl fmt::Display for AdvanceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "advanced date would be after 9999-12-31")
+        write!(f, "date outside 0000-01-01..=9999-12-31")
     }
 }
 
@@ -32,7 +32,15 @@ impl std::error::Error for AdvanceError {}
 
 const CLAMP_PERIOD_MONTHS: i64 = 4800;
 
+pub(crate) fn in_canonical_range(date: Date) -> bool {
+    date.year() >= 0
+}
+
 pub fn advance(dates: TaskDates, rule: RepeatRule, today: Date) -> Result<TaskDates, AdvanceError> {
+    let inputs = [Some(today), dates.sched, dates.due];
+    if !inputs.into_iter().flatten().all(in_canonical_range) {
+        return Err(AdvanceError::OutOfRange);
+    }
     let placement = match (rule, dates.placement()) {
         (RepeatRule::Every(interval), Some(placement)) => {
             let steps = steps_to_reach(placement, interval, today)?;

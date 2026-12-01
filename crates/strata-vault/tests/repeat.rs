@@ -53,6 +53,18 @@ const INPUT_SPACE: &[(&str, &str)] = &[
         "matches_reference",
     ),
     ("random @after vs reference", "after_matches_reference"),
+    (
+        "years 0000..9999, Feb and month ends, counts up to 2000 m/y vs reference (clamps hundreds of steps out)",
+        "far_month_steps_match_reference",
+    ),
+    (
+        "clamp reached only after many steps: 2304-02-29 + 4y to 2504 (51 steps), 0301-06-30 + 16m to 0500-02-28 (149 steps, the exhaustive worst case)",
+        "table",
+    ),
+    (
+        "sched, due or today before 0000-01-01",
+        "inputs_before_year_zero_are_rejected",
+    ),
 ];
 
 #[test]
@@ -384,6 +396,62 @@ fn table() {
         ),
         (
             "after 1d",
+            "2026-12-10",
+            "2026-11-20",
+            "2026-12-01",
+            "2026-12-02",
+            "2026-12-02",
+        ),
+        (
+            "every 1w",
+            "2026-11-30",
+            "2026-11-20",
+            "2026-12-01",
+            "2026-12-07",
+            "2026-12-07",
+        ),
+        (
+            "every 4y",
+            "2304-02-29",
+            "-",
+            "2501-01-01",
+            "2504-02-28",
+            "-",
+        ),
+        (
+            "every 4y",
+            "0004-02-29",
+            "-",
+            "9990-01-01",
+            "9992-02-28",
+            "-",
+        ),
+        (
+            "every 400y",
+            "2000-02-29",
+            "-",
+            "9000-01-01",
+            "9200-02-29",
+            "-",
+        ),
+        (
+            "every 16m",
+            "0301-06-30",
+            "-",
+            "0500-02-01",
+            "0500-02-28",
+            "-",
+        ),
+        (
+            "every 16m",
+            "0000-01-31",
+            "-",
+            "9998-01-01",
+            "9998-09-30",
+            "-",
+        ),
+        (
+            "after 1d",
             "6159-12-27",
             "2001-08-30",
             "2026-12-01",
@@ -406,8 +474,8 @@ fn table() {
         };
         let got = advance(input, rule(r), d(today));
         assert_eq!(
-            got,
-            Ok(reference(input, rule(r), d(today))),
+            got.ok(),
+            reference(input, rule(r), d(today)),
             "{r} {sched} {due} {today}"
         );
         assert_eq!(
@@ -425,8 +493,31 @@ fn table() {
 fn error_message() {
     assert_eq!(
         AdvanceError::OutOfRange.to_string(),
-        "advanced date would be after 9999-12-31"
+        "date outside 0000-01-01..=9999-12-31"
     );
+}
+
+#[test]
+fn inputs_before_year_zero_are_rejected() {
+    let early = Date::new(-5, 1, 15).expect("jiff supports negative years");
+    let fine = d("2026-12-01");
+    for r in [
+        "every 1d", "every 1w", "every 1m", "every 1y", "after 1d", "after 1m",
+    ] {
+        for (sched, due, today) in [
+            (Some(early), None, fine),
+            (None, Some(early), fine),
+            (Some(fine), Some(early), fine),
+            (Some(fine), None, early),
+            (None, None, early),
+        ] {
+            assert_eq!(
+                advance(TaskDates { sched, due }, rule(r), today),
+                Err(AdvanceError::OutOfRange),
+                "{r} {sched:?} {due:?} {today}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -444,6 +535,7 @@ fn out_of_range() {
         ("after 1d", "9999-12-01", "9999-12-31", "9999-12-25"),
         ("every 1d", "9999-12-30", "9999-12-31", "9999-12-30"),
         ("every 1m", "9999-11-01", "9999-12-31", "9999-10-15"),
+        ("every 4y", "9996-02-29", "-", "9999-06-01"),
     ];
     for (r, sched, due, today) in cases {
         assert_eq!(
@@ -461,7 +553,7 @@ fn out_of_range() {
     }
 }
 
-fn one_step(date: Date, interval: Interval) -> Date {
+fn one_step(date: Date, interval: Interval) -> Option<Date> {
     let n = i64::from(interval.count.get());
     let span: Span = match interval.unit {
         Unit::Day => n.days(),
@@ -469,31 +561,26 @@ fn one_step(date: Date, interval: Interval) -> Date {
         Unit::Month => n.months(),
         Unit::Year => (12 * n).months(),
     };
-    date.checked_add(span)
-        .expect("test input is a valid fixture")
+    date.checked_add(span).ok()
 }
 
-fn reference(dates: TaskDates, rule: RepeatRule, today: Date) -> TaskDates {
+fn reference(dates: TaskDates, rule: RepeatRule, today: Date) -> Option<TaskDates> {
     let placed = match (rule, dates.placement()) {
         (RepeatRule::Every(iv), Some(placement)) => {
-            let mut cur = one_step(placement, iv);
+            let mut cur = one_step(placement, iv)?;
             while cur < today {
-                cur = one_step(cur, iv);
+                cur = one_step(cur, iv)?;
             }
             cur
         }
-        (RepeatRule::Every(iv) | RepeatRule::After(iv), _) => one_step(today, iv),
+        (RepeatRule::Every(iv) | RepeatRule::After(iv), _) => one_step(today, iv)?,
     };
-    match (dates.sched, dates.due) {
+    Some(match (dates.sched, dates.due) {
         (Some(s), Some(x)) => {
             let gap = if x > s { x - s } else { Span::new() };
             TaskDates {
                 sched: Some(placed),
-                due: Some(
-                    placed
-                        .checked_add(gap)
-                        .expect("generated dates stay far from 9999-12-31"),
-                ),
+                due: Some(placed.checked_add(gap).ok()?),
             }
         }
         (None, Some(_)) => TaskDates {
@@ -504,7 +591,7 @@ fn reference(dates: TaskDates, rule: RepeatRule, today: Date) -> TaskDates {
             sched: Some(placed),
             due: None,
         },
-    }
+    })
 }
 
 fn check_invariant(input: TaskDates, out: TaskDates, today: Date) -> Result<(), TestCaseError> {
@@ -583,7 +670,7 @@ proptest! {
     ) {
         let rule = RepeatRule::Every(iv);
         let out = advance(dates, rule, today);
-        prop_assert_eq!(out, Ok(reference(dates, rule, today)));
+        prop_assert_eq!(out.ok(), reference(dates, rule, today));
         check_invariant(dates, out.expect("in range"), today)?;
     }
 
@@ -591,7 +678,64 @@ proptest! {
     fn after_matches_reference(dates in dates(), today in boundary_date(), iv in interval()) {
         let rule = RepeatRule::After(iv);
         let out = advance(dates, rule, today);
-        prop_assert_eq!(out, Ok(reference(dates, rule, today)));
+        prop_assert_eq!(out.ok(), reference(dates, rule, today));
         check_invariant(dates, out.expect("in range"), today)?;
+    }
+}
+
+fn any_canonical_date() -> impl Strategy<Value = Date> {
+    (
+        0i16..=9999,
+        prop_oneof![Just(2i8), 1i8..=12],
+        prop_oneof![28i8..=31, 1i8..=31],
+    )
+        .prop_map(|(y, m, day)| {
+            let first = Date::new(y, m, 1).expect("valid year and month");
+            Date::new(y, m, day.min(first.days_in_month())).expect("clamped day")
+        })
+}
+
+fn far_month_interval() -> impl Strategy<Value = Interval> {
+    (
+        prop_oneof![
+            Just(1u32),
+            Just(2),
+            Just(3),
+            Just(4),
+            Just(6),
+            Just(8),
+            Just(16),
+            Just(48),
+            Just(100),
+            Just(400),
+            Just(401),
+            Just(1200),
+            1u32..=2000
+        ],
+        prop_oneof![Just(Unit::Month), Just(Unit::Year)],
+    )
+        .prop_map(|(n, unit)| Interval {
+            count: std::num::NonZeroU32::new(n).expect("positive"),
+            unit,
+        })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(1500))]
+
+    #[test]
+    fn far_month_steps_match_reference(
+        sched in any_canonical_date(),
+        due in proptest::option::of(any_canonical_date()),
+        today in any_canonical_date(),
+        iv in far_month_interval(),
+    ) {
+        let dates = TaskDates { sched: Some(sched), due };
+        let rule = RepeatRule::Every(iv);
+        let out = advance(dates, rule, today);
+        prop_assert_eq!(out.ok(), reference(dates, rule, today));
+        if let Ok(out) = out {
+            check_invariant(dates, out, today)?;
+        }
     }
 }
