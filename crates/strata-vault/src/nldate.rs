@@ -6,7 +6,7 @@ use jiff::civil::{Date, Weekday};
 use crate::dates::{
     DateError, Interval, IntervalError, RepeatRule, Unit, format_date, parse_date, parse_interval,
 };
-use crate::repeat::{AdvanceError, add_days, jump};
+use crate::repeat::{AdvanceError, add_days, in_canonical_range, jump};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NlOutcome {
@@ -60,7 +60,7 @@ impl fmt::Display for NlError {
             NlError::Date(err) => err.fmt(f),
             NlError::Interval(err) => err.fmt(f),
             NlError::TrailingInput(rest) => write!(f, "unexpected {rest:?} after the date"),
-            NlError::OutOfRange => write!(f, "date would be after 9999-12-31"),
+            NlError::OutOfRange => write!(f, "date outside 0000-01-01..=9999-12-31"),
         }
     }
 }
@@ -78,6 +78,9 @@ pub fn parse_nl_date(
     today: Date,
     existing_sched: Option<Date>,
 ) -> Result<NlOutcome, NlError> {
+    if !in_canonical_range(today) {
+        return Err(NlError::OutOfRange);
+    }
     let lowered = input.to_ascii_lowercase();
     let words: Vec<&str> = lowered.split_whitespace().collect();
     let (&first, rest) = words.split_first().ok_or(NlError::Empty)?;
@@ -174,7 +177,7 @@ fn month(word: &str) -> Option<i8> {
         "jun" | "june" => 6,
         "jul" | "july" => 7,
         "aug" | "august" => 8,
-        "sep" | "september" => 9,
+        "sep" | "sept" | "september" => 9,
         "oct" | "october" => 10,
         "nov" | "november" => 11,
         "dec" | "december" => 12,
@@ -184,14 +187,12 @@ fn month(word: &str) -> Option<i8> {
 
 fn day_of_month(word: &str) -> Result<i8, NlError> {
     let bad = || NlError::BadDayOfMonth(word.to_owned());
-    let canonical = matches!(word.len(), 1 | 2)
-        && word.bytes().all(|b| b.is_ascii_digit())
-        && !word.starts_with('0');
-    if !canonical {
+    let well_formed = matches!(word.len(), 1 | 2) && word.bytes().all(|b| b.is_ascii_digit());
+    if !well_formed {
         return Err(bad());
     }
     let day: i8 = word.parse().map_err(|_| bad())?;
-    if day > 31 {
+    if !(1..=31).contains(&day) {
         return Err(bad());
     }
     Ok(day)

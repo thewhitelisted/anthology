@@ -29,7 +29,18 @@ const INPUT_SPACE: &[(&str, &str)] = &[
     ),
     ("every error variant", "errors"),
     ("trailing junk after every form", "trailing_junk"),
-    ("dates near 9999-12-31", "out_of_range"),
+    (
+        "zero-padded day 01-09 accepted; 0, 00, 005, 32 rejected",
+        "month_days",
+    ),
+    (
+        "sep and sept accepted; other 4+ letter prefixes rejected",
+        "errors",
+    ),
+    (
+        "dates near 9999-12-31 and a today before 0000-01-01",
+        "out_of_range",
+    ),
     ("random unicode input never panics", "never_panics"),
 ];
 
@@ -103,6 +114,12 @@ fn case_and_whitespace() {
 #[test]
 fn month_days() {
     assert_eq!(canon("dec 5", TUE, None), "2026-12-05");
+    assert_eq!(canon("dec 05", TUE, None), "2026-12-05");
+    assert_eq!(canon("dec 09", TUE, None), "2026-12-09");
+    assert_eq!(canon("jan 01", TUE, None), "2027-01-01");
+    assert_eq!(canon("sept 5", TUE, None), "2027-09-05");
+    assert_eq!(canon("SEPT 5", TUE, None), "2027-09-05");
+    assert_eq!(canon("Sep 5", TUE, None), "2027-09-05");
     assert_eq!(canon("december 1", TUE, None), "2026-12-01");
     assert_eq!(canon("nov 30", TUE, None), "2027-11-30");
     assert_eq!(canon("jan 1", TUE, None), "2027-01-01");
@@ -242,7 +259,9 @@ fn errors() {
         NlError::UnknownWord("yesterday".to_owned())
     );
     assert_eq!(err("tues"), NlError::UnknownWord("tues".to_owned()));
-    assert_eq!(err("sept 5"), NlError::UnknownWord("sept".to_owned()));
+    assert_eq!(err("octo 5"), NlError::UnknownWord("octo".to_owned()));
+    assert_eq!(err("janu 5"), NlError::UnknownWord("janu".to_owned()));
+    assert_eq!(err("septe 5"), NlError::UnknownWord("septe".to_owned()));
     assert_eq!(err("tödäy"), NlError::UnknownWord("tödäy".to_owned()));
     assert_eq!(err("next"), NlError::MissingArgument("next".to_owned()));
     assert_eq!(err("every"), NlError::MissingArgument("every".to_owned()));
@@ -253,7 +272,7 @@ fn errors() {
         NlError::ExpectedWeekday("week".to_owned())
     );
     assert_eq!(err("next 1w"), NlError::ExpectedWeekday("1w".to_owned()));
-    for day in ["0", "05", "32", "99", "x", "5th", "123", "-1"] {
+    for day in ["0", "00", "005", "32", "99", "x", "5th", "123", "-1", "+5"] {
         assert_eq!(
             err(&format!("dec {day}")),
             NlError::BadDayOfMonth(day.to_owned()),
@@ -322,6 +341,21 @@ fn trailing_junk() {
 
 #[test]
 fn out_of_range() {
+    let before_year_zero = Date::new(-1, 12, 31).expect("jiff supports negative years");
+    for input in [
+        "today",
+        "tomorrow",
+        "dec 5",
+        "every 1w",
+        "after 1w",
+        "2026-12-03",
+    ] {
+        assert_eq!(
+            parse_nl_date(input, before_year_zero, None),
+            Err(NlError::OutOfRange),
+            "{input}"
+        );
+    }
     let last = d("9999-12-31");
     for input in [
         "tomorrow",
