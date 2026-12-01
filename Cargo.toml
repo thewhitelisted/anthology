@@ -7,6 +7,9 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[workspace.lints.rust]
+unsafe_code = "deny"
+
 [workspace.lints.clippy]
 unwrap_used = "deny"
 undocumented_unsafe_blocks = "deny"
