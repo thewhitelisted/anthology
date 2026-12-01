@@ -1,0 +1,232 @@
+# Strata — v1 Product Spec
+
+A local-first, zero-WebView native Markdown workspace that pairs Obsidian's atomic linking and live math rendering with Org-mode's task scheduling, live queries, and invisible Git history—built for sub-frame input latency and plain-text longevity.
+
+## v1 Core Specification
+
+### Editor & Live Preview
+
+* **Zero-WebView GPU canvas:** Native text shaping and rendering with zero browser overhead.
+* **True Live Preview:** Markdown syntax hides on inactive lines and reveals cleanly when the cursor enters the span or line.
+* **Strict LaTeX + fast math input:** Inline (`$...$`) and display (`$$...$$`) LaTeX rendered natively inline, paired with built-in, math-context-aware auto-expanding snippets (e.g., `mk` for inline math, `sr` for superscripts, auto-fractions) that only trigger inside math delimiters.
+* **Inline images:** Local and relative Markdown images rendered directly inside the flow without breaking line scrolling.
+* **Optional Vim mode:** Toggleable at runtime. Ships with Normal, Insert, and Visual modes, core motions, counts, text objects (`ciw`, `da"`), search, and dot-repeat that behaves predictably across inline math and task pills.
+
+### Atomic Notes & Frictionless Linking
+
+* **Pure Markdown on disk:** Standard `.md` files and standard `[label](path.md)` links so the vault stays portable outside the app.
+* **Low-friction link gestures:** Highlight text in Visual mode and hit `gl` (or `Cmd-K`) to fuzzy-pick or create a target note; single-key inline trigger in Insert mode drops the cursor *past* the closing delimiter automatically.
+* **Refactor-safe graph:** Background file watcher auto-updates inbound links vault-wide whenever a file is renamed or moved, alongside a live Backlinks panel.
+
+### Org-Style Tasks, Agenda & Live Queries
+
+* **Tasks anywhere:** Any Markdown checkbox in any note participates in scheduling via compact inline tokens on disk:
+
+  ```markdown
+  - [ ] Draft storage engine spec @sched(2026-12-03) @due(2026-12-05) @every(1w) !high
+  ```
+
+* **Pill rendering + natural-language input:** Inactive task lines collapse raw tokens into subtle interactive pills. Typing `@` on a task line opens a natural-language date popover (`next tue`, `+3d`, `every mon`) that writes canonical ISO dates to disk.
+* **Vault-wide Agenda with write-back:** One keybind toggles the Agenda view (overdue, today, upcoming). Checking off, deferring, or completing a repeating task mutates that exact line in its source `.md` file.
+* **Inline live query blocks:** Fenced query blocks inside any note dynamically render filtered task or note lists that update live as the vault changes:
+
+  ````markdown
+  ```query
+  type:task status:open due:<=7d tag:#ml sort:due
+  ```
+  ````
+
+### Invisible Git Engine
+
+* **Google Docs-style local history:** Debounced auto-commits on idle, tab switch, or focus loss—no manual staging or commit messages required.
+* **Visual time-travel:** Per-note timeline scrubber with side-by-side diffs and one-click section or file restore.
+* **Optional remote sync:** If a Git remote is configured, runs background pull/push automatically. Merge conflicts route to a plain visual resolver rather than dumping conflict markers into your notes.
+
+### Workspace & Navigation
+
+* **Instant session restore:** Launches straight into your last open tabs and splits, with Agenda a single keybind away.
+* **Sub-10 ms navigation:** Fuzzy file finder, full-text vault search, and quick command palette.
+
+---
+
+## Technical Architecture Breakdown
+
+Separating the app into five strict layers keeps the core fast and prevents the UI from tangling with storage.
+
+### 1. Headless Vault Core (`vault-core`)
+
+Keep every non-rendering operation in a standalone library with zero UI dependencies: file watching, Markdown/task parsing, link refactoring, search indexing, query execution, and Git operations. This makes testing trivial and guarantees you can bolt on an MCP server or CLI later without touching editor code.
+
+### 2. Buffer, Parser & Live Layout (The Hardest Subsystem)
+
+* **Text buffer:** A Rope (`ropey`) for fast edits and byte-to-line indexing on large files.
+* **Incremental parsing:** Fast Markdown AST pass plus a lightweight inline scanner for math spans, links, and `@token(...)` task metadata.
+* **Variable-height GPU canvas:** The core engineering challenge in zero-WebView Live Preview is mapping cursor navigation and Visual selection cleanly across variable-height inline widgets (equations, images, task pills). Model every visual line as a sequence of *inline runs*—either shaped text glyphs or fixed-box inline embeds—each mapped back to exact byte ranges in the rope.
+* **Native stack options:** A Rust GPU framework (`GPUI` or custom `wgpu` + `parley`/`cosmic-text`) delivers native frame pacing and tiny memory footprints.
+
+### 3. Zero-WebView LaTeX Strategy
+
+Embedding a JS runtime just for KaTeX defeats the zero-WebView goal. Two clean native approaches:
+
+* **`MiTeX` + Typst math layout (recommended):** Parse strict LaTeX math syntax into a Typst math AST, lay it out natively in Rust via Typst's math engine, and rasterize/cache the resulting vector paths as GPU textures keyed by the content hash of the TeX string. You keep 100% standard LaTeX on disk with microsecond incremental re-renders.
+* **`MicroTeX` (C++ FFI):** Battle-tested native TeX math renderer compiled directly into the binary, also cached to GPU textures by hash.
+
+### 4. Index, Query Compiler & Safe Write-Back
+
+* **Storage:** Embedded SQLite (WAL mode) storing `files`, `links`, `tags`, `tasks`, and an FTS5 virtual table for full-text search. Rebuildable from scratch from the `.md` files at any time—the filesystem remains the sole source of truth.
+* **Line-safe write-back:** Every indexed task stores `(file_id, byte_offset, line_hash)`. When Agenda or a query block edits a task, the engine verifies `line_hash` before patching that line—if the file changed externally, it re-locates the task or aborts cleanly instead of corrupting text.
+* **Query engine:** Compile the fenced `query` DSL directly into parameterized SQLite queries; subscribe visible query blocks to table invalidation events from the file watcher.
+
+### 5. Background Git Worker
+
+* Run `gitoxide` (pure Rust) or `libgit2` on a dedicated async worker thread so disk and network I/O never stall a UI frame.
+* Keep auto-commits cheap on a local branch (or direct to `main` with optional periodic squashing of sub-minute micro-snapshots).
+* For optional remote sync, run `fetch` then rebase/merge in an in-memory index; only touch the working tree when clean, otherwise surface the conflicting hunks in the UI.
+
+---
+
+## v1 Cut List & v2 Architectural Hooks
+
+Everything deferred stays out of the v1 critical path while leaving clean seams so v2 requires zero rewrites:
+
+| Deferred Feature | Why Cut from v1 | v1 Architectural Hook |
+| --- | --- | --- |
+| **Lua Scripting & Custom Bindings** | Stabilizing a public scripting API slows core editor iteration. | Route every built-in Vim motion, operator, and app action through a central `CommandRegistry` + declarative keymap table. v2 simply exposes that registry to an embedded Lua VM. |
+| **MCP Server & Client** | Agent protocols and tool UIs churn fast and distract from editor feel. | Because all reads, queries, and task mutations live in `vault-core`, the v2 MCP Server is just a thin JSON-RPC wrapper over existing library calls. |
+| **Calendar Overlay (Read-Only then Two-Way)** | OAuth flows, `.ics` recurrence rules (`RRULE`), and timezone edge cases are notorious time sinks. | Build the Agenda view around a generic `ScheduleProvider` trait where Vault Tasks is Provider #1. v2 plugs read-only `.ics`/CalDAV in as Provider #2. |
+| **Graph View & Canvas** | High rendering effort for low daily utility compared to fast search and backlinks. | The directed link graph already lives in SQLite; any future visual view just reads existing tables. |
+| **Heading folding** (→ v1.1) | Not needed for MVP editing; adds fold state to layout. | Parser already emits heading ranges; folding is a layout-level collapse of byte ranges. |
+| **Unlinked mentions** (cut) | Low value vs. FTS cost and noise. | FTS5 table can answer it later if wanted. |
+
+---
+
+## Decisions Log (2026-12-01)
+
+Settled decisions that unblock the MVP. These override anything ambiguous above.
+
+### Platform & scope
+
+* **Platform:** macOS only for v1.
+* **UI stack:** GPUI, pinned to a specific git revision. (Native IME via `NSTextInputClient` and Metal rendering come with it.)
+* **Unit of thought:** atomic notes, one file per note. No outline refiling.
+* **Org slice kept:** tasks + Agenda, live queries over tasks/notes. **Dropped:** Babel / executable blocks, inline tables, property drawers.
+* **Extensibility:** zero-plugin v1; Lua via `CommandRegistry` in v2.
+* **Distribution:** desktop-only; sync is Git.
+
+### MVP slice (first usable build)
+
+In: live preview, inline/display math, links + backlinks + rename-safe rewrite, YAML frontmatter, tasks with pills and `@` date popover, Agenda with write-back (incl. Inbox), autosave, local auto-commit, minimal per-note "Previous versions" list with whole-file restore.
+
+After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side diffs + section restore, remote sync + conflict resolver, inline images.
+
+### Notes, links & frontmatter
+
+* **Link form:** relative, angle-bracketed: `[label](<../Projects/My Note.md>)`. Renames/moves rewrite links **into** and **out of** the moved file.
+* **Frontmatter:** YAML frontmatter supported; hidden in live preview on inactive lines. `tags:` and `aliases:` are indexed.
+* **New note location:** same folder as the current note; if no note is focused (e.g. Agenda), vault root.
+* **Filenames:** title as typed (`My Note.md`). Illegal path characters (`/`, `:`, leading `.`, control chars) are sanitized in the filename only; the raw title is kept as the `# Title` heading. Collisions append ` 2`, ` 3`, … — never overwrite.
+
+### Tasks
+
+* **Syntax:** `- [ ]` open, `- [x]` done, `- [-]` cancelled. Priority `!high` / `!med` / `!low`. Tags: inline `#tag` on the task line, plus inherited frontmatter tags of the note.
+* **Inherited tags** are used for filtering only; the Agenda row shows only inline tags as badges.
+* **Dates:** date-only in MVP (`@sched(YYYY-MM-DD)`, `@due(YYYY-MM-DD)`). Floating local dates, system time zone; "today" rolls at local midnight. Times (`T09:00`) are post-MVP.
+* **Repeats:**
+  * `@every(1w)` — next occurrence computed from the scheduled date.
+  * `@after(1w)` — next occurrence computed from the completion date.
+  * Completing a repeating task **advances its dates in place**. No completed copy is written; Git history is the log. (Opt-in completed copies may come later.)
+  * **Catch-up:** if several occurrences were missed, advance straight to the first date ≥ today. One click, never N clicks.
+* **Identity / write-back:** no IDs on disk. Locate by `(file_id, byte_offset, line_hash)`; on mismatch, search the file for lines with identical text; if several match, tie-break by nearest line to the stored offset, then by same parent heading; only abort (and refresh the view) if still ambiguous or not found.
+
+### Agenda
+
+* **Placement:** a task appears on its `sched` date if set, else its `due` date.
+* **Overdue:** incomplete and past `due`. Shown in the Overdue section with hard-deadline styling.
+* **Missed scheduled:** incomplete, past `sched`, not past `due` (or no `due`) → rolls forward into **Today** with a muted label (`Scheduled 2d ago`). An unfinished task never drops off the Agenda by itself.
+* **Inbox:** open tasks with no `sched` and no `due` appear in a collapsible **Inbox / Unscheduled** section.
+
+### Saving & external edits
+
+* **Autosave:** ~300 ms after the last keystroke.
+* **Disk-hash guard:** each open buffer tracks the `disk_hash` of what it last read or wrote. Before every autosave write, re-hash the file on disk; if it differs, **abort the write** and show the conflict banner.
+* **Conflict banner:** "Keep mine / Take theirs" with an inline diff preview.
+* **External change with a clean buffer:** reload silently, applied as an edit transaction so the undo stack survives (the reload itself can be undone).
+* **Encoding:** UTF-8 only; preserve each file's LF/CRLF. Non-UTF-8 files open read-only with an explicit banner explaining why.
+
+### Git snapshots
+
+**One snapshot path for every vault.** All auto-snapshots are commits on the hidden ref `refs/strata/snapshots`. Strata never commits to a branch, never moves `HEAD`, and never reads or writes `.git/index` (so no `index.lock` contention and no clobbered staged hunks).
+
+* **Repository location:**
+  * *Vault is already a Git repo* → use its `.git`; snapshots go to `refs/strata/snapshots` there.
+  * *Vault has no repo* → Strata creates a bare repo at `~/Library/Application Support/Strata/vaults/<vault-id>/repo.git` with the vault as its work tree. Nothing is added to the vault folder, so iCloud Drive / Dropbox never sync (and corrupt) a `.git` directory.
+  * Only repo *discovery* differs between the two; snapshot, history and restore code is identical.
+* **Building a snapshot:** construct tree objects directly in memory from the working tree, honoring `.gitignore` (and `.git/info/exclude` when present). Untracked files are included. Files larger than **10 MB** are skipped (and listed in a non-blocking notice) so a stray video or dataset never bloats `.git/objects`.
+* **Incremental hashing:**
+  * During normal editing, the file watcher (FSEvents) and Strata's own writes feed a **dirty-path set**. A snapshot is attempted only when the set is non-empty, and only dirty paths are rehashed; unchanged subtrees reuse the previous snapshot's tree OIDs.
+  * If the resulting root tree OID equals the previous snapshot's, **no commit is written**.
+  * A **stat cache** (`path → (mtime_ns, ctime_ns, size, inode, blob_oid)`) lives in `~/Library/Caches/Strata/<vault-id>/`. The full-vault stat scan runs only at startup (in the background, off the launch path) and on reconciliation (crash recovery, FSEvents `MustScanSubDirs`/overflow). A cache miss just rehashes; all stat fields must match for a hit, so false *hits* can't happen.
+  * **Racy-clean rule** (as in Git's index): an entry whose `mtime_ns` is ≥ the time the cache entry was written is treated as dirty and rehashed.
+* **Ref update:** compare-and-swap — update `refs/strata/snapshots` only if it still points at the parent Strata built on (gitoxide ref transaction). On conflict, rebuild on the new tip and retry.
+* **Triggers:** 30–60 s of idle, plus window blur, tab switch, and quit. Independent of the ~300 ms autosave.
+* **Identity:** repo/global `user.name`/`user.email`; if unset, `Strata <strata@localhost>` for Strata's commits only.
+* **No history rewriting** in MVP (no squashing, no gc of snapshots).
+* **Remotes:** default `git push` does not send `refs/strata/*`; `git push --mirror` would. Documented, not prevented.
+* **Scope of history:** snapshot history is **machine-local**. It does not travel with the vault across Macs (fresh vaults keep `repo.git` outside the synced folder; existing repos don't push the hidden ref). Cross-machine history is v2 remote sync.
+
+### Previous versions (MVP history UI)
+
+* **Data source:** a SQLite table `file_versions(path, commit_oid, blob_oid, timestamp)`, written whenever a snapshot changes a file's blob. The panel is a single query, not a history walk.
+  * The table is a **derived cache**: if the DB is wiped or the schema bumps, it's rebuilt on a background worker by walking `refs/strata/snapshots`, never on the launch path. If the user opens the panel before it finishes, it shows "Indexing history…".
+  * Only commits where this file's blob OID changed are listed. No rename-following in MVP.
+* **Git commits fallback:** for pre-existing repos, the panel also shows a separate **"Git commits"** section (below **"Auto-snapshots"**): the last 50 `HEAD` commits that touched the file, walked lazily on first open and cached. The two sections are not merged or deduplicated.
+* **Badge:** each entry shows `+N / -M` lines **relative to the previous version of that file** (what changed at that point), computed lazily for visible rows only.
+* **Preview before restore:** clicking an entry opens a read-only preview of that version with a **Restore this version** button. No blind restores.
+* **Safe restore:** before restoring, take a snapshot of the current state; then apply the restored text through the normal editor buffer as one edit transaction, so `Cmd-Z` reverts it.
+
+### Math
+
+* **Renderer:** MiTeX → Typst math layout, cached by TeX-string hash.
+* **Errors:** no error styling while the cursor is inside the math span. On cursor exit, broken math shows raw TeX in red with the error in a tooltip.
+* **Coverage gate:** before MVP, verify `\mathbb`, `\mathcal`, `\mathrm`, `\text`, `\operatorname`, `aligned`, `cases`, `pmatrix`/`bmatrix`, and `\frac`/`\sqrt`/`\sum`/`\int` render correctly. No `\newcommand` / macro file in MVP.
+
+### Performance targets
+
+* Vault: 10k notes, 50k tasks, files up to 1 MB.
+* Fuzzy finder opens and returns results < 10 ms.
+* Launch to editable restored note < 300 ms.
+* Keystroke-to-photon within one frame at 120 Hz on Apple Silicon.
+
+### App state
+
+* Per-vault state never lives in the vault. One vault per window. It is split by whether it can be rebuilt, following macOS conventions:
+  * **Non-rebuildable → `~/Library/Application Support/Strata/`** (backed up by Time Machine): `vaults.json` registry, `vaults/<vault-id>/repo.git` (fresh vaults), and `vaults/<vault-id>/session.json` (open tabs/splits — small, and annoying to lose).
+  * **Rebuildable → `~/Library/Caches/Strata/<vault-id>/`** (excluded from backups; macOS may purge it): SQLite index + `file_versions`, stat cache, LaTeX texture cache. Launch must tolerate this folder being empty: open the restored note immediately from disk and rebuild the index in the background.
+* **Cold-cache UI:** until the first full index scan finishes, nothing may look empty because it hasn't been indexed yet:
+  * **Fuzzy finder** works immediately from a direct filesystem walk of filenames (fast enough at 10k files), then switches to the index. The walk uses the same ignore rules as the indexer: skips `.git`, hidden files/directories, and `.gitignore`d paths, and does not follow symlinked directories. Frontmatter `aliases` become searchable only once the index finishes.
+  * **Backlinks, Agenda, full-text search** show "Indexing… (n / total)" instead of results. No partial lists. A half-built Agenda that looks complete is worse than a spinner.
+* **Vault identity:** `<vault-id>` is a random UUID, not a path hash. A registry (`Application Support/Strata/vaults.json`) maps each UUID to a macOS **security-scoped bookmark** of the vault folder plus its last-known path. Bookmarks resolve after the folder is renamed or moved in Finder, so history and index follow the vault; on resolve, the stored path is updated.
+* If a bookmark no longer resolves (folder deleted, or moved to another volume), opening that folder by path creates a new vault entry; the old entry is kept and shown under "Missing vaults".
+* **Locate folder…** on a Missing vault lets the user pick its new folder (e.g. after a cross-volume copy or restore from backup). This rebinds a fresh bookmark to the **same** `<vault-id>`, reconnecting history. Rules before rebinding:
+  * **Overlap check:** compare the folder's file paths against the latest snapshot tree; if under ~50% overlap, warn ("This folder doesn't look like that vault") and require confirmation. Skipped if the vault has no snapshots yet.
+  * **One UUID per folder:** if the chosen folder is already registered under another vault UUID, refuse and show a dialog naming that vault:
+    * Primary: **"Open [other vault] instead"** — or **"Switch to [other vault]"** (focuses its window) if it's already open.
+    * **"Remove [other vault] (deletes N snapshots)"** — disabled while that vault is open in any window, with the hint "Close its window first to remove."
+    * Cancel.
+* **No nested vaults:** a folder can't be opened, or rebound via Locate folder…, as a vault if it is inside, or contains, another registered vault's folder (two watchers and two snapshot streams over the same files). Refuse with a message naming the other vault.
+* **Folder identity** for the one-UUID and nesting checks: ask the filesystem, don't compare strings. Resolve symlinks (`realpath`), then compare `(st_dev, st_ino)` of the chosen folder against each registered vault root (equal → same folder), and walk the chosen folder's parents up to `/` checking for a vault root's `(dev, ino)` (→ nested inside); for the reverse direction, walk each registered root's parents looking for the chosen folder. Correct on case-insensitive and case-sensitive APFS, exFAT, and NFC/NFD names without guessing. Only vaults whose bookmarks currently resolve take part; Missing vaults have no live folder to compare. When a Missing vault comes back (e.g. external drive reconnected), the nesting and one-UUID checks re-run before it opens, in case an overlapping vault was registered while it was offline.
+* **Link path matching** (resolving `[x](<path>)` to files) is a separate concern: there, use Unicode normalization + case-folding matching the volume's case sensitivity.
+* **Supported volumes:** any local volume (`statfs` has `MNT_LOCAL`): internal APFS/HFS+, external drives, and **cloud-provider folders** (iCloud Drive under `~/Library/Mobile Documents/`, Dropbox/OneDrive/Google Drive under `~/Library/CloudStorage/`), which are backed by local APFS.
+* **Network volumes** (no `MNT_LOCAL`: SMB, AFP, NFS, WebDAV) are **blocked** in MVP: opening one shows an explanation (inodes and FSEvents aren't reliable there) and does not open the vault.
+* **Online-only (evicted) files** in cloud-provider folders (`st_flags & SF_DATALESS`):
+  * Never read during scans, so a startup scan can't stall or trigger mass downloads. A banner reports "N files are online-only — set this folder to Keep Downloaded."
+  * **Index:** keep the file's last-known rows; mark them stale. If never indexed, list the file by name only.
+  * **Snapshots:** carry forward the path's previous blob OID unchanged. A dataless file must never appear as deleted in a snapshot.
+  * Opening an evicted file in the editor downloads it (user-initiated), then indexes it normally.
+* **Symlinks inside a vault:** the indexer, watcher, finder walk, and editor ignore **all** symlinks, files and folders alike (no cycles, no reading outside the vault, no atomic save replacing a symlink with a regular file). Snapshots record them verbatim as Git symlink entries (mode `120000`), never following them.
+* **Atomic saves** (write temp file + rename) copy the original file's metadata onto the temp file before the rename, using `fcopyfile(src, tmp, COPYFILE_METADATA)` (permissions, ACLs, xattrs incl. Finder tags, birthtime). Metadata copy failures (e.g. `EPERM` on a restricted xattr) are logged as warnings and **never block the save**.
+* **Hard-linked files** (`st_nlink > 1`) are written in place instead, to avoid breaking the link. The disk-hash guard runs immediately before truncating, so an external edit made through the other link is caught by the conflict banner, not clobbered. (In-place writes aren't crash-atomic; accepted for this rare case.)
+
+> **Status (2026-12-01):** the storage, Git, vault-registry, and filesystem rules above are **frozen for MVP**. Further edge cases go into an issue list, not this spec, unless they cause data loss.
+* Missing vaults can also be **removed**, which deletes their Application Support and Caches folders after a confirmation stating that snapshot history cannot be recovered.
+* All per-vault state is **rebuildable from the vault files** except snapshot history (`repo.git` / the hidden ref).
