@@ -207,6 +207,33 @@ fn err(input: &str) -> NlError {
 }
 
 #[test]
+fn error_messages() {
+    let all = [
+        NlError::Empty,
+        NlError::UnknownWord("x".to_owned()),
+        NlError::MissingArgument("x".to_owned()),
+        NlError::ExpectedWeekday("x".to_owned()),
+        NlError::BadDayOfMonth("x".to_owned()),
+        NlError::NoSuchDate { month: 2, day: 30 },
+        NlError::Date(DateError::Malformed),
+        NlError::Interval(IntervalError::Zero),
+        NlError::TrailingInput("x".to_owned()),
+        NlError::OutOfRange,
+    ];
+    let messages: std::collections::HashSet<String> = all.iter().map(|e| e.to_string()).collect();
+    assert_eq!(messages.len(), all.len());
+    assert!(messages.iter().all(|m| !m.is_empty()));
+    assert_eq!(
+        NlError::Date(DateError::Malformed).to_string(),
+        DateError::Malformed.to_string()
+    );
+    assert_eq!(
+        NlError::Interval(IntervalError::Zero).to_string(),
+        IntervalError::Zero.to_string()
+    );
+}
+
+#[test]
 fn errors() {
     assert_eq!(err(""), NlError::Empty);
     assert_eq!(err("   \t "), NlError::Empty);

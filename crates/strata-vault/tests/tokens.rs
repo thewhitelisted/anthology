@@ -187,6 +187,41 @@ fn interval_errors() {
 }
 
 #[test]
+fn error_messages() {
+    assert_eq!(
+        DateError::Malformed.to_string(),
+        "expected a date as YYYY-MM-DD"
+    );
+    assert_eq!(
+        DateError::InvalidDate {
+            year: 2026,
+            month: 2,
+            day: 30
+        }
+        .to_string(),
+        "2026-02-30 is not a calendar date"
+    );
+    let all = [
+        IntervalError::Empty,
+        IntervalError::Negative,
+        IntervalError::MissingCount,
+        IntervalError::LeadingZero,
+        IntervalError::Zero,
+        IntervalError::Overflow,
+        IntervalError::MissingUnit,
+        IntervalError::UnknownUnit('W'),
+        IntervalError::TrailingInput,
+    ];
+    let messages: std::collections::HashSet<String> = all.iter().map(|e| e.to_string()).collect();
+    assert_eq!(messages.len(), all.len());
+    assert!(messages.iter().all(|m| !m.is_empty()));
+    assert_eq!(
+        IntervalError::UnknownUnit('W').to_string(),
+        "unknown interval unit 'W'; expected d, w, m or y"
+    );
+}
+
+#[test]
 fn repeat_rule_tokens() {
     assert_eq!(
         RepeatRule::Every(interval(2, Unit::Week)).to_string(),
