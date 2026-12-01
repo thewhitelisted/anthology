@@ -1,0 +1,12 @@
+[workspace]
+
+[package]
+name = "strata-text"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+rp = { package = "ropey", path = "../ropey", default-features = false }
+
+[features]
+default = ["rp/cr_lines"]
