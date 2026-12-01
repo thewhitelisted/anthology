@@ -1,0 +1,113 @@
+import StrataModel.Repeat
+import StrataModel.Agenda
+
+namespace Strata
+
+def stepsFloor (p : Date) (iv : Interval) (today : Date) : Int :=
+  match iv.unit with
+  | .day | .week => max 1 ((toDays today - toDays p) / dayStep iv)
+  | .month | .year => stepsToReach p iv today
+
+def stepsNoCorrection (p : Date) (iv : Interval) (today : Date) : Int :=
+  match iv.unit with
+  | .day | .week => stepsToReach p iv today
+  | .month | .year => atLeastOneCeil (monthIndex today - monthIndex p) (monthStep iv)
+
+def stepsOvershoot (p : Date) (iv : Interval) (today : Date) : Int :=
+  stepsToReach p iv today + 1
+
+def advanceIndependent (dates : TaskDates) (iv : Interval) (today : Date) : TaskDates :=
+  ⟨dates.sched.map (fun s => jump s iv (stepsToReach s iv today)),
+   dates.due.map (fun d => jump d iv (stepsToReach d iv today))⟩
+
+theorem wrong_floor_fails_reaches_today :
+    ¬ ∀ (p today : Date) (iv : Interval), IsDayUnit iv.unit → 0 < iv.count →
+      toDays today ≤ toDays p + stepsFloor p iv today * dayStep iv := by
+  intro h
+  have := h ⟨2026, 11, 2⟩ ⟨2026, 12, 1⟩ ⟨1, .week⟩ (Or.inr rfl) (by decide)
+  revert this
+  decide
+
+theorem wrong_no_correction_fails_reaches_today :
+    ¬ ∀ (p today : Date) (iv : Interval), IsMonthUnit iv.unit → 0 < iv.count →
+      1 ≤ today.m ∧ today.m ≤ 12 → before (jump p iv (stepsNoCorrection p iv today)) today = false := by
+  intro h
+  have := h ⟨2026, 1, 10⟩ ⟨2026, 3, 20⟩ ⟨1, .month⟩ (Or.inl rfl) (by decide) (by decide)
+  revert this
+  decide
+
+theorem wrong_overshoot_fails_first_step_days :
+    ¬ ∀ (p today : Date) (iv : Interval), IsDayUnit iv.unit → 0 < iv.count →
+      stepsOvershoot p iv today = 1 ∨
+        toDays p + (stepsOvershoot p iv today - 1) * dayStep iv < toDays today := by
+  intro h
+  have := h ⟨2026, 11, 3⟩ ⟨2026, 12, 1⟩ ⟨1, .week⟩ (Or.inr rfl) (by decide)
+  revert this
+  decide
+
+theorem wrong_overshoot_fails_first_step_months :
+    ¬ ∀ (p today : Date) (iv : Interval), IsMonthUnit iv.unit → 0 < iv.count →
+      1 ≤ today.m ∧ today.m ≤ 12 →
+      stepsOvershoot p iv today = 1 ∨
+        before (jump p iv (stepsOvershoot p iv today - 1)) today = true := by
+  intro h
+  have := h ⟨2026, 3, 31⟩ ⟨2026, 4, 30⟩ ⟨1, .month⟩ (Or.inl rfl) (by decide) (by decide)
+  revert this
+  decide
+
+theorem wrong_independent_fails_gap :
+    ¬ ∀ (s d today : Date) (iv : Interval), IsDayUnit iv.unit → 0 < iv.count →
+      ∀ s' d', advanceIndependent ⟨some s, some d⟩ iv today = ⟨some s', some d'⟩ →
+        toDays d' - toDays s' = toDays d - toDays s := by
+  intro h
+  have := h ⟨2026, 11, 30⟩ ⟨2026, 11, 20⟩ ⟨2026, 12, 1⟩ ⟨1, .week⟩ (Or.inr rfl) (by decide)
+    ⟨2026, 12, 7⟩ ⟨2026, 12, 4⟩ (by decide)
+  revert this
+  decide
+
+theorem real_model_keeps_that_gap :
+    advance ⟨some ⟨2026, 11, 30⟩, some ⟨2026, 11, 20⟩⟩ (.every ⟨1, .week⟩) ⟨2026, 12, 1⟩ =
+      ⟨some ⟨2026, 12, 7⟩, some ⟨2026, 11, 27⟩⟩ := by
+  decide
+
+def agendaOverlap (tasks : List Task) (today : Date) : Agenda :=
+  let at_ (i : Nat) : Task := tasks.getD i ⟨.done, none, none⟩
+  let placedByToday (t : Task) : Bool :=
+    decide (t.state = .open_) && (match t.placement with
+      | some p => !before today p
+      | none => false)
+  { agenda tasks today with
+    today := ((List.range tasks.length).filter (fun i => placedByToday (at_ i))).map
+      (fun i => (i, daysAgoOf (at_ i) today)) }
+
+theorem wrong_overlap_fails_partition :
+    ¬ ∀ (tasks : List Task) (today : Date) (i : Nat) (h : i < tasks.length),
+      sectionCount (agendaOverlap tasks today) i = if tasks[i].state = .open_ then 1 else 0 := by
+  intro h
+  have := h [⟨.open_, none, some ⟨2026, 11, 30⟩⟩] ⟨2026, 12, 1⟩ 0 (by decide)
+  revert this
+  decide
+
+def classifyLenient (task : Task) (today : Date) : Option Section :=
+  if task.state ≠ .open_ then none
+  else if (task.due.map (fun due => !before today due)).getD false then some .overdue
+  else classify task today
+
+def overdueLenient (tasks : List Task) (today : Date) : List Nat :=
+  (List.range tasks.length).filter
+    (fun i => isOverdue (classifyLenient (tasks.getD i ⟨.done, none, none⟩) today))
+
+theorem wrong_lenient_fails_overdue_iff :
+    ¬ ∀ (tasks : List Task) (today : Date) (i : Nat),
+      i ∈ overdueLenient tasks today ↔
+        ∃ h : i < tasks.length, tasks[i].state = .open_ ∧
+          ∃ due, tasks[i].due = some due ∧ before due today = true := by
+  intro h
+  have := (h [⟨.open_, none, some ⟨2026, 12, 1⟩⟩] ⟨2026, 12, 1⟩ 0).1 (by decide)
+  obtain ⟨_, _, due, hd, hb⟩ := this
+  simp only [List.getElem_cons_zero, Option.some.injEq] at hd
+  subst hd
+  revert hb
+  decide
+
+end Strata
