@@ -169,80 +169,68 @@ impl Model {
             }
             Operation::Step(step) => {
                 let before = self.current.state.clone();
-                let (outcome, changed) = self.step(step);
-                self.finish_unit(before, changed);
+                let outcome = self.step(step);
+                self.finish_unit(before);
                 outcome
             }
             Operation::Group(steps) => {
                 let before = self.current.state.clone();
-                let mut changed = false;
-                let outcomes = steps
-                    .iter()
-                    .map(|step| {
-                        let (outcome, step_changed) = self.step(step);
-                        changed |= step_changed;
-                        outcome
-                    })
-                    .collect();
-                self.finish_unit(before, changed);
+                let outcomes = steps.iter().map(|step| self.step(step)).collect();
+                self.finish_unit(before);
                 Outcome::Group(outcomes)
             }
         }
     }
 
-    fn finish_unit(&mut self, before: ModelState, changed: bool) {
-        if changed {
-            self.versions_created += 1;
-            let previous = Version {
-                state: before,
-                id: self.current.id,
-            };
-            self.current.id = self.versions_created;
-            self.undo.push(previous);
-            self.redo.clear();
+    fn finish_unit(&mut self, before: ModelState) {
+        if before.bytes() == self.current.state.bytes() {
+            self.current.state = before;
+            return;
         }
+        self.versions_created += 1;
+        let previous = Version {
+            state: before,
+            id: self.current.id,
+        };
+        self.current.id = self.versions_created;
+        self.undo.push(previous);
+        self.redo.clear();
     }
 
-    fn step(&mut self, step: &Step) -> (Outcome, bool) {
+    fn step(&mut self, step: &Step) -> Outcome {
         match step {
-            Step::Apply(edits) => match self.edited(edits) {
-                Ok(text) => {
-                    self.current.state.text = text;
-                    (Outcome::Applied(Ok(())), !edits.is_empty())
-                }
-                Err(error) => (Outcome::Applied(Err(error)), false),
-            },
+            Step::Apply(edits) => Outcome::Applied(self.edited(edits).map(|text| {
+                self.current.state.text = text;
+            })),
             Step::InsertNewline(at) => {
+                let bytes = self.current.state.text.as_bytes();
+                if *at > 0 && bytes.get(*at - 1) == Some(&b'\r') && bytes.get(*at) == Some(&b'\n') {
+                    return Outcome::Applied(Err(TransactionError::InsideLineBreak {
+                        offset: *at,
+                    }));
+                }
                 let line_break = self.current.state.line_ending.as_str();
-                match self.edited(&[Edit::new(*at..*at, line_break)]) {
-                    Ok(text) => {
-                        self.current.state.text = text;
-                        (Outcome::Applied(Ok(())), true)
-                    }
-                    Err(error) => (Outcome::Applied(Err(error)), false),
-                }
-            }
-            Step::ReplaceRanges(edits) => match model_replace_ranges(&self.current.state, edits) {
-                Ok(text) => {
+                Outcome::Applied(self.edited(&[Edit::new(*at..*at, line_break)]).map(|text| {
                     self.current.state.text = text;
-                    (Outcome::ReplacedRanges(Ok(())), !edits.is_empty())
-                }
-                Err(error) => (Outcome::ReplacedRanges(Err(error)), false),
-            },
+                }))
+            }
+            Step::ReplaceRanges(edits) => Outcome::ReplacedRanges(
+                model_replace_ranges(&self.current.state, edits).map(|text| {
+                    self.current.state.text = text;
+                }),
+            ),
             Step::ReloadOwnBytes => self.step(&Step::Reload(self.current.state.bytes())),
-            Step::Reload(bytes) => match model_decode(bytes) {
-                Ok(mut reloaded) => {
-                    if bytes[..] == self.current.state.bytes()[..] {
-                        return (Outcome::Reloaded(Ok(())), false);
-                    }
-                    if reloaded.text == self.current.state.text {
-                        reloaded.line_ending = self.current.state.line_ending;
-                    }
-                    self.current.state = reloaded;
-                    (Outcome::Reloaded(Ok(())), true)
+            Step::ReloadOwnBytesWithBomToggled => {
+                let mut toggled = self.current.state.clone();
+                toggled.bom = !toggled.bom;
+                self.step(&Step::Reload(toggled.bytes()))
+            }
+            Step::Reload(bytes) => Outcome::Reloaded(model_decode(bytes).map(|mut reloaded| {
+                if reloaded.text == self.current.state.text {
+                    reloaded.line_ending = self.current.state.line_ending;
                 }
-                Err(error) => (Outcome::Reloaded(Err(error)), false),
-            },
+                self.current.state = reloaded;
+            })),
         }
     }
 }
@@ -254,6 +242,7 @@ enum Step {
     ReplaceRanges(Vec<Edit>),
     Reload(Vec<u8>),
     ReloadOwnBytes,
+    ReloadOwnBytesWithBomToggled,
 }
 
 #[derive(Debug, Clone)]
@@ -285,6 +274,16 @@ fn run_buffer_step(buffer: &mut strata_text::Group<'_>, step: &Step) -> Outcome 
         Step::ReloadOwnBytes => {
             let own_bytes = buffer.to_bytes();
             Outcome::Reloaded(buffer.reload(&own_bytes).map(drop))
+        }
+        Step::ReloadOwnBytesWithBomToggled => {
+            let own_bytes = buffer.to_bytes();
+            let (bom_len, text_bytes) = strip_bom(&own_bytes);
+            let toggled = if bom_len > 0 {
+                text_bytes.to_vec()
+            } else {
+                [BOM, text_bytes].concat()
+            };
+            Outcome::Reloaded(buffer.reload(&toggled).map(drop))
         }
     }
 }
@@ -373,6 +372,7 @@ fn step_strategy() -> impl Strategy<Value = Step> {
         2 => replace_ranges_strategy().prop_map(Step::ReplaceRanges),
         1 => reload_bytes_strategy().prop_map(Step::Reload),
         1 => Just(Step::ReloadOwnBytes),
+        1 => Just(Step::ReloadOwnBytesWithBomToggled),
     ]
 }
 
@@ -612,7 +612,7 @@ proptest! {
                 })
                 .collect();
             prop_assert_eq!(applied, expected);
-            prop_assert_eq!(buffer.can_undo(), !edits.is_empty());
+            prop_assert_eq!(buffer.can_undo(), buffer.text() != initial);
         }
     }
 

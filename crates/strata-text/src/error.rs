@@ -26,6 +26,8 @@ pub enum TransactionError {
     },
     #[error("the text would start with U+FEFF in a file without a byte-order mark")]
     LeadingBomChar,
+    #[error("offset {offset} is between the CR and LF of a line break")]
+    InsideLineBreak { offset: usize },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]

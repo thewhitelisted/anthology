@@ -115,9 +115,14 @@ struct UndoUnit {
 }
 
 #[derive(Debug, Clone)]
-pub struct TextBuffer {
+pub struct Content {
     rope: Rope,
     format: Format,
+}
+
+#[derive(Debug, Clone)]
+pub struct TextBuffer {
+    content: Content,
     undo: Vec<UndoUnit>,
     redo: Vec<UndoUnit>,
     next_revision: u64,
@@ -204,24 +209,7 @@ fn changed_middle(old: &str, new: &str) -> Option<Edit> {
     ))
 }
 
-impl TextBuffer {
-    pub fn load(bytes: Vec<u8>) -> Loaded {
-        match decode(&bytes) {
-            Ok((bom, text)) => Loaded::Editable(TextBuffer {
-                rope: Rope::from_str(text),
-                format: Format {
-                    bom,
-                    line_ending: LineEnding::of_first_line_break(text),
-                },
-                undo: Vec::new(),
-                redo: Vec::new(),
-                next_revision: LOADED_REVISION + 1,
-                saved_revision: LOADED_REVISION,
-            }),
-            Err(error) => Loaded::ReadOnly(ReadOnlyText { bytes, error }),
-        }
-    }
-
+impl Content {
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(BOM.len() + self.rope.len_bytes());
         if self.format.bom {
@@ -256,34 +244,19 @@ impl TextBuffer {
         if self.format.bom { BOM.len() } else { 0 }
     }
 
-    pub fn revision(&self) -> u64 {
-        self.undo
-            .last()
-            .map_or(LOADED_REVISION, |unit| unit.revision)
-    }
-
-    pub fn mark_saved(&mut self) {
-        self.saved_revision = self.revision();
-    }
-
-    pub fn is_dirty(&self) -> bool {
-        self.revision() != self.saved_revision
-    }
-
     pub fn line_ending(&self) -> LineEnding {
         self.format.line_ending
     }
 
-    pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
-    }
-
-    pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
-    }
-
     pub fn is_char_boundary(&self, offset: usize) -> bool {
         rope_is_char_boundary(&self.rope, offset)
+    }
+
+    pub fn is_inside_line_break(&self, offset: usize) -> bool {
+        offset > 0
+            && offset < self.rope.len_bytes()
+            && self.rope.byte(offset - 1) == b'\r'
+            && self.rope.byte(offset) == b'\n'
     }
 
     pub fn line_count(&self) -> usize {
@@ -317,11 +290,7 @@ impl TextBuffer {
         if !self.is_char_boundary(offset) {
             return Err(PositionError::NotCharBoundary { offset });
         }
-        if offset > 0
-            && offset < len
-            && self.rope.byte(offset - 1) == b'\r'
-            && self.rope.byte(offset) == b'\n'
-        {
+        if self.is_inside_line_break(offset) {
             return Err(PositionError::InsideLineBreak { offset });
         }
         let line = self.rope.byte_to_line(offset);
@@ -341,13 +310,79 @@ impl TextBuffer {
         Ok(offset)
     }
 
+    fn replace_recorded(&mut self, range: Range<usize>, text: &str) -> AppliedEdit {
+        debug_assert_eq!(check_range(&self.rope, &range), Ok(()));
+        replace_checked_range(&mut self.rope, range, text).applied()
+    }
+
+    fn apply_atomically(&mut self, edits: &[Edit]) -> Result<Vec<RecordedEdit>, TransactionError> {
+        let mut rope = self.rope.clone();
+        let mut recorded = Vec::with_capacity(edits.len());
+        for (index, edit) in edits.iter().enumerate() {
+            check_range(&rope, &edit.range)
+                .map_err(|reason| TransactionError::InvalidEdit { index, reason })?;
+            recorded.push(replace_checked_range(
+                &mut rope,
+                edit.range.clone(),
+                &edit.text,
+            ));
+        }
+        if !self.format.bom && rope.get_char(0) == Some(BOM_CHAR) {
+            return Err(TransactionError::LeadingBomChar);
+        }
+        self.rope = rope;
+        Ok(recorded)
+    }
+}
+
+impl TextBuffer {
+    pub fn load(bytes: Vec<u8>) -> Loaded {
+        match decode(&bytes) {
+            Ok((bom, text)) => Loaded::Editable(TextBuffer {
+                content: Content {
+                    rope: Rope::from_str(text),
+                    format: Format {
+                        bom,
+                        line_ending: LineEnding::of_first_line_break(text),
+                    },
+                },
+                undo: Vec::new(),
+                redo: Vec::new(),
+                next_revision: LOADED_REVISION + 1,
+                saved_revision: LOADED_REVISION,
+            }),
+            Err(error) => Loaded::ReadOnly(ReadOnlyText { bytes, error }),
+        }
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.undo
+            .last()
+            .map_or(LOADED_REVISION, |unit| unit.revision)
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.saved_revision = self.revision();
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.revision() != self.saved_revision
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
     pub fn group<R>(&mut self, build: impl FnOnce(&mut Group<'_>) -> R) -> R {
-        let format_before = self.format;
+        let before = self.content.clone();
         let mut group = Group {
             buffer: self,
+            before,
             edits: Vec::new(),
-            format_before,
-            format_changed: false,
         };
         build(&mut group)
     }
@@ -378,10 +413,11 @@ impl TextBuffer {
             .iter()
             .rev()
             .map(|edit| {
-                self.replace_recorded(edit.start..edit.start + edit.inserted.len(), &edit.removed)
+                self.content
+                    .replace_recorded(edit.start..edit.start + edit.inserted.len(), &edit.removed)
             })
             .collect();
-        self.format = unit.format_before;
+        self.content.format = unit.format_before;
         self.redo.push(unit);
         Some(applied)
     }
@@ -392,56 +428,43 @@ impl TextBuffer {
             .edits
             .iter()
             .map(|edit| {
-                self.replace_recorded(edit.start..edit.start + edit.removed.len(), &edit.inserted)
+                self.content
+                    .replace_recorded(edit.start..edit.start + edit.removed.len(), &edit.inserted)
             })
             .collect();
-        self.format = unit.format_after;
+        self.content.format = unit.format_after;
         self.undo.push(unit);
         Some(applied)
     }
+}
 
-    fn replace_recorded(&mut self, range: Range<usize>, text: &str) -> AppliedEdit {
-        debug_assert_eq!(check_range(&self.rope, &range), Ok(()));
-        replace_checked_range(&mut self.rope, range, text).applied()
-    }
+impl Deref for TextBuffer {
+    type Target = Content;
 
-    fn apply_atomically(&mut self, edits: &[Edit]) -> Result<Vec<RecordedEdit>, TransactionError> {
-        let mut rope = self.rope.clone();
-        let mut recorded = Vec::with_capacity(edits.len());
-        for (index, edit) in edits.iter().enumerate() {
-            check_range(&rope, &edit.range)
-                .map_err(|reason| TransactionError::InvalidEdit { index, reason })?;
-            recorded.push(replace_checked_range(
-                &mut rope,
-                edit.range.clone(),
-                &edit.text,
-            ));
-        }
-        if !self.format.bom && rope.get_char(0) == Some(BOM_CHAR) {
-            return Err(TransactionError::LeadingBomChar);
-        }
-        self.rope = rope;
-        Ok(recorded)
+    fn deref(&self) -> &Content {
+        &self.content
     }
 }
 
 pub struct Group<'a> {
     buffer: &'a mut TextBuffer,
+    before: Content,
     edits: Vec<RecordedEdit>,
-    format_before: Format,
-    format_changed: bool,
 }
 
 impl Group<'_> {
     pub fn apply(&mut self, edits: &[Edit]) -> Result<Vec<AppliedEdit>, TransactionError> {
-        let recorded = self.buffer.apply_atomically(edits)?;
+        let recorded = self.buffer.content.apply_atomically(edits)?;
         let applied = recorded.iter().map(RecordedEdit::applied).collect();
         self.edits.extend(recorded);
         Ok(applied)
     }
 
     pub fn insert_newline(&mut self, at: usize) -> Result<Vec<AppliedEdit>, TransactionError> {
-        let line_break = self.buffer.format.line_ending.as_str();
+        if self.buffer.content.is_inside_line_break(at) {
+            return Err(TransactionError::InsideLineBreak { offset: at });
+        }
+        let line_break = self.buffer.content.format.line_ending.as_str();
         self.apply(&[Edit::new(at..at, line_break)])
     }
 
@@ -451,7 +474,7 @@ impl Group<'_> {
     ) -> Result<Vec<AppliedEdit>, ReplaceRangesError> {
         let mut previous_end = 0;
         for (index, edit) in edits.iter().enumerate() {
-            check_range(&self.buffer.rope, &edit.range)
+            check_range(&self.buffer.content.rope, &edit.range)
                 .map_err(|reason| TransactionError::InvalidEdit { index, reason })?;
             if edit.range.start < previous_end {
                 return Err(ReplaceRangesError::Overlapping {
@@ -464,47 +487,45 @@ impl Group<'_> {
         }
         let back_to_front: Vec<Edit> = edits.iter().rev().cloned().collect();
         self.apply(&back_to_front).map_err(|error| match error {
-            TransactionError::InvalidEdit { .. } => unreachable!(
-                "sorted, non-overlapping ranges valid in the pre-edit text stay valid when applied back to front"
-            ),
             TransactionError::LeadingBomChar => ReplaceRangesError::Invalid(error),
+            TransactionError::InvalidEdit { .. } | TransactionError::InsideLineBreak { .. } => {
+                unreachable!(
+                    "sorted, non-overlapping ranges valid in the pre-edit text stay valid when applied back to front"
+                )
+            }
         })
     }
 
     pub fn reload(&mut self, file_bytes: &[u8]) -> Result<Vec<AppliedEdit>, InvalidUtf8> {
         let (bom, text) = decode(file_bytes)?;
-        if file_bytes == self.buffer.to_bytes() {
+        self.buffer.content.format.bom = bom;
+        let Some(edit) = changed_middle(&self.buffer.content.text(), text) else {
             return Ok(Vec::new());
-        }
-        if self.buffer.format.bom != bom {
-            self.buffer.format.bom = bom;
-            self.format_changed = true;
-        }
-        let applied = match changed_middle(&self.buffer.text(), text) {
-            Some(edit) => {
-                let applied = self.apply(&[edit]).expect(
-                    "changed_middle yields one valid range, and decoded file text starts with U+FEFF only when the file has a BOM",
-                );
-                self.buffer.format.line_ending = LineEnding::of_first_line_break(text);
-                applied
-            }
-            None => Vec::new(),
         };
+        let applied = self.apply(&[edit]).expect(
+            "changed_middle yields one valid range, and decoded file text starts with U+FEFF only when the file has a BOM",
+        );
+        self.buffer.content.format.line_ending = LineEnding::of_first_line_break(text);
         Ok(applied)
     }
 }
 
 impl Deref for Group<'_> {
-    type Target = TextBuffer;
+    type Target = Content;
 
-    fn deref(&self) -> &TextBuffer {
-        self.buffer
+    fn deref(&self) -> &Content {
+        &self.buffer.content
     }
 }
 
 impl Drop for Group<'_> {
     fn drop(&mut self) {
-        if self.edits.is_empty() && !self.format_changed {
+        let after = &self.buffer.content;
+        let bytes_changed = after.format.bom != self.before.format.bom
+            || after.rope.len_bytes() != self.before.rope.len_bytes()
+            || after.rope != self.before.rope;
+        if !bytes_changed {
+            self.buffer.content.format = self.before.format;
             return;
         }
         let revision = self.buffer.next_revision;
@@ -512,8 +533,8 @@ impl Drop for Group<'_> {
         self.buffer.undo.push(UndoUnit {
             revision,
             edits: mem::take(&mut self.edits),
-            format_before: self.format_before,
-            format_after: self.buffer.format,
+            format_before: self.before.format,
+            format_after: self.buffer.content.format,
         });
         self.buffer.redo.clear();
     }

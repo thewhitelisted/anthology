@@ -1052,15 +1052,94 @@ fn reload_that_only_removes_a_bom_is_an_undoable_unit() {
 }
 
 #[test]
-fn bom_toggled_twice_in_one_group_is_still_one_unit() {
+fn group_whose_steps_cancel_out_records_nothing_and_restores_the_style() {
     let mut buffer = editable(b"t");
     buffer.group(|group| {
         group.reload(b"\xEF\xBB\xBFt").unwrap();
         group.reload(b"t").unwrap();
     });
-    assert!(buffer.can_undo());
-    assert_eq!(buffer.undo(), Some(vec![]));
+    assert!(!buffer.can_undo());
     assert_eq!(buffer.to_bytes(), b"t");
+
+    buffer.group(|group| {
+        group.reload(b"a\r\nb").unwrap();
+        assert_eq!(group.line_ending(), LineEnding::CrLf);
+        group.reload(b"t").unwrap();
+    });
+    assert!(!buffer.can_undo());
+    assert_eq!(buffer.line_ending(), LineEnding::Lf);
+    assert_eq!(buffer.revision(), 0);
+}
+
+#[test]
+fn reload_that_toggles_only_the_bom_keeps_a_drifted_line_ending() {
+    let mut buffer = editable(b"");
+    buffer.apply(&[Edit::new(0..0, "a\r\nb")]).unwrap();
+    assert_eq!(buffer.line_ending(), LineEnding::Lf);
+    buffer.reload(b"\xEF\xBB\xBFa\r\nb").unwrap();
+    assert_eq!(buffer.bom_len(), 3);
+    assert_eq!(buffer.line_ending(), LineEnding::Lf);
+    buffer.reload(b"a\r\nb").unwrap();
+    assert_eq!(buffer.bom_len(), 0);
+    assert_eq!(buffer.line_ending(), LineEnding::Lf);
+    buffer.undo().unwrap();
+    assert_eq!(buffer.line_ending(), LineEnding::Lf);
+}
+
+#[test]
+fn no_op_edits_report_what_was_applied_but_record_nothing() {
+    let mut buffer = editable(b"abc");
+    assert_eq!(
+        buffer.apply(&[Edit::new(0..1, "a")]),
+        Ok(vec![AppliedEdit {
+            replaced: 0..1,
+            inserted: 0..1
+        }])
+    );
+    assert_eq!(
+        buffer.apply(&[Edit::new(0..0, "x"), Edit::new(0..1, "")]),
+        Ok(vec![
+            AppliedEdit {
+                replaced: 0..0,
+                inserted: 0..1
+            },
+            AppliedEdit {
+                replaced: 0..1,
+                inserted: 0..0
+            },
+        ])
+    );
+    assert!(!buffer.can_undo());
+    assert_eq!(buffer.revision(), 0);
+}
+
+#[test]
+fn group_queries_see_the_current_text() {
+    let mut buffer = editable(b"ab");
+    buffer.group(|group| {
+        group.apply(&[Edit::new(2..2, "\r\ncd")]).unwrap();
+        assert_eq!(group.text(), "ab\r\ncd");
+        assert_eq!(group.to_bytes(), b"ab\r\ncd");
+        assert_eq!(group.len_bytes(), 6);
+        assert_eq!(group.line_count(), 2);
+        assert_eq!(group.line_column(4), Ok((1, 0)));
+    });
+}
+
+#[test]
+fn insert_newline_rejects_a_position_inside_crlf() {
+    let mut buffer = editable(b"a\r\nb");
+    assert_eq!(
+        buffer.insert_newline(2),
+        Err(TransactionError::InsideLineBreak { offset: 2 })
+    );
+    assert_eq!(buffer.to_bytes(), b"a\r\nb");
+    assert!(!buffer.can_undo());
+    buffer.insert_newline(1).unwrap();
+    buffer.insert_newline(5).unwrap();
+    assert_eq!(buffer.to_bytes(), b"a\r\n\r\n\r\nb");
+    buffer.apply(&[Edit::new(2..2, "x")]).unwrap();
+    assert_eq!(buffer.to_bytes(), b"a\rx\n\r\n\r\nb");
 }
 
 #[test]
@@ -1144,8 +1223,37 @@ fn no_op_and_rejected_operations_never_change_revision_dirty_state_or_redo() {
     assert!(buffer.can_redo());
     let revision = buffer.revision();
 
-    let operations: [Operation; 8] = [
+    let operations: [Operation; 14] = [
         ("empty apply", |b| assert_eq!(b.apply(&[]), Ok(vec![]))),
+        ("empty insert", |b| {
+            assert!(b.apply(&[Edit::new(1..1, "")]).is_ok())
+        }),
+        ("same-text replacement", |b| {
+            assert!(b.apply(&[Edit::new(0..1, "a")]).is_ok())
+        }),
+        ("insert then delete in one transaction", |b| {
+            assert!(
+                b.apply(&[Edit::new(1..1, "zz"), Edit::new(1..3, "")])
+                    .is_ok()
+            )
+        }),
+        ("empty replace_ranges range", |b| {
+            assert!(b.replace_ranges(&[Edit::new(1..1, "")]).is_ok())
+        }),
+        ("insert then delete across a group", |b| {
+            b.group(|group| {
+                group.apply(&[Edit::new(3..3, "!")]).unwrap();
+                group.insert_newline(0).unwrap();
+                group.apply(&[Edit::new(0..1, "")]).unwrap();
+                group.apply(&[Edit::new(3..4, "")]).unwrap();
+            })
+        }),
+        ("bom toggled twice across a group", |b| {
+            b.group(|group| {
+                group.reload(b"\xEF\xBB\xBFabc").unwrap();
+                group.reload(b"abc").unwrap();
+            })
+        }),
         ("rejected apply", |b| {
             assert!(
                 b.apply(&[Edit::new(0..0, "x"), Edit::new(9..9, "")])
