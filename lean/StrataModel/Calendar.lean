@@ -22,6 +22,13 @@ def monthIndex (date : Date) : Int :=
 def Date.Valid (date : Date) : Prop :=
   1 ≤ date.m ∧ date.m ≤ 12 ∧ 1 ≤ date.d ∧ date.d ≤ daysInMonth (monthIndex date)
 
+def InRange (date : Date) : Prop :=
+  date.Valid ∧ 0 ≤ date.y ∧ date.y ≤ 9999
+
+instance (date : Date) : Decidable (InRange date) := by
+  unfold InRange Date.Valid
+  infer_instance
+
 def before (a b : Date) : Bool :=
   decide (a.y < b.y ∨ (a.y = b.y ∧ (a.m < b.m ∨ (a.m = b.m ∧ a.d < b.d))))
 
@@ -58,7 +65,8 @@ def calendarWalk (z : Int) : Nat → Bool
   | 0 => true
   | n + 1 =>
     let date := ofDays z
-    if toDays date = z ∧ ofDays (z + 1) = nextDay date then calendarWalk (z + 1) n else false
+    if toDays date = z ∧ ofDays (z + 1) = nextDay date ∧ InRange date then calendarWalk (z + 1) n
+    else false
 
 def minDate : Date := ⟨0, 1, 1⟩
 
@@ -87,6 +95,32 @@ theorem calendarWalk_sound (z : Int) (n : Nat) (h : calendarWalk z n = true) :
         rw [he]
         exact this
     · cases h
+
+theorem calendarWalk_in_range (z : Int) (n : Nat) (h : calendarWalk z n = true) :
+    ∀ i : Nat, i < n → InRange (ofDays (z + i)) := by
+  induction n generalizing z with
+  | zero => intro i hi; omega
+  | succ n ih =>
+    intro i hi
+    unfold calendarWalk at h
+    dsimp only at h
+    split at h
+    · rename_i hc
+      cases i with
+      | zero => simpa using hc.2.2
+      | succ j =>
+        have := ih (z + 1) h j (by omega)
+        have he : z + ((j + 1 : Nat) : Int) = z + 1 + (j : Int) := by omega
+        rw [he]
+        exact this
+    · cases h
+
+theorem ofDays_in_range (z : Int) (h : toDays minDate ≤ z ∧ z ≤ toDays maxDate) :
+    InRange (ofDays z) := by
+  have hw := calendarWalk_in_range _ _ bounded_calendar_walk.2 (z - toDays minDate).toNat (by omega)
+  have he : toDays minDate + ((z - toDays minDate).toNat : Int) = z := by omega
+  rw [he] at hw
+  exact hw
 
 theorem toDays_ofDays_in_range (z : Int) (h : toDays minDate ≤ z ∧ z ≤ toDays maxDate) :
     toDays (ofDays z) = z := by
@@ -123,5 +157,139 @@ theorem index_le_of_before (a b : Date) (ha : 1 ≤ a.m ∧ a.m ≤ 12) (hb : 1 
   rw [before_iff] at h
   simp only [monthIndex]
   omega
+
+theorem calendarWalk_next (z : Int) (n : Nat) (h : calendarWalk z n = true) :
+    ∀ i : Nat, i < n → ofDays (z + i + 1) = nextDay (ofDays (z + i)) := by
+  induction n generalizing z with
+  | zero => intro i hi; omega
+  | succ n ih =>
+    intro i hi
+    unfold calendarWalk at h
+    dsimp only at h
+    split at h
+    · rename_i hc
+      cases i with
+      | zero => simpa using hc.2.1
+      | succ j =>
+        have := ih (z + 1) h j (by omega)
+        have he : z + ((j + 1 : Nat) : Int) = z + 1 + (j : Int) := by omega
+        rw [he]
+        exact this
+    · cases h
+
+theorem before_nextDay (a : Date) : before a (nextDay a) = true := by
+  rw [before_iff]
+  unfold nextDay
+  split
+  · exact Or.inr ⟨rfl, Or.inr ⟨rfl, show a.d < a.d + 1 by omega⟩⟩
+  · split
+    · exact Or.inr ⟨rfl, Or.inl (show a.m < a.m + 1 by omega)⟩
+    · exact Or.inl (show a.y < a.y + 1 by omega)
+
+theorem before_trans (a b c : Date) (hab : before a b = true) (hbc : before b c = true) :
+    before a c = true := by
+  rw [before_iff] at *
+  omega
+
+theorem before_irrefl (a : Date) : before a a = false := by
+  have : ¬ before a a = true := by rw [before_iff]; omega
+  simpa using this
+
+theorem before_asymm (a b : Date) (h : before a b = true) : before b a = false := by
+  have : ¬ before b a = true := by rw [before_iff] at *; omega
+  simpa using this
+
+def dayCount : Nat := (toDays maxDate - toDays minDate + 1).toNat
+
+theorem dayCount_eq : (dayCount : Int) = toDays maxDate - toDays minDate + 1 := by
+  unfold dayCount
+  have : 0 ≤ toDays maxDate - toDays minDate + 1 := by decide
+  omega
+
+theorem ofDays_strict_mono_walk (i j : Nat) (hij : i < j) (hj : j ≤ dayCount) :
+    before (ofDays (toDays minDate + i)) (ofDays (toDays minDate + j)) = true := by
+  induction j with
+  | zero => omega
+  | succ j ih =>
+    have hstep := calendarWalk_next _ _ bounded_calendar_walk.2 j (by unfold dayCount at hj; omega)
+    have he : toDays minDate + ((j + 1 : Nat) : Int) = toDays minDate + (j : Int) + 1 := by omega
+    rw [he, hstep]
+    by_cases hlt : i < j
+    · exact before_trans _ _ _ (ih hlt (by omega)) (before_nextDay _)
+    · have : i = j := by omega
+      subst this
+      exact before_nextDay _
+
+theorem in_range_index (z : Int) (h : toDays minDate ≤ z ∧ z ≤ toDays maxDate) :
+    toDays minDate + ((z - toDays minDate).toNat : Int) = z ∧
+      (z - toDays minDate).toNat < dayCount := by
+  have := dayCount_eq
+  omega
+
+theorem ofDays_strict_mono (z1 z2 : Int) (h1 : toDays minDate ≤ z1) (h12 : z1 < z2)
+    (h2 : z2 ≤ toDays maxDate) : before (ofDays z1) (ofDays z2) = true := by
+  have a := in_range_index z1 ⟨h1, by omega⟩
+  have b := in_range_index z2 ⟨by omega, h2⟩
+  have := ofDays_strict_mono_walk (z1 - toDays minDate).toNat (z2 - toDays minDate).toNat
+    (by omega) (by omega)
+  rw [a.1, b.1] at this
+  exact this
+
+theorem ofDays_mono (z1 z2 : Int) (h1 : toDays minDate ≤ z1) (h12 : z1 ≤ z2)
+    (h2 : z2 ≤ toDays maxDate) : before (ofDays z2) (ofDays z1) = false := by
+  by_cases he : z1 = z2
+  · rw [he]
+    exact before_irrefl _
+  · exact before_asymm _ _ (ofDays_strict_mono z1 z2 h1 (by omega) h2)
+
+def dateRoundTrips (y m d : Nat) : Bool :=
+  let date : Date := ⟨y, m + 1, d + 1⟩
+  !decide (date.d ≤ daysInMonth (monthIndex date)) ||
+    decide (ofDays (toDays date) = date ∧ toDays minDate ≤ toDays date ∧
+      toDays date ≤ toDays maxDate)
+
+theorem bounded_every_date_round_trips :
+    (List.range 10000).all (fun y => (List.range 12).all (fun m =>
+      (List.range 31).all (fun d => dateRoundTrips y m d))) = true := by
+  native_decide
+
+theorem daysInMonth_le_31 (i : Int) : daysInMonth i ≤ 31 := by
+  unfold daysInMonth
+  dsimp only
+  split
+  · split <;> omega
+  · split <;> omega
+
+theorem round_trip_of_in_range (date : Date) (h : InRange date) :
+    ofDays (toDays date) = date ∧ toDays minDate ≤ toDays date ∧ toDays date ≤ toDays maxDate := by
+  rcases date with ⟨y, m, d⟩
+  obtain ⟨⟨hm1, hm2, hd1, hd2⟩, hy1, hy2⟩ := h
+  simp only at hm1 hm2 hd1 hd2 hy1 hy2
+  have hdim := daysInMonth_le_31 (monthIndex ⟨y, m, d⟩)
+  obtain ⟨yn, rfl⟩ : ∃ n : Nat, y = n := ⟨y.toNat, by omega⟩
+  obtain ⟨mn, rfl⟩ : ∃ n : Nat, m = n + 1 := ⟨(m - 1).toNat, by omega⟩
+  obtain ⟨dn, rfl⟩ : ∃ n : Nat, d = n + 1 := ⟨(d - 1).toNat, by omega⟩
+  have hall := bounded_every_date_round_trips
+  simp only [List.all_eq_true, List.mem_range] at hall
+  have := hall yn (by omega) mn (by omega) dn (by omega)
+  simp only [dateRoundTrips, Bool.or_eq_true, Bool.not_eq_true', decide_eq_false_iff_not,
+    decide_eq_true_eq] at this
+  rcases this with h | h
+  · exact absurd hd2 h
+  · exact h
+
+theorem not_before_of_days (a : Date) (z : Int) (ha : InRange a) (hz : toDays a ≤ z)
+    (hz2 : z ≤ toDays maxDate) : before (ofDays z) a = false := by
+  have r := round_trip_of_in_range a ha
+  have := ofDays_mono (toDays a) z r.2.1 hz hz2
+  rw [r.1] at this
+  exact this
+
+theorem before_of_days (a : Date) (z : Int) (ha : InRange a) (hz : z < toDays a)
+    (hz1 : toDays minDate ≤ z) : before (ofDays z) a = true := by
+  have r := round_trip_of_in_range a ha
+  have := ofDays_strict_mono z (toDays a) hz1 hz r.2.2
+  rw [r.1] at this
+  exact this
 
 end Strata
