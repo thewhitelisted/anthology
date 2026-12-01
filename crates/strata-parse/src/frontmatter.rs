@@ -282,6 +282,16 @@ mod tests {
         assert_eq!(ok("tags: '#'\n"), (vec![], vec![]));
         assert_eq!(ok("tags: [a]\ntags: [b]"), (vec!["b".into()], vec![]));
         assert_eq!(ok("[k]: v\ntags: [t]"), (vec!["t".into()], vec![]));
+        assert_eq!(ok("aliases: [a]\nother: b"), (vec![], vec!["a".into()]));
+        assert_eq!(
+            ok("tags: [t]\nother: [tags, x]"),
+            (vec!["t".into()], vec![])
+        );
+        assert_eq!(
+            ok("tags: [a]\n...\ntags: [b]\n"),
+            (vec!["a".into()], vec![])
+        );
+        assert_eq!(ok("- x\n...\ntags: [b]\n"), (vec![], vec![]));
         assert_eq!(ok("? [k]\n: v\ntags: [t]"), (vec!["t".into()], vec![]));
     }
 

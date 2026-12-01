@@ -679,6 +679,23 @@ fn link_labels_are_opaque_and_links_do_not_nest() {
 }
 
 #[test]
+fn inline_edge_cases() {
+    golden(
+        "# a#\n\nt\r\n$$\r\nx\r\n$$\r\n\r\n> [a](\n> )\n\n[a](b\\ c) <!----> <!--->",
+        r#########"h1 "a#" "# a#\n"
+para "t\r\n$$\r\nx\r\n$$\r\n"
+  ~ dmath "\r\nx\r\n"
+quote "> [a](\n> )\n"
+  para "[a](\n> )\n"
+    ~ link "a" -> ""
+para "[a](b\\ c) <!----> <!--->"
+  ~ html "<!---->"
+  ~ html "<!--->"
+"#########,
+    );
+}
+
+#[test]
 fn crlf_input() {
     golden(
         "a\r\nb $x$\r\n\r\n- [ ] t @due(1) #c\r\n```\r\ncode\r\n```\r\n",
