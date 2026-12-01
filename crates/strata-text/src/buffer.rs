@@ -171,7 +171,7 @@ fn changed_middle(old: &str, new: &str) -> Option<Edit> {
         .zip(new_bytes)
         .take_while(|(a, b)| a == b)
         .count();
-    while !(old.is_char_boundary(prefix) && new.is_char_boundary(prefix)) {
+    while !old.is_char_boundary(prefix) {
         prefix -= 1;
     }
     let suffix_limit = old_bytes.len().min(new_bytes.len()) - prefix;
@@ -182,7 +182,7 @@ fn changed_middle(old: &str, new: &str) -> Option<Edit> {
         .take(suffix_limit)
         .take_while(|(a, b)| a == b)
         .count();
-    while !(old.is_char_boundary(old.len() - suffix) && new.is_char_boundary(new.len() - suffix)) {
+    while !old.is_char_boundary(old.len() - suffix) {
         suffix -= 1;
     }
     Some(Edit::new(

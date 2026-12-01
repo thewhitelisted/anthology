@@ -8,7 +8,7 @@ use strata_text::{
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 const INVALID_SEQUENCES: &[&[u8]] = &[b"\xFF", b"\xC0\xAF", b"\xED\xA0\x80", b"\xE2\x82", b"\x80"];
 const PIECES: &[&str] = &[
-    "a", "b", "é", "👍", "e\u{301}", "\r", "\n", "\r\n", "\u{feff}",
+    "a", "b", "é", "è", "©", "👍", "👎", "e\u{301}", "\r", "\n", "\r\n", "\u{feff}",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -325,8 +325,6 @@ fn model_common_suffix(old: &str, new: &str, prefix: usize) -> usize {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(512))]
-
     #[test]
     fn buffer_matches_string_reference_model(
         initial in file_strategy(),

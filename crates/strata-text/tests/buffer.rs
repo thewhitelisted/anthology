@@ -224,6 +224,7 @@ fn bom_is_excluded_from_text_and_survives_deleting_everything() {
     let mut buffer = editable(&[BOM, b"abc"].concat());
     assert_eq!(buffer.text(), "abc");
     assert_eq!(buffer.len_bytes(), 3);
+    assert!(!buffer.is_empty());
     buffer.apply(&[Edit::new(0..3, "")]).unwrap();
     assert!(buffer.is_empty());
     assert_eq!(buffer.to_bytes(), BOM);
