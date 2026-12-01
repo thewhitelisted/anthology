@@ -241,3 +241,19 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
 * **Generated files:** `Cargo.lock` stays tracked and is exempt from the no-comments rule.
 * **Math M0 result:** MiTeX → Typst is the renderer (cold inline render ~0.05 ms; errors carry byte ranges into the TeX). Fidelity gaps found in the M0 spike review are tracked as `strata-math` issues. `strata-math` runs MiTeX and Typst on a worker thread with a large stack in addition to pre-parse limits, so no input can abort the app.
 * **GPUI M0 result:** GPUI (pinned rev `6803760`, `runtime_shaders`, builds without full Xcode) is the UI stack. Keystroke → on-glass on a 60 Hz built-in display matches a no-display-link AppKit window at ~155 ms key spacing (~29 ms median). At ~35 ms spacing GPUI is ~15 ms slower, because macOS delivers key events vsync-aligned while GPUI's `CADisplayLink` is running. No GPUI patch is carried; the penalty is tracked as an issue and re-measured in M3, including key auto-repeat rates and 120 Hz. IME composition still needs a manual check with a real input source.
+
+### M1 decisions (2026-12-01)
+
+* **Block parser:** `pulldown-cmark` (with byte offsets) finds block structure; Strata's own inline scanner finds math spans, links, `@token(...)`, `!prio` and `#tags`. Incremental parsing re-runs it over the affected blocks only.
+* **Syntax vs meaning:** `strata-parse` reports tokens with their raw argument text and byte ranges. Dates, intervals and repeat rules are validated and interpreted in `strata-vault`, so an invalid token is a vault-level diagnostic, never a parse failure.
+* **Repeat units:** `d`, `w`, `m`, `y` with a positive integer count (`@every(2w)`, `@after(1m)`). Month and year steps clamp to the last day of the target month (Jan 31 + 1m = Feb 28/29). Each advance starts from the current date on disk, so a 31st drifts after a short month; no anchor is stored.
+* **Advancing a repeat:** completion shifts `sched` and `due` by the same number of steps, keeping their gap. `@every` steps from `sched` (else `due`); `@after` steps from the completion date. At least one step is always taken, then steps continue until the date that drives placement is ≥ today. A repeating task with neither date is advanced from the completion date.
+* **Upcoming:** all open tasks placed after today, grouped by date, with no horizon.
+* **Agenda sections are a partition:** every open task is in exactly one of Overdue, Today, Upcoming or Inbox; done and cancelled tasks are in none. Overdue wins over placement (a task past `due` is Overdue even if `sched` is in the future).
+* **Dates library:** `jiff` civil dates.
+* **Natural-language dates** (case-insensitive; full names like `monday`, `december` accepted):
+  * `today`, `tomorrow`, ISO `YYYY-MM-DD`.
+  * A weekday (`tue`) is the first such day after today (1–7 days ahead). `next tue` means the same.
+  * `dec 5` is the next Dec 5 on or after today.
+  * `+3d` / `+2w` / `+1m` / `+1y` count from today, with the month-end clamp above.
+  * `every mon` writes `@every(1w)` and schedules the next Monday; `every 2w` writes `@every(2w)` and keeps an existing `sched`, else schedules today; `after 1w` writes `@after(1w)`.
