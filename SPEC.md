@@ -238,7 +238,7 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
 * **MiTeX panics:** contained with `catch_unwind` and shown as an inline math error; reported upstream. Builds must use `panic = "unwind"`; a `compile_error!` rejects `panic = "abort"`.
 * **Math coverage additions:** `matrix`, `array`, `\boxed`, and `pmatrix`/`bmatrix`/`vmatrix`. Glyphs missing from the math font (e.g. CJK in `\text{}`) are a visible error, never tofu. `\color` stays unsupported.
 * **Latency endpoint for M0:** keystroke → frame submitted to the GPU. In M3, try Instruments (Metal System Trace) for true keystroke → present before patching GPUI.
-* **Generated files:** `Cargo.lock` stays tracked and is exempt from the no-comments rule.
+* **Generated files:** `Cargo.lock` stays tracked and is exempt from the no-comments rule (see M1 decisions for `*.proptest-regressions`).
 * **Math M0 result:** MiTeX → Typst is the renderer (cold inline render ~0.05 ms; errors carry byte ranges into the TeX). Fidelity gaps found in the M0 spike review are tracked as `strata-math` issues. `strata-math` runs MiTeX and Typst on a worker thread with a large stack in addition to pre-parse limits, so no input can abort the app.
 * **GPUI M0 result:** GPUI (pinned rev `6803760`, `runtime_shaders`, builds without full Xcode) is the UI stack. Keystroke → on-glass on a 60 Hz built-in display matches a no-display-link AppKit window at ~155 ms key spacing (~29 ms median). At ~35 ms spacing GPUI is ~15 ms slower, because macOS delivers key events vsync-aligned while GPUI's `CADisplayLink` is running. No GPUI patch is carried; the penalty is tracked as an issue and re-measured in M3, including key auto-repeat rates and 120 Hz. IME composition still needs a manual check with a real input source.
 
@@ -251,6 +251,9 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
 * **Upcoming:** all open tasks placed after today, grouped by date, with no horizon.
 * **Agenda sections are a partition:** every open task is in exactly one of Overdue, Today, Upcoming or Inbox; done and cancelled tasks are in none. Overdue wins over placement (a task past `due` is Overdue even if `sched` is in the future).
 * **Dates library:** `jiff` civil dates.
+* **One byte-offset space:** every `byte_offset` in Strata (buffer, parser, index, SQLite `tasks`) is relative to the text after a leading UTF-8 BOM, via one shared BOM-strip helper. Disk reads and write-back add `bom_len` (0 or 3) only at the file boundary. `disk_hash` hashes the raw on-disk bytes, BOM included, so adding or removing a BOM externally is a detected change.
+* **Generated files** (`Cargo.lock`, `*.proptest-regressions`) are exempt from the no-comments rule. Proptest regression persistence stays on.
+* **Offline tests:** tests never touch the network. Any CI runs `cargo fetch` before `cargo test`.
 * **Natural-language dates** (case-insensitive; full names like `monday`, `december` accepted):
   * `today`, `tomorrow`, ISO `YYYY-MM-DD`.
   * A weekday (`tue`) is the first such day after today (1–7 days ahead). `next tue` means the same.
