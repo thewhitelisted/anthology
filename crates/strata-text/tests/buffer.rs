@@ -1,0 +1,783 @@
+use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use strata_text::{
+    AppliedEdit, Edit, InvalidUtf8, LineEnding, Loaded, PositionError, RangeError, TextBuffer,
+    TransactionError,
+};
+
+const BOM: &[u8] = b"\xEF\xBB\xBF";
+
+struct ValidInput {
+    name: &'static str,
+    bytes: Vec<u8>,
+    line_ending: LineEnding,
+    line_count: usize,
+}
+
+struct InvalidInput {
+    name: &'static str,
+    bytes: &'static [u8],
+    first_invalid_byte: usize,
+}
+
+fn valid_input_space() -> Vec<ValidInput> {
+    let long_line = format!("{}👍{}", "a".repeat(200_000), "é".repeat(50_000));
+    vec![
+        ValidInput {
+            name: "empty",
+            bytes: b"".to_vec(),
+            line_ending: LineEnding::Lf,
+            line_count: 1,
+        },
+        ValidInput {
+            name: "ascii",
+            bytes: b"hello\nworld\n".to_vec(),
+            line_ending: LineEnding::Lf,
+            line_count: 3,
+        },
+        ValidInput {
+            name: "multibyte, emoji, zwj and combining marks",
+            bytes: "héllo\n👩‍👩‍👧 e\u{301}\n日本語".as_bytes().to_vec(),
+            line_ending: LineEnding::Lf,
+            line_count: 3,
+        },
+        ValidInput {
+            name: "crlf",
+            bytes: b"a\r\nb\r\n".to_vec(),
+            line_ending: LineEnding::CrLf,
+            line_count: 3,
+        },
+        ValidInput {
+            name: "mixed, crlf first",
+            bytes: b"a\r\nb\nc\r\nd".to_vec(),
+            line_ending: LineEnding::CrLf,
+            line_count: 4,
+        },
+        ValidInput {
+            name: "mixed, lf first",
+            bytes: b"a\nb\r\nc".to_vec(),
+            line_ending: LineEnding::Lf,
+            line_count: 3,
+        },
+        ValidInput {
+            name: "lone cr is not a line break",
+            bytes: b"a\rb\r".to_vec(),
+            line_ending: LineEnding::Lf,
+            line_count: 1,
+        },
+        ValidInput {
+            name: "lone cr then crlf",
+            bytes: b"a\r\rb\r\n".to_vec(),
+            line_ending: LineEnding::CrLf,
+            line_count: 2,
+        },
+        ValidInput {
+            name: "bom with crlf",
+            bytes: [BOM, b"x\r\ny"].concat(),
+            line_ending: LineEnding::CrLf,
+            line_count: 2,
+        },
+        ValidInput {
+            name: "bom only",
+            bytes: BOM.to_vec(),
+            line_ending: LineEnding::Lf,
+            line_count: 1,
+        },
+        ValidInput {
+            name: "no trailing newline",
+            bytes: b"one\ntwo".to_vec(),
+            line_ending: LineEnding::Lf,
+            line_count: 2,
+        },
+        ValidInput {
+            name: "very long line",
+            bytes: long_line.into_bytes(),
+            line_ending: LineEnding::Lf,
+            line_count: 1,
+        },
+        ValidInput {
+            name: "nul and control bytes",
+            bytes: b"\0\x01\t\x7f".to_vec(),
+            line_ending: LineEnding::Lf,
+            line_count: 1,
+        },
+    ]
+}
+
+fn invalid_input_space() -> Vec<InvalidInput> {
+    vec![
+        InvalidInput {
+            name: "invalid at start",
+            bytes: b"\xFFabc",
+            first_invalid_byte: 0,
+        },
+        InvalidInput {
+            name: "invalid in middle",
+            bytes: b"ab\xC3(cd",
+            first_invalid_byte: 2,
+        },
+        InvalidInput {
+            name: "truncated sequence at end",
+            bytes: b"abc\xE2\x82",
+            first_invalid_byte: 3,
+        },
+        InvalidInput {
+            name: "lone continuation byte",
+            bytes: b"ok\x80",
+            first_invalid_byte: 2,
+        },
+        InvalidInput {
+            name: "overlong two-byte slash",
+            bytes: b"\xC0\xAF",
+            first_invalid_byte: 0,
+        },
+        InvalidInput {
+            name: "overlong three-byte slash",
+            bytes: b"a\xE0\x80\xAF",
+            first_invalid_byte: 1,
+        },
+        InvalidInput {
+            name: "overlong four-byte",
+            bytes: b"\xF0\x80\x80\xAF",
+            first_invalid_byte: 0,
+        },
+        InvalidInput {
+            name: "high surrogate",
+            bytes: b"x\xED\xA0\x80",
+            first_invalid_byte: 1,
+        },
+        InvalidInput {
+            name: "low surrogate",
+            bytes: b"xy\xED\xBF\xBF",
+            first_invalid_byte: 2,
+        },
+        InvalidInput {
+            name: "above U+10FFFF",
+            bytes: b"\xF4\x90\x80\x80",
+            first_invalid_byte: 0,
+        },
+        InvalidInput {
+            name: "invalid after bom",
+            bytes: b"\xEF\xBB\xBF\xFF",
+            first_invalid_byte: 3,
+        },
+        InvalidInput {
+            name: "truncated bom",
+            bytes: b"\xEF\xBB",
+            first_invalid_byte: 0,
+        },
+        InvalidInput {
+            name: "latin-1 text",
+            bytes: b"caf\xE9\n",
+            first_invalid_byte: 3,
+        },
+    ]
+}
+
+fn editable(bytes: &[u8]) -> TextBuffer {
+    match TextBuffer::load(bytes.to_vec()) {
+        Loaded::Editable(buffer) => buffer,
+        Loaded::ReadOnly(read_only) => panic!("expected editable, got {:?}", read_only.error()),
+    }
+}
+
+#[test]
+fn every_valid_input_loads_editable_and_round_trips_byte_exact() {
+    for input in valid_input_space() {
+        let buffer = editable(&input.bytes);
+        assert_eq!(buffer.to_bytes(), input.bytes, "{}", input.name);
+        assert_eq!(buffer.line_ending(), input.line_ending, "{}", input.name);
+        assert_eq!(buffer.line_count(), input.line_count, "{}", input.name);
+        assert_eq!(
+            buffer.has_bom(),
+            input.bytes.starts_with(BOM),
+            "{}",
+            input.name
+        );
+        assert!(!buffer.can_undo() && !buffer.can_redo(), "{}", input.name);
+    }
+}
+
+#[test]
+fn every_invalid_input_loads_read_only_with_first_invalid_offset() {
+    for input in invalid_input_space() {
+        match TextBuffer::load(input.bytes.to_vec()) {
+            Loaded::ReadOnly(read_only) => {
+                assert_eq!(
+                    read_only.error(),
+                    InvalidUtf8 {
+                        offset: input.first_invalid_byte
+                    },
+                    "{}",
+                    input.name
+                );
+                assert_eq!(read_only.bytes(), input.bytes, "{}", input.name);
+            }
+            Loaded::Editable(_) => panic!("{} loaded as editable", input.name),
+        }
+    }
+}
+
+#[test]
+fn bom_is_excluded_from_text_and_survives_deleting_everything() {
+    let mut buffer = editable(&[BOM, b"abc"].concat());
+    assert_eq!(buffer.text(), "abc");
+    assert_eq!(buffer.len_bytes(), 3);
+    buffer.apply(&[Edit::new(0..3, "")]).unwrap();
+    assert!(buffer.is_empty());
+    assert_eq!(buffer.to_bytes(), BOM);
+}
+
+#[test]
+fn insert_newline_uses_the_detected_style() {
+    let mut crlf = editable(b"a\r\nb\nc");
+    crlf.insert_newline(1).unwrap();
+    assert_eq!(crlf.to_bytes(), b"a\r\n\r\nb\nc");
+
+    let mut lf = editable(b"a\nb\r\nc");
+    lf.insert_newline(6).unwrap();
+    assert_eq!(lf.to_bytes(), b"a\nb\r\nc\n");
+
+    let mut none = editable(b"abc");
+    none.insert_newline(0).unwrap();
+    assert_eq!(none.to_bytes(), b"\nabc");
+}
+
+#[test]
+fn insert_newline_rejects_bad_positions() {
+    let mut buffer = editable("é".as_bytes());
+    assert_eq!(
+        buffer.insert_newline(1),
+        Err(TransactionError {
+            index: 0,
+            reason: RangeError::NotCharBoundary { offset: 1 }
+        })
+    );
+    assert_eq!(
+        buffer.insert_newline(3),
+        Err(TransactionError {
+            index: 0,
+            reason: RangeError::OutOfBounds { offset: 3, len: 2 }
+        })
+    );
+    assert_eq!(buffer.text(), "é");
+    assert!(!buffer.can_undo());
+}
+
+#[test]
+fn edits_apply_in_order_against_the_text_left_by_the_previous_edit() {
+    let mut buffer = editable(b"xyz");
+    let applied = buffer
+        .apply(&[
+            Edit::new(0..0, "ab"),
+            Edit::new(1..3, "Q"),
+            Edit::new(4..4, "!"),
+        ])
+        .unwrap();
+    assert_eq!(buffer.text(), "aQyz!");
+    assert_eq!(
+        applied,
+        vec![
+            AppliedEdit {
+                replaced: 0..0,
+                inserted: 0..2
+            },
+            AppliedEdit {
+                replaced: 1..3,
+                inserted: 1..2
+            },
+            AppliedEdit {
+                replaced: 4..4,
+                inserted: 4..5
+            },
+        ]
+    );
+}
+
+#[test]
+fn each_range_error_is_reported_with_the_failing_edit_index() {
+    let mut buffer = editable("aé".as_bytes());
+    let cases = [
+        (
+            Edit::new(Range { start: 2, end: 1 }, ""),
+            RangeError::Reversed { start: 2, end: 1 },
+        ),
+        (
+            Edit::new(0..4, ""),
+            RangeError::OutOfBounds { offset: 4, len: 3 },
+        ),
+        (
+            Edit::new(9..9, ""),
+            RangeError::OutOfBounds { offset: 9, len: 3 },
+        ),
+        (
+            Edit::new(2..3, ""),
+            RangeError::NotCharBoundary { offset: 2 },
+        ),
+        (
+            Edit::new(0..2, ""),
+            RangeError::NotCharBoundary { offset: 2 },
+        ),
+    ];
+    for (bad, reason) in cases {
+        let result = buffer.apply(&[Edit::new(0..1, "z"), bad.clone()]);
+        assert_eq!(
+            result,
+            Err(TransactionError { index: 1, reason }),
+            "{bad:?}"
+        );
+        assert_eq!(buffer.text(), "aé");
+        assert!(!buffer.can_undo());
+    }
+}
+
+#[test]
+fn transaction_error_exposes_its_reason_as_source() {
+    let error = TransactionError {
+        index: 0,
+        reason: RangeError::NotCharBoundary { offset: 1 },
+    };
+    let source = std::error::Error::source(&error).map(ToString::to_string);
+    assert_eq!(
+        source.as_deref(),
+        Some("offset 1 is not on a char boundary")
+    );
+}
+
+#[test]
+fn failed_transaction_leaves_redo_stack_intact() {
+    let mut buffer = editable(b"ab");
+    buffer.apply(&[Edit::new(2..2, "c")]).unwrap();
+    buffer.undo().unwrap();
+    assert!(
+        buffer
+            .apply(&[Edit::new(0..0, "x"), Edit::new(99..99, "")])
+            .is_err()
+    );
+    assert!(buffer.can_redo());
+    buffer.redo().unwrap();
+    assert_eq!(buffer.text(), "abc");
+}
+
+#[test]
+fn undo_and_redo_on_empty_stacks_return_none_and_change_nothing() {
+    let mut buffer = editable(b"ab");
+    assert_eq!(buffer.undo(), None);
+    assert_eq!(buffer.redo(), None);
+    assert_eq!(buffer.to_bytes(), b"ab");
+}
+
+#[test]
+fn undo_reverts_last_transaction_and_redo_reapplies_it() {
+    let mut buffer = editable(b"hello");
+    buffer
+        .apply(&[Edit::new(0..1, "J"), Edit::new(5..5, "!")])
+        .unwrap();
+    buffer.apply(&[Edit::new(0..0, ">")]).unwrap();
+    assert_eq!(buffer.text(), ">Jello!");
+
+    let undone = buffer.undo().unwrap();
+    assert_eq!(
+        undone,
+        vec![AppliedEdit {
+            replaced: 0..1,
+            inserted: 0..0
+        }]
+    );
+    assert_eq!(buffer.text(), "Jello!");
+
+    let undone = buffer.undo().unwrap();
+    assert_eq!(
+        undone,
+        vec![
+            AppliedEdit {
+                replaced: 5..6,
+                inserted: 5..5
+            },
+            AppliedEdit {
+                replaced: 0..1,
+                inserted: 0..1
+            },
+        ]
+    );
+    assert_eq!(buffer.text(), "hello");
+    assert!(!buffer.can_undo());
+
+    let redone = buffer.redo().unwrap();
+    assert_eq!(
+        redone,
+        vec![
+            AppliedEdit {
+                replaced: 0..1,
+                inserted: 0..1
+            },
+            AppliedEdit {
+                replaced: 5..5,
+                inserted: 5..6
+            },
+        ]
+    );
+    assert_eq!(buffer.text(), "Jello!");
+    buffer.redo().unwrap();
+    assert_eq!(buffer.text(), ">Jello!");
+    assert!(!buffer.can_redo());
+}
+
+#[test]
+fn new_transaction_clears_redo() {
+    let mut buffer = editable(b"a");
+    buffer.apply(&[Edit::new(1..1, "b")]).unwrap();
+    buffer.undo().unwrap();
+    buffer.apply(&[Edit::new(1..1, "c")]).unwrap();
+    assert!(!buffer.can_redo());
+    assert_eq!(buffer.redo(), None);
+    assert_eq!(buffer.text(), "ac");
+}
+
+#[test]
+fn empty_transaction_is_not_recorded_and_keeps_redo() {
+    let mut buffer = editable(b"a");
+    buffer.apply(&[Edit::new(1..1, "b")]).unwrap();
+    buffer.undo().unwrap();
+    assert_eq!(buffer.apply(&[]), Ok(vec![]));
+    assert!(buffer.can_redo());
+    assert!(!buffer.can_undo());
+}
+
+#[test]
+fn group_merges_transactions_into_one_undo_unit() {
+    let mut buffer = editable(b"ab\ncd");
+    let value = buffer.group(|group| {
+        group.apply(&[Edit::new(0..0, "1")]).unwrap();
+        group.insert_newline(group.len_bytes()).unwrap();
+        group.apply(&[Edit::new(0..1, "2")]).unwrap();
+        group.text()
+    });
+    assert_eq!(value, "2ab\ncd\n");
+    assert_eq!(buffer.text(), "2ab\ncd\n");
+    let undone = buffer.undo().unwrap();
+    assert_eq!(undone.len(), 3);
+    assert_eq!(buffer.text(), "ab\ncd");
+    assert!(!buffer.can_undo());
+    buffer.redo().unwrap();
+    assert_eq!(buffer.text(), "2ab\ncd\n");
+}
+
+#[test]
+fn group_keeps_successful_transactions_when_one_fails() {
+    let mut buffer = editable(b"ab");
+    buffer.group(|group| {
+        group.apply(&[Edit::new(0..0, "x")]).unwrap();
+        assert!(
+            group
+                .apply(&[
+                    Edit::new(0..0, "y"),
+                    Edit::new(Range { start: 1, end: 0 }, "")
+                ])
+                .is_err()
+        );
+    });
+    assert_eq!(buffer.text(), "xab");
+    buffer.undo().unwrap();
+    assert_eq!(buffer.text(), "ab");
+    assert!(!buffer.can_undo());
+}
+
+#[test]
+fn empty_group_records_nothing_and_keeps_redo() {
+    let mut buffer = editable(b"a");
+    buffer.apply(&[Edit::new(0..0, "b")]).unwrap();
+    buffer.undo().unwrap();
+    buffer.group(|group| {
+        assert!(group.apply(&[Edit::new(5..5, "")]).is_err());
+    });
+    assert!(!buffer.can_undo());
+    assert!(buffer.can_redo());
+}
+
+#[test]
+fn group_new_unit_clears_redo() {
+    let mut buffer = editable(b"a");
+    buffer.apply(&[Edit::new(0..0, "b")]).unwrap();
+    buffer.undo().unwrap();
+    buffer.group(|group| {
+        group.apply(&[Edit::new(0..0, "c")]).unwrap();
+    });
+    assert!(!buffer.can_redo());
+}
+
+#[test]
+fn group_records_its_edits_even_when_the_closure_panics() {
+    let mut buffer = editable(b"a");
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        buffer.group(|group| {
+            group.apply(&[Edit::new(1..1, "b")]).unwrap();
+            panic!("caller failure");
+        })
+    }));
+    assert!(outcome.is_err());
+    assert_eq!(buffer.text(), "ab");
+    buffer.undo().unwrap();
+    assert_eq!(buffer.text(), "a");
+}
+
+#[test]
+fn reload_replaces_only_the_changed_middle() {
+    let mut buffer = editable(b"line one\nline two\nline three\n");
+    let applied = buffer.reload(b"line one\nline 2\nline three\n").unwrap();
+    assert_eq!(
+        applied,
+        vec![AppliedEdit {
+            replaced: 14..17,
+            inserted: 14..15
+        }]
+    );
+    assert_eq!(buffer.to_bytes(), b"line one\nline 2\nline three\n");
+}
+
+#[test]
+fn reload_trims_to_char_boundaries() {
+    let cases: [(&str, &str, AppliedEdit); 4] = [
+        (
+            "aé",
+            "aè",
+            AppliedEdit {
+                replaced: 1..3,
+                inserted: 1..3,
+            },
+        ),
+        (
+            "é",
+            "©",
+            AppliedEdit {
+                replaced: 0..2,
+                inserted: 0..2,
+            },
+        ),
+        (
+            "aaa",
+            "aa",
+            AppliedEdit {
+                replaced: 2..3,
+                inserted: 2..2,
+            },
+        ),
+        (
+            "éé",
+            "é",
+            AppliedEdit {
+                replaced: 2..4,
+                inserted: 2..2,
+            },
+        ),
+    ];
+    for (old, new, expected) in cases {
+        let mut buffer = editable(old.as_bytes());
+        assert_eq!(
+            buffer.reload(new.as_bytes()),
+            Ok(vec![expected]),
+            "{old} -> {new}"
+        );
+        assert_eq!(buffer.text(), new);
+    }
+}
+
+#[test]
+fn reload_is_undoable_and_clears_redo_like_any_edit() {
+    let mut buffer = editable(b"a");
+    buffer.apply(&[Edit::new(1..1, "b")]).unwrap();
+    buffer.undo().unwrap();
+    buffer.reload(b"xyz").unwrap();
+    assert!(!buffer.can_redo());
+    buffer.undo().unwrap();
+    assert_eq!(buffer.to_bytes(), b"a");
+    buffer.redo().unwrap();
+    assert_eq!(buffer.to_bytes(), b"xyz");
+}
+
+#[test]
+fn reload_with_identical_bytes_records_nothing() {
+    let mut buffer = editable(b"same");
+    buffer.apply(&[Edit::new(0..0, "x")]).unwrap();
+    buffer.undo().unwrap();
+    assert_eq!(buffer.reload(b"same"), Ok(vec![]));
+    assert!(!buffer.can_undo());
+    assert!(buffer.can_redo());
+}
+
+#[test]
+fn reload_rejects_invalid_utf8_and_leaves_buffer_unchanged() {
+    let mut buffer = editable(b"keep");
+    buffer.apply(&[Edit::new(4..4, "!")]).unwrap();
+    buffer.undo().unwrap();
+    assert_eq!(buffer.reload(b"ke\xFFep"), Err(InvalidUtf8 { offset: 2 }));
+    assert_eq!(
+        buffer.reload(b"\xEF\xBB\xBF\xC0\xAF"),
+        Err(InvalidUtf8 { offset: 3 })
+    );
+    assert_eq!(buffer.to_bytes(), b"keep");
+    assert!(!buffer.can_undo());
+    assert!(buffer.can_redo());
+}
+
+#[test]
+fn reload_adopts_new_bom_and_line_ending_and_undo_restores_them() {
+    let mut buffer = editable(b"a\nb");
+    buffer.reload(&[BOM, b"a\r\nb"].concat()).unwrap();
+    assert!(buffer.has_bom());
+    assert_eq!(buffer.line_ending(), LineEnding::CrLf);
+    buffer.insert_newline(0).unwrap();
+    assert_eq!(buffer.to_bytes(), [BOM, b"\r\na\r\nb"].concat());
+    buffer.undo().unwrap();
+    buffer.undo().unwrap();
+    assert!(!buffer.has_bom());
+    assert_eq!(buffer.line_ending(), LineEnding::Lf);
+    assert_eq!(buffer.to_bytes(), b"a\nb");
+    buffer.redo().unwrap();
+    assert!(buffer.has_bom());
+    assert_eq!(buffer.line_ending(), LineEnding::CrLf);
+}
+
+#[test]
+fn reload_that_only_adds_a_bom_is_an_undoable_unit() {
+    let mut buffer = editable(b"text");
+    assert_eq!(buffer.reload(&[BOM, b"text"].concat()), Ok(vec![]));
+    assert!(buffer.has_bom());
+    assert!(buffer.can_undo());
+    assert_eq!(buffer.undo(), Some(vec![]));
+    assert_eq!(buffer.to_bytes(), b"text");
+}
+
+#[test]
+fn reload_inside_a_group_joins_the_unit() {
+    let mut buffer = editable(b"a");
+    buffer.group(|group| {
+        group.apply(&[Edit::new(1..1, "b")]).unwrap();
+        group.reload(b"xyz\r\n").unwrap();
+    });
+    assert_eq!(buffer.line_ending(), LineEnding::CrLf);
+    buffer.undo().unwrap();
+    assert_eq!(buffer.to_bytes(), b"a");
+    assert_eq!(buffer.line_ending(), LineEnding::Lf);
+    assert!(!buffer.can_undo());
+}
+
+#[test]
+fn line_ranges_split_on_lf_with_crlf_as_one_terminator() {
+    let buffer = editable(b"ab\r\nc\rd\n\r\nlast\r");
+    assert_eq!(buffer.line_count(), 4);
+    let expected = [(0..4, 0..2), (4..8, 4..7), (8..10, 8..8), (10..15, 10..15)];
+    for (line, (full, content)) in expected.into_iter().enumerate() {
+        assert_eq!(buffer.line_range(line), Ok(full), "line {line}");
+        assert_eq!(buffer.line_content_range(line), Ok(content), "line {line}");
+    }
+    let out_of_bounds = Err(PositionError::LineOutOfBounds {
+        line: 4,
+        line_count: 4,
+    });
+    assert_eq!(buffer.line_range(4), out_of_bounds);
+    assert_eq!(buffer.line_content_range(4), out_of_bounds);
+}
+
+#[test]
+fn trailing_newline_creates_an_empty_last_line() {
+    let buffer = editable(b"a\n");
+    assert_eq!(buffer.line_count(), 2);
+    assert_eq!(buffer.line_range(1), Ok(2..2));
+    assert_eq!(buffer.line_column(2), Ok((1, 0)));
+    assert_eq!(buffer.offset(1, 0), Ok(2));
+}
+
+#[test]
+fn line_column_and_offset_convert_both_ways() {
+    let buffer = editable("aé\r\n👍x".as_bytes());
+    let pairs = [
+        (0, (0, 0)),
+        (1, (0, 1)),
+        (3, (0, 3)),
+        (4, (0, 4)),
+        (5, (1, 0)),
+        (9, (1, 4)),
+        (10, (1, 5)),
+    ];
+    for (offset, (line, column)) in pairs {
+        assert_eq!(buffer.line_column(offset), Ok((line, column)), "{offset}");
+        assert_eq!(buffer.offset(line, column), Ok(offset), "{offset}");
+    }
+}
+
+#[test]
+fn position_errors_are_typed() {
+    let buffer = editable("aé\nb".as_bytes());
+    assert_eq!(
+        buffer.line_column(6),
+        Err(PositionError::OffsetOutOfBounds { offset: 6, len: 5 })
+    );
+    assert_eq!(
+        buffer.line_column(2),
+        Err(PositionError::NotCharBoundary { offset: 2 })
+    );
+    assert_eq!(
+        buffer.offset(0, 2),
+        Err(PositionError::NotCharBoundary { offset: 2 })
+    );
+    assert_eq!(
+        buffer.offset(0, 4),
+        Err(PositionError::ColumnOutOfBounds {
+            line: 0,
+            column: 4,
+            max: 3
+        })
+    );
+    assert_eq!(buffer.offset(0, 3), Ok(3));
+    assert_eq!(
+        buffer.offset(1, 2),
+        Err(PositionError::ColumnOutOfBounds {
+            line: 1,
+            column: 2,
+            max: 1
+        })
+    );
+    assert_eq!(
+        buffer.offset(2, 0),
+        Err(PositionError::LineOutOfBounds {
+            line: 2,
+            line_count: 2
+        })
+    );
+}
+
+#[test]
+fn char_boundary_check_covers_bounds_and_multibyte() {
+    let buffer = editable("a👍".as_bytes());
+    let boundaries: Vec<bool> = (0..7)
+        .map(|offset| buffer.is_char_boundary(offset))
+        .collect();
+    assert_eq!(boundaries, [true, true, false, false, false, true, false]);
+}
+
+#[test]
+fn slice_returns_text_and_typed_errors() {
+    let buffer = editable("aéb".as_bytes());
+    assert_eq!(buffer.slice(1..3), Ok("é".to_owned()));
+    assert_eq!(buffer.slice(4..4), Ok(String::new()));
+    assert_eq!(
+        buffer.slice(Range { start: 2, end: 1 }),
+        Err(RangeError::Reversed { start: 2, end: 1 })
+    );
+    assert_eq!(
+        buffer.slice(0..5),
+        Err(RangeError::OutOfBounds { offset: 5, len: 4 })
+    );
+    assert_eq!(
+        buffer.slice(0..2),
+        Err(RangeError::NotCharBoundary { offset: 2 })
+    );
+}
+
+#[test]
+fn line_ending_strings() {
+    assert_eq!(LineEnding::Lf.as_str(), "\n");
+    assert_eq!(LineEnding::CrLf.as_str(), "\r\n");
+}
