@@ -427,6 +427,35 @@ list "- b\n\tc"
 }
 
 #[test]
+fn quote_prefixes_are_not_inline_text() {
+    golden(
+        ">a\n>#t\n>> b\n>>#u $x\n>> y$",
+        r#########"quote ">a\n>#t\n>> b\n>>#u $x\n>> y$"
+  para "a\n>#t\n"
+    ~ tag "t"
+  quote "> b\n>>#u $x\n>> y$"
+    para "b\n>>#u $x\n>> y$"
+      ~ tag "u"
+      ~ math "x\n>> y"
+"#########,
+    );
+}
+
+#[test]
+fn display_math_candidates_rechecked_after_a_restart() {
+    golden(
+        "- $$ a $$ b\n- $$ c\n",
+        r#########"list "- $$ a $$ b\n- $$ c\n"
+  item d0 "-" "- $$ a $$ b\n"
+    para "$$ a $$ b\n"
+      ~ dmath " a "
+  item d0 "-" "- $$ c\n"
+    displaymath unterminated " c\n" "$$ c\n"
+"#########,
+    );
+}
+
+#[test]
 fn tight_item_text_around_child_blocks() {
     golden(
         "- a #x\n  # h\n  b #y\n- \\$$ x\n",
@@ -805,7 +834,7 @@ fn reparse_handles_block_boundary_changes() {
         ("$$ a $$ b\n\nc $$", 7, 9, ""),
         ("[a]: /u\n\"t\"\n\nx", 7, 8, ""),
         ("---\ntags: [a]\n---\nbody", 10, 11, "b"),
-        ("[a]: /u\n2) x\n\ny\n", 13, 14, "Y"),
+        ("[a]: /u\n2) x\n\ny\n", 14, 15, "Y"),
         ("[a]: /u\n2) x\n", 0, 7, "# h"),
     ];
     for &(text, start, end, insert) in cases {
@@ -874,6 +903,7 @@ fn nesting_beyond_the_limit_becomes_one_marked_block() {
         node.span,
         Span::new(strata_parse::MAX_NESTING, hidden.len())
     );
+    assert!(node.children.is_empty() && node.inlines.is_empty());
     assert_eq!(
         support::render(&text, &doc).lines().last(),
         Some("  ~ tag \"t\"")

@@ -641,4 +641,19 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn tiny_windows_keep_definitions_with_the_paragraph_they_open() {
+        let text = "x\n\n[a]: /u\n[b]: /v\n2) y\n\nz\n";
+        let whole = blocks(text, usize::MAX);
+        assert_eq!(whole.len(), 4);
+        assert_eq!(whole[2].kind, crate::BlockKind::Paragraph);
+        for window in 1..text.len() + 2 {
+            assert_eq!(
+                blocks(text, window),
+                blocks(text, usize::MAX),
+                "window {window}"
+            );
+        }
+    }
 }
