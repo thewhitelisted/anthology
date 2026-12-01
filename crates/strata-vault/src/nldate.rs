@@ -60,7 +60,7 @@ impl fmt::Display for NlError {
             NlError::Date(err) => err.fmt(f),
             NlError::Interval(err) => err.fmt(f),
             NlError::TrailingInput(rest) => write!(f, "unexpected {rest:?} after the date"),
-            NlError::OutOfRange => write!(f, "date would be after 9999-12-31"),
+            NlError::OutOfRange => write!(f, "date would be outside 0000-01-01..=9999-12-31"),
         }
     }
 }

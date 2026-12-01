@@ -30,7 +30,7 @@ const INPUT_SPACE: &[(&str, &str)] = &[
     ("@after ignores how far behind the dates are", "table"),
     ("placement far in the future still takes one step", "table"),
     (
-        "results past 9999-12-31 for every unit and u32::MAX counts",
+        "results past 9999-12-31 for every unit and u32::MAX counts, @after gaps reaching before 0000-01-01",
         "out_of_range",
     ),
     (
@@ -374,7 +374,7 @@ fn table() {
 fn error_message() {
     assert_eq!(
         AdvanceError::OutOfRange.to_string(),
-        "advanced date would be after 9999-12-31"
+        "advanced date would be outside 0000-01-01..=9999-12-31"
     );
 }
 
@@ -392,6 +392,8 @@ fn out_of_range() {
         ("after 4294967295y", "-", "-", "2026-01-01"),
         ("after 1d", "9999-12-01", "9999-12-31", "9999-12-25"),
         ("every 1d", "9999-12-30", "9999-12-31", "9999-12-30"),
+        ("after 1d", "6159-12-27", "2001-08-30", "2026-12-01"),
+        ("after 1m", "9999-12-31", "0000-01-01", "0001-01-01"),
     ];
     for (r, sched, due, today) in cases {
         assert_eq!(

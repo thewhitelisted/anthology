@@ -24,7 +24,7 @@ pub enum AdvanceError {
 
 impl fmt::Display for AdvanceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "advanced date would be after 9999-12-31")
+        write!(f, "advanced date would be outside 0000-01-01..=9999-12-31")
     }
 }
 
@@ -158,7 +158,10 @@ pub(crate) fn add_days(date: Date, days: i64) -> Result<Date, AdvanceError> {
     let span = Span::new()
         .try_days(days)
         .map_err(|_| AdvanceError::OutOfRange)?;
-    date.checked_add(span).map_err(|_| AdvanceError::OutOfRange)
+    date.checked_add(span)
+        .ok()
+        .filter(|result| result.year() >= 0)
+        .ok_or(AdvanceError::OutOfRange)
 }
 
 pub(crate) fn days_between(from: Date, to: Date) -> i64 {
