@@ -341,7 +341,7 @@ impl<'a> BlockParser<'a> {
             self.holes(self.pos, start);
             let last = root.end.saturating_sub(1).max(root.start);
             let end = next_line_start(self.src, last).max(start);
-            let mut block = self.convert(root, 0, 0, false);
+            let mut block = self.convert(root, 0, 0);
             block.span = Span::new(start, end);
             self.ready.push_back(block);
             self.pos = end;
@@ -376,17 +376,17 @@ impl<'a> BlockParser<'a> {
         }
     }
 
-    fn convert(&self, raw: &Raw, items: usize, quotes: usize, tokens: bool) -> Block {
+    fn convert(&self, raw: &Raw, items: usize, quotes: usize) -> Block {
         let src = self.src;
         let span = Span::new(raw.start, raw.end);
         let children = |items, quotes| -> Vec<Block> {
             raw.children
                 .iter()
-                .map(|c| self.convert(c, items, quotes, false))
+                .map(|c| self.convert(c, items, quotes))
                 .collect()
         };
         match raw.kind {
-            RawKind::Paragraph => paragraph(src, raw.start, raw.start, raw.end, quotes, tokens),
+            RawKind::Paragraph => paragraph(src, raw.start, raw.start, raw.end, quotes, false),
             RawKind::Heading(level) => heading(src, raw, level, quotes),
             RawKind::BlockQuote => Block {
                 children: children(items, quotes + 1),
@@ -441,7 +441,7 @@ impl<'a> BlockParser<'a> {
                 (0, Some(task)) => {
                     paragraph(src, child.start, task.checkbox.end, child.end, quotes, true)
                 }
-                _ => self.convert(child, items + 1, quotes, false),
+                _ => self.convert(child, items + 1, quotes),
             })
             .collect();
         Block {

@@ -427,6 +427,23 @@ list "- b\n\tc"
 }
 
 #[test]
+fn tight_item_text_around_child_blocks() {
+    golden(
+        "- a #x\n  # h\n  b #y\n- \\$$ x\n",
+        r#########"list "- a #x\n  # h\n  b #y\n- \\$$ x\n"
+  item d0 "-" "- a #x\n  # h\n  b #y\n"
+    para "a #x\n"
+      ~ tag "x"
+    h1 "h" "# h\n"
+    para "b #y\n"
+      ~ tag "y"
+  item d0 "-" "- \\$$ x\n"
+    para "\\$$ x\n"
+"#########,
+    );
+}
+
+#[test]
 fn task_states() {
     golden(
         "- [ ] open\n- [x] done\n- [X] Done\n- [-] cancelled\n- [?] nope\n- [x](link.md)\n- [ ]\n- [ ]tight\n* [-] star\n1. [x] ordered",
@@ -787,6 +804,9 @@ fn reparse_handles_block_boundary_changes() {
         ("$$\n#\n$$@", 5, 6, ""),
         ("$$ a $$ b\n\nc $$", 7, 9, ""),
         ("[a]: /u\n\"t\"\n\nx", 7, 8, ""),
+        ("---\ntags: [a]\n---\nbody", 10, 11, "b"),
+        ("[a]: /u\n2) x\n\ny\n", 13, 14, "Y"),
+        ("[a]: /u\n2) x\n", 0, 7, "# h"),
     ];
     for &(text, start, end, insert) in cases {
         support::check_incremental(text, start, end, insert).unwrap();
@@ -836,6 +856,28 @@ fn nesting_beyond_the_limit_becomes_one_marked_block() {
     assert_eq!(node.span.slice(&text), Some(">>>>> x #t\n"));
     assert!(node.children.is_empty() && node.inlines.is_empty());
     assert_eq!(doc.blocks[1].kind, strata_parse::BlockKind::Paragraph);
+
+    let prefix = ">".repeat(strata_parse::MAX_NESTING);
+    let hidden = format!("{prefix}>> - a\n{prefix}>>   ***\n{prefix}>> b $x$\n");
+    let text = format!("{hidden}\nafter #t\n");
+    let doc = strata_parse::parse(&text);
+    support::check_invariants(&text, &doc).unwrap();
+    assert_eq!(doc.blocks.len(), 2);
+    let mut node = &doc.blocks[0];
+    for _ in 0..strata_parse::MAX_NESTING {
+        assert_eq!(node.kind, strata_parse::BlockKind::BlockQuote);
+        assert_eq!(node.children.len(), 1);
+        node = &node.children[0];
+    }
+    assert_eq!(node.kind, strata_parse::BlockKind::NestingLimit);
+    assert_eq!(
+        node.span,
+        Span::new(strata_parse::MAX_NESTING, hidden.len())
+    );
+    assert_eq!(
+        support::render(&text, &doc).lines().last(),
+        Some("  ~ tag \"t\"")
+    );
 
     let at_limit = format!("{} x", ">".repeat(strata_parse::MAX_NESTING - 1));
     let doc = strata_parse::parse(&at_limit);
