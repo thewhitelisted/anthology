@@ -188,6 +188,22 @@ impl Defs {
     }
 }
 
+#[cfg(test)]
+impl Defs {
+    pub(crate) fn describe(self) -> String {
+        match self {
+            Self::Text => "t".to_owned(),
+            Self::Start => "s".to_owned(),
+            Self::Label { chars, nonblank } => {
+                format!("l{chars}{}", if nonblank { "e" } else { "f" })
+            }
+            Self::Colon { newline } => format!("c{}", u8::from(newline)),
+            Self::Dest => "d".to_owned(),
+            Self::Title { close, own_line } => format!("T{close}{}", u8::from(own_line)),
+        }
+    }
+}
+
 fn title_close(open: u8) -> Option<u8> {
     match open {
         b'"' => Some(b'"'),

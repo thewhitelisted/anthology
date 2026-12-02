@@ -42,11 +42,16 @@ def runStep (args : List Nat) : Option String := do
   let lines ← Model.decode args
   pure (Model.showStates (Model.trace lines))
 
+def runEvents (args : List Nat) : Option String := do
+  let lines ← Model.decode args
+  pure (Model.showEventTrace lines)
+
 def answer (line : String) : String :=
   match line.trimAscii.toString.splitOn " " |>.filter (· ≠ "") with
   | "D" :: rest => ((nums rest).bind runDocument).getD "ERR"
   | "S" :: rest => ((nums rest).bind runSplice).getD "ERR"
   | "T" :: rest => ((nums rest).bind runStep).getD "ERR"
+  | "E" :: rest => ((nums rest).bind runEvents).getD "ERR"
   | _ => "ERR"
 
 partial def loop (stdin : IO.FS.Stream) (stdout : IO.FS.Stream) : IO Unit := do

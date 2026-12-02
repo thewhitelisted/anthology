@@ -3,7 +3,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use crate::block::{State, describe as project, step};
+use crate::block::{Event, Leaf, State, describe, step};
 use crate::differential::FRAGMENTS;
 use crate::{Edit, parse, reparse, splice_parts};
 
@@ -59,6 +59,132 @@ const STEP_BODIES: &[&str] = &[
     "xdiv",
 ];
 
+const EVENT_BODIES: &[&str] = &[
+    "<pre>",
+    "</pre>",
+    "<script>x</script>",
+    "<?php",
+    "?>",
+    "<!DOCTYPE html>",
+    "<![CDATA[",
+    "]]>",
+    "<a href=\"x\">",
+    "<a href='x' b=c>",
+    "</a>",
+    "<x y/>",
+    "<x y = z>",
+    "<a>b",
+    "<DIV class=x>",
+    "<textarea",
+    "[a]: /u",
+    "[a]:",
+    "/u \"t\"",
+    "\"t\"",
+    "'t' x",
+    "[a]: /u 't'",
+    "[a]",
+    "[a]: <u> (t)",
+    "[a b]: (x(y)) \"t",
+    "[a]: u\\)",
+    "# h #",
+    "## h ##  ",
+    "###",
+    "#7",
+    "```rs  ",
+    "~~~~",
+    "=",
+    "- - -",
+    "***",
+    "_ _ _",
+    "1) x",
+    "   ```",
+    "\t\tx",
+    "é$$",
+    "$$ é $$",
+    "x ``` y",
+    "$$ x $$ ",
+    "x $$ y $$",
+];
+
+fn project(state: &State) -> String {
+    let mut out = describe(state);
+    if let Leaf::Paragraph(d) = state.leaf {
+        out.push_str(&d.describe());
+    }
+    out
+}
+
+fn char_at(line: &str, byte: usize) -> String {
+    line.get(..byte)
+        .map_or_else(|| format!("?{byte}"), |p| p.chars().count().to_string())
+}
+
+fn show_event(line: &str, e: &Event) -> String {
+    let c = |b: usize| char_at(line, b);
+    match *e {
+        Event::Close => "C".to_owned(),
+        Event::Quote(a) => format!("Q:{}", c(a)),
+        Event::List(p, o) => format!("L:{}:{}", c(p), u8::from(o)),
+        Event::Item(p, a, e) => format!("I:{}:{}:{}", c(p), c(a), c(e)),
+        Event::Para(a, l) => format!("P:{}:{}", c(a), c(l)),
+        Event::ParaLine(a, l) => format!("PL:{}:{}", c(a), c(l)),
+        Event::Setext(lv) => format!("S:{lv}"),
+        Event::Atx(a, lv, s, e) => format!("A:{}:{lv}:{}:{}", c(a), c(s), c(e)),
+        Event::Rule(a) => format!("R:{}", c(a)),
+        Event::Fence(a, Some((s, e))) => format!("F:{}:{}:{}", c(a), c(s), c(e)),
+        Event::Fence(a, None) => format!("F:{}:-", c(a)),
+        Event::Code(s, l, sh) => format!("K:{}:{}:{}", c(s), c(l), u8::from(sh)),
+        Event::Blank => "B".to_owned(),
+        Event::FenceEnd => "FE".to_owned(),
+        Event::Indented(s, l) => format!("IN:{}:{}", c(s), c(l)),
+        Event::Math(a) => format!("M:{}", c(a)),
+        Event::MathLine(s, e) => format!("ML:{}:{}", c(s), c(e)),
+        Event::MathEnd(a) => format!("ME:{}", c(a)),
+        Event::Html(a) => format!("H:{}", c(a)),
+        Event::HtmlEnd => "HE".to_owned(),
+        Event::Limit(a) => format!("X:{}", c(a)),
+    }
+}
+
+fn encode(tag: &str, lines: &[String]) -> String {
+    let mut question = format!("{tag} {}", lines.len());
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            question.push_str(" 10");
+        }
+        for ch in line.chars() {
+            write!(question, " {}", u32::from(ch)).expect("writing to a String");
+        }
+    }
+    question
+}
+
+fn event_case(rng: &mut Rng) -> Case {
+    let lines: Vec<String> = (0..1 + rng.below(10))
+        .map(|_| {
+            let body = if rng.below(2) == 0 {
+                EVENT_BODIES[rng.below(EVENT_BODIES.len())]
+            } else {
+                STEP_BODIES[rng.below(STEP_BODIES.len())]
+            };
+            format!("{}{body}", STEP_PREFIXES[rng.below(STEP_PREFIXES.len())])
+        })
+        .collect();
+    let mut state = State::default();
+    let mut shown = Vec::new();
+    for line in &lines {
+        let (next, events) = step(&state, line);
+        let evs: Vec<String> = events.iter().map(|e| show_event(line, e)).collect();
+        shown.push(format!("{}={}", project(&next), evs.join(",")));
+        state = next;
+    }
+    Case {
+        question: encode("E", &lines),
+        expected: shown.join(" "),
+        label: format!("{lines:?}"),
+    }
+}
+
 struct Rng(u64);
 
 impl Rng {
@@ -96,17 +222,8 @@ fn step_case(rng: &mut Rng) -> Case {
         state = step(&state, line).0;
         states.push(project(&state));
     }
-    let mut question = format!("T {}", lines.len());
-    for (i, line) in lines.iter().enumerate() {
-        if i > 0 {
-            question.push_str(" 10");
-        }
-        for ch in line.chars() {
-            write!(question, " {}", u32::from(ch)).expect("writing to a String");
-        }
-    }
     Case {
-        question,
+        question: encode("T", &lines),
         expected: states.join(" "),
         label: format!("{lines:?}"),
     }
@@ -219,6 +336,9 @@ fn lean_model_matches_rust() {
     for _ in 0..2000 {
         cases.push(document_case(&mut rng));
     }
+    for _ in 0..20_000 {
+        cases.push(event_case(&mut rng));
+    }
     let mut child = Command::new(lean_dir.join(".lake/build/bin/strata-parse-model"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -249,13 +369,14 @@ fn lean_model_matches_rust() {
         );
     }
     let steps = cases.iter().filter(|c| c.question.starts_with('T')).count();
+    let events = cases.iter().filter(|c| c.question.starts_with('E')).count();
     let stopped = cases
         .iter()
         .filter(|c| c.question.starts_with("S ") && c.question.split(' ').nth(4) == Some("1"))
         .count();
     println!(
-        "{} cases agree: {steps} step traces, {splices} splices ({stopped} converged), {} documents",
+        "{} cases agree: {steps} step traces, {events} event traces, {splices} splices ({stopped} converged), {} documents",
         cases.len(),
-        cases.len() - steps - splices
+        cases.len() - steps - events - splices
     );
 }

@@ -218,58 +218,73 @@ theorem blankAt_false_of_rest {st : State} {b t : List Char} {d : Char} (hs : li
 
 def Plain (d : Char) : Prop := d = '$' ∨ d = '\\'
 
-theorem plain_facts {d : Char} (hd : Plain d) (t : List Char) :
-    (d :: t).head? ≠ some '>' ∧ isAtx (d :: t) = false ∧ openFence (d :: t) = none ∧
-      htmlStart (d :: t) = none ∧ isSetext (d :: t) = false ∧ isThematic (d :: t) = false ∧
+theorem plain_facts {d : Char} (hd : Plain d) (b t : List Char) (at_ : Nat) (hs : b.drop at_ = d :: t) :
+    (d :: t).head? ≠ some '>' ∧ atx b at_ = none ∧ openFence b at_ = none ∧
+      (∀ x, htmlStartAt b at_ x = none) ∧ isSetext (d :: t) = false ∧ isThematic (d :: t) = false ∧
       (∀ i, markerKind (d :: t) i = none) := by
+  have hg : b[at_]? = some d := by rw [← List.head?_drop, hs]; rfl
   rcases hd with rfl | rfl <;>
-    refine ⟨by simp, by simp [isAtx, runOf], by simp [openFence], rfl, by simp [isSetext], by simp [isThematic],
-      fun i => by simp [markerKind] <;> decide⟩
+    refine ⟨by simp, by simp [atx, hs, runOf], by simp [openFence, hg], fun x => by simp [htmlStartAt, hg],
+      by simp [isSetext], by simp [isThematic], fun i => by simp [markerKind] <;> decide⟩
 
 theorem listMarker_plain {st : State} {b t : List Char} {d : Char} (hd : Plain d) (hs : lineRest st b = d :: t)
     (i : Bool) : listMarker b (cursorOf st b) i = none := by
+  have hm := (plain_facts hd b t _ hs).2.2.2.2.2.2 i
   unfold listMarker
   unfold lineRest blockAt at hs
-  simp only [hs, (plain_facts hd t).2.2.2.2.2.2 i]
+  simp only [hs, hm]
   split <;> rfl
 
+def asText (st : State) (b : List Char) : State :=
+  match st.leaf with
+  | .para d => ⟨st.containers, .para (d.feed (lineRest st b))⟩
+  | _ => ⟨setLastEmptyFalse st.containers, .para (Defs.start.feed (lineRest st b))⟩
+
+def NoneOrPara (st : State) : Prop := st.leaf = .none ∨ st.leaf.isPara = true
+
 theorem dollar_line (st : State) (b t : List Char) (d : Char) (hd : Plain d) (ha : AllMatch st b)
-    (hl : st.leaf = .none ∨ st.leaf = .para) (hi : indentAt st b < 4) (hs : lineRest st b = d :: t)
+    (hl : NoneOrPara st) (hi : indentAt st b < 4) (hs : lineRest st b = d :: t)
     (hr : Room st) :
     step st b =
       match mathOpen b (blockAt st b) with
       | some .openBlock => ⟨setLastEmptyFalse st.containers, .math⟩
       | some .closed => ⟨setLastEmptyFalse st.containers, .none⟩
-      | none => if st.leaf = .para then st else ⟨setLastEmptyFalse st.containers, .para⟩ := by
-  obtain ⟨f1, f2, f3, f4, f5, f6, -⟩ := plain_facts hd t
+      | none => asText st b := by
+  obtain ⟨f1, f2, f3, f4, f5, f6, -⟩ := plain_facts hd b t _ hs
   have hlm := listMarker_plain hd hs
   have hnb := blankAt_false_of_rest hs
   have hnb' := blank_false_of_rest hs
+  obtain ⟨lf, hlf, hle⟩ : ∃ lf, st.leaf = lf ∧ (lf = .none ∨ ∃ dd, lf = .para dd) := by
+    refine ⟨st.leaf, rfl, ?_⟩
+    rcases hl with h | h
+    · exact Or.inl h
+    · revert h; cases st.leaf <;> simp [Leaf.isPara]
   have hleaf : leafStep b st (cursorOf st b) = .inr st := by
-    rcases hl with h | h <;> simp [leafStep, h, hnb]
+    rcases hle with rfl | ⟨dd, rfl⟩ <;> simp [leafStep, hlf, hnb]
   unfold step stepWith
   rw [matchContainers_eq]
   unfold AllMatch at ha
   simp only [ha, beq_self_eq_true, ↓reduceIte, hleaf]
   unfold indentAt at hi
-  unfold lineRest blockAt at hs
-  unfold blockAt
+  unfold asText
+  unfold lineRest at hs ⊢
+  unfold blockAt at hs f2 f3 f4 ⊢
   have hi' : ¬ 4 ≤ indentOf b (cursorOf st b) := by omega
   rw [openBlocks]
-  simp only [hi', ↓reduceIte, hs, f1, f2, f3, f4, f5, f6, dite_false]
+  simp only [hi', ↓reduceIte, hs, f1, f2, f3, f4, f5, f6, dite_false, Option.isSome_none, Bool.false_eq_true]
   cases hmo : mathOpen b (nonspace b (cursorOf st b)).1 with
   | some m =>
     simp only [makeRoom_start st hr]
     cases m <;> rfl
   | none =>
     have hmr := makeRoom_start_closed st hr
-    have e1 : (Leaf.none == Leaf.para) = false := rfl
-    have e2 : (Leaf.para == Leaf.para) = true := rfl
-    rcases hl with h | h
-    · rw [h, e1, Bool.and_false, hlm]
+    rcases hle with rfl | ⟨dd, rfl⟩
+    · have e1 : Leaf.isPara .none = false := rfl
+      rw [hlf, e1, Bool.and_false, hlm]
       simp [hnb', hmr, Line.setLeaf]
-    · rw [h, e2, Bool.and_true, hlm]
-      simp [hnb']
+    · have e2 : Leaf.isPara (.para dd) = true := rfl
+      rw [hlf, e2, Bool.and_true, hlm]
+      simp [hnb', Line.setLeaf, Leaf.feed]
 
 theorem prev_ok_block (st : State) (b : List Char) : prevNotDollar b (blockAt st b) = true :=
   good_block_prev b _ (good_cursor b st.containers)
@@ -325,8 +340,6 @@ theorem mathOpen_backslash (b : List Char) (at_ : Nat) (t : List Char) (hs : b.d
   unfold mathOpen
   simp [hs, runOf]
 
-def asText (st : State) : State := if st.leaf = .para then st else ⟨setLastEmptyFalse st.containers, .para⟩
-
 theorem s1_opener_opens_math (st : State) (b x : List Char) (ha : AllMatch st b) (hl : st.leaf = .none)
     (hi : indentAt st b < 4) (hr : Room st) (hs : lineRest st b = '$' :: '$' :: x)
     (hx : x.head? ≠ some '$') (hn : ¬ Pair x) :
@@ -335,14 +348,14 @@ theorem s1_opener_opens_math (st : State) (b x : List Char) (ha : AllMatch st b)
     mathOpen_opens b _ x hs hx (prev_ok_block st b) hn]
 
 theorem s6_opener_interrupts_paragraph (st : State) (b x : List Char) (ha : AllMatch st b)
-    (hl : st.leaf = .para) (hi : indentAt st b < 4) (hr : Room st) (hs : lineRest st b = '$' :: '$' :: x)
+    (hl : st.leaf.isPara = true) (hi : indentAt st b < 4) (hr : Room st) (hs : lineRest st b = '$' :: '$' :: x)
     (hx : x.head? ≠ some '$') (hn : ¬ Pair x) :
     step st b = ⟨setLastEmptyFalse st.containers, .math⟩ := by
   rw [dollar_line st b ('$' :: x) '$' (Or.inl rfl) ha (Or.inr hl) hi hs hr,
     mathOpen_opens b _ x hs hx (prev_ok_block st b) hn]
 
 theorem s3_one_line_display_block (st : State) (b x q : List Char) (ha : AllMatch st b)
-    (hl : st.leaf = .none ∨ st.leaf = .para) (hi : indentAt st b < 4) (hr : Room st)
+    (hl : NoneOrPara st) (hi : indentAt st b < 4) (hr : Room st)
     (hs : lineRest st b = '$' :: '$' :: (x ++ '$' :: '$' :: q)) (hc : Clean x) (hq : Spaces q) :
     step st b = ⟨setLastEmptyFalse st.containers, .none⟩ := by
   rw [dollar_line st b _ '$' (Or.inl rfl) ha hl hi hs hr,
@@ -350,9 +363,9 @@ theorem s3_one_line_display_block (st : State) (b x q : List Char) (ha : AllMatc
   rfl
 
 theorem ruling2_first_pair_decides (st : State) (b x q : List Char) (ha : AllMatch st b)
-    (hl : st.leaf = .none ∨ st.leaf = .para) (hi : indentAt st b < 4) (hr : Room st)
+    (hl : NoneOrPara st) (hi : indentAt st b < 4) (hr : Room st)
     (hs : lineRest st b = '$' :: '$' :: (x ++ '$' :: '$' :: q)) (hc : Clean x) (hq : q.head? ≠ some '$')
-    (ht : ¬ Spaces q) : step st b = asText st := by
+    (ht : ¬ Spaces q) : step st b = asText st b := by
   have hb : restBlank q = false := by
     cases h : restBlank q
     · rfl
@@ -362,20 +375,18 @@ theorem ruling2_first_pair_decides (st : State) (b x q : List Char) (ha : AllMat
   rfl
 
 theorem s9_escaped_dollars_never_open (st : State) (b t : List Char) (ha : AllMatch st b)
-    (hl : st.leaf = .none ∨ st.leaf = .para) (hi : indentAt st b < 4) (hr : Room st)
-    (hs : lineRest st b = '\\' :: '$' :: '$' :: t) : step st b = asText st := by
+    (hl : NoneOrPara st) (hi : indentAt st b < 4) (hr : Room st)
+    (hs : lineRest st b = '\\' :: '$' :: '$' :: t) : step st b = asText st b := by
   rw [dollar_line st b _ '\\' (Or.inr rfl) ha hl hi hs hr, mathOpen_backslash b _ _ hs]
-  rfl
 
 theorem s10_dollar_run_other_than_two_is_text (st : State) (b t : List Char) (ha : AllMatch st b)
-    (hl : st.leaf = .none ∨ st.leaf = .para) (hi : indentAt st b < 4) (hr : Room st)
+    (hl : NoneOrPara st) (hi : indentAt st b < 4) (hr : Room st)
     (hs : lineRest st b = '$' :: t) (h2 : runOf ('$' :: t) '$' ≠ 2)
-    (h4 : ¬ (runOf ('$' :: t) '$' = 4 ∧ Spaces (t.drop 3))) : step st b = asText st := by
+    (h4 : ¬ (runOf ('$' :: t) '$' = 4 ∧ Spaces (t.drop 3))) : step st b = asText st b := by
   rw [dollar_line st b _ '$' (Or.inl rfl) ha hl hi hs hr, mathOpen_run b _ t hs h2 h4]
-  rfl
 
 theorem s10_four_dollars_are_an_empty_block (st : State) (b sp : List Char) (ha : AllMatch st b)
-    (hl : st.leaf = .none ∨ st.leaf = .para) (hi : indentAt st b < 4) (hr : Room st)
+    (hl : NoneOrPara st) (hi : indentAt st b < 4) (hr : Room st)
     (hs : lineRest st b = '$' :: '$' :: '$' :: '$' :: sp) (hsp : Spaces sp) :
     step st b = ⟨setLastEmptyFalse st.containers, .none⟩ := by
   rw [dollar_line st b _ '$' (Or.inl rfl) ha hl hi hs hr, mathOpen_four b _ sp hs hsp]
@@ -455,7 +466,7 @@ theorem s10_inexact_closer_keeps_math (st : State) (b p sp : List Char) (n : Nat
     (hp : p.getLast? ≠ some '$') (hsp : Spaces sp) : step st b = st :=
   s5_markdown_inside_math_is_raw st b hm ha (by rw [hc]; exact s10_closer_is_exactly_two false p sp n hn h2 hp hsp)
 
-theorem triple_dollar_line_is_a_paragraph : step ⟨[], .none⟩ "$$$x$$$".toList = ⟨[], .para⟩ := by
+theorem triple_dollar_line_is_a_paragraph : step ⟨[], .none⟩ "$$$x$$$".toList = ⟨[], .para .text⟩ := by
   decide +kernel
 
 theorem opener_with_triple_dollars_stays_open : step ⟨[], .none⟩ "$$ x$$$".toList = ⟨[], .math⟩ := by
@@ -464,7 +475,7 @@ theorem opener_with_triple_dollars_stays_open : step ⟨[], .none⟩ "$$ x$$$".t
 theorem triple_dollars_do_not_close : step ⟨[], .math⟩ "x$$$".toList = ⟨[], .math⟩ := by
   decide +kernel
 
-theorem ruling2_example : step ⟨[], .none⟩ "$$ a $$ b $$".toList = ⟨[], .para⟩ := by
+theorem ruling2_example : step ⟨[], .none⟩ "$$ a $$ b $$".toList = ⟨[], .para .text⟩ := by
   decide +kernel
 
 instance (st : State) (b : List Char) : Decidable (AllMatch st b) := inferInstanceAs (Decidable (_ = _))

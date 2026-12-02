@@ -417,10 +417,10 @@ theorem math_line (st : State) (b : List Char) (hm : st.leaf = .math) (ha : AllM
   unfold AllMatch at ha
   unfold content
   by_cases hc : closeScan (!prevNotDollar b (contentStart st b)) (b.drop (contentStart st b)) = true
-  · simp only [ha, beq_self_eq_true, ↓reduceIte, leafStep, hm]
+  · simp only [ha, beq_self_eq_true, ↓reduceIte, leafStep, hm, Cur.start]
     unfold contentStart at hc
     simp [hc, contentStart]
-  · simp only [ha, beq_self_eq_true, ↓reduceIte, leafStep, hm]
+  · simp only [ha, beq_self_eq_true, ↓reduceIte, leafStep, hm, Cur.start]
     unfold contentStart at hc
     simp [hc, contentStart]
 

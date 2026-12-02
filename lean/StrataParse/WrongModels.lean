@@ -161,10 +161,10 @@ def lazyMath : State → List Char → State :=
 
 def openerMustBeAlone : State → List Char → State :=
   override (fun st b => st.leaf == .none && (lineRest st b).take 2 == "$$".toList && decide (2 < (lineRest st b).length))
-    (fun st _ => ⟨setLastEmptyFalse st.containers, .para⟩)
+    (fun st _ => ⟨setLastEmptyFalse st.containers, .para .text⟩)
 
 def openerDoesNotInterrupt : State → List Char → State :=
-  override (fun st b => st.leaf == .para && (lineRest st b).take 2 == "$$".toList) (fun st _ => st)
+  override (fun st b => st.leaf.isPara && (lineRest st b).take 2 == "$$".toList) (fun st _ => st)
 
 def oneLineOpens : State → List Char → State :=
   override (fun st b => (lineRest st b).take 2 == "$$".toList) (fun st _ => ⟨setLastEmptyFalse st.containers, .math⟩)
@@ -287,7 +287,7 @@ theorem s8_wrong_model_fails :
 
 def qn : State := ⟨[.quote], .none⟩
 
-def qp : State := ⟨[.quote], .para⟩
+def qp : State := ⟨[.quote], .para .text⟩
 
 theorem s1_witness :
     AllMatch qn "> $$ x".toList ∧ qn.leaf = .none ∧ indentAt qn "> $$ x".toList < 4 ∧ Room qn ∧
@@ -307,14 +307,14 @@ theorem s1_wrong_model_fails :
   decide +kernel
 
 theorem s6_witness :
-    AllMatch qp "> $$ x".toList ∧ qp.leaf = .para ∧ indentAt qp "> $$ x".toList < 4 ∧ Room qp ∧
+    AllMatch qp "> $$ x".toList ∧ qp.leaf.isPara = true ∧ indentAt qp "> $$ x".toList < 4 ∧ Room qp ∧
       lineRest qp "> $$ x".toList = '$' :: '$' :: " x".toList ∧ " x".toList.head? ≠ some '$' ∧
       ¬ Pair " x".toList ∧ step qp "> $$ x".toList = ⟨[.quote], .math⟩ :=
   ⟨by decide +kernel, rfl, by decide +kernel, room_quote _, by decide +kernel, by decide,
     no_pair (by decide +kernel), by decide +kernel⟩
 
 theorem s6_wrong_model_fails :
-    ¬ ∀ st b x, AllMatch st b → st.leaf = .para → indentAt st b < 4 → Room st →
+    ¬ ∀ st b x, AllMatch st b → st.leaf.isPara = true → indentAt st b < 4 → Room st →
       lineRest st b = '$' :: '$' :: x → x.head? ≠ some '$' → ¬ Pair x →
       openerDoesNotInterrupt st b = ⟨setLastEmptyFalse st.containers, .math⟩ := by
   intro h
@@ -333,7 +333,7 @@ theorem s3_witness :
   ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide, by decide +kernel⟩
 
 theorem s3_wrong_model_fails :
-    ¬ ∀ st b x q, AllMatch st b → (st.leaf = .none ∨ st.leaf = .para) → indentAt st b < 4 → Room st →
+    ¬ ∀ st b x q, AllMatch st b → NoneOrPara st → indentAt st b < 4 → Room st →
       lineRest st b = '$' :: '$' :: (x ++ '$' :: '$' :: q) → Clean x → Spaces q →
       oneLineOpens st b = ⟨setLastEmptyFalse st.containers, .none⟩ := by
   intro h
@@ -346,13 +346,13 @@ theorem ruling2_witness :
     AllMatch qn "> $$x$$ b $$".toList ∧ indentAt qn "> $$x$$ b $$".toList < 4 ∧
       lineRest qn "> $$x$$ b $$".toList = '$' :: '$' :: ("x".toList ++ '$' :: '$' :: " b $$".toList) ∧
       " b $$".toList.head? ≠ some '$' ∧ ¬ Spaces " b $$".toList ∧
-      step qn "> $$x$$ b $$".toList = ⟨[.quote], .para⟩ :=
+      step qn "> $$x$$ b $$".toList = ⟨[.quote], .para .text⟩ :=
   ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide, by decide, by decide +kernel⟩
 
 theorem ruling2_wrong_model_fails :
-    ¬ ∀ st b x q, AllMatch st b → (st.leaf = .none ∨ st.leaf = .para) → indentAt st b < 4 → Room st →
+    ¬ ∀ st b x q, AllMatch st b → NoneOrPara st → indentAt st b < 4 → Room st →
       lineRest st b = '$' :: '$' :: (x ++ '$' :: '$' :: q) → Clean x → q.head? ≠ some '$' → ¬ Spaces q →
-      lastPairDecides st b = asText st := by
+      lastPairDecides st b = asText st b := by
   intro h
   obtain ⟨h1, h2, h3, h4, h5, -⟩ := ruling2_witness
   have := h _ _ _ _ h1 (Or.inl rfl) h2 (room_quote _) h3 clean_x h4 h5
@@ -362,12 +362,12 @@ theorem ruling2_wrong_model_fails :
 theorem s9_open_witness :
     AllMatch qn "> \\$$ x".toList ∧ indentAt qn "> \\$$ x".toList < 4 ∧
       lineRest qn "> \\$$ x".toList = '\\' :: '$' :: '$' :: " x".toList ∧
-      step qn "> \\$$ x".toList = ⟨[.quote], .para⟩ :=
+      step qn "> \\$$ x".toList = ⟨[.quote], .para .text⟩ :=
   ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 theorem s9_open_wrong_model_fails :
-    ¬ ∀ st b t, AllMatch st b → (st.leaf = .none ∨ st.leaf = .para) → indentAt st b < 4 → Room st →
-      lineRest st b = '\\' :: '$' :: '$' :: t → escapedOpens st b = asText st := by
+    ¬ ∀ st b t, AllMatch st b → NoneOrPara st → indentAt st b < 4 → Room st →
+      lineRest st b = '\\' :: '$' :: '$' :: t → escapedOpens st b = asText st b := by
   intro h
   obtain ⟨h1, h2, h3, -⟩ := s9_open_witness
   have := h _ _ _ h1 (Or.inl rfl) h2 (room_quote _) h3
@@ -402,13 +402,13 @@ theorem s10_run_witness :
     AllMatch qn "> $$$x$$$".toList ∧ indentAt qn "> $$$x$$$".toList < 4 ∧
       lineRest qn "> $$$x$$$".toList = '$' :: "$$x$$$".toList ∧ runOf ('$' :: "$$x$$$".toList) '$' ≠ 2 ∧
       ¬ (runOf ('$' :: "$$x$$$".toList) '$' = 4 ∧ Spaces ("$$x$$$".toList.drop 3)) ∧
-      step qn "> $$$x$$$".toList = ⟨[.quote], .para⟩ :=
+      step qn "> $$$x$$$".toList = ⟨[.quote], .para .text⟩ :=
   ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 theorem s10_run_wrong_model_fails :
-    ¬ ∀ st b t, AllMatch st b → (st.leaf = .none ∨ st.leaf = .para) → indentAt st b < 4 → Room st →
+    ¬ ∀ st b t, AllMatch st b → NoneOrPara st → indentAt st b < 4 → Room st →
       lineRest st b = '$' :: t → runOf ('$' :: t) '$' ≠ 2 → ¬ (runOf ('$' :: t) '$' = 4 ∧ Spaces (t.drop 3)) →
-      tripleOpens st b = asText st := by
+      tripleOpens st b = asText st b := by
   intro h
   obtain ⟨h1, h2, h3, h4, h5, -⟩ := s10_run_witness
   have := h _ _ _ h1 (Or.inl rfl) h2 (room_quote _) h3 h4 h5
@@ -422,7 +422,7 @@ theorem s10_four_witness :
   ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide, by decide +kernel⟩
 
 theorem s10_four_wrong_model_fails :
-    ¬ ∀ st b sp, AllMatch st b → (st.leaf = .none ∨ st.leaf = .para) → indentAt st b < 4 → Room st →
+    ¬ ∀ st b sp, AllMatch st b → NoneOrPara st → indentAt st b < 4 → Room st →
       lineRest st b = '$' :: '$' :: '$' :: '$' :: sp → Spaces sp →
       oneLineOpens st b = ⟨setLastEmptyFalse st.containers, .none⟩ := by
   intro h
@@ -453,7 +453,7 @@ theorem s10_keep_wrong_model_fails :
   revert this
   decide +kernel
 
-theorem triple_dollar_line_wrong_model_fails : tripleOpens ⟨[], .none⟩ "$$$x$$$".toList ≠ ⟨[], .para⟩ := by
+theorem triple_dollar_line_wrong_model_fails : tripleOpens ⟨[], .none⟩ "$$$x$$$".toList ≠ ⟨[], .para .text⟩ := by
   decide +kernel
 
 theorem opener_with_triple_dollars_wrong_model_fails :
@@ -463,7 +463,7 @@ theorem opener_with_triple_dollars_wrong_model_fails :
 theorem triple_dollars_do_not_close_wrong_model_fails : looseCloser ⟨[], .math⟩ "x$$$".toList ≠ ⟨[], .math⟩ := by
   decide +kernel
 
-theorem ruling2_example_wrong_model_fails : lastPairDecides ⟨[], .none⟩ "$$ a $$ b $$".toList ≠ ⟨[], .para⟩ := by
+theorem ruling2_example_wrong_model_fails : lastPairDecides ⟨[], .none⟩ "$$ a $$ b $$".toList ≠ ⟨[], .para .text⟩ := by
   decide +kernel
 
 def scanLoose (_ : Bool) (s : List Char) : Bool := endsInDollars s
@@ -539,7 +539,7 @@ theorem s3_escaped_pair_inside_witness :
 
 def escapeBlindFirstPair : State → List Char → State :=
   override (fun st b => (lineRest st b).take 2 == "$$".toList && contains (lineRest st b) "\\$$".toList)
-    (fun st _ => asText st)
+    (fun st b => asText st b)
 
 theorem s3_escaped_pair_inside_wrong_model_fails :
     escapeBlindFirstPair qn "> $$a\\$$b$$".toList ≠ ⟨[.quote], .none⟩ := by
