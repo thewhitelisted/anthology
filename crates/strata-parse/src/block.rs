@@ -2803,6 +2803,8 @@ pub(crate) mod tests {
 
     const FLAT_FED_PER_BYTE: usize = 12;
 
+    const EXACT_WORK_PER_BYTE: usize = 16;
+
     const PARSES_PER_LINE: usize = 3;
 
     const FLAT_DEPTH: usize = 6;
@@ -2869,6 +2871,25 @@ pub(crate) mod tests {
             let (found, _, fallbacks) = restarting(&text, window);
             prop_assert_eq!(found, sequential(&text));
             prop_assert_eq!(fallbacks, 0);
+        }
+
+        #[test]
+        fn exact_reparsing_alone_matches_sequential_masking_in_bounded_work(
+            parts in prop::collection::vec(prop::sample::select(FRAGMENTS), 1..60),
+            mix in container_mix(),
+            window in 1usize..64,
+        ) {
+            for text in [parts.concat(), mix] {
+                let (found, parser) = hooked(&text, window, |p| p.refuse_restarts());
+                prop_assert_eq!(&found, &sequential(&text), "{:?} window {}", text, window);
+                prop_assert!(
+                    parser.exact_fed <= EXACT_WORK_PER_BYTE * text.len(),
+                    "{:?} window {}: fed {}",
+                    text,
+                    window,
+                    parser.exact_fed
+                );
+            }
         }
     }
 
