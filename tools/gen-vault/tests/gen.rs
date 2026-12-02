@@ -5,8 +5,8 @@ use std::process::Command;
 
 use gen_vault::cli::{DEFAULT_TODAY, UsageError, parse_args};
 use gen_vault::{
-    Config, GenError, NASTY_KINDS, Nasty, TASK_KINDS, TaskKind, Vault, escape_destination,
-    generate, relative_path, write_vault,
+    Config, GenError, MAX_NOTES, NASTY_KINDS, Nasty, TASK_KINDS, TaskKind, Vault,
+    escape_destination, generate, relative_path, validate, write_vault,
 };
 use jiff::civil::{Date, date};
 use proptest::prelude::*;
@@ -27,6 +27,10 @@ const INPUT_SPACE: &[(&str, &str)] = &[
     (
         "every agenda section present",
         "first_tasks_cover_every_kind",
+    ),
+    (
+        "kind, repeat and indent shares",
+        "task_distribution_matches_design",
     ),
     ("today at range edges", "today_range_boundaries"),
     ("notes 0 and over max", "bad_configs_are_typed_errors"),
@@ -240,6 +244,14 @@ fn check_vault(vault: &Vault, config: &Config) {
     assert_eq!(link_count, vault.links.len());
     for link in &vault.links {
         assert_ne!(link.source, link.target);
+        let written = format!(
+            "[{}](<{}>)",
+            vault.notes[link.target].title, link.destination
+        );
+        assert!(
+            vault.notes[link.source].text.contains(&written),
+            "{written}"
+        );
         assert_eq!(
             resolve(&vault.notes[link.source].path, &unescape(&link.destination)),
             vault.notes[link.target].path
@@ -281,11 +293,13 @@ fn read_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
 
 #[test]
 fn single_note_vault() {
-    let config = config(1, 10, 3);
-    let vault = generate(&config).unwrap();
-    check_vault(&vault, &config);
-    assert!(vault.links.is_empty());
-    assert_eq!(vault.folders, [""]);
+    for seed in 0..20 {
+        let config = config(1, 10, seed);
+        let vault = generate(&config).unwrap();
+        check_vault(&vault, &config);
+        assert!(vault.links.is_empty());
+        assert_eq!(vault.folders, [""]);
+    }
 }
 
 #[test]
@@ -358,6 +372,14 @@ fn full_size_vault_in_memory() {
         .max()
         .unwrap();
     assert_eq!(depth, 3);
+    let extras = 200
+        + vault
+            .notes
+            .iter()
+            .filter(|n| matches!(n.nasty, Some(Nasty::GtInPath | Nasty::NfdName)))
+            .count();
+    let random_links = vault.links.len() - extras;
+    assert!((48_500..51_500).contains(&random_links), "{random_links}");
 }
 
 #[test]
@@ -368,8 +390,12 @@ fn first_tasks_cover_every_kind() {
     let big = generate(&config(200, 2000, 5)).unwrap();
     let mut repeats = BTreeSet::new();
     let mut priorities = BTreeSet::new();
+    let mut offsets = BTreeSet::new();
     for task in &big.tasks {
         let parsed = parse_task_line(&task.line).unwrap();
+        if let Some(due) = parsed.dates.due {
+            offsets.insert(DEFAULT_TODAY.until(due).unwrap().get_days());
+        }
         repeats.insert(format!(
             "{:?}",
             parsed.repeat.map(|r| std::mem::discriminant(&r))
@@ -379,6 +405,8 @@ fn first_tasks_cover_every_kind() {
     }
     assert_eq!(repeats.len(), 3);
     assert_eq!(priorities.len(), 4);
+    assert!(offsets.len() > 100, "{}", offsets.len());
+    assert!(offsets.first() < Some(&-50) && offsets.last() > Some(&100));
 }
 
 fn temp() -> tempfile::TempDir {
@@ -449,7 +477,6 @@ fn frontmatter_math_code_and_headings_appear() {
     let all: String = vault.notes.iter().map(|n| n.text.as_str()).collect();
     for needle in [
         "---\ntags: [",
-        "---\ntags: ",
         "tags:\n  - ",
         "aliases: [Alias ",
         "\n$$\n",
@@ -466,6 +493,98 @@ fn frontmatter_math_code_and_headings_appear() {
             .iter()
             .all(|n| n.text.lines().any(|l| l == format!("# {}", n.title)))
     );
+    assert!(
+        all.lines()
+            .any(|l| l.starts_with("tags: ") && !l.starts_with("tags: ["))
+    );
+}
+
+fn fraction(part: usize, whole: usize) -> f64 {
+    part as f64 / whole as f64
+}
+
+#[test]
+fn task_distribution_matches_design() {
+    let config = config(2000, 20_000, 9);
+    let vault = generate(&config).unwrap();
+    let today = config.today;
+    let expected = [
+        (TaskKind::Done, 0.15),
+        (TaskKind::Cancelled, 0.05),
+        (TaskKind::Overdue, 0.10),
+        (TaskKind::Today, 0.10),
+        (TaskKind::MissedScheduled, 0.05),
+        (TaskKind::Upcoming, 0.35),
+        (TaskKind::Inbox, 0.20),
+    ];
+    for (kind, share) in expected {
+        let count = vault.tasks.iter().filter(|t| t.kind == kind).count();
+        let actual = fraction(count, vault.tasks.len());
+        assert!((actual - share).abs() < 0.02, "{kind:?}: {actual}");
+    }
+    let parsed: Vec<(TaskKind, Task)> = vault
+        .tasks
+        .iter()
+        .map(|t| (t.kind, parse_task_line(&t.line).unwrap()))
+        .collect();
+    let mut closed_offsets = BTreeSet::new();
+    let (mut undated, mut undated_repeats) = (0, 0);
+    let (mut dated, mut dated_repeats, mut after_repeats) = (0, 0, 0);
+    for (kind, task) in &parsed {
+        let dates = task.dates;
+        if *kind == TaskKind::Overdue {
+            let due = dates.due.unwrap();
+            assert!(due < today && today.until(due).unwrap().get_days() >= -60);
+            assert!(dates.sched.is_none_or(|s| s <= due));
+        }
+        if matches!(kind, TaskKind::Done | TaskKind::Cancelled) {
+            for (field, date) in [("sched", dates.sched), ("due", dates.due)] {
+                if let Some(date) = date {
+                    let sign = today.until(date).unwrap().get_days().signum();
+                    closed_offsets.insert((field, sign));
+                }
+            }
+        }
+        if dates.sched.is_none() && dates.due.is_none() {
+            undated += 1;
+            match task.repeat {
+                None => {}
+                Some(RepeatRule::After(_)) => undated_repeats += 1,
+                Some(RepeatRule::Every(_)) => panic!("@every without a date"),
+            }
+        } else {
+            dated += 1;
+            if let Some(rule) = task.repeat {
+                dated_repeats += 1;
+                after_repeats += usize::from(matches!(rule, RepeatRule::After(_)));
+            }
+        }
+    }
+    assert_eq!(closed_offsets.len(), 6);
+    assert!((fraction(undated_repeats, undated) - 0.05).abs() < 0.015);
+    assert!((fraction(dated_repeats, dated) - 0.20).abs() < 0.02);
+    assert!((fraction(after_repeats, dated_repeats) - 0.20).abs() < 0.04);
+    let (mut first, mut later, mut indented) = (0, 0, 0);
+    for note in &vault.notes {
+        let lines: Vec<&str> = note.text.lines().collect();
+        let Some(start) = lines.iter().position(|l| *l == "## Tasks") else {
+            continue;
+        };
+        let tasks = lines[start + 2..]
+            .iter()
+            .take_while(|l| parse_task_line(l).is_some());
+        for (i, line) in tasks.enumerate() {
+            if i == 0 {
+                first += 1;
+                assert!(line.starts_with("- ["), "{line}");
+            } else {
+                later += 1;
+                indented += usize::from(line.starts_with("  - ["));
+            }
+        }
+    }
+    assert!(first > 0);
+    assert!((fraction(indented, later) - 0.15).abs() < 0.02);
 }
 
 #[test]
@@ -494,6 +613,11 @@ fn today_range_boundaries() {
 
 #[test]
 fn bad_configs_are_typed_errors() {
+    assert!(validate(&config(MAX_NOTES, 0, 1)).is_ok());
+    assert!(matches!(
+        validate(&config(MAX_NOTES + 1, 0, 1)),
+        Err(GenError::TooManyNotes(_))
+    ));
     assert!(matches!(generate(&config(0, 0, 1)), Err(GenError::NoNotes)));
     assert!(matches!(
         generate(&config(1_000_001, 0, 1)),
@@ -715,6 +839,7 @@ fn relative_paths() {
         ("x/y/a.md", "x/y/b.md", "b.md"),
         ("x/a.md", "xy/b.md", "../xy/b.md"),
         ("x/y/a.md", "x/b.md", "../b.md"),
+        ("n.md/a.md", "n.md", "../n.md"),
     ];
     for (from, to, expected) in cases {
         assert_eq!(relative_path(from, to), expected, "{from} -> {to}");

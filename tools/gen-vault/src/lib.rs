@@ -629,7 +629,7 @@ fn render_note(rng: &mut Rng, body: &NoteBody<'_>) -> String {
     text
 }
 
-pub fn generate(config: &Config) -> Result<Vault, GenError> {
+pub fn validate(config: &Config) -> Result<(), GenError> {
     if config.notes == 0 {
         return Err(GenError::NoNotes);
     }
@@ -642,6 +642,11 @@ pub fn generate(config: &Config) -> Result<Vault, GenError> {
     if !today_in_range(config.today) {
         return Err(GenError::TodayOutOfRange(format_date(config.today)));
     }
+    Ok(())
+}
+
+pub fn generate(config: &Config) -> Result<Vault, GenError> {
+    validate(config)?;
     let mut rng = Rng(config.seed);
     let n = config.notes;
     let folders = make_folders(&mut rng, (n / NOTES_PER_FOLDER).max(1));
@@ -770,7 +775,7 @@ fn io_error(path: &Path) -> impl FnOnce(io::Error) -> GenError + '_ {
     }
 }
 
-pub fn prepare_out_dir(out: &Path, force: bool) -> Result<(), GenError> {
+fn prepare_out_dir(out: &Path, force: bool) -> Result<(), GenError> {
     match fs::metadata(out) {
         Ok(meta) if !meta.is_dir() => Err(GenError::NotADirectory(out.to_owned())),
         Ok(_) => {
@@ -798,4 +803,64 @@ pub fn write_vault(vault: &Vault, out: &Path, force: bool) -> Result<(), GenErro
         fs::write(&path, &note.text).map_err(io_error(&path))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Rng, sentence};
+
+    #[test]
+    fn between_covers_both_ends_only() {
+        let mut rng = Rng(3);
+        let draws: Vec<i64> = (0..5_000).map(|_| rng.between(-3, 3)).collect();
+        assert_eq!(draws.iter().min(), Some(&-3));
+        assert_eq!(draws.iter().max(), Some(&3));
+        assert!((0..100).all(|_| rng.between(4, 4) == 4));
+    }
+
+    #[test]
+    fn shuffle_permutes() {
+        let mut rng = Rng(5);
+        let mut items: Vec<usize> = (0..50).collect();
+        rng.shuffle(&mut items);
+        assert_ne!(items, (0..50).collect::<Vec<_>>());
+        let mut sorted = items.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..50).collect::<Vec<_>>());
+        let mut seen_last = [false; 3];
+        for _ in 0..300 {
+            let mut three = [0, 1, 2];
+            rng.shuffle(&mut three);
+            seen_last[three[2]] = true;
+        }
+        assert_eq!(seen_last, [true; 3]);
+    }
+
+    #[test]
+    fn sentences_have_the_requested_words() {
+        let mut rng = Rng(1);
+        for words in 1..8 {
+            let text = sentence(&mut rng, words);
+            assert_eq!(text.split(' ').count(), words, "{text}");
+            assert!(text.ends_with('.') && !text.ends_with(" ."));
+            assert!(text.starts_with(|c: char| c.is_ascii_uppercase()), "{text}");
+        }
+    }
+
+    #[test]
+    fn rng_is_splitmix64() {
+        let mut rng = Rng(0);
+        assert_eq!(rng.next(), 0xE220_A839_7B1D_CDAF);
+        assert_eq!(rng.next(), 0x6E78_9E6A_A1B9_65F4);
+        assert_eq!(rng.next(), 0x06C4_5D18_8009_454F);
+    }
+
+    #[test]
+    fn chance_bounds_are_exact() {
+        let mut rng = Rng(7);
+        assert!((0..20_000).all(|_| !rng.chance(0)));
+        assert!((0..20_000).all(|_| rng.chance(1000)));
+        let hits = (0..20_000).filter(|_| rng.chance(500)).count();
+        assert!((9_000..11_000).contains(&hits), "{hits}");
+    }
 }
