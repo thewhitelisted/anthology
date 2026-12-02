@@ -117,7 +117,7 @@ impl Scanner {
             }
         }
         let end = match b.checked_sub(1).map(|last| self.chars[last]) {
-            Some(last) if b > a && last.ch != '\n' => last.pos + last.len,
+            Some(last) if last.ch != '\n' => last.pos + last.len,
             _ => start,
         };
         lines.push(Span::new(start, end));

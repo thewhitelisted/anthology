@@ -623,7 +623,7 @@ impl<'a> BlockParser<'a> {
             RawKind::Html => match self.masks.get(&skip_spaces(src, raw.start)) {
                 Some(mask) => {
                     let open = skip_spaces(src, raw.start);
-                    let closed = mask.close.filter(|&c| c + 2 <= raw.end);
+                    let closed = mask.close;
                     let start = open + 2;
                     let end = closed.unwrap_or(raw.end).max(start);
                     let lines = raw
@@ -886,6 +886,17 @@ mod tests {
             let text = parts.concat();
             prop_assert_eq!(blocks(&text, window), sequential(&text));
         }
+
+        #[test]
+        fn fallback_after_few_speculative_rounds_matches_sequential_masking(
+            parts in prop::collection::vec(prop::sample::select(FRAGMENTS), 0..60),
+            window in 1usize..48,
+            rounds in 1usize..4,
+        ) {
+            let text = parts.concat();
+            let mixed: Vec<crate::Block> = BlockParser::with_settings(&text, 0, window, rounds).collect();
+            prop_assert_eq!(mixed, sequential(&text));
+        }
     }
 
     const DENSE_MATH: &[(&str, usize)] = &[
@@ -905,7 +916,7 @@ mod tests {
                 let blocks = parser.by_ref().count();
                 assert!(blocks >= 1);
                 assert!(
-                    parser.parsed_bytes() <= 6 * text.len(),
+                    (text.len()..=6 * text.len()).contains(&parser.parsed_bytes()),
                     "{unit:?} x{}: fed {} bytes to pulldown-cmark for {} bytes of input",
                     count * scale,
                     parser.parsed_bytes(),
