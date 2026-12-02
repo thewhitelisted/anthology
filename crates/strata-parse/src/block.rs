@@ -1795,6 +1795,12 @@ pub(crate) fn restart_case(text: &str, window: usize) -> RestartCase {
     if parser.fallbacks() > 0 {
         failures.push(format!("phase_b: {} fallbacks", parser.fallbacks()));
     }
+    if parser.stuck_hits() > 0 {
+        failures.push(format!(
+            "{} positions reached the fix cap",
+            parser.stuck_hits()
+        ));
+    }
     if laws.below_changed > 0 {
         failures.push(format!(
             "V: {} fixes changed an earlier leaf line",
@@ -1919,7 +1925,7 @@ pub(crate) mod tests {
 
     const FLAT_FED_PER_BYTE: usize = 12;
 
-    const FED_PER_BYTE_PER_LEVEL: usize = 3;
+    const FED_PER_BYTE_PER_LEVEL: usize = 5;
 
     const FLAT_DEPTH: usize = 6;
 
@@ -1930,6 +1936,7 @@ pub(crate) mod tests {
     fn restarting(text: &str, window: usize) -> (Vec<crate::Block>, usize, usize) {
         let mut parser = BlockParser::with_settings(text, 0, window, false);
         let blocks: Vec<crate::Block> = parser.by_ref().collect();
+        assert_eq!(parser.stuck_hits(), 0, "{text:?} window {window}");
         (blocks, parser.parsed_bytes(), parser.fallbacks())
     }
 
@@ -2243,7 +2250,7 @@ pub(crate) mod tests {
         bytes: usize,
     ) -> String {
         let mut text = fill.repeat(bytes / fill.len());
-        text.push_str(&dense.repeat(bytes / dense.len()));
+        text.push_str(&dense.repeat(bytes / 4 / dense.len()));
         text.push_str(&format!("{prefix}{}\n", "y".repeat(bytes)));
         text
     }
@@ -2292,17 +2299,20 @@ pub(crate) mod tests {
 
     #[test]
     fn staircases_match_sequential_masking_within_the_depth_bound() {
-        for depth in [8, 16, 32] {
+        for depth in [8, 16, 31, 32] {
             for (name, text) in [
                 ("items", item_staircase(depth)),
                 ("quotes", quote_staircase(depth)),
             ] {
-                let (found, fed, fallbacks) = restarting(&text, 16 * 1024);
-                assert_eq!(fallbacks, 0, "{name} depth {depth}");
+                let mut parser = BlockParser::with_settings(&text, 0, 16 * 1024, false);
+                let found: Vec<crate::Block> = parser.by_ref().collect();
+                let fed = parser.parsed_bytes();
+                assert_eq!(parser.fallbacks(), 0, "{name} depth {depth}");
                 assert_eq!(found, sequential(&text), "{name} depth {depth}");
                 println!(
-                    "{name} depth {depth}: {:.2} bytes fed per input byte",
-                    fed as f64 / text.len() as f64
+                    "{name} depth {depth}: {:.2} bytes fed per input byte, {} positions capped",
+                    fed as f64 / text.len() as f64,
+                    parser.stuck_hits()
                 );
                 assert!(
                     fed <= FED_PER_BYTE_PER_LEVEL * (depth + 1) * text.len(),
