@@ -154,15 +154,17 @@ def mathOpen (b : List Char) (at_ : Nat) : Option MathOpen :=
 
 def startsWith (s p : List Char) : Bool := s.take p.length == p
 
-def htmlStart (s : List Char) : Option Html :=
-  if startsWith s "<!--".toList then some .comment
-  else
-    let name := if startsWith s "</".toList then s.drop 2 else s.drop 1
-    if startsWith name "div".toList then
-      match name.drop 3 with
-      | [] => some .block
-      | c :: r => if isSpace c || c == '>' || (c == '/' && r.head? == some '>') then some .block else none
-    else none
+def htmlStart : List Char → Option Html
+  | '<' :: r =>
+    if startsWith r "!--".toList then some .comment
+    else
+      let name := if r.head? == some '/' then r.drop 1 else r
+      if startsWith name "div".toList then
+        match name.drop 3 with
+        | [] => some .block
+        | c :: r => if isSpace c || c == '>' || (c == '/' && r.head? == some '>') then some .block else none
+      else none
+  | _ => none
 
 def contains (s p : List Char) : Bool :=
   match s with

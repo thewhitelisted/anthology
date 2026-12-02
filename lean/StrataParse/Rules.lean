@@ -1,4 +1,4 @@
-import StrataParse.Step
+import StrataParse.Cursor
 
 namespace StrataParse.Model
 
@@ -15,6 +15,9 @@ def content (st : State) (b : List Char) : List Char := b.drop (contentStart st 
 
 def PrevOk (st : State) (b : List Char) : Prop := prevNotDollar b (contentStart st b) = true
 
+theorem prev_ok (st : State) (b : List Char) : PrevOk st b :=
+  good_content_prev b _ (good_cursor b st.containers)
+
 def Spaces (s : List Char) : Prop := ∀ x ∈ s, isSpace x = true
 
 def leadingBackslashes : List Char → Nat
@@ -23,9 +26,15 @@ def leadingBackslashes : List Char → Nat
 
 def backslashRun (p : List Char) : Nat := leadingBackslashes p.reverse
 
-def Closer (pd : Bool) (s : List Char) : Prop :=
-  ∃ p sp, s = p ++ '$' :: '$' :: sp ∧ Spaces sp ∧ p.getLast? ≠ some '$' ∧ backslashRun p % 2 = 0 ∧
-    (p = [] → pd = false)
+def PairAt (R : List Char → Prop) (pd : Bool) (s : List Char) : Prop :=
+  ∃ p q, s = p ++ '$' :: '$' :: q ∧ (q.head? ≠ some '$' ∧ R q) ∧ p.getLast? ≠ some '$' ∧
+    backslashRun p % 2 = 0 ∧ (p = [] → pd = false)
+
+def Closer (pd : Bool) (s : List Char) : Prop := PairAt Spaces pd s
+
+def Any (_ : List Char) : Prop := True
+
+def Pair (s : List Char) : Prop := PairAt Any true s
 
 theorem parse_steps_each_line_once (lines : List (List Char)) :
     (StrataParse.trace stepOut State.init lines).length = lines.length ∧
@@ -106,12 +115,12 @@ theorem getLast?_cons_of_ne {y : Char} {p : List Char} (h : p.getLast? ≠ some 
     (y :: p).getLast? ≠ some '$' := by
   rwa [List.getLast?_cons, List.getLast?_eq_some_getLast hp, Option.getD_some, ← List.getLast?_eq_some_getLast hp]
 
-theorem closer_nil (pd : Bool) : ¬ Closer pd [] := by
+theorem pair_nil {R : List Char → Prop} (pd : Bool) : ¬ PairAt R pd [] := by
   rintro ⟨p, sp, hs, -⟩
   cases p <;> simp at hs
 
-theorem closer_cons_other {x : Char} (h1 : x ≠ '\\') (h2 : x ≠ '$') (pd : Bool) (r : List Char) :
-    Closer pd (x :: r) ↔ Closer false r := by
+theorem pair_cons_other {R : List Char → Prop} {x : Char} (h1 : x ≠ '\\') (h2 : x ≠ '$') (pd : Bool)
+    (r : List Char) : PairAt R pd (x :: r) ↔ PairAt R false r := by
   constructor
   · rintro ⟨p, sp, hs, hsp, hl, hb, -⟩
     cases p with
@@ -131,8 +140,8 @@ theorem closer_cons_other {x : Char} (h1 : x ≠ '\\') (h2 : x ≠ '$') (pd : Bo
       · exact getLast?_cons_of_ne hl hp
     · rwa [backslashRun_cons_ne h1]
 
-theorem closer_cons_backslash (pd : Bool) (r : List Char) :
-    Closer pd ('\\' :: r) ↔ Closer (r.head? == some '$') (r.drop 1) := by
+theorem pair_cons_backslash {R : List Char → Prop} (pd : Bool) (r : List Char) :
+    PairAt R pd ('\\' :: r) ↔ PairAt R (r.head? == some '$') (r.drop 1) := by
   cases r with
   | nil =>
     simp only [List.drop_nil]
@@ -141,7 +150,7 @@ theorem closer_cons_backslash (pd : Bool) (r : List Char) :
       cases p with
       | nil => simp at hs
       | cons y p' => cases p' <;> simp at hs
-    · intro h; exact absurd h (closer_nil _)
+    · intro h; exact absurd h (pair_nil _)
   | cons y r' =>
     simp only [List.head?_cons, List.drop_succ_cons, List.drop_zero]
     constructor
@@ -250,10 +259,39 @@ theorem spaces_head_ne_dollar {sp : List Char} (hsp : Spaces sp) : sp.takeWhile 
     have : z ≠ '$' := by intro e; subst e; simp [isSpace] at hz
     simp [this]
 
-theorem closer_cons_dollar (pd : Bool) (r : List Char) :
-    Closer pd ('$' :: r) ↔
-      (runOf ('$' :: r) '$' = 2 ∧ pd = false ∧ restBlank r.tail = true) ∨
-        Closer true (r.drop (runOf ('$' :: r) '$' - 1)) := by
+theorem takeWhile_dollar_nil {q : List Char} (h : q.head? ≠ some '$') : q.takeWhile (· == '$') = [] := by
+  cases q with
+  | nil => rfl
+  | cons z t =>
+    have : z ≠ '$' := by intro e; subst e; simp at h
+    simp [this]
+
+theorem head_ne_of_run_two {r : List Char} (h : runOf ('$' :: '$' :: r) '$' = 2) : r.head? ≠ some '$' := by
+  intro e
+  cases r with
+  | nil => simp at e
+  | cons z t =>
+    simp only [List.head?_cons, Option.some.injEq] at e
+    subst e
+    simp [runOf] at h
+
+theorem restBlank_iff (s : List Char) : restBlank s = true ↔ Spaces s := by
+  simp [restBlank, Spaces, List.all_eq_true]
+
+theorem spaces_head {sp : List Char} (h : Spaces sp) : sp.head? ≠ some '$' := by
+  cases sp with
+  | nil => simp
+  | cons z t =>
+    have hz := h z (by simp)
+    intro e
+    simp only [List.head?_cons, Option.some.injEq] at e
+    subst e
+    simp [isSpace] at hz
+
+theorem pair_cons_dollar {R : List Char → Prop} (pd : Bool) (r : List Char) :
+    PairAt R pd ('$' :: r) ↔
+      (runOf ('$' :: r) '$' = 2 ∧ pd = false ∧ R r.tail) ∨
+        PairAt R true (r.drop (runOf ('$' :: r) '$' - 1)) := by
   have hn1 : 1 ≤ runOf ('$' :: r) '$' := by simp [runOf]
   have hD : r.drop (runOf ('$' :: r) '$' - 1) = ('$' :: r).drop (runOf ('$' :: r) '$') := by
     obtain ⟨k, hk⟩ : ∃ k, runOf ('$' :: r) '$' = k + 1 := ⟨_, (Nat.succ_pred_eq_of_pos hn1).symm⟩
@@ -267,8 +305,8 @@ theorem closer_cons_dollar (pd : Bool) (r : List Char) :
       simp only [List.nil_append, List.cons.injEq, true_and] at hps
       subst hps
       refine ⟨?_, hn rfl, ?_⟩
-      · simp [runOf, spaces_head_ne_dollar hsp]
-      · simp only [List.tail_cons, restBlank, List.all_eq_true]; exact hsp
+      · simp [runOf, takeWhile_dollar_nil hsp.1]
+      · exact hsp.2
     · right
       have hT := dollars_of_takeWhile ('$' :: r)
       have h2 : ('$' :: r).take (runOf ('$' :: r) '$') = ('$' :: r).takeWhile (· == '$') :=
@@ -311,9 +349,7 @@ theorem closer_cons_dollar (pd : Bool) (r : List Char) :
       | cons y r2 =>
         by_cases hy : y = '$'
         · subst hy
-          refine ⟨[], r2, rfl, ?_, by simp, by simp [backslashRun_nil], fun _ => hpd⟩
-          simp only [List.tail_cons, restBlank, List.all_eq_true] at hrb
-          exact hrb
+          exact ⟨[], r2, rfl, ⟨head_ne_of_run_two h2, hrb⟩, by simp, by simp [backslashRun_nil], fun _ => hpd⟩
         · simp [runOf, hy] at h2
     · have hne : p'' ≠ [] := by
         intro h; have := hn h; simp at this
@@ -331,15 +367,17 @@ theorem closer_cons_dollar (pd : Bool) (r : List Char) :
 
 theorem closeScan_iff (pd : Bool) (s : List Char) : closeScan pd s = true ↔ Closer pd s := by
   match s with
-  | [] => simp [closeScan, closer_nil]
+  | [] => simp [closeScan, Closer, pair_nil]
   | x :: r =>
     by_cases h1 : x = '\\'
     · subst h1
-      rw [closeScan, closer_cons_backslash]
+      unfold Closer
+      rw [closeScan, pair_cons_backslash]
       exact closeScan_iff _ _
     · by_cases h2 : x = '$'
       · subst h2
-        rw [closeScan, closer_cons_dollar]
+        unfold Closer
+        rw [closeScan, pair_cons_dollar, ← restBlank_iff]
         by_cases hc : (runOf ('$' :: r) '$' == 2 && !pd && restBlank r.tail) = true
         · simp only [hc, ↓reduceIte]
           simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_eq_eq_not, Bool.not_true] at hc
@@ -352,7 +390,8 @@ theorem closeScan_iff (pd : Bool) (s : List Char) : closeScan pd s = true ↔ Cl
           · rintro (⟨a, b, c⟩ | h)
             · exact absurd c (hc ⟨a, b⟩)
             · exact h
-      · rw [closer_cons_other h1 h2]
+      · unfold Closer
+        rw [pair_cons_other h1 h2]
         have : closeScan pd (x :: r) = closeScan false r := by
           rw [closeScan.eq_def]; simp
         rw [this]
@@ -385,11 +424,11 @@ theorem math_line (st : State) (b : List Char) (hm : st.leaf = .math) (ha : AllM
     unfold contentStart at hc
     simp [hc, contentStart]
 
-theorem s2_closer_closes_math (st : State) (b : List Char) (hm : st.leaf = .math) (ha : AllMatch st b)
-    (hp : PrevOk st b) :
+theorem s2_closer_closes_math (st : State) (b : List Char) (hm : st.leaf = .math) (ha : AllMatch st b) :
     (step st b = ⟨st.containers, .none⟩ ↔ Closer false (content st b)) ∧
       (¬ Closer false (content st b) → step st b = st) := by
   rw [math_line st b hm ha]
+  have hp := prev_ok st b
   unfold PrevOk at hp
   rw [hp, Bool.not_true, ← closeScan_iff]
   constructor
@@ -406,9 +445,10 @@ theorem s2_closer_closes_math (st : State) (b : List Char) (hm : st.leaf = .math
     simp [h]
 
 theorem s2_bare_line_closes (st : State) (b : List Char) (hm : st.leaf = .math) (ha : AllMatch st b)
-    (hp : PrevOk st b) (sp : List Char) (hsp : Spaces sp) (hc : content st b = '$' :: '$' :: sp) :
+    (sp : List Char) (hsp : Spaces sp) (hc : content st b = '$' :: '$' :: sp) :
     step st b = ⟨st.containers, .none⟩ :=
-  (s2_closer_closes_math st b hm ha hp).1.mpr ⟨[], sp, by simp [hc], hsp, by simp, rfl, fun _ => rfl⟩
+  (s2_closer_closes_math st b hm ha).1.mpr
+    ⟨[], sp, by simp [hc], ⟨spaces_head hsp, hsp⟩, by simp, rfl, fun _ => rfl⟩
 
 theorem s4_blank_line_keeps_math (st : State) (b : List Char) (hm : st.leaf = .math) (ha : AllMatch st b)
     (hb : Spaces (content st b)) : step st b = st := by
@@ -418,8 +458,8 @@ theorem s4_blank_line_keeps_math (st : State) (b : List Char) (hm : st.leaf = .m
   simp [this]
 
 theorem s5_markdown_inside_math_is_raw (st : State) (b : List Char) (hm : st.leaf = .math)
-    (ha : AllMatch st b) (hp : PrevOk st b) (hn : ¬ Closer false (content st b)) : step st b = st :=
-  (s2_closer_closes_math st b hm ha hp).2 hn
+    (ha : AllMatch st b) (hn : ¬ Closer false (content st b)) : step st b = st :=
+  (s2_closer_closes_math st b hm ha).2 hn
 
 theorem four_dollars_not_closer (sp : List Char) (hsp : Spaces sp) (pd : Bool) :
     ¬ Closer pd ('$' :: '$' :: '$' :: '$' :: sp) := by
@@ -432,10 +472,11 @@ theorem four_dollars_not_closer (sp : List Char) (hsp : Spaces sp) (pd : Bool) :
       simp [this]
   have hrun : runOf ('$' :: '$' :: '$' :: '$' :: sp) '$' = 4 := by
     simp [runOf, hsp']
-  rw [closer_cons_dollar, hrun]
+  unfold Closer
+  rw [pair_cons_dollar, hrun]
   rintro (⟨h, -⟩ | h)
   · exact absurd h (by decide)
-  · exact closer_spaces hsp true (by simpa using h)
+  · exact closer_spaces hsp true (show PairAt Spaces true sp by simpa using h)
 
 theorem ruling1_four_dollars_keep_math_open (st : State) (b : List Char) (hm : st.leaf = .math)
     (ha : AllMatch st b) (sp : List Char) (hsp : Spaces sp)
@@ -449,15 +490,13 @@ theorem top_level_all_match (b : List Char) (leaf : Leaf) : AllMatch ⟨[], leaf
 
 theorem top_level_content (b : List Char) (leaf : Leaf) : content ⟨[], leaf⟩ b = b := rfl
 
-theorem top_level_prev_ok (b : List Char) (leaf : Leaf) : PrevOk ⟨[], leaf⟩ b := rfl
-
 theorem s7_unclosed_math_runs_to_the_end (ls : List (List Char)) (h : ∀ l ∈ ls, ¬ Closer false l) :
     after stepOut ⟨[], .math⟩ ls = ⟨[], .math⟩ := by
   induction ls with
   | nil => rfl
   | cons l ls ih =>
     have hl : step ⟨[], .math⟩ l = ⟨[], .math⟩ :=
-      s5_markdown_inside_math_is_raw _ l rfl (top_level_all_match l _) (top_level_prev_ok l _)
+      s5_markdown_inside_math_is_raw _ l rfl (top_level_all_match l _)
         (by rw [top_level_content]; exact h l (by simp))
     simp only [after, stepOut, hl]
     exact ih (fun l' hl' => h l' (by simp [hl']))
