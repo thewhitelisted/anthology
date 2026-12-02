@@ -337,6 +337,7 @@ struct Laws {
     snapshots: Vec<Vec<usize>>,
     stall_lines: usize,
     failures: Vec<String>,
+    line_fix_starts: usize,
     widths: Vec<String>,
     deepest: usize,
 }
@@ -772,6 +773,52 @@ impl<'a> BlockParser<'a> {
     }
 
     #[cfg(test)]
+    fn line_path_boundary(&self, pos: usize, law: &str) -> Option<String> {
+        let mut probe = BlockParser::with_window(self.src, 0, usize::MAX);
+        probe.masks = self.masks.clone();
+        probe.inert = self.inert.clone();
+        probe.stuck = self.stuck.clone();
+        probe.fixes = self.fixes.clone();
+        let line = line_start(self.src, pos);
+        let mut applied = 0;
+        while let Some(p) = probe.global_problems().into_iter().min() {
+            if line_start(self.src, p.at) != line || applied > 4 * usize::from(MAX_FIXES_PER_OPENER)
+            {
+                break;
+            }
+            if !probe.apply(p) {
+                return Some(format!("{law}: a fix on line {line} does not apply"));
+            }
+            applied += 1;
+        }
+        if !boundary_of(&probe.reference_now(), pos) {
+            return Some(format!(
+                "{law}: {pos} is not a boundary after {applied} fixes on its line"
+            ));
+        }
+        if applied > 0 {
+            return Some(String::new());
+        }
+        None
+    }
+
+    #[cfg(test)]
+    fn check_line_path(&mut self, pos: usize, law: &str) {
+        if self.laws.is_none() || pos >= self.src.len() {
+            return;
+        }
+        match self.line_path_boundary(pos, law) {
+            Some(failure) if failure.is_empty() => {
+                if let Some(laws) = self.laws.as_mut() {
+                    laws.line_fix_starts += 1;
+                }
+            }
+            Some(failure) => self.law_failure(failure),
+            None => {}
+        }
+    }
+
+    #[cfg(test)]
     fn law_failure(&mut self, failure: String) {
         if let Some(laws) = self.laws.as_mut() {
             laws.failures.push(failure);
@@ -802,7 +849,8 @@ impl<'a> BlockParser<'a> {
                 self.law_failure(format!("unsettled_trust: {q:?} is not a document problem"));
             }
         }
-        if settles {
+        let before_line_fixes = r == self.pos && !boundary_of(&self.reference_now(), r);
+        if settles && !before_line_fixes {
             let seen: Vec<&Problem> = window.iter().filter(|q| q.at < settled).collect();
             let wanted: Vec<&Problem> = global
                 .iter()
@@ -1229,6 +1277,8 @@ impl<'a> BlockParser<'a> {
             self.fill_sequentially();
             return;
         }
+        #[cfg(test)]
+        self.check_line_path(self.pos, "start_valid");
         let target = self.pos.saturating_add(self.window);
         let saved = self.save_marks();
         if let Some(upto) = self.decide(target)
@@ -1269,6 +1319,8 @@ impl<'a> BlockParser<'a> {
     }
 
     fn phase_b(&mut self, upto: usize) -> bool {
+        #[cfg(test)]
+        self.check_line_path(self.pos, "phase_b");
         #[cfg(test)]
         let reference = self.laws.is_some().then(|| self.reference_now());
         #[cfg(test)]
@@ -1662,10 +1714,12 @@ impl<'a> BlockParser<'a> {
                     points.dedup();
                     let moved = points.into_iter().find(|&b| {
                         boundary_of(&after, b) != boundary_of(&reference_before, b)
-                            || segment(&after, 0, b) != segment(&reference_before, 0, b)
+                            || (boundary_of(&reference_before, b)
+                                && segment(&after, 0, b) != segment(&reference_before, 0, b))
                     });
-                    if !boundary_of(&after, pos)
-                        || segment(&after, 0, pos) != segment(&reference_before, 0, pos)
+                    if boundary_of(&reference_before, pos)
+                        && (!boundary_of(&after, pos)
+                            || segment(&after, 0, pos) != segment(&reference_before, 0, pos))
                     {
                         self.law_failure(format!(
                             "locality: fix {problem:?} changed the reference before {pos}"
@@ -2288,6 +2342,7 @@ pub(crate) struct RestartCase {
     pub(crate) expected: String,
     pub(crate) failures: Vec<String>,
     pub(crate) any_leaf_line_changes: usize,
+    pub(crate) line_fix_starts: usize,
 }
 
 #[cfg(test)]
@@ -2438,6 +2493,7 @@ pub(crate) fn restart_case(text: &str, window: usize) -> RestartCase {
         ),
         failures,
         any_leaf_line_changes: laws.below_changed_any_leaf,
+        line_fix_starts: laws.line_fix_starts,
     }
 }
 
@@ -2752,6 +2808,11 @@ pub(crate) mod tests {
     }
 
     pub(crate) const REGRESSIONS: &[(&str, usize)] = &[
+        ("- > <div>\r\n  $$\n>[a]: /u\n$$\n10) $$\n", 1),
+        (
+            "\r*\n> [b]:\n/u\n$$[a]: /u\n\n> a\nlazy\n1.\n\n<textarea>``` x\na- [ ] <!--",
+            2,
+        ),
         (
             "$$\n`- - $$\r\n[a]: /u---\\$\r\n\"t\"\r\n<div>$    ---\r\"t\"- [ ] 2) <?- $$\r\"t\"$\n\n\n`- [ ] \r\n2) \n> \n1. $$> $$---[a]: /u$$\\  $$- > $$\té#$",
             10,
@@ -2897,6 +2958,35 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_fill_can_start_before_the_fixes_on_its_line() {
+        let mut found = Vec::new();
+        let texts = DENSE_MATH
+            .iter()
+            .map(|u| u.repeat(3))
+            .chain(DEFINITION_REGRESSIONS.iter().map(|&(t, _)| t.to_owned()))
+            .chain(REGRESSIONS.iter().map(|&(t, _)| t.to_owned()));
+        for text in texts {
+            for window in [1, 2] {
+                let case = super::restart_case(&text, window);
+                assert!(
+                    case.failures.is_empty(),
+                    "{text:?} window {window}: {:?}",
+                    case.failures
+                );
+                if case.line_fix_starts > 0 {
+                    found.push((text.clone(), window));
+                }
+            }
+        }
+        assert!(!found.is_empty());
+        println!(
+            "{} traces start a fill before the fixes on its line, e.g. {:?}",
+            found.len(),
+            found[0]
+        );
     }
 
     #[test]
