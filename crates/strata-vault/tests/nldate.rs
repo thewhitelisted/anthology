@@ -355,7 +355,21 @@ fn out_of_range() {
             Err(NlError::OutOfRange),
             "{input}"
         );
+        assert_eq!(
+            parse_nl_date(input, d(TUE), Some(before_year_zero)),
+            Err(NlError::OutOfRange),
+            "{input} with an existing sched before 0000-01-01"
+        );
     }
+    let early_sched = Date::new(-5, 3, 1).expect("jiff supports negative years");
+    assert_eq!(
+        parse_nl_date("every 2w", d("2026-12-01"), Some(early_sched)),
+        Err(NlError::OutOfRange)
+    );
+    assert_eq!(
+        canon("every 2w", TUE, Some("0000-01-01")),
+        "@every(2w) @sched(0000-01-01)"
+    );
     let last = d("9999-12-31");
     for input in [
         "tomorrow",

@@ -78,7 +78,8 @@ pub fn parse_nl_date(
     today: Date,
     existing_sched: Option<Date>,
 ) -> Result<NlOutcome, NlError> {
-    if !in_canonical_range(today) {
+    let sched_in_range = existing_sched.is_none_or(in_canonical_range);
+    if !in_canonical_range(today) || !sched_in_range {
         return Err(NlError::OutOfRange);
     }
     let lowered = input.to_ascii_lowercase();
