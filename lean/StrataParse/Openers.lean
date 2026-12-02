@@ -467,4 +467,8 @@ theorem triple_dollars_do_not_close : step ⟨[], .math⟩ "x$$$".toList = ⟨[]
 theorem ruling2_example : step ⟨[], .none⟩ "$$ a $$ b $$".toList = ⟨[], .para⟩ := by
   decide +kernel
 
+instance (st : State) (b : List Char) : Decidable (AllMatch st b) := inferInstanceAs (Decidable (_ = _))
+
+instance (s : List Char) : Decidable (Spaces s) := inferInstanceAs (Decidable (∀ x ∈ s, isSpace x = true))
+
 end StrataParse.Model
