@@ -229,6 +229,8 @@ The file tree is the exception: it reads the filesystem, not the index, so it wo
   - Nested vault: title "This folder is inside, or contains, the vault 'Notes'." Body: "Vaults can't overlap, because both would track the same files."
   - Network volume: title "Strata can't watch network folders reliably." Body: "Changes from other machines could be missed. Use a folder on this Mac, including a synced folder like iCloud Drive."
   - Linked Git worktree: title "Linked worktrees can't be opened as vaults yet." Body: "Open the main working tree instead: {path}."
+    - When the main working tree can't be found from the repository (e.g. `--separate-git-dir` without `core.worktree`), the body is "Open the main working tree instead." It never names the git directory.
+    - When the main repository is bare (`core.bare = true`), the body is "Its main repository is bare, so there is no main working tree to open."
 - **Empty vault**: centred "<Vault> is empty", path, key-capped actions (New note ⌘N, Find or create ⌘P, Command palette ⇧⌘P, Open another vault ⇧⌘O), one helper line.
 - **Rename toast**: "Renamed to 'Itô calculus' · Updated 14 links in 9 files" + **Undo button** (performs the reverse rename; not ⌘Z).
 
