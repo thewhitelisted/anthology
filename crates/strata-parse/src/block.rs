@@ -3301,6 +3301,19 @@ pub(crate) mod tests {
         assert!(parser.exact_fed <= (EXACT_FED_PER_BYTE + 4) * text.len());
     }
 
+    #[test]
+    fn exact_reparsing_alone_on_math_blocks_without_blank_lines_runs_out_of_budget() {
+        let text = "$$\nx = 1\n$$\n".repeat(2000);
+        let (found, parser) = hooked(&text, 1, |p| p.refuse_restarts());
+        let (last, head) = found.split_last().expect("the note has blocks");
+        assert_eq!(last.kind, crate::BlockKind::Unrendered);
+        assert_eq!(last.span.end, text.len());
+        assert!(head.len() < 2000);
+        assert!(exact_or_unrendered(&found, &sequential(&text)));
+        assert!(parser.exact_fed > EXACT_FED_PER_BYTE * text.len());
+        assert!(parser.exact_fed <= (EXACT_FED_PER_BYTE + 4) * text.len());
+    }
+
     fn exact_or_unrendered(found: &[crate::Block], reference: &[crate::Block]) -> bool {
         match found.split_last() {
             Some((last, head)) if last.kind == crate::BlockKind::Unrendered => {
