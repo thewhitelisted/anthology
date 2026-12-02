@@ -338,6 +338,7 @@ struct Laws {
     stall_lines: usize,
     failures: Vec<String>,
     line_fix_starts: usize,
+    sequential: Option<Vec<Block>>,
     widths: Vec<String>,
     deepest: usize,
 }
@@ -816,6 +817,68 @@ impl<'a> BlockParser<'a> {
             Some(failure) => self.law_failure(failure),
             None => {}
         }
+    }
+
+    #[cfg(test)]
+    fn sequential_reference(&mut self) -> Vec<Block> {
+        if let Some(laws) = self.laws.as_ref()
+            && let Some(found) = &laws.sequential
+        {
+            return found.clone();
+        }
+        let found: Vec<Block> = BlockParser::with_settings(self.src, 0, usize::MAX, true).collect();
+        if let Some(laws) = self.laws.as_mut() {
+            laws.sequential = Some(found.clone());
+        }
+        found
+    }
+
+    #[cfg(test)]
+    fn check_exact_settle(&mut self, first: Option<Problem>, settled_upto: usize) {
+        if self.laws.is_none() {
+            return;
+        }
+        let pos = self.pos;
+        let global: Vec<Problem> = self
+            .global_problems()
+            .into_iter()
+            .filter(|q| q.at >= pos)
+            .collect();
+        let wanted = global.iter().copied().min();
+        let fine = match first {
+            Some(p) => wanted == Some(p),
+            None => global.iter().all(|q| q.at >= settled_upto),
+        };
+        if !fine {
+            self.law_failure(format!(
+                "exact_settle: chose {first:?}, document problems from {pos} are {global:?}"
+            ));
+        }
+    }
+
+    #[cfg(test)]
+    fn check_exact_commit(&mut self, law: &str, pos0: usize, ready0: usize, limit: usize) {
+        if self.laws.is_none() || self.pos == pos0 {
+            return;
+        }
+        let reference = self.sequential_reference();
+        let committed: Vec<Block> = self.ready.iter().skip(ready0).cloned().collect();
+        let u = self.pos;
+        if committed != segment(&reference, pos0, u) || !boundary_of(&reference, u) || u > limit {
+            self.law_failure(format!(
+                "{law}: commit of [{pos0}, {u}) is not the sequential segment within {limit}"
+            ));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn refuse_restarts(&mut self) {
+        self.refuse_restarts = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn use_old_restart_rule(&mut self) {
+        self.old_restart_rule = true;
     }
 
     #[cfg(test)]
@@ -1496,8 +1559,18 @@ impl<'a> BlockParser<'a> {
                 self.pos = len;
                 return;
             }
+            #[cfg(test)]
+            let (pos0, ready0) = (self.pos, self.ready.len());
+            #[cfg(test)]
+            let settled_upto = roots
+                .get(complete)
+                .map_or(len, |next| line_start(self.src, next.start));
+            #[cfg(test)]
+            self.check_exact_settle(first, settled_upto);
             match first {
                 Some(problem) if self.apply(problem) => {
+                    #[cfg(test)]
+                    let limit = problem.at;
                     let line = line_start(self.src, problem.at);
                     let before = roots[..complete]
                         .partition_point(|root| line_start(self.src, root.start) < line);
@@ -1507,6 +1580,8 @@ impl<'a> BlockParser<'a> {
                         self.commit(&roots[..keep], upto, false);
                     }
                     width = (2 * (next_line_start(self.src, problem.at) - self.pos)).max(1);
+                    #[cfg(test)]
+                    self.check_exact_commit("exact_keep", pos0, ready0, limit);
                 }
                 Some(_) => {
                     let shadow = self.shadow(self.pos, len);
@@ -1516,6 +1591,8 @@ impl<'a> BlockParser<'a> {
                         self.parsed += shadow.text.len();
                     }
                     let roots = parse_shadow(&shadow);
+                    #[cfg(test)]
+                    self.record_view(&self.start_frontier(), len, &roots, shadow.text.len());
                     self.commit(&roots, len, false);
                 }
                 None => {
@@ -1524,6 +1601,8 @@ impl<'a> BlockParser<'a> {
                         .map_or(len, |next| line_start(self.src, next.start));
                     self.commit(&roots[..complete], upto, false);
                     width = width.saturating_mul(2);
+                    #[cfg(test)]
+                    self.check_exact_commit("exact_commit", pos0, ready0, settled_upto);
                 }
             }
         }
@@ -2361,7 +2440,17 @@ fn spans_line(blocks: &[Block]) -> String {
 
 #[cfg(test)]
 pub(crate) fn restart_case(text: &str, window: usize) -> RestartCase {
+    restart_case_with(text, window, |_| {})
+}
+
+#[cfg(test)]
+pub(crate) fn restart_case_with(
+    text: &str,
+    window: usize,
+    hook: impl Fn(&mut BlockParser),
+) -> RestartCase {
     let mut parser = BlockParser::with_settings(text, 0, window, false);
+    hook(&mut parser);
     parser.laws = Some(Laws::default());
     parser.tape = Some(Tape::default());
     let found: Vec<Block> = parser.by_ref().collect();
@@ -3004,7 +3093,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn definition_shape(items: usize) -> String {
+    pub(crate) fn definition_shape(items: usize) -> String {
         format!("[b]:\n1.\n    $$\n\n{}", "- $$\n".repeat(items))
     }
 

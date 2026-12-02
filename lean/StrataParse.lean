@@ -5,4 +5,6 @@ import StrataParse.Restart
 import StrataParse.RestartTerm
 import StrataParse.RestartWrong
 import StrataParse.RestartMarks
+import StrataParse.RestartPath
+import StrataParse.RestartRef
 import StrataParse.RestartCorrect

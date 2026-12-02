@@ -106,9 +106,7 @@ theorem leafFix_facts (t : Text) (m : Marks) (k : Nat) (kind : Kind) (f : Fix)
       · cases h; exact ⟨(fun h => by cases h), fun _ => this⟩
       · split at h
         · cases h; exact ⟨(fun h => by cases h), fun _ => this⟩
-        · split at h
-          · cases h; exact ⟨(fun h => by cases h), fun _ => this⟩
-          · cases h
+        · cases h
     · cases h
   · cases h
 
@@ -149,10 +147,6 @@ theorem apply_ok (t : Text) (m : Marks) (p : Problem) (hinv : MarkInv t m)
       obtain ⟨mk, hmk⟩ := Option.isSome_iff_exists.mp (hmask (by rw [hf]; simp))
       simp only [Marks.mask] at hmk ⊢
       simp [hmk]
-    | reset =>
-      obtain ⟨mk, hmk⟩ := Option.isSome_iff_exists.mp (hmask (by rw [hf]; simp))
-      obtain ⟨mo, hmo⟩ := Option.isSome_iff_exists.mp (hinv _ _ hmk).2.2
-      simp [hmo]
     | add =>
       obtain ⟨h1, _, _, h4⟩ := hadd hf
       have hr := hreg hf
@@ -171,7 +165,7 @@ theorem markInv_clear (t : Text) (m : Marks) (site : Nat) (h : MarkInv t m) : Ma
   · exact this.1
 
 theorem markInv_apply (t : Text) (m : Marks) (p : Problem) (hinv : MarkInv t m)
-    (hadd : p.fix = .add → AddReady t m p.site) (hmask : p.fix ≠ .add → (m.mask p.site).isSome) :
+    (hadd : p.fix = .add → AddReady t m p.site) (_hmask : p.fix ≠ .add → (m.mask p.site).isSome) :
     MarkInv t (apply t m p).2 := by
   have core : MarkInv t (applyCore t m p).2 := by
     unfold applyCore
@@ -219,25 +213,6 @@ theorem markInv_apply (t : Text) (m : Marks) (p : Problem) (hinv : MarkInv t m)
             exact hinv _ old hold
           · exact hinv k mk hk'
         · exact hinv
-      | reset =>
-        simp only
-        split
-        · exact hinv
-        · split
-          · next mo hmo =>
-            obtain ⟨old, hold⟩ := Option.isSome_iff_exists.mp (hmask (by rw [hf]; simp))
-            intro k mk hk
-            have hk' : (insertMask m p.site mo).mask k = some mk := hk
-            rw [mask_insert] at hk'
-            split at hk'
-            · next hks =>
-              subst hks
-              have := hinv _ old hold
-              exact ⟨this.1, this.2.1, by simp [hmo]⟩
-            · split at hk'
-              · cases hk'
-              · exact hinv k mk hk'
-          · exact hinv
       | add =>
         simp only
         split

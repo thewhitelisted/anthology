@@ -100,7 +100,7 @@ def view : P View := do
 def frontier (ks : List Nat) : Option Frontier :=
   match ks with
   | [at_, top, para, depth, sep] =>
-    some ⟨at_, top == 1, List.replicate depth ⟨0, 0, 0, false⟩, sep, para == 1⟩
+    some ⟨at_, top == 1, depth, sep, para == 1⟩
   | _ => none
 
 def restartValue : P (Option Frontier) := do
@@ -119,7 +119,7 @@ def marksKey (m : Marks) : List Nat :=
     [e.1, if e.2.close.isSome then 1 else 0, e.2.close.getD 0, e.2.stop]).flatten
 
 def frontierOf (f : Frontier) : List Nat :=
-  [f.at_, if f.topLevel then 1 else 0, if f.paraOpen then 1 else 0, f.stack.length, f.lastSep]
+  [f.at_, if f.topLevel then 1 else 0, if f.paraOpen then 1 else 0, f.depth, f.lastSep]
 
 def lookup {α : Type} (k : List Nat) (tape : List (List Nat × α)) : Option α :=
   (tape.find? (·.1 == k)).map (·.2)
@@ -150,6 +150,7 @@ def holesIn (t : Text) (blanks : List Nat) (src dst : Nat) : List Restart.Blk :=
 def showBlk : Restart.Blk → String
   | .root s e _ => s!"{s} {e} 0"
   | .defs s e => s!"{s} {e} 1"
+  | .unrendered s e => s!"{s} {e} 2"
 
 def replay : P String := do
   let len ← nat
@@ -160,6 +161,12 @@ def replay : P String := do
   let opens ← counted (many nat 4)
   let views ← counted (do let k ← viewKey; let v ← view; pure (k, v))
   let restarts ← counted (do let k ← viewKey; let i ← nat; let v ← restartValue; pure (k ++ [i], v))
+  let verifies ← counted (do
+    let k ← viewKey
+    let sites ← counted nat
+    let ok ← nat
+    let fed ← nat
+    pure (k ++ sites.length :: sites, (ok == 1, fed)))
   let t : Text := {
     len := len
     nls := fun p => (starts.find? (fun s => p < s)).getD len
@@ -174,8 +181,11 @@ def replay : P String := do
   let h : Holes := ⟨holesIn t blanks⟩
   let o : Oracle := {
     parse := fun m f e => (lookup (marksKey m ++ frontierOf f ++ [e]) views).getD missing
-    restart := fun m f e i => (lookup (marksKey m ++ frontierOf f ++ [e, i]) restarts).getD none }
-  match run t h o 20000 ⟨0, window, emptyMarks, 0, [], 0⟩ with
+    restart := fun m f e i => (lookup (marksKey m ++ frontierOf f ++ [e, i]) restarts).getD none
+    verify := fun m pos e sites =>
+      (lookup (marksKey m ++ frontierOf (Frontier.start pos) ++ [e] ++ sites.length :: sites) verifies).getD
+        (false, 1000000000000) }
+  match run t h o 20000 ⟨0, window, emptyMarks, 0, [], 0, 0⟩ with
   | none => pure "FUEL"
   | some x =>
     pure (s!"out {x.out.length}" ++ String.join (x.out.map fun b => " " ++ showBlk b) ++

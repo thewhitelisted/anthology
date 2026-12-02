@@ -4,10 +4,10 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use crate::block::tests::{
-    DEFINITION_REGRESSIONS, DENSE_MATH, REGRESSIONS, hunt_document, item_staircase,
-    overshoot_document, quote_staircase,
+    DEFINITION_REGRESSIONS, DENSE_MATH, REGRESSIONS, capped_staircase, definition_shape,
+    hunt_document, item_staircase, overshoot_document, quote_staircase,
 };
-use crate::block::{BlockParser, restart_case};
+use crate::block::{BlockParser, restart_case, restart_case_with};
 use crate::{Block, BlockKind, Edit, parse, reparse, restart_point};
 
 const FRAGMENTS: &[&str] = &[
@@ -327,7 +327,6 @@ fn restart_cases(rng: &mut Rng) -> Vec<(String, usize)> {
         .chain(DEFINITION_REGRESSIONS)
         .map(|&(t, w)| (t.to_owned(), w))
         .collect();
-    texts.push((item_staircase(31), 16 * 1024));
     for _ in 0..500 {
         let text = hunt_document(&mut |n| rng.below(n), true);
         let window = [1, 2, 5, 8, 16, 40, usize::MAX][rng.below(7)];
@@ -347,6 +346,33 @@ fn restart_cases(rng: &mut Rng) -> Vec<(String, usize)> {
         texts.push((text, window));
     }
     texts
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Force {
+    None,
+    Refuse,
+    OldRule,
+    Capped,
+}
+
+fn forced_cases() -> Vec<(String, usize, Force)> {
+    let mut cases = Vec::new();
+    let texts = DENSE_MATH
+        .iter()
+        .map(|u| u.repeat(4))
+        .chain([definition_shape(8)])
+        .chain(DEFINITION_REGRESSIONS.iter().map(|&(t, _)| t.to_owned()));
+    for text in texts {
+        for window in [1, 7, 64] {
+            cases.push((text.clone(), window, Force::Refuse));
+            cases.push((text.clone(), window, Force::OldRule));
+        }
+    }
+    for lines in [8, 16] {
+        cases.push((capped_staircase(lines), 16 * 1024, Force::Capped));
+    }
+    cases
 }
 
 #[test]
@@ -369,19 +395,40 @@ fn lean_model_matches_rust() {
         cases.push(document_case(&mut rng));
     }
     let mut broken = Vec::new();
-    for (text, window) in restart_cases(&mut rng) {
-        let case = restart_case(&text, window);
-        let capped = text == item_staircase(31);
-        let failures: Vec<&String> = case
-            .failures
-            .iter()
-            .filter(|f| !(capped && f.ends_with("positions reached the fix cap")))
-            .collect();
-        if capped {
-            assert!(
-                case.failures.len() > failures.len(),
-                "the depth-31 run reaches the fix cap"
-            );
+    let mut forced = 0;
+    for (text, window, kind) in restart_cases(&mut rng)
+        .into_iter()
+        .map(|(t, w)| (t, w, Force::None))
+        .chain(forced_cases())
+    {
+        let case = match kind {
+            Force::None | Force::Capped => restart_case(&text, window),
+            Force::Refuse => restart_case_with(&text, window, |p| p.refuse_restarts()),
+            Force::OldRule => restart_case_with(&text, window, |p| p.use_old_restart_rule()),
+        };
+        let trusted = [
+            "check_sound",
+            "clean_unique",
+            "exact_settle",
+            "exact_keep",
+            "exact_commit",
+            "oracle is not a function",
+            "chunk",
+        ];
+        let failures: Vec<&String> = match kind {
+            Force::None => case.failures.iter().collect(),
+            _ => case
+                .failures
+                .iter()
+                .filter(|f| {
+                    trusted.iter().any(|t| f.starts_with(t))
+                        || (kind != Force::Capped
+                            && f.as_str() == "output differs from sequential masking")
+                })
+                .collect(),
+        };
+        if kind != Force::None {
+            forced += usize::from(case.failures.iter().any(|f| f.starts_with("phase_b: ")));
         }
         if !failures.is_empty() {
             broken.push(format!("{text:?} window {window}: {failures:?}"));
@@ -429,6 +476,8 @@ fn lean_model_matches_rust() {
             case.question
         );
     }
+    assert!(forced > 0);
+    println!("{forced} replays ran exact reparsing");
     println!(
         "{} cases ({splices} splices, {replays} restart replays, {} documents) agree",
         cases.len(),

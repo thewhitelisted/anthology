@@ -22,7 +22,6 @@ inductive Fix where
   | remove
   | inert
   | shrink (stop : Nat)
-  | reset
   | add
   deriving DecidableEq, Repr
 
@@ -30,8 +29,7 @@ def Fix.rank : Fix → Nat
   | .remove => 0
   | .inert => 1
   | .shrink _ => 2
-  | .reset => 3
-  | .add => 4
+  | .add => 3
 
 def Fix.arg : Fix → Nat
   | .shrink s => s
@@ -102,8 +100,8 @@ def change (t : Text) (m : Marks) (p : Problem) : Bool × Marks :=
     match m.mask p.site with
     | some _ => (true, { m with masks := (p.site, ⟨none, e⟩) :: m.masks.filter (·.1 != p.site) })
     | none => (false, m)
-  | .reset | .add =>
-    if p.fix == .add && ((m.mask p.site).isSome || maskedRegion m p.site) then (false, m)
+  | .add =>
+    if (m.mask p.site).isSome || maskedRegion m p.site then (false, m)
     else
       match t.opening p.site with
       | some mask => (true, insertMask m p.site mask)
@@ -140,32 +138,15 @@ structure Root where
   leaf : Option Kind
   deriving DecidableEq, Repr
 
-structure Opener where
-  prefixLen : Nat
-  tailLen : Nat
-  sepLen : Nat
-  sameLine : Bool
-  deriving DecidableEq, Repr
-
 structure Frontier where
   at_ : Nat
   topLevel : Bool
-  stack : List Opener
+  depth : Nat
   lastSep : Nat
   paraOpen : Bool
   deriving DecidableEq, Repr
 
-def groupLen : List Opener → Bool → Nat → Nat
-  | [], _, _ => 0
-  | [o], paraOpen, lastSep => o.prefixLen + o.tailLen + 1 + (if paraOpen then 0 else lastSep + 1)
-  | o :: o' :: os, paraOpen, lastSep =>
-    (if o.sameLine then 0 else o.prefixLen + o.tailLen + 1 + o.sepLen + 1) +
-      groupLen (o' :: os) paraOpen lastSep
-
-def synLen (f : Frontier) : Nat :=
-  groupLen f.stack f.paraOpen f.lastSep + (if f.stack.isEmpty && f.paraOpen then 2 else 0)
-
-def Frontier.start (pos : Nat) : Frontier := ⟨pos, true, [], 0, false⟩
+def Frontier.start (pos : Nat) : Frontier := ⟨pos, true, 0, 0, false⟩
 
 structure View where
   leaves : List Leaf
@@ -175,6 +156,7 @@ structure View where
 structure Oracle where
   parse : Marks → Frontier → Nat → View
   restart : Marks → Frontier → Nat → Nat → Option Frontier
+  verify : Marks → Nat → Nat → List Nat → Bool × Nat
 
 def leafFix (t : Text) (m : Marks) (first : Nat) : Kind → Option Fix
   | .para =>
@@ -188,7 +170,6 @@ def leafFix (t : Text) (m : Marks) (first : Nat) : Kind → Option Fix
     | some mask =>
       if follows then some .remove
       else if stop < mask.stop then some (.shrink stop)
-      else if mask.close.isNone && mask.stop < stop then some .reset
       else none
     | none => none
   | .other => none
@@ -199,6 +180,16 @@ def leafSeen (m : Marks) (first : Nat) : Kind → Option Nat
 
 def auditLeaf (t : Text) (m : Marks) (l : Leaf) : Option Problem × Option Nat :=
   ((leafFix t m (t.skip l.start) l.kind).map (⟨t.skip l.start, ·⟩), leafSeen m (t.skip l.start) l.kind)
+
+def leafGrown (m : Marks) (first : Nat) : Kind → Bool
+  | .html stop follows =>
+    match m.mask first with
+    | some mask => !follows && mask.close.isNone && mask.stop < stop
+    | none => false
+  | _ => false
+
+def grown (t : Text) (m : Marks) (leaves : List Leaf) : Bool :=
+  leaves.any (fun l => leafGrown m (t.skip l.start) l.kind)
 
 def audit (t : Text) (m : Marks) (leaves : List Leaf) (lo hi : Nat) : List Problem :=
   let rs := leaves.map (auditLeaf t m)
@@ -264,6 +255,7 @@ def dstep (t : Text) (o : Oracle) (target : Nat) (s : DState) : DOut ⊕ DState 
         | some f =>
           let a := apply t s.marks p
           if !a.1 then .inl (.fail a.2 fed)
+          else if a.2.stuck p.site then .inl (.fail a.2 fed)
           else if f.topLevel && target ≤ f.at_ then .inl (.upto a.2 fed f.at_)
           else .inr ⟨a.2, fed, f, (e - r) / 2, 0, p.site⟩
     | none =>
@@ -290,6 +282,7 @@ def decide (t : Text) (o : Oracle) (target : Nat) : Nat → DState → DOut
 inductive Blk where
   | root (start stop tag : Nat)
   | defs (start stop : Nat)
+  | unrendered (start stop : Nat)
   deriving DecidableEq, Repr
 
 structure Holes where
@@ -324,6 +317,7 @@ structure PState where
   fed : Nat
   out : List Blk
   fallbacks : Nat
+  spent : Nat
 
 def seqEnd (t : Text) (pos window : Nat) : Nat :=
   if t.len ≤ pos + window then t.len else t.nls (pos + window)
@@ -378,23 +372,108 @@ def fillSeq (t : Text) (h : Holes) (o : Oracle) : Nat → PState → Option PSta
 def phaseEnd (t : Text) (upto : Nat) : Nat :=
   if upto < t.len then t.nls upto else upto
 
-def phaseB (t : Text) (h : Holes) (o : Oracle) (n : Nat) (s : PState) (m : Marks) (fed upto : Nat) :
-    Option PState :=
+def lastLine (t : Text) (r : Root) : Nat := t.lineStart (max (r.stop - 1) r.start)
+
+def cleanAt (t : Text) (pos upto : Nat) (roots : List Root) : Bool :=
+  if upto ≤ pos || t.len ≤ upto then true
+  else
+    !(roots.any fun r => upto < t.nls (lastLine t r)) &&
+      (t.blank (t.lineStart (upto - 1)) upto ||
+        roots.any fun r => t.lineStart r.start ≤ t.lineStart (upto - 1) &&
+          t.lineStart (upto - 1) ≤ lastLine t r)
+
+def sitesIn (f : Nat → Bool) (lo hi : Nat) : List Nat :=
+  (List.range' lo (hi - lo)).filter f
+
+def restore (m saved : Marks) (k : Nat) : Marks where
+  masks := m.masks.filter (·.1 < k) ++ saved.masks.filter (k ≤ ·.1)
+  inert := fun q => if q < k then m.inert q else saved.inert q
+  stuck := fun q => if q < k then m.stuck q else saved.stuck q
+  count := fun q => if q < k then m.count q else saved.count q
+
+def probe (o : Oracle) (m : Marks) (pos e : Nat) (inert : List Nat) : Bool × Nat :=
+  if inert.isEmpty then (true, 0) else o.verify m pos e inert
+
+def phaseRoots (v : View) (upto : Nat) : List Root :=
+  v.roots.take (v.roots.takeWhile (·.start < upto)).length
+
+def checksPass (t : Text) (m : Marks) (v : View) (pos upto : Nat) : Bool :=
+  cleanAt t pos upto (phaseRoots v upto) && !(audit t m v.leaves pos upto).any (·.site < upto) &&
+    !grown t m v.leaves && (sitesIn m.stuck pos upto).isEmpty
+
+def phaseB (t : Text) (h : Holes) (o : Oracle) (s : PState) (m : Marks) (fed upto : Nat) :
+    PState ⊕ Nat :=
   let e := phaseEnd t upto
   let v := o.parse m (Frontier.start s.pos) e
   let fed := fed + v.fed
-  let complete := (v.roots.takeWhile (·.start < upto)).length
-  if (audit t m v.leaves s.pos upto).any (·.site < upto) then
-    fillSeq t h o n { s with marks := m, fed := fed, fallbacks := s.fallbacks + 1 }
+  if !checksPass t m v s.pos upto then .inr fed
   else
-    let c := commit t h (v.roots.take complete) upto true s.pos s.out
-    some { s with pos := c.1, out := c.2, marks := m, fed := fed }
+    let pr := probe o m s.pos e (sitesIn m.inert s.pos upto)
+    if !pr.1 then .inr (fed + pr.2)
+    else
+      let c := commit t h (phaseRoots v upto) upto true s.pos s.out
+      .inl { s with pos := c.1, out := c.2, marks := restore m s.marks upto, fed := fed + pr.2 }
+
+def budget : Nat := 64
+
+def keepCount (t : Text) (roots : List Root) (site : Nat) : Nat :=
+  (roots.takeWhile (fun r => t.lineStart r.start < t.lineStart site)).length - 1
+
+def unrender (t : Text) (s : PState) : PState :=
+  { s with out := s.out ++ [.unrendered s.pos t.len], pos := t.len }
+
+def xstep (t : Text) (h : Holes) (o : Oracle) (s : PState) (width : Nat) : PState ⊕ (PState × Nat) :=
+  if budget * t.len < s.spent then .inl (unrender t s)
+  else
+    let e := seqEnd t s.pos width
+    let v := o.parse s.marks (Frontier.start s.pos) e
+    let s := { s with fed := s.fed + v.fed, spent := s.spent + v.fed }
+    let complete := seqComplete t v e
+    if complete == 0 && !(e == t.len) then .inr (s, width * 2)
+    else if grown t s.marks v.leaves then .inl (unrender t s)
+    else
+      match settle t s.marks v complete s.pos e with
+      | some p =>
+        let a := apply t s.marks p
+        if a.1 then
+          let roots := v.roots.take complete
+          let k := keepCount t roots p.site
+          let c := match roots[k]? with
+            | some r => if 0 < k then commit t h (roots.take k) (t.lineStart r.start) false s.pos s.out
+                else (s.pos, s.out)
+            | none => (s.pos, s.out)
+          .inr ({ s with marks := a.2, pos := c.1, out := c.2 }, max 1 (2 * (t.nls p.site - c.1)))
+        else
+          let w := o.parse a.2 (Frontier.start s.pos) t.len
+          let c := commit t h w.roots t.len false s.pos s.out
+          let fed := s.fed + w.fed
+          let spent := s.spent + w.fed
+          .inr ({ s with marks := a.2, pos := c.1, out := c.2, fed := fed, spent := spent }, width)
+      | none =>
+        let c := commit t h (v.roots.take complete) (seqUpto t v complete) false s.pos s.out
+        .inr ({ s with pos := c.1, out := c.2 }, width * 2)
+
+def fillExact (t : Text) (h : Holes) (o : Oracle) (target : Nat) : Nat → PState → Nat → Option PState
+  | 0, _, _ => none
+  | n + 1, s, width =>
+    if t.len ≤ s.pos || target ≤ s.pos then some s
+    else
+      match xstep t h o s width with
+      | .inl s' => some s'
+      | .inr (s', w') => fillExact t h o target n s' w'
 
 def fill (t : Text) (h : Holes) (o : Oracle) (n : Nat) (s : PState) : Option PState :=
-  match decide t o (s.pos + s.window) n ⟨s.marks, s.fed, Frontier.start s.pos, 0, s.pos, s.pos⟩ with
+  let target := s.pos + s.window
+  let exactly := fun (m : Marks) (fed : Nat) =>
+    fillExact t h o target n
+      { s with marks := restore m s.marks s.pos, fed := fed, fallbacks := s.fallbacks + 1 } s.window
+  match decide t o target n ⟨s.marks, s.fed, Frontier.start s.pos, 0, s.pos, s.pos⟩ with
   | .fuel => none
-  | .fail m fed => fillSeq t h o n { s with marks := m, fed := fed, fallbacks := s.fallbacks + 1 }
-  | .upto m fed upto => phaseB t h o n s m fed upto
+  | .fail m fed => exactly m fed
+  | .upto m fed upto =>
+    match phaseB t h o s m fed upto with
+    | .inl s' => some s'
+    | .inr fed => exactly m fed
 
 def run (t : Text) (h : Holes) (o : Oracle) : Nat → PState → Option PState
   | 0, _ => none

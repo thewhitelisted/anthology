@@ -19,7 +19,8 @@ def noHoles : Holes := ⟨fun _ _ => []⟩
 
 def hangOracle : Oracle where
   parse := fun _ _ _ => ⟨[⟨2, .other⟩], [], 1⟩
-  restart := fun _ _ _ _ => some ⟨2, true, [], 0, false⟩
+  restart := fun _ _ _ _ => some ⟨2, true, 0, 0, false⟩
+  verify := fun _ _ _ _ => (true, 0)
 
 theorem hangOracle_laws : TermLaws T6 hangOracle where
   text := T6_laws
@@ -34,7 +35,8 @@ def phaseBWalk (t : Text) (h : Holes) (o : Oracle) (n : Nat) (s : PState) (m : M
   let fed := fed + v.fed
   let complete := (v.roots.takeWhile (·.start < upto)).length
   if (audit t m v.leaves s.pos upto).any (·.site < upto) then
-    fillSeq t h o n { s with marks := m, fed := fed, fallbacks := s.fallbacks + 1 }
+    fillExact t h o (s.pos + s.window) n
+      { s with marks := restore m s.marks s.pos, fed := fed, fallbacks := s.fallbacks + 1 } s.window
   else
     let c := commit t h (v.roots.take complete) upto false s.pos s.out
     some { s with pos := c.1, out := c.2, marks := m, fed := fed }
@@ -42,7 +44,8 @@ def phaseBWalk (t : Text) (h : Holes) (o : Oracle) (n : Nat) (s : PState) (m : M
 def fillWalk (t : Text) (h : Holes) (o : Oracle) (n : Nat) (s : PState) : Option PState :=
   match decide t o (s.pos + s.window) n ⟨s.marks, s.fed, Frontier.start s.pos, 0, s.pos, s.pos⟩ with
   | .fuel => none
-  | .fail m fed => fillSeq t h o n { s with marks := m, fed := fed, fallbacks := s.fallbacks + 1 }
+  | .fail m fed => fillExact t h o (s.pos + s.window) n
+      { s with marks := restore m s.marks s.pos, fed := fed, fallbacks := s.fallbacks + 1 } s.window
   | .upto m fed upto => phaseBWalk t h o n s m fed upto
 
 def runWalk (t : Text) (h : Holes) (o : Oracle) : Nat → PState → Option PState
@@ -71,8 +74,8 @@ theorem hang_fill (n : Nat) (s : PState) (h0 : s.pos = 0) (h1 : s.window = 1) (h
       auditLeaf, leafFix, leafSeen]
 
 theorem wrong_walkback_commit_never_finishes :
-    TermLaws T6 hangOracle ∧ SInv T6 ⟨0, 1, emptyMarks, 0, [], 0⟩ ∧
-      ∀ n, runWalk T6 noHoles hangOracle n ⟨0, 1, emptyMarks, 0, [], 0⟩ = none := by
+    TermLaws T6 hangOracle ∧ SInv T6 ⟨0, 1, emptyMarks, 0, [], 0, 0⟩ ∧
+      ∀ n, runWalk T6 noHoles hangOracle n ⟨0, 1, emptyMarks, 0, [], 0, 0⟩ = none := by
   refine ⟨hangOracle_laws, ⟨fun e he => by simp [emptyMarks] at he, by decide⟩, ?_⟩
   suffices key : ∀ n s, s.pos = 0 → s.window = 1 → s.marks.masks = [] →
       runWalk T6 noHoles hangOracle n s = none from
@@ -92,7 +95,7 @@ theorem wrong_walkback_commit_never_finishes :
       exact ih s' hp hw hm'
 
 theorem correct_commit_finishes :
-    ∃ n x, run T6 noHoles hangOracle n ⟨0, 1, emptyMarks, 0, [], 0⟩ = some x ∧ T6.len ≤ x.pos :=
+    ∃ n x, run T6 noHoles hangOracle n ⟨0, 1, emptyMarks, 0, [], 0, 0⟩ = some x ∧ T6.len ≤ x.pos :=
   run_terminates T6 noHoles hangOracle hangOracle_laws _ ⟨fun e he => by simp [emptyMarks] at he, by decide⟩
 
 def applyNoCap (t : Text) (m : Marks) (p : Problem) : Bool × Marks :=
@@ -141,6 +144,7 @@ def decideNoCap (t : Text) (o : Oracle) (target : Nat) : Nat → DState → DOut
 def flipOracle : Oracle where
   parse := fun m _ _ => if (m.mask 0).isSome then ⟨[⟨0, .html 1 true⟩], [], 1⟩ else ⟨[⟨0, .para⟩], [], 1⟩
   restart := fun _ f _ _ => some f
+  verify := fun _ _ _ _ => (true, 0)
 
 theorem flipOracle_laws : TermLaws T6 flipOracle where
   text := T6_laws
@@ -203,6 +207,7 @@ def cutOracle : Oracle where
     if (m.mask 0).isSome then ⟨[⟨0, .html (min e 6) false⟩], roots, 1⟩
     else ⟨[⟨0, .para⟩], roots, 1⟩
   restart := fun _ f _ _ => some f
+  verify := fun _ _ _ _ => (true, 0)
 
 theorem cutOracle_laws : TermLaws T6 cutOracle where
   text := T6_laws
@@ -277,7 +282,7 @@ def keepsMask (d : DOut) : Bool :=
 
 def losesMask (d : DOut) : Bool :=
   match d with
-  | .upto m _ _ => (m.mask 0).isNone && m.stuck 0
+  | .upto m _ _ => m.mask 0 != some ⟨none, 6⟩
   | _ => false
 
 theorem correct_choice_keeps_the_reference_marks :
