@@ -161,7 +161,6 @@ pub enum BlockKind {
     Html,
     LinkDefinitions,
     NestingLimit,
-    Unrendered,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -320,8 +319,7 @@ impl Block {
             | BlockKind::ThematicBreak
             | BlockKind::Html
             | BlockKind::LinkDefinitions
-            | BlockKind::NestingLimit
-            | BlockKind::Unrendered => {}
+            | BlockKind::NestingLimit => {}
         }
         for child in &mut self.children {
             child.shift(delta);

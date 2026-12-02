@@ -232,8 +232,21 @@ fn inline_double_dollar_is_display_math() {
     );
     golden(
         "text\n$$\nx\n$$",
-        r#########"para "text\n$$\nx\n$$"
-  ~ dmath "\nx\n"
+        r#########"para "text\n"
+displaymath "\nx\n" "$$\nx\n$$"
+"#########,
+    );
+    golden(
+        "$$ a $$ b $$",
+        r#########"para "$$ a $$ b $$"
+  ~ dmath " a "
+"#########,
+    );
+    golden(
+        "$$a$$ and $$b$$",
+        r#########"para "$$a$$ and $$b$$"
+  ~ dmath "a"
+  ~ dmath "b"
 "#########,
     );
     golden(
@@ -303,8 +316,23 @@ para "  $$ a $$ tail #t"
     );
     golden(
         "$$\nx\n$$ tail #t\n\n$$$$\n",
-        r#########"displaymath "\nx\n" "$$\nx\n$$ tail #t\n"
-displaymath "" "$$$$\n"
+        r#########"displaymath unterminated "\nx\n$$ tail #t\n\n$$$$" "$$\nx\n$$ tail #t\n\n$$$$\n"
+"#########,
+    );
+    golden(
+        "$$\nx\n$$$$\n",
+        r#########"displaymath unterminated "\nx\n$$$$" "$$\nx\n$$$$\n"
+"#########,
+    );
+    golden(
+        "$$\nx$$$\n",
+        r#########"displaymath unterminated "\nx$$$" "$$\nx$$$\n"
+"#########,
+    );
+    golden(
+        "$$$$\n$$ x\ny $$  \n",
+        r#########"displaymath "" "$$$$\n"
+displaymath " x\ny " "$$ x\ny $$  \n"
 "#########,
     );
 }
@@ -321,7 +349,8 @@ fn display_math_unterminated() {
         r#########"list "- $$\n"
   item d0 "-" "- $$\n"
     displaymath unterminated "" "$$\n"
-para "x\n$$"
+para "x\n"
+displaymath unterminated "" "$$"
 "#########,
     );
     golden(
@@ -361,6 +390,16 @@ para "after"
         "> ```py\n> $x$\n> ```\n",
         r#########"quote "> ```py\n> $x$\n> ```\n"
   fence info="py" "$x$" "```py\n> $x$\n> ```\n"
+"#########,
+    );
+    golden(
+        " ```\n    ",
+        r#########"fence info=- "   " " ```\n    "
+"#########,
+    );
+    golden(
+        "```\n   ",
+        r#########"fence info=- "" "```\n   "
 "#########,
     );
 }
@@ -772,8 +811,8 @@ fn inline_edge_cases() {
     golden(
         "# a#\n\nt\r\n$$\r\nx\r\n$$\r\n\r\n> [a](\n> )\n\n[a](b\\ c) <!----> <!--->",
         r#########"h1 "a#" "# a#\n"
-para "t\r\n$$\r\nx\r\n$$\r\n"
-  ~ dmath "\nx\n"
+para "t\r\n"
+displaymath "\nx\n" "$$\r\nx\r\n$$\r\n"
 quote "> [a](\n> )\n"
   para "[a](\n> )\n"
     ~ link "a" -> ""
@@ -1022,7 +1061,7 @@ fn reparse_reuses_blocks_after_the_edit() {
     let re = strata_parse::reparse(&doc, new, edit).unwrap();
     assert_eq!(re.document, parse(new));
     assert_eq!(re.document.blocks().last().unwrap().span, Span::new(26, 34));
-    assert_eq!(re.region, Span::new(0, 15));
+    assert_eq!(re.region, Span::new(5, 15));
 }
 
 #[test]
@@ -1045,7 +1084,7 @@ fn reparse_after_link_definitions_keeps_the_paragraph_they_open() {
 fn reparse_rebuilds_only_the_blocks_around_a_local_edit() {
     let text: String = (0..4000).map(|i| format!("para {i} $x$ #t\n\n")).collect();
     let doc = parse(&text);
-    let before = text.find("para 1999 ").unwrap();
+    let before = text.find("para 2000 ").unwrap();
     let at = text.find("para 2000 ").unwrap() + 5;
     let new = format!("{}X{}", &text[..at], &text[at..]);
     let edit = strata_parse::Edit {

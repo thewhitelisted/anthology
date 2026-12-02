@@ -1,16 +1,28 @@
 mod block;
-
-pub use block::MAX_NESTING;
+mod build;
+#[cfg(test)]
+mod chained;
+#[cfg(test)]
+mod conformance;
+mod defs;
+#[cfg(test)]
+mod differential;
 mod frontmatter;
 mod inline;
 #[cfg(test)]
 mod lean_diff;
 mod lines;
 mod model;
+#[cfg(test)]
+mod oracle;
+#[cfg(test)]
+mod perf;
+mod scan;
 mod seq;
 
 use std::fmt;
 
+pub use block::MAX_NESTING;
 use lines::next_line_start;
 use seq::Blocks;
 
@@ -51,23 +63,67 @@ pub struct Reparsed {
     pub region: Span,
 }
 
-pub fn parse(text: &str) -> Document {
-    let mut blocks = Vec::new();
-    let mut diagnostics = Vec::new();
-    let body_start = match frontmatter::locate(text) {
-        Some((span, yaml)) => {
-            let (block, diagnostic) = frontmatter::block(text, span, yaml);
-            blocks.push(block);
-            diagnostics.extend(diagnostic);
-            span.end
-        }
-        None => 0,
-    };
-    blocks.extend(block::BlockParser::new(text, body_start));
-    document(text.len(), blocks, diagnostics)
+fn tops(run: build::Run) -> Vec<(Block, bool)> {
+    run.blocks
+        .into_iter()
+        .map(|t| (t.block, t.resume))
+        .collect()
 }
 
-pub fn reparse(previous: &Document, text: &str, edit: Edit) -> Result<Reparsed, EditMismatch> {
+fn located_frontmatter(
+    text: &str,
+    located: Option<(Span, Span)>,
+) -> (Vec<(Block, bool)>, Vec<Diagnostic>, usize) {
+    match located {
+        Some((span, yaml)) => {
+            let (block, diagnostic) = frontmatter::block(text, span, yaml);
+            (
+                vec![(block, false)],
+                diagnostic.into_iter().collect(),
+                span.end,
+            )
+        }
+        None => (Vec::new(), Vec::new(), 0),
+    }
+}
+
+pub fn parse(text: &str) -> Document {
+    let (mut blocks, diagnostics, body_start) =
+        located_frontmatter(text, frontmatter::locate(text));
+    blocks.extend(tops(build::run(text, body_start, |_| false)));
+    Document {
+        len: text.len(),
+        blocks: Blocks::from_blocks(blocks),
+        diagnostics,
+    }
+}
+
+fn resume_index(old: &Blocks, body: usize, before: usize) -> usize {
+    let mut i = old.starting_at_or_before(before.saturating_sub(1));
+    while i > body {
+        let candidate = i - 1;
+        if old
+            .get(candidate)
+            .is_some_and(|b| b.resume && b.start < before)
+        {
+            return candidate;
+        }
+        i -= 1;
+    }
+    body
+}
+
+struct Plan {
+    kept: Blocks,
+    #[cfg(test)]
+    keep: Option<usize>,
+    fresh: Vec<(Block, bool)>,
+    resume: Option<(usize, usize)>,
+    diagnostics: Vec<Diagnostic>,
+    region: Span,
+}
+
+fn plan(previous: &Document, text: &str, edit: Edit) -> Result<Plan, EditMismatch> {
     let consistent = edit.start <= edit.old_end
         && edit.old_end <= previous.len
         && edit.start <= edit.new_end
@@ -79,7 +135,6 @@ pub fn reparse(previous: &Document, text: &str, edit: Edit) -> Result<Reparsed, 
             new_len: text.len(),
         });
     }
-    let delta = edit.new_end as isize - edit.old_end as isize;
     let old = &previous.blocks;
     let old_frontmatter = old
         .get(0)
@@ -97,193 +152,80 @@ pub fn reparse(previous: &Document, text: &str, edit: Edit) -> Result<Reparsed, 
         (Some(old), Some((span, _))) => old.span == span && edit.start >= span.end,
         _ => false,
     };
-
     let (kept, diagnostics, restart) = if frontmatter_unchanged {
         let body_start = old_frontmatter.as_ref().map_or(0, |fm| fm.span.end);
-        let (restart, keep) = restart_point(old, body, body_start, edit.start);
+        let keep = resume_index(old, body, edit.start);
+        let restart = match old.get(keep) {
+            Some(b) if keep > body => b.start,
+            _ => body_start,
+        };
         (old.prefix(keep), previous.diagnostics.clone(), restart)
     } else {
-        let mut diagnostics = Vec::new();
-        let mut blocks = Vec::new();
-        let body_start = match located {
-            Some((span, yaml)) => {
-                let (block, diagnostic) = frontmatter::block(text, span, yaml);
-                blocks.push(block);
-                diagnostics.extend(diagnostic);
-                span.end
-            }
-            None => 0,
-        };
+        let (blocks, diagnostics, body_start) = located_frontmatter(text, located);
         (Blocks::default().append(blocks), diagnostics, body_start)
     };
-    let first = if frontmatter_unchanged { restart } else { 0 };
-    let mut region = Span::new(first, restart);
-    let mut fresh: Vec<Block> = Vec::new();
-    let mut last_fresh = kept.len().checked_sub(1).and_then(|i| ending(&kept, i));
-    for block in block::BlockParser::new(text, restart) {
-        if block.span.start >= edit.new_end && !follows_definitions(last_fresh, block.span.start) {
-            let old_start = block.span.start.wrapping_add_signed(-delta);
-            let candidate = old.starting_at_or_before(old_start).checked_sub(1);
-            let resume = candidate.filter(|&r| {
-                r >= body
-                    && old.get(r).is_some_and(|b| b.start == old_start)
-                    && !follows_definitions(
-                        r.checked_sub(1).and_then(|p| ending(old, p)),
-                        old_start,
-                    )
-            });
-            if let Some(resume) = resume {
-                let blocks = kept
-                    .append(fresh)
-                    .append_moved(old.suffix(resume), block.span.start);
-                return Ok(Reparsed {
-                    document: Document {
-                        len: text.len(),
-                        blocks,
-                        diagnostics,
-                    },
-                    region,
-                });
-            }
+    let mut resume = None;
+    let run = build::run(text, restart, |p| {
+        if !frontmatter_unchanged || p < edit.new_end {
+            return false;
         }
-        region.end = block.span.end;
-        last_fresh = Some((block.kind == BlockKind::LinkDefinitions, block.span.end));
-        fresh.push(block);
-    }
-    Ok(Reparsed {
-        document: Document {
-            len: text.len(),
-            blocks: kept.append(fresh),
-            diagnostics,
-        },
-        region: Span::new(region.start, text.len()),
+        let at = p - edit.new_end + edit.old_end;
+        let found = old
+            .starting_at_or_before(at)
+            .checked_sub(1)
+            .filter(|&i| i >= body && old.get(i).is_some_and(|b| b.start == at && b.resume));
+        resume = found.map(|i| (i, p));
+        found.is_some()
+    });
+    let first = if frontmatter_unchanged { restart } else { 0 };
+    let fresh = tops(run);
+    let region = match resume {
+        Some(_) => Span::new(first, fresh.last().map_or(first, |(b, _)| b.span.end)),
+        None => Span::new(first, text.len()),
+    };
+    Ok(Plan {
+        #[cfg(test)]
+        keep: frontmatter_unchanged.then(|| kept.len()),
+        kept,
+        fresh,
+        resume,
+        diagnostics,
+        region,
     })
 }
 
-fn ending(blocks: &Blocks, i: usize) -> Option<(bool, usize)> {
-    blocks
-        .get(i)
-        .map(|b| (b.block.kind == BlockKind::LinkDefinitions, b.end()))
-}
-
-pub(crate) fn restart_point(
-    old: &Blocks,
-    body: usize,
-    body_start: usize,
-    at: usize,
-) -> (usize, usize) {
-    let containing = old.starting_at_or_before(at).saturating_sub(body);
-    let mut keep = containing.saturating_sub(2);
-    while keep > 0
-        && follows_definitions(
-            ending(old, body + keep - 1),
-            old.get(body + keep).map_or(body_start, |b| b.start),
-        )
-    {
-        keep -= 1;
-    }
-    let restart = if containing >= 2 {
-        old.get(body + keep).map_or(body_start, |b| b.start)
-    } else {
-        body_start
+pub fn reparse(previous: &Document, text: &str, edit: Edit) -> Result<Reparsed, EditMismatch> {
+    let plan = plan(previous, text, edit)?;
+    let blocks = match plan.resume {
+        Some((i, at)) => plan
+            .kept
+            .append(plan.fresh)
+            .append_moved(previous.blocks.suffix(i), at),
+        None => plan.kept.append(plan.fresh),
     };
-    (restart, body + keep)
-}
-
-fn follows_definitions(previous: Option<(bool, usize)>, start: usize) -> bool {
-    previous.is_some_and(|(definitions, end)| definitions && end == start)
-}
-
-fn document(len: usize, blocks: Vec<Block>, diagnostics: Vec<Diagnostic>) -> Document {
-    Document {
-        len,
-        blocks: Blocks::from_blocks(blocks),
-        diagnostics,
-    }
+    Ok(Reparsed {
+        document: Document {
+            len: text.len(),
+            blocks,
+            diagnostics: plan.diagnostics,
+        },
+        region: plan.region,
+    })
 }
 
 #[cfg(test)]
-mod splice_tests {
-    use crate::{Edit, block, parse, reparse, seq};
+pub(crate) struct SpliceParts {
+    pub(crate) keep: usize,
+    pub(crate) fresh: Vec<Span>,
+    pub(crate) resume: Option<usize>,
+}
 
-    fn fed_for_one_space_edit(unit: &str, count: usize) -> (usize, usize) {
-        let text = unit.repeat(count);
-        let at = text.len() / 2 / unit.len() * unit.len() + unit.find('\n').unwrap_or(0);
-        let new = format!("{} {}", &text[..at], &text[at..]);
-        let edit = Edit {
-            start: at,
-            old_end: at,
-            new_end: at + 1,
-        };
-        let doc = parse(&text);
-        let before = block::bytes_fed();
-        let re = reparse(&doc, &new, edit).expect("the edit matches both texts");
-        let fed = block::bytes_fed() - before;
-        assert_eq!(re.document.len, new.len());
-        (fed, text.len())
-    }
-
-    #[test]
-    fn a_one_space_reparse_feeds_a_bounded_number_of_bytes_whatever_the_note_length() {
-        let bound = 6 * block::INITIAL_WINDOW;
-        for unit in ["$$\n", "a\n\n", "$$\nx = 1\n$$\n", "$$\n===\n", "> $$\nx\n"] {
-            let mut previous = None;
-            for bytes in [64 << 10, 192 << 10] {
-                let count = bytes / unit.len();
-                let (fed, n) = fed_for_one_space_edit(unit, count);
-                assert!(
-                    fed <= bound,
-                    "{unit:?} x{count} ({n} bytes): fed {fed}, bound {bound}"
-                );
-                if let Some(smaller) = previous {
-                    assert!(
-                        fed <= smaller + block::INITIAL_WINDOW,
-                        "{unit:?}: {smaller} then {fed}"
-                    );
-                }
-                previous = Some(fed);
-            }
-        }
-    }
-
-    fn nodes_for_one_space_edit(unit: &str, count: usize) -> (usize, usize) {
-        let text = unit.repeat(count);
-        let at = text.len() / 2 / unit.len() * unit.len() + unit.find('\n').unwrap_or(0);
-        let new = format!("{} {}", &text[..at], &text[at..]);
-        let edit = Edit {
-            start: at,
-            old_end: at,
-            new_end: at + 1,
-        };
-        let doc = parse(&text);
-        let before = seq::nodes_built();
-        let re = reparse(&doc, &new, edit).expect("the edit matches both texts");
-        let built = seq::nodes_built() - before;
-        assert_eq!(re.document, parse(&new), "{unit:?} x{count}");
-        (built, re.region.end - re.region.start)
-    }
-
-    #[test]
-    fn reparse_builds_logarithmically_many_nodes_outside_the_rebuilt_region() {
-        for unit in ["a\n\n", "$$\n", "- a\n\n# h\n"] {
-            let mut previous = None;
-            for count in [1 << 10, 1 << 13, 1 << 16] {
-                let (built, rebuilt) = nodes_for_one_space_edit(unit, count);
-                let log = count.ilog2() as usize + 1;
-                assert!(rebuilt < 64, "{unit:?} x{count}: rebuilt {rebuilt} bytes");
-                assert!(
-                    built <= 12 * log,
-                    "{unit:?} x{count}: built {built} tree nodes, bound {}",
-                    12 * log
-                );
-                if let Some(smaller) = previous {
-                    assert!(
-                        built <= smaller + 12 * 3,
-                        "{unit:?}: {smaller} nodes at an 8x smaller input, {built} now"
-                    );
-                }
-                previous = Some(built);
-            }
-        }
-    }
+#[cfg(test)]
+pub(crate) fn splice_parts(previous: &Document, text: &str, edit: Edit) -> Option<SpliceParts> {
+    let plan = plan(previous, text, edit).ok()?;
+    Some(SpliceParts {
+        keep: plan.keep?,
+        fresh: plan.fresh.iter().map(|(b, _)| b.span).collect(),
+        resume: plan.resume.map(|(i, _)| i),
+    })
 }

@@ -33,6 +33,7 @@ pub(crate) fn next_line_start(text: &str, pos: usize) -> usize {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn is_blank(line: &str) -> bool {
     line.bytes().all(|b| b == b' ' || b == b'\t' || is_eol(b))
 }

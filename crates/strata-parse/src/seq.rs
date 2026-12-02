@@ -18,6 +18,7 @@ pub(crate) fn nodes_built() -> usize {
 struct Entry {
     lead: usize,
     block: Arc<Block>,
+    resume: bool,
 }
 
 impl Entry {
@@ -183,6 +184,7 @@ pub(crate) struct Blocks {
 pub(crate) struct Located<'a> {
     pub(crate) start: usize,
     pub(crate) block: &'a Block,
+    pub(crate) resume: bool,
 }
 
 impl Located<'_> {
@@ -206,10 +208,10 @@ impl Blocks {
         bytes(&self.root)
     }
 
-    fn entries(blocks: Vec<Block>, mut end: usize) -> Vec<Entry> {
+    fn entries(blocks: Vec<(Block, bool)>, mut end: usize) -> Vec<Entry> {
         blocks
             .into_iter()
-            .map(|mut block| {
+            .map(|(mut block, resume)| {
                 let start = block.span.start;
                 let lead = start.saturating_sub(end);
                 end = block.span.end;
@@ -217,18 +219,19 @@ impl Blocks {
                 Entry {
                     lead,
                     block: Arc::new(block),
+                    resume,
                 }
             })
             .collect()
     }
 
-    pub(crate) fn from_blocks(blocks: Vec<Block>) -> Self {
+    pub(crate) fn from_blocks(blocks: Vec<(Block, bool)>) -> Self {
         Self {
             root: build(&Self::entries(blocks, 0)),
         }
     }
 
-    pub(crate) fn append(self, blocks: Vec<Block>) -> Self {
+    pub(crate) fn append(self, blocks: Vec<(Block, bool)>) -> Self {
         let tail = build(&Self::entries(blocks, self.bytes()));
         Self {
             root: concat(self.root, tail),
@@ -269,6 +272,7 @@ impl Blocks {
                 return Some(Located {
                     start: offset + bytes(&n.left) + n.entry.lead,
                     block: &n.entry.block,
+                    resume: n.entry.resume,
                 });
             } else {
                 i -= left + 1;
@@ -309,6 +313,7 @@ impl Blocks {
             Some(Located {
                 start,
                 block: &n.entry.block,
+                resume: n.entry.resume,
             })
         })
     }
@@ -321,14 +326,17 @@ mod tests {
     use super::Blocks;
     use crate::model::{Block, BlockKind, Span};
 
-    fn blocks(spans: &[(usize, usize)]) -> Vec<Block> {
+    fn blocks(spans: &[(usize, usize)]) -> Vec<(Block, bool)> {
         spans
             .iter()
-            .map(|&(a, b)| Block {
-                span: Span::new(a, b),
-                kind: BlockKind::Paragraph,
-                children: Vec::new(),
-                inlines: Vec::new(),
+            .map(|&(a, b)| {
+                let block = Block {
+                    span: Span::new(a, b),
+                    kind: BlockKind::Paragraph,
+                    children: Vec::new(),
+                    inlines: Vec::new(),
+                };
+                (block, a % 2 == 0)
             })
             .collect()
     }

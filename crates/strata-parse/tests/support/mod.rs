@@ -96,7 +96,6 @@ fn kind(text: &str, block: &Block) -> String {
         BlockKind::Html => "html".into(),
         BlockKind::LinkDefinitions => "defs".into(),
         BlockKind::NestingLimit => "nesting-limit".into(),
-        BlockKind::Unrendered => "unrendered".into(),
     }
 }
 
@@ -250,9 +249,6 @@ fn check_inlines(text: &str, block: &Block) -> Result<(), String> {
 }
 
 fn check_block(text: &str, block: &Block) -> Result<(), String> {
-    if block.kind == BlockKind::Unrendered {
-        return Err(format!("unrendered block {:?}", block.span));
-    }
     for s in block_spans(block) {
         check_span(text, s, "block span")?;
         if !within(s, block.span) {
