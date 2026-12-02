@@ -223,6 +223,7 @@ struct Frontier {
     stack: Vec<Opener>,
     content: usize,
     top_level: bool,
+    paragraph_open: bool,
 }
 
 struct Leaf {
@@ -254,8 +255,65 @@ fn skip_spaces(src: &str, mut i: usize) -> usize {
     i
 }
 
-fn relocate(nodes: &mut Vec<Raw>, anchor: usize, at: usize) {
-    let place = |p: usize| if p < anchor { at } else { at + (p - anchor) };
+struct Shadow {
+    text: String,
+    start: usize,
+    tabs: Vec<(usize, usize, usize)>,
+}
+
+impl Shadow {
+    fn src(&self, p: usize) -> usize {
+        let k = self.tabs.partition_point(|&(at, _, _)| at <= p);
+        match k.checked_sub(1).map(|i| self.tabs[i]) {
+            None => self.start + p,
+            Some((at, tab, width)) if p < at + width => tab + usize::from(p > at),
+            Some((at, tab, width)) => tab + 1 + (p - at - width),
+        }
+    }
+}
+
+fn expand_tabs(bytes: &[u8], start: usize) -> (String, Vec<(usize, usize, usize)>) {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut tabs = Vec::new();
+    let mut column = 0usize;
+    for (i, &b) in bytes.iter().enumerate() {
+        match b {
+            b'\t' => {
+                let width = 4 - column % 4;
+                tabs.push((out.len(), start + i, width));
+                out.extend(std::iter::repeat_n(b' ', width));
+                column += width;
+            }
+            b'\n' => {
+                out.push(b);
+                column = 0;
+            }
+            _ => {
+                out.push(b);
+                if b & 0xC0 != 0x80 {
+                    column += 1;
+                }
+            }
+        }
+    }
+    let text =
+        String::from_utf8(out).expect("expanding tabs replaces an ASCII byte with ASCII bytes");
+    (text, tabs)
+}
+
+fn remap(nodes: &mut [Raw], place: &dyn Fn(usize) -> usize) {
+    for node in nodes.iter_mut() {
+        node.start = place(node.start);
+        node.end = place(node.end);
+        node.code_end = node.code_end.map(place);
+        for line in &mut node.lines {
+            *line = Span::new(place(line.start), place(line.end));
+        }
+        remap(&mut node.children, place);
+    }
+}
+
+fn mark_synthetic(nodes: &mut Vec<Raw>, anchor: usize) {
     nodes.retain(|node| {
         node.start >= anchor
             || matches!(
@@ -265,14 +323,14 @@ fn relocate(nodes: &mut Vec<Raw>, anchor: usize, at: usize) {
     });
     for node in nodes.iter_mut() {
         node.synthetic = node.start < anchor;
-        node.start = place(node.start);
-        node.end = place(node.end);
-        node.code_end = node.code_end.map(place);
-        for line in &mut node.lines {
-            *line = Span::new(place(line.start), place(line.end));
-        }
-        relocate(&mut node.children, anchor, at);
+        mark_synthetic(&mut node.children, anchor);
     }
+}
+
+fn parse_shadow(shadow: &Shadow) -> Vec<Raw> {
+    let mut roots = raw_tree(&shadow.text, 0);
+    remap(&mut roots, &|p| shadow.src(p));
+    roots
 }
 
 fn skip_prefix(src: &str, mut i: usize) -> usize {
@@ -396,7 +454,7 @@ impl<'a> BlockParser<'a> {
         self.fallbacks
     }
 
-    fn shadow(&self, start: usize, end: usize) -> String {
+    fn shadow(&self, start: usize, end: usize) -> Shadow {
         let src = self.src.as_bytes();
         let mut bytes = src[start..end].to_vec();
         let mut set = |at: usize, byte: u8| {
@@ -425,7 +483,8 @@ impl<'a> BlockParser<'a> {
                 set(at, b'\n');
             }
         }
-        String::from_utf8(bytes).expect("masks only replace ASCII bytes with ASCII bytes")
+        let (text, tabs) = expand_tabs(&bytes, start);
+        Shadow { text, start, tabs }
     }
 
     fn find_closer(&mut self, from: usize) -> Option<usize> {
@@ -637,8 +696,8 @@ impl<'a> BlockParser<'a> {
             upto
         };
         let shadow = self.shadow(self.pos, end);
-        self.parsed += shadow.len();
-        let roots = raw_tree(&shadow, self.pos);
+        self.parsed += shadow.text.len();
+        let roots = parse_shadow(&shadow);
         let complete = roots.partition_point(|root| root.start < upto);
         let audit = self.audit(&roots, complete, self.pos, upto);
         if audit.problems.iter().any(|p| p.at < upto) {
@@ -653,8 +712,8 @@ impl<'a> BlockParser<'a> {
         loop {
             let end = self.window_end();
             let shadow = self.shadow(self.pos, end);
-            self.parsed += shadow.len();
-            let roots = raw_tree(&shadow, self.pos);
+            self.parsed += shadow.text.len();
+            let roots = parse_shadow(&shadow);
             let at_eof = end == self.src.len();
             let complete = if at_eof {
                 roots.len()
@@ -683,6 +742,7 @@ impl<'a> BlockParser<'a> {
             stack: Vec::new(),
             content: self.pos,
             top_level: true,
+            paragraph_open: false,
         };
         let mut width = 0usize;
         let mut last_fix = self.pos;
@@ -694,12 +754,20 @@ impl<'a> BlockParser<'a> {
             } else {
                 next_line_start(self.src, r + width).max(two_lines)
             };
-            let mut text = self.synthetic(&frontier);
+            let shadow = self.shadow(r, end);
+            let (mut text, _) = expand_tabs(self.synthetic(&frontier).as_bytes(), 0);
             let anchor = text.len();
-            text.push_str(&self.shadow(r, end));
+            text.push_str(&shadow.text);
             self.parsed += text.len();
             let mut roots = raw_tree(&text, 0);
-            relocate(&mut roots, anchor, r);
+            mark_synthetic(&mut roots, anchor);
+            remap(&mut roots, &|p| {
+                if p < anchor {
+                    r
+                } else {
+                    shadow.src(p - anchor)
+                }
+            });
             let mut leaves = Vec::new();
             collect_leaves(&roots, &mut Vec::new(), &mut leaves);
             let at_eof = end == len;
@@ -759,35 +827,36 @@ impl<'a> BlockParser<'a> {
         &self,
         roots: &[Raw],
         leaves: &[Leaf],
-        mut i: usize,
+        i: usize,
         current: &Frontier,
     ) -> Option<Frontier> {
         let r = current.at;
-        'leaves: loop {
-            let leaf_line = line_start(self.src, leaves[i].start);
-            let mut line = leaf_line;
-            while line > r {
-                let previous = line_start(self.src, line - 1);
-                let covering = i.checked_sub(1).filter(|&p| leaves[p].end > previous);
-                if let Some(p) = covering.filter(|&p| leaves[p].paragraph && line == leaf_line) {
-                    i = p;
-                    continue 'leaves;
-                }
-                if covering.is_some() || markers_only(&self.src[previous..line]) {
-                    if line == leaf_line {
-                        return self.frontier_at(roots, &leaves[i].path, line, current);
-                    }
+        let leaf_line = line_start(self.src, leaves[i].start);
+        let mut line = leaf_line;
+        while line > r {
+            let previous = line_start(self.src, line - 1);
+            let covering = i.checked_sub(1).filter(|&p| leaves[p].end > previous);
+            if covering.is_some() || markers_only(&self.src[previous..line]) {
+                if line < leaf_line {
                     return match self.src[line..content_end(self.src, line)].find('[') {
-                        Some(offset) => {
-                            self.frontier_at(roots, &path_to(roots, line + offset), line, current)
-                        }
+                        Some(offset) => self.frontier_at(
+                            roots,
+                            &path_to(roots, line + offset),
+                            line,
+                            current,
+                            false,
+                        ),
                         None => Some(current.clone()),
                     };
                 }
-                line = previous;
+                return match covering.filter(|&p| leaves[p].paragraph) {
+                    Some(p) => self.frontier_at(roots, &leaves[p].path, line, current, true),
+                    None => self.frontier_at(roots, &leaves[i].path, line, current, false),
+                };
             }
-            return Some(current.clone());
+            line = previous;
         }
+        Some(current.clone())
     }
 
     fn frontier_at(
@@ -796,6 +865,7 @@ impl<'a> BlockParser<'a> {
         path: &[usize],
         line: usize,
         current: &Frontier,
+        paragraph_open: bool,
     ) -> Option<Frontier> {
         let mut stack = Vec::new();
         let mut content = None;
@@ -828,6 +898,7 @@ impl<'a> BlockParser<'a> {
         }
         let content = match content {
             Some(content) => content,
+            None if paragraph_open => line,
             None => line + self.src[line..content_end(self.src, line)].find('[')?,
         };
         let top_level = path.first().is_none_or(|&i| {
@@ -839,7 +910,8 @@ impl<'a> BlockParser<'a> {
             at: line,
             stack,
             content,
-            top_level,
+            top_level: top_level && !paragraph_open,
+            paragraph_open,
         })
     }
 
@@ -889,13 +961,19 @@ impl<'a> BlockParser<'a> {
             out.push_str(&src[opener.line..opener.marker_end]);
             out.push_str(&self.tail(opener));
             out.push('\n');
-            let separator = match stack.get(j + 1) {
-                Some(next) => &src[next.line..next.marker_start],
-                None => &src[frontier.at..frontier.content],
-            };
-            out.push_str(separator);
+            match stack.get(j + 1) {
+                Some(next) => out.push_str(&src[next.line..next.marker_start]),
+                None if frontier.paragraph_open => {
+                    i = j + 1;
+                    continue;
+                }
+                None => out.push_str(&src[frontier.at..frontier.content]),
+            }
             out.push('\n');
             i = j + 1;
+        }
+        if stack.is_empty() && frontier.paragraph_open {
+            out.push_str("z\n");
         }
         out
     }
@@ -1360,6 +1438,10 @@ mod tests {
         "> $$\nx\n",
         "> $$\n- x\n",
         "$$\n===\n",
+        "- [a]: /u\n      $$\n",
+        "> [a]: /u\n>     $$\n- [a]: /u\n      $$\n",
+        "> a\n- [a]: /u\n      $$\n",
+        "- a\n> [a]: /u\n>     $$\n",
     ];
 
     #[test]
@@ -1419,6 +1501,10 @@ mod tests {
         (
             "$$ x $$\\$$ x $$        \n===    \n\n1. \"t\"   é# \n    \n>\t- > $$1. > $$\n>     #> $$\n?> ``` $$ x $$$$# - [ ] 1. $$---",
             17,
+        ),
+        (
+            "#===# a\n\n2) \n$$  $$$$ x $$> $$\n  $$    \t> $$$\n> $$\n?- \n\n\t- > $$\"t\"$$ x $$é\r>#-\t> > - $$    \t> \n\n2) >\r    \t> - $$`\n\n>\t",
+            usize::MAX,
         ),
     ];
 
