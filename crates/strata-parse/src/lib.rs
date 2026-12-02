@@ -7,6 +7,8 @@ mod conformance;
 mod defs;
 #[cfg(test)]
 mod differential;
+#[cfg(test)]
+mod exhaustive;
 mod frontmatter;
 mod inline;
 #[cfg(test)]
@@ -102,10 +104,7 @@ fn resume_index(old: &Blocks, body: usize, before: usize) -> usize {
     let mut i = old.starting_at_or_before(before.saturating_sub(1));
     while i > body {
         let candidate = i - 1;
-        if old
-            .get(candidate)
-            .is_some_and(|b| b.resume && b.start < before)
-        {
+        if old.get(candidate).is_some_and(|b| b.resume) {
             return candidate;
         }
         i -= 1;

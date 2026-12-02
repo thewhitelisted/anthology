@@ -205,7 +205,7 @@ fn lone_cr(text: &str) -> bool {
 
 fn fence_closer_then_tab(text: &str) -> bool {
     text.split(['\n', '\r']).any(|line| {
-        let body = line.trim_start_matches(|c: char| c == ' ' || c == '>');
+        let body = line.trim_start_matches([' ', '>']);
         let rest = body.trim_start_matches('`');
         let rest = if rest.len() == body.len() {
             body.trim_start_matches('~')
@@ -291,7 +291,7 @@ fn lazy_line_completes_definition(text: &str, ours: &[Block], theirs: &[Block]) 
     let theirs = without_paragraphs_in(theirs, &spans);
     !spans.is_empty()
         && (ours == theirs || same_up_to_span_quirks(text, &ours, &theirs))
-        && crate::conformance::comrak_mismatch(text).is_none()
+        && matches!(crate::conformance::comrak_verdict(text), Verdict::Agree)
 }
 
 fn partial_tab_start(text: &str, ours: usize, theirs: usize) -> bool {
@@ -329,30 +329,62 @@ fn marker_garbled(text: &str, blocks: &[Block]) -> bool {
     })
 }
 
-pub(crate) fn pulldown_mismatch(text: &str) -> Option<String> {
-    if frontmatter::locate(text).is_some()
-        || text.contains("$$")
-        || lone_cr(text)
-        || raw_html(text)
-        || tab_indented_quote(text)
-        || fence_closer_then_tab(text)
-    {
-        return None;
+pub(crate) fn cases() -> u32 {
+    std::env::var("STRATA_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(4000)
+}
+
+pub(crate) enum Verdict {
+    Agree,
+    Diverge(&'static str),
+    Mismatch(String),
+}
+
+pub(crate) const FRONTMATTER: &str = "frontmatter is not CommonMark";
+
+pub(crate) fn pulldown_verdict(text: &str) -> Verdict {
+    if frontmatter::locate(text).is_some() {
+        return Verdict::Diverge(FRONTMATTER);
     }
     let ours = strip(&parse(text).blocks());
     let theirs = oracle::blocks(text);
-    if ours == theirs
-        || same_up_to_span_quirks(text, &ours, &theirs)
-        || marker_garbled(text, &theirs)
-        || lazy_line_completes_definition(text, &ours, &theirs)
-    {
+    if ours == theirs {
+        return Verdict::Agree;
+    }
+    let class = if lone_cr(text) {
+        "pulldown: lone CR line endings"
+    } else if raw_html(text) {
+        "pulldown: type-1 HTML ends only at its own end tag"
+    } else if tab_indented_quote(text) {
+        "pulldown: space then tab before > read as a quote"
+    } else if fence_closer_then_tab(text) {
+        "pulldown: closing fence followed by a tab kept as content"
+    } else if same_up_to_span_quirks(text, &ours, &theirs) {
+        "pulldown: span ends over trailing blank lines or starts before a partial tab"
+    } else if marker_garbled(text, &theirs) {
+        "pulldown: garbled list marker after a quote and tab"
+    } else if lazy_line_completes_definition(text, &ours, &theirs) {
+        "pulldown: lazy setext-like line not taken as a definition destination"
+    } else {
+        return Verdict::Mismatch(format!(
+            "{text:?}\nours:\n{}pulldown:\n{}",
+            show(text, &ours),
+            show(text, &theirs)
+        ));
+    };
+    Verdict::Diverge(class)
+}
+
+pub(crate) fn pulldown_mismatch(text: &str) -> Option<String> {
+    if text.contains("$$") {
         return None;
     }
-    Some(format!(
-        "{text:?}\nours:\n{}pulldown:\n{}",
-        show(text, &ours),
-        show(text, &theirs)
-    ))
+    match pulldown_verdict(text) {
+        Verdict::Mismatch(m) => Some(m),
+        Verdict::Agree | Verdict::Diverge(_) => None,
+    }
 }
 
 fn container_mix() -> impl Strategy<Value = String> {
@@ -433,7 +465,7 @@ fn explore() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 4000, failure_persistence: None, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: crate::differential::cases(), failure_persistence: None, ..ProptestConfig::default() })]
 
     #[test]
     fn block_structure_matches_pulldown_on_container_mixes(text in container_mix()) {

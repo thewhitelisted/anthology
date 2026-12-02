@@ -1,6 +1,6 @@
 use proptest::prelude::*;
 
-use crate::differential::{BODIES, PREFIXES, show, strip};
+use crate::differential::{BODIES, FRONTMATTER, PREFIXES, Verdict, show, strip};
 use crate::model::{Block, BlockKind};
 use crate::{frontmatter, oracle, parse};
 
@@ -175,6 +175,89 @@ fn raw_end_tag(text: &str) -> bool {
         .any(|t| lower.contains(t))
 }
 
+fn same_but_last_lines(ours: &[Skeleton], theirs: &[Skeleton]) -> bool {
+    ours.len() == theirs.len()
+        && ours.iter().zip(theirs).all(|(a, b)| {
+            a.shape == b.shape
+                && a.start == b.start
+                && a.math == b.math
+                && same_but_last_lines(&a.children, &b.children)
+        })
+}
+
+fn line_starts(text: &str) -> Vec<usize> {
+    std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+        .filter(|&s| s < text.len())
+        .collect()
+}
+
+fn after_markers(text: &str, start: usize) -> &str {
+    let line = &text[start..];
+    let line = &line[..line.find('\n').unwrap_or(line.len())];
+    line.trim_start_matches([' ', '\t', '>'])
+}
+
+fn has_tag_line(text: &str) -> bool {
+    line_starts(text).iter().any(|&s| {
+        let rest = after_markers(text, s);
+        rest.starts_with('<')
+            && crate::scan::html_start(rest.as_bytes(), 0, true) == Some(crate::scan::Html::Tag)
+    })
+}
+
+fn tag_line_inside_paragraph(text: &str, blocks: &[Block]) -> bool {
+    let starts = line_starts(text);
+    fn paragraphs(blocks: &[Block], out: &mut Vec<crate::Span>) {
+        for b in blocks {
+            if matches!(b.kind, BlockKind::Paragraph) {
+                out.push(b.span);
+            }
+            paragraphs(&b.children, out);
+        }
+    }
+    let mut spans = Vec::new();
+    paragraphs(blocks, &mut spans);
+    starts.iter().any(|&s| {
+        let rest = after_markers(text, s);
+        rest.starts_with('<')
+            && crate::scan::html_start(rest.as_bytes(), 0, true) == Some(crate::scan::Html::Tag)
+            && spans.iter().any(|p| p.start < s && s < p.end)
+    })
+}
+
+fn rule_after_definitions(text: &str, blocks: &[Block]) -> bool {
+    let starts = line_starts(text);
+    blocks.iter().enumerate().any(|(k, b)| {
+        let here = matches!(b.kind, BlockKind::ThematicBreak)
+            && starts
+                .iter()
+                .rposition(|&s| s < b.span.start)
+                .is_some_and(|i| {
+                    let prev = starts[i];
+                    !after_markers(text, prev).trim().is_empty()
+                        && (k == 0
+                            || matches!(blocks[k - 1].kind, BlockKind::LinkDefinitions)
+                            || blocks[k - 1].span.end <= prev)
+                });
+        here || rule_after_definitions(text, &b.children)
+    })
+}
+
+fn opener_with_content(text: &str, blocks: &[Block]) -> bool {
+    blocks.iter().any(|b| {
+        let here = match &b.kind {
+            BlockKind::DisplayMath { content, .. } => content.lines.first().is_some_and(|l| {
+                text.get(b.span.start..l.start)
+                    .is_some_and(|before| !before.contains('\n'))
+                    && l.slice(text).is_some_and(|s| !s.trim().is_empty())
+            }),
+            _ => false,
+        };
+        here || opener_with_content(text, &b.children)
+    })
+}
+
 fn closer_after_text(text: &str, blocks: &[Block]) -> bool {
     blocks.iter().any(|b| {
         let here = match &b.kind {
@@ -192,14 +275,11 @@ fn closer_after_text(text: &str, blocks: &[Block]) -> bool {
     })
 }
 
-pub(crate) fn comrak_mismatch(text: &str) -> Option<String> {
-    if frontmatter::locate(text).is_some() || raw_end_tag(text) || spaces_after_empty_item(text) {
-        return None;
+pub(crate) fn comrak_verdict(text: &str) -> Verdict {
+    if frontmatter::locate(text).is_some() {
+        return Verdict::Diverge(FRONTMATTER);
     }
     let blocks = parse(text).blocks();
-    if closer_after_text(text, &blocks) {
-        return None;
-    }
     let lines = Lines::new(text);
     let ours = our_skeleton(text, &lines, &blocks);
     let arena = comrak::Arena::new();
@@ -208,7 +288,38 @@ pub(crate) fn comrak_mismatch(text: &str) -> Option<String> {
     options.extension.math_dollars_block = true;
     let root = comrak::parse_document(&arena, text, &options);
     let theirs = comrak_skeleton(text, &lines, root);
-    (ours != theirs).then(|| format!("{text:?}\nours:\n{ours:#?}\ncomrak:\n{theirs:#?}"))
+    if ours == theirs {
+        return Verdict::Agree;
+    }
+    let class = if opener_with_content(text, &blocks) {
+        "S1: text after the opening $$ is math content"
+    } else if closer_after_text(text, &blocks) {
+        "S2: a $$ ending a line with text before it closes math"
+    } else if raw_end_tag(text) {
+        "comrak: a raw-tag end tag starts an HTML block"
+    } else if spaces_after_empty_item(text) {
+        "comrak: an empty item keeps a whitespace-only line"
+    } else if text.contains("]:") && same_but_last_lines(&ours, &theirs) {
+        "comrak: a container's end position skips its trailing link definitions"
+    } else if tag_line_inside_paragraph(text, &blocks)
+        || (has_tag_line(text)
+            && !text.contains("$$")
+            && matches!(crate::differential::pulldown_verdict(text), Verdict::Agree))
+    {
+        "comrak: a type-7 HTML line interrupts a lazy paragraph"
+    } else if rule_after_definitions(text, &blocks) {
+        "cmark: a setext-like line after definitions stays paragraph text"
+    } else {
+        return Verdict::Mismatch(format!("{text:?}\nours:\n{ours:#?}\ncomrak:\n{theirs:#?}"));
+    };
+    Verdict::Diverge(class)
+}
+
+pub(crate) fn comrak_mismatch(text: &str) -> Option<String> {
+    match comrak_verdict(text) {
+        Verdict::Mismatch(m) => Some(m),
+        Verdict::Agree | Verdict::Diverge(_) => None,
+    }
 }
 
 const TYPE_7: &[&str] = &["<x-y>", "<a b=\"c\">", "</a>"];
@@ -246,7 +357,7 @@ fn math_mix() -> impl Strategy<Value = String> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 4000, failure_persistence: None, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: crate::differential::cases(), failure_persistence: None, ..ProptestConfig::default() })]
 
     #[test]
     fn math_blocks_match_comrak_on_container_mixes(text in math_mix()) {

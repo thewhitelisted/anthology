@@ -1071,6 +1071,20 @@ fn reparse_reuses_blocks_after_the_edit() {
 }
 
 #[test]
+fn reparse_reuses_the_block_that_starts_right_at_the_edit_end() {
+    let old = "a\n\nb\n\nc\n";
+    let new = "a\n\nz\n\nb\n\nc\n";
+    let edit = strata_parse::Edit {
+        start: 3,
+        old_end: 3,
+        new_end: 6,
+    };
+    let re = strata_parse::reparse(&parse(old), new, edit).unwrap();
+    assert_eq!(re.document, parse(new));
+    assert!(re.region.end <= edit.new_end, "{:?}", re.region);
+}
+
+#[test]
 fn reparse_after_link_definitions_keeps_the_paragraph_they_open() {
     let old = "[x]: /u\na\n# h\n";
     let new = "[x]: /u\na\nh\n";
