@@ -1,13 +1,5 @@
 import StrataParse.Document
+import StrataParse.Fold
 import StrataParse.Splice
+import StrataParse.Step
 import StrataParse.WrongModels
-import StrataParse.Restart
-import StrataParse.RestartTerm
-import StrataParse.RestartWrong
-import StrataParse.RestartMarks
-import StrataParse.RestartPath
-import StrataParse.RestartRef
-import StrataParse.RestartCorrect
-import StrataParse.RestartEquiv
-import StrataParse.RestartRobust
-import StrataParse.RestartWitness

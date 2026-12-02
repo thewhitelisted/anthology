@@ -1,265 +1,220 @@
+import StrataParse.Fold
+
 namespace StrataParse
 
+structure Rel where
+  start : Int
+  stop : Int
+  deriving DecidableEq, Repr
+
 structure Blk where
-  start : Nat
-  stop : Nat
-  defs : Bool
+  start : Int
+  stop : Int
   deriving DecidableEq, Repr
 
-structure Edit where
-  start : Nat
-  oldEnd : Nat
-  newEnd : Nat
-  deriving DecidableEq, Repr
+def Blk.shift (d : Int) (b : Blk) : Blk := ⟨b.start + d, b.stop + d⟩
 
-def followsDefs : Option Blk → Nat → Bool
-  | some p, s => p.defs && p.stop == s
-  | none, _ => false
+def placeLine (o : Int) (bs : List Rel) : List Blk :=
+  bs.map fun b => ⟨o + b.start, o + b.stop⟩
 
-def startAt (bs : List Blk) (k : Nat) : Nat :=
-  (bs[k]?.map (·.start)).getD 0
+def place : List Int → List (List Rel) → List Blk
+  | o :: os, t :: ts => placeLine o t ++ place os ts
+  | _, _ => []
 
-def containing : List Blk → Nat → Nat
-  | [], _ => 0
-  | b :: bs, at_ => if b.start ≤ at_ then containing bs at_ + 1 else 0
+def total {α : Type} (len : α → Nat) (xs : List α) : Int := ((xs.map len).sum : Nat)
 
-def walkBack (old : List Blk) : Nat → Nat
-  | 0 => 0
-  | k + 1 => if followsDefs old[k]? (startAt old (k + 1)) then walkBack old k else k + 1
+def offsets {α : Type} (len : α → Nat) : Int → List α → List Int
+  | _, [] => []
+  | o, l :: ls => o :: offsets len (o + len l) ls
 
-def keepOf (old : List Blk) (e : Edit) : Nat :=
-  walkBack old (containing old e.start - 2)
+def spliceBlocks (old : List Blk) (keep : Nat) (fresh : List Blk) (resume : Option Nat)
+    (d : Int) : List Blk :=
+  old.take keep ++ fresh ++ (match resume with
+    | some i => (old.drop i).map (Blk.shift d)
+    | none => [])
 
-def restartOf (old : List Blk) (bodyStart : Nat) (e : Edit) : Nat :=
-  if 2 ≤ containing old e.start then startAt old (keepOf old e) else bodyStart
+section Placement
 
-def Blk.shift (b : Blk) (e : Edit) : Blk :=
-  ⟨b.start + e.newEnd - e.oldEnd, b.stop + e.newEnd - e.oldEnd, b.defs⟩
+variable {α : Type}
 
-def findStart : List Blk → Nat → Option Nat
-  | [], _ => none
-  | b :: bs, s => if b.start = s then some 0 else (findStart bs s).map (· + 1)
+theorem offsets_length (len : α → Nat) :
+    ∀ (o : Int) (xs : List α), (offsets len o xs).length = xs.length := by
+  intro o xs
+  induction xs generalizing o with
+  | nil => simp [offsets]
+  | cons x xs ih => simp [offsets, ih]
 
-def previous (old : List Blk) (r : Nat) : Option Blk :=
-  if r = 0 then none else old[r - 1]?
+theorem offsets_shift (len : α → Nat) (d : Int) :
+    ∀ (o : Int) (xs : List α), offsets len (o + d) xs = (offsets len o xs).map (· + d) := by
+  intro o xs
+  induction xs generalizing o with
+  | nil => simp [offsets]
+  | cons x xs ih =>
+    simp only [offsets, List.map_cons]
+    rw [show o + d + (len x : Int) = (o + len x) + d by omega, ih]
 
-def oldStart (e : Edit) (s : Nat) : Nat :=
-  s - e.newEnd + e.oldEnd
-
-def resync (old : List Blk) (e : Edit) (acc : List Blk) (b : Blk) : Option Nat :=
-  if e.newEnd ≤ b.start ∧ followsDefs acc.getLast? b.start = false then
-    match findStart old (oldStart e b.start) with
-    | some r => if followsDefs (previous old r) (oldStart e b.start) = false then some r else none
-    | none => none
-  else none
-
-def splice (old : List Blk) (e : Edit) : List Blk → List Blk → List Blk
-  | acc, [] => acc
-  | acc, b :: bs =>
-    match resync old e acc b with
-    | some r => acc ++ (old.drop r).map (·.shift e)
-    | none => splice old e (acc ++ [b]) bs
-
-def reparseBody (old : List Blk) (e : Edit) (fresh : List Blk) : List Blk :=
-  splice old e (old.take (keepOf old e)) fresh
-
-def IsRestart (bs : List Blk) (k : Nat) : Prop :=
-  k = 0 ∨ followsDefs bs[k - 1]? (startAt bs k) = false
-
-structure Laws {T : Type} (P : T → Nat → List Blk) (old new : T) (bodyStart : Nat) (e : Edit) :
-    Prop where
-  lookahead : ∀ k, k + 1 < (P old bodyStart).length →
-    startAt (P old bodyStart) (k + 1) ≤ e.start → IsRestart (P old bodyStart) k →
-    P new bodyStart = (P old bodyStart).take k ++ P new (startAt (P old bodyStart) k)
-  restartNew : ∀ m, m < (P new bodyStart).length → IsRestart (P new bodyStart) m →
-    P new (startAt (P new bodyStart) m) = (P new bodyStart).drop m
-  restartOld : ∀ j, j < (P old bodyStart).length → IsRestart (P old bodyStart) j →
-    P old (startAt (P old bodyStart) j) = (P old bodyStart).drop j
-  suffix : ∀ p, e.newEnd ≤ p → P new p = (P old (oldStart e p)).map (·.shift e)
-
-theorem walkBack_le (old : List Blk) : ∀ n, walkBack old n ≤ n := by
+theorem offsets_drop (len : α → Nat) :
+    ∀ (n : Nat) (o : Int) (xs : List α),
+      (offsets len o xs).drop n = offsets len (o + total len (xs.take n)) (xs.drop n) := by
   intro n
   induction n with
-  | zero => simp [walkBack]
-  | succ k ih =>
-    simp only [walkBack]
-    split
-    · omega
-    · omega
+  | zero => intro o xs; simp [total]
+  | succ n ih =>
+    intro o xs
+    cases xs with
+    | nil => simp [offsets]
+    | cons x xs =>
+      simp only [offsets, List.drop_succ_cons, List.take_succ_cons, ih]
+      congr 1
+      simp [total]
+      omega
 
-theorem walkBack_restart (old : List Blk) : ∀ n, IsRestart old (walkBack old n) := by
+theorem offsets_take (len : α → Nat) :
+    ∀ (n : Nat) (o : Int) (xs : List α), (offsets len o xs).take n = offsets len o (xs.take n) := by
   intro n
   induction n with
-  | zero => exact Or.inl rfl
-  | succ k ih =>
-    simp only [walkBack]
-    split
-    · exact ih
-    · next h =>
-      refine Or.inr ?_
-      simpa using h
+  | zero => intro o xs; simp [offsets]
+  | succ n ih =>
+    intro o xs
+    cases xs with
+    | nil => simp [offsets]
+    | cons x xs => simp [offsets, ih]
 
-theorem containing_spec : ∀ (old : List Blk) (at_ k : Nat), k < containing old at_ →
-    k < old.length ∧ startAt old k ≤ at_ := by
-  intro old
-  induction old with
-  | nil => intro at_ k h; simp [containing] at h
-  | cons b bs ih =>
-    intro at_ k h
-    simp only [containing] at h
-    split at h
-    · next hb =>
-      cases k with
-      | zero => exact ⟨by simp, by simpa [startAt] using hb⟩
-      | succ k =>
-        have := ih at_ k (by omega)
-        exact ⟨by simp; omega, by simpa [startAt] using this.2⟩
-    · omega
-
-theorem findStart_spec : ∀ (old : List Blk) (s r : Nat), findStart old s = some r →
-    r < old.length ∧ startAt old r = s := by
-  intro old
-  induction old with
-  | nil => intro s r h; simp [findStart] at h
-  | cons b bs ih =>
-    intro s r h
-    simp only [findStart] at h
-    split at h
-    · next hb =>
-      cases h
-      exact ⟨by simp, by simpa [startAt] using hb⟩
-    · cases hf : findStart bs s with
-      | none => simp [hf] at h
-      | some r' =>
-        simp [hf] at h
-        subst h
-        have := ih s r' hf
-        exact ⟨by simp; omega, by simpa [startAt] using this.2⟩
-
-theorem getLast?_take (l : List Blk) (m : Nat) (h : m ≤ l.length) :
-    (l.take m).getLast? = if m = 0 then none else l[m - 1]? := by
-  rw [List.getLast?_eq_getElem?]
-  split
-  · next h0 => subst h0; simp
-  · next h0 =>
-    have hlen : (l.take m).length = m := by simp; omega
-    rw [hlen, List.getElem?_take, ite_eq_left (by omega)]
-
-theorem splice_correct {T : Type} (P : T → Nat → List Blk) (old new : T) (bodyStart : Nat)
-    (e : Edit) (laws : Laws P old new bodyStart e) :
-    ∀ (rest acc : List Blk) (m : Nat), m ≤ (P new bodyStart).length →
-      acc = (P new bodyStart).take m → rest = (P new bodyStart).drop m →
-      splice (P old bodyStart) e acc rest = P new bodyStart := by
-  intro rest
-  induction rest with
+theorem place_append :
+    ∀ (os₁ os₂ : List Int) (t₁ t₂ : List (List Rel)), os₁.length = t₁.length →
+      place (os₁ ++ os₂) (t₁ ++ t₂) = place os₁ t₁ ++ place os₂ t₂ := by
+  intro os₁
+  induction os₁ with
   | nil =>
-    intro acc m _ hacc hrest
-    have hlen : (P new bodyStart).length ≤ m := List.drop_eq_nil_iff.mp hrest.symm
-    simp only [splice, hacc]
-    exact List.take_of_length_le hlen
-  | cons b bs ih =>
-    intro acc m hm hacc hrest
-    have hlt : m < (P new bodyStart).length := by
-      cases Nat.lt_or_ge m (P new bodyStart).length with
-      | inl h => exact h
-      | inr h => rw [List.drop_of_length_le h] at hrest; cases hrest
-    have hb : (P new bodyStart)[m]? = some b := by
-      have := congrArg (fun l : List Blk => l[0]?) hrest
-      simpa [List.getElem?_drop] using this.symm
-    have hbs : bs = (P new bodyStart).drop (m + 1) := by
-      have := congrArg List.tail hrest
-      simpa [List.tail_drop] using this
-    have hstart : startAt (P new bodyStart) m = b.start := by
-      simp [startAt, hb]
-    simp only [splice]
-    cases hres : resync (P old bodyStart) e acc b with
-    | none =>
-      simp only
-      apply ih (acc ++ [b]) (m + 1) (by omega) _ hbs
-      rw [hacc, List.take_add_one, hb]
-      rfl
-    | some r =>
-      simp only
-      simp only [resync] at hres
-      split at hres
-      · next hcond =>
-        obtain ⟨hnew, hfree⟩ := hcond
-        cases hf : findStart (P old bodyStart) (oldStart e b.start) with
-        | none => simp [hf] at hres
-        | some r' =>
-          simp only [hf] at hres
-          split at hres
-          · next hprev =>
-            have hreq : r' = r := Option.some.inj hres
-            subst hreq
-            obtain ⟨hr, hrs⟩ := findStart_spec _ _ _ hf
-            have hrestartNew : IsRestart (P new bodyStart) m := by
-              by_cases h0 : m = 0
-              · exact Or.inl h0
-              · refine Or.inr ?_
-                rw [hacc, getLast?_take _ _ hm] at hfree
-                simp only [h0, ite_false] at hfree
-                rw [hstart]
-                exact hfree
-            have hrestartOld : IsRestart (P old bodyStart) r' := by
-              by_cases h0 : r' = 0
-              · exact Or.inl h0
-              · refine Or.inr ?_
-                simp only [previous, h0, ite_false] at hprev
-                rw [hrs]
-                exact hprev
-            have h1 := laws.restartNew m hlt hrestartNew
-            have h2 := laws.restartOld r' hr hrestartOld
-            have h3 := laws.suffix b.start hnew
-            rw [hstart] at h1
-            rw [hrs] at h2
-            rw [h2] at h3
-            rw [hacc, ← h3, h1]
-            exact List.take_append_drop m (P new bodyStart)
-          · simp at hres
-      · simp at hres
+    intro os₂ t₁ t₂ h
+    cases t₁ with
+    | nil => simp [place]
+    | cons _ _ => simp at h
+  | cons o os ih =>
+    intro os₂ t₁ t₂ h
+    cases t₁ with
+    | nil => simp at h
+    | cons t ts =>
+      simp only [List.cons_append, place, List.append_assoc]
+      rw [ih os₂ ts t₂ (by simpa using h)]
 
-theorem reparse_eq_full {T : Type} (P : T → Nat → List Blk) (old new : T) (bodyStart : Nat)
-    (e : Edit) (laws : Laws P old new bodyStart e) :
-    reparseBody (P old bodyStart) e (P new (restartOf (P old bodyStart) bodyStart e)) =
-      P new bodyStart := by
-  have key : (P old bodyStart).take (keepOf (P old bodyStart) e) =
-        (P new bodyStart).take (keepOf (P old bodyStart) e) ∧
-      P new (restartOf (P old bodyStart) bodyStart e) =
-        (P new bodyStart).drop (keepOf (P old bodyStart) e) ∧
-      keepOf (P old bodyStart) e ≤ (P new bodyStart).length := by
-    by_cases hc : 2 ≤ containing (P old bodyStart) e.start
-    · have hk := walkBack_le (P old bodyStart) (containing (P old bodyStart) e.start - 2)
-      have hspec := containing_spec (P old bodyStart) e.start
-        (keepOf (P old bodyStart) e + 1) (by simp only [keepOf]; omega)
-      have hlaw := laws.lookahead (keepOf (P old bodyStart) e) hspec.1 hspec.2
-        (walkBack_restart _ _)
-      have hlen : ((P old bodyStart).take (keepOf (P old bodyStart) e)).length =
-          keepOf (P old bodyStart) e := by
-        simp [List.length_take]
-        omega
-      have hrestart : restartOf (P old bodyStart) bodyStart e =
-          startAt (P old bodyStart) (keepOf (P old bodyStart) e) := by
-        simp [restartOf, hc]
-      refine ⟨?_, ?_, ?_⟩
-      · rw [hlaw, List.take_left' hlen]
-      · rw [hrestart, hlaw, List.drop_left' hlen]
-      · rw [hlaw, List.length_append, hlen]
-        omega
-    · have h0 : keepOf (P old bodyStart) e = 0 := by
-        simp only [keepOf]
-        have : containing (P old bodyStart) e.start - 2 = 0 := by omega
-        rw [this]
-        rfl
-      have hrestart : restartOf (P old bodyStart) bodyStart e = bodyStart := by
-        simp [restartOf, hc]
-      refine ⟨?_, ?_, ?_⟩
-      · rw [h0]; simp
-      · rw [hrestart, h0]; simp
-      · rw [h0]; omega
-  obtain ⟨htake, hdrop, hle⟩ := key
-  simp only [reparseBody]
-  rw [htake, hdrop]
-  exact splice_correct P old new bodyStart e laws _ _ _ hle rfl rfl
+theorem place_take :
+    ∀ (os : List Int) (t : List (List Rel)), place (os.take t.length) t = place os t := by
+  intro os
+  induction os with
+  | nil => intro t; simp [place]
+  | cons o os ih =>
+    intro t
+    cases t with
+    | nil => simp [place]
+    | cons x xs => simp [place, ih]
+
+theorem place_nil_right : ∀ (os : List Int), place os [] = [] := by
+  intro os
+  cases os <;> rfl
+
+theorem place_shift (d : Int) :
+    ∀ (os : List Int) (t : List (List Rel)),
+      place (os.map (· + d)) t = (place os t).map (Blk.shift d) := by
+  intro os
+  induction os with
+  | nil => intro t; simp [place]
+  | cons o os ih =>
+    intro t
+    cases t with
+    | nil => simp [place]
+    | cons x xs =>
+      simp only [List.map_cons, place, List.map_append, ih]
+      congr 1
+      simp only [placeLine, List.map_map]
+      apply List.map_congr_left
+      intro b _
+      simp only [Function.comp, Blk.shift, Blk.mk.injEq]
+      omega
+
+end Placement
+
+section Bytes
+
+variable {σ α : Type}
+
+def deltaOf (len : α → Nat) (e : LineEdit α) : Int := total len e.newMid - total len e.oldMid
+
+theorem total_append (len : α → Nat) (xs ys : List α) :
+    total len (xs ++ ys) = total len xs + total len ys := by
+  simp [total]
+
+theorem suffix_offsets (len : α → Nat) (e : LineEdit α) (j : Nat) (h : e.endLine ≤ j) :
+    (offsets len 0 e.new).drop j =
+      ((offsets len 0 e.old).drop (e.toOld j)).map (· + deltaOf len e) := by
+  rw [offsets_drop, offsets_drop, ← new_drop_eq_old_drop e j h, ← offsets_shift]
+  congr 1
+  obtain ⟨k, rfl⟩ : ∃ k, j = (e.keep ++ e.newMid).length + k :=
+    ⟨j - (e.keep ++ e.newMid).length, by simp [LineEdit.endLine] at h ⊢; omega⟩
+  have ho : e.toOld ((e.keep ++ e.newMid).length + k) = (e.keep ++ e.oldMid).length + k := by
+    simp [LineEdit.toOld]; omega
+  rw [ho, LineEdit.new, LineEdit.old, take_length_add, take_length_add]
+  simp only [total_append, deltaOf]
+  omega
+
+def spliceBytes [DecidableEq σ] (len : α → Nat) (step : σ → α → σ × List Rel) (init : σ)
+    (e : LineEdit α) (mayStop : Nat → σ → Bool) (r : Nat) : List Blk :=
+  match (states step init e.old)[r]? with
+  | some s =>
+    let fresh := resume step e (states step init e.old) mayStop r s (e.new.drop r)
+    place ((offsets len 0 e.old).take r) ((trace step init e.old).take r) ++
+      place ((offsets len 0 e.new).drop r) fresh.1 ++
+      (match fresh.2 with
+        | some j => (place ((offsets len 0 e.old).drop (e.toOld j))
+            ((trace step init e.old).drop (e.toOld j))).map (Blk.shift (deltaOf len e))
+        | none => [])
+  | none => place (offsets len 0 e.new) (trace step init e.new)
+
+theorem splice_eq_parse [DecidableEq σ] (len : α → Nat) (step : σ → α → σ × List Rel) (init : σ)
+    (e : LineEdit α) (mayStop : Nat → σ → Bool) (r : Nat) (hr : r ≤ e.keep.length) :
+    spliceBytes len step init e mayStop r = place (offsets len 0 e.new) (trace step init e.new) := by
+  have hold : r ≤ e.old.length := by simp [LineEdit.old]; omega
+  have hnew : r ≤ e.new.length := by simp [LineEdit.new]; omega
+  have htake : e.new.take r = e.old.take r := by
+    simp only [LineEdit.new, LineEdit.old, List.append_assoc]
+    rw [List.take_append_of_le_length hr, List.take_append_of_le_length hr]
+  have hparse := reparse_eq_parse step init e mayStop r hr
+  have hcorrect := resume_correct step init e mayStop (e.new.drop r) r
+    (after step init (e.old.take r)) rfl
+  simp only [reparseTrace] at hparse
+  simp only [spliceBytes]
+  rw [states_get step r init e.old hold] at hparse ⊢
+  simp only at hparse hcorrect ⊢
+  generalize resume step e (states step init e.old) mayStop r (after step init (e.old.take r))
+    (e.new.drop r) = res at hparse hcorrect ⊢
+  obtain ⟨F, stop⟩ := res
+  obtain ⟨_, hstop⟩ := hcorrect
+  simp only at hparse hstop ⊢
+  rw [← hparse]
+  have hsplit : offsets len 0 e.new =
+      (offsets len 0 e.new).take r ++ (offsets len 0 e.new).drop r := (List.take_append_drop _ _).symm
+  have hlen : ((offsets len 0 e.new).take r).length = ((trace step init e.old).take r).length := by
+    simp [offsets_length, trace_length]; omega
+  conv => rhs; rw [hsplit, List.append_assoc, place_append _ _ _ _ hlen]
+  rw [offsets_take, offsets_take, htake, List.append_assoc]
+  congr 1
+  cases stop with
+  | none => simp [oldSuffix]
+  | some j =>
+    obtain ⟨hj, hjF, hjn⟩ := hstop j rfl
+    simp only [oldSuffix]
+    have hdrop : (offsets len 0 e.new).drop r =
+        ((offsets len 0 e.new).drop r).take F.length ++ (offsets len 0 e.new).drop j := by
+      have hdd : List.drop (r + F.length) (offsets len 0 e.new) =
+          List.drop F.length (List.drop r (offsets len 0 e.new)) := by
+        simp [List.drop_drop]
+      rw [hjF, hdd]
+      exact (List.take_append_drop _ _).symm
+    have hFlen : (((offsets len 0 e.new).drop r).take F.length).length = F.length := by
+      simp [offsets_length]; omega
+    conv => rhs; rw [hdrop, place_append _ _ _ _ hFlen, place_take, suffix_offsets len e j hj,
+      place_shift]
+
+end Bytes
 
 end StrataParse
