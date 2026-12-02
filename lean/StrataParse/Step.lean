@@ -113,35 +113,28 @@ def isThematic (s : List Char) : Bool :=
 
 def prevNotDollar (b : List Char) (i : Nat) : Bool := i == 0 || b[i - 1]? != some '$'
 
-theorem runOf_dollar_pos (r : List Char) : 1 ≤ runOf ('$' :: r) '$' := by
-  simp [runOf, List.takeWhile]
-
-def mathOpenScan (b : List Char) : Nat → List Char → Option Bool
+def openScan : Bool → List Char → Option Bool
   | _, [] => none
-  | i, '\\' :: r => mathOpenScan b (i + 2) (r.drop 1)
-  | i, '$' :: r =>
-    let n := runOf ('$' :: r) '$'
-    if n == 2 && prevNotDollar b i then some (restBlank (('$' :: r).drop 2))
-    else mathOpenScan b (i + n) (('$' :: r).drop n)
-  | i, _ :: r => mathOpenScan b (i + 1) r
+  | _, '\\' :: r => openScan (r.head? == some '$') (r.drop 1)
+  | pd, '$' :: r =>
+    if runOf ('$' :: r) '$' == 2 && !pd then some (restBlank r.tail)
+    else openScan true (r.drop (runOf ('$' :: r) '$' - 1))
+  | _, _ :: r => openScan false r
 termination_by _ s => s.length
 decreasing_by
   all_goals simp_wf
-  all_goals (try have := runOf_dollar_pos r)
   all_goals omega
 
-def mathCloseScan (b : List Char) : Nat → List Char → Bool
+def closeScan : Bool → List Char → Bool
   | _, [] => false
-  | i, '\\' :: r => mathCloseScan b (i + 2) (r.drop 1)
-  | i, '$' :: r =>
-    let n := runOf ('$' :: r) '$'
-    if n == 2 && prevNotDollar b i && restBlank (('$' :: r).drop 2) then true
-    else mathCloseScan b (i + n) (('$' :: r).drop n)
-  | i, _ :: r => mathCloseScan b (i + 1) r
+  | _, '\\' :: r => closeScan (r.head? == some '$') (r.drop 1)
+  | pd, '$' :: r =>
+    if runOf ('$' :: r) '$' == 2 && !pd && restBlank r.tail then true
+    else closeScan true (r.drop (runOf ('$' :: r) '$' - 1))
+  | _, _ :: r => closeScan false r
 termination_by _ s => s.length
 decreasing_by
   all_goals simp_wf
-  all_goals (try have := runOf_dollar_pos r)
   all_goals omega
 
 inductive MathOpen where
@@ -154,7 +147,7 @@ def mathOpen (b : List Char) (at_ : Nat) : Option MathOpen :=
   if runOf s '$' == 4 && restBlank (s.drop 4) then some .closed
   else if !(runOf s '$' == 2 && prevNotDollar b at_) then none
   else
-    match mathOpenScan b (at_ + 2) (s.drop 2) with
+    match openScan true (s.drop 2) with
     | none => some .openBlock
     | some true => some .closed
     | some false => none
@@ -187,49 +180,120 @@ structure Marker where
   width : Nat
   cur : Cur
 
+def markerKind (s : List Char) (interrupts : Bool) : Option (ListKind × Nat) :=
+  match s with
+  | m :: _ =>
+    if m == '-' || m == '+' || m == '*' then some (.bullet m, 0)
+    else if m.isDigit then
+      let digits := (s.takeWhile Char.isDigit).length
+      match s[digits]? with
+      | some d =>
+        if digits ≤ 9 && (d == '.' || d == ')') then
+          let one := s[digits - 1]? == some '1' && (s.take (digits - 1)).all (· == '0')
+          if interrupts && !one then none else some (.ordered d, digits)
+        else none
+      | none => none
+    else none
+  | [] => none
+
+def spaceScan (b : List Char) (start : Cur) : Nat → Cur → Cur
+  | 0, c => c
+  | n + 1, c =>
+    if c.col - start.col ≤ 5 && peekSpace b c then spaceScan b start n (advCols b 1 c) else c
+
+def markerRest (b : List Char) (start : Cur) : Cur × Nat :=
+  let scan := spaceScan b start 6 start
+  let spaces := scan.col - start.col
+  if 5 ≤ spaces || spaces < 1 || b[scan.pos]?.isNone then
+    ((if 0 < spaces then advCols b 1 start else start), 1)
+  else (scan, spaces)
+
+def markerFollows (after : List Char) (interrupts : Bool) : Bool :=
+  (match after with
+    | [] => true
+    | c :: _ => isSpace c) && !(interrupts && restBlank after)
+
 def listMarker (b : List Char) (c : Cur) (interrupts : Bool) : Option Marker :=
   let at_ := (nonspace b c).1
   let ind := indentOf b c
   if 4 ≤ ind then none
   else
     let s := b.drop at_
-    let found : Option (ListKind × Nat) :=
-      match s with
-      | m :: _ =>
-        if m == '-' || m == '+' || m == '*' then some (.bullet m, 1)
-        else if m.isDigit then
-          let digits := (s.takeWhile Char.isDigit).length
-          match s[digits]? with
-          | some d =>
-            if digits ≤ 9 && (d == '.' || d == ')') then
-              let one := s[digits - 1]? == some '1' && (s.take (digits - 1)).all (· == '0')
-              if interrupts && !one then none else some (.ordered d, digits + 1)
-            else none
-          | none => none
-        else none
-      | [] => none
-    match found with
+    match markerKind s interrupts with
     | none => none
-    | some (kind, len) =>
-      let after := s.drop len
-      let spaced := match after with
-        | [] => true
-        | c :: _ => isSpace c
-      if !spaced then none
-      else if interrupts && restBlank after then none
-      else
-        let start := advBytes (toNonspace b c) len
-        let scan := spaceScan b start 6 start
-        let spaces := scan.col - start.col
-        if 5 ≤ spaces || spaces < 1 || b[scan.pos]?.isNone then
-          let cur := if 0 < spaces then advCols b 1 start else start
-          some ⟨kind, len, ind + len + 1, cur⟩
-        else some ⟨kind, len, ind + len + spaces, scan⟩
-where
-  spaceScan (b : List Char) (start : Cur) : Nat → Cur → Cur
-    | 0, c => c
-    | n + 1, c =>
-      if c.col - start.col ≤ 5 && peekSpace b c then spaceScan b start n (advCols b 1 c) else c
+    | some (kind, extra) =>
+      let len := extra + 1
+      let rest := markerRest b (advBytes (toNonspace b c) len)
+      if markerFollows (s.drop len) interrupts then some ⟨kind, len, ind + len + rest.2, rest.1⟩
+      else none
+
+theorem nsGo_ge (l : List Char) (p col : Nat) : p ≤ (nsGo l p col).1 := by
+  fun_induction nsGo l p col <;> (try simp only) <;> omega
+
+theorem nonspace_ge (b : List Char) (c : Cur) : c.pos ≤ (nonspace b c).1 := nsGo_ge _ _ _
+
+theorem advCols_ge (b : List Char) (n : Nat) (c : Cur) : c.pos ≤ (advCols b n c).pos := by
+  fun_induction advCols b n c <;> (try simp only at *) <;> omega
+
+theorem spaceScan_ge (b : List Char) (start : Cur) : ∀ n (c : Cur), c.pos ≤ (spaceScan b start n c).pos := by
+  intro n
+  induction n with
+  | zero => intro c; simp [spaceScan]
+  | succ n ih =>
+    intro c
+    unfold spaceScan
+    split
+    · exact Nat.le_trans (advCols_ge b 1 c) (ih _)
+    · exact Nat.le_refl _
+
+theorem markerRest_ge (b : List Char) (start : Cur) : start.pos ≤ (markerRest b start).1.pos := by
+  unfold markerRest
+  simp only
+  split
+  · split
+    · exact advCols_ge b 1 start
+    · exact Nat.le_refl _
+  · exact spaceScan_ge b start 6 start
+
+theorem lt_length_of_drop_head {b : List Char} {n : Nat} {x : Char} (h : (b.drop n).head? = some x) :
+    n < b.length := by
+  rw [List.head?_drop] at h
+  exact (List.getElem?_eq_some_iff.mp h).1
+
+theorem markerKind_nonempty {s : List Char} {i : Bool} {r : ListKind × Nat}
+    (h : markerKind s i = some r) : ∃ x t, s = x :: t := by
+  cases s with
+  | nil => simp [markerKind] at h
+  | cons x t => exact ⟨x, t, rfl⟩
+
+theorem listMarker_cursor_gt (b : List Char) (c : Cur) (i : Bool) (m : Marker)
+    (h : listMarker b c i = some m) : c.pos < m.cur.pos ∧ c.pos < b.length := by
+  have hns := nonspace_ge b c
+  unfold listMarker at h
+  simp only at h
+  split at h
+  · simp at h
+  · split at h
+    · simp at h
+    · rename_i kind extra hk
+      obtain ⟨x, t, hs⟩ := markerKind_nonempty hk
+      have hlt : (nonspace b c).1 < b.length := lt_length_of_drop_head (x := x) (by rw [hs]; rfl)
+      split at h
+      · injection h with h
+        subst h
+        have := markerRest_ge b (advBytes (toNonspace b c) (extra + 1))
+        simp only [advBytes, toNonspace] at this ⊢
+        omega
+      · simp at h
+
+theorem quote_cursor_gt (b : List Char) (c : Cur) :
+    c.pos < (if peekSpace b (advBytes (toNonspace b c) 1) then advCols b 1 (advBytes (toNonspace b c) 1)
+      else advBytes (toNonspace b c) 1).pos := by
+  have h := nonspace_ge b c
+  have hc1 : (advBytes (toNonspace b c) 1).pos = (nonspace b c).1 + 1 := rfl
+  have h2 := advCols_ge b 1 (advBytes (toNonspace b c) 1)
+  generalize advBytes (toNonspace b c) 1 = c1 at hc1 h2 ⊢
+  split <;> omega
 
 structure Line where
   state : State
@@ -247,14 +311,14 @@ def setLastEmptyFalse : List Container → List Container
   | [c] => [c]
   | c :: cs => c :: setLastEmptyFalse cs
 
-def Line.makeRoom (l : Line) (item : Option ListKind) : Line × Bool :=
+def Line.makeRoom (cap : Nat) (l : Line) (item : Option ListKind) : Line × Bool :=
   let l := l.closeUnmatched
   let cs := l.state.containers
   let cs := match cs.getLast? with
     | some (.list k) => if some k != item then cs.dropLast else cs
     | _ => cs
   let cs := setLastEmptyFalse cs
-  ({ l with state := { l.state with containers := cs } }, decide (cs.length < maxNesting))
+  ({ l with state := { l.state with containers := cs } }, decide (cs.length < cap))
 
 def Line.setLeaf (l : Line) (leaf : Leaf) : Line := { l with state := { l.state with leaf := leaf } }
 
@@ -281,78 +345,85 @@ inductive Flow where
   | done (l : Line)
   | next (l : Line) (c : Cur)
 
-def openBlocks (b : List Char) (lazyCandidate : Bool) : Nat → Line → Cur → Bool → Bool → Bool → State
-  | 0, l, _, _, _, _ => l.state
-  | fuel + 1, l, c, maybeLazy, paraTip, opened =>
+def quoteCursor (b : List Char) (c : Cur) : Cur :=
+  if peekSpace b (advBytes (toNonspace b c) 1) then advCols b 1 (advBytes (toNonspace b c) 1)
+  else advBytes (toNonspace b c) 1
+
+def openBlocks (cap : Nat) (b : List Char) (lazyCandidate : Bool) (l : Line) (c : Cur)
+    (maybeLazy paraTip opened : Bool) : State :=
+  let at_ := (nonspace b c).1
+  let ind := indentOf b c
+  let blank := at_ == b.length
+  let s := b.drop at_
+  let limit (l : Line) : State := (l.setLeaf .limit).state
+  let finish (l : Line) (c : Cur) : State :=
     let at_ := (nonspace b c).1
-    let ind := indentOf b c
     let blank := at_ == b.length
-    let s := b.drop at_
-    let limit (l : Line) : State := (l.setLeaf .limit).state
-    let finish (l : Line) (c : Cur) : State :=
-      let at_ := (nonspace b c).1
-      let blank := at_ == b.length
-      if !opened && lazyCandidate && !blank then l.state
-      else if paraTip && !blank then l.state
-      else
-        let l := l.closeUnmatched
-        if blank then l.state
-        else
-          let (l, ok) := l.makeRoom none
-          if !ok then limit l else (l.setLeaf .para).state
-    if 4 ≤ ind then
-      if !maybeLazy && !blank then
-        let (l, ok) := l.makeRoom none
-        if !ok then limit l else (l.setLeaf .indented).state
-      else finish l c
-    else if s.head? == some '>' then
-      let (l, ok) := l.makeRoom none
-      if !ok then limit l
-      else
-        let c := advBytes (toNonspace b c) 1
-        let c := if peekSpace b c then advCols b 1 c else c
-        openBlocks b lazyCandidate fuel (l.push .quote) c false false true
-    else if isAtx s then
-      let (l, ok) := l.makeRoom none
-      if !ok then limit l else l.state
+    if !opened && lazyCandidate && !blank then l.state
+    else if paraTip && !blank then l.state
     else
-      match openFence s with
-      | some (ch, n) =>
-        let (l, ok) := l.makeRoom none
-        if !ok then limit l else (l.setLeaf (.fence ch n ind)).state
+      let l := l.closeUnmatched
+      if blank then l.state
+      else
+        let (l, ok) := l.makeRoom cap none
+        if !ok then limit l else (l.setLeaf .para).state
+  if 4 ≤ ind then
+    if !maybeLazy && !blank then
+      let (l, ok) := l.makeRoom cap none
+      if !ok then limit l else (l.setLeaf .indented).state
+    else finish l c
+  else if _hq : s.head? = some '>' then
+    let (l, ok) := l.makeRoom cap none
+    if !ok then limit l
+    else openBlocks cap b lazyCandidate (l.push .quote) (quoteCursor b c) false false true
+  else if isAtx s then
+    let (l, ok) := l.makeRoom cap none
+    if !ok then limit l else l.state
+  else
+    match openFence s with
+    | some (ch, n) =>
+      let (l, ok) := l.makeRoom cap none
+      if !ok then limit l else (l.setLeaf (.fence ch n ind)).state
+    | none =>
+      match mathOpen b at_ with
+      | some m =>
+        let (l, ok) := l.makeRoom cap none
+        if !ok then limit l
+        else
+          match m with
+          | .closed => l.state
+          | .openBlock => (l.setLeaf .math).state
       | none =>
-        match mathOpen b at_ with
-        | some m =>
-          let (l, ok) := l.makeRoom none
+        match htmlStart s with
+        | some h =>
+          let (l, ok) := l.makeRoom cap none
           if !ok then limit l
-          else
-            match m with
-            | .closed => l.state
-            | .openBlock => (l.setLeaf .math).state
+          else if htmlEnds h s then l.state else (l.setLeaf (.html h)).state
         | none =>
-          match htmlStart s with
-          | some h =>
-            let (l, ok) := l.makeRoom none
-            if !ok then limit l
-            else if htmlEnds h s then l.state else (l.setLeaf (.html h)).state
-          | none =>
-            if paraTip && isSetext s && l.state.leaf == .para then (l.setLeaf .none).state
-            else if isThematic s then
-              let (l, ok) := l.makeRoom none
-              if !ok then limit l else l.state
-            else
-              match listMarker b c paraTip with
-              | some m =>
-                let (l, ok) := l.makeRoom (some m.kind)
-                if !ok then limit l
-                else
-                  let fresh := l.state.containers.getLast? != some (.list m.kind)
-                  let l := if fresh then l.push (.list m.kind) else l
-                  if fresh && maxNesting ≤ l.state.containers.length then limit l
-                  else
-                    openBlocks b lazyCandidate fuel (l.push (.item m.width true)) m.cur false false
-                      true
-              | none => finish l c
+          if paraTip && isSetext s && l.state.leaf == .para then (l.setLeaf .none).state
+          else if isThematic s then
+            let (l, ok) := l.makeRoom cap none
+            if !ok then limit l else l.state
+          else
+            match _hm : listMarker b c paraTip with
+            | some m =>
+              let (l, ok) := l.makeRoom cap (some m.kind)
+              if !ok then limit l
+              else
+                let fresh := l.state.containers.getLast? != some (.list m.kind)
+                let l := if fresh then l.push (.list m.kind) else l
+                if fresh && cap ≤ l.state.containers.length then limit l
+                else openBlocks cap b lazyCandidate (l.push (.item m.width true)) m.cur false false true
+            | none => finish l c
+termination_by b.length - c.pos
+decreasing_by
+  · have h1 := quote_cursor_gt b c
+    have h2 := nonspace_ge b c
+    have h3 := lt_length_of_drop_head _hq
+    simp only [quoteCursor]
+    omega
+  · have := listMarker_cursor_gt b c paraTip m _hm
+    omega
 
 def leafStep (b : List Char) (st : State) (c : Cur) : Option State ⊕ State :=
   match st.leaf with
@@ -362,7 +433,8 @@ def leafStep (b : List Char) (st : State) (c : Cur) : Option State ⊕ State :=
     else .inl none
   | .math =>
     let start := c.pos + (if c.part then 1 else 0)
-    if mathCloseScan b start (b.drop start) then .inl (some ⟨st.containers, .none⟩) else .inl none
+    if closeScan (!prevNotDollar b start) (b.drop start) then .inl (some ⟨st.containers, .none⟩)
+    else .inl none
   | .html h =>
     if h == .block && blankAt b c then .inr ⟨st.containers, .none⟩
     else if htmlEnds h (b.drop c.pos) then .inl (some ⟨st.containers, .none⟩)
@@ -373,7 +445,7 @@ def leafStep (b : List Char) (st : State) (c : Cur) : Option State ⊕ State :=
   | .limit => if !blankAt b c then .inl none else .inr ⟨st.containers, .none⟩
   | .none => .inr st
 
-def step (st : State) (b : List Char) : State :=
+def stepWith (cap : Nat) (st : State) (b : List Char) : State :=
   let (c, matched) := matchContainers b st.containers ⟨0, 0, false⟩ 0
   let all := matched == st.containers.length
   let continued : Option State ⊕ State := if all then leafStep b st c else .inr st
@@ -384,7 +456,9 @@ def step (st : State) (b : List Char) : State :=
     let lazyCandidate := !all && st.leaf == .para
     let maybeLazy := st.leaf == .para
     let paraTip := all && st.leaf == .para
-    openBlocks b lazyCandidate (b.length + 2) ⟨st, matched, true⟩ c maybeLazy paraTip false
+    openBlocks cap b lazyCandidate ⟨st, matched, true⟩ c maybeLazy paraTip false
+
+def step (st : State) (b : List Char) : State := stepWith maxNesting st b
 
 def stepOut (st : State) (b : List Char) : State × List Unit := (step st b, [])
 
