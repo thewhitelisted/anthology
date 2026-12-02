@@ -26,7 +26,6 @@ struct Scanner {
     occurrences: HashMap<&'static str, Vec<usize>>,
     code_runs: Option<HashMap<usize, Vec<usize>>>,
     math_fails_from: Option<usize>,
-    display_math_fails_from: Option<usize>,
     token_fails_before: usize,
 }
 
@@ -57,7 +56,6 @@ pub(crate) fn scan(text: &str, segments: &[Span], tokens: bool) -> Vec<Inline> {
         occurrences: HashMap::new(),
         code_runs: None,
         math_fails_from: None,
-        display_math_fails_from: None,
         token_fails_before: 0,
     };
     scanner.run();
@@ -174,9 +172,6 @@ impl Scanner {
 
     fn math(&mut self, i: usize) -> usize {
         if self.is(i + 1, '$') {
-            if self.display_math_fails_from.is_some_and(|f| i >= f) {
-                return i + 2;
-            }
             let mut j = i + 2;
             while j < self.chars.len() {
                 match self.chars[j].ch {
@@ -192,7 +187,6 @@ impl Scanner {
                     _ => j += 1,
                 }
             }
-            self.display_math_fails_from = Some(i);
             return i + 2;
         }
         if self.ch(i + 1).is_none_or(char::is_whitespace)

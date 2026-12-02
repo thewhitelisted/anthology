@@ -199,6 +199,13 @@ fn inline_math_rules() {
 #[test]
 fn inline_double_dollar_is_display_math() {
     golden(
+        "x $$a\\$$b$$ abcdefgh $$ #t",
+        r#########"para "x $$a\\$$b$$ abcdefgh $$ #t"
+  ~ dmath "a\\$$b"
+  ~ tag "t"
+"#########,
+    );
+    golden(
         "a $$x$$ $$ y $$ and $$unclosed",
         r#########"para "a $$x$$ $$ y $$ and $$unclosed"
   ~ dmath "x"
@@ -540,6 +547,19 @@ fn task_tokens() {
 }
 
 #[test]
+fn token_needs_a_name() {
+    golden(
+        "- [ ] x @(a) @b(c) @due(a $) b$",
+        r#########"list "- [ ] x @(a) @b(c) @due(a $) b$"
+  item d0 "-" task=open "[ ]" "- [ ] x @(a) @b(c) @due(a $) b$"
+    para "[ ] x @(a) @b(c) @due(a $) b$"
+      ~ token "b" "c"
+      ~ token "due" "a $"
+"#########,
+    );
+}
+
+#[test]
 fn tokens_only_on_task_items() {
     golden(
         "Not a task @due(x) !high\n\n- plain @due(x) !low\n- [ ] t\n  second para? no, continuation @due(y)\n\n  real second para @due(z)",
@@ -633,6 +653,23 @@ fn tags_not_in_urls_links_code_math_html() {
 }
 
 #[test]
+fn link_destinations_and_titles() {
+    golden(
+        "[a](b\\)c) [d](<e>\"t\") [f](g \"t\\\"u\") [h](i (t(u))) [j](k \"t(u\") [l](m 't\\'n')",
+        r#########"para "[a](b\\)c) [d](<e>\"t\") [f](g \"t\\\"u\") [h](i (t(u))) [j](k \"t(u\") [l](m 't\\'n')"
+  ~ link "a" -> "b\\)c"
+  ~ html "<e>"
+  ~ link "f" -> "g" title "t\\\"u"
+  ~ link "j" -> "k" title "t(u"
+  ~ link "l" -> "m" title "t\\'n"
+"#########,
+    );
+    let nested = |n: usize| format!("[a](x{}{})", "(".repeat(n), ")".repeat(n + 1));
+    assert_eq!(parse(&nested(32)).blocks[0].inlines.len(), 1);
+    assert!(parse(&nested(33)).blocks[0].inlines.is_empty());
+}
+
+#[test]
 fn links() {
     golden(
         "[l](<../Projects/My Note.md>) [e](p \"t\") [f](p 't') [g](p (t)) [h]() [h2](<>) ![img](i.png) [i] (x) [j](a(b)c) [k](u\n\"t\")",
@@ -693,6 +730,39 @@ para "[a](b\\ c) <!----> <!--->"
   ~ html "<!--->"
 "#########,
     );
+}
+
+#[test]
+fn inline_html_forms() {
+    golden(
+        "xx <h1> <my-el> </a > </1> <a/> <a  href=\"#x\" b='$y$' c=z d\n e> <a _x.1=1 :y> <a -z> <a b=> <![CDATA[ #c ]]> <!DOCTYPE #d> <!1> <? #p ?> <!-- #q --> <a b=\"open> #t",
+        r#########"para "xx <h1> <my-el> </a > </1> <a/> <a  href=\"#x\" b='$y$' c=z d\n e> <a _x.1=1 :y> <a -z> <a b=> <![CDATA[ #c ]]> <!DOCTYPE #d> <!1> <? #p ?> <!-- #q --> <a b=\"open> #t"
+  ~ html "<h1>"
+  ~ html "<my-el>"
+  ~ html "</a >"
+  ~ html "<a/>"
+  ~ html "<a  href=\"#x\" b='$y$' c=z d\n e>"
+  ~ html "<a _x.1=1 :y>"
+  ~ html "<![CDATA[ #c ]]>"
+  ~ html "<!DOCTYPE #d>"
+  ~ html "<? #p ?>"
+  ~ html "<!-- #q -->"
+  ~ tag "t"
+"#########,
+    );
+}
+
+#[test]
+fn autolinks() {
+    let long = "a".repeat(33);
+    let max = "a".repeat(32);
+    let text = format!(
+        "<a:b> <ab:c> <x+y.z-w:p> <1ab:c> <http://a b> <http://a<b> <{long}:x> <{max}:y> <ab:\u{1}>"
+    );
+    let expected = format!(
+        "para {text:?}\n  ~ autolink \"ab:c\"\n  ~ autolink \"x+y.z-w:p\"\n  ~ html \"<b>\"\n  ~ autolink \"{max}:y\"\n"
+    );
+    golden(&text, &expected);
 }
 
 #[test]
@@ -791,6 +861,24 @@ fn block_and_inline_ranges_are_exact() {
             level: 2,
             content: Span::new(3, 4)
         }
+    );
+    let doc = parse("x ![a](b)");
+    assert_eq!(
+        doc.blocks[0].inlines,
+        [Inline::Link {
+            span: Span::new(2, 9),
+            image: true,
+            label: Span::new(4, 5),
+            target: Span::new(7, 8),
+            angle: false,
+            title: None,
+        }]
+    );
+    golden(
+        "![a [b [c](d)] e](f)",
+        r#########"para "![a [b [c](d)] e](f)"
+  ~ image "a [b [c](d)] e" -> "f"
+"#########,
     );
     let doc = parse("[a](<b c> 't')");
     assert_eq!(
