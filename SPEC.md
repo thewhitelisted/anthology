@@ -46,6 +46,9 @@ A local-first, zero-WebView native Markdown workspace that pairs Obsidian's atom
 
 * **Instant session restore:** Launches straight into your last open tabs and splits, with Agenda a single keybind away.
 * **Sub-10 ms navigation:** Fuzzy file finder, full-text vault search, and quick command palette.
+* **Optional file tree:** a sidebar file tree, hidden by default; the finder stays the primary navigation. Moves in the tree run the normal link rewrite.
+
+UI behaviour and visual design live in `DESIGN.md`; design values in `crates/strata-app/tokens.json`.
 
 ---
 
