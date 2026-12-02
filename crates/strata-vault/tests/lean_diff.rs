@@ -16,7 +16,7 @@ const INPUT_SPACE: &[(&str, &str)] = &[
         "lean_model_matches_rust",
     ),
     (
-        "today == placement, placement + 1, last day of month, far before and after",
+        "today == placement, placement +/- 1, last day of month, far before and after",
         "lean_model_matches_rust",
     ),
     (
@@ -24,7 +24,7 @@ const INPUT_SPACE: &[(&str, &str)] = &[
         "lean_model_matches_rust",
     ),
     (
-        "counts 1..13, 48, 400, 4800, 100000, u32::MAX and random 1..1000, all units",
+        "counts 1..13, 16, 48, 100, 400, 4800, 100000, u32::MAX and random 1..1000, all units",
         "lean_model_matches_rust",
     ),
     (
@@ -36,6 +36,14 @@ const INPUT_SPACE: &[(&str, &str)] = &[
         "lean_model_matches_rust",
     ),
 ];
+
+#[test]
+fn input_space_entries_name_real_tests() {
+    let source = include_str!("lean_diff.rs");
+    for (_, test) in INPUT_SPACE {
+        assert!(source.contains(&format!("fn {test}(")), "{test}");
+    }
+}
 
 struct Rng(u64);
 
@@ -360,11 +368,6 @@ fn lean_model_matches_rust() {
         cases.len() - advance_cases,
         errors,
         mismatches.len()
-    );
-    assert!(
-        INPUT_SPACE
-            .iter()
-            .all(|(_, t)| *t == "lean_model_matches_rust")
     );
     assert!(
         mismatches.is_empty(),
