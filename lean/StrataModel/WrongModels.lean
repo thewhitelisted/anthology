@@ -20,36 +20,45 @@ def advanceIndependent (dates : TaskDates) (iv : Interval) (today : Date) : Task
   ⟨dates.sched.map (fun s => jump s iv (stepsToReach s iv today)),
    dates.due.map (fun d => jump d iv (stepsToReach d iv today))⟩
 
+set_option maxRecDepth 20000 in
 theorem wrong_floor_fails_reaches_today :
     ¬ ∀ (p today : Date) (iv : Interval), IsDayUnit iv.unit → 0 < iv.count →
-      toDays today ≤ toDays p + stepsFloor p iv today * dayStep iv := by
+      InRange p → InRange today →
+      toDays p + stepsFloor p iv today * dayStep iv ≤ toDays maxDate →
+      before (iterateStep iv (stepsFloor p iv today).toNat p) today = false := by
   intro h
-  have := h ⟨2026, 11, 2⟩ ⟨2026, 12, 1⟩ ⟨1, .week⟩ (Or.inr rfl) (by decide)
+  have := h ⟨2026, 11, 2⟩ ⟨2026, 12, 1⟩ ⟨1, .week⟩ (Or.inr rfl) (by decide) (by decide)
+    (by decide) (by decide)
   revert this
   decide
 
 theorem wrong_no_correction_fails_reaches_today :
     ¬ ∀ (p today : Date) (iv : Interval), IsMonthUnit iv.unit → 0 < iv.count →
-      1 ≤ today.m ∧ today.m ≤ 12 → before (jump p iv (stepsNoCorrection p iv today)) today = false := by
+      1 ≤ today.m ∧ today.m ≤ 12 →
+      before (iterateStep iv (stepsNoCorrection p iv today).toNat p) today = false := by
   intro h
   have := h ⟨2026, 1, 10⟩ ⟨2026, 3, 20⟩ ⟨1, .month⟩ (Or.inl rfl) (by decide) (by decide)
   revert this
   decide
 
+set_option maxRecDepth 20000 in
 theorem wrong_overshoot_fails_first_step_days :
     ¬ ∀ (p today : Date) (iv : Interval), IsDayUnit iv.unit → 0 < iv.count →
-      stepsOvershoot p iv today = 1 ∨
-        toDays p + (stepsOvershoot p iv today - 1) * dayStep iv < toDays today := by
+      InRange p → InRange today →
+      toDays p + stepsOvershoot p iv today * dayStep iv ≤ toDays maxDate →
+      (stepsOvershoot p iv today).toNat = 1 ∨
+        before (iterateStep iv ((stepsOvershoot p iv today).toNat - 1) p) today = true := by
   intro h
-  have := h ⟨2026, 11, 3⟩ ⟨2026, 12, 1⟩ ⟨1, .week⟩ (Or.inr rfl) (by decide)
+  have := h ⟨2026, 11, 3⟩ ⟨2026, 12, 1⟩ ⟨1, .week⟩ (Or.inr rfl) (by decide) (by decide)
+    (by decide) (by decide)
   revert this
   decide
 
 theorem wrong_overshoot_fails_first_step_months :
     ¬ ∀ (p today : Date) (iv : Interval), IsMonthUnit iv.unit → 0 < iv.count →
       1 ≤ today.m ∧ today.m ≤ 12 →
-      stepsOvershoot p iv today = 1 ∨
-        before (jump p iv (stepsOvershoot p iv today - 1)) today = true := by
+      (stepsOvershoot p iv today).toNat = 1 ∨
+        before (iterateStep iv ((stepsOvershoot p iv today).toNat - 1) p) today = true := by
   intro h
   have := h ⟨2026, 3, 31⟩ ⟨2026, 4, 30⟩ ⟨1, .month⟩ (Or.inl rfl) (by decide) (by decide)
   revert this
