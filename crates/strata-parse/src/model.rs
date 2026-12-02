@@ -22,6 +22,32 @@ impl Span {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Content {
+    pub span: Span,
+    pub lines: Vec<Span>,
+}
+
+impl Content {
+    pub fn text(&self, text: &str) -> Option<String> {
+        let mut out = String::with_capacity(self.span.end.saturating_sub(self.span.start));
+        for (i, line) in self.lines.iter().enumerate() {
+            if i > 0 {
+                out.push('\n');
+            }
+            out.push_str(line.slice(text)?);
+        }
+        Some(out)
+    }
+
+    pub(crate) fn shift(&mut self, delta: isize) {
+        self.span = self.span.shifted(delta);
+        for line in &mut self.lines {
+            *line = line.shifted(delta);
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Document {
     pub len: usize,
     pub blocks: Vec<Block>,
@@ -46,14 +72,25 @@ pub struct Block {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BlockKind {
     Frontmatter(Frontmatter),
-    Heading { level: u8, content: Span },
+    Heading {
+        level: u8,
+        content: Content,
+    },
     Paragraph,
     BlockQuote,
-    List { ordered: bool },
+    List {
+        ordered: bool,
+    },
     ListItem(ListItem),
-    FencedCode { info: Option<Span>, content: Span },
+    FencedCode {
+        info: Option<Span>,
+        content: Content,
+    },
     IndentedCode,
-    DisplayMath { content: Span, closed: bool },
+    DisplayMath {
+        content: Content,
+        closed: bool,
+    },
     ThematicBreak,
     Html,
     LinkDefinitions,
@@ -98,11 +135,11 @@ pub enum Priority {
 pub enum Inline {
     Code {
         span: Span,
-        content: Span,
+        content: Content,
     },
     Math {
         span: Span,
-        content: Span,
+        content: Content,
         display: bool,
     },
     Link {
@@ -153,7 +190,7 @@ impl Inline {
         match self {
             Self::Code { span, content } | Self::Math { span, content, .. } => {
                 *span = span.shifted(delta);
-                *content = content.shifted(delta);
+                content.shift(delta);
             }
             Self::Link {
                 span,
@@ -193,10 +230,10 @@ impl Block {
         match &mut self.kind {
             BlockKind::Frontmatter(fm) => fm.yaml = fm.yaml.shifted(delta),
             BlockKind::Heading { content, .. } | BlockKind::DisplayMath { content, .. } => {
-                *content = content.shifted(delta);
+                content.shift(delta);
             }
             BlockKind::FencedCode { info, content } => {
-                *content = content.shifted(delta);
+                content.shift(delta);
                 if let Some(info) = info {
                     *info = info.shifted(delta);
                 }

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::lines::next_line_start;
-use crate::model::{Inline, Priority, Span};
+use crate::model::{Content, Inline, Priority, Span};
 
 #[derive(Clone, Copy)]
 struct C {
@@ -91,6 +91,26 @@ impl Scanner {
         }
     }
 
+    fn content(&self, a: usize, b: usize) -> Content {
+        let mut lines = Vec::new();
+        let mut start = self.pos(a);
+        for k in a..b {
+            if self.chars[k].ch == '\n' {
+                lines.push(Span::new(start, self.chars[k].pos));
+                start = self.pos(k + 1);
+            }
+        }
+        let end = match b.checked_sub(1).map(|last| self.chars[last]) {
+            Some(last) if b > a && last.ch != '\n' => last.pos + last.len,
+            _ => start,
+        };
+        lines.push(Span::new(start, end));
+        Content {
+            span: Span::new(self.pos(a), self.pos(b)),
+            lines,
+        }
+    }
+
     fn boundary_before(&self, i: usize) -> bool {
         i == 0 || self.chars[i - 1].ch.is_whitespace()
     }
@@ -165,7 +185,7 @@ impl Scanner {
         };
         self.out.push(Inline::Code {
             span: self.span(i, close + open),
-            content: self.span(i + open, close),
+            content: self.content(i + open, close),
         });
         close + open
     }
@@ -179,7 +199,7 @@ impl Scanner {
                     '$' if self.is(j + 1, '$') => {
                         self.out.push(Inline::Math {
                             span: self.span(i, j + 2),
-                            content: self.span(i + 2, j),
+                            content: self.content(i + 2, j),
                             display: true,
                         });
                         return j + 2;
@@ -203,7 +223,7 @@ impl Scanner {
                 {
                     self.out.push(Inline::Math {
                         span: self.span(i, j + 1),
-                        content: self.span(i + 1, j),
+                        content: self.content(i + 1, j),
                         display: false,
                     });
                     return j + 1;

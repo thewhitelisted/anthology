@@ -2,7 +2,7 @@
 
 mod support;
 
-use strata_parse::{BlockKind, Inline, Span, parse};
+use strata_parse::{BlockKind, Content, Inline, Span, parse};
 
 const INPUT_SPACE: &[(&str, &str)] = &[
     ("empty input", ""),
@@ -238,7 +238,7 @@ fn dollar_inside_code_is_not_math() {
     );
     golden(
         "```\n$x$\n```\n    $y$\n",
-        r#########"fence info=- "$x$\n" "```\n$x$\n```\n"
+        r#########"fence info=- "$x$" "```\n$x$\n```\n"
 indented "    $y$\n"
 "#########,
     );
@@ -270,7 +270,7 @@ para "  $$ a $$ tail #t"
     golden(
         "> $$\n> x ?> y\n> $$",
         r#########"quote "> $$\n> x ?> y\n> $$"
-  displaymath "\n> x ?> y\n> " "$$\n> x ?> y\n> $$"
+  displaymath "\nx ?> y\n" "$$\n> x ?> y\n> $$"
 "#########,
     );
     golden(
@@ -302,14 +302,14 @@ fn display_math_unterminated() {
         "- $$\nx\n$$",
         r#########"list "- $$\n"
   item d0 "-" "- $$\n"
-    displaymath unterminated "\n" "$$\n"
+    displaymath unterminated "" "$$\n"
 para "x\n$$"
 "#########,
     );
     golden(
         "> $$\n> a\n\nb $x$",
         r#########"quote "> $$\n> a\n"
-  displaymath unterminated "\n> a\n" "$$\n> a\n"
+  displaymath unterminated "\na" "$$\n> a\n"
 para "b $x$"
   ~ math "x"
 "#########,
@@ -320,12 +320,12 @@ para "b $x$"
 fn fenced_and_indented_code() {
     golden(
         "```rs x \n$a$ #t\n```\n",
-        r#########"fence info="rs x" "$a$ #t\n" "```rs x \n$a$ #t\n```\n"
+        r#########"fence info="rs x" "$a$ #t" "```rs x \n$a$ #t\n```\n"
 "#########,
     );
     golden(
         "~~~\nno close $x$\n\n",
-        r#########"fence info=- "no close $x$\n\n" "~~~\nno close $x$\n\n"
+        r#########"fence info=- "no close $x$\n" "~~~\nno close $x$\n\n"
 "#########,
     );
     golden(
@@ -342,7 +342,7 @@ para "after"
     golden(
         "> ```py\n> $x$\n> ```\n",
         r#########"quote "> ```py\n> $x$\n> ```\n"
-  fence info="py" "> $x$\n" "```py\n> $x$\n> ```"
+  fence info="py" "$x$" "```py\n> $x$\n> ```"
 "#########,
     );
 }
@@ -443,7 +443,7 @@ fn quote_prefixes_are_not_inline_text() {
   quote "> b\n>>#u $x\n>> y$"
     para "b\n>>#u $x\n>> y$"
       ~ tag "u"
-      ~ math "x\n>> y"
+      ~ math "x\ny"
 "#########,
     );
 }
@@ -457,7 +457,7 @@ fn display_math_candidates_rechecked_after_a_restart() {
     para "$$ a $$ b\n"
       ~ dmath " a "
   item d0 "-" "- $$ c\n"
-    displaymath unterminated " c\n" "$$ c\n"
+    displaymath unterminated " c" "$$ c\n"
 "#########,
     );
 }
@@ -721,7 +721,7 @@ fn inline_edge_cases() {
         "# a#\n\nt\r\n$$\r\nx\r\n$$\r\n\r\n> [a](\n> )\n\n[a](b\\ c) <!----> <!--->",
         r#########"h1 "a#" "# a#\n"
 para "t\r\n$$\r\nx\r\n$$\r\n"
-  ~ dmath "\r\nx\r\n"
+  ~ dmath "\nx\n"
 quote "> [a](\n> )\n"
   para "[a](\n> )\n"
     ~ link "a" -> ""
@@ -776,7 +776,7 @@ list "- [ ] t @due(1) #c\r\n"
     para "[ ] t @due(1) #c\r\n"
       ~ token "due" "1"
       ~ tag "c"
-fence info=- "code\r\n" "```\r\ncode\r\n```\r\n"
+fence info=- "code" "```\r\ncode\r\n```\r\n"
 "#########,
     );
     let doc = parse("a\r\n\r\nb");
@@ -840,17 +840,17 @@ fn block_and_inline_ranges_are_exact() {
         &[
             Inline::Math {
                 span: Span::new(2, 5),
-                content: Span::new(3, 4),
+                content: one_line(3, 4),
                 display: false
             },
             Inline::Math {
                 span: Span::new(6, 11),
-                content: Span::new(8, 9),
+                content: one_line(8, 9),
                 display: true
             },
             Inline::Code {
                 span: Span::new(12, 15),
-                content: Span::new(13, 14)
+                content: one_line(13, 14)
             },
         ]
     );
@@ -859,7 +859,7 @@ fn block_and_inline_ranges_are_exact() {
         doc.blocks[0].kind,
         BlockKind::Heading {
             level: 2,
-            content: Span::new(3, 4)
+            content: one_line(3, 4)
         }
     );
     let doc = parse("x ![a](b)");
@@ -948,6 +948,8 @@ fn reparse_handles_block_boundary_changes() {
         ("---\ntags: [a]\n---\nbody", 10, 11, "b"),
         ("[a]: /u\n2) x\n\ny\n", 14, 15, "Y"),
         ("[a]: /u\n2) x\n", 0, 7, "# h"),
+        ("[x]: /u\na\n# h\n", 10, 12, ""),
+        ("[x]: /u\n[y]: /v\na\n# h\n", 18, 20, ""),
     ];
     for &(text, start, end, insert) in cases {
         support::check_incremental(text, start, end, insert).unwrap();
@@ -965,8 +967,50 @@ fn reparse_reuses_blocks_after_the_edit() {
         new_end: 14,
     };
     let re = strata_parse::reparse(&doc, new, edit).unwrap();
-    assert_eq!(re, parse(new));
-    assert_eq!(re.blocks.last().unwrap().span, Span::new(26, 34));
+    assert_eq!(re.document, parse(new));
+    assert_eq!(re.document.blocks.last().unwrap().span, Span::new(26, 34));
+    assert_eq!(re.region, Span::new(0, 15));
+}
+
+#[test]
+fn reparse_after_link_definitions_keeps_the_paragraph_they_open() {
+    let old = "[x]: /u\na\n# h\n";
+    let new = "[x]: /u\na\nh\n";
+    let edit = strata_parse::Edit {
+        start: 10,
+        old_end: 12,
+        new_end: 10,
+    };
+    let re = strata_parse::reparse(&parse(old), new, edit).unwrap();
+    assert_eq!(re.document, parse(new));
+    let spans: Vec<Span> = re.document.blocks.iter().map(|b| b.span).collect();
+    assert_eq!(spans, [Span::new(0, 8), Span::new(8, 12)]);
+    assert_eq!(re.region, Span::new(0, 12));
+}
+
+#[test]
+fn reparse_rebuilds_only_the_blocks_around_a_local_edit() {
+    let text: String = (0..4000).map(|i| format!("para {i} $x$ #t\n\n")).collect();
+    let doc = parse(&text);
+    let before = text.find("para 1999 ").unwrap();
+    let at = text.find("para 2000 ").unwrap() + 5;
+    let new = format!("{}X{}", &text[..at], &text[at..]);
+    let edit = strata_parse::Edit {
+        start: at,
+        old_end: at,
+        new_end: at + 1,
+    };
+    let re = strata_parse::reparse(&doc, &new, edit).unwrap();
+    assert_eq!(re.document, parse(&new));
+    let rebuilt = new.find("para 2001 ").unwrap() - 1;
+    assert_eq!(re.region, Span::new(before, rebuilt));
+}
+
+fn one_line(start: usize, end: usize) -> Content {
+    Content {
+        span: Span::new(start, end),
+        lines: vec![Span::new(start, end)],
+    }
 }
 
 fn parse_on_small_stack(text: String) {
@@ -1059,4 +1103,56 @@ fn many_unclosed_openers() {
 fn frontmatter_with_deep_yaml() {
     parse_on_small_stack(format!("---\n{}\n---\nx", "[".repeat(100_000)));
     parse_on_small_stack(format!("---\ntags: {}\n---\nx", "- ".repeat(50_000)));
+}
+
+fn first_content(blocks: &[strata_parse::Block]) -> Option<Content> {
+    blocks.iter().find_map(|b| {
+        support::contents(b)
+            .first()
+            .map(|c| (*c).clone())
+            .or_else(|| first_content(&b.children))
+    })
+}
+
+type ContentCase = (&'static str, &'static str, &'static [(usize, usize)]);
+
+#[test]
+fn content_lines_exclude_container_prefixes() {
+    let cases: &[ContentCase] = &[
+        (
+            "> $$\n> a+b\n> $$\n",
+            "\na+b\n",
+            &[(4, 4), (7, 10), (13, 13)],
+        ),
+        ("> $a\n> b$\n", "a\nb", &[(3, 4), (7, 8)]),
+        ("> `a\n> b`\n", "a\nb", &[(3, 4), (7, 8)]),
+        (
+            "- $$\n  x = 1\n  $$\n",
+            "\nx = 1\n",
+            &[(4, 4), (7, 12), (15, 15)],
+        ),
+        (
+            "- > $$\n  > y\n  > $$\n",
+            "\ny\n",
+            &[(6, 6), (11, 12), (17, 17)],
+        ),
+        ("- > $y\n  > z$\n", "y\nz", &[(5, 6), (11, 12)]),
+        (
+            "> $$\r\n> a\r\n> $$\r\n",
+            "\na\n",
+            &[(4, 4), (8, 9), (13, 13)],
+        ),
+        ("> $a\r\n> b$\r\n", "a\nb", &[(3, 4), (8, 9)]),
+        ("> a\n> b\n> ---\n", "a\nb", &[(2, 3), (6, 7)]),
+        ("> ```\n> a\n>  b\n> ```\n", "a\n b", &[(8, 9), (12, 14)]),
+        ("$$\nx\n$$\n", "\nx\n", &[(2, 2), (3, 4), (5, 5)]),
+    ];
+    for &(text, joined, lines) in cases {
+        let doc = parse(text);
+        let content = first_content(&doc.blocks).unwrap_or_else(|| panic!("{text:?}"));
+        assert_eq!(content.text(text).as_deref(), Some(joined), "{text:?}");
+        let expected: Vec<Span> = lines.iter().map(|&(a, b)| Span::new(a, b)).collect();
+        assert_eq!(content.lines, expected, "{text:?}");
+        check(text);
+    }
 }

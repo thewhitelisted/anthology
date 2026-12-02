@@ -9,8 +9,8 @@ mod model;
 use std::fmt;
 
 pub use model::{
-    Block, BlockKind, Diagnostic, Document, Frontmatter, Inline, ListItem, Priority, Span, Task,
-    TaskState,
+    Block, BlockKind, Content, Diagnostic, Document, Frontmatter, Inline, ListItem, Priority, Span,
+    Task, TaskState,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +39,12 @@ impl fmt::Display for EditMismatch {
 
 impl std::error::Error for EditMismatch {}
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reparsed {
+    pub document: Document,
+    pub region: Span,
+}
+
 pub fn parse(text: &str) -> Document {
     let mut blocks = Vec::new();
     let mut diagnostics = Vec::new();
@@ -55,7 +61,7 @@ pub fn parse(text: &str) -> Document {
     document(text.len(), blocks, diagnostics)
 }
 
-pub fn reparse(previous: &Document, text: &str, edit: Edit) -> Result<Document, EditMismatch> {
+pub fn reparse(previous: &Document, text: &str, edit: Edit) -> Result<Reparsed, EditMismatch> {
     let consistent = edit.start <= edit.old_end
         && edit.old_end <= previous.len
         && edit.start <= edit.new_end
@@ -111,7 +117,8 @@ pub fn reparse(previous: &Document, text: &str, edit: Edit) -> Result<Document, 
         (body_start, 0)
     };
     blocks.extend(old_body[..keep].iter().cloned());
-
+    let first = if frontmatter_unchanged { restart } else { 0 };
+    let mut region = Span::new(first, restart);
     for block in block::BlockParser::new(text, restart) {
         if block.span.start >= edit.new_end && !follows_definitions(blocks.last(), block.span.start)
         {
@@ -125,12 +132,19 @@ pub fn reparse(previous: &Document, text: &str, edit: Edit) -> Result<Document, 
                     b.shift(delta);
                     b
                 }));
-                return Ok(document(text.len(), blocks, diagnostics));
+                return Ok(Reparsed {
+                    document: document(text.len(), blocks, diagnostics),
+                    region,
+                });
             }
         }
+        region.end = block.span.end;
         blocks.push(block);
     }
-    Ok(document(text.len(), blocks, diagnostics))
+    Ok(Reparsed {
+        document: document(text.len(), blocks, diagnostics),
+        region: Span::new(region.start, text.len()),
+    })
 }
 
 fn follows_definitions(previous: Option<&Block>, start: usize) -> bool {

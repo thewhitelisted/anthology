@@ -2,21 +2,25 @@
 
 use std::fmt::Write;
 
-use strata_parse::{Block, BlockKind, Document, Inline, Span, TaskState};
+use strata_parse::{Block, BlockKind, Content, Document, Inline, Span, TaskState};
 
 fn s(text: &str, span: Span) -> String {
     format!("{:?}", span.slice(text).unwrap())
 }
 
+fn c(text: &str, content: &Content) -> String {
+    format!("{:?}", content.text(text).unwrap())
+}
+
 fn inline(text: &str, inline: &Inline) -> String {
     match inline {
-        Inline::Code { content, .. } => format!("code {}", s(text, *content)),
+        Inline::Code { content, .. } => format!("code {}", c(text, content)),
         Inline::Math {
             content, display, ..
         } => format!(
             "{} {}",
             if *display { "dmath" } else { "math" },
-            s(text, *content)
+            c(text, content)
         ),
         Inline::Link {
             image,
@@ -53,7 +57,7 @@ fn kind(text: &str, block: &Block) -> String {
         BlockKind::Frontmatter(fm) => {
             format!("frontmatter tags={:?} aliases={:?}", fm.tags, fm.aliases)
         }
-        BlockKind::Heading { level, content } => format!("h{level} {}", s(text, *content)),
+        BlockKind::Heading { level, content } => format!("h{level} {}", c(text, content)),
         BlockKind::Paragraph => "para".into(),
         BlockKind::BlockQuote => "quote".into(),
         BlockKind::List { ordered } => if *ordered { "olist" } else { "list" }.into(),
@@ -72,13 +76,13 @@ fn kind(text: &str, block: &Block) -> String {
         BlockKind::FencedCode { info, content } => format!(
             "fence info={} {}",
             info.map_or("-".into(), |i| s(text, i)),
-            s(text, *content)
+            c(text, content)
         ),
         BlockKind::IndentedCode => "indented".into(),
         BlockKind::DisplayMath { content, closed } => format!(
             "displaymath{} {}",
             if *closed { "" } else { " unterminated" },
-            s(text, *content)
+            c(text, content)
         ),
         BlockKind::ThematicBreak => "rule".into(),
         BlockKind::Html => "html".into(),
@@ -112,7 +116,9 @@ pub fn render(text: &str, doc: &Document) -> String {
 pub fn inline_spans(inline: &Inline) -> Vec<Span> {
     match inline {
         Inline::Code { span, content } | Inline::Math { span, content, .. } => {
-            vec![*span, *content]
+            let mut v = vec![*span, content.span];
+            v.extend(&content.lines);
+            v
         }
         Inline::Link {
             span,
@@ -149,7 +155,43 @@ fn within(inner: Span, outer: Span) -> bool {
     outer.start <= inner.start && inner.end <= outer.end
 }
 
+pub fn contents(block: &Block) -> Vec<&Content> {
+    let mut v: Vec<&Content> = match &block.kind {
+        BlockKind::Heading { content, .. }
+        | BlockKind::DisplayMath { content, .. }
+        | BlockKind::FencedCode { content, .. } => vec![content],
+        _ => Vec::new(),
+    };
+    for i in &block.inlines {
+        if let Inline::Code { content, .. } | Inline::Math { content, .. } = i {
+            v.push(content);
+        }
+    }
+    v
+}
+
+fn check_content(text: &str, content: &Content) -> Result<(), String> {
+    let mut prev_end = content.span.start;
+    for line in &content.lines {
+        check_span(text, *line, "content line")?;
+        if line.start < prev_end || !within(*line, content.span) {
+            return Err(format!(
+                "content line {line:?} out of order or outside {:?} in {:?}",
+                content.span, content.lines
+            ));
+        }
+        if line.slice(text).unwrap().contains(['\n', '\r']) {
+            return Err(format!("content line {line:?} holds a line ending"));
+        }
+        prev_end = line.end;
+    }
+    Ok(())
+}
+
 fn check_inlines(text: &str, block: &Block) -> Result<(), String> {
+    for content in contents(block) {
+        check_content(text, content)?;
+    }
     let mut prev_end = block.span.start;
     for i in &block.inlines {
         for s in inline_spans(i) {
@@ -255,7 +297,9 @@ pub fn check_incremental(
         old_end,
         new_end: start + insert.len(),
     };
-    let incremental = strata_parse::reparse(&previous, &new, edit).map_err(|e| e.to_string())?;
+    let incremental = strata_parse::reparse(&previous, &new, edit)
+        .map_err(|e| e.to_string())?
+        .document;
     let full = strata_parse::parse(&new);
     if incremental != full {
         return Err(format!(
@@ -272,10 +316,12 @@ pub fn block_spans(block: &Block) -> Vec<Span> {
     match &block.kind {
         BlockKind::Frontmatter(fm) => v.push(fm.yaml),
         BlockKind::Heading { content, .. } | BlockKind::DisplayMath { content, .. } => {
-            v.push(*content)
+            v.push(content.span);
+            v.extend(&content.lines);
         }
         BlockKind::FencedCode { info, content } => {
-            v.push(*content);
+            v.push(content.span);
+            v.extend(&content.lines);
             v.extend(*info);
         }
         BlockKind::ListItem(item) => {

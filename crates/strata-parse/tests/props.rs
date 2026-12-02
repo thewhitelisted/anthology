@@ -83,6 +83,51 @@ const FRAGMENTS: &[&str] = &[
     "_",
 ];
 
+const LINES: &[&str] = &[
+    "[x]: /u\n",
+    "[y]: /v\n",
+    "a\n",
+    "b\n",
+    "# h\n",
+    "h\n",
+    "\n",
+    "\n",
+    "$$\n",
+    "$$ x $$\n",
+    "> $$\n",
+    "> a\n",
+    "- $$\n",
+    "  $$\n",
+    "- a\n",
+    "---\n",
+    "===\n",
+    "```\n",
+];
+
+fn lineish() -> impl Strategy<Value = String> {
+    prop::collection::vec(prop::sample::select(LINES), 0..24).prop_map(|parts| parts.concat())
+}
+
+fn line_edit_case() -> impl Strategy<Value = (String, usize, usize, String)> {
+    (
+        lineish(),
+        any::<prop::sample::Index>(),
+        any::<prop::sample::Index>(),
+        prop::sample::select(&["", "# ", "\n", "$$", "[x]: /u\n", "> ", "- ", "a"][..]),
+    )
+        .prop_map(|(text, a, b, insert)| {
+            let bounds = boundaries(&text);
+            let x = bounds[a.index(bounds.len())];
+            let y = bounds[b.index(bounds.len())];
+            (
+                text,
+                x.min(y),
+                x.max(y).min(x.min(y) + 4),
+                insert.to_owned(),
+            )
+        })
+}
+
 fn markdownish() -> impl Strategy<Value = String> {
     prop::collection::vec(prop::sample::select(FRAGMENTS), 0..40).prop_map(|parts| parts.concat())
 }
@@ -129,6 +174,13 @@ proptest! {
 
     #[test]
     fn incremental_equals_full_parse((text, start, end, insert) in edit_case()) {
+        if let Err(e) = support::check_incremental(&text, start, end, &insert) {
+            return Err(TestCaseError::fail(e));
+        }
+    }
+
+    #[test]
+    fn incremental_equals_full_parse_on_whole_lines((text, start, end, insert) in line_edit_case()) {
         if let Err(e) = support::check_incremental(&text, start, end, &insert) {
             return Err(TestCaseError::fail(e));
         }
