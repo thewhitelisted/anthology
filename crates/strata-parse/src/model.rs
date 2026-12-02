@@ -160,6 +160,7 @@ pub enum Inline {
     Tag {
         span: Span,
         name: Span,
+        normalized: String,
     },
     TaskToken {
         span: Span,
@@ -211,7 +212,7 @@ impl Inline {
                 *target = target.shifted(delta);
             }
             Self::Html { span } | Self::Priority { span, .. } => *span = span.shifted(delta),
-            Self::Tag { span, name } => {
+            Self::Tag { span, name, .. } => {
                 *span = span.shifted(delta);
                 *name = name.shifted(delta);
             }

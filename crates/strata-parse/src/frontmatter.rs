@@ -86,12 +86,10 @@ impl Extractor {
         match field {
             Some(Field::Tags) => {
                 self.tags = values
-                    .into_iter()
-                    .map(|t| match t.strip_prefix('#') {
-                        Some(rest) => rest.to_owned(),
-                        None => t,
-                    })
+                    .iter()
+                    .map(|t| t.strip_prefix('#').unwrap_or(t))
                     .filter(|t| !t.is_empty())
+                    .map(crate::inline::normalize_tag)
                     .collect();
             }
             Some(Field::Aliases) => self.aliases = values,
@@ -119,6 +117,11 @@ impl Extractor {
             Event::Scalar(value, style, ..) => {
                 let values = match scalar(value, style) {
                     Value::Null => Vec::new(),
+                    Value::Text(text) if field == Some(Field::Tags) => text
+                        .split(|c: char| c == ',' || c.is_whitespace())
+                        .filter(|piece| !piece.is_empty())
+                        .map(str::to_owned)
+                        .collect(),
                     Value::Text(text) => vec![text],
                 };
                 self.finish_value(field, values);
@@ -275,6 +278,22 @@ mod tests {
                 vec!["One".into(), "Two".into()]
             )
         );
+    }
+
+    #[test]
+    fn scalar_tags_split_on_commas_and_whitespace() {
+        let tags = |yaml: &str| ok(yaml).0;
+        assert_eq!(tags("tags: a, b"), ["a", "b"]);
+        assert_eq!(tags("tags: a b"), ["a", "b"]);
+        assert_eq!(tags("tags: '#a,#b,, c\t#d'"), ["a", "b", "c", "d"]);
+        assert_eq!(tags("tags: \"x,\"\naliases: p, q"), ["x"]);
+        assert_eq!(ok("tags: x\naliases: p, q").1, ["p, q"]);
+        assert_eq!(tags("tags: '#'"), Vec::<String>::new());
+        assert_eq!(tags("tags: '# a'"), ["a"]);
+        assert_eq!(tags("tags: ', ,'"), Vec::<String>::new());
+        assert_eq!(tags("tags: [a b, 'c,d']"), ["a b", "c,d"]);
+        assert_eq!(tags("tags:\n  - a b\n  - '#c, d'"), ["a b", "c, d"]);
+        assert_eq!(tags("tags: cafe\u{301}"), ["caf\u{e9}"]);
     }
 
     #[test]

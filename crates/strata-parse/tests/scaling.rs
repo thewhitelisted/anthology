@@ -63,7 +63,10 @@ fn best_of_three<T>(mut run: impl FnMut() -> T) -> (T, Duration) {
 }
 
 #[test]
-#[cfg_attr(debug_assertions, ignore = "timing bounds hold for release builds only")]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "timing bounds hold for release builds only"
+)]
 fn dense_display_math_parses_and_reparses_within_bounds() {
     for shape in SHAPES {
         let unit = shape.unit;

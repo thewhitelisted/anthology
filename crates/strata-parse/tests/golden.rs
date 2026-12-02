@@ -74,6 +74,26 @@ const INPUT_SPACE: &[(&str, &str)] = &[
         "inline HTML and autolinks",
         "<b title=\"$x$\">#no</b> <http://a/#b> <!-- #c -->",
     ),
+    (
+        "math and code spans across container prefixes",
+        "> $a\n> b$ `c\n> d`\n- > $$\n  > y\n  > $$\n",
+    ),
+    (
+        "dense display math without blank lines",
+        "$$\nx\n$$\n$$\n$$\n> $$\n> $$\n> $$\n",
+    ),
+    (
+        "display math that cannot open after definitions",
+        "$\n\n[a]: /u\n    $$",
+    ),
+    (
+        "tags with marks, digits and NFD text",
+        "#cafe\u{301} #a\u{663} #\u{915}\u{93f} #2024 #_ #a\u{b2}",
+    ),
+    (
+        "frontmatter scalar tags with commas and spaces",
+        "---\ntags: '#a, b c,,'\n---\n",
+    ),
 ];
 
 fn check(text: &str) {
@@ -621,8 +641,6 @@ fn tags() {
   ~ tag "ü/x-y_z"
   ~ tag "a"
   ~ tag "c"
-  ~ tag "2024-01"
-  ~ tag "_"
 "#########,
     );
     golden(
@@ -807,7 +825,7 @@ fn unicode_spans_are_on_char_boundaries() {
 "#########,
     );
     let doc = parse(text);
-    let Inline::Tag { span, name } = doc.blocks[0].inlines[0] else {
+    let Inline::Tag { span, name, .. } = doc.blocks[0].inlines[0].clone() else {
         panic!("expected tag");
     };
     assert_eq!((span, name), (Span::new(3, 6), Span::new(4, 6)));
@@ -1155,6 +1173,52 @@ fn content_lines_exclude_container_prefixes() {
         assert_eq!(content.lines, expected, "{text:?}");
         check(text);
     }
+}
+
+fn tag_names(text: &str) -> Vec<(String, Span)> {
+    parse(text)
+        .blocks
+        .iter()
+        .flat_map(|b| b.inlines.clone())
+        .filter_map(|i| match i {
+            Inline::Tag {
+                name, normalized, ..
+            } => Some((normalized, name)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn tag_characters_follow_the_unicode_ruling() {
+    let names = |text: &str| -> Vec<String> { tag_names(text).into_iter().map(|t| t.0).collect() };
+    assert!(names("#1 #- #_ #/ #2024 #2024-01 #_-/ #\u{301}").is_empty());
+    assert_eq!(names("#a1 #1a #_a #a-b/c_d"), ["a1", "1a", "_a", "a-b/c_d"]);
+    assert_eq!(names("#日本 #ü #Ωμέγα #кот"), ["日本", "ü", "Ωμέγα", "кот"]);
+    assert_eq!(
+        names("#a\u{663}\u{664} #\u{915}\u{93f}"),
+        ["a\u{663}\u{664}", "\u{915}\u{93f}"]
+    );
+    assert_eq!(names("#a\u{b2} #a\u{2167}b #a.b #a!"), ["a", "a", "a", "a"]);
+    assert_eq!(names("#\u{2167}"), Vec::<String>::new());
+}
+
+#[test]
+fn tag_names_are_nfc_while_spans_cover_source_bytes() {
+    let nfd = "#cafe\u{301} x";
+    let nfc = "#caf\u{e9} x";
+    let decomposed = tag_names(nfd);
+    let composed = tag_names(nfc);
+    assert_eq!(decomposed[0].0, "caf\u{e9}");
+    assert_eq!(decomposed[0].0, composed[0].0);
+    assert_eq!(decomposed[0].1, Span::new(1, 7));
+    assert_eq!(&nfd[1..7], "cafe\u{301}");
+    assert_eq!(composed[0].1, Span::new(1, 6));
+    let fm = parse("---\ntags: [\"cafe\u{301}\", caf\u{e9}]\n---\n");
+    let BlockKind::Frontmatter(fm) = &fm.blocks[0].kind else {
+        panic!("expected frontmatter");
+    };
+    assert_eq!(fm.tags, ["caf\u{e9}", "caf\u{e9}"]);
 }
 
 #[test]

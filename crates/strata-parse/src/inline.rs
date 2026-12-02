@@ -1,5 +1,8 @@
 use std::collections::HashMap;
 
+use unicode_normalization::UnicodeNormalization;
+use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
+
 use crate::lines::next_line_start;
 use crate::model::{Content, Inline, Priority, Span};
 
@@ -63,7 +66,20 @@ pub(crate) fn scan(text: &str, segments: &[Span], tokens: bool) -> Vec<Inline> {
 }
 
 pub(crate) fn is_tag_char(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_' || ch == '-' || ch == '/'
+    matches!(ch, '_' | '-' | '/')
+        || matches!(
+            ch.general_category_group(),
+            GeneralCategoryGroup::Letter | GeneralCategoryGroup::Mark
+        )
+        || ch.general_category() == GeneralCategory::DecimalNumber
+}
+
+fn is_letter(ch: char) -> bool {
+    ch.general_category_group() == GeneralCategoryGroup::Letter
+}
+
+pub(crate) fn normalize_tag(name: &str) -> String {
+    name.nfc().collect()
 }
 
 impl Scanner {
@@ -499,12 +515,14 @@ impl Scanner {
 
     fn tag(&mut self, i: usize) -> Option<usize> {
         let end = self.word_end(i + 1);
-        if !self.chars[i + 1..end].iter().any(|c| !c.ch.is_numeric()) {
+        if !self.chars[i + 1..end].iter().any(|c| is_letter(c.ch)) {
             return None;
         }
+        let name: String = self.chars[i + 1..end].iter().map(|c| c.ch).collect();
         self.out.push(Inline::Tag {
             span: self.span(i, end),
             name: self.span(i + 1, end),
+            normalized: normalize_tag(&name),
         });
         Some(end)
     }
