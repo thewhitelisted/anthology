@@ -80,14 +80,14 @@ theorem apply_stuck (t : Text) (m : Marks) (p : Problem) :
   rw [this]
   unfold applyCore
   split
-  · next h => simp [h]
-  · next h => simp [h, change_stuck]
+  · next h => simp
+  · next h => simp [change_stuck]
 
 theorem apply_ok_capped (t : Text) (m : Marks) (p : Problem) (hok : (apply t m p).1 = true)
     (hc : cap < m.count p.site + 1) : m.stuck p.site = false := by
   rw [apply_fst] at hok
   unfold applyCore at hok
-  simp only [hc, if_true] at hok
+  simp only [hc, ite_true] at hok
   simpa using hok
 
 theorem apply_digit (t : Text) (m : Marks) (p : Problem) (hok : (apply t m p).1 = true) :
@@ -229,7 +229,7 @@ theorem windowEnd_reach (t : Text) (r w reach : Nat) (h : windowEnd t r w reach 
   unfold windowEnd at h ⊢
   by_cases hc : t.len ≤ r + w
   · simp [hc] at h
-  · simp only [hc, if_false]
+  · simp only [hc, ite_false]
     exact Nat.le_max_right _ _
 
 def DInv (t : Text) (s : DState) : Prop := KeysLe t.len s.marks ∧ s.reach ≤ t.len
@@ -616,8 +616,8 @@ theorem phaseB_mono (t : Text) (h : Holes) (o : Oracle) (n k : Nat) (s : PState)
   unfold phaseB at hf ⊢
   dsimp only at hf ⊢
   split at hf
-  · next hc => rw [ite_cond_eq_true _ _ (by simpa using hc)]; exact fillSeq_mono t h o n k _ x hf
-  · next hc => rw [ite_cond_eq_false _ _ (by simpa using hc)]; exact hf
+  · next hc => rw [ite_eq_left_of_eq_true _ _ (by simpa using hc)]; exact fillSeq_mono t h o n k _ x hf
+  · next hc => rw [ite_eq_right_of_eq_false _ _ (by simpa using hc)]; exact hf
 
 theorem decide_init (t : Text) (s : PState) (hinv : SInv t s) (hpos : s.pos < t.len) :
     DInv t ⟨s.marks, s.fed, Frontier.start s.pos, 0, s.pos, s.pos⟩ :=
@@ -701,9 +701,9 @@ theorem run_mono (t : Text) (h : Holes) (o : Oracle) :
     rw [show n + 1 + k = (n + k) + 1 by omega]
     simp only [run] at hr ⊢
     split at hr
-    · next hl => rw [ite_cond_eq_true _ _ (by simpa using hl)]; exact hr
+    · next hl => rw [ite_eq_left_of_eq_true _ _ (by simpa using hl)]; exact hr
     · next hl =>
-      rw [ite_cond_eq_false _ _ (by simpa using hl)]
+      rw [ite_eq_right_of_eq_false _ _ (by simpa using hl)]
       split at hr
       · cases hr
       · next y hy =>
@@ -722,7 +722,7 @@ theorem run_terminates (t : Text) (h : Holes) (o : Oracle) (laws : TermLaws t o)
       have hp := fill_progress t h o laws n1 s y hinv (by omega) hy
       obtain ⟨n2, x, hx, hxl⟩ := ih (t.len - y.pos) (by omega) y rfl hp.2
       refine ⟨n1 + n2 + 1, x, ?_, hxl⟩
-      simp only [run, hl, if_false]
+      simp only [run, hl, ite_false]
       rw [fill_mono t h o n1 n2 s y hy]
       simpa [Nat.add_comm] using run_mono t h o n2 n1 y x hx
 

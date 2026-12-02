@@ -25,7 +25,7 @@ structure CorrectLaws (t : Text) (h : Holes) (o : Oracle) (valid : Marks → Fro
     chosen t m (o.parse m f e) f.at_ e = some p →
     pmin ((probs t o m).filter (f.at_ ≤ ·.site)) = some p
   choose_none : ∀ m f e, valid m f → f.at_ < t.len →
-    chosen t m (o.parse m f e) f.at_ e = none →
+    chosen t m (o.parse m f e) f.at_ e = none → (e = t.len ∨ (o.parse m f e).leaves ≠ []) →
     ∀ q ∈ probs t o m, f.at_ ≤ q.site → settledAt t (o.parse m f e).leaves (e == t.len) ≤ q.site
   restart_fix : ∀ m f e p, valid m f → f.at_ < t.len →
     chosen t m (o.parse m f e) f.at_ e = some p →
@@ -232,7 +232,7 @@ theorem dstep_correct (t : Text) (o : Oracle) (laws : CorrectLaws t h o valid bn
       · next hl => exfalso; have := (hpr p hpm).2; omega
       · rw [hf']
         simp only
-        rw [if_neg (by simp [hns.1])]
+        rw [ite_eq_right (by simp [hns.1])]
         split
         · next hc =>
           simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
@@ -251,7 +251,7 @@ theorem dstep_correct (t : Text) (o : Oracle) (laws : CorrectLaws t h o valid bn
       · next he =>
         left
         refine ⟨_, _, _, rfl, hg, laws.bnd_len _, hb, hseg, fun q hq => ?_, Nat.le_refl _, by omega⟩
-        have := hcn q hq (hpr q hq).1
+        have := hcn (Or.inl (by simpa using he)) q hq (hpr q hq).1
         simp only [he] at this
         unfold settledAt at this
         split at this <;> simp_all
@@ -269,12 +269,12 @@ theorem dstep_correct (t : Text) (o : Oracle) (laws : CorrectLaws t h o valid bn
             · next l hl =>
               have := laws.term.leaves_in _ _ _ l (List.mem_of_getLast? hl)
               have := laws.term.text.lineStart_le l.start
-              simp only [Bool.false_eq_true, if_false]
+              simp only [Bool.false_eq_true, ite_false]
               omega
             · exact Nat.le_refl _
           have hge : ∀ q ∈ probs t o s.marks, f'.at_ ≤ q.site := by
             intro q hq
-            have := hcn q hq (hpr q hq).1
+            have := hcn (Or.inr (by intro h; rw [h] at hk; simp at hk)) q hq (hpr q hq).1
             have hf : (windowEnd t s.frontier.at_ s.width s.reach == t.len) = false := by simpa using hne
             rw [hf] at this
             omega
@@ -337,7 +337,7 @@ theorem fill_correct (t : Text) (o : Oracle) (laws : CorrectLaws t h o valid bnd
     have hpb := laws.phase_b m s.pos x s.out hbp hbx hpx' hxl hpx
     unfold phaseB at hf
     dsimp only at hf
-    rw [if_neg (by simp [hpb.1])] at hf
+    rw [ite_eq_right (by simp [hpb.1])] at hf
     rw [hpb.2] at hf
     cases hf
     refine ⟨hg', hbx, hxl, hpx, ?_, hfb, hw⟩

@@ -1,4 +1,4 @@
-import StrataParse.RestartTerm
+import StrataParse.RestartCorrect
 
 namespace StrataParse.Restart
 
@@ -172,7 +172,7 @@ theorem flip_step (target : Nat) (ht : 1 ≤ target) (s : DState) (h : FlipInv s
         simp [applyNoCap, clearAfter, change, hm, hi, hs, T6, insertMask, maskedRegion, maxBelow, Marks.mask]
   · refine ⟨⟨(applyNoCap T6 s.marks ⟨0, .remove⟩).2, s.fed + 1, Frontier.start 0,
       (windowEnd T6 0 s.width s.reach - 0) / 2, 0, 0⟩, ?_, ?_⟩
-    · simp [dstepNoCap, hf, hl, hi, hs, hm, Frontier.start, windowEnd, T6, flipOracle, chosen, audit, auditLeaf,
+    · simp [dstepNoCap, hf, hl, hm, Frontier.start, windowEnd, T6, flipOracle, chosen, audit, auditLeaf,
         leafFix, leafSeen, settledAt, pmin, Marks.mask, restartFor, candidate, containing, applyNoCap, change, Fix.trusted,
         Marks.unmask]
       omega
@@ -196,5 +196,100 @@ theorem capped_fixes_finish (target : Nat) :
     ∃ n, DOk T6 target (decide T6 flipOracle target n
       ⟨emptyMarks, 0, Frontier.start 0, 0, 0, 0⟩) :=
   decide_terminates T6 flipOracle flipOracle_laws target _ ⟨fun e he => by simp [emptyMarks] at he, by simp [T6]⟩
+
+def cutOracle : Oracle where
+  parse := fun m f e =>
+    let roots : List Root := if f.at_ < 6 then [⟨f.at_, 6, 0, none⟩] else []
+    if (m.mask 0).isSome then ⟨[⟨0, .html (min e 6) false⟩], roots, 1⟩
+    else ⟨[⟨0, .para⟩], roots, 1⟩
+  restart := fun _ f _ _ => some f
+
+theorem cutOracle_laws : TermLaws T6 cutOracle where
+  text := T6_laws
+  skip_le := by intro p hp; simpa [T6] using hp
+  leaves_in := by
+    intro m f e l hl
+    simp only [cutOracle] at hl
+    split at hl <;> simp at hl <;> subst hl <;> simp [T6]
+  roots_in := by
+    intro m pos e r hr
+    simp only [cutOracle, Frontier.start] at hr
+    split at hr <;> (split at hr <;> simp at hr <;> subst hr <;> simp [T6] <;> omega)
+
+def dstepTrustAll (t : Text) (o : Oracle) (target : Nat) (s : DState) : DOut ⊕ DState :=
+  let r := s.frontier.at_
+  if t.len ≤ r then .inl (.upto s.marks s.fed t.len)
+  else
+    let e := windowEnd t r s.width s.reach
+    let v := o.parse s.marks s.frontier e
+    let fed := s.fed + v.fed
+    match pmin (audit t s.marks v.leaves r e) with
+    | some p =>
+      if p.site < s.lastFix then .inl (.fail s.marks fed)
+      else
+        match restartFor o s.marks s.frontier e v.leaves p with
+        | none => .inl (.fail s.marks fed)
+        | some f =>
+          let a := apply t s.marks p
+          if !a.1 then .inl (.fail a.2 fed)
+          else if f.topLevel && target ≤ f.at_ then .inl (.upto a.2 fed f.at_)
+          else .inr ⟨a.2, fed, f, (e - r) / 2, 0, p.site⟩
+    | none =>
+      if e == t.len then .inl (.upto s.marks fed t.len)
+      else
+        match v.leaves.length with
+        | 0 => .inr ⟨s.marks, fed, s.frontier, (e - r) * 2, t.nls e, s.lastFix⟩
+        | k + 1 =>
+          match o.restart s.marks s.frontier e k with
+          | none => .inl (.fail s.marks fed)
+          | some next =>
+            if r < next.at_ then
+              if next.topLevel && target ≤ next.at_ then .inl (.upto s.marks fed next.at_)
+              else .inr ⟨s.marks, fed, next, (e - r) * 2, t.nls e, s.lastFix⟩
+            else .inr ⟨s.marks, fed, s.frontier, (e - r) * 2, t.nls e, s.lastFix⟩
+
+def decideTrustAll (t : Text) (o : Oracle) (target : Nat) : Nat → DState → DOut
+  | 0, _ => .fuel
+  | n + 1, s =>
+    match dstepTrustAll t o target s with
+    | .inl out => out
+    | .inr s' => decideTrustAll t o target n s'
+
+def added : Marks := (apply T6 emptyMarks ⟨0, .add⟩).2
+
+def fromAdded : DState := ⟨added, 0, Frontier.start 0, 0, 0, 0⟩
+
+theorem added_is_the_reference_fixpoint :
+    probs T6 cutOracle emptyMarks = [⟨0, .add⟩] ∧ probs T6 cutOracle added = [] ∧
+      ∀ k, iter T6 cutOracle emptyMarks (k + 1) = added := by
+  have h0 : probs T6 cutOracle emptyMarks = [⟨0, .add⟩] := by decide
+  have h1 : probs T6 cutOracle added = [] := by decide
+  refine ⟨h0, h1, ?_⟩
+  intro k
+  induction k with
+  | zero => simp [iter, next, h0, pmin, added]
+  | succ k ih => simp only [iter] at *; rw [ih]; simp [next, h1, pmin]
+
+def keepsMask (d : DOut) : Bool :=
+  match d with
+  | .upto m _ x => (m.mask 0 == some ⟨none, 6⟩) && !m.stuck 0 && x == 6
+  | _ => false
+
+def losesMask (d : DOut) : Bool :=
+  match d with
+  | .upto m _ _ => (m.mask 0).isNone && m.stuck 0
+  | _ => false
+
+theorem correct_choice_keeps_the_reference_marks :
+    keepsMask (decide T6 cutOracle 6 20 fromAdded) = true := by decide
+
+theorem wrong_trusting_every_window_problem_leaves_the_reference :
+    TermLaws T6 cutOracle ∧ losesMask (decideTrustAll T6 cutOracle 6 20 fromAdded) = true ∧
+      ∀ k, (iter T6 cutOracle emptyMarks k).stuck 0 = false := by
+  refine ⟨cutOracle_laws, by decide, ?_⟩
+  intro k
+  cases k with
+  | zero => rfl
+  | succ k => rw [added_is_the_reference_fixpoint.2.2 k]; decide
 
 end StrataParse.Restart

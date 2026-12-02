@@ -3,7 +3,10 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use crate::block::BlockParser;
+use crate::block::tests::{
+    DENSE_MATH, REGRESSIONS, item_staircase, overshoot_document, quote_staircase,
+};
+use crate::block::{BlockParser, restart_case};
 use crate::{Block, BlockKind, Edit, parse, reparse, restart_point};
 
 const FRAGMENTS: &[&str] = &[
@@ -192,6 +195,73 @@ fn document_case(rng: &mut Rng) -> Case {
     }
 }
 
+const RESTART_FRAGMENTS: &[&str] = &[
+    "$$", "$$", "$", "\\", "`", "```", "---", "- ", "1. ", "> ", ">", "<?", "?>", "[a]: /u", "#",
+    "a", "b c", "    ", "\t", " ", "\n", "\n", "\n", "\n\n", "\r\n", "é", "> $$", "- $$", "  $$",
+    "$$ x $$", "$$\n", "===", "- - $$", "> - $$", "- > $$", "1. $$", "<div>",
+];
+
+fn hunted_shapes() -> Vec<String> {
+    let mut out = Vec::new();
+    for (pre, head) in [
+        ("", "a\n"),
+        ("> ", "> a\n"),
+        ("  ", "- a\n"),
+        ("- ", "- a\n"),
+    ] {
+        let r = |s: &str| s.repeat(4);
+        out.push(format!("{head}{}", r(&format!("{pre}$$\n"))));
+        out.push(format!("{head}{}", r(&format!("{pre}$$x$$\n"))));
+        out.push(format!("{head}{}", r(&format!("{pre}$$\n{pre}x\n"))));
+        out.push(format!("{head}{}", r("$$\n")));
+        out.push(r(&format!("{pre}$$\n{pre}\n{pre}$$\n{pre}a\n")));
+        out.push(format!("{head}{}", r(&format!("{pre}$$\n{pre}===\n"))));
+        out.push(format!("{head}{}", r(&format!("{pre}$$\n{pre}---\n"))));
+        out.push(format!("{head}{}", r(&format!("{pre}$$\n{pre}x $$\n"))));
+        out.push(r(&format!("{pre}$$ a\n{pre}b\n{pre}$$\n")));
+        out.push(format!("{head}{}", r(&format!("{pre}$$x\n{pre}$$\n"))));
+        out.push(r(&format!("{pre}```\n{pre}$$\n{pre}a\n")));
+        out.push(r(&format!("{pre}<?\n{pre}$$\n{pre}?>\n")));
+    }
+    out.push("$$ a\nb\n$$\n".repeat(16));
+    out.push("  $$\n>\nx$$\n# $$\n- a\na $$\n\n$$\n> ===\n\t$$\n---\n\n# $$\n1. $$\n$$\n===\n# $$\n> $$\n    $$\n```\n---\n---\nx\n$$x$$\na $$\n>\n\\$$\n- a\n  ---\n<?\n- ===\n<?\n> a\n?>\n===\n<div>\n".into());
+    out.push("- ===\n---\n$$x$$\n  $$\n[a]: b\n> $$\n- a\n- a\n$$x\n> ===\n> $$\n> > $$\n$$x\n```\n> $$\n- $$\n    $$\n1. $$\na\n\n   $$\n?>\n===\nx\n?>\n1. $$\n- a\n?>\n> - $$\n> > $$\n$$\n  ---\n  a\n- a\n".into());
+    out.push(item_staircase(8));
+    out.push(quote_staircase(8));
+    out.push(overshoot_document(
+        "> ",
+        "> a\n>\n",
+        "> $$\n> x\n> $$\n>\n",
+        300,
+    ));
+    out.push(overshoot_document("", "a\n\n", "$$\nx\n$$\n\n", 300));
+    for unit in DENSE_MATH {
+        out.push(unit.repeat(3));
+    }
+    out
+}
+
+fn restart_cases(rng: &mut Rng) -> Vec<(String, usize)> {
+    let mut texts: Vec<(String, usize)> = REGRESSIONS
+        .iter()
+        .map(|&(t, w)| (t.to_owned(), w))
+        .collect();
+    for shape in hunted_shapes() {
+        for window in [1, 8, 64, usize::MAX] {
+            texts.push((shape.clone(), window));
+        }
+    }
+    for _ in 0..1500 {
+        let mut text = String::new();
+        for _ in 0..rng.below(40) {
+            text.push_str(RESTART_FRAGMENTS[rng.below(RESTART_FRAGMENTS.len())]);
+        }
+        let window = [1, 2, 5, 8, 16, 40, usize::MAX][rng.below(7)];
+        texts.push((text, window));
+    }
+    texts
+}
+
 #[test]
 #[ignore = "needs the Lean toolchain; run with --ignored"]
 fn lean_model_matches_rust() {
@@ -211,6 +281,24 @@ fn lean_model_matches_rust() {
     for _ in 0..2000 {
         cases.push(document_case(&mut rng));
     }
+    let mut broken = Vec::new();
+    for (text, window) in restart_cases(&mut rng) {
+        let case = restart_case(&text, window);
+        if !case.failures.is_empty() {
+            broken.push(format!("{text:?} window {window}: {:?}", case.failures));
+        }
+        cases.push(Case {
+            question: case.question,
+            expected: case.expected,
+            label: format!("{text:?} window {window}"),
+        });
+    }
+    assert!(
+        broken.is_empty(),
+        "laws failed on {} traces:\n{}",
+        broken.len(),
+        broken.join("\n")
+    );
     let mut child = Command::new(lean_dir.join(".lake/build/bin/strata-parse-model"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -232,6 +320,7 @@ fn lean_model_matches_rust() {
     assert!(child.wait().expect("the Lean model exits").success());
     assert_eq!(answers.len(), cases.len());
     let splices = cases.iter().filter(|c| c.question.starts_with('S')).count();
+    let replays = cases.iter().filter(|c| c.question.starts_with('R')).count();
     for (case, answer) in cases.iter().zip(&answers) {
         assert_eq!(
             answer.trim_end(),
@@ -242,8 +331,8 @@ fn lean_model_matches_rust() {
         );
     }
     println!(
-        "{} cases ({splices} splices, {} documents) agree",
+        "{} cases ({splices} splices, {replays} restart replays, {} documents) agree",
         cases.len(),
-        cases.len() - splices
+        cases.len() - splices - replays
     );
 }

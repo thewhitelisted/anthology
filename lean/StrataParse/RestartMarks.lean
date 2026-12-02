@@ -11,10 +11,10 @@ theorem find_filter (l : List (Nat × Mask)) (keep : Nat × Mask → Bool) (k : 
     have ih' := ih (fun x hx => hk x (List.mem_cons_of_mem _ hx))
     by_cases he : e.1 = k
     · have := hk e List.mem_cons_self he
-      simp [List.filter_cons, this, List.find?_cons, he]
+      simp [this, he]
     · by_cases hke : keep e = true
-      · simp [List.filter_cons, hke, List.find?_cons, he, ih']
-      · simp [List.filter_cons, hke, List.find?_cons, he, ih']
+      · simp [hke, he, ih']
+      · simp [hke, he, ih']
 
 theorem find_filter_none (l : List (Nat × Mask)) (keep : Nat × Mask → Bool) (k : Nat)
     (hk : ∀ e ∈ l, e.1 = k → keep e = false) :
@@ -25,10 +25,10 @@ theorem find_filter_none (l : List (Nat × Mask)) (keep : Nat × Mask → Bool) 
     have ih' := ih (fun x hx => hk x (List.mem_cons_of_mem _ hx))
     by_cases he : e.1 = k
     · have := hk e List.mem_cons_self he
-      simp [List.filter_cons, this, ih']
+      simp [this, ih']
     · by_cases hke : keep e = true
-      · simp [List.filter_cons, hke, List.find?_cons, he, ih']
-      · simp [List.filter_cons, hke, ih']
+      · simp [hke, he, ih']
+      · simp [hke, ih']
 
 theorem mask_unmask (m : Marks) (j k : Nat) : (m.unmask j).mask k = if k = j then none else m.mask k := by
   unfold Marks.unmask Marks.mask
@@ -51,7 +51,7 @@ theorem mask_insert (m : Marks) (j k : Nat) (mk : Mask) :
   by_cases h : k = j
   · subst h; simp
   · have hjk : ((j, mk).1 == k) = false := by simp; omega
-    simp only [hjk, h, if_false]
+    simp only [hjk, h, ite_false]
     split
     · next hr =>
       rw [find_filter_none]
@@ -61,7 +61,7 @@ theorem mask_insert (m : Marks) (j k : Nat) (mk : Mask) :
       rw [find_filter]
       intro e _ he
       simp only [he] at *
-      simp [h, hr]
+      simp [h]
       omega
 
 theorem mask_set (m : Marks) (j k : Nat) (mk : Mask) :
@@ -71,7 +71,7 @@ theorem mask_set (m : Marks) (j k : Nat) (mk : Mask) :
   by_cases h : k = j
   · subst h; simp
   · have hjk : ((j, mk).1 == k) = false := by simp; omega
-    simp only [hjk, h, if_false]
+    simp only [hjk, h, ite_false]
     rw [find_filter]
     intro e _ he
     simp [he, h]
@@ -184,7 +184,7 @@ theorem markInv_apply (t : Text) (m : Marks) (p : Problem) (hinv : MarkInv t m)
       · next hne =>
         have := hinv k mk hk'
         refine ⟨this.1, ?_, this.2.2⟩
-        simp only [upd, hne, if_false]
+        simp only [upd, hne, ite_false]
         exact this.2.1
     · unfold change
       cases hf : p.fix with
@@ -204,7 +204,7 @@ theorem markInv_apply (t : Text) (m : Marks) (p : Problem) (hinv : MarkInv t m)
         · next hne =>
           have := hinv k mk hk'
           refine ⟨?_, this.2.1, this.2.2⟩
-          simp only [upd, hne, if_false]
+          simp only [upd, hne, ite_false]
           exact this.1
       | shrink e =>
         simp only
