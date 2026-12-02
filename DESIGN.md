@@ -14,17 +14,18 @@ Never show a half-built list that looks complete.
 - One vault per window. Native title bar holds the traffic lights, then the tab strip, then right-aligned icon toggles:
   Agenda, Backlinks, Previous versions.
 - **The fuzzy finder is the primary navigation.** An optional file tree sidebar exists, hidden by default (section 7a).
-- **Right side panel** (300 wide, `surface-2`): one panel with a segmented control **Backlinks | Versions**. Toggled from the title bar or keys.
-- Editor column max measure 680, centred. Status bar (26 high): vault name · snapshot state · position · word count · mode ("Live preview" / "Source"), all `text-3`.
+- **Right side panel** (`size.side_panel_w` wide, `surface-2`): one panel with a segmented control **Backlinks | Versions**. Toggled from the title bar or keys.
+- Editor column max measure `type.body.max_measure`, centred. Status bar (`size.statusbar_h` high): vault name · snapshot state · position · word count · mode ("Live preview" / "Source"), all `text-3`.
 - **Snapshot state.** Strata never commits to a branch: snapshots go to a hidden ref, and fresh vaults have no branch. Show "Snapshot 4 min ago", or "No snapshots yet". Only when the vault is an existing Git repo, prefix the current branch: "main · snapshot 4 min ago".
-- **Tabs and splits.** ⌘\ splits right; each pane has its own tab strip (24 high). Inactive pane content is not dimmed beyond a subtle opacity (0.92).
+- **Popover placement (global).** Every popover — the `@` date popover, the math chip, the `[[` link picker and any future popover — opens below its anchor and **flips above when it would not fit in the window**. Popovers never clip.
+- **Tabs and splits.** ⌘\ splits right; each pane has its own tab strip (`size.pane_tab_h` high). Inactive pane content is not dimmed beyond a subtle opacity (0.92).
 
 ## 2. Editor: live preview
 
 ### Reveal rules
 - **Inline spans** (link, `**bold**`, `` `code` ``, `$math$`) reveal individually when the caret is inside that span; the rest of the line stays rendered.
 - **Block syntax** (`#`, list markers, `- [ ]` and task tokens, code fences, `$$`) reveals for the whole line the caret is on.
-- Revealed syntax: mono at 0.82 em in `syntax`. Content keeps its styling (bold stays bold, link label stays `link`-coloured).
+- Revealed syntax: `type.syntax_revealed` (mono, in `syntax`). Content keeps its styling (bold stays bold, link label stays `link`-coloured).
 - **Revealing inline math reflows the line.** Raw TeX has a different width from the rendered box; do not try to hide this.
 - Cursor line gets a `cursor-line` background tint.
 
@@ -34,18 +35,25 @@ Never show a half-built list that looks complete.
 | Heading | styled heading | `## ` prefix shown |
 | Link `[label](<../Projects/My Note.md>)` | label only, `link` colour, 1px underline `link-underline`, offset 3 | full syntax revealed |
 | Inline math | typeset (TeX quality) | raw TeX + **math chip** (below) |
-| Display math `$$…$$` | typeset, centred, 14 above / 18 below | raw TeX for the block |
+| Display math `$$…$$` | typeset, centred, `type.math_display.space_above` / `space_below` | raw TeX for the block |
 | Broken math | raw TeX in `danger`, wavy underline `danger-line`, tooltip with the error | **no error styling** |
-| Frontmatter | one line: `› Properties · tags research, risk · aliases LRCE` (`text-3`, 12 ui) | raw YAML in mono |
-| Code block | `code-bg`, radius 8, language label top-right | fences revealed |
+| Frontmatter | one line: `› Properties · tags research, risk · aliases LRCE` (`type.ui_row_secondary`) | raw YAML in mono |
+| Code block | `code-bg`, `radius.lg`, language label top-right | fences revealed |
 
 Typeset math uses **STIX Two Math** (OpenType MATH table, SIL OFL, bundled): its weight and x-height sit well beside Source Serif 4. Scale is in `tokens.font.math`.
 
 ### Math chip
-Small popover (`e2`) just under the caret line while the caret is inside inline math, showing only the render (no hint text). Follows the caret, not the mouse.
+Small popover (`e2`) just under the caret line while the caret is inside inline math, showing only the render (no hint text). Follows the caret, not the mouse; placement follows the global popover rule (§1).
 - TeX valid → live render.
-- TeX currently broken → **last good render at opacity 0.45**, or nothing if there has never been a good render. Never error styling while the caret is inside.
+- TeX currently broken → **last good render at `opacity.stale_math_render`**, or nothing if there has never been a good render. Never error styling while the caret is inside.
 - Errors (red raw TeX + tooltip) appear only after the caret leaves the span.
+
+### Content too complex to render
+In rare adversarial cases (e.g. `$$` nested 30+ list levels deep) the parser gives up from some block onward. From that block to the end of the note:
+- Shown as **plain text**: raw Markdown in `type.body` (`font.body`), colour `text`, line breaks and spaces preserved. No live-preview styling, no reveal, no typeset math, no task pills or checkboxes.
+- **One-line notice** at the top of that region: `warning` icon (13) + "The rest of this note is too complex to render, so it's shown as plain text." in `type.ui_row` / `text-2`, on `warning-soft`, `radius.sm`, height `size.render_notice_h`, padding `space.s4`. No action button, no dismiss. It is chrome, not text: not selectable, not saved, and the caret skips it.
+- **Editing still works** in the region. The parser re-runs on each edit; if the note becomes renderable again, the notice disappears and the region renders normally.
+- Keep it quiet: no banner, toast, sound or status-bar entry. It should almost never appear.
 
 ## 3. Tasks
 
@@ -59,7 +67,7 @@ States `[ ]` open, `[x]` done, `[-]` cancelled (struck through, `text-3`).
 - **The only pill interaction: click opens the `@` date popover** for that token. Open state: `accent-soft` fill, `accent-line` border. There is no keyboard focus onto pills (⌥→ is word-right).
 
 ### `@` date popover
-Typing `@` on a task line opens it, anchored at the token. **All popovers open below their anchor and flip above when they would not fit in the window**; they never clip.
+Typing `@` on a task line opens it, anchored at the token. Placement follows the global popover rule (§1).
 - Kind toggle **Scheduled / Due / Repeat** (⇥ cycles). Kind is auto-detected from input ("due fri", "every mon").
 - Parsed header: date (16/600), relative hint ("in 7 days"), and the **exact canonical token that will be written** (`writes @sched(2026-12-08)`).
 - Month calendar: today has an `accent-line` ring; chosen day is filled `accent`. ↑↓ ±1 day, ⌥←/→ month.
@@ -90,7 +98,7 @@ Sections, in order:
 
 Order within a section: `!high` > `!med` > none > `!low`.
 
-Row (34 high): priority mark (`!` amber for high, `↓` faint for low, blank otherwise) · checkbox · title · ↻ if repeating ·
+Row (`size.agenda_row_h` high): priority mark (`!` amber for high, `↓` faint for low, blank otherwise) · checkbox · title · ↻ if repeating ·
 inline **#tags only** as badges (never inherited frontmatter tags) · when-label · source note name (right, `text-3`).
 - When-label: overdue as above; Today rolled-forward "Scheduled Nd ago"; **if placed by scheduled date and a later due date exists, show "Due <date>"** (Today and Upcoming), so deadlines are never invisible.
 - Selected row: `accent-soft`, shows key hints.
@@ -118,7 +126,7 @@ Skipping one occurrence = ␣ or D; there is no separate skip.
 Toast: "Moved to Tue Dec 8". If the new `@sched` lands after `@due`, allow it: the row shows its "Due <date>" label as usual and goes Overdue when the due date passes.
 
 ### Write-back toasts
-Toasts float bottom-centre, 8 above the footer. While one is shown, the list gains a bottom inset equal to the toast height + 8, so no row (including a collapsed section's ⚠ count) sits under it.
+Toasts float bottom-centre, `space.s4` above the footer. While one is shown, the list gains a bottom inset of `size.toast_h` + `space.s4`, so no row (including a collapsed section's ⚠ count) sits under it.
 Every Agenda write-back (done, defer, cancel, token removal) shows a brief toast naming what changed, with an **Undo button** (never bound to ⌘Z, which belongs to the text buffer).
 - "Done · Weekly review moved to Tue Dec 8" · "Moved to Dec 8" · "Removed @due(2026-02-30) from Submit grant report"
 - Ending a repeating series uses the heavy variant: ✕ icon in `danger`, 3px `danger` inset edge, outlined Undo: "Ended series: Weekly review · won't recur".
@@ -130,17 +138,49 @@ Every Agenda write-back (done, defer, cancel, token removal) shows a brief toast
 
 ## 5. Finding things
 
-All three are centred overlays (`e2`) over a `scrim`, top 64–76, radius 10.
+All three are centred overlays (`e2`) over a `scrim`, top 64–76, `radius.xl`.
 
-- **Fuzzy finder (⌘P)**, 640 wide. Input 48 high, result count right ("5 of 1,284 notes"). Rows: icon · name with matched characters semibold + accent underline · folder path (`text-3`) · hints on the selected row.
+- **Fuzzy finder (⌘P)**, `size.palette_w` wide. Input 48 high, result count right ("5 of 1,284 notes"). Rows: icon · name with matched characters semibold + accent underline · folder path (`text-3`) · hints on the selected row.
   ↩ open · ⌘↩ open in split · **⇥ insert a link** to the selected note · typing `>` switches to commands.
   Last row: **Create note "<query>"** showing the **sanitized filename** it will create: illegal characters stripped, " 2" suffix on collision, in the current note's folder (vault root if no note focused). E.g. "Risk: Q4/review" → `Projects/Risk Q4review 2.md`.
 - **Command palette (⇧⌘P)**: same shell; section labels ("Commands", "Recently used"); key caps right. ⌫ on empty input returns to files.
-- **Full-text search (⇧⌘F)**, 760 wide: results grouped by note with match count; hit rows show line number + snippet with `selection`-highlighted match. Toggles Aa (⌥C) and Tasks only. **No regex in MVP** (the index can't do it at the sub-10 ms target).
+- **Full-text search (⇧⌘F)**, `size.search_w` wide: results grouped by note with match count; hit rows show line number + snippet with `selection`-highlighted match. Toggles Aa (⌥C) and Tasks only. **No regex in MVP** (the index can't do it at the sub-10 ms target).
 
 ## 5a. Backlinks
 
 Right panel, Backlinks tab (⌥⌘B). **Linked mentions only** (no unlinked mentions). Entry: note title (13/600), folder (`text-3`), snippet in the body serif with the link styled. ↑↓ select · ↩ open · ⌘↩ open in split.
+
+## 5b. Linking
+
+**On disk, links are always standard inline Markdown:** `[label](<relative/path.md>)` for notes and `[label](url)` for URLs. No wikilinks are ever written. Reference-style links are not supported in MVP.
+- Note paths are relative to the current note's folder and always in angle brackets. The label is the target note's title (its filename without `.md`) unless the user's selection supplies it.
+- In labels, `[`, `]` and `\` are escaped with `\`. A URL containing spaces or parentheses is written in angle brackets: `[label](<url>)`.
+- A typed or pasted URL is anything starting with a scheme (`https:`, `mailto:` …) or `www.`; `www.` gets `https://` prepended.
+- After any insertion the caret sits just after the closing `)`. A caret at a span's edge does not count as inside it, so the new link renders at once.
+- Every insertion or edit is **one undo step** (⌘Z).
+
+### ⌘K — link the selection
+Opens the finder shell (§5) in **link mode**. Header line above the input names the action; input placeholder "Link to note or paste URL". Rows are notes (same fuzzy match and ranking as ⌘P). When the input holds a URL, the first row becomes "Link to <url>" and is selected.
+| Context | Header | Choosing a note writes | ↩ on a URL writes |
+|---|---|---|---|
+| Text selected | Link "<selection>" | `[selection](<path.md>)` | `[selection](url)` |
+| No selection | Insert link | `[Note title](<path.md>)` at the caret | `[url](url)` |
+| Caret inside a link | Edit link "<label>" | label kept, target replaced | label kept, target replaced |
+- Editing an existing link pre-fills the input with the current target as written (path or URL), fully selected.
+- A selection spanning more than one line: ⌘K does nothing (system beep).
+- ⇥ is not used in link mode (it means "insert link" only in plain ⌘P). Esc cancels with no change.
+- Footer: `↩ link` · `esc cancel`.
+- ⌘K does not clash with ⌥⌘K (conflict: Keep mine): different modifiers, and the conflict keys only act while the conflict banner is shown.
+
+### `[[` — inline link picker
+- Typing `[[` opens a small **inline picker anchored at the caret** (not the full finder); placement follows the global popover rule (§1). Text typed after `[[` is the query; the editor still shows it as typed.
+- **Size:** `size.link_picker_w` wide; rows `size.link_picker_row_h`; at most `size.link_picker_max_rows` visible, then the list scrolls; no input field (the query lives in the text); one-line footer `↩ insert · esc keep text` (`type.ui_hint`).
+- **Row anatomy:** doc icon · note title (`type.ui_row`, matched characters at `type.ui_row.match_weight` + accent underline) · folder path right-aligned, truncated from the left (`type.ui_row_secondary`). Selected row: `accent-soft`.
+- **Empty query** (just `[[`): section label "Recent" and the most recently opened notes.
+- **No match:** a single row "Create note '<query>'" with the sanitized filename it will create (same rules as the finder's create row). ↩ creates the note and inserts the link.
+- ↑↓ select · ↩ or ⇥ insert. The `[[` plus the query is replaced by `[Note title](<path.md>)`.
+- **Esc** closes the picker and leaves the literal text typed so far (`[[query`). Moving the caret out of the `[[…` run, or typing a newline, also closes it the same way.
+- **Does nothing** inside code spans, fenced code, inline or display math, frontmatter, and an existing link's target `(…)`.
 
 ## 6. History and file integrity
 
@@ -157,7 +197,7 @@ Shown when the file changed on disk while the buffer has unsaved edits. `warning
 Inline diff **direction: disk → your buffer** (so "Keep mine" keeps the + lines). Diff: header with timestamps and +N/−M, collapsed unchanged-line gaps, line numbers, `diff-*-bg` lines, `diff-*-mark` changed words.
 
 ### Non-UTF-8 files
-Read-only. **Never guess an encoding.** Show the file with each invalid byte as a boxed hex marker (`badbyte`: `warning` text on `warning-soft`, `warning-line` border, radius 3, mono 0.62 em; tooltip with offset).
+Read-only. **Never guess an encoding.** Show the file with each invalid byte as a boxed hex marker (`badbyte`: `warning` text on `warning-soft`, `warning-line` border, `radius.byte_marker`, mono 0.62 em; tooltip with offset).
 Banner (lock icon, `surface-2`): "Read-only: this file isn't valid UTF-8. Strata can't edit it without risking your bytes. N invalid bytes are boxed below; the first is on line L." · **Reveal in Finder**. Tab shows a lock icon. Status bar "Not UTF-8 · read-only · N invalid bytes".
 Post-MVP: "Save UTF-8 copy…".
 
@@ -195,13 +235,13 @@ The file tree is the exception: it reads the filesystem, not the index, so it wo
 ## 7a. File tree (optional sidebar)
 
 Hidden by default; the finder stays primary.
-- **Toggle:** title-bar icon (left of the tabs, after the traffic lights) and **⌃⌘S** (the macOS "Show Sidebar" convention). Open/closed state and width are remembered **per vault**. Width default 240, min 180, max 400, drag the right edge.
+- **Toggle:** title-bar icon (left of the tabs, after the traffic lights) and **⌃⌘S** (the macOS "Show Sidebar" convention). Open/closed state and width are remembered **per vault**. Width `size.sidebar_w_default` (min `size.sidebar_w_min`, max `size.sidebar_w_max`), drag the right edge.
 - **Contents:** same filter as the finder: no `.git`, hidden files, `.gitignore`'d paths or symlinks. Folders first, then notes; alphabetical with natural number order ("Lecture 2" before "Lecture 10"). Folders expand lazily.
 - **Notes only by default.** A filter toggle in the sidebar header switches to all files (images, PDFs, etc.); non-`.md` files show in `text-2` with a generic file icon and open in Finder's default app.
-- **Row states are distinct:** current note (open in the focused editor) = weight `tree_row.current_weight` + `accent` file icon, no fill · selected with tree focused = `accent-soft` fill · selected with tree unfocused = `hover` fill · drag source = opacity 0.45. The ancestors of the current note are expanded on open. Command palette: **Reveal Current Note** (selects and scrolls to it, expanding folders).
+- **Row states are distinct:** current note (open in the focused editor) = weight `type.tree_row.current_weight` + `accent` file icon, no fill · selected with tree focused = `accent-soft` fill · selected with tree unfocused = `hover` fill · drag source = opacity 0.45. The ancestors of the current note are expanded on open. Command palette: **Reveal Current Note** (selects and scrolls to it, expanding folders).
 - **Keyboard** (when the tree has focus): ↑↓ move · ← collapse (or go to parent) · → expand (or go to first child) · ↩ open · ⌘↩ open in split · F2 rename inline · ⌘N new note in the selected folder (or the selected note's folder). Esc returns focus to the editor.
 - **Rename inline:** the row becomes a text field with the name selected (extension hidden); ↩ commits, Esc cancels. Renames run the normal link rewrite and toast.
-- **Drag a note onto a folder = move.** Runs the link rewrite and shows "Updated N links in M files" with Undo (Undo moves it back). Drop-target state on the folder: `accent-soft` fill, 1px `accent-line` ring; hovering a collapsed folder for 600 ms expands it. Dropping on the note's current folder is a no-op (no drop-target state shown).
+- **Drag a note onto a folder = move.** Runs the link rewrite and shows "Updated N links in M files" with Undo (Undo moves it back). Drop-target state on the folder: `accent-soft` fill, `border.hairline` `accent-line` ring; hovering a collapsed folder for `motion.tree_hover_expand_ms` expands it. Dropping on the note's current folder is a no-op (no drop-target state shown).
 - **Cold cache:** works immediately (filesystem, not index).
 - **Empty folder:** an expanded empty folder shows one muted row "No notes" (`text-3`); with notes-only on and other files present: "No notes · 3 other files".
 - **Empty vault:** the tree shows "No notes yet" and a "New note ⌘N" row.
@@ -248,6 +288,8 @@ Avoid every standard macOS text-editing shortcut.
 | ⌘N | New note (current note's folder; in the tree, the selected folder) |
 | ⇧⌘O | Open vault |
 | ⌃⌘M | Insert display math |
+| ⌘K | Link selection / insert link / edit the link at the caret (finder in link mode) |
+| `[[` | Typed trigger: inline link picker (not a chord) |
 | ⌥⌘K / ⌥⌘T | Conflict: Keep mine / Take theirs |
 | F2 | Rename note (editor or tree) |
 
@@ -257,13 +299,15 @@ Not bound: ⌘E (macOS "Use Selection for Find"), ⌥→ (word-right), ⌘. (mac
 
 | Component | Variants and states |
 |---|---|
-| Tab | active · inactive · unsaved (dot replaces ×) · downloading (ring replaces ×) · with icon (Agenda, lock) · in-pane (24 high) |
+| Tab | active · inactive · unsaved (dot replaces ×) · downloading (ring replaces ×) · with icon (Agenda, lock) · in-pane (`size.pane_tab_h` high) |
 | Pill | scheduled · due · repeat · !high · !med · !low (dashed) · #tag (filled); at rest · today · overdue · open |
 | Raw token | `@key(value)` mono `syntax`, value `text-2` · `!high` amber · `#tag` `text-2` · typing `@…` accent underline |
 | Invalid token | caret off line: `danger` + wavy underline + tooltip · caret on line: plain · popover open: pill open state |
-| Task checkbox | open · done (`accent` fill) · cancelled (dash); 15 editor / 14 Agenda |
+| Task checkbox | open · done (`accent` fill) · cancelled (dash); `size.checkbox` editor / `size.checkbox_agenda` Agenda |
 | Date popover | kind toggle · parsed · unparseable (suggestions, ↩ disabled) · prefilled fix mode · calendar day default / today / chosen |
-| Math chip | live render · stale (0.45) · hidden |
+| Inline link picker (`[[`) | recent (empty query) · results (default · selected · match highlight) · scrolling past max rows · no match (create row with filename) · footer hints |
+| Render fallback notice | single state: `warning` icon + one line on `warning-soft`; region below is plain text |
+| Math chip | live render · stale (`opacity.stale_math_render`) · hidden |
 | Broken math | `danger` raw TeX + wavy underline + tooltip |
 | Frontmatter | collapsed line · raw YAML |
 | Agenda section header | Overdue (danger) · Today · Upcoming · collapsible collapsed/expanded · count · `· ⚠ N` when N > 0 |
@@ -274,20 +318,20 @@ Not bound: ⌘E (macOS "Use Selection for Find"), ⌥→ (word-right), ⌘. (mac
 | Diff | header · gap · context · removed · added · changed-word mark |
 | Invalid-byte marker | single state, tooltip with offset |
 | List row | default · selected · match highlight · path · key hint / key cap · create-note row with filename · search hit · section label |
-| Palette input | files · commands (`>`) · search with toggles (off/on) · count |
+| Palette input | files · commands (`>`) · link mode (header: Link "…" / Insert link / Edit link "…"; placeholder "Link to note or paste URL"; URL row) · search with toggles (off/on) · count |
 | Panel header | segmented Backlinks/Versions (on/off/count) + key hint |
 | Backlink entry | default · selected (linked mentions only) |
 | Version entry | snapshot · commit; default · selected · +N/−M badge · "Indexing history…" |
 | Versions footer notice | collapsed ("› N large files aren't kept in history") · expanded list · absent when N = 0 |
 | Indexing state | "Indexing… (n / total)" + progress + one line; replaces the whole list |
-| Button | primary · secondary · ghost · destructive; 24 / 30 high; with key hint |
+| Button | primary · secondary · ghost · destructive; `size.button_h` / `size.button_lg_h` high; with key hint |
 | Key cap | single |
 | Confirmation sheet | warning icon · title · body with bold irreversible clause · Cancel (default) · destructive |
 | Refusal sheet | title · one-line reason · Choose Another Folder… (default) · Cancel; no override |
 | Locate: low-overlap sheet | title with % match · Cancel (default) · Use This Folder |
 | Locate: already-registered dialog | stacked full-width buttons: Open / Switch to (primary) · Remove (destructive; enabled · disabled with reason under it) · Cancel |
 | Sidebar header | vault name · notes-only / all-files toggle (off · on) |
-| Tree row | folder (collapsed · expanded) · note · other file; default · selected focused (`accent-soft`) · selected unfocused (`hover`) · current note (`tree_row.current_weight` + accent icon) · drag source (0.45) · drop target · renaming (text field) · muted placeholder ("No notes") |
+| Tree row | folder (collapsed · expanded) · note · other file; default · selected focused (`accent-soft`) · selected unfocused (`hover`) · current note (`type.tree_row.current_weight` + accent icon) · drag source (0.45) · drop target · renaming (text field) · muted placeholder ("No notes") |
 | Vault row | default · selected · missing (⚠, Locate folder…, ×) |
 | Status bar | vault · snapshot state ("Snapshot N ago" · "No snapshots yet" · "branch · snapshot N ago") · position · words · mode |
 | Empty state | title · path · key-capped actions · helper line |
