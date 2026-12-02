@@ -528,6 +528,23 @@ theorem steps_wrong_model_fails : ¬ ∀ lines, (traceSkippingBlank lines).lengt
   revert this
   decide +kernel
 
+theorem clean_escaped_pair : Clean "a\\$$b".toList :=
+  ⟨by decide, by decide, by decide, by decide +kernel, no_pair (by decide +kernel)⟩
+
+theorem s3_escaped_pair_inside_witness :
+    AllMatch qn "> $$a\\$$b$$".toList ∧ indentAt qn "> $$a\\$$b$$".toList < 4 ∧
+      lineRest qn "> $$a\\$$b$$".toList = '$' :: '$' :: ("a\\$$b".toList ++ '$' :: '$' :: []) ∧ Spaces [] ∧
+      step qn "> $$a\\$$b$$".toList = ⟨[.quote], .none⟩ :=
+  ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide, by decide +kernel⟩
+
+def escapeBlindFirstPair : State → List Char → State :=
+  override (fun st b => (lineRest st b).take 2 == "$$".toList && contains (lineRest st b) "\\$$".toList)
+    (fun st _ => asText st)
+
+theorem s3_escaped_pair_inside_wrong_model_fails :
+    escapeBlindFirstPair qn "> $$a\\$$b$$".toList ≠ ⟨[.quote], .none⟩ := by
+  decide +kernel
+
 end Model
 
 end StrataParse

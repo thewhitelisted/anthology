@@ -54,6 +54,9 @@ const STEP_BODIES: &[&str] = &[
     "$$ a $$ b",
     "<div> x -->",
     "<!-- a -->",
+    "$$a\\$$b$$",
+    "$div",
+    "xdiv",
 ];
 
 struct Rng(u64);
