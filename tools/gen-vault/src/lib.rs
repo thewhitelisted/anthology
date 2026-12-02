@@ -13,6 +13,7 @@ use thiserror::Error;
 pub const MAX_NOTES: usize = 1_000_000;
 pub const MAX_TASKS: usize = 5_000_000;
 pub const MAX_LINKS_PER_NOTE: usize = 1000;
+pub const MAX_TOTAL_LINKS: usize = 12_000_000;
 pub const MAX_OFFSET_DAYS: i64 = 400;
 const NOTES_PER_FOLDER: usize = 50;
 const MAX_FOLDER_DEPTH: usize = 3;
@@ -39,6 +40,10 @@ pub enum GenError {
     TooManyTasks(usize),
     #[error("--links-per-note must be at most {MAX_LINKS_PER_NOTE}, got {0}")]
     TooManyLinks(usize),
+    #[error(
+        "these arguments allow up to {0} links (notes x (2 x links-per-note + 1) + min(hub-inbound, notes - 1)); the maximum is {MAX_TOTAL_LINKS}"
+    )]
+    TooManyTotalLinks(usize),
     #[error(
         "--today {0} is too close to 0000-01-01 or 9999-12-31: generated dates reach {MAX_OFFSET_DAYS} days either side"
     )]
@@ -632,6 +637,14 @@ fn render_note(rng: &mut Rng, body: &NoteBody<'_>) -> String {
     text
 }
 
+pub fn link_bound(config: &Config) -> usize {
+    let per_note = config.links_per_note.saturating_mul(2).saturating_add(1);
+    config
+        .notes
+        .saturating_mul(per_note)
+        .saturating_add(config.hub_inbound.min(config.notes.saturating_sub(1)))
+}
+
 pub fn validate(config: &Config) -> Result<(), GenError> {
     if config.notes == 0 {
         return Err(GenError::NoNotes);
@@ -644,6 +657,10 @@ pub fn validate(config: &Config) -> Result<(), GenError> {
     }
     if config.links_per_note > MAX_LINKS_PER_NOTE {
         return Err(GenError::TooManyLinks(config.links_per_note));
+    }
+    let bound = link_bound(config);
+    if bound > MAX_TOTAL_LINKS {
+        return Err(GenError::TooManyTotalLinks(bound));
     }
     if !today_in_range(config.today) {
         return Err(GenError::TodayOutOfRange(format_date(config.today)));

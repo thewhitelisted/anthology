@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use jiff::civil::Date;
@@ -15,8 +16,12 @@ pub const USAGE: &str = "usage: gen-vault --out <dir> --notes <N> --tasks <M> --
   --seed            u64 seed; the same arguments always write byte-identical files
   --today           date that task dates are placed around (default 2026-12-01)
   --links-per-note  mean outgoing links per note, drawn uniformly from 0..=2K (0..=1000, default 5)
-  --hub-inbound     extra links from distinct notes into the most-linked note (default 200)
-  --force           write into a non-empty directory, overwriting files with the same names";
+  --hub-inbound     extra links from distinct notes into the most-linked note (default 200);
+                    any whole number is accepted, and it is capped at notes - 1
+  --force           write into a non-empty directory, overwriting files with the same names
+
+  Total links are bounded by notes x (2K + 1) + min(H, notes - 1), which must be at most 12000000.
+  Arguments must be valid UTF-8.";
 
 pub const DEFAULT_TODAY: Date = jiff::civil::date(2026, 12, 1);
 pub const DEFAULT_LINKS_PER_NOTE: usize = 5;
@@ -47,6 +52,17 @@ pub enum UsageError {
     Repeated(String),
     #[error("missing required {0}")]
     Missing(&'static str),
+    #[error("argument {0:?} is not valid UTF-8")]
+    NotUtf8(String),
+}
+
+pub fn utf8_args<I: IntoIterator<Item = OsString>>(args: I) -> Result<Vec<String>, UsageError> {
+    args.into_iter()
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|arg| UsageError::NotUtf8(arg.to_string_lossy().into_owned()))
+        })
+        .collect()
 }
 
 fn number<T: std::str::FromStr>(flag: &str, value: &str) -> Result<T, UsageError> {

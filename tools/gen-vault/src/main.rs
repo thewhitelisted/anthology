@@ -1,10 +1,10 @@
 use std::process::ExitCode;
 
-use gen_vault::cli::{USAGE, UsageError, parse_args};
+use gen_vault::cli::{USAGE, UsageError, parse_args, utf8_args};
 use gen_vault::{generate, write_vault};
 
 fn main() -> ExitCode {
-    let args = match parse_args(std::env::args().skip(1)) {
+    let args = match utf8_args(std::env::args_os().skip(1)).and_then(parse_args) {
         Ok(args) => args,
         Err(UsageError::Help) => {
             println!("{USAGE}");

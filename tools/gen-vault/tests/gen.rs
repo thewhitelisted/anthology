@@ -3,10 +3,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use gen_vault::cli::{DEFAULT_TODAY, USAGE, UsageError, parse_args};
+use gen_vault::cli::{DEFAULT_TODAY, USAGE, UsageError, parse_args, utf8_args};
 use gen_vault::{
-    Config, GenError, MAX_LINKS_PER_NOTE, MAX_NOTES, MAX_TASKS, NASTY_KINDS, Nasty, TASK_KINDS,
-    TaskKind, Vault, escape_destination, generate, relative_path, validate, write_vault,
+    Config, GenError, MAX_LINKS_PER_NOTE, MAX_NOTES, MAX_TASKS, MAX_TOTAL_LINKS, NASTY_KINDS,
+    Nasty, TASK_KINDS, TaskKind, Vault, escape_destination, generate, link_bound, relative_path,
+    validate, write_vault,
 };
 use jiff::civil::{Date, date};
 use proptest::prelude::*;
@@ -49,6 +50,19 @@ const INPUT_SPACE: &[(&str, &str)] = &[
     (
         "u64::MAX tasks on the CLI",
         "huge_task_count_fails_fast_on_the_cli",
+    ),
+    (
+        "total links at, just over and far over the bound",
+        "total_link_bound_is_checked_before_generating",
+    ),
+    (
+        "huge total links on the CLI",
+        "huge_total_links_fail_fast_on_the_cli",
+    ),
+    ("non-UTF-8 arguments", "non_utf8_arguments_are_usage_errors"),
+    (
+        "hub-inbound above notes - 1, up to u64::MAX",
+        "hub_inbound_is_capped_at_other_notes",
     ),
     ("every usage error", "usage_errors"),
     ("CLI exit codes", "cli_exit_codes"),
@@ -252,6 +266,7 @@ fn check_vault(vault: &Vault, config: &Config) {
         assert_eq!(found, expected, "{}", note.path);
     }
     assert_eq!(link_count, vault.links.len());
+    assert!(vault.links.len() <= link_bound(config));
     for link in &vault.links {
         assert_ne!(link.source, link.target);
         let written = format!(
@@ -659,6 +674,153 @@ fn bad_configs_are_typed_errors() {
     assert!(USAGE.contains(&format!("(1..={MAX_NOTES})")));
     assert!(USAGE.contains(&format!("(0..={MAX_TASKS})")));
     assert!(USAGE.contains(&format!("(0..={MAX_LINKS_PER_NOTE}, default 5)")));
+}
+
+#[test]
+fn total_link_bound_is_checked_before_generating() {
+    let with = |notes: usize, links_per_note: usize, hub_inbound: usize| Config {
+        links_per_note,
+        hub_inbound,
+        ..config(notes, 0, 1)
+    };
+    for (config, bound) in [
+        (with(1, 0, 0), 1),
+        (with(1, 1000, 200), 2001),
+        (with(2, 0, 200), 3),
+        (with(10, 3, 4), 74),
+        (with(10, 3, 9), 79),
+        (with(10, 3, 50), 79),
+        (with(10, 3, usize::MAX), 79),
+        (config(10_000, 50_000, 1), 110_200),
+        (with(MAX_NOTES, MAX_LINKS_PER_NOTE, 200), 2_001_000_200),
+    ] {
+        assert_eq!(link_bound(&config), bound, "{config:?}");
+    }
+    assert!(validate(&config(10_000, 50_000, 1)).is_ok());
+    assert!(validate(&with(10_000, 100, 200)).is_ok());
+    assert_eq!(link_bound(&config(MAX_NOTES, 0, 1)), 11_000_200);
+    assert!(validate(&with(800_000, 7, 0)).is_ok());
+    assert_eq!(link_bound(&with(800_000, 7, 0)), MAX_TOTAL_LINKS);
+    assert!(matches!(
+        validate(&with(800_000, 7, 1)),
+        Err(GenError::TooManyTotalLinks(n)) if n == MAX_TOTAL_LINKS + 1
+    ));
+    assert!(matches!(
+        validate(&with(MAX_NOTES, MAX_LINKS_PER_NOTE, 200)),
+        Err(GenError::TooManyTotalLinks(2_001_000_200))
+    ));
+    assert!(matches!(
+        generate(&with(MAX_NOTES, MAX_LINKS_PER_NOTE, 200)),
+        Err(GenError::TooManyTotalLinks(2_001_000_200))
+    ));
+    assert_eq!(
+        GenError::TooManyTotalLinks(MAX_TOTAL_LINKS + 1).to_string(),
+        format!(
+            "these arguments allow up to {} links (notes x (2 x links-per-note + 1) + min(hub-inbound, notes - 1)); the maximum is {MAX_TOTAL_LINKS}",
+            MAX_TOTAL_LINKS + 1
+        )
+    );
+    assert!(USAGE.contains(&format!(
+        "Total links are bounded by notes x (2K + 1) + min(H, notes - 1), which must be at most {MAX_TOTAL_LINKS}."
+    )));
+}
+
+#[test]
+fn huge_total_links_fail_fast_on_the_cli() {
+    let dir = temp();
+    let out = dir.path().join("v");
+    let run = cli(&[
+        "--out",
+        out.to_str().unwrap(),
+        "--notes",
+        "1000000",
+        "--tasks",
+        "0",
+        "--seed",
+        "1",
+        "--links-per-note",
+        "1000",
+    ]);
+    assert_eq!(run.status.code(), Some(1));
+    assert!(
+        String::from_utf8(run.stderr)
+            .unwrap()
+            .contains("these arguments allow up to 2001000200 links")
+    );
+    assert!(!out.exists());
+}
+
+#[test]
+fn non_utf8_arguments_are_usage_errors() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let bad = || OsString::from_vec(b"v\xff".to_vec());
+    assert_eq!(
+        utf8_args([OsString::from("--out"), bad()]),
+        Err(UsageError::NotUtf8("v\u{fffd}".into()))
+    );
+    assert_eq!(
+        utf8_args([OsString::from("--out"), OsString::from("v")]),
+        Ok(vec!["--out".to_owned(), "v".to_owned()])
+    );
+    assert_eq!(utf8_args(Vec::new()), Ok(Vec::new()));
+
+    let dir = temp();
+    let run = Command::new(env!("CARGO_BIN_EXE_gen-vault"))
+        .arg("--out")
+        .arg(bad())
+        .args(["--notes", "1", "--tasks", "0", "--seed", "1"])
+        .current_dir(dir.path())
+        .output()
+        .expect("gen-vault binary runs");
+    assert_eq!(run.status.code(), Some(2));
+    let stderr = String::from_utf8(run.stderr).unwrap();
+    assert!(
+        stderr
+            .starts_with("gen-vault: argument \"v\u{fffd}\" is not valid UTF-8\nusage: gen-vault"),
+        "{stderr}"
+    );
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert!(USAGE.contains("Arguments must be valid UTF-8."));
+}
+
+#[test]
+fn hub_inbound_is_capped_at_other_notes() {
+    assert_eq!(
+        args(&[
+            "--out",
+            "o",
+            "--notes",
+            "3",
+            "--tasks",
+            "0",
+            "--seed",
+            "1",
+            "--hub-inbound",
+            "18446744073709551615"
+        ])
+        .unwrap()
+        .config
+        .hub_inbound,
+        usize::MAX
+    );
+    for hub_inbound in [49, 50, 1000, usize::MAX] {
+        let config = Config {
+            links_per_note: 0,
+            hub_inbound,
+            ..config(50, 0, 3)
+        };
+        let vault = generate(&config).unwrap();
+        check_vault(&vault, &config);
+        let mut sources: HashMap<usize, BTreeSet<usize>> = HashMap::new();
+        for link in &vault.links {
+            sources.entry(link.target).or_default().insert(link.source);
+        }
+        let widest = sources.values().map(BTreeSet::len).max().unwrap();
+        assert_eq!(widest, 49, "{hub_inbound}");
+    }
+    assert!(USAGE.contains("any whole number is accepted, and it is capped at notes - 1"));
 }
 
 #[test]
