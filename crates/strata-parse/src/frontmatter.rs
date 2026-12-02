@@ -1,5 +1,5 @@
 use yaml_rust2::parser::{Event, Parser};
-use yaml_rust2::scanner::TScalarStyle;
+use yaml_rust2::scanner::{ScanError, TScalarStyle};
 
 use crate::lines::{content_end, lines, next_line_start};
 use crate::model::{Block, BlockKind, Diagnostic, Frontmatter, Span};
@@ -25,12 +25,12 @@ pub(crate) fn locate(text: &str) -> Option<(Span, Span)> {
 pub(crate) fn block(text: &str, span: Span, yaml: Span) -> (Block, Option<Diagnostic>) {
     let (tags, aliases, diagnostic) = match extract(&text[yaml.start..yaml.end]) {
         Ok((tags, aliases)) => (tags, aliases, None),
-        Err(message) => (
+        Err(error) => (
             Vec::new(),
             Vec::new(),
             Some(Diagnostic {
                 span,
-                message: format!("invalid YAML frontmatter: {message}"),
+                message: describe(text, yaml, &error),
             }),
         ),
     };
@@ -189,11 +189,29 @@ impl Extractor {
     }
 }
 
-fn extract(yaml: &str) -> Result<(Vec<String>, Vec<String>), String> {
+fn describe(text: &str, yaml: Span, error: &ScanError) -> String {
+    let mark = error.marker();
+    let line = lines(text, yaml.start, yaml.end)
+        .nth(mark.line().saturating_sub(1))
+        .map_or(yaml.end, |(line, _)| line);
+    let line_end = content_end(text, line).clamp(line, yaml.end.max(line));
+    let byte = text[line..line_end]
+        .char_indices()
+        .nth(mark.col())
+        .map_or(line_end, |(offset, _)| line + offset);
+    let line_number = lines(text, 0, line).count() + 1;
+    let column = text[line..byte].chars().count() + 1;
+    format!(
+        "invalid YAML frontmatter: {} at byte {byte} line {line_number} column {column}",
+        error.info()
+    )
+}
+
+fn extract(yaml: &str) -> Result<(Vec<String>, Vec<String>), ScanError> {
     let mut parser = Parser::new_from_str(yaml);
     let mut extractor = Extractor::default();
     loop {
-        let (event, _) = parser.next_token().map_err(|e| e.to_string())?;
+        let (event, _) = parser.next_token()?;
         if event == Event::StreamEnd {
             break;
         }

@@ -376,7 +376,7 @@ fn frontmatter_invalid_yaml_is_a_diagnostic() {
         r#########"frontmatter tags=[] aliases=[] "---\na: [\n---\n"
 para "body #t"
   ~ tag "t"
-! "---\na: [\n---\n" invalid YAML frontmatter: while parsing a node, did not find expected node content at byte 5 line 2 column 1
+! "---\na: [\n---\n" invalid YAML frontmatter: while parsing a node, did not find expected node content at byte 9 line 3 column 1
 "#########,
     );
 }
@@ -1155,4 +1155,15 @@ fn content_lines_exclude_container_prefixes() {
         assert_eq!(content.lines, expected, "{text:?}");
         check(text);
     }
+}
+
+#[test]
+fn yaml_diagnostics_point_into_the_document() {
+    let text = "---\ntitle: é\nb: c: d\n---\nbody\n";
+    let message = &parse(text).diagnostics[0].message;
+    assert!(message.ends_with("at byte 18 line 3 column 5"), "{message}");
+    assert_eq!(&text[18..19], ":");
+    let text = "---\r\n\r\na: [\r\n---\r\n";
+    let message = &parse(text).diagnostics[0].message;
+    assert!(message.ends_with("at byte 13 line 4 column 1"), "{message}");
 }
