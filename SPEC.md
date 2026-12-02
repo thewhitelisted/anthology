@@ -15,7 +15,7 @@ A local-first, zero-WebView native Markdown workspace that pairs Obsidian's atom
 ### Atomic Notes & Frictionless Linking
 
 * **Pure Markdown on disk:** Standard `.md` files and standard `[label](path.md)` links so the vault stays portable outside the app.
-* **Low-friction link gestures:** Highlight text in Visual mode and hit `gl` (or `Cmd-K`) to fuzzy-pick or create a target note; single-key inline trigger in Insert mode drops the cursor *past* the closing delimiter automatically.
+* **Low-friction link gestures:** `⌘K` links the selection (or inserts or edits a link) by fuzzy-picking a note or pasting a URL; typing `[[` opens an inline note picker. Both write standard `[label](<path.md>)` links (never wikilinks) and leave the cursor past the closing `)`. In Vim mode, `gl` on a Visual selection does the same as `⌘K`. Details in DESIGN.md §5b.
 * **Refactor-safe graph:** Background file watcher auto-updates inbound links vault-wide whenever a file is renamed or moved, alongside a live Backlinks panel.
 
 ### Org-Style Tasks, Agenda & Live Queries
@@ -247,11 +247,25 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
 
 ### M1 decisions (2026-12-01)
 
-* **Block parser:** `pulldown-cmark` (with byte offsets) finds block structure; Strata's own inline scanner finds math spans, links, `@token(...)`, `!prio` and `#tags`. Incremental parsing re-runs it over the affected blocks only.
+* **Block parser (2026-12-02, #25):** Strata's own CommonMark block parser finds block structure. It runs one pure step per line over an explicit container stack, with `$$` display math as a fenced leaf block. Incremental reparse resumes from a stored per-line state and stops once the new state matches the old. `pulldown-cmark` and `comrak` are test oracles only. Strata's own inline scanner finds math spans, links, `@token(...)`, `!prio` and `#tags`. The `strata-parse` public API does not change.
+* **Interim parser (#19):** until the block parser above lands, `strata-parse` masks `$$` over `pulldown-cmark`. Only this interim parser has the exact fallback, the per-root work cap and the `Unrendered` block (the rest of the note shown as plain text with a notice, DESIGN.md §2). Those go away with the replacement, and so does its work-bound proof (#24).
+* **Correctness first:** `reparse` output always equals a full `parse` of the new text. When speed and exactness conflict, the parser is slower, never wrong.
+* **Display math `$$`:**
+  * **Opener:** `$$` at a block start (after container markers, at most 3 spaces of indent). Text after it on the same line is math content.
+  * **Closer:** a `$$` that ends its line, with only spaces after it (`x = 1 $$` closes). A `$$` with text after it does not close.
+  * **One line:** `$$…$$` with only spaces after is a display block; with text after, it is inline display math in a paragraph.
+  * **Inside math:** blank lines do not end the math, and Markdown is raw (`- `, `+ `, `* `, `1. `, `# `, `> `, `=`, `---`, fences, link definitions, HTML).
+  * **After paragraph text:** `$$` interrupts the paragraph and opens a block, like a code fence.
+  * **Unclosed** at top level: the math runs to the end of the document and is marked unclosed.
+  * **Containers bound math:** lines need the list or quote prefix or indent. A lazy line ends the container, and the math with it, unclosed.
+  * **Escapes:** `\$$` never opens or closes.
+  * **Dollar runs:** an opener or closer is exactly `$$`, with no `$` on either side. `$$$$` alone is an empty block.
+  * **After a closed block:** `---` is a thematic break, not a setext underline.
+* **Link labels** may contain inline spans (emphasis, code, math); the inline scanner recognises them inside the label.
 * **Syntax vs meaning:** `strata-parse` reports tokens with their raw argument text and byte ranges. Dates, intervals and repeat rules are validated and interpreted in `strata-vault`, so an invalid token is a vault-level diagnostic, never a parse failure.
 * **Tags:** an inline `#tag` is letters, digits, combining marks, `_`, `-`, `/`, and must contain at least one letter (`#1`, `#2024`, `#-` are not tags). Tag names are NFC-normalized (NFD and NFC `#café` are the same tag); byte ranges still cover the source. Frontmatter scalar `tags:` split on commas and whitespace (`tags: a, b` and `tags: a b` → `a`, `b`); list forms give one tag per item.
 * **Reference-style links** (`[text][ref]`) are not recognised in MVP; only inline links count for backlinks and rename rewrite.
-* **Formal verification of the parser:** the block/gap partition and the incremental reparse splice are proved in Lean, tied to the Rust code by a differential test.
+* **Formal verification of the parser:** the block/gap partition, the incremental reparse splice and per-line state convergence (`reparse == parse`) are proved in Lean, tied to the Rust code by a differential test. Conformance to CommonMark is tested against `pulldown-cmark`, `comrak` and the CommonMark spec examples, not proved. The interim parser (#19) proves termination and exactness under named `pulldown-cmark` laws checked on traces. Its work bound `fed ≤ c·n·(D+1)²` is enforced by tests only (#24).
 * **Repeat units:** `d`, `w`, `m`, `y` with a positive integer count (`@every(2w)`, `@after(1m)`). Month and year steps clamp to the last day of the target month (Jan 31 + 1m = Feb 28/29). Each advance starts from the current date on disk, so a 31st drifts after a short month; no anchor is stored.
 * **Advancing a repeat:** the completion date is always today (passed in, never read from the clock). `@every` steps from `sched` (else `due`); `@after` steps from the completion date. At least one step is always taken, then steps continue one at a time (each month/year step clamps from the previous result, so Jan 31 → Feb 28 → Mar 28) until the date that drives placement is ≥ today. When both dates exist, the new `due` is the new `sched` plus `max(0, old due − old sched)` days, so `new due ≥ new sched ≥ today`: completing a repeating task never lands it in Overdue, and a deferred task whose `sched` passed its `due` is healed. A repeating task with only `due` advances `due`. A repeating task with neither date is advanced from the completion date and written as `sched`.
 * **Upcoming:** all open tasks placed after today, grouped by date, with no horizon.
