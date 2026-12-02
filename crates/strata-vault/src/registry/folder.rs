@@ -223,7 +223,7 @@ pub fn parse_core_config(text: &str) -> CoreConfig {
             in_core = name.eq_ignore_ascii_case("core");
             continue;
         }
-        if !in_core || line.is_empty() || line.starts_with(['#', ';']) {
+        if !in_core {
             continue;
         }
         let (key, value) = match line.split_once('=') {

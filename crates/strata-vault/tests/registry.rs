@@ -1810,12 +1810,17 @@ fn remove_partial_failure() {
             .iter()
             .all(|f| f.source.kind() == io::ErrorKind::PermissionDenied)
     );
-    for failure in &failures {
-        assert!(
-            message.contains(&failure.path.display().to_string()),
-            "{message}"
-        );
-    }
+    let listed: Vec<String> = failures
+        .iter()
+        .map(|f| format!("{}: {}", f.path.display(), f.source))
+        .collect();
+    assert_eq!(
+        message,
+        format!(
+            "vault {both} was removed from the registry, but deleting its folders failed: {}",
+            listed.join("; ")
+        )
+    );
     assert!(!world.on_disk().vaults.contains_key(&both));
 
     let other = make_missing(&world, &mut registry, "w");
@@ -2407,6 +2412,11 @@ fn duplicate_ids_are_corrupt() {
         "{error:?}"
     );
     assert_eq!(fs::read_to_string(&file).unwrap(), duplicated);
+    fs::write(&file, "{\"schema\": 1, \"vaults\": []}").unwrap();
+    assert!(matches!(
+        Registry::load(&file),
+        Err(RegistryError::Corrupt { detail, .. }) if detail.contains("a map of vault ids to entries")
+    ));
     let twice_schema = "{\"schema\": 1, \"schema\": 1, \"vaults\": {}}";
     fs::write(&file, twice_schema).unwrap();
     assert!(matches!(
