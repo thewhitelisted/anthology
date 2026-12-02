@@ -880,6 +880,13 @@ fn block_and_inline_ranges_are_exact() {
   ~ image "a [b [c](d)] e" -> "f"
 "#########,
     );
+    golden(
+        "[a [b] c](d) aaaaaaaa ]]> <![CDATA[ x ]]>",
+        r#########"para "[a [b] c](d) aaaaaaaa ]]> <![CDATA[ x ]]>"
+  ~ link "a [b] c" -> "d"
+  ~ html "<![CDATA[ x ]]>"
+"#########,
+    );
     let doc = parse("[a](<b c> 't')");
     assert_eq!(
         doc.blocks[0].inlines,
