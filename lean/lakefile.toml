@@ -1,0 +1,9 @@
+name = "strata_model"
+defaultTargets = ["StrataModel", "strata-model"]
+
+[[lean_lib]]
+name = "StrataModel"
+
+[[lean_exe]]
+name = "strata-model"
+root = "Main"

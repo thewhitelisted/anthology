@@ -2,3 +2,4 @@
 /tools/check-layering/tests/fixtures/*/Cargo.lock
 .DS_Store
 __pycache__/
+/lean/.lake

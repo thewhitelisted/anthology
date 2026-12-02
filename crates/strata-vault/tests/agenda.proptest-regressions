@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 40d4fc5855bed7353ab899bd1d6847c8b2902df19705bee9208ab713eeb092ed # shrinks to tasks = [Task { state: Open, dates: TaskDates { sched: None, due: None }, repeat: None, priority: None, tags: [], path: "b.md", byte_offset: 0 }, Task { state: Open, dates: TaskDates { sched: None, due: None }, repeat: None, priority: None, tags: [], path: "A.md", byte_offset: 1 }], today = 2026-12-31
+cc 7fdf77995bba78b49d459ee68f34e3e43225cf4e8213492c5f53380613be6853 # shrinks to (tasks, shuffled) = ([Task { state: Open, dates: TaskDates { sched: None, due: None }, repeat: None, priority: Some(High), tags: [], path: "a.md", byte_offset: 0 }, Task { state: Open, dates: TaskDates { sched: None, due: None }, repeat: None, priority: Some(High), tags: [], path: "é.md", byte_offset: 101 }], [Task { state: Open, dates: TaskDates { sched: None, due: None }, repeat: None, priority: Some(High), tags: [], path: "é.md", byte_offset: 101 }, Task { state: Open, dates: TaskDates { sched: None, due: None }, repeat: None, priority: Some(High), tags: [], path: "a.md", byte_offset: 0 }]), today = 2026-12-20

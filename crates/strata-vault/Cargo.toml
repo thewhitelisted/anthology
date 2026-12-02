@@ -7,3 +7,9 @@ license.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+jiff = { version = "1.0.3", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+proptest = "1.12.0"

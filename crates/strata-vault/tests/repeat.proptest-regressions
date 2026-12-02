@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 6aa55bf50453c0029d35e015d8dd75a63f7cd20f830aedf4f1ba7cdba8bcec97 # shrinks to dates = TaskDates { sched: Some(2006-01-01), due: Some(1995-01-01) }, today = 1995-01-01, iv = Interval { count: 1, unit: Day }
+cc 0fa73558356356679ede9614b16413bdf5b57e40ecf4c7dcead118520452e947 # shrinks to (dates, today) = (TaskDates { sched: Some(2061-06-03), due: Some(2059-10-01) }, 2061-06-03), iv = Interval { count: 1, unit: Day }
+cc 51d74745a7d178504660b8c5bed55b5f61dc64e3bab50343966cba3d252211fc # shrinks to sched = 2776-02-29, due = None, today = 2898-11-28, iv = Interval { count: 16, unit: Month }
