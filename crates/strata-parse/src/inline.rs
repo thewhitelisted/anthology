@@ -1,3 +1,4 @@
+#[cfg(test)]
 use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -34,6 +35,7 @@ struct Scanner {
     inactive_below: usize,
     parens: Option<Parens>,
     display_fails_from: Option<usize>,
+    #[cfg(test)]
     steps: Cell<usize>,
     occurrences: HashMap<&'static str, Vec<usize>>,
     code_runs: Option<HashMap<usize, Vec<usize>>>,
@@ -42,10 +44,16 @@ struct Scanner {
 }
 
 pub(crate) fn scan(text: &str, segments: &[Span], tokens: bool) -> Vec<Inline> {
-    scan_counted(text, segments, tokens).0
+    scanned(text, segments, tokens).out
 }
 
+#[cfg(test)]
 fn scan_counted(text: &str, segments: &[Span], tokens: bool) -> (Vec<Inline>, usize) {
+    let scanner = scanned(text, segments, tokens);
+    (scanner.out, scanner.steps.get())
+}
+
+fn scanned(text: &str, segments: &[Span], tokens: bool) -> Scanner {
     let mut chars = Vec::new();
     for (i, seg) in segments.iter().enumerate() {
         if i > 0 {
@@ -72,6 +80,7 @@ fn scan_counted(text: &str, segments: &[Span], tokens: bool) -> (Vec<Inline>, us
         inactive_below: 0,
         parens: None,
         display_fails_from: None,
+        #[cfg(test)]
         steps: Cell::new(0),
         occurrences: HashMap::new(),
         code_runs: None,
@@ -82,7 +91,7 @@ fn scan_counted(text: &str, segments: &[Span], tokens: bool) -> (Vec<Inline>, us
     scanner
         .out
         .sort_by_key(|inline| (inline.span().start, Reverse(inline.span().end)));
-    (scanner.out, scanner.steps.get())
+    scanner
 }
 
 pub(crate) fn is_tag_char(ch: char) -> bool {
@@ -103,8 +112,13 @@ pub(crate) fn normalize_tag(name: &str) -> String {
 }
 
 impl Scanner {
-    fn ch(&self, i: usize) -> Option<char> {
+    fn step(&self) {
+        #[cfg(test)]
         self.steps.set(self.steps.get() + 1);
+    }
+
+    fn ch(&self, i: usize) -> Option<char> {
+        self.step();
         self.chars.get(i).map(|c| c.ch)
     }
 
@@ -506,6 +520,7 @@ impl Scanner {
         let parens = self.parens.get_or_insert_with(|| Parens::new(&self.chars));
         let mut j = start;
         loop {
+            #[cfg(test)]
             self.steps.set(self.steps.get() + 1);
             j = parens.next_special.get(j).copied().unwrap_or(j);
             match self.chars.get(j).map(|c| c.ch) {

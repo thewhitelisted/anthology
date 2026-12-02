@@ -1,8 +1,10 @@
+#[cfg(test)]
 use std::cell::Cell;
 use std::sync::Arc;
 
 use crate::model::Block;
 
+#[cfg(test)]
 thread_local! {
     static NODES_BUILT: Cell<usize> = const { Cell::new(0) };
 }
@@ -48,6 +50,7 @@ fn bytes(t: &Tree) -> usize {
 }
 
 fn node(left: Tree, entry: Entry, right: Tree) -> Tree {
+    #[cfg(test)]
     NODES_BUILT.with(|c| c.set(c.get() + 1));
     Some(Arc::new(Node {
         height: height(&left).max(height(&right)) + 1,
