@@ -1024,6 +1024,37 @@ fn reparse_rebuilds_only_the_blocks_around_a_local_edit() {
     assert_eq!(re.region, Span::new(before, rebuilt));
 }
 
+#[test]
+fn reparse_stays_local_after_frontmatter_and_between_adjacent_blocks() {
+    let paragraphs: String = (0..2000).map(|i| format!("para {i}\n\n")).collect();
+    let headings: String = (0..2000).map(|i| format!("# h {i}\n")).collect();
+    let cases = [
+        format!("---\ntags: [a]\n---\n{paragraphs}"),
+        headings.clone(),
+        format!("---\ntags: [a]\n---\n{headings}"),
+    ];
+    for text in cases {
+        let doc = parse(&text);
+        let at = text.len() / 2;
+        let at = (at..text.len())
+            .find(|&i| text.as_bytes()[i] == b'\n')
+            .unwrap();
+        let new = format!("{}X{}", &text[..at], &text[at..]);
+        let edit = strata_parse::Edit {
+            start: at,
+            old_end: at,
+            new_end: at + 1,
+        };
+        let re = strata_parse::reparse(&doc, &new, edit).unwrap();
+        assert_eq!(re.document, parse(&new));
+        assert!(
+            re.region.start + 40 >= at && re.region.end <= at + 40,
+            "rebuilt {:?} for an edit at {at}",
+            re.region
+        );
+    }
+}
+
 fn one_line(start: usize, end: usize) -> Content {
     Content {
         span: Span::new(start, end),
