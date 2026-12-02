@@ -135,7 +135,8 @@ fn splice_case(rng: &mut Rng) -> Option<Case> {
     let new = format!("{}{}{}", &old[..start], insert, &old[old_end..]);
     let previous = parse(&old);
     let full = parse(&new);
-    if body(&previous.blocks).0 != body(&full.blocks).0 {
+    let previous_blocks = previous.blocks();
+    if body(&previous_blocks).0 != body(&full.blocks()).0 {
         return None;
     }
     let edit = Edit {
@@ -143,12 +144,15 @@ fn splice_case(rng: &mut Rng) -> Option<Case> {
         old_end,
         new_end: start + insert.len(),
     };
-    let (body_start, old_body) = body(&previous.blocks);
-    let (restart, keep) = restart_point(old_body, body_start, edit.start);
+    let (body_start, old_body) = body(&previous_blocks);
+    let skipped = previous_blocks.len() - old_body.len();
+    let (restart, keep) = restart_point(&previous.blocks, skipped, body_start, edit.start);
+    let keep = keep - skipped;
     let fresh: Vec<Block> = BlockParser::new(&new, restart).collect();
     let rust = reparse(&previous, &new, edit).expect("the edit matches both texts");
     assert_eq!(rust.document, full, "{old:?} -> {new:?}");
-    let (_, rust_body) = body(&rust.document.blocks);
+    let rust_blocks = rust.document.blocks();
+    let (_, rust_body) = body(&rust_blocks);
     Some(Case {
         question: format!(
             "S {body_start} {} {} {} {} {}",
@@ -173,11 +177,11 @@ fn document_case(rng: &mut Rng) -> Case {
     }
     let doc = parse(&text);
     let mut question = format!("D {}", doc.len);
-    for b in &doc.blocks {
+    for b in &doc.blocks() {
         write!(question, " {} {}", b.span.start, b.span.end).expect("writing to a String");
     }
     let gaps: Vec<String> = doc
-        .gaps
+        .gaps()
         .iter()
         .map(|g| format!("{} {}", g.start, g.end))
         .collect();
@@ -191,7 +195,7 @@ fn document_case(rng: &mut Rng) -> Case {
 #[test]
 #[ignore = "needs the Lean toolchain; run with --ignored"]
 fn lean_model_matches_rust() {
-    let lean_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lean-parse");
+    let lean_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lean");
     let lake = std::env::var("LAKE").unwrap_or_else(|_| "lake".to_owned());
     let status = Command::new(&lake)
         .arg("build")

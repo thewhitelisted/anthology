@@ -1,3 +1,7 @@
+use std::fmt;
+
+use crate::seq::Blocks;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Span {
     pub start: usize,
@@ -47,12 +51,72 @@ impl Content {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Document {
     pub len: usize,
-    pub blocks: Vec<Block>,
-    pub gaps: Vec<Span>,
+    pub(crate) blocks: Blocks,
     pub diagnostics: Vec<Diagnostic>,
+}
+
+impl Document {
+    pub fn blocks(&self) -> Vec<Block> {
+        self.blocks.iter().map(|b| b.absolute()).collect()
+    }
+
+    pub fn block_count(&self) -> usize {
+        self.blocks.len()
+    }
+
+    pub fn block(&self, index: usize) -> Option<Block> {
+        self.blocks.get(index).map(|b| b.absolute())
+    }
+
+    pub fn block_index_at(&self, pos: usize) -> Option<usize> {
+        self.blocks
+            .starting_at_or_before(pos)
+            .checked_sub(1)
+            .filter(|&i| self.blocks.get(i).is_some_and(|b| pos < b.end()))
+    }
+
+    pub fn gaps(&self) -> Vec<Span> {
+        let mut gaps = Vec::new();
+        let mut pos = 0;
+        for block in self.blocks.iter() {
+            if block.start > pos {
+                gaps.push(Span::new(pos, block.start));
+            }
+            pos = block.end();
+        }
+        if self.len > pos {
+            gaps.push(Span::new(pos, self.len));
+        }
+        gaps
+    }
+}
+
+impl PartialEq for Document {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len
+            && self.diagnostics == other.diagnostics
+            && self.blocks.len() == other.blocks.len()
+            && self
+                .blocks
+                .iter()
+                .zip(other.blocks.iter())
+                .all(|(a, b)| a.start == b.start && a.block == b.block)
+    }
+}
+
+impl Eq for Document {}
+
+impl fmt::Debug for Document {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Document")
+            .field("len", &self.len)
+            .field("blocks", &self.blocks())
+            .field("diagnostics", &self.diagnostics)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

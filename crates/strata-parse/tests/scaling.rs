@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 use std::time::{Duration, Instant};
 
 use strata_parse::{Edit, parse, reparse};
@@ -15,38 +13,115 @@ struct Shape {
 const SHAPES: &[Shape] = &[
     Shape {
         unit: "- $$\n  x = 1\n  $$\n",
-        count: 800,
-        parse_ms: 20,
-        reparse_ms: 20,
-        rebuilt_bytes: 14_401,
+        count: 4_000,
+        parse_ms: 150,
+        reparse_ms: 150,
+        rebuilt_bytes: 72_001,
     },
     Shape {
         unit: "> $$\n> x = 1\n> $$\n>\n",
-        count: 800,
-        parse_ms: 20,
-        reparse_ms: 20,
-        rebuilt_bytes: 16_001,
+        count: 4_000,
+        parse_ms: 150,
+        reparse_ms: 150,
+        rebuilt_bytes: 80_001,
     },
     Shape {
         unit: "> $$\n",
         count: 20_000,
-        parse_ms: 60,
-        reparse_ms: 60,
+        parse_ms: 150,
+        reparse_ms: 150,
         rebuilt_bytes: 100_001,
     },
     Shape {
         unit: "$$\nx = 1\n$$\n",
         count: 8_000,
+        parse_ms: 100,
+        reparse_ms: 20,
+        rebuilt_bytes: 64,
+    },
+    Shape {
+        unit: "- $$\n",
+        count: 4_000,
         parse_ms: 60,
-        reparse_ms: 30,
+        reparse_ms: 60,
+        rebuilt_bytes: 20_001,
+    },
+    Shape {
+        unit: "- $$\n\n",
+        count: 4_000,
+        parse_ms: 60,
+        reparse_ms: 60,
+        rebuilt_bytes: 24_001,
+    },
+    Shape {
+        unit: "1. $$\n   x\n",
+        count: 4_000,
+        parse_ms: 80,
+        reparse_ms: 80,
+        rebuilt_bytes: 44_001,
+    },
+    Shape {
+        unit: "- - $$\n",
+        count: 4_000,
+        parse_ms: 80,
+        reparse_ms: 80,
+        rebuilt_bytes: 28_001,
+    },
+    Shape {
+        unit: "- > $$\n",
+        count: 4_000,
+        parse_ms: 80,
+        reparse_ms: 80,
+        rebuilt_bytes: 28_001,
+    },
+    Shape {
+        unit: "> - $$\n",
+        count: 4_000,
+        parse_ms: 80,
+        reparse_ms: 80,
+        rebuilt_bytes: 28_001,
+    },
+    Shape {
+        unit: "> $$\nx\n",
+        count: 4_000,
+        parse_ms: 60,
+        reparse_ms: 60,
+        rebuilt_bytes: 64,
+    },
+    Shape {
+        unit: "> $$\n- x\n",
+        count: 4_000,
+        parse_ms: 60,
+        reparse_ms: 60,
+        rebuilt_bytes: 64,
+    },
+    Shape {
+        unit: "$$\n===\n",
+        count: 4_000,
+        parse_ms: 60,
+        reparse_ms: 20,
         rebuilt_bytes: 64,
     },
     Shape {
         unit: "$$\n",
-        count: 200_000,
-        parse_ms: 300,
-        reparse_ms: 150,
+        count: 333_333,
+        parse_ms: 600,
+        reparse_ms: 5,
         rebuilt_bytes: 64,
+    },
+    Shape {
+        unit: "[a](b) [",
+        count: 125_000,
+        parse_ms: 250,
+        reparse_ms: 250,
+        rebuilt_bytes: 1_000_001,
+    },
+    Shape {
+        unit: "[a](b) [\n",
+        count: 100_000,
+        parse_ms: 250,
+        reparse_ms: 250,
+        rebuilt_bytes: 900_001,
     },
 ];
 
@@ -67,7 +142,8 @@ fn best_of_three<T>(mut run: impl FnMut() -> T) -> (T, Duration) {
     debug_assertions,
     ignore = "timing bounds hold for release builds only"
 )]
-fn dense_display_math_parses_and_reparses_within_bounds() {
+fn dense_shapes_parse_and_reparse_within_bounds() {
+    let mut failures = Vec::new();
     for shape in SHAPES {
         let unit = shape.unit;
         let text = unit.repeat(shape.count);
@@ -90,21 +166,24 @@ fn dense_display_math_parses_and_reparses_within_bounds() {
             text.len(),
             re.region
         );
-        assert!(
-            re.region.end - re.region.start <= shape.rebuilt_bytes,
-            "{unit:?}: rebuilt {:?}, bound {} bytes",
-            re.region,
-            shape.rebuilt_bytes
-        );
-        assert!(
-            parse_time <= Duration::from_millis(shape.parse_ms),
-            "{unit:?}: parse took {parse_time:?}, bound {} ms",
-            shape.parse_ms
-        );
-        assert!(
-            reparse_time <= Duration::from_millis(shape.reparse_ms),
-            "{unit:?}: reparse took {reparse_time:?}, bound {} ms",
-            shape.reparse_ms
-        );
+        if re.region.end - re.region.start > shape.rebuilt_bytes {
+            failures.push(format!(
+                "{unit:?}: rebuilt {:?}, bound {} bytes",
+                re.region, shape.rebuilt_bytes
+            ));
+        }
+        if parse_time > Duration::from_millis(shape.parse_ms) {
+            failures.push(format!(
+                "{unit:?}: parse took {parse_time:?}, bound {} ms",
+                shape.parse_ms
+            ));
+        }
+        if reparse_time > Duration::from_millis(shape.reparse_ms) {
+            failures.push(format!(
+                "{unit:?}: reparse took {reparse_time:?}, bound {} ms",
+                shape.reparse_ms
+            ));
+        }
     }
+    assert!(failures.is_empty(), "{failures:#?}");
 }

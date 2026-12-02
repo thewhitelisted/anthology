@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 mod support;
 
 use proptest::prelude::*;

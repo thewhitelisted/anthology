@@ -134,8 +134,8 @@ fn input_space_examples_hold_invariants_and_reparse_exactly() {
 fn empty_and_blank_input() {
     golden("", "");
     let doc = parse("\n\n  \n");
-    assert!(doc.blocks.is_empty());
-    assert_eq!(doc.gaps, [Span::new(0, 5)]);
+    assert!(doc.blocks().is_empty());
+    assert_eq!(doc.gaps(), [Span::new(0, 5)]);
 }
 
 #[test]
@@ -172,7 +172,7 @@ rule "___"
 "#########,
     );
     let doc = parse("a\nb\n\n\n***\n");
-    assert_eq!(doc.gaps, [Span::new(4, 6)]);
+    assert_eq!(doc.gaps(), [Span::new(4, 6)]);
 }
 
 #[test]
@@ -683,8 +683,8 @@ fn link_destinations_and_titles() {
 "#########,
     );
     let nested = |n: usize| format!("[a](x{}{})", "(".repeat(n), ")".repeat(n + 1));
-    assert_eq!(parse(&nested(32)).blocks[0].inlines.len(), 1);
-    assert!(parse(&nested(33)).blocks[0].inlines.is_empty());
+    assert_eq!(parse(&nested(32)).blocks()[0].inlines.len(), 1);
+    assert!(parse(&nested(33)).blocks()[0].inlines.is_empty());
 }
 
 #[test]
@@ -834,7 +834,7 @@ fence info=- "code" "```\r\ncode\r\n```\r\n"
 "#########,
     );
     let doc = parse("a\r\n\r\nb");
-    assert_eq!(doc.gaps, [Span::new(3, 5)]);
+    assert_eq!(doc.gaps(), [Span::new(3, 5)]);
 }
 
 #[test]
@@ -861,7 +861,7 @@ fn unicode_spans_are_on_char_boundaries() {
 "#########,
     );
     let doc = parse(text);
-    let Inline::Tag { span, name, .. } = doc.blocks[0].inlines[0].clone() else {
+    let Inline::Tag { span, name, .. } = doc.blocks()[0].inlines[0].clone() else {
         panic!("expected tag");
     };
     assert_eq!((span, name), (Span::new(3, 6), Span::new(4, 6)));
@@ -871,7 +871,7 @@ fn unicode_spans_are_on_char_boundaries() {
 fn block_and_inline_ranges_are_exact() {
     let text = "- [x] a @due(d)\n";
     let doc = parse(text);
-    let list = &doc.blocks[0];
+    let list = &doc.blocks()[0];
     assert_eq!(list.span, Span::new(0, 16));
     let item = &list.children[0];
     let BlockKind::ListItem(li) = &item.kind else {
@@ -888,7 +888,7 @@ fn block_and_inline_ranges_are_exact() {
         }]
     );
     let text = "x $a$ $$b$$ `c`";
-    let inlines = &parse(text).blocks[0].inlines;
+    let inlines = &parse(text).blocks()[0].inlines;
     assert_eq!(
         inlines,
         &[
@@ -910,7 +910,7 @@ fn block_and_inline_ranges_are_exact() {
     );
     let doc = parse("## h ##\n");
     assert_eq!(
-        doc.blocks[0].kind,
+        doc.blocks()[0].kind,
         BlockKind::Heading {
             level: 2,
             content: one_line(3, 4)
@@ -918,7 +918,7 @@ fn block_and_inline_ranges_are_exact() {
     );
     let doc = parse("x ![a](b)");
     assert_eq!(
-        doc.blocks[0].inlines,
+        doc.blocks()[0].inlines,
         [Inline::Link {
             span: Span::new(2, 9),
             image: true,
@@ -944,7 +944,7 @@ fn block_and_inline_ranges_are_exact() {
     );
     let doc = parse("[a](<b c> 't')");
     assert_eq!(
-        doc.blocks[0].inlines,
+        doc.blocks()[0].inlines,
         [Inline::Link {
             span: Span::new(0, 14),
             image: false,
@@ -1023,7 +1023,7 @@ fn reparse_reuses_blocks_after_the_edit() {
     };
     let re = strata_parse::reparse(&doc, new, edit).unwrap();
     assert_eq!(re.document, parse(new));
-    assert_eq!(re.document.blocks.last().unwrap().span, Span::new(26, 34));
+    assert_eq!(re.document.blocks().last().unwrap().span, Span::new(26, 34));
     assert_eq!(re.region, Span::new(0, 15));
 }
 
@@ -1038,7 +1038,7 @@ fn reparse_after_link_definitions_keeps_the_paragraph_they_open() {
     };
     let re = strata_parse::reparse(&parse(old), new, edit).unwrap();
     assert_eq!(re.document, parse(new));
-    let spans: Vec<Span> = re.document.blocks.iter().map(|b| b.span).collect();
+    let spans: Vec<Span> = re.document.blocks().iter().map(|b| b.span).collect();
     assert_eq!(spans, [Span::new(0, 8), Span::new(8, 12)]);
     assert_eq!(re.region, Span::new(0, 12));
 }
@@ -1116,7 +1116,7 @@ fn nesting_beyond_the_limit_becomes_one_marked_block() {
     let text = format!("{} x #t\n\npara", ">".repeat(strata_parse::MAX_NESTING + 5));
     let doc = strata_parse::parse(&text);
     support::check_invariants(&text, &doc).unwrap();
-    let mut node = &doc.blocks[0];
+    let mut node = &doc.blocks()[0];
     let mut quotes = 0;
     while node.kind == strata_parse::BlockKind::BlockQuote {
         quotes += 1;
@@ -1126,15 +1126,15 @@ fn nesting_beyond_the_limit_becomes_one_marked_block() {
     assert_eq!(node.kind, strata_parse::BlockKind::NestingLimit);
     assert_eq!(node.span.slice(&text), Some(">>>>> x #t\n"));
     assert!(node.children.is_empty() && node.inlines.is_empty());
-    assert_eq!(doc.blocks[1].kind, strata_parse::BlockKind::Paragraph);
+    assert_eq!(doc.blocks()[1].kind, strata_parse::BlockKind::Paragraph);
 
     let prefix = ">".repeat(strata_parse::MAX_NESTING);
     let hidden = format!("{prefix}>> - a\n{prefix}>>   ***\n{prefix}>> b $x$\n");
     let text = format!("{hidden}\nafter #t\n");
     let doc = strata_parse::parse(&text);
     support::check_invariants(&text, &doc).unwrap();
-    assert_eq!(doc.blocks.len(), 2);
-    let mut node = &doc.blocks[0];
+    assert_eq!(doc.blocks().len(), 2);
+    let mut node = &doc.blocks()[0];
     for _ in 0..strata_parse::MAX_NESTING {
         assert_eq!(node.kind, strata_parse::BlockKind::BlockQuote);
         assert_eq!(node.children.len(), 1);
@@ -1153,7 +1153,7 @@ fn nesting_beyond_the_limit_becomes_one_marked_block() {
 
     let at_limit = format!("{} x", ">".repeat(strata_parse::MAX_NESTING - 1));
     let doc = strata_parse::parse(&at_limit);
-    let mut node = &doc.blocks[0];
+    let mut node = &doc.blocks()[0];
     while let Some(child) = node.children.first() {
         node = child;
     }
@@ -1254,7 +1254,7 @@ fn content_lines_exclude_container_prefixes() {
     ];
     for &(text, joined, lines) in cases {
         let doc = parse(text);
-        let content = first_content(&doc.blocks).unwrap_or_else(|| panic!("{text:?}"));
+        let content = first_content(&doc.blocks()).unwrap_or_else(|| panic!("{text:?}"));
         assert_eq!(content.text(text).as_deref(), Some(joined), "{text:?}");
         let expected: Vec<Span> = lines.iter().map(|&(a, b)| Span::new(a, b)).collect();
         assert_eq!(content.lines, expected, "{text:?}");
@@ -1290,7 +1290,7 @@ fn code_block_spans_end_after_their_last_line_ending_in_every_container() {
     ];
     for &(text, expected) in cases {
         let mut spans = Vec::new();
-        code_block_spans(&parse(text).blocks, &mut spans);
+        code_block_spans(&parse(text).blocks(), &mut spans);
         let expected: Vec<Span> = expected.iter().map(|&(a, b)| Span::new(a, b)).collect();
         assert_eq!(spans, expected, "{text:?}");
         check(text);
@@ -1299,7 +1299,7 @@ fn code_block_spans_end_after_their_last_line_ending_in_every_container() {
 
 fn tag_names(text: &str) -> Vec<(String, Span)> {
     parse(text)
-        .blocks
+        .blocks()
         .iter()
         .flat_map(|b| b.inlines.clone())
         .filter_map(|i| match i {
@@ -1337,7 +1337,7 @@ fn tag_names_are_nfc_while_spans_cover_source_bytes() {
     assert_eq!(&nfd[1..7], "cafe\u{301}");
     assert_eq!(composed[0].1, Span::new(1, 6));
     let fm = parse("---\ntags: [\"cafe\u{301}\", caf\u{e9}]\n---\n");
-    let BlockKind::Frontmatter(fm) = &fm.blocks[0].kind else {
+    let BlockKind::Frontmatter(fm) = &fm.blocks()[0].kind else {
         panic!("expected frontmatter");
     };
     assert_eq!(fm.tags, ["caf\u{e9}", "caf\u{e9}"]);
@@ -1352,4 +1352,18 @@ fn yaml_diagnostics_point_into_the_document() {
     let text = "---\r\n\r\na: [\r\n---\r\n";
     let message = &parse(text).diagnostics[0].message;
     assert!(message.ends_with("at byte 13 line 4 column 1"), "{message}");
+}
+
+#[test]
+fn frontmatter_appears_and_disappears_through_edits_below_the_first_line() {
+    let open = "---\ntags: a\n\nbody\n\n- x\n";
+    let closed = "---\ntags: a\n---\nbody\n\n- x\n";
+    support::check_incremental(open, 11, 12, "\n---\n").unwrap();
+    support::check_incremental(closed, 11, 16, "\n\n").unwrap();
+    let longer = format!("{open}more\n");
+    support::check_incremental(&longer, longer.len(), longer.len(), "---\n").unwrap();
+    assert!(matches!(
+        parse(closed).blocks()[0].kind,
+        BlockKind::Frontmatter(_)
+    ));
 }

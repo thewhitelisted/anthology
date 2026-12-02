@@ -104,7 +104,7 @@ fn block(text: &str, b: &Block, depth: usize, out: &mut String) {
 
 pub fn render(text: &str, doc: &Document) -> String {
     let mut out = String::new();
-    for b in &doc.blocks {
+    for b in &doc.blocks() {
         block(text, b, 0, &mut out);
     }
     for d in &doc.diagnostics {
@@ -266,8 +266,8 @@ pub fn check_invariants(text: &str, doc: &Document) -> Result<(), String> {
     if doc.len != text.len() {
         return Err(format!("len {} != {}", doc.len, text.len()));
     }
-    let mut pieces: Vec<(Span, bool)> = doc.blocks.iter().map(|b| (b.span, true)).collect();
-    pieces.extend(doc.gaps.iter().map(|g| (*g, false)));
+    let mut pieces: Vec<(Span, bool)> = doc.blocks().iter().map(|b| (b.span, true)).collect();
+    pieces.extend(doc.gaps().iter().map(|g| (*g, false)));
     pieces.sort_by_key(|(s, _)| (s.start, s.end));
     let mut pos = 0;
     for (span, is_block) in &pieces {
@@ -291,7 +291,7 @@ pub fn check_invariants(text: &str, doc: &Document) -> Result<(), String> {
     if pos != text.len() {
         return Err(format!("partition ends at {pos}, len {}", text.len()));
     }
-    for b in &doc.blocks {
+    for b in &doc.blocks() {
         check_block(text, b)?;
     }
     for d in &doc.diagnostics {

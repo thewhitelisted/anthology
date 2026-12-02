@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
@@ -7,6 +7,8 @@ use crate::lines::{content_end, is_blank, line_start, lines, next_line_start};
 use crate::model::{Block, BlockKind, Content, ListItem, Span, Task, TaskState};
 
 const INITIAL_WINDOW: usize = 16 * 1024;
+
+const MAX_FIXES_PER_OPENER: u8 = 4;
 
 pub const MAX_NESTING: usize = 64;
 
@@ -33,6 +35,7 @@ struct Raw {
     code_end: Option<usize>,
     lines: Vec<Span>,
     open_paragraph: bool,
+    synthetic: bool,
 }
 
 impl Raw {
@@ -45,6 +48,7 @@ impl Raw {
             code_end: None,
             lines: Vec::new(),
             open_paragraph: false,
+            synthetic: false,
         }
     }
 }
@@ -205,18 +209,41 @@ struct Audit {
     seen: Vec<usize>,
 }
 
-pub(crate) const SPECULATIVE_ROUNDS: usize = 8;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Opener {
+    line: usize,
+    marker_start: usize,
+    marker_end: usize,
+    item: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Frontier {
+    at: usize,
+    stack: Vec<Opener>,
+    content: usize,
+    top_level: bool,
+}
+
+struct Leaf {
+    start: usize,
+    end: usize,
+    paragraph: bool,
+    path: Vec<usize>,
+}
 
 pub(crate) struct BlockParser<'a> {
     src: &'a str,
     pos: usize,
     window: usize,
-    speculative_rounds: usize,
+    sequential: bool,
     masks: BTreeMap<usize, Mask>,
     inert: BTreeSet<usize>,
+    fixes: HashMap<usize, u8>,
     no_closer_from: Option<usize>,
     ready: VecDeque<Block>,
     parsed: usize,
+    fallbacks: usize,
 }
 
 fn skip_spaces(src: &str, mut i: usize) -> usize {
@@ -227,12 +254,94 @@ fn skip_spaces(src: &str, mut i: usize) -> usize {
     i
 }
 
+fn relocate(nodes: &mut Vec<Raw>, anchor: usize, at: usize) {
+    let place = |p: usize| if p < anchor { at } else { at + (p - anchor) };
+    nodes.retain(|node| {
+        node.start >= anchor
+            || matches!(
+                node.kind,
+                RawKind::BlockQuote | RawKind::Item | RawKind::List(_)
+            )
+    });
+    for node in nodes.iter_mut() {
+        node.synthetic = node.start < anchor;
+        node.start = place(node.start);
+        node.end = place(node.end);
+        node.code_end = node.code_end.map(place);
+        for line in &mut node.lines {
+            *line = Span::new(place(line.start), place(line.end));
+        }
+        relocate(&mut node.children, anchor, at);
+    }
+}
+
 fn skip_prefix(src: &str, mut i: usize) -> usize {
     let bytes = src.as_bytes();
-    while i < bytes.len() && matches!(bytes[i], b' ' | b'\t' | b'>') {
+    while bytes
+        .get(i)
+        .is_some_and(|b| matches!(b, b' ' | b'\t' | b'>'))
+    {
         i += 1;
     }
     i
+}
+
+fn markers_only(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    loop {
+        while bytes
+            .get(i)
+            .is_some_and(|b| matches!(b, b' ' | b'\t' | b'>' | b'\r' | b'\n'))
+        {
+            i += 1;
+        }
+        let mut j = i;
+        while bytes.get(j).is_some_and(u8::is_ascii_digit) {
+            j += 1;
+        }
+        let marker = match bytes.get(j) {
+            Some(b'.' | b')') if j > i => j + 1,
+            Some(b'-' | b'+' | b'*') if j == i => j + 1,
+            None => return true,
+            _ => return false,
+        };
+        if !bytes
+            .get(marker)
+            .is_none_or(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+        {
+            return false;
+        }
+        i = marker;
+    }
+}
+
+fn path_to(mut nodes: &[Raw], at: usize) -> Vec<usize> {
+    let mut path = Vec::new();
+    while let Some(i) = nodes.iter().position(|n| n.start <= at && at < n.end) {
+        path.push(i);
+        nodes = &nodes[i].children;
+    }
+    path
+}
+
+fn collect_leaves(nodes: &[Raw], path: &mut Vec<usize>, out: &mut Vec<Leaf>) {
+    for (i, node) in nodes.iter().enumerate() {
+        path.push(i);
+        if node.children.is_empty() {
+            if !node.synthetic {
+                out.push(Leaf {
+                    start: node.start,
+                    end: node.end,
+                    paragraph: node.kind == RawKind::Paragraph,
+                    path: path.clone(),
+                });
+            }
+        } else {
+            collect_leaves(&node.children, path, out);
+        }
+        path.pop();
+    }
 }
 
 fn last_leaf(mut node: &Raw) -> &Raw {
@@ -253,31 +362,38 @@ fn trim_eol(src: &str, line: Span) -> Span {
 
 impl<'a> BlockParser<'a> {
     pub(crate) fn new(src: &'a str, start: usize) -> Self {
-        Self::with_settings(src, start, INITIAL_WINDOW, SPECULATIVE_ROUNDS)
+        Self::with_settings(src, start, INITIAL_WINDOW, false)
     }
 
     pub(crate) fn with_settings(
         src: &'a str,
         start: usize,
         window: usize,
-        speculative_rounds: usize,
+        sequential: bool,
     ) -> Self {
         Self {
             src,
             pos: start,
             window: window.max(1),
-            speculative_rounds,
+            sequential,
             masks: BTreeMap::new(),
             inert: BTreeSet::new(),
+            fixes: HashMap::new(),
             no_closer_from: None,
             ready: VecDeque::new(),
             parsed: 0,
+            fallbacks: 0,
         }
     }
 
     #[cfg(test)]
     pub(crate) fn parsed_bytes(&self) -> usize {
         self.parsed
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fallbacks(&self) -> usize {
+        self.fallbacks
     }
 
     fn shadow(&self, start: usize, end: usize) -> String {
@@ -390,7 +506,7 @@ impl<'a> BlockParser<'a> {
         }
     }
 
-    fn audit(&mut self, roots: &[Raw], complete: usize, end: usize) -> Audit {
+    fn audit(&mut self, roots: &[Raw], complete: usize, from: usize, end: usize) -> Audit {
         let mut audit = Audit {
             problems: Vec::new(),
             boundary: None,
@@ -398,7 +514,7 @@ impl<'a> BlockParser<'a> {
         };
         self.audit_nodes(roots, Some(complete), &mut audit);
         audit.seen.sort_unstable();
-        for &at in self.masks.range(self.pos..end).map(|(at, _)| at) {
+        for &at in self.masks.range(from..end).map(|(at, _)| at) {
             if audit.seen.binary_search(&at).is_err() {
                 audit.problems.push(Problem {
                     at,
@@ -430,6 +546,16 @@ impl<'a> BlockParser<'a> {
     }
 
     fn apply(&mut self, problem: Problem) -> bool {
+        let count = self.fixes.entry(problem.at).or_insert(0);
+        *count = count.saturating_add(1);
+        let problem = if *count > MAX_FIXES_PER_OPENER {
+            Problem {
+                at: problem.at,
+                fix: Fix::Inert,
+            }
+        } else {
+            problem
+        };
         let applied = self.change(problem);
         if applied {
             self.inert.split_off(&(problem.at + 1));
@@ -470,41 +596,8 @@ impl<'a> BlockParser<'a> {
         }
     }
 
-    fn speculate_chain(&mut self, mut at: usize) {
-        while let Some(close) = self.masks.get(&at).and_then(|mask| mask.close) {
-            let line = next_line_start(self.src, close);
-            let next = skip_prefix(self.src, line);
-            if next >= content_end(self.src, line)
-                || self.masks.contains_key(&next)
-                || self.masked_region_contains(next)
-            {
-                return;
-            }
-            match self.opening(next) {
-                Some(mask) => self.insert_mask(next, mask),
-                None => return,
-            }
-            at = next;
-        }
-    }
-
-    fn settle(&mut self, roots: &[Raw], complete: usize, end: usize, round: usize) -> bool {
-        let audit = self.audit(roots, complete, end);
-        if round < self.speculative_rounds {
-            let mut changed = false;
-            for problem in audit.problems.iter().filter(|p| p.fix != Fix::Add) {
-                changed |= self.apply(*problem);
-            }
-            for problem in audit.problems.iter().filter(|p| p.fix == Fix::Add) {
-                if self.apply(*problem) {
-                    changed = true;
-                    self.speculate_chain(problem.at);
-                }
-            }
-            if changed {
-                return true;
-            }
-        }
+    fn settle(&mut self, roots: &[Raw], complete: usize, end: usize) -> bool {
+        let audit = self.audit(roots, complete, self.pos, end);
         let settled_end = roots
             .get(complete)
             .map_or(end, |next| line_start(self.src, next.start));
@@ -528,7 +621,35 @@ impl<'a> BlockParser<'a> {
     }
 
     fn fill(&mut self) {
-        let mut round = 0;
+        if self.sequential {
+            self.fill_sequentially();
+            return;
+        }
+        let target = self.pos.saturating_add(self.window);
+        let Some(upto) = self.decide(target) else {
+            self.fallbacks += 1;
+            self.fill_sequentially();
+            return;
+        };
+        let end = if upto < self.src.len() {
+            next_line_start(self.src, upto)
+        } else {
+            upto
+        };
+        let shadow = self.shadow(self.pos, end);
+        self.parsed += shadow.len();
+        let roots = raw_tree(&shadow, self.pos);
+        let complete = roots.partition_point(|root| root.start < upto);
+        let audit = self.audit(&roots, complete, self.pos, upto);
+        if audit.problems.iter().any(|p| p.at < upto) {
+            self.fallbacks += 1;
+            self.fill_sequentially();
+            return;
+        }
+        self.commit(&roots[..complete], upto, true);
+    }
+
+    fn fill_sequentially(&mut self) {
         loop {
             let end = self.window_end();
             let shadow = self.shadow(self.pos, end);
@@ -544,19 +665,273 @@ impl<'a> BlockParser<'a> {
                 self.window = self.window.saturating_mul(2);
                 continue;
             }
-            if self.settle(&roots, complete, end, round) {
-                round += 1;
+            if self.settle(&roots, complete, end) {
                 continue;
             }
             let upto = roots
                 .get(complete)
                 .map_or(self.src.len(), |next| line_start(self.src, next.start));
-            self.commit(&roots[..complete], upto);
+            self.commit(&roots[..complete], upto, false);
             return;
         }
     }
 
-    fn commit(&mut self, roots: &[Raw], upto: usize) {
+    fn decide(&mut self, target: usize) -> Option<usize> {
+        let len = self.src.len();
+        let mut frontier = Frontier {
+            at: self.pos,
+            stack: Vec::new(),
+            content: self.pos,
+            top_level: true,
+        };
+        let mut width = 0usize;
+        let mut last_fix = self.pos;
+        while frontier.at < len {
+            let r = frontier.at;
+            let two_lines = next_line_start(self.src, next_line_start(self.src, r));
+            let end = if r.saturating_add(width) >= len {
+                len
+            } else {
+                next_line_start(self.src, r + width).max(two_lines)
+            };
+            let mut text = self.synthetic(&frontier);
+            let anchor = text.len();
+            text.push_str(&self.shadow(r, end));
+            self.parsed += text.len();
+            let mut roots = raw_tree(&text, 0);
+            relocate(&mut roots, anchor, r);
+            let mut leaves = Vec::new();
+            collect_leaves(&roots, &mut Vec::new(), &mut leaves);
+            let at_eof = end == len;
+            let settled = match leaves.last() {
+                Some(last) if !at_eof => line_start(self.src, last.start),
+                _ => len,
+            };
+            let audit = self.audit(&roots, roots.len(), r, end);
+            let problem = audit
+                .problems
+                .iter()
+                .copied()
+                .filter(|p| p.at < settled || matches!(p.fix, Fix::Remove | Fix::Inert | Fix::Add))
+                .min();
+            if let Some(problem) = problem {
+                if problem.at < last_fix {
+                    return None;
+                }
+                last_fix = problem.at;
+                let containing = leaves.partition_point(|leaf| leaf.start <= problem.at);
+                let candidate = match problem.fix {
+                    Fix::Remove => containing.checked_sub(2),
+                    _ => containing.checked_sub(1),
+                };
+                let restart = match candidate {
+                    Some(i) => self.restart_at(&roots, &leaves, i, &frontier)?,
+                    None => frontier.clone(),
+                };
+                if !self.apply(problem) {
+                    return None;
+                }
+                frontier = restart;
+                if frontier.top_level && frontier.at >= target {
+                    return Some(frontier.at);
+                }
+                width = (end - r) / 2;
+                continue;
+            }
+            if at_eof {
+                return Some(len);
+            }
+            if let Some(i) = leaves.len().checked_sub(1) {
+                let next = self.restart_at(&roots, &leaves, i, &frontier)?;
+                if next.at > r {
+                    frontier = next;
+                    if frontier.top_level && frontier.at >= target {
+                        return Some(frontier.at);
+                    }
+                }
+            }
+            width = (end - r).saturating_mul(2);
+        }
+        Some(len)
+    }
+
+    fn restart_at(
+        &self,
+        roots: &[Raw],
+        leaves: &[Leaf],
+        mut i: usize,
+        current: &Frontier,
+    ) -> Option<Frontier> {
+        let r = current.at;
+        'leaves: loop {
+            let leaf_line = line_start(self.src, leaves[i].start);
+            let mut line = leaf_line;
+            while line > r {
+                let previous = line_start(self.src, line - 1);
+                let covering = i.checked_sub(1).filter(|&p| leaves[p].end > previous);
+                if let Some(p) = covering.filter(|&p| leaves[p].paragraph && line == leaf_line) {
+                    i = p;
+                    continue 'leaves;
+                }
+                if covering.is_some() || markers_only(&self.src[previous..line]) {
+                    if line == leaf_line {
+                        return self.frontier_at(roots, &leaves[i].path, line, current);
+                    }
+                    return match self.src[line..content_end(self.src, line)].find('[') {
+                        Some(offset) => {
+                            self.frontier_at(roots, &path_to(roots, line + offset), line, current)
+                        }
+                        None => Some(current.clone()),
+                    };
+                }
+                line = previous;
+            }
+            return Some(current.clone());
+        }
+    }
+
+    fn frontier_at(
+        &self,
+        roots: &[Raw],
+        path: &[usize],
+        line: usize,
+        current: &Frontier,
+    ) -> Option<Frontier> {
+        let mut stack = Vec::new();
+        let mut content = None;
+        let mut nodes = roots;
+        let mut inherited = 0;
+        for &index in path {
+            let node = nodes.get(index)?;
+            let opened = line_start(self.src, node.start);
+            let container = matches!(node.kind, RawKind::BlockQuote | RawKind::Item);
+            if node.synthetic {
+                if container {
+                    let opener = *current.stack.get(inherited)?;
+                    if opener.item != (node.kind == RawKind::Item) {
+                        return None;
+                    }
+                    stack.push(opener);
+                    inherited += 1;
+                }
+            } else if opened < line {
+                if container {
+                    stack.push(self.opener(node)?);
+                }
+            } else {
+                if opened == line {
+                    content = Some(skip_spaces(self.src, node.start));
+                }
+                break;
+            }
+            nodes = &node.children;
+        }
+        let content = match content {
+            Some(content) => content,
+            None => line + self.src[line..content_end(self.src, line)].find('[')?,
+        };
+        let top_level = path.first().is_none_or(|&i| {
+            roots
+                .get(i)
+                .is_some_and(|root| !root.synthetic && line_start(self.src, root.start) == line)
+        });
+        Some(Frontier {
+            at: line,
+            stack,
+            content,
+            top_level,
+        })
+    }
+
+    fn opener(&self, node: &Raw) -> Option<Opener> {
+        let bytes = self.src.as_bytes();
+        let item = node.kind == RawKind::Item;
+        let marker_start = if item {
+            skip_prefix(self.src, node.start)
+        } else {
+            skip_spaces(self.src, node.start)
+        };
+
+        let marker_end = if item {
+            let mut j = marker_start;
+            while bytes.get(j).is_some_and(u8::is_ascii_digit) {
+                j += 1;
+            }
+            match bytes.get(j) {
+                Some(b'.' | b')') if j > marker_start => j + 1,
+                Some(b'-' | b'+' | b'*') if j == marker_start => j + 1,
+                _ => return None,
+            }
+        } else if bytes.get(marker_start) == Some(&b'>') {
+            marker_start + 1
+        } else {
+            return None;
+        };
+        Some(Opener {
+            line: line_start(self.src, node.start),
+            marker_start,
+            marker_end,
+            item,
+        })
+    }
+
+    fn synthetic(&self, frontier: &Frontier) -> String {
+        let src = self.src;
+        let stack = &frontier.stack;
+        let mut out = String::new();
+        let mut i = 0;
+        while i < stack.len() {
+            let mut j = i;
+            while j + 1 < stack.len() && stack[j + 1].line == stack[i].line {
+                j += 1;
+            }
+            let opener = stack[j];
+            out.push_str(&src[opener.line..opener.marker_end]);
+            out.push_str(&self.tail(opener));
+            out.push('\n');
+            let separator = match stack.get(j + 1) {
+                Some(next) => &src[next.line..next.marker_start],
+                None => &src[frontier.at..frontier.content],
+            };
+            out.push_str(separator);
+            out.push('\n');
+            i = j + 1;
+        }
+        out
+    }
+
+    fn tail(&self, opener: Opener) -> String {
+        if !opener.item {
+            return " z".into();
+        }
+        let bytes = self.src.as_bytes();
+        let mut column = 0;
+        for &b in &bytes[opener.line..opener.marker_end] {
+            column = if b == b'\t' {
+                column / 4 * 4 + 4
+            } else {
+                column + 1
+            };
+        }
+        let start = column;
+        let mut j = opener.marker_end;
+        while let Some(&b) = bytes.get(j).filter(|&&b| b == b' ' || b == b'\t') {
+            column = if b == b'\t' {
+                column / 4 * 4 + 4
+            } else {
+                column + 1
+            };
+            j += 1;
+        }
+        let blank = j >= content_end(self.src, opener.marker_end);
+        if blank || column - start >= 5 {
+            " z".into()
+        } else {
+            format!("{}z", &self.src[opener.marker_end..j])
+        }
+    }
+
+    fn commit(&mut self, roots: &[Raw], upto: usize, exact: bool) {
         for root in roots {
             let start = line_start(self.src, root.start).max(self.pos);
             self.holes(self.pos, start);
@@ -568,7 +943,7 @@ impl<'a> BlockParser<'a> {
             self.pos = end;
         }
         let mut upto = upto;
-        while upto > self.pos && upto < self.src.len() {
+        while !exact && upto > self.pos && upto < self.src.len() {
             let previous = line_start(self.src, upto - 1);
             if is_blank(&self.src[previous..upto]) {
                 break;
@@ -841,7 +1216,7 @@ fn fenced(src: &str, raw: &Raw) -> Block {
     }
     let info = (info_end > info_start).then(|| Span::new(info_start, info_end));
     let content_start = next_line_start(src, raw.start).min(raw.end);
-    let end = if content_end(src, raw.end) == raw.end {
+    let end = if content_end(src, raw.end) == raw.end && line_start(src, raw.end) < raw.end {
         next_line_start(src, raw.end)
     } else {
         raw.end
@@ -873,14 +1248,46 @@ mod tests {
         "$$", "$$", "$", "\\", "`", "```", "~~~", "---", "- ", "- [ ] ", "1. ", "2) ", "> ", ">",
         "<?", "?>", "?", "<div>", "[a]: /u", "\"t\"", "#", "# ", "a", "b c", "    ", "\t", " ",
         "\n", "\n", "\n", "\n\n", "\r\n", "\r", "é", "> $$", "- $$", "  $$", "$$ x $$", "$$\n",
+        "===", "- - $$", "> - $$", "- > $$", "1. $$", "   ",
     ];
 
+    const PREFIXES: &[&str] = &[
+        "", "", "- ", "> ", "1. ", "  ", "   ", "    ", "- - ", "> - ", "- > ", "> > ", ">", "\t",
+        "-\t", "10) ", "* ", "+ ",
+    ];
+
+    const BODIES: &[&str] = &[
+        "$$", "$$", "$$", "x", "$$ x", "x $$", "===", "---", "", "```", "~~~", "- x", "> x",
+        "<div>", "[a]: /u", "$$ $$", "?>", "# h",
+    ];
+
+    const MAX_FED_PER_BYTE: usize = 12;
+
     fn sequential(text: &str) -> Vec<crate::Block> {
-        BlockParser::with_settings(text, 0, usize::MAX, 0).collect()
+        BlockParser::with_settings(text, 0, usize::MAX, true).collect()
+    }
+
+    fn restarting(text: &str, window: usize) -> (Vec<crate::Block>, usize, usize) {
+        let mut parser = BlockParser::with_settings(text, 0, window, false);
+        let blocks: Vec<crate::Block> = parser.by_ref().collect();
+        (blocks, parser.parsed_bytes(), parser.fallbacks())
     }
 
     fn blocks(text: &str, window: usize) -> Vec<crate::Block> {
-        BlockParser::with_settings(text, 0, window, super::SPECULATIVE_ROUNDS).collect()
+        restarting(text, window).0
+    }
+
+    fn container_mix() -> impl Strategy<Value = String> {
+        prop::collection::vec(
+            (prop::sample::select(PREFIXES), prop::sample::select(BODIES)),
+            1..24,
+        )
+        .prop_map(|lines| {
+            lines
+                .iter()
+                .map(|(prefix, body)| format!("{prefix}{body}\n"))
+                .collect()
+        })
     }
 
     proptest! {
@@ -896,58 +1303,131 @@ mod tests {
         }
 
         #[test]
-        fn speculative_masking_matches_sequential_masking(
+        fn restarting_matches_sequential_masking(
             parts in prop::collection::vec(prop::sample::select(FRAGMENTS), 0..60),
             window in 1usize..48,
         ) {
             let text = parts.concat();
-            prop_assert_eq!(blocks(&text, window), sequential(&text));
+            let (found, _, fallbacks) = restarting(&text, window);
+            prop_assert_eq!(found, sequential(&text));
+            prop_assert_eq!(fallbacks, 0);
         }
 
         #[test]
-        fn fallback_after_few_speculative_rounds_matches_sequential_masking(
-            parts in prop::collection::vec(prop::sample::select(FRAGMENTS), 0..60),
-            window in 1usize..48,
-            rounds in 1usize..4,
+        fn restarting_matches_sequential_masking_on_container_mixes(
+            text in container_mix(),
+            window in 1usize..64,
         ) {
-            let text = parts.concat();
-            let mixed: Vec<crate::Block> = BlockParser::with_settings(&text, 0, window, rounds).collect();
-            prop_assert_eq!(mixed, sequential(&text));
+            let (found, _, fallbacks) = restarting(&text, window);
+            prop_assert_eq!(found, sequential(&text));
+            prop_assert_eq!(fallbacks, 0);
         }
     }
 
-    const DENSE_MATH: &[(&str, usize)] = &[
-        ("- $$\n  x = 1\n  $$\n", 800),
-        ("> $$\n> x = 1\n> $$\n>\n", 800),
-        ("> $$\n", 20000),
-        ("$$\nx = 1\n$$\n", 8000),
-        ("$$\n", 200000),
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 200, failure_persistence: None, ..ProptestConfig::default() })]
+
+        #[test]
+        fn dense_container_mixes_feed_a_bounded_multiple_of_the_input(
+            unit in container_mix(),
+            repeat in 50usize..400,
+        ) {
+            let text = unit.repeat(repeat);
+            let (_, fed, fallbacks) = restarting(&text, 16 * 1024);
+            prop_assert_eq!(fallbacks, 0);
+            prop_assert!(
+                fed <= MAX_FED_PER_BYTE * text.len(),
+                "fed {} bytes for {} bytes of {:?}",
+                fed,
+                text.len(),
+                unit
+            );
+        }
+    }
+
+    pub(crate) const DENSE_MATH: &[&str] = &[
+        "- $$\n  x = 1\n  $$\n",
+        "> $$\n> x = 1\n> $$\n>\n",
+        "> $$\n",
+        "$$\nx = 1\n$$\n",
+        "$$\n",
+        "- $$\n",
+        "- $$\n\n",
+        "1. $$\n   x\n",
+        "- - $$\n",
+        "- > $$\n",
+        "> - $$\n",
+        "> $$\nx\n",
+        "> $$\n- x\n",
+        "$$\n===\n",
     ];
 
     #[test]
     fn dense_display_math_parses_in_linear_work() {
-        for &(unit, count) in DENSE_MATH {
-            for scale in [1, 3] {
-                let text = unit.repeat(count * scale);
-                let mut parser = BlockParser::new(&text, 0);
-                let blocks = parser.by_ref().count();
-                assert!(blocks >= 1);
+        for unit in DENSE_MATH {
+            let mut per_byte = Vec::new();
+            for count in [1000, 16000] {
+                let text = unit.repeat(count);
+                let (found, fed, fallbacks) = restarting(&text, 16 * 1024);
+                assert!(!found.is_empty());
+                assert_eq!(fallbacks, 0, "{unit:?} x{count}");
                 assert!(
-                    (text.len()..=6 * text.len()).contains(&parser.parsed_bytes()),
-                    "{unit:?} x{}: fed {} bytes to pulldown-cmark for {} bytes of input",
-                    count * scale,
-                    parser.parsed_bytes(),
+                    (text.len()..=MAX_FED_PER_BYTE * text.len()).contains(&fed),
+                    "{unit:?} x{count}: fed {fed} bytes to pulldown-cmark for {} bytes of input",
                     text.len()
                 );
+                per_byte.push(fed as f64 / text.len() as f64);
+                println!(
+                    "{unit:?} x{count}: {:.2} bytes fed per input byte",
+                    fed as f64 / text.len() as f64
+                );
             }
+            assert!(
+                per_byte[1] <= per_byte[0] * 1.25 + 0.5,
+                "{unit:?}: bytes fed per input byte grew from {:.2} to {:.2}",
+                per_byte[0],
+                per_byte[1]
+            );
         }
     }
 
     #[test]
-    fn speculation_matches_sequential_masking_on_chains() {
-        for &(unit, _) in DENSE_MATH {
+    fn restarts_match_sequential_masking_on_dense_shapes() {
+        for unit in DENSE_MATH {
             let text = unit.repeat(40);
-            assert_eq!(blocks(&text, 64), sequential(&text), "{unit:?}");
+            for window in [1, 64, usize::MAX] {
+                let (found, _, fallbacks) = restarting(&text, window);
+                assert_eq!(found, sequential(&text), "{unit:?} window {window}");
+                assert_eq!(fallbacks, 0, "{unit:?} window {window}");
+            }
+        }
+    }
+
+    const REGRESSIONS: &[(&str, usize)] = &[
+        (
+            "$$\n`- - $$\r\n[a]: /u---\\$\r\n\"t\"\r\n<div>$    ---\r\"t\"- [ ] 2) <?- $$\r\"t\"$\n\n\n`- [ ] \r\n2) \n> \n1. $$> $$---[a]: /u$$\\  $$- > $$\té#$",
+            10,
+        ),
+        (
+            "[a]: /u \r$$\n- - $$>- $$#    `\\\n\n[a]: /u\n\"t\"\n    - - > $$\"t\"> - $$1. # $$ x $$$$1. éa```\n\n- [ ] ~~~a   \n- [ ] $$a~~~- - > $$$\"t\"$$\n- > $$[a]: /u- ~~~\"t\"$$`?",
+            44,
+        ),
+        (
+            "\\é`\t<div>\n2) - $$<?- - $$- - [ ] - - $$$$ x $$> \n- > $$\\b c?> - $$~~~> $$\n$$\n    \t> - $$\"t\"[a]: /u===1. <??\n\n\r\n- [ ] <?\n>~~~?   > $$1. $$> - $$\\   > - $$?<?\n\n$\n\n$<div>\\",
+            12,
+        ),
+        (
+            "$$ x $$\\$$ x $$        \n===    \n\n1. \"t\"   é# \n    \n>\t- > $$1. > $$\n>     #> $$\n?> ``` $$ x $$$$# - [ ] 1. $$---",
+            17,
+        ),
+    ];
+
+    #[test]
+    fn restarts_found_by_long_random_runs_match_sequential_masking() {
+        for &(text, window) in REGRESSIONS {
+            let (found, _, fallbacks) = restarting(text, window);
+            assert_eq!(found, sequential(text), "{text:?}");
+            assert_eq!(fallbacks, 0, "{text:?}");
         }
     }
 

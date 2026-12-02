@@ -1,7 +1,7 @@
 use yaml_rust2::parser::{Event, Parser};
 use yaml_rust2::scanner::{ScanError, TScalarStyle};
 
-use crate::lines::{content_end, lines, next_line_start};
+use crate::lines::{content_end, line_start, lines, next_line_start};
 use crate::model::{Block, BlockKind, Diagnostic, Frontmatter, Span};
 
 fn is_delimiter(text: &str, line: usize) -> bool {
@@ -10,6 +10,10 @@ fn is_delimiter(text: &str, line: usize) -> bool {
 }
 
 pub(crate) fn locate(text: &str) -> Option<(Span, Span)> {
+    locate_within(text, 0, text.len())
+}
+
+pub(crate) fn locate_within(text: &str, from: usize, to: usize) -> Option<(Span, Span)> {
     if !is_delimiter(text, 0) {
         return None;
     }
@@ -17,7 +21,7 @@ pub(crate) fn locate(text: &str) -> Option<(Span, Span)> {
     if yaml_start == content_end(text, 0) {
         return None;
     }
-    lines(text, yaml_start, text.len())
+    lines(text, yaml_start.max(line_start(text, from)), to)
         .find(|&(line, _)| is_delimiter(text, line))
         .map(|(line, next)| (Span::new(0, next), Span::new(yaml_start, line)))
 }
