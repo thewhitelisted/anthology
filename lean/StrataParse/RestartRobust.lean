@@ -19,6 +19,7 @@ def xsettle (o : Oracle) (t : Text) (m : Marks) (pos w : Nat) : Option Problem :
 
 structure RobustLaws (t : Text) (h : Holes) (o : Oracle) (F : Marks) : Prop extends PathLaws t h o F where
   skip_ge : ∀ p, p ≤ t.skip p
+  restart_le : ∀ m f e k f', o.restart m f e k = some f' → f'.at_ ≤ t.len
   parse_local : ∀ m m' pos e, Equiv pos m m' →
     o.parse m (Frontier.start pos) e = o.parse m' (Frontier.start pos) e ∧
       ∀ l ∈ (o.parse m (Frontier.start pos) e).leaves, pos ≤ l.start
@@ -41,9 +42,9 @@ structure RobustLaws (t : Text) (h : Holes) (o : Oracle) (F : Marks) : Prop exte
       (t.lineStart r.start) false pos out
     c.2 = out ++ seg t h o F pos c.1 ∧ bnd t h o F c.1 ∧ pos ≤ c.1 ∧ c.1 ≤ p.site
   check_ref : ∀ s m fed upto mp s', OnPath t o mp → Equiv s.pos s.marks mp →
-    (∀ q ∈ probs t o mp, s.pos ≤ q.site) → bnd t h o F s.pos → s.pos < upto →
+    (∀ q ∈ probs t o mp, s.pos ≤ q.site) → bnd t h o F s.pos → s.pos < upto → upto ≤ t.len →
     phaseB t h o s m fed upto = .inl s' →
-    s'.out = s.out ++ seg t h o F s.pos upto ∧ bnd t h o F upto ∧ s'.pos = upto ∧ upto ≤ t.len ∧
+    s'.out = s.out ++ seg t h o F s.pos upto ∧ bnd t h o F upto ∧ s'.pos = upto ∧
       ∃ mq, OnPath t o mq ∧ (∀ q ∈ probs t o mq, upto ≤ q.site) ∧ Equiv upto s'.marks mq
 
 section
@@ -217,21 +218,31 @@ theorem restore_equiv (x : Nat) (d m0 : Marks) (h : LowEq x d m0) : Equiv x (res
     simp only [restore, List.filter_append, hhl, hll, List.append_nil, h.1]
   · simp [restore, show ¬q < x by omega]
 
-def DLow (x : Nat) (m0 : Marks) (d : DState) : Prop := LowEq x d.marks m0 ∧ x ≤ d.lastFix
+def DLow (len x : Nat) (m0 : Marks) (d : DState) : Prop :=
+  LowEq x d.marks m0 ∧ x ≤ d.lastFix ∧ d.frontier.at_ ≤ len
 
-def OutLow (x : Nat) (m0 : Marks) : DOut → Prop
+def OutLow (len x : Nat) (m0 : Marks) : DOut → Prop
   | .fuel => True
   | .fail m _ => LowEq x m m0
-  | .upto m _ _ => LowEq x m m0
+  | .upto m _ u => LowEq x m m0 ∧ u ≤ len
 
-theorem dstep_low (target x : Nat) (m0 : Marks) (d : DState) (hd : DLow x m0 d) :
-    (∃ out, dstep t o target d = .inl out ∧ OutLow x m0 out) ∨
-      ∃ d', dstep t o target d = .inr d' ∧ DLow x m0 d' := by
-  obtain ⟨hl, hf⟩ := hd
+theorem restartFor_le (hr : ∀ m f e k f', o.restart m f e k = some f' → f'.at_ ≤ t.len)
+    (m : Marks) (f : Frontier) (e : Nat) (leaves : List Leaf) (p : Problem) (f' : Frontier)
+    (hf : f.at_ ≤ t.len) (h : restartFor o m f e leaves p = some f') : f'.at_ ≤ t.len := by
+  unfold restartFor at h
+  split at h
+  · exact hr _ _ _ _ _ h
+  · cases h; exact hf
+
+theorem dstep_low (hr : ∀ m f e k f', o.restart m f e k = some f' → f'.at_ ≤ t.len)
+    (target x : Nat) (m0 : Marks) (d : DState) (hd : DLow t.len x m0 d) :
+    (∃ out, dstep t o target d = .inl out ∧ OutLow t.len x m0 out) ∨
+      ∃ d', dstep t o target d = .inr d' ∧ DLow t.len x m0 d' := by
+  obtain ⟨hl, hf, hat⟩ := hd
   unfold dstep
   dsimp only
   split
-  · exact Or.inl ⟨_, rfl, hl⟩
+  · exact Or.inl ⟨_, rfl, hl, Nat.le_refl _⟩
   · split
     · next p hp =>
       split
@@ -241,34 +252,39 @@ theorem dstep_low (target x : Nat) (m0 : Marks) (d : DState) (hd : DLow x m0 d) 
         have ha := lowEq_trans x _ _ _ (lowEq_apply (t := t) x d.marks p hpx) hl
         split
         · exact Or.inl ⟨_, rfl, hl⟩
-        · split
+        · next f hrf =>
+          have hfl := restartFor_le hr _ _ _ _ _ _ hat hrf
+          split
           · exact Or.inl ⟨_, rfl, ha⟩
           · split
             · exact Or.inl ⟨_, rfl, ha⟩
             · split
-              · exact Or.inl ⟨_, rfl, ha⟩
-              · exact Or.inr ⟨_, rfl, ha, hpx⟩
+              · exact Or.inl ⟨_, rfl, ha, hfl⟩
+              · exact Or.inr ⟨_, rfl, ha, hpx, hfl⟩
     · split
-      · exact Or.inl ⟨_, rfl, hl⟩
+      · exact Or.inl ⟨_, rfl, hl, Nat.le_refl _⟩
       · split
-        · exact Or.inr ⟨_, rfl, hl, hf⟩
+        · exact Or.inr ⟨_, rfl, hl, hf, hat⟩
         · split
           · exact Or.inl ⟨_, rfl, hl⟩
-          · split
+          · next nx hnx =>
+            have hnl := hr _ _ _ _ _ hnx
+            split
             · split
-              · exact Or.inl ⟨_, rfl, hl⟩
-              · exact Or.inr ⟨_, rfl, hl, hf⟩
-            · exact Or.inr ⟨_, rfl, hl, hf⟩
+              · exact Or.inl ⟨_, rfl, hl, hnl⟩
+              · exact Or.inr ⟨_, rfl, hl, hf, hnl⟩
+            · exact Or.inr ⟨_, rfl, hl, hf, hat⟩
 
-theorem decide_low (target x : Nat) (m0 : Marks) :
-    ∀ n d, DLow x m0 d → OutLow x m0 (decide t o target n d) := by
+theorem decide_low (hr : ∀ m f e k f', o.restart m f e k = some f' → f'.at_ ≤ t.len)
+    (target x : Nat) (m0 : Marks) :
+    ∀ n d, DLow t.len x m0 d → OutLow t.len x m0 (decide t o target n d) := by
   intro n
   induction n with
   | zero => intro d _; trivial
   | succ n ih =>
     intro d hd
     simp only [decide]
-    rcases dstep_low (t := t) (o := o) target x m0 d hd with ⟨out, hs, ho⟩ | ⟨d', hs, hd'⟩
+    rcases dstep_low (t := t) (o := o) hr target x m0 d hd with ⟨out, hs, ho⟩ | ⟨d', hs, hd'⟩
     · rw [hs]; exact ho
     · rw [hs]; exact ih d' hd'
 
@@ -337,8 +353,9 @@ theorem fill_robust (laws : RobustLaws t h o F) (n : Nat) (s s' : PState) (hx : 
     intro m fed hm hfe
     apply fillExact_robust laws _ n _ _ s' _ hfe
     exact ⟨hle, hb, ho, hw, mp, hmp, equiv_trans _ _ _ _ (restore_equiv _ _ _ hm) heq, hpr⟩
-  have hlow := decide_low (t := t) (o := o) (s.pos + s.window) s.pos s.marks n
-    ⟨s.marks, s.fed, Frontier.start s.pos, 0, s.pos, s.pos⟩ ⟨⟨rfl, fun _ _ => ⟨rfl, rfl, rfl⟩⟩, Nat.le_refl _⟩
+  have hlow := decide_low (t := t) (o := o) laws.restart_le (s.pos + s.window) s.pos s.marks n
+    ⟨s.marks, s.fed, Frontier.start s.pos, 0, s.pos, s.pos⟩
+    ⟨⟨rfl, fun _ _ => ⟨rfl, rfl, rfl⟩⟩, Nat.le_refl _, hle⟩
   unfold fill at hf
   dsimp only at hf
   cases hd : decide t o (s.pos + s.window) n ⟨s.marks, s.fed, Frontier.start s.pos, 0, s.pos, s.pos⟩ with
@@ -365,8 +382,9 @@ theorem fill_robust (laws : RobustLaws t h o F) (n : Nat) (s s' : PState) (hx : 
       rw [hpb] at hf
       injection hf with hf
       subst hf
-      obtain ⟨hout, hbu, hpu, hul, mq, hmq, hprq, heqq⟩ :=
-        laws.check_ref s m fed upto mp y hmp heq hpr hb hpx hpb
+      obtain ⟨hout, hbu, hpu, mq, hmq, hprq, heqq⟩ :=
+        laws.check_ref s m fed upto mp y hmp heq hpr hb hpx hlow.2 hpb
+      have hul := hlow.2
       left
       have hch := laws.chunk _ _ hb hbu (Nat.le_of_lt hpx)
       rw [← ho] at hch
@@ -376,7 +394,7 @@ theorem fill_robust (laws : RobustLaws t h o F) (n : Nat) (s s' : PState) (hx : 
       exact hch
     | inr fed' =>
       rw [hpb] at hf
-      exact hexact m fed' hlow hf
+      exact hexact m fed' hlow.1 hf
 
 theorem run_robust (laws : RobustLaws t h o F) :
     ∀ n s x, (XI t h o F s ∨ Deg t h o F s) → run t h o n s = some x →

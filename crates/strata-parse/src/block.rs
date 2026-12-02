@@ -1056,6 +1056,21 @@ impl<'a> BlockParser<'a> {
             if let Some(leaf) = starts.iter().find(|leaf| leaf.start > len) {
                 self.law_failure(format!("leaves_in: leaf at {}", leaf.start));
             }
+            if let Some(leaf) = starts
+                .iter()
+                .find(|leaf| skip_spaces(self.src, leaf.start) < leaf.start)
+            {
+                self.law_failure(format!("skip_ge: leaf at {}", leaf.start));
+            }
+            if frontier.stack.is_empty()
+                && !frontier.paragraph_open
+                && let Some(leaf) = starts.iter().find(|leaf| leaf.start < frontier.at)
+            {
+                self.law_failure(format!(
+                    "parse_local: leaf at {} before the start {}",
+                    leaf.start, frontier.at
+                ));
+            }
             if frontier.stack.is_empty()
                 && !frontier.paragraph_open
                 && let Some(root) = roots.iter().find(|root| {
@@ -1102,6 +1117,12 @@ impl<'a> BlockParser<'a> {
         i: usize,
         found: Option<&Frontier>,
     ) {
+        if self.laws.is_some()
+            && let Some(f) = found
+            && f.at > self.src.len()
+        {
+            self.law_failure(format!("restart_le: frontier at {}", f.at));
+        }
         if self.tape.is_none() {
             return;
         }
