@@ -5,7 +5,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::folder::FileId;
+use super::folder::{FileId, cannot_exist};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolved {
@@ -81,7 +81,7 @@ impl Bookmarks for PathBookmarks {
                 Ok(Some(Resolved { path: real, stale }))
             }
             Ok(_) => Ok(None),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) if cannot_exist(&error) => Ok(None),
             Err(source) => Err(BookmarkError::Io { path, source }),
         }
     }

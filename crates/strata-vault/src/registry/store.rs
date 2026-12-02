@@ -4,12 +4,17 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use rustix::fs::{FlockOperation, flock};
+use rustix::io::Errno;
+use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
 use super::RegistryError;
 
 pub const REGISTRY_FILE: &str = "vaults.json";
-pub const TEMP_FILE: &str = "vaults.json.tmp";
+pub const TEMP_PREFIX: &str = "vaults.json.";
+pub const TEMP_SUFFIX: &str = ".tmp";
+pub const LOCK_FILE: &str = "vaults.json.lock";
 pub const SCHEMA_VERSION: u64 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -25,6 +30,15 @@ impl VaultId {
         bytes[6] = (bytes[6] & 0x0f) | 0x40;
         bytes[8] = (bytes[8] & 0x3f) | 0x80;
         VaultId(bytes)
+    }
+
+    pub fn fresh(taken: &BTreeMap<VaultId, Entry>, mut source: impl FnMut() -> VaultId) -> VaultId {
+        loop {
+            let id = source();
+            if !taken.contains_key(&id) {
+                return id;
+            }
+        }
     }
 
     pub fn parse(text: &str) -> Option<VaultId> {
@@ -70,11 +84,23 @@ pub struct Registry {
     pub vaults: BTreeMap<VaultId, Entry>,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize)]
 struct FileV1 {
     schema: u64,
     vaults: BTreeMap<String, EntryV1>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileV1In {
+    #[serde(rename = "schema")]
+    _schema: u64,
+    vaults: UniqueKeys,
+}
+
+#[derive(Deserialize)]
+struct SchemaProbe {
+    schema: Option<serde_json::Value>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -83,6 +109,37 @@ struct EntryV1 {
     bookmark: String,
     last_path: String,
     last_opened: Option<i64>,
+}
+
+struct UniqueKeys(Vec<(String, EntryV1)>);
+
+struct UniqueKeysVisitor;
+
+impl<'de> Visitor<'de> for UniqueKeysVisitor {
+    type Value = UniqueKeys;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a map of vault ids to entries")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<UniqueKeys, A::Error> {
+        let mut out: Vec<(String, EntryV1)> = Vec::new();
+        while let Some((key, entry)) = map.next_entry::<String, EntryV1>()? {
+            if out.iter().any(|(seen, _)| *seen == key) {
+                return Err(de::Error::custom(format!(
+                    "vault {key:?} appears more than once"
+                )));
+            }
+            out.push((key, entry));
+        }
+        Ok(UniqueKeys(out))
+    }
+}
+
+impl<'de> Deserialize<'de> for UniqueKeys {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(UniqueKeysVisitor)
+    }
 }
 
 fn to_hex(bytes: &[u8]) -> String {
@@ -143,10 +200,11 @@ impl Registry {
             path: path.to_owned(),
             detail,
         };
-        let value: serde_json::Value =
+        let probe: SchemaProbe =
             serde_json::from_slice(bytes).map_err(|e| corrupt(e.to_string()))?;
-        let schema = value
-            .get("schema")
+        let schema = probe
+            .schema
+            .as_ref()
             .and_then(serde_json::Value::as_u64)
             .ok_or_else(|| corrupt("no numeric \"schema\" field".to_owned()))?;
         if schema != SCHEMA_VERSION {
@@ -155,9 +213,9 @@ impl Registry {
                 found: schema,
             });
         }
-        let file: FileV1 = serde_json::from_value(value).map_err(|e| corrupt(e.to_string()))?;
+        let file: FileV1In = serde_json::from_slice(bytes).map_err(|e| corrupt(e.to_string()))?;
         let mut registry = Registry::default();
-        for (key, entry) in file.vaults {
+        for (key, entry) in file.vaults.0 {
             let id = VaultId::parse(&key)
                 .ok_or_else(|| corrupt(format!("{key:?} is not a lowercase hyphenated UUID")))?;
             let bookmark = from_hex(&entry.bookmark)
@@ -191,28 +249,67 @@ impl Registry {
     }
 }
 
+fn io_at(path: &Path) -> impl FnOnce(io::Error) -> RegistryError + use<> {
+    let path = path.to_owned();
+    move |source| RegistryError::Io { path, source }
+}
+
+fn temp_name() -> String {
+    let mut bytes = [0u8; 8];
+    getrandom::fill(&mut bytes)
+        .expect("macOS getentropy always fills 8 bytes; a failure means the OS is broken");
+    format!("{TEMP_PREFIX}{}{TEMP_SUFFIX}", to_hex(&bytes))
+}
+
 fn write_atomic(file: &Path, bytes: &[u8]) -> Result<(), RegistryError> {
     let dir = file.parent().ok_or_else(|| RegistryError::Io {
         path: file.to_owned(),
         source: io::Error::new(io::ErrorKind::InvalidInput, "registry file has no parent"),
     })?;
-    let io_at = |path: &Path| {
-        let path = path.to_owned();
-        move |source| RegistryError::Io { path, source }
-    };
     fs::create_dir_all(dir).map_err(io_at(dir))?;
-    let temp = dir.join(TEMP_FILE);
+    let temp = dir.join(temp_name());
     let mut out = OpenOptions::new()
         .write(true)
-        .create(true)
-        .truncate(true)
+        .create_new(true)
         .open(&temp)
         .map_err(io_at(&temp))?;
-    out.write_all(bytes).map_err(io_at(&temp))?;
-    out.sync_all().map_err(io_at(&temp))?;
-    drop(out);
-    fs::rename(&temp, file).map_err(io_at(file))?;
+    let written = out
+        .write_all(bytes)
+        .and_then(|()| out.sync_all())
+        .map_err(io_at(&temp))
+        .and_then(|()| {
+            drop(out);
+            fs::rename(&temp, file).map_err(io_at(file))
+        });
+    if let Err(error) = written {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
     File::open(dir)
         .and_then(|d| d.sync_all())
         .map_err(io_at(dir))
+}
+
+#[derive(Debug)]
+pub struct RegistryLock {
+    _file: File,
+}
+
+pub fn lock_dir(dir: &Path) -> Result<RegistryLock, RegistryError> {
+    fs::create_dir_all(dir).map_err(io_at(dir))?;
+    let path = dir.join(LOCK_FILE);
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(io_at(&path))?;
+    loop {
+        match flock(&file, FlockOperation::LockExclusive) {
+            Ok(()) => return Ok(RegistryLock { _file: file }),
+            Err(Errno::INTR) => continue,
+            Err(errno) => return Err(io_at(&path)(errno.into())),
+        }
+    }
 }

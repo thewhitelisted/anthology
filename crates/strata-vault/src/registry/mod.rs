@@ -3,15 +3,19 @@ pub mod overlap;
 pub mod store;
 pub mod system;
 
+use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
-use folder::{FolderFacts, FolderIdentity, Refusal, find_linked_worktree, identify, refusal};
+use folder::{
+    FolderError, FolderFacts, FolderIdentity, Refusal, cannot_exist, find_linked_worktree,
+    identify, refusal,
+};
 use overlap::{Overlap, folder_paths, overlap};
-use store::{Entry, REGISTRY_FILE, Registry, VaultId};
+use store::{Entry, REGISTRY_FILE, Registry, RegistryLock, VaultId, lock_dir};
 use system::{BookmarkError, Bookmarks, Volume};
 
 #[derive(Debug, Error)]
@@ -32,16 +36,78 @@ pub enum RegistryError {
     UnknownVault(VaultId),
     #[error("vault {0} is not missing; its folder still resolves")]
     NotMissing(VaultId),
+    #[error("vault {id} can't be checked right now: {error}")]
+    Unavailable { id: VaultId, error: EntryError },
     #[error("several registered vaults resolve to the same folder: {ids:?}")]
     DuplicateFolder { ids: Vec<VaultId> },
     #[error("{path} resolves outside {base}; refusing to delete it")]
     OutsideBaseDir { path: PathBuf, base: PathBuf },
-    #[error("vault {id} was removed from the registry, but deleting {path} failed: {source}")]
+    #[error(
+        "vault {id} was removed from the registry, but deleting its folders failed: {}",
+        RemoveFailures(failures)
+    )]
     RemoveDir {
         id: VaultId,
-        path: PathBuf,
-        source: io::Error,
+        failures: Vec<RemoveFailure>,
     },
+}
+
+#[derive(Debug)]
+pub struct RemoveFailure {
+    pub path: PathBuf,
+    pub source: io::Error,
+}
+
+struct RemoveFailures<'a>(&'a [RemoveFailure]);
+
+impl fmt::Display for RemoveFailures<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, failure) in self.0.iter().enumerate() {
+            if i > 0 {
+                f.write_str("; ")?;
+            }
+            write!(f, "{}: {}", failure.path.display(), failure.source)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum EntryError {
+    #[error("bookmark data is malformed")]
+    MalformedBookmark,
+    #[error("{}: {}", path.display(), describe(*kind, *errno))]
+    Io {
+        path: PathBuf,
+        kind: io::ErrorKind,
+        errno: Option<i32>,
+    },
+}
+
+fn describe(kind: io::ErrorKind, errno: Option<i32>) -> String {
+    match errno {
+        Some(code) => io::Error::from_raw_os_error(code).to_string(),
+        None => kind.to_string(),
+    }
+}
+
+impl EntryError {
+    fn io(path: &Path, error: &io::Error) -> EntryError {
+        EntryError::Io {
+            path: path.to_owned(),
+            kind: error.kind(),
+            errno: error.raw_os_error(),
+        }
+    }
+}
+
+impl From<BookmarkError> for EntryError {
+    fn from(error: BookmarkError) -> EntryError {
+        match error {
+            BookmarkError::Malformed => EntryError::MalformedBookmark,
+            BookmarkError::Io { path, source } => EntryError::io(&path, &source),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,8 +131,16 @@ impl Dirs {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VaultStatus {
-    Live { path: PathBuf },
-    Missing { last_path: PathBuf },
+    Live {
+        path: PathBuf,
+    },
+    Missing {
+        last_path: PathBuf,
+    },
+    Unavailable {
+        last_path: PathBuf,
+        error: EntryError,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,6 +185,50 @@ struct LiveVault {
     identity: FolderIdentity,
 }
 
+struct UnavailableVault {
+    id: VaultId,
+    last_path: PathBuf,
+    error: EntryError,
+}
+
+struct Resolution {
+    live: Vec<LiveVault>,
+    unavailable: Vec<UnavailableVault>,
+}
+
+impl Resolution {
+    fn others(&self, except: Option<VaultId>) -> Vec<(VaultId, FolderIdentity)> {
+        self.live
+            .iter()
+            .filter(|v| Some(v.id) != except)
+            .map(|v| (v.id, v.identity.clone()))
+            .collect()
+    }
+
+    fn unavailable_paths(&self) -> Vec<(VaultId, PathBuf)> {
+        self.unavailable
+            .iter()
+            .map(|u| (u.id, u.last_path.clone()))
+            .collect()
+    }
+
+    fn unavailable_at(&self, path: &Path) -> Result<(), RegistryError> {
+        match self.unavailable.iter().find(|u| u.last_path == path) {
+            Some(u) => Err(RegistryError::Unavailable {
+                id: u.id,
+                error: u.error.clone(),
+            }),
+            None => Ok(()),
+        }
+    }
+}
+
+struct Found {
+    path: PathBuf,
+    identity: FolderIdentity,
+    refreshed: Option<Vec<u8>>,
+}
+
 pub struct VaultRegistry<B, V> {
     dirs: Dirs,
     registry: Registry,
@@ -140,56 +258,90 @@ impl<B: Bookmarks, V: Volume> VaultRegistry<B, V> {
         &self.registry
     }
 
+    fn sync(&mut self) -> Result<RegistryLock, RegistryError> {
+        let lock = lock_dir(&self.dirs.app_support)?;
+        self.registry = Registry::load(&self.dirs.registry_file())?;
+        Ok(lock)
+    }
+
     fn commit(&mut self, next: Registry) -> Result<(), RegistryError> {
         next.save(&self.dirs.registry_file())?;
         self.registry = next;
         Ok(())
     }
 
-    fn resolve_all(&mut self) -> Result<Vec<LiveVault>, RegistryError> {
-        let mut live = Vec::new();
+    fn resolve_entry(&self, entry: &Entry) -> Result<Option<Found>, EntryError> {
+        let Some(resolved) = self.bookmarks.resolve(&entry.bookmark)? else {
+            return Ok(None);
+        };
+        let (path, identity) = match identify(&resolved.path) {
+            Ok(found) => found,
+            Err(FolderError::NotAFolder(_)) => return Ok(None),
+            Err(FolderError::Io { source, .. }) if cannot_exist(&source) => return Ok(None),
+            Err(FolderError::Io { path, source }) => return Err(EntryError::io(&path, &source)),
+        };
+        let refreshed = if resolved.stale {
+            Some(self.bookmarks.create(&path)?)
+        } else {
+            None
+        };
+        Ok(Some(Found {
+            path,
+            identity,
+            refreshed,
+        }))
+    }
+
+    fn resolve_all(&mut self) -> Result<Resolution, RegistryError> {
+        let mut resolution = Resolution {
+            live: Vec::new(),
+            unavailable: Vec::new(),
+        };
         let mut next = self.registry.clone();
         for (id, entry) in &mut next.vaults {
-            let Some(resolved) = self.bookmarks.resolve(&entry.bookmark)? else {
-                continue;
-            };
-            let (path, identity) = match identify(&resolved.path) {
-                Ok(found) => found,
-                Err(RegistryError::Io { source, .. })
-                    if source.kind() == io::ErrorKind::NotFound =>
-                {
-                    continue;
+            match self.resolve_entry(entry) {
+                Ok(Some(found)) => {
+                    if let Some(bookmark) = found.refreshed {
+                        entry.bookmark = bookmark;
+                    }
+                    entry.last_path = found.path;
+                    resolution.live.push(LiveVault {
+                        id: *id,
+                        identity: found.identity,
+                    });
                 }
-                Err(RegistryError::NotAFolder(_)) => continue,
-                Err(error) => return Err(error),
-            };
-            if resolved.stale {
-                entry.bookmark = self.bookmarks.create(&path)?;
+                Ok(None) => {}
+                Err(error) => resolution.unavailable.push(UnavailableVault {
+                    id: *id,
+                    last_path: entry.last_path.clone(),
+                    error,
+                }),
             }
-            entry.last_path = path;
-            live.push(LiveVault { id: *id, identity });
         }
         if next != self.registry {
             self.commit(next)?;
         }
-        Ok(live)
+        Ok(resolution)
     }
 
     pub fn statuses(&mut self) -> Result<Vec<(VaultId, VaultStatus)>, RegistryError> {
-        let live = self.resolve_all()?;
+        let _lock = self.sync()?;
+        let resolution = self.resolve_all()?;
         Ok(self
             .registry
             .vaults
             .iter()
             .map(|(id, entry)| {
-                let status = if live.iter().any(|v| v.id == *id) {
-                    VaultStatus::Live {
-                        path: entry.last_path.clone(),
+                let last_path = entry.last_path.clone();
+                let status = if resolution.live.iter().any(|v| v.id == *id) {
+                    VaultStatus::Live { path: last_path }
+                } else if let Some(u) = resolution.unavailable.iter().find(|u| u.id == *id) {
+                    VaultStatus::Unavailable {
+                        last_path,
+                        error: u.error.clone(),
                     }
                 } else {
-                    VaultStatus::Missing {
-                        last_path: entry.last_path.clone(),
-                    }
+                    VaultStatus::Missing { last_path }
                 };
                 (*id, status)
             })
@@ -225,23 +377,21 @@ impl<B: Bookmarks, V: Volume> VaultRegistry<B, V> {
     }
 
     pub fn open_folder(&mut self, folder: &Path, now: i64) -> Result<OpenOutcome, RegistryError> {
+        let _lock = self.sync()?;
         let facts = self.facts(folder)?;
-        let live = self.resolve_all()?;
-        let existing = Self::same_folder(&live, &facts)?;
-        let others: Vec<(VaultId, FolderIdentity)> = live
-            .into_iter()
-            .filter(|v| Some(v.id) != existing)
-            .map(|v| (v.id, v.identity))
-            .collect();
-        if let Some(refused) = refusal(&facts, &others) {
+        let resolution = self.resolve_all()?;
+        let existing = Self::same_folder(&resolution.live, &facts)?;
+        let others = resolution.others(existing);
+        if let Some(refused) = refusal(&facts, &others, &resolution.unavailable_paths()) {
             return Ok(OpenOutcome::Refused(refused));
         }
         let mut next = self.registry.clone();
         let (id, created) = match existing {
             Some(id) => (id, false),
             None => {
+                resolution.unavailable_at(&facts.path)?;
                 let bookmark = self.bookmarks.create(&facts.path)?;
-                let id = VaultId::random();
+                let id = VaultId::fresh(&next.vaults, VaultId::random);
                 next.vaults.insert(
                     id,
                     Entry {
@@ -269,22 +419,32 @@ impl<B: Bookmarks, V: Volume> VaultRegistry<B, V> {
         confirm_low_overlap: bool,
         now: i64,
     ) -> Result<LocateOutcome, RegistryError> {
+        let _lock = self.sync()?;
         if !self.registry.vaults.contains_key(&missing) {
             return Err(RegistryError::UnknownVault(missing));
         }
-        let live = self.resolve_all()?;
-        if live.iter().any(|v| v.id == missing) {
+        let resolution = self.resolve_all()?;
+        if resolution.live.iter().any(|v| v.id == missing) {
             return Err(RegistryError::NotMissing(missing));
         }
+        if let Some(u) = resolution.unavailable.iter().find(|u| u.id == missing) {
+            return Err(RegistryError::Unavailable {
+                id: missing,
+                error: u.error.clone(),
+            });
+        }
         let facts = self.facts(folder)?;
-        let others: Vec<(VaultId, FolderIdentity)> =
-            live.iter().map(|v| (v.id, v.identity.clone())).collect();
-        if let Some(refused) = refusal(&facts, &others) {
+        if let Some(refused) = refusal(
+            &facts,
+            &resolution.others(None),
+            &resolution.unavailable_paths(),
+        ) {
             return Ok(LocateOutcome::Refused(refused));
         }
-        if let Some(other) = Self::same_folder(&live, &facts)? {
+        if let Some(other) = Self::same_folder(&resolution.live, &facts)? {
             return Ok(LocateOutcome::AlreadyRegistered { other });
         }
+        resolution.unavailable_at(&facts.path)?;
         if !snapshot.is_empty() {
             let case_sensitive = self
                 .volume
@@ -302,7 +462,7 @@ impl<B: Bookmarks, V: Volume> VaultRegistry<B, V> {
         let entry = next
             .vaults
             .get_mut(&missing)
-            .expect("checked present at the start and nothing removed it since");
+            .expect("checked present under the registry lock and nothing removed it since");
         entry.bookmark = bookmark;
         entry.last_path = facts.path;
         entry.last_opened = Some(now);
@@ -334,6 +494,7 @@ impl<B: Bookmarks, V: Volume> VaultRegistry<B, V> {
     }
 
     pub fn remove_vault(&mut self, id: VaultId) -> Result<(), RegistryError> {
+        let _lock = self.sync()?;
         if !self.registry.vaults.contains_key(&id) {
             return Err(RegistryError::UnknownVault(id));
         }
@@ -345,13 +506,19 @@ impl<B: Bookmarks, V: Volume> VaultRegistry<B, V> {
         let mut without = self.registry.clone();
         without.vaults.remove(&id);
         self.commit(without)?;
-        for path in targets.into_iter().flatten() {
-            fs::remove_dir_all(&path).map_err(|source| RegistryError::RemoveDir {
-                id,
-                path: path.clone(),
-                source,
-            })?;
+        let failures: Vec<RemoveFailure> = targets
+            .into_iter()
+            .flatten()
+            .filter_map(|path| {
+                fs::remove_dir_all(&path)
+                    .err()
+                    .map(|source| RemoveFailure { path, source })
+            })
+            .collect();
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(RegistryError::RemoveDir { id, failures })
         }
-        Ok(())
     }
 }

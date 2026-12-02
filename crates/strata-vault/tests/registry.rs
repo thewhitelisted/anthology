@@ -8,18 +8,31 @@ use std::rc::Rc;
 
 use proptest::prelude::*;
 use strata_vault::registry::folder::{
-    FileId, FolderFacts, FolderIdentity, LinkedWorktree, Nesting, Refusal, WORKTREE_BARE_BODY,
-    find_linked_worktree, main_worktree_of, nesting, parse_git_file, refusal, worktree_body,
+    CoreConfig, FileId, FolderFacts, FolderIdentity, LinkedWorktree, Nesting, Refusal,
+    WORKTREE_BARE_BODY, find_linked_worktree, main_worktree_of, nesting, nesting_by_path,
+    parse_core_config, parse_git_file, refusal, worktree_body,
 };
 use strata_vault::registry::overlap::{Overlap, folder_paths, overlap, path_key};
-use strata_vault::registry::store::{Entry, Registry, TEMP_FILE, VaultId};
+use strata_vault::registry::store::{
+    Entry, LOCK_FILE, Registry, TEMP_PREFIX, TEMP_SUFFIX, VaultId,
+};
 use strata_vault::registry::system::{
     BookmarkError, Bookmarks, PathBookmarks, Resolved, SystemVolume, Volume, is_local_mount,
 };
 use strata_vault::registry::{
-    AlreadyRegisteredDialog, Dirs, LocateOutcome, OpenOtherAction, OpenOutcome, RegistryError,
-    VaultRegistry, VaultStatus, already_registered_dialog,
+    AlreadyRegisteredDialog, Dirs, EntryError, LocateOutcome, OpenOtherAction, OpenOutcome,
+    RegistryError, VaultRegistry, VaultStatus, already_registered_dialog,
 };
+
+fn temp_files(dir: &Path) -> Vec<String> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(TEMP_PREFIX) && name.ends_with(TEMP_SUFFIX))
+        .collect()
+}
 
 const INPUT_SPACE: &[(&str, &str)] = &[
     ("no snapshot / empty snapshot", "overlap_table"),
@@ -53,7 +66,45 @@ const INPUT_SPACE: &[(&str, &str)] = &[
     ),
     (
         "bookmark resolves but folder vanished, is a file, or is unreadable",
-        "resolution_races_are_missing_but_io_errors_fail",
+        "resolution_races_are_missing_and_io_errors_are_unavailable",
+    ),
+    (
+        "registered path's parent replaced by a file",
+        "parent_replaced_by_file_is_missing",
+    ),
+    (
+        "registered path in a symlink loop",
+        "symlink_loop_is_missing",
+    ),
+    (
+        "registered path behind an unreadable folder",
+        "unreadable_ancestor_is_unavailable",
+    ),
+    (
+        "unavailable entry: nesting, same path, locate",
+        "unavailable_entry_blocks_overlap_but_claims_nothing",
+    ),
+    (
+        "malformed bookmark in one entry",
+        "malformed_bookmark_is_unavailable",
+    ),
+    (
+        "duplicate vault ids in the file",
+        "duplicate_ids_are_corrupt",
+    ),
+    ("two registry instances", "two_registries_keep_both_entries"),
+    (
+        "many writers in parallel",
+        "parallel_registries_keep_every_entry",
+    ),
+    ("random id collides", "fresh_id_skips_taken_ids"),
+    (
+        "core.bare, core.worktree, quoting",
+        "core_config_decides_main_worktree",
+    ),
+    (
+        "real git: separate git dir, bare, plain",
+        "real_git_worktrees",
     ),
     (
         "symlink, .., case-variant spellings",
@@ -420,29 +471,69 @@ fn refusal_order() {
         worktree,
     };
     assert_eq!(
-        refusal(&facts(false, Some(worktree.clone()), 2), &live),
+        refusal(&facts(false, Some(worktree.clone()), 2), &live, &[]),
         Some(Refusal::NetworkVolume)
     );
     assert_eq!(
-        refusal(&facts(true, Some(worktree.clone()), 2), &live),
+        refusal(&facts(true, Some(worktree.clone()), 2), &live, &[]),
         Some(Refusal::LinkedWorktree(worktree))
     );
     assert_eq!(
-        refusal(&facts(true, None, 2), &live),
+        refusal(&facts(true, None, 2), &live, &[]),
         Some(Refusal::Nested {
             other,
             nesting: Nesting::Inside
         })
     );
     assert_eq!(
-        refusal(&facts(true, None, 0), &live),
+        refusal(&facts(true, None, 0), &live, &[]),
         Some(Refusal::Nested {
             other,
             nesting: Nesting::Contains
         })
     );
-    assert_eq!(refusal(&facts(true, None, 1), &live), None);
-    assert_eq!(refusal(&facts(true, None, 2), &[]), None);
+    assert_eq!(refusal(&facts(true, None, 1), &live, &[]), None);
+    assert_eq!(refusal(&facts(true, None, 2), &[], &[]), None);
+
+    let away = VaultId::random();
+    let at = |path: &str| [(away, PathBuf::from(path))];
+    assert_eq!(
+        refusal(&facts(true, None, 2), &[], &at("/")),
+        Some(Refusal::Nested {
+            other: away,
+            nesting: Nesting::Inside
+        })
+    );
+    assert_eq!(
+        refusal(&facts(true, None, 2), &[], &at("/x/y")),
+        Some(Refusal::Nested {
+            other: away,
+            nesting: Nesting::Contains
+        })
+    );
+    assert_eq!(refusal(&facts(true, None, 2), &[], &at("/x")), None);
+    assert_eq!(refusal(&facts(true, None, 2), &[], &at("/xy")), None);
+    assert_eq!(
+        refusal(&facts(false, None, 2), &[], &at("/")),
+        Some(Refusal::NetworkVolume)
+    );
+    assert_eq!(
+        refusal(&facts(true, None, 2), &live, &at("/")),
+        Some(Refusal::Nested {
+            other,
+            nesting: Nesting::Inside
+        })
+    );
+    assert_eq!(
+        nesting_by_path(Path::new("/a/b"), Path::new("/a")),
+        Some(Nesting::Inside)
+    );
+    assert_eq!(
+        nesting_by_path(Path::new("/a"), Path::new("/a/b")),
+        Some(Nesting::Contains)
+    );
+    assert_eq!(nesting_by_path(Path::new("/a"), Path::new("/a")), None);
+    assert_eq!(nesting_by_path(Path::new("/a"), Path::new("/ab")), None);
 }
 
 #[test]
@@ -480,11 +571,6 @@ fn linked_worktrees() {
     assert_eq!(parse_git_file("gitdir: \n"), None);
     assert_eq!(parse_git_file("nonsense"), None);
     assert_eq!(parse_git_file(""), None);
-    assert_eq!(
-        main_worktree_of(Path::new("/r/main/.git")),
-        Some(PathBuf::from("/r/main"))
-    );
-    assert_eq!(main_worktree_of(Path::new("/r/bare.git")), None);
 
     let world = World::new();
     let main = world.folder("main");
@@ -565,6 +651,224 @@ fn linked_worktrees() {
     ));
 }
 
+#[test]
+fn core_config_decides_main_worktree() {
+    let core = |bare: Option<bool>, worktree: Option<&str>| CoreConfig {
+        bare,
+        worktree: worktree.map(str::to_owned),
+    };
+    let cases: &[(&str, CoreConfig)] = &[
+        ("", core(None, None)),
+        ("[core]\n\tbare = true\n", core(Some(true), None)),
+        ("[core]\n\tbare = false\n", core(Some(false), None)),
+        ("[CORE]\n\tBare\n", core(Some(true), None)),
+        (
+            "[core]\nbare=yes\n[core]\nbare = off\n",
+            core(Some(false), None),
+        ),
+        ("[core]\nbare = on ; c\n", core(Some(true), None)),
+        ("[core]\nbare = 1\n", core(Some(true), None)),
+        ("[core]\nbare = 0\n", core(Some(false), None)),
+        ("[core]\nbare = maybe\n", core(None, None)),
+        ("[core \"x\"]\nbare = true\n", core(None, None)),
+        (
+            "[remote \"o\"]\nbare = true\nworktree = /x\n",
+            core(None, None),
+        ),
+        (
+            "# [core]\n[core]\n# bare = true\n; bare = true\n",
+            core(None, None),
+        ),
+        (
+            "[core]\n\tbare = false\n\tworktree = /Users/me/My Notes\n",
+            core(Some(false), Some("/Users/me/My Notes")),
+        ),
+        (
+            "[core]\nworktree = \"/a;b#c\" # trailing\n",
+            core(None, Some("/a;b#c")),
+        ),
+        (
+            "[core]\nworktree = \"/q\\\"x\\\\y\\tz\\nw\\b\"\n",
+            core(None, Some("/q\"x\\y\tz\nw\u{8}")),
+        ),
+        ("[core]\nworktree = /a\\", core(None, Some("/a"))),
+        ("[core]\nworktree\n", core(None, None)),
+    ];
+    for (text, expected) in cases {
+        assert_eq!(&parse_core_config(text), expected, "{text:?}");
+    }
+
+    let git = Path::new("/r/main/.git");
+    let named = Path::new("/r/gitdirs/main");
+    assert_eq!(
+        main_worktree_of(git, &core(None, None)),
+        Some(PathBuf::from("/r/main"))
+    );
+    assert_eq!(
+        main_worktree_of(git, &core(Some(false), None)),
+        Some(PathBuf::from("/r/main"))
+    );
+    assert_eq!(main_worktree_of(git, &core(Some(true), None)), None);
+    assert_eq!(main_worktree_of(named, &core(None, None)), None);
+    assert_eq!(main_worktree_of(named, &core(Some(true), Some("/w"))), None);
+    assert_eq!(
+        main_worktree_of(named, &core(Some(false), None)),
+        Some(named.to_owned())
+    );
+    assert_eq!(
+        main_worktree_of(named, &core(Some(false), Some("/r/main"))),
+        Some(PathBuf::from("/r/main"))
+    );
+    assert_eq!(
+        main_worktree_of(named, &core(None, Some("../../main"))),
+        Some(PathBuf::from("/r/main"))
+    );
+    assert_eq!(main_worktree_of(Path::new("/"), &core(None, None)), None);
+
+    let world = World::new();
+    let gitdir = world.folder("gitdirs/main");
+    let tree = make_worktree(&world, &gitdir, "wt");
+    let main = world.folder("main");
+    fs::write(
+        gitdir.join("config"),
+        format!("[core]\n\tbare = false\n\tworktree = {}\n", main.display()),
+    )
+    .unwrap();
+    let found = find_linked_worktree(&tree).unwrap().unwrap();
+    assert_eq!(found.main_worktree, Some(main.clone()));
+    assert_eq!(
+        worktree_body(&found),
+        format!("Open the main working tree instead: {}.", main.display())
+    );
+    fs::write(gitdir.join("config"), "[core]\n\tbare = true\n").unwrap();
+    assert_eq!(
+        find_linked_worktree(&tree).unwrap().unwrap().main_worktree,
+        None
+    );
+    fs::remove_file(gitdir.join("config")).unwrap();
+    fs::create_dir(gitdir.join("config")).unwrap();
+    assert!(matches!(
+        find_linked_worktree(&tree),
+        Err(RegistryError::Io { path, .. }) if path == gitdir.join("config")
+    ));
+}
+
+fn git_available() -> bool {
+    std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+fn run_git(args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .args([
+            "-c",
+            "init.defaultBranch=main",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+        ])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("git runs");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn git_commit_one(repo: &Path) {
+    fs::write(repo.join("a.md"), "x").unwrap();
+    let repo = repo.to_str().unwrap();
+    run_git(&["-C", repo, "add", "."]);
+    run_git(&["-C", repo, "commit", "-q", "-m", "x"]);
+}
+
+#[test]
+fn real_git_worktrees() {
+    if !git_available() {
+        eprintln!("git is not installed; skipping real_git_worktrees");
+        return;
+    }
+    let world = World::new();
+    let s = |p: &Path| p.to_str().unwrap().to_owned();
+
+    let main = world.root.join("main");
+    let gitdir = world.root.join("gitdirs/main");
+    fs::create_dir_all(world.root.join("gitdirs")).unwrap();
+    run_git(&["init", "-q", "--separate-git-dir", &s(&gitdir), &s(&main)]);
+    git_commit_one(&main);
+    let wt = world.root.join("wt");
+    run_git(&["-C", &s(&main), "worktree", "add", "-q", &s(&wt)]);
+    let found = find_linked_worktree(&wt).unwrap().unwrap();
+    assert_eq!(found.root, wt);
+    assert_eq!(found.main_worktree, git_main_worktree(&wt));
+    assert_eq!(found.main_worktree, Some(gitdir.clone()));
+    assert_ne!(worktree_body(&found), WORKTREE_BARE_BODY);
+    assert_eq!(find_linked_worktree(&main).unwrap(), None);
+    run_git(&[
+        "--git-dir",
+        &s(&gitdir),
+        "config",
+        "core.worktree",
+        &s(&main),
+    ]);
+    let found = find_linked_worktree(&wt).unwrap().unwrap();
+    assert_eq!(found.main_worktree, Some(main.clone()));
+    assert_eq!(
+        worktree_body(&found),
+        format!("Open the main working tree instead: {}.", main.display())
+    );
+
+    let plain = world.root.join("plain");
+    run_git(&["init", "-q", &s(&plain)]);
+    git_commit_one(&plain);
+    let wt2 = world.root.join("wt2");
+    run_git(&["-C", &s(&plain), "worktree", "add", "-q", &s(&wt2)]);
+    let deep = world.folder("wt2/sub/deeper");
+    let found = find_linked_worktree(&deep).unwrap().unwrap();
+    assert_eq!(found.main_worktree, Some(plain.clone()));
+    assert_eq!(found.main_worktree, git_main_worktree(&wt2));
+
+    let bare = world.root.join("bare.git");
+    run_git(&["clone", "-q", "--bare", &s(&plain), &s(&bare)]);
+    let wt3 = world.root.join("wt3");
+    run_git(&["-C", &s(&bare), "worktree", "add", "-q", &s(&wt3)]);
+    let found = find_linked_worktree(&wt3).unwrap().unwrap();
+    assert_eq!(found.main_worktree, None);
+    assert_eq!(found.main_worktree, git_main_worktree(&wt3));
+    assert_eq!(worktree_body(&found), WORKTREE_BARE_BODY);
+}
+
+fn git_main_worktree(linked: &Path) -> Option<PathBuf> {
+    let output = std::process::Command::new("git")
+        .args([
+            "-C",
+            linked.to_str().unwrap(),
+            "worktree",
+            "list",
+            "--porcelain",
+        ])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("git runs");
+    let text = String::from_utf8(output.stdout).unwrap();
+    let first = text.split("\n\n").next().unwrap();
+    let path = first
+        .lines()
+        .next()
+        .unwrap()
+        .strip_prefix("worktree ")
+        .unwrap();
+    (!first.lines().any(|line| line == "bare")).then(|| PathBuf::from(path))
+}
+
 fn sample_registry(seed: &[(u128, Vec<u8>, String, Option<i64>)]) -> Registry {
     let mut registry = Registry::default();
     for (raw, bookmark, path, opened) in seed {
@@ -608,7 +912,7 @@ proptest! {
         let file = dir.path().join("Strata/vaults.json");
         registry.save(&file).unwrap();
         prop_assert_eq!(&Registry::load(&file).unwrap(), &registry);
-        prop_assert!(!dir.path().join("Strata").join(TEMP_FILE).exists());
+        prop_assert!(temp_files(&dir.path().join("Strata")).is_empty());
     }
 }
 
@@ -707,11 +1011,9 @@ fn leftover_temp_file_keeps_original() {
     let registry = sample_registry(&[(5, vec![1, 2], "/a".into(), None)]);
     registry.save(&file).unwrap();
     let original = fs::read(&file).unwrap();
-    fs::write(
-        dir.path().join(TEMP_FILE),
-        "{\"schema\": 1, \"vaults\": {tru",
-    )
-    .unwrap();
+    let leftover = format!("{TEMP_PREFIX}0123456789abcdef{TEMP_SUFFIX}");
+    let partial = "{\"schema\": 1, \"vaults\": {tru";
+    fs::write(dir.path().join(&leftover), partial).unwrap();
     assert_eq!(Registry::load(&file).unwrap(), registry);
     assert_eq!(fs::read(&file).unwrap(), original);
     let bigger = sample_registry(&[
@@ -720,7 +1022,11 @@ fn leftover_temp_file_keeps_original() {
     ]);
     bigger.save(&file).unwrap();
     assert_eq!(Registry::load(&file).unwrap(), bigger);
-    assert!(!dir.path().join(TEMP_FILE).exists());
+    assert_eq!(temp_files(dir.path()), [leftover.clone()]);
+    assert_eq!(
+        fs::read_to_string(dir.path().join(&leftover)).unwrap(),
+        partial
+    );
 }
 
 #[test]
@@ -730,12 +1036,29 @@ fn failed_write_keeps_original() {
     let registry = sample_registry(&[(5, vec![1, 2], "/a".into(), None)]);
     registry.save(&file).unwrap();
     let original = fs::read(&file).unwrap();
-    fs::create_dir(dir.path().join(TEMP_FILE)).unwrap();
     let bigger = sample_registry(&[(6, vec![3], "/b".into(), None)]);
-    assert!(
-        matches!(bigger.save(&file), Err(RegistryError::Io { path, .. }) if path == dir.path().join(TEMP_FILE))
-    );
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+    let result = bigger.save(&file);
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(
+        result,
+        Err(RegistryError::Io { path, source })
+            if path.parent() == Some(dir.path())
+                && source.kind() == io::ErrorKind::PermissionDenied
+    ));
     assert_eq!(fs::read(&file).unwrap(), original);
+    assert!(temp_files(dir.path()).is_empty());
+
+    let blocked_dir = tempfile::tempdir().unwrap();
+    let blocked = blocked_dir.path().join("vaults.json");
+    fs::create_dir(&blocked).unwrap();
+    fs::write(blocked.join("keep"), "x").unwrap();
+    assert!(matches!(
+        bigger.save(&blocked),
+        Err(RegistryError::Io { path, .. }) if path == blocked
+    ));
+    assert!(temp_files(blocked_dir.path()).is_empty());
+    assert!(blocked.join("keep").exists());
     let mut non_utf8 = registry.clone();
     let bad =
         PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"/\xff"));
@@ -769,7 +1092,7 @@ impl Bookmarks for FixedBookmarks {
 }
 
 #[test]
-fn resolution_races_are_missing_but_io_errors_fail() {
+fn resolution_races_are_missing_and_io_errors_are_unavailable() {
     let world = World::new();
     let registry = sample_registry(&[(1, b"fixed".to_vec(), "/old".into(), None)]);
     registry.save(&world.dirs.registry_file()).unwrap();
@@ -792,11 +1115,42 @@ fn resolution_races_are_missing_but_io_errors_fail() {
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
     let result = load(locked.join("inner")).statuses();
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(matches!(
-        result,
-        Err(RegistryError::Io { source, .. }) if source.kind() == io::ErrorKind::PermissionDenied
-    ));
+    assert_eq!(
+        result.unwrap(),
+        [(
+            id,
+            VaultStatus::Unavailable {
+                last_path: PathBuf::from("/old"),
+                error: EntryError::Io {
+                    path: locked.join("inner"),
+                    kind: io::ErrorKind::PermissionDenied,
+                    errno: Some(libc::EACCES),
+                }
+            }
+        )]
+    );
     assert_eq!(world.on_disk(), registry);
+    let looped = world.root.join("loop");
+    symlink(&looped, &looped).unwrap();
+    assert_eq!(
+        load(looped.join("inner")).statuses().unwrap(),
+        [(
+            id,
+            VaultStatus::Missing {
+                last_path: PathBuf::from("/old"),
+            }
+        )]
+    );
+    let under_file = world.root.join("file/inner");
+    assert_eq!(
+        load(under_file).statuses().unwrap(),
+        [(
+            id,
+            VaultStatus::Missing {
+                last_path: PathBuf::from("/old"),
+            }
+        )]
+    );
 }
 
 #[test]
@@ -805,20 +1159,31 @@ fn failed_save_leaves_memory_unchanged() {
     let mut registry = world.registry();
     let missing = make_missing(&world, &mut registry, "gone");
     let before = registry.registry().clone();
-    fs::create_dir(world.dirs.app_support.join(TEMP_FILE)).unwrap();
-    let blocked = |result: Result<_, RegistryError>| matches!(result, Err(RegistryError::Io { path, .. }) if path.ends_with(TEMP_FILE));
-    assert!(blocked(
-        registry.open_folder(&world.folder("new"), 2).map(|_| ())
-    ));
-    assert_eq!(registry.registry(), &before);
+    let new = world.folder("new");
     let target = world.folder("target");
-    assert!(blocked(
-        registry.locate(missing, &target, &[], false, 3).map(|_| ())
-    ));
-    assert_eq!(registry.registry(), &before);
-    assert!(blocked(registry.remove_vault(missing)));
-    assert_eq!(registry.registry(), &before);
+    let app_support = world.dirs.app_support.clone();
+    let blocked = |result: Result<_, RegistryError>| {
+        matches!(result, Err(RegistryError::Io { path, source })
+            if path.parent() == Some(app_support.as_path())
+                && path.file_name().is_some_and(|n| n.to_string_lossy().ends_with(TEMP_SUFFIX))
+                && source.kind() == io::ErrorKind::PermissionDenied)
+    };
+    fs::set_permissions(&app_support, fs::Permissions::from_mode(0o500)).unwrap();
+    let opened_new = registry.open_folder(&new, 2).map(|_| ());
+    let after_open = registry.registry().clone();
+    let located = registry.locate(missing, &target, &[], false, 3).map(|_| ());
+    let after_locate = registry.registry().clone();
+    let removed = registry.remove_vault(missing);
+    let after_remove = registry.registry().clone();
+    fs::set_permissions(&app_support, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(blocked(opened_new));
+    assert_eq!(after_open, before);
+    assert!(blocked(located));
+    assert_eq!(after_locate, before);
+    assert!(blocked(removed));
+    assert_eq!(after_remove, before);
     assert_eq!(world.on_disk(), before);
+    assert!(temp_files(&app_support).is_empty());
 }
 
 #[test]
@@ -1389,10 +1754,61 @@ fn remove_partial_failure() {
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
     let result = registry.remove_vault(id);
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(matches!(result, Err(RegistryError::RemoveDir { id: failed, .. }) if failed == id));
+    let Err(RegistryError::RemoveDir {
+        id: failed,
+        failures,
+    }) = result
+    else {
+        panic!("expected RemoveDir, got {result:?}");
+    };
+    assert_eq!(failed, id);
+    assert_eq!(
+        failures.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
+        [fs::canonicalize(&state).unwrap()]
+    );
     assert!(world.on_disk().vaults.is_empty());
     assert!(registry.registry().vaults.is_empty());
-    assert!(cache.exists());
+    assert!(!cache.exists());
+
+    let both = make_missing(&world, &mut registry, "both");
+    let (state, cache) = state_dirs(&world, both);
+    let locked_state = state.join("repo.git");
+    fs::set_permissions(&locked_state, fs::Permissions::from_mode(0o500)).unwrap();
+    fs::set_permissions(&cache, fs::Permissions::from_mode(0o500)).unwrap();
+    let result = registry.remove_vault(both);
+    fs::set_permissions(&locked_state, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&cache, fs::Permissions::from_mode(0o700)).unwrap();
+    let Err(error @ RegistryError::RemoveDir { .. }) = result else {
+        panic!("expected RemoveDir, got {result:?}");
+    };
+    let message = error.to_string();
+    let RegistryError::RemoveDir {
+        id: failed,
+        failures,
+    } = error
+    else {
+        unreachable!()
+    };
+    assert_eq!(failed, both);
+    assert_eq!(
+        failures.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
+        [
+            fs::canonicalize(&state).unwrap(),
+            fs::canonicalize(&cache).unwrap()
+        ]
+    );
+    assert!(
+        failures
+            .iter()
+            .all(|f| f.source.kind() == io::ErrorKind::PermissionDenied)
+    );
+    for failure in &failures {
+        assert!(
+            message.contains(&failure.path.display().to_string()),
+            "{message}"
+        );
+    }
+    assert!(!world.on_disk().vaults.contains_key(&both));
 
     let other = make_missing(&world, &mut registry, "w");
     fs::create_dir_all(&world.dirs.caches).unwrap();
@@ -1604,7 +2020,8 @@ fn end_to_end_with_path_bookmarks() {
     );
     let text = fs::read_to_string(world.dirs.registry_file()).unwrap();
     assert!(text.contains(&id.to_string()) && text.contains("\"schema\": 1"));
-    assert!(!world.dirs.app_support.join(TEMP_FILE).exists());
+    assert!(temp_files(&world.dirs.app_support).is_empty());
+    assert!(world.dirs.app_support.join(LOCK_FILE).exists());
     let before = PathBookmarks
         .resolve(&registry.registry().vaults[&id].bookmark)
         .unwrap();
@@ -1678,4 +2095,412 @@ fn stale_spelling_is_refreshed_with_path_bookmarks() {
             stale: false
         })
     );
+}
+
+fn path_registry(dirs: &Dirs) -> VaultRegistry<PathBookmarks, SystemVolume> {
+    VaultRegistry::load(dirs.clone(), PathBookmarks, SystemVolume).expect("registry loads")
+}
+
+#[test]
+fn parent_replaced_by_file_is_missing() {
+    let world = World::new();
+    let notes = world.folder("p/notes");
+    let other = world.folder("other");
+    let (id, _) = opened(path_registry(&world.dirs).open_folder(&notes, 1).unwrap());
+    fs::remove_dir_all(world.root.join("p")).unwrap();
+    fs::write(world.root.join("p"), "x").unwrap();
+    let mut registry = path_registry(&world.dirs);
+    assert_eq!(
+        registry.statuses().unwrap(),
+        [(id, VaultStatus::Missing { last_path: notes })]
+    );
+    let (fresh, created) = opened(registry.open_folder(&other, 2).unwrap());
+    assert!(created && fresh != id);
+    let target = world.folder("target");
+    assert_eq!(
+        registry.locate(id, &target, &[], false, 3).unwrap(),
+        LocateOutcome::Assigned
+    );
+}
+
+#[test]
+fn symlink_loop_is_missing() {
+    let world = World::new();
+    let notes = world.folder("p/notes");
+    let other = world.folder("other");
+    let (id, _) = opened(path_registry(&world.dirs).open_folder(&notes, 1).unwrap());
+    fs::remove_dir_all(world.root.join("p")).unwrap();
+    symlink(world.root.join("q"), world.root.join("p")).unwrap();
+    symlink(world.root.join("p"), world.root.join("q")).unwrap();
+    let mut registry = path_registry(&world.dirs);
+    assert_eq!(
+        registry.statuses().unwrap(),
+        [(id, VaultStatus::Missing { last_path: notes })]
+    );
+    assert!(opened(registry.open_folder(&other, 2).unwrap()).1);
+    let target = world.folder("target");
+    assert_eq!(
+        registry.locate(id, &target, &[], false, 3).unwrap(),
+        LocateOutcome::Assigned
+    );
+}
+
+#[test]
+fn unreadable_ancestor_is_unavailable() {
+    let world = World::new();
+    let notes = world.folder("zone/locked/notes");
+    let gone = world.folder("gone");
+    let other = world.folder("other");
+    let mut registry = path_registry(&world.dirs);
+    let (id, _) = opened(registry.open_folder(&notes, 1).unwrap());
+    let (gone_id, _) = opened(registry.open_folder(&gone, 1).unwrap());
+    fs::remove_dir(&gone).unwrap();
+    let t1 = world.folder("t1");
+    let t2 = world.folder("t2");
+    let locked = world.root.join("zone/locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let mut registry = path_registry(&world.dirs);
+    let statuses = registry.statuses();
+    let opened_other = registry.open_folder(&other, 2);
+    let opened_zone = registry.open_folder(&world.root.join("zone"), 2);
+    let locate_it = registry.locate(id, &t1, &[], false, 3);
+    let locate_gone = registry.locate(gone_id, &t2, &[], false, 3);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    let error = EntryError::Io {
+        path: notes.clone(),
+        kind: io::ErrorKind::PermissionDenied,
+        errno: Some(libc::EACCES),
+    };
+    let statuses: BTreeMap<VaultId, VaultStatus> = statuses.unwrap().into_iter().collect();
+    assert_eq!(
+        statuses[&id],
+        VaultStatus::Unavailable {
+            last_path: notes.clone(),
+            error: error.clone()
+        }
+    );
+    assert_eq!(statuses[&gone_id], VaultStatus::Missing { last_path: gone });
+    assert!(opened(opened_other.unwrap()).1);
+    assert_eq!(
+        opened_zone.unwrap(),
+        OpenOutcome::Refused(Refusal::Nested {
+            other: id,
+            nesting: Nesting::Contains
+        })
+    );
+    assert!(matches!(
+        locate_it,
+        Err(RegistryError::Unavailable { id: failed, error: e }) if failed == id && e == error
+    ));
+    assert_eq!(locate_gone.unwrap(), LocateOutcome::Assigned);
+    let statuses: BTreeMap<VaultId, VaultStatus> =
+        registry.statuses().unwrap().into_iter().collect();
+    assert_eq!(statuses[&id], VaultStatus::Live { path: notes });
+}
+
+#[derive(Clone, Copy)]
+struct ScriptedBookmarks;
+
+impl Bookmarks for ScriptedBookmarks {
+    fn create(&self, folder: &Path) -> Result<Vec<u8>, BookmarkError> {
+        if folder.ends_with("nocreate") {
+            return Err(BookmarkError::Io {
+                path: folder.to_owned(),
+                source: io::Error::from_raw_os_error(libc::EACCES),
+            });
+        }
+        PathBookmarks.create(folder)
+    }
+
+    fn resolve(&self, data: &[u8]) -> Result<Option<Resolved>, BookmarkError> {
+        if data == b"eio" {
+            return Err(BookmarkError::Io {
+                path: PathBuf::from("/eio"),
+                source: io::Error::from_raw_os_error(libc::EIO),
+            });
+        }
+        if let Some(path) = data.strip_prefix(b"stale:") {
+            return Ok(Some(Resolved {
+                path: PathBuf::from(std::str::from_utf8(path).unwrap()),
+                stale: true,
+            }));
+        }
+        PathBookmarks.resolve(data)
+    }
+
+    fn start_access(&self, _folder: &Path) -> bool {
+        true
+    }
+
+    fn stop_access(&self, _folder: &Path) {}
+}
+
+#[test]
+fn unavailable_entry_blocks_overlap_but_claims_nothing() {
+    let world = World::new();
+    let shared = world.folder("area/shared");
+    let nocreate = world.folder("nocreate");
+    let gone = world.folder("gone");
+    let mut seed = Registry::default();
+    let flaky = VaultId::parse("00000000-0000-4000-8000-000000000001").unwrap();
+    let stuck = VaultId::parse("00000000-0000-4000-8000-000000000002").unwrap();
+    let missing = VaultId::parse("00000000-0000-4000-8000-000000000003").unwrap();
+    let entry = |bookmark: Vec<u8>, last_path: &Path| Entry {
+        bookmark,
+        last_path: last_path.to_owned(),
+        last_opened: None,
+    };
+    seed.vaults.insert(flaky, entry(b"eio".to_vec(), &shared));
+    let stale = format!("stale:{}", nocreate.display()).into_bytes();
+    seed.vaults.insert(stuck, entry(stale, &nocreate));
+    seed.vaults
+        .insert(missing, entry(PathBookmarks.create(&gone).unwrap(), &gone));
+    fs::remove_dir(&gone).unwrap();
+    seed.save(&world.dirs.registry_file()).unwrap();
+    let t = world.folder("t");
+    let mut registry =
+        VaultRegistry::load(world.dirs.clone(), ScriptedBookmarks, SystemVolume).unwrap();
+    let eio = EntryError::Io {
+        path: PathBuf::from("/eio"),
+        kind: io::Error::from_raw_os_error(libc::EIO).kind(),
+        errno: Some(libc::EIO),
+    };
+    let eacces = EntryError::Io {
+        path: nocreate.clone(),
+        kind: io::ErrorKind::PermissionDenied,
+        errno: Some(libc::EACCES),
+    };
+    assert!(eio.to_string().starts_with("/eio: "));
+    assert!(eio.to_string().contains("Input/output error"), "{eio}");
+    assert_eq!(
+        registry.statuses().unwrap(),
+        [
+            (
+                flaky,
+                VaultStatus::Unavailable {
+                    last_path: shared.clone(),
+                    error: eio.clone()
+                }
+            ),
+            (
+                stuck,
+                VaultStatus::Unavailable {
+                    last_path: nocreate.clone(),
+                    error: eacces.clone()
+                }
+            ),
+            (missing, VaultStatus::Missing { last_path: gone }),
+        ]
+    );
+    let unavailable = |result: Result<(), RegistryError>, id: VaultId, error: &EntryError| matches!(result, Err(RegistryError::Unavailable { id: i, error: e }) if i == id && &e == error);
+    assert!(unavailable(
+        registry.open_folder(&shared, 2).map(|_| ()),
+        flaky,
+        &eio
+    ));
+    assert!(unavailable(
+        registry.locate(missing, &shared, &[], false, 2).map(|_| ()),
+        flaky,
+        &eio
+    ));
+    assert!(unavailable(
+        registry.locate(flaky, &t, &[], false, 2).map(|_| ()),
+        flaky,
+        &eio
+    ));
+    assert!(unavailable(
+        registry.locate(stuck, &t, &[], false, 2).map(|_| ()),
+        stuck,
+        &eacces
+    ));
+    let inner = world.folder("area/shared/inner");
+    assert_eq!(
+        registry.open_folder(&inner, 2).unwrap(),
+        OpenOutcome::Refused(Refusal::Nested {
+            other: flaky,
+            nesting: Nesting::Inside
+        })
+    );
+    assert_eq!(
+        registry
+            .locate(missing, &world.root.join("area"), &[], false, 2)
+            .unwrap(),
+        LocateOutcome::Refused(Refusal::Nested {
+            other: flaky,
+            nesting: Nesting::Contains
+        })
+    );
+    assert_eq!(world.on_disk(), seed);
+    let elsewhere = world.folder("elsewhere");
+    let (fresh, created) = opened(registry.open_folder(&elsewhere, 3).unwrap());
+    assert!(created);
+    let found = world.folder("found");
+    assert_eq!(
+        registry.locate(missing, &found, &[], false, 4).unwrap(),
+        LocateOutcome::Assigned
+    );
+    registry.remove_vault(flaky).unwrap();
+    let keys: Vec<VaultId> = world.on_disk().vaults.keys().copied().collect();
+    let mut expected = vec![stuck, missing, fresh];
+    expected.sort();
+    assert_eq!(keys, expected);
+}
+
+#[test]
+fn malformed_bookmark_is_unavailable() {
+    let world = World::new();
+    let mut seed = Registry::default();
+    let id = VaultId::random();
+    seed.vaults.insert(
+        id,
+        Entry {
+            bookmark: b"junk".to_vec(),
+            last_path: PathBuf::from("/somewhere"),
+            last_opened: Some(1),
+        },
+    );
+    seed.save(&world.dirs.registry_file()).unwrap();
+    let mut registry = path_registry(&world.dirs);
+    assert_eq!(
+        registry.statuses().unwrap(),
+        [(
+            id,
+            VaultStatus::Unavailable {
+                last_path: PathBuf::from("/somewhere"),
+                error: EntryError::MalformedBookmark
+            }
+        )]
+    );
+    assert!(opened(registry.open_folder(&world.folder("other"), 2).unwrap()).1);
+    assert_eq!(world.on_disk().vaults[&id], seed.vaults[&id]);
+}
+
+#[test]
+fn duplicate_ids_are_corrupt() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("vaults.json");
+    let id = "11111111-1111-4111-8111-111111111111";
+    let other = "22222222-2222-4222-8222-222222222222";
+    let entry = |path: &str| {
+        format!("{{\"bookmark\": \"00\", \"last_path\": \"{path}\", \"last_opened\": null}}")
+    };
+    let duplicated = format!(
+        "{{\"schema\": 1, \"vaults\": {{\"{id}\": {}, \"{other}\": {}, \"{id}\": {}}}}}",
+        entry("/a"),
+        entry("/b"),
+        entry("/c")
+    );
+    fs::write(&file, &duplicated).unwrap();
+    let error = Registry::load(&file).unwrap_err();
+    assert!(
+        matches!(&error, RegistryError::Corrupt { path, detail } if path == &file && detail.contains(id)),
+        "{error:?}"
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), duplicated);
+    let twice_schema = "{\"schema\": 1, \"schema\": 1, \"vaults\": {}}";
+    fs::write(&file, twice_schema).unwrap();
+    assert!(matches!(
+        Registry::load(&file),
+        Err(RegistryError::Corrupt { .. })
+    ));
+    let distinct = format!(
+        "{{\"schema\": 1, \"vaults\": {{\"{id}\": {}, \"{other}\": {}}}}}",
+        entry("/a"),
+        entry("/b")
+    );
+    fs::write(&file, distinct).unwrap();
+    assert_eq!(Registry::load(&file).unwrap().vaults.len(), 2);
+}
+
+#[test]
+fn two_registries_keep_both_entries() {
+    let world = World::new();
+    let mut first = world.registry();
+    let mut second = world.registry();
+    let a_folder = world.folder("a");
+    let b_folder = world.folder("b");
+    let (a, _) = opened(first.open_folder(&a_folder, 1).unwrap());
+    let (b, _) = opened(second.open_folder(&b_folder, 2).unwrap());
+    let mut both = vec![a, b];
+    both.sort();
+    let keys = |r: &Registry| r.vaults.keys().copied().collect::<Vec<_>>();
+    assert_eq!(keys(&world.on_disk()), both);
+    assert_eq!(keys(second.registry()), both);
+    assert_eq!(first.statuses().unwrap().len(), 2);
+    assert_eq!(keys(first.registry()), both);
+    first.remove_vault(b).unwrap();
+    assert_eq!(
+        opened(second.open_folder(&a_folder, 3).unwrap()),
+        (a, false)
+    );
+    assert_eq!(keys(&world.on_disk()), [a]);
+    assert!(temp_files(&world.dirs.app_support).is_empty());
+}
+
+#[test]
+fn parallel_registries_keep_every_entry() {
+    let world = World::new();
+    let threads = 6;
+    let per_thread = 5;
+    let folders: Vec<Vec<PathBuf>> = (0..threads)
+        .map(|t| {
+            (0..per_thread)
+                .map(|i| world.folder(&format!("t{t}/v{i}")))
+                .collect()
+        })
+        .collect();
+    std::thread::scope(|scope| {
+        for mine in &folders {
+            let dirs = world.dirs.clone();
+            scope.spawn(move || {
+                for folder in mine {
+                    let mut registry = path_registry(&dirs);
+                    assert!(opened(registry.open_folder(folder, 1).unwrap()).1);
+                }
+            });
+        }
+    });
+    let on_disk = world.on_disk();
+    assert_eq!(on_disk.vaults.len(), threads * per_thread);
+    let mut paths: Vec<PathBuf> = on_disk
+        .vaults
+        .values()
+        .map(|e| e.last_path.clone())
+        .collect();
+    paths.sort();
+    let mut expected: Vec<PathBuf> = folders.into_iter().flatten().collect();
+    expected.sort();
+    assert_eq!(paths, expected);
+    assert!(temp_files(&world.dirs.app_support).is_empty());
+}
+
+#[test]
+fn fresh_id_skips_taken_ids() {
+    let ids: Vec<VaultId> = (1..=3u128)
+        .map(|n| VaultId::parse(&uuid_text(n)).unwrap())
+        .collect();
+    let mut taken = BTreeMap::new();
+    for id in &ids[..2] {
+        taken.insert(
+            *id,
+            Entry {
+                bookmark: Vec::new(),
+                last_path: PathBuf::from("/"),
+                last_opened: None,
+            },
+        );
+    }
+    let mut script = vec![ids[0], ids[1], ids[0], ids[2]].into_iter();
+    let mut calls = 0;
+    let fresh = VaultId::fresh(&taken, || {
+        calls += 1;
+        script.next().expect("script has a free id")
+    });
+    assert_eq!((fresh, calls), (ids[2], 4));
+    let mut calls = 0;
+    let first = VaultId::fresh(&BTreeMap::new(), || {
+        calls += 1;
+        ids[0]
+    });
+    assert_eq!((first, calls), (ids[0], 1));
 }
