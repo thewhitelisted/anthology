@@ -240,11 +240,16 @@ pub(crate) struct BlockParser<'a> {
     sequential: bool,
     masks: BTreeMap<usize, Mask>,
     inert: BTreeSet<usize>,
+    stuck: BTreeSet<usize>,
     fixes: HashMap<usize, u8>,
     no_closer_from: Option<usize>,
     ready: VecDeque<Block>,
     parsed: usize,
     fallbacks: usize,
+    #[cfg(test)]
+    stuck_hits: usize,
+    #[cfg(test)]
+    reuse: usize,
 }
 
 fn skip_spaces(src: &str, mut i: usize) -> usize {
@@ -436,11 +441,16 @@ impl<'a> BlockParser<'a> {
             sequential,
             masks: BTreeMap::new(),
             inert: BTreeSet::new(),
+            stuck: BTreeSet::new(),
             fixes: HashMap::new(),
             no_closer_from: None,
             ready: VecDeque::new(),
             parsed: 0,
             fallbacks: 0,
+            #[cfg(test)]
+            stuck_hits: 0,
+            #[cfg(test)]
+            reuse: 0,
         }
     }
 
@@ -452,6 +462,21 @@ impl<'a> BlockParser<'a> {
     #[cfg(test)]
     pub(crate) fn fallbacks(&self) -> usize {
         self.fallbacks
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stuck_hits(&self) -> usize {
+        self.stuck_hits
+    }
+
+    #[cfg(test)]
+    pub(crate) fn max_fixes(&self) -> u8 {
+        self.fixes.values().copied().max().unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn restart_reuse(&self) -> usize {
+        self.reuse
     }
 
     fn shadow(&self, start: usize, end: usize) -> Shadow {
@@ -529,7 +554,7 @@ impl<'a> BlockParser<'a> {
                     let fix = if self.masks.contains_key(&first) {
                         audit.seen.push(first);
                         Some(Fix::Inert)
-                    } else if self.inert.contains(&first) {
+                    } else if self.inert.contains(&first) || self.stuck.contains(&first) {
                         None
                     } else {
                         self.opening(first).map(|_| Fix::Add)
@@ -607,15 +632,16 @@ impl<'a> BlockParser<'a> {
     fn apply(&mut self, problem: Problem) -> bool {
         let count = self.fixes.entry(problem.at).or_insert(0);
         *count = count.saturating_add(1);
-        let problem = if *count > MAX_FIXES_PER_OPENER {
-            Problem {
-                at: problem.at,
-                fix: Fix::Inert,
+        let applied = if *count > MAX_FIXES_PER_OPENER {
+            self.masks.remove(&problem.at);
+            #[cfg(test)]
+            {
+                self.stuck_hits += 1;
             }
+            self.stuck.insert(problem.at)
         } else {
-            problem
+            self.change(problem)
         };
-        let applied = self.change(problem);
         if applied {
             self.inert.split_off(&(problem.at + 1));
         }
@@ -745,14 +771,17 @@ impl<'a> BlockParser<'a> {
             paragraph_open: false,
         };
         let mut width = 0usize;
+        let mut reach = self.pos;
         let mut last_fix = self.pos;
+        #[cfg(test)]
+        let mut restarts: HashMap<usize, usize> = HashMap::new();
         while frontier.at < len {
             let r = frontier.at;
             let two_lines = next_line_start(self.src, next_line_start(self.src, r));
             let end = if r.saturating_add(width) >= len {
                 len
             } else {
-                next_line_start(self.src, r + width).max(two_lines)
+                line_start(self.src, r + width).max(two_lines).max(reach)
             };
             let shadow = self.shadow(r, end);
             let (mut text, _) = expand_tabs(self.synthetic(&frontier).as_bytes(), 0);
@@ -799,11 +828,18 @@ impl<'a> BlockParser<'a> {
                 if !self.apply(problem) {
                     return None;
                 }
+                #[cfg(test)]
+                {
+                    let uses = restarts.entry(restart.at).or_insert(0);
+                    *uses += 1;
+                    self.reuse = self.reuse.max(*uses);
+                }
                 frontier = restart;
                 if frontier.top_level && frontier.at >= target {
                     return Some(frontier.at);
                 }
                 width = (end - r) / 2;
+                reach = 0;
                 continue;
             }
             if at_eof {
@@ -819,6 +855,7 @@ impl<'a> BlockParser<'a> {
                 }
             }
             width = (end - r).saturating_mul(2);
+            reach = next_line_start(self.src, end);
         }
         Some(len)
     }
