@@ -87,6 +87,14 @@ const INPUT_SPACE: &[(&str, &str)] = &[
     ("plain-path bookmarks", "path_bookmarks"),
     ("system volume probes", "system_volume"),
     ("real end-to-end", "end_to_end_with_path_bookmarks"),
+    (
+        "deleted and recreated folder at the same path",
+        "recreated_folder_is_a_new_vault_with_path_bookmarks",
+    ),
+    (
+        "same folder, stale path spelling",
+        "stale_spelling_is_refreshed_with_path_bookmarks",
+    ),
 ];
 
 #[test]
@@ -1449,16 +1457,28 @@ fn path_bookmarks() {
     fs::remove_dir(&folder).unwrap();
     assert_eq!(PathBookmarks.resolve(&data).unwrap(), None);
     fs::create_dir(&folder).unwrap();
-    assert_eq!(
-        PathBookmarks.resolve(&data).unwrap(),
-        Some(Resolved {
-            path: folder.clone(),
-            stale: true
-        })
-    );
+    assert_eq!(PathBookmarks.resolve(&data).unwrap(), None);
     fs::remove_dir(&folder).unwrap();
     fs::write(&folder, "file").unwrap();
     assert_eq!(PathBookmarks.resolve(&data).unwrap(), None);
+    let real = world.folder("real");
+    symlink(&real, world.root.join("spelled")).unwrap();
+    let spelled = PathBookmarks.create(&world.root.join("spelled")).unwrap();
+    assert_eq!(
+        PathBookmarks.resolve(&spelled).unwrap(),
+        Some(Resolved {
+            path: real.clone(),
+            stale: true
+        })
+    );
+    let canonical = PathBookmarks.create(&real).unwrap();
+    assert_eq!(
+        PathBookmarks.resolve(&canonical).unwrap(),
+        Some(Resolved {
+            path: real,
+            stale: false
+        })
+    );
     for bad in [
         &b""[..],
         b"fake-1",
@@ -1589,19 +1609,73 @@ fn end_to_end_with_path_bookmarks() {
         .resolve(&registry.registry().vaults[&id].bookmark)
         .unwrap();
     assert_eq!(before.map(|r| r.stale), Some(false));
-    fs::remove_dir_all(&moved).unwrap();
-    fs::create_dir(&moved).unwrap();
+}
+
+#[test]
+fn recreated_folder_is_a_new_vault_with_path_bookmarks() {
+    let world = World::new();
+    let folder = world.folder("Notes");
+    let mut registry =
+        VaultRegistry::load(world.dirs.clone(), PathBookmarks, SystemVolume).unwrap();
+    let (old, _) = opened(registry.open_folder(&folder, 1).unwrap());
+    let old_bookmark = world.on_disk().vaults[&old].bookmark.clone();
+    fs::remove_dir_all(&folder).unwrap();
+    fs::create_dir(&folder).unwrap();
     assert_eq!(
         registry.statuses().unwrap(),
         [(
-            id,
-            VaultStatus::Live {
-                path: moved.clone()
+            old,
+            VaultStatus::Missing {
+                last_path: folder.clone()
             }
         )]
     );
-    let refreshed = PathBookmarks
-        .resolve(&world.on_disk().vaults[&id].bookmark)
-        .unwrap();
-    assert_eq!(refreshed.map(|r| r.stale), Some(false));
+    let (new, created) = opened(registry.open_folder(&folder, 2).unwrap());
+    assert!(created);
+    assert_ne!(new, old);
+    let on_disk = world.on_disk();
+    assert_eq!(on_disk.vaults[&old].bookmark, old_bookmark);
+    assert_eq!(on_disk.vaults[&old].last_opened, Some(1));
+    let statuses: BTreeMap<VaultId, VaultStatus> =
+        registry.statuses().unwrap().into_iter().collect();
+    assert_eq!(
+        statuses[&old],
+        VaultStatus::Missing {
+            last_path: folder.clone()
+        }
+    );
+    assert_eq!(statuses[&new], VaultStatus::Live { path: folder });
+}
+
+#[test]
+fn stale_spelling_is_refreshed_with_path_bookmarks() {
+    let world = World::new();
+    let real = world.folder("Real");
+    symlink(&real, world.root.join("alias")).unwrap();
+    let mut entry_registry = Registry::default();
+    let id = VaultId::random();
+    entry_registry.vaults.insert(
+        id,
+        Entry {
+            bookmark: PathBookmarks.create(&world.root.join("alias")).unwrap(),
+            last_path: world.root.join("alias"),
+            last_opened: None,
+        },
+    );
+    entry_registry.save(&world.dirs.registry_file()).unwrap();
+    let mut registry =
+        VaultRegistry::load(world.dirs.clone(), PathBookmarks, SystemVolume).unwrap();
+    assert_eq!(
+        registry.statuses().unwrap(),
+        [(id, VaultStatus::Live { path: real.clone() })]
+    );
+    let stored = &world.on_disk().vaults[&id];
+    assert_eq!(stored.last_path, real);
+    assert_eq!(
+        PathBookmarks.resolve(&stored.bookmark).unwrap(),
+        Some(Resolved {
+            path: real,
+            stale: false
+        })
+    );
 }

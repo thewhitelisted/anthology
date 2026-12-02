@@ -18,7 +18,7 @@ pub struct FileId {
 }
 
 impl FileId {
-    fn of(meta: &fs::Metadata) -> FileId {
+    pub(crate) fn of(meta: &fs::Metadata) -> FileId {
         FileId {
             dev: meta.dev(),
             ino: meta.ino(),

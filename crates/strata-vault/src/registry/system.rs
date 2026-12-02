@@ -72,12 +72,13 @@ impl Bookmarks for PathBookmarks {
         };
         let path = PathBuf::from(OsStr::from_bytes(path));
         match fs::metadata(&path) {
-            Ok(meta) if meta.is_dir() => {
-                let stale = FileId {
-                    dev: meta.dev(),
-                    ino: meta.ino(),
-                } != stored;
-                Ok(Some(Resolved { path, stale }))
+            Ok(meta) if meta.is_dir() && FileId::of(&meta) == stored => {
+                let real = fs::canonicalize(&path).map_err(|source| BookmarkError::Io {
+                    path: path.clone(),
+                    source,
+                })?;
+                let stale = real != path;
+                Ok(Some(Resolved { path: real, stale }))
             }
             Ok(_) => Ok(None),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
