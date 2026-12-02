@@ -412,7 +412,7 @@ theorem math_line (st : State) (b : List Char) (hm : st.leaf = .math) (ha : AllM
     step st b =
       if closeScan (!prevNotDollar b (contentStart st b)) (content st b) then ⟨st.containers, .none⟩
       else st := by
-  unfold step stepWith
+  unfold step stepWith advanceWith
   rw [matchContainers_eq]
   unfold AllMatch at ha
   unfold content
@@ -512,9 +512,11 @@ theorem makeRoom_congr {l l' : Line} (h : l.closeUnmatched = l'.closeUnmatched) 
 
 theorem openBlocks_close (cap : Nat) (b : List Char) (l l' : Line) (c : Cur) (o : Bool)
     (h : l.closeUnmatched = l'.closeUnmatched) :
-    openBlocks cap b false l c false false o = openBlocks cap b false l' c false false o := by
+    (openBlocks cap b false l c false false o).1 = (openBlocks cap b false l' c false false o).1 := by
   rw [openBlocks, openBlocks]
   simp only [makeRoom_congr h, h, Bool.false_and, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+  repeat' split
+  all_goals simp_all
 
 theorem matchContainers_ge (b : List Char) :
     ∀ (cs : List Container) (c : Cur) (k : Nat), k ≤ (matchContainers b cs c k).2
@@ -595,7 +597,7 @@ theorem s8_unmatched_container_ends_math (st : State) (b : List Char) (hm : st.l
     step st b = step ⟨st.containers.take (matchedOf st b), .none⟩ b := by
   have htake := matchContainers_take b st.containers ⟨0, 0, false⟩ 0
   simp only [Nat.sub_zero] at htake
-  unfold step stepWith
+  unfold step stepWith advanceWith
   rw [matchContainers_eq, show (⟨st.containers.take (matchedOf st b), .none⟩ : State).containers =
     st.containers.take (matchedOf st b) from rfl]
   unfold matchedOf at hlt ⊢
@@ -674,22 +676,20 @@ theorem makeRoom_ok' {cap : Nat} {l l' : Line} {i : Option ListKind} {ok : Bool}
 
 theorem openBlocks_depth (cap : Nat) (b : List Char) (lc : Bool) (l : Line) (c : Cur) (ml pt o : Bool)
     (h : l.state.containers.length ≤ cap) :
-    (openBlocks cap b lc l c ml pt o).containers.length ≤ cap := by
+    (openBlocks cap b lc l c ml pt o).1.containers.length ≤ cap := by
   fun_induction openBlocks cap b lc l c ml pt o
-  case case20 =>
-    rename_i l1 ok hmr hnok fresh lf hf
+  case case14 =>
+    rename_i l1 ok hmr hnok fresh lf lev hf r ih
     have hok := makeRoom_ok' hmr (by simpa using hnok)
-    simp +zetaDelta only [Line.setLeaf] at hf ⊢
-    split <;> simp_all [Line.push] <;> omega
-  case case21 =>
-    rename_i l1 ok hmr hnok fresh lf hf ih
-    have hok := makeRoom_ok' hmr (by simpa using hnok)
+    simp only [r]
     apply ih
     simp only [lf, fresh] at hf ⊢
     split <;> simp_all [Line.push] <;> omega
   all_goals (try (rename_i ih; apply ih))
   all_goals (try (have hlen := makeRoom_len' ‹Line.makeRoom _ _ _ = (_, _)›))
   all_goals (try (have hok := makeRoom_ok' ‹Line.makeRoom _ _ _ = (_, _)› (by simpa using ‹¬(!_) = true›)))
+  all_goals (try (have hm1 := makeRoom_len cap ‹Line› none))
+  all_goals (try (have hm4 := makeRoom_ok cap ‹Line› none))
   all_goals (try (have hm2 := makeRoom_len cap (Line.closeUnmatched ‹Line›) none))
   all_goals (try (have hm3 := makeRoom_ok cap (Line.closeUnmatched ‹Line›) none))
   all_goals (try (have hc := closeUnmatched_len ‹Line›))
@@ -700,7 +700,7 @@ theorem openBlocks_depth (cap : Nat) (b : List Char) (lc : Bool) (l : Line) (c :
 
 theorem depth_le_cap (cap : Nat) (st : State) (b : List Char) (h : st.containers.length ≤ cap) :
     (stepWith cap st b).containers.length ≤ cap := by
-  unfold stepWith
+  unfold stepWith advanceWith
   rw [matchContainers_eq]
   dsimp only
   split

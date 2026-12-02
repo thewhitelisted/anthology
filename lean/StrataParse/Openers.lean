@@ -261,7 +261,7 @@ theorem dollar_line (st : State) (b t : List Char) (d : Char) (hd : Plain d) (ha
     · revert h; cases st.leaf <;> simp [Leaf.isPara]
   have hleaf : leafStep b st (cursorOf st b) = .inr st := by
     rcases hle with rfl | ⟨dd, rfl⟩ <;> simp [leafStep, hlf, hnb]
-  unfold step stepWith
+  unfold step stepWith advanceWith
   rw [matchContainers_eq]
   unfold AllMatch at ha
   simp only [ha, beq_self_eq_true, ↓reduceIte, hleaf]
@@ -271,7 +271,7 @@ theorem dollar_line (st : State) (b t : List Char) (d : Char) (hd : Plain d) (ha
   unfold blockAt at hs f2 f3 f4 ⊢
   have hi' : ¬ 4 ≤ indentOf b (cursorOf st b) := by omega
   rw [openBlocks]
-  simp only [hi', ↓reduceIte, hs, f1, f2, f3, f4, f5, f6, dite_false, Option.isSome_none, Bool.false_eq_true]
+  simp only [hi', ↓reduceIte, hs, f1, f2, f3, f4, f5, f6, dite_false, Bool.false_eq_true]
   cases hmo : mathOpen b (nonspace b (cursorOf st b)).1 with
   | some m =>
     simp only [makeRoom_start st hr]

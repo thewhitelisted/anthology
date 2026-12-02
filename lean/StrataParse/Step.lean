@@ -422,145 +422,83 @@ def Leaf.hasText (leaf : Leaf) : Bool :=
   | .para d => d.hasText
   | _ => false
 
-def openBlocks (cap : Nat) (b : List Char) (lazyCandidate : Bool) (l : Line) (c : Cur)
-    (maybeLazy paraTip opened : Bool) : State :=
-  let at_ := (nonspace b c).1
-  let ind := indentOf b c
-  let blank := at_ == b.length
-  let s := b.drop at_
-  let limit (l : Line) : State := (l.setLeaf .limit).state
-  let finish (l : Line) (c : Cur) : State :=
-    let at_ := (nonspace b c).1
-    let blank := at_ == b.length
-    if !opened && lazyCandidate && !blank then (l.setLeaf (l.state.leaf.feed (b.drop at_))).state
-    else if paraTip && !blank then (l.setLeaf (l.state.leaf.feed (b.drop at_))).state
-    else
-      let l := l.closeUnmatched
-      if blank then l.state
-      else
-        let (l, ok) := l.makeRoom cap none
-        if !ok then limit l else (l.setLeaf (.para (Defs.start.feed (b.drop at_)))).state
-  if 4 ≤ ind then
-    if !maybeLazy && !blank then
-      let (l, ok) := l.makeRoom cap none
-      if !ok then limit l else (l.setLeaf .indented).state
-    else finish l c
-  else if _hq : s.head? = some '>' then
-    let (l, ok) := l.makeRoom cap none
-    if !ok then limit l
-    else openBlocks cap b lazyCandidate (l.push .quote) (quoteCursor b c) false false true
-  else if (atx b at_).isSome then
-    let (l, ok) := l.makeRoom cap none
-    if !ok then limit l else l.state
-  else
-    match openFence b at_ with
-    | some (ch, n, _) =>
-      let (l, ok) := l.makeRoom cap none
-      if !ok then limit l else (l.setLeaf (.fence ch n ind)).state
-    | none =>
-      match mathOpen b at_ with
-      | some m =>
-        let (l, ok) := l.makeRoom cap none
-        if !ok then limit l
-        else
-          match m with
-          | .closed => l.state
-          | .openBlock => (l.setLeaf .math).state
-      | none =>
-        match htmlStartAt b at_ (!maybeLazy) with
-        | some h =>
-          let (l, ok) := l.makeRoom cap none
-          if !ok then limit l
-          else if h.endsOn s then l.state else (l.setLeaf (.html h)).state
-        | none =>
-          if paraTip && isSetext s && l.state.leaf.hasText then (l.setLeaf .none).state
-          else if isThematic s then
-            let (l, ok) := l.makeRoom cap none
-            if !ok then limit l else l.state
-          else
-            match _hm : listMarker b c paraTip with
-            | some m =>
-              let (l, ok) := l.makeRoom cap (some m.kind)
-              if !ok then limit l
-              else
-                let fresh := l.state.containers.getLast? != some (.list m.kind)
-                let l := if fresh then l.push (.list m.kind) else l
-                if fresh && cap ≤ l.state.containers.length then limit l
-                else openBlocks cap b lazyCandidate (l.push (.item m.width true)) m.cur false false true
-            | none => finish l c
-termination_by b.length - c.pos
-decreasing_by
-  · have h1 := quote_cursor_gt b c
-    have h2 := nonspace_ge b c
-    have h3 := lt_length_of_drop_head _hq
-    simp only [quoteCursor]
-    omega
-  · have := listMarker_cursor_gt b c paraTip m _hm
-    omega
-
 def mathCloseAt (b : List Char) (at_ : Nat) : Nat :=
   if runOf (b.drop at_) '$' == 4 then at_ + 2 else (mathCloser b (at_ + 2)).getD b.length
 
-def openEvents (cap : Nat) (b : List Char) (lazyCandidate : Bool) (l : Line) (c : Cur)
-    (maybeLazy paraTip opened : Bool) : List Event :=
+def openBlocks (cap : Nat) (b : List Char) (lazyCandidate : Bool) (l : Line) (c : Cur)
+    (maybeLazy paraTip opened : Bool) : State × List Event :=
   let at_ := (nonspace b c).1
   let ind := indentOf b c
   let blank := at_ == b.length
   let s := b.drop at_
-  let finish (l : Line) (c : Cur) : List Event :=
+  let room (item : Option ListKind) (f : Line → State × List Event) : State × List Event :=
+    let (l', ok) := l.makeRoom cap item
+    if !ok then ((l'.setLeaf .limit).state, l.roomEvents item ++ [.limit at_])
+    else ((f l').1, l.roomEvents item ++ (f l').2)
+  let finish (c : Cur) : State × List Event :=
     let at_ := (nonspace b c).1
     let blank := at_ == b.length
-    if !opened && lazyCandidate && !blank then [.paraLine at_ b.length]
-    else if paraTip && !blank then [.paraLine at_ b.length]
+    if !opened && lazyCandidate && !blank then
+      ((l.setLeaf (l.state.leaf.feed (b.drop at_))).state, [.paraLine at_ b.length])
+    else if paraTip && !blank then
+      ((l.setLeaf (l.state.leaf.feed (b.drop at_))).state, [.paraLine at_ b.length])
     else
       let pre := l.closeEvents
       let l := l.closeUnmatched
-      if blank then pre
+      if blank then (l.state, pre)
       else
-        let ev := l.roomEvents none
-        let (_, ok) := l.makeRoom cap none
-        pre ++ ev ++ (if !ok then [.limit at_] else [.para at_ b.length])
-  let room (item : Option ListKind) (k : List Event) : List Event :=
-    l.roomEvents item ++ (if (l.makeRoom cap item).2 then k else [.limit at_])
+        let (l', ok) := l.makeRoom cap none
+        if !ok then ((l'.setLeaf .limit).state, pre ++ l.roomEvents none ++ [.limit at_])
+        else ((l'.setLeaf (.para (Defs.start.feed (b.drop at_)))).state,
+          pre ++ l.roomEvents none ++ [.para at_ b.length])
   if 4 ≤ ind then
-    if !maybeLazy && !blank then room none [.indented (advCols b 4 c).start b.length]
-    else finish l c
+    if !maybeLazy && !blank then
+      room none (fun l => ((l.setLeaf .indented).state, [.indented (advCols b 4 c).start b.length]))
+    else finish c
   else if _hq : s.head? = some '>' then
     let (l', ok) := l.makeRoom cap none
-    if !ok then room none []
-    else l.roomEvents none ++ [.quote at_] ++
-      openEvents cap b lazyCandidate (l'.push .quote) (quoteCursor b c) false false true
+    if !ok then ((l'.setLeaf .limit).state, l.roomEvents none ++ [.limit at_])
+    else
+      let r := openBlocks cap b lazyCandidate (l'.push .quote) (quoteCursor b c) false false true
+      (r.1, l.roomEvents none ++ [.quote at_] ++ r.2)
   else
     match atx b at_ with
-    | some (lv, st, en) => room none [.atx at_ lv st en]
+    | some (lv, st, en) => room none (fun l => (l.state, [.atx at_ lv st en]))
     | none =>
     match openFence b at_ with
-    | some (_, _, info) => room none [.fence at_ info]
+    | some (ch, n, info) => room none (fun l => ((l.setLeaf (.fence ch n ind)).state, [.fence at_ info]))
     | none =>
       match mathOpen b at_ with
-      | some .closed => room none [.math at_, .mathLine (at_ + 2) (mathCloseAt b at_), .mathEnd (mathCloseAt b at_)]
-      | some .openBlock => room none [.math at_, .mathLine (at_ + 2) b.length]
+      | some .closed =>
+        room none (fun l => (l.state, [.math at_, .mathLine (at_ + 2) (mathCloseAt b at_),
+          .mathEnd (mathCloseAt b at_)]))
+      | some .openBlock => room none (fun l => ((l.setLeaf .math).state, [.math at_, .mathLine (at_ + 2) b.length]))
       | none =>
         match htmlStartAt b at_ (!maybeLazy) with
-        | some h => room none (if h.endsOn s then [.html at_, .htmlEnd] else [.html at_])
+        | some h =>
+          room none (fun l => if h.endsOn s then (l.state, [.html at_, .htmlEnd])
+            else ((l.setLeaf (.html h)).state, [.html at_]))
         | none =>
-          if paraTip && isSetext s && l.state.leaf.hasText then [.setext (setextLevel s)]
-          else if isThematic s then room none [.rule at_]
+          if paraTip && isSetext s && l.state.leaf.hasText then
+            ((l.setLeaf .none).state, [.setext (setextLevel s)])
+          else if isThematic s then room none (fun l => (l.state, [.rule at_]))
           else
             match _hm : listMarker b c paraTip with
             | some m =>
               let (l', ok) := l.makeRoom cap (some m.kind)
-              if !ok then room (some m.kind) []
+              if !ok then ((l'.setLeaf .limit).state, l.roomEvents (some m.kind) ++ [.limit at_])
               else
                 let fresh := l'.state.containers.getLast? != some (.list m.kind)
                 let l'' := if fresh then l'.push (.list m.kind) else l'
                 let listEv := if fresh then [Event.list c.pos (match m.kind with
                   | .ordered _ => true
                   | .bullet _ => false)] else []
-                if fresh && cap ≤ l''.state.containers.length then l.roomEvents (some m.kind) ++ listEv ++ [.limit at_]
-                else l.roomEvents (some m.kind) ++ listEv ++ [.item c.pos at_ (at_ + m.len)] ++
-                  openEvents cap b lazyCandidate (l''.push (.item m.width true)) m.cur false false true
-            | none => finish l c
+                if fresh && cap ≤ l''.state.containers.length then
+                  ((l''.setLeaf .limit).state, l.roomEvents (some m.kind) ++ listEv ++ [.limit at_])
+                else
+                  let r := openBlocks cap b lazyCandidate (l''.push (.item m.width true)) m.cur false false true
+                  (r.1, l.roomEvents (some m.kind) ++ listEv ++ [.item c.pos at_ (at_ + m.len)] ++ r.2)
+            | none => finish c
 termination_by b.length - c.pos
 decreasing_by
   · have h1 := quote_cursor_gt b c
@@ -616,35 +554,28 @@ def leafEvents (b : List Char) (st : State) (c : Cur) : List Event :=
   | .limit => if !blankAt b c then [] else [.close]
   | .none => []
 
-def stepWith (cap : Nat) (st : State) (b : List Char) : State :=
-  let (c, matched) := matchContainers b st.containers ⟨0, 0, false⟩ 0
-  let all := matched == st.containers.length
-  let continued : Option State ⊕ State := if all then leafStep b st c else .inr st
-  match continued with
-  | .inl (some st') => st'
-  | .inl none => st
-  | .inr st =>
-    let lazyCandidate := !all && st.leaf.isPara
-    let maybeLazy := st.leaf.isPara
-    let paraTip := all && st.leaf.isPara
-    openBlocks cap b lazyCandidate ⟨st, matched, true⟩ c maybeLazy paraTip false
-
-def eventsWith (cap : Nat) (st : State) (b : List Char) : List Event :=
+def advanceWith (cap : Nat) (st : State) (b : List Char) : State × List Event :=
   let (c, matched) := matchContainers b st.containers ⟨0, 0, false⟩ 0
   let all := matched == st.containers.length
   let continued : Option State ⊕ State := if all then leafStep b st c else .inr st
   let pre := if all then leafEvents b st c else []
   match continued with
-  | .inl _ => pre
+  | .inl (some st') => (st', pre)
+  | .inl none => (st, pre)
   | .inr st =>
     let lazyCandidate := !all && st.leaf.isPara
     let maybeLazy := st.leaf.isPara
     let paraTip := all && st.leaf.isPara
-    pre ++ openEvents cap b lazyCandidate ⟨st, matched, true⟩ c maybeLazy paraTip false
+    let r := openBlocks cap b lazyCandidate ⟨st, matched, true⟩ c maybeLazy paraTip false
+    (r.1, pre ++ r.2)
+
+def stepWith (cap : Nat) (st : State) (b : List Char) : State := (advanceWith cap st b).1
+
+def eventsWith (cap : Nat) (st : State) (b : List Char) : List Event := (advanceWith cap st b).2
 
 def step (st : State) (b : List Char) : State := stepWith maxNesting st b
 
-def advance (st : State) (b : List Char) : State × List Event := (step st b, eventsWith maxNesting st b)
+def advance (st : State) (b : List Char) : State × List Event := advanceWith maxNesting st b
 
 def stepOut (st : State) (b : List Char) : State × List Unit := (step st b, [])
 

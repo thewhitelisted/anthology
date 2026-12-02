@@ -601,6 +601,53 @@ theorem s11_after_closed_one_line_block :
       advance ⟨[], .none⟩ "---".toList = (⟨[], .none⟩, [.rule 0]) := by
   decide +kernel
 
+def advanceStale (st : State) (b : List Char) : State × List Event := (st, eventsWith maxNesting st b)
+
+theorem advance_fst_wrong_model_fails : ¬ ∀ st b, (advanceStale st b).1 = step st b := by
+  intro h
+  have := h ⟨[], .none⟩ "x".toList
+  revert this
+  decide +kernel
+
+def closerAnyDollar (b : List Char) (i : Nat) : Option Nat := (b.drop i).findIdx? (· == '$') |>.map (· + i)
+
+theorem mathCloser_isSome_witness : (mathCloser "x $$".toList 0).isSome = true := by decide +kernel
+
+theorem mathCloser_isSome_wrong_model_fails :
+    ¬ ∀ b i, (closerAnyDollar b i).isSome = closeScan (!prevNotDollar b i) (b.drop i) := by
+  intro h
+  have := h "x$$$".toList 0
+  revert this
+  decide +kernel
+
+def closerAfterPair (b : List Char) (i : Nat) : Option Nat := (mathCloser b i).map (· + 2)
+
+theorem mathCloser_some_witness : mathCloser "x $$".toList 0 = some 2 := by decide +kernel
+
+theorem mathCloser_some_wrong_model_fails :
+    ¬ ∀ b i p, closerAfterPair b i = some p → b[p]? = some '$' := by
+  intro h
+  have := h "x $$".toList 0 4 (by decide +kernel)
+  revert this
+  decide
+
+def leafEventsNoEnd (b : List Char) (st : State) (c : Cur) : List Event :=
+  (leafEvents b st c).filter (fun e => match e with
+    | .mathEnd _ => false
+    | _ => true)
+
+theorem math_close_consistent_witness :
+    leafStep "$$".toList ⟨[], .math⟩ ⟨0, 0, false⟩ = .inl (some ⟨[], .none⟩) := by decide +kernel
+
+theorem math_close_consistent_wrong_model_fails :
+    ¬ ∀ b st c, st.leaf = .math →
+      (leafStep b st c = .inl (some ⟨st.containers, .none⟩) ↔ ∃ p, Event.mathEnd p ∈ leafEventsNoEnd b st c) := by
+  intro h
+  obtain ⟨p, hp⟩ := (h "$$".toList ⟨[], .math⟩ ⟨0, 0, false⟩ rfl).mp math_close_consistent_witness
+  have e : leafEventsNoEnd "$$".toList ⟨[], .math⟩ ⟨0, 0, false⟩ = [.mathLine 0 0] := by decide +kernel
+  rw [e] at hp
+  simp at hp
+
 end Model
 
 end StrataParse
