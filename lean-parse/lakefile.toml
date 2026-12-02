@@ -1,0 +1,9 @@
+name = "strata_parse_model"
+defaultTargets = ["StrataParse", "strata-parse-model"]
+
+[[lean_lib]]
+name = "StrataParse"
+
+[[lean_exe]]
+name = "strata-parse-model"
+root = "Main"

@@ -3,6 +3,8 @@ mod block;
 pub use block::MAX_NESTING;
 mod frontmatter;
 mod inline;
+#[cfg(test)]
+mod lean_diff;
 mod lines;
 mod model;
 
@@ -93,17 +95,7 @@ pub fn reparse(previous: &Document, text: &str, edit: Edit) -> Result<Reparsed, 
         let body_start = old_frontmatter.map_or(0, |fm| fm.span.end);
         blocks.extend(old_frontmatter.cloned());
         diagnostics.clone_from(&previous.diagnostics);
-        let containing = old_body.partition_point(|b| b.span.start <= edit.start);
-        let mut keep = containing.saturating_sub(2);
-        while keep > 0 && follows_definitions(old_body.get(keep - 1), old_body[keep].span.start) {
-            keep -= 1;
-        }
-        let restart = if containing >= 2 {
-            old_body[keep].span.start
-        } else {
-            body_start
-        };
-        (restart, keep)
+        restart_point(old_body, body_start, edit.start)
     } else {
         let body_start = match located {
             Some((span, yaml)) => {
@@ -145,6 +137,20 @@ pub fn reparse(previous: &Document, text: &str, edit: Edit) -> Result<Reparsed, 
         document: document(text.len(), blocks, diagnostics),
         region: Span::new(region.start, text.len()),
     })
+}
+
+pub(crate) fn restart_point(old_body: &[Block], body_start: usize, at: usize) -> (usize, usize) {
+    let containing = old_body.partition_point(|b| b.span.start <= at);
+    let mut keep = containing.saturating_sub(2);
+    while keep > 0 && follows_definitions(old_body.get(keep - 1), old_body[keep].span.start) {
+        keep -= 1;
+    }
+    let restart = if containing >= 2 {
+        old_body[keep].span.start
+    } else {
+        body_start
+    };
+    (restart, keep)
 }
 
 fn follows_definitions(previous: Option<&Block>, start: usize) -> bool {
