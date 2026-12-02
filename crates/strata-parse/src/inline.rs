@@ -1,3 +1,5 @@
+use std::cell::Cell;
+use std::cmp::Reverse;
 use std::collections::HashMap;
 
 use unicode_normalization::UnicodeNormalization;
@@ -16,8 +18,11 @@ struct C {
 struct Opener {
     bracket: usize,
     image: bool,
-    active: bool,
-    emitted: usize,
+}
+
+struct Parens {
+    next_special: Vec<usize>,
+    closing: Vec<Option<usize>>,
 }
 
 struct Scanner {
@@ -26,6 +31,10 @@ struct Scanner {
     tokens: bool,
     out: Vec<Inline>,
     openers: Vec<Opener>,
+    inactive_below: usize,
+    parens: Option<Parens>,
+    display_fails_from: Option<usize>,
+    steps: Cell<usize>,
     occurrences: HashMap<&'static str, Vec<usize>>,
     code_runs: Option<HashMap<usize, Vec<usize>>>,
     math_fails_from: Option<usize>,
@@ -33,6 +42,10 @@ struct Scanner {
 }
 
 pub(crate) fn scan(text: &str, segments: &[Span], tokens: bool) -> Vec<Inline> {
+    scan_counted(text, segments, tokens).0
+}
+
+fn scan_counted(text: &str, segments: &[Span], tokens: bool) -> (Vec<Inline>, usize) {
     let mut chars = Vec::new();
     for (i, seg) in segments.iter().enumerate() {
         if i > 0 {
@@ -56,13 +69,20 @@ pub(crate) fn scan(text: &str, segments: &[Span], tokens: bool) -> Vec<Inline> {
         tokens,
         out: Vec::new(),
         openers: Vec::new(),
+        inactive_below: 0,
+        parens: None,
+        display_fails_from: None,
+        steps: Cell::new(0),
         occurrences: HashMap::new(),
         code_runs: None,
         math_fails_from: None,
         token_fails_before: 0,
     };
     scanner.run();
-    scanner.out
+    scanner
+        .out
+        .sort_by_key(|inline| (inline.span().start, Reverse(inline.span().end)));
+    (scanner.out, scanner.steps.get())
 }
 
 pub(crate) fn is_tag_char(ch: char) -> bool {
@@ -84,6 +104,7 @@ pub(crate) fn normalize_tag(name: &str) -> String {
 
 impl Scanner {
     fn ch(&self, i: usize) -> Option<char> {
+        self.steps.set(self.steps.get() + 1);
         self.chars.get(i).map(|c| c.ch)
     }
 
@@ -144,8 +165,8 @@ impl Scanner {
 
     fn run(&mut self) {
         let mut i = 0;
-        while i < self.chars.len() {
-            i = match self.chars[i].ch {
+        while let Some(ch) = self.ch(i) {
+            i = match ch {
                 '\\' => i + self.escaped_len(i),
                 '`' => self.code_span(i),
                 '$' => self.math(i),
@@ -208,9 +229,12 @@ impl Scanner {
 
     fn math(&mut self, i: usize) -> usize {
         if self.is(i + 1, '$') {
+            if self.display_fails_from.is_some_and(|f| i >= f) {
+                return i + 2;
+            }
             let mut j = i + 2;
-            while j < self.chars.len() {
-                match self.chars[j].ch {
+            while let Some(ch) = self.ch(j) {
+                match ch {
                     '\\' => j += 2,
                     '$' if self.is(j + 1, '$') => {
                         self.out.push(Inline::Math {
@@ -223,6 +247,7 @@ impl Scanner {
                     _ => j += 1,
                 }
             }
+            self.display_fails_from = Some(i);
             return i + 2;
         }
         if self.ch(i + 1).is_none_or(char::is_whitespace)
@@ -231,8 +256,8 @@ impl Scanner {
             return i + 1;
         }
         let mut j = i + 1;
-        while j < self.chars.len() {
-            match self.chars[j].ch {
+        while let Some(ch) = self.ch(j) {
+            match ch {
                 '\\' => j += 2,
                 '$' if !self.chars[j - 1].ch.is_whitespace()
                     && !self.ch(j + 1).is_some_and(|c| c.is_ascii_digit()) =>
@@ -388,12 +413,7 @@ impl Scanner {
     }
 
     fn push_opener(&mut self, bracket: usize, image: bool) -> usize {
-        self.openers.push(Opener {
-            bracket,
-            image,
-            active: true,
-            emitted: self.out.len(),
-        });
+        self.openers.push(Opener { bracket, image });
         bracket + 1
     }
 
@@ -401,13 +421,14 @@ impl Scanner {
         let Some(opener) = self.openers.pop() else {
             return close + 1;
         };
-        if !opener.active {
+        let active = opener.image || self.openers.len() >= self.inactive_below;
+        self.inactive_below = self.inactive_below.min(self.openers.len());
+        if !active {
             return close + 1;
         }
         let Some(dest) = self.destination(close + 1) else {
             return close + 1;
         };
-        self.out.truncate(opener.emitted);
         let start = if opener.image {
             opener.bracket - 1
         } else {
@@ -422,11 +443,7 @@ impl Scanner {
             title: dest.title,
         });
         if !opener.image {
-            for earlier in &mut self.openers {
-                if !earlier.image {
-                    earlier.active = false;
-                }
-            }
+            self.inactive_below = self.openers.len();
         }
         dest.end
     }
@@ -451,27 +468,7 @@ impl Scanner {
             (self.span(start, k), true)
         } else {
             let start = j;
-            let mut depth = 0usize;
-            while let Some(c) = self.ch(j) {
-                match c {
-                    '\\' => j += self.escaped_len(j),
-                    ')' if depth == 0 => break,
-                    ')' => {
-                        depth -= 1;
-                        j += 1;
-                    }
-                    '(' if depth == 32 => return None,
-                    '(' => {
-                        depth += 1;
-                        j += 1;
-                    }
-                    c if c.is_whitespace() || c.is_ascii_control() => break,
-                    _ => j += 1,
-                }
-            }
-            if depth != 0 {
-                return None;
-            }
+            j = self.bare_target_end(start)?;
             (self.span(start, j), false)
         };
         let after_target = j;
@@ -503,6 +500,19 @@ impl Scanner {
             title,
             end: j + 1,
         })
+    }
+
+    fn bare_target_end(&mut self, start: usize) -> Option<usize> {
+        let parens = self.parens.get_or_insert_with(|| Parens::new(&self.chars));
+        let mut j = start;
+        loop {
+            self.steps.set(self.steps.get() + 1);
+            j = parens.next_special.get(j).copied().unwrap_or(j);
+            match self.chars.get(j).map(|c| c.ch) {
+                Some('(') => j = parens.closing[j]? + 1,
+                _ => return Some(j),
+            }
+        }
     }
 
     fn word_end(&self, from: usize) -> usize {
@@ -572,9 +582,199 @@ impl Scanner {
     }
 }
 
+impl Parens {
+    fn new(chars: &[C]) -> Self {
+        const MAX_DEPTH: usize = 32;
+        let n = chars.len();
+        let mut escaped = vec![false; n];
+        let mut i = 0;
+        while i < n {
+            if chars[i].ch == '\\'
+                && chars
+                    .get(i + 1)
+                    .is_some_and(|c| c.ch.is_ascii_punctuation())
+            {
+                escaped[i + 1] = true;
+                i += 2;
+            } else {
+                i += 1;
+            }
+        }
+        let breaks = |c: char| c.is_whitespace() || c.is_ascii_control();
+        let mut closing = vec![None; n];
+        let mut open: Vec<(usize, usize)> = Vec::new();
+        for (k, c) in chars.iter().enumerate() {
+            match c.ch {
+                c if breaks(c) => open.clear(),
+                '(' if !escaped[k] => open.push((k, 0)),
+                ')' if !escaped[k] => {
+                    if let Some((at, height)) = open.pop() {
+                        if height < MAX_DEPTH {
+                            closing[at] = Some(k);
+                        }
+                        if let Some(parent) = open.last_mut() {
+                            parent.1 = parent.1.max(height + 1);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut next_special = vec![n; n + 1];
+        for k in (0..n).rev() {
+            let c = chars[k].ch;
+            next_special[k] = if breaks(c) || (matches!(c, '(' | ')') && !escaped[k]) {
+                k
+            } else {
+                next_special[k + 1]
+            };
+        }
+        Self {
+            next_special,
+            closing,
+        }
+    }
+}
+
 struct Destination {
     target: Span,
     angle: bool,
     title: Option<Span>,
     end: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lines::{content_end, lines};
+    use proptest::prelude::*;
+
+    const STEPS_PER_CHAR: usize = 16;
+
+    const ADVERSARIAL: &[&str] = &[
+        "[a](b) [",
+        "[a](b) [\n",
+        "[",
+        "](x",
+        "[](x",
+        "[](x(",
+        "[](x()",
+        "[]((",
+        "[](<x",
+        "[](x \"",
+        "[](x '",
+        "[](x (",
+        "[](x \"\" ",
+        "![[a](b)",
+        "[![a](b)",
+        "$",
+        "$$",
+        "$ a",
+        "\\$$",
+        "`",
+        "``a",
+        "#a",
+        "@a(",
+        "@a(b\n",
+        "<a",
+        "<a x=\"",
+        "<a x='",
+        "<a x=\" y='",
+        "<!--",
+        "<![CDATA[",
+        "<?",
+        "<!a",
+        "<a:",
+        "\\(",
+        "\\",
+    ];
+
+    fn steps(text: &str, tokens: bool) -> usize {
+        let segments: Vec<Span> = lines(text, 0, text.len())
+            .map(|(start, _)| Span::new(start, content_end(text, start)))
+            .collect();
+        scan_counted(text, &segments, tokens).1
+    }
+
+    fn assert_linear(text: &str) {
+        let chars = text.chars().count().max(1);
+        for tokens in [false, true] {
+            let work = steps(text, tokens);
+            assert!(
+                work <= STEPS_PER_CHAR * chars,
+                "{work} steps for {chars} chars of {:?}",
+                &text[..text.len().min(60)]
+            );
+        }
+    }
+
+    #[test]
+    fn adversarial_inline_shapes_scan_in_linear_work() {
+        for unit in ADVERSARIAL {
+            for count in [500, 2000] {
+                assert_linear(&unit.repeat(count));
+            }
+        }
+        for open in ADVERSARIAL {
+            for close in ADVERSARIAL {
+                assert_linear(&format!("{}{}", open.repeat(400), close.repeat(400)));
+            }
+        }
+    }
+
+    #[test]
+    fn deep_parentheses_and_nested_brackets_scan_in_linear_work() {
+        for depth in [10, 31, 32, 33, 2000] {
+            let nest = format!("{}{}", "(".repeat(depth), ")".repeat(depth));
+            assert_linear(&format!(
+                "{}{}",
+                "[".repeat(500),
+                format!("](x{nest}").repeat(500)
+            ));
+            assert_linear(&format!("[a](x{nest})"));
+        }
+    }
+
+    fn fragment() -> impl Strategy<Value = &'static str> {
+        prop::sample::select(vec![
+            "[", "]", "(", ")", "![", "<", ">", "\"", "'", "\\", "$", "$$", "`", "``", "#a", "@a(",
+            "!high", " ", "\n", "a", "<a ", "x=", "<!--", "-->", "<?", "?>", "]]>", "](",
+        ])
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 300, failure_persistence: None, ..ProptestConfig::default() })]
+
+        #[test]
+        fn random_inline_soup_scans_in_linear_work(
+            parts in prop::collection::vec(fragment(), 1..40),
+            repeat in 1usize..200,
+        ) {
+            let text = parts.concat().repeat(repeat);
+            let chars = text.chars().count().max(1);
+            for tokens in [false, true] {
+                prop_assert!(steps(&text, tokens) <= STEPS_PER_CHAR * chars);
+            }
+        }
+
+        #[test]
+        fn label_inlines_and_links_never_straddle(parts in prop::collection::vec(fragment(), 1..30)) {
+            let text = parts.concat();
+            let found = scan(&text, &[Span::new(0, text.len())], true);
+            let mut labels: Vec<Span> = Vec::new();
+            let mut prev = Span::new(0, 0);
+            for inline in &found {
+                let span = inline.span();
+                prop_assert!(span.start >= prev.start);
+                labels.retain(|l| span.start < l.end);
+                if let Some(label) = labels.last() {
+                    prop_assert!(label.start <= span.start && span.end <= label.end);
+                }
+                if let Inline::Link { label, .. } = inline {
+                    labels.push(*label);
+                }
+                prev = span;
+            }
+        }
+    }
 }

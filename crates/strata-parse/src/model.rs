@@ -86,7 +86,9 @@ pub enum BlockKind {
         info: Option<Span>,
         content: Content,
     },
-    IndentedCode,
+    IndentedCode {
+        content: Content,
+    },
     DisplayMath {
         content: Content,
         closed: bool,
@@ -230,7 +232,9 @@ impl Block {
         self.span = self.span.shifted(delta);
         match &mut self.kind {
             BlockKind::Frontmatter(fm) => fm.yaml = fm.yaml.shifted(delta),
-            BlockKind::Heading { content, .. } | BlockKind::DisplayMath { content, .. } => {
+            BlockKind::Heading { content, .. }
+            | BlockKind::DisplayMath { content, .. }
+            | BlockKind::IndentedCode { content } => {
                 content.shift(delta);
             }
             BlockKind::FencedCode { info, content } => {
@@ -248,7 +252,6 @@ impl Block {
             BlockKind::Paragraph
             | BlockKind::BlockQuote
             | BlockKind::List { .. }
-            | BlockKind::IndentedCode
             | BlockKind::ThematicBreak
             | BlockKind::Html
             | BlockKind::LinkDefinitions

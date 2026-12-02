@@ -259,7 +259,7 @@ fn dollar_inside_code_is_not_math() {
     golden(
         "```\n$x$\n```\n    $y$\n",
         r#########"fence info=- "$x$" "```\n$x$\n```\n"
-indented "    $y$\n"
+indented "$y$" "    $y$\n"
 "#########,
     );
     golden(
@@ -355,14 +355,14 @@ fn fenced_and_indented_code() {
     );
     golden(
         "    indented $x$ #t\n\nafter",
-        r#########"indented "    indented $x$ #t\n"
+        r#########"indented "indented $x$ #t" "    indented $x$ #t\n"
 para "after"
 "#########,
     );
     golden(
         "> ```py\n> $x$\n> ```\n",
         r#########"quote "> ```py\n> $x$\n> ```\n"
-  fence info="py" "$x$" "```py\n> $x$\n> ```"
+  fence info="py" "$x$" "```py\n> $x$\n> ```\n"
 "#########,
     );
 }
@@ -445,7 +445,7 @@ olist "3) e\n"
     );
     golden(
         "\t- a\n- b\n\tc",
-        r#########"indented "\t- a\n"
+        r#########"indented "- a" "\t- a\n"
 list "- b\n\tc"
   item d0 "-" "- b\n\tc"
     para "b\n\tc"
@@ -720,15 +720,51 @@ fn links_with_greater_than_in_path() {
 }
 
 #[test]
-fn link_labels_are_opaque_and_links_do_not_nest() {
+fn link_labels_hold_inlines_and_links_do_not_nest() {
     golden(
         "[$m$ #t](y) [a [b](c)](d) ![x [y](z)](w) [`]`](u) [not `a](b`)",
         r#########"para "[$m$ #t](y) [a [b](c)](d) ![x [y](z)](w) [`]`](u) [not `a](b`)"
   ~ link "$m$ #t" -> "y"
+  ~ math "m"
+  ~ tag "t"
   ~ link "b" -> "c"
   ~ image "x [y](z)" -> "w"
+  ~ link "y" -> "z"
   ~ link "`]`" -> "u"
+  ~ code "]"
   ~ code "a](b"
+"#########,
+    );
+}
+
+#[test]
+fn link_labels_hold_tags_math_and_code() {
+    golden(
+        "[see #urgent and $x^2$](http://x) [**b** `c` <i>](u)",
+        r#########"para "[see #urgent and $x^2$](http://x) [**b** `c` <i>](u)"
+  ~ link "see #urgent and $x^2$" -> "http://x"
+  ~ tag "urgent"
+  ~ math "x^2"
+  ~ link "**b** `c` <i>" -> "u"
+  ~ code "c"
+  ~ html "<i>"
+"#########,
+    );
+}
+
+#[test]
+fn tokens_in_link_labels_follow_the_line() {
+    golden(
+        "- [ ] [call @due(2026-01-01) !high](u)\n- [plain @due(x) !high](v)\n",
+        r#########"list "- [ ] [call @due(2026-01-01) !high](u)\n- [plain @due(x) !high](v)\n"
+  item d0 "-" task=open "[ ]" "- [ ] [call @due(2026-01-01) !high](u)\n"
+    para "[ ] [call @due(2026-01-01) !high](u)\n"
+      ~ link "call @due(2026-01-01) !high" -> "u"
+      ~ token "due" "2026-01-01"
+      ~ prio High
+  item d0 "-" "- [plain @due(x) !high](v)\n"
+    para "[plain @due(x) !high](v)\n"
+      ~ link "plain @due(x) !high" -> "v"
 "#########,
     );
 }
@@ -896,6 +932,7 @@ fn block_and_inline_ranges_are_exact() {
         "![a [b [c](d)] e](f)",
         r#########"para "![a [b [c](d)] e](f)"
   ~ image "a [b [c](d)] e" -> "f"
+  ~ link "c" -> "d"
 "#########,
     );
     golden(
@@ -1195,6 +1232,25 @@ fn content_lines_exclude_container_prefixes() {
         ("> a\n> b\n> ---\n", "a\nb", &[(2, 3), (6, 7)]),
         ("> ```\n> a\n>  b\n> ```\n", "a\n b", &[(8, 9), (12, 14)]),
         ("$$\nx\n$$\n", "\nx\n", &[(2, 2), (3, 4), (5, 5)]),
+        (
+            ">     code a\n>     code b\n",
+            "code a\ncode b",
+            &[(6, 12), (19, 25)],
+        ),
+        (
+            "-     a\n\n      b\n",
+            "a\n\nb",
+            &[(6, 7), (8, 8), (15, 16)],
+        ),
+        ("- > \t a\n  > \t b\n", " a\n b", &[(5, 7), (13, 15)]),
+        (
+            "    a\r\n\r\n      b\r\n",
+            "a\n\n  b",
+            &[(4, 5), (8, 8), (13, 16)],
+        ),
+        ("\ta\n  \tb\n", "a\nb", &[(1, 2), (6, 7)]),
+        (">\t\tx\n>\t\ty\n", "x\ny", &[(3, 4), (8, 9)]),
+        ("- a\n\n  \t  b\n", "b", &[(10, 11)]),
     ];
     for &(text, joined, lines) in cases {
         let doc = parse(text);
@@ -1202,6 +1258,41 @@ fn content_lines_exclude_container_prefixes() {
         assert_eq!(content.text(text).as_deref(), Some(joined), "{text:?}");
         let expected: Vec<Span> = lines.iter().map(|&(a, b)| Span::new(a, b)).collect();
         assert_eq!(content.lines, expected, "{text:?}");
+        check(text);
+    }
+}
+
+fn code_block_spans(blocks: &[strata_parse::Block], out: &mut Vec<Span>) {
+    for b in blocks {
+        if matches!(
+            b.kind,
+            BlockKind::FencedCode { .. } | BlockKind::IndentedCode { .. }
+        ) {
+            out.push(b.span);
+        }
+        code_block_spans(&b.children, out);
+    }
+}
+
+#[test]
+fn code_block_spans_end_after_their_last_line_ending_in_every_container() {
+    let cases: &[(&str, &[(usize, usize)])] = &[
+        ("```rust\nfn x\n```\nz", &[(0, 17)]),
+        ("> ```rust\n> fn x\n> ```\nz", &[(2, 23)]),
+        ("> ~~~\n> a\n> ~~~\r\nz", &[(2, 17)]),
+        ("- ```\n  a\n  ```\nz", &[(2, 16)]),
+        ("- > ```\n  > a\n  > ```\n\nz", &[(4, 22)]),
+        ("> ```\n> a\n> ```", &[(2, 15)]),
+        ("> ```\n> a\n", &[(2, 10)]),
+        ("```rust\n> fn x\n>   y\n> ```", &[(0, 26)]),
+        ("    a\nz", &[(0, 6)]),
+        (">     a\n>     b\nz", &[(6, 16)]),
+    ];
+    for &(text, expected) in cases {
+        let mut spans = Vec::new();
+        code_block_spans(&parse(text).blocks, &mut spans);
+        let expected: Vec<Span> = expected.iter().map(|&(a, b)| Span::new(a, b)).collect();
+        assert_eq!(spans, expected, "{text:?}");
         check(text);
     }
 }

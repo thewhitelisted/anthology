@@ -78,7 +78,7 @@ fn kind(text: &str, block: &Block) -> String {
             info.map_or("-".into(), |i| s(text, i)),
             c(text, content)
         ),
-        BlockKind::IndentedCode => "indented".into(),
+        BlockKind::IndentedCode { content } => format!("indented {}", c(text, content)),
         BlockKind::DisplayMath { content, closed } => format!(
             "displaymath{} {}",
             if *closed { "" } else { " unterminated" },
@@ -159,7 +159,8 @@ pub fn contents(block: &Block) -> Vec<&Content> {
     let mut v: Vec<&Content> = match &block.kind {
         BlockKind::Heading { content, .. }
         | BlockKind::DisplayMath { content, .. }
-        | BlockKind::FencedCode { content, .. } => vec![content],
+        | BlockKind::FencedCode { content, .. }
+        | BlockKind::IndentedCode { content } => vec![content],
         _ => Vec::new(),
     };
     for i in &block.inlines {
@@ -192,8 +193,18 @@ fn check_inlines(text: &str, block: &Block) -> Result<(), String> {
     for content in contents(block) {
         check_content(text, content)?;
     }
-    let mut prev_end = block.span.start;
+    let mut frames: Vec<(Span, usize)> = vec![(block.span, block.span.start)];
     for i in &block.inlines {
+        while frames.len() > 1 && frames.last().is_some_and(|f| i.span().start >= f.0.end) {
+            frames.pop();
+        }
+        let (scope, prev_end) = *frames.last().unwrap();
+        if !within(i.span(), scope) {
+            return Err(format!(
+                "inline {:?} straddles the link label {scope:?}",
+                i.span()
+            ));
+        }
         for s in inline_spans(i) {
             check_span(text, s, "inline span")?;
             if !within(s, i.span()) || !within(s, block.span) {
@@ -213,7 +224,12 @@ fn check_inlines(text: &str, block: &Block) -> Result<(), String> {
         if i.span().start == i.span().end {
             return Err(format!("empty inline {:?}", i.span()));
         }
-        prev_end = i.span().end;
+        if let Some(top) = frames.last_mut() {
+            top.1 = i.span().end;
+        }
+        if let Inline::Link { label, .. } = i {
+            frames.push((*label, label.start));
+        }
     }
     Ok(())
 }
@@ -315,7 +331,9 @@ pub fn block_spans(block: &Block) -> Vec<Span> {
     let mut v = vec![block.span];
     match &block.kind {
         BlockKind::Frontmatter(fm) => v.push(fm.yaml),
-        BlockKind::Heading { content, .. } | BlockKind::DisplayMath { content, .. } => {
+        BlockKind::Heading { content, .. }
+        | BlockKind::DisplayMath { content, .. }
+        | BlockKind::IndentedCode { content } => {
             v.push(content.span);
             v.extend(&content.lines);
         }

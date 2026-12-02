@@ -619,7 +619,15 @@ impl<'a> BlockParser<'a> {
             },
             RawKind::Item => self.item(raw, items, quotes),
             RawKind::FencedCode => fenced(src, raw),
-            RawKind::IndentedCode => leaf(span, BlockKind::IndentedCode),
+            RawKind::IndentedCode => {
+                let start = raw.lines.first().map_or(raw.start, |line| line.start);
+                leaf(
+                    span,
+                    BlockKind::IndentedCode {
+                        content: code_content(src, raw, start),
+                    },
+                )
+            }
             RawKind::Html => match self.masks.get(&skip_spaces(src, raw.start)) {
                 Some(mask) => {
                     let open = skip_spaces(src, raw.start);
@@ -833,17 +841,26 @@ fn fenced(src: &str, raw: &Raw) -> Block {
     }
     let info = (info_end > info_start).then(|| Span::new(info_start, info_end));
     let content_start = next_line_start(src, raw.start).min(raw.end);
-    let content_end = raw.code_end.unwrap_or(content_start).max(content_start);
+    let end = if content_end(src, raw.end) == raw.end {
+        next_line_start(src, raw.end)
+    } else {
+        raw.end
+    };
     leaf(
-        Span::new(raw.start, raw.end),
+        Span::new(raw.start, end),
         BlockKind::FencedCode {
             info,
-            content: Content {
-                span: Span::new(content_start, content_end),
-                lines: raw.lines.iter().map(|&line| trim_eol(src, line)).collect(),
-            },
+            content: code_content(src, raw, content_start),
         },
     )
+}
+
+fn code_content(src: &str, raw: &Raw, start: usize) -> Content {
+    let end = raw.code_end.unwrap_or(start).max(start);
+    Content {
+        span: Span::new(start, end),
+        lines: raw.lines.iter().map(|&line| trim_eol(src, line)).collect(),
+    }
 }
 
 #[cfg(test)]
