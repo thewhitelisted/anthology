@@ -17,8 +17,6 @@ theorem T6_laws : TextLaws T6 where
 
 def noHoles : Holes := ⟨fun _ _ => []⟩
 
-def emptyMarks : Marks := ⟨[], fun _ => false, fun _ => false, fun _ => 0⟩
-
 def hangOracle : Oracle where
   parse := fun _ _ _ => ⟨[⟨2, .other⟩], [], 1⟩
   restart := fun _ _ _ _ => some ⟨2, true, [], 0, false⟩
@@ -112,10 +110,7 @@ def dstepNoCap (t : Text) (o : Oracle) (target : Nat) (s : DState) : DOut ⊕ DS
     | some p =>
       if p.site < s.lastFix then .inl (.fail s.marks fed)
       else
-        let restart := match candidate v.leaves p with
-          | some i => o.restart s.marks s.frontier e i
-          | none => some s.frontier
-        match restart with
+        match restartFor o s.marks s.frontier e v.leaves p with
         | none => .inl (.fail s.marks fed)
         | some f =>
           let a := applyNoCap t s.marks p
@@ -170,7 +165,7 @@ theorem flip_step (target : Nat) (ht : 1 ≤ target) (s : DState) (h : FlipInv s
   · refine ⟨⟨(applyNoCap T6 s.marks ⟨0, .add⟩).2, s.fed + 1, Frontier.start 0,
       (windowEnd T6 0 s.width s.reach - 0) / 2, 0, 0⟩, ?_, ?_⟩
     · simp [dstepNoCap, hf, hl, hi, hs, hm, Frontier.start, windowEnd, T6, flipOracle, chosen, audit, auditLeaf,
-        leafFix, leafSeen, settledAt, pmin, Marks.mask, candidate, containing, applyNoCap, change, maskedRegion,
+        leafFix, leafSeen, settledAt, pmin, Marks.mask, restartFor, candidate, containing, applyNoCap, change, maskedRegion,
         maxBelow, insertMask, Fix.trusted]
       omega
     · refine ⟨rfl, rfl, ?_, ?_, Or.inr ?_⟩ <;>
@@ -178,7 +173,7 @@ theorem flip_step (target : Nat) (ht : 1 ≤ target) (s : DState) (h : FlipInv s
   · refine ⟨⟨(applyNoCap T6 s.marks ⟨0, .remove⟩).2, s.fed + 1, Frontier.start 0,
       (windowEnd T6 0 s.width s.reach - 0) / 2, 0, 0⟩, ?_, ?_⟩
     · simp [dstepNoCap, hf, hl, hi, hs, hm, Frontier.start, windowEnd, T6, flipOracle, chosen, audit, auditLeaf,
-        leafFix, leafSeen, settledAt, pmin, Marks.mask, candidate, containing, applyNoCap, change, Fix.trusted,
+        leafFix, leafSeen, settledAt, pmin, Marks.mask, restartFor, candidate, containing, applyNoCap, change, Fix.trusted,
         Marks.unmask]
       omega
     · refine ⟨rfl, rfl, ?_, ?_, Or.inl ?_⟩ <;>

@@ -65,6 +65,8 @@ structure Marks where
   stuck : Nat → Bool
   count : Nat → Nat
 
+def emptyMarks : Marks := ⟨[], fun _ => false, fun _ => false, fun _ => 0⟩
+
 def Marks.mask (m : Marks) (k : Nat) : Option Mask :=
   (m.masks.find? (·.1 == k)).map (·.2)
 
@@ -98,9 +100,7 @@ def change (t : Text) (m : Marks) (p : Problem) : Bool × Marks :=
   | .inert => (!m.inert p.site, { m.unmask p.site with inert := upd m.inert p.site true })
   | .shrink e =>
     match m.mask p.site with
-    | some _ =>
-      let masks := m.masks.map (fun x => if x.1 == p.site then (x.1, ⟨none, e⟩) else x)
-      (true, { m with masks := masks })
+    | some _ => (true, { m with masks := (p.site, ⟨none, e⟩) :: m.masks.filter (·.1 != p.site) })
     | none => (false, m)
   | .reset | .add =>
     if p.fix == .add && ((m.mask p.site).isSome || maskedRegion m p.site) then (false, m)
@@ -242,6 +242,12 @@ def candidate (leaves : List Leaf) (p : Problem) : Option Nat :=
   | .remove => if 2 ≤ k then some (k - 2) else none
   | _ => if 1 ≤ k then some (k - 1) else none
 
+def restartFor (o : Oracle) (m : Marks) (f : Frontier) (e : Nat) (leaves : List Leaf) (p : Problem) :
+    Option Frontier :=
+  match candidate leaves p with
+  | some i => o.restart m f e i
+  | none => some f
+
 def dstep (t : Text) (o : Oracle) (target : Nat) (s : DState) : DOut ⊕ DState :=
   let r := s.frontier.at_
   if t.len ≤ r then .inl (.upto s.marks s.fed t.len)
@@ -253,10 +259,7 @@ def dstep (t : Text) (o : Oracle) (target : Nat) (s : DState) : DOut ⊕ DState 
     | some p =>
       if p.site < s.lastFix then .inl (.fail s.marks fed)
       else
-        let restart := match candidate v.leaves p with
-          | some i => o.restart s.marks s.frontier e i
-          | none => some s.frontier
-        match restart with
+        match restartFor o s.marks s.frontier e v.leaves p with
         | none => .inl (.fail s.marks fed)
         | some f =>
           let a := apply t s.marks p

@@ -133,9 +133,10 @@ theorem keys_change (t : Text) (n : Nat) (m : Marks) (p : Problem) (h : KeysLe n
     simp only
     split
     · intro x hx
-      simp only [List.mem_map] at hx
-      obtain ⟨y, hy, rfl⟩ := hx
-      split <;> exact h y hy
+      simp only [List.mem_cons, List.mem_filter] at hx
+      rcases hx with rfl | hx
+      · exact hk
+      · exact h x hx.1
     · exact h
   | reset =>
     simp only
