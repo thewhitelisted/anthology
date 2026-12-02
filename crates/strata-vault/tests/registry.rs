@@ -8,9 +8,9 @@ use std::rc::Rc;
 
 use proptest::prelude::*;
 use strata_vault::registry::folder::{
-    CoreConfig, FileId, FolderFacts, FolderIdentity, LinkedWorktree, Nesting, Refusal,
-    WORKTREE_BARE_BODY, find_linked_worktree, main_worktree_of, nesting, nesting_by_path,
-    parse_core_config, parse_git_file, refusal, worktree_body,
+    CoreConfig, FileId, FolderFacts, FolderIdentity, LinkedWorktree, MainWorktree, Nesting,
+    Refusal, WORKTREE_BARE_BODY, WORKTREE_UNKNOWN_BODY, find_linked_worktree, main_worktree_of,
+    nesting, nesting_by_path, parse_core_config, parse_git_file, refusal, worktree_body,
 };
 use strata_vault::registry::overlap::{Overlap, folder_paths, overlap, path_key};
 use strata_vault::registry::store::{
@@ -467,7 +467,7 @@ fn refusal_order() {
     let live = [(other, tree_identity(&parents, 1))];
     let worktree = LinkedWorktree {
         root: PathBuf::from("/wt"),
-        main_worktree: Some(PathBuf::from("/main")),
+        main_worktree: MainWorktree::Path(PathBuf::from("/main")),
     };
     let facts = |local: bool, worktree: Option<LinkedWorktree>, node: usize| FolderFacts {
         path: PathBuf::from("/x"),
@@ -583,7 +583,7 @@ fn linked_worktrees() {
     let tree = make_worktree(&world, &main.join(".git"), "wt");
     let expected = LinkedWorktree {
         root: tree.clone(),
-        main_worktree: Some(main.clone()),
+        main_worktree: MainWorktree::Path(main.clone()),
     };
     assert_eq!(find_linked_worktree(&tree).unwrap(), Some(expected.clone()));
     let inside = world.folder("wt/notes/deeper");
@@ -602,10 +602,17 @@ fn linked_worktrees() {
     );
 
     let bare = world.folder("bare.git");
+    fs::write(bare.join("config"), "[core]\n\tbare = true\n").unwrap();
     let bare_tree = make_worktree(&world, &bare, "bare-wt");
     let found = find_linked_worktree(&bare_tree).unwrap().unwrap();
-    assert_eq!(found.main_worktree, None);
+    assert_eq!(found.main_worktree, MainWorktree::Bare);
     assert_eq!(worktree_body(&found), WORKTREE_BARE_BODY);
+
+    let unconfigured = world.folder("unconfigured.git");
+    let unconfigured_tree = make_worktree(&world, &unconfigured, "unconfigured-wt");
+    let found = find_linked_worktree(&unconfigured_tree).unwrap().unwrap();
+    assert_eq!(found.main_worktree, MainWorktree::Unknown);
+    assert_eq!(worktree_body(&found), WORKTREE_UNKNOWN_BODY);
 
     let relative = make_worktree(&world, &main.join(".git"), "rel");
     fs::write(
@@ -618,7 +625,7 @@ fn linked_worktrees() {
             .unwrap()
             .unwrap()
             .main_worktree,
-        Some(main.clone())
+        MainWorktree::Path(main.clone())
     );
 
     let modules = main.join(".git/modules/sub");
@@ -705,50 +712,79 @@ fn core_config_decides_main_worktree() {
 
     let git = Path::new("/r/main/.git");
     let named = Path::new("/r/gitdirs/main");
-    assert_eq!(
-        main_worktree_of(git, &core(None, None)),
-        Some(PathBuf::from("/r/main"))
-    );
-    assert_eq!(
-        main_worktree_of(git, &core(Some(false), None)),
-        Some(PathBuf::from("/r/main"))
-    );
-    assert_eq!(main_worktree_of(git, &core(Some(true), None)), None);
-    assert_eq!(main_worktree_of(named, &core(None, None)), None);
-    assert_eq!(main_worktree_of(named, &core(Some(true), Some("/w"))), None);
-    assert_eq!(
-        main_worktree_of(named, &core(Some(false), None)),
-        Some(named.to_owned())
-    );
-    assert_eq!(
-        main_worktree_of(named, &core(Some(false), Some("/r/main"))),
-        Some(PathBuf::from("/r/main"))
-    );
-    assert_eq!(
-        main_worktree_of(named, &core(None, Some("../../main"))),
-        Some(PathBuf::from("/r/main"))
-    );
-    assert_eq!(main_worktree_of(Path::new("/"), &core(None, None)), None);
+    let at = |p: &str| MainWorktree::Path(PathBuf::from(p));
+    let table: &[(&Path, CoreConfig, MainWorktree)] = &[
+        (git, core(None, None), at("/r/main")),
+        (git, core(Some(false), None), at("/r/main")),
+        (git, core(Some(true), None), MainWorktree::Bare),
+        (
+            git,
+            core(None, Some("../elsewhere")),
+            at("/r/main/elsewhere"),
+        ),
+        (git, core(Some(true), Some("/w")), MainWorktree::Bare),
+        (named, core(None, None), MainWorktree::Unknown),
+        (named, core(Some(false), None), MainWorktree::Unknown),
+        (named, core(Some(true), None), MainWorktree::Bare),
+        (named, core(Some(true), Some("/w")), MainWorktree::Bare),
+        (named, core(Some(false), Some("/r/main")), at("/r/main")),
+        (named, core(None, Some("../../main")), at("/r/main")),
+        (
+            named,
+            core(None, Some("./x/../tree")),
+            at("/r/gitdirs/main/tree"),
+        ),
+        (Path::new("/"), core(None, None), MainWorktree::Unknown),
+        (Path::new("/.git"), core(None, None), at("/")),
+        (
+            Path::new("/r/x.git"),
+            core(None, None),
+            MainWorktree::Unknown,
+        ),
+    ];
+    for (common_dir, config, expected) in table {
+        assert_eq!(
+            &main_worktree_of(common_dir, config),
+            expected,
+            "{common_dir:?} {config:?}"
+        );
+    }
 
     let world = World::new();
     let gitdir = world.folder("gitdirs/main");
     let tree = make_worktree(&world, &gitdir, "wt");
     let main = world.folder("main");
+    let body_of = |tree: &Path| {
+        let found = find_linked_worktree(tree).unwrap().unwrap();
+        (found.main_worktree.clone(), worktree_body(&found))
+    };
+    assert_eq!(
+        body_of(&tree),
+        (MainWorktree::Unknown, WORKTREE_UNKNOWN_BODY.to_owned())
+    );
     fs::write(
         gitdir.join("config"),
         format!("[core]\n\tbare = false\n\tworktree = {}\n", main.display()),
     )
     .unwrap();
-    let found = find_linked_worktree(&tree).unwrap().unwrap();
-    assert_eq!(found.main_worktree, Some(main.clone()));
     assert_eq!(
-        worktree_body(&found),
-        format!("Open the main working tree instead: {}.", main.display())
+        body_of(&tree),
+        (
+            MainWorktree::Path(main.clone()),
+            format!("Open the main working tree instead: {}.", main.display())
+        )
+    );
+    fs::write(gitdir.join("config"), "[core]\n\tworktree = ../../main\n").unwrap();
+    assert_eq!(body_of(&tree).0, MainWorktree::Path(main.clone()));
+    fs::write(gitdir.join("config"), "[core]\n\tbare = false\n").unwrap();
+    assert_eq!(
+        body_of(&tree),
+        (MainWorktree::Unknown, WORKTREE_UNKNOWN_BODY.to_owned())
     );
     fs::write(gitdir.join("config"), "[core]\n\tbare = true\n").unwrap();
     assert_eq!(
-        find_linked_worktree(&tree).unwrap().unwrap().main_worktree,
-        None
+        body_of(&tree),
+        (MainWorktree::Bare, WORKTREE_BARE_BODY.to_owned())
     );
     fs::remove_file(gitdir.join("config")).unwrap();
     fs::create_dir(gitdir.join("config")).unwrap();
@@ -812,9 +848,10 @@ fn real_git_worktrees() {
     run_git(&["-C", &s(&main), "worktree", "add", "-q", &s(&wt)]);
     let found = find_linked_worktree(&wt).unwrap().unwrap();
     assert_eq!(found.root, wt);
-    assert_eq!(found.main_worktree, git_main_worktree(&wt));
-    assert_eq!(found.main_worktree, Some(gitdir.clone()));
-    assert_ne!(worktree_body(&found), WORKTREE_BARE_BODY);
+    assert_eq!(git_main_worktree(&wt), MainWorktree::Path(gitdir.clone()));
+    assert_eq!(found.main_worktree, MainWorktree::Unknown);
+    assert_eq!(worktree_body(&found), WORKTREE_UNKNOWN_BODY);
+    assert!(!worktree_body(&found).contains(&s(&gitdir)));
     assert_eq!(find_linked_worktree(&main).unwrap(), None);
     run_git(&[
         "--git-dir",
@@ -824,7 +861,7 @@ fn real_git_worktrees() {
         &s(&main),
     ]);
     let found = find_linked_worktree(&wt).unwrap().unwrap();
-    assert_eq!(found.main_worktree, Some(main.clone()));
+    assert_eq!(found.main_worktree, MainWorktree::Path(main.clone()));
     assert_eq!(
         worktree_body(&found),
         format!("Open the main working tree instead: {}.", main.display())
@@ -837,7 +874,7 @@ fn real_git_worktrees() {
     run_git(&["-C", &s(&plain), "worktree", "add", "-q", &s(&wt2)]);
     let deep = world.folder("wt2/sub/deeper");
     let found = find_linked_worktree(&deep).unwrap().unwrap();
-    assert_eq!(found.main_worktree, Some(plain.clone()));
+    assert_eq!(found.main_worktree, MainWorktree::Path(plain.clone()));
     assert_eq!(found.main_worktree, git_main_worktree(&wt2));
 
     let bare = world.root.join("bare.git");
@@ -845,12 +882,12 @@ fn real_git_worktrees() {
     let wt3 = world.root.join("wt3");
     run_git(&["-C", &s(&bare), "worktree", "add", "-q", &s(&wt3)]);
     let found = find_linked_worktree(&wt3).unwrap().unwrap();
-    assert_eq!(found.main_worktree, None);
+    assert_eq!(found.main_worktree, MainWorktree::Bare);
     assert_eq!(found.main_worktree, git_main_worktree(&wt3));
     assert_eq!(worktree_body(&found), WORKTREE_BARE_BODY);
 }
 
-fn git_main_worktree(linked: &Path) -> Option<PathBuf> {
+fn git_main_worktree(linked: &Path) -> MainWorktree {
     let output = std::process::Command::new("git")
         .args([
             "-C",
@@ -874,7 +911,11 @@ fn git_main_worktree(linked: &Path) -> Option<PathBuf> {
         .expect("git lists the main worktree first")
         .strip_prefix("worktree ")
         .expect("porcelain records start with \"worktree \"");
-    (!first.lines().any(|line| line == "bare")).then(|| PathBuf::from(path))
+    if first.lines().any(|line| line == "bare") {
+        MainWorktree::Bare
+    } else {
+        MainWorktree::Path(PathBuf::from(path))
+    }
 }
 
 fn sample_registry(seed: &[(u128, Vec<u8>, String, Option<i64>)]) -> Registry {
@@ -1316,7 +1357,7 @@ fn open_refuses_linked_worktree() {
             registry.open_folder(&folder, 1).unwrap(),
             OpenOutcome::Refused(Refusal::LinkedWorktree(LinkedWorktree {
                 root: tree.clone(),
-                main_worktree: Some(main.clone()),
+                main_worktree: MainWorktree::Path(main.clone()),
             }))
         );
     }

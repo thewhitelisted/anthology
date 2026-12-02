@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -10,6 +11,7 @@ use super::store::VaultId;
 
 pub const WORKTREE_TITLE: &str = "Linked worktrees can't be opened as vaults yet.";
 pub const WORKTREE_BODY: &str = "Open the main working tree instead: {path}.";
+pub const WORKTREE_UNKNOWN_BODY: &str = "Open the main working tree instead.";
 pub const WORKTREE_BARE_BODY: &str =
     "Its main repository is bare, so there is no main working tree to open.";
 
@@ -65,9 +67,16 @@ pub fn nesting_by_path(chosen: &Path, other: &Path) -> Option<Nesting> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MainWorktree {
+    Path(PathBuf),
+    Unknown,
+    Bare,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkedWorktree {
     pub root: PathBuf,
-    pub main_worktree: Option<PathBuf>,
+    pub main_worktree: MainWorktree,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,8 +88,9 @@ pub enum Refusal {
 
 pub fn worktree_body(worktree: &LinkedWorktree) -> String {
     match &worktree.main_worktree {
-        Some(path) => WORKTREE_BODY.replace("{path}", &path.display().to_string()),
-        None => WORKTREE_BARE_BODY.to_owned(),
+        MainWorktree::Path(path) => WORKTREE_BODY.replace("{path}", &path.display().to_string()),
+        MainWorktree::Unknown => WORKTREE_UNKNOWN_BODY.to_owned(),
+        MainWorktree::Bare => WORKTREE_BARE_BODY.to_owned(),
     }
 }
 
@@ -253,17 +263,19 @@ fn normalize(path: &Path) -> PathBuf {
     out
 }
 
-pub fn main_worktree_of(common_dir: &Path, core: &CoreConfig) -> Option<PathBuf> {
+pub fn main_worktree_of(common_dir: &Path, core: &CoreConfig) -> MainWorktree {
     if core.bare == Some(true) {
-        return None;
+        return MainWorktree::Bare;
     }
     if let Some(worktree) = &core.worktree {
-        return Some(normalize(&common_dir.join(worktree)));
+        return MainWorktree::Path(normalize(&common_dir.join(worktree)));
     }
-    if common_dir.file_name()? == ".git" {
-        return common_dir.parent().map(Path::to_owned);
+    match common_dir.parent() {
+        Some(parent) if common_dir.file_name() == Some(OsStr::new(".git")) => {
+            MainWorktree::Path(parent.to_owned())
+        }
+        _ => MainWorktree::Unknown,
     }
-    (core.bare == Some(false)).then(|| common_dir.to_owned())
 }
 
 fn read_optional(path: &Path) -> Result<Option<String>, RegistryError> {
