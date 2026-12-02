@@ -29,7 +29,12 @@ fn temp_files(dir: &Path) -> Vec<String> {
         return Vec::new();
     };
     entries
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .map(|e| {
+            e.expect("temp dir entries are readable")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
         .filter(|name| name.starts_with(TEMP_PREFIX) && name.ends_with(TEMP_SUFFIX))
         .collect()
 }
@@ -783,8 +788,8 @@ fn run_git(args: &[&str]) {
 }
 
 fn git_commit_one(repo: &Path) {
-    fs::write(repo.join("a.md"), "x").unwrap();
-    let repo = repo.to_str().unwrap();
+    fs::write(repo.join("a.md"), "x").expect("repo file can be written");
+    let repo = repo.to_str().expect("temp paths are UTF-8");
     run_git(&["-C", repo, "add", "."]);
     run_git(&["-C", repo, "commit", "-q", "-m", "x"]);
 }
@@ -849,7 +854,7 @@ fn git_main_worktree(linked: &Path) -> Option<PathBuf> {
     let output = std::process::Command::new("git")
         .args([
             "-C",
-            linked.to_str().unwrap(),
+            linked.to_str().expect("temp paths are UTF-8"),
             "worktree",
             "list",
             "--porcelain",
@@ -858,14 +863,17 @@ fn git_main_worktree(linked: &Path) -> Option<PathBuf> {
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .expect("git runs");
-    let text = String::from_utf8(output.stdout).unwrap();
-    let first = text.split("\n\n").next().unwrap();
+    let text = String::from_utf8(output.stdout).expect("git prints UTF-8 temp paths");
+    let first = text
+        .split("\n\n")
+        .next()
+        .expect("split yields at least one part");
     let path = first
         .lines()
         .next()
-        .unwrap()
+        .expect("git lists the main worktree first")
         .strip_prefix("worktree ")
-        .unwrap();
+        .expect("porcelain records start with \"worktree \"");
     (!first.lines().any(|line| line == "bare")).then(|| PathBuf::from(path))
 }
 
@@ -1022,7 +1030,7 @@ fn leftover_temp_file_keeps_original() {
     ]);
     bigger.save(&file).unwrap();
     assert_eq!(Registry::load(&file).unwrap(), bigger);
-    assert_eq!(temp_files(dir.path()), [leftover.clone()]);
+    assert_eq!(temp_files(dir.path()), std::slice::from_ref(&leftover));
     assert_eq!(
         fs::read_to_string(dir.path().join(&leftover)).unwrap(),
         partial
@@ -2221,7 +2229,9 @@ impl Bookmarks for ScriptedBookmarks {
         }
         if let Some(path) = data.strip_prefix(b"stale:") {
             return Ok(Some(Resolved {
-                path: PathBuf::from(std::str::from_utf8(path).unwrap()),
+                path: PathBuf::from(
+                    std::str::from_utf8(path).expect("scripted bookmarks hold UTF-8 paths"),
+                ),
                 stale: true,
             }));
         }
