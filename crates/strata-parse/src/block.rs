@@ -872,6 +872,37 @@ impl<'a> BlockParser<'a> {
     }
 
     #[cfg(test)]
+    fn check_restored(&mut self, upto: usize) {
+        if self.laws.is_none() {
+            return;
+        }
+        let mut path = BlockParser::with_window(self.src, 0, usize::MAX);
+        let mut steps = 0;
+        while let Some(p) = path.global_problems().into_iter().min() {
+            if p.at >= upto || steps > 64 * self.src.len() + 64 {
+                break;
+            }
+            path.apply(p);
+            steps += 1;
+        }
+        let high_masks = |m: &BTreeMap<usize, Mask>| -> Vec<(usize, Mask)> {
+            m.range(upto..).map(|(&k, &v)| (k, v)).collect()
+        };
+        let last_below =
+            |m: &BTreeMap<usize, Mask>| m.range(..upto).next_back().map(|(&k, &v)| (k, v));
+        let same = high_masks(&self.masks) == high_masks(&path.masks)
+            && last_below(&self.masks) == last_below(&path.masks)
+            && self.inert.range(upto..).eq(path.inert.range(upto..))
+            && self.stuck.range(upto..).eq(path.stuck.range(upto..))
+            && self.fixes.range(upto..).eq(path.fixes.range(upto..));
+        if !same {
+            self.law_failure(format!(
+                "check_ref: marks after a Phase B commit to {upto} are not Equiv to the reference path"
+            ));
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn refuse_restarts(&mut self) {
         self.refuse_restarts = true;
     }
@@ -1342,12 +1373,21 @@ impl<'a> BlockParser<'a> {
         }
         #[cfg(test)]
         self.check_line_path(self.pos, "start_valid");
+        #[cfg(test)]
+        if self.laws.is_some() {
+            let pos = self.pos;
+            if !boundary_of(&self.sequential_reference(), pos) {
+                self.law_failure(format!("start_valid: {pos} is not a sequential boundary"));
+            }
+        }
         let target = self.pos.saturating_add(self.window);
         let saved = self.save_marks();
         if let Some(upto) = self.decide(target)
             && self.phase_b(upto)
         {
             self.restore_marks(&saved, upto);
+            #[cfg(test)]
+            self.check_restored(upto);
             return;
         }
         self.restore_marks(&saved, self.pos);

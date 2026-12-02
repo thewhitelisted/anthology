@@ -408,6 +408,7 @@ fn lean_model_matches_rust() {
         };
         let trusted = [
             "check_sound",
+            "check_ref",
             "clean_unique",
             "exact_settle",
             "exact_keep",
