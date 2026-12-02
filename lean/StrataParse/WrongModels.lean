@@ -1,7 +1,7 @@
 import StrataParse.Document
 import StrataParse.Fold
 import StrataParse.Splice
-import StrataParse.Openers
+import StrataParse.Events
 
 namespace StrataParse
 
@@ -543,6 +543,62 @@ def escapeBlindFirstPair : State → List Char → State :=
 
 theorem s3_escaped_pair_inside_wrong_model_fails :
     escapeBlindFirstPair qn "> $$a\\$$b$$".toList ≠ ⟨[.quote], .none⟩ := by
+  decide +kernel
+
+def blankEndsMathEvents (st : State) (b : List Char) : List Event :=
+  if st.leaf = .math ∧ b = [] then [.mathLine 0 0, .mathEnd 0] else eventsWith maxNesting st b
+
+theorem s7_events_witness : ∀ l ∈ [([] : List Char)], ¬ Closer false l := by
+  intro l hl
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hl
+  subst hl
+  exact not_closer (by decide +kernel)
+
+theorem s7_events_wrong_model_fails :
+    ¬ ∀ ls : List (List Char), (∀ l ∈ ls, ¬ Closer false l) →
+      ∀ l ∈ ls, blankEndsMathEvents ⟨[], .math⟩ l = [.mathLine 0 l.length] := by
+  intro h
+  have := h [[]] s7_events_witness [] (by simp)
+  revert this
+  decide +kernel
+
+def lazyMathEvents (st : State) (b : List Char) : List Event :=
+  if st.leaf = .math ∧ matchedOf st b < st.containers.length then [.mathLine 0 b.length]
+  else eventsWith maxNesting st b
+
+theorem s8_events_witness : (eventsWith maxNesting qm "x".toList).head? = some .close := by decide +kernel
+
+theorem s8_events_wrong_model_fails :
+    ¬ ∀ st b, st.leaf = .math → matchedOf st b < st.containers.length →
+      (lazyMathEvents st b).head? = some .close := by
+  intro h
+  have := h qm "x".toList rfl (by decide +kernel)
+  revert this
+  decide +kernel
+
+def setextAfterClosedMath (st : State) (b : List Char) : State × List Event :=
+  if st.leaf = .none ∧ (lineRest st b).take 3 = "---".toList then (⟨st.containers, .none⟩, [.setext 2])
+  else advance st b
+
+theorem s11_witness :
+    AllMatch qn "> --- ".toList ∧ qn.leaf = .none ∧ indentAt qn "> --- ".toList < 4 ∧ Room qn ∧
+      lineRest qn "> --- ".toList = '-' :: '-' :: '-' :: [' '] ∧ Spaces [' '] ∧
+      advance qn "> --- ".toList = (⟨[.quote], .none⟩, [.rule 2]) :=
+  ⟨by decide +kernel, rfl, by decide +kernel, room_quote _, by decide +kernel, by decide, by decide +kernel⟩
+
+theorem s11_wrong_model_fails :
+    ¬ ∀ st b sp, AllMatch st b → st.leaf = .none → indentAt st b < 4 → Room st →
+      lineRest st b = '-' :: '-' :: '-' :: sp → Spaces sp →
+      setextAfterClosedMath st b = (⟨setLastEmptyFalse st.containers, .none⟩, s11Events st b) := by
+  intro h
+  obtain ⟨h1, h2, h3, h4, h5, h6, -⟩ := s11_witness
+  have := h _ _ _ h1 h2 h3 h4 h5 h6
+  revert this
+  decide +kernel
+
+theorem s11_after_closed_one_line_block :
+    advance ⟨[], .none⟩ "$$x$$".toList = (⟨[], .none⟩, [.math 0, .mathLine 2 3, .mathEnd 3]) ∧
+      advance ⟨[], .none⟩ "---".toList = (⟨[], .none⟩, [.rule 0]) := by
   decide +kernel
 
 end Model
