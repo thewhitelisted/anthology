@@ -3,10 +3,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use gen_vault::cli::{DEFAULT_TODAY, UsageError, parse_args};
+use gen_vault::cli::{DEFAULT_TODAY, USAGE, UsageError, parse_args};
 use gen_vault::{
-    Config, GenError, MAX_NOTES, NASTY_KINDS, Nasty, TASK_KINDS, TaskKind, Vault,
-    escape_destination, generate, relative_path, validate, write_vault,
+    Config, GenError, MAX_LINKS_PER_NOTE, MAX_NOTES, MAX_TASKS, NASTY_KINDS, Nasty, TASK_KINDS,
+    TaskKind, Vault, escape_destination, generate, relative_path, validate, write_vault,
 };
 use jiff::civil::{Date, date};
 use proptest::prelude::*;
@@ -40,6 +40,16 @@ const INPUT_SPACE: &[(&str, &str)] = &[
     ),
     ("out is a file", "out_dir_errors"),
     ("out below a file", "out_dir_errors"),
+    ("--out \"\" on the CLI", "empty_out_is_a_usage_error"),
+    (
+        "empty out path in the library",
+        "empty_out_path_is_rejected_by_write_vault",
+    ),
+    ("tasks at and over max", "bad_configs_are_typed_errors"),
+    (
+        "u64::MAX tasks on the CLI",
+        "huge_task_count_fails_fast_on_the_cli",
+    ),
     ("every usage error", "usage_errors"),
     ("CLI exit codes", "cli_exit_codes"),
     ("relative paths up, down, sideways", "relative_paths"),
@@ -637,6 +647,76 @@ fn bad_configs_are_typed_errors() {
         })
         .is_ok()
     );
+    assert!(validate(&config(1, MAX_TASKS, 1)).is_ok());
+    assert!(matches!(
+        validate(&config(1, MAX_TASKS + 1, 1)),
+        Err(GenError::TooManyTasks(n)) if n == MAX_TASKS + 1
+    ));
+    assert!(matches!(
+        generate(&config(1, usize::MAX, 1)),
+        Err(GenError::TooManyTasks(usize::MAX))
+    ));
+    assert!(USAGE.contains(&format!("(1..={MAX_NOTES})")));
+    assert!(USAGE.contains(&format!("(0..={MAX_TASKS})")));
+    assert!(USAGE.contains(&format!("(0..={MAX_LINKS_PER_NOTE}, default 5)")));
+}
+
+#[test]
+fn huge_task_count_fails_fast_on_the_cli() {
+    let dir = temp();
+    let out = dir.path().join("v");
+    let run = cli(&[
+        "--out",
+        out.to_str().unwrap(),
+        "--notes",
+        "1",
+        "--tasks",
+        "18446744073709551615",
+        "--seed",
+        "1",
+    ]);
+    assert_eq!(run.status.code(), Some(1));
+    assert!(
+        String::from_utf8(run.stderr)
+            .unwrap()
+            .contains("--tasks must be at most 5000000")
+    );
+    assert!(!out.exists());
+}
+
+#[test]
+fn empty_out_is_a_usage_error() {
+    let dir = temp();
+    fs::write(dir.path().join("keep.txt"), "mine").unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_gen-vault"))
+        .args(["--out", "", "--notes", "3", "--tasks", "2", "--seed", "9"])
+        .current_dir(dir.path())
+        .output()
+        .expect("gen-vault binary runs");
+    assert_eq!(run.status.code(), Some(2));
+    assert!(
+        String::from_utf8(run.stderr)
+            .unwrap()
+            .contains("--out must not be empty")
+    );
+    assert_eq!(read_tree(dir.path()).len(), 1);
+    assert_eq!(args(&["--out", ""]), Err(UsageError::EmptyOut));
+}
+
+#[test]
+fn empty_out_path_is_rejected_by_write_vault() {
+    let vault = generate(&config(2, 0, 1)).unwrap();
+    for force in [false, true] {
+        assert!(matches!(
+            write_vault(&vault, Path::new(""), force),
+            Err(GenError::Io { path, source })
+                if path.as_os_str().is_empty() && source.kind() == std::io::ErrorKind::NotFound
+        ));
+    }
+    let cwd = std::env::current_dir().unwrap();
+    for note in &vault.notes {
+        assert!(!cwd.join(&note.path).exists());
+    }
 }
 
 #[test]

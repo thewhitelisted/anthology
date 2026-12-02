@@ -11,10 +11,10 @@ pub const USAGE: &str = "usage: gen-vault --out <dir> --notes <N> --tasks <M> --
 
   --out             directory to write; created if missing; must be empty unless --force
   --notes           number of notes (1..=1000000)
-  --tasks           number of task lines spread across the notes
+  --tasks           number of task lines spread across the notes (0..=5000000)
   --seed            u64 seed; the same arguments always write byte-identical files
   --today           date that task dates are placed around (default 2026-12-01)
-  --links-per-note  mean outgoing links per note, drawn uniformly from 0..=2K (default 5)
+  --links-per-note  mean outgoing links per note, drawn uniformly from 0..=2K (0..=1000, default 5)
   --hub-inbound     extra links from distinct notes into the most-linked note (default 200)
   --force           write into a non-empty directory, overwriting files with the same names";
 
@@ -35,6 +35,8 @@ pub enum UsageError {
     Help,
     #[error("unknown argument {0:?}")]
     Unknown(String),
+    #[error("--out must not be empty")]
+    EmptyOut,
     #[error("{0} needs a value")]
     MissingValue(String),
     #[error("{flag} expects a whole number, got {value:?}")]
@@ -104,6 +106,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Args, Usage
             .next()
             .ok_or_else(|| UsageError::MissingValue(flag.clone()))?;
         match flag.as_str() {
+            "--out" if value.is_empty() => return Err(UsageError::EmptyOut),
             "--out" => set(&mut out, &flag, PathBuf::from(&value))?,
             "--notes" => set(&mut notes, &flag, number(&flag, &value)?)?,
             "--tasks" => set(&mut tasks, &flag, number(&flag, &value)?)?,

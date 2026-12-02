@@ -11,6 +11,7 @@ use strata_vault::dates::{Interval, RepeatRule, Unit, format_date};
 use thiserror::Error;
 
 pub const MAX_NOTES: usize = 1_000_000;
+pub const MAX_TASKS: usize = 5_000_000;
 pub const MAX_LINKS_PER_NOTE: usize = 1000;
 pub const MAX_OFFSET_DAYS: i64 = 400;
 const NOTES_PER_FOLDER: usize = 50;
@@ -34,6 +35,8 @@ pub enum GenError {
     NoNotes,
     #[error("--notes must be at most {MAX_NOTES}, got {0}")]
     TooManyNotes(usize),
+    #[error("--tasks must be at most {MAX_TASKS}, got {0}")]
+    TooManyTasks(usize),
     #[error("--links-per-note must be at most {MAX_LINKS_PER_NOTE}, got {0}")]
     TooManyLinks(usize),
     #[error(
@@ -636,6 +639,9 @@ pub fn validate(config: &Config) -> Result<(), GenError> {
     if config.notes > MAX_NOTES {
         return Err(GenError::TooManyNotes(config.notes));
     }
+    if config.tasks > MAX_TASKS {
+        return Err(GenError::TooManyTasks(config.tasks));
+    }
     if config.links_per_note > MAX_LINKS_PER_NOTE {
         return Err(GenError::TooManyLinks(config.links_per_note));
     }
@@ -786,7 +792,12 @@ fn prepare_out_dir(out: &Path, force: bool) -> Result<(), GenError> {
             Ok(())
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            fs::create_dir_all(out).map_err(io_error(out))
+            fs::create_dir_all(out).map_err(io_error(out))?;
+            match fs::metadata(out) {
+                Ok(meta) if meta.is_dir() => Ok(()),
+                Ok(_) => Err(GenError::NotADirectory(out.to_owned())),
+                Err(error) => Err(io_error(out)(error)),
+            }
         }
         Err(error) => Err(io_error(out)(error)),
     }
