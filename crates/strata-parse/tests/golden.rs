@@ -151,6 +151,12 @@ h2 "Line one\nline two" "Line one\nline two\n---"
 "#########,
     );
     golden(
+        "Title #t\n---\n",
+        r#########"h2 "Title #t" "Title #t\n---\n"
+  ~ tag "t"
+"#########,
+    );
+    golden(
         "   ## a \\# ##  \n# #tag #\n",
         r#########"h2 "a \\#" "   ## a \\# ##  \n"
 h1 "#tag" "# #tag #\n"

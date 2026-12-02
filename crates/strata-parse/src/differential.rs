@@ -203,6 +203,19 @@ fn lone_cr(text: &str) -> bool {
         .any(|(i, &c)| c == b'\r' && b.get(i + 1) != Some(&b'\n'))
 }
 
+fn fence_closer_then_tab(text: &str) -> bool {
+    text.split(['\n', '\r']).any(|line| {
+        let body = line.trim_start_matches(|c: char| c == ' ' || c == '>');
+        let rest = body.trim_start_matches('`');
+        let rest = if rest.len() == body.len() {
+            body.trim_start_matches('~')
+        } else {
+            rest
+        };
+        body.len() - rest.len() >= 3 && rest.contains('\t') && rest.trim().is_empty()
+    })
+}
+
 fn tab_indented_quote(text: &str) -> bool {
     text.split(['\n', '\r']).any(|line| {
         let lead: String = line
@@ -322,6 +335,7 @@ pub(crate) fn pulldown_mismatch(text: &str) -> Option<String> {
         || lone_cr(text)
         || raw_html(text)
         || tab_indented_quote(text)
+        || fence_closer_then_tab(text)
     {
         return None;
     }
