@@ -1,5 +1,3 @@
-#![cfg(test)]
-
 mod support;
 
 use strata_parse::{BlockKind, Content, Inline, Span, parse};
@@ -108,10 +106,10 @@ fn check(text: &str) {
         .collect();
     for (k, &at) in bounds.iter().enumerate() {
         if let Some(&next) = bounds.get(k + 1) {
-            support::check_incremental(text, at, next, "").unwrap();
+            support::check_incremental(text, at, next, "").unwrap_or_else(|e| panic!("{e}"));
         }
         for insert in ["$$", "\n", "`", "---\n", "- [ ] ", "#"] {
-            support::check_incremental(text, at, at, insert).unwrap();
+            support::check_incremental(text, at, at, insert).unwrap_or_else(|e| panic!("{e}"));
         }
     }
 }
@@ -1104,11 +1102,11 @@ fn parse_on_small_stack(text: String) {
         .stack_size(2 * 1024 * 1024)
         .spawn(move || {
             let doc = strata_parse::parse(&text);
-            support::check_invariants(&text, &doc).unwrap();
+            support::check_invariants(&text, &doc).unwrap_or_else(|e| panic!("{e}"));
         })
-        .unwrap()
+        .expect("the test thread starts")
         .join()
-        .unwrap();
+        .expect("the parse does not overflow the small stack");
 }
 
 #[test]

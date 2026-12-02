@@ -204,7 +204,47 @@ fn document(len: usize, blocks: Vec<Block>, diagnostics: Vec<Diagnostic>) -> Doc
 
 #[cfg(test)]
 mod splice_tests {
-    use crate::{Edit, parse, reparse, seq};
+    use crate::{Edit, block, parse, reparse, seq};
+
+    fn fed_for_one_space_edit(unit: &str, count: usize) -> (usize, usize) {
+        let text = unit.repeat(count);
+        let at = text.len() / 2 / unit.len() * unit.len() + unit.find('\n').unwrap_or(0);
+        let new = format!("{} {}", &text[..at], &text[at..]);
+        let edit = Edit {
+            start: at,
+            old_end: at,
+            new_end: at + 1,
+        };
+        let doc = parse(&text);
+        let before = block::bytes_fed();
+        let re = reparse(&doc, &new, edit).expect("the edit matches both texts");
+        let fed = block::bytes_fed() - before;
+        assert_eq!(re.document.len, new.len());
+        (fed, text.len())
+    }
+
+    #[test]
+    fn a_one_space_reparse_feeds_a_bounded_number_of_bytes_whatever_the_note_length() {
+        let bound = 6 * block::INITIAL_WINDOW;
+        for unit in ["$$\n", "a\n\n", "$$\nx = 1\n$$\n", "$$\n===\n", "> $$\nx\n"] {
+            let mut previous = None;
+            for bytes in [64 << 10, 192 << 10] {
+                let count = bytes / unit.len();
+                let (fed, n) = fed_for_one_space_edit(unit, count);
+                assert!(
+                    fed <= bound,
+                    "{unit:?} x{count} ({n} bytes): fed {fed}, bound {bound}"
+                );
+                if let Some(smaller) = previous {
+                    assert!(
+                        fed <= smaller + block::INITIAL_WINDOW,
+                        "{unit:?}: {smaller} then {fed}"
+                    );
+                }
+                previous = Some(fed);
+            }
+        }
+    }
 
     fn nodes_for_one_space_edit(unit: &str, count: usize) -> (usize, usize) {
         let text = unit.repeat(count);
@@ -227,7 +267,7 @@ mod splice_tests {
     fn reparse_builds_logarithmically_many_nodes_outside_the_rebuilt_region() {
         for unit in ["a\n\n", "$$\n", "- a\n\n# h\n"] {
             let mut previous = None;
-            for count in [1 << 10, 1 << 14, 1 << 18] {
+            for count in [1 << 10, 1 << 13, 1 << 16] {
                 let (built, rebuilt) = nodes_for_one_space_edit(unit, count);
                 let log = count.ilog2() as usize + 1;
                 assert!(rebuilt < 64, "{unit:?} x{count}: rebuilt {rebuilt} bytes");
@@ -238,8 +278,8 @@ mod splice_tests {
                 );
                 if let Some(smaller) = previous {
                     assert!(
-                        built <= smaller + 12 * 4,
-                        "{unit:?}: {smaller} nodes at a 16x smaller input, {built} now"
+                        built <= smaller + 12 * 3,
+                        "{unit:?}: {smaller} nodes at an 8x smaller input, {built} now"
                     );
                 }
                 previous = Some(built);

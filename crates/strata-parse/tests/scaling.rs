@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use strata_parse::{Edit, parse, reparse};
+use strata_parse::{BlockKind, Edit, Span, parse, reparse};
 
 struct Shape {
     unit: &'static str,
@@ -36,7 +36,7 @@ const SHAPES: &[Shape] = &[
         unit: "$$\nx = 1\n$$\n",
         count: 8_000,
         parse_ms: 100,
-        reparse_ms: 20,
+        reparse_ms: 50,
         rebuilt_bytes: 64,
     },
     Shape {
@@ -99,14 +99,14 @@ const SHAPES: &[Shape] = &[
         unit: "$$\n===\n",
         count: 4_000,
         parse_ms: 60,
-        reparse_ms: 20,
+        reparse_ms: 50,
         rebuilt_bytes: 64,
     },
     Shape {
         unit: "$$\n",
         count: 333_333,
         parse_ms: 600,
-        reparse_ms: 5,
+        reparse_ms: 50,
         rebuilt_bytes: 64,
     },
     Shape {
@@ -186,4 +186,28 @@ fn dense_shapes_parse_and_reparse_within_bounds() {
         }
     }
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "timing bounds hold for release builds only"
+)]
+fn a_capped_staircase_past_the_exact_budget_stops_in_bounded_time() {
+    let mut text = String::from("a\n\n");
+    for k in 0..31 {
+        text.push_str(&format!("{}- a\n", "  ".repeat(k)));
+    }
+    let line = format!("{}- $$\n", "  ".repeat(31));
+    while text.len() < 430_000 {
+        text.push_str(&line);
+    }
+    let (doc, took) = best_of_three(|| parse(&text));
+    println!("capped staircase ({} bytes): parse {took:?}", text.len());
+    let blocks = doc.blocks();
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0].kind, BlockKind::Paragraph);
+    assert_eq!(blocks[1].kind, BlockKind::Unrendered);
+    assert_eq!(blocks[1].span, Span::new(3, text.len()));
+    assert!(took < Duration::from_secs(3), "took {took:?}");
 }

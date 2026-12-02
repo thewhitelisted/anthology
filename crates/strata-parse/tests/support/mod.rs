@@ -1,15 +1,21 @@
-#![cfg(test)]
-
 use std::fmt::Write;
 
 use strata_parse::{Block, BlockKind, Content, Document, Inline, Span, TaskState};
 
 fn s(text: &str, span: Span) -> String {
-    format!("{:?}", span.slice(text).unwrap())
+    format!(
+        "{:?}",
+        span.slice(text).expect("checked spans lie inside the text")
+    )
 }
 
 fn c(text: &str, content: &Content) -> String {
-    format!("{:?}", content.text(text).unwrap())
+    format!(
+        "{:?}",
+        content
+            .text(text)
+            .expect("checked content spans lie inside the text")
+    )
 }
 
 fn inline(text: &str, inline: &Inline) -> String {
@@ -38,7 +44,8 @@ fn inline(text: &str, inline: &Inline) -> String {
                 s(text, *target)
             );
             if let Some(title) = title {
-                write!(out, " title {}", s(text, *title)).unwrap();
+                write!(out, " title {}", s(text, *title))
+                    .expect("writing to a String does not fail");
             }
             out
         }
@@ -69,7 +76,8 @@ fn kind(text: &str, block: &Block) -> String {
                     TaskState::Done => "done",
                     TaskState::Cancelled => "cancelled",
                 };
-                write!(out, " task={state} {}", s(text, task.checkbox)).unwrap();
+                write!(out, " task={state} {}", s(text, task.checkbox))
+                    .expect("writing to a String does not fail");
             }
             out
         }
@@ -88,14 +96,16 @@ fn kind(text: &str, block: &Block) -> String {
         BlockKind::Html => "html".into(),
         BlockKind::LinkDefinitions => "defs".into(),
         BlockKind::NestingLimit => "nesting-limit".into(),
+        BlockKind::Unrendered => "unrendered".into(),
     }
 }
 
 fn block(text: &str, b: &Block, depth: usize, out: &mut String) {
     let pad = "  ".repeat(depth);
-    writeln!(out, "{pad}{} {}", kind(text, b), s(text, b.span)).unwrap();
+    writeln!(out, "{pad}{} {}", kind(text, b), s(text, b.span))
+        .expect("writing to a String does not fail");
     for i in &b.inlines {
-        writeln!(out, "{pad}  ~ {}", inline(text, i)).unwrap();
+        writeln!(out, "{pad}  ~ {}", inline(text, i)).expect("writing to a String does not fail");
     }
     for c in &b.children {
         block(text, c, depth + 1, out);
@@ -108,7 +118,8 @@ pub fn render(text: &str, doc: &Document) -> String {
         block(text, b, 0, &mut out);
     }
     for d in &doc.diagnostics {
-        writeln!(out, "! {} {}", s(text, d.span), d.message).unwrap();
+        writeln!(out, "! {} {}", s(text, d.span), d.message)
+            .expect("writing to a String does not fail");
     }
     out
 }
@@ -181,7 +192,11 @@ fn check_content(text: &str, content: &Content) -> Result<(), String> {
                 content.span, content.lines
             ));
         }
-        if line.slice(text).unwrap().contains(['\n', '\r']) {
+        if line
+            .slice(text)
+            .expect("checked spans lie inside the text")
+            .contains(['\n', '\r'])
+        {
             return Err(format!("content line {line:?} holds a line ending"));
         }
         prev_end = line.end;
@@ -198,7 +213,7 @@ fn check_inlines(text: &str, block: &Block) -> Result<(), String> {
         while frames.len() > 1 && frames.last().is_some_and(|f| i.span().start >= f.0.end) {
             frames.pop();
         }
-        let (scope, prev_end) = *frames.last().unwrap();
+        let (scope, prev_end) = *frames.last().expect("the document frame is never popped");
         if !within(i.span(), scope) {
             return Err(format!(
                 "inline {:?} straddles the link label {scope:?}",
@@ -235,6 +250,9 @@ fn check_inlines(text: &str, block: &Block) -> Result<(), String> {
 }
 
 fn check_block(text: &str, block: &Block) -> Result<(), String> {
+    if block.kind == BlockKind::Unrendered {
+        return Err(format!("unrendered block {:?}", block.span));
+    }
     for s in block_spans(block) {
         check_span(text, s, "block span")?;
         if !within(s, block.span) {
@@ -280,7 +298,7 @@ pub fn check_invariants(text: &str, doc: &Document) -> Result<(), String> {
         check_span(text, *span, "top-level piece")?;
         let blank = span
             .slice(text)
-            .unwrap()
+            .expect("check_span passed for this piece")
             .chars()
             .all(|c| matches!(c, ' ' | '\t' | '\r' | '\n'));
         if !is_block && !blank {

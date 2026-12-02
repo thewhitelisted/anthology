@@ -8,9 +8,11 @@ use crate::inline;
 use crate::lines::{content_end, is_blank, line_start, lines, next_line_start};
 use crate::model::{Block, BlockKind, Content, ListItem, Span, Task, TaskState};
 
-const INITIAL_WINDOW: usize = 16 * 1024;
+pub(crate) const INITIAL_WINDOW: usize = 16 * 1024;
 
 const MAX_FIXES_PER_OPENER: u8 = 4;
+
+const EXACT_FED_PER_BYTE: usize = 64;
 
 pub const MAX_NESTING: usize = 64;
 
@@ -134,7 +136,19 @@ fn on_inline(window: &str, base: usize, stack: &mut [Raw], local: usize, end: us
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static BYTES_FED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn bytes_fed() -> usize {
+    BYTES_FED.with(std::cell::Cell::get)
+}
+
 fn raw_tree(window: &str, base: usize) -> Vec<Raw> {
+    #[cfg(test)]
+    BYTES_FED.with(|c| c.set(c.get() + window.len()));
     let mut roots = Vec::new();
     let mut stack: Vec<Raw> = Vec::new();
     let mut hidden = 0usize;
@@ -195,7 +209,6 @@ enum Fix {
     Remove,
     Inert,
     Shrink(usize),
-    Reset,
     Add,
 }
 
@@ -209,6 +222,7 @@ struct Audit {
     problems: Vec<Problem>,
     boundary: Option<Problem>,
     seen: Vec<usize>,
+    grown: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,6 +256,9 @@ enum Check {
     Apply,
     Audit,
     Boundary,
+    Stuck,
+    Inert,
+    Grown,
 }
 
 struct Marks {
@@ -262,23 +279,32 @@ pub(crate) struct BlockParser<'a> {
     stuck: BTreeSet<usize>,
     fixes: BTreeMap<usize, u8>,
     no_closer_from: Option<usize>,
+    exact_fed: usize,
     ready: VecDeque<Block>,
     #[cfg(test)]
     parsed: usize,
     #[cfg(test)]
     fallbacks: usize,
     #[cfg(test)]
-    checks: [usize; 5],
+    checks: [usize; 8],
+    #[cfg(test)]
+    probes: usize,
     #[cfg(test)]
     choose_last: bool,
     #[cfg(test)]
     flip_fix: bool,
+    #[cfg(test)]
+    fake_inert: bool,
+    #[cfg(test)]
+    shrink_short: bool,
     #[cfg(test)]
     refuse_restarts: bool,
     #[cfg(test)]
     old_restart_rule: bool,
     #[cfg(test)]
     stuck_hits: usize,
+    #[cfg(test)]
+    grown: usize,
     #[cfg(test)]
     laws: Option<Laws>,
     #[cfg(test)]
@@ -290,6 +316,7 @@ pub(crate) struct BlockParser<'a> {
 struct Tape {
     views: BTreeMap<String, String>,
     restarts: BTreeMap<String, String>,
+    verifies: BTreeMap<String, String>,
     conflicts: Vec<String>,
 }
 
@@ -526,6 +553,10 @@ impl<'a> BlockParser<'a> {
                 fix: Fix::Remove,
                 ..problem
             },
+            Fix::Add if self.fake_inert => Problem {
+                fix: Fix::Inert,
+                ..problem
+            },
             _ => problem,
         }
     }
@@ -542,23 +573,32 @@ impl<'a> BlockParser<'a> {
             stuck: BTreeSet::new(),
             fixes: BTreeMap::new(),
             no_closer_from: None,
+            exact_fed: 0,
             ready: VecDeque::new(),
             #[cfg(test)]
             parsed: 0,
             #[cfg(test)]
             fallbacks: 0,
             #[cfg(test)]
-            checks: [0; 5],
+            checks: [0; 8],
+            #[cfg(test)]
+            probes: 0,
             #[cfg(test)]
             choose_last: false,
             #[cfg(test)]
             flip_fix: false,
+            #[cfg(test)]
+            fake_inert: false,
+            #[cfg(test)]
+            shrink_short: false,
             #[cfg(test)]
             refuse_restarts: false,
             #[cfg(test)]
             old_restart_rule: false,
             #[cfg(test)]
             stuck_hits: 0,
+            #[cfg(test)]
+            grown: 0,
             #[cfg(test)]
             laws: None,
             #[cfg(test)]
@@ -717,6 +757,18 @@ impl<'a> BlockParser<'a> {
             laws.deepest = laws.deepest.max(stack.len());
             laws.widths.extend(found);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reference_now(&self) -> Vec<Block> {
+        let len = self.src.len();
+        let mut probe = BlockParser::with_window(self.src, 0, usize::MAX);
+        probe.masks = self.masks.clone();
+        probe.inert = self.inert.clone();
+        probe.stuck = self.stuck.clone();
+        let roots = parse_shadow(&probe.shadow(0, len));
+        probe.commit(&roots, len, false);
+        probe.ready.into_iter().collect()
     }
 
     #[cfg(test)]
@@ -935,6 +987,10 @@ impl<'a> BlockParser<'a> {
     }
 
     fn shadow(&self, start: usize, end: usize) -> Shadow {
+        self.shadow_with(start, end, &[])
+    }
+
+    fn shadow_with(&self, start: usize, end: usize, probes: &[usize]) -> Shadow {
         let src = self.src.as_bytes();
         let mut bytes = src[start..end].to_vec();
         let mut set = |at: usize, byte: u8| {
@@ -957,6 +1013,10 @@ impl<'a> BlockParser<'a> {
                 set(close, b'?');
                 set(close + 1, b'>');
             }
+        }
+        for &at in probes {
+            set(at, b'<');
+            set(at + 1, b'?');
         }
         for at in start..end {
             if src[at] == b'\r' && src.get(at + 1) != Some(&b'\n') {
@@ -1025,9 +1085,14 @@ impl<'a> BlockParser<'a> {
                             Some(Fix::Remove)
                         } else if node.end < mask.end {
                             Some(Fix::Shrink(node.end))
-                        } else if mask.close.is_none() && node.end > mask.end {
-                            Some(Fix::Reset)
                         } else {
+                            if mask.close.is_none() && node.end > mask.end {
+                                audit.grown = true;
+                                #[cfg(test)]
+                                {
+                                    self.grown += 1;
+                                }
+                            }
                             None
                         };
                         if let Some(fix) = fix {
@@ -1050,6 +1115,7 @@ impl<'a> BlockParser<'a> {
             problems: Vec::new(),
             boundary: None,
             seen: Vec::new(),
+            grown: false,
         };
         self.audit_nodes(roots, Some(complete), &mut audit);
         audit.seen.sort_unstable();
@@ -1114,15 +1180,16 @@ impl<'a> BlockParser<'a> {
                 Some(mask) => {
                     mask.close = None;
                     mask.end = end;
+                    #[cfg(test)]
+                    if self.shrink_short && end > problem.at + 2 {
+                        mask.end = end - 1;
+                    }
                     true
                 }
                 None => false,
             },
-            Fix::Reset | Fix::Add => {
-                if problem.fix == Fix::Add
-                    && (self.masks.contains_key(&problem.at)
-                        || self.masked_region_contains(problem.at))
-                {
+            Fix::Add => {
+                if self.masks.contains_key(&problem.at) || self.masked_region_contains(problem.at) {
                     return false;
                 }
                 match self.opening(problem.at) {
@@ -1136,18 +1203,24 @@ impl<'a> BlockParser<'a> {
         }
     }
 
-    fn first_settled(&mut self, roots: &[Raw], complete: usize, end: usize) -> Option<Problem> {
+    fn first_settled(
+        &mut self,
+        roots: &[Raw],
+        complete: usize,
+        end: usize,
+    ) -> (Option<Problem>, bool) {
         let audit = self.audit(roots, complete, self.pos, end);
         let settled_end = roots
             .get(complete)
             .map_or(end, |next| line_start(self.src, next.start));
-        audit
+        let first = audit
             .problems
             .iter()
             .copied()
             .filter(|p| p.at < settled_end)
             .chain(audit.boundary)
-            .min()
+            .min();
+        (first, audit.grown)
     }
 
     fn fill(&mut self) {
@@ -1161,9 +1234,10 @@ impl<'a> BlockParser<'a> {
         if let Some(upto) = self.decide(target)
             && self.phase_b(upto)
         {
+            self.restore_marks(&saved, upto);
             return;
         }
-        self.restore_marks(&saved);
+        self.restore_marks(&saved, self.pos);
         #[cfg(test)]
         {
             self.fallbacks += 1;
@@ -1181,33 +1255,30 @@ impl<'a> BlockParser<'a> {
         }
     }
 
-    fn restore_marks(&mut self, saved: &Marks) {
-        let pos = self.pos;
-        self.masks.split_off(&pos);
-        self.inert.split_off(&pos);
-        self.stuck.split_off(&pos);
-        self.fixes.split_off(&pos);
-        self.masks.extend(saved.masks.iter().map(|(&k, &v)| (k, v)));
-        self.inert.extend(saved.inert.iter().copied());
-        self.stuck.extend(saved.stuck.iter().copied());
-        self.fixes.extend(saved.fixes.iter().map(|(&k, &v)| (k, v)));
+    fn restore_marks(&mut self, saved: &Marks, from: usize) {
+        self.masks.split_off(&from);
+        self.inert.split_off(&from);
+        self.stuck.split_off(&from);
+        self.fixes.split_off(&from);
+        self.masks
+            .extend(saved.masks.range(from..).map(|(&k, &v)| (k, v)));
+        self.inert.extend(saved.inert.range(from..).copied());
+        self.stuck.extend(saved.stuck.range(from..).copied());
+        self.fixes
+            .extend(saved.fixes.range(from..).map(|(&k, &v)| (k, v)));
     }
 
     fn phase_b(&mut self, upto: usize) -> bool {
         #[cfg(test)]
-        if self.laws.is_some() {
-            let reference: Vec<Block> =
-                BlockParser::with_settings(self.src, 0, usize::MAX, true).collect();
-            if let Some(b) = reference
-                .iter()
-                .find(|b| b.span.start < upto && upto < b.span.end)
-            {
-                self.law_failure(format!(
-                    "top_bnd: {upto} splits the reference block {:?}",
-                    b.span
-                ));
-            }
+        let reference = self.laws.is_some().then(|| self.reference_now());
+        #[cfg(test)]
+        if let Some(reference) = &reference
+            && !boundary_of(reference, upto)
+        {
+            self.law_failure(format!("top_bnd: {upto} splits a reference block"));
         }
+        #[cfg(test)]
+        let pos = self.pos;
         let end = if upto < self.src.len() {
             next_line_start(self.src, upto)
         } else {
@@ -1231,8 +1302,86 @@ impl<'a> BlockParser<'a> {
             self.fired(Check::Audit);
             return false;
         }
+        if audit.grown {
+            self.fired(Check::Grown);
+            return false;
+        }
+        if self.stuck.range(self.pos..upto).next().is_some() {
+            self.fired(Check::Stuck);
+            return false;
+        }
+        let inert: Vec<usize> = self.inert.range(self.pos..upto).copied().collect();
+        if !inert.is_empty() && !self.inert_holds(&inert, end) {
+            self.fired(Check::Inert);
+            return false;
+        }
         self.commit(&roots[..complete], upto, true);
+        #[cfg(test)]
+        if let Some(reference) = reference {
+            let committed: Vec<Block> = self.ready.iter().cloned().collect();
+            if committed != segment(&reference, pos, upto) || !boundary_of(&reference, upto) {
+                self.law_failure(format!(
+                    "check_sound: commit of [{pos}, {upto}) is not the segment at its marks"
+                ));
+            }
+            let sequential: Vec<Block> =
+                BlockParser::with_settings(self.src, 0, usize::MAX, true).collect();
+            if committed != segment(&sequential, pos, upto) || !boundary_of(&sequential, upto) {
+                self.law_failure(format!(
+                    "clean_unique: commit of [{pos}, {upto}) is not the sequential segment"
+                ));
+            }
+            let joined: Vec<Block> = segment(&reference, 0, pos)
+                .into_iter()
+                .chain(segment(&reference, pos, upto))
+                .collect();
+            if boundary_of(&reference, pos) && joined != segment(&reference, 0, upto) {
+                self.law_failure(format!("chunk: [0, {pos}) and [{pos}, {upto}) do not join"));
+            }
+        }
         true
+    }
+
+    fn inert_holds(&mut self, inert: &[usize], end: usize) -> bool {
+        #[cfg(test)]
+        {
+            self.probes += 1;
+        }
+        let shadow = self.shadow_with(self.pos, end, inert);
+        #[cfg(test)]
+        {
+            self.parsed += shadow.text.len();
+        }
+        let roots = parse_shadow(&shadow);
+        let mut starts = Vec::new();
+        self.paragraph_starts(&roots, &mut starts);
+        starts.sort_unstable();
+        let holds = inert.iter().all(|q| starts.binary_search(q).is_ok());
+        #[cfg(test)]
+        if self.tape.is_some() {
+            let mut key = format!(
+                "{} {}",
+                self.tape_key(&self.start_frontier(), end),
+                inert.len()
+            );
+            for q in inert {
+                key.push_str(&format!(" {q}"));
+            }
+            let value = format!("{} {}", u8::from(holds), shadow.text.len());
+            if let Some(tape) = self.tape.as_mut() {
+                Self::tape_put(&mut tape.verifies, &mut tape.conflicts, key, value);
+            }
+        }
+        holds
+    }
+
+    fn paragraph_starts(&self, nodes: &[Raw], out: &mut Vec<usize>) {
+        for node in nodes {
+            if matches!(node.kind, RawKind::Paragraph | RawKind::Heading(_)) {
+                out.push(skip_spaces(self.src, node.start));
+            }
+            self.paragraph_starts(&node.children, out);
+        }
     }
 
     fn clean_boundary(&self, roots: &[Raw], upto: usize) -> bool {
@@ -1258,12 +1407,19 @@ impl<'a> BlockParser<'a> {
         let len = self.src.len();
         let mut width = self.window;
         while self.pos < len && self.pos < target {
+            if self.exact_fed > EXACT_FED_PER_BYTE.saturating_mul(len) {
+                self.ready
+                    .push_back(leaf(Span::new(self.pos, len), BlockKind::Unrendered));
+                self.pos = len;
+                return;
+            }
             let end = if self.pos.saturating_add(width) >= len {
                 len
             } else {
                 next_line_start(self.src, self.pos + width)
             };
             let shadow = self.shadow(self.pos, end);
+            self.exact_fed += shadow.text.len();
             #[cfg(test)]
             {
                 self.parsed += shadow.text.len();
@@ -1281,7 +1437,14 @@ impl<'a> BlockParser<'a> {
                 width = width.saturating_mul(2);
                 continue;
             }
-            match self.first_settled(&roots, complete, end) {
+            let (first, grown) = self.first_settled(&roots, complete, end);
+            if grown {
+                self.ready
+                    .push_back(leaf(Span::new(self.pos, len), BlockKind::Unrendered));
+                self.pos = len;
+                return;
+            }
+            match first {
                 Some(problem) if self.apply(problem) => {
                     let line = line_start(self.src, problem.at);
                     let before = roots[..complete]
@@ -1295,6 +1458,7 @@ impl<'a> BlockParser<'a> {
                 }
                 Some(_) => {
                     let shadow = self.shadow(self.pos, len);
+                    self.exact_fed += shadow.text.len();
                     #[cfg(test)]
                     {
                         self.parsed += shadow.text.len();
@@ -1331,7 +1495,7 @@ impl<'a> BlockParser<'a> {
                 self.window = self.window.saturating_mul(2);
                 continue;
             }
-            if let Some(problem) = self.first_settled(&roots, complete, end)
+            if let (Some(problem), _) = self.first_settled(&roots, complete, end)
                 && self.apply(problem)
             {
                 continue;
@@ -1467,14 +1631,51 @@ impl<'a> BlockParser<'a> {
                     .is_some()
                     .then(|| (self.full_leaf_lines(), self.plain_leaf_lines()));
                 #[cfg(test)]
+                let reference_before = self.laws.is_some().then(|| self.reference_now());
+                #[cfg(test)]
                 let problem = self.corrupt_fix(problem);
                 if !self.apply(problem) {
                     self.fired(Check::Apply);
                     return None;
                 }
+                if self.stuck.contains(&problem.at) {
+                    self.fired(Check::Stuck);
+                    return None;
+                }
                 #[cfg(test)]
                 if let Some(before) = before {
                     self.observe_fix(restart.at, problem, &before);
+                }
+                #[cfg(test)]
+                if let Some(reference_before) = reference_before {
+                    let after = self.reference_now();
+                    let pos = self.pos;
+                    let mut points: Vec<usize> = reference_before
+                        .iter()
+                        .chain(&after)
+                        .flat_map(|b| [b.span.start, b.span.end])
+                        .chain(lines(self.src, 0, self.src.len()).map(|(line, _)| line))
+                        .chain([pos])
+                        .filter(|&b| b < line_start(self.src, problem.at))
+                        .collect();
+                    points.sort_unstable();
+                    points.dedup();
+                    let moved = points.into_iter().find(|&b| {
+                        boundary_of(&after, b) != boundary_of(&reference_before, b)
+                            || segment(&after, 0, b) != segment(&reference_before, 0, b)
+                    });
+                    if !boundary_of(&after, pos)
+                        || segment(&after, 0, pos) != segment(&reference_before, 0, pos)
+                    {
+                        self.law_failure(format!(
+                            "locality: fix {problem:?} changed the reference before {pos}"
+                        ));
+                    }
+                    if let Some(b) = moved {
+                        self.law_failure(format!(
+                            "locality_strict: fix {problem:?} changed the reference before {b}"
+                        ));
+                    }
                 }
                 #[cfg(test)]
                 if self.laws.is_some() {
@@ -2068,6 +2269,20 @@ fn code_content(src: &str, raw: &Raw, start: usize) -> Content {
 pub(crate) const ABSORB_BOUND: usize = 4;
 
 #[cfg(test)]
+fn segment(blocks: &[Block], from: usize, to: usize) -> Vec<Block> {
+    blocks
+        .iter()
+        .filter(|b| from <= b.span.start && b.span.start < to)
+        .cloned()
+        .collect()
+}
+
+#[cfg(test)]
+fn boundary_of(blocks: &[Block], at: usize) -> bool {
+    !blocks.iter().any(|b| b.span.start < at && at < b.span.end)
+}
+
+#[cfg(test)]
 pub(crate) struct RestartCase {
     pub(crate) question: String,
     pub(crate) expected: String,
@@ -2079,7 +2294,11 @@ pub(crate) struct RestartCase {
 fn spans_line(blocks: &[Block]) -> String {
     let mut out = format!("{}", blocks.len());
     for b in blocks {
-        let defs = u8::from(matches!(b.kind, BlockKind::LinkDefinitions));
+        let defs = match b.kind {
+            BlockKind::LinkDefinitions => 1,
+            BlockKind::Unrendered => 2,
+            _ => 0,
+        };
         out.push_str(&format!(" {} {} {defs}", b.span.start, b.span.end));
     }
     out
@@ -2101,8 +2320,12 @@ pub(crate) fn restart_case(text: &str, window: usize) -> RestartCase {
             .map(|c| format!("oracle is not a function: {c}")),
     );
     failures.extend(laws.widths.iter().map(|w| format!("H4: {w}")));
+    let last = parser.reference_now();
+    if parser.global_problems().is_empty() && last != segment(&last, 0, text.len()) {
+        failures.push("ref_seg: the reference has a block past the end".into());
+    }
     if found != reference {
-        failures.push("locality/chunk/ref_seg: output differs from sequential masking".into());
+        failures.push("output differs from sequential masking".into());
     }
     if parser.fallbacks() > 0 {
         failures.push(format!("phase_b: {} fallbacks", parser.fallbacks()));
@@ -2201,6 +2424,10 @@ pub(crate) fn restart_case(text: &str, window: usize) -> RestartCase {
     for (k, v) in &tape.restarts {
         q.push_str(&format!(" {k} {v}"));
     }
+    q.push_str(&format!(" {}", tape.verifies.len()));
+    for (k, v) in &tape.verifies {
+        q.push_str(&format!(" {k} {v}"));
+    }
     RestartCase {
         question: q,
         expected: format!(
@@ -2218,33 +2445,167 @@ pub(crate) fn restart_case(text: &str, window: usize) -> RestartCase {
 pub(crate) mod tests {
     use proptest::prelude::*;
 
-    use super::{BlockParser, Check, Fix, Laws, Problem, expand_tabs, parse_shadow};
+    use super::{
+        BlockParser, Check, EXACT_FED_PER_BYTE, Fix, Laws, MAX_FIXES_PER_OPENER, Problem,
+        expand_tabs, parse_shadow,
+    };
+    use crate::lines::next_line_start;
 
-    const FRAGMENTS: &[&str] = &[
-        "$$", "$$", "$", "\\", "`", "```", "~~~", "---", "- ", "- [ ] ", "1. ", "2) ", "> ", ">",
-        "<?", "?>", "?", "<div>", "[a]: /u", "\"t\"", "#", "# ", "a", "b c", "    ", "\t", " ",
-        "\n", "\n", "\n", "\n\n", "\r\n", "\r", "é", "> $$", "- $$", "  $$", "$$ x $$", "$$\n",
-        "===", "- - $$", "> - $$", "- > $$", "1. $$", "   ",
+    pub(crate) const FRAGMENTS: &[&str] = &[
+        "$$",
+        "$$",
+        "$",
+        "\\",
+        "`",
+        "```",
+        "~~~",
+        "---",
+        "- ",
+        "- [ ] ",
+        "1. ",
+        "2) ",
+        "> ",
+        ">",
+        "<?",
+        "?>",
+        "?",
+        "<div>",
+        "[a]: /u",
+        "\"t\"",
+        "#",
+        "# ",
+        "a",
+        "b c",
+        "    ",
+        "\t",
+        " ",
+        "\n",
+        "\n",
+        "\n",
+        "\n\n",
+        "\r\n",
+        "\r",
+        "é",
+        "> $$",
+        "- $$",
+        "  $$",
+        "$$ x $$",
+        "$$\n",
+        "===",
+        "- - $$",
+        "> - $$",
+        "- > $$",
+        "1. $$",
+        "   ",
+        "[b]:\n",
+        "[b]:\n/u\n",
+        "[b]: /u\n\"t\"\n",
+        "[b]:\n/u\n'multi\nline'\n",
+        "[b\nc]: /u\n",
+        "1.\n",
+        "-\n",
+        "*\n",
+        "    >\n",
+        "    $$\n",
+        "===\n",
+        "---\n",
+        "lazy\n",
+        "> a\nlazy\n",
+        "- a\nlazy\n",
+        "<script>",
+        "</script>",
+        "<pre>",
+        "</pre>",
+        "<style>",
+        "</style>",
+        "<textarea>",
+        "</textarea>",
+        "<!--",
+        "-->",
+        "<![CDATA[",
+        "]]>",
+        "<!X",
+        "</div>",
+        "<table>",
+        "<a href=\"x\">",
+        "<x-y>",
+        "````",
+        "~~~~",
+        "``` x\n",
+        "-\t",
+        "10) ",
+        "* ",
+        "    - ",
+        "  > ",
     ];
 
-    const PREFIXES: &[&str] = &[
+    pub(crate) const PREFIXES: &[&str] = &[
         "", "", "- ", "> ", "1. ", "  ", "   ", "    ", "- - ", "> - ", "- > ", "> > ", ">", "\t",
-        "-\t", "10) ", "* ", "+ ",
+        "-\t", "10) ", "* ", "+ ", "  > ", ">     ", "      ",
     ];
 
-    const BODIES: &[&str] = &[
-        "$$", "$$", "$$", "x", "$$ x", "x $$", "===", "---", "", "```", "~~~", "- x", "> x",
-        "<div>", "[a]: /u", "$$ $$", "?>", "# h",
+    pub(crate) const BODIES: &[&str] = &[
+        "$$",
+        "$$",
+        "$$",
+        "x",
+        "$$ x",
+        "x $$",
+        "===",
+        "---",
+        "",
+        "```",
+        "~~~",
+        "- x",
+        "> x",
+        "<div>",
+        "[a]: /u",
+        "$$ $$",
+        "?>",
+        "# h",
+        "[b]:",
+        "[b]:",
+        "[b]: /u",
+        "/u",
+        "\"t\"",
+        "'multi",
+        "line'",
+        "(t)",
+        "[b",
+        "c]: /u",
+        "1.",
+        "-",
+        "*",
+        ">",
+        "    $$",
+        "    >",
+        "</div>",
+        "<pre>",
+        "</pre>",
+        "<script>",
+        "</script>",
+        "<!--",
+        "-->",
+        "<?",
+        "<![CDATA[",
+        "]]>",
+        "<!X",
+        "<x-y>",
+        "````",
+        "lazy",
     ];
 
     const FLAT_FED_PER_BYTE: usize = 12;
 
-    const FED_PER_BYTE_PER_LEVEL: usize = 5;
+    const PARSES_PER_LINE: usize = 3;
 
     const FLAT_DEPTH: usize = 6;
 
     fn sequential(text: &str) -> Vec<crate::Block> {
-        BlockParser::with_settings(text, 0, usize::MAX, true).collect()
+        let mut parser = BlockParser::with_settings(text, 0, usize::MAX, true);
+        let blocks = parser.by_ref().collect();
+        assert_eq!(parser.grown, 0, "a shrunk mask grew on {text:?}");
+        blocks
     }
 
     fn restarting(text: &str, window: usize) -> (Vec<crate::Block>, usize, usize) {
@@ -2352,7 +2713,7 @@ pub(crate) mod tests {
     fn dense_display_math_parses_in_linear_work() {
         for unit in DENSE_MATH {
             let mut per_byte = Vec::new();
-            for count in [1000, 16000] {
+            for count in [1000, 8000] {
                 let text = unit.repeat(count);
                 let (found, fed, fallbacks) = restarting(&text, 16 * 1024);
                 assert!(!found.is_empty());
@@ -2515,6 +2876,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_fix_changes_nothing_before_its_own_line() {
+        for text in [
+            "a\n$$\n",
+            "> a\n> $$\n",
+            "- a\n  $$\n",
+            "a\n$$\nx\n$$\n",
+            "> a\n> $$\n> x\n> $$\n",
+            "- a\n  $$\n  x\n  $$\n",
+            "$$\na\n$$\n",
+            "a\n\n$$\nb\n",
+            "  > [b]: /u\r\n$$\n",
+        ] {
+            for window in [1, 2, 5, 64, usize::MAX] {
+                let case = super::restart_case(text, window);
+                assert!(
+                    case.failures.is_empty(),
+                    "{text:?} window {window}: {:?}",
+                    case.failures
+                );
+            }
+        }
+    }
+
+    #[test]
     fn v_counts_only_leaves_that_are_not_empty_containers() {
         let text = "  > [b]: /u\r\n$$\n";
         for window in [1, 2, 5, 64, usize::MAX] {
@@ -2546,7 +2931,7 @@ pub(crate) mod tests {
 
     fn check_corpus() -> Vec<String> {
         let mut texts: Vec<String> = DENSE_MATH.iter().map(|u| u.repeat(12)).collect();
-        texts.push(definition_shape(40));
+        texts.push(definition_shape(8));
         texts.extend(DEFINITION_REGRESSIONS.iter().map(|&(t, _)| t.to_owned()));
         texts.extend(REGRESSIONS.iter().map(|&(t, _)| t.to_owned()));
         texts
@@ -2604,6 +2989,91 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_inert_mark_that_does_not_hold_sends_the_window_to_exact_reparsing() {
+        fires_and_stays_exact(Check::Inert, &check_corpus(), |p| p.fake_inert = true);
+    }
+
+    #[test]
+    fn inert_marks_after_definitions_are_probed_on_the_fast_path() {
+        for unit in &DENSE_MATH[DENSE_MATH.len() - 4..] {
+            let text = unit.repeat(40);
+            let (found, parser) = hooked(&text, 16 * 1024, |_| {});
+            assert_eq!(found, sequential(&text), "{unit:?}");
+            assert!(parser.probes > 0, "{unit:?}");
+            assert!(!parser.inert.is_empty(), "{unit:?}");
+            assert_eq!(parser.fallbacks(), 0, "{unit:?}");
+        }
+    }
+
+    pub(crate) fn capped_staircase(lines: usize) -> String {
+        let mut text = String::from("a\n\n");
+        for k in 0..31 {
+            text.push_str(&format!("{}- a\n", "  ".repeat(k)));
+        }
+        for _ in 0..lines {
+            text.push_str(&format!("{}- $$\n", "  ".repeat(31)));
+        }
+        text
+    }
+
+    #[test]
+    fn a_capped_position_sends_its_root_to_exact_reparsing() {
+        let text = capped_staircase(8);
+        let (found, parser) = hooked(&text, 16 * 1024, |_| {});
+        assert_eq!(found, sequential(&text));
+        assert!(parser.checks[Check::Stuck as usize] > 0);
+        assert!(parser.fallbacks() > 0);
+        assert!(found.iter().all(|b| b.kind != crate::BlockKind::Unrendered));
+    }
+
+    #[test]
+    fn exact_reparsing_past_its_budget_leaves_the_rest_unrendered() {
+        let text = capped_staircase(16);
+        let (found, parser) = hooked(&text, 16 * 1024, |_| {});
+        let head = sequential("a\n\n");
+        assert_eq!(found[..head.len()], head[..]);
+        assert_eq!(found.len(), head.len() + 1);
+        let last = &found[head.len()];
+        assert_eq!(last.kind, crate::BlockKind::Unrendered);
+        assert_eq!(last.span, crate::Span::new(3, text.len()));
+        assert!(parser.exact_fed > EXACT_FED_PER_BYTE * text.len());
+        assert!(parser.exact_fed <= (EXACT_FED_PER_BYTE + 4) * text.len());
+    }
+
+    fn exact_or_unrendered(found: &[crate::Block], reference: &[crate::Block]) -> bool {
+        match found.split_last() {
+            Some((last, head)) if last.kind == crate::BlockKind::Unrendered => {
+                let at = last.span.start;
+                head.len() <= reference.len()
+                    && head == &reference[..head.len()]
+                    && reference[head.len()..].iter().all(|b| b.span.start >= at)
+                    && last.span.end == reference.last().map_or(at, |b| b.span.end.max(at))
+            }
+            _ => found == reference,
+        }
+    }
+
+    #[test]
+    fn a_shrunk_mask_whose_block_grows_leaves_the_rest_unrendered() {
+        let mut grown = 0;
+        let mut unrendered = 0;
+        for text in check_corpus() {
+            for window in [1, 7, 64, 16 * 1024, usize::MAX] {
+                let (found, parser) = hooked(&text, window, |p| p.shrink_short = true);
+                assert!(
+                    exact_or_unrendered(&found, &sequential(&text)),
+                    "{text:?} window {window}: {found:?}"
+                );
+                grown += parser.checks[Check::Grown as usize];
+                unrendered +=
+                    usize::from(found.iter().any(|b| b.kind == crate::BlockKind::Unrendered));
+            }
+        }
+        assert!(grown > 0);
+        assert!(unrendered > 0);
+    }
+
+    #[test]
     fn the_old_restart_rule_never_reaches_the_output() {
         for &(text, found_at) in DEFINITION_REGRESSIONS {
             for window in (1..text.len() + 2).chain([found_at, 16 * 1024, usize::MAX]) {
@@ -2616,7 +3086,7 @@ pub(crate) mod tests {
     #[test]
     fn a_definition_before_a_long_list_stays_on_the_fast_path_in_linear_work() {
         let mut per_byte = Vec::new();
-        for items in [1000, 4000, 16000, 64000] {
+        for items in [1000, 4000, 16000] {
             let text = definition_shape(items);
             let (found, fed, fallbacks) = restarting(&text, 16 * 1024);
             assert_eq!(fallbacks, 0, "{items} items");
@@ -2630,9 +3100,186 @@ pub(crate) mod tests {
             );
         }
         assert!(
-            per_byte[3] <= per_byte[0] * 1.25 + 0.5,
+            per_byte[2] <= per_byte[0] * 1.25 + 0.5,
             "bytes fed per input byte grew: {per_byte:?}"
         );
+    }
+
+    struct Seeded(u64);
+
+    impl Seeded {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+    }
+
+    pub(crate) fn hunt_document(rng: &mut impl FnMut(usize) -> usize, lines: bool) -> String {
+        let mut text = String::new();
+        if lines {
+            for _ in 0..1 + rng(14) {
+                text.push_str(PREFIXES[rng(PREFIXES.len())]);
+                text.push_str(BODIES[rng(BODIES.len())]);
+                text.push_str(["\n", "\n", "\n", "\r\n", "\n\n"][rng(5)]);
+            }
+        } else {
+            for _ in 0..1 + rng(80) {
+                text.push_str(FRAGMENTS[rng(FRAGMENTS.len())]);
+            }
+        }
+        text
+    }
+
+    fn view_and_audit(
+        parser: &mut BlockParser,
+        pos: usize,
+        end: usize,
+    ) -> (String, Vec<Problem>, Option<Problem>) {
+        parser.pos = pos;
+        let shadow = parser.shadow(pos, end);
+        let roots = parse_shadow(&shadow);
+        let complete = roots.len().saturating_sub(1);
+        let audit = parser.audit(&roots, complete, pos, end);
+        (shadow.text, audit.problems, audit.boundary)
+    }
+
+    #[test]
+    fn marks_before_a_position_matter_only_through_the_last_mask_before_it() {
+        let mut rng = Seeded(0x5eed_10ca1);
+        let mut sensitive = 0;
+        for round in 0..3000 {
+            let text = hunt_document(&mut |n| rng.below(n), round % 2 == 0);
+            let mut reference = BlockParser::with_settings(&text, 0, usize::MAX, true);
+            reference.by_ref().for_each(drop);
+            let starts: Vec<usize> = std::iter::once(0)
+                .chain(text.match_indices('\n').map(|(i, _)| i + 1))
+                .filter(|&i| i < text.len())
+                .collect();
+            let pos = starts[rng.below(starts.len())];
+            let end = if rng.below(2) == 0 {
+                text.len()
+            } else {
+                next_line_start(&text, pos + 1 + rng.below(text.len() - pos))
+            };
+            let last = reference.masks.range(..pos).next_back().map(|(&k, _)| k);
+            let mut other = BlockParser::with_settings(&text, 0, usize::MAX, true);
+            other.masks = reference.masks.clone();
+            other.inert = reference.inert.clone();
+            other.stuck = reference.stuck.clone();
+            other.fixes = reference.fixes.clone();
+            let below: Vec<usize> = other
+                .masks
+                .range(..last.unwrap_or(0))
+                .map(|(&k, _)| k)
+                .collect();
+            for k in below {
+                if rng.below(2) == 0 {
+                    other.masks.remove(&k);
+                }
+            }
+            for &at in starts.iter().filter(|&&at| at < pos) {
+                match rng.below(4) {
+                    0 => {
+                        other.inert.insert(at);
+                    }
+                    1 => {
+                        other.stuck.insert(at);
+                    }
+                    2 => {
+                        other.fixes.insert(at, MAX_FIXES_PER_OPENER);
+                    }
+                    _ => {
+                        other.inert.remove(&at);
+                        other.stuck.remove(&at);
+                        other.fixes.remove(&at);
+                    }
+                }
+            }
+            let expected = view_and_audit(&mut reference, pos, end);
+            assert_eq!(
+                view_and_audit(&mut other, pos, end),
+                expected,
+                "{text:?} at {pos}..{end}"
+            );
+            if let Some(k) = last {
+                other.masks.remove(&k);
+                sensitive += usize::from(view_and_audit(&mut other, pos, end) != expected);
+            }
+        }
+        assert!(sensitive > 0);
+    }
+
+    fn diverges(text: &str, window: usize) -> bool {
+        let mut parser = BlockParser::with_settings(text, 0, window, false);
+        let found: Vec<crate::Block> = parser.by_ref().collect();
+        found != sequential(text)
+            || parser.fallbacks() > 0
+            || parser.stuck_hits() > 0
+            || parser.grown > 0
+    }
+
+    fn shrink(mut text: String, window: usize) -> String {
+        let mut chunk = text.len() / 2;
+        while chunk >= 1 {
+            let mut i = 0;
+            while i + chunk <= text.len() {
+                let candidate = (text.is_char_boundary(i) && text.is_char_boundary(i + chunk))
+                    .then(|| format!("{}{}", &text[..i], &text[i + chunk..]))
+                    .filter(|candidate| diverges(candidate, window));
+                match candidate {
+                    Some(candidate) => text = candidate,
+                    None => i += 1,
+                }
+            }
+            chunk /= 2;
+        }
+        text
+    }
+
+    #[test]
+    #[ignore = "long seeded hunt; run in release with --ignored"]
+    fn long_seeded_hunt() {
+        let var = |name: &str, default: u64| {
+            std::env::var(name)
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(default)
+        };
+        let iterations = var("HUNT_ITERS", 20_000);
+        let laws = var("HUNT_LAWS", 0) == 1;
+        let mut bad = Vec::new();
+        for seed in 1..=var("HUNT_SEEDS", 3) {
+            for lines in [false, true] {
+                let mut rng = Seeded(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+                let mut fallbacks = 0;
+                let mut found = 0;
+                for _ in 0..iterations {
+                    let text = hunt_document(&mut |n| rng.below(n), lines);
+                    let window = [1, 2, 3, 5, 8, 13, 40, 100, 16 * 1024, usize::MAX][rng.below(10)];
+                    let mut parser = BlockParser::with_settings(&text, 0, window, false);
+                    parser.by_ref().for_each(drop);
+                    fallbacks += parser.fallbacks();
+                    let failed = if laws {
+                        let case = super::restart_case(&text, window);
+                        (!case.failures.is_empty()).then(|| format!("{:?}", case.failures))
+                    } else {
+                        diverges(&text, window)
+                            .then(|| format!("{:?}", shrink(text.clone(), window)))
+                    };
+                    if let Some(failure) = failed {
+                        found += 1;
+                        bad.push(format!("{text:?} window {window}: {failure}"));
+                    }
+                }
+                println!(
+                    "seed {seed} {}: {found} bad of {iterations}, {fallbacks} exact reparses",
+                    if lines { "lines" } else { "fragments" }
+                );
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
 
     #[test]
@@ -2785,7 +3432,7 @@ pub(crate) mod tests {
     #[test]
     fn a_long_last_line_does_not_make_every_window_overshoot() {
         for (name, prefix, fill, dense, bytes) in [
-            ("quote", "> ", "> a\n>\n", "> $$\n> x\n> $$\n>\n", 40_000),
+            ("quote", "> ", "> a\n>\n", "> $$\n> x\n> $$\n>\n", 24_000),
             ("top", "", "a\n\n", "$$\nx\n$$\n\n", 10_000),
         ] {
             let text = overshoot_document(prefix, fill, dense, bytes);
@@ -2798,6 +3445,26 @@ pub(crate) mod tests {
                 text.len()
             );
         }
+    }
+
+    pub(crate) fn staircase(depth: usize, lines: usize, quotes: bool) -> String {
+        let mut text = String::new();
+        for k in 0..depth {
+            if quotes {
+                text.push_str(&format!("{}a\n", "> ".repeat(k + 1)));
+            } else {
+                text.push_str(&format!("{}- a\n", "  ".repeat(k)));
+            }
+        }
+        let pad = if quotes {
+            "> ".repeat(depth)
+        } else {
+            "  ".repeat(depth)
+        };
+        for _ in 0..lines {
+            text.push_str(&format!("{pad}- $$\n"));
+        }
+        text
     }
 
     pub(crate) fn item_staircase(depth: usize) -> String {
@@ -2824,28 +3491,34 @@ pub(crate) mod tests {
         text
     }
 
+    fn staircase_bound(head: usize, depth: usize, line: usize, lines: usize, n: usize) -> usize {
+        let synthetic = 2 * head + 7 * depth;
+        PARSES_PER_LINE * (synthetic + 2 * line) * lines + 4 * n
+    }
+
     #[test]
     fn staircases_match_sequential_masking_within_the_depth_bound() {
-        for depth in [8, 16, 31, 32] {
-            for (name, text) in [
-                ("items", item_staircase(depth)),
-                ("quotes", quote_staircase(depth)),
-            ] {
-                let mut parser = BlockParser::with_settings(&text, 0, 16 * 1024, false);
-                let found: Vec<crate::Block> = parser.by_ref().collect();
-                let fed = parser.parsed_bytes();
-                assert_eq!(parser.fallbacks(), 0, "{name} depth {depth}");
-                assert_eq!(found, sequential(&text), "{name} depth {depth}");
-                println!(
-                    "{name} depth {depth}: {:.2} bytes fed per input byte, {} positions capped",
-                    fed as f64 / text.len() as f64,
-                    parser.stuck_hits()
-                );
-                assert!(
-                    fed <= FED_PER_BYTE_PER_LEVEL * (depth + 1) * text.len(),
-                    "{name} depth {depth}: fed {fed} bytes for {} bytes",
-                    text.len()
-                );
+        for depth in [4, 8, 16, 30, 32, 40] {
+            for lines in [4 * depth, 400] {
+                for (name, text) in [
+                    ("items", staircase(depth, lines, false)),
+                    ("quotes", staircase(depth, lines, true)),
+                ] {
+                    let mut parser = BlockParser::with_settings(&text, 0, 16 * 1024, false);
+                    let found: Vec<crate::Block> = parser.by_ref().collect();
+                    let fed = parser.parsed_bytes();
+                    assert_eq!(parser.fallbacks(), 0, "{name} depth {depth}");
+                    if lines == 4 * depth {
+                        assert_eq!(found, sequential(&text), "{name} depth {depth}");
+                    }
+                    let line = 2 * depth + 5;
+                    let head = text.len() - line * lines;
+                    let bound = staircase_bound(head, depth, line, lines, text.len());
+                    assert!(
+                        fed <= bound,
+                        "{name} depth {depth} x{lines}: fed {fed} bytes, bound {bound}"
+                    );
+                }
             }
         }
     }

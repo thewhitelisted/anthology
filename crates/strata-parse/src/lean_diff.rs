@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use crate::block::tests::{
-    DENSE_MATH, REGRESSIONS, item_staircase, overshoot_document, quote_staircase,
+    DEFINITION_REGRESSIONS, DENSE_MATH, REGRESSIONS, hunt_document, item_staircase,
+    overshoot_document, quote_staircase,
 };
 use crate::block::{BlockParser, restart_case};
 use crate::{Block, BlockKind, Edit, parse, reparse, restart_point};
@@ -39,6 +40,26 @@ const FRAGMENTS: &[&str] = &[
     "\r\n",
     "é",
     "#t ",
+    "[b]:\n",
+    "[b]:\n/u\n",
+    "[b]: /u\n\"t\"\n",
+    "[b]:\n/u\n'multi\nline'\n",
+    "1.\n",
+    "    $$\n",
+    "lazy\n",
+    "<pre>\n",
+    "</pre>\n",
+    "<!--\n",
+    "-->\n",
+    "<?\n",
+    "?>\n",
+    "<![CDATA[\n",
+    "]]>\n",
+    "<!X\n",
+    "</div>\n",
+    "<x-y>\n",
+    "````\n",
+    "~~~\n",
 ];
 
 const INSERTS: &[&str] = &[
@@ -196,9 +217,68 @@ fn document_case(rng: &mut Rng) -> Case {
 }
 
 const RESTART_FRAGMENTS: &[&str] = &[
-    "$$", "$$", "$", "\\", "`", "```", "---", "- ", "1. ", "> ", ">", "<?", "?>", "[a]: /u", "#",
-    "a", "b c", "    ", "\t", " ", "\n", "\n", "\n", "\n\n", "\r\n", "é", "> $$", "- $$", "  $$",
-    "$$ x $$", "$$\n", "===", "- - $$", "> - $$", "- > $$", "1. $$", "<div>",
+    "$$",
+    "$$",
+    "$",
+    "\\",
+    "`",
+    "```",
+    "---",
+    "- ",
+    "1. ",
+    "> ",
+    ">",
+    "<?",
+    "?>",
+    "[a]: /u",
+    "#",
+    "a",
+    "b c",
+    "    ",
+    "\t",
+    " ",
+    "\n",
+    "\n",
+    "\n",
+    "\n\n",
+    "\r\n",
+    "é",
+    "> $$",
+    "- $$",
+    "  $$",
+    "$$ x $$",
+    "$$\n",
+    "===",
+    "- - $$",
+    "> - $$",
+    "- > $$",
+    "1. $$",
+    "<div>",
+    "[b]:\n",
+    "[b]:\n/u\n",
+    "[b]: /u\n\"t\"\n",
+    "[b]:\n/u\n'multi\nline'\n",
+    "1.\n",
+    "-\n",
+    "    >\n",
+    "    $$\n",
+    "===\n",
+    "---\n",
+    "> a\nlazy\n",
+    "<pre>",
+    "</pre>",
+    "<!--",
+    "-->",
+    "<![CDATA[",
+    "]]>",
+    "<!X",
+    "</div>",
+    "<x-y>",
+    "<script>",
+    "</script>",
+    "````",
+    "~~~~",
+    "~~~",
 ];
 
 fn hunted_shapes() -> Vec<String> {
@@ -244,8 +324,15 @@ fn hunted_shapes() -> Vec<String> {
 fn restart_cases(rng: &mut Rng) -> Vec<(String, usize)> {
     let mut texts: Vec<(String, usize)> = REGRESSIONS
         .iter()
+        .chain(DEFINITION_REGRESSIONS)
         .map(|&(t, w)| (t.to_owned(), w))
         .collect();
+    texts.push((item_staircase(31), 16 * 1024));
+    for _ in 0..500 {
+        let text = hunt_document(&mut |n| rng.below(n), true);
+        let window = [1, 2, 5, 8, 16, 40, usize::MAX][rng.below(7)];
+        texts.push((text, window));
+    }
     for shape in hunted_shapes() {
         for window in [1, 8, 64, usize::MAX] {
             texts.push((shape.clone(), window));
@@ -284,8 +371,20 @@ fn lean_model_matches_rust() {
     let mut broken = Vec::new();
     for (text, window) in restart_cases(&mut rng) {
         let case = restart_case(&text, window);
-        if !case.failures.is_empty() {
-            broken.push(format!("{text:?} window {window}: {:?}", case.failures));
+        let capped = text == item_staircase(31);
+        let failures: Vec<&String> = case
+            .failures
+            .iter()
+            .filter(|f| !(capped && f.ends_with("positions reached the fix cap")))
+            .collect();
+        if capped {
+            assert!(
+                case.failures.len() > failures.len(),
+                "the depth-31 run reaches the fix cap"
+            );
+        }
+        if !failures.is_empty() {
+            broken.push(format!("{text:?} window {window}: {failures:?}"));
         }
         cases.push(Case {
             question: case.question,
