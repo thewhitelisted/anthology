@@ -167,11 +167,7 @@ fn spaces_after_empty_item(text: &str) -> bool {
         let rest = match w[1].rfind('>') {
             Some(q) => {
                 let rest = &w[1][q + 1..];
-                if rest.starts_with(' ') {
-                    &rest[1..]
-                } else {
-                    rest
-                }
+                rest.strip_prefix(' ').unwrap_or(rest)
             }
             None => w[1],
         };
