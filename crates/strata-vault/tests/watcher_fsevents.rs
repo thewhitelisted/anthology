@@ -427,6 +427,50 @@ fn own_writes_to_a_hard_linked_file_are_silent_on_every_link() {
     );
 }
 
+fn assert_shadow_is_current(watcher: &Watcher, what: &str) {
+    let nanos = |s: i64, ns: i64| i128::from(s) * 1_000_000_000 + i128::from(ns);
+    for (path, meta) in watcher.shadow_snapshot().expect("shadow").iter() {
+        let disk = fs::symlink_metadata(watcher.root().join(path)).expect("lstat");
+        assert_eq!(
+            (meta.ino, meta.size, meta.mtime_ns, meta.ctime_ns),
+            (
+                disk.ino(),
+                disk.size(),
+                nanos(disk.mtime(), disk.mtime_nsec()),
+                nanos(disk.ctime(), disk.ctime_nsec())
+            ),
+            "after {what}, the shadow entry for {} is stale",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn own_rename_over_a_link_and_own_removal_of_a_link_refresh_the_other_links() {
+    let dir = scratch();
+    fs::write(dir.path().join("a.md"), "one").expect("seed");
+    fs::hard_link(dir.path().join("a.md"), dir.path().join("b.md")).expect("link");
+    fs::hard_link(dir.path().join("a.md"), dir.path().join("c.md")).expect("link");
+    fs::write(dir.path().join("x.md"), "other").expect("seed");
+    let (watcher, rx) = Watcher::start(dir.path()).expect("watch");
+    let root = watcher.root().to_path_buf();
+    {
+        let mut own = watcher.own_writes().expect("lock");
+        fs::rename(root.join("x.md"), root.join("b.md")).expect("own rename over a link");
+        own.renamed(Path::new("x.md"), Path::new("b.md"))
+            .expect("record own rename");
+    }
+    assert_shadow_is_current(&watcher, "an own rename over a hard link");
+    assert_only_marker_follows(&rx, &root, "own rename over a hard link");
+    {
+        let mut own = watcher.own_writes().expect("lock");
+        fs::remove_file(root.join("c.md")).expect("own remove of one link");
+        own.removed(Path::new("c.md")).expect("record own removal");
+    }
+    assert_shadow_is_current(&watcher, "an own removal of a hard link");
+    assert_only_marker_follows(&rx, &root, "own removal of a hard link");
+}
+
 #[test]
 fn own_writes_must_name_an_existing_vault_path() {
     let dir = scratch();
