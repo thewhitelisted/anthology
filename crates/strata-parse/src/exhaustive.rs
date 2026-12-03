@@ -223,6 +223,67 @@ fn every_short_document_matches_the_oracles_and_reparses_like_parse() {
     );
 }
 
+fn line_texts(lines: &[usize], wrap: Wrap) -> Vec<String> {
+    render(lines, wrap).lines().map(str::to_owned).collect()
+}
+
+#[test]
+#[ignore = "test, not a proof: needs the Lean toolchain; run with --release -- --ignored"]
+fn every_short_document_steps_through_the_lean_model_states() {
+    let max_lines = env_usize("STRATA_GATE_B_LINES", 4);
+    let chunk = env_usize("STRATA_GATE_B_CHUNK", 200_000);
+    let started = std::time::Instant::now();
+    let model = crate::lean_diff::build_model();
+    let mut traces = 0usize;
+    let mut steps = 0usize;
+    let mut failures = Vec::new();
+    let mut questions = Vec::with_capacity(chunk);
+    let mut expected = Vec::with_capacity(chunk);
+    let flush =
+        |questions: &mut Vec<String>, expected: &mut Vec<String>, failures: &mut Vec<String>| {
+            let answers = crate::lean_diff::ask_with(&model, questions);
+            assert_eq!(answers.len(), questions.len());
+            for ((q, e), a) in questions.iter().zip(expected.iter()).zip(&answers) {
+                if a.trim_end() != e {
+                    failures.push(format!("{q}\n  lean {a}\n  rust {e}"));
+                }
+            }
+            questions.clear();
+            expected.clear();
+        };
+    for first in 0..ALPHABET.len() {
+        for lines in sequences(max_lines, first) {
+            for wrap in WRAPS {
+                let texts = line_texts(&lines, wrap);
+                questions.push(crate::lean_diff::state_question(&texts));
+                expected.push(crate::lean_diff::state_trace(&texts));
+                traces += 1;
+                steps += texts.len();
+                if questions.len() == chunk {
+                    flush(&mut questions, &mut expected, &mut failures);
+                }
+            }
+        }
+    }
+    flush(&mut questions, &mut expected, &mut failures);
+    println!(
+        "gate B: {traces} documents of {max_lines} lines in {} wraps, {steps} line states compared with the Lean model, {:?}",
+        WRAPS.len(),
+        started.elapsed()
+    );
+    assert!(
+        failures.is_empty(),
+        "{} state traces differ; first:\n{}",
+        failures.len(),
+        failures
+            .iter()
+            .take(10)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+
 enum Expect {
     Agree,
     Diverge(&'static str),

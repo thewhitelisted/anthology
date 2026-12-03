@@ -219,15 +219,9 @@ fn step_case(rng: &mut Rng) -> Case {
             )
         })
         .collect();
-    let mut state = State::default();
-    let mut states = vec![project(&state)];
-    for line in &lines {
-        state = step(&state, line).0;
-        states.push(project(&state));
-    }
     Case {
-        question: encode("T", &lines),
-        expected: states.join(" "),
+        question: state_question(&lines),
+        expected: state_trace(&lines),
         label: format!("{lines:?}"),
     }
 }
@@ -452,9 +446,7 @@ fn document_case(rng: &mut Rng) -> Case {
     }
 }
 
-#[test]
-#[ignore = "needs the Lean toolchain; run with --ignored"]
-fn lean_model_matches_rust() {
+pub(crate) fn build_model() -> PathBuf {
     let lean_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lean");
     let lake = std::env::var("LAKE").unwrap_or_else(|_| "lake".to_owned());
     let status = Command::new(&lake)
@@ -463,6 +455,53 @@ fn lean_model_matches_rust() {
         .status()
         .expect("lake runs");
     assert!(status.success(), "lake build failed");
+    lean_dir.join(".lake/build/bin/strata-parse-model")
+}
+
+pub(crate) fn ask_with(model: &PathBuf, questions: &[String]) -> Vec<String> {
+    let mut child = Command::new(model)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("the Lean model starts");
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let input: String = questions.iter().map(|q| format!("{q}\n")).collect();
+    let writer = std::thread::spawn(move || {
+        stdin
+            .write_all(input.as_bytes())
+            .expect("the Lean model reads its input");
+    });
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let answers: Vec<String> = BufReader::new(stdout)
+        .lines()
+        .map(|l| l.expect("the Lean model writes lines"))
+        .collect();
+    writer.join().expect("the writer thread finishes");
+    assert!(child.wait().expect("the Lean model exits").success());
+    answers
+}
+
+fn ask_model(questions: &[String]) -> Vec<String> {
+    ask_with(&build_model(), questions)
+}
+
+pub(crate) fn state_question(lines: &[String]) -> String {
+    encode("T", lines)
+}
+
+pub(crate) fn state_trace(lines: &[String]) -> String {
+    let mut state = State::default();
+    let mut states = vec![project(&state)];
+    for line in lines {
+        state = step(&state, line).0;
+        states.push(project(&state));
+    }
+    states.join(" ")
+}
+
+#[test]
+#[ignore = "needs the Lean toolchain; run with --ignored"]
+fn lean_model_matches_rust() {
     let mut rng = Rng(0x5eed_1234_abcd_0001);
     let mut cases = Vec::new();
     for _ in 0..20_000 {
@@ -488,25 +527,8 @@ fn lean_model_matches_rust() {
         cases.push(line_case(&mut rng));
         cases.push(edit_case(&mut rng));
     }
-    let mut child = Command::new(lean_dir.join(".lake/build/bin/strata-parse-model"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("the Lean model starts");
-    let mut stdin = child.stdin.take().expect("stdin is piped");
-    let questions: String = cases.iter().map(|c| format!("{}\n", c.question)).collect();
-    let writer = std::thread::spawn(move || {
-        stdin
-            .write_all(questions.as_bytes())
-            .expect("the Lean model reads its input");
-    });
-    let stdout = child.stdout.take().expect("stdout is piped");
-    let answers: Vec<String> = BufReader::new(stdout)
-        .lines()
-        .map(|l| l.expect("the Lean model writes lines"))
-        .collect();
-    writer.join().expect("the writer thread finishes");
-    assert!(child.wait().expect("the Lean model exits").success());
+    let questions: Vec<String> = cases.iter().map(|c| c.question.clone()).collect();
+    let answers = ask_model(&questions);
     assert_eq!(answers.len(), cases.len());
     for (case, answer) in cases.iter().zip(&answers) {
         assert_eq!(
