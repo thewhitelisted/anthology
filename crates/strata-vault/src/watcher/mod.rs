@@ -30,6 +30,10 @@ pub struct Meta {
 }
 
 impl Meta {
+    pub fn same_object(&self, other: &Meta) -> bool {
+        self.ino == other.ino && self.kind == other.kind
+    }
+
     pub fn content_differs(&self, other: &Meta) -> bool {
         self.size != other.size || self.mtime_ns != other.mtime_ns
     }
@@ -58,10 +62,20 @@ impl Item {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WatchEvent {
-    Removed(Item),
-    Renamed { from: Item, to: Item },
-    Created(Item),
-    Changed(Item),
+    Removed {
+        was: Item,
+    },
+    Renamed {
+        from: Item,
+        to: Item,
+        content_changed: bool,
+    },
+    Created {
+        now: Item,
+    },
+    Changed {
+        now: Item,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -111,9 +125,9 @@ pub fn is_ignored(rel: &Path) -> bool {
 }
 
 pub fn is_hidden(rel: &Path) -> bool {
-    rel.components().any(|c| {
-        matches!(c, Component::Normal(name) if name.as_encoded_bytes().first() == Some(&b'.'))
-    })
+    rel.components().any(
+        |c| matches!(c, Component::Normal(name) if name.as_encoded_bytes().first() == Some(&b'.')),
+    )
 }
 
 pub fn is_vault_relative(rel: &Path) -> bool {

@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc 2fad69d445d717f4bc9fd9c52420fea7201b5572b643cc570a77b8f1f9048050 # shrinks to setup = [CreateFile(0, 4), CaseRename(0), Symlink(0, 0), CaseRename(29), Symlink(0, 1)], pick = 32, dest = 0, name = 4, split = true
 cc ea36ec1a6488b940566b602e7193451a30e9d7a160b5cc28b3e714abd20730bf # shrinks to volfs = false, setup = [MoveIn(0, 0), Mkdir(0, 1), CreateFile(0, 0), Remove(52)], steps = [Op(MoveIn(0, 2)), Op(Mkdir(34, 0)), Op(CreateFile(2, 0)), Op(CreateFile(51, 0)), Op(CaseRename(30)), Flush(2), Op(CaseRename(0))]
+cc 2836528b70ef1196c1fe57e42f69d43d90aeb851219c22806c1a9e84d2e310c1 # shrinks to volfs = false, setup = [MoveIn(0, 0), CreateFile(44, 1), Rename(1, 6, 5), MoveOut(58), MoveOut(8)], steps = [Op(Symlink(5, 0)), Op(Rename(43, 20, 1)), Op(HardLink(3, 13, 1)), Op(Rename(21, 2, 0)), Op(CreateFile(0, 0))]

@@ -94,15 +94,21 @@ impl DiskView {
     }
 
     pub fn relative(&self, absolute: &Path) -> Option<PathBuf> {
-        absolute.strip_prefix(&self.root).ok().map(Path::to_path_buf)
+        absolute
+            .strip_prefix(&self.root)
+            .ok()
+            .map(Path::to_path_buf)
     }
 
     fn listed_as(&self, rel: &Path, ino: u64) -> bool {
         let (Some(parent), Some(name)) = (rel.parent(), rel.file_name()) else {
             return false;
         };
-        self.list(parent)
-            .is_ok_and(|entries| entries.iter().any(|(p, m)| p.file_name() == Some(name) && m.ino == ino))
+        self.list(parent).is_ok_and(|entries| {
+            entries
+                .iter()
+                .any(|(p, m)| p.file_name() == Some(name) && m.ino == ino)
+        })
     }
 }
 

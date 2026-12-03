@@ -92,12 +92,18 @@ fn render(event: &WatchEvent) -> String {
         format!("{} {kind}", i.path.display())
     };
     match event {
-        WatchEvent::Removed(i) => format!("removed {}", item(i)),
-        WatchEvent::Created(i) => format!("created {}", item(i)),
-        WatchEvent::Changed(i) => format!("changed {}", item(i)),
-        WatchEvent::Renamed { from, to } => {
+        WatchEvent::Removed { was } => format!("removed {}", item(was)),
+        WatchEvent::Created { now } => format!("created {}", item(now)),
+        WatchEvent::Changed { now } => format!("changed {}", item(now)),
+        WatchEvent::Renamed {
+            from,
+            to,
+            content_changed,
+        } => {
             assert_eq!(from.kind, to.kind);
-            format!("renamed {} -> {}", from.path.display(), item(to))
+            assert_eq!(from.hidden, is_hidden(&from.path));
+            let mark = if *content_changed { " +content" } else { "" };
+            format!("renamed {} -> {}{mark}", from.path.display(), item(to))
         }
     }
 }
@@ -106,47 +112,100 @@ fn kinds(shadow: &Shadow) -> BTreeMap<PathBuf, Kind> {
     shadow.iter().map(|(p, m)| (p.clone(), m.kind)).collect()
 }
 
-fn apply(state: &BTreeMap<PathBuf, Kind>, batch: &WatchBatch) -> BTreeMap<PathBuf, Kind> {
-    let mut next = state.clone();
-    let mut phase = 0;
-    let mut moving = Vec::new();
+fn subjects(event: &WatchEvent) -> (Option<&Path>, Option<&Path>) {
+    match event {
+        WatchEvent::Removed { was } => (Some(&was.path), None),
+        WatchEvent::Renamed { from, to, .. } => (Some(&from.path), Some(&to.path)),
+        WatchEvent::Created { now } => (None, Some(&now.path)),
+        WatchEvent::Changed { now } => (Some(&now.path), Some(&now.path)),
+    }
+}
+
+fn assert_net_effect(batch: &WatchBatch) {
+    let mut pre = BTreeSet::new();
+    let mut post = BTreeSet::new();
     for event in &batch.events {
-        let rank = match event {
-            WatchEvent::Removed(_) => 0,
-            WatchEvent::Renamed { .. } => 1,
-            WatchEvent::Created(_) => 2,
-            WatchEvent::Changed(_) => 3,
-        };
-        assert!(rank >= phase, "events out of phase order: {:?}", batch.events);
-        if rank > 1 && phase <= 1 {
-            for (to, kind) in moving.drain(..) {
-                assert!(
-                    next.insert(to, kind).is_none(),
-                    "rename target occupied: {:?}",
-                    batch.events
-                );
-            }
+        let (before, after) = subjects(event);
+        if let Some(p) = before {
+            assert!(
+                pre.insert(p),
+                "two events leave {}: {:?}",
+                p.display(),
+                batch.events
+            );
         }
-        phase = rank;
-        match event {
-            WatchEvent::Removed(i) => {
-                assert_eq!(next.remove(&i.path), Some(i.kind), "removed unknown {:?}", i);
-            }
-            WatchEvent::Renamed { from, to } => {
-                assert_eq!(state.get(&from.path), Some(&from.kind), "rename from unknown {:?}", from);
-                assert_eq!(next.remove(&from.path), Some(from.kind), "rename source reused {:?}", from);
-                moving.push((to.path.clone(), to.kind));
-            }
-            WatchEvent::Created(i) => {
-                assert!(next.insert(i.path.clone(), i.kind).is_none(), "created over existing {:?}", i);
-            }
-            WatchEvent::Changed(i) => {
-                assert_eq!(next.get(&i.path), Some(&i.kind), "changed unknown {:?}", i);
-            }
+        if let Some(p) = after {
+            assert!(
+                post.insert(p),
+                "two events arrive at {}: {:?}",
+                p.display(),
+                batch.events
+            );
         }
     }
-    for (to, kind) in moving {
-        assert!(next.insert(to, kind).is_none(), "rename target occupied: {:?}", batch.events);
+    for event in &batch.events {
+        if let WatchEvent::Removed { was } = event {
+            let recreated = batch
+                .events
+                .iter()
+                .any(|e| matches!(e, WatchEvent::Created { now } if now.path == was.path));
+            assert!(
+                !recreated,
+                "removed and created {}: {:?}",
+                was.path.display(),
+                batch.events
+            );
+        }
+    }
+}
+
+fn apply(state: &BTreeMap<PathBuf, Kind>, batch: &WatchBatch) -> BTreeMap<PathBuf, Kind> {
+    let mut leaving = Vec::new();
+    let mut arriving = Vec::new();
+    let mut changed = Vec::new();
+    for event in &batch.events {
+        match event {
+            WatchEvent::Removed { was } => leaving.push(was),
+            WatchEvent::Renamed { from, to, .. } => {
+                leaving.push(from);
+                arriving.push(to);
+            }
+            WatchEvent::Created { now } => arriving.push(now),
+            WatchEvent::Changed { now } => changed.push(now),
+        }
+    }
+    let mut next = state.clone();
+    for item in leaving {
+        assert_eq!(
+            next.remove(&item.path),
+            Some(item.kind),
+            "{:?} leaves twice or was not there: {:?}",
+            item,
+            batch.events
+        );
+    }
+    for item in arriving {
+        assert!(
+            next.insert(item.path.clone(), item.kind).is_none(),
+            "{:?} arrives on an occupied path: {:?}",
+            item,
+            batch.events
+        );
+    }
+    let mut seen = BTreeSet::new();
+    for item in changed {
+        assert!(
+            seen.insert(&item.path),
+            "{:?} changed twice: {:?}",
+            item,
+            batch.events
+        );
+        assert!(
+            next.insert(item.path.clone(), item.kind).is_some(),
+            "{:?} changed but absent: {:?}",
+            item,
+            batch.events
+        );
     }
     next
 }
@@ -154,13 +213,24 @@ fn apply(state: &BTreeMap<PathBuf, Kind>, batch: &WatchBatch) -> BTreeMap<PathBu
 fn run(shadow: &mut Shadow, touched: &Touched, fs: &ModelFs) -> WatchBatch {
     let before = kinds(shadow);
     let batch = normalise(shadow, touched, fs);
-    assert_eq!(apply(&before, &batch), kinds(shadow), "events do not explain the shadow change: {:?}", batch.events);
+    assert_net_effect(&batch);
+    assert_eq!(
+        apply(&before, &batch),
+        kinds(shadow),
+        "events do not explain the shadow change: {:?}",
+        batch.events
+    );
     batch
 }
 
 fn comparable(meta: &Meta) -> Meta {
     if meta.kind == Kind::Dir {
-        Meta { size: 0, mtime_ns: 0, ctime_ns: 0, ..*meta }
+        Meta {
+            size: 0,
+            mtime_ns: 0,
+            ctime_ns: 0,
+            ..*meta
+        }
     } else {
         *meta
     }
@@ -175,7 +245,10 @@ fn visible(fs: &ModelFs) -> BTreeMap<PathBuf, Meta> {
 }
 
 fn shadow_map(shadow: &Shadow) -> BTreeMap<PathBuf, Meta> {
-    shadow.iter().map(|(p, m)| (p.clone(), comparable(m))).collect()
+    shadow
+        .iter()
+        .map(|(p, m)| (p.clone(), comparable(m)))
+        .collect()
 }
 
 mod fixtures {
@@ -213,7 +286,12 @@ mod fixtures {
         let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let v: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{case}: {e}"));
         let entries = |key: &str| -> Vec<(PathBuf, Meta)> {
-            v[key].as_array().into_iter().flatten().filter_map(meta).collect()
+            v[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(meta)
+                .collect()
         };
         let batches = v["batches"]
             .as_array()
@@ -230,11 +308,13 @@ mod fixtures {
             })
             .collect();
         Fixture {
-            before: entries("before").into_iter().filter(|(p, _)| !is_ignored(p)).collect(),
+            before: entries("before")
+                .into_iter()
+                .filter(|(p, _)| !is_ignored(p))
+                .collect(),
             after: ModelFs {
                 entries: entries("after").into_iter().collect(),
                 volfs: false,
-                ..ModelFs::default()
             },
             batches,
         }
@@ -248,21 +328,38 @@ mod fixtures {
         let mut shadow = fixture.before.clone();
         let mut seen = Vec::new();
         for touched in &fixture.batches {
-            seen.extend(run(&mut shadow, touched, &fixture.after).events.iter().map(render));
+            seen.extend(
+                run(&mut shadow, touched, &fixture.after)
+                    .events
+                    .iter()
+                    .map(render),
+            );
         }
         seen.sort();
         assert_eq!(seen, expected, "{case}: batches as recorded");
-        assert_eq!(shadow_map(&shadow), visible(&fixture.after), "{case}: shadow after recorded batches");
+        assert_eq!(
+            shadow_map(&shadow),
+            visible(&fixture.after),
+            "{case}: shadow after recorded batches"
+        );
 
         let mut merged = Touched::default();
         for touched in &fixture.batches {
             merged.paths.extend(touched.paths.iter().cloned());
         }
         let mut shadow = fixture.before.clone();
-        let mut seen: Vec<String> = run(&mut shadow, &merged, &fixture.after).events.iter().map(render).collect();
+        let mut seen: Vec<String> = run(&mut shadow, &merged, &fixture.after)
+            .events
+            .iter()
+            .map(render)
+            .collect();
         seen.sort();
         assert_eq!(seen, expected, "{case}: one merged batch");
-        assert_eq!(shadow_map(&shadow), visible(&fixture.after), "{case}: shadow after merged batch");
+        assert_eq!(
+            shadow_map(&shadow),
+            visible(&fixture.after),
+            "{case}: shadow after merged batch"
+        );
 
         let mut shadow = fixture.before.clone();
         let rescan = Touched {
@@ -270,7 +367,11 @@ mod fixtures {
             rescan: [PathBuf::new()].into(),
         };
         let batch = run(&mut shadow, &rescan, &fixture.after);
-        assert_eq!(shadow_map(&shadow), visible(&fixture.after), "{case}: shadow after full rescan");
+        assert_eq!(
+            shadow_map(&shadow),
+            visible(&fixture.after),
+            "{case}: shadow after full rescan"
+        );
         assert_eq!(batch.rescanned, vec![PathBuf::new()]);
     }
 
@@ -310,14 +411,22 @@ mod fixtures {
 
     #[test]
     fn folder_rename_then_child_rename() {
-        replay("dir_then_child", &["renamed d -> e dir", "renamed d/a.md -> e/b.md file"]);
+        replay(
+            "dir_then_child",
+            &["renamed d -> e dir", "renamed d/a.md -> e/b.md file"],
+        );
     }
 
     #[test]
     fn folder_moved_in_is_walked() {
         replay(
             "dir_move_in",
-            &["created d dir", "created d/a.md file", "created d/s dir", "created d/s/b.md file"],
+            &[
+                "created d dir",
+                "created d/a.md file",
+                "created d/s dir",
+                "created d/s/b.md file",
+            ],
         );
     }
 
@@ -372,7 +481,10 @@ mod fixtures {
 
     #[test]
     fn nfd_to_nfc_rename() {
-        replay("nfd_rename", &["renamed cafe\u{301}.md -> caf\u{e9}.md file"]);
+        replay(
+            "nfd_rename",
+            &["renamed cafe\u{301}.md -> caf\u{e9}.md file"],
+        );
     }
 
     #[test]
@@ -384,7 +496,11 @@ mod fixtures {
     fn broken_and_circular_symlinks() {
         replay(
             "symlink_broken_loop",
-            &["created broken.md symlink", "created loop1 symlink", "created loop2 symlink"],
+            &[
+                "created broken.md symlink",
+                "created loop1 symlink",
+                "created loop2 symlink",
+            ],
         );
     }
 
@@ -395,7 +511,10 @@ mod fixtures {
 
     #[test]
     fn swap_is_two_simultaneous_renames() {
-        replay("swap_rename", &["renamed a.md -> b.md file", "renamed b.md -> a.md file"]);
+        replay(
+            "swap_rename",
+            &["renamed a.md -> b.md file", "renamed b.md -> a.md file"],
+        );
     }
 
     #[test]
@@ -410,12 +529,15 @@ mod fixtures {
 
     #[test]
     fn rename_then_edit() {
-        replay("rename_then_edit", &["renamed a.md -> b.md file", "changed b.md file"]);
+        replay("rename_then_edit", &["renamed a.md -> b.md file +content"]);
     }
 
     #[test]
     fn rename_over_existing_replaces_the_target() {
-        replay("rename_over_existing", &["removed a.md file", "changed b.md file"]);
+        replay(
+            "rename_over_existing",
+            &["removed a.md file", "changed b.md file"],
+        );
     }
 
     #[test]
@@ -428,23 +550,40 @@ mod cases {
     use super::*;
 
     fn file(ino: u64, size: u64, t: i128) -> Meta {
-        Meta { ino, kind: Kind::File, size, mtime_ns: t, ctime_ns: t }
+        Meta {
+            ino,
+            kind: Kind::File,
+            size,
+            mtime_ns: t,
+            ctime_ns: t,
+        }
     }
 
     fn dir(ino: u64) -> Meta {
-        Meta { ino, kind: Kind::Dir, size: 0, mtime_ns: 0, ctime_ns: 0 }
+        Meta {
+            ino,
+            kind: Kind::Dir,
+            size: 0,
+            mtime_ns: 0,
+            ctime_ns: 0,
+        }
     }
 
     fn fs_of(entries: &[(&str, Meta)], volfs: bool) -> ModelFs {
         ModelFs {
-            entries: entries.iter().map(|(p, m)| (PathBuf::from(p), *m)).collect(),
+            entries: entries
+                .iter()
+                .map(|(p, m)| (PathBuf::from(p), *m))
+                .collect(),
             volfs,
-            ..ModelFs::default()
         }
     }
 
     fn shadow_of(entries: &[(&str, Meta)]) -> Shadow {
-        entries.iter().map(|(p, m)| (PathBuf::from(p), *m)).collect()
+        entries
+            .iter()
+            .map(|(p, m)| (PathBuf::from(p), *m))
+            .collect()
     }
 
     fn touched(paths: &[&str]) -> Touched {
@@ -472,8 +611,14 @@ mod cases {
     fn split_rename_without_volfs_degrades_to_remove_and_create() {
         let mut shadow = shadow_of(&[("a.md", file(1, 1, 1))]);
         let disk = fs_of(&[("b.md", file(1, 1, 1))], false);
-        assert_eq!(events(&run(&mut shadow, &touched(&["a.md"]), &disk)), ["removed a.md file"]);
-        assert_eq!(events(&run(&mut shadow, &touched(&["b.md"]), &disk)), ["created b.md file"]);
+        assert_eq!(
+            events(&run(&mut shadow, &touched(&["a.md"]), &disk)),
+            ["removed a.md file"]
+        );
+        assert_eq!(
+            events(&run(&mut shadow, &touched(&["b.md"]), &disk)),
+            ["created b.md file"]
+        );
     }
 
     #[test]
@@ -495,11 +640,26 @@ mod cases {
             ["created b.md file", "changed a.md file"]
         );
         let unlinked = fs_of(&[("b.md", file(1, 1, 3))], true);
-        assert_eq!(events(&run(&mut shadow, &touched(&["a.md"]), &unlinked)), ["removed a.md file", "changed b.md file"]);
+        assert_eq!(
+            events(&run(&mut shadow, &touched(&["a.md"]), &unlinked)),
+            ["removed a.md file", "changed b.md file"]
+        );
 
         let mut shadow = shadow_of(&[("a.md", file(1, 1, 1))]);
-        let moved = fs_of(&[("b.md", Meta { ctime_ns: 2, ..file(1, 1, 1) })], true);
-        assert_eq!(events(&run(&mut shadow, &touched(&["a.md", "b.md"]), &moved)), ["renamed a.md -> b.md file"]);
+        let moved = fs_of(
+            &[(
+                "b.md",
+                Meta {
+                    ctime_ns: 2,
+                    ..file(1, 1, 1)
+                },
+            )],
+            true,
+        );
+        assert_eq!(
+            events(&run(&mut shadow, &touched(&["a.md", "b.md"]), &moved)),
+            ["renamed a.md -> b.md file"]
+        );
     }
 
     #[test]
@@ -523,31 +683,63 @@ mod cases {
     }
 
     #[test]
-    fn file_replaced_by_symlink_is_remove_and_create() {
+    fn file_replaced_by_symlink_is_one_change_carrying_the_new_kind() {
         let mut shadow = shadow_of(&[("a.md", file(1, 1, 1))]);
-        let link = Meta { ino: 2, kind: Kind::Symlink, size: 4, mtime_ns: 2, ctime_ns: 2 };
+        let link = Meta {
+            ino: 2,
+            kind: Kind::Symlink,
+            size: 4,
+            mtime_ns: 2,
+            ctime_ns: 2,
+        };
         let disk = fs_of(&[("a.md", link)], false);
+        let batch = run(&mut shadow, &touched(&["a.md"]), &disk);
         assert_eq!(
-            events(&run(&mut shadow, &touched(&["a.md"]), &disk)),
-            ["removed a.md file", "created a.md symlink"]
+            batch.events,
+            [WatchEvent::Changed {
+                now: Item::new(Path::new("a.md"), Kind::Symlink)
+            }]
         );
     }
 
     #[test]
-    fn folder_replaced_by_new_folder_reports_both_trees() {
+    fn folder_replaced_by_a_file_with_the_same_inode_is_a_different_object() {
+        let mut shadow = shadow_of(&[("d", dir(5)), ("d/a.md", file(1, 1, 1))]);
+        let disk = fs_of(&[("d", file(5, 3, 3))], false);
+        let batch = run(&mut shadow, &touched(&["d"]), &disk);
+        assert_eq!(events(&batch), ["removed d/a.md file", "changed d file"]);
+        assert_eq!(shadow.get(Path::new("d/a.md")), None);
+        assert_eq!(shadow.get(Path::new("d")), Some(&file(5, 3, 3)));
+    }
+
+    #[test]
+    fn folder_replaced_by_new_folder_is_a_change_plus_both_trees() {
         let mut shadow = shadow_of(&[("d", dir(5)), ("d/a.md", file(1, 1, 1))]);
         let disk = fs_of(&[("d", dir(6)), ("d/b.md", file(2, 1, 1))], false);
         assert_eq!(
             events(&run(&mut shadow, &touched(&["d"]), &disk)),
-            ["removed d dir", "removed d/a.md file", "created d dir", "created d/b.md file"]
+            [
+                "removed d/a.md file",
+                "created d/b.md file",
+                "changed d dir"
+            ]
         );
     }
 
     #[test]
     fn paths_through_a_symlinked_folder_are_never_followed() {
-        let link = Meta { ino: 9, kind: Kind::Symlink, size: 4, mtime_ns: 1, ctime_ns: 1 };
+        let link = Meta {
+            ino: 9,
+            kind: Kind::Symlink,
+            size: 4,
+            mtime_ns: 1,
+            ctime_ns: 1,
+        };
         let mut shadow = shadow_of(&[("real", dir(5)), ("real/a.md", file(1, 1, 1))]);
-        let disk = fs_of(&[("real", dir(5)), ("real/a.md", file(1, 1, 1)), ("sl", link)], false);
+        let disk = fs_of(
+            &[("real", dir(5)), ("real/a.md", file(1, 1, 1)), ("sl", link)],
+            false,
+        );
         let batch = run(&mut shadow, &touched(&["sl", "sl/a.md"]), &disk);
         assert_eq!(events(&batch), ["created sl symlink"]);
         assert!(shadow.get(Path::new("sl/a.md")).is_none());
@@ -556,74 +748,179 @@ mod cases {
     #[test]
     fn git_paths_and_the_root_are_ignored() {
         let mut shadow = Shadow::new();
-        let disk = fs_of(&[(".git", dir(2)), (".git/index", file(3, 1, 1)), ("x/.git", dir(4)), ("x", dir(5))], true);
-        let batch = run(&mut shadow, &touched(&["", ".git/index", ".git", "x/.git"]), &disk);
+        let disk = fs_of(
+            &[
+                (".git", dir(2)),
+                (".git/index", file(3, 1, 1)),
+                ("x/.git", dir(4)),
+                ("x", dir(5)),
+            ],
+            true,
+        );
+        let batch = run(
+            &mut shadow,
+            &touched(&["", ".git/index", ".git", "x/.git"]),
+            &disk,
+        );
         assert!(batch.events.is_empty(), "{:?}", batch.events);
-        let batch = run(&mut shadow, &Touched { paths: BTreeSet::new(), rescan: [PathBuf::new()].into() }, &disk);
+        let batch = run(
+            &mut shadow,
+            &Touched {
+                paths: BTreeSet::new(),
+                rescan: [PathBuf::new()].into(),
+            },
+            &disk,
+        );
         assert_eq!(events(&batch), ["created x dir"]);
     }
 
     #[test]
     fn hidden_paths_are_reported_and_flagged() {
         let mut shadow = Shadow::new();
-        let disk = fs_of(&[(".obsidian", dir(2)), (".obsidian/app.json", file(3, 1, 1)), ("n.md", file(4, 1, 1))], false);
+        let disk = fs_of(
+            &[
+                (".obsidian", dir(2)),
+                (".obsidian/app.json", file(3, 1, 1)),
+                ("n.md", file(4, 1, 1)),
+            ],
+            false,
+        );
         let batch = run(&mut shadow, &touched(&[".obsidian", "n.md"]), &disk);
         let hidden: Vec<bool> = batch
             .events
             .iter()
             .map(|e| match e {
-                WatchEvent::Created(i) => i.hidden,
+                WatchEvent::Created { now } => now.hidden,
                 other => panic!("unexpected {other:?}"),
             })
             .collect();
-        assert_eq!(events(&batch), ["created .obsidian dir", "created .obsidian/app.json file", "created n.md file"]);
+        assert_eq!(
+            events(&batch),
+            [
+                "created .obsidian dir",
+                "created .obsidian/app.json file",
+                "created n.md file"
+            ]
+        );
         assert_eq!(hidden, [true, true, false]);
     }
 
     #[test]
     fn unchanged_metadata_emits_nothing() {
         let mut shadow = shadow_of(&[("a.md", file(1, 1, 1)), ("d", dir(5))]);
-        let disk = fs_of(&[("a.md", file(1, 1, 1)), ("d", Meta { mtime_ns: 7, ctime_ns: 7, ..dir(5) })], false);
-        assert!(run(&mut shadow, &touched(&["a.md", "d"]), &disk).events.is_empty());
+        let disk = fs_of(
+            &[
+                ("a.md", file(1, 1, 1)),
+                (
+                    "d",
+                    Meta {
+                        mtime_ns: 7,
+                        ctime_ns: 7,
+                        ..dir(5)
+                    },
+                ),
+            ],
+            false,
+        );
+        assert!(
+            run(&mut shadow, &touched(&["a.md", "d"]), &disk)
+                .events
+                .is_empty()
+        );
     }
 
     #[test]
     fn ctime_only_change_is_a_change() {
         let mut shadow = shadow_of(&[("a.md", file(1, 1, 1))]);
-        let disk = fs_of(&[("a.md", Meta { ctime_ns: 2, ..file(1, 1, 1) })], false);
-        assert_eq!(events(&run(&mut shadow, &touched(&["a.md"]), &disk)), ["changed a.md file"]);
+        let disk = fs_of(
+            &[(
+                "a.md",
+                Meta {
+                    ctime_ns: 2,
+                    ..file(1, 1, 1)
+                },
+            )],
+            false,
+        );
+        assert_eq!(
+            events(&run(&mut shadow, &touched(&["a.md"]), &disk)),
+            ["changed a.md file"]
+        );
     }
 
     #[test]
     fn rename_with_only_ctime_change_is_not_a_content_change() {
         let mut shadow = shadow_of(&[("a.md", file(1, 1, 1))]);
-        let disk = fs_of(&[("b.md", Meta { ctime_ns: 2, ..file(1, 1, 1) })], false);
-        assert_eq!(events(&run(&mut shadow, &touched(&["a.md", "b.md"]), &disk)), ["renamed a.md -> b.md file"]);
+        let disk = fs_of(
+            &[(
+                "b.md",
+                Meta {
+                    ctime_ns: 2,
+                    ..file(1, 1, 1)
+                },
+            )],
+            false,
+        );
+        assert_eq!(
+            events(&run(&mut shadow, &touched(&["a.md", "b.md"]), &disk)),
+            ["renamed a.md -> b.md file"]
+        );
         let mut shadow = shadow_of(&[("a.md", file(1, 1, 1))]);
         let disk = fs_of(&[("b.md", file(1, 2, 1))], false);
         assert_eq!(
             events(&run(&mut shadow, &touched(&["a.md", "b.md"]), &disk)),
-            ["renamed a.md -> b.md file", "changed b.md file"]
+            ["renamed a.md -> b.md file +content"]
         );
     }
 
     #[test]
     fn three_way_rotation_is_accepted() {
-        let mut shadow = shadow_of(&[("a.md", file(1, 1, 1)), ("b.md", file(2, 1, 1)), ("c.md", file(3, 1, 1))]);
-        let disk = fs_of(&[("a.md", file(3, 1, 1)), ("b.md", file(1, 1, 1)), ("c.md", file(2, 1, 1))], false);
+        let mut shadow = shadow_of(&[
+            ("a.md", file(1, 1, 1)),
+            ("b.md", file(2, 1, 1)),
+            ("c.md", file(3, 1, 1)),
+        ]);
+        let disk = fs_of(
+            &[
+                ("a.md", file(3, 1, 1)),
+                ("b.md", file(1, 1, 1)),
+                ("c.md", file(2, 1, 1)),
+            ],
+            false,
+        );
         assert_eq!(
-            events(&run(&mut shadow, &touched(&["a.md", "b.md", "c.md"]), &disk)),
-            ["renamed a.md -> b.md file", "renamed b.md -> c.md file", "renamed c.md -> a.md file"]
+            events(&run(
+                &mut shadow,
+                &touched(&["a.md", "b.md", "c.md"]),
+                &disk
+            )),
+            [
+                "renamed a.md -> b.md file",
+                "renamed b.md -> c.md file",
+                "renamed c.md -> a.md file"
+            ]
         );
     }
 
     #[test]
     fn rename_onto_a_target_whose_occupant_vanished_is_rejected_down_the_chain() {
-        let mut shadow = shadow_of(&[("a.md", file(1, 1, 1)), ("b.md", file(2, 1, 1)), ("c.md", file(3, 1, 1))]);
+        let mut shadow = shadow_of(&[
+            ("a.md", file(1, 1, 1)),
+            ("b.md", file(2, 1, 1)),
+            ("c.md", file(3, 1, 1)),
+        ]);
         let disk = fs_of(&[("b.md", file(1, 1, 1)), ("c.md", file(2, 1, 1))], false);
         assert_eq!(
-            events(&run(&mut shadow, &touched(&["a.md", "b.md", "c.md"]), &disk)),
-            ["removed a.md file", "changed b.md file", "changed c.md file"]
+            events(&run(
+                &mut shadow,
+                &touched(&["a.md", "b.md", "c.md"]),
+                &disk
+            )),
+            [
+                "removed a.md file",
+                "changed b.md file",
+                "changed c.md file"
+            ]
         );
     }
 
@@ -649,22 +946,54 @@ mod cases {
                 self.0.locate(ino)
             }
         }
-        let mut shadow = shadow_of(&[("a.md", file(1, 1, 1)), ("d", dir(5)), ("d/x.md", file(2, 1, 1))]);
+        let mut shadow = shadow_of(&[
+            ("a.md", file(1, 1, 1)),
+            ("d", dir(5)),
+            ("d/x.md", file(2, 1, 1)),
+        ]);
         let disk = Broken(fs_of(&[("e", dir(6))], false));
-        let batch = normalise(&mut shadow, &Touched { paths: BTreeSet::new(), rescan: [PathBuf::new()].into() }, &disk);
+        let batch = normalise(
+            &mut shadow,
+            &Touched {
+                paths: BTreeSet::new(),
+                rescan: [PathBuf::new()].into(),
+            },
+            &disk,
+        );
         assert_eq!(
             batch.events.iter().map(render).collect::<Vec<_>>(),
-            ["removed a.md file", "removed d dir", "removed d/x.md file", "created e dir"]
+            ["removed d dir", "removed d/x.md file", "created e dir"]
         );
-        assert_eq!(batch.unreadable, Vec::<(PathBuf, io::ErrorKind)>::new());
-
-        let mut shadow = shadow_of(&[("a.md", file(1, 1, 1)), ("d", dir(5)), ("d/x.md", file(2, 1, 1))]);
-        let disk = Broken(fs_of(&[("a.md", file(1, 2, 2)), ("d", dir(7)), ("d/y.md", file(3, 1, 1))], false));
-        let batch = normalise(&mut shadow, &touched(&["a.md", "d"]), &disk);
-        assert_eq!(batch.events.iter().map(render).collect::<Vec<_>>(), ["removed d dir", "created d dir"]);
         assert_eq!(
             batch.unreadable,
-            vec![(PathBuf::from("a.md"), io::ErrorKind::PermissionDenied), (PathBuf::from("d"), io::ErrorKind::PermissionDenied)]
+            vec![(PathBuf::from("a.md"), io::ErrorKind::PermissionDenied)]
+        );
+        assert_eq!(shadow.get(Path::new("a.md")), Some(&file(1, 1, 1)));
+
+        let mut shadow = shadow_of(&[
+            ("a.md", file(1, 1, 1)),
+            ("d", dir(5)),
+            ("d/x.md", file(2, 1, 1)),
+        ]);
+        let disk = Broken(fs_of(
+            &[
+                ("a.md", file(1, 2, 2)),
+                ("d", dir(7)),
+                ("d/y.md", file(3, 1, 1)),
+            ],
+            false,
+        ));
+        let batch = normalise(&mut shadow, &touched(&["a.md", "d"]), &disk);
+        assert_eq!(
+            batch.events.iter().map(render).collect::<Vec<_>>(),
+            ["changed d dir"]
+        );
+        assert_eq!(
+            batch.unreadable,
+            vec![
+                (PathBuf::from("a.md"), io::ErrorKind::PermissionDenied),
+                (PathBuf::from("d"), io::ErrorKind::PermissionDenied)
+            ]
         );
         assert_eq!(shadow.get(Path::new("a.md")), Some(&file(1, 1, 1)));
         assert_eq!(shadow.get(Path::new("d/x.md")), Some(&file(2, 1, 1)));
@@ -733,7 +1062,10 @@ mod model {
     impl World {
         pub fn new(volfs: bool) -> World {
             World {
-                fs: ModelFs { volfs, ..ModelFs::default() },
+                fs: ModelFs {
+                    volfs,
+                    ..ModelFs::default()
+                },
                 next_ino: 100,
                 clock: 1,
                 pending: Vec::new(),
@@ -749,17 +1081,33 @@ mod model {
         fn fresh(&mut self, kind: Kind) -> Meta {
             self.next_ino += 1;
             let t = self.tick();
-            Meta { ino: self.next_ino, kind, size: 0, mtime_ns: t, ctime_ns: t }
+            Meta {
+                ino: self.next_ino,
+                kind,
+                size: 0,
+                mtime_ns: t,
+                ctime_ns: t,
+            }
         }
 
         fn pick(&self, i: usize) -> Option<PathBuf> {
             let all: Vec<&PathBuf> = self.fs.entries.keys().collect();
-            if all.is_empty() { None } else { Some(all[i % all.len()].clone()) }
+            if all.is_empty() {
+                None
+            } else {
+                Some(all[i % all.len()].clone())
+            }
         }
 
         fn pick_dir(&self, i: usize) -> PathBuf {
             let dirs: Vec<PathBuf> = std::iter::once(PathBuf::new())
-                .chain(self.fs.entries.iter().filter(|(_, m)| m.kind == Kind::Dir).map(|(p, _)| p.clone()))
+                .chain(
+                    self.fs
+                        .entries
+                        .iter()
+                        .filter(|(_, m)| m.kind == Kind::Dir)
+                        .map(|(p, _)| p.clone()),
+                )
                 .collect();
             dirs[i % dirs.len()].clone()
         }
@@ -769,7 +1117,12 @@ mod model {
         }
 
         fn subtree(&self, path: &Path) -> Vec<PathBuf> {
-            self.fs.entries.keys().filter(|p| p.starts_with(path)).cloned().collect()
+            self.fs
+                .entries
+                .keys()
+                .filter(|p| p.starts_with(path))
+                .cloned()
+                .collect()
         }
 
         fn touch_ino(&mut self, ino: u64, meta: Meta) {
@@ -785,7 +1138,15 @@ mod model {
                     match self.fs.find(&target) {
                         Some((exact, m)) if m.kind == Kind::File => {
                             let t = self.tick();
-                            self.touch_ino(m.ino, Meta { size: m.size + 1, mtime_ns: t, ctime_ns: t, ..m });
+                            self.touch_ino(
+                                m.ino,
+                                Meta {
+                                    size: m.size + 1,
+                                    mtime_ns: t,
+                                    ctime_ns: t,
+                                    ..m
+                                },
+                            );
                             self.touch(&exact);
                         }
                         Some(_) => {}
@@ -802,7 +1163,15 @@ mod model {
                         && m.kind == Kind::File
                     {
                         let t = self.tick();
-                        self.touch_ino(m.ino, Meta { size: m.size + 1, mtime_ns: t, ctime_ns: t, ..m });
+                        self.touch_ino(
+                            m.ino,
+                            Meta {
+                                size: m.size + 1,
+                                mtime_ns: t,
+                                ctime_ns: t,
+                                ..m
+                            },
+                        );
                         self.touch(&path);
                     }
                 }
@@ -830,13 +1199,20 @@ mod model {
                 }
                 Op::CaseRename(p) => {
                     if let Some(from) = self.pick(p) {
-                        let name = from.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                        let name = from
+                            .file_name()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_default();
                         let flipped: String = name
                             .chars()
                             .enumerate()
                             .map(|(i, c)| {
                                 if i == 0 || (i == 1 && name.starts_with('.')) {
-                                    if c.is_lowercase() { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() }
+                                    if c.is_lowercase() {
+                                        c.to_ascii_uppercase()
+                                    } else {
+                                        c.to_ascii_lowercase()
+                                    }
                                 } else {
                                     c
                                 }
@@ -895,7 +1271,9 @@ mod model {
             if to.starts_with(from) && fold(to) != fold(from) {
                 return;
             }
-            let Some(moving) = self.fs.entries.get(from).copied() else { return };
+            let Some(moving) = self.fs.entries.get(from).copied() else {
+                return;
+            };
             let existing = self.fs.find(to);
             if let Some((exact, m)) = &existing
                 && m.ino != moving.ino
@@ -928,7 +1306,11 @@ mod model {
         pub fn take(&mut self, k: usize) -> Touched {
             let k = k.min(self.pending.len());
             let paths = self.pending.drain(..k).collect();
-            let rescan = if std::mem::take(&mut self.rescan) { [PathBuf::new()].into() } else { BTreeSet::new() };
+            let rescan = if std::mem::take(&mut self.rescan) {
+                [PathBuf::new()].into()
+            } else {
+                BTreeSet::new()
+            };
             Touched { paths, rescan }
         }
     }
@@ -1001,9 +1383,9 @@ proptest! {
             if let [to] = now.as_slice()
                 && *to != path
                 && before.paths_with(meta.ino).count() == 1
-                && before.get(to).is_none()
+                && before.iter().all(|(p, _)| fold(p) != fold(to))
             {
-                let found = seen.iter().any(|e| matches!(e, WatchEvent::Renamed { from, to: t } if &from.path == path && &t.path == *to));
+                let found = seen.iter().any(|e| matches!(e, WatchEvent::Renamed { from, to: t, .. } if &from.path == path && &t.path == *to));
                 prop_assert!(found, "{} -> {} not reported as a rename: {:?}", path.display(), to.display(), seen);
             }
         }

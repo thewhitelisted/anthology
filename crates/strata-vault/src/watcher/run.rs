@@ -176,12 +176,21 @@ impl Watcher {
     }
 
     pub fn own_writes(&self) -> Result<OwnWrites<'_>, WatchError> {
-        let shadow = self.shared.shadow.lock().map_err(|_| WatchError::Poisoned)?;
+        let shadow = self
+            .shared
+            .shadow
+            .lock()
+            .map_err(|_| WatchError::Poisoned)?;
         Ok(OwnWrites { shadow })
     }
 
     pub fn shadow_snapshot(&self) -> Result<Shadow, WatchError> {
-        Ok(self.shared.shadow.lock().map_err(|_| WatchError::Poisoned)?.clone())
+        Ok(self
+            .shared
+            .shadow
+            .lock()
+            .map_err(|_| WatchError::Poisoned)?
+            .clone())
     }
 }
 
