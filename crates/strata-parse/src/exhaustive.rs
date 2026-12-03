@@ -376,6 +376,14 @@ const TRIAGED: &[(&str, Expect, Expect)] = &[
     ),
     ("<!--\nx\n-->\n", Expect::Agree, Expect::Agree),
     ("#\n", Expect::Agree, Expect::Agree),
+    ("a\n<div/>\n", Expect::Agree, Expect::Agree),
+    ("a\n<div/x\n", Expect::Agree, Expect::Agree),
+    ("<ab/>\n", Expect::Agree, Expect::Agree),
+    ("<ab/>x\n", Expect::Agree, Expect::Agree),
+    ("<a :b>\n", Expect::Agree, Expect::Agree),
+    ("<a b=>\n", Expect::Agree, Expect::Agree),
+    ("a\n01. b\n", Expect::Agree, Expect::Agree),
+    ("a\n21. b\n", Expect::Agree, Expect::Agree),
     (" - x\n", Expect::Agree, Expect::Agree),
     (
         "[a]: /u\n---\n",
@@ -498,22 +506,121 @@ fn check(name: &str, text: &str, verdict: Verdict, expect: &Expect) -> Option<St
     (!ok).then(|| format!("{name} on {text:?}: {shown}"))
 }
 
+const SPEC_TREES: &[(&str, &str, &str)] = &[
+    (
+        " ````[b]:\n\t",
+        "FT",
+        "fence Some(Span { start: 5, end: 9 }) Span { start: 10, end: 11 } [Span { start: 11, end: 11 }] Span { start: 0, end: 11 }\n",
+    ),
+    (
+        "x\n> /u\n      >\n>===\n",
+        "GT",
+        "Paragraph Span { start: 0, end: 2 }\nBlockQuote Span { start: 2, end: 20 }\n  h1 Span { start: 4, end: 14 } [Span { start: 4, end: 6 }, Span { start: 13, end: 14 }] Span { start: 4, end: 20 }\n",
+    ),
+    (
+        "2. x\n<a b=\"c\">\n- - [b]:\n===\n",
+        "LD+T7",
+        "List { ordered: true } Span { start: 0, end: 15 }\n  item d0 Span { start: 0, end: 2 } None Span { start: 0, end: 15 }\n    Paragraph Span { start: 3, end: 15 }\nList { ordered: false } Span { start: 15, end: 28 }\n  item d0 Span { start: 15, end: 16 } None Span { start: 15, end: 28 }\n    List { ordered: false } Span { start: 17, end: 28 }\n      item d1 Span { start: 17, end: 18 } None Span { start: 17, end: 28 }\n",
+    ),
+    (
+        ">-\n>\t\n  > \tx\n",
+        "EI",
+        "BlockQuote Span { start: 0, end: 13 }\n  List { ordered: false } Span { start: 1, end: 3 }\n    item d0 Span { start: 1, end: 2 } None Span { start: 1, end: 3 }\n  indented Span { start: 11, end: 13 } [Span { start: 11, end: 12 }] Span { start: 11, end: 13 }\n",
+    ),
+    (
+        "- [b]:\n===\n<a b=\"c\">\n",
+        "LD+T7",
+        "List { ordered: false } Span { start: 0, end: 21 }\n  item d0 Span { start: 0, end: 1 } None Span { start: 0, end: 21 }\n    Paragraph Span { start: 11, end: 21 }\n",
+    ),
+    (
+        "- > [b]:\n  ===\n  > -\n",
+        "LD",
+        "List { ordered: false } Span { start: 0, end: 21 }\n  item d0 Span { start: 0, end: 1 } None Span { start: 0, end: 21 }\n    BlockQuote Span { start: 2, end: 21 }\n      Paragraph Span { start: 19, end: 21 }\n",
+    ),
+    (
+        "-\t[b]:\n===\n\n\n    $",
+        "LD+DI",
+        "List { ordered: false } Span { start: 0, end: 18 }\n  item d0 Span { start: 0, end: 1 } None Span { start: 0, end: 18 }\n    Paragraph Span { start: 17, end: 18 }\n",
+    ),
+    (
+        "- [b]:\n===\n \t---\n",
+        "LD",
+        "List { ordered: false } Span { start: 0, end: 17 }\n  item d0 Span { start: 0, end: 1 } None Span { start: 0, end: 17 }\n    ThematicBreak Span { start: 13, end: 17 }\n",
+    ),
+    (
+        "- - [b]:\n===\n    ---\n",
+        "LD",
+        "List { ordered: false } Span { start: 0, end: 21 }\n  item d0 Span { start: 0, end: 1 } None Span { start: 0, end: 21 }\n    List { ordered: false } Span { start: 2, end: 21 }\n      item d1 Span { start: 2, end: 3 } None Span { start: 2, end: 21 }\n        ThematicBreak Span { start: 17, end: 21 }\n",
+    ),
+    (
+        "  > > x\n  >     >\n> > -\n",
+        "GT",
+        "BlockQuote Span { start: 0, end: 24 }\n  BlockQuote Span { start: 4, end: 24 }\n    h2 Span { start: 6, end: 17 } [Span { start: 6, end: 7 }, Span { start: 16, end: 17 }] Span { start: 6, end: 24 }\n",
+    ),
+    (
+        "---[b]:\n> > - [b]:\n  > \t> $",
+        "GT",
+        "Paragraph Span { start: 0, end: 8 }\nBlockQuote Span { start: 8, end: 27 }\n  BlockQuote Span { start: 10, end: 27 }\n    List { ordered: false } Span { start: 12, end: 27 }\n      item d0 Span { start: 12, end: 13 } None Span { start: 12, end: 27 }\n        Paragraph Span { start: 14, end: 27 }\n",
+    ),
+    (
+        ">[b]:\n  ===\n>-\n[b]:\n",
+        "LD",
+        "BlockQuote Span { start: 0, end: 20 }\n  Paragraph Span { start: 13, end: 20 }\n",
+    ),
+    (
+        " - - 0. \n\n---\n> a\nlazy\n    >\n> - ",
+        "GT",
+        "List { ordered: false } Span { start: 0, end: 10 }\n  item d0 Span { start: 1, end: 2 } None Span { start: 0, end: 10 }\n    List { ordered: false } Span { start: 3, end: 10 }\n      item d1 Span { start: 3, end: 4 } None Span { start: 3, end: 10 }\n        List { ordered: true } Span { start: 5, end: 9 }\n          item d2 Span { start: 5, end: 7 } None Span { start: 5, end: 9 }\nThematicBreak Span { start: 10, end: 14 }\nBlockQuote Span { start: 14, end: 33 }\n  h2 Span { start: 16, end: 28 } [Span { start: 16, end: 17 }, Span { start: 18, end: 22 }, Span { start: 27, end: 28 }] Span { start: 16, end: 33 }\n",
+    ),
+    (
+        "> > [b]:\n  > <a b=\"c\">\n[b]:\n===\n",
+        "LD+T7",
+        "BlockQuote Span { start: 0, end: 32 }\n  BlockQuote Span { start: 2, end: 32 }\n",
+    ),
+    (
+        "   >  \t- ",
+        "PT",
+        "BlockQuote Span { start: 0, end: 9 }\n  List { ordered: false } Span { start: 5, end: 9 }\n    item d0 Span { start: 7, end: 8 } None Span { start: 5, end: 9 }\n",
+    ),
+    (
+        "- \t[b]:\n===\n      -\n<x-y>\n",
+        "LD+T7",
+        "List { ordered: false } Span { start: 0, end: 26 }\n  item d0 Span { start: 0, end: 1 } None Span { start: 0, end: 26 }\n    Paragraph Span { start: 18, end: 26 }\n",
+    ),
+    (
+        "> a\nlazy\n<a href=\"x\">\r\n -\t[b]:\n===\n",
+        "LD+T7",
+        "BlockQuote Span { start: 0, end: 23 }\n  Paragraph Span { start: 2, end: 23 }\nList { ordered: false } Span { start: 23, end: 35 }\n  item d0 Span { start: 24, end: 25 } None Span { start: 23, end: 35 }\n",
+    ),
+];
+
 #[test]
 fn hand_checked_texts_parse_to_their_spec_trees() {
-    let expected = [
-        "List { ordered: false } Span { start: 0, end: 26 }\n  item d0 Span { start: 0, end: 1 } None Span { start: 0, end: 26 }\n    Paragraph Span { start: 18, end: 26 }\n",
-        "BlockQuote Span { start: 0, end: 23 }\n  Paragraph Span { start: 2, end: 23 }\nList { ordered: false } Span { start: 23, end: 35 }\n  item d0 Span { start: 24, end: 25 } None Span { start: 23, end: 35 }\n",
-    ];
-    for (text, want) in crate::differential::HAND_CHECKED.iter().zip(expected) {
+    let mut wrong = Vec::new();
+    for text in crate::differential::HAND_CHECKED {
+        if !SPEC_TREES.iter().any(|(t, _, _)| t == text) {
+            wrong.push(format!("{text:?} is hand-checked but has no spec tree"));
+        }
+    }
+    for (text, family, want) in SPEC_TREES {
+        if !TRIAGED.iter().any(|(t, _, _)| t == text) {
+            wrong.push(format!("{text:?} ({family}) is not triaged"));
+        }
         let shown =
             crate::differential::show(text, &crate::differential::strip(&parse(text).blocks()));
         let got: String = shown
             .lines()
-            .map(|l| l.rsplit_once(" \"").map_or(l, |(head, _)| head))
+            .map(|l| {
+                l.split_once("} \"")
+                    .map_or(l.to_owned(), |(head, _)| format!("{head}}}"))
+            })
             .map(|l| format!("{l}\n"))
             .collect();
-        assert_eq!(got, want, "{text:?}");
+        if got != *want {
+            wrong.push(format!("{text:?} ({family}):\n{got}"));
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[test]
