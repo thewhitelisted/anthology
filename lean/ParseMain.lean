@@ -46,12 +46,18 @@ def runEvents (args : List Nat) : Option String := do
   let lines ← Model.decode args
   pure (Model.showEventTrace lines)
 
+def runBuild (args : List Nat) : Option String := do
+  let n :: rest := args | none
+  if rest.length != n then none
+  pure ("tree " ++ Model.showForest (Model.buildText (rest.map Char.ofNat)))
+
 def answer (line : String) : String :=
   match line.trimAscii.toString.splitOn " " |>.filter (· ≠ "") with
   | "D" :: rest => ((nums rest).bind runDocument).getD "ERR"
   | "S" :: rest => ((nums rest).bind runSplice).getD "ERR"
   | "T" :: rest => ((nums rest).bind runStep).getD "ERR"
   | "E" :: rest => ((nums rest).bind runEvents).getD "ERR"
+  | "B" :: rest => ((nums rest).bind runBuild).getD "ERR"
   | _ => "ERR"
 
 partial def loop (stdin : IO.FS.Stream) (stdout : IO.FS.Stream) : IO Unit := do

@@ -5,7 +5,9 @@ use std::process::{Command, Stdio};
 
 use crate::block::{Event, Leaf, State, describe, step};
 use crate::differential::FRAGMENTS;
-use crate::{Edit, parse, reparse, splice_parts};
+use crate::{Block, BlockKind, Edit, build, parse, reparse, splice_parts};
+
+const BUILDS: usize = 20_000;
 
 const STEP_PREFIXES: &[&str] = &[
     "", "", "- ", "> ", "1. ", "  ", "   ", "    ", "- - ", "> - ", "- > ", "> > ", ">", "\t",
@@ -291,6 +293,64 @@ fn splice_case(rng: &mut Rng) -> Option<Case> {
     })
 }
 
+fn tag(kind: &BlockKind) -> String {
+    match kind {
+        BlockKind::Heading { level, .. } => format!("h{level}"),
+        BlockKind::Paragraph => "p".to_owned(),
+        BlockKind::BlockQuote => "q".to_owned(),
+        BlockKind::List { ordered } => format!("l{}", u8::from(*ordered)),
+        BlockKind::ListItem(_) => "i".to_owned(),
+        BlockKind::FencedCode { .. } => "f".to_owned(),
+        BlockKind::IndentedCode { .. } => "c".to_owned(),
+        BlockKind::DisplayMath { closed, .. } => format!("m{}", u8::from(*closed)),
+        BlockKind::ThematicBreak => "r".to_owned(),
+        BlockKind::Html => "H".to_owned(),
+        BlockKind::LinkDefinitions => "d".to_owned(),
+        BlockKind::NestingLimit => "x".to_owned(),
+        BlockKind::Frontmatter(_) => "F".to_owned(),
+    }
+}
+
+fn tree(text: &str, block: &Block) -> String {
+    let c = |b: usize| char_at(text, b);
+    let head = format!("{}:{}:{}", tag(&block.kind), c(block.span.start), c(block.span.end));
+    if block.children.is_empty() {
+        head
+    } else {
+        let inner: Vec<String> = block.children.iter().map(|b| tree(text, b)).collect();
+        format!("{head}({})", inner.join(" "))
+    }
+}
+
+const DEEP: &[&str] = &["> ", "- ", "1. ", ">", "* "];
+
+fn build_text(rng: &mut Rng) -> String {
+    let mut text = fragment_text(rng);
+    if rng.below(8) == 0 {
+        let prefix = DEEP[rng.below(DEEP.len())].repeat(60 + rng.below(10));
+        let bounds = boundaries(&text);
+        let at = bounds[rng.below(bounds.len())];
+        let tail = ["x\n", "x", "\n", "```\n", "$$\n", "- a\n  b\n"][rng.below(6)];
+        text = format!("{}{prefix}{tail}{}", &text[..at], &text[at..]);
+    }
+    text
+}
+
+fn build_case(rng: &mut Rng) -> Case {
+    let text = build_text(rng);
+    let blocks = build::run(&text, 0, |_| false).blocks;
+    let mut question = format!("B {}", text.chars().count());
+    for ch in text.chars() {
+        write!(question, " {}", u32::from(ch)).expect("writing to a String");
+    }
+    let trees: Vec<String> = blocks.iter().map(|t| tree(&text, &t.block)).collect();
+    Case {
+        question,
+        expected: format!("tree {}", trees.join(" ")),
+        label: format!("{text:?}"),
+    }
+}
+
 fn document_case(rng: &mut Rng) -> Case {
     let text = fragment_text(rng);
     let doc = parse(&text);
@@ -339,6 +399,9 @@ fn lean_model_matches_rust() {
     for _ in 0..20_000 {
         cases.push(event_case(&mut rng));
     }
+    for _ in 0..BUILDS {
+        cases.push(build_case(&mut rng));
+    }
     let mut child = Command::new(lean_dir.join(".lake/build/bin/strata-parse-model"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -370,13 +433,14 @@ fn lean_model_matches_rust() {
     }
     let steps = cases.iter().filter(|c| c.question.starts_with('T')).count();
     let events = cases.iter().filter(|c| c.question.starts_with('E')).count();
+    let builds = cases.iter().filter(|c| c.question.starts_with('B')).count();
     let stopped = cases
         .iter()
         .filter(|c| c.question.starts_with("S ") && c.question.split(' ').nth(4) == Some("1"))
         .count();
     println!(
-        "{} cases agree: {steps} step traces, {events} event traces, {splices} splices ({stopped} converged), {} documents",
+        "{} cases agree: {steps} step traces, {events} event traces, {builds} block trees, {splices} splices ({stopped} converged), {} documents",
         cases.len(),
-        cases.len() - steps - events - splices
+        cases.len() - steps - events - builds - splices
     );
 }
