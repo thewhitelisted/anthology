@@ -185,6 +185,29 @@ fn event_case(rng: &mut Rng) -> Case {
             format!("{}{body}", STEP_PREFIXES[rng.below(STEP_PREFIXES.len())])
         })
         .collect();
+    events_case(lines)
+}
+
+const FIXED_LINES: &[&[&str]] = &[
+    &["> a", "10) b"],
+    &["> a", "lazy", "<a href=\"x\">", " 10) [b]:", "==="],
+];
+
+fn fixed_cases() -> Vec<Case> {
+    let mut cases = Vec::new();
+    for lines in FIXED_LINES {
+        let lines: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
+        cases.push(Case {
+            question: state_question(&lines),
+            expected: state_trace(&lines),
+            label: format!("{lines:?}"),
+        });
+        cases.push(events_case(lines));
+    }
+    cases
+}
+
+fn events_case(lines: Vec<String>) -> Case {
     let mut state = State::default();
     let mut shown = Vec::new();
     for line in &lines {
@@ -515,7 +538,7 @@ pub(crate) fn state_trace(lines: &[String]) -> String {
 #[ignore = "needs the Lean toolchain; run with --ignored"]
 fn lean_model_matches_rust() {
     let mut rng = Rng(0x5eed_1234_abcd_0001);
-    let mut cases = Vec::new();
+    let mut cases = fixed_cases();
     for _ in 0..20_000 {
         cases.push(step_case(&mut rng));
     }

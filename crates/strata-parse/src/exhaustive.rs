@@ -490,6 +490,67 @@ const TRIAGED: &[(&str, Expect, Expect)] = &[
         Expect::Diverge("hand-checked"),
         Expect::Diverge("hand-checked"),
     ),
+    (
+        "- > -\n \t- x\n</a>\n",
+        Expect::Diverge("span ends"),
+        Expect::Diverge("type-7"),
+    ),
+    (
+        ">\t- x\n</a>\n",
+        Expect::Diverge("garbled list marker"),
+        Expect::Diverge("type-7"),
+    ),
+    (
+        "- > \n- \t\n \t*\n   [b]: /u\n",
+        Expect::Diverge("span ends"),
+        Expect::Diverge("trailing link definitions"),
+    ),
+    (
+        ">\t*\n- - *\n  [b]: /u\n",
+        Expect::Diverge("garbled list marker"),
+        Expect::Diverge("trailing link definitions"),
+    ),
+    (
+        "[b\nc]: /u\n---\n1.\n\n",
+        Expect::Diverge("span ends"),
+        Expect::Diverge("setext-like line after definitions"),
+    ),
+    (
+        "1.  [b]:\n===\n<a b=\"c\">\n",
+        Expect::Diverge("lazy setext-like"),
+        Expect::Diverge("type-7"),
+    ),
+    (
+        "* [b]: /u\n  ---\n>\t-\n",
+        Expect::Diverge("garbled list marker"),
+        Expect::Diverge("setext-like line after definitions"),
+    ),
+    (
+        "-\t    \\[e]: /u\n\r\n\t[b]:\n===\n",
+        Expect::Diverge("lazy setext-like"),
+        Expect::Diverge("trailing link definitions"),
+    ),
+    (
+        "10) [b]:\n===\n>\t===\n- [b]: /u\n \t---\n> > ---\n",
+        Expect::Diverge("lazy setext-like"),
+        Expect::Diverge("setext-like line after definitions"),
+    ),
+    (
+        "- - [b]:\n/u\n\n\n    - 2) \n\n```",
+        Expect::Diverge("span ends"),
+        Expect::Diverge("second blank line"),
+    ),
+    (
+        "- \t[b]:\n===\n      -\n<x-y>\nx\n",
+        Expect::Diverge("hand-checked"),
+        Expect::Diverge("hand-checked"),
+    ),
+    (
+        "> a\nlazy\n<a href=\"x\">\r\n 10) [b]:\n===\n",
+        Expect::Diverge("hand-checked"),
+        Expect::Diverge("hand-checked"),
+    ),
+    ("> a\n10) b\n", Expect::Agree, Expect::Agree),
 ];
 
 fn check(name: &str, text: &str, verdict: Verdict, expect: &Expect) -> Option<String> {
@@ -591,6 +652,71 @@ const SPEC_TREES: &[(&str, &str, &str)] = &[
         "> a\nlazy\n<a href=\"x\">\r\n -\t[b]:\n===\n",
         "LD+T7",
         "BlockQuote Span { start: 0, end: 23 }\n  Paragraph Span { start: 2, end: 23 }\nList { ordered: false } Span { start: 23, end: 35 }\n  item d0 Span { start: 24, end: 25 } None Span { start: 23, end: 35 }\n",
+    ),
+    (
+        "- > -\n \t- x\n</a>\n",
+        "both: span ends / type-7",
+        "List { ordered: false } Span { start: 0, end: 17 }\n  item d0 Span { start: 0, end: 1 } None Span { start: 0, end: 17 }\n    BlockQuote Span { start: 2, end: 6 }\n      List { ordered: false } Span { start: 4, end: 6 }\n        item d1 Span { start: 4, end: 5 } None Span { start: 4, end: 6 }\n    List { ordered: false } Span { start: 7, end: 17 }\n      item d1 Span { start: 8, end: 9 } None Span { start: 7, end: 17 }\n        Paragraph Span { start: 10, end: 17 }\n",
+    ),
+    (
+        ">\t- x\n</a>\n",
+        "both: garbled list marker / type-7",
+        "BlockQuote Span { start: 0, end: 11 }\n  List { ordered: false } Span { start: 1, end: 11 }\n    item d0 Span { start: 2, end: 3 } None Span { start: 1, end: 11 }\n      Paragraph Span { start: 4, end: 11 }\n",
+    ),
+    (
+        "- > \n- \t\n \t*\n   [b]: /u\n",
+        "both: span ends / trailing link definitions",
+        "List { ordered: false } Span { start: 0, end: 24 }\n  item d0 Span { start: 0, end: 1 } None Span { start: 0, end: 5 }\n    BlockQuote Span { start: 2, end: 5 }\n  item d0 Span { start: 5, end: 6 } None Span { start: 5, end: 24 }\n    List { ordered: false } Span { start: 10, end: 13 }\n      item d1 Span { start: 11, end: 12 } None Span { start: 10, end: 13 }\n",
+    ),
+    (
+        ">\t*\n- - *\n  [b]: /u\n",
+        "both: garbled list marker / trailing link definitions",
+        "BlockQuote Span { start: 0, end: 4 }\n  List { ordered: false } Span { start: 1, end: 4 }\n    item d0 Span { start: 2, end: 3 } None Span { start: 1, end: 4 }\nList { ordered: false } Span { start: 4, end: 20 }\n  item d0 Span { start: 4, end: 5 } None Span { start: 4, end: 20 }\n    List { ordered: false } Span { start: 6, end: 10 }\n      item d1 Span { start: 6, end: 7 } None Span { start: 6, end: 10 }\n        List { ordered: false } Span { start: 8, end: 10 }\n          item d2 Span { start: 8, end: 9 } None Span { start: 8, end: 10 }\n",
+    ),
+    (
+        "[b\nc]: /u\n---\n1.\n\n",
+        "both: span ends / setext-like line after definitions",
+        "LinkDefinitions Span { start: 0, end: 10 }\nThematicBreak Span { start: 10, end: 14 }\nList { ordered: true } Span { start: 14, end: 17 }\n  item d0 Span { start: 14, end: 16 } None Span { start: 14, end: 17 }\n",
+    ),
+    (
+        "1.  [b]:\n===\n<a b=\"c\">\n",
+        "both: lazy setext-like / type-7",
+        "List { ordered: true } Span { start: 0, end: 23 }\n  item d0 Span { start: 0, end: 2 } None Span { start: 0, end: 23 }\n    Paragraph Span { start: 13, end: 23 }\n",
+    ),
+    (
+        "* [b]: /u\n  ---\n>\t-\n",
+        "both: garbled list marker / setext-like line after definitions",
+        "List { ordered: false } Span { start: 0, end: 16 }\n  item d0 Span { start: 0, end: 1 } None Span { start: 0, end: 16 }\n    ThematicBreak Span { start: 12, end: 16 }\nBlockQuote Span { start: 16, end: 20 }\n  List { ordered: false } Span { start: 17, end: 20 }\n    item d0 Span { start: 18, end: 19 } None Span { start: 17, end: 20 }\n",
+    ),
+    (
+        "-\t    \\[e]: /u\n\r\n\t[b]:\n===\n",
+        "both: lazy setext-like / trailing link definitions",
+        "List { ordered: false } Span { start: 0, end: 27 }\n  item d0 Span { start: 0, end: 1 } None Span { start: 0, end: 27 }\n    indented Span { start: 4, end: 15 } [Span { start: 4, end: 14 }] Span { start: 4, end: 15 }\n",
+    ),
+    (
+        "10) [b]:\n===\n>\t===\n- [b]: /u\n \t---\n> > ---\n",
+        "both: lazy setext-like / setext-like line after definitions",
+        "List { ordered: true } Span { start: 0, end: 13 }\n  item d0 Span { start: 0, end: 3 } None Span { start: 0, end: 13 }\nBlockQuote Span { start: 13, end: 19 }\n  Paragraph Span { start: 15, end: 19 }\nList { ordered: false } Span { start: 19, end: 35 }\n  item d0 Span { start: 19, end: 20 } None Span { start: 19, end: 35 }\n    ThematicBreak Span { start: 31, end: 35 }\nBlockQuote Span { start: 35, end: 43 }\n  BlockQuote Span { start: 37, end: 43 }\n    ThematicBreak Span { start: 39, end: 43 }\n",
+    ),
+    (
+        "- - [b]:\n/u\n\n\n    - 2) \n\n```",
+        "both: span ends / second blank line",
+        "List { ordered: false } Span { start: 0, end: 25 }\n  item d0 Span { start: 0, end: 1 } None Span { start: 0, end: 25 }\n    List { ordered: false } Span { start: 2, end: 25 }\n      item d1 Span { start: 2, end: 3 } None Span { start: 2, end: 25 }\n        List { ordered: false } Span { start: 18, end: 25 }\n          item d2 Span { start: 18, end: 19 } None Span { start: 18, end: 25 }\n            List { ordered: true } Span { start: 20, end: 24 }\n              item d3 Span { start: 20, end: 22 } None Span { start: 20, end: 24 }\nfence None Span { start: 28, end: 28 } [] Span { start: 25, end: 28 }\n",
+    ),
+    (
+        "- \t[b]:\n===\n      -\n<x-y>\nx\n",
+        "LD+T7",
+        "List { ordered: false } Span { start: 0, end: 28 }\n  item d0 Span { start: 0, end: 1 } None Span { start: 0, end: 28 }\n    Paragraph Span { start: 18, end: 28 }\n",
+    ),
+    (
+        "> a\nlazy\n<a href=\"x\">\r\n 10) [b]:\n===\n",
+        "LD",
+        "BlockQuote Span { start: 0, end: 23 }\n  Paragraph Span { start: 2, end: 23 }\nList { ordered: true } Span { start: 23, end: 37 }\n  item d0 Span { start: 24, end: 27 } None Span { start: 23, end: 37 }\n",
+    ),
+    (
+        "> a\n10) b\n",
+        "lazy line and list interruption ruling",
+        "BlockQuote Span { start: 0, end: 4 }\n  Paragraph Span { start: 2, end: 4 }\nList { ordered: true } Span { start: 4, end: 10 }\n  item d0 Span { start: 4, end: 7 } None Span { start: 4, end: 10 }\n    Paragraph Span { start: 8, end: 10 }\n",
     ),
 ];
 
