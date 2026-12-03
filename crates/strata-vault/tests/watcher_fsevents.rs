@@ -118,23 +118,101 @@ fn a_markdown_file_that_becomes_a_symlink_is_one_change_carrying_the_new_kind() 
     );
 }
 
-#[test]
-fn renaming_the_vault_root_reports_root_lost() {
-    let dir = scratch();
-    let vault = dir.path().join("vault");
-    fs::create_dir(&vault).expect("vault");
-    let (_watcher, rx) = Watcher::start(&vault).expect("watch");
-    fs::rename(&vault, dir.path().join("moved")).expect("rename root");
+fn wait_for_root_lost(rx: &Receiver<WatchMessage>) {
     let deadline = Instant::now() + DEADLINE;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         match rx.recv_timeout(left) {
-            Ok(WatchMessage::RootLost) => break,
+            Ok(WatchMessage::RootLost) => return,
             Ok(WatchMessage::Batch(_)) => {}
             Ok(other) => panic!("unexpected {other:?}"),
             Err(e) => panic!("no RootLost before the deadline: {e:?}"),
         }
     }
+}
+
+fn render(event: &WatchEvent) -> String {
+    match event {
+        WatchEvent::Removed { was } => format!("removed {}", was.path.display()),
+        WatchEvent::Created { now } => format!("created {}", now.path.display()),
+        WatchEvent::Changed { now } => format!("changed {}", now.path.display()),
+        WatchEvent::Renamed { from, to, .. } => {
+            format!("renamed {} -> {}", from.path.display(), to.path.display())
+        }
+    }
+}
+
+#[test]
+fn root_lost_is_final_and_the_watcher_drops_cleanly() {
+    let dir = scratch();
+    let vault = dir.path().join("vault");
+    fs::create_dir(&vault).expect("vault");
+    let (watcher, rx) = Watcher::start(&vault).expect("watch");
+    let moved = dir.path().join("moved");
+    fs::rename(&vault, &moved).expect("rename root");
+    wait_for_root_lost(&rx);
+    fs::write(moved.join("late.md"), "after the root moved").expect("late write");
+    assert!(
+        matches!(
+            rx.recv_timeout(Duration::from_secs(2)),
+            Err(RecvTimeoutError::Disconnected)
+        ),
+        "the watcher spoke after RootLost"
+    );
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(watcher);
+        let _main_gone = done_tx.send(());
+    });
+    done_rx
+        .recv_timeout(DEADLINE)
+        .expect("dropping the watcher after RootLost returns");
+}
+
+#[test]
+fn resuming_on_the_moved_root_with_the_old_shadow_reports_edits_made_while_blind() {
+    let dir = scratch();
+    let vault = dir.path().join("vault");
+    fs::create_dir_all(vault.join("sub")).expect("vault");
+    fs::write(vault.join("a.md"), "one").expect("seed a");
+    fs::write(vault.join("b.md"), "two").expect("seed b");
+    fs::write(vault.join("sub/c.md"), "three").expect("seed c");
+    let (watcher, rx) = Watcher::start(&vault).expect("watch");
+    let moved = dir.path().join("moved");
+    fs::rename(&vault, &moved).expect("rename root");
+    wait_for_root_lost(&rx);
+    let shadow = watcher.shadow_snapshot().expect("shadow");
+    drop(watcher);
+
+    fs::write(moved.join("a.md"), "one, edited while blind").expect("edit a");
+    fs::remove_file(moved.join("b.md")).expect("remove b");
+    fs::write(moved.join("sub/d.md"), "new").expect("create d");
+    fs::rename(moved.join("sub/c.md"), moved.join("sub/e.md")).expect("rename c");
+
+    let (resumed, rx) = Watcher::resume(&moved, shadow).expect("resume");
+    let first = match rx.recv_timeout(DEADLINE) {
+        Ok(WatchMessage::Batch(batch)) => batch,
+        other => panic!("expected the reconcile batch, got {other:?}"),
+    };
+    assert_eq!(first.rescanned, [PathBuf::new()]);
+    let mut seen: Vec<String> = first.events.iter().map(render).collect();
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            "changed a.md",
+            "created sub/d.md",
+            "removed b.md",
+            "renamed sub/c.md -> sub/e.md",
+        ]
+    );
+
+    fs::write(resumed.root().join("a.md"), "edited live").expect("live edit");
+    let live = collect_until(&rx, |s| !s.is_empty());
+    assert_eq!(
+        live.iter().map(render).collect::<Vec<_>>(),
+        ["changed a.md"]
+    );
 }
 
 #[test]

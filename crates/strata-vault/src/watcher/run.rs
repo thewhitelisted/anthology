@@ -98,6 +98,21 @@ impl OwnWrites<'_> {
 
 impl Watcher {
     pub fn start(root: &Path) -> Result<(Watcher, Receiver<WatchMessage>), WatchError> {
+        Watcher::launch(root, Shadow::new(), false)
+    }
+
+    pub fn resume(
+        root: &Path,
+        shadow: Shadow,
+    ) -> Result<(Watcher, Receiver<WatchMessage>), WatchError> {
+        Watcher::launch(root, shadow, true)
+    }
+
+    fn launch(
+        root: &Path,
+        mut shadow: Shadow,
+        report_events: bool,
+    ) -> Result<(Watcher, Receiver<WatchMessage>), WatchError> {
         let view = DiskView::new(root)?;
         let (raw_tx, raw_rx) = mpsc::channel::<Raw>();
         let (out_tx, out_rx) = mpsc::channel::<WatchMessage>();
@@ -122,7 +137,6 @@ impl Watcher {
             .watch(view.root(), RecursiveMode::Recursive)
             .map_err(notify_err)?;
 
-        let mut shadow = Shadow::new();
         let initial = normalise(
             &mut shadow,
             &Touched {
@@ -131,11 +145,15 @@ impl Watcher {
             },
             &view,
         );
-        if !initial.unreadable.is_empty() {
-            let report = WatchBatch {
+        let report = if report_events {
+            initial
+        } else {
+            WatchBatch {
                 unreadable: initial.unreadable,
                 ..WatchBatch::default()
-            };
+            }
+        };
+        if !report.is_empty() {
             out_tx
                 .send(WatchMessage::Batch(report))
                 .map_err(|_| WatchError::Disconnected)?;
@@ -197,9 +215,8 @@ impl Watcher {
 impl Drop for Watcher {
     fn drop(&mut self) {
         drop(self.notify.take());
-        if self.stop.send(Raw::Stop).is_ok()
-            && let Some(worker) = self.worker.take()
-        {
+        let _worker_gone = self.stop.send(Raw::Stop);
+        if let Some(worker) = self.worker.take() {
             let _joined = worker.join();
         }
     }
