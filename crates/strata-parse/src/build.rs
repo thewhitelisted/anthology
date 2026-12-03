@@ -66,6 +66,12 @@ struct Builder<'a> {
     resume: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static PARAGRAPH_TEXTS: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 fn leaf(span: Span, kind: BlockKind) -> Block {
     Block {
         span,
@@ -453,6 +459,16 @@ impl Builder<'_> {
                 if let (Some(task), Some(first)) = (task, segments.first_mut()) {
                     first.start = task.checkbox.end.min(first.end);
                 }
+                #[cfg(test)]
+                PARAGRAPH_TEXTS.with(|texts| {
+                    texts.borrow_mut().push(
+                        segments
+                            .iter()
+                            .map(|s| s.slice(src).unwrap_or_default())
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    );
+                });
                 Block {
                     inlines: inline::scan(src, &segments, task.is_some()),
                     ..leaf(span, BlockKind::Paragraph)

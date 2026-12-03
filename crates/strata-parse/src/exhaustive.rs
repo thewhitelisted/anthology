@@ -510,7 +510,7 @@ const SPEC_TREES: &[(&str, &str, &str)] = &[
     (
         " ````[b]:\n\t",
         "FT",
-        "fence Some(Span { start: 5, end: 9 }) Span { start: 10, end: 11 } [Span { start: 11, end: 11 }] Span { start: 0, end: 11 }\n",
+        "fence Some(Span { start: 5, end: 9 }) Span { start: 10, end: 11 } Span { start: 0, end: 11 }\n",
     ),
     (
         "x\n> /u\n      >\n>===\n",
@@ -594,6 +594,13 @@ const SPEC_TREES: &[(&str, &str, &str)] = &[
     ),
 ];
 
+fn without_content_lines(line: &str) -> String {
+    match (line.find(" ["), line.rfind("] ")) {
+        (Some(a), Some(b)) if a < b => format!("{}{}", &line[..a], &line[b + 1..]),
+        _ => line.to_owned(),
+    }
+}
+
 #[test]
 fn hand_checked_texts_parse_to_their_spec_trees() {
     let mut wrong = Vec::new();
@@ -608,16 +615,37 @@ fn hand_checked_texts_parse_to_their_spec_trees() {
         }
         let shown =
             crate::differential::show(text, &crate::differential::strip(&parse(text).blocks()));
+        let deviates = crate::conformance::CONTENT_DEVIATIONS
+            .iter()
+            .any(|(t, _)| t == text);
         let got: String = shown
             .lines()
             .map(|l| {
                 l.split_once("} \"")
                     .map_or(l.to_owned(), |(head, _)| format!("{head}}}"))
             })
+            .map(|l| {
+                if deviates {
+                    without_content_lines(&l)
+                } else {
+                    l
+                }
+            })
             .map(|l| format!("{l}\n"))
             .collect();
         if got != *want {
             wrong.push(format!("{text:?} ({family}):\n{got}"));
+        }
+    }
+    for (text, spec_lines) in crate::conformance::CONTENT_DEVIATIONS {
+        if !SPEC_TREES.iter().any(|(t, _, _)| t == text) {
+            continue;
+        }
+        let ours = crate::conformance::code_lines(&parse(text).blocks(), text);
+        if ours.first().is_some_and(|l| l.as_slice() == *spec_lines) {
+            wrong.push(format!(
+                "{text:?}: code content now matches the spec; drop it from CONTENT_DEVIATIONS and assert its full tree"
+            ));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

@@ -429,9 +429,8 @@ proptest! {
     }
 }
 
-fn spec_examples() -> Vec<String> {
-    include_str!("../tests/data/commonmark-0.31.2-examples.txt")
-        .lines()
+fn decode(file: &str) -> Vec<String> {
+    file.lines()
         .map(|line| {
             let mut out = String::new();
             let mut chars = line.chars();
@@ -451,6 +450,194 @@ fn spec_examples() -> Vec<String> {
             out
         })
         .collect()
+}
+
+fn spec_examples() -> Vec<String> {
+    decode(include_str!("../tests/data/commonmark-0.31.2-examples.txt"))
+}
+
+pub(crate) const CONTENT_DEVIATIONS: &[(&str, &[&str])] = &[
+    ("- foo\n\n\t\tbar\n", &["  bar"]),
+    (">\t\tfoo\n", &["  foo"]),
+    ("-\t\tfoo\n", &["  foo"]),
+    (" ````[b]:\n\t", &["   "]),
+];
+
+pub(crate) fn code_lines(blocks: &[Block], text: &str) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    for b in blocks {
+        if let BlockKind::FencedCode { content, .. } | BlockKind::IndentedCode { content } = &b.kind
+        {
+            out.push(
+                content
+                    .lines
+                    .iter()
+                    .map(|l| l.slice(text).unwrap_or("?").to_owned())
+                    .collect(),
+            );
+        }
+        out.extend(code_lines(&b.children, text));
+    }
+    out
+}
+
+fn headings(blocks: &[Block], text: &str, out: &mut Vec<String>) {
+    for b in blocks {
+        if let BlockKind::Heading { content, .. } = &b.kind {
+            out.push(content.text(text).unwrap_or_default());
+        }
+        headings(&b.children, text, out);
+    }
+}
+
+fn unescape_html(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&amp;", "&")
+}
+
+fn escape_html(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn spec_code_blocks(html: &str) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(i) = rest.find("<pre><code") {
+        let after = &rest[i..];
+        let inner = &after[after.find('>').expect("pre tag ends") + 1..];
+        let inner = &inner[inner.find('>').expect("code tag ends") + 1..];
+        let end = inner.find("</code></pre>").expect("code block closes");
+        let body = unescape_html(&inner[..end]);
+        out.push(
+            body.strip_suffix('\n')
+                .map_or(Vec::new(), |b| b.split('\n').map(str::to_owned).collect()),
+        );
+        rest = &inner[end..];
+    }
+    out
+}
+
+fn spec_headings(html: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for level in 1..=6 {
+        let (open, close) = (format!("<h{level}>"), format!("</h{level}>"));
+        let mut from = 0;
+        while let Some(k) = html[from..].find(&open) {
+            let start = from + k + open.len();
+            let len = html[start..].find(&close).expect("heading closes");
+            found.push((start, html[start..start + len].to_owned()));
+            from = start + len;
+        }
+    }
+    found.sort();
+    found.into_iter().map(|(_, h)| h).collect()
+}
+
+fn without_inline_syntax(text: &str) -> bool {
+    !text.contains(['\\', '`', '*', '_', '[', ']', '!', '<', '&'])
+        && text
+            .split('\n')
+            .rev()
+            .skip(1)
+            .all(|line| !line.ends_with("  "))
+}
+
+fn rendered_text(text: &str) -> String {
+    let lines: Vec<&str> = text
+        .split('\n')
+        .map(|l| l.trim_matches([' ', '\t']))
+        .collect();
+    escape_html(&lines.join("\n"))
+}
+
+#[test]
+fn commonmark_spec_examples_match_the_spec_leaf_content() {
+    let examples = spec_examples();
+    let html = decode(include_str!("../tests/data/commonmark-0.31.2-html.txt"));
+    assert_eq!(html.len(), examples.len());
+    let mut failures = Vec::new();
+    let mut deviations_seen = 0;
+    let (mut code, mut heads, mut heads_skipped, mut paras, mut paras_skipped) = (0, 0, 0, 0, 0);
+    for (i, (text, html)) in examples.iter().zip(&html).enumerate() {
+        let n = i + 1;
+        if frontmatter::locate(text).is_some() {
+            continue;
+        }
+        crate::build::PARAGRAPH_TEXTS.with(|t| t.borrow_mut().clear());
+        let blocks = parse(text).blocks();
+        let paragraphs = crate::build::PARAGRAPH_TEXTS.with(|t| t.take());
+        let ours = code_lines(&blocks, text);
+        let spec = spec_code_blocks(html);
+        if let Some((_, want)) = CONTENT_DEVIATIONS.iter().find(|(t, _)| t == text) {
+            deviations_seen += 1;
+            if spec != [want.iter().map(|l| (*l).to_owned()).collect::<Vec<_>>()] {
+                failures.push(format!(
+                    "example {n}: the listed spec text is not the spec's: {spec:?}"
+                ));
+            }
+            if ours == spec {
+                failures.push(format!(
+                    "example {n}: code content now matches the spec; drop it from CONTENT_DEVIATIONS"
+                ));
+            }
+        } else if ours != spec {
+            failures.push(format!(
+                "example {n}: {text:?}\n  ours {ours:?}\n  spec {spec:?}"
+            ));
+        }
+        code += spec.len();
+        let mut ours_heads = Vec::new();
+        headings(&blocks, text, &mut ours_heads);
+        let spec_heads = spec_headings(html);
+        if ours_heads.len() != spec_heads.len() {
+            failures.push(format!(
+                "example {n}: {} headings, the spec has {}",
+                ours_heads.len(),
+                spec_heads.len()
+            ));
+        }
+        for (ours, spec) in ours_heads.iter().zip(&spec_heads) {
+            if !without_inline_syntax(ours) {
+                heads_skipped += 1;
+            } else {
+                heads += 1;
+                if rendered_text(ours) != *spec {
+                    failures.push(format!(
+                        "example {n}: heading {ours:?}, the spec renders {spec:?}"
+                    ));
+                }
+            }
+        }
+        for p in &paragraphs {
+            if !without_inline_syntax(p) {
+                paras_skipped += 1;
+                continue;
+            }
+            paras += 1;
+            let body = rendered_text(p.trim_end());
+            let found = ['>', '\n'].iter().any(|before| {
+                html.contains(&format!("{before}{body}<"))
+                    || html.contains(&format!("{before}{body}\n<"))
+            });
+            if !found {
+                failures.push(format!("example {n}: paragraph {p:?} is not in {html:?}"));
+            }
+        }
+    }
+    if deviations_seen != 3 {
+        failures.push(format!(
+            "{deviations_seen} of the 3 spec deviations were seen"
+        ));
+    }
+    println!(
+        "leaf content: {code} code blocks exact; {heads} headings compared, {heads_skipped} skipped for inline syntax; {paras} paragraphs compared, {paras_skipped} skipped for inline syntax"
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
