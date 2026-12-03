@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use proptest::prelude::*;
@@ -593,6 +594,89 @@ fn explore() {
             Verdict::Mismatch(m) => println!("comrak differs: {m}"),
         }
     }
+}
+
+fn soak_config() -> ProptestConfig {
+    ProptestConfig {
+        cases: cases(),
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    }
+}
+
+fn shape(blocks: &[Block]) -> String {
+    blocks
+        .iter()
+        .map(|b| {
+            let kind = match &b.kind {
+                BlockKind::Heading { level, .. } => format!("h{level}"),
+                BlockKind::List { ordered } => {
+                    format!("List({})", if *ordered { "o" } else { "b" })
+                }
+                BlockKind::ListItem(_) => "item".to_owned(),
+                BlockKind::FencedCode { .. } => "fence".to_owned(),
+                BlockKind::IndentedCode { .. } => "indented".to_owned(),
+                BlockKind::DisplayMath { .. } => "math".to_owned(),
+                BlockKind::Frontmatter(_) => "frontmatter".to_owned(),
+                other => format!("{other:?}"),
+            };
+            if b.children.is_empty() {
+                kind
+            } else {
+                format!("{kind}[{}]", shape(&b.children))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn collect_disagreements(
+    strategy: impl Strategy<Value = String>,
+) -> (usize, BTreeMap<String, (usize, String)>) {
+    let found = std::cell::RefCell::new((0, BTreeMap::new()));
+    let mut runner = proptest::test_runner::TestRunner::new(soak_config());
+    runner
+        .run(&strategy, |text| {
+            if pulldown_mismatch(&text).is_some() {
+                let ours = shape(&strip(&parse(&text).blocks()));
+                let theirs = shape(&oracle::blocks(&text));
+                let mut found = found.borrow_mut();
+                found.0 += 1;
+                let entry = found
+                    .1
+                    .entry(format!("ours {ours} | pulldown {theirs}"))
+                    .or_insert((0, text.clone()));
+                entry.0 += 1;
+                if text.len() < entry.1.len() {
+                    entry.1 = text;
+                }
+            }
+            Ok(())
+        })
+        .expect("the collector accepts every case");
+    found.into_inner()
+}
+
+fn report(name: &str, (total, groups): (usize, BTreeMap<String, (usize, String)>)) {
+    println!(
+        "{name}: {total} unrecognised texts in {} signatures",
+        groups.len()
+    );
+    for (signature, (count, example)) in &groups {
+        println!("  {count} x {signature}\n    e.g. {example:?}");
+    }
+}
+
+#[test]
+#[ignore = "the pulldown soak gate; run in release with STRATA_CASES and PROPTEST_RNG_SEED"]
+fn soak_gate_collects_every_unrecognised_disagreement_on_container_mixes() {
+    report("container mixes", collect_disagreements(container_mix()));
+}
+
+#[test]
+#[ignore = "the pulldown soak gate; run in release with STRATA_CASES and PROPTEST_RNG_SEED"]
+fn soak_gate_collects_every_unrecognised_disagreement_on_fragments() {
+    report("fragments", collect_disagreements(fragments()));
 }
 
 proptest! {
