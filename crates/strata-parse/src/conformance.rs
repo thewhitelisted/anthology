@@ -164,7 +164,18 @@ fn spaces_after_empty_item(text: &str) -> bool {
                 && marker[..marker.len() - 1]
                     .bytes()
                     .all(|c| c.is_ascii_digit()));
-        is_marker && !w[1].is_empty() && w[1].trim().is_empty()
+        let rest = match w[1].rfind('>') {
+            Some(q) => {
+                let rest = &w[1][q + 1..];
+                if rest.starts_with(' ') {
+                    &rest[1..]
+                } else {
+                    rest
+                }
+            }
+            None => w[1],
+        };
+        is_marker && !rest.is_empty() && rest.trim().is_empty()
     })
 }
 
@@ -220,9 +231,11 @@ fn tag_line_inside_paragraph(text: &str, blocks: &[Block]) -> bool {
     paragraphs(blocks, &mut spans);
     starts.iter().any(|&s| {
         let rest = after_markers(text, s);
+        let line_end = text[s..].find('\n').map_or(text.len(), |i| s + i);
+        let at = line_end - rest.len();
         rest.starts_with('<')
             && crate::scan::html_start(rest.as_bytes(), 0, true) == Some(crate::scan::Html::Tag)
-            && spans.iter().any(|p| p.start < s && s < p.end)
+            && spans.iter().any(|p| p.start <= at && s < p.end)
     })
 }
 
@@ -276,6 +289,10 @@ fn closer_after_text(text: &str, blocks: &[Block]) -> bool {
 }
 
 pub(crate) fn comrak_verdict(text: &str) -> Verdict {
+    comrak_verdict_with(text, true)
+}
+
+pub(crate) fn comrak_verdict_with(text: &str, consult_pulldown: bool) -> Verdict {
     if frontmatter::locate(text).is_some() {
         return Verdict::Diverge(FRONTMATTER);
     }
@@ -304,6 +321,7 @@ pub(crate) fn comrak_verdict(text: &str) -> Verdict {
     } else if tag_line_inside_paragraph(text, &blocks)
         || (has_tag_line(text)
             && !text.contains("$$")
+            && consult_pulldown
             && matches!(crate::differential::pulldown_verdict(text), Verdict::Agree))
     {
         "comrak: a type-7 HTML line interrupts a lazy paragraph"
