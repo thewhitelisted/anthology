@@ -216,14 +216,38 @@ fn fence_closer_then_tab(text: &str) -> bool {
     })
 }
 
+fn wide_indent_markers(line: &str, need_tab: bool) -> Vec<usize> {
+    let mut found = Vec::new();
+    let mut col = 0;
+    let mut run_start = 0;
+    let mut tab = false;
+    let mut after_marker = false;
+    for (i, c) in line.char_indices() {
+        match c {
+            ' ' => col += 1,
+            '\t' => {
+                tab = true;
+                col += 4 - col % 4;
+            }
+            '>' => {
+                let need = if after_marker { 5 } else { 4 };
+                if col - run_start >= need && (tab || !need_tab) {
+                    found.push(i);
+                }
+                col += 1;
+                run_start = col;
+                tab = false;
+                after_marker = true;
+            }
+            _ => break,
+        }
+    }
+    found
+}
+
 fn tab_indented_quote(text: &str) -> bool {
-    text.split(['\n', '\r']).any(|line| {
-        let lead: String = line
-            .chars()
-            .take_while(|c| matches!(c, ' ' | '\t'))
-            .collect();
-        lead.contains('\t') && columns(&lead) >= 4 && line[lead.len()..].starts_with('>')
-    })
+    text.split(['\n', '\r'])
+        .any(|line| !wide_indent_markers(line, true).is_empty())
 }
 
 fn raw_html(text: &str) -> bool {
@@ -263,10 +287,12 @@ fn without_paragraphs_in(blocks: &[Block], spans: &[crate::Span]) -> Vec<Block> 
     blocks
         .iter()
         .filter(|b| {
-            !(matches!(b.kind, BlockKind::Paragraph | BlockKind::Heading { .. })
-                && spans
-                    .iter()
-                    .any(|s| s.start <= b.span.start && b.span.end <= s.end))
+            !(matches!(
+                b.kind,
+                BlockKind::Paragraph | BlockKind::Heading { .. } | BlockKind::ThematicBreak
+            ) && spans
+                .iter()
+                .any(|s| s.start <= b.span.start && b.span.end <= s.end))
         })
         .map(|b| Block {
             span: b.span,
@@ -282,12 +308,11 @@ fn lazy_line_completes_definition(text: &str, ours: &[Block], theirs: &[Block]) 
     definition_paragraphs(text, theirs, &mut spans);
     let ours = without_paragraphs_in(ours, &spans);
     let theirs = without_paragraphs_in(theirs, &spans);
-    !spans.is_empty()
+    let comrak = crate::conformance::comrak_verdict_with(text, false);
+    (!spans.is_empty()
         && (ours == theirs || same_up_to_span_quirks(text, &ours, &theirs))
-        && !matches!(
-            crate::conformance::comrak_verdict_with(text, false),
-            Verdict::Mismatch(_)
-        )
+        && !matches!(comrak, Verdict::Mismatch(_)))
+        || (lazy_setext_destination(text) && matches!(comrak, Verdict::Agree))
 }
 
 fn partial_tab_start(text: &str, ours: usize, theirs: usize) -> bool {
@@ -302,7 +327,7 @@ fn same_up_to_span_quirks(text: &str, ours: &[Block], theirs: &[Block]) -> bool 
     ours.len() == theirs.len()
         && ours.iter().zip(theirs).all(|(a, b)| {
             let loose = loose_end(a) || a.children.last().is_some_and(loose_end);
-            a.kind == b.kind
+            same_up_to_line_quirks(text, &a.kind, &b.kind)
                 && (a.span.start == b.span.start
                     || partial_tab_start(text, a.span.start, b.span.start))
                 && (a.span.end == b.span.end
@@ -322,16 +347,6 @@ fn marker_garbled(text: &str, blocks: &[Block]) -> bool {
             _ => false,
         };
         bad || marker_garbled(text, &b.children)
-    })
-}
-
-fn columns(lead: &str) -> usize {
-    lead.chars().fold(0, |col, c| {
-        if c == '\t' {
-            col + 4 - col % 4
-        } else {
-            col + 1
-        }
     })
 }
 
@@ -358,7 +373,7 @@ fn with_lines(kind: &BlockKind, lines: &[crate::Span]) -> BlockKind {
 }
 
 fn indented_marker_segment(text: &str, ours: crate::Span, theirs: crate::Span) -> bool {
-    let lead = &text[crate::lines::line_start(text, ours.start)..ours.start];
+    let line_start = crate::lines::line_start(text, ours.start);
     let after = ours.start + 1;
     let after = if text.as_bytes().get(after) == Some(&b' ') {
         after + 1
@@ -366,8 +381,7 @@ fn indented_marker_segment(text: &str, ours: crate::Span, theirs: crate::Span) -
         after
     };
     text.as_bytes().get(ours.start) == Some(&b'>')
-        && lead.bytes().all(|c| c == b' ' || c == b'\t')
-        && columns(lead) >= 4
+        && wide_indent_markers(&text[line_start..], false).contains(&(ours.start - line_start))
         && theirs.start == after.min(ours.end)
         && theirs.end == ours.end
 }
@@ -380,29 +394,37 @@ fn final_tab_line(text: &str, kind: &BlockKind, line: crate::Span) -> bool {
         && whole.bytes().all(|c| c == b' ' || c == b'\t')
 }
 
-fn pulldown_line_quirk(text: &str, ours: &[Block], theirs: &[Block]) -> bool {
-    ours.len() == theirs.len()
-        && ours.iter().zip(theirs).all(|(a, b)| {
-            let lines_match = match (content_lines(&a.kind), content_lines(&b.kind)) {
-                (Some(x), Some(y)) => {
-                    let x = match x.split_last() {
-                        Some((last, rest))
-                            if x.len() == y.len() + 1 && final_tab_line(text, &a.kind, *last) =>
-                        {
-                            rest
-                        }
-                        _ => x,
-                    };
-                    x.len() == y.len()
-                        && x.iter()
-                            .zip(y)
-                            .all(|(l, m)| l == m || indented_marker_segment(text, *l, *m))
-                        && with_lines(&a.kind, y) == b.kind
+fn same_up_to_line_quirks(text: &str, ours: &BlockKind, theirs: &BlockKind) -> bool {
+    match (content_lines(ours), content_lines(theirs)) {
+        (Some(x), Some(y)) => {
+            let x = match x.split_last() {
+                Some((last, rest))
+                    if x.len() == y.len() + 1 && final_tab_line(text, ours, *last) =>
+                {
+                    rest
                 }
-                _ => a.kind == b.kind,
+                _ => x,
             };
-            lines_match && a.span == b.span && pulldown_line_quirk(text, &a.children, &b.children)
-        })
+            x.len() == y.len()
+                && x.iter()
+                    .zip(y)
+                    .all(|(l, m)| l == m || indented_marker_segment(text, *l, *m))
+                && with_lines(ours, y) == *theirs
+        }
+        _ => ours == theirs,
+    }
+}
+
+fn lazy_setext_destination(text: &str) -> bool {
+    let lines: Vec<&str> = text.split('\n').collect();
+    lines.windows(2).any(|w| {
+        let next = w[1]
+            .trim_start_matches([' ', '\t', '>', '-', '*', '+'])
+            .trim();
+        w[0].trim_end().ends_with("]:")
+            && !next.is_empty()
+            && (next.bytes().all(|c| c == b'=') || next.bytes().all(|c| c == b'-'))
+    })
 }
 
 pub(crate) fn cases() -> u32 {
@@ -438,11 +460,9 @@ pub(crate) fn pulldown_verdict(text: &str) -> Verdict {
     } else if fence_closer_then_tab(text) {
         "pulldown: closing fence followed by a tab kept as content"
     } else if same_up_to_span_quirks(text, &ours, &theirs) {
-        "pulldown: span ends over trailing blank lines or starts before a partial tab"
+        "pulldown: span ends over trailing blank lines, starts before a partial tab, a final tab-only fence line dropped, or a > after 4 columns read as a quote marker"
     } else if marker_garbled(text, &theirs) {
         "pulldown: garbled list marker after a quote and tab"
-    } else if pulldown_line_quirk(text, &ours, &theirs) {
-        "pulldown: a final tab-only fence line dropped, or a > after 4 columns read as a quote marker"
     } else if lazy_line_completes_definition(text, &ours, &theirs) {
         "pulldown: lazy setext-like line not taken as a definition destination"
     } else {

@@ -430,6 +430,37 @@ const TRIAGED: &[(&str, Expect, Expect)] = &[
     ),
     ("- [b]: /u\n\n  x\n", Expect::Agree, Expect::Agree),
     ("- a\n\n\n  x\n", Expect::Agree, Expect::Agree),
+    (
+        "- - [b]:\n===\n    ---\n",
+        Expect::Diverge("lazy setext-like"),
+        Expect::Diverge("setext-like line after definitions"),
+    ),
+    (
+        "- [b]:\n===\n \t---\n",
+        Expect::Diverge("lazy setext-like"),
+        Expect::Diverge("setext-like line after definitions"),
+    ),
+    (
+        "  > > x\n  >     >\n> > -\n",
+        Expect::Diverge("after 4 columns read as a quote marker"),
+        Expect::Agree,
+    ),
+    ("  > > x\n  >    >\n> > -\n", Expect::Agree, Expect::Agree),
+    (
+        "---[b]:\n> > - [b]:\n  > \t> $",
+        Expect::Diverge("space then tab before > read as a quote"),
+        Expect::Agree,
+    ),
+    (
+        ">[b]:\n  ===\n>-\n[b]:\n",
+        Expect::Diverge("lazy setext-like"),
+        Expect::Agree,
+    ),
+    (
+        " - - 0. \n\n---\n> a\nlazy\n    >\n> - ",
+        Expect::Diverge("after 4 columns read as a quote marker"),
+        Expect::Agree,
+    ),
 ];
 
 fn check(name: &str, text: &str, verdict: Verdict, expect: &Expect) -> Option<String> {
