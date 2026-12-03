@@ -141,7 +141,7 @@ theorem wrong_accept_all_breaks_events_replay :
     ¬ EventsReplay (normaliseWith { acceptance := .all }) := by
   intro h
   obtain ⟨k, hk, _⟩ := h replaceShadow (noLocate replaceDisk) (touched [[a], [b]]) (by decide)
-    (by decide) (noLocate_sound _) (by decide)
+    (by decide) (noLocate_sound _)
   have hnone : replay (kinds replaceShadow) (normaliseWith { acceptance := .all } replaceShadow
       (noLocate replaceDisk) (touched [[a], [b]])).events = none := by decide
   rw [hnone] at hk
@@ -163,6 +163,27 @@ theorem wrong_keep_vanished_breaks_removed :
     (by decide) rfl (by decide) (by decide) (by decide) (by decide) (by decide)
     (fun y hy => by rw [renameDisk_only_b y hy]; decide)
   revert this
+  decide
+
+def kindShadow : Table := [([d], dir 20), ([d, a], file 10 1)]
+def kindDisk : Table := [([d], file 20 1)]
+
+theorem wrong_ino_identity_breaks_well_formed :
+    ¬ ShadowStaysWellFormed (normaliseWith { kindIdentity := false }) := by
+  intro h
+  have := h kindShadow (noLocate kindDisk) (touched [[d]]) (by decide) (by decide) (noLocate_sound _)
+  revert this
+  decide
+
+def gitLinkShadow : Table := [([a], file 10 1)]
+def gitLinkDisk : Table := [([a], file 10 2), ([gitName], dir 30), ([gitName, b], file 10 2)]
+
+theorem unwanted_witness_leaves_the_shadow_stale :
+    wanted [gitName, b] = false ∧ wanted [] = false ∧
+      find (normalise gitLinkShadow (noLocate gitLinkDisk) (touched [[gitName, b]])).shadow [a]
+        ≠ find (view gitLinkDisk) [a] ∧
+      find (normalise [] (noLocate [([a], file 10 1)]) (touched [[]])).shadow [a]
+        ≠ find (view [([a], file 10 1)]) [a] := by
   decide
 
 end StrataWatch.Examples

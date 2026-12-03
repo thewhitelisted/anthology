@@ -10,3 +10,7 @@ name = "StrataWatch"
 [[lean_exe]]
 name = "strata-model"
 root = "Main"
+
+[[lean_exe]]
+name = "strata-watch-model"
+root = "WatchMain"

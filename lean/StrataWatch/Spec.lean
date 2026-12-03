@@ -36,8 +36,8 @@ def touchedCovers (sh d : Table) (b : Batch) : Bool :=
 def reported (sh d : Table) (b : Batch) : Bool :=
   (diffPaths sh d).all (fun p =>
     b.touched.contains p
-    || b.touched.any (fun a => strictUnder a p && !sameIno (find sh a) (find d a))
-    || b.touched.any (fun t =>
+    || b.touched.any (fun a => wanted a && strictUnder a p && !sameIno (find sh a) (find d a))
+    || b.touched.any (fun t => wanted t &&
         match find sh p with
         | some m => m.kind == .file &&
             ((isKind .file (find sh t) && inoAt sh t == some m.ino) ||
@@ -173,7 +173,7 @@ def OwnWriteThenExternal (N : Normaliser) : Prop :=
       = [Event.changed p .file]
 
 def EventsReplay (N : Normaliser) : Prop :=
-  ∀ sh fs b, shadowWF sh → diskWF fs.entries → LocateSound fs → inodeKinds sh fs.entries →
+  ∀ sh fs b, shadowWF sh → diskWF fs.entries → LocateSound fs →
     ∃ k, replay (kinds sh) (N sh fs b).events = some k ∧
       ∀ p, findK k p = (find (N sh fs b).shadow p).map (·.kind)
 

@@ -85,12 +85,21 @@ structure Variant where
   ctimeCounts : Bool := true
   keepUnchangedQuiet : Bool := true
   dropVanished : Bool := true
+  kindIdentity : Bool := true
 
 def correct : Variant := {}
 
 def sameIno (a b : Option Meta) : Bool :=
   match a, b with
   | some x, some y => x.ino == y.ino
+  | _, _ => false
+
+def sameMeta (v : Variant) (o n : Meta) : Bool :=
+  o.ino == n.ino && (!v.kindIdentity || decide (o.kind = n.kind))
+
+def sameObject (v : Variant) (a b : Option Meta) : Bool :=
+  match a, b with
+  | some x, some y => sameMeta v x y
   | _, _ => false
 
 def isKind (k : Kind) (m : Option Meta) : Bool :=
@@ -102,7 +111,7 @@ def grow (v : Variant) (sh : Table) (fs : Fs) (s : List Path) : List Path :=
   let d := fs.entries
   let anc := if v.ancestors then s.flatMap properAncestors else []
   let dirRule := if v.dirRule then s.flatMap (fun p =>
-      if sameIno (find sh p) (find d p) then []
+      if sameObject v (find sh p) (find d p) then []
       else
         (if isKind .dir (find d p) then (keys d).filter (strictUnder p) else []) ++
         (if isKind .dir (find sh p) then (keys sh).filter (strictUnder p) else []))
@@ -173,7 +182,7 @@ def pathEvents (v : Variant) (sh d : Table) (mv : List (Path × Path)) (p : Path
   let dst := mv.any (fun m => m.2 == p)
   match find sh p, find d p with
   | some o, some n =>
-    if o.ino == n.ino then
+    if sameMeta v o n then
       if n.kind ≠ .dir && (metaDiffers v o n || !v.keepUnchangedQuiet) then [.changed p n.kind] else []
     else if dst then []
     else if src then [.created p n.kind]

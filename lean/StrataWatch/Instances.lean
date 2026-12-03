@@ -66,4 +66,10 @@ theorem correct_on_split_rename :
 theorem correct_on_vanished :
     (normalise renameShadow (noLocate renameDisk) (touched [[a]])).events = [.removed [a] .file] := by decide
 
+theorem correct_on_kind_change :
+    let out := normalise [([d], dir 20), ([d, a], file 10 1)] (noLocate [([d], file 20 1)]) (touched [[d]])
+    out.events.length = 2 ∧ .changed [d] .file ∈ out.events ∧ .removed [d, a] .file ∈ out.events ∧
+      shadowWF out.shadow := by
+  decide
+
 end StrataWatch.Examples
