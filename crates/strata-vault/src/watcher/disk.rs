@@ -217,11 +217,14 @@ impl Spelled<Host> {
             source,
         };
         let real = fs::canonicalize(root).map_err(io_err)?;
-        let file = open(&real, DIR_FLAGS).map_err(io_err)?;
+        let file = open(&real, DIR_FLAGS).map_err(|source| {
+            if source.raw_os_error() == Some(libc::ENOTDIR) {
+                WatchError::NotAFolder(root.to_path_buf())
+            } else {
+                io_err(source)
+            }
+        })?;
         let meta = file.metadata().map_err(io_err)?;
-        if !meta.is_dir() {
-            return Err(WatchError::NotAFolder(root.to_path_buf()));
-        }
         let canonical = getpath(&file).map_err(io_err)?;
         let probe = PathBuf::from(format!("/.vol/{}/{}", meta.dev(), meta.ino()));
         let volfs = open(&probe, DIR_FLAGS)

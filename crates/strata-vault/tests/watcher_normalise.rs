@@ -1233,6 +1233,19 @@ mod spelling {
     }
 
     #[test]
+    fn locate_answers_only_a_path_that_holds_the_inode_under_its_exact_spelling() {
+        let mut disk = fs_of(&[("a.md", file(1)), ("c.md", file(2))]);
+        for (answer, located) in [
+            ("a.md", Some(PathBuf::from("a.md"))),
+            ("A.md", None),
+            ("c.md", None),
+        ] {
+            disk.located = Some([(1, PathBuf::from(answer))].into());
+            assert_eq!(disk.locate(1), located, "by_ino answered {answer}");
+        }
+    }
+
+    #[test]
     fn an_unreadable_folder_does_not_pull_its_old_subtree_into_scope() {
         struct Sealed;
         impl FsView for Sealed {

@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use notify::event::{EventKind, Flag};
-use strata_vault::watcher::disk::DiskView;
+use strata_vault::watcher::disk::{DiskView, Volume};
 use strata_vault::watcher::run::{Raw, classify};
 use strata_vault::watcher::{
     FsView, Kind, Observed, Shadow, Touched, WatchError, WatchEvent, WatchMessage, Watcher,
@@ -441,6 +441,9 @@ fn own_writes_must_name_an_existing_vault_path() {
         own.renamed(Path::new("a.md"), Path::new("missing.md")),
         Err(WatchError::Io { .. })
     ));
+    let not_found = |r: Result<(), WatchError>| matches!(r, Err(WatchError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound);
+    assert!(not_found(own.wrote(Path::new("A.md"))));
+    assert!(not_found(own.renamed(Path::new("a.md"), Path::new("A.md"))));
     for outside in ["../outside.md", ".git/config", ""] {
         assert!(matches!(
             own.renamed(Path::new("a.md"), Path::new(outside)),
@@ -451,6 +454,8 @@ fn own_writes_must_name_an_existing_vault_path() {
             Err(WatchError::NotInVault(_))
         ));
     }
+    drop(own);
+    assert_eq!(shadow_paths(&watcher), ["a.md"]);
 }
 
 fn shadow_paths(watcher: &Watcher) -> Vec<String> {
@@ -691,4 +696,107 @@ fn on_exfat_there_is_no_volfs_and_a_split_rename_is_removed_then_created() {
         ["created b.md"]
     );
     drop(watcher);
+}
+
+fn vault_beside_an_outside_folder() -> (tempfile::TempDir, DiskView) {
+    let dir = scratch();
+    fs::create_dir(dir.path().join("vault")).expect("vault");
+    fs::create_dir(dir.path().join("outside")).expect("outside");
+    fs::write(dir.path().join("outside/y.md"), "y").expect("outside file");
+    let view = DiskView::new(&dir.path().join("vault")).expect("view");
+    let root = view.root();
+    fs::create_dir(root.join("d")).expect("dir");
+    fs::write(root.join("d/x.md"), "x").expect("file");
+    symlink("d/x.md", root.join("link")).expect("file symlink");
+    symlink("d", root.join("into")).expect("folder symlink");
+    symlink("../outside", root.join("out")).expect("outside symlink");
+    (dir, view)
+}
+
+fn ino(path: &Path) -> u64 {
+    fs::symlink_metadata(path).expect("lstat").ino()
+}
+
+#[test]
+fn the_host_resolves_no_path_through_a_symlink() {
+    let (_dir, view) = vault_beside_an_outside_folder();
+    let host = &view.0;
+    assert_eq!(host.real_path(Path::new("d/x.md")), Some("d/x.md".into()));
+    assert_eq!(host.real_path(Path::new("link")), Some("link".into()));
+    assert_eq!(host.real_path(Path::new("into/x.md")), None);
+    assert_eq!(
+        view.list(Path::new("out")),
+        Err(std::io::ErrorKind::NotFound)
+    );
+    assert_eq!(view.observe(Path::new("into/x.md")), Observed::Absent);
+    assert_eq!(view.observe(Path::new("out/y.md")), Observed::Absent);
+    assert!(view.has_volfs());
+    let link = ino(&view.root().join("link"));
+    assert_eq!(host.by_ino(link), Some("link".into()));
+    assert_eq!(view.locate(link), Some("link".into()));
+    let file = ino(&view.root().join("d/x.md"));
+    assert_eq!(view.locate(file), Some("d/x.md".into()));
+}
+
+#[test]
+fn opening_a_fifo_by_path_or_by_inode_does_not_block() {
+    let dir = scratch();
+    let view = DiskView::new(dir.path()).expect("view");
+    let status = Command::new("mkfifo")
+        .arg(view.root().join("pipe"))
+        .status()
+        .expect("mkfifo runs");
+    assert!(status.success());
+    let pipe = ino(&view.root().join("pipe"));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let probe = view.clone();
+    std::thread::spawn(move || {
+        let found = (
+            probe.0.real_path(Path::new("pipe")),
+            probe.0.by_ino(pipe),
+            probe.observe(Path::new("pipe")),
+        );
+        let _receiver_gone = tx.send(found);
+    });
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("the probe returned"),
+        (Some("pipe".into()), Some("pipe".into()), Observed::Absent)
+    );
+}
+
+#[test]
+fn a_file_is_not_a_vault_root() {
+    let dir = scratch();
+    let file = dir.path().join("a.md");
+    fs::write(&file, "a").expect("file");
+    assert!(matches!(DiskView::new(&file), Err(WatchError::NotAFolder(p)) if p == file));
+    assert!(matches!(Watcher::start(&file), Err(WatchError::NotAFolder(p)) if p == file));
+}
+
+#[test]
+fn a_rename_seen_only_at_its_source_on_apfs_is_paired_through_volfs() {
+    let dir = scratch();
+    let view = DiskView::new(dir.path()).expect("view");
+    fs::write(view.root().join("x.md"), "x").expect("file");
+    symlink("x.md", view.root().join("s")).expect("symlink");
+    let mut shadow = Shadow::new();
+    let rescan = Touched {
+        paths: BTreeSet::new(),
+        rescan: [PathBuf::new()].into(),
+    };
+    normalise(&mut shadow, &rescan, &view);
+    fs::rename(view.root().join("x.md"), view.root().join("y.md")).expect("rename file");
+    fs::rename(view.root().join("s"), view.root().join("t")).expect("rename symlink");
+    let sources = Touched {
+        paths: [PathBuf::from("x.md"), PathBuf::from("s")].into(),
+        rescan: BTreeSet::new(),
+    };
+    let mut seen: Vec<String> = normalise(&mut shadow, &sources, &view)
+        .events
+        .iter()
+        .map(render)
+        .collect();
+    seen.sort();
+    assert_eq!(seen, ["renamed s -> t", "renamed x.md -> y.md"]);
 }
