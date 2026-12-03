@@ -85,12 +85,12 @@ def Bld.attach (t : Tree) (lstart : Nat) : Bld → Bld
   | ⟨[], out⟩ => ⟨[], out ++ [t.snap lstart]⟩
   | ⟨n :: ns, out⟩ => ⟨{ n with children := n.children ++ [t] } :: ns, out⟩
 
-def Bld.paragraph (le : Nat) (n : Node) (lines : List PLine) (setext : Option Nat) (bl : Bld) : Bld :=
-  let d := definitionLines (lines.map (·.text))
-  let bl := match bl.stack, lines[d - 1]? with
-    | [], some last => if 0 < d then bl.attach (.mk .defs n.start last.stop []) n.lstart else bl
-    | _, _ => bl
-  match lines.drop d with
+def Bld.defsBlock (n : Node) (lines : List PLine) (d : Nat) (bl : Bld) : Bld :=
+  match bl.stack, lines[d - 1]? with
+  | [], some last => if 0 < d then bl.attach (.mk .defs n.start last.stop []) n.lstart else bl
+  | _, _ => bl
+
+def Bld.paraBlock (le : Nat) (setext : Option Nat) (bl : Bld) : List PLine → Bld
   | [] => bl
   | first :: rest =>
     let stop := match setext with
@@ -100,6 +100,10 @@ def Bld.paragraph (le : Nat) (n : Node) (lines : List PLine) (setext : Option Na
       | some level => .heading level
       | none => .para
     bl.attach (.mk tag first.start stop []) first.lstart
+
+def Bld.paragraph (le : Nat) (n : Node) (lines : List PLine) (setext : Option Nat) (bl : Bld) : Bld :=
+  let d := definitionLines (lines.map (·.text))
+  (bl.defsBlock n lines d).paraBlock le setext (lines.drop d)
 
 def Bld.closeTop (bl : Bld) : Bld :=
   match bl.stack with
@@ -189,7 +193,7 @@ theorem Bld.attach_length (t : Tree) (l : Nat) (bl : Bld) : (bl.attach t l).stac
 
 theorem Bld.paragraph_length (le : Nat) (n : Node) (lines : List PLine) (s : Option Nat) (bl : Bld) :
     (bl.paragraph le n lines s).stack.length = bl.stack.length := by
-  unfold Bld.paragraph
+  unfold Bld.paragraph Bld.paraBlock Bld.defsBlock
   simp only
   split <;> split <;> (try split) <;> (try split) <;> simp [Bld.attach_length]
 

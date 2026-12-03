@@ -7,3 +7,8 @@ import StrataParse.Rules
 import StrataParse.Openers
 import StrataParse.Events
 import StrataParse.Build
+import StrataParse.Tiling
+import StrataParse.Phase
+import StrataParse.BuildInv
+import StrataParse.BuildFits
+import StrataParse.Shape
