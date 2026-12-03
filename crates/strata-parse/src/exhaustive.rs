@@ -551,6 +551,16 @@ const TRIAGED: &[(&str, Expect, Expect)] = &[
         Expect::Diverge("hand-checked"),
     ),
     ("> a\n10) b\n", Expect::Agree, Expect::Agree),
+    (
+        "- \t[b]:\n===\n      -\n<x-y>\n===\n",
+        Expect::Diverge("hand-checked"),
+        Expect::Diverge("hand-checked"),
+    ),
+    (
+        "> a\nlazy\n<a href=\"x\">\r\n\n-\t[b]:\n===\n",
+        Expect::Diverge("hand-checked"),
+        Expect::Diverge("hand-checked"),
+    ),
 ];
 
 fn check(name: &str, text: &str, verdict: Verdict, expect: &Expect) -> Option<String> {
@@ -717,6 +727,16 @@ const SPEC_TREES: &[(&str, &str, &str)] = &[
         "> a\n10) b\n",
         "lazy line and list interruption ruling",
         "BlockQuote Span { start: 0, end: 4 }\n  Paragraph Span { start: 2, end: 4 }\nList { ordered: true } Span { start: 4, end: 10 }\n  item d0 Span { start: 4, end: 7 } None Span { start: 4, end: 10 }\n    Paragraph Span { start: 8, end: 10 }\n",
+    ),
+    (
+        "- \t[b]:\n===\n      -\n<x-y>\n===\n",
+        "LD+T7",
+        "List { ordered: false } Span { start: 0, end: 30 }\n  item d0 Span { start: 0, end: 1 } None Span { start: 0, end: 30 }\n    Paragraph Span { start: 18, end: 30 }\n",
+    ),
+    (
+        "> a\nlazy\n<a href=\"x\">\r\n\n-\t[b]:\n===\n",
+        "LD",
+        "BlockQuote Span { start: 0, end: 23 }\n  Paragraph Span { start: 2, end: 23 }\nList { ordered: false } Span { start: 24, end: 35 }\n  item d0 Span { start: 24, end: 25 } None Span { start: 24, end: 35 }\n",
     ),
 ];
 

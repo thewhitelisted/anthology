@@ -431,6 +431,8 @@ pub(crate) const HAND_CHECKED: &[&str] = &[
     "> a\nlazy\n<a href=\"x\">\r\n -\t[b]:\n===\n",
     "- \t[b]:\n===\n      -\n<x-y>\nx\n",
     "> a\nlazy\n<a href=\"x\">\r\n 10) [b]:\n===\n",
+    "- \t[b]:\n===\n      -\n<x-y>\n===\n",
+    "> a\nlazy\n<a href=\"x\">\r\n\n-\t[b]:\n===\n",
 ];
 
 pub(crate) const HAND_CHECKED_CLASS: &str = "hand-checked against spec 0.31.2: pulldown misses a lazy definition destination and comrak lets a type-7 line interrupt a lazy paragraph";
