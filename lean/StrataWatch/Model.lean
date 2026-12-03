@@ -49,6 +49,7 @@ def dedupNat : List Nat → List Nat
 structure Fs where
   entries : Table
   locate : Option (Nat → Option Path)
+  fold : Name → Name
 
 structure Batch where
   touched : List Path
@@ -87,6 +88,8 @@ structure Variant where
   dropVanished : Bool := true
   kindIdentity : Bool := true
   walkTouched : Bool := true
+  walkEvery : Bool := false
+  spellings : Bool := true
 
 def correct : Variant := {}
 
@@ -123,15 +126,28 @@ def grow (v : Variant) (sh : Table) (fs : Fs) (s : List Path) : List Path :=
       ([find sh p, find d p].filterMap id).flatMap (fun m =>
         if m.kind = .file then keys (sh.filter (fun e => e.2.ino == m.ino)) else []))
     else []
-  dedup ((s ++ anc ++ dirRule ++ locRule ++ sib).filter wanted)
+  let spell := if v.spellings then s.flatMap (fun p =>
+      (keys d).filter (fun q => q != p && q.map fs.fold == p.map fs.fold))
+    else []
+  dedup ((s ++ anc ++ dirRule ++ locRule ++ sib ++ spell).filter wanted)
 
 def under (sh : Table) (fs : Fs) (r : Path) : List Path :=
   (keys fs.entries ++ keys sh).filter (fun p => r.isPrefixOf p)
 
+def maximalTouched (b : Batch) : List Path :=
+  (b.touched.filter wanted).filter (fun t => !(b.touched.any (fun a => wanted a && strictUnder a t)))
+
+def walkRoots (v : Variant) (b : Batch) : List Path :=
+  if v.walkEvery then b.touched.filter wanted else maximalTouched b
+
+def seeded (v : Variant) (sh : Table) (fs : Fs) (b : Batch) (x : Path) : Bool :=
+  wanted x && (b.touched.contains x || b.rescan.contains x ||
+    (((keys fs.entries).contains x || (keys sh).contains x) &&
+      ((v.rescanSeeds && b.rescan.any (fun r => r.isPrefixOf x)) ||
+       (v.walkTouched && (walkRoots v b).any (fun t => t.isPrefixOf x)))))
+
 def seeds (v : Variant) (sh : Table) (fs : Fs) (b : Batch) : List Path :=
-  let rescanned := if v.rescanSeeds then b.rescan.flatMap (under sh fs) else []
-  let walked := if v.walkTouched then (b.touched.filter wanted).flatMap (under sh fs) else []
-  dedup ((b.touched ++ b.rescan ++ rescanned ++ walked).filter wanted)
+  dedup ((b.touched ++ b.rescan ++ keys fs.entries ++ keys sh).filter (seeded v sh fs b))
 
 def fixpoint (f : List Path → List Path) : Nat → List Path → List Path
   | 0, s => s

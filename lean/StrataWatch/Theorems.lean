@@ -28,6 +28,26 @@ theorem wanted_of_diff {sh d : Table} (hsh : shadowWF sh = true) {p : Path}
     · exact hw
     · rw [ite_eq_right hw, hs] at h; exact absurd rfl h
 
+theorem covered_mem_scope {sh : Table} {fs : Fs} {b : Batch} {x : Path} (hsh : shadowWF sh = true)
+    (hd : diskWF fs.entries = true) (hloc : LocateSound fs) (hc : Covered fs b x)
+    (hw : wanted x = true) (hk : x ∈ keys fs.entries ∨ x ∈ keys sh) : x ∈ scope correct sh fs b := by
+  rcases hc with h | ⟨r, hr, hp⟩ | ⟨t, ht, hwt, hp⟩ | ⟨t, ht, hwt, hf, hx⟩
+  · exact touched_mem_scope h hw
+  · exact rescan_mem_scope hr hp hw hk
+  · exact walked_mem_scope ht hwt hp hw hk
+  · by_cases hxt : x = t
+    · subst hxt
+      exact touched_mem_scope ht hw
+    · exact scope_closed hsh hd hloc (mem_grow_spell (touched_mem_scope ht hwt) hx hxt hf.symm hw)
+
+theorem sh_key {sh : Table} {p : Path} {m : Meta} (h : find sh p = some m) {d : Table} :
+    p ∈ keys d ∨ p ∈ keys sh :=
+  Or.inr (mem_keys.2 ⟨m, find_some_mem h⟩)
+
+theorem d_key {d : Table} {p : Path} {m : Meta} (h : find d p = some m) {sh : Table} :
+    p ∈ keys d ∨ p ∈ keys sh :=
+  Or.inl (mem_keys.2 ⟨m, find_some_mem h⟩)
+
 theorem table_sound_touched : TableSoundTouched normalise := by
   intro sh fs b hsh _ _ hcov p
   rw [find_normalise_shadow]
@@ -71,8 +91,9 @@ theorem rename_cand {sh : Table} {fs : Fs} {b : Batch} {p q : Path} {m m' : Meta
   · exact fun x _ h _ => hld x h
 
 theorem rename_emitted : RenameEmitted normalise := by
-  intro sh fs b p q m m' _ _ _ hk htp htq hwp hwq _ hsp hdq hi hdp hlsh hld hsq
-  have hc := rename_cand hk (touched_mem_scope htp hwp) (touched_mem_scope htq hwq) hsp hdq hi hdp
+  intro sh fs b p q m m' hsh hd hloc hk htp htq hwp hwq _ hsp hdq hi hdp hlsh hld hsq
+  have hc := rename_cand hk (covered_mem_scope hsh hd hloc htp hwp (sh_key hsp))
+    (covered_mem_scope hsh hd hloc htq hwq (d_key hdq)) hsp hdq hi hdp
     (inoAt_of_find_none hsq) (fun x h => eq_of_links_singleton hlsh h)
     (fun x h => eq_of_links_singleton hld h)
   have := renamed_of_move (b := b) (mem_moves_of_vacant hc hsq) hsp hdq
@@ -80,9 +101,9 @@ theorem rename_emitted : RenameEmitted normalise := by
   exact ⟨_, this⟩
 
 theorem swap_emitted : SwapEmitted normalise := by
-  intro sh fs b p q m n _ _ _ hk htp htq hwp hwq hpq hsp hsq hdp hdq hlp hlq hldm hldn
-  have hp := touched_mem_scope (sh := sh) (fs := fs) htp hwp
-  have hq := touched_mem_scope (sh := sh) (fs := fs) htq hwq
+  intro sh fs b p q m n hsh hd hloc hk htp htq hwp hwq hpq hsp hsq hdp hdq hlp hlq hldm hldn
+  have hp := covered_mem_scope hsh hd hloc htp hwp (sh_key hsp)
+  have hq := covered_mem_scope hsh hd hloc htq hwq (sh_key hsq)
   have hmn : m.ino ≠ n.ino := by
     intro h
     rw [h, hlq] at hlp
@@ -135,9 +156,9 @@ theorem not_target_of_live {sh d : Table} {s : List Path} {p q x : Path} {i : Na
   exact hc.pd hdp
 
 theorem hard_link_is_created : HardLinkIsCreated normalise := by
-  intro sh fs b p q m _ _ _ hk htq hwq hsp hfile hl hdp hdq hsq
-  have hq := touched_mem_scope (sh := sh) (fs := fs) htq hwq
+  intro sh fs b p q m hsh hd hloc hk htq hwq hsp hfile hl hdp hdq hsq
   obtain ⟨n, hn, hni⟩ := inoAt_eq_some.1 hdq
+  have hq := covered_mem_scope hsh hd hloc htq hwq (d_key hn)
   have hnd : (moves correct sh fs.entries (scope correct sh fs b)).any (fun m => m.2 == q) = false :=
     any_snd_false (fun y hy => not_target_of_live hl hdp hdq hy)
   have he := pathEvent_mem_events (b := b) (e := Event.created q n.kind) hq (by rw [pe_new hsq hn, hnd]; simp)
@@ -243,7 +264,7 @@ theorem own_write_then_external : OwnWriteThenExternal normalise := by
   have hdp' : find (setEntry fs.entries p m') p = some m' := by
     rw [find_setEntry, ite_eq_left rfl, hdp]
     rfl
-  have hp : p ∈ scope correct (recordOwn sh p m) ⟨setEntry fs.entries p m', fs.locate⟩ ⟨[p], []⟩ :=
+  have hp : p ∈ scope correct (recordOwn sh p m) { fs with entries := setEntry fs.entries p m' } ⟨[p], []⟩ :=
     touched_mem_scope (by simp) hw
   rw [normalise_events]
   rw [moves_nil_of_agree]
@@ -259,8 +280,9 @@ theorem own_write_then_external : OwnWriteThenExternal normalise := by
     · exact Or.inl (hagree x (scope_wanted hx) hxp)
 
 theorem vanished_without_locate_is_removed : VanishedWithoutLocateIsRemoved normalise := by
-  intro sh fs b p m _ _ _ htp hwp hsp hdp _ hout
-  have hp := touched_mem_scope (sh := sh) (fs := fs) htp hwp
+  intro sh fs b p m hsh hd hnone htp hwp hsp hdp _ hout
+  have hloc : LocateSound fs := fun f _ _ hf _ => by rw [hnone] at hf; cases hf
+  have hp := covered_mem_scope hsh hd hloc htp hwp (sh_key hsp)
   have hns : (moves correct sh fs.entries (scope correct sh fs b)).any (fun m => m.1 == p) = false := by
     apply any_fst_false
     intro y hy
@@ -277,9 +299,9 @@ theorem mem_links {t : Table} {x : Path} {i : Nat} (hn : (keys t).Nodup) (h : x 
   rw [inoAt_of_find (find_of_mem hn hmem), hino]
 
 theorem replace_is_change : ReplaceIsChange normalise := by
-  intro sh fs b p q m o _ hd _ hk htp htq hwp hwq hpq hsp hsq _ _ hlp hldm hdp hldo
-  have hp := touched_mem_scope (sh := sh) (fs := fs) htp hwp
-  have hq := touched_mem_scope (sh := sh) (fs := fs) htq hwq
+  intro sh fs b p q m o hsh hd hloc hk htp htq hwp hwq hpq hsp hsq hlp hldm hdp hldo
+  have hp := covered_mem_scope hsh hd hloc htp hwp (sh_key hsp)
+  have hq := covered_mem_scope hsh hd hloc htq hwq (sh_key hsq)
   have hnoq : ∀ y, (q, y) ∉ candidates correct sh fs.entries (scope correct sh fs b) := by
     intro y hy
     obtain ⟨j, hc⟩ := cand_spec hy
@@ -326,8 +348,8 @@ theorem filter_flatMap_single {s : List Path} {g : Path → List Event} {P : Eve
   exact flatMap_single hs hp h
 
 theorem same_path_replace_is_changed : SamePathReplaceIsChanged normalise := by
-  intro sh fs b p o n _ _ _ htp hwp hsp hdp hino hlsn hldo
-  have hp := touched_mem_scope (sh := sh) (fs := fs) htp hwp
+  intro sh fs b p o n hsh hd hloc htp hwp hsp hdp hino hlsn hldo
+  have hp := covered_mem_scope hsh hd hloc htp hwp (sh_key hsp)
   have hnsrc : ∀ y, (p, y) ∉ moves correct sh fs.entries (scope correct sh fs b) := by
     intro y hy
     obtain ⟨i, hc⟩ := cand_spec (mem_moves_cand hy)
@@ -587,5 +609,32 @@ theorem shadow_stays_well_formed : ShadowStaysWellFormed normalise := by
         rw [ite_eq_left hqS]
         obtain ⟨n, hn, hndir⟩ := ancestor_mem_keys hdt hdne (mem_keys.2 ⟨m, find_some_mem hdx⟩) hanc
         simp [isKind, hn, hndir]
+
+theorem rename_target_vacated : RenameTargetVacated normalise := by
+  intro sh fs b p q k c _ _ _ h
+  obtain ⟨hm, o, n, _, hn, _⟩ := renamed_mem_events h
+  refine ⟨?_, ?_⟩
+  · rcases moves_closed hm with h1 | ⟨⟨a, r⟩, hor, har⟩
+    · exact Or.inl h1
+    · simp only at har
+      subst har
+      obtain ⟨i, hc⟩ := cand_spec (mem_moves_cand hor)
+      obtain ⟨o', ho', _⟩ := inoAt_eq_some.1 hc.psh
+      obtain ⟨n', hn', _⟩ := inoAt_eq_some.1 hc.qd
+      exact Or.inr ⟨r, _, _, renamed_of_move hor ho' hn'⟩
+  · intro k' hrem
+    obtain ⟨_, hpe⟩ := F_rem (sel_mem (r := (q, k')) hrem rfl)
+    obtain ⟨_, _, hnq, _⟩ := pe_removed_spec hpe
+    rw [hnq] at hn
+    cases hn
+
+theorem walk_collapse (sh : Table) (fs : Fs) (b : Batch) :
+    normaliseWith { walkEvery := true } sh fs b = normalise sh fs b := by
+  have hs : seeds { walkEvery := true } sh fs b = seeds correct sh fs b := by
+    unfold seeds
+    rw [seeded_walkEvery]
+  unfold normalise normaliseWith scope
+  rw [hs]
+  rfl
 
 end StrataWatch

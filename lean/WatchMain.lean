@@ -34,6 +34,13 @@ def parseLocate (s : String) : Option (Option (Nat → Option Path)) :=
   if s = "off" then some none
   else (parseList parseLocated s).map (fun tbl => some (fun i => (tbl.find? (·.1 == i)).map (·.2)))
 
+def parseFold (s : String) : Option (Nat → Nat) :=
+  (parseList parsePair s).map (fun tbl n => ((tbl.find? (·.1 == n)).map (·.2)).getD n)
+where
+  parsePair (s : String) : Option (Nat × Nat) := do
+    let [i, j] := s.splitOn ">" | none
+    pure (← i.toNat?, ← j.toNat?)
+
 def showEntry (e : Path × Meta) : String :=
   showPath e.1 ++ ":" ++ toString e.2.ino ++ ":" ++ showKind e.2.kind ++ ":" ++
     toString e.2.stamp ++ ":" ++ toString e.2.cstamp
@@ -56,7 +63,8 @@ def variants : List (String × Variant) :=
    ("acceptVacantOnly", { acceptance := .vacantOnly }), ("foldReplace", { foldReplace := false }),
    ("ctimeCounts", { ctimeCounts := false }), ("keepUnchangedQuiet", { keepUnchangedQuiet := false }),
    ("dropVanished", { dropVanished := false }), ("kindIdentity", { kindIdentity := false }),
-   ("walkTouched", { walkTouched := false })]
+   ("walkTouched", { walkTouched := false }), ("spellings", { spellings := false }),
+   ("walkEvery", { walkEvery := true })]
 
 def sorted (l : List String) : List String := l.mergeSort (fun a b => !(decide (b < a)))
 
@@ -64,14 +72,15 @@ def fingerprint (o : Out) : List String × List String :=
   (sorted (o.events.map showEvent), sorted (o.shadow.map showEntry))
 
 def runLine (line : String) : Option String := do
-  let [sh, d, loc, t, r] := line.splitOn " | " | none
+  let [sh, d, loc, t, r, f] := line.splitOn " | " | none
   let sh ← parseList parseEntry sh
   let d ← parseList parseEntry d
   let loc ← parseLocate loc
   let t ← parseList parsePath t
   let r ← parseList parsePath r
-  let out := normalise sh ⟨d, loc⟩ ⟨t, r⟩
-  let differing := variants.filter (fun v => fingerprint (normaliseWith v.2 sh ⟨d, loc⟩ ⟨t, r⟩) != fingerprint out)
+  let f ← parseFold f
+  let out := normalise sh ⟨d, loc, f⟩ ⟨t, r⟩
+  let differing := variants.filter (fun v => fingerprint (normaliseWith v.2 sh ⟨d, loc, f⟩ ⟨t, r⟩) != fingerprint out)
   pure (showList showEvent out.events ++ " | " ++ showList showEntry out.shadow ++ " | " ++
     showList id (differing.map (·.1)))
 

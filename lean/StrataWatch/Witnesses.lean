@@ -6,7 +6,7 @@ theorem noLocate_sound (t : Table) : LocateSound (noLocate t) := by
   intro f i q h
   cases h
 
-def renameLocate : Fs := ⟨renameDisk, some (fun i => if i = 10 then some [b] else none)⟩
+def renameLocate : Fs := ⟨renameDisk, some (fun i => if i = 10 then some [b] else none), id⟩
 
 theorem renameLocate_sound : LocateSound renameLocate := by
   intro f i q hf hq
@@ -107,9 +107,58 @@ theorem sat_same_path_replace_is_changed :
   decide
 
 theorem sat_folder_expansion :
-    shadowWF dirShadow ∧ diskWF dirDisk ∧ inodeKinds dirShadow dirDisk ∧ find dirShadow [e] = none ∧
-      find dirShadow [d, x, b] = some (file 11 1) ∧ links dirShadow 11 = [[d, x, b]] ∧
-      links dirDisk 11 = [[e, x, b]] := by
+    shadowWF dirShadow ∧ diskWF dirDisk ∧ LocateSound (noLocate dirDisk) ∧
+      inodeKinds dirShadow dirDisk ∧ find dirShadow [e] = none ∧
+      Event.renamed [d] [e] .dir false ∈
+        (normalise dirShadow (noLocate dirDisk) (touched [[d], [e]])).events ∧
+      [x, b] ≠ [] ∧ wanted ([d] ++ [x, b]) ∧ wanted ([e] ++ [x, b]) ∧
+      find dirShadow ([d] ++ [x, b]) = some (file 11 1) ∧ links dirShadow 11 = [[d] ++ [x, b]] ∧
+      links dirDisk 11 = [[e] ++ [x, b]] :=
+  ⟨by decide, by decide, noLocate_sound _, by decide⟩
+
+theorem sat_rename_emitted_by_rescan :
+    shadowWF renameShadow ∧ diskWF renameDisk ∧ LocateSound (noLocate renameDisk) ∧
+      inodeKinds renameShadow renameDisk ∧
+      Covered (noLocate renameDisk) ⟨[], [[]]⟩ [a] ∧ Covered (noLocate renameDisk) ⟨[], [[]]⟩ [b] ∧
+      [a] ∉ (⟨[], [[]]⟩ : Batch).touched ∧ [b] ∉ (⟨[], [[]]⟩ : Batch).touched ∧
+      wanted [a] ∧ wanted [b] ∧ [a] ≠ [b] ∧
+      find renameShadow [a] = some (file 10 1) ∧ find renameDisk [b] = some (file 10 1 2) ∧
+      inoAt renameDisk [a] ≠ some 10 ∧
+      links renameShadow 10 = [[a]] ∧ links renameDisk 10 = [[b]] ∧ find renameShadow [b] = none :=
+  ⟨by decide, by decide, noLocate_sound _, by decide⟩
+
+theorem sat_rename_emitted_by_spelling :
+    shadowWF caseShadow ∧ diskWF caseDisk ∧ LocateSound (folded caseDisk) ∧
+      inodeKinds caseShadow caseDisk ∧
+      Covered (folded caseDisk) (touched [[D]]) [D] ∧ Covered (folded caseDisk) (touched [[D]]) [d] ∧
+      [d] ∉ (touched [[D]]).touched ∧
+      wanted [D] ∧ wanted [d] ∧ [D] ≠ [d] ∧
+      find caseShadow [D] = some (dir 20) ∧ find caseDisk [d] = some (dir 20) ∧
+      inoAt caseDisk [D] ≠ some 20 ∧
+      links caseShadow 20 = [[D]] ∧ links caseDisk 20 = [[d]] ∧ find caseShadow [d] = none :=
+  ⟨by decide, by decide, (fun _ _ _ h _ => by cases h), by decide⟩
+
+theorem sat_rename_target_vacated :
+    shadowWF chainShadow ∧ diskWF chainDisk ∧ LocateSound (noLocate chainDisk) ∧
+      Event.renamed [a] [b] .file false ∈
+        (normalise chainShadow (noLocate chainDisk) (touched [[a], [b], [c]])).events ∧
+      find chainShadow [b] ≠ none ∧
+      shadowWF renameShadow ∧ diskWF renameDisk ∧
+      Event.renamed [a] [b] .file false ∈
+        (normalise renameShadow (noLocate renameDisk) (touched [[a], [b]])).events :=
+  ⟨by decide, by decide, noLocate_sound _, by decide⟩
+
+theorem sat_replace_is_change_dir :
+    shadowWF overShadow ∧ diskWF overDisk ∧ inodeKinds overShadow overDisk ∧
+      find overShadow [d] = some (dir 20) ∧ find overShadow [e] = some (dir 21) ∧
+      links overShadow 20 = [[d]] ∧ links overDisk 20 = [[e]] ∧ find overDisk [d] = none ∧
+      links overDisk 21 = [] := by
+  decide
+
+theorem sat_walk_collapse :
+    maximalTouched (touched [[d], [d, a], [e]]) ≠ (touched [[d], [d, a], [e]]).touched.filter wanted ∧
+      (normalise backShadow (noLocate backDisk) (touched [[d], [d, a]])).events =
+        [.created [d, a] .file] := by
   decide
 
 theorem sat_quiescent :

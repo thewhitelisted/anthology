@@ -10,9 +10,6 @@ theorem wrong_keep_vanished_breaks_table_sound_touched :
   revert this
   decide
 
-def backShadow : Table := [([d], dir 20)]
-def backDisk : Table := [([d], dir 20), ([d, a], file 10 1)]
-
 theorem wrong_walk_only_on_inode_change_breaks_table_sound_reported :
     ¬ TableSoundReported (normaliseWith { walkTouched := false }) := by
   intro h
@@ -86,7 +83,7 @@ theorem wrong_accept_all_breaks_replace_is_change :
   have := h replaceShadow (noLocate replaceDisk) (touched [[a], [b]]) [a] [b] (file 10 1)
     (file 11 1) (by decide) (by decide) (noLocate_sound _) (by decide) (by decide) (by decide)
     (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-    (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide)
   revert this
   decide
 
@@ -106,7 +103,7 @@ theorem wrong_no_fold_breaks_same_path_replace :
   revert this
   decide
 
-def dirLocate : Fs := ⟨dirDisk, some (fun i => if i = 20 then some [e] else none)⟩
+def dirLocate : Fs := ⟨dirDisk, some (fun i => if i = 20 then some [e] else none), id⟩
 
 theorem dirLocate_sound : LocateSound dirLocate := by
   intro f i q hf hq
@@ -199,6 +196,38 @@ theorem unwanted_witness_leaves_the_shadow_stale :
         ≠ find (view gitLinkDisk) [a] ∧
       find (normalise [] (noLocate [([a], file 10 1)]) (touched [[]])).shadow [a]
         ≠ find (view [([a], file 10 1)]) [a] := by
+  decide
+
+theorem wrong_no_spellings_breaks_rename_emitted :
+    ¬ RenameEmitted (normaliseWith { spellings := false }) := by
+  intro h
+  have := h caseShadow (folded caseDisk) (touched [[D]]) [D] [d] (dir 20) (dir 20) (by decide)
+    (by decide) (fun _ _ _ hf _ => by cases hf) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide)
+  revert this
+  decide
+
+theorem wrong_accept_all_breaks_rename_target_vacated :
+    ¬ RenameTargetVacated (normaliseWith { acceptance := .all }) := by
+  intro h
+  have hev : (normaliseWith { acceptance := .all } replaceShadow (noLocate replaceDisk)
+      (touched [[a], [b]])).events = [.renamed [a] [b] .file false] := by decide
+  have := (h replaceShadow (noLocate replaceDisk) (touched [[a], [b]]) [a] [b] .file false
+    (by decide) (by decide) (noLocate_sound _) (by rw [hev]; exact List.mem_singleton_self _)).1
+  rcases this with h1 | ⟨r, k', c', hr⟩
+  · revert h1
+    decide
+  · rw [hev, List.mem_singleton] at hr
+    injection hr with h1
+    exact absurd h1 (by decide)
+
+theorem wrong_no_walk_breaks_walk_collapse :
+    normaliseWith { walkEvery := true, walkTouched := false } backShadow (noLocate backDisk)
+      (touched [[d]]) ≠ normalise backShadow (noLocate backDisk) (touched [[d]]) := by
+  intro h
+  have := congrArg Out.events h
+  revert this
   decide
 
 end StrataWatch.Examples

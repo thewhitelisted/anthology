@@ -8,15 +8,20 @@ def c : Name := 3
 def d : Name := 4
 def e : Name := 5
 def x : Name := 6
+def D : Name := 7
+
+def caseFold (n : Name) : Name := if n = D then d else n
 
 def file (ino stamp : Nat) (cstamp : Nat := stamp) : Meta := ⟨ino, .file, stamp, cstamp⟩
 def dir (ino : Nat) : Meta := ⟨ino, .dir, 0, 0⟩
 def link (ino : Nat) : Meta := ⟨ino, .symlink, 0, 0⟩
 
-def noLocate (t : Table) : Fs := ⟨t, none⟩
+def noLocate (t : Table) : Fs := ⟨t, none, id⟩
+
+def folded (t : Table) : Fs := ⟨t, none, caseFold⟩
 
 def locateIn (t : Table) : Fs :=
-  ⟨t, some (fun i => (t.find? (fun en => en.2.ino == i)).map (·.1))⟩
+  ⟨t, some (fun i => (t.find? (fun en => en.2.ino == i)).map (·.1)), id⟩
 
 def touched (ps : List Path) : Batch := ⟨ps, []⟩
 
@@ -42,6 +47,18 @@ def saveShadow : Table := [([a], file 10 1)]
 def saveDisk : Table := [([a], file 12 2)]
 
 def gitDisk : Table := [([gitName], dir 30), ([gitName, a], file 31 1), ([a], file 10 1)]
+
+def caseShadow : Table := [([D], dir 20), ([D, a], file 10 1)]
+def caseDisk : Table := [([d], dir 20), ([d, a], file 10 1)]
+
+def overShadow : Table := [([d], dir 20), ([d, a], file 10 1), ([e], dir 21)]
+def overDisk : Table := [([e], dir 20), ([e, a], file 10 1)]
+
+def chainShadow : Table := [([a], file 10 1), ([b], file 11 1)]
+def chainDisk : Table := [([b], file 10 1 2), ([c], file 11 1 2)]
+
+def backShadow : Table := [([d], dir 20)]
+def backDisk : Table := [([d], dir 20), ([d, a], file 10 1)]
 
 def symDisk : Table := [([a], link 40), ([b], dir 41), ([b, c], file 42 1)]
 

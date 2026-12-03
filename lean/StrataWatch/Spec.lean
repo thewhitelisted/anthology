@@ -53,6 +53,16 @@ def SameTable (a b : Table) : Prop := ∀ p, find a p = find b p
 
 abbrev Normaliser := Table → Fs → Batch → Out
 
+def Covered (fs : Fs) (b : Batch) (x : Path) : Prop :=
+  x ∈ b.touched ∨ (∃ r ∈ b.rescan, r.isPrefixOf x = true) ∨
+    (∃ t ∈ b.touched, wanted t = true ∧ t.isPrefixOf x = true) ∨
+    (∃ t ∈ b.touched, wanted t = true ∧ t.map fs.fold = x.map fs.fold ∧ x ∈ keys fs.entries)
+
+instance (fs : Fs) (b : Batch) (x : Path) : Decidable (Covered fs b x) :=
+  inferInstanceAs (Decidable (x ∈ b.touched ∨ (∃ r ∈ b.rescan, r.isPrefixOf x = true) ∨
+    (∃ t ∈ b.touched, wanted t = true ∧ t.isPrefixOf x = true) ∨
+    (∃ t ∈ b.touched, wanted t = true ∧ t.map fs.fold = x.map fs.fold ∧ x ∈ keys fs.entries)))
+
 def preSubject : Event → Option Path
   | .removed p _ => some p
   | .renamed p _ _ _ => some p
@@ -87,7 +97,7 @@ def RescanComplete (N : Normaliser) : Prop :=
 def RenameEmitted (N : Normaliser) : Prop :=
   ∀ sh fs b p q m m', shadowWF sh → diskWF fs.entries → LocateSound fs →
     inodeKinds sh fs.entries →
-    p ∈ b.touched → q ∈ b.touched → wanted p → wanted q → p ≠ q →
+    Covered fs b p → Covered fs b q → wanted p → wanted q → p ≠ q →
     find sh p = some m → find fs.entries q = some m' → m'.ino = m.ino →
     inoAt fs.entries p ≠ some m.ino →
     links sh m.ino = [p] → links fs.entries m.ino = [q] →
@@ -97,7 +107,7 @@ def RenameEmitted (N : Normaliser) : Prop :=
 def SwapEmitted (N : Normaliser) : Prop :=
   ∀ sh fs b p q m n, shadowWF sh → diskWF fs.entries → LocateSound fs →
     inodeKinds sh fs.entries →
-    p ∈ b.touched → q ∈ b.touched → wanted p → wanted q → p ≠ q →
+    Covered fs b p → Covered fs b q → wanted p → wanted q → p ≠ q →
     find sh p = some m → find sh q = some n →
     inoAt fs.entries p = some n.ino → inoAt fs.entries q = some m.ino →
     links sh m.ino = [p] → links sh n.ino = [q] →
@@ -113,7 +123,7 @@ def NoRenameFromLiveLink (N : Normaliser) : Prop :=
 def HardLinkIsCreated (N : Normaliser) : Prop :=
   ∀ sh fs b p q m, shadowWF sh → diskWF fs.entries → LocateSound fs →
     inodeKinds sh fs.entries →
-    q ∈ b.touched → wanted q → find sh p = some m → m.kind = .file → links sh m.ino = [p] →
+    Covered fs b q → wanted q → find sh p = some m → m.kind = .file → links sh m.ino = [p] →
     inoAt fs.entries p = some m.ino → inoAt fs.entries q = some m.ino →
     find sh q = none →
     Event.created q .file ∈ (N sh fs b).events
@@ -121,13 +131,19 @@ def HardLinkIsCreated (N : Normaliser) : Prop :=
 def ReplaceIsChange (N : Normaliser) : Prop :=
   ∀ sh fs b p q m o, shadowWF sh → diskWF fs.entries → LocateSound fs →
     inodeKinds sh fs.entries →
-    p ∈ b.touched → q ∈ b.touched → wanted p → wanted q → p ≠ q →
-    find sh p = some m → find sh q = some o → o.kind = m.kind → o.kind ≠ .dir →
+    Covered fs b p → Covered fs b q → wanted p → wanted q → p ≠ q →
+    find sh p = some m → find sh q = some o →
     links sh m.ino = [p] → links fs.entries m.ino = [q] → find fs.entries p = none →
     links fs.entries o.ino = [] →
     Event.changed q m.kind ∈ (N sh fs b).events ∧
     Event.removed p m.kind ∈ (N sh fs b).events ∧
     ∀ c, Event.renamed p q m.kind c ∉ (N sh fs b).events
+
+def RenameTargetVacated (N : Normaliser) : Prop :=
+  ∀ sh fs b p q k c, shadowWF sh → diskWF fs.entries → LocateSound fs →
+    Event.renamed p q k c ∈ (N sh fs b).events →
+    (find sh q = none ∨ ∃ r k' c', Event.renamed q r k' c' ∈ (N sh fs b).events) ∧
+    ∀ k', Event.removed q k' ∉ (N sh fs b).events
 
 def NetEffect (N : Normaliser) : Prop :=
   ∀ sh fs b p, shadowWF sh → diskWF fs.entries → LocateSound fs →
@@ -137,7 +153,7 @@ def NetEffect (N : Normaliser) : Prop :=
 
 def SamePathReplaceIsChanged (N : Normaliser) : Prop :=
   ∀ sh fs b p o n, shadowWF sh → diskWF fs.entries → LocateSound fs →
-    p ∈ b.touched → wanted p → find sh p = some o → find fs.entries p = some n → o.ino ≠ n.ino →
+    Covered fs b p → wanted p → find sh p = some o → find fs.entries p = some n → o.ino ≠ n.ino →
     links sh n.ino = [] → links fs.entries o.ino = [] →
     (N sh fs b).events.filter (fun e => preSubject e == some p || postSubject e == some p)
       = [Event.changed p n.kind]
@@ -169,7 +185,7 @@ def OwnWriteThenExternal (N : Normaliser) : Prop :=
     agreeExcept sh fs.entries p →
     find fs.entries p = some m → links fs.entries m.ino = [p] → m.kind = .file →
     m'.ino = m.ino → m'.kind = .file → (m'.stamp ≠ m.stamp ∨ m'.cstamp ≠ m.cstamp) →
-    (N (recordOwn sh p m) ⟨setEntry fs.entries p m', fs.locate⟩ ⟨[p], []⟩).events
+    (N (recordOwn sh p m) { fs with entries := setEntry fs.entries p m' } ⟨[p], []⟩).events
       = [Event.changed p .file]
 
 def EventsReplay (N : Normaliser) : Prop :=
@@ -187,7 +203,7 @@ def SplitRenameLocated (N : Normaliser) : Prop :=
 
 def VanishedWithoutLocateIsRemoved (N : Normaliser) : Prop :=
   ∀ sh fs b p m, shadowWF sh → diskWF fs.entries → fs.locate = none →
-    p ∈ b.touched → wanted p → find sh p = some m → find fs.entries p = none →
+    Covered fs b p → wanted p → find sh p = some m → find fs.entries p = none →
     links sh m.ino = [p] →
     (∀ x, inoAt fs.entries x = some m.ino → x ∉ scope correct sh fs b) →
     Event.removed p m.kind ∈ (N sh fs b).events

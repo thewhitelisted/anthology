@@ -112,26 +112,77 @@ theorem mem_under {sh : Table} {fs : Fs} {r x : Path} :
     x ∈ under sh fs r ↔ (x ∈ keys fs.entries ∨ x ∈ keys sh) ∧ r.isPrefixOf x = true := by
   simp only [under, List.mem_filter, List.mem_append]
 
+theorem walk_prefix_aux (b : Batch) (x t : Path) (ht : t ∈ b.touched) (hw : wanted t = true)
+    (hx : t.isPrefixOf x = true) : ∃ m ∈ maximalTouched b, m.isPrefixOf x = true := by
+  by_cases hm : b.touched.any (fun a => wanted a && strictUnder a t) = true
+  · obtain ⟨a, ha, hwa⟩ := List.any_eq_true.1 hm
+    simp only [Bool.and_eq_true, strictUnder, decide_eq_true_eq, List.isPrefixOf_iff_prefix] at hwa
+    rw [List.isPrefixOf_iff_prefix] at hx
+    have hxa : a.isPrefixOf x = true := List.isPrefixOf_iff_prefix.2 (hwa.2.2.trans hx)
+    have : a.length < t.length := hwa.2.1
+    exact walk_prefix_aux b x a ha hwa.1 hxa
+  · refine ⟨t, ?_, hx⟩
+    simp only [maximalTouched, List.mem_filter, ht, hw, true_and]
+    simpa using hm
+termination_by t.length
+
+theorem walk_prefix {b : Batch} {x : Path} :
+    (∃ t ∈ b.touched, wanted t = true ∧ t.isPrefixOf x = true) ↔
+      ∃ m ∈ maximalTouched b, m.isPrefixOf x = true := by
+  constructor
+  · rintro ⟨t, ht, hw, hx⟩
+    exact walk_prefix_aux b x t ht hw hx
+  · rintro ⟨m, hm, hx⟩
+    simp only [maximalTouched, List.mem_filter] at hm
+    exact ⟨m, hm.1.1, hm.1.2, hx⟩
+
+theorem seeded_walkEvery (sh : Table) (fs : Fs) (b : Batch) :
+    seeded { walkEvery := true } sh fs b = seeded correct sh fs b := by
+  funext x
+  have h : (b.touched.filter wanted).any (fun t => t.isPrefixOf x) =
+      (maximalTouched b).any (fun t => t.isPrefixOf x) := by
+    apply Bool.eq_iff_iff.2
+    simp only [List.any_eq_true, List.mem_filter]
+    constructor
+    · rintro ⟨t, ⟨ht, hw⟩, hx⟩
+      exact walk_prefix.1 ⟨t, ht, hw, hx⟩
+    · intro hm
+      obtain ⟨t, ht, hw, hx⟩ := walk_prefix.2 hm
+      exact ⟨t, ⟨ht, hw⟩, hx⟩
+  simp only [seeded, walkRoots, correct, ite_true, h]
+  rfl
+
 theorem mem_seeds {sh : Table} {fs : Fs} {b : Batch} {x : Path} :
     x ∈ seeds correct sh fs b ↔ wanted x = true ∧
       (x ∈ b.touched ∨ x ∈ b.rescan ∨ (∃ r ∈ b.rescan, x ∈ under sh fs r) ∨
         ∃ t ∈ b.touched, wanted t = true ∧ x ∈ under sh fs t) := by
-  have h1 : correct.rescanSeeds = true := rfl
-  have h2 : correct.walkTouched = true := rfl
-  simp only [seeds, h1, h2, ite_true, mem_dedup, List.mem_filter, List.mem_append, List.mem_flatMap]
+  have hwr : walkRoots correct b = maximalTouched b := rfl
+  simp only [seeds, mem_dedup, List.mem_filter, seeded, hwr, Bool.and_eq_true, Bool.or_eq_true,
+    List.contains_iff_mem, List.any_eq_true, List.mem_append, mem_under]
+  have hr : correct.rescanSeeds = true := rfl
+  have hw : correct.walkTouched = true := rfl
+  rw [hr, hw]
+  simp only [true_and]
   constructor
-  · rintro ⟨h, hw⟩
-    refine ⟨hw, ?_⟩
-    rcases h with ((h | h) | ⟨r, hr, hx⟩) | ⟨t, ⟨ht, hwt⟩, hx⟩
+  · rintro ⟨_, hwx, h⟩
+    refine ⟨hwx, ?_⟩
+    rcases h with (h | h) | ⟨hk, ⟨r, hr, hp⟩ | hm⟩
     · exact Or.inl h
     · exact Or.inr (Or.inl h)
-    · exact Or.inr (Or.inr (Or.inl ⟨r, hr, hx⟩))
-    · exact Or.inr (Or.inr (Or.inr ⟨t, ht, hwt, hx⟩))
-  · rintro ⟨hw, h | h | ⟨r, hr, hx⟩ | ⟨t, ht, hwt, hx⟩⟩
-    · exact ⟨Or.inl (Or.inl (Or.inl h)), hw⟩
-    · exact ⟨Or.inl (Or.inl (Or.inr h)), hw⟩
-    · exact ⟨Or.inl (Or.inr ⟨r, hr, hx⟩), hw⟩
-    · exact ⟨Or.inr ⟨t, ⟨ht, hwt⟩, hx⟩, hw⟩
+    · exact Or.inr (Or.inr (Or.inl ⟨r, hr, hk, hp⟩))
+    · obtain ⟨t, ht, hwt, hp⟩ := walk_prefix.2 hm
+      exact Or.inr (Or.inr (Or.inr ⟨t, ht, hwt, hk, hp⟩))
+  · rintro ⟨hwx, h | h | ⟨r, hr, hk, hp⟩ | ⟨t, ht, hwt, hk, hp⟩⟩
+    · exact ⟨Or.inl (Or.inl (Or.inl h)), hwx, Or.inl (Or.inl h)⟩
+    · exact ⟨Or.inl (Or.inl (Or.inr h)), hwx, Or.inl (Or.inr h)⟩
+    · refine ⟨?_, hwx, Or.inr ⟨hk, Or.inl ⟨r, hr, hp⟩⟩⟩
+      rcases hk with hk | hk
+      · exact Or.inl (Or.inr hk)
+      · exact Or.inr hk
+    · refine ⟨?_, hwx, Or.inr ⟨hk, Or.inr (walk_prefix.1 ⟨t, ht, hwt, hp⟩)⟩⟩
+      rcases hk with hk | hk
+      · exact Or.inl (Or.inr hk)
+      · exact Or.inr hk
 
 theorem grow_eq (sh : Table) (fs : Fs) (s : List Path) :
     grow correct sh fs s = dedup ((s ++ s.flatMap properAncestors ++
@@ -148,7 +199,9 @@ theorem grow_eq (sh : Table) (fs : Fs) (s : List Path) :
           | none => none)) ++
       s.flatMap (fun p =>
         ([find sh p, find fs.entries p].filterMap id).flatMap (fun m =>
-          if m.kind = .file then keys (sh.filter (fun e => e.2.ino == m.ino)) else []))).filter wanted) := by
+          if m.kind = .file then keys (sh.filter (fun e => e.2.ino == m.ino)) else [])) ++
+      s.flatMap (fun p =>
+        (keys fs.entries).filter (fun q => q != p && q.map fs.fold == p.map fs.fold))).filter wanted) := by
   simp only [grow, correct]
   rfl
 
@@ -168,6 +221,7 @@ theorem mem_grow_dir {sh : Table} {fs : Fs} {s : List Path} {p x : Path} (hp : p
   refine ⟨?_, hw⟩
   apply List.mem_append_left
   apply List.mem_append_left
+  apply List.mem_append_left
   apply List.mem_append_right
   exact List.mem_flatMap.2 ⟨p, hp, by simp [hs, hdir, hx, hu]⟩
 
@@ -177,6 +231,7 @@ theorem mem_grow_dir_disk {sh : Table} {fs : Fs} {s : List Path} {p x : Path} (h
     (hu : strictUnder p x = true) (hw : wanted x = true) : x ∈ grow correct sh fs s := by
   rw [grow_eq, mem_dedup, List.mem_filter]
   refine ⟨?_, hw⟩
+  apply List.mem_append_left
   apply List.mem_append_left
   apply List.mem_append_left
   apply List.mem_append_right
@@ -192,6 +247,7 @@ theorem mem_grow_loc {sh : Table} {fs : Fs} {s : List Path} {p x : Path} {m : Me
     simp only [List.any_eq_false, beq_iff_eq]
     exact hheld
   apply List.mem_append_left
+  apply List.mem_append_left
   apply List.mem_append_right
   rw [hf]
   exact List.mem_filterMap.2 ⟨p, hp, by simp [hm, this, hx]⟩
@@ -203,7 +259,7 @@ theorem grow_cases {sh : Table} {fs : Fs} {s : List Path} {x : Path}
   rw [grow_eq, mem_dedup, List.mem_filter] at hx
   have hx := hx.1
   simp only [List.mem_append, List.mem_flatMap] at hx
-  rcases hx with ((((h | h) | h) | h) | h)
+  rcases hx with (((((h | h) | h) | h) | h) | h)
   · exact Or.inl h
   · exact Or.inr (Or.inl h)
   · obtain ⟨p, _, hp⟩ := h
@@ -233,6 +289,8 @@ theorem grow_cases {sh : Table} {fs : Fs} {s : List Path} {x : Path}
     split at hm
     · exact Or.inr (Or.inr (Or.inr (Or.inl (List.map_subset _ (List.filter_sublist).subset hm))))
     · simp at hm
+  · obtain ⟨p, _, hp⟩ := h
+    exact Or.inr (Or.inr (Or.inl (List.mem_filter.1 hp).1))
 
 theorem seeds_props {sh : Table} {fs : Fs} {b : Batch} :
     (seeds correct sh fs b).Nodup ∧ ∀ x ∈ seeds correct sh fs b, wanted x = true := by
@@ -348,6 +406,7 @@ theorem mem_grow_anc {sh : Table} {fs : Fs} {s : List Path} {x y : Path} (hy : y
   apply List.mem_append_left
   apply List.mem_append_left
   apply List.mem_append_left
+  apply List.mem_append_left
   apply List.mem_append_right
   exact List.mem_flatMap.2 ⟨y, hy, hx⟩
 
@@ -357,6 +416,7 @@ theorem mem_grow_sib {sh : Table} {fs : Fs} {s : List Path} {p x : Path} {m m' :
     x ∈ grow correct sh fs s := by
   rw [grow_eq, mem_dedup, List.mem_filter]
   refine ⟨?_, hw⟩
+  apply List.mem_append_left
   apply List.mem_append_right
   refine List.mem_flatMap.2 ⟨p, hp, List.mem_flatMap.2 ⟨m, ?_, ?_⟩⟩
   · rcases hm with hm | hm <;> simp [hm]
@@ -391,32 +451,12 @@ theorem strictUnder_dropLast {x : Path} (h : 2 ≤ x.length) : strictUnder x.dro
     List.length_dropLast]
   exact ⟨by omega, List.dropLast_prefix x⟩
 
-def maximalTouched (b : Batch) : List Path :=
-  (b.touched.filter wanted).filter (fun t => !(b.touched.any (fun a => wanted a && strictUnder a t)))
-
-theorem walk_collapse_aux (sh : Table) (fs : Fs) (b : Batch) (x t : Path) (ht : t ∈ b.touched)
-    (hw : wanted t = true) (hx : x ∈ under sh fs t) :
-    ∃ m ∈ maximalTouched b, x ∈ under sh fs m := by
-  by_cases hm : b.touched.any (fun a => wanted a && strictUnder a t) = true
-  · obtain ⟨a, ha, hwa⟩ := List.any_eq_true.1 hm
-    simp only [Bool.and_eq_true, strictUnder, decide_eq_true_eq, List.isPrefixOf_iff_prefix] at hwa
-    rw [mem_under, List.isPrefixOf_iff_prefix] at hx
-    have hxa : x ∈ under sh fs a := mem_under.2 ⟨hx.1, List.isPrefixOf_iff_prefix.2 (hwa.2.2.trans hx.2)⟩
-    have : a.length < t.length := hwa.2.1
-    exact walk_collapse_aux sh fs b x a ha hwa.1 hxa
-  · refine ⟨t, ?_, hx⟩
-    simp only [maximalTouched, List.mem_filter, ht, hw, true_and]
-    simpa using hm
-termination_by t.length
-
-theorem walk_collapse {sh : Table} {fs : Fs} {b : Batch} {x : Path} :
-    (∃ t ∈ b.touched, wanted t = true ∧ x ∈ under sh fs t) ↔
-      ∃ m ∈ maximalTouched b, x ∈ under sh fs m := by
-  constructor
-  · rintro ⟨t, ht, hw, hx⟩
-    exact walk_collapse_aux sh fs b x t ht hw hx
-  · rintro ⟨m, hm, hx⟩
-    simp only [maximalTouched, List.mem_filter] at hm
-    exact ⟨m, hm.1.1, hm.1.2, hx⟩
+theorem mem_grow_spell {sh : Table} {fs : Fs} {s : List Path} {p x : Path} (hp : p ∈ s)
+    (hx : x ∈ keys fs.entries) (hne : x ≠ p) (hf : x.map fs.fold = p.map fs.fold)
+    (hw : wanted x = true) : x ∈ grow correct sh fs s := by
+  rw [grow_eq, mem_dedup, List.mem_filter]
+  refine ⟨?_, hw⟩
+  apply List.mem_append_right
+  exact List.mem_flatMap.2 ⟨p, hp, List.mem_filter.2 ⟨hx, by simp [hne, hf]⟩⟩
 
 end StrataWatch
