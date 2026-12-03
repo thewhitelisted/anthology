@@ -15,3 +15,6 @@ import StrataParse.Shape
 import StrataParse.ShapeOB
 import StrataParse.Blocks
 import StrataParse.BlocksWrong
+import StrataParse.GateA
+import StrataParse.LineIndex
+import StrataParse.GateAWrong

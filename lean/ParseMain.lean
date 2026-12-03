@@ -51,6 +51,22 @@ def runBuild (args : List Nat) : Option String := do
   if rest.length != n then none
   pure ("tree " ++ Model.showForest (Model.buildText (rest.map Char.ofNat)))
 
+def showPairs (ps : List (Nat × Nat)) : String :=
+  String.intercalate " " (ps.map fun (a, b) => s!"{a} {b}")
+
+def runLines (args : List Nat) : Option String := do
+  let n :: rest := args | none
+  if rest.length != n then none
+  pure ("lines " ++ showPairs (Model.lineSpans (rest.map Char.ofNat) 0))
+
+def runEdit (args : List Nat) : Option String := do
+  let n :: rest := args | none
+  let o := (rest.take n).map Char.ofNat
+  let s :: oe :: m :: ins := rest.drop n | none
+  if ins.length != m || o.length != n || !(decide (s ≤ oe) && decide (oe ≤ n)) then none
+  let le := Model.edit o ⟨s, oe, ins.map Char.ofNat⟩
+  pure ("edit " ++ showPairs (Model.spansOf 0 le.old) ++ " | " ++ showPairs (Model.spansOf 0 le.new))
+
 def answer (line : String) : String :=
   match line.trimAscii.toString.splitOn " " |>.filter (· ≠ "") with
   | "D" :: rest => ((nums rest).bind runDocument).getD "ERR"
@@ -58,6 +74,8 @@ def answer (line : String) : String :=
   | "T" :: rest => ((nums rest).bind runStep).getD "ERR"
   | "E" :: rest => ((nums rest).bind runEvents).getD "ERR"
   | "B" :: rest => ((nums rest).bind runBuild).getD "ERR"
+  | "N" :: rest => ((nums rest).bind runLines).getD "ERR"
+  | "G" :: rest => ((nums rest).bind runEdit).getD "ERR"
   | _ => "ERR"
 
 partial def loop (stdin : IO.FS.Stream) (stdout : IO.FS.Stream) : IO Unit := do

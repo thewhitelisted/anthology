@@ -5,9 +5,10 @@ use std::process::{Command, Stdio};
 
 use crate::block::{Event, Leaf, State, describe, step};
 use crate::differential::FRAGMENTS;
-use crate::{Block, BlockKind, Edit, build, parse, reparse, splice_parts};
+use crate::{Block, BlockKind, Edit, build, lines, parse, reparse, splice_parts};
 
 const BUILDS: usize = 20_000;
+const LINES: usize = 10_000;
 
 const STEP_PREFIXES: &[&str] = &[
     "", "", "- ", "> ", "1. ", "  ", "   ", "    ", "- - ", "> - ", "- > ", "> > ", ">", "\t",
@@ -313,7 +314,12 @@ fn tag(kind: &BlockKind) -> String {
 
 fn tree(text: &str, block: &Block) -> String {
     let c = |b: usize| char_at(text, b);
-    let head = format!("{}:{}:{}", tag(&block.kind), c(block.span.start), c(block.span.end));
+    let head = format!(
+        "{}:{}:{}",
+        tag(&block.kind),
+        c(block.span.start),
+        c(block.span.end)
+    );
     if block.children.is_empty() {
         head
     } else {
@@ -348,6 +354,82 @@ fn build_case(rng: &mut Rng) -> Case {
         question,
         expected: format!("tree {}", trees.join(" ")),
         label: format!("{text:?}"),
+    }
+}
+
+fn char_spans(text: &str) -> String {
+    lines::lines(text, 0, text.len())
+        .map(|(a, b)| format!("{} {}", char_at(text, a), char_at(text, b)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn codes(text: &str) -> String {
+    let mut out = text.chars().count().to_string();
+    for ch in text.chars() {
+        write!(out, " {}", u32::from(ch)).expect("writing to a String");
+    }
+    out
+}
+
+const EDIT_TEXTS: &[&str] = &["", "\n", "\r", "\r\n", "a", "\n\n", "é\r\n"];
+
+fn edit_text(rng: &mut Rng) -> String {
+    match rng.below(4) {
+        0 => String::new(),
+        1 => (0..1 + rng.below(6))
+            .map(|_| ["a", "\n", "\r", "\r\n", "é", " "][rng.below(6)])
+            .collect(),
+        _ => fragment_text(rng),
+    }
+}
+
+fn line_case(rng: &mut Rng) -> Case {
+    let text = edit_text(rng);
+    Case {
+        question: format!("N {}", codes(&text)),
+        expected: format!("lines {}", char_spans(&text)),
+        label: format!("{text:?}"),
+    }
+}
+
+fn edit_bounds(rng: &mut Rng, old: &str) -> (usize, usize) {
+    let bounds = boundaries(old);
+    let pick = |rng: &mut Rng| bounds[rng.below(bounds.len())];
+    let crlf: Vec<usize> = old.match_indices("\r\n").map(|(i, _)| i + 1).collect();
+    let newlines: Vec<usize> = old.match_indices('\n').map(|(i, _)| i).collect();
+    match rng.below(5) {
+        0 if !crlf.is_empty() => {
+            let at = crlf[rng.below(crlf.len())];
+            (at, at)
+        }
+        1 if !newlines.is_empty() => {
+            let at = newlines[rng.below(newlines.len())];
+            (at, at + 1)
+        }
+        2 => (old.len(), old.len()),
+        _ => {
+            let (a, b) = (pick(rng), pick(rng));
+            (a.min(b), a.max(b))
+        }
+    }
+}
+
+fn edit_case(rng: &mut Rng) -> Case {
+    let old = edit_text(rng);
+    let (start, old_end) = edit_bounds(rng, &old);
+    let insert = EDIT_TEXTS[rng.below(EDIT_TEXTS.len())];
+    let new = format!("{}{insert}{}", &old[..start], &old[old_end..]);
+    Case {
+        question: format!(
+            "G {} {} {} {}",
+            codes(&old),
+            char_at(&old, start),
+            char_at(&old, old_end),
+            codes(insert)
+        ),
+        expected: format!("edit {} | {}", char_spans(&old), char_spans(&new)),
+        label: format!("{old:?} [{start}..{old_end}] -> {insert:?}"),
     }
 }
 
@@ -402,6 +484,10 @@ fn lean_model_matches_rust() {
     for _ in 0..BUILDS {
         cases.push(build_case(&mut rng));
     }
+    for _ in 0..LINES {
+        cases.push(line_case(&mut rng));
+        cases.push(edit_case(&mut rng));
+    }
     let mut child = Command::new(lean_dir.join(".lake/build/bin/strata-parse-model"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -434,13 +520,15 @@ fn lean_model_matches_rust() {
     let steps = cases.iter().filter(|c| c.question.starts_with('T')).count();
     let events = cases.iter().filter(|c| c.question.starts_with('E')).count();
     let builds = cases.iter().filter(|c| c.question.starts_with('B')).count();
+    let splits = cases.iter().filter(|c| c.question.starts_with('N')).count();
+    let edits = cases.iter().filter(|c| c.question.starts_with('G')).count();
     let stopped = cases
         .iter()
         .filter(|c| c.question.starts_with("S ") && c.question.split(' ').nth(4) == Some("1"))
         .count();
     println!(
-        "{} cases agree: {steps} step traces, {events} event traces, {builds} block trees, {splices} splices ({stopped} converged), {} documents",
+        "{} cases agree: {steps} step traces, {events} event traces, {builds} block trees, {splits} line splits, {edits} line edits, {splices} splices ({stopped} converged), {} documents",
         cases.len(),
-        cases.len() - steps - events - builds - splices
+        cases.len() - steps - events - builds - splits - edits - splices
     );
 }
