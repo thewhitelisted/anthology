@@ -248,7 +248,7 @@ fn loose_end(block: &Block) -> bool {
 
 fn definition_paragraphs(text: &str, blocks: &[Block], out: &mut Vec<crate::Span>) {
     for b in blocks {
-        if matches!(b.kind, BlockKind::Paragraph)
+        if matches!(b.kind, BlockKind::Paragraph | BlockKind::Heading { .. })
             && b.span
                 .slice(text)
                 .is_some_and(|s| s.trim_start().starts_with('[') && s.contains("]:"))
@@ -263,7 +263,7 @@ fn without_paragraphs_in(blocks: &[Block], spans: &[crate::Span]) -> Vec<Block> 
     blocks
         .iter()
         .filter(|b| {
-            !(matches!(b.kind, BlockKind::Paragraph)
+            !(matches!(b.kind, BlockKind::Paragraph | BlockKind::Heading { .. })
                 && spans
                     .iter()
                     .any(|s| s.start <= b.span.start && b.span.end <= s.end))
@@ -535,9 +535,10 @@ fn explore() {
         let ours = strip(&parse(&text).blocks());
         println!("ours:\n{}", show(&text, &ours));
         println!("pulldown:\n{}", show(&text, &oracle::blocks(&text)));
-        match crate::conformance::comrak_mismatch(&text) {
-            Some(m) => println!("comrak differs: {m}"),
-            None => println!("comrak agrees"),
+        match crate::conformance::comrak_verdict(&text) {
+            Verdict::Agree => println!("comrak agrees"),
+            Verdict::Diverge(class) => println!("comrak diverges: {class}"),
+            Verdict::Mismatch(m) => println!("comrak differs: {m}"),
         }
     }
 }

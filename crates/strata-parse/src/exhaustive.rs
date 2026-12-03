@@ -413,6 +413,23 @@ const TRIAGED: &[(&str, Expect, Expect)] = &[
         Expect::Diverge("lazy setext-like"),
         Expect::Diverge("type-7"),
     ),
+    (
+        "- > [b]:\n  ===\n  > -\n",
+        Expect::Diverge("lazy setext-like"),
+        Expect::Agree,
+    ),
+    (
+        "-\t[b]:\n===\n\n\n    $",
+        Expect::Diverge("lazy setext-like"),
+        Expect::Diverge("second blank line"),
+    ),
+    (
+        "- [b]: /u\n\n\n  x\n",
+        Expect::Agree,
+        Expect::Diverge("second blank line"),
+    ),
+    ("- [b]: /u\n\n  x\n", Expect::Agree, Expect::Agree),
+    ("- a\n\n\n  x\n", Expect::Agree, Expect::Agree),
 ];
 
 fn check(name: &str, text: &str, verdict: Verdict, expect: &Expect) -> Option<String> {

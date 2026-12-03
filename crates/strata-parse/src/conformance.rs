@@ -179,6 +179,28 @@ fn spaces_after_empty_item(text: &str) -> bool {
     })
 }
 
+fn definitions_only_item(text: &str, blocks: &[Block]) -> bool {
+    blocks.iter().any(|b| {
+        let first_end = crate::lines::next_line_start(text, b.span.start);
+        let opens_with_definition = match &b.kind {
+            BlockKind::ListItem(item) => text
+                .get(item.marker.end..first_end)
+                .is_some_and(|l| l.trim_start().starts_with('[') && l.contains("]:")),
+            _ => false,
+        };
+        let two_blank_lines = b.span.slice(text).is_some_and(|s| {
+            let lines: Vec<&str> = s.strip_suffix('\n').unwrap_or(s).split('\n').collect();
+            lines
+                .windows(2)
+                .any(|w| w[0].trim().is_empty() && w[1].trim().is_empty())
+        });
+        (opens_with_definition
+            && b.children.first().is_none_or(|c| c.span.start >= first_end)
+            && two_blank_lines)
+            || definitions_only_item(text, &b.children)
+    })
+}
+
 fn raw_end_tag(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     ["</pre", "</script", "</style", "</textarea"]
@@ -325,6 +347,8 @@ pub(crate) fn comrak_verdict_with(text: &str, consult_pulldown: bool) -> Verdict
             && matches!(crate::differential::pulldown_verdict(text), Verdict::Agree))
     {
         "comrak: a type-7 HTML line interrupts a lazy paragraph"
+    } else if definitions_only_item(text, &blocks) {
+        "cmark: an item whose content was only link definitions ends at its second blank line"
     } else if rule_after_definitions(text, &blocks) {
         "cmark: a setext-like line after definitions stays paragraph text"
     } else {
