@@ -23,12 +23,6 @@ pub struct Touched {
     pub rescan: BTreeSet<PathBuf>,
 }
 
-impl Touched {
-    pub fn is_empty(&self) -> bool {
-        self.paths.is_empty() && self.rescan.is_empty()
-    }
-}
-
 fn wanted(rel: &Path) -> bool {
     !rel.as_os_str().is_empty() && is_vault_relative(rel) && !is_ignored(rel)
 }
@@ -82,7 +76,7 @@ impl<F: FsView> Disk<'_, F> {
         match self.fs.list(dir) {
             Ok(children) => {
                 for (child, meta) in children {
-                    if !wanted(&child) || child.parent() != Some(dir) {
+                    if !wanted(&child) {
                         continue;
                     }
                     self.seen.entry(child.clone()).or_insert(Some(meta));

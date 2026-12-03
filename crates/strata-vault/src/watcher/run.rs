@@ -284,3 +284,82 @@ fn work(shared: &Shared, raw_rx: &Receiver<Raw>, out_tx: &Sender<WatchMessage>) 
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queued(raws: Vec<Raw>) -> (Sender<Raw>, Receiver<Raw>) {
+        let (tx, rx) = mpsc::channel();
+        for raw in raws {
+            tx.send(raw).expect("the receiver is alive");
+        }
+        (tx, rx)
+    }
+
+    #[test]
+    fn queued_touches_are_collected_into_one_batch() {
+        let (_tx, rx) = queued(vec![
+            Raw::Touched(PathBuf::from("a.md")),
+            Raw::Rescan(PathBuf::from("d")),
+            Raw::Touched(PathBuf::from("b.md")),
+        ]);
+        let pending = collect(&rx).expect("a raw event is queued");
+        assert_eq!(
+            pending.touched.paths,
+            [PathBuf::from("a.md"), PathBuf::from("b.md")].into()
+        );
+        assert_eq!(pending.touched.rescan, [PathBuf::from("d")].into());
+        assert!(!pending.root_lost && !pending.stop);
+    }
+
+    #[test]
+    fn root_changed_ends_collection_at_once() {
+        let (_tx, rx) = queued(vec![
+            Raw::Touched(PathBuf::from("a.md")),
+            Raw::RootChanged,
+            Raw::Touched(PathBuf::from("b.md")),
+        ]);
+        let pending = collect(&rx).expect("a raw event is queued");
+        assert!(pending.root_lost);
+        assert_eq!(pending.touched.paths, [PathBuf::from("a.md")].into());
+    }
+
+    #[test]
+    fn stop_ends_collection_at_once() {
+        let (_tx, rx) = queued(vec![Raw::Stop, Raw::Touched(PathBuf::from("a.md"))]);
+        let pending = collect(&rx).expect("a raw event is queued");
+        assert!(pending.stop);
+        assert!(pending.touched.paths.is_empty());
+    }
+
+    #[test]
+    fn a_closed_channel_stops_the_worker() {
+        let (tx, rx) = queued(vec![Raw::Touched(PathBuf::from("a.md"))]);
+        drop(tx);
+        let pending = collect(&rx).expect("a raw event is queued");
+        assert!(pending.stop);
+        assert!(collect(&rx).is_none());
+    }
+
+    #[test]
+    fn a_steady_stream_is_cut_at_max_wait() {
+        let (tx, rx) = mpsc::channel();
+        let feeder = thread::spawn(move || {
+            for i in 0..200 {
+                if tx
+                    .send(Raw::Touched(PathBuf::from(format!("{i}.md"))))
+                    .is_err()
+                {
+                    return;
+                }
+                thread::sleep(QUIET / 4);
+            }
+        });
+        let pending = collect(&rx).expect("the feeder sends");
+        drop(rx);
+        let _fed = feeder.join();
+        assert!(pending.touched.paths.len() > 1);
+        assert!(pending.touched.paths.len() < 200);
+    }
+}

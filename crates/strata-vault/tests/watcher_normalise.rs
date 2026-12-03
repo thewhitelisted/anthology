@@ -7,7 +7,7 @@ use proptest::prelude::*;
 use serde_json::Value;
 use strata_vault::watcher::{
     FsView, Item, Kind, Meta, Observed, Shadow, Touched, WatchBatch, WatchEvent, is_hidden,
-    is_ignored, normalise, walk_roots,
+    is_ignored, is_vault_relative, normalise, walk_roots,
 };
 use unicode_normalization::UnicodeNormalization;
 
@@ -632,6 +632,48 @@ mod cases {
     }
 
     #[test]
+    fn a_folder_found_through_locate_is_walked_for_new_entries() {
+        let mut shadow = shadow_of(&[("d", dir(5)), ("d/a.md", file(1, 1, 1))]);
+        let disk = fs_of(
+            &[
+                ("e", dir(5)),
+                ("e/a.md", file(1, 1, 1)),
+                ("e/new.md", file(9, 1, 1)),
+            ],
+            true,
+        );
+        assert_eq!(
+            events(&run(&mut shadow, &touched(&["d"]), &disk)),
+            [
+                "renamed d -> e dir",
+                "renamed d/a.md -> e/a.md file",
+                "created e/new.md file"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unchanged_ancestor_folder_is_not_walked() {
+        let mut shadow = shadow_of(&[
+            ("d", dir(5)),
+            ("d/a.md", file(1, 1, 1)),
+            ("d/b.md", file(2, 1, 1)),
+        ]);
+        let disk = fs_of(
+            &[
+                ("d", dir(5)),
+                ("d/a.md", file(1, 2, 2)),
+                ("d/b.md", file(2, 2, 2)),
+            ],
+            true,
+        );
+        assert_eq!(
+            events(&run(&mut shadow, &touched(&["d/a.md"]), &disk)),
+            ["changed d/a.md file"]
+        );
+    }
+
+    #[test]
     fn hard_link_rename_only_when_old_path_is_gone() {
         let mut shadow = shadow_of(&[("a.md", file(1, 1, 1))]);
         let linked = fs_of(&[("a.md", file(1, 1, 2)), ("b.md", file(1, 1, 2))], true);
@@ -877,11 +919,41 @@ mod cases {
             ],
             false,
         );
-        assert!(
-            run(&mut shadow, &touched(&["a.md", "d"]), &disk)
-                .events
-                .is_empty()
-        );
+        let batch = run(&mut shadow, &touched(&["a.md", "d"]), &disk);
+        assert!(batch.events.is_empty());
+        assert!(batch.is_empty());
+    }
+
+    #[test]
+    fn only_plain_relative_paths_are_vault_relative() {
+        assert!(is_vault_relative(Path::new("a.md")));
+        assert!(is_vault_relative(Path::new("d/.h/a.md")));
+        assert!(!is_vault_relative(Path::new("../a.md")));
+        assert!(!is_vault_relative(Path::new("d/../a.md")));
+        assert!(!is_vault_relative(Path::new("./a.md")));
+        assert!(!is_vault_relative(Path::new("/a.md")));
+    }
+
+    #[test]
+    fn a_batch_with_any_content_is_not_empty() {
+        assert!(WatchBatch::default().is_empty());
+        let rescanned = WatchBatch {
+            rescanned: vec![PathBuf::new()],
+            ..WatchBatch::default()
+        };
+        assert!(!rescanned.is_empty());
+        let unreadable = WatchBatch {
+            unreadable: vec![(PathBuf::from("a.md"), io::ErrorKind::PermissionDenied)],
+            ..WatchBatch::default()
+        };
+        assert!(!unreadable.is_empty());
+        let events = WatchBatch {
+            events: vec![WatchEvent::Created {
+                now: Item::new(Path::new("a.md"), Kind::File),
+            }],
+            ..WatchBatch::default()
+        };
+        assert!(!events.is_empty());
     }
 
     #[test]
