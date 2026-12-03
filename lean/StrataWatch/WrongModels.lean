@@ -1,0 +1,168 @@
+import StrataWatch.Witnesses
+
+namespace StrataWatch.Examples
+
+theorem wrong_keep_vanished_breaks_table_sound_touched :
+    ¬ TableSoundTouched (normaliseWith { dropVanished := false }) := by
+  intro h
+  have := h renameShadow (noLocate renameDisk) (touched [[a], [b]]) (by decide) (by decide)
+    (noLocate_sound _) (by decide) [a]
+  revert this
+  decide
+
+theorem wrong_no_dir_rule_breaks_table_sound_reported :
+    ¬ TableSoundReported (normaliseWith { dirRule := false }) := by
+  intro h
+  have := h dirShadow (noLocate dirDisk) (touched [[d], [e]]) (by decide) (by decide)
+    (noLocate_sound _) (by decide) [d, a]
+  revert this
+  decide
+
+theorem wrong_no_siblings_breaks_table_sound_reported :
+    ¬ TableSoundReported (normaliseWith { siblings := false }) := by
+  intro h
+  have := h siblingShadow (noLocate siblingDisk) (touched [[b]]) (by decide) (by decide)
+    (noLocate_sound _) (by decide) [a]
+  revert this
+  decide
+
+theorem wrong_no_ancestors_breaks_well_formed :
+    ¬ ShadowStaysWellFormed (normaliseWith { ancestors := false }) := by
+  intro h
+  have := h [] (noLocate [([d], dir 20), ([d, a], file 10 1)]) (touched [[d, a]]) (by decide)
+    (by decide) (noLocate_sound _)
+  revert this
+  decide
+
+theorem wrong_no_rescan_seeds_breaks_rescan_complete :
+    ¬ RescanComplete (normaliseWith { rescanSeeds := false }) := by
+  intro h
+  have := h [] (noLocate [([a], file 10 1)]) ⟨[], [[]]⟩ [] [a] (by decide) (by decide)
+    (noLocate_sound _) (by decide) (by decide) (by decide)
+  revert this
+  decide
+
+theorem wrong_no_renames_breaks_rename_emitted :
+    ¬ RenameEmitted (normaliseWith { detectRenames := false }) := by
+  intro h
+  have := h renameShadow (noLocate renameDisk) (touched [[a], [b]]) [a] [b] (file 10 1)
+    (file 10 1 2) (by decide) (by decide) (noLocate_sound _) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide)
+  revert this
+  decide
+
+theorem wrong_vacant_only_breaks_swap :
+    ¬ SwapEmitted (normaliseWith { acceptance := .vacantOnly }) := by
+  intro h
+  have := h swapShadow (noLocate swapDisk) (touched [[a], [b]]) [a] [b] (file 10 1) (file 11 2)
+    (by decide) (by decide) (noLocate_sound _) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide)
+  revert this
+  decide
+
+theorem wrong_live_link_gone_breaks_no_rename_from_live_link :
+    ¬ NoRenameFromLiveLink (normaliseWith { goneNeedsVacate := false }) := by
+  intro h
+  exact h linkShadow (noLocate linkDisk) (touched [[a], [b]]) [a] [b] .file false (by decide)
+    (by decide) (noLocate_sound _) (by decide) (by decide) (by decide)
+
+theorem wrong_live_link_gone_breaks_hard_link_is_created :
+    ¬ HardLinkIsCreated (normaliseWith { goneNeedsVacate := false }) := by
+  intro h
+  have := h linkShadow (noLocate linkDisk) (touched [[a], [b]]) [a] [b] (file 10 1) (by decide)
+    (by decide) (noLocate_sound _) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide)
+  revert this
+  decide
+
+theorem wrong_accept_all_breaks_replace_is_change :
+    ¬ ReplaceIsChange (normaliseWith { acceptance := .all }) := by
+  intro h
+  have := h replaceShadow (noLocate replaceDisk) (touched [[a], [b]]) [a] [b] (file 10 1)
+    (file 11 1) (by decide) (by decide) (noLocate_sound _) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide)
+  revert this
+  decide
+
+theorem wrong_no_fold_breaks_net_effect :
+    ¬ NetEffect (normaliseWith { foldReplace := false }) := by
+  intro h
+  have := (h saveShadow (noLocate saveDisk) (touched [[a]]) [a] (by decide) (by decide)
+    (noLocate_sound _)).2.2
+  exact this ⟨⟨.file, by decide⟩, ⟨.file, by decide⟩⟩
+
+theorem wrong_no_fold_breaks_same_path_replace :
+    ¬ SamePathReplaceIsChanged (normaliseWith { foldReplace := false }) := by
+  intro h
+  have := h saveShadow (noLocate saveDisk) (touched [[a]]) [a] (file 10 1) (file 12 2) (by decide)
+    (by decide) (noLocate_sound _) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide)
+  revert this
+  decide
+
+theorem wrong_no_dir_rule_breaks_folder_expansion :
+    ¬ FolderExpansion (normaliseWith { dirRule := false }) := by
+  intro h
+  have := h dirShadow (noLocate dirDisk) (touched [[d], [e]]) [d] [e] false [x, b] (file 11 1)
+    (by decide) (by decide) (noLocate_sound _) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by decide)
+  revert this
+  decide
+
+theorem wrong_noisy_breaks_quiescent :
+    ¬ Quiescent (normaliseWith { keepUnchangedQuiet := false }) := by
+  intro h
+  have := (h saveShadow (noLocate saveShadow) (touched [[a]]) (by decide) (by decide)
+    (noLocate_sound _) (by decide)).1
+  revert this
+  decide
+
+theorem wrong_noisy_breaks_own_write_silent :
+    ¬ OwnWriteSilent (normaliseWith { keepUnchangedQuiet := false }) := by
+  intro h
+  have := (h saveShadow (noLocate saveDisk) [a] (file 12 2) (by decide) (by decide)
+    (noLocate_sound _) (by decide) (by decide) (by decide) (by decide)).1
+  revert this
+  decide
+
+theorem wrong_ctime_ignored_breaks_own_write_then_external :
+    ¬ OwnWriteThenExternal (normaliseWith { ctimeCounts := false }) := by
+  intro h
+  have := h saveShadow (noLocate saveDisk) [a] (file 12 2) (file 12 2 3) (by decide) (by decide)
+    (noLocate_sound _) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide)
+  revert this
+  decide
+
+theorem wrong_accept_all_breaks_events_replay :
+    ¬ EventsReplay (normaliseWith { acceptance := .all }) := by
+  intro h
+  obtain ⟨k, hk, _⟩ := h replaceShadow (noLocate replaceDisk) (touched [[a], [b]]) (by decide)
+    (by decide) (noLocate_sound _) (by decide)
+  have hnone : replay (kinds replaceShadow) (normaliseWith { acceptance := .all } replaceShadow
+      (noLocate replaceDisk) (touched [[a], [b]])).events = none := by decide
+  rw [hnone] at hk
+  cases hk
+
+theorem wrong_no_locate_breaks_split_rename :
+    ¬ SplitRenameLocated (normaliseWith { useLocate := false }) := by
+  intro h
+  have := h renameShadow renameLocate [a] [b] (file 10 1) (by decide) (by decide)
+    renameLocate_sound renameLocate_complete (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+  revert this
+  decide
+
+theorem wrong_keep_vanished_breaks_removed :
+    ¬ VanishedWithoutLocateIsRemoved (normaliseWith { dropVanished := false }) := by
+  intro h
+  have := h renameShadow (noLocate renameDisk) (touched [[a]]) [a] (file 10 1) (by decide)
+    (by decide) rfl (by decide) (by decide) (by decide) (by decide) (by decide)
+    (fun y hy => by rw [renameDisk_only_b y hy]; decide)
+  revert this
+  decide
+
+end StrataWatch.Examples
