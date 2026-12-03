@@ -12,3 +12,6 @@ import StrataParse.Phase
 import StrataParse.BuildInv
 import StrataParse.BuildFits
 import StrataParse.Shape
+import StrataParse.ShapeOB
+import StrataParse.Blocks
+import StrataParse.BlocksWrong
