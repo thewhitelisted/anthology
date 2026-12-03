@@ -53,7 +53,7 @@ Throwaway code in `spikes/`; nothing here ships as-is.
 * **Text:** rope + transactions (each edit = one undoable unit), undo groups, external-reload-as-transaction, LF/CRLF preservation, non-UTF-8 detection.
 * **Parse:** block structure (headings, lists, code fences, display math, frontmatter) + inline scanner. Every node carries a byte range. Incremental: re-parse only the affected block(s) on edit.
 * **Index:** SQLite in `~/Library/Caches/Strata/<vault-id>/`: `files`, `links`, `tags`, `tasks`, FTS5. Full rebuild + incremental update from watcher events. Watcher overflow → reconciliation scan.
-* **Links:** resolve `[x](<rel path>)`; backlinks query; rename/move rewrites links **into** and **out of** the moved file; external renames detected via FSEvents rename pairs.
+* **Links:** resolve `[x](<rel path>)`; backlinks query; rename/move rewrites links **into** and **out of** the moved file; external renames detected by the watcher comparing inodes (FSEvents doesn't pair renames; see SPEC "File watcher").
 * **Tasks:** parse states/tokens/priority/tags (+ inherited frontmatter tags); `@every` / `@after` advance with catch-up to first date ≥ today.
 * **Agenda computation:** Overdue / Today (incl. "Scheduled Nd ago" roll-forward) / Upcoming / Inbox, as a pure function of `(tasks, today)`.
 * **NL dates:** small hand-written grammar: `today`, `tomorrow`, `mon…sun`, `next tue`, `+3d`/`+2w`, `dec 5`, ISO; `every mon`, `every 2w`, `after 1w`. Output canonical tokens.
