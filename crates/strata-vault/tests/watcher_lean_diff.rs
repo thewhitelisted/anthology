@@ -1,13 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::Value;
-use strata_vault::watcher::{
-    FsView, Item, Kind, Meta, Observed, Shadow, Touched, WatchEvent, normalise,
-};
+use strata_vault::watcher::{Item, Kind, Meta, Shadow, Touched, WatchEvent, normalise};
+
+#[path = "support/model_fs.rs"]
+mod model_fs;
+
+use model_fs::{ModelFs, fold_name};
 
 const INPUT_SPACE: &[(&str, &str)] = &[
     (
@@ -29,6 +32,12 @@ const INPUT_SPACE: &[(&str, &str)] = &[
         "lean_watch_model_matches_rust",
     ),
     (
+        "case-insensitive and normalisation-insensitive lookup: case-only and NFC/NFD renames of \
+         files and folders, touched under either spelling or both, folder renamed over an empty \
+         folder",
+        "lean_watch_model_matches_rust",
+    ),
+    (
         "every single-rule variant of the model differs from the agreed model on some case",
         "lean_watch_model_matches_rust",
     ),
@@ -42,7 +51,42 @@ fn input_space_entries_name_real_tests() {
     }
 }
 
-const NAMES: [&str; 8] = [".git", "a.md", "b.md", "d", "e", ".h", "x.md", "y"];
+const NAMES: [&str; 12] = [
+    ".git",
+    "a.md",
+    "b.md",
+    "d",
+    "e",
+    ".h",
+    "x.md",
+    "y",
+    "A.md",
+    "D",
+    "caf\u{e9}",
+    "cafe\u{301}",
+];
+
+fn canonical(names: &[String], id: u32) -> u32 {
+    let folded = fold_name(&names[id as usize]);
+    names
+        .iter()
+        .position(|n| fold_name(n) == folded)
+        .and_then(|i| u32::try_from(i).ok())
+        .unwrap_or(id)
+}
+
+fn fold_lp(p: &[u32]) -> Lp {
+    let names: Vec<String> = NAMES.iter().map(|s| (*s).to_owned()).collect();
+    p.iter().map(|&i| canonical(&names, i)).collect()
+}
+
+fn partner(id: u32) -> Option<u32> {
+    let names: Vec<String> = NAMES.iter().map(|s| (*s).to_owned()).collect();
+    let folded = fold_name(&names[id as usize]);
+    (0..NAMES.len())
+        .filter_map(|i| u32::try_from(i).ok())
+        .find(|&i| i != id && fold_name(&names[i as usize]) == folded)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct M {
@@ -149,48 +193,32 @@ fn show_list(items: impl IntoIterator<Item = String>) -> String {
     }
 }
 
-struct ExactFs {
-    entries: BTreeMap<PathBuf, Meta>,
-    located: Option<BTreeMap<u64, PathBuf>>,
-}
-
-impl ExactFs {
-    fn new(names: &Names, disk: &Table, locate: &Option<BTreeMap<u64, Lp>>) -> ExactFs {
-        ExactFs {
-            entries: disk
-                .iter()
-                .map(|(p, m)| (names.path(p), to_meta(*m)))
-                .collect(),
-            located: locate
-                .as_ref()
-                .map(|l| l.iter().map(|(i, p)| (*i, names.path(p))).collect()),
-        }
-    }
-}
-
-impl FsView for ExactFs {
-    fn observe(&self, rel: &Path) -> Observed {
-        match self.entries.get(rel) {
-            Some(meta) => Observed::Present {
-                exact: rel.to_path_buf(),
-                meta: *meta,
-            },
-            None => Observed::Absent,
-        }
-    }
-
-    fn list(&self, dir: &Path) -> Result<Vec<(PathBuf, Meta)>, io::ErrorKind> {
-        Ok(self
-            .entries
+fn disk_of(names: &Names, disk: &Table, locate: &Option<BTreeMap<u64, Lp>>) -> ModelFs {
+    ModelFs {
+        entries: disk
             .iter()
-            .filter(|(p, _)| p.parent() == Some(dir))
-            .map(|(p, m)| (p.clone(), *m))
-            .collect())
+            .map(|(p, m)| (names.path(p), to_meta(*m)))
+            .collect(),
+        located: Some(
+            locate
+                .iter()
+                .flatten()
+                .map(|(i, p)| (*i, names.path(p)))
+                .collect(),
+        ),
+        ..ModelFs::default()
     }
+}
 
-    fn locate(&self, ino: u64) -> Option<PathBuf> {
-        self.located.as_ref()?.get(&ino).cloned()
-    }
+fn show_fold(names: &Names) -> String {
+    show_list(
+        (0..names.names.len())
+            .filter_map(|i| u32::try_from(i).ok())
+            .filter_map(|i| {
+                let c = canonical(&names.names, i);
+                (c != i).then(|| format!("{i}>{c}"))
+            }),
+    )
 }
 
 struct Case {
@@ -237,7 +265,7 @@ fn run_case(
     rescan: &[Lp],
 ) -> (Case, Table) {
     let input = format!(
-        "{} | {} | {} | {} | {}",
+        "{} | {} | {} | {} | {} | {}",
         show_list(shadow.iter().map(|(p, m)| show_entry(p, m))),
         show_list(disk.iter().map(|(p, m)| show_entry(p, m))),
         match locate {
@@ -246,8 +274,9 @@ fn run_case(
         },
         show_list(touched.iter().map(|p| show_path(p))),
         show_list(rescan.iter().map(|p| show_path(p))),
+        show_fold(names),
     );
-    let fs = ExactFs::new(names, disk, locate);
+    let fs = disk_of(names, disk, locate);
     let mut rust_shadow: Shadow = shadow
         .iter()
         .map(|(p, m)| (names.path(p), to_meta(*m)))
@@ -349,6 +378,11 @@ impl World {
         p
     }
 
+    fn holder(&self, p: &[u32]) -> Option<Lp> {
+        let key = fold_lp(p);
+        self.disk.keys().find(|k| fold_lp(k) == key).cloned()
+    }
+
     fn subtree(&self, p: &[u32]) -> Vec<Lp> {
         self.disk
             .keys()
@@ -372,7 +406,7 @@ impl World {
 
     fn create(&mut self, rng: &mut Rng) {
         let p = self.spot(rng);
-        if self.disk.contains_key(&p) {
+        if self.holder(&p).is_some() {
             return;
         }
         let kind = [Kind::File, Kind::File, Kind::Dir, Kind::Symlink][rng.below(4)];
@@ -402,16 +436,49 @@ impl World {
     fn rename(&mut self, rng: &mut Rng) {
         let Some(from) = self.pick(rng) else { return };
         let to = self.spot(rng);
-        if to.starts_with(&from) || from == to {
-            return;
+        self.rename_to(from, to);
+    }
+
+    fn respell(&mut self, rng: &mut Rng) {
+        let Some(from) = self.pick(rng) else { return };
+        let Some(&last) = from.last() else { return };
+        let Some(other) = partner(last) else { return };
+        let mut to = from.clone();
+        to.pop();
+        to.push(other);
+        let dir = self.disk[&from].kind == Kind::Dir;
+        if self.rename_to(from, to) {
+            self.tags.insert(if dir {
+                "case-only folder rename"
+            } else {
+                "case-only rename"
+            });
+        }
+    }
+
+    fn rename_to(&mut self, from: Lp, to: Lp) -> bool {
+        let (ff, ft) = (fold_lp(&from), fold_lp(&to));
+        if from == to || (ft.starts_with(&ff) && ft != ff) {
+            return false;
         }
         let moving = self.disk[&from];
-        if let Some(existing) = self.disk.get(&to).copied() {
-            if existing.kind == Kind::Dir || moving.kind == Kind::Dir {
-                return;
+        if let Some(existing) = self.holder(&to).filter(|e| *e != from) {
+            let occupant = self.disk[&existing];
+            let empty = !self
+                .disk
+                .keys()
+                .any(|k| k.len() == existing.len() + 1 && k.starts_with(&existing));
+            let dir_over_dir = occupant.kind == Kind::Dir && moving.kind == Kind::Dir && empty;
+            if !dir_over_dir && (occupant.kind == Kind::Dir || moving.kind == Kind::Dir) {
+                return false;
             }
-            self.disk.remove(&to);
-            self.tags.insert("replace");
+            self.disk.remove(&existing);
+            self.touched.push(existing);
+            self.tags.insert(if dir_over_dir {
+                "dir over dir"
+            } else {
+                "replace"
+            });
         }
         let t = self.tick();
         let moved: Vec<(Lp, M)> = self
@@ -435,6 +502,7 @@ impl World {
         } else {
             "rename"
         });
+        true
     }
 
     fn swap(&mut self, rng: &mut Rng) {
@@ -486,7 +554,7 @@ impl World {
         self.remove_tree(&p);
         let t = self.tick();
         let q = self.spot(rng);
-        if self.disk.contains_key(&q) {
+        if self.holder(&q).is_some() {
             return;
         }
         self.disk.insert(
@@ -506,7 +574,7 @@ impl World {
         let Some(p) = self.pick(rng) else { return };
         let m = self.disk[&p];
         let q = self.spot(rng);
-        if m.kind != Kind::File || self.disk.contains_key(&q) {
+        if m.kind != Kind::File || self.holder(&q).is_some() {
             return;
         }
         let t = self.tick();
@@ -529,7 +597,7 @@ impl World {
     }
 
     fn step(&mut self, rng: &mut Rng) {
-        match rng.below(20) {
+        match rng.below(22) {
             0..=3 => self.create(rng),
             4..=5 => self.write(rng, true),
             6 => self.write(rng, false),
@@ -538,6 +606,7 @@ impl World {
             13..=14 => self.swap(rng),
             15..=16 => self.replace_in_place(rng),
             17 => self.reuse_inode(rng),
+            18..=19 => self.respell(rng),
             _ => self.hard_link(rng),
         }
     }
@@ -795,13 +864,22 @@ fn lean_watch_model_matches_rust() {
         "dropVanished",
         "kindIdentity",
         "walkTouched",
+        "spellings",
     ] {
         assert!(
             variants.get(variant).copied().unwrap_or(0) > 0,
             "no case exercises {variant}"
         );
     }
+    assert_eq!(
+        variants.get("walkEvery").copied().unwrap_or(0),
+        0,
+        "walking every touched folder differs from walking the outermost ones"
+    );
     for tag in [
+        "case-only rename",
+        "case-only folder rename",
+        "dir over dir",
         "create",
         "write",
         "chmod",

@@ -1,4 +1,4 @@
-use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 
 use notify::{Config, Event, FsEventWatcher, RecursiveMode, Watcher as _};
 
-use super::disk::{DiskView, meta_of};
-use super::normalise::{Touched, normalise};
-use super::{Shadow, WatchBatch, WatchError, WatchMessage, is_ignored, is_vault_relative};
+use super::disk::DiskView;
+use super::normalise::{FsView, Observed, Touched, normalise};
+use super::{Meta, Shadow, WatchBatch, WatchError, WatchMessage, is_ignored, is_vault_relative};
 
 pub const QUIET: Duration = Duration::from_millis(20);
 pub const MAX_WAIT: Duration = Duration::from_millis(250);
@@ -65,6 +65,7 @@ pub struct Watcher {
 
 pub struct OwnWrites<'a> {
     shadow: MutexGuard<'a, Shadow>,
+    view: &'a DiskView,
 }
 
 fn checked(rel: &Path) -> Result<&Path, WatchError> {
@@ -76,23 +77,63 @@ fn checked(rel: &Path) -> Result<&Path, WatchError> {
 }
 
 impl OwnWrites<'_> {
-    pub fn wrote(&mut self, rel: &Path, meta: &fs::Metadata) -> Result<(), WatchError> {
+    pub fn wrote(&mut self, rel: &Path) -> Result<(), WatchError> {
         let rel = checked(rel)?;
-        let meta = meta_of(meta).ok_or_else(|| WatchError::NotWatchable(rel.to_path_buf()))?;
+        let meta = self.current(rel)?;
+        let before = self.shadow.get(rel).map(|m| m.ino);
         self.shadow.insert(rel.to_path_buf(), meta);
+        self.refresh_links(before.into_iter().chain([meta.ino]));
         Ok(())
     }
 
     pub fn renamed(&mut self, from: &Path, to: &Path) -> Result<(), WatchError> {
         let (from, to) = (checked(from)?, checked(to)?);
+        let meta = self.current(to)?;
+        let displaced: Vec<u64> = self.inos_under(to);
         self.shadow.move_tree(from, to);
+        self.shadow.insert(to.to_path_buf(), meta);
+        self.refresh_links(displaced.into_iter().chain([meta.ino]));
         Ok(())
     }
 
     pub fn removed(&mut self, rel: &Path) -> Result<(), WatchError> {
         let rel = checked(rel)?;
+        let gone = self.inos_under(rel);
         self.shadow.remove_tree(rel);
+        self.refresh_links(gone);
         Ok(())
+    }
+
+    fn current(&self, rel: &Path) -> Result<Meta, WatchError> {
+        let source = match self.view.observe(rel) {
+            Observed::Present { exact, meta } if exact == rel => return Ok(meta),
+            Observed::Present { .. } | Observed::Absent => io::ErrorKind::NotFound.into(),
+            Observed::Unreadable(kind) => kind.into(),
+        };
+        Err(WatchError::Io {
+            path: rel.to_path_buf(),
+            source,
+        })
+    }
+
+    fn inos_under(&self, rel: &Path) -> Vec<u64> {
+        std::iter::once(rel.to_path_buf())
+            .chain(self.shadow.descendants(rel))
+            .filter_map(|p| self.shadow.get(&p).map(|m| m.ino))
+            .collect()
+    }
+
+    fn refresh_links(&mut self, inos: impl IntoIterator<Item = u64>) {
+        for ino in inos {
+            let links: Vec<PathBuf> = self.shadow.paths_with(ino).cloned().collect();
+            for link in links {
+                if let Observed::Present { exact, meta } = self.view.observe(&link)
+                    && exact == link
+                {
+                    self.shadow.insert(link, meta);
+                }
+            }
+        }
     }
 }
 
@@ -199,7 +240,10 @@ impl Watcher {
             .shadow
             .lock()
             .map_err(|_| WatchError::Poisoned)?;
-        Ok(OwnWrites { shadow })
+        Ok(OwnWrites {
+            shadow,
+            view: &self.shared.view,
+        })
     }
 
     pub fn shadow_snapshot(&self) -> Result<Shadow, WatchError> {

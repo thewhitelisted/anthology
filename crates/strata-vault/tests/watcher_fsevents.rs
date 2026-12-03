@@ -1,12 +1,18 @@
+use std::collections::BTreeSet;
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use notify::event::{EventKind, Flag};
+use strata_vault::watcher::disk::DiskView;
 use strata_vault::watcher::run::{Raw, classify};
-use strata_vault::watcher::{Kind, WatchError, WatchEvent, WatchMessage, Watcher};
+use strata_vault::watcher::{
+    FsView, Kind, Observed, Shadow, Touched, WatchError, WatchEvent, WatchMessage, Watcher,
+    normalise,
+};
 
 const DEADLINE: Duration = Duration::from_secs(20);
 
@@ -68,18 +74,16 @@ fn own_atomic_save_is_silent_and_a_later_external_edit_is_changed() {
         let tmp = root.join(".a.md.strata-save");
         fs::write(&tmp, "two, saved by Strata").expect("temp write");
         fs::rename(&tmp, root.join("a.md")).expect("atomic rename");
-        let meta = fs::symlink_metadata(root.join("a.md")).expect("lstat");
         for outside in ["../outside.md", ".git/config", ""] {
             assert!(
                 matches!(
-                    own.wrote(Path::new(outside), &meta),
+                    own.wrote(Path::new(outside)),
                     Err(WatchError::NotInVault(_))
                 ),
                 "{outside:?} was accepted as an own write"
             );
         }
-        own.wrote(Path::new("a.md"), &meta)
-            .expect("record own write");
+        own.wrote(Path::new("a.md")).expect("record own write");
     }
     assert!(
         matches!(
@@ -339,4 +343,352 @@ fn notify_rescan_and_root_changed_events_are_classified() {
         classify(root, Ok(plain)),
         [Raw::Touched(PathBuf::from("a.md"))]
     );
+}
+
+fn assert_only_marker_follows(rx: &Receiver<WatchMessage>, root: &Path, what: &str) {
+    assert!(
+        matches!(
+            rx.recv_timeout(Duration::from_secs(2)),
+            Err(RecvTimeoutError::Timeout)
+        ),
+        "{what} produced a message"
+    );
+    let marker = format!("marker-{}.md", what.replace(' ', "-"));
+    fs::write(root.join(&marker), "m").expect("marker");
+    let seen = collect_until(rx, |s| s.iter().any(created(&marker, Kind::File)));
+    assert!(
+        seen.iter().all(|e| path_of(e) == Path::new(&marker)),
+        "{what} leaked events: {seen:?}"
+    );
+}
+
+#[test]
+fn own_file_rename_is_silent_although_the_rename_bumps_ctime() {
+    let dir = scratch();
+    fs::write(dir.path().join("a.md"), "one").expect("seed");
+    let (watcher, rx) = Watcher::start(dir.path()).expect("watch");
+    let root = watcher.root().to_path_buf();
+    let before = fs::symlink_metadata(root.join("a.md")).expect("lstat");
+    {
+        let mut own = watcher.own_writes().expect("lock");
+        fs::rename(root.join("a.md"), root.join("b.md")).expect("own rename");
+        own.renamed(Path::new("a.md"), Path::new("b.md"))
+            .expect("record own rename");
+    }
+    let after = fs::symlink_metadata(root.join("b.md")).expect("lstat");
+    assert_ne!(
+        (before.ctime(), before.ctime_nsec()),
+        (after.ctime(), after.ctime_nsec()),
+        "APFS no longer bumps ctime on rename; this test no longer covers the stale-metadata case"
+    );
+    assert_only_marker_follows(&rx, &root, "own file rename");
+    let shadow = watcher.shadow_snapshot().expect("shadow");
+    assert_eq!(
+        shadow.get(Path::new("b.md")).map(|m| m.ctime_ns),
+        Some(i128::from(after.ctime()) * 1_000_000_000 + i128::from(after.ctime_nsec()))
+    );
+    assert!(shadow.get(Path::new("a.md")).is_none());
+}
+
+#[test]
+fn own_writes_to_a_hard_linked_file_are_silent_on_every_link() {
+    let dir = scratch();
+    fs::create_dir(dir.path().join("d")).expect("seed dir");
+    fs::write(dir.path().join("a.md"), "one").expect("seed");
+    fs::hard_link(dir.path().join("a.md"), dir.path().join("d/b.md")).expect("link");
+    fs::hard_link(dir.path().join("a.md"), dir.path().join("c.md")).expect("link");
+    let (watcher, rx) = Watcher::start(dir.path()).expect("watch");
+    let root = watcher.root().to_path_buf();
+    {
+        let mut own = watcher.own_writes().expect("lock");
+        fs::write(root.join("a.md"), "two, in place").expect("in-place write");
+        own.wrote(Path::new("a.md")).expect("record in-place write");
+    }
+    assert_only_marker_follows(&rx, &root, "own in-place write to a hard link");
+    {
+        let mut own = watcher.own_writes().expect("lock");
+        let tmp = root.join(".a.md.strata-save");
+        fs::write(&tmp, "three, saved atomically").expect("temp write");
+        fs::rename(&tmp, root.join("a.md")).expect("atomic rename");
+        own.wrote(Path::new("a.md")).expect("record atomic save");
+    }
+    assert_only_marker_follows(&rx, &root, "own atomic save over a hard link");
+    {
+        let mut own = watcher.own_writes().expect("lock");
+        fs::remove_file(root.join("c.md")).expect("own remove of one link");
+        own.removed(Path::new("c.md")).expect("record own removal");
+    }
+    assert_only_marker_follows(&rx, &root, "own removal of one hard link");
+    fs::write(root.join("d/b.md"), "four, edited elsewhere").expect("external edit");
+    let seen = collect_until(&rx, |s| !s.is_empty());
+    assert_eq!(
+        seen.iter().map(render).collect::<Vec<_>>(),
+        ["changed d/b.md"]
+    );
+}
+
+#[test]
+fn own_writes_must_name_an_existing_vault_path() {
+    let dir = scratch();
+    fs::write(dir.path().join("a.md"), "one").expect("seed");
+    let (watcher, _rx) = Watcher::start(dir.path()).expect("watch");
+    let mut own = watcher.own_writes().expect("lock");
+    assert!(matches!(
+        own.wrote(Path::new("missing.md")),
+        Err(WatchError::Io { .. })
+    ));
+    assert!(matches!(
+        own.renamed(Path::new("a.md"), Path::new("missing.md")),
+        Err(WatchError::Io { .. })
+    ));
+    for outside in ["../outside.md", ".git/config", ""] {
+        assert!(matches!(
+            own.renamed(Path::new("a.md"), Path::new(outside)),
+            Err(WatchError::NotInVault(_))
+        ));
+        assert!(matches!(
+            own.removed(Path::new(outside)),
+            Err(WatchError::NotInVault(_))
+        ));
+    }
+}
+
+fn shadow_paths(watcher: &Watcher) -> Vec<String> {
+    watcher
+        .shadow_snapshot()
+        .expect("shadow")
+        .iter()
+        .map(|(p, _)| p.display().to_string())
+        .collect()
+}
+
+fn respell_folder_on_apfs(old: &str, new: &str) {
+    let dir = scratch();
+    fs::create_dir(dir.path().join(old)).expect("seed dir");
+    fs::write(dir.path().join(old).join("x.md"), "x").expect("seed file");
+    let (watcher, rx) = Watcher::start(dir.path()).expect("watch");
+    let root = watcher.root().to_path_buf();
+    fs::rename(root.join(old), root.join(new)).expect("respell");
+    let names: Vec<String> = fs::read_dir(&root)
+        .expect("list")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, [new], "the volume did not store the new spelling");
+    let inner = format!("{new}/x.md");
+    let seen = collect_until(&rx, |s| {
+        s.iter()
+            .any(|e| matches!(e, WatchEvent::Renamed { to, .. } if to.path == Path::new(&inner)))
+    });
+    let mut seen: Vec<String> = seen.iter().map(render).collect();
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            format!("renamed {old} -> {new}"),
+            format!("renamed {old}/x.md -> {new}/x.md"),
+        ]
+    );
+    assert_eq!(shadow_paths(&watcher), [new.to_owned(), inner.clone()]);
+
+    let view = DiskView::new(&root).expect("view");
+    let mut shadow = watcher.shadow_snapshot().expect("shadow");
+    let rescan = Touched {
+        paths: BTreeSet::new(),
+        rescan: [PathBuf::new()].into(),
+    };
+    assert_eq!(normalise(&mut shadow, &rescan, &view).events, []);
+    assert_eq!(
+        view.observe(&Path::new(old).join("x.md")),
+        Observed::Present {
+            exact: PathBuf::from(&inner),
+            meta: *shadow.get(Path::new(&inner)).expect("inner entry")
+        }
+    );
+}
+
+#[test]
+fn case_only_folder_rename_on_apfs_renames_every_entry() {
+    respell_folder_on_apfs("D", "d");
+}
+
+#[test]
+fn nfc_to_nfd_folder_rename_on_apfs_renames_every_entry() {
+    respell_folder_on_apfs("Caf\u{e9}", "Cafe\u{301}");
+}
+
+#[test]
+fn case_only_folder_rename_seen_only_under_the_old_spelling_is_a_rename() {
+    let dir = scratch();
+    fs::create_dir(dir.path().join("D")).expect("seed dir");
+    fs::write(dir.path().join("D/x.md"), "x").expect("seed file");
+    let view = DiskView::new(dir.path()).expect("view");
+    let mut shadow = Shadow::new();
+    let rescan = Touched {
+        paths: BTreeSet::new(),
+        rescan: [PathBuf::new()].into(),
+    };
+    normalise(&mut shadow, &rescan, &view);
+    fs::rename(view.root().join("D"), view.root().join("d")).expect("respell");
+    let only_old = Touched {
+        paths: [PathBuf::from("D")].into(),
+        rescan: BTreeSet::new(),
+    };
+    let mut seen: Vec<String> = normalise(&mut shadow, &only_old, &view)
+        .events
+        .iter()
+        .map(render)
+        .collect();
+    seen.sort();
+    assert_eq!(seen, ["renamed D -> d", "renamed D/x.md -> d/x.md"]);
+    assert_eq!(
+        shadow
+            .iter()
+            .map(|(p, _)| p.display().to_string())
+            .collect::<Vec<_>>(),
+        ["d", "d/x.md"]
+    );
+    assert_eq!(view.list(Path::new("D")), Err(std::io::ErrorKind::NotFound));
+}
+
+#[test]
+fn a_file_without_read_permission_is_present_however_it_is_reached() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch();
+    let (watcher, rx) = Watcher::start(dir.path()).expect("watch");
+    let root = watcher.root().to_path_buf();
+    fs::create_dir(root.join("d")).expect("dir");
+    fs::write(root.join("d/sealed.md"), "secret").expect("file");
+    fs::set_permissions(root.join("d/sealed.md"), fs::Permissions::from_mode(0o000))
+        .expect("chmod 000");
+    let seen = collect_until(&rx, |s| s.iter().any(created("d/sealed.md", Kind::File)));
+    let view = DiskView::new(&root).expect("view");
+    let observed = view.observe(Path::new("d/sealed.md"));
+    let listed = view.list(Path::new("d")).expect("list");
+    let rescan = normalise(
+        &mut Shadow::new(),
+        &Touched {
+            paths: [PathBuf::from("d/sealed.md")].into(),
+            rescan: BTreeSet::new(),
+        },
+        &view,
+    );
+    fs::set_permissions(root.join("d/sealed.md"), fs::Permissions::from_mode(0o644))
+        .expect("restore");
+    assert!(
+        seen.iter()
+            .all(|e| !matches!(e, WatchEvent::Removed { .. })),
+        "{seen:?}"
+    );
+    let meta = match observed {
+        Observed::Present { exact, meta } => {
+            assert_eq!(exact, Path::new("d/sealed.md"));
+            meta
+        }
+        other => panic!("a mode 000 file observed as {other:?}"),
+    };
+    assert_eq!(listed, [(PathBuf::from("d/sealed.md"), meta)]);
+    assert_eq!(
+        rescan.events.iter().map(render).collect::<Vec<_>>(),
+        ["created d", "created d/sealed.md"]
+    );
+    assert!(rescan.unreadable.is_empty(), "{rescan:?}");
+}
+
+struct ExfatImage {
+    mount: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+impl ExfatImage {
+    fn attach() -> ExfatImage {
+        let dir = scratch();
+        let image = dir.path().join("vault.dmg");
+        let mount = dir.path().join("mnt");
+        fs::create_dir(&mount).expect("mount point");
+        let hdiutil = |args: &[&std::ffi::OsStr]| {
+            let out = Command::new("hdiutil")
+                .args(args)
+                .output()
+                .expect("hdiutil must be installed to run the exFAT test");
+            assert!(
+                out.status.success(),
+                "hdiutil {args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        hdiutil(&[
+            "create".as_ref(),
+            "-size".as_ref(),
+            "16m".as_ref(),
+            "-fs".as_ref(),
+            "ExFAT".as_ref(),
+            "-volname".as_ref(),
+            "STRATAX".as_ref(),
+            image.as_os_str(),
+        ]);
+        hdiutil(&[
+            "attach".as_ref(),
+            "-nobrowse".as_ref(),
+            "-mountpoint".as_ref(),
+            mount.as_os_str(),
+            image.as_os_str(),
+        ]);
+        ExfatImage { mount, _dir: dir }
+    }
+}
+
+impl Drop for ExfatImage {
+    fn drop(&mut self) {
+        let detached = Command::new("hdiutil")
+            .args(["detach".as_ref(), "-force".as_ref(), self.mount.as_os_str()])
+            .output();
+        if !std::thread::panicking() {
+            let out = detached.expect("hdiutil detach runs");
+            assert!(
+                out.status.success(),
+                "hdiutil detach failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+}
+
+#[test]
+fn on_exfat_there_is_no_volfs_and_a_split_rename_is_removed_then_created() {
+    let image = ExfatImage::attach();
+    fs::write(image.mount.join("a.md"), "one").expect("seed");
+    let (watcher, _rx) = Watcher::start(&image.mount).expect("watch exFAT");
+    assert!(!watcher.has_volfs());
+    let view = DiskView::new(&image.mount).expect("view");
+    assert!(!view.has_volfs());
+    let mut shadow = Shadow::new();
+    let rescan = Touched {
+        paths: BTreeSet::new(),
+        rescan: [PathBuf::new()].into(),
+    };
+    normalise(&mut shadow, &rescan, &view);
+    let ino = shadow.get(Path::new("a.md")).expect("seeded").ino;
+    assert_eq!(view.locate(ino), None);
+    fs::rename(view.root().join("a.md"), view.root().join("b.md")).expect("rename");
+    let only = |p: &str| Touched {
+        paths: [PathBuf::from(p)].into(),
+        rescan: BTreeSet::new(),
+    };
+    assert_eq!(
+        normalise(&mut shadow, &only("a.md"), &view)
+            .events
+            .iter()
+            .map(render)
+            .collect::<Vec<_>>(),
+        ["removed a.md"]
+    );
+    assert_eq!(
+        normalise(&mut shadow, &only("b.md"), &view)
+            .events
+            .iter()
+            .map(render)
+            .collect::<Vec<_>>(),
+        ["created b.md"]
+    );
+    drop(watcher);
 }

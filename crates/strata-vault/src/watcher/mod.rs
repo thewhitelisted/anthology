@@ -3,6 +3,7 @@ pub mod normalise;
 pub mod run;
 pub mod shadow;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -89,6 +90,66 @@ impl WatchBatch {
     pub fn is_empty(&self) -> bool {
         self.events.is_empty() && self.rescanned.is_empty() && self.unreadable.is_empty()
     }
+
+    pub fn apply<V>(
+        &self,
+        map: &mut BTreeMap<PathBuf, V>,
+        mut fresh: impl FnMut(&Item) -> V,
+    ) -> Result<(), WatchError> {
+        let mut leaving: Vec<&Path> = Vec::new();
+        let mut arriving: Vec<(&Item, Option<&Path>)> = Vec::new();
+        let mut changed: Vec<&Item> = Vec::new();
+        for event in &self.events {
+            match event {
+                WatchEvent::Removed { was } => leaving.push(&was.path),
+                WatchEvent::Renamed { from, to, .. } => {
+                    leaving.push(&from.path);
+                    arriving.push((to, Some(&from.path)));
+                }
+                WatchEvent::Created { now } => arriving.push((now, None)),
+                WatchEvent::Changed { now } => changed.push(now),
+            }
+        }
+        let unfit = |path: &Path| Err(WatchError::NotApplicable(path.to_path_buf()));
+        let mut gone = BTreeSet::new();
+        for &path in &leaving {
+            if !map.contains_key(path) || !gone.insert(path) {
+                return unfit(path);
+            }
+        }
+        let mut landed = BTreeSet::new();
+        for (item, _) in &arriving {
+            let path = item.path.as_path();
+            if (map.contains_key(path) && !gone.contains(path)) || !landed.insert(path) {
+                return unfit(path);
+            }
+        }
+        let mut touched = BTreeSet::new();
+        for item in &changed {
+            let path = item.path.as_path();
+            let present = landed.contains(path) || (map.contains_key(path) && !gone.contains(path));
+            if !present || !touched.insert(path) {
+                return unfit(path);
+            }
+        }
+        let mut moving = BTreeMap::new();
+        for path in leaving {
+            if let Some(value) = map.remove(path) {
+                moving.insert(path, value);
+            }
+        }
+        for (item, from) in arriving {
+            let value = match from.and_then(|from| moving.remove(from)) {
+                Some(value) => value,
+                None => fresh(item),
+            };
+            map.insert(item.path.clone(), value);
+        }
+        for item in changed {
+            map.insert(item.path.clone(), fresh(item));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -111,12 +172,12 @@ pub enum WatchError {
         path: PathBuf,
         source: notify::Error,
     },
-    #[error("{0} is not a regular file, folder or symlink")]
-    NotWatchable(PathBuf),
     #[error("the watcher's shadow table was poisoned by a panic while it was locked")]
     Poisoned,
     #[error("the watcher's event channel closed")]
     Disconnected,
+    #[error("{0} does not fit the map this batch was applied to")]
+    NotApplicable(PathBuf),
 }
 
 pub fn is_ignored(rel: &Path) -> bool {
