@@ -36,7 +36,7 @@ def touchedCovers (sh d : Table) (b : Batch) : Bool :=
 def reported (sh d : Table) (b : Batch) : Bool :=
   (diffPaths sh d).all (fun p =>
     b.touched.contains p
-    || b.touched.any (fun a => wanted a && strictUnder a p && !sameIno (find sh a) (find d a))
+    || b.touched.any (fun a => wanted a && strictUnder a p)
     || b.touched.any (fun t => wanted t &&
         match find sh p with
         | some m => m.kind == .file &&

@@ -446,10 +446,6 @@ theorem split_rename_located : SplitRenameLocated normalise := by
   rw [← inodeKinds_spec hk hsp hm' hm'i.symm] at this
   exact ⟨_, this⟩
 
-theorem sameObject_false_of_sameIno {a b : Option Meta} (h : sameIno a b = false) :
-    sameObject correct a b = false := by
-  cases a <;> cases b <;> simp_all [sameIno, sameObject, sameMeta]
-
 theorem table_sound_reported : TableSoundReported normalise := by
   intro sh fs b hsh hd hloc hrep p
   obtain ⟨_, hst, hsw⟩ := shadowWF_parts hsh
@@ -471,18 +467,10 @@ theorem table_sound_reported : TableSoundReported normalise := by
     simp only [reported, List.all_eq_true] at hrep
     have h := hrep p (mem_diffPaths hne)
     simp only [Bool.or_eq_true, List.contains_iff_mem, List.any_eq_true, Bool.and_eq_true] at h
-    rcases h with (h | ⟨a, ha, ⟨hwa, hsu⟩, hsi⟩) | ⟨t, ht, hwt, hm⟩
+    rcases h with (h | ⟨a, ha, hwa, hsu⟩) | ⟨t, ht, hwt, hm⟩
     · exact touched_mem_scope h hwp
-    · have haS := touched_mem_scope (sh := sh) (fs := fs) ha hwa
-      have hso : sameObject correct (find sh a) (find fs.entries a) = false :=
-        sameObject_false_of_sameIno (by simpa using hsi)
-      have hanc := properAncestor_of_strictUnder (wanted_ne_nil hwa) hsu
-      apply scope_closed hsh hd hloc
-      rcases hkey with hk | hk
-      · obtain ⟨m, hm, hdir⟩ := ancestor_mem_keys hst hsne hk hanc
-        exact mem_grow_dir haS hso (by simp [isKind, hm, hdir]) hk hsu hwp
-      · obtain ⟨m, hm, hdir⟩ := ancestor_mem_keys hdt hdne hk hanc
-        exact mem_grow_dir_disk haS hso (by simp [isKind, hm, hdir]) hk hsu hwp
+    · simp only [strictUnder, Bool.and_eq_true] at hsu
+      exact walked_mem_scope ha hwa hsu.2 hwp hkey.symm
     · have htS := touched_mem_scope (sh := sh) (fs := fs) ht hwt
       apply scope_closed hsh hd hloc
       cases hs : find sh p with

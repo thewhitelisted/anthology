@@ -10,10 +10,13 @@ theorem wrong_keep_vanished_breaks_table_sound_touched :
   revert this
   decide
 
-theorem wrong_no_dir_rule_breaks_table_sound_reported :
-    ¬ TableSoundReported (normaliseWith { dirRule := false }) := by
+def backShadow : Table := [([d], dir 20)]
+def backDisk : Table := [([d], dir 20), ([d, a], file 10 1)]
+
+theorem wrong_walk_only_on_inode_change_breaks_table_sound_reported :
+    ¬ TableSoundReported (normaliseWith { walkTouched := false }) := by
   intro h
-  have := h dirShadow (noLocate dirDisk) (touched [[d], [e]]) (by decide) (by decide)
+  have := h backShadow (noLocate backDisk) (touched [[d], [e], [e, a]]) (by decide) (by decide)
     (noLocate_sound _) (by decide) [d, a]
   revert this
   decide
@@ -103,11 +106,23 @@ theorem wrong_no_fold_breaks_same_path_replace :
   revert this
   decide
 
+def dirLocate : Fs := ⟨dirDisk, some (fun i => if i = 20 then some [e] else none)⟩
+
+theorem dirLocate_sound : LocateSound dirLocate := by
+  intro f i q hf hq
+  cases hf
+  by_cases hi : i = 20
+  · subst hi
+    simp at hq
+    subst hq
+    exact ⟨dir 20, by decide, rfl⟩
+  · simp [hi] at hq
+
 theorem wrong_no_dir_rule_breaks_folder_expansion :
     ¬ FolderExpansion (normaliseWith { dirRule := false }) := by
   intro h
-  have := h dirShadow (noLocate dirDisk) (touched [[d], [e]]) [d] [e] false [x, b] (file 11 1)
-    (by decide) (by decide) (noLocate_sound _) (by decide) (by decide) (by decide) (by decide)
+  have := h dirShadow dirLocate (touched [[d]]) [d] [e] false [x, b] (file 11 1)
+    (by decide) (by decide) dirLocate_sound (by decide) (by decide) (by decide) (by decide)
     (by decide) (by decide) (by decide) (by decide) (by decide)
   revert this
   decide
@@ -165,13 +180,13 @@ theorem wrong_keep_vanished_breaks_removed :
   revert this
   decide
 
-def kindShadow : Table := [([d], dir 20), ([d, a], file 10 1)]
+def kindShadow : Table := [([d], dir 20), ([d, a], file 10 1), ([d, b], file 11 1)]
 def kindDisk : Table := [([d], file 20 1)]
 
 theorem wrong_ino_identity_breaks_well_formed :
     ¬ ShadowStaysWellFormed (normaliseWith { kindIdentity := false }) := by
   intro h
-  have := h kindShadow (noLocate kindDisk) (touched [[d]]) (by decide) (by decide) (noLocate_sound _)
+  have := h kindShadow (noLocate kindDisk) (touched [[d, a]]) (by decide) (by decide) (noLocate_sound _)
   revert this
   decide
 

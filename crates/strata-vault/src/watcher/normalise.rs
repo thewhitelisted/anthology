@@ -115,26 +115,45 @@ impl<F: FsView> Disk<'_, F> {
     }
 }
 
+pub fn walk_roots(touched: &Touched) -> BTreeSet<PathBuf> {
+    let candidates: BTreeSet<&PathBuf> = touched
+        .rescan
+        .iter()
+        .filter(|r| r.as_os_str().is_empty() || wanted(r))
+        .chain(touched.paths.iter().filter(|p| wanted(p)))
+        .collect();
+    candidates
+        .iter()
+        .filter(|root| {
+            !candidates
+                .iter()
+                .any(|other| other != *root && root.starts_with(other))
+        })
+        .map(|root| (*root).clone())
+        .collect()
+}
+
 fn seeds<F: FsView>(
     shadow: &Shadow,
     touched: &Touched,
     disk: &mut Disk<'_, F>,
 ) -> BTreeSet<PathBuf> {
-    let mut out: BTreeSet<PathBuf> = touched.paths.iter().cloned().collect();
-    for root in &touched.rescan {
-        if !root.as_os_str().is_empty() && !wanted(root) {
-            continue;
-        }
-        out.insert(root.clone());
-        out.extend(shadow.descendants(root));
+    let mut out: BTreeSet<PathBuf> = touched
+        .paths
+        .iter()
+        .chain(&touched.rescan)
+        .cloned()
+        .collect();
+    for root in walk_roots(touched) {
+        out.extend(shadow.descendants(&root));
         let walk = if root.as_os_str().is_empty() {
             true
         } else {
-            disk.observe(root);
-            is_dir(disk.get(root))
+            disk.observe(&root);
+            is_dir(disk.get(&root))
         };
         if walk {
-            disk.descendants(root, &mut out);
+            disk.descendants(&root, &mut out);
         }
     }
     out.retain(|p| wanted(p));

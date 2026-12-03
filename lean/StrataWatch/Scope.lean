@@ -108,23 +108,30 @@ theorem ancestor_mem_keys {t : Table} (ht : treeClosed t = true) (hne : ∀ e �
   obtain ⟨k, hk0, hk, rfl⟩ := mem_properAncestors.1 hx
   exact treeClosed_take ht hne _ y m rfl hm k hk0 hk
 
+theorem mem_under {sh : Table} {fs : Fs} {r x : Path} :
+    x ∈ under sh fs r ↔ (x ∈ keys fs.entries ∨ x ∈ keys sh) ∧ r.isPrefixOf x = true := by
+  simp only [under, List.mem_filter, List.mem_append]
+
 theorem mem_seeds {sh : Table} {fs : Fs} {b : Batch} {x : Path} :
     x ∈ seeds correct sh fs b ↔ wanted x = true ∧
-      (x ∈ b.touched ∨ x ∈ b.rescan ∨
-        ∃ r ∈ b.rescan, (x ∈ keys fs.entries ∨ x ∈ keys sh) ∧ r.isPrefixOf x = true) := by
-  unfold seeds
-  simp only [correct, ite_true, mem_dedup, List.mem_filter, List.mem_append, List.mem_flatMap]
+      (x ∈ b.touched ∨ x ∈ b.rescan ∨ (∃ r ∈ b.rescan, x ∈ under sh fs r) ∨
+        ∃ t ∈ b.touched, wanted t = true ∧ x ∈ under sh fs t) := by
+  have h1 : correct.rescanSeeds = true := rfl
+  have h2 : correct.walkTouched = true := rfl
+  simp only [seeds, h1, h2, ite_true, mem_dedup, List.mem_filter, List.mem_append, List.mem_flatMap]
   constructor
-  · rintro ⟨h1, hw⟩
+  · rintro ⟨h, hw⟩
     refine ⟨hw, ?_⟩
-    rcases h1 with (h | h) | ⟨r, hr, hx⟩
+    rcases h with ((h | h) | ⟨r, hr, hx⟩) | ⟨t, ⟨ht, hwt⟩, hx⟩
     · exact Or.inl h
     · exact Or.inr (Or.inl h)
-    · exact Or.inr (Or.inr ⟨r, hr, by simpa [List.mem_filter, List.mem_append] using hx⟩)
-  · rintro ⟨hw, h | h | ⟨r, hr, hx, hp⟩⟩
-    · exact ⟨Or.inl (Or.inl h), hw⟩
-    · exact ⟨Or.inl (Or.inr h), hw⟩
-    · exact ⟨Or.inr ⟨r, hr, by simp [hp, hx]⟩, hw⟩
+    · exact Or.inr (Or.inr (Or.inl ⟨r, hr, hx⟩))
+    · exact Or.inr (Or.inr (Or.inr ⟨t, ht, hwt, hx⟩))
+  · rintro ⟨hw, h | h | ⟨r, hr, hx⟩ | ⟨t, ht, hwt, hx⟩⟩
+    · exact ⟨Or.inl (Or.inl (Or.inl h)), hw⟩
+    · exact ⟨Or.inl (Or.inl (Or.inr h)), hw⟩
+    · exact ⟨Or.inl (Or.inr ⟨r, hr, hx⟩), hw⟩
+    · exact ⟨Or.inr ⟨t, ⟨ht, hwt⟩, hx⟩, hw⟩
 
 theorem grow_eq (sh : Table) (fs : Fs) (s : List Path) :
     grow correct sh fs s = dedup ((s ++ s.flatMap properAncestors ++
@@ -256,7 +263,12 @@ theorem touched_mem_scope {sh : Table} {fs : Fs} {b : Batch} {x : Path} (ht : x 
 theorem rescan_mem_scope {sh : Table} {fs : Fs} {b : Batch} {r x : Path} (hr : r ∈ b.rescan)
     (hp : r.isPrefixOf x = true) (hw : wanted x = true) (hk : x ∈ keys fs.entries ∨ x ∈ keys sh) :
     x ∈ scope correct sh fs b :=
-  (scope_props sh fs b).2.2 (mem_seeds.2 ⟨hw, Or.inr (Or.inr ⟨r, hr, hk, hp⟩)⟩)
+  (scope_props sh fs b).2.2 (mem_seeds.2 ⟨hw, Or.inr (Or.inr (Or.inl ⟨r, hr, mem_under.2 ⟨hk, hp⟩⟩))⟩)
+
+theorem walked_mem_scope {sh : Table} {fs : Fs} {b : Batch} {t x : Path} (ht : t ∈ b.touched)
+    (hwt : wanted t = true) (hp : t.isPrefixOf x = true) (hw : wanted x = true)
+    (hk : x ∈ keys fs.entries ∨ x ∈ keys sh) : x ∈ scope correct sh fs b :=
+  (scope_props sh fs b).2.2 (mem_seeds.2 ⟨hw, Or.inr (Or.inr (Or.inr ⟨t, ht, hwt, mem_under.2 ⟨hk, hp⟩⟩))⟩)
 
 theorem diskWF_parts {t : Table} (h : diskWF t = true) :
     (keys t).Nodup ∧ treeClosed t = true ∧ linksShare t = true ∧ ∀ e ∈ t, e.1 ≠ [] := by
@@ -378,5 +390,33 @@ theorem strictUnder_dropLast {x : Path} (h : 2 ≤ x.length) : strictUnder x.dro
   simp only [strictUnder, Bool.and_eq_true, decide_eq_true_eq, List.isPrefixOf_iff_prefix,
     List.length_dropLast]
   exact ⟨by omega, List.dropLast_prefix x⟩
+
+def maximalTouched (b : Batch) : List Path :=
+  (b.touched.filter wanted).filter (fun t => !(b.touched.any (fun a => wanted a && strictUnder a t)))
+
+theorem walk_collapse_aux (sh : Table) (fs : Fs) (b : Batch) (x t : Path) (ht : t ∈ b.touched)
+    (hw : wanted t = true) (hx : x ∈ under sh fs t) :
+    ∃ m ∈ maximalTouched b, x ∈ under sh fs m := by
+  by_cases hm : b.touched.any (fun a => wanted a && strictUnder a t) = true
+  · obtain ⟨a, ha, hwa⟩ := List.any_eq_true.1 hm
+    simp only [Bool.and_eq_true, strictUnder, decide_eq_true_eq, List.isPrefixOf_iff_prefix] at hwa
+    rw [mem_under, List.isPrefixOf_iff_prefix] at hx
+    have hxa : x ∈ under sh fs a := mem_under.2 ⟨hx.1, List.isPrefixOf_iff_prefix.2 (hwa.2.2.trans hx.2)⟩
+    have : a.length < t.length := hwa.2.1
+    exact walk_collapse_aux sh fs b x a ha hwa.1 hxa
+  · refine ⟨t, ?_, hx⟩
+    simp only [maximalTouched, List.mem_filter, ht, hw, true_and]
+    simpa using hm
+termination_by t.length
+
+theorem walk_collapse {sh : Table} {fs : Fs} {b : Batch} {x : Path} :
+    (∃ t ∈ b.touched, wanted t = true ∧ x ∈ under sh fs t) ↔
+      ∃ m ∈ maximalTouched b, x ∈ under sh fs m := by
+  constructor
+  · rintro ⟨t, ht, hw, hx⟩
+    exact walk_collapse_aux sh fs b x t ht hw hx
+  · rintro ⟨m, hm, hx⟩
+    simp only [maximalTouched, List.mem_filter] at hm
+    exact ⟨m, hm.1.1, hm.1.2, hx⟩
 
 end StrataWatch

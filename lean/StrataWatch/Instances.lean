@@ -72,4 +72,11 @@ theorem correct_on_kind_change :
       shadowWF out.shadow := by
   decide
 
+theorem correct_on_rename_away_add_and_back :
+    let out := normalise [([d], dir 20)] (noLocate [([d], dir 20), ([d, a], file 10 1)])
+      (touched [[d], [e], [e, a]])
+    out.events = [.created [d, a] .file] ∧ out.shadow.length = 2 ∧
+      find out.shadow [d] = some (dir 20) ∧ find out.shadow [d, a] = some (file 10 1) := by
+  decide
+
 end StrataWatch.Examples

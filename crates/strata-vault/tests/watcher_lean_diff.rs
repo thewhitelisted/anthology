@@ -794,6 +794,7 @@ fn lean_watch_model_matches_rust() {
         "keepUnchangedQuiet",
         "dropVanished",
         "kindIdentity",
+        "walkTouched",
     ] {
         assert!(
             variants.get(variant).copied().unwrap_or(0) > 0,

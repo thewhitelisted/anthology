@@ -7,7 +7,7 @@ use proptest::prelude::*;
 use serde_json::Value;
 use strata_vault::watcher::{
     FsView, Item, Kind, Meta, Observed, Shadow, Touched, WatchBatch, WatchEvent, is_hidden,
-    is_ignored, normalise,
+    is_ignored, normalise, walk_roots,
 };
 use unicode_normalization::UnicodeNormalization;
 
@@ -703,6 +703,61 @@ mod cases {
     }
 
     #[test]
+    fn folder_renamed_away_filled_and_renamed_back_is_walked() {
+        let mut shadow = shadow_of(&[("a", dir(5)), ("h.md", file(1, 1, 1))]);
+        let disk = fs_of(
+            &[
+                ("a", dir(5)),
+                ("a/b.md", file(1, 1, 2)),
+                ("h.md", file(1, 1, 2)),
+            ],
+            false,
+        );
+        let batch = run(&mut shadow, &touched(&["a", "t", "t/b.md"]), &disk);
+        assert_eq!(events(&batch), ["created a/b.md file", "changed h.md file"]);
+        assert_eq!(shadow_map(&shadow), visible(&disk));
+    }
+
+    #[test]
+    fn nested_addition_inside_a_folder_renamed_away_and_back_is_walked() {
+        let mut shadow = shadow_of(&[("a", dir(5)), ("a/sub", dir(6))]);
+        let disk = fs_of(
+            &[
+                ("a", dir(5)),
+                ("a/sub", dir(6)),
+                ("a/sub/n.md", file(7, 1, 1)),
+            ],
+            false,
+        );
+        let batch = run(&mut shadow, &touched(&["a", "t", "t/sub/n.md"]), &disk);
+        assert_eq!(events(&batch), ["created a/sub/n.md file"]);
+        assert_eq!(shadow_map(&shadow), visible(&disk));
+    }
+
+    #[test]
+    fn nested_touched_folders_collapse_to_the_outermost_walk() {
+        let roots = walk_roots(&Touched {
+            paths: ["a", "a/b", "a/b/c.md", "x/y", ".git/z", ""]
+                .iter()
+                .map(PathBuf::from)
+                .collect(),
+            rescan: ["x"].iter().map(PathBuf::from).collect(),
+        });
+        assert_eq!(
+            roots,
+            ["a", "x"]
+                .iter()
+                .map(PathBuf::from)
+                .collect::<BTreeSet<_>>()
+        );
+        let everything = walk_roots(&Touched {
+            paths: ["a", "b/c"].iter().map(PathBuf::from).collect(),
+            rescan: [PathBuf::new()].into(),
+        });
+        assert_eq!(everything, [PathBuf::new()].into());
+    }
+
+    #[test]
     fn folder_replaced_by_a_file_with_the_same_inode_is_a_different_object() {
         let mut shadow = shadow_of(&[("d", dir(5)), ("d/a.md", file(1, 1, 1))]);
         let disk = fs_of(&[("d", file(5, 3, 3))], false);
@@ -1247,8 +1302,18 @@ mod model {
                     {
                         let t = self.tick();
                         let linked = Meta { ctime_ns: t, ..m };
+                        let links: Vec<PathBuf> = self
+                            .fs
+                            .entries
+                            .iter()
+                            .filter(|(_, x)| x.ino == m.ino)
+                            .map(|(p, _)| p.clone())
+                            .collect();
                         self.touch_ino(m.ino, linked);
                         self.fs.entries.insert(target.clone(), linked);
+                        for link in links {
+                            self.touch(&link);
+                        }
                         self.touch(&target);
                     }
                 }
@@ -1268,13 +1333,20 @@ mod model {
         }
 
         fn rename(&mut self, from: &Path, to: &Path) {
-            if to.starts_with(from) && fold(to) != fold(from) {
+            let (folded_to, folded_from) = (fold(to), fold(from));
+            if folded_to != folded_from && folded_to.starts_with(&format!("{folded_from}/")) {
                 return;
             }
             let Some(moving) = self.fs.entries.get(from).copied() else {
                 return;
             };
             let existing = self.fs.find(to);
+            if let Some((exact, m)) = &existing
+                && m.ino == moving.ino
+                && exact != from
+            {
+                return;
+            }
             if let Some((exact, m)) = &existing
                 && m.ino != moving.ino
             {
@@ -1389,5 +1461,37 @@ proptest! {
                 prop_assert!(found, "{} -> {} not reported as a rename: {:?}", path.display(), to.display(), seen);
             }
         }
+    }
+
+    #[test]
+    fn walking_maximal_touched_folders_equals_walking_every_touched_folder(
+        volfs in any::<bool>(),
+        setup in prop::collection::vec(model::op(), 0..12),
+        ops in prop::collection::vec(model::op(), 1..8),
+    ) {
+        let mut world = model::World::new(volfs);
+        for op in &setup {
+            world.apply(op);
+        }
+        world.pending.clear();
+        let shadow: Shadow = visible(&world.fs).into_iter().collect();
+        for op in &ops {
+            world.apply(op);
+        }
+        let n = world.pending.len();
+        let touched = world.take(n);
+        let mut expanded = touched.clone();
+        for t in &touched.paths {
+            expanded.paths.extend(shadow.descendants(t));
+            expanded.paths.extend(world.fs.entries.keys().filter(|p| p.starts_with(t) && *p != t).cloned());
+        }
+        let mut a = shadow.clone();
+        let mut b = shadow.clone();
+        let mut ea: Vec<String> = normalise(&mut a, &touched, &world.fs).events.iter().map(render).collect();
+        let mut eb: Vec<String> = normalise(&mut b, &expanded, &world.fs).events.iter().map(render).collect();
+        ea.sort();
+        eb.sort();
+        prop_assert_eq!(ea, eb);
+        prop_assert_eq!(shadow_map(&a), shadow_map(&b));
     }
 }

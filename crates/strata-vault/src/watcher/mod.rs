@@ -9,7 +9,7 @@ use std::path::{Component, Path, PathBuf};
 
 use thiserror::Error;
 
-pub use normalise::{FsView, Observed, Touched, normalise};
+pub use normalise::{FsView, Observed, Touched, normalise, walk_roots};
 pub use run::{OwnWrites, Watcher};
 pub use shadow::Shadow;
 

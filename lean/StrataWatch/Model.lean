@@ -86,13 +86,9 @@ structure Variant where
   keepUnchangedQuiet : Bool := true
   dropVanished : Bool := true
   kindIdentity : Bool := true
+  walkTouched : Bool := true
 
 def correct : Variant := {}
-
-def sameIno (a b : Option Meta) : Bool :=
-  match a, b with
-  | some x, some y => x.ino == y.ino
-  | _, _ => false
 
 def sameMeta (v : Variant) (o n : Meta) : Bool :=
   o.ino == n.ino && (!v.kindIdentity || decide (o.kind = n.kind))
@@ -129,11 +125,13 @@ def grow (v : Variant) (sh : Table) (fs : Fs) (s : List Path) : List Path :=
     else []
   dedup ((s ++ anc ++ dirRule ++ locRule ++ sib).filter wanted)
 
+def under (sh : Table) (fs : Fs) (r : Path) : List Path :=
+  (keys fs.entries ++ keys sh).filter (fun p => r.isPrefixOf p)
+
 def seeds (v : Variant) (sh : Table) (fs : Fs) (b : Batch) : List Path :=
-  let under := if v.rescanSeeds then
-      b.rescan.flatMap (fun r => (keys fs.entries ++ keys sh).filter (fun p => r.isPrefixOf p))
-    else []
-  dedup ((b.touched ++ b.rescan ++ under).filter wanted)
+  let rescanned := if v.rescanSeeds then b.rescan.flatMap (under sh fs) else []
+  let walked := if v.walkTouched then (b.touched.filter wanted).flatMap (under sh fs) else []
+  dedup ((b.touched ++ b.rescan ++ rescanned ++ walked).filter wanted)
 
 def fixpoint (f : List Path → List Path) : Nat → List Path → List Path
   | 0, s => s
