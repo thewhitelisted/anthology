@@ -439,6 +439,8 @@ pub(crate) fn describe(state: &State) -> String {
 
 #[cfg(test)]
 mod tests {
+    use proptest::prelude::Strategy as _;
+
     use super::{MAX_NESTING, State, describe, step};
 
     fn after(lines: &[&str]) -> State {
@@ -570,5 +572,73 @@ mod tests {
         let copy = state.clone();
         assert_eq!(step(&state, "> x"), step(&copy, "> x"));
         assert_eq!(state, copy);
+    }
+
+    fn ranges(event: &super::Event) -> Vec<(usize, usize)> {
+        use super::Event as E;
+        match *event {
+            E::Close | E::Setext(_) | E::Blank | E::FenceEnd | E::HtmlEnd => Vec::new(),
+            E::Quote(a)
+            | E::List(a, _)
+            | E::Rule(a)
+            | E::Math(a)
+            | E::MathEnd(a)
+            | E::Html(a)
+            | E::Limit(a) => vec![(a, a)],
+            E::Item(p, m, q) => vec![(p, p), (m, q)],
+            E::Para(a, b)
+            | E::ParaLine(a, b)
+            | E::Code(a, b, _)
+            | E::Indented(a, b)
+            | E::MathLine(a, b) => {
+                vec![(a, b)]
+            }
+            E::Atx(a, _, s, e) => vec![(a, a), (a, s), (s, e)],
+            E::Fence(a, info) => std::iter::once((a, a)).chain(info).collect(),
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig { cases: crate::differential::cases(), failure_persistence: None, ..proptest::prelude::ProptestConfig::default() })]
+
+        #[test]
+        fn every_event_range_is_ordered_and_inside_its_line(
+            lines in proptest::collection::vec(
+                proptest::collection::vec(proptest::sample::select(crate::differential::FRAGMENTS), 0..6)
+                    .prop_map(|parts| parts.concat().replace(['\n', '\r'], "")),
+                1..8,
+            )
+        ) {
+            let mut state = State::default();
+            for line in &lines {
+                let (next, events) = step(&state, line);
+                for event in &events {
+                    for (a, b) in ranges(event) {
+                        proptest::prop_assert!(a <= b && b <= line.len(), "{event:?} on {line:?}");
+                    }
+                }
+                state = next;
+            }
+        }
+    }
+
+    #[test]
+    fn an_atx_heading_without_content_has_an_empty_content_range() {
+        for (line, range) in [
+            ("#  ", (3, 3)),
+            ("# ", (2, 2)),
+            ("#", (1, 1)),
+            ("## ##  ", (3, 3)),
+        ] {
+            let (_, events) = step(&State::default(), line);
+            let atx: Vec<(usize, usize)> = events
+                .iter()
+                .filter_map(|e| match *e {
+                    super::Event::Atx(_, _, s, e) => Some((s, e)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(atx, [range], "{line:?}");
+        }
     }
 }

@@ -433,6 +433,17 @@ pub(crate) const HAND_CHECKED: &[&str] = &[
 
 pub(crate) const HAND_CHECKED_CLASS: &str = "hand-checked against spec 0.31.2: pulldown misses a lazy definition destination and comrak lets a type-7 line interrupt a lazy paragraph";
 
+const WHOLE_TEXT_SKIPS: &[&str] = &[
+    FRONTMATTER,
+    HAND_CHECKED_CLASS,
+    "pulldown: lone CR line endings",
+    "pulldown: type-1 HTML ends only at its own end tag",
+    "pulldown: space then tab before > read as a quote",
+    "pulldown: closing fence followed by a tab kept as content",
+    "comrak: a raw-tag end tag starts an HTML block",
+    "comrak: an empty item keeps a whitespace-only line",
+];
+
 pub(crate) fn cases() -> u32 {
     std::env::var("STRATA_CASES")
         .ok()
@@ -489,9 +500,12 @@ pub(crate) fn pulldown_mismatch(text: &str) -> Option<String> {
     }
     match pulldown_verdict(text) {
         Verdict::Mismatch(m) => Some(m),
-        Verdict::Diverge(_) => {
-            if !matches!(crate::conformance::comrak_verdict(text), Verdict::Agree) {
-                eprintln!("both oracles disagree with us: {text:?}");
+        Verdict::Diverge(ours) => {
+            if let Verdict::Diverge(theirs) = crate::conformance::comrak_verdict(text)
+                && !WHOLE_TEXT_SKIPS.contains(&ours)
+                && !WHOLE_TEXT_SKIPS.contains(&theirs)
+            {
+                eprintln!("both oracles disagree with us: {text:?} [{ours}] [{theirs}]");
             }
             None
         }
