@@ -287,7 +287,10 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
     * Inbox, keyed by `(priority rank, path, byte_offset)`, with a running count of flagged tasks for its `⚠ N`.
   * Placement date is `sched` if set, else `due`, so a task with only `due` is placed by it.
   * Opening the Agenda reads only the visible rows: no filtering or sorting on open.
-  * When the date changes, only tasks that cross a boundary move, found by range reads. Tasks with `due` in [old today, new today) move to Overdue from whichever set holds them. Tasks with placement date in (old today, new today] move from Upcoming to Today. A jump of several days (after sleep) uses the same two ranges. No rescan.
+  * When the date changes, in either direction, only tasks that cross a boundary move. These are the tasks whose `due` or placement date lies between the old and new today. They are found by range reads: on an auxiliary index of open tasks by `due`, and on the placement keys of Today and Upcoming. Each is re-placed by the section rule.
+    * Forward (midnight, or a jump of several days after sleep): Today or Upcoming to Overdue, and Upcoming to Today.
+    * Backward (travel west, clock correction): Overdue back to Today or Upcoming, and Today back to Upcoming.
+    * No rescan. The Lean theorem covers any `today → new today`, and a forward-only wrong model must fail it.
   * A changed file is reparsed and its old and new task lists are compared. Only the differences update the section sets, then SQLite in one background transaction, then the visible rows.
   * The section sets and their updates are core logic. The Lean model is the pure `agenda(tasks, today)` function, with theorems that the sets after any sequence of file updates and date changes equal `agenda` of the current tasks and today.
   * **Optimistic write-back:** a check-off, defer or cancel updates its row at once. The `RepeatPastMax` check runs first, synchronously, so an overflow is refused before anything moves. The file write and `line_hash` check run in the background. If they fail, the row reverts, and the error toast replaces the "Done · Undo" toast, so Undo is never offered for a write that didn't happen.
