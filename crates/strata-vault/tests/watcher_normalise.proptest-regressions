@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 2fad69d445d717f4bc9fd9c52420fea7201b5572b643cc570a77b8f1f9048050 # shrinks to setup = [CreateFile(0, 4), CaseRename(0), Symlink(0, 0), CaseRename(29), Symlink(0, 1)], pick = 32, dest = 0, name = 4, split = true
+cc ea36ec1a6488b940566b602e7193451a30e9d7a160b5cc28b3e714abd20730bf # shrinks to volfs = false, setup = [MoveIn(0, 0), Mkdir(0, 1), CreateFile(0, 0), Remove(52)], steps = [Op(MoveIn(0, 2)), Op(Mkdir(34, 0)), Op(CreateFile(2, 0)), Op(CreateFile(51, 0)), Op(CaseRename(30)), Flush(2), Op(CaseRename(0))]
