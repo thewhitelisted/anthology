@@ -239,6 +239,23 @@ fn has_tag_line(text: &str) -> bool {
     })
 }
 
+fn consumed_in_container(blocks: &[Block], at: usize) -> bool {
+    blocks.iter().any(|b| {
+        let container = matches!(b.kind, BlockKind::BlockQuote | BlockKind::ListItem(_));
+        b.span.start < at
+            && at < b.span.end
+            && if b
+                .children
+                .iter()
+                .any(|c| c.span.start <= at && at < c.span.end)
+            {
+                consumed_in_container(&b.children, at)
+            } else {
+                container
+            }
+    })
+}
+
 fn tag_line_inside_paragraph(text: &str, blocks: &[Block]) -> bool {
     let starts = line_starts(text);
     fn paragraphs(blocks: &[Block], out: &mut Vec<crate::Span>) {
@@ -257,7 +274,8 @@ fn tag_line_inside_paragraph(text: &str, blocks: &[Block]) -> bool {
         let at = line_end - rest.len();
         rest.starts_with('<')
             && crate::scan::html_start(rest.as_bytes(), 0, true) == Some(crate::scan::Html::Tag)
-            && spans.iter().any(|p| p.start <= at && s < p.end)
+            && (spans.iter().any(|p| p.start <= at && s < p.end)
+                || consumed_in_container(blocks, at))
     })
 }
 

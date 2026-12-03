@@ -461,6 +461,17 @@ const TRIAGED: &[(&str, Expect, Expect)] = &[
         Expect::Diverge("after 4 columns read as a quote marker"),
         Expect::Agree,
     ),
+    (
+        "> > [b]:\n  > <a b=\"c\">\n[b]:\n===\n",
+        Expect::Diverge("lazy setext-like"),
+        Expect::Diverge("type-7"),
+    ),
+    ("   >  \t- ", Expect::Diverge("partial tab"), Expect::Agree),
+    (
+        "-\t[b]:\n===\n\n\n    x",
+        Expect::Diverge("lazy setext-like"),
+        Expect::Diverge("second blank line"),
+    ),
 ];
 
 fn check(name: &str, text: &str, verdict: Verdict, expect: &Expect) -> Option<String> {

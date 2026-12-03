@@ -316,11 +316,10 @@ fn lazy_line_completes_definition(text: &str, ours: &[Block], theirs: &[Block]) 
 }
 
 fn partial_tab_start(text: &str, ours: usize, theirs: usize) -> bool {
-    theirs < ours
-        && text.as_bytes().get(ours) == Some(&b'\t')
-        && text
-            .get(theirs..ours)
-            .is_some_and(|s| s.bytes().all(|c| c == b' ' || c == b'\t'))
+    let run_end = text.get(theirs..).map_or(theirs, |r| {
+        theirs + r.len() - r.trim_start_matches([' ', '\t']).len()
+    });
+    theirs < ours && ours <= run_end && text.get(theirs..run_end).is_some_and(|s| s.contains('\t'))
 }
 
 fn same_up_to_span_quirks(text: &str, ours: &[Block], theirs: &[Block]) -> bool {
