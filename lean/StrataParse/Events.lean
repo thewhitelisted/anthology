@@ -37,7 +37,7 @@ theorem roomEvents_head (l : Line) (i : Option ListKind) (hu : l.unmatched = tru
   have : (l.state.leaf == .none) = false := by simpa using hl
   simp [hu, this]
 
-theorem openEvents_head (cap : Nat) (b : List Char) (l : Line) (c : Cur) (ml o : Bool)
+theorem openBlocks_events_head (cap : Nat) (b : List Char) (l : Line) (c : Cur) (ml o : Bool)
     (hu : l.unmatched = true) (hl : l.state.leaf ≠ .none) :
     (openBlocks cap b false l c ml false o).2.head? = some .close := by
   have hr := roomEvents_head l
@@ -65,7 +65,7 @@ theorem s8_container_end_closes_math_without_end (st : State) (b : List Char) (h
     simp; omega
   simp only [matchedOf, hne, Bool.false_eq_true, ↓reduceIte, List.nil_append, Bool.not_false, Bool.true_and,
     hm, Leaf.isPara]
-  exact openEvents_head _ _ _ _ _ _ rfl (by simp [hm])
+  exact openBlocks_events_head _ _ _ _ _ _ rfl (by simp [hm])
 
 theorem dash_facts (b sp : List Char) (at_ : Nat) (hs : b.drop at_ = '-' :: '-' :: '-' :: sp) (hsp : Spaces sp) :
     atx b at_ = none ∧ openFence b at_ = none ∧ mathOpen b at_ = none ∧ (∀ x, htmlStartAt b at_ x = none) ∧
