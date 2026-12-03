@@ -348,7 +348,9 @@ pub(crate) fn comrak_verdict_with(text: &str, consult_pulldown: bool) -> Verdict
     if ours == theirs {
         return Verdict::Agree;
     }
-    let class = if opener_with_content(text, &blocks) {
+    let class = if crate::differential::HAND_CHECKED.contains(&text) {
+        crate::differential::HAND_CHECKED_CLASS
+    } else if opener_with_content(text, &blocks) {
         "S1: text after the opening $$ is math content"
     } else if closer_after_text(text, &blocks) {
         "S2: a $$ ending a line with text before it closes math"
@@ -366,7 +368,7 @@ pub(crate) fn comrak_verdict_with(text: &str, consult_pulldown: bool) -> Verdict
     {
         "comrak: a type-7 HTML line interrupts a lazy paragraph"
     } else if definitions_only_item(text, &blocks) {
-        "cmark: an item whose content was only link definitions ends at its second blank line"
+        "cmark: an item whose content was only link definitions ends at its second blank line (its firstChild check for spec 0.31.2 rule 3, spec.txt:4579 and :4628; rule 1 at :4113 keeps the item)"
     } else if rule_after_definitions(text, &blocks) {
         "cmark: a setext-like line after definitions stays paragraph text"
     } else {

@@ -426,6 +426,13 @@ fn lazy_setext_destination(text: &str) -> bool {
     })
 }
 
+pub(crate) const HAND_CHECKED: &[&str] = &[
+    "- \t[b]:\n===\n      -\n<x-y>\n",
+    "> a\nlazy\n<a href=\"x\">\r\n -\t[b]:\n===\n",
+];
+
+pub(crate) const HAND_CHECKED_CLASS: &str = "hand-checked against spec 0.31.2: pulldown misses a lazy definition destination and comrak lets a type-7 line interrupt a lazy paragraph";
+
 pub(crate) fn cases() -> u32 {
     std::env::var("STRATA_CASES")
         .ok()
@@ -450,7 +457,9 @@ pub(crate) fn pulldown_verdict(text: &str) -> Verdict {
     if ours == theirs {
         return Verdict::Agree;
     }
-    let class = if lone_cr(text) {
+    let class = if HAND_CHECKED.contains(&text) {
+        HAND_CHECKED_CLASS
+    } else if lone_cr(text) {
         "pulldown: lone CR line endings"
     } else if raw_html(text) {
         "pulldown: type-1 HTML ends only at its own end tag"
@@ -480,7 +489,13 @@ pub(crate) fn pulldown_mismatch(text: &str) -> Option<String> {
     }
     match pulldown_verdict(text) {
         Verdict::Mismatch(m) => Some(m),
-        Verdict::Agree | Verdict::Diverge(_) => None,
+        Verdict::Diverge(_) => {
+            if !matches!(crate::conformance::comrak_verdict(text), Verdict::Agree) {
+                eprintln!("both oracles disagree with us: {text:?}");
+            }
+            None
+        }
+        Verdict::Agree => None,
     }
 }
 

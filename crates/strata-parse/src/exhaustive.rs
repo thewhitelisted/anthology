@@ -472,6 +472,16 @@ const TRIAGED: &[(&str, Expect, Expect)] = &[
         Expect::Diverge("lazy setext-like"),
         Expect::Diverge("second blank line"),
     ),
+    (
+        "- \t[b]:\n===\n      -\n<x-y>\n",
+        Expect::Diverge("hand-checked"),
+        Expect::Diverge("hand-checked"),
+    ),
+    (
+        "> a\nlazy\n<a href=\"x\">\r\n -\t[b]:\n===\n",
+        Expect::Diverge("hand-checked"),
+        Expect::Diverge("hand-checked"),
+    ),
 ];
 
 fn check(name: &str, text: &str, verdict: Verdict, expect: &Expect) -> Option<String> {
@@ -486,6 +496,24 @@ fn check(name: &str, text: &str, verdict: Verdict, expect: &Expect) -> Option<St
         Verdict::Mismatch(m) => format!("mismatch: {m}"),
     };
     (!ok).then(|| format!("{name} on {text:?}: {shown}"))
+}
+
+#[test]
+fn hand_checked_texts_parse_to_their_spec_trees() {
+    let expected = [
+        "List { ordered: false } Span { start: 0, end: 26 }\n  item d0 Span { start: 0, end: 1 } None Span { start: 0, end: 26 }\n    Paragraph Span { start: 18, end: 26 }\n",
+        "BlockQuote Span { start: 0, end: 23 }\n  Paragraph Span { start: 2, end: 23 }\nList { ordered: false } Span { start: 23, end: 35 }\n  item d0 Span { start: 24, end: 25 } None Span { start: 23, end: 35 }\n",
+    ];
+    for (text, want) in crate::differential::HAND_CHECKED.iter().zip(expected) {
+        let shown =
+            crate::differential::show(text, &crate::differential::strip(&parse(text).blocks()));
+        let got: String = shown
+            .lines()
+            .map(|l| l.rsplit_once(" \"").map_or(l, |(head, _)| head))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert_eq!(got, want, "{text:?}");
+    }
 }
 
 #[test]
