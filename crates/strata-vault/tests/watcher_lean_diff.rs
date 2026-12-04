@@ -866,6 +866,8 @@ fn lean_watch_model_matches_rust() {
         "walkTouched",
         "spellings",
         "fileSiblingsOnly",
+        "shadowSpellings",
+        "foldWalks",
     ] {
         assert!(
             variants.get(variant).copied().unwrap_or(0) > 0,

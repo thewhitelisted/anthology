@@ -9,6 +9,8 @@ use rustix::fs::{AtFlags, CWD, Dir, FileType, Stat, statat};
 
 use super::normalise::{FsView, Observed};
 use super::{Kind, Meta, WatchError};
+use crate::registry::overlap::path_key;
+use crate::registry::system::{SystemVolume, Volume as _};
 
 const AT_SYMLINK_NOFOLLOW_ANY: u32 = 0x0800;
 const PATH_FLAGS: i32 =
@@ -36,6 +38,7 @@ pub trait Volume {
     fn read_dir(&self, dir: &Path) -> Result<(PathBuf, Vec<(OsString, Meta)>), Fail>;
     fn real_path(&self, rel: &Path) -> Option<PathBuf>;
     fn by_ino(&self, ino: u64) -> Option<PathBuf>;
+    fn fold(&self, rel: &Path) -> String;
 }
 
 #[derive(Debug, Clone)]
@@ -96,6 +99,10 @@ impl<V: Volume> FsView for Spelled<V> {
             .collect())
     }
 
+    fn fold(&self, rel: &Path) -> String {
+        self.0.fold(rel)
+    }
+
     fn locate(&self, ino: u64) -> Option<PathBuf> {
         let found = self.0.by_ino(ino)?;
         match self.observe(&found) {
@@ -146,6 +153,7 @@ pub struct Host {
     root: PathBuf,
     dev: u64,
     volfs: bool,
+    case_sensitive: bool,
 }
 
 impl Host {
@@ -206,6 +214,10 @@ impl Volume for Host {
         let path = PathBuf::from(format!("/.vol/{}/{}", self.dev, ino));
         self.real(&open(&path, VOLFS_FLAGS).ok()?)
     }
+
+    fn fold(&self, rel: &Path) -> String {
+        path_key(&rel.to_string_lossy(), self.case_sensitive)
+    }
 }
 
 pub type DiskView = Spelled<Host>;
@@ -230,10 +242,12 @@ impl Spelled<Host> {
         let volfs = open(&probe, DIR_FLAGS)
             .and_then(|f| getpath(&f))
             .is_ok_and(|p| p == canonical);
+        let case_sensitive = SystemVolume.is_case_sensitive(&canonical).map_err(io_err)?;
         Ok(Spelled(Host {
             root: canonical,
             dev: meta.dev(),
             volfs,
+            case_sensitive,
         }))
     }
 

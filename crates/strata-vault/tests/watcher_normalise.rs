@@ -997,6 +997,10 @@ mod cases {
     fn unreadable_paths_keep_their_shadow_and_are_reported() {
         struct Broken(ModelFs);
         impl FsView for Broken {
+            fn fold(&self, rel: &Path) -> String {
+                rel.to_string_lossy().into_owned()
+            }
+
             fn observe(&self, rel: &Path) -> Observed {
                 if rel == Path::new("a.md") {
                     Observed::Unreadable(io::ErrorKind::PermissionDenied)
@@ -1165,6 +1169,51 @@ mod spelling {
     }
 
     #[test]
+    fn a_folder_touched_or_rescanned_under_another_spelling_settles_the_entries_inside() {
+        for root in ["A", "a"] {
+            let walks = [
+                touched(&[root]),
+                Touched {
+                    paths: BTreeSet::new(),
+                    rescan: [PathBuf::from(root)].into(),
+                },
+            ];
+            for batch in walks {
+                let mut shadow = shadow_of(&[("a", dir(5)), ("a/b.md", file(1))]);
+                let disk = fs_of(&[("a", dir(5)), ("a/b.md", Meta { size: 2, ..file(1) })]);
+                let events = sorted_events(&run(&mut shadow, &batch, &disk));
+                assert_eq!(events, ["changed a/b.md file"], "{batch:?}");
+                assert_eq!(shadow_map(&shadow), visible(&disk), "{batch:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_touched_under_a_spelling_held_by_neither_table_walks_both_spellings() {
+        let mut shadow = shadow_of(&[("Caf\u{e9}", dir(5)), ("Caf\u{e9}/b.md", file(1))]);
+        let disk = fs_of(&[("cafe\u{301}", dir(5)), ("cafe\u{301}/b.md", file(1))]);
+        let events = sorted_events(&run(&mut shadow, &touched(&["CAFE\u{301}"]), &disk));
+        assert_eq!(
+            events,
+            [
+                "renamed Caf\u{e9} -> cafe\u{301} dir",
+                "renamed Caf\u{e9}/b.md -> cafe\u{301}/b.md file"
+            ]
+        );
+        assert_eq!(shadow_map(&shadow), visible(&disk));
+    }
+
+    #[test]
+    fn a_located_move_onto_another_spelling_of_the_occupant_drops_the_old_spelling() {
+        let mut shadow = shadow_of(&[("x.md", file(1)), (".H.md", file(2))]);
+        let mut disk = fs_of(&[(".h.md", file(1))]);
+        disk.located = Some([(1, PathBuf::from(".h.md"))].into());
+        let events = sorted_events(&run(&mut shadow, &touched(&["x.md"]), &disk));
+        assert_eq!(events, ["removed .H.md file", "renamed x.md -> .h.md file"]);
+        assert_eq!(shadow_map(&shadow), visible(&disk));
+    }
+
+    #[test]
     fn a_folder_moved_onto_another_spelling_of_an_empty_folder_seen_destination_first() {
         let mut shadow = shadow_of(&[("d1", dir(1)), ("d1/a.md", file(3)), (".H.md", dir(2))]);
         let disk = fs_of(&[(".h.md", dir(1)), (".h.md/a.md", file(3))]);
@@ -1282,6 +1331,10 @@ mod spelling {
     fn an_unreadable_folder_does_not_pull_its_old_subtree_into_scope() {
         struct Sealed;
         impl FsView for Sealed {
+            fn fold(&self, rel: &Path) -> String {
+                rel.to_string_lossy().into_owned()
+            }
+
             fn observe(&self, rel: &Path) -> Observed {
                 match rel.to_str() {
                     Some("X" | "X/f" | "X/g") => {

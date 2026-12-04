@@ -3,11 +3,17 @@ use std::ops::Bound;
 use std::path::{Path, PathBuf};
 
 use super::Meta;
+use crate::registry::overlap::path_key;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Shadow {
     entries: BTreeMap<PathBuf, Meta>,
     by_ino: HashMap<u64, BTreeSet<PathBuf>>,
+    by_caseless: BTreeMap<String, BTreeSet<PathBuf>>,
+}
+
+fn caseless(rel: &Path) -> String {
+    path_key(&rel.to_string_lossy(), false)
 }
 
 impl Shadow {
@@ -23,9 +29,29 @@ impl Shadow {
         self.by_ino.get(&ino).into_iter().flatten()
     }
 
+    pub fn caseless_spellings(&self, rel: &Path) -> impl Iterator<Item = &PathBuf> {
+        self.by_caseless.get(&caseless(rel)).into_iter().flatten()
+    }
+
+    pub fn caseless_under(&self, rel: &Path) -> impl Iterator<Item = &PathBuf> {
+        let below = format!("{}/", caseless(rel));
+        self.caseless_spellings(rel).chain(
+            self.by_caseless
+                .range::<str, _>((Bound::Included(below.as_str()), Bound::Unbounded))
+                .take_while(move |(key, _)| key.starts_with(&below))
+                .flat_map(|(_, paths)| paths),
+        )
+    }
+
     pub fn insert(&mut self, rel: PathBuf, meta: Meta) {
-        if let Some(previous) = self.entries.insert(rel.clone(), meta) {
-            self.unlink(previous.ino, &rel);
+        match self.entries.insert(rel.clone(), meta) {
+            Some(previous) => self.unlink(previous.ino, &rel),
+            None => {
+                self.by_caseless
+                    .entry(caseless(&rel))
+                    .or_default()
+                    .insert(rel.clone());
+            }
         }
         self.by_ino.entry(meta.ino).or_default().insert(rel);
     }
@@ -33,6 +59,13 @@ impl Shadow {
     pub fn remove(&mut self, rel: &Path) -> Option<Meta> {
         let meta = self.entries.remove(rel)?;
         self.unlink(meta.ino, rel);
+        let key = caseless(rel);
+        if let Some(paths) = self.by_caseless.get_mut(&key) {
+            paths.remove(rel);
+            if paths.is_empty() {
+                self.by_caseless.remove(&key);
+            }
+        }
         Some(meta)
     }
 

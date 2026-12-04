@@ -15,6 +15,11 @@ pub trait FsView {
     fn observe(&self, rel: &Path) -> Observed;
     fn list(&self, dir: &Path) -> Result<Vec<(PathBuf, Meta)>, io::ErrorKind>;
     fn locate(&self, ino: u64) -> Option<PathBuf>;
+    fn fold(&self, rel: &Path) -> String;
+
+    fn same_name(&self, a: &Path, b: &Path) -> bool {
+        self.fold(a) == self.fold(b)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -35,12 +40,19 @@ fn is_dir(meta: Option<&Meta>) -> bool {
     meta.is_some_and(|m| m.kind == Kind::Dir)
 }
 
+fn folded_under<F: FsView>(fs: &F, root: &Path, path: &Path) -> bool {
+    let depth = root.components().count();
+    path.components().count() >= depth
+        && fs.same_name(root, &path.components().take(depth).collect::<PathBuf>())
+}
+
 struct Disk<'a, F: FsView> {
     fs: &'a F,
     seen: BTreeMap<PathBuf, Option<Meta>>,
     unreadable: BTreeMap<PathBuf, io::ErrorKind>,
     opaque: BTreeSet<PathBuf>,
     spellings: BTreeSet<PathBuf>,
+    respelled: BTreeMap<PathBuf, PathBuf>,
     located: HashMap<u64, Option<PathBuf>>,
 }
 
@@ -53,6 +65,7 @@ impl<F: FsView> Disk<'_, F> {
             Observed::Absent => None,
             Observed::Present { exact, meta } if exact == path => Some(meta),
             Observed::Present { exact, .. } => {
+                self.respelled.insert(path.to_path_buf(), exact.clone());
                 self.spellings.insert(exact);
                 None
             }
@@ -66,6 +79,16 @@ impl<F: FsView> Disk<'_, F> {
 
     fn get(&self, path: &Path) -> Option<&Meta> {
         self.seen.get(path).and_then(Option::as_ref)
+    }
+
+    fn exact(&mut self, path: &Path) -> Option<PathBuf> {
+        self.observe(path);
+        if self.get(path).is_some() {
+            return Some(path.to_path_buf());
+        }
+        let exact = self.respelled.get(path)?.clone();
+        self.observe(&exact);
+        Some(exact)
     }
 
     fn readable(&self, path: &Path) -> bool {
@@ -139,15 +162,21 @@ fn seeds<F: FsView>(
         .cloned()
         .collect();
     for root in walk_roots(touched) {
-        out.extend(shadow.descendants(&root));
-        let walk = if root.as_os_str().is_empty() {
-            true
-        } else {
-            disk.observe(&root);
-            is_dir(disk.get(&root))
-        };
-        if walk {
+        if root.as_os_str().is_empty() {
+            out.extend(shadow.iter().map(|(path, _)| path.clone()));
             disk.descendants(&root, &mut out);
+            continue;
+        }
+        out.extend(
+            shadow
+                .caseless_under(&root)
+                .filter(|path| folded_under(disk.fs, &root, path))
+                .cloned(),
+        );
+        if let Some(exact) = disk.exact(&root)
+            && is_dir(disk.get(&exact))
+        {
+            disk.descendants(&exact, &mut out);
         }
     }
     out.retain(|p| wanted(p));
@@ -190,6 +219,12 @@ fn grow<F: FsView>(
         for meta in [old, new].into_iter().flatten() {
             add.extend(shadow.paths_with(meta.ino).cloned());
         }
+        add.extend(
+            shadow
+                .caseless_spellings(path)
+                .filter(|spelling| disk.fs.same_name(spelling, path))
+                .cloned(),
+        );
     }
     add.append(&mut disk.spellings);
     add.retain(|p| wanted(p) && !scope.contains(p));
@@ -249,6 +284,7 @@ pub fn normalise<F: FsView>(shadow: &mut Shadow, touched: &Touched, fs: &F) -> W
         unreadable: BTreeMap::new(),
         opaque: BTreeSet::new(),
         spellings: BTreeSet::new(),
+        respelled: BTreeMap::new(),
         located: HashMap::new(),
     };
     let mut scope = seeds(shadow, touched, &mut disk);

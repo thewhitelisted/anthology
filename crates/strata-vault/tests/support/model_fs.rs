@@ -105,6 +105,10 @@ impl Volume for &ModelFs {
             .find(|(_, m)| m.ino == ino)
             .map(|(p, _)| p.clone())
     }
+
+    fn fold(&self, rel: &Path) -> String {
+        fold(rel)
+    }
 }
 
 impl FsView for ModelFs {
@@ -118,5 +122,9 @@ impl FsView for ModelFs {
 
     fn locate(&self, ino: u64) -> Option<PathBuf> {
         Spelled(self).locate(ino)
+    }
+
+    fn fold(&self, rel: &Path) -> String {
+        Spelled(self).fold(rel)
     }
 }

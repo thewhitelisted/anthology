@@ -963,3 +963,137 @@ fn a_folder_holding_no_notes_renamed_and_seen_destination_first_on_apfs_is_a_ren
     assert!(second.is_empty(), "the source batch reported {second:?}");
     assert_eq!(paths, ["e", "e/empty", "e/link", "e/sub", "e/sub/deep"]);
 }
+
+#[test]
+fn the_view_folds_names_exactly_as_the_volume_resolves_them() {
+    let dir = scratch();
+    let view = DiskView::new(dir.path()).expect("view");
+    let pairs = [
+        ("a.md", "A.md"),
+        ("Caf\u{e9}", "Cafe\u{301}"),
+        ("caf\u{e9}", "CAFE\u{301}"),
+        ("\u{c5}ngstr\u{f6}m", "A\u{30a}ngstro\u{308}m"),
+        ("\u{212b}.md", "\u{e5}.md"),
+        ("e\u{301}\u{327}.md", "e\u{327}\u{301}.md"),
+        ("\u{212a}.md", "k.md"),
+        ("\u{df}.md", "ss.md"),
+        ("\u{df}.md", "\u{1e9e}.md"),
+        ("\u{fb01}.md", "fi.md"),
+        ("\u{3a3}.md", "\u{3c2}.md"),
+        ("\u{130}.md", "i\u{307}.md"),
+        ("\u{130}.md", "i.md"),
+        ("\u{2126}.md", "\u{3c9}.md"),
+        ("\u{b5}.md", "\u{3bc}.md"),
+        ("\u{ff21}.md", "a.md"),
+        ("\u{2160}.md", "\u{2170}.md"),
+        ("\u{10400}.md", "\u{10428}.md"),
+        ("\u{1c5}.md", "\u{1c6}.md"),
+        ("a.md", "b.md"),
+    ];
+    let mut volume_same = 0;
+    for (i, (stored, asked)) in pairs.iter().enumerate() {
+        let folder = view.root().join(i.to_string());
+        fs::create_dir(&folder).expect("pair folder");
+        fs::write(folder.join(stored), "x").expect("stored name");
+        let same = fs::symlink_metadata(folder.join(asked))
+            .is_ok_and(|m| m.ino() == ino(&folder.join(stored)));
+        volume_same += usize::from(same);
+        let rel = |name: &str| Path::new(&i.to_string()).join(name);
+        assert_eq!(
+            view.same_name(&rel(stored), &rel(asked)),
+            same,
+            "{stored:?} and {asked:?}: the volume says same = {same}"
+        );
+    }
+    assert!(
+        volume_same > 0,
+        "no pair resolved to one file on this volume"
+    );
+}
+
+fn move_onto_another_spelling_of_a_removed_note_on_apfs(
+    touched: &[&str],
+) -> (BTreeSet<String>, Vec<String>, Vec<String>) {
+    let dir = scratch();
+    let view = DiskView::new(dir.path()).expect("view");
+    let root = view.root().to_path_buf();
+    fs::write(root.join("x.md"), "x").expect("note");
+    fs::write(root.join(".H.md"), "h").expect("occupant");
+    let mut shadow = Shadow::new();
+    let rescan = Touched {
+        paths: BTreeSet::new(),
+        rescan: [PathBuf::new()].into(),
+    };
+    normalise(&mut shadow, &rescan, &view);
+    fs::remove_file(root.join(".H.md")).expect("remove occupant");
+    fs::rename(root.join("x.md"), root.join(".h.md")).expect("move");
+    let names = fs::read_dir(&root)
+        .expect("list")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    let batch = Touched {
+        paths: touched.iter().map(PathBuf::from).collect(),
+        rescan: BTreeSet::new(),
+    };
+    let mut seen: Vec<String> = normalise(&mut shadow, &batch, &view)
+        .events
+        .iter()
+        .map(render)
+        .collect();
+    seen.sort();
+    let paths = shadow
+        .iter()
+        .map(|(p, _)| p.display().to_string())
+        .collect();
+    (names, seen, paths)
+}
+
+#[test]
+fn a_note_moved_onto_another_spelling_of_a_removed_note_on_apfs_drops_the_old_spelling() {
+    for touched in [&["x.md", ".h.md"][..], &["x.md"]] {
+        let (names, seen, paths) = move_onto_another_spelling_of_a_removed_note_on_apfs(touched);
+        assert_eq!(names, [".h.md".to_owned()].into(), "{touched:?}");
+        assert_eq!(
+            seen,
+            ["removed .H.md", "renamed x.md -> .h.md"],
+            "{touched:?}"
+        );
+        assert_eq!(paths, [".h.md"], "{touched:?}");
+    }
+}
+
+#[test]
+fn a_folder_touched_under_another_spelling_on_apfs_settles_the_notes_inside() {
+    for spelling in ["A", "a"] {
+        let dir = scratch();
+        let view = DiskView::new(dir.path()).expect("view");
+        let root = view.root().to_path_buf();
+        fs::create_dir(root.join("a")).expect("folder");
+        fs::write(root.join("a/b.md"), "b").expect("note");
+        let mut shadow = Shadow::new();
+        let rescan = Touched {
+            paths: BTreeSet::new(),
+            rescan: [PathBuf::new()].into(),
+        };
+        normalise(&mut shadow, &rescan, &view);
+        fs::write(root.join("a/b.md"), "edited").expect("edit");
+        let batch = Touched {
+            paths: [PathBuf::from(spelling)].into(),
+            rescan: BTreeSet::new(),
+        };
+        let seen: Vec<String> = normalise(&mut shadow, &batch, &view)
+            .events
+            .iter()
+            .map(render)
+            .collect();
+        assert_eq!(seen, ["changed a/b.md"], "touched {spelling}");
+        assert_eq!(
+            view.observe(Path::new("a/b.md")),
+            Observed::Present {
+                exact: PathBuf::from("a/b.md"),
+                meta: *shadow.get(Path::new("a/b.md")).expect("note entry")
+            },
+            "touched {spelling}"
+        );
+    }
+}
