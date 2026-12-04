@@ -188,9 +188,7 @@ fn grow<F: FsView>(
             add.insert(found);
         }
         for meta in [old, new].into_iter().flatten() {
-            if meta.kind == Kind::File {
-                add.extend(shadow.paths_with(meta.ino).cloned());
-            }
+            add.extend(shadow.paths_with(meta.ino).cloned());
         }
     }
     add.append(&mut disk.spellings);

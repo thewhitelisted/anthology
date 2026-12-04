@@ -1865,3 +1865,74 @@ proptest! {
         prop_assert_eq!(shadow_map(&a), shadow_map(&b));
     }
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 512, max_global_rejects: 1 << 16, ..ProptestConfig::default() })]
+
+    #[test]
+    fn a_folder_rename_seen_destination_first_moves_every_entry_inside_it(
+        volfs in any::<bool>(),
+        setup in prop::collection::vec(model::op(), 0..16),
+        pick in 0usize..64,
+        dest in 0usize..64,
+        name in 0usize..6,
+    ) {
+        let mut world = model::World::new(volfs);
+        world.apply(&model::Op::MoveIn(0, 3));
+        world.apply(&model::Op::Mkdir(1, 4));
+        world.apply(&model::Op::Symlink(1, 2));
+        for op in &setup {
+            world.apply(op);
+        }
+        world.pending.clear();
+        let dirs: Vec<usize> = world
+            .fs
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, m))| m.kind == Kind::Dir)
+            .map(|(i, _)| i)
+            .collect();
+        prop_assume!(!dirs.is_empty());
+        let index = dirs[pick % dirs.len()];
+        let (from, moving) = world.fs.entries.iter().nth(index).map(|(p, m)| (p.clone(), *m)).expect("picked");
+        let mut shadow: Shadow = visible(&world.fs).into_iter().collect();
+        let before = shadow.clone();
+        world.apply(&model::Op::Rename(index, dest, name));
+        let to = world.fs.entries.iter().find(|(_, m)| m.ino == moving.ino).map(|(p, _)| p.clone()).expect("the folder still exists");
+        prop_assume!(to != from && !world.pending.is_empty());
+        let first = run(&mut shadow, &Touched { paths: [to.clone()].into(), rescan: BTreeSet::new() }, &world.fs);
+        let moved = |p: &Path| p.starts_with(&from) || p.starts_with(&to);
+        let settled = |m: BTreeMap<PathBuf, Meta>| m.into_iter().filter(|(p, _)| moved(p)).collect::<BTreeMap<_, _>>();
+        prop_assert_eq!(settled(shadow_map(&shadow)), settled(visible(&world.fs)));
+        let rest = run(&mut shadow, &Touched { paths: world.pending.iter().cloned().collect(), rescan: BTreeSet::new() }, &world.fs);
+        for e in &rest.events {
+            let (pre, post) = subjects(e);
+            prop_assert!(!pre.is_some_and(moved) && !post.is_some_and(moved), "the source batch reported {:?}", rest.events);
+        }
+        prop_assert_eq!(shadow_map(&shadow), visible(&world.fs));
+        for (path, meta) in before.iter() {
+            let Ok(suffix) = path.strip_prefix(&from) else { continue };
+            let target = to.join(suffix);
+            if suffix.as_os_str().is_empty()
+                || is_ignored(path)
+                || before.paths_with(meta.ino).count() != 1
+                || world.fs.entries.values().filter(|m| m.ino == meta.ino).count() != 1
+                || world.fs.entries.get(&target).map(|m| m.ino) != Some(meta.ino)
+            {
+                continue;
+            }
+            let renamed = first.events.iter().any(|e| matches!(e, WatchEvent::Renamed { from: f, to: t, .. } if f.path == *path && t.path == target));
+            prop_assert!(renamed, "{} -> {} not reported as a rename: {:?}", path.display(), target.display(), first.events);
+            for e in &first.events {
+                let created = matches!(e, WatchEvent::Created { now } if now.path == target);
+                let removed = matches!(e, WatchEvent::Removed { was } if was.path == *path);
+                prop_assert!(!created && !removed, "{:?} in {:?}", e, first.events);
+            }
+        }
+        if before.get(&to).is_none() && before.iter().all(|(p, _)| fold(p) != fold(&to)) {
+            let renamed = first.events.iter().any(|e| matches!(e, WatchEvent::Renamed { from: f, to: t, .. } if f.path == from && t.path == to));
+            prop_assert!(renamed, "{} -> {} not reported as a rename: {:?}", from.display(), to.display(), first.events);
+        }
+    }
+}

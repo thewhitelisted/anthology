@@ -865,6 +865,7 @@ fn lean_watch_model_matches_rust() {
         "kindIdentity",
         "walkTouched",
         "spellings",
+        "fileSiblingsOnly",
     ] {
         assert!(
             variants.get(variant).copied().unwrap_or(0) > 0,

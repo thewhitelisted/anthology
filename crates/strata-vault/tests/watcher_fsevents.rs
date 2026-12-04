@@ -844,3 +844,122 @@ fn a_rename_seen_only_at_its_source_on_apfs_is_paired_through_volfs() {
     seen.sort();
     assert_eq!(seen, ["renamed s -> t", "renamed x.md -> y.md"]);
 }
+
+fn split_folder_rename_on_apfs(
+    notes: bool,
+    occupied: bool,
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let dir = scratch();
+    let view = DiskView::new(dir.path()).expect("view");
+    let root = view.root().to_path_buf();
+    fs::create_dir_all(root.join("d/sub/deep")).expect("folders");
+    fs::create_dir(root.join("d/empty")).expect("empty folder");
+    if notes {
+        fs::write(root.join("d/a.md"), "a").expect("note");
+        fs::write(root.join("d/sub/b.md"), "b").expect("note");
+        fs::write(root.join("d/sub/deep/c.md"), "c").expect("note");
+    }
+    symlink("a.md", root.join("d/link")).expect("symlink");
+    if occupied {
+        fs::create_dir(root.join("e")).expect("empty target");
+    }
+    let mut shadow = Shadow::new();
+    let rescan = Touched {
+        paths: BTreeSet::new(),
+        rescan: [PathBuf::new()].into(),
+    };
+    normalise(&mut shadow, &rescan, &view);
+    fs::rename(root.join("d"), root.join("e")).expect("rename folder");
+    let mut batches = Vec::new();
+    for touched in ["e", "d"] {
+        let batch = Touched {
+            paths: [PathBuf::from(touched)].into(),
+            rescan: BTreeSet::new(),
+        };
+        let mut seen: Vec<String> = normalise(&mut shadow, &batch, &view)
+            .events
+            .iter()
+            .map(render)
+            .collect();
+        seen.sort();
+        batches.push(seen);
+    }
+    let mut paths: Vec<String> = shadow
+        .iter()
+        .map(|(p, _)| p.display().to_string())
+        .collect();
+    paths.sort();
+    let second = batches.pop().expect("second batch");
+    let first = batches.pop().expect("first batch");
+    (first, second, paths)
+}
+
+const MOVED_TREE: [&str; 8] = [
+    "e",
+    "e/a.md",
+    "e/empty",
+    "e/link",
+    "e/sub",
+    "e/sub/b.md",
+    "e/sub/deep",
+    "e/sub/deep/c.md",
+];
+
+#[test]
+fn a_folder_rename_seen_destination_first_on_apfs_renames_every_nested_note() {
+    let (first, second, paths) = split_folder_rename_on_apfs(true, false);
+    assert_eq!(
+        first,
+        [
+            "renamed d -> e",
+            "renamed d/a.md -> e/a.md",
+            "renamed d/empty -> e/empty",
+            "renamed d/link -> e/link",
+            "renamed d/sub -> e/sub",
+            "renamed d/sub/b.md -> e/sub/b.md",
+            "renamed d/sub/deep -> e/sub/deep",
+            "renamed d/sub/deep/c.md -> e/sub/deep/c.md",
+        ]
+    );
+    assert!(second.is_empty(), "the source batch reported {second:?}");
+    assert_eq!(paths, MOVED_TREE);
+}
+
+#[test]
+fn a_folder_renamed_over_an_empty_folder_seen_destination_first_on_apfs_renames_every_nested_note()
+{
+    let (first, second, paths) = split_folder_rename_on_apfs(true, true);
+    assert_eq!(
+        first,
+        [
+            "changed e",
+            "removed d",
+            "renamed d/a.md -> e/a.md",
+            "renamed d/empty -> e/empty",
+            "renamed d/link -> e/link",
+            "renamed d/sub -> e/sub",
+            "renamed d/sub/b.md -> e/sub/b.md",
+            "renamed d/sub/deep -> e/sub/deep",
+            "renamed d/sub/deep/c.md -> e/sub/deep/c.md",
+        ]
+    );
+    assert!(second.is_empty(), "the source batch reported {second:?}");
+    assert_eq!(paths, MOVED_TREE);
+}
+
+#[test]
+fn a_folder_holding_no_notes_renamed_and_seen_destination_first_on_apfs_is_a_rename() {
+    let (first, second, paths) = split_folder_rename_on_apfs(false, false);
+    assert_eq!(
+        first,
+        [
+            "renamed d -> e",
+            "renamed d/empty -> e/empty",
+            "renamed d/link -> e/link",
+            "renamed d/sub -> e/sub",
+            "renamed d/sub/deep -> e/sub/deep",
+        ]
+    );
+    assert!(second.is_empty(), "the source batch reported {second:?}");
+    assert_eq!(paths, ["e", "e/empty", "e/link", "e/sub", "e/sub/deep"]);
+}
