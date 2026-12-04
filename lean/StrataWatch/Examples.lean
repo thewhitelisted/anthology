@@ -69,6 +69,11 @@ def seedDisk : Table := [([e], dir 20), ([e, a], link 40)]
 def respellShadow : Table := [([a], file 10 1), ([D], file 11 1)]
 def respellDisk : Table := [([d], file 10 1 2)]
 
+def respellLocated : Fs := ⟨respellDisk, some (fun i => if i = 10 then some [d] else none), caseFold⟩
+
+def walkShadow : Table := [([d], dir 20), ([d, b], file 10 1)]
+def walkDisk : Table := [([d], dir 20), ([d, b], file 10 2)]
+
 def symDisk : Table := [([a], link 40), ([b], dir 41), ([b, c], file 42 1)]
 
 end StrataWatch.Examples

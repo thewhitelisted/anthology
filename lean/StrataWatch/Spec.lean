@@ -191,7 +191,7 @@ def DestinationFirstMove (N : Normaliser) : Prop :=
 
 def SpellingsSettled (N : Normaliser) : Prop :=
   ∀ sh fs b x y, shadowWF sh → diskWF fs.entries → LocateSound fs →
-    Covered fs b x → wanted x → (x ∈ b.touched ∨ x ∈ keys sh ∨ x ∈ keys fs.entries) →
+    Covered fs b x → wanted x →
     wanted y → y.map fs.fold = x.map fs.fold →
     find (N sh fs b).shadow y = find (view fs.entries) y
 

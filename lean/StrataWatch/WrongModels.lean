@@ -198,16 +198,6 @@ theorem unwanted_witness_leaves_the_shadow_stale :
         ≠ find (view [([a], file 10 1)]) [a] := by
   decide
 
-theorem wrong_no_spellings_breaks_rename_emitted :
-    ¬ RenameEmitted (normaliseWith { spellings := false }) := by
-  intro h
-  have := h caseShadow (folded caseDisk) (touched [[D]]) [D] [d] (dir 20) (dir 20) (by decide)
-    (by decide) (fun _ _ _ hf _ => by cases hf) (by decide) (by decide) (by decide) (by decide)
-    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-    (by decide)
-  revert this
-  decide
-
 theorem wrong_accept_all_breaks_rename_target_vacated :
     ¬ RenameTargetVacated (normaliseWith { acceptance := .all }) := by
   intro h
@@ -296,17 +286,41 @@ theorem wrong_file_siblings_breaks_table_sound_reported :
   revert this
   decide
 
-theorem wrong_disk_spellings_only_breaks_spellings_settled :
-    ¬ SpellingsSettled (normaliseWith { shadowSpellings := false }) := by
+theorem correct_drops_the_old_spelling_of_a_located_target :
+    (normalise respellShadow respellLocated (touched [[a]])).shadow = [([d], file 10 1 2)] := by
+  decide
+
+theorem wrong_no_spellings_keeps_the_old_spelling_of_a_located_target :
+    find (normaliseWith { spellings := false } respellShadow respellLocated (touched [[a]])).shadow [D]
+      = some (file 11 1) := by
+  decide
+
+theorem wrong_disk_spellings_only_keeps_the_old_spelling_of_a_located_target :
+    find (normaliseWith { shadowSpellings := false } respellShadow respellLocated (touched [[a]])).shadow
+      [D] = some (file 11 1) := by
+  decide
+
+theorem wrong_exact_walk_breaks_spellings_settled :
+    ¬ SpellingsSettled (normaliseWith { foldWalks := false }) := by
   intro h
-  have := h respellShadow (folded respellDisk) (touched [[a], [d]]) [d] [D] (by decide) (by decide)
-    (fun _ _ _ hf _ => by cases hf) (by decide) (by decide) (by decide) (by decide) (by decide)
+  have := h walkShadow (folded walkDisk) (touched [[D]]) [D, b] [d, b] (by decide) (by decide)
+    (fun _ _ _ hf _ => by cases hf) (by decide) (by decide) (by decide) (by decide)
   revert this
   decide
 
-theorem wrong_disk_spellings_only_keeps_the_old_spelling :
-    find (normaliseWith { shadowSpellings := false } respellShadow (folded respellDisk)
-      (touched [[a], [d]])).shadow [D] = some (file 11 1) := by
+theorem wrong_exact_walk_keeps_the_stale_child :
+    find (normaliseWith { foldWalks := false } walkShadow (folded walkDisk) (touched [[D]])).shadow
+      [d, b] = some (file 10 1) := by
+  decide
+
+theorem wrong_exact_rescan_keeps_the_stale_child :
+    find (normaliseWith { foldWalks := false } walkShadow (folded walkDisk) ⟨[], [[D]]⟩).shadow
+      [d, b] = some (file 10 1) := by
+  decide
+
+theorem correct_walks_the_respelled_root :
+    find (normalise walkShadow (folded walkDisk) (touched [[D]])).shadow [d, b] = some (file 10 2) ∧
+      find (normalise walkShadow (folded walkDisk) ⟨[], [[D]]⟩).shadow [d, b] = some (file 10 2) := by
   decide
 
 end StrataWatch.Examples

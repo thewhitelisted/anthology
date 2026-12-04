@@ -92,6 +92,7 @@ structure Variant where
   spellings : Bool := true
   fileSiblingsOnly : Bool := false
   shadowSpellings : Bool := true
+  foldWalks : Bool := true
 
 def correct : Variant := {}
 
@@ -135,8 +136,13 @@ def grow (v : Variant) (sh : Table) (fs : Fs) (s : List Path) : List Path :=
     else []
   dedup ((s ++ anc ++ dirRule ++ locRule ++ sib ++ spell).filter wanted)
 
+def foldedUnder (fs : Fs) (r p : Path) : Bool := (r.map fs.fold).isPrefixOf (p.map fs.fold)
+
+def walkUnder (v : Variant) (fs : Fs) (r p : Path) : Bool :=
+  if v.foldWalks then foldedUnder fs r p else r.isPrefixOf p
+
 def under (sh : Table) (fs : Fs) (r : Path) : List Path :=
-  (keys fs.entries ++ keys sh).filter (fun p => r.isPrefixOf p)
+  (keys fs.entries ++ keys sh).filter (fun p => foldedUnder fs r p)
 
 def maximalTouched (b : Batch) : List Path :=
   (b.touched.filter wanted).filter (fun t => !(b.touched.any (fun a => wanted a && strictUnder a t)))
@@ -147,8 +153,8 @@ def walkRoots (v : Variant) (b : Batch) : List Path :=
 def seeded (v : Variant) (sh : Table) (fs : Fs) (b : Batch) (x : Path) : Bool :=
   wanted x && (b.touched.contains x || b.rescan.contains x ||
     (((keys fs.entries).contains x || (keys sh).contains x) &&
-      ((v.rescanSeeds && b.rescan.any (fun r => r.isPrefixOf x)) ||
-       (v.walkTouched && (walkRoots v b).any (fun t => t.isPrefixOf x)))))
+      ((v.rescanSeeds && b.rescan.any (fun r => walkUnder v fs r x)) ||
+       (v.walkTouched && (walkRoots v b).any (fun t => walkUnder v fs t x)))))
 
 def seeds (v : Variant) (sh : Table) (fs : Fs) (b : Batch) : List Path :=
   dedup ((b.touched ++ b.rescan ++ keys fs.entries ++ keys sh).filter (seeded v sh fs b))

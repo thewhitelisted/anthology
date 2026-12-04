@@ -108,30 +108,44 @@ theorem ancestor_mem_keys {t : Table} (ht : treeClosed t = true) (hne : ∀ e �
   obtain ⟨k, hk0, hk, rfl⟩ := mem_properAncestors.1 hx
   exact treeClosed_take ht hne _ y m rfl hm k hk0 hk
 
+theorem foldedUnder_of_prefix {fs : Fs} {r x : Path} (h : r.isPrefixOf x = true) :
+    foldedUnder fs r x = true := by
+  unfold foldedUnder
+  rw [List.isPrefixOf_iff_prefix] at *
+  exact h.map fs.fold
+
+theorem foldedUnder_mono {fs : Fs} {a t x : Path} (ha : a.isPrefixOf t = true)
+    (ht : foldedUnder fs t x = true) : foldedUnder fs a x = true := by
+  have hat := foldedUnder_of_prefix (fs := fs) ha
+  unfold foldedUnder at *
+  rw [List.isPrefixOf_iff_prefix] at *
+  exact hat.trans ht
+
 theorem mem_under {sh : Table} {fs : Fs} {r x : Path} :
-    x ∈ under sh fs r ↔ (x ∈ keys fs.entries ∨ x ∈ keys sh) ∧ r.isPrefixOf x = true := by
+    x ∈ under sh fs r ↔ (x ∈ keys fs.entries ∨ x ∈ keys sh) ∧ foldedUnder fs r x = true := by
   simp only [under, List.mem_filter, List.mem_append]
 
-theorem walk_prefix_aux (b : Batch) (x t : Path) (ht : t ∈ b.touched) (hw : wanted t = true)
-    (hx : t.isPrefixOf x = true) : ∃ m ∈ maximalTouched b, m.isPrefixOf x = true := by
+theorem walk_prefix_aux (b : Batch) (P : Path → Bool)
+    (hP : ∀ a t, a.isPrefixOf t = true → P t = true → P a = true) (t : Path) (ht : t ∈ b.touched)
+    (hw : wanted t = true) (hx : P t = true) : ∃ m ∈ maximalTouched b, P m = true := by
   by_cases hm : b.touched.any (fun a => wanted a && strictUnder a t) = true
   · obtain ⟨a, ha, hwa⟩ := List.any_eq_true.1 hm
-    simp only [Bool.and_eq_true, strictUnder, decide_eq_true_eq, List.isPrefixOf_iff_prefix] at hwa
-    rw [List.isPrefixOf_iff_prefix] at hx
-    have hxa : a.isPrefixOf x = true := List.isPrefixOf_iff_prefix.2 (hwa.2.2.trans hx)
+    simp only [Bool.and_eq_true, strictUnder, decide_eq_true_eq] at hwa
+    have hxa : P a = true := hP a t hwa.2.2 hx
     have : a.length < t.length := hwa.2.1
-    exact walk_prefix_aux b x a ha hwa.1 hxa
+    exact walk_prefix_aux b P hP a ha hwa.1 hxa
   · refine ⟨t, ?_, hx⟩
     simp only [maximalTouched, List.mem_filter, ht, hw, true_and]
     simpa using hm
 termination_by t.length
 
-theorem walk_prefix {b : Batch} {x : Path} :
-    (∃ t ∈ b.touched, wanted t = true ∧ t.isPrefixOf x = true) ↔
-      ∃ m ∈ maximalTouched b, m.isPrefixOf x = true := by
+theorem walk_prefix {b : Batch} {fs : Fs} {x : Path} :
+    (∃ t ∈ b.touched, wanted t = true ∧ foldedUnder fs t x = true) ↔
+      ∃ m ∈ maximalTouched b, foldedUnder fs m x = true := by
   constructor
   · rintro ⟨t, ht, hw, hx⟩
-    exact walk_prefix_aux b x t ht hw hx
+    exact walk_prefix_aux b (fun t => foldedUnder fs t x) (fun _ _ ha ht => foldedUnder_mono ha ht)
+      t ht hw hx
   · rintro ⟨m, hm, hx⟩
     simp only [maximalTouched, List.mem_filter] at hm
     exact ⟨m, hm.1.1, hm.1.2, hx⟩
@@ -139,8 +153,8 @@ theorem walk_prefix {b : Batch} {x : Path} :
 theorem seeded_walkEvery (sh : Table) (fs : Fs) (b : Batch) :
     seeded { walkEvery := true } sh fs b = seeded correct sh fs b := by
   funext x
-  have h : (b.touched.filter wanted).any (fun t => t.isPrefixOf x) =
-      (maximalTouched b).any (fun t => t.isPrefixOf x) := by
+  have h : (b.touched.filter wanted).any (fun t => foldedUnder fs t x) =
+      (maximalTouched b).any (fun t => foldedUnder fs t x) := by
     apply Bool.eq_iff_iff.2
     simp only [List.any_eq_true, List.mem_filter]
     constructor
@@ -149,7 +163,7 @@ theorem seeded_walkEvery (sh : Table) (fs : Fs) (b : Batch) :
     · intro hm
       obtain ⟨t, ht, hw, hx⟩ := walk_prefix.2 hm
       exact ⟨t, ⟨ht, hw⟩, hx⟩
-  simp only [seeded, walkRoots, correct, ite_true, h]
+  simp only [seeded, walkRoots, walkUnder, correct, ite_true, h]
   rfl
 
 theorem mem_seeds {sh : Table} {fs : Fs} {b : Batch} {x : Path} :
@@ -157,7 +171,8 @@ theorem mem_seeds {sh : Table} {fs : Fs} {b : Batch} {x : Path} :
       (x ∈ b.touched ∨ x ∈ b.rescan ∨ (∃ r ∈ b.rescan, x ∈ under sh fs r) ∨
         ∃ t ∈ b.touched, wanted t = true ∧ x ∈ under sh fs t) := by
   have hwr : walkRoots correct b = maximalTouched b := rfl
-  simp only [seeds, mem_dedup, List.mem_filter, seeded, hwr, Bool.and_eq_true, Bool.or_eq_true,
+  have hwu : walkUnder correct fs = foldedUnder fs := rfl
+  simp only [seeds, mem_dedup, List.mem_filter, seeded, hwr, hwu, Bool.and_eq_true, Bool.or_eq_true,
     List.contains_iff_mem, List.any_eq_true, List.mem_append, mem_under]
   have hr : correct.rescanSeeds = true := rfl
   have hw : correct.walkTouched = true := rfl
@@ -319,15 +334,25 @@ theorem touched_mem_scope {sh : Table} {fs : Fs} {b : Batch} {x : Path} (ht : x 
     (hw : wanted x = true) : x ∈ scope correct sh fs b :=
   (scope_props sh fs b).2.2 (mem_seeds.2 ⟨hw, Or.inl ht⟩)
 
+theorem rescan_fold_mem_scope {sh : Table} {fs : Fs} {b : Batch} {r x : Path} (hr : r ∈ b.rescan)
+    (hp : foldedUnder fs r x = true) (hw : wanted x = true) (hk : x ∈ keys fs.entries ∨ x ∈ keys sh) :
+    x ∈ scope correct sh fs b :=
+  (scope_props sh fs b).2.2 (mem_seeds.2 ⟨hw, Or.inr (Or.inr (Or.inl ⟨r, hr, mem_under.2 ⟨hk, hp⟩⟩))⟩)
+
+theorem walked_fold_mem_scope {sh : Table} {fs : Fs} {b : Batch} {t x : Path} (ht : t ∈ b.touched)
+    (hwt : wanted t = true) (hp : foldedUnder fs t x = true) (hw : wanted x = true)
+    (hk : x ∈ keys fs.entries ∨ x ∈ keys sh) : x ∈ scope correct sh fs b :=
+  (scope_props sh fs b).2.2 (mem_seeds.2 ⟨hw, Or.inr (Or.inr (Or.inr ⟨t, ht, hwt, mem_under.2 ⟨hk, hp⟩⟩))⟩)
+
 theorem rescan_mem_scope {sh : Table} {fs : Fs} {b : Batch} {r x : Path} (hr : r ∈ b.rescan)
     (hp : r.isPrefixOf x = true) (hw : wanted x = true) (hk : x ∈ keys fs.entries ∨ x ∈ keys sh) :
     x ∈ scope correct sh fs b :=
-  (scope_props sh fs b).2.2 (mem_seeds.2 ⟨hw, Or.inr (Or.inr (Or.inl ⟨r, hr, mem_under.2 ⟨hk, hp⟩⟩))⟩)
+  rescan_fold_mem_scope hr (foldedUnder_of_prefix hp) hw hk
 
 theorem walked_mem_scope {sh : Table} {fs : Fs} {b : Batch} {t x : Path} (ht : t ∈ b.touched)
     (hwt : wanted t = true) (hp : t.isPrefixOf x = true) (hw : wanted x = true)
     (hk : x ∈ keys fs.entries ∨ x ∈ keys sh) : x ∈ scope correct sh fs b :=
-  (scope_props sh fs b).2.2 (mem_seeds.2 ⟨hw, Or.inr (Or.inr (Or.inr ⟨t, ht, hwt, mem_under.2 ⟨hk, hp⟩⟩))⟩)
+  walked_fold_mem_scope ht hwt (foldedUnder_of_prefix hp) hw hk
 
 theorem diskWF_parts {t : Table} (h : diskWF t = true) :
     (keys t).Nodup ∧ treeClosed t = true ∧ linksShare t = true ∧ ∀ e ∈ t, e.1 ≠ [] := by

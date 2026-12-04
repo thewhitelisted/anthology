@@ -735,24 +735,37 @@ theorem destination_first_move : DestinationFirstMove normalise := by
       (List.mem_filter.2 ⟨hcr, by simp [postSubject]⟩) hpost'
     cases this
 
+theorem foldedUnder_of_respelled {fs : Fs} {r x y : Path} (hp : r.isPrefixOf x = true)
+    (hf : y.map fs.fold = x.map fs.fold) : foldedUnder fs r y = true := by
+  have h := foldedUnder_of_prefix (fs := fs) hp
+  unfold foldedUnder at *
+  rw [hf]
+  exact h
+
 theorem spellings_settled : SpellingsSettled normalise := by
-  intro sh fs b x y hsh hd hloc hc hwx hk hwy hf
-  have hx : x ∈ scope correct sh fs b := by
-    rcases hk with h | h | h
-    · exact touched_mem_scope h hwx
-    · exact covered_mem_scope hsh hd hloc hc hwx (Or.inr h)
-    · exact covered_mem_scope hsh hd hloc hc hwx (Or.inl h)
+  intro sh fs b x y hsh hd hloc hc hwx hwy hf
+  have hy : (y ∈ keys fs.entries ∨ y ∈ keys sh) → y ∈ scope correct sh fs b := by
+    intro hk
+    rcases hc with h | ⟨r, hr, hp⟩ | ⟨t, ht, hwt, hp⟩ | ⟨t, ht, hwt, htf, _⟩
+    · by_cases hyx : y = x
+      · subst hyx
+        exact touched_mem_scope h hwx
+      · exact scope_closed hsh hd hloc (mem_grow_spell (touched_mem_scope h hwx) hk hyx hf hwy)
+    · exact rescan_fold_mem_scope hr (foldedUnder_of_respelled hp hf) hwy hk
+    · exact walked_fold_mem_scope ht hwt (foldedUnder_of_respelled hp hf) hwy hk
+    · by_cases hyt : y = t
+      · subst hyt
+        exact touched_mem_scope ht hwt
+      · exact scope_closed hsh hd hloc
+          (mem_grow_spell (touched_mem_scope ht hwt) hk hyt (hf.trans htf.symm) hwy)
   rw [find_normalise_shadow, find_view_wanted hwy]
-  split <;> rename_i hy
+  split <;> rename_i hs
   · rfl
-  · by_cases hyx : y = x
-    · subst hyx
-      exact absurd hx hy
-    cases hs : find sh y with
-    | some m => exact absurd (scope_closed hsh hd hloc (mem_grow_spell hx (sh_key hs) hyx hf hwy)) hy
+  · cases hsy : find sh y with
+    | some m => exact absurd (hy (sh_key hsy)) hs
     | none =>
       cases hdy : find fs.entries y with
       | none => rfl
-      | some m => exact absurd (scope_closed hsh hd hloc (mem_grow_spell hx (d_key hdy) hyx hf hwy)) hy
+      | some m => exact absurd (hy (d_key hdy)) hs
 
 end StrataWatch
