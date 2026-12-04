@@ -101,6 +101,11 @@ import StrataParse
 #print axioms Strata.wrong_overshoot_fails_first_step_days
 #print axioms Strata.wrong_overshoot_fails_first_step_months
 #print axioms Strata.wrong_signed_gap_fails_gap
+#print axioms StrataParse.Model.AllOK.append
+#print axioms StrataParse.Model.AllOK.closes
+#print axioms StrataParse.Model.AllOK.nil
+#print axioms StrataParse.Model.AllOK.one
+#print axioms StrataParse.Model.AllOK.two
 #print axioms StrataParse.Model.Below.congr
 #print axioms StrataParse.Model.Below.ready
 #print axioms StrataParse.Model.Below.stop_map
@@ -149,6 +154,11 @@ import StrataParse
 #print axioms StrataParse.Model.advance_fst
 #print axioms StrataParse.Model.advance_fst_wrong_model_fails
 #print axioms StrataParse.Model.advance_snd
+#print axioms StrataParse.Model.allOK_append_iff
+#print axioms StrataParse.Model.allOK_closeEvents
+#print axioms StrataParse.Model.allOK_cons
+#print axioms StrataParse.Model.allOK_nil_iff
+#print axioms StrataParse.Model.allOK_roomEvents
 #print axioms StrataParse.Model.append_witness
 #print axioms StrataParse.Model.append_wrong_model_fails
 #print axioms StrataParse.Model.applyAll_inv
@@ -159,6 +169,7 @@ import StrataParse
 #print axioms StrataParse.Model.attach_ok
 #print axioms StrataParse.Model.attach_same
 #print axioms StrataParse.Model.attach_stack
+#print axioms StrataParse.Model.atx_ok
 #print axioms StrataParse.Model.backslashRun_all
 #print axioms StrataParse.Model.backslashRun_append
 #print axioms StrataParse.Model.backslashRun_cons_ne
@@ -217,7 +228,11 @@ import StrataParse
 #print axioms StrataParse.Model.edit_exact
 #print axioms StrataParse.Model.endLine_pre
 #print axioms StrataParse.Model.endLine_wrong_model_fails
+#print axioms StrataParse.Model.events_in_line
+#print axioms StrataParse.Model.events_in_line_witness
+#print axioms StrataParse.Model.events_in_line_wrong_model_fails
 #print axioms StrataParse.Model.exists_not_dollar
+#print axioms StrataParse.Model.fence_ok
 #print axioms StrataParse.Model.fits_ordered
 #print axioms StrataParse.Model.flatten_witness
 #print axioms StrataParse.Model.flatten_wrong_model_fails
@@ -238,16 +253,21 @@ import StrataParse
 #print axioms StrataParse.Model.good_quote
 #print axioms StrataParse.Model.good_start
 #print axioms StrataParse.Model.good_toNonspace
+#print axioms StrataParse.Model.hashEnd_ge
+#print axioms StrataParse.Model.hashEnd_le
 #print axioms StrataParse.Model.head_ne_of_run_two
 #print axioms StrataParse.Model.indent_pos_of_peek
 #print axioms StrataParse.Model.inner_mode
+#print axioms StrataParse.Model.ite_le_of
 #print axioms StrataParse.Model.keepCut_spec
 #print axioms StrataParse.Model.keep_witness
 #print axioms StrataParse.Model.lastEolBefore_eq
+#print axioms StrataParse.Model.le_ite_of
 #print axioms StrataParse.Model.leadingBackslashes_append
 #print axioms StrataParse.Model.leafStep_containers
 #print axioms StrataParse.Model.leafStep_inl
 #print axioms StrataParse.Model.leafStep_inr
+#print axioms StrataParse.Model.leaf_ok
 #print axioms StrataParse.Model.leaf_shape
 #print axioms StrataParse.Model.lineEdit_exact
 #print axioms StrataParse.Model.lineSpans_eq
@@ -257,6 +277,7 @@ import StrataParse
 #print axioms StrataParse.Model.line_shape
 #print axioms StrataParse.Model.listMarker_cursor_gt
 #print axioms StrataParse.Model.listMarker_facts
+#print axioms StrataParse.Model.listMarker_len
 #print axioms StrataParse.Model.listMarker_plain
 #print axioms StrataParse.Model.lt_length_of_drop_head
 #print axioms StrataParse.Model.makeRoom_congr
@@ -275,9 +296,11 @@ import StrataParse
 #print axioms StrataParse.Model.matchContainers_eq
 #print axioms StrataParse.Model.matchContainers_ge
 #print axioms StrataParse.Model.matchContainers_take
+#print axioms StrataParse.Model.mathCloser_getD
 #print axioms StrataParse.Model.mathCloser_isSome
 #print axioms StrataParse.Model.mathCloser_isSome_witness
 #print axioms StrataParse.Model.mathCloser_isSome_wrong_model_fails
+#print axioms StrataParse.Model.mathCloser_ok
 #print axioms StrataParse.Model.mathCloser_some
 #print axioms StrataParse.Model.mathCloser_some_witness
 #print axioms StrataParse.Model.mathCloser_some_wrong_model_fails
@@ -289,8 +312,10 @@ import StrataParse
 #print axioms StrataParse.Model.math_close_consistent
 #print axioms StrataParse.Model.math_close_consistent_witness
 #print axioms StrataParse.Model.math_close_consistent_wrong_model_fails
+#print axioms StrataParse.Model.math_closed_ok
 #print axioms StrataParse.Model.math_events
 #print axioms StrataParse.Model.math_line
+#print axioms StrataParse.Model.math_open_ok
 #print axioms StrataParse.Model.mem_takeWhile
 #print axioms StrataParse.Model.model_gateA
 #print axioms StrataParse.Model.model_reparse_eq_parse
@@ -315,6 +340,7 @@ import StrataParse
 #print axioms StrataParse.Model.nsGo_ge
 #print axioms StrataParse.Model.nsGo_le
 #print axioms StrataParse.Model.nsGo_shape
+#print axioms StrataParse.Model.ob_ok
 #print axioms StrataParse.Model.ob_shape
 #print axioms StrataParse.Model.openBlocks_close
 #print axioms StrataParse.Model.openBlocks_depth
@@ -347,6 +373,7 @@ import StrataParse
 #print axioms StrataParse.Model.pt_matchContainers
 #print axioms StrataParse.Model.pt_quoteCursor
 #print axioms StrataParse.Model.pt_spaceScan
+#print axioms StrataParse.Model.pt_stripCols
 #print axioms StrataParse.Model.pt_toNonspace
 #print axioms StrataParse.Model.push_inv
 #print axioms StrataParse.Model.quote_cursor_gt
@@ -368,6 +395,7 @@ import StrataParse
 #print axioms StrataParse.Model.ruling2_wrong_model_fails
 #print axioms StrataParse.Model.runOf_get
 #print axioms StrataParse.Model.runOf_le
+#print axioms StrataParse.Model.runOf_pos_fits
 #print axioms StrataParse.Model.runOf_pos_of_get
 #print axioms StrataParse.Model.runOf_two
 #print axioms StrataParse.Model.run_closes
@@ -438,6 +466,7 @@ import StrataParse
 #print axioms StrataParse.Model.setLastEmptyFalse_length
 #print axioms StrataParse.Model.setext_inv
 #print axioms StrataParse.Model.skipSpaces_ge
+#print axioms StrataParse.Model.skipSpaces_le
 #print axioms StrataParse.Model.spaceScan_ge
 #print axioms StrataParse.Model.spaces_head
 #print axioms StrataParse.Model.spaces_head_ne_dollar
@@ -445,6 +474,7 @@ import StrataParse
 #print axioms StrataParse.Model.split3
 #print axioms StrataParse.Model.stableAt_zero
 #print axioms StrataParse.Model.stack_mono
+#print axioms StrataParse.Model.start_le
 #print axioms StrataParse.Model.steps_wrong_model_fails
 #print axioms StrataParse.Model.t2a_blocks_and_gaps_tile
 #print axioms StrataParse.Model.t2a_witness
@@ -466,6 +496,8 @@ import StrataParse
 #print axioms StrataParse.Model.toLines_nil
 #print axioms StrataParse.Model.top_level_all_match
 #print axioms StrataParse.Model.top_level_content
+#print axioms StrataParse.Model.trimEnd_ge
+#print axioms StrataParse.Model.trimEnd_le
 #print axioms StrataParse.Model.triple_dollar_line_is_a_paragraph
 #print axioms StrataParse.Model.triple_dollar_line_wrong_model_fails
 #print axioms StrataParse.Model.triple_dollars_do_not_close
