@@ -1,0 +1,271 @@
+import StrataParse.Cover
+import StrataParse.RangesWrong
+
+namespace StrataParse.Model
+
+inductive Bug where
+  | none
+  | listOwnStop
+  | paraKeepsBlank
+  | atxContent
+  | noSnap
+  | dropDefs
+  | headingOverDefs
+  | indentedKeepsBlank
+  deriving DecidableEq, Repr
+
+namespace W
+
+def attach (bug : Bug) (t : Tree) (lstart : Nat) : Bld → Bld
+  | ⟨[], out⟩ => ⟨[], out ++ [if bug = .noSnap then t else t.snap lstart]⟩
+  | ⟨n :: ns, out⟩ => ⟨{ n with children := n.children ++ [t] } :: ns, out⟩
+
+def defsBlock (bug : Bug) (n : Node) (lines : List PLine) (d : Nat) (bl : Bld) : Bld :=
+  match bl.stack, lines[d - 1]? with
+  | [], some last =>
+    if 0 < d ∧ bug ≠ .dropDefs then attach bug (.mk .defs n.start last.stop []) n.lstart bl else bl
+  | _, _ => bl
+
+def paraBlock (bug : Bug) (le : Nat) (nstop : Nat) (setext : Option Nat) (bl : Bld) : List PLine → Bld
+  | [] => bl
+  | first :: rest =>
+    let stop := match setext with
+      | some _ => le
+      | none => if bug = .paraKeepsBlank then nstop else ((first :: rest).getLast (by simp)).stop
+    let tag := match setext with
+      | some level => .heading level
+      | none => .para
+    attach bug (.mk tag first.start stop []) first.lstart bl
+
+def paragraph (bug : Bug) (le : Nat) (n : Node) (lines : List PLine) (setext : Option Nat) (bl : Bld) : Bld :=
+  let d := definitionLines (lines.map (·.text))
+  if bug = .headingOverDefs ∧ setext.isSome then paraBlock bug le n.stop setext bl lines
+  else paraBlock bug le n.stop setext (defsBlock bug n lines d bl) (lines.drop d)
+
+def closeTop (bug : Bug) (bl : Bld) : Bld :=
+  match bl.stack with
+  | [] => bl
+  | n :: ns =>
+    let rest : Bld := ⟨ns, bl.out⟩
+    match n.kind with
+    | .para lines => paragraph bug 0 n lines none rest
+    | .quote => attach bug (.mk .quote n.start n.stop n.children) n.lstart rest
+    | .list o =>
+      let stop := if bug = .listOwnStop then n.stop else (n.children.getLast?.map Tree.stop).getD n.stop
+      attach bug (.mk (.list o) n.start stop n.children) n.lstart rest
+    | .item => attach bug (.mk .item n.start n.stop n.children) n.lstart rest
+    | .fence => attach bug (.mk .fence n.start n.stop []) n.lstart rest
+    | .indented last =>
+      attach bug (.mk .indented n.start (if bug = .indentedKeepsBlank then n.stop else last) []) n.lstart rest
+    | .math closed => attach bug (.mk (.math closed) n.start n.stop []) n.lstart rest
+    | .html => attach bug (.mk .html n.start n.stop []) n.lstart rest
+    | .limit => attach bug (.mk .limit n.start n.stop []) n.lstart rest
+
+def closeAt (bug : Bug) (le : Nat) (bl : Bld) : Bld :=
+  if bug = .paraKeepsBlank ∨ bug = .indentedKeepsBlank then closeTop bug (bl.mapTop fun n => { n with stop := le })
+  else closeTop bug bl
+
+def closeLine (bug : Bug) (le : Nat) (bl : Bld) : Bld := closeTop bug (bl.mapTop fun n => { n with stop := le })
+
+def setext (bug : Bug) (le level : Nat) (bl : Bld) : Bld :=
+  match bl.stack with
+  | [] => bl
+  | n :: ns =>
+    match n.kind with
+    | .para lines => paragraph bug le n lines (some level) ⟨ns, bl.out⟩
+    | _ => ⟨ns, bl.out⟩
+
+def atxTree (bug : Bug) (c : Ctx) (p level s e : Nat) : Tree :=
+  if bug = .atxContent then
+    match atxWrong c.b p with
+    | some (_, s', e') => .mk (.heading level) (c.ls + s') (c.ls + e') []
+    | none => .mk (.heading level) (c.ls + s) (c.ls + e) []
+  else .mk (.heading level) (c.ls + p) c.le []
+
+def apply (bug : Bug) (c : Ctx) (bl : Bld) : Event → Bld
+  | .close => closeAt bug c.le bl
+  | .quote p => bl.push c .quote p
+  | .list p o => bl.push c (.list o) p
+  | .item p _ _ => bl.push c .item p
+  | .para p q => bl.push c (.para [⟨c.ls, c.ls + p, c.le, (c.b.drop p).take (q - p)⟩]) p
+  | .paraLine p q => bl.mapTop (addLine ⟨c.ls, c.ls + p, c.le, (c.b.drop p).take (q - p)⟩)
+  | .setext level => setext bug c.le level bl
+  | .atx p level s e =>
+    if bug = .atxContent then
+      match bl.stack with
+      | [] => ⟨[], bl.out ++ [atxTree bug c p level s e]⟩
+      | _ => attach bug (atxTree bug c p level s e) c.ls bl
+    else attach bug (atxTree bug c p level s e) c.ls bl
+  | .rule p => attach bug (.mk .rule (c.ls + p) c.le []) c.ls bl
+  | .fence p _ => bl.push c .fence p
+  | .code p q _ => bl.mapTop (codeLine c.le (((c.b.drop p).take (q - p)).all isSpace))
+  | .blank => bl
+  | .fenceEnd => closeLine bug c.le bl
+  | .htmlEnd => closeLine bug c.le bl
+  | .indented p _ => bl.push c (.indented c.le) p
+  | .math p => bl.push c (.math false) p
+  | .mathLine _ _ => bl
+  | .mathEnd _ => closeLine bug c.le (bl.mapTop closeMath)
+  | .html p => bl.push c .html p
+  | .limit p => bl.push c .limit p
+
+def closeAll (bug : Bug) : Nat → Bld → Bld
+  | 0, bl => bl
+  | fuel + 1, bl => if bl.stack = [] then bl else closeAll bug fuel (closeTop bug bl)
+
+def buildFrom (bug : Bug) : State → Bld → Nat → List (List Char) → Bld
+  | _, bl, _, [] => bl
+  | st, bl, pos, line :: rest =>
+    let b := lineText line
+    let le := pos + line.length
+    let r := advance st b
+    buildFrom bug r.1 ((r.2.foldl (apply bug ⟨pos, le, b⟩) bl).endLine le) le rest
+
+def build (bug : Bug) : Builder := fun lines =>
+  let bl := buildFrom bug State.init ⟨[], []⟩ 0 lines
+  (closeAll bug bl.stack.length bl).out
+
+end W
+
+def L (s : String) : List (List Char) := toLines s.toList
+
+mutual
+def Tree.flat : Tree → List (Tag × Nat × Nat × Nat)
+  | .mk t s e cs => (t, s, e, cs.length) :: flatForest cs
+def flatForest : List Tree → List (Tag × Nat × Nat × Nat)
+  | [] => []
+  | t :: ts => t.flat ++ flatForest ts
+end
+
+theorem w_none_agrees :
+    [L "[a]: /u\n===\n", L "- > [b]:\n  ===\n  > -\n", L "a\n> b\n", L "-\n\nx\n", L "#  ", L "# ",
+      L "a\n\nb\n", L "  a\n", L "[a]: /u\n", L "[a]: /u\nb\n===\n", L "    a\n\n    b\n\nc\n"].all
+      (fun l => flatForest (W.build .none l) == flatForest (build l)) = true := by
+  decide +kernel
+
+theorem t2b_witness_defs_then_underline :
+    flatForest (build (L "[a]: /u\n===\n")) = [(.defs, 0, 8, 0), (.para, 8, 12, 0)] ∧
+      T2bAt build (L "[a]: /u\n===\n") := by
+  decide +kernel
+
+theorem t2b_witness_defs_in_list :
+    flatForest (build (L "- > [b]:\n  ===\n  > -\n")) =
+        [(.list false, 0, 21, 1), (.item, 0, 21, 1), (.quote, 2, 21, 1), (.para, 19, 21, 0)] ∧
+      T2bAt build (L "- > [b]:\n  ===\n  > -\n") := by
+  decide +kernel
+
+theorem t2b_witness_para_then_quote :
+    flatForest (build (L "a\n> b\n")) = [(.para, 0, 2, 0), (.quote, 2, 6, 1), (.para, 4, 6, 0)] ∧
+      T2bAt build (L "a\n> b\n") := by
+  decide +kernel
+
+theorem t2b_witness_list_without_open_item :
+    flatForest (build (L "-\n\nx\n")) = [(.list false, 0, 2, 1), (.item, 0, 2, 0), (.para, 3, 5, 0)] ∧
+      T2bAt build (L "-\n\nx\n") := by
+  decide +kernel
+
+theorem t2b_witness_empty_atx :
+    flatForest (build (L "#  ")) = [(.heading 1, 0, 3, 0)] ∧ T2bAt build (L "#  ") ∧
+      flatForest (build (L "# ")) = [(.heading 1, 0, 2, 0)] ∧ T2bAt build (L "# ") ∧
+      KindRule (L "#  ") (.heading 1) 0 0 ∧ KindRule (L "# ") (.heading 1) 0 0 := by
+  decide +kernel
+
+theorem t2b_witness_setext_after_defs :
+    flatForest (build (L "[a]: /u\nb\n===\n")) = [(.defs, 0, 8, 0), (.heading 1, 8, 14, 0)] ∧
+      T2bAt build (L "[a]: /u\nb\n===\n") ∧
+      (∃ k₀ < 2, Run (L "[a]: /u\nb\n===\n") .para k₀ 1 ∧ defsCount (L "[a]: /u\nb\n===\n") k₀ 1 < 2 - k₀ ∧
+        1 = k₀ + defsCount (L "[a]: /u\nb\n===\n") k₀ 1 ∧ underline (textOf (L "[a]: /u\nb\n===\n") 2)) := by
+  decide +kernel
+
+theorem t2b_witness_quote_lazy_list_rule :
+    flatForest (build (L "> a\nb\n- c\n- d\n\ne\n***\n")) =
+        [(.quote, 0, 6, 1), (.para, 2, 6, 0), (.list false, 6, 15, 2), (.item, 6, 10, 1), (.para, 8, 10, 0),
+          (.item, 10, 15, 1), (.para, 12, 14, 0), (.para, 15, 17, 0), (.rule, 17, 21, 0)] ∧
+      T2bAt build (L "> a\nb\n- c\n- d\n\ne\n***\n") := by
+  decide +kernel
+
+theorem t2b_witness_fences :
+    flatForest (build (L "```\nx\n```\n~~~\ny\n\n")) = [(.fence, 0, 10, 0), (.fence, 10, 17, 0)] ∧
+      T2bAt build (L "```\nx\n```\n~~~\ny\n\n") := by
+  decide +kernel
+
+theorem t2b_witness_indented :
+    flatForest (build (L "    a\n\n    b\n\nc\n")) = [(.indented, 0, 13, 0), (.para, 14, 16, 0)] ∧
+      T2bAt build (L "    a\n\n    b\n\nc\n") := by
+  decide +kernel
+
+theorem t2b_witness_math :
+    flatForest (build (L "$$x$$\n$$\nx\n$$\n$$\ny\n")) =
+        [(.math true, 0, 6, 0), (.math true, 6, 14, 0), (.math false, 14, 19, 0)] ∧
+      T2bAt build (L "$$x$$\n$$\nx\n$$\n$$\ny\n") ∧
+      oneLineMath (textOf (L "$$x$$\n$$\nx\n$$\n$$\ny\n") 0) ∧
+      Run (L "$$x$$\n$$\nx\n$$\n$$\ny\n") .math 1 2 ∧ Run (L "$$x$$\n$$\nx\n$$\n$$\ny\n") .math 4 5 := by
+  decide +kernel
+
+theorem t2b_witness_html :
+    flatForest (build (L "<!-- c -->\n<div>\na\n\n<!--\nb\n-->\n")) =
+        [(.html, 0, 11, 0), (.html, 11, 19, 0), (.html, 20, 31, 0)] ∧
+      T2bAt build (L "<!-- c -->\n<div>\na\n\n<!--\nb\n-->\n") ∧
+      oneLineHtml (textOf (L "<!-- c -->\n<div>\na\n\n<!--\nb\n-->\n") 0) ∧
+      Run (L "<!-- c -->\n<div>\na\n\n<!--\nb\n-->\n") .html 1 2 ∧
+      Run (L "<!-- c -->\n<div>\na\n\n<!--\nb\n-->\n") .html 4 5 := by
+  decide +kernel
+
+theorem t2b_wrong_list_own_stop_fails :
+    flatForest (W.build .listOwnStop (L "-\n\nx\n")) = [(.list false, 0, 3, 1), (.item, 0, 2, 0), (.para, 3, 5, 0)] ∧
+      (∀ t ∈ W.build .listOwnStop (L "-\n\nx\n"), AlignedAt (L "-\n\nx\n") t) ∧
+      CoveredAt (W.build .listOwnStop) (L "-\n\nx\n") ∧ ¬ KindRules (W.build .listOwnStop) := by
+  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, fun h => ?_⟩
+  have := h (L "-\n\nx\n")
+  revert this
+  decide +kernel
+
+theorem t2b_wrong_para_keeps_blank_fails :
+    flatForest (W.build .paraKeepsBlank (L "a\n\nb\n")) = [(.para, 0, 3, 0), (.para, 3, 5, 0)] ∧
+      (∀ t ∈ W.build .paraKeepsBlank (L "a\n\nb\n"), AlignedAt (L "a\n\nb\n") t) ∧
+      CoveredAt (W.build .paraKeepsBlank) (L "a\n\nb\n") ∧ ¬ KindRules (W.build .paraKeepsBlank) := by
+  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, fun h => ?_⟩
+  have := h (L "a\n\nb\n")
+  revert this
+  decide +kernel
+
+theorem t2b_wrong_indented_keeps_blank_fails :
+    flatForest (W.build .indentedKeepsBlank (L "    a\n\n    b\n\nc\n")) = [(.indented, 0, 16, 0), (.para, 14, 16, 0)] ∧
+      ¬ KindRules (W.build .indentedKeepsBlank) := by
+  refine ⟨by decide +kernel, fun h => ?_⟩
+  have := h (L "    a\n\n    b\n\nc\n")
+  revert this
+  decide +kernel
+
+theorem t2b_wrong_heading_over_defs_fails :
+    flatForest (W.build .headingOverDefs (L "[a]: /u\nb\n===\n")) = [(.heading 1, 0, 14, 0)] ∧
+      (∀ t ∈ W.build .headingOverDefs (L "[a]: /u\nb\n===\n"), AlignedAt (L "[a]: /u\nb\n===\n") t) ∧
+      CoveredAt (W.build .headingOverDefs) (L "[a]: /u\nb\n===\n") ∧ ¬ KindRules (W.build .headingOverDefs) := by
+  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, fun h => ?_⟩
+  have := h (L "[a]: /u\nb\n===\n")
+  revert this
+  decide +kernel
+
+theorem t2b_wrong_atx_content_fails :
+    flatForest (W.build .atxContent (L "#  ")) = [(.heading 1, 3, 2, 0)] ∧
+      flatForest (W.build .atxContent (L "# ")) = [(.heading 1, 2, 1, 0)] ∧ ¬ StartLeStop (W.build .atxContent) := by
+  refine ⟨by decide +kernel, by decide +kernel, fun h => ?_⟩
+  have := h (L "#  ")
+  revert this
+  decide +kernel
+
+theorem t2b_wrong_no_snap_fails :
+    flatForest (W.build .noSnap (L "  a\n")) = [(.para, 2, 4, 0)] ∧ ¬ LineAligned (W.build .noSnap) := by
+  refine ⟨by decide +kernel, fun h => ?_⟩
+  have := h (L "  a\n")
+  revert this
+  decide +kernel
+
+theorem t2b_wrong_drop_defs_fails :
+    flatForest (W.build .dropDefs (L "[a]: /u\n")) = [] ∧ ¬ Covered (W.build .dropDefs) := by
+  refine ⟨by decide +kernel, fun h => ?_⟩
+  have := h (L "[a]: /u\n")
+  revert this
+  decide +kernel
+
+end StrataParse.Model
