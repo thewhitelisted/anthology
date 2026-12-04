@@ -12,6 +12,8 @@ inductive Bug where
   | dropDefs
   | headingOverDefs
   | indentedKeepsBlank
+  | itemKeepsBlank
+  | itemIgnoresDefs
   deriving DecidableEq, Repr
 
 namespace W
@@ -24,7 +26,8 @@ def defsBlock (bug : Bug) (n : Node) (lines : List PLine) (d : Nat) (bl : Bld) :
   match bl.stack, lines[d - 1]? with
   | [], some last =>
     if 0 < d ∧ bug ≠ .dropDefs then attach bug (.mk .defs n.start last.stop []) n.lstart bl else bl
-  | _, _ => bl
+  | _ :: _, some last => if 0 < d ∧ bug ≠ .itemIgnoresDefs then bl.mapTop (bumpItem last.stop) else bl
+  | _, none => bl
 
 def paraBlock (bug : Bug) (le : Nat) (nstop : Nat) (setext : Option Nat) (bl : Bld) : List PLine → Bld
   | [] => bl
@@ -53,7 +56,10 @@ def closeTop (bug : Bug) (bl : Bld) : Bld :=
     | .list o =>
       let stop := if bug = .listOwnStop then n.stop else (n.children.getLast?.map Tree.stop).getD n.stop
       attach bug (.mk (.list o) n.start stop n.children) n.lstart rest
-    | .item => attach bug (.mk .item n.start n.stop n.children) n.lstart rest
+    | .item last =>
+      let stop := if bug = .itemKeepsBlank then n.stop
+        else max last ((n.children.getLast?.map Tree.stop).getD last)
+      attach bug (.mk .item n.start stop n.children) n.lstart rest
     | .fence => attach bug (.mk .fence n.start n.stop []) n.lstart rest
     | .indented last =>
       attach bug (.mk .indented n.start (if bug = .indentedKeepsBlank then n.stop else last) []) n.lstart rest
@@ -86,7 +92,7 @@ def apply (bug : Bug) (c : Ctx) (bl : Bld) : Event → Bld
   | .close => closeAt bug c.le bl
   | .quote p => bl.push c .quote p
   | .list p o => bl.push c (.list o) p
-  | .item p _ _ => bl.push c .item p
+  | .item p _ _ => bl.push c (.item c.le) p
   | .para p q => bl.push c (.para [⟨c.ls, c.ls + p, c.le, (c.b.drop p).take (q - p)⟩]) p
   | .paraLine p q => bl.mapTop (addLine ⟨c.ls, c.ls + p, c.le, (c.b.drop p).take (q - p)⟩)
   | .setext level => setext bug c.le level bl
@@ -139,7 +145,9 @@ end
 
 theorem w_none_agrees :
     [L "[a]: /u\n===\n", L "- > [b]:\n  ===\n  > -\n", L "a\n> b\n", L "-\n\nx\n", L "#  ", L "# ",
-      L "a\n\nb\n", L "  a\n", L "[a]: /u\n", L "[a]: /u\nb\n===\n", L "    a\n\n    b\n\nc\n"].all
+      L "a\n\nb\n", L "  a\n", L "[a]: /u\n", L "[a]: /u\nb\n===\n", L "    a\n\n    b\n\nc\n", L "- a\n\nb\n",
+      L "- a\n\n- b\n", L "- a\n  - b\n\nc\n", L "> - a\n>\n> b\n", L "- a\n\n  [x]: /u\n\nb\n",
+      L "- ```\n  a\n\nb\n"].all
       (fun l => flatForest (W.build .none l) == flatForest (build l)) = true := by
   decide +kernel
 
@@ -164,6 +172,44 @@ theorem t2b_witness_list_without_open_item :
       T2bAt build (L "-\n\nx\n") := by
   decide +kernel
 
+theorem t2b_witness_item_then_paragraph :
+    flatForest (build (L "- a\n\nb\n")) = [(.list false, 0, 4, 1), (.item, 0, 4, 1), (.para, 2, 4, 0), (.para, 5, 7, 0)] ∧
+      T2bAt build (L "- a\n\nb\n") := by
+  decide +kernel
+
+theorem t2b_witness_loose_list :
+    flatForest (build (L "- a\n\n- b\n")) =
+        [(.list false, 0, 9, 2), (.item, 0, 4, 1), (.para, 2, 4, 0), (.item, 5, 9, 1), (.para, 7, 9, 0)] ∧
+      T2bAt build (L "- a\n\n- b\n") := by
+  decide +kernel
+
+theorem t2b_witness_nested_list :
+    flatForest (build (L "- a\n  - b\n\nc\n")) =
+        [(.list false, 0, 10, 1), (.item, 0, 10, 2), (.para, 2, 4, 0), (.list false, 6, 10, 1), (.item, 6, 10, 1),
+          (.para, 8, 10, 0), (.para, 11, 13, 0)] ∧
+      T2bAt build (L "- a\n  - b\n\nc\n") := by
+  decide +kernel
+
+theorem t2b_witness_item_in_quote :
+    flatForest (build (L "> - a\n>\n> b\n")) =
+        [(.quote, 0, 12, 2), (.list false, 2, 6, 1), (.item, 2, 6, 1), (.para, 4, 6, 0), (.para, 10, 12, 0)] ∧
+      T2bAt build (L "> - a\n>\n> b\n") ∧ contentAt (L "> - a\n>\n> b\n") 0 1 = true ∧
+      contentAt (L "> - a\n>\n> b\n") 2 1 = false := by
+  decide +kernel
+
+theorem t2b_witness_defs_in_item :
+    flatForest (build (L "- a\n\n  [x]: /u\n\nb\n")) =
+        [(.list false, 0, 15, 1), (.item, 0, 15, 1), (.para, 2, 4, 0), (.para, 16, 18, 0)] ∧
+      T2bAt build (L "- a\n\n  [x]: /u\n\nb\n") := by
+  decide +kernel
+
+theorem t2b_witness_fence_blank_in_item :
+    flatForest (build (L "- ```\n  a\n\nb\n")) =
+        [(.list false, 0, 11, 1), (.item, 0, 11, 1), (.fence, 2, 11, 0), (.para, 11, 13, 0)] ∧
+      T2bAt build (L "- ```\n  a\n\nb\n") ∧ isBlank (textOf (L "- ```\n  a\n\nb\n") 2) = true ∧
+      contentAt (L "- ```\n  a\n\nb\n") 1 2 = true := by
+  decide +kernel
+
 theorem t2b_witness_empty_atx :
     flatForest (build (L "#  ")) = [(.heading 1, 0, 3, 0)] ∧ T2bAt build (L "#  ") ∧
       flatForest (build (L "# ")) = [(.heading 1, 0, 2, 0)] ∧ T2bAt build (L "# ") ∧
@@ -179,8 +225,8 @@ theorem t2b_witness_setext_after_defs :
 
 theorem t2b_witness_quote_lazy_list_rule :
     flatForest (build (L "> a\nb\n- c\n- d\n\ne\n***\n")) =
-        [(.quote, 0, 6, 1), (.para, 2, 6, 0), (.list false, 6, 15, 2), (.item, 6, 10, 1), (.para, 8, 10, 0),
-          (.item, 10, 15, 1), (.para, 12, 14, 0), (.para, 15, 17, 0), (.rule, 17, 21, 0)] ∧
+        [(.quote, 0, 6, 1), (.para, 2, 6, 0), (.list false, 6, 14, 2), (.item, 6, 10, 1), (.para, 8, 10, 0),
+          (.item, 10, 14, 1), (.para, 12, 14, 0), (.para, 15, 17, 0), (.rule, 17, 21, 0)] ∧
       T2bAt build (L "> a\nb\n- c\n- d\n\ne\n***\n") := by
   decide +kernel
 
@@ -265,6 +311,33 @@ theorem t2b_wrong_drop_defs_fails :
     flatForest (W.build .dropDefs (L "[a]: /u\n")) = [] ∧ ¬ Covered (W.build .dropDefs) := by
   refine ⟨by decide +kernel, fun h => ?_⟩
   have := h (L "[a]: /u\n")
+  revert this
+  decide +kernel
+
+theorem t2b_wrong_item_keeps_blank_fails :
+    flatForest (W.build .itemKeepsBlank (L "- a\n\nb\n")) =
+        [(.list false, 0, 5, 1), (.item, 0, 5, 1), (.para, 2, 4, 0), (.para, 5, 7, 0)] ∧
+      flatForest (W.build .itemKeepsBlank (L "> - a\n>\n> b\n")) =
+        [(.quote, 0, 12, 2), (.list false, 2, 8, 1), (.item, 2, 8, 1), (.para, 4, 6, 0), (.para, 10, 12, 0)] ∧
+      CoveredAt (W.build .itemKeepsBlank) (L "> - a\n>\n> b\n") ∧
+      (∀ t ∈ W.build .itemKeepsBlank (L "> - a\n>\n> b\n"), KindAt (L "> - a\n>\n> b\n") t) ∧
+      ¬ KindRules (W.build .itemKeepsBlank) ∧ ¬ ContainerRules (W.build .itemKeepsBlank) := by
+  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, fun h => ?_, fun h => ?_⟩
+  · have := h (L "- a\n\nb\n")
+    revert this
+    decide +kernel
+  · have := h (L "> - a\n>\n> b\n")
+    revert this
+    decide +kernel
+
+theorem t2b_wrong_item_ignores_defs_fails :
+    flatForest (W.build .itemIgnoresDefs (L "- a\n\n  [x]: /u\n\nb\n")) =
+        [(.list false, 0, 4, 1), (.item, 0, 4, 1), (.para, 2, 4, 0), (.para, 16, 18, 0)] ∧
+      ¬ Covered (W.build .itemIgnoresDefs) ∧
+      CoveredAt (W.build .itemIgnoresDefs) (L "> - a\n>\n>   [x]: /u\n") ∧
+      ¬ ContainersAt (L "> - a\n>\n>   [x]: /u\n") (W.build .itemIgnoresDefs (L "> - a\n>\n>   [x]: /u\n")) := by
+  refine ⟨by decide +kernel, fun h => ?_, by decide +kernel, by decide +kernel⟩
+  have := h (L "- a\n\n  [x]: /u\n\nb\n")
   revert this
   decide +kernel
 

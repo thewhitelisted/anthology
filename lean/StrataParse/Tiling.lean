@@ -99,12 +99,14 @@ def KindOK (n : Node) (hi : Nat) : Prop :=
   match n.kind with
   | .para lines => lines ≠ [] ∧ LinesOK n.lstart hi lines ∧ ∀ l ∈ lines, n.start ≤ l.start
   | .indented last => n.start < last ∧ last ≤ hi
+  | .item last => n.start < last ∧ last ≤ hi
   | _ => True
 
 theorem KindOK.mono {n : Node} {a b : Nat} (h : KindOK n a) (hab : a ≤ b) : KindOK n b := by
   unfold KindOK at *
   split <;> simp_all
   · exact LinesOK.mono h.2.1 (Nat.le_refl _) hab
+  · omega
   · omega
 
 def NodeOK (n : Node) (hi : Nat) : Prop := n.lstart ≤ n.start ∧ n.start < n.stop ∧ KindOK n hi
@@ -202,15 +204,50 @@ theorem paraBlock_ok {bl : Bld} {setext : Option Nat} {le F lo : Nat} {rest : Li
       · exact hle
       · exact hlm.2.2.2
 
+theorem Below.head_congr {out : List Tree} {n m m' : Node} {ms : List Node} (h : Below out n (m :: ms))
+    (hs : m'.start = m.start) (hl : m'.lstart = m.lstart) (hc : m'.children = m.children) :
+    Below out n (m' :: ms) := by
+  obtain ⟨h1, h2, h3⟩ := h
+  exact ⟨by rw [hs]; exact h1, by rw [hs, hc]; exact h2, Below.congr h3 hs hl⟩
+
+theorem bumpItem_fields (s : Nat) (n : Node) :
+    (bumpItem s n).start = n.start ∧ (bumpItem s n).lstart = n.lstart ∧ (bumpItem s n).children = n.children ∧
+      (bumpItem s n).stop = n.stop := by
+  unfold bumpItem; split <;> simp
+
+theorem paraRest_ok {out : List Tree} {ns : List Node} {n : Node} {lines : List PLine} {setext : Option Nat}
+    {le F d : Nat} (hb : Below out n ns) (hl : n.lstart ≤ n.start) (hne : lines ≠ [])
+    (hL : LinesOK n.lstart F lines) (hs : ∀ l ∈ lines, n.start ≤ l.start) (hle : le ≤ F)
+    (hset : setext.isSome → ∀ l ∈ lines, l.stop ≤ le) :
+    StackOK F (Bld.paraBlock le setext ⟨ns, out⟩ (lines.drop d)).out
+      (Bld.paraBlock le setext ⟨ns, out⟩ (lines.drop d)).stack := by
+  have hr0 := hb.ready hl
+  obtain ⟨l0, hl0⟩ := List.exists_mem_of_ne_nil lines hne
+  have hn0 := LinesOK.mem hL hl0
+  have hsF : n.start ≤ F := by have := hs l0 hl0; omega
+  have hmemd : ∀ l ∈ lines.drop d, l ∈ lines := fun l h => List.mem_of_mem_drop h
+  have hset' : setext.isSome → ∀ l ∈ lines.drop d, l.stop ≤ le := fun h l hl => hset h l (hmemd l hl)
+  have hlo : LinesOK 0 F (lines.drop d) := by
+    by_cases h0 : d = 0
+    · subst h0; exact LinesOK.mono (by simpa using hL) (Nat.zero_le _) (Nat.le_refl _)
+    · match hp : lines[d - 1]? with
+      | some p => exact (LinesOK.drop d hL p hp (by omega)).mono (Nat.zero_le _) (Nat.le_refl _)
+      | none =>
+        have : lines.length ≤ d - 1 := by simpa using hp
+        rw [List.drop_of_length_le (by omega)]; trivial
+  apply paraBlock_ok hlo hle _ hset'
+  · intro _; exact Ready.stack hr0 hsF
+  · intro first hf
+    have hfm : first ∈ lines := hmemd first (List.mem_of_head? hf)
+    have := LinesOK.mem hL hfm
+    exact Ready.shift hr0 (hs first hfm) this.1 this.2.1
+
 theorem paragraph_ok {out : List Tree} {ns : List Node} {n : Node} {lines : List PLine} {setext : Option Nat}
     {le F : Nat} (hb : Below out n ns) (hl : n.lstart ≤ n.start) (hne : lines ≠ [])
     (hL : LinesOK n.lstart F lines) (hs : ∀ l ∈ lines, n.start ≤ l.start) (hle : le ≤ F)
     (hset : setext.isSome → ∀ l ∈ lines, l.stop ≤ le) :
     StackOK F (Bld.paragraph le n lines setext ⟨ns, out⟩).out (Bld.paragraph le n lines setext ⟨ns, out⟩).stack := by
   have hr0 := hb.ready hl
-  obtain ⟨l0, hl0⟩ := List.exists_mem_of_ne_nil lines hne
-  have hn0 := LinesOK.mem hL hl0
-  have hsF : n.start ≤ F := by have := hs l0 hl0; omega
   unfold Bld.paragraph
   simp only
   generalize definitionLines (lines.map (·.text)) = d
@@ -235,29 +272,13 @@ theorem paragraph_ok {out : List Tree} {ns : List Node} {n : Node} {lines : List
         | cons x xs =>
           rw [hr] at hf hlo; cases hf
           exact ⟨Fits.mono ha (Nat.le_refl _) hlo.1, hlo.2.1⟩
-    · apply paraBlock_ok (lo := n.lstart) (LinesOK.mono (by
-        cases d with
-        | zero => simpa using hL
-        | succ k => exact (LinesOK.drop (k + 1) hL last hp (by omega)).mono (by omega) (Nat.le_refl _)
-        ) (Nat.le_refl _) (Nat.le_refl _)) hle _ hset'
-      · intro _; exact Ready.stack hr0 hsF
-      · intro first hf
-        have := LinesOK.mem hL (hmemd first (List.mem_of_head? hf))
-        exact ⟨Fits.mono hr0.1 (Nat.le_refl _) this.1, this.2.1⟩
-  · have hlo : LinesOK 0 F (lines.drop d) := by
-      by_cases h0 : d = 0
-      · subst h0; exact LinesOK.mono (by simpa using hL) (Nat.zero_le _) (Nat.le_refl _)
-      · match hp : lines[d - 1]? with
-        | some p => exact (LinesOK.drop d hL p hp (by omega)).mono (Nat.zero_le _) (Nat.le_refl _)
-        | none =>
-          have : lines.length ≤ d - 1 := by simpa using hp
-          rw [List.drop_of_length_le (by omega)]; trivial
-    apply paraBlock_ok hlo hle _ hset'
-    · intro _; exact Ready.stack hr0 hsF
-    · intro first hf
-      have hfm : first ∈ lines := hmemd first (List.mem_of_head? hf)
-      have := LinesOK.mem hL hfm
-      exact Ready.shift hr0 (hs first hfm) this.1 this.2.1
+    · exact paraRest_ok hb hl hne hL hs hle hset
+  · rename_i m ms _ _
+    split
+    · exact paraRest_ok (Below.head_congr hb (bumpItem_fields _ m).1 (bumpItem_fields _ m).2.1
+        (bumpItem_fields _ m).2.2.1) hl hne hL hs hle hset
+    · exact paraRest_ok hb hl hne hL hs hle hset
+  · exact paraRest_ok hb hl hne hL hs hle hset
 
 theorem closeTop_ok {out : List Tree} {n : Node} {ns : List Node} {F F' : Nat}
     (hc : Fits n.start F n.children) (hb : Below out n ns) (hn : NodeOK n F') (hF : F ≤ n.stop)
@@ -280,7 +301,16 @@ theorem closeTop_ok {out : List Tree} {n : Node} {ns : List Node} {F F' : Nat}
       obtain ⟨h1, h2, h3⟩ := Fits.last hc hlc
       simp only [Option.map_some, Option.getD_some]
       exact attach_ok hr ⟨h1, h3⟩ (show t.stop ≤ F' by omega)
-  · exact attach_ok hr ⟨hlt, Fits.mono hc (Nat.le_refl _) hF⟩ hF'
+  · cases hlc : n.children.getLast? with
+    | none =>
+      have : n.children = [] := by simpa using hlc
+      simp only [Option.map_none, Option.getD_none, Nat.max_self]
+      exact attach_ok hr ⟨hk.1, by rw [this]; exact .nil⟩ hk.2
+    | some t =>
+      obtain ⟨h1, h2, h3⟩ := Fits.last hc hlc
+      simp only [Option.map_some, Option.getD_some]
+      exact attach_ok hr ⟨Nat.lt_of_lt_of_le hk.1 (Nat.le_max_left _ _),
+        Fits.mono h3 (Nat.le_refl _) (Nat.le_max_right _ _)⟩ (Nat.max_le.mpr ⟨hk.2, show t.stop ≤ F' by omega⟩)
   · exact attach_ok hr ⟨hlt, .nil⟩ hF'
   · exact attach_ok hr ⟨hk.1, .nil⟩ hk.2
   · exact attach_ok hr ⟨hlt, .nil⟩ hF'

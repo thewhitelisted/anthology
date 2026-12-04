@@ -23,6 +23,18 @@ def restOf (b : List Char) : List Char := b.drop (lineAt b)
 def stateAfter (lines : List (List Char)) (j : Nat) : State :=
   (lines.take (j + 1)).foldl (fun st l => step st (lineText l)) State.init
 
+def stateBefore (lines : List (List Char)) (j : Nat) : State :=
+  (lines.take j).foldl (fun st l => step st (lineText l)) State.init
+
+def keepsBlank : Leaf → Bool
+  | .fence _ _ _ => true
+  | .math => true
+  | .html _ => true
+  | _ => false
+
+def contentLine (lines : List (List Char)) (j : Nat) : Bool :=
+  !isBlank (textOf lines j) || keepsBlank (stateAfter lines j).leaf
+
 inductive Top where
   | none
   | quote
@@ -50,11 +62,6 @@ def topOf (st : State) : Top :=
     | .html _ => .html
     | .indented => .indented
     | .limit => .limit
-
-def itemOpen (st : State) : Bool :=
-  match st.containers with
-  | .list _ :: .item _ _ :: _ => true
-  | _ => false
 
 def Run (lines : List (List Char)) (x : Top) (k J : Nat) : Prop :=
   k ≤ J ∧ J < lines.length ∧ (∀ j < J + 1, k ≤ j → topOf (stateAfter lines j) = x) ∧
@@ -106,7 +113,7 @@ def KindRule (lines : List (List Char)) : Tag → Nat → Nat → Prop
     match topOf (stateAfter lines k) with
     | .list K =>
       ordered K = o ∧ ∃ J < lines.length, Run lines (.list K) k J ∧ k' ≤ J ∧
-        itemOpen (stateAfter lines k') = true ∧ ∀ j < J + 1, k' < j → itemOpen (stateAfter lines j) = false
+        (k' = k ∨ contentLine lines k' = true) ∧ ∀ j < J + 1, k' < j → contentLine lines j = false
     | _ => False
   | .para, k, k' =>
     ∃ k₀ < lines.length, Run lines .para k₀ k' ∧ defsCount lines k₀ k' < k' + 1 - k₀ ∧
@@ -163,10 +170,6 @@ def KindAt (lines : List (List Char)) (t : Tree) : Prop :=
 
 def KindRules (B : Builder) : Prop := ∀ lines, ∀ t ∈ B lines, KindAt lines t
 
-def T2bAt (B : Builder) (lines : List (List Char)) : Prop :=
-  (∀ t ∈ B lines, t.start ≤ t.stop) ∧ (∀ t ∈ B lines, AlignedAt lines t) ∧ CoveredAt B lines ∧
-    ∀ t ∈ B lines, KindAt lines t
-
 instance (lines : List (List Char)) (t : Tree) : Decidable (AlignedAt lines t) := by
   unfold AlignedAt; infer_instance
 
@@ -175,6 +178,63 @@ instance (lines : List (List Char)) (t : Tree) : Decidable (KindAt lines t) := b
 
 instance (B : Builder) (lines : List (List Char)) : Decidable (CoveredAt B lines) := by
   unfold CoveredAt; infer_instance
+
+def isPush : Event → Bool
+  | .quote _ => true
+  | .list _ _ => true
+  | .item _ _ _ => true
+  | _ => false
+
+def eventsAt (lines : List (List Char)) (j : Nat) : List Event := (advance (stateBefore lines j) (textOf lines j)).2
+
+def kept (lines : List (List Char)) (j : Nat) : Nat :=
+  (stateAfter lines j).containers.length - (eventsAt lines j).countP isPush
+
+def contentAt (lines : List (List Char)) (p j : Nat) : Bool :=
+  let r := matchContainers (textOf lines j) ((stateBefore lines j).containers.take p) ⟨0, 0, false⟩ 0
+  !(r.2 == p && blankAt (textOf lines j) r.1) || keepsBlank (stateAfter lines j).leaf
+
+def tagOf : Container → Tag
+  | .quote => .quote
+  | .list K => .list (ordered K)
+  | .item _ _ => .item
+
+def ContainerRule (lines : List (List Char)) (t : Tree) (p : Nat) : Prop :=
+  ∃ k < lines.length, ∃ J < lines.length, ∃ k' < J + 1,
+    kept lines k ≤ p ∧ ((stateAfter lines k).containers[p]?.map tagOf) = some t.tag ∧
+    (∀ j < J + 1, k < j → p < kept lines j) ∧ (J + 1 = lines.length ∨ kept lines (J + 1) ≤ p) ∧
+    lineStart lines k ≤ t.start ∧ t.start < lineEnd lines k ∧ k ≤ k' ∧
+    (k' = k ∨ contentAt lines p k' = true) ∧ (∀ j < J + 1, k' < j → contentAt lines p j = false) ∧
+    t.stop = lineEnd lines k'
+
+instance (lines : List (List Char)) (t : Tree) (p : Nat) : Decidable (ContainerRule lines t p) := by
+  unfold ContainerRule; infer_instance
+
+mutual
+def Tree.depths : Nat → Tree → List (Tree × Nat)
+  | p, .mk tg s e cs => (.mk tg s e cs, p) :: forestDepths (p + 1) cs
+def forestDepths : Nat → List Tree → List (Tree × Nat)
+  | _, [] => []
+  | p, t :: ts => t.depths p ++ forestDepths p ts
+end
+
+def isContainer : Tag → Bool
+  | .quote => true
+  | .list _ => true
+  | .item => true
+  | _ => false
+
+def ContainersAt (lines : List (List Char)) (ts : List Tree) : Prop :=
+  ∀ q ∈ forestDepths 0 ts, isContainer q.1.tag = true → ContainerRule lines q.1 q.2
+
+instance (lines : List (List Char)) (ts : List Tree) : Decidable (ContainersAt lines ts) := by
+  unfold ContainersAt; infer_instance
+
+def ContainerRules (B : Builder) : Prop := ∀ lines, ContainersAt lines (B lines)
+
+def T2bAt (B : Builder) (lines : List (List Char)) : Prop :=
+  (∀ t ∈ B lines, t.start ≤ t.stop) ∧ (∀ t ∈ B lines, AlignedAt lines t) ∧ CoveredAt B lines ∧
+    (∀ t ∈ B lines, KindAt lines t) ∧ ContainersAt lines (B lines)
 
 instance (B : Builder) (lines : List (List Char)) : Decidable (T2bAt B lines) := by
   unfold T2bAt; infer_instance
@@ -187,6 +247,10 @@ theorem t2b_ordered_disjoint : OrderedDisjoint build := fun lines => (build_fits
 
 set_option warningAsError false in
 theorem t2b_kind_rules : KindRules build := by
+  sorry
+
+set_option warningAsError false in
+theorem t2b_container_rules : ContainerRules build := by
   sorry
 
 set_option warningAsError false in

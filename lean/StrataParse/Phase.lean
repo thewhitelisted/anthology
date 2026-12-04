@@ -2,45 +2,72 @@ import StrataParse.Tiling
 
 namespace StrataParse.Model
 
-def Same (m m' : Node) : Prop := m.kind = m'.kind ∧ m.lstart = m'.lstart ∧ m.start = m'.start ∧ m.stop = m'.stop
+def KindSim (B : Nat) : Kind → Kind → Prop
+  | .item x, .item y => y ≤ x ∧ x ≤ max y B
+  | a, b => a = b
 
-def SameAll (a b : List Node) : Prop := ∀ m ∈ a, ∃ m' ∈ b, Same m m'
+theorem KindSim.refl (B : Nat) (k : Kind) : KindSim B k k := by
+  cases k <;> simp [KindSim] <;> omega
 
-theorem SameAll.trans {a b c : List Node} (h1 : SameAll a b) (h2 : SameAll b c) : SameAll a c := by
+theorem KindSim.trans {B : Nat} {a b c : Kind} (h1 : KindSim B a b) (h2 : KindSim B b c) : KindSim B a c := by
+  cases a <;> cases b <;> cases c <;> simp_all [KindSim] <;> omega
+
+def Same (B : Nat) (m m' : Node) : Prop :=
+  KindSim B m.kind m'.kind ∧ m.lstart = m'.lstart ∧ m.start = m'.start ∧ m.stop = m'.stop
+
+def SameAll (B : Nat) (a b : List Node) : Prop := ∀ m ∈ a, ∃ m' ∈ b, Same B m m'
+
+theorem SameAll.trans {B : Nat} {a b c : List Node} (h1 : SameAll B a b) (h2 : SameAll B b c) : SameAll B a c := by
   intro m hm
   obtain ⟨m', hm', s1⟩ := h1 m hm
   obtain ⟨m'', hm'', s2⟩ := h2 m' hm'
   exact ⟨m'', hm'', s1.1.trans s2.1, s1.2.1.trans s2.2.1, s1.2.2.1.trans s2.2.2.1, s1.2.2.2.trans s2.2.2.2⟩
 
-theorem SameAll.refl (a : List Node) : SameAll a a := fun m hm => ⟨m, hm, rfl, rfl, rfl, rfl⟩
+theorem SameAll.refl (B : Nat) (a : List Node) : SameAll B a a :=
+  fun m hm => ⟨m, hm, KindSim.refl _ _, rfl, rfl, rfl⟩
 
-theorem attach_same (t : Tree) (l : Nat) (bl : Bld) : SameAll (bl.attach t l).stack bl.stack := by
+theorem attach_same (B : Nat) (t : Tree) (l : Nat) (bl : Bld) : SameAll B (bl.attach t l).stack bl.stack := by
   unfold Bld.attach
   split
-  · exact SameAll.refl _
+  · exact SameAll.refl _ _
   · rename_i n ns out
     intro m hm
     rcases List.mem_cons.mp hm with e | e
-    · subst e; exact ⟨n, List.mem_cons_self, rfl, rfl, rfl, rfl⟩
-    · exact ⟨m, List.mem_cons_of_mem _ e, rfl, rfl, rfl, rfl⟩
+    · subst e; exact ⟨n, List.mem_cons_self, KindSim.refl _ _, rfl, rfl, rfl⟩
+    · exact ⟨m, List.mem_cons_of_mem _ e, KindSim.refl _ _, rfl, rfl, rfl⟩
 
-theorem paragraph_same (le : Nat) (n : Node) (lines : List PLine) (st : Option Nat) (bl : Bld) :
-    SameAll (bl.paragraph le n lines st).stack bl.stack := by
+theorem bump_same {B s : Nat} (hs : s ≤ B) (bl : Bld) : SameAll B (bl.mapTop (bumpItem s)).stack bl.stack := by
+  unfold Bld.mapTop
+  split
+  · exact SameAll.refl _ _
+  · rename_i n ns heq
+    intro m hm
+    rcases List.mem_cons.mp hm with e | e
+    · subst e
+      refine ⟨n, by rw [heq]; exact List.mem_cons_self, ?_, ?_, ?_, ?_⟩ <;> unfold bumpItem <;> split <;>
+        simp_all [KindSim] <;> omega
+    · exact ⟨m, by rw [heq]; exact List.mem_cons_of_mem _ e, KindSim.refl _ _, rfl, rfl, rfl⟩
+
+theorem paragraph_same (B le : Nat) (n : Node) (lines : List PLine) (st : Option Nat) (bl : Bld)
+    (hB : ∀ l ∈ lines, l.stop ≤ B) : SameAll B (bl.paragraph le n lines st).stack bl.stack := by
   unfold Bld.paragraph Bld.paraBlock Bld.defsBlock
   simp only
   split <;> split <;> (try split) <;> (try split) <;>
     first
-    | exact SameAll.refl _
-    | exact attach_same _ _ _
-    | exact (attach_same _ _ _).trans (attach_same _ _ _)
+    | exact SameAll.refl _ _
+    | exact attach_same _ _ _ _
+    | exact (attach_same _ _ _ _).trans (attach_same _ _ _ _)
+    | exact bump_same (hB _ (List.mem_of_getElem? (by assumption))) _
+    | exact (attach_same _ _ _ _).trans (bump_same (hB _ (List.mem_of_getElem? (by assumption))) _)
 
-theorem closeTop_same (n : Node) (ns : List Node) (out : List Tree) :
-    SameAll (Bld.closeTop ⟨n :: ns, out⟩).stack ns := by
+theorem closeTop_same (B : Nat) (n : Node) (ns : List Node) (out : List Tree)
+    (hB : ∀ lines, n.kind = .para lines → ∀ l ∈ lines, l.stop ≤ B) :
+    SameAll B (Bld.closeTop ⟨n :: ns, out⟩).stack ns := by
   unfold Bld.closeTop
   simp only
   split
-  · exact paragraph_same _ _ _ _ _
-  all_goals exact attach_same _ _ _
+  · exact paragraph_same _ _ _ _ _ _ (hB _ (by assumption))
+  all_goals exact attach_same _ _ _ _
 
 inductive Phase where
   | pre
@@ -119,13 +146,16 @@ structure Inv (c : Ctx) (φ : Phase) (bl : Bld) : Prop where
   nodes : ∀ n ∈ bl.stack, NQ c φ n
   phase : PhaseOK c φ bl.stack
 
-theorem NQ.same {c : Ctx} {φ : Phase} {m m' : Node} (h : NQ c φ m') (s : Same m m') : NQ c φ m := by
+theorem NQ.same {c : Ctx} {φ : Phase} {B : Nat} {m m' : Node} (h : NQ c φ m') (s : Same B m m')
+    (hB : B ≤ max m'.stop (frontier c φ)) : NQ c φ m := by
   obtain ⟨⟨h1, h2, h3⟩, h4, h5⟩ := h
   obtain ⟨s1, s2, s3, s4⟩ := s
   refine ⟨⟨by omega, by omega, ?_⟩, by omega, by omega⟩
   unfold KindOK at h3 ⊢
-  rw [s1, s4, s3, s2]
-  exact h3
+  rw [s4, s3, s2]
+  revert s1 h3
+  cases m.kind <;> cases m'.kind <;> simp [KindSim] <;> (try intros) <;> (try subst_vars) <;> (try simp_all) <;>
+    omega
 
 theorem NQ.seal {c : Ctx} {φ : Phase} {m : Node} (h : NQ c φ m) (hc : c.ls ≤ c.le) : NQ c .sealed m := by
   obtain ⟨⟨h1, h2, h3⟩, h4, h5⟩ := h

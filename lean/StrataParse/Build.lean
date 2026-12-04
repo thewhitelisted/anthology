@@ -40,7 +40,7 @@ structure PLine where
 inductive Kind where
   | quote
   | list (ordered : Bool)
-  | item
+  | item (last : Nat)
   | para (lines : List PLine)
   | fence
   | indented (last : Nat)
@@ -85,10 +85,21 @@ def Bld.attach (t : Tree) (lstart : Nat) : Bld → Bld
   | ⟨[], out⟩ => ⟨[], out ++ [t.snap lstart]⟩
   | ⟨n :: ns, out⟩ => ⟨{ n with children := n.children ++ [t] } :: ns, out⟩
 
+def bumpItem (stop : Nat) (n : Node) : Node :=
+  match n.kind with
+  | .item last => { n with kind := .item (max last stop) }
+  | _ => n
+
+def Bld.mapTop (f : Node → Node) (bl : Bld) : Bld :=
+  match bl.stack with
+  | [] => bl
+  | n :: ns => ⟨f n :: ns, bl.out⟩
+
 def Bld.defsBlock (n : Node) (lines : List PLine) (d : Nat) (bl : Bld) : Bld :=
   match bl.stack, lines[d - 1]? with
   | [], some last => if 0 < d then bl.attach (.mk .defs n.start last.stop []) n.lstart else bl
-  | _, _ => bl
+  | _ :: _, some last => if 0 < d then bl.mapTop (bumpItem last.stop) else bl
+  | _, none => bl
 
 def Bld.paraBlock (le : Nat) (setext : Option Nat) (bl : Bld) : List PLine → Bld
   | [] => bl
@@ -115,7 +126,8 @@ def Bld.closeTop (bl : Bld) : Bld :=
     | .quote => rest.attach (.mk .quote n.start n.stop n.children) n.lstart
     | .list o =>
       rest.attach (.mk (.list o) n.start ((n.children.getLast?.map Tree.stop).getD n.stop) n.children) n.lstart
-    | .item => rest.attach (.mk .item n.start n.stop n.children) n.lstart
+    | .item last =>
+      rest.attach (.mk .item n.start (max last ((n.children.getLast?.map Tree.stop).getD last)) n.children) n.lstart
     | .fence => rest.attach (.mk .fence n.start n.stop []) n.lstart
     | .indented last => rest.attach (.mk .indented n.start last []) n.lstart
     | .math closed => rest.attach (.mk (.math closed) n.start n.stop []) n.lstart
@@ -129,11 +141,6 @@ structure Ctx where
 
 def Bld.push (c : Ctx) (k : Kind) (p : Nat) (bl : Bld) : Bld :=
   ⟨⟨k, c.ls, c.ls + p, c.le, []⟩ :: bl.stack, bl.out⟩
-
-def Bld.mapTop (f : Node → Node) (bl : Bld) : Bld :=
-  match bl.stack with
-  | [] => bl
-  | n :: ns => ⟨f n :: ns, bl.out⟩
 
 def Bld.closeLine (le : Nat) (bl : Bld) : Bld :=
   (bl.mapTop fun n => { n with stop := le }).closeTop
@@ -165,7 +172,7 @@ def Bld.apply (c : Ctx) (bl : Bld) : Event → Bld
   | .close => bl.closeTop
   | .quote p => bl.push c .quote p
   | .list p o => bl.push c (.list o) p
-  | .item p _ _ => bl.push c .item p
+  | .item p _ _ => bl.push c (.item c.le) p
   | .para p q => bl.push c (.para [⟨c.ls, c.ls + p, c.le, (c.b.drop p).take (q - p)⟩]) p
   | .paraLine p q => bl.mapTop (addLine ⟨c.ls, c.ls + p, c.le, (c.b.drop p).take (q - p)⟩)
   | .setext level => bl.setext c.le level
@@ -191,11 +198,24 @@ theorem Bld.attach_length (t : Tree) (l : Nat) (bl : Bld) : (bl.attach t l).stac
   unfold Bld.attach
   split <;> simp
 
+theorem Bld.mapTop_length (f : Node → Node) (bl : Bld) : (bl.mapTop f).stack.length = bl.stack.length := by
+  unfold Bld.mapTop
+  split <;> simp_all
+
+theorem Bld.defsBlock_length (n : Node) (lines : List PLine) (d : Nat) (bl : Bld) :
+    (bl.defsBlock n lines d).stack.length = bl.stack.length := by
+  unfold Bld.defsBlock
+  split <;> (try split) <;> simp [Bld.attach_length, Bld.mapTop_length]
+
+theorem Bld.paraBlock_length (le : Nat) (s : Option Nat) (bl : Bld) (lines : List PLine) :
+    (bl.paraBlock le s lines).stack.length = bl.stack.length := by
+  unfold Bld.paraBlock
+  split <;> simp [Bld.attach_length]
+
 theorem Bld.paragraph_length (le : Nat) (n : Node) (lines : List PLine) (s : Option Nat) (bl : Bld) :
     (bl.paragraph le n lines s).stack.length = bl.stack.length := by
-  unfold Bld.paragraph Bld.paraBlock Bld.defsBlock
-  simp only
-  split <;> split <;> (try split) <;> (try split) <;> simp [Bld.attach_length]
+  unfold Bld.paragraph
+  simp [Bld.paraBlock_length, Bld.defsBlock_length]
 
 theorem Bld.closeTop_length (bl : Bld) (h : bl.stack ≠ []) : bl.closeTop.stack.length < bl.stack.length := by
   unfold Bld.closeTop

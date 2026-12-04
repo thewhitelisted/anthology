@@ -87,8 +87,9 @@ theorem setext_inv {c : Ctx} {bl : Bld} {level : Nat} (h : Inv c .pre bl) (hc : 
       refine ⟨paragraph_ok hst.2 hl hne (LinesOK.mono hL (Nat.le_refl _) hc) hS (Nat.le_refl _)
         (fun _ l hl' => by have := LinesOK.mem hL hl'; omega), ?_, trivial⟩
       intro m hm
-      obtain ⟨m', hm', sm⟩ := paragraph_same _ _ _ _ _ m hm
-      exact NQ.same (hnodes m' hm') sm
+      obtain ⟨m', hm', sm⟩ := paragraph_same c.le _ _ _ _ _
+        (fun l hl' => by have := LinesOK.mem hL hl'; omega) m hm
+      exact NQ.same (hnodes m' hm') sm (Nat.le_max_right _ _)
     · exact ⟨Ready.stack (hst.2.ready hl) (by simp only [frontier]; omega), hnodes, trivial⟩
 
 theorem closeMath_fields (n : Node) :

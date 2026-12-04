@@ -497,6 +497,70 @@ list "- b\n\tc"
 }
 
 #[test]
+fn list_and_item_spans_end_at_their_last_content_line() {
+    golden(
+        "- a\n\nb\n",
+        r#########"list "- a\n"
+  item d0 "-" "- a\n"
+    para "a\n"
+para "b\n"
+"#########,
+    );
+    golden(
+        "- a\n\n- b\n",
+        r#########"list "- a\n\n- b\n"
+  item d0 "-" "- a\n"
+    para "a\n"
+  item d0 "-" "- b\n"
+    para "b\n"
+"#########,
+    );
+    golden(
+        "- a\n  - b\n\nc\n",
+        r#########"list "- a\n  - b\n"
+  item d0 "-" "- a\n  - b\n"
+    para "a\n"
+    list "- b\n"
+      item d1 "-" "- b\n"
+        para "b\n"
+para "c\n"
+"#########,
+    );
+    golden(
+        "-\n\nx\n",
+        r#########"list "-\n"
+  item d0 "-" "-\n"
+para "x\n"
+"#########,
+    );
+    golden(
+        "> - a\n>\n> b\n",
+        r#########"quote "> - a\n>\n> b\n"
+  list "- a\n"
+    item d0 "-" "- a\n"
+      para "a\n"
+  para "b\n"
+"#########,
+    );
+    golden(
+        "- a\n\n  [x]: /u\n\nb\n",
+        r#########"list "- a\n\n  [x]: /u\n"
+  item d0 "-" "- a\n\n  [x]: /u\n"
+    para "a\n"
+para "b\n"
+"#########,
+    );
+    golden(
+        "- ```\n  a\n\nb\n",
+        r#########"list "- ```\n  a\n\n"
+  item d0 "-" "- ```\n  a\n\n"
+    fence "```\n  a\n\n"
+para "b\n"
+"#########,
+    );
+}
+
+#[test]
 fn quote_prefixes_are_not_inline_text() {
     golden(
         ">a\n>#t\n>> b\n>>#u $x\n>> y$",

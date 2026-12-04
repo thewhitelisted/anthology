@@ -64,6 +64,13 @@ theorem push_inv {c : Ctx} {φ : Phase} {bl : Bld} {k : Kind} {p : Nat} (h : Inv
   · show c.ls + p ≤ c.ls + p
     exact Nat.le_refl _
 
+theorem para_lines_le {n : Node} {hi : Nat} (hk : KindOK n hi) :
+    ∀ lines, n.kind = .para lines → ∀ l ∈ lines, l.stop ≤ hi := by
+  intro lines h l hl
+  unfold KindOK at hk
+  rw [h] at hk
+  exact (LinesOK.mem hk.2.1 hl).2.2.2
+
 theorem attach_inv {c : Ctx} {φ : Phase} {bl : Bld} {tg : Tag} {p : Nat} (h : Inv c φ bl) (hs : φ ≠ .sealed)
     (hp : φ.lo ≤ p) (hpn : c.ls + p < c.le) :
     Inv c .sealed (bl.attach (.mk tg (c.ls + p) c.le []) c.ls) := by
@@ -72,8 +79,8 @@ theorem attach_inv {c : Ctx} {φ : Phase} {bl : Bld} {tg : Tag} {p : Nat} (h : I
   obtain ⟨st, out⟩ := bl
   refine ⟨attach_ok hr ⟨hpn, .nil⟩ (Nat.le_refl _), ?_, trivial⟩
   intro m hm
-  obtain ⟨m', hm', sm⟩ := attach_same _ _ _ m hm
-  exact NQ.same (NQ.seal (h.nodes m' hm') hc) sm
+  obtain ⟨m', hm', sm⟩ := attach_same 0 _ _ _ m hm
+  exact NQ.same (NQ.seal (h.nodes m' hm') hc) sm (Nat.zero_le _)
 
 theorem stack_mono {c : Ctx} {φ : Phase} {bl : Bld} (h : Inv c φ bl) (hc : c.ls ≤ c.le) :
     StackOK c.le bl.out bl.stack := StackOK.mono h.stack (frontier_le c φ hc)
@@ -95,8 +102,9 @@ theorem closeLine_inv {c : Ctx} {φ : Phase} {bl : Bld} (h : Inv c φ bl) (hs : 
       exact closeTop_ok (F := c.ls) hst.1 (Below.congr hst.2 rfl rfl)
         ⟨hl, by simp; omega, KindOK.fields (KindOK.mono hk (by omega)) rfl rfl rfl⟩ hc (Nat.le_refl _)
     · intro m hm
-      obtain ⟨m', hm', sm⟩ := closeTop_same _ _ _ m hm
-      exact NQ.same (NQ.seal (h.nodes m' (List.mem_cons_of_mem _ hm')) hc) sm
+      obtain ⟨m', hm', sm⟩ := closeTop_same c.le { n with stop := c.le } _ _
+        (para_lines_le (KindOK.fields (KindOK.mono hk (show max n.stop c.ls ≤ c.le by omega)) rfl rfl rfl)) m hm
+      exact NQ.same (NQ.seal (h.nodes m' (List.mem_cons_of_mem _ hm')) hc) sm (Nat.le_max_right _ _)
 
 theorem mapTop_inv {c : Ctx} {φ : Phase} {bl : Bld} (f : Node → Node) (h : Inv c φ bl)
     (hf : ∀ n, (f n).start = n.start ∧ (f n).lstart = n.lstart ∧ (f n).children = n.children ∧ (f n).stop = n.stop)
@@ -136,14 +144,15 @@ theorem close_inv {c : Ctx} {bl : Bld} (h : Inv c .pre bl) : Inv c .pre bl.close
     have hph : ∀ m ∈ n :: ns, m.stop = c.ls := h.phase
     obtain ⟨⟨hl, hlt, hk⟩, h4, h5⟩ := h.nodes n List.mem_cons_self
     have hn : n.stop = c.ls := hph n List.mem_cons_self
+    have hk' : KindOK n c.ls := by rw [hn] at hk; simpa [frontier] using hk
     refine ⟨?_, ?_, ?_⟩
     · exact closeTop_ok (F := c.ls) hst.1 hst.2 ⟨hl, hlt, by rw [hn] at hk; simpa [frontier] using hk⟩
         (by omega) (by simp [frontier]; omega)
     · intro m hm
-      obtain ⟨m', hm', sm⟩ := closeTop_same _ _ _ m hm
-      exact NQ.same (h.nodes m' (List.mem_cons_of_mem _ hm')) sm
+      obtain ⟨m', hm', sm⟩ := closeTop_same c.ls _ _ _ (para_lines_le hk') m hm
+      exact NQ.same (h.nodes m' (List.mem_cons_of_mem _ hm')) sm (Nat.le_max_right _ _)
     · intro m hm
-      obtain ⟨m', hm', sm⟩ := closeTop_same _ _ _ m hm
+      obtain ⟨m', hm', sm⟩ := closeTop_same c.ls _ _ _ (para_lines_le hk') m hm
       rw [sm.2.2.2]; exact hph m' (List.mem_cons_of_mem _ hm')
 
 end StrataParse.Model
