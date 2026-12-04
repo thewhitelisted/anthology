@@ -79,4 +79,24 @@ theorem correct_on_rename_away_add_and_back :
       find out.shadow [d] = some (dir 20) ∧ find out.shadow [d, a] = some (file 10 1) := by
   decide
 
+theorem correct_on_destination_first_folder :
+    let out := normalise dirShadow (noLocate dirDisk) (touched [[e]])
+    out.events.length = 4 ∧ Event.renamed [d] [e] .dir false ∈ out.events ∧
+      Event.renamed [d, a] [e, a] .file false ∈ out.events ∧
+      Event.renamed [d, x] [e, x] .dir false ∈ out.events ∧
+      Event.renamed [d, x, b] [e, x, b] .file false ∈ out.events ∧
+      out.shadow.length = 4 ∧ (normalise out.shadow (noLocate dirDisk) (touched [[d]])).events = [] := by
+  decide
+
+theorem correct_on_destination_first_symlink :
+    (normalise symShadow (noLocate symMoved) (touched [[b]])).events = [.renamed [a] [b] .symlink false] := by
+  decide
+
+theorem correct_on_destination_first_over_empty_folder :
+    let out := normalise seedShadow (noLocate seedDisk) (touched [[e]])
+    out.events = [.renamed [d, a] [e, a] .symlink false, .changed [e] .dir, .removed [d] .dir] ∧
+      (normalise out.shadow (noLocate seedDisk) (touched [[d]])).events = [] := by
+  decide
+
 end StrataWatch.Examples
+

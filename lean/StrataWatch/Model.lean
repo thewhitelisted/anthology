@@ -90,6 +90,7 @@ structure Variant where
   walkTouched : Bool := true
   walkEvery : Bool := false
   spellings : Bool := true
+  fileSiblingsOnly : Bool := false
 
 def correct : Variant := {}
 
@@ -124,7 +125,8 @@ def grow (v : Variant) (sh : Table) (fs : Fs) (s : List Path) : List Path :=
         | none => none)
   let sib := if v.siblings then s.flatMap (fun p =>
       ([find sh p, find d p].filterMap id).flatMap (fun m =>
-        if m.kind = .file then keys (sh.filter (fun e => e.2.ino == m.ino)) else []))
+        if !v.fileSiblingsOnly || m.kind = .file then keys (sh.filter (fun e => e.2.ino == m.ino))
+        else []))
     else []
   let spell := if v.spellings then s.flatMap (fun p =>
       (keys d).filter (fun q => q != p && q.map fs.fold == p.map fs.fold))

@@ -91,9 +91,10 @@ theorem rename_cand {sh : Table} {fs : Fs} {b : Batch} {p q : Path} {m m' : Meta
   · exact fun x _ h _ => hld x h
 
 theorem rename_emitted : RenameEmitted normalise := by
-  intro sh fs b p q m m' hsh hd hloc hk htp htq hwp hwq _ hsp hdq hi hdp hlsh hld hsq
-  have hc := rename_cand hk (covered_mem_scope hsh hd hloc htp hwp (sh_key hsp))
-    (covered_mem_scope hsh hd hloc htq hwq (d_key hdq)) hsp hdq hi hdp
+  intro sh fs b p q m m' hsh hd hloc hk htq hwp hwq _ hsp hdq hi hdp hlsh hld hsq
+  have hq := covered_mem_scope hsh hd hloc htq hwq (d_key hdq)
+  have hp := scope_closed hsh hd hloc (mem_grow_sib hq (Or.inr hdq) (find_some_mem hsp) hi.symm hwp)
+  have hc := rename_cand hk hp hq hsp hdq hi hdp
     (inoAt_of_find_none hsq) (fun x h => eq_of_links_singleton hlsh h)
     (fun x h => eq_of_links_singleton hld h)
   have := renamed_of_move (b := b) (mem_moves_of_vacant hc hsq) hsp hdq
@@ -499,15 +500,12 @@ theorem table_sound_reported : TableSoundReported normalise := by
       | none => rw [hs] at hm; cases hm
       | some m =>
         rw [hs] at hm
-        simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at hm
-        obtain ⟨hfile, hm⟩ := hm
-        rcases hm with ⟨hk, hi⟩ | ⟨hk, hi⟩
-        · obtain ⟨mt, hmt, hkt⟩ := isKind_some hk
-          rw [inoAt_of_find hmt] at hi
-          exact mem_grow_sib htS (Or.inl hmt) hkt (find_some_mem hs) (Option.some.inj hi).symm hwp
-        · obtain ⟨mt, hmt, hkt⟩ := isKind_some hk
-          rw [inoAt_of_find hmt] at hi
-          exact mem_grow_sib htS (Or.inr hmt) hkt (find_some_mem hs) (Option.some.inj hi).symm hwp
+        simp only [Bool.or_eq_true, beq_iff_eq] at hm
+        rcases hm with hi | hi
+        · obtain ⟨mt, hmt, hti⟩ := inoAt_eq_some.1 hi
+          exact mem_grow_sib htS (Or.inl hmt) (find_some_mem hs) hti.symm hwp
+        · obtain ⟨mt, hmt, hti⟩ := inoAt_eq_some.1 hi
+          exact mem_grow_sib htS (Or.inr hmt) (find_some_mem hs) hti.symm hwp
 
 theorem normalise_shadow (sh : Table) (fs : Fs) (b : Batch) :
     (normalise sh fs b).shadow =
@@ -636,5 +634,105 @@ theorem walk_collapse (sh : Table) (fs : Fs) (b : Batch) :
   unfold normalise normaliseWith scope
   rw [hs]
   rfl
+
+theorem strictUnder_of_prefix {r x : Path} (h : r.isPrefixOf x = true) (hne : x ≠ r) :
+    strictUnder r x = true := by
+  have hp := List.isPrefixOf_iff_prefix.1 h
+  simp only [strictUnder, h, Bool.and_true, decide_eq_true_eq]
+  rcases Nat.lt_or_ge r.length x.length with hl | hl
+  · exact hl
+  · exact absurd (hp.eq_of_length (Nat.le_antisymm hp.length_le hl)).symm hne
+
+theorem settled_under {sh : Table} {fs : Fs} {b : Batch} {r x : Path} (hsh : shadowWF sh = true)
+    (hd : diskWF fs.entries = true) (hloc : LocateSound fs) (hr : r ∈ scope correct sh fs b)
+    (hso : sameObject correct (find sh r) (find fs.entries r) = false)
+    (hpre : r.isPrefixOf x = true) (hwx : wanted x = true) :
+    x ∈ scope correct sh fs b ∨ (find sh x = none ∧ find fs.entries x = none) := by
+  by_cases hxr : x = r
+  · subst hxr
+    exact Or.inl hr
+  obtain ⟨_, hst, hsw⟩ := shadowWF_parts hsh
+  obtain ⟨_, hdt, _, hdne⟩ := diskWF_parts hd
+  have hsu := strictUnder_of_prefix hpre hxr
+  have hanc := properAncestor_of_strictUnder (wanted_ne_nil (scope_wanted hr)) hsu
+  cases hs : find sh x with
+  | some ms =>
+    have hkx : x ∈ keys sh := mem_keys.2 ⟨ms, find_some_mem hs⟩
+    obtain ⟨md, hmd, hdir⟩ :=
+      ancestor_mem_keys hst (fun e he => wanted_ne_nil (hsw e he)) hkx hanc
+    exact Or.inl (scope_closed hsh hd hloc
+      (mem_grow_dir hr hso (by simp [isKind, hmd, hdir]) hkx hsu hwx))
+  | none =>
+    cases hdx : find fs.entries x with
+    | some mx =>
+      have hkx : x ∈ keys fs.entries := mem_keys.2 ⟨mx, find_some_mem hdx⟩
+      obtain ⟨md, hmd, hdir⟩ := ancestor_mem_keys hdt hdne hkx hanc
+      exact Or.inl (scope_closed hsh hd hloc
+        (mem_grow_dir_disk hr hso (by simp [isKind, hmd, hdir]) hkx hsu hwx))
+    | none => exact Or.inr ⟨rfl, rfl⟩
+
+theorem moved_tree_settled : MovedTreeSettled normalise := by
+  intro sh fs b p q m x hsh hd hloc hcq hwp hwq hpq hsp hiq hip hls hpre hwx
+  obtain ⟨mq, hmq, hmqi⟩ := inoAt_eq_some.1 hiq
+  have hq := covered_mem_scope hsh hd hloc hcq hwq (d_key hmq)
+  have hp := scope_closed hsh hd hloc (mem_grow_sib hq (Or.inr hmq) (find_some_mem hsp) hmqi.symm hwp)
+  have hsop : sameObject correct (find sh p) (find fs.entries p) = false := by
+    rw [hsp]
+    cases hdp : find fs.entries p with
+    | none => rfl
+    | some y =>
+      apply sameObject_false_of_ino
+      intro h
+      exact hip (by rw [inoAt_of_find hdp, ← h])
+  have hsoq : sameObject correct (find sh q) (find fs.entries q) = false := by
+    rw [hmq]
+    cases hsq : find sh q with
+    | none => rfl
+    | some o =>
+      apply sameObject_false_of_ino
+      intro h
+      exact hpq (eq_of_links_singleton hls (by rw [inoAt_of_find hsq, h, hmqi])).symm
+  rw [find_normalise_shadow, find_view_wanted hwx]
+  split <;> rename_i hx
+  · rfl
+  · have hs : x ∈ scope correct sh fs b ∨ (find sh x = none ∧ find fs.entries x = none) := by
+      rcases hpre with h | h
+      · exact settled_under hsh hd hloc hp hsop h hwx
+      · exact settled_under hsh hd hloc hq hsoq h hwx
+    rcases hs with h | ⟨h1, h2⟩
+    · exact absurd h hx
+    · rw [h1, h2]
+
+theorem destination_first_move : DestinationFirstMove normalise := by
+  intro sh fs b p q m hsh hd hloc hk hq hwp hwq hpq hsp hiq hip hls hld
+  obtain ⟨mq, hmq, hmqi⟩ := inoAt_eq_some.1 hiq
+  have hcq : Covered fs b q := Or.inl hq
+  refine ⟨fun hsq => rename_emitted sh fs b p q m mq hsh hd hloc hk hcq hwp hwq hpq hsp hmq hmqi hip
+      hls hld hsq, ?_,
+    fun x hx hwx => moved_tree_settled sh fs b p q m x hsh hd hloc hcq hwp hwq hpq hsp hiq hip hls hx hwx⟩
+  intro s n _ hwps hsps hlsn hldn hsqs
+  have hwqs : wanted (q ++ s) = true := by
+    obtain ⟨_, hgq⟩ := wanted_iff.1 hwq
+    obtain ⟨_, hgps⟩ := wanted_iff.1 hwps
+    refine wanted_iff.2 ⟨by simp [wanted_ne_nil hwq], fun h => ?_⟩
+    rcases List.mem_append.1 h with h | h
+    · exact hgq h
+    · exact hgps (List.mem_append_right p h)
+  have hne : p ++ s ≠ q ++ s := fun h => hpq (List.append_cancel_right h)
+  obtain ⟨mn, hmn, hmni⟩ :=
+    inoAt_eq_some.1 (mem_links (x := q ++ s) (diskWF_parts hd).1 (by rw [hldn]; simp))
+  have hcov : Covered fs b (q ++ s) :=
+    Or.inr (Or.inr (Or.inl ⟨q, hq, hwq, List.isPrefixOf_iff_prefix.2 (List.prefix_append q s)⟩))
+  obtain ⟨c, hc⟩ := rename_emitted sh fs b (p ++ s) (q ++ s) n mn hsh hd hloc hk hcov hwps hwqs hne
+    hsps hmn hmni (fun h => hne (eq_of_links_singleton hldn h)) hlsn hldn hsqs
+  obtain ⟨hpre, _, _⟩ := net_effect sh fs b (p ++ s) hsh hd hloc
+  obtain ⟨_, hpost', _⟩ := net_effect sh fs b (q ++ s) hsh hd hloc
+  refine ⟨⟨c, hc⟩, fun k hr => ?_, fun k hcr => ?_⟩
+  · have := eq_of_mem_le_one (List.mem_filter.2 ⟨hc, by simp [preSubject]⟩)
+      (List.mem_filter.2 ⟨hr, by simp [preSubject]⟩) hpre
+    cases this
+  · have := eq_of_mem_le_one (List.mem_filter.2 ⟨hc, by simp [postSubject]⟩)
+      (List.mem_filter.2 ⟨hcr, by simp [postSubject]⟩) hpost'
+    cases this
 
 end StrataWatch

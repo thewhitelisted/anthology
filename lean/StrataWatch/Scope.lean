@@ -199,7 +199,7 @@ theorem grow_eq (sh : Table) (fs : Fs) (s : List Path) :
           | none => none)) ++
       s.flatMap (fun p =>
         ([find sh p, find fs.entries p].filterMap id).flatMap (fun m =>
-          if m.kind = .file then keys (sh.filter (fun e => e.2.ino == m.ino)) else [])) ++
+          keys (sh.filter (fun e => e.2.ino == m.ino)))) ++
       s.flatMap (fun p =>
         (keys fs.entries).filter (fun q => q != p && q.map fs.fold == p.map fs.fold))).filter wanted) := by
   simp only [grow, correct]
@@ -286,9 +286,7 @@ theorem grow_cases {sh : Table} {fs : Fs} {s : List Path} {x : Path}
       · cases hp
   · obtain ⟨p, _, hp⟩ := h
     obtain ⟨m, _, hm⟩ := hp
-    split at hm
-    · exact Or.inr (Or.inr (Or.inr (Or.inl (List.map_subset _ (List.filter_sublist).subset hm))))
-    · simp at hm
+    exact Or.inr (Or.inr (Or.inr (Or.inl (List.map_subset _ (List.filter_sublist).subset hm))))
   · obtain ⟨p, _, hp⟩ := h
     exact Or.inr (Or.inr (Or.inl (List.mem_filter.1 hp).1))
 
@@ -411,7 +409,7 @@ theorem mem_grow_anc {sh : Table} {fs : Fs} {s : List Path} {x y : Path} (hy : y
   exact List.mem_flatMap.2 ⟨y, hy, hx⟩
 
 theorem mem_grow_sib {sh : Table} {fs : Fs} {s : List Path} {p x : Path} {m m' : Meta}
-    (hp : p ∈ s) (hm : find sh p = some m ∨ find fs.entries p = some m) (hf : m.kind = .file)
+    (hp : p ∈ s) (hm : find sh p = some m ∨ find fs.entries p = some m)
     (hx : (x, m') ∈ sh) (hi : m'.ino = m.ino) (hw : wanted x = true) :
     x ∈ grow correct sh fs s := by
   rw [grow_eq, mem_dedup, List.mem_filter]
@@ -420,7 +418,7 @@ theorem mem_grow_sib {sh : Table} {fs : Fs} {s : List Path} {p x : Path} {m m' :
   apply List.mem_append_right
   refine List.mem_flatMap.2 ⟨p, hp, List.mem_flatMap.2 ⟨m, ?_, ?_⟩⟩
   · rcases hm with hm | hm <;> simp [hm]
-  · simp only [hf, ite_true, keys, List.mem_map, List.mem_filter, beq_iff_eq]
+  · simp only [keys, List.mem_map, List.mem_filter, beq_iff_eq]
     exact ⟨(x, m'), ⟨hx, hi⟩, rfl⟩
 
 theorem wanted_iff {p : Path} : wanted p = true ↔ p ≠ [] ∧ gitName ∉ p := by

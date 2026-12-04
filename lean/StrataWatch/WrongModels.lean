@@ -48,7 +48,7 @@ theorem wrong_no_renames_breaks_rename_emitted :
   have := h renameShadow (noLocate renameDisk) (touched [[a], [b]]) [a] [b] (file 10 1)
     (file 10 1 2) (by decide) (by decide) (noLocate_sound _) (by decide) (by decide) (by decide)
     (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-    (by decide) (by decide) (by decide)
+    (by decide) (by decide)
   revert this
   decide
 
@@ -204,7 +204,7 @@ theorem wrong_no_spellings_breaks_rename_emitted :
   have := h caseShadow (folded caseDisk) (touched [[D]]) [D] [d] (dir 20) (dir 20) (by decide)
     (by decide) (fun _ _ _ hf _ => by cases hf) (by decide) (by decide) (by decide) (by decide)
     (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
-    (by decide) (by decide)
+    (by decide)
   revert this
   decide
 
@@ -227,6 +227,72 @@ theorem wrong_no_walk_breaks_walk_collapse :
       (touched [[d]]) ≠ normalise backShadow (noLocate backDisk) (touched [[d]]) := by
   intro h
   have := congrArg Out.events h
+  revert this
+  decide
+
+theorem wrong_file_siblings_breaks_rename_emitted :
+    ¬ RenameEmitted (normaliseWith { fileSiblingsOnly := true }) := by
+  intro h
+  have := h symShadow (noLocate symMoved) (touched [[b]]) [a] [b] (link 40) (link 40) (by decide)
+    (by decide) (noLocate_sound _) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+  revert this
+  decide
+
+theorem wrong_file_siblings_breaks_moved_tree_settled :
+    ¬ MovedTreeSettled (normaliseWith { fileSiblingsOnly := true }) := by
+  intro h
+  have := h seedShadow (noLocate seedDisk) (touched [[e]]) [d] [e] (dir 20) [d, a] (by decide)
+    (by decide) (noLocate_sound _) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by decide)
+  revert this
+  decide
+
+theorem wrong_file_siblings_breaks_destination_first_move :
+    ¬ DestinationFirstMove (normaliseWith { fileSiblingsOnly := true }) := by
+  intro h
+  have := ((h seedShadow (noLocate seedDisk) (touched [[e]]) [d] [e] (dir 20) (by decide)
+    (by decide) (noLocate_sound _) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by decide)).2.1 [a] (link 40) (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by decide)).1
+  revert this
+  decide
+
+theorem wrong_file_siblings_recreates_the_child :
+    let out := normaliseWith { fileSiblingsOnly := true } seedShadow (noLocate seedDisk) (touched [[e]])
+    out.events = [.created [e, a] .symlink, .changed [e] .dir] ∧
+      find out.shadow [d] = some (dir 20) ∧ find out.shadow [d, a] = some (link 40) := by
+  decide
+
+theorem wrong_no_subtree_breaks_moved_tree_settled :
+    ¬ MovedTreeSettled (normaliseWith { dirRule := false, walkTouched := false }) := by
+  intro h
+  have := h dirShadow (noLocate dirDisk) (touched [[e]]) [d] [e] (dir 20) [d, x, b] (by decide)
+    (by decide) (noLocate_sound _) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by decide)
+  revert this
+  decide
+
+theorem wrong_no_subtree_breaks_destination_first_move :
+    ¬ DestinationFirstMove (normaliseWith { dirRule := false, walkTouched := false }) := by
+  intro h
+  have := ((h dirShadow (noLocate dirDisk) (touched [[e]]) [d] [e] (dir 20) (by decide)
+    (by decide) (noLocate_sound _) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by decide)).2.1 [x, b] (file 11 1) (by decide)
+    (by decide) (by decide) (by decide) (by decide) (by decide)).1
+  revert this
+  decide
+
+theorem wrong_no_subtree_still_pairs_the_folder :
+    Event.renamed [d] [e] .dir false ∈ (normaliseWith { dirRule := false, walkTouched := false }
+      dirShadow (noLocate dirDisk) (touched [[e]])).events := by
+  decide
+
+theorem wrong_file_siblings_breaks_table_sound_reported :
+    ¬ TableSoundReported (normaliseWith { fileSiblingsOnly := true }) := by
+  intro h
+  have := h symShadow (noLocate symMoved) (touched [[b]]) (by decide) (by decide)
+    (noLocate_sound _) (by decide) [a]
   revert this
   decide
 

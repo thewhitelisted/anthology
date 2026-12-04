@@ -60,6 +60,12 @@ def chainDisk : Table := [([b], file 10 1 2), ([c], file 11 1 2)]
 def backShadow : Table := [([d], dir 20)]
 def backDisk : Table := [([d], dir 20), ([d, a], file 10 1)]
 
+def symShadow : Table := [([a], link 40)]
+def symMoved : Table := [([b], link 40)]
+
+def seedShadow : Table := [([d], dir 20), ([d, a], link 40), ([e], dir 21)]
+def seedDisk : Table := [([e], dir 20), ([e, a], link 40)]
+
 def symDisk : Table := [([a], link 40), ([b], dir 41), ([b, c], file 42 1)]
 
 end StrataWatch.Examples

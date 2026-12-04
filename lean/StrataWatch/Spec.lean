@@ -39,9 +39,7 @@ def reported (sh d : Table) (b : Batch) : Bool :=
     || b.touched.any (fun a => wanted a && strictUnder a p)
     || b.touched.any (fun t => wanted t &&
         match find sh p with
-        | some m => m.kind == .file &&
-            ((isKind .file (find sh t) && inoAt sh t == some m.ino) ||
-             (isKind .file (find d t) && inoAt d t == some m.ino))
+        | some m => inoAt sh t == some m.ino || inoAt d t == some m.ino
         | none => false))
 
 def links (t : Table) (i : Nat) : List Path := keys (t.filter (fun e => e.2.ino == i))
@@ -97,7 +95,7 @@ def RescanComplete (N : Normaliser) : Prop :=
 def RenameEmitted (N : Normaliser) : Prop :=
   ∀ sh fs b p q m m', shadowWF sh → diskWF fs.entries → LocateSound fs →
     inodeKinds sh fs.entries →
-    Covered fs b p → Covered fs b q → wanted p → wanted q → p ≠ q →
+    Covered fs b q → wanted p → wanted q → p ≠ q →
     find sh p = some m → find fs.entries q = some m' → m'.ino = m.ino →
     inoAt fs.entries p ≠ some m.ino →
     links sh m.ino = [p] → links fs.entries m.ino = [q] →
@@ -167,6 +165,29 @@ def FolderExpansion (N : Normaliser) : Prop :=
     find sh (d ++ s) = some m →
     links sh m.ino = [d ++ s] → links fs.entries m.ino = [e ++ s] →
     ∃ c', Event.renamed (d ++ s) (e ++ s) m.kind c' ∈ (N sh fs b).events
+
+def MovedTreeSettled (N : Normaliser) : Prop :=
+  ∀ sh fs b p q m x, shadowWF sh → diskWF fs.entries → LocateSound fs →
+    Covered fs b q → wanted p → wanted q → p ≠ q →
+    find sh p = some m → inoAt fs.entries q = some m.ino → inoAt fs.entries p ≠ some m.ino →
+    links sh m.ino = [p] →
+    (p.isPrefixOf x = true ∨ q.isPrefixOf x = true) → wanted x →
+    find (N sh fs b).shadow x = find (view fs.entries) x
+
+def DestinationFirstMove (N : Normaliser) : Prop :=
+  ∀ sh fs b p q m, shadowWF sh → diskWF fs.entries → LocateSound fs →
+    inodeKinds sh fs.entries →
+    q ∈ b.touched → wanted p → wanted q → p ≠ q →
+    find sh p = some m → inoAt fs.entries q = some m.ino → inoAt fs.entries p ≠ some m.ino →
+    links sh m.ino = [p] → links fs.entries m.ino = [q] →
+    (find sh q = none → ∃ c, Event.renamed p q m.kind c ∈ (N sh fs b).events) ∧
+    (∀ s n, s ≠ [] → wanted (p ++ s) → find sh (p ++ s) = some n →
+      links sh n.ino = [p ++ s] → links fs.entries n.ino = [q ++ s] → find sh (q ++ s) = none →
+      (∃ c, Event.renamed (p ++ s) (q ++ s) n.kind c ∈ (N sh fs b).events) ∧
+      (∀ k, Event.removed (p ++ s) k ∉ (N sh fs b).events) ∧
+      (∀ k, Event.created (q ++ s) k ∉ (N sh fs b).events)) ∧
+    (∀ x, (p.isPrefixOf x = true ∨ q.isPrefixOf x = true) → wanted x →
+      find (N sh fs b).shadow x = find (view fs.entries) x)
 
 def Quiescent (N : Normaliser) : Prop :=
   ∀ sh fs b, shadowWF sh → diskWF fs.entries → LocateSound fs →

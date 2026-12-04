@@ -204,4 +204,63 @@ theorem sat_vanished_without_locate :
   rw [renameDisk_only_b y hy]
   decide
 
+theorem sat_rename_emitted_from_destination :
+    shadowWF dirShadow ∧ diskWF dirDisk ∧ LocateSound (noLocate dirDisk) ∧
+      inodeKinds dirShadow dirDisk ∧
+      Covered (noLocate dirDisk) (touched [[e]]) [e] ∧ ¬ Covered (noLocate dirDisk) (touched [[e]]) [d] ∧
+      wanted [d] ∧ wanted [e] ∧ [d] ≠ [e] ∧
+      find dirShadow [d] = some (dir 20) ∧ find dirDisk [e] = some (dir 20) ∧
+      inoAt dirDisk [d] ≠ some 20 ∧
+      links dirShadow 20 = [[d]] ∧ links dirDisk 20 = [[e]] ∧ find dirShadow [e] = none ∧
+      shadowWF symShadow ∧ diskWF symMoved ∧ inodeKinds symShadow symMoved ∧
+      Covered (noLocate symMoved) (touched [[b]]) [b] ∧ ¬ Covered (noLocate symMoved) (touched [[b]]) [a] ∧
+      find symShadow [a] = some (link 40) ∧ find symMoved [b] = some (link 40) ∧
+      inoAt symMoved [a] ≠ some 40 ∧ links symShadow 40 = [[a]] ∧ links symMoved 40 = [[b]] ∧
+      find symShadow [b] = none :=
+  ⟨by decide, by decide, noLocate_sound _, by decide⟩
+
+theorem sat_moved_tree_settled :
+    shadowWF dirShadow ∧ diskWF dirDisk ∧ LocateSound (noLocate dirDisk) ∧
+      Covered (noLocate dirDisk) (touched [[e]]) [e] ∧ ¬ Covered (noLocate dirDisk) (touched [[e]]) [d] ∧
+      wanted [d] ∧ wanted [e] ∧ [d] ≠ [e] ∧
+      find dirShadow [d] = some (dir 20) ∧ inoAt dirDisk [e] = some 20 ∧ inoAt dirDisk [d] ≠ some 20 ∧
+      links dirShadow 20 = [[d]] ∧
+      ([d].isPrefixOf [d, x, b] = true ∨ [e].isPrefixOf [d, x, b] = true) ∧ wanted [d, x, b] ∧
+      find dirShadow [d, x, b] ≠ find (view dirDisk) [d, x, b] :=
+  ⟨by decide, by decide, noLocate_sound _, by decide⟩
+
+theorem sat_destination_first_move :
+    shadowWF dirShadow ∧ diskWF dirDisk ∧ LocateSound (noLocate dirDisk) ∧
+      inodeKinds dirShadow dirDisk ∧
+      [e] ∈ (touched [[e]]).touched ∧ ¬ Covered (noLocate dirDisk) (touched [[e]]) [d] ∧
+      wanted [d] ∧ wanted [e] ∧ [d] ≠ [e] ∧
+      find dirShadow [d] = some (dir 20) ∧ inoAt dirDisk [e] = some 20 ∧ inoAt dirDisk [d] ≠ some 20 ∧
+      links dirShadow 20 = [[d]] ∧ links dirDisk 20 = [[e]] ∧
+      find dirShadow [e] = none ∧
+      [x, b] ≠ [] ∧ wanted ([d] ++ [x, b]) ∧ find dirShadow ([d] ++ [x, b]) = some (file 11 1) ∧
+      links dirShadow 11 = [[d] ++ [x, b]] ∧ links dirDisk 11 = [[e] ++ [x, b]] ∧
+      find dirShadow ([e] ++ [x, b]) = none ∧
+      ([d].isPrefixOf [d, x, b] = true ∨ [e].isPrefixOf [d, x, b] = true) ∧ wanted [d, x, b] :=
+  ⟨by decide, by decide, noLocate_sound _, by decide⟩
+
+theorem sat_destination_first_move_over_empty_folder :
+    shadowWF seedShadow ∧ diskWF seedDisk ∧ LocateSound (noLocate seedDisk) ∧
+      inodeKinds seedShadow seedDisk ∧
+      [e] ∈ (touched [[e]]).touched ∧ ¬ Covered (noLocate seedDisk) (touched [[e]]) [d] ∧
+      wanted [d] ∧ wanted [e] ∧ [d] ≠ [e] ∧
+      find seedShadow [d] = some (dir 20) ∧ inoAt seedDisk [e] = some 20 ∧ inoAt seedDisk [d] ≠ some 20 ∧
+      links seedShadow 20 = [[d]] ∧ links seedDisk 20 = [[e]] ∧
+      find seedShadow [e] ≠ none ∧
+      [a] ≠ [] ∧ wanted ([d] ++ [a]) ∧ find seedShadow ([d] ++ [a]) = some (link 40) ∧
+      links seedShadow 40 = [[d] ++ [a]] ∧ links seedDisk 40 = [[e] ++ [a]] ∧
+      find seedShadow ([e] ++ [a]) = none :=
+  ⟨by decide, by decide, noLocate_sound _, by decide⟩
+
+theorem sat_table_sound_reported_symlink_sibling :
+    shadowWF symShadow ∧ diskWF symMoved ∧ LocateSound (noLocate symMoved) ∧
+      reported symShadow symMoved (touched [[b]]) ∧
+      touchedCovers symShadow symMoved (touched [[b]]) = false :=
+  ⟨by decide, by decide, noLocate_sound _, by decide, by decide⟩
+
 end StrataWatch.Examples
+
