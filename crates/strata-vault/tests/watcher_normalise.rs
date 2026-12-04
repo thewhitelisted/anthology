@@ -1148,6 +1148,39 @@ mod spelling {
     }
 
     #[test]
+    fn a_move_onto_another_spelling_of_the_occupant_drops_the_old_spelling() {
+        for (old, new) in [(".H.md", ".h.md"), ("Caf\u{e9}", "Cafe\u{301}")] {
+            let mut shadow = shadow_of(&[("x.md", file(1)), (old, file(2))]);
+            let disk = fs_of(&[(new, file(1))]);
+            let events = sorted_events(&run(&mut shadow, &touched(&["x.md", new]), &disk));
+            assert_eq!(
+                events,
+                [
+                    format!("removed {old} file"),
+                    format!("renamed x.md -> {new} file")
+                ]
+            );
+            assert_eq!(shadow_map(&shadow), visible(&disk), "{old} -> {new}");
+        }
+    }
+
+    #[test]
+    fn a_folder_moved_onto_another_spelling_of_an_empty_folder_seen_destination_first() {
+        let mut shadow = shadow_of(&[("d1", dir(1)), ("d1/a.md", file(3)), (".H.md", dir(2))]);
+        let disk = fs_of(&[(".h.md", dir(1)), (".h.md/a.md", file(3))]);
+        let events = sorted_events(&run(&mut shadow, &touched(&[".h.md"]), &disk));
+        assert_eq!(
+            events,
+            [
+                "removed .H.md dir",
+                "renamed d1 -> .h.md dir",
+                "renamed d1/a.md -> .h.md/a.md file"
+            ]
+        );
+        assert_eq!(shadow_map(&shadow), visible(&disk));
+    }
+
+    #[test]
     fn case_only_folder_rename_moves_every_descendant() {
         folder_respelled("D", "d");
     }
@@ -1458,6 +1491,100 @@ mod model {
         ]
     }
 
+    pub fn respelled(path: &Path) -> PathBuf {
+        let name = path
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let composed: String = name.nfc().collect();
+        let flipped: String = if !name.is_ascii() {
+            if composed == name {
+                name.nfd().collect()
+            } else {
+                composed
+            }
+        } else {
+            name.chars()
+                .enumerate()
+                .map(|(i, c)| {
+                    if i == 0 || (i == 1 && name.starts_with('.')) {
+                        if c.is_lowercase() {
+                            c.to_ascii_uppercase()
+                        } else {
+                            c.to_ascii_lowercase()
+                        }
+                    } else {
+                        c
+                    }
+                })
+                .collect()
+        };
+        path.with_file_name(flipped)
+    }
+
+    pub fn folder_world(volfs: bool, setup: &[Op]) -> World {
+        let mut world = World::new(volfs);
+        let fixture = [Op::MoveIn(0, 3), Op::Mkdir(1, 4), Op::Symlink(1, 2)];
+        for op in fixture.iter().chain(setup) {
+            world.apply(op);
+        }
+        if !world.fs.entries.values().any(|m| m.kind == Kind::Dir) {
+            if let Some((exact, _)) = world.fs.find(Path::new(NAMES[3])) {
+                let index = world.fs.entries.keys().position(|p| *p == exact);
+                world.apply(&Op::Remove(index.expect("found entries are listed")));
+            }
+            for op in &fixture {
+                world.apply(op);
+            }
+        }
+        world.pending.clear();
+        world
+    }
+
+    pub fn folder_renames(world: &World) -> Vec<(PathBuf, PathBuf)> {
+        let dirs: Vec<(PathBuf, u64)> = world
+            .fs
+            .entries
+            .iter()
+            .filter(|(_, m)| m.kind == Kind::Dir)
+            .map(|(p, m)| (p.clone(), m.ino))
+            .collect();
+        let parents: Vec<PathBuf> = std::iter::once(PathBuf::new())
+            .chain(dirs.iter().map(|(p, _)| p.clone()))
+            .collect();
+        let mut out = BTreeSet::new();
+        for (from, ino) in &dirs {
+            let targets = parents
+                .iter()
+                .flat_map(|parent| NAMES[..6].iter().map(move |n| parent.join(n)))
+                .flat_map(|to| [respelled(&to), to])
+                .chain(std::iter::once(respelled(from)));
+            for to in targets {
+                let mut trial = world.clone();
+                trial.rename(from, &to);
+                let landed = trial
+                    .fs
+                    .entries
+                    .iter()
+                    .find(|(_, m)| m.ino == *ino)
+                    .map(|(p, _)| p);
+                if landed != Some(from) && !trial.pending.is_empty() {
+                    out.insert((from.clone(), to));
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    pub fn folder_rename() -> impl Strategy<Value = (bool, Vec<Op>, usize)> {
+        (any::<bool>(), prop::collection::vec(op(), 0..16)).prop_flat_map(|(volfs, setup)| {
+            let count = folder_renames(&folder_world(volfs, &setup)).len();
+            assert!(count > 0, "every folder can be respelled in place");
+            (Just(volfs), Just(setup), 0..count)
+        })
+    }
+
+    #[derive(Clone)]
     pub struct World {
         pub fs: ModelFs,
         next_ino: u64,
@@ -1606,34 +1733,7 @@ mod model {
                 }
                 Op::CaseRename(p) => {
                     if let Some(from) = self.pick(p) {
-                        let name = from
-                            .file_name()
-                            .map(|s| s.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        let composed: String = name.nfc().collect();
-                        let flipped: String = if !name.is_ascii() {
-                            if composed == name {
-                                name.nfd().collect()
-                            } else {
-                                composed
-                            }
-                        } else {
-                            name.chars()
-                                .enumerate()
-                                .map(|(i, c)| {
-                                    if i == 0 || (i == 1 && name.starts_with('.')) {
-                                        if c.is_lowercase() {
-                                            c.to_ascii_uppercase()
-                                        } else {
-                                            c.to_ascii_lowercase()
-                                        }
-                                    } else {
-                                        c
-                                    }
-                                })
-                                .collect()
-                        };
-                        let to = from.with_file_name(flipped);
+                        let to = respelled(&from);
                         self.rename(&from, &to);
                     }
                 }
@@ -1692,7 +1792,7 @@ mod model {
             }
         }
 
-        fn rename(&mut self, from: &Path, to: &Path) {
+        pub fn rename(&mut self, from: &Path, to: &Path) {
             let (folded_to, folded_from) = (fold(to), fold(from));
             if folded_to != folded_from && folded_to.starts_with(&format!("{folded_from}/")) {
                 return;
@@ -1867,43 +1967,22 @@ proptest! {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 512, max_global_rejects: 1 << 16, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
 
     #[test]
     fn a_folder_rename_seen_destination_first_moves_every_entry_inside_it(
-        volfs in any::<bool>(),
-        setup in prop::collection::vec(model::op(), 0..16),
-        pick in 0usize..64,
-        dest in 0usize..64,
-        name in 0usize..6,
+        (volfs, setup, choice) in model::folder_rename(),
     ) {
-        let mut world = model::World::new(volfs);
-        world.apply(&model::Op::MoveIn(0, 3));
-        world.apply(&model::Op::Mkdir(1, 4));
-        world.apply(&model::Op::Symlink(1, 2));
-        for op in &setup {
-            world.apply(op);
-        }
-        world.pending.clear();
-        let dirs: Vec<usize> = world
-            .fs
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, m))| m.kind == Kind::Dir)
-            .map(|(i, _)| i)
-            .collect();
-        prop_assume!(!dirs.is_empty());
-        let index = dirs[pick % dirs.len()];
-        let (from, moving) = world.fs.entries.iter().nth(index).map(|(p, m)| (p.clone(), *m)).expect("picked");
+        let mut world = model::folder_world(volfs, &setup);
+        let (from, target) = model::folder_renames(&world).swap_remove(choice);
+        let moving = world.fs.entries[&from];
         let mut shadow: Shadow = visible(&world.fs).into_iter().collect();
         let before = shadow.clone();
-        world.apply(&model::Op::Rename(index, dest, name));
+        world.rename(&from, &target);
         let to = world.fs.entries.iter().find(|(_, m)| m.ino == moving.ino).map(|(p, _)| p.clone()).expect("the folder still exists");
-        prop_assume!(to != from && !world.pending.is_empty());
         let first = run(&mut shadow, &Touched { paths: [to.clone()].into(), rescan: BTreeSet::new() }, &world.fs);
         let moved = |p: &Path| p.starts_with(&from) || p.starts_with(&to);
-        let settled = |m: BTreeMap<PathBuf, Meta>| m.into_iter().filter(|(p, _)| moved(p)).collect::<BTreeMap<_, _>>();
+        let settled = |m: BTreeMap<PathBuf, Meta>| m.into_iter().filter(|(p, _)| moved(p) || fold(p) == fold(&to)).collect::<BTreeMap<_, _>>();
         prop_assert_eq!(settled(shadow_map(&shadow)), settled(visible(&world.fs)));
         let rest = run(&mut shadow, &Touched { paths: world.pending.iter().cloned().collect(), rescan: BTreeSet::new() }, &world.fs);
         for e in &rest.events {

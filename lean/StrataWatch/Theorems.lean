@@ -38,7 +38,7 @@ theorem covered_mem_scope {sh : Table} {fs : Fs} {b : Batch} {x : Path} (hsh : s
   · by_cases hxt : x = t
     · subst hxt
       exact touched_mem_scope ht hw
-    · exact scope_closed hsh hd hloc (mem_grow_spell (touched_mem_scope ht hwt) hx hxt hf.symm hw)
+    · exact scope_closed hsh hd hloc (mem_grow_spell (touched_mem_scope ht hwt) (Or.inl hx) hxt hf.symm hw)
 
 theorem sh_key {sh : Table} {p : Path} {m : Meta} (h : find sh p = some m) {d : Table} :
     p ∈ keys d ∨ p ∈ keys sh :=
@@ -734,5 +734,25 @@ theorem destination_first_move : DestinationFirstMove normalise := by
   · have := eq_of_mem_le_one (List.mem_filter.2 ⟨hc, by simp [postSubject]⟩)
       (List.mem_filter.2 ⟨hcr, by simp [postSubject]⟩) hpost'
     cases this
+
+theorem spellings_settled : SpellingsSettled normalise := by
+  intro sh fs b x y hsh hd hloc hc hwx hk hwy hf
+  have hx : x ∈ scope correct sh fs b := by
+    rcases hk with h | h | h
+    · exact touched_mem_scope h hwx
+    · exact covered_mem_scope hsh hd hloc hc hwx (Or.inr h)
+    · exact covered_mem_scope hsh hd hloc hc hwx (Or.inl h)
+  rw [find_normalise_shadow, find_view_wanted hwy]
+  split <;> rename_i hy
+  · rfl
+  · by_cases hyx : y = x
+    · subst hyx
+      exact absurd hx hy
+    cases hs : find sh y with
+    | some m => exact absurd (scope_closed hsh hd hloc (mem_grow_spell hx (sh_key hs) hyx hf hwy)) hy
+    | none =>
+      cases hdy : find fs.entries y with
+      | none => rfl
+      | some m => exact absurd (scope_closed hsh hd hloc (mem_grow_spell hx (d_key hdy) hyx hf hwy)) hy
 
 end StrataWatch

@@ -262,5 +262,28 @@ theorem sat_table_sound_reported_symlink_sibling :
       touchedCovers symShadow symMoved (touched [[b]]) = false :=
   ⟨by decide, by decide, noLocate_sound _, by decide, by decide⟩
 
-end StrataWatch.Examples
+theorem sat_spellings_settled_respelled :
+    shadowWF respellShadow ∧ diskWF respellDisk ∧ LocateSound (folded respellDisk) ∧
+      Covered (folded respellDisk) (touched [[a], [d]]) [d] ∧ wanted [d] ∧
+      ([d] ∈ (touched [[a], [d]]).touched ∨ [d] ∈ keys respellShadow ∨ [d] ∈ keys respellDisk) ∧
+      wanted [D] ∧ [D].map caseFold = [d].map caseFold ∧ [D] ≠ [d] ∧
+      [D] ∈ keys respellShadow ∧ [D] ∉ keys respellDisk ∧ [d] ∉ keys respellShadow :=
+  ⟨by decide, by decide, (fun _ _ _ h _ => by cases h), by decide⟩
 
+theorem sat_spellings_settled_by_rescan :
+    shadowWF [([D], file 11 1)] ∧ diskWF [([d], file 12 1)] ∧
+      LocateSound (folded [([d], file 12 1)]) ∧
+      Covered (folded [([d], file 12 1)]) ⟨[], [[]]⟩ [D] ∧ wanted [D] ∧
+      [D] ∉ (⟨[], [[]]⟩ : Batch).touched ∧ [D] ∈ keys [([D], file 11 1)] ∧
+      wanted [d] ∧ [d].map caseFold = [D].map caseFold ∧ [d] ≠ [D] :=
+  ⟨by decide, by decide, (fun _ _ _ h _ => by cases h), by decide⟩
+
+theorem sat_spellings_settled_identity_fold :
+    shadowWF [([a], file 10 1)] ∧ diskWF [([a], file 10 2)] ∧
+      LocateSound (noLocate [([a], file 10 2)]) ∧
+      Covered (noLocate [([a], file 10 2)]) (touched [[a]]) [a] ∧ wanted [a] ∧
+      [a] ∈ (touched [[a]]).touched ∧ (noLocate [([a], file 10 2)]).fold = id ∧
+      [a].map (noLocate [([a], file 10 2)]).fold = [a].map (noLocate [([a], file 10 2)]).fold :=
+  ⟨by decide, by decide, noLocate_sound _, by decide, by decide, by decide, rfl, rfl⟩
+
+end StrataWatch.Examples

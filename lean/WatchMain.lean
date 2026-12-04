@@ -64,7 +64,8 @@ def variants : List (String × Variant) :=
    ("ctimeCounts", { ctimeCounts := false }), ("keepUnchangedQuiet", { keepUnchangedQuiet := false }),
    ("dropVanished", { dropVanished := false }), ("kindIdentity", { kindIdentity := false }),
    ("walkTouched", { walkTouched := false }), ("spellings", { spellings := false }),
-   ("walkEvery", { walkEvery := true }), ("fileSiblingsOnly", { fileSiblingsOnly := true })]
+   ("walkEvery", { walkEvery := true }), ("fileSiblingsOnly", { fileSiblingsOnly := true }),
+   ("shadowSpellings", { shadowSpellings := false })]
 
 def sorted (l : List String) : List String := l.mergeSort (fun a b => !(decide (b < a)))
 

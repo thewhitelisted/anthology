@@ -201,7 +201,8 @@ theorem grow_eq (sh : Table) (fs : Fs) (s : List Path) :
         ([find sh p, find fs.entries p].filterMap id).flatMap (fun m =>
           keys (sh.filter (fun e => e.2.ino == m.ino)))) ++
       s.flatMap (fun p =>
-        (keys fs.entries).filter (fun q => q != p && q.map fs.fold == p.map fs.fold))).filter wanted) := by
+        (keys fs.entries ++ keys sh).filter (fun q => q != p && q.map fs.fold == p.map fs.fold))).filter
+          wanted) := by
   simp only [grow, correct]
   rfl
 
@@ -288,7 +289,9 @@ theorem grow_cases {sh : Table} {fs : Fs} {s : List Path} {x : Path}
     obtain ⟨m, _, hm⟩ := hp
     exact Or.inr (Or.inr (Or.inr (Or.inl (List.map_subset _ (List.filter_sublist).subset hm))))
   · obtain ⟨p, _, hp⟩ := h
-    exact Or.inr (Or.inr (Or.inl (List.mem_filter.1 hp).1))
+    rcases List.mem_append.1 (List.mem_filter.1 hp).1 with h | h
+    · exact Or.inr (Or.inr (Or.inl h))
+    · exact Or.inr (Or.inr (Or.inr (Or.inl h)))
 
 theorem seeds_props {sh : Table} {fs : Fs} {b : Batch} :
     (seeds correct sh fs b).Nodup ∧ ∀ x ∈ seeds correct sh fs b, wanted x = true := by
@@ -450,11 +453,11 @@ theorem strictUnder_dropLast {x : Path} (h : 2 ≤ x.length) : strictUnder x.dro
   exact ⟨by omega, List.dropLast_prefix x⟩
 
 theorem mem_grow_spell {sh : Table} {fs : Fs} {s : List Path} {p x : Path} (hp : p ∈ s)
-    (hx : x ∈ keys fs.entries) (hne : x ≠ p) (hf : x.map fs.fold = p.map fs.fold)
+    (hx : x ∈ keys fs.entries ∨ x ∈ keys sh) (hne : x ≠ p) (hf : x.map fs.fold = p.map fs.fold)
     (hw : wanted x = true) : x ∈ grow correct sh fs s := by
   rw [grow_eq, mem_dedup, List.mem_filter]
   refine ⟨?_, hw⟩
   apply List.mem_append_right
-  exact List.mem_flatMap.2 ⟨p, hp, List.mem_filter.2 ⟨hx, by simp [hne, hf]⟩⟩
+  exact List.mem_flatMap.2 ⟨p, hp, List.mem_filter.2 ⟨List.mem_append.2 hx, by simp [hne, hf]⟩⟩
 
 end StrataWatch

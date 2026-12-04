@@ -296,4 +296,17 @@ theorem wrong_file_siblings_breaks_table_sound_reported :
   revert this
   decide
 
+theorem wrong_disk_spellings_only_breaks_spellings_settled :
+    ¬ SpellingsSettled (normaliseWith { shadowSpellings := false }) := by
+  intro h
+  have := h respellShadow (folded respellDisk) (touched [[a], [d]]) [d] [D] (by decide) (by decide)
+    (fun _ _ _ hf _ => by cases hf) (by decide) (by decide) (by decide) (by decide) (by decide)
+  revert this
+  decide
+
+theorem wrong_disk_spellings_only_keeps_the_old_spelling :
+    find (normaliseWith { shadowSpellings := false } respellShadow (folded respellDisk)
+      (touched [[a], [d]])).shadow [D] = some (file 11 1) := by
+  decide
+
 end StrataWatch.Examples

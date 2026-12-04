@@ -98,5 +98,9 @@ theorem correct_on_destination_first_over_empty_folder :
       (normalise out.shadow (noLocate seedDisk) (touched [[d]])).events = [] := by
   decide
 
-end StrataWatch.Examples
+theorem correct_on_respelled_replace :
+    let out := normalise respellShadow (folded respellDisk) (touched [[a], [d]])
+    out.events = [.renamed [a] [d] .file false, .removed [D] .file] ∧ out.shadow = [([d], file 10 1 2)] := by
+  decide
 
+end StrataWatch.Examples

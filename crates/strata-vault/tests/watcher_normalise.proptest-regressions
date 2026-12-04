@@ -11,3 +11,4 @@ cc 721e1b4546c1c21992ac87520ea82fe879e0a8982ad74f0d893d07cf6d15e284 # shrinks to
 cc 0bec5fd95777f14da26ccec4dae431ff3385c91c5370d3fd2a9b03eff0bbd6f8 # shrinks to volfs = false, setup = [], steps = [Op(MoveIn(0, 0)), Op(Rename(4, 5, 1)), Op(MoveIn(0, 1)), Op(Symlink(5, 2)), Op(Mkdir(20, 3)), Op(Symlink(57, 2)), Op(Mkdir(8, 5)), Flush(2), Flush(3), Op(HardLink(32, 57, 5)), Op(Remove(11))]
 cc f55e1c1fc9eac222abb97a78bce8b545bb466dbcc47db247e07813d8d60f88d8 # dir over empty dir, symlink child, split = true; destination touched first
 cc da93fe13d24d67f208fb8be46665ad885da36efde015ea9d997c3c724afa1b26 # shrinks to volfs = false, setup = [MoveIn(14, 0), Remove(6), MoveIn(0, 6), Mkdir(25, 5), CaseRename(11)], pick = 21, dest = 30, name = 5
+cc c40d3d6abd7a0478e6cfec88ecb279988e622e32541fe29e3df3245aac8cecb9 # shrinks to (volfs, setup, choice) = (false, [Mkdir(9, 6)], 13)
