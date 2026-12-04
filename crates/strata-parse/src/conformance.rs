@@ -457,6 +457,10 @@ pub(crate) const CONTENT_DEVIATIONS: &[(&str, &[&str])] = &[
     (">\t\tfoo\n", &["  foo"]),
     ("-\t\tfoo\n", &["  foo"]),
     (" ````[b]:\n\t", &["   "]),
+    (
+        "-\t\tx\n    [a]: /u\n> > *\n> [b]:\n===\n> -\n(t)\n   \"t\"\n><div>\n> - \tx\n* \n",
+        &["  x"],
+    ),
 ];
 
 pub(crate) fn code_lines(blocks: &[Block], text: &str) -> Vec<Vec<String>> {

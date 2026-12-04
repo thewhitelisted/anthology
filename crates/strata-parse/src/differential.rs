@@ -434,9 +434,20 @@ pub(crate) const HAND_CHECKED: &[&str] = &[
     "> a\nlazy\n<a href=\"x\">\r\n 10) [b]:\n===\n",
     "- \t[b]:\n===\n      -\n<x-y>\n===\n",
     "> a\nlazy\n<a href=\"x\">\r\n\n-\t[b]:\n===\n",
+    ">\n\n- a\nlazy\n<x-y>\r\n>>  > 10) [b]:\n===\n    lazy\n    <div>    >\n    >\n&amp;",
+    "\\[e]: /u\n>[b]:\n/u\n[b]:\n===\n<x-y>\r\n-->> a\nlazy\n[a]: /u",
+    "$-\n\t?>]]>-\n<a\n(t)-\tlazy\n---0. \n\n*\n\t[b]:\n===\n\n\n    >\n> - lazy\n[b\nc]: /u\n> - > </div>```> -     >\n    \n\n  > *\n",
+    "b c---``` x\n- > \r\n> a\nlazy\n</style> \"t\"</pre>[b]:\n/u\n'multi\nline'\n      >     >\n  > ---\n>\n\n[b\nc]: /u\n[c]: <u v> 't'\n\n\\[e]: /u\n]]>~~~~~~~- > #&amp;- - [b]:\n/u\n    >\n> - <!--<table>[b]:\n/u\n'multi\nline'\n> - ",
+    "---\n-\n0. <a\n\\[e]: /u\n===\n0. [b]:\n===\n <a href=\"x\">\r\n\\[e]: /u\n```&amp;<![CDATA[~~~~",
+    ">[b]:\n===\n  > ===\n   </script>\n> > (t)\n- \t\n    x\n-\t<!--\n- > [a]: /u\n- \t<![CDATA[\n-\tc]: /u\n",
+    "- > <a b=\"c\">\n10) ```\n  > x\n10) \tx\n> [b]:\n===\n>\t-\n\t[b]: /u\n10) ===\n</script>\n  * * *\n- - x\n> - 2. x\n",
+    "- ~~~\n>\t[b]:\n===\n1. ?>\n\n    (t)\n  <a b=\"c\">\n     x\n   ]]>\n\t===\n* \tx\n>\n* * *\n",
+    "-\t\tx\n    [a]: /u\n> > *\n> [b]:\n===\n> -\n(t)\n   \"t\"\n><div>\n> - \tx\n* \n",
+    "10) x\n1. \"t\"\n> -->\n1. ]]>\nline'\n- - [b]:\n===\n\t===\n</script>\n> - line'\n* \n",
+    "(t)\n  *\n- \t[b]:\n===\n      -\n<x-y>\n1. *\n>```\n  > -->\n\t<div>\n````\n> /u\n",
 ];
 
-pub(crate) const HAND_CHECKED_CLASS: &str = "hand-checked against spec 0.31.2: pulldown misses a lazy definition destination and comrak lets a type-7 line interrupt a lazy paragraph";
+pub(crate) const HAND_CHECKED_CLASS: &str = "hand-checked against spec 0.31.2: the exact tree and its LD/GT/PT/FT/T7/EI/DI family are pinned in exhaustive::SPEC_TREES";
 
 const WHOLE_TEXT_SKIPS: &[&str] = &[
     FRONTMATTER,
@@ -604,22 +615,26 @@ fn soak_config() -> ProptestConfig {
     }
 }
 
+fn label(kind: &BlockKind) -> String {
+    match kind {
+        BlockKind::Heading { level, .. } => format!("h{level}"),
+        BlockKind::List { ordered } => {
+            format!("List({})", if *ordered { "o" } else { "b" })
+        }
+        BlockKind::ListItem(_) => "item".to_owned(),
+        BlockKind::FencedCode { .. } => "fence".to_owned(),
+        BlockKind::IndentedCode { .. } => "indented".to_owned(),
+        BlockKind::DisplayMath { .. } => "math".to_owned(),
+        BlockKind::Frontmatter(_) => "frontmatter".to_owned(),
+        other => format!("{other:?}"),
+    }
+}
+
 fn shape(blocks: &[Block]) -> String {
     blocks
         .iter()
         .map(|b| {
-            let kind = match &b.kind {
-                BlockKind::Heading { level, .. } => format!("h{level}"),
-                BlockKind::List { ordered } => {
-                    format!("List({})", if *ordered { "o" } else { "b" })
-                }
-                BlockKind::ListItem(_) => "item".to_owned(),
-                BlockKind::FencedCode { .. } => "fence".to_owned(),
-                BlockKind::IndentedCode { .. } => "indented".to_owned(),
-                BlockKind::DisplayMath { .. } => "math".to_owned(),
-                BlockKind::Frontmatter(_) => "frontmatter".to_owned(),
-                other => format!("{other:?}"),
-            };
+            let kind = label(&b.kind);
             if b.children.is_empty() {
                 kind
             } else {
@@ -630,6 +645,63 @@ fn shape(blocks: &[Block]) -> String {
         .join(" ")
 }
 
+fn first_difference(ours: &[Block], theirs: &[Block], path: &str) -> String {
+    for (a, b) in ours.iter().zip(theirs) {
+        if a == b {
+            continue;
+        }
+        let kind = label(&a.kind);
+        if kind != label(&b.kind) {
+            return format!(
+                "{path}ours {} | pulldown {}",
+                shape(std::slice::from_ref(a)),
+                shape(std::slice::from_ref(b))
+            );
+        }
+        if a.children != b.children {
+            return first_difference(&a.children, &b.children, &format!("{path}{kind} > "));
+        }
+        return format!("{path}{kind}: same kind, span or content lines differ");
+    }
+    let n = ours.len().min(theirs.len());
+    let rest = |blocks: &[Block]| {
+        if blocks.is_empty() {
+            "(nothing)".to_owned()
+        } else {
+            shape(blocks)
+        }
+    };
+    format!(
+        "{path}ours {} | pulldown {}",
+        rest(&ours[n..]),
+        rest(&theirs[n..])
+    )
+}
+
+#[test]
+fn the_gate_signature_names_the_first_differing_subtree() {
+    let signature =
+        |text: &str| first_difference(&strip(&parse(text).blocks()), &oracle::blocks(text), "");
+    assert_eq!(
+        signature(">[b]: /u\n  'multi\n>     ]]>\n  ===\n>     line'\n10) <?\n"),
+        "BlockQuote > ours (nothing) | pulldown Paragraph"
+    );
+    assert_eq!(
+        signature("- > [b]: /u\n  'multi\n\t===\n  line'\n> ===\n"),
+        "List(b) > item > BlockQuote > ours (nothing) | pulldown Paragraph"
+    );
+    assert_eq!(
+        signature(
+            "---\n-\n0. <a\n\\[e]: /u\n===\n0. [b]:\n===\n <a href=\"x\">\r\n\\[e]: /u\n```&amp;<![CDATA[~~~~"
+        ),
+        "List(o) > item > Paragraph: same kind, span or content lines differ"
+    );
+    assert_eq!(
+        signature("> [b]:\n===\n> -\n(t)\n"),
+        "BlockQuote > ours Paragraph | pulldown h2"
+    );
+}
+
 fn collect_disagreements(
     strategy: impl Strategy<Value = String>,
 ) -> (usize, BTreeMap<String, (usize, String)>) {
@@ -638,13 +710,13 @@ fn collect_disagreements(
     runner
         .run(&strategy, |text| {
             if pulldown_mismatch(&text).is_some() {
-                let ours = shape(&strip(&parse(&text).blocks()));
-                let theirs = shape(&oracle::blocks(&text));
+                let ours = strip(&parse(&text).blocks());
+                let theirs = oracle::blocks(&text);
                 let mut found = found.borrow_mut();
                 found.0 += 1;
                 let entry = found
                     .1
-                    .entry(format!("ours {ours} | pulldown {theirs}"))
+                    .entry(first_difference(&ours, &theirs, ""))
                     .or_insert((0, text.clone()));
                 entry.0 += 1;
                 if text.len() < entry.1.len() {
@@ -663,7 +735,11 @@ fn report(name: &str, (total, groups): (usize, BTreeMap<String, (usize, String)>
         groups.len()
     );
     for (signature, (count, example)) in &groups {
-        println!("  {count} x {signature}\n    e.g. {example:?}");
+        println!(
+            "  {count} x {signature}\n    e.g. {example:?}\n    ours {}\n    pulldown {}",
+            shape(&strip(&parse(example).blocks())),
+            shape(&oracle::blocks(example))
+        );
     }
 }
 

@@ -561,6 +561,61 @@ const TRIAGED: &[(&str, Expect, Expect)] = &[
         Expect::Diverge("hand-checked"),
         Expect::Diverge("hand-checked"),
     ),
+    (
+        ">\n\n- a\nlazy\n<x-y>\r\n>>  > 10) [b]:\n===\n    lazy\n    <div>    >\n    >\n&amp;",
+        Expect::Diverge("hand-checked"),
+        Expect::Diverge("hand-checked"),
+    ),
+    (
+        "\\[e]: /u\n>[b]:\n/u\n[b]:\n===\n<x-y>\r\n-->> a\nlazy\n[a]: /u",
+        Expect::Diverge("hand-checked"),
+        Expect::Diverge("hand-checked"),
+    ),
+    (
+        "$-\n\t?>]]>-\n<a\n(t)-\tlazy\n---0. \n\n*\n\t[b]:\n===\n\n\n    >\n> - lazy\n[b\nc]: /u\n> - > </div>```> -     >\n    \n\n  > *\n",
+        Expect::Diverge("hand-checked"),
+        Expect::Diverge("hand-checked"),
+    ),
+    (
+        "b c---``` x\n- > \r\n> a\nlazy\n</style> \"t\"</pre>[b]:\n/u\n'multi\nline'\n      >     >\n  > ---\n>\n\n[b\nc]: /u\n[c]: <u v> 't'\n\n\\[e]: /u\n]]>~~~~~~~- > #&amp;- - [b]:\n/u\n    >\n> - <!--<table>[b]:\n/u\n'multi\nline'\n> - ",
+        Expect::Diverge("hand-checked"),
+        Expect::Agree,
+    ),
+    (
+        "---\n-\n0. <a\n\\[e]: /u\n===\n0. [b]:\n===\n <a href=\"x\">\r\n\\[e]: /u\n```&amp;<![CDATA[~~~~",
+        Expect::Diverge("hand-checked"),
+        Expect::Diverge("hand-checked"),
+    ),
+    (
+        ">[b]:\n===\n  > ===\n   </script>\n> > (t)\n- \t\n    x\n-\t<!--\n- > [a]: /u\n- \t<![CDATA[\n-\tc]: /u\n",
+        Expect::Diverge("hand-checked"),
+        Expect::Diverge("hand-checked"),
+    ),
+    (
+        "- > <a b=\"c\">\n10) ```\n  > x\n10) \tx\n> [b]:\n===\n>\t-\n\t[b]: /u\n10) ===\n</script>\n  * * *\n- - x\n> - 2. x\n",
+        Expect::Diverge("hand-checked"),
+        Expect::Diverge("hand-checked"),
+    ),
+    (
+        "- ~~~\n>\t[b]:\n===\n1. ?>\n\n    (t)\n  <a b=\"c\">\n     x\n   ]]>\n\t===\n* \tx\n>\n* * *\n",
+        Expect::Diverge("hand-checked"),
+        Expect::Diverge("hand-checked"),
+    ),
+    (
+        "-\t\tx\n    [a]: /u\n> > *\n> [b]:\n===\n> -\n(t)\n   \"t\"\n><div>\n> - \tx\n* \n",
+        Expect::Diverge("hand-checked"),
+        Expect::Diverge("hand-checked"),
+    ),
+    (
+        "10) x\n1. \"t\"\n> -->\n1. ]]>\nline'\n- - [b]:\n===\n\t===\n</script>\n> - line'\n* \n",
+        Expect::Diverge("hand-checked"),
+        Expect::Diverge("hand-checked"),
+    ),
+    (
+        "(t)\n  *\n- \t[b]:\n===\n      -\n<x-y>\n1. *\n>```\n  > -->\n\t<div>\n````\n> /u\n",
+        Expect::Diverge("hand-checked"),
+        Expect::Diverge("hand-checked"),
+    ),
 ];
 
 fn check(name: &str, text: &str, verdict: Verdict, expect: &Expect) -> Option<String> {
@@ -737,6 +792,61 @@ const SPEC_TREES: &[(&str, &str, &str)] = &[
         "> a\nlazy\n<a href=\"x\">\r\n\n-\t[b]:\n===\n",
         "LD",
         "BlockQuote Span { start: 0, end: 23 }\n  Paragraph Span { start: 2, end: 23 }\nList { ordered: false } Span { start: 24, end: 35 }\n  item d0 Span { start: 24, end: 25 } None Span { start: 24, end: 35 }\n",
+    ),
+    (
+        ">\n\n- a\nlazy\n<x-y>\r\n>>  > 10) [b]:\n===\n    lazy\n    <div>    >\n    >\n&amp;",
+        "LD+T7",
+        "BlockQuote Span { start: 0, end: 2 }\nList { ordered: false } Span { start: 3, end: 19 }\n  item d0 Span { start: 3, end: 4 } None Span { start: 3, end: 19 }\n    Paragraph Span { start: 5, end: 19 }\nBlockQuote Span { start: 19, end: 73 }\n  BlockQuote Span { start: 20, end: 73 }\n    BlockQuote Span { start: 23, end: 73 }\n      List { ordered: true } Span { start: 25, end: 73 }\n        item d0 Span { start: 25, end: 28 } None Span { start: 25, end: 73 }\n          Paragraph Span { start: 42, end: 73 }\n",
+    ),
+    (
+        "\\[e]: /u\n>[b]:\n/u\n[b]:\n===\n<x-y>\r\n-->> a\nlazy\n[a]: /u",
+        "LD+T7",
+        "Paragraph Span { start: 0, end: 9 }\nBlockQuote Span { start: 9, end: 53 }\n  Paragraph Span { start: 27, end: 53 }\n",
+    ),
+    (
+        "$-\n\t?>]]>-\n<a\n(t)-\tlazy\n---0. \n\n*\n\t[b]:\n===\n\n\n    >\n> - lazy\n[b\nc]: /u\n> - > </div>```> -     >\n    \n\n  > *\n",
+        "LD+DI",
+        "Paragraph Span { start: 0, end: 31 }\nList { ordered: false } Span { start: 32, end: 52 }\n  item d0 Span { start: 32, end: 33 } None Span { start: 32, end: 52 }\n    BlockQuote Span { start: 50, end: 52 }\nBlockQuote Span { start: 52, end: 96 }\n  List { ordered: false } Span { start: 54, end: 96 }\n    item d0 Span { start: 54, end: 55 } None Span { start: 54, end: 71 }\n      Paragraph Span { start: 56, end: 71 }\n    item d0 Span { start: 73, end: 74 } None Span { start: 73, end: 96 }\n      BlockQuote Span { start: 75, end: 96 }\n        Html Span { start: 77, end: 96 }\nBlockQuote Span { start: 102, end: 108 }\n  List { ordered: false } Span { start: 106, end: 108 }\n    item d0 Span { start: 106, end: 107 } None Span { start: 106, end: 108 }\n",
+    ),
+    (
+        "b c---``` x\n- > \r\n> a\nlazy\n</style> \"t\"</pre>[b]:\n/u\n'multi\nline'\n      >     >\n  > ---\n>\n\n[b\nc]: /u\n[c]: <u v> 't'\n\n\\[e]: /u\n]]>~~~~~~~- > #&amp;- - [b]:\n/u\n    >\n> - <!--<table>[b]:\n/u\n'multi\nline'\n> - ",
+        "GT",
+        "Paragraph Span { start: 0, end: 12 }\nList { ordered: false } Span { start: 12, end: 18 }\n  item d0 Span { start: 12, end: 13 } None Span { start: 12, end: 18 }\n    BlockQuote Span { start: 14, end: 18 }\nBlockQuote Span { start: 18, end: 90 }\n  h2 Span { start: 20, end: 79 } [Span { start: 20, end: 21 }, Span { start: 22, end: 26 }, Span { start: 27, end: 49 }, Span { start: 50, end: 52 }, Span { start: 53, end: 59 }, Span { start: 60, end: 65 }, Span { start: 72, end: 79 }] Span { start: 20, end: 88 }\nLinkDefinitions Span { start: 91, end: 116 }\nParagraph Span { start: 117, end: 164 }\nBlockQuote Span { start: 164, end: 184 }\n  List { ordered: false } Span { start: 166, end: 184 }\n    item d0 Span { start: 166, end: 167 } None Span { start: 166, end: 184 }\n      Html Span { start: 168, end: 184 }\nParagraph Span { start: 184, end: 200 }\nBlockQuote Span { start: 200, end: 204 }\n  List { ordered: false } Span { start: 202, end: 204 }\n    item d0 Span { start: 202, end: 203 } None Span { start: 202, end: 204 }\n",
+    ),
+    (
+        "---\n-\n0. <a\n\\[e]: /u\n===\n0. [b]:\n===\n <a href=\"x\">\r\n\\[e]: /u\n```&amp;<![CDATA[~~~~",
+        "LD+T7",
+        "ThematicBreak Span { start: 0, end: 4 }\nList { ordered: false } Span { start: 4, end: 6 }\n  item d0 Span { start: 4, end: 5 } None Span { start: 4, end: 6 }\nList { ordered: true } Span { start: 6, end: 61 }\n  item d0 Span { start: 6, end: 8 } None Span { start: 6, end: 25 }\n    Paragraph Span { start: 9, end: 25 }\n  item d0 Span { start: 25, end: 27 } None Span { start: 25, end: 61 }\n    Paragraph Span { start: 38, end: 61 }\nfence Some(Span { start: 64, end: 82 }) Span { start: 82, end: 82 } [] Span { start: 61, end: 82 }\n",
+    ),
+    (
+        ">[b]:\n===\n  > ===\n   </script>\n> > (t)\n- \t\n    x\n-\t<!--\n- > [a]: /u\n- \t<![CDATA[\n-\tc]: /u\n",
+        "LD",
+        "BlockQuote Span { start: 0, end: 39 }\n  Paragraph Span { start: 14, end: 31 }\n  BlockQuote Span { start: 33, end: 39 }\n    Paragraph Span { start: 35, end: 39 }\nList { ordered: false } Span { start: 39, end: 90 }\n  item d0 Span { start: 39, end: 40 } None Span { start: 39, end: 49 }\n    Paragraph Span { start: 47, end: 49 }\n  item d0 Span { start: 49, end: 50 } None Span { start: 49, end: 56 }\n    Html Span { start: 51, end: 56 }\n  item d0 Span { start: 56, end: 57 } None Span { start: 56, end: 68 }\n    BlockQuote Span { start: 58, end: 68 }\n  item d0 Span { start: 68, end: 69 } None Span { start: 68, end: 81 }\n    Html Span { start: 71, end: 81 }\n  item d0 Span { start: 81, end: 82 } None Span { start: 81, end: 90 }\n    Paragraph Span { start: 83, end: 90 }\n",
+    ),
+    (
+        "- > <a b=\"c\">\n10) ```\n  > x\n10) \tx\n> [b]:\n===\n>\t-\n\t[b]: /u\n10) ===\n</script>\n  * * *\n- - x\n> - 2. x\n",
+        "LD",
+        "List { ordered: false } Span { start: 0, end: 14 }\n  item d0 Span { start: 0, end: 1 } None Span { start: 0, end: 14 }\n    BlockQuote Span { start: 2, end: 14 }\n      Html Span { start: 4, end: 14 }\nList { ordered: true } Span { start: 14, end: 22 }\n  item d0 Span { start: 14, end: 17 } None Span { start: 14, end: 22 }\n    fence None Span { start: 22, end: 22 } [] Span { start: 18, end: 22 }\nBlockQuote Span { start: 22, end: 28 }\n  Paragraph Span { start: 26, end: 28 }\nList { ordered: true } Span { start: 28, end: 35 }\n  item d0 Span { start: 28, end: 31 } None Span { start: 28, end: 35 }\n    indented Span { start: 33, end: 35 } [Span { start: 33, end: 34 }] Span { start: 33, end: 35 }\nBlockQuote Span { start: 35, end: 59 }\n  Paragraph Span { start: 48, end: 59 }\nList { ordered: true } Span { start: 59, end: 77 }\n  item d0 Span { start: 59, end: 62 } None Span { start: 59, end: 77 }\n    Paragraph Span { start: 63, end: 77 }\nThematicBreak Span { start: 77, end: 85 }\nList { ordered: false } Span { start: 85, end: 91 }\n  item d0 Span { start: 85, end: 86 } None Span { start: 85, end: 91 }\n    List { ordered: false } Span { start: 87, end: 91 }\n      item d1 Span { start: 87, end: 88 } None Span { start: 87, end: 91 }\n        Paragraph Span { start: 89, end: 91 }\nBlockQuote Span { start: 91, end: 100 }\n  List { ordered: false } Span { start: 93, end: 100 }\n    item d0 Span { start: 93, end: 94 } None Span { start: 93, end: 100 }\n      List { ordered: true } Span { start: 95, end: 100 }\n        item d1 Span { start: 95, end: 97 } None Span { start: 95, end: 100 }\n          Paragraph Span { start: 98, end: 100 }\n",
+    ),
+    (
+        "- ~~~\n>\t[b]:\n===\n1. ?>\n\n    (t)\n  <a b=\"c\">\n     x\n   ]]>\n\t===\n* \tx\n>\n* * *\n",
+        "LD+T7",
+        "List { ordered: false } Span { start: 0, end: 6 }\n  item d0 Span { start: 0, end: 1 } None Span { start: 0, end: 6 }\n    fence None Span { start: 6, end: 6 } [] Span { start: 2, end: 6 }\nBlockQuote Span { start: 6, end: 17 }\nList { ordered: true } Span { start: 17, end: 63 }\n  item d0 Span { start: 17, end: 19 } None Span { start: 17, end: 63 }\n    Paragraph Span { start: 20, end: 23 }\n    h1 Span { start: 28, end: 57 } [Span { start: 28, end: 31 }, Span { start: 34, end: 43 }, Span { start: 49, end: 50 }, Span { start: 54, end: 57 }] Span { start: 28, end: 63 }\nList { ordered: false } Span { start: 63, end: 68 }\n  item d0 Span { start: 63, end: 64 } None Span { start: 63, end: 68 }\n    Paragraph Span { start: 66, end: 68 }\nBlockQuote Span { start: 68, end: 70 }\nThematicBreak Span { start: 70, end: 76 }\n",
+    ),
+    (
+        "-\t\tx\n    [a]: /u\n> > *\n> [b]:\n===\n> -\n(t)\n   \"t\"\n><div>\n> - \tx\n* \n",
+        "LD",
+        "List { ordered: false } Span { start: 0, end: 17 }\n  item d0 Span { start: 0, end: 1 } None Span { start: 0, end: 17 }\n    indented Span { start: 3, end: 5 } Span { start: 3, end: 5 }\nBlockQuote Span { start: 17, end: 63 }\n  BlockQuote Span { start: 19, end: 23 }\n    List { ordered: false } Span { start: 21, end: 23 }\n      item d0 Span { start: 21, end: 22 } None Span { start: 21, end: 23 }\n  Paragraph Span { start: 36, end: 49 }\n  Html Span { start: 50, end: 63 }\nList { ordered: false } Span { start: 63, end: 66 }\n  item d0 Span { start: 63, end: 64 } None Span { start: 63, end: 66 }\n",
+    ),
+    (
+        "10) x\n1. \"t\"\n> -->\n1. ]]>\nline'\n- - [b]:\n===\n\t===\n</script>\n> - line'\n* \n",
+        "LD",
+        "List { ordered: true } Span { start: 0, end: 6 }\n  item d0 Span { start: 0, end: 3 } None Span { start: 0, end: 6 }\n    Paragraph Span { start: 4, end: 6 }\nList { ordered: true } Span { start: 6, end: 13 }\n  item d0 Span { start: 6, end: 8 } None Span { start: 6, end: 13 }\n    Paragraph Span { start: 9, end: 13 }\nBlockQuote Span { start: 13, end: 19 }\n  Paragraph Span { start: 15, end: 19 }\nList { ordered: true } Span { start: 19, end: 32 }\n  item d0 Span { start: 19, end: 21 } None Span { start: 19, end: 32 }\n    Paragraph Span { start: 22, end: 32 }\nList { ordered: false } Span { start: 32, end: 60 }\n  item d0 Span { start: 32, end: 33 } None Span { start: 32, end: 60 }\n    List { ordered: false } Span { start: 34, end: 60 }\n      item d1 Span { start: 34, end: 35 } None Span { start: 34, end: 60 }\n        Paragraph Span { start: 46, end: 60 }\nBlockQuote Span { start: 60, end: 70 }\n  List { ordered: false } Span { start: 62, end: 70 }\n    item d0 Span { start: 62, end: 63 } None Span { start: 62, end: 70 }\n      Paragraph Span { start: 64, end: 70 }\nList { ordered: false } Span { start: 70, end: 73 }\n  item d0 Span { start: 70, end: 71 } None Span { start: 70, end: 73 }\n",
+    ),
+    (
+        "(t)\n  *\n- \t[b]:\n===\n      -\n<x-y>\n1. *\n>```\n  > -->\n\t<div>\n````\n> /u\n",
+        "LD+T7",
+        "Paragraph Span { start: 0, end: 8 }\nList { ordered: false } Span { start: 8, end: 34 }\n  item d0 Span { start: 8, end: 9 } None Span { start: 8, end: 34 }\n    Paragraph Span { start: 26, end: 34 }\nList { ordered: true } Span { start: 34, end: 39 }\n  item d0 Span { start: 34, end: 36 } None Span { start: 34, end: 39 }\n    List { ordered: false } Span { start: 37, end: 39 }\n      item d1 Span { start: 37, end: 38 } None Span { start: 37, end: 39 }\nBlockQuote Span { start: 39, end: 52 }\n  fence None Span { start: 44, end: 52 } [Span { start: 48, end: 51 }] Span { start: 40, end: 52 }\nindented Span { start: 53, end: 59 } [Span { start: 53, end: 58 }] Span { start: 52, end: 59 }\nfence None Span { start: 64, end: 69 } [Span { start: 64, end: 68 }] Span { start: 59, end: 69 }\n",
     ),
 ];
 
