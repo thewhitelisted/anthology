@@ -445,6 +445,13 @@ pub(crate) const HAND_CHECKED: &[&str] = &[
     "-\t\tx\n    [a]: /u\n> > *\n> [b]:\n===\n> -\n(t)\n   \"t\"\n><div>\n> - \tx\n* \n",
     "10) x\n1. \"t\"\n> -->\n1. ]]>\nline'\n- - [b]:\n===\n\t===\n</script>\n> - line'\n* \n",
     "(t)\n  *\n- \t[b]:\n===\n      -\n<x-y>\n1. *\n>```\n  > -->\n\t<div>\n````\n> /u\n",
+    ">[b]: /u\n  'multi\n>     ]]>\n  ===\n>     line'\n10) <?\n",
+    "- > 'multi\n- [b]: /u\n- \t[a]: /u\n      'multi\n  ===\nline'\n- - 2. x\n-\t*\n\t(t)\n- > ]]>\n",
+    "- > [b]: /u\n  'multi\n\t===\n  line'\n> ===\n- - ~~~ rs\n>c]: /u\n> - * * *\n10) [b\n  > <a b=\"c\">\n1.  -\n> > 1) x\n- - line'\n",
+    "1. -\n-\t[b]:\n    [b]:\n    'multi\n \t    x\n   ===\n \tline'\n-\t>\n-\t\"t\"\n",
+    "\t</a>\n+ <x-y>\n> [b]:\n>     ```\n>\t'multi\n===\n  line'\n- > ?>\n> >\n1. /u\n  'multi\n>     x\n- \tc]: /u\n* \"t\"\n> > - x\n",
+    "    </a>\n-\tx\n1.  >\n>[b]: /u\n>'multi\n   ===\n>     \tx\n        x\n>\tline'\n  line'\n  # h\n   ```\n",
+    "    [b\n* [b]: /u\n> > [a]: /u\n   'multi\n   ===\n\t<x-y>\nline'\n    ]]>\n \t<![CDATA[\n10) <div>\n1. ]]>\n10)   x\n10) [b]:\n",
 ];
 
 pub(crate) const HAND_CHECKED_CLASS: &str = "hand-checked against spec 0.31.2: the exact tree and its LD/GT/PT/FT/T7/EI/DI family are pinned in exhaustive::SPEC_TREES";
