@@ -22,6 +22,27 @@ theorem sat_section_rules_every_section :
       sectionOf (agenda vault dec5) doneTask = none := by
   decide +kernel
 
+theorem sat_due_wins_over_future_sched :
+    sectionOf (agenda vault dec5) dueTodaySchedLater = some .today ∧
+      dueTodaySchedLater.sched = some (d 2026 12 6) ∧ dueTodaySchedLater.due = some dec5 ∧
+      sectionOf (agenda vault dec5) schedLaterDueSoon = some .upcoming ∧
+      sectionOf (agenda vault (d 2026 12 6)) schedLaterDueSoon = some .today ∧
+      sectionOf (agenda vault (d 2026 12 7)) schedLaterDueSoon = some .overdue := by
+  decide +kernel
+
+theorem sat_due_only_tomorrow_is_upcoming :
+    dueTomorrowOnly.sched = none ∧ dueTomorrowOnly.due = some (d 2026 12 6) ∧
+      sectionOf (agenda vault dec5) dueTomorrowOnly = some .upcoming ∧
+      (sections (agenda vault dec5)).count dueTomorrowOnly = 1 := by
+  decide +kernel
+
+theorem sat_flag_counts_every_section :
+    (agenda vault dec5).overdueFlagged = 1 ∧ (agenda vault dec5).todayFlagged = 2 ∧
+      (agenda vault dec5).upcomingFlagged = 2 ∧ (agenda vault dec5).inboxFlagged = 1 ∧
+      pastMaxFlagged.invalid = 0 ∧ pastMaxFlagged.flagged = true ∧
+      todayFlagged.invalid = 0 ∧ todayFlagged.flagged = true := by
+  decide +kernel
+
 theorem sat_ties :
     overHighB.due = overHighC.due ∧ overHighB.prio = overHighC.prio ∧
       overHighB.loc ≠ overHighC.loc ∧
@@ -43,7 +64,7 @@ theorem sat_forward_moves :
       sectionOf (agenda vault dec5) dueToday = some .today ∧
       sectionOf (agenda vault (d 2026 12 6)) dueToday = some .overdue ∧
       sectionOf (agenda vault dec5) upDeferredPastDue = some .upcoming ∧
-      sectionOf (agenda vault (d 2026 12 6)) upDeferredPastDue = some .overdue := by
+      sectionOf (agenda vault (d 2026 12 8)) upDeferredPastDue = some .overdue := by
   decide +kernel
 
 theorem sat_backward_moves :
@@ -55,43 +76,95 @@ theorem sat_backward_moves :
       sectionOf (agenda vault (d 2026 12 4)) schedToday = some .upcoming := by
   decide +kernel
 
+theorem sat_moves_by_due_alone :
+    dueBetween (d 2026 12 5) (d 2026 12 6) schedLaterDueSoon = true ∧
+      placedBetween (d 2026 12 5) (d 2026 12 6) schedLaterDueSoon = false ∧
+      sectionOf (agenda vault dec5) schedLaterDueSoon ≠
+        sectionOf (agenda vault (d 2026 12 6)) schedLaterDueSoon := by
+  decide +kernel
+
 theorem sat_scenario_wf : wf vault scenario = true := by decide +kernel
 
 theorem sat_scenario_has_backward_date_change :
-    before (d 2026 12 3) dec5 = true ∧ before (d 2026 11 30) (d 2026 12 20) = true := by
+    before (d 2026 12 3) dec5 = true ∧ before (d 2026 11 30) (d 2026 12 12) = true := by
   decide
-
-def weeklyMoved : Task := { weekly with sched := some (d 2026 12 12) }
 
 theorem sat_repeat_crosses_date_boundary :
     sectionOf (run {} vault dec5 []).view weekly = some .today ∧
-      sectionOf (run {} vault dec5 [.act weekly.loc .done true]).view weeklyMoved =
-        some .upcoming ∧
-      sectionOf (run {} vault dec5 [.act weekly.loc .done true, .date (d 2026 12 12)]).view
-        weeklyMoved = some .today ∧
-      sectionOf (run {} vault dec5 [.act weekly.loc .done true, .date (d 2026 12 11)]).view
-        weeklyMoved = some .upcoming := by
+      sectionOf (run {} vault dec5 [.act weekly.loc .done]).view weeklyDone = some .upcoming ∧
+      sectionOf (run {} vault dec5 [.act weekly.loc .done, .date (d 2026 12 12)]).view
+        weeklyDone = some .today ∧
+      sectionOf (run {} vault dec5 [.act weekly.loc .done, .date (d 2026 12 11)]).view
+        weeklyDone = some .upcoming := by
   decide +kernel
 
 theorem sat_refusal_both_sides :
     ((run {} vault dec5 []).optimistic {} nearMax.loc .done).refusal = some .repeatPastMax ∧
       ((run {} vault dec5 []).optimistic {} weekly.loc .done).refusal = none ∧
       overflows (advance ⟨nearMax.sched, nearMax.due⟩ (.every ⟨1, .day⟩) dec5).sched = false ∧
-      overflows (advance ⟨nearMax.sched, nearMax.due⟩ (.every ⟨1, .day⟩) dec5).due = true := by
+      overflows (advance ⟨nearMax.sched, nearMax.due⟩ (.every ⟨1, .day⟩) dec5).due = true ∧
+      ((run {} vault dec5 []).optimistic {} maxSched.loc .deferDay).refusal = some .deferPastMax ∧
+      ((run {} vault dec5 []).optimistic {} upHigh.loc .deferDay).refusal = none := by
   decide +kernel
 
-def small : List Task := [schedToday, weekly, overMed, inboxFlagged]
+def small : List Task := [schedToday, weekly, overMed, inboxFlagged, dueToday]
 
-theorem sat_small_wf : wf small [.date (d 2026 12 3)] = true := by decide +kernel
+def smallEdited : List Task :=
+  [{ schedToday with prio := .high }, weekly, overMed, inboxFlagged, dueToday]
+
+theorem sat_small_wf :
+    wf small [.date (d 2026 12 3), .file 1 smallEdited, .file 1 [dueTodayShifted]] = true := by
+  decide +kernel
 
 theorem sat_applied :
-    ∃ i' prior, (run {} small dec5 [.date (d 2026 12 3)]).optimistic {} weekly.loc .done =
-      .applied i' prior :=
-  ⟨_, _, rfl⟩
+    actOn true true (specRun small dec5 [.date (d 2026 12 3)]).display (d 2026 12 3) weekly.loc
+        .done = .updated weeklyDone ∧
+      actOn true true (specRun small dec5 []).display dec5 schedToday.loc (.defer (d 2026 12 8)) =
+        .updated { schedToday with sched := some (d 2026 12 8) } := by
+  decide +kernel
 
-theorem sat_applied_defer :
-    ∃ i' prior, (run {} small dec5 []).optimistic {} schedToday.loc (.defer (d 2026 12 8)) =
-      .applied i' prior :=
-  ⟨_, _, rfl⟩
+theorem sat_mid_is_file_or_date :
+    [Op.file 1 smallEdited, .date (d 2026 12 1)].all Op.isFileOrDate = true := by decide
+
+theorem sat_interleaved_failure_sees_edit :
+    (run {} small dec5 [.act schedToday.loc .done, .file 1 smallEdited, .resolve 0 .fail]).store =
+      smallEdited := by
+  decide +kernel
+
+theorem sat_success_shifts_later_offset :
+    (run {} small dec5
+        [.act schedToday.loc .done,
+         .resolve 0 (.ok 1 [{ schedToday with status := .done }, weekly, overMed, inboxFlagged,
+           dueTodayShifted])]).store =
+      [{ schedToday with status := .done }, weekly, overMed, inboxFlagged, dueTodayShifted] ∧
+      dueTodayShifted.loc ≠ dueToday.loc := by
+  decide +kernel
+
+theorem sat_stacked_writes :
+    (run {} small dec5
+        [.act schedToday.loc .deferDay, .act schedToday.loc .deferDay, .resolve 0 .fail]).store =
+      replaceLoc small { schedToday with sched := some (d 2026 12 7) } ∧
+    (run {} small dec5
+        [.act schedToday.loc .deferDay, .act schedToday.loc .deferDay, .resolve 1 .fail]).store =
+      replaceLoc small { schedToday with sched := some (d 2026 12 6) } := by
+  decide +kernel
+
+theorem sat_defer_day_both_sides :
+    applyAction true true dec5 rolled .deferDay = .updated { rolled with sched := some (d 2026 12 6) } ∧
+      applyAction true true dec5 upHigh .deferDay =
+        .updated { upHigh with sched := some (d 2026 12 9) } ∧
+      applyAction true true dec5 dueToday .deferDay =
+        .updated { dueToday with sched := some (d 2026 12 6) } ∧
+      applyAction true true dec5 maxSched .deferDay = .refused .deferPastMax := by
+  decide +kernel
+
+theorem sat_token_removal_both_sides :
+    applyAction true true dec5 twoInvalid .removeInvalid =
+        .updated { twoInvalid with invalid := 1 } ∧
+      applyAction true true dec5 upHigh .removeInvalid = .refused .noSuchToken ∧
+      applyAction true true dec5 pastMaxFlagged .removeRepeat =
+        .updated { pastMaxFlagged with rule := none, pastMax := false } ∧
+      applyAction true true dec5 weekly .removeRepeat = .refused .noSuchToken := by
+  decide +kernel
 
 end StrataAgenda.Examples

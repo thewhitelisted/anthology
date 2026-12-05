@@ -29,10 +29,19 @@ theorem refusal_exact : RefusalExact {} := by
 theorem success_view : SuccessView {} := by
   sorry
 
+theorem success_reparse : SuccessReparse {} := by
+  sorry
+
 theorem fail_revert_exact : FailRevertExact {} := by
   sorry
 
 theorem fail_revert_after_date : FailRevertAfterDate {} := by
+  sorry
+
+theorem defer_one_day : DeferOneDay (applyAction true true) := by
+  sorry
+
+theorem token_removal : TokenRemoval (applyAction true true) := by
   sorry
 
 end StrataAgenda

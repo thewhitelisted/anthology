@@ -51,7 +51,7 @@ def stage : Section → Nat
 
 def dueBetween (lo hi : Date) (t : Task) : Bool :=
   match t.due with
-  | some d => !before d lo && before d hi
+  | some d => !before d lo && !before hi d
   | none => false
 
 def placedBetween (lo hi : Date) (t : Task) : Bool :=
@@ -63,6 +63,8 @@ def earlier (a b : Date) : Date := if before b a then b else a
 
 def later (a b : Date) : Date := if before b a then a else b
 
+def countFlagged (l : List Task) : Nat := (l.filter (·.flagged)).length
+
 def Partition (f : AgendaFn) : Prop :=
   ∀ (tasks : List Task) (today : Date) (t : Task), nodupLocs tasks = true →
     (sections (f tasks today)).count t = if t ∈ tasks ∧ t.status = .open_ then 1 else 0
@@ -73,13 +75,17 @@ def SectionRules (f : AgendaFn) : Prop :=
       t ∈ tasks ∧ t.status = .open_ ∧ ∃ d, t.due = some d ∧ before d today = true) ∧
     (t ∈ (f tasks today).today ↔
       t ∈ tasks ∧ t.status = .open_ ∧ (∀ d, t.due = some d → before d today = false) ∧
-        ∃ p, (t.sched = some p ∨ (t.sched = none ∧ t.due = some p)) ∧ before today p = false) ∧
+        (t.due = some today ∨
+          ∃ p, (t.sched = some p ∨ (t.sched = none ∧ t.due = some p)) ∧ before today p = false)) ∧
     (t ∈ (f tasks today).upcoming ↔
-      t ∈ tasks ∧ t.status = .open_ ∧ (∀ d, t.due = some d → before d today = false) ∧
+      t ∈ tasks ∧ t.status = .open_ ∧ (∀ d, t.due = some d → before today d = true) ∧
         ∃ p, (t.sched = some p ∨ (t.sched = none ∧ t.due = some p)) ∧ before today p = true) ∧
     (t ∈ (f tasks today).inbox ↔
       t ∈ tasks ∧ t.status = .open_ ∧ t.sched = none ∧ t.due = none) ∧
-    (f tasks today).inboxFlagged = ((f tasks today).inbox.filter (·.flagged)).length
+    (f tasks today).overdueFlagged = countFlagged (f tasks today).overdue ∧
+    (f tasks today).todayFlagged = countFlagged (f tasks today).today ∧
+    (f tasks today).upcomingFlagged = countFlagged (f tasks today).upcoming ∧
+    (f tasks today).inboxFlagged = countFlagged (f tasks today).inbox
 
 def Sorted (f : AgendaFn) : Prop :=
   ∀ (tasks : List Task) (today : Date), nodupLocs tasks = true →
@@ -109,39 +115,83 @@ def MovesOnlyAcrossBoundary (f : AgendaFn) : Prop :=
 
 def IndexCorrect (cfg : Config) : Prop :=
   ∀ (init : List Task) (t0 : Date) (ops : List Op), wf init ops = true →
-    (run cfg init t0 ops).view = agenda (specRun init t0 ops).1 (specRun init t0 ops).2 ∧
-    (run cfg init t0 ops).store = (specRun init t0 ops).1 ∧
-    (run cfg init t0 ops).today = (specRun init t0 ops).2
+    (run cfg init t0 ops).view =
+      agenda (specRun init t0 ops).display (specRun init t0 ops).today ∧
+    (run cfg init t0 ops).store = (specRun init t0 ops).display ∧
+    (run cfg init t0 ops).today = (specRun init t0 ops).today
 
 def RefusalExact (cfg : Config) : Prop :=
   ∀ (init : List Task) (t0 : Date) (ops : List Op) (loc : Loc) (a : Action),
     wf init ops = true →
     (((run cfg init t0 ops).optimistic cfg loc a).refusal = some .repeatPastMax ↔
-      ∃ t ∈ (specRun init t0 ops).1, t.loc = loc ∧ t.status = .open_ ∧ a = .done ∧
+      ∃ t ∈ (specRun init t0 ops).display, t.loc = loc ∧ t.status = .open_ ∧ a = .done ∧
         ∃ r, t.rule = some r ∧
-          (overflows (advance ⟨t.sched, t.due⟩ r (specRun init t0 ops).2).sched = true ∨
-           overflows (advance ⟨t.sched, t.due⟩ r (specRun init t0 ops).2).due = true))
+          (overflows (advance ⟨t.sched, t.due⟩ r (specRun init t0 ops).today).sched = true ∨
+           overflows (advance ⟨t.sched, t.due⟩ r (specRun init t0 ops).today).due = true)) ∧
+    (((run cfg init t0 ops).optimistic cfg loc a).refusal = some .deferPastMax ↔
+      ∃ t ∈ (specRun init t0 ops).display, t.loc = loc ∧ t.status = .open_ ∧ a = .deferDay ∧
+        overflows (some (nextDay (deferBase (specRun init t0 ops).today t))) = true)
 
 def SuccessView (cfg : Config) : Prop :=
-  ∀ (init : List Task) (t0 : Date) (ops : List Op) (loc : Loc) (a : Action) (i' : Index)
-    (prior : Task), wf init ops = true →
-    (run cfg init t0 ops).optimistic cfg loc a = .applied i' prior →
-    prior ∈ (specRun init t0 ops).1 ∧ prior.loc = loc ∧
-    i'.store = (specStep (specRun init t0 ops) (.act loc a true)).1 ∧
-    i'.view = agenda (specStep (specRun init t0 ops) (.act loc a true)).1 (specRun init t0 ops).2
+  ∀ (init : List Task) (t0 : Date) (ops : List Op) (loc : Loc) (a : Action) (t' : Task),
+    wf init ops = true →
+    actOn true true (specRun init t0 ops).display (specRun init t0 ops).today loc a = .updated t' →
+    ((run cfg init t0 ops).optimistic cfg loc a).isApplied = true ∧
+    (run cfg init t0 (ops ++ [.act loc a])).store =
+      replaceLoc (specRun init t0 ops).display t' ∧
+    (run cfg init t0 (ops ++ [.act loc a])).view =
+      agenda (replaceLoc (specRun init t0 ops).display t') (specRun init t0 ops).today
+
+def SuccessReparse (cfg : Config) : Prop :=
+  ∀ (init : List Task) (t0 : Date) (ops mid : List Op) (loc : Loc) (a : Action) (t' : Task)
+    (f : Nat) (ts : List Task),
+    wf init (ops ++ mid ++ [.file f ts]) = true → mid.all Op.isFileOrDate = true →
+    actOn true true (specRun init t0 ops).display (specRun init t0 ops).today loc a = .updated t' →
+    (run cfg init t0
+        (ops ++ .act loc a :: mid ++ [.resolve (specRun init t0 ops).nextId (.ok f ts)])).view =
+      agenda (specRun init t0 (ops ++ mid ++ [.file f ts])).display
+        (specRun init t0 (ops ++ mid ++ [.file f ts])).today ∧
+    (run cfg init t0
+        (ops ++ .act loc a :: mid ++ [.resolve (specRun init t0 ops).nextId (.ok f ts)])).store =
+      (specRun init t0 (ops ++ mid ++ [.file f ts])).display
 
 def FailRevertExact (cfg : Config) : Prop :=
-  ∀ (init : List Task) (t0 : Date) (ops : List Op) (loc : Loc) (a : Action) (i' : Index)
-    (prior : Task), wf init ops = true →
-    (run cfg init t0 ops).optimistic cfg loc a = .applied i' prior →
-    (i'.revert cfg prior).store = (run cfg init t0 ops).store ∧
-    (i'.revert cfg prior).view = agenda (specRun init t0 ops).1 (specRun init t0 ops).2
+  ∀ (init : List Task) (t0 : Date) (ops mid : List Op) (loc : Loc) (a : Action) (t' : Task),
+    wf init (ops ++ mid) = true → mid.all Op.isFileOrDate = true →
+    actOn true true (specRun init t0 ops).display (specRun init t0 ops).today loc a = .updated t' →
+    (run cfg init t0
+        (ops ++ .act loc a :: mid ++ [.resolve (specRun init t0 ops).nextId .fail])).view =
+      agenda (specRun init t0 (ops ++ mid)).display (specRun init t0 (ops ++ mid)).today ∧
+    (run cfg init t0
+        (ops ++ .act loc a :: mid ++ [.resolve (specRun init t0 ops).nextId .fail])).store =
+      (specRun init t0 (ops ++ mid)).display
 
 def FailRevertAfterDate (cfg : Config) : Prop :=
-  ∀ (init : List Task) (t0 : Date) (ops : List Op) (loc : Loc) (a : Action) (i' : Index)
-    (prior : Task) (d : Date), wf init ops = true →
-    (run cfg init t0 ops).optimistic cfg loc a = .applied i' prior →
-    ((i'.setToday cfg d).revert cfg prior).store = (run cfg init t0 ops).store ∧
-    ((i'.setToday cfg d).revert cfg prior).view = agenda (specRun init t0 ops).1 d
+  ∀ (init : List Task) (t0 : Date) (ops : List Op) (loc : Loc) (a : Action) (t' : Task) (d : Date),
+    wf init ops = true →
+    actOn true true (specRun init t0 ops).display (specRun init t0 ops).today loc a = .updated t' →
+    (run cfg init t0
+        (ops ++ [.act loc a, .date d, .resolve (specRun init t0 ops).nextId .fail])).store =
+      (specRun init t0 ops).display ∧
+    (run cfg init t0
+        (ops ++ [.act loc a, .date d, .resolve (specRun init t0 ops).nextId .fail])).view =
+      agenda (specRun init t0 ops).display d
+
+abbrev ActionFn := Date → Task → Action → Local
+
+def DeferOneDay (app : ActionFn) : Prop :=
+  ∀ (today : Date) (t : Task),
+    let next := nextDay (later (t.sched.getD today) today)
+    (app today t .deferDay = .refused .deferPastMax ↔ before maxDate next = true) ∧
+    (before maxDate next = false → app today t .deferDay = .updated { t with sched := some next })
+
+def TokenRemoval (app : ActionFn) : Prop :=
+  ∀ (today : Date) (t : Task),
+    (t.invalid = 0 → app today t .removeInvalid = .refused .noSuchToken) ∧
+    (t.invalid ≠ 0 → app today t .removeInvalid = .updated { t with invalid := t.invalid - 1 }) ∧
+    (t.pastMax = false → app today t .removeRepeat = .refused .noSuchToken) ∧
+    (t.pastMax = true → app today t .removeRepeat = .updated { t with rule := none, pastMax := false }) ∧
+    (∀ a t', (a = .removeInvalid ∨ a = .removeRepeat) → app today t a = .updated t' →
+      classify today t' = classify today t)
 
 end StrataAgenda
