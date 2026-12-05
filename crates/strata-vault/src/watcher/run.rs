@@ -334,7 +334,7 @@ pub fn open<V: Volume + Send + Sync + 'static>(
     report_events: bool,
     raw_rx: Receiver<Raw>,
     out_tx: Sender<WatchMessage>,
-) -> Result<(Arc<Shared<V>>, Option<JoinHandle<()>>), WatchError> {
+) -> Result<Opened<V>, WatchError> {
     let mut carried = Touched::default();
     let initial = settle(
         &volume,
@@ -524,6 +524,8 @@ fn work<V: Volume>(
         }
     }
 }
+
+pub type Opened<V> = (Arc<Shared<V>>, Option<JoinHandle<()>>);
 
 #[cfg(test)]
 mod tests {
