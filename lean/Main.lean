@@ -45,35 +45,10 @@ def runAdvance (args : List String) : Option String := do
   else
     pure "ERR"
 
-def parseState : String → Option TaskState
-  | "o" => some .open_
-  | "d" => some .done
-  | "c" => some .cancelled
-  | _ => none
-
-def parseTask (s : String) : Option Task := do
-  let [state, sched, due] := s.splitOn "," | none
-  pure ⟨← parseState state, ← parseOptDate sched, ← parseOptDate due⟩
-
-def runAgenda (args : List String) : Option String := do
-  let today :: rest := args | none
-  let today ← parseDate today
-  let tasks ← rest.mapM parseTask
-  let a := agenda tasks today
-  let labels := (List.range tasks.length).map fun i =>
-    let marks :=
-      (if a.overdue.contains i then ["O"] else []) ++
-      (a.today.filter (·.1 == i)).map (fun e => "T" ++ toString e.2) ++
-      (a.upcoming.filter (·.1 == i)).map (fun e => "U" ++ showDate e.2) ++
-      (if a.inbox.contains i then ["I"] else [])
-    if marks.isEmpty then "-" else String.intercalate "+" marks
-  pure (String.intercalate " " labels)
-
 def runLine (line : String) : String :=
   let words := (line.splitOn " ").filter (· ≠ "")
   let result := match words with
     | "A" :: args => runAdvance args
-    | "G" :: args => runAgenda args
     | _ => none
   result.getD ("BAD " ++ line)
 

@@ -5,7 +5,8 @@ use jiff::ToSpan;
 use jiff::civil::Date;
 use proptest::prelude::*;
 use strata_vault::agenda::{
-    Agenda, Priority, Section, Task, TaskState, TodayEntry, UpcomingDay, agenda, classify,
+    Agenda, PathOrder, Priority, Section, Task, TaskState, TodayEntry, UpcomingDay, agenda,
+    classify,
 };
 use strata_vault::dates::parse_date;
 use strata_vault::repeat::TaskDates;
@@ -25,6 +26,10 @@ const INPUT_SPACE: &[(&str, &str)] = &[
         "classification_table",
     ),
     ("overdue wins over a future sched", "classification_table"),
+    (
+        "due today wins over a future sched: the task is in Today",
+        "classification_table",
+    ),
     ("sched after due", "classification_table"),
     (
         "missed sched across a year boundary and many days ago",
@@ -36,8 +41,8 @@ const INPUT_SPACE: &[(&str, &str)] = &[
         "ordering",
     ),
     (
-        "path ties compared byte-wise: uppercase before lowercase, '.' before '/', non-ASCII last",
-        "paths_compare_as_bytes",
+        "path ties compared case- and Unicode-folded, then by raw bytes: a.md and A.md and NFC/NFD names",
+        "paths_compare_folded_then_bytes",
     ),
     ("same path, different byte offsets", "ordering"),
     (
@@ -125,6 +130,7 @@ fn classification_table() {
         ("2026-12-01", "-", ago(0)),
         ("2026-12-02", "-", Section::Upcoming(d("2026-12-02"))),
         ("2026-12-10", "2026-11-30", Section::Overdue),
+        ("2026-12-10", "2026-12-01", ago(0)),
         (
             "2026-12-10",
             "2026-12-05",
@@ -209,8 +215,8 @@ fn ordering() {
             today: vec![
                 entry(7, 1),
                 entry(5, 0),
-                entry(10, 6),
                 entry(6, 6),
+                entry(10, 6),
                 entry(9, 0),
                 entry(8, 6),
             ],
@@ -225,16 +231,19 @@ fn ordering() {
 }
 
 #[test]
-fn paths_compare_as_bytes() {
+fn paths_compare_folded_then_bytes() {
     let today = d("2026-12-01");
     let tasks = [
         at("-", "-", None, "z.md", 0),
-        at("-", "-", None, "é.md", 0),
+        at("-", "-", None, "\u{e9}.md", 0),
         at("-", "-", None, "a/b.md", 0),
         at("-", "-", None, "a.b.md", 0),
         at("-", "-", None, "Z.md", 0),
+        at("-", "-", None, "e\u{301}.md", 0),
+        at("-", "-", None, "B.md", 0),
+        at("-", "-", None, "b.md", 0),
     ];
-    assert_eq!(agenda(&tasks, today).inbox, vec![4, 3, 2, 0, 1]);
+    assert_eq!(agenda(&tasks, today).inbox, vec![3, 2, 6, 7, 4, 0, 5, 1]);
 }
 
 #[test]
@@ -324,18 +333,15 @@ fn rank(task: &Task) -> usize {
     .expect("every priority is listed")
 }
 
-fn location(task: &Task) -> (Vec<u8>, usize) {
-    (
-        task.path.as_os_str().as_encoded_bytes().to_vec(),
-        task.byte_offset,
-    )
+fn location(task: &Task) -> (PathOrder, usize) {
+    (PathOrder::of(&task.path), task.byte_offset)
 }
 
 type Keyed = (
-    Vec<(Vec<u8>, usize)>,
-    Vec<((Vec<u8>, usize), Option<NonZeroU32>)>,
-    Vec<(Date, Vec<(Vec<u8>, usize)>)>,
-    Vec<(Vec<u8>, usize)>,
+    Vec<(PathOrder, usize)>,
+    Vec<((PathOrder, usize), Option<NonZeroU32>)>,
+    Vec<(Date, Vec<(PathOrder, usize)>)>,
+    Vec<(PathOrder, usize)>,
 );
 
 fn keyed(a: &Agenda, tasks: &[Task]) -> Keyed {
@@ -371,10 +377,10 @@ proptest! {
             let t = &tasks[e.task];
             prop_assert!(!t.dates.due.is_some_and(|x| x < today));
             let p = t.dates.placement().unwrap();
-            prop_assert!(p <= today);
+            prop_assert!(p <= today || t.dates.due == Some(today));
             prop_assert_eq!(
                 e.scheduled_days_ago.map_or(0, |n| i64::from(n.get())),
-                i64::from((today - p).get_days())
+                i64::from((today - p).get_days()).max(0)
             );
         }
         for day in &a.upcoming {
@@ -383,7 +389,7 @@ proptest! {
             for &i in &day.tasks {
                 seen[i] += 1;
                 let t = &tasks[i];
-                prop_assert!(!t.dates.due.is_some_and(|x| x < today));
+                prop_assert!(!t.dates.due.is_some_and(|x| x <= today));
                 prop_assert_eq!(t.dates.placement(), Some(day.date));
             }
             let day_sorted = day
@@ -411,7 +417,7 @@ proptest! {
         prop_assert!(today_sorted);
         let ago_matches = a.today.iter().all(|e| {
             let p = tasks[e.task].dates.placement();
-            p.is_some_and(|p| e.scheduled_days_ago.map_or(0, |n| i64::from(n.get())) == i64::from((today - p).get_days()))
+            p.is_some_and(|p| e.scheduled_days_ago.map_or(0, |n| i64::from(n.get())) == i64::from((today - p).get_days()).max(0))
         });
         prop_assert!(ago_matches);
         for (i, t) in tasks.iter().enumerate() {
