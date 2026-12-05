@@ -353,14 +353,6 @@ theorem t2b_kind_rules : KindRules build := by
   sorry
 
 set_option warningAsError false in
-theorem t2b_container_rules : ContainerRules build := by
-  sorry
-
-set_option warningAsError false in
-theorem t2b_leaf_rules : LeafRules build := by
-  sorry
-
-set_option warningAsError false in
 theorem t2b_covered : Covered build := by
   sorry
 

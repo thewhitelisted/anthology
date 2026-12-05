@@ -1,5 +1,5 @@
 name = "strata_model"
-defaultTargets = ["StrataModel", "strata-model", "StrataParse", "strata-parse-model"]
+defaultTargets = ["StrataModel", "strata-model", "StrataParse", "strata-parse-model", "strata-parse-check"]
 
 [leanOptions]
 warningAsError = true
@@ -17,3 +17,7 @@ name = "StrataParse"
 [[lean_exe]]
 name = "strata-parse-model"
 root = "ParseMain"
+
+[[lean_exe]]
+name = "strata-parse-check"
+root = "CheckMain"

@@ -479,7 +479,7 @@ fn decode(file: &str) -> Vec<String> {
         .collect()
 }
 
-fn spec_examples() -> Vec<String> {
+pub(crate) fn spec_examples() -> Vec<String> {
     decode(include_str!("../tests/data/commonmark-0.31.2-examples.txt"))
 }
 

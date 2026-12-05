@@ -589,3 +589,52 @@ fn lean_model_matches_rust() {
         cases.len() - steps - events - builds - splits - edits - splices
     );
 }
+
+fn run_checker(model: &std::path::Path, args: &[&str], input: &str) -> String {
+    let checker = model.with_file_name("strata-parse-check");
+    let mut child = Command::new(checker)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("the T2b checker starts");
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let input = input.to_owned();
+    let writer = std::thread::spawn(move || {
+        stdin
+            .write_all(input.as_bytes())
+            .expect("the T2b checker reads its input");
+    });
+    let output = child.wait_with_output().expect("the T2b checker exits");
+    writer.join().expect("the writer thread finishes");
+    let report = String::from_utf8(output.stdout).expect("the T2b checker writes UTF-8");
+    assert!(output.status.success(), "{args:?}\n{report}");
+    report
+}
+
+fn escape(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('\t', "\\t")
+}
+
+#[test]
+#[ignore = "a bounded check of the nested T2b rules; needs the Lean toolchain; run with --ignored"]
+fn t2b_checker_accepts_the_spec_examples_and_enumerated_documents_and_catches_every_wrong_builder()
+{
+    let model = build_model();
+    let examples = crate::conformance::spec_examples();
+    let input: String = examples.iter().map(|e| escape(e) + "\n").collect();
+    let spec = run_checker(&model, &["spec"], &input);
+    assert!(
+        spec.contains(&format!("total {} fails 0", examples.len())),
+        "{spec}"
+    );
+    let depth = std::env::var("STRATA_CHECK_DEPTH").unwrap_or_else(|_| "4".to_owned());
+    let enumerated = run_checker(&model, &["enum", &depth], "");
+    assert!(enumerated.contains("fails 0"), "{enumerated}");
+    let wrong = run_checker(&model, &["wrong"], "");
+    assert!(wrong.contains("wrong builders not caught 0"), "{wrong}");
+    println!("{spec}{enumerated}{wrong}");
+}
