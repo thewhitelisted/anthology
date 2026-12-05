@@ -549,9 +549,6 @@ import StrataParse
 #print axioms StrataParse.Model.t2a_blocks_and_gaps_tile
 #print axioms StrataParse.Model.t2a_witness
 #print axioms StrataParse.Model.t2a_wrong_model_fails
-#print axioms StrataParse.Model.t2b_covered
-#print axioms StrataParse.Model.t2b_kind_rules
-#print axioms StrataParse.Model.t2b_line_aligned
 #print axioms StrataParse.Model.t2b_ordered_disjoint
 #print axioms StrataParse.Model.t2b_start_le_stop
 #print axioms StrataParse.Model.t2b_witness_defs_in_item

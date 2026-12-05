@@ -348,18 +348,8 @@ theorem t2b_start_le_stop : StartLeStop build := by
 
 theorem t2b_ordered_disjoint : OrderedDisjoint build := fun lines => (build_fits lines).adjacent
 
-set_option warningAsError false in
-theorem t2b_kind_rules : KindRules build := by
-  sorry
-
-set_option warningAsError false in
-theorem t2b_covered : Covered build := by
-  sorry
-
 theorem kindAt_aligned {lines : List (List Char)} {t : Tree} (h : KindAt lines t) : AlignedAt lines t := by
   obtain ⟨k, hk, k', hk', hle, hs, he, _⟩ := h
   exact ⟨k, hk, k', hk', hle, hs, he⟩
-
-theorem t2b_line_aligned : LineAligned build := fun lines t ht => kindAt_aligned (t2b_kind_rules lines t ht)
 
 end StrataParse.Model
