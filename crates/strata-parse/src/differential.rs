@@ -1363,6 +1363,17 @@ struct Disagreements {
     groups: BTreeMap<String, (usize, String)>,
 }
 
+impl Disagreements {
+    fn record(&mut self, signature: String, text: String) {
+        self.total += 1;
+        let entry = self.groups.entry(signature).or_insert((0, text.clone()));
+        entry.0 += 1;
+        if text.len() < entry.1.len() {
+            entry.1 = text;
+        }
+    }
+}
+
 fn collect_disagreements(
     strategy: impl Strategy<Value = String>,
     unrecognised: impl Fn(&str) -> bool,
@@ -1380,15 +1391,7 @@ fn collect_disagreements(
             if unrecognised(&text) {
                 let ours = strip(&parse(&text).blocks());
                 let theirs = oracle_with_trimmed_ends(&text, &oracle::blocks(&text));
-                found.total += 1;
-                let entry = found
-                    .groups
-                    .entry(first_difference(&ours, &theirs, ""))
-                    .or_insert((0, text.clone()));
-                entry.0 += 1;
-                if text.len() < entry.1.len() {
-                    entry.1 = text;
-                }
+                found.record(first_difference(&ours, &theirs, ""), text);
             }
             Ok(())
         })
@@ -1412,7 +1415,9 @@ fn gate(name: &str, requested: u32, found: &Disagreements) -> String {
         )
         .expect("writing to a String does not fail");
     }
-    assert!(found.ran == requested && found.total == 0, "{report}");
+    if found.ran != requested || found.total != 0 {
+        panic!("{report}");
+    }
     report
 }
 
@@ -1505,6 +1510,32 @@ fn the_collector_counts_every_unrecognised_text_and_keeps_the_shortest_example()
             "ours (nothing) | pulldown (nothing)".to_owned(),
             (flagged.get(), "> x\n".to_owned())
         )])
+    );
+}
+
+#[test]
+fn a_group_counts_every_text_and_keeps_its_first_shortest_example() {
+    let mut found = Disagreements {
+        ran: 0,
+        total: 0,
+        groups: BTreeMap::new(),
+    };
+    for (signature, text) in [
+        ("s", "> xx\n"),
+        ("s", "> x\n"),
+        ("t", "a\n"),
+        ("s", "> y\n"),
+        ("s", "> yyy\n"),
+    ] {
+        found.record(signature.to_owned(), text.to_owned());
+    }
+    assert_eq!(found.total, 5);
+    assert_eq!(
+        found.groups,
+        BTreeMap::from([
+            ("s".to_owned(), (4, "> x\n".to_owned())),
+            ("t".to_owned(), (1, "a\n".to_owned())),
+        ])
     );
 }
 

@@ -139,11 +139,12 @@ fn comrak_skeleton<'a>(
             let pos = data.sourcepos;
             let start = lines.byte(pos.start.line, pos.start.column);
             let end = lines.byte(pos.end.line, pos.end.column) + 1;
-            assert!(
-                start < end,
-                "comrak ended a {shape:?} at byte {} before its start {start} in {text:?}",
-                end - 1
-            );
+            if end <= start {
+                panic!(
+                    "comrak ended a {shape:?} at byte {} before its start {start} in {text:?}",
+                    end - 1
+                );
+            }
             Some(Skeleton {
                 shape,
                 start: first_text(text, start, end),
