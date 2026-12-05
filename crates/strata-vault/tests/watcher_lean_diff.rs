@@ -39,7 +39,16 @@ const INPUT_SPACE: &[(&str, &str)] = &[
         "lean_watch_model_matches_rust",
     ),
     (
-        "every single-rule variant of the model differs from the agreed model on some case",
+        "a second random stream biased to respellings: names with a case or NFC/NFD partner, \
+         case-only renames, renames onto another spelling of an occupant with the new or the \
+         stored spelling kept, only the source of such a rename touched, touched paths, touched \
+         folders and rescan roots under another spelling, touched paths only inside a touched \
+         folder, located and unlocated",
+        "lean_watch_model_matches_rust",
+    ),
+    (
+        "every single-rule variant of the model differs from the agreed model on some case, and \
+         the spelling variants (spellings, shadowSpellings, foldWalks) on at least 250 cases each",
         "lean_watch_model_matches_rust",
     ),
 ];
@@ -87,6 +96,22 @@ fn partner(id: u32) -> Option<u32> {
     (0..NAMES.len())
         .filter_map(|i| u32::try_from(i).ok())
         .find(|&i| i != id && fold_name(&names[i as usize]) == folded)
+}
+
+const PARTNERED: [u32; 6] = [1, 8, 3, 9, 10, 11];
+
+fn respelled(rng: &mut Rng, p: &[u32]) -> Option<Lp> {
+    let swappable: Vec<usize> = (0..p.len()).filter(|&k| partner(p[k]).is_some()).collect();
+    let forced = *swappable.get(rng.below(swappable.len().max(1)))?;
+    Some(
+        p.iter()
+            .enumerate()
+            .map(|(k, &i)| match partner(i) {
+                Some(other) if k == forced || rng.chance(40) => other,
+                _ => i,
+            })
+            .collect(),
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -405,6 +430,85 @@ impl World {
         }
     }
 
+    fn spelled_spot(&self, rng: &mut Rng) -> Lp {
+        let dirs = self.dirs();
+        let mut p = dirs[rng.below(dirs.len())].clone();
+        p.push(PARTNERED[rng.below(PARTNERED.len())]);
+        p
+    }
+
+    fn create_spelled(&mut self, rng: &mut Rng) {
+        let p = if rng.chance(75) {
+            self.spelled_spot(rng)
+        } else {
+            self.spot(rng)
+        };
+        if self.holder(&p).is_some() {
+            return;
+        }
+        let kind = [Kind::File, Kind::Dir, Kind::Dir, Kind::Symlink][rng.below(4)];
+        let m = self.fresh(kind);
+        self.disk.insert(p.clone(), m);
+        self.touched.push(p);
+        self.tags.insert("create");
+    }
+
+    fn rekey(&mut self, from: &[u32], to: &[u32]) {
+        let moved: Vec<(Lp, M)> = self
+            .subtree(from)
+            .into_iter()
+            .filter_map(|p| {
+                let m = self.disk.remove(&p)?;
+                let mut q = to.to_vec();
+                q.extend_from_slice(&p[from.len()..]);
+                Some((q, m))
+            })
+            .collect();
+        self.disk.extend(moved);
+    }
+
+    fn rename_onto_spelling(&mut self, rng: &mut Rng, kept: usize, source_only: usize) -> bool {
+        let (Some(from), Some(held)) = (self.pick(rng), self.pick(rng)) else {
+            return false;
+        };
+        let Some(other) = held.last().copied().and_then(partner) else {
+            return false;
+        };
+        let mut to = held.clone();
+        to.pop();
+        to.push(other);
+        if fold_lp(&to) == fold_lp(&from) || !self.rename_to(from, to.clone()) {
+            return false;
+        }
+        if rng.chance(source_only) {
+            self.touched.retain(|p| *p != held && *p != to);
+            self.tags
+                .insert("only the source of a rename onto another spelling touched");
+        } else if rng.chance(60) {
+            self.touched.retain(|p| *p != held);
+            self.tags.insert("occupant spelling not touched");
+        }
+        if rng.chance(kept) {
+            self.rekey(&to, &held);
+            self.tags
+                .insert("rename onto another spelling, stored spelling kept");
+        } else {
+            self.tags.insert("rename onto another spelling");
+        }
+        true
+    }
+
+    fn respelling_step(&mut self, rng: &mut Rng) {
+        match rng.below(10) {
+            0..=2 => self.respell(rng),
+            3..=5 => {
+                self.rename_onto_spelling(rng, 50, 40);
+            }
+            6 => self.create_spelled(rng),
+            _ => self.step(rng),
+        }
+    }
+
     fn create(&mut self, rng: &mut Rng) {
         let p = self.spot(rng);
         if self.holder(&p).is_some() {
@@ -691,6 +795,146 @@ fn random_case(rng: &mut Rng, names: &mut Names, tags: &mut BTreeSet<&'static st
     run_case(names, &shadow, &world.disk, &locate, &touched, &rescan).0
 }
 
+fn respelling_case(rng: &mut Rng, names: &mut Names, tags: &mut BTreeSet<&'static str>) -> Case {
+    let mut world = World {
+        disk: Table::new(),
+        next_ino: 10,
+        clock: 1,
+        touched: Vec::new(),
+        tags: BTreeSet::new(),
+    };
+    for _ in 0..1 + rng.below(10) {
+        world.create_spelled(rng);
+        if rng.chance(10) {
+            world.hard_link(rng);
+        }
+    }
+    let mut shadow = view(&world.disk);
+    let stale = rng.chance(15);
+    if stale {
+        for _ in 0..1 + rng.below(2) {
+            world.respelling_step(rng);
+        }
+        world.touched.clear();
+    }
+    world.tags.clear();
+    if stale {
+        world.tags.insert("stale shadow");
+        if rng.chance(50) {
+            shadow = view(&world.disk);
+            for _ in 0..1 + rng.below(2) {
+                world.respelling_step(rng);
+            }
+            world.touched.clear();
+        }
+    }
+    let focused = rng.chance(40);
+    if focused {
+        for _ in 0..8 {
+            if world.rename_onto_spelling(rng, 25, 75) {
+                break;
+            }
+        }
+    } else {
+        for _ in 0..1 + rng.below(4) {
+            world.respelling_step(rng);
+        }
+    }
+    let mut touched: Vec<Lp> = Vec::new();
+    for p in world.touched.clone() {
+        let respell = rng.chance(65);
+        let respelt = if respell { respelled(rng, &p) } else { None };
+        match respelt {
+            Some(q) => {
+                world.tags.insert("touched under another spelling");
+                if rng.chance(20) {
+                    touched.push(p);
+                }
+                touched.push(q);
+            }
+            None => touched.push(p),
+        }
+    }
+    if !focused {
+        reshape_touched(rng, &mut world, &shadow, &mut touched);
+    }
+    touched.sort();
+    touched.dedup();
+    let mut rescan = Vec::new();
+    if rng.chance(20) {
+        let dirs = world.dirs();
+        let dir = &dirs[rng.below(dirs.len())];
+        match respelled(rng, dir) {
+            Some(q) => {
+                rescan.push(q);
+                world.tags.insert("rescan under another spelling");
+            }
+            None => rescan.push(dir.clone()),
+        }
+        world.tags.insert("rescan");
+    }
+    let locate = if rng.chance(if focused { 20 } else { 50 }) {
+        None
+    } else {
+        world.tags.insert("locate");
+        let mut l = BTreeMap::new();
+        for (p, m) in &world.disk {
+            if rng.chance(85) {
+                l.entry(m.ino).or_insert_with(|| p.clone());
+            }
+        }
+        Some(l)
+    };
+    tags.extend(world.tags.iter().copied());
+    run_case(names, &shadow, &world.disk, &locate, &touched, &rescan).0
+}
+
+fn reshape_touched(rng: &mut Rng, world: &mut World, shadow: &Table, touched: &mut Vec<Lp>) {
+    if rng.chance(30) {
+        let inside: Vec<Lp> = touched
+            .iter()
+            .filter_map(|p| {
+                let below: Vec<&Lp> = shadow
+                    .keys()
+                    .filter(|k| k.len() > p.len() && k.starts_with(p))
+                    .collect();
+                below
+                    .get(rng.below(below.len().max(1)))
+                    .map(|k| (*k).clone())
+            })
+            .collect();
+        if !inside.is_empty() {
+            *touched = inside;
+            world.tags.insert("touched only inside a touched folder");
+        }
+    }
+    if rng.chance(45) && !touched.is_empty() {
+        touched.retain(|_| rng.chance(50));
+        world.tags.insert("partial touched");
+    }
+    if rng.chance(30) {
+        let roots: Vec<Lp> = touched
+            .iter()
+            .filter(|p| p.len() > 1)
+            .filter_map(|p| respelled(rng, &p[..p.len() - 1]))
+            .collect();
+        if !roots.is_empty() {
+            *touched = roots;
+            world.tags.insert("touched folder under another spelling");
+        }
+    }
+    for _ in 0..rng.below(2) {
+        let keys: Vec<Lp> = world.disk.keys().chain(shadow.keys()).cloned().collect();
+        if let Some(q) = keys
+            .get(rng.below(keys.len().max(1)))
+            .and_then(|p| respelled(rng, p))
+        {
+            touched.push(q);
+            world.tags.insert("touched under another spelling");
+        }
+    }
+}
+
 fn fixture_cases(names: &mut Names) -> Vec<Case> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/watcher");
     let mut files: Vec<PathBuf> = fs::read_dir(&dir)
@@ -791,6 +1035,14 @@ fn lean_watch_model_matches_rust() {
     for _ in 0..random {
         cases.push(random_case(&mut rng, &mut names, &mut tags));
     }
+    let respelling: usize = std::env::var("STRATA_WATCH_RESPELL_CASES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(10_000);
+    let mut rng = Rng(0x5eed_0f0a_7c4e_5002);
+    for _ in 0..respelling {
+        cases.push(respelling_case(&mut rng, &mut names, &mut tags));
+    }
 
     let mut child = Command::new(lean_dir.join(".lake/build/bin/strata-watch-model"))
         .stdin(Stdio::piped())
@@ -830,10 +1082,11 @@ fn lean_watch_model_matches_rust() {
         }
     }
     println!(
-        "watch differential: {} cases ({} fixture, {} random), {} events, {} mismatches",
+        "watch differential: {} cases ({} fixture, {} random, {} respelling), {} events, {} mismatches",
         cases.len(),
         fixtures,
-        cases.len() - fixtures,
+        random,
+        respelling,
         events,
         mismatches.len()
     );
@@ -875,6 +1128,13 @@ fn lean_watch_model_matches_rust() {
             "no case exercises {variant}"
         );
     }
+    for variant in ["spellings", "shadowSpellings", "foldWalks"] {
+        let differing = variants.get(variant).copied().unwrap_or(0);
+        assert!(
+            differing >= 250,
+            "only {differing} cases exercise {variant}; the respelling generator has regressed"
+        );
+    }
     assert_eq!(
         variants.get("walkEvery").copied().unwrap_or(0),
         0,
@@ -901,6 +1161,14 @@ fn lean_watch_model_matches_rust() {
         "partial touched",
         "rescan",
         "locate",
+        "rename onto another spelling",
+        "rename onto another spelling, stored spelling kept",
+        "only the source of a rename onto another spelling touched",
+        "occupant spelling not touched",
+        "touched under another spelling",
+        "touched folder under another spelling",
+        "touched only inside a touched folder",
+        "rescan under another spelling",
     ] {
         assert!(tags.contains(tag), "generator never produced {tag}");
     }
