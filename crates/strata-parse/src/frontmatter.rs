@@ -2,7 +2,7 @@ use yaml_rust2::parser::{Event, Parser};
 use yaml_rust2::scanner::{ScanError, TScalarStyle};
 
 use crate::lines::{content_end, line_start, lines, next_line_start};
-use crate::model::{Block, BlockKind, Diagnostic, Frontmatter, Span};
+use crate::model::{Block, BlockKind, BlockNode, Diagnostic, Frontmatter, Span};
 
 fn is_delimiter(text: &str, line: usize) -> bool {
     let end = content_end(text, line);
@@ -38,16 +38,18 @@ pub(crate) fn block(text: &str, span: Span, yaml: Span) -> (Block, Option<Diagno
             }),
         ),
     };
-    let block = Block {
+    let block = Block::from_single(BlockNode {
         span,
         kind: BlockKind::Frontmatter(Frontmatter {
             yaml,
             tags,
             aliases,
         }),
-        children: Vec::new(),
+        parent: None,
+        first_child: None,
+        next_sibling: None,
         inlines: Vec::new(),
-    };
+    });
     (block, diagnostic)
 }
 

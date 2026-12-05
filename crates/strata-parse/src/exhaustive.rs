@@ -679,7 +679,7 @@ const SPEC_TREES: &[(&str, &str, &str)] = &[
     (
         " ````[b]:\n\t",
         "FT",
-        "fence Some(Span { start: 5, end: 9 }) Span { start: 10, end: 11 } Span { start: 0, end: 11 }\n",
+        "fence Some(Span { start: 5, end: 9 }) Span { start: 10, end: 11 } [LineSpan { start: 11, end: 11, leftover: 3 }] Span { start: 0, end: 11 }\n",
     ),
     (
         "x\n> /u\n      >\n>===\n",
@@ -879,7 +879,7 @@ const SPEC_TREES: &[(&str, &str, &str)] = &[
     (
         "-\t\tx\n    [a]: /u\n> > *\n> [b]:\n===\n> -\n(t)\n   \"t\"\n><div>\n> - \tx\n* \n",
         "LD",
-        "List { ordered: false } Span { start: 0, end: 17 }\n  item d0 Span { start: 0, end: 1 } None Span { start: 0, end: 17 }\n    indented Span { start: 3, end: 5 } Span { start: 3, end: 5 }\nBlockQuote Span { start: 17, end: 63 }\n  BlockQuote Span { start: 19, end: 23 }\n    List { ordered: false } Span { start: 21, end: 23 }\n      item d0 Span { start: 21, end: 22 } None Span { start: 21, end: 23 }\n  Paragraph Span { start: 36, end: 49 }\n  Html Span { start: 50, end: 63 }\nList { ordered: false } Span { start: 63, end: 66 }\n  item d0 Span { start: 63, end: 64 } None Span { start: 63, end: 66 }\n",
+        "List { ordered: false } Span { start: 0, end: 17 }\n  item d0 Span { start: 0, end: 1 } None Span { start: 0, end: 17 }\n    indented Span { start: 3, end: 5 } [LineSpan { start: 3, end: 4, leftover: 2 }] Span { start: 3, end: 5 }\nBlockQuote Span { start: 17, end: 63 }\n  BlockQuote Span { start: 19, end: 23 }\n    List { ordered: false } Span { start: 21, end: 23 }\n      item d0 Span { start: 21, end: 22 } None Span { start: 21, end: 23 }\n  Paragraph Span { start: 36, end: 49 }\n  Html Span { start: 50, end: 63 }\nList { ordered: false } Span { start: 63, end: 66 }\n  item d0 Span { start: 63, end: 64 } None Span { start: 63, end: 66 }\n",
     ),
     (
         "10) x\n1. \"t\"\n> -->\n1. ]]>\nline'\n- - [b]:\n===\n\t===\n</script>\n> - line'\n* \n",

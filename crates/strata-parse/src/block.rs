@@ -1,10 +1,8 @@
 use crate::defs::Defs;
 use crate::scan::{
     Cursor, Html, MathOpen, atx, closing_fence, html_start, list_marker, math_closer, math_open,
-    open_fence, setext, thematic_break,
+    open_fence, setext, thematic_break_fail,
 };
-
-pub const MAX_NESTING: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ListKind {
@@ -19,6 +17,12 @@ pub(crate) enum Container {
     Item { width: usize, empty: bool },
 }
 
+impl Container {
+    fn is_blank_stop(self) -> bool {
+        matches!(self, Self::Quote | Self::Item { empty: true, .. })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Leaf {
     None,
@@ -31,12 +35,12 @@ pub(crate) enum Leaf {
     Math,
     Html(Html),
     Indented,
-    Limit,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct State {
     pub(crate) containers: Vec<Container>,
+    pub(crate) blank_stops: Vec<usize>,
     pub(crate) leaf: Leaf,
 }
 
@@ -44,6 +48,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             containers: Vec::new(),
+            blank_stops: Vec::new(),
             leaf: Leaf::None,
         }
     }
@@ -52,6 +57,41 @@ impl Default for State {
 impl State {
     pub(crate) fn is_empty(&self) -> bool {
         self.containers.is_empty() && self.leaf == Leaf::None
+    }
+
+    fn push_container(&mut self, c: Container) {
+        let idx = self.containers.len();
+        self.containers.push(c);
+        if c.is_blank_stop() {
+            self.blank_stops.push(idx);
+        }
+    }
+
+    fn pop_container(&mut self) {
+        if self.containers.pop().is_some()
+            && self.blank_stops.last() == Some(&self.containers.len())
+        {
+            self.blank_stops.pop();
+        }
+    }
+
+    fn truncate_containers(&mut self, len: usize) {
+        self.containers.truncate(len);
+        while self.blank_stops.last().is_some_and(|&k| k >= len) {
+            self.blank_stops.pop();
+        }
+    }
+
+    fn mark_last_item_non_empty(&mut self) {
+        let len = self.containers.len();
+        if let Some(Container::Item { empty, .. }) = self.containers.last_mut()
+            && *empty
+        {
+            *empty = false;
+            if self.blank_stops.last() == Some(&(len - 1)) {
+                self.blank_stops.pop();
+            }
+        }
     }
 }
 
@@ -67,16 +107,15 @@ pub(crate) enum Event {
     Atx(usize, u8, usize, usize),
     Rule(usize),
     Fence(usize, Option<(usize, usize)>),
-    Code(usize, usize, bool),
+    Code(usize, usize, u8, bool),
     Blank,
     FenceEnd,
-    Indented(usize, usize),
+    Indented(usize, usize, u8),
     Math(usize),
-    MathLine(usize, usize),
+    MathLine(usize, usize, u8),
     MathEnd(usize),
     Html(usize),
     HtmlEnd,
-    Limit(usize),
 }
 
 #[cfg(test)]
@@ -107,26 +146,18 @@ impl Line<'_, '_> {
         for _ in self.matched..self.state.containers.len() {
             self.out.push(Event::Close);
         }
-        self.state.containers.truncate(self.matched);
+        self.state.truncate_containers(self.matched);
     }
 
-    fn make_room(&mut self, item: Option<ListKind>) -> bool {
+    fn make_room(&mut self, item: Option<ListKind>) {
         self.close_unmatched();
         if let Some(Container::List(kind)) = self.state.containers.last()
             && Some(*kind) != item
         {
-            self.state.containers.pop();
+            self.state.pop_container();
             self.out.push(Event::Close);
         }
-        if let Some(Container::Item { empty, .. }) = self.state.containers.last_mut() {
-            *empty = false;
-        }
-        self.state.containers.len() < MAX_NESTING
-    }
-
-    fn limit(&mut self, at: usize) {
-        self.state.leaf = Leaf::Limit;
-        self.out.push(Event::Limit(at));
+        self.state.mark_last_item_non_empty();
     }
 }
 
@@ -134,8 +165,20 @@ pub(crate) fn advance(state: &mut State, text: &str, out: &mut Vec<Event>) {
     let b = text.as_bytes();
     let mut c = Cursor::new(b);
     let mut matched = 0;
-    for container in &state.containers {
-        let ok = match *container {
+    let mut stop_idx = 0;
+    while matched < state.containers.len() {
+        if c.pos() == b.len() {
+            matched = state
+                .blank_stops
+                .get(stop_idx)
+                .copied()
+                .unwrap_or(state.containers.len());
+            break;
+        }
+        if state.blank_stops.get(stop_idx) == Some(&matched) {
+            stop_idx += 1;
+        }
+        let ok = match state.containers[matched] {
             Container::Quote => {
                 let (at, _) = c.nonspace();
                 if c.indent() <= 3 && b.get(at) == Some(&b'>') {
@@ -185,18 +228,24 @@ pub(crate) fn advance(state: &mut State, text: &str, out: &mut Vec<Event>) {
                     c.advance_columns(1);
                     strip -= 1;
                 }
-                out.push(Event::Code(c.content_start(), b.len(), shallow_blank));
+                out.push(Event::Code(
+                    c.content_start(),
+                    b.len(),
+                    c.leftover(),
+                    shallow_blank,
+                ));
                 return;
             }
             Leaf::Math => {
                 let start = c.content_start();
+                let leftover = c.leftover();
                 match math_closer(b, start) {
                     Some(close) => {
                         state.leaf = Leaf::None;
-                        out.push(Event::MathLine(start, close));
+                        out.push(Event::MathLine(start, close, leftover));
                         out.push(Event::MathEnd(close));
                     }
-                    None => out.push(Event::MathLine(start, b.len())),
+                    None => out.push(Event::MathLine(start, b.len(), leftover)),
                 }
                 return;
             }
@@ -215,7 +264,7 @@ pub(crate) fn advance(state: &mut State, text: &str, out: &mut Vec<Event>) {
             Leaf::Indented => {
                 if c.indent() >= 4 {
                     c.advance_columns(4);
-                    out.push(Event::Code(c.content_start(), b.len(), false));
+                    out.push(Event::Code(c.content_start(), b.len(), c.leftover(), false));
                     return;
                 }
                 if c.blank() {
@@ -231,13 +280,6 @@ pub(crate) fn advance(state: &mut State, text: &str, out: &mut Vec<Event>) {
                     out.push(Event::Close);
                 }
             }
-            Leaf::Limit => {
-                if !c.blank() {
-                    return;
-                }
-                state.leaf = Leaf::None;
-                out.push(Event::Close);
-            }
             Leaf::None => {}
         }
     }
@@ -251,34 +293,30 @@ pub(crate) fn advance(state: &mut State, text: &str, out: &mut Vec<Event>) {
         unmatched_open: true,
     };
     let mut opened = false;
+    let mut thematic_fail: [Option<usize>; 3] = [None; 3];
     loop {
         let (at, _) = c.nonspace();
         let indent = c.indent();
         let blank = at == b.len();
         if indent >= 4 {
             if !maybe_lazy && !blank {
-                if !line.make_room(None) {
-                    line.limit(at);
-                    return;
-                }
+                line.make_room(None);
                 c.advance_columns(4);
                 line.state.leaf = Leaf::Indented;
-                line.out.push(Event::Indented(c.content_start(), b.len()));
+                line.out
+                    .push(Event::Indented(c.content_start(), b.len(), c.leftover()));
                 return;
             }
             break;
         }
         if b.get(at) == Some(&b'>') {
-            if !line.make_room(None) {
-                line.limit(at);
-                return;
-            }
+            line.make_room(None);
             c.skip_to_nonspace();
             c.advance_bytes(1);
             if matches!(c.peek(), Some(b' ' | b'\t')) {
                 c.advance_columns(1);
             }
-            line.state.containers.push(Container::Quote);
+            line.state.push_container(Container::Quote);
             line.out.push(Event::Quote(at));
             opened = true;
             maybe_lazy = false;
@@ -286,45 +324,33 @@ pub(crate) fn advance(state: &mut State, text: &str, out: &mut Vec<Event>) {
             continue;
         }
         if let Some((level, start, end)) = atx(b, at) {
-            if !line.make_room(None) {
-                line.limit(at);
-                return;
-            }
+            line.make_room(None);
             line.out.push(Event::Atx(at, level, start, end));
             return;
         }
         if let Some((fence, len, info)) = open_fence(b, at) {
-            if !line.make_room(None) {
-                line.limit(at);
-                return;
-            }
+            line.make_room(None);
             line.state.leaf = Leaf::Fence { fence, len, indent };
             line.out.push(Event::Fence(at, info));
             return;
         }
         if let Some(math) = math_open(b, at) {
-            if !line.make_room(None) {
-                line.limit(at);
-                return;
-            }
+            line.make_room(None);
             line.out.push(Event::Math(at));
             match math {
                 MathOpen::Closed(close) => {
-                    line.out.push(Event::MathLine(at + 2, close));
+                    line.out.push(Event::MathLine(at + 2, close, 0));
                     line.out.push(Event::MathEnd(close));
                 }
                 MathOpen::Open => {
                     line.state.leaf = Leaf::Math;
-                    line.out.push(Event::MathLine(at + 2, b.len()));
+                    line.out.push(Event::MathLine(at + 2, b.len(), 0));
                 }
             }
             return;
         }
         if let Some(kind) = html_start(b, at, !maybe_lazy) {
-            if !line.make_room(None) {
-                line.limit(at);
-                return;
-            }
+            line.make_room(None);
             line.out.push(Event::Html(at));
             if kind.ends_on(&b[at..]) {
                 line.out.push(Event::HtmlEnd);
@@ -341,28 +367,33 @@ pub(crate) fn advance(state: &mut State, text: &str, out: &mut Vec<Event>) {
             line.out.push(Event::Setext(level));
             return;
         }
-        if thematic_break(b, at) {
-            if !line.make_room(None) {
-                line.limit(at);
-                return;
-            }
-            line.out.push(Event::Rule(at));
-            return;
-        }
-        if let Some(marker) = list_marker(&c, paragraph_tip) {
-            if !line.make_room(Some(marker.kind)) {
-                line.limit(at);
-                return;
-            }
-            if line.state.containers.last() != Some(&Container::List(marker.kind)) {
-                line.state.containers.push(Container::List(marker.kind));
-                line.out.push(Event::List(c.pos(), marker.ordered()));
-                if line.state.containers.len() >= MAX_NESTING {
-                    line.limit(at);
+        if let Some(mark_idx) = match b.get(at) {
+            Some(b'*') => Some(0),
+            Some(b'-') => Some(1),
+            Some(b'_') => Some(2),
+            _ => None,
+        } && thematic_fail[mark_idx].is_none_or(|fail| at > fail)
+        {
+            match thematic_break_fail(b, at) {
+                Ok(()) => {
+                    line.make_room(None);
+                    line.out.push(Event::Rule(at));
                     return;
                 }
+                Err(fail) => {
+                    if let Some(pos) = fail {
+                        thematic_fail[mark_idx] = Some(pos);
+                    }
+                }
             }
-            line.state.containers.push(Container::Item {
+        }
+        if let Some(marker) = list_marker(&c, paragraph_tip) {
+            line.make_room(Some(marker.kind));
+            if line.state.containers.last() != Some(&Container::List(marker.kind)) {
+                line.state.push_container(Container::List(marker.kind));
+                line.out.push(Event::List(c.pos(), marker.ordered()));
+            }
+            line.state.push_container(Container::Item {
                 width: marker.width,
                 empty: true,
             });
@@ -395,10 +426,7 @@ pub(crate) fn advance(state: &mut State, text: &str, out: &mut Vec<Event>) {
     if blank {
         return;
     }
-    if !line.make_room(None) {
-        line.limit(at);
-        return;
-    }
+    line.make_room(None);
     line.state.leaf = Leaf::Paragraph(Defs::Start.feed(&b[at..]));
     line.out.push(Event::Para(at, b.len()));
 }
@@ -431,7 +459,6 @@ pub(crate) fn describe(state: &State) -> String {
         Leaf::Html(Html::Block) => "hb".to_owned(),
         Leaf::Html(other) => format!("h{other:?}"),
         Leaf::Indented => "c".to_owned(),
-        Leaf::Limit => "x".to_owned(),
     };
     out.push_str(&leaf);
     out
@@ -441,7 +468,7 @@ pub(crate) fn describe(state: &State) -> String {
 mod tests {
     use proptest::prelude::Strategy as _;
 
-    use super::{MAX_NESTING, State, describe, step};
+    use super::{State, describe, step};
 
     fn after(lines: &[&str]) -> State {
         lines
@@ -564,15 +591,15 @@ mod tests {
     }
 
     #[test]
-    fn opening_past_the_nesting_cap_becomes_a_limit_leaf() {
-        let deep = ">".repeat(MAX_NESTING + 3);
+    fn deep_nesting_is_unbounded() {
+        let deep = ">".repeat(200);
         let state = after(&[&deep]);
-        assert_eq!(state.containers.len(), MAX_NESTING);
-        assert_eq!(describe(&state).rsplit('.').next(), Some("x"));
-        let (next, _) = step(&state, &">".repeat(MAX_NESTING));
-        assert_eq!(next.containers.len(), MAX_NESTING);
+        assert_eq!(state.containers.len(), 200);
+        assert_eq!(state.blank_stops.len(), 200);
+        assert_eq!(describe(&state).rsplit('.').next(), Some("n"));
         let (closed, _) = step(&state, "");
         assert!(closed.is_empty());
+        assert!(closed.blank_stops.is_empty());
     }
 
     #[test]
@@ -587,19 +614,15 @@ mod tests {
         use super::Event as E;
         match *event {
             E::Close | E::Setext(_) | E::Blank | E::FenceEnd | E::HtmlEnd => Vec::new(),
-            E::Quote(a)
-            | E::List(a, _)
-            | E::Rule(a)
-            | E::Math(a)
-            | E::MathEnd(a)
-            | E::Html(a)
-            | E::Limit(a) => vec![(a, a)],
+            E::Quote(a) | E::List(a, _) | E::Rule(a) | E::Math(a) | E::MathEnd(a) | E::Html(a) => {
+                vec![(a, a)]
+            }
             E::Item(p, m, q) => vec![(p, p), (m, q)],
             E::Para(a, b)
             | E::ParaLine(a, b)
-            | E::Code(a, b, _)
-            | E::Indented(a, b)
-            | E::MathLine(a, b) => {
+            | E::Code(a, b, _, _)
+            | E::Indented(a, b, _)
+            | E::MathLine(a, b, _) => {
                 vec![(a, b)]
             }
             E::Atx(a, _, s, e) => vec![(a, a), (a, s), (s, e)],
@@ -621,6 +644,13 @@ mod tests {
             let mut state = State::default();
             for line in &lines {
                 let (next, events) = step(&state, line);
+                let expected_stops: Vec<usize> = next
+                    .containers
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, c)| c.is_blank_stop().then_some(i))
+                    .collect();
+                proptest::prop_assert_eq!(&next.blank_stops, &expected_stops);
                 for event in &events {
                     for (a, b) in ranges(event) {
                         proptest::prop_assert!(a <= b && b <= line.len(), "{event:?} on {line:?}");

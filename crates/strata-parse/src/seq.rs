@@ -23,7 +23,7 @@ struct Entry {
 
 impl Entry {
     fn bytes(&self) -> usize {
-        self.lead + self.block.span.end
+        self.lead + self.block.span().end
     }
 }
 
@@ -189,7 +189,7 @@ pub(crate) struct Located<'a> {
 
 impl Located<'_> {
     pub(crate) fn end(&self) -> usize {
-        self.start + self.block.span.end
+        self.start + self.block.span().end
     }
 
     pub(crate) fn absolute(&self) -> Block {
@@ -212,9 +212,9 @@ impl Blocks {
         blocks
             .into_iter()
             .map(|(mut block, resume)| {
-                let start = block.span.start;
+                let start = block.span().start;
                 let lead = start.saturating_sub(end);
-                end = block.span.end;
+                end = block.span().end;
                 block.shift(-(start as isize));
                 Entry {
                     lead,
@@ -309,7 +309,7 @@ impl Blocks {
             }
             let (n, offset) = stack.pop()?;
             let start = offset + bytes(&n.left) + n.entry.lead;
-            current = (&n.right, start + n.entry.block.span.end);
+            current = (&n.right, start + n.entry.block.span().end);
             Some(Located {
                 start,
                 block: &n.entry.block,
@@ -324,18 +324,20 @@ mod tests {
     use proptest::prelude::*;
 
     use super::Blocks;
-    use crate::model::{Block, BlockKind, Span};
+    use crate::model::{Block, BlockKind, BlockNode, Span};
 
     fn blocks(spans: &[(usize, usize)]) -> Vec<(Block, bool)> {
         spans
             .iter()
             .map(|&(a, b)| {
-                let block = Block {
+                let block = Block::from_single(BlockNode {
                     span: Span::new(a, b),
                     kind: BlockKind::Paragraph,
-                    children: Vec::new(),
+                    parent: None,
+                    first_child: None,
+                    next_sibling: None,
                     inlines: Vec::new(),
-                };
+                });
                 (block, a % 2 == 0)
             })
             .collect()
