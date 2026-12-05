@@ -1,5 +1,10 @@
 import StrataAgenda.Model
 import StrataAgenda.Spec
+import StrataAgenda.Sorting
+import StrataAgenda.Pure
+import StrataAgenda.IndexCore
+import StrataAgenda.IndexOps
+import StrataAgenda.Refinement
 import StrataAgenda.Theorems
 import StrataAgenda.Examples
 import StrataAgenda.Witnesses

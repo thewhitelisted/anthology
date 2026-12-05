@@ -463,7 +463,7 @@ def Index.optimistic (cfg : Config) (i : Index) (loc : Loc) (a : Action) : Write
           i.nextId
 
 def target (ps : List PendingRow) (loc : Loc) (prior : Task) : Task :=
-  (((ps.filter (fun p => p.row.loc == loc)).getLast?).map (·.row)).getD prior
+  ps.foldl (fun acc p => if p.row.loc = loc then p.row else acc) prior
 
 def Index.fail (cfg : Config) (i : Index) (k : Nat) : Index :=
   match i.pending.find? (fun p => p.id == k) with
