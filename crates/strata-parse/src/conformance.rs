@@ -48,11 +48,16 @@ impl Lines {
     }
 
     fn byte(&self, line: usize, column: usize) -> usize {
-        self.starts
-            .get(line.saturating_sub(1))
-            .copied()
-            .unwrap_or(0)
-            + column.saturating_sub(1)
+        if line == 0 || line >= self.starts.len() {
+            panic!("line {line} is out of range 1..={}", self.starts.len() - 1);
+        }
+        let start = self.starts[line - 1];
+        let end = self.starts[line];
+        let width = end - start;
+        if column == 0 || column > width {
+            panic!("column {column} is out of range 1..={width} on line {line}");
+        }
+        start + (column - 1)
     }
 }
 
@@ -564,16 +569,21 @@ fn rendered_text(text: &str) -> String {
 #[test]
 fn commonmark_spec_examples_match_the_spec_leaf_content() {
     let examples = spec_examples();
+    assert_eq!(examples.len(), 652);
     let html = decode(include_str!("../tests/data/commonmark-0.31.2-html.txt"));
     assert_eq!(html.len(), examples.len());
     let mut failures = Vec::new();
+    let mut compared = 0;
+    let mut skipped = Vec::new();
     let mut deviations_seen = 0;
     let (mut code, mut heads, mut heads_skipped, mut paras, mut paras_skipped) = (0, 0, 0, 0, 0);
     for (i, (text, html)) in examples.iter().zip(&html).enumerate() {
         let n = i + 1;
         if frontmatter::locate(text).is_some() {
+            skipped.push(n);
             continue;
         }
+        compared += 1;
         crate::build::PARAGRAPH_TEXTS.with(|t| t.borrow_mut().clear());
         let blocks = parse(text).blocks();
         let paragraphs = crate::build::PARAGRAPH_TEXTS.with(|t| t.take());
@@ -643,6 +653,8 @@ fn commonmark_spec_examples_match_the_spec_leaf_content() {
     println!(
         "leaf content: {code} code blocks exact; {heads} headings compared, {heads_skipped} skipped for inline syntax; {paras} paragraphs compared, {paras_skipped} skipped for inline syntax"
     );
+    assert_eq!(compared, 650);
+    assert_eq!(skipped, [96, 98]);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -651,21 +663,27 @@ fn commonmark_spec_examples_match_pulldown_block_structure() {
     let examples = spec_examples();
     assert_eq!(examples.len(), 652);
     let mut failures = Vec::new();
+    let mut compared = 0;
+    let mut skipped = Vec::new();
     for (i, text) in examples.iter().enumerate() {
+        let n = i + 1;
         if frontmatter::locate(text).is_some() {
+            skipped.push(n);
             continue;
         }
+        compared += 1;
         let ours = strip(&parse(text).blocks());
         let theirs = crate::differential::oracle_with_trimmed_ends(text, &oracle::blocks(text));
         if ours != theirs {
             failures.push(format!(
-                "example {}: {text:?}\nours:\n{}pulldown:\n{}",
-                i + 1,
+                "example {n}: {text:?}\nours:\n{}pulldown:\n{}",
                 show(text, &ours),
                 show(text, &theirs)
             ));
         }
     }
+    assert_eq!(compared, 650);
+    assert_eq!(skipped, [96, 98]);
     assert!(
         failures.is_empty(),
         "{} examples differ:\n{}",
@@ -726,4 +744,49 @@ fn a_comrak_block_ending_on_its_own_first_byte_keeps_its_position() {
 #[should_panic(expected = "comrak ended a Paragraph at byte 1 before its start 2 in \"a bc\\n\"")]
 fn a_comrak_block_ending_before_its_start_fails_loudly() {
     fake_skeleton("a bc\n", vec![para((1, 3), (1, 2))]);
+}
+
+#[test]
+fn lines_byte_resolves_valid_boundaries() {
+    let lines = Lines::new("ab\ncd");
+    assert_eq!(lines.byte(1, 1), 0);
+    assert_eq!(lines.byte(1, 3), 2);
+    assert_eq!(lines.byte(2, 1), 3);
+    assert_eq!(lines.byte(2, 2), 4);
+}
+
+#[test]
+#[should_panic(expected = "line 0 is out of range 1..=2")]
+fn lines_byte_panics_on_line_zero() {
+    Lines::new("ab\ncd").byte(0, 1);
+}
+
+#[test]
+#[should_panic(expected = "line 3 is out of range 1..=2")]
+fn lines_byte_panics_past_last_line() {
+    Lines::new("ab\ncd").byte(3, 1);
+}
+
+#[test]
+#[should_panic(expected = "line 1 is out of range 1..=0")]
+fn lines_byte_panics_on_empty_text() {
+    Lines::new("").byte(1, 1);
+}
+
+#[test]
+#[should_panic(expected = "column 0 is out of range 1..=3 on line 1")]
+fn lines_byte_panics_on_column_zero() {
+    Lines::new("ab\ncd").byte(1, 0);
+}
+
+#[test]
+#[should_panic(expected = "column 4 is out of range 1..=3 on line 1")]
+fn lines_byte_panics_past_line_end() {
+    Lines::new("ab\ncd").byte(1, 4);
+}
+
+#[test]
+#[should_panic(expected = "column 3 is out of range 1..=2 on line 2")]
+fn lines_byte_panics_past_eof_line_end() {
+    Lines::new("ab\ncd").byte(2, 3);
 }

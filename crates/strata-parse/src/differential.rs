@@ -897,10 +897,23 @@ fn explore() {
     }
 }
 
-fn soak_config() -> ProptestConfig {
+fn parse_seed(var: Result<String, std::env::VarError>) -> u64 {
+    match var {
+        Ok(v) => v
+            .parse()
+            .unwrap_or_else(|e| panic!("PROPTEST_RNG_SEED={v:?} is not a u64 seed: {e}")),
+        Err(std::env::VarError::NotPresent) => {
+            panic!("PROPTEST_RNG_SEED must be set to a u64 seed")
+        }
+        Err(e) => panic!("PROPTEST_RNG_SEED is not a u64 seed: {e}"),
+    }
+}
+
+fn soak_config(seed: u64) -> ProptestConfig {
     ProptestConfig {
         cases: cases(),
         failure_persistence: None,
+        rng_seed: proptest::test_runner::RngSeed::Fixed(seed),
         ..ProptestConfig::default()
     }
 }
@@ -1375,6 +1388,7 @@ impl Disagreements {
 }
 
 fn collect_disagreements(
+    seed: u64,
     strategy: impl Strategy<Value = String>,
     unrecognised: impl Fn(&str) -> bool,
 ) -> Disagreements {
@@ -1383,7 +1397,7 @@ fn collect_disagreements(
         total: 0,
         groups: BTreeMap::new(),
     });
-    let mut runner = proptest::test_runner::TestRunner::new(soak_config());
+    let mut runner = proptest::test_runner::TestRunner::new(soak_config(seed));
     runner
         .run(&strategy, |text| {
             let mut found = found.borrow_mut();
@@ -1399,9 +1413,9 @@ fn collect_disagreements(
     found.into_inner()
 }
 
-fn gate(name: &str, requested: u32, found: &Disagreements) -> String {
+fn gate(name: &str, requested: u32, seed: u64, found: &Disagreements) -> String {
     let mut report = format!(
-        "{name}: {} cases run of {requested} requested, {} unrecognised texts in {} signatures\n",
+        "{name} (seed {seed}): {} cases run of {requested} requested, {} unrecognised texts in {} signatures\n",
         found.ran,
         found.total,
         found.groups.len()
@@ -1421,21 +1435,23 @@ fn gate(name: &str, requested: u32, found: &Disagreements) -> String {
     report
 }
 
-fn soak_gate(name: &str, strategy: impl Strategy<Value = String>) -> String {
-    let found = collect_disagreements(strategy, |text| pulldown_mismatch(text).is_some());
-    gate(name, cases(), &found)
+fn soak_gate(name: &str, seed: u64, strategy: impl Strategy<Value = String>) -> String {
+    let found = collect_disagreements(seed, strategy, |text| pulldown_mismatch(text).is_some());
+    gate(name, cases(), seed, &found)
 }
 
 #[test]
 #[ignore = "the pulldown soak gate; run in release with STRATA_CASES and PROPTEST_RNG_SEED"]
 fn soak_gate_collects_every_unrecognised_disagreement_on_container_mixes() {
-    print!("{}", soak_gate("container mixes", container_mix()));
+    let seed = parse_seed(std::env::var("PROPTEST_RNG_SEED"));
+    print!("{}", soak_gate("container mixes", seed, container_mix()));
 }
 
 #[test]
 #[ignore = "the pulldown soak gate; run in release with STRATA_CASES and PROPTEST_RNG_SEED"]
 fn soak_gate_collects_every_unrecognised_disagreement_on_fragments() {
-    print!("{}", soak_gate("fragments", fragments()));
+    let seed = parse_seed(std::env::var("PROPTEST_RNG_SEED"));
+    print!("{}", soak_gate("fragments", seed, fragments()));
 }
 
 #[test]
@@ -1470,10 +1486,55 @@ fn a_non_unicode_case_count_fails_loudly() {
 }
 
 #[test]
+fn a_valid_gate_seed_parses_as_u64() {
+    assert_eq!(parse_seed(Ok("0".to_owned())), 0);
+    assert_eq!(parse_seed(Ok("20261202".to_owned())), 20_261_202);
+    assert_eq!(parse_seed(Ok(u64::MAX.to_string())), u64::MAX);
+}
+
+#[test]
+#[should_panic(expected = "PROPTEST_RNG_SEED must be set to a u64 seed")]
+fn an_unset_gate_seed_fails_loudly() {
+    parse_seed(Err(std::env::VarError::NotPresent));
+}
+
+#[test]
+#[should_panic(expected = "PROPTEST_RNG_SEED=\"2026-12-02\" is not a u64 seed")]
+fn a_dashed_gate_seed_fails_loudly() {
+    parse_seed(Ok("2026-12-02".to_owned()));
+}
+
+#[test]
+#[should_panic(expected = "PROPTEST_RNG_SEED=\"\" is not a u64 seed")]
+fn an_empty_gate_seed_fails_loudly() {
+    parse_seed(Ok(String::new()));
+}
+
+#[test]
+#[should_panic(expected = "PROPTEST_RNG_SEED=\"18446744073709551616\" is not a u64 seed")]
+fn a_gate_seed_beyond_u64_fails_loudly() {
+    parse_seed(Ok("18446744073709551616".to_owned()));
+}
+
+#[test]
+#[should_panic(expected = "PROPTEST_RNG_SEED is not a u64 seed")]
+fn a_non_unicode_gate_seed_fails_loudly() {
+    parse_seed(Err(std::env::VarError::NotUnicode("x".into())));
+}
+
+#[test]
 fn the_soak_runner_runs_exactly_the_requested_cases_without_persistence() {
-    assert_eq!(soak_config().cases, cases());
-    assert!(soak_config().failure_persistence.is_none());
-    let found = collect_disagreements(Just("a\n".to_owned()), |text| {
+    assert_eq!(soak_config(42).cases, cases());
+    assert!(soak_config(42).failure_persistence.is_none());
+    assert_eq!(
+        soak_config(42).rng_seed,
+        proptest::test_runner::RngSeed::Fixed(42)
+    );
+    assert_eq!(
+        soak_config(43).rng_seed,
+        proptest::test_runner::RngSeed::Fixed(43)
+    );
+    let found = collect_disagreements(42, Just("a\n".to_owned()), |text| {
         pulldown_mismatch(text).is_some()
     });
     assert_eq!(
@@ -1489,9 +1550,9 @@ fn the_soak_runner_runs_exactly_the_requested_cases_without_persistence() {
 #[test]
 fn the_soak_gate_reports_every_requested_case_run_on_agreeing_text() {
     assert_eq!(
-        soak_gate("probe", Just("a\n".to_owned())),
+        soak_gate("probe", 20_261_202, Just("a\n".to_owned())),
         format!(
-            "probe: {0} cases run of {0} requested, 0 unrecognised texts in 0 signatures\n",
+            "probe (seed 20261202): {0} cases run of {0} requested, 0 unrecognised texts in 0 signatures\n",
             cases()
         )
     );
@@ -1501,6 +1562,7 @@ fn the_soak_gate_reports_every_requested_case_run_on_agreeing_text() {
 fn the_collector_counts_every_unrecognised_text_and_keeps_the_shortest_example() {
     let flagged = std::cell::Cell::new(0);
     let found = collect_disagreements(
+        20_261_202,
         prop::sample::select(vec![
             "> xx\n".to_owned(),
             "> x\n".to_owned(),
@@ -1522,6 +1584,16 @@ fn the_collector_counts_every_unrecognised_text_and_keeps_the_shortest_example()
             (flagged.get(), "> x\n".to_owned())
         )])
     );
+    let again = collect_disagreements(
+        20_261_202,
+        prop::sample::select(vec![
+            "> xx\n".to_owned(),
+            "> x\n".to_owned(),
+            "a\n".to_owned(),
+        ]),
+        |text| text.starts_with('>'),
+    );
+    assert_eq!(again, found);
 }
 
 #[test]
@@ -1558,14 +1630,14 @@ fn the_gate_passes_with_every_case_run_and_nothing_unrecognised() {
         groups: BTreeMap::new(),
     };
     assert_eq!(
-        gate("probe", 7, &found),
-        "probe: 7 cases run of 7 requested, 0 unrecognised texts in 0 signatures\n"
+        gate("probe", 7, 20_261_202, &found),
+        "probe (seed 20261202): 7 cases run of 7 requested, 0 unrecognised texts in 0 signatures\n"
     );
 }
 
 #[test]
 #[should_panic(
-    expected = "probe: 7 cases run of 7 requested, 2 unrecognised texts in 1 signatures\n  2 x sig\n    e.g. \"> - a\\n\"\n    ours BlockQuote[List(b)[item[Paragraph]]]\n    pulldown BlockQuote[List(b)[item[Paragraph]]]\n"
+    expected = "probe (seed 20261202): 7 cases run of 7 requested, 2 unrecognised texts in 1 signatures\n  2 x sig\n    e.g. \"> - a\\n\"\n    ours BlockQuote[List(b)[item[Paragraph]]]\n    pulldown BlockQuote[List(b)[item[Paragraph]]]\n"
 )]
 fn the_gate_fails_with_the_report_on_an_unrecognised_text() {
     let found = Disagreements {
@@ -1573,12 +1645,12 @@ fn the_gate_fails_with_the_report_on_an_unrecognised_text() {
         total: 2,
         groups: BTreeMap::from([("sig".to_owned(), (2, "> - a\n".to_owned()))]),
     };
-    gate("probe", 7, &found);
+    gate("probe", 7, 20_261_202, &found);
 }
 
 #[test]
 #[should_panic(
-    expected = "probe: 6 cases run of 7 requested, 0 unrecognised texts in 0 signatures"
+    expected = "probe (seed 20261202): 6 cases run of 7 requested, 0 unrecognised texts in 0 signatures"
 )]
 fn the_gate_fails_when_fewer_cases_ran_than_requested() {
     let found = Disagreements {
@@ -1586,18 +1658,18 @@ fn the_gate_fails_when_fewer_cases_ran_than_requested() {
         total: 0,
         groups: BTreeMap::new(),
     };
-    gate("probe", 7, &found);
+    gate("probe", 7, 20_261_202, &found);
 }
 
 #[test]
-#[should_panic(expected = "probe: 8 cases run of 7 requested")]
+#[should_panic(expected = "probe (seed 20261202): 8 cases run of 7 requested")]
 fn the_gate_fails_when_more_cases_ran_than_requested() {
     let found = Disagreements {
         ran: 8,
         total: 0,
         groups: BTreeMap::new(),
     };
-    gate("probe", 7, &found);
+    gate("probe", 7, 20_261_202, &found);
 }
 
 proptest! {

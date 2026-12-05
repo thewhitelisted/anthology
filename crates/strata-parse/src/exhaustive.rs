@@ -149,11 +149,18 @@ fn sequences(len: usize, first: usize) -> impl Iterator<Item = Vec<usize>> {
     })
 }
 
+fn parse_env_usize(name: &str, var: Result<String, std::env::VarError>, default: usize) -> usize {
+    match var {
+        Err(std::env::VarError::NotPresent) => default,
+        Ok(v) => v
+            .parse()
+            .unwrap_or_else(|e| panic!("{name}={v:?} is not a usize: {e}")),
+        Err(e) => panic!("{name} is not a usize: {e}"),
+    }
+}
+
 fn env_usize(name: &str, default: usize) -> usize {
-    std::env::var(name)
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(default)
+    parse_env_usize(name, std::env::var(name), default)
 }
 
 fn run(max_lines: usize, max_reparse_lines: usize) -> Tally {
@@ -990,4 +997,44 @@ fn every_triaged_case_keeps_its_verdict() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn env_usize_returns_default_when_unset_and_parses_valid_values() {
+    assert_eq!(
+        parse_env_usize(
+            "STRATA_GATE_B_LINES",
+            Err(std::env::VarError::NotPresent),
+            4
+        ),
+        4
+    );
+    assert_eq!(
+        parse_env_usize("STRATA_GATE_B_CHUNK", Ok("200000".to_owned()), 1),
+        200_000
+    );
+    assert_eq!(parse_env_usize("STRATA_THREADS", Ok("0".to_owned()), 4), 0);
+    assert_eq!(env_usize("STRATA_TEST_UNSET_ENV_USIZE", 42), 42);
+}
+
+#[test]
+#[should_panic(expected = "STRATA_GATE_B_LINES=\"5x\" is not a usize")]
+fn env_usize_panics_on_unparseable_value() {
+    parse_env_usize("STRATA_GATE_B_LINES", Ok("5x".to_owned()), 4);
+}
+
+#[test]
+#[should_panic(expected = "STRATA_GATE_B_CHUNK=\"\" is not a usize")]
+fn env_usize_panics_on_empty_value() {
+    parse_env_usize("STRATA_GATE_B_CHUNK", Ok(String::new()), 200_000);
+}
+
+#[test]
+#[should_panic(expected = "STRATA_THREADS is not a usize")]
+fn env_usize_panics_on_non_unicode_value() {
+    parse_env_usize(
+        "STRATA_THREADS",
+        Err(std::env::VarError::NotUnicode("x".into())),
+        4,
+    );
 }
