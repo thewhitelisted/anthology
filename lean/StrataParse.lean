@@ -20,5 +20,7 @@ import StrataParse.LineIndex
 import StrataParse.GateAWrong
 import StrataParse.Ranges
 import StrataParse.RangesWrong
+import StrataParse.Corr
+import StrataParse.BldCorr
 import StrataParse.Cover
 import StrataParse.CoverWrong

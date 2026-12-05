@@ -1,5 +1,6 @@
 import StrataParse.Blocks
 import StrataParse.Ranges
+import StrataParse.BldCorr
 
 namespace StrataParse.Model
 
@@ -102,10 +103,6 @@ def paraTexts (lines : List (List Char)) (k J : Nat) : List (List Char) :=
   (List.range (J + 1 - k)).map fun i => restOf (textOf lines (k + i))
 
 def defsCount (lines : List (List Char)) (k J : Nat) : Nat := definitionLines (paraTexts lines k J)
-
-def ordered : ListKind → Bool
-  | .bullet _ => false
-  | .ordered _ => true
 
 def KindRule (lines : List (List Char)) : Tag → Nat → Nat → Prop
   | .quote, k, k' => Run lines .quote k k'
