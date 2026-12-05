@@ -232,9 +232,115 @@ instance (lines : List (List Char)) (ts : List Tree) : Decidable (ContainersAt l
 
 def ContainerRules (B : Builder) : Prop := ∀ lines, ContainersAt lines (B lines)
 
+def leafTop : Leaf → Top
+  | .none => .none
+  | .para _ => .para
+  | .fence _ _ _ => .fence
+  | .math => .math
+  | .html _ => .html
+  | .indented => .indented
+  | .limit => .limit
+
+def topAt (st : State) (p : Nat) : Top :=
+  match st.containers.drop p with
+  | .quote :: _ => .quote
+  | .list k :: _ => .list k
+  | .item _ _ :: _ => .item
+  | [] => if st.containers.length = p then leafTop st.leaf else .none
+
+def RunAt (lines : List (List Char)) (p : Nat) (x : Top) (k J : Nat) : Prop :=
+  k ≤ J ∧ J < lines.length ∧ (∀ j < J + 1, k ≤ j → topAt (stateAfter lines j) p = x) ∧
+    (∀ j < J + 1, k < j → p ≤ kept lines j) ∧
+    (k = 0 ∨ kept lines k < p ∨ topAt (stateAfter lines (k - 1)) p ≠ x) ∧
+    (J + 1 = lines.length ∨ kept lines (J + 1) < p ∨ topAt (stateAfter lines (J + 1)) p ≠ x)
+
+instance (lines : List (List Char)) (p : Nat) (x : Top) (k J : Nat) : Decidable (RunAt lines p x k J) := by
+  unfold RunAt; infer_instance
+
+def curAt (lines : List (List Char)) (p j : Nat) : Cur × Nat :=
+  matchContainers (textOf lines j) ((stateBefore lines j).containers.take p) ⟨0, 0, false⟩ 0
+
+def restAt (lines : List (List Char)) (p j : Nat) : List Char :=
+  (textOf lines j).drop (nonspace (textOf lines j) (curAt lines p j).1).1
+
+def underlineAt (lines : List (List Char)) (p j : Nat) : Prop :=
+  (curAt lines p j).2 = p ∧ indentOf (textOf lines j) (curAt lines p j).1 ≤ 3 ∧ isSetext (restAt lines p j) = true
+
+instance (lines : List (List Char)) (p j : Nat) : Decidable (underlineAt lines p j) := by
+  unfold underlineAt; infer_instance
+
+def paraSlice (b : List Char) : Event → Option (List Char)
+  | .para p q => some ((b.drop p).take (q - p))
+  | .paraLine p q => some ((b.drop p).take (q - p))
+  | _ => none
+
+def paraTextsAt (lines : List (List Char)) (k J : Nat) : List (List Char) :=
+  (List.range (J + 1 - k)).map fun i => ((eventsAt lines (k + i)).findSome? (paraSlice (textOf lines (k + i)))).getD []
+
+def defsAt (lines : List (List Char)) (k J : Nat) : Nat := definitionLines (paraTextsAt lines k J)
+
+def endAt (lines : List (List Char)) (p J : Nat) : Nat :=
+  if J + 1 < lines.length ∧ p ≤ kept lines (J + 1) then J + 1 else J
+
+def htmlOneLine (s : List Char) : Prop :=
+  match htmlStartAt s 0 true with
+  | some h => h.endsOn s = true
+  | none => False
+
+instance (s : List Char) : Decidable (htmlOneLine s) := by
+  unfold htmlOneLine
+  cases htmlStartAt s 0 true <;> infer_instance
+
+def LeafKind (lines : List (List Char)) (p : Nat) (s : List Char) : Tag → Nat → Nat → Prop
+  | .para, k, k' =>
+    ∃ k₀ < lines.length, RunAt lines p .para k₀ k' ∧ defsAt lines k₀ k' < k' + 1 - k₀ ∧
+      k = k₀ + defsAt lines k₀ k' ∧ ¬ (k' + 1 < lines.length ∧ underlineAt lines p (k' + 1))
+  | .defs, k, k' =>
+    ∃ J < lines.length, RunAt lines p .para k J ∧ 0 < defsAt lines k J ∧ k' + 1 = k + defsAt lines k J ∧ k' ≤ J
+  | .heading level, k, k' =>
+    (k = k' ∧ isAtx s = true ∧ runOf s '#' = level) ∨
+      (∃ k₀ < k', RunAt lines p .para k₀ (k' - 1) ∧ defsAt lines k₀ (k' - 1) < k' - k₀ ∧
+        k = k₀ + defsAt lines k₀ (k' - 1) ∧ underlineAt lines p k' ∧ setextLevel (restAt lines p k') = level)
+  | .rule, k, k' => k = k' ∧ isThematic s = true
+  | .fence, k, k' => ∃ J < lines.length, RunAt lines p .fence k J ∧ k' = endAt lines p J
+  | .indented, k, k' =>
+    ∃ J < lines.length, RunAt lines p .indented k J ∧ k' ≤ J ∧ contentAt lines p k' = true ∧
+      ∀ j < J + 1, k' < j → contentAt lines p j = false
+  | .math closed, k, k' =>
+    (k = k' ∧ mathOpen s 0 = some .closed ∧ closed = true) ∨
+      (∃ J < lines.length, RunAt lines p .math k J ∧ k' = endAt lines p J ∧
+        closed = decide (J + 1 < lines.length ∧ p ≤ kept lines (J + 1)))
+  | .html, k, k' =>
+    (k = k' ∧ htmlOneLine s) ∨
+      (∃ J < lines.length, RunAt lines p .html k J ∧
+        k' = if J + 1 < lines.length ∧ p ≤ kept lines (J + 1) ∧ contentAt lines p (J + 1) = true then J + 1 else J)
+  | .limit, k, k' => ∃ J < lines.length, RunAt lines p .limit k J ∧ k' = J
+  | .quote, _, _ => False
+  | .list _, _, _ => False
+  | .item, _, _ => False
+
+instance (lines : List (List Char)) (p : Nat) (s : List Char) (t : Tag) (k k' : Nat) :
+    Decidable (LeafKind lines p s t k k') := by
+  cases t <;> dsimp only [LeafKind] <;> infer_instance
+
+def LeafRule (lines : List (List Char)) (t : Tree) (p : Nat) : Prop :=
+  ∃ k < lines.length, ∃ k' < lines.length, k ≤ k' ∧ lineStart lines k ≤ t.start ∧ t.start < lineEnd lines k ∧
+    t.stop = lineEnd lines k' ∧ LeafKind lines p ((textOf lines k).drop (t.start - lineStart lines k)) t.tag k k'
+
+instance (lines : List (List Char)) (t : Tree) (p : Nat) : Decidable (LeafRule lines t p) := by
+  unfold LeafRule; infer_instance
+
+def LeavesAt (lines : List (List Char)) (ts : List Tree) : Prop :=
+  ∀ q ∈ forestDepths 0 ts, 0 < q.2 → isContainer q.1.tag = false → LeafRule lines q.1 q.2
+
+instance (lines : List (List Char)) (ts : List Tree) : Decidable (LeavesAt lines ts) := by
+  unfold LeavesAt; infer_instance
+
+def LeafRules (B : Builder) : Prop := ∀ lines, LeavesAt lines (B lines)
+
 def T2bAt (B : Builder) (lines : List (List Char)) : Prop :=
   (∀ t ∈ B lines, t.start ≤ t.stop) ∧ (∀ t ∈ B lines, AlignedAt lines t) ∧ CoveredAt B lines ∧
-    (∀ t ∈ B lines, KindAt lines t) ∧ ContainersAt lines (B lines)
+    (∀ t ∈ B lines, KindAt lines t) ∧ ContainersAt lines (B lines) ∧ LeavesAt lines (B lines)
 
 instance (B : Builder) (lines : List (List Char)) : Decidable (T2bAt B lines) := by
   unfold T2bAt; infer_instance
@@ -251,6 +357,10 @@ theorem t2b_kind_rules : KindRules build := by
 
 set_option warningAsError false in
 theorem t2b_container_rules : ContainerRules build := by
+  sorry
+
+set_option warningAsError false in
+theorem t2b_leaf_rules : LeafRules build := by
   sorry
 
 set_option warningAsError false in
