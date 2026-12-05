@@ -201,8 +201,19 @@ def actOn (checkDue checkDefer : Bool) (tasks : List Task) (today : Date) (loc :
   | some t =>
     if t.status ≠ .open_ then .refused .notOnAgenda else applyAction checkDue checkDefer today t a
 
+structure Edit where
+  start : Nat
+  oldLen : Nat
+  newLen : Nat
+deriving DecidableEq, Repr
+
+def Edit.remap (e : Edit) (o : Nat) : Option Nat :=
+  if o ≤ e.start then some o
+  else if o < e.start + e.oldLen then none
+  else some (o + e.newLen - e.oldLen)
+
 inductive Outcome where
-  | ok (path : Nat) (tasks : List Task)
+  | ok (path : Nat) (tasks : List Task) (edit : Edit)
   | fail
 deriving Repr
 
@@ -220,8 +231,32 @@ def Op.isFileOrDate : Op → Bool
 
 structure Pending where
   id : Nat
-  row : Task
+  loc : Loc
+  action : Action
+  today : Date
 deriving DecidableEq, Repr
+
+def replayOne (p : Pending) (t : Task) : Task :=
+  if t.status ≠ .open_ then t
+  else
+    match applyAction true true p.today t p.action with
+    | .updated t' => t'
+    | .refused _ => t
+
+def replayAt (ps : List Pending) (l : Loc) (x : Task) : Task :=
+  ps.foldl (fun acc p => if p.loc = l then replayOne p acc else acc) x
+
+def remapPending (f : Nat) (e : Edit) (ts : List Task) (p : Pending) : Option Pending :=
+  if p.loc.path ≠ f then some p
+  else
+    match e.remap p.loc.offset with
+    | none => none
+    | some o => if ts.any (fun x => x.loc == ⟨f, o⟩) then some { p with loc := ⟨f, o⟩ } else none
+
+def dropFrom (ps : List Pending) (k : Nat) : List Pending :=
+  match ps.find? (fun p => p.id == k) with
+  | none => ps
+  | some p => ps.filter (fun q => !(q.loc == p.loc && decide (k ≤ q.id)))
 
 structure State where
   disk : List Task
@@ -229,23 +264,29 @@ structure State where
   pending : List Pending
   nextId : Nat
 
-def State.display (s : State) : List Task := s.pending.foldl (fun ts p => replaceLoc ts p.row) s.disk
+def State.display (s : State) : List Task := s.disk.map (fun x => replayAt s.pending x.loc x)
 
 def State.applyFile (s : State) (f : Nat) (ts : List Task) : State :=
   { s with
     disk := s.disk.filter (fun x => x.loc.path != f) ++ ts
-    pending := s.pending.filter (fun p => p.row.loc.path != f) }
+    pending := s.pending.filter (fun p => p.loc.path != f) }
+
+def State.applyOwn (s : State) (f : Nat) (ts : List Task) (e : Edit) : State :=
+  { s with
+    disk := s.disk.filter (fun x => x.loc.path != f) ++ ts
+    pending := s.pending.filterMap (remapPending f e ts) }
 
 def specStep (s : State) : Op → State
   | .file f ts => s.applyFile f ts
   | .date d => { s with today := d }
   | .act loc a =>
     match actOn true true s.display s.today loc a with
-    | .updated t => { s with pending := s.pending ++ [⟨s.nextId, t⟩], nextId := s.nextId + 1 }
+    | .updated _ =>
+      { s with pending := s.pending ++ [⟨s.nextId, loc, a, s.today⟩], nextId := s.nextId + 1 }
     | .refused _ => s
-  | .resolve k .fail => { s with pending := s.pending.filter (fun p => p.id != k) }
-  | .resolve k (.ok f ts) =>
-    ({ s with pending := s.pending.filter (fun p => p.id != k) } : State).applyFile f ts
+  | .resolve k .fail => { s with pending := dropFrom s.pending k }
+  | .resolve k (.ok f ts e) =>
+    ({ s with pending := s.pending.filter (fun p => p.id != k) } : State).applyOwn f ts e
 
 def initState (tasks : List Task) (today : Date) : State := ⟨tasks, today, [], 0⟩
 
@@ -258,7 +299,7 @@ def fileWF (f : Nat) (ts : List Task) : Bool := ts.all (fun x => x.loc.path == f
 
 def opWF : Op → Bool
   | .file f ts => fileWF f ts
-  | .resolve _ (.ok f ts) => fileWF f ts
+  | .resolve _ (.ok f ts _) => fileWF f ts
   | _ => true
 
 def wf (tasks : List Task) (ops : List Op) : Bool := nodupLocs tasks && ops.all opWF
@@ -276,9 +317,16 @@ deriving DecidableEq, Repr
 
 inductive Revert where
   | truth
-  | prior
   | keep
   | storeOnly
+  | laterOverlay
+  | dropOnly
+deriving DecidableEq, Repr
+
+inductive Success where
+  | remap
+  | dropAll
+  | stale
 deriving DecidableEq, Repr
 
 structure Config where
@@ -292,6 +340,8 @@ structure Config where
   checkDefer : Bool := true
   rowErasesOld : Bool := true
   reparse : Bool := true
+  success : Success := .remap
+  externalKeeps : Bool := false
 deriving DecidableEq, Repr
 
 def Config.upcomingKey (cfg : Config) (t : Task) : List Int :=
@@ -299,11 +349,13 @@ def Config.upcomingKey (cfg : Config) (t : Task) : List Int :=
   | .dateFirst => StrataAgenda.upcomingKey t
   | .rankFirst => rankKey t ++ dateKey (t.placement.getD noDate) ++ locKey t.loc
 
-structure PendingRow where
-  id : Nat
-  prior : Task
-  row : Task
+structure Writes where
+  actions : List Pending
+  base : List Task
 deriving DecidableEq, Repr
+
+def Writes.baseRow (w : Writes) (l : Loc) (d : Task) : Task :=
+  (w.base.find? (fun x => x.loc == l)).getD d
 
 structure Index where
   today : Date
@@ -320,11 +372,11 @@ structure Index where
   upcomingFlagged : Nat
   inboxFlagged : Nat
   dueAux : List Task
-  pending : List PendingRow
+  pending : Writes
   nextId : Nat
 
 def Index.empty (today : Date) : Index :=
-  ⟨today, [], [], [], [], [], [], [], [], 0, 0, 0, 0, [], [], 0⟩
+  ⟨today, [], [], [], [], [], [], [], [], 0, 0, 0, 0, [], ⟨[], []⟩, 0⟩
 
 def Index.todaySet (i : Index) : Priority → List Task
   | .high => i.todayHigh
@@ -391,16 +443,21 @@ def Index.removeTask (i : Index) (t : Task) : Index :=
   let i := i.unplaceSection t
   if hasAux t then { i with dueAux := eraseLoc t.loc i.dueAux } else i
 
-def Index.applyFile (cfg : Config) (i : Index) (f : Nat) (new : List Task) : Index :=
+def Index.applyRows (cfg : Config) (i : Index) (f : Nat) (new : List Task) : Index :=
   let old := i.store.filter (fun x => x.loc.path == f)
   let removed := old.filter (fun x => !new.contains x)
   let added := new.filter (fun x => !old.contains x)
   let i := if cfg.eraseRemoved then removed.foldl Index.removeTask i else i
   let i := added.foldl (Index.addTask cfg) i
-  { i with
-    store := i.store.filter (fun x => x.loc.path != f) ++ new
-    pending :=
-      if cfg.revert = .prior then i.pending else i.pending.filter (fun p => p.row.loc.path != f) }
+  { i with store := i.store.filter (fun x => x.loc.path != f) ++ new }
+
+def Index.applyFile (cfg : Config) (i : Index) (f : Nat) (ts : List Task) : Index :=
+  if cfg.externalKeeps then
+    i.applyRows cfg f (ts.map (fun x => replayAt i.pending.actions x.loc x))
+  else
+    { i.applyRows cfg f ts with
+      pending := ⟨i.pending.actions.filter (fun p => p.loc.path != f),
+        i.pending.base.filter (fun x => x.loc.path != f)⟩ }
 
 def dueHit (cfg : Config) (lo hi : Date) (t : Task) : Bool :=
   match t.due with
@@ -457,32 +514,57 @@ def Index.optimistic (cfg : Config) (i : Index) (loc : Loc) (a : Action) : Write
       match applyAction cfg.checkDue cfg.checkDefer i.today t a with
       | .refused r => .refused r
       | .updated t' =>
-        let prior := ((i.pending.find? (fun p => p.row.loc == loc)).map (·.prior)).getD t
+        let base := if i.pending.actions.any (fun p => p.loc == loc) then i.pending.base
+          else t :: i.pending.base
         .applied { i.replaceRow cfg t t' with
-                   pending := i.pending ++ [⟨i.nextId, prior, t'⟩], nextId := i.nextId + 1 }
+                   pending := ⟨i.pending.actions ++ [⟨i.nextId, loc, a, i.today⟩], base⟩,
+                   nextId := i.nextId + 1 }
           i.nextId
 
-def target (ps : List PendingRow) (loc : Loc) (prior : Task) : Task :=
-  ps.foldl (fun acc p => if p.row.loc = loc then p.row else acc) prior
+def Index.reshow (cfg : Config) (i : Index) (acts : List Pending) (l : Loc) : Index :=
+  let i' := { i with pending := { i.pending with actions := acts } }
+  match i.store.find? (fun x => x.loc == l) with
+  | none => i'
+  | some cur => i'.replaceRow cfg cur (replayAt acts l (i.pending.baseRow l cur))
 
 def Index.fail (cfg : Config) (i : Index) (k : Nat) : Index :=
-  match i.pending.find? (fun p => p.id == k) with
+  match i.pending.actions.find? (fun p => p.id == k) with
   | none => i
   | some p =>
-    let rest := i.pending.filter (fun q => q.id != k)
-    let i := { i with pending := rest }
-    match i.store.find? (fun x => x.loc == p.row.loc) with
-    | none => i
-    | some cur =>
-      match cfg.revert with
-      | .truth => i.replaceRow cfg cur (target rest p.row.loc p.prior)
-      | .prior => i.replaceRow cfg cur p.prior
-      | .keep => i
-      | .storeOnly => { i with store := replaceLoc i.store (target rest p.row.loc p.prior) }
+    let rest := i.pending.actions.filter (fun q => q.id != k)
+    match cfg.revert with
+    | .truth => i.reshow cfg (dropFrom i.pending.actions k) p.loc
+    | .dropOnly => i.reshow cfg rest p.loc
+    | .laterOverlay =>
+      if rest.any (fun q => q.loc == p.loc && decide (k < q.id)) then
+        { i with pending := { i.pending with actions := rest } }
+      else i.reshow cfg rest p.loc
+    | .keep => { i with pending := { i.pending with actions := dropFrom i.pending.actions k } }
+    | .storeOnly =>
+      let acts := dropFrom i.pending.actions k
+      match i.store.find? (fun x => x.loc == p.loc) with
+      | none => { i with pending := { i.pending with actions := acts } }
+      | some cur =>
+        { i with pending := { i.pending with actions := acts },
+                 store := replaceLoc i.store (replayAt acts p.loc (i.pending.baseRow p.loc cur)) }
 
-def Index.succeed (cfg : Config) (i : Index) (k f : Nat) (ts : List Task) : Index :=
-  if cfg.reparse then (i.fail cfg k).applyFile cfg f ts
-  else { i with pending := i.pending.filter (fun q => q.id != k) }
+def Index.dropOne (cfg : Config) (i : Index) (k : Nat) : Index :=
+  match i.pending.actions.find? (fun p => p.id == k) with
+  | none => i
+  | some p => i.reshow cfg (i.pending.actions.filter (fun q => q.id != k)) p.loc
+
+def Index.applyOwn (cfg : Config) (i : Index) (f : Nat) (ts : List Task) (e : Edit) : Index :=
+  let acts := match cfg.success with
+    | .remap => i.pending.actions.filterMap (remapPending f e ts)
+    | .dropAll => i.pending.actions.filter (fun p => p.loc.path != f)
+    | .stale =>
+      i.pending.actions.filter (fun p => p.loc.path != f || ts.any (fun x => x.loc == p.loc))
+  { i.applyRows cfg f (ts.map (fun x => replayAt acts x.loc x)) with
+    pending := ⟨acts, i.pending.base.filter (fun x => x.loc.path != f) ++ ts⟩ }
+
+def Index.succeed (cfg : Config) (i : Index) (k f : Nat) (ts : List Task) (e : Edit) : Index :=
+  if cfg.reparse then (i.dropOne cfg k).applyOwn cfg f ts e
+  else { i with pending := { i.pending with actions := i.pending.actions.filter (fun q => q.id != k) } }
 
 def build (cfg : Config) (tasks : List Task) (today : Date) : Index :=
   { tasks.foldl (Index.addTask cfg) (Index.empty today) with store := tasks }
@@ -495,7 +577,7 @@ def Index.step (cfg : Config) (i : Index) : Op → Index
     | .refused _ => i
     | .applied i' _ => i'
   | .resolve k .fail => i.fail cfg k
-  | .resolve k (.ok f ts) => i.succeed cfg k f ts
+  | .resolve k (.ok f ts e) => i.succeed cfg k f ts e
 
 def run (cfg : Config) (tasks : List Task) (today : Date) (ops : List Op) : Index :=
   ops.foldl (Index.step cfg) (build cfg tasks today)

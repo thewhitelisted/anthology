@@ -133,8 +133,9 @@ def parseOp (s : String) : Option Op :=
   | ["D", d] => do pure (.date (← parseDate d))
   | ["A", loc, a] => do pure (.act (← parseLoc loc) (← parseAction a))
   | ["K", k] => do pure (.resolve (← k.toNat?) .fail)
-  | "S" :: k :: path :: tasks => do
-    pure (.resolve (← k.toNat?) (.ok (← path.toNat?) (← tasks.mapM parseTask)))
+  | "S" :: k :: start :: oldLen :: newLen :: path :: tasks => do
+    pure (.resolve (← k.toNat?) (.ok (← path.toNat?) (← tasks.mapM parseTask)
+      ⟨← start.toNat?, ← oldLen.toNat?, ← newLen.toNat?⟩))
   | _ => none
 
 def showRefusal : Refusal → String

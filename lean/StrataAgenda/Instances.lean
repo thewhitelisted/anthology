@@ -27,7 +27,18 @@ theorem bounded_index_matches_spec_on_wrong_model_inputs :
       indexMatchesSpec {} small dec5
         [.act schedToday.loc .done,
          .resolve 0 (.ok 1 [{ schedToday with status := .done }, weekly, overMed, inboxFlagged,
-           dueTodayShifted])] = true := by
+           dueTodayShifted] ⟨20, 5, 6⟩)] = true ∧
+      indexMatchesSpec {} small dec5
+        [.act schedToday.loc .deferDay, .act schedToday.loc .deferDay, .resolve 0 .fail] = true ∧
+      indexMatchesSpec {} [rowA, rowB] dec5
+        [.act rowA.loc .done, .act rowB.loc .done,
+         .resolve 0 (.ok 3 [rowADone, rowB] (sameSize 0)), .resolve 1 .fail] = true ∧
+      indexMatchesSpec {} [inboxA, rowB] dec5
+        [.act inboxA.loc (.defer (d 2026 12 8)), .act rowB.loc .done,
+         .resolve 0 (.ok 3 [inboxADeferred, rowBShifted] insertSched), .resolve 1 .fail] = true ∧
+      indexMatchesSpec {} [inboxA, rowB] dec5
+        [.act rowB.loc .done,
+         .resolve 7 (.ok 3 [{ inboxA with loc := ⟨3, 20⟩ }, rowBShifted] insertSched)] = true := by
   decide +kernel
 
 end StrataAgenda.Examples

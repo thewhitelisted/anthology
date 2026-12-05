@@ -8,7 +8,7 @@ use thiserror::Error;
 
 use crate::agenda::{PathOrder, Priority, SectionKind, TaskState, priority_rank, section_kind};
 use crate::dates::RepeatRule;
-use crate::repeat::{TaskDates, advance};
+use crate::repeat::{AdvanceError, TaskDates, advance, in_canonical_range};
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct PathEntry {
@@ -30,6 +30,23 @@ impl VaultPath {
 
     pub fn path(&self) -> &Path {
         &self.0.path
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TaskDate(Date);
+
+impl TaskDate {
+    pub fn new(date: Date) -> Result<TaskDate, IndexError> {
+        if in_canonical_range(date) {
+            Ok(TaskDate(date))
+        } else {
+            Err(IndexError::DateOutOfRange(date))
+        }
+    }
+
+    pub fn get(self) -> Date {
+        self.0
     }
 }
 
@@ -63,7 +80,7 @@ impl Row {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Done,
-    Defer(Date),
+    Defer(TaskDate),
     DeferOneDay,
     Cancel,
     RemoveInvalidToken,
@@ -88,20 +105,47 @@ pub enum IndexError {
     DuplicateLoc(Loc),
     #[error("a task at {task} was given for the file {file}", task = .task.path().display(), file = .file.path().display())]
     WrongPath { file: VaultPath, task: VaultPath },
+    #[error("{0} is before 0000-01-01")]
+    DateOutOfRange(Date),
+    #[error("the task at {offset} in {path} has a date before 0000-01-01", path = .0.path.path().display(), offset = .0.byte_offset)]
+    RowDateOutOfRange(Loc),
 }
 
-pub fn apply_action(row: &Row, action: Action, today: Date) -> Result<Row, Refusal> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Edit {
+    pub start: usize,
+    pub old_len: usize,
+    pub new_len: usize,
+}
+
+impl Edit {
+    pub fn remap(&self, offset: usize) -> Option<usize> {
+        if offset <= self.start {
+            Some(offset)
+        } else if offset - self.start < self.old_len {
+            None
+        } else {
+            (offset - self.old_len).checked_add(self.new_len)
+        }
+    }
+}
+
+fn apply_action(row: &Row, action: Action, today: TaskDate) -> Result<Row, Refusal> {
     let mut next = row.clone();
     match action {
         Action::Done => match row.repeat {
             None => next.state = TaskState::Done,
-            Some(rule) => {
-                next.dates = advance(row.dates, rule, today).map_err(|_| Refusal::RepeatPastMax)?;
-            }
+            Some(rule) => match advance(row.dates, rule, today.get()) {
+                Ok(dates) => next.dates = dates,
+                Err(AdvanceError::OutOfRange) => return Err(Refusal::RepeatPastMax),
+            },
         },
-        Action::Defer(date) => next.dates.sched = Some(date),
+        Action::Defer(date) => next.dates.sched = Some(date.get()),
         Action::DeferOneDay => {
-            let base = row.dates.sched.map_or(today, |sched| sched.max(today));
+            let base = row
+                .dates
+                .sched
+                .map_or(today.get(), |sched| sched.max(today.get()));
             next.dates.sched = Some(base.tomorrow().map_err(|_| Refusal::DeferPastMax)?);
         }
         Action::Cancel => next.state = TaskState::Cancelled,
@@ -134,11 +178,26 @@ impl WriteTicket {
     }
 }
 
+#[derive(Debug, Error)]
+#[error("the reparse was rejected: {error}")]
+pub struct Rejected {
+    pub ticket: WriteTicket,
+    pub error: IndexError,
+}
+
 #[derive(Debug, Clone)]
-struct Pending {
+struct PendingAction {
     id: u64,
-    prior: Row,
-    row: Row,
+    loc: Loc,
+    action: Action,
+    today: TaskDate,
+}
+
+fn replay_one(pending: &PendingAction, row: Row) -> Row {
+    if row.state != TaskState::Open {
+        return row;
+    }
+    apply_action(&row, pending.action, pending.today).unwrap_or(row)
 }
 
 fn slot(kind: SectionKind) -> usize {
@@ -166,7 +225,7 @@ fn remove_at<K: Ord, V: Ord>(map: &mut BTreeMap<K, BTreeSet<V>>, key: &K, value:
 
 #[derive(Debug, Clone)]
 pub struct AgendaIndex {
-    today: Date,
+    today: TaskDate,
     rows: BTreeMap<Loc, Row>,
     overdue: BTreeMap<Date, BTreeSet<(u8, Loc)>>,
     today_sets: [BTreeMap<Date, BTreeSet<Loc>>; 4],
@@ -175,12 +234,13 @@ pub struct AgendaIndex {
     counts: [usize; 4],
     flagged: [usize; 4],
     due_aux: BTreeMap<Date, BTreeSet<Loc>>,
-    pending: Vec<Pending>,
+    pending: Vec<PendingAction>,
+    base: BTreeMap<Loc, Row>,
     next_id: u64,
 }
 
 impl AgendaIndex {
-    pub fn new(today: Date) -> AgendaIndex {
+    pub fn new(today: TaskDate) -> AgendaIndex {
         AgendaIndex {
             today,
             rows: BTreeMap::new(),
@@ -192,16 +252,18 @@ impl AgendaIndex {
             flagged: [0; 4],
             due_aux: BTreeMap::new(),
             pending: Vec::new(),
+            base: BTreeMap::new(),
             next_id: 0,
         }
     }
 
     pub fn build(
         rows: impl IntoIterator<Item = Row>,
-        today: Date,
+        today: TaskDate,
     ) -> Result<AgendaIndex, IndexError> {
         let mut index = AgendaIndex::new(today);
         for row in rows {
+            AgendaIndex::validate_dates(&row)?;
             if index.rows.contains_key(&row.loc) {
                 return Err(IndexError::DuplicateLoc(row.loc));
             }
@@ -211,7 +273,7 @@ impl AgendaIndex {
     }
 
     pub fn today(&self) -> Date {
-        self.today
+        self.today.get()
     }
 
     pub fn row(&self, loc: &Loc) -> Option<&Row> {
@@ -262,7 +324,7 @@ impl AgendaIndex {
     }
 
     fn place(&mut self, row: &Row) {
-        let Some(kind) = section_kind(row.state, &row.dates, self.today) else {
+        let Some(kind) = section_kind(row.state, &row.dates, self.today.get()) else {
             return;
         };
         let loc = row.loc.clone();
@@ -297,7 +359,7 @@ impl AgendaIndex {
     }
 
     fn unplace(&mut self, row: &Row) {
-        let Some(kind) = section_kind(row.state, &row.dates, self.today) else {
+        let Some(kind) = section_kind(row.state, &row.dates, self.today.get()) else {
             return;
         };
         match kind {
@@ -367,6 +429,18 @@ impl AgendaIndex {
         )
     }
 
+    fn validate_dates(row: &Row) -> Result<(), IndexError> {
+        if [row.dates.sched, row.dates.due]
+            .into_iter()
+            .flatten()
+            .all(in_canonical_range)
+        {
+            Ok(())
+        } else {
+            Err(IndexError::RowDateOutOfRange(row.loc.clone()))
+        }
+    }
+
     fn validate_file(path: &VaultPath, rows: &[Row]) -> Result<(), IndexError> {
         let mut seen = BTreeSet::new();
         for row in rows {
@@ -379,12 +453,12 @@ impl AgendaIndex {
             if !seen.insert(row.loc.byte_offset) {
                 return Err(IndexError::DuplicateLoc(row.loc.clone()));
             }
+            AgendaIndex::validate_dates(row)?;
         }
         Ok(())
     }
 
-    pub fn apply_file(&mut self, path: &VaultPath, rows: Vec<Row>) -> Result<(), IndexError> {
-        AgendaIndex::validate_file(path, &rows)?;
+    fn apply_rows(&mut self, path: &VaultPath, rows: Vec<Row>) {
         let new: BTreeMap<Loc, Row> = rows.into_iter().map(|r| (r.loc.clone(), r)).collect();
         let gone: Vec<Loc> = self
             .rows
@@ -400,15 +474,34 @@ impl AgendaIndex {
                 self.add(row);
             }
         }
-        self.pending.retain(|p| p.row.loc.path != *path);
+    }
+
+    fn drop_base(&mut self, path: &VaultPath) {
+        let stale: Vec<Loc> = self
+            .base
+            .range(AgendaIndex::file_range(path))
+            .map(|(loc, _)| loc.clone())
+            .collect();
+        for loc in stale {
+            self.base.remove(&loc);
+        }
+    }
+
+    pub fn apply_file(&mut self, path: &VaultPath, rows: Vec<Row>) -> Result<(), IndexError> {
+        AgendaIndex::validate_file(path, &rows)?;
+        self.pending.retain(|p| p.loc.path != *path);
+        self.drop_base(path);
+        self.apply_rows(path, rows);
         Ok(())
     }
 
-    pub fn set_today(&mut self, new: Date) {
-        let (lo, hi) = if new < self.today {
-            (new, self.today)
+    pub fn set_today(&mut self, new: TaskDate) {
+        let old = self.today.get();
+        let new_date = new.get();
+        let (lo, hi) = if new_date < old {
+            (new_date, old)
         } else {
-            (self.today, new)
+            (old, new_date)
         };
         let due_hit = |row: &Row| row.dates.due.is_some_and(|due| lo <= due && due <= hi);
         let placed = (Bound::Excluded(lo), Bound::Included(hi));
@@ -444,41 +537,55 @@ impl AgendaIndex {
         self.add(new);
     }
 
+    fn replay(&self, loc: &Loc, base: Row) -> Row {
+        self.pending
+            .iter()
+            .filter(|p| p.loc == *loc)
+            .fold(base, |row, p| replay_one(p, row))
+    }
+
+    fn reshow(&mut self, loc: &Loc) {
+        let base = self
+            .base
+            .get(loc)
+            .expect("a location with pending writes keeps its file row")
+            .clone();
+        if !self.pending.iter().any(|p| p.loc == *loc) {
+            self.base.remove(loc);
+        }
+        let shown = self.replay(loc, base);
+        self.replace_row(loc, shown);
+    }
+
     pub fn act(&mut self, loc: &Loc, action: Action) -> Result<WriteTicket, Refusal> {
         let row = self.rows.get(loc).ok_or(Refusal::NotOnAgenda)?;
         if row.state != TaskState::Open {
             return Err(Refusal::NotOnAgenda);
         }
         let next = apply_action(row, action, self.today)?;
-        let prior = self
-            .pending
-            .iter()
-            .find(|p| p.row.loc == *loc)
-            .map_or_else(|| row.clone(), |p| p.prior.clone());
-        self.replace_row(loc, next.clone());
+        if !self.base.contains_key(loc) {
+            self.base.insert(loc.clone(), row.clone());
+        }
+        self.replace_row(loc, next);
         let id = self.next_id;
         self.next_id += 1;
-        self.pending.push(Pending {
+        self.pending.push(PendingAction {
             id,
-            prior,
-            row: next,
+            loc: loc.clone(),
+            action,
+            today: self.today,
         });
         Ok(WriteTicket { id })
     }
 
     pub fn fail(&mut self, ticket: WriteTicket) {
-        let Some(position) = self.pending.iter().position(|p| p.id == ticket.id) else {
+        let Some(failed) = self.pending.iter().find(|p| p.id == ticket.id) else {
             return;
         };
-        let failed = self.pending.remove(position);
-        let loc = failed.row.loc.clone();
-        let target = self
-            .pending
-            .iter()
-            .rev()
-            .find(|p| p.row.loc == loc)
-            .map_or(failed.prior, |p| p.row.clone());
-        self.replace_row(&loc, target);
+        let loc = failed.loc.clone();
+        self.pending
+            .retain(|q| !(q.loc == loc && q.id >= ticket.id));
+        self.reshow(&loc);
     }
 
     pub fn succeed(
@@ -486,8 +593,45 @@ impl AgendaIndex {
         ticket: WriteTicket,
         path: &VaultPath,
         rows: Vec<Row>,
-    ) -> Result<(), IndexError> {
-        self.fail(ticket);
-        self.apply_file(path, rows)
+        edit: Edit,
+    ) -> Result<(), Rejected> {
+        if let Err(error) = AgendaIndex::validate_file(path, &rows) {
+            return Err(Rejected { ticket, error });
+        }
+        if let Some(done) = self.pending.iter().find(|p| p.id == ticket.id) {
+            let loc = done.loc.clone();
+            self.pending.retain(|q| q.id != ticket.id);
+            self.reshow(&loc);
+        }
+        self.apply_own(path, rows, edit);
+        Ok(())
+    }
+
+    fn apply_own(&mut self, path: &VaultPath, rows: Vec<Row>, edit: Edit) {
+        let offsets: BTreeSet<usize> = rows.iter().map(|r| r.loc.byte_offset).collect();
+        self.pending.retain_mut(|p| {
+            if p.loc.path != *path {
+                return true;
+            }
+            match edit.remap(p.loc.byte_offset) {
+                Some(offset) if offsets.contains(&offset) => {
+                    p.loc.byte_offset = offset;
+                    true
+                }
+                _ => false,
+            }
+        });
+        self.drop_base(path);
+        let mut shown = Vec::with_capacity(rows.len());
+        for row in rows {
+            let loc = row.loc.clone();
+            if self.pending.iter().any(|p| p.loc == loc) {
+                self.base.insert(loc.clone(), row.clone());
+                shown.push(self.replay(&loc, row));
+            } else {
+                shown.push(row);
+            }
+        }
+        self.apply_rows(path, shown);
     }
 }

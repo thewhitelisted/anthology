@@ -142,28 +142,33 @@ def SuccessView (cfg : Config) : Prop :=
     (run cfg init t0 (ops ++ [.act loc a])).view =
       agenda (replaceLoc (specRun init t0 ops).display t') (specRun init t0 ops).today
 
+def ownSuccessDisplay (s : State) (f : Nat) (ts : List Task) (e : Edit) : List Task :=
+  (s.disk.filter (fun x => x.loc.path != f) ++ ts).map
+    (fun x => replayAt (s.pending.filterMap (remapPending f e ts)) x.loc x)
+
 def SuccessReparse (cfg : Config) : Prop :=
   ∀ (init : List Task) (t0 : Date) (ops mid : List Op) (loc : Loc) (a : Action) (t' : Task)
-    (f : Nat) (ts : List Task),
+    (f : Nat) (ts : List Task) (e : Edit),
     wf init (ops ++ mid ++ [.file f ts]) = true → mid.all Op.isFileOrDate = true →
     actOn true true (specRun init t0 ops).display (specRun init t0 ops).today loc a = .updated t' →
     (run cfg init t0
-        (ops ++ .act loc a :: mid ++ [.resolve (specRun init t0 ops).nextId (.ok f ts)])).view =
-      agenda (specRun init t0 (ops ++ mid ++ [.file f ts])).display
-        (specRun init t0 (ops ++ mid ++ [.file f ts])).today ∧
+        (ops ++ .act loc a :: mid ++ [.resolve (specRun init t0 ops).nextId (.ok f ts e)])).view =
+      agenda (ownSuccessDisplay (specRun init t0 (ops ++ mid)) f ts e)
+        (specRun init t0 (ops ++ mid)).today ∧
     (run cfg init t0
-        (ops ++ .act loc a :: mid ++ [.resolve (specRun init t0 ops).nextId (.ok f ts)])).store =
-      (specRun init t0 (ops ++ mid ++ [.file f ts])).display
+        (ops ++ .act loc a :: mid ++ [.resolve (specRun init t0 ops).nextId (.ok f ts e)])).store =
+      ownSuccessDisplay (specRun init t0 (ops ++ mid)) f ts e
 
 def FailRevertExact (cfg : Config) : Prop :=
-  ∀ (init : List Task) (t0 : Date) (ops mid : List Op) (loc : Loc) (a : Action) (t' : Task),
+  ∀ (init : List Task) (t0 : Date) (ops mid : List Op) (stack : List Action) (loc : Loc) (a : Action)
+    (t' : Task),
     wf init (ops ++ mid) = true → mid.all Op.isFileOrDate = true →
     actOn true true (specRun init t0 ops).display (specRun init t0 ops).today loc a = .updated t' →
-    (run cfg init t0
-        (ops ++ .act loc a :: mid ++ [.resolve (specRun init t0 ops).nextId .fail])).view =
+    (run cfg init t0 (ops ++ .act loc a :: stack.map (Op.act loc) ++ mid ++
+        [.resolve (specRun init t0 ops).nextId .fail])).view =
       agenda (specRun init t0 (ops ++ mid)).display (specRun init t0 (ops ++ mid)).today ∧
-    (run cfg init t0
-        (ops ++ .act loc a :: mid ++ [.resolve (specRun init t0 ops).nextId .fail])).store =
+    (run cfg init t0 (ops ++ .act loc a :: stack.map (Op.act loc) ++ mid ++
+        [.resolve (specRun init t0 ops).nextId .fail])).store =
       (specRun init t0 (ops ++ mid)).display
 
 def FailRevertAfterDate (cfg : Config) : Prop :=

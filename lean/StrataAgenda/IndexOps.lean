@@ -39,14 +39,14 @@ theorem perm_of_sub_nodup {L S : List Task} (hL : L.Nodup) (hS : S.Nodup) (hsub 
       · exact hsub x h
       · exact (List.mem_filter.mp h).1
 
-theorem applyFile_spec {i : Index} {f : Nat} {new : List Task} (h : Core i i.store)
+theorem applyRows_spec {i : Index} {f : Nat} {new : List Task} (h : Core i i.store)
     (hl : i.store.Pairwise LocNe) (hw : fileWF f new = true) :
-    Core (i.applyFile Cfg0 f new) (i.applyFile Cfg0 f new).store ∧
-      (i.applyFile Cfg0 f new).store.Pairwise LocNe ∧
-      (i.applyFile Cfg0 f new).store = i.store.filter (fun x => x.loc.path != f) ++ new ∧
-      (i.applyFile Cfg0 f new).today = i.today ∧
-      (i.applyFile Cfg0 f new).pending = i.pending.filter (fun p => p.row.loc.path != f) ∧
-      (i.applyFile Cfg0 f new).nextId = i.nextId := by
+    Core (i.applyRows Cfg0 f new) (i.applyRows Cfg0 f new).store ∧
+      (i.applyRows Cfg0 f new).store.Pairwise LocNe ∧
+      (i.applyRows Cfg0 f new).store = i.store.filter (fun x => x.loc.path != f) ++ new ∧
+      (i.applyRows Cfg0 f new).today = i.today ∧
+      (i.applyRows Cfg0 f new).pending = i.pending ∧
+      (i.applyRows Cfg0 f new).nextId = i.nextId := by
   obtain ⟨hpath, hnew⟩ := fileWF_facts hw
   let S := i.store
   let old := S.filter (fun x => x.loc.path == f)
@@ -109,14 +109,12 @@ theorem applyFile_spec {i : Index} {f : Nat} {new : List Task} (h : Core i i.sto
   have r2 := addAll_rest added (removed.foldl Index.removeTask i)
   have hstore : (added.foldl (Index.addTask Cfg0) (removed.foldl Index.removeTask i)).store = S := by
     rw [r2.2.1, r1.2.1]
-  have hj : i.applyFile Cfg0 f new =
+  have hj : i.applyRows Cfg0 f new =
       { added.foldl (Index.addTask Cfg0) (removed.foldl Index.removeTask i) with
         store := (added.foldl (Index.addTask Cfg0) (removed.foldl Index.removeTask i)).store.filter
-          (fun x => x.loc.path != f) ++ new
-        pending := (added.foldl (Index.addTask Cfg0) (removed.foldl Index.removeTask i)).pending.filter
-          (fun p => p.row.loc.path != f) } := rfl
+          (fun x => x.loc.path != f) ++ new } := rfl
   rw [hj, hstore]
-  refine ⟨core_store_pending (core_perm hc2 hfin) _ _, pairwise_split_paths hl hnew hpath, rfl, ?_, ?_,
+  refine ⟨core_store (core_perm hc2 hfin) _, pairwise_split_paths hl hnew hpath, rfl, ?_, ?_,
     ?_⟩
   · exact r2.1.trans r1.1
   · rw [r2.2.2.1, r1.2.2.1]

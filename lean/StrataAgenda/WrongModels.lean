@@ -80,7 +80,11 @@ def cfgDueClosedOpen : Config := { dueRange := .closedOpen }
 def cfgMoversDup : Config := { dedupeMovers := false }
 def cfgRevertKeep : Config := { revert := .keep }
 def cfgRevertStoreOnly : Config := { revert := .storeOnly }
-def cfgRevertPrior : Config := { revert := .prior }
+def cfgExternalKeeps : Config := { externalKeeps := true }
+def cfgFailLaterOverlay : Config := { revert := .laterOverlay }
+def cfgFailDropOnly : Config := { revert := .dropOnly }
+def cfgSuccessDropsAll : Config := { success := .dropAll }
+def cfgSuccessStale : Config := { success := .stale }
 def cfgNoDueCheck : Config := { checkDue := false }
 def cfgNoDeferCheck : Config := { checkDefer := false }
 def cfgRowKeepsOld : Config := { rowErasesOld := false }
@@ -205,23 +209,107 @@ theorem wrong_revert_store_only_fails_index_correct : ¬ IndexCorrect cfgRevertS
   revert this
   decide +kernel
 
-theorem wrong_revert_prior_fails_index_correct : ¬ IndexCorrect cfgRevertPrior := by
+theorem wrong_external_keeps_fails_index_correct : ¬ IndexCorrect cfgExternalKeeps := by
   intro h
-  have := (h small dec5 [.act schedToday.loc .done, .file 1 smallEdited, .resolve 0 .fail]
-    (by decide +kernel)).1
+  have := (h small dec5 [.act schedToday.loc .done, .file 1 smallEdited] (by decide +kernel)).2.1
   revert this
   decide +kernel
 
-theorem wrong_revert_prior_matches_without_interleaving :
-    (run cfgRevertPrior small dec5 [.act schedToday.loc .done, .resolve 0 .fail]).store =
+theorem wrong_external_keeps_matches_without_interleaving :
+    (run cfgExternalKeeps small dec5 [.act schedToday.loc .done, .resolve 0 .fail]).store =
       (run {} small dec5 [.act schedToday.loc .done, .resolve 0 .fail]).store := by
   decide +kernel
 
-theorem wrong_revert_prior_fails_fail_revert_exact : ¬ FailRevertExact cfgRevertPrior := by
+theorem wrong_external_keeps_fails_fail_revert_exact : ¬ FailRevertExact cfgExternalKeeps := by
   intro h
-  have := (h small dec5 [] [.file 1 smallEdited] schedToday.loc .done
+  have := (h small dec5 [] [.file 1 smallEdited] [] schedToday.loc .done
     { schedToday with status := .done } (by decide +kernel) (by decide) (by decide +kernel)).2
   revert this
+  decide +kernel
+
+theorem wrong_external_keeps_shows_prior_row :
+    (run cfgExternalKeeps small dec5
+        [.act schedToday.loc .done, .file 1 smallEdited, .resolve 0 .fail]).store = small := by
+  decide +kernel
+
+theorem wrong_fail_later_overlay_fails_index_correct : ¬ IndexCorrect cfgFailLaterOverlay := by
+  intro h
+  have := (h small dec5
+    [.act schedToday.loc .deferDay, .act schedToday.loc .deferDay, .resolve 0 .fail]
+    (by decide +kernel)).2.1
+  revert this
+  decide +kernel
+
+theorem wrong_fail_later_overlay_fails_fail_revert_exact : ¬ FailRevertExact cfgFailLaterOverlay := by
+  intro h
+  have := (h small dec5 [] [] [.deferDay] schedToday.loc .deferDay
+    { schedToday with sched := some (d 2026 12 6) } (by decide +kernel) (by decide)
+    (by decide +kernel)).2
+  revert this
+  decide +kernel
+
+theorem wrong_fail_drop_only_fails_index_correct : ¬ IndexCorrect cfgFailDropOnly := by
+  intro h
+  have := (h small dec5
+    [.act schedToday.loc .deferDay, .act schedToday.loc .deferDay, .resolve 0 .fail]
+    (by decide +kernel)).2.1
+  revert this
+  decide +kernel
+
+theorem wrong_fail_drop_only_fails_fail_revert_exact : ¬ FailRevertExact cfgFailDropOnly := by
+  intro h
+  have := (h small dec5 [] [] [.deferDay] schedToday.loc .deferDay
+    { schedToday with sched := some (d 2026 12 6) } (by decide +kernel) (by decide)
+    (by decide +kernel)).2
+  revert this
+  decide +kernel
+
+theorem wrong_fail_drop_only_shows_next_day :
+    (run cfgFailDropOnly small dec5
+        [.act schedToday.loc .deferDay, .act schedToday.loc .deferDay, .resolve 0 .fail]).store =
+      replaceLoc small { schedToday with sched := some (d 2026 12 6) } := by
+  decide +kernel
+
+theorem wrong_success_drops_all_fails_index_correct : ¬ IndexCorrect cfgSuccessDropsAll := by
+  intro h
+  have := (h [rowA, rowB] dec5
+    [.act rowA.loc .done, .act rowB.loc .done, .resolve 0 (.ok 3 [rowADone, rowB] (sameSize 0))]
+    (by decide +kernel)).2.1
+  revert this
+  decide +kernel
+
+theorem wrong_success_drops_all_fails_success_reparse : ¬ SuccessReparse cfgSuccessDropsAll := by
+  intro h
+  have := (h [rowA, rowB] dec5 [.act rowB.loc .done] [] rowA.loc .done rowADone 3
+    [rowADone, rowB] (sameSize 0) (by decide +kernel) (by decide) (by decide +kernel)).2
+  revert this
+  decide +kernel
+
+theorem wrong_success_stale_fails_index_correct : ¬ IndexCorrect cfgSuccessStale := by
+  intro h
+  have := (h [inboxA, rowB] dec5
+    [.act inboxA.loc (.defer (d 2026 12 8)), .act rowB.loc .done,
+     .resolve 0 (.ok 3 [inboxADeferred, rowBShifted] insertSched)] (by decide +kernel)).2.1
+  revert this
+  decide +kernel
+
+theorem wrong_success_stale_fails_success_reparse : ¬ SuccessReparse cfgSuccessStale := by
+  intro h
+  have := (h [inboxA, rowB] dec5 [.act rowB.loc .done] [] inboxA.loc (.defer (d 2026 12 8))
+    inboxADeferred 3 [inboxADeferred, rowBShifted] insertSched (by decide +kernel) (by decide)
+    (by decide +kernel)).2
+  revert this
+  decide +kernel
+
+theorem wrong_success_stale_lands_on_wrong_row :
+    (run cfgSuccessStale [inboxA, rowB] dec5
+        [.act rowB.loc .done,
+         .resolve 7 (.ok 3 [{ inboxA with loc := ⟨3, 20⟩ }, rowBShifted] insertSched)]).store =
+      [{ inboxA with loc := ⟨3, 20⟩, status := .done }, rowBShifted] ∧
+    (run {} [inboxA, rowB] dec5
+        [.act rowB.loc .done,
+         .resolve 7 (.ok 3 [{ inboxA with loc := ⟨3, 20⟩ }, rowBShifted] insertSched)]).store =
+      [{ inboxA with loc := ⟨3, 20⟩ }, { rowBShifted with status := .done }] := by
   decide +kernel
 
 theorem wrong_row_keeps_old_fails_index_correct : ¬ IndexCorrect cfgRowKeepsOld := by
@@ -242,14 +330,14 @@ theorem wrong_patch_only_fails_index_correct : ¬ IndexCorrect cfgPatchOnly := b
   have := (h small dec5
     [.act schedToday.loc .done,
      .resolve 0 (.ok 1 [{ schedToday with status := .done }, weekly, overMed, inboxFlagged,
-       dueTodayShifted])] (by decide +kernel)).2.1
+       dueTodayShifted] ⟨20, 5, 6⟩)] (by decide +kernel)).2.1
   revert this
   decide +kernel
 
 theorem wrong_patch_only_fails_success_reparse : ¬ SuccessReparse cfgPatchOnly := by
   intro h
   have := (h small dec5 [] [] schedToday.loc .done { schedToday with status := .done } 1
-    [{ schedToday with status := .done }, weekly, overMed, inboxFlagged, dueTodayShifted]
+    [{ schedToday with status := .done }, weekly, overMed, inboxFlagged, dueTodayShifted] ⟨20, 5, 6⟩
     (by decide +kernel) (by decide) (by decide +kernel)).2
   revert this
   decide +kernel

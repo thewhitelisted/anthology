@@ -6,10 +6,10 @@ use jiff::civil::Date;
 use proptest::prelude::*;
 use strata_vault::agenda::{PathOrder, Priority, SectionKind, TaskState, section_kind};
 use strata_vault::agenda_index::{
-    Action, AgendaIndex, IndexError, Loc, Refusal, Row, VaultPath, WriteTicket, apply_action,
+    Action, AgendaIndex, Edit, IndexError, Loc, Refusal, Row, TaskDate, VaultPath, WriteTicket,
 };
 use strata_vault::dates::{Interval, RepeatRule, Unit, parse_date};
-use strata_vault::repeat::TaskDates;
+use strata_vault::repeat::{TaskDates, advance};
 
 const INPUT_SPACE: &[(&str, &str)] = &[
     ("empty index", "empty_index_has_empty_sections"),
@@ -35,7 +35,7 @@ const INPUT_SPACE: &[(&str, &str)] = &[
         "defer_one_day",
     ),
     (
-        "failed write, failed write after an external edit, stacked writes, superseded ticket",
+        "failed write, failed write after an external edit, stacked writes where the first or the last fails",
         "failed_writes",
     ),
     (
@@ -43,8 +43,36 @@ const INPUT_SPACE: &[(&str, &str)] = &[
         "successful_write_applies_reparse",
     ),
     (
-        "malformed file updates and builds are rejected without side effects",
+        "a successful write keeps other in-flight writes on the same file and the same row",
+        "success_keeps_other_writes",
+    ),
+    (
+        "a successful write that inserts bytes shifts a later pending row, which then fails or succeeds",
+        "success_shifts_pending_offsets",
+    ),
+    (
+        "a pending row that disappears from the reparse, or lies inside the edited bytes, is dropped",
+        "vanished_target_is_dropped",
+    ),
+    (
+        "an external file update mid-flight drops every pending write on that file",
+        "external_update_drops_pending",
+    ),
+    (
+        "an action refused on replay is not shown, and its ticket still resolves",
+        "replay_refusal_is_not_shown",
+    ),
+    (
+        "edit offset map: before, at, inside, after the edited bytes, growth, shrink, overflow",
+        "edit_remap",
+    ),
+    (
+        "malformed file updates, builds and reparses are rejected without side effects",
         "malformed_input_is_rejected",
+    ),
+    (
+        "dates before 0000-01-01 are rejected at the boundary",
+        "dates_before_year_zero_are_rejected",
     ),
     (
         "random operation sequences against a slow reference of the spec",
@@ -62,6 +90,10 @@ fn input_space_entries_name_real_tests() {
 
 fn d(text: &str) -> Date {
     parse_date(text).expect("test input is a valid fixture")
+}
+
+fn td(date: Date) -> TaskDate {
+    TaskDate::new(date).expect("test dates are in range")
 }
 
 fn opt(text: &str) -> Option<Date> {
@@ -124,7 +156,7 @@ fn section_of(index: &AgendaIndex, at: &Loc) -> Option<SectionKind> {
 
 #[test]
 fn empty_index_has_empty_sections() {
-    let index = AgendaIndex::build(Vec::new(), d("2026-12-05")).expect("empty build");
+    let index = AgendaIndex::build(Vec::new(), td(d("2026-12-05"))).expect("empty build");
     assert_eq!(index.overdue().count(), 0);
     assert_eq!(index.today_rows().count(), 0);
     assert_eq!(index.upcoming().count(), 0);
@@ -157,7 +189,7 @@ fn section_rules_table() {
     ];
     for (i, (sched, due, want)) in cases.iter().enumerate() {
         let r = row("n.md", i, sched, due);
-        let index = AgendaIndex::build(vec![r.clone()], today).expect("one row");
+        let index = AgendaIndex::build(vec![r.clone()], td(today)).expect("one row");
         assert_eq!(section_of(&index, &r.loc), *want, "{sched} {due}");
         assert_eq!(
             section_kind(r.state, &r.dates, today),
@@ -168,7 +200,7 @@ fn section_rules_table() {
     for state in [TaskState::Done, TaskState::Cancelled] {
         let mut r = row("n.md", 0, "2026-12-01", "2026-12-02");
         r.state = state;
-        let index = AgendaIndex::build(vec![r.clone()], today).expect("one row");
+        let index = AgendaIndex::build(vec![r.clone()], td(today)).expect("one row");
         assert_eq!(section_of(&index, &r.loc), None);
     }
 }
@@ -197,7 +229,7 @@ fn sections_are_in_display_order() {
         with(row("i.md", 1, "-", "-"), Some(Priority::Med)),
         with(row("I.md", 2, "-", "-"), Some(Priority::Med)),
     ];
-    let index = AgendaIndex::build(rows, today).expect("unique rows");
+    let index = AgendaIndex::build(rows, td(today)).expect("unique rows");
     let s = |p: &str, o: usize| (p.to_owned(), o);
     assert_eq!(
         locs(index.overdue()),
@@ -242,7 +274,7 @@ fn flag_counts_per_section() {
         flagged(row("n.md", 5, "-", "-"), 3, false),
         flagged(row("n.md", 6, "-", "-"), 1, false),
     ];
-    let mut index = AgendaIndex::build(rows, today).expect("unique rows");
+    let mut index = AgendaIndex::build(rows, td(today)).expect("unique rows");
     assert_eq!(index.flagged(SectionKind::Overdue), 1);
     assert_eq!(index.flagged(SectionKind::Today), 2);
     assert_eq!(index.flagged(SectionKind::Upcoming), 1);
@@ -258,7 +290,7 @@ fn flag_counts_per_section() {
     assert_eq!(index.flagged(SectionKind::Inbox), 1);
     index.fail(ticket);
     assert_eq!(index.flagged(SectionKind::Inbox), 2);
-    index.set_today(d("2026-12-08"));
+    index.set_today(td(d("2026-12-08")));
     assert_eq!(index.flagged(SectionKind::Upcoming), 0);
     assert_eq!(index.flagged(SectionKind::Today), 3);
 }
@@ -272,22 +304,22 @@ fn date_changes_move_only_crossing_tasks() {
         row("n.md", 3, "2026-12-20", "-"),
         row("n.md", 4, "-", "-"),
     ];
-    let mut index = AgendaIndex::build(rows, d("2026-12-05")).expect("unique rows");
+    let mut index = AgendaIndex::build(rows, td(d("2026-12-05"))).expect("unique rows");
     let at = |i: usize| loc("n.md", i);
     assert_eq!(section_of(&index, &at(0)), Some(SectionKind::Upcoming));
-    index.set_today(d("2026-12-06"));
+    index.set_today(td(d("2026-12-06")));
     assert_eq!(section_of(&index, &at(0)), Some(SectionKind::Today));
     assert_eq!(section_of(&index, &at(1)), Some(SectionKind::Overdue));
-    index.set_today(d("2026-12-07"));
+    index.set_today(td(d("2026-12-07")));
     assert_eq!(section_of(&index, &at(0)), Some(SectionKind::Overdue));
-    index.set_today(d("2026-12-02"));
+    index.set_today(td(d("2026-12-02")));
     assert_eq!(section_of(&index, &at(0)), Some(SectionKind::Upcoming));
     assert_eq!(section_of(&index, &at(1)), Some(SectionKind::Upcoming));
     assert_eq!(section_of(&index, &at(2)), Some(SectionKind::Upcoming));
-    index.set_today(d("2026-12-25"));
+    index.set_today(td(d("2026-12-25")));
     assert_eq!(section_of(&index, &at(3)), Some(SectionKind::Today));
     assert_eq!(section_of(&index, &at(4)), Some(SectionKind::Inbox));
-    index.set_today(d("2026-12-25"));
+    index.set_today(td(d("2026-12-25")));
     assert_eq!(index.today(), d("2026-12-25"));
     assert_eq!(index.today_rows().count(), 2);
 }
@@ -304,7 +336,7 @@ fn refusals() {
     let at_max = row("n.md", 4, "9999-12-31", "-");
     let plain = row("n.md", 5, "2026-12-05", "-");
     let rows = vec![closed, due_overflow, sched_overflow, at_max, plain.clone()];
-    let mut index = AgendaIndex::build(rows, today).expect("unique rows");
+    let mut index = AgendaIndex::build(rows, td(today)).expect("unique rows");
     let before: Vec<Row> = index.rows().cloned().collect();
     let cases = [
         (loc("n.md", 0), Action::Done, Refusal::NotOnAgenda),
@@ -337,7 +369,7 @@ fn refusals() {
         "Can't advance: next date would be past 9999-12-31"
     );
     let ticket = index
-        .act(&loc("n.md", 4), Action::Defer(d("2026-12-01")))
+        .act(&loc("n.md", 4), Action::Defer(td(d("2026-12-01"))))
         .expect("plain defer always applies");
     assert_eq!(ticket.id(), 0);
     index.fail(ticket);
@@ -357,19 +389,43 @@ fn defer_one_day() {
     ];
     for (sched, due, want) in cases {
         let r = row("n.md", 0, sched, due);
-        let next = apply_action(&r, Action::DeferOneDay, today).expect("not at the maximum");
+        let mut index = AgendaIndex::build(vec![r.clone()], td(today)).expect("one row");
+        let ticket = index
+            .act(&r.loc, Action::DeferOneDay)
+            .expect("not at the maximum");
+        let next = index.row(&r.loc).expect("row stays indexed");
         assert_eq!(next.dates.sched, Some(d(want)), "{sched} {due}");
         assert_eq!(next.dates.due, r.dates.due);
+        index.fail(ticket);
+        assert_eq!(store(&index), vec![r]);
     }
-    let late = d("9999-12-31");
+    let r = row("n.md", 0, "-", "-");
+    let mut index = AgendaIndex::build(vec![r.clone()], td(d("9999-12-31"))).expect("one row");
     assert_eq!(
-        apply_action(&row("n.md", 0, "-", "-"), Action::DeferOneDay, late),
+        index.act(&r.loc, Action::DeferOneDay).map(|t| t.id()),
         Err(Refusal::DeferPastMax)
     );
+    assert_eq!(store(&index), vec![r]);
 }
 
 fn store(index: &AgendaIndex) -> Vec<Row> {
     index.rows().cloned().collect()
+}
+
+fn sched_at(index: &AgendaIndex, at: &Loc) -> Option<Date> {
+    index.row(at).and_then(|r| r.dates.sched)
+}
+
+fn state_at(index: &AgendaIndex, at: &Loc) -> Option<TaskState> {
+    index.row(at).map(|r| r.state)
+}
+
+fn same_size(start: usize) -> Edit {
+    Edit {
+        start,
+        old_len: 10,
+        new_len: 10,
+    }
 }
 
 #[test]
@@ -377,11 +433,11 @@ fn failed_writes() {
     let today = d("2026-12-05");
     let path = VaultPath::new("n.md");
     let original = vec![row("n.md", 0, "2026-12-05", "-"), row("n.md", 10, "-", "-")];
-    let mut index = AgendaIndex::build(original.clone(), today).expect("unique rows");
+    let mut index = AgendaIndex::build(original.clone(), td(today)).expect("unique rows");
     let at = loc("n.md", 0);
 
     let ticket = index.act(&at, Action::Done).expect("open row");
-    assert_eq!(index.row(&at).map(|r| r.state), Some(TaskState::Done));
+    assert_eq!(state_at(&index, &at), Some(TaskState::Done));
     assert_eq!(section_of(&index, &at), None);
     index.fail(ticket);
     assert_eq!(store(&index), original);
@@ -393,31 +449,48 @@ fn failed_writes() {
     index
         .apply_file(&path, edited.clone())
         .expect("well formed");
+    assert_eq!(store(&index), edited);
     index.fail(ticket);
     assert_eq!(store(&index), edited);
 
     let first = index.act(&at, Action::DeferOneDay).expect("open row");
     let second = index.act(&at, Action::DeferOneDay).expect("open row");
-    assert_eq!(
-        index.row(&at).and_then(|r| r.dates.sched),
-        Some(d("2026-12-07"))
-    );
+    assert_eq!(sched_at(&index, &at), Some(d("2026-12-07")));
     index.fail(first);
-    assert_eq!(
-        index.row(&at).and_then(|r| r.dates.sched),
-        Some(d("2026-12-07"))
-    );
+    assert_eq!(sched_at(&index, &at), Some(d("2026-12-05")));
+    assert_eq!(store(&index), edited);
     index.fail(second);
     assert_eq!(store(&index), edited);
 
     let first = index.act(&at, Action::DeferOneDay).expect("open row");
     let second = index.act(&at, Action::DeferOneDay).expect("open row");
     index.fail(second);
-    assert_eq!(
-        index.row(&at).and_then(|r| r.dates.sched),
-        Some(d("2026-12-06"))
-    );
+    assert_eq!(sched_at(&index, &at), Some(d("2026-12-06")));
     index.fail(first);
+    assert_eq!(store(&index), edited);
+
+    let other = loc("n.md", 10);
+    let first = index.act(&at, Action::DeferOneDay).expect("open row");
+    let elsewhere = index.act(&other, Action::Cancel).expect("open row");
+    let second = index.act(&at, Action::Cancel).expect("open row");
+    index.fail(first);
+    assert_eq!(sched_at(&index, &at), Some(d("2026-12-05")));
+    assert_eq!(state_at(&index, &at), Some(TaskState::Open));
+    assert_eq!(state_at(&index, &other), Some(TaskState::Cancelled));
+    index.fail(second);
+    index.fail(elsewhere);
+    assert_eq!(store(&index), edited);
+
+    let first = index.act(&at, Action::DeferOneDay).expect("open row");
+    let second = index.act(&at, Action::DeferOneDay).expect("open row");
+    let third = index.act(&at, Action::DeferOneDay).expect("open row");
+    index.fail(second);
+    assert_eq!(sched_at(&index, &at), Some(d("2026-12-06")));
+    index.fail(third);
+    assert_eq!(sched_at(&index, &at), Some(d("2026-12-06")));
+    index
+        .succeed(first, &path, edited.clone(), same_size(0))
+        .expect("well formed reparse");
     assert_eq!(store(&index), edited);
 }
 
@@ -426,16 +499,338 @@ fn successful_write_applies_reparse() {
     let today = d("2026-12-05");
     let path = VaultPath::new("n.md");
     let original = vec![row("n.md", 0, "2026-12-05", "-"), row("n.md", 10, "-", "-")];
-    let mut index = AgendaIndex::build(original.clone(), today).expect("unique rows");
+    let mut index = AgendaIndex::build(original.clone(), td(today)).expect("unique rows");
     let ticket: WriteTicket = index.act(&loc("n.md", 0), Action::Done).expect("open row");
     let mut reparsed = vec![original[0].clone(), original[1].clone()];
     reparsed[0].state = TaskState::Done;
     reparsed[1].loc.byte_offset = 12;
     index
-        .succeed(ticket, &path, reparsed.clone())
+        .succeed(
+            ticket,
+            &path,
+            reparsed.clone(),
+            Edit {
+                start: 0,
+                old_len: 9,
+                new_len: 11,
+            },
+        )
         .expect("well formed reparse");
     assert_eq!(store(&index), reparsed);
     assert_eq!(locs(index.inbox()), vec![("n.md".to_owned(), 12)]);
+
+    let mut elsewhere = AgendaIndex::build(
+        vec![row("n.md", 0, "2026-12-05", "-"), row("m.md", 0, "-", "-")],
+        td(today),
+    )
+    .expect("unique rows");
+    let ticket = elsewhere
+        .act(&loc("n.md", 0), Action::Cancel)
+        .expect("open row");
+    let m_reparse = vec![row("m.md", 0, "2026-12-09", "-")];
+    elsewhere
+        .succeed(
+            ticket,
+            &VaultPath::new("m.md"),
+            m_reparse.clone(),
+            same_size(0),
+        )
+        .expect("well formed reparse");
+    assert_eq!(
+        store(&elsewhere),
+        vec![m_reparse[0].clone(), row("n.md", 0, "2026-12-05", "-")]
+    );
+}
+
+#[test]
+fn success_keeps_other_writes() {
+    let today = d("2026-12-05");
+    let path = VaultPath::new("n.md");
+    let original = vec![
+        row("n.md", 0, "2026-12-05", "-"),
+        row("n.md", 20, "2026-12-05", "-"),
+    ];
+    let mut index = AgendaIndex::build(original.clone(), td(today)).expect("unique rows");
+    let first = index.act(&loc("n.md", 0), Action::Done).expect("open row");
+    let second = index.act(&loc("n.md", 20), Action::Done).expect("open row");
+    let mut reparsed = original.clone();
+    reparsed[0].state = TaskState::Done;
+    index
+        .succeed(first, &path, reparsed.clone(), same_size(0))
+        .expect("well formed reparse");
+    assert_eq!(state_at(&index, &loc("n.md", 0)), Some(TaskState::Done));
+    assert_eq!(state_at(&index, &loc("n.md", 20)), Some(TaskState::Done));
+    assert_eq!(section_of(&index, &loc("n.md", 20)), None);
+    index.fail(second);
+    assert_eq!(store(&index), reparsed);
+    assert_eq!(
+        section_of(&index, &loc("n.md", 20)),
+        Some(SectionKind::Today)
+    );
+
+    let mut index = AgendaIndex::build(original.clone(), td(today)).expect("unique rows");
+    let at = loc("n.md", 0);
+    let first = index.act(&at, Action::DeferOneDay).expect("open row");
+    let second = index.act(&at, Action::DeferOneDay).expect("open row");
+    let mut reparsed = original.clone();
+    reparsed[0].dates.sched = Some(d("2026-12-06"));
+    index
+        .succeed(first, &path, reparsed.clone(), same_size(0))
+        .expect("well formed reparse");
+    assert_eq!(sched_at(&index, &at), Some(d("2026-12-07")));
+    let mut twice = reparsed.clone();
+    twice[0].dates.sched = Some(d("2026-12-07"));
+    index
+        .succeed(second, &path, twice.clone(), same_size(0))
+        .expect("well formed reparse");
+    assert_eq!(store(&index), twice);
+}
+
+#[test]
+fn success_shifts_pending_offsets() {
+    let today = d("2026-12-05");
+    let path = VaultPath::new("n.md");
+    let original = vec![row("n.md", 0, "-", "-"), row("n.md", 20, "2026-12-05", "-")];
+    let inserted = Edit {
+        start: 0,
+        old_len: 10,
+        new_len: 27,
+    };
+    let mut reparsed = vec![
+        row("n.md", 0, "2026-12-08", "-"),
+        row("n.md", 37, "2026-12-05", "-"),
+    ];
+    reparsed[0].dates.sched = Some(d("2026-12-08"));
+
+    let mut index = AgendaIndex::build(original.clone(), td(today)).expect("unique rows");
+    let defer = index
+        .act(&loc("n.md", 0), Action::Defer(td(d("2026-12-08"))))
+        .expect("open row");
+    let done = index.act(&loc("n.md", 20), Action::Done).expect("open row");
+    index
+        .succeed(defer, &path, reparsed.clone(), inserted)
+        .expect("well formed reparse");
+    assert_eq!(index.row(&loc("n.md", 20)), None);
+    assert_eq!(state_at(&index, &loc("n.md", 37)), Some(TaskState::Done));
+    assert_eq!(sched_at(&index, &loc("n.md", 0)), Some(d("2026-12-08")));
+    index.fail(done);
+    assert_eq!(store(&index), reparsed);
+
+    let mut index = AgendaIndex::build(original.clone(), td(today)).expect("unique rows");
+    let defer = index
+        .act(&loc("n.md", 0), Action::Defer(td(d("2026-12-08"))))
+        .expect("open row");
+    let done = index.act(&loc("n.md", 20), Action::Done).expect("open row");
+    index
+        .succeed(defer, &path, reparsed.clone(), inserted)
+        .expect("well formed reparse");
+    let mut final_rows = reparsed.clone();
+    final_rows[1].state = TaskState::Done;
+    index
+        .succeed(done, &path, final_rows.clone(), same_size(37))
+        .expect("well formed reparse");
+    assert_eq!(store(&index), final_rows);
+
+    let mut index = AgendaIndex::build(original.clone(), td(today)).expect("unique rows");
+    let defer = index
+        .act(&loc("n.md", 0), Action::Defer(td(d("2026-12-08"))))
+        .expect("open row");
+    let done = index.act(&loc("n.md", 20), Action::Done).expect("open row");
+    let mut shrunk = vec![
+        row("n.md", 0, "2026-12-08", "-"),
+        row("n.md", 15, "2026-12-05", "-"),
+    ];
+    shrunk[0].dates.sched = Some(d("2026-12-08"));
+    index
+        .succeed(
+            defer,
+            &path,
+            shrunk.clone(),
+            Edit {
+                start: 0,
+                old_len: 10,
+                new_len: 5,
+            },
+        )
+        .expect("well formed reparse");
+    assert_eq!(state_at(&index, &loc("n.md", 15)), Some(TaskState::Done));
+    index.fail(done);
+    assert_eq!(store(&index), shrunk);
+}
+
+#[test]
+fn vanished_target_is_dropped() {
+    let today = d("2026-12-05");
+    let path = VaultPath::new("n.md");
+    let original = vec![row("n.md", 0, "-", "-"), row("n.md", 20, "2026-12-05", "-")];
+    let mut index = AgendaIndex::build(original.clone(), td(today)).expect("unique rows");
+    let first = index
+        .act(&loc("n.md", 0), Action::Cancel)
+        .expect("open row");
+    let second = index.act(&loc("n.md", 20), Action::Done).expect("open row");
+    let mut reparsed = vec![original[0].clone()];
+    reparsed[0].state = TaskState::Cancelled;
+    index
+        .succeed(first, &path, reparsed.clone(), same_size(0))
+        .expect("well formed reparse");
+    assert_eq!(store(&index), reparsed);
+    index.fail(second);
+    assert_eq!(store(&index), reparsed);
+
+    let mut index = AgendaIndex::build(original.clone(), td(today)).expect("unique rows");
+    let first = index
+        .act(&loc("n.md", 0), Action::Cancel)
+        .expect("open row");
+    let second = index.act(&loc("n.md", 20), Action::Done).expect("open row");
+    let mut reparsed = original.clone();
+    reparsed[0].state = TaskState::Cancelled;
+    reparsed[1].loc.byte_offset = 25;
+    index
+        .succeed(first, &path, reparsed.clone(), same_size(0))
+        .expect("well formed reparse");
+    assert_eq!(store(&index), reparsed);
+    let later = reparsed.clone();
+    index
+        .succeed(second, &path, later.clone(), same_size(25))
+        .expect("well formed reparse");
+    assert_eq!(store(&index), later);
+
+    let mut index = AgendaIndex::build(original.clone(), td(today)).expect("unique rows");
+    let first = index
+        .act(&loc("n.md", 0), Action::Cancel)
+        .expect("open row");
+    let second = index.act(&loc("n.md", 20), Action::Done).expect("open row");
+    let mut reparsed = original.clone();
+    reparsed[0].state = TaskState::Cancelled;
+    index
+        .succeed(
+            first,
+            &path,
+            reparsed.clone(),
+            Edit {
+                start: 0,
+                old_len: 30,
+                new_len: 30,
+            },
+        )
+        .expect("well formed reparse");
+    assert_eq!(store(&index), reparsed);
+    index.fail(second);
+    assert_eq!(store(&index), reparsed);
+}
+
+#[test]
+fn external_update_drops_pending() {
+    let today = d("2026-12-05");
+    let path = VaultPath::new("n.md");
+    let original = vec![
+        row("n.md", 0, "2026-12-05", "-"),
+        row("n.md", 20, "2026-12-05", "-"),
+        row("m.md", 0, "2026-12-05", "-"),
+    ];
+    let mut index = AgendaIndex::build(original.clone(), td(today)).expect("unique rows");
+    let first = index.act(&loc("n.md", 0), Action::Done).expect("open row");
+    let second = index
+        .act(&loc("n.md", 20), Action::DeferOneDay)
+        .expect("open row");
+    let kept = index
+        .act(&loc("m.md", 0), Action::Cancel)
+        .expect("open row");
+    let external = vec![row("n.md", 0, "2026-12-01", "-"), row("n.md", 20, "-", "-")];
+    index
+        .apply_file(&path, external.clone())
+        .expect("well formed");
+    assert_eq!(state_at(&index, &loc("n.md", 0)), Some(TaskState::Open));
+    assert_eq!(sched_at(&index, &loc("n.md", 20)), None);
+    assert_eq!(
+        state_at(&index, &loc("m.md", 0)),
+        Some(TaskState::Cancelled)
+    );
+    index.fail(second);
+    let mut after_write = external.clone();
+    after_write[0].state = TaskState::Done;
+    index
+        .succeed(first, &path, after_write.clone(), same_size(0))
+        .expect("well formed reparse");
+    let mut want = after_write.clone();
+    let mut m = original[2].clone();
+    m.state = TaskState::Cancelled;
+    want.insert(0, m);
+    assert_eq!(store(&index), want);
+    index.fail(kept);
+    assert_eq!(state_at(&index, &loc("m.md", 0)), Some(TaskState::Open));
+}
+
+#[test]
+fn replay_refusal_is_not_shown() {
+    let today = d("2026-12-05");
+    let path = VaultPath::new("n.md");
+    let mut flagged = row("n.md", 0, "2026-12-05", "-");
+    flagged.invalid_tokens = 1;
+    let mut index = AgendaIndex::build(vec![flagged.clone()], td(today)).expect("one row");
+    let at = loc("n.md", 0);
+    let defer = index.act(&at, Action::DeferOneDay).expect("open row");
+    let remove = index
+        .act(&at, Action::RemoveInvalidToken)
+        .expect("one invalid token");
+    assert_eq!(index.row(&at).map(|r| r.invalid_tokens), Some(0));
+    let mut raced = flagged.clone();
+    raced.invalid_tokens = 0;
+    raced.dates.sched = Some(d("2026-12-06"));
+    index
+        .succeed(defer, &path, vec![raced.clone()], same_size(0))
+        .expect("well formed reparse");
+    assert_eq!(store(&index), vec![raced.clone()]);
+    index.fail(remove);
+    assert_eq!(store(&index), vec![raced.clone()]);
+
+    let mut index = AgendaIndex::build(vec![flagged.clone()], td(today)).expect("one row");
+    let done = index.act(&at, Action::Done).expect("open row");
+    let mut closed = flagged.clone();
+    closed.state = TaskState::Cancelled;
+    let cancel_stacked = index.act(&at, Action::Cancel);
+    assert_eq!(cancel_stacked.map(|t| t.id()), Err(Refusal::NotOnAgenda));
+    index
+        .succeed(done, &path, vec![closed.clone()], same_size(0))
+        .expect("well formed reparse");
+    assert_eq!(store(&index), vec![closed]);
+}
+
+#[test]
+fn edit_remap() {
+    let grow = Edit {
+        start: 10,
+        old_len: 5,
+        new_len: 8,
+    };
+    assert_eq!(grow.remap(0), Some(0));
+    assert_eq!(grow.remap(9), Some(9));
+    assert_eq!(grow.remap(10), Some(10));
+    assert_eq!(grow.remap(11), None);
+    assert_eq!(grow.remap(14), None);
+    assert_eq!(grow.remap(15), Some(18));
+    assert_eq!(grow.remap(40), Some(43));
+    let shrink = Edit {
+        start: 10,
+        old_len: 5,
+        new_len: 2,
+    };
+    assert_eq!(shrink.remap(15), Some(12));
+    assert_eq!(shrink.remap(16), Some(13));
+    let huge = Edit {
+        start: 0,
+        old_len: 1,
+        new_len: usize::MAX,
+    };
+    assert_eq!(huge.remap(1), Some(usize::MAX));
+    assert_eq!(huge.remap(2), None);
+    let empty = Edit {
+        start: 10,
+        old_len: 0,
+        new_len: 3,
+    };
+    assert_eq!(empty.remap(10), Some(10));
+    assert_eq!(empty.remap(11), Some(14));
 }
 
 #[test]
@@ -443,7 +838,7 @@ fn malformed_input_is_rejected() {
     let today = d("2026-12-05");
     let path = VaultPath::new("n.md");
     let original = vec![row("n.md", 0, "2026-12-05", "-")];
-    let mut index = AgendaIndex::build(original.clone(), today).expect("unique rows");
+    let mut index = AgendaIndex::build(original.clone(), td(today)).expect("unique rows");
     let dup = vec![row("n.md", 3, "-", "-"), row("n.md", 3, "-", "-")];
     assert_eq!(
         index.apply_file(&path, dup.clone()),
@@ -468,38 +863,207 @@ fn malformed_input_is_rejected() {
         .contains("m.md")
     );
     assert_eq!(
-        AgendaIndex::build(dup.clone(), today).map(|_| ()),
+        AgendaIndex::build(dup.clone(), td(today)).map(|_| ()),
         Err(IndexError::DuplicateLoc(loc("n.md", 3)))
     );
-    let ticket = index
-        .act(&loc("n.md", 0), Action::Cancel)
-        .expect("open row");
+    let at = loc("n.md", 0);
+    let ticket = index.act(&at, Action::Cancel).expect("open row");
+    let rejected = index
+        .succeed(ticket, &path, other, same_size(0))
+        .expect_err("wrong path");
     assert_eq!(
-        index.succeed(ticket, &path, other),
-        Err(IndexError::WrongPath {
+        rejected.error,
+        IndexError::WrongPath {
             file: path.clone(),
             task: VaultPath::new("m.md"),
-        })
+        }
+    );
+    assert!(rejected.to_string().contains("m.md"));
+    assert_eq!(state_at(&index, &at), Some(TaskState::Cancelled));
+    let rejected = index
+        .succeed(rejected.ticket, &path, dup, same_size(0))
+        .expect_err("duplicate");
+    assert_eq!(rejected.error, IndexError::DuplicateLoc(loc("n.md", 3)));
+    assert_eq!(state_at(&index, &at), Some(TaskState::Cancelled));
+    index.fail(rejected.ticket);
+    assert_eq!(store(&index), original);
+
+    let ticket = index.act(&at, Action::Cancel).expect("open row");
+    let rejected = index
+        .succeed(
+            ticket,
+            &path,
+            vec![row("n.md", 1, "-", "-"), row("m.md", 1, "-", "-")],
+            same_size(0),
+        )
+        .expect_err("wrong path");
+    let mut cancelled = original.clone();
+    cancelled[0].state = TaskState::Cancelled;
+    index
+        .succeed(rejected.ticket, &path, cancelled.clone(), same_size(0))
+        .expect("well formed reparse");
+    assert_eq!(store(&index), cancelled);
+}
+
+#[test]
+fn dates_before_year_zero_are_rejected() {
+    let early = Date::new(-1, 12, 31).expect("jiff date");
+    assert_eq!(TaskDate::new(early), Err(IndexError::DateOutOfRange(early)));
+    let first = Date::new(0, 1, 1).expect("jiff date");
+    assert_eq!(TaskDate::new(first).map(TaskDate::get), Ok(first));
+    assert!(
+        IndexError::DateOutOfRange(early)
+            .to_string()
+            .contains("0000-01-01")
+    );
+    let today = d("2026-12-05");
+    let path = VaultPath::new("n.md");
+    let mut bad = row("n.md", 4, "-", "-");
+    bad.dates.due = Some(early);
+    assert_eq!(
+        AgendaIndex::build(vec![bad.clone()], td(today)).map(|_| ()),
+        Err(IndexError::RowDateOutOfRange(loc("n.md", 4)))
+    );
+    let mut bad_sched = row("n.md", 4, "-", "-");
+    bad_sched.dates.sched = Some(early);
+    assert_eq!(
+        AgendaIndex::build(vec![bad_sched.clone()], td(today)).map(|_| ()),
+        Err(IndexError::RowDateOutOfRange(loc("n.md", 4)))
+    );
+    let original = vec![row("n.md", 0, "2026-12-05", "-")];
+    let mut index = AgendaIndex::build(original.clone(), td(today)).expect("unique rows");
+    assert_eq!(
+        index.apply_file(&path, vec![bad.clone()]),
+        Err(IndexError::RowDateOutOfRange(loc("n.md", 4)))
     );
     assert_eq!(store(&index), original);
+    let ticket = index.act(&loc("n.md", 0), Action::Done).expect("open row");
+    let rejected = index
+        .succeed(ticket, &path, vec![bad_sched], same_size(0))
+        .expect_err("date out of range");
+    assert_eq!(
+        rejected.error,
+        IndexError::RowDateOutOfRange(loc("n.md", 4))
+    );
+    assert!(rejected.error.to_string().contains("n.md"));
+    index.fail(rejected.ticket);
+    assert_eq!(store(&index), original);
+    let mut first_row = row("n.md", 0, "-", "-");
+    first_row.dates.sched = Some(first);
+    first_row.repeat = every(1, Unit::Day);
+    let mut index = AgendaIndex::build(vec![first_row.clone()], td(first)).expect("one row");
+    index
+        .act(&first_row.loc, Action::Done)
+        .expect("advances")
+        .id();
+    assert_eq!(
+        sched_at(&index, &first_row.loc),
+        Some(Date::new(0, 1, 2).expect("jiff date"))
+    );
 }
 
 struct Reference {
     today: Date,
     disk: BTreeMap<Loc, Row>,
-    pending: Vec<(u64, Row)>,
+    pending: Vec<(u64, Loc, Action, Date)>,
     next: u64,
+}
+
+fn reference_action(row: &Row, action: Action, today: Date) -> Result<Row, Refusal> {
+    let mut next = row.clone();
+    match action {
+        Action::Done => match row.repeat {
+            None => next.state = TaskState::Done,
+            Some(rule) => {
+                next.dates = advance(row.dates, rule, today).map_err(|_| Refusal::RepeatPastMax)?;
+            }
+        },
+        Action::Defer(date) => next.dates.sched = Some(date.get()),
+        Action::DeferOneDay => {
+            let from = row.dates.sched.unwrap_or(today).max(today);
+            next.dates.sched = Some(from.tomorrow().map_err(|_| Refusal::DeferPastMax)?);
+        }
+        Action::Cancel => next.state = TaskState::Cancelled,
+        Action::RemoveInvalidToken => {
+            if row.invalid_tokens == 0 {
+                return Err(Refusal::NoSuchToken);
+            }
+            next.invalid_tokens -= 1;
+        }
+        Action::RemoveRepeatToken => {
+            if !row.repeat_past_max {
+                return Err(Refusal::NoSuchToken);
+            }
+            next.repeat = None;
+            next.repeat_past_max = false;
+        }
+    }
+    Ok(next)
+}
+
+fn reference_remap(edit: Edit, offset: usize) -> Option<usize> {
+    let (o, s, old, new) = (
+        offset as i128,
+        edit.start as i128,
+        edit.old_len as i128,
+        edit.new_len as i128,
+    );
+    if o <= s {
+        Some(offset)
+    } else if o < s + old {
+        None
+    } else {
+        usize::try_from(o - old + new).ok()
+    }
 }
 
 impl Reference {
     fn display(&self) -> BTreeMap<Loc, Row> {
         let mut shown = self.disk.clone();
-        for (_, row) in &self.pending {
-            if let Some(slot) = shown.get_mut(&row.loc) {
-                *slot = row.clone();
+        for (at, row) in shown.iter_mut() {
+            for (_, loc, action, today) in &self.pending {
+                if loc == at
+                    && row.state == TaskState::Open
+                    && let Ok(next) = reference_action(row, *action, *today)
+                {
+                    *row = next;
+                }
             }
         }
         shown
+    }
+
+    fn file(&mut self, path: &VaultPath, rows: &[Row]) {
+        self.disk.retain(|l, _| l.path != *path);
+        for r in rows {
+            self.disk.insert(r.loc.clone(), r.clone());
+        }
+    }
+
+    fn fail(&mut self, k: u64) {
+        if let Some((_, at, _, _)) = self.pending.iter().find(|p| p.0 == k).cloned() {
+            self.pending
+                .retain(|(id, loc, _, _)| !(*loc == at && *id >= k));
+        }
+    }
+
+    fn succeed(&mut self, k: u64, path: &VaultPath, rows: &[Row], edit: Edit) {
+        self.pending.retain(|(id, _, _, _)| *id != k);
+        let mut kept = Vec::new();
+        for (id, mut loc, action, today) in std::mem::take(&mut self.pending) {
+            if loc.path == *path {
+                let Some(offset) = reference_remap(edit, loc.byte_offset) else {
+                    continue;
+                };
+                loc.byte_offset = offset;
+                if !rows.iter().any(|r| r.loc == loc) {
+                    continue;
+                }
+            }
+            kept.push((id, loc, action, today));
+        }
+        self.pending = kept;
+        self.file(path, rows);
     }
 
     fn sections(&self) -> (Vec<Vec<Loc>>, Vec<usize>) {
@@ -555,7 +1119,7 @@ enum Op {
     Date(i64),
     Act(usize, usize, Action),
     Fail(u64),
-    Succeed(u64, usize, Vec<Row>),
+    Succeed(u64, usize, Vec<Row>, Edit),
 }
 
 const POOL: &[&str] = &["a.md", "A.md", "b.md", "e\u{301}.md", "\u{e9}.md"];
@@ -627,7 +1191,7 @@ fn file_strategy(path: usize) -> impl Strategy<Value = Vec<Row>> {
 fn action_strategy() -> impl Strategy<Value = Action> {
     prop_oneof![
         Just(Action::Done),
-        date_strategy().prop_map(|d| Action::Defer(d.unwrap_or_else(base))),
+        date_strategy().prop_map(|d| Action::Defer(td(d.unwrap_or_else(base)))),
         Just(Action::DeferOneDay),
         Just(Action::Cancel),
         Just(Action::RemoveInvalidToken),
@@ -635,14 +1199,22 @@ fn action_strategy() -> impl Strategy<Value = Action> {
     ]
 }
 
+fn edit_strategy() -> impl Strategy<Value = Edit> {
+    (0usize..6, 0usize..3, 0usize..4).prop_map(|(start, old_len, new_len)| Edit {
+        start,
+        old_len,
+        new_len,
+    })
+}
+
 fn op_strategy() -> impl Strategy<Value = Op> {
     prop_oneof![
         1 => (0..POOL.len()).prop_flat_map(|p| file_strategy(p).prop_map(move |rows| Op::File(p, rows))),
         1 => (-3i64..=3).prop_map(Op::Date),
-        3 => (0..POOL.len(), 0usize..6, action_strategy()).prop_map(|(p, o, a)| Op::Act(p, o, a)),
-        1 => (0u64..6).prop_map(Op::Fail),
-        1 => (0u64..6, 0..POOL.len())
-            .prop_flat_map(|(k, p)| file_strategy(p).prop_map(move |rows| Op::Succeed(k, p, rows))),
+        4 => (0..POOL.len(), 0usize..6, action_strategy()).prop_map(|(p, o, a)| Op::Act(p, o, a)),
+        1 => (0u64..8).prop_map(Op::Fail),
+        2 => (0u64..8, 0..POOL.len(), edit_strategy())
+            .prop_flat_map(|(k, p, e)| file_strategy(p).prop_map(move |rows| Op::Succeed(k, p, rows, e))),
     ]
 }
 
@@ -658,20 +1230,12 @@ fn initial_strategy() -> impl Strategy<Value = Vec<Row>> {
     )
 }
 
-fn reference_file(reference: &mut Reference, path: &VaultPath, rows: &[Row]) {
-    reference.disk.retain(|l, _| l.path != *path);
-    for r in rows {
-        reference.disk.insert(r.loc.clone(), r.clone());
-    }
-    reference.pending.retain(|(_, r)| r.loc.path != *path);
-}
-
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(600))]
 
     #[test]
     fn index_matches_reference(init in initial_strategy(), ops in proptest::collection::vec(op_strategy(), 0..14)) {
-        let mut index = AgendaIndex::build(init.clone(), base()).expect("unique rows");
+        let mut index = AgendaIndex::build(init.clone(), td(base())).expect("unique rows");
         let mut reference = Reference {
             today: base(),
             disk: init.iter().map(|r| (r.loc.clone(), r.clone())).collect(),
@@ -684,24 +1248,25 @@ proptest! {
                 Op::File(p, rows) => {
                     let path = VaultPath::new(POOL[p]);
                     index.apply_file(&path, rows.clone()).expect("well formed");
-                    reference_file(&mut reference, &path, &rows);
+                    reference.pending.retain(|(_, l, _, _)| l.path != path);
+                    reference.file(&path, &rows);
                 }
                 Op::Date(k) => {
                     let day = base().checked_add(k.days()).expect("in range");
-                    index.set_today(day);
+                    index.set_today(td(day));
                     reference.today = day;
                 }
                 Op::Act(p, o, action) => {
                     let at = loc(POOL[p], o);
                     let shown = reference.display();
                     let want = match shown.get(&at) {
-                        Some(r) if r.state == TaskState::Open => apply_action(r, action, reference.today),
+                        Some(r) if r.state == TaskState::Open => reference_action(r, action, reference.today),
                         _ => Err(Refusal::NotOnAgenda),
                     };
                     match (index.act(&at, action), want) {
-                        (Ok(ticket), Ok(next)) => {
+                        (Ok(ticket), Ok(_)) => {
                             prop_assert_eq!(ticket.id(), reference.next);
-                            reference.pending.push((reference.next, next));
+                            reference.pending.push((reference.next, at, action, reference.today));
                             reference.next += 1;
                             tickets.insert(ticket.id(), ticket);
                         }
@@ -712,17 +1277,22 @@ proptest! {
                 Op::Fail(k) => {
                     if let Some(ticket) = tickets.remove(&k) {
                         index.fail(ticket);
+                        reference.fail(k);
                     }
-                    reference.pending.retain(|(id, _)| *id != k);
                 }
-                Op::Succeed(k, p, rows) => {
+                Op::Succeed(k, p, rows, edit) => {
                     let path = VaultPath::new(POOL[p]);
                     match tickets.remove(&k) {
-                        Some(ticket) => index.succeed(ticket, &path, rows.clone()).expect("well formed"),
-                        None => index.apply_file(&path, rows.clone()).expect("well formed"),
+                        Some(ticket) => {
+                            index.succeed(ticket, &path, rows.clone(), edit).expect("well formed");
+                            reference.succeed(k, &path, &rows, edit);
+                        }
+                        None => {
+                            index.apply_file(&path, rows.clone()).expect("well formed");
+                            reference.pending.retain(|(_, l, _, _)| l.path != path);
+                            reference.file(&path, &rows);
+                        }
                     }
-                    reference.pending.retain(|(id, _)| *id != k);
-                    reference_file(&mut reference, &path, &rows);
                 }
             }
             let (lists, flags) = reference.sections();

@@ -7,7 +7,9 @@ use std::process::{Command, Stdio};
 use jiff::ToSpan;
 use jiff::civil::Date;
 use strata_vault::agenda::{Priority, SectionKind, Task, TaskState, agenda};
-use strata_vault::agenda_index::{Action, AgendaIndex, Loc, Refusal, Row, VaultPath, WriteTicket};
+use strata_vault::agenda_index::{
+    Action, AgendaIndex, Edit, Loc, Refusal, Row, TaskDate, VaultPath, WriteTicket,
+};
 use strata_vault::dates::{Interval, RepeatRule, Unit};
 use strata_vault::registry::overlap::path_key;
 use strata_vault::repeat::TaskDates;
@@ -51,6 +53,14 @@ const INPUT_SPACE: &[(&str, &str)] = &[
     ),
     (
         "writes that fail, succeed with a reparse, are stacked on one row, are superseded, are resolved twice",
+        "agenda_index_matches_lean_model",
+    ),
+    (
+        "successes whose edit grows, shrinks or keeps the line, shifting other pending rows; edits before, at and after them",
+        "agenda_index_matches_lean_model",
+    ),
+    (
+        "pending rows that vanish from the reparse or fall inside the edited bytes; external updates mid-flight",
         "agenda_index_matches_lean_model",
     ),
     (
@@ -235,6 +245,10 @@ fn refusal_name(r: Refusal) -> &'static str {
     }
 }
 
+fn td(date: Date) -> TaskDate {
+    TaskDate::new(date).expect("generated dates are in range")
+}
+
 fn shifted(date: Date, days: i64) -> Option<Date> {
     let shifted = date.checked_add(days.days()).ok()?;
     (shifted.year() >= 0).then_some(shifted)
@@ -351,6 +365,48 @@ fn edited_file(rng: &mut Rng, current: &[Row], path: &VaultPath, today: Date) ->
     rows
 }
 
+fn random_edit(rng: &mut Rng) -> Edit {
+    Edit {
+        start: rng.below(9),
+        old_len: rng.pick(&[0usize, 1, 1, 2, 3, 4]),
+        new_len: rng.pick(&[0usize, 1, 1, 2, 3, 5, 17]),
+    }
+}
+
+fn reparsed_file(
+    rng: &mut Rng,
+    current: &[Row],
+    path: &VaultPath,
+    today: Date,
+    edit: Edit,
+) -> Vec<Row> {
+    let mut rows: Vec<Row> = Vec::new();
+    for row in current {
+        let Some(offset) = edit.remap(row.loc.byte_offset) else {
+            continue;
+        };
+        if rows.iter().any(|r| r.loc.byte_offset == offset) {
+            continue;
+        }
+        let mut r = row.clone();
+        r.loc.byte_offset = offset;
+        match rng.below(8) {
+            0 => continue,
+            1 => r = random_row(rng, path, offset, today),
+            2 => r.priority = rng.pick(&[None, Some(Priority::High), Some(Priority::Low)]),
+            _ => {}
+        }
+        rows.push(r);
+    }
+    if rng.chance(1, 4) {
+        let offset = 40 + rng.below(4);
+        if rows.iter().all(|r| r.loc.byte_offset != offset) {
+            rows.push(random_row(rng, path, offset, today));
+        }
+    }
+    rows
+}
+
 fn show_file(paths: &Paths, path: &VaultPath, rows: &[Row]) -> String {
     let mut out = paths.rank(path).to_string();
     for r in rows {
@@ -363,7 +419,7 @@ fn show_file(paths: &Paths, path: &VaultPath, rows: &[Row]) -> String {
 fn random_action(rng: &mut Rng, today: Date) -> Action {
     match rng.below(8) {
         0 | 1 => Action::Done,
-        2 => Action::Defer(near(rng, today).unwrap_or(today)),
+        2 => Action::Defer(td(near(rng, today).unwrap_or(today))),
         3 | 4 => Action::DeferOneDay,
         5 => Action::Cancel,
         6 => Action::RemoveInvalidToken,
@@ -374,7 +430,7 @@ fn random_action(rng: &mut Rng, today: Date) -> Action {
 fn show_action(action: Action) -> String {
     match action {
         Action::Done => "x".to_owned(),
-        Action::Defer(d) => format!("d{}", show_date(d)),
+        Action::Defer(d) => format!("d{}", show_date(d.get())),
         Action::DeferOneDay => "n".to_owned(),
         Action::Cancel => "c".to_owned(),
         Action::RemoveInvalidToken => "i".to_owned(),
@@ -406,13 +462,16 @@ fn index_case(rng: &mut Rng, paths: &Paths) -> Case {
         input.push(' ');
         input.push_str(&show_row(paths, r));
     }
-    let mut index = AgendaIndex::build(init, today).expect("generated rows have unique locations");
+    let mut index =
+        AgendaIndex::build(init, td(today)).expect("generated rows have unique locations");
     let mut outputs = vec![show_index(paths, &index)];
     let mut tickets: BTreeMap<u64, WriteTicket> = BTreeMap::new();
     let mut issued: u64 = 0;
-    for _ in 0..rng.below(12) {
+    let mut last_act: Option<Loc> = None;
+    let mut ticket_paths: BTreeMap<u64, VaultPath> = BTreeMap::new();
+    for _ in 0..rng.below(14) {
         let path = seen[rng.below(seen.len())].clone();
-        let (op, result) = match rng.below(10) {
+        let (op, result) = match rng.below(11) {
             0 | 1 => {
                 let current: Vec<Row> = index
                     .rows()
@@ -432,18 +491,20 @@ fn index_case(rng: &mut Rng, paths: &Paths) -> Case {
                     1 => random_today(rng),
                     _ => shifted(today, rng.below(4) as i64).unwrap_or(today),
                 };
-                index.set_today(today);
+                index.set_today(td(today));
                 (format!("D {}", show_date(today)), "-".to_owned())
             }
             3..=6 => {
                 let locs: Vec<Loc> = index.rows().map(|r| r.loc.clone()).collect();
-                let loc = if !locs.is_empty() && rng.chance(9, 10) {
-                    locs[rng.below(locs.len())].clone()
-                } else {
-                    Loc {
+                let loc = match &last_act {
+                    Some(prev) if rng.chance(1, 3) => prev.clone(),
+                    _ if !locs.is_empty() && rng.chance(9, 10) => {
+                        locs[rng.below(locs.len())].clone()
+                    }
+                    _ => Loc {
                         path: path.clone(),
                         byte_offset: 99,
-                    }
+                    },
                 };
                 let action = random_action(rng, today);
                 let op = format!("A {} {}", show_loc(paths, &loc), show_action(action));
@@ -453,6 +514,8 @@ fn index_case(rng: &mut Rng, paths: &Paths) -> Case {
                         assert_eq!(id, issued);
                         issued += 1;
                         tickets.insert(id, ticket);
+                        ticket_paths.insert(id, loc.path.clone());
+                        last_act = Some(loc);
                         format!("W{id}")
                     }
                     Err(r) => format!("R{}", refusal_name(r)),
@@ -471,27 +534,48 @@ fn index_case(rng: &mut Rng, paths: &Paths) -> Case {
                 (format!("K {id}"), "-".to_owned())
             }
             _ => {
-                let id = if issued == 0 {
+                let outstanding: Vec<u64> = tickets.keys().copied().collect();
+                let id = if !outstanding.is_empty() && rng.chance(3, 4) {
+                    outstanding[rng.below(outstanding.len())]
+                } else if issued == 0 {
                     0
                 } else {
                     rng.below(issued as usize + 1) as u64
+                };
+                let path = match ticket_paths.get(&id) {
+                    Some(own) if rng.chance(4, 5) => own.clone(),
+                    _ => path,
                 };
                 let current: Vec<Row> = index
                     .rows()
                     .filter(|r| r.loc.path == path)
                     .cloned()
                     .collect();
-                let rows = edited_file(rng, &current, &path, today);
-                let op = format!("S {id} {}", show_file(paths, &path, &rows));
                 match tickets.remove(&id) {
-                    Some(ticket) => index
-                        .succeed(ticket, &path, rows)
-                        .expect("generated reparse is well formed"),
-                    None => index
-                        .apply_file(&path, rows)
-                        .expect("generated reparse is well formed"),
+                    Some(ticket) => {
+                        let edit = random_edit(rng);
+                        let rows = reparsed_file(rng, &current, &path, today, edit);
+                        let op = format!(
+                            "S {id} {} {} {} {}",
+                            edit.start,
+                            edit.old_len,
+                            edit.new_len,
+                            show_file(paths, &path, &rows)
+                        );
+                        index
+                            .succeed(ticket, &path, rows, edit)
+                            .expect("generated reparse is well formed");
+                        (op, "-".to_owned())
+                    }
+                    None => {
+                        let rows = edited_file(rng, &current, &path, today);
+                        let op = format!("F {}", show_file(paths, &path, &rows));
+                        index
+                            .apply_file(&path, rows)
+                            .expect("generated file is well formed");
+                        (op, "-".to_owned())
+                    }
                 }
-                (op, "-".to_owned())
             }
         };
         input.push_str(" | ");
@@ -548,7 +632,7 @@ fn agenda_case(rng: &mut Rng, paths: &Paths) -> Case {
             )
         }
     };
-    let index = AgendaIndex::build(rows.clone(), today).expect("unique locations");
+    let index = AgendaIndex::build(rows.clone(), td(today)).expect("unique locations");
     let ago: Vec<String> = a
         .today
         .iter()
@@ -624,6 +708,48 @@ fn agenda_index_matches_lean_model() {
             .map(|c| c.expected.matches(&format!("R{name} #")).count())
             .sum::<usize>()
     };
+    let count_ops = |prefix: &str| {
+        cases
+            .iter()
+            .map(|c| c.input.matches(&format!(" | {prefix} ")).count())
+            .sum::<usize>()
+    };
+    let shifting = cases
+        .iter()
+        .flat_map(|c| c.input.split(" | "))
+        .filter(|op| {
+            let words: Vec<&str> = op.split(' ').collect();
+            words.first() == Some(&"S") && words.len() > 4 && words[3] != words[4]
+        })
+        .count();
+    let stacked = cases
+        .iter()
+        .filter(|c| c.input.starts_with('R'))
+        .map(|c| {
+            let ops: Vec<&str> = c.input.split(" | ").collect();
+            let outs: Vec<&str> = c.expected.split(" | ").collect();
+            let mut written: Vec<&str> = Vec::new();
+            let mut n = 0;
+            for (op, out) in ops.iter().zip(outs.iter()).skip(1) {
+                if op.starts_with("A ") && out.starts_with('W') {
+                    let at = op.split(' ').nth(1).unwrap_or("");
+                    if written.contains(&at) {
+                        n += 1;
+                    }
+                    written.push(at);
+                }
+            }
+            n
+        })
+        .sum::<usize>();
+    println!(
+        "agenda lean differential: {} successes ({} with a shifting edit), {} failures, {} external file updates, {} writes stacked on a row that already had one",
+        count_ops("S"),
+        shifting,
+        count_ops("K"),
+        count_ops("F"),
+        stacked
+    );
     println!(
         "agenda lean differential: {} cases ({} pure agenda, {} index runs with {} ops; refusals: {} RepeatPastMax, {} DeferPastMax, {} NoSuchToken, {} NotOnAgenda; {} writes issued), {} mismatches",
         cases.len(),

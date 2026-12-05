@@ -135,18 +135,119 @@ theorem sat_success_shifts_later_offset :
     (run {} small dec5
         [.act schedToday.loc .done,
          .resolve 0 (.ok 1 [{ schedToday with status := .done }, weekly, overMed, inboxFlagged,
-           dueTodayShifted])]).store =
+           dueTodayShifted] ⟨20, 5, 6⟩)]).store =
       [{ schedToday with status := .done }, weekly, overMed, inboxFlagged, dueTodayShifted] ∧
       dueTodayShifted.loc ≠ dueToday.loc := by
   decide +kernel
 
 theorem sat_stacked_writes :
-    (run {} small dec5
-        [.act schedToday.loc .deferDay, .act schedToday.loc .deferDay, .resolve 0 .fail]).store =
+    (run {} small dec5 [.act schedToday.loc .deferDay, .act schedToday.loc .deferDay]).store =
       replaceLoc small { schedToday with sched := some (d 2026 12 7) } ∧
     (run {} small dec5
+        [.act schedToday.loc .deferDay, .act schedToday.loc .deferDay, .resolve 0 .fail]).store =
+      small ∧
+    (run {} small dec5
+        [.act schedToday.loc .deferDay, .act schedToday.loc .deferDay, .resolve 0 .fail,
+         .resolve 1 .fail]).store = small ∧
+    (run {} small dec5
         [.act schedToday.loc .deferDay, .act schedToday.loc .deferDay, .resolve 1 .fail]).store =
+      replaceLoc small { schedToday with sched := some (d 2026 12 6) } ∧
+    (run {} small dec5
+        [.act schedToday.loc .deferDay, .act schedToday.loc .deferDay, .act schedToday.loc .deferDay,
+         .resolve 1 .fail]).store =
       replaceLoc small { schedToday with sched := some (d 2026 12 6) } := by
+  decide +kernel
+
+theorem sat_stacked_fail_hypotheses :
+    wf small [] = true ∧ ([] : List Op).all Op.isFileOrDate = true ∧
+      actOn true true (specRun small dec5 []).display dec5 schedToday.loc .deferDay =
+        .updated { schedToday with sched := some (d 2026 12 6) } ∧
+      ((run {} small dec5 [.act schedToday.loc .deferDay]).optimistic {} schedToday.loc
+        .deferDay).isApplied = true := by
+  decide +kernel
+
+theorem sat_success_keeps_other_write :
+    (run {} [rowA, rowB] dec5
+        [.act rowA.loc .done, .act rowB.loc .done]).store = [rowADone, rowBDone] ∧
+    (run {} [rowA, rowB] dec5
+        [.act rowA.loc .done, .act rowB.loc .done,
+         .resolve 0 (.ok 3 [rowADone, rowB] (sameSize 0))]).store = [rowADone, rowBDone] ∧
+    (run {} [rowA, rowB] dec5
+        [.act rowA.loc .done, .act rowB.loc .done,
+         .resolve 0 (.ok 3 [rowADone, rowB] (sameSize 0)), .resolve 1 .fail]).store =
+      [rowADone, rowB] := by
+  decide +kernel
+
+theorem sat_success_keeps_stacked_write :
+    (run {} [rowA, rowB] dec5
+        [.act rowA.loc .deferDay, .act rowA.loc .deferDay,
+         .resolve 0 (.ok 3 [{ rowA with sched := some (d 2026 12 6) }, rowB] (sameSize 0))]).store =
+      [{ rowA with sched := some (d 2026 12 7) }, rowB] := by
+  decide +kernel
+
+theorem sat_success_shifts_pending_offset :
+    (run {} [inboxA, rowB] dec5
+        [.act inboxA.loc (.defer (d 2026 12 8)), .act rowB.loc .done,
+         .resolve 0 (.ok 3 [inboxADeferred, rowBShifted] insertSched)]).store =
+      [inboxADeferred, { rowBShifted with status := .done }] ∧
+    (run {} [inboxA, rowB] dec5
+        [.act inboxA.loc (.defer (d 2026 12 8)), .act rowB.loc .done,
+         .resolve 0 (.ok 3 [inboxADeferred, rowBShifted] insertSched), .resolve 1 .fail]).store =
+      [inboxADeferred, rowBShifted] ∧
+    (run {} [inboxA, rowB] dec5
+        [.act inboxA.loc (.defer (d 2026 12 8)), .act rowB.loc .done,
+         .resolve 0 (.ok 3 [inboxADeferred, rowBShifted] insertSched),
+         .resolve 1 (.ok 3 [inboxADeferred, { rowBShifted with status := .done }] (sameSize 37))]).store =
+      [inboxADeferred, { rowBShifted with status := .done }] ∧
+    insertSched.remap rowB.loc.offset = some 37 := by
+  decide +kernel
+
+theorem sat_vanished_target_dropped :
+    (run {} [rowA, rowB] dec5
+        [.act rowA.loc .cancel, .act rowB.loc .done,
+         .resolve 0 (.ok 3 [{ rowA with status := .cancelled }] (sameSize 0))]).store =
+      [{ rowA with status := .cancelled }] ∧
+    (run {} [rowA, rowB] dec5
+        [.act rowA.loc .cancel, .act rowB.loc .done,
+         .resolve 0 (.ok 3 [{ rowA with status := .cancelled }, rowB] ⟨0, 30, 30⟩)]).store =
+      [{ rowA with status := .cancelled }, rowB] ∧
+    (run {} [rowA, rowB] dec5
+        [.act rowA.loc .cancel, .act rowB.loc .done,
+         .resolve 0 (.ok 3 [{ rowA with status := .cancelled }] (sameSize 0)),
+         .resolve 1 .fail]).store = [{ rowA with status := .cancelled }] := by
+  decide +kernel
+
+theorem sat_external_drops_pending :
+    (run {} [rowA, rowB, overMed] dec5
+        [.act rowA.loc .done, .act rowB.loc .deferDay, .act overMed.loc .cancel,
+         .file 3 [{ rowA with prio := .high }, rowB]]).store =
+      [{ overMed with status := .cancelled }, { rowA with prio := .high }, rowB] ∧
+    (run {} [rowA, rowB, overMed] dec5
+        [.act rowA.loc .done, .act rowB.loc .deferDay, .act overMed.loc .cancel,
+         .file 3 [{ rowA with prio := .high }, rowB], .resolve 1 .fail,
+         .resolve 2 .fail]).store = [overMed, { rowA with prio := .high }, rowB] := by
+  decide +kernel
+
+theorem sat_replay_refusal_not_shown :
+    (run {} [flaggedA] dec5
+        [.act flaggedA.loc .deferDay, .act flaggedA.loc .removeInvalid]).store =
+      [{ flaggedA with sched := some (d 2026 12 6), invalid := 0 }] ∧
+    (run {} [flaggedA] dec5
+        [.act flaggedA.loc .deferDay, .act flaggedA.loc .removeInvalid,
+         .resolve 0 (.ok 3 [{ flaggedA with sched := some (d 2026 12 6), invalid := 0 }]
+           (sameSize 0))]).store =
+      [{ flaggedA with sched := some (d 2026 12 6), invalid := 0 }] ∧
+    (specRun [flaggedA] dec5
+        [.act flaggedA.loc .deferDay, .act flaggedA.loc .removeInvalid,
+         .resolve 0 (.ok 3 [{ flaggedA with sched := some (d 2026 12 6), invalid := 0 }]
+           (sameSize 0))]).pending.length = 1 := by
+  decide +kernel
+
+theorem sat_success_hypotheses_with_other_pending :
+    wf [inboxA, rowB] [.act rowB.loc .done, .file 3 [inboxADeferred, rowBShifted]] = true ∧
+      actOn true true (specRun [inboxA, rowB] dec5 [.act rowB.loc .done]).display dec5 inboxA.loc
+        (.defer (d 2026 12 8)) = .updated inboxADeferred ∧
+      (specRun [inboxA, rowB] dec5 [.act rowB.loc .done]).pending.length = 1 := by
   decide +kernel
 
 theorem sat_defer_day_both_sides :

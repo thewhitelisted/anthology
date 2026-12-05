@@ -65,7 +65,7 @@ def scenario : List Op :=
    .act upHigh.loc .cancel,
    .resolve 1 .fail,
    .resolve 0 (.ok 1 [overMed, rolledEdited, dueTodayShifted, upHigh, upDeferredPastDue,
-     inboxFlagged, doneTask, weeklyDone]),
+     inboxFlagged, doneTask, weeklyDone] ⟨30, 1, 2⟩),
    .act nearMax.loc .done,
    .act maxSched.loc .deferDay,
    .act twoInvalid.loc .removeInvalid,
@@ -76,7 +76,18 @@ def scenario : List Op :=
    .resolve 4 .fail,
    .date (d 2026 11 30),
    .resolve 2 .fail,
-   .resolve 3 (.ok 2 [overHighB, overHighC, schedTodayTie]),
+   .resolve 3 (.ok 2 [overHighB, overHighC, schedTodayTie] ⟨140, 10, 10⟩),
    .date (d 2026 12 6)]
+
+def rowA : Task := mk 3 0 .none_ (some dec5) none
+def rowB : Task := mk 3 20 .none_ (some dec5) none
+def inboxA : Task := mk 3 0 .none_ none none
+def flaggedA : Task := { mk 3 0 .none_ (some dec5) none with invalid := 1 }
+def sameSize (start : Nat) : Edit := ⟨start, 10, 10⟩
+def insertSched : Edit := ⟨0, 10, 27⟩
+def rowADone : Task := { rowA with status := .done }
+def rowBDone : Task := { rowB with status := .done }
+def inboxADeferred : Task := { inboxA with sched := some (d 2026 12 8) }
+def rowBShifted : Task := { rowB with loc := ⟨3, 37⟩ }
 
 end StrataAgenda.Examples

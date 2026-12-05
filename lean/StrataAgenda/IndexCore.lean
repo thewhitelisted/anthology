@@ -61,12 +61,12 @@ theorem core_store {i : Index} {S : List Task} (h : Core i S) (st : List Task) :
     Core { i with store := st } S :=
   ⟨⟨h.sec.mem, h.sec.sorted, h.sec.flags⟩, ⟨h.aux.mem, h.aux.sorted⟩⟩
 
-theorem core_pending {i : Index} {S : List Task} (h : Core i S) (pd : List PendingRow) (n : Nat) :
+theorem core_pending {i : Index} {S : List Task} (h : Core i S) (pd : Writes) (n : Nat) :
     Core { i with pending := pd, nextId := n } S :=
   ⟨⟨h.sec.mem, h.sec.sorted, h.sec.flags⟩, ⟨h.aux.mem, h.aux.sorted⟩⟩
 
 theorem core_store_pending {i : Index} {S : List Task} (h : Core i S) (st : List Task)
-    (pd : List PendingRow) : Core { i with store := st, pending := pd } S :=
+    (pd : Writes) : Core { i with store := st, pending := pd } S :=
   ⟨⟨h.sec.mem, h.sec.sorted, h.sec.flags⟩, ⟨h.aux.mem, h.aux.sorted⟩⟩
 
 theorem cfg0_upcomingKey : Cfg0.upcomingKey = upcomingKey := rfl

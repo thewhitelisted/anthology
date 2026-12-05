@@ -13,7 +13,7 @@ use gen_vault::{
 use jiff::civil::{Date, date};
 use proptest::prelude::*;
 use strata_vault::agenda::{Priority, Section, SectionKind, Task, TaskState, classify};
-use strata_vault::agenda_index::{AgendaIndex, Loc, Row, VaultPath};
+use strata_vault::agenda_index::{AgendaIndex, Loc, Row, TaskDate, VaultPath};
 use strata_vault::dates::{RepeatRule, parse_date, parse_interval};
 use strata_vault::repeat::TaskDates;
 
@@ -1134,6 +1134,8 @@ fn note_rows(path: &VaultPath, text: &str) -> Vec<Row> {
 
 const VISIBLE_ROWS: usize = 200;
 
+type OpenView = fn(&AgendaIndex) -> Vec<&Row>;
+
 fn median_and_max(mut samples: Vec<Duration>) -> (Duration, Duration) {
     samples.sort_unstable();
     (samples[samples.len() / 2], samples[samples.len() - 1])
@@ -1158,7 +1160,8 @@ fn agenda_index_timing_on_full_vault() {
         .collect();
     assert_eq!(rows.len(), 50_000);
     let started = Instant::now();
-    let mut index = AgendaIndex::build(rows, today).expect("generated locations are unique");
+    let mut index = AgendaIndex::build(rows, TaskDate::new(today).expect("generated today"))
+        .expect("generated locations are unique");
     let build = started.elapsed();
     let kinds = [
         SectionKind::Overdue,
@@ -1172,25 +1175,78 @@ fn agenda_index_timing_on_full_vault() {
         .filter(|r| r.dates.placement().is_some_and(|p| p < today))
         .count();
     assert!(rolled >= 1000, "{rolled}");
-    let mut opens = Vec::new();
-    let mut shown = 0;
-    for _ in 0..200 {
-        let started = Instant::now();
-        let visible: Vec<&Row> = index
-            .overdue()
-            .chain(index.today_rows())
-            .chain(index.upcoming())
-            .chain(index.inbox())
-            .take(VISIBLE_ROWS)
-            .collect();
-        let headers: Vec<(usize, usize)> = kinds
+    let views: [(&str, OpenView); 5] = [
+        ("Overdue head", |index| {
+            index
+                .overdue()
+                .chain(index.today_rows())
+                .chain(index.upcoming())
+                .chain(index.inbox())
+                .take(VISIBLE_ROWS)
+                .collect()
+        }),
+        ("Today head", |index| {
+            index
+                .today_rows()
+                .chain(index.upcoming())
+                .chain(index.inbox())
+                .take(VISIBLE_ROWS)
+                .collect()
+        }),
+        ("Upcoming head", |index| {
+            index
+                .upcoming()
+                .chain(index.inbox())
+                .take(VISIBLE_ROWS)
+                .collect()
+        }),
+        ("Inbox head", |index| {
+            index.inbox().take(VISIBLE_ROWS).collect()
+        }),
+        ("every section head", |index| {
+            let each = VISIBLE_ROWS / 4;
+            index
+                .overdue()
+                .take(each)
+                .chain(index.today_rows().take(each))
+                .chain(index.upcoming().take(each))
+                .chain(index.inbox().take(each))
+                .collect()
+        }),
+    ];
+    let mut open_report = Vec::new();
+    for (name, view) in views {
+        let mut opens = Vec::new();
+        let mut shown = Vec::new();
+        for _ in 0..200 {
+            let started = Instant::now();
+            let visible = view(&index);
+            let headers: Vec<(usize, usize)> = kinds
+                .iter()
+                .map(|&k| (index.count(k), index.flagged(k)))
+                .collect();
+            opens.push(started.elapsed());
+            assert_eq!(headers.len(), 4);
+            shown = visible;
+        }
+        assert_eq!(shown.len(), VISIBLE_ROWS, "{name}");
+        let rolled_visible = shown
             .iter()
-            .map(|&k| (index.count(k), index.flagged(k)))
-            .collect();
-        opens.push(started.elapsed());
-        shown = visible.len() + headers.len();
+            .filter(|r| {
+                r.state == TaskState::Open
+                    && r.dates.due.is_none_or(|due| due >= today)
+                    && r.dates.placement().is_some_and(|p| p < today)
+            })
+            .count();
+        if name == "Today head" || name == "every section head" {
+            assert!(rolled_visible > 0, "{name} shows no rolled-forward task");
+        }
+        let (median, max) = median_and_max(opens);
+        assert!(median < Duration::from_millis(1), "{name}: {median:?}");
+        open_report.push(format!(
+            "{name} median {median:?} max {max:?} ({rolled_visible} rolled forward visible)"
+        ));
     }
-    assert_eq!(shown, VISIBLE_ROWS + 4);
     let edited: Vec<usize> = (0..vault.notes.len())
         .filter(|&n| vault.notes[n].text.contains("\n- [ ] "))
         .take(500)
@@ -1214,11 +1270,10 @@ fn agenda_index_timing_on_full_vault() {
         saves.push(started.elapsed());
         assert_eq!(row.state, TaskState::Done);
     }
-    let (open_median, open_max) = median_and_max(opens);
     let (save_median, save_max) = median_and_max(saves);
     println!(
-        "agenda index on 10k notes / 50k tasks: build {build:?}; open median {open_median:?} max {open_max:?} (sections {sizes:?}, {rolled} rolled forward in Today, {VISIBLE_ROWS} visible rows); save->row median {save_median:?} max {save_max:?} over 500 saves"
+        "agenda index on 10k notes / 50k tasks: build {build:?}; sections {sizes:?}, {rolled} rolled forward in Today, {VISIBLE_ROWS} visible rows per open; opens: {}; save->row median {save_median:?} max {save_max:?} over 500 saves",
+        open_report.join("; ")
     );
-    assert!(open_median < Duration::from_millis(1), "{open_median:?}");
     assert!(save_max < Duration::from_millis(16), "{save_max:?}");
 }
