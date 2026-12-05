@@ -27,7 +27,11 @@ struct Line {
 enum Kind {
     Quote,
     List(bool),
-    Item(Span, Option<Task>),
+    Item {
+        marker: Span,
+        task: Option<Task>,
+        last: usize,
+    },
     Paragraph(Vec<Line>),
     Fence {
         info: Option<Span>,
@@ -144,7 +148,17 @@ impl Builder<'_> {
             Event::Close => self.close(),
             Event::Quote(p) => self.node(Kind::Quote, at(p)),
             Event::List(p, ordered) => self.node(Kind::List(ordered), at(p)),
-            Event::Item(p, m, q) => self.node(Kind::Item(Span::new(at(m), at(q)), None), at(p)),
+            Event::Item(p, m, q) => {
+                let last = self.end;
+                self.node(
+                    Kind::Item {
+                        marker: Span::new(at(m), at(q)),
+                        task: None,
+                        last,
+                    },
+                    at(p),
+                );
+            }
             Event::Para(p, q) => {
                 let line = Line {
                     text: Span::new(at(p), at(q)),
@@ -329,16 +343,17 @@ impl Builder<'_> {
                     ..leaf(Span::new(span.start, end), BlockKind::List { ordered })
                 }
             }
-            Kind::Item(marker, task) => {
+            Kind::Item { marker, task, last } => {
                 let depth = self
                     .stack
                     .iter()
-                    .filter(|n| matches!(n.kind, Kind::Item(..)))
+                    .filter(|n| matches!(n.kind, Kind::Item { .. }))
                     .count();
+                let end = children.last().map_or(last, |c| c.span.end.max(last));
                 Block {
                     children,
                     ..leaf(
-                        span,
+                        Span::new(span.start, end),
                         BlockKind::ListItem(ListItem {
                             depth,
                             marker,
@@ -406,9 +421,17 @@ impl Builder<'_> {
         );
         let mut resume = node.resume;
         if defs > 0 {
-            if self.stack.is_empty() {
-                let span = Span::new(node.start, lines[defs - 1].end);
-                self.attach(leaf(span, BlockKind::LinkDefinitions), resume);
+            let end = lines[defs - 1].end;
+            match self.stack.last_mut() {
+                None => {
+                    let span = Span::new(node.start, end);
+                    self.attach(leaf(span, BlockKind::LinkDefinitions), resume);
+                }
+                Some(Node {
+                    kind: Kind::Item { last, .. },
+                    ..
+                }) => *last = (*last).max(end),
+                Some(_) => {}
             }
             resume = false;
         }
@@ -447,7 +470,7 @@ impl Builder<'_> {
                 let mut segments: Vec<Span> = rest.iter().map(|l| l.text).collect();
                 let task = match self.stack.last_mut() {
                     Some(Node {
-                        kind: Kind::Item(_, task),
+                        kind: Kind::Item { task, .. },
                         children,
                         ..
                     }) if children.is_empty() => {

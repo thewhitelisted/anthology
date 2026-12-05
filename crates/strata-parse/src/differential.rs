@@ -271,6 +271,31 @@ fn loose_end(block: &Block) -> bool {
     empty_item(block) || matches!(block.kind, BlockKind::Html)
 }
 
+fn blank_lines_between(text: &str, from: usize, to: usize) -> bool {
+    let b = text.as_bytes();
+    from < to
+        && to <= b.len()
+        && (from == 0 || b[from - 1] == b'\n')
+        && (to == b.len() || b[to - 1] == b'\n')
+        && b[from..to]
+            .iter()
+            .all(|&c| matches!(c, b' ' | b'\t' | b'\r' | b'\n'))
+}
+
+pub(crate) const TRAILING_BLANKS: &str = "TB: pulldown ends an item or list over the trailing blank lines after its last content line (CommonMark defines no source positions; user ruling R2)";
+
+pub(crate) fn trailing_blank_ends(text: &str, ours: &[Block], theirs: &[Block]) -> bool {
+    ours.len() == theirs.len()
+        && ours.iter().zip(theirs).all(|(a, b)| {
+            a.kind == b.kind
+                && a.span.start == b.span.start
+                && (a.span.end == b.span.end
+                    || (matches!(a.kind, BlockKind::List { .. } | BlockKind::ListItem(_))
+                        && blank_lines_between(text, a.span.end, b.span.end)))
+                && trailing_blank_ends(text, &a.children, &b.children)
+        })
+}
+
 fn definition_paragraphs(text: &str, blocks: &[Block], out: &mut Vec<crate::Span>) {
     for b in blocks {
         if matches!(b.kind, BlockKind::Paragraph | BlockKind::Heading { .. })
@@ -507,6 +532,8 @@ pub(crate) fn pulldown_verdict(text: &str) -> Verdict {
         "pulldown: garbled list marker after a quote and tab"
     } else if lazy_line_completes_definition(text, &ours, &theirs) {
         "pulldown: lazy setext-like line not taken as a definition destination"
+    } else if trailing_blank_ends(text, &ours, &theirs) {
+        TRAILING_BLANKS
     } else {
         return Verdict::Mismatch(format!(
             "{text:?}\nours:\n{}pulldown:\n{}",
@@ -683,6 +710,69 @@ fn first_difference(ours: &[Block], theirs: &[Block], path: &str) -> String {
         rest(&ours[n..]),
         rest(&theirs[n..])
     )
+}
+
+fn with_end(blocks: &[Block], path: &[usize], end: usize) -> Vec<Block> {
+    let mut blocks = blocks.to_vec();
+    let mut node = &mut blocks[path[0]];
+    for &i in &path[1..] {
+        node = &mut node.children[i];
+    }
+    node.span.end = end;
+    blocks
+}
+
+#[test]
+fn the_trailing_blank_family_accepts_only_item_and_list_ends_over_whole_blank_lines() {
+    let text = "- a\n\n  \n\nb\n";
+    let ours = strip(&parse(text).blocks());
+    assert_eq!(
+        show(text, &ours),
+        "List { ordered: false } Span { start: 0, end: 4 } \"- a\\n\"\n  item d0 Span { start: 0, end: 1 } None Span { start: 0, end: 4 } \"- a\\n\"\n    Paragraph Span { start: 2, end: 4 } \"a\\n\"\nParagraph Span { start: 9, end: 11 } \"b\\n\"\n"
+    );
+    let both = |end: usize| with_end(&with_end(&ours, &[0], end), &[0, 0], end);
+    assert!(trailing_blank_ends(text, &ours, &ours));
+    for end in [5, 8, 9] {
+        assert!(trailing_blank_ends(text, &ours, &both(end)), "{end}");
+        assert!(
+            trailing_blank_ends(text, &ours, &with_end(&ours, &[0], end)),
+            "{end}"
+        );
+        assert!(
+            trailing_blank_ends(text, &ours, &with_end(&ours, &[0, 0], end)),
+            "{end}"
+        );
+    }
+    for end in [3, 6, 7, 10, 11] {
+        assert!(!trailing_blank_ends(text, &ours, &both(end)), "{end}");
+    }
+    assert!(!trailing_blank_ends(text, &both(9), &ours));
+    assert!(!trailing_blank_ends(
+        text,
+        &ours,
+        &with_end(&ours, &[0, 0, 0], 5)
+    ));
+    assert!(!trailing_blank_ends(
+        text,
+        &ours,
+        &with_end(&ours, &[1], 12)
+    ));
+    let mut moved = both(5);
+    moved[0].children[0].span.start = 1;
+    assert!(!trailing_blank_ends(text, &ours, &moved));
+    let mut ordered = both(5);
+    ordered[0].kind = BlockKind::List { ordered: true };
+    assert!(!trailing_blank_ends(text, &ours, &ordered));
+    assert!(!trailing_blank_ends(text, &ours, &both(5)[..1]));
+    assert!(!trailing_blank_ends(text, &ours[..1], &both(5)));
+    let quoted = "> - a\n>\n";
+    let ours = strip(&parse(quoted).blocks());
+    let theirs = with_end(&with_end(&ours, &[0, 0], 8), &[0, 0, 0], 8);
+    assert!(!trailing_blank_ends(quoted, &ours, &theirs));
+    assert!(matches!(
+        pulldown_verdict("- a\n\nb\n"),
+        Verdict::Diverge(TRAILING_BLANKS)
+    ));
 }
 
 #[test]

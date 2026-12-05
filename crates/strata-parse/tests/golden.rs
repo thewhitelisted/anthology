@@ -469,7 +469,7 @@ para "tags: [a]\nno close"
 fn list_items_and_nesting() {
     golden(
         "- a\n  - b\n    - [ ] c @due(1)\n- d\n\n3) e\n",
-        r#########"list "- a\n  - b\n    - [ ] c @due(1)\n- d\n\n"
+        r#########"list "- a\n  - b\n    - [ ] c @due(1)\n- d\n"
   item d0 "-" "- a\n  - b\n    - [ ] c @due(1)\n"
     para "a\n"
     list "- b\n    - [ ] c @due(1)\n"
@@ -479,7 +479,7 @@ fn list_items_and_nesting() {
           item d2 "-" task=open "[ ]" "- [ ] c @due(1)\n"
             para "[ ] c @due(1)\n"
               ~ token "due" "1"
-  item d0 "-" "- d\n\n"
+  item d0 "-" "- d\n"
     para "d\n"
 olist "3) e\n"
   item d0 "3)" "3) e\n"
@@ -554,7 +554,7 @@ para "b\n"
         "- ```\n  a\n\nb\n",
         r#########"list "- ```\n  a\n\n"
   item d0 "-" "- ```\n  a\n\n"
-    fence "```\n  a\n\n"
+    fence info=- "a\n" "```\n  a\n\n"
 para "b\n"
 "#########,
     );

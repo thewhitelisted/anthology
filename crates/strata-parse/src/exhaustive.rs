@@ -303,7 +303,7 @@ const TRIAGED: &[(&str, Expect, Expect)] = &[
         Expect::Diverge("garbled list marker"),
         Expect::Agree,
     ),
-    ("- - \n\n$", Expect::Diverge("span ends"), Expect::Agree),
+    ("- - \n\n$", Expect::Diverge("TB:"), Expect::Agree),
     ("$$\n- $$\n", Expect::NotCompared, Expect::Diverge("S2")),
     ("-\t\n \t- x\n", Expect::Diverge("span ends"), Expect::Agree),
     (
@@ -537,7 +537,7 @@ const TRIAGED: &[(&str, Expect, Expect)] = &[
     ),
     (
         "- - [b]:\n/u\n\n\n    - 2) \n\n```",
-        Expect::Diverge("span ends"),
+        Expect::Diverge("TB:"),
         Expect::Diverge("second blank line"),
     ),
     (
@@ -731,7 +731,7 @@ const SPEC_TREES: &[(&str, &str, &str)] = &[
     (
         " - - 0. \n\n---\n> a\nlazy\n    >\n> - ",
         "GT",
-        "List { ordered: false } Span { start: 0, end: 10 }\n  item d0 Span { start: 1, end: 2 } None Span { start: 0, end: 10 }\n    List { ordered: false } Span { start: 3, end: 10 }\n      item d1 Span { start: 3, end: 4 } None Span { start: 3, end: 10 }\n        List { ordered: true } Span { start: 5, end: 9 }\n          item d2 Span { start: 5, end: 7 } None Span { start: 5, end: 9 }\nThematicBreak Span { start: 10, end: 14 }\nBlockQuote Span { start: 14, end: 33 }\n  h2 Span { start: 16, end: 28 } [Span { start: 16, end: 17 }, Span { start: 18, end: 22 }, Span { start: 27, end: 28 }] Span { start: 16, end: 33 }\n",
+        "List { ordered: false } Span { start: 0, end: 9 }\n  item d0 Span { start: 1, end: 2 } None Span { start: 0, end: 9 }\n    List { ordered: false } Span { start: 3, end: 9 }\n      item d1 Span { start: 3, end: 4 } None Span { start: 3, end: 9 }\n        List { ordered: true } Span { start: 5, end: 9 }\n          item d2 Span { start: 5, end: 7 } None Span { start: 5, end: 9 }\nThematicBreak Span { start: 10, end: 14 }\nBlockQuote Span { start: 14, end: 33 }\n  h2 Span { start: 16, end: 28 } [Span { start: 16, end: 17 }, Span { start: 18, end: 22 }, Span { start: 27, end: 28 }] Span { start: 16, end: 33 }\n",
     ),
     (
         "> > [b]:\n  > <a b=\"c\">\n[b]:\n===\n",
@@ -800,8 +800,8 @@ const SPEC_TREES: &[(&str, &str, &str)] = &[
     ),
     (
         "- - [b]:\n/u\n\n\n    - 2) \n\n```",
-        "both: span ends / second blank line",
-        "List { ordered: false } Span { start: 0, end: 25 }\n  item d0 Span { start: 0, end: 1 } None Span { start: 0, end: 25 }\n    List { ordered: false } Span { start: 2, end: 25 }\n      item d1 Span { start: 2, end: 3 } None Span { start: 2, end: 25 }\n        List { ordered: false } Span { start: 18, end: 25 }\n          item d2 Span { start: 18, end: 19 } None Span { start: 18, end: 25 }\n            List { ordered: true } Span { start: 20, end: 24 }\n              item d3 Span { start: 20, end: 22 } None Span { start: 20, end: 24 }\nfence None Span { start: 28, end: 28 } [] Span { start: 25, end: 28 }\n",
+        "both: TB / second blank line",
+        "List { ordered: false } Span { start: 0, end: 24 }\n  item d0 Span { start: 0, end: 1 } None Span { start: 0, end: 24 }\n    List { ordered: false } Span { start: 2, end: 24 }\n      item d1 Span { start: 2, end: 3 } None Span { start: 2, end: 24 }\n        List { ordered: false } Span { start: 18, end: 24 }\n          item d2 Span { start: 18, end: 19 } None Span { start: 18, end: 24 }\n            List { ordered: true } Span { start: 20, end: 24 }\n              item d3 Span { start: 20, end: 22 } None Span { start: 20, end: 24 }\nfence None Span { start: 28, end: 28 } [] Span { start: 25, end: 28 }\n",
     ),
     (
         "- \t[b]:\n===\n      -\n<x-y>\nx\n",
