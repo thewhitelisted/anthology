@@ -323,4 +323,18 @@ theorem correct_walks_the_respelled_root :
       find (normalise walkShadow (folded walkDisk) ⟨[], [[D]]⟩).shadow [d, b] = some (file 10 2) := by
   decide
 
+theorem wrong_no_spellings_breaks_spellings_unique :
+    ¬ SpellingsUnique (normaliseWith { spellings := false }) := by
+  intro h
+  have := h respellShadow respellLocated (touched [[a]]) (by decide) (by decide) respellLocated_sound
+    foldUnique_respell.1 foldUnique_respell.2 [D] [d] (by decide) (by decide) (by decide)
+  exact absurd this (by decide)
+
+theorem wrong_disk_spellings_only_breaks_spellings_unique :
+    ¬ SpellingsUnique (normaliseWith { shadowSpellings := false }) := by
+  intro h
+  have := h respellShadow respellLocated (touched [[a]]) (by decide) (by decide) respellLocated_sound
+    foldUnique_respell.1 foldUnique_respell.2 [D] [d] (by decide) (by decide) (by decide)
+  exact absurd this (by decide)
+
 end StrataWatch.Examples

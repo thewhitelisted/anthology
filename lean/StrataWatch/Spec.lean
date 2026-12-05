@@ -195,6 +195,13 @@ def SpellingsSettled (N : Normaliser) : Prop :=
     wanted y → y.map fs.fold = x.map fs.fold →
     find (N sh fs b).shadow y = find (view fs.entries) y
 
+def FoldUnique (fs : Fs) (t : Table) : Prop :=
+  ∀ x y, x ∈ keys t → y ∈ keys t → x.map fs.fold = y.map fs.fold → x = y
+
+def SpellingsUnique (N : Normaliser) : Prop :=
+  ∀ sh fs b, shadowWF sh → diskWF fs.entries → LocateSound fs →
+    FoldUnique fs sh → FoldUnique fs fs.entries → FoldUnique fs (N sh fs b).shadow
+
 def Quiescent (N : Normaliser) : Prop :=
   ∀ sh fs b, shadowWF sh → diskWF fs.entries → LocateSound fs →
     diffPaths sh fs.entries = [] →

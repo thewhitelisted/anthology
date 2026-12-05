@@ -302,4 +302,27 @@ theorem sat_spellings_settled_rescanned_respelled_root :
       find walkShadow [d, b] ≠ find walkDisk [d, b] :=
   ⟨by decide, by decide, (fun _ _ _ h _ => by cases h), by decide⟩
 
+theorem respellLocated_sound : LocateSound respellLocated := by
+  intro f i q hf hq
+  cases hf
+  by_cases hi : i = 10
+  · subst hi
+    simp at hq
+    subst hq
+    exact ⟨file 10 1 2, by decide, rfl⟩
+  · simp [hi] at hq
+
+theorem foldUnique_respell :
+    FoldUnique respellLocated respellShadow ∧ FoldUnique respellLocated respellDisk := by
+  constructor <;> intro x y hx hy hf <;> simp only [keys, respellShadow, respellDisk, List.map_cons,
+    List.map_nil, List.mem_cons, List.not_mem_nil, or_false] at hx hy <;>
+    rcases hx with rfl | rfl <;> rcases hy with rfl | rfl <;> first | rfl | exact absurd hf (by decide)
+
+theorem sat_spellings_unique_respelled :
+    shadowWF respellShadow ∧ diskWF respellDisk ∧ LocateSound respellLocated ∧
+      FoldUnique respellLocated respellShadow ∧ FoldUnique respellLocated respellDisk ∧
+      [D] ∈ keys respellShadow ∧ [d] ∈ keys respellDisk ∧ [D] ≠ [d] ∧
+      [D].map respellLocated.fold = [d].map respellLocated.fold :=
+  ⟨by decide, by decide, respellLocated_sound, foldUnique_respell.1, foldUnique_respell.2, by decide⟩
+
 end StrataWatch.Examples

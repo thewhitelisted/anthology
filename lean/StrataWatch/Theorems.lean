@@ -768,4 +768,32 @@ theorem spellings_settled : SpellingsSettled normalise := by
       | none => rfl
       | some m => exact absurd (hy (d_key hdy)) hs
 
+theorem key_normalise {sh : Table} {fs : Fs} {b : Batch} {x : Path}
+    (h : x ∈ keys (normalise sh fs b).shadow) :
+    (x ∈ scope correct sh fs b ∧ x ∈ keys fs.entries) ∨ (x ∉ scope correct sh fs b ∧ x ∈ keys sh) := by
+  rw [← find_isSome_iff, find_normalise_shadow] at h
+  by_cases hx : x ∈ scope correct sh fs b
+  · rw [ite_eq_left hx, find_isSome_iff] at h
+    exact Or.inl ⟨hx, h⟩
+  · rw [ite_eq_right hx, find_isSome_iff] at h
+    exact Or.inr ⟨hx, h⟩
+
+theorem spellings_unique : SpellingsUnique normalise := by
+  intro sh fs b hsh hd hloc hus hud x y hx hy hf
+  have cross : ∀ p q, p ∈ scope correct sh fs b → q ∉ scope correct sh fs b → q ∈ keys sh →
+      p.map fs.fold = q.map fs.fold → False := by
+    intro p q hp hq hk hpq
+    by_cases hqp : q = p
+    · subst hqp
+      exact hq hp
+    · obtain ⟨m, hm⟩ := mem_keys.1 hk
+      exact hq (scope_closed hsh hd hloc
+        (mem_grow_spell hp (Or.inr hk) hqp hpq.symm ((shadowWF_parts hsh).2.2 _ hm)))
+  rcases key_normalise hx with ⟨hxs, hxk⟩ | ⟨hxs, hxk⟩ <;>
+    rcases key_normalise hy with ⟨hys, hyk⟩ | ⟨hys, hyk⟩
+  · exact hud x y hxk hyk hf
+  · exact (cross x y hxs hys hyk hf).elim
+  · exact (cross y x hys hxs hxk hf.symm).elim
+  · exact hus x y hxk hyk hf
+
 end StrataWatch
