@@ -1321,6 +1321,27 @@ mod spelling {
     }
 
     #[test]
+    fn the_listed_spelling_of_a_touched_root_is_a_seed() {
+        let nfd = "cafe\u{301}";
+        let nfc = "caf\u{e9}";
+        for (touched_paths, events) in [
+            (
+                vec!["e", nfd],
+                vec!["created e dir", "renamed cafe\u{301} -> caf\u{e9} file"],
+            ),
+            (vec![nfd], vec!["renamed cafe\u{301} -> caf\u{e9} file"]),
+        ] {
+            let mut shadow = shadow_of(&[(nfd, file(11))]);
+            let mut disk = fs_of(&[("e", dir(12)), ("A.md", file(11)), (nfc, file(11))]);
+            disk.located = Some([(11, PathBuf::from("A.md")), (12, PathBuf::from("e"))].into());
+            let batch = normalise(&mut shadow, &touched(&touched_paths), &Spelled::new(&disk));
+            assert_eq!(sorted_events(&batch), events, "{touched_paths:?}");
+            assert_eq!(shadow.get(Path::new(nfc)), Some(&file(11)));
+            assert_eq!(shadow.get(Path::new("A.md")), None);
+        }
+    }
+
+    #[test]
     fn a_folder_moved_onto_another_spelling_of_an_empty_folder_seen_destination_first() {
         let mut shadow = shadow_of(&[("d1", dir(1)), ("d1/a.md", file(3)), (".H.md", dir(2))]);
         let disk = fs_of(&[(".h.md", dir(1)), (".h.md/a.md", file(3))]);

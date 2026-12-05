@@ -189,10 +189,11 @@ fn seeds<F: FsView>(
                 .filter(|path| folded_under(disk.fs, &root, path))
                 .cloned(),
         );
-        if let Some(exact) = disk.exact(&root)
-            && is_dir(disk.get(&exact))
-        {
-            disk.descendants(&exact, &mut out);
+        if let Some(exact) = disk.exact(&root) {
+            if is_dir(disk.get(&exact)) {
+                disk.descendants(&exact, &mut out);
+            }
+            out.insert(exact);
         }
     }
     out.retain(|p| wanted(p));
