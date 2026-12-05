@@ -1,9 +1,12 @@
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use rustix::fs::{AtFlags, CWD, Dir, FileType, Stat, statat};
 
@@ -13,8 +16,6 @@ use crate::registry::overlap::path_key;
 use crate::registry::system::{SystemVolume, Volume as _};
 
 const AT_SYMLINK_NOFOLLOW_ANY: u32 = 0x0800;
-const PATH_FLAGS: i32 =
-    libc::O_EVTONLY | libc::O_SYMLINK | libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW_ANY;
 const DIR_FLAGS: i32 = libc::O_EVTONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW_ANY;
 const VOLFS_FLAGS: i32 = libc::O_EVTONLY | libc::O_SYMLINK | libc::O_NONBLOCK | libc::O_CLOEXEC;
 
@@ -35,52 +36,91 @@ impl Fail {
 
 pub trait Volume {
     fn lstat(&self, rel: &Path) -> Result<Meta, Fail>;
-    fn read_dir(&self, dir: &Path) -> Result<(PathBuf, Vec<(OsString, Meta)>), Fail>;
-    fn real_path(&self, rel: &Path) -> Option<PathBuf>;
+    fn names(&self, dir: &Path) -> Result<Vec<OsString>, Fail>;
+    fn read_dir(&self, dir: &Path) -> Result<Vec<(OsString, Meta)>, Fail>;
     fn by_ino(&self, ino: u64) -> Option<PathBuf>;
     fn fold(&self, rel: &Path) -> String;
 }
 
-#[derive(Debug, Clone)]
-pub struct Spelled<V>(pub V);
+#[derive(Debug)]
+struct Listing {
+    names: HashSet<OsString>,
+    folded: HashMap<String, Vec<OsString>>,
+}
 
-impl<V: Volume> Spelled<V> {
-    fn spelling(&self, rel: &Path, meta: &Meta) -> Result<PathBuf, Fail> {
-        let real = self.0.real_path(rel);
-        if real.as_deref() == Some(rel) {
-            return Ok(rel.to_path_buf());
+#[derive(Debug)]
+pub struct Spelled<'a, V> {
+    volume: &'a V,
+    listings: RefCell<HashMap<PathBuf, Result<Rc<Listing>, Fail>>>,
+}
+
+impl<'a, V: Volume> Spelled<'a, V> {
+    pub fn new(volume: &'a V) -> Spelled<'a, V> {
+        Spelled {
+            volume,
+            listings: RefCell::new(HashMap::new()),
         }
-        let (Some(parent), Some(name)) = (rel.parent(), rel.file_name()) else {
-            return Err(Fail::Absent);
-        };
-        let (exact_parent, entries) = self.0.read_dir(parent)?;
-        let links: Vec<&OsStr> = entries
-            .iter()
-            .filter(|(_, m)| m.same_object(meta))
-            .map(|(n, _)| n.as_os_str())
-            .collect();
-        if exact_parent == parent && links.contains(&name) {
-            return Ok(rel.to_path_buf());
+    }
+
+    fn remember(
+        &self,
+        dir: &Path,
+        names: Result<Vec<OsString>, Fail>,
+    ) -> Result<Rc<Listing>, Fail> {
+        let listing = names.map(|names| {
+            let mut folded: HashMap<String, Vec<OsString>> = HashMap::new();
+            for name in &names {
+                folded
+                    .entry(self.volume.fold(Path::new(name)))
+                    .or_default()
+                    .push(name.clone());
+            }
+            Rc::new(Listing {
+                names: names.into_iter().collect(),
+                folded,
+            })
+        });
+        self.listings
+            .borrow_mut()
+            .insert(dir.to_path_buf(), listing.clone());
+        listing
+    }
+
+    fn listing(&self, dir: &Path) -> Result<Rc<Listing>, Fail> {
+        if let Some(known) = self.listings.borrow().get(dir) {
+            return known.clone();
         }
-        if let Some(real) = real
-            && real.parent() == Some(exact_parent.as_path())
-            && real.file_name().is_some_and(|n| links.contains(&n))
-        {
-            return Ok(real);
+        self.remember(dir, self.volume.names(dir))
+    }
+
+    fn exact(&self, rel: &Path) -> Result<PathBuf, Fail> {
+        let mut exact = PathBuf::new();
+        for part in rel.components() {
+            let name = part.as_os_str();
+            let listing = self.listing(&exact)?;
+            if listing.names.contains(name) {
+                exact.push(name);
+                continue;
+            }
+            match listing
+                .folded
+                .get(&self.volume.fold(Path::new(name)))
+                .map(Vec::as_slice)
+            {
+                Some([only]) => exact.push(only),
+                _ => return Err(Fail::Absent),
+            }
         }
-        match links.as_slice() {
-            [only] => Ok(exact_parent.join(only)),
-            _ => Err(Fail::Absent),
-        }
+        Ok(exact)
     }
 }
 
-impl<V: Volume> FsView for Spelled<V> {
+impl<V: Volume> FsView for Spelled<'_, V> {
     fn observe(&self, rel: &Path) -> Observed {
         let found = self
-            .0
+            .volume
             .lstat(rel)
-            .and_then(|meta| Ok((self.spelling(rel, &meta)?, meta)));
+            .and_then(|meta| Ok((self.exact(rel)?, meta)));
         match found {
             Ok((exact, meta)) => Observed::Present { exact, meta },
             Err(Fail::Absent) => Observed::Absent,
@@ -89,10 +129,12 @@ impl<V: Volume> FsView for Spelled<V> {
     }
 
     fn list(&self, dir: &Path) -> Result<Vec<(PathBuf, Meta)>, io::ErrorKind> {
-        let (exact, entries) = self.0.read_dir(dir).map_err(Fail::kind)?;
-        if exact != dir {
+        if self.exact(dir).map_err(Fail::kind)? != dir {
             return Err(io::ErrorKind::NotFound);
         }
+        let entries = self.volume.read_dir(dir).map_err(Fail::kind)?;
+        let names = entries.iter().map(|(name, _)| name.clone()).collect();
+        self.remember(dir, Ok(names)).map_err(Fail::kind)?;
         Ok(entries
             .into_iter()
             .map(|(name, meta)| (dir.join(name), meta))
@@ -100,13 +142,13 @@ impl<V: Volume> FsView for Spelled<V> {
     }
 
     fn fold(&self, rel: &Path) -> String {
-        self.0.fold(rel)
+        self.volume.fold(rel)
     }
 
     fn locate(&self, ino: u64) -> Option<PathBuf> {
-        let found = self.0.by_ino(ino)?;
+        let found = self.volume.by_ino(ino)?;
         match self.observe(&found) {
-            Observed::Present { exact, meta } if exact == found && meta.ino == ino => Some(found),
+            Observed::Present { exact, meta } if meta.ino == ino => Some(exact),
             _ => None,
         }
     }
@@ -139,6 +181,10 @@ fn fail(error: &io::Error) -> Fail {
     }
 }
 
+fn unreadable(error: rustix::io::Errno) -> Fail {
+    Fail::Unreadable(io::Error::from(error).kind())
+}
+
 fn open(path: &Path, flags: i32) -> io::Result<File> {
     OpenOptions::new().read(true).custom_flags(flags).open(path)
 }
@@ -164,8 +210,17 @@ impl Host {
             .map(Path::to_path_buf)
     }
 
-    fn real(&self, file: &File) -> Option<PathBuf> {
-        self.relative(&getpath(file).ok()?)
+    fn entries(&self, dir: &Path) -> Result<(File, Vec<OsString>), Fail> {
+        let file = open(&self.root.join(dir), DIR_FLAGS).map_err(|e| fail(&e))?;
+        let mut names = Vec::new();
+        for entry in Dir::read_from(&file).map_err(unreadable)? {
+            let entry = entry.map_err(unreadable)?;
+            let name = entry.file_name().to_bytes();
+            if name != b"." && name != b".." {
+                names.push(OsStr::from_bytes(name).to_os_string());
+            }
+        }
+        Ok((file, names))
     }
 }
 
@@ -178,33 +233,24 @@ impl Volume for Host {
         }
     }
 
-    fn read_dir(&self, dir: &Path) -> Result<(PathBuf, Vec<(OsString, Meta)>), Fail> {
-        let file = open(&self.root.join(dir), DIR_FLAGS).map_err(|e| fail(&e))?;
-        let exact = self
-            .real(&file)
-            .ok_or(Fail::Unreadable(io::ErrorKind::Other))?;
-        let unreadable = |e: rustix::io::Errno| Fail::Unreadable(io::Error::from(e).kind());
+    fn names(&self, dir: &Path) -> Result<Vec<OsString>, Fail> {
+        Ok(self.entries(dir)?.1)
+    }
+
+    fn read_dir(&self, dir: &Path) -> Result<Vec<(OsString, Meta)>, Fail> {
+        let (file, names) = self.entries(dir)?;
         let mut out = Vec::new();
-        for entry in Dir::read_from(&file).map_err(unreadable)? {
-            let entry = entry.map_err(unreadable)?;
-            let name = entry.file_name().to_bytes();
-            if name == b"." || name == b".." {
-                continue;
-            }
-            let stat = match statat(&file, entry.file_name(), AtFlags::SYMLINK_NOFOLLOW) {
+        for name in names {
+            let stat = match statat(&file, name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW) {
                 Ok(stat) => stat,
                 Err(rustix::io::Errno::NOENT) => continue,
                 Err(error) => return Err(unreadable(error)),
             };
             if let Some(meta) = meta_of(&stat) {
-                out.push((OsStr::from_bytes(name).to_os_string(), meta));
+                out.push((name, meta));
             }
         }
-        Ok((exact, out))
-    }
-
-    fn real_path(&self, rel: &Path) -> Option<PathBuf> {
-        self.real(&open(&self.root.join(rel), PATH_FLAGS).ok()?)
+        Ok(out)
     }
 
     fn by_ino(&self, ino: u64) -> Option<PathBuf> {
@@ -212,7 +258,7 @@ impl Volume for Host {
             return None;
         }
         let path = PathBuf::from(format!("/.vol/{}/{}", self.dev, ino));
-        self.real(&open(&path, VOLFS_FLAGS).ok()?)
+        self.relative(&getpath(&open(&path, VOLFS_FLAGS).ok()?).ok()?)
     }
 
     fn fold(&self, rel: &Path) -> String {
@@ -220,9 +266,12 @@ impl Volume for Host {
     }
 }
 
-pub type DiskView = Spelled<Host>;
+#[derive(Debug, Clone)]
+pub struct DiskView {
+    host: Host,
+}
 
-impl Spelled<Host> {
+impl DiskView {
     pub fn new(root: &Path) -> Result<DiskView, WatchError> {
         let io_err = |source| WatchError::Io {
             path: root.to_path_buf(),
@@ -243,23 +292,33 @@ impl Spelled<Host> {
             .and_then(|f| getpath(&f))
             .is_ok_and(|p| p == canonical);
         let case_sensitive = SystemVolume.is_case_sensitive(&canonical).map_err(io_err)?;
-        Ok(Spelled(Host {
-            root: canonical,
-            dev: meta.dev(),
-            volfs,
-            case_sensitive,
-        }))
+        Ok(DiskView {
+            host: Host {
+                root: canonical,
+                dev: meta.dev(),
+                volfs,
+                case_sensitive,
+            },
+        })
+    }
+
+    pub fn pass(&self) -> Spelled<'_, Host> {
+        Spelled::new(&self.host)
+    }
+
+    pub fn host(&self) -> &Host {
+        &self.host
     }
 
     pub fn root(&self) -> &Path {
-        &self.0.root
+        &self.host.root
     }
 
     pub fn has_volfs(&self) -> bool {
-        self.0.volfs
+        self.host.volfs
     }
 
     pub fn relative(&self, absolute: &Path) -> Option<PathBuf> {
-        self.0.relative(absolute)
+        self.host.relative(absolute)
     }
 }

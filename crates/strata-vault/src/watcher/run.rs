@@ -105,7 +105,7 @@ impl OwnWrites<'_> {
     }
 
     fn current(&self, rel: &Path) -> Result<Meta, WatchError> {
-        let source = match self.view.observe(rel) {
+        let source = match self.view.pass().observe(rel) {
             Observed::Present { exact, meta } if exact == rel => return Ok(meta),
             Observed::Present { .. } | Observed::Absent => io::ErrorKind::NotFound.into(),
             Observed::Unreadable(kind) => kind.into(),
@@ -124,10 +124,11 @@ impl OwnWrites<'_> {
     }
 
     fn refresh_links(&mut self, inos: impl IntoIterator<Item = u64>) {
+        let pass = self.view.pass();
         for ino in inos {
             let links: Vec<PathBuf> = self.shadow.paths_with(ino).cloned().collect();
             for link in links {
-                if let Observed::Present { exact, meta } = self.view.observe(&link)
+                if let Observed::Present { exact, meta } = pass.observe(&link)
                     && exact == link
                 {
                     self.shadow.insert(link, meta);
@@ -184,7 +185,7 @@ impl Watcher {
                 rescan: [PathBuf::new()].into(),
                 ..Touched::default()
             },
-            &view,
+            &view.pass(),
         );
         let report = if report_events {
             initial
@@ -317,7 +318,7 @@ fn work(shared: &Shared, raw_rx: &Receiver<Raw>, out_tx: &Sender<WatchMessage>) 
             return;
         }
         let batch = match shared.shadow.lock() {
-            Ok(mut shadow) => normalise(&mut shadow, &pending.touched, &shared.view),
+            Ok(mut shadow) => normalise(&mut shadow, &pending.touched, &shared.view.pass()),
             Err(_) => {
                 let _receiver_gone = out_tx.send(WatchMessage::Stopped(WatchError::Poisoned));
                 return;

@@ -11,6 +11,7 @@ use strata_vault::watcher::{Item, Kind, Meta, Shadow, Touched, WatchEvent, norma
 mod model_fs;
 
 use model_fs::{ModelFs, fold_name};
+use strata_vault::watcher::disk::Spelled;
 
 const INPUT_SPACE: &[(&str, &str)] = &[
     (
@@ -287,7 +288,7 @@ fn run_case(
             paths: touched.iter().map(|p| names.path(p)).collect(),
             rescan: rescan.iter().map(|p| names.path(p)).collect(),
         },
-        &fs,
+        &Spelled::new(&fs),
     );
     let events: Vec<String> = batch.events.iter().map(|e| render(names, e)).collect();
     let after: Table = rust_shadow

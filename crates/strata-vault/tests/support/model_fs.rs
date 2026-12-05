@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -25,9 +26,9 @@ pub struct ModelFs {
     pub entries: BTreeMap<PathBuf, Meta>,
     pub volfs: bool,
     pub located: Option<BTreeMap<u64, PathBuf>>,
-    pub racy: bool,
-    pub no_real_path: bool,
     pub case_sensitive: bool,
+    pub unlisted: BTreeSet<PathBuf>,
+    pub listings: RefCell<BTreeMap<PathBuf, usize>>,
 }
 
 impl ModelFs {
@@ -62,14 +63,8 @@ impl ModelFs {
             None
         }
     }
-}
 
-impl Volume for &ModelFs {
-    fn lstat(&self, rel: &Path) -> Result<Meta, Fail> {
-        self.resolve(rel).map(|(_, m)| m).ok_or(Fail::Absent)
-    }
-
-    fn read_dir(&self, dir: &Path) -> Result<(PathBuf, Vec<(OsString, Meta)>), Fail> {
+    fn children(&self, dir: &Path) -> Result<Vec<(OsString, Meta)>, Fail> {
         let exact = if dir.as_os_str().is_empty() {
             PathBuf::new()
         } else {
@@ -78,28 +73,27 @@ impl Volume for &ModelFs {
                 _ => return Err(Fail::Absent),
             }
         };
-        let children = self
+        *self.listings.borrow_mut().entry(exact.clone()).or_default() += 1;
+        Ok(self
             .entries
             .iter()
-            .filter(|(p, _)| p.parent() == Some(exact.as_path()))
+            .filter(|(p, _)| p.parent() == Some(exact.as_path()) && !self.unlisted.contains(*p))
             .filter_map(|(p, m)| Some((p.file_name()?.to_os_string(), *m)))
-            .collect();
-        Ok((exact, children))
+            .collect())
+    }
+}
+
+impl Volume for ModelFs {
+    fn lstat(&self, rel: &Path) -> Result<Meta, Fail> {
+        self.resolve(rel).map(|(_, m)| m).ok_or(Fail::Absent)
     }
 
-    fn real_path(&self, rel: &Path) -> Option<PathBuf> {
-        if self.no_real_path {
-            return None;
-        }
-        let (exact, meta) = self.resolve(rel)?;
-        if self.racy && meta.kind == Kind::File {
-            return self
-                .entries
-                .iter()
-                .find(|(_, m)| m.ino == meta.ino)
-                .map(|(p, _)| p.clone());
-        }
-        Some(exact)
+    fn names(&self, dir: &Path) -> Result<Vec<OsString>, Fail> {
+        Ok(self.children(dir)?.into_iter().map(|(n, _)| n).collect())
+    }
+
+    fn read_dir(&self, dir: &Path) -> Result<Vec<(OsString, Meta)>, Fail> {
+        self.children(dir)
     }
 
     fn by_ino(&self, ino: u64) -> Option<PathBuf> {
@@ -122,18 +116,18 @@ impl Volume for &ModelFs {
 
 impl FsView for ModelFs {
     fn observe(&self, rel: &Path) -> Observed {
-        Spelled(self).observe(rel)
+        Spelled::new(self).observe(rel)
     }
 
     fn list(&self, dir: &Path) -> Result<Vec<(PathBuf, Meta)>, io::ErrorKind> {
-        Spelled(self).list(dir)
+        Spelled::new(self).list(dir)
     }
 
     fn locate(&self, ino: u64) -> Option<PathBuf> {
-        Spelled(self).locate(ino)
+        Spelled::new(self).locate(ino)
     }
 
     fn fold(&self, rel: &Path) -> String {
-        Spelled(self).fold(rel)
+        Spelled::new(self).fold(rel)
     }
 }

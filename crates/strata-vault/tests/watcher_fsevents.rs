@@ -7,12 +7,17 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use notify::event::{EventKind, Flag};
-use strata_vault::watcher::disk::{DiskView, Volume};
+use strata_vault::watcher::disk::{DiskView, Fail, Volume};
 use strata_vault::watcher::run::{Raw, classify};
 use strata_vault::watcher::{
     FsView, Kind, Observed, Shadow, Touched, WatchError, WatchEvent, WatchMessage, Watcher,
     normalise,
 };
+
+#[path = "support/image.rs"]
+mod image;
+
+use image::Image;
 
 const DEADLINE: Duration = Duration::from_secs(20);
 
@@ -545,9 +550,9 @@ fn respell_folder_on_apfs(old: &str, new: &str) {
         paths: BTreeSet::new(),
         rescan: [PathBuf::new()].into(),
     };
-    assert_eq!(normalise(&mut shadow, &rescan, &view).events, []);
+    assert_eq!(normalise(&mut shadow, &rescan, &view.pass()).events, []);
     assert_eq!(
-        view.observe(&Path::new(old).join("x.md")),
+        view.pass().observe(&Path::new(old).join("x.md")),
         Observed::Present {
             exact: PathBuf::from(&inner),
             meta: *shadow.get(Path::new(&inner)).expect("inner entry")
@@ -576,13 +581,13 @@ fn case_only_folder_rename_seen_only_under_the_old_spelling_is_a_rename() {
         paths: BTreeSet::new(),
         rescan: [PathBuf::new()].into(),
     };
-    normalise(&mut shadow, &rescan, &view);
+    normalise(&mut shadow, &rescan, &view.pass());
     fs::rename(view.root().join("D"), view.root().join("d")).expect("respell");
     let only_old = Touched {
         paths: [PathBuf::from("D")].into(),
         rescan: BTreeSet::new(),
     };
-    let mut seen: Vec<String> = normalise(&mut shadow, &only_old, &view)
+    let mut seen: Vec<String> = normalise(&mut shadow, &only_old, &view.pass())
         .events
         .iter()
         .map(render)
@@ -596,7 +601,10 @@ fn case_only_folder_rename_seen_only_under_the_old_spelling_is_a_rename() {
             .collect::<Vec<_>>(),
         ["d", "d/x.md"]
     );
-    assert_eq!(view.list(Path::new("D")), Err(std::io::ErrorKind::NotFound));
+    assert_eq!(
+        view.pass().list(Path::new("D")),
+        Err(std::io::ErrorKind::NotFound)
+    );
 }
 
 #[test]
@@ -611,15 +619,15 @@ fn a_file_without_read_permission_is_present_however_it_is_reached() {
         .expect("chmod 000");
     let seen = collect_until(&rx, |s| s.iter().any(created("d/sealed.md", Kind::File)));
     let view = DiskView::new(&root).expect("view");
-    let observed = view.observe(Path::new("d/sealed.md"));
-    let listed = view.list(Path::new("d")).expect("list");
+    let observed = view.pass().observe(Path::new("d/sealed.md"));
+    let listed = view.pass().list(Path::new("d")).expect("list");
     let rescan = normalise(
         &mut Shadow::new(),
         &Touched {
             paths: [PathBuf::from("d/sealed.md")].into(),
             rescan: BTreeSet::new(),
         },
-        &view,
+        &view.pass(),
     );
     fs::set_permissions(root.join("d/sealed.md"), fs::Permissions::from_mode(0o644))
         .expect("restore");
@@ -643,68 +651,10 @@ fn a_file_without_read_permission_is_present_however_it_is_reached() {
     assert!(rescan.unreadable.is_empty(), "{rescan:?}");
 }
 
-struct ExfatImage {
-    mount: PathBuf,
-    _dir: tempfile::TempDir,
-}
-
-impl ExfatImage {
-    fn attach() -> ExfatImage {
-        let dir = scratch();
-        let image = dir.path().join("vault.dmg");
-        let mount = dir.path().join("mnt");
-        fs::create_dir(&mount).expect("mount point");
-        let hdiutil = |args: &[&std::ffi::OsStr]| {
-            let out = Command::new("hdiutil")
-                .args(args)
-                .output()
-                .expect("hdiutil must be installed to run the exFAT test");
-            assert!(
-                out.status.success(),
-                "hdiutil {args:?} failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        };
-        hdiutil(&[
-            "create".as_ref(),
-            "-size".as_ref(),
-            "16m".as_ref(),
-            "-fs".as_ref(),
-            "ExFAT".as_ref(),
-            "-volname".as_ref(),
-            "STRATAX".as_ref(),
-            image.as_os_str(),
-        ]);
-        hdiutil(&[
-            "attach".as_ref(),
-            "-nobrowse".as_ref(),
-            "-mountpoint".as_ref(),
-            mount.as_os_str(),
-            image.as_os_str(),
-        ]);
-        ExfatImage { mount, _dir: dir }
-    }
-}
-
-impl Drop for ExfatImage {
-    fn drop(&mut self) {
-        let detached = Command::new("hdiutil")
-            .args(["detach".as_ref(), "-force".as_ref(), self.mount.as_os_str()])
-            .output();
-        if !std::thread::panicking() {
-            let out = detached.expect("hdiutil detach runs");
-            assert!(
-                out.status.success(),
-                "hdiutil detach failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        }
-    }
-}
-
 #[test]
 fn on_exfat_there_is_no_volfs_and_a_split_rename_is_removed_then_created() {
-    let image = ExfatImage::attach();
+    let base = scratch();
+    let image = Image::attach(base.path(), "ExFAT", "mnt");
     fs::write(image.mount.join("a.md"), "one").expect("seed");
     let (watcher, _rx) = Watcher::start(&image.mount).expect("watch exFAT");
     assert!(!watcher.has_volfs());
@@ -715,16 +665,16 @@ fn on_exfat_there_is_no_volfs_and_a_split_rename_is_removed_then_created() {
         paths: BTreeSet::new(),
         rescan: [PathBuf::new()].into(),
     };
-    normalise(&mut shadow, &rescan, &view);
+    normalise(&mut shadow, &rescan, &view.pass());
     let ino = shadow.get(Path::new("a.md")).expect("seeded").ino;
-    assert_eq!(view.locate(ino), None);
+    assert_eq!(view.pass().locate(ino), None);
     fs::rename(view.root().join("a.md"), view.root().join("b.md")).expect("rename");
     let only = |p: &str| Touched {
         paths: [PathBuf::from(p)].into(),
         rescan: BTreeSet::new(),
     };
     assert_eq!(
-        normalise(&mut shadow, &only("a.md"), &view)
+        normalise(&mut shadow, &only("a.md"), &view.pass())
             .events
             .iter()
             .map(render)
@@ -732,7 +682,7 @@ fn on_exfat_there_is_no_volfs_and_a_split_rename_is_removed_then_created() {
         ["removed a.md"]
     );
     assert_eq!(
-        normalise(&mut shadow, &only("b.md"), &view)
+        normalise(&mut shadow, &only("b.md"), &view.pass())
             .events
             .iter()
             .map(render)
@@ -764,22 +714,31 @@ fn ino(path: &Path) -> u64 {
 #[test]
 fn the_host_resolves_no_path_through_a_symlink() {
     let (_dir, view) = vault_beside_an_outside_folder();
-    let host = &view.0;
-    assert_eq!(host.real_path(Path::new("d/x.md")), Some("d/x.md".into()));
-    assert_eq!(host.real_path(Path::new("link")), Some("link".into()));
-    assert_eq!(host.real_path(Path::new("into/x.md")), None);
+    let host = view.host();
+    assert_eq!(host.names(Path::new("d")), Ok(vec!["x.md".into()]));
+    assert_eq!(host.names(Path::new("into")), Err(Fail::Absent));
+    assert_eq!(host.read_dir(Path::new("into")), Err(Fail::Absent));
+    assert_eq!(host.names(Path::new("out")), Err(Fail::Absent));
+    assert_eq!(host.lstat(Path::new("into/x.md")), Err(Fail::Absent));
     assert_eq!(
-        view.list(Path::new("out")),
+        host.lstat(Path::new("link")).map(|m| m.kind),
+        Ok(Kind::Symlink)
+    );
+    assert_eq!(
+        view.pass().list(Path::new("out")),
         Err(std::io::ErrorKind::NotFound)
     );
-    assert_eq!(view.observe(Path::new("into/x.md")), Observed::Absent);
-    assert_eq!(view.observe(Path::new("out/y.md")), Observed::Absent);
+    assert_eq!(
+        view.pass().observe(Path::new("into/x.md")),
+        Observed::Absent
+    );
+    assert_eq!(view.pass().observe(Path::new("out/y.md")), Observed::Absent);
     assert!(view.has_volfs());
     let link = ino(&view.root().join("link"));
     assert_eq!(host.by_ino(link), Some("link".into()));
-    assert_eq!(view.locate(link), Some("link".into()));
+    assert_eq!(view.pass().locate(link), Some("link".into()));
     let file = ino(&view.root().join("d/x.md"));
-    assert_eq!(view.locate(file), Some("d/x.md".into()));
+    assert_eq!(view.pass().locate(file), Some("d/x.md".into()));
 }
 
 #[test]
@@ -796,16 +755,20 @@ fn opening_a_fifo_by_path_or_by_inode_does_not_block() {
     let probe = view.clone();
     std::thread::spawn(move || {
         let found = (
-            probe.0.real_path(Path::new("pipe")),
-            probe.0.by_ino(pipe),
-            probe.observe(Path::new("pipe")),
+            probe.host().names(Path::new("")),
+            probe.host().by_ino(pipe),
+            probe.pass().observe(Path::new("pipe")),
         );
         let _receiver_gone = tx.send(found);
     });
     assert_eq!(
         rx.recv_timeout(Duration::from_secs(5))
             .expect("the probe returned"),
-        (Some("pipe".into()), Some("pipe".into()), Observed::Absent)
+        (
+            Ok(vec!["pipe".into()]),
+            Some("pipe".into()),
+            Observed::Absent
+        )
     );
 }
 
@@ -829,14 +792,14 @@ fn a_rename_seen_only_at_its_source_on_apfs_is_paired_through_volfs() {
         paths: BTreeSet::new(),
         rescan: [PathBuf::new()].into(),
     };
-    normalise(&mut shadow, &rescan, &view);
+    normalise(&mut shadow, &rescan, &view.pass());
     fs::rename(view.root().join("x.md"), view.root().join("y.md")).expect("rename file");
     fs::rename(view.root().join("s"), view.root().join("t")).expect("rename symlink");
     let sources = Touched {
         paths: [PathBuf::from("x.md"), PathBuf::from("s")].into(),
         rescan: BTreeSet::new(),
     };
-    let mut seen: Vec<String> = normalise(&mut shadow, &sources, &view)
+    let mut seen: Vec<String> = normalise(&mut shadow, &sources, &view.pass())
         .events
         .iter()
         .map(render)
@@ -868,7 +831,7 @@ fn split_folder_rename_on_apfs(
         paths: BTreeSet::new(),
         rescan: [PathBuf::new()].into(),
     };
-    normalise(&mut shadow, &rescan, &view);
+    normalise(&mut shadow, &rescan, &view.pass());
     fs::rename(root.join("d"), root.join("e")).expect("rename folder");
     let mut batches = Vec::new();
     for touched in ["e", "d"] {
@@ -876,7 +839,7 @@ fn split_folder_rename_on_apfs(
             paths: [PathBuf::from(touched)].into(),
             rescan: BTreeSet::new(),
         };
-        let mut seen: Vec<String> = normalise(&mut shadow, &batch, &view)
+        let mut seen: Vec<String> = normalise(&mut shadow, &batch, &view.pass())
             .events
             .iter()
             .map(render)
@@ -1000,7 +963,7 @@ fn the_view_folds_names_exactly_as_the_volume_resolves_them() {
         volume_same += usize::from(same);
         let rel = |name: &str| Path::new(&i.to_string()).join(name);
         assert_eq!(
-            view.same_name(&rel(stored), &rel(asked)),
+            view.pass().same_name(&rel(stored), &rel(asked)),
             same,
             "{stored:?} and {asked:?}: the volume says same = {same}"
         );
@@ -1024,7 +987,7 @@ fn move_onto_another_spelling_of_a_removed_note_on_apfs(
         paths: BTreeSet::new(),
         rescan: [PathBuf::new()].into(),
     };
-    normalise(&mut shadow, &rescan, &view);
+    normalise(&mut shadow, &rescan, &view.pass());
     fs::remove_file(root.join(".H.md")).expect("remove occupant");
     fs::rename(root.join("x.md"), root.join(".h.md")).expect("move");
     let names = fs::read_dir(&root)
@@ -1035,7 +998,7 @@ fn move_onto_another_spelling_of_a_removed_note_on_apfs(
         paths: touched.iter().map(PathBuf::from).collect(),
         rescan: BTreeSet::new(),
     };
-    let mut seen: Vec<String> = normalise(&mut shadow, &batch, &view)
+    let mut seen: Vec<String> = normalise(&mut shadow, &batch, &view.pass())
         .events
         .iter()
         .map(render)
@@ -1075,25 +1038,141 @@ fn a_folder_touched_under_another_spelling_on_apfs_settles_the_notes_inside() {
             paths: BTreeSet::new(),
             rescan: [PathBuf::new()].into(),
         };
-        normalise(&mut shadow, &rescan, &view);
+        normalise(&mut shadow, &rescan, &view.pass());
         fs::write(root.join("a/b.md"), "edited").expect("edit");
         let batch = Touched {
             paths: [PathBuf::from(spelling)].into(),
             rescan: BTreeSet::new(),
         };
-        let seen: Vec<String> = normalise(&mut shadow, &batch, &view)
+        let seen: Vec<String> = normalise(&mut shadow, &batch, &view.pass())
             .events
             .iter()
             .map(render)
             .collect();
         assert_eq!(seen, ["changed a/b.md"], "touched {spelling}");
         assert_eq!(
-            view.observe(Path::new("a/b.md")),
+            view.pass().observe(Path::new("a/b.md")),
             Observed::Present {
                 exact: PathBuf::from("a/b.md"),
                 meta: *shadow.get(Path::new("a/b.md")).expect("note entry")
             },
             "touched {spelling}"
         );
+    }
+}
+
+fn seeded_on_apfs() -> (tempfile::TempDir, DiskView, PathBuf) {
+    let dir = scratch();
+    let view = DiskView::new(dir.path()).expect("view");
+    let root = view.root().to_path_buf();
+    (dir, view, root)
+}
+
+fn listing(dir: &Path) -> BTreeSet<String> {
+    fs::read_dir(dir)
+        .expect("list")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+fn settle(shadow: &mut Shadow, view: &DiskView, touched: &[&str]) -> (Vec<String>, Vec<String>) {
+    let batch = Touched {
+        paths: touched.iter().map(PathBuf::from).collect(),
+        rescan: BTreeSet::new(),
+    };
+    let mut seen: Vec<String> = normalise(shadow, &batch, &view.pass())
+        .events
+        .iter()
+        .map(render)
+        .collect();
+    seen.sort();
+    let paths = shadow
+        .iter()
+        .map(|(p, _)| p.display().to_string())
+        .collect();
+    (seen, paths)
+}
+
+fn rescanned(view: &DiskView) -> Shadow {
+    let mut shadow = Shadow::new();
+    let rescan = Touched {
+        paths: BTreeSet::new(),
+        rescan: [PathBuf::new()].into(),
+    };
+    normalise(&mut shadow, &rescan, &view.pass());
+    shadow
+}
+
+#[test]
+fn a_note_renamed_over_another_spelling_of_the_occupant_on_apfs_keeps_the_stored_spelling() {
+    for touched in [
+        &["x.md", ".h.md"][..],
+        &["x.md", ".h.md", ".H.md"],
+        &[".h.md", "x.md"],
+    ] {
+        let (_dir, view, root) = seeded_on_apfs();
+        fs::write(root.join("x.md"), "x").expect("note");
+        fs::write(root.join(".H.md"), "h").expect("occupant");
+        let mut shadow = rescanned(&view);
+        fs::rename(root.join("x.md"), root.join(".h.md")).expect("rename over");
+        assert_eq!(listing(&root), [".H.md".to_owned()].into());
+        let (seen, paths) = settle(&mut shadow, &view, touched);
+        assert_eq!(seen, ["changed .H.md", "removed x.md"], "{touched:?}");
+        assert_eq!(paths, [".H.md"], "{touched:?}");
+        let moved = *shadow.get(Path::new(".H.md")).expect("occupant entry");
+        for asked in [".h.md", ".H.md"] {
+            assert_eq!(
+                view.pass().observe(Path::new(asked)),
+                Observed::Present {
+                    exact: PathBuf::from(".H.md"),
+                    meta: moved
+                },
+                "{touched:?} {asked}"
+            );
+        }
+        assert_eq!(view.pass().locate(moved.ino), Some(PathBuf::from(".H.md")));
+    }
+}
+
+#[test]
+fn a_folder_renamed_over_another_spelling_of_an_empty_folder_on_apfs_keeps_the_stored_spelling() {
+    for touched in [
+        &["h"][..],
+        &["h", "d1"],
+        &["H", "d1", "h"],
+        &["d1/a.md", "h/a.md"],
+    ] {
+        let (_dir, view, root) = seeded_on_apfs();
+        fs::create_dir(root.join("d1")).expect("folder");
+        fs::write(root.join("d1/a.md"), "a").expect("note");
+        fs::create_dir(root.join("H")).expect("empty occupant");
+        let mut shadow = rescanned(&view);
+        fs::rename(root.join("d1"), root.join("h")).expect("rename over");
+        assert_eq!(listing(&root), ["H".to_owned()].into());
+        let (seen, paths) = settle(&mut shadow, &view, touched);
+        assert_eq!(
+            seen,
+            ["changed H", "removed d1", "renamed d1/a.md -> H/a.md"],
+            "{touched:?}"
+        );
+        assert_eq!(paths, ["H", "H/a.md"], "{touched:?}");
+        let note = *shadow.get(Path::new("H/a.md")).expect("note entry");
+        assert_eq!(
+            view.pass().list(Path::new("H")),
+            Ok(vec![(PathBuf::from("H/a.md"), note)])
+        );
+        assert_eq!(
+            view.pass().list(Path::new("h")),
+            Err(std::io::ErrorKind::NotFound)
+        );
+        assert_eq!(
+            view.pass().observe(Path::new("h/a.md")),
+            Observed::Present {
+                exact: PathBuf::from("H/a.md"),
+                meta: note
+            },
+            "{touched:?}"
+        );
+        assert_eq!(view.pass().locate(note.ino), Some(PathBuf::from("H/a.md")));
     }
 }

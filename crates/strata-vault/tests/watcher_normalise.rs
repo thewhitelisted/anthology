@@ -15,6 +15,7 @@ mod model_fs;
 
 use model_fs::{ModelFs, fold};
 use strata_vault::watcher::WatchError;
+use strata_vault::watcher::disk::Spelled;
 use unicode_normalization::UnicodeNormalization;
 
 fn render(event: &WatchEvent) -> String {
@@ -148,7 +149,7 @@ fn apply(state: &BTreeMap<PathBuf, Kind>, batch: &WatchBatch) -> BTreeMap<PathBu
 
 fn run(shadow: &mut Shadow, touched: &Touched, fs: &ModelFs) -> WatchBatch {
     let before = kinds(shadow);
-    let batch = normalise(shadow, touched, fs);
+    let batch = normalise(shadow, touched, &Spelled::new(fs));
     assert_net_effect(&batch);
     assert_eq!(
         apply(&before, &batch),
@@ -1370,9 +1371,8 @@ mod spelling {
     }
 
     #[test]
-    fn a_hard_link_keeps_its_own_spelling_when_the_path_lookup_names_another_link() {
-        let mut disk = fs_of(&[("a.md", file(1)), ("d", dir(5)), ("d/b.md", file(1))]);
-        disk.racy = true;
+    fn a_hard_link_keeps_its_own_spelling() {
+        let disk = fs_of(&[("a.md", file(1)), ("d", dir(5)), ("d/b.md", file(1))]);
         for exact in ["a.md", "d/b.md"] {
             assert_eq!(
                 disk.observe(Path::new(exact)),
@@ -1392,44 +1392,205 @@ mod spelling {
     }
 
     #[test]
-    fn without_a_real_path_a_misspelling_resolves_only_when_one_link_matches() {
-        let mut disk = fs_of(&[("a.md", file(1)), ("c.md", file(2)), ("e.md", file(2))]);
-        disk.no_real_path = true;
+    fn a_misspelling_resolves_to_the_one_listed_name_that_folds_alike() {
+        let disk = fs_of(&[("a.md", file(1)), ("c.md", file(2)), ("e.md", file(2))]);
+        for (asked, exact, meta) in [
+            ("A.md", "a.md", file(1)),
+            ("a.md", "a.md", file(1)),
+            ("C.md", "c.md", file(2)),
+            ("c.md", "c.md", file(2)),
+            ("E.MD", "e.md", file(2)),
+        ] {
+            assert_eq!(
+                disk.observe(Path::new(asked)),
+                Observed::Present {
+                    exact: PathBuf::from(exact),
+                    meta
+                },
+                "{asked}"
+            );
+        }
+        let clash = fs_of(&[("c.md", file(2)), ("C.md", file(3))]);
+        for exact in ["c.md", "C.md"] {
+            assert!(
+                matches!(
+                    clash.observe(Path::new(exact)),
+                    Observed::Present { exact: e, .. } if e == Path::new(exact)
+                ),
+                "{exact}"
+            );
+        }
+        assert_eq!(clash.observe(Path::new("C.MD")), Observed::Absent);
+    }
+
+    #[test]
+    fn locate_answers_the_listed_spelling_of_a_path_that_holds_the_inode() {
+        let mut disk = fs_of(&[
+            ("a.md", file(1)),
+            ("c.md", file(2)),
+            ("d", dir(5)),
+            ("d/x.md", file(3)),
+        ]);
+        for (ino, answer, located) in [
+            (1, "a.md", Some("a.md")),
+            (1, "A.md", Some("a.md")),
+            (1, "c.md", None),
+            (1, "b.md", None),
+            (3, "D/X.md", Some("d/x.md")),
+            (3, "d/x.md", Some("d/x.md")),
+        ] {
+            disk.located = Some([(ino, PathBuf::from(answer))].into());
+            assert_eq!(
+                disk.locate(ino),
+                located.map(PathBuf::from),
+                "by_ino answered {answer}"
+            );
+        }
+        disk.located = Some(BTreeMap::new());
+        assert_eq!(disk.locate(1), None);
+    }
+
+    #[test]
+    fn an_entry_that_vanishes_between_lstat_and_the_listing_is_absent() {
+        let entries = [
+            ("a.md", file(1)),
+            ("d", dir(5)),
+            ("d/x.md", file(3)),
+            ("d/y.md", file(4)),
+        ];
+        let mut disk = fs_of(&entries);
+        disk.unlisted = [PathBuf::from("a.md"), PathBuf::from("d")].into();
+        for gone in ["a.md", "A.md", "d", "D", "d/x.md", "D/x.md"] {
+            assert_eq!(disk.observe(Path::new(gone)), Observed::Absent, "{gone}");
+        }
+        assert_eq!(disk.list(Path::new("d")), Err(io::ErrorKind::NotFound));
+        assert_eq!(disk.list(Path::new("")), Ok(vec![]));
+        disk.located = Some([(1, PathBuf::from("a.md"))].into());
+        assert_eq!(disk.locate(1), None);
+        disk.unlisted = [PathBuf::from("d/x.md")].into();
+        assert_eq!(disk.observe(Path::new("d/x.md")), Observed::Absent);
         assert_eq!(
-            disk.observe(Path::new("A.md")),
+            disk.observe(Path::new("d/y.md")),
             Observed::Present {
-                exact: PathBuf::from("a.md"),
-                meta: file(1)
+                exact: PathBuf::from("d/y.md"),
+                meta: file(4)
             }
         );
-        assert_eq!(
-            disk.observe(Path::new("a.md")),
-            Observed::Present {
-                exact: PathBuf::from("a.md"),
-                meta: file(1)
+        let mut shadow = shadow_of(&entries);
+        let batch = normalise(&mut shadow, &touched(&["d/x.md"]), &Spelled::new(&disk));
+        assert_eq!(sorted_events(&batch), ["removed d/x.md file"]);
+        assert!(batch.unreadable.is_empty(), "{batch:?}");
+    }
+
+    #[test]
+    fn a_folder_that_vanishes_before_it_is_listed_is_absent() {
+        use std::ffi::OsString;
+        use strata_vault::watcher::disk::{Fail, Volume};
+        struct Gone(ModelFs);
+        impl Volume for Gone {
+            fn lstat(&self, rel: &Path) -> Result<Meta, Fail> {
+                self.0.lstat(rel)
             }
-        );
-        assert_eq!(disk.observe(Path::new("C.md")), Observed::Absent);
+            fn names(&self, dir: &Path) -> Result<Vec<OsString>, Fail> {
+                if dir.as_os_str().is_empty() {
+                    self.0.names(dir)
+                } else {
+                    Err(Fail::Absent)
+                }
+            }
+            fn read_dir(&self, dir: &Path) -> Result<Vec<(OsString, Meta)>, Fail> {
+                self.0.read_dir(dir)
+            }
+            fn by_ino(&self, ino: u64) -> Option<PathBuf> {
+                self.0.by_ino(ino)
+            }
+            fn fold(&self, rel: &Path) -> String {
+                Volume::fold(&self.0, rel)
+            }
+        }
+        let gone = Gone(fs_of(&[
+            ("d", dir(5)),
+            ("d/e", dir(6)),
+            ("d/e/x.md", file(3)),
+        ]));
+        let pass = Spelled::new(&gone);
+        assert_eq!(pass.observe(Path::new("d/e/x.md")), Observed::Absent);
+        assert_eq!(pass.observe(Path::new("d/e")), Observed::Absent);
+        assert_eq!(pass.list(Path::new("d/e")), Err(io::ErrorKind::NotFound));
         assert_eq!(
-            disk.observe(Path::new("c.md")),
+            pass.observe(Path::new("d")),
             Observed::Present {
-                exact: PathBuf::from("c.md"),
-                meta: file(2)
+                exact: PathBuf::from("d"),
+                meta: dir(5)
             }
         );
     }
 
+    fn tree() -> Vec<(&'static str, Meta)> {
+        vec![
+            ("a.md", file(1)),
+            ("d", dir(5)),
+            ("d/b.md", file(2)),
+            ("d/c.md", file(3)),
+            ("d/e", dir(6)),
+            ("d/e/f.md", file(4)),
+            ("d/e/g.md", file(7)),
+            ("h", dir(8)),
+            ("h/i.md", file(9)),
+        ]
+    }
+
+    fn listed_once(folders: &[&str]) -> BTreeMap<PathBuf, usize> {
+        folders.iter().map(|f| (PathBuf::from(f), 1)).collect()
+    }
+
     #[test]
-    fn locate_answers_only_a_path_that_holds_the_inode_under_its_exact_spelling() {
-        let mut disk = fs_of(&[("a.md", file(1)), ("c.md", file(2))]);
-        for (answer, located) in [
-            ("a.md", Some(PathBuf::from("a.md"))),
-            ("A.md", None),
-            ("c.md", None),
-        ] {
-            disk.located = Some([(1, PathBuf::from(answer))].into());
-            assert_eq!(disk.locate(1), located, "by_ino answered {answer}");
-        }
+    fn a_rescan_lists_each_folder_once() {
+        let disk = fs_of(&tree());
+        let mut shadow = Shadow::new();
+        let batch = normalise(&mut shadow, &rescan(), &Spelled::new(&disk));
+        assert_eq!(batch.events.len(), 9);
+        assert_eq!(*disk.listings.borrow(), listed_once(&["", "d", "d/e", "h"]));
+        let again = fs_of(&tree());
+        let batch = normalise(&mut shadow, &rescan(), &Spelled::new(&again));
+        assert_eq!(batch.events, []);
+        assert_eq!(
+            *again.listings.borrow(),
+            listed_once(&["", "d", "d/e", "h"])
+        );
+    }
+
+    #[test]
+    fn a_batch_lists_each_folder_on_its_paths_once() {
+        let disk = fs_of(&tree());
+        let mut shadow = shadow_of(&tree());
+        let paths = [
+            "D/b.md",
+            "d/C.md",
+            "d/e/f.md",
+            "D/E/g.md",
+            "a.md",
+            "d/e/zz.md",
+        ];
+        let batch = normalise(&mut shadow, &touched(&paths), &Spelled::new(&disk));
+        assert_eq!(batch.events, []);
+        assert_eq!(*disk.listings.borrow(), listed_once(&["", "d", "d/e"]));
+    }
+
+    #[test]
+    fn each_pass_lists_afresh() {
+        let mut disk = fs_of(&[("d", dir(5)), ("d/x.md", file(3))]);
+        let mut shadow = shadow_of(&[("d", dir(5)), ("d/x.md", file(3))]);
+        let first = normalise(&mut shadow, &touched(&["d/x.md"]), &Spelled::new(&disk));
+        assert_eq!(first.events, []);
+        disk.entries.remove(Path::new("d/x.md"));
+        disk.entries.insert(PathBuf::from("d/X.md"), file(3));
+        let second = normalise(&mut shadow, &touched(&["d/x.md"]), &Spelled::new(&disk));
+        assert_eq!(sorted_events(&second), ["renamed d/x.md -> d/X.md file"]);
+        assert_eq!(
+            *disk.listings.borrow(),
+            [(PathBuf::new(), 2), (PathBuf::from("d"), 2)].into()
+        );
     }
 
     #[test]
@@ -2020,12 +2181,10 @@ proptest! {
     #[test]
     fn events_explain_every_batch_and_the_shadow_converges(
         volfs in any::<bool>(),
-        racy in any::<bool>(),
         setup in prop::collection::vec(model::op(), 0..12),
         steps in prop::collection::vec(model::step(), 0..40),
     ) {
         let mut world = model::World::new(volfs);
-        world.fs.racy = racy;
         for op in &setup {
             world.apply(op);
         }

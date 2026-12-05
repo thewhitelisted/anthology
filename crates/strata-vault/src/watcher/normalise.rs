@@ -51,6 +51,7 @@ struct Disk<'a, F: FsView> {
     seen: BTreeMap<PathBuf, Option<Meta>>,
     unreadable: BTreeMap<PathBuf, io::ErrorKind>,
     opaque: BTreeSet<PathBuf>,
+    walked: BTreeSet<PathBuf>,
     spellings: BTreeSet<PathBuf>,
     respelled: BTreeMap<PathBuf, PathBuf>,
     located: HashMap<u64, Option<PathBuf>>,
@@ -96,6 +97,9 @@ impl<F: FsView> Disk<'_, F> {
     }
 
     fn descendants(&mut self, dir: &Path, out: &mut BTreeSet<PathBuf>) {
+        if !self.walked.insert(dir.to_path_buf()) {
+            return;
+        }
         match self.fs.list(dir) {
             Ok(children) => {
                 for (child, meta) in children {
@@ -283,6 +287,7 @@ pub fn normalise<F: FsView>(shadow: &mut Shadow, touched: &Touched, fs: &F) -> W
         seen: BTreeMap::new(),
         unreadable: BTreeMap::new(),
         opaque: BTreeSet::new(),
+        walked: BTreeSet::new(),
         spellings: BTreeSet::new(),
         respelled: BTreeMap::new(),
         located: HashMap::new(),
