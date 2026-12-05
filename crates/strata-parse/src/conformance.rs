@@ -119,8 +119,7 @@ fn comrak_skeleton<'a>(
     text: &str,
     lines: &Lines,
     node: &'a comrak::nodes::AstNode<'a>,
-    outer: &[crate::differential::Anc],
-) -> Vec<(Skeleton, usize)> {
+) -> Vec<Skeleton> {
     use comrak::nodes::{ListType, NodeValue};
     node.children()
         .filter_map(|child| {
@@ -139,46 +138,19 @@ fn comrak_skeleton<'a>(
             };
             let pos = data.sourcepos;
             let start = lines.byte(pos.start.line, pos.start.column);
-            let end = (lines.byte(pos.end.line, pos.end.column) + 1).max(start + 1);
-            let mut inner = outer.to_vec();
-            if shape == Shape::Quote {
-                inner.push(crate::differential::Anc::Quote);
-            } else if shape == Shape::Item {
-                let marker = crate::differential::marker_at(text, start);
-                inner.push(crate::differential::item_anc(text, marker, outer));
-            }
-            let children = comrak_skeleton(text, lines, child, &inner);
-            let end = if matches!(shape, Shape::List(_) | Shape::Item) {
-                let floor = children
-                    .iter()
-                    .map(|c| crate::differential::child_floor(text, c.1, outer))
-                    .max()
-                    .unwrap_or(0);
-                let trimmed = crate::differential::trimmed_end(text, start, end, outer, floor);
-                if !outer.is_empty() && trimmed != end {
-                    panic!(
-                        "comrak ended a nested {shape:?} {start}..{end} over trailing blank lines from {trimmed} in {text:?} (containers {outer:?}); the conversion trims comrak's top-level lists and items only"
-                    );
-                }
-                if let Err(broken) = crate::differential::check_trimmed_end(
-                    text, start, end, trimmed, outer, floor,
-                ) {
-                    panic!("the trailing-blank conversion broke a guardrail on {text:?}: comrak {broken}");
-                }
-                trimmed
-            } else {
-                end
-            };
-            Some((
-                Skeleton {
-                    shape,
-                    start: first_text(text, start, end),
-                    last_line: last_text_line(text, lines, start, end),
-                    math,
-                    children: children.into_iter().map(|c| c.0).collect(),
-                },
-                end,
-            ))
+            let end = lines.byte(pos.end.line, pos.end.column) + 1;
+            assert!(
+                start < end,
+                "comrak ended a {shape:?} at byte {} before its start {start} in {text:?}",
+                end - 1
+            );
+            Some(Skeleton {
+                shape,
+                start: first_text(text, start, end),
+                last_line: last_text_line(text, lines, start, end),
+                math,
+                children: comrak_skeleton(text, lines, child),
+            })
         })
         .collect()
 }
@@ -373,10 +345,7 @@ pub(crate) fn comrak_verdict_with(text: &str, consult_pulldown: bool) -> Verdict
     options.extension.math_dollars = true;
     options.extension.math_dollars_block = true;
     let root = comrak::parse_document(&arena, text, &options);
-    let theirs: Vec<Skeleton> = comrak_skeleton(text, &lines, root, &[])
-        .into_iter()
-        .map(|c| c.0)
-        .collect();
+    let theirs = comrak_skeleton(text, &lines, root);
     if ours == theirs {
         return Verdict::Agree;
     }
@@ -720,118 +689,40 @@ fn fake_node<'a>(arena: &'a comrak::Arena<'a>, fake: &Fake) -> &'a comrak::nodes
     node
 }
 
-fn fake_skeleton(text: &str, blocks: Vec<Fake>) -> Vec<(Skeleton, usize)> {
+fn fake_skeleton(text: &str, blocks: Vec<Fake>) -> Vec<Skeleton> {
     let arena = comrak::Arena::new();
     let root = fake_node(
         &arena,
         &Fake(comrak::nodes::NodeValue::Document, (1, 1, 1, 1), blocks),
     );
-    comrak_skeleton(text, &Lines::new(text), root, &[])
+    comrak_skeleton(text, &Lines::new(text), root)
 }
 
-fn bullets(pos: (usize, usize, usize, usize), items: Vec<Fake>) -> Fake {
-    Fake(
-        comrak::nodes::NodeValue::List(comrak::nodes::NodeList::bullet(b'-', true)),
-        pos,
-        items,
-    )
-}
-
-fn item(pos: (usize, usize, usize, usize), children: Vec<Fake>) -> Fake {
-    Fake(
-        comrak::nodes::NodeValue::Item(comrak::nodes::NodeList::bullet(b'-', true)),
-        pos,
-        children,
-    )
-}
-
-fn quote(pos: (usize, usize, usize, usize), children: Vec<Fake>) -> Fake {
-    Fake(comrak::nodes::NodeValue::BlockQuote, pos, children)
-}
-
-fn para(line: usize, column: usize) -> Fake {
+fn para(start: (usize, usize), end: (usize, usize)) -> Fake {
     Fake(
         comrak::nodes::NodeValue::Paragraph,
-        (line, column, line, column),
+        (start.0, start.1, end.0, end.1),
         Vec::new(),
     )
 }
 
-fn quoted_list(list_end: (usize, usize)) -> Vec<Fake> {
-    vec![quote(
-        (1, 1, 2, 1),
-        vec![bullets(
-            (1, 3, list_end.0, list_end.1),
-            vec![item((1, 3, 1, 5), vec![para(1, 5)])],
-        )],
-    )]
-}
-
-fn wide_second_item(inner_end: (usize, usize)) -> Vec<Fake> {
-    vec![Fake(
-        comrak::nodes::NodeValue::List(comrak::nodes::NodeList::ordered(
-            1,
-            comrak::nodes::ListDelimType::Period,
-            true,
-        )),
-        (1, 1, 3, 9),
-        vec![
-            item((1, 1, 1, 4), vec![para(1, 4)]),
-            item(
-                (2, 1, 3, 9),
-                vec![quote(
-                    (2, 9, 3, 9),
-                    vec![bullets(
-                        (2, 11, inner_end.0, inner_end.1),
-                        vec![item((2, 11, inner_end.0, inner_end.1), vec![para(2, 13)])],
-                    )],
-                )],
-            ),
-        ],
-    )]
-}
-
-const QUOTED_LIST: &str = "> - a\n>\n";
-const WIDE_SECOND_ITEM: &str = "1. a\n100000. > - b\n        >\n";
-
 #[test]
-fn comrak_lists_and_items_inside_containers_ending_on_their_content_pass_through_unchanged() {
-    let quoted = fake_skeleton(QUOTED_LIST, quoted_list((1, 5)));
-    assert_eq!(quoted.len(), 1);
-    assert_eq!(quoted[0].1, 7);
-    assert_eq!(quoted[0].0.children[0].shape, Shape::List(false));
-    assert_eq!(quoted[0].0.children[0].last_line, 0);
-    let wide = fake_skeleton(WIDE_SECOND_ITEM, wide_second_item((2, 13)));
-    assert_eq!(wide.len(), 1);
-    assert_eq!(wide[0].1, 28);
-    assert_eq!(wide[0].0.children[1].children[0].children[0].last_line, 1);
-}
-
-#[test]
-fn comrak_top_level_lists_and_items_are_trimmed_over_trailing_blank_lines() {
-    let top = fake_skeleton(
-        "- a\n\n",
-        vec![bullets(
-            (1, 1, 2, 1),
-            vec![item((1, 1, 2, 1), vec![para(1, 3)])],
-        )],
+fn a_comrak_block_ending_on_its_own_first_byte_keeps_its_position() {
+    let one = fake_skeleton("a bc\n", vec![para((1, 3), (1, 3))]);
+    assert_eq!(
+        one,
+        vec![Skeleton {
+            shape: Shape::Paragraph,
+            start: 2,
+            last_line: 0,
+            math: None,
+            children: Vec::new(),
+        }]
     );
-    assert_eq!(top.len(), 1);
-    assert_eq!(top[0].1, 4);
-    assert_eq!(top[0].0.shape, Shape::List(false));
-    assert_eq!(top[0].0.last_line, 0);
 }
 
 #[test]
-#[should_panic(
-    expected = "comrak ended a nested List(false) 2..7 over trailing blank lines from 6"
-)]
-fn a_comrak_list_in_a_quote_ending_over_a_quote_blank_line_fails_loudly() {
-    fake_skeleton(QUOTED_LIST, quoted_list((2, 1)));
-}
-
-#[test]
-#[should_panic(expected = "comrak ended a nested Item 15..28 over trailing blank lines from 19")]
-fn a_comrak_item_in_a_quote_in_a_wide_item_ending_over_a_blank_line_fails_loudly() {
-    fake_skeleton(WIDE_SECOND_ITEM, wide_second_item((3, 9)));
+#[should_panic(expected = "comrak ended a Paragraph at byte 1 before its start 2 in \"a bc\\n\"")]
+fn a_comrak_block_ending_before_its_start_fails_loudly() {
+    fake_skeleton("a bc\n", vec![para((1, 3), (1, 2))]);
 }

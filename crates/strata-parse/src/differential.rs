@@ -276,7 +276,7 @@ fn list_or_item(kind: &BlockKind) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Anc {
+enum Anc {
     Quote,
     Item {
         width: usize,
@@ -353,19 +353,19 @@ fn whitespace(bytes: &[u8]) -> bool {
         .all(|&c| matches!(c, b' ' | b'\t' | b'\r' | b'\n'))
 }
 
-pub(crate) fn blank_under(text: &str, from: usize, to: usize, outer: &[Anc]) -> bool {
+fn blank_under(text: &str, from: usize, to: usize, outer: &[Anc]) -> bool {
     let line = &text.as_bytes()[from..to];
     let (i, _, _) = walk(line, from, outer);
     whitespace(&line[i..])
 }
 
-pub(crate) fn blank_at_depth(text: &str, from: usize, to: usize, outer: &[Anc]) -> bool {
+fn blank_at_depth(text: &str, from: usize, to: usize, outer: &[Anc]) -> bool {
     let line = &text.as_bytes()[from..to];
     let (i, _, reached) = walk(line, from, outer);
     whitespace(&line[i..]) && !outer[reached..].contains(&Anc::Quote)
 }
 
-pub(crate) fn item_anc(text: &str, marker: crate::Span, outer: &[Anc]) -> Anc {
+fn item_anc(text: &str, marker: crate::Span, outer: &[Anc]) -> Anc {
     let ls = crate::lines::line_start(text, marker.start);
     let line = &text.as_bytes()[ls..crate::lines::next_line_start(text, marker.start)];
     let (_, prefix, _) = walk(line, ls, outer);
@@ -389,25 +389,6 @@ pub(crate) fn item_anc(text: &str, marker: crate::Span, outer: &[Anc]) -> Anc {
     }
 }
 
-pub(crate) fn marker_at(text: &str, from: usize) -> crate::Span {
-    let b = text.as_bytes();
-    let mut start = from;
-    while start < b.len() && matches!(b[start], b' ' | b'\t') {
-        start += 1;
-    }
-    let mut end = start;
-    while end < b.len() && b[end].is_ascii_digit() {
-        end += 1;
-    }
-    if end < b.len()
-        && (end > start && matches!(b[end], b'.' | b')')
-            || end == start && matches!(b[end], b'-' | b'+' | b'*'))
-    {
-        end += 1;
-    }
-    crate::Span::new(start, end)
-}
-
 fn inner(text: &str, kind: &BlockKind, outer: &[Anc]) -> Vec<Anc> {
     let mut inner = outer.to_vec();
     match kind {
@@ -418,13 +399,7 @@ fn inner(text: &str, kind: &BlockKind, outer: &[Anc]) -> Vec<Anc> {
     inner
 }
 
-pub(crate) fn trimmed_end(
-    text: &str,
-    start: usize,
-    end: usize,
-    outer: &[Anc],
-    floor: usize,
-) -> usize {
+fn trimmed_end(text: &str, start: usize, end: usize, outer: &[Anc], floor: usize) -> usize {
     let mut end = end;
     while end > start {
         let from = crate::lines::line_start(text, end - 1);
@@ -437,7 +412,7 @@ pub(crate) fn trimmed_end(
     end
 }
 
-pub(crate) fn child_floor(text: &str, end: usize, outer: &[Anc]) -> usize {
+fn child_floor(text: &str, end: usize, outer: &[Anc]) -> usize {
     let from = crate::lines::line_start(text, end);
     let to = crate::lines::next_line_start(text, from);
     if from < end && end < to && blank_at_depth(text, from, to, outer) {
@@ -501,7 +476,7 @@ fn whole_blank_lines(text: &str, from: usize, end: usize, outer: &[Anc]) -> bool
     true
 }
 
-pub(crate) fn check_trimmed_end(
+fn check_trimmed_end(
     text: &str,
     start: usize,
     end: usize,
@@ -1143,23 +1118,23 @@ fn a_line_is_blank_only_after_its_containers_markers_and_indentation() {
 #[test]
 fn an_item_width_runs_from_its_containers_to_its_content_column() {
     use Anc::Quote;
-    let width = |text: &str, start: usize, outer: &[Anc]| match item_anc(
+    let width = |text: &str, marker: (usize, usize), outer: &[Anc]| match item_anc(
         text,
-        marker_at(text, start),
+        crate::Span::new(marker.0, marker.1),
         outer,
     ) {
         Anc::Item { width, .. } => width,
         Anc::Quote => usize::MAX,
     };
-    assert_eq!(width("- a\n", 0, &[]), 2);
-    assert_eq!(width("-   a\n", 0, &[]), 4);
-    assert_eq!(width("-    a\n", 0, &[]), 5);
-    assert_eq!(width("-     a\n", 0, &[]), 2);
-    assert_eq!(width("-\n", 0, &[]), 2);
-    assert_eq!(width("  10) a\n", 0, &[]), 6);
-    assert_eq!(width("> - a\n", 2, &[Quote]), 2);
-    assert_eq!(width(">  - a\n", 2, &[Quote]), 3);
-    let outer = item_anc("- - a\n", marker_at("- - a\n", 0), &[]);
+    assert_eq!(width("- a\n", (0, 1), &[]), 2);
+    assert_eq!(width("-   a\n", (0, 1), &[]), 4);
+    assert_eq!(width("-    a\n", (0, 1), &[]), 5);
+    assert_eq!(width("-     a\n", (0, 1), &[]), 2);
+    assert_eq!(width("-\n", (0, 1), &[]), 2);
+    assert_eq!(width("  10) a\n", (2, 5), &[]), 6);
+    assert_eq!(width("> - a\n", (2, 3), &[Quote]), 2);
+    assert_eq!(width(">  - a\n", (3, 4), &[Quote]), 3);
+    let outer = item_anc("- - a\n", crate::Span::new(0, 1), &[]);
     assert_eq!(
         outer,
         Anc::Item {
@@ -1168,19 +1143,11 @@ fn an_item_width_runs_from_its_containers_to_its_content_column() {
             content: 2
         }
     );
-    assert_eq!(width("- - a\n", 2, &[outer]), 2);
+    assert_eq!(width("- - a\n", (2, 3), &[outer]), 2);
     let quoted = "- > - x\n";
-    let first = item_anc(quoted, marker_at(quoted, 0), &[]);
-    assert_eq!(width(quoted, 4, &[first, Quote]), 2);
-    assert_eq!(width("-\ta\n", 0, &[]), 4);
-    assert_eq!(marker_at("  10) a", 0), crate::Span::new(2, 5));
-    assert_eq!(marker_at("* a", 0), crate::Span::new(0, 1));
-    assert_eq!(marker_at("x", 0), crate::Span::new(0, 0));
-    assert_eq!(marker_at("", 0), crate::Span::new(0, 0));
-    assert_eq!(marker_at("  ", 0), crate::Span::new(2, 2));
-    assert_eq!(marker_at("12", 0), crate::Span::new(0, 2));
-    assert_eq!(marker_at("12 a", 0), crate::Span::new(0, 2));
-    assert_eq!(marker_at(". a", 0), crate::Span::new(0, 0));
+    let first = item_anc(quoted, crate::Span::new(0, 1), &[]);
+    assert_eq!(width(quoted, (4, 5), &[first, Quote]), 2);
+    assert_eq!(width("-\ta\n", (0, 1), &[]), 4);
     let opened = Anc::Item {
         width: 2,
         opened: 0,
