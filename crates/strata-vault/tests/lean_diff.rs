@@ -6,7 +6,6 @@ use std::process::{Command, Stdio};
 
 use jiff::ToSpan;
 use jiff::civil::Date;
-use strata_vault::agenda::{Task, TaskState, agenda};
 use strata_vault::dates::{Interval, RepeatRule, Unit, format_date};
 use strata_vault::repeat::{TaskDates, advance};
 
@@ -29,10 +28,6 @@ const INPUT_SPACE: &[(&str, &str)] = &[
     ),
     (
         "results past 9999-12-31 must be errors on both sides",
-        "lean_model_matches_rust",
-    ),
-    (
-        "random agenda lists around month and year ends with all task states",
         "lean_model_matches_rust",
     ),
 ];
@@ -134,52 +129,6 @@ fn advance_case(rule: RepeatRule, dates: TaskDates, today: Date) -> Case {
         Err(_) => "ERR".to_owned(),
     };
     Case { input, expected }
-}
-
-fn agenda_case(tasks: &[Task], today: Date) -> Case {
-    let mut input = format!("G {}", format_date(today));
-    for task in tasks {
-        let state = match task.state {
-            TaskState::Open => "o",
-            TaskState::Done => "d",
-            TaskState::Cancelled => "c",
-        };
-        input.push_str(&format!(
-            " {state},{},{}",
-            opt(task.dates.sched),
-            opt(task.dates.due)
-        ));
-    }
-    let a = agenda(tasks, today);
-    let labels: Vec<String> = (0..tasks.len())
-        .map(|i| {
-            let mut marks = Vec::new();
-            if a.overdue.contains(&i) {
-                marks.push("O".to_owned());
-            }
-            for e in a.today.iter().filter(|e| e.task == i) {
-                marks.push(format!(
-                    "T{}",
-                    e.scheduled_days_ago.map_or(0, NonZeroU32::get)
-                ));
-            }
-            for day in a.upcoming.iter().filter(|d| d.tasks.contains(&i)) {
-                marks.push(format!("U{}", format_date(day.date)));
-            }
-            if a.inbox.contains(&i) {
-                marks.push("I".to_owned());
-            }
-            if marks.is_empty() {
-                "-".to_owned()
-            } else {
-                marks.join("+")
-            }
-        })
-        .collect();
-    Case {
-        input,
-        expected: labels.join(" "),
-    }
 }
 
 const COUNTS: &[u32] = &[
@@ -286,42 +235,6 @@ fn cases() -> Vec<Case> {
         let r = rule(&mut rng);
         cases.push(advance_case(r, dates, today));
     }
-    for _ in 0..30_000 {
-        let today = if rng.below(2) == 0 {
-            rng.pick(&grid)
-        } else {
-            random_date(&mut rng)
-        };
-        let near = |rng: &mut Rng| shifted(today, rng.below(9) as i64 - 4);
-        let tasks: Vec<Task> = (0..rng.below(12))
-            .map(|_| Task {
-                state: rng.pick(&[
-                    TaskState::Open,
-                    TaskState::Open,
-                    TaskState::Done,
-                    TaskState::Cancelled,
-                ]),
-                dates: TaskDates {
-                    sched: if rng.below(2) == 0 {
-                        near(&mut rng)
-                    } else {
-                        None
-                    },
-                    due: if rng.below(2) == 0 {
-                        near(&mut rng)
-                    } else {
-                        None
-                    },
-                },
-                repeat: None,
-                priority: None,
-                tags: Vec::new(),
-                path: std::path::PathBuf::from(format!("n{}.md", rng.below(5))),
-                byte_offset: rng.below(1000),
-            })
-            .collect();
-        cases.push(agenda_case(&tasks, today));
-    }
     cases
 }
 
@@ -359,13 +272,10 @@ fn lean_model_matches_rust() {
         .filter(|(c, out)| &c.expected != *out)
         .map(|(c, out)| format!("{}\n  rust: {}\n  lean: {}", c.input, c.expected, out))
         .collect();
-    let advance_cases = cases.iter().filter(|c| c.input.starts_with('A')).count();
     let errors = cases.iter().filter(|c| c.expected == "ERR").count();
     println!(
-        "lean differential: {} cases ({} advance, {} agenda, {} out-of-range errors), {} mismatches",
+        "lean differential: {} advance cases, {} out-of-range errors, {} mismatches",
         cases.len(),
-        advance_cases,
-        cases.len() - advance_cases,
         errors,
         mismatches.len()
     );

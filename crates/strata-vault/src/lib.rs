@@ -1,4 +1,5 @@
 pub mod agenda;
+pub mod agenda_index;
 pub mod dates;
 pub mod nldate;
 pub mod registry;

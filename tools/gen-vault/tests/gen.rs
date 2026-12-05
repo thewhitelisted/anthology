@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 use gen_vault::cli::{DEFAULT_TODAY, USAGE, UsageError, parse_args, utf8_args};
 use gen_vault::{
@@ -11,7 +12,8 @@ use gen_vault::{
 };
 use jiff::civil::{Date, date};
 use proptest::prelude::*;
-use strata_vault::agenda::{Priority, Section, Task, TaskState, classify};
+use strata_vault::agenda::{Priority, Section, SectionKind, Task, TaskState, classify};
+use strata_vault::agenda_index::{AgendaIndex, Loc, Row, VaultPath};
 use strata_vault::dates::{RepeatRule, parse_date, parse_interval};
 use strata_vault::repeat::TaskDates;
 
@@ -1104,4 +1106,119 @@ fn destination_escaping() {
         *by_target.entry(link.target).or_default() += 1;
     }
     assert!(by_target.values().any(|&c| c >= 20));
+}
+
+fn note_rows(path: &VaultPath, text: &str) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let mut offset = 0;
+    for line in text.split('\n') {
+        let content = line.strip_suffix('\r').unwrap_or(line);
+        if let Some(task) = parse_task_line(content) {
+            rows.push(Row {
+                loc: Loc {
+                    path: path.clone(),
+                    byte_offset: offset,
+                },
+                state: task.state,
+                priority: task.priority,
+                dates: task.dates,
+                repeat: task.repeat,
+                invalid_tokens: 0,
+                repeat_past_max: false,
+            });
+        }
+        offset += line.len() + 1;
+    }
+    rows
+}
+
+const VISIBLE_ROWS: usize = 200;
+
+fn median_and_max(mut samples: Vec<Duration>) -> (Duration, Duration) {
+    samples.sort_unstable();
+    (samples[samples.len() / 2], samples[samples.len() - 1])
+}
+
+#[test]
+#[ignore = "timing on the full 10k-note vault; run in release with --ignored"]
+fn agenda_index_timing_on_full_vault() {
+    let config = config(10_000, 50_000, 42);
+    let today = config.today;
+    let vault = generate(&config).unwrap();
+    let paths: Vec<VaultPath> = vault
+        .notes
+        .iter()
+        .map(|n| VaultPath::new(&n.path))
+        .collect();
+    let rows: Vec<Row> = vault
+        .notes
+        .iter()
+        .zip(&paths)
+        .flat_map(|(note, path)| note_rows(path, &note.text))
+        .collect();
+    assert_eq!(rows.len(), 50_000);
+    let started = Instant::now();
+    let mut index = AgendaIndex::build(rows, today).expect("generated locations are unique");
+    let build = started.elapsed();
+    let kinds = [
+        SectionKind::Overdue,
+        SectionKind::Today,
+        SectionKind::Upcoming,
+        SectionKind::Inbox,
+    ];
+    let sizes: Vec<usize> = kinds.iter().map(|&k| index.count(k)).collect();
+    let rolled = index
+        .today_rows()
+        .filter(|r| r.dates.placement().is_some_and(|p| p < today))
+        .count();
+    assert!(rolled >= 1000, "{rolled}");
+    let mut opens = Vec::new();
+    let mut shown = 0;
+    for _ in 0..200 {
+        let started = Instant::now();
+        let visible: Vec<&Row> = index
+            .overdue()
+            .chain(index.today_rows())
+            .chain(index.upcoming())
+            .chain(index.inbox())
+            .take(VISIBLE_ROWS)
+            .collect();
+        let headers: Vec<(usize, usize)> = kinds
+            .iter()
+            .map(|&k| (index.count(k), index.flagged(k)))
+            .collect();
+        opens.push(started.elapsed());
+        shown = visible.len() + headers.len();
+    }
+    assert_eq!(shown, VISIBLE_ROWS + 4);
+    let edited: Vec<usize> = (0..vault.notes.len())
+        .filter(|&n| vault.notes[n].text.contains("\n- [ ] "))
+        .take(500)
+        .collect();
+    assert_eq!(edited.len(), 500);
+    let mut saves = Vec::new();
+    for n in edited {
+        let text = vault.notes[n].text.replacen("\n- [ ] ", "\n- [x] ", 1);
+        let at = vault.notes[n].text.find("\n- [ ] ").expect("open task") + 1;
+        let started = Instant::now();
+        let reparsed = note_rows(&paths[n], &text);
+        index
+            .apply_file(&paths[n], reparsed)
+            .expect("reparsed note is well formed");
+        let row = index
+            .row(&Loc {
+                path: paths[n].clone(),
+                byte_offset: at,
+            })
+            .expect("edited row is indexed");
+        saves.push(started.elapsed());
+        assert_eq!(row.state, TaskState::Done);
+    }
+    let (open_median, open_max) = median_and_max(opens);
+    let (save_median, save_max) = median_and_max(saves);
+    println!(
+        "agenda index on 10k notes / 50k tasks: build {build:?}; open median {open_median:?} max {open_max:?} (sections {sizes:?}, {rolled} rolled forward in Today, {VISIBLE_ROWS} visible rows); save->row median {save_median:?} max {save_max:?} over 500 saves"
+    );
+    assert!(open_median < Duration::from_millis(1), "{open_median:?}");
+    assert!(save_max < Duration::from_millis(16), "{save_max:?}");
 }
