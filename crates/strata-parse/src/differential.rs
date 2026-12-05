@@ -1421,21 +1421,21 @@ fn gate(name: &str, requested: u32, found: &Disagreements) -> String {
     report
 }
 
-fn soak_gate(name: &str, strategy: impl Strategy<Value = String>) {
+fn soak_gate(name: &str, strategy: impl Strategy<Value = String>) -> String {
     let found = collect_disagreements(strategy, |text| pulldown_mismatch(text).is_some());
-    print!("{}", gate(name, cases(), &found));
+    gate(name, cases(), &found)
 }
 
 #[test]
 #[ignore = "the pulldown soak gate; run in release with STRATA_CASES and PROPTEST_RNG_SEED"]
 fn soak_gate_collects_every_unrecognised_disagreement_on_container_mixes() {
-    soak_gate("container mixes", container_mix());
+    print!("{}", soak_gate("container mixes", container_mix()));
 }
 
 #[test]
 #[ignore = "the pulldown soak gate; run in release with STRATA_CASES and PROPTEST_RNG_SEED"]
 fn soak_gate_collects_every_unrecognised_disagreement_on_fragments() {
-    soak_gate("fragments", fragments());
+    print!("{}", soak_gate("fragments", fragments()));
 }
 
 #[test]
@@ -1483,6 +1483,17 @@ fn the_soak_runner_runs_exactly_the_requested_cases_without_persistence() {
             total: 0,
             groups: BTreeMap::new(),
         }
+    );
+}
+
+#[test]
+fn the_soak_gate_reports_every_requested_case_run_on_agreeing_text() {
+    assert_eq!(
+        soak_gate("probe", Just("a\n".to_owned())),
+        format!(
+            "probe: {0} cases run of {0} requested, 0 unrecognised texts in 0 signatures\n",
+            cases()
+        )
     );
 }
 
