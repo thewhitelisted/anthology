@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use notify::{Config, Event, FsEventWatcher, RecursiveMode, Watcher as _};
 
-use super::disk::{DiskView, RootId, Spelled, Volume};
+use super::disk::{DiskView, Host, RootId, Spelled, Volume};
 use super::normalise::{Fail, FsView, Observed, Touched, folded_under, normalise};
 use super::{Meta, Shadow, WatchBatch, WatchError, WatchMessage, is_ignored, is_vault_relative};
 
@@ -52,21 +52,24 @@ pub fn classify(root: &Path, event: notify::Result<Event>) -> Vec<Raw> {
         .collect()
 }
 
-struct Shared {
-    view: DiskView,
+pub struct Shared<V> {
+    volume: V,
+    root: RootId,
     shadow: Mutex<Shadow>,
 }
 
 pub struct Watcher {
-    shared: Arc<Shared>,
+    view: DiskView,
+    shared: Arc<Shared<Host>>,
     stop: Sender<Raw>,
     notify: Option<FsEventWatcher>,
     worker: Option<JoinHandle<()>>,
 }
 
-pub struct OwnWrites<'a> {
+pub struct OwnWrites<'a, V = Host> {
     shadow: MutexGuard<'a, Shadow>,
-    view: &'a DiskView,
+    volume: &'a V,
+    root: RootId,
 }
 
 fn checked(rel: &Path) -> Result<&Path, WatchError> {
@@ -77,17 +80,29 @@ fn checked(rel: &Path) -> Result<&Path, WatchError> {
     }
 }
 
-impl OwnWrites<'_> {
+impl<V: Volume> OwnWrites<'_, V> {
     pub fn wrote(&mut self, rel: &Path) -> Result<(), WatchError> {
-        Recorder::new(&mut self.shadow, &self.view.pass()).wrote(rel)
+        let fs = under_root(self.volume, self.root)?;
+        Recorder::new(&mut self.shadow, &fs).wrote(rel)
     }
 
     pub fn renamed(&mut self, from: &Path, to: &Path) -> Result<(), WatchError> {
-        Recorder::new(&mut self.shadow, &self.view.pass()).renamed(from, to)
+        let fs = under_root(self.volume, self.root)?;
+        Recorder::new(&mut self.shadow, &fs).renamed(from, to)
     }
 
     pub fn removed(&mut self, rel: &Path) -> Result<(), WatchError> {
-        Recorder::new(&mut self.shadow, &self.view.pass()).removed(rel)
+        let fs = under_root(self.volume, self.root)?;
+        Recorder::new(&mut self.shadow, &fs).removed(rel)
+    }
+}
+
+fn under_root<V: Volume>(volume: &V, root: RootId) -> Result<Spelled<'_, V>, WatchError> {
+    let fs = Spelled::new(volume);
+    match same_root(&fs, root) {
+        Ok(()) => Ok(fs),
+        Err(Fail::Absent) => Err(WatchError::RootLost),
+        Err(Fail::Unreadable(kind)) => Err(WatchError::RootUnreadable(kind)),
     }
 }
 
@@ -226,7 +241,7 @@ impl Watcher {
 
     fn launch(
         root: &Path,
-        mut shadow: Shadow,
+        shadow: Shadow,
         report_events: bool,
     ) -> Result<(Watcher, Receiver<WatchMessage>), WatchError> {
         let view = DiskView::new(root)?;
@@ -252,101 +267,117 @@ impl Watcher {
         notify
             .watch(view.root(), RecursiveMode::Recursive)
             .map_err(notify_err)?;
-
-        let mut carried = Touched::default();
-        let initial = settle(
-            &view,
-            &mut shadow,
-            Touched {
-                rescan: [PathBuf::new()].into(),
-                ..Touched::default()
-            },
-            &mut carried,
-        );
-        let message = match initial {
-            Settled::RootLost => Some(WatchMessage::RootLost),
-            Settled::Batch(batch) => {
-                let report = if report_events {
-                    batch
-                } else {
-                    WatchBatch {
-                        unreadable: batch.unreadable,
-                        ..WatchBatch::default()
-                    }
-                };
-                (!report.is_empty()).then_some(WatchMessage::Batch(report))
-            }
-        };
-        let lost = matches!(message, Some(WatchMessage::RootLost));
-        if let Some(message) = message {
-            out_tx.send(message).map_err(|_| WatchError::Disconnected)?;
-        }
-        let shared = Arc::new(Shared {
-            view,
-            shadow: Mutex::new(shadow),
-        });
-        if lost {
-            return Ok((
-                Watcher {
-                    shared,
-                    stop: raw_tx,
-                    notify: None,
-                    worker: None,
-                },
-                out_rx,
-            ));
-        }
-        let worker_shared = Arc::clone(&shared);
-        let worker = thread::Builder::new()
-            .name("strata-watcher".into())
-            .spawn(move || work(&worker_shared, &raw_rx, &out_tx, carried))
-            .map_err(|source| WatchError::Io {
-                path: shared.view.root().to_path_buf(),
-                source,
-            })?;
+        let (shared, worker) = open(
+            view.host().clone(),
+            view.root_id(),
+            shadow,
+            report_events,
+            raw_rx,
+            out_tx,
+        )?;
         Ok((
             Watcher {
+                notify: worker.is_some().then_some(notify),
+                view,
                 shared,
                 stop: raw_tx,
-                notify: Some(notify),
-                worker: Some(worker),
+                worker,
             },
             out_rx,
         ))
     }
 
     pub fn root(&self) -> &Path {
-        self.shared.view.root()
+        self.view.root()
     }
 
     pub fn relative(&self, absolute: &Path) -> Option<PathBuf> {
-        self.shared.view.relative(absolute)
+        self.view.relative(absolute)
     }
 
     pub fn has_volfs(&self) -> bool {
-        self.shared.view.has_volfs()
+        self.view.has_volfs()
     }
 
     pub fn own_writes(&self) -> Result<OwnWrites<'_>, WatchError> {
-        let shadow = self
-            .shared
-            .shadow
-            .lock()
-            .map_err(|_| WatchError::Poisoned)?;
+        self.shared.own_writes()
+    }
+
+    pub fn shadow_snapshot(&self) -> Result<Shadow, WatchError> {
+        self.shared.shadow_snapshot()
+    }
+}
+
+impl<V> Shared<V> {
+    pub fn own_writes(&self) -> Result<OwnWrites<'_, V>, WatchError> {
+        let shadow = self.shadow.lock().map_err(|_| WatchError::Poisoned)?;
         Ok(OwnWrites {
             shadow,
-            view: &self.shared.view,
+            volume: &self.volume,
+            root: self.root,
         })
     }
 
     pub fn shadow_snapshot(&self) -> Result<Shadow, WatchError> {
         Ok(self
-            .shared
             .shadow
             .lock()
             .map_err(|_| WatchError::Poisoned)?
             .clone())
     }
+}
+
+pub fn open<V: Volume + Send + Sync + 'static>(
+    volume: V,
+    root: RootId,
+    mut shadow: Shadow,
+    report_events: bool,
+    raw_rx: Receiver<Raw>,
+    out_tx: Sender<WatchMessage>,
+) -> Result<(Arc<Shared<V>>, Option<JoinHandle<()>>), WatchError> {
+    let mut carried = Touched::default();
+    let initial = settle(
+        &volume,
+        root,
+        &mut shadow,
+        Touched {
+            rescan: [PathBuf::new()].into(),
+            ..Touched::default()
+        },
+        &mut carried,
+    );
+    let message = match initial {
+        Settled::RootLost => Some(WatchMessage::RootLost),
+        Settled::Batch(batch) => {
+            let report = if report_events {
+                batch
+            } else {
+                WatchBatch {
+                    unreadable: batch.unreadable,
+                    ..WatchBatch::default()
+                }
+            };
+            (!report.is_empty()).then_some(WatchMessage::Batch(report))
+        }
+    };
+    let lost = matches!(message, Some(WatchMessage::RootLost));
+    if let Some(message) = message {
+        out_tx.send(message).map_err(|_| WatchError::Disconnected)?;
+    }
+    let shared = Arc::new(Shared {
+        volume,
+        root,
+        shadow: Mutex::new(shadow),
+    });
+    if lost {
+        return Ok((shared, None));
+    }
+    let worker_shared = Arc::clone(&shared);
+    let worker = thread::Builder::new()
+        .name("strata-watcher".into())
+        .spawn(move || work(&worker_shared, &raw_rx, &out_tx, carried))
+        .map_err(WatchError::Spawn)?;
+    Ok((shared, Some(worker)))
 }
 
 impl Drop for Watcher {
@@ -433,13 +464,14 @@ enum Settled {
     RootLost,
 }
 
-fn settle(
-    view: &DiskView,
+fn settle<V: Volume>(
+    volume: &V,
+    root: RootId,
     shadow: &mut Shadow,
     touched: Touched,
     carried: &mut Touched,
 ) -> Settled {
-    match normalise_under_root(shadow, &touched, &view.pass(), view.root_id()) {
+    match normalise_under_root(shadow, &touched, &Spelled::new(volume), root) {
         Ok(batch) => Settled::Batch(batch),
         Err(Fail::Absent) => Settled::RootLost,
         Err(Fail::Unreadable(kind)) => {
@@ -452,8 +484,8 @@ fn settle(
     }
 }
 
-fn work(
-    shared: &Shared,
+fn work<V: Volume>(
+    shared: &Shared<V>,
     raw_rx: &Receiver<Raw>,
     out_tx: &Sender<WatchMessage>,
     mut carried: Touched,
@@ -468,7 +500,13 @@ fn work(
         }
         pending.carry(std::mem::take(&mut carried));
         let settled = match shared.shadow.lock() {
-            Ok(mut shadow) => settle(&shared.view, &mut shadow, pending.touched, &mut carried),
+            Ok(mut shadow) => settle(
+                &shared.volume,
+                shared.root,
+                &mut shadow,
+                pending.touched,
+                &mut carried,
+            ),
             Err(_) => {
                 let _receiver_gone = out_tx.send(WatchMessage::Stopped(WatchError::Poisoned));
                 return;

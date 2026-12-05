@@ -176,6 +176,12 @@ pub enum WatchError {
     Poisoned,
     #[error("the watcher's event channel closed")]
     Disconnected,
+    #[error("the watcher thread could not be started: {0}")]
+    Spawn(io::Error),
+    #[error("the vault root is gone or is no longer the folder the watcher opened")]
+    RootLost,
+    #[error("the vault root's identity cannot be read: {0}")]
+    RootUnreadable(io::ErrorKind),
     #[error("the shadow table holds more than one spelling of {0}")]
     AmbiguousSpelling(PathBuf),
     #[error("{0} does not fit the map this batch was applied to")]

@@ -14,9 +14,16 @@ use strata_vault::watcher::{
 mod model_fs;
 
 use model_fs::{ModelFs, fold};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender, TryRecvError};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::Duration;
 use strata_vault::watcher::Recorder;
 use strata_vault::watcher::WatchError;
+use strata_vault::watcher::WatchMessage;
 use strata_vault::watcher::disk::{RootId, Spelled, Volume};
+use strata_vault::watcher::run::{OwnWrites, Raw, open};
 use unicode_normalization::UnicodeNormalization;
 
 fn render(event: &WatchEvent) -> String {
@@ -2232,6 +2239,309 @@ mod spelling {
                 assert_eq!(shadow, shadow_of(&entries), "{batch:?}");
             }
         }
+    }
+
+    struct Switched {
+        before: Mutex<ModelFs>,
+        after: Mutex<ModelFs>,
+        before_id: Result<RootId, Fail>,
+        after_id: Result<RootId, Fail>,
+        on_lstat: bool,
+        switched: Arc<AtomicBool>,
+    }
+
+    impl Switched {
+        fn new(
+            (before, before_id): (ModelFs, Result<RootId, Fail>),
+            (after, after_id): (ModelFs, Result<RootId, Fail>),
+            on_lstat: bool,
+        ) -> Switched {
+            Switched {
+                before: Mutex::new(before),
+                after: Mutex::new(after),
+                before_id,
+                after_id,
+                on_lstat,
+                switched: Arc::new(AtomicBool::new(false)),
+            }
+        }
+
+        fn now(&self) -> MutexGuard<'_, ModelFs> {
+            let side = if self.switched.load(Ordering::SeqCst) {
+                &self.after
+            } else {
+                &self.before
+            };
+            side.lock()
+                .expect("no test thread panicked holding the model")
+        }
+    }
+
+    impl Volume for Switched {
+        fn root_id(&self) -> Result<RootId, Fail> {
+            if self.switched.load(Ordering::SeqCst) {
+                self.after_id
+            } else {
+                self.before_id
+            }
+        }
+        fn lstat(&self, rel: &Path) -> Result<Meta, Fail> {
+            if self.on_lstat {
+                self.switched.store(true, Ordering::SeqCst);
+            }
+            self.now().lstat(rel)
+        }
+        fn names(&self, dir: &Path) -> Result<Vec<std::ffi::OsString>, Fail> {
+            self.now().names(dir)
+        }
+        fn by_ino(&self, ino: u64) -> Option<PathBuf> {
+            self.now().by_ino(ino)
+        }
+        fn fold(&self, rel: &Path) -> String {
+            Volume::fold(&*self.now(), rel)
+        }
+    }
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    fn stop(raw_tx: &Sender<Raw>, worker: Option<JoinHandle<()>>) {
+        raw_tx.send(Raw::Stop).expect("the worker is running");
+        worker
+            .expect("a worker was started")
+            .join()
+            .expect("the worker did not panic");
+    }
+
+    #[test]
+    fn a_root_lost_during_the_initial_rescan_sends_only_root_lost_and_starts_no_worker() {
+        let entries = [
+            ("a.md", file(3)),
+            ("b.md", file(4)),
+            ("d", dir(5)),
+            ("d/x.md", file(6)),
+        ];
+        let vault = ModelFs {
+            root: VAULT,
+            ..fs_of(&entries)
+        };
+        let replacement = ModelFs {
+            root: OTHER,
+            ..fs_of(&[("a.md", file(13)), ("c.md", file(14)), ("d", dir(15))])
+        };
+        let gone = || (fs_of(&[]), Err(Fail::Absent));
+        let cases = [
+            (
+                "moved away during the walk",
+                (vault.clone(), Ok(VAULT)),
+                gone(),
+            ),
+            (
+                "replaced at its path during the walk",
+                (vault.clone(), Ok(VAULT)),
+                (replacement.clone(), Ok(OTHER)),
+            ),
+            (
+                "replaced at its path before the rescan",
+                (replacement.clone(), Ok(OTHER)),
+                (replacement.clone(), Ok(OTHER)),
+            ),
+            ("moved away before the rescan", gone(), gone()),
+            (
+                "replaced before the rescan and moved back during the walk",
+                (replacement.clone(), Ok(OTHER)),
+                (vault.clone(), Ok(VAULT)),
+            ),
+        ];
+        for (case, before, after) in cases {
+            for (mode, shadow, report_events) in [
+                ("start", Shadow::new(), false),
+                ("resume", shadow_of(&entries), true),
+            ] {
+                let volume = Switched::new(before.clone(), after.clone(), true);
+                let (raw_tx, raw_rx) = mpsc::channel();
+                let (out_tx, out_rx) = mpsc::channel();
+                let (shared, worker) =
+                    open(volume, VAULT, shadow.clone(), report_events, raw_rx, out_tx)
+                        .expect("opened");
+                assert!(worker.is_none(), "{case} at {mode}");
+                assert!(
+                    matches!(out_rx.try_recv(), Ok(WatchMessage::RootLost)),
+                    "{case} at {mode}"
+                );
+                assert!(
+                    matches!(out_rx.try_recv(), Err(TryRecvError::Disconnected)),
+                    "{case} at {mode}"
+                );
+                assert!(
+                    raw_tx.send(Raw::Touched(PathBuf::from("a.md"))).is_err(),
+                    "{case} at {mode}"
+                );
+                assert_eq!(
+                    shared.shadow_snapshot().expect("not poisoned"),
+                    shadow,
+                    "{case} at {mode}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_root_unreadable_during_the_initial_rescan_carries_the_rescan_into_the_first_batch() {
+        let entries = [
+            ("a.md", file(3)),
+            ("b.md", file(4)),
+            ("d", dir(5)),
+            ("d/x.md", file(6)),
+        ];
+        let sealed = Err(Fail::Unreadable(io::ErrorKind::PermissionDenied));
+        let vault = ModelFs {
+            root: VAULT,
+            ..fs_of(&entries)
+        };
+        let edited = ModelFs {
+            root: VAULT,
+            ..fs_of(&[
+                ("a.md", file(3)),
+                ("c.md", file(7)),
+                ("d", dir(5)),
+                ("d/x.md", file(6)),
+            ])
+        };
+        let cases = [
+            (
+                Shadow::new(),
+                false,
+                vault.clone(),
+                vec![
+                    "created a.md file",
+                    "created b.md file",
+                    "created d dir",
+                    "created d/x.md file",
+                ],
+            ),
+            (
+                shadow_of(&entries),
+                true,
+                edited,
+                vec!["created c.md file", "removed b.md file"],
+            ),
+        ];
+        for (shadow, report_events, after, expected) in cases {
+            let volume = Switched::new((vault.clone(), sealed), (after, Ok(VAULT)), false);
+            let switched = Arc::clone(&volume.switched);
+            let (raw_tx, raw_rx) = mpsc::channel();
+            let (out_tx, out_rx) = mpsc::channel();
+            let (shared, worker) =
+                open(volume, VAULT, shadow.clone(), report_events, raw_rx, out_tx).expect("opened");
+            match out_rx.try_recv() {
+                Ok(WatchMessage::Batch(batch)) => assert_eq!(
+                    batch,
+                    WatchBatch {
+                        unreadable: vec![(PathBuf::new(), io::ErrorKind::PermissionDenied)],
+                        ..WatchBatch::default()
+                    }
+                ),
+                other => panic!("expected the unreadable-root batch, got {other:?}"),
+            }
+            assert_eq!(shared.shadow_snapshot().expect("not poisoned"), shadow);
+            switched.store(true, Ordering::SeqCst);
+            raw_tx
+                .send(Raw::Touched(PathBuf::from("a.md")))
+                .expect("the worker is running");
+            match out_rx.recv_timeout(WAIT) {
+                Ok(WatchMessage::Batch(batch)) => assert_eq!(sorted_events(&batch), expected),
+                other => panic!("expected the first worker batch, got {other:?}"),
+            }
+            stop(&raw_tx, worker);
+        }
+    }
+
+    type OwnWrite = fn(&mut OwnWrites<'_, Switched>) -> Result<(), WatchError>;
+
+    #[test]
+    fn an_own_write_after_the_root_was_replaced_or_lost_fails_and_keeps_the_shadow() {
+        let entries = [("a.md", file(3)), ("d", dir(5)), ("d/x.md", file(6))];
+        let vault = ModelFs {
+            root: VAULT,
+            ..fs_of(&entries)
+        };
+        let replacement = ModelFs {
+            root: OTHER,
+            ..fs_of(&[("a.md", file(13)), ("b.md", file(14)), ("d", dir(15))])
+        };
+        let sealed = io::ErrorKind::PermissionDenied;
+        let writes: [(&str, OwnWrite); 3] = [
+            ("wrote", |w| w.wrote(Path::new("a.md"))),
+            ("renamed", |w| {
+                w.renamed(Path::new("a.md"), Path::new("b.md"))
+            }),
+            ("removed", |w| w.removed(Path::new("d"))),
+        ];
+        let afters = [
+            ("replaced", (replacement.clone(), Ok(OTHER)), None),
+            ("moved away", (fs_of(&[]), Err(Fail::Absent)), None),
+            (
+                "unreadable",
+                (replacement.clone(), Err(Fail::Unreadable(sealed))),
+                Some(sealed),
+            ),
+        ];
+        for (name, write) in writes {
+            for (case, after, unreadable) in &afters {
+                let volume = Switched::new((vault.clone(), Ok(VAULT)), after.clone(), false);
+                let switched = Arc::clone(&volume.switched);
+                let (raw_tx, raw_rx) = mpsc::channel();
+                let (out_tx, out_rx) = mpsc::channel();
+                let (shared, worker) =
+                    open(volume, VAULT, shadow_of(&entries), true, raw_rx, out_tx).expect("opened");
+                assert!(
+                    matches!(out_rx.try_recv(), Ok(WatchMessage::Batch(b)) if b.events.is_empty() && b.unreadable.is_empty()),
+                    "{name} {case}"
+                );
+                switched.store(true, Ordering::SeqCst);
+                let result = write(&mut shared.own_writes().expect("not poisoned"));
+                match (result, unreadable) {
+                    (Err(WatchError::RootUnreadable(kind)), Some(expected)) => {
+                        assert_eq!(kind, *expected, "{name} {case}");
+                    }
+                    (Err(WatchError::RootLost), None) => {}
+                    (other, _) => panic!("{name} {case}: {other:?}"),
+                }
+                assert_eq!(
+                    shared.shadow_snapshot().expect("not poisoned"),
+                    shadow_of(&entries),
+                    "{name} {case}"
+                );
+                stop(&raw_tx, worker);
+            }
+        }
+
+        let grown = [
+            ("a.md", Meta { size: 9, ..file(3) }),
+            ("d", dir(5)),
+            ("d/x.md", file(6)),
+        ];
+        let disk = ModelFs {
+            root: VAULT,
+            ..fs_of(&grown)
+        };
+        let volume = Switched::new((vault, Ok(VAULT)), (disk, Ok(VAULT)), false);
+        let switched = Arc::clone(&volume.switched);
+        let (raw_tx, raw_rx) = mpsc::channel();
+        let (out_tx, _out_rx) = mpsc::channel();
+        let (shared, worker) =
+            open(volume, VAULT, shadow_of(&entries), true, raw_rx, out_tx).expect("opened");
+        switched.store(true, Ordering::SeqCst);
+        shared
+            .own_writes()
+            .expect("not poisoned")
+            .wrote(Path::new("a.md"))
+            .expect("the root is the vault");
+        assert_eq!(
+            shared.shadow_snapshot().expect("not poisoned"),
+            shadow_of(&grown)
+        );
+        stop(&raw_tx, worker);
     }
 
     #[test]
