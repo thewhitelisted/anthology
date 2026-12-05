@@ -620,7 +620,7 @@ fn escape(text: &str) -> String {
 }
 
 #[test]
-#[ignore = "a bounded check of the nested T2b rules; needs the Lean toolchain; run with --ignored"]
+#[ignore = "a bounded check of the T2b rules deferred to #36 (kind, cover, line alignment, containers, leaves); needs the Lean toolchain; run with --ignored"]
 fn t2b_checker_accepts_the_spec_examples_and_enumerated_documents_and_catches_every_wrong_builder()
 {
     let model = build_model();
