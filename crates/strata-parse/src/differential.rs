@@ -761,11 +761,18 @@ const WHOLE_TEXT_SKIPS: &[&str] = &[
     "comrak: an empty item keeps a whitespace-only line",
 ];
 
+fn case_count(var: Result<String, std::env::VarError>) -> u32 {
+    match var {
+        Err(std::env::VarError::NotPresent) => 4000,
+        Ok(v) => v
+            .parse()
+            .unwrap_or_else(|e| panic!("STRATA_CASES={v:?} is not a case count: {e}")),
+        Err(e) => panic!("STRATA_CASES is not a case count: {e}"),
+    }
+}
+
 pub(crate) fn cases() -> u32 {
-    std::env::var("STRATA_CASES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(4000)
+    case_count(std::env::var("STRATA_CASES"))
 }
 
 pub(crate) enum Verdict {
@@ -1382,20 +1389,33 @@ fn the_gate_signature_names_the_first_differing_subtree() {
     );
 }
 
+#[derive(Debug, PartialEq, Eq)]
+struct Disagreements {
+    ran: u32,
+    total: usize,
+    groups: BTreeMap<String, (usize, String)>,
+}
+
 fn collect_disagreements(
     strategy: impl Strategy<Value = String>,
-) -> (usize, BTreeMap<String, (usize, String)>) {
-    let found = std::cell::RefCell::new((0, BTreeMap::new()));
+    unrecognised: impl Fn(&str) -> bool,
+) -> Disagreements {
+    let found = std::cell::RefCell::new(Disagreements {
+        ran: 0,
+        total: 0,
+        groups: BTreeMap::new(),
+    });
     let mut runner = proptest::test_runner::TestRunner::new(soak_config());
     runner
         .run(&strategy, |text| {
-            if pulldown_mismatch(&text).is_some() {
+            let mut found = found.borrow_mut();
+            found.ran += 1;
+            if unrecognised(&text) {
                 let ours = strip(&parse(&text).blocks());
                 let theirs = oracle_with_trimmed_ends(&text, &oracle::blocks(&text));
-                let mut found = found.borrow_mut();
-                found.0 += 1;
+                found.total += 1;
                 let entry = found
-                    .1
+                    .groups
                     .entry(first_difference(&ours, &theirs, ""))
                     .or_insert((0, text.clone()));
                 entry.0 += 1;
@@ -1409,30 +1429,166 @@ fn collect_disagreements(
     found.into_inner()
 }
 
-fn report(name: &str, (total, groups): (usize, BTreeMap<String, (usize, String)>)) {
-    println!(
-        "{name}: {total} unrecognised texts in {} signatures",
-        groups.len()
+fn gate(name: &str, requested: u32, found: &Disagreements) -> String {
+    let mut report = format!(
+        "{name}: {} cases run of {requested} requested, {} unrecognised texts in {} signatures\n",
+        found.ran,
+        found.total,
+        found.groups.len()
     );
-    for (signature, (count, example)) in &groups {
-        println!(
+    for (signature, (count, example)) in &found.groups {
+        writeln!(
+            report,
             "  {count} x {signature}\n    e.g. {example:?}\n    ours {}\n    pulldown {}",
             shape(&strip(&parse(example).blocks())),
             shape(&oracle_with_trimmed_ends(example, &oracle::blocks(example)))
-        );
+        )
+        .expect("writing to a String does not fail");
     }
+    assert!(found.ran == requested && found.total == 0, "{report}");
+    report
+}
+
+fn soak_gate(name: &str, strategy: impl Strategy<Value = String>) {
+    let found = collect_disagreements(strategy, |text| pulldown_mismatch(text).is_some());
+    print!("{}", gate(name, cases(), &found));
 }
 
 #[test]
 #[ignore = "the pulldown soak gate; run in release with STRATA_CASES and PROPTEST_RNG_SEED"]
 fn soak_gate_collects_every_unrecognised_disagreement_on_container_mixes() {
-    report("container mixes", collect_disagreements(container_mix()));
+    soak_gate("container mixes", container_mix());
 }
 
 #[test]
 #[ignore = "the pulldown soak gate; run in release with STRATA_CASES and PROPTEST_RNG_SEED"]
 fn soak_gate_collects_every_unrecognised_disagreement_on_fragments() {
-    report("fragments", collect_disagreements(fragments()));
+    soak_gate("fragments", fragments());
+}
+
+#[test]
+fn the_case_count_is_strata_cases_or_4000_when_unset() {
+    assert_eq!(case_count(Err(std::env::VarError::NotPresent)), 4000);
+    assert_eq!(case_count(Ok("160000000".to_owned())), 160_000_000);
+    assert_eq!(case_count(Ok("1".to_owned())), 1);
+}
+
+#[test]
+#[should_panic(expected = "STRATA_CASES=\"1.6e8\" is not a case count")]
+fn a_case_count_in_float_notation_fails_loudly() {
+    case_count(Ok("1.6e8".to_owned()));
+}
+
+#[test]
+#[should_panic(expected = "STRATA_CASES=\"\" is not a case count")]
+fn an_empty_case_count_fails_loudly() {
+    case_count(Ok(String::new()));
+}
+
+#[test]
+#[should_panic(expected = "STRATA_CASES=\"5000000000\" is not a case count")]
+fn a_case_count_beyond_u32_fails_loudly() {
+    case_count(Ok("5000000000".to_owned()));
+}
+
+#[test]
+#[should_panic(expected = "STRATA_CASES is not a case count")]
+fn a_non_unicode_case_count_fails_loudly() {
+    case_count(Err(std::env::VarError::NotUnicode("x".into())));
+}
+
+#[test]
+fn the_soak_runner_runs_exactly_the_requested_cases_without_persistence() {
+    assert_eq!(soak_config().cases, cases());
+    assert!(soak_config().failure_persistence.is_none());
+    let found = collect_disagreements(Just("a\n".to_owned()), |text| {
+        pulldown_mismatch(text).is_some()
+    });
+    assert_eq!(
+        found,
+        Disagreements {
+            ran: cases(),
+            total: 0,
+            groups: BTreeMap::new(),
+        }
+    );
+}
+
+#[test]
+fn the_collector_counts_every_unrecognised_text_and_keeps_the_shortest_example() {
+    let flagged = std::cell::Cell::new(0);
+    let found = collect_disagreements(
+        prop::sample::select(vec![
+            "> xx\n".to_owned(),
+            "> x\n".to_owned(),
+            "a\n".to_owned(),
+        ]),
+        |text| {
+            let hit = text.starts_with('>');
+            flagged.set(flagged.get() + usize::from(hit));
+            hit
+        },
+    );
+    assert_eq!(found.ran, cases());
+    assert!(0 < flagged.get() && flagged.get() < cases() as usize);
+    assert_eq!(found.total, flagged.get());
+    assert_eq!(
+        found.groups,
+        BTreeMap::from([(
+            "ours (nothing) | pulldown (nothing)".to_owned(),
+            (flagged.get(), "> x\n".to_owned())
+        )])
+    );
+}
+
+#[test]
+fn the_gate_passes_with_every_case_run_and_nothing_unrecognised() {
+    let found = Disagreements {
+        ran: 7,
+        total: 0,
+        groups: BTreeMap::new(),
+    };
+    assert_eq!(
+        gate("probe", 7, &found),
+        "probe: 7 cases run of 7 requested, 0 unrecognised texts in 0 signatures\n"
+    );
+}
+
+#[test]
+#[should_panic(
+    expected = "probe: 7 cases run of 7 requested, 2 unrecognised texts in 1 signatures\n  2 x sig\n    e.g. \"> - a\\n\"\n    ours BlockQuote[List(b)[item[Paragraph]]]\n    pulldown BlockQuote[List(b)[item[Paragraph]]]\n"
+)]
+fn the_gate_fails_with_the_report_on_an_unrecognised_text() {
+    let found = Disagreements {
+        ran: 7,
+        total: 2,
+        groups: BTreeMap::from([("sig".to_owned(), (2, "> - a\n".to_owned()))]),
+    };
+    gate("probe", 7, &found);
+}
+
+#[test]
+#[should_panic(
+    expected = "probe: 6 cases run of 7 requested, 0 unrecognised texts in 0 signatures"
+)]
+fn the_gate_fails_when_fewer_cases_ran_than_requested() {
+    let found = Disagreements {
+        ran: 6,
+        total: 0,
+        groups: BTreeMap::new(),
+    };
+    gate("probe", 7, &found);
+}
+
+#[test]
+#[should_panic(expected = "probe: 8 cases run of 7 requested")]
+fn the_gate_fails_when_more_cases_ran_than_requested() {
+    let found = Disagreements {
+        ran: 8,
+        total: 0,
+        groups: BTreeMap::new(),
+    };
+    gate("probe", 7, &found);
 }
 
 proptest! {
