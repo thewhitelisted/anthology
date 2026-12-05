@@ -275,37 +275,16 @@ fn list_or_item(kind: &BlockKind) -> bool {
     matches!(kind, BlockKind::List { .. } | BlockKind::ListItem(_))
 }
 
-fn width(col: usize, c: u8) -> usize {
-    if c == b'\t' { 4 - col % 4 } else { 1 }
-}
-
 pub(crate) fn blank_at_depth(line: &str, quotes: usize) -> bool {
-    let b = line.as_bytes();
-    let mut i = 0;
-    let mut col = 0;
-    let mut base = 0;
+    let mut rest = line.trim_start_matches([' ', '\t']);
     for _ in 0..quotes {
-        let mut j = i;
-        let mut c = col;
-        while j < b.len() && matches!(b[j], b' ' | b'\t') {
-            c += width(c, b[j]);
-            j += 1;
-        }
-        if j == b.len() || b[j] != b'>' || c - base > 3 {
-            break;
-        }
-        i = j + 1;
-        col = c + 1;
-        base = col;
-        if i < b.len() && matches!(b[i], b' ' | b'\t') {
-            col += width(col, b[i]);
-            base += 1;
-            i += 1;
+        match rest.strip_prefix('>') {
+            Some(after) => rest = after.trim_start_matches([' ', '\t']),
+            None => break,
         }
     }
-    b[i..]
-        .iter()
-        .all(|&c| matches!(c, b' ' | b'\t' | b'\r' | b'\n'))
+    rest.bytes()
+        .all(|c| matches!(c, b' ' | b'\t' | b'\r' | b'\n'))
 }
 
 pub(crate) fn trimmed_end(
@@ -898,6 +877,7 @@ fn the_conversion_trims_item_and_list_ends_only_over_blank_lines_at_the_item_quo
         ("> - a\n> >\n", 10, 10),
         ("> - a\n> x\n", 10, 10),
         ("> - a\n>\nb\n", 10, 10),
+        ("> - a\n    >\n", 12, 12),
         ("- a\nb\n", 6, 6),
         ("- a\n\nb\n", 7, 7),
         ("- a\n  b\n\n", 9, 8),
@@ -941,23 +921,19 @@ fn the_conversion_never_touches_other_kinds_starts_or_child_ends() {
 }
 
 #[test]
-fn a_quote_marker_counts_only_within_the_depth_and_three_columns_of_indentation() {
+fn a_quote_marker_counts_only_within_the_item_quote_depth() {
     for (line, quotes, blank) in [
         ("\n", 0, true),
         (" \t \r\n", 0, true),
         (">\n", 0, false),
         (">\n", 1, true),
         ("   >  \n", 1, true),
-        ("    >\n", 1, false),
-        ("\t>\n", 1, false),
-        (" \t>\n", 1, false),
+        ("    >\n", 1, true),
+        ("\t>\n", 1, true),
         ("> >\n", 1, false),
         ("> >\n", 2, true),
         (">>\n", 2, true),
-        (">    >\n", 2, true),
-        (">     >\n", 2, false),
-        (">\t>\n", 2, true),
-        (">\t   >\n", 2, false),
+        (">     >\n", 2, true),
         ("> > >\n", 2, false),
         ("> x\n", 1, false),
         (">\n", 3, true),
@@ -1021,7 +997,12 @@ fn the_guardrail_check_rejects_every_change_the_conversion_must_not_make() {
 
 #[test]
 fn pulldown_trailing_blank_ends_agree_after_the_conversion() {
-    for text in ["- a\n\nb\n", ">>- one\n>>\n  >  > two\n", "> - 1.\n  >\n"] {
+    for text in [
+        "- a\n\nb\n",
+        ">>- one\n>>\n  >  > two\n",
+        "> - 1.\n  >\n",
+        "- > - x\n    >\n",
+    ] {
         assert!(matches!(pulldown_verdict(text), Verdict::Agree), "{text:?}");
     }
 }
