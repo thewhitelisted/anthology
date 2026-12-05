@@ -46,7 +46,7 @@ fn is_dir(meta: Option<&Meta>) -> bool {
     meta.is_some_and(|m| m.kind == Kind::Dir)
 }
 
-fn folded_under<F: FsView>(fs: &F, root: &Path, path: &Path) -> bool {
+pub(super) fn folded_under<F: FsView>(fs: &F, root: &Path, path: &Path) -> bool {
     let depth = root.components().count();
     path.components().count() >= depth
         && fs.same_name(root, &path.components().take(depth).collect::<PathBuf>())

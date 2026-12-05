@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -7,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use notify::{Config, Event, FsEventWatcher, RecursiveMode, Watcher as _};
 
-use super::disk::DiskView;
-use super::normalise::{FsView, Observed, Touched, normalise};
+use super::disk::{DiskView, Spelled, Volume};
+use super::normalise::{Fail, FsView, Observed, Touched, folded_under, normalise};
 use super::{Meta, Shadow, WatchBatch, WatchError, WatchMessage, is_ignored, is_vault_relative};
 
 pub const QUIET: Duration = Duration::from_millis(20);
@@ -101,29 +102,85 @@ impl<'a, F: FsView> Recorder<'a, F> {
     }
 
     pub fn wrote(&mut self, rel: &Path) -> Result<(), WatchError> {
-        let (rel, meta) = self.current(rel)?;
-        let before = self.shadow.get(&rel).map(|m| m.ino);
-        self.shadow.insert(rel, meta);
+        let (listed, meta) = self.current(rel)?;
+        let key = self.stored(&listed, None)?.unwrap_or(listed);
+        let before = self.shadow.get(&key).map(|m| m.ino);
+        self.shadow.insert(key, meta);
         self.refresh_links(before.into_iter().chain([meta.ino]));
         Ok(())
     }
 
     pub fn renamed(&mut self, from: &Path, to: &Path) -> Result<(), WatchError> {
         let from = checked(from)?;
-        let (to, meta) = self.current(to)?;
-        let displaced: Vec<u64> = self.inos_under(&to);
-        self.shadow.move_tree(from, &to);
+        self.stored(from, None)?;
+        let (listed, meta) = self.current(to)?;
+        let to = self.stored(&listed, Some(from))?.unwrap_or(listed);
+        let moving: BTreeSet<PathBuf> = self.under(from).into_iter().collect();
+        let displaced: Vec<PathBuf> = self
+            .under(&to)
+            .into_iter()
+            .filter(|p| !moving.contains(p))
+            .collect();
+        let depth = from.components().count();
+        let moved: Vec<(PathBuf, Meta)> = moving
+            .iter()
+            .filter_map(|p| {
+                let mut target = to.clone();
+                target.extend(p.components().skip(depth));
+                Some((target, *self.shadow.get(p)?))
+            })
+            .collect();
+        let gone = self.inos(&displaced);
+        for p in moving.iter().chain(&displaced) {
+            self.shadow.remove(p);
+        }
+        for (p, m) in moved {
+            self.shadow.insert(p, m);
+        }
         self.shadow.insert(to, meta);
-        self.refresh_links(displaced.into_iter().chain([meta.ino]));
+        self.refresh_links(gone.into_iter().chain([meta.ino]));
         Ok(())
     }
 
     pub fn removed(&mut self, rel: &Path) -> Result<(), WatchError> {
         let rel = checked(rel)?;
-        let gone = self.inos_under(rel);
-        self.shadow.remove_tree(rel);
-        self.refresh_links(gone);
+        self.stored(rel, None)?;
+        let gone = self.under(rel);
+        let inos = self.inos(&gone);
+        for p in &gone {
+            self.shadow.remove(p);
+        }
+        self.refresh_links(inos);
         Ok(())
+    }
+
+    fn stored(&self, rel: &Path, moving: Option<&Path>) -> Result<Option<PathBuf>, WatchError> {
+        let spellings: Vec<&PathBuf> = self
+            .shadow
+            .caseless_spellings(rel)
+            .filter(|s| self.fs.same_name(s, rel))
+            .filter(|s| !moving.is_some_and(|from| folded_under(self.fs, from, s)))
+            .collect();
+        match spellings.as_slice() {
+            [] => Ok(None),
+            [only] => Ok(Some((*only).clone())),
+            _ => Err(WatchError::AmbiguousSpelling(rel.to_path_buf())),
+        }
+    }
+
+    fn under(&self, rel: &Path) -> Vec<PathBuf> {
+        self.shadow
+            .caseless_under(rel)
+            .filter(|p| folded_under(self.fs, rel, p))
+            .cloned()
+            .collect()
+    }
+
+    fn inos(&self, paths: &[PathBuf]) -> Vec<u64> {
+        paths
+            .iter()
+            .filter_map(|p| self.shadow.get(p).map(|m| m.ino))
+            .collect()
     }
 
     fn current(&self, rel: &Path) -> Result<(PathBuf, Meta), WatchError> {
@@ -139,13 +196,6 @@ impl<'a, F: FsView> Recorder<'a, F> {
             path: rel.to_path_buf(),
             source,
         })
-    }
-
-    fn inos_under(&self, rel: &Path) -> Vec<u64> {
-        std::iter::once(rel.to_path_buf())
-            .chain(self.shadow.descendants(rel))
-            .filter_map(|p| self.shadow.get(&p).map(|m| m.ino))
-            .collect()
     }
 
     fn refresh_links(&mut self, inos: impl IntoIterator<Item = u64>) {
@@ -332,8 +382,18 @@ fn collect(raw_rx: &Receiver<Raw>) -> Option<Pending> {
     Some(pending)
 }
 
+pub fn normalise_under_root<V: Volume>(
+    shadow: &mut Shadow,
+    touched: &Touched,
+    fs: &Spelled<'_, V>,
+) -> Result<WatchBatch, Fail> {
+    fs.list_root()?;
+    Ok(normalise(shadow, touched, fs))
+}
+
 fn work(shared: &Shared, raw_rx: &Receiver<Raw>, out_tx: &Sender<WatchMessage>) {
-    while let Some(pending) = collect(raw_rx) {
+    let mut carried = Touched::default();
+    while let Some(mut pending) = collect(raw_rx) {
         if pending.stop {
             return;
         }
@@ -341,11 +401,29 @@ fn work(shared: &Shared, raw_rx: &Receiver<Raw>, out_tx: &Sender<WatchMessage>) 
             let _receiver_gone = out_tx.send(WatchMessage::RootLost);
             return;
         }
-        let batch = match shared.shadow.lock() {
-            Ok(mut shadow) => normalise(&mut shadow, &pending.touched, &shared.view.pass()),
+        pending.touched.paths.append(&mut carried.paths);
+        pending.touched.rescan.append(&mut carried.rescan);
+        let settled = match shared.shadow.lock() {
+            Ok(mut shadow) => {
+                normalise_under_root(&mut shadow, &pending.touched, &shared.view.pass())
+            }
             Err(_) => {
                 let _receiver_gone = out_tx.send(WatchMessage::Stopped(WatchError::Poisoned));
                 return;
+            }
+        };
+        let batch = match settled {
+            Ok(batch) => batch,
+            Err(Fail::Absent) => {
+                let _receiver_gone = out_tx.send(WatchMessage::RootLost);
+                return;
+            }
+            Err(Fail::Unreadable(kind)) => {
+                carried = pending.touched;
+                WatchBatch {
+                    unreadable: vec![(PathBuf::new(), kind)],
+                    ..WatchBatch::default()
+                }
             }
         };
         if !batch.is_empty() && out_tx.send(WatchMessage::Batch(batch)).is_err() {

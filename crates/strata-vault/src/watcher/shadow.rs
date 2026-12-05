@@ -90,29 +90,6 @@ impl Shadow {
             .cloned()
             .collect()
     }
-
-    pub fn remove_tree(&mut self, rel: &Path) {
-        for path in self.descendants(rel) {
-            self.remove(&path);
-        }
-        self.remove(rel);
-    }
-
-    pub fn move_tree(&mut self, from: &Path, to: &Path) {
-        let mut moved = Vec::new();
-        if let Some(meta) = self.remove(from) {
-            moved.push((to.to_path_buf(), meta));
-        }
-        for path in self.descendants(from) {
-            if let (Some(meta), Ok(suffix)) = (self.remove(&path), path.strip_prefix(from)) {
-                moved.push((to.join(suffix), meta));
-            }
-        }
-        self.remove_tree(to);
-        for (path, meta) in moved {
-            self.insert(path, meta);
-        }
-    }
 }
 
 impl FromIterator<(PathBuf, Meta)> for Shadow {

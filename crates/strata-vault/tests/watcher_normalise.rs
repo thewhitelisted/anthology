@@ -7,7 +7,7 @@ use proptest::prelude::*;
 use serde_json::Value;
 use strata_vault::watcher::{
     Fail, FsView, Item, Kind, Meta, Observed, Shadow, Touched, WatchBatch, WatchEvent, is_hidden,
-    is_ignored, is_vault_relative, normalise, walk_roots,
+    is_ignored, is_vault_relative, normalise, normalise_under_root, walk_roots,
 };
 
 #[path = "support/model_fs.rs"]
@@ -1807,6 +1807,221 @@ mod spelling {
         );
         assert_eq!(shadow, before);
     }
+    #[test]
+    fn an_own_write_through_a_stale_spelling_keeps_the_stored_spelling() {
+        for now in [Meta { size: 9, ..file(3) }, Meta { size: 9, ..file(9) }] {
+            for spelled in ["A.md", "a.md", "A.MD"] {
+                let disk = fs_of(&[("a.md", now)]);
+                let mut shadow = shadow_of(&[("A.md", file(3))]);
+                Recorder::new(&mut shadow, &Spelled::new(&disk))
+                    .wrote(Path::new(spelled))
+                    .expect("recorded under A.md");
+                assert_eq!(shadow, shadow_of(&[("A.md", now)]), "{spelled} {now:?}");
+                let batch = normalise(
+                    &mut shadow,
+                    &touched(&["A.md", "a.md"]),
+                    &Spelled::new(&disk),
+                );
+                assert_eq!(
+                    sorted_events(&batch),
+                    ["renamed A.md -> a.md file"],
+                    "{spelled} {now:?}"
+                );
+                assert_eq!(shadow, shadow_of(&[("a.md", now)]));
+            }
+        }
+    }
+
+    #[test]
+    fn an_own_rename_onto_a_stale_spelling_of_the_occupant_keeps_the_stored_spelling() {
+        let disk = fs_of(&[("a.md", file(3))]);
+        let mut shadow = shadow_of(&[("x.md", file(3)), ("A.md", file(4))]);
+        Recorder::new(&mut shadow, &Spelled::new(&disk))
+            .renamed(Path::new("x.md"), Path::new("A.md"))
+            .expect("recorded under A.md");
+        assert_eq!(shadow, shadow_of(&[("A.md", file(3))]));
+        let batch = normalise(
+            &mut shadow,
+            &touched(&["x.md", "A.md", "a.md"]),
+            &Spelled::new(&disk),
+        );
+        assert_eq!(sorted_events(&batch), ["renamed A.md -> a.md file"]);
+    }
+
+    #[test]
+    fn an_own_rename_or_removal_through_a_misspelled_source_drops_the_stored_spelling() {
+        let disk = fs_of(&[("y.md", file(3))]);
+        let mut shadow = shadow_of(&[("x.md", file(3))]);
+        Recorder::new(&mut shadow, &Spelled::new(&disk))
+            .renamed(Path::new("X.md"), Path::new("y.md"))
+            .expect("recorded");
+        assert_eq!(shadow, shadow_of(&[("y.md", file(3))]));
+        let batch = normalise(
+            &mut shadow,
+            &touched(&["x.md", "X.md", "y.md"]),
+            &Spelled::new(&disk),
+        );
+        assert_eq!(batch.events, []);
+
+        let disk = fs_of(&[("y.md", file(4))]);
+        let mut shadow = shadow_of(&[("x.md", file(3)), ("y.md", file(4))]);
+        Recorder::new(&mut shadow, &Spelled::new(&disk))
+            .removed(Path::new("X.md"))
+            .expect("recorded");
+        assert_eq!(shadow, shadow_of(&[("y.md", file(4))]));
+        let batch = normalise(
+            &mut shadow,
+            &touched(&["x.md", "X.md"]),
+            &Spelled::new(&disk),
+        );
+        assert_eq!(batch.events, []);
+    }
+
+    #[test]
+    fn own_writes_under_a_respelled_folder_keep_one_spelling_per_folded_path() {
+        let disk = fs_of(&[("d", dir(5)), ("d/x.md", file(3)), ("d/y.md", file(4))]);
+        let mut shadow = shadow_of(&[("D", dir(5)), ("D/x.md", file(3))]);
+        Recorder::new(&mut shadow, &Spelled::new(&disk))
+            .wrote(Path::new("D/y.md"))
+            .expect("recorded under the listed spelling");
+        let mixed = shadow_of(&[("D", dir(5)), ("D/x.md", file(3)), ("d/y.md", file(4))]);
+        assert_eq!(shadow, mixed);
+
+        let batch = normalise(
+            &mut shadow,
+            &touched(&["D", "d", "D/y.md", "d/y.md"]),
+            &Spelled::new(&disk),
+        );
+        assert_eq!(
+            sorted_events(&batch),
+            ["renamed D -> d dir", "renamed D/x.md -> d/x.md file"]
+        );
+        assert_eq!(
+            shadow,
+            shadow_of(&[("d", dir(5)), ("d/x.md", file(3)), ("d/y.md", file(4))])
+        );
+
+        let disk = fs_of(&[]);
+        let mut shadow = mixed.clone();
+        Recorder::new(&mut shadow, &Spelled::new(&disk))
+            .removed(Path::new("D"))
+            .expect("recorded");
+        assert_eq!(shadow, Shadow::new());
+        let batch = normalise(
+            &mut shadow,
+            &touched(&["D", "d", "D/x.md", "d/x.md", "d/y.md"]),
+            &Spelled::new(&disk),
+        );
+        assert_eq!(batch.events, []);
+
+        let disk = fs_of(&[("e", dir(5)), ("e/x.md", file(3)), ("e/y.md", file(4))]);
+        let mut shadow = mixed.clone();
+        Recorder::new(&mut shadow, &Spelled::new(&disk))
+            .renamed(Path::new("d"), Path::new("e"))
+            .expect("recorded");
+        assert_eq!(
+            shadow,
+            shadow_of(&[("e", dir(5)), ("e/x.md", file(3)), ("e/y.md", file(4))])
+        );
+        let batch = normalise(
+            &mut shadow,
+            &touched(&["D", "d", "e", "D/x.md", "d/y.md"]),
+            &Spelled::new(&disk),
+        );
+        assert_eq!(batch.events, []);
+    }
+
+    #[test]
+    fn own_writes_refuse_to_pick_between_two_stored_spellings_of_one_name() {
+        let disk = fs_of(&[("a.md", file(3)), ("b.md", file(5))]);
+        let ambiguous = shadow_of(&[("A.md", file(3)), ("a.md", file(4)), ("b.md", file(5))]);
+        let mut shadow = ambiguous.clone();
+        let pass = Spelled::new(&disk);
+        let mut own = Recorder::new(&mut shadow, &pass);
+        let refused = |result: Result<(), WatchError>, name: &str| {
+            assert!(
+                matches!(&result, Err(WatchError::AmbiguousSpelling(p)) if p == Path::new(name)),
+                "{name}: {result:?}"
+            );
+        };
+        refused(own.wrote(Path::new("a.md")), "a.md");
+        refused(own.renamed(Path::new("A.md"), Path::new("b.md")), "A.md");
+        refused(own.renamed(Path::new("b.md"), Path::new("A.MD")), "a.md");
+        refused(own.removed(Path::new("a.MD")), "a.MD");
+        assert_eq!(shadow, ambiguous);
+    }
+
+    struct SealedRoot(ModelFs);
+
+    impl Volume for SealedRoot {
+        fn lstat(&self, rel: &Path) -> Result<Meta, Fail> {
+            self.0.lstat(rel)
+        }
+        fn names(&self, dir: &Path) -> Result<Vec<std::ffi::OsString>, Fail> {
+            if dir.as_os_str().is_empty() {
+                Err(Fail::Unreadable(io::ErrorKind::PermissionDenied))
+            } else {
+                self.0.names(dir)
+            }
+        }
+        fn by_ino(&self, ino: u64) -> Option<PathBuf> {
+            self.0.by_ino(ino)
+        }
+        fn fold(&self, rel: &Path) -> String {
+            Volume::fold(&self.0, rel)
+        }
+    }
+
+    #[test]
+    fn a_batch_under_a_root_that_cannot_be_listed_reports_nothing_and_keeps_the_shadow() {
+        let entries = [("a.md", file(3)), ("b.md", file(4)), ("d", dir(5))];
+        let gone = Vanishing {
+            fs: fs_of(&[]),
+            gone: PathBuf::new(),
+        };
+        let sealed = SealedRoot(fs_of(&entries));
+        let batches = [
+            touched(&["a.md"]),
+            touched(&["a.md", "b.md", "d"]),
+            rescan(),
+            Touched {
+                paths: BTreeSet::new(),
+                rescan: [PathBuf::from("d")].into(),
+            },
+        ];
+        for batch in &batches {
+            let mut shadow = shadow_of(&entries);
+            assert_eq!(
+                normalise_under_root(&mut shadow, batch, &Spelled::new(&gone)),
+                Err(Fail::Absent),
+                "{batch:?}"
+            );
+            assert_eq!(shadow, shadow_of(&entries), "{batch:?}");
+            assert_eq!(
+                normalise_under_root(&mut shadow, batch, &Spelled::new(&sealed)),
+                Err(Fail::Unreadable(io::ErrorKind::PermissionDenied)),
+                "{batch:?}"
+            );
+            assert_eq!(shadow, shadow_of(&entries), "{batch:?}");
+        }
+        let disk = fs_of(&[("b.md", file(4)), ("d", dir(5))]);
+        for batch in &batches {
+            let mut guarded = shadow_of(&entries);
+            let mut plain = shadow_of(&entries);
+            assert_eq!(
+                normalise_under_root(&mut guarded, batch, &Spelled::new(&disk)),
+                Ok(normalise(&mut plain, batch, &Spelled::new(&disk))),
+                "{batch:?}"
+            );
+            assert_eq!(guarded, plain, "{batch:?}");
+        }
+        let mut shadow = shadow_of(&entries);
+        let batch = normalise_under_root(&mut shadow, &touched(&["a.md"]), &Spelled::new(&disk));
+        assert_eq!(
+            batch.map(|b| sorted_events(&b)),
+            Ok(vec!["removed a.md file".to_owned()])
+        );
+    }
 }
 
 mod apply {
@@ -2500,5 +2715,195 @@ proptest! {
             let renamed = first.events.iter().any(|e| matches!(e, WatchEvent::Renamed { from: f, to: t, .. } if f.path == from && t.path == to));
             prop_assert!(renamed, "{} -> {} not reported as a rename: {:?}", from.display(), to.display(), first.events);
         }
+    }
+}
+
+mod own {
+    use super::*;
+
+    const SPELLINGS: [[&str; 3]; 3] = [
+        ["a.md", "A.md", "A.MD"],
+        ["b.md", "B.md", "B.MD"],
+        ["c.md", "C.md", "C.MD"],
+    ];
+
+    #[derive(Debug, Clone)]
+    pub enum Step {
+        Respell(usize, usize),
+        Write(usize, usize, bool),
+        Rename(usize, usize, usize, usize),
+        Remove(usize, usize),
+    }
+
+    pub fn step() -> impl Strategy<Value = Step> {
+        let n = || 0usize..SPELLINGS.len();
+        let v = || 0usize..3;
+        prop_oneof![
+            2 => (n(), v()).prop_map(|(n, v)| Step::Respell(n, v)),
+            3 => (n(), v(), any::<bool>()).prop_map(|(n, v, a)| Step::Write(n, v, a)),
+            2 => (n(), v(), n(), v()).prop_map(|(a, va, b, vb)| Step::Rename(a, va, b, vb)),
+            1 => (n(), v()).prop_map(|(n, v)| Step::Remove(n, v)),
+        ]
+    }
+
+    fn file(ino: u64, tick: u64) -> Meta {
+        let t = i128::from(tick);
+        Meta {
+            ino,
+            kind: Kind::File,
+            size: tick,
+            mtime_ns: t,
+            ctime_ns: t,
+        }
+    }
+
+    pub struct World {
+        pub fs: ModelFs,
+        pub reported: BTreeMap<usize, PathBuf>,
+        clock: u64,
+    }
+
+    impl World {
+        pub fn new(present: &[(usize, usize)]) -> World {
+            let mut world = World {
+                fs: ModelFs::default(),
+                reported: BTreeMap::new(),
+                clock: 0,
+            };
+            for &(n, v) in present {
+                if world.held(n).is_none() {
+                    let t = world.tick();
+                    let path = PathBuf::from(SPELLINGS[n][v]);
+                    world.fs.entries.insert(path.clone(), file(t, t));
+                    world.reported.insert(n, path);
+                }
+            }
+            world
+        }
+
+        fn tick(&mut self) -> u64 {
+            self.clock += 1;
+            self.clock
+        }
+
+        pub fn held(&self, n: usize) -> Option<PathBuf> {
+            let name = fold(Path::new(SPELLINGS[n][0]));
+            self.fs.entries.keys().find(|p| fold(p) == name).cloned()
+        }
+
+        pub fn apply(&mut self, step: &Step, shadow: &mut Shadow) -> Result<(), WatchError> {
+            match *step {
+                Step::Respell(n, v) => {
+                    if let Some(p) = self.held(n)
+                        && let Some(meta) = self.fs.entries.remove(&p)
+                    {
+                        self.fs.entries.insert(PathBuf::from(SPELLINGS[n][v]), meta);
+                    }
+                    Ok(())
+                }
+                Step::Write(n, v, atomic) => {
+                    let spelled = PathBuf::from(SPELLINGS[n][v]);
+                    let t = self.tick();
+                    match self.held(n) {
+                        Some(p) => {
+                            let ino = if atomic { t } else { self.fs.entries[&p].ino };
+                            self.fs.entries.insert(p, file(ino, t));
+                        }
+                        None => {
+                            self.fs.entries.insert(spelled.clone(), file(t, t));
+                            self.reported.insert(n, spelled.clone());
+                        }
+                    }
+                    Recorder::new(shadow, &Spelled::new(&self.fs)).wrote(&spelled)
+                }
+                Step::Rename(a, va, b, vb) => {
+                    let Some(p) = self.held(a) else {
+                        return Ok(());
+                    };
+                    let from = PathBuf::from(SPELLINGS[a][va]);
+                    let to = PathBuf::from(SPELLINGS[b][vb]);
+                    let t = i128::from(self.tick());
+                    let moving = self
+                        .fs
+                        .entries
+                        .remove(&p)
+                        .map(|m| Meta { ctime_ns: t, ..m });
+                    let Some(meta) = moving else {
+                        return Ok(());
+                    };
+                    match self.held(b) {
+                        Some(q) => {
+                            self.fs.entries.insert(q, meta);
+                        }
+                        None => {
+                            self.fs.entries.insert(to.clone(), meta);
+                            self.reported.insert(b, to.clone());
+                        }
+                    }
+                    if a != b {
+                        self.reported.remove(&a);
+                    }
+                    Recorder::new(shadow, &Spelled::new(&self.fs)).renamed(&from, &to)
+                }
+                Step::Remove(n, v) => {
+                    let Some(p) = self.held(n) else {
+                        return Ok(());
+                    };
+                    self.fs.entries.remove(&p);
+                    self.reported.remove(&n);
+                    Recorder::new(shadow, &Spelled::new(&self.fs))
+                        .removed(Path::new(SPELLINGS[n][v]))
+                }
+            }
+        }
+
+        pub fn every_spelling() -> Touched {
+            Touched {
+                paths: SPELLINGS.iter().flatten().map(PathBuf::from).collect(),
+                rescan: BTreeSet::new(),
+            }
+        }
+
+        pub fn pending_renames(&self) -> Vec<String> {
+            let mut out: Vec<String> = self
+                .reported
+                .iter()
+                .filter_map(|(&n, was)| {
+                    let now = self.held(n).expect("a reported note is on disk");
+                    (now != *was)
+                        .then(|| format!("renamed {} -> {} file", was.display(), now.display()))
+                })
+                .collect();
+            out.sort();
+            out
+        }
+    }
+
+    pub fn fold_unique(shadow: &Shadow) -> bool {
+        let folds: BTreeSet<String> = shadow.iter().map(|(p, _)| fold(p)).collect();
+        folds.len() == shadow.iter().count()
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
+
+    #[test]
+    fn own_writes_keep_one_spelling_per_name_and_leave_external_respellings_to_the_next_batch(
+        present in prop::collection::vec((0usize..3, 0usize..3), 0..4),
+        steps in prop::collection::vec(own::step(), 0..24),
+    ) {
+        let mut world = own::World::new(&present);
+        let mut shadow: Shadow = world.fs.entries.iter().map(|(p, m)| (p.clone(), *m)).collect();
+        for step in &steps {
+            world.apply(step, &mut shadow).unwrap_or_else(|e| panic!("{step:?}: {e}"));
+            prop_assert!(own::fold_unique(&shadow), "after {:?}: {:?}", step, shadow);
+        }
+        let expected = world.pending_renames();
+        let batch = run(&mut shadow, &own::World::every_spelling(), &world.fs);
+        let mut seen: Vec<String> = batch.events.iter().map(render).collect();
+        seen.sort();
+        prop_assert_eq!(seen, expected);
+        prop_assert_eq!(shadow_map(&shadow), visible(&world.fs));
     }
 }

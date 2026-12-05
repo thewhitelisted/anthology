@@ -69,6 +69,10 @@ impl<'a, V: Volume> Spelled<'a, V> {
         listing
     }
 
+    pub fn list_root(&self) -> Result<(), Fail> {
+        self.listing(Path::new("")).map(|_| ())
+    }
+
     fn exact(&self, rel: &Path) -> Result<PathBuf, Fail> {
         let mut exact = PathBuf::new();
         for part in rel.components() {

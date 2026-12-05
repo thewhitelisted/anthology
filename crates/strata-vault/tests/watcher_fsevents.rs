@@ -1191,3 +1191,119 @@ fn a_folder_renamed_over_another_spelling_of_an_empty_folder_on_apfs_keeps_the_s
         assert_eq!(view.pass().locate(note.ino), Some(PathBuf::from("H/a.md")));
     }
 }
+
+#[test]
+fn an_own_write_through_a_stale_spelling_on_apfs_leaves_the_external_rename_to_the_next_batch() {
+    for atomic in [false, true] {
+        let dir = scratch();
+        fs::write(dir.path().join("A.md"), "one").expect("seed");
+        let (watcher, rx) = Watcher::start(dir.path()).expect("watch");
+        let root = watcher.root().to_path_buf();
+        {
+            let mut own = watcher.own_writes().expect("lock");
+            fs::rename(root.join("A.md"), root.join("a.md")).expect("external respelling");
+            if atomic {
+                let tmp = root.join(".A.md.strata-save");
+                fs::write(&tmp, "two, saved by Strata").expect("temp write");
+                fs::rename(&tmp, root.join("A.md")).expect("atomic rename");
+            } else {
+                fs::write(root.join("A.md"), "two, saved by Strata").expect("in-place write");
+            }
+            assert_eq!(listing(&root), ["a.md".to_owned()].into());
+            own.wrote(Path::new("A.md")).expect("record own write");
+        }
+        assert_eq!(shadow_paths(&watcher), ["A.md"], "atomic: {atomic}");
+        let seen = collect_until(&rx, |s| !s.is_empty());
+        assert_eq!(
+            seen.iter().map(render).collect::<Vec<_>>(),
+            ["renamed A.md -> a.md"],
+            "atomic: {atomic}"
+        );
+        assert!(
+            matches!(
+                &seen[0],
+                WatchEvent::Renamed {
+                    content_changed: false,
+                    ..
+                }
+            ),
+            "atomic: {atomic}: {seen:?}"
+        );
+        assert_eq!(shadow_paths(&watcher), ["a.md"], "atomic: {atomic}");
+        assert_shadow_is_current(&watcher, "an own write through a stale spelling");
+        assert_only_marker_follows(&rx, &root, "own write through a stale spelling");
+    }
+}
+
+#[test]
+fn a_root_renamed_while_a_batch_is_pending_reports_nothing_but_root_lost_and_resume_reconciles() {
+    let dir = scratch();
+    let vault = dir.path().join("vault");
+    fs::create_dir(&vault).expect("vault");
+    fs::write(vault.join("a.md"), "one").expect("seed a");
+    fs::write(vault.join("b.md"), "two").expect("seed b");
+    let (watcher, rx) = Watcher::start(&vault).expect("watch");
+    let root = watcher.root().to_path_buf();
+    let before = watcher.shadow_snapshot().expect("shadow");
+    let moved = root.with_file_name("moved");
+    {
+        let _worker_waits = watcher.own_writes().expect("lock");
+        fs::write(root.join("a.md"), "one, edited").expect("edit a");
+        std::thread::sleep(Duration::from_secs(1));
+        fs::rename(&root, &moved).expect("rename root");
+    }
+    match rx.recv_timeout(DEADLINE) {
+        Ok(WatchMessage::RootLost) => {}
+        other => panic!("expected RootLost before any batch, got {other:?}"),
+    }
+    let shadow = watcher.shadow_snapshot().expect("shadow");
+    assert_eq!(shadow, before);
+    drop(watcher);
+
+    let (_resumed, rx) = Watcher::resume(&moved, shadow).expect("resume");
+    let first = match rx.recv_timeout(DEADLINE) {
+        Ok(WatchMessage::Batch(batch)) => batch,
+        other => panic!("expected the reconcile batch, got {other:?}"),
+    };
+    assert_eq!(
+        first.events.iter().map(render).collect::<Vec<_>>(),
+        ["changed a.md"]
+    );
+}
+
+#[test]
+fn a_batch_under_an_unreadable_root_keeps_the_shadow_and_is_settled_once_the_root_is_readable() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch();
+    fs::write(dir.path().join("a.md"), "one").expect("seed a");
+    fs::write(dir.path().join("b.md"), "two").expect("seed b");
+    let (watcher, rx) = Watcher::start(dir.path()).expect("watch");
+    let root = watcher.root().to_path_buf();
+    let before = watcher.shadow_snapshot().expect("shadow");
+    {
+        let _worker_waits = watcher.own_writes().expect("lock");
+        fs::write(root.join("a.md"), "one, edited").expect("edit a");
+        std::thread::sleep(Duration::from_secs(1));
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o000)).expect("seal root");
+    }
+    let sealed = rx.recv_timeout(DEADLINE);
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).expect("unseal root");
+    match sealed {
+        Ok(WatchMessage::Batch(batch)) => {
+            assert_eq!(batch.events, []);
+            assert_eq!(
+                batch.unreadable,
+                [(PathBuf::new(), std::io::ErrorKind::PermissionDenied)]
+            );
+        }
+        other => panic!("expected the unreadable root, got {other:?}"),
+    }
+    assert_eq!(watcher.shadow_snapshot().expect("shadow"), before);
+    fs::write(root.join("b.md"), "two, edited").expect("edit b");
+    let mut seen: Vec<String> = collect_until(&rx, |s| s.len() >= 2)
+        .iter()
+        .map(render)
+        .collect();
+    seen.sort();
+    assert_eq!(seen, ["changed a.md", "changed b.md"]);
+}
