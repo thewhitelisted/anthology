@@ -1,0 +1,1114 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::num::NonZeroU32;
+use std::time::Instant;
+
+use jiff::civil::Date;
+use proptest::prelude::*;
+use strata_vault::agenda::{Priority, TaskState};
+use strata_vault::dates::{Interval, RepeatRule, Unit};
+use strata_vault::db::{
+    DbError, FileRecord, FileVersion, LinkRecord, OpenState, SCHEMA_VERSION, TagRecord, TagSource,
+    TaskRecord, VaultDb,
+};
+use strata_vault::disk_guard::DiskHash;
+use strata_vault::registry::overlap::path_key;
+use strata_vault::repeat::TaskDates;
+
+fn hash_of(seed: &str) -> DiskHash {
+    DiskHash::of_bytes(seed.as_bytes())
+}
+
+fn line_hash_of(seed: &str) -> [u8; 32] {
+    *DiskHash::of_bytes(seed.as_bytes()).as_bytes()
+}
+
+fn date(y: i16, m: i8, d: i8) -> Date {
+    Date::new(y, m, d).expect("valid test date")
+}
+
+fn minimal_file(path: &str, body: &str) -> FileRecord {
+    FileRecord {
+        path: path.to_owned(),
+        folded_path: path_key(path, false),
+        disk_hash: hash_of(body),
+        mtime_ns: 1_700_000_000_000_000_000,
+        ctime_ns: 1_700_000_000_000_000_123,
+        size: body.len() as u64,
+        inode: 42_001,
+        bom_len: 0,
+        stale: false,
+        indexed_at: 1_700_000_000,
+        body: body.to_owned(),
+        aliases: Vec::new(),
+        links: Vec::new(),
+        tags: Vec::new(),
+        tasks: Vec::new(),
+    }
+}
+
+#[test]
+fn open_file_configures_wal_foreign_keys_synchronous_busy_timeout() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("nested").join("index.sqlite");
+
+    let (db, state) = VaultDb::open(&db_path).expect("open fresh");
+    assert_eq!(state, OpenState::Fresh);
+    assert_eq!(db.schema_version().expect("version"), SCHEMA_VERSION);
+    db.check_integrity().expect("integrity ok");
+
+    let conn = db.connection();
+    let journal: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .expect("journal_mode");
+    assert_eq!(journal.to_ascii_lowercase(), "wal");
+
+    let fk: i64 = conn
+        .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+        .expect("foreign_keys");
+    assert_eq!(fk, 1);
+
+    let sync: i64 = conn
+        .query_row("PRAGMA synchronous", [], |r| r.get(0))
+        .expect("synchronous");
+    assert_eq!(sync, 1);
+
+    let busy: i64 = conn
+        .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+        .expect("busy_timeout");
+    assert_eq!(busy, 5000);
+}
+
+#[test]
+fn open_lifecycle_fresh_ready_version_mismatch_and_missing_tables_recreate() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("cache.sqlite");
+
+    {
+        let (mut db, state) = VaultDb::open(&db_path).expect("fresh open");
+        assert_eq!(state, OpenState::Fresh);
+        db.upsert_file(&minimal_file("Notes/A.md", "alpha body"))
+            .expect("insert A");
+    }
+
+    {
+        let (db, state) = VaultDb::open(&db_path).expect("ready open");
+        assert_eq!(state, OpenState::Ready);
+        assert_eq!(db.all_file_metas().expect("metas").len(), 1);
+        db.connection()
+            .execute_batch("PRAGMA user_version = 99;")
+            .expect("bump user_version");
+        assert_eq!(db.schema_version().expect("updated version"), 99);
+    }
+
+    {
+        let (mut db, state) = VaultDb::open(&db_path).expect("recreate on version bump");
+        assert_eq!(
+            state,
+            OpenState::Recreated {
+                previous_version: 99
+            }
+        );
+        assert_eq!(db.schema_version().expect("version"), SCHEMA_VERSION);
+        assert!(
+            db.all_file_metas()
+                .expect("empty after recreate")
+                .is_empty()
+        );
+        let fk: i64 = db
+            .connection()
+            .query_row("PRAGMA foreign_keys", [], |r| r.get(0))
+            .expect("fk");
+        assert_eq!(fk, 1);
+        db.upsert_file(&minimal_file("Notes/B.md", "beta body"))
+            .expect("usable after recreate");
+        db.connection()
+            .execute_batch("DROP TABLE tags;")
+            .expect("drop tags");
+    }
+
+    {
+        let (db, state) = VaultDb::open(&db_path).expect("recreate on missing table");
+        assert_eq!(
+            state,
+            OpenState::Recreated {
+                previous_version: SCHEMA_VERSION
+            }
+        );
+        assert!(db.all_file_metas().expect("empty").is_empty());
+        db.connection()
+            .execute_batch("PRAGMA user_version = 0;")
+            .expect("reset user_version");
+    }
+
+    {
+        let (db, state) = VaultDb::open(&db_path).expect("recreate when version 0 with tables");
+        assert_eq!(
+            state,
+            OpenState::Recreated {
+                previous_version: 0
+            }
+        );
+        assert_eq!(db.schema_version().expect("version"), SCHEMA_VERSION);
+        db.connection()
+            .execute_batch("PRAGMA user_version = -7;")
+            .expect("set negative user_version");
+        assert_eq!(db.schema_version().expect("negative version"), -7);
+    }
+
+    {
+        let (db, state) = VaultDb::open(&db_path).expect("recreate on negative user_version");
+        assert_eq!(
+            state,
+            OpenState::Recreated {
+                previous_version: -7
+            }
+        );
+        assert_eq!(db.schema_version().expect("version"), SCHEMA_VERSION);
+        db.check_integrity().expect("integrity ok");
+    }
+}
+
+#[test]
+fn corrupt_db_returns_corrupt_error_and_recreate_recovers() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("corrupt.sqlite");
+    fs::write(&db_path, b"this is definitely not a sqlite database").expect("write garbage");
+
+    let err = VaultDb::open(&db_path).err().expect("must fail as corrupt");
+    assert!(matches!(err, DbError::Corrupt { path: Some(_), .. }));
+
+    let (mut db, state) = VaultDb::open_or_recreate(&db_path).expect("open_or_recreate");
+    assert_eq!(
+        state,
+        OpenState::Recreated {
+            previous_version: 0
+        }
+    );
+    db.upsert_file(&minimal_file("Note.md", "hello"))
+        .expect("insert");
+    drop(db);
+
+    let mut bytes = fs::read(&db_path).expect("read db");
+    for b in bytes.iter_mut().take(100) {
+        *b = 0xFF;
+    }
+    fs::write(&db_path, &bytes).expect("corrupt header");
+
+    let err2 = VaultDb::open(&db_path).err().expect("corrupt header");
+    assert!(matches!(err2, DbError::Corrupt { path: Some(_), .. }));
+
+    let (db2, state2) = VaultDb::recreate(&db_path).expect("recreate");
+    assert_eq!(state2, OpenState::Fresh);
+    assert!(db2.all_file_metas().expect("empty").is_empty());
+    db2.check_integrity().expect("integrity ok");
+}
+
+#[test]
+fn check_integrity_detects_corrupted_data_page() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("page_corrupt.sqlite");
+
+    {
+        let (mut db, _) = VaultDb::open(&db_path).expect("open");
+        for i in 0..40usize {
+            let body = format!("payload {i} {}", "x".repeat(400));
+            db.upsert_file(&minimal_file(&format!("Note_{i:02}.md"), &body))
+                .expect("upsert");
+        }
+        db.connection()
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .expect("checkpoint");
+    }
+
+    let mut bytes = fs::read(&db_path).expect("read db");
+    let len = bytes.len();
+    assert!(len >= 8192);
+    for b in &mut bytes[(len - 4096)..len] {
+        *b ^= 0xA5;
+    }
+    fs::write(&db_path, &bytes).expect("write corrupted page");
+
+    let (db, state) = VaultDb::open(&db_path).expect("header still valid");
+    assert_eq!(state, OpenState::Ready);
+    let err = db.check_integrity().expect_err("must detect corruption");
+    assert!(
+        matches!(
+            err,
+            DbError::Corrupt { path: Some(_), .. } | DbError::IntegrityFailed { .. }
+        ),
+        "expected Corrupt or IntegrityFailed, got {err:?}"
+    );
+}
+
+#[test]
+fn upsert_file_inserts_and_replaces_atomically_preserving_file_id() {
+    let (mut db, state) = VaultDb::open_in_memory().expect("in-memory");
+    assert_eq!(state, OpenState::Fresh);
+
+    let mut rec = minimal_file("Projects/Roadmap.md", "Ship Strata v1 with fast search");
+    rec.bom_len = 3;
+    rec.inode = u64::MAX - 7;
+    rec.aliases = vec!["Q4 Plan".to_owned(), "Strata Roadmap".to_owned()];
+    rec.links = vec![LinkRecord {
+        target_raw: "../Inbox.md".to_owned(),
+        target_folded: path_key("Inbox.md", false),
+        label: "Inbox".to_owned(),
+        byte_start: 10,
+        byte_end: 25,
+    }];
+    rec.tags = vec![
+        TagRecord {
+            tag: "planning".to_owned(),
+            source: TagSource::Frontmatter,
+            byte_start: None,
+            byte_end: None,
+        },
+        TagRecord {
+            tag: "urgent".to_owned(),
+            source: TagSource::Inline,
+            byte_start: Some(40),
+            byte_end: Some(47),
+        },
+    ];
+    rec.tasks = vec![
+        TaskRecord {
+            byte_offset: 50,
+            line_hash: line_hash_of("- [ ] Build SQLite schema"),
+            status: TaskState::Open,
+            text: "Build SQLite schema".to_owned(),
+            parent_heading: Some("M1".to_owned()),
+            dates: TaskDates {
+                sched: Some(date(2026, 12, 5)),
+                due: Some(date(2026, 12, 10)),
+            },
+            repeat: Some(RepeatRule::Every(Interval {
+                count: NonZeroU32::new(2).expect("2"),
+                unit: Unit::Week,
+            })),
+            priority: Some(Priority::High),
+            flagged: true,
+            inline_tags: vec!["db".to_owned(), "m1".to_owned()],
+        },
+        TaskRecord {
+            byte_offset: 120,
+            line_hash: line_hash_of("- [x] Finish M0"),
+            status: TaskState::Done,
+            text: "Finish M0".to_owned(),
+            parent_heading: None,
+            dates: TaskDates::default(),
+            repeat: None,
+            priority: None,
+            flagged: false,
+            inline_tags: Vec::new(),
+        },
+        TaskRecord {
+            byte_offset: 160,
+            line_hash: line_hash_of("- [-] Drop legacy"),
+            status: TaskState::Cancelled,
+            text: "Drop legacy".to_owned(),
+            parent_heading: Some("Cut".to_owned()),
+            dates: TaskDates {
+                sched: None,
+                due: Some(date(2026, 12, 1)),
+            },
+            repeat: Some(RepeatRule::After(Interval {
+                count: NonZeroU32::new(1).expect("1"),
+                unit: Unit::Month,
+            })),
+            priority: Some(Priority::Low),
+            flagged: false,
+            inline_tags: Vec::new(),
+        },
+    ];
+
+    let id1 = db.upsert_file(&rec).expect("first upsert");
+    let meta = db
+        .file_by_path("Projects/Roadmap.md")
+        .expect("lookup")
+        .expect("present");
+    assert_eq!(meta.id, id1);
+    assert_eq!(meta.bom_len, 3);
+    assert_eq!(meta.inode, u64::MAX - 7);
+    assert!(!meta.stale);
+
+    assert_eq!(db.aliases_for(id1).expect("aliases"), rec.aliases);
+    assert_eq!(db.tags_for(id1).expect("tags"), rec.tags);
+    assert_eq!(db.outbound_links(id1).expect("links").len(), 1);
+    assert_eq!(db.tasks_for_file(id1).expect("all tasks").len(), 3);
+
+    let open = db.load_open_tasks().expect("open tasks");
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].file_id, id1);
+    assert_eq!(open[0].path, "Projects/Roadmap.md");
+    assert_eq!(open[0].byte_offset, 50);
+    assert_eq!(open[0].text, "Build SQLite schema");
+    assert_eq!(open[0].parent_heading.as_deref(), Some("M1"));
+    assert_eq!(open[0].dates.sched, Some(date(2026, 12, 5)));
+    assert_eq!(open[0].dates.due, Some(date(2026, 12, 10)));
+    assert_eq!(open[0].repeat, rec.tasks[0].repeat);
+    assert_eq!(open[0].priority, Some(Priority::High));
+    assert!(open[0].flagged);
+    assert_eq!(open[0].inline_tags, vec!["db", "m1"]);
+
+    let mut replacement = minimal_file("Projects/Roadmap.md", "Updated minimalist note");
+    replacement.aliases = vec!["New Alias".to_owned()];
+    replacement.tags = vec![TagRecord {
+        tag: "fresh".to_owned(),
+        source: TagSource::Frontmatter,
+        byte_start: None,
+        byte_end: None,
+    }];
+    replacement.tasks = vec![TaskRecord {
+        byte_offset: 12,
+        line_hash: line_hash_of("- [ ] New task"),
+        status: TaskState::Open,
+        text: "New task".to_owned(),
+        parent_heading: None,
+        dates: TaskDates::default(),
+        repeat: None,
+        priority: Some(Priority::Med),
+        flagged: false,
+        inline_tags: Vec::new(),
+    }];
+
+    let id2 = db.upsert_file(&replacement).expect("second upsert");
+    assert_eq!(id2, id1);
+    assert_eq!(db.aliases_for(id2).expect("aliases"), vec!["New Alias"]);
+    assert_eq!(db.tags_for(id2).expect("tags"), replacement.tags);
+    assert!(db.outbound_links(id2).expect("links").is_empty());
+
+    let open_after = db.load_open_tasks().expect("open after replace");
+    assert_eq!(open_after.len(), 1);
+    assert_eq!(open_after[0].text, "New task");
+    assert_eq!(open_after[0].priority, Some(Priority::Med));
+    assert!(open_after[0].inline_tags.is_empty());
+
+    assert!(
+        db.search_fts("Strata", 10)
+            .expect("old term gone")
+            .is_empty()
+    );
+    let hits = db.search_fts("minimalist", 10).expect("new term found");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].file_id, id1);
+    assert_eq!(hits[0].path, "Projects/Roadmap.md");
+}
+
+#[test]
+fn delete_file_cascades_all_children_and_clears_fts() {
+    let (mut db, _) = VaultDb::open_in_memory().expect("in-memory");
+
+    let mut rec = minimal_file("Daily/2026-12-05.md", "quantum entanglement notes");
+    rec.aliases = vec!["Today".to_owned()];
+    rec.links = vec![LinkRecord {
+        target_raw: "../Physics.md".to_owned(),
+        target_folded: path_key("Physics.md", false),
+        label: "Physics".to_owned(),
+        byte_start: 0,
+        byte_end: 15,
+    }];
+    rec.tags = vec![TagRecord {
+        tag: "science".to_owned(),
+        source: TagSource::Inline,
+        byte_start: Some(5),
+        byte_end: Some(13),
+    }];
+    rec.tasks = vec![TaskRecord {
+        byte_offset: 20,
+        line_hash: line_hash_of("- [ ] Review paper"),
+        status: TaskState::Open,
+        text: "Review paper".to_owned(),
+        parent_heading: None,
+        dates: TaskDates::default(),
+        repeat: None,
+        priority: None,
+        flagged: false,
+        inline_tags: vec!["reading".to_owned()],
+    }];
+
+    db.upsert_file(&rec).expect("insert");
+    assert_eq!(db.search_fts("quantum", 10).expect("fts").len(), 1);
+    assert!(db.delete_file("Daily/2026-12-05.md").expect("delete"));
+    assert!(!db.delete_file("Daily/2026-12-05.md").expect("delete again"));
+
+    let conn = db.connection();
+    for table in ["files", "aliases", "links", "tags", "tasks", "fts_notes"] {
+        let count: i64 = conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .expect("count");
+        assert_eq!(count, 0, "table {table} should be empty");
+    }
+}
+
+#[test]
+fn set_file_stale_preserves_rows_and_toggles_flag() {
+    let (mut db, _) = VaultDb::open_in_memory().expect("in-memory");
+
+    let mut rec = minimal_file("Cloud/Evicted.md", "dataless content");
+    rec.aliases = vec!["Evicted".to_owned()];
+    rec.tasks = vec![TaskRecord {
+        byte_offset: 0,
+        line_hash: line_hash_of("- [ ] Still tracked"),
+        status: TaskState::Open,
+        text: "Still tracked".to_owned(),
+        parent_heading: None,
+        dates: TaskDates::default(),
+        repeat: None,
+        priority: None,
+        flagged: false,
+        inline_tags: Vec::new(),
+    }];
+    let id = db.upsert_file(&rec).expect("insert");
+
+    assert!(!db.set_file_stale("Missing.md", true).expect("missing"));
+    assert!(
+        db.set_file_stale("Cloud/Evicted.md", true)
+            .expect("mark stale")
+    );
+    assert!(
+        db.file_by_path("Cloud/Evicted.md")
+            .expect("meta")
+            .expect("present")
+            .stale
+    );
+    assert_eq!(db.load_open_tasks().expect("tasks preserved").len(), 1);
+    assert_eq!(
+        db.aliases_for(id).expect("aliases preserved"),
+        vec!["Evicted"]
+    );
+    assert_eq!(
+        db.search_fts("dataless", 5).expect("fts preserved").len(),
+        1
+    );
+
+    assert!(
+        db.set_file_stale("Cloud/Evicted.md", false)
+            .expect("clear stale")
+    );
+    assert!(
+        !db.file_by_path("Cloud/Evicted.md")
+            .expect("meta")
+            .expect("present")
+            .stale
+    );
+}
+
+#[test]
+fn links_resolve_forward_backward_self_and_clear_on_target_delete() {
+    let (mut db, _) = VaultDb::open_in_memory().expect("in-memory");
+
+    let mut a = minimal_file("A.md", "links to B");
+    a.links = vec![LinkRecord {
+        target_raw: "B.md".to_owned(),
+        target_folded: path_key("B.md", false),
+        label: "See B".to_owned(),
+        byte_start: 0,
+        byte_end: 14,
+    }];
+    let id_a = db.upsert_file(&a).expect("insert A");
+
+    let out_a = db.outbound_links(id_a).expect("outbound A");
+    assert_eq!(out_a.len(), 1);
+    assert_eq!(out_a[0].target_file_id, None);
+    let back_b_before = db
+        .backlinks_for(&path_key("B.md", false))
+        .expect("backlinks");
+    assert_eq!(back_b_before.len(), 1);
+    assert_eq!(back_b_before[0].source_path, "A.md");
+    assert_eq!(back_b_before[0].target_file_id, None);
+
+    let mut b = minimal_file("B.md", "self link");
+    b.links = vec![LinkRecord {
+        target_raw: "B.md".to_owned(),
+        target_folded: path_key("B.md", false),
+        label: "Self".to_owned(),
+        byte_start: 5,
+        byte_end: 18,
+    }];
+    let id_b = db.upsert_file(&b).expect("insert B");
+
+    assert_eq!(
+        db.outbound_links(id_a).expect("outbound A")[0].target_file_id,
+        Some(id_b)
+    );
+    assert_eq!(
+        db.outbound_links(id_b).expect("outbound B")[0].target_file_id,
+        Some(id_b)
+    );
+    let by_id = db.backlinks_for_file_id(id_b).expect("backlinks by id");
+    assert_eq!(by_id.len(), 2);
+    assert_eq!(by_id[0].source_path, "A.md");
+    assert_eq!(by_id[1].source_path, "B.md");
+
+    b.body = "updated B".to_owned();
+    let id_b_updated = db.upsert_file(&b).expect("re-upsert B");
+    assert_eq!(id_b_updated, id_b);
+    assert_eq!(
+        db.outbound_links(id_a).expect("still linked")[0].target_file_id,
+        Some(id_b)
+    );
+
+    b.folded_path = path_key("B-other.md", false);
+    db.upsert_file(&b).expect("change B folded_path");
+    assert_eq!(
+        db.outbound_links(id_a).expect("unlinked on folded change")[0].target_file_id,
+        None
+    );
+
+    b.folded_path = path_key("B.md", false);
+    db.upsert_file(&b).expect("restore B folded_path");
+    assert_eq!(
+        db.outbound_links(id_a).expect("relinked")[0].target_file_id,
+        Some(id_b)
+    );
+
+    assert!(db.delete_file("B.md").expect("delete B"));
+    let out_a_after_delete = db.outbound_links(id_a).expect("after B delete");
+    assert_eq!(out_a_after_delete.len(), 1);
+    assert_eq!(out_a_after_delete[0].target_file_id, None);
+    assert!(db.backlinks_for_file_id(id_b).expect("none").is_empty());
+
+    let id_b_recreated = db
+        .upsert_file(&minimal_file("B.md", "back again"))
+        .expect("re-insert B");
+    assert_eq!(
+        db.outbound_links(id_a).expect("relinked after recreate")[0].target_file_id,
+        Some(id_b_recreated)
+    );
+}
+
+#[test]
+fn fts_matches_path_aliases_body_and_handles_special_queries() {
+    let (mut db, _) = VaultDb::open_in_memory().expect("in-memory");
+
+    let mut note1 = minimal_file("Architecture/Compiler.md", "Incremental parsing engine");
+    note1.aliases = vec!["AST Pipeline".to_owned()];
+    let mut note2 = minimal_file("Journal/Notes.md", "Engine tuning and C++ interop");
+    note2.aliases = vec!["Benchmarks".to_owned()];
+    db.upsert_file(&note1).expect("n1");
+    db.upsert_file(&note2).expect("n2");
+
+    let by_path = db.search_fts("Compiler", 10).expect("path match");
+    assert_eq!(by_path.len(), 1);
+    assert_eq!(by_path[0].path, "Architecture/Compiler.md");
+
+    let by_alias = db.search_fts("Pipeline", 10).expect("alias match");
+    assert_eq!(by_alias.len(), 1);
+    assert_eq!(by_alias[0].path, "Architecture/Compiler.md");
+
+    let by_body = db.search_fts("Engine", 10).expect("body match");
+    assert_eq!(by_body.len(), 2);
+
+    let limited = db.search_fts("Engine", 1).expect("limit 1");
+    assert_eq!(limited.len(), 1);
+    assert!(db.search_fts("Engine", 0).expect("limit 0").is_empty());
+
+    for tricky in [
+        "",
+        "   ",
+        "\0",
+        " \0\0 ",
+        "Eng\0ine",
+        "Engine\0",
+        "C++",
+        "foo-bar",
+        "\"unclosed",
+        "AND OR NOT",
+        "a:b (c)",
+        "***",
+        "---",
+    ] {
+        let res = db.search_fts(tricky, 10);
+        assert!(res.is_ok(), "query {tricky:?} failed: {res:?}");
+    }
+    assert_eq!(
+        db.search_fts("Eng\0ine", 10)
+            .expect("nul stripped matches")
+            .len(),
+        2
+    );
+    assert!(db.search_fts("\0", 10).expect("nul only empty").is_empty());
+}
+
+#[test]
+fn file_versions_orders_newest_first_and_deduplicates() {
+    let (mut db, _) = VaultDb::open_in_memory().expect("in-memory");
+
+    let entries = [
+        FileVersion {
+            path: "Note.md".to_owned(),
+            commit_oid: "commit_b".to_owned(),
+            blob_oid: "blob_2".to_owned(),
+            timestamp: 200,
+        },
+        FileVersion {
+            path: "Note.md".to_owned(),
+            commit_oid: "commit_a".to_owned(),
+            blob_oid: "blob_1".to_owned(),
+            timestamp: 200,
+        },
+        FileVersion {
+            path: "Note.md".to_owned(),
+            commit_oid: "commit_c".to_owned(),
+            blob_oid: "blob_3".to_owned(),
+            timestamp: 300,
+        },
+        FileVersion {
+            path: "Note.md".to_owned(),
+            commit_oid: "commit_old".to_owned(),
+            blob_oid: "blob_0".to_owned(),
+            timestamp: 100,
+        },
+        FileVersion {
+            path: "Other.md".to_owned(),
+            commit_oid: "commit_x".to_owned(),
+            blob_oid: "blob_x".to_owned(),
+            timestamp: 999,
+        },
+    ];
+    for entry in &entries {
+        db.record_file_version(entry).expect("record");
+    }
+
+    let list = db.list_file_versions("Note.md").expect("list");
+    let commits: Vec<&str> = list.iter().map(|v| v.commit_oid.as_str()).collect();
+    assert_eq!(
+        commits,
+        vec!["commit_c", "commit_a", "commit_b", "commit_old"]
+    );
+
+    db.record_file_version(&FileVersion {
+        path: "Note.md".to_owned(),
+        commit_oid: "commit_old".to_owned(),
+        blob_oid: "blob_0_updated".to_owned(),
+        timestamp: 400,
+    })
+    .expect("dedup update");
+
+    let list_after = db.list_file_versions("Note.md").expect("list after");
+    assert_eq!(list_after.len(), 4);
+    assert_eq!(list_after[0].commit_oid, "commit_old");
+    assert_eq!(list_after[0].blob_oid, "blob_0_updated");
+    assert_eq!(list_after[0].timestamp, 400);
+}
+
+#[test]
+fn schema_constraints_and_input_validation_reject_invalid_data() {
+    let (mut db, _) = VaultDb::open_in_memory().expect("in-memory");
+
+    let mut bad_bom = minimal_file("BadBom.md", "x");
+    bad_bom.bom_len = 2;
+    assert!(matches!(
+        db.upsert_file(&bad_bom),
+        Err(DbError::InvalidInput { .. })
+    ));
+
+    let mut bad_link = minimal_file("BadLink.md", "x");
+    bad_link.links.push(LinkRecord {
+        target_raw: "A.md".to_owned(),
+        target_folded: "a.md".to_owned(),
+        label: "A".to_owned(),
+        byte_start: 10,
+        byte_end: 5,
+    });
+    assert!(matches!(
+        db.upsert_file(&bad_link),
+        Err(DbError::InvalidInput { .. })
+    ));
+
+    let mut bad_tag_range = minimal_file("BadTag1.md", "x");
+    bad_tag_range.tags.push(TagRecord {
+        tag: "t".to_owned(),
+        source: TagSource::Inline,
+        byte_start: Some(10),
+        byte_end: Some(5),
+    });
+    assert!(matches!(
+        db.upsert_file(&bad_tag_range),
+        Err(DbError::InvalidInput { .. })
+    ));
+
+    let mut bad_tag_end = minimal_file("BadTag2.md", "x");
+    bad_tag_end.tags.push(TagRecord {
+        tag: "t".to_owned(),
+        source: TagSource::Frontmatter,
+        byte_start: None,
+        byte_end: Some(5),
+    });
+    assert!(matches!(
+        db.upsert_file(&bad_tag_end),
+        Err(DbError::InvalidInput { .. })
+    ));
+
+    let mut bad_tag_start = minimal_file("BadTag3.md", "x");
+    bad_tag_start.tags.push(TagRecord {
+        tag: "t".to_owned(),
+        source: TagSource::Inline,
+        byte_start: Some(5),
+        byte_end: None,
+    });
+    assert!(matches!(
+        db.upsert_file(&bad_tag_start),
+        Err(DbError::InvalidInput { .. })
+    ));
+
+    assert!(db.all_file_metas().expect("no partial writes").is_empty());
+
+    let mut zero_len_ranges = minimal_file("ZeroLen.md", "ok");
+    zero_len_ranges.links.push(LinkRecord {
+        target_raw: "A.md".to_owned(),
+        target_folded: "a.md".to_owned(),
+        label: String::new(),
+        byte_start: 5,
+        byte_end: 5,
+    });
+    zero_len_ranges.tags.push(TagRecord {
+        tag: "t".to_owned(),
+        source: TagSource::Inline,
+        byte_start: Some(5),
+        byte_end: Some(5),
+    });
+    db.upsert_file(&zero_len_ranges)
+        .expect("zero-length spans are valid");
+
+    let id = db
+        .upsert_file(&minimal_file("Valid.md", "ok"))
+        .expect("insert valid");
+    let conn = db.connection();
+
+    let bad_sqls = [
+        "INSERT INTO files (path, folded_path, disk_hash, mtime_ns, ctime_ns, size, inode, bom_len, stale, indexed_at) VALUES ('x', 'x', zeroblob(32), 0, 0, 0, 0, 1, 0, 0)",
+        "INSERT INTO files (path, folded_path, disk_hash, mtime_ns, ctime_ns, size, inode, bom_len, stale, indexed_at) VALUES ('x', 'x', zeroblob(16), 0, 0, 0, 0, 0, 0, 0)",
+        "INSERT INTO files (path, folded_path, disk_hash, mtime_ns, ctime_ns, size, inode, bom_len, stale, indexed_at) VALUES ('x', 'x', zeroblob(32), 0, 0, -1, 0, 0, 0, 0)",
+        "INSERT INTO files (path, folded_path, disk_hash, mtime_ns, ctime_ns, size, inode, bom_len, stale, indexed_at) VALUES ('x', 'x', zeroblob(32), 0, 0, 0, 0, 0, 2, 0)",
+        "INSERT INTO aliases (file_id, alias) VALUES (999999, 'orphan')",
+    ];
+    for sql in bad_sqls {
+        assert!(conn.execute(sql, []).is_err(), "SQL should fail: {sql}");
+    }
+
+    let bad_child_sqls = [
+        format!(
+            "INSERT INTO tags (file_id, tag, source, byte_start, byte_end) VALUES ({id}, 'x', 'body', NULL, NULL)"
+        ),
+        format!(
+            "INSERT INTO tags (file_id, tag, source, byte_start, byte_end) VALUES ({id}, 'x', 'inline', 5, 2)"
+        ),
+        format!(
+            "INSERT INTO tags (file_id, tag, source, byte_start, byte_end) VALUES ({id}, 'x', 'frontmatter', NULL, 2)"
+        ),
+        format!(
+            "INSERT INTO tags (file_id, tag, source, byte_start, byte_end) VALUES ({id}, 'x', 'inline', 2, NULL)"
+        ),
+        format!(
+            "INSERT INTO links (source_file_id, target_raw, target_folded, target_file_id, label, byte_start, byte_end) VALUES ({id}, 'a', 'a', NULL, 'a', 8, 4)"
+        ),
+        format!(
+            "INSERT INTO tasks (file_id, byte_offset, line_hash, status, text, priority, flagged, inline_tags) VALUES ({id}, 0, zeroblob(32), 'bogus', 't', 2, 0, '[]')"
+        ),
+        format!(
+            "INSERT INTO tasks (file_id, byte_offset, line_hash, status, text, repeat_kind, repeat_unit, repeat_count, priority, flagged, inline_tags) VALUES ({id}, 0, zeroblob(32), 'open', 't', 'monthly', 'd', 1, 2, 0, '[]')"
+        ),
+        format!(
+            "INSERT INTO tasks (file_id, byte_offset, line_hash, status, text, repeat_kind, repeat_unit, repeat_count, priority, flagged, inline_tags) VALUES ({id}, 0, zeroblob(32), 'open', 't', 'every', 'h', 1, 2, 0, '[]')"
+        ),
+        format!(
+            "INSERT INTO tasks (file_id, byte_offset, line_hash, status, text, repeat_kind, repeat_unit, repeat_count, priority, flagged, inline_tags) VALUES ({id}, 0, zeroblob(32), 'open', 't', 'every', 'd', 0, 2, 0, '[]')"
+        ),
+        format!(
+            "INSERT INTO tasks (file_id, byte_offset, line_hash, status, text, repeat_kind, repeat_unit, repeat_count, priority, flagged, inline_tags) VALUES ({id}, 0, zeroblob(32), 'open', 't', 'every', NULL, NULL, 2, 0, '[]')"
+        ),
+        format!(
+            "INSERT INTO tasks (file_id, byte_offset, line_hash, status, text, priority, flagged, inline_tags) VALUES ({id}, 0, zeroblob(32), 'open', 't', 4, 0, '[]')"
+        ),
+        format!(
+            "INSERT INTO tasks (file_id, byte_offset, line_hash, status, text, priority, flagged, inline_tags) VALUES ({id}, 0, zeroblob(32), 'open', 't', 2, 2, '[]')"
+        ),
+        format!(
+            "INSERT INTO tasks (file_id, byte_offset, line_hash, status, text, priority, flagged, inline_tags) VALUES ({id}, -1, zeroblob(32), 'open', 't', 2, 0, '[]')"
+        ),
+    ];
+    for sql in bad_child_sqls {
+        assert!(conn.execute(&sql, []).is_err(), "SQL should fail: {sql}");
+    }
+}
+
+#[test]
+fn load_open_tasks_scale_smoke_test() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("scale.sqlite");
+
+    {
+        let (mut db, _) = VaultDb::open(&db_path).expect("open");
+        let sched = Some(date(2026, 12, 5));
+        let due = Some(date(2026, 12, 12));
+        for f_idx in 0..500usize {
+            let path = format!("Folder{}/Note_{f_idx:04}.md", f_idx % 20);
+            let mut rec = minimal_file(&path, "body text for scale smoke test");
+            rec.inode = f_idx as u64 + 1;
+            for t_idx in 0..20usize {
+                let status = if t_idx < 16 {
+                    TaskState::Open
+                } else if t_idx < 18 {
+                    TaskState::Done
+                } else {
+                    TaskState::Cancelled
+                };
+                rec.tasks.push(TaskRecord {
+                    byte_offset: t_idx * 40,
+                    line_hash: line_hash_of(&format!("{f_idx}:{t_idx}")),
+                    status,
+                    text: format!("Task {t_idx} in note {f_idx}"),
+                    parent_heading: Some("Tasks".to_owned()),
+                    dates: TaskDates { sched, due },
+                    repeat: None,
+                    priority: Some(Priority::Med),
+                    flagged: false,
+                    inline_tags: if t_idx % 4 == 0 {
+                        vec!["work".to_owned()]
+                    } else {
+                        Vec::new()
+                    },
+                });
+            }
+            db.upsert_file(&rec).expect("upsert");
+        }
+    }
+
+    let (db, state) = VaultDb::open(&db_path).expect("reopen");
+    assert_eq!(state, OpenState::Ready);
+    let started = Instant::now();
+    let open = db.load_open_tasks().expect("load open tasks");
+    let elapsed = started.elapsed();
+    assert_eq!(open.len(), 8_000);
+    assert!(
+        elapsed.as_millis() < 2_000,
+        "load_open_tasks took {elapsed:?} for 8,000 open tasks"
+    );
+}
+
+#[derive(Debug, Clone)]
+enum Op {
+    Upsert {
+        path_idx: usize,
+        body_token: u8,
+        bom3: bool,
+        stale: bool,
+        aliases: Vec<u8>,
+        link_targets: Vec<usize>,
+        tags: Vec<(u8, bool)>,
+        tasks: Vec<(usize, u8, u8)>,
+    },
+    Delete {
+        path_idx: usize,
+    },
+    SetStale {
+        path_idx: usize,
+        stale: bool,
+    },
+}
+
+fn op_strategy() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        (
+            0usize..6,
+            0u8..16,
+            any::<bool>(),
+            any::<bool>(),
+            prop::collection::vec(0u8..8, 0..3),
+            prop::collection::vec(0usize..6, 0..3),
+            prop::collection::vec((0u8..8, any::<bool>()), 0..3),
+            prop::collection::vec((0usize..500, 0u8..3, 0u8..4), 0..4),
+        )
+            .prop_map(
+                |(path_idx, body_token, bom3, stale, aliases, link_targets, tags, tasks)| {
+                    Op::Upsert {
+                        path_idx,
+                        body_token,
+                        bom3,
+                        stale,
+                        aliases,
+                        link_targets,
+                        tags,
+                        tasks,
+                    }
+                }
+            ),
+        (0usize..6).prop_map(|path_idx| Op::Delete { path_idx }),
+        (0usize..6, any::<bool>()).prop_map(|(path_idx, stale)| Op::SetStale { path_idx, stale }),
+    ]
+}
+
+fn path_for(idx: usize) -> String {
+    format!("Dir/Note_{idx}.md")
+}
+
+fn state_for(code: u8) -> TaskState {
+    match code {
+        0 => TaskState::Open,
+        1 => TaskState::Done,
+        _ => TaskState::Cancelled,
+    }
+}
+
+fn priority_for(code: u8) -> Option<Priority> {
+    match code {
+        0 => Some(Priority::High),
+        1 => Some(Priority::Med),
+        2 => None,
+        _ => Some(Priority::Low),
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(48))]
+
+    #[test]
+    fn proptest_arbitrary_file_operations_match_reference_model(
+        ops in prop::collection::vec(op_strategy(), 1..30)
+    ) {
+        let (mut db, _) = VaultDb::open_in_memory().expect("in-memory");
+        let mut model: BTreeMap<String, FileRecord> = BTreeMap::new();
+
+        for (step, op) in ops.into_iter().enumerate() {
+            match op {
+                Op::Upsert {
+                    path_idx,
+                    body_token,
+                    bom3,
+                    stale,
+                    aliases,
+                    link_targets,
+                    tags,
+                    tasks,
+                } => {
+                    let path = path_for(path_idx);
+                    let body = format!("tok{body_token} step{step}");
+                    let mut rec = minimal_file(&path, &body);
+                    rec.bom_len = if bom3 { 3 } else { 0 };
+                    rec.stale = stale;
+                    rec.indexed_at = step as i64;
+                    rec.aliases = aliases.into_iter().map(|a| format!("alias{a}")).collect();
+                    rec.links = link_targets
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, target_idx)| {
+                            let target_raw = path_for(target_idx);
+                            let target_folded = path_key(&target_raw, false);
+                            LinkRecord {
+                                target_raw,
+                                target_folded,
+                                label: format!("L{i}"),
+                                byte_start: i * 10,
+                                byte_end: i * 10 + 5,
+                            }
+                        })
+                        .collect();
+                    rec.tags = tags
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (t, inline))| TagRecord {
+                            tag: format!("tag{t}"),
+                            source: if inline {
+                                TagSource::Inline
+                            } else {
+                                TagSource::Frontmatter
+                            },
+                            byte_start: if inline { Some(i * 4) } else { None },
+                            byte_end: if inline { Some(i * 4 + 3) } else { None },
+                        })
+                        .collect();
+                    rec.tasks = tasks
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (offset, st, pr))| TaskRecord {
+                            byte_offset: offset + i,
+                            line_hash: line_hash_of(&format!("{step}:{i}:{offset}")),
+                            status: state_for(st),
+                            text: format!("Task {step}-{i}"),
+                            parent_heading: None,
+                            dates: TaskDates::default(),
+                            repeat: None,
+                            priority: priority_for(pr),
+                            flagged: i % 2 == 1,
+                            inline_tags: Vec::new(),
+                        })
+                        .collect();
+                    db.upsert_file(&rec).expect("upsert");
+                    model.insert(path, rec);
+                }
+                Op::Delete { path_idx } => {
+                    let path = path_for(path_idx);
+                    let expected = model.remove(&path).is_some();
+                    let actual = db.delete_file(&path).expect("delete");
+                    prop_assert_eq!(actual, expected);
+                }
+                Op::SetStale { path_idx, stale } => {
+                    let path = path_for(path_idx);
+                    let expected = if let Some(entry) = model.get_mut(&path) {
+                        entry.stale = stale;
+                        true
+                    } else {
+                        false
+                    };
+                    let actual = db.set_file_stale(&path, stale).expect("set_stale");
+                    prop_assert_eq!(actual, expected);
+                }
+            }
+
+            let metas = db.all_file_metas().expect("all_file_metas");
+            prop_assert_eq!(metas.len(), model.len());
+            for meta in &metas {
+                let expected = model.get(&meta.path).expect("model contains path");
+                prop_assert_eq!(meta.disk_hash, expected.disk_hash);
+                prop_assert_eq!(meta.bom_len, expected.bom_len);
+                prop_assert_eq!(meta.stale, expected.stale);
+                prop_assert_eq!(meta.indexed_at, expected.indexed_at);
+                prop_assert_eq!(db.aliases_for(meta.id).expect("aliases"), expected.aliases.clone());
+                prop_assert_eq!(db.tags_for(meta.id).expect("tags"), expected.tags.clone());
+            }
+
+            let mut expected_open: BTreeSet<(String, usize, String)> = BTreeSet::new();
+            for rec in model.values() {
+                for task in &rec.tasks {
+                    if task.status == TaskState::Open {
+                        expected_open.insert((rec.path.clone(), task.byte_offset, task.text.clone()));
+                    }
+                }
+            }
+            let actual_open: BTreeSet<(String, usize, String)> = db
+                .load_open_tasks()
+                .expect("load_open_tasks")
+                .into_iter()
+                .map(|t| (t.path, t.byte_offset, t.text))
+                .collect();
+            prop_assert_eq!(actual_open, expected_open);
+
+            let live_folded: BTreeSet<String> =
+                model.values().map(|r| r.folded_path.clone()).collect();
+            for target_idx in 0..6usize {
+                let target_folded = path_key(&path_for(target_idx), false);
+                let backlinks = db.backlinks_for(&target_folded).expect("backlinks");
+                let expected_count: usize = model
+                    .values()
+                    .flat_map(|r| r.links.iter())
+                    .filter(|l| l.target_folded == target_folded)
+                    .count();
+                prop_assert_eq!(backlinks.len(), expected_count);
+                let target_exists = live_folded.contains(&target_folded);
+                for bl in backlinks {
+                    prop_assert_eq!(bl.target_file_id.is_some(), target_exists);
+                }
+            }
+        }
+
+        for hits in (0..16u8).map(|t| db.search_fts(&format!("tok{t}"), 20).expect("fts")) {
+            for hit in hits {
+                prop_assert!(model.contains_key(&hit.path));
+            }
+        }
+
+        db.check_integrity().expect("integrity ok");
+    }
+}
