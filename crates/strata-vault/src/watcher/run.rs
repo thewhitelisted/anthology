@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use notify::{Config, Event, FsEventWatcher, RecursiveMode, Watcher as _};
 
-use super::disk::{DiskView, Spelled, Volume};
+use super::disk::{DiskView, RootId, Spelled, Volume};
 use super::normalise::{Fail, FsView, Observed, Touched, folded_under, normalise};
 use super::{Meta, Shadow, WatchBatch, WatchError, WatchMessage, is_ignored, is_vault_relative};
 
@@ -202,8 +202,8 @@ impl<'a, F: FsView> Recorder<'a, F> {
         for ino in inos {
             let links: Vec<PathBuf> = self.shadow.paths_with(ino).cloned().collect();
             for link in links {
-                if let Observed::Present { exact, meta } = self.fs.observe(&link)
-                    && exact == link
+                if let Observed::Present { meta, .. } = self.fs.observe(&link)
+                    && meta.ino == ino
                 {
                     self.shadow.insert(link, meta);
                 }
@@ -253,35 +253,53 @@ impl Watcher {
             .watch(view.root(), RecursiveMode::Recursive)
             .map_err(notify_err)?;
 
-        let initial = normalise(
+        let mut carried = Touched::default();
+        let initial = settle(
+            &view,
             &mut shadow,
-            &Touched {
+            Touched {
                 rescan: [PathBuf::new()].into(),
                 ..Touched::default()
             },
-            &view.pass(),
+            &mut carried,
         );
-        let report = if report_events {
-            initial
-        } else {
-            WatchBatch {
-                unreadable: initial.unreadable,
-                ..WatchBatch::default()
+        let message = match initial {
+            Settled::RootLost => Some(WatchMessage::RootLost),
+            Settled::Batch(batch) => {
+                let report = if report_events {
+                    batch
+                } else {
+                    WatchBatch {
+                        unreadable: batch.unreadable,
+                        ..WatchBatch::default()
+                    }
+                };
+                (!report.is_empty()).then_some(WatchMessage::Batch(report))
             }
         };
-        if !report.is_empty() {
-            out_tx
-                .send(WatchMessage::Batch(report))
-                .map_err(|_| WatchError::Disconnected)?;
+        let lost = matches!(message, Some(WatchMessage::RootLost));
+        if let Some(message) = message {
+            out_tx.send(message).map_err(|_| WatchError::Disconnected)?;
         }
         let shared = Arc::new(Shared {
             view,
             shadow: Mutex::new(shadow),
         });
+        if lost {
+            return Ok((
+                Watcher {
+                    shared,
+                    stop: raw_tx,
+                    notify: None,
+                    worker: None,
+                },
+                out_rx,
+            ));
+        }
         let worker_shared = Arc::clone(&shared);
         let worker = thread::Builder::new()
             .name("strata-watcher".into())
-            .spawn(move || work(&worker_shared, &raw_rx, &out_tx))
+            .spawn(move || work(&worker_shared, &raw_rx, &out_tx, carried))
             .map_err(|source| WatchError::Io {
                 path: shared.view.root().to_path_buf(),
                 source,
@@ -391,13 +409,55 @@ pub fn normalise_under_root<V: Volume>(
     shadow: &mut Shadow,
     touched: &Touched,
     fs: &Spelled<'_, V>,
+    root: RootId,
 ) -> Result<WatchBatch, Fail> {
+    same_root(fs, root)?;
     fs.list_root()?;
-    Ok(normalise(shadow, touched, fs))
+    let mut next = shadow.clone();
+    let batch = normalise(&mut next, touched, fs);
+    same_root(fs, root)?;
+    *shadow = next;
+    Ok(batch)
 }
 
-fn work(shared: &Shared, raw_rx: &Receiver<Raw>, out_tx: &Sender<WatchMessage>) {
-    let mut carried = Touched::default();
+fn same_root<V: Volume>(fs: &Spelled<'_, V>, root: RootId) -> Result<(), Fail> {
+    if fs.root_id()? == root {
+        Ok(())
+    } else {
+        Err(Fail::Absent)
+    }
+}
+
+enum Settled {
+    Batch(WatchBatch),
+    RootLost,
+}
+
+fn settle(
+    view: &DiskView,
+    shadow: &mut Shadow,
+    touched: Touched,
+    carried: &mut Touched,
+) -> Settled {
+    match normalise_under_root(shadow, &touched, &view.pass(), view.root_id()) {
+        Ok(batch) => Settled::Batch(batch),
+        Err(Fail::Absent) => Settled::RootLost,
+        Err(Fail::Unreadable(kind)) => {
+            *carried = touched;
+            Settled::Batch(WatchBatch {
+                unreadable: vec![(PathBuf::new(), kind)],
+                ..WatchBatch::default()
+            })
+        }
+    }
+}
+
+fn work(
+    shared: &Shared,
+    raw_rx: &Receiver<Raw>,
+    out_tx: &Sender<WatchMessage>,
+    mut carried: Touched,
+) {
     while let Some(mut pending) = collect(raw_rx) {
         if pending.stop {
             return;
@@ -408,26 +468,17 @@ fn work(shared: &Shared, raw_rx: &Receiver<Raw>, out_tx: &Sender<WatchMessage>) 
         }
         pending.carry(std::mem::take(&mut carried));
         let settled = match shared.shadow.lock() {
-            Ok(mut shadow) => {
-                normalise_under_root(&mut shadow, &pending.touched, &shared.view.pass())
-            }
+            Ok(mut shadow) => settle(&shared.view, &mut shadow, pending.touched, &mut carried),
             Err(_) => {
                 let _receiver_gone = out_tx.send(WatchMessage::Stopped(WatchError::Poisoned));
                 return;
             }
         };
         let batch = match settled {
-            Ok(batch) => batch,
-            Err(Fail::Absent) => {
+            Settled::Batch(batch) => batch,
+            Settled::RootLost => {
                 let _receiver_gone = out_tx.send(WatchMessage::RootLost);
                 return;
-            }
-            Err(Fail::Unreadable(kind)) => {
-                carried = pending.touched;
-                WatchBatch {
-                    unreadable: vec![(PathBuf::new(), kind)],
-                    ..WatchBatch::default()
-                }
             }
         };
         if !batch.is_empty() && out_tx.send(WatchMessage::Batch(batch)).is_err() {

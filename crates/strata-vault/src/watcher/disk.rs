@@ -4,11 +4,11 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use rustix::fs::{AtFlags, CWD, Dir, FileType, Stat, statat};
+use rustix::fs::{AtFlags, CWD, Dir, FileType, Stat, fstat, statat};
 
 use super::normalise::{Fail, FsView, Observed};
 use super::{Kind, Meta, WatchError};
@@ -19,7 +19,14 @@ const AT_SYMLINK_NOFOLLOW_ANY: u32 = 0x0800;
 const DIR_FLAGS: i32 = libc::O_EVTONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW_ANY;
 const VOLFS_FLAGS: i32 = libc::O_EVTONLY | libc::O_SYMLINK | libc::O_NONBLOCK | libc::O_CLOEXEC;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RootId {
+    pub dev: u64,
+    pub ino: u64,
+}
+
 pub trait Volume {
+    fn root_id(&self) -> Result<RootId, Fail>;
     fn lstat(&self, rel: &Path) -> Result<Meta, Fail>;
     fn names(&self, dir: &Path) -> Result<Vec<OsString>, Fail>;
     fn by_ino(&self, ino: u64) -> Option<PathBuf>;
@@ -67,6 +74,10 @@ impl<'a, V: Volume> Spelled<'a, V> {
             .borrow_mut()
             .insert(dir.to_path_buf(), listing.clone());
         listing
+    }
+
+    pub fn root_id(&self) -> Result<RootId, Fail> {
+        self.volume.root_id()
     }
 
     pub fn list_root(&self) -> Result<(), Fail> {
@@ -137,6 +148,16 @@ impl<V: Volume> FsView for Spelled<'_, V> {
     }
 }
 
+fn id_of(stat: &Stat) -> RootId {
+    RootId {
+        dev: stat.st_dev as u64,
+        ino: stat.st_ino,
+    }
+}
+
+const NO_FOLLOW: AtFlags =
+    AtFlags::SYMLINK_NOFOLLOW.union(AtFlags::from_bits_retain(AT_SYMLINK_NOFOLLOW_ANY));
+
 fn nanos(sec: i64, nsec: i64) -> i128 {
     i128::from(sec) * 1_000_000_000 + i128::from(nsec)
 }
@@ -180,7 +201,7 @@ fn getpath(file: &File) -> io::Result<PathBuf> {
 #[derive(Debug, Clone)]
 pub struct Host {
     root: PathBuf,
-    dev: u64,
+    id: RootId,
     volfs: bool,
     case_sensitive: bool,
 }
@@ -195,9 +216,15 @@ impl Host {
 }
 
 impl Volume for Host {
+    fn root_id(&self) -> Result<RootId, Fail> {
+        match statat(CWD, &self.root, NO_FOLLOW) {
+            Ok(stat) => Ok(id_of(&stat)),
+            Err(error) => Err(fail(&error.into())),
+        }
+    }
+
     fn lstat(&self, rel: &Path) -> Result<Meta, Fail> {
-        let flags = AtFlags::SYMLINK_NOFOLLOW | AtFlags::from_bits_retain(AT_SYMLINK_NOFOLLOW_ANY);
-        match statat(CWD, self.root.join(rel), flags) {
+        match statat(CWD, self.root.join(rel), NO_FOLLOW) {
             Ok(stat) => meta_of(&stat).ok_or(Fail::Absent),
             Err(error) => Err(fail(&error.into())),
         }
@@ -220,7 +247,7 @@ impl Volume for Host {
         if !self.volfs {
             return None;
         }
-        let path = PathBuf::from(format!("/.vol/{}/{}", self.dev, ino));
+        let path = PathBuf::from(format!("/.vol/{}/{}", self.id.dev, ino));
         self.relative(&getpath(&open(&path, VOLFS_FLAGS).ok()?).ok()?)
     }
 
@@ -248,9 +275,9 @@ impl DiskView {
                 io_err(source)
             }
         })?;
-        let meta = file.metadata().map_err(io_err)?;
+        let id = id_of(&fstat(&file).map_err(|e| io_err(e.into()))?);
         let canonical = getpath(&file).map_err(io_err)?;
-        let probe = PathBuf::from(format!("/.vol/{}/{}", meta.dev(), meta.ino()));
+        let probe = PathBuf::from(format!("/.vol/{}/{}", id.dev, id.ino));
         let volfs = open(&probe, DIR_FLAGS)
             .and_then(|f| getpath(&f))
             .is_ok_and(|p| p == canonical);
@@ -258,7 +285,7 @@ impl DiskView {
         Ok(DiskView {
             host: Host {
                 root: canonical,
-                dev: meta.dev(),
+                id,
                 volfs,
                 case_sensitive,
             },
@@ -279,6 +306,10 @@ impl DiskView {
 
     pub fn has_volfs(&self) -> bool {
         self.host.volfs
+    }
+
+    pub fn root_id(&self) -> RootId {
+        self.host.id
     }
 
     pub fn relative(&self, absolute: &Path) -> Option<PathBuf> {

@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use notify::event::{EventKind, Flag};
-use strata_vault::watcher::disk::{DiskView, Volume};
+use strata_vault::watcher::disk::{DiskView, RootId, Volume};
 use strata_vault::watcher::run::{Raw, classify};
 use strata_vault::watcher::{
     Fail, FsView, Kind, Observed, Shadow, Touched, WatchError, WatchEvent, WatchMessage, Watcher,
@@ -1313,4 +1313,79 @@ fn a_batch_under_an_unreadable_root_keeps_the_shadow_and_is_settled_once_the_roo
         .collect();
     seen.sort();
     assert_eq!(seen, ["changed a.md", "changed b.md"]);
+}
+
+#[test]
+fn the_host_reads_the_identity_of_the_folder_now_at_the_root_path() {
+    let dir = scratch();
+    let vault = dir.path().join("vault");
+    fs::create_dir(&vault).expect("vault");
+    let view = DiskView::new(&vault).expect("view");
+    let root = view.root().to_path_buf();
+    let opened = fs::metadata(&root).expect("stat root");
+    assert_eq!(
+        view.root_id(),
+        RootId {
+            dev: opened.dev(),
+            ino: opened.ino()
+        }
+    );
+    assert_eq!(view.host().root_id(), Ok(view.root_id()));
+    let moved = root.with_file_name("moved");
+    fs::rename(&root, &moved).expect("rename root");
+    assert_eq!(view.host().root_id(), Err(Fail::Absent));
+    fs::create_dir(&root).expect("replacement");
+    let replaced = view.host().root_id().expect("replacement identity");
+    assert_ne!(replaced, view.root_id());
+    assert_eq!(replaced.ino, fs::metadata(&root).expect("stat").ino());
+    fs::remove_dir(&root).expect("remove replacement");
+    symlink(&moved, &root).expect("symlink at the root path");
+    assert_ne!(view.host().root_id(), Ok(view.root_id()));
+}
+
+#[test]
+fn a_root_replaced_at_its_path_while_a_batch_is_pending_reports_nothing_but_root_lost_and_resume_reconciles()
+ {
+    let dir = scratch();
+    let vault = dir.path().join("vault");
+    fs::create_dir(&vault).expect("vault");
+    fs::write(vault.join("a.md"), "one").expect("seed a");
+    fs::write(vault.join("b.md"), "two").expect("seed b");
+    let (watcher, rx) = Watcher::start(&vault).expect("watch");
+    let root = watcher.root().to_path_buf();
+    let before = watcher.shadow_snapshot().expect("shadow");
+    let moved = root.with_file_name("moved");
+    {
+        let _worker_waits = watcher.own_writes().expect("lock");
+        fs::write(root.join("a.md"), "one, edited").expect("edit a");
+        std::thread::sleep(Duration::from_secs(1));
+        fs::rename(&root, &moved).expect("rename root");
+        fs::create_dir(&root).expect("replacement");
+        fs::write(root.join("a.md"), "another vault's a").expect("replacement a");
+        fs::write(root.join("c.md"), "another vault's c").expect("replacement c");
+    }
+    match rx.recv_timeout(DEADLINE) {
+        Ok(WatchMessage::RootLost) => {}
+        other => panic!("expected RootLost before any batch, got {other:?}"),
+    }
+    assert!(
+        matches!(
+            rx.recv_timeout(Duration::from_secs(2)),
+            Err(RecvTimeoutError::Disconnected)
+        ),
+        "the watcher spoke after RootLost"
+    );
+    let shadow = watcher.shadow_snapshot().expect("shadow");
+    assert_eq!(shadow, before);
+    drop(watcher);
+
+    let (_resumed, rx) = Watcher::resume(&moved, shadow).expect("resume");
+    let first = match rx.recv_timeout(DEADLINE) {
+        Ok(WatchMessage::Batch(batch)) => batch,
+        other => panic!("expected the reconcile batch, got {other:?}"),
+    };
+    assert_eq!(
+        first.events.iter().map(render).collect::<Vec<_>>(),
+        ["changed a.md"]
+    );
 }

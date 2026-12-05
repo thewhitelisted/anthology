@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use strata_vault::watcher::disk::{Spelled, Volume};
+use strata_vault::watcher::disk::{RootId, Spelled, Volume};
 use strata_vault::watcher::{Fail, FsView, Kind, Meta, Observed};
 use unicode_normalization::UnicodeNormalization;
 
@@ -22,6 +22,7 @@ pub fn fold(path: &Path) -> String {
 
 #[derive(Debug, Clone, Default)]
 pub struct ModelFs {
+    pub root: RootId,
     pub entries: BTreeMap<PathBuf, Meta>,
     pub volfs: bool,
     pub located: Option<BTreeMap<u64, PathBuf>>,
@@ -83,6 +84,10 @@ impl ModelFs {
 }
 
 impl Volume for ModelFs {
+    fn root_id(&self) -> Result<RootId, Fail> {
+        Ok(self.root)
+    }
+
     fn lstat(&self, rel: &Path) -> Result<Meta, Fail> {
         self.resolve(rel).map(|(_, m)| m).ok_or(Fail::Absent)
     }

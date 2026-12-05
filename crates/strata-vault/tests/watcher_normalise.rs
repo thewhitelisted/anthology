@@ -16,7 +16,7 @@ mod model_fs;
 use model_fs::{ModelFs, fold};
 use strata_vault::watcher::Recorder;
 use strata_vault::watcher::WatchError;
-use strata_vault::watcher::disk::{Spelled, Volume};
+use strata_vault::watcher::disk::{RootId, Spelled, Volume};
 use unicode_normalization::UnicodeNormalization;
 
 fn render(event: &WatchEvent) -> String {
@@ -1509,6 +1509,9 @@ mod spelling {
         use std::ffi::OsString;
         struct Gone(ModelFs);
         impl Volume for Gone {
+            fn root_id(&self) -> Result<RootId, Fail> {
+                self.0.root_id()
+            }
             fn lstat(&self, rel: &Path) -> Result<Meta, Fail> {
                 self.0.lstat(rel)
             }
@@ -1618,6 +1621,9 @@ mod spelling {
     }
 
     impl Volume for Vanishing {
+        fn root_id(&self) -> Result<RootId, Fail> {
+            self.fs.root_id()
+        }
         fn lstat(&self, rel: &Path) -> Result<Meta, Fail> {
             self.fs.lstat(rel)
         }
@@ -1954,6 +1960,9 @@ mod spelling {
     struct SealedRoot(ModelFs);
 
     impl Volume for SealedRoot {
+        fn root_id(&self) -> Result<RootId, Fail> {
+            self.0.root_id()
+        }
         fn lstat(&self, rel: &Path) -> Result<Meta, Fail> {
             self.0.lstat(rel)
         }
@@ -1992,13 +2001,18 @@ mod spelling {
         for batch in &batches {
             let mut shadow = shadow_of(&entries);
             assert_eq!(
-                normalise_under_root(&mut shadow, batch, &Spelled::new(&gone)),
+                normalise_under_root(&mut shadow, batch, &Spelled::new(&gone), RootId::default()),
                 Err(Fail::Absent),
                 "{batch:?}"
             );
             assert_eq!(shadow, shadow_of(&entries), "{batch:?}");
             assert_eq!(
-                normalise_under_root(&mut shadow, batch, &Spelled::new(&sealed)),
+                normalise_under_root(
+                    &mut shadow,
+                    batch,
+                    &Spelled::new(&sealed),
+                    RootId::default()
+                ),
                 Err(Fail::Unreadable(io::ErrorKind::PermissionDenied)),
                 "{batch:?}"
             );
@@ -2009,18 +2023,266 @@ mod spelling {
             let mut guarded = shadow_of(&entries);
             let mut plain = shadow_of(&entries);
             assert_eq!(
-                normalise_under_root(&mut guarded, batch, &Spelled::new(&disk)),
+                normalise_under_root(&mut guarded, batch, &Spelled::new(&disk), RootId::default()),
                 Ok(normalise(&mut plain, batch, &Spelled::new(&disk))),
                 "{batch:?}"
             );
             assert_eq!(guarded, plain, "{batch:?}");
         }
         let mut shadow = shadow_of(&entries);
-        let batch = normalise_under_root(&mut shadow, &touched(&["a.md"]), &Spelled::new(&disk));
+        let batch = normalise_under_root(
+            &mut shadow,
+            &touched(&["a.md"]),
+            &Spelled::new(&disk),
+            RootId::default(),
+        );
         assert_eq!(
             batch.map(|b| sorted_events(&b)),
             Ok(vec!["removed a.md file".to_owned()])
         );
+    }
+
+    const VAULT: RootId = RootId { dev: 1, ino: 2 };
+    const OTHER: RootId = RootId { dev: 1, ino: 7 };
+
+    struct RootMoves {
+        before: ModelFs,
+        after: ModelFs,
+        before_id: Result<RootId, Fail>,
+        after_id: Result<RootId, Fail>,
+        moved: std::cell::Cell<bool>,
+    }
+
+    impl RootMoves {
+        fn now(&self) -> &ModelFs {
+            if self.moved.get() {
+                &self.after
+            } else {
+                &self.before
+            }
+        }
+    }
+
+    impl Volume for RootMoves {
+        fn root_id(&self) -> Result<RootId, Fail> {
+            if self.moved.get() {
+                self.after_id
+            } else {
+                self.before_id
+            }
+        }
+        fn lstat(&self, rel: &Path) -> Result<Meta, Fail> {
+            self.moved.set(true);
+            self.after.lstat(rel)
+        }
+        fn names(&self, dir: &Path) -> Result<Vec<std::ffi::OsString>, Fail> {
+            self.now().names(dir)
+        }
+        fn by_ino(&self, ino: u64) -> Option<PathBuf> {
+            self.now().by_ino(ino)
+        }
+        fn fold(&self, rel: &Path) -> String {
+            Volume::fold(&self.before, rel)
+        }
+    }
+
+    fn vault_batches() -> Vec<Touched> {
+        vec![
+            rescan(),
+            touched(&["d"]),
+            touched(&["a.md"]),
+            Touched {
+                paths: BTreeSet::new(),
+                rescan: [PathBuf::from("d")].into(),
+            },
+            Touched {
+                paths: [PathBuf::from("a.md"), PathBuf::from("d/x.md")].into(),
+                rescan: [PathBuf::new(), PathBuf::from("d")].into(),
+            },
+        ]
+    }
+
+    #[test]
+    fn a_vault_root_moved_or_replaced_before_or_during_a_batch_loses_the_root_and_keeps_the_shadow()
+    {
+        let entries = [
+            ("a.md", file(3)),
+            ("b.md", file(4)),
+            ("d", dir(5)),
+            ("d/x.md", file(6)),
+        ];
+        let vault = ModelFs {
+            root: VAULT,
+            ..fs_of(&entries)
+        };
+        let replacement = ModelFs {
+            root: OTHER,
+            ..fs_of(&[("a.md", file(13)), ("c.md", file(14)), ("d", dir(15))])
+        };
+        let gone = || -> Result<RootId, Fail> { Err(Fail::Absent) };
+        let cases = [
+            (
+                "moved away during the walk",
+                vault.clone(),
+                Ok(VAULT),
+                fs_of(&[]),
+                gone(),
+            ),
+            (
+                "replaced at its path during the walk",
+                vault.clone(),
+                Ok(VAULT),
+                replacement.clone(),
+                Ok(OTHER),
+            ),
+            (
+                "replaced at its path before the batch",
+                replacement.clone(),
+                Ok(OTHER),
+                replacement.clone(),
+                Ok(OTHER),
+            ),
+            (
+                "moved away before the batch",
+                fs_of(&[]),
+                gone(),
+                fs_of(&[]),
+                gone(),
+            ),
+            (
+                "replaced at its path before the batch and moved back during the walk",
+                replacement.clone(),
+                Ok(OTHER),
+                vault.clone(),
+                Ok(VAULT),
+            ),
+            (
+                "moved away before the batch and moved back during the walk",
+                fs_of(&[]),
+                gone(),
+                vault.clone(),
+                Ok(VAULT),
+            ),
+        ];
+        for (case, before, before_id, after, after_id) in cases {
+            for batch in &vault_batches() {
+                let volume = RootMoves {
+                    before: before.clone(),
+                    after: after.clone(),
+                    before_id,
+                    after_id,
+                    moved: std::cell::Cell::new(false),
+                };
+                let mut shadow = shadow_of(&entries);
+                assert_eq!(
+                    normalise_under_root(&mut shadow, batch, &Spelled::new(&volume), VAULT),
+                    Err(Fail::Absent),
+                    "{case}: {batch:?}"
+                );
+                assert_eq!(shadow, shadow_of(&entries), "{case}: {batch:?}");
+            }
+        }
+
+        let mut kept = shadow_of(&entries);
+        let moved = RootMoves {
+            before: vault.clone(),
+            after: fs_of(&[]),
+            before_id: Ok(VAULT),
+            after_id: gone(),
+            moved: std::cell::Cell::new(false),
+        };
+        assert_eq!(
+            normalise_under_root(&mut kept, &rescan(), &Spelled::new(&moved), VAULT),
+            Err(Fail::Absent)
+        );
+        let mut edited = vault.clone();
+        edited
+            .entries
+            .insert(PathBuf::from("a.md"), Meta { size: 9, ..file(3) });
+        let resumed = normalise_under_root(&mut kept, &rescan(), &Spelled::new(&edited), VAULT);
+        assert_eq!(
+            resumed.map(|b| sorted_events(&b)),
+            Ok(vec!["changed a.md file".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_vault_root_whose_identity_cannot_be_read_before_or_after_a_batch_keeps_the_shadow() {
+        let entries = [("a.md", file(3)), ("d", dir(5)), ("d/x.md", file(6))];
+        let vault = ModelFs {
+            root: VAULT,
+            ..fs_of(&[("d", dir(5)), ("d/x.md", file(6))])
+        };
+        let sealed = Err(Fail::Unreadable(io::ErrorKind::PermissionDenied));
+        for (before_id, after_id) in [(sealed, sealed), (Ok(VAULT), sealed), (sealed, Ok(VAULT))] {
+            for batch in &vault_batches() {
+                let volume = RootMoves {
+                    before: vault.clone(),
+                    after: vault.clone(),
+                    before_id,
+                    after_id,
+                    moved: std::cell::Cell::new(false),
+                };
+                let mut shadow = shadow_of(&entries);
+                assert_eq!(
+                    normalise_under_root(&mut shadow, batch, &Spelled::new(&volume), VAULT),
+                    Err(Fail::Unreadable(io::ErrorKind::PermissionDenied)),
+                    "{before_id:?} {after_id:?}: {batch:?}"
+                );
+                assert_eq!(shadow, shadow_of(&entries), "{batch:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_own_write_through_one_hard_link_refreshes_a_link_held_under_a_stale_spelling() {
+        let grown = Meta { size: 9, ..file(3) };
+        let disk = fs_of(&[("a.md", grown), ("b.md", grown)]);
+        let mut shadow = shadow_of(&[("A.md", file(3)), ("b.md", file(3))]);
+        Recorder::new(&mut shadow, &Spelled::new(&disk))
+            .wrote(Path::new("b.md"))
+            .expect("recorded");
+        assert_eq!(shadow, shadow_of(&[("A.md", grown), ("b.md", grown)]));
+        let batch = normalise(
+            &mut shadow,
+            &touched(&["A.md", "a.md"]),
+            &Spelled::new(&disk),
+        );
+        assert_eq!(sorted_events(&batch), ["renamed A.md -> a.md file"]);
+
+        let other = Meta { size: 9, ..file(8) };
+        let disk = fs_of(&[("a.md", other), ("b.md", grown)]);
+        let mut shadow = shadow_of(&[("A.md", file(3)), ("b.md", file(3))]);
+        Recorder::new(&mut shadow, &Spelled::new(&disk))
+            .wrote(Path::new("b.md"))
+            .expect("recorded");
+        assert_eq!(shadow, shadow_of(&[("A.md", file(3)), ("b.md", grown)]));
+
+        let disk = fs_of(&[("a.md", other), ("b.md", grown)]);
+        let mut shadow = shadow_of(&[("a.md", file(3)), ("b.md", file(3))]);
+        Recorder::new(&mut shadow, &Spelled::new(&disk))
+            .wrote(Path::new("b.md"))
+            .expect("recorded");
+        assert_eq!(shadow, shadow_of(&[("a.md", file(3)), ("b.md", grown)]));
+        let batch = normalise(&mut shadow, &touched(&["a.md"]), &Spelled::new(&disk));
+        assert_eq!(sorted_events(&batch), ["changed a.md file"]);
+    }
+
+    #[test]
+    fn an_external_delete_then_an_own_create_under_another_spelling_is_reported_as_a_rename() {
+        let disk = fs_of(&[("a.md", file(9))]);
+        let mut shadow = shadow_of(&[("A.md", file(3))]);
+        Recorder::new(&mut shadow, &Spelled::new(&disk))
+            .wrote(Path::new("a.md"))
+            .expect("recorded under A.md");
+        assert_eq!(shadow, shadow_of(&[("A.md", file(9))]));
+        let batch = normalise(
+            &mut shadow,
+            &touched(&["A.md", "a.md"]),
+            &Spelled::new(&disk),
+        );
+        assert_eq!(sorted_events(&batch), ["renamed A.md -> a.md file"]);
+        assert_eq!(shadow, shadow_of(&[("a.md", file(9))]));
     }
 }
 
