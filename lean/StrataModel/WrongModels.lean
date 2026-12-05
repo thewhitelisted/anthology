@@ -1,5 +1,4 @@
 import StrataModel.Invariants
-import StrataModel.Agenda
 
 namespace Strata
 
@@ -126,46 +125,6 @@ set_option maxRecDepth 20000 in
 theorem real_bound_matches_iterate_there :
     jump ⟨2304, 2, 29⟩ ⟨4, .year⟩ 51 = ⟨2508, 2, 28⟩ ∧
       iterateStep ⟨4, .year⟩ 51 ⟨2304, 2, 29⟩ = ⟨2508, 2, 28⟩ := by
-  decide
-
-def agendaOverlap (tasks : List Task) (today : Date) : Agenda :=
-  let at_ (i : Nat) : Task := tasks.getD i ⟨.done, none, none⟩
-  let placedByToday (t : Task) : Bool :=
-    decide (t.state = .open_) && (match t.placement with
-      | some p => !before today p
-      | none => false)
-  { agenda tasks today with
-    today := ((List.range tasks.length).filter (fun i => placedByToday (at_ i))).map
-      (fun i => (i, daysAgoOf (at_ i) today)) }
-
-theorem wrong_overlap_fails_partition :
-    ¬ ∀ (tasks : List Task) (today : Date) (i : Nat) (h : i < tasks.length),
-      sectionCount (agendaOverlap tasks today) i = if tasks[i].state = .open_ then 1 else 0 := by
-  intro h
-  have := h [⟨.open_, none, some ⟨2026, 11, 30⟩⟩] ⟨2026, 12, 1⟩ 0 (by decide)
-  revert this
-  decide
-
-def classifyLenient (task : Task) (today : Date) : Option Section :=
-  if task.state ≠ .open_ then none
-  else if (task.due.map (fun due => !before today due)).getD false then some .overdue
-  else classify task today
-
-def overdueLenient (tasks : List Task) (today : Date) : List Nat :=
-  (List.range tasks.length).filter
-    (fun i => isOverdue (classifyLenient (tasks.getD i ⟨.done, none, none⟩) today))
-
-theorem wrong_lenient_fails_overdue_iff :
-    ¬ ∀ (tasks : List Task) (today : Date) (i : Nat),
-      i ∈ overdueLenient tasks today ↔
-        ∃ h : i < tasks.length, tasks[i].state = .open_ ∧
-          ∃ due, tasks[i].due = some due ∧ before due today = true := by
-  intro h
-  have := (h [⟨.open_, none, some ⟨2026, 12, 1⟩⟩] ⟨2026, 12, 1⟩ 0).1 (by decide)
-  obtain ⟨_, _, due, hd, hb⟩ := this
-  simp only [List.getElem_cons_zero, Option.some.injEq] at hd
-  subst hd
-  revert hb
   decide
 
 end Strata
