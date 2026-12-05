@@ -561,6 +561,35 @@ para "b\n"
 }
 
 #[test]
+fn items_holding_only_link_definitions_end_at_their_last_definition_line() {
+    golden(
+        "- [x]: /u\n\nb\n",
+        r#########"list "- [x]: /u\n"
+  item d0 "-" "- [x]: /u\n"
+para "b\n"
+"#########,
+    );
+    golden(
+        "> - [x]: /u\n>\n> b\n",
+        r#########"quote "> - [x]: /u\n>\n> b\n"
+  list "- [x]: /u\n"
+    item d0 "-" "- [x]: /u\n"
+  para "b\n"
+"#########,
+    );
+    golden(
+        "- a\n  - [x]: /u\n\n  b\n",
+        r#########"list "- a\n  - [x]: /u\n\n  b\n"
+  item d0 "-" "- a\n  - [x]: /u\n\n  b\n"
+    para "a\n"
+    list "- [x]: /u\n"
+      item d1 "-" "- [x]: /u\n"
+    para "b\n"
+"#########,
+    );
+}
+
+#[test]
 fn quote_prefixes_are_not_inline_text() {
     golden(
         ">a\n>#t\n>> b\n>>#u $x\n>> y$",

@@ -612,6 +612,8 @@ fn run_checker(model: &std::path::Path, args: &[&str], input: &str) -> String {
     report
 }
 
+const CHECK_TEMPLATES: usize = 38;
+
 fn escape(text: &str) -> String {
     text.replace('\\', "\\\\")
         .replace('\n', "\\n")
@@ -626,14 +628,22 @@ fn t2b_checker_accepts_the_spec_examples_and_enumerated_documents_and_catches_ev
     let model = build_model();
     let examples = crate::conformance::spec_examples();
     let input: String = examples.iter().map(|e| escape(e) + "\n").collect();
+    assert_eq!(examples.len(), 652);
     let spec = run_checker(&model, &["spec"], &input);
+    assert!(spec.contains("total 652 fails 0"), "{spec}");
+    let depth: u32 = match std::env::var("STRATA_CHECK_DEPTH") {
+        Err(std::env::VarError::NotPresent) => 4,
+        Ok(v) => v
+            .parse()
+            .unwrap_or_else(|e| panic!("STRATA_CHECK_DEPTH={v:?} is not a depth: {e}")),
+        Err(e) => panic!("STRATA_CHECK_DEPTH is not a depth: {e}"),
+    };
+    let documents: usize = (0..=depth).map(|k| CHECK_TEMPLATES.pow(k)).sum();
+    let enumerated = run_checker(&model, &["enum", &depth.to_string()], "");
     assert!(
-        spec.contains(&format!("total {} fails 0", examples.len())),
-        "{spec}"
+        enumerated.contains(&format!("total {documents} fails 0")),
+        "{enumerated}"
     );
-    let depth = std::env::var("STRATA_CHECK_DEPTH").unwrap_or_else(|_| "4".to_owned());
-    let enumerated = run_checker(&model, &["enum", &depth], "");
-    assert!(enumerated.contains("fails 0"), "{enumerated}");
     let wrong = run_checker(&model, &["wrong"], "");
     assert!(wrong.contains("wrong builders not caught 0"), "{wrong}");
     println!("{spec}{enumerated}{wrong}");
