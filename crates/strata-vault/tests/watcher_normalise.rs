@@ -2386,6 +2386,31 @@ mod spelling {
     }
 
     #[test]
+    fn opening_with_the_receiver_gone_fails_disconnected_when_there_is_a_message() {
+        let entries = [("a.md", file(3)), ("b.md", file(4))];
+        let vault = ModelFs {
+            root: VAULT,
+            ..fs_of(&entries)
+        };
+        let cases = [
+            ((fs_of(&[]), Err(Fail::Absent)), Shadow::new(), false, true),
+            ((vault.clone(), Ok(VAULT)), shadow_of(&entries), true, true),
+            ((vault.clone(), Ok(VAULT)), Shadow::new(), false, false),
+        ];
+        for (side, shadow, report_events, fails) in cases {
+            let volume = Switched::new(side.clone(), side, false);
+            let (raw_tx, raw_rx) = mpsc::channel();
+            let (out_tx, out_rx) = mpsc::channel();
+            drop(out_rx);
+            match open(volume, VAULT, shadow, report_events, raw_rx, out_tx) {
+                Err(WatchError::Disconnected) if fails => {}
+                Ok((_, worker)) if !fails => stop(&raw_tx, worker),
+                other => panic!("fails {fails}: {:?}", other.map(|(_, w)| w.is_some())),
+            }
+        }
+    }
+
+    #[test]
     fn a_root_unreadable_during_the_initial_rescan_carries_the_rescan_into_the_first_batch() {
         let entries = [
             ("a.md", file(3)),
