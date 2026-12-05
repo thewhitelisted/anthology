@@ -146,6 +146,7 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
 * **Placement:** a task appears on its `sched` date if set, else its `due` date.
 * **Overdue:** incomplete and past `due`. Shown in the Overdue section with hard-deadline styling.
 * **Missed scheduled:** incomplete, past `sched`, not past `due` (or no `due`) → rolls forward into **Today** with a muted label (`Scheduled 2d ago`). An unfinished task never drops off the Agenda by itself.
+* **Due wins (2026-12-05):** a task whose `due` is today is in **Today** and one whose `due` is before today is **Overdue**, even when its `sched` is later. A task due today never waits in Upcoming.
 * **Inbox:** open tasks with no `sched` and no `due` appear in a collapsible **Inbox / Unscheduled** section.
 
 ### Saving & external edits
@@ -272,9 +273,9 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
 * **Model-first core logic (2026-12-02):** for pure core logic, the Lean model and theorem statements come first and are reviewed before the Rust is written. The Rust is differential-tested against the model from the start, and the proofs are completed before merge. Glue, I/O and UI are tested, not proved. The workflow is in `CLAUDE.md`.
 * **Repeat units:** `d`, `w`, `m`, `y` with a positive integer count (`@every(2w)`, `@after(1m)`). Month and year steps clamp to the last day of the target month (Jan 31 + 1m = Feb 28/29). Each advance starts from the current date on disk, so a 31st drifts after a short month; no anchor is stored.
 * **Advancing a repeat:** the completion date is always today (passed in, never read from the clock). `@every` steps from `sched` (else `due`); `@after` steps from the completion date. At least one step is always taken, then steps continue one at a time (each month/year step clamps from the previous result, so Jan 31 → Feb 28 → Mar 28) until the date that drives placement is ≥ today. When both dates exist, the new `due` is the new `sched` plus `max(0, old due − old sched)` days, so `new due ≥ new sched ≥ today`: completing a repeating task never lands it in Overdue, and a deferred task whose `sched` passed its `due` is healed. A repeating task with only `due` advances `due`. A repeating task with neither date is advanced from the completion date and written as `sched`.
-* **Upcoming:** all open tasks placed after today, grouped by date, with no horizon.
+* **Upcoming:** all open tasks placed after today whose `due`, if any, is also after today, grouped by date, with no horizon. A task with only `due` is placed by it.
 * **Agenda sections are a partition:** every open task is in exactly one of Overdue, Today, Upcoming or Inbox; done and cancelled tasks are in none. Overdue wins over placement (a task past `due` is Overdue even if `sched` is in the future).
-* **Agenda ordering:** priority ranks `!high` > `!med` > none > `!low`. The final tie-breaker is always `(file path, byte_offset)`, never discovery or insertion order.
+* **Agenda ordering:** priority ranks `!high` > `!med` > none > `!low`. The final tie-breaker is always `(file path, byte_offset)`, never discovery or insertion order. Paths are vault-relative and compared by their folded key (case and Unicode normalisation, as for vault overlap), then by raw bytes.
   * Overdue: `due` earliest first, then priority.
   * Today: priority first, then oldest placement date first.
   * Upcoming: date ascending, then priority.
@@ -284,7 +285,8 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
     * Overdue, keyed by `(due, priority rank, path, byte_offset)`.
     * Today, one set per priority rank, each keyed by `(placement date, path, byte_offset)`, read in rank order.
     * Upcoming, keyed by `(placement date, priority rank, path, byte_offset)`.
-    * Inbox, keyed by `(priority rank, path, byte_offset)`, with a running count of flagged tasks for its `⚠ N`.
+    * Inbox, keyed by `(priority rank, path, byte_offset)`.
+    * Each section keeps a running count of its flagged tasks for its `⚠ N`. A task is flagged when it has an invalid token or a `RepeatPastMax` flag.
   * Placement date is `sched` if set, else `due`, so a task with only `due` is placed by it.
   * Opening the Agenda reads only the visible rows: no filtering or sorting on open.
   * When the date changes, in either direction, only tasks that cross a boundary move. These are the tasks whose `due` or placement date lies between the old and new today. They are found by range reads: on an auxiliary index of open tasks by `due`, and on the placement keys of Today and Upcoming. Each is re-placed by the section rule.
@@ -293,7 +295,10 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
     * No rescan. The Lean theorem covers any `today → new today`, and a forward-only wrong model must fail it.
   * A changed file is reparsed and its old and new task lists are compared. Only the differences update the section sets, then SQLite in one background transaction, then the visible rows.
   * The section sets and their updates are core logic. The Lean model is the pure `agenda(tasks, today)` function, with theorems that the sets after any sequence of file updates and date changes equal `agenda` of the current tasks and today.
-  * **Optimistic write-back:** a check-off, defer or cancel updates its row at once. The `RepeatPastMax` check runs first, synchronously, so an overflow is refused before anything moves. The file write and `line_hash` check run in the background. If they fail, the row reverts, and the error toast replaces the "Done · Undo" toast, so Undo is never offered for a write that didn't happen.
+  * **Optimistic write-back:** a check-off, defer, cancel or token removal updates its row at once. The `RepeatPastMax` check runs first, synchronously, so an overflow is refused before anything moves. It refuses exactly when the actual advance of `sched` or `due` would pass 9999-12-31.
+    * Defer (⇧D) sets `sched` to one day after the later of `sched` and today; a task without `sched` counts as scheduled today. A defer past 9999-12-31 is refused the same way. The file write and `line_hash` check run in the background. If they fail, the row reverts, and the error toast replaces the "Done · Undo" toast, so Undo is never offered for a write that didn't happen.
+    * The file is the truth. When a write fails, the Agenda shows what the file now says, including any external edit that arrived meanwhile, not the row as it was before the action. When a write succeeds, the file is reparsed and applied as a file update, so later tasks' byte offsets stay correct.
+    * The Lean theorems cover these cases: a failed write with a date change or a file update in between, and a successful write that shifts later offsets.
   * **Readiness:** the Agenda shows "Indexing…" until the SQLite load and the startup pass over files changed since last run (from the watcher's saved metadata) have both finished.
   * **Budgets** (criterion, CI, gen-vault 10k notes / 50k tasks): open the Agenda < 1 ms, file save to updated row < 16 ms, SQLite load at launch < 100 ms. The benchmark vault includes thousands of rolled-forward tasks in Today.
 * **Dates library:** `jiff` civil dates.
