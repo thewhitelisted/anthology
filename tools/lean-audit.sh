@@ -37,7 +37,7 @@ declared() {
       split(line, words, " ")
       print (prefix == "" ? words[2] : prefix "." words[2])
     }
-  ' "$@" | sort
+  ' "$@" | LC_ALL=C sort
 }
 
 join_messages() {
@@ -154,12 +154,14 @@ EOF
   echo "self-test: extra native_decide fails, extra axiom fails, calendar dependent is bounded"
 }
 
-sources=("$lean"/StrataModel/*.lean "$lean"/StrataParse/*.lean)
+sources=("$lean"/StrataModel/*.lean "$lean"/StrataParse/*.lean "$lean"/StrataWatch/*.lean "$lean"/StrataAgenda/*.lean)
 
 if [ "${1:-}" = "--write" ]; then
   {
     echo "import StrataModel"
     echo "import StrataParse"
+    echo "import StrataWatch"
+    echo "import StrataAgenda"
     echo
     declared "${sources[@]}" | sed 's/^/#print axioms /'
   } > "$audit"
@@ -167,7 +169,7 @@ if [ "${1:-}" = "--write" ]; then
   exit 0
 fi
 
-listed="$(sed -n 's/^#print axioms //p' "$audit" | sort)"
+listed="$(sed -n 's/^#print axioms //p' "$audit" | LC_ALL=C sort)"
 if [ "$(declared "${sources[@]}")" != "$listed" ]; then
   echo "lean/Audit.lean does not list exactly the declared theorems; run tools/lean-audit.sh --write" >&2
   diff <(declared "${sources[@]}") <(echo "$listed") >&2 || true
