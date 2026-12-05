@@ -361,6 +361,11 @@ impl Pending {
             Raw::Stop => self.stop = true,
         }
     }
+
+    fn carry(&mut self, carried: Touched) {
+        self.touched.paths.extend(carried.paths);
+        self.touched.rescan.extend(carried.rescan);
+    }
 }
 
 fn collect(raw_rx: &Receiver<Raw>) -> Option<Pending> {
@@ -401,8 +406,7 @@ fn work(shared: &Shared, raw_rx: &Receiver<Raw>, out_tx: &Sender<WatchMessage>) 
             let _receiver_gone = out_tx.send(WatchMessage::RootLost);
             return;
         }
-        pending.touched.paths.append(&mut carried.paths);
-        pending.touched.rescan.append(&mut carried.rescan);
+        pending.carry(std::mem::take(&mut carried));
         let settled = match shared.shadow.lock() {
             Ok(mut shadow) => {
                 normalise_under_root(&mut shadow, &pending.touched, &shared.view.pass())
@@ -458,6 +462,26 @@ mod tests {
         );
         assert_eq!(pending.touched.rescan, [PathBuf::from("d")].into());
         assert!(!pending.root_lost && !pending.stop);
+    }
+
+    #[test]
+    fn carried_touches_and_rescans_join_the_next_batch() {
+        let (_tx, rx) = queued(vec![
+            Raw::Touched(PathBuf::from("a.md")),
+            Raw::Rescan(PathBuf::from("d")),
+        ]);
+        let mut pending = collect(&rx).expect("a raw event is queued");
+        pending.carry(Touched {
+            paths: [PathBuf::from("a.md"), PathBuf::from("b.md")].into(),
+            rescan: [PathBuf::new()].into(),
+        });
+        assert_eq!(
+            pending.touched,
+            Touched {
+                paths: [PathBuf::from("a.md"), PathBuf::from("b.md")].into(),
+                rescan: [PathBuf::new(), PathBuf::from("d")].into(),
+            }
+        );
     }
 
     #[test]

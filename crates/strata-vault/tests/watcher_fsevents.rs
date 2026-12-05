@@ -1279,6 +1279,8 @@ fn a_batch_under_an_unreadable_root_keeps_the_shadow_and_is_settled_once_the_roo
     fs::write(dir.path().join("b.md"), "two").expect("seed b");
     let (watcher, rx) = Watcher::start(dir.path()).expect("watch");
     let root = watcher.root().to_path_buf();
+    fs::write(root.join("m.md"), "m").expect("marker");
+    collect_until(&rx, |s| s.iter().any(created("m.md", Kind::File)));
     let before = watcher.shadow_snapshot().expect("shadow");
     {
         let _worker_waits = watcher.own_writes().expect("lock");
@@ -1287,6 +1289,7 @@ fn a_batch_under_an_unreadable_root_keeps_the_shadow_and_is_settled_once_the_roo
         fs::set_permissions(&root, fs::Permissions::from_mode(0o000)).expect("seal root");
     }
     let sealed = rx.recv_timeout(DEADLINE);
+    let quiet = rx.recv_timeout(Duration::from_secs(2));
     fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).expect("unseal root");
     match sealed {
         Ok(WatchMessage::Batch(batch)) => {
@@ -1298,6 +1301,10 @@ fn a_batch_under_an_unreadable_root_keeps_the_shadow_and_is_settled_once_the_roo
         }
         other => panic!("expected the unreadable root, got {other:?}"),
     }
+    assert!(
+        matches!(quiet, Err(RecvTimeoutError::Timeout)),
+        "a second message while the root was unreadable: {quiet:?}"
+    );
     assert_eq!(watcher.shadow_snapshot().expect("shadow"), before);
     fs::write(root.join("b.md"), "two, edited").expect("edit b");
     let mut seen: Vec<String> = collect_until(&rx, |s| s.len() >= 2)
