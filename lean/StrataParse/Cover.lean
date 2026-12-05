@@ -5,7 +5,7 @@ import StrataParse.BldCorr
 namespace StrataParse.Model
 
 def Tree.tag : Tree → Tag
-  | .mk t _ _ _ => t
+  | .mk t _ _ _ _ => t
 
 def lineStart (lines : List (List Char)) (k : Nat) : Nat := ((lines.take k).map List.length).sum
 
@@ -46,7 +46,6 @@ inductive Top where
   | math
   | html
   | indented
-  | limit
   deriving DecidableEq, Repr
 
 def topOf (st : State) : Top :=
@@ -62,7 +61,6 @@ def topOf (st : State) : Top :=
     | .math => .math
     | .html _ => .html
     | .indented => .indented
-    | .limit => .limit
 
 def Run (lines : List (List Char)) (x : Top) (k J : Nat) : Prop :=
   k ≤ J ∧ J < lines.length ∧ (∀ j < J + 1, k ≤ j → topOf (stateAfter lines j) = x) ∧
@@ -136,7 +134,6 @@ def KindRule (lines : List (List Char)) : Tag → Nat → Nat → Prop
       (∃ J < lines.length, Run lines .html k J ∧
         k' = if J + 1 < lines.length ∧ isBlank (textOf lines (J + 1)) = false then J + 1 else J)
   | .item, _, _ => False
-  | .limit, _, _ => False
 
 instance (lines : List (List Char)) (t : Tag) (k k' : Nat) : Decidable (KindRule lines t k k') := by
   cases t <;> dsimp only [KindRule]
@@ -209,7 +206,7 @@ instance (lines : List (List Char)) (t : Tree) (p : Nat) : Decidable (ContainerR
 
 mutual
 def Tree.depths : Nat → Tree → List (Tree × Nat)
-  | p, .mk tg s e cs => (.mk tg s e cs, p) :: forestDepths (p + 1) cs
+  | p, .mk tg s e cs ls => (.mk tg s e cs ls, p) :: forestDepths (p + 1) cs
 def forestDepths : Nat → List Tree → List (Tree × Nat)
   | _, [] => []
   | p, t :: ts => t.depths p ++ forestDepths p ts
@@ -236,7 +233,6 @@ def leafTop : Leaf → Top
   | .math => .math
   | .html _ => .html
   | .indented => .indented
-  | .limit => .limit
 
 def topAt (st : State) (p : Nat) : Top :=
   match st.containers.drop p with
@@ -311,7 +307,6 @@ def LeafKind (lines : List (List Char)) (p : Nat) (s : List Char) : Tag → Nat 
     (k = k' ∧ htmlOneLine s) ∨
       (∃ J < lines.length, RunAt lines p .html k J ∧
         k' = if J + 1 < lines.length ∧ p ≤ kept lines (J + 1) ∧ contentAt lines p (J + 1) = true then J + 1 else J)
-  | .limit, k, k' => ∃ J < lines.length, RunAt lines p .limit k J ∧ k' = J
   | .quote, _, _ => False
   | .list _, _, _ => False
   | .item, _, _ => False

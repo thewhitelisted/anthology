@@ -34,7 +34,7 @@ theorem t3b_witness : ∃ t, Reach (buildText twoItems) t ∧ t.children.length 
   | cons t ts => rw [hb] at h; simp at h; exact ⟨t, .top (by simp), h.1⟩
 
 def Tree.endAtFirstChild : Tree → Tree
-  | .mk tg s _ (c :: cs) => .mk tg s c.stop (c :: cs)
+  | .mk tg s _ (c :: cs) ls => .mk tg s c.stop (c :: cs) ls
   | t => t
 
 theorem t3b_inside_wrong_model_fails :
@@ -48,7 +48,7 @@ theorem t3b_inside_wrong_model_fails :
   decide +kernel
 
 def Tree.reverseChildren : Tree → Tree
-  | .mk tg s e cs => .mk tg s e cs.reverse
+  | .mk tg s e cs ls => .mk tg s e cs.reverse ls
 
 def adjacentB : List Tree → Bool
   | a :: b :: rest => decide (a.stop ≤ b.start) && adjacentB (b :: rest)

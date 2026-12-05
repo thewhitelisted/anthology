@@ -3,7 +3,7 @@ import StrataParse.ShapeOB
 namespace StrataParse.Model
 
 def Tree.children : Tree → List Tree
-  | .mk _ _ _ cs => cs
+  | .mk _ _ _ cs _ => cs
 
 def Tree.span (t : Tree) : Span := ⟨t.start, t.stop⟩
 
@@ -48,7 +48,7 @@ theorem Fits.adjacent {lo hi : Nat} {ts : List Tree} (h : Fits lo hi ts) :
     ∀ i (hi : i + 1 < ts.length), (ts[i]'(by omega)).stop ≤ (ts[i + 1]'hi).start := by
   induction h with
   | nil => intro i hi; simp at hi
-  | @cons lo hi s e tg cs ts h1 h2 h3 h4 h5 _ ih =>
+  | @cons lo hi s e tg cs ts ls h1 h2 h3 h4 h5 _ ih =>
     intro i hi
     cases i with
     | zero =>

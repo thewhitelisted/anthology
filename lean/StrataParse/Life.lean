@@ -11,7 +11,7 @@ theorem buildFrom_append : ∀ (xs ys : List (List Char)) (st : State) (bl : Bld
   | x :: xs, ys, st, bl, pos => by
     simp only [List.cons_append, buildFrom, stepAll, List.foldl_cons, List.map_cons, List.sum_cons]
     rw [buildFrom_append xs ys]
-    simp only [stepAll, step, stepWith, advance, Nat.add_assoc]
+    simp only [stepAll, step, advance, Nat.add_assoc]
 
 theorem stateBefore_eq (lines : List (List Char)) (j : Nat) : stateBefore lines j = stepAll State.init (lines.take j) :=
   rfl

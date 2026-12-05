@@ -225,9 +225,6 @@ import StrataParse
 #print axioms StrataParse.Model.code_inv
 #print axioms StrataParse.Model.crlf_edit_witness
 #print axioms StrataParse.Model.dash_facts
-#print axioms StrataParse.Model.depth_le_cap
-#print axioms StrataParse.Model.depth_witness
-#print axioms StrataParse.Model.depth_wrong_model_fails
 #print axioms StrataParse.Model.dollar_line
 #print axioms StrataParse.Model.dollar_run_prev
 #print axioms StrataParse.Model.dollar_split
@@ -287,7 +284,6 @@ import StrataParse
 #print axioms StrataParse.Model.leaf_corr
 #print axioms StrataParse.Model.leaf_ok
 #print axioms StrataParse.Model.leaf_shape
-#print axioms StrataParse.Model.limit_corr
 #print axioms StrataParse.Model.lineEdit_exact
 #print axioms StrataParse.Model.lineEnd_eq
 #print axioms StrataParse.Model.lineSpans_eq
@@ -349,7 +345,6 @@ import StrataParse
 #print axioms StrataParse.Model.mem_takeWhile
 #print axioms StrataParse.Model.model_gateA
 #print axioms StrataParse.Model.model_reparse_eq_parse
-#print axioms StrataParse.Model.nesting_never_exceeds_the_cap
 #print axioms StrataParse.Model.nesting_wrong_model_fails
 #print axioms StrataParse.Model.nextLineStart_at
 #print axioms StrataParse.Model.next_open
@@ -376,7 +371,6 @@ import StrataParse
 #print axioms StrataParse.Model.ob_ok
 #print axioms StrataParse.Model.ob_shape
 #print axioms StrataParse.Model.openBlocks_close
-#print axioms StrataParse.Model.openBlocks_depth
 #print axioms StrataParse.Model.openBlocks_events_head
 #print axioms StrataParse.Model.openScan_append
 #print axioms StrataParse.Model.openScan_none_iff

@@ -26,3 +26,7 @@ import StrataParse.Cover
 import StrataParse.CoverWrong
 import StrataParse.Life
 import StrataParse.Bottom
+import StrataParse.Flat
+import StrataParse.Cost
+import StrataParse.FlatTheorems
+import StrataParse.FlatWrong

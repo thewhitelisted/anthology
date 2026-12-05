@@ -412,7 +412,7 @@ theorem math_line (st : State) (b : List Char) (hm : st.leaf = .math) (ha : AllM
     step st b =
       if closeScan (!prevNotDollar b (contentStart st b)) (content st b) then ⟨st.containers, .none⟩
       else st := by
-  unfold step stepWith advanceWith
+  unfold step advance
   rw [matchContainers_eq]
   unfold AllMatch at ha
   unfold content
@@ -505,14 +505,14 @@ theorem closeUnmatched_idem (l : Line) : l.closeUnmatched.closeUnmatched = l.clo
   unfold Line.closeUnmatched
   split <;> simp_all
 
-theorem makeRoom_congr {l l' : Line} (h : l.closeUnmatched = l'.closeUnmatched) (cap : Nat)
-    (item : Option ListKind) : l.makeRoom cap item = l'.makeRoom cap item := by
+theorem makeRoom_congr {l l' : Line} (h : l.closeUnmatched = l'.closeUnmatched)
+    (item : Option ListKind) : l.makeRoom item = l'.makeRoom item := by
   unfold Line.makeRoom
   rw [h]
 
-theorem openBlocks_close (cap : Nat) (b : List Char) (l l' : Line) (c : Cur) (o : Bool)
+theorem openBlocks_close (b : List Char) (l l' : Line) (c : Cur) (o : Bool)
     (h : l.closeUnmatched = l'.closeUnmatched) :
-    (openBlocks cap b false l c false false o).1 = (openBlocks cap b false l' c false false o).1 := by
+    (openBlocks b false l c false false o).1 = (openBlocks b false l' c false false o).1 := by
   rw [openBlocks, openBlocks]
   simp only [makeRoom_congr h, h, Bool.false_and, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
   repeat' split
@@ -597,7 +597,7 @@ theorem s8_unmatched_container_ends_math (st : State) (b : List Char) (hm : st.l
     step st b = step ⟨st.containers.take (matchedOf st b), .none⟩ b := by
   have htake := matchContainers_take b st.containers ⟨0, 0, false⟩ 0
   simp only [Nat.sub_zero] at htake
-  unfold step stepWith advanceWith
+  unfold step advance
   rw [matchContainers_eq, show (⟨st.containers.take (matchedOf st b), .none⟩ : State).containers =
     st.containers.take (matchedOf st b) from rfl]
   unfold matchedOf at hlt ⊢
@@ -630,8 +630,8 @@ theorem closeUnmatched_len (l : Line) :
   · simp only [List.length_take]; exact Nat.min_le_right _ _
   · exact Nat.le_refl _
 
-theorem makeRoom_len (cap : Nat) (l : Line) (i : Option ListKind) :
-    (l.makeRoom cap i).1.state.containers.length ≤ l.state.containers.length := by
+theorem makeRoom_len (l : Line) (i : Option ListKind) :
+    (l.makeRoom i).state.containers.length ≤ l.state.containers.length := by
   have := closeUnmatched_len l
   unfold Line.makeRoom
   simp only [setLastEmptyFalse_length]
@@ -640,11 +640,6 @@ theorem makeRoom_len (cap : Nat) (l : Line) (i : Option ListKind) :
     · simp; omega
     · exact this
   · exact this
-
-theorem makeRoom_ok (cap : Nat) (l : Line) (i : Option ListKind) (h : (l.makeRoom cap i).2 = true) :
-    (l.makeRoom cap i).1.state.containers.length < cap := by
-  unfold Line.makeRoom at h ⊢
-  simpa using h
 
 theorem leafStep_containers (b : List Char) (st : State) (c : Cur) :
     (∀ st', leafStep b st c = .inl (some st') → st'.containers = st.containers) ∧
@@ -661,69 +656,5 @@ theorem leafStep_inl {b : List Char} {st st' : State} {c : Cur}
 theorem leafStep_inr {b : List Char} {st st' : State} {c : Cur}
     (h : leafStep b st c = .inr st') : st'.containers = st.containers :=
   (leafStep_containers b st c).2 st' h
-
-theorem makeRoom_len' {cap : Nat} {l l' : Line} {i : Option ListKind} {ok : Bool}
-    (h : l.makeRoom cap i = (l', ok)) : l'.state.containers.length ≤ l.state.containers.length := by
-  have := makeRoom_len cap l i
-  rw [h] at this
-  exact this
-
-theorem makeRoom_ok' {cap : Nat} {l l' : Line} {i : Option ListKind} {ok : Bool}
-    (h : l.makeRoom cap i = (l', ok)) (hok : ok = true) : l'.state.containers.length < cap := by
-  have := makeRoom_ok cap l i (by rw [h]; exact hok)
-  rw [h] at this
-  exact this
-
-theorem openBlocks_depth (cap : Nat) (b : List Char) (lc : Bool) (l : Line) (c : Cur) (ml pt o : Bool)
-    (h : l.state.containers.length ≤ cap) :
-    (openBlocks cap b lc l c ml pt o).1.containers.length ≤ cap := by
-  fun_induction openBlocks cap b lc l c ml pt o
-  case case14 =>
-    rename_i l1 ok hmr hnok fresh lf lev hf r ih
-    have hok := makeRoom_ok' hmr (by simpa using hnok)
-    simp only [r]
-    apply ih
-    simp only [lf, fresh] at hf ⊢
-    split <;> simp_all [Line.push] <;> omega
-  all_goals (try (rename_i ih; apply ih))
-  all_goals (try (have hlen := makeRoom_len' ‹Line.makeRoom _ _ _ = (_, _)›))
-  all_goals (try (have hok := makeRoom_ok' ‹Line.makeRoom _ _ _ = (_, _)› (by simpa using ‹¬(!_) = true›)))
-  all_goals (try (have hm1 := makeRoom_len cap ‹Line› none))
-  all_goals (try (have hm4 := makeRoom_ok cap ‹Line› none))
-  all_goals (try (have hm2 := makeRoom_len cap (Line.closeUnmatched ‹Line›) none))
-  all_goals (try (have hm3 := makeRoom_ok cap (Line.closeUnmatched ‹Line›) none))
-  all_goals (try (have hc := closeUnmatched_len ‹Line›))
-  all_goals (try simp +zetaDelta only [Line.setLeaf, Line.push, List.length_append, List.length_singleton])
-  all_goals (repeat' split)
-  all_goals (try simp only [Line.push, List.length_append, List.length_singleton, Bool.not_eq_true', Bool.not_eq_false] at *)
-  all_goals omega
-
-theorem depth_le_cap (cap : Nat) (st : State) (b : List Char) (h : st.containers.length ≤ cap) :
-    (stepWith cap st b).containers.length ≤ cap := by
-  unfold stepWith advanceWith
-  rw [matchContainers_eq]
-  dsimp only
-  split
-  · rename_i st' heq
-    split at heq
-    · rw [leafStep_inl heq]; exact h
-    · simp at heq
-  · exact h
-  · rename_i st' heq
-    apply openBlocks_depth
-    show st'.containers.length ≤ cap
-    split at heq
-    · rw [leafStep_inr heq]; exact h
-    · simp at heq; subst heq; exact h
-
-theorem nesting_never_exceeds_the_cap (lines : List (List Char)) :
-    (after stepOut State.init lines).containers.length ≤ maxNesting := by
-  suffices ∀ st, st.containers.length ≤ maxNesting → (after stepOut st lines).containers.length ≤ maxNesting from
-    this _ (by simp [State.init, maxNesting])
-  induction lines with
-  | nil => intro st h; exact h
-  | cons l ls ih =>
-    intro st h
-    exact ih _ (depth_le_cap maxNesting st l h)
 
 end StrataParse.Model

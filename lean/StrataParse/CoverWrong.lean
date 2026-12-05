@@ -61,12 +61,11 @@ def closeTop (bug : Bug) (bl : Bld) : Bld :=
       let stop := if bug = .itemKeepsBlank then n.stop
         else max last ((n.children.getLast?.map Tree.stop).getD last)
       attach bug (.mk .item n.start stop n.children) n.lstart rest
-    | .fence => attach bug (.mk .fence n.start n.stop []) n.lstart rest
-    | .indented last =>
-      attach bug (.mk .indented n.start (if bug = .indentedKeepsBlank then n.stop else last) []) n.lstart rest
-    | .math closed => attach bug (.mk (.math closed) n.start n.stop []) n.lstart rest
+    | .fence lines => attach bug (.mk .fence n.start n.stop [] lines) n.lstart rest
+    | .indented last lines _ =>
+      attach bug (.mk .indented n.start (if bug = .indentedKeepsBlank then n.stop else last) [] lines) n.lstart rest
+    | .math closed lines => attach bug (.mk (.math closed) n.start n.stop [] lines) n.lstart rest
     | .html => attach bug (.mk .html n.start n.stop []) n.lstart rest
-    | .limit => attach bug (.mk .limit n.start n.stop []) n.lstart rest
 
 def closeAt (bug : Bug) (le : Nat) (bl : Bld) : Bld :=
   if bug = .paraKeepsBlank ∨ bug = .indentedKeepsBlank then closeTop bug (bl.mapTop fun n => { n with stop := le })
@@ -108,17 +107,20 @@ def apply (bug : Bug) (c : Ctx) (bl : Bld) : Event → Bld
       | _ => attach bug (atxTree bug c p level s e) c.ls bl
     else attach bug (atxTree bug c p level s e) c.ls bl
   | .rule p => attach bug (.mk .rule (c.ls + p) c.le []) c.ls bl
-  | .fence p _ => bl.push c .fence p
-  | .code p q _ => bl.mapTop (codeLine c.le (((c.b.drop p).take (q - p)).all isSpace))
-  | .blank => bl
+  | .fence p _ => bl.push c (.fence []) p
+  | .code p q lo _ =>
+    let ls : LineSpan := ⟨c.ls + p, c.ls + max p q, lo⟩
+    bl.mapTop (codeLine c.le (((c.b.drop p).take (q - p)).all isSpace) ls)
+  | .blank => bl.mapTop (blankCodeLine ⟨c.ls + c.b.length, c.ls + c.b.length, 0⟩)
   | .fenceEnd => closeLine bug c.le bl
   | .htmlEnd => closeLine bug c.le bl
-  | .indented p _ => bl.push c (.indented c.le) p
-  | .math p => bl.push c (.math false) p
-  | .mathLine _ _ => bl
+  | .indented p q lo =>
+    let ls : LineSpan := ⟨c.ls + p, c.ls + max p q, lo⟩
+    bl.push c (.indented c.le [ls] []) p
+  | .math p => bl.push c (.math false []) p
+  | .mathLine p q lo => bl.mapTop (mathLine ⟨c.ls + p, c.ls + max p q, lo⟩)
   | .mathEnd _ => closeLine bug c.le (bl.mapTop closeMath)
   | .html p => bl.push c .html p
-  | .limit p => bl.push c .limit p
 
 def closeAll (bug : Bug) : Nat → Bld → Bld
   | 0, bl => bl
@@ -142,7 +144,7 @@ def L (s : String) : List (List Char) := toLines s.toList
 
 mutual
 def Tree.flat : Tree → List (Tag × Nat × Nat × Nat)
-  | .mk t s e cs => (t, s, e, cs.length) :: flatForest cs
+  | .mk t s e cs _ => (t, s, e, cs.length) :: flatForest cs
 def flatForest : List Tree → List (Tag × Nat × Nat × Nat)
   | [] => []
   | t :: ts => t.flat ++ flatForest ts

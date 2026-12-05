@@ -10,11 +10,10 @@ def nodeAbs (n : Node) : AItem :=
   | .list o => .l o
   | .item _ => .i
   | .para lines => .para (paraDefs lines)
-  | .fence => .fence
-  | .indented _ => .indented
-  | .math _ => .math
+  | .fence _ => .fence
+  | .indented _ _ _ => .indented
+  | .math _ _ => .math
   | .html => .html
-  | .limit => .limit
 
 def stackAbs (bl : Bld) : List AItem := bl.stack.map nodeAbs
 
@@ -116,19 +115,21 @@ theorem apply_abs (c : Ctx) (bl : Bld) (e : Event) :
   | atx p level s e => exact stackAbs_attach _ _ bl
   | rule p => exact stackAbs_attach _ _ bl
   | fence p info => exact stackAbs_push c _ p bl
-  | code p q sh => exact stackAbs_mapTop _ (fun n => by unfold codeLine; split <;> (try split) <;> simp_all [nodeAbs]) bl
-  | blank => rfl
+  | code p q lo sh =>
+    exact stackAbs_mapTop _ (fun n => by unfold codeLine; split <;> (try split) <;> simp_all [nodeAbs]) bl
+  | blank =>
+    exact stackAbs_mapTop _ (fun n => by unfold blankCodeLine; split <;> simp_all [nodeAbs]) bl
   | fenceEnd => exact stackAbs_closeLine _ bl
-  | indented p q => exact stackAbs_push c _ p bl
+  | indented p q lo => exact stackAbs_push c _ p bl
   | math p => exact stackAbs_push c _ p bl
-  | mathLine p q => rfl
+  | mathLine p q lo =>
+    exact stackAbs_mapTop _ (fun n => by unfold mathLine; split <;> simp_all [nodeAbs]) bl
   | mathEnd p =>
     show stackAbs ((bl.mapTop closeMath).closeLine c.le) = _
     rw [stackAbs_closeLine, stackAbs_mapTop _ (fun n => by unfold closeMath; split <;> simp_all [nodeAbs])]
     rfl
   | html p => exact stackAbs_push c _ p bl
   | htmlEnd => exact stackAbs_closeLine _ bl
-  | limit p => exact stackAbs_push c _ p bl
 
 theorem applyAll_abs (c : Ctx) : ∀ (bl : Bld) (evs : List Event),
     stackAbs (bl.applyAll c evs) = absAll c.b (stackAbs bl) evs
