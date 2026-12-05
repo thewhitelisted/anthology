@@ -1,4 +1,3 @@
-use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -6,6 +5,7 @@ use std::path::PathBuf;
 use jiff::civil::Date;
 
 use crate::dates::RepeatRule;
+use crate::registry::overlap::path_key;
 use crate::repeat::{TaskDates, days_between};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +33,7 @@ pub struct Task {
     pub byte_offset: usize,
 }
 
-fn priority_rank(priority: Option<Priority>) -> u8 {
+pub(crate) fn priority_rank(priority: Option<Priority>) -> u8 {
     match priority {
         Some(Priority::High) => 0,
         Some(Priority::Med) => 1,
@@ -42,12 +42,43 @@ fn priority_rank(priority: Option<Priority>) -> u8 {
     }
 }
 
-fn rank_then_location(task: &Task) -> (u8, &[u8], usize) {
-    (
-        priority_rank(task.priority),
-        task.path.as_os_str().as_encoded_bytes(),
-        task.byte_offset,
-    )
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PathOrder {
+    folded: String,
+    raw: Vec<u8>,
+}
+
+impl PathOrder {
+    pub fn of(path: &std::path::Path) -> PathOrder {
+        PathOrder {
+            folded: path_key(&path.to_string_lossy(), false),
+            raw: path.as_os_str().as_encoded_bytes().to_vec(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SectionKind {
+    Overdue,
+    Today,
+    Upcoming,
+    Inbox,
+}
+
+pub fn section_kind(state: TaskState, dates: &TaskDates, today: Date) -> Option<SectionKind> {
+    if state != TaskState::Open {
+        return None;
+    }
+    match dates.due {
+        Some(due) if due < today => return Some(SectionKind::Overdue),
+        Some(due) if due == today => return Some(SectionKind::Today),
+        _ => {}
+    }
+    Some(match dates.placement() {
+        None => SectionKind::Inbox,
+        Some(placement) if placement > today => SectionKind::Upcoming,
+        Some(_) => SectionKind::Today,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,20 +92,20 @@ pub enum Section {
 }
 
 pub fn classify(task: &Task, today: Date) -> Option<Section> {
-    if task.state != TaskState::Open {
-        return None;
-    }
-    if task.dates.due.is_some_and(|due| due < today) {
-        return Some(Section::Overdue);
-    }
-    Some(match task.dates.placement() {
-        None => Section::Inbox,
-        Some(placement) if placement > today => Section::Upcoming(placement),
-        Some(placement) => Section::Today {
-            scheduled_days_ago: NonZeroU32::new(
-                u32::try_from(days_between(placement, today))
-                    .expect("placement is on or before today and within the civil date range"),
-            ),
+    let placement = task.dates.placement();
+    Some(match section_kind(task.state, &task.dates, today)? {
+        SectionKind::Overdue => Section::Overdue,
+        SectionKind::Inbox => Section::Inbox,
+        SectionKind::Upcoming => Section::Upcoming(
+            placement.expect("an Upcoming task is placed by its sched or due date"),
+        ),
+        SectionKind::Today => Section::Today {
+            scheduled_days_ago: placement.filter(|&p| p <= today).and_then(|p| {
+                NonZeroU32::new(
+                    u32::try_from(days_between(p, today))
+                        .expect("placement is on or before today and within the civil date range"),
+                )
+            }),
         },
     })
 }
@@ -116,19 +147,25 @@ pub fn agenda(tasks: &[Task], today: Date) -> Agenda {
             Some(Section::Inbox) => inbox.push(index),
         }
     }
-    overdue.sort_by_key(|&index| (tasks[index].dates.due, rank_then_location(&tasks[index])));
-    today_entries.sort_by_key(|entry| {
-        let (rank, path, offset) = rank_then_location(&tasks[entry.task]);
-        (rank, Reverse(entry.scheduled_days_ago), path, offset)
+    let order: Vec<PathOrder> = tasks.iter().map(|t| PathOrder::of(&t.path)).collect();
+    let tail = |index: usize| (order[index].clone(), tasks[index].byte_offset);
+    let rank = |index: usize| priority_rank(tasks[index].priority);
+    overdue.sort_by_cached_key(|&index| (tasks[index].dates.due, rank(index), tail(index)));
+    today_entries.sort_by_cached_key(|entry| {
+        (
+            rank(entry.task),
+            tasks[entry.task].dates.placement(),
+            tail(entry.task),
+        )
     });
-    inbox.sort_by_key(|&index| rank_then_location(&tasks[index]));
+    inbox.sort_by_cached_key(|&index| (rank(index), tail(index)));
     Agenda {
         overdue,
         today: today_entries,
         upcoming: upcoming
             .into_iter()
             .map(|(date, mut day)| {
-                day.sort_by_key(|&index| rank_then_location(&tasks[index]));
+                day.sort_by_cached_key(|&index| (rank(index), tail(index)));
                 UpcomingDay { date, tasks: day }
             })
             .collect(),
