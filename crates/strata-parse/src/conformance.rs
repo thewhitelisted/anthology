@@ -149,7 +149,11 @@ fn comrak_skeleton<'a>(
             }
             let children = comrak_skeleton(text, lines, child, &inner);
             let end = if matches!(shape, Shape::List(_) | Shape::Item) {
-                let floor = children.iter().map(|c| c.1).max().unwrap_or(0);
+                let floor = children
+                    .iter()
+                    .map(|c| crate::differential::child_floor(text, c.1, outer))
+                    .max()
+                    .unwrap_or(0);
                 let trimmed = crate::differential::trimmed_end(text, start, end, outer, floor);
                 if let Err(broken) = crate::differential::check_trimmed_end(
                     text, start, end, trimmed, outer, floor,

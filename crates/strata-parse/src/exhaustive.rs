@@ -326,6 +326,7 @@ const TRIAGED: &[(&str, Expect, Expect)] = &[
         Expect::Diverge("span ends"),
         Expect::Agree,
     ),
+    ("* </a>\n   \n", Expect::Diverge("span ends"), Expect::Agree),
     (
         "---[b]:\n- - [b]:\n===\n",
         Expect::Diverge("lazy setext-like"),
