@@ -27,14 +27,23 @@ pub struct ModelFs {
     pub located: Option<BTreeMap<u64, PathBuf>>,
     pub racy: bool,
     pub no_real_path: bool,
+    pub case_sensitive: bool,
 }
 
 impl ModelFs {
+    fn key(&self, rel: &Path) -> String {
+        if self.case_sensitive {
+            rel.to_string_lossy().nfc().collect()
+        } else {
+            fold(rel)
+        }
+    }
+
     pub fn find(&self, rel: &Path) -> Option<(PathBuf, Meta)> {
-        let key = fold(rel);
+        let key = self.key(rel);
         self.entries
             .iter()
-            .find(|(p, _)| fold(p) == key)
+            .find(|(p, _)| self.key(p) == key)
             .map(|(p, m)| (p.clone(), *m))
     }
 
@@ -107,7 +116,7 @@ impl Volume for &ModelFs {
     }
 
     fn fold(&self, rel: &Path) -> String {
-        fold(rel)
+        self.key(rel)
     }
 }
 

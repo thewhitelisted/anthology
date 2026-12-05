@@ -1168,6 +1168,65 @@ mod spelling {
         }
     }
 
+    fn sorted_paths<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> Vec<String> {
+        let mut out: Vec<String> = paths.map(|p| p.display().to_string()).collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn the_shadow_index_offers_only_caseless_spellings_and_their_subtrees() {
+        let mut shadow = shadow_of(&[
+            ("A.md", file(1)),
+            ("a.md", file(2)),
+            ("b.md", file(3)),
+            ("D", dir(4)),
+            ("D/x.md", file(5)),
+            ("d", dir(6)),
+            ("d/y.md", file(7)),
+            ("Dx.md", file(8)),
+            ("D-1", file(9)),
+            ("Caf\u{e9}", dir(10)),
+            ("Caf\u{e9}/z.md", file(11)),
+        ]);
+        assert_eq!(
+            sorted_paths(shadow.caseless_spellings(Path::new("a.MD"))),
+            ["A.md", "a.md"]
+        );
+        assert_eq!(
+            sorted_paths(shadow.caseless_under(Path::new("d"))),
+            ["D", "D/x.md", "d", "d/y.md"]
+        );
+        assert_eq!(
+            sorted_paths(shadow.caseless_under(Path::new("CAFE\u{301}"))),
+            ["Caf\u{e9}", "Caf\u{e9}/z.md"]
+        );
+        assert_eq!(
+            sorted_paths(shadow.caseless_under(Path::new("D/X.md"))),
+            ["D/x.md"]
+        );
+        shadow.remove(Path::new("A.md"));
+        assert_eq!(
+            sorted_paths(shadow.caseless_spellings(Path::new("A.md"))),
+            ["a.md"]
+        );
+        shadow.remove(Path::new("a.md"));
+        assert_eq!(
+            sorted_paths(shadow.caseless_spellings(Path::new("a.md"))),
+            Vec::<String>::new()
+        );
+        shadow.insert(PathBuf::from("b.md"), file(12));
+        assert_eq!(
+            sorted_paths(shadow.caseless_spellings(Path::new("B.md"))),
+            ["b.md"]
+        );
+        assert!(sorted_paths(shadow.paths_with(3)).is_empty());
+        assert_eq!(sorted_paths(shadow.paths_with(12)), ["b.md"]);
+        shadow.remove(Path::new("b.md"));
+        assert!(sorted_paths(shadow.paths_with(12)).is_empty());
+        assert!(sorted_paths(shadow.caseless_under(Path::new("e"))).is_empty());
+    }
+
     #[test]
     fn a_folder_touched_or_rescanned_under_another_spelling_settles_the_entries_inside() {
         for root in ["A", "a"] {
@@ -1180,12 +1239,58 @@ mod spelling {
             ];
             for batch in walks {
                 let mut shadow = shadow_of(&[("a", dir(5)), ("a/b.md", file(1))]);
-                let disk = fs_of(&[("a", dir(5)), ("a/b.md", Meta { size: 2, ..file(1) })]);
+                let disk = fs_of(&[
+                    ("a", dir(5)),
+                    ("a/b.md", Meta { size: 2, ..file(1) }),
+                    ("a/n.md", file(2)),
+                ]);
                 let events = sorted_events(&run(&mut shadow, &batch, &disk));
-                assert_eq!(events, ["changed a/b.md file"], "{batch:?}");
+                assert_eq!(
+                    events,
+                    ["changed a/b.md file", "created a/n.md file"],
+                    "{batch:?}"
+                );
                 assert_eq!(shadow_map(&shadow), visible(&disk), "{batch:?}");
             }
         }
+    }
+
+    #[test]
+    fn on_a_case_sensitive_volume_another_case_is_another_folder() {
+        let entries = |stamp: u64| {
+            [
+                ("a", dir(5)),
+                ("a/b.md", file(1)),
+                ("A", dir(6)),
+                (
+                    "A/c.md",
+                    Meta {
+                        size: stamp,
+                        ..file(2)
+                    },
+                ),
+                ("A.md", file(3)),
+            ]
+        };
+        let mut disk = fs_of(&entries(2));
+        disk.case_sensitive = true;
+        for root in ["a", "a/b.md"] {
+            let mut shadow = shadow_of(&entries(1));
+            let quiet = Touched {
+                paths: [PathBuf::from(root)].into(),
+                rescan: [PathBuf::from(root)].into(),
+            };
+            assert!(run(&mut shadow, &quiet, &disk).events.is_empty(), "{root}");
+            assert_eq!(
+                shadow.get(Path::new("A/c.md")).map(|m| m.size),
+                Some(1),
+                "{root}"
+            );
+        }
+        let mut shadow = shadow_of(&entries(1));
+        let events = sorted_events(&run(&mut shadow, &touched(&["A"]), &disk));
+        assert_eq!(events, ["changed A/c.md file"]);
+        assert_eq!(shadow_map(&shadow), visible(&disk));
     }
 
     #[test]
