@@ -11,9 +11,15 @@ pub enum Observed {
     Unreadable(io::ErrorKind),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fail {
+    Absent,
+    Unreadable(io::ErrorKind),
+}
+
 pub trait FsView {
     fn observe(&self, rel: &Path) -> Observed;
-    fn list(&self, dir: &Path) -> Result<Vec<(PathBuf, Meta)>, io::ErrorKind>;
+    fn list(&self, dir: &Path) -> Result<Vec<(PathBuf, Meta)>, Fail>;
     fn locate(&self, ino: u64) -> Option<PathBuf>;
     fn fold(&self, rel: &Path) -> String;
 
@@ -113,11 +119,17 @@ impl<F: FsView> Disk<'_, F> {
                     }
                 }
             }
-            Err(kind) => {
-                self.unreadable.insert(dir.to_path_buf(), kind);
-                self.opaque.insert(dir.to_path_buf());
+            Err(Fail::Absent) if !dir.as_os_str().is_empty() => {
+                self.seen.insert(dir.to_path_buf(), None);
             }
+            Err(Fail::Absent) => self.seal(dir, io::ErrorKind::NotFound),
+            Err(Fail::Unreadable(kind)) => self.seal(dir, kind),
         }
+    }
+
+    fn seal(&mut self, dir: &Path, kind: io::ErrorKind) {
+        self.unreadable.insert(dir.to_path_buf(), kind);
+        self.opaque.insert(dir.to_path_buf());
     }
 
     fn locate(&mut self, ino: u64) -> Option<PathBuf> {

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use proptest::prelude::*;
 use serde_json::Value;
 use strata_vault::watcher::{
-    FsView, Item, Kind, Meta, Observed, Shadow, Touched, WatchBatch, WatchEvent, is_hidden,
+    Fail, FsView, Item, Kind, Meta, Observed, Shadow, Touched, WatchBatch, WatchEvent, is_hidden,
     is_ignored, is_vault_relative, normalise, walk_roots,
 };
 
@@ -14,8 +14,9 @@ use strata_vault::watcher::{
 mod model_fs;
 
 use model_fs::{ModelFs, fold};
+use strata_vault::watcher::Recorder;
 use strata_vault::watcher::WatchError;
-use strata_vault::watcher::disk::Spelled;
+use strata_vault::watcher::disk::{Spelled, Volume};
 use unicode_normalization::UnicodeNormalization;
 
 fn render(event: &WatchEvent) -> String {
@@ -1009,9 +1010,9 @@ mod cases {
                     self.0.observe(rel)
                 }
             }
-            fn list(&self, dir: &Path) -> Result<Vec<(PathBuf, Meta)>, io::ErrorKind> {
+            fn list(&self, dir: &Path) -> Result<Vec<(PathBuf, Meta)>, Fail> {
                 if dir == Path::new("d") {
-                    Err(io::ErrorKind::PermissionDenied)
+                    Err(Fail::Unreadable(io::ErrorKind::PermissionDenied))
                 } else {
                     self.0.list(dir)
                 }
@@ -1363,7 +1364,7 @@ mod spelling {
                 meta: file(1)
             }
         );
-        assert_eq!(disk.list(Path::new("D")), Err(io::ErrorKind::NotFound));
+        assert_eq!(disk.list(Path::new("D")), Err(Fail::Absent));
         assert_eq!(
             disk.list(Path::new("d")),
             Ok(vec![(PathBuf::from("d/x.md"), file(1))])
@@ -1463,7 +1464,7 @@ mod spelling {
         for gone in ["a.md", "A.md", "d", "D", "d/x.md", "D/x.md"] {
             assert_eq!(disk.observe(Path::new(gone)), Observed::Absent, "{gone}");
         }
-        assert_eq!(disk.list(Path::new("d")), Err(io::ErrorKind::NotFound));
+        assert_eq!(disk.list(Path::new("d")), Err(Fail::Absent));
         assert_eq!(disk.list(Path::new("")), Ok(vec![]));
         disk.located = Some([(1, PathBuf::from("a.md"))].into());
         assert_eq!(disk.locate(1), None);
@@ -1485,7 +1486,6 @@ mod spelling {
     #[test]
     fn a_folder_that_vanishes_before_it_is_listed_is_absent() {
         use std::ffi::OsString;
-        use strata_vault::watcher::disk::{Fail, Volume};
         struct Gone(ModelFs);
         impl Volume for Gone {
             fn lstat(&self, rel: &Path) -> Result<Meta, Fail> {
@@ -1497,9 +1497,6 @@ mod spelling {
                 } else {
                     Err(Fail::Absent)
                 }
-            }
-            fn read_dir(&self, dir: &Path) -> Result<Vec<(OsString, Meta)>, Fail> {
-                self.0.read_dir(dir)
             }
             fn by_ino(&self, ino: u64) -> Option<PathBuf> {
                 self.0.by_ino(ino)
@@ -1516,7 +1513,8 @@ mod spelling {
         let pass = Spelled::new(&gone);
         assert_eq!(pass.observe(Path::new("d/e/x.md")), Observed::Absent);
         assert_eq!(pass.observe(Path::new("d/e")), Observed::Absent);
-        assert_eq!(pass.list(Path::new("d/e")), Err(io::ErrorKind::NotFound));
+        assert_eq!(pass.list(Path::new("d/e")), Err(Fail::Absent));
+        assert_eq!(pass.list(Path::new("d")), Err(Fail::Absent));
         assert_eq!(
             pass.observe(Path::new("d")),
             Observed::Present {
@@ -1593,6 +1591,157 @@ mod spelling {
         );
     }
 
+    struct Vanishing {
+        fs: ModelFs,
+        gone: PathBuf,
+    }
+
+    impl Volume for Vanishing {
+        fn lstat(&self, rel: &Path) -> Result<Meta, Fail> {
+            self.fs.lstat(rel)
+        }
+        fn names(&self, dir: &Path) -> Result<Vec<std::ffi::OsString>, Fail> {
+            if dir == self.gone {
+                Err(Fail::Absent)
+            } else {
+                self.fs.names(dir)
+            }
+        }
+        fn by_ino(&self, ino: u64) -> Option<PathBuf> {
+            self.fs.by_ino(ino)
+        }
+        fn fold(&self, rel: &Path) -> String {
+            Volume::fold(&self.fs, rel)
+        }
+    }
+
+    #[test]
+    fn a_vault_root_that_cannot_be_listed_keeps_the_shadow() {
+        let entries = [("d", dir(5)), ("d/x.md", file(3))];
+        let vanishing = Vanishing {
+            fs: fs_of(&entries),
+            gone: PathBuf::new(),
+        };
+        let mut shadow = shadow_of(&entries);
+        let seen = normalise(&mut shadow, &rescan(), &Spelled::new(&vanishing));
+        assert_eq!(seen.events, []);
+        assert_eq!(seen.unreadable, [(PathBuf::new(), io::ErrorKind::NotFound)]);
+        assert_eq!(shadow, shadow_of(&entries));
+    }
+
+    #[test]
+    fn an_own_write_under_another_spelling_is_recorded_under_the_listed_spelling() {
+        let disk = fs_of(&[(".H.md", file(3)), ("d", dir(5)), ("d/a.md", file(6))]);
+        let mut shadow = shadow_of(&[
+            ("x.md", file(3)),
+            (".H.md", file(4)),
+            ("d", dir(5)),
+            ("d/a.md", file(6)),
+        ]);
+        let pass = Spelled::new(&disk);
+        let mut own = Recorder::new(&mut shadow, &pass);
+        own.renamed(Path::new("x.md"), Path::new(".h.md"))
+            .expect("recorded under .H.md");
+        own.wrote(Path::new("D/A.md"))
+            .expect("recorded under d/a.md");
+        assert_eq!(
+            shadow,
+            shadow_of(&[(".H.md", file(3)), ("d", dir(5)), ("d/a.md", file(6))])
+        );
+        let batch = normalise(
+            &mut shadow,
+            &touched(&["x.md", ".h.md", ".H.md", "D/A.md"]),
+            &Spelled::new(&disk),
+        );
+        assert_eq!(batch.events, []);
+
+        let disk = fs_of(&[("H", dir(5)), ("H/a.md", file(6))]);
+        let mut shadow = shadow_of(&[("d1", dir(5)), ("d1/a.md", file(6)), ("H", dir(7))]);
+        Recorder::new(&mut shadow, &Spelled::new(&disk))
+            .renamed(Path::new("d1"), Path::new("h"))
+            .expect("recorded under H");
+        assert_eq!(shadow, shadow_of(&[("H", dir(5)), ("H/a.md", file(6))]));
+
+        let disk = fs_of(&[
+            (".git", dir(5)),
+            (".git/config", file(6)),
+            ("a.md", file(7)),
+        ]);
+        let mut shadow = shadow_of(&[("a.md", file(7))]);
+        let pass = Spelled::new(&disk);
+        let mut own = Recorder::new(&mut shadow, &pass);
+        for spelled in [".GIT/config", ".Git/config"] {
+            assert!(
+                matches!(
+                    own.wrote(Path::new(spelled)),
+                    Err(WatchError::NotInVault(p)) if p == Path::new(".git/config")
+                ),
+                "{spelled}"
+            );
+            assert!(
+                matches!(
+                    own.renamed(Path::new("a.md"), Path::new(spelled)),
+                    Err(WatchError::NotInVault(p)) if p == Path::new(".git/config")
+                ),
+                "{spelled}"
+            );
+        }
+        assert_eq!(shadow, shadow_of(&[("a.md", file(7))]));
+    }
+
+    #[test]
+    fn a_folder_that_vanishes_between_lstat_and_its_listing_is_gone_not_unreadable() {
+        let entries = [("d", dir(5)), ("d/x.md", file(3))];
+        let vanishing = Vanishing {
+            fs: fs_of(&entries),
+            gone: PathBuf::from("d"),
+        };
+        for batch in [
+            touched(&["d"]),
+            touched(&["d/x.md"]),
+            touched(&["D"]),
+            rescan(),
+        ] {
+            let mut shadow = Shadow::new();
+            let seen = normalise(&mut shadow, &batch, &Spelled::new(&vanishing));
+            assert!(seen.unreadable.is_empty(), "{batch:?} {seen:?}");
+            assert_eq!(seen.events, [], "{batch:?}");
+            assert_eq!(shadow, Shadow::new(), "{batch:?}");
+        }
+        for batch in [touched(&["d"]), touched(&["D"]), rescan()] {
+            let mut shadow = shadow_of(&entries);
+            let seen = normalise(&mut shadow, &batch, &Spelled::new(&vanishing));
+            assert!(seen.unreadable.is_empty(), "{batch:?} {seen:?}");
+            assert_eq!(
+                sorted_events(&seen),
+                ["removed d dir", "removed d/x.md file"],
+                "{batch:?}"
+            );
+            assert_eq!(shadow, Shadow::new(), "{batch:?}");
+        }
+        let mut shadow = shadow_of(&entries);
+        let seen = normalise(
+            &mut shadow,
+            &touched(&["d/x.md"]),
+            &Spelled::new(&vanishing),
+        );
+        assert!(seen.unreadable.is_empty(), "{seen:?}");
+        assert_eq!(sorted_events(&seen), ["removed d/x.md file"]);
+        assert_eq!(shadow, shadow_of(&[("d", dir(5))]));
+    }
+
+    #[test]
+    fn a_folder_walked_after_its_names_were_needed_is_listed_once() {
+        let disk = fs_of(&[("d", dir(6)), ("d/x.md", file(3)), ("d/y.md", file(4))]);
+        let mut shadow = shadow_of(&[("d", dir(5)), ("d/x.md", file(3))]);
+        let batch = normalise(&mut shadow, &touched(&["d/x.md"]), &Spelled::new(&disk));
+        assert_eq!(
+            sorted_events(&batch),
+            ["changed d dir", "created d/y.md file"]
+        );
+        assert_eq!(*disk.listings.borrow(), listed_once(&["", "d"]));
+    }
+
     #[test]
     fn an_unreadable_folder_does_not_pull_its_old_subtree_into_scope() {
         struct Sealed;
@@ -1617,8 +1766,8 @@ mod spelling {
                     _ => Observed::Absent,
                 }
             }
-            fn list(&self, _dir: &Path) -> Result<Vec<(PathBuf, Meta)>, io::ErrorKind> {
-                Err(io::ErrorKind::PermissionDenied)
+            fn list(&self, _dir: &Path) -> Result<Vec<(PathBuf, Meta)>, Fail> {
+                Err(Fail::Unreadable(io::ErrorKind::PermissionDenied))
             }
             fn locate(&self, ino: u64) -> Option<PathBuf> {
                 (ino == 5).then(|| PathBuf::from("Y/f"))

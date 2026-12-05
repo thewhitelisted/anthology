@@ -7,10 +7,10 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use notify::event::{EventKind, Flag};
-use strata_vault::watcher::disk::{DiskView, Fail, Volume};
+use strata_vault::watcher::disk::{DiskView, Volume};
 use strata_vault::watcher::run::{Raw, classify};
 use strata_vault::watcher::{
-    FsView, Kind, Observed, Shadow, Touched, WatchError, WatchEvent, WatchMessage, Watcher,
+    Fail, FsView, Kind, Observed, Shadow, Touched, WatchError, WatchEvent, WatchMessage, Watcher,
     normalise,
 };
 
@@ -477,6 +477,29 @@ fn own_rename_over_a_link_and_own_removal_of_a_link_refresh_the_other_links() {
 }
 
 #[test]
+fn own_rename_onto_another_spelling_of_a_note_on_apfs_is_silent() {
+    let dir = scratch();
+    fs::write(dir.path().join("x.md"), "x").expect("note");
+    fs::write(dir.path().join(".H.md"), "h").expect("occupant");
+    fs::create_dir(dir.path().join("d")).expect("folder");
+    fs::write(dir.path().join("d/a.md"), "a").expect("nested note");
+    let (watcher, rx) = Watcher::start(dir.path()).expect("watch");
+    let root = watcher.root().to_path_buf();
+    {
+        let mut own = watcher.own_writes().expect("lock");
+        fs::rename(root.join("x.md"), root.join(".h.md")).expect("own rename over .H.md");
+        assert_eq!(listing(&root), [".H.md".to_owned(), "d".to_owned()].into());
+        own.renamed(Path::new("x.md"), Path::new(".h.md"))
+            .expect("record own rename");
+        fs::write(root.join("d/a.md"), "a, saved by Strata").expect("own write");
+        own.wrote(Path::new("D/A.md")).expect("record own write");
+    }
+    assert_eq!(shadow_paths(&watcher), [".H.md", "d", "d/a.md"]);
+    assert_shadow_is_current(&watcher, "an own rename onto another spelling");
+    assert_only_marker_follows(&rx, &root, "own rename onto another spelling");
+}
+
+#[test]
 fn own_writes_must_name_an_existing_vault_path() {
     let dir = scratch();
     fs::write(dir.path().join("a.md"), "one").expect("seed");
@@ -490,9 +513,10 @@ fn own_writes_must_name_an_existing_vault_path() {
         own.renamed(Path::new("a.md"), Path::new("missing.md")),
         Err(WatchError::Io { .. })
     ));
-    let not_found = |r: Result<(), WatchError>| matches!(r, Err(WatchError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound);
-    assert!(not_found(own.wrote(Path::new("A.md"))));
-    assert!(not_found(own.renamed(Path::new("a.md"), Path::new("A.md"))));
+    own.wrote(Path::new("A.md"))
+        .expect("another spelling of a.md is recorded as a.md");
+    own.renamed(Path::new("a.md"), Path::new("A.md"))
+        .expect("a rename onto another spelling of itself is recorded as a.md");
     for outside in ["../outside.md", ".git/config", ""] {
         assert!(matches!(
             own.renamed(Path::new("a.md"), Path::new(outside)),
@@ -601,10 +625,7 @@ fn case_only_folder_rename_seen_only_under_the_old_spelling_is_a_rename() {
             .collect::<Vec<_>>(),
         ["d", "d/x.md"]
     );
-    assert_eq!(
-        view.pass().list(Path::new("D")),
-        Err(std::io::ErrorKind::NotFound)
-    );
+    assert_eq!(view.pass().list(Path::new("D")), Err(Fail::Absent));
 }
 
 #[test]
@@ -717,17 +738,14 @@ fn the_host_resolves_no_path_through_a_symlink() {
     let host = view.host();
     assert_eq!(host.names(Path::new("d")), Ok(vec!["x.md".into()]));
     assert_eq!(host.names(Path::new("into")), Err(Fail::Absent));
-    assert_eq!(host.read_dir(Path::new("into")), Err(Fail::Absent));
+    assert_eq!(view.pass().list(Path::new("into")), Err(Fail::Absent));
     assert_eq!(host.names(Path::new("out")), Err(Fail::Absent));
     assert_eq!(host.lstat(Path::new("into/x.md")), Err(Fail::Absent));
     assert_eq!(
         host.lstat(Path::new("link")).map(|m| m.kind),
         Ok(Kind::Symlink)
     );
-    assert_eq!(
-        view.pass().list(Path::new("out")),
-        Err(std::io::ErrorKind::NotFound)
-    );
+    assert_eq!(view.pass().list(Path::new("out")), Err(Fail::Absent));
     assert_eq!(
         view.pass().observe(Path::new("into/x.md")),
         Observed::Absent
@@ -1161,10 +1179,7 @@ fn a_folder_renamed_over_another_spelling_of_an_empty_folder_on_apfs_keeps_the_s
             view.pass().list(Path::new("H")),
             Ok(vec![(PathBuf::from("H/a.md"), note)])
         );
-        assert_eq!(
-            view.pass().list(Path::new("h")),
-            Err(std::io::ErrorKind::NotFound)
-        );
+        assert_eq!(view.pass().list(Path::new("h")), Err(Fail::Absent));
         assert_eq!(
             view.pass().observe(Path::new("h/a.md")),
             Observed::Present {

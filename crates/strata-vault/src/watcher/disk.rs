@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use rustix::fs::{AtFlags, CWD, Dir, FileType, Stat, statat};
 
-use super::normalise::{FsView, Observed};
+use super::normalise::{Fail, FsView, Observed};
 use super::{Kind, Meta, WatchError};
 use crate::registry::overlap::path_key;
 use crate::registry::system::{SystemVolume, Volume as _};
@@ -19,25 +19,9 @@ const AT_SYMLINK_NOFOLLOW_ANY: u32 = 0x0800;
 const DIR_FLAGS: i32 = libc::O_EVTONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW_ANY;
 const VOLFS_FLAGS: i32 = libc::O_EVTONLY | libc::O_SYMLINK | libc::O_NONBLOCK | libc::O_CLOEXEC;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Fail {
-    Absent,
-    Unreadable(io::ErrorKind),
-}
-
-impl Fail {
-    fn kind(self) -> io::ErrorKind {
-        match self {
-            Fail::Absent => io::ErrorKind::NotFound,
-            Fail::Unreadable(kind) => kind,
-        }
-    }
-}
-
 pub trait Volume {
     fn lstat(&self, rel: &Path) -> Result<Meta, Fail>;
     fn names(&self, dir: &Path) -> Result<Vec<OsString>, Fail>;
-    fn read_dir(&self, dir: &Path) -> Result<Vec<(OsString, Meta)>, Fail>;
     fn by_ino(&self, ino: u64) -> Option<PathBuf>;
     fn fold(&self, rel: &Path) -> String;
 }
@@ -62,12 +46,11 @@ impl<'a, V: Volume> Spelled<'a, V> {
         }
     }
 
-    fn remember(
-        &self,
-        dir: &Path,
-        names: Result<Vec<OsString>, Fail>,
-    ) -> Result<Rc<Listing>, Fail> {
-        let listing = names.map(|names| {
+    fn listing(&self, dir: &Path) -> Result<Rc<Listing>, Fail> {
+        if let Some(known) = self.listings.borrow().get(dir) {
+            return known.clone();
+        }
+        let listing = self.volume.names(dir).map(|names| {
             let mut folded: HashMap<String, Vec<OsString>> = HashMap::new();
             for name in &names {
                 folded
@@ -84,13 +67,6 @@ impl<'a, V: Volume> Spelled<'a, V> {
             .borrow_mut()
             .insert(dir.to_path_buf(), listing.clone());
         listing
-    }
-
-    fn listing(&self, dir: &Path) -> Result<Rc<Listing>, Fail> {
-        if let Some(known) = self.listings.borrow().get(dir) {
-            return known.clone();
-        }
-        self.remember(dir, self.volume.names(dir))
     }
 
     fn exact(&self, rel: &Path) -> Result<PathBuf, Fail> {
@@ -128,17 +104,20 @@ impl<V: Volume> FsView for Spelled<'_, V> {
         }
     }
 
-    fn list(&self, dir: &Path) -> Result<Vec<(PathBuf, Meta)>, io::ErrorKind> {
-        if self.exact(dir).map_err(Fail::kind)? != dir {
-            return Err(io::ErrorKind::NotFound);
+    fn list(&self, dir: &Path) -> Result<Vec<(PathBuf, Meta)>, Fail> {
+        if self.exact(dir)? != dir {
+            return Err(Fail::Absent);
         }
-        let entries = self.volume.read_dir(dir).map_err(Fail::kind)?;
-        let names = entries.iter().map(|(name, _)| name.clone()).collect();
-        self.remember(dir, Ok(names)).map_err(Fail::kind)?;
-        Ok(entries
-            .into_iter()
-            .map(|(name, meta)| (dir.join(name), meta))
-            .collect())
+        let mut entries = Vec::new();
+        for name in &self.listing(dir)?.names {
+            let path = dir.join(name);
+            match self.volume.lstat(&path) {
+                Ok(meta) => entries.push((path, meta)),
+                Err(Fail::Absent) => {}
+                Err(unreadable @ Fail::Unreadable(_)) => return Err(unreadable),
+            }
+        }
+        Ok(entries)
     }
 
     fn fold(&self, rel: &Path) -> String {
@@ -209,19 +188,6 @@ impl Host {
             .ok()
             .map(Path::to_path_buf)
     }
-
-    fn entries(&self, dir: &Path) -> Result<(File, Vec<OsString>), Fail> {
-        let file = open(&self.root.join(dir), DIR_FLAGS).map_err(|e| fail(&e))?;
-        let mut names = Vec::new();
-        for entry in Dir::read_from(&file).map_err(unreadable)? {
-            let entry = entry.map_err(unreadable)?;
-            let name = entry.file_name().to_bytes();
-            if name != b"." && name != b".." {
-                names.push(OsStr::from_bytes(name).to_os_string());
-            }
-        }
-        Ok((file, names))
-    }
 }
 
 impl Volume for Host {
@@ -234,23 +200,16 @@ impl Volume for Host {
     }
 
     fn names(&self, dir: &Path) -> Result<Vec<OsString>, Fail> {
-        Ok(self.entries(dir)?.1)
-    }
-
-    fn read_dir(&self, dir: &Path) -> Result<Vec<(OsString, Meta)>, Fail> {
-        let (file, names) = self.entries(dir)?;
-        let mut out = Vec::new();
-        for name in names {
-            let stat = match statat(&file, name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(stat) => stat,
-                Err(rustix::io::Errno::NOENT) => continue,
-                Err(error) => return Err(unreadable(error)),
-            };
-            if let Some(meta) = meta_of(&stat) {
-                out.push((name, meta));
+        let file = open(&self.root.join(dir), DIR_FLAGS).map_err(|e| fail(&e))?;
+        let mut names = Vec::new();
+        for entry in Dir::read_from(&file).map_err(unreadable)? {
+            let entry = entry.map_err(unreadable)?;
+            let name = entry.file_name().to_bytes();
+            if name != b"." && name != b".." {
+                names.push(OsStr::from_bytes(name).to_os_string());
             }
         }
-        Ok(out)
+        Ok(names)
     }
 
     fn by_ino(&self, ino: u64) -> Option<PathBuf> {

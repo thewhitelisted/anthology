@@ -78,20 +78,42 @@ fn checked(rel: &Path) -> Result<&Path, WatchError> {
 
 impl OwnWrites<'_> {
     pub fn wrote(&mut self, rel: &Path) -> Result<(), WatchError> {
-        let rel = checked(rel)?;
-        let meta = self.current(rel)?;
-        let before = self.shadow.get(rel).map(|m| m.ino);
-        self.shadow.insert(rel.to_path_buf(), meta);
+        Recorder::new(&mut self.shadow, &self.view.pass()).wrote(rel)
+    }
+
+    pub fn renamed(&mut self, from: &Path, to: &Path) -> Result<(), WatchError> {
+        Recorder::new(&mut self.shadow, &self.view.pass()).renamed(from, to)
+    }
+
+    pub fn removed(&mut self, rel: &Path) -> Result<(), WatchError> {
+        Recorder::new(&mut self.shadow, &self.view.pass()).removed(rel)
+    }
+}
+
+pub struct Recorder<'a, F> {
+    shadow: &'a mut Shadow,
+    fs: &'a F,
+}
+
+impl<'a, F: FsView> Recorder<'a, F> {
+    pub fn new(shadow: &'a mut Shadow, fs: &'a F) -> Recorder<'a, F> {
+        Recorder { shadow, fs }
+    }
+
+    pub fn wrote(&mut self, rel: &Path) -> Result<(), WatchError> {
+        let (rel, meta) = self.current(rel)?;
+        let before = self.shadow.get(&rel).map(|m| m.ino);
+        self.shadow.insert(rel, meta);
         self.refresh_links(before.into_iter().chain([meta.ino]));
         Ok(())
     }
 
     pub fn renamed(&mut self, from: &Path, to: &Path) -> Result<(), WatchError> {
-        let (from, to) = (checked(from)?, checked(to)?);
-        let meta = self.current(to)?;
-        let displaced: Vec<u64> = self.inos_under(to);
-        self.shadow.move_tree(from, to);
-        self.shadow.insert(to.to_path_buf(), meta);
+        let from = checked(from)?;
+        let (to, meta) = self.current(to)?;
+        let displaced: Vec<u64> = self.inos_under(&to);
+        self.shadow.move_tree(from, &to);
+        self.shadow.insert(to, meta);
         self.refresh_links(displaced.into_iter().chain([meta.ino]));
         Ok(())
     }
@@ -104,10 +126,13 @@ impl OwnWrites<'_> {
         Ok(())
     }
 
-    fn current(&self, rel: &Path) -> Result<Meta, WatchError> {
-        let source = match self.view.pass().observe(rel) {
-            Observed::Present { exact, meta } if exact == rel => return Ok(meta),
-            Observed::Present { .. } | Observed::Absent => io::ErrorKind::NotFound.into(),
+    fn current(&self, rel: &Path) -> Result<(PathBuf, Meta), WatchError> {
+        let source = match self.fs.observe(checked(rel)?) {
+            Observed::Present { exact, meta } => {
+                checked(&exact)?;
+                return Ok((exact, meta));
+            }
+            Observed::Absent => io::ErrorKind::NotFound.into(),
             Observed::Unreadable(kind) => kind.into(),
         };
         Err(WatchError::Io {
@@ -124,11 +149,10 @@ impl OwnWrites<'_> {
     }
 
     fn refresh_links(&mut self, inos: impl IntoIterator<Item = u64>) {
-        let pass = self.view.pass();
         for ino in inos {
             let links: Vec<PathBuf> = self.shadow.paths_with(ino).cloned().collect();
             for link in links {
-                if let Observed::Present { exact, meta } = pass.observe(&link)
+                if let Observed::Present { exact, meta } = self.fs.observe(&link)
                     && exact == link
                 {
                     self.shadow.insert(link, meta);

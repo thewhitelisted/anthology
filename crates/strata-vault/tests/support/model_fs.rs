@@ -1,11 +1,10 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::io;
 use std::path::{Path, PathBuf};
 
-use strata_vault::watcher::disk::{Fail, Spelled, Volume};
-use strata_vault::watcher::{FsView, Kind, Meta, Observed};
+use strata_vault::watcher::disk::{Spelled, Volume};
+use strata_vault::watcher::{Fail, FsView, Kind, Meta, Observed};
 use unicode_normalization::UnicodeNormalization;
 
 pub fn fold_name(name: &str) -> String {
@@ -64,7 +63,7 @@ impl ModelFs {
         }
     }
 
-    fn children(&self, dir: &Path) -> Result<Vec<(OsString, Meta)>, Fail> {
+    fn children(&self, dir: &Path) -> Result<Vec<OsString>, Fail> {
         let exact = if dir.as_os_str().is_empty() {
             PathBuf::new()
         } else {
@@ -78,7 +77,7 @@ impl ModelFs {
             .entries
             .iter()
             .filter(|(p, _)| p.parent() == Some(exact.as_path()) && !self.unlisted.contains(*p))
-            .filter_map(|(p, m)| Some((p.file_name()?.to_os_string(), *m)))
+            .filter_map(|(p, _)| Some(p.file_name()?.to_os_string()))
             .collect())
     }
 }
@@ -89,10 +88,6 @@ impl Volume for ModelFs {
     }
 
     fn names(&self, dir: &Path) -> Result<Vec<OsString>, Fail> {
-        Ok(self.children(dir)?.into_iter().map(|(n, _)| n).collect())
-    }
-
-    fn read_dir(&self, dir: &Path) -> Result<Vec<(OsString, Meta)>, Fail> {
         self.children(dir)
     }
 
@@ -119,7 +114,7 @@ impl FsView for ModelFs {
         Spelled::new(self).observe(rel)
     }
 
-    fn list(&self, dir: &Path) -> Result<Vec<(PathBuf, Meta)>, io::ErrorKind> {
+    fn list(&self, dir: &Path) -> Result<Vec<(PathBuf, Meta)>, Fail> {
         Spelled::new(self).list(dir)
     }
 
