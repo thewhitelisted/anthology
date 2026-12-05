@@ -271,29 +271,161 @@ fn loose_end(block: &Block) -> bool {
     empty_item(block) || matches!(block.kind, BlockKind::Html)
 }
 
-fn blank_lines_between(text: &str, from: usize, to: usize) -> bool {
-    let b = text.as_bytes();
-    from < to
-        && to <= b.len()
-        && (from == 0 || b[from - 1] == b'\n')
-        && (to == b.len() || b[to - 1] == b'\n')
-        && b[from..to]
-            .iter()
-            .all(|&c| matches!(c, b' ' | b'\t' | b'\r' | b'\n'))
+fn list_or_item(kind: &BlockKind) -> bool {
+    matches!(kind, BlockKind::List { .. } | BlockKind::ListItem(_))
 }
 
-pub(crate) const TRAILING_BLANKS: &str = "TB: pulldown ends an item or list over the trailing blank lines after its last content line (CommonMark defines no source positions; user ruling R2)";
+fn width(col: usize, c: u8) -> usize {
+    if c == b'\t' { 4 - col % 4 } else { 1 }
+}
 
-pub(crate) fn trailing_blank_ends(text: &str, ours: &[Block], theirs: &[Block]) -> bool {
-    ours.len() == theirs.len()
-        && ours.iter().zip(theirs).all(|(a, b)| {
-            a.kind == b.kind
-                && a.span.start == b.span.start
-                && (a.span.end == b.span.end
-                    || (matches!(a.kind, BlockKind::List { .. } | BlockKind::ListItem(_))
-                        && blank_lines_between(text, a.span.end, b.span.end)))
-                && trailing_blank_ends(text, &a.children, &b.children)
+pub(crate) fn blank_at_depth(line: &str, quotes: usize) -> bool {
+    let b = line.as_bytes();
+    let mut i = 0;
+    let mut col = 0;
+    let mut base = 0;
+    for _ in 0..quotes {
+        let mut j = i;
+        let mut c = col;
+        while j < b.len() && matches!(b[j], b' ' | b'\t') {
+            c += width(c, b[j]);
+            j += 1;
+        }
+        if j == b.len() || b[j] != b'>' || c - base > 3 {
+            break;
+        }
+        i = j + 1;
+        col = c + 1;
+        base = col;
+        if i < b.len() && matches!(b[i], b' ' | b'\t') {
+            col += width(col, b[i]);
+            base += 1;
+            i += 1;
+        }
+    }
+    b[i..]
+        .iter()
+        .all(|&c| matches!(c, b' ' | b'\t' | b'\r' | b'\n'))
+}
+
+pub(crate) fn trimmed_end(
+    text: &str,
+    start: usize,
+    end: usize,
+    quotes: usize,
+    floor: usize,
+) -> usize {
+    let mut end = end;
+    while end > start {
+        let from = crate::lines::line_start(text, end - 1);
+        let to = crate::lines::next_line_start(text, end - 1);
+        if from <= start || from < floor || !blank_at_depth(&text[from..to], quotes) {
+            break;
+        }
+        end = from;
+    }
+    end
+}
+
+fn trim_ends(text: &str, blocks: &[Block], quotes: usize) -> Vec<Block> {
+    blocks
+        .iter()
+        .map(|b| {
+            let inner = quotes + usize::from(matches!(b.kind, BlockKind::BlockQuote));
+            let children = trim_ends(text, &b.children, inner);
+            let end = if list_or_item(&b.kind) {
+                let floor = children.iter().map(|c| c.span.end).max().unwrap_or(0);
+                trimmed_end(text, b.span.start, b.span.end, quotes, floor)
+            } else {
+                b.span.end
+            };
+            Block {
+                span: crate::Span::new(b.span.start, end),
+                kind: b.kind.clone(),
+                children,
+                inlines: b.inlines.clone(),
+            }
         })
+        .collect()
+}
+
+fn whole_blank_lines(text: &str, from: usize, end: usize, quotes: usize) -> bool {
+    let to = if crate::lines::line_start(text, end) == end {
+        end
+    } else {
+        crate::lines::next_line_start(text, end - 1)
+    };
+    let mut at = from;
+    while at < to {
+        if crate::lines::line_start(text, at) != at {
+            return false;
+        }
+        let next = crate::lines::next_line_start(text, at);
+        if next > to || !blank_at_depth(&text[at..next], quotes) {
+            return false;
+        }
+        at = next;
+    }
+    true
+}
+
+pub(crate) fn check_trimmed_end(
+    text: &str,
+    start: usize,
+    end: usize,
+    trimmed: usize,
+    quotes: usize,
+    floor: usize,
+) -> Result<(), String> {
+    if trimmed == end {
+        return Ok(());
+    }
+    if trimmed > end
+        || trimmed <= start
+        || trimmed < floor
+        || !whole_blank_lines(text, trimmed, end, quotes)
+    {
+        return Err(format!(
+            "end {end} became {trimmed} (start {start}, floor {floor}, quote depth {quotes})"
+        ));
+    }
+    Ok(())
+}
+
+fn check_trimmed(
+    text: &str,
+    before: &[Block],
+    after: &[Block],
+    quotes: usize,
+) -> Result<(), String> {
+    if before.len() != after.len() {
+        return Err(format!("{} blocks became {}", before.len(), after.len()));
+    }
+    for (b, a) in before.iter().zip(after) {
+        let inner = quotes + usize::from(matches!(b.kind, BlockKind::BlockQuote));
+        if a.kind != b.kind || a.span.start != b.span.start || a.inlines != b.inlines {
+            return Err(format!(
+                "{:?} at {:?} changed beyond its end",
+                b.kind, b.span
+            ));
+        }
+        if a.span.end != b.span.end && !list_or_item(&b.kind) {
+            return Err(format!("{:?} at {:?} lost its end", b.kind, b.span));
+        }
+        let floor = a.children.iter().map(|c| c.span.end).max().unwrap_or(0);
+        check_trimmed_end(text, b.span.start, b.span.end, a.span.end, quotes, floor)
+            .map_err(|e| format!("{:?}: {e}", b.kind))?;
+        check_trimmed(text, &b.children, &a.children, inner)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn oracle_with_trimmed_ends(text: &str, blocks: &[Block]) -> Vec<Block> {
+    let trimmed = trim_ends(text, blocks, 0);
+    if let Err(broken) = check_trimmed(text, blocks, &trimmed, 0) {
+        panic!("the trailing-blank conversion broke a guardrail on {text:?}: {broken}");
+    }
+    trimmed
 }
 
 fn definition_paragraphs(text: &str, blocks: &[Block], out: &mut Vec<crate::Span>) {
@@ -512,7 +644,7 @@ pub(crate) fn pulldown_verdict(text: &str) -> Verdict {
         return Verdict::Diverge(FRONTMATTER);
     }
     let ours = strip(&parse(text).blocks());
-    let theirs = oracle::blocks(text);
+    let theirs = oracle_with_trimmed_ends(text, &oracle::blocks(text));
     if ours == theirs {
         return Verdict::Agree;
     }
@@ -532,8 +664,6 @@ pub(crate) fn pulldown_verdict(text: &str) -> Verdict {
         "pulldown: garbled list marker after a quote and tab"
     } else if lazy_line_completes_definition(text, &ours, &theirs) {
         "pulldown: lazy setext-like line not taken as a definition destination"
-    } else if trailing_blank_ends(text, &ours, &theirs) {
-        TRAILING_BLANKS
     } else {
         return Verdict::Mismatch(format!(
             "{text:?}\nours:\n{}pulldown:\n{}",
@@ -633,6 +763,13 @@ fn explore() {
         let ours = strip(&parse(&text).blocks());
         println!("ours:\n{}", show(&text, &ours));
         println!("pulldown:\n{}", show(&text, &oracle::blocks(&text)));
+        println!(
+            "pulldown with trimmed ends:\n{}",
+            show(
+                &text,
+                &oracle_with_trimmed_ends(&text, &oracle::blocks(&text))
+            )
+        );
         match crate::conformance::comrak_verdict(&text) {
             Verdict::Agree => println!("comrak agrees"),
             Verdict::Diverge(class) => println!("comrak diverges: {class}"),
@@ -712,73 +849,192 @@ fn first_difference(ours: &[Block], theirs: &[Block], path: &str) -> String {
     )
 }
 
-fn with_end(blocks: &[Block], path: &[usize], end: usize) -> Vec<Block> {
-    let mut blocks = blocks.to_vec();
-    let mut node = &mut blocks[path[0]];
-    for &i in &path[1..] {
-        node = &mut node.children[i];
-    }
-    node.span.end = end;
+fn list_ends(blocks: &[Block], end: usize) -> Vec<Block> {
     blocks
+        .iter()
+        .map(|b| Block {
+            span: if list_or_item(&b.kind) {
+                crate::Span::new(b.span.start, end)
+            } else {
+                b.span
+            },
+            kind: b.kind.clone(),
+            children: list_ends(&b.children, end),
+            inlines: Vec::new(),
+        })
+        .collect()
+}
+
+fn trimmed_list_ends(text: &str, end: usize) -> Vec<Block> {
+    let ours = strip(&parse(text).blocks());
+    oracle_with_trimmed_ends(text, &list_ends(&ours, end))
 }
 
 #[test]
-fn the_trailing_blank_family_accepts_only_item_and_list_ends_over_whole_blank_lines() {
+fn the_conversion_trims_item_and_list_ends_only_over_blank_lines_at_the_item_quote_depth() {
     let text = "- a\n\n  \n\nb\n";
     let ours = strip(&parse(text).blocks());
     assert_eq!(
         show(text, &ours),
         "List { ordered: false } Span { start: 0, end: 4 } \"- a\\n\"\n  item d0 Span { start: 0, end: 1 } None Span { start: 0, end: 4 } \"- a\\n\"\n    Paragraph Span { start: 2, end: 4 } \"a\\n\"\nParagraph Span { start: 9, end: 11 } \"b\\n\"\n"
     );
-    let both = |end: usize| with_end(&with_end(&ours, &[0], end), &[0, 0], end);
-    assert!(trailing_blank_ends(text, &ours, &ours));
-    for end in [5, 8, 9] {
-        assert!(trailing_blank_ends(text, &ours, &both(end)), "{end}");
-        assert!(
-            trailing_blank_ends(text, &ours, &with_end(&ours, &[0], end)),
-            "{end}"
-        );
-        assert!(
-            trailing_blank_ends(text, &ours, &with_end(&ours, &[0, 0], end)),
+    for end in [4, 5, 8, 9] {
+        assert_eq!(
+            oracle_with_trimmed_ends(text, &list_ends(&ours, end)),
+            ours,
             "{end}"
         );
     }
-    for end in [3, 6, 7, 10, 11] {
-        assert!(!trailing_blank_ends(text, &ours, &both(end)), "{end}");
+    for (text, end, kept) in [
+        ("> - a\n>\n", 8, 6),
+        ("> - a\n> \t \n>\n", 13, 6),
+        ("> > - a\n> >\n>  >  \n", 19, 8),
+        ("> > - a\n>\n", 10, 8),
+        ("- a\r\n\r\n", 7, 5),
+        ("- a\n \t\n", 7, 4),
+        ("- a\n\n", 5, 4),
+        ("- a\n>\n", 6, 6),
+        ("> - a\n>>\n", 9, 9),
+        ("> - a\n> >\n", 10, 10),
+        ("> - a\n> x\n", 10, 10),
+        ("> - a\n>\nb\n", 10, 10),
+        ("- a\nb\n", 6, 6),
+        ("- a\n\nb\n", 7, 7),
+        ("- a\n  b\n\n", 9, 8),
+    ] {
+        let ours = strip(&parse(text).blocks());
+        let converted = trimmed_list_ends(text, end);
+        assert_eq!(converted, list_ends(&ours, kept), "{text:?} {end}");
     }
-    assert!(!trailing_blank_ends(text, &both(9), &ours));
-    assert!(!trailing_blank_ends(
-        text,
-        &ours,
-        &with_end(&ours, &[0, 0, 0], 5)
-    ));
-    assert!(!trailing_blank_ends(
-        text,
-        &ours,
-        &with_end(&ours, &[1], 12)
-    ));
-    let mut moved = both(5);
+}
+
+#[test]
+fn the_conversion_never_touches_other_kinds_starts_or_child_ends() {
+    let text = "- a\n\n  \n\nb\n";
+    let ours = strip(&parse(text).blocks());
+    let mut paragraph = list_ends(&ours, 9);
+    paragraph[0].children[0].children[0].span.end = 5;
+    let converted = oracle_with_trimmed_ends(text, &paragraph);
+    assert_eq!(converted[0].children[0].children[0].span.end, 5);
+    assert_eq!(converted[0].children[0].span.end, 5);
+    assert_eq!(converted[0].span.end, 5);
+    let quote = "> a\n>\n\n";
+    let theirs = strip(&parse(quote).blocks());
+    let mut long = theirs.clone();
+    long[0].span.end = 7;
+    long[0].children[0].span.end = 7;
+    assert_eq!(oracle_with_trimmed_ends(quote, &long), long);
+    let starts = |blocks: &[Block]| {
+        let mut out = Vec::new();
+        let mut stack: Vec<&Block> = blocks.iter().collect();
+        while let Some(b) = stack.pop() {
+            out.push(b.span.start);
+            stack.extend(&b.children);
+        }
+        out
+    };
+    let nested = "- - a\n\n  \n";
+    let theirs = list_ends(&strip(&parse(nested).blocks()), 10);
+    let converted = oracle_with_trimmed_ends(nested, &theirs);
+    assert_eq!(starts(&converted), starts(&theirs));
+    assert_eq!(converted, list_ends(&theirs, 6));
+}
+
+#[test]
+fn a_quote_marker_counts_only_within_the_depth_and_three_columns_of_indentation() {
+    for (line, quotes, blank) in [
+        ("\n", 0, true),
+        (" \t \r\n", 0, true),
+        (">\n", 0, false),
+        (">\n", 1, true),
+        ("   >  \n", 1, true),
+        ("    >\n", 1, false),
+        ("\t>\n", 1, false),
+        (" \t>\n", 1, false),
+        ("> >\n", 1, false),
+        ("> >\n", 2, true),
+        (">>\n", 2, true),
+        (">    >\n", 2, true),
+        (">     >\n", 2, false),
+        (">\t>\n", 2, true),
+        (">\t   >\n", 2, false),
+        ("> > >\n", 2, false),
+        ("> x\n", 1, false),
+        (">\n", 3, true),
+        ("x", 0, false),
+    ] {
+        assert_eq!(blank_at_depth(line, quotes), blank, "{line:?} {quotes}");
+    }
+}
+
+#[test]
+fn trimming_stops_at_the_start_line_and_at_the_floor() {
+    assert_eq!(trimmed_end(">\n>\n", 0, 4, 1, 0), 2);
+    assert_eq!(trimmed_end("  \n\n", 0, 4, 0, 0), 3);
+    assert_eq!(trimmed_end("- a\n\n\n", 0, 6, 0, 5), 5);
+    assert_eq!(trimmed_end("- a\n\n\n", 0, 6, 0, 6), 6);
+    assert_eq!(trimmed_end("- a\n\n\n", 0, 6, 0, 0), 4);
+    assert_eq!(trimmed_end("- a\n  ", 0, 6, 0, 0), 4);
+    assert_eq!(trimmed_end("- a\n  b", 0, 6, 0, 0), 6);
+    assert_eq!(trimmed_end("- a\n>\n", 0, 5, 1, 0), 4);
+}
+
+#[test]
+fn the_guardrail_check_rejects_every_change_the_conversion_must_not_make() {
+    let text = "- a\n\n  \n\nb\n";
+    let ours = strip(&parse(text).blocks());
+    let long = list_ends(&ours, 9);
+    assert!(check_trimmed(text, &long, &ours, 0).is_ok());
+    assert!(check_trimmed(text, &ours, &long, 0).is_err());
+    assert!(check_trimmed(text, &long, &list_ends(&ours, 3), 0).is_err());
+    assert!(check_trimmed(text, &long, &list_ends(&ours, 6), 0).is_err());
+    assert!(check_trimmed(text, &long, &list_ends(&ours, 0), 0).is_err());
+    let mut moved = ours.clone();
     moved[0].children[0].span.start = 1;
-    assert!(!trailing_blank_ends(text, &ours, &moved));
-    let mut ordered = both(5);
-    ordered[0].kind = BlockKind::List { ordered: true };
-    assert!(!trailing_blank_ends(text, &ours, &ordered));
-    assert!(!trailing_blank_ends(text, &ours, &both(5)[..1]));
-    assert!(!trailing_blank_ends(text, &ours[..1], &both(5)));
+    assert!(check_trimmed(text, &long, &moved, 0).is_err());
+    let mut kind = ours.clone();
+    kind[0].kind = BlockKind::List { ordered: true };
+    assert!(check_trimmed(text, &long, &kind, 0).is_err());
+    let mut paragraph = long.clone();
+    paragraph[1].span.end = 10;
+    assert!(check_trimmed(text, &long, &paragraph, 0).is_err());
+    let mut below_child = long.clone();
+    below_child[0].children[0].children[0].span.end = 5;
+    let mut trimmed = below_child.clone();
+    trimmed[0].span.end = 4;
+    trimmed[0].children[0].span.end = 4;
+    assert!(check_trimmed(text, &below_child, &trimmed, 0).is_err());
+    assert!(check_trimmed(text, &long, &ours[..1], 0).is_err());
     let quoted = "> - a\n>\n";
-    let ours = strip(&parse(quoted).blocks());
-    let theirs = with_end(&with_end(&ours, &[0, 0], 8), &[0, 0, 0], 8);
-    assert!(!trailing_blank_ends(quoted, &ours, &theirs));
-    assert!(matches!(
-        pulldown_verdict("- a\n\nb\n"),
-        Verdict::Diverge(TRAILING_BLANKS)
-    ));
+    let theirs = list_ends(&strip(&parse(quoted).blocks()), 8);
+    let ours = list_ends(&theirs, 6);
+    assert!(check_trimmed(quoted, &theirs, &ours, 0).is_ok());
+    assert!(check_trimmed(quoted, &theirs[0].children, &ours[0].children, 0).is_err());
+    assert!(check_trimmed(quoted, &theirs[0].children, &ours[0].children, 1).is_ok());
+    assert!(check_trimmed_end("- a\n  \n", 0, 6, 4, 0, 0).is_ok());
+    assert!(check_trimmed_end("- a\n  b\n", 0, 6, 4, 0, 0).is_err());
+    assert!(check_trimmed_end("- a\n  \n", 0, 6, 4, 0, 5).is_err());
+    assert!(check_trimmed_end("- a\n  \n", 0, 6, 7, 0, 0).is_err());
+    assert!(check_trimmed_end("- a\n  \n", 4, 6, 4, 0, 0).is_err());
+    assert!(check_trimmed_end("- a\n  \n", 0, 6, 5, 0, 0).is_err());
+}
+
+#[test]
+fn pulldown_trailing_blank_ends_agree_after_the_conversion() {
+    for text in ["- a\n\nb\n", ">>- one\n>>\n  >  > two\n", "> - 1.\n  >\n"] {
+        assert!(matches!(pulldown_verdict(text), Verdict::Agree), "{text:?}");
+    }
 }
 
 #[test]
 fn the_gate_signature_names_the_first_differing_subtree() {
-    let signature =
-        |text: &str| first_difference(&strip(&parse(text).blocks()), &oracle::blocks(text), "");
+    let signature = |text: &str| {
+        first_difference(
+            &strip(&parse(text).blocks()),
+            &oracle_with_trimmed_ends(text, &oracle::blocks(text)),
+            "",
+        )
+    };
     assert_eq!(
         signature(">[b]: /u\n  'multi\n>     ]]>\n  ===\n>     line'\n10) <?\n"),
         "BlockQuote > ours (nothing) | pulldown Paragraph"
@@ -808,7 +1064,7 @@ fn collect_disagreements(
         .run(&strategy, |text| {
             if pulldown_mismatch(&text).is_some() {
                 let ours = strip(&parse(&text).blocks());
-                let theirs = oracle::blocks(&text);
+                let theirs = oracle_with_trimmed_ends(&text, &oracle::blocks(&text));
                 let mut found = found.borrow_mut();
                 found.0 += 1;
                 let entry = found
@@ -835,7 +1091,7 @@ fn report(name: &str, (total, groups): (usize, BTreeMap<String, (usize, String)>
         println!(
             "  {count} x {signature}\n    e.g. {example:?}\n    ours {}\n    pulldown {}",
             shape(&strip(&parse(example).blocks())),
-            shape(&oracle::blocks(example))
+            shape(&oracle_with_trimmed_ends(example, &oracle::blocks(example)))
         );
     }
 }
@@ -854,6 +1110,12 @@ fn soak_gate_collects_every_unrecognised_disagreement_on_fragments() {
 
 proptest! {
     #![proptest_config(ProptestConfig { cases: crate::differential::cases(), failure_persistence: None, ..ProptestConfig::default() })]
+
+    #[test]
+    fn the_conversion_is_idempotent_on_pulldown_trees(text in prop_oneof![container_mix(), fragments()]) {
+        let once = oracle_with_trimmed_ends(&text, &oracle::blocks(&text));
+        prop_assert_eq!(oracle_with_trimmed_ends(&text, &once), once);
+    }
 
     #[test]
     fn block_structure_matches_pulldown_on_container_mixes(text in container_mix()) {

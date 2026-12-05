@@ -303,7 +303,7 @@ const TRIAGED: &[(&str, Expect, Expect)] = &[
         Expect::Diverge("garbled list marker"),
         Expect::Agree,
     ),
-    ("- - \n\n$", Expect::Diverge("TB:"), Expect::Agree),
+    ("- - \n\n$", Expect::Agree, Expect::Agree),
     ("$$\n- $$\n", Expect::NotCompared, Expect::Diverge("S2")),
     ("-\t\n \t- x\n", Expect::Diverge("span ends"), Expect::Agree),
     (
@@ -332,9 +332,9 @@ const TRIAGED: &[(&str, Expect, Expect)] = &[
         Expect::Agree,
     ),
     ("> - ```\n  > \n", Expect::Agree, Expect::Agree),
-    ("> 1.\n  > \n", Expect::Diverge("span ends"), Expect::Agree),
+    ("> 1.\n  > \n", Expect::Agree, Expect::Agree),
     ("- $$\n> <!X\n>\n", Expect::NotCompared, Expect::Agree),
-    ("> - 1.\n  >\n", Expect::Diverge("span ends"), Expect::Agree),
+    ("> - 1.\n  >\n", Expect::Agree, Expect::Agree),
     (
         "- - x\n<a b=\"c\">\n",
         Expect::Agree,
@@ -512,7 +512,7 @@ const TRIAGED: &[(&str, Expect, Expect)] = &[
     ),
     (
         "[b\nc]: /u\n---\n1.\n\n",
-        Expect::Diverge("span ends"),
+        Expect::Agree,
         Expect::Diverge("setext-like line after definitions"),
     ),
     (
@@ -537,7 +537,7 @@ const TRIAGED: &[(&str, Expect, Expect)] = &[
     ),
     (
         "- - [b]:\n/u\n\n\n    - 2) \n\n```",
-        Expect::Diverge("TB:"),
+        Expect::Agree,
         Expect::Diverge("second blank line"),
     ),
     (
@@ -775,7 +775,7 @@ const SPEC_TREES: &[(&str, &str, &str)] = &[
     ),
     (
         "[b\nc]: /u\n---\n1.\n\n",
-        "both: span ends / setext-like line after definitions",
+        "comrak: setext-like line after definitions",
         "LinkDefinitions Span { start: 0, end: 10 }\nThematicBreak Span { start: 10, end: 14 }\nList { ordered: true } Span { start: 14, end: 17 }\n  item d0 Span { start: 14, end: 16 } None Span { start: 14, end: 17 }\n",
     ),
     (
@@ -800,7 +800,7 @@ const SPEC_TREES: &[(&str, &str, &str)] = &[
     ),
     (
         "- - [b]:\n/u\n\n\n    - 2) \n\n```",
-        "both: TB / second blank line",
+        "comrak: second blank line",
         "List { ordered: false } Span { start: 0, end: 24 }\n  item d0 Span { start: 0, end: 1 } None Span { start: 0, end: 24 }\n    List { ordered: false } Span { start: 2, end: 24 }\n      item d1 Span { start: 2, end: 3 } None Span { start: 2, end: 24 }\n        List { ordered: false } Span { start: 18, end: 24 }\n          item d2 Span { start: 18, end: 19 } None Span { start: 18, end: 24 }\n            List { ordered: true } Span { start: 20, end: 24 }\n              item d3 Span { start: 20, end: 22 } None Span { start: 20, end: 24 }\nfence None Span { start: 28, end: 28 } [] Span { start: 25, end: 28 }\n",
     ),
     (

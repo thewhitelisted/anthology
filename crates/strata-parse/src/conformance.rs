@@ -119,7 +119,8 @@ fn comrak_skeleton<'a>(
     text: &str,
     lines: &Lines,
     node: &'a comrak::nodes::AstNode<'a>,
-) -> Vec<Skeleton> {
+    quotes: usize,
+) -> Vec<(Skeleton, usize)> {
     use comrak::nodes::{ListType, NodeValue};
     node.children()
         .filter_map(|child| {
@@ -139,13 +140,30 @@ fn comrak_skeleton<'a>(
             let pos = data.sourcepos;
             let start = lines.byte(pos.start.line, pos.start.column);
             let end = (lines.byte(pos.end.line, pos.end.column) + 1).max(start + 1);
-            Some(Skeleton {
-                shape,
-                start: first_text(text, start, end),
-                last_line: last_text_line(text, lines, start, end),
-                math,
-                children: comrak_skeleton(text, lines, child),
-            })
+            let inner = quotes + usize::from(shape == Shape::Quote);
+            let children = comrak_skeleton(text, lines, child, inner);
+            let end = if matches!(shape, Shape::List(_) | Shape::Item) {
+                let floor = children.iter().map(|c| c.1).max().unwrap_or(0);
+                let trimmed = crate::differential::trimmed_end(text, start, end, quotes, floor);
+                if let Err(broken) = crate::differential::check_trimmed_end(
+                    text, start, end, trimmed, quotes, floor,
+                ) {
+                    panic!("the trailing-blank conversion broke a guardrail on {text:?}: comrak {broken}");
+                }
+                trimmed
+            } else {
+                end
+            };
+            Some((
+                Skeleton {
+                    shape,
+                    start: first_text(text, start, end),
+                    last_line: last_text_line(text, lines, start, end),
+                    math,
+                    children: children.into_iter().map(|c| c.0).collect(),
+                },
+                end,
+            ))
         })
         .collect()
 }
@@ -340,7 +358,10 @@ pub(crate) fn comrak_verdict_with(text: &str, consult_pulldown: bool) -> Verdict
     options.extension.math_dollars = true;
     options.extension.math_dollars_block = true;
     let root = comrak::parse_document(&arena, text, &options);
-    let theirs = comrak_skeleton(text, &lines, root);
+    let theirs: Vec<Skeleton> = comrak_skeleton(text, &lines, root, 0)
+        .into_iter()
+        .map(|c| c.0)
+        .collect();
     if ours == theirs {
         return Verdict::Agree;
     }
@@ -640,23 +661,18 @@ fn commonmark_spec_examples_match_the_spec_leaf_content() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-const TRAILING_BLANK_EXAMPLES: &[usize] = &[255, 257, 276, 306, 308, 309, 311, 313, 314, 325, 326];
-
 #[test]
 fn commonmark_spec_examples_match_pulldown_block_structure() {
     let examples = spec_examples();
     assert_eq!(examples.len(), 652);
     let mut failures = Vec::new();
-    let mut trailing = Vec::new();
     for (i, text) in examples.iter().enumerate() {
         if frontmatter::locate(text).is_some() {
             continue;
         }
         let ours = strip(&parse(text).blocks());
-        let theirs = oracle::blocks(text);
-        if ours != theirs && crate::differential::trailing_blank_ends(text, &ours, &theirs) {
-            trailing.push(i + 1);
-        } else if ours != theirs {
+        let theirs = crate::differential::oracle_with_trimmed_ends(text, &oracle::blocks(text));
+        if ours != theirs {
             failures.push(format!(
                 "example {}: {text:?}\nours:\n{}pulldown:\n{}",
                 i + 1,
@@ -665,7 +681,6 @@ fn commonmark_spec_examples_match_pulldown_block_structure() {
             ));
         }
     }
-    assert_eq!(trailing, TRAILING_BLANK_EXAMPLES);
     assert!(
         failures.is_empty(),
         "{} examples differ:\n{}",
