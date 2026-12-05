@@ -39,7 +39,7 @@ pub enum DbError {
 pub enum OpenState {
     Fresh,
     Ready,
-    Recreated { previous_version: u32 },
+    Recreated { previous_version: i32 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

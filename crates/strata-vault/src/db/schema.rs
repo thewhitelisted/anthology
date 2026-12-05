@@ -1,4 +1,4 @@
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: i32 = 1;
 
 pub(crate) const REQUIRED_TABLES: &[&str] = &[
     "files",
@@ -55,7 +55,11 @@ CREATE TABLE tags (
     tag TEXT NOT NULL,
     source TEXT NOT NULL CHECK (source IN ('frontmatter', 'inline')),
     byte_start INTEGER CHECK (byte_start IS NULL OR byte_start >= 0),
-    byte_end INTEGER CHECK (byte_end IS NULL OR (byte_start IS NOT NULL AND byte_end >= byte_start))
+    byte_end INTEGER CHECK (byte_end IS NULL OR byte_end >= 0),
+    CHECK (
+        (byte_start IS NULL AND byte_end IS NULL)
+        OR (byte_start IS NOT NULL AND byte_end IS NOT NULL AND byte_end >= byte_start)
+    )
 );
 
 CREATE INDEX idx_tags_file_id ON tags(file_id);

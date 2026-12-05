@@ -22,6 +22,7 @@ pub use types::{
 
 pub struct VaultDb {
     conn: Connection,
+    path: Option<PathBuf>,
 }
 
 impl VaultDb {
@@ -91,17 +92,24 @@ impl VaultDb {
             }
         };
 
-        Ok((VaultDb { conn }, state))
+        Ok((
+            VaultDb {
+                conn,
+                path: path.map(Path::to_path_buf),
+            },
+            state,
+        ))
     }
 
-    pub fn schema_version(&self) -> Result<u32, DbError> {
+    pub fn schema_version(&self) -> Result<i32, DbError> {
         Ok(read_user_version(&self.conn)?)
     }
 
     pub fn check_integrity(&self) -> Result<(), DbError> {
         let status: String = self
             .conn
-            .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+            .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+            .map_err(|err| classify_sqlite_error(self.path.as_deref(), err))?;
         if status == "ok" {
             Ok(())
         } else {
@@ -696,7 +704,7 @@ fn configure_connection(conn: &Connection) -> Result<(), rusqlite::Error> {
     )
 }
 
-fn read_user_version(conn: &Connection) -> Result<u32, rusqlite::Error> {
+fn read_user_version(conn: &Connection) -> Result<i32, rusqlite::Error> {
     conn.query_row("PRAGMA user_version", [], |row| row.get(0))
 }
 
@@ -836,17 +844,23 @@ fn validate_file_record(record: &FileRecord) -> Result<(), DbError> {
     }
     for tag in &record.tags {
         match (tag.byte_start, tag.byte_end) {
+            (None, None) => {}
+            (Some(start), Some(end)) if end >= start => {}
+            (Some(start), Some(end)) => {
+                return Err(DbError::InvalidInput {
+                    message: format!("tag byte_end ({end}) < byte_start ({start})"),
+                });
+            }
+            (Some(_), None) => {
+                return Err(DbError::InvalidInput {
+                    message: "tag byte_start set without byte_end".to_owned(),
+                });
+            }
             (None, Some(_)) => {
                 return Err(DbError::InvalidInput {
                     message: "tag byte_end set without byte_start".to_owned(),
                 });
             }
-            (Some(start), Some(end)) if end < start => {
-                return Err(DbError::InvalidInput {
-                    message: format!("tag byte_end ({end}) < byte_start ({start})"),
-                });
-            }
-            _ => {}
         }
     }
     Ok(())
@@ -1119,11 +1133,15 @@ fn decode_backlink(row: &Row<'_>) -> Result<Backlink, DbError> {
 pub(crate) fn sanitize_fts_query(raw: &str) -> Option<String> {
     let mut out = String::new();
     for token in raw.split_whitespace() {
+        let cleaned: String = token.chars().filter(|&ch| ch != '\0').collect();
+        if cleaned.is_empty() {
+            continue;
+        }
         if !out.is_empty() {
             out.push(' ');
         }
         out.push('"');
-        for ch in token.chars() {
+        for ch in cleaned.chars() {
             if ch == '"' {
                 out.push('"');
             }
@@ -1150,6 +1168,12 @@ mod tests {
         assert_eq!(
             sanitize_fts_query("say \"hi\" C++"),
             Some("\"say\" \"\"\"hi\"\"\" \"C++\"".to_owned())
+        );
+        assert_eq!(sanitize_fts_query("\0"), None);
+        assert_eq!(sanitize_fts_query(" \0\0  "), None);
+        assert_eq!(
+            sanitize_fts_query("foo\0bar \0 baz"),
+            Some("\"foobar\" \"baz\"".to_owned())
         );
     }
 

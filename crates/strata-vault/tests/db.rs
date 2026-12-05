@@ -150,6 +150,21 @@ fn open_lifecycle_fresh_ready_version_mismatch_and_missing_tables_recreate() {
             }
         );
         assert_eq!(db.schema_version().expect("version"), SCHEMA_VERSION);
+        db.connection()
+            .execute_batch("PRAGMA user_version = -7;")
+            .expect("set negative user_version");
+        assert_eq!(db.schema_version().expect("negative version"), -7);
+    }
+
+    {
+        let (db, state) = VaultDb::open(&db_path).expect("recreate on negative user_version");
+        assert_eq!(
+            state,
+            OpenState::Recreated {
+                previous_version: -7
+            }
+        );
+        assert_eq!(db.schema_version().expect("version"), SCHEMA_VERSION);
         db.check_integrity().expect("integrity ok");
     }
 }
@@ -216,7 +231,14 @@ fn check_integrity_detects_corrupted_data_page() {
 
     let (db, state) = VaultDb::open(&db_path).expect("header still valid");
     assert_eq!(state, OpenState::Ready);
-    assert!(db.check_integrity().is_err());
+    let err = db.check_integrity().expect_err("must detect corruption");
+    assert!(
+        matches!(
+            err,
+            DbError::Corrupt { path: Some(_), .. } | DbError::IntegrityFailed { .. }
+        ),
+        "expected Corrupt or IntegrityFailed, got {err:?}"
+    );
 }
 
 #[test]
@@ -585,6 +607,10 @@ fn fts_matches_path_aliases_body_and_handles_special_queries() {
     for tricky in [
         "",
         "   ",
+        "\0",
+        " \0\0 ",
+        "Eng\0ine",
+        "Engine\0",
         "C++",
         "foo-bar",
         "\"unclosed",
@@ -596,6 +622,13 @@ fn fts_matches_path_aliases_body_and_handles_special_queries() {
         let res = db.search_fts(tricky, 10);
         assert!(res.is_ok(), "query {tricky:?} failed: {res:?}");
     }
+    assert_eq!(
+        db.search_fts("Eng\0ine", 10)
+            .expect("nul stripped matches")
+            .len(),
+        2
+    );
+    assert!(db.search_fts("\0", 10).expect("nul only empty").is_empty());
 }
 
 #[test]
@@ -708,6 +741,18 @@ fn schema_constraints_and_input_validation_reject_invalid_data() {
         Err(DbError::InvalidInput { .. })
     ));
 
+    let mut bad_tag_start = minimal_file("BadTag3.md", "x");
+    bad_tag_start.tags.push(TagRecord {
+        tag: "t".to_owned(),
+        source: TagSource::Inline,
+        byte_start: Some(5),
+        byte_end: None,
+    });
+    assert!(matches!(
+        db.upsert_file(&bad_tag_start),
+        Err(DbError::InvalidInput { .. })
+    ));
+
     assert!(db.all_file_metas().expect("no partial writes").is_empty());
 
     let mut zero_len_ranges = minimal_file("ZeroLen.md", "ok");
@@ -752,6 +797,9 @@ fn schema_constraints_and_input_validation_reject_invalid_data() {
         ),
         format!(
             "INSERT INTO tags (file_id, tag, source, byte_start, byte_end) VALUES ({id}, 'x', 'frontmatter', NULL, 2)"
+        ),
+        format!(
+            "INSERT INTO tags (file_id, tag, source, byte_start, byte_end) VALUES ({id}, 'x', 'inline', 2, NULL)"
         ),
         format!(
             "INSERT INTO links (source_file_id, target_raw, target_folded, target_file_id, label, byte_start, byte_end) VALUES ({id}, 'a', 'a', NULL, 'a', 8, 4)"
