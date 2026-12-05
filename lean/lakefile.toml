@@ -1,5 +1,8 @@
 name = "strata_model"
-defaultTargets = ["StrataModel", "strata-model", "StrataWatch", "StrataAgenda", "strata-agenda-model"]
+defaultTargets = ["StrataModel", "strata-model", "StrataWatch", "StrataAgenda", "strata-agenda-model", "StrataParse", "strata-parse-model", "strata-parse-check"]
+
+[leanOptions]
+warningAsError = true
 
 [[lean_lib]]
 name = "StrataModel"
@@ -21,3 +24,14 @@ root = "WatchMain"
 [[lean_exe]]
 name = "strata-agenda-model"
 root = "AgendaMain"
+
+[[lean_lib]]
+name = "StrataParse"
+
+[[lean_exe]]
+name = "strata-parse-model"
+root = "ParseMain"
+
+[[lean_exe]]
+name = "strata-parse-check"
+root = "CheckMain"
