@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+blake3 = { version = "1.8.8", default-features = false, features = ["pure"] }
 caseless = "0.2.2"
 getrandom = "0.4.3"
 jiff = { version = "1.0.3", default-features = false, features = ["std"] }
