@@ -416,9 +416,6 @@ where
     tmp_file
         .write_all(bytes)
         .map_err(|e| io_save_err(guard.path(), e))?;
-    tmp_file
-        .sync_all()
-        .map_err(|e| io_save_err(guard.path(), e))?;
     let mut warnings = Vec::new();
     if let Err(source) = copy_metadata(&src_file, &tmp_file) {
         warnings.push(MetadataWarning {
@@ -427,6 +424,9 @@ where
         });
     }
     let _ = tmp_file.set_modified(SystemTime::now());
+    tmp_file
+        .sync_all()
+        .map_err(|e| io_save_err(guard.path(), e))?;
     drop(tmp_file);
     drop(src_file);
     fs::rename(guard.path(), path).map_err(|e| io_save_err(path, e))?;
