@@ -17,6 +17,7 @@ declared() {
       next
     }
     /^(noncomputable )?section/ { depth++; kind[depth] = "sec"; next }
+    /^mutual$/ { depth++; kind[depth] = "sec"; next }
     /^end( |$)/ {
       if (depth > 0) {
         if (kind[depth] == "ns") {
