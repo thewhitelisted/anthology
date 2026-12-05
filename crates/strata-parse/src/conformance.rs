@@ -119,7 +119,7 @@ fn comrak_skeleton<'a>(
     text: &str,
     lines: &Lines,
     node: &'a comrak::nodes::AstNode<'a>,
-    quotes: usize,
+    outer: &[crate::differential::Anc],
 ) -> Vec<(Skeleton, usize)> {
     use comrak::nodes::{ListType, NodeValue};
     node.children()
@@ -140,13 +140,19 @@ fn comrak_skeleton<'a>(
             let pos = data.sourcepos;
             let start = lines.byte(pos.start.line, pos.start.column);
             let end = (lines.byte(pos.end.line, pos.end.column) + 1).max(start + 1);
-            let inner = quotes + usize::from(shape == Shape::Quote);
-            let children = comrak_skeleton(text, lines, child, inner);
+            let mut inner = outer.to_vec();
+            if shape == Shape::Quote {
+                inner.push(crate::differential::Anc::Quote);
+            } else if shape == Shape::Item {
+                let marker = crate::differential::marker_at(text, start);
+                inner.push(crate::differential::item_anc(text, marker, outer));
+            }
+            let children = comrak_skeleton(text, lines, child, &inner);
             let end = if matches!(shape, Shape::List(_) | Shape::Item) {
                 let floor = children.iter().map(|c| c.1).max().unwrap_or(0);
-                let trimmed = crate::differential::trimmed_end(text, start, end, quotes, floor);
+                let trimmed = crate::differential::trimmed_end(text, start, end, outer, floor);
                 if let Err(broken) = crate::differential::check_trimmed_end(
-                    text, start, end, trimmed, quotes, floor,
+                    text, start, end, trimmed, outer, floor,
                 ) {
                     panic!("the trailing-blank conversion broke a guardrail on {text:?}: comrak {broken}");
                 }
@@ -358,7 +364,7 @@ pub(crate) fn comrak_verdict_with(text: &str, consult_pulldown: bool) -> Verdict
     options.extension.math_dollars = true;
     options.extension.math_dollars_block = true;
     let root = comrak::parse_document(&arena, text, &options);
-    let theirs: Vec<Skeleton> = comrak_skeleton(text, &lines, root, 0)
+    let theirs: Vec<Skeleton> = comrak_skeleton(text, &lines, root, &[])
         .into_iter()
         .map(|c| c.0)
         .collect();

@@ -275,30 +275,155 @@ fn list_or_item(kind: &BlockKind) -> bool {
     matches!(kind, BlockKind::List { .. } | BlockKind::ListItem(_))
 }
 
-pub(crate) fn blank_at_depth(line: &str, quotes: usize) -> bool {
-    let mut rest = line.trim_start_matches([' ', '\t']);
-    for _ in 0..quotes {
-        match rest.strip_prefix('>') {
-            Some(after) => rest = after.trim_start_matches([' ', '\t']),
-            None => break,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Anc {
+    Quote,
+    Item {
+        width: usize,
+        opened: usize,
+        content: usize,
+    },
+}
+
+fn char_end(col: usize, c: u8) -> usize {
+    if c == b'\t' {
+        col + 4 - col % 4
+    } else {
+        col + 1
+    }
+}
+
+fn walk(line: &[u8], ls: usize, outer: &[Anc]) -> (usize, usize) {
+    let (mut i, mut col, mut ccol) = (0, 0, 0);
+    for a in outer {
+        match *a {
+            Anc::Quote => {
+                let (mut j, mut c) = (i, ccol);
+                while j < line.len() && matches!(line[j], b' ' | b'\t') {
+                    c = char_end(c, line[j]);
+                    j += 1;
+                }
+                if j == line.len() || line[j] != b'>' || c - col > 3 {
+                    break;
+                }
+                i = j + 1;
+                col = c + 1;
+                ccol = col;
+                if i < line.len() && line[i] == b' ' {
+                    i += 1;
+                    col += 1;
+                    ccol = col;
+                } else if i < line.len() && line[i] == b'\t' {
+                    col += 1;
+                }
+            }
+            Anc::Item {
+                opened, content, ..
+            } if opened == ls => {
+                while ccol < content && i < line.len() {
+                    ccol = char_end(ccol, line[i]);
+                    i += 1;
+                }
+                col = content;
+            }
+            Anc::Item { width, .. } => {
+                let target = col + width;
+                while col < target && i < line.len() && matches!(line[i], b' ' | b'\t') {
+                    let end = char_end(ccol, line[i]);
+                    if end <= target {
+                        col = end;
+                        ccol = end;
+                        i += 1;
+                    } else {
+                        col = target;
+                    }
+                }
+                if col < target {
+                    break;
+                }
+            }
         }
     }
-    rest.bytes()
-        .all(|c| matches!(c, b' ' | b'\t' | b'\r' | b'\n'))
+    (i, col)
+}
+
+fn whitespace(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .all(|&c| matches!(c, b' ' | b'\t' | b'\r' | b'\n'))
+}
+
+pub(crate) fn blank_under(text: &str, from: usize, to: usize, outer: &[Anc]) -> bool {
+    let line = &text.as_bytes()[from..to];
+    let (i, _) = walk(line, from, outer);
+    whitespace(&line[i..])
+}
+
+pub(crate) fn item_anc(text: &str, marker: crate::Span, outer: &[Anc]) -> Anc {
+    let ls = crate::lines::line_start(text, marker.start);
+    let line = &text.as_bytes()[ls..crate::lines::next_line_start(text, marker.start)];
+    let (_, prefix) = walk(line, ls, outer);
+    let col_of = |at: usize| line[..at].iter().fold(0, |c, &x| char_end(c, x));
+    let mut j = marker.end - ls;
+    let after = col_of(j);
+    let mut c = after;
+    while j < line.len() && matches!(line[j], b' ' | b'\t') {
+        c = char_end(c, line[j]);
+        j += 1;
+    }
+    let content = if whitespace(&line[j..]) || c - after >= 5 {
+        after + 1
+    } else {
+        c
+    };
+    Anc::Item {
+        width: content.saturating_sub(prefix),
+        opened: ls,
+        content,
+    }
+}
+
+pub(crate) fn marker_at(text: &str, from: usize) -> crate::Span {
+    let b = text.as_bytes();
+    let mut start = from;
+    while start < b.len() && matches!(b[start], b' ' | b'\t') {
+        start += 1;
+    }
+    let mut end = start;
+    while end < b.len() && b[end].is_ascii_digit() {
+        end += 1;
+    }
+    if end < b.len()
+        && (end > start && matches!(b[end], b'.' | b')')
+            || end == start && matches!(b[end], b'-' | b'+' | b'*'))
+    {
+        end += 1;
+    }
+    crate::Span::new(start, end)
+}
+
+fn inner(text: &str, kind: &BlockKind, outer: &[Anc]) -> Vec<Anc> {
+    let mut inner = outer.to_vec();
+    match kind {
+        BlockKind::BlockQuote => inner.push(Anc::Quote),
+        BlockKind::ListItem(item) => inner.push(item_anc(text, item.marker, outer)),
+        _ => {}
+    }
+    inner
 }
 
 pub(crate) fn trimmed_end(
     text: &str,
     start: usize,
     end: usize,
-    quotes: usize,
+    outer: &[Anc],
     floor: usize,
 ) -> usize {
     let mut end = end;
     while end > start {
         let from = crate::lines::line_start(text, end - 1);
         let to = crate::lines::next_line_start(text, end - 1);
-        if from <= start || from < floor || !blank_at_depth(&text[from..to], quotes) {
+        if from <= start || from < floor || !blank_under(text, from, to, outer) {
             break;
         }
         end = from;
@@ -306,15 +431,14 @@ pub(crate) fn trimmed_end(
     end
 }
 
-fn trim_ends(text: &str, blocks: &[Block], quotes: usize) -> Vec<Block> {
+fn trim_ends(text: &str, blocks: &[Block], outer: &[Anc]) -> Vec<Block> {
     blocks
         .iter()
         .map(|b| {
-            let inner = quotes + usize::from(matches!(b.kind, BlockKind::BlockQuote));
-            let children = trim_ends(text, &b.children, inner);
+            let children = trim_ends(text, &b.children, &inner(text, &b.kind, outer));
             let end = if list_or_item(&b.kind) {
                 let floor = children.iter().map(|c| c.span.end).max().unwrap_or(0);
-                trimmed_end(text, b.span.start, b.span.end, quotes, floor)
+                trimmed_end(text, b.span.start, b.span.end, outer, floor)
             } else {
                 b.span.end
             };
@@ -328,7 +452,7 @@ fn trim_ends(text: &str, blocks: &[Block], quotes: usize) -> Vec<Block> {
         .collect()
 }
 
-fn whole_blank_lines(text: &str, from: usize, end: usize, quotes: usize) -> bool {
+fn whole_blank_lines(text: &str, from: usize, end: usize, outer: &[Anc]) -> bool {
     let to = if crate::lines::line_start(text, end) == end {
         end
     } else {
@@ -340,7 +464,7 @@ fn whole_blank_lines(text: &str, from: usize, end: usize, quotes: usize) -> bool
             return false;
         }
         let next = crate::lines::next_line_start(text, at);
-        if next > to || !blank_at_depth(&text[at..next], quotes) {
+        if next > to || !blank_under(text, at, next, outer) {
             return false;
         }
         at = next;
@@ -353,7 +477,7 @@ pub(crate) fn check_trimmed_end(
     start: usize,
     end: usize,
     trimmed: usize,
-    quotes: usize,
+    outer: &[Anc],
     floor: usize,
 ) -> Result<(), String> {
     if trimmed == end {
@@ -362,10 +486,10 @@ pub(crate) fn check_trimmed_end(
     if trimmed > end
         || trimmed <= start
         || trimmed < floor
-        || !whole_blank_lines(text, trimmed, end, quotes)
+        || !whole_blank_lines(text, trimmed, end, outer)
     {
         return Err(format!(
-            "end {end} became {trimmed} (start {start}, floor {floor}, quote depth {quotes})"
+            "end {end} became {trimmed} (start {start}, floor {floor}, containers {outer:?})"
         ));
     }
     Ok(())
@@ -375,13 +499,12 @@ fn check_trimmed(
     text: &str,
     before: &[Block],
     after: &[Block],
-    quotes: usize,
+    outer: &[Anc],
 ) -> Result<(), String> {
     if before.len() != after.len() {
         return Err(format!("{} blocks became {}", before.len(), after.len()));
     }
     for (b, a) in before.iter().zip(after) {
-        let inner = quotes + usize::from(matches!(b.kind, BlockKind::BlockQuote));
         if a.kind != b.kind || a.span.start != b.span.start || a.inlines != b.inlines {
             return Err(format!(
                 "{:?} at {:?} changed beyond its end",
@@ -392,16 +515,16 @@ fn check_trimmed(
             return Err(format!("{:?} at {:?} lost its end", b.kind, b.span));
         }
         let floor = a.children.iter().map(|c| c.span.end).max().unwrap_or(0);
-        check_trimmed_end(text, b.span.start, b.span.end, a.span.end, quotes, floor)
+        check_trimmed_end(text, b.span.start, b.span.end, a.span.end, outer, floor)
             .map_err(|e| format!("{:?}: {e}", b.kind))?;
-        check_trimmed(text, &b.children, &a.children, inner)?;
+        check_trimmed(text, &b.children, &a.children, &inner(text, &b.kind, outer))?;
     }
     Ok(())
 }
 
 pub(crate) fn oracle_with_trimmed_ends(text: &str, blocks: &[Block]) -> Vec<Block> {
-    let trimmed = trim_ends(text, blocks, 0);
-    if let Err(broken) = check_trimmed(text, blocks, &trimmed, 0) {
+    let trimmed = trim_ends(text, blocks, &[]);
+    if let Err(broken) = check_trimmed(text, blocks, &trimmed, &[]) {
         panic!("the trailing-blank conversion broke a guardrail on {text:?}: {broken}");
     }
     trimmed
@@ -878,6 +1001,7 @@ fn the_conversion_trims_item_and_list_ends_only_over_blank_lines_at_the_item_quo
         ("> - a\n> x\n", 10, 10),
         ("> - a\n>\nb\n", 10, 10),
         ("> - a\n    >\n", 12, 12),
+        ("> - 10) [b]:\n    >\n", 19, 19),
         ("- a\nb\n", 6, 6),
         ("- a\n\nb\n", 7, 7),
         ("- a\n  b\n\n", 9, 8),
@@ -921,38 +1045,101 @@ fn the_conversion_never_touches_other_kinds_starts_or_child_ends() {
 }
 
 #[test]
-fn a_quote_marker_counts_only_within_the_item_quote_depth() {
-    for (line, quotes, blank) in [
-        ("\n", 0, true),
-        (" \t \r\n", 0, true),
-        (">\n", 0, false),
-        (">\n", 1, true),
-        ("   >  \n", 1, true),
-        ("    >\n", 1, true),
-        ("\t>\n", 1, true),
-        ("> >\n", 1, false),
-        ("> >\n", 2, true),
-        (">>\n", 2, true),
-        (">     >\n", 2, true),
-        ("> > >\n", 2, false),
-        ("> x\n", 1, false),
-        (">\n", 3, true),
-        ("x", 0, false),
-    ] {
-        assert_eq!(blank_at_depth(line, quotes), blank, "{line:?} {quotes}");
+fn a_line_is_blank_only_after_its_containers_markers_and_indentation() {
+    use Anc::Quote;
+    let item = |width| Anc::Item {
+        width,
+        opened: usize::MAX,
+        content: 0,
+    };
+    let cases: Vec<(&str, Vec<Anc>, bool)> = vec![
+        ("\n", vec![], true),
+        (" \t \r\n", vec![], true),
+        (">\n", vec![], false),
+        (">\n", vec![Quote], true),
+        ("   >  \n", vec![Quote], true),
+        ("    >\n", vec![Quote], false),
+        ("\t>\n", vec![Quote], false),
+        (" \t>\n", vec![Quote], false),
+        ("> >\n", vec![Quote], false),
+        ("> >\n", vec![Quote, Quote], true),
+        (">>\n", vec![Quote, Quote], true),
+        (">    >\n", vec![Quote, Quote], true),
+        (">     >\n", vec![Quote, Quote], false),
+        (">\t>\n", vec![Quote, Quote], true),
+        (">\t   >\n", vec![Quote, Quote], false),
+        ("> > >\n", vec![Quote, Quote], false),
+        ("> x\n", vec![Quote], false),
+        (">\n", vec![Quote, Quote, Quote], true),
+        ("x", vec![], false),
+        ("    >\n", vec![item(2), Quote], true),
+        ("     >\n", vec![item(2), Quote], true),
+        ("      >\n", vec![item(2), Quote], false),
+        ("\t>\n", vec![item(2), Quote], true),
+        ("    >\n", vec![Quote, item(2)], false),
+        ("  >\n", vec![Quote, item(2)], true),
+        (">   >\n", vec![Quote, item(2), Quote], true),
+        (" >\n", vec![item(2), Quote], false),
+        ("   \n", vec![item(4)], true),
+        ("  x\n", vec![item(4)], false),
+        ("    x\n", vec![item(4)], false),
+    ];
+    for (line, outer, blank) in cases {
+        assert_eq!(
+            blank_under(line, 0, line.len(), &outer),
+            blank,
+            "{line:?} {outer:?}"
+        );
     }
 }
 
 #[test]
+fn an_item_width_runs_from_its_containers_to_its_content_column() {
+    use Anc::Quote;
+    let width = |text: &str, start: usize, outer: &[Anc]| match item_anc(
+        text,
+        marker_at(text, start),
+        outer,
+    ) {
+        Anc::Item { width, .. } => width,
+        Anc::Quote => usize::MAX,
+    };
+    assert_eq!(width("- a\n", 0, &[]), 2);
+    assert_eq!(width("-   a\n", 0, &[]), 4);
+    assert_eq!(width("-     a\n", 0, &[]), 2);
+    assert_eq!(width("-\n", 0, &[]), 2);
+    assert_eq!(width("  10) a\n", 0, &[]), 6);
+    assert_eq!(width("> - a\n", 2, &[Quote]), 2);
+    assert_eq!(width(">  - a\n", 2, &[Quote]), 3);
+    let outer = item_anc("- - a\n", marker_at("- - a\n", 0), &[]);
+    assert_eq!(
+        outer,
+        Anc::Item {
+            width: 2,
+            opened: 0,
+            content: 2
+        }
+    );
+    assert_eq!(width("- - a\n", 2, &[outer]), 2);
+    let quoted = "- > - x\n";
+    let first = item_anc(quoted, marker_at(quoted, 0), &[]);
+    assert_eq!(width(quoted, 4, &[first, Quote]), 2);
+    assert_eq!(width("-\ta\n", 0, &[]), 4);
+    assert_eq!(marker_at("  10) a", 0), crate::Span::new(2, 5));
+    assert_eq!(marker_at("* a", 0), crate::Span::new(0, 1));
+    assert_eq!(marker_at("x", 0), crate::Span::new(0, 0));
+}
+
+#[test]
 fn trimming_stops_at_the_start_line_and_at_the_floor() {
-    assert_eq!(trimmed_end(">\n>\n", 0, 4, 1, 0), 2);
-    assert_eq!(trimmed_end("  \n\n", 0, 4, 0, 0), 3);
-    assert_eq!(trimmed_end("- a\n\n\n", 0, 6, 0, 5), 5);
-    assert_eq!(trimmed_end("- a\n\n\n", 0, 6, 0, 6), 6);
-    assert_eq!(trimmed_end("- a\n\n\n", 0, 6, 0, 0), 4);
-    assert_eq!(trimmed_end("- a\n  ", 0, 6, 0, 0), 4);
-    assert_eq!(trimmed_end("- a\n  b", 0, 6, 0, 0), 6);
-    assert_eq!(trimmed_end("- a\n>\n", 0, 5, 1, 0), 4);
+    assert_eq!(trimmed_end(">\n>\n", 0, 4, &[Anc::Quote], 0), 2);
+    assert_eq!(trimmed_end("  \n\n", 0, 4, &[], 0), 3);
+    assert_eq!(trimmed_end("- a\n\n\n", 0, 6, &[], 5), 5);
+    assert_eq!(trimmed_end("- a\n\n\n", 0, 6, &[], 6), 6);
+    assert_eq!(trimmed_end("- a\n\n\n", 0, 6, &[], 0), 4);
+    assert_eq!(trimmed_end("- a\n  ", 0, 6, &[], 0), 4);
+    assert_eq!(trimmed_end("- a\n  b", 0, 6, &[], 0), 6);
+    assert_eq!(trimmed_end("- a\n>\n", 0, 5, &[Anc::Quote], 0), 4);
 }
 
 #[test]
@@ -960,39 +1147,47 @@ fn the_guardrail_check_rejects_every_change_the_conversion_must_not_make() {
     let text = "- a\n\n  \n\nb\n";
     let ours = strip(&parse(text).blocks());
     let long = list_ends(&ours, 9);
-    assert!(check_trimmed(text, &long, &ours, 0).is_ok());
-    assert!(check_trimmed(text, &ours, &long, 0).is_err());
-    assert!(check_trimmed(text, &long, &list_ends(&ours, 3), 0).is_err());
-    assert!(check_trimmed(text, &long, &list_ends(&ours, 6), 0).is_err());
-    assert!(check_trimmed(text, &long, &list_ends(&ours, 0), 0).is_err());
+    assert!(check_trimmed(text, &long, &ours, &[]).is_ok());
+    assert!(check_trimmed(text, &ours, &long, &[]).is_err());
+    assert!(check_trimmed(text, &long, &list_ends(&ours, 3), &[]).is_err());
+    assert!(check_trimmed(text, &long, &list_ends(&ours, 6), &[]).is_err());
+    assert!(check_trimmed(text, &long, &list_ends(&ours, 0), &[]).is_err());
     let mut moved = ours.clone();
     moved[0].children[0].span.start = 1;
-    assert!(check_trimmed(text, &long, &moved, 0).is_err());
+    assert!(check_trimmed(text, &long, &moved, &[]).is_err());
     let mut kind = ours.clone();
     kind[0].kind = BlockKind::List { ordered: true };
-    assert!(check_trimmed(text, &long, &kind, 0).is_err());
+    assert!(check_trimmed(text, &long, &kind, &[]).is_err());
     let mut paragraph = long.clone();
     paragraph[1].span.end = 10;
-    assert!(check_trimmed(text, &long, &paragraph, 0).is_err());
+    assert!(check_trimmed(text, &long, &paragraph, &[]).is_err());
     let mut below_child = long.clone();
     below_child[0].children[0].children[0].span.end = 5;
     let mut trimmed = below_child.clone();
     trimmed[0].span.end = 4;
     trimmed[0].children[0].span.end = 4;
-    assert!(check_trimmed(text, &below_child, &trimmed, 0).is_err());
-    assert!(check_trimmed(text, &long, &ours[..1], 0).is_err());
+    assert!(check_trimmed(text, &below_child, &trimmed, &[]).is_err());
+    assert!(check_trimmed(text, &long, &ours[..1], &[]).is_err());
     let quoted = "> - a\n>\n";
     let theirs = list_ends(&strip(&parse(quoted).blocks()), 8);
     let ours = list_ends(&theirs, 6);
-    assert!(check_trimmed(quoted, &theirs, &ours, 0).is_ok());
-    assert!(check_trimmed(quoted, &theirs[0].children, &ours[0].children, 0).is_err());
-    assert!(check_trimmed(quoted, &theirs[0].children, &ours[0].children, 1).is_ok());
-    assert!(check_trimmed_end("- a\n  \n", 0, 6, 4, 0, 0).is_ok());
-    assert!(check_trimmed_end("- a\n  b\n", 0, 6, 4, 0, 0).is_err());
-    assert!(check_trimmed_end("- a\n  \n", 0, 6, 4, 0, 5).is_err());
-    assert!(check_trimmed_end("- a\n  \n", 0, 6, 7, 0, 0).is_err());
-    assert!(check_trimmed_end("- a\n  \n", 4, 6, 4, 0, 0).is_err());
-    assert!(check_trimmed_end("- a\n  \n", 0, 6, 5, 0, 0).is_err());
+    assert!(check_trimmed(quoted, &theirs, &ours, &[]).is_ok());
+    assert!(check_trimmed(quoted, &theirs[0].children, &ours[0].children, &[]).is_err());
+    assert!(
+        check_trimmed(
+            quoted,
+            &theirs[0].children,
+            &ours[0].children,
+            &[Anc::Quote]
+        )
+        .is_ok()
+    );
+    assert!(check_trimmed_end("- a\n  \n", 0, 6, 4, &[], 0).is_ok());
+    assert!(check_trimmed_end("- a\n  b\n", 0, 6, 4, &[], 0).is_err());
+    assert!(check_trimmed_end("- a\n  \n", 0, 6, 4, &[], 5).is_err());
+    assert!(check_trimmed_end("- a\n  \n", 0, 6, 7, &[], 0).is_err());
+    assert!(check_trimmed_end("- a\n  \n", 4, 6, 4, &[], 0).is_err());
+    assert!(check_trimmed_end("- a\n  \n", 0, 6, 5, &[], 0).is_err());
 }
 
 #[test]
