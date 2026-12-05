@@ -1118,6 +1118,11 @@ fn a_line_is_blank_only_after_its_containers_markers_and_indentation() {
         ("   \n", vec![item(4)], true),
         ("  x\n", vec![item(4)], false),
         ("    x\n", vec![item(4)], false),
+        ("  ", vec![item(4)], true),
+        ("  ", vec![Quote], true),
+        (">", vec![Quote], true),
+        (">\t >\n", vec![Quote, Quote], true),
+        (">\t  >\n", vec![Quote, Quote], false),
     ];
     for (line, outer, blank) in cases {
         assert_eq!(
@@ -1141,6 +1146,7 @@ fn an_item_width_runs_from_its_containers_to_its_content_column() {
     };
     assert_eq!(width("- a\n", 0, &[]), 2);
     assert_eq!(width("-   a\n", 0, &[]), 4);
+    assert_eq!(width("-    a\n", 0, &[]), 5);
     assert_eq!(width("-     a\n", 0, &[]), 2);
     assert_eq!(width("-\n", 0, &[]), 2);
     assert_eq!(width("  10) a\n", 0, &[]), 6);
@@ -1163,6 +1169,17 @@ fn an_item_width_runs_from_its_containers_to_its_content_column() {
     assert_eq!(marker_at("  10) a", 0), crate::Span::new(2, 5));
     assert_eq!(marker_at("* a", 0), crate::Span::new(0, 1));
     assert_eq!(marker_at("x", 0), crate::Span::new(0, 0));
+    assert_eq!(marker_at("", 0), crate::Span::new(0, 0));
+    assert_eq!(marker_at("  ", 0), crate::Span::new(2, 2));
+    assert_eq!(marker_at("12", 0), crate::Span::new(0, 2));
+    assert_eq!(marker_at("12 a", 0), crate::Span::new(0, 2));
+    assert_eq!(marker_at(". a", 0), crate::Span::new(0, 0));
+    let opened = Anc::Item {
+        width: 2,
+        opened: 0,
+        content: 2,
+    };
+    assert_eq!(walk(b"-", 0, &[opened]), (1, 2, 1));
 }
 
 #[test]
@@ -1175,6 +1192,7 @@ fn trimming_stops_at_the_start_line_and_at_the_floor() {
     assert_eq!(trimmed_end("- a\n  ", 0, 6, &[], 0), 4);
     assert_eq!(trimmed_end("- a\n  b", 0, 6, &[], 0), 6);
     assert_eq!(trimmed_end("- a\n>\n", 0, 5, &[Anc::Quote], 0), 4);
+    assert_eq!(trimmed_end("", 0, 0, &[], 0), 0);
 }
 
 #[test]
@@ -1198,6 +1216,8 @@ fn a_child_end_strictly_inside_a_line_blank_at_the_parent_depth_floors_at_that_l
     for (end, floor) in [(5, 5), (7, 5), (8, 5), (9, 9)] {
         assert_eq!(child_floor("- a\r\n  \r\n", end, &[]), floor, "{end}");
     }
+    assert_eq!(child_floor("* </a>\n   ", 10, &[]), 10);
+    assert_eq!(child_floor("* </a>\n   ", 9, &[]), 7);
     let child_end = |text: &str, child: usize, end: usize| {
         let mut theirs = list_ends(&strip(&parse(text).blocks()), end);
         let mut node = &mut theirs[0].children[0];
@@ -1318,6 +1338,7 @@ fn the_guardrail_check_rejects_every_change_the_conversion_must_not_make() {
     assert!(check_trimmed_end("- a\n  \n", 0, 6, 7, &[], 0).is_err());
     assert!(check_trimmed_end("- a\n  \n", 4, 6, 4, &[], 0).is_err());
     assert!(check_trimmed_end("- a\n  \n", 0, 6, 5, &[], 0).is_err());
+    assert!(check_trimmed_end("- a\n  \nb\n", 0, 6, 4, &[], 0).is_ok());
 }
 
 #[test]
