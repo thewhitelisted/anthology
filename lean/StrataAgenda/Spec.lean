@@ -151,6 +151,7 @@ def SuccessReparse (cfg : Config) : Prop :=
     (f : Nat) (ts : List Task) (e : Edit),
     wf init (ops ++ mid ++ [.file f ts]) = true → mid.all Op.isFileOrDate = true →
     actOn true true (specRun init t0 ops).display (specRun init t0 ops).today loc a = .updated t' →
+    f = loc.path →
     (run cfg init t0
         (ops ++ .act loc a :: mid ++ [.resolve (specRun init t0 ops).nextId (.ok f ts e)])).view =
       agenda (ownSuccessDisplay (specRun init t0 (ops ++ mid)) f ts e)
@@ -158,6 +159,49 @@ def SuccessReparse (cfg : Config) : Prop :=
     (run cfg init t0
         (ops ++ .act loc a :: mid ++ [.resolve (specRun init t0 ops).nextId (.ok f ts e)])).store =
       ownSuccessDisplay (specRun init t0 (ops ++ mid)) f ts e
+
+def SucceedWrongPathNoOp (cfg : Config) : Prop :=
+  ∀ (init : List Task) (t0 : Date) (ops mid : List Op) (loc : Loc) (a : Action) (t' : Task)
+    (f : Nat) (ts : List Task) (e : Edit),
+    wf init (ops ++ mid ++ [.file f ts]) = true → mid.all Op.isFileOrDate = true →
+    actOn true true (specRun init t0 ops).display (specRun init t0 ops).today loc a = .updated t' →
+    f ≠ loc.path →
+    let beforeRun := run cfg init t0 (ops ++ .act loc a :: mid)
+    let afterRun := run cfg init t0
+      (ops ++ .act loc a :: mid ++ [.resolve (specRun init t0 ops).nextId (.ok f ts e)])
+    afterRun.view = beforeRun.view ∧
+    afterRun.store = beforeRun.store ∧
+    afterRun.today = beforeRun.today
+
+def RemapTextGuard (rp : Nat → Edit → List Task → Pending → Option Pending) : Prop :=
+  ∀ (f : Nat) (e : Edit) (ts : List Task) (p : Pending) (o : Nat) (x : Task),
+    fileWF f ts = true → p.loc.path = f → e.remap p.loc.offset = some o →
+    x ∈ ts → x.loc = ⟨f, o⟩ → x.text ≠ p.text →
+    rp f e ts p = none
+
+def SuccessDropsTextMismatch (cfg : Config) : Prop :=
+  ∀ (init : List Task) (t0 : Date) (loc1 loc2 : Loc) (a1 a2 : Action) (t1' t2' x : Task)
+    (ts : List Task) (e : Edit) (o : Nat),
+    wf init [.file loc1.path ts] = true →
+    loc1.path = loc2.path → loc1 ≠ loc2 →
+    actOn true true (specRun init t0 []).display t0 loc1 a1 = .updated t1' →
+    actOn true true (specRun init t0 [.act loc1 a1]).display t0 loc2 a2 = .updated t2' →
+    e.remap loc2.offset = some o →
+    x ∈ ts → x.loc = ⟨loc1.path, o⟩ → x.text ≠ t2'.text →
+    (run cfg init t0 [.act loc1 a1, .act loc2 a2, .resolve 0 (.ok loc1.path ts e)]).store.find?
+      (fun y => y.loc == x.loc) = some x
+
+def RemapStrictMono (rm : Edit → Nat → Option Nat) : Prop :=
+  ∀ (e : Edit) (o1 o2 r1 r2 : Nat),
+    rm e o1 = some r1 → rm e o2 = some r2 → o1 < o2 → r1 < r2
+
+def RemapInjective (rm : Edit → Nat → Option Nat) : Prop :=
+  ∀ (e : Edit) (o1 o2 r : Nat),
+    rm e o1 = some r → rm e o2 = some r → o1 = o2
+
+def RemapDeletedSpan (rm : Edit → Nat → Option Nat) : Prop :=
+  ∀ (e : Edit) (o : Nat),
+    e.newLen = 0 → e.start ≤ o → o < e.start + e.oldLen → rm e o = none
 
 def FailRevertExact (cfg : Config) : Prop :=
   ∀ (init : List Task) (t0 : Date) (ops mid : List Op) (stack : List Action) (loc : Loc) (a : Action)

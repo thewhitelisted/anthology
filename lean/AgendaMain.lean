@@ -53,7 +53,7 @@ def parseTask (s : String) : Option Task := do
   let [path, offset, status, prio, sched, due, rule, invalid, pastMax] := s.splitOn ":" | none
   pure ⟨⟨← path.toNat?, ← offset.toNat?⟩, ← parseStatus status, ← parsePriority prio,
     ← parseOptDate sched, ← parseOptDate due, ← parseRule rule, ← invalid.toNat?,
-    ← parseFlag pastMax⟩
+    ← parseFlag pastMax, 0⟩
 
 def showDate (d : Date) : String := s!"{d.y}-{d.m}-{d.d}"
 

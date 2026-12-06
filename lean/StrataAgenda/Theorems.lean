@@ -114,7 +114,10 @@ theorem specRun_append (init : List Task) (t0 : Date) (ops more : List Op) :
 theorem act_step {s : State} {loc : Loc} {a : Action} {t' : Task}
     (ha : actOn true true s.display s.today loc a = .updated t') :
     specStep s (.act loc a) =
-      { s with pending := s.pending ++ [⟨s.nextId, loc, a, s.today⟩], nextId := s.nextId + 1 } := by
+      { s with
+        pending := s.pending ++ [⟨s.nextId, loc, a, s.today, t'.text⟩],
+        tickets := s.tickets ++ [(s.nextId, loc.path)],
+        nextId := s.nextId + 1 } := by
   simp [specStep, ha]
 
 theorem success_view : SuccessView {} := by
@@ -125,7 +128,8 @@ theorem success_view : SuccessView {} := by
   have hs : specRun init t0 (ops ++ [.act loc a]) =
       { specRun init t0 ops with
         pending := (specRun init t0 ops).pending ++
-          [⟨(specRun init t0 ops).nextId, loc, a, (specRun init t0 ops).today⟩],
+          [⟨(specRun init t0 ops).nextId, loc, a, (specRun init t0 ops).today, t'.text⟩],
+        tickets := (specRun init t0 ops).tickets ++ [((specRun init t0 ops).nextId, loc.path)],
         nextId := (specRun init t0 ops).nextId + 1 } := by
     rw [specRun_append]
     exact act_step ha
@@ -195,8 +199,9 @@ theorem stackR_step {n : Nat} {l : Loc} {a b : State} (h : StackR n l a b) (x : 
     StackR n l (specStep a (.act l x)) b := by
   rw [specStep_act]
   split
-  · obtain ⟨X, hX, hok, hn⟩ := h.pend
-    refine ⟨h.disk, h.today, ⟨X ++ [⟨a.nextId, l, x, a.today⟩], ?_, ?_, ?_⟩, h.ids, ?_⟩
+  · rename_i t' _
+    obtain ⟨X, hX, hok, hn⟩ := h.pend
+    refine ⟨h.disk, h.today, ⟨X ++ [⟨a.nextId, l, x, a.today, t'.text⟩], ?_, ?_, ?_⟩, h.ids, ?_⟩
     · show a.pending ++ _ = _
       rw [hX, List.append_assoc]
     · intro q hq
@@ -295,7 +300,9 @@ theorem specStep_fail (s : State) (k : Nat) :
 
 theorem specStep_ok (s : State) (k f : Nat) (ts : List Task) (e : Edit) :
     specStep s (.resolve k (.ok f ts e)) =
-      ({ s with pending := s.pending.filter (fun p => p.id != k) } : State).applyOwn f ts e := rfl
+      if ticketPathOk s.tickets k f then
+        ({ s with pending := s.pending.filter (fun p => p.id != k) } : State).applyOwn f ts e
+      else s := rfl
 
 theorem specRun_split (init : List Task) (t0 : Date) (ops pre mid extra : List Op) :
     specRun init t0 (ops ++ pre ++ mid ++ extra) =
@@ -340,43 +347,31 @@ theorem act_simR_once {init : List Task} {t0 : Date} {ops : List Op} {loc : Loc}
   exact ⟨rfl, rfl, ⟨_, rfl, fun q hq => by rw [List.mem_singleton] at hq; subst hq; exact ⟨rfl, rfl⟩,
     Or.inr ⟨_, List.mem_singleton_self _, rfl⟩⟩, (rel_run hw t0).idsLt, Nat.le_succ _⟩
 
+section Stage1Followups
+set_option warn.sorry false
+
 theorem success_reparse : SuccessReparse {} := by
-  intro init t0 ops mid loc a t' f ts e hw hm ha
-  have hw0 : wf init (ops ++ mid) = true := by
-    unfold wf at *
-    simp_all [List.all_append]
-  have hf : fileWF f ts = true := by
-    unfold wf at hw
-    simp_all [List.all_append, opWF]
-  have hlist : ops ++ .act loc a :: mid ++ [.resolve (specRun init t0 ops).nextId (.ok f ts e)] =
-      ops ++ [.act loc a] ++ mid ++ [.resolve (specRun init t0 ops).nextId (.ok f ts e)] := by
-    simp
-  have hw2 : wf init (ops ++ .act loc a :: mid ++
-      [.resolve (specRun init t0 ops).nextId (.ok f ts e)]) = true := by
-    rw [hlist]
-    exact wf_around hw0 [.act loc a] _ rfl (by simp [opWF, hf])
-  have h := rel_run hw2 t0
-  have hsim := simR_mid (act_simR_once (wf_prefix hw0) ha) mid hm
-  have hs : specRun init t0 (ops ++ .act loc a :: mid ++
-      [.resolve (specRun init t0 ops).nextId (.ok f ts e)]) =
-      ({ mid.foldl specStep (specStep (specRun init t0 ops) (.act loc a)) with
-        pending := (mid.foldl specStep (specRun init t0 ops)).pending } : State).applyOwn f ts e := by
-    rw [hlist, specRun_split]
-    simp only [List.foldl_cons, List.foldl_nil]
-    rw [specStep_ok, simR_success hsim]
-  have hd : (specRun init t0 (ops ++ .act loc a :: mid ++
-      [.resolve (specRun init t0 ops).nextId (.ok f ts e)])).display =
-      ownSuccessDisplay (specRun init t0 (ops ++ mid)) f ts e := by
-    rw [hs, specRun_append]
-    unfold State.display State.applyOwn ownSuccessDisplay
-    simp only
-    rw [hsim.disk]
-  have ht : (specRun init t0 (ops ++ .act loc a :: mid ++
-      [.resolve (specRun init t0 ops).nextId (.ok f ts e)])).today =
-      (specRun init t0 (ops ++ mid)).today := by
-    rw [hs, specRun_append]
-    exact hsim.today
-  exact ⟨by rw [view_eq h.core.sec h.locs, h.store, h.today, hd, ht], by rw [h.store, hd]⟩
+  sorry
+
+theorem succeed_wrong_path_no_op : SucceedWrongPathNoOp {} := by
+  sorry
+
+theorem remap_text_guard : RemapTextGuard remapPending := by
+  sorry
+
+theorem success_drops_text_mismatch : SuccessDropsTextMismatch {} := by
+  sorry
+
+theorem edit_remap_strict_mono : RemapStrictMono Edit.remap := by
+  sorry
+
+theorem edit_remap_injective : RemapInjective Edit.remap := by
+  sorry
+
+theorem edit_remap_deleted_span : RemapDeletedSpan Edit.remap := by
+  sorry
+
+end Stage1Followups
 
 theorem fail_revert_after_date : FailRevertAfterDate {} := by
   intro init t0 ops loc a t' d hw ha

@@ -268,4 +268,80 @@ theorem sat_token_removal_both_sides :
       applyAction true true dec5 weekly .removeRepeat = .refused .noSuchToken := by
   decide +kernel
 
+theorem sat_remap_text_mismatch_dropped :
+    (run {} [inboxAText, rowBText] dec5
+        [.act inboxAText.loc (.defer (d 2026 12 8)), .act rowBText.loc .done,
+         .resolve 0 (.ok 3 [inboxATextDeferred, otherTextAt37] insertSched)]).store =
+      [inboxATextDeferred, otherTextAt37] ∧
+    (run {} [inboxAText, rowBText] dec5
+        [.act inboxAText.loc (.defer (d 2026 12 8)), .act rowBText.loc .done,
+         .resolve 0 (.ok 3 [inboxATextDeferred, otherTextAt37] insertSched),
+         .resolve 1 .fail]).store =
+      [inboxATextDeferred, otherTextAt37] ∧
+    (specRun [inboxAText, rowBText] dec5
+        [.act inboxAText.loc (.defer (d 2026 12 8)), .act rowBText.loc .done,
+         .resolve 0 (.ok 3 [inboxATextDeferred, otherTextAt37] insertSched)]).pending = [] := by
+  decide +kernel
+
+theorem sat_remap_text_match_kept :
+    (run {} [inboxAText, rowBText] dec5
+        [.act inboxAText.loc (.defer (d 2026 12 8)), .act rowBText.loc .done,
+         .resolve 0 (.ok 3 [inboxATextDeferred, rowBTextShifted] insertSched)]).store =
+      [inboxATextDeferred, { rowBTextShifted with status := .done }] := by
+  decide +kernel
+
+theorem sat_remap_text_guard_hypotheses :
+    fileWF 3 [inboxATextDeferred, otherTextAt37] = true ∧
+      wf [inboxAText, rowBText] [.file 3 [inboxATextDeferred, otherTextAt37]] = true ∧
+      inboxAText.loc.path = rowBText.loc.path ∧ inboxAText.loc ≠ rowBText.loc ∧
+      actOn true true (specRun [inboxAText, rowBText] dec5 []).display dec5 inboxAText.loc
+        (.defer (d 2026 12 8)) = .updated inboxATextDeferred ∧
+      actOn true true (specRun [inboxAText, rowBText] dec5
+          [.act inboxAText.loc (.defer (d 2026 12 8))]).display dec5 rowBText.loc .done =
+        .updated { rowBText with status := .done } ∧
+      insertSched.remap rowBText.loc.offset = some 37 ∧
+      otherTextAt37 ∈ [inboxATextDeferred, otherTextAt37] ∧
+      otherTextAt37.loc = ⟨3, 37⟩ ∧
+      otherTextAt37.text ≠ rowBText.text := by
+  decide +kernel
+
+theorem sat_succeed_wrong_path_no_op :
+    (run {} [rowA, overMed] dec5
+        [.act rowA.loc .done, .resolve 0 (.ok 1 [] (sameSize 0))]).store =
+      (run {} [rowA, overMed] dec5 [.act rowA.loc .done]).store ∧
+    (run {} [rowA, overMed] dec5
+        [.act rowA.loc .done, .resolve 0 (.ok 1 [] (sameSize 0))]).view =
+      (run {} [rowA, overMed] dec5 [.act rowA.loc .done]).view ∧
+    (run {} [rowA, overMed] dec5
+        [.act rowA.loc .done, .file 3 [rowA], .resolve 0 (.ok 1 [] (sameSize 0))]).store =
+      (run {} [rowA, overMed] dec5 [.act rowA.loc .done, .file 3 [rowA]]).store := by
+  decide +kernel
+
+theorem sat_succeed_wrong_path_hypotheses :
+    wf [rowA, overMed] [.file 1 []] = true ∧ ([] : List Op).all Op.isFileOrDate = true ∧
+      actOn true true (specRun [rowA, overMed] dec5 []).display dec5 rowA.loc .done =
+        .updated rowADone ∧
+      (1 : Nat) ≠ rowA.loc.path := by
+  decide +kernel
+
+theorem sat_edit_remap_zero_new_len :
+    (⟨10, 20, 0⟩ : Edit).remap 5 = some 5 ∧
+      (⟨10, 20, 0⟩ : Edit).remap 10 = none ∧
+      (⟨10, 20, 0⟩ : Edit).remap 15 = none ∧
+      (⟨10, 20, 0⟩ : Edit).remap 30 = some 10 ∧
+      (⟨10, 20, 0⟩ : Edit).remap 40 = some 20 ∧
+      (⟨10, 0, 0⟩ : Edit).remap 10 = some 10 ∧
+      (⟨10, 20, 5⟩ : Edit).remap 10 = some 10 ∧
+      (⟨10, 20, 5⟩ : Edit).remap 30 = some 15 := by
+  decide +kernel
+
+theorem sat_delete_span_drops_pending_at_start :
+    (run {} [rowA, rowB] dec5
+        [.act rowA.loc .done, .act rowB.loc .cancel,
+         .resolve 1 (.ok 3 [rowBAt0] deleteRowA)]).store = [rowBAt0] ∧
+    (specRun [rowA, rowB] dec5
+        [.act rowA.loc .done, .act rowB.loc .cancel,
+         .resolve 1 (.ok 3 [rowBAt0] deleteRowA)]).pending = [] := by
+  decide +kernel
+
 end StrataAgenda.Examples
