@@ -38,7 +38,15 @@ theorem bounded_index_matches_spec_on_wrong_model_inputs :
          .resolve 0 (.ok 3 [inboxADeferred, rowBShifted] insertSched), .resolve 1 .fail] = true ∧
       indexMatchesSpec {} [inboxA, rowB] dec5
         [.act rowB.loc .done,
-         .resolve 7 (.ok 3 [{ inboxA with loc := ⟨3, 20⟩ }, rowBShifted] insertSched)] = true := by
+         .resolve 7 (.ok 3 [{ inboxA with loc := ⟨3, 20⟩ }, rowBShifted] insertSched)] = true ∧
+      indexMatchesSpec {} [inboxAText, rowBText] dec5
+        [.act inboxAText.loc (.defer (d 2026 12 8)), .act rowBText.loc .done,
+         .resolve 0 (.ok 3 [inboxATextDeferred, otherTextAt37] insertSched)] = true ∧
+      indexMatchesSpec {} [rowA, overMed] dec5
+        [.act rowA.loc .done, .resolve 0 (.ok 1 [] (sameSize 0))] = true ∧
+      indexMatchesSpec {} [rowA, rowB] dec5
+        [.act rowA.loc .done, .act rowB.loc .cancel,
+         .resolve 1 (.ok 3 [rowBAt0] deleteRowA)] = true := by
   decide +kernel
 
 end StrataAgenda.Examples
