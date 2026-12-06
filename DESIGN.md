@@ -48,13 +48,6 @@ Small popover (`e2`) just under the caret line while the caret is inside inline 
 - TeX currently broken → **last good render at `opacity.stale_math_render`**, or nothing if there has never been a good render. Never error styling while the caret is inside.
 - Errors (red raw TeX + tooltip) appear only after the caret leaves the span.
 
-### Content too complex to render
-In rare adversarial cases (e.g. `$$` nested 30+ list levels deep) the parser gives up from some block onward. From that block to the end of the note:
-- Shown as **plain text**: raw Markdown in `type.body` (`font.body`), colour `text`, line breaks and spaces preserved. No live-preview styling, no reveal, no typeset math, no task pills or checkboxes.
-- **One-line notice** at the top of that region: `warning` icon (13) + "The rest of this note is too complex to render, so it's shown as plain text." in `type.ui_row` / `text-2`, on `warning-soft`, `radius.sm`, height `size.render_notice_h`, padding `space.s4`. No action button, no dismiss. It is chrome, not text: not selectable, not saved, and the caret skips it.
-- **Editing still works** in the region. The parser re-runs on each edit; if the note becomes renderable again, the notice disappears and the region renders normally.
-- Keep it quiet: no banner, toast, sound or status-bar entry. It should almost never appear.
-
 ## 3. Tasks
 
 On disk: `- [ ] Draft storage engine spec @sched(2026-12-03) @due(2026-12-05) @every(1w) !high #ml`.
