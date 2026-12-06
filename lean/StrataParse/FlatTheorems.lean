@@ -7,8 +7,7 @@ import StrataParse.T2bCovered
 import StrataParse.T2bKept
 import StrataParse.T2bState
 import StrataParse.T2bContainers
-
-set_option warn.sorry false
+import StrataParse.T2bLeaves
 
 namespace StrataParse.Model
 
@@ -116,8 +115,8 @@ theorem flat_t2c_t3b_children_nested (s : List Char) (i : Nat) (hi : i < (buildF
         f.nodes[cs[k]'(by omega)]? = some nc1 → f.nodes[cs[k + 1]'hk]? = some nc2 → nc1.stop ≤ nc2.start) :=
   flat_t2c_t3b_children_nested_proof s i hi
 
-theorem t2b_kind_rules : KindRules build := by
-  sorry
+theorem t2b_kind_rules : KindRules build :=
+  t2b_kind_rules_proof
 
 theorem t2b_covered : Covered build :=
   t2b_covered_proof
@@ -125,11 +124,11 @@ theorem t2b_covered : Covered build :=
 theorem t2b_line_aligned : LineAligned build :=
   fun lines t ht => kindAt_aligned (t2b_kind_rules lines t ht)
 
-theorem t2b_container_rules : ContainerRules build := by
-  sorry
+theorem t2b_container_rules : ContainerRules build :=
+  t2b_container_rules_proof
 
-theorem t2b_leaf_rules : LeafRules build := by
-  sorry
+theorem t2b_leaf_rules : LeafRules build :=
+  t2b_leaf_rules_proof
 
 private theorem root_node_of_mem_ofTree (ts : List Tree) :
     ∀ t ∈ ts, ∃ i ∈ roots (ofTree ts), ∃ n, (ofTree ts).nodes[i]? = some n ∧ n.start = t.start ∧ n.stop = t.stop := by

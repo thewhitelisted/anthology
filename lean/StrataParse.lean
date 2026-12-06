@@ -36,5 +36,6 @@ import StrataParse.T2bCovered
 import StrataParse.T2bKept
 import StrataParse.T2bState
 import StrataParse.T2bContainers
+import StrataParse.T2bLeaves
 import StrataParse.FlatTheorems
 import StrataParse.FlatWrong
