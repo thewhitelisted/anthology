@@ -50,10 +50,10 @@ def parseRule (s : String) : Option (Option Rule) :=
     | [] => none
 
 def parseTask (s : String) : Option Task := do
-  let [path, offset, status, prio, sched, due, rule, invalid, pastMax] := s.splitOn ":" | none
+  let [path, offset, status, prio, sched, due, rule, invalid, pastMax, text] := s.splitOn ":" | none
   pure ⟨⟨← path.toNat?, ← offset.toNat?⟩, ← parseStatus status, ← parsePriority prio,
     ← parseOptDate sched, ← parseOptDate due, ← parseRule rule, ← invalid.toNat?,
-    ← parseFlag pastMax, 0⟩
+    ← parseFlag pastMax, ← text.toNat?⟩
 
 def showDate (d : Date) : String := s!"{d.y}-{d.m}-{d.d}"
 
@@ -88,7 +88,7 @@ def showLoc (l : Loc) : String := toString l.path ++ ":" ++ toString l.offset
 def showTask (t : Task) : String :=
   String.intercalate ":" [toString t.loc.path, toString t.loc.offset, showStatus t.status,
     showPriority t.prio, showOptDate t.sched, showOptDate t.due, showRule t.rule,
-    toString t.invalid, if t.pastMax then "1" else "0"]
+    toString t.invalid, if t.pastMax then "1" else "0", toString t.text]
 
 def showSection (tag : String) (ts : List Task) : String :=
   tag ++ " " ++ (if ts.isEmpty then "-" else String.intercalate "," (ts.map (showLoc ·.loc)))
@@ -149,6 +149,8 @@ def opResult (i : Index) : Op → String
     match i.optimistic {} loc a with
     | .applied _ k => s!"W{k}"
     | .refused r => "R" ++ showRefusal r
+  | .resolve k (.ok f _ _) =>
+    if ticketPathOk i.pending.tickets k f then "-" else "EWrongPath"
   | _ => "-"
 
 def showIndex (i : Index) : String :=

@@ -63,8 +63,20 @@ const INPUT_SPACE: &[(&str, &str)] = &[
         "replay_refusal_is_not_shown",
     ),
     (
-        "edit offset map: before, at, inside, after the edited bytes, growth, shrink, overflow",
+        "edit offset map: before, at, inside, after the edited bytes, growth, shrink, pure deletion, overflow",
         "edit_remap",
+    ),
+    (
+        "pure deletion remap is strictly monotone, injective, and drops the entire deleted span",
+        "edit_remap_strict_mono_and_deleted_span",
+    ),
+    (
+        "succeed with a ticket from another file is rejected with WrongPath and leaves both files untouched",
+        "succeed_wrong_path_is_rejected_without_side_effects",
+    ),
+    (
+        "succeed drops a remapped pending action when the reparsed row text differs, and keeps stacked writes when text matches",
+        "success_drops_pending_on_text_mismatch",
     ),
     (
         "malformed file updates, builds and reparses are rejected without side effects",
@@ -119,6 +131,7 @@ fn row(path: &str, byte_offset: usize, sched: &str, due: &str) -> Row {
         repeat: None,
         invalid_tokens: 0,
         repeat_past_max: false,
+        text: "task".to_owned(),
     }
 }
 
@@ -527,18 +540,23 @@ fn successful_write_applies_reparse() {
     let ticket = elsewhere
         .act(&loc("n.md", 0), Action::Cancel)
         .expect("open row");
+    let before = store(&elsewhere);
     let m_reparse = vec![row("m.md", 0, "2026-12-09", "-")];
-    elsewhere
-        .succeed(
-            ticket,
-            &VaultPath::new("m.md"),
-            m_reparse.clone(),
-            same_size(0),
-        )
-        .expect("well formed reparse");
+    let rejected = elsewhere
+        .succeed(ticket, &VaultPath::new("m.md"), m_reparse, same_size(0))
+        .expect_err("wrong path ticket is rejected");
+    assert_eq!(
+        rejected.error,
+        IndexError::WrongPath {
+            file: VaultPath::new("m.md"),
+            task: VaultPath::new("n.md"),
+        }
+    );
+    assert_eq!(store(&elsewhere), before);
+    elsewhere.fail(rejected.ticket);
     assert_eq!(
         store(&elsewhere),
-        vec![m_reparse[0].clone(), row("n.md", 0, "2026-12-05", "-")]
+        vec![row("m.md", 0, "-", "-"), row("n.md", 0, "2026-12-05", "-")]
     );
 }
 
@@ -831,6 +849,133 @@ fn edit_remap() {
     };
     assert_eq!(empty.remap(10), Some(10));
     assert_eq!(empty.remap(11), Some(14));
+    let empty_zero = Edit {
+        start: 10,
+        old_len: 0,
+        new_len: 0,
+    };
+    assert_eq!(empty_zero.remap(10), Some(10));
+    assert_eq!(empty_zero.remap(11), Some(11));
+    let delete = Edit {
+        start: 10,
+        old_len: 5,
+        new_len: 0,
+    };
+    assert_eq!(delete.remap(9), Some(9));
+    assert_eq!(delete.remap(10), None);
+    assert_eq!(delete.remap(14), None);
+    assert_eq!(delete.remap(15), Some(10));
+    assert_eq!(delete.remap(20), Some(15));
+}
+
+#[test]
+fn succeed_wrong_path_is_rejected_without_side_effects() {
+    let today = d("2026-12-05");
+    let a = VaultPath::new("a.md");
+    let b = VaultPath::new("b.md");
+    let original = vec![
+        row("a.md", 0, "2026-12-05", "-"),
+        row("b.md", 0, "2026-12-05", "-"),
+    ];
+    let mut index = AgendaIndex::build(original.clone(), td(today)).expect("unique rows");
+    let ticket_a = index.act(&loc("a.md", 0), Action::Done).expect("open row");
+    assert_eq!(ticket_a.path(), &a);
+    let ticket_b = index
+        .act(&loc("b.md", 0), Action::Cancel)
+        .expect("open row");
+    assert_eq!(ticket_b.path(), &b);
+
+    let before_store = store(&index);
+    let before_today: Vec<Loc> = index.today_rows().map(|r| r.loc.clone()).collect();
+    let replacement_b = vec![row("b.md", 40, "-", "-")];
+    let rejected = index
+        .succeed(ticket_a, &b, replacement_b, same_size(0))
+        .expect_err("wrong path ticket is rejected");
+    assert_eq!(
+        rejected.error,
+        IndexError::WrongPath {
+            file: b.clone(),
+            task: a.clone(),
+        }
+    );
+    assert_eq!(store(&index), before_store);
+    assert_eq!(
+        index
+            .today_rows()
+            .map(|r| r.loc.clone())
+            .collect::<Vec<_>>(),
+        before_today
+    );
+
+    let mut done_a = original[0].clone();
+    done_a.state = TaskState::Done;
+    index
+        .succeed(rejected.ticket, &a, vec![done_a.clone()], same_size(0))
+        .expect("ticket still resolves on its own file");
+    assert_eq!(state_at(&index, &loc("a.md", 0)), Some(TaskState::Done));
+    assert_eq!(
+        state_at(&index, &loc("b.md", 0)),
+        Some(TaskState::Cancelled)
+    );
+    index.fail(ticket_b);
+    assert_eq!(state_at(&index, &loc("b.md", 0)), Some(TaskState::Open));
+}
+
+#[test]
+fn success_drops_pending_on_text_mismatch() {
+    let today = d("2026-12-05");
+    let path = VaultPath::new("n.md");
+    let mut first_row = row("n.md", 0, "2026-12-05", "-");
+    first_row.text = "first task".to_owned();
+    let mut second_row = row("n.md", 20, "2026-12-05", "-");
+    second_row.text = "second task".to_owned();
+    let mut index =
+        AgendaIndex::build(vec![first_row.clone(), second_row.clone()], td(today)).expect("rows");
+
+    let t1 = index
+        .act(&loc("n.md", 0), Action::Defer(td(d("2026-12-08"))))
+        .expect("open row");
+    let t2 = index.act(&loc("n.md", 20), Action::Done).expect("open row");
+
+    let mut reparsed_first = first_row.clone();
+    reparsed_first.dates.sched = Some(d("2026-12-08"));
+    let mut replaced_second = second_row.clone();
+    replaced_second.loc.byte_offset = 37;
+    replaced_second.text = "completely different task".to_owned();
+    let inserted = Edit {
+        start: 0,
+        old_len: 10,
+        new_len: 27,
+    };
+    index
+        .succeed(
+            t1,
+            &path,
+            vec![reparsed_first.clone(), replaced_second.clone()],
+            inserted,
+        )
+        .expect("well formed");
+    assert_eq!(state_at(&index, &loc("n.md", 37)), Some(TaskState::Open));
+    assert_eq!(
+        index.row(&loc("n.md", 37)).map(|r| r.text.as_str()),
+        Some("completely different task")
+    );
+    index.fail(t2);
+    assert_eq!(store(&index), vec![reparsed_first, replaced_second]);
+
+    let mut index = AgendaIndex::build(vec![first_row.clone()], td(today)).expect("one row");
+    let s1 = index
+        .act(&loc("n.md", 0), Action::Defer(td(d("2026-12-08"))))
+        .expect("open row");
+    let s2 = index.act(&loc("n.md", 0), Action::Done).expect("open row");
+    let mut after_first = first_row.clone();
+    after_first.dates.sched = Some(d("2026-12-08"));
+    index
+        .succeed(s1, &path, vec![after_first.clone()], same_size(0))
+        .expect("well formed");
+    assert_eq!(state_at(&index, &loc("n.md", 0)), Some(TaskState::Done));
+    index.fail(s2);
+    assert_eq!(store(&index), vec![after_first]);
 }
 
 #[test]
@@ -965,7 +1110,7 @@ fn dates_before_year_zero_are_rejected() {
 struct Reference {
     today: Date,
     disk: BTreeMap<Loc, Row>,
-    pending: Vec<(u64, Loc, Action, Date)>,
+    pending: Vec<(u64, Loc, Action, Date, String)>,
     next: u64,
 }
 
@@ -1008,7 +1153,7 @@ fn reference_remap(edit: Edit, offset: usize) -> Option<usize> {
         edit.old_len as i128,
         edit.new_len as i128,
     );
-    if o <= s {
+    if o < s || (o == s && (old == 0 || new > 0)) {
         Some(offset)
     } else if o < s + old {
         None
@@ -1021,7 +1166,7 @@ impl Reference {
     fn display(&self) -> BTreeMap<Loc, Row> {
         let mut shown = self.disk.clone();
         for (at, row) in shown.iter_mut() {
-            for (_, loc, action, today) in &self.pending {
+            for (_, loc, action, today, _) in &self.pending {
                 if loc == at
                     && row.state == TaskState::Open
                     && let Ok(next) = reference_action(row, *action, *today)
@@ -1041,26 +1186,26 @@ impl Reference {
     }
 
     fn fail(&mut self, k: u64) {
-        if let Some((_, at, _, _)) = self.pending.iter().find(|p| p.0 == k).cloned() {
+        if let Some((_, at, _, _, _)) = self.pending.iter().find(|p| p.0 == k).cloned() {
             self.pending
-                .retain(|(id, loc, _, _)| !(*loc == at && *id >= k));
+                .retain(|(id, loc, _, _, _)| !(*loc == at && *id >= k));
         }
     }
 
     fn succeed(&mut self, k: u64, path: &VaultPath, rows: &[Row], edit: Edit) {
-        self.pending.retain(|(id, _, _, _)| *id != k);
+        self.pending.retain(|(id, _, _, _, _)| *id != k);
         let mut kept = Vec::new();
-        for (id, mut loc, action, today) in std::mem::take(&mut self.pending) {
+        for (id, mut loc, action, today, text) in std::mem::take(&mut self.pending) {
             if loc.path == *path {
                 let Some(offset) = reference_remap(edit, loc.byte_offset) else {
                     continue;
                 };
                 loc.byte_offset = offset;
-                if !rows.iter().any(|r| r.loc == loc) {
+                if !rows.iter().any(|r| r.loc == loc && r.text == text) {
                     continue;
                 }
             }
-            kept.push((id, loc, action, today));
+            kept.push((id, loc, action, today, text));
         }
         self.pending = kept;
         self.file(path, rows);
@@ -1155,6 +1300,7 @@ fn row_strategy(path: usize) -> impl Strategy<Value = Row> {
         ],
         0u32..3,
         any::<bool>(),
+        0u8..3,
     )
         .prop_map(
             move |(
@@ -1166,6 +1312,7 @@ fn row_strategy(path: usize) -> impl Strategy<Value = Row> {
                 repeat,
                 invalid_tokens,
                 repeat_past_max,
+                text_id,
             )| Row {
                 loc: loc(POOL[path], offset),
                 state,
@@ -1174,6 +1321,7 @@ fn row_strategy(path: usize) -> impl Strategy<Value = Row> {
                 repeat,
                 invalid_tokens,
                 repeat_past_max,
+                text: format!("t{text_id}"),
             },
         )
 }
@@ -1248,7 +1396,7 @@ proptest! {
                 Op::File(p, rows) => {
                     let path = VaultPath::new(POOL[p]);
                     index.apply_file(&path, rows.clone()).expect("well formed");
-                    reference.pending.retain(|(_, l, _, _)| l.path != path);
+                    reference.pending.retain(|(_, l, _, _, _)| l.path != path);
                     reference.file(&path, &rows);
                 }
                 Op::Date(k) => {
@@ -1264,9 +1412,9 @@ proptest! {
                         _ => Err(Refusal::NotOnAgenda),
                     };
                     match (index.act(&at, action), want) {
-                        (Ok(ticket), Ok(_)) => {
+                        (Ok(ticket), Ok(next)) => {
                             prop_assert_eq!(ticket.id(), reference.next);
-                            reference.pending.push((reference.next, at, action, reference.today));
+                            reference.pending.push((reference.next, at, action, reference.today, next.text));
                             reference.next += 1;
                             tickets.insert(ticket.id(), ticket);
                         }
@@ -1284,12 +1432,23 @@ proptest! {
                     let path = VaultPath::new(POOL[p]);
                     match tickets.remove(&k) {
                         Some(ticket) => {
-                            index.succeed(ticket, &path, rows.clone(), edit).expect("well formed");
-                            reference.succeed(k, &path, &rows, edit);
+                            match index.succeed(ticket, &path, rows.clone(), edit) {
+                                Ok(()) => reference.succeed(k, &path, &rows, edit),
+                                Err(rejected) => {
+                                    prop_assert_eq!(
+                                        rejected.error,
+                                        IndexError::WrongPath {
+                                            file: path.clone(),
+                                            task: rejected.ticket.path().clone(),
+                                        }
+                                    );
+                                    tickets.insert(k, rejected.ticket);
+                                }
+                            }
                         }
                         None => {
                             index.apply_file(&path, rows.clone()).expect("well formed");
-                            reference.pending.retain(|(_, l, _, _)| l.path != path);
+                            reference.pending.retain(|(_, l, _, _, _)| l.path != path);
                             reference.file(&path, &rows);
                         }
                     }
@@ -1318,6 +1477,29 @@ proptest! {
         }
         for (_, ticket) in tickets {
             index.fail(ticket);
+        }
+    }
+
+    #[test]
+    fn edit_remap_strict_mono_and_deleted_span(
+        start in 0usize..32,
+        old_len in 0usize..16,
+        new_len in 0usize..16,
+        o1 in 0usize..48,
+        o2 in 0usize..48,
+    ) {
+        let edit = Edit { start, old_len, new_len };
+        if let (Some(r1), Some(r2)) = (edit.remap(o1), edit.remap(o2)) {
+            if o1 < o2 {
+                prop_assert!(r1 < r2);
+            } else if o2 < o1 {
+                prop_assert!(r2 < r1);
+            } else {
+                prop_assert_eq!(r1, r2);
+            }
+        }
+        if new_len == 0 && o1 >= start && o1 - start < old_len {
+            prop_assert_eq!(edit.remap(o1), None);
         }
     }
 }
