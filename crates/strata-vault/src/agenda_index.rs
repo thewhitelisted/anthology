@@ -65,6 +65,7 @@ pub struct Row {
     pub repeat: Option<RepeatRule>,
     pub invalid_tokens: u32,
     pub repeat_past_max: bool,
+    pub text: String,
 }
 
 impl Row {
@@ -120,7 +121,8 @@ pub struct Edit {
 
 impl Edit {
     pub fn remap(&self, offset: usize) -> Option<usize> {
-        if offset <= self.start {
+        if offset < self.start || (offset == self.start && (self.old_len == 0 || self.new_len > 0))
+        {
             Some(offset)
         } else if offset - self.start < self.old_len {
             None
@@ -170,11 +172,16 @@ fn apply_action(row: &Row, action: Action, today: TaskDate) -> Result<Row, Refus
 #[must_use = "a write ticket must be resolved with succeed or fail"]
 pub struct WriteTicket {
     id: u64,
+    path: VaultPath,
 }
 
 impl WriteTicket {
     pub fn id(&self) -> u64 {
         self.id
+    }
+
+    pub fn path(&self) -> &VaultPath {
+        &self.path
     }
 }
 
@@ -191,6 +198,7 @@ struct PendingAction {
     loc: Loc,
     action: Action,
     today: TaskDate,
+    text: String,
 }
 
 fn replay_one(pending: &PendingAction, row: Row) -> Row {
@@ -566,6 +574,7 @@ impl AgendaIndex {
         if !self.base.contains_key(loc) {
             self.base.insert(loc.clone(), row.clone());
         }
+        let text = next.text.clone();
         self.replace_row(loc, next);
         let id = self.next_id;
         self.next_id += 1;
@@ -574,8 +583,12 @@ impl AgendaIndex {
             loc: loc.clone(),
             action,
             today: self.today,
+            text,
         });
-        Ok(WriteTicket { id })
+        Ok(WriteTicket {
+            id,
+            path: loc.path.clone(),
+        })
     }
 
     pub fn fail(&mut self, ticket: WriteTicket) {
@@ -595,6 +608,13 @@ impl AgendaIndex {
         rows: Vec<Row>,
         edit: Edit,
     ) -> Result<(), Rejected> {
+        if ticket.path != *path {
+            let error = IndexError::WrongPath {
+                file: path.clone(),
+                task: ticket.path.clone(),
+            };
+            return Err(Rejected { ticket, error });
+        }
         if let Err(error) = AgendaIndex::validate_file(path, &rows) {
             return Err(Rejected { ticket, error });
         }
@@ -608,13 +628,16 @@ impl AgendaIndex {
     }
 
     fn apply_own(&mut self, path: &VaultPath, rows: Vec<Row>, edit: Edit) {
-        let offsets: BTreeSet<usize> = rows.iter().map(|r| r.loc.byte_offset).collect();
+        let texts: BTreeMap<usize, &str> = rows
+            .iter()
+            .map(|r| (r.loc.byte_offset, r.text.as_str()))
+            .collect();
         self.pending.retain_mut(|p| {
             if p.loc.path != *path {
                 return true;
             }
             match edit.remap(p.loc.byte_offset) {
-                Some(offset) if offsets.contains(&offset) => {
+                Some(offset) if texts.get(&offset).copied() == Some(p.text.as_str()) => {
                     p.loc.byte_offset = offset;
                     true
                 }

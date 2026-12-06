@@ -7,7 +7,7 @@ open Strata StrataAgenda
 def d (y m dd : Int) : Date := ⟨y, m, dd⟩
 
 def mk (path offset : Nat) (prio : Priority) (sched due : Option Date) : Task :=
-  ⟨⟨path, offset⟩, .open_, prio, sched, due, none, 0, false⟩
+  ⟨⟨path, offset⟩, .open_, prio, sched, due, none, 0, false, 0⟩
 
 def dec5 : Date := d 2026 12 5
 
@@ -89,5 +89,13 @@ def rowADone : Task := { rowA with status := .done }
 def rowBDone : Task := { rowB with status := .done }
 def inboxADeferred : Task := { inboxA with sched := some (d 2026 12 8) }
 def rowBShifted : Task := { rowB with loc := ⟨3, 37⟩ }
+
+def inboxAText : Task := { inboxA with text := 1 }
+def rowBText : Task := { rowB with text := 2 }
+def inboxATextDeferred : Task := { inboxAText with sched := some (d 2026 12 8) }
+def rowBTextShifted : Task := { rowBText with loc := ⟨3, 37⟩ }
+def otherTextAt37 : Task := { rowB with loc := ⟨3, 37⟩, text := 99 }
+def deleteRowA : Edit := ⟨0, 20, 0⟩
+def rowBAt0 : Task := { rowB with loc := ⟨3, 0⟩ }
 
 end StrataAgenda.Examples

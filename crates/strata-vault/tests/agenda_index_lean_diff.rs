@@ -8,7 +8,7 @@ use jiff::ToSpan;
 use jiff::civil::Date;
 use strata_vault::agenda::{Priority, SectionKind, Task, TaskState, agenda};
 use strata_vault::agenda_index::{
-    Action, AgendaIndex, Edit, Loc, Refusal, Row, TaskDate, VaultPath, WriteTicket,
+    Action, AgendaIndex, Edit, IndexError, Loc, Refusal, Row, TaskDate, VaultPath, WriteTicket,
 };
 use strata_vault::dates::{Interval, RepeatRule, Unit};
 use strata_vault::registry::overlap::path_key;
@@ -61,6 +61,10 @@ const INPUT_SPACE: &[(&str, &str)] = &[
     ),
     (
         "pending rows that vanish from the reparse or fall inside the edited bytes; external updates mid-flight",
+        "agenda_index_matches_lean_model",
+    ),
+    (
+        "wrong-path succeed rejections, pure-deletion remaps (new_len == 0), and text-mismatch drops",
         "agenda_index_matches_lean_model",
     ),
     (
@@ -183,7 +187,7 @@ fn show_loc(paths: &Paths, loc: &Loc) -> String {
 
 fn show_row(paths: &Paths, row: &Row) -> String {
     format!(
-        "{}:{}:{}:{}:{}:{}:{}:{}",
+        "{}:{}:{}:{}:{}:{}:{}:{}:{}",
         show_loc(paths, &row.loc),
         show_state(row.state),
         show_priority(row.priority),
@@ -191,7 +195,8 @@ fn show_row(paths: &Paths, row: &Row) -> String {
         show_opt(row.dates.due),
         show_rule(row.repeat),
         row.invalid_tokens,
-        u8::from(row.repeat_past_max)
+        u8::from(row.repeat_past_max),
+        row.text
     )
 }
 
@@ -321,6 +326,7 @@ fn random_row(rng: &mut Rng, path: &VaultPath, offset: usize, today: Date) -> Ro
         repeat: random_rule(rng),
         invalid_tokens: rng.pick(&[0u32, 0, 0, 1, 2]),
         repeat_past_max: rng.chance(1, 6),
+        text: rng.below(4).to_string(),
     }
 }
 
@@ -394,6 +400,7 @@ fn reparsed_file(
             0 => continue,
             1 => r = random_row(rng, path, offset, today),
             2 => r.priority = rng.pick(&[None, Some(Priority::High), Some(Priority::Low)]),
+            3 => r.text = rng.below(4).to_string(),
             _ => {}
         }
         rows.push(r);
@@ -562,10 +569,20 @@ fn index_case(rng: &mut Rng, paths: &Paths) -> Case {
                             edit.new_len,
                             show_file(paths, &path, &rows)
                         );
-                        index
-                            .succeed(ticket, &path, rows, edit)
-                            .expect("generated reparse is well formed");
-                        (op, "-".to_owned())
+                        match index.succeed(ticket, &path, rows, edit) {
+                            Ok(()) => (op, "-".to_owned()),
+                            Err(rejected) => {
+                                assert_eq!(
+                                    rejected.error,
+                                    IndexError::WrongPath {
+                                        file: path.clone(),
+                                        task: rejected.ticket.path().clone(),
+                                    }
+                                );
+                                tickets.insert(id, rejected.ticket);
+                                (op, "EWrongPath".to_owned())
+                            }
+                        }
                     }
                     None => {
                         let rows = edited_file(rng, &current, &path, today);
@@ -742,10 +759,24 @@ fn agenda_index_matches_lean_model() {
             n
         })
         .sum::<usize>();
+    let wrong_paths: usize = cases
+        .iter()
+        .map(|c| c.expected.matches("EWrongPath #").count())
+        .sum();
+    let pure_deletions = cases
+        .iter()
+        .flat_map(|c| c.input.split(" | "))
+        .filter(|op| {
+            let words: Vec<&str> = op.split(' ').collect();
+            words.first() == Some(&"S") && words.len() > 4 && words[3] != "0" && words[4] == "0"
+        })
+        .count();
     println!(
-        "agenda lean differential: {} successes ({} with a shifting edit), {} failures, {} external file updates, {} writes stacked on a row that already had one",
+        "agenda lean differential: {} successes ({} with a shifting edit, {} pure deletions, {} wrong-path rejections), {} failures, {} external file updates, {} writes stacked on a row that already had one",
         count_ops("S"),
         shifting,
+        pure_deletions,
+        wrong_paths,
         count_ops("K"),
         count_ops("F"),
         stacked

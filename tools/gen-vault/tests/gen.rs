@@ -13,7 +13,7 @@ use gen_vault::{
 use jiff::civil::{Date, date};
 use proptest::prelude::*;
 use strata_vault::agenda::{Priority, Section, SectionKind, Task, TaskState, classify};
-use strata_vault::agenda_index::{AgendaIndex, Loc, Row, TaskDate, VaultPath};
+use strata_vault::agenda_index::{Action, AgendaIndex, Edit, Loc, Row, TaskDate, VaultPath};
 use strata_vault::dates::{RepeatRule, parse_date, parse_interval};
 use strata_vault::repeat::TaskDates;
 
@@ -1114,6 +1114,12 @@ fn note_rows(path: &VaultPath, text: &str) -> Vec<Row> {
     for line in text.split('\n') {
         let content = line.strip_suffix('\r').unwrap_or(line);
         if let Some(task) = parse_task_line(content) {
+            let body = content.trim_start_matches(' ');
+            let task_text: String = body[6..]
+                .split(' ')
+                .filter(|w| !w.starts_with('#') && !w.starts_with('!') && !w.starts_with('@'))
+                .collect::<Vec<_>>()
+                .join(" ");
             rows.push(Row {
                 loc: Loc {
                     path: path.clone(),
@@ -1125,6 +1131,7 @@ fn note_rows(path: &VaultPath, text: &str) -> Vec<Row> {
                 repeat: task.repeat,
                 invalid_tokens: 0,
                 repeat_past_max: false,
+                text: task_text,
             });
         }
         offset += line.len() + 1;
@@ -1249,11 +1256,11 @@ fn agenda_index_timing_on_full_vault() {
     }
     let edited: Vec<usize> = (0..vault.notes.len())
         .filter(|&n| vault.notes[n].text.contains("\n- [ ] "))
-        .take(500)
+        .take(1000)
         .collect();
-    assert_eq!(edited.len(), 500);
+    assert_eq!(edited.len(), 1000);
     let mut saves = Vec::new();
-    for n in edited {
+    for &n in &edited[..500] {
         let text = vault.notes[n].text.replacen("\n- [ ] ", "\n- [x] ", 1);
         let at = vault.notes[n].text.find("\n- [ ] ").expect("open task") + 1;
         let started = Instant::now();
@@ -1271,9 +1278,38 @@ fn agenda_index_timing_on_full_vault() {
         assert_eq!(row.state, TaskState::Done);
     }
     let (save_median, save_max) = median_and_max(saves);
+    let mut own_saves = Vec::new();
+    for &n in &edited[500..] {
+        let text = vault.notes[n].text.replacen("\n- [ ] ", "\n- [-] ", 1);
+        let at = vault.notes[n].text.find("\n- [ ] ").expect("open task") + 1;
+        let target = Loc {
+            path: paths[n].clone(),
+            byte_offset: at,
+        };
+        let started = Instant::now();
+        let ticket = index.act(&target, Action::Cancel).expect("open task");
+        let reparsed = note_rows(&paths[n], &text);
+        index
+            .succeed(
+                ticket,
+                &paths[n],
+                reparsed,
+                Edit {
+                    start: at,
+                    old_len: 6,
+                    new_len: 6,
+                },
+            )
+            .expect("reparsed note is well formed");
+        let row = index.row(&target).expect("edited row is indexed");
+        own_saves.push(started.elapsed());
+        assert_eq!(row.state, TaskState::Cancelled);
+    }
+    let (own_median, own_max) = median_and_max(own_saves);
     println!(
-        "agenda index on 10k notes / 50k tasks: build {build:?}; sections {sizes:?}, {rolled} rolled forward in Today, {VISIBLE_ROWS} visible rows per open; opens: {}; save->row median {save_median:?} max {save_max:?} over 500 saves",
+        "agenda index on 10k notes / 50k tasks: build {build:?}; sections {sizes:?}, {rolled} rolled forward in Today, {VISIBLE_ROWS} visible rows per open; opens: {}; external save->row median {save_median:?} max {save_max:?} over 500 saves; own-write act+succeed->row median {own_median:?} max {own_max:?} over 500 saves",
         open_report.join("; ")
     );
     assert!(save_max < Duration::from_millis(16), "{save_max:?}");
+    assert!(own_max < Duration::from_millis(16), "{own_max:?}");
 }

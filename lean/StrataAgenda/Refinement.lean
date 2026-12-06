@@ -63,7 +63,7 @@ theorem replayAt_filterMap {ps : List Pending} {f : Nat} {e : Edit} {ts : List T
   | cons p ps ih =>
     rw [List.filterMap_cons]
     by_cases hp : p.loc.path ≠ f
-    · have e1 : remapPending f e ts p = some p := by simp [remapPending, hp]
+    · have e1 : remapPending f e ts p = some p := by simp [remapPending, remapPendingWith, hp]
       rw [e1, replayAt_cons, replayAt_cons]
       exact ih _
     · have hpl : p.loc ≠ l := fun e' => hp (by rw [e']; exact hl)
@@ -73,13 +73,15 @@ theorem replayAt_filterMap {ps : List Pending} {f : Nat} {e : Edit} {ts : List T
       | none => exact ih x
       | some q =>
         have hq : q.loc.path = f := by
-          simp only [remapPending, hp, ↓reduceIte] at hr
+          simp only [remapPending, remapPendingWith, hp, ↓reduceIte] at hr
           split at hr
           · cases hr
           · split at hr
             · cases hr
-              rfl
-            · cases hr
+            · split at hr
+              · cases hr
+                rfl
+              · cases hr
         rw [replayAt_cons, ite_eq_right (fun e' => hl (by rw [← e', hq]))]
         exact ih x
 
@@ -123,7 +125,7 @@ theorem ids_unique {ps : List Pending} (h : (ps.map (·.id)).Pairwise (· < ·))
 
 theorem remapPending_id {f : Nat} {e : Edit} {ts : List Task} {p q : Pending}
     (h : remapPending f e ts p = some q) : q.id = p.id := by
-  unfold remapPending at h
+  unfold remapPending remapPendingWith at h
   split at h
   · cases h
     rfl
@@ -131,8 +133,10 @@ theorem remapPending_id {f : Nat} {e : Edit} {ts : List Task} {p q : Pending}
     · cases h
     · split at h
       · cases h
-        rfl
-      · cases h
+      · split at h
+        · cases h
+          rfl
+        · cases h
 
 theorem filterMap_ids_sublist (ps : List Pending) (f : Nat) (e : Edit) (ts : List Task) :
     ((ps.filterMap (remapPending f e ts)).map (·.id)).Sublist (ps.map (·.id)) := by
@@ -153,6 +157,7 @@ structure Rel (i : Index) (s : State) : Prop where
   today : i.today = s.today
   nextId : i.nextId = s.nextId
   pend : i.pending.actions = s.pending
+  tickets : i.pending.tickets = s.tickets
   base : ∀ y ∈ i.pending.base, y ∈ s.disk
   cover : ∀ p ∈ s.pending, ∃ y ∈ i.pending.base, y.loc = p.loc
   ids : (s.pending.map (·.id)).Pairwise (· < ·)
@@ -179,8 +184,8 @@ theorem rel_build {init : List Task} (h : nodupLocs init = true) (t0 : Date) :
   have r := addAll_rest init (Index.empty t0)
   have c' : Core (init.foldl (Index.addTask Cfg0) (Index.empty t0)) init :=
     core_perm (by simpa using c) (List.reverse_perm _)
-  have hpend : (init.foldl (Index.addTask Cfg0) (Index.empty t0)).pending = ⟨[], []⟩ := r.2.2.1
-  refine ⟨core_store c' init, hl, ?_, ?_, ?_, ?_, ?_, ?_, List.Pairwise.nil, ?_, hl⟩
+  have hpend : (init.foldl (Index.addTask Cfg0) (Index.empty t0)).pending = ⟨[], [], []⟩ := r.2.2.1
+  refine ⟨core_store c' init, hl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, List.Pairwise.nil, ?_, hl⟩
   · show init = init.map (fun x => replayAt [] x.loc x)
     exact (List.map_id' init).symm
   · show (init.foldl (Index.addTask Cfg0) (Index.empty t0)).today = t0
@@ -190,6 +195,8 @@ theorem rel_build {init : List Task} (h : nodupLocs init = true) (t0 : Date) :
     rw [r.2.2.2]
     rfl
   · show (init.foldl (Index.addTask Cfg0) (Index.empty t0)).pending.actions = []
+    rw [hpend]
+  · show (init.foldl (Index.addTask Cfg0) (Index.empty t0)).pending.tickets = []
     rw [hpend]
   · intro y hy
     have : y ∈ (init.foldl (Index.addTask Cfg0) (Index.empty t0)).pending.base := hy
@@ -227,14 +234,14 @@ theorem applyFile_cfg0 (i : Index) (f : Nat) (ts : List Task) :
     i.applyFile Cfg0 f ts =
       { i.applyRows Cfg0 f ts with
         pending := ⟨i.pending.actions.filter (fun p => p.loc.path != f),
-          i.pending.base.filter (fun x => x.loc.path != f)⟩ } := rfl
+          i.pending.base.filter (fun x => x.loc.path != f), i.pending.tickets⟩ } := rfl
 
 theorem rel_file {i : Index} {s : State} {f : Nat} {ts : List Task} (h : Rel i s)
     (hw : fileWF f ts = true) : Rel (i.applyFile Cfg0 f ts) (s.applyFile f ts) := by
   obtain ⟨hpath, hts⟩ := fileWF_facts hw
   obtain ⟨c1, c2, c3, c4, c5, c6⟩ := applyRows_spec h.core h.locs hw
   rw [applyFile_cfg0]
-  refine ⟨core_pending c1 _ _, c2, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨core_pending c1 _ _, c2, ?_, ?_, ?_, ?_, h.tickets, ?_, ?_, ?_, ?_, ?_⟩
   · show (i.applyRows Cfg0 f ts).store = _
     rw [c3, display_applyFile s f ts hpath, h.store]
   · show (i.applyRows Cfg0 f ts).today = _
@@ -263,13 +270,16 @@ theorem rel_date {i : Index} {s : State} (h : Rel i s) (d : Date) :
     Rel (i.setToday Cfg0 d) { s with today := d } := by
   obtain ⟨c1, c2, c3, c4, c5⟩ := setToday_spec h.core h.locs d
   refine ⟨c1, by rw [c2]; exact h.locs, by rw [c2, h.store]; rfl, c3, by rw [c5, h.nextId],
-    by rw [c4, h.pend], fun y hy => h.base y (c4 ▸ hy), fun p hp => by rw [c4]; exact h.cover p hp,
-    h.ids, h.idsLt, h.disk⟩
+    by rw [c4, h.pend], by rw [c4, h.tickets], fun y hy => h.base y (c4 ▸ hy),
+    fun p hp => by rw [c4]; exact h.cover p hp, h.ids, h.idsLt, h.disk⟩
 
 theorem display_act {s : State} (hd : s.disk.Pairwise LocNe) {loc : Loc} {a : Action} {t t' : Task}
     (hf : s.display.find? (fun x => x.loc == loc) = some t) (hs : t.status = .open_)
     (ha : applyAction true true s.today t a = .updated t') (n : Nat) :
-    ({ s with pending := s.pending ++ [⟨n, loc, a, s.today⟩], nextId := n + 1 } : State).display =
+    ({ s with
+      pending := s.pending ++ [⟨n, loc, a, s.today, t'.text⟩],
+      tickets := s.tickets ++ [(n, loc.path)],
+      nextId := n + 1 } : State).display =
       replaceLoc s.display t' := by
   have htm : t ∈ s.display := List.mem_of_find?_eq_some hf
   have htl : t.loc = loc := by simpa using List.find?_some hf
@@ -284,16 +294,16 @@ theorem display_act {s : State} (hd : s.disk.Pairwise LocNe) {loc : Loc} {a : Ac
   by_cases hxl : x.loc = loc
   · have hxz : x = z := eq_of_loc hd hx hz (hxl.trans hzl.symm)
     subst hxz
-    have e1 : (⟨n, loc, a, s.today⟩ : Pending).loc = x.loc := hxl.symm
+    have e1 : (⟨n, loc, a, s.today, t'.text⟩ : Pending).loc = x.loc := hxl.symm
     rw [ite_eq_left e1, ← hzt, ite_eq_left (by rw [hl', htl, hxl])]
-    show replayAt [] x.loc (replayOne ⟨n, loc, a, s.today⟩ t) = t'
+    show replayAt [] x.loc (replayOne ⟨n, loc, a, s.today, t'.text⟩ t) = t'
     unfold replayOne
     simp only [hs, ne_eq, not_true_eq_false, ↓reduceIte]
     show (match applyAction true true s.today t a with
       | .updated t' => t'
       | .refused _ => t) = t'
     rw [ha]
-  · have e1 : ¬ (⟨n, loc, a, s.today⟩ : Pending).loc = x.loc := fun e => hxl e.symm
+  · have e1 : ¬ (⟨n, loc, a, s.today, t'.text⟩ : Pending).loc = x.loc := fun e => hxl e.symm
     rw [ite_eq_right e1, ite_eq_right (by rw [hl', htl]; exact hxl)]
     rfl
 
@@ -306,8 +316,11 @@ theorem step_act (i : Index) (loc : Loc) (a : Action) :
 theorem specStep_act (s : State) (loc : Loc) (a : Action) :
     specStep s (.act loc a) =
       match actOn true true s.display s.today loc a with
-      | .updated _ =>
-        { s with pending := s.pending ++ [⟨s.nextId, loc, a, s.today⟩], nextId := s.nextId + 1 }
+      | .updated t' =>
+        { s with
+          pending := s.pending ++ [⟨s.nextId, loc, a, s.today, t'.text⟩],
+          tickets := s.tickets ++ [(s.nextId, loc.path)],
+          nextId := s.nextId + 1 }
       | .refused _ => s := rfl
 
 theorem optimistic_refused {i : Index} {s : State} (h : Rel i s) {loc : Loc} {a : Action}
@@ -341,9 +354,10 @@ theorem optimistic_updated {i : Index} {s : State} (h : Rel i s) {loc : Loc} {a 
       applyAction true true s.today t a = .updated t' ∧
       i.optimistic Cfg0 loc a =
         .applied { i.replaceRow Cfg0 t t' with
-          pending := ⟨i.pending.actions ++ [⟨i.nextId, loc, a, i.today⟩],
+          pending := ⟨i.pending.actions ++ [⟨i.nextId, loc, a, i.today, t'.text⟩],
             if i.pending.actions.any (fun p => p.loc == loc) then i.pending.base
-            else t :: i.pending.base⟩,
+            else t :: i.pending.base,
+            i.pending.tickets ++ [(i.nextId, loc.path)]⟩,
           nextId := i.nextId + 1 } i.nextId := by
   unfold actOn at ha
   cases hf : s.display.find? (fun x => x.loc == loc) with
@@ -383,15 +397,18 @@ theorem rel_act {i : Index} {s : State} (h : Rel i s) (loc : Loc) (a : Action) :
     obtain ⟨c1, c2, c3, c4, c5, c6⟩ := replaceRow_spec h.core h.locs hstore hl'
     obtain ⟨z, hz, hzt⟩ := mem_display htm
     have hzl : z.loc = loc := by rw [← htl, hzt, replayAt_loc]
-    refine ⟨core_pending c1 _ _, c2, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, h.disk⟩
+    refine ⟨core_pending c1 _ _, c2, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, h.disk⟩
     · show (i.replaceRow Cfg0 t t').store = _
       rw [c3, h.store, display_act h.disk hf hst hap]
     · show (i.replaceRow Cfg0 t t').today = s.today
       rw [c4, h.today]
     · show i.nextId + 1 = s.nextId + 1
       rw [h.nextId]
-    · show i.pending.actions ++ [⟨i.nextId, loc, a, i.today⟩] = s.pending ++ [⟨s.nextId, loc, a, s.today⟩]
+    · show i.pending.actions ++ [⟨i.nextId, loc, a, i.today, t'.text⟩] =
+        s.pending ++ [⟨s.nextId, loc, a, s.today, t'.text⟩]
       rw [h.pend, h.nextId, h.today]
+    · show i.pending.tickets ++ [(i.nextId, loc.path)] = s.tickets ++ [(s.nextId, loc.path)]
+      rw [h.tickets, h.nextId]
     · intro y hy
       split at hy
       · exact h.base y hy
@@ -463,7 +480,7 @@ theorem rel_reshow {i : Index} {s : State} (h : Rel i s) {p : Pending} (hp : p �
     replaceRow_spec (core_pending h.core { i.pending with actions := s.pending.filter r } i.nextId)
       h.locs hcur hT
   refine ⟨c1, c2, ?_, by rw [c4]; exact h.today, by rw [c6]; exact h.nextId,
-    by rw [c5], fun y hy => by rw [c5] at hy; exact h.base y hy,
+    by rw [c5], by rw [c5]; exact h.tickets, fun y hy => by rw [c5] at hy; exact h.base y hy,
     fun q hq => by rw [c5]; exact h.cover q (List.mem_filter.mp hq).1,
     h.ids.sublist (List.filter_sublist.map _),
     fun q hq => h.idsLt q (List.mem_filter.mp hq).1, h.disk⟩
@@ -573,7 +590,7 @@ theorem applyOwn_cfg0 (i : Index) (f : Nat) (ts : List Task) (e : Edit) :
       { i.applyRows Cfg0 f
           (ts.map (fun x => replayAt (i.pending.actions.filterMap (remapPending f e ts)) x.loc x)) with
         pending := ⟨i.pending.actions.filterMap (remapPending f e ts),
-          i.pending.base.filter (fun x => x.loc.path != f) ++ ts⟩ } := rfl
+          i.pending.base.filter (fun x => x.loc.path != f) ++ ts, i.pending.tickets⟩ } := rfl
 
 theorem rel_own {i : Index} {s : State} {f : Nat} {ts : List Task} (e : Edit) (h : Rel i s)
     (hw : fileWF f ts = true) : Rel (i.applyOwn Cfg0 f ts e) (s.applyOwn f ts e) := by
@@ -582,7 +599,7 @@ theorem rel_own {i : Index} {s : State} {f : Nat} {ts : List Task} (e : Edit) (h
   have hw' := fileWF_map (fun x => replayAt acts x.loc x) (fun x => replayAt_loc _ _ _) hw
   obtain ⟨c1, c2, c3, c4, c5, c6⟩ := applyRows_spec h.core h.locs hw'
   rw [applyOwn_cfg0, h.pend]
-  refine ⟨core_pending c1 _ _, c2, ?_, ?_, ?_, rfl, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨core_pending c1 _ _, c2, ?_, ?_, ?_, rfl, h.tickets, ?_, ?_, ?_, ?_, ?_⟩
   · show (i.applyRows Cfg0 f _).store = _
     rw [c3, h.store]
     unfold State.display State.applyOwn
@@ -611,7 +628,7 @@ theorem rel_own {i : Index} {s : State} {f : Nat} {ts : List Task} (e : Edit) (h
     · exact List.mem_append_right _ hy
   · intro q hq
     obtain ⟨p, hp, hr⟩ := List.mem_filterMap.mp hq
-    unfold remapPending at hr
+    unfold remapPending remapPendingWith at hr
     split at hr
     · rename_i hpf
       cases hr
@@ -623,11 +640,13 @@ theorem rel_own {i : Index} {s : State} {f : Nat} {ts : List Task} (e : Edit) (h
       · cases hr
       · rename_i o _
         split at hr
-        · rename_i hany
-          cases hr
-          obtain ⟨x, hx, hxl⟩ := List.any_eq_true.mp hany
-          exact ⟨x, List.mem_append_right _ hx, by simpa using hxl⟩
         · cases hr
+        · rename_i x hfind
+          split at hr
+          · cases hr
+            exact ⟨x, List.mem_append_right _ (List.mem_of_find?_eq_some hfind),
+              by simpa using List.find?_some hfind⟩
+          · cases hr
   · exact h.ids.sublist (filterMap_ids_sublist _ _ _ _)
   · intro q hq
     obtain ⟨p, hp, hr⟩ := List.mem_filterMap.mp hq
@@ -636,7 +655,11 @@ theorem rel_own {i : Index} {s : State} {f : Nat} {ts : List Task} (e : Edit) (h
   · exact pairwise_split_paths h.disk hts hpath
 
 theorem succeed_cfg0 (i : Index) (k f : Nat) (ts : List Task) (e : Edit) :
-    i.succeed Cfg0 k f ts e = (i.dropOne Cfg0 k).applyOwn Cfg0 f ts e := rfl
+    i.succeed Cfg0 k f ts e =
+      if ticketPathOk i.pending.tickets k f then (i.dropOne Cfg0 k).applyOwn Cfg0 f ts e
+      else i := by
+  unfold Index.succeed
+  cases ticketPathOk i.pending.tickets k f <;> simp [Cfg0]
 
 theorem rel_step {i : Index} {s : State} (h : Rel i s) (op : Op) (hw : opWF op = true) :
     Rel (i.step Cfg0 op) (specStep s op) := by
@@ -649,8 +672,11 @@ theorem rel_step {i : Index} {s : State} (h : Rel i s) (op : Op) (hw : opWF op =
     | fail => exact rel_fail h k
     | ok f ts e =>
       show Rel (i.succeed Cfg0 k f ts e) _
-      rw [succeed_cfg0]
-      exact rel_own e (rel_dropOne h k) hw
+      rw [succeed_cfg0, h.tickets]
+      simp only [specStep]
+      split
+      · exact rel_own e (rel_dropOne h k) hw
+      · exact h
 
 theorem rel_fold (ops : List Op) (hw : ∀ o ∈ ops, opWF o = true) :
     ∀ (i : Index) (s : State), Rel i s →

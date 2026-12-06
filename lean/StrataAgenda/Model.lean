@@ -39,6 +39,7 @@ structure Task where
   rule : Option Rule
   invalid : Nat
   pastMax : Bool
+  text : Nat := 0
 deriving DecidableEq, Repr
 
 def Task.flagged (t : Task) : Bool := t.invalid != 0 || t.pastMax
@@ -208,6 +209,12 @@ structure Edit where
 deriving DecidableEq, Repr
 
 def Edit.remap (e : Edit) (o : Nat) : Option Nat :=
+  if o < e.start then some o
+  else if o == e.start && (e.oldLen == 0 || e.newLen > 0) then some o
+  else if o < e.start + e.oldLen then none
+  else some (o + e.newLen - e.oldLen)
+
+def Edit.remapLegacy (e : Edit) (o : Nat) : Option Nat :=
   if o ≤ e.start then some o
   else if o < e.start + e.oldLen then none
   else some (o + e.newLen - e.oldLen)
@@ -234,6 +241,7 @@ structure Pending where
   loc : Loc
   action : Action
   today : Date
+  text : Nat
 deriving DecidableEq, Repr
 
 def replayOne (p : Pending) (t : Task) : Task :=
@@ -246,12 +254,25 @@ def replayOne (p : Pending) (t : Task) : Task :=
 def replayAt (ps : List Pending) (l : Loc) (x : Task) : Task :=
   ps.foldl (fun acc p => if p.loc = l then replayOne p acc else acc) x
 
-def remapPending (f : Nat) (e : Edit) (ts : List Task) (p : Pending) : Option Pending :=
+def remapPendingWith (rm : Edit → Nat → Option Nat) (checkText : Bool)
+    (f : Nat) (e : Edit) (ts : List Task) (p : Pending) : Option Pending :=
   if p.loc.path ≠ f then some p
   else
-    match e.remap p.loc.offset with
+    match rm e p.loc.offset with
     | none => none
-    | some o => if ts.any (fun x => x.loc == ⟨f, o⟩) then some { p with loc := ⟨f, o⟩ } else none
+    | some o =>
+      match ts.find? (fun x => x.loc == ⟨f, o⟩) with
+      | none => none
+      | some x =>
+        if !checkText || x.text == p.text then some { p with loc := ⟨f, o⟩ } else none
+
+def remapPending (f : Nat) (e : Edit) (ts : List Task) (p : Pending) : Option Pending :=
+  remapPendingWith Edit.remap true f e ts p
+
+def ticketPathOk (tickets : List (Nat × Nat)) (k f : Nat) : Bool :=
+  match tickets.find? (fun t => t.1 == k) with
+  | none => true
+  | some (_, p) => p == f
 
 def dropFrom (ps : List Pending) (k : Nat) : List Pending :=
   match ps.find? (fun p => p.id == k) with
@@ -262,6 +283,7 @@ structure State where
   disk : List Task
   today : Date
   pending : List Pending
+  tickets : List (Nat × Nat)
   nextId : Nat
 
 def State.display (s : State) : List Task := s.disk.map (fun x => replayAt s.pending x.loc x)
@@ -281,14 +303,19 @@ def specStep (s : State) : Op → State
   | .date d => { s with today := d }
   | .act loc a =>
     match actOn true true s.display s.today loc a with
-    | .updated _ =>
-      { s with pending := s.pending ++ [⟨s.nextId, loc, a, s.today⟩], nextId := s.nextId + 1 }
+    | .updated t' =>
+      { s with
+        pending := s.pending ++ [⟨s.nextId, loc, a, s.today, t'.text⟩]
+        tickets := s.tickets ++ [(s.nextId, loc.path)]
+        nextId := s.nextId + 1 }
     | .refused _ => s
   | .resolve k .fail => { s with pending := dropFrom s.pending k }
   | .resolve k (.ok f ts e) =>
-    ({ s with pending := s.pending.filter (fun p => p.id != k) } : State).applyOwn f ts e
+    if ticketPathOk s.tickets k f then
+      ({ s with pending := s.pending.filter (fun p => p.id != k) } : State).applyOwn f ts e
+    else s
 
-def initState (tasks : List Task) (today : Date) : State := ⟨tasks, today, [], 0⟩
+def initState (tasks : List Task) (today : Date) : State := ⟨tasks, today, [], [], 0⟩
 
 def specRun (tasks : List Task) (today : Date) (ops : List Op) : State :=
   ops.foldl specStep (initState tasks today)
@@ -325,6 +352,8 @@ deriving DecidableEq, Repr
 
 inductive Success where
   | remap
+  | remapNoText
+  | remapAliasZero
   | dropAll
   | stale
 deriving DecidableEq, Repr
@@ -342,6 +371,7 @@ structure Config where
   reparse : Bool := true
   success : Success := .remap
   externalKeeps : Bool := false
+  checkSucceedPath : Bool := true
 deriving DecidableEq, Repr
 
 def Config.upcomingKey (cfg : Config) (t : Task) : List Int :=
@@ -352,6 +382,7 @@ def Config.upcomingKey (cfg : Config) (t : Task) : List Int :=
 structure Writes where
   actions : List Pending
   base : List Task
+  tickets : List (Nat × Nat)
 deriving DecidableEq, Repr
 
 def Writes.baseRow (w : Writes) (l : Loc) (d : Task) : Task :=
@@ -376,7 +407,7 @@ structure Index where
   nextId : Nat
 
 def Index.empty (today : Date) : Index :=
-  ⟨today, [], [], [], [], [], [], [], [], 0, 0, 0, 0, [], ⟨[], []⟩, 0⟩
+  ⟨today, [], [], [], [], [], [], [], [], 0, 0, 0, 0, [], ⟨[], [], []⟩, 0⟩
 
 def Index.todaySet (i : Index) : Priority → List Task
   | .high => i.todayHigh
@@ -457,7 +488,7 @@ def Index.applyFile (cfg : Config) (i : Index) (f : Nat) (ts : List Task) : Inde
   else
     { i.applyRows cfg f ts with
       pending := ⟨i.pending.actions.filter (fun p => p.loc.path != f),
-        i.pending.base.filter (fun x => x.loc.path != f)⟩ }
+        i.pending.base.filter (fun x => x.loc.path != f), i.pending.tickets⟩ }
 
 def dueHit (cfg : Config) (lo hi : Date) (t : Task) : Bool :=
   match t.due with
@@ -517,7 +548,8 @@ def Index.optimistic (cfg : Config) (i : Index) (loc : Loc) (a : Action) : Write
         let base := if i.pending.actions.any (fun p => p.loc == loc) then i.pending.base
           else t :: i.pending.base
         .applied { i.replaceRow cfg t t' with
-                   pending := ⟨i.pending.actions ++ [⟨i.nextId, loc, a, i.today⟩], base⟩,
+                   pending := ⟨i.pending.actions ++ [⟨i.nextId, loc, a, i.today, t'.text⟩], base,
+                     i.pending.tickets ++ [(i.nextId, loc.path)]⟩,
                    nextId := i.nextId + 1 }
           i.nextId
 
@@ -556,14 +588,17 @@ def Index.dropOne (cfg : Config) (i : Index) (k : Nat) : Index :=
 def Index.applyOwn (cfg : Config) (i : Index) (f : Nat) (ts : List Task) (e : Edit) : Index :=
   let acts := match cfg.success with
     | .remap => i.pending.actions.filterMap (remapPending f e ts)
+    | .remapNoText => i.pending.actions.filterMap (remapPendingWith Edit.remap false f e ts)
+    | .remapAliasZero => i.pending.actions.filterMap (remapPendingWith Edit.remapLegacy true f e ts)
     | .dropAll => i.pending.actions.filter (fun p => p.loc.path != f)
     | .stale =>
       i.pending.actions.filter (fun p => p.loc.path != f || ts.any (fun x => x.loc == p.loc))
   { i.applyRows cfg f (ts.map (fun x => replayAt acts x.loc x)) with
-    pending := ⟨acts, i.pending.base.filter (fun x => x.loc.path != f) ++ ts⟩ }
+    pending := ⟨acts, i.pending.base.filter (fun x => x.loc.path != f) ++ ts, i.pending.tickets⟩ }
 
 def Index.succeed (cfg : Config) (i : Index) (k f : Nat) (ts : List Task) (e : Edit) : Index :=
-  if cfg.reparse then (i.dropOne cfg k).applyOwn cfg f ts e
+  if cfg.checkSucceedPath && !ticketPathOk i.pending.tickets k f then i
+  else if cfg.reparse then (i.dropOne cfg k).applyOwn cfg f ts e
   else { i with pending := { i.pending with actions := i.pending.actions.filter (fun q => q.id != k) } }
 
 def build (cfg : Config) (tasks : List Task) (today : Date) : Index :=

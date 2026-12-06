@@ -85,6 +85,9 @@ def cfgFailLaterOverlay : Config := { revert := .laterOverlay }
 def cfgFailDropOnly : Config := { revert := .dropOnly }
 def cfgSuccessDropsAll : Config := { success := .dropAll }
 def cfgSuccessStale : Config := { success := .stale }
+def cfgSuccessNoTextCheck : Config := { success := .remapNoText }
+def cfgRemapAliasZero : Config := { success := .remapAliasZero }
+def cfgNoSucceedPathCheck : Config := { checkSucceedPath := false }
 def cfgNoDueCheck : Config := { checkDue := false }
 def cfgNoDeferCheck : Config := { checkDefer := false }
 def cfgRowKeepsOld : Config := { rowErasesOld := false }
@@ -281,7 +284,7 @@ theorem wrong_success_drops_all_fails_index_correct : ¬ IndexCorrect cfgSuccess
 theorem wrong_success_drops_all_fails_success_reparse : ¬ SuccessReparse cfgSuccessDropsAll := by
   intro h
   have := (h [rowA, rowB] dec5 [.act rowB.loc .done] [] rowA.loc .done rowADone 3
-    [rowADone, rowB] (sameSize 0) (by decide +kernel) (by decide) (by decide +kernel)).2
+    [rowADone, rowB] (sameSize 0) (by decide +kernel) (by decide) (by decide +kernel) rfl).2
   revert this
   decide +kernel
 
@@ -297,7 +300,7 @@ theorem wrong_success_stale_fails_success_reparse : ¬ SuccessReparse cfgSuccess
   intro h
   have := (h [inboxA, rowB] dec5 [.act rowB.loc .done] [] inboxA.loc (.defer (d 2026 12 8))
     inboxADeferred 3 [inboxADeferred, rowBShifted] insertSched (by decide +kernel) (by decide)
-    (by decide +kernel)).2
+    (by decide +kernel) rfl).2
   revert this
   decide +kernel
 
@@ -338,7 +341,7 @@ theorem wrong_patch_only_fails_success_reparse : ¬ SuccessReparse cfgPatchOnly 
   intro h
   have := (h small dec5 [] [] schedToday.loc .done { schedToday with status := .done } 1
     [{ schedToday with status := .done }, weekly, overMed, inboxFlagged, dueTodayShifted] ⟨20, 5, 6⟩
-    (by decide +kernel) (by decide) (by decide +kernel)).2
+    (by decide +kernel) (by decide) (by decide +kernel) rfl).2
   revert this
   decide +kernel
 
@@ -365,6 +368,92 @@ theorem wrong_defer_from_sched_fails_defer_one_day : ¬ DeferOneDay deferFromSch
 theorem wrong_remove_all_fails_token_removal : ¬ TokenRemoval removeAllInvalid := by
   intro h
   have := (h dec5 twoInvalid).2.1 (by decide)
+  revert this
+  decide +kernel
+
+theorem wrong_remap_no_text_fails_text_guard :
+    ¬ RemapTextGuard (remapPendingWith Edit.remap false) := by
+  intro h
+  have := h 3 insertSched [inboxATextDeferred, otherTextAt37]
+    ⟨1, rowBText.loc, .done, dec5, rowBText.text⟩ 37 otherTextAt37
+    (by decide +kernel) rfl (by decide) (by decide) rfl (by decide)
+  revert this
+  decide +kernel
+
+theorem wrong_success_no_text_fails_index_correct : ¬ IndexCorrect cfgSuccessNoTextCheck := by
+  intro h
+  have := (h [inboxAText, rowBText] dec5
+    [.act inboxAText.loc (.defer (d 2026 12 8)), .act rowBText.loc .done,
+     .resolve 0 (.ok 3 [inboxATextDeferred, otherTextAt37] insertSched)]
+    (by decide +kernel)).2.1
+  revert this
+  decide +kernel
+
+theorem wrong_success_no_text_fails_success_reparse : ¬ SuccessReparse cfgSuccessNoTextCheck := by
+  intro h
+  have := (h [inboxAText, rowBText] dec5 [.act rowBText.loc .done] [] inboxAText.loc
+    (.defer (d 2026 12 8)) inboxATextDeferred 3 [inboxATextDeferred, otherTextAt37] insertSched
+    (by decide +kernel) (by decide) (by decide +kernel) rfl).2
+  revert this
+  decide +kernel
+
+theorem wrong_success_no_text_fails_drops_text_mismatch :
+    ¬ SuccessDropsTextMismatch cfgSuccessNoTextCheck := by
+  intro h
+  have := h [inboxAText, rowBText] dec5 inboxAText.loc rowBText.loc (.defer (d 2026 12 8)) .done
+    inboxATextDeferred { rowBText with status := .done } otherTextAt37
+    [inboxATextDeferred, otherTextAt37] insertSched 37
+    (by decide +kernel) rfl (by decide) (by decide +kernel) (by decide +kernel)
+    (by decide) (by decide) rfl (by decide)
+  revert this
+  decide +kernel
+
+theorem wrong_no_succeed_path_check_fails_index_correct : ¬ IndexCorrect cfgNoSucceedPathCheck := by
+  intro h
+  have := (h [rowA, overMed] dec5
+    [.act rowA.loc .done, .resolve 0 (.ok 1 [] (sameSize 0))] (by decide +kernel)).2.1
+  revert this
+  decide +kernel
+
+theorem wrong_no_succeed_path_check_fails_wrong_path_no_op :
+    ¬ SucceedWrongPathNoOp cfgNoSucceedPathCheck := by
+  intro h
+  have := (h [rowA, overMed] dec5 [] [] rowA.loc .done rowADone 1 [] (sameSize 0)
+    (by decide +kernel) (by decide) (by decide +kernel) (by decide)).2.1
+  revert this
+  decide +kernel
+
+theorem wrong_remap_alias_zero_fails_injective : ¬ RemapInjective Edit.remapLegacy := by
+  intro h
+  have := h ⟨10, 20, 0⟩ 10 30 10 (by decide) (by decide)
+  revert this
+  decide
+
+theorem wrong_remap_alias_zero_fails_strict_mono : ¬ RemapStrictMono Edit.remapLegacy := by
+  intro h
+  have := h ⟨10, 20, 0⟩ 10 30 10 10 (by decide) (by decide) (by decide)
+  revert this
+  decide
+
+theorem wrong_remap_alias_zero_fails_deleted_span : ¬ RemapDeletedSpan Edit.remapLegacy := by
+  intro h
+  have := h ⟨10, 20, 0⟩ 10 rfl (by decide) (by decide)
+  revert this
+  decide
+
+theorem wrong_remap_alias_zero_fails_index_correct : ¬ IndexCorrect cfgRemapAliasZero := by
+  intro h
+  have := (h [rowA, rowB] dec5
+    [.act rowA.loc .done, .act rowB.loc .cancel, .resolve 1 (.ok 3 [rowBAt0] deleteRowA)]
+    (by decide +kernel)).2.1
+  revert this
+  decide +kernel
+
+theorem wrong_remap_alias_zero_fails_success_reparse : ¬ SuccessReparse cfgRemapAliasZero := by
+  intro h
+  have := (h [rowA, rowB] dec5 [.act rowA.loc .done] [] rowB.loc .cancel
+    { rowB with status := .cancelled } 3 [rowBAt0] deleteRowA
+    (by decide +kernel) (by decide) (by decide +kernel) rfl).2
   revert this
   decide +kernel
 

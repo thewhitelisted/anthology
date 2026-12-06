@@ -92,8 +92,10 @@ import StrataAgenda
 #print axioms StrataAgenda.Examples.sat_applied
 #print axioms StrataAgenda.Examples.sat_backward_moves
 #print axioms StrataAgenda.Examples.sat_defer_day_both_sides
+#print axioms StrataAgenda.Examples.sat_delete_span_drops_pending_at_start
 #print axioms StrataAgenda.Examples.sat_due_only_tomorrow_is_upcoming
 #print axioms StrataAgenda.Examples.sat_due_wins_over_future_sched
+#print axioms StrataAgenda.Examples.sat_edit_remap_zero_new_len
 #print axioms StrataAgenda.Examples.sat_external_drops_pending
 #print axioms StrataAgenda.Examples.sat_flag_counts_every_section
 #print axioms StrataAgenda.Examples.sat_forward_moves
@@ -103,6 +105,9 @@ import StrataAgenda
 #print axioms StrataAgenda.Examples.sat_partition_both_sides
 #print axioms StrataAgenda.Examples.sat_perm
 #print axioms StrataAgenda.Examples.sat_refusal_both_sides
+#print axioms StrataAgenda.Examples.sat_remap_text_guard_hypotheses
+#print axioms StrataAgenda.Examples.sat_remap_text_match_kept
+#print axioms StrataAgenda.Examples.sat_remap_text_mismatch_dropped
 #print axioms StrataAgenda.Examples.sat_repeat_crosses_date_boundary
 #print axioms StrataAgenda.Examples.sat_replay_refusal_not_shown
 #print axioms StrataAgenda.Examples.sat_scenario_has_backward_date_change
@@ -111,6 +116,8 @@ import StrataAgenda
 #print axioms StrataAgenda.Examples.sat_small_wf
 #print axioms StrataAgenda.Examples.sat_stacked_fail_hypotheses
 #print axioms StrataAgenda.Examples.sat_stacked_writes
+#print axioms StrataAgenda.Examples.sat_succeed_wrong_path_hypotheses
+#print axioms StrataAgenda.Examples.sat_succeed_wrong_path_no_op
 #print axioms StrataAgenda.Examples.sat_success_hypotheses_with_other_pending
 #print axioms StrataAgenda.Examples.sat_success_keeps_other_write
 #print axioms StrataAgenda.Examples.sat_success_keeps_stacked_write
@@ -144,9 +151,17 @@ import StrataAgenda
 #print axioms StrataAgenda.Examples.wrong_movers_dup_fails_index_correct
 #print axioms StrataAgenda.Examples.wrong_no_defer_check_fails_refusal_exact
 #print axioms StrataAgenda.Examples.wrong_no_due_check_fails_refusal_exact
+#print axioms StrataAgenda.Examples.wrong_no_succeed_path_check_fails_index_correct
+#print axioms StrataAgenda.Examples.wrong_no_succeed_path_check_fails_wrong_path_no_op
 #print axioms StrataAgenda.Examples.wrong_overlap_fails_partition
 #print axioms StrataAgenda.Examples.wrong_patch_only_fails_index_correct
 #print axioms StrataAgenda.Examples.wrong_patch_only_fails_success_reparse
+#print axioms StrataAgenda.Examples.wrong_remap_alias_zero_fails_deleted_span
+#print axioms StrataAgenda.Examples.wrong_remap_alias_zero_fails_index_correct
+#print axioms StrataAgenda.Examples.wrong_remap_alias_zero_fails_injective
+#print axioms StrataAgenda.Examples.wrong_remap_alias_zero_fails_strict_mono
+#print axioms StrataAgenda.Examples.wrong_remap_alias_zero_fails_success_reparse
+#print axioms StrataAgenda.Examples.wrong_remap_no_text_fails_text_guard
 #print axioms StrataAgenda.Examples.wrong_remove_all_fails_token_removal
 #print axioms StrataAgenda.Examples.wrong_revert_keep_fails_index_correct
 #print axioms StrataAgenda.Examples.wrong_revert_store_only_fails_index_correct
@@ -154,6 +169,9 @@ import StrataAgenda
 #print axioms StrataAgenda.Examples.wrong_row_keeps_old_fails_success_view
 #print axioms StrataAgenda.Examples.wrong_success_drops_all_fails_index_correct
 #print axioms StrataAgenda.Examples.wrong_success_drops_all_fails_success_reparse
+#print axioms StrataAgenda.Examples.wrong_success_no_text_fails_drops_text_mismatch
+#print axioms StrataAgenda.Examples.wrong_success_no_text_fails_index_correct
+#print axioms StrataAgenda.Examples.wrong_success_no_text_fails_success_reparse
 #print axioms StrataAgenda.Examples.wrong_success_stale_fails_index_correct
 #print axioms StrataAgenda.Examples.wrong_success_stale_fails_success_reparse
 #print axioms StrataAgenda.Examples.wrong_success_stale_lands_on_wrong_row
@@ -228,6 +246,9 @@ import StrataAgenda
 #print axioms StrataAgenda.dueAuxKey_loc
 #print axioms StrataAgenda.dueHit_eq
 #print axioms StrataAgenda.earlier_later
+#print axioms StrataAgenda.edit_remap_deleted_span
+#print axioms StrataAgenda.edit_remap_injective
+#print axioms StrataAgenda.edit_remap_strict_mono
 #print axioms StrataAgenda.eq_of_loc
 #print axioms StrataAgenda.eq_of_sorted_mem
 #print axioms StrataAgenda.eq_or_lt_of_le
@@ -313,6 +334,7 @@ import StrataAgenda
 #print axioms StrataAgenda.rel_run
 #print axioms StrataAgenda.rel_step
 #print axioms StrataAgenda.remapPending_id
+#print axioms StrataAgenda.remap_text_guard
 #print axioms StrataAgenda.removeAll_rest
 #print axioms StrataAgenda.remove_rest
 #print axioms StrataAgenda.replaceRow_spec
@@ -345,6 +367,7 @@ import StrataAgenda
 #print axioms StrataAgenda.sortBy_sorted
 #print axioms StrataAgenda.specRun_append
 #print axioms StrataAgenda.specRun_split
+#print axioms StrataAgenda.specRun_tickets_lt
 #print axioms StrataAgenda.specStep_act
 #print axioms StrataAgenda.specStep_fail
 #print axioms StrataAgenda.specStep_ok
@@ -353,8 +376,12 @@ import StrataAgenda
 #print axioms StrataAgenda.stackR_step
 #print axioms StrataAgenda.step_act
 #print axioms StrataAgenda.succeed_cfg0
+#print axioms StrataAgenda.succeed_wrong_path_no_op
+#print axioms StrataAgenda.success_drops_text_mismatch
 #print axioms StrataAgenda.success_reparse
 #print axioms StrataAgenda.success_view
+#print axioms StrataAgenda.ticketPathOk_fresh
+#print axioms StrataAgenda.tickets_mid
 #print axioms StrataAgenda.todayFullKey_loc
 #print axioms StrataAgenda.todayFullKey_split
 #print axioms StrataAgenda.todayRankKey_loc
