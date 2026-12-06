@@ -5,8 +5,6 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 lean="$root/lean"
 audit="$lean/Audit.lean"
 allowed_axioms="propext Classical.choice Quot.sound"
-allowlist="Strata.bounded_calendar_walk Strata.bounded_every_date_round_trips"
-allowlist_reason="bounded native_decide checks of the calendar, tracked in #34"
 
 declared() {
   awk '
@@ -63,33 +61,14 @@ extra_axioms() {
 }
 
 check_report() {
-  local report="$1" msg theorem bad outside a bounded_axioms="" status=0
-  while IFS= read -r msg; do
-    case " $allowlist " in
-      *" $(theorem_of "$msg") "*) bounded_axioms="$bounded_axioms$(extra_axioms "$msg")" ;;
-    esac
-  done <<< "$report"
+  local report="$1" msg theorem bad status=0
   while IFS= read -r msg; do
     [ -z "$msg" ] && continue
     theorem="$(theorem_of "$msg")"
     bad="$(extra_axioms "$msg")"
     [ -z "$bad" ] && continue
-    case " $allowlist " in
-      *" $theorem "*) echo "allowed: $theorem uses$bad ($allowlist_reason)"; continue ;;
-    esac
-    outside=""
-    for a in $bad; do
-      case " $bounded_axioms " in
-        *" $a "*) ;;
-        *) outside="$outside $a" ;;
-      esac
-    done
-    if [ -z "$outside" ]; then
-      echo "bounded: $theorem depends on the allowlisted checks"
-    else
-      echo "FAIL: $theorem uses$outside"
-      status=1
-    fi
+    echo "FAIL: $theorem uses$bad"
+    status=1
   done <<< "$report"
   return "$status"
 }
@@ -108,17 +87,21 @@ axiom extra_axiom : 1 = 2
 
 theorem uses_extra_axiom : 1 = 2 := extra_axiom
 
+theorem uses_sorry : 1 = 2 := by sorry
+
 theorem depends_on_calendar : Strata.ofDays (Strata.toDays Strata.minDate) = Strata.minDate :=
-  Strata.bounded_calendar_walk.1
+  Strata.ofDays_toDays Strata.minDate (by decide +kernel)
 
 theorem plain : 1 + 1 = 2 := rfl
 
 end AuditSelfTest
 
-#print axioms Strata.bounded_calendar_walk
-#print axioms Strata.bounded_every_date_round_trips
+#print axioms Strata.ofDays_toDays
+#print axioms Strata.toDays_strict_mono
+#print axioms Strata.ofDays_succ
 #print axioms AuditSelfTest.extra_native
 #print axioms AuditSelfTest.uses_extra_axiom
+#print axioms AuditSelfTest.uses_sorry
 #print axioms AuditSelfTest.depends_on_calendar
 #print axioms AuditSelfTest.plain
 EOF
@@ -133,7 +116,11 @@ EOF
   }
   expect "FAIL: AuditSelfTest.extra_native uses AuditSelfTest.extra_native._native.native_decide.ax_1_1"
   expect "FAIL: AuditSelfTest.uses_extra_axiom uses AuditSelfTest.extra_axiom"
-  expect "bounded: AuditSelfTest.depends_on_calendar depends on the allowlisted checks"
+  expect "FAIL: AuditSelfTest.uses_sorry uses sorryAx"
+  if printf '%s\n' "$verdicts" | grep -q "AuditSelfTest.depends_on_calendar"; then
+    echo "self-test: calendar dependent theorem was flagged" >&2
+    status=1
+  fi
   if printf '%s\n' "$verdicts" | grep -q "AuditSelfTest.plain"; then
     echo "self-test: plain theorem was flagged" >&2
     status=1
@@ -151,7 +138,7 @@ EOF
     printf '%s\n' "$verdicts" >&2
     return 1
   fi
-  echo "self-test: extra native_decide fails, extra axiom fails, calendar dependent is bounded"
+  echo "self-test: native_decide fails, extra axiom fails, sorry fails, calendar dependent is clean"
 }
 
 sources=("$lean"/StrataModel/*.lean "$lean"/StrataParse/*.lean "$lean"/StrataWatch/*.lean "$lean"/StrataAgenda/*.lean)
@@ -195,7 +182,6 @@ printf '%s\n' "$verdicts" | grep -v '^$' || true
 self_test || status=1
 
 if [ "$status" -eq 0 ]; then
-  bounded="$(printf '%s\n' "$verdicts" | grep -c '^bounded:' || true)"
-  echo "$count theorems audited; $bounded depend only on the allowlisted bounded checks; none uses any other axiom beyond $allowed_axioms"
+  echo "$count theorems audited; 0 allowlisted exceptions; none uses any axiom beyond $allowed_axioms"
 fi
 exit "$status"

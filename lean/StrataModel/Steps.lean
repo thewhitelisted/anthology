@@ -13,13 +13,6 @@ def prefixMin (start step cap : Int) : Nat → Int
   | 0 => cap
   | n + 1 => min (prefixMin start step cap n) (daysInMonth (start + ((n : Int) + 1) * step))
 
-theorem daysInMonth_ge_28 (i : Int) : 28 ≤ daysInMonth i := by
-  unfold daysInMonth
-  dsimp only
-  split
-  · split <;> omega
-  · split <;> omega
-
 theorem isLeap_periodic (y t : Int) : isLeap (y + 400 * t) = isLeap y := by
   have h4 : (y + 400 * t) % 4 = y % 4 := by omega
   have h100 : (y + 400 * t) % 100 = y % 100 := by omega
