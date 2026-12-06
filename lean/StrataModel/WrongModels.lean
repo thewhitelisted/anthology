@@ -127,4 +127,87 @@ theorem real_bound_matches_iterate_there :
       iterateStep ⟨4, .year⟩ 51 ⟨2304, 2, 29⟩ = ⟨2508, 2, 28⟩ := by
   decide
 
+def ofDaysNoEraLastDay (z : Int) : Date :=
+  let z' := z + 719468
+  let era := z' / 146097
+  let doe := z' - era * 146097
+  let yoe := (doe - doe / 1460 + doe / 36524) / 365
+  let y := yoe + era * 400
+  let doy := doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp := (5 * doy + 2) / 153
+  let d := doy - (153 * mp + 2) / 5 + 1
+  let m := if mp < 10 then mp + 3 else mp - 9
+  ⟨if m ≤ 2 then y + 1 else y, m, d⟩
+
+def toDaysNoShift (date : Date) : Int :=
+  let y' := date.y
+  let era := y' / 400
+  let yoe := y' - era * 400
+  let mp := (date.m + 9) % 12
+  let doy := (153 * mp + 2) / 5 + date.d - 1
+  let doe := yoe * 365 + yoe / 4 - yoe / 100 + doy
+  era * 146097 + doe - 719468
+
+def nextDayJulian (date : Date) : Date :=
+  let dim :=
+    if date.m = 2 then (if date.y % 4 == 0 then 29 else 28)
+    else if date.m = 4 ∨ date.m = 6 ∨ date.m = 9 ∨ date.m = 11 then 30
+    else 31
+  if date.d < dim then ⟨date.y, date.m, date.d + 1⟩
+  else if date.m < 12 then ⟨date.y, date.m + 1, 1⟩
+  else ⟨date.y + 1, 1, 1⟩
+
+theorem wrong_ofDays_no_era_last_day_fails_round_trip :
+    ¬ ∀ date : Date, InRange date → ofDaysNoEraLastDay (toDays date) = date := by
+  intro h
+  have := h ⟨2000, 2, 29⟩ (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_toDays_no_shift_fails_strict_mono :
+    ¬ ∀ a b : Date, InRange a → InRange b → before a b = true →
+      toDaysNoShift a < toDaysNoShift b := by
+  intro h
+  have := h ⟨2026, 2, 28⟩ ⟨2026, 3, 1⟩ (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_nextDay_julian_fails_walk_step :
+    ¬ ∀ z : Int, toDays minDate ≤ z → z < toDays maxDate →
+      ofDays (z + 1) = nextDayJulian (ofDays z) := by
+  intro h
+  have := h (toDays ⟨1900, 2, 28⟩) (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem witness_calendar_round_trip :
+    (InRange minDate ∧ ofDays (toDays minDate) = minDate) ∧
+      (InRange ⟨1900, 2, 28⟩ ∧ ofDays (toDays ⟨1900, 2, 28⟩) = ⟨1900, 2, 28⟩) ∧
+      (InRange ⟨2000, 2, 29⟩ ∧ ofDays (toDays ⟨2000, 2, 29⟩) = ⟨2000, 2, 29⟩) ∧
+      (InRange maxDate ∧ ofDays (toDays maxDate) = maxDate) := by
+  decide +kernel
+
+theorem witness_calendar_strict_mono :
+    (InRange ⟨1900, 2, 28⟩ ∧ InRange ⟨1900, 3, 1⟩ ∧
+        before ⟨1900, 2, 28⟩ ⟨1900, 3, 1⟩ = true ∧
+        toDays ⟨1900, 2, 28⟩ < toDays ⟨1900, 3, 1⟩) ∧
+      (InRange ⟨2000, 2, 28⟩ ∧ InRange ⟨2000, 2, 29⟩ ∧
+        before ⟨2000, 2, 28⟩ ⟨2000, 2, 29⟩ = true ∧
+        toDays ⟨2000, 2, 28⟩ < toDays ⟨2000, 2, 29⟩) ∧
+      (InRange minDate ∧ InRange maxDate ∧
+        before minDate maxDate = true ∧
+        toDays minDate < toDays maxDate) := by
+  decide +kernel
+
+theorem witness_calendar_walk_step :
+    (toDays minDate ≤ toDays ⟨1900, 2, 28⟩ ∧ toDays ⟨1900, 2, 28⟩ < toDays maxDate ∧
+        ofDays (toDays ⟨1900, 2, 28⟩ + 1) = nextDay (ofDays (toDays ⟨1900, 2, 28⟩))) ∧
+      (toDays minDate ≤ toDays ⟨2000, 2, 28⟩ ∧ toDays ⟨2000, 2, 28⟩ < toDays maxDate ∧
+        ofDays (toDays ⟨2000, 2, 28⟩ + 1) = nextDay (ofDays (toDays ⟨2000, 2, 28⟩))) ∧
+      (toDays minDate ≤ toDays ⟨2000, 2, 29⟩ ∧ toDays ⟨2000, 2, 29⟩ < toDays maxDate ∧
+        ofDays (toDays ⟨2000, 2, 29⟩ + 1) = nextDay (ofDays (toDays ⟨2000, 2, 29⟩))) ∧
+      (toDays minDate ≤ toDays ⟨2026, 12, 31⟩ ∧ toDays ⟨2026, 12, 31⟩ < toDays maxDate ∧
+        ofDays (toDays ⟨2026, 12, 31⟩ + 1) = nextDay (ofDays (toDays ⟨2026, 12, 31⟩))) := by
+  decide +kernel
+
 end Strata
