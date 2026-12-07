@@ -373,12 +373,8 @@ impl Builder<'_> {
     }
 
     fn code_line(&self, span: LineSpan) -> LineSpan {
-        if span.leftover == 0
-            && span.start == span.end
-            && span.end == self.text_end
-            && self.end == self.text_end + 2
-        {
-            LineSpan::new(span.end + 1, span.end + 1, 0)
+        if span.start == span.end && span.end == self.text_end && self.end == self.text_end + 2 {
+            LineSpan::new(span.end + 1, span.end + 1, span.leftover)
         } else {
             span
         }
@@ -658,5 +654,22 @@ pub(crate) fn run(src: &str, from: usize, mut stop: impl FnMut(usize) -> bool) -
     }
     Run {
         blocks: builder.out,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn code_line_normalizes_crlf_while_preserving_tab_leftover() {
+        let src = " ~~~~<a\n\t\r\n";
+        let blocks = run(src, 0, |_| false).blocks;
+        assert_eq!(blocks.len(), 1);
+        let BlockKind::FencedCode { content, .. } = &blocks[0].block[0].kind else {
+            panic!("expected fenced code block");
+        };
+        assert_eq!(content.lines, vec![LineSpan::new(10, 10, 3)]);
+        assert_eq!(content.text(src).as_deref(), Some("   "));
     }
 }
