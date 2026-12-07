@@ -412,6 +412,34 @@ def relisted : Disk :=
 def twoDeep : Disk :=
   [([d], folder 3), ([d, b], file 6 1 plain), ([d, l], folder 5), ([d, l, c], file 4 1 oneTask)]
 
+def deepMoved : Disk := [([e], folder 3), ([e, b], file 6 1 plain), ([e, l], folder 5)]
+
+def deepSplit (touched : List Path) : Emission := seen deepMoved touched [[e, l]] (some atE)
+
+def movedInTwoBatches (first : List Path) : List Handled :=
+  [started twoDeep twoDeep 10, ⟨some (.settled (deepSplit first)), deepMoved, 20⟩,
+    ⟨some (.settled (deepSplit [[e]])), deepMoved, 30⟩]
+
+def lockedThenEdited : List Handled :=
+  [started (readA ++ inFolder) (readA ++ inFolder) 10,
+    ⟨some (.settled (seen (readA ++ emptyFolder) [[d]] [[d]])), readA ++ emptyFolder, 20⟩,
+    ⟨some (.settled (seen (editedA ++ emptyFolder) [[a]] [[d]])), editedA ++ emptyFolder, 30⟩]
+
+def thenUnlocked (touched : List Path) (inside : Disk) : List Handled :=
+  lockedThenEdited ++ [settled (editedA ++ inside) touched (editedA ++ inside) 40]
+
+def changedInside : Disk := [([d], folder 3), ([d, c], file 4 35 twoTasks), ([d, a], file 12 34 plain)]
+
+def unsearchable : Emission := seen emptyFolder [[d, l, c]] [[d, l], [d, l, c]]
+
+def savedIntoNewFolder : Watch := ⟨stats (readA ++ [([d, c], file 4 1 oneTask)]), []⟩
+
+def twoInners : Disk :=
+  [([d], folder 3), ([d, l], folder 5), ([d, l, c], file 4 1 oneTask), ([e], folder 7),
+    ([e, l], folder 6), ([e, l, b], file 2 1 plain)]
+
+def innerReplaced : Disk := [([d], folder 7), ([d, l], folder 9)]
+
 def savedB : Disk := vault.map (fun y => if y.1 = [b] then ([b], file 2 12 oneTask) else y)
 
 def heldA : Disk := [([a], file 1 1 twinsAndC)]

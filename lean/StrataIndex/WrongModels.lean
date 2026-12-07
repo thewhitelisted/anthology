@@ -443,6 +443,16 @@ theorem wrong_forgetting_folders_breaks_mirrors_watcher :
   revert this
   decide +kernel
 
+def opensSilently : Watcher := { tellsOpened := false }
+
+theorem wrong_saying_nothing_when_a_folder_opens_breaks_mirrors_watcher :
+    ¬ MirrorsWatcher correct opensSilently := by
+  intro h
+  have := (h toy [] _ (happenings lockedWhileRunning) [d, c] (by decide +kernel :
+    told opensSilently correct lockedWhileRunning)).1
+  revert this
+  decide +kernel
+
 def ignoresCtime : Watcher := { normalise := StrataWatch.normaliseWith { ctimeCounts := false } }
 
 theorem wrong_unreported_eviction_breaks_mirrors_watcher : ¬ MirrorsWatcher correct ignoresCtime := by
@@ -459,6 +469,53 @@ theorem wrong_remembering_vanished_files_breaks_table_catches_up : ¬ TableCatch
   intro h
   have := (h toy ⟨stats readA, []⟩ (seen [] [[a]]) [a] (possible (by decide +kernel))
     (by decide +kernel)).2.2 (by decide +kernel)
+  revert this
+  decide +kernel
+
+def forgetsTheSet : Watcher :=
+  { stillUnreadable := fun _ _ => [], rescansOpened := false, tellsOpened := false }
+
+theorem wrong_forgetting_the_set_on_an_unrelated_batch_breaks_keeps_unreadable :
+    ¬ KeepsUnreadable forgetsTheSet := by
+  intro h
+  have := (h toy lockedBesideA (.settled (seen (editedA ++ emptyFolder) [[a]] [[d]])) _ [d, c] rfl
+    (by decide +kernel)).2.1 (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+def neverRechecks : Watcher := { stillUnreadable := fun u _ => u }
+
+theorem wrong_never_rechecking_the_set_breaks_keeps_unreadable : ¬ KeepsUnreadable neverRechecks := by
+  intro h
+  have := (h toy lockedBesideA (.settled (seen (readA ++ inFolder) [])) _ [d, c] rfl
+    (by decide +kernel)).1 (by decide +kernel)
+  revert this
+  decide +kernel
+
+def marksOnlyNamed : Watcher := { failedIn := fun x b _ => b.touched.filter (blocked x.unreadable) }
+
+theorem wrong_marking_only_the_named_path_breaks_keeps_unreadable : ¬ KeepsUnreadable marksOnlyNamed := by
+  intro h
+  have := (h toy knownFolder (.settled (seen emptyFolder [[d, b]] [[d]])) _ [d, c] rfl
+    (by decide +kernel)).2.2 [d, b] (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_saying_nothing_when_a_folder_opens_breaks_readable_again :
+    ¬ ReadableAgainIsCurrent forgetsTheSet := by
+  intro h
+  have := (h toy lockedBesideA (.settled (seen (readA ++ inFolder) [[d]])) _ [d, c] rfl
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)).2
+  revert this
+  decide +kernel
+
+def opensUnlisted : Watcher := { rescansOpened := false }
+
+theorem wrong_not_listing_an_opened_folder_breaks_readable_again :
+    ¬ ReadableAgainIsCurrent opensUnlisted := by
+  intro h
+  have := (h toy lockedBesideA (.settled (seen (readA ++ changedInside) [])) _ [d, c] rfl
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)).1
   revert this
   decide +kernel
 
@@ -482,10 +539,52 @@ theorem wrong_starting_from_an_empty_table_breaks_moves_unlistable : ¬ MovesUnl
   revert this
   decide +kernel
 
+def movesWhen (asked : StrataWatch.Batch → Path → Bool) : Watcher :=
+  { asKnown := fun known x => x.seen ++ (x.barriers.filter (fun r =>
+      x.batch.touched.isEmpty || named x.batch r || (cameFrom known x r).any (fun o =>
+        o == r || asked x.batch o))).flatMap (behind known x) }
+
+def movesOnlyIfNamed : Watcher := movesWhen (fun b o => b.touched.contains o)
+
+theorem wrong_moving_only_a_folder_named_itself_breaks_moves_unlistable :
+    ¬ MovesUnlistable movesOnlyIfNamed := by
+  intro h
+  have := h toy knownDeep (.settled (deepSplit [[d]])) (deepSplit [[d]]) [d, l] [e, l] [c]
+    (file 4 1 oneTask).stat rfl (possibleAtE (by decide +kernel)) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+def staysAtThePath : Watcher :=
+  { asKnown := fun known x => x.seen ++ x.barriers.flatMap (fun r =>
+      behindFrom known x r (((find x.disk r).bind (fun m => folderAt known m.ino)).or (some r))) }
+
+theorem wrong_new_folder_takes_the_notes_at_its_path_breaks_moves_unlistable :
+    ¬ MovesUnlistable staysAtThePath := by
+  intro h
+  have := h toy knownInners (.settled (seen innerReplaced [[d], [e]] [[d, l]]))
+    (seen innerReplaced [[d], [e]] [[d, l]]) [e, l] [d, l] [b] (file 2 1 plain).stat rfl
+    (possible (by decide +kernel)) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+def movesOnlyIfNamedAbove : Watcher := movesWhen named
+
+theorem wrong_moving_only_if_the_old_path_is_named_breaks_loses_nothing :
+    ¬ LosesNothing movesOnlyIfNamedAbove := by
+  intro h
+  have := h toy knownDeep (deepSplit [[d, b]]) [d, l] [e, l] [c] (file 4 1 oneTask).stat
+    (possibleAtE (by decide +kernel)) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
 theorem wrong_watcher_today_breaks_stays_sound : ¬ StaysSound watcherToday := by
   intro h
-  have := (h toy ⟨stats twoDeep, []⟩ (.settled (seen insideOut [[d], [l]] [[d], [l]]))
-    (seen insideOut [[d], [l]] [[d], [l]]) rfl (possible (by decide +kernel)) (by decide +kernel)).2
+  have := (h toy knownDeep (.settled (seen insideOut [[d], [l]] [[d], [l]]))
+    (seen insideOut [[d], [l]] [[d], [l]]) rfl (possible (by decide +kernel)) (by decide +kernel)
+    (by decide +kernel)).2.1
   revert this
   decide +kernel
 
@@ -495,28 +594,24 @@ theorem wrong_watcher_today_breaks_invents_nothing : ¬ InventsNothing watcherTo
   intro h
   obtain ⟨o, r, t, hu, hs, hp, hf⟩ := h toy knownFolder (.settled (seen newLockedD [[d], [e]] [[d]]))
     (seen newLockedD [[d], [e]] [[d]]) [d, c] (file 4 1 oneTask).stat rfl (possible (by decide +kernel))
-    (by decide +kernel) (by intro y _; decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)
   have hr : r = [d] := by
     simp only [unlistable, seen, Bool.and_eq_true, List.contains_iff_mem, List.mem_singleton] at hu
     exact hu.1
   subst hr
-  have ho : o ∉ StrataWatch.keys knownFolder.table ∧ o ≠ [d] := by
-    refine ⟨fun hk => ?_, fun hd => ?_⟩
-    · have : ∀ k ∈ StrataWatch.keys knownFolder.table,
-          sameFolder knownFolder.table (seen newLockedD [[d], [e]] [[d]]) k [d] = false := by
-        decide +kernel
-      rw [this o hk] at hs
-      cases hs
-    · subst hd
-      revert hs
-      decide +kernel
-  have hsome : find (seen newLockedD [[d], [e]] [[d]]).disk [d] = some (folder 9).stat := by
+  cases hp
+  have ho : o ++ [c] ∈ StrataWatch.keys knownFolder.table :=
+    StrataWatch.mem_keys.2 ⟨_, StrataWatch.find_some_mem hf⟩
+  have hk : StrataWatch.keys knownFolder.table = [[d], [d] ++ [c]] := by decide +kernel
+  rw [hk, List.mem_cons, List.mem_singleton] at ho
+  rcases ho with ho | ho
+  · have hl := congrArg List.getLast? ho
+    rw [List.getLast?_concat] at hl
+    revert hl
     decide +kernel
-  unfold sameFolder folderMoved folderIs at hs
-  rw [hsome, StrataWatch.find_none_iff.2 ho.1] at hs
-  dsimp only at hs
-  simp only [Option.any_none, Bool.false_or, Bool.and_eq_true, beq_iff_eq] at hs
-  exact ho.2 hs.2.1.1
+  · rw [List.append_cancel_right ho] at hs
+    revert hs
+    decide +kernel
 
 theorem wrong_watcher_today_breaks_moved_folder_keeps_notes :
     ¬ MovedFolderKeepsNotes correct watcherToday := by

@@ -352,9 +352,9 @@ theorem no_locate_is_sound (W : Watcher) (env : Env) (known : Table) (v : Disk) 
   intro f i q hf
   cases hf
 
-theorem atE_is_sound (known : Table) (ts : List Path)
-    (h : (find (asKnown known (movedLocked ts (some atE))) [e]).map (·.ino) = some 3) :
-    StrataWatch.LocateSound ((movedLocked ts (some atE)).fs {} toy known) := by
+theorem atE_is_sound (W : Watcher) (known : Table) (v : Disk) (ts u : List Path)
+    (h : (find (W.asKnown known (seen v ts u (some atE))) [e]).map (·.ino) = some 3) :
+    StrataWatch.LocateSound ((seen v ts u (some atE)).fs W toy known) := by
   intro f i q hf hq
   cases hf
   unfold atE at hq
@@ -366,38 +366,97 @@ theorem atE_is_sound (known : Table) (ts : List Path)
   · cases hq
 
 theorem possible {W : Watcher} {w : Watch} {v : Disk} {ts u : List Path}
-    (h : StrataWatch.shadowWF w.table = true ∧ foldersOnce w.table = true ∧
+    (h : tableOK w.table = true ∧ foldersOnce w.table = true ∧
       StrataWatch.diskWF (stats v) = true) : Possible W toy w (seen v ts u) :=
   ⟨h.1, h.2.1, h.2.2, no_locate_is_sound _ _ _ _ _ _⟩
 
+theorem possibleAtE {W : Watcher} {w : Watch} {v : Disk} {ts u : List Path}
+    (h : tableOK w.table = true ∧ foldersOnce w.table = true ∧ StrataWatch.diskWF (stats v) = true ∧
+      (find (W.asKnown w.table (seen v ts u (some atE))) [e]).map (·.ino) = some 3) :
+    Possible W toy w (seen v ts u (some atE)) :=
+  ⟨h.1, h.2.1, h.2.2.1, atE_is_sound _ _ _ _ _ h.2.2.2⟩
+
 theorem sat_table_catches_up :
-    Possible {} toy ⟨stats vault, []⟩ (seen savedB [[b]] [[d]]) ∧
+    (Possible {} toy ⟨stats vault, []⟩ (seen savedB [[b]] [[d]]) ∧
       concealed (seen savedB [[b]] [[d]]) [b] = false ∧
       reportedOrRescanned (stats vault) (asKnown (stats vault) (seen savedB [[b]] [[d]]))
-        (seen savedB [[b]] [[d]]).batch = true ∧
-      sameFiles (stats vault) (stats savedB) = false :=
-  ⟨possible (by decide +kernel), by decide +kernel⟩
+        ((seen savedB [[b]] [[d]]).pass ⟨stats vault, []⟩) = true ∧
+      sameFiles (stats vault) (stats savedB) = false) ∧
+    (let x := seen (editedA ++ inFolder) [[a], [d]]
+     Possible {} toy savedIntoNewFolder x ∧
+      StrataWatch.treeClosed savedIntoNewFolder.table = false ∧
+      reportedOrRescanned savedIntoNewFolder.table (asKnown savedIntoNewFolder.table x)
+        (x.pass savedIntoNewFolder) = true ∧
+      sameFiles savedIntoNewFolder.table x.disk = false) :=
+  ⟨⟨possible (by decide +kernel), by decide +kernel⟩, possible (by decide +kernel), by decide +kernel⟩
 
 def knownFolder : Watch := ⟨stats inFolder, []⟩
 def knownLocked : Watch := ⟨stats inFolder, [[d]]⟩
+def knownDeep : Watch := ⟨stats twoDeep, []⟩
+def knownInners : Watch := ⟨stats twoInners, []⟩
+def lockedBesideA : Watch := ⟨stats (readA ++ inFolder), [[d]]⟩
+
+theorem sat_keeps_unreadable :
+    (let x := seen (editedA ++ emptyFolder) [[a]] [[d]]
+     blocked x.unreadable [d, c] = true ∧ blocked lockedBesideA.unreadable [d, c] = true ∧
+       named (x.pass lockedBesideA) [d, c] = false) ∧
+    (let x := seen emptyFolder [[d, b]] [[d]]
+     behindSame x [d, b] [d, c] = true ∧ [d, b] ∈ (x.pass knownFolder).touched ∧
+       named (x.pass knownFolder) [d, c] = false ∧ blocked knownFolder.unreadable [d, c] = false) := by
+  decide +kernel
+
+theorem sat_readable_again_is_current :
+    let x := seen (readA ++ changedInside) []
+    ∀ p ∈ [[d, c], [d, a]], StrataWatch.wanted p = true ∧ blocked lockedBesideA.unreadable p = true ∧
+      blocked x.unreadable p = false ∧ named x.batch p = false ∧
+      find lockedBesideA.table p ≠ find x.disk p := by
+  decide +kernel
 
 theorem sat_moves_unlistable :
     Possible {} toy knownFolder (movedLocked [[d], [e]]) ∧
       Possible {} toy knownLocked (movedLocked [[d]] (some atE)) ∧
       (∀ x ∈ [movedLocked [[d], [e]], movedLocked [[d]] (some atE), movedLocked [[e]]],
         unlistable x [e] = true ∧ sameFolder knownFolder.table x [d] [e] = true ∧
-        noticed x [d] [e] (.settled x) = true ∧ noFolderLeft knownFolder.table x [d] [e] [c] = true) ∧
+        noticed knownFolder x [d] [e] (.settled x) = true ∧
+        noFolderLeft knownFolder.table x [d] [e] [c] = true) ∧
       StrataWatch.wanted ([e] ++ [c]) = true ∧
       find knownFolder.table ([d] ++ [c]) = some (file 4 1 oneTask).stat :=
-  ⟨possible (by decide +kernel),
-    ⟨by decide +kernel, by decide +kernel, by decide +kernel, atE_is_sound _ _ (by decide +kernel)⟩,
-    by decide +kernel⟩
+  ⟨possible (by decide +kernel), possibleAtE (by decide +kernel), by decide +kernel⟩
+
+theorem sat_moves_unlistable_below_a_renamed_folder :
+    let x := deepSplit [[d]]
+    Possible {} toy knownDeep x ∧ unlistable x [e, l] = true ∧
+      sameFolder knownDeep.table x [d, l] [e, l] = true ∧
+      noticed knownDeep x [d, l] [e, l] (.settled x) = true ∧ x.batch.touched = [[d]] ∧
+      noFolderLeft knownDeep.table x [d, l] [e, l] [c] = true ∧
+      find knownDeep.table ([d, l] ++ [c]) = some (file 4 1 oneTask).stat :=
+  ⟨possibleAtE (by decide +kernel), by decide +kernel⟩
+
+theorem sat_moves_unlistable_replaced_in_a_renamed_folder :
+    let x := seen innerReplaced [[d], [e]] [[d, l]]
+    Possible {} toy knownInners x ∧ unlistable x [d, l] = true ∧
+      sameFolder knownInners.table x [e, l] [d, l] = true ∧
+      sameFolder knownInners.table x [d, l] [d, l] = false ∧
+      noticed knownInners x [e, l] [d, l] (.settled x) = true ∧
+      noFolderLeft knownInners.table x [e, l] [d, l] [b] = true ∧
+      find knownInners.table ([e, l] ++ [b]) = some (file 2 1 plain).stat :=
+  ⟨possible (by decide +kernel), by decide +kernel⟩
+
+theorem sat_loses_nothing :
+    let x := deepSplit [[d, b]]
+    Possible {} toy knownDeep x ∧ parentsListed (knownDeep.table ++ asKnown knownDeep.table x) = true ∧
+      unlistable x [e, l] = true ∧ sameFolder knownDeep.table x [d, l] [e, l] = true ∧
+      traced knownDeep.table x [d, l] [e, l] = true ∧
+      noFolderLeft knownDeep.table x [d, l] [e, l] [c] = true ∧
+      noticed knownDeep x [d, l] [e, l] (.settled x) = false ∧
+      find knownDeep.table ([d, l] ++ [c]) = some (file 4 1 oneTask).stat :=
+  ⟨possibleAtE (by decide +kernel), by decide +kernel⟩
 
 theorem sat_invents_nothing :
     Possible {} toy knownFolder (movedLocked [[d], [e]]) ∧
       concealed (movedLocked [[d], [e]]) [e, c] = true ∧
       reportedOrRescanned knownFolder.table (asKnown knownFolder.table (movedLocked [[d], [e]]))
-        (movedLocked [[d], [e]]).batch = true ∧
+        ((movedLocked [[d], [e]]).pass knownFolder) = true ∧
       find (watch {} toy knownFolder (.settled (movedLocked [[d], [e]]))).1.table [e, c] =
         some (file 4 1 oneTask).stat :=
   ⟨possible (by decide +kernel), by decide +kernel⟩
@@ -405,10 +464,18 @@ theorem sat_invents_nothing :
 def insideOut : Disk := [([d], folder 3), ([l], folder 5)]
 
 theorem sat_stays_sound :
-    Possible {} toy ⟨stats twoDeep, []⟩ (seen insideOut [[d], [l]] [[d], [l]]) ∧
-      (seen insideOut [[d], [l]] [[d], [l]]).unreadable.all
-        (reachedFrom (seen insideOut [[d], [l]] [[d], [l]])) = true :=
-  ⟨possible (by decide +kernel), by decide +kernel⟩
+    (let x := seen insideOut [[d], [l]] [[d], [l]]
+     Possible {} toy knownDeep x ∧ x.barriers.all (reachedFrom x) = true ∧
+       parentsListed (knownDeep.table ++ asKnown knownDeep.table x) = true) ∧
+    (Possible {} toy knownDeep unsearchable ∧ unsearchable.barriers.all (reachedFrom unsearchable) = true ∧
+       parentsListed (knownDeep.table ++ asKnown knownDeep.table unsearchable) = true ∧
+       reachedFrom unsearchable [d, l, c] = false ∧ StrataWatch.treeClosed knownDeep.table = true) ∧
+    (let x := seen (readA ++ inFolder) [[d, c]]
+     Possible {} toy savedIntoNewFolder x ∧ x.barriers.all (reachedFrom x) = true ∧
+       parentsListed (savedIntoNewFolder.table ++ asKnown savedIntoNewFolder.table x) = true ∧
+       StrataWatch.treeClosed savedIntoNewFolder.table = false) :=
+  ⟨⟨possible (by decide +kernel), by decide +kernel⟩, ⟨possible (by decide +kernel), by decide +kernel⟩,
+    possible (by decide +kernel), by decide +kernel⟩
 
 def onlyStart : List Handled := [started inFolder inFolder 10]
 def moveSeen : Step :=
@@ -424,7 +491,7 @@ theorem sat_moved_folder_keeps_notes :
     Laws toy ∧ Delivered {} toy start (happenings onlyStart) steps ∧
       (watch {} toy w (.settled x)).2 = some moveSeen.msg ∧ Possible {} toy w x ∧
       unlistable x [e] = true ∧ sameFolder w.table x [d] [e] = true ∧
-      noticed x [d] [e] (.settled x) = true ∧ noFolderLeft w.table x [d] [e] [c] = true ∧
+      noticed w x [d] [e] (.settled x) = true ∧ noFolderLeft w.table x [d] [e] [c] = true ∧
       find i.table ([d] ++ [c]) = some (file 4 1 oneTask).stat ∧ contentOf i 4 = some oneTask ∧
       (∀ f ∈ j.table, f.2.ino = 4 → f.1 = [e] ++ [c]) ∧ j.eligible toy [e, c] = true :=
   ⟨toyLaws, by decide +kernel, by decide +kernel, possible (by decide +kernel), by decide +kernel⟩

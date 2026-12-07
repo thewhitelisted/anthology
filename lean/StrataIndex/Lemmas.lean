@@ -176,7 +176,7 @@ theorem startup_table (env : Env) (i : Index) (t : Table) (u : List Path) (d : D
 
 theorem find_behind {known : Table} {x : Emission} {r p : Path} {m : Meta}
     (h : (p, m) ∈ behind known x r) : r.isPrefixOf p = true ∧ (p = r → find x.disk r = none) := by
-  unfold behind at h
+  unfold behind behindFrom at h
   split at h
   · cases h
   · rename_i o _
@@ -242,8 +242,25 @@ theorem asKnown_all_readable {known : Table} {x : Emission} (h : x.unreadable = 
     filter_all, List.filter_nil, List.flatMap_nil, List.append_nil]
 
 open StrataWatch in
-theorem table_sound_mixed {sh : Table} {fs : Fs} {b : Batch} (hsh : shadowWF sh = true)
-    (hd : diskWF fs.entries = true) (hloc : LocateSound fs)
+theorem sibling_of_seed_mem_scope {sh : Table} {fs : Fs} {b : Batch} {x : Path}
+    (hx : x ∈ grow StrataWatch.correct sh fs (seeds StrataWatch.correct sh fs b)) :
+    x ∈ scope StrataWatch.correct sh fs b := by
+  obtain ⟨hn, hw⟩ := seeds_props (sh := sh) (fs := fs) (b := b)
+  obtain ⟨gn, gw, gs⟩ := grow_props (sh := sh) (fs := fs) (s := seeds StrataWatch.correct sh fs b)
+  unfold scope fuel
+  dsimp only
+  unfold fixpoint
+  dsimp only
+  split <;> rename_i heq
+  · rw [beq_iff_eq] at heq
+    exact subset_of_nodup_length hn (gs hw) gn (by omega) hx
+  · refine (fixpoint_inv _ (fun s => (∀ y ∈ s, wanted y = true) ∧ x ∈ s) ?_ _ _ ⟨gw, hx⟩).2
+    rintro s ⟨h1, h2⟩
+    obtain ⟨_, g2, g3⟩ := grow_props (sh := sh) (fs := fs) (s := s)
+    exact ⟨g2, g3 h1 h2⟩
+
+open StrataWatch in
+theorem table_sound_mixed {sh : Table} {fs : Fs} {b : Batch} (hsh : tableOK sh = true)
     (hr : reportedOrRescanned sh fs.entries b = true) :
     SameTable (normalise sh fs b).shadow (view fs.entries) := by
   intro p
@@ -251,7 +268,14 @@ theorem table_sound_mixed {sh : Table} {fs : Fs} {b : Batch} (hsh : shadowWF sh 
   split <;> rename_i hp
   · rw [find_view_wanted (scope_wanted hp)]
   · refine Classical.byContradiction (fun hne => hp ?_)
-    have hwp := wanted_of_diff hsh hne
+    have hwp : wanted p = true := by
+      cases hs : find sh p with
+      | some m =>
+        rw [tableOK, Bool.and_eq_true, List.all_eq_true] at hsh
+        exact hsh.2 _ (find_some_mem hs)
+      | none =>
+        rw [view_find, hs] at hne
+        exact Classical.byContradiction (fun hw => hne (by simp [hw]))
     have hkey : p ∈ keys sh ∨ p ∈ keys fs.entries := by
       cases hs : find sh p with
       | some m => exact Or.inl (mem_keys.2 ⟨m, find_some_mem hs⟩)
@@ -268,8 +292,8 @@ theorem table_sound_mixed {sh : Table} {fs : Fs} {b : Batch} (hsh : shadowWF sh 
     · rcases hm with hsu | hino
       · simp only [strictUnder, Bool.and_eq_true] at hsu
         exact walked_mem_scope ht hwt hsu.2 hwp hkey.symm
-      · have htS := touched_mem_scope (sh := sh) (fs := fs) ht hwt
-        apply scope_closed hsh hd hloc
+      · have htS := (mem_seeds (sh := sh) (fs := fs)).2 ⟨hwt, Or.inl ht⟩
+        apply sibling_of_seed_mem_scope
         cases hs : find sh p with
         | none => simp [inoAt, hs] at hino
         | some m =>

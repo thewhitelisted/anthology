@@ -725,22 +725,20 @@ def Emission.barriers (x : Emission) : List Path :=
 def folderAt (t : Table) (ino : Nat) : Option Path :=
   (t.find? (fun e => decide (e.2.kind = .dir) && e.2.ino == ino)).map (·.1)
 
-def movedOn (known : Table) (x : Emission) (r : Path) : Bool :=
-  (folders r ++ [r]).any (fun a => (inoAt known a).any (fun n =>
-    x.seen.any (fun f => f.2.ino == n && f.1 != a)))
-
-def folderFrom (known : Table) (x : Emission) (r : Path) (m : Meta) : Option Path :=
-  if m.kind ≠ .dir then none
-  else (folderAt known m.ino).or (if movedOn known x r then none else some r)
+def trackedFrom (known : Table) (x : Emission) (b : Path) : Option Path :=
+  if b.isEmpty then some []
+  else (find x.disk b).bind (fun m => if m.kind = .dir then folderAt known m.ino else none)
 
 def cameFrom (known : Table) (x : Emission) (r : Path) : Option Path :=
-  match find x.disk r, find x.disk r.dropLast with
-  | some m, _ => folderFrom known x r m
-  | none, some m => (folderFrom known x r.dropLast m).map (· ++ r.drop (r.length - 1))
-  | none, none => some r
+  if (folders r ++ [r]).any (fun b => (find x.disk b).any (fun m => decide (m.kind ≠ .dir))) then none
+  else
+    ((folders r ++ [r]).reverse.findSome? (fun b =>
+      (trackedFrom known x b).map (fun o => (o, r.drop b.length)))).bind (fun (o, new) =>
+        if (folders new ++ [new]).any (fun u => !u.isEmpty && (find known (o ++ u)).any (fun m =>
+            decide (m.kind = .dir) && holds x.seen m.ino)) then none
+        else some (o ++ new))
 
-def behind (known : Table) (x : Emission) (r : Path) : Table :=
-  match cameFrom known x r with
+def behindFrom (known : Table) (x : Emission) (r : Path) : Option Path → Table
   | none => []
   | some o =>
     let within := known.filter (fun e =>
@@ -749,16 +747,33 @@ def behind (known : Table) (x : Emission) (r : Path) : Table :=
     (within.filter (fun e => !left.any (fun g => g.1.isPrefixOf e.1))).map (fun e =>
       (r ++ e.1.drop o.length, e.2))
 
+def behind (known : Table) (x : Emission) (r : Path) : Table :=
+  behindFrom known x r (cameFrom known x r)
+
 def asKnown (known : Table) (x : Emission) : Table :=
   x.seen ++ x.barriers.flatMap (behind known x)
 
 def asKnownInPlace (known : Table) (x : Emission) : Table :=
   x.seen ++ known.filter (fun e => concealed x e.1)
 
+def stillUnreadable (unreadable : List Path) (x : Emission) : List Path :=
+  unreadable.filter (blocked x.unreadable)
+
+def opened (unreadable : List Path) (x : Emission) : List Path :=
+  unreadable.filter (fun p => !blocked x.unreadable p)
+
+def failedIn (x : Emission) (b : StrataWatch.Batch) (scope : List Path) : List Path :=
+  x.unreadable.filter (fun r => r.isEmpty || scope.any (fun p => r.isPrefixOf p) ||
+    b.rescan.any (fun t => t.isPrefixOf r) || b.touched.any (fun t => wanted t && t.isPrefixOf r))
+
 structure Watcher where
   normalise : StrataWatch.Normaliser := StrataWatch.normalise
   asKnown : Table → Emission → Table := StrataIndex.asKnown
   startsFromSaved : Bool := true
+  stillUnreadable : List Path → Emission → List Path := StrataIndex.stillUnreadable
+  failedIn : Emission → StrataWatch.Batch → List Path → List Path := StrataIndex.failedIn
+  rescansOpened : Bool := true
+  tellsOpened : Bool := true
 
 def Emission.fs (W : Watcher) (env : Env) (known : Table) (x : Emission) : StrataWatch.Fs :=
   ⟨W.asKnown known x, x.locate, env.fold⟩
@@ -790,19 +805,30 @@ def reportsBetween (before after : Table) : List Report :=
 
 def wholeVault : StrataWatch.Batch := ⟨[], [[]]⟩
 
+def Emission.pass (x : Emission) (w : Watch) : StrataWatch.Batch :=
+  { x.batch with rescan := x.batch.rescan ++ opened w.unreadable x }
+
+def nextSet (W : Watcher) (env : Env) (w : Watch) (x : Emission) (b : StrataWatch.Batch) : List Path :=
+  let still := W.stillUnreadable w.unreadable x
+  let scope := StrataWatch.scope StrataWatch.correct w.table (x.fs W env w.table) b
+  still ++ (W.failedIn x b scope).filter (fun r => !still.contains r)
+
 def emit (W : Watcher) (env : Env) (w : Watch) (x : Emission) (b : StrataWatch.Batch) :
     Watch × Option Msg :=
   let out := W.normalise w.table (x.fs W env w.table) b
   let reports := out.events.map (report out.shadow)
-  (⟨out.shadow, x.unreadable⟩,
-    if reports.isEmpty && out.rescanned.isEmpty && x.unreadable = w.unreadable then none
-    else some (.batch reports out.rescanned x.unreadable))
+  let unreadable := nextSet W env w x b
+  let nothingNew := if W.tellsOpened then out.rescanned.isEmpty && unreadable = w.unreadable
+    else x.batch.rescan.isEmpty && unreadable.isEmpty
+  (⟨out.shadow, unreadable⟩,
+    if reports.isEmpty && nothingNew then none
+    else some (.batch reports out.rescanned unreadable))
 
 def watch (W : Watcher) (env : Env) (w : Watch) : Happening → Watch × Option Msg
   | .started x =>
     let out := W.normalise [] (x.fs W env (if W.startsFromSaved then w.table else [])) wholeVault
     (⟨out.shadow, x.unreadable⟩, some (.startup out.shadow x.unreadable))
-  | .settled x => emit W env w x x.batch
+  | .settled x => emit W env w x (if W.rescansOpened then x.pass w else x.batch)
   | .resumed x => emit W env w x wholeVault
   | .wrote after written =>
     ({ w with table := after }, some (.own (reportsBetween w.table after) written))

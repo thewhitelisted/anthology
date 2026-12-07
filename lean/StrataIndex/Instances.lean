@@ -2,7 +2,7 @@ import StrataIndex.WrongModels
 
 namespace StrataIndex.Examples
 
-open StrataWatch (Path Table)
+open StrataWatch (Path Table find)
 
 def follow (env : Env) (earlier : List Step) (hs : List Handled) (W : Watcher := {}) : Index :=
   run correct env (earlier ++ stepsOf W env (run correct env earlier).watch hs)
@@ -238,6 +238,61 @@ theorem b2_new_folder_at_the_old_path_of_a_moved_folder :
       movesOf twoDeep [([d], folder 8), ([d, l], folder 9)] [[d, l]] =
         [([d], (folder 8).stat), ([d, l], (folder 9).stat), ([d, l, c], (file 4 1 oneTask).stat)] ∧
       movesOf inFolder [([e], file 3 1 plain)] [[e]] = [([e], (file 3 1 plain).stat)] := by
+  decide +kernel
+
+def staleAt (p : Path) : FileRow := ⟨p, some oneTask, true, []⟩
+
+theorem locked_folder_below_a_folder_renamed_over_two_batches :
+    ∀ n ∈ [2, 3],
+      (∀ first ∈ [[[d]], [[d, b]]],
+        (follow toy [] ((movedInTwoBatches first).take n)).rowAt [e, l, c] = some (staleAt [e, l, c])) ∧
+      (follow toy [] ((movedInTwoBatches [[d]]).take n) movesOnlyIfNamed).paths = [[e, b]] ∧
+      (follow toy [] ((movedInTwoBatches [[d, b]]).take n) movesOnlyIfNamedAbove).paths = [[e, b]] := by
+  decide +kernel
+
+theorem unrelated_edit_while_a_folder_is_locked :
+    (follow toy [] lockedThenEdited).rows =
+        [⟨[a], some twoTasks, false, []⟩, staleAt [d, c]] ∧
+      (follow toy [] lockedThenEdited forgetsTheSet).rows =
+        [⟨[a], some twoTasks, false, []⟩, ⟨[d, c], some oneTask, false, []⟩] := by
+  decide +kernel
+
+theorem folder_unlocked_with_or_without_an_event :
+    (∀ touched ∈ [[], [[d]]], (follow toy [] (thenUnlocked touched inFolder)).rows =
+        [⟨[a], some twoTasks, false, []⟩, ⟨[d, c], some oneTask, false, []⟩]) ∧
+      (follow toy [] (thenUnlocked [] changedInside)).rows =
+        [⟨[a], some twoTasks, false, []⟩, ⟨[d, c], some twoTasks, false, []⟩,
+          ⟨[d, a], some plain, false, []⟩] ∧
+      (watch {} toy lockedBesideA (.settled (seen (readA ++ emptyFolder) [] [[d]]))).2 = none ∧
+      (watch forgetsTheSet toy knownLocked (.settled (seen inFolder [[d]]))).2 = none := by
+  decide +kernel
+
+theorem locked_folder_moved_before_its_own_events_arrive :
+    let x := seen (editedA ++ onlyE) [[a]] [[e]] (some atE)
+    (watch {} toy lockedBesideA (.settled x)).1.unreadable = [[e]] ∧
+      find (watch {} toy lockedBesideA (.settled x)).1.table [e, c] = some (file 4 1 oneTask).stat := by
+  decide +kernel
+
+theorem folder_that_can_no_longer_be_searched :
+    (watch {} toy knownDeep (.settled unsearchable)).1.unreadable = unsearchable.unreadable ∧
+      sameFiles (watch {} toy knownDeep (.settled unsearchable)).1.table (stats twoDeep) = true ∧
+      StrataWatch.shadowWF (watch {} toy knownDeep (.settled unsearchable)).1.table = true := by
+  decide +kernel
+
+theorem saved_into_a_folder_the_watcher_has_not_seen :
+    StrataWatch.shadowWF savedIntoNewFolder.table = false ∧
+      (watch {} toy savedIntoNewFolder (.settled (seen (readA ++ inFolder) [[d, c]]))).1.table =
+        stats (readA ++ inFolder) ∧ StrataWatch.shadowWF (stats (readA ++ inFolder)) = true := by
+  decide +kernel
+
+theorem new_locked_folder_in_a_renamed_folder :
+    movesOf twoInners innerReplaced [[d, l]] =
+        [([d], (folder 7).stat), ([d, l], (folder 9).stat), ([d, l, b], (file 2 1 plain).stat)] ∧
+      movesOf twoDeep [([e], folder 3), ([e, l], folder 9)] [[e, l]] =
+        [([e], (folder 3).stat), ([e, l], (folder 9).stat), ([e, l, c], (file 4 1 oneTask).stat)] ∧
+      movesOf twoDeep [([e], folder 3), ([e, l], folder 9), ([l], folder 5)] [[e, l], [l]] =
+        [([e], (folder 3).stat), ([e, l], (folder 9).stat), ([l], (folder 5).stat),
+          ([l, c], (file 4 1 oneTask).stat)] := by
   decide +kernel
 
 def movedOut : Disk := [([a], file 4 1 oneTask 12), ([d], folder 3)]

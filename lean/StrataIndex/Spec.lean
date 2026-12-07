@@ -538,8 +538,13 @@ def foldersOnce (t : Table) : Bool :=
   t.all (fun e => t.all (fun f => decide (e.2.kind ≠ .dir) || decide (f.2.kind ≠ .dir) ||
     e.2.ino != f.2.ino || e.1 == f.1))
 
+def tableOK (t : Table) : Bool := StrataWatch.nodupKeys t && t.all (fun e => StrataWatch.wanted e.1)
+
+def parentsListed (t : Table) : Bool :=
+  t.all (fun e => decide (e.1.length ≤ 1) || (keys t).contains e.1.dropLast)
+
 structure Possible (W : Watcher) (env : Env) (w : Watch) (x : Emission) : Prop where
-  known_ok : StrataWatch.shadowWF w.table = true
+  known_ok : tableOK w.table = true
   folders_once : foldersOnce w.table = true
   disk_ok : StrataWatch.diskWF x.disk = true
   locate_ok : StrataWatch.LocateSound (x.fs W env w.table)
@@ -548,25 +553,25 @@ def TableCatchesUp (W : Watcher) : Prop :=
   ∀ (env : Env) (w : Watch) (x : Emission) (p : Path), Possible W env w x → concealed x p = false →
     find (files (watch W env w (.started x)).1.table) p = find (files x.disk) p ∧
     find (files (watch W env w (.resumed x)).1.table) p = find (files x.disk) p ∧
-    (reportedOrRescanned w.table (W.asKnown w.table x) x.batch = true →
+    (reportedOrRescanned w.table (W.asKnown w.table x) (x.pass w) = true →
       find (files (watch W env w (.settled x)).1.table) p = find (files x.disk) p)
 
 def folderIs (t : Table) (p : Path) (ino : Nat) : Bool :=
   (find t p).any (fun m => decide (m.kind = .dir) && m.ino == ino)
 
-def stillThere (known : Table) (x : Emission) (e : Path) : Bool :=
-  (folders e ++ [e]).all (fun a => x.seen.all (fun f => inoAt known a != some f.2.ino || f.1 == a))
-
-def folderMoved (known : Table) (x : Emission) (d e : Path) (m : Meta) : Bool :=
-  decide (m.kind = .dir) && (folderIs known d m.ino ||
-    (d == e && known.all (fun k => !folderIs known k.1 m.ino) && stillThere known x e))
+def samePlace (known : Table) (x : Emission) : Path → Path → Bool
+  | [], [] => true
+  | n :: d, k :: e =>
+    let replaced := n == k && x.seen.all (fun f => !folderIs known (n :: d).reverse f.2.ino) &&
+      samePlace known x d e
+    match find x.disk (k :: e).reverse with
+    | some m => decide (m.kind = .dir) && (folderIs known (n :: d).reverse m.ino ||
+        (known.all (fun f => !folderIs known f.1 m.ino) && replaced))
+    | none => replaced
+  | _, _ => false
 
 def sameFolder (known : Table) (x : Emission) (d e : Path) : Bool :=
-  match find x.disk e, find x.disk e.dropLast with
-  | some m, _ => folderMoved known x d e m
-  | none, some m => !d.isEmpty && d.getLast? == e.getLast? &&
-      folderMoved known x d.dropLast e.dropLast m
-  | none, none => d == e
+  samePlace known x d.reverse e.reverse
 
 def noFolderLeft (known : Table) (x : Emission) (d e t : Path) : Bool :=
   (folders t ++ [t]).all (fun u => (u.isEmpty && (find x.disk e).isSome) ||
@@ -575,11 +580,16 @@ def noFolderLeft (known : Table) (x : Emission) (d e t : Path) : Bool :=
 def unlistable (x : Emission) (e : Path) : Bool :=
   x.unreadable.contains e && (folders e).all (fun a => !x.unreadable.contains a)
 
-def noticed (x : Emission) (d e : Path) : Happening → Bool
-  | .settled _ => d == e ||
-      x.batch.touched.any (fun p => StrataWatch.wanted p && p.isPrefixOf e) ||
-      x.batch.rescan.any (fun r => r.isPrefixOf e) ||
-      (x.batch.touched.contains d && (inoAt x.disk e).any (fun n => x.locate.any (fun f => f n == some e)))
+def named (b : StrataWatch.Batch) (p : Path) : Bool :=
+  b.touched.any (fun t => StrataWatch.wanted t && t.isPrefixOf p) || b.rescan.any (fun r => r.isPrefixOf p)
+
+def traced (known : Table) (x : Emission) (d e : Path) : Bool :=
+  (folders d ++ [d]).any (fun a => (find known a).any (fun m => decide (m.kind = .dir) &&
+    known.all (fun k => k.2.ino != m.ino || k.1 == a) &&
+    x.locate.any (fun f => (f m.ino).any (fun b => b != a && b.isPrefixOf e))))
+
+def noticed (w : Watch) (x : Emission) (d e : Path) : Happening → Bool
+  | .settled _ => d == e || named (x.pass w) e || (named (x.pass w) d && traced w.table x d e)
   | _ => true
 
 def Happening.emission : Happening → Option Emission
@@ -588,27 +598,65 @@ def Happening.emission : Happening → Option Emission
   | .resumed x => some x
   | _ => none
 
+def Happening.pass (w : Watch) : Happening → StrataWatch.Batch
+  | .settled x => x.pass w
+  | _ => wholeVault
+
+def behindSame (x : Emission) (q p : Path) : Bool :=
+  x.unreadable.any (fun r => r.isPrefixOf q && r.isPrefixOf p)
+
+def KeepsUnreadable (W : Watcher) : Prop :=
+  ∀ (env : Env) (w : Watch) (h : Happening) (x : Emission) (p : Path), h.emission = some x →
+    StrataWatch.wanted p = true →
+    let after := (watch W env w h).1
+    (blocked after.unreadable p = true → blocked x.unreadable p = true) ∧
+    (blocked x.unreadable p = true → blocked w.unreadable p = true ∨ named (h.pass w) p = true →
+      blocked after.unreadable p = true) ∧
+    (∀ q, StrataWatch.wanted q = true → behindSame x q p = true →
+      q ∈ (h.pass w).touched ++ (h.pass w).rescan ∨ find after.table q ≠ find w.table q →
+      blocked after.unreadable p = true)
+
+def ReadableAgainIsCurrent (W : Watcher) : Prop :=
+  ∀ (env : Env) (w : Watch) (h : Happening) (x : Emission) (p : Path), h.emission = some x →
+    StrataWatch.wanted p = true → blocked w.unreadable p = true → blocked x.unreadable p = false →
+    find (watch W env w h).1.table p = find x.disk p ∧
+      (watch W env w h).2.any (fun msg => names env msg p) = true
+
 def reachedFrom (x : Emission) (r : Path) : Bool :=
   decide (r.length ≤ 1) || (find x.disk r.dropLast).any (fun m => decide (m.kind = .dir))
 
 def StaysSound (W : Watcher) : Prop :=
   ∀ (env : Env) (w : Watch) (h : Happening) (x : Emission), h.emission = some x →
-    Possible W env w x → x.unreadable.all (reachedFrom x) = true →
-    StrataWatch.shadowWF (watch W env w h).1.table = true ∧ foldersOnce (watch W env w h).1.table = true
+    Possible W env w x → x.barriers.all (reachedFrom x) = true →
+    parentsListed (w.table ++ W.asKnown w.table x) = true →
+    tableOK (watch W env w h).1.table = true ∧ foldersOnce (watch W env w h).1.table = true ∧
+    (StrataWatch.treeClosed w.table = true ∨ (x.unreadable = [] ∧
+        reportedOrRescanned w.table (W.asKnown w.table x) (h.pass w) = true) →
+      StrataWatch.treeClosed (watch W env w h).1.table = true)
 
 def MovesUnlistable (W : Watcher) : Prop :=
   ∀ (env : Env) (w : Watch) (h : Happening) (x : Emission) (d e t : Path) (m : Meta),
     h.emission = some x → Possible W env w x → unlistable x e = true →
-    sameFolder w.table x d e = true → noticed x d e h = true →
+    sameFolder w.table x d e = true → noticed w x d e h = true →
     (t = [] → find x.disk e = none) →
     StrataWatch.wanted (e ++ t) = true → noFolderLeft w.table x d e t = true →
     find w.table (d ++ t) = some m →
     find (watch W env w h).1.table (e ++ t) = some m
 
+def LosesNothing (W : Watcher) : Prop :=
+  ∀ (env : Env) (w : Watch) (x : Emission) (d e t : Path) (m : Meta),
+    Possible W env w x → parentsListed (w.table ++ W.asKnown w.table x) = true →
+    unlistable x e = true → sameFolder w.table x d e = true → traced w.table x d e = true →
+    (t = [] → find x.disk e = none) →
+    StrataWatch.wanted (e ++ t) = true → noFolderLeft w.table x d e t = true →
+    find w.table (d ++ t) = some m →
+    find (watch W env w (.settled x)).1.table (e ++ t) = some m ∨
+      find (watch W env w (.settled x)).1.table (d ++ t) = some m
+
 def InventsNothing (W : Watcher) : Prop :=
   ∀ (env : Env) (w : Watch) (h : Happening) (x : Emission) (p : Path) (m : Meta),
     h.emission = some x → Possible W env w x → concealed x p = true →
-    (∀ y, h = .settled y → reportedOrRescanned w.table (W.asKnown w.table x) x.batch = true) →
+    reportedOrRescanned w.table (W.asKnown w.table x) (h.pass w) = true →
     find (watch W env w h).1.table p = some m →
     ∃ d e t, unlistable x e = true ∧ sameFolder w.table x d e = true ∧ p = e ++ t ∧
       find w.table (d ++ t) = some m
@@ -621,14 +669,15 @@ def MovedFolderKeepsNotes (cfg : Config) (W : Watcher) : Prop :=
     let j := run cfg env (earlier ++ steps ++ [s])
     Delivered W env (run cfg env earlier).watch hs steps → (watch W env w h).2 = some s.msg →
     h.emission = some x → Possible W env w x → unlistable x e = true →
-    sameFolder w.table x d e = true → noticed x d e h = true →
+    sameFolder w.table x d e = true → noticed w x d e h = true →
     (t = [] → find x.disk e = none) →
     StrataWatch.wanted (e ++ t) = true → noFolderLeft w.table x d e t = true →
     find i.table (d ++ t) = some m → contentOf i m.ino = some c →
     (∀ f ∈ j.table, f.2.ino = m.ino → f.1 = e ++ t) →
     find j.table (e ++ t) = some m ∧ contentOf j m.ino = some c ∧
     (j.eligible env (e ++ t) = true →
-      ∃ r, j.rowAt (e ++ t) = some r ∧ r.content = some c ∧ r.stale = true)
+      ∃ r, j.rowAt (e ++ t) = some r ∧ r.content = some c ∧
+        (d ≠ e ∨ blocked j.unreadable e = true → r.stale = true))
 
 def IndexFollowsVault (cfg : Config) (W : Watcher) : Prop :=
   ∀ (env : Env) (earlier later : List Step) (s : Step) (hs : List Happening), Laws env →

@@ -102,7 +102,13 @@ theorem pending_actions_exact : PendingActionsExact correct := sorry
 
 theorem mirrors_watcher : MirrorsWatcher correct {} := sorry
 
+theorem keeps_unreadable : KeepsUnreadable {} := sorry
+
+theorem readable_again_is_current : ReadableAgainIsCurrent {} := sorry
+
 theorem moves_unlistable : MovesUnlistable {} := sorry
+
+theorem loses_nothing : LosesNothing {} := sorry
 
 theorem stays_sound : StaysSound {} := sorry
 
@@ -126,10 +132,9 @@ theorem table_catches_up : TableCatchesUp {} := by
     by_cases hu : x.unreadable = []
     · apply find_files_congr
       intro hp
-      have hx' := hx.locate_ok
-      simp only [Emission.fs, asKnown_all_readable hu] at hr hx'
-      simp only [watch, emit, Emission.fs, asKnown_all_readable hu]
-      rw [table_sound_mixed hx.known_ok hx.disk_ok hx' hr p, StrataWatch.view_find, hp]
+      simp only [asKnown_all_readable hu] at hr
+      simp only [watch, emit, Emission.fs, asKnown_all_readable hu, ↓reduceIte]
+      rw [table_sound_mixed hx.known_ok hr p, StrataWatch.view_find, hp]
       rfl
     · sorry
 
