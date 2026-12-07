@@ -2496,7 +2496,7 @@ private theorem openBlocks_covers (b : List Char) (lc : Bool) (l : Line) (c : Cu
   dsimp only
   split
   · split
-    · -- indented
+    ·
       have hr := hroom none
       rw [applyAll_append]
       change (∀ a b0, CoversInBld bl a b0 → CoversInBld ((bl.applyAll ctx (l.roomEvents none)).push ctx _ _) a b0) ∧ _
@@ -2505,7 +2505,7 @@ private theorem openBlocks_covers (b : List Char) (lc : Bool) (l : Line) (c : Cu
       simp [nodeEffStop]
     · simpa only [apply_ite Prod.snd] using hfinish
   · split
-    · -- quote
+    ·
       rename_i hq
       have hq_lt : (nonspace b c).1 < b.length := lt_length_of_drop_head hq
       have hr := hroom none
@@ -2570,20 +2570,20 @@ private theorem openBlocks_covers (b : List Char) (lc : Bool) (l : Line) (c : Cu
           refine ⟨Nat.le_trans (fits_last_le hstk.1) (Nat.le_trans (frontier_le ctx φ hcle) ht), ?_⟩
           exact stack_all_containers_of_noleaf _ _ hr.2.2.1 (makeRoom_leaf l none hlok) n (by rw [hs]; exact List.mem_cons_self)
       split
-      · -- atx
+      ·
         rename_i lv st en _
         rw [applyAll_append]
         have ha := hattach_room (.mk (.heading lv) (ctx.ls + (nonspace b c).1) ctx.le []) (Nat.le_refl _)
         exact ⟨ha.1, fun _ => ha.2⟩
       · split
-        · -- openFence
+        ·
           have hr := hroom none
           rw [applyAll_append]
           change (∀ a b0, CoversInBld bl a b0 → CoversInBld ((bl.applyAll ctx (l.roomEvents none)).push ctx _ _) a b0) ∧ _
           refine ⟨fun a b0 hcov => push_covers_pres (hr.2.2.2.2 a b0 hcov), fun _ => ?_⟩
           exact push_nonpara_covers_new (hbot_noleaf _ _ hr.2.2.1 (makeRoom_leaf l none hlok) hr.2.2.2.1) (by simp) (by simp [nodeEffStop])
         · split
-          · -- math closed
+          ·
             rename_i hmo
             have hlt_ns : (nonspace b c).1 < b.length := by
               by_cases hlt : (nonspace b c).1 < b.length
@@ -2637,7 +2637,7 @@ private theorem openBlocks_covers (b : List Char) (lc : Bool) (l : Line) (c : Cu
             change (∀ a b0, CoversInBld bl a b0 → CoversInBld (bl4.closeLine ctx.le) a b0) ∧ _
             refine ⟨fun a b0 hcov => closeLine_covers_pres hgood4 htop4' hinv4 hcle (hmap34 a b0 (push_covers_pres (hr.2.2.2.2 a b0 hcov))),
               fun _ => closeLine_covers_new hgood4 hlst4 htop4 hinv4 hcle⟩
-          · -- math openBlock
+          ·
             have hr := hroom none
             rw [applyAll_append]
             have hmap : ∀ a b0 (bl2 : Bld), CoversInBld bl2 a b0 →
@@ -2690,7 +2690,7 @@ private theorem openBlocks_covers (b : List Char) (lc : Bool) (l : Line) (c : Cu
                 refine ⟨fun a b0 hcov => push_covers_pres (hr.2.2.2.2 a b0 hcov), fun _ => ?_⟩
                 exact push_nonpara_covers_new (hbot_noleaf _ _ hr.2.2.1 (makeRoom_leaf l none hlok) hr.2.2.2.1) (by simp) (by simp [nodeEffStop])
             · split
-              · -- setext
+              ·
                 rename_i hse
                 have hpt_t : pt = true := by simp at hse; exact hse.1.1
                 have hht : l.state.leaf.hasText = true := by simp at hse; exact hse.2
@@ -2711,7 +2711,7 @@ private theorem openBlocks_covers (b : List Char) (lc : Bool) (l : Line) (c : Cu
                 exact ⟨fun a b0 hcov => setext_covers_pres hgood ⟨n, rest, ls, hs, hnk⟩ hok hinv.stack hq hcle hcov,
                   fun _ => setext_covers_new hgood ⟨n, rest, ls, hs, hnk, hht_ls⟩ hok hinv.stack hcle⟩
               · split
-                · -- rule
+                ·
                   rw [applyAll_append]
                   have ha := hattach_room (.mk .rule (ctx.ls + (nonspace b c).1) ctx.le []) (Nat.le_refl _)
                   exact ⟨ha.1, fun _ => ha.2⟩
@@ -3182,7 +3182,6 @@ private theorem advance_covers (st : State) (bl : Bld) (pos : Nat) (line : List 
                 have hic_pos_le : ic.pos ≤ ic.start := by simp [Cur.start]
                 have hpt_ic := pt_advCols b 4 c hpt_c
                 have hns_le_ic : (nonspace b c).1 < b.length := hns_lt
-                -- Since ic.start ≤ (nonspace b c).1 < b.length, b[(nonspace b c).1] is in b.drop ic.start and is not space!
                 have hnot_all : ¬ (b.drop ic.start).all isSpace = true := by
                   intro hall_t
                   have hbl_ic' : (b.drop ic.pos).all isSpace = true := by

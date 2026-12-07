@@ -726,7 +726,6 @@ private theorem fastMatchContainers_cost (b : List Char) (fs : FastState) (hwf :
   unfold fastMatchContainers
   omega
 
--- Now prove ContainersWF is preserved by `step`!
 private theorem containersWF_take : ∀ (cs : List Container) (m : Nat), ContainersWF cs → ContainersWF (cs.take m)
   | [], _, _ => by simp [ContainersWF]
   | [.list _], m, _ => by cases m <;> simp [ContainersWF]
