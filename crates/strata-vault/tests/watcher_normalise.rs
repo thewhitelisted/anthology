@@ -219,6 +219,7 @@ mod fixtures {
                 size: v["size"].as_u64()?,
                 mtime_ns: i128::from(v["mtime_ns"].as_i64()?),
                 ctime_ns: i128::from(v["ctime_ns"].as_i64()?),
+                online_only: false,
             },
         ))
     }
@@ -506,6 +507,7 @@ mod cases {
             size,
             mtime_ns: t,
             ctime_ns: t,
+            online_only: false,
         }
     }
 
@@ -516,6 +518,7 @@ mod cases {
             size: 0,
             mtime_ns: 0,
             ctime_ns: 0,
+            online_only: false,
         }
     }
 
@@ -684,6 +687,7 @@ mod cases {
             size: 4,
             mtime_ns: 2,
             ctime_ns: 2,
+            online_only: false,
         };
         let disk = fs_of(&[("a.md", link)], false);
         let batch = run(&mut shadow, &touched(&["a.md"]), &disk);
@@ -782,6 +786,7 @@ mod cases {
             size: 4,
             mtime_ns: 1,
             ctime_ns: 1,
+            online_only: false,
         };
         let mut shadow = shadow_of(&[("real", dir(5)), ("real/a.md", file(1, 1, 1))]);
         let disk = fs_of(
@@ -951,6 +956,150 @@ mod cases {
         );
     }
 
+    fn online_only(meta: Meta) -> Meta {
+        Meta {
+            online_only: true,
+            ..meta
+        }
+    }
+
+    fn everything() -> Touched {
+        Touched {
+            paths: BTreeSet::new(),
+            rescan: [PathBuf::new()].into(),
+        }
+    }
+
+    #[test]
+    fn a_file_evicted_or_downloaded_with_no_other_change_is_one_change() {
+        let local = file(1, 1, 1);
+        for (was, now) in [(local, online_only(local)), (online_only(local), local)] {
+            for batch in [touched(&["a.md"]), everything()] {
+                let mut shadow = shadow_of(&[("a.md", was)]);
+                let disk = fs_of(&[("a.md", now)], false);
+                assert_eq!(
+                    events(&run(&mut shadow, &batch, &disk)),
+                    ["changed a.md file"],
+                    "{was:?} to {now:?} in {batch:?}"
+                );
+                assert_eq!(shadow, shadow_of(&[("a.md", now)]));
+                assert_eq!(
+                    events(&run(&mut shadow, &batch, &disk)),
+                    Vec::<String>::new(),
+                    "{now:?} twice in {batch:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_online_only_flip_seen_with_a_rename_is_not_a_content_change() {
+        let local = file(1, 1, 1);
+        for (was, now) in [(local, online_only(local)), (online_only(local), local)] {
+            for (now, expected) in [
+                (now, "renamed a.md -> b.md file"),
+                (Meta { ctime_ns: 2, ..now }, "renamed a.md -> b.md file"),
+                (
+                    Meta { size: 2, ..now },
+                    "renamed a.md -> b.md file +content",
+                ),
+                (
+                    Meta { mtime_ns: 2, ..now },
+                    "renamed a.md -> b.md file +content",
+                ),
+            ] {
+                let mut shadow = shadow_of(&[("a.md", was)]);
+                let disk = fs_of(&[("b.md", now)], false);
+                assert_eq!(
+                    events(&run(&mut shadow, &touched(&["a.md", "b.md"]), &disk)),
+                    [expected],
+                    "{was:?} to {now:?}"
+                );
+                assert_eq!(shadow, shadow_of(&[("b.md", now)]));
+            }
+        }
+    }
+
+    #[test]
+    fn a_folder_that_becomes_online_only_or_local_is_recorded_and_not_reported() {
+        for (was, now) in [(dir(5), online_only(dir(5))), (online_only(dir(5)), dir(5))] {
+            for batch in [touched(&["d"]), everything()] {
+                let mut shadow = shadow_of(&[("d", was)]);
+                let disk = fs_of(&[("d", now)], false);
+                assert_eq!(
+                    events(&run(&mut shadow, &batch, &disk)),
+                    Vec::<String>::new(),
+                    "{was:?} to {now:?} in {batch:?}"
+                );
+                assert_eq!(shadow, shadow_of(&[("d", now)]));
+            }
+            let mut shadow = shadow_of(&[("d", was)]);
+            let disk = fs_of(&[("e", now)], false);
+            assert_eq!(
+                events(&run(&mut shadow, &touched(&["d", "e"]), &disk)),
+                ["renamed d -> e dir"],
+                "{was:?} to {now:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn own_writes_record_whether_the_file_is_online_only() {
+        let local = file(1, 1, 1);
+        for (was, now) in [(local, online_only(local)), (online_only(local), local)] {
+            let disk = fs_of(&[("a.md", now), ("b.md", now)], false);
+            let mut shadow = shadow_of(&[("a.md", was), ("b.md", was)]);
+            Recorder::new(&mut shadow, &Spelled::new(&disk))
+                .wrote(Path::new("a.md"))
+                .expect("recorded write");
+            assert_eq!(shadow, shadow_of(&[("a.md", now), ("b.md", now)]));
+
+            let disk = fs_of(&[("c.md", now), ("b.md", now)], false);
+            let mut shadow = shadow_of(&[("a.md", was), ("b.md", was)]);
+            Recorder::new(&mut shadow, &Spelled::new(&disk))
+                .renamed(Path::new("a.md"), Path::new("c.md"))
+                .expect("recorded rename");
+            assert_eq!(shadow, shadow_of(&[("c.md", now), ("b.md", now)]));
+
+            let disk = fs_of(&[("b.md", now)], false);
+            let mut shadow = shadow_of(&[("a.md", was), ("b.md", was)]);
+            Recorder::new(&mut shadow, &Spelled::new(&disk))
+                .removed(Path::new("a.md"))
+                .expect("recorded removal");
+            assert_eq!(shadow, shadow_of(&[("b.md", now)]));
+            assert_eq!(
+                events(&run(&mut shadow, &everything(), &disk)),
+                Vec::<String>::new()
+            );
+        }
+    }
+
+    #[test]
+    fn an_own_folder_rename_keeps_the_recorded_flag_of_every_note_inside_so_a_flip_is_reported() {
+        let local = file(1, 1, 1);
+        let evicted = online_only(local);
+        for folder in [dir(5), online_only(dir(5))] {
+            for (was, now, expected) in [
+                (local, local, vec![]),
+                (evicted, evicted, vec![]),
+                (local, evicted, vec!["changed e/a.md file"]),
+                (evicted, local, vec!["changed e/a.md file"]),
+            ] {
+                let disk = fs_of(&[("e", folder), ("e/a.md", now)], false);
+                let mut shadow = shadow_of(&[("d", folder), ("d/a.md", was)]);
+                Recorder::new(&mut shadow, &Spelled::new(&disk))
+                    .renamed(Path::new("d"), Path::new("e"))
+                    .expect("recorded rename");
+                assert_eq!(shadow, shadow_of(&[("e", folder), ("e/a.md", was)]));
+                assert_eq!(
+                    events(&run(&mut shadow, &touched(&["d", "e"]), &disk)),
+                    expected,
+                    "{was:?} to {now:?} in {folder:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn three_way_rotation_is_accepted() {
         let mut shadow = shadow_of(&[
@@ -1092,6 +1241,7 @@ mod spelling {
             size: 1,
             mtime_ns: 1,
             ctime_ns: 1,
+            online_only: false,
         }
     }
 
@@ -1102,6 +1252,7 @@ mod spelling {
             size: 0,
             mtime_ns: 0,
             ctime_ns: 0,
+            online_only: false,
         }
     }
 
@@ -2386,6 +2537,57 @@ mod spelling {
     }
 
     #[test]
+    fn resuming_with_an_old_table_reports_files_evicted_or_downloaded_meanwhile() {
+        let evicted = |meta: Meta| Meta {
+            online_only: true,
+            ..meta
+        };
+        let old = [
+            ("a.md", file(3)),
+            ("b.md", evicted(file(4))),
+            ("c.md", evicted(file(5))),
+            ("d", dir(6)),
+        ];
+        let now = [
+            ("a.md", evicted(file(3))),
+            ("b.md", file(4)),
+            ("c.md", evicted(file(5))),
+            ("d", evicted(dir(6))),
+        ];
+        let vault = ModelFs {
+            root: VAULT,
+            ..fs_of(&now)
+        };
+        for (shadow, report_events, expected) in [
+            (
+                shadow_of(&old),
+                true,
+                Some(vec!["changed a.md file", "changed b.md file"]),
+            ),
+            (Shadow::new(), false, None),
+        ] {
+            let side = (vault.clone(), Ok(VAULT));
+            let volume = Switched::new(side.clone(), side, false);
+            let (raw_tx, raw_rx) = mpsc::channel();
+            let (out_tx, out_rx) = mpsc::channel();
+            let (shared, worker) =
+                open(volume, VAULT, shadow, report_events, raw_rx, out_tx).expect("opened");
+            match (out_rx.try_recv(), expected) {
+                (Ok(WatchMessage::Batch(batch)), Some(expected)) => {
+                    assert_eq!(sorted_events(&batch), expected);
+                }
+                (Err(TryRecvError::Empty), None) => {}
+                other => panic!("report_events {report_events}: {other:?}"),
+            }
+            assert_eq!(
+                shared.shadow_snapshot().expect("not poisoned"),
+                shadow_of(&now)
+            );
+            stop(&raw_tx, worker);
+        }
+    }
+
+    #[test]
     fn opening_with_the_receiver_gone_fails_disconnected_when_there_is_a_message() {
         let entries = [("a.md", file(3)), ("b.md", file(4))];
         let vault = ModelFs {
@@ -2922,6 +3124,7 @@ mod model {
                 size: 0,
                 mtime_ns: t,
                 ctime_ns: t,
+                online_only: false,
             }
         }
 
@@ -3091,6 +3294,16 @@ mod model {
                     }
                 }
             }
+        }
+
+        pub fn flip_online_only(&mut self, p: usize) -> Option<u64> {
+            let path = self.pick(p)?;
+            let ino = self.fs.entries.get(&path)?.ino;
+            for m in self.fs.entries.values_mut().filter(|m| m.ino == ino) {
+                m.online_only = !m.online_only;
+            }
+            self.touch(&path);
+            Some(ino)
         }
 
         pub fn rename(&mut self, from: &Path, to: &Path) {
@@ -3315,6 +3528,54 @@ proptest! {
     }
 }
 
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
+
+    #[test]
+    fn online_only_flips_change_every_path_of_the_flipped_files_and_nothing_else(
+        volfs in any::<bool>(),
+        rescan in any::<bool>(),
+        setup in prop::collection::vec(model::op(), 0..16),
+        before in prop::collection::vec(0usize..64, 0..4),
+        flips in prop::collection::vec(0usize..64, 0..6),
+    ) {
+        let mut world = model::World::new(volfs);
+        for op in &setup {
+            world.apply(op);
+        }
+        for &p in &before {
+            world.flip_online_only(p);
+        }
+        world.pending.clear();
+        let mut shadow: Shadow = world.fs.entries.iter().map(|(p, m)| (p.clone(), *m)).collect();
+        let mut flipped = BTreeSet::new();
+        for &p in &flips {
+            if let Some(ino) = world.flip_online_only(p)
+                && !flipped.insert(ino)
+            {
+                flipped.remove(&ino);
+            }
+        }
+        if rescan {
+            world.pending.clear();
+            world.rescan = true;
+        }
+        let expected: Vec<String> = world
+            .fs
+            .entries
+            .iter()
+            .filter(|(_, m)| m.kind != Kind::Dir && flipped.contains(&m.ino))
+            .map(|(p, m)| render(&WatchEvent::Changed { now: Item::new(p, m.kind) }))
+            .collect();
+        let count = world.pending.len();
+        let touched = world.take(count);
+        let batch = run(&mut shadow, &touched, &world.fs);
+        prop_assert_eq!(batch.events.iter().map(render).collect::<Vec<_>>(), expected);
+        let recorded: BTreeMap<PathBuf, Meta> = shadow.iter().map(|(p, m)| (p.clone(), *m)).collect();
+        prop_assert_eq!(&recorded, &world.fs.entries);
+    }
+}
+
 mod own {
     use super::*;
 
@@ -3351,6 +3612,7 @@ mod own {
             size: tick,
             mtime_ns: t,
             ctime_ns: t,
+            online_only: false,
         }
     }
 
