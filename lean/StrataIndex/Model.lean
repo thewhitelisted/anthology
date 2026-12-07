@@ -176,6 +176,7 @@ deriving DecidableEq, Repr
 
 structure Config where
   followsDisk : Bool := false
+  ignoresCtime : Bool := false
   ownLinks : Bool := true
   indexesSymlinks : Bool := false
   onlineOnlyIsGone : Bool := false
@@ -183,6 +184,7 @@ structure Config where
   missingIsGone : Bool := false
   dropsFolders : Bool := false
   unreadableSticks : Bool := false
+  unreadableIsFresh : Bool := false
   carry : Carry := .inodeThenPath
   newestWins : Bool := true
   takeOver : TakeOver := .careful
@@ -250,7 +252,10 @@ def follow (cfg : Config) (t : Table) (rs : List Report) (view : Disk) : Table :
   if cfg.followsDisk then
     (subjects rs).filterMap (fun p => (lookup view p).map (fun e => (p, e.stat))) ++
       t.filter (fun e => !(subjects rs).contains e.1)
-  else arrivals rs ++ t.filter (fun e => !leaves rs e.1)
+  else
+    (arrivals rs).filter (fun e => !(cfg.ignoresCtime &&
+      (find t e.1).any (fun o => o == { e.2 with cstamp := o.cstamp }))) ++
+      t.filter (fun e => !leaves rs e.1)
 
 def ownReports (cfg : Config) (rs : List Report) : Option Written → List Report
   | some w => if cfg.ownLinks then rs else rs.filter (fun r => about r w.path)
@@ -499,7 +504,8 @@ def settle (cfg : Config) (env : Env) (i : Index) (st : State) (p : Path) : Opti
       path := p
       content := ((knownOf st.memory m.ino).map (·.content)).or
         (if cfg.nameOnlyAsEmpty then some 0 else none)
-      stale := env.onlineOnly m || blocked st.unreadable p || !fits cfg st.memory m
+      stale := env.onlineOnly m || (blocked st.unreadable p && !cfg.unreadableIsFresh) ||
+        !fits cfg st.memory m
       links := [] }
 
 def parsedLinks (env : Env) (c : Option Content) : List Link :=

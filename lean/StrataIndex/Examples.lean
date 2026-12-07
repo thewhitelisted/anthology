@@ -248,8 +248,9 @@ def symlink (ino : Nat) (n : Content) : Entry := ⟨⟨ino, .symlink, 1, 2⟩, n
 
 def scan (v : Disk) (now : Nat) : Step := ⟨.startup (stats v) [], v, now⟩
 
-def late (evs : List Event) (seen view : Disk) (now : Nat) : Step :=
-  ⟨.batch (evs.map (report (stats seen))) [] [], view, now⟩
+def late (evs : List Event) (seen view : Disk) (now : Nat) (rescanned unreadable : List Path := []) :
+    Step :=
+  ⟨.batch (evs.map (report (stats seen))) rescanned unreadable, view, now⟩
 
 def event (ev : Event) (v : Disk) (now : Nat) : Step := late [ev] v v now
 

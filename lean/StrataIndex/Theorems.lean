@@ -100,6 +100,10 @@ theorem agenda_follows_index : AgendaFollowsIndex correct := sorry
 
 theorem pending_actions_exact : PendingActionsExact correct := sorry
 
+theorem follows_messages : FollowsMessages correct := sorry
+
+theorem named_note_is_current : NamedNoteIsCurrent correct := sorry
+
 theorem mirrors_watcher : MirrorsWatcher correct {} := sorry
 
 theorem keeps_unreadable : KeepsUnreadable {} := sorry

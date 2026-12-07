@@ -509,6 +509,50 @@ def PendingActionsExact (cfg : Config) : Prop :=
           | none => StrataAgenda.dropFrom here b.id
         else []
 
+def toldBy (rs : List Report) (p : Path) : Option (Option Meta) :=
+  match rs.findSome? (fun r => if StrataWatch.postSubject r.event = some p then r.stat else none) with
+  | some m => some (some m)
+  | none => if rs.any (fun r => match r.event with
+      | .removed q _ => q == p
+      | .renamed q _ _ _ => q == p
+      | _ => false) then some none else none
+
+def told : Msg → Path → Option (Option Meta)
+  | .startup t _, p => some (find t p)
+  | .batch rs _ _, p => toldBy rs p
+  | .own rs _, p => toldBy rs p
+  | .tick, _ => none
+  | .rootLost, _ => none
+
+def FollowsMessages (cfg : Config) : Prop :=
+  ∀ (env : Env) (steps : List Step) (s : Step) (p : Path),
+    let i := run cfg env steps
+    let j := run cfg env (steps ++ [s])
+    let is (kind : StrataWatch.Kind) (m : Meta) : Bool := StrataWatch.wanted p && decide (m.kind = kind)
+    (keys j.table).Nodup ∧ (j.folders.map (·.1)).Nodup ∧
+    find j.table p = (told s.msg p).elim (find i.table p) (·.filter (is .file)) ∧
+    j.folderInoAt p = (told s.msg p).elim (i.folderInoAt p) (fun m => (m.filter (is .dir)).map (·.ino)) ∧
+    (j.unreadable = match s.msg with
+      | .startup _ u => u
+      | .batch _ _ u => u
+      | _ => i.unreadable) ∧
+    ∀ u ∈ j.unreadable, u <+: p → (j.rowAt p).all (·.stale) = true
+
+def rescannedBy : Msg → List Path
+  | .batch _ rescanned _ => rescanned
+  | _ => []
+
+def NamedNoteIsCurrent (cfg : Config) : Prop :=
+  ∀ (env : Env) (steps : List Step) (s : Step) (p : Path) (e : Entry), Laws env →
+    let j := run cfg env (steps ++ [s])
+    editsShow env (sights cfg env .empty (steps ++ [s])) →
+    (told s.msg p).isSome = true ∨ (∃ f ∈ rescannedBy s.msg, env.foldPath f <+: env.foldPath p) →
+    find j.table p = some e.stat → lookup s.view p = some e →
+    (∀ f ∈ s.view, f.2.stat = e.stat → f.2.content = e.content) →
+    (∀ f ∈ j.table, f.2.ino = e.stat.ino → f.2 = e.stat) →
+    env.onlineOnly e.stat = false → (∀ u ∈ j.unreadable, ¬ u <+: p) → j.eligible env p = true →
+    ∃ r, j.rowAt p = some r ∧ r.content = some e.content ∧ r.stale = false
+
 def Delivered (W : Watcher) (env : Env) (w : Watch) (hs : List Happening) (steps : List Step) :
     Prop :=
   (steps.map (·.msg)).filter (fun m => m != .tick) = messages W env w hs

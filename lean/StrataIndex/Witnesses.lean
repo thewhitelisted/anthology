@@ -332,6 +332,46 @@ theorem sat_pending_actions_exact :
         [(1, rowA 35), (2, rowA 75), (3, ⟨toyPathId [b], 0⟩)] :=
   ⟨toyLaws, by decide +kernel⟩
 
+def relocated : Disk :=
+  [([e], folder 3), ([e, c], evicted 4 1 oneTask 12), ([a], folder 9), ([b], file 1 1 oneTask 12)]
+
+def relocation : Step :=
+  late [.renamed [d] [e] .dir false, .renamed [d, c] [e, c] .file false, .renamed [a] [b] .file false,
+    .created [a] .dir] relocated [] 30 [] [[e]]
+
+theorem sat_follows_messages :
+    let i := run correct toy [scan (readA ++ inFolder) 10, lockedBatch]
+    let j := run correct toy ([scan (readA ++ inFolder) 10, lockedBatch] ++ [relocation])
+    i.unreadable = [[d]] ∧ j.unreadable = [[e]] ∧
+      ([[d], [d, c], [e], [e, c], [a], [b], [c]].map (told relocation.msg)) =
+        [some none, some none, some (some (folder 3).stat), some (some (evicted 4 1 oneTask 12).stat),
+          some (some (folder 9).stat), some (some (file 1 1 oneTask 12).stat), none] ∧
+      sameFiles j.table (stats relocated) = true ∧ j.table.length = 2 ∧
+      [[a], [d], [e]].map i.folderInoAt = [none, some 3, none] ∧
+      [[a], [d], [e]].map j.folderInoAt = [some 9, none, some 3] ∧
+      i.rowAt [d, c] = some ⟨[d, c], some oneTask, true, []⟩ ∧
+      j.rowAt [e, c] = some ⟨[e, c], some oneTask, true, []⟩ := by
+  decide +kernel
+
+def lockedTick : List Step := [scan (readA ++ folderTick) 10, lockedBatch]
+def reopened : Step := late [] folderSameTick (readA ++ folderSameTick) 30 [[D]] [[l]]
+
+theorem sat_named_note_is_current :
+    let i := run correct toy lockedTick
+    let j := run correct toy (lockedTick ++ [reopened])
+    let m := (file 4 10 twoTasks).stat
+    Laws toy ∧ editsShow toy (sights correct toy .empty (lockedTick ++ [reopened])) ∧
+      (told reopened.msg [d, c]).isSome = false ∧
+      (∃ f ∈ rescannedBy reopened.msg, toy.foldPath f <+: toy.foldPath [d, c]) ∧
+      (told (event (.changed [a] .file) editedA 30).msg [a]).isSome = true ∧
+      find i.table [d, c] = some m ∧ find j.table [d, c] = some m ∧
+      lookup reopened.view [d, c] = some (file 4 10 twoTasks) ∧
+      (∀ f ∈ reopened.view, f.2.stat = m → f.2.content = twoTasks) ∧
+      (∀ f ∈ j.table, f.2.ino = m.ino → f.2 = m) ∧ toy.onlineOnly m = false ∧ j.unreadable = [[l]] ∧
+      (∀ u ∈ j.unreadable, ¬ u <+: [d, c]) ∧ j.eligible toy [d, c] = true ∧
+      i.rowAt [d, c] = some ⟨[d, c], some oneTask, true, []⟩ :=
+  ⟨toyLaws, by decide +kernel⟩
+
 def start : Watch := Index.empty.watch
 
 theorem sat_delivered_is_not_automatic :

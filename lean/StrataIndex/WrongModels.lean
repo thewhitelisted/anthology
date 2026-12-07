@@ -396,6 +396,80 @@ theorem wrong_not_refreshing_after_an_abort_breaks_pending_actions_exact :
   revert this
   decide +kernel
 
+theorem wrong_following_the_disk_breaks_follows_messages : ¬ FollowsMessages { followsDisk := true } := by
+  intro h
+  have := (h toy [scan readA 10] (late [.removed [a] .file] [] recreatedA 20) [a]).2.2.1
+  revert this
+  decide +kernel
+
+theorem wrong_following_the_disk_at_launch_breaks_follows_messages :
+    ¬ FollowsMessages { followsDisk := true } := by
+  intro h
+  have := (h toy [] ⟨.startup [] [], readA, 10⟩ [a]).2.2.1
+  revert this
+  decide +kernel
+
+theorem wrong_online_only_is_deleted_breaks_follows_messages :
+    ¬ FollowsMessages { onlineOnlyIsGone := true } := by
+  intro h
+  have := (h toy [] (scan evictedA 10) [a]).2.2.1
+  revert this
+  decide +kernel
+
+theorem wrong_unreadable_never_clears_breaks_follows_messages :
+    ¬ FollowsMessages { unreadableSticks := true } := by
+  intro h
+  have := (h toy [scan inFolder 10, lockedBatch] (late [] inFolder inFolder 30 [[d]]) [d, c]).2.2.2.2.1
+  revert this
+  decide +kernel
+
+theorem wrong_forgetting_folders_breaks_follows_messages : ¬ FollowsMessages { dropsFolders := true } := by
+  intro h
+  have := (h toy [] (scan inFolder 10) [d]).2.2.2.1
+  revert this
+  decide +kernel
+
+theorem wrong_ignoring_ctime_breaks_follows_messages : ¬ FollowsMessages { ignoresCtime := true } := by
+  intro h
+  have := (h toy [scan readA 10] (event (.changed [a] .file) evictedA 20) [a]).2.2.1
+  revert this
+  decide +kernel
+
+theorem wrong_showing_unreadable_notes_as_current_breaks_follows_messages :
+    ¬ FollowsMessages { unreadableIsFresh := true } := by
+  intro h
+  have := (h toy [scan inFolder 10] lockedBatch [d, c]).2.2.2.2.2
+  revert this
+  decide +kernel
+
+theorem wrong_exact_rescan_root_breaks_named_note_is_current :
+    ¬ NamedNoteIsCurrent { rescanFolds := false } := by
+  intro h
+  obtain ⟨r, hr, hc, _⟩ := h toy lockedTick reopened [d, c] (file 4 10 twoTasks) toyLaws
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  have hn : (run { rescanFolds := false } toy (lockedTick ++ [reopened])).rowAt [d, c] =
+      some ⟨[d, c], some oneTask, false, []⟩ := by decide +kernel
+  rw [hn] at hr
+  cases hr
+  revert hc
+  decide +kernel
+
+theorem wrong_no_racy_rule_breaks_named_note_is_current :
+    ¬ NamedNoteIsCurrent { racyClean := false } := by
+  intro h
+  obtain ⟨r, hr, hc, _⟩ := h toy [scan tickA 10] (event (.changed [a] .file) sameTickA 20) [a]
+    (file 1 10 twoTasks) toyLaws (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
+  have hn : (run { racyClean := false } toy ([scan tickA 10] ++
+      [event (.changed [a] .file) sameTickA 20])).rowAt [a] = some ⟨[a], some oneTask, false, []⟩ := by
+    decide +kernel
+  rw [hn] at hr
+  cases hr
+  revert hc
+  decide +kernel
+
 def told (W : Watcher) (cfg : Config) (hs : List Handled) (earlier : List Step := []) : Prop :=
   Delivered W toy (run cfg toy earlier).watch (happenings hs)
     (stepsOf W toy (run cfg toy earlier).watch hs)
