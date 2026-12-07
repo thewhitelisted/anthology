@@ -63,10 +63,10 @@ Throwaway code in `spikes/`; nothing here ships as-is.
 
 **Tests:**
 * Golden-file parser tests for every syntax in SPEC (incl. nasty cases: `$` in code, `$5 and $6`, escaped `\$`, tokens inside math, links with `>` in path).
-* `proptest`: parse never panics; byte ranges cover input exactly; write-back changes **only** the target line; rename rewrite then reverse rename = identity.
+* `proptest`: parse never panics; byte ranges cover input exactly; write-back changes **only** the target line; rename rewrite then reverse rename restores the bytes or the link targets as defined in SPEC "Rename rewrite".
 * Agenda table tests with fixed `today` (incl. DST and month/year rollovers for repeats).
 
-**Exit:** on a `gen-vault` 10k-note / 50k-task vault: cold full index < 10 s (background), incremental update of one file < 5 ms, Agenda open < 1 ms and file save to updated Agenda row < 16 ms (SPEC "Agenda index"), rename touching 200 inbound links < 100 ms. Benchmarks in CI via `criterion`.
+**Exit:** on a `gen-vault` 10k-note / 50k-task vault: cold full index < 10 s (background), incremental update of one file < 5 ms, Agenda open < 1 ms and file save to updated Agenda row < 16 ms (SPEC "Agenda index"), rename touching 200 inbound links < 100 ms. Benchmarks in CI via `criterion`. The watcher is confirmed to report the eviction and download of a real cloud file (#55).
 
 ---
 
