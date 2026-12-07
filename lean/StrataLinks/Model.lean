@@ -76,21 +76,30 @@ def hasScheme : Bytes → Bool
   | [] => false
   | b :: rest => isAlpha b && (rest.dropWhile isSchemeByte).head? == some colon
 
-def walk (folder : Path) : List Bytes → Option Path
+structure Location where
+  above : Nat
+  path : Path
+deriving DecidableEq, Repr
+
+def here (p : Path) : Location := ⟨0, p⟩
+
+def Location.parent (l : Location) : Location :=
+  if l.path.isEmpty then ⟨l.above + 1, []⟩ else ⟨l.above, l.path.dropLast⟩
+
+def walk (folder : Location) : List Bytes → Option Location
   | [] => none
   | s :: rest =>
     if s == [] || s == [dot] then walk folder rest
-    else if s == [dot, dot] then
-      if folder.isEmpty then none else walk folder.dropLast rest
+    else if s == [dot, dot] then walk folder.parent rest
     else if s.contains slash then none
-    else if rest.isEmpty then some (folder ++ [s])
-    else walk (folder ++ [s]) rest
+    else if rest.isEmpty then some ⟨folder.above, folder.path ++ [s]⟩
+    else walk ⟨folder.above, folder.path ++ [s]⟩ rest
 
 def namesFile (p : Bytes) : Bool := !p.isEmpty && p.head? != some slash && !hasScheme p
 
-def locate (src : Path) (raw : Bytes) : Option Path :=
+def locate (src : Path) (raw : Bytes) : Option Location :=
   let p := unescape (splitFragment raw).1
-  if namesFile p then walk src.dropLast ((segments p).map percentDecode) else none
+  if namesFile p then walk (here src.dropLast) ((segments p).map percentDecode) else none
 
 def nameLe : Name → Name → Bool
   | [], _ => true
@@ -112,7 +121,7 @@ def pick (v : Volume) (files : List Path) (w : Path) : Option Path :=
   if files.contains w then some w else least (files.filter (fun p => v.key p == v.key w))
 
 def resolve (v : Volume) (files : List Path) (src : Path) (raw : Bytes) : Option Path :=
-  (locate src raw).bind (pick v files)
+  (locate src raw).bind (fun l => if l.above == 0 then pick v files l.path else none)
 
 def needsEncoding (b : UInt8) : Bool :=
   b < 32 || b == 127 || [hash, dollar, percent, colon, lt, gt, backslash, backtick].contains b
@@ -133,7 +142,9 @@ def relative : Path → Path → List Bytes
     else List.replicate (ds.length + 1) [dot, dot] ++ (n :: m :: ns).map encodeName
   | ds, ns => List.replicate ds.length [dot, dot] ++ ns.map encodeName
 
-def writeTarget (src dst : Path) : Bytes := joinSegments (relative src.dropLast dst)
+def writeTarget (src : Path) (l : Location) : Bytes :=
+  joinSegments (if l.above == 0 then relative src.dropLast l.path
+    else List.replicate (src.dropLast.length + l.above) [dot, dot] ++ l.path.map encodeName)
 
 def closeFragment : Bytes → Bytes
   | [] => []
@@ -161,6 +172,7 @@ structure Change where
   before : List Path
   after : List Path
   moves : List Move
+  folders : List Move
 deriving DecidableEq, Repr
 
 def moveAll (moves : List Move) (p : Path) : Path :=
@@ -170,15 +182,51 @@ def moveAll (moves : List Move) (p : Path) : Path :=
 
 def Change.move (c : Change) (p : Path) : Path := moveAll c.moves p
 
-def Change.reverse (c : Change) : Change :=
-  ⟨c.after, c.before, c.moves.map (fun m => ⟨m.new, m.old⟩)⟩
+def Change.follow (c : Change) (p : Path) : Option Path :=
+  match c.moves.find? (fun m => m.old == p) with
+  | some m => if c.after.contains m.new then some m.new else none
+  | none => if c.after.contains p && !c.moves.any (fun m => m.new == p) then some p else none
 
-def renames (files : List Path) (moves : List Move) : Change :=
-  ⟨files, files.map (moveAll moves), moves⟩
+def ancestors (p : Path) : List Path :=
+  (List.range p.length).filterMap (fun k => if k == 0 then none else some (p.take k))
+
+def Change.knownFolders (c : Change) : List Path :=
+  c.folders.map (·.old) ++ c.before.flatMap ancestors
+
+def renamedFolder (v : Volume) (c : Change) (u : Path) : Option Path :=
+  (pick v c.knownFolders u).bind (fun g =>
+    (c.folders.find? (fun m => m.old == g)).map (·.new))
+
+def carryFrom (v : Volume) (c : Change) (w : Path) : Nat → Path
+  | 0 => w
+  | n + 1 =>
+    match renamedFolder v c (w.take (n + 1)) with
+    | some new => new ++ w.drop (n + 1)
+    | none => carryFrom v c w n
+
+def carry (v : Volume) (c : Change) (l : Location) : Location :=
+  if l.above == 0 then here (carryFrom v c l.path l.path.length) else l
+
+def reverseMoves (moves : List Move) : List Move := moves.map (fun m => ⟨m.new, m.old⟩)
+
+def Change.reverse (c : Change) : Change :=
+  ⟨c.after, c.before, reverseMoves c.moves, reverseMoves c.folders⟩
+
+def renames (files : List Path) (moves folders : List Move) : Change :=
+  ⟨files, files.map (moveAll moves), moves, folders⟩
+
+def inside (folder p : Path) : Bool := folder.isPrefixOf p && folder.length < p.length
+
+def intoFolder (old new p : Path) : Move := ⟨p, new ++ p.drop old.length⟩
 
 def folderMoves (files : List Path) (old new : Path) : List Move :=
-  (files.filter (fun p => old.isPrefixOf p && old.length < p.length)).map
-    (fun p => ⟨p, new ++ p.drop old.length⟩)
+  (files.filter (inside old)).map (intoFolder old new)
+
+def renameFile (files : List Path) (old new : Path) : Change := renames files [⟨old, new⟩] []
+
+def renameFolder (files : List Path) (old new : Path) : Change :=
+  renames files (folderMoves files old new)
+    ((old :: ((files.flatMap ancestors).filter (inside old)).eraseDups).map (intoFolder old new))
 
 structure Dest where
   angle : Bool
@@ -187,19 +235,39 @@ deriving DecidableEq, Repr
 
 def Dest.render (d : Dest) : Bytes := if d.angle then lt :: d.raw ++ [gt] else d.raw
 
-def canonical (src dst : Path) (d : Dest) : Bool :=
-  d.angle && d.raw == writeTarget src dst ++ (splitFragment d.raw).2
+def canonical (src : Path) (l : Location) (d : Dest) : Bool :=
+  d.angle && d.raw == writeTarget src l ++ (splitFragment d.raw).2
 
-def written (src dst : Path) (d : Dest) : Dest :=
-  ⟨true, writeTarget src dst ++ closeFragment (splitFragment d.raw).2⟩
+def written (src : Path) (l : Location) (d : Dest) : Dest :=
+  ⟨true, writeTarget src l ++ closeFragment (splitFragment d.raw).2⟩
+
+def names (v : Volume) (src : Path) (raw : Bytes) (l : Location) : Bool :=
+  match locate src raw with
+  | some m => m.above == l.above && v.key m.path == v.key l.path
+  | none => false
+
+def followed (v : Volume) (c : Change) (src : Path) (raw : Bytes) : Option (Path × Path) :=
+  (resolve v c.before src raw).bind (fun dst => (c.follow dst).map (fun dst' => (dst, dst')))
+
+def vacant (v : Volume) (c : Change) (src : Path) (raw : Bytes) : Option Location :=
+  match resolve v c.before src raw with
+  | some dst => if (c.follow dst).isSome then none else some (here dst)
+  | none => locate src raw
+
+def revise (src : Path) (was now : Location) (stillAims : Bool) (src' : Path) (d : Dest) : Dest :=
+  if !canonical src was d && stillAims then d else written src' now d
 
 def rewriteDest (v : Volume) (c : Change) (src : Path) (d : Dest) : Dest :=
-  match resolve v c.before src d.raw with
-  | none => d
-  | some dst =>
-    if !c.after.contains (c.move dst) then d
-    else if !canonical src dst d && resolve v c.after (c.move src) d.raw == some (c.move dst) then d
-    else written (c.move src) (c.move dst) d
+  match followed v c src d.raw with
+  | some (dst, dst') =>
+    revise src (here dst) (here dst') (resolve v c.after (c.move src) d.raw == some dst')
+      (c.move src) d
+  | none =>
+    match vacant v c src d.raw with
+    | none => d
+    | some l =>
+      if c.move src == src then d
+      else revise src l (carry v c l) (names v (c.move src) d.raw (carry v c l)) (c.move src) d
 
 structure LinkSpan where
   start : Nat
@@ -215,6 +283,20 @@ def slice (text : Bytes) (start stop : Nat) : Bytes := (text.drop start).take (s
 
 def destAt (text : Bytes) (s : LinkSpan) : Dest := ⟨s.angle, slice text s.start s.stop⟩
 
+def spanLe (s t : LinkSpan) : Bool :=
+  s.start < t.start ||
+    (s.start == t.start && (s.stop < t.stop || (s.stop == t.stop && (!s.angle || t.angle))))
+
+def insertSpan (s : LinkSpan) : List LinkSpan → List LinkSpan
+  | [] => [s]
+  | t :: rest =>
+    if spanLe s t then s :: t :: rest
+    else t :: insertSpan s rest
+
+def sortSpans : List LinkSpan → List LinkSpan
+  | [] => []
+  | s :: rest => insertSpan s (sortSpans rest)
+
 def rebuild (text : Bytes) (pos : Nat) : List (LinkSpan × Dest) → Bytes
   | [] => text.drop pos
   | (s, d) :: rest => slice text pos s.outerStart ++ d.render ++ rebuild text s.outerStop rest
@@ -226,25 +308,85 @@ def respan (pos out : Nat) : List (LinkSpan × Dest) → List LinkSpan
     let start := if d.angle then outer + 1 else outer
     ⟨start, start + d.raw.length, d.angle⟩ :: respan s.outerStop (outer + d.render.length) rest
 
+def angleSafe (raw : Bytes) : Bool := angleEnd (raw ++ [gt]) == some raw.length
+
+def destOk (d : Dest) : Bool :=
+  if d.angle then angleSafe d.raw else !d.raw.contains newline && d.raw.head? != some lt
+
+def spansOk (text : Bytes) (pos : Nat) : List LinkSpan → Bool
+  | [] => pos ≤ text.length
+  | s :: rest =>
+    pos ≤ s.outerStart && s.start ≤ s.stop && s.outerStop ≤ text.length &&
+    (!s.angle ||
+      (1 ≤ s.start && text[s.start - 1]? == some lt && text[s.stop]? == some gt)) &&
+    destOk (destAt text s) && spansOk text s.outerStop rest
+
 abbrev Scan := Bytes → List LinkSpan
 
-structure File where
+def linksOf (scan : Scan) (text : Bytes) : List LinkSpan := sortSpans (scan text)
+
+structure Note where
   path : Path
   text : Bytes
+  indexed : Option Bytes
 deriving DecidableEq, Repr
 
-def newDests (scan : Scan) (v : Volume) (c : Change) (f : File) : List (LinkSpan × Dest) :=
-  (scan f.text).map (fun s => (s, rewriteDest v c f.path (destAt f.text s)))
+inductive Skip where
+  | contentChanged
+  | linksWouldChange
+deriving DecidableEq, Repr
 
-def rewriteFile (scan : Scan) (v : Volume) (c : Change) (f : File) : File :=
-  ⟨c.move f.path, rebuild f.text 0 (newDests scan v c f)⟩
+inductive Outcome where
+  | unchanged
+  | rewritten (text : Bytes)
+  | skipped (why : Skip)
+deriving DecidableEq, Repr
 
-def linkTarget (scan : Scan) (v : Volume) (files : List Path) (f : File) (i : Nat) : Option Path :=
-  (scan f.text)[i]?.bind (fun s => resolve v files f.path (destAt f.text s).raw)
+def newDests (scan : Scan) (v : Volume) (c : Change) (n : Note) : List (LinkSpan × Dest) :=
+  (linksOf scan n.text).map (fun s => (s, rewriteDest v c n.path (destAt n.text s)))
 
-def backlinks (scan : Scan) (v : Volume) (vault : List File) (dst : Path) : List (Path × Nat) :=
-  vault.flatMap (fun f =>
-    ((List.range (scan f.text).length).filter
-      (fun i => linkTarget scan v (vault.map (·.path)) f i == some dst)).map (fun i => (f.path, i)))
+def newText (scan : Scan) (v : Volume) (c : Change) (n : Note) : Bytes :=
+  rebuild n.text 0 (newDests scan v c n)
+
+def needsEdit (scan : Scan) (v : Volume) (c : Change) (n : Note) : Bool :=
+  (newDests scan v c n).any (fun e => e.2 != destAt n.text e.1)
+
+def linksSurvive (scan : Scan) (v : Volume) (c : Change) (n : Note) : Bool :=
+  spansOk n.text 0 (linksOf scan n.text) &&
+    linksOf scan (newText scan v c n) == respan 0 0 (newDests scan v c n)
+
+def plan (scan : Scan) (v : Volume) (c : Change) (n : Note) : Outcome :=
+  if !needsEdit scan v c n then .unchanged
+  else if n.indexed != some n.text then .skipped .contentChanged
+  else if linksSurvive scan v c n then .rewritten (newText scan v c n)
+  else .skipped .linksWouldChange
+
+def Note.settle (c : Change) (n : Note) : Outcome → Note
+  | .rewritten text => ⟨c.move n.path, text, some text⟩
+  | _ => ⟨c.move n.path, n.text, n.indexed⟩
+
+structure Result where
+  notes : List Note
+  skipped : List (Path × Skip)
+deriving DecidableEq, Repr
+
+def skipOf (c : Change) (n : Note) : Outcome → Option (Path × Skip)
+  | .skipped why => some (c.move n.path, why)
+  | _ => none
+
+def rewriteVault (scan : Scan) (v : Volume) (c : Change) (notes : List Note) : Result :=
+  ⟨notes.map (fun n => n.settle c (plan scan v c n)),
+    notes.filterMap (fun n => skipOf c n (plan scan v c n))⟩
+
+def linkTarget (scan : Scan) (v : Volume) (files : List Path) (n : Note) (i : Nat) : Option Path :=
+  (linksOf scan n.text)[i]?.bind (fun s => resolve v files n.path (destAt n.text s).raw)
+
+def backlinks (scan : Scan) (v : Volume) (visible : List Path) (notes : List Note) (dst : Path) :
+    List (Path × Nat) :=
+  if notes.any (fun n => n.path == dst) then
+    notes.flatMap (fun n =>
+      ((List.range (linksOf scan n.text).length).filter
+        (fun i => linkTarget scan v visible n i == some dst)).map (fun i => (n.path, i)))
+  else []
 
 end StrataLinks
