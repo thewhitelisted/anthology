@@ -3,7 +3,7 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, SystemTime};
 
 use proptest::prelude::*;
@@ -12,9 +12,10 @@ use strata_vault::disk_guard::{
     read_guarded, save_guarded, save_guarded_in_vault, save_guarded_with, save_new,
     save_new_in_vault, verify_disk_hash,
 };
-use strata_vault::watcher::{WatchError, WatchEvent, WatchMessage, Watcher};
+use strata_vault::watcher::{Item, Kind, WatchError, WatchEvent, WatchMessage, Watcher};
 
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
+const HUNG: Duration = Duration::from_secs(300);
 
 fn scratch() -> tempfile::TempDir {
     let base = std::env::var_os("STRATA_TEST_TMP").map_or_else(std::env::temp_dir, PathBuf::from);
@@ -472,6 +473,41 @@ fn save_new_creates_file_and_never_clobbers_existing_or_symlinks() {
     ));
 }
 
+fn next_events(rx: &Receiver<WatchMessage>) -> Option<Vec<WatchEvent>> {
+    match rx.recv_timeout(HUNG) {
+        Ok(WatchMessage::Batch(batch)) => {
+            let only_the_root = batch.rescanned.iter().all(|dir| dir == Path::new(""));
+            assert!(only_the_root && batch.unreadable.is_empty(), "{batch:?}");
+            Some(batch.events)
+        }
+        Ok(other) => panic!("unexpected watcher message: {other:?}"),
+        Err(RecvTimeoutError::Timeout) => panic!("the watcher neither reported nor stopped"),
+        Err(RecvTimeoutError::Disconnected) => None,
+    }
+}
+
+fn write_elsewhere_in_one_step(watcher: &Watcher, rel: &str, bytes: &[u8]) {
+    let _worker_waits = watcher.own_writes().expect("lock");
+    fs::write(watcher.root().join(rel), bytes).expect("external write");
+}
+
+fn reported_before_marker(
+    watcher: &Watcher,
+    rx: &Receiver<WatchMessage>,
+    marker: &str,
+) -> Vec<WatchEvent> {
+    write_elsewhere_in_one_step(watcher, marker, b"m");
+    let marker = WatchEvent::Created {
+        now: Item::new(Path::new(marker), Kind::File),
+    };
+    let mut seen = Vec::new();
+    while !seen.contains(&marker) {
+        seen.extend(next_events(rx).expect("the watcher is running"));
+    }
+    seen.retain(|event| *event != marker);
+    seen
+}
+
 #[test]
 fn watcher_echo_suppression_silences_own_guarded_saves() {
     let dir = scratch();
@@ -508,38 +544,35 @@ fn watcher_echo_suppression_silences_own_guarded_saves() {
         .expect("new file in vault");
     assert_eq!(created.strategy, SaveStrategy::CreateNew);
 
-    assert!(
-        matches!(
-            rx.recv_timeout(Duration::from_secs(2)),
-            Err(RecvTimeoutError::Timeout)
-        ),
+    let (_reexamined, differences) =
+        Watcher::resume(&root, watcher.shadow_snapshot().expect("shadow")).expect("resume");
+    assert_eq!(
+        next_events(&differences),
+        Some(vec![]),
+        "own guarded saves must be on record before any event about them arrives"
+    );
+    assert_eq!(
+        reported_before_marker(&watcher, &rx, "after-own-saves.md"),
+        [],
         "own guarded saves must not emit watcher events"
     );
 
-    fs::write(root.join("note.md"), b"external three").expect("external write");
+    write_elsewhere_in_one_step(&watcher, "note.md", b"external three");
     let conflict = save_guarded_in_vault(&watcher, Path::new("note.md"), saved.disk_hash, b"stale")
         .expect_err("external edit must conflict");
     assert!(matches!(conflict, SaveError::Conflict(_)));
+    assert_eq!(
+        reported_before_marker(&watcher, &rx, "after-external-edit.md"),
+        [WatchEvent::Changed {
+            now: Item::new(Path::new("note.md"), Kind::File)
+        }],
+        "the external edit must be reported, once, and nothing else"
+    );
 
-    let mut saw_changed = false;
-    for _ in 0..10 {
-        match rx.recv_timeout(Duration::from_secs(2)) {
-            Ok(WatchMessage::Batch(batch)) => {
-                if batch.events.iter().any(|e| {
-                    matches!(
-                        e,
-                        WatchEvent::Changed { now } if now.path == Path::new("note.md")
-                    )
-                }) {
-                    saw_changed = true;
-                    break;
-                }
-            }
-            Ok(other) => panic!("unexpected watcher message: {other:?}"),
-            Err(err) => panic!("expected Changed event for external edit, got {err:?}"),
-        }
+    drop(watcher);
+    while let Some(late) = next_events(&rx) {
+        assert_eq!(late, [], "nothing may be reported after the external edit");
     }
-    assert!(saw_changed, "external edit must still be reported");
 }
 
 proptest! {
