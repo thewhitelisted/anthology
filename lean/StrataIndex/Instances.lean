@@ -125,8 +125,11 @@ theorem undo_moves_the_other_actions_back :
   decide +kernel
 
 theorem autosave_drops_the_pending_actions_on_its_note :
-    pendingAfter correct [scan heldAndB 10] ⟨.own (reportsBetween (stats heldAndB) (stats deferredAndB))
-      (some ⟨[a], .saved twinsLater, 23⟩), [], 24⟩ fourPending = [(3, ⟨toyPathId [b], 0⟩)] := by
+    let autosave : Step := ⟨.own (reportsBetween (stats heldAndB) (stats deferredAndB))
+      (some ⟨[a], .saved twinsLater, 23⟩), [], 24⟩
+    (stepWith correct toy (run correct toy [scan heldAndB 10]) autosave).agenda =
+        [.external [a] (tasksOf toy [a] (some twinsLater))] ∧
+      pendingAfter correct [scan heldAndB 10] autosave fourPending = [(3, ⟨toyPathId [b], 0⟩)] := by
   decide +kernel
 
 def renamedToB : Disk := [([b], file 1 1 twinsAndC 12)]
