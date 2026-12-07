@@ -188,37 +188,31 @@ fn interval_errors() {
 
 #[test]
 fn error_messages() {
-    assert_eq!(
-        DateError::Malformed.to_string(),
-        "expected a date as YYYY-MM-DD"
-    );
-    assert_eq!(
-        DateError::InvalidDate {
-            year: 2026,
-            month: 2,
-            day: 30
-        }
-        .to_string(),
-        "2026-02-30 is not a calendar date"
-    );
-    let all = [
-        IntervalError::Empty,
-        IntervalError::Negative,
-        IntervalError::MissingCount,
-        IntervalError::LeadingZero,
-        IntervalError::Zero,
-        IntervalError::Overflow,
-        IntervalError::MissingUnit,
-        IntervalError::UnknownUnit('W'),
-        IntervalError::TrailingInput,
-    ];
-    let messages: std::collections::HashSet<String> = all.iter().map(|e| e.to_string()).collect();
-    assert_eq!(messages.len(), all.len());
-    assert!(messages.iter().all(|m| !m.is_empty()));
-    assert_eq!(
-        IntervalError::UnknownUnit('W').to_string(),
-        "unknown interval unit 'W'; expected d, w, m or y"
-    );
+    for (argument, message) in [
+        ("fri", "Not an ISO date: use YYYY-MM-DD"),
+        ("10000-01-01", "Not an ISO date: use YYYY-MM-DD"),
+        ("2026-02-30", "No such date: Feb 30, 2026"),
+        ("0007-12-00", "No such date: Dec 0, 0007"),
+        ("2026-13-01", "No such date: 2026-13-01"),
+        ("2026-00-10", "No such date: 2026-00-10"),
+    ] {
+        let error = parse_date(argument).expect_err(argument);
+        assert_eq!(error.to_string(), message, "{argument}");
+    }
+    for (argument, message) in [
+        ("", "Missing interval, e.g. 1w"),
+        ("-1w", "Repeat count must be positive"),
+        ("w", "Interval must start with a number"),
+        ("02w", "Remove the leading zero"),
+        ("0w", "Repeat count must be at least 1"),
+        ("4294967296d", "Repeat count is too large"),
+        ("3", "Add a unit: d, w, m or y"),
+        ("1W", "Unknown unit 'W': use d, w, m or y"),
+        ("1w2d", "Unexpected text after the unit"),
+    ] {
+        let error = parse_interval(argument).expect_err(argument);
+        assert_eq!(error.to_string(), message, "{argument}");
+    }
 }
 
 #[test]
