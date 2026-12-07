@@ -12,7 +12,10 @@ use strata_vault::disk_guard::{
     read_guarded, save_guarded, save_guarded_in_vault, save_guarded_with, save_new,
     save_new_in_vault, verify_disk_hash,
 };
-use strata_vault::watcher::{Item, Kind, WatchError, WatchEvent, WatchMessage, Watcher};
+use strata_vault::watcher::disk::DiskView;
+use strata_vault::watcher::{
+    Item, Kind, Touched, WatchError, WatchEvent, WatchMessage, Watcher, normalise,
+};
 
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 const HUNG: Duration = Duration::from_secs(300);
@@ -544,11 +547,18 @@ fn watcher_echo_suppression_silences_own_guarded_saves() {
         .expect("new file in vault");
     assert_eq!(created.strategy, SaveStrategy::CreateNew);
 
-    let (_reexamined, differences) =
-        Watcher::resume(&root, watcher.shadow_snapshot().expect("shadow")).expect("resume");
+    let everything = Touched {
+        rescan: [PathBuf::new()].into(),
+        ..Touched::default()
+    };
+    let reexamined = normalise(
+        &mut watcher.shadow_snapshot().expect("shadow"),
+        &everything,
+        &DiskView::new(&root).expect("view").pass(),
+    );
     assert_eq!(
-        next_events(&differences),
-        Some(vec![]),
+        reexamined.events,
+        [],
         "own guarded saves must be on record before any event about them arrives"
     );
     assert_eq!(
