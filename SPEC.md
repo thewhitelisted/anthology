@@ -139,7 +139,7 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
   * `@after(1w)` — next occurrence computed from the completion date.
   * Completing a repeating task **advances its dates in place**. No completed copy is written; Git history is the log. (Opt-in completed copies may come later.)
   * **Catch-up:** if several occurrences were missed, advance straight to the first date ≥ today. One click, never N clicks.
-* **Identity / write-back:** no IDs on disk. Locate by `(file_id, byte_offset, line_hash)`; on mismatch, search the file for lines with identical text; if several match, tie-break by nearest line to the stored offset, then by same parent heading; only abort (and refresh the view) if still ambiguous or not found.
+* **Identity / write-back:** no IDs on disk. Each task stores `(file_id, byte_offset, line_hash)` and its parent heading. To locate it, search the file for task lines with identical text; if several match, prefer those under the same parent heading, then the one at the stored offset, then the nearest to it; abort (and refresh the view) if still ambiguous or not found. Details in M1 decisions, "Write-back".
 
 ### Agenda
 
@@ -268,6 +268,31 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
 * **Syntax vs meaning:** `strata-parse` reports tokens with their raw argument text and byte ranges. Dates, intervals and repeat rules are validated and interpreted in `strata-vault`, so an invalid token is a vault-level diagnostic, never a parse failure.
 * **Tags:** an inline `#tag` is letters, digits, combining marks, `_`, `-`, `/`, and must contain at least one letter (`#1`, `#2024`, `#-` are not tags). Tag names are NFC-normalized (NFD and NFC `#café` are the same tag); byte ranges still cover the source. Frontmatter scalar `tags:` split on commas and whitespace (`tags: a, b` and `tags: a b` → `a`, `b`); list forms give one tag per item.
 * **Reference-style links** (`[text][ref]`) are not recognised in MVP; only inline links count for backlinks and rename rewrite.
+* **Link targets (2026-12-07):**
+  * The first `#` starts the fragment. The path before it is percent-decoded, so `My%20Note.md` reaches `My Note.md`; an invalid escape stays literal. HTML entities are not decoded (#54).
+  * If several files match after folding, the exact spelling wins, then the smallest path, never discovery order.
+  * URLs, targets starting with `www.`, `#heading`, empty and absolute targets, and targets ending in `/` never resolve to a file and are never edited. A link such as `<Projects/>` is therefore not updated when that folder or the link's own note moves (#57).
+  * **Canonical form:** in angle brackets, with the shortest relative path and the on-disk spelling. Control characters, `#`, `$`, `%`, `:`, `<`, `>`, `\` and backtick are percent-encoded; spaces and accents stay literal.
+* **Rename rewrite (2026-12-07):**
+  * Every link that resolved before a rename still reaches the same file, unless its note is skipped (below). All visible files in the vault count, attachments included; backlinks cover notes only.
+  * A canonical link stays canonical, even if its old path would still work. Any other link is edited only when it no longer reaches its file, and becomes canonical.
+  * A dangling link in a moved note keeps naming the same location, and that location moves with its folder if the folder is renamed. This includes links that point outside the vault. A dangling link in a note that did not move is left alone.
+  * **Reverse rename** restores a note byte for byte when its links are canonical and no dangling link already points at the destination. Otherwise every link that resolved still reaches the same file.
+  * The rewritten text is reparsed before saving. If its links are not the expected ones, the note is left unedited and reported. A permanent property test compares the whole parse, not only the links, so later syntax cannot weaken this check unnoticed.
+  * Only notes whose content still matches the index are rewritten. Notes changed by another app in the meantime are skipped and reported. Notes that are not in the index, such as gitignored ones, are neither rewritten nor reported.
+  * **Undo** of a rename inverts only the edits Strata made. Notes the rename skipped are left alone.
+* **Write-back (2026-12-07):**
+  * **Locate order:** same parent heading first, then the stored offset, then the nearest line. With identical lines under several headings, an edit elsewhere in the file must not move the action to another heading's task.
+  * Nothing is written if the file is no longer valid UTF-8, or if the edited text does not reparse to the intended task with every other task unchanged.
+  * **Undo** finds the changed line, restores the previous one, and aborts if that line cannot be found safely.
+  * A new `@sched` goes at the end of the line. If a token is duplicated, the first valid one counts. Removing an invalid token removes the first one on the line. Tokens on a task's wrapped lines do not count.
+  * `byte_offset` is the start of the line. `line_hash` covers the whole line without its line ending. The stored task text is the title only, without checkbox, tokens or priority.
+* **Index updates (2026-12-07):**
+  * The index follows the watcher's file table, not whatever is on disk when an event is handled. A write by Strata updates every hard-linked path of the file.
+  * An online-only file keeps the most recent content Strata read for it, marked stale. It is matched by inode first, then by path unless the old file still exists elsewhere in the vault.
+  * A file with unchanged metadata is not re-read, except under the racy-clean rule used for snapshots.
+  * Files and folders that cannot be read keep their rows, marked stale, and are never treated as deleted.
+  * Only `.gitignore` files inside the vault apply, not global excludes or `.git/info/exclude`. An online-only `.gitignore` keeps its last-known rules.
 * **Formal verification of the parser:** the block/gap partition, the incremental reparse splice and per-line state convergence (`reparse == parse`) are proved in Lean, tied to the Rust code by a differential test. Conformance to CommonMark is tested against `pulldown-cmark`, `comrak` and the CommonMark spec examples, not proved.
 * **File watcher (2026-12-02):** FSEvents only says which paths were touched. Its records are unpaired, their order is unreliable, and their flags accumulate. The watcher keeps its own table of every entry's `(inode, kind, size, mtime, ctime)`, read with `lstat` and never following symlinks. On each batch it compares the table with the disk per inode: a same inode at a new path is Renamed, only new is Created, only old is Removed, the same path with new metadata is Changed. A path whose old inode still exists is a new hard link, not a rename. Safe saves net out to Changed. A folder rename expands to every entry inside. An overflow (`MustScanSubDirs`, dropped events) rescans that subtree with the same comparison. A renamed vault root makes the stream blind, so the watcher reports RootLost and stops. The caller re-resolves the vault's bookmark and starts a new watcher on the new path with the old watcher's table, and its first batch is a full rescan against that table. On volumes without `/.vol` lookups (exFAT), a rename split across batches becomes Removed plus Created. The watcher reports every path except `.git/**`, all regular files included, tagged by kind and hidden flag; the index drops symlinks and hidden paths, and the snapshot dirty set takes everything. Strata's own writes update the table with the post-rename metadata before the write lock is released, so they never come back as events. Uses `notify` with no `unsafe` in Strata.
 * **Model-first core logic (2026-12-02):** for pure core logic, the Lean model and theorem statements come first and are reviewed before the Rust is written. The Rust is differential-tested against the model from the start, and the proofs are completed before merge. Glue, I/O and UI are tested, not proved. The workflow is in `CLAUDE.md`.
