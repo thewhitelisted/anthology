@@ -47,6 +47,16 @@ const INPUT_SPACE: &[(&str, &str)] = &[
         "lean_watch_model_matches_rust",
     ),
     (
+        "files evicted and downloaded (the online-only flag flips) with nothing else changed, with \
+         a new ctime, with new content, with a rename and with a replacement, at least 50 cases \
+         each; folders whose flag flips",
+        "lean_watch_model_matches_rust",
+    ),
+    (
+        "every pair of ctime and online-only flag has its own cstamp in the model",
+        "the_model_cstamp_tells_every_ctime_and_online_only_pair_apart",
+    ),
+    (
         "every single-rule variant of the model differs from the agreed model on some case, and \
          the spelling variants (spellings, shadowSpellings, foldWalks) on at least 250 cases each",
         "lean_watch_model_matches_rust",
@@ -119,7 +129,14 @@ struct M {
     ino: u64,
     kind: Kind,
     stamp: u64,
-    cstamp: u64,
+    ctime: u64,
+    online_only: bool,
+}
+
+impl M {
+    fn cstamp(&self) -> u64 {
+        self.ctime * 2 + u64::from(self.online_only)
+    }
 }
 
 type Lp = Vec<u32>;
@@ -131,7 +148,8 @@ fn to_meta(m: M) -> Meta {
         kind: m.kind,
         size: m.stamp % 3,
         mtime_ns: i128::from(m.stamp / 3),
-        ctime_ns: i128::from(m.cstamp),
+        ctime_ns: i128::from(m.ctime),
+        online_only: m.online_only,
     }
 }
 
@@ -142,8 +160,27 @@ fn from_meta(m: &Meta) -> M {
         ino: m.ino,
         kind: m.kind,
         stamp: mtime * 3 + m.size,
-        cstamp: ctime,
+        ctime,
+        online_only: m.online_only,
     }
+}
+
+#[test]
+fn the_model_cstamp_tells_every_ctime_and_online_only_pair_apart() {
+    let cstamps: BTreeSet<u64> = (0..1000)
+        .flat_map(|ctime| [false, true].map(|online_only| (ctime, online_only)))
+        .map(|(ctime, online_only)| {
+            M {
+                ino: 1,
+                kind: Kind::File,
+                stamp: 1,
+                ctime,
+                online_only,
+            }
+            .cstamp()
+        })
+        .collect();
+    assert_eq!(cstamps.len(), 2000);
 }
 
 struct Names {
@@ -206,7 +243,7 @@ fn show_entry(lp: &[u32], m: &M) -> String {
         m.ino,
         show_kind(m.kind),
         m.stamp,
-        m.cstamp
+        m.cstamp()
     )
 }
 
@@ -250,6 +287,36 @@ fn show_fold(names: &Names) -> String {
 struct Case {
     input: String,
     rust: String,
+    flips: BTreeSet<&'static str>,
+}
+
+const FLIPS: [&str; 7] = [
+    "evicted, nothing else changed",
+    "downloaded, nothing else changed",
+    "flipped, ctime changed too",
+    "flipped, content changed too",
+    "flipped, replaced by another object",
+    "flipped, renamed, content unchanged",
+    "flipped, renamed, content changed",
+];
+
+fn reported_flip(before: &M, after: &M, renamed: bool) -> Option<&'static str> {
+    if before.online_only == after.online_only {
+        return None;
+    }
+    let same_object = before.ino == after.ino && before.kind == after.kind;
+    let same_content = before.stamp == after.stamp;
+    Some(if renamed {
+        FLIPS[if same_content { 5 } else { 6 }]
+    } else if !same_object {
+        FLIPS[4]
+    } else if !same_content {
+        FLIPS[3]
+    } else if before.ctime != after.ctime {
+        FLIPS[2]
+    } else {
+        FLIPS[if after.online_only { 0 } else { 1 }]
+    })
 }
 
 fn render(names: &mut Names, event: &WatchEvent) -> String {
@@ -316,6 +383,20 @@ fn run_case(
         &Spelled::new(&fs),
     );
     let events: Vec<String> = batch.events.iter().map(|e| render(names, e)).collect();
+    let mut flip = |from: &Item, to: &Item, renamed: bool| {
+        let before = shadow.get(&names.lp(&from.path))?;
+        let after = disk.get(&names.lp(&to.path))?;
+        reported_flip(before, after, renamed)
+    };
+    let flips = batch
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            WatchEvent::Changed { now } => flip(now, now, false),
+            WatchEvent::Renamed { from, to, .. } if to.kind != Kind::Dir => flip(from, to, true),
+            _ => None,
+        })
+        .collect();
     let after: Table = rust_shadow
         .iter()
         .map(|(p, m)| (names.lp(p), from_meta(m)))
@@ -325,7 +406,7 @@ fn run_case(
         show_list(events),
         show_list(after.iter().map(|(p, m)| show_entry(p, m)))
     );
-    (Case { input, rust }, after)
+    (Case { input, rust, flips }, after)
 }
 
 struct Rng(u64);
@@ -368,7 +449,8 @@ impl World {
             ino: self.next_ino,
             kind,
             stamp: t,
-            cstamp: t,
+            ctime: t,
+            online_only: false,
         }
     }
 
@@ -532,7 +614,7 @@ impl World {
             if content {
                 x.stamp = t;
             }
-            x.cstamp = t;
+            x.ctime = t;
         });
         self.touched.push(p);
         self.tags.insert(if content { "write" } else { "chmod" });
@@ -599,7 +681,7 @@ impl World {
         for (q, m) in moved {
             self.disk.insert(q, m);
         }
-        self.set_ino(moving.ino, |x| x.cstamp = t);
+        self.set_ino(moving.ino, |x| x.ctime = t);
         self.touched.push(from);
         self.touched.push(to);
         self.tags.insert(if moving.kind == Kind::Dir {
@@ -668,7 +750,8 @@ impl World {
                 ino: old.ino,
                 kind,
                 stamp: t,
-                cstamp: t,
+                ctime: t,
+                online_only: false,
             },
         );
         self.touched.push(q);
@@ -683,8 +766,8 @@ impl World {
             return;
         }
         let t = self.tick();
-        self.set_ino(m.ino, |x| x.cstamp = t);
-        let linked = M { cstamp: t, ..m };
+        self.set_ino(m.ino, |x| x.ctime = t);
+        let linked = M { ctime: t, ..m };
         self.disk.insert(q.clone(), linked);
         self.touched.push(q.clone());
         self.tags.insert(if q.contains(&0) {
@@ -701,8 +784,24 @@ impl World {
         }
     }
 
+    fn flip_online_only(&mut self, rng: &mut Rng) {
+        let Some(p) = self.pick(rng) else { return };
+        let m = self.disk[&p];
+        let ctime = if rng.chance(30) { self.tick() } else { m.ctime };
+        self.set_ino(m.ino, |x| {
+            x.online_only = !m.online_only;
+            x.ctime = ctime;
+        });
+        self.touched.push(p);
+        self.tags.insert(match (m.kind, m.online_only) {
+            (Kind::Dir, _) => "folder online-only flip",
+            (_, false) => "evict",
+            (_, true) => "download",
+        });
+    }
+
     fn step(&mut self, rng: &mut Rng) {
-        match rng.below(22) {
+        match rng.below(25) {
             0..=3 => self.create(rng),
             4..=5 => self.write(rng, true),
             6 => self.write(rng, false),
@@ -712,7 +811,8 @@ impl World {
             15..=16 => self.replace_in_place(rng),
             17 => self.reuse_inode(rng),
             18..=19 => self.respell(rng),
-            _ => self.hard_link(rng),
+            20..=21 => self.hard_link(rng),
+            _ => self.flip_online_only(rng),
         }
     }
 }
@@ -736,6 +836,9 @@ fn random_case(rng: &mut Rng, names: &mut Names, tags: &mut BTreeSet<&'static st
         world.create(rng);
         if rng.chance(20) {
             world.hard_link(rng);
+        }
+        if rng.chance(20) {
+            world.flip_online_only(rng);
         }
     }
     let mut shadow = view(&world.disk);
@@ -807,6 +910,9 @@ fn respelling_case(rng: &mut Rng, names: &mut Names, tags: &mut BTreeSet<&'stati
         world.create_spelled(rng);
         if rng.chance(10) {
             world.hard_link(rng);
+        }
+        if rng.chance(20) {
+            world.flip_online_only(rng);
         }
     }
     let mut shadow = view(&world.disk);
@@ -948,7 +1054,7 @@ fn fixture_cases(names: &mut Names) -> Vec<Case> {
         let v: Value = serde_json::from_str(&fs::read_to_string(&file).expect("fixture"))
             .expect("fixture json");
         let mut stamps: BTreeMap<(u64, i64), u64> = BTreeMap::new();
-        let mut cstamps: BTreeMap<i64, u64> = BTreeMap::new();
+        let mut ctimes: BTreeMap<i64, u64> = BTreeMap::new();
         let mut table = |key: &str, names: &mut Names| -> Table {
             let mut t = Table::new();
             for e in v[key].as_array().into_iter().flatten() {
@@ -962,15 +1068,16 @@ fn fixture_cases(names: &mut Names) -> Vec<Case> {
                 let ctime = e["ctime_ns"].as_i64().expect("ctime");
                 let n = stamps.len() as u64;
                 let stamp = *stamps.entry((size, mtime)).or_insert(n + 1);
-                let n = cstamps.len() as u64;
-                let cstamp = *cstamps.entry(ctime).or_insert(n + 1);
+                let n = ctimes.len() as u64;
+                let ctime = *ctimes.entry(ctime).or_insert(n + 1);
                 t.insert(
                     names.lp(Path::new(e["path"].as_str().expect("path"))),
                     M {
                         ino: e["ino"].as_u64().expect("ino"),
                         kind,
                         stamp,
-                        cstamp,
+                        ctime,
+                        online_only: false,
                     },
                 );
             }
@@ -1063,6 +1170,7 @@ fn lean_watch_model_matches_rust() {
 
     let mut mismatches = Vec::new();
     let mut variants: BTreeMap<String, usize> = BTreeMap::new();
+    let mut flips: BTreeMap<&str, usize> = BTreeMap::new();
     let mut events = 0;
     for (case, out) in cases.iter().zip(&outputs) {
         let parts: Vec<&str> = out.split(" | ").collect();
@@ -1076,6 +1184,9 @@ fn lean_watch_model_matches_rust() {
                 "{}\n  rust: {}\n  lean: {} | {}",
                 case.input, case.rust, parts[0], parts[1]
             ));
+        }
+        for flip in &case.flips {
+            *flips.entry(flip).or_default() += 1;
         }
         for v in sorted_fields(parts[2]) {
             *variants.entry(v).or_default() += 1;
@@ -1091,6 +1202,7 @@ fn lean_watch_model_matches_rust() {
         mismatches.len()
     );
     println!("operations covered: {tags:?}");
+    println!("cases reporting each online-only flip: {flips:?}");
     println!("cases where each wrong variant differs: {variants:?}");
     assert!(
         mismatches.is_empty(),
@@ -1135,6 +1247,10 @@ fn lean_watch_model_matches_rust() {
             "only {differing} cases exercise {variant}; the respelling generator has regressed"
         );
     }
+    for flip in FLIPS {
+        let reported = flips.get(flip).copied().unwrap_or(0);
+        assert!(reported >= 50, "only {reported} cases report: {flip}");
+    }
     assert_eq!(
         variants.get("walkEvery").copied().unwrap_or(0),
         0,
@@ -1157,6 +1273,9 @@ fn lean_watch_model_matches_rust() {
         "inode reuse",
         "hard link",
         "hard link into .git",
+        "evict",
+        "download",
+        "folder online-only flip",
         "stale shadow",
         "partial touched",
         "rescan",

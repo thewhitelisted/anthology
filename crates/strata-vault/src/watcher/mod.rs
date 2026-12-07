@@ -28,6 +28,7 @@ pub struct Meta {
     pub size: u64,
     pub mtime_ns: i128,
     pub ctime_ns: i128,
+    pub online_only: bool,
 }
 
 impl Meta {
@@ -40,7 +41,9 @@ impl Meta {
     }
 
     pub fn differs(&self, other: &Meta) -> bool {
-        self.content_differs(other) || self.ctime_ns != other.ctime_ns
+        self.content_differs(other)
+            || self.ctime_ns != other.ctime_ns
+            || self.online_only != other.online_only
     }
 }
 

@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::fs;
+use std::os::macos::fs::MetadataExt as _;
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -20,6 +21,7 @@ mod image;
 use image::Image;
 
 const DEADLINE: Duration = Duration::from_secs(20);
+const SF_DATALESS: u32 = 0x4000_0000;
 
 fn scratch() -> tempfile::TempDir {
     let base = std::env::var_os("STRATA_TEST_TMP").map_or_else(std::env::temp_dir, PathBuf::from);
@@ -437,12 +439,19 @@ fn assert_shadow_is_current(watcher: &Watcher, what: &str) {
     for (path, meta) in watcher.shadow_snapshot().expect("shadow").iter() {
         let disk = fs::symlink_metadata(watcher.root().join(path)).expect("lstat");
         assert_eq!(
-            (meta.ino, meta.size, meta.mtime_ns, meta.ctime_ns),
+            (
+                meta.ino,
+                meta.size,
+                meta.mtime_ns,
+                meta.ctime_ns,
+                meta.online_only
+            ),
             (
                 disk.ino(),
                 disk.size(),
                 nanos(disk.mtime(), disk.mtime_nsec()),
-                nanos(disk.ctime(), disk.ctime_nsec())
+                nanos(disk.ctime(), disk.ctime_nsec()),
+                disk.st_flags() & SF_DATALESS != 0
             ),
             "after {what}, the shadow entry for {} is stale",
             path.display()
