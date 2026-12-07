@@ -417,17 +417,37 @@ impl Pending {
     }
 }
 
-fn collect(raw_rx: &Receiver<Raw>) -> Option<Pending> {
-    let first = raw_rx.recv().ok()?;
+trait Inbox {
+    fn now(&self) -> Instant;
+    fn wait(&self) -> Option<Raw>;
+    fn wait_at_most(&self, limit: Duration) -> Result<Raw, RecvTimeoutError>;
+}
+
+impl Inbox for Receiver<Raw> {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn wait(&self) -> Option<Raw> {
+        self.recv().ok()
+    }
+
+    fn wait_at_most(&self, limit: Duration) -> Result<Raw, RecvTimeoutError> {
+        self.recv_timeout(limit)
+    }
+}
+
+fn collect(inbox: &impl Inbox) -> Option<Pending> {
+    let first = inbox.wait()?;
     let mut pending = Pending::default();
     pending.absorb(first);
-    let deadline = Instant::now() + MAX_WAIT;
+    let deadline = inbox.now() + MAX_WAIT;
     while !pending.stop && !pending.root_lost {
-        let left = deadline.saturating_duration_since(Instant::now());
+        let left = deadline.saturating_duration_since(inbox.now());
         if left.is_zero() {
             break;
         }
-        match raw_rx.recv_timeout(QUIET.min(left)) {
+        match inbox.wait_at_most(QUIET.min(left)) {
             Ok(raw) => pending.absorb(raw),
             Err(RecvTimeoutError::Timeout) => break,
             Err(RecvTimeoutError::Disconnected) => pending.stop = true,
@@ -529,7 +549,70 @@ pub type Opened<V> = (Arc<Shared<V>>, Option<JoinHandle<()>>);
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
+
     use super::*;
+
+    const TICK: Duration = Duration::from_nanos(1);
+
+    struct Scripted {
+        first: Instant,
+        now: Cell<Instant>,
+        arrivals: RefCell<VecDeque<(Instant, Raw)>>,
+        read_time: Duration,
+    }
+
+    impl Scripted {
+        fn new(offsets: impl IntoIterator<Item = Duration>) -> Scripted {
+            let opened = Instant::now();
+            let first = opened + MAX_WAIT * 2;
+            let arrivals = offsets
+                .into_iter()
+                .enumerate()
+                .map(|(i, at)| (first + at, Raw::Touched(PathBuf::from(format!("{i}.md")))))
+                .collect();
+            Scripted {
+                first,
+                now: Cell::new(opened),
+                arrivals: RefCell::new(arrivals),
+                read_time: Duration::ZERO,
+            }
+        }
+
+        fn next_batch(&self) -> (usize, Duration) {
+            let pending = collect(self).expect("an event is scripted");
+            assert!(!pending.root_lost && !pending.stop);
+            (pending.touched.paths.len(), self.now.get() - self.first)
+        }
+    }
+
+    impl Inbox for Scripted {
+        fn now(&self) -> Instant {
+            self.now.get()
+        }
+
+        fn wait(&self) -> Option<Raw> {
+            let (at, raw) = self.arrivals.borrow_mut().pop_front()?;
+            self.now.set(self.now.get().max(at));
+            Some(raw)
+        }
+
+        fn wait_at_most(&self, limit: Duration) -> Result<Raw, RecvTimeoutError> {
+            let now = self.now.get();
+            let in_time = |(at, _): &mut (Instant, Raw)| *at <= now || *at < now + limit;
+            match self.arrivals.borrow_mut().pop_front_if(in_time) {
+                Some((at, raw)) => {
+                    self.now.set(now.max(at) + self.read_time);
+                    Ok(raw)
+                }
+                None => {
+                    self.now.set(now + limit);
+                    Err(RecvTimeoutError::Timeout)
+                }
+            }
+        }
+    }
 
     fn queued(raws: Vec<Raw>) -> (Sender<Raw>, Receiver<Raw>) {
         let (tx, rx) = mpsc::channel();
@@ -605,23 +688,53 @@ mod tests {
     }
 
     #[test]
+    fn events_less_than_quiet_apart_are_one_batch() {
+        let gap = QUIET - TICK;
+        let script = Scripted::new([Duration::ZERO, gap, gap * 2]);
+        assert_eq!(script.next_batch(), (3, gap * 2 + QUIET));
+    }
+
+    #[test]
+    fn an_event_quiet_after_the_last_one_starts_the_next_batch() {
+        let gap = QUIET - TICK;
+        let script = Scripted::new([Duration::ZERO, gap, gap + QUIET]);
+        assert_eq!(script.next_batch(), (2, gap + QUIET));
+        assert_eq!(script.next_batch(), (1, gap + QUIET * 2));
+    }
+
+    #[test]
     fn a_steady_stream_is_cut_at_max_wait() {
-        let (tx, rx) = mpsc::channel();
-        let feeder = thread::spawn(move || {
-            for i in 0..200 {
-                if tx
-                    .send(Raw::Touched(PathBuf::from(format!("{i}.md"))))
-                    .is_err()
-                {
-                    return;
-                }
-                thread::sleep(QUIET / 4);
-            }
-        });
-        let pending = collect(&rx).expect("the feeder sends");
-        drop(rx);
-        let _fed = feeder.join();
-        assert!(pending.touched.paths.len() > 1);
-        assert!(pending.touched.paths.len() < 200);
+        let script = Scripted::new((0..200).map(|i| MAX_WAIT / 50 * i));
+        for batch in 1..=4 {
+            assert_eq!(script.next_batch(), (50, MAX_WAIT * batch));
+        }
+    }
+
+    #[test]
+    fn an_event_just_before_max_wait_is_in_the_batch_and_one_at_max_wait_is_not() {
+        let stream_then = |last| (0..25).map(|i| MAX_WAIT / 25 * i).chain([last]);
+        let before = Scripted::new(stream_then(MAX_WAIT - TICK));
+        assert_eq!(before.next_batch(), (26, MAX_WAIT));
+        let at = Scripted::new(stream_then(MAX_WAIT));
+        assert_eq!(at.next_batch(), (25, MAX_WAIT));
+        assert_eq!(at.next_batch(), (1, MAX_WAIT + QUIET));
+    }
+
+    #[test]
+    fn a_backlog_that_never_empties_is_cut_at_max_wait() {
+        let script = Scripted {
+            read_time: MAX_WAIT / 50,
+            ..Scripted::new([Duration::ZERO; 200])
+        };
+        assert_eq!(script.next_batch(), (51, MAX_WAIT));
+    }
+
+    #[test]
+    fn a_channel_is_waited_on_in_real_time() {
+        let (_tx, rx) = queued(vec![]);
+        let before = Instant::now();
+        assert_eq!(rx.wait_at_most(QUIET), Err(RecvTimeoutError::Timeout));
+        let after = rx.now();
+        assert!(before + QUIET <= after && after <= Instant::now());
     }
 }
