@@ -69,6 +69,8 @@ theorem never_indexed_is_name_only : NeverIndexedIsNameOnly correct := sorry
 
 theorem unreadable_is_kept : UnreadableIsKept correct := sorry
 
+theorem skipped_rules_change_nothing : SkippedRulesChangeNothing (rulesFrom correct) := sorry
+
 theorem rules_outlive_their_file : RulesOutliveTheirFile correct := sorry
 
 theorem own_write_reaches_links : OwnWriteReachesLinks correct := sorry
@@ -96,63 +98,50 @@ theorem agenda_changes_exact : AgendaChangesExact correct := sorry
 
 theorem agenda_follows_index : AgendaFollowsIndex correct := sorry
 
-theorem pending_actions_survive : PendingActionsSurvive correct := sorry
+theorem pending_actions_exact : PendingActionsExact correct := sorry
 
-theorem mirrors_watcher : MirrorsWatcher correct StrataWatch.normalise := sorry
+theorem mirrors_watcher : MirrorsWatcher correct {} := sorry
 
-theorem table_catches_up : TableCatchesUp StrataWatch.normalise := by
-  intro env w x hsh hd hloc hu
-  have hmask : ∀ w' : Watch, masked w' x = x.disk := by
-    intro w'
-    simp only [masked, hu, blocked, List.any_nil, Bool.not_false, filter_all, filter_none,
-      List.append_nil]
-  have hfs : ∀ w' : Watch, x.fs env w' = ⟨x.disk, x.locate, env.fold⟩ := by
-    intro w'
-    simp [Emission.fs, hmask]
-  rw [hfs] at hloc
-  have hview : ∀ t : Table, StrataWatch.SameTable t (StrataWatch.view x.disk) →
-      sameFiles t x.disk = true := by
-    intro t ht
-    rw [sameFiles_iff]
-    intro p
-    rw [find_files, find_files, ht p, StrataWatch.view_find]
-    cases hw : wanted p
-    · cases find x.disk p <;> simp [keepFile, hw, Option.filter]
-    · simp
-  have hwhole : ∀ sh : Table, StrataWatch.shadowWF sh = true →
-      StrataWatch.SameTable (StrataWatch.normalise sh ⟨x.disk, x.locate, env.fold⟩ wholeVault).shadow
-        (StrataWatch.view x.disk) := by
-    intro sh hwf p
-    cases hw : wanted p
-    · rw [StrataWatch.view_find, hw]
-      have hs := StrataWatch.shadow_stays_well_formed sh ⟨x.disk, x.locate, env.fold⟩ wholeVault hwf hd
-        hloc
-      cases hf : find (StrataWatch.normalise sh ⟨x.disk, x.locate, env.fold⟩ wholeVault).shadow p with
-      | none => rfl
-      | some m =>
-        have := (StrataWatch.shadowWF_parts hs).2.2 _ (StrataWatch.find_some_mem hf)
-        rw [hw] at this
-        cases this
-    · exact StrataWatch.rescan_complete sh _ wholeVault [] p hwf hd hloc (by simp [wholeVault])
-        (by simp) hw
+theorem moves_unlistable : MovesUnlistable {} := sorry
+
+theorem stays_sound : StaysSound {} := sorry
+
+theorem invents_nothing : InventsNothing {} := sorry
+
+theorem moved_folder_keeps_notes : MovedFolderKeepsNotes correct {} := sorry
+
+theorem table_catches_up : TableCatchesUp {} := by
+  intro env w x p hx hc
+  have hknown : ∀ known : Table, find (asKnown known x) p = find x.disk p := fun _ => find_asKnown hc
   refine ⟨?_, ?_, ?_⟩
-  · simp only [watch, hfs]
-    exact hview _ (hwhole [] (by decide))
-  · simp only [watch, emit, hfs]
-    exact hview _ (hwhole w.table hsh)
+  · apply find_files_congr
+    intro hp
+    simp only [watch, Emission.fs, ↓reduceIte]
+    rw [find_whole_vault _ _ _ hp, hknown]
+  · apply find_files_congr
+    intro hp
+    simp only [watch, emit, Emission.fs]
+    rw [find_whole_vault _ _ _ hp, hknown]
   · intro hr
-    simp only [watch, emit, hfs]
-    exact hview _ (table_sound_mixed hsh hd hloc hr)
+    by_cases hu : x.unreadable = []
+    · apply find_files_congr
+      intro hp
+      have hx' := hx.locate_ok
+      simp only [Emission.fs, asKnown_all_readable hu] at hr hx'
+      simp only [watch, emit, Emission.fs, asKnown_all_readable hu]
+      rw [table_sound_mixed hx.known_ok hx.disk_ok hx' hr p, StrataWatch.view_find, hp]
+      rfl
+    · sorry
 
-theorem index_follows_vault : IndexFollowsVault correct StrataWatch.normalise := by
-  intro env earlier before hs s hl hstart heq htab hread hawake hd he hn
-  have hm := fun p => mirrors_watcher env earlier hs p hstart
-  simp only [heq] at hm
+theorem index_follows_vault : IndexFollowsVault correct {} := by
+  intro env earlier later s hs hl hdel before w htab hread hawake hd he hn
+  have hm := fun p => mirrors_watcher env earlier (later ++ [s]) hs p hdel
+  simp only [← List.append_assoc] at hm
   refine tracks_vault env before s hl ⟨hawake, hd, he, ?_, ?_, hn⟩
   · rw [sameFiles_iff] at htab ⊢
     intro p
-    have hp := (hm p).2 (by rw [hread]; rfl)
-    rw [find_files, hp, ← find_files, find_files_idem, htab p]
-  · rw [(hm []).1, hread]
+    rw [find_files, (hm p).2.1, ← find_files, find_files_idem, htab p]
+  · rw [(hm []).1]
+    exact hread
 
 end StrataIndex

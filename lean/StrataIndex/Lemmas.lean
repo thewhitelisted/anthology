@@ -110,6 +110,26 @@ theorem filterMap_congr_mem {α β : Type} {l : List α} {f g : α → Option β
     rw [List.filterMap_cons, List.filterMap_cons, h x List.mem_cons_self,
       ih (fun y hy => h y (List.mem_cons_of_mem _ hy))]
 
+theorem mem_ruleFiles {env : Env} {t : Table} {e : Path × Meta} (h : e ∈ ruleFiles env t) : e ∈ t := by
+  unfold ruleFiles at h
+  obtain ⟨_, _, h⟩ := List.mem_flatMap.1 h
+  exact (List.mem_filter.1 h).1
+
+theorem foldl_congr_mem {α β : Type} {l : List β} {f g : α → β → α}
+    (h : ∀ a, ∀ x ∈ l, f a x = g a x) (a : α) : l.foldl f a = l.foldl g a := by
+  induction l generalizing a with
+  | nil => rfl
+  | cons x xs ih =>
+    rw [List.foldl_cons, List.foldl_cons, h a x List.mem_cons_self]
+    exact ih (fun b y hy => h b y (List.mem_cons_of_mem _ hy)) _
+
+theorem rulesFrom_congr {cfg : Config} {env : Env} {f g : Path × Meta → Option Content} {t : Table}
+    (h : ∀ e ∈ t, f e = g e) : rulesFrom cfg env f t = rulesFrom cfg env g t := by
+  unfold rulesFrom
+  apply foldl_congr_mem
+  intro rs e he
+  rw [h e (mem_ruleFiles he)]
+
 theorem rebuild_ignores_last {env : Env} {f g : Nat → Option Content} {d : Disk}
     (h : nothingOnlineOnly env d = true) : rebuild env f d = rebuild env g d := by
   have hoff : ∀ e ∈ files (stats d), env.onlineOnly e.2 = false := by
@@ -120,22 +140,19 @@ theorem rebuild_ignores_last {env : Env} {f g : Nat → Option Content} {d : Dis
     have := List.all_eq_true.1 h _ (lookup_mem hx)
     rw [← hxs]
     simpa using this
-  unfold rebuild rebuildWith
-  have hrules : ((files (stats d)).filterMap (fun e =>
-        if ignoreFile env e.1 then
-          (if env.onlineOnly e.2 then f e.2.ino else (lookup d e.1).map (·.content)).map
-            (fun c => (e.1.dropLast, c)) else none)) =
-      ((files (stats d)).filterMap (fun e =>
-        if ignoreFile env e.1 then
-          (if env.onlineOnly e.2 then g e.2.ino else (lookup d e.1).map (·.content)).map
-            (fun c => (e.1.dropLast, c)) else none)) := by
-    apply filterMap_congr_mem
+  have hsame : ∀ e ∈ files (stats d),
+      (if env.onlineOnly e.2 then f e.2.ino else (lookup d e.1).map (·.content)) =
+        (if env.onlineOnly e.2 then g e.2.ino else (lookup d e.1).map (·.content)) := by
     intro e he
     simp only [hoff e he, Bool.false_eq_true, ↓reduceIte]
-  simp only [hrules]
+  unfold rebuild rebuildWith
+  dsimp only
+  rw [rulesFrom_congr (f := fun e => if env.onlineOnly e.2 then f e.2.ino else
+      (lookup d e.1).map (·.content)) (g := fun e => if env.onlineOnly e.2 then g e.2.ino else
+      (lookup d e.1).map (·.content)) hsame]
   apply List.map_congr_left
   intro e he
-  simp only [hoff e (List.mem_filter.1 he).1, Bool.false_eq_true, ↓reduceIte]
+  rw [hsame e (List.mem_filter.1 he).1]
 
 theorem run_append (cfg : Config) (env : Env) (steps later : List Step) :
     run cfg env (steps ++ later) = runFrom cfg env (run cfg env steps) later := by
@@ -151,11 +168,78 @@ theorem filter_all {α : Type} (l : List α) : l.filter (fun _ => true) = l :=
 theorem filter_none {α : Type} (l : List α) : l.filter (fun _ => false) = [] :=
   List.filter_eq_nil_iff.2 (by simp)
 
-theorem startup_table (env : Env) (i : Index) (t : Table) (d : Disk) (now : Nat) :
-    (stepWith correct env i ⟨.startup t [], d, now⟩).index.table = files t := by
-  simp only [stepWith, refresh, nextTable, prune, correct, blocked, files, List.any_nil,
-    Bool.false_and, Bool.and_false, Bool.not_false, Bool.and_self, Bool.false_eq_true, ↓reduceIte]
-  rw [filter_none, filter_all, List.append_nil]
+theorem startup_table (env : Env) (i : Index) (t : Table) (u : List Path) (d : Disk) (now : Nat) :
+    (stepWith correct env i ⟨.startup t u, d, now⟩).index.table = files t := by
+  simp only [stepWith, refresh, nextEntries, prune, correct, files, Bool.false_and, Bool.not_false,
+    Bool.and_self, Bool.false_eq_true, ↓reduceIte]
+  rw [filter_all]
+
+theorem find_behind {known : Table} {x : Emission} {r p : Path} {m : Meta}
+    (h : (p, m) ∈ behind known x r) : r.isPrefixOf p = true ∧ (p = r → find x.disk r = none) := by
+  unfold behind at h
+  split at h
+  · cases h
+  · rename_i o _
+    obtain ⟨e, he, hpe⟩ := List.mem_map.1 h
+    have hc := (List.mem_filter.1 (List.mem_filter.1 he).1).2
+    cases hpe
+    refine ⟨List.isPrefixOf_iff_prefix.2 ⟨_, rfl⟩, fun hp => ?_⟩
+    have hnil : e.1.drop o.length = [] := by
+      have := congrArg List.length hp
+      simp only [List.length_append] at this
+      exact List.eq_nil_of_length_eq_zero (by omega)
+    rw [List.drop_eq_nil_iff] at hnil
+    simp only [Bool.and_eq_true, Bool.or_eq_true, StrataWatch.strictUnder, decide_eq_true_eq] at hc
+    rcases hc with hs | hs
+    · omega
+    · exact Option.isNone_iff_eq_none.1 hs.2
+
+theorem find_asKnown {known : Table} {x : Emission} {p : Path} (h : concealed x p = false) :
+    find (asKnown known x) p = find x.disk p := by
+  unfold asKnown Emission.seen
+  rw [StrataWatch.find_append,
+    StrataWatch.find_filter_key (g := fun q => !concealed x q), h]
+  simp only [Bool.not_false, ↓reduceIte]
+  cases hd : find x.disk p with
+  | some m => rfl
+  | none =>
+    rw [Option.none_or, find_none_iff]
+    intro hk
+    obtain ⟨m, hm⟩ := mem_keys.1 hk
+    obtain ⟨r, hr, hb⟩ := List.mem_flatMap.1 hm
+    obtain ⟨hpre, hself⟩ := find_behind hb
+    unfold Emission.barriers at hr
+    have hru : r ∈ x.unreadable := StrataWatch.mem_dedup.1 (List.mem_filter.1 hr).1
+    unfold concealed at h
+    rw [List.any_eq_false] at h
+    have := h r hru
+    simp only [StrataWatch.strictUnder, hpre, Bool.and_true, Bool.or_eq_true, decide_eq_true_eq,
+      beq_iff_eq, hd, Option.isNone_none, not_or] at this
+    have hlen : r.length ≤ p.length := (List.isPrefixOf_iff_prefix.1 hpre).length_le
+    exact this.2 ((List.isPrefixOf_iff_prefix.1 hpre).eq_of_length (by omega))
+
+theorem find_whole_vault (sh : Table) (fs : StrataWatch.Fs) (p : Path) (hp : wanted p = true) :
+    find (StrataWatch.normalise sh fs wholeVault).shadow p = find fs.entries p := by
+  rw [StrataWatch.find_normalise_shadow]
+  split <;> rename_i hs
+  · rfl
+  · have hk : p ∈ keys fs.entries ∨ p ∈ keys sh →
+        p ∈ StrataWatch.scope StrataWatch.correct sh fs wholeVault :=
+      StrataWatch.rescan_mem_scope (r := []) (by simp [wholeVault]) rfl hp
+    rw [find_none_iff.2 (fun h => hs (hk (Or.inr h))), find_none_iff.2 (fun h => hs (hk (Or.inl h)))]
+
+theorem find_files_congr {t t' : Table} {p : Path} (h : wanted p = true → find t p = find t' p) :
+    find (files t) p = find (files t') p := by
+  rw [find_files, find_files]
+  cases hw : wanted p
+  · cases find t p <;> cases find t' p <;> simp [Option.filter, keepFile, hw]
+  · rw [h hw]
+
+theorem asKnown_all_readable {known : Table} {x : Emission} (h : x.unreadable = []) :
+    asKnown known x = x.disk := by
+  have hc : ∀ p, concealed x p = false := fun p => by simp [concealed, h]
+  simp only [asKnown, Emission.seen, Emission.barriers, hc, h, StrataWatch.dedup, Bool.not_false,
+    filter_all, List.filter_nil, List.flatMap_nil, List.append_nil]
 
 open StrataWatch in
 theorem table_sound_mixed {sh : Table} {fs : Fs} {b : Batch} (hsh : shadowWF sh = true)
@@ -229,10 +313,26 @@ theorem look_all_sound {env : Env} {unreadable : List Path} {s : Step} (es : Tab
   | nil => exact h
   | cons e es ih => exact ih _ (look_sound h)
 
+theorem descend_all_sound {env : Env} {table : Table} {unreadable : List Path} {s : Step}
+    (es : Table) (acc : Descent) (h : ∀ p ∈ acc.looked.reads, soundRead env unreadable s p) :
+    ∀ p ∈ (es.foldl (descend correct env table unreadable s) acc).looked.reads,
+      soundRead env unreadable s p := by
+  induction es generalizing acc with
+  | nil => exact h
+  | cons e es ih =>
+    apply ih
+    unfold descend
+    split
+    · exact h
+    · dsimp only
+      split
+      · exact h
+      · exact look_all_sound _ _ h
+
 theorem refresh_reads_sound {env : Env} {i : Index} {s : Step} :
     ∀ p ∈ (refresh correct env i s).reads,
       soundRead env (refresh correct env i s).index.unreadable s p := by
   unfold refresh gather
-  exact look_all_sound _ _ (look_all_sound _ _ (by simp))
+  exact look_all_sound _ _ (descend_all_sound _ _ (by simp))
 
 end StrataIndex

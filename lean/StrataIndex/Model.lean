@@ -22,6 +22,7 @@ structure Env where
   note : Name → Bool
   ignoreName : Name
   ignored : Rules → Path → Bool
+  ignoredFolder : Rules → Path → Bool
   mtime : Meta → Nat
   onlineOnly : Meta → Bool
   parse : Content → Parsed
@@ -47,6 +48,7 @@ structure Known where
   stat : Option Meta
   content : Content
   since : Nat
+  borrowed : Bool
 deriving DecidableEq, Repr
 
 abbrev Memory := List (Nat × Known)
@@ -66,13 +68,17 @@ deriving DecidableEq, Repr
 
 structure Index where
   table : Table
-  kept : List Path
+  folders : List (Path × Nat)
   unreadable : List Path
   memory : Memory
   rows : List FileRow
 deriving DecidableEq, Repr
 
 def Index.empty : Index := ⟨[], [], [], [], []⟩
+
+def folderStat (ino : Nat) : Meta := ⟨ino, .dir, 0, 0⟩
+
+def Index.saved (i : Index) : Table := i.table ++ i.folders.map (fun f => (f.1, folderStat f.2))
 
 def Index.paths (i : Index) : List Path := i.rows.map (·.path)
 
@@ -87,12 +93,23 @@ structure Report where
   stat : Option Meta
 deriving DecidableEq, Repr
 
+inductive Wrote where
+  | saved (content : Content)
+  | edited (id : Nat) (base content : Content) (edit : StrataAgenda.Edit)
+  | stopped (id : Nat) (base : Content)
+deriving DecidableEq, Repr
+
 structure Written where
   path : Path
-  content : Content
+  what : Wrote
   since : Nat
-  ticket : Option (Nat × StrataAgenda.Edit)
 deriving DecidableEq, Repr
+
+def Written.content (w : Written) : Content :=
+  match w.what with
+  | .saved c => c
+  | .edited _ _ c _ => c
+  | .stopped _ base => base
 
 inductive Msg where
   | startup (table : Table) (unreadable : List Path)
@@ -118,8 +135,14 @@ inductive Carry where
   | inodeThenPath
   | inodeOnly
   | pathOnly
-  | evenIfMoved
   | whileInPlace
+deriving DecidableEq, Repr
+
+inductive TakeOver where
+  | careful
+  | evenIfOldRemains
+  | evenIfNewWasHere
+  | alwaysCareful
 deriving DecidableEq, Repr
 
 inductive Among where
@@ -139,6 +162,12 @@ inductive Relink where
   | everything
 deriving DecidableEq, Repr
 
+inductive RuleSkip where
+  | ignoredFolder
+  | ignoredFile
+  | nothing
+deriving DecidableEq, Repr
+
 inductive Feed where
   | changed
   | touched
@@ -152,11 +181,12 @@ structure Config where
   onlineOnlyIsGone : Bool := false
   unreadableIsGone : Bool := false
   missingIsGone : Bool := false
-  startupKeeps : Bool := true
-  keptForever : Bool := false
+  dropsFolders : Bool := false
   unreadableSticks : Bool := false
   carry : Carry := .inodeThenPath
   newestWins : Bool := true
+  takeOver : TakeOver := .careful
+  evictedKeepsBorrowed : Bool := false
   forgetsUnindexed : Bool := false
   racyClean : Bool := true
   doubtSticks : Bool := true
@@ -166,6 +196,7 @@ structure Config where
   trustsView : Bool := false
   readsOnlineOnly : Bool := false
   rulesLastKnown : Bool := true
+  ruleSkip : RuleSkip := .ignoredFolder
   ignoreWidens : Bool := true
   dropsIneligible : Bool := true
   nameOnlyAsEmpty : Bool := false
@@ -176,6 +207,8 @@ structure Config where
   rewritesTouched : Bool := false
   feed : Feed := .changed
   ownIsExternal : Bool := false
+  baseIsHeld : Bool := false
+  stoppedIsSilent : Bool := false
   rootLostClears : Bool := false
 deriving DecidableEq, Repr
 
@@ -209,31 +242,26 @@ def subjects (rs : List Report) : List Path :=
   rs.flatMap (fun r =>
     [StrataWatch.preSubject r.event, StrataWatch.postSubject r.event].filterMap id)
 
-def followWith (cfg : Config) (t : Table) (rs : List Report) (view : Disk) : Table :=
+def foldersIn (t : Table) : List (Path × Nat) :=
+  (StrataWatch.dedup (keys t)).filterMap (fun p =>
+    (find t p).bind (fun m => if wanted p && decide (m.kind = .dir) then some (p, m.ino) else none))
+
+def follow (cfg : Config) (t : Table) (rs : List Report) (view : Disk) : Table :=
   if cfg.followsDisk then
-    filesWith cfg ((subjects rs).filterMap (fun p => (lookup view p).map (fun e => (p, e.stat))) ++
-      t.filter (fun e => !(subjects rs).contains e.1))
-  else filesWith cfg (arrivals rs ++ t.filter (fun e => !leaves rs e.1))
+    (subjects rs).filterMap (fun p => (lookup view p).map (fun e => (p, e.stat))) ++
+      t.filter (fun e => !(subjects rs).contains e.1)
+  else arrivals rs ++ t.filter (fun e => !leaves rs e.1)
 
 def ownReports (cfg : Config) (rs : List Report) : Option Written → List Report
   | some w => if cfg.ownLinks then rs else rs.filter (fun r => about r w.path)
   | none => rs
 
-def nextTable (cfg : Config) (i : Index) (s : Step) : Table × List Path :=
+def nextEntries (cfg : Config) (i : Index) (s : Step) : Table :=
   match s.msg with
-  | .startup t u =>
-    let fresh := filesWith cfg (if cfg.followsDisk then stats s.view else t)
-    let held := i.table.filter (fun e =>
-      cfg.startupKeeps && blocked u e.1 && (find fresh e.1).isNone)
-    (fresh ++ held, keys held)
-  | .batch rs _ u =>
-    (followWith cfg (i.table.filter (fun e =>
-        cfg.keptForever || !i.kept.contains e.1 || blocked u e.1)) rs s.view,
-      i.kept.filter (fun p => blocked u p && !(keys (arrivals rs)).contains p))
-  | .own rs w =>
-    (followWith cfg i.table (ownReports cfg rs w) s.view,
-      i.kept.filter (fun p => !(keys (arrivals rs)).contains p))
-  | _ => (i.table, i.kept)
+  | .startup t _ => if cfg.followsDisk then stats s.view else t
+  | .batch rs _ _ => follow cfg i.saved rs s.view
+  | .own rs w => follow cfg i.saved (ownReports cfg rs w) s.view
+  | _ => i.saved
 
 def nextUnreadable (cfg : Config) (i : Index) : Msg → List Path
   | .startup _ u => u
@@ -257,30 +285,49 @@ def newest (cfg : Config) : List (Path × Known) → Option (Path × Known)
           ((!cfg.newestWins || x.2.since == y.2.since) && decide (x.1 ≤ y.1)) then some x
       else some y
 
-def inheritedWith (cfg : Config) (old new : Table) (mem : Memory) (ino : Nat) : Option Known :=
+def onlineOnlyIn (env : Env) (t : Table) (ino : Nat) : Bool :=
+  t.any (fun e => e.2.ino == ino && env.onlineOnly e.2)
+
+def ownKnown (cfg : Config) (env : Env) (new : Table) (mem : Memory) (ino : Nat) : Option Known :=
+  (knownOf mem ino).filter (fun k =>
+    !(k.borrowed && onlineOnlyIn env new ino && !cfg.evictedKeepsBorrowed))
+
+def handedOver (cfg : Config) (env : Env) (old new : Table) (mem : Memory) (o ino : Nat) :
+    Option Known :=
+  if o = ino then ownKnown cfg env new mem ino
+  else (knownOf mem o).bind (fun k =>
+    let online := onlineOnlyIn env new ino
+    let refused := match cfg.takeOver with
+      | .careful => online && (k.borrowed || holds new o || holds old ino)
+      | .evenIfOldRemains => online && (k.borrowed || holds old ino)
+      | .evenIfNewWasHere => online && (k.borrowed || holds new o)
+      | .alwaysCareful => k.borrowed || holds new o || holds old ino
+    if refused then none
+    else some { k with stat := none, borrowed := k.borrowed || holds new o || holds old ino })
+
+def inheritedWith (cfg : Config) (env : Env) (old new : Table) (mem : Memory) (ino : Nat) :
+    Option Known :=
   (newest cfg (new.filterMap (fun e =>
     if e.2.ino != ino then none
     else (inoAt old e.1).bind (fun o =>
-      if holds new o && cfg.carry == .inodeThenPath then none
-      else (knownOf mem o).map (fun k =>
-        (e.1, if o = ino then k else { k with stat := none })))))).map (·.2)
+      (handedOver cfg env old new mem o ino).map (fun k => (e.1, k)))))).map (·.2)
 
 def movedAway (old new : Table) (ino : Nat) : Bool :=
   new.any (fun e => e.2.ino == ino && inoAt old e.1 != some ino)
 
-def carriedWith (cfg : Config) (old new : Table) (mem : Memory) (ino : Nat) : Option Known :=
+def carriedWith (cfg : Config) (env : Env) (old new : Table) (mem : Memory) (ino : Nat) :
+    Option Known :=
   match cfg.carry with
-  | .inodeThenPath => (knownOf mem ino).or (inheritedWith cfg old new mem ino)
-  | .evenIfMoved => (knownOf mem ino).or (inheritedWith cfg old new mem ino)
-  | .inodeOnly => knownOf mem ino
-  | .pathOnly => inheritedWith cfg old new mem ino
+  | .inodeThenPath => (ownKnown cfg env new mem ino).or (inheritedWith cfg env old new mem ino)
+  | .inodeOnly => ownKnown cfg env new mem ino
+  | .pathOnly => inheritedWith cfg env old new mem ino
   | .whileInPlace =>
-    ((knownOf mem ino).filter (fun k => k.stat.isSome || !movedAway old new ino)).or
-      (inheritedWith correct old new mem ino)
+    ((ownKnown cfg env new mem ino).filter (fun k => k.stat.isSome || !movedAway old new ino)).or
+      (inheritedWith correct env old new mem ino)
 
-def carryAll (cfg : Config) (old new : Table) (mem : Memory) : Memory :=
+def carryAll (cfg : Config) (env : Env) (old new : Table) (mem : Memory) : Memory :=
   (StrataWatch.dedupNat (new.map (·.2.ino))).filterMap (fun n =>
-    (carriedWith cfg old new mem n).map (fun k => (n, k)))
+    (carriedWith cfg env old new mem n).map (fun k => (n, k)))
 
 def under (env : Env) (root p : Path) : Bool := (env.foldPath root).isPrefixOf (env.foldPath p)
 
@@ -306,9 +353,10 @@ def doubtNamed (cfg : Config) (env : Env) (msg : Msg) (new : Table) (mem : Memor
 
 def recordWritten (cfg : Config) (env : Env) (new : Table) (mem : Memory) : Msg → Memory
   | .own _ (some w) =>
-    match find new w.path with
-    | some m => learn mem m.ino (unlessRacy cfg env ⟨some m, w.content, w.since⟩)
-    | none => mem
+    match find new w.path, w.what, cfg.stoppedIsSilent with
+    | none, _, _ => mem
+    | some _, .stopped _ _, true => mem
+    | some m, _, _ => learn mem m.ino (unlessRacy cfg env ⟨some m, w.content, w.since, false⟩)
   | _ => mem
 
 def fits (cfg : Config) (mem : Memory) (m : Meta) : Bool :=
@@ -330,7 +378,7 @@ def look (cfg : Config) (env : Env) (unreadable : List Path) (s : Step) (acc : L
     | none => acc
     | some f =>
       if f.stat = e.2 || cfg.trustsView then
-        ⟨learn acc.memory e.2.ino ⟨some e.2, f.content, s.now⟩, acc.reads ++ [e.1]⟩
+        ⟨learn acc.memory e.2.ino ⟨some e.2, f.content, s.now, false⟩, acc.reads ++ [e.1]⟩
       else acc
 
 def inTheOpen (env : Env) (p : Path) : Bool := p.all (fun n => !env.hidden n)
@@ -340,19 +388,41 @@ def visible (env : Env) (p : Path) : Bool := wanted p && inTheOpen env p
 def ignoreFile (env : Env) (p : Path) : Bool :=
   p.getLast? == some env.ignoreName && inTheOpen env p.dropLast
 
+def deepest (t : Table) : Nat := t.foldl (fun n e => max n e.1.length) 0
+
+def ruleFiles (env : Env) (t : Table) : Table :=
+  (List.range (deepest t + 1)).flatMap (fun n =>
+    t.filter (fun e => ignoreFile env e.1 && e.1.length == n))
+
+def counts (cfg : Config) (env : Env) (rs : Rules) (p : Path) : Bool :=
+  match cfg.ruleSkip with
+  | .ignoredFolder => !env.ignoredFolder rs p.dropLast
+  | .ignoredFile => !env.ignored rs p
+  | .nothing => true
+
+def addRule (rs : Rules) (p : Path) (c : Option Content) : Rules :=
+  rs ++ (c.map (fun x => (p.dropLast, x))).toList
+
+def rulesFrom (cfg : Config) (env : Env) (contentOf : Path × Meta → Option Content) (t : Table) :
+    Rules :=
+  (ruleFiles env t).foldl (fun rs e =>
+    if counts cfg env rs e.1 then addRule rs e.1 (contentOf e) else rs) []
+
+def ruleContent (cfg : Config) (env : Env) (mem : Memory) (unreadable : List Path)
+    (e : Path × Meta) : Option Content :=
+  if cfg.rulesLastKnown || (fits cfg mem e.2 && !env.onlineOnly e.2 && !blocked unreadable e.1) then
+    (knownOf mem e.2.ino).map (·.content)
+  else none
+
 def rulesWith (cfg : Config) (env : Env) (t : Table) (mem : Memory) (unreadable : List Path) :
     Rules :=
-  t.filterMap (fun e =>
-    if ignoreFile env e.1 && (cfg.rulesLastKnown ||
-        (fits cfg mem e.2 && !env.onlineOnly e.2 && !blocked unreadable e.1)) then
-      (knownOf mem e.2.ino).map (fun k => (e.1.dropLast, k.content))
-    else none)
+  rulesFrom cfg env (ruleContent cfg env mem unreadable) t
 
 def eligible (env : Env) (rs : Rules) (p : Path) : Bool :=
   visible env p && p.getLast?.any env.note && !env.ignored rs p
 
-def forRules (env : Env) (t : Table) (m : Meta) : Bool :=
-  t.any (fun f => ignoreFile env f.1 && f.2.ino == m.ino)
+def forRules (cfg : Config) (env : Env) (t : Table) (rs : Rules) (m : Meta) : Bool :=
+  t.any (fun f => ignoreFile env f.1 && counts cfg env rs f.1 && f.2.ino == m.ino)
 
 def visibleFiles (env : Env) (t : Table) : List Path := (keys t).filter (visible env)
 
@@ -364,6 +434,20 @@ def restoreDoubted (cfg : Config) (before after : Memory) : Memory :=
       if e.2.stat.isNone && k.content = e.2.content then (e.1, { e.2 with stat := k.stat }) else e
     | none => e)
 
+structure Descent where
+  looked : Looked
+  rules : Rules
+  tried : List Nat
+
+def descend (cfg : Config) (env : Env) (table : Table) (unreadable : List Path) (s : Step)
+    (acc : Descent) (e : Path × Meta) : Descent :=
+  if !counts cfg env acc.rules e.1 then acc
+  else
+    let looked := if acc.tried.contains e.2.ino then acc.looked
+      else (table.filter (fun f => f.2.ino == e.2.ino)).foldl (look cfg env unreadable s) acc.looked
+    ⟨looked, addRule acc.rules e.1 (ruleContent cfg env looked.memory unreadable e),
+      e.2.ino :: acc.tried⟩
+
 structure Gathered where
   memory : Memory
   rules : Rules
@@ -371,16 +455,16 @@ structure Gathered where
 
 def gather (cfg : Config) (env : Env) (i : Index) (table : Table) (unreadable : List Path)
     (s : Step) : Gathered :=
-  let carried := carryAll cfg i.table table i.memory
+  let carried := carryAll cfg env i.table table i.memory
   let start := recordWritten cfg env table (doubtNamed cfg env s.msg table carried) s.msg
-  let first := (table.filter (fun e => forRules env table e.2)).foldl (look cfg env unreadable s)
-    ⟨start, []⟩
-  let rs := rulesWith cfg env table first.memory unreadable
-  let last := (table.filter (fun e => !forRules env table e.2 && eligible env rs e.1)).foldl
-    (look cfg env unreadable s) first
+  let first := (ruleFiles env table).foldl (descend cfg env table unreadable s) ⟨⟨start, []⟩, [], []⟩
+  let last := (table.filter (fun e =>
+      !forRules cfg env table first.rules e.2 && eligible env first.rules e.1)).foldl
+    (look cfg env unreadable s) first.looked
   let memory := restoreDoubted cfg carried last.memory
   { memory := if cfg.forgetsUnindexed then memory.filter (fun k => table.any (fun e =>
-        e.2.ino == k.1 && (forRules env table e.2 || eligible env rs e.1))) else memory
+        e.2.ino == k.1 && (forRules cfg env table first.rules e.2 || eligible env first.rules e.1)))
+      else memory
     rules := rulesWith cfg env table memory unreadable
     reads := last.reads }
 
@@ -500,15 +584,18 @@ def rowsWritten (ws : List Write) : List Path :=
 inductive Change where
   | external (path : Path) (tasks : List Task)
   | ours (path : Path) (tasks : List Task) (id : Nat) (edit : StrataAgenda.Edit)
+  | failed (path : Path) (id : Nat)
 deriving DecidableEq, Repr
 
 def Change.path : Change → Path
   | .external p _ => p
   | .ours p _ _ _ => p
+  | .failed p _ => p
 
 def Change.op (env : Env) : Change → StrataAgenda.Op
   | .external p ts => .file (env.pathId p) ts
   | .ours p ts k e => .resolve k (.ok (env.pathId p) ts e)
+  | .failed _ k => .resolve k .fail
 
 def tasksOf (env : Env) (p : Path) (c : Option Content) : List Task :=
   ((c.map (fun x => (env.parse x).tasks)).getD []).map
@@ -522,20 +609,21 @@ def Index.tasks (env : Env) (i : Index) : List Task :=
 
 structure WriteBack where
   path : Path
-  content : Content
   id : Nat
-  edit : StrataAgenda.Edit
+  base : Content
+  content : Content
+  edit : Option StrataAgenda.Edit
 deriving DecidableEq, Repr
 
 def writeBackWith (cfg : Config) : Msg → Option WriteBack
   | .own _ (some w) =>
-    if cfg.ownIsExternal then none else w.ticket.map (fun t => ⟨w.path, w.content, t.1, t.2⟩)
+    match w.what with
+    | .saved _ => none
+    | .edited k b c e => if cfg.ownIsExternal then none else some ⟨w.path, k, b, c, some e⟩
+    | .stopped k b => some ⟨w.path, k, b, b, none⟩
   | _ => none
 
-def shownBefore (b : Option WriteBack) (i j : Index) (p : Path) : Option Content :=
-  match b with
-  | some b => if b.path = p then (j.rowAt p).map (fun _ => b.content) else i.contentAt p
-  | none => i.contentAt p
+def shownAs (i : Index) (p : Path) (c : Content) : Option Content := (i.rowAt p).map (fun _ => c)
 
 structure Out where
   index : Index
@@ -546,21 +634,36 @@ deriving DecidableEq, Repr
 
 def quiet (i : Index) : Out := ⟨i, [], [], []⟩
 
+def outside (env : Env) (p : Path) (old new : Option Content) : List Change :=
+  if old = new then [] else [.external p (tasksOf env p new)]
+
+def resultOf (env : Env) (j : Index) (b : WriteBack) : Change :=
+  match b.edit with
+  | some e => .ours b.path (tasksOf env b.path (shownAs j b.path b.content)) b.id e
+  | none => .failed b.path b.id
+
+def feedBack (cfg : Config) (env : Env) (i j : Index) (b : WriteBack) : List Change :=
+  let base := if cfg.baseIsHeld || (cfg.stoppedIsSilent && b.edit.isNone) then i.contentAt b.path
+    else shownAs j b.path b.base
+  let after := if b.edit.isNone then base else shownAs j b.path b.content
+  outside env b.path (i.contentAt b.path) base ++ [resultOf env j b] ++
+    outside env b.path after (j.contentAt b.path)
+
 def feedWith (cfg : Config) (env : Env) (msg : Msg) (scope : List Path) (i j : Index) :
     List Change :=
   let back := writeBackWith cfg msg
-  let external := (StrataWatch.dedup (scope ++ back.toList.map (·.path))).filter (fun p =>
-    match cfg.feed with
-    | .changed => shownBefore back i j p != j.contentAt p
-    | .touched => true
-    | .presentOnly => shownBefore back i j p != j.contentAt p && (j.rowAt p).isSome)
-  back.toList.map (fun b =>
-      .ours b.path (tasksOf env b.path (shownBefore back i j b.path)) b.id b.edit) ++
-    external.map (fun p => .external p (j.tasksAt env p))
+  back.toList.flatMap (feedBack cfg env i j) ++
+    (scope.filter (fun p => !back.any (fun b => b.path == p))).flatMap (fun p =>
+      match cfg.feed with
+      | .changed => outside env p (i.contentAt p) (j.contentAt p)
+      | .touched => [.external p (j.tasksAt env p)]
+      | .presentOnly => if (j.rowAt p).isSome then outside env p (i.contentAt p) (j.contentAt p)
+        else [])
 
 def refresh (cfg : Config) (env : Env) (i : Index) (s : Step) : Out :=
   let unreadable := nextUnreadable cfg i s.msg
-  let table := prune cfg env unreadable s.view (nextTable cfg i s).1
+  let entries := nextEntries cfg i s
+  let table := prune cfg env unreadable s.view (filesWith cfg entries)
   let got := gather cfg env i table unreadable s
   let before := i.state cfg env
   let after : State := ⟨table, unreadable, got.memory, got.rules⟩
@@ -577,7 +680,8 @@ def refresh (cfg : Config) (env : Env) (i : Index) (s : Step) : Out :=
     (linkWrites cfg env was now moved)
   let writes := rowPart ++ linkPart
   let index : Index :=
-    ⟨table, (nextTable cfg i s).2, unreadable, got.memory, writes.foldl applyWrite i.rows⟩
+    ⟨table, if cfg.dropsFolders then [] else foldersIn entries, unreadable, got.memory,
+      writes.foldl applyWrite i.rows⟩
   ⟨index, got.reads, writes, feedWith cfg env s.msg scope i index⟩
 
 def stepWith (cfg : Config) (env : Env) (i : Index) (s : Step) : Out :=
@@ -596,8 +700,7 @@ def rebuildWith (cfg : Config) (env : Env) (last : Nat → Option Content) (d : 
   let t := files (stats d)
   let contentOf (e : Path × Meta) : Option Content :=
     if env.onlineOnly e.2 then last e.2.ino else (lookup d e.1).map (·.content)
-  let rs : Rules := t.filterMap (fun e =>
-    if ignoreFile env e.1 then (contentOf e).map (fun c => (e.1.dropLast, c)) else none)
+  let rs := rulesFrom cfg env contentOf t
   let listed := t.filter (fun e => eligible env rs e.1)
   let ts : Targets := ⟨visibleFiles env t, keys listed⟩
   listed.map (fun e => linked cfg env ts ⟨e.1, contentOf e, env.onlineOnly e.2, []⟩)
@@ -610,72 +713,103 @@ structure Emission where
   batch : StrataWatch.Batch
   unreadable : List Path
 
+def concealed (x : Emission) (p : Path) : Bool :=
+  x.unreadable.any (fun r => StrataWatch.strictUnder r p || (r == p && (find x.disk p).isNone))
+
+def Emission.seen (x : Emission) : Table := x.disk.filter (fun e => !concealed x e.1)
+
+def Emission.barriers (x : Emission) : List Path :=
+  (StrataWatch.dedup x.unreadable).filter (fun r =>
+    !x.unreadable.any (fun q => StrataWatch.strictUnder q r))
+
+def folderAt (t : Table) (ino : Nat) : Option Path :=
+  (t.find? (fun e => decide (e.2.kind = .dir) && e.2.ino == ino)).map (·.1)
+
+def folderFrom (known : Table) (x : Emission) (r : Path) (ino : Nat) : Option Path :=
+  match folderAt known ino with
+  | some o => some o
+  | none => if (inoAt known r).any (holds x.seen) then none else some r
+
+def cameFrom (known : Table) (x : Emission) (r : Path) : Option Path :=
+  match find x.disk r, find x.disk r.dropLast with
+  | some m, _ => folderFrom known x r m.ino
+  | none, some m => (folderFrom known x r.dropLast m.ino).map (· ++ r.drop (r.length - 1))
+  | none, none => some r
+
+def behind (known : Table) (x : Emission) (r : Path) : Table :=
+  match cameFrom known x r with
+  | none => []
+  | some o =>
+    let within := known.filter (fun e =>
+      StrataWatch.strictUnder o e.1 || (o == e.1 && (find x.disk r).isNone))
+    let left := within.filter (fun g => decide (g.2.kind = .dir) && holds x.seen g.2.ino)
+    (within.filter (fun e => !left.any (fun g => g.1.isPrefixOf e.1))).map (fun e =>
+      (r ++ e.1.drop o.length, e.2))
+
+def asKnown (known : Table) (x : Emission) : Table :=
+  x.seen ++ x.barriers.flatMap (behind known x)
+
+def asKnownInPlace (known : Table) (x : Emission) : Table :=
+  x.seen ++ known.filter (fun e => concealed x e.1)
+
+structure Watcher where
+  normalise : StrataWatch.Normaliser := StrataWatch.normalise
+  asKnown : Table → Emission → Table := StrataIndex.asKnown
+  startsFromSaved : Bool := true
+
+def Emission.fs (W : Watcher) (env : Env) (known : Table) (x : Emission) : StrataWatch.Fs :=
+  ⟨W.asKnown known x, x.locate, env.fold⟩
+
 structure Watch where
   table : Table
   unreadable : List Path
 deriving DecidableEq, Repr
 
-def Watch.empty : Watch := ⟨[], []⟩
+def Index.watch (i : Index) : Watch := ⟨i.saved, i.unreadable⟩
 
 inductive Happening where
   | started (x : Emission)
   | settled (x : Emission)
   | resumed (x : Emission)
   | wrote (after : Table) (written : Option Written)
-  | idle
   | lost
-
-structure Handled where
-  what : Happening
-  view : Disk
-  now : Nat
-
-def masked (w : Watch) (x : Emission) : Table :=
-  x.disk.filter (fun e => !blocked x.unreadable e.1) ++
-    w.table.filter (fun e => blocked x.unreadable e.1)
-
-def Emission.fs (env : Env) (w : Watch) (x : Emission) : StrataWatch.Fs :=
-  ⟨masked w x, x.locate, env.fold⟩
 
 def report (t : Table) (e : Event) : Report :=
   ⟨e, (StrataWatch.postSubject e).bind (find t)⟩
 
 def reportsBetween (before after : Table) : List Report :=
-  (StrataWatch.dedup (keys (files before) ++ keys (files after))).filterMap (fun p =>
-    match find (files before) p, find (files after) p with
-    | some _, none => some ⟨.removed p .file, none⟩
-    | none, some m => some ⟨.created p .file, some m⟩
-    | some o, some m => if o = m then none else some ⟨.changed p .file, some m⟩
+  ((StrataWatch.dedup (keys before ++ keys after)).filter wanted).filterMap (fun p =>
+    match find before p, find after p with
+    | some o, none => some ⟨.removed p o.kind, none⟩
+    | none, some m => some ⟨.created p m.kind, some m⟩
+    | some o, some m => if o = m then none else some ⟨.changed p m.kind, some m⟩
     | none, none => none)
 
 def wholeVault : StrataWatch.Batch := ⟨[], [[]]⟩
 
-def emit (N : StrataWatch.Normaliser) (env : Env) (w : Watch) (x : Emission)
-    (b : StrataWatch.Batch) : Watch × Option Msg :=
-  let out := N w.table (x.fs env w) b
+def emit (W : Watcher) (env : Env) (w : Watch) (x : Emission) (b : StrataWatch.Batch) :
+    Watch × Option Msg :=
+  let out := W.normalise w.table (x.fs W env w.table) b
   let reports := out.events.map (report out.shadow)
   (⟨out.shadow, x.unreadable⟩,
     if reports.isEmpty && out.rescanned.isEmpty && x.unreadable = w.unreadable then none
     else some (.batch reports out.rescanned x.unreadable))
 
-def watch (N : StrataWatch.Normaliser) (env : Env) (w : Watch) : Happening → Watch × Option Msg
+def watch (W : Watcher) (env : Env) (w : Watch) : Happening → Watch × Option Msg
   | .started x =>
-    let out := N [] (x.fs env .empty) wholeVault
+    let out := W.normalise [] (x.fs W env (if W.startsFromSaved then w.table else [])) wholeVault
     (⟨out.shadow, x.unreadable⟩, some (.startup out.shadow x.unreadable))
-  | .settled x => emit N env w x x.batch
-  | .resumed x => emit N env w x wholeVault
+  | .settled x => emit W env w x x.batch
+  | .resumed x => emit W env w x wholeVault
   | .wrote after written =>
     ({ w with table := after }, some (.own (reportsBetween w.table after) written))
-  | .idle => (w, some .tick)
   | .lost => (w, some .rootLost)
 
-def watched (N : StrataWatch.Normaliser) (env : Env) (w : Watch) (hs : List Handled) : Watch :=
-  hs.foldl (fun w h => (watch N env w h.what).1) w
+def watched (W : Watcher) (env : Env) (w : Watch) (hs : List Happening) : Watch :=
+  hs.foldl (fun w h => (watch W env w h).1) w
 
-def stepsOf (N : StrataWatch.Normaliser) (env : Env) : Watch → List Handled → List Step
+def messages (W : Watcher) (env : Env) : Watch → List Happening → List Msg
   | _, [] => []
-  | w, h :: rest =>
-    (((watch N env w h.what).2.map (fun m => ⟨m, h.view, h.now⟩)).toList : List Step) ++
-      stepsOf N env (watch N env w h.what).1 rest
+  | w, h :: rest => (watch W env w h).2.toList ++ messages W env (watch W env w h).1 rest
 
 end StrataIndex

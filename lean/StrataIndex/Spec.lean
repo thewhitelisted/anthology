@@ -13,6 +13,12 @@ structure Laws (env : Env) : Prop where
   ignore_by_folder : ∀ (rs rs' : Rules) (p : Path),
     (∀ d c, StrataWatch.strictUnder d p = true → ((d, c) ∈ rs ↔ (d, c) ∈ rs')) →
     env.ignored rs p = env.ignored rs' p
+  folder_by_folder : ∀ (rs rs' : Rules) (p : Path),
+    (∀ d c, StrataWatch.strictUnder d p = true → ((d, c) ∈ rs ↔ (d, c) ∈ rs')) →
+    env.ignoredFolder rs p = env.ignoredFolder rs' p
+  ignored_folder_hides : ∀ (rs : Rules) (d p : Path),
+    env.ignoredFolder rs d = true → StrataWatch.strictUnder d p = true →
+    env.ignored rs p = true ∧ env.ignoredFolder rs p = true
   offsets_distinct : ∀ c, ((env.parse c).tasks.map (·.loc.offset)).Nodup
   pathId_injective : ∀ p q, env.pathId p = env.pathId q → p = q
 
@@ -24,6 +30,11 @@ def Index.eligible (env : Env) (i : Index) (p : Path) : Bool :=
   StrataIndex.eligible env (i.rules env) p
 
 def contentOf (i : Index) (ino : Nat) : Option Content := (knownOf i.memory ino).map (·.content)
+
+def borrowedBy (i : Index) (ino : Nat) : Bool := (knownOf i.memory ino).any (·.borrowed)
+
+def Index.folderInoAt (i : Index) (p : Path) : Option Nat :=
+  (i.folders.find? (fun f => f.1 == p)).map (·.2)
 
 def sameFiles (t t' : Table) : Bool :=
   (keys (files t) ++ keys (files t')).all (fun p => find (files t) p == find (files t') p)
@@ -62,31 +73,44 @@ def moments (cfg : Config) (env : Env) : Index → List Step → List Moment
     ⟨(stepWith cfg env i s).index.table, learnedIn s (stepWith cfg env i s)⟩ ::
       moments cfg env (stepWith cfg env i s).index rest
 
-def latest (xs : List (Path × Nat × Content)) : Option (Nat × Content) :=
-  (xs.find? (fun x => xs.all (fun y =>
-    decide (y.2.1 < x.2.1) || (y.2.1 == x.2.1 && decide (x.1 ≤ y.1))))).map (·.2)
+structure Recalled where
+  since : Nat
+  content : Content
+  borrowed : Bool
+deriving DecidableEq, Repr
 
-def remembered : List Moment → Nat → Option (Nat × Content)
+def latest (xs : List (Path × Recalled)) : Option Recalled :=
+  (xs.find? (fun x => xs.all (fun y =>
+    decide (y.2.since < x.2.since) || (y.2.since == x.2.since && decide (x.1 ≤ y.1))))).map (·.2)
+
+def remembered (env : Env) : List Moment → Nat → Option Recalled
   | [], _ => none
   | m :: earlier, n =>
+    let before := (earlier.head?.map (·.table)).getD []
+    let allowed (r : Recalled) : Bool := !r.borrowed || !onlineOnlyIn env m.table n
     if !holds m.table n then none
     else
       match m.learned.reverse.find? (fun l => l.stat.ino == n) with
-      | some l => some (l.since, l.content)
-      | none => (remembered earlier n).or (latest (m.table.filterMap (fun e =>
-          if e.2.ino != n then none
-          else (inoAt ((earlier.head?.map (·.table)).getD []) e.1).bind (fun o =>
-            if holds m.table o then none else (remembered earlier o).map (fun x => (e.1, x))))))
+      | some l => some ⟨l.since, l.content, false⟩
+      | none => ((remembered env earlier n).filter allowed).or
+          (latest (m.table.filterMap (fun e =>
+            if e.2.ino != n then none
+            else (inoAt before e.1).bind (fun o =>
+              if o = n then none
+              else (((remembered env earlier o).map (fun r =>
+                { r with borrowed := r.borrowed || holds m.table o || holds before n })).filter
+                  allowed).map (fun r => (e.1, r))))))
 
 def lastKnown (cfg : Config) (env : Env) (steps : List Step) (ino : Nat) : Option Content :=
-  (remembered (moments cfg env .empty steps).reverse ino).map (·.2)
+  (remembered env (moments cfg env .empty steps).reverse ino).map (·.content)
 
 def sightsOf (env : Env) (now : Nat) (d : Disk) : List Sight :=
   d.filterMap (fun e => if e.2.stat.kind = .file && !env.onlineOnly e.2.stat then
     some ⟨now, e.2.stat, e.2.content⟩ else none)
 
 def sightsIn (env : Env) (s : Step) (j : Index) : List Sight :=
-  ownSight j s.msg ++ sightsOf env s.now s.view
+  (ownSight j s.msg).filter (fun x => decide (env.mtime x.stat < x.since)) ++
+    sightsOf env s.now s.view
 
 def sights (cfg : Config) (env : Env) : Index → List Step → List Sight
   | _, [] => []
@@ -134,7 +158,8 @@ structure CaughtUp (cfg : Config) (env : Env) (steps : List Step) (s : Step) : P
   no_silent_edits : noSilentEdits cfg env steps s = true
 
 def mustKnow (env : Env) (j : Index) (e : Path × Meta) : Bool :=
-  (forRules env j.table e.2 || j.eligible env e.1) && !env.onlineOnly e.2 && !blocked j.unreadable e.1
+  (forRules correct env j.table (j.rules env) e.2 || j.eligible env e.1) && !env.onlineOnly e.2 &&
+    !blocked j.unreadable e.1
 
 def SameRows (i : Index) (rows : List FileRow) : Prop := ∀ p, i.rowAt p = rowIn rows p
 
@@ -172,7 +197,8 @@ def ReadableFileIsCurrent (cfg : Config) : Prop :=
     noSilentEdit cfg env steps s e = true →
     find (run cfg env (steps ++ [s])).table p = some e.stat → lookup s.view p = some e →
     (∀ f ∈ s.view, f.2.stat = e.stat → f.2.content = e.content) →
-    (∀ f ∈ (run cfg env (steps ++ [s])).table, f.2.ino = e.stat.ino → f.2 = e.stat) →
+    (∀ f ∈ (run cfg env (steps ++ [s])).table, f.2.ino = e.stat.ino →
+      f.2 = e.stat ∨ blocked (run cfg env (steps ++ [s])).unreadable f.1 = true) →
     env.onlineOnly e.stat = false → blocked (run cfg env (steps ++ [s])).unreadable p = false →
     (run cfg env (steps ++ [s])).eligible env p = true →
     ∃ r, (run cfg env (steps ++ [s])).rowAt p = some r ∧ r.content = some e.content ∧ r.stale = false
@@ -214,57 +240,76 @@ def KnownContentFollowsFile (cfg : Config) : Prop :=
   ∀ (env : Env) (steps later : List Step) (ino : Nat) (c : Content), Laws env →
     contentOf (run cfg env steps) ino = some c →
     (∀ m ∈ moments cfg env (run cfg env steps) later,
-      holds m.table ino = true ∧ ∀ l ∈ m.learned, l.stat.ino ≠ ino) →
+      holds m.table ino = true ∧ (∀ l ∈ m.learned, l.stat.ino ≠ ino) ∧
+        (borrowedBy (run cfg env steps) ino = false ∨ onlineOnlyIn env m.table ino = false)) →
     ∀ p r, inoAt (run cfg env (steps ++ later)).table p = some ino →
       (run cfg env (steps ++ later)).rowAt p = some r → r.content = some c
 
+def bringsNothing (env : Env) (i j : Index) (ino : Nat) : Bool :=
+  (contentOf i ino).isNone || (borrowedBy i ino && onlineOnlyIn env j.table ino)
+
+def mayTakeOver (env : Env) (i j : Index) (old ino : Nat) : Bool :=
+  old != ino && (!onlineOnlyIn env j.table ino ||
+    (!holds j.table old && !holds i.table ino && !borrowedBy i old))
+
 def ReplacementInherits (cfg : Config) : Prop :=
   ∀ (env : Env) (steps : List Step) (s : Step) (q : Path) (old ino : Nat) (c : Content),
-    inoAt (run cfg env steps).table q = some old → contentOf (run cfg env steps) old = some c →
-    inoAt (run cfg env (steps ++ [s])).table q = some ino →
-    (∀ e ∈ (run cfg env (steps ++ [s])).table, e.2.ino = ino → e.1 = q) →
-    holds (run cfg env (steps ++ [s])).table old = false →
-    contentOf (run cfg env steps) ino = none →
-    learns s (stepWith cfg env (run cfg env steps) s) ino = false →
-    contentOf (run cfg env (steps ++ [s])) ino = some c
+    let i := run cfg env steps
+    let j := run cfg env (steps ++ [s])
+    inoAt i.table q = some old → contentOf i old = some c → inoAt j.table q = some ino →
+    (∀ e ∈ j.table, e.2.ino = ino → e.1 = q) → mayTakeOver env i j old ino = true →
+    bringsNothing env i j ino = true → learns s (stepWith cfg env i s) ino = false →
+    contentOf j ino = some c
 
 def NeverIndexedIsNameOnly (cfg : Config) : Prop :=
   ∀ (env : Env) (steps : List Step) (s : Step) (q : Path) (ino : Nat) (r : FileRow), Laws env →
-    inoAt (run cfg env (steps ++ [s])).table q = some ino →
-    contentOf (run cfg env steps) ino = none →
-    learns s (stepWith cfg env (run cfg env steps) s) ino = false →
-    (∀ e ∈ (run cfg env (steps ++ [s])).table, e.2.ino = ino →
-      (inoAt (run cfg env steps).table e.1).all (fun old =>
-        holds (run cfg env (steps ++ [s])).table old || (contentOf (run cfg env steps) old).isNone) =
-          true) →
-    (run cfg env (steps ++ [s])).rowAt q = some r → r = ⟨q, none, true, []⟩
+    let i := run cfg env steps
+    let j := run cfg env (steps ++ [s])
+    inoAt j.table q = some ino → bringsNothing env i j ino = true →
+    learns s (stepWith cfg env i s) ino = false →
+    (∀ e ∈ j.table, e.2.ino = ino → (inoAt i.table e.1).all (fun old =>
+      !mayTakeOver env i j old ino || (contentOf i old).isNone) = true) →
+    j.rowAt q = some r → r = ⟨q, none, true, []⟩
 
-def silentOn (msg : Msg) (p : Path) : Bool :=
+def leavesAlone (msg : Msg) (p : Path) (m : Meta) : Bool :=
   match msg with
-  | .startup t u => blocked u p && (find (files t) p).isNone
-  | .batch rs _ u => blocked u p && !rs.any (fun r => about r p)
+  | .startup t _ => find (files t) p == some m
+  | .batch rs _ _ => !rs.any (fun r => about r p)
   | .own rs _ => !rs.any (fun r => about r p)
   | .tick => true
   | .rootLost => true
 
 def UnreadableIsKept (cfg : Config) : Prop :=
   ∀ (env : Env) (steps : List Step) (s : Step) (p : Path) (m : Meta), Laws env →
-    find (run cfg env steps).table p = some m → silentOn s.msg p = true →
-    find (run cfg env (steps ++ [s])).table p = some m ∧
-    (blocked (run cfg env (steps ++ [s])).unreadable p = true →
-      ((run cfg env (steps ++ [s])).rowAt p).all (·.stale) = true)
+    let i := run cfg env steps
+    let j := run cfg env (steps ++ [s])
+    find i.table p = some m → leavesAlone s.msg p m = true →
+    find j.table p = some m ∧
+    (bringsNothing env i j m.ino = false → learns s (stepWith cfg env i s) m.ino = false →
+      contentOf j m.ino = contentOf i m.ino) ∧
+    (blocked j.unreadable p = true → (j.rowAt p).all (·.stale) = true)
 
 def RulesOutliveTheirFile (cfg : Config) : Prop :=
   ∀ (env : Env) (steps : List Step) (s : Step) (p : Path), Laws env →
-    (∀ f ∈ folders p,
-      inoAt (run cfg env steps).table (f ++ [env.ignoreName]) =
-        inoAt (run cfg env (steps ++ [s])).table (f ++ [env.ignoreName]) ∧
-      (inoAt (run cfg env steps).table (f ++ [env.ignoreName])).all (fun n =>
-        (contentOf (run cfg env steps) n).isSome &&
-          !learns s (stepWith cfg env (run cfg env steps) s) n) = true) →
-    (find (run cfg env steps).table p).isSome = true →
-    (find (run cfg env (steps ++ [s])).table p).isSome = true →
-    ((run cfg env (steps ++ [s])).rowAt p).isSome = ((run cfg env steps).rowAt p).isSome
+    let i := run cfg env steps
+    let j := run cfg env (steps ++ [s])
+    (∀ f ∈ folders p, inoAt i.table (f ++ [env.ignoreName]) = inoAt j.table (f ++ [env.ignoreName]) ∧
+      (inoAt i.table (f ++ [env.ignoreName])).all (fun n =>
+        !learns s (stepWith cfg env i s) n &&
+          (!bringsNothing env i j n || ((contentOf i n).isNone && (contentOf j n).isNone))) = true) →
+    (find i.table p).isSome = true → (find j.table p).isSome = true →
+    (j.rowAt p).isSome = (i.rowAt p).isSome
+
+abbrev RuleReader := Env → (Path × Meta → Option Content) → Table → Rules
+
+def SkippedRulesChangeNothing (rr : RuleReader) : Prop :=
+  ∀ (env : Env) (contentOf : Path × Meta → Option Content) (t : Table) (p : Path), Laws env →
+    env.ignored (rr env contentOf t) p =
+      env.ignored ((t.filter (fun e => ignoreFile env e.1)).flatMap (fun e =>
+        addRule [] e.1 (contentOf e))) p
+
+def readableAs (view : Disk) (e : Path × Meta) : Bool :=
+  (lookup view e.1).any (fun f => f.stat == e.2)
 
 def onlyChanged : StrataWatch.Event → Bool
   | .changed _ .file => true
@@ -273,13 +318,16 @@ def onlyChanged : StrataWatch.Event → Bool
 def OwnWriteReachesLinks (cfg : Config) : Prop :=
   ∀ (env : Env) (steps : List Step) (rs : List Report) (w : Written) (view : Disk) (now : Nat)
     (m : Meta) (q : Path) (r : FileRow), Laws env →
-    inoAt (run cfg env steps).table w.path = some m.ino → m.kind = .file →
+    let i := run cfg env steps
+    let j := run cfg env (steps ++ [⟨.own rs (some w), view, now⟩])
+    inoAt i.table w.path = some m.ino → m.kind = .file →
     rs.all (fun r => r.stat == some m && onlyChanged r.event) = true →
-    (∀ e ∈ (run cfg env steps).table, e.2.ino = m.ino → ⟨.changed e.1 .file, some m⟩ ∈ rs) →
-    env.mtime m < w.since → env.onlineOnly m = false → (run cfg env steps).unreadable = [] →
-    inoAt (run cfg env steps).table q = some m.ino →
-    (run cfg env (steps ++ [⟨.own rs (some w), view, now⟩])).rowAt q = some r →
-    r.content = some w.content ∧ r.stale = false
+    (∀ e ∈ i.table, e.2.ino = m.ino → ⟨.changed e.1 .file, some m⟩ ∈ rs) →
+    (∀ f ∈ view, f.2.stat = m → f.2.content = w.content) →
+    inoAt i.table q = some m.ino → j.rowAt q = some r →
+    r.content = some w.content ∧
+      (env.onlineOnly m = false → blocked j.unreadable q = false →
+        env.mtime m < w.since ∨ readableAs view (q, m) = true → r.stale = false)
 
 def RootLostInert (cfg : Config) : Prop :=
   ∀ (env : Env) (i : Index) (view : Disk) (now : Nat),
@@ -293,9 +341,6 @@ def unsettled (env : Env) (i j : Index) (msg : Msg) (m : Meta) : Bool :=
 where
   unsettledBefore : Bool := (knownOf i.memory m.ino).all (fun k =>
     k.stat != some m || (racy env k && namesFile env msg j.table m.ino))
-
-def readableAs (view : Disk) (e : Path × Meta) : Bool :=
-  (lookup view e.1).any (fun f => f.stat == e.2)
 
 def ReadsOnlyNeeded (cfg : Config) : Prop :=
   ∀ (env : Env) (steps : List Step) (s : Step), Laws env →
@@ -354,7 +399,6 @@ def OneFileUpdate (cfg : Config) : Prop :=
     let out := stepWith cfg env i s
     savesOnly s.msg p i.unreadable = true →
     (i.rowAt p).isSome = true → (out.index.rowAt p).isSome = true →
-    i.kept = [] →
     (∀ e ∈ i.table ++ out.index.table, e.1 ≠ p → some e.2.ino ≠ inoAt i.table p ∧
       some e.2.ino ≠ inoAt out.index.table p) →
     ignoreFile env p = false →
@@ -369,8 +413,8 @@ def OneFileUpdate (cfg : Config) : Prop :=
 def QuietStartup (cfg : Config) : Prop :=
   ∀ (env : Env) (steps : List Step) (t : Table) (view : Disk) (now : Nat), Laws env →
     let i := run cfg env steps
-    let out := stepWith cfg env i ⟨.startup t [], view, now⟩
-    i.unreadable = [] → sameFiles t i.table = true →
+    let out := stepWith cfg env i ⟨.startup t i.unreadable, view, now⟩
+    sameFiles t i.table = true →
     (∀ e ∈ i.table, (knownOf i.memory e.2.ino).all (fun k => !racy env k) = true ∧
       (mustKnow env i e = true → settledAs env i e.2 = true)) →
     out.reads = [] ∧ out.writes = [] ∧ out.agenda = [] ∧ out.index.rows = i.rows ∧
@@ -378,17 +422,21 @@ def QuietStartup (cfg : Config) : Prop :=
 
 def writeBack : Msg → Option WriteBack := writeBackWith correct
 
+def changesAt (env : Env) (msg : Msg) (i j : Index) (p : Path) : List Change :=
+  match (writeBack msg).filter (fun b => b.path == p) with
+  | none => outside env p (i.contentAt p) (j.contentAt p)
+  | some b =>
+    outside env p (i.contentAt p) (shownAs j p b.base) ++
+    [match b.edit with
+      | some e => .ours p (tasksOf env p (shownAs j p b.content)) b.id e
+      | none => .failed p b.id] ++
+    outside env p (shownAs j p b.content) (j.contentAt p)
+
 def AgendaChangesExact (cfg : Config) : Prop :=
-  ∀ (env : Env) (steps : List Step) (s : Step), Laws env →
+  ∀ (env : Env) (steps : List Step) (s : Step) (p : Path), Laws env →
     let i := run cfg env steps
     let out := stepWith cfg env i s
-    out.agenda.Nodup ∧
-    (∀ p ts, .external p ts ∈ out.agenda ↔
-      shownBefore (writeBack s.msg) i out.index p ≠ out.index.contentAt p ∧
-        ts = out.index.tasksAt env p) ∧
-    ∀ p ts k e, .ours p ts k e ∈ out.agenda ↔
-      ∃ c, writeBack s.msg = some ⟨p, c, k, e⟩ ∧
-        ts = tasksOf env p ((out.index.rowAt p).map (fun _ => c))
+    out.agenda.filter (fun c => c.path == p) = changesAt env s.msg i out.index p
 
 inductive Life where
   | step (s : Step)
@@ -416,7 +464,9 @@ def agendaOps (cfg : Config) (env : Env) : Index → List Life → List StrataAg
       agendaOps cfg env (stepWith cfg env i s).index rest
 
 def ticketFits (st : StrataAgenda.State) (env : Env) (msg : Msg) : Bool :=
-  (writeBack msg).all (fun b => StrataAgenda.ticketPathOk st.tickets b.id (env.pathId b.path))
+  (writeBack msg).all (fun b =>
+    (b.edit.isNone || StrataAgenda.ticketPathOk st.tickets b.id (env.pathId b.path)) &&
+      st.pending.all (fun x => x.id != b.id || x.loc.path == env.pathId b.path))
 
 def ticketsFit (cfg : Config) (env : Env) : Index → StrataAgenda.State → List Life → Bool
   | _, _, [] => true
@@ -430,35 +480,53 @@ def AgendaFollowsIndex (cfg : Config) : Prop :=
     life.all Life.fair = true →
     let i := run cfg env steps
     ticketsFit cfg env i (StrataAgenda.initState (i.tasks env) today) life = true →
+    let j := run cfg env (steps ++ Life.steps life)
     let st := StrataAgenda.specRun (i.tasks env) today (agendaOps cfg env i life)
     (StrataAgenda.run {} (i.tasks env) today (agendaOps cfg env i life)).view =
-      StrataAgenda.agenda (((run cfg env (steps ++ Life.steps life)).tasks env).map
-        (fun x => StrataAgenda.replayAt st.pending x.loc x)) st.today
+        StrataAgenda.agenda ((j.tasks env).map (fun x => StrataAgenda.replayAt st.pending x.loc x))
+          st.today ∧
+      ∀ p, st.disk.filter (fun x => x.loc.path == env.pathId p) = j.tasksAt env p
 
-def PendingActionsSurvive (cfg : Config) : Prop :=
-  ∀ (env : Env) (steps : List Step) (s : Step) (st : StrataAgenda.State) (q : Path), Laws env →
+def pendingAt (env : Env) (ps : List StrataAgenda.Pending) (p : Path) : List StrataAgenda.Pending :=
+  ps.filter (fun x => x.loc.path == env.pathId p)
+
+def PendingActionsExact (cfg : Config) : Prop :=
+  ∀ (env : Env) (steps : List Step) (s : Step) (st : StrataAgenda.State) (p : Path), Laws env →
     let i := run cfg env steps
     let out := stepWith cfg env i s
+    let j := out.index
     let after := (out.agenda.map (Change.op env)).foldl StrataAgenda.specStep st
+    let here := pendingAt env st.pending p
     ticketFits st env s.msg = true →
-    (∀ b, writeBack s.msg = some b → ∀ x ∈ after.pending, x.id ≠ b.id) ∧
-    ∀ x ∈ st.pending, x.loc.path = env.pathId q → (∀ b, writeBack s.msg = some b → x.id ≠ b.id) →
-      ((∀ b, writeBack s.msg = some b → b.path ≠ q) → i.contentAt q = out.index.contentAt q →
-        x ∈ after.pending) ∧
-      ∀ b y, writeBack s.msg = some b → b.path = q → out.index.contentAt q = some b.content →
-        StrataAgenda.remapPending (env.pathId q) b.edit (out.index.tasksAt env q) x = some y →
-        y ∈ after.pending
+    ((∀ b, writeBack s.msg = some b → b.path ≠ p) →
+      pendingAt env after.pending p = if i.contentAt p = j.contentAt p then here else []) ∧
+    ∀ b, writeBack s.msg = some b → b.path = p →
+      pendingAt env after.pending p =
+        if i.contentAt p = shownAs j p b.base ∧ j.contentAt p = shownAs j p b.content then
+          match b.edit with
+          | some e => (here.filter (fun x => x.id != b.id)).filterMap
+              (StrataAgenda.remapPending (env.pathId p) e (j.tasksAt env p))
+          | none => StrataAgenda.dropFrom here b.id
+        else []
 
-def startsWatching : List Handled → Bool
-  | ⟨.started _, _, _⟩ :: _ => true
-  | _ => false
+def Delivered (W : Watcher) (env : Env) (w : Watch) (hs : List Happening) (steps : List Step) :
+    Prop :=
+  (steps.map (·.msg)).filter (fun m => m != .tick) = messages W env w hs
 
-def MirrorsWatcher (cfg : Config) (N : StrataWatch.Normaliser) : Prop :=
-  ∀ (env : Env) (earlier : List Step) (hs : List Handled) (p : Path), startsWatching hs = true →
-    let i := run cfg env (earlier ++ stepsOf N env .empty hs)
-    let w := watched N env .empty hs
-    i.unreadable = w.unreadable ∧
-      (blocked w.unreadable p = false → find i.table p = find (files w.table) p)
+instance (W : Watcher) (env : Env) (w : Watch) (hs : List Happening) (steps : List Step) :
+    Decidable (Delivered W env w hs steps) :=
+  inferInstanceAs (Decidable (_ = _))
+
+def folderInoIn (t : Table) (p : Path) : Option Nat :=
+  ((find t p).filter (fun m => StrataWatch.wanted p && decide (m.kind = .dir))).map (·.ino)
+
+def MirrorsWatcher (cfg : Config) (W : Watcher) : Prop :=
+  ∀ (env : Env) (earlier steps : List Step) (hs : List Happening) (p : Path),
+    Delivered W env (run cfg env earlier).watch hs steps →
+    let j := run cfg env (earlier ++ steps)
+    let w := watched W env (run cfg env earlier).watch hs
+    j.unreadable = w.unreadable ∧ find j.table p = find (files w.table) p ∧
+      j.folderInoAt p = folderInoIn w.table p
 
 def reportedOrRescanned (sh now : Table) (b : StrataWatch.Batch) : Bool :=
   (StrataWatch.diffPaths sh now).all (fun p =>
@@ -466,20 +534,107 @@ def reportedOrRescanned (sh now : Table) (b : StrataWatch.Batch) : Bool :=
       b.touched.any (fun t => StrataWatch.wanted t && (StrataWatch.strictUnder t p ||
         (inoAt sh p).any (fun n => inoAt sh t == some n || inoAt now t == some n))))
 
-def TableCatchesUp (N : StrataWatch.Normaliser) : Prop :=
-  ∀ (env : Env) (w : Watch) (x : Emission), StrataWatch.shadowWF w.table = true →
-    StrataWatch.diskWF x.disk = true → StrataWatch.LocateSound (x.fs env w) → x.unreadable = [] →
-    sameFiles (watch N env w (.started x)).1.table x.disk = true ∧
-    sameFiles (watch N env w (.resumed x)).1.table x.disk = true ∧
-    (reportedOrRescanned w.table x.disk x.batch = true →
-      sameFiles (watch N env w (.settled x)).1.table x.disk = true)
+def foldersOnce (t : Table) : Bool :=
+  t.all (fun e => t.all (fun f => decide (e.2.kind ≠ .dir) || decide (f.2.kind ≠ .dir) ||
+    e.2.ino != f.2.ino || e.1 == f.1))
 
-def IndexFollowsVault (cfg : Config) (N : StrataWatch.Normaliser) : Prop :=
-  ∀ (env : Env) (earlier before : List Step) (hs : List Handled) (s : Step), Laws env →
-    startsWatching hs = true → earlier ++ stepsOf N env .empty hs = before ++ [s] →
-    sameFiles (watched N env .empty hs).table (stats s.view) = true →
-    (watched N env .empty hs).unreadable = [] → s.msg ≠ .rootLost → diskOK s.view = true →
-    editsShow env (sights cfg env .empty (before ++ [s])) →
+structure Possible (W : Watcher) (env : Env) (w : Watch) (x : Emission) : Prop where
+  known_ok : StrataWatch.shadowWF w.table = true
+  folders_once : foldersOnce w.table = true
+  disk_ok : StrataWatch.diskWF x.disk = true
+  locate_ok : StrataWatch.LocateSound (x.fs W env w.table)
+
+def TableCatchesUp (W : Watcher) : Prop :=
+  ∀ (env : Env) (w : Watch) (x : Emission) (p : Path), Possible W env w x → concealed x p = false →
+    find (files (watch W env w (.started x)).1.table) p = find (files x.disk) p ∧
+    find (files (watch W env w (.resumed x)).1.table) p = find (files x.disk) p ∧
+    (reportedOrRescanned w.table (W.asKnown w.table x) x.batch = true →
+      find (files (watch W env w (.settled x)).1.table) p = find (files x.disk) p)
+
+def folderIs (t : Table) (p : Path) (ino : Nat) : Bool :=
+  (find t p).any (fun m => decide (m.kind = .dir) && m.ino == ino)
+
+def folderMoved (known : Table) (x : Emission) (d e : Path) (ino : Nat) : Bool :=
+  folderIs known d ino ||
+    (d == e && known.all (fun k => !folderIs known k.1 ino) && !(inoAt known e).any (holds x.seen))
+
+def sameFolder (known : Table) (x : Emission) (d e : Path) : Bool :=
+  match find x.disk e, find x.disk e.dropLast with
+  | some m, _ => folderMoved known x d e m.ino
+  | none, some m => !d.isEmpty && d.getLast? == e.getLast? &&
+      folderMoved known x d.dropLast e.dropLast m.ino
+  | none, none => d == e
+
+def noFolderLeft (known : Table) (x : Emission) (d e t : Path) : Bool :=
+  (folders t ++ [t]).all (fun u => (u.isEmpty && (find x.disk e).isSome) ||
+    x.seen.all (fun f => !folderIs known (d ++ u) f.2.ino))
+
+def unlistable (x : Emission) (e : Path) : Bool :=
+  x.unreadable.contains e && (folders e).all (fun a => !x.unreadable.contains a)
+
+def noticed (x : Emission) (d e : Path) : Happening → Bool
+  | .settled _ => d == e ||
+      x.batch.touched.any (fun p => StrataWatch.wanted p && p.isPrefixOf e) ||
+      x.batch.rescan.any (fun r => r.isPrefixOf e) ||
+      (x.batch.touched.contains d && (inoAt x.disk e).any (fun n => x.locate.any (fun f => f n == some e)))
+  | _ => true
+
+def Happening.emission : Happening → Option Emission
+  | .started x => some x
+  | .settled x => some x
+  | .resumed x => some x
+  | _ => none
+
+def reachedFrom (x : Emission) (r : Path) : Bool :=
+  (find x.disk r).all (fun m => decide (m.kind = .dir)) &&
+    (decide (r.length ≤ 1) || (find x.disk r.dropLast).any (fun m => decide (m.kind = .dir)))
+
+def StaysSound (W : Watcher) : Prop :=
+  ∀ (env : Env) (w : Watch) (h : Happening) (x : Emission), h.emission = some x →
+    Possible W env w x → x.unreadable.all (reachedFrom x) = true →
+    StrataWatch.shadowWF (watch W env w h).1.table = true ∧ foldersOnce (watch W env w h).1.table = true
+
+def MovesUnlistable (W : Watcher) : Prop :=
+  ∀ (env : Env) (w : Watch) (h : Happening) (x : Emission) (d e t : Path) (m : Meta),
+    h.emission = some x → Possible W env w x → unlistable x e = true →
+    sameFolder w.table x d e = true → noticed x d e h = true →
+    (t = [] → find x.disk e = none) →
+    StrataWatch.wanted (e ++ t) = true → noFolderLeft w.table x d e t = true →
+    find w.table (d ++ t) = some m →
+    find (watch W env w h).1.table (e ++ t) = some m
+
+def InventsNothing (W : Watcher) : Prop :=
+  ∀ (env : Env) (w : Watch) (h : Happening) (x : Emission) (p : Path) (m : Meta),
+    h.emission = some x → Possible W env w x → concealed x p = true →
+    (∀ y, h = .settled y → reportedOrRescanned w.table (W.asKnown w.table x) x.batch = true) →
+    find (watch W env w h).1.table p = some m →
+    ∃ d e t, unlistable x e = true ∧ sameFolder w.table x d e = true ∧ p = e ++ t ∧
+      find w.table (d ++ t) = some m
+
+def MovedFolderKeepsNotes (cfg : Config) (W : Watcher) : Prop :=
+  ∀ (env : Env) (earlier steps : List Step) (hs : List Happening) (s : Step) (h : Happening)
+    (x : Emission) (d e t : Path) (m : Meta) (c : Content), Laws env →
+    let i := run cfg env (earlier ++ steps)
+    let w := watched W env (run cfg env earlier).watch hs
+    let j := run cfg env (earlier ++ steps ++ [s])
+    Delivered W env (run cfg env earlier).watch hs steps → (watch W env w h).2 = some s.msg →
+    h.emission = some x → Possible W env w x → unlistable x e = true →
+    sameFolder w.table x d e = true → noticed x d e h = true →
+    (t = [] → find x.disk e = none) →
+    StrataWatch.wanted (e ++ t) = true → noFolderLeft w.table x d e t = true →
+    find i.table (d ++ t) = some m → contentOf i m.ino = some c →
+    (∀ f ∈ j.table, f.2.ino = m.ino → f.1 = e ++ t) →
+    find j.table (e ++ t) = some m ∧ contentOf j m.ino = some c ∧
+    (j.eligible env (e ++ t) = true →
+      ∃ r, j.rowAt (e ++ t) = some r ∧ r.content = some c ∧ r.stale = true)
+
+def IndexFollowsVault (cfg : Config) (W : Watcher) : Prop :=
+  ∀ (env : Env) (earlier later : List Step) (s : Step) (hs : List Happening), Laws env →
+    Delivered W env (run cfg env earlier).watch hs (later ++ [s]) →
+    let before := earlier ++ later
+    let w := watched W env (run cfg env earlier).watch hs
+    sameFiles w.table (stats s.view) = true → w.unreadable = [] → s.msg ≠ .rootLost →
+    diskOK s.view = true → editsShow env (sights cfg env .empty (before ++ [s])) →
     noSilentEdits cfg env before s = true →
     SameRows (run cfg env (before ++ [s])) (rebuild env (lastKnown cfg env (before ++ [s])) s.view)
 
