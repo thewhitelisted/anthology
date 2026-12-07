@@ -1,0 +1,169 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::process::Command;
+
+use check_house_rules::commits::{LOG_FORMAT, commit_violations};
+use check_house_rules::lean_suites::{self, LeanTree};
+use check_house_rules::{
+    APPROVED_UNSAFE, Kind, PROSE_FILES, file_violation, kind, manifest_violation,
+    source_violations, tokens,
+};
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn git(args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(root())
+        .output()
+        .expect("git runs");
+    assert!(
+        output.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("git output is UTF-8")
+}
+
+fn listed(args: &[&str]) -> Vec<String> {
+    let mut paths: Vec<String> = git(&[&["ls-files", "-z"], args].concat())
+        .split('\0')
+        .filter(|path| !path.is_empty() && root().join(path).is_file())
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        paths.iter().any(|path| path == "Cargo.toml"),
+        "git ls-files {args:?} did not list the repository"
+    );
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+fn read(path: &str) -> String {
+    std::fs::read_to_string(root().join(path)).unwrap_or_else(|error| panic!("{path}: {error}"))
+}
+
+fn sources(wanted: Kind) -> Vec<(String, String)> {
+    let paths = listed(&["--cached", "--others", "--exclude-standard"]);
+    let found: Vec<(String, String)> = paths
+        .into_iter()
+        .filter(|path| kind(path) == wanted)
+        .map(|path| {
+            let source = read(&path);
+            (path, source)
+        })
+        .collect();
+    assert!(!found.is_empty(), "no {wanted:?} file was found");
+    found
+}
+
+fn assert_none(found: &[String]) {
+    assert!(found.is_empty(), "\n{}", found.join("\n"));
+}
+
+#[test]
+fn every_tracked_file_is_allowed() {
+    let found: Vec<String> = listed(&["--cached"])
+        .iter()
+        .filter_map(|path| file_violation(path))
+        .collect();
+    assert_none(&found);
+}
+
+#[test]
+fn source_files_follow_the_comment_unsafe_and_proof_rules() {
+    let kinds = [
+        Kind::Rust,
+        Kind::Lean,
+        Kind::Toml,
+        Kind::Yaml,
+        Kind::Shell,
+        Kind::IgnoreFile,
+    ];
+    let found: Vec<String> = kinds
+        .into_iter()
+        .flat_map(sources)
+        .flat_map(|(path, source)| source_violations(&path, &source))
+        .collect();
+    assert_none(&found);
+}
+
+#[test]
+fn every_approved_unsafe_file_still_needs_its_approval() {
+    for path in APPROVED_UNSAFE {
+        assert!(
+            read(path).contains("allow(unsafe_code)"),
+            "{path} has no unsafe code any more: remove it from APPROVED_UNSAFE"
+        );
+    }
+}
+
+#[test]
+fn every_crate_inherits_the_workspace_lints() {
+    let found: Vec<String> = sources(Kind::Toml)
+        .iter()
+        .filter(|(path, _)| path.ends_with("Cargo.toml") && !path.contains("/fixtures/"))
+        .filter_map(|(path, manifest)| manifest_violation(path, manifest))
+        .collect();
+    assert_none(&found);
+}
+
+#[test]
+fn every_commit_uses_the_noreply_address_and_has_no_attribution() {
+    assert_eq!(
+        git(&["rev-parse", "--is-shallow-repository"]).trim(),
+        "false",
+        "this check needs the whole history: use fetch-depth: 0, or git fetch --unshallow"
+    );
+    let found = commit_violations(&git(&["log", LOG_FORMAT, "HEAD"])).expect("git log is readable");
+    assert_none(&found);
+}
+
+#[test]
+fn every_lean_suite_is_built_audited_and_compared_with_rust() {
+    let modules: BTreeMap<String, String> = sources(Kind::Lean)
+        .into_iter()
+        .filter_map(|(path, source)| {
+            let module = path.strip_prefix("lean/")?.strip_suffix(".lean")?;
+            Some((module.replace('/', "."), source))
+        })
+        .collect();
+    let rust: Vec<String> = sources(Kind::Rust)
+        .into_iter()
+        .filter(|(path, _)| !path.starts_with("tools/check-house-rules/"))
+        .map(|(_, source)| source)
+        .collect();
+    assert_none(&lean_suites::violations(&LeanTree {
+        lakefile: &read("lean/lakefile.toml"),
+        audit: &read("lean/Audit.lean"),
+        modules,
+        rust: &rust,
+    }));
+}
+
+fn design_tokens() -> serde_json::Value {
+    serde_json::from_str(&read("crates/strata-app/tokens.json")).expect("tokens.json is JSON")
+}
+
+#[test]
+fn design_text_names_only_tokens_that_exist() {
+    let tokens = design_tokens();
+    let found: Vec<String> = PROSE_FILES
+        .iter()
+        .filter(|path| root().join(path).is_file())
+        .flat_map(|path| {
+            tokens::unresolved_references(&read(path), &tokens)
+                .into_iter()
+                .map(move |name| format!("{path}: `{name}` is not in tokens.json"))
+        })
+        .collect();
+    assert_none(&found);
+}
+
+#[test]
+fn text_colours_are_readable_in_both_themes() {
+    assert_none(&tokens::low_contrast(&design_tokens()).expect("text colours are opaque"));
+}

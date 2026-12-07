@@ -60,9 +60,9 @@ fn only_strata_app_depends_on_ui_packages() {
     let found = violations(&manifest_dir());
     assert!(
         found.is_empty(),
-        "Only {UI_MEMBER} may depend on UI or GPU crates (BUILD_PLAN.md dependency rule). \
-         Move the UI code into {UI_MEMBER}, or define a trait in the headless crate and \
-         implement it there.\n{}",
+        "Only {UI_MEMBER} may depend on UI or GPU crates, so that the core can be tested and \
+         reused without a UI. Move the UI code into {UI_MEMBER}, or define a trait in the \
+         headless crate and implement it there.\n{}",
         found.join("\n")
     );
 }

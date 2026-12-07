@@ -1,7 +1,7 @@
+import StrataAgenda
 import StrataModel
 import StrataParse
 import StrataWatch
-import StrataAgenda
 
 #print axioms Strata.advance_every_placement
 #print axioms Strata.advance_placement

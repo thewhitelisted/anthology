@@ -141,14 +141,18 @@ EOF
   echo "self-test: native_decide fails, extra axiom fails, sorry fails, calendar dependent is clean"
 }
 
-sources=("$lean"/StrataModel/*.lean "$lean"/StrataParse/*.lean "$lean"/StrataWatch/*.lean "$lean"/StrataAgenda/*.lean)
+suites=()
+for dir in "$lean"/*/; do
+  suites+=("$(basename "$dir")")
+done
+sources=()
+while IFS= read -r file; do
+  sources+=("$file")
+done < <(for suite in "${suites[@]}"; do find "$lean/$suite" -name '*.lean'; done | LC_ALL=C sort)
 
 if [ "${1:-}" = "--write" ]; then
   {
-    echo "import StrataModel"
-    echo "import StrataParse"
-    echo "import StrataWatch"
-    echo "import StrataAgenda"
+    printf 'import %s\n' "${suites[@]}"
     echo
     declared "${sources[@]}" | sed 's/^/#print axioms /'
   } > "$audit"
