@@ -168,6 +168,7 @@ theorem default_variant_is_dest_model : rewriteDestWith {} = rewriteDest := by
 
 structure Guards where
   membership : Bool := true
+  online : Bool := true
   content : Bool := true
   rescan : Bool := true
   sorted : Bool := true
@@ -177,6 +178,7 @@ def planWith (x : Variant) (g : Guards) : Planner := fun scan v c n =>
   let dests := (spans n.text).map (fun s => (s, rewriteDestWith x v c n.path (destAt n.text s)))
   let text := rebuild n.text 0 dests
   if g.membership && !inIndex c n || !dests.any (fun e => e.2 != destAt n.text e.1) then .unchanged
+  else if g.online && n.onlineOnly then .skipped .onlineOnly
   else if g.content && n.indexed != some n.text then .skipped .contentChanged
   else if !g.rescan || (spansOk n.text 0 (spans n.text) && spans text == respan 0 0 dests) then
     .rewritten text
@@ -247,10 +249,30 @@ def planTimid : Planner := fun scan v c n =>
   | .rewritten _ => .skipped .linksWouldChange
   | o => o
 
+def planOnlineOnlyAsChanged : Planner := fun scan v c n =>
+  match plan scan v c n with
+  | .skipped .onlineOnly => .skipped .contentChanged
+  | o => o
+
+def planReportsEveryOnlineOnly : Planner := fun scan v c n =>
+  if inIndex c n && n.onlineOnly then .skipped .onlineOnly else plan scan v c n
+
 def rewriteVaultWith (pl : Planner) : VaultRewriter := fun scan v c notes =>
   ⟨notes.map (fun n => n.settle c (pl scan v c n)),
     notes.filterMap (fun n => skipOf c n (pl scan v c n)),
-    notes.filterMap (fun n => editOf c n (pl scan v c n))⟩
+    notes.filterMap (fun n => editOf c n (pl scan v c n)),
+    (notes.filter (inIndex c)).flatMap (fun n =>
+      strays scan v c c.after (n.settle c (pl scan v c n)) c.before n)⟩
+
+def rewriteVaultForgetsStrays : VaultRewriter := fun scan v c notes =>
+  { rewriteVault scan v c notes with strays := [] }
+
+def rewriteVaultRecordsCapturesOnly : VaultRewriter := fun scan v c notes =>
+  { rewriteVault scan v c notes with
+    strays := (rewriteVault scan v c notes).strays.filter (fun s => s.origin == none) }
+
+def rewriteVaultRecordsEachTargetOnce : VaultRewriter := fun scan v c notes =>
+  { rewriteVault scan v c notes with strays := (rewriteVault scan v c notes).strays.eraseDups }
 
 def rewriteVaultEmptiesLinkless : VaultRewriter := fun scan v c notes =>
   { rewriteVault scan v c notes with
@@ -278,42 +300,82 @@ def rewriteVaultSilently : VaultRewriter := fun scan v c notes =>
 
 def rewriteVaultDespiteSkip : VaultRewriter := fun scan v c notes =>
   { rewriteVault scan v c notes with
-    notes := notes.map (fun n => ⟨c.move n.path, newText scan v c n, some (newText scan v c n)⟩) }
+    notes := notes.map (fun n => n.settle c (.rewritten (newText scan v c n))) }
 
 def returnMovedFilesOnly : Returner := fun _ c p =>
   match c.moves.find? (fun m => m.new == p) with
   | some m => m.old
   | none => p
 
-def undoByReverseRename : Undoer := fun v c _ files notes =>
+def undoByReverseRename : Undoer := fun scan v c _ _ files _ notes =>
   some ⟨files.map (undoPath v c), (rewriteVault scan v c.reverse notes).notes,
-    (rewriteVault scan v c.reverse notes).skipped⟩
+    (rewriteVault scan v c.reverse notes).skipped, []⟩
 
-def undoEditedSince : Undoer := fun v c edits files notes =>
-  (undo v c edits files notes).map (fun u =>
+def undoEditedSince : Undoer := fun scan v c edits recorded files visible notes =>
+  (undo scan v c edits recorded files visible notes).map (fun u =>
     { u with notes := notes.map (fun n =>
-        match edits.find? (fun e => e.new == n.path) with
-        | some e => ⟨undoPath v c n.path, e.was, some e.was⟩
+        match edits.find? (fun e => e.new == n.path && !n.onlineOnly) with
+        | some e => { n with path := undoPath v c n.path, text := e.was, indexed := some e.was }
         | none => { n with path := undoPath v c n.path }) })
 
-def undoRecreatesDeleted : Undoer := fun v c edits files notes =>
+def undoWritesOnlineOnly : Undoer := fun scan v c edits recorded files visible notes =>
+  (undo scan v c edits recorded files visible (notes.map (fun n => { n with onlineOnly := false }))).map
+    (fun u => { u with
+      notes := (u.notes.zip notes).map (fun e => { e.1 with onlineOnly := e.2.onlineOnly }) })
+
+def undoRecreatesDeleted : Undoer := fun scan v c edits recorded files visible notes =>
   let deleted := edits.filter (fun e => !notes.any (fun n => n.path == e.new))
-  (undo v c edits files notes).map (fun u =>
-    { u with notes := u.notes ++ deleted.map (fun e => ⟨e.old, e.was, some e.was⟩) })
+  (undo scan v c edits recorded files visible notes).map (fun u =>
+    { u with notes := u.notes ++ deleted.map (fun e => ⟨e.old, e.was, some e.was, false⟩) })
 
-def undoSilently : Undoer := fun v c edits files notes =>
-  (undo v c edits files notes).map (fun u => { u with skipped := [] })
+def undoSilently : Undoer := fun scan v c edits recorded files visible notes =>
+  (undo scan v c edits recorded files visible notes).map (fun u => { u with skipped := [] })
 
-def undoOverExisting : Undoer := fun v c edits files notes =>
-  some ⟨files.map (undoPath v c), notes.map (undoNote v c edits), edits.filterMap (undoSkip notes)⟩
+def undoReportsOwnEditsOnly : Undoer := fun scan v c edits recorded files visible notes =>
+  (undo scan v c edits recorded files visible notes).map (fun u => { u with broken := [] })
 
-def undoTimid : Undoer := fun v c edits files notes =>
+def undoReporting (breaks : Scan → Volume → Change → List Edit → List Stray → List Path → Note → Bool) :
+    Undoer := fun scan v c edits recorded files visible notes =>
+  (undo scan v c edits recorded files visible notes).map (fun u =>
+    { u with broken := (notes.filter (breaks scan v c edits recorded visible)).map (fun n =>
+        undoPath v c n.path) })
+
+theorem default_reporting_is_undo : undoReporting breaksLinks = undo := by
+  funext scan v c edits recorded files visible notes
+  simp only [undoReporting, undo]
+  split <;> rfl
+
+def lostLinks (scan : Scan) (v : Volume) (c : Change) (edits : List Edit) (visible : List Path)
+    (n : Note) : List Stray :=
+  strays scan v c visible n (visible.map (undoPath v c)) (undoNote v c edits n)
+
+def undoIgnoresRecord : Undoer := undoReporting (fun scan v c edits _ visible n =>
+  breaksLinks scan v c edits [] visible n)
+
+def undoExcusesAnyCopy : Undoer := undoReporting (fun scan v c edits recorded visible n =>
+  n.indexed.isSome && (lostLinks scan v c edits visible n).any (fun s => !recorded.contains s))
+
+def undoExcusesOldResolution : Undoer := undoReporting (fun scan v c edits _ visible n =>
+  n.indexed.isSome && (lostLinks scan v c edits visible n).any (fun s =>
+    s.origin != resolve v c.before (undoPath v c n.path) s.target))
+
+def undoReportsUnindexed : Undoer := undoReporting (fun scan v c edits recorded visible n =>
+  newlyStray recorded (lostLinks scan v c edits visible n))
+
+def undoResolvesEveryEntry : Undoer := fun scan v c edits recorded files _ notes =>
+  undo scan v c edits recorded files files notes
+
+def undoOverExisting : Undoer := fun scan v c edits recorded files visible notes =>
+  some ⟨files.map (undoPath v c), notes.map (undoNote v c edits), edits.filterMap (undoSkip notes),
+    (notes.filter (breaksLinks scan v c edits recorded visible)).map (fun n => undoPath v c n.path)⟩
+
+def undoTimid : Undoer := fun scan v c edits recorded files visible notes =>
   if files.any (fun p => files.any (fun q => p != q && v.key p == v.key q)) then none
-  else undo v c edits files notes
+  else undo scan v c edits recorded files visible notes
 
-def undoComparingSpellings : Undoer := fun v c edits files notes =>
+def undoComparingSpellings : Undoer := fun scan v c edits recorded files visible notes =>
   if (files.map (undoPath v c)).eraseDups.length < files.length then none
-  else undoOverExisting v c edits files notes
+  else undoOverExisting scan v c edits recorded files visible notes
 
 def backlinksByKey : BacklinkFinder := fun scan v _ notes dst =>
   if notes.any (fun n => n.path == dst) then
@@ -789,7 +851,7 @@ theorem wrong_no_rescan_breaks_outcome_is_justified :
   intro h
   have := (h scan insensitive basic declared).2.2.1.mpr
     ⟨by decide +kernel, basic_unsettled declared (by decide +kernel), by decide +kernel,
-      by decide +kernel⟩
+      by decide +kernel, by decide +kernel⟩
   revert this
   decide +kernel
 
@@ -797,7 +859,8 @@ theorem wrong_no_content_check_breaks_outcome_is_justified :
     ¬ OutcomeIsJustified (planWith {} { content := false }) := by
   intro h
   have := (h scan insensitive basic retyped).2.1.mpr
-    ⟨by decide +kernel, basic_unsettled retyped (by decide +kernel), by decide +kernel⟩
+    ⟨by decide +kernel, basic_unsettled retyped (by decide +kernel), by decide +kernel,
+      by decide +kernel⟩
   revert this
   decide +kernel
 
@@ -810,8 +873,32 @@ theorem wrong_reports_unindexed_breaks_outcome_is_justified :
 
 theorem wrong_timid_breaks_outcome_is_justified : ¬ OutcomeIsJustified planTimid := by
   intro h
-  have := ((h scan insensitive basic inbound).2.2.1.mp (by decide +kernel)).2.2.2
+  have := ((h scan insensitive basic inbound).2.2.1.mp (by decide +kernel)).2.2.2.2
   exact this (by decide +kernel)
+
+theorem wrong_writes_online_only_breaks_outcome_is_justified :
+    ¬ OutcomeIsJustified (planWith {} { online := false }) := by
+  intro h
+  have := (h scan insensitive basic cloudNote).2.2.2.1.mpr
+    ⟨by decide +kernel, basic_unsettled cloudNote (by decide +kernel), by decide +kernel⟩
+  revert this
+  decide +kernel
+
+theorem wrong_online_only_as_changed_breaks_outcome_is_justified :
+    ¬ OutcomeIsJustified planOnlineOnlyAsChanged := by
+  intro h
+  have := ((h scan insensitive basic cloudNote).2.1.mp (by decide +kernel)).2.2.1
+  revert this
+  decide +kernel
+
+theorem wrong_reports_every_online_only_breaks_outcome_is_justified :
+    ¬ OutcomeIsJustified planReportsEveryOnlineOnly := by
+  intro h
+  have := ((h scan insensitive basic (neverRead "d/m.md")).2.2.2.1.mp (by decide +kernel)).2.1
+  refine this (fun s hs => ?_)
+  have e : linksOf scan (neverRead "d/m.md").text = [] := by decide +kernel
+  rw [e] at hs
+  cases hs
 
 theorem wrong_empties_linkless_breaks_whole_vault_after_rename :
     ¬ WholeVaultAfterRename rewriteVaultEmptiesLinkless := by
@@ -855,6 +942,27 @@ theorem wrong_without_log_breaks_whole_vault_after_rename :
   revert this
   decide +kernel
 
+theorem wrong_forgets_strays_breaks_records_redirected_links :
+    ¬ RecordsRedirectedLinks rewriteVaultForgetsStrays := by
+  intro h
+  have := h scan insensitive renameBesideM [note "m.md" "[b](<b.md>)"] ⟨path "m.md", b "b.md", none⟩
+  revert this
+  decide +kernel
+
+theorem wrong_captures_only_breaks_records_redirected_links :
+    ¬ RecordsRedirectedLinks rewriteVaultRecordsCapturesOnly := by
+  intro h
+  have := h scan insensitive swapFiles recapturing ⟨path "n.md", b "a.md", some (path "a.md")⟩
+  revert this
+  decide +kernel
+
+theorem wrong_each_target_once_breaks_records_redirected_links :
+    ¬ RecordsRedirectedLinks rewriteVaultRecordsEachTargetOnce := by
+  intro h
+  have := h scan insensitive swapFiles recapturing ⟨path "n.md", b "a.md", some (path "a.md")⟩
+  revert this
+  decide +kernel
+
 theorem wrong_in_sequence_breaks_notes_stay_distinct : ¬ NotesStayDistinct rewriteVaultInSequence := by
   intro h
   have := (h scan insensitive chained [note "a.md" "", note "b.md" ""] (by decide +kernel)
@@ -872,9 +980,38 @@ theorem wrong_no_rescan_breaks_no_link_silently_broken :
     decide +kernel
   rcases h scan insensitive basic [declared] declared 0 (path "a.md") (path "x/b c.md")
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) with ⟨why, hw⟩ | ⟨n', hm, _, ht⟩
+    (by decide +kernel) with ⟨why, hw, _⟩ | ⟨n', hm, _, _, ht⟩
   · rw [hs] at hw
     cases hw
+  · exact hn n' hm ht
+
+theorem wrong_writes_online_only_breaks_no_link_silently_broken :
+    ¬ NoLinkSilentlyBroken (rewriteVaultWith (planWith {} { online := false })) := by
+  intro h
+  have hs : (rewriteVaultWith (planWith {} { online := false }) scan insensitive basic
+      [cloudNote]).skipped = [] := by decide +kernel
+  have hn : ∀ n' ∈ (rewriteVaultWith (planWith {} { online := false }) scan insensitive basic
+      [cloudNote]).notes, n'.text ≠ cloudNote.text := by
+    decide +kernel
+  rcases h scan insensitive basic [cloudNote] cloudNote 0 (path "a.md") (path "x/b c.md")
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) with ⟨why, hw, _⟩ | ⟨n', hm, _, ht, _⟩
+  · rw [hs] at hw
+    cases hw
+  · exact hn n' hm (ht (by decide +kernel))
+
+theorem wrong_online_only_as_changed_breaks_no_link_silently_broken :
+    ¬ NoLinkSilentlyBroken (rewriteVaultWith planOnlineOnlyAsChanged) := by
+  intro h
+  have hs : ∀ e ∈ (rewriteVaultWith planOnlineOnlyAsChanged scan insensitive basic
+      [cloudNote]).skipped, e.2 ≠ .onlineOnly := by decide +kernel
+  have hn : ∀ n' ∈ (rewriteVaultWith planOnlineOnlyAsChanged scan insensitive basic
+      [cloudNote]).notes, linkTarget scan insensitive basic.after n' 0 ≠ some (path "x/b c.md") := by
+    decide +kernel
+  rcases h scan insensitive basic [cloudNote] cloudNote 0 (path "a.md") (path "x/b c.md")
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) with ⟨why, hw, ho⟩ | ⟨n', hm, _, _, ht⟩
+  · exact hs _ hw (ho (by decide +kernel))
   · exact hn n' hm ht
 
 theorem wrong_sequence_breaks_move_order_irrelevant :
@@ -954,21 +1091,21 @@ theorem renameA_taken : ∃ p ∈ files ["b.md", "n.md", "A.md"], ∃ q ∈ file
 
 theorem wrong_over_existing_breaks_undo_never_overwrites : ¬ UndoNeverOverwrites undoOverExisting := by
   intro h
-  have := (h insensitive renameA [] (files ["b.md", "n.md", "A.md"]) []).1.mpr renameA_taken
+  have := (h scan insensitive renameA [] [] (files ["b.md", "n.md", "A.md"]) [] []).1.mpr renameA_taken
   revert this
   decide +kernel
 
 theorem wrong_comparing_spellings_breaks_undo_never_overwrites :
     ¬ UndoNeverOverwrites undoComparingSpellings := by
   intro h
-  have := (h insensitive renameA [] (files ["b.md", "n.md", "A.md"]) []).1.mpr renameA_taken
+  have := (h scan insensitive renameA [] [] (files ["b.md", "n.md", "A.md"]) [] []).1.mpr renameA_taken
   revert this
   decide +kernel
 
 theorem wrong_timid_breaks_undo_never_overwrites : ¬ UndoNeverOverwrites undoTimid := by
   intro h
-  obtain ⟨p, hp, q, hq, hn⟩ := (h insensitive renameA []
-    (files ["b.md", "n.md", "strasse.md", "straße.md"]) []).1.mp (by decide +kernel)
+  obtain ⟨p, hp, q, hq, hn⟩ := (h scan insensitive renameA [] []
+    (files ["b.md", "n.md", "strasse.md", "straße.md"]) [] []).1.mp (by decide +kernel)
   have hall : ∀ p ∈ files ["b.md", "n.md", "strasse.md", "straße.md"],
       ∀ q ∈ files ["b.md", "n.md", "strasse.md", "straße.md"], ¬ (p ≠ q ∧
         (undoPath insensitive renameA p ≠ p ∨ undoPath insensitive renameA q ≠ q) ∧
@@ -978,16 +1115,24 @@ theorem wrong_timid_breaks_undo_never_overwrites : ¬ UndoNeverOverwrites undoTi
     decide +kernel
   exact hall p hp q hq hn
 
-def laterFiles : List Path := files ["b.md", "n.md", "m.md"]
-
 theorem wrong_edited_since_breaks_undo_inverts_only_own_edits :
     ¬ UndoInvertsOnlyOwnEdits undoEditedSince := by
   intro h
-  have := ((h insensitive renameAmongThree threeEdits laterFiles laterNotes
-    ⟨files ["a.md", "n.md", "m.md"],
-      [note "n.md" "[a](<a.md>)", note "m.md" "[a](a.md)", note "a.md" ""],
-      [(path "m.md", .contentChanged), (path "k.md", .noteMissing)]⟩
-    (by decide +kernel) (by decide +kernel)).2.1 1 (note "m.md" "[a](<b.md>) more")
+  have := ((h scan insensitive renameAmongFour fourEdits [] laterFiles laterFiles laterNotes
+    { laterUndone with notes := [note "n.md" "[a](<a.md>)", note "m.md" "[a](a.md)",
+        evicted "o.md" "[a](<b.md>)", note "a.md" ""] }
+    (by decide +kernel) (by decide +kernel)).2.1 1 (note "m.md" "more") (by decide +kernel)).2
+    (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_writes_online_only_breaks_undo_inverts_only_own_edits :
+    ¬ UndoInvertsOnlyOwnEdits undoWritesOnlineOnly := by
+  intro h
+  have := ((h scan insensitive renameAmongFour fourEdits [] laterFiles laterFiles laterNotes
+    ⟨laterUndone.files, [note "n.md" "[a](<a.md>)", note "m.md" "more", evicted "o.md" "[a](<a.md>)",
+        note "a.md" ""], [(path "m.md", .contentChanged), (path "k.md", .noteMissing)], []⟩
+    (by decide +kernel) (by decide +kernel)).2.1 2 (evicted "o.md" "[a](<b.md>)")
     (by decide +kernel)).2 (by decide +kernel)
   revert this
   decide +kernel
@@ -995,42 +1140,151 @@ theorem wrong_edited_since_breaks_undo_inverts_only_own_edits :
 theorem wrong_recreates_deleted_breaks_undo_inverts_only_own_edits :
     ¬ UndoInvertsOnlyOwnEdits undoRecreatesDeleted := by
   intro h
-  have := (h insensitive renameAmongThree threeEdits laterFiles laterNotes
-    ⟨files ["a.md", "n.md", "m.md"],
-      [note "n.md" "[a](<a.md>)", note "m.md" "[a](<b.md>) more", note "a.md" "",
-        note "k.md" "[a](<a.md>)"],
-      [(path "m.md", .contentChanged), (path "k.md", .noteMissing)]⟩
+  have := (h scan insensitive renameAmongFour fourEdits [] laterFiles laterFiles laterNotes
+    { laterUndone with notes := laterUndone.notes ++ [note "k.md" "[a](<a.md>)"] }
     (by decide +kernel) (by decide +kernel)).1
   revert this
   decide +kernel
 
 theorem wrong_silent_breaks_undo_inverts_only_own_edits : ¬ UndoInvertsOnlyOwnEdits undoSilently := by
   intro h
-  have := (h insensitive renameAmongThree threeEdits laterFiles laterNotes
-    ⟨files ["a.md", "n.md", "m.md"],
-      [note "n.md" "[a](<a.md>)", note "m.md" "[a](<b.md>) more", note "a.md" ""], []⟩
-    (by decide +kernel) (by decide +kernel)).2.2
+  have := (h scan insensitive renameAmongFour fourEdits [] laterFiles laterFiles laterNotes
+    { laterUndone with skipped := [] } (by decide +kernel) (by decide +kernel)).2.2
   revert this
   decide +kernel
 
 theorem wrong_reverse_rename_breaks_undo_inverts_only_own_edits :
     ¬ UndoInvertsOnlyOwnEdits undoByReverseRename := by
   intro h
-  have := ((h insensitive swapFiles [] swapFiles.after [note "n.md" "[a](<a.md>)"]
-    ⟨swapFiles.before, [note "n.md" "[a](<b.md>)"], []⟩ (by decide +kernel) (by decide +kernel)).2.1 0
-    (note "n.md" "[a](<a.md>)") (by decide +kernel)).2 (by decide +kernel)
+  have := ((h scan insensitive swapFiles [] [] swapFiles.after swapFiles.after
+    [note "n.md" "[a](<a.md>)"] ⟨swapFiles.before, [note "n.md" "[a](<b.md>)"], [], []⟩
+    (by decide +kernel) (by decide +kernel)).2.1 0 (note "n.md" "[a](<a.md>)") (by decide +kernel)).2
+    (by decide +kernel)
   revert this
   decide +kernel
+
+theorem wrong_own_edits_only_breaks_undo_reports_broken_notes :
+    ¬ UndoReportsBrokenNotes undoReportsOwnEditsOnly := by
+  intro h
+  have := ((h scan insensitive renameBesideM [] [] seen seen [note "m.md" "[b](<b.md>)"]
+    ⟨files ["a.md", "m.md", "k.md"], [note "m.md" "[b](<b.md>)"], [], []⟩ (by decide +kernel)).1
+    (path "m.md")).mpr ⟨(note "m.md" "[b](<b.md>)", note "m.md" "[b](<b.md>)"), by decide +kernel,
+      by decide +kernel, by decide +kernel, ⟨path "m.md", b "b.md", none⟩, by decide +kernel⟩
+  revert this
+  decide +kernel
+
+theorem wrong_excuses_any_copy_breaks_undo_reports_broken_notes :
+    ¬ UndoReportsBrokenNotes undoExcusesAnyCopy := by
+  intro h
+  have := ((h scan insensitive renameBesideM [] captured seen seen
+    [note "m.md" "[b](<b.md>) [again](<b.md>)"]
+    ⟨files ["a.md", "m.md", "k.md"], [note "m.md" "[b](<b.md>) [again](<b.md>)"], [], []⟩
+    (by decide +kernel)).1 (path "m.md")).mpr
+    ⟨(note "m.md" "[b](<b.md>) [again](<b.md>)", note "m.md" "[b](<b.md>) [again](<b.md>)"),
+      by decide +kernel, by decide +kernel, by decide +kernel, ⟨path "m.md", b "b.md", none⟩,
+      by decide +kernel⟩
+  revert this
+  decide +kernel
+
+theorem wrong_reports_unindexed_breaks_undo_reports_broken_notes :
+    ¬ UndoReportsBrokenNotes undoReportsUnindexed := by
+  intro h
+  obtain ⟨e, he, _, hi, _⟩ := ((h scan insensitive renameBesideM [] [] seen seen
+    [unlisted "m.md" "[b](<b.md>)"]
+    ⟨files ["a.md", "m.md", "k.md"], [unlisted "m.md" "[b](<b.md>)"], [], [path "m.md"]⟩
+    (by decide +kernel)).1 (path "m.md")).mp (by decide +kernel)
+  have hall : ∀ e ∈ [unlisted "m.md" "[b](<b.md>)"].zip [unlisted "m.md" "[b](<b.md>)"],
+      ¬ e.1.indexed ≠ none := by decide +kernel
+  exact hall e he hi
+
+def besideHidden : Change := renameFolder (files ["p/a.md", "n.md"]) (path "p") (path "q")
+
+def linksToHidden : Note := note "n.md" "[x](<q/.x.md>)"
+
+theorem wrong_resolves_every_entry_breaks_undo_reports_broken_notes :
+    ¬ UndoReportsBrokenNotes undoResolvesEveryEntry := by
+  intro h
+  obtain ⟨e, he, _, _, s, hs⟩ := ((h scan insensitive besideHidden [] []
+    (files ["q/a.md", "n.md", "q/.x.md"]) (files ["q/a.md", "n.md"]) [linksToHidden]
+    ⟨files ["p/a.md", "n.md", "p/.x.md"], [linksToHidden], [], [path "n.md"]⟩
+    (by decide +kernel)).1 (path "n.md")).mp (by decide +kernel)
+  have hall : ∀ e ∈ [linksToHidden].zip [linksToHidden],
+      (linksOf scan e.1.text).length = 1 ∧
+      losesFile scan insensitive besideHidden (files ["q/a.md", "n.md"]) e.1
+        ((files ["q/a.md", "n.md"]).map (undoPath insensitive besideHidden)) e.2 0 = false := by
+    decide +kernel
+  obtain ⟨h1, h2⟩ := hall e he
+  rw [losses, h1] at hs
+  simp [List.range_succ, h2] at hs
+
+theorem no_link_to_excuse (j : Nat) :
+    losesFile scan insensitive renameBesideM renameBesideM.after
+      (renamedNote scan insensitive renameBesideM (note "m.md" "")) renameBesideM.before
+      (note "m.md" "") j = false := by
+  have e : linksOf scan (renamedNote scan insensitive renameBesideM (note "m.md" "")).text = [] := by
+    decide +kernel
+  simp [losesFile, linkTarget, e]
+
+theorem unreported_addition_breaks_no_link_silently_broken_by_undo (u : Undoer)
+    (hu : u scan insensitive renameBesideM [] [] renameBesideM.after renameBesideM.after
+      [note "m.md" "[b](<b.md>)"] =
+      some ⟨renameBesideM.before, [note "m.md" "[b](<b.md>)"], [], []⟩) :
+    ¬ NoLinkSilentlyBrokenByUndo u := by
+  intro h
+  have he : (rewriteVault scan insensitive renameBesideM [note "m.md" ""]).edits = [] := by
+    decide +kernel
+  have hs : (rewriteVault scan insensitive renameBesideM [note "m.md" ""]).strays = [] := by
+    decide +kernel
+  have hn : ∀ n' ∈ [note "m.md" "[b](<b.md>)"],
+      linkTarget scan insensitive
+        (renameBesideM.after.map (undoPath insensitive renameBesideM)) n' 0 ≠
+        some (undoPath insensitive renameBesideM (path "b.md")) := by
+    decide +kernel
+  rcases h scan insensitive renameBesideM [note "m.md" ""] renameBesideM.after renameBesideM.after
+    [note "m.md" "[b](<b.md>)"] _ (note "m.md" "[b](<b.md>)") 0 (path "b.md")
+    (by rw [he, hs]; exact hu) (by decide +kernel) (by decide +kernel) (by decide +kernel) with
+    hb | ⟨n', hm, _, ht | ⟨m, hm', j, _, _, _, hl, _⟩⟩
+  · cases hb
+  · exact hn n' hm ht
+  · have := List.mem_singleton.mp hm'
+    subst this
+    rw [no_link_to_excuse j] at hl
+    cases hl
+
+theorem wrong_own_edits_only_breaks_no_link_silently_broken_by_undo :
+    ¬ NoLinkSilentlyBrokenByUndo undoReportsOwnEditsOnly :=
+  unreported_addition_breaks_no_link_silently_broken_by_undo _ (by decide +kernel)
+
+theorem wrong_excuses_old_resolution_breaks_no_link_silently_broken_by_undo :
+    ¬ NoLinkSilentlyBrokenByUndo undoExcusesOldResolution :=
+  unreported_addition_breaks_no_link_silently_broken_by_undo _ (by decide +kernel)
+
+theorem wrong_ignores_record_breaks_undo_restores_the_vault :
+    ¬ UndoRestoresTheVault undoIgnoresRecord := by
+  intro h
+  obtain ⟨after, hu, _, _, _, hb⟩ := h scan insensitive renameBesideM [note "m.md" "[b](<b.md>)"]
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  have e : undoIgnoresRecord scan insensitive renameBesideM
+      (rewriteVault scan insensitive renameBesideM [note "m.md" "[b](<b.md>)"]).edits
+      (rewriteVault scan insensitive renameBesideM [note "m.md" "[b](<b.md>)"]).strays
+      renameBesideM.after renameBesideM.after
+      (rewriteVault scan insensitive renameBesideM [note "m.md" "[b](<b.md>)"]).notes =
+      some ⟨renameBesideM.before, [note "m.md" "[b](<b.md>)"], [], [path "m.md"]⟩ := by
+    decide +kernel
+  rw [e] at hu
+  cases hu
+  cases hb
 
 theorem wrong_reverse_rename_breaks_undo_restores_the_vault :
     ¬ UndoRestoresTheVault undoByReverseRename := by
   intro h
   obtain ⟨after, hu, _, hn, _⟩ := h scan insensitive renameA [note "n.md" "[b](<b.md>)"]
     (by decide +kernel) (by decide +kernel) (by decide +kernel)
-  have e : undoByReverseRename insensitive renameA
-      (rewriteVault scan insensitive renameA [note "n.md" "[b](<b.md>)"]).edits renameA.after
-      (rewriteVault scan insensitive renameA [note "n.md" "[b](<b.md>)"]).notes =
-      some ⟨renameA.before, [note "n.md" "[b](<a.md>)"], []⟩ := by decide +kernel
+  have e : undoByReverseRename scan insensitive renameA
+      (rewriteVault scan insensitive renameA [note "n.md" "[b](<b.md>)"]).edits
+      (rewriteVault scan insensitive renameA [note "n.md" "[b](<b.md>)"]).strays renameA.after
+      renameA.after (rewriteVault scan insensitive renameA [note "n.md" "[b](<b.md>)"]).notes =
+      some ⟨renameA.before, [note "n.md" "[b](<a.md>)"], [], []⟩ := by decide +kernel
   rw [e] at hu
   cases hu
   revert hn
