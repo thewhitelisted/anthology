@@ -302,6 +302,10 @@ def rewriteVaultDespiteSkip : VaultRewriter := fun scan v c notes =>
   { rewriteVault scan v c notes with
     notes := notes.map (fun n => n.settle c (.rewritten (newText scan v c n))) }
 
+def rewriteVaultClearsOnlineOnly : VaultRewriter := fun scan v c notes =>
+  { rewriteVault scan v c notes with
+    notes := (rewriteVault scan v c notes).notes.map (fun n => { n with onlineOnly := false }) }
+
 def returnMovedFilesOnly : Returner := fun _ c p =>
   match c.moves.find? (fun m => m.new == p) with
   | some m => m.old
@@ -330,6 +334,15 @@ def undoRecreatesDeleted : Undoer := fun scan v c edits recorded files visible v
 
 def undoSilently : Undoer := fun scan v c edits recorded files visible visible' notes =>
   (undo scan v c edits recorded files visible visible' notes).map (fun u => { u with skipped := [] })
+
+def undoOnlineOnlyAsChanged : Undoer := fun scan v c edits recorded files visible visible' notes =>
+  (undo scan v c edits recorded files visible visible' notes).map (fun u =>
+    { u with skipped := u.skipped.map (fun e =>
+        (e.1, if e.2 == .onlineOnly then .contentChanged else e.2)) })
+
+def undoClearsOnlineOnly : Undoer := fun scan v c edits recorded files visible visible' notes =>
+  (undo scan v c edits recorded files visible visible' notes).map (fun u =>
+    { u with notes := u.notes.map (fun n => { n with onlineOnly := false }) })
 
 def undoReportsOwnEditsOnly : Undoer := fun scan v c edits recorded files visible visible' notes =>
   (undo scan v c edits recorded files visible visible' notes).map (fun u => { u with broken := [] })
@@ -377,6 +390,10 @@ def undoOverExisting : Undoer := fun scan v c edits recorded files visible visib
   some ⟨files.map (undoPath v c), notes.map (undoNote v c edits), edits.filterMap (undoSkip notes),
     (notes.filter (breaksLinks scan v c edits recorded visible visible')).map (fun n =>
       undoPath v c n.path)⟩
+
+def undoOverHidden : Undoer := fun scan v c edits recorded files visible visible' notes =>
+  (undo scan v c edits recorded visible visible visible' notes).map (fun u =>
+    { u with files := files.map (undoPath v c) })
 
 def undoTimid : Undoer := fun scan v c edits recorded files visible visible' notes =>
   if files.any (fun p => files.any (fun q => p != q && v.key p == v.key q)) then none
@@ -951,6 +968,13 @@ theorem wrong_without_log_breaks_whole_vault_after_rename :
   revert this
   decide +kernel
 
+theorem wrong_clears_online_only_breaks_whole_vault_after_rename :
+    ¬ WholeVaultAfterRename rewriteVaultClearsOnlineOnly := by
+  intro h
+  have := (h scan insensitive basic [cloudNote]).1
+  revert this
+  decide +kernel
+
 theorem wrong_forgets_strays_breaks_records_redirected_links :
     ¬ RecordsRedirectedLinks rewriteVaultForgetsStrays := by
   intro h
@@ -1105,6 +1129,14 @@ theorem wrong_over_existing_breaks_undo_never_overwrites : ¬ UndoNeverOverwrite
   revert this
   decide +kernel
 
+theorem wrong_over_hidden_breaks_undo_never_overwrites : ¬ UndoNeverOverwrites undoOverHidden := by
+  intro h
+  have := ((h scan insensitive renameA [] [] (files ["b.md", "n.md", "a.md"]) renameA.after
+    renameA.before []).2 ⟨files ["a.md", "n.md", "a.md"], [], [], []⟩ (by decide +kernel)).2
+    (by decide +kernel)
+  revert this
+  decide +kernel
+
 theorem wrong_comparing_spellings_breaks_undo_never_overwrites :
     ¬ UndoNeverOverwrites undoComparingSpellings := by
   intro h
@@ -1145,6 +1177,28 @@ theorem wrong_writes_online_only_breaks_undo_inverts_only_own_edits :
     laterUndone.files laterNotes
     ⟨laterUndone.files, [note "n.md" "[a](<a.md>)", note "m.md" "more", evicted "o.md" "[a](<a.md>)",
         note "a.md" ""], [(path "m.md", .contentChanged), (path "k.md", .noteMissing)], []⟩
+    (by decide +kernel) (by decide +kernel)).2.1 2 (evicted "o.md" "[a](<b.md>)")
+    (by decide +kernel)).2 (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_online_only_as_changed_breaks_undo_inverts_only_own_edits :
+    ¬ UndoInvertsOnlyOwnEdits undoOnlineOnlyAsChanged := by
+  intro h
+  have := (h scan insensitive renameAmongFour fourEdits [] laterFiles laterFiles
+    laterUndone.files laterNotes
+    { laterUndone with skipped := [(path "m.md", .contentChanged), (path "k.md", .noteMissing),
+        (path "o.md", .contentChanged)] } (by decide +kernel) (by decide +kernel)).2.2
+  revert this
+  decide +kernel
+
+theorem wrong_clears_online_only_breaks_undo_inverts_only_own_edits :
+    ¬ UndoInvertsOnlyOwnEdits undoClearsOnlineOnly := by
+  intro h
+  have := ((h scan insensitive renameAmongFour fourEdits [] laterFiles laterFiles
+    laterUndone.files laterNotes
+    { laterUndone with notes := [note "n.md" "[a](<a.md>)", note "m.md" "more",
+        note "o.md" "[a](<b.md>)", note "a.md" ""] }
     (by decide +kernel) (by decide +kernel)).2.1 2 (evicted "o.md" "[a](<b.md>)")
     (by decide +kernel)).2 (by decide +kernel)
   revert this
