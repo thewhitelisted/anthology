@@ -495,6 +495,12 @@ def ReverseRenameRestoresBytes (pl : Planner) : Prop :=
     isSkip (pl scan v c.reverse (renamed pl scan v c n)) = false ∧
     (thereAndBack pl scan v c n).path = n.path ∧ (thereAndBack pl scan v c n).text = n.text
 
+def HiddenNoteReturnsUntouched (pl : Planner) : Prop :=
+  ∀ (scan : Scan) (v : Volume) (c back : Change) (n : Note), c.move n.path ∉ c.after →
+    c.move n.path ∉ back.before → back.move (c.move n.path) = n.path →
+    isSkip (pl scan v c n) = false ∧ isSkip (pl scan v back (renamed pl scan v c n)) = false ∧
+    renamed pl scan v back (renamed pl scan v c n) = n
+
 def folderSpelling (v : Volume) (files : List Path) (l : Location) : Bool :=
   l.above != 0 || (List.range (l.path.length + 1)).all (fun k =>
     match pick v (files.flatMap ancestors) (l.path.take k) with

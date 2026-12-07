@@ -41,6 +41,7 @@ theorem notes_stay_distinct : NotesStayDistinct rewriteVault := sorry
 theorem no_link_silently_broken : NoLinkSilentlyBroken rewriteVault := sorry
 theorem move_order_irrelevant : MoveOrderIrrelevant plan := sorry
 theorem scan_order_irrelevant : ScanOrderIrrelevant plan := sorry
+theorem hidden_note_returns_untouched : HiddenNoteReturnsUntouched plan := sorry
 theorem reverse_rename_restores_bytes : ReverseRenameRestoresBytes plan := sorry
 theorem reverse_file_rename_restores_bytes : ReverseFileRenameRestoresBytes plan := sorry
 theorem reverse_folder_rename_restores_bytes : ReverseFolderRenameRestoresBytes plan := sorry

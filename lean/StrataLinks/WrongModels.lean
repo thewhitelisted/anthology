@@ -1093,6 +1093,24 @@ theorem old_condition_rewrites_returning_notes :
       (note "archive/n.md" "[r](<../r.md>)") = .rewritten (b "[r](<../../r.md>)") := by
   decide +kernel
 
+theorem wrong_rewrites_revealed_breaks_hidden_note_returns_untouched :
+    ¬ HiddenNoteReturnsUntouched (planWith {} { scope := inUndoRecord }) := by
+  intro h
+  have := (h scan insensitive archivesNote archivesNote.reverse (note "p/s/n.md" "[r](<../r.md>)")
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)).2.2
+  revert this
+  decide +kernel
+
+def visibleBefore (c : Change) (n : Note) : Bool := n.indexed.isSome && c.before.contains n.path
+
+theorem wrong_rewrites_departing_breaks_hidden_note_returns_untouched :
+    ¬ HiddenNoteReturnsUntouched (planWith {} { scope := visibleBefore }) := by
+  intro h
+  have := (h scan insensitive archivesNote archivesNote.reverse (note "p/s/n.md" "[r](<../r.md>)")
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)).2.2
+  revert this
+  decide +kernel
+
 def outAndBackPlain : Note := note "b/x.md" "[y](<y.md>)"
 
 theorem wrong_leaves_whatever_reaches_breaks_reverse_rename_restores_bytes :

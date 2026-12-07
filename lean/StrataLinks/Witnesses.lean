@@ -417,6 +417,15 @@ theorem sat_scan_order_irrelevant :
     destinationOrder linkedImage.text ≠ scan linkedImage.text :=
   ⟨fun t => sort_spans_perm (scan t), by decide +kernel⟩
 
+theorem sat_hidden_note_returns_untouched :
+    archivesNote.move (path "p/s/n.md") ∉ archivesNote.after ∧
+    archivesNote.move (path "p/s/n.md") ∉ archivesNote.reverse.before ∧
+    archivesNote.reverse.move (archivesNote.move (path "p/s/n.md")) = path "p/s/n.md" ∧
+    path "p/s/n.md" ∈ archivesNote.before ∧ path "p/s/n.md" ∈ archivesNote.reverse.after ∧
+    needsEdit scan insensitive archivesNote (note "p/s/n.md" "[r](<../r.md>)") = true ∧
+    needsEdit scan insensitive archivesNote.reverse (note "archive/n.md" "[r](<../r.md>)") = true := by
+  decide +kernel
+
 def outAndBack : Change := change ["b/x.md", "b/y.md", "a/gone.md"] [("b/x.md", "a/x.md")]
 
 def settledNote : Note :=
