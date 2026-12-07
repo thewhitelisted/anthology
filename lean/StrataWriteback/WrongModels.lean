@@ -5,222 +5,358 @@ namespace StrataWriteback.Examples
 open Strata StrataAgenda StrataWriteback
 open StrataParse (Span)
 
-def toLocated (tie : Located) : List Entry → Located
+def sameLine (n : Note) (s : Stored) : List Entry := n.entries.filter (fun e => e.line == s.line)
+
+def underHeading (n : Note) (s : Stored) : List Entry :=
+  (sameLine n s).filter (fun e => e.heading == s.heading)
+
+def locateFirstMatch : LocateFn := fun n s => toLocated ((counted n s).take 1)
+
+def locateTrustsOffset : LocateFn := fun n s =>
+  match n.entries.filter (fun e => e.offset == s.offset) with
+  | [e] => .found e
+  | _ => locate n s
+
+def locateOffsetFirst : LocateFn := fun n s =>
+  match nearestOf (sameLine n s) s with
   | [] => .notFound
   | [e] => .found e
-  | _ => tie
+  | nearest => toLocated (nearest.filter (fun e => e.heading == s.heading))
 
-def sameLine (es : List Entry) (s : Stored) : List Entry := es.filter (fun e => e.line == s.line)
+def locateFallsBack : LocateFn := fun n s =>
+  match underHeading n s with
+  | [] => toLocated (nearestOf (sameLine n s) s)
+  | under => toLocated (nearestOf under s)
 
-def nearestOf (es : List Entry) (s : Stored) : List Entry :=
-  es.filter (fun e => es.all (fun o => decide (distance s e ≤ distance s o)))
+def locateNeverFallsBack : LocateFn := fun n s => toLocated (nearestOf (underHeading n s) s)
 
-def locateFirstMatch : LocateFn := fun es s =>
-  toLocated .ambiguous ((sameLine es s).take 1)
+def locateGuessesOnTie : LocateFn := fun n s => toLocated ((nearestOf (counted n s) s).take 1)
 
-def locateTrustsOffset : LocateFn := fun es s =>
-  match es.filter (fun e => e.offset == s.offset) with
+def locateAbortsOnSeveral : LocateFn := fun n s =>
+  match (counted n s).filter (fun e => e.offset == s.offset) with
   | [e] => .found e
-  | _ => locate es s
+  | _ => toLocated (counted n s)
 
-def locateHeadingFirst : LocateFn := fun es s =>
-  match (sameLine es s).filter (fun e => e.heading == s.heading) with
-  | [] => locate es s
-  | under => toLocated .ambiguous (nearestOf under s)
-
-def locateGuessesOnTie : LocateFn := fun es s =>
-  toLocated .ambiguous ((nearestOf (sameLine es s) s).take 1)
-
-def locateIgnoresHeading : LocateFn := fun es s =>
-  toLocated .ambiguous (nearestOf (sameLine es s) s)
-
-def locateAbortsOnSeveral : LocateFn := fun es s =>
-  match (sameLine es s).filter (fun e => e.offset == s.offset) with
-  | [e] => .found e
-  | _ => toLocated .ambiguous (sameLine es s)
-
-def locateForwardOnly : LocateFn := fun es s =>
-  locate (es.filter (fun e => decide (s.offset ≤ e.offset))) s
+def locateForwardOnly : LocateFn := fun n s =>
+  locate { n with entries := n.entries.filter (fun e => decide (s.offset ≤ e.offset)) } s
 
 def entryAt (file : Bytes) (offset : Nat) : Entry :=
-  ((entries file).find? (fun e => e.offset == offset)).getD
-    ⟨⟨⟨0, 0⟩, .open_, .none_, none, none, none, 0, false, 0⟩, [], none⟩
+  ((note file).entries.find? (fun e => e.offset == offset)).getD
+    ⟨⟨⟨⟨0, 0⟩, .open_, .none_, none, none, none, 0, false, 0⟩, [], none⟩, ⟨⟨0, 0⟩, .open_, [], []⟩⟩
 
-theorem wrong_first_match_fails_offset_wins : ¬ OffsetWins locateFirstMatch := fun h =>
-  absurd (h (entries week) (gym 22 "Tue") (entryAt week 22) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel)) (by decide +kernel)
+theorem wrong_offset_first_fails_locate_rule : ¬ FollowsLocateRule locateOffsetFirst := fun h =>
+  absurd ((h (note weekWithoutMonday) (gym 22 "Tue") (by decide +kernel)).2.1
+    (entryAt weekWithoutMonday 6)) (by decide +kernel)
 
-theorem wrong_trusts_offset_fails_chosen_has_line : ¬ ChosenHasLine locateTrustsOffset := fun h =>
-  absurd (h (entries week) ⟨22, b "- [ ] Swim", some (b "Tue")⟩ (entryAt week 22) (by decide +kernel))
-    (by decide +kernel)
+theorem wrong_falls_back_fails_locate_rule : ¬ FollowsLocateRule locateFallsBack := fun h =>
+  absurd (h (note tuesdayDone) (gym 22 "Tue") (by decide +kernel)).1 (by decide +kernel)
 
-theorem wrong_heading_first_fails_locate_rule : ¬ FollowsLocateRule locateHeadingFirst := fun h =>
-  absurd ((h (entries weekWithoutMonday) (gym 22 "Tue") (by decide +kernel)).2.1 (entryAt weekWithoutMonday 6))
-    (by decide +kernel)
+theorem wrong_never_falls_back_fails_locate_rule : ¬ FollowsLocateRule locateNeverFallsBack :=
+  fun h => absurd (h (note tuesdayRenamed) (gym 22 "Tue") (by decide +kernel)).1 (by decide +kernel)
 
 theorem wrong_guess_on_tie_fails_locate_rule : ¬ FollowsLocateRule locateGuessesOnTie := fun h =>
-  absurd (h (entries twoGyms) (gym 14 "Fri") (by decide +kernel)).2.2 (by decide +kernel)
-
-theorem wrong_ignores_heading_fails_locate_rule : ¬ FollowsLocateRule locateIgnoresHeading :=
-  fun h => absurd (h (entries twoGyms) (gym 14 "Tue") (by decide +kernel)).2.2 (by decide +kernel)
+  absurd (h (note twice) (gym 11 "Mon") (by decide +kernel)).2.2 (by decide +kernel)
 
 theorem wrong_aborts_on_several_fails_locate_rule : ¬ FollowsLocateRule locateAbortsOnSeveral :=
-  fun h => absurd (h (entries twoGyms) (gym 13 "Tue") (by decide +kernel)).2.2 (by decide +kernel)
+  fun h => absurd (h (note twice) (gym 12 "Mon") (by decide +kernel)).2.2 (by decide +kernel)
+
+theorem wrong_falls_back_fails_stays_under_heading : ¬ ChosenStaysUnderHeading locateFallsBack :=
+  fun h => absurd (h (note tuesdayDone) (gym 22 "Tue") (entryAt tuesdayDone 6)) (by decide +kernel)
+
+theorem wrong_trusts_offset_fails_stays_under_heading :
+    ¬ ChosenStaysUnderHeading locateTrustsOffset := fun h =>
+  absurd (h (note week) ⟨22, b "- [ ] Swim", some (b "Tue")⟩ (entryAt week 22) (by decide +kernel))
+    (by decide +kernel)
+
+theorem wrong_offset_first_fails_other_sections : ¬ IgnoresOtherSections locateOffsetFirst :=
+  fun h => absurd (h (note week) ⟨[b "Mon"], [entryAt week 6]⟩ (gym 22 "Mon") (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)) (by decide +kernel)
+
+theorem wrong_first_match_fails_offset_wins : ¬ OffsetWins locateFirstMatch := fun h =>
+  absurd (h (note twice) (gym 16 "Mon") (entryAt twice 16) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)) (by decide +kernel)
 
 theorem wrong_guess_on_tie_fails_scan_order : ¬ IgnoresScanOrder locateGuessesOnTie := fun h =>
-  absurd (h (entries twoGyms) (entries twoGyms).reverse (gym 14 "Fri") (by decide +kernel)
+  absurd (h (note twice).headings (note twice).entries (note twice).entries.reverse (gym 11 "Mon")
     (List.reverse_perm _).symm) (by decide +kernel)
 
 theorem wrong_forward_only_fails_any_offset : ¬ UniqueLineFoundAtAnyOffset locateForwardOnly :=
-  fun h => absurd (h [entryAt week 22] (gym 22 "Tue") (entryAt week 22) 100000 (by decide +kernel)
-    (by decide +kernel) (by decide +kernel) (by decide +kernel)) (by decide +kernel)
+  fun h => absurd (h (note week) (gym 22 "Tue") (entryAt week 22) 100000 (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)) (by decide +kernel)
 
-def literalParse : Parser := fun text => readFrom false 0 false none (text.length + 1) text
+def readWith (fix : Bytes → List HeadingSyntax → Entry → Entry) : NoteFn := fun parse path text =>
+  let n := noteOf parse path text
+  { n with entries := n.entries.map (fix text (parse text).headings) }
 
-def searchesRawLines : WriteFn := fun rules _ => writeBack rules literalParse
+def readNoHeading : NoteFn := readWith (fun _ _ e => { e with heading := none })
 
-theorem wrong_raw_lines_fails_open_task_line : ¬ ChangesOnlyAnOpenTaskLine searchesRawLines := by
+def readFirstHeading : NoteFn := readWith (fun text hs e =>
+  { e with heading := (hs.find? (fun h => decide (h.span.start < e.offset))).map (headingText text) })
+
+def readCheckboxOffset : NoteFn := readWith (fun _ _ e =>
+  { e with task := { e.task with loc := ⟨e.task.loc.path, e.source.checkbox.start⟩ } })
+
+def readLineWithEnding : NoteFn := readWith (fun _ _ e => { e with line := e.line ++ [10] })
+
+def readLastDate : NoteFn := readWith (fun text _ e =>
+  { e with task := { e.task with sched := (schedTokens text e.source).getLast?.map (·.2) } })
+
+def readWrappedTokens : NoteFn := readWith (fun text _ e =>
+  { e with task := { e.task with sched := (e.source.tokens.filterMap (fun t =>
+    match meaning text t with
+    | some (.sched x) => some x
+    | _ => none)).head? } })
+
+def readWholeLineAsTitle : NoteFn := readWith (fun _ _ e =>
+  { e with task := { e.task with text := textKey e.line } })
+
+theorem wrong_no_heading_fails_nearest_above : ¬ HeadingIsNearestAbove readNoHeading := fun h =>
+  absurd (h parse 1 week).2 (by decide +kernel)
+
+theorem wrong_first_heading_fails_nearest_above : ¬ HeadingIsNearestAbove readFirstHeading :=
+  fun h => absurd (h parse 1 week).2 (by decide +kernel)
+
+theorem wrong_checkbox_offset_fails_whole_line : ¬ EntryIsItsWholeLine readCheckboxOffset := fun h =>
+  absurd (h parse 1 week).2 (by decide +kernel)
+
+theorem wrong_line_with_ending_fails_whole_line : ¬ EntryIsItsWholeLine readLineWithEnding :=
+  fun h => absurd (h parse 1 week).2 (by decide +kernel)
+
+theorem wrong_last_date_fails_first_counts : ¬ FirstValidTokenCounts readLastDate := by
   intro h
-  have := h {} parse 1 fencedThenTask ⟨4, b "- [ ] Water", none⟩ today .done (by decide +kernel)
-    (by decide +kernel)
+  have := h parse 1 twoDates
   revert this
   dsimp only
   decide +kernel
 
-theorem wrong_raw_lines_edits_the_code_block :
-    (searchesRawLines {} parse 1 fencedThenTask ⟨4, b "- [ ] Water", none⟩ today .done).file =
-      b "```\n- [x] Water\n```\n- [ ] Water\n" := by
+theorem wrong_wrapped_tokens_fails_first_counts : ¬ FirstValidTokenCounts readWrappedTokens := by
+  intro h
+  have := h parse 1 wrapped
+  revert this
+  dsimp only
   decide +kernel
 
-def trusting : Parts := { accept := fun _ _ => true }
+theorem wrong_whole_line_fails_title : ¬ TitleIsTheVisibleWords readWholeLineAsTitle := fun h =>
+  absurd (h parse 1 week) (by decide +kernel)
+
+def literalParse : Parser := fun text => readFrom false 0 false (text.length + 1) text
+
+def searchesRawLines : RunFn := fun _ => run literalParse
+
+def anyTasks : Parts := { sameTasks := fun _ _ => true }
+
+def trusting : Parts := { anyTasks with sameMarks := fun _ _ => true }
 
 def partsIgnoreBom : Parts := { rebuild := splice }
 
-def dropReturns (file : Bytes) : Bytes := file.filter (· != 13)
+def rebuilt (file : Bytes) (edits : List Splice) : Bytes := bomOf file ++ splice (bodyOf file) edits
 
-def partsJoinWithNewlines : Parts := { rebuild := fun file edits => dropReturns (rebuild file edits) }
+def partsJoinWithNewlines : Parts :=
+  { rebuild := fun file edits => (rebuilt file edits).filter (· != 13) }
 
-def partsAddFinalNewline : Parts := { rebuild := fun file edits => rebuild file edits ++ [10] }
+def partsAddFinalNewline : Parts := { rebuild := fun file edits => rebuilt file edits ++ [10] }
 
-def planAnyParagraphToken (_ : Rules) (text : Bytes) (r : TaskSyntax) (_ new : Task) (_ : Action) :
-    List Splice :=
-  (r.tokens.filter (fun t => slice text t.name == schedName)).flatMap (fun t =>
-    new.sched.toList.map (fun x => ⟨t.arg, formatDate x⟩))
+def planWrappedToken (text : Bytes) (r : TaskSyntax) (_ new : Task) (_ : Action) :
+    List (List Splice) :=
+  [(r.tokens.filter (fun t => slice text t.name == schedName)).flatMap (fun t =>
+    new.sched.toList.map (fun x => ⟨t.arg, formatDate x⟩))]
 
-def partsAnyParagraphToken : Parts := { trusting with plan := planAnyParagraphToken }
+def partsWrappedToken : Parts :=
+  { trusting with insideLine := fun _ _ _ => true, plans := planWrappedToken }
+
+theorem wrong_raw_lines_fails_only_line : ¬ OnlyTheTargetLineChanges searchesRawLines := by
+  intro h
+  have := h parse 1 fencedThenTask (.act ⟨4, b "- [ ] Water", none⟩ today .done) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_raw_lines_edits_the_code_block :
+    (searchesRawLines parse 1 fencedThenTask (.act ⟨4, b "- [ ] Water", none⟩ today .done)).file =
+      b "```\n- [x] Water\n```\n- [ ] Water\n" := by
+  decide +kernel
 
 theorem wrong_joins_with_newlines_fails_only_line :
-    ¬ OnlyChosenLineChanges (writeBackWith partsJoinWithNewlines) := by
+    ¬ OnlyTheTargetLineChanges (runWith partsJoinWithNewlines) := by
   intro h
-  have := h {} parse 1 rent (storedAt rent 8) today .cancel (by decide +kernel) (by decide +kernel)
+  have := h parse 1 rent (.act (storedAt rent 8) today .cancel) (by decide +kernel)
   revert this
-  dsimp only
   decide +kernel
 
 theorem wrong_final_newline_fails_only_line :
-    ¬ OnlyChosenLineChanges (writeBackWith partsAddFinalNewline) := by
+    ¬ OnlyTheTargetLineChanges (runWith partsAddFinalNewline) := by
   intro h
-  have := h {} parse 1 rent (storedAt rent 8) today .cancel (by decide +kernel) (by decide +kernel)
+  have := h parse 1 rent (.act (storedAt rent 8) today .cancel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_wrapped_token_fails_only_line :
+    ¬ OnlyTheTargetLineChanges (runWith partsWrappedToken) := by
+  intro h
+  have := h parse 1 wrapped (.act (storedAt wrapped 0) today .deferDay) (by decide +kernel)
+  revert this
+  decide +kernel
+
+def partsOffsetFirst : Parts := { locate := locateOffsetFirst }
+
+def partsFallBack : Parts := { locate := locateFallsBack }
+
+theorem wrong_offset_first_fails_stays_under_stored_heading :
+    ¬ StaysUnderTheStoredHeading (runWith partsOffsetFirst) := by
+  intro h
+  have := h parse 1 weekWithoutMonday (gym 22 "Tue") today .done (by decide +kernel)
   revert this
   dsimp only
   decide +kernel
 
-theorem wrong_paragraph_token_fails_only_line :
-    ¬ OnlyChosenLineChanges (writeBackWith partsAnyParagraphToken) := by
+theorem wrong_falls_back_fails_stays_under_stored_heading :
+    ¬ StaysUnderTheStoredHeading (runWith partsFallBack) := by
   intro h
-  have := h {} parse 1 wrapped (storedAt wrapped 0) today .deferDay (by decide +kernel)
-    (by decide +kernel)
+  have := h parse 1 tuesdayDone (gym 22 "Tue") today .done (by decide +kernel)
   revert this
   dsimp only
   decide +kernel
 
-def planMovesDue (rules : Rules) (text : Bytes) (r : TaskSyntax) (old new : Task) (a : Action) :
-    List Splice :=
-  inOrder (plan rules text r old new a) (setDue rules text r new.sched)
+abbrev PlanFn := Bytes → TaskSyntax → Task → Task → Action → List (List Splice)
 
-def partsDeferMovesDue : Parts := { trusting with plan := planMovesDue }
+def planMovesDue : PlanFn := fun text r old new a =>
+  (plans text r old new a).map (fun x => inOrder x (setDue text r new.sched))
 
-def planRemovesEveryInvalid (_ : Rules) (text : Bytes) (r : TaskSyntax) (_ _ : Task) (_ : Action) :
-    List Splice :=
-  (invalidTokens text r).map (cutToken text)
+def partsDeferMovesDue : Parts := { trusting with plans := planMovesDue }
 
-def partsRemovesEveryInvalid : Parts := { trusting with plan := planRemovesEveryInvalid }
+def planRemovesEveryInvalid : PlanFn := fun text r _ _ _ =>
+  [(invalidTokens text r).map (cutToken text)]
 
-def planRemovesRestOfLine (_ : Rules) (text : Bytes) (r : TaskSyntax) (_ _ : Task) (_ : Action) :
-    List Splice :=
-  ((invalidTokens text r).take 1).map (fun t => ⟨⟨t.span.start, r.lineStop text⟩, []⟩)
+def partsRemoveEveryInvalid : Parts := { trusting with plans := planRemovesEveryInvalid }
 
-def partsRemovesRestOfLine : Parts := { trusting with plan := planRemovesRestOfLine }
+def planRemovesRestOfLine : PlanFn := fun text r _ _ _ =>
+  [((invalidTokens text r).take 1).map (fun t => ⟨⟨t.span.start, r.lineStop text⟩, []⟩)]
 
-def planAppends (rules : Rules) (text : Bytes) (r : TaskSyntax) (old new : Task) (a : Action) :
-    List Splice :=
+def partsRemoveRestOfLine : Parts := { trusting with plans := planRemovesRestOfLine }
+
+def planAppends : PlanFn := fun text r old new a =>
   match a, old.sched with
   | .deferDay, none =>
-    new.sched.toList.map (fun x => ⟨⟨r.lineStop text, r.lineStop text⟩, schedText x⟩)
-  | _, _ => plan rules text r old new a
+    [new.sched.toList.map (fun x => ⟨⟨r.lineStop text, r.lineStop text⟩, schedText x⟩)]
+  | _, _ => plans text r old new a
 
-def partsAppend : Parts := { plan := planAppends }
+def partsAppend : Parts := { plans := planAppends }
 
-def planLeavesGap (rules : Rules) (text : Bytes) (r : TaskSyntax) (old new : Task) (a : Action) :
-    List Splice :=
-  match a with
-  | .removeInvalid => ((invalidTokens text r).take 1).map (fun t => ⟨t.span, []⟩)
-  | _ => plan rules text r old new a
+def partsCheckboxFirst : Parts := { plans := fun text r old new a => (plans text r old new a).reverse }
 
-def partsLeaveGap : Parts := { plan := planLeavesGap }
+def planLeavesGap : PlanFn := fun text r _ _ _ =>
+  [((invalidTokens text r).take 1).map (fun t => ⟨t.span, []⟩)]
 
-def planRemovesLastInvalid (rules : Rules) (text : Bytes) (r : TaskSyntax) (old new : Task)
-    (a : Action) : List Splice :=
-  match a with
-  | .removeInvalid => (invalidTokens text r).getLast?.toList.map (cutToken text)
-  | _ => plan rules text r old new a
+def partsLeaveGap : Parts := { plans := planLeavesGap }
 
-def partsRemoveLastInvalid : Parts := { plan := planRemovesLastInvalid }
+def planRemovesLastInvalid : PlanFn := fun text r _ _ _ =>
+  [(invalidTokens text r).getLast?.toList.map (cutToken text)]
+
+def partsRemoveLastInvalid : Parts := { plans := planRemovesLastInvalid }
+
+def planRemovesOneRepeat : PlanFn := fun text r _ _ _ =>
+  [((repeatTokens text r).take 1).map (fun t => cutToken text t.1)]
+
+def partsRemoveOneRepeat : Parts := { trusting with plans := planRemovesOneRepeat }
+
+def planLastDate : PlanFn := fun text r _ new _ =>
+  [(schedTokens text r).getLast?.toList.flatMap (fun t =>
+    new.sched.toList.map (fun x => ⟨t.1.arg, formatDate x⟩))]
+
+def partsLastDate : Parts := { trusting with plans := planLastDate }
+
+def breaksTouchesOnly (parts : Parts) (file : Bytes) (offset : Nat) (a : Action) : Prop :=
+  (runWith parts parse 1 file (.act (storedAt file offset) today a)).verdict.isWritten = true ∧
+    ∀ e ∈ (note file).entries, ∀ new ∈ outcomes e today a,
+      ∀ edits ∈ permitted (bodyOf file) e.source e.task new a,
+        (permitted (bodyOf file) e.source e.task new a).find?
+          (faithful parse 1 (bodyOf file) e (reflag new)) = some edits →
+        (runWith parts parse 1 file (.act (storedAt file offset) today a)).file ≠
+          bomOf file ++ splice (bodyOf file) edits
+
+instance (parts : Parts) (file : Bytes) (offset : Nat) (a : Action) :
+    Decidable (breaksTouchesOnly parts file offset a) := by
+  unfold breaksTouchesOnly
+  infer_instance
+
+theorem fails_touches_only (parts : Parts) (file : Bytes) (offset : Nat) (a : Action)
+    (wrong : breaksTouchesOnly parts file offset a) :
+    ¬ TouchesOnlyCheckboxAndTokens (runWith parts) := by
+  intro h
+  obtain ⟨e, he, _, _, new, hnew, edits, hedits, hfirst, hfile⟩ :=
+    h parse 1 file (storedAt file offset) today a wrong.1
+  exact wrong.2 e he new hnew edits hedits hfirst hfile
 
 theorem wrong_appends_after_blanks_fails_touches_only :
-    ¬ TouchesOnlyCheckboxAndTokens (writeBackWith partsAppend) := fun h =>
-  absurd (h {} parse 1 hardBreak (storedAt hardBreak 0) today .deferDay (by decide +kernel)
-    (by decide +kernel)) (by decide +kernel)
+    ¬ TouchesOnlyCheckboxAndTokens (runWith partsAppend) :=
+  fails_touches_only _ hardBreak 0 .deferDay (by decide +kernel)
+
+theorem wrong_checkbox_first_fails_touches_only :
+    ¬ TouchesOnlyCheckboxAndTokens (runWith partsCheckboxFirst) :=
+  fails_touches_only _ three 0 .deferDay (by decide +kernel)
 
 theorem wrong_leaves_gap_fails_touches_only :
-    ¬ TouchesOnlyCheckboxAndTokens (writeBackWith partsLeaveGap) := fun h =>
-  absurd (h {} parse 1 twoInvalid (storedAt twoInvalid 0) today .removeInvalid (by decide +kernel)
-    (by decide +kernel)) (by decide +kernel)
+    ¬ TouchesOnlyCheckboxAndTokens (runWith partsLeaveGap) :=
+  fails_touches_only _ twoInvalid 0 .removeInvalid (by decide +kernel)
 
 theorem wrong_removes_last_invalid_fails_touches_only :
-    ¬ TouchesOnlyCheckboxAndTokens (writeBackWith partsRemoveLastInvalid) := fun h =>
-  absurd (h {} parse 1 twoInvalid (storedAt twoInvalid 0) today .removeInvalid (by decide +kernel)
-    (by decide +kernel)) (by decide +kernel)
+    ¬ TouchesOnlyCheckboxAndTokens (runWith partsRemoveLastInvalid) :=
+  fails_touches_only _ twoInvalid 0 .removeInvalid (by decide +kernel)
+
+theorem wrong_removes_one_repeat_fails_touches_only :
+    ¬ TouchesOnlyCheckboxAndTokens (runWith partsRemoveOneRepeat) :=
+  fails_touches_only _ twoRepeats 0 .removeRepeat (by decide +kernel)
+
+theorem wrong_last_date_fails_touches_only :
+    ¬ TouchesOnlyCheckboxAndTokens (runWith partsLastDate) :=
+  fails_touches_only _ twoDates 0 .deferDay (by decide +kernel)
 
 theorem wrong_ignores_bom_fails_touches_only :
-    ¬ TouchesOnlyCheckboxAndTokens (writeBackWith partsIgnoreBom) := fun h =>
-  absurd (h {} parse 1 rent (storedAt rent 8) today .cancel (by decide +kernel) (by decide +kernel))
-    (by decide +kernel)
+    ¬ TouchesOnlyCheckboxAndTokens (runWith partsIgnoreBom) :=
+  fails_touches_only _ rent 8 .cancel (by decide +kernel)
 
 theorem wrong_defer_moves_due_fails_touches_only :
-    ¬ TouchesOnlyCheckboxAndTokens (writeBackWith partsDeferMovesDue) := fun h =>
-  absurd (h {} parse 1 rent (storedAt rent 8) today .deferDay (by decide +kernel) (by decide +kernel))
-    (by decide +kernel)
+    ¬ TouchesOnlyCheckboxAndTokens (runWith partsDeferMovesDue) :=
+  fails_touches_only _ rent 8 .deferDay (by decide +kernel)
 
 theorem wrong_removes_every_invalid_fails_touches_only :
-    ¬ TouchesOnlyCheckboxAndTokens (writeBackWith partsRemovesEveryInvalid) := fun h =>
-  absurd (h {} parse 1 twoInvalid (storedAt twoInvalid 0) today .removeInvalid (by decide +kernel)
-    (by decide +kernel)) (by decide +kernel)
+    ¬ TouchesOnlyCheckboxAndTokens (runWith partsRemoveEveryInvalid) :=
+  fails_touches_only _ twoInvalid 0 .removeInvalid (by decide +kernel)
 
 theorem wrong_removes_rest_of_line_fails_touches_only :
-    ¬ TouchesOnlyCheckboxAndTokens (writeBackWith partsRemovesRestOfLine) := fun h =>
-  absurd (h {} parse 1 twoInvalid (storedAt twoInvalid 0) today .removeInvalid (by decide +kernel)
-    (by decide +kernel)) (by decide +kernel)
+    ¬ TouchesOnlyCheckboxAndTokens (runWith partsRemoveRestOfLine) :=
+  fails_touches_only _ twoInvalid 0 .removeInvalid (by decide +kernel)
 
-theorem wrong_no_reparse_check_fails_reparse :
-    ¬ ReparseGivesActedTask (writeBackWith trusting) := by
+def writtenBy (w : RunFn) (file : Bytes) (q : Request) : Written :=
+  writtenOf (w parse 1 file q).verdict
+
+theorem wrong_no_task_check_fails_reparse :
+    ¬ ReparseGivesTheActedTask (runWith anyTasks) := by
   intro h
-  have := h {} parse 1 unclosed (storedAt unclosed 0) today .deferDay
-    (editOf (writeBackWith trusting {} parse 1
-      unclosed (storedAt unclosed 0) today .deferDay).verdict)
-    (afterOf (writeBackWith trusting {} parse 1
-      unclosed (storedAt unclosed 0) today .deferDay).verdict)
-    (by decide +kernel) (by decide +kernel)
+  have := h parse 1 unclosed (storedAt unclosed 0) today .deferDay
+    (writtenBy (runWith anyTasks) unclosed (.act (storedAt unclosed 0) today .deferDay))
+    (by decide +kernel)
+  revert this
+  dsimp only
+  decide +kernel
+
+def partsIgnoreMarks : Parts := { sameMarks := fun _ _ => true }
+
+theorem wrong_ignores_marks_destroys_the_link :
+    ¬ EverythingElseSurvives (runWith partsIgnoreMarks) := by
+  intro h
+  have := h parse 1 splitLink (.act (storedAt splitLink 0) today .deferDay)
+    (writtenBy (runWith partsIgnoreMarks) splitLink (.act (storedAt splitLink 0) today .deferDay))
+    (by decide +kernel)
+  revert this
+  dsimp only
+  decide +kernel
+
+theorem wrong_ignores_marks_creates_a_tag :
+    ¬ EverythingElseSurvives (runWith partsIgnoreMarks) := by
+  intro h
+  have := h parse 1 gluedTag (.act (storedAt gluedTag 0) today .removeInvalid)
+    (writtenBy (runWith partsIgnoreMarks) gluedTag (.act (storedAt gluedTag 0) today .removeInvalid))
+    (by decide +kernel)
   revert this
   dsimp only
   decide +kernel
@@ -236,117 +372,230 @@ def partsReportWholeFile : Parts :=
 
 def partsReportNothing : Parts := { report := fun _ _ => ⟨0, 0, 0⟩ }
 
-theorem wrong_first_splice_fails_edit_exact :
-    ¬ EditIsExact (writeBackWith partsReportFirstSplice) := by
+def reportsNewFileAsBase : RunFn := fun parse path file q =>
+  { run parse path file q with base := (run parse path file q).file }
+
+theorem wrong_first_splice_fails_edit_exact : ¬ EditIsExact (runWith partsReportFirstSplice) := by
   intro h
-  have := h {} parse 1 rent (storedAt rent 8) today .done
-    (editOf (writeBackWith partsReportFirstSplice {} parse 1
-      rent (storedAt rent 8) today .done).verdict)
-    (afterOf (writeBackWith partsReportFirstSplice {} parse 1
-      rent (storedAt rent 8) today .done).verdict)
-    (by decide +kernel) (by decide +kernel)
+  have := h parse 1 twoRepeats (.act (storedAt twoRepeats 0) today .removeRepeat)
+    (writtenBy (runWith partsReportFirstSplice) twoRepeats
+      (.act (storedAt twoRepeats 0) today .removeRepeat)) (by decide +kernel)
   revert this
   dsimp only
   decide +kernel
 
-theorem wrong_raw_offset_fails_edit_exact : ¬ EditIsExact (writeBackWith partsReportRawOffset) := by
+theorem wrong_raw_offset_fails_edit_exact : ¬ EditIsExact (runWith partsReportRawOffset) := by
   intro h
-  have := h {} parse 1 rent (storedAt rent 8) today .cancel
-    (editOf (writeBackWith partsReportRawOffset {} parse 1
-      rent (storedAt rent 8) today .cancel).verdict)
-    (afterOf (writeBackWith partsReportRawOffset {} parse 1
-      rent (storedAt rent 8) today .cancel).verdict)
-    (by decide +kernel) (by decide +kernel)
+  have := h parse 1 rent (.act (storedAt rent 8) today .cancel)
+    (writtenBy (runWith partsReportRawOffset) rent (.act (storedAt rent 8) today .cancel))
+    (by decide +kernel)
+  revert this
+  dsimp only
+  decide +kernel
+
+theorem wrong_base_fails_edit_exact : ¬ EditIsExact reportsNewFileAsBase := fun h =>
+  absurd (h parse 1 three (.act (storedAt three 0) today .done)
+    (writtenBy reportsNewFileAsBase three (.act (storedAt three 0) today .done))
+    (by decide +kernel)).1 (by decide +kernel)
+
+theorem wrong_undo_reports_nothing_fails_edit_exact :
+    ¬ EditIsExact (runWith partsReportNothing) := by
+  intro h
+  have := h parse 1 rentDone.file (.undo (writtenOf rentDone.verdict).receipt)
+    (writtenBy (runWith partsReportNothing) rentDone.file
+      (.undo (writtenOf rentDone.verdict).receipt)) (by decide +kernel)
   revert this
   dsimp only
   decide +kernel
 
 theorem wrong_whole_file_fails_pending :
-    ¬ PendingActionsSurvive (writeBackWith partsReportWholeFile) := by
+    ¬ PendingActionsFollowTheirTask (runWith partsReportWholeFile) := by
   intro h
-  have := h {} parse 1 week (storedAt week 6) today .done
-    (editOf (writeBackWith partsReportWholeFile {} parse 1
-      week (storedAt week 6) today .done).verdict)
-    (afterOf (writeBackWith partsReportWholeFile {} parse 1
-      week (storedAt week 6) today .done).verdict)
-    ⟨0, (entryAt week 22).task.loc, .done, today, (entryAt week 22).task.text⟩
-    (by decide +kernel) (by decide +kernel)
+  have := h parse 1 week (.act (storedAt week 6) today .done)
+    (writtenBy (runWith partsReportWholeFile) week (.act (storedAt week 6) today .done))
+    (pendingOn (entryAt week 22)) (by decide +kernel)
   revert this
+  dsimp only
+  decide +kernel
+
+theorem wrong_stale_offsets_fails_pending :
+    ¬ PendingActionsFollowTheirTask (runWith partsReportNothing) := by
+  intro h
+  have := h parse 1 three (.act (storedAt three 0) today .deferDay)
+    (writtenBy (runWith partsReportNothing) three (.act (storedAt three 0) today .deferDay))
+    (pendingOn (entryAt three 21)) (by decide +kernel)
+  revert this
+  dsimp only
   decide +kernel
 
 theorem wrong_stale_offsets_fails_queued :
-    ¬ QueuedWritesStillFound (writeBackWith partsReportNothing) := by
+    ¬ QueuedWritesStillFound (runWith partsReportNothing) := by
   intro h
-  have := h {} parse 1 three (storedAt three 0) today .deferDay
-    (editOf (writeBackWith partsReportNothing {} parse 1
-      three (storedAt three 0) today .deferDay).verdict)
-    (afterOf (writeBackWith partsReportNothing {} parse 1
-      three (storedAt three 0) today .deferDay).verdict)
-    (by decide +kernel) (by decide +kernel)
+  have := h parse 1 three (.act (storedAt three 0) today .deferDay)
+    (writtenBy (runWith partsReportNothing) three (.act (storedAt three 0) today .deferDay))
+    (by decide +kernel)
   revert this
   dsimp only
+  decide +kernel
+
+def feedIgnoresOutsideChange : FeedFn := fun parse path _ id r => feed parse path r.base id r
+
+def feedAlwaysExternal : FeedFn := fun parse path _ _ r =>
+  [.file path (tasksIn parse path (bodyOf r.file))]
+
+def payHeld : Bytes := b "- [ ] Pay\n- [ ] Run\n"
+
+def payOnDisk : Bytes := b "- [ ] Pay\n- [ ] Pay @due(2027-01-01)\n- [ ] Run\n"
+
+theorem wrong_ignores_outside_change_fails_agenda :
+    ¬ AgendaFollowsTheFile feedIgnoresOutsideChange := by
+  intro h
+  have := (h parse 1 payHeld payOnDisk (.act ⟨10, b "- [ ] Run", none⟩ today .done) 0
+    (agendaState payHeld [pendingOn (entryAt payHeld 0)]) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)).2.2.1
+  revert this
+  decide +kernel
+
+def statusesAfter (f : FeedFn) : List Status :=
+  ((f parse 1 payHeld 0 (act payOnDisk ⟨10, b "- [ ] Run", none⟩ .done)).foldl specStep
+    (agendaState payHeld [pendingOn (entryAt payHeld 0)])).display.map (·.status)
+
+theorem wrong_ignores_outside_change_keeps_a_stale_action :
+    statusesAfter feedIgnoresOutsideChange = [.done, .open_, .done] ∧
+      statusesAfter feed = [.open_, .open_, .done] := by
+  decide +kernel
+
+theorem wrong_always_external_fails_agenda : ¬ AgendaFollowsTheFile feedAlwaysExternal := by
+  intro h
+  have := (h parse 1 three three (.act (storedAt three 0) today .deferDay) 0
+    (stateOf three) (by decide +kernel) (by decide +kernel) (by decide +kernel)).2.2.2 rfl
+  revert this
   decide +kernel
 
 def partsWriteThenCheck : Parts := { unsafeFile := fun _ written => written }
 
 theorem wrong_write_then_check_fails_unchanged :
-    ¬ UnchangedUnlessWritten (writeBackWith partsWriteThenCheck) := fun h =>
-  absurd (h {} parse 1 unclosed (storedAt unclosed 0) today .deferDay (by decide +kernel))
-    (by decide +kernel)
+    ¬ UnchangedUnlessWritten (runWith partsWriteThenCheck) := fun h =>
+  absurd ((h parse 1 gluedTag (.act (storedAt gluedTag 0) today .removeInvalid)).2
+    (by decide +kernel)) (by decide +kernel)
 
 def partsSkipDueCheck : Parts := { act := actOn false true }
 
 def partsGuessOnTie : Parts := { locate := locateGuessesOnTie }
 
-theorem wrong_skips_due_check_fails_verdict :
-    ¬ VerdictIsExact (writeBackWith partsSkipDueCheck) := by
+def partsOnlyAtTheEnd : Parts :=
+  { plans := fun text r old new a => (plans text r old new a).take 1 }
+
+theorem wrong_skips_due_check_fails_act_verdict :
+    ¬ ActVerdictIsExact (runWith partsSkipDueCheck) := by
   intro h
-  have := (h {} parse 1 dueOverflow (storedAt dueOverflow 0) today .done (by decide +kernel)).2.2.2
-    .repeatPastMax
+  have := (h parse 1 dueOverflow (storedAt dueOverflow 0) today .done).2.2.2.1 .repeatPastMax
   revert this
   decide +kernel
 
-theorem wrong_guess_on_tie_fails_verdict : ¬ VerdictIsExact (writeBackWith partsGuessOnTie) := by
+theorem wrong_guess_on_tie_fails_act_verdict : ¬ ActVerdictIsExact (runWith partsGuessOnTie) := by
   intro h
-  have := (h {} parse 1 twoGyms (gym 14 "Fri") today .done (by decide +kernel)).2.2.1
+  have := (h parse 1 twice (gym 11 "Mon") today .done).2.2.1
+  revert this
+  decide +kernel
+
+theorem wrong_only_at_the_end_fails_act_verdict :
+    ¬ ActVerdictIsExact (runWith partsOnlyAtTheEnd) := by
+  intro h
+  have := (h parse 1 unclosed (storedAt unclosed 0) today .deferDay).2.2.2.2
+  revert this
+  decide +kernel
+
+def partsKeepOldFlag : Parts := { settle := fun t => t }
+
+def partsNeverWrite : Parts := { sameTasks := fun _ _ => false }
+
+def newTask (file : Bytes) (offset : Nat) (a : Action) : Task :=
+  (outcomes (entryAt file offset) today a).headD (entryAt file offset).task
+
+def firstPlan (file : Bytes) (offset : Nat) (a : Action) : List Splice :=
+  (permitted (bodyOf file) (entryAt file offset).source (entryAt file offset).task
+    (newTask file offset a) a).headD []
+
+theorem wrong_keeps_old_flag_fails_writes :
+    ¬ WritesWhenTheParserSeesOnlyTheEdit (runWith partsKeepOldFlag) := fun h =>
+  absurd (h parse 1 lastYears (storedAt lastYears 0) today .done (entryAt lastYears 0)
+    (newTask lastYears 0 .done) (firstPlan lastYears 0 .done) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)) (by decide +kernel)
+
+theorem wrong_never_writes_fails_writes :
+    ¬ WritesWhenTheParserSeesOnlyTheEdit (runWith partsNeverWrite) := fun h =>
+  absurd (h parse 1 three (storedAt three 0) today .cancel (entryAt three 0)
+    (newTask three 0 .cancel) (firstPlan three 0 .cancel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)) (by decide +kernel)
+
+def partsRememberOneSplice : Parts :=
+  { receipt := fun text next e edits => ⟨next, e.offset, e.task, (invert text 0 0 edits).take 1⟩ }
+
+def partsTrustingOneSplice : Parts :=
+  { trusting with
+    receipt := fun text next e edits => ⟨next, e.offset, e.task, (invert text 0 0 edits).take 1⟩ }
+
+def searchPlace (rc : Receipt) (text : Bytes) : Option Nat :=
+  match nearestOf ((noteOf parse 1 text).entries.filter (fun e =>
+      e.line == lineAt rc.text rc.offset)) ⟨rc.offset, [], none⟩ with
+  | [e] => some e.offset
+  | _ => none
+
+def partsUndoBySearch : Parts := { place := searchPlace }
+
+def partsUndoNeedsSameFile : Parts :=
+  { place := fun rc text => if text = rc.text then some rc.offset else none }
+
+theorem wrong_remembers_one_splice_fails_undo_file :
+    ¬ UndoRestoresTheFile (runWith partsRememberOneSplice) := by
+  intro h
+  have := h parse 1 rent (storedAt rent 8) today .done
+    (writtenBy (runWith partsRememberOneSplice) rent (.act (storedAt rent 8) today .done))
+    (by decide +kernel)
+  revert this
+  dsimp only
+  decide +kernel
+
+theorem wrong_undo_by_search_fails_own_line :
+    ¬ UndoRestoresOnlyItsOwnLine (runWith partsUndoBySearch) := by
+  intro h
+  have := h parse parse 1 1 gymLater (b "- [x] Gym\n- [ ] Run\n- [x] Gym 5\n")
+    ⟨20, b "- [ ] Gym", none⟩ today .done (writtenOf gymDone.verdict) (by decide +kernel)
+    (by decide +kernel)
+  revert this
+  dsimp only
+  decide +kernel
+
+theorem wrong_undo_by_search_reopens_another_task :
+    (runWith partsUndoBySearch parse 1 (b "- [x] Gym\n- [ ] Run\n- [x] Gym 5\n")
+      (.undo (writtenOf gymDone.verdict).receipt)).file = b "- [ ] Gym\n- [ ] Run\n- [x] Gym 5\n" := by
+  decide +kernel
+
+theorem wrong_trusting_one_splice_fails_gives_back :
+    ¬ UndoGivesBackTheTask (runWith partsTrustingOneSplice) := by
+  intro h
+  let first := runWith partsTrustingOneSplice parse 1 rent (.act (storedAt rent 8) today .done)
+  have := h parse parse 1 1 rent first.file (storedAt rent 8) today .done (writtenOf first.verdict)
+    (writtenBy (runWith partsTrustingOneSplice) first.file
+      (.undo (writtenOf first.verdict).receipt)) (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_undo_needs_same_file_fails_undo_verdict :
+    ¬ UndoVerdictIsExact (runWith partsUndoNeedsSameFile) := by
+  intro h
+  have := (h parse 1 (gymDone.file ++ b "# New\n") (writtenOf gymDone.verdict).receipt).2.1
   revert this
   decide +kernel
 
 def partsDropBom : Parts := { rebuild := fun file edits => splice (bodyOf file) edits }
 
-theorem wrong_drops_bom_fails_bom_transparent : ¬ BomIsTransparent (writeBackWith partsDropBom) :=
-  fun h => absurd (h {} parse 1 (bodyOf rent) (storedAt rent 8) today .cancel (by decide +kernel))
+theorem wrong_drops_bom_fails_bom_transparent : ¬ BomIsTransparent (runWith partsDropBom) :=
+  fun h => absurd (h parse 1 (bodyOf rent) (.act (storedAt rent 8) today .cancel) (by decide +kernel))
     (by decide +kernel)
-
-def partsKeepOldFlag : Parts := { settle := fun t => t }
-
-def partsNeverWrite : Parts := { accept := fun _ _ => false }
-
-theorem wrong_keeps_old_flag_fails_writes :
-    ¬ WritesWhenParserSeesOnlyTheEdit (writeBackWith partsKeepOldFlag) := by
-  intro h
-  have := h {} parse 1 lastYears (storedAt lastYears 0) today .done
-    ((parse lastYears).headD ⟨⟨0, 0⟩, .open_, [], [], none⟩)
-    { taskOf {} 1 lastYears ((parse lastYears).headD ⟨⟨0, 0⟩, .open_, [], [], none⟩) with
-      sched := some (d 9999 1 1) }
-    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel)
-  revert this
-  decide +kernel
-
-theorem wrong_never_writes_fails_writes :
-    ¬ WritesWhenParserSeesOnlyTheEdit (writeBackWith partsNeverWrite) := by
-  intro h
-  have := h {} parse 1 three (storedAt three 0) today .cancel
-    ((parse three).headD ⟨⟨0, 0⟩, .open_, [], [], none⟩)
-    { taskOf {} 1 three ((parse three).headD ⟨⟨0, 0⟩, .open_, [], [], none⟩) with
-      status := .cancelled }
-    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel)
-  revert this
-  decide +kernel
 
 def formatUnpadded (x : Date) : Bytes := b s!"{x.y}-{x.m}-{x.d}"
 
