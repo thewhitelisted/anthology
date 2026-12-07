@@ -4,3 +4,4 @@ import StrataIndex.Lemmas
 import StrataIndex.Theorems
 import StrataIndex.Examples
 import StrataIndex.Witnesses
+import StrataIndex.WrongModels
