@@ -1075,18 +1075,29 @@ mod cases {
     }
 
     #[test]
-    fn a_note_evicted_before_an_own_rename_of_its_folder_is_still_reported() {
-        let note = file(1, 1, 1);
-        let disk = fs_of(&[("e", dir(5)), ("e/a.md", online_only(note))], false);
-        let mut shadow = shadow_of(&[("d", dir(5)), ("d/a.md", note)]);
-        Recorder::new(&mut shadow, &Spelled::new(&disk))
-            .renamed(Path::new("d"), Path::new("e"))
-            .expect("recorded rename");
-        assert_eq!(shadow, shadow_of(&[("e", dir(5)), ("e/a.md", note)]));
-        assert_eq!(
-            events(&run(&mut shadow, &touched(&["d", "e"]), &disk)),
-            ["changed e/a.md file"]
-        );
+    fn an_own_folder_rename_keeps_the_recorded_flag_of_every_note_inside_so_a_flip_is_reported() {
+        let local = file(1, 1, 1);
+        let evicted = online_only(local);
+        for folder in [dir(5), online_only(dir(5))] {
+            for (was, now, expected) in [
+                (local, local, vec![]),
+                (evicted, evicted, vec![]),
+                (local, evicted, vec!["changed e/a.md file"]),
+                (evicted, local, vec!["changed e/a.md file"]),
+            ] {
+                let disk = fs_of(&[("e", folder), ("e/a.md", now)], false);
+                let mut shadow = shadow_of(&[("d", folder), ("d/a.md", was)]);
+                Recorder::new(&mut shadow, &Spelled::new(&disk))
+                    .renamed(Path::new("d"), Path::new("e"))
+                    .expect("recorded rename");
+                assert_eq!(shadow, shadow_of(&[("e", folder), ("e/a.md", was)]));
+                assert_eq!(
+                    events(&run(&mut shadow, &touched(&["d", "e"]), &disk)),
+                    expected,
+                    "{was:?} to {now:?} in {folder:?}"
+                );
+            }
+        }
     }
 
     #[test]
