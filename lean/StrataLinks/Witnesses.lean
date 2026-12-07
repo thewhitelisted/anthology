@@ -518,14 +518,15 @@ theorem sat_every_file_returns :
   decide +kernel
 
 theorem sat_undo_never_overwrites :
-    undo scan insensitive renameA [] [] (files ["b.md", "n.md", "A.md"]) (files ["b.md"]) [] = none ∧
+    undo scan insensitive renameA [] [] (files ["b.md", "n.md", "A.md"]) (files ["b.md"]) []
+      [] = none ∧
     undoPath insensitive renameA (path "b.md") ≠ path "b.md" ∧
     Returns insensitive renameA (path "b.md") ∧ ¬ Returns insensitive renameA (path "A.md") ∧
     under insensitive (undoPath insensitive renameA (path "b.md"))
       (undoPath insensitive renameA (path "A.md")) = true ∧
     (files ["b.md", "n.md"]).Nodup ∧
-    (undo scan insensitive renameA [] [] (files ["b.md", "n.md"]) (files ["b.md"]) []).isSome =
-      true := by
+    (undo scan insensitive renameA [] [] (files ["b.md", "n.md"]) (files ["b.md"]) []
+      []).isSome = true := by
   decide +kernel
 
 def fourNotes : List Note :=
@@ -550,34 +551,37 @@ def laterUndone : Undone :=
 
 theorem sat_undo_inverts_only_own_edits :
     fourEdits.length = 4 ∧ (fourEdits.map (·.new)).Nodup ∧
-    undo scan insensitive renameAmongFour fourEdits [] laterFiles laterFiles laterNotes =
-      some laterUndone := by
+    undo scan insensitive renameAmongFour fourEdits [] laterFiles laterFiles laterUndone.files
+      laterNotes = some laterUndone := by
   decide +kernel
 
 def onDisk : List Path := files ["b.md", "m.md", "k.md", ".c.md", "attic"]
 
 def seen : List Path := files ["b.md", "m.md", "k.md"]
 
+def seen' : List Path := files ["a.md", "m.md"]
+
 def captured : List Stray := [⟨path "m.md", b "b.md", none⟩]
 
 theorem sat_undo_reports_broken_notes :
-    undo scan insensitive renameBesideM [] captured onDisk seen
-      [note "m.md" "[b](<b.md>)", note "k.md" "[k](<k.md>) [b](<b.md>)", unlisted "b.md" "[b](<b.md>)"] =
+    undo scan insensitive renameBesideM [] captured onDisk seen seen'
+      [note "m.md" "[b](<b.md>)", note "k.md" "[k](<k.md>) [b](<b.md>)", unlisted "b.md" "[b](<b.md>)",
+        note ".c.md" "[b](<b.md>)"] =
       some ⟨files ["a.md", "m.md", "k.md", ".c.md", "attic"],
         [note "m.md" "[b](<b.md>)", note "k.md" "[k](<k.md>) [b](<b.md>)",
-          unlisted "a.md" "[b](<b.md>)"], [], [path "k.md"]⟩ ∧
-    captured.count ⟨path "k.md", b "b.md", none⟩ <
-      losses scan insensitive renameBesideM seen (note "k.md" "[k](<k.md>) [b](<b.md>)")
-        (seen.map (undoPath insensitive renameBesideM)) (note "k.md" "[k](<k.md>) [b](<b.md>)")
-        ⟨path "k.md", b "b.md", none⟩ ∧
-    losses scan insensitive renameBesideM seen (note "m.md" "[b](<b.md>)")
-      (seen.map (undoPath insensitive renameBesideM)) (note "m.md" "[b](<b.md>)")
-      ⟨path "m.md", b "b.md", none⟩ = 1 := by
+          unlisted "a.md" "[b](<b.md>)", note ".c.md" "[b](<b.md>)"], [], [path "k.md"]⟩ ∧
+    path "k.md" ∈ seen ∧ path "k.md" ∉ seen' ∧ undoPath insensitive renameBesideM (path "k.md") =
+      path "k.md" ∧
+    captured.count ⟨path "k.md", b "k.md", none⟩ <
+      losses scan insensitive renameBesideM seen (note "k.md" "[k](<k.md>) [b](<b.md>)") seen'
+        (note "k.md" "[k](<k.md>) [b](<b.md>)") ⟨path "k.md", b "k.md", none⟩ ∧
+    losses scan insensitive renameBesideM seen (note "m.md" "[b](<b.md>)") seen'
+      (note "m.md" "[b](<b.md>)") ⟨path "m.md", b "b.md", none⟩ = 1 := by
   decide +kernel
 
 theorem sat_no_link_silently_broken_by_undo :
     (rewriteVault scan insensitive renameBesideM [note "m.md" "[b](<b.md>)"]).strays = captured ∧
-    InIndex renameBesideM (note "m.md" "[b](<b.md>)") ∧
+    InIndex renameBesideM (note "m.md" "[b](<b.md>)") ∧ path "m.md" ∈ seen ∧
     linkTarget scan insensitive seen (note "m.md" "[b](<b.md>) [k](<k.md>)") 0 = some (path "b.md") ∧
     undoAfter renameBesideM [note "m.md" "[b](<b.md>)"] seen
       (fun _ => [note "m.md" "[b](<b.md>) [k](<k.md>)", note "k.md" "[b](<b.md>)"]) =
@@ -587,12 +591,48 @@ theorem sat_no_link_silently_broken_by_undo :
       renameBesideM.before (note "m.md" "[b](<b.md>)") 0 = true := by
   decide +kernel
 
+theorem sat_no_link_silently_broken_by_undo_ignored_again :
+    path "q/n.md" ∈ revealsDrafts.after ∧
+    linkTarget scan insensitive revealsDrafts.after (note "q/n.md" "[d](<drafts/d.md>)") 0 =
+      some (path "q/drafts/d.md") ∧
+    undoPath insensitive revealsDrafts (path "q/drafts/d.md") = path "p/drafts/d.md" ∧
+    path "p/drafts/d.md" ∉ revealsDrafts.before := by
+  decide +kernel
+
 theorem sat_undo_restores_the_vault :
-    RenameOk insensitive swapFiles ∧ (swapWithSkip.map (·.path)).Nodup ∧
+    DiskRenameOk insensitive swapFiles swapFiles.before swapFiles.after ∧ (swapWithSkip.map (·.path)).Nodup ∧
     (∀ n ∈ swapWithSkip, n.path ∈ swapFiles.before) ∧
     (rewriteVault scan insensitive swapFiles swapWithSkip).skipped ≠ [] ∧
     (rewriteVault scan insensitive swapFiles swapWithSkip).strays ≠ [] ∧
     (rewriteVault scan insensitive swapFiles swapWithSkip).edits.length = 2 := by
+  decide +kernel
+
+def mixedFiles : List Path :=
+  files ["a.md", "b.md", "n.md", "m.md", "k.md", ".h.md", "archive/c.md"]
+
+def mixedFiles' : List Path :=
+  files ["archive/a.md", "a.md", "n.md", "m.md", "k.md", ".h.md", "c.md"]
+
+def mixed : Change :=
+  ⟨files ["a.md", "b.md", "n.md", "m.md", "k.md"], files ["a.md", "n.md", "m.md", "k.md", "c.md"],
+    [move "a.md" "archive/a.md", move "b.md" "a.md", move "archive/c.md" "c.md"], []⟩
+
+def mixedNotes : List Note :=
+  [note "a.md" "[n](<../n.md>)", note "n.md" "[a](<a.md>) [c](<c.md>)", note "m.md" "[b](b.md)",
+    edited "k.md" "" "[b](<b.md>)", unlisted "archive/c.md" "[a](<../a.md>)",
+    unlisted ".h.md" "[b](<b.md>)"]
+
+theorem sat_undo_restores_the_vault_ignored :
+    DiskRenameOk insensitive mixed mixedFiles mixedFiles' ∧ (mixedNotes.map (·.path)).Nodup ∧
+    (∀ n ∈ mixedNotes, n.path ∈ mixedFiles) ∧
+    rewriteVault scan insensitive mixed mixedNotes =
+      ⟨[note "archive/a.md" "[n](<../n.md>)", note "n.md" "[a](<a.md>) [c](<c.md>)",
+          note "m.md" "[b](<a.md>)", edited "k.md" "" "[b](<b.md>)", unlisted "c.md" "[a](<../a.md>)",
+          unlisted ".h.md" "[b](<b.md>)"],
+        [(path "k.md", .contentChanged)], [⟨path "m.md", path "m.md", b "[b](b.md)", b "[b](<a.md>)"⟩],
+        [⟨path "n.md", b "a.md", some (path "a.md")⟩, ⟨path "n.md", b "c.md", none⟩]⟩ ∧
+    undoSeeing mixed mixedNotes mixedFiles' mixed.after mixed.before id =
+      some ⟨mixedFiles, mixedNotes, [], []⟩ := by
   decide +kernel
 
 def visibleFiles : List Path := files ["straße.md", "strasse.md", "a.md", "pic.png"]

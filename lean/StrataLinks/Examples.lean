@@ -315,11 +315,15 @@ theorem empty_folder_name_would_lose_the_location :
     pathOk [[], b "a.md"] = false ∧ ¬ WellFormed emptyNameMove := by
   decide +kernel
 
+def undoSeeing (c : Change) (notes : List Note) (files visible visible' : List Path)
+    (later : List Note → List Note) : Option Undone :=
+  undo scan insensitive c (rewriteVault scan insensitive c notes).edits
+    (rewriteVault scan insensitive c notes).strays files visible visible'
+    (later (rewriteVault scan insensitive c notes).notes)
+
 def undoAfter (c : Change) (notes : List Note) (files : List Path) (later : List Note → List Note) :
     Option Undone :=
-  undo scan insensitive c (rewriteVault scan insensitive c notes).edits
-    (rewriteVault scan insensitive c notes).strays files files
-    (later (rewriteVault scan insensitive c notes).notes)
+  undoSeeing c notes files files (files.map (undoPath insensitive c)) later
 
 def swapWithSkip : List Note :=
   [edited "n.md" "" "[a](<a.md>)", note "m.md" "[a](a.md) [b](<./b.md>)", note "a.md" "[me](<a.md>)",
@@ -434,6 +438,43 @@ theorem example_undo_after_captured_note_is_downloaded :
       some ⟨renameBesideM.before, [note "m.md" "[b](<b.md>)"], [], [path "m.md"]⟩ := by
   decide +kernel
 
+def draftFiles : List Path := files ["p/n.md", "p/drafts/d.md"]
+
+def revealsDrafts : Change :=
+  { renameFolder draftFiles (path "p") (path "q") with before := files ["p/n.md"] }
+
+theorem example_undo_breaks_link_to_file_that_is_ignored_again :
+    revealsDrafts.after = files ["q/n.md", "q/drafts/d.md"] ∧
+    undoSeeing revealsDrafts [note "p/n.md" "hi"] revealsDrafts.after revealsDrafts.after
+      revealsDrafts.before (fun _ => [note "q/n.md" "hi [d](<drafts/d.md>)"]) =
+      some ⟨draftFiles, [note "p/n.md" "hi [d](<drafts/d.md>)"], [], [path "p/n.md"]⟩ := by
+  decide +kernel
+
+def archivedFiles : List Path := files ["archive/a.md", "a.md", "n.md"]
+
+def archivesA : Change :=
+  { change ["a.md", "b.md", "n.md"] [("a.md", "archive/a.md"), ("b.md", "a.md")] with
+    after := files ["a.md", "n.md"] }
+
+theorem example_undo_brings_back_ignored_file_without_a_report :
+    (rewriteVault scan insensitive archivesA [note "n.md" "[a](<a.md>)"]).strays =
+      [⟨path "n.md", b "a.md", some (path "a.md")⟩] ∧
+    undoSeeing archivesA [note "n.md" "[a](<a.md>)"] archivedFiles archivesA.after archivesA.before
+      id = some ⟨archivesA.before, [note "n.md" "[a](<a.md>)"], [], []⟩ := by
+  decide +kernel
+
+def archivesNote : Change :=
+  { change ["p/s/n.md", "p/r.md", "r.md"] [("p/s/n.md", "archive/n.md")] with
+    after := files ["p/r.md", "r.md"] }
+
+theorem example_undo_says_nothing_about_note_that_was_ignored :
+    linkTarget scan insensitive archivesNote.after (note "archive/n.md" "[r](<../r.md>)") 0 =
+      some (path "r.md") ∧
+    undoSeeing archivesNote [note "p/s/n.md" "[r](<../r.md>)"]
+      (files ["archive/n.md", "p/r.md", "r.md"]) archivesNote.after archivesNote.before id =
+      some ⟨archivesNote.before, [note "p/s/n.md" "[r](<../r.md>)"], [], []⟩ := by
+  decide +kernel
+
 theorem example_undo_takes_new_files_along_with_folder :
     undoAfter (renameFolder (files ["p/a.md", "n.md"]) (path "p") (path "q")) []
       (files ["q/a.md", "n.md", "q/new.md"]) id =
@@ -443,6 +484,13 @@ theorem example_undo_takes_new_files_along_with_folder :
 theorem example_undo_refused_when_old_path_is_taken :
     undoAfter renameA [note "n.md" "[a](<a.md>)"] (files ["b.md", "n.md", "A.md"]) id = none ∧
     undoAfter (change ["x/a.md"] [("x/a.md", "a.md")]) [] (files ["a.md", "x"]) id = none := by
+  decide +kernel
+
+theorem example_undo_refused_when_ignored_file_shares_a_key :
+    let c := change ["strasse.md", "straße.md"] [("strasse.md", "archive/strasse.md")]
+    let ignored : Change := { c with after := files ["straße.md"] }
+    undoSeeing c [] c.after c.after c.before id = some ⟨c.before, [], [], []⟩ ∧
+    undoSeeing ignored [] c.after ignored.after c.before id = none := by
   decide +kernel
 
 theorem bare_fragment_gains_escape :

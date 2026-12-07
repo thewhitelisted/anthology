@@ -463,16 +463,17 @@ def newlyStray (recorded lost : List Stray) : Bool :=
   lost.any (fun s => recorded.count s < lost.count s)
 
 def breaksLinks (scan : Scan) (v : Volume) (c : Change) (edits : List Edit) (recorded : List Stray)
-    (visible : List Path) (n : Note) : Bool :=
-  n.indexed.isSome && newlyStray recorded
-    (strays scan v c visible n (visible.map (undoPath v c)) (undoNote v c edits n))
+    (visible visible' : List Path) (n : Note) : Bool :=
+  n.indexed.isSome && visible.contains n.path &&
+    newlyStray recorded (strays scan v c visible n visible' (undoNote v c edits n))
 
 def undo (scan : Scan) (v : Volume) (c : Change) (edits : List Edit) (recorded : List Stray)
-    (files visible : List Path) (notes : List Note) : Option Undone :=
+    (files visible visible' : List Path) (notes : List Note) : Option Undone :=
   if files.any (fun p => files.any (blocks v c p)) then none
   else some ⟨files.map (undoPath v c), notes.map (undoNote v c edits),
     edits.filterMap (undoSkip notes),
-    (notes.filter (breaksLinks scan v c edits recorded visible)).map (fun n => undoPath v c n.path)⟩
+    (notes.filter (breaksLinks scan v c edits recorded visible visible')).map (fun n =>
+      undoPath v c n.path)⟩
 
 def backlinks (scan : Scan) (v : Volume) (visible : List Path) (notes : List Note) (dst : Path) :
     List (Path × Nat) :=
