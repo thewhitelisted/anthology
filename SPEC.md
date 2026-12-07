@@ -52,38 +52,20 @@ UI behaviour and visual design live in `DESIGN.md`; design values in `crates/str
 
 ---
 
-## Technical Architecture Breakdown
+## Technical Architecture
 
-Separating the app into five strict layers keeps the core fast and prevents the UI from tangling with storage.
+### Live layout (the hardest subsystem)
 
-### 1. Headless Vault Core (`vault-core`)
-
-Keep every non-rendering operation in a standalone library with zero UI dependencies: file watching, Markdown/task parsing, link refactoring, search indexing, query execution, and Git operations. This makes testing trivial and guarantees you can bolt on an MCP server or CLI later without touching editor code.
-
-### 2. Buffer, Parser & Live Layout (The Hardest Subsystem)
-
-* **Text buffer:** A Rope (`ropey`) for fast edits and byte-to-line indexing on large files.
-* **Incremental parsing:** Fast Markdown AST pass plus a lightweight inline scanner for math spans, links, and `@token(...)` task metadata.
 * **Variable-height GPU canvas:** The core engineering challenge in zero-WebView Live Preview is mapping cursor navigation and Visual selection cleanly across variable-height inline widgets (equations, images, task pills). Model every visual line as a sequence of *inline runs*—either shaped text glyphs or fixed-box inline embeds—each mapped back to exact byte ranges in the rope.
-* **Native stack options:** A Rust GPU framework (`GPUI` or custom `wgpu` + `parley`/`cosmic-text`) delivers native frame pacing and tiny memory footprints.
 
-### 3. Zero-WebView LaTeX Strategy
+### Write-back and queries
 
-Embedding a JS runtime just for KaTeX defeats the zero-WebView goal. Two clean native approaches:
-
-* **`MiTeX` + Typst math layout (recommended):** Parse strict LaTeX math syntax into a Typst math AST, lay it out natively in Rust via Typst's math engine, and rasterize/cache the resulting vector paths as GPU textures keyed by the content hash of the TeX string. You keep 100% standard LaTeX on disk with microsecond incremental re-renders.
-* **`MicroTeX` (C++ FFI):** Battle-tested native TeX math renderer compiled directly into the binary, also cached to GPU textures by hash.
-
-### 4. Index, Query Compiler & Safe Write-Back
-
-* **Storage:** Embedded SQLite (WAL mode) storing `files`, `links`, `tags`, `tasks`, and an FTS5 virtual table for full-text search. Rebuildable from scratch from the `.md` files at any time—the filesystem remains the sole source of truth.
 * **Line-safe write-back:** Every indexed task stores `(file_id, byte_offset, line_hash)`. When Agenda or a query block edits a task, the engine verifies `line_hash` before patching that line—if the file changed externally, it re-locates the task or aborts cleanly instead of corrupting text.
 * **Query engine:** Compile the fenced `query` DSL directly into parameterized SQLite queries; subscribe visible query blocks to table invalidation events from the file watcher.
 
-### 5. Background Git Worker
+### Background Git worker
 
-* Run `gitoxide` (pure Rust) or `libgit2` on a dedicated async worker thread so disk and network I/O never stall a UI frame.
-* Keep auto-commits cheap on a local branch (or direct to `main` with optional periodic squashing of sub-minute micro-snapshots).
+* Run `gitoxide` on a dedicated worker thread so disk and network I/O never stall a UI frame.
 * For optional remote sync, run `fetch` then rebase/merge in an in-memory index; only touch the working tree when clean, otherwise surface the conflicting hunks in the UI.
 
 ---
@@ -131,31 +113,15 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
 
 ### Tasks
 
-* **Syntax:** `- [ ]` open, `- [x]` done, `- [-]` cancelled. Priority `!high` / `!med` / `!low`. Tags: inline `#tag` on the task line, plus inherited frontmatter tags of the note.
-* **Inherited tags** are used for filtering only; the Agenda row shows only inline tags as badges.
-* **Dates:** date-only in MVP (`@sched(YYYY-MM-DD)`, `@due(YYYY-MM-DD)`). Floating local dates, system time zone; "today" rolls at local midnight. Times (`T09:00`) are post-MVP.
-* **Repeats:**
-  * `@every(1w)` — next occurrence computed from the scheduled date.
-  * `@after(1w)` — next occurrence computed from the completion date.
-  * Completing a repeating task **advances its dates in place**. No completed copy is written; Git history is the log. (Opt-in completed copies may come later.)
-  * **Catch-up:** if several occurrences were missed, advance straight to the first date ≥ today. One click, never N clicks.
+* **Inherited tags:** a task also has the frontmatter tags of its note. They are used for filtering only; the Agenda row shows only inline tags as badges.
+* **Dates:** "today" rolls at local midnight in the system time zone. Times (`T09:00`) are post-MVP.
+* **Completing a repeating task** writes no completed copy; Git history is the log. (Opt-in completed copies may come later.)
 * **Identity / write-back:** no IDs on disk. Each task stores `(file_id, byte_offset, line_hash)`. To locate it: if the file is unchanged since it was indexed, use the line at the stored offset; if it changed, use the identical task line only if it occurred exactly once before and occurs exactly once now; otherwise abort (and refresh the view). Details in M1 decisions, "Write-back".
-
-### Agenda
-
-* **Placement:** a task appears on its `sched` date if set, else its `due` date.
-* **Overdue:** incomplete and past `due`. Shown in the Overdue section with hard-deadline styling.
-* **Missed scheduled:** incomplete, past `sched`, not past `due` (or no `due`) → rolls forward into **Today** with a muted label (`Scheduled 2d ago`). An unfinished task never drops off the Agenda by itself.
-* **Due wins (2026-12-05):** a task whose `due` is today is in **Today** and one whose `due` is before today is **Overdue**, even when its `sched` is later. A task due today never waits in Upcoming.
-* **Inbox:** open tasks with no `sched` and no `due` appear in a collapsible **Inbox / Unscheduled** section.
 
 ### Saving & external edits
 
-* **Autosave:** ~300 ms after the last keystroke.
-* **Disk-hash guard:** each open buffer tracks the `disk_hash` of what it last read or wrote. Before every autosave write, re-hash the file on disk; if it differs, **abort the write** and show the conflict banner.
-* **Conflict banner:** "Keep mine / Take theirs" with an inline diff preview.
-* **External change with a clean buffer:** reload silently, applied as an edit transaction so the undo stack survives (the reload itself can be undone).
-* **Encoding:** UTF-8 only; preserve each file's LF/CRLF. Non-UTF-8 files open read-only with an explicit banner explaining why.
+* **Autosave:** ~300 ms after the last keystroke, always through `disk_guard`; a conflict shows the conflict banner.
+* **External change with a clean buffer:** `reload` silently, without a banner.
 
 ### Git snapshots
 
@@ -209,64 +175,29 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
 * **Cold-cache UI:** until the first full index scan finishes, nothing may look empty because it hasn't been indexed yet:
   * **Fuzzy finder** works immediately from a direct filesystem walk of filenames (fast enough at 10k files), then switches to the index. The walk uses the same ignore rules as the indexer: skips `.git`, hidden files/directories, and `.gitignore`d paths, and does not follow symlinked directories. Frontmatter `aliases` become searchable only once the index finishes.
   * **Backlinks, Agenda, full-text search** show "Indexing… (n / total)" instead of results. No partial lists. A half-built Agenda that looks complete is worse than a spinner.
-* **Vault identity:** `<vault-id>` is a random UUID, not a path hash. A registry (`Application Support/Strata/vaults.json`) maps each UUID to a macOS **security-scoped bookmark** of the vault folder plus its last-known path. Bookmarks resolve after the folder is renamed or moved in Finder, so history and index follow the vault; on resolve, the stored path is updated.
-* If a bookmark no longer resolves (folder deleted, or moved to another volume), opening that folder by path creates a new vault entry; the old entry is kept and shown under "Missing vaults".
-* **Locate folder…** on a Missing vault lets the user pick its new folder (e.g. after a cross-volume copy or restore from backup). This rebinds a fresh bookmark to the **same** `<vault-id>`, reconnecting history. Rules before rebinding:
-  * **Overlap check:** compare the folder's file paths against the latest snapshot tree; if under ~50% overlap, warn ("This folder doesn't look like that vault") and require confirmation. Skipped if the vault has no snapshots yet.
-  * **One UUID per folder:** if the chosen folder is already registered under another vault UUID, refuse and show a dialog naming that vault:
-    * Primary: **"Open [other vault] instead"** — or **"Switch to [other vault]"** (focuses its window) if it's already open.
-    * **"Remove [other vault] (deletes N snapshots)"** — disabled while that vault is open in any window, with the hint "Close its window first to remove."
-    * Cancel.
-* **No nested vaults:** a folder can't be opened, or rebound via Locate folder…, as a vault if it is inside, or contains, another registered vault's folder (two watchers and two snapshot streams over the same files). Refuse with a message naming the other vault.
-* **Folder identity** for the one-UUID and nesting checks: ask the filesystem, don't compare strings. Resolve symlinks (`realpath`), then compare `(st_dev, st_ino)` of the chosen folder against each registered vault root (equal → same folder), and walk the chosen folder's parents up to `/` checking for a vault root's `(dev, ino)` (→ nested inside); for the reverse direction, walk each registered root's parents looking for the chosen folder. Correct on case-insensitive and case-sensitive APFS, exFAT, and NFC/NFD names without guessing. Only vaults whose bookmarks currently resolve take part; Missing vaults have no live folder to compare. When a Missing vault comes back (e.g. external drive reconnected), the nesting and one-UUID checks re-run before it opens, in case an overlapping vault was registered while it was offline.
+* **Vault identity:** the registry is to hold a macOS **security-scoped bookmark** of each vault folder, so that history and index follow a vault that is renamed or moved in Finder. Until then it uses `PathBookmarks`.
 * **Link path matching** (resolving `[x](<path>)` to files) is a separate concern: there, use Unicode normalization + case-folding matching the volume's case sensitivity.
-* **Supported volumes:** any local volume (`statfs` has `MNT_LOCAL`): internal APFS/HFS+, external drives, and **cloud-provider folders** (iCloud Drive under `~/Library/Mobile Documents/`, Dropbox/OneDrive/Google Drive under `~/Library/CloudStorage/`), which are backed by local APFS.
-* **Network volumes** (no `MNT_LOCAL`: SMB, AFP, NFS, WebDAV) are **blocked** in MVP: opening one shows an explanation (inodes and FSEvents aren't reliable there) and does not open the vault.
 * **Online-only (evicted) files** in cloud-provider folders (`st_flags & SF_DATALESS`):
   * Never read during scans, so a startup scan can't stall or trigger mass downloads. A banner reports "N files are online-only. Set this folder to Keep Downloaded. Renames don't update links in files Strata hasn't read."
   * **Index:** keep the file's last-known rows; mark them stale. If never indexed, list the file by name only.
   * **Snapshots:** carry forward the path's previous blob OID unchanged. A dataless file must never appear as deleted in a snapshot.
   * Opening an evicted file in the editor downloads it (user-initiated), then indexes it normally.
 * **Symlinks inside a vault:** the indexer, finder walk, and editor ignore **all** symlinks, files and folders alike (no cycles, no reading outside the vault, no atomic save replacing a symlink with a regular file). Snapshots record them verbatim as Git symlink entries (mode `120000`), never following them. The watcher reports symlink changes, never following them, so the snapshot dirty set sees them.
-* **Atomic saves** (write temp file + rename) copy the original file's metadata onto the temp file before the rename, using `fcopyfile(src, tmp, COPYFILE_METADATA)` (permissions, ACLs, xattrs incl. Finder tags, birthtime). Metadata copy failures (e.g. `EPERM` on a restricted xattr) are logged as warnings and **never block the save**.
-* **Hard-linked files** (`st_nlink > 1`) are written in place instead, to avoid breaking the link. The disk-hash guard runs immediately before truncating, so an external edit made through the other link is caught by the conflict banner, not clobbered. (In-place writes aren't crash-atomic; accepted for this rare case.)
 
 > **Status (2026-12-01):** the storage, Git, vault-registry, and filesystem rules above are **frozen for MVP**. Further edge cases go into an issue list, not this spec, unless they cause data loss.
-* Missing vaults can also be **removed**, which deletes their Application Support and Caches folders after a confirmation stating that snapshot history cannot be recovered.
-* All per-vault state is **rebuildable from the vault files** except snapshot history (`repo.git` / the hidden ref).
 
 ### M0 decisions (2026-12-01)
 
 * **Snapshot filenames:** tree entry names follow the repo's `core.precomposeUnicode` (NFC when true, on-disk bytes when false), so auto-snapshots and Git commits agree on accented paths. Fresh vaults set `core.precomposeUnicode = true` explicitly in `repo.git/config`.
 * **Linked worktrees:** a linked Git worktree cannot be opened as a vault in MVP. There is one canonical ref, `refs/strata/snapshots`; post-MVP worktree support uses Git's per-worktree ref namespace, never a vault-UUID ref.
-* **MiTeX panics:** contained with `catch_unwind` and shown as an inline math error; reported upstream. Builds must use `panic = "unwind"`; a `compile_error!` rejects `panic = "abort"`.
+* **MiTeX panics:** contained with `catch_unwind` and shown as an inline math error; reported upstream.
 * **Math coverage additions:** `matrix`, `array`, `\boxed`, and `pmatrix`/`bmatrix`/`vmatrix`. Glyphs missing from the math font (e.g. CJK in `\text{}`) are a visible error, never tofu. `\color` stays unsupported.
 * **Latency endpoint for M0:** keystroke → frame submitted to the GPU. In M3, try Instruments (Metal System Trace) for true keystroke → present before patching GPUI.
-* **Generated files:** `Cargo.lock` stays tracked and is exempt from the no-comments rule (see M1 decisions for `*.proptest-regressions`).
 * **Math M0 result:** MiTeX → Typst is the renderer (cold inline render ~0.05 ms; errors carry byte ranges into the TeX). Fidelity gaps found in the M0 spike review are tracked as `strata-math` issues. `strata-math` runs MiTeX and Typst on a worker thread with a large stack in addition to pre-parse limits, so no input can abort the app.
 * **GPUI M0 result:** GPUI (pinned rev `6803760`, `runtime_shaders`, builds without full Xcode) is the UI stack. Keystroke → on-glass on a 60 Hz built-in display matches a no-display-link AppKit window at ~155 ms key spacing (~29 ms median). At ~35 ms spacing GPUI is ~15 ms slower, because macOS delivers key events vsync-aligned while GPUI's `CADisplayLink` is running. No GPUI patch is carried; the penalty is tracked as an issue and re-measured in M3, including key auto-repeat rates and 120 Hz. IME composition still needs a manual check with a real input source.
 
 ### M1 decisions (2026-12-01)
 
-* **Block parser (2026-12-02, #25; #36):** Strata's own CommonMark block parser finds block structure. It runs one pure step per line over an explicit container stack, with `$$` display math as a fenced leaf block, storing blocks in a flat arena with no nesting depth cap. Incremental reparse resumes from a stored per-line state and stops once the new state matches the old. `pulldown-cmark` and `comrak` are test oracles only. Strata's own inline scanner finds math spans, links, `@token(...)`, `!prio` and `#tags`. The `strata-parse` public API does not change.
-* **Correctness first:** `reparse` output always equals a full `parse` of the new text. When speed and exactness conflict, the parser is slower, never wrong.
-* **Display math `$$`:**
-  * **Opener:** `$$` at a block start (after container markers, at most 3 spaces of indent). Text after it on the same line is math content.
-  * **Closer:** a `$$` that ends its line, with only spaces after it (`x = 1 $$` closes). A `$$` with text after it does not close.
-  * **One line:** `$$…$$` with only spaces after is a display block; with text after, it is inline display math in a paragraph.
-  * **Inside math:** blank lines do not end the math, and Markdown is raw (`- `, `+ `, `* `, `1. `, `# `, `> `, `=`, `---`, fences, link definitions, HTML).
-  * **After paragraph text:** `$$` interrupts the paragraph and opens a block, like a code fence.
-  * **Unclosed** at top level: the math runs to the end of the document and is marked unclosed.
-  * **Containers bound math:** lines need the list or quote prefix or indent. A lazy line ends the container, and the math with it, unclosed.
-  * **Escapes:** `\$$` never opens or closes.
-  * **Dollar runs:** an opener or closer is exactly `$$`, with no `$` on either side. `$$$$` alone is an empty block. Inside open math, `$$$$` is not a closer. `$$$x$$$` is a paragraph, and `$$ x$$$` opens math that this line does not close.
-  * **First pair decides:** on an opener line the first exact `$$` pair decides. `$$ a $$ b $$` is a paragraph with inline display math.
-  * **After a closed block:** `---` is a thematic break, not a setext underline.
-* **Lazy lines and list interruption (2026-12-03):** both clauses of the list-item interrupt exception in CommonMark 0.31.2 (spec.txt:4125-4129: when a list item interrupts a paragraph, it must not start with a blank line, and an ordered list must start at 1) apply only to a paragraph at the line's own container level. They do not apply to a paragraph inside a block quote or list item that the line would only continue lazily from outside ("paragraph continuation text", spec.txt:3689-3691). This follows cmark and commonmark.js, and all reference parsers agree. Examples: `> a\n- \n` is a block quote holding the paragraph `a`, then a list with one empty item; `> a\n10) b` is a block quote holding `a`, then an ordered list starting at 10.
-* **Block spans (2026-12-04, #30):** every block span ends at its last line of content, at every depth. Trailing blank lines belong to no block; a line is blank for a block when nothing but its containers' markers and whitespace is on it. Internal blank lines of a loose list stay inside the list and its items. An unclosed fence, `$$` block or HTML block of types 1-5 keeps its blank lines as content up to the end of its container (spec.txt:1962). CommonMark defines no source positions, so the differential tests trim `pulldown-cmark` item and list ends over trailing blank lines at the item's quote depth before comparing (2026-12-05); nothing else in its tree changes. `comrak` ends are compared as-is with a before-start guard.
-* **Link labels** may contain inline spans (emphasis, code, math); the inline scanner recognises them inside the label.
-* **Syntax vs meaning:** `strata-parse` reports tokens with their raw argument text and byte ranges. Dates, intervals and repeat rules are validated and interpreted in `strata-vault`, so an invalid token is a vault-level diagnostic, never a parse failure.
-* **Tags:** an inline `#tag` is letters, digits, combining marks, `_`, `-`, `/`, and must contain at least one letter (`#1`, `#2024`, `#-` are not tags). Tag names are NFC-normalized (NFD and NFC `#café` are the same tag); byte ranges still cover the source. Frontmatter scalar `tags:` split on commas and whitespace (`tags: a, b` and `tags: a b` → `a`, `b`); list forms give one tag per item.
 * **Reference-style links** (`[text][ref]`) are not recognised in MVP; only inline links count for backlinks and rename rewrite.
 * **Link targets (2026-12-07):**
   * The first `#` starts the fragment. The path before it is percent-decoded, so `My%20Note.md` reaches `My Note.md`; an invalid escape stays literal. `%2F` is never a folder separator, so a target containing it never resolves and is never edited. HTML entities are not decoded (#54).
@@ -311,18 +242,7 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
   * A note that is not valid UTF-8 has no tasks in the Agenda until it is valid again.
   * Only `.gitignore` files inside the vault apply, not global excludes or `.git/info/exclude`. Those inside folders that are already ignored are not read. An online-only `.gitignore` keeps its last-known rules. If Strata never read it, it has no rules until it is downloaded, so the notes it would ignore are shown.
   * A write by Strata that is not an Agenda write-back, such as an autosave, drops the pending Agenda actions on that file from the display. Their queued writes still run, so a row may briefly show its old state (accepted for v1).
-* **Formal verification of the parser:** the block/gap partition, the incremental reparse splice and per-line state convergence (`reparse == parse`) are proved in Lean, tied to the Rust code by a differential test. Conformance to CommonMark is tested against `pulldown-cmark`, `comrak` and the CommonMark spec examples, not proved.
 * **File watcher (2026-12-02):** FSEvents only says which paths were touched. Its records are unpaired, their order is unreliable, and their flags accumulate. The watcher keeps its own table of every entry's `(inode, kind, size, mtime, ctime, online-only)`, read with `lstat` and never following symlinks. Online-only is `st_flags & SF_DATALESS`. On each batch it compares the table with the disk per inode: a same inode at a new path is Renamed, only new is Created, only old is Removed, the same path with new metadata is Changed. A file that is evicted or downloaded with no other change is Changed too. A path whose old inode still exists is a new hard link, not a rename. Safe saves net out to Changed. A folder rename expands to every entry inside. An overflow (`MustScanSubDirs`, dropped events) rescans that subtree with the same comparison. A renamed vault root makes the stream blind, so the watcher reports RootLost and stops. The caller re-resolves the vault's bookmark and starts a new watcher on the new path with the old watcher's table, and its first batch is a full rescan against that table. On volumes without `/.vol` lookups (exFAT), a rename split across batches becomes Removed plus Created. The watcher reports every path except `.git/**`, all regular files included, tagged by kind and hidden flag; the index drops symlinks and hidden paths, and the snapshot dirty set takes everything. Strata's own writes update the table with the post-rename metadata before the write lock is released, so they never come back as events. Uses `notify` with no `unsafe` in Strata.
-* **Model-first core logic (2026-12-02):** for pure core logic, the Lean model and theorem statements come first and are reviewed before the Rust is written. The Rust is differential-tested against the model from the start, and the proofs are completed before merge. Glue, I/O and UI are tested, not proved. The workflow is in `CLAUDE.md`.
-* **Repeat units:** `d`, `w`, `m`, `y` with a positive integer count (`@every(2w)`, `@after(1m)`). Month and year steps clamp to the last day of the target month (Jan 31 + 1m = Feb 28/29). Each advance starts from the current date on disk, so a 31st drifts after a short month; no anchor is stored.
-* **Advancing a repeat:** the completion date is always today (passed in, never read from the clock). `@every` steps from `sched` (else `due`); `@after` steps from the completion date. At least one step is always taken, then steps continue one at a time (each month/year step clamps from the previous result, so Jan 31 → Feb 28 → Mar 28) until the date that drives placement is ≥ today. When both dates exist, the new `due` is the new `sched` plus `max(0, old due − old sched)` days, so `new due ≥ new sched ≥ today`: completing a repeating task never lands it in Overdue, and a deferred task whose `sched` passed its `due` is healed. A repeating task with only `due` advances `due`. A repeating task with neither date is advanced from the completion date and written as `sched`.
-* **Upcoming:** all open tasks placed after today whose `due`, if any, is also after today, grouped by date, with no horizon. A task with only `due` is placed by it.
-* **Agenda sections are a partition:** every open task is in exactly one of Overdue, Today, Upcoming or Inbox; done and cancelled tasks are in none. Overdue wins over placement (a task past `due` is Overdue even if `sched` is in the future).
-* **Agenda ordering:** priority ranks `!high` > `!med` > none > `!low`. The final tie-breaker is always `(file path, byte_offset)`, never discovery or insertion order. Paths are vault-relative and compared by their folded key (case and Unicode normalisation, as for vault overlap), then by raw bytes.
-  * Overdue: `due` earliest first, then priority.
-  * Today: priority first, then oldest placement date first.
-  * Upcoming: date ascending, then priority.
-  * Inbox: priority.
 * **Agenda index (2026-12-03):** the Agenda is served from memory, never by querying SQLite. SQLite stays the durable copy and the source for query blocks and search.
   * Every open task is held in exactly one section set, already in display order:
     * Overdue, keyed by `(due, priority rank, path, byte_offset)`.
@@ -348,15 +268,5 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
     * Writes to one file are sent and resolved one at a time, in the order they were issued.
   * **Readiness:** the Agenda shows "Indexing…" until the SQLite load and the startup pass over files changed since last run (from the watcher's saved metadata) have both finished.
   * **Budgets** (criterion, CI, gen-vault 10k notes / 50k tasks): open the Agenda < 1 ms, file save to updated row < 16 ms, SQLite load at launch < 100 ms. The benchmark vault includes thousands of rolled-forward tasks in Today.
-* **Dates library:** `jiff` civil dates.
-* **One byte-offset space:** every `byte_offset` in Strata (buffer, parser, index, SQLite `tasks`) is relative to the text after a leading UTF-8 BOM, via one shared BOM-strip helper. Disk reads and write-back add `bom_len` (0 or 3) only at the file boundary. `disk_hash` hashes the raw on-disk bytes, BOM included, so adding or removing a BOM externally is a detected change.
-* **Leading U+FEFF:** a buffer without a BOM may never have text starting with U+FEFF; an edit that would leave it so is rejected with no side effects (checked per transaction, not per sub-edit). The editor's paste handler strips a leading U+FEFF so pasting never fails.
-* **Generated files** (`Cargo.lock`, `*.proptest-regressions`) are exempt from the no-comments rule. Proptest regression persistence stays on.
-* **Offline tests:** tests never touch the network. Any CI runs `cargo fetch` before `cargo test`.
-* **Natural-language dates** (case-insensitive; full names like `monday`, `december` accepted):
-  * `today`, `tomorrow`, ISO `YYYY-MM-DD`.
-  * A weekday (`tue`) is the first such day after today (1–7 days ahead). `next tue` means the same.
-  * `dec 5` is the next Dec 5 on or after today.
-  * Day of month is 1–2 digits (`dec 5`, `dec 05`); `00` and 3+ digits are errors. `sept` is accepted alongside `sep`. These looser forms exist only in the popover parser; on-disk tokens stay strict ISO.
-  * `+3d` / `+2w` / `+1m` / `+1y` count from today, with the month-end clamp above.
-  * `every mon` writes `@every(1w)` and schedules the next Monday; `every 2w` writes `@every(2w)` and keeps an existing `sched`, else schedules today; `after 1w` writes `@after(1w)`.
+* **One byte-offset space:** every `byte_offset` in Strata (buffer, parser, index, SQLite `tasks`) is relative to the text after a leading UTF-8 BOM (`strip_bom`). Disk reads and write-back add `bom_len` only at the file boundary.
+* **Leading U+FEFF:** the buffer rejects an edit that leaves one in a file without a BOM, so the editor's paste handler strips it and pasting never fails.

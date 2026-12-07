@@ -89,8 +89,6 @@ Sections, in order:
 3. **Upcoming**: every future task, grouped by date subheaders ("Thu Dec 3 · in 2 days"), no horizon.
 4. **Inbox / Unscheduled**: no dates. Collapsible, collapsed by default. Section headers are stops in the ↑↓ list: on a selected header, ← collapses and → expands (same as the file tree). No global chord (⌘. is macOS Cancel).
 
-Order within a section: `!high` > `!med` > none > `!low`.
-
 Row (`size.agenda_row_h` high): priority mark (`!` amber for high, `↓` faint for low, blank otherwise) · checkbox · title · ↻ if repeating ·
 inline **#tags only** as badges (never inherited frontmatter tags) · when-label · source note name (right, `text-3`).
 - When-label: overdue as above; Today rolled-forward "Scheduled Nd ago"; **if placed by scheduled date and a later due date exists, show "Due <date>"** (Today and Upcoming), so deadlines are never invisible.
@@ -212,18 +210,12 @@ The file tree is the exception: it reads the filesystem, not the index, so it wo
   1. **Refusals** (below). Stop.
   2. **Already registered as another vault** → dialog "This folder is already the vault 'Notes'." Body names both vaults: "You're locating 'Archive 2025', but this folder belongs to 'Notes'[, which is open in another window]." Buttons are **stacked full width** (labels are long): **Open 'Notes' instead** (primary; reads **Switch to 'Notes'** if it's open in a window) · **Remove 'Notes' (deletes 214 snapshots)** (destructive; disabled while that vault is open, with "Close the 'Notes' window first to remove it." directly under the button) · Cancel. After Remove, the folder is assigned to the missing vault.
   3. **Low overlap with the last snapshot** → sheet "This folder doesn't look like 'Research'. Only {pct}% of its files match the last snapshot." · **Cancel (default)** · Use This Folder.
-     - overlap = |paths in the latest snapshot that also exist in the chosen folder| ÷ |paths in the latest snapshot|.
-     - Paths are compared Unicode-normalized and case-folded according to the chosen volume's case sensitivity.
-     - Warn when overlap < 50%. `{pct}` = overlap × 100, **rounded down** (11.9% shows "11%").
-     - Skip the check entirely when the vault has no snapshots.
   4. Otherwise the folder is assigned and the vault opens.
 - **All vault sheets** show the chosen folder's path in a mono line under the body, so the user can see what they picked. Two-button sheets put the default button rightmost; when Cancel is the default, the other action sits to its left (including "Delete History and Remove").
 - **Refusals**: a sheet that explains and offers **no override**. Applies to Open folder…, New vault… and Locate folder…. Buttons: **Choose Another Folder…** (default) · Cancel.
   - Nested vault: title "This folder is inside, or contains, the vault 'Notes'." Body: "Vaults can't overlap, because both would track the same files."
   - Network volume: title "Strata can't watch network folders reliably." Body: "Changes from other machines could be missed. Use a folder on this Mac, including a synced folder like iCloud Drive."
-  - Linked Git worktree: title "Linked worktrees can't be opened as vaults yet." Body: "Open the main working tree instead: {path}."
-    - When the main working tree can't be found from the repository (e.g. `--separate-git-dir` without `core.worktree`), the body is "Open the main working tree instead." It never names the git directory.
-    - When the main repository is bare (`core.bare = true`), the body is "Its main repository is bare, so there is no main working tree to open."
+  - Linked Git worktree: title and bodies are in `registry::folder`.
 - **Empty vault**: centred "<Vault> is empty", path, key-capped actions (New note ⌘N, Find or create ⌘P, Command palette ⇧⌘P, Open another vault ⇧⌘O), one helper line.
 - **Rename toast**: "Renamed to 'Itô calculus' · Updated 14 links in 9 files" + **Undo button** (moves the files back and inverts only the edits Strata made, see SPEC "Rename rewrite"; not ⌘Z).
   - Undo that leaves broken or redirected links: the toast says how many notes have links to check, and lists them.
@@ -243,26 +235,9 @@ Hidden by default; the finder stays primary.
 - **Empty folder:** an expanded empty folder shows one muted row "No notes" (`text-3`); with notes-only on and other files present: "No notes · 3 other files".
 - **Empty vault:** the tree shows "No notes yet" and a "New note ⌘N" row.
 
-## 8. Token error messages (exact strings)
+## 8. Token error messages
 
-One message per error kind. Kind names are suggestions; map the parser's typed errors to them. `{braces}` are filled in.
-
-Parser rules: dates strict `YYYY-MM-DD` (four-digit year, so 0000-01-01 … 9999-12-31; `@due(10000-01-01)` is `NotIsoDate`). A date can only go out of range by advancing a repeat, which is covered by `RepeatPastMax` and the check-off toast. Intervals (`@every`, `@after`, same parser): positive whole count, no sign, no leading zero, max 4294967295; unit `d w m y`, lowercase only (`1W` is UnitUnknown).
-
-| Kind | Example | Message |
-|---|---|---|
-| `NotIsoDate` | `@sched(fri)` | Not an ISO date: use YYYY-MM-DD |
-| `NoSuchDate` | `@due(2026-02-30)` | No such date: {Mon} {d}, {yyyy} |
-| `IntervalEmpty` | `@every()` | Missing interval, e.g. 1w |
-| `CountNegative` | `@every(-1w)` | Repeat count must be positive |
-| `CountMissing` | `@every(w)` | Interval must start with a number |
-| `CountLeadingZero` | `@every(02w)` | Remove the leading zero |
-| `CountZero` | `@every(0w)` | Repeat count must be at least 1 |
-| `CountTooLarge` | `@every(4294967296d)` | Repeat count is too large |
-| `UnitMissing` | `@after(3)` | Add a unit: d, w, m or y |
-| `UnitUnknown` | `@every(1W)` | Unknown unit '{u}': use d, w, m or y |
-| `TrailingText` | `@after(1w2d)` | Unexpected text after the unit |
-| `RepeatPastMax` | `@every(100000y)` | Repeat goes past 9999-12-31 |
+The messages are the `Display` texts of `DateError` and `IntervalError`. A task flagged `RepeatPastMax` shows "Repeat goes past 9999-12-31".
 
 Where messages appear: editor tooltip = `{message}` · Agenda ⚠ tooltip = `{token} ignored · {message} · click to open the line` · fix popover header = "Not a date yet" + `{message}` · check-off failure toast = "Can't advance: next date would be past 9999-12-31".
 
@@ -335,6 +310,6 @@ Not bound: ⌘E (macOS "Use Selection for Find"), ⌥→ (word-right), ⌘. (mac
 
 ## 11. Accessibility
 
-- Every text colour in `tokens.json` passes 4.5:1 on `bg`, `surface`, `surface-2` and `chrome` in its theme. `faint` is decoration only.
+- `faint` is decoration only, never text.
 - Colours that must be told apart also differ in lightness (overdue red vs !high amber vs accent blue).
 - Icon-only buttons get accessibility labels (e.g. the Agenda ⚠: "Ignored token: … Open the line").
