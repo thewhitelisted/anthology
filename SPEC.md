@@ -139,7 +139,7 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
   * `@after(1w)` — next occurrence computed from the completion date.
   * Completing a repeating task **advances its dates in place**. No completed copy is written; Git history is the log. (Opt-in completed copies may come later.)
   * **Catch-up:** if several occurrences were missed, advance straight to the first date ≥ today. One click, never N clicks.
-* **Identity / write-back:** no IDs on disk. Each task stores `(file_id, byte_offset, line_hash)` and its parent heading. To locate it, search the file for task lines with identical text; if several match, prefer those under the same parent heading, then the one at the stored offset, then the nearest to it; abort (and refresh the view) if still ambiguous or not found. Details in M1 decisions, "Write-back".
+* **Identity / write-back:** no IDs on disk. Each task stores `(file_id, byte_offset, line_hash)` and its parent heading. To locate it, search the file for task lines with identical text; choose among those under the same parent heading, or among all of them if that heading is gone; if several remain, take the one at the stored offset, then the nearest to it; abort (and refresh the view) if still ambiguous or not found. Details in M1 decisions, "Write-back".
 
 ### Agenda
 
@@ -283,9 +283,10 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
   * **Undo** of a rename inverts only the edits Strata made. Notes the rename skipped are left alone.
 * **Write-back (2026-12-07):**
   * **Locate order:** same parent heading first, then the stored offset, then the nearest line. With identical lines under several headings, an edit elsewhere in the file must not move the action to another heading's task.
-  * Nothing is written if the file is no longer valid UTF-8, or if the edited text does not reparse to the intended task with every other task unchanged.
+  * **Parent heading:** the nearest heading above the task, at any level, compared by its text. If it still exists but has no matching line under it, the write aborts; other headings are searched only when it is gone. A task moved to another heading therefore needs a second click after the view refreshes.
+  * Nothing is written if the file is no longer valid UTF-8, or if the edited text does not reparse to the intended task with every other task, link and tag unchanged.
   * **Undo** finds the changed line, restores the previous one, and aborts if that line cannot be found safely.
-  * A new `@sched` goes at the end of the line. If a token is duplicated, the first valid one counts. Removing an invalid token removes the first one on the line. Tokens on a task's wrapped lines do not count.
+  * A new `@sched` goes at the end of the line, or right after the checkbox if the end fails the reparse check; if both fail, the write aborts. If a token is duplicated, the first valid one counts. Removing the repeat removes every valid repeat token. Removing an invalid token removes the first one on the line. Tokens on a task's wrapped lines do not count.
   * `byte_offset` is the start of the line. `line_hash` covers the whole line without its line ending. The stored task text is the title only, without checkbox, tokens or priority.
 * **Index updates (2026-12-07):**
   * The index follows the watcher's file table, not whatever is on disk when an event is handled. A write by Strata updates every hard-linked path of the file.
