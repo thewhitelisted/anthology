@@ -1,5 +1,5 @@
 name = "strata_model"
-defaultTargets = ["StrataModel", "strata-model", "StrataWatch", "StrataAgenda", "strata-agenda-model", "StrataParse", "strata-parse-model", "strata-parse-check"]
+defaultTargets = ["StrataModel", "strata-model", "StrataWatch", "StrataAgenda", "strata-agenda-model", "StrataLinks", "StrataParse", "strata-parse-model", "strata-parse-check"]
 
 [leanOptions]
 warningAsError = true
@@ -12,6 +12,9 @@ name = "StrataWatch"
 
 [[lean_lib]]
 name = "StrataAgenda"
+
+[[lean_lib]]
+name = "StrataLinks"
 
 [[lean_exe]]
 name = "strata-model"
