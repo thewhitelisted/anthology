@@ -148,16 +148,15 @@ fn show_event(line: &str, e: &Event) -> String {
         Event::Rule(a) => format!("R:{}", c(a)),
         Event::Fence(a, Some((s, e))) => format!("F:{}:{}:{}", c(a), c(s), c(e)),
         Event::Fence(a, None) => format!("F:{}:-", c(a)),
-        Event::Code(s, l, sh) => format!("K:{}:{}:{}", c(s), c(l), u8::from(sh)),
+        Event::Code(s, l, _, sh) => format!("K:{}:{}:{}", c(s), c(l), u8::from(sh)),
         Event::Blank => "B".to_owned(),
         Event::FenceEnd => "FE".to_owned(),
-        Event::Indented(s, l) => format!("IN:{}:{}", c(s), c(l)),
+        Event::Indented(s, l, _) => format!("IN:{}:{}", c(s), c(l)),
         Event::Math(a) => format!("M:{}", c(a)),
-        Event::MathLine(s, e) => format!("ML:{}:{}", c(s), c(e)),
+        Event::MathLine(s, e, _) => format!("ML:{}:{}", c(s), c(e)),
         Event::MathEnd(a) => format!("ME:{}", c(a)),
         Event::Html(a) => format!("H:{}", c(a)),
         Event::HtmlEnd => "HE".to_owned(),
-        Event::Limit(a) => format!("X:{}", c(a)),
     }
 }
 
@@ -264,7 +263,7 @@ fn step_case(rng: &mut Rng) -> Case {
 fn spans(blocks: &[crate::Block]) -> String {
     blocks
         .iter()
-        .map(|b| format!("{} {}", b.span.start, b.span.end))
+        .map(|b| format!("{} {}", b.span().start, b.span().end))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -310,7 +309,7 @@ fn splice_case(rng: &mut Rng) -> Option<Case> {
         old_blocks.len()
     );
     for b in &old_blocks {
-        write!(question, " {} {}", b.span.start, b.span.end).expect("writing to a String");
+        write!(question, " {} {}", b.span().start, b.span().end).expect("writing to a String");
     }
     write!(question, " {}", parts.fresh.len()).expect("writing to a String");
     for s in &parts.fresh {
@@ -336,25 +335,47 @@ fn tag(kind: &BlockKind) -> String {
         BlockKind::ThematicBreak => "r".to_owned(),
         BlockKind::Html => "H".to_owned(),
         BlockKind::LinkDefinitions => "d".to_owned(),
-        BlockKind::NestingLimit => "x".to_owned(),
         BlockKind::Frontmatter(_) => "F".to_owned(),
     }
 }
 
 fn tree(text: &str, block: &Block) -> String {
-    let c = |b: usize| char_at(text, b);
-    let head = format!(
-        "{}:{}:{}",
-        tag(&block.kind),
-        c(block.span.start),
-        c(block.span.end)
-    );
-    if block.children.is_empty() {
-        head
-    } else {
-        let inner: Vec<String> = block.children.iter().map(|b| tree(text, b)).collect();
-        format!("{head}({})", inner.join(" "))
+    enum Frame {
+        Open(usize),
+        Sep,
+        Close,
     }
+    let mut out = String::new();
+    let mut stack = vec![Frame::Open(0)];
+    while let Some(frame) = stack.pop() {
+        match frame {
+            Frame::Sep => out.push(' '),
+            Frame::Close => out.push(')'),
+            Frame::Open(idx) => {
+                let node = &block[idx];
+                write!(
+                    out,
+                    "{}:{}:{}",
+                    tag(&node.kind),
+                    char_at(text, node.span.start),
+                    char_at(text, node.span.end)
+                )
+                .expect("writing to a String");
+                let children: Vec<usize> = block.children(idx).collect();
+                if !children.is_empty() {
+                    out.push('(');
+                    stack.push(Frame::Close);
+                    for (i, &c) in children.iter().enumerate().rev() {
+                        stack.push(Frame::Open(c));
+                        if i > 0 {
+                            stack.push(Frame::Sep);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 const DEEP: &[&str] = &["> ", "- ", "1. ", ">", "* "];
@@ -467,7 +488,7 @@ fn document_case(rng: &mut Rng) -> Case {
     let doc = parse(&text);
     let mut question = format!("D {}", text.len());
     for b in doc.blocks() {
-        write!(question, " {} {}", b.span.start, b.span.end).expect("writing to a String");
+        write!(question, " {} {}", b.span().start, b.span().end).expect("writing to a String");
     }
     let gaps: Vec<String> = doc
         .gaps()

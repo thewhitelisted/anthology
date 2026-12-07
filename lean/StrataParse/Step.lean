@@ -3,8 +3,6 @@ import StrataParse.Html
 
 namespace StrataParse.Model
 
-def maxNesting : Nat := 64
-
 inductive ListKind where
   | bullet (c : Char)
   | ordered (d : Char)
@@ -23,7 +21,6 @@ inductive Leaf where
   | math
   | html (h : Html)
   | indented
-  | limit
   deriving DecidableEq, Repr
 
 structure State where
@@ -48,16 +45,15 @@ inductive Event where
   | atx (at_ level start stop : Nat)
   | rule (at_ : Nat)
   | fence (at_ : Nat) (info : Option (Nat × Nat))
-  | code (start len : Nat) (shallow : Bool)
+  | code (start len leftover : Nat) (shallow : Bool)
   | blank
   | fenceEnd
-  | indented (start len : Nat)
+  | indented (start len leftover : Nat)
   | math (at_ : Nat)
-  | mathLine (start stop : Nat)
+  | mathLine (start stop leftover : Nat)
   | mathEnd (at_ : Nat)
   | html (at_ : Nat)
   | htmlEnd
-  | limit (at_ : Nat)
   deriving DecidableEq, Repr
 
 structure Cur where
@@ -93,6 +89,8 @@ def advCols (b : List Char) : Nat → Cur → Cur
 def advBytes (c : Cur) (n : Nat) : Cur := ⟨c.pos + n, c.col + n, false⟩
 
 def Cur.start (c : Cur) : Nat := c.pos + (if c.part then 1 else 0)
+
+def Cur.leftover (c : Cur) : Nat := if c.part then 4 - c.col % 4 else 0
 
 def peekSpace (b : List Char) (c : Cur) : Bool :=
   match b[c.pos]? with
@@ -367,14 +365,14 @@ def setLastEmptyFalse : List Container → List Container
   | [c] => [c]
   | c :: cs => c :: setLastEmptyFalse cs
 
-def Line.makeRoom (cap : Nat) (l : Line) (item : Option ListKind) : Line × Bool :=
+def Line.makeRoom (l : Line) (item : Option ListKind) : Line :=
   let l := l.closeUnmatched
   let cs := l.state.containers
   let cs := match cs.getLast? with
     | some (.list k) => if some k != item then cs.dropLast else cs
     | _ => cs
   let cs := setLastEmptyFalse cs
-  ({ l with state := { l.state with containers := cs } }, decide (cs.length < cap))
+  { l with state := { l.state with containers := cs } }
 
 def Line.closeEvents (l : Line) : List Event :=
   if l.unmatched then
@@ -425,16 +423,15 @@ def Leaf.hasText (leaf : Leaf) : Bool :=
 def mathCloseAt (b : List Char) (at_ : Nat) : Nat :=
   if runOf (b.drop at_) '$' == 4 then at_ + 2 else (mathCloser b (at_ + 2)).getD b.length
 
-def openBlocks (cap : Nat) (b : List Char) (lazyCandidate : Bool) (l : Line) (c : Cur)
+def openBlocks (b : List Char) (lazyCandidate : Bool) (l : Line) (c : Cur)
     (maybeLazy paraTip opened : Bool) : State × List Event :=
   let at_ := (nonspace b c).1
   let ind := indentOf b c
   let blank := at_ == b.length
   let s := b.drop at_
   let room (item : Option ListKind) (f : Line → State × List Event) : State × List Event :=
-    let (l', ok) := l.makeRoom cap item
-    if !ok then ((l'.setLeaf .limit).state, l.roomEvents item ++ [.limit at_])
-    else ((f l').1, l.roomEvents item ++ (f l').2)
+    let l' := l.makeRoom item
+    ((f l').1, l.roomEvents item ++ (f l').2)
   let finish (c : Cur) : State × List Event :=
     let at_ := (nonspace b c).1
     let blank := at_ == b.length
@@ -447,20 +444,18 @@ def openBlocks (cap : Nat) (b : List Char) (lazyCandidate : Bool) (l : Line) (c 
       let l := l.closeUnmatched
       if blank then (l.state, pre)
       else
-        let (l', ok) := l.makeRoom cap none
-        if !ok then ((l'.setLeaf .limit).state, pre ++ l.roomEvents none ++ [.limit at_])
-        else ((l'.setLeaf (.para (Defs.start.feed (b.drop at_)))).state,
+        let l' := l.makeRoom none
+        ((l'.setLeaf (.para (Defs.start.feed (b.drop at_)))).state,
           pre ++ l.roomEvents none ++ [.para at_ b.length])
   if 4 ≤ ind then
     if !maybeLazy && !blank then
-      room none (fun l => ((l.setLeaf .indented).state, [.indented (advCols b 4 c).start b.length]))
+      let ic := advCols b 4 c
+      room none (fun l => ((l.setLeaf .indented).state, [.indented ic.start b.length ic.leftover]))
     else finish c
   else if _hq : s.head? = some '>' then
-    let (l', ok) := l.makeRoom cap none
-    if !ok then ((l'.setLeaf .limit).state, l.roomEvents none ++ [.limit at_])
-    else
-      let r := openBlocks cap b lazyCandidate (l'.push .quote) (quoteCursor b c) false false true
-      (r.1, l.roomEvents none ++ [.quote at_] ++ r.2)
+    let l' := l.makeRoom none
+    let r := openBlocks b lazyCandidate (l'.push .quote) (quoteCursor b c) false false true
+    (r.1, l.roomEvents none ++ [.quote at_] ++ r.2)
   else
     match atx b at_ with
     | some (lv, st, en) => room none (fun l => (l.state, [.atx at_ lv st en]))
@@ -470,9 +465,9 @@ def openBlocks (cap : Nat) (b : List Char) (lazyCandidate : Bool) (l : Line) (c 
     | none =>
       match mathOpen b at_ with
       | some .closed =>
-        room none (fun l => (l.state, [.math at_, .mathLine (at_ + 2) (mathCloseAt b at_),
+        room none (fun l => (l.state, [.math at_, .mathLine (at_ + 2) (mathCloseAt b at_) 0,
           .mathEnd (mathCloseAt b at_)]))
-      | some .openBlock => room none (fun l => ((l.setLeaf .math).state, [.math at_, .mathLine (at_ + 2) b.length]))
+      | some .openBlock => room none (fun l => ((l.setLeaf .math).state, [.math at_, .mathLine (at_ + 2) b.length 0]))
       | none =>
         match htmlStartAt b at_ (!maybeLazy) with
         | some h =>
@@ -485,19 +480,14 @@ def openBlocks (cap : Nat) (b : List Char) (lazyCandidate : Bool) (l : Line) (c 
           else
             match _hm : listMarker b c paraTip with
             | some m =>
-              let (l', ok) := l.makeRoom cap (some m.kind)
-              if !ok then ((l'.setLeaf .limit).state, l.roomEvents (some m.kind) ++ [.limit at_])
-              else
-                let fresh := l'.state.containers.getLast? != some (.list m.kind)
-                let l'' := if fresh then l'.push (.list m.kind) else l'
-                let listEv := if fresh then [Event.list c.pos (match m.kind with
-                  | .ordered _ => true
-                  | .bullet _ => false)] else []
-                if fresh && cap ≤ l''.state.containers.length then
-                  ((l''.setLeaf .limit).state, l.roomEvents (some m.kind) ++ listEv ++ [.limit at_])
-                else
-                  let r := openBlocks cap b lazyCandidate (l''.push (.item m.width true)) m.cur false false true
-                  (r.1, l.roomEvents (some m.kind) ++ listEv ++ [.item c.pos at_ (at_ + m.len)] ++ r.2)
+              let l' := l.makeRoom (some m.kind)
+              let fresh := l'.state.containers.getLast? != some (.list m.kind)
+              let l'' := if fresh then l'.push (.list m.kind) else l'
+              let listEv := if fresh then [Event.list c.pos (match m.kind with
+                | .ordered _ => true
+                | .bullet _ => false)] else []
+              let r := openBlocks b lazyCandidate (l''.push (.item m.width true)) m.cur false false true
+              (r.1, l.roomEvents (some m.kind) ++ listEv ++ [.item c.pos at_ (at_ + m.len)] ++ r.2)
             | none => finish c
 termination_by b.length - c.pos
 decreasing_by
@@ -529,7 +519,6 @@ def leafStep (b : List Char) (st : State) (c : Cur) : Option State ⊕ State :=
   | .indented =>
     if 4 ≤ indentOf b c || blankAt b c then .inl none else .inr ⟨st.containers, .none⟩
   | .para _ => if blankAt b c then .inr ⟨st.containers, .none⟩ else .inr st
-  | .limit => if !blankAt b c then .inl none else .inr ⟨st.containers, .none⟩
   | .none => .inr st
 
 def leafEvents (b : List Char) (st : State) (c : Cur) : List Event :=
@@ -537,24 +526,28 @@ def leafEvents (b : List Char) (st : State) (c : Cur) : List Event :=
   | .fence ch n ind =>
     let at_ := (nonspace b c).1
     if indentOf b c ≤ 3 && n ≤ closingFence (b.drop at_) ch then [.fenceEnd]
-    else [.code (stripCols b ind c).start b.length (blankAt b c && indentOf b c < 4)]
+    else
+      let sc := stripCols b ind c
+      [.code sc.start b.length sc.leftover (blankAt b c && indentOf b c < 4)]
   | .math =>
     if closeScan (!prevNotDollar b c.start) (b.drop c.start) then
-      [.mathLine c.start ((mathCloser b c.start).getD b.length), .mathEnd ((mathCloser b c.start).getD b.length)]
-    else [.mathLine c.start b.length]
+      [.mathLine c.start ((mathCloser b c.start).getD b.length) c.leftover,
+        .mathEnd ((mathCloser b c.start).getD b.length)]
+    else [.mathLine c.start b.length c.leftover]
   | .html h =>
     if h.endsAtBlank && blankAt b c then [.close]
     else if h.endsOn (b.drop c.pos) then [.htmlEnd]
     else []
   | .indented =>
-    if 4 ≤ indentOf b c then [.code (advCols b 4 c).start b.length false]
+    if 4 ≤ indentOf b c then
+      let ic := advCols b 4 c
+      [.code ic.start b.length ic.leftover false]
     else if blankAt b c then [.blank]
     else [.close]
   | .para _ => if blankAt b c then [.close] else []
-  | .limit => if !blankAt b c then [] else [.close]
   | .none => []
 
-def advanceWith (cap : Nat) (st : State) (b : List Char) : State × List Event :=
+def advance (st : State) (b : List Char) : State × List Event :=
   let (c, matched) := matchContainers b st.containers ⟨0, 0, false⟩ 0
   let all := matched == st.containers.length
   let continued : Option State ⊕ State := if all then leafStep b st c else .inr st
@@ -566,16 +559,12 @@ def advanceWith (cap : Nat) (st : State) (b : List Char) : State × List Event :
     let lazyCandidate := !all && st.leaf.isPara
     let maybeLazy := st.leaf.isPara
     let paraTip := all && st.leaf.isPara
-    let r := openBlocks cap b lazyCandidate ⟨st, matched, true⟩ c maybeLazy paraTip false
+    let r := openBlocks b lazyCandidate ⟨st, matched, true⟩ c maybeLazy paraTip false
     (r.1, pre ++ r.2)
 
-def stepWith (cap : Nat) (st : State) (b : List Char) : State := (advanceWith cap st b).1
+def step (st : State) (b : List Char) : State := (advance st b).1
 
-def eventsWith (cap : Nat) (st : State) (b : List Char) : List Event := (advanceWith cap st b).2
-
-def step (st : State) (b : List Char) : State := stepWith maxNesting st b
-
-def advance (st : State) (b : List Char) : State × List Event := advanceWith maxNesting st b
+def events (st : State) (b : List Char) : List Event := (advance st b).2
 
 def stepOut (st : State) (b : List Char) : State × List Unit := (step st b, [])
 
@@ -622,7 +611,6 @@ def showLeaf : Leaf → String
   | .html .block => "hb"
   | .html .tag => "hTag"
   | .indented => "c"
-  | .limit => "x"
 
 def showState (s : State) : String :=
   String.join (s.containers.map fun c => showContainer c ++ ".") ++ showLeaf s.leaf
@@ -641,16 +629,15 @@ def showEvent : Event → String
   | .rule a => s!"R:{a}"
   | .fence a (some (s, e)) => s!"F:{a}:{s}:{e}"
   | .fence a none => s!"F:{a}:-"
-  | .code s l sh => s!"K:{s}:{l}:{if sh then 1 else 0}"
+  | .code s l _ sh => s!"K:{s}:{l}:{if sh then 1 else 0}"
   | .blank => "B"
   | .fenceEnd => "FE"
-  | .indented s l => s!"IN:{s}:{l}"
+  | .indented s l _ => s!"IN:{s}:{l}"
   | .math a => s!"M:{a}"
-  | .mathLine s e => s!"ML:{s}:{e}"
+  | .mathLine s e _ => s!"ML:{s}:{e}"
   | .mathEnd a => s!"ME:{a}"
   | .html a => s!"H:{a}"
   | .htmlEnd => "HE"
-  | .limit a => s!"X:{a}"
 
 def eventLines : State → List (List Char) → List String
   | _, [] => []

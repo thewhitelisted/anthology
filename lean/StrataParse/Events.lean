@@ -6,14 +6,14 @@ def ClosesMath (evs : List Event) : Prop := ∃ p, Event.mathEnd p ∈ evs
 
 theorem math_events (st : State) (b : List Char) (hm : st.leaf = .math) (ha : AllMatch st b)
     (hn : ¬ Closer false (content st b)) :
-    eventsWith maxNesting st b = [.mathLine (contentStart st b) b.length] := by
+    events st b = [.mathLine (contentStart st b) b.length (cursorOf st b).leftover] := by
   have hp := prev_ok st b
   unfold PrevOk at hp
   have hc : closeScan false (content st b) = false := by
     cases h : closeScan false (content st b)
     · rfl
     · exact absurd ((closeScan_iff false _).mp h) hn
-  unfold eventsWith advanceWith
+  unfold events advance
   rw [matchContainers_eq]
   unfold AllMatch at ha
   unfold content contentStart at hc
@@ -22,11 +22,11 @@ theorem math_events (st : State) (b : List Char) (hm : st.leaf = .math) (ha : Al
   simp [hp, hc]
 
 theorem s7_unclosed_math_emits_no_end (ls : List (List Char)) (h : ∀ l ∈ ls, ¬ Closer false l) :
-    ∀ l ∈ ls, eventsWith maxNesting ⟨[], .math⟩ l = [.mathLine 0 l.length] ∧
-      ¬ ClosesMath (eventsWith maxNesting ⟨[], .math⟩ l) := by
+    ∀ l ∈ ls, events ⟨[], .math⟩ l = [.mathLine 0 l.length 0] ∧
+      ¬ ClosesMath (events ⟨[], .math⟩ l) := by
   intro l hl
   have he := math_events ⟨[], .math⟩ l rfl (top_level_all_match l _) (by rw [top_level_content]; exact h l hl)
-  refine ⟨he, ?_⟩
+  refine ⟨by simpa [contentStart, cursorOf, matchContainers, Cur.start, Cur.leftover] using he, ?_⟩
   rw [he]
   rintro ⟨p, hp⟩
   simp at hp
@@ -37,9 +37,9 @@ theorem roomEvents_head (l : Line) (i : Option ListKind) (hu : l.unmatched = tru
   have : (l.state.leaf == .none) = false := by simpa using hl
   simp [hu, this]
 
-theorem openBlocks_events_head (cap : Nat) (b : List Char) (l : Line) (c : Cur) (ml o : Bool)
+theorem openBlocks_events_head (b : List Char) (l : Line) (c : Cur) (ml o : Bool)
     (hu : l.unmatched = true) (hl : l.state.leaf ≠ .none) :
-    (openBlocks cap b false l c ml false o).2.head? = some .close := by
+    (openBlocks b false l c ml false o).2.head? = some .close := by
   have hr := roomEvents_head l
   have hc : l.closeEvents.head? = some .close := by
     have := hr none hu hl
@@ -57,15 +57,15 @@ theorem openBlocks_events_head (cap : Nat) (b : List Char) (l : Line) (c : Cur) 
 
 theorem s8_container_end_closes_math_without_end (st : State) (b : List Char) (hm : st.leaf = .math)
     (hlt : matchedOf st b < st.containers.length) :
-    (eventsWith maxNesting st b).head? = some .close := by
-  unfold eventsWith advanceWith
+    (events st b).head? = some .close := by
+  unfold events advance
   rw [matchContainers_eq]
   unfold matchedOf at hlt
   have hne : ((matchContainers b st.containers ⟨0, 0, false⟩ 0).2 == st.containers.length) = false := by
     simp; omega
   simp only [matchedOf, hne, Bool.false_eq_true, ↓reduceIte, List.nil_append, Bool.not_false, Bool.true_and,
     hm, Leaf.isPara]
-  exact openBlocks_events_head _ _ _ _ _ _ rfl (by simp [hm])
+  exact openBlocks_events_head _ _ _ _ _ rfl (by simp [hm])
 
 theorem dash_facts (b sp : List Char) (at_ : Nat) (hs : b.drop at_ = '-' :: '-' :: '-' :: sp) (hsp : Spaces sp) :
     atx b at_ = none ∧ openFence b at_ = none ∧ mathOpen b at_ = none ∧ (∀ x, htmlStartAt b at_ x = none) ∧
@@ -95,7 +95,7 @@ theorem s11_rule_after_closed_math (st : State) (b sp : List Char) (ha : AllMatc
   have e1 : Leaf.isPara .none = false := rfl
   unfold indentAt at hi
   have hi' : ¬ 4 ≤ indentOf b (cursorOf st b) := by omega
-  unfold advance advanceWith s11Events
+  unfold advance s11Events
   rw [matchContainers_eq]
   unfold AllMatch at ha
   unfold lineRest at hs
@@ -109,12 +109,12 @@ theorem s11_rule_after_closed_math (st : State) (b sp : List Char) (ha : AllMatc
   · simp [makeRoom_start st hr, Line.roomEvents, Line.closeEvents, Line.closeUnmatched, hl]
     split
     · rename_i k hk
-      exact absurd hk (hr.2 k)
+      exact absurd hk (hr k)
     · rfl
 
 theorem advance_fst (st : State) (b : List Char) : (advance st b).1 = step st b := rfl
 
-theorem advance_snd (st : State) (b : List Char) : (advance st b).2 = eventsWith maxNesting st b := rfl
+theorem advance_snd (st : State) (b : List Char) : (advance st b).2 = events st b := rfl
 
 theorem drop_get_cons {b : List Char} {i : Nat} {x : Char} (h : b[i]? = some x) :
     b.drop i = x :: b.drop (i + 1) := by

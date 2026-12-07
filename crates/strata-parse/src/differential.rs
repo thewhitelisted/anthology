@@ -3,7 +3,8 @@ use std::fmt::Write as _;
 
 use proptest::prelude::*;
 
-use crate::model::{Block, BlockKind};
+use crate::model::{Block as FlatBlock, BlockKind, Content, LineSpan, Span};
+use crate::oracle::OracleBlock as Block;
 use crate::{frontmatter, oracle, parse};
 
 pub(crate) const FRAGMENTS: &[&str] = &[
@@ -155,29 +156,80 @@ pub(crate) const BODIES: &[&str] = &[
     "``` `x",
 ];
 
-pub(crate) fn strip(blocks: &[Block]) -> Vec<Block> {
-    blocks
+fn zero_leftover(content: &mut Content) {
+    for line in &mut content.lines {
+        line.leftover = 0;
+    }
+}
+
+fn flat_to_oracle(block: &FlatBlock, clear_leftover: bool) -> Block {
+    let n = block.len();
+    let mut children_of: Vec<Vec<Block>> = (0..n).map(|_| Vec::new()).collect();
+    for idx in (0..n).rev() {
+        let node = &block[idx];
+        let mut kind = node.kind.clone();
+        if clear_leftover {
+            match &mut kind {
+                BlockKind::Heading { content, .. }
+                | BlockKind::FencedCode { content, .. }
+                | BlockKind::IndentedCode { content }
+                | BlockKind::DisplayMath { content, .. } => zero_leftover(content),
+                _ => {}
+            }
+        }
+        let mut kids = std::mem::take(&mut children_of[idx]);
+        kids.reverse();
+        let built = Block {
+            span: node.span,
+            kind,
+            children: kids,
+        };
+        if let Some(p) = node.parent {
+            children_of[p].push(built);
+        } else {
+            return built;
+        }
+    }
+    unreachable!("flat block is non-empty")
+}
+
+pub(crate) fn strip(blocks: &[FlatBlock]) -> Vec<Block> {
+    blocks.iter().map(|b| flat_to_oracle(b, false)).collect()
+}
+
+pub(crate) fn strip_for_oracle(blocks: &[FlatBlock]) -> Vec<Block> {
+    blocks.iter().map(|b| flat_to_oracle(b, true)).collect()
+}
+
+fn show_lines(lines: &[LineSpan]) -> String {
+    let items: Vec<String> = lines
         .iter()
-        .map(|b| Block {
-            span: b.span,
-            kind: b.kind.clone(),
-            children: strip(&b.children),
-            inlines: Vec::new(),
+        .map(|l| {
+            if l.leftover == 0 {
+                format!("{:?}", Span::new(l.start, l.end))
+            } else {
+                format!("{l:?}")
+            }
         })
-        .collect()
+        .collect();
+    format!("[{}]", items.join(", "))
 }
 
 fn tree(out: &mut String, blocks: &[Block], depth: usize, text: &str) {
     for b in blocks {
         let kind = match &b.kind {
             BlockKind::Heading { level, content } => {
-                format!("h{level} {:?} {:?}", content.span, content.lines)
+                format!("h{level} {:?} {}", content.span, show_lines(&content.lines))
             }
             BlockKind::FencedCode { info, content } => {
-                format!("fence {info:?} {:?} {:?}", content.span, content.lines)
+                format!(
+                    "fence {info:?} {:?} {}",
+                    content.span,
+                    show_lines(&content.lines)
+                )
             }
             BlockKind::IndentedCode { content } => {
-                format!("indented {:?} {:?}", content.span, content.lines)
+                format!("indented {:?} {}", content.span, show_lines(&content.lines))
             }
             BlockKind::ListItem(item) => {
                 format!("item d{} {:?} {:?}", item.depth, item.marker, item.task)
@@ -450,7 +502,6 @@ fn trim_ends(text: &str, blocks: &[Block], outer: &[Anc]) -> Vec<Block> {
                 span: crate::Span::new(b.span.start, end),
                 kind: b.kind.clone(),
                 children,
-                inlines: b.inlines.clone(),
             }
         })
         .collect()
@@ -509,7 +560,7 @@ fn check_trimmed(
         return Err(format!("{} blocks became {}", before.len(), after.len()));
     }
     for (b, a) in before.iter().zip(after) {
-        if a.kind != b.kind || a.span.start != b.span.start || a.inlines != b.inlines {
+        if a.kind != b.kind || a.span.start != b.span.start {
             return Err(format!(
                 "{:?} at {:?} changed beyond its end",
                 b.kind, b.span
@@ -568,7 +619,6 @@ fn without_paragraphs_in(blocks: &[Block], spans: &[crate::Span]) -> Vec<Block> 
             span: b.span,
             kind: b.kind.clone(),
             children: without_paragraphs_in(&b.children, spans),
-            inlines: Vec::new(),
         })
         .collect()
 }
@@ -619,7 +669,7 @@ fn marker_garbled(text: &str, blocks: &[Block]) -> bool {
     })
 }
 
-fn content_lines(kind: &BlockKind) -> Option<&[crate::Span]> {
+fn content_lines(kind: &BlockKind) -> Option<&[LineSpan]> {
     match kind {
         BlockKind::Heading { content, .. }
         | BlockKind::FencedCode { content, .. }
@@ -629,7 +679,7 @@ fn content_lines(kind: &BlockKind) -> Option<&[crate::Span]> {
     }
 }
 
-fn with_lines(kind: &BlockKind, lines: &[crate::Span]) -> BlockKind {
+fn with_lines(kind: &BlockKind, lines: &[LineSpan]) -> BlockKind {
     let mut kind = kind.clone();
     match &mut kind {
         BlockKind::Heading { content, .. }
@@ -641,7 +691,7 @@ fn with_lines(kind: &BlockKind, lines: &[crate::Span]) -> BlockKind {
     kind
 }
 
-fn indented_marker_segment(text: &str, ours: crate::Span, theirs: crate::Span) -> bool {
+fn indented_marker_segment(text: &str, ours: LineSpan, theirs: LineSpan) -> bool {
     let line_start = crate::lines::line_start(text, ours.start);
     let after = ours.start + 1;
     let after = if text.as_bytes().get(after) == Some(&b' ') {
@@ -655,7 +705,7 @@ fn indented_marker_segment(text: &str, ours: crate::Span, theirs: crate::Span) -
         && theirs.end == ours.end
 }
 
-fn final_tab_line(text: &str, kind: &BlockKind, line: crate::Span) -> bool {
+fn final_tab_line(text: &str, kind: &BlockKind, line: LineSpan) -> bool {
     let whole = &text[crate::lines::line_start(text, line.start)..];
     matches!(kind, BlockKind::FencedCode { .. })
         && line.end == text.len()
@@ -762,7 +812,7 @@ pub(crate) fn pulldown_verdict(text: &str) -> Verdict {
     if frontmatter::locate(text).is_some() {
         return Verdict::Diverge(FRONTMATTER);
     }
-    let ours = strip(&parse(text).blocks());
+    let ours = strip_for_oracle(&parse(text).blocks());
     let theirs = oracle_with_trimmed_ends(text, &oracle::blocks(text));
     if ours == theirs {
         return Verdict::Agree;
@@ -992,20 +1042,19 @@ fn list_ends(blocks: &[Block], end: usize) -> Vec<Block> {
             },
             kind: b.kind.clone(),
             children: list_ends(&b.children, end),
-            inlines: Vec::new(),
         })
         .collect()
 }
 
 fn trimmed_list_ends(text: &str, end: usize) -> Vec<Block> {
-    let ours = strip(&parse(text).blocks());
+    let ours = strip_for_oracle(&parse(text).blocks());
     oracle_with_trimmed_ends(text, &list_ends(&ours, end))
 }
 
 #[test]
 fn the_conversion_trims_item_and_list_ends_only_over_blank_lines_at_the_item_quote_depth() {
     let text = "- a\n\n  \n\nb\n";
-    let ours = strip(&parse(text).blocks());
+    let ours = strip_for_oracle(&parse(text).blocks());
     assert_eq!(
         show(text, &ours),
         "List { ordered: false } Span { start: 0, end: 4 } \"- a\\n\"\n  item d0 Span { start: 0, end: 1 } None Span { start: 0, end: 4 } \"- a\\n\"\n    Paragraph Span { start: 2, end: 4 } \"a\\n\"\nParagraph Span { start: 9, end: 11 } \"b\\n\"\n"
@@ -1036,7 +1085,7 @@ fn the_conversion_trims_item_and_list_ends_only_over_blank_lines_at_the_item_quo
         ("- a\n\nb\n", 7, 7),
         ("- a\n  b\n\n", 9, 8),
     ] {
-        let ours = strip(&parse(text).blocks());
+        let ours = strip_for_oracle(&parse(text).blocks());
         let converted = trimmed_list_ends(text, end);
         assert_eq!(converted, list_ends(&ours, kept), "{text:?} {end}");
     }
@@ -1045,7 +1094,7 @@ fn the_conversion_trims_item_and_list_ends_only_over_blank_lines_at_the_item_quo
 #[test]
 fn the_conversion_never_touches_other_kinds_starts_or_child_ends() {
     let text = "- a\n\n  \n\nb\n";
-    let ours = strip(&parse(text).blocks());
+    let ours = strip_for_oracle(&parse(text).blocks());
     let mut paragraph = list_ends(&ours, 9);
     paragraph[0].children[0].children[0].span.end = 5;
     let converted = oracle_with_trimmed_ends(text, &paragraph);
@@ -1263,7 +1312,7 @@ fn a_child_end_strictly_inside_a_line_blank_at_the_parent_depth_floors_at_that_l
 #[test]
 fn the_guardrail_check_rejects_every_change_the_conversion_must_not_make() {
     let text = "- a\n\n  \n\nb\n";
-    let ours = strip(&parse(text).blocks());
+    let ours = strip_for_oracle(&parse(text).blocks());
     let long = list_ends(&ours, 9);
     assert!(check_trimmed(text, &long, &ours, &[]).is_ok());
     assert!(check_trimmed(text, &ours, &long, &[]).is_err());

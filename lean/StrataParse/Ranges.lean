@@ -4,9 +4,9 @@ import StrataParse.Openers
 namespace StrataParse.Model
 
 def EventOK (n : Nat) : Event → Prop
-  | .quote a | .list a _ | .rule a | .math a | .mathEnd a | .html a | .limit a => a ≤ n
+  | .quote a | .list a _ | .rule a | .math a | .mathEnd a | .html a => a ≤ n
   | .item p m q => p ≤ n ∧ m ≤ q ∧ q ≤ n
-  | .para a e | .paraLine a e | .code a e _ | .indented a e | .mathLine a e => a ≤ e ∧ e ≤ n
+  | .para a e | .paraLine a e | .code a e _ _ | .indented a e _ | .mathLine a e _ => a ≤ e ∧ e ≤ n
   | .atx a _ s e => a ≤ s ∧ s ≤ e ∧ e ≤ n
   | .fence a info => a ≤ n ∧ ∀ s e, info = some (s, e) → s ≤ e ∧ e ≤ n
   | .close | .setext _ | .blank | .fenceEnd | .htmlEnd => True
@@ -284,8 +284,8 @@ theorem listMarker_len (b : List Char) (c : Cur) (i : Bool) (m : Marker) (h : li
         omega
       · simp at h
 
-theorem ob_ok (cap : Nat) (b : List Char) (c : Cur) (l : Line) (lc ml pt o : Bool) (hpt : PT b c) :
-    AllOK b.length (openBlocks cap b lc l c ml pt o).2 := by
+theorem ob_ok (b : List Char) (c : Cur) (l : Line) (lc ml pt o : Bool) (hpt : PT b c) :
+    AllOK b.length (openBlocks b lc l c ml pt o).2 := by
   have hle := nonspace_le b c hpt.2
   have hge := nonspace_ge b c
   have hind := start_le b _ (pt_advCols b 4 c hpt)
@@ -301,44 +301,29 @@ theorem ob_ok (cap : Nat) (b : List Char) (c : Cur) (l : Line) (lc ml pt o : Boo
     · rename_i hq
       have ⟨hqp, hqg⟩ := pt_quoteCursor b c hq
       have hqe := hqp.2
-      have hrec : ∀ l', AllOK b.length (openBlocks cap b lc l' (quoteCursor b c) false false true).2 :=
-        fun l' => ob_ok cap b (quoteCursor b c) l' lc false false true hqp
-      split
-      · simp only [allOK_append_iff, allOK_cons, allOK_nil_iff, allOK_roomEvents, EventOK, and_true,
-        true_and]
-        omega
-      · simp only [allOK_append_iff, allOK_cons, allOK_nil_iff, allOK_roomEvents, EventOK, hrec, and_true, true_and]
-        omega
+      have hrec : ∀ l', AllOK b.length (openBlocks b lc l' (quoteCursor b c) false false true).2 :=
+        fun l' => ob_ok b (quoteCursor b c) l' lc false false true hqp
+      simp only [allOK_append_iff, allOK_cons, allOK_nil_iff, allOK_roomEvents, EventOK, hrec, and_true, true_and]
+      omega
     · split
       · rename_i lv st en hat
         have := atx_ok b _ lv st en hat
-        split
-        all_goals simp only [allOK_append_iff, allOK_cons, allOK_nil_iff, allOK_roomEvents, EventOK, and_true,
-        true_and]
-        all_goals omega
+        simp only [allOK_append_iff, allOK_cons, allOK_nil_iff, allOK_roomEvents, EventOK, and_true, true_and]
+        omega
       · split
         · rename_i ch n info hf
           have := fence_ok b _ ch n info hf
-          split
-          · simp only [allOK_append_iff, allOK_cons, allOK_nil_iff, allOK_roomEvents, EventOK, and_true,
-        true_and]
-            omega
-          · simp only [allOK_append_iff, allOK_cons, allOK_nil_iff, allOK_roomEvents, EventOK, and_true,
-        true_and]
-            exact ⟨hle, this⟩
+          simp only [allOK_append_iff, allOK_cons, allOK_nil_iff, allOK_roomEvents, EventOK, and_true, true_and]
+          exact ⟨hle, this⟩
         · split
           · rename_i hm
             have := math_closed_ok b _ hm
-            split
-            all_goals simp only [allOK_append_iff, allOK_cons, allOK_nil_iff, allOK_roomEvents, EventOK, and_true,
-        true_and]
-            all_goals omega
+            simp only [allOK_append_iff, allOK_cons, allOK_nil_iff, allOK_roomEvents, EventOK, and_true, true_and]
+            omega
           · rename_i hm
             have := math_open_ok b _ hm
-            split
-            all_goals simp only [allOK_append_iff, allOK_cons, allOK_nil_iff, allOK_roomEvents, EventOK, and_true,
-        true_and]
-            all_goals omega
+            simp only [allOK_append_iff, allOK_cons, allOK_nil_iff, allOK_roomEvents, EventOK, and_true, true_and]
+            omega
           · split
             · repeat' split
               all_goals simp only [allOK_append_iff, allOK_cons, allOK_nil_iff, allOK_roomEvents, EventOK, and_true,
@@ -347,17 +332,15 @@ theorem ob_ok (cap : Nat) (b : List Char) (c : Cur) (l : Line) (lc ml pt o : Boo
             · split
               · exact AllOK.one trivial
               · split
-                · repeat' split
-                  all_goals simp only [allOK_append_iff, allOK_cons, allOK_nil_iff, allOK_roomEvents, EventOK, and_true,
-        true_and]
-                  all_goals omega
+                · simp only [allOK_append_iff, allOK_cons, allOK_nil_iff, allOK_roomEvents, EventOK, and_true, true_and]
+                  omega
                 · split
                   · rename_i m hmk
                     obtain ⟨_, hmc, hmp⟩ := listMarker_facts b c pt m hmk hpt
                     have hml := listMarker_len b c pt m hmk
                     have hme := hmc.2
-                    have hrec : ∀ l', AllOK b.length (openBlocks cap b lc l' m.cur false false true).2 :=
-                      fun l' => ob_ok cap b m.cur l' lc false false true hmc
+                    have hrec : ∀ l', AllOK b.length (openBlocks b lc l' m.cur false false true).2 :=
+                      fun l' => ob_ok b m.cur l' lc false false true hmc
                     repeat' split
                     all_goals simp only [allOK_append_iff, allOK_cons, allOK_nil_iff, allOK_roomEvents, EventOK, hrec,
                       and_true, true_and]
@@ -371,14 +354,14 @@ decreasing_by
   all_goals omega
 
 theorem events_in_line (st : State) (b : List Char) : ∀ e ∈ (advance st b).2, EventOK b.length e := by
-  unfold advance advanceWith
+  unfold advance
   have hpt : PT b (matchContainers b st.containers ⟨0, 0, false⟩ 0).1 :=
     pt_matchContainers b _ _ _ ⟨fun h => by simp at h, Nat.zero_le _⟩
   generalize matchContainers b st.containers ⟨0, 0, false⟩ 0 = r at hpt
   obtain ⟨c, matched⟩ := r
   simp only
   have hleaf := leaf_ok b st c hpt
-  have hob := fun (l : Line) (lc ml pt : Bool) => ob_ok maxNesting b c l lc ml pt false hpt
+  have hob := fun (l : Line) (lc ml pt : Bool) => ob_ok b c l lc ml pt false hpt
   by_cases hall : (matched == st.containers.length) = true
   · simp only [hall, ite_true]
     split

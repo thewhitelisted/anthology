@@ -181,9 +181,9 @@ def tripleOpens : State → List Char → State :=
   override (fun st b => (lineRest st b).take 3 == "$$$".toList)
     (fun st _ => ⟨setLastEmptyFalse st.containers, .math⟩)
 
-theorem room_nil (l : Leaf) : Room ⟨[], l⟩ := ⟨by simp [maxNesting], fun _ h => by simp at h⟩
+theorem room_nil (l : Leaf) : Room ⟨[], l⟩ := fun _ h => by simp at h
 
-theorem room_quote (l : Leaf) : Room ⟨[.quote], l⟩ := ⟨by simp [maxNesting], fun _ h => by simp at h⟩
+theorem room_quote (l : Leaf) : Room ⟨[.quote], l⟩ := fun _ h => by simp at h
 
 theorem no_pair {x : List Char} (h : openScan true x = none) : ¬ Pair x := (openScan_none_iff true x).mp h
 
@@ -498,25 +498,8 @@ theorem prev_ok_block_wrong_model_fails : ¬ ∀ st b, prevNotDollar b (blockAtP
   revert this
   decide +kernel
 
-def stepWithNoCap (cap : Nat) (st : State) (b : List Char) : State :=
-  if b.head? = some '>' then ⟨st.containers ++ [.quote], st.leaf⟩ else stepWith cap st b
-
-theorem depth_witness : ([.quote] : List Container).length ≤ 1 := by decide
-
-theorem depth_wrong_model_fails :
-    ¬ ∀ cap st b, st.containers.length ≤ cap → (stepWithNoCap cap st b).containers.length ≤ cap := by
-  intro h
-  have := h 1 ⟨[.quote], .none⟩ ">".toList depth_witness
-  revert this
-  decide
-
-theorem nesting_wrong_model_fails :
-    ¬ ∀ lines : List (List Char),
-      (after (fun s l => (stepWithNoCap maxNesting s l, ([] : List Unit))) State.init lines).containers.length ≤
-        maxNesting := by
-  intro h
-  have := h (List.replicate 65 ">".toList)
-  revert this
+theorem deep_nesting_no_cap :
+    (step State.init (List.replicate 70 '>')).containers.length = 70 := by
   decide +kernel
 
 def traceSkippingBlank (lines : List (List Char)) : List (List Unit) :=
@@ -546,7 +529,7 @@ theorem s3_escaped_pair_inside_wrong_model_fails :
   decide +kernel
 
 def blankEndsMathEvents (st : State) (b : List Char) : List Event :=
-  if st.leaf = .math ∧ b = [] then [.mathLine 0 0, .mathEnd 0] else eventsWith maxNesting st b
+  if st.leaf = .math ∧ b = [] then [.mathLine 0 0 0, .mathEnd 0] else events st b
 
 theorem s7_events_witness : ∀ l ∈ [([] : List Char)], ¬ Closer false l := by
   intro l hl
@@ -556,17 +539,17 @@ theorem s7_events_witness : ∀ l ∈ [([] : List Char)], ¬ Closer false l := b
 
 theorem s7_events_wrong_model_fails :
     ¬ ∀ ls : List (List Char), (∀ l ∈ ls, ¬ Closer false l) →
-      ∀ l ∈ ls, blankEndsMathEvents ⟨[], .math⟩ l = [.mathLine 0 l.length] := by
+      ∀ l ∈ ls, blankEndsMathEvents ⟨[], .math⟩ l = [.mathLine 0 l.length 0] := by
   intro h
   have := h [[]] s7_events_witness [] (by simp)
   revert this
   decide +kernel
 
 def lazyMathEvents (st : State) (b : List Char) : List Event :=
-  if st.leaf = .math ∧ matchedOf st b < st.containers.length then [.mathLine 0 b.length]
-  else eventsWith maxNesting st b
+  if st.leaf = .math ∧ matchedOf st b < st.containers.length then [.mathLine 0 b.length 0]
+  else events st b
 
-theorem s8_events_witness : (eventsWith maxNesting qm "x".toList).head? = some .close := by decide +kernel
+theorem s8_events_witness : (events qm "x".toList).head? = some .close := by decide +kernel
 
 theorem s8_events_wrong_model_fails :
     ¬ ∀ st b, st.leaf = .math → matchedOf st b < st.containers.length →
@@ -597,11 +580,11 @@ theorem s11_wrong_model_fails :
   decide +kernel
 
 theorem s11_after_closed_one_line_block :
-    advance ⟨[], .none⟩ "$$x$$".toList = (⟨[], .none⟩, [.math 0, .mathLine 2 3, .mathEnd 3]) ∧
+    advance ⟨[], .none⟩ "$$x$$".toList = (⟨[], .none⟩, [.math 0, .mathLine 2 3 0, .mathEnd 3]) ∧
       advance ⟨[], .none⟩ "---".toList = (⟨[], .none⟩, [.rule 0]) := by
   decide +kernel
 
-def advanceStale (st : State) (b : List Char) : State × List Event := (st, eventsWith maxNesting st b)
+def advanceStale (st : State) (b : List Char) : State × List Event := (st, events st b)
 
 theorem advance_fst_wrong_model_fails : ¬ ∀ st b, (advanceStale st b).1 = step st b := by
   intro h
@@ -644,7 +627,7 @@ theorem math_close_consistent_wrong_model_fails :
       (leafStep b st c = .inl (some ⟨st.containers, .none⟩) ↔ ∃ p, Event.mathEnd p ∈ leafEventsNoEnd b st c) := by
   intro h
   obtain ⟨p, hp⟩ := (h "$$".toList ⟨[], .math⟩ ⟨0, 0, false⟩ rfl).mp math_close_consistent_witness
-  have e : leafEventsNoEnd "$$".toList ⟨[], .math⟩ ⟨0, 0, false⟩ = [.mathLine 0 0] := by decide +kernel
+  have e : leafEventsNoEnd "$$".toList ⟨[], .math⟩ ⟨0, 0, false⟩ = [.mathLine 0 0 0] := by decide +kernel
   rw [e] at hp
   simp at hp
 

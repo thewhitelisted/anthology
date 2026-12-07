@@ -15,7 +15,6 @@ inductive AItem where
   | math
   | html
   | indented
-  | limit
   deriving DecidableEq, Repr
 
 def cAbs : Container → AItem
@@ -30,7 +29,6 @@ def leafAbs : Leaf → List AItem
   | .math => [.math]
   | .html _ => [.html]
   | .indented => [.indented]
-  | .limit => [.limit]
 
 def absOf (st : State) : List AItem := leafAbs st.leaf ++ (st.containers.map cAbs).reverse
 
@@ -49,16 +47,15 @@ def absApply (b : List Char) (s : List AItem) : Event → List AItem
   | .atx _ _ _ _ => s
   | .rule _ => s
   | .fence _ _ => .fence :: s
-  | .code _ _ _ => s
+  | .code _ _ _ _ => s
   | .blank => s
   | .fenceEnd => s.tail
-  | .indented _ _ => .indented :: s
+  | .indented _ _ _ => .indented :: s
   | .math _ => .math :: s
-  | .mathLine _ _ => s
+  | .mathLine _ _ _ => s
   | .mathEnd _ => s.tail
   | .html _ => .html :: s
   | .htmlEnd => s.tail
-  | .limit _ => .limit :: s
 
 def absAll (b : List Char) (s : List AItem) (evs : List Event) : List AItem := evs.foldl (absApply b) s
 
@@ -116,8 +113,8 @@ theorem closeUnmatched_leaf (l : Line) (h : LOK l) : l.closeUnmatched.state.leaf
 theorem absOf_noleaf (st : State) (h : st.leaf = .none) : absOf st = (st.containers.map cAbs).reverse := by
   simp [absOf, h, leafAbs]
 
-theorem room_fold (b : List Char) (cap : Nat) (l : Line) (i : Option ListKind) (h : LOK l) :
-    absAll b (absOf l.state) (l.roomEvents i) = absOf (l.makeRoom cap i).1.state := by
+theorem room_fold (b : List Char) (l : Line) (i : Option ListKind) (h : LOK l) :
+    absAll b (absOf l.state) (l.roomEvents i) = absOf (l.makeRoom i).state := by
   unfold Line.roomEvents Line.makeRoom
   rw [absAll_append, close_fold b l h, absOf_noleaf _ (closeUnmatched_leaf l h)]
   simp only
@@ -130,14 +127,14 @@ theorem room_fold (b : List Char) (cap : Nat) (l : Line) (i : Option ListKind) (
     · simp [absAll]
   · simp [absAll]
 
-theorem makeRoom_leaf (cap : Nat) (l : Line) (i : Option ListKind) (h : LOK l) :
-    (l.makeRoom cap i).1.state.leaf = .none := by
+theorem makeRoom_leaf (l : Line) (i : Option ListKind) (h : LOK l) :
+    (l.makeRoom i).state.leaf = .none := by
   have := closeUnmatched_leaf l h
   unfold Line.makeRoom
   simpa using this
 
-theorem lok_makeRoom (cap : Nat) (l : Line) (i : Option ListKind) (h : LOK l) : LOK (l.makeRoom cap i).1 :=
-  ⟨fun hu => absurd hu (by rw [makeRoom_unmatched]; simp), fun _ => makeRoom_leaf cap l i h⟩
+theorem lok_makeRoom (l : Line) (i : Option ListKind) (h : LOK l) : LOK (l.makeRoom i) :=
+  ⟨fun hu => absurd hu (by rw [makeRoom_unmatched]; simp), fun _ => makeRoom_leaf l i h⟩
 
 theorem lok_push (l : Line) (c : Container) (h : LOK l) (hu : l.unmatched = false) : LOK (l.push c) :=
   ⟨fun hu' => by simp [Line.push, hu] at hu', fun _ => by simpa [Line.push] using h.2 hu⟩
@@ -186,30 +183,7 @@ def Corr1 (b : List Char) (s : List AItem) (r : State × List Event) : Prop := a
 theorem hasText_para {lf : Leaf} (h : lf.hasText = true) : ∃ d, lf = .para d := by
   cases lf <;> simp_all [Leaf.hasText]
 
-theorem makeRoom_fst {cap : Nat} {l l' : Line} {i : Option ListKind} {ok : Bool}
-    (hm : l.makeRoom cap i = (l', ok)) : (l.makeRoom cap i).1 = l' := by
-  rw [hm]
-
-theorem makeRoom_facts {cap : Nat} {l l' : Line} {i : Option ListKind} {ok : Bool} (h : LOK l)
-    (hm : l.makeRoom cap i = (l', ok)) : l'.unmatched = false ∧ l'.state.leaf = .none ∧ LOK l' := by
-  have e := makeRoom_fst hm
-  have hu := makeRoom_unmatched cap l i
-  have hl := makeRoom_leaf cap l i h
-  have hk := lok_makeRoom cap l i h
-  rw [e] at hu hl hk
-  exact ⟨hu, hl, hk⟩
-
-theorem limit_corr (b : List Char) (cap : Nat) (l l' : Line) (i : Option ListKind) (ok : Bool) (p : Nat)
-    (h : LOK l) (hm : l.makeRoom cap i = (l', ok)) :
-    Corr1 b (absOf l.state) ((l'.setLeaf .limit).state, l.roomEvents i ++ [.limit p]) := by
-  have e := makeRoom_fst hm
-  have hl := makeRoom_leaf cap l i h
-  rw [e] at hl
-  unfold Corr1
-  rw [absAll_append, room_fold b cap l i h, e, absOf_setLeaf _ _ hl]
-  rfl
-
-theorem finish_corr (cap : Nat) (b : List Char) (lc : Bool) (l : Line) (opened paraTip : Bool) (c : Cur)
+theorem finish_corr (b : List Char) (lc : Bool) (l : Line) (opened paraTip : Bool) (c : Cur)
     (h : LOK l) :
     Corr1 b (absOf l.state)
       (if _h : (!opened && lc && !((nonspace b c).1 == b.length)) = true then
@@ -220,14 +194,9 @@ theorem finish_corr (cap : Nat) (b : List Char) (lc : Bool) (l : Line) (opened p
           [Event.paraLine (nonspace b c).1 b.length])
       else if _h : ((nonspace b c).1 == b.length) = true then (l.closeUnmatched.state, l.closeEvents)
       else
-        match Line.makeRoom cap l.closeUnmatched none with
-        | (l', ok) =>
-          if _h : (!ok) = true then
-            ((l'.setLeaf Leaf.limit).state,
-              l.closeEvents ++ l.closeUnmatched.roomEvents none ++ [Event.limit (nonspace b c).1])
-          else
-            ((l'.setLeaf (Leaf.para (Defs.start.feed (List.drop (nonspace b c).1 b)))).state,
-              l.closeEvents ++ l.closeUnmatched.roomEvents none ++ [Event.para (nonspace b c).1 b.length])) := by
+        (((Line.makeRoom l.closeUnmatched none).setLeaf
+          (Leaf.para (Defs.start.feed (List.drop (nonspace b c).1 b)))).state,
+          l.closeEvents ++ l.closeUnmatched.roomEvents none ++ [Event.para (nonspace b c).1 b.length])) := by
   have hc := lok_closeUnmatched l h
   have hline : Corr1 b (absOf l.state) ((l.setLeaf (l.state.leaf.feed (List.drop (nonspace b c).1 b))).state,
       [Event.paraLine (nonspace b c).1 b.length]) := by
@@ -240,136 +209,90 @@ theorem finish_corr (cap : Nat) (b : List Char) (lc : Bool) (l : Line) (opened p
     · exact hline
     · split
       · exact (close_fold b l h).symm
-      · generalize hm : l.closeUnmatched.makeRoom cap none = r
-        obtain ⟨l', ok⟩ := r
-        simp only
-        have e := makeRoom_fst hm
-        have hl := makeRoom_leaf cap _ none hc
-        rw [e] at hl
+      · have hl := makeRoom_leaf _ none hc
         unfold Corr1
-        split
-        · rw [List.append_assoc, absAll_append, close_fold b l h, absAll_append, room_fold b cap _ none hc, e,
-            absOf_setLeaf _ _ hl]
-          rfl
-        · rw [List.append_assoc, absAll_append, close_fold b l h, absAll_append, room_fold b cap _ none hc, e,
-            absOf_setLeaf _ _ hl]
-          simp [absAll, absApply, leafAbs, take_rest]
+        rw [List.append_assoc, absAll_append, close_fold b l h, absAll_append, room_fold b _ none hc,
+          absOf_setLeaf _ _ hl]
+        simp [absAll, absApply, leafAbs, take_rest]
 
-theorem ob_corr (cap : Nat) (b : List Char) (c : Cur) (l : Line) (lc ml pt o : Bool) (h : LOK l) :
-    Corr1 b (absOf l.state) (openBlocks cap b lc l c ml pt o) := by
+theorem ob_corr (b : List Char) (c : Cur) (l : Line) (lc ml pt o : Bool) (h : LOK l) :
+    Corr1 b (absOf l.state) (openBlocks b lc l c ml pt o) := by
   revert h
-  fun_induction openBlocks cap b lc l c ml pt o
+  fun_induction openBlocks b lc l c ml pt o
   all_goals intro h
   case case1 =>
     dsimp (config := { zetaDelta := true }) only
     unfold Corr1
-    have hl := makeRoom_leaf cap _ none h
-    split
-    · rw [absAll_append, room_fold b cap _ none h, absOf_setLeaf _ _ hl]
-      rfl
-    · rw [absAll_append, room_fold b cap _ none h]
-      simp [absAll, absApply, absOf_setLeaf _ _ hl, leafAbs]
-  case case2 => exact finish_corr _ _ _ _ _ _ _ h
+    have hl := makeRoom_leaf _ none h
+    rw [absAll_append, room_fold b _ none h]
+    simp [absAll, absApply, absOf_setLeaf _ _ hl, leafAbs]
+  case case2 => exact finish_corr _ _ _ _ _ _ h
   case case3 =>
-    rename_i l' ok hm hok
-    exact limit_corr _ _ _ _ _ _ _ h hm
-  case case4 =>
-    rename_i l' ok hm hok r ih
-    obtain ⟨hu, hl, hk⟩ := makeRoom_facts h hm
-    have := ih (lok_push l' .quote hk hu)
+    rename_i l' r ih
+    have hu : l'.unmatched = false := makeRoom_unmatched _ none
+    have hl := makeRoom_leaf _ none h
+    have hk := lok_makeRoom _ none h
+    have := ih (lok_push _ .quote hk hu)
     unfold Corr1 at this ⊢
     simp only [r]
-    rw [this, absAll_append, absAll_append, room_fold b cap _ none h, makeRoom_fst hm, absOf_push _ _ hl]
+    rw [this, absAll_append, absAll_append, room_fold b _ none h, absOf_push _ _ hl]
     rfl
+  case case4 =>
+    dsimp (config := { zetaDelta := true }) only
+    unfold Corr1
+    rw [absAll_append, room_fold b _ none h]
+    simp [absAll, absApply]
   case case5 =>
     dsimp (config := { zetaDelta := true }) only
     unfold Corr1
-    have hl := makeRoom_leaf cap _ none h
-    split
-    · rw [absAll_append, room_fold b cap _ none h, absOf_setLeaf _ _ hl]
-      rfl
-    · rw [absAll_append, room_fold b cap _ none h]
-      simp [absAll, absApply]
+    have hl := makeRoom_leaf _ none h
+    rw [absAll_append, room_fold b _ none h]
+    simp [absAll, absApply, absOf_setLeaf _ _ hl, leafAbs]
   case case6 =>
     dsimp (config := { zetaDelta := true }) only
     unfold Corr1
-    have hl := makeRoom_leaf cap _ none h
-    split
-    · rw [absAll_append, room_fold b cap _ none h, absOf_setLeaf _ _ hl]
-      rfl
-    · rw [absAll_append, room_fold b cap _ none h]
-      simp [absAll, absApply, absOf_setLeaf _ _ hl, leafAbs]
+    rw [absAll_append, room_fold b _ none h]
+    simp [absAll, absApply]
   case case7 =>
     dsimp (config := { zetaDelta := true }) only
     unfold Corr1
-    have hl := makeRoom_leaf cap _ none h
-    split
-    · rw [absAll_append, room_fold b cap _ none h, absOf_setLeaf _ _ hl]
-      rfl
-    · rw [absAll_append, room_fold b cap _ none h]
-      simp [absAll, absApply]
+    have hl := makeRoom_leaf _ none h
+    rw [absAll_append, room_fold b _ none h]
+    simp [absAll, absApply, absOf_setLeaf _ _ hl, leafAbs]
   case case8 =>
     dsimp (config := { zetaDelta := true }) only
     unfold Corr1
-    have hl := makeRoom_leaf cap _ none h
-    split
-    · rw [absAll_append, room_fold b cap _ none h, absOf_setLeaf _ _ hl]
-      rfl
-    · rw [absAll_append, room_fold b cap _ none h]
-      simp [absAll, absApply, absOf_setLeaf _ _ hl, leafAbs]
+    have hl := makeRoom_leaf _ none h
+    rw [absAll_append, room_fold b _ none h]
+    split <;> simp [absAll, absApply, absOf_setLeaf _ _ hl, leafAbs]
   case case9 =>
-    dsimp (config := { zetaDelta := true }) only
-    unfold Corr1
-    have hl := makeRoom_leaf cap _ none h
-    split
-    · rw [absAll_append, room_fold b cap _ none h, absOf_setLeaf _ _ hl]
-      rfl
-    · rw [absAll_append, room_fold b cap _ none h]
-      split <;> simp [absAll, absApply, absOf_setLeaf _ _ hl, leafAbs]
-  case case10 =>
     rename_i ht
     simp only [Bool.and_eq_true] at ht
     obtain ⟨d, hd⟩ := hasText_para ht.2
     unfold Corr1
     simp [absAll, absApply, absOf, Line.setLeaf, hd, leafAbs]
-  case case11 =>
+  case case10 =>
     dsimp (config := { zetaDelta := true }) only
     unfold Corr1
-    have hl := makeRoom_leaf cap _ none h
-    split
-    · rw [absAll_append, room_fold b cap _ none h, absOf_setLeaf _ _ hl]
-      rfl
-    · rw [absAll_append, room_fold b cap _ none h]
-      simp [absAll, absApply]
-  case case12 =>
-    rename_i l' ok hm hok
-    exact limit_corr _ _ _ _ _ _ _ h hm
-  case case13 =>
-    rename_i l' ok hm hok fresh l'' listEv hf
-    obtain ⟨_, hl, _⟩ := makeRoom_facts h hm
-    unfold Corr1
-    simp only [l'', listEv]
-    rw [absAll_append, absAll_append, room_fold b cap _ _ h, makeRoom_fst hm]
-    by_cases hfr : fresh = true
-    · simp [hfr, absAll, absApply, hl, Line.push, Line.setLeaf, absOf, leafAbs, cAbs] <;> split <;> simp_all [ordered]
-    · simp [hfr, absAll, absApply, hl, Line.setLeaf, absOf, leafAbs]
-  case case14 =>
-    rename_i l' ok hm hok fresh l'' listEv hf r ih
-    obtain ⟨hu, hl, hk⟩ := makeRoom_facts h hm
-    have hu'' : l''.unmatched = false := by simp only [l'']; split <;> simp [Line.push, hu]
-    have hl'' : l''.state.leaf = .none := by simp only [l'']; split <;> simp [Line.push, hl]
+    rw [absAll_append, room_fold b _ none h]
+    simp [absAll, absApply]
+  case case11 =>
+    rename_i l' fresh l'' listEv r ih
+    have hu : l'.unmatched = false := makeRoom_unmatched _ (some _)
+    have hl : l'.state.leaf = .none := makeRoom_leaf _ (some _) h
+    have hu'' : l''.unmatched = false := by simp only [l'']; split <;> simp [Line.push, l', hu]
+    have hl'' : l''.state.leaf = .none := by simp only [l'']; split <;> simp [Line.push, l', hl]
     have hk'' : LOK l'' := ⟨fun x => absurd (hu''.symm.trans x) (by simp), fun _ => hl''⟩
     have := ih (lok_push l'' _ hk'' hu'')
     unfold Corr1 at this ⊢
     simp only [r]
-    rw [this, absAll_append, absAll_append, absAll_append, room_fold b cap _ _ h, makeRoom_fst hm,
-      absOf_push _ _ hl'']
+    rw [this, absAll_append, absAll_append, absAll_append, room_fold b _ _ h, absOf_push _ _ hl'']
     simp only [absAll, List.foldl_cons, List.foldl_nil, absApply, cAbs]
     simp only [l'', listEv]
     by_cases hfr : fresh = true
-    · simp [hfr, absApply, absOf_push _ _ hl, cAbs] <;> split <;> simp_all [ordered]
-    · simp [hfr]
-  case case15 => exact finish_corr _ _ _ _ _ _ _ h
+    · simp [hfr, absApply, l', absOf_push _ _ hl, cAbs] <;> split <;> simp_all [ordered]
+    · simp [hfr, l']
+  case case12 => exact finish_corr _ _ _ _ _ _ h
 
 theorem matchContainers_le (b : List Char) :
     ∀ (cs : List Container) (c : Cur) (k : Nat), (matchContainers b cs c k).2 ≤ k + cs.length
@@ -406,7 +329,7 @@ theorem leaf_corr (b : List Char) (st : State) (c : Cur) :
 
 theorem advance_corr (st : State) (b : List Char) :
     absOf (advance st b).1 = absAll b (absOf st) (advance st b).2 := by
-  unfold advance advanceWith
+  unfold advance
   have hle := matchContainers_le b st.containers ⟨0, 0, false⟩ 0
   generalize matchContainers b st.containers ⟨0, 0, false⟩ 0 = r at hle
   obtain ⟨c, matched⟩ := r
@@ -421,13 +344,13 @@ theorem advance_corr (st : State) (b : List Char) :
     · rename_i h; exact h2 h
     · rename_i st' h
       obtain ⟨hc, hs⟩ := h3 st' h
-      have := ob_corr maxNesting b c ⟨st', matched, true⟩ (!true && st'.leaf.isPara) st'.leaf.isPara
+      have := ob_corr b c ⟨st', matched, true⟩ (!true && st'.leaf.isPara) st'.leaf.isPara
         (true && st'.leaf.isPara) false (hlok st' hc)
       unfold Corr1 at this
       rw [absAll_append, ← hs]
       simpa using this
   · simp only [hall, Bool.false_eq_true, ite_false]
-    have := ob_corr maxNesting b c ⟨st, matched, true⟩ (!false && st.leaf.isPara) st.leaf.isPara
+    have := ob_corr b c ⟨st, matched, true⟩ (!false && st.leaf.isPara) st.leaf.isPara
       (false && st.leaf.isPara) false (hlok st rfl)
     unfold Corr1 at this
     simpa [absAll] using this

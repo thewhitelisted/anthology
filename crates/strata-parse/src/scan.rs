@@ -90,6 +90,14 @@ impl<'a> Cursor<'a> {
     pub(crate) fn content_start(&self) -> usize {
         self.pos + usize::from(self.partial)
     }
+
+    pub(crate) fn leftover(&self) -> u8 {
+        if self.partial {
+            (4 - self.col % 4) as u8
+        } else {
+            0
+        }
+    }
 }
 
 fn is_space(b: u8) -> bool {
@@ -177,22 +185,22 @@ pub(crate) fn setext(b: &[u8], at: usize) -> Option<u8> {
     rest_blank(b, at + run(b, at, b[at])).then_some(level)
 }
 
-pub(crate) fn thematic_break(b: &[u8], at: usize) -> bool {
+pub(crate) fn thematic_break_fail(b: &[u8], at: usize) -> Result<(), Option<usize>> {
     let Some(&mark) = b.get(at) else {
-        return false;
+        return Err(None);
     };
     if !matches!(mark, b'*' | b'-' | b'_') {
-        return false;
+        return Err(None);
     }
     let mut count = 0;
-    for &c in &b[at..] {
+    for (offset, &c) in b[at..].iter().enumerate() {
         if c == mark {
             count += 1;
         } else if !is_space(c) {
-            return false;
+            return Err(Some(at + offset));
         }
     }
-    count >= 3
+    if count >= 3 { Ok(()) } else { Err(None) }
 }
 
 pub(crate) enum MathOpen {

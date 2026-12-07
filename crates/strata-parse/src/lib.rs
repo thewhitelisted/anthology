@@ -24,13 +24,12 @@ mod seq;
 
 use std::fmt;
 
-pub use block::MAX_NESTING;
 use lines::next_line_start;
 use seq::Blocks;
 
 pub use model::{
-    Block, BlockKind, Content, Diagnostic, Document, Frontmatter, Inline, ListItem, Priority, Span,
-    Task, TaskState,
+    Ancestors, Block, BlockKind, BlockNode, Children, Content, Diagnostic, Document, Frontmatter,
+    Inline, LineSpan, ListItem, Preorder, Priority, Span, Task, TaskState,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,7 +136,7 @@ fn plan(previous: &Document, text: &str, edit: Edit) -> Result<Plan, EditMismatc
     let old = &previous.blocks;
     let old_frontmatter = old
         .get(0)
-        .filter(|first| matches!(first.block.kind, BlockKind::Frontmatter(_)))
+        .filter(|first| matches!(first.block.kind(), BlockKind::Frontmatter(_)))
         .map(|first| first.absolute());
     let body = usize::from(old_frontmatter.is_some());
     let first_line_end = next_line_start(text, 0);
@@ -148,11 +147,11 @@ fn plan(previous: &Document, text: &str, edit: Edit) -> Result<Plan, EditMismatc
     };
     let frontmatter_unchanged = match (&old_frontmatter, located) {
         (None, None) => true,
-        (Some(old), Some((span, _))) => old.span == span && edit.start >= span.end,
+        (Some(old), Some((span, _))) => old.span() == span && edit.start >= span.end,
         _ => false,
     };
     let (kept, diagnostics, restart) = if frontmatter_unchanged {
-        let body_start = old_frontmatter.as_ref().map_or(0, |fm| fm.span.end);
+        let body_start = old_frontmatter.as_ref().map_or(0, |fm| fm.span().end);
         let keep = resume_index(old, body, edit.start);
         let restart = match old.get(keep) {
             Some(b) if keep > body => b.start,
@@ -179,7 +178,7 @@ fn plan(previous: &Document, text: &str, edit: Edit) -> Result<Plan, EditMismatc
     let first = if frontmatter_unchanged { restart } else { 0 };
     let fresh = tops(run);
     let region = match resume {
-        Some(_) => Span::new(first, fresh.last().map_or(first, |(b, _)| b.span.end)),
+        Some(_) => Span::new(first, fresh.last().map_or(first, |(b, _)| b.span().end)),
         None => Span::new(first, text.len()),
     };
     Ok(Plan {
@@ -224,7 +223,7 @@ pub(crate) fn splice_parts(previous: &Document, text: &str, edit: Edit) -> Optio
     let plan = plan(previous, text, edit).ok()?;
     Some(SpliceParts {
         keep: plan.keep?,
-        fresh: plan.fresh.iter().map(|(b, _)| b.span).collect(),
+        fresh: plan.fresh.iter().map(|(b, _)| b.span()).collect(),
         resume: plan.resume.map(|(i, _)| i),
     })
 }

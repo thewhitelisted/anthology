@@ -1,6 +1,6 @@
 use std::fmt::Write;
 
-use strata_parse::{Block, BlockKind, Content, Document, Inline, Span, TaskState};
+use strata_parse::{Block, BlockKind, BlockNode, Content, Document, Inline, Span, TaskState};
 
 fn s(text: &str, span: Span) -> String {
     format!(
@@ -59,7 +59,7 @@ fn inline(text: &str, inline: &Inline) -> String {
     }
 }
 
-fn kind(text: &str, block: &Block) -> String {
+fn kind(text: &str, block: &BlockNode) -> String {
     match &block.kind {
         BlockKind::Frontmatter(fm) => {
             format!("frontmatter tags={:?} aliases={:?}", fm.tags, fm.aliases)
@@ -95,26 +95,31 @@ fn kind(text: &str, block: &Block) -> String {
         BlockKind::ThematicBreak => "rule".into(),
         BlockKind::Html => "html".into(),
         BlockKind::LinkDefinitions => "defs".into(),
-        BlockKind::NestingLimit => "nesting-limit".into(),
     }
 }
 
-fn block(text: &str, b: &Block, depth: usize, out: &mut String) {
-    let pad = "  ".repeat(depth);
-    writeln!(out, "{pad}{} {}", kind(text, b), s(text, b.span))
-        .expect("writing to a String does not fail");
-    for i in &b.inlines {
-        writeln!(out, "{pad}  ~ {}", inline(text, i)).expect("writing to a String does not fail");
-    }
-    for c in &b.children {
-        block(text, c, depth + 1, out);
+fn render_block(text: &str, block: &Block, out: &mut String) {
+    let mut stack = vec![(0usize, 0usize)];
+    while let Some((idx, depth)) = stack.pop() {
+        let b = &block[idx];
+        let pad = "  ".repeat(depth);
+        writeln!(out, "{pad}{} {}", kind(text, b), s(text, b.span))
+            .expect("writing to a String does not fail");
+        for i in &b.inlines {
+            writeln!(out, "{pad}  ~ {}", inline(text, i))
+                .expect("writing to a String does not fail");
+        }
+        let children: Vec<usize> = block.children(idx).collect();
+        for &c in children.iter().rev() {
+            stack.push((c, depth + 1));
+        }
     }
 }
 
 pub fn render(text: &str, doc: &Document) -> String {
     let mut out = String::new();
     for b in &doc.blocks() {
-        block(text, b, 0, &mut out);
+        render_block(text, b, &mut out);
     }
     for d in &doc.diagnostics {
         writeln!(out, "! {} {}", s(text, d.span), d.message)
@@ -127,7 +132,7 @@ pub fn inline_spans(inline: &Inline) -> Vec<Span> {
     match inline {
         Inline::Code { span, content } | Inline::Math { span, content, .. } => {
             let mut v = vec![*span, content.span];
-            v.extend(&content.lines);
+            v.extend(content.lines.iter().map(|l| l.span()));
             v
         }
         Inline::Link {
@@ -165,7 +170,7 @@ fn within(inner: Span, outer: Span) -> bool {
     outer.start <= inner.start && inner.end <= outer.end
 }
 
-pub fn contents(block: &Block) -> Vec<&Content> {
+pub fn contents(block: &BlockNode) -> Vec<&Content> {
     let mut v: Vec<&Content> = match &block.kind {
         BlockKind::Heading { content, .. }
         | BlockKind::DisplayMath { content, .. }
@@ -184,8 +189,12 @@ pub fn contents(block: &Block) -> Vec<&Content> {
 fn check_content(text: &str, content: &Content) -> Result<(), String> {
     let mut prev_end = content.span.start;
     for line in &content.lines {
-        check_span(text, *line, "content line")?;
-        if line.start < prev_end || !within(*line, content.span) {
+        if line.leftover >= 4 {
+            return Err(format!("content line {line:?} has leftover >= 4"));
+        }
+        let span = line.span();
+        check_span(text, span, "content line")?;
+        if span.start < prev_end || !within(span, content.span) {
             return Err(format!(
                 "content line {line:?} out of order or outside {:?} in {:?}",
                 content.span, content.lines
@@ -198,12 +207,12 @@ fn check_content(text: &str, content: &Content) -> Result<(), String> {
         {
             return Err(format!("content line {line:?} holds a line ending"));
         }
-        prev_end = line.end;
+        prev_end = span.end;
     }
     Ok(())
 }
 
-fn check_inlines(text: &str, block: &Block) -> Result<(), String> {
+fn check_inlines(text: &str, block: &BlockNode) -> Result<(), String> {
     for content in contents(block) {
         check_content(text, content)?;
     }
@@ -249,29 +258,63 @@ fn check_inlines(text: &str, block: &Block) -> Result<(), String> {
 }
 
 fn check_block(text: &str, block: &Block) -> Result<(), String> {
-    for s in block_spans(block) {
-        check_span(text, s, "block span")?;
-        if !within(s, block.span) {
-            return Err(format!("block part {s:?} escapes {:?}", block.span));
-        }
+    if block.is_empty() {
+        return Err("empty block arena".into());
     }
-    check_inlines(text, block)?;
-    let mut prev_end = block.span.start;
-    for c in &block.children {
-        if !within(c.span, block.span) {
-            return Err(format!(
-                "child {:?} escapes parent {:?}",
-                c.span, block.span
-            ));
+    if block[0].parent.is_some() || block[0].next_sibling.is_some() {
+        return Err(format!("root node {:?} has parent or sibling", block[0]));
+    }
+    let preorder: Vec<usize> = block.preorder().collect();
+    if preorder.len() != block.len() || preorder.iter().enumerate().any(|(i, &j)| i != j) {
+        return Err(format!(
+            "preorder traversal {:?} does not match 0..{}",
+            preorder,
+            block.len()
+        ));
+    }
+    for (idx, node) in block.nodes().iter().enumerate() {
+        if let Some(p) = node.parent {
+            if p >= idx {
+                return Err(format!("node {idx} has non-preorder parent {p}"));
+            }
+            if !within(node.span, block[p].span) {
+                return Err(format!(
+                    "child {:?} escapes parent {:?}",
+                    node.span, block[p].span
+                ));
+            }
         }
-        if c.span.start < prev_end {
-            return Err(format!(
-                "child {:?} overlaps sibling ending {prev_end}",
-                c.span
-            ));
+        if let Some(fc) = node.first_child
+            && (fc != idx + 1 || fc >= block.len() || block[fc].parent != Some(idx))
+        {
+            return Err(format!("node {idx} has invalid first_child {fc}"));
         }
-        prev_end = c.span.end;
-        check_block(text, c)?;
+        if let Some(ns) = node.next_sibling
+            && (ns <= idx || ns >= block.len() || block[ns].parent != node.parent)
+        {
+            return Err(format!("node {idx} has invalid next_sibling {ns}"));
+        }
+        for s in block_spans(node) {
+            check_span(text, s, "block span")?;
+            if !within(s, node.span) {
+                return Err(format!("block part {s:?} escapes {:?}", node.span));
+            }
+        }
+        check_inlines(text, node)?;
+        let mut prev_end = node.span.start;
+        for c_idx in block.children(idx) {
+            let c = &block[c_idx];
+            if !within(c.span, node.span) {
+                return Err(format!("child {:?} escapes parent {:?}", c.span, node.span));
+            }
+            if c.span.start < prev_end {
+                return Err(format!(
+                    "child {:?} overlaps sibling ending {prev_end}",
+                    c.span
+                ));
+            }
+            prev_end = c.span.end;
+        }
     }
     Ok(())
 }
@@ -280,7 +323,7 @@ pub fn check_invariants(text: &str, doc: &Document) -> Result<(), String> {
     if doc.len != text.len() {
         return Err(format!("len {} != {}", doc.len, text.len()));
     }
-    let mut pieces: Vec<(Span, bool)> = doc.blocks().iter().map(|b| (b.span, true)).collect();
+    let mut pieces: Vec<(Span, bool)> = doc.blocks().iter().map(|b| (b.span(), true)).collect();
     pieces.extend(doc.gaps().iter().map(|g| (*g, false)));
     pieces.sort_by_key(|(s, _)| (s.start, s.end));
     let mut pos = 0;
@@ -341,7 +384,7 @@ pub fn check_incremental(
     Ok(())
 }
 
-pub fn block_spans(block: &Block) -> Vec<Span> {
+pub fn block_spans(block: &BlockNode) -> Vec<Span> {
     let mut v = vec![block.span];
     match &block.kind {
         BlockKind::Frontmatter(fm) => v.push(fm.yaml),
@@ -349,11 +392,11 @@ pub fn block_spans(block: &Block) -> Vec<Span> {
         | BlockKind::DisplayMath { content, .. }
         | BlockKind::IndentedCode { content } => {
             v.push(content.span);
-            v.extend(&content.lines);
+            v.extend(content.lines.iter().map(|l| l.span()));
         }
         BlockKind::FencedCode { info, content } => {
             v.push(content.span);
-            v.extend(&content.lines);
+            v.extend(content.lines.iter().map(|l| l.span()));
             v.extend(*info);
         }
         BlockKind::ListItem(item) => {

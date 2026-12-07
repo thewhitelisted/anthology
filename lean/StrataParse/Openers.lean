@@ -8,7 +8,7 @@ def indentAt (st : State) (b : List Char) : Nat := indentOf b (cursorOf st b)
 
 def lineRest (st : State) (b : List Char) : List Char := b.drop (blockAt st b)
 
-def Room (st : State) : Prop := st.containers.length < maxNesting ∧ ∀ k, st.containers.getLast? ≠ some (.list k)
+def Room (st : State) : Prop := ∀ k, st.containers.getLast? ≠ some (.list k)
 
 def Clean (x : List Char) : Prop :=
   x ≠ [] ∧ x.head? ≠ some '$' ∧ x.getLast? ≠ some '$' ∧ backslashRun x % 2 = 0 ∧ ¬ Pair x
@@ -191,19 +191,18 @@ decreasing_by
   all_goals (first | omega | (subst_vars; simp only [List.length_cons] at *; omega))
 
 theorem makeRoom_start (st : State) (hr : Room st) :
-    Line.makeRoom maxNesting ⟨st, st.containers.length, true⟩ none =
-      (⟨⟨setLastEmptyFalse st.containers, .none⟩, st.containers.length, false⟩, true) := by
+    Line.makeRoom ⟨st, st.containers.length, true⟩ none =
+      ⟨⟨setLastEmptyFalse st.containers, .none⟩, st.containers.length, false⟩ := by
   unfold Line.makeRoom Line.closeUnmatched
   simp only [↓reduceIte, List.take_length]
   split
   · rename_i k hk
-    exact absurd hk (hr.2 k)
-  · simp only [setLastEmptyFalse_length, Prod.mk.injEq, true_and]
-    exact decide_eq_true hr.1
+    exact absurd hk (hr k)
+  · rfl
 
 theorem makeRoom_start_closed (st : State) (hr : Room st) :
-    Line.makeRoom maxNesting (Line.closeUnmatched ⟨st, st.containers.length, true⟩) none =
-      (⟨⟨setLastEmptyFalse st.containers, .none⟩, st.containers.length, false⟩, true) := by
+    Line.makeRoom (Line.closeUnmatched ⟨st, st.containers.length, true⟩) none =
+      ⟨⟨setLastEmptyFalse st.containers, .none⟩, st.containers.length, false⟩ := by
   rw [makeRoom_congr (closeUnmatched_idem _), makeRoom_start st hr]
 
 theorem blank_false_of_rest {st : State} {b t : List Char} {d : Char} (hs : lineRest st b = d :: t) :
@@ -261,7 +260,7 @@ theorem dollar_line (st : State) (b t : List Char) (d : Char) (hd : Plain d) (ha
     · revert h; cases st.leaf <;> simp [Leaf.isPara]
   have hleaf : leafStep b st (cursorOf st b) = .inr st := by
     rcases hle with rfl | ⟨dd, rfl⟩ <;> simp [leafStep, hlf, hnb]
-  unfold step stepWith advanceWith
+  unfold step advance
   rw [matchContainers_eq]
   unfold AllMatch at ha
   simp only [ha, beq_self_eq_true, ↓reduceIte, hleaf]

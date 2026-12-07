@@ -1,6 +1,6 @@
 use proptest::prelude::*;
 
-use crate::differential::{BODIES, FRONTMATTER, PREFIXES, Verdict, show, strip};
+use crate::differential::{BODIES, FRONTMATTER, PREFIXES, Verdict, show};
 use crate::model::{Block, BlockKind};
 use crate::{frontmatter, oracle, parse};
 
@@ -86,37 +86,39 @@ fn math_text(content: &str) -> String {
         .join("\n")
 }
 
+fn our_skeleton_node(text: &str, lines: &Lines, block: &Block, idx: usize) -> Option<Skeleton> {
+    let b = &block[idx];
+    let (shape, math) = match &b.kind {
+        BlockKind::Paragraph => (Shape::Paragraph, None),
+        BlockKind::Heading { level, .. } => (Shape::Heading(*level), None),
+        BlockKind::BlockQuote => (Shape::Quote, None),
+        BlockKind::List { ordered } => (Shape::List(*ordered), None),
+        BlockKind::ListItem(_) => (Shape::Item, None),
+        BlockKind::FencedCode { .. } | BlockKind::IndentedCode { .. } => (Shape::Code, None),
+        BlockKind::Html => (Shape::Html, None),
+        BlockKind::ThematicBreak => (Shape::Rule, None),
+        BlockKind::DisplayMath { content, closed } => (
+            Shape::Math(*closed),
+            Some(math_text(&content.text(text).unwrap_or_default())),
+        ),
+        BlockKind::LinkDefinitions | BlockKind::Frontmatter(_) => return None,
+    };
+    Some(Skeleton {
+        shape,
+        start: first_text(text, b.span.start, b.span.end),
+        last_line: last_text_line(text, lines, b.span.start, b.span.end),
+        math,
+        children: block
+            .children(idx)
+            .filter_map(|c| our_skeleton_node(text, lines, block, c))
+            .collect(),
+    })
+}
+
 fn our_skeleton(text: &str, lines: &Lines, blocks: &[Block]) -> Vec<Skeleton> {
     blocks
         .iter()
-        .filter_map(|b| {
-            let (shape, math) = match &b.kind {
-                BlockKind::Paragraph => (Shape::Paragraph, None),
-                BlockKind::Heading { level, .. } => (Shape::Heading(*level), None),
-                BlockKind::BlockQuote => (Shape::Quote, None),
-                BlockKind::List { ordered } => (Shape::List(*ordered), None),
-                BlockKind::ListItem(_) => (Shape::Item, None),
-                BlockKind::FencedCode { .. } | BlockKind::IndentedCode { .. } => {
-                    (Shape::Code, None)
-                }
-                BlockKind::Html => (Shape::Html, None),
-                BlockKind::ThematicBreak => (Shape::Rule, None),
-                BlockKind::DisplayMath { content, closed } => (
-                    Shape::Math(*closed),
-                    Some(math_text(&content.text(text).unwrap_or_default())),
-                ),
-                BlockKind::LinkDefinitions
-                | BlockKind::Frontmatter(_)
-                | BlockKind::NestingLimit => return None,
-            };
-            Some(Skeleton {
-                shape,
-                start: first_text(text, b.span.start, b.span.end),
-                last_line: last_text_line(text, lines, b.span.start, b.span.end),
-                math,
-                children: our_skeleton(text, lines, &b.children),
-            })
-        })
+        .filter_map(|b| our_skeleton_node(text, lines, b, 0))
         .collect()
 }
 
@@ -187,24 +189,27 @@ fn spaces_after_empty_item(text: &str) -> bool {
 }
 
 fn definitions_only_item(text: &str, blocks: &[Block]) -> bool {
-    blocks.iter().any(|b| {
-        let first_end = crate::lines::next_line_start(text, b.span.start);
-        let opens_with_definition = match &b.kind {
-            BlockKind::ListItem(item) => text
-                .get(item.marker.end..first_end)
-                .is_some_and(|l| l.trim_start().starts_with('[') && l.contains("]:")),
-            _ => false,
-        };
-        let two_blank_lines = b.span.slice(text).is_some_and(|s| {
-            let lines: Vec<&str> = s.strip_suffix('\n').unwrap_or(s).split('\n').collect();
-            lines
-                .windows(2)
-                .any(|w| w[0].trim().is_empty() && w[1].trim().is_empty())
-        });
-        (opens_with_definition
-            && b.children.first().is_none_or(|c| c.span.start >= first_end)
-            && two_blank_lines)
-            || definitions_only_item(text, &b.children)
+    blocks.iter().any(|block| {
+        block.nodes().iter().enumerate().any(|(idx, b)| {
+            let first_end = crate::lines::next_line_start(text, b.span.start);
+            let opens_with_definition = match &b.kind {
+                BlockKind::ListItem(item) => text
+                    .get(item.marker.end..first_end)
+                    .is_some_and(|l| l.trim_start().starts_with('[') && l.contains("]:")),
+                _ => false,
+            };
+            let two_blank_lines = b.span.slice(text).is_some_and(|s| {
+                let lines: Vec<&str> = s.strip_suffix('\n').unwrap_or(s).split('\n').collect();
+                lines
+                    .windows(2)
+                    .any(|w| w[0].trim().is_empty() && w[1].trim().is_empty())
+            });
+            let first_child_after = block
+                .children(idx)
+                .next()
+                .is_none_or(|c| block[c].span.start >= first_end);
+            opens_with_definition && first_child_after && two_blank_lines
+        })
     })
 }
 
@@ -247,34 +252,35 @@ fn has_tag_line(text: &str) -> bool {
 }
 
 fn consumed_in_container(blocks: &[Block], at: usize) -> bool {
-    blocks.iter().any(|b| {
-        let container = matches!(b.kind, BlockKind::BlockQuote | BlockKind::ListItem(_));
-        b.span.start < at
-            && at < b.span.end
-            && if b
-                .children
-                .iter()
-                .any(|c| c.span.start <= at && at < c.span.end)
-            {
-                consumed_in_container(&b.children, at)
-            } else {
-                container
+    blocks.iter().any(|block| {
+        let mut cur = 0;
+        loop {
+            let b = &block[cur];
+            if !(b.span.start < at && at < b.span.end) {
+                return false;
             }
+            if let Some(child) = block
+                .children(cur)
+                .find(|&c| block[c].span.start <= at && at < block[c].span.end)
+            {
+                cur = child;
+            } else {
+                return matches!(b.kind, BlockKind::BlockQuote | BlockKind::ListItem(_));
+            }
+        }
     })
 }
 
 fn tag_line_inside_paragraph(text: &str, blocks: &[Block]) -> bool {
     let starts = line_starts(text);
-    fn paragraphs(blocks: &[Block], out: &mut Vec<crate::Span>) {
-        for b in blocks {
+    let mut spans = Vec::new();
+    for block in blocks {
+        for b in block.nodes() {
             if matches!(b.kind, BlockKind::Paragraph) {
-                out.push(b.span);
+                spans.push(b.span);
             }
-            paragraphs(&b.children, out);
         }
     }
-    let mut spans = Vec::new();
-    paragraphs(blocks, &mut spans);
     starts.iter().any(|&s| {
         let rest = after_markers(text, s);
         let line_end = text[s..].find('\n').map_or(text.len(), |i| s + i);
@@ -288,39 +294,52 @@ fn tag_line_inside_paragraph(text: &str, blocks: &[Block]) -> bool {
 
 fn rule_after_definitions(text: &str, blocks: &[Block]) -> bool {
     let starts = line_starts(text);
-    blocks.iter().enumerate().any(|(k, b)| {
-        let here = matches!(b.kind, BlockKind::ThematicBreak)
-            && starts
-                .iter()
-                .rposition(|&s| s < b.span.start)
-                .is_some_and(|i| {
-                    let prev = starts[i];
-                    !after_markers(text, prev).trim().is_empty()
-                        && (k == 0
-                            || matches!(blocks[k - 1].kind, BlockKind::LinkDefinitions)
-                            || blocks[k - 1].span.end <= prev)
-                });
-        here || rule_after_definitions(text, &b.children)
+    let check_list = |nodes: &[(crate::Span, &BlockKind)]| {
+        nodes.iter().enumerate().any(|(k, &(span, kind))| {
+            matches!(kind, BlockKind::ThematicBreak)
+                && starts
+                    .iter()
+                    .rposition(|&s| s < span.start)
+                    .is_some_and(|i| {
+                        let prev = starts[i];
+                        !after_markers(text, prev).trim().is_empty()
+                            && (k == 0
+                                || matches!(nodes[k - 1].1, BlockKind::LinkDefinitions)
+                                || nodes[k - 1].0.end <= prev)
+                    })
+        })
+    };
+    let top: Vec<_> = blocks.iter().map(|b| (b.span(), b.kind())).collect();
+    if check_list(&top) {
+        return true;
+    }
+    blocks.iter().any(|block| {
+        (0..block.len()).any(|idx| {
+            let children: Vec<_> = block
+                .children(idx)
+                .map(|c| (block[c].span, &block[c].kind))
+                .collect();
+            check_list(&children)
+        })
     })
 }
 
 fn opener_with_content(text: &str, blocks: &[Block]) -> bool {
-    blocks.iter().any(|b| {
-        let here = match &b.kind {
+    blocks.iter().any(|block| {
+        block.nodes().iter().any(|b| match &b.kind {
             BlockKind::DisplayMath { content, .. } => content.lines.first().is_some_and(|l| {
                 text.get(b.span.start..l.start)
                     .is_some_and(|before| !before.contains('\n'))
                     && l.slice(text).is_some_and(|s| !s.trim().is_empty())
             }),
             _ => false,
-        };
-        here || opener_with_content(text, &b.children)
+        })
     })
 }
 
 fn closer_after_text(text: &str, blocks: &[Block]) -> bool {
-    blocks.iter().any(|b| {
-        let here = match &b.kind {
+    blocks.iter().any(|block| {
+        block.nodes().iter().any(|b| match &b.kind {
             BlockKind::DisplayMath {
                 content,
                 closed: true,
@@ -330,8 +349,7 @@ fn closer_after_text(text: &str, blocks: &[Block]) -> bool {
                 .and_then(|l| text.get(l.end..))
                 .is_some_and(|rest| rest.trim_start_matches(' ').starts_with("$$")),
             _ => false,
-        };
-        here || closer_after_text(text, &b.children)
+        })
     })
 }
 
@@ -463,41 +481,35 @@ pub(crate) fn spec_examples() -> Vec<String> {
     decode(include_str!("../tests/data/commonmark-0.31.2-examples.txt"))
 }
 
-pub(crate) const CONTENT_DEVIATIONS: &[(&str, &[&str])] = &[
-    ("- foo\n\n\t\tbar\n", &["  bar"]),
-    (">\t\tfoo\n", &["  foo"]),
-    ("-\t\tfoo\n", &["  foo"]),
-    (" ````[b]:\n\t", &["   "]),
-    (
-        "-\t\tx\n    [a]: /u\n> > *\n> [b]:\n===\n> -\n(t)\n   \"t\"\n><div>\n> - \tx\n* \n",
-        &["  x"],
-    ),
-];
+pub(crate) const CONTENT_DEVIATIONS: &[(&str, &[&str])] = &[];
 
 pub(crate) fn code_lines(blocks: &[Block], text: &str) -> Vec<Vec<String>> {
     let mut out = Vec::new();
-    for b in blocks {
-        if let BlockKind::FencedCode { content, .. } | BlockKind::IndentedCode { content } = &b.kind
-        {
-            out.push(
-                content
-                    .lines
-                    .iter()
-                    .map(|l| l.slice(text).unwrap_or("?").to_owned())
-                    .collect(),
-            );
+    for block in blocks {
+        for b in block.nodes() {
+            if let BlockKind::FencedCode { content, .. } | BlockKind::IndentedCode { content } =
+                &b.kind
+            {
+                out.push(
+                    content
+                        .lines
+                        .iter()
+                        .map(|l| l.render(text).unwrap_or_else(|| "?".to_owned()))
+                        .collect(),
+                );
+            }
         }
-        out.extend(code_lines(&b.children, text));
     }
     out
 }
 
 fn headings(blocks: &[Block], text: &str, out: &mut Vec<String>) {
-    for b in blocks {
-        if let BlockKind::Heading { content, .. } = &b.kind {
-            out.push(content.text(text).unwrap_or_default());
+    for block in blocks {
+        for b in block.nodes() {
+            if let BlockKind::Heading { content, .. } = &b.kind {
+                out.push(content.text(text).unwrap_or_default());
+            }
         }
-        headings(&b.children, text, out);
     }
 }
 
@@ -645,10 +657,8 @@ fn commonmark_spec_examples_match_the_spec_leaf_content() {
             }
         }
     }
-    if deviations_seen != 3 {
-        failures.push(format!(
-            "{deviations_seen} of the 3 spec deviations were seen"
-        ));
+    if deviations_seen != 0 {
+        failures.push(format!("{deviations_seen} spec deviations were seen"));
     }
     println!(
         "leaf content: {code} code blocks exact; {heads} headings compared, {heads_skipped} skipped for inline syntax; {paras} paragraphs compared, {paras_skipped} skipped for inline syntax"
@@ -672,7 +682,7 @@ fn commonmark_spec_examples_match_pulldown_block_structure() {
             continue;
         }
         compared += 1;
-        let ours = strip(&parse(text).blocks());
+        let ours = crate::differential::strip_for_oracle(&parse(text).blocks());
         let theirs = crate::differential::oracle_with_trimmed_ends(text, &oracle::blocks(text));
         if ours != theirs {
             failures.push(format!(

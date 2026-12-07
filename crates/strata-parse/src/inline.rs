@@ -7,7 +7,7 @@ use unicode_normalization::UnicodeNormalization;
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 
 use crate::lines::next_line_start;
-use crate::model::{Content, Inline, Priority, Span};
+use crate::model::{Content, Inline, LineSpan, Priority, Span};
 
 #[derive(Clone, Copy)]
 struct C {
@@ -147,7 +147,7 @@ impl Scanner {
         let mut start = self.pos(a);
         for k in a..b {
             if self.chars[k].ch == '\n' {
-                lines.push(Span::new(start, self.chars[k].pos));
+                lines.push(LineSpan::new(start, self.chars[k].pos, 0));
                 start = self.pos(k + 1);
             }
         }
@@ -155,7 +155,7 @@ impl Scanner {
             Some(last) if last.ch != '\n' => last.pos + last.len,
             _ => start,
         };
-        lines.push(Span::new(start, end));
+        lines.push(LineSpan::new(start, end, 0));
         Content {
             span: Span::new(self.pos(a), self.pos(b)),
             lines,

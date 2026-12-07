@@ -27,17 +27,22 @@ theorem mapTop_seal {c : Ctx} {φ : Phase} {bl : Bld} (f : Node → Node) (h : I
         exact KindOK.mono (hk n rfl) (by simp only [frontier]; exact Nat.le_max_right _ _)
       · exact hs.nodes m (List.mem_cons_of_mem _ e)
 
-theorem code_inv {c : Ctx} {bl : Bld} {blank : Bool} (h : Inv c .pre bl) (hc : c.ls ≤ c.le) :
-    Inv c .sealed (bl.mapTop (codeLine c.le blank)) := by
+theorem code_inv {c : Ctx} {bl : Bld} {blank : Bool} {ls : LineSpan} (h : Inv c .pre bl) (hc : c.ls ≤ c.le) :
+    Inv c .sealed (bl.mapTop (codeLine c.le blank ls)) := by
   apply mapTop_seal _ h hc
   · intro n; unfold codeLine; split <;> (try split) <;> simp
   · intro n hn
     obtain ⟨⟨_, hlt, hk⟩, _, h5⟩ := h.nodes n (List.mem_of_mem_head? hn)
     unfold codeLine
     split
+    · unfold KindOK; simp
     · split
-      · exact KindOK.mono hk (by simp [frontier]; omega)
-      · rename_i last hkind
+      · rename_i last lines blanks hkind _
+        unfold KindOK at hk ⊢
+        rw [hkind] at hk
+        simp only at hk ⊢
+        exact ⟨hk.1, Nat.le_trans hk.2 (by simp [frontier]; omega)⟩
+      · rename_i last lines blanks hkind _
         unfold KindOK
         simp only
         omega
@@ -92,6 +97,30 @@ theorem setext_inv {c : Ctx} {bl : Bld} {level : Nat} (h : Inv c .pre bl) (hc : 
       exact NQ.same (hnodes m' hm') sm (Nat.le_max_right _ _)
     · exact ⟨Ready.stack (hst.2.ready hl) (by simp only [frontier]; omega), hnodes, trivial⟩
 
+theorem blankCodeLine_fields (ls : LineSpan) (n : Node) :
+    (blankCodeLine ls n).start = n.start ∧ (blankCodeLine ls n).lstart = n.lstart ∧
+      (blankCodeLine ls n).children = n.children ∧ (blankCodeLine ls n).stop = n.stop := by
+  unfold blankCodeLine; split <;> simp
+
+theorem blankCodeLine_kind (ls : LineSpan) (n : Node) (hi : Nat) (h : KindOK n hi) :
+    KindOK (blankCodeLine ls n) hi := by
+  unfold blankCodeLine
+  split
+  · rename_i last lines blanks hk; unfold KindOK at h ⊢; rw [hk] at h; exact h
+  · exact h
+
+theorem mathLine_fields (ls : LineSpan) (n : Node) :
+    (mathLine ls n).start = n.start ∧ (mathLine ls n).lstart = n.lstart ∧
+      (mathLine ls n).children = n.children ∧ (mathLine ls n).stop = n.stop := by
+  unfold mathLine; split <;> simp
+
+theorem mathLine_kind (ls : LineSpan) (n : Node) (hi : Nat) (h : KindOK n hi) :
+    KindOK (mathLine ls n) hi := by
+  unfold mathLine
+  split
+  · unfold KindOK; simp
+  · exact h
+
 theorem closeMath_fields (n : Node) :
     (closeMath n).start = n.start ∧ (closeMath n).lstart = n.lstart ∧ (closeMath n).children = n.children ∧
       (closeMath n).stop = n.stop := by
@@ -111,6 +140,8 @@ theorem apply_inv {c : Ctx} (hc : c.ls + c.b.length ≤ c.le) {φ φ' : Phase} {
     | (subst hn
        first
        | exact h
+       | exact mapTop_inv (blankCodeLine _) h (blankCodeLine_fields _) (blankCodeLine_kind _)
+       | exact mapTop_inv (mathLine _) h (mathLine_fields _) (mathLine_kind _)
        | exact close_inv h
        | exact setext_inv h hcl
        | exact code_inv h hcl

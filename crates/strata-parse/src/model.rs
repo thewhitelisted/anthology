@@ -1,4 +1,5 @@
 use std::fmt;
+use std::ops::Index;
 
 use crate::seq::Blocks;
 
@@ -25,10 +26,61 @@ impl Span {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct LineSpan {
+    pub start: usize,
+    pub end: usize,
+    pub leftover: u8,
+}
+
+impl LineSpan {
+    pub const fn new(start: usize, end: usize, leftover: u8) -> Self {
+        Self {
+            start,
+            end,
+            leftover,
+        }
+    }
+
+    pub const fn from_span(span: Span) -> Self {
+        Self {
+            start: span.start,
+            end: span.end,
+            leftover: 0,
+        }
+    }
+
+    pub const fn span(self) -> Span {
+        Span::new(self.start, self.end)
+    }
+
+    pub fn slice(self, text: &str) -> Option<&str> {
+        text.get(self.start..self.end)
+    }
+
+    pub fn render(self, text: &str) -> Option<String> {
+        let slice = self.slice(text)?;
+        let mut out = String::with_capacity(usize::from(self.leftover) + slice.len());
+        for _ in 0..self.leftover {
+            out.push(' ');
+        }
+        out.push_str(slice);
+        Some(out)
+    }
+
+    pub(crate) fn shifted(self, delta: isize) -> Self {
+        Self {
+            start: self.start.wrapping_add_signed(delta),
+            end: self.end.wrapping_add_signed(delta),
+            leftover: self.leftover,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Content {
     pub span: Span,
-    pub lines: Vec<Span>,
+    pub lines: Vec<LineSpan>,
 }
 
 impl Content {
@@ -37,6 +89,9 @@ impl Content {
         for (i, line) in self.lines.iter().enumerate() {
             if i > 0 {
                 out.push('\n');
+            }
+            for _ in 0..line.leftover {
+                out.push(' ');
             }
             out.push_str(line.slice(text)?);
         }
@@ -126,11 +181,193 @@ pub struct Diagnostic {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Block {
+pub struct BlockNode {
     pub span: Span,
     pub kind: BlockKind,
-    pub children: Vec<Block>,
+    pub parent: Option<usize>,
+    pub first_child: Option<usize>,
+    pub next_sibling: Option<usize>,
     pub inlines: Vec<Inline>,
+}
+
+impl BlockNode {
+    fn shift(&mut self, delta: isize) {
+        self.span = self.span.shifted(delta);
+        match &mut self.kind {
+            BlockKind::Frontmatter(fm) => fm.yaml = fm.yaml.shifted(delta),
+            BlockKind::Heading { content, .. }
+            | BlockKind::DisplayMath { content, .. }
+            | BlockKind::IndentedCode { content } => {
+                content.shift(delta);
+            }
+            BlockKind::FencedCode { info, content } => {
+                content.shift(delta);
+                if let Some(info) = info {
+                    *info = info.shifted(delta);
+                }
+            }
+            BlockKind::ListItem(item) => {
+                item.marker = item.marker.shifted(delta);
+                if let Some(task) = &mut item.task {
+                    task.checkbox = task.checkbox.shifted(delta);
+                }
+            }
+            BlockKind::Paragraph
+            | BlockKind::BlockQuote
+            | BlockKind::List { .. }
+            | BlockKind::ThematicBreak
+            | BlockKind::Html
+            | BlockKind::LinkDefinitions => {}
+        }
+        for inline in &mut self.inlines {
+            inline.shift(delta);
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Block {
+    nodes: Vec<BlockNode>,
+}
+
+impl Block {
+    pub(crate) fn from_single(node: BlockNode) -> Self {
+        Self { nodes: vec![node] }
+    }
+
+    pub(crate) fn from_nodes(nodes: Vec<BlockNode>) -> Self {
+        Self { nodes }
+    }
+
+    pub fn nodes(&self) -> &[BlockNode] {
+        &self.nodes
+    }
+
+    pub fn len(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    pub fn root(&self) -> &BlockNode {
+        &self.nodes[0]
+    }
+
+    pub fn span(&self) -> Span {
+        self.nodes[0].span
+    }
+
+    pub fn kind(&self) -> &BlockKind {
+        &self.nodes[0].kind
+    }
+
+    pub fn inlines(&self) -> &[Inline] {
+        &self.nodes[0].inlines
+    }
+
+    pub fn node(&self, index: usize) -> Option<&BlockNode> {
+        self.nodes.get(index)
+    }
+
+    pub fn children(&self, parent: usize) -> Children<'_> {
+        Children {
+            nodes: &self.nodes,
+            next: self.nodes.get(parent).and_then(|n| n.first_child),
+        }
+    }
+
+    pub fn preorder(&self) -> Preorder<'_> {
+        Preorder {
+            nodes: &self.nodes,
+            next: (!self.nodes.is_empty()).then_some(0),
+        }
+    }
+
+    pub fn ancestors(&self, index: usize) -> Ancestors<'_> {
+        Ancestors {
+            nodes: &self.nodes,
+            next: self.nodes.get(index).and_then(|n| n.parent),
+        }
+    }
+
+    pub fn shift(&mut self, delta: isize) {
+        for node in &mut self.nodes {
+            node.shift(delta);
+        }
+    }
+}
+
+impl Index<usize> for Block {
+    type Output = BlockNode;
+
+    fn index(&self, index: usize) -> &Self::Output {
+        &self.nodes[index]
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Children<'a> {
+    nodes: &'a [BlockNode],
+    next: Option<usize>,
+}
+
+impl Iterator for Children<'_> {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        let cur = self.next?;
+        self.next = self.nodes.get(cur).and_then(|n| n.next_sibling);
+        Some(cur)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Ancestors<'a> {
+    nodes: &'a [BlockNode],
+    next: Option<usize>,
+}
+
+impl Iterator for Ancestors<'_> {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        let cur = self.next?;
+        self.next = self.nodes.get(cur).and_then(|n| n.parent);
+        Some(cur)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Preorder<'a> {
+    nodes: &'a [BlockNode],
+    next: Option<usize>,
+}
+
+impl Iterator for Preorder<'_> {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        let cur = self.next?;
+        let node = self.nodes.get(cur)?;
+        self.next = if let Some(child) = node.first_child {
+            Some(child)
+        } else {
+            let mut climb = cur;
+            loop {
+                let n = self.nodes.get(climb)?;
+                if let Some(sib) = n.next_sibling {
+                    break Some(sib);
+                }
+                match n.parent {
+                    Some(p) if p < climb => climb = p,
+                    _ => break None,
+                }
+            }
+        };
+        Some(cur)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -160,7 +397,6 @@ pub enum BlockKind {
     ThematicBreak,
     Html,
     LinkDefinitions,
-    NestingLimit,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -291,41 +527,26 @@ impl Inline {
     }
 }
 
-impl Block {
-    pub(crate) fn shift(&mut self, delta: isize) {
-        self.span = self.span.shifted(delta);
-        match &mut self.kind {
-            BlockKind::Frontmatter(fm) => fm.yaml = fm.yaml.shifted(delta),
-            BlockKind::Heading { content, .. }
-            | BlockKind::DisplayMath { content, .. }
-            | BlockKind::IndentedCode { content } => {
-                content.shift(delta);
-            }
-            BlockKind::FencedCode { info, content } => {
-                content.shift(delta);
-                if let Some(info) = info {
-                    *info = info.shifted(delta);
-                }
-            }
-            BlockKind::ListItem(item) => {
-                item.marker = item.marker.shifted(delta);
-                if let Some(task) = &mut item.task {
-                    task.checkbox = task.checkbox.shifted(delta);
-                }
-            }
-            BlockKind::Paragraph
-            | BlockKind::BlockQuote
-            | BlockKind::List { .. }
-            | BlockKind::ThematicBreak
-            | BlockKind::Html
-            | BlockKind::LinkDefinitions
-            | BlockKind::NestingLimit => {}
-        }
-        for child in &mut self.children {
-            child.shift(delta);
-        }
-        for inline in &mut self.inlines {
-            inline.shift(delta);
-        }
+#[cfg(test)]
+mod tests {
+    use super::{Block, BlockKind, BlockNode, Span};
+
+    #[test]
+    fn block_node_and_is_empty_reflect_arena() {
+        let empty = Block::from_nodes(Vec::new());
+        assert!(empty.is_empty());
+        assert!(empty.node(0).is_none());
+
+        let single = Block::from_single(BlockNode {
+            span: Span::new(0, 1),
+            kind: BlockKind::Paragraph,
+            parent: None,
+            first_child: None,
+            next_sibling: None,
+            inlines: Vec::new(),
+        });
+        assert!(!single.is_empty());
+        assert_eq!(single.node(0).map(|n| n.span), Some(Span::new(0, 1)));
+        assert!(single.node(1).is_none());
     }
 }

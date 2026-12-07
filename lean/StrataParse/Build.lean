@@ -15,21 +15,35 @@ inductive Tag where
   | math (closed : Bool)
   | html
   | defs
-  | limit
   deriving DecidableEq, Repr
 
+structure LineSpan where
+  start : Nat
+  stop : Nat
+  leftover : Nat
+  deriving DecidableEq, Repr
+
+def LineSpan.shift (d : Int) (ls : LineSpan) : LineSpan :=
+  ⟨(ls.start + d).toNat, (ls.stop + d).toNat, ls.leftover⟩
+
+def LineSpan.render (src : List Char) (ls : LineSpan) : List Char :=
+  List.replicate ls.leftover ' ' ++ (src.drop ls.start).take (ls.stop - ls.start)
+
 inductive Tree where
-  | mk (tag : Tag) (start stop : Nat) (children : List Tree)
+  | mk (tag : Tag) (start stop : Nat) (children : List Tree) (lines : List LineSpan := [])
   deriving Repr
 
 def Tree.start : Tree → Nat
-  | .mk _ s _ _ => s
+  | .mk _ s _ _ _ => s
 
 def Tree.stop : Tree → Nat
-  | .mk _ _ e _ => e
+  | .mk _ _ e _ _ => e
+
+def Tree.lines : Tree → List LineSpan
+  | .mk _ _ _ _ ls => ls
 
 def Tree.snap (lstart : Nat) : Tree → Tree
-  | .mk t _ e cs => .mk t lstart e cs
+  | .mk t _ e cs ls => .mk t lstart e cs ls
 
 structure PLine where
   lstart : Nat
@@ -42,11 +56,10 @@ inductive Kind where
   | list (ordered : Bool)
   | item (last : Nat)
   | para (lines : List PLine)
-  | fence
-  | indented (last : Nat)
-  | math (closed : Bool)
+  | fence (lines : List LineSpan)
+  | indented (last : Nat) (lines blanks : List LineSpan)
+  | math (closed : Bool) (lines : List LineSpan)
   | html
-  | limit
 
 structure Node where
   kind : Kind
@@ -128,11 +141,10 @@ def Bld.closeTop (bl : Bld) : Bld :=
       rest.attach (.mk (.list o) n.start ((n.children.getLast?.map Tree.stop).getD n.stop) n.children) n.lstart
     | .item last =>
       rest.attach (.mk .item n.start (max last ((n.children.getLast?.map Tree.stop).getD last)) n.children) n.lstart
-    | .fence => rest.attach (.mk .fence n.start n.stop []) n.lstart
-    | .indented last => rest.attach (.mk .indented n.start last []) n.lstart
-    | .math closed => rest.attach (.mk (.math closed) n.start n.stop []) n.lstart
+    | .fence lines => rest.attach (.mk .fence n.start n.stop [] lines) n.lstart
+    | .indented last lines _ => rest.attach (.mk .indented n.start last [] lines) n.lstart
+    | .math closed lines => rest.attach (.mk (.math closed) n.start n.stop [] lines) n.lstart
     | .html => rest.attach (.mk .html n.start n.stop []) n.lstart
-    | .limit => rest.attach (.mk .limit n.start n.stop []) n.lstart
 
 structure Ctx where
   ls : Nat
@@ -150,14 +162,27 @@ def addLine (l : PLine) (n : Node) : Node :=
   | .para lines => { n with kind := .para (lines ++ [l]) }
   | _ => n
 
-def codeLine (le : Nat) (blank : Bool) (n : Node) : Node :=
+def codeLine (le : Nat) (blank : Bool) (ls : LineSpan) (n : Node) : Node :=
   match n.kind with
-  | .indented _ => if blank then n else { n with kind := .indented le }
+  | .fence lines => { n with kind := .fence (lines ++ [ls]) }
+  | .indented last lines blanks =>
+    if blank then { n with kind := .indented last lines (blanks ++ [ls]) }
+    else { n with kind := .indented le (lines ++ blanks ++ [ls]) [] }
+  | _ => n
+
+def blankCodeLine (ls : LineSpan) (n : Node) : Node :=
+  match n.kind with
+  | .indented last lines blanks => { n with kind := .indented last lines (blanks ++ [ls]) }
+  | _ => n
+
+def mathLine (ls : LineSpan) (n : Node) : Node :=
+  match n.kind with
+  | .math closed lines => { n with kind := .math closed (lines ++ [ls]) }
   | _ => n
 
 def closeMath (n : Node) : Node :=
   match n.kind with
-  | .math _ => { n with kind := .math true }
+  | .math _ lines => { n with kind := .math true lines }
   | _ => n
 
 def Bld.setext (le level : Nat) (bl : Bld) : Bld :=
@@ -178,17 +203,20 @@ def Bld.apply (c : Ctx) (bl : Bld) : Event → Bld
   | .setext level => bl.setext c.le level
   | .atx p level _ _ => bl.attach (.mk (.heading level) (c.ls + p) c.le []) c.ls
   | .rule p => bl.attach (.mk .rule (c.ls + p) c.le []) c.ls
-  | .fence p _ => bl.push c .fence p
-  | .code p q _ => bl.mapTop (codeLine c.le (((c.b.drop p).take (q - p)).all isSpace))
-  | .blank => bl
+  | .fence p _ => bl.push c (.fence []) p
+  | .code p q lo _ =>
+    let ls : LineSpan := ⟨c.ls + p, c.ls + max p q, lo⟩
+    bl.mapTop (codeLine c.le (((c.b.drop p).take (q - p)).all isSpace) ls)
+  | .blank => bl.mapTop (blankCodeLine ⟨c.ls + c.b.length, c.ls + c.b.length, 0⟩)
   | .fenceEnd => bl.closeLine c.le
   | .htmlEnd => bl.closeLine c.le
-  | .indented p _ => bl.push c (.indented c.le) p
-  | .math p => bl.push c (.math false) p
-  | .mathLine _ _ => bl
+  | .indented p q lo =>
+    let ls : LineSpan := ⟨c.ls + p, c.ls + max p q, lo⟩
+    bl.push c (.indented c.le [ls] []) p
+  | .math p => bl.push c (.math false []) p
+  | .mathLine p q lo => bl.mapTop (mathLine ⟨c.ls + p, c.ls + max p q, lo⟩)
   | .mathEnd _ => (bl.mapTop closeMath).closeLine c.le
   | .html p => bl.push c .html p
-  | .limit p => bl.push c .limit p
 
 def Bld.applyAll (c : Ctx) (bl : Bld) (evs : List Event) : Bld := evs.foldl (Bld.apply c) bl
 
@@ -260,12 +288,11 @@ def showTag : Tag → String
   | .math cl => s!"m{if cl then 1 else 0}"
   | .html => "H"
   | .defs => "d"
-  | .limit => "x"
 
 mutual
 def showTree : Tree → String
-  | .mk t s e [] => s!"{showTag t}:{s}:{e}"
-  | .mk t s e cs => s!"{showTag t}:{s}:{e}(" ++ showTrees cs ++ ")"
+  | .mk t s e [] _ => s!"{showTag t}:{s}:{e}"
+  | .mk t s e cs _ => s!"{showTag t}:{s}:{e}(" ++ showTrees cs ++ ")"
 def showTrees : List Tree → String
   | [] => ""
   | [t] => showTree t

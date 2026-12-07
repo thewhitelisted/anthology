@@ -44,7 +44,7 @@ theorem run_closes (n : Nat) : ∀ (es : List Event), (∀ e ∈ es, e = .close)
     simp only [List.cons_append, Phase.run, Phase.next, Option.bind_some]
     exact run_closes n es (fun x hx => h x (List.mem_cons_of_mem _ hx)) rest
 
-theorem makeRoom_unmatched (cap : Nat) (l : Line) (i : Option ListKind) : (l.makeRoom cap i).1.unmatched = false := by
+theorem makeRoom_unmatched (l : Line) (i : Option ListKind) : (l.makeRoom i).unmatched = false := by
   unfold Line.makeRoom Line.closeUnmatched
   split <;> simp_all
 
@@ -61,19 +61,19 @@ theorem Mode.skip {l : Line} {pt o : Bool} {φ : Phase} (h : Mode l pt o φ) (n 
 theorem Mode.not_sealed {l : Line} {pt o : Bool} {φ : Phase} (h : Mode l pt o φ) : φ ≠ .sealed := by
   rcases h with ⟨_, rfl⟩ | ⟨_, _, _, _, q, rfl⟩ <;> simp
 
-theorem next_open (n p : Nat) (φ : Phase) (hs : φ ≠ .sealed) (h1 : φ.lo ≤ p) (h2 : p < n) (o : Bool) (a b' : Nat)
+theorem next_open (n p : Nat) (φ : Phase) (hs : φ ≠ .sealed) (h1 : φ.lo ≤ p) (h2 : p < n) (o : Bool) (a b' lo : Nat)
     (fi : Option (Nat × Nat)) (lv : Nat) :
     φ.next n (.quote p) = some (.opened p) ∧ φ.next n (.list p o) = some (.opened p) ∧
     φ.next n (.item p a b') = some (.opened p) ∧ φ.next n (.para p a) = some (.opened p) ∧
-    φ.next n (.fence p fi) = some (.opened p) ∧ φ.next n (.indented p a) = some (.opened p) ∧
+    φ.next n (.fence p fi) = some (.opened p) ∧ φ.next n (.indented p a lo) = some (.opened p) ∧
     φ.next n (.math p) = some (.opened p) ∧ φ.next n (.html p) = some (.opened p) ∧
-    φ.next n (.limit p) = some (.opened p) ∧ φ.next n (.atx p lv a b') = some .sealed ∧
+    φ.next n (.atx p lv a b') = some .sealed ∧
     φ.next n (.rule p) = some .sealed := by
   cases φ <;> simp_all [Phase.next, Phase.openAt, Phase.lo]
 
-theorem next_term (n : Nat) (φ : Phase) (hs : φ ≠ .sealed) (a b' : Nat) :
+theorem next_term (n : Nat) (φ : Phase) (hs : φ ≠ .sealed) (a b' lo : Nat) :
     φ.next n .htmlEnd = some .sealed ∧ φ.next n (.mathEnd a) = some .sealed ∧
-    φ.next n (.mathLine a b') = some φ ∧ φ.next n .fenceEnd = some .sealed := by
+    φ.next n (.mathLine a b' lo) = some φ ∧ φ.next n .fenceEnd = some .sealed := by
   cases φ <;> simp_all [Phase.next]
 
 theorem Mode.skip_room {l : Line} {pt o : Bool} {φ : Phase} (h : Mode l pt o φ) (n : Nat) (i : Option ListKind)
@@ -94,10 +94,9 @@ def openPos : Event → Option Nat
   | .item p _ _ => some p
   | .para p _ => some p
   | .fence p _ => some p
-  | .indented p _ => some p
+  | .indented p _ _ => some p
   | .math p => some p
   | .html p => some p
-  | .limit p => some p
   | _ => none
 
 theorem run_open1 {φ : Phase} {n p : Nat} (hs : φ ≠ .sealed) (e : Event) (he : openPos e = some p)
@@ -136,11 +135,11 @@ theorem Mode.pre_of_pt {l : Line} {pt o : Bool} {φ : Phase} (h : Mode l pt o φ
   · exact h
   · simp_all
 
-theorem inner_mode (l : Line) (cap : Nat) (i : Option ListKind) (x : Container) (q : Nat) (pre : Line → Line)
+theorem inner_mode (l : Line) (i : Option ListKind) (x : Container) (q : Nat) (pre : Line → Line)
     (hpre : ∀ l', (pre l').unmatched = l'.unmatched) (hx : x = .quote ∨ ∃ w e, x = .item w e) :
-    Mode ((pre (l.makeRoom cap i).1).push x) false true (.opened q) := by
+    Mode ((pre (l.makeRoom i)).push x) false true (.opened q) := by
   refine Or.inr ⟨rfl, ?_, ?_, rfl, q, rfl⟩
-  · simp only [Line.push, hpre]; exact makeRoom_unmatched cap l i
+  · simp only [Line.push, hpre]; exact makeRoom_unmatched l i
   · unfold LastQI
     rcases hx with rfl | ⟨w, e, rfl⟩
     · left; simp [Line.push]
@@ -148,9 +147,9 @@ theorem inner_mode (l : Line) (cap : Nat) (i : Option ListKind) (x : Container) 
 
 theorem run_nil_ex (φ : Phase) (n : Nat) : ∃ ψ, φ.run n [] = some ψ := ⟨φ, rfl⟩
 
-theorem ob_shape (cap : Nat) (b : List Char) (c : Cur) (l : Line) (lc ml pt o : Bool) (φ : Phase)
+theorem ob_shape (b : List Char) (c : Cur) (l : Line) (lc ml pt o : Bool) (φ : Phase)
     (hpt : PT b c) (hlo : φ.lo ≤ c.pos) (hm : Mode l pt o φ) :
-    ∃ ψ, φ.run b.length (openBlocks cap b lc l c ml pt o).2 = some ψ := by
+    ∃ ψ, φ.run b.length (openBlocks b lc l c ml pt o).2 = some ψ := by
   have hs := hm.not_sealed
   have hge := nonspace_ge b c
   have hle := nonspace_le b c hpt.2
@@ -182,11 +181,8 @@ theorem ob_shape (cap : Nat) (b : List Char) (c : Cur) (l : Line) (lc ml pt o : 
       else if pt = true then
         ((l.setLeaf (l.state.leaf.feed (List.drop (nonspace b c).fst b))).state,
           [Event.paraLine (nonspace b c).fst b.length])
-      else if (!(Line.makeRoom cap l.closeUnmatched none).snd) = true then
-        (((Line.makeRoom cap l.closeUnmatched none).fst.setLeaf Leaf.limit).state,
-          l.closeEvents ++ (l.closeUnmatched.roomEvents none ++ [Event.limit (nonspace b c).fst]))
       else
-        (((Line.makeRoom cap l.closeUnmatched none).fst.setLeaf
+        (((Line.makeRoom l.closeUnmatched none).setLeaf
           (Leaf.para (Defs.start.feed (List.drop (nonspace b c).fst b)))).state,
           l.closeEvents ++ (l.closeUnmatched.roomEvents none ++ [Event.para (nonspace b c).fst b.length]))).2 =
         some ψ := by
@@ -199,104 +195,68 @@ theorem ob_shape (cap : Nat) (b : List Char) (c : Cur) (l : Line) (lc ml pt o : 
         · rename_i h
           rw [hm.pre_of_pt h]
           exact ⟨.sealed, by simp [Phase.run, Phase.next, hlt]⟩
-        · split
-          · simp only [hm.skip_close, hm.skip_cu]
-            rw [run_open1 hs _ rfl hat hlt]; exact run_nil_ex _ _
-          · simp only [hm.skip_close, hm.skip_cu]
-            rw [run_open1 hs _ rfl hat hlt]; exact run_nil_ex _ _
-    have hroom : ∀ (i : Option ListKind) (rest : List Event) (ψ : Phase),
-        φ.run b.length rest = some ψ → ∃ ψ, φ.run b.length (l.roomEvents i ++ rest) = some ψ := by
-      intro i rest ψ h; rw [hm.skip_room]; exact ⟨ψ, h⟩
-    have hlim : ∀ i, ∃ ψ, φ.run b.length (l.roomEvents i ++ [Event.limit (nonspace b c).fst]) = some ψ := by
-      intro i; rw [hm.skip_room, run_open1 hs _ rfl hat hlt]; exact run_nil_ex _ _
+        · simp only [hm.skip_close, hm.skip_cu]
+          rw [run_open1 hs _ rfl hat hlt]; exact run_nil_ex _ _
     split
     · rename_i hind
       split
-      · split
-        · exact hlim none
-        · have h4 := advCols_start_le b 4 c hpt hind
-          have hg := advCols_ge b 4 c
-          rw [hm.skip_room, run_open1 hs _ rfl (by unfold Cur.start; split <;> omega) (by omega)]
-          exact run_nil_ex _ _
+      · have h4 := advCols_start_le b 4 c hpt hind
+        have hg := advCols_ge b 4 c
+        rw [hm.skip_room, run_open1 hs _ rfl (by unfold Cur.start; split <;> omega) (by omega)]
+        exact run_nil_ex _ _
       · exact hfin
     · split
       · rename_i hq
         have ⟨hqp, hqg⟩ := pt_quoteCursor b c hq
-        split
-        · exact hlim none
-        · rw [hm.skip_room, List.singleton_append, run_open1 hs _ rfl hat hlt]
-          exact ob_shape cap b (quoteCursor b c) _ lc false false true (.opened (nonspace b c).1) hqp
-            (by simp [Phase.lo]; omega) (inner_mode l cap none .quote _ id (fun _ => rfl) (Or.inl rfl))
+        rw [hm.skip_room, List.singleton_append, run_open1 hs _ rfl hat hlt]
+        exact ob_shape b (quoteCursor b c) _ lc false false true (.opened (nonspace b c).1) hqp
+          (by simp [Phase.lo]; omega) (inner_mode l none .quote _ id (fun _ => rfl) (Or.inl rfl))
       · split
+        · rw [hm.skip_room, run_seal1 hs _ rfl hat hlt]; exact run_nil_ex _ _
         · split
-          · exact hlim none
-          · rw [hm.skip_room, run_seal1 hs _ rfl hat hlt]; exact run_nil_ex _ _
-        · split
+          · rw [hm.skip_room, run_open1 hs _ rfl hat hlt]; exact run_nil_ex _ _
           · split
-            · exact hlim none
-            · rw [hm.skip_room, run_open1 hs _ rfl hat hlt]; exact run_nil_ex _ _
-          · split
-            · split
-              · exact hlim none
-              · rw [hm.skip_room, run_open1 hs _ rfl hat hlt]
-                exact ⟨.sealed, by simp [Phase.run, Phase.next]⟩
-            · split
-              · exact hlim none
-              · rw [hm.skip_room, run_open1 hs _ rfl hat hlt]
-                exact ⟨.opened (nonspace b c).1, by simp [Phase.run, Phase.next]⟩
+            · rw [hm.skip_room, run_open1 hs _ rfl hat hlt]
+              exact ⟨.sealed, by simp [Phase.run, Phase.next]⟩
+            · rw [hm.skip_room, run_open1 hs _ rfl hat hlt]
+              exact ⟨.opened (nonspace b c).1, by simp [Phase.run, Phase.next]⟩
             · split
               · split
-                · exact hlim none
-                · split
-                  · rw [hm.skip_room, run_open1 hs _ rfl hat hlt]
-                    exact ⟨.sealed, by simp [Phase.run, Phase.next]⟩
-                  · rw [hm.skip_room, run_open1 hs _ rfl hat hlt]; exact run_nil_ex _ _
+                · rw [hm.skip_room, run_open1 hs _ rfl hat hlt]
+                  exact ⟨.sealed, by simp [Phase.run, Phase.next]⟩
+                · rw [hm.skip_room, run_open1 hs _ rfl hat hlt]; exact run_nil_ex _ _
               · split
                 · rename_i h
                   have : pt = true := by simp at h; exact h.1.1
                   rw [hm.pre_of_pt this]
                   exact ⟨.sealed, by simp [Phase.run, Phase.next]⟩
                 · split
-                  · split
-                    · exact hlim none
-                    · rw [hm.skip_room, run_seal1 hs _ rfl hat hlt]; exact run_nil_ex _ _
+                  · rw [hm.skip_room, run_seal1 hs _ rfl hat hlt]; exact run_nil_ex _ _
                   · split
                     · rename_i m hmk
                       obtain ⟨_, hmc, hmp⟩ := listMarker_facts b c pt m hmk hpt
+                      have hcont : ∀ (l'' : Line), ∃ ψ, (Phase.opened c.pos).run b.length
+                          ((openBlocks b lc (l''.push (.item m.width true)) m.cur false false true).2) = some ψ ∨
+                          l''.unmatched ≠ false := by
+                        intro l''
+                        by_cases hu : l''.unmatched = false
+                        · obtain ⟨ψ, hψ⟩ := ob_shape b m.cur (l''.push (.item m.width true)) lc false false true
+                            (.opened c.pos) hmc (by simp [Phase.lo]; omega)
+                            (Or.inr ⟨rfl, by simpa [Line.push] using hu, Or.inr ⟨m.width, true, by simp [Line.push]⟩, rfl, _, rfl⟩)
+                          exact ⟨ψ, Or.inl hψ⟩
+                        · exact ⟨.pre, Or.inr hu⟩
+                      have hu0 := makeRoom_unmatched l (some m.kind)
                       split
-                      · exact hlim _
-                      · have hcont : ∀ (l'' : Line), ∃ ψ, (Phase.opened c.pos).run b.length
-                            ((openBlocks cap b lc (l''.push (.item m.width true)) m.cur false false true).2) = some ψ ∨
-                            l''.unmatched ≠ false := by
-                          intro l''
-                          by_cases hu : l''.unmatched = false
-                          · obtain ⟨ψ, hψ⟩ := ob_shape cap b m.cur (l''.push (.item m.width true)) lc false false true
-                              (.opened c.pos) hmc (by simp [Phase.lo]; omega)
-                              (Or.inr ⟨rfl, by simpa [Line.push] using hu, Or.inr ⟨m.width, true, by simp [Line.push]⟩, rfl, _, rfl⟩)
-                            exact ⟨ψ, Or.inl hψ⟩
-                          · exact ⟨.pre, Or.inr hu⟩
-                        have hu0 := makeRoom_unmatched cap l (some m.kind)
-                        split
-                        · rename_i hf
-                          split
-                          · simp only [hm.skip_room, List.singleton_append]
-                            rw [run_open1 hs _ rfl hlo (by omega), run_open1 (by simp) _ rfl (by simp [Phase.lo]; omega) hlt]
-                            exact run_nil_ex _ _
-                          · simp only [hm.skip_room, List.singleton_append]
-                            rw [run_open1 hs _ rfl hlo (by omega), run_open1 (by simp) _ rfl (by simp [Phase.lo]) (by omega)]
-                            obtain ⟨ψ, hψ | hψ⟩ := hcont ((Line.makeRoom cap l (some m.kind)).1.push (.list m.kind))
-                            · exact ⟨ψ, hψ⟩
-                            · exact absurd (by simpa [Line.push] using hu0) hψ
-                        · rename_i hf
-                          split
-                          · rename_i hc
-                            simp only [Bool.not_eq_true] at hf
-                            simp only [hf, Bool.false_and, Bool.false_eq_true] at hc
-                          · simp only [hm.skip_room, List.nil_append, List.singleton_append]
-                            rw [run_open1 hs _ rfl hlo (by omega)]
-                            obtain ⟨ψ, hψ | hψ⟩ := hcont (Line.makeRoom cap l (some m.kind)).1
-                            · exact ⟨ψ, hψ⟩
-                            · exact absurd hu0 hψ
+                      · simp only [hm.skip_room, List.singleton_append]
+                        rw [run_open1 hs _ rfl hlo (by omega), run_open1 (by simp) _ rfl (by simp [Phase.lo]) (by omega)]
+                        obtain ⟨ψ, hψ | hψ⟩ := hcont ((Line.makeRoom l (some m.kind)).push (.list m.kind))
+                        · exact ⟨ψ, hψ⟩
+                        · exact absurd (by simpa [Line.push] using hu0) hψ
+                      · simp only [hm.skip_room, List.nil_append, List.singleton_append]
+                        rw [run_open1 hs _ rfl hlo (by omega)]
+                        obtain ⟨ψ, hψ | hψ⟩ := hcont (Line.makeRoom l (some m.kind))
+                        · exact ⟨ψ, hψ⟩
+                        · exact absurd hu0 hψ
                     · exact hfin
 termination_by b.length - c.pos
 decreasing_by
@@ -310,14 +270,14 @@ theorem leaf_shape (b : List Char) (st : State) (c : Cur) :
 
 theorem line_shape : LineShape := by
   intro st b
-  unfold advance advanceWith
+  unfold advance
   have hpt : PT b (matchContainers b st.containers ⟨0, 0, false⟩ 0).1 :=
     pt_matchContainers b _ _ _ ⟨fun h => by simp at h, Nat.zero_le _⟩
   generalize matchContainers b st.containers ⟨0, 0, false⟩ 0 = r at hpt
   obtain ⟨c, matched⟩ := r
   simp only
   have hob := fun (l : Line) (lc ml pt : Bool) =>
-    ob_shape maxNesting b c l lc ml pt false .pre hpt (Nat.zero_le _) (Or.inl ⟨rfl, rfl⟩)
+    ob_shape b c l lc ml pt false .pre hpt (Nat.zero_le _) (Or.inl ⟨rfl, rfl⟩)
   by_cases hall : (matched == st.containers.length) = true
   · obtain ⟨⟨φ, hφ⟩, hinr⟩ := leaf_shape b st c
     simp only [hall, ite_true]

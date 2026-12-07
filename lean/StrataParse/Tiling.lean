@@ -5,11 +5,11 @@ namespace StrataParse.Model
 
 inductive Fits : Nat → Nat → List Tree → Prop
   | nil {lo hi : Nat} : Fits lo hi []
-  | cons {lo hi s e : Nat} {t : Tag} {cs ts : List Tree} :
-      lo ≤ s → s < e → Fits s e cs → e ≤ hi → Fits e hi ts → Fits lo hi (.mk t s e cs :: ts)
+  | cons {lo hi s e : Nat} {t : Tag} {cs ts : List Tree} {ls : List LineSpan} :
+      lo ≤ s → s < e → Fits s e cs → e ≤ hi → Fits e hi ts → Fits lo hi (.mk t s e cs ls :: ts)
 
 def TreeOK : Tree → Prop
-  | .mk _ s e cs => s < e ∧ Fits s e cs
+  | .mk _ s e cs _ => s < e ∧ Fits s e cs
 
 theorem Fits.mono {lo lo' hi hi' : Nat} {ts : List Tree} (h : Fits lo hi ts) (hl : lo' ≤ lo) (hh : hi ≤ hi') :
     Fits lo' hi' ts := by
@@ -19,10 +19,10 @@ theorem Fits.mono {lo lo' hi hi' : Nat} {ts : List Tree} (h : Fits lo hi ts) (hl
 
 theorem Fits.push {lo m hi : Nat} {ts : List Tree} {t : Tree} (h : Fits lo m ts) (hm : m ≤ t.start)
     (hl : lo ≤ t.start) (ht : TreeOK t) (he : t.stop ≤ hi) : Fits lo hi (ts ++ [t]) := by
-  have hlt : t.start < t.stop := by obtain ⟨tg, s, e, cs⟩ := t; exact ht.1
+  have hlt : t.start < t.stop := by obtain ⟨tg, s, e, cs, ls⟩ := t; exact ht.1
   induction h with
   | nil =>
-    obtain ⟨tg, s, e, cs⟩ := t
+    obtain ⟨tg, s, e, cs, ls⟩ := t
     exact .cons hl ht.1 ht.2 he .nil
   | cons h1 h2 h3 h4 _ _ ih => exact .cons h1 h2 h3 (by omega) (ih (by omega) (by omega))
 
@@ -30,7 +30,7 @@ theorem Fits.last {lo hi : Nat} {ts : List Tree} {t : Tree} (h : Fits lo hi ts) 
     lo < t.stop ∧ t.stop ≤ hi ∧ Fits lo t.stop ts := by
   induction h with
   | nil => simp at hl
-  | @cons lo hi s e tg cs ts h1 h2 h3 h4 h5 _ ih =>
+  | @cons lo hi s e tg cs ts ls h1 h2 h3 h4 h5 _ ih =>
     cases ts with
     | nil =>
       simp at hl; subst hl
@@ -41,11 +41,11 @@ theorem Fits.last {lo hi : Nat} {ts : List Tree} {t : Tree} (h : Fits lo hi ts) 
       exact ⟨by omega, b2, .cons h1 h2 h3 (by omega) b3⟩
 
 theorem Fits.one {lo hi : Nat} {t : Tree} (h : TreeOK t) (h1 : lo ≤ t.start) (h2 : t.stop ≤ hi) : Fits lo hi [t] := by
-  obtain ⟨tg, s, e, cs⟩ := t
+  obtain ⟨tg, s, e, cs, ls⟩ := t
   exact .cons h1 h.1 h.2 h2 .nil
 
 theorem TreeOK.snap {t : Tree} {l : Nat} (h : TreeOK t) (hl : l ≤ t.start) : TreeOK (t.snap l) := by
-  obtain ⟨tg, s, e, cs⟩ := t
+  obtain ⟨tg, s, e, cs, ls⟩ := t
   obtain ⟨h1, h2⟩ := h
   simp only [Tree.start] at hl
   exact ⟨by omega, Fits.mono h2 hl (Nat.le_refl _)⟩
@@ -98,7 +98,7 @@ theorem LinesOK.last_ge : ∀ {lo hi : Nat} {ls : List PLine} (h : ls ≠ []), L
 def KindOK (n : Node) (hi : Nat) : Prop :=
   match n.kind with
   | .para lines => lines ≠ [] ∧ LinesOK n.lstart hi lines ∧ ∀ l ∈ lines, n.start ≤ l.start
-  | .indented last => n.start < last ∧ last ≤ hi
+  | .indented last _ _ => n.start < last ∧ last ≤ hi
   | .item last => n.start < last ∧ last ≤ hi
   | _ => True
 
@@ -313,7 +313,6 @@ theorem closeTop_ok {out : List Tree} {n : Node} {ns : List Node} {F F' : Nat}
         Fits.mono h3 (Nat.le_refl _) (Nat.le_max_right _ _)⟩ (Nat.max_le.mpr ⟨hk.2, show t.stop ≤ F' by omega⟩)
   · exact attach_ok hr ⟨hlt, .nil⟩ hF'
   · exact attach_ok hr ⟨hk.1, .nil⟩ hk.2
-  · exact attach_ok hr ⟨hlt, .nil⟩ hF'
   · exact attach_ok hr ⟨hlt, .nil⟩ hF'
   · exact attach_ok hr ⟨hlt, .nil⟩ hF'
 

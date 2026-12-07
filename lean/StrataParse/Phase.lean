@@ -93,10 +93,10 @@ theorem Phase.openAt_some (n : Nat) (φ : Phase) (p : Nat) (ψ φ' : Phase) :
 
 def Phase.next (n : Nat) : Phase → Event → Option Phase
   | φ, .blank => some φ
-  | φ, .mathLine _ _ => some φ
+  | φ, .mathLine _ _ _ => some φ
   | .sealed, _ => none
   | .pre, .close => some .pre
-  | .pre, .code _ _ _ => some .sealed
+  | .pre, .code _ _ _ _ => some .sealed
   | .pre, .paraLine p _ => if p < n then some .sealed else none
   | .pre, .setext _ => some .sealed
   | _, .fenceEnd => some .sealed
@@ -109,10 +109,9 @@ def Phase.next (n : Nat) : Phase → Event → Option Phase
   | φ, .item p _ _ => φ.openAt n p (.opened p)
   | φ, .para p _ => φ.openAt n p (.opened p)
   | φ, .fence p _ => φ.openAt n p (.opened p)
-  | φ, .indented p _ => φ.openAt n p (.opened p)
+  | φ, .indented p _ _ => φ.openAt n p (.opened p)
   | φ, .math p => φ.openAt n p (.opened p)
   | φ, .html p => φ.openAt n p (.opened p)
-  | φ, .limit p => φ.openAt n p (.opened p)
   | .opened _, _ => none
 
 def Phase.run (n : Nat) : Phase → List Event → Option Phase

@@ -1,7 +1,14 @@
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use crate::lines::{content_end, is_blank, line_start, lines, next_line_start};
-use crate::model::{Block, BlockKind, Content, ListItem, Span, Task, TaskState};
+use crate::model::{BlockKind, Content, LineSpan, ListItem, Span, Task, TaskState};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OracleBlock {
+    pub(crate) span: Span,
+    pub(crate) kind: BlockKind,
+    pub(crate) children: Vec<OracleBlock>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RawKind {
@@ -156,7 +163,7 @@ fn raw_tree(src: &str) -> Vec<Raw> {
     roots
 }
 
-pub(crate) fn blocks(src: &str) -> Vec<Block> {
+pub(crate) fn blocks(src: &str) -> Vec<OracleBlock> {
     let mut out = Vec::new();
     let mut pos = 0;
     for root in raw_tree(src) {
@@ -173,7 +180,7 @@ pub(crate) fn blocks(src: &str) -> Vec<Block> {
     out
 }
 
-fn holes(src: &str, from: usize, to: usize, out: &mut Vec<Block>) {
+fn holes(src: &str, from: usize, to: usize, out: &mut Vec<OracleBlock>) {
     let mut run: Option<Span> = None;
     for (line, next) in lines(src, from, to) {
         if is_blank(&src[line..next]) {
@@ -206,9 +213,9 @@ fn trim_eol(src: &str, line: Span) -> Span {
     Span::new(line.start, end)
 }
 
-fn convert(src: &str, raw: &Raw, items: usize, quotes: usize) -> Block {
+fn convert(src: &str, raw: &Raw, items: usize, quotes: usize) -> OracleBlock {
     let span = Span::new(raw.start, raw.end);
-    let children = |items, quotes| -> Vec<Block> {
+    let children = |items, quotes| -> Vec<OracleBlock> {
         raw.children
             .iter()
             .map(|c| convert(src, c, items, quotes))
@@ -217,11 +224,11 @@ fn convert(src: &str, raw: &Raw, items: usize, quotes: usize) -> Block {
     match raw.kind {
         RawKind::Paragraph => paragraph(src, raw.start, raw.end),
         RawKind::Heading(level) => heading(src, raw, level, quotes),
-        RawKind::BlockQuote => Block {
+        RawKind::BlockQuote => OracleBlock {
             children: children(items, quotes + 1),
             ..leaf(span, BlockKind::BlockQuote)
         },
-        RawKind::List(ordered) => Block {
+        RawKind::List(ordered) => OracleBlock {
             children: children(items, quotes),
             ..leaf(span, BlockKind::List { ordered })
         },
@@ -241,7 +248,7 @@ fn convert(src: &str, raw: &Raw, items: usize, quotes: usize) -> Block {
     }
 }
 
-fn item(src: &str, raw: &Raw, items: usize, quotes: usize) -> Block {
+fn item(src: &str, raw: &Raw, items: usize, quotes: usize) -> OracleBlock {
     let marker_start = skip_spaces(src, raw.start);
     let bytes = src.as_bytes();
     let mut digits = marker_start;
@@ -259,7 +266,7 @@ fn item(src: &str, raw: &Raw, items: usize, quotes: usize) -> Block {
         .iter()
         .map(|child| convert(src, child, items + 1, quotes))
         .collect();
-    Block {
+    OracleBlock {
         children,
         ..leaf(
             Span::new(raw.start, raw.end),
@@ -272,12 +279,11 @@ fn item(src: &str, raw: &Raw, items: usize, quotes: usize) -> Block {
     }
 }
 
-fn leaf(span: Span, kind: BlockKind) -> Block {
-    Block {
+fn leaf(span: Span, kind: BlockKind) -> OracleBlock {
+    OracleBlock {
         span,
         kind,
         children: Vec::new(),
-        inlines: Vec::new(),
     }
 }
 
@@ -297,7 +303,7 @@ fn checkbox(src: &str, start: usize) -> Option<Task> {
     }
 }
 
-fn segments(src: &str, start: usize, end: usize, quotes: usize) -> Vec<Span> {
+fn segments(src: &str, start: usize, end: usize, quotes: usize) -> Vec<LineSpan> {
     let bytes = src.as_bytes();
     lines(src, start, end)
         .enumerate()
@@ -316,12 +322,12 @@ fn segments(src: &str, start: usize, end: usize, quotes: usize) -> Vec<Span> {
                     }
                 }
             }
-            Span::new(j.min(stop), stop)
+            LineSpan::new(j.min(stop), stop, 0)
         })
         .collect()
 }
 
-fn paragraph(src: &str, start: usize, end: usize) -> Block {
+fn paragraph(src: &str, start: usize, end: usize) -> OracleBlock {
     let last = end.saturating_sub(1).max(start);
     leaf(
         Span::new(start, next_line_start(src, last).max(start)),
@@ -329,7 +335,7 @@ fn paragraph(src: &str, start: usize, end: usize) -> Block {
     )
 }
 
-fn heading(src: &str, raw: &Raw, level: u8, quotes: usize) -> Block {
+fn heading(src: &str, raw: &Raw, level: u8, quotes: usize) -> OracleBlock {
     let span = Span::new(raw.start, raw.end);
     let last = raw.end.saturating_sub(1).max(raw.start);
     let underline = line_start(src, last);
@@ -371,7 +377,7 @@ fn heading(src: &str, raw: &Raw, level: u8, quotes: usize) -> Block {
     )
 }
 
-fn fenced(src: &str, raw: &Raw) -> Block {
+fn fenced(src: &str, raw: &Raw) -> OracleBlock {
     let bytes = src.as_bytes();
     let open = skip_spaces(src, raw.start);
     let fence = bytes.get(open).copied().unwrap_or(b'`');
@@ -404,6 +410,10 @@ fn code_content(src: &str, raw: &Raw, start: usize) -> Content {
     let end = raw.code_end.unwrap_or(start).max(start);
     Content {
         span: Span::new(start, end),
-        lines: raw.lines.iter().map(|&line| trim_eol(src, line)).collect(),
+        lines: raw
+            .lines
+            .iter()
+            .map(|&line| LineSpan::from_span(trim_eol(src, line)))
+            .collect(),
     }
 }
