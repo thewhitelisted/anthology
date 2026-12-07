@@ -32,6 +32,19 @@ theorem correct_on_both_arrival_orders :
       (rebuild toy [] spellingsBoth).rowAt [s] = (rebuild toy [] spellingsBoth.reverse).rowAt [s] := by
   decide +kernel
 
+theorem correct_on_resolved_link_taken_over :
+    ((run correct toy [scan onlyLower]).rowAt [s]).map (·.links) = some [([A], some [a])] ∧
+      ((run correct toy exactAdded).rowAt [s]).map (·.links) = some [([A], some [A])] ∧
+      (stepWith correct toy (run correct toy [scan onlyLower])
+        (event (.created [A] .file) spellingsBoth)).writes.map Write.subject =
+          [([A], 0), ([s], 2)] := by
+  decide +kernel
+
+theorem correct_on_resolved_link_handed_to_a_sibling :
+    ((run correct toy [scan spellingsBoth]).rowAt [s]).map (·.links) = some [([A], some [A])] ∧
+      ((run correct toy exactRemoved).rowAt [s]).map (·.links) = some [([A], some [a])] := by
+  decide +kernel
+
 theorem correct_on_removed_then_recreated :
     (run correct toy [scan readA, event (.removed [a] .file) recreatedA]).contentAt [a] =
       some twoTasks := by decide +kernel

@@ -62,6 +62,24 @@ theorem wrong_sqlite_today_breaks_links_match_rows : ¬ LinksMatchRows sqliteTod
   revert this
   decide +kernel
 
+theorem wrong_adopting_only_unresolved_links_breaks_links_match_rows :
+    ¬ LinksMatchRows { relink := .unresolvedOnly } := by
+  intro h
+  have := h toy exactAdded [s]
+    ⟨[s], some (⟨3, .file, 1, 0⟩, toA), false, toyParse toA, [([A], some [a])]⟩ toyLaws
+    (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_clearing_links_of_removed_files_breaks_links_match_rows :
+    ¬ LinksMatchRows { relink := .unresolvedOnly } := by
+  intro h
+  have := h toy exactRemoved [s]
+    ⟨[s], some (⟨3, .file, 1, 0⟩, toA), false, toyParse toA, [([A], none)]⟩ toyLaws
+    (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
 theorem wrong_trusting_removed_breaks_reported_paths :
     ¬ ReportedPathsFollowDisk { trustRemoved := true } := by
   intro h

@@ -225,6 +225,10 @@ def addSource : Step := event (.created [s] .file) spellingsBoth
 def lowerThenUpper : List Step := [addLower, addBothLower, addSource]
 def upperThenLower : List Step := [addUpper, addBothUpper, addSource]
 
+def onlyLower : Disk := [([a], file 1 1 plain), ([s], file 3 1 toA)]
+def exactAdded : List Step := [scan onlyLower, event (.created [A] .file) spellingsBoth]
+def exactRemoved : List Step := [scan spellingsBoth, event (.removed [A] .file) onlyLower]
+
 def beforeCaseRename : Disk := [([a], file 1 1 plain), ([s], file 3 1 toLowerA)]
 def afterCaseRename : Disk := [([A], file 1 1 plain 1), ([s], file 3 1 toLowerA)]
 
