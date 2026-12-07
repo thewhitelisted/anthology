@@ -167,7 +167,7 @@ theorem default_variant_is_dest_model : rewriteDestWith {} = rewriteDest := by
   rfl
 
 structure Guards where
-  membership : Bool := true
+  scope : Change → Note → Bool := inRenameScope
   online : Bool := true
   content : Bool := true
   rescan : Bool := true
@@ -177,7 +177,7 @@ def planWith (x : Variant) (g : Guards) : Planner := fun scan v c n =>
   let spans := fun t => if g.sorted then linksOf scan t else scan t
   let dests := (spans n.text).map (fun s => (s, rewriteDestWith x v c n.path (destAt n.text s)))
   let text := rebuild n.text 0 dests
-  if g.membership && !inIndex c n || !dests.any (fun e => e.2 != destAt n.text e.1) then .unchanged
+  if !g.scope c n || !dests.any (fun e => e.2 != destAt n.text e.1) then .unchanged
   else if g.online && n.onlineOnly then .skipped .onlineOnly
   else if g.content && n.indexed != some n.text then .skipped .contentChanged
   else if !g.rescan || (spansOk n.text 0 (spans n.text) && spans text == respan 0 0 dests) then
@@ -255,13 +255,13 @@ def planOnlineOnlyAsChanged : Planner := fun scan v c n =>
   | o => o
 
 def planReportsEveryOnlineOnly : Planner := fun scan v c n =>
-  if inIndex c n && n.onlineOnly then .skipped .onlineOnly else plan scan v c n
+  if inRenameScope c n && n.onlineOnly then .skipped .onlineOnly else plan scan v c n
 
 def rewriteVaultWith (pl : Planner) : VaultRewriter := fun scan v c notes =>
   ⟨notes.map (fun n => n.settle c (pl scan v c n)),
     notes.filterMap (fun n => skipOf c n (pl scan v c n)),
     notes.filterMap (fun n => editOf c n (pl scan v c n)),
-    (notes.filter (inIndex c)).flatMap (fun n =>
+    (notes.filter (inUndoRecord c)).flatMap (fun n =>
       strays scan v c c.after (n.settle c (pl scan v c n)) c.before n)⟩
 
 def rewriteVaultForgetsStrays : VaultRewriter := fun scan v c notes =>
@@ -270,6 +270,10 @@ def rewriteVaultForgetsStrays : VaultRewriter := fun scan v c notes =>
 def rewriteVaultRecordsCapturesOnly : VaultRewriter := fun scan v c notes =>
   { rewriteVault scan v c notes with
     strays := (rewriteVault scan v c notes).strays.filter (fun s => s.withoutRename == none) }
+
+def rewriteVaultRecordsRenameScopeOnly : VaultRewriter := fun scan v c notes =>
+  { rewriteVault scan v c notes with
+    strays := (rewriteVault scan v c (notes.filter (inRenameScope c))).strays }
 
 def rewriteVaultRecordsEachTargetOnce : VaultRewriter := fun scan v c notes =>
   { rewriteVault scan v c notes with strays := (rewriteVault scan v c notes).strays.eraseDups }
@@ -364,6 +368,10 @@ def lostLinks (scan : Scan) (v : Volume) (c : Change) (edits : List Edit)
 
 def undoIgnoresRecord : Undoer := undoReporting (fun scan v c edits _ visible visible' n =>
   breaksLinks scan v c edits [] visible visible' n)
+
+def undoForgetsRevealedNotes : Undoer := fun scan v c edits recorded files visible visible' notes =>
+  undo scan v c edits (recorded.filter (fun s => c.before.contains (undoPath v c s.note))) files visible
+    visible' notes
 
 def undoExcusesAnyCopy : Undoer := undoReporting (fun scan v c edits recorded visible visible' n =>
   n.indexed.isSome &&
@@ -891,9 +899,17 @@ theorem wrong_no_content_check_breaks_outcome_is_justified :
   decide +kernel
 
 theorem wrong_reports_unindexed_breaks_outcome_is_justified :
-    ¬ OutcomeIsJustified (planWith {} { membership := false }) := by
+    ¬ OutcomeIsJustified (planWith {} { scope := fun _ _ => true }) := by
   intro h
   have := (h scan insensitive basic unindexed).1.mpr (.inl (by decide +kernel))
+  revert this
+  decide +kernel
+
+theorem wrong_rewrites_revealed_breaks_outcome_is_justified :
+    ¬ OutcomeIsJustified (planWith {} { scope := inUndoRecord }) := by
+  intro h
+  have := (h scan insensitive archivesN.reverse (note "archive/n.md" "[a](<a.md>)")).1.mpr
+    (.inl (by decide +kernel))
   revert this
   decide +kernel
 
@@ -989,6 +1005,14 @@ theorem wrong_captures_only_breaks_records_redirected_links :
   revert this
   decide +kernel
 
+theorem wrong_rename_scope_only_breaks_records_redirected_links :
+    ¬ RecordsRedirectedLinks rewriteVaultRecordsRenameScopeOnly := by
+  intro h
+  have := h scan insensitive archivesN.reverse [note "archive/n.md" "[a](<a.md>)"]
+    ⟨path "n.md", b "a.md", none⟩
+  revert this
+  decide +kernel
+
 theorem wrong_each_target_once_breaks_records_redirected_links :
     ¬ RecordsRedirectedLinks rewriteVaultRecordsEachTargetOnce := by
   intro h
@@ -1060,6 +1084,13 @@ theorem wrong_parser_order_breaks_scan_order_irrelevant :
   intro h
   have := h scan destinationOrder insensitive basic linkedImage sat_scan_order_irrelevant.1
   revert this
+  decide +kernel
+
+theorem old_condition_rewrites_returning_notes :
+    planWith {} { scope := inUndoRecord } scan insensitive archivesN.reverse
+      (note "archive/n.md" "[a](<a.md>)") = .rewritten (b "[a](<archive/a.md>)") ∧
+    planWith {} { scope := inUndoRecord } scan insensitive archivesNote.reverse
+      (note "archive/n.md" "[r](<../r.md>)") = .rewritten (b "[r](<../../r.md>)") := by
   decide +kernel
 
 def outAndBackPlain : Note := note "b/x.md" "[y](<y.md>)"
@@ -1387,6 +1418,24 @@ theorem wrong_ignores_record_breaks_undo_restores_the_vault :
       renameBesideM.after renameBesideM.after renameBesideM.before
       (rewriteVault scan insensitive renameBesideM [note "m.md" "[b](<b.md>)"]).notes =
       some ⟨renameBesideM.before, [note "m.md" "[b](<b.md>)"], [], [path "m.md"]⟩ := by
+    decide +kernel
+  rw [e] at hu
+  cases hu
+  cases hb
+
+theorem wrong_forgets_revealed_breaks_undo_restores_the_vault :
+    ¬ UndoRestoresTheVault undoForgetsRevealedNotes := by
+  intro h
+  obtain ⟨after, hu, _, _, _, hb⟩ := h scan insensitive archivesN.reverse
+    (files ["a.md", "archive/n.md"]) archivesN.before [note "archive/n.md" "[a](<a.md>)"]
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  have e : undoForgetsRevealedNotes scan insensitive archivesN.reverse
+      (rewriteVault scan insensitive archivesN.reverse [note "archive/n.md" "[a](<a.md>)"]).edits
+      (rewriteVault scan insensitive archivesN.reverse [note "archive/n.md" "[a](<a.md>)"]).strays
+      archivesN.before archivesN.reverse.after archivesN.reverse.before
+      (rewriteVault scan insensitive archivesN.reverse [note "archive/n.md" "[a](<a.md>)"]).notes =
+      some ⟨files ["a.md", "archive/n.md"], [note "archive/n.md" "[a](<a.md>)"], [],
+        [path "archive/n.md"]⟩ := by
     decide +kernel
   rw [e] at hu
   cases hu

@@ -365,10 +365,12 @@ def linksSurvive (scan : Scan) (v : Volume) (c : Change) (n : Note) : Bool :=
   spansOk n.text 0 (linksOf scan n.text) &&
     linksOf scan (newText scan v c n) == respan 0 0 (newDests scan v c n)
 
-def inIndex (c : Change) (n : Note) : Bool := n.indexed.isSome && (c.follow n.path).isSome
+def inUndoRecord (c : Change) (n : Note) : Bool := n.indexed.isSome && (c.follow n.path).isSome
+
+def inRenameScope (c : Change) (n : Note) : Bool := c.before.contains n.path && inUndoRecord c n
 
 def plan (scan : Scan) (v : Volume) (c : Change) (n : Note) : Outcome :=
-  if !inIndex c n || !needsEdit scan v c n then .unchanged
+  if !inRenameScope c n || !needsEdit scan v c n then .unchanged
   else if n.onlineOnly then .skipped .onlineOnly
   else if n.indexed != some n.text then .skipped .contentChanged
   else if linksSurvive scan v c n then .rewritten (newText scan v c n)
@@ -427,7 +429,7 @@ def rewriteVault (scan : Scan) (v : Volume) (c : Change) (notes : List Note) : R
   ⟨notes.map (fun n => n.settle c (plan scan v c n)),
     notes.filterMap (fun n => skipOf c n (plan scan v c n)),
     notes.filterMap (fun n => editOf c n (plan scan v c n)),
-    (notes.filter (inIndex c)).flatMap (fun n =>
+    (notes.filter (inUndoRecord c)).flatMap (fun n =>
       strays scan v c c.after (n.settle c (plan scan v c n)) c.before n)⟩
 
 def returns (v : Volume) (c : Change) (p : Path) : Bool :=

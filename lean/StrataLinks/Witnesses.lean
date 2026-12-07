@@ -320,15 +320,22 @@ def cloudNote : Note := evicted "d/m.md" "[a](<../a.md>) [n](<n.md>)"
 theorem sat_outcome_is_justified :
     plan scan insensitive basic inbound = .rewritten inboundAfter ∧
     plan scan insensitive basic (note "d/m.md" "[n](<n.md>)") = .unchanged ∧
-    plan scan insensitive basic unindexed = .unchanged ∧ ¬ InIndex basic unindexed ∧
+    plan scan insensitive basic unindexed = .unchanged ∧ ¬ InRenameScope basic unindexed ∧
     plan scan insensitive basic retyped = .skipped .contentChanged ∧
     plan scan insensitive basic declared = .skipped .linksWouldChange ∧
     plan scan insensitive basic cloudNote = .skipped .onlineOnly ∧
     plan scan insensitive basic (evicted "d/m.md" "[n](<n.md>)") = .unchanged ∧
-    InIndex basic declared ∧ LinksReadBack scan insensitive basic inbound ∧
+    InRenameScope basic declared ∧ LinksReadBack scan insensitive basic inbound ∧
     ¬ LinksReadBack scan insensitive basic declared ∧
     (linksOf scan declared.text).length = 1 ∧
     (linksOf scan (newText scan insensitive basic declared)).length = 0 := by
+  decide +kernel
+
+theorem sat_outcome_is_justified_revealed :
+    plan scan insensitive archivesN.reverse (note "archive/n.md" "[a](<a.md>)") = .unchanged ∧
+    InUndoRecord archivesN.reverse (note "archive/n.md" "[a](<a.md>)") ∧
+    ¬ InRenameScope archivesN.reverse (note "archive/n.md" "[a](<a.md>)") ∧
+    needsEdit scan insensitive archivesN.reverse (note "archive/n.md" "[a](<a.md>)") = true := by
   decide +kernel
 
 def basicNotes : List Note :=
@@ -347,7 +354,7 @@ def recapturing : List Note :=
     unlisted "a.md" "[b](<b.md>)"]
 
 theorem sat_records_redirected_links :
-    (recapturing.filter (fun n => InIndex swapFiles n)).length = 2 ∧
+    (recapturing.filter (fun n => InUndoRecord swapFiles n)).length = 2 ∧
     (rewriteVault scan insensitive swapFiles recapturing).strays =
       [⟨path "n.md", b "a.md", some (path "a.md")⟩, ⟨path "n.md", b "a.md", some (path "a.md")⟩] ∧
     losses scan insensitive swapFiles swapFiles.after
@@ -361,7 +368,7 @@ theorem sat_notes_stay_distinct :
   decide +kernel
 
 theorem sat_no_link_silently_broken :
-    WellFormed basic ∧ inbound ∈ [inbound, retyped] ∧ InIndex basic inbound ∧
+    WellFormed basic ∧ inbound ∈ [inbound, retyped] ∧ InRenameScope basic inbound ∧
     linkTarget scan insensitive basic.before inbound 1 = some (path "a.md") ∧
     basic.follow (path "a.md") = some (path "x/b c.md") ∧
     linkTarget scan insensitive basic.after inbound 1 = none ∧
@@ -369,7 +376,7 @@ theorem sat_no_link_silently_broken :
   decide +kernel
 
 theorem sat_no_link_silently_broken_online_only :
-    WellFormed basic ∧ InIndex basic cloudNote ∧ cloudNote.onlineOnly = true ∧
+    WellFormed basic ∧ InRenameScope basic cloudNote ∧ cloudNote.onlineOnly = true ∧
     linkTarget scan insensitive basic.before cloudNote 0 = some (path "a.md") ∧
     basic.follow (path "a.md") = some (path "x/b c.md") ∧
     (rewriteVault scan insensitive basic [cloudNote]).skipped = [(path "d/m.md", .onlineOnly)] ∧
@@ -581,7 +588,7 @@ theorem sat_undo_reports_broken_notes :
 
 theorem sat_no_link_silently_broken_by_undo :
     (rewriteVault scan insensitive renameBesideM [note "m.md" "[b](<b.md>)"]).strays = captured ∧
-    InIndex renameBesideM (note "m.md" "[b](<b.md>)") ∧ path "m.md" ∈ seen ∧
+    InUndoRecord renameBesideM (note "m.md" "[b](<b.md>)") ∧ path "m.md" ∈ seen ∧
     linkTarget scan insensitive seen (note "m.md" "[b](<b.md>) [k](<k.md>)") 0 = some (path "b.md") ∧
     undoAfter renameBesideM [note "m.md" "[b](<b.md>)"] seen
       (fun _ => [note "m.md" "[b](<b.md>) [k](<k.md>)", note "k.md" "[b](<b.md>)"]) =
@@ -597,6 +604,18 @@ theorem sat_no_link_silently_broken_by_undo_ignored_again :
       some (path "q/drafts/d.md") ∧
     undoPath insensitive revealsDrafts (path "q/drafts/d.md") = path "p/drafts/d.md" ∧
     path "p/drafts/d.md" ∉ revealsDrafts.before := by
+  decide +kernel
+
+theorem sat_no_link_silently_broken_by_undo_revealed :
+    InUndoRecord archivesNote.reverse (note "archive/n.md" "[r](<../r.md>)") ∧
+    ¬ InRenameScope archivesNote.reverse (note "archive/n.md" "[r](<../r.md>)") ∧
+    linkTarget scan insensitive archivesNote.before (note "p/s/n.md" "[r](<../r.md>)") 0 =
+      some (path "p/r.md") ∧
+    linkTarget scan insensitive archivesNote.after (note "archive/n.md" "[r](<../r.md>)") 0 =
+      some (path "r.md") ∧
+    losesFile scan insensitive archivesNote.reverse archivesNote.before
+      (note "p/s/n.md" "[r](<../r.md>)") archivesNote.after (note "archive/n.md" "[r](<../r.md>)") 0 =
+      true := by
   decide +kernel
 
 theorem sat_undo_restores_the_vault :
@@ -633,6 +652,14 @@ theorem sat_undo_restores_the_vault_ignored :
         [⟨path "n.md", b "a.md", some (path "a.md")⟩, ⟨path "n.md", b "c.md", none⟩]⟩ ∧
     undoSeeing mixed mixedNotes mixedFiles' mixed.after mixed.before id =
       some ⟨mixedFiles, mixedNotes, [], []⟩ := by
+  decide +kernel
+
+theorem sat_undo_restores_the_vault_revealed :
+    DiskRenameOk insensitive archivesN.reverse (files ["a.md", "archive/n.md"]) archivesN.before ∧
+    path "archive/n.md" ∈ files ["a.md", "archive/n.md"] ∧
+    path "archive/n.md" ∉ archivesN.reverse.before ∧ path "n.md" ∈ archivesN.reverse.after ∧
+    (rewriteVault scan insensitive archivesN.reverse [note "archive/n.md" "[a](<a.md>)"]).strays ≠
+      [] := by
   decide +kernel
 
 def visibleFiles : List Path := files ["straße.md", "strasse.md", "a.md", "pic.png"]

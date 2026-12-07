@@ -376,22 +376,28 @@ instance (scan : Scan) (v : Volume) (c : Change) (n : Note) :
   unfold LinksReadBack
   infer_instance
 
-def InIndex (c : Change) (n : Note) : Prop := n.indexed ≠ none ∧ c.follow n.path ≠ none
+def InUndoRecord (c : Change) (n : Note) : Prop := n.indexed ≠ none ∧ c.follow n.path ≠ none
 
-instance (c : Change) (n : Note) : Decidable (InIndex c n) :=
+instance (c : Change) (n : Note) : Decidable (InUndoRecord c n) :=
   inferInstanceAs (Decidable (n.indexed ≠ none ∧ c.follow n.path ≠ none))
+
+def InRenameScope (c : Change) (n : Note) : Prop :=
+  n.indexed ≠ none ∧ n.path ∈ c.before ∧ c.follow n.path ≠ none
+
+instance (c : Change) (n : Note) : Decidable (InRenameScope c n) :=
+  inferInstanceAs (Decidable (n.indexed ≠ none ∧ n.path ∈ c.before ∧ c.follow n.path ≠ none))
 
 def OutcomeIsJustified (pl : Planner) : Prop :=
   ∀ (scan : Scan) (v : Volume) (c : Change) (n : Note),
-    (pl scan v c n = .unchanged ↔ ¬ InIndex c n ∨ EveryLinkSettled scan v c n) ∧
+    (pl scan v c n = .unchanged ↔ ¬ InRenameScope c n ∨ EveryLinkSettled scan v c n) ∧
     (pl scan v c n = .skipped .contentChanged ↔
-      InIndex c n ∧ ¬ EveryLinkSettled scan v c n ∧ n.onlineOnly = false ∧
+      InRenameScope c n ∧ ¬ EveryLinkSettled scan v c n ∧ n.onlineOnly = false ∧
         n.indexed ≠ some n.text) ∧
     (pl scan v c n = .skipped .linksWouldChange ↔
-      InIndex c n ∧ ¬ EveryLinkSettled scan v c n ∧ n.onlineOnly = false ∧
+      InRenameScope c n ∧ ¬ EveryLinkSettled scan v c n ∧ n.onlineOnly = false ∧
         n.indexed = some n.text ∧ ¬ LinksReadBack scan v c n) ∧
     (pl scan v c n = .skipped .onlineOnly ↔
-      InIndex c n ∧ ¬ EveryLinkSettled scan v c n ∧ n.onlineOnly = true) ∧
+      InRenameScope c n ∧ ¬ EveryLinkSettled scan v c n ∧ n.onlineOnly = true) ∧
     pl scan v c n ≠ .skipped .noteMissing
 
 def renamedNote (scan : Scan) (v : Volume) (c : Change) (n : Note) : Note :=
@@ -429,7 +435,7 @@ def losses (scan : Scan) (v : Volume) (c : Change) (files : List Path) (n : Note
 def RecordsRedirectedLinks (r : VaultRewriter) : Prop :=
   ∀ (scan : Scan) (v : Volume) (c : Change) (notes : List Note) (s : Stray),
     (r scan v c notes).strays.count s =
-      ((notes.filter (fun n => InIndex c n)).map (fun n =>
+      ((notes.filter (fun n => InUndoRecord c n)).map (fun n =>
         losses scan v c c.after (renamedNote scan v c n) c.before n s)).sum
 
 def NotesStayDistinct (r : VaultRewriter) : Prop :=
@@ -441,7 +447,7 @@ def NotesStayDistinct (r : VaultRewriter) : Prop :=
 
 def NoLinkSilentlyBroken (r : VaultRewriter) : Prop :=
   ∀ (scan : Scan) (v : Volume) (c : Change) (notes : List Note) (n : Note) (i : Nat)
-    (dst dst' : Path), WellFormed c → n ∈ notes → InIndex c n →
+    (dst dst' : Path), WellFormed c → n ∈ notes → InRenameScope c n →
     linkTarget scan v c.before n i = some dst → c.follow dst = some dst' →
     (∃ why, (c.move n.path, why) ∈ (r scan v c notes).skipped ∧
       (n.onlineOnly = true → why = .onlineOnly)) ∨
@@ -595,7 +601,7 @@ def NoLinkSilentlyBrokenByUndo (u : Undoer) : Prop :=
     undoPath v c n.path ∈ after.broken ∨
     ∃ n' ∈ after.notes, n'.path = undoPath v c n.path ∧
       (linkTarget scan v visible' n' i = some (undoPath v c dst) ∨
-        ∃ m ∈ notes, ∃ j, InIndex c m ∧ c.move m.path = n.path ∧
+        ∃ m ∈ notes, ∃ j, InUndoRecord c m ∧ c.move m.path = n.path ∧
           linkText scan (renamedNote scan v c m) j = linkText scan n i ∧
           losesFile scan v c c.after (renamedNote scan v c m) c.before m j = true ∧
           linkTarget scan v visible' n' i = linkTarget scan v c.before m j)

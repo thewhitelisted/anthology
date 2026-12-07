@@ -475,6 +475,38 @@ theorem example_undo_says_nothing_about_note_that_was_ignored :
       some ⟨archivesNote.before, [note "p/s/n.md" "[r](<../r.md>)"], [], []⟩ := by
   decide +kernel
 
+def archivesN : Change :=
+  { change ["a.md", "n.md"] [("n.md", "archive/n.md")] with after := files ["a.md"] }
+
+theorem example_note_back_from_ignored_folder_is_unchanged :
+    rewriteVault scan insensitive archivesN [note "n.md" "[a](<a.md>)"] =
+      ⟨[note "archive/n.md" "[a](<a.md>)"], [], [], []⟩ ∧
+    rewriteVault scan insensitive archivesN.reverse [note "archive/n.md" "[a](<a.md>)"] =
+      ⟨[note "n.md" "[a](<a.md>)"], [], [], [⟨path "n.md", b "a.md", none⟩]⟩ ∧
+    rewriteVault scan insensitive archivesN.reverse [evicted "archive/n.md" "[a](<a.md>)"] =
+      ⟨[evicted "n.md" "[a](<a.md>)"], [], [], [⟨path "n.md", b "a.md", none⟩]⟩ := by
+  decide +kernel
+
+theorem example_note_back_from_ignored_folder_reaches_the_same_file :
+    rewriteVault scan insensitive archivesNote [note "p/s/n.md" "[r](<../r.md>)"] =
+      ⟨[note "archive/n.md" "[r](<../r.md>)"], [], [], []⟩ ∧
+    rewriteVault scan insensitive archivesNote.reverse [note "archive/n.md" "[r](<../r.md>)"] =
+      ⟨[note "p/s/n.md" "[r](<../r.md>)"], [], [],
+        [⟨path "p/s/n.md", b "../r.md", some (path "r.md")⟩]⟩ ∧
+    linkTarget scan insensitive archivesNote.before (note "p/s/n.md" "[r](<../r.md>)") 0 =
+      some (path "p/r.md") := by
+  decide +kernel
+
+theorem example_undo_of_rename_that_reveals_a_note :
+    undoSeeing archivesN.reverse [note "archive/n.md" "[a](<a.md>)"] archivesN.before archivesN.before
+      archivesN.after id =
+      some ⟨files ["a.md", "archive/n.md"], [note "archive/n.md" "[a](<a.md>)"], [], []⟩ ∧
+    undoSeeing archivesNote.reverse [note "archive/n.md" "[r](<../r.md>)"] archivesNote.before
+      archivesNote.before archivesNote.after id =
+      some ⟨files ["archive/n.md", "p/r.md", "r.md"], [note "archive/n.md" "[r](<../r.md>)"], [],
+        []⟩ := by
+  decide +kernel
+
 theorem example_undo_takes_new_files_along_with_folder :
     undoAfter (renameFolder (files ["p/a.md", "n.md"]) (path "p") (path "q")) []
       (files ["q/a.md", "n.md", "q/new.md"]) id =
