@@ -559,23 +559,37 @@ mod tests {
     struct Scripted {
         first: Instant,
         now: Cell<Instant>,
-        arrivals: RefCell<VecDeque<(Instant, Raw)>>,
+        arrivals: RefCell<VecDeque<(Instant, Option<Raw>)>>,
         read_time: Duration,
     }
 
     impl Scripted {
         fn new(offsets: impl IntoIterator<Item = Duration>) -> Scripted {
+            let touched = |i| Raw::Touched(PathBuf::from(format!("{i}.md")));
+            Scripted::of(
+                offsets
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, at)| (at, Some(touched(i)))),
+            )
+        }
+
+        fn queued(raws: Vec<Raw>) -> Scripted {
+            Scripted::of(raws.into_iter().map(|raw| (Duration::ZERO, Some(raw))))
+        }
+
+        fn of(arrivals: impl IntoIterator<Item = (Duration, Option<Raw>)>) -> Scripted {
             let opened = Instant::now();
             let first = opened + MAX_WAIT * 2;
-            let arrivals = offsets
-                .into_iter()
-                .enumerate()
-                .map(|(i, at)| (first + at, Raw::Touched(PathBuf::from(format!("{i}.md")))))
-                .collect();
             Scripted {
                 first,
                 now: Cell::new(opened),
-                arrivals: RefCell::new(arrivals),
+                arrivals: RefCell::new(
+                    arrivals
+                        .into_iter()
+                        .map(|(at, raw)| (first + at, raw))
+                        .collect(),
+                ),
                 read_time: Duration::ZERO,
             }
         }
@@ -595,16 +609,16 @@ mod tests {
         fn wait(&self) -> Option<Raw> {
             let (at, raw) = self.arrivals.borrow_mut().pop_front()?;
             self.now.set(self.now.get().max(at));
-            Some(raw)
+            raw
         }
 
         fn wait_at_most(&self, limit: Duration) -> Result<Raw, RecvTimeoutError> {
             let now = self.now.get();
-            let in_time = |(at, _): &mut (Instant, Raw)| *at <= now || *at < now + limit;
+            let in_time = |(at, _): &mut (Instant, Option<Raw>)| *at <= now || *at < now + limit;
             match self.arrivals.borrow_mut().pop_front_if(in_time) {
                 Some((at, raw)) => {
                     self.now.set(now.max(at) + self.read_time);
-                    Ok(raw)
+                    raw.ok_or(RecvTimeoutError::Disconnected)
                 }
                 None => {
                     self.now.set(now + limit);
@@ -624,12 +638,12 @@ mod tests {
 
     #[test]
     fn queued_touches_are_collected_into_one_batch() {
-        let (_tx, rx) = queued(vec![
+        let script = Scripted::queued(vec![
             Raw::Touched(PathBuf::from("a.md")),
             Raw::Rescan(PathBuf::from("d")),
             Raw::Touched(PathBuf::from("b.md")),
         ]);
-        let pending = collect(&rx).expect("a raw event is queued");
+        let pending = collect(&script).expect("an event is scripted");
         assert_eq!(
             pending.touched.paths,
             [PathBuf::from("a.md"), PathBuf::from("b.md")].into()
@@ -640,11 +654,12 @@ mod tests {
 
     #[test]
     fn carried_touches_and_rescans_join_the_next_batch() {
-        let (_tx, rx) = queued(vec![
+        let script = Scripted::queued(vec![
             Raw::Touched(PathBuf::from("a.md")),
+            Raw::Touched(PathBuf::from("c.md")),
             Raw::Rescan(PathBuf::from("d")),
         ]);
-        let mut pending = collect(&rx).expect("a raw event is queued");
+        let mut pending = collect(&script).expect("an event is scripted");
         pending.carry(Touched {
             paths: [PathBuf::from("a.md"), PathBuf::from("b.md")].into(),
             rescan: [PathBuf::new()].into(),
@@ -652,7 +667,7 @@ mod tests {
         assert_eq!(
             pending.touched,
             Touched {
-                paths: [PathBuf::from("a.md"), PathBuf::from("b.md")].into(),
+                paths: ["a.md", "b.md", "c.md"].map(PathBuf::from).into(),
                 rescan: [PathBuf::new(), PathBuf::from("d")].into(),
             }
         );
@@ -660,14 +675,15 @@ mod tests {
 
     #[test]
     fn root_changed_ends_collection_at_once() {
-        let (_tx, rx) = queued(vec![
+        let script = Scripted::queued(vec![
             Raw::Touched(PathBuf::from("a.md")),
             Raw::RootChanged,
             Raw::Touched(PathBuf::from("b.md")),
         ]);
-        let pending = collect(&rx).expect("a raw event is queued");
+        let pending = collect(&script).expect("an event is scripted");
         assert!(pending.root_lost);
         assert_eq!(pending.touched.paths, [PathBuf::from("a.md")].into());
+        assert_eq!(script.now.get(), script.first);
     }
 
     #[test]
@@ -680,11 +696,46 @@ mod tests {
 
     #[test]
     fn a_closed_channel_stops_the_worker() {
-        let (tx, rx) = queued(vec![Raw::Touched(PathBuf::from("a.md"))]);
-        drop(tx);
-        let pending = collect(&rx).expect("a raw event is queued");
+        let script = Scripted::of([
+            (Duration::ZERO, Some(Raw::Touched(PathBuf::from("a.md")))),
+            (Duration::ZERO, None),
+        ]);
+        let pending = collect(&script).expect("an event is scripted");
         assert!(pending.stop);
+        assert_eq!(script.now.get(), script.first);
+        assert!(collect(&script).is_none());
+    }
+
+    #[test]
+    fn a_channel_hands_over_what_is_queued_and_then_reports_that_it_closed() {
+        let (tx, rx) = queued(vec![Raw::Touched(PathBuf::from("a.md")), Raw::RootChanged]);
+        drop(tx);
+        assert_eq!(rx.wait(), Some(Raw::Touched(PathBuf::from("a.md"))));
+        assert_eq!(rx.wait_at_most(QUIET), Ok(Raw::RootChanged));
+        assert_eq!(rx.wait_at_most(QUIET), Err(RecvTimeoutError::Disconnected));
+        assert_eq!(rx.wait(), None);
+    }
+
+    #[test]
+    fn a_closed_channel_is_collected_to_its_end_in_however_many_batches() {
+        let (tx, rx) = queued(vec![
+            Raw::Touched(PathBuf::from("a.md")),
+            Raw::Rescan(PathBuf::from("d")),
+            Raw::Touched(PathBuf::from("b.md")),
+        ]);
+        drop(tx);
+        let mut all = Pending::default();
+        for pending in (0..3).map_while(|_| collect(&rx)) {
+            all.carry(pending.touched);
+        }
         assert!(collect(&rx).is_none());
+        assert_eq!(
+            all.touched,
+            Touched {
+                paths: [PathBuf::from("a.md"), PathBuf::from("b.md")].into(),
+                rescan: [PathBuf::from("d")].into(),
+            }
+        );
     }
 
     #[test]
