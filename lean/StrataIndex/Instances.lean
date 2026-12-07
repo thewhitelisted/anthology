@@ -225,6 +225,14 @@ theorem b2_locked_folder_moved_in_one_batch_or_several_or_while_closed :
         [staleAt [e, c]] := by
   decide +kernel
 
+theorem own_rename_of_a_locked_folder_is_marked_stale_by_the_next_batch :
+    let steps := [scan inFolder 10, lockedBatch, ⟨.own
+      ([.renamed [d] [e] .dir false, .renamed [d, c] [e, c] .file false].map (report (stats folderE))) none,
+      onlyE, 30⟩]
+    (run correct toy steps).rows = [⟨[e, c], some oneTask, false, []⟩] ∧
+      (run correct toy (steps ++ [late [] folderE onlyE 40 [] [[e]]])).rows = [staleAt [e, c]] := by
+  decide +kernel
+
 theorem b2_moved_folder_listable_again :
     (run correct toy (movedLocked ++ [late [] folderE folderE 30 [[e]]])).rows =
         [⟨[e, c], some oneTask, false, []⟩] ∧
