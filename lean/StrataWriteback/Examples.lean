@@ -58,29 +58,54 @@ def linkAt (pos : Nat) (rest : Bytes) : Option (Mark × Nat) :=
       (if quoted then [⟨pos + next + 1, pos + titleStop⟩] else [])⟩, close + 1)
   else none
 
+def codeAt (pos : Nat) (rest : Bytes) : Option Mark :=
+  let body := (rest.drop 1).takeWhile (· != 96)
+  if rest.head? = some 96 ∧ rest[body.length + 1]? = some 96 then
+    some ⟨.code, [⟨pos, pos + body.length + 2⟩, ⟨pos + 1, pos + body.length + 1⟩]⟩
+  else none
+
+def mathAt (pos : Nat) (rest : Bytes) : Option Mark :=
+  let body := (rest.drop 1).takeWhile (· != 36)
+  if rest.head? = some 36 ∧ rest[body.length + 1]? = some 36 ∧
+      body.head?.any (fun c => !isSpace c) ∧ body.getLast?.any (fun c => !isSpace c) ∧
+      (rest[body.length + 2]?).all (fun c => !isDigit c) then
+    some ⟨.math, [⟨pos, pos + body.length + 2⟩, ⟨pos + 1, pos + body.length + 1⟩]⟩
+  else none
+
+def htmlAt (pos : Nat) (rest : Bytes) : Option Mark :=
+  let body := (rest.drop 1).takeWhile (· != 62)
+  if rest.head? = some 60 ∧ rest[body.length + 1]? = some 62 ∧ body.head?.any isLetter ∧
+      body.all (fun c => isLetter c || isBlank c) then
+    some ⟨.html, [⟨pos, pos + body.length + 2⟩]⟩
+  else none
+
+def Inlines.append (a b : Inlines) : Inlines :=
+  ⟨a.tokens ++ b.tokens, a.priorities ++ b.priorities, a.marks ++ b.marks⟩
+
 def scanInline (tasks : Bool) (pos : Nat) (edge : Bool) : Nat → Bytes → Inlines
   | 0, _ => {}
   | _ + 1, [] => {}
   | fuel + 1, c :: rest =>
     let all := c :: rest
-    let code := rest.takeWhile (· != 96)
-    let go := fun len => scanInline tasks (pos + len) (len == 1 && isSpace c) fuel (all.drop len)
-    if c == 96 && code.length < rest.length then go (code.length + 2)
-    else
-      match linkAt pos all, if edge then tagAt pos all else none,
-          if edge && tasks then tokenAt pos all else none,
-          if edge && tasks then priorityAt pos all else none with
-      | some (m, len), _, _, _ => let more := go len; { more with marks := m :: more.marks }
-      | none, some m, _, _ =>
-        let more := go ((m.spans.headD ⟨0, 1⟩).stop - pos)
-        { more with marks := m :: more.marks }
-      | none, none, some t, _ =>
-        let more := go (t.span.stop - pos)
-        { more with tokens := t :: more.tokens }
-      | none, none, none, some p =>
-        let more := go (p.1.stop - pos)
-        { more with priorities := p :: more.priorities }
-      | none, none, none, none => go 1
+    let go := fun stop =>
+      scanInline tasks stop (stop == pos + 1 && isSpace c) fuel (all.drop (stop - pos))
+    let plain := (codeAt pos all).or ((mathAt pos all).or
+      ((htmlAt pos all).or (if edge then tagAt pos all else none)))
+    match linkAt pos all, plain, if edge && tasks then tokenAt pos all else none,
+        if edge && tasks then priorityAt pos all else none with
+    | some (m, len), _, _, _ =>
+      let label := scanInline tasks (pos + 1) false fuel (rest.takeWhile (· != 93))
+      (Inlines.append { label with marks := m :: label.marks } (go (pos + len)))
+    | none, some m, _, _ =>
+      let more := go (m.spans.headD ⟨pos, pos + 1⟩).stop
+      { more with marks := m :: more.marks }
+    | none, none, some t, _ =>
+      let more := go t.span.stop
+      { more with tokens := t :: more.tokens }
+    | none, none, none, some p =>
+      let more := go p.1.stop
+      { more with priorities := p :: more.priorities }
+    | none, none, none, none => go (pos + 1)
 
 def eolLength : Bytes → Nat
   | 13 :: 10 :: _ => 2
@@ -114,8 +139,8 @@ def paragraphLength : Nat → Bytes → Nat
     else line.length
 
 def readFrom (seesFences : Bool) (pos : Nat) (fenced : Bool) : Nat → Bytes → Parsed
-  | 0, _ => ⟨[], [], []⟩
-  | _ + 1, [] => ⟨[], [], []⟩
+  | 0, _ => ⟨[], []⟩
+  | _ + 1, [] => ⟨[], []⟩
   | fuel + 1, text =>
     let line := text.takeWhile (fun c => !isEol c)
     let rest := text.drop line.length
@@ -124,10 +149,6 @@ def readFrom (seesFences : Bool) (pos : Nat) (fenced : Bool) : Nat → Bytes →
     if seesFences && [96, 96, 96].isPrefixOf line then
       readFrom seesFences after (!fenced) fuel (rest.drop eol)
     else if fenced then readFrom seesFences after fenced fuel (rest.drop eol)
-    else if line.head? = some 35 ∧ (line.dropWhile (· == 35)).head?.all isBlank then
-      let more := readFrom seesFences after fenced fuel (rest.drop eol)
-      let skipped := (line.takeWhile (fun c => c == 35 || isBlank c)).length
-      { more with headings := ⟨⟨pos, after⟩, [⟨pos + skipped, pos + line.length⟩]⟩ :: more.headings }
     else
       match taskMark line with
       | none =>
@@ -146,11 +167,10 @@ def readFrom (seesFences : Bool) (pos : Nat) (fenced : Bool) : Nat → Bytes →
 
 def parse : Parser := fun text => readFrom true 0 false (text.length + 1) text
 
-def note (file : Bytes) : Note := noteOf parse 1 (bodyOf file)
+def entries (file : Bytes) : List Entry := entriesOf parse 1 (bodyOf file)
 
 def storedAt (file : Bytes) (offset : Nat) : Stored :=
-  ⟨offset, lineAt (bodyOf file) offset,
-    ((note file).entries.find? (fun e => e.offset == offset)).bind (·.heading)⟩
+  ⟨⟨file, (entries file).map (·.line)⟩, offset, lineAt (bodyOf file) offset⟩
 
 def today : Date := d 2026 12 7
 
@@ -164,27 +184,6 @@ def writtenOf : Verdict → Written
 
 def undo (later : Bytes) (first : Result) : Result :=
   run parse 1 later (.undo (writtenOf first.verdict).receipt)
-
-def week : Bytes := b "# Mon\n- [ ] Gym\n# Tue\n- [ ] Gym\n# Wed\n- [ ] Gym\n"
-
-def weekWithoutMonday : Bytes := b "# Tue\n- [ ] Gym\n# Wed\n- [ ] Gym\n"
-
-def tuesdayDone : Bytes := b "# Mon\n- [ ] Gym\n# Tue\n- [x] Gym\n# Wed\n\n- [ ] Gym\n"
-
-def weekWithoutTuesday : Bytes := b "# Mon\n- [ ] Gym\n# Wed\n- [ ] Gym\n"
-
-def tuesdayRenamed : Bytes := b "# Mon\n- [ ] Gym\n## Tuesday\n- [ ] Gym\n# Wed\n- [ ] Gym\n"
-
-def twice : Bytes := b "# Mon\n- [ ] Gym\n- [ ] Gym\n"
-
-def sameHeadings : Bytes := b "# Week 1\n## Mon\n- [ ] Gym\n# Week 2\n## Mon\n- [ ] Gym\n"
-
-def weekWithExtraWork : Bytes :=
-  b "# Fri\n- [ ] Gym\n# Tue\n- [ ] Gym\n- [ ] Run\n# Sat\n- [ ] Gym\n- [ ] Gym\n"
-
-def gym (offset : Nat) (heading : String) : Stored := ⟨offset, b "- [ ] Gym", some (b heading)⟩
-
-def above : Bytes := b "- [ ] Gym\n# Mon\n- [ ] Gym\n"
 
 def rent : Bytes :=
   bom ++ b "# Home\r\n- [ ] Rent @sched(2026-12-01) @due(2026-12-03) @every(1m) !high\r\n- [x] Call é"
@@ -220,13 +219,42 @@ def dueOverflow : Bytes := b "- [ ] Audit @sched(9999-12-29) @due(9999-12-31) @e
 
 def three : Bytes := b "- [ ] Plan\n- [ ] Gym\n- [ ] Gym\n"
 
-def threeWithLess : Bytes := b "- [ ] Gym\n- [ ] Gym\n"
+def threeMoved : Bytes := b "# Week\n- [ ] Gym\n- [ ] Gym\n- [ ] Run\n- [ ] Plan\n"
 
-def notUtf8 : Bytes := b "- [ ] Plan\n" ++ [255]
+def oneGymLeft : Bytes := b "- [ ] Plan\n- [ ] Gym\n"
+
+def threeGyms : Bytes := b "- [ ] Plan\n- [ ] Gym\n- [ ] Gym\n- [ ] Gym\n"
+
+def planTwice : Bytes := b "- [ ] Plan\n- [ ] Plan\n- [ ] Gym\n- [ ] Gym\n"
+
+def planDone : Bytes := b "- [x] Plan\n- [ ] Gym\n- [ ] Gym\n"
+
+def planCopied : Bytes := b "```\n- [ ] Plan\n```\n- [ ] Plan\n- [ ] Gym\n- [ ] Gym\n"
+
+def linkedDate : Bytes := b "- [ ] [Call @sched(2026-12-03)](call.md) Ann\n"
+
+def brokenHtml : Bytes := b "- [ ] Fix <a @due(bad)> tag\n"
+
+def openCode : Bytes := b "- [ ] run `a\n"
+
+def openMath : Bytes := b "- [ ] show $x\n"
+
+def priorities : Bytes := b "- [ ] Tax !low !high\n- [ ] Run\n"
+
+def twoTasks : Bytes := b "- [ ] A\n- [ ] B\n"
+
+def twoTasksNotUtf8 : Bytes := twoTasks ++ [255]
 
 def lazyCheckbox : Bytes := b "- [foo]: /url\n[ ] task @due(2026-01-01)\n- [ ] other\n"
 
 def lazyParsed (openedAt : Nat) (first second : Status) (tokens : List Token) : Parsed :=
-  ⟨[⟨⟨14, 17⟩, first, tokens, []⟩, ⟨⟨openedAt, openedAt + 3⟩, second, [], []⟩], [], []⟩
+  ⟨[⟨⟨14, 17⟩, first, tokens, []⟩, ⟨⟨openedAt, openedAt + 3⟩, second, [], []⟩], []⟩
+
+def alwaysOneTask : Parser := fun _ => ⟨[⟨⟨3, 6⟩, .open_, [], []⟩], []⟩
+
+def almostBom : Bytes := [239, 128, 128] ++ b "[ ] x\n"
+
+def bomReceipt : Receipt :=
+  ⟨almostBom, 0, taskOf 1 almostBom ⟨⟨3, 6⟩, .open_, [], []⟩, [⟨⟨1, 3⟩, [187, 191]⟩]⟩
 
 end StrataWriteback.Examples

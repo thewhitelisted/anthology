@@ -1,3 +1,4 @@
+import StrataModel.Steps
 import StrataWriteback.Model
 
 namespace StrataWriteback
@@ -5,86 +6,37 @@ namespace StrataWriteback
 open Strata StrataAgenda
 open StrataParse (Span)
 
-abbrev LocateFn := Note → Stored → Located
+abbrev LocateFn := Bytes → List Entry → Stored → Located
 
-abbrev NoteFn := Parser → Nat → Bytes → Note
+abbrev ReadFn := Parser → Nat → Bytes → List Entry
 
 abbrev RunFn := Parser → Nat → Bytes → Request → Result
 
+abbrev FollowFn := Stored → Result → Stored
+
 abbrev FeedFn := Parser → Nat → Bytes → Nat → Result → List Op
 
-def OneTaskPerLine (entries : List Entry) : Prop := (entries.map (·.offset)).Nodup
+def Candidate (file : Bytes) (s : Stored) (e : Entry) : Prop :=
+  e.line = s.line ∧ (file = s.seen.file → e.offset = s.offset)
 
-instance (entries : List Entry) : Decidable (OneTaskPerLine entries) := by
-  unfold OneTaskPerLine
+instance (file : Bytes) (s : Stored) (e : Entry) : Decidable (Candidate file s e) := by
+  unfold Candidate
   infer_instance
 
-def Stands (n : Note) (s : Stored) : Prop := ∀ h ∈ s.heading, h ∈ n.headings
+def IsStoredTask (file : Bytes) (entries : List Entry) (s : Stored) (e : Entry) : Prop :=
+  e ∈ entries ∧ Candidate file s e ∧
+    entries.countP (fun o => decide (Candidate file s o)) = 1 ∧
+    (file ≠ s.seen.file → s.seen.lines.count s.line = 1)
 
-instance (n : Note) (s : Stored) : Decidable (Stands n s) := by
-  unfold Stands
-  infer_instance
-
-def Counts (n : Note) (s : Stored) (e : Entry) : Prop :=
-  e ∈ n.entries ∧ e.line = s.line ∧ (Stands n s → e.heading = s.heading)
-
-instance (n : Note) (s : Stored) (e : Entry) : Decidable (Counts n s e) := by
-  unfold Counts
-  infer_instance
-
-def Nearest (n : Note) (s : Stored) (e : Entry) : Prop :=
-  Counts n s e ∧ ∀ o ∈ n.entries, Counts n s o →
-    (e.offset - s.offset) + (s.offset - e.offset) ≤ (o.offset - s.offset) + (s.offset - o.offset)
-
-instance (n : Note) (s : Stored) (e : Entry) : Decidable (Nearest n s e) := by
-  unfold Nearest
+instance (file : Bytes) (entries : List Entry) (s : Stored) (e : Entry) :
+    Decidable (IsStoredTask file entries s e) := by
+  unfold IsStoredTask
   infer_instance
 
 def FollowsLocateRule (loc : LocateFn) : Prop :=
-  ∀ (n : Note) (s : Stored), n.entries.Nodup →
-    (loc n s = .notFound ↔ ∀ e ∈ n.entries, ¬ Counts n s e) ∧
-    (∀ e, loc n s = .found e ↔ Nearest n s e ∧ ∀ o ∈ n.entries, Nearest n s o → o = e) ∧
-    (loc n s = .ambiguous ↔
-      ∃ e ∈ n.entries, ∃ o ∈ n.entries, e ≠ o ∧ Nearest n s e ∧ Nearest n s o)
-
-def ChosenStaysUnderHeading (loc : LocateFn) : Prop :=
-  ∀ (n : Note) (s : Stored) (e : Entry), loc n s = .found e →
-    e ∈ n.entries ∧ e.line = s.line ∧ (Stands n s → e.heading = s.heading)
-
-def IgnoresOtherSections (loc : LocateFn) : Prop :=
-  ∀ (n n' : Note) (s : Stored), Stands n s → Stands n' s →
-    n.entries.filter (fun e => e.line == s.line && e.heading == s.heading) =
-      n'.entries.filter (fun e => e.line == s.line && e.heading == s.heading) →
-    loc n s = loc n' s
-
-def OffsetWins (loc : LocateFn) : Prop :=
-  ∀ (n : Note) (s : Stored) (e : Entry), OneTaskPerLine n.entries →
-    Counts n s e → e.offset = s.offset → loc n s = .found e
-
-def IgnoresScanOrder (loc : LocateFn) : Prop :=
-  ∀ (headings : List Bytes) (entries entries' : List Entry) (s : Stored), entries.Perm entries' →
-    loc ⟨headings, entries⟩ s = loc ⟨headings, entries'⟩ s
-
-def UniqueLineFoundAtAnyOffset (loc : LocateFn) : Prop :=
-  ∀ (n : Note) (s : Stored) (e : Entry) (offset : Nat), n.entries.Nodup →
-    Counts n s e → (∀ o ∈ n.entries, Counts n s o → o = e) →
-    loc n { s with offset := offset } = .found e
-
-def UnderHeading (text : Bytes) (headings : List HeadingSyntax) (offset : Nat) (t : Bytes) : Prop :=
-  ∃ h ∈ headings, headingText text h = t ∧ h.span.start < offset ∧
-    ∀ o ∈ headings, o.span.start < offset → o.span.start ≤ h.span.start
-
-instance (text : Bytes) (headings : List HeadingSyntax) (offset : Nat) (t : Bytes) :
-    Decidable (UnderHeading text headings offset t) := by
-  unfold UnderHeading
-  infer_instance
-
-def HeadingIsNearestAbove (read : NoteFn) : Prop :=
-  ∀ (parse : Parser) (path : Nat) (text : Bytes),
-    (read parse path text).headings = (parse text).headings.map (headingText text) ∧
-    ∀ e ∈ (read parse path text).entries,
-      (e.heading = none → ∀ h ∈ (parse text).headings, e.offset ≤ h.span.start) ∧
-      ∀ t ∈ e.heading, UnderHeading text (parse text).headings e.offset t
+  ∀ (file : Bytes) (entries : List Entry) (s : Stored),
+    (∀ e, loc file entries s = .found e ↔ IsStoredTask file entries s e) ∧
+    (loc file entries s = .notFound ↔ ∀ e ∈ entries, ¬ Candidate file s e)
 
 def IsLineAt (text : Bytes) (start : Nat) (line : Bytes) : Prop :=
   start ≤ text.length ∧ text = text.take start ++ line ++ text.drop (start + line.length) ∧
@@ -96,10 +48,10 @@ instance (text : Bytes) (start : Nat) (line : Bytes) : Decidable (IsLineAt text 
   unfold IsLineAt
   infer_instance
 
-def EntryIsItsWholeLine (read : NoteFn) : Prop :=
+def EntryIsItsWholeLine (read : ReadFn) : Prop :=
   ∀ (parse : Parser) (path : Nat) (text : Bytes),
-    (read parse path text).entries.map (·.source) = (parse text).tasks ∧
-    ∀ e ∈ (read parse path text).entries, e.task.loc.path = path ∧
+    (read parse path text).map (·.source) = (parse text).tasks ∧
+    ∀ e ∈ read parse path text, e.task.loc.path = path ∧
       IsLineAt text e.offset e.line ∧
       (e.source.checkbox.start ≤ text.length →
         e.offset ≤ e.source.checkbox.start ∧ e.source.checkbox.start ≤ e.offset + e.line.length)
@@ -130,16 +82,28 @@ instance (text : Bytes) (tokens : List Token) (wanted : Meaning → Bool) (m : O
     Decidable (FirstCounts text tokens wanted m) := by
   cases m <;> unfold FirstCounts <;> infer_instance
 
-def FirstValidTokenCounts (read : NoteFn) : Prop :=
-  ∀ (parse : Parser) (path : Nat) (text : Bytes), ∀ e ∈ (read parse path text).entries,
-    let onLine := e.source.tokens.filter (fun t =>
-      decide (e.source.checkbox.stop ≤ t.span.start ∧ t.span.stop ≤ e.offset + e.line.length))
-    onLine.Pairwise (fun a b => a.span.start < b.span.start) →
-    FirstCounts text onLine Meaning.isSched (e.task.sched.map .sched) ∧
-    FirstCounts text onLine Meaning.isDue (e.task.due.map .due) ∧
-    FirstCounts text onLine Meaning.isRepeat (e.task.rule.map .repeats) ∧
-    e.task.invalid = onLine.countP (fun t => (meaning text t).any Meaning.isInvalid) ∧
-    e.task.status = e.source.status
+def onLine (e : Entry) (s : Span) : Bool :=
+  decide (e.source.checkbox.stop ≤ s.start ∧ s.stop ≤ e.offset + e.line.length)
+
+def FirstValidTokenCounts (read : ReadFn) : Prop :=
+  ∀ (parse : Parser) (path : Nat) (text : Bytes), ∀ e ∈ read parse path text,
+    let tokens := e.source.tokens.filter (fun t => onLine e t.span)
+    let priorities := e.source.priorities.filter (fun p => onLine e p.1)
+    e.task.status = e.source.status ∧
+    e.task.invalid = tokens.countP (fun t => (meaning text t).any Meaning.isInvalid) ∧
+    (tokens.Pairwise (fun a b => a.span.start < b.span.start) →
+      FirstCounts text tokens Meaning.isSched (e.task.sched.map .sched) ∧
+      FirstCounts text tokens Meaning.isDue (e.task.due.map .due) ∧
+      FirstCounts text tokens Meaning.isRepeat (e.task.rule.map .repeats)) ∧
+    (priorities.Pairwise (fun a b => a.1.start < b.1.start) →
+      (priorities = [] → e.task.prio = .none_) ∧
+      ∀ p ∈ priorities, (∀ o ∈ priorities, p.1.start ≤ o.1.start) → e.task.prio = p.2)
+
+def RepeatFlagIsOneStepPastMax (read : ReadFn) : Prop :=
+  ∀ (parse : Parser) (path : Nat) (text : Bytes), ∀ e ∈ read parse path text,
+    e.task.pastMax = true ↔
+      ∃ rule ∈ e.task.rule, ∃ placed ∈ e.task.sched.or e.task.due,
+        before maxDate (stepOnce (ruleInterval rule) placed) = true
 
 def words (l : Bytes) : List Bytes :=
   (l.foldr (fun c acc => if isBlank c then [] :: acc else (c :: acc.headD []) :: acc.drop 1)
@@ -153,8 +117,8 @@ def visible (text : Bytes) (e : Entry) : Bytes :=
     !e.source.tokens.any (fun t => (meaning text t).isSome && hides t.span pos) &&
       !e.source.priorities.any (fun p => hides p.1 pos))).filterMap (fun pos => text[pos]?)
 
-def TitleIsTheVisibleWords (read : NoteFn) : Prop :=
-  ∀ (parse : Parser) (path : Nat) (text : Bytes), ∀ e ∈ (read parse path text).entries,
+def TitleIsTheVisibleWords (read : ReadFn) : Prop :=
+  ∀ (parse : Parser) (path : Nat) (text : Bytes), ∀ e ∈ read parse path text,
     e.task.text = textKey ([32].intercalate (words (visible text e)))
 
 def StillThere (rc : Receipt) (text : Bytes) (at_ : Nat) : Prop :=
@@ -172,7 +136,7 @@ def spots (rc : Receipt) (text : Bytes) : List Nat :=
 
 def IsTarget (parse : Parser) (path : Nat) (file : Bytes) (q : Request) (e : Entry) : Prop :=
   match q with
-  | .act s _ _ => locate (noteOf parse path (bodyOf file)) s = .found e
+  | .act s _ _ => IsStoredTask file (entriesOf parse path (bodyOf file)) s e
   | .undo rc => spots rc (bodyOf file) = [e.offset]
 
 instance (parse : Parser) (path : Nat) (file : Bytes) (q : Request) (e : Entry) :
@@ -198,19 +162,20 @@ instance (file next : Bytes) (offset : Nat) (line : Bytes) :
 def OnlyTheTargetLineChanges (w : RunFn) : Prop :=
   ∀ (parse : Parser) (path : Nat) (file : Bytes) (q : Request),
     (w parse path file q).verdict.isWritten = true →
-    ∃ e ∈ (noteOf parse path (bodyOf file)).entries, IsTarget parse path file q e ∧
+    ∃ e ∈ entriesOf parse path (bodyOf file), IsTarget parse path file q e ∧
       OnlyLineChanges file (w parse path file q).file e.offset (lineOf q)
 
-def StaysUnderTheStoredHeading (w : RunFn) : Prop :=
-  ∀ (parse : Parser) (path : Nat) (file : Bytes) (s : Stored) (today : Date) (a : Action),
-    (w parse path file (.act s today a)).verdict.isWritten = true →
-    let text := bodyOf file
-    let headings := (parse text).headings
-    ∃ r ∈ (parse text).tasks, r.status = .open_ ∧
-      OnlyLineChanges file (w parse path file (.act s today a)).file (r.lineStart text) s.line ∧
-      (s.heading = none → ∀ h ∈ headings, r.lineStart text ≤ h.span.start) ∧
-      ∀ t ∈ s.heading, t ∈ headings.map (headingText text) →
-        UnderHeading text headings (r.lineStart text) t
+def NeverLandsOnAnotherCopy (w : RunFn) : Prop :=
+  ∀ (parse : Parser) (path : Nat) (held file : Bytes) (today : Date) (a : Action),
+    ∀ clicked ∈ entriesOf parse path (bodyOf held),
+    let r := w parse path file (.act (storedIn parse path held clicked) today a)
+    r.verdict.isWritten = true →
+    ∃ e ∈ entriesOf parse path (bodyOf file),
+      OnlyLineChanges file r.file e.offset clicked.line ∧ e.source.status = .open_ ∧
+      (file = held → e = clicked) ∧
+      (file ≠ held →
+        (∀ o ∈ entriesOf parse path (bodyOf held), o.line = clicked.line → o = clicked) ∧
+        ∀ o ∈ entriesOf parse path (bodyOf file), o.line = clicked.line → o = e)
 
 def accepted : Local → List Task
   | .refused _ => []
@@ -271,17 +236,18 @@ def carried (offset oldLen newLen : Nat) (x : Facts) : Facts :=
 def faithful (parse : Parser) (path : Nat) (text : Bytes) (e : Entry) (new : Task)
     (edits : List Splice) : Bool :=
   let next := splice text edits
-  isUtf8 next && decide (marksIn next (parse next) = marksIn text (parse text)) &&
-    decide ((noteOf parse path next).entries.map (·.toFacts) =
-      (noteOf parse path text).entries.map (fun x =>
-        if x.offset = e.offset then ⟨new, lineAt next e.offset, e.heading⟩
+  isUtf8 next && decide (bomOf next = bomOf text) &&
+    decide (marksIn next (parse next) = marksIn text (parse text)) &&
+    decide ((entriesOf parse path next).map (·.toFacts) =
+      (entriesOf parse path text).map (fun x =>
+        if x.offset = e.offset then ⟨new, lineAt next e.offset⟩
         else carried e.offset text.length next.length x.toFacts))
 
 def TouchesOnlyCheckboxAndTokens (w : RunFn) : Prop :=
   ∀ (parse : Parser) (path : Nat) (file : Bytes) (s : Stored) (today : Date) (a : Action),
     (w parse path file (.act s today a)).verdict.isWritten = true →
     let text := bodyOf file
-    ∃ e ∈ (noteOf parse path text).entries, locate (noteOf parse path text) s = .found e ∧
+    ∃ e ∈ entriesOf parse path text, IsStoredTask file (entriesOf parse path text) s e ∧
       lineOk text e.source = true ∧ ∃ new ∈ outcomes e today a,
         ∃ edits ∈ permitted text e.source e.task new a,
           (permitted text e.source e.task new a).find? (faithful parse path text e (reflag new)) =
@@ -292,22 +258,28 @@ def ReparseGivesTheActedTask (w : RunFn) : Prop :=
   ∀ (parse : Parser) (path : Nat) (file : Bytes) (s : Stored) (today : Date) (a : Action)
     (x : Written), (w parse path file (.act s today a)).verdict = .written x →
     let next := bodyOf (w parse path file (.act s today a)).file
-    ∃ e ∈ (noteOf parse path (bodyOf file)).entries,
-      locate (noteOf parse path (bodyOf file)) s = .found e ∧ e.task.status = .open_ ∧
-      ∃ new ∈ outcomes e today a, ∃ y ∈ (noteOf parse path next).entries,
-        y.toFacts = ⟨reflag new, lineAt next e.offset, e.heading⟩ ∧ y.task.text = e.task.text
+    ∃ e ∈ entriesOf parse path (bodyOf file),
+      IsStoredTask file (entriesOf parse path (bodyOf file)) s e ∧ e.task.status = .open_ ∧
+      ∃ new ∈ outcomes e today a, ∃ y ∈ entriesOf parse path next,
+        y.toFacts = ⟨reflag new, lineAt next e.offset⟩ ∧ y.task.text = e.task.text
+
+def OneTaskPerLine (entries : List Entry) : Prop := (entries.map (·.offset)).Nodup
+
+instance (entries : List Entry) : Decidable (OneTaskPerLine entries) := by
+  unfold OneTaskPerLine
+  infer_instance
 
 def EverythingElseSurvives (w : RunFn) : Prop :=
   ∀ (parse : Parser) (path : Nat) (file : Bytes) (q : Request) (x : Written),
     (w parse path file q).verdict = .written x →
     let text := bodyOf file
     let next := bodyOf (w parse path file q).file
-    ∃ e ∈ (noteOf parse path text).entries, IsTarget parse path file q e ∧
-      x.after = (noteOf parse path next).entries ∧
+    ∃ e ∈ entriesOf parse path text, IsTarget parse path file q e ∧
+      isUtf8 (w parse path file q).file = true ∧ x.after = entriesOf parse path next ∧
       marksIn next (parse next) = marksIn text (parse text) ∧
-      x.after.length = (noteOf parse path text).entries.length ∧
-      ∀ p ∈ (noteOf parse path text).entries.zip x.after,
-        if p.1.offset = e.offset then p.2.offset = e.offset ∧ p.2.heading = e.heading
+      x.after.length = (entriesOf parse path text).length ∧
+      ∀ p ∈ (entriesOf parse path text).zip x.after,
+        if p.1.offset = e.offset then p.2.offset = e.offset
         else p.2.toFacts = carried e.offset text.length next.length p.1.toFacts
 
 def EditIsExact (w : RunFn) : Prop :=
@@ -315,7 +287,7 @@ def EditIsExact (w : RunFn) : Prop :=
     (w parse path file q).verdict = .written x →
     let text := bodyOf (w parse path file q).base
     let next := bodyOf (w parse path file q).file
-    let entries := (noteOf parse path text).entries
+    let entries := entriesOf parse path text
     (w parse path file q).base = file ∧
     ∃ e ∈ entries, IsTarget parse path file q e ∧
       e.offset < x.edit.start ∧ x.edit.start + x.edit.oldLen ≤ e.offset + e.line.length ∧
@@ -334,35 +306,51 @@ instance (entries : List Entry) (e : Entry) : Decidable (AloneOnItsLine entries 
 def PendingActionsFollowTheirTask (w : RunFn) : Prop :=
   ∀ (parse : Parser) (path : Nat) (file : Bytes) (q : Request) (x : Written) (p : Pending),
     (w parse path file q).verdict = .written x →
-    let entries := (noteOf parse path (bodyOf (w parse path file q).base)).entries
+    let entries := entriesOf parse path (bodyOf (w parse path file q).base)
     let moved := remapPending path x.edit (x.after.map (·.task)) p
     (∀ y ∈ entries.zip x.after, AloneOnItsLine entries y.1 → p.loc = y.1.task.loc →
       p.text = y.2.task.text → moved = some { p with loc := y.2.task.loc }) ∧
     (p.loc.path = path → ∀ p' ∈ moved, ∃ y ∈ entries.zip x.after,
       p.loc = y.1.task.loc ∧ p' = { p with loc := y.2.task.loc })
 
-def QueuedWritesStillFound (w : RunFn) : Prop :=
-  ∀ (parse : Parser) (path : Nat) (file : Bytes) (q : Request) (x : Written),
-    (w parse path file q).verdict = .written x →
-    let entries := (noteOf parse path (bodyOf (w parse path file q).base)).entries
-    ∀ y ∈ entries.zip x.after, AloneOnItsLine entries y.1 →
-      locate (noteOf parse path (bodyOf (w parse path file q).file))
-        ⟨movedBy x.edit y.1.offset, y.2.line, y.1.heading⟩ = .found y.2
+def QueuedWritesFollowTheirTask (w : RunFn) (f : FollowFn) : Prop :=
+  ∀ (parse : Parser) (path : Nat) (held file : Bytes) (q : Request),
+    ∀ clicked ∈ entriesOf parse path (bodyOf held),
+    let r := w parse path file q
+    let s := storedIn parse path held clicked
+    (held ≠ file ∨ r.verdict.isWritten = false → f s r = s) ∧
+    (held = file → ∀ x, r.verdict = .written x →
+      ∀ y ∈ (entriesOf parse path (bodyOf file)).zip x.after, y.1 = clicked →
+        f s r = storedIn parse path r.file y.2)
 
-def AgendaFollowsTheFile (f : FeedFn) : Prop :=
+def AgendaFollowsTheFile (w : RunFn) (f : FeedFn) : Prop :=
   ∀ (parse : Parser) (path : Nat) (held file : Bytes) (q : Request) (id : Nat) (st : State),
-    isUtf8 file = true → ticketPathOk st.tickets id path = true →
-    st.disk.filter (fun t => t.loc.path == path) = tasksIn parse path (bodyOf held) →
-    let r := run parse path file q
+    ticketPathOk st.tickets id path = true → (∀ p ∈ st.pending, p.id = id → p.loc.path = path) →
+    st.disk.filter (fun t => t.loc.path == path) = tasksOf parse path held →
+    let r := w parse path file q
     let st' := (f parse path held id r).foldl specStep st
-    st'.disk.filter (fun t => t.loc.path == path) = tasksIn parse path (bodyOf r.file) ∧
+    st'.disk.filter (fun t => t.loc.path == path) = tasksOf parse path r.file ∧
     st'.disk.filter (fun t => t.loc.path != path) = st.disk.filter (fun t => t.loc.path != path) ∧
+    (st'.today, st'.tickets, st'.nextId) = (st.today, st.tickets, st.nextId) ∧
+    st'.pending.filter (fun p => p.loc.path != path) =
+      st.pending.filter (fun p => p.loc.path != path) ∧
     (held ≠ file → ∀ p ∈ st'.pending, p.loc.path ≠ path) ∧
     (held = file → st'.pending = match r.verdict with
       | .written x =>
         (st.pending.filter (fun p => p.id != id)).filterMap
           (remapPending path x.edit (x.after.map (·.task)))
       | _ => dropFrom st.pending id)
+
+def reported : Op → Option (Nat × Bool)
+  | .resolve id (.ok _ _ _) => some (id, true)
+  | .resolve id .fail => some (id, false)
+  | _ => none
+
+def EveryResultIsReportedOnce (w : RunFn) (f : FeedFn) : Prop :=
+  ∀ (parse : Parser) (path : Nat) (held file : Bytes) (q : Request) (id : Nat),
+    let r := w parse path file q
+    (f parse path held id r).filterMap reported = [(id, r.verdict.isWritten)] ∧
+    (OneTaskPerLine (entriesOf parse path (bodyOf file)) → (f parse path held id r).all opWF = true)
 
 def UnchangedUnlessWritten (w : RunFn) : Prop :=
   ∀ (parse : Parser) (path : Nat) (file : Bytes) (q : Request),
@@ -373,15 +361,16 @@ def ActVerdictIsExact (w : RunFn) : Prop :=
   ∀ (parse : Parser) (path : Nat) (file : Bytes) (s : Stored) (today : Date) (a : Action),
     let text := bodyOf file
     let verdict := (w parse path file (.act s today a)).verdict
-    let n := noteOf parse path text
+    let entries := entriesOf parse path text
     (verdict = .aborted .notUtf8 ↔ isUtf8 file = false) ∧
-    (verdict = .aborted .notFound ↔ isUtf8 file = true ∧ locate n s = .notFound) ∧
-    (verdict = .aborted .ambiguous ↔ isUtf8 file = true ∧ locate n s = .ambiguous) ∧
+    (verdict = .aborted .notFound ↔ isUtf8 file = true ∧ ∀ e ∈ entries, ¬ Candidate file s e) ∧
+    (verdict = .aborted .ambiguous ↔ isUtf8 file = true ∧ (∃ e ∈ entries, Candidate file s e) ∧
+      ∀ e ∈ entries, ¬ IsStoredTask file entries s e) ∧
     (∀ why, verdict = .refused why ↔ isUtf8 file = true ∧
-      ∃ e ∈ n.entries, locate n s = .found e ∧
+      ∃ e ∈ entries, IsStoredTask file entries s e ∧
         actOn true true [e.task] today e.task.loc a = .refused why) ∧
     (verdict = .aborted .unsafeEdit ↔ isUtf8 file = true ∧
-      ∃ e ∈ n.entries, locate n s = .found e ∧ ∃ new ∈ outcomes e today a,
+      ∃ e ∈ entries, IsStoredTask file entries s e ∧ ∃ new ∈ outcomes e today a,
         lineOk text e.source = false ∨
           ∀ edits ∈ permitted text e.source e.task new a,
             faithful parse path text e (reflag new) edits = false)
@@ -390,7 +379,7 @@ def UndoVerdictIsExact (w : RunFn) : Prop :=
   ∀ (parse : Parser) (path : Nat) (file : Bytes) (rc : Receipt),
     let text := bodyOf file
     let verdict := (w parse path file (.undo rc)).verdict
-    let entries := (noteOf parse path text).entries
+    let entries := entriesOf parse path text
     (verdict = .aborted .notUtf8 ↔ isUtf8 file = false) ∧
     (verdict = .aborted .notFound ↔ isUtf8 file = true ∧
       ∀ at_ ∈ spots rc text, entries.countP (fun e => e.offset == at_) ≠ 1) ∧
@@ -404,8 +393,12 @@ def UndoVerdictIsExact (w : RunFn) : Prop :=
 def UndoRestoresTheFile (w : RunFn) : Prop :=
   ∀ (parse : Parser) (path : Nat) (file : Bytes) (s : Stored) (today : Date) (a : Action)
     (x : Written), (w parse path file (.act s today a)).verdict = .written x →
-    let back := w parse path (w parse path file (.act s today a)).file (.undo x.receipt)
-    back.verdict.isWritten = true ∧ back.file = file
+    let wrote := (w parse path file (.act s today a)).file
+    let back := w parse path wrote (.undo x.receipt)
+    back.verdict.isWritten = true ∧ back.file = file ∧ x.receipt.text = bodyOf wrote ∧
+    ∃ e ∈ entriesOf parse path (bodyOf file),
+      IsStoredTask file (entriesOf parse path (bodyOf file)) s e ∧
+      x.receipt.offset = e.offset ∧ x.receipt.task = e.task
 
 def UndoRestoresOnlyItsOwnLine (w : RunFn) : Prop :=
   ∀ (parse parse' : Parser) (path path' : Nat) (file later : Bytes) (s : Stored) (today : Date)
@@ -413,8 +406,8 @@ def UndoRestoresOnlyItsOwnLine (w : RunFn) : Prop :=
     (w parse' path' later (.undo x.receipt)).verdict.isWritten = true →
     let wrote := bodyOf (w parse path file (.act s today a)).file
     let now := bodyOf later
-    ∃ e ∈ (noteOf parse path (bodyOf file)).entries,
-      locate (noteOf parse path (bodyOf file)) s = .found e ∧
+    ∃ e ∈ entriesOf parse path (bodyOf file),
+      IsStoredTask file (entriesOf parse path (bodyOf file)) s e ∧
       let line := lineAt wrote e.offset
       copies now line = copies wrote line ∧
       ∃ at_ ∈ List.range (now.length + 1), IsLineAt now at_ line ∧
@@ -427,15 +420,19 @@ def UndoGivesBackTheTask (w : RunFn) : Prop :=
   ∀ (parse parse' : Parser) (path path' : Nat) (file later : Bytes) (s : Stored) (today : Date)
     (a : Action) (x y : Written), (w parse path file (.act s today a)).verdict = .written x →
     (w parse' path' later (.undo x.receipt)).verdict = .written y →
-    ∃ e ∈ (noteOf parse path (bodyOf file)).entries,
-      locate (noteOf parse path (bodyOf file)) s = .found e ∧
-      ∃ t ∈ (noteOf parse' path' (bodyOf later)).entries.zip y.after,
+    ∃ e ∈ entriesOf parse path (bodyOf file),
+      IsStoredTask file (entriesOf parse path (bodyOf file)) s e ∧
+      ∃ t ∈ (entriesOf parse' path' (bodyOf later)).zip y.after,
         IsTarget parse' path' later (.undo x.receipt) t.1 ∧ t.2.line = s.line ∧
         t.2.task = { e.task with loc := t.1.task.loc }
 
+def underBom : Request → Request
+  | .act s today a => .act { s with seen := { s.seen with file := bom ++ s.seen.file } } today a
+  | .undo rc => .undo rc
+
 def BomIsTransparent (w : RunFn) : Prop :=
   ∀ (parse : Parser) (path : Nat) (text : Bytes) (q : Request), bomOf text = [] →
-    w parse path (bom ++ text) q =
+    w parse path (bom ++ text) (underBom q) =
       ⟨bom ++ text, bom ++ (w parse path text q).file, (w parse path text q).verdict⟩
 
 def shiftSpan (edits : List Splice) (s : Span) : Span :=
@@ -480,7 +477,6 @@ def SeesOnlyTheEdit (parse : Parser) (text : Bytes) (r : TaskSyntax) (old : Task
     (edits : List Splice) : Prop :=
   parse (splice text edits) =
     ⟨(parse text).tasks.map (fun x => if x = r then actedSyntax r old a edits else shiftTask edits x),
-      (parse text).headings.map (fun h => ⟨shiftSpan edits h.span, h.lines.map (shiftSpan edits)⟩),
       (parse text).marks.map (fun m => { m with spans := m.spans.map (shiftSpan edits) })⟩
 
 instance (parse : Parser) (text : Bytes) (r : TaskSyntax) (old : Task) (a : Action)
@@ -514,7 +510,6 @@ def editStandsAlone (text : Bytes) (parsed : Parsed) (r : TaskSyntax) (edits : L
     r.priorities.all (fun p => clearOf text edits p.1) &&
     r.tokens.all (fun t => edits.any (fun e => cuts e t || t.arg == e.span) ||
       (tokenSpans t).all (clearOf text edits)) &&
-    parsed.headings.all (fun h => (h.span :: h.lines).all (clearOf text edits)) &&
     parsed.marks.all (fun m => m.spans.all (clearOf text edits))
 
 def deferInRange : Action → Prop
@@ -528,7 +523,7 @@ def WritesWhenTheParserSeesOnlyTheEdit (w : RunFn) : Prop :=
   ∀ (parse : Parser) (path : Nat) (file : Bytes) (s : Stored) (today : Date) (a : Action)
     (e : Entry) (new : Task) (edits : List Splice),
     let text := bodyOf file
-    isUtf8 file = true → locate (noteOf parse path text) s = .found e →
+    isUtf8 file = true → IsStoredTask file (entriesOf parse path text) s e →
     taskOk text e.source = true → InRange today → deferInRange a → new ∈ outcomes e today a →
     edits ∈ permitted text e.source e.task new a →
     editStandsAlone text (parse text) e.source edits = true →

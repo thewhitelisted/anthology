@@ -75,16 +75,14 @@ structure TaskSyntax where
   priorities : List (Span × Priority)
 deriving DecidableEq, Repr
 
-structure HeadingSyntax where
-  span : Span
-  lines : List Span
-deriving DecidableEq, Repr
-
 inductive MarkKind where
   | link
   | image
   | autolink
   | tag
+  | code
+  | math
+  | html
 deriving DecidableEq, Repr
 
 structure Mark where
@@ -94,19 +92,10 @@ deriving DecidableEq, Repr
 
 structure Parsed where
   tasks : List TaskSyntax
-  headings : List HeadingSyntax
   marks : List Mark
 deriving DecidableEq, Repr
 
 abbrev Parser := Bytes → Parsed
-
-def headingText (text : Bytes) (h : HeadingSyntax) : Bytes :=
-  [10].intercalate (h.lines.map (slice text))
-
-def parentHeading (text : Bytes) (headings : List HeadingSyntax) (offset : Nat) : Option Bytes :=
-  let above := headings.filter (fun h => decide (h.span.start < offset))
-  (above.find? (fun h => above.all (fun o => decide (o.span.start ≤ h.span.start)))).map
-    (headingText text)
 
 def marksIn (text : Bytes) (parsed : Parsed) : List (MarkKind × List Bytes) :=
   parsed.marks.map (fun m => (m.kind, m.spans.map (slice text)))
@@ -214,7 +203,6 @@ def taskOf (path : Nat) (text : Bytes) (r : TaskSyntax) : Task :=
 structure Facts where
   task : Task
   line : Bytes
-  heading : Option Bytes
 deriving DecidableEq, Repr
 
 def Facts.offset (e : Facts) : Nat := e.task.loc.offset
@@ -223,24 +211,25 @@ structure Entry extends Facts where
   source : TaskSyntax
 deriving DecidableEq, Repr
 
-structure Note where
-  headings : List Bytes
-  entries : List Entry
+def entryOf (path : Nat) (text : Bytes) (r : TaskSyntax) : Entry :=
+  ⟨⟨taskOf path text r, r.line text⟩, r⟩
+
+def entriesOf (parse : Parser) (path : Nat) (text : Bytes) : List Entry :=
+  (parse text).tasks.map (entryOf path text)
+
+structure Snapshot where
+  file : Bytes
+  lines : List Bytes
 deriving DecidableEq, Repr
-
-def entryOf (path : Nat) (text : Bytes) (headings : List HeadingSyntax) (r : TaskSyntax) : Entry :=
-  ⟨⟨taskOf path text r, r.line text, parentHeading text headings (r.lineStart text)⟩, r⟩
-
-def noteOf (parse : Parser) (path : Nat) (text : Bytes) : Note :=
-  let parsed := parse text
-  ⟨parsed.headings.map (headingText text),
-    parsed.tasks.map (entryOf path text parsed.headings)⟩
 
 structure Stored where
+  seen : Snapshot
   offset : Nat
   line : Bytes
-  heading : Option Bytes
 deriving DecidableEq, Repr
+
+def storedIn (parse : Parser) (path : Nat) (file : Bytes) (e : Entry) : Stored :=
+  ⟨⟨file, (entriesOf parse path (bodyOf file)).map (·.line)⟩, e.offset, e.line⟩
 
 inductive Located where
   | found (e : Entry)
@@ -248,23 +237,16 @@ inductive Located where
   | ambiguous
 deriving DecidableEq, Repr
 
-def headingStands (headings : List Bytes) (s : Stored) : Bool := s.heading.all headings.contains
-
-def counted (n : Note) (s : Stored) : List Entry :=
-  let same := n.entries.filter (fun e => e.line == s.line)
-  if headingStands n.headings s then same.filter (fun e => e.heading == s.heading) else same
-
-def distance (s : Stored) (e : Entry) : Nat := (e.offset - s.offset) + (s.offset - e.offset)
-
-def nearestOf (es : List Entry) (s : Stored) : List Entry :=
-  es.filter (fun e => es.all (fun o => decide (distance s e ≤ distance s o)))
-
 def toLocated : List Entry → Located
   | [] => .notFound
   | [e] => .found e
   | _ => .ambiguous
 
-def locate (n : Note) (s : Stored) : Located := toLocated (nearestOf (counted n s) s)
+def locate (file : Bytes) (entries : List Entry) (s : Stored) : Located :=
+  let same := entries.filter (fun e => e.line == s.line)
+  if file = s.seen.file then toLocated (same.filter (fun e => e.offset == s.offset))
+  else if same.isEmpty || s.seen.lines.count s.line == 1 then toLocated same
+  else .ambiguous
 
 structure Splice where
   span : Span
@@ -421,15 +403,18 @@ def Receipt.place (rc : Receipt) (text : Bytes) : Option Nat :=
 def slide (from_ to : Nat) (s : Splice) : Splice :=
   ⟨⟨s.span.start + to - from_, s.span.stop + to - from_⟩, s.put⟩
 
+def sameEncoding (text next : Bytes) : Bool := isUtf8 next && bomOf next == bomOf text
+
 abbrev Marks := List (MarkKind × List Bytes)
 
 structure Parts where
-  locate : Note → Stored → Located := StrataWriteback.locate
+  locate : Bytes → List Entry → Stored → Located := StrataWriteback.locate
   act : List Task → Date → Loc → Action → Local := actOn true true
   plans : Bytes → TaskSyntax → Task → Task → Action → List (List Splice) := StrataWriteback.plans
   settle : Task → Task := reflag
   place : Receipt → Bytes → Option Nat := Receipt.place
   insideLine : Bytes → Nat → List Splice → Bool := StrataWriteback.insideLine
+  sameEncoding : Bytes → Bytes → Bool := StrataWriteback.sameEncoding
   sameTasks : List Facts → List Facts → Bool := fun reparsed wanted => reparsed == wanted
   sameMarks : Marks → Marks → Bool := fun reparsed wanted => reparsed == wanted
   rebuild : Bytes → List Splice → Bytes := fun file edits => bomOf file ++ splice (bodyOf file) edits
@@ -441,9 +426,9 @@ structure Parts where
 def safeEdit (parts : Parts) (parse : Parser) (path : Nat) (text : Bytes) (e : Entry) (new : Task)
     (edits : List Splice) : Bool :=
   let next := splice text edits
-  parts.insideLine text e.offset edits && isUtf8 next &&
-    parts.sameTasks ((noteOf parse path next).entries.map (·.toFacts))
-      (expected (noteOf parse path text).entries e.offset new (lineAt next e.offset) (hull edits)) &&
+  parts.insideLine text e.offset edits && parts.sameEncoding text next &&
+    parts.sameTasks ((entriesOf parse path next).map (·.toFacts))
+      (expected (entriesOf parse path text) e.offset new (lineAt next e.offset) (hull edits)) &&
     parts.sameMarks (marksIn next (parse next)) (marksIn text (parse text))
 
 def commit (parts : Parts) (parse : Parser) (path : Nat) (file : Bytes) (e : Entry) (new : Task)
@@ -453,7 +438,7 @@ def commit (parts : Parts) (parse : Parser) (path : Nat) (file : Bytes) (e : Ent
   | some edits =>
     let next := splice text edits
     ⟨file, parts.rebuild file edits, .written ⟨parts.report file edits,
-      (noteOf parse path next).entries, parts.receipt text next e edits⟩⟩
+      entriesOf parse path next, parts.receipt text next e edits⟩⟩
   | none =>
     ⟨file, parts.unsafeFile file (parts.rebuild file (candidates.headD [])), .aborted .unsafeEdit⟩
 
@@ -462,7 +447,7 @@ def stopped (file : Bytes) (why : Abort) : Result := ⟨file, file, .aborted why
 def actWith (parts : Parts) (parse : Parser) (path : Nat) (file : Bytes) (s : Stored) (today : Date)
     (a : Action) : Result :=
   let text := bodyOf file
-  match parts.locate (noteOf parse path text) s with
+  match parts.locate file (entriesOf parse path text) s with
   | .notFound => stopped file .notFound
   | .ambiguous => stopped file .ambiguous
   | .found e =>
@@ -477,7 +462,7 @@ def undoWith (parts : Parts) (parse : Parser) (path : Nat) (file : Bytes) (rc : 
   match parts.place rc text with
   | none => stopped file .notFound
   | some at_ =>
-    match (noteOf parse path text).entries.filter (fun e => e.offset == at_) with
+    match (entriesOf parse path text).filter (fun e => e.offset == at_) with
     | [e] =>
       commit parts parse path file e { rc.task with loc := e.task.loc }
         [rc.back.map (slide rc.offset at_)]
@@ -492,12 +477,21 @@ def runWith (parts : Parts) (parse : Parser) (path : Nat) (file : Bytes) (q : Re
 
 def run : Parser → Nat → Bytes → Request → Result := runWith {}
 
-def tasksIn (parse : Parser) (path : Nat) (text : Bytes) : List Task :=
-  (noteOf parse path text).entries.map (·.task)
+def follow (s : Stored) (r : Result) : Stored :=
+  match r.verdict with
+  | .written w =>
+    if r.base = s.seen.file then
+      match w.edit.remap s.offset with
+      | some offset => ⟨⟨r.file, w.after.map (·.line)⟩, offset, lineAt (bodyOf r.file) offset⟩
+      | none => s
+    else s
+  | _ => s
+
+def tasksOf (parse : Parser) (path : Nat) (file : Bytes) : List Task :=
+  if isUtf8 file then (entriesOf parse path (bodyOf file)).map (·.task) else []
 
 def feed (parse : Parser) (path : Nat) (held : Bytes) (id : Nat) (r : Result) : List Op :=
-  (if held == r.base || !isUtf8 r.base then []
-    else [.file path (tasksIn parse path (bodyOf r.base))]) ++
+  (if held = r.base then [] else [.file path (tasksOf parse path r.base)]) ++
     [.resolve id (match r.verdict with
       | .written w => .ok path (w.after.map (·.task)) w.edit
       | _ => .fail)]

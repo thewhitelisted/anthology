@@ -9,107 +9,74 @@ def offsetFound : Located → Option Nat
   | .found e => some e.offset
   | _ => none
 
-theorem sat_locate_every_branch :
-    (note twice).entries.Nodup ∧ OneTaskPerLine (note twice).entries ∧
-      offsetFound (locate (note twice) (gym 16 "Mon")) = some 16 ∧
-      offsetFound (locate (note twice) (gym 12 "Mon")) = some 16 ∧
-      offsetFound (locate (note twice) (gym 10 "Mon")) = some 6 ∧
-      locate (note twice) (gym 11 "Mon") = .ambiguous ∧
-      locate (note twice) ⟨6, b "- [ ] Swim", some (b "Mon")⟩ = .notFound := by
+def found (held file : Bytes) (offset : Nat) : Located :=
+  locate file (entries file) (storedAt held offset)
+
+theorem sat_unchanged_file_uses_the_offset :
+    (entries three).map (·.line) = [b "- [ ] Plan", b "- [ ] Gym", b "- [ ] Gym"] ∧
+      offsetFound (found three three 0) = some 0 ∧ offsetFound (found three three 11) = some 11 ∧
+      offsetFound (found three three 21) = some 21 ∧
+      found three three 5 = .notFound ∧ found three three 100000 = .notFound := by
   decide +kernel
 
-theorem sat_offset_wins :
-    OneTaskPerLine (note week).entries ∧
-      ∃ e ∈ (note week).entries, Counts (note week) (gym 22 "Tue") e ∧
-        e.offset = (gym 22 "Tue").offset := by
+theorem sat_changed_file_uses_the_only_copy :
+    offsetFound (found three threeMoved 0) = some 37 ∧ offsetFound (found three oneGymLeft 0) = some 0 ∧
+      offsetFound (found three threeGyms 0) = some 0 ∧
+      offsetFound (found three planCopied 0) = some 19 ∧
+      offsetFound (found three (bom ++ three) 0) = some 0 := by
   decide +kernel
 
-theorem sat_deleted_monday_keeps_tuesday :
-    Stands (note weekWithoutMonday) (gym 22 "Tue") ∧
-      (storedAt weekWithoutMonday 22).heading = some (b "Wed") ∧
-      offsetFound (locate (note weekWithoutMonday) (gym 22 "Tue")) = some 6 ∧
-      storedAt weekWithoutMonday 6 = gym 6 "Tue" := by
+theorem sat_changed_file_with_several_copies_aborts :
+    found three threeMoved 11 = .ambiguous ∧ found three threeMoved 21 = .ambiguous ∧
+      found three oneGymLeft 11 = .ambiguous ∧ found three oneGymLeft 21 = .ambiguous ∧
+      found three threeGyms 21 = .ambiguous ∧ found three planTwice 0 = .ambiguous ∧
+      found three (bom ++ three) 11 = .ambiguous ∧ found three planDone 0 = .notFound ∧
+      found three twoTasks 11 = .notFound := by
   decide +kernel
 
-theorem sat_checked_off_elsewhere_aborts :
-    storedAt week 22 = gym 22 "Tue" ∧ Stands (note tuesdayDone) (gym 22 "Tue") ∧
-      locate (note tuesdayDone) (gym 22 "Tue") = .notFound := by
+theorem sat_lands_on_the_clicked_copy :
+    (act three (storedAt three 21) .done).file = b "- [ ] Plan\n- [ ] Gym\n- [x] Gym\n" ∧
+      (act three (storedAt three 21) .done).verdict.isWritten = true ∧
+      (act threeMoved (storedAt three 0) .done).file =
+        b "# Week\n- [ ] Gym\n- [ ] Gym\n- [ ] Run\n- [x] Plan\n" ∧
+      (act threeMoved (storedAt three 0) .done).verdict.isWritten = true ∧
+      (entries three).map (storedIn parse 1 three) = [0, 11, 21].map (storedAt three) := by
   decide +kernel
 
-theorem sat_renamed_heading_searches_everywhere :
-    ¬ Stands (note tuesdayRenamed) (gym 22 "Tue") ∧
-      offsetFound (locate (note tuesdayRenamed) (gym 22 "Tue")) = some 27 ∧
-      (storedAt tuesdayRenamed 27).heading = some (b "Tuesday") := by
-  decide +kernel
-
-theorem sat_deleted_section_falls_back_to_another_heading :
-    ¬ Stands (note weekWithoutTuesday) (gym 22 "Tue") ∧
-      offsetFound (locate (note weekWithoutTuesday) (gym 22 "Tue")) = some 22 ∧
-      (storedAt weekWithoutTuesday 22).heading = some (b "Wed") := by
-  decide +kernel
-
-theorem sat_task_above_every_heading :
-    storedAt above 0 = ⟨0, b "- [ ] Gym", none⟩ ∧ Stands (note above) (storedAt above 0) ∧
-      offsetFound (locate (note above) (storedAt above 0)) = some 0 ∧
-      offsetFound (locate (note above) ⟨16, b "- [ ] Gym", none⟩) = some 0 ∧
-      locate (note week) ⟨0, b "- [ ] Gym", none⟩ = .notFound := by
-  decide +kernel
-
-theorem sat_two_headings_with_the_same_text :
-    (storedAt sameHeadings 16).heading = some (b "Mon") ∧
-      (storedAt sameHeadings 42).heading = some (b "Mon") ∧
-      offsetFound (locate (note sameHeadings) (gym 16 "Mon")) = some 16 ∧
-      offsetFound (locate (note sameHeadings) (gym 40 "Mon")) = some 42 := by
-  decide +kernel
-
-theorem sat_other_sections :
-    Stands (note week) (gym 22 "Tue") ∧ Stands (note weekWithExtraWork) (gym 22 "Tue") ∧
-      note week ≠ note weekWithExtraWork ∧
-      (note week).entries.filter (fun e => e.line == b "- [ ] Gym" && e.heading == some (b "Tue")) =
-        (note weekWithExtraWork).entries.filter (fun e =>
-          e.line == b "- [ ] Gym" && e.heading == some (b "Tue")) := by
-  decide +kernel
-
-theorem sat_scan_order :
-    (note week).entries.Perm (note week).entries.reverse ∧
-      (note week).entries ≠ (note week).entries.reverse :=
-  ⟨(List.reverse_perm _).symm, by decide +kernel⟩
-
-theorem sat_unique_line :
-    (note rent).entries.Nodup ∧ ∃ e ∈ (note rent).entries,
-      Counts (note rent) (storedAt rent 8) e ∧
-        ∀ o ∈ (note rent).entries, Counts (note rent) (storedAt rent 8) o → o = e := by
-  decide +kernel
-
-theorem offsets_past_the_end_and_inside_a_character :
-    (bodyOf rent).length = 86 ∧ (bodyOf rent)[85]? = some 169 ∧
-      ([0, 11, 85, 86, 100000].all (fun o =>
-        offsetFound (locate (note rent) { storedAt rent 8 with offset := o }) == some 8)) = true := by
-  decide +kernel
-
-theorem sat_headings_and_lines :
-    (note week).headings = [b "Mon", b "Tue", b "Wed"] ∧
-      (note week).entries.map (fun e => (e.offset, e.heading)) =
-        [(6, some (b "Mon")), (22, some (b "Tue")), (38, some (b "Wed"))] ∧
-      (note above).entries.map (·.heading) = [none, some (b "Mon")] ∧
-      (note rent).entries.map (·.line) =
+theorem sat_lines :
+    (entries three).map (·.offset) = [0, 11, 21] ∧ (entries rent).map (·.offset) = [8, 73] ∧
+      (entries rent).map (·.line) =
         [b "- [ ] Rent @sched(2026-12-01) @due(2026-12-03) @every(1m) !high", b "- [x] Call é"] := by
   decide +kernel
 
 theorem sat_first_of_two_valid_tokens :
-    (note twoDates).entries.map (fun e => (e.task.sched, e.task.due, e.task.rule, e.task.invalid)) =
+    (entries twoDates).map (fun e => (e.task.sched, e.task.due, e.task.rule, e.task.invalid)) =
         [(some (d 2026 12 1), some (d 2026 12 3), some (.after ⟨1, .week⟩), 1)] ∧
-      (note twoRepeats).entries.map (fun e => (e.task.rule, e.task.pastMax)) =
-        [(some (.every ⟨10, .year⟩), true)] ∧
-      (note wrapped).entries.map (·.task.sched) = [none] ∧
-      (note twoDates).entries.all (fun e =>
+      (entries wrapped).map (·.task.sched) = [none] ∧
+      (entries twoDates).all (fun e =>
         decide (e.source.tokens.Pairwise (fun x y => x.span.start < y.span.start))) = true := by
   decide +kernel
 
+theorem sat_priorities :
+    (entries priorities).map (·.task.prio) = [.low, .none_] ∧
+      (entries rent).map (·.task.prio) = [.high, .none_] ∧
+      (entries priorities).all (fun e => decide (e.source.priorities.Pairwise
+        (fun x y => x.1.start < y.1.start))) = true := by
+  decide +kernel
+
+theorem sat_repeat_flag :
+    (entries twoRepeats).map (fun e => (e.task.rule, e.task.pastMax)) =
+        [(some (.every ⟨10, .year⟩), true)] ∧
+      (entries lastYears).map (·.task.pastMax) = [false] ∧
+      (entries dueOverflow).map (·.task.pastMax) = [false] ∧
+      (entries (b "- [ ] a @every(100000y)\n- [ ] b @due(9999-12-31) @after(1d)\n")).map
+        (·.task.pastMax) = [false, true] := by
+  decide +kernel
+
 theorem sat_titles :
-    (note rent).entries.map (·.task.text) = [textKey (b "Rent"), textKey (b "Call é")] ∧
-      (note twoInvalid).entries.map (·.task.text) = [textKey (b "Tax now"), textKey (b "Next")] ∧
-      (note twoRepeats).entries.map (·.task.text) = [textKey (b "Audit #tax")] := by
+    (entries rent).map (·.task.text) = [textKey (b "Rent"), textKey (b "Call é")] ∧
+      (entries twoInvalid).map (·.task.text) = [textKey (b "Tax now"), textKey (b "Next")] ∧
+      (entries twoRepeats).map (·.task.text) = [textKey (b "Audit #tax")] := by
   decide +kernel
 
 def rentLine (line : String) : Bytes := bom ++ b "# Home\r\n" ++ b line ++ b "\r\n- [x] Call é"
@@ -181,13 +148,40 @@ theorem sat_removing_a_glued_token_would_make_a_tag :
         ⟨gluedTag, gluedTag, .aborted .unsafeEdit⟩ := by
   decide +kernel
 
+theorem sat_date_in_a_link_label_aborts :
+    (entries linkedDate).map (·.task.sched) = [some (d 2026 12 3)] ∧
+      (act linkedDate (storedAt linkedDate 0) .deferDay) =
+        ⟨linkedDate, linkedDate, .aborted .unsafeEdit⟩ ∧
+      (act linkedDate (storedAt linkedDate 0) .done).file =
+        b "- [x] [Call @sched(2026-12-03)](call.md) Ann\n" := by
+  decide +kernel
+
+theorem sat_removing_a_token_would_make_an_element :
+    (parse brokenHtml).marks = [] ∧ (parse (b "- [ ] Fix <a > tag\n")).marks = [⟨.html, [⟨10, 14⟩]⟩] ∧
+      (act brokenHtml (storedAt brokenHtml 0) .removeInvalid).verdict = .aborted .unsafeEdit := by
+  decide +kernel
+
+def deferred (file : Bytes) : Result := act file (storedAt file 0) .deferDay
+
+def codeClosed : Bytes := (deferred openCode).file ++ b "  b` now\n"
+
+def mathClosed : Bytes := (deferred openMath).file ++ b "  b$ now\n"
+
+theorem sat_undo_inside_code_or_math_aborts :
+    (deferred openCode).file = b "- [ ] run `a @sched(2026-12-08)\n" ∧
+      (parse openCode).marks = [] ∧ (parse codeClosed).marks = [⟨.code, [⟨10, 36⟩, ⟨11, 35⟩]⟩] ∧
+      (undo codeClosed (deferred openCode)).verdict = .aborted .unsafeEdit ∧
+      (parse mathClosed).marks = [⟨.math, [⟨11, 37⟩, ⟨12, 36⟩]⟩] ∧
+      (undo mathClosed (deferred openMath)).verdict = .aborted .unsafeEdit := by
+  decide +kernel
+
 theorem sat_fenced_line_is_passed_over :
-    (act fencedThenTask ⟨4, b "- [ ] Water", none⟩ .done).file =
+    (act fencedThenTask (storedAt fencedThenTask 20) .done).file =
       b "```\n- [ ] Water\n```\n- [x] Water\n" := by
   decide +kernel
 
 def table (known : List (Bytes × Parsed)) : Parser := fun text =>
-  (known.lookup text).getD ⟨[], [], []⟩
+  (known.lookup text).getD ⟨[], []⟩
 
 def dueAt23 : Token := ⟨⟨23, 39⟩, ⟨24, 27⟩, ⟨28, 38⟩⟩
 
@@ -198,63 +192,133 @@ def lazyParse : Parser := table
     (b "- [foo]: /url\n[ ] task @due(2026-01-01) @sched(2026-12-08)\n- [ ] other\n",
       lazyParsed 61 .open_ .open_ [dueAt23, ⟨⟨40, 58⟩, ⟨41, 46⟩, ⟨47, 57⟩⟩])]
 
+def lazyStored (offset : Nat) : Stored :=
+  ⟨⟨lazyCheckbox, (entriesOf lazyParse 1 lazyCheckbox).map (·.line)⟩, offset, lineAt lazyCheckbox offset⟩
+
 theorem sat_checkbox_in_column_zero :
-    (noteOf lazyParse 1 lazyCheckbox).entries.map (·.offset) = [14, 40] ∧
-      (run lazyParse 1 lazyCheckbox (.act ⟨40, b "- [ ] other", none⟩ today .done)).file =
+    (entriesOf lazyParse 1 lazyCheckbox).map (·.offset) = [14, 40] ∧
+      (run lazyParse 1 lazyCheckbox (.act (lazyStored 40) today .done)).file =
         b "- [foo]: /url\n[ ] task @due(2026-01-01)\n- [x] other\n" ∧
-      (run lazyParse 1 lazyCheckbox
-        (.act ⟨14, b "[ ] task @due(2026-01-01)", none⟩ today .deferDay)).file =
+      (run lazyParse 1 lazyCheckbox (.act (lazyStored 14) today .deferDay)).file =
         b "- [foo]: /url\n[ ] task @due(2026-01-01) @sched(2026-12-08)\n- [ ] other\n" := by
   decide +kernel
 
 def blindParse : Parser := fun text =>
   { parse text with tasks := (parse text).tasks.map (fun r => { r with tokens := [] }) }
 
+def lastDay : Bytes := b "- [ ] Audit @sched(9999-12-31)\n"
+
 theorem sat_every_act_verdict :
     (act three (storedAt three 0) .done).verdict.isWritten = true ∧
-      (act notUtf8 (storedAt notUtf8 0) .done).verdict = .aborted .notUtf8 ∧
-      (act fenced ⟨4, b "- [ ] Water", none⟩ .done).verdict = .aborted .notFound ∧
-      (act twice (gym 11 "Mon") .done).verdict = .aborted .ambiguous ∧
+      (act twoTasksNotUtf8 (storedAt twoTasks 0) .done).verdict = .aborted .notUtf8 ∧
+      (act fenced (storedAt fenced 4) .done).verdict = .aborted .notFound ∧
+      (act planDone (storedAt three 0) .done).verdict = .aborted .notFound ∧
+      (act oneGymLeft (storedAt three 11) .done).verdict = .aborted .ambiguous ∧
       (act gluedTag (storedAt gluedTag 0) .removeInvalid).verdict = .aborted .unsafeEdit ∧
       (run blindParse 1 three (.act (storedAt three 0) today .deferDay)).verdict =
         .aborted .unsafeEdit ∧
       (act rent (storedAt rent 73) .done).verdict = .refused .notOnAgenda ∧
       (act dueOverflow (storedAt dueOverflow 0) .done).verdict = .refused .repeatPastMax ∧
-      (act (b "- [ ] Audit @sched(9999-12-31)\n") ⟨0, b "- [ ] Audit @sched(9999-12-31)", none⟩
-        .deferDay).verdict = .refused .deferPastMax ∧
+      (act lastDay (storedAt lastDay 0) .deferDay).verdict = .refused .deferPastMax ∧
       (act three (storedAt three 0) .removeInvalid).verdict = .refused .noSuchToken := by
   decide +kernel
 
-theorem sat_bom : bomOf (bodyOf rent) = [] ∧ bomOf rent = bom := by
+theorem sat_bom :
+    bomOf (bodyOf rent) = [] ∧ bomOf rent = bom ∧
+      (run parse 1 rent (underBom (.act (storedAt (bodyOf rent) 8) today .cancel))).verdict.isWritten =
+        true := by
   decide +kernel
 
 def pendingOn (e : Entry) : Pending := ⟨7, e.task.loc, .done, today, e.task.text⟩
 
 theorem sat_pending_on_every_task :
-    (note three).entries.length = 3 ∧
-      (note three).entries.all (fun e => decide (AloneOnItsLine (note three).entries e) &&
+    (entries three).length = 3 ∧
+      (entries three).all (fun e => decide (AloneOnItsLine (entries three) e) &&
         (remapPending 1 (writtenOf (act three (storedAt three 0) .deferDay).verdict).edit
-          ((note (act three (storedAt three 0) .deferDay).file).entries.map (·.task))
+          ((entries (act three (storedAt three 0) .deferDay).file).map (·.task))
           (pendingOn e)).isSome) = true := by
   decide +kernel
 
+def queued (first : Result) (s : Stored) (a : Action) : Result := act first.file (follow s first) a
+
+theorem sat_queued_writes :
+    (let first := act three (storedAt three 0) .deferDay;
+      first.verdict.isWritten = true ∧
+        follow (storedAt three 21) first = storedAt first.file 40 ∧
+        (queued first (storedAt three 21) .done).file =
+          b "- [ ] Plan @sched(2026-12-08)\n- [ ] Gym\n- [x] Gym\n" ∧
+        (queued first (storedAt three 0) .done).file =
+          b "- [x] Plan @sched(2026-12-08)\n- [ ] Gym\n- [ ] Gym\n") ∧
+      (let elsewhere := act threeMoved (storedAt three 0) .deferDay;
+        elsewhere.verdict.isWritten = true ∧
+          follow (storedAt three 21) elsewhere = storedAt three 21 ∧
+          (queued elsewhere (storedAt three 21) .done).verdict = .aborted .ambiguous) := by
+  decide +kernel
+
+def otherNote : Task := ⟨⟨2, 0⟩, .open_, .none_, none, none, none, 0, false, textKey (b "Other")⟩
+
+def onOtherNote : Pending := ⟨1, ⟨2, 0⟩, .done, today, textKey (b "Other")⟩
+
 def agendaState (held : Bytes) (pending : List Pending) : State :=
-  ⟨tasksIn parse 1 (bodyOf held), today, pending, [(0, 1), (7, 1)], 8⟩
+  ⟨tasksOf parse 1 held ++ [otherNote], today, pending ++ [onOtherNote], [(0, 1), (1, 2), (7, 1)], 8⟩
 
-def ownPending (file : Bytes) : List Pending :=
-  (note file).entries.take 1 |>.map (fun e => ⟨0, e.task.loc, .deferDay, today, e.task.text⟩)
+def ownPending (a : Action) (file : Bytes) : List Pending :=
+  (entries file).take 1 |>.map (fun e => ⟨0, e.task.loc, a, today, e.task.text⟩)
 
-def stateOf (held : Bytes) : State :=
-  agendaState held (ownPending held ++ ((note held).entries.drop 1).map pendingOn)
+def stateOf (a : Action) (held : Bytes) : State :=
+  agendaState held (ownPending a held ++ ((entries held).drop 1).map pendingOn)
 
-theorem sat_agenda_follows_the_file :
-    isUtf8 three = true ∧ ticketPathOk (stateOf three).tickets 0 1 = true ∧
-      (stateOf three).disk.filter (fun t => t.loc.path == 1) = tasksIn parse 1 (bodyOf three) ∧
-      ((feed parse 1 three 0 (act three (storedAt three 0) .deferDay)).foldl specStep
-        (stateOf three)).pending.map (·.loc.offset) = [30, 40] ∧
-      threeWithLess ≠ three ∧
-      ((feed parse 1 threeWithLess 0 (act three (storedAt three 0) .deferDay)).foldl specStep
-        (stateOf threeWithLess)).pending = [] := by
+def stateOk (st : State) (id : Nat) (held : Bytes) : Prop :=
+  ticketPathOk st.tickets id 1 = true ∧ (∀ p ∈ st.pending, p.id = id → p.loc.path = 1) ∧
+    st.disk.filter (fun t => t.loc.path == 1) = tasksOf parse 1 held
+
+instance (st : State) (id : Nat) (held : Bytes) : Decidable (stateOk st id held) := by
+  unfold stateOk
+  infer_instance
+
+def fed (held : Bytes) (r : Result) (st : State) : State := (feed parse 1 held 0 r).foldl specStep st
+
+theorem sat_agenda_after_own_write :
+    stateOk (stateOf .deferDay three) 0 three ∧
+      (fed three (act three (storedAt three 0) .deferDay) (stateOf .deferDay three)).pending.map
+        (·.loc) = [⟨1, 30⟩, ⟨1, 40⟩, ⟨2, 0⟩] := by
+  decide +kernel
+
+theorem sat_agenda_after_outside_change :
+    stateOk (stateOf .deferDay three) 0 three ∧
+      (fed three (act threeMoved (storedAt three 0) .deferDay) (stateOf .deferDay three)).pending =
+        [onOtherNote] ∧
+      (fed three (act oneGymLeft (storedAt three 11) .done) (stateOf .done three)).pending =
+        [onOtherNote] ∧
+      (fed three (act oneGymLeft (storedAt three 11) .done) (stateOf .done three)).display.map
+        (·.status) = [.done, .open_, .open_] := by
+  decide +kernel
+
+theorem sat_agenda_after_a_failed_write :
+    stateOk (stateOf .removeInvalid gluedTag) 0 gluedTag ∧
+      (stateOf .removeInvalid gluedTag).display.map (·.invalid) = [0, 0] ∧
+      (fed gluedTag (act gluedTag (storedAt gluedTag 0) .removeInvalid)
+        (stateOf .removeInvalid gluedTag)).display.map (·.invalid) = [1, 0] := by
+  decide +kernel
+
+theorem sat_agenda_when_the_file_is_no_longer_utf8 :
+    stateOk (stateOf .done twoTasks) 0 twoTasks ∧
+      (stateOf .done twoTasks).display.map (·.status) = [.done, .done, .done] ∧
+      (act twoTasksNotUtf8 (storedAt twoTasks 0) .done).verdict = .aborted .notUtf8 ∧
+      (fed twoTasks (act twoTasksNotUtf8 (storedAt twoTasks 0) .done) (stateOf .done twoTasks)).pending =
+        [onOtherNote] ∧
+      OneTaskPerLine (entries twoTasksNotUtf8) := by
+  decide +kernel
+
+theorem sat_undo_reverts_the_row :
+    (let first := act three (storedAt three 0) .deferDay
+      let acted := specStep (initState (tasksOf parse 1 three) today) (.act ⟨1, 0⟩ .deferDay)
+      let done := fed three first acted
+      let undone := fed first.file (undo first.file first) done
+      acted.display.map (·.sched) = [some (d 2026 12 8), none, none] ∧
+        done.display.map (·.sched) = [some (d 2026 12 8), none, none] ∧ done.pending = [] ∧
+        (feed parse 1 first.file 0 (undo first.file first)).filterMap reported = [(0, true)] ∧
+        undone.display = tasksOf parse 1 three ∧ undone.pending = []) := by
   decide +kernel
 
 def rentDone : Result := act rent (storedAt rent 8) .done
@@ -275,7 +339,7 @@ theorem sat_undo_every_action :
 
 def gymLater : Bytes := b "- [x] Gym\n- [ ] Run\n- [ ] Gym\n"
 
-def gymDone : Result := act gymLater ⟨20, b "- [ ] Gym", none⟩ .done
+def gymDone : Result := act gymLater (storedAt gymLater 20) .done
 
 theorem sat_undo_with_changes_elsewhere :
     gymDone.file = b "- [x] Gym\n- [ ] Run\n- [x] Gym\n" ∧
@@ -285,6 +349,8 @@ theorem sat_undo_with_changes_elsewhere :
         b "- [x] Gym\n- [ ] Run\n- [ ] Gym\n# New\n" ∧
       (undo (bom ++ gymDone.file) gymDone).file = bom ++ gymLater := by
   decide +kernel
+
+def loneTick : Bytes := b "- [ ] a ` @due(bad)\n  b\n"
 
 theorem sat_every_undo_verdict :
     (undo gymDone.file gymDone).verdict.isWritten = true ∧
@@ -298,8 +364,7 @@ theorem sat_every_undo_verdict :
       (undo (b "- [x] Gym\n- [ ] Run\n- [x] Gym\n- [x] Gym\n") gymDone).verdict =
         .aborted .notFound ∧
       (undo (b "- [ ] a `\n  b `\n")
-        (act (b "- [ ] a ` @due(bad)\n  b\n") ⟨0, b "- [ ] a ` @due(bad)", none⟩
-          .removeInvalid)).verdict = .aborted .unsafeEdit := by
+        (act loneTick (storedAt loneTick 0) .removeInvalid)).verdict = .aborted .unsafeEdit := by
   decide +kernel
 
 theorem sat_undo_after_a_later_action_aborts :
@@ -318,25 +383,43 @@ theorem sat_later_action_elsewhere_keeps_undo :
         (undo second.file first).file = b "- [ ] Plan @sched(2026-12-08)\n- [ ] Gym\n- [ ] Gym\n") := by
   decide +kernel
 
-def livenessHolds (parser : Parser) (file : Bytes) (offset : Nat) (a : Action) : Bool :=
+theorem sat_undo_known_limit :
+    (let first := act (b "- [ ] Gym\n- [ ] Gym\n") (storedAt (b "- [ ] Gym\n- [ ] Gym\n") 0) .done;
+      first.file = b "- [x] Gym\n- [ ] Gym\n" ∧
+        (undo (b "- [x] Gym\n") first).file = b "- [ ] Gym\n") := by
+  decide +kernel
+
+theorem corrupt_receipt_cannot_make_a_bom :
+    (entriesOf alwaysOneTask 1 almostBom).map (·.task) = [bomReceipt.task] ∧
+      splice almostBom bomReceipt.back = bom ++ b "[ ] x\n" ∧ isUtf8 almostBom = true ∧
+      run alwaysOneTask 1 almostBom (.undo bomReceipt) =
+        ⟨almostBom, almostBom, .aborted .unsafeEdit⟩ ∧
+      run alwaysOneTask 1 (bom ++ almostBom) (.undo bomReceipt) =
+        ⟨bom ++ almostBom, bom ++ almostBom, .aborted .unsafeEdit⟩ := by
+  decide +kernel
+
+def livenessHolds (parser : Parser) (held file : Bytes) (offset : Nat) (a : Action) : Bool :=
   let text := bodyOf file
-  let n := noteOf parser 1 text
-  n.entries.any (fun e =>
-    isUtf8 file && e.offset == offset &&
-      locate n ⟨e.offset, e.line, e.heading⟩ == .found e && taskOk text e.source &&
+  let now := entriesOf parser 1 text
+  (entriesOf parser 1 (bodyOf held)).any (fun clicked => clicked.offset == offset &&
+    now.any (fun e => isUtf8 file &&
+      decide (IsStoredTask file now (storedIn parser 1 held clicked) e) && taskOk text e.source &&
       decide (InRange today) && decide (deferInRange a) && (outcomes e today a).any (fun new =>
         (permitted text e.source e.task new a).any (fun edits =>
           editStandsAlone text (parser text) e.source edits &&
-            decide (SeesOnlyTheEdit parser text e.source e.task a edits))))
+            decide (SeesOnlyTheEdit parser text e.source e.task a edits)))))
 
 theorem sat_parser_sees_only_the_edit :
     ([(three, 0, Action.done), (rent, 8, .done), (rent, 8, .cancel), (rent, 8, .deferDay),
       (three, 0, .defer (d 2026 12 20)), (unclosed, 0, .deferDay), (splitLink, 0, .deferDay),
       (twoInvalid, 0, .removeInvalid), (twoRepeats, 0, .removeRepeat), (twoDates, 0, .done),
-      (lastYears, 0, .done)].all (fun x => livenessHolds parse x.1 x.2.1 x.2.2)) = true ∧
-      livenessHolds lazyParse lazyCheckbox 40 .done = true ∧
-      livenessHolds lazyParse lazyCheckbox 14 .deferDay = true ∧
-      livenessHolds parse gluedTag 0 .removeInvalid = false := by
+      (lastYears, 0, .done), (three, 21, .done), (linkedDate, 0, .done)].all (fun x =>
+        livenessHolds parse x.1 x.1 x.2.1 x.2.2)) = true ∧
+      livenessHolds parse three threeMoved 0 .deferDay = true ∧
+      livenessHolds lazyParse lazyCheckbox lazyCheckbox 40 .done = true ∧
+      livenessHolds lazyParse lazyCheckbox lazyCheckbox 14 .deferDay = true ∧
+      livenessHolds parse gluedTag gluedTag 0 .removeInvalid = false ∧
+      livenessHolds parse linkedDate linkedDate 0 .deferDay = false := by
   decide +kernel
 
 def borrowed : Bytes := b "- [ ] A\n- [ ] @due(!highxxxxxxxx)\n"
@@ -347,7 +430,7 @@ def borrowedB : TaskSyntax := ⟨⟨10, 13⟩, .open_, [⟨⟨14, 33⟩, ⟨15, 
 
 theorem sat_borrowed_priority_is_excluded :
     taskOk borrowed borrowedB = true ∧
-      editStandsAlone borrowed ⟨[borrowedA, borrowedB], [], []⟩ borrowedB
+      editStandsAlone borrowed ⟨[borrowedA, borrowedB], []⟩ borrowedB
         [⟨⟨13, 33⟩, []⟩] = false := by
   decide +kernel
 
