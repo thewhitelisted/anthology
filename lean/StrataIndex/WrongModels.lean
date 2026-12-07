@@ -1,8 +1,9 @@
 import StrataIndex.Witnesses
+import StrataIndex.Lemmas
 
 namespace StrataIndex.Examples
 
-open StrataWatch (Path Meta)
+open StrataWatch (Path Meta find)
 
 def sqliteToday : Config := { linkChoice := .firstListed, relink := .unresolvedOnly }
 
@@ -201,10 +202,37 @@ theorem wrong_inode_only_breaks_replacement_inherits : ¬ ReplacementInherits { 
   revert this
   decide +kernel
 
-theorem wrong_inheriting_from_a_moved_file_breaks_never_indexed :
-    ¬ NeverIndexedIsNameOnly { carry := .evenIfMoved } := by
+theorem wrong_emptying_a_safe_saved_note_breaks_replacement_inherits :
+    ¬ ReplacementInherits { takeOver := .alwaysCareful } := by
   intro h
-  have := h toy [scan readAB 10] (scan movedOntoA 20) [a] 2 ⟨[a], some oneTask, true, []⟩ toyLaws
+  have := h toy tempSeen tempOverA [a] 1 5 oneTask (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_inheriting_from_a_moved_file_breaks_never_indexed :
+    ¬ NeverIndexedIsNameOnly { takeOver := .evenIfOldRemains } := by
+  intro h
+  have := h toy [scan readA 10] (scan oldBesideNew 20) [a] 7 ⟨[a], some oneTask, true, []⟩ toyLaws
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_online_only_file_moved_over_a_note_breaks_never_indexed :
+    ¬ NeverIndexedIsNameOnly { takeOver := .evenIfNewWasHere } := by
+  intro h
+  have := h toy [scan readAB 10] movedOverNote [a] 2 ⟨[a], some oneTask, true, []⟩ toyLaws
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_keeping_borrowed_content_after_eviction_breaks_never_indexed :
+    ¬ NeverIndexedIsNameOnly { evictedKeepsBorrowed := true } := by
+  intro h
+  have := h toy (tempSeen ++ [tempOverA]) tempEvicted [a] 5 ⟨[a], some oneTask, true, []⟩ toyLaws
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
   revert this
@@ -213,7 +241,7 @@ theorem wrong_inheriting_from_a_moved_file_breaks_never_indexed :
 theorem wrong_unreadable_is_deleted_breaks_unreadable_is_kept :
     ¬ UnreadableIsKept { unreadableIsGone := true } := by
   intro h
-  have := (h toy [scan inFolder 10] ⟨.batch [] [] [[d]], [], 20⟩ [d, c] (file 4 1 oneTask).stat toyLaws
+  have := (h toy [scan inFolder 10] lockedBatch [d, c] (file 4 1 oneTask).stat toyLaws
     (by decide +kernel) (by decide +kernel)).1
   revert this
   decide +kernel
@@ -226,14 +254,6 @@ theorem wrong_unreachable_is_deleted_breaks_unreadable_is_kept :
   revert this
   decide +kernel
 
-theorem wrong_locked_at_launch_is_deleted_breaks_unreadable_is_kept :
-    ¬ UnreadableIsKept { startupKeeps := false } := by
-  intro h
-  have := (h toy [scan inFolder 10] lockedScan [d, c] (file 4 1 oneTask).stat toyLaws
-    (by decide +kernel) (by decide +kernel)).1
-  revert this
-  decide +kernel
-
 theorem wrong_online_only_rules_lapse_breaks_rules_outlive_their_file :
     ¬ RulesOutliveTheirFile { rulesLastKnown := false } := by
   intro h
@@ -242,13 +262,20 @@ theorem wrong_online_only_rules_lapse_breaks_rules_outlive_their_file :
   revert this
   decide +kernel
 
+theorem wrong_skipping_ignored_rule_files_breaks_skipped_rules :
+    ¬ SkippedRulesChangeNothing (rulesFrom { ruleSkip := .ignoredFile }) := by
+  intro h
+  have := h toy (ruleOf ignoresRuleFiles) (stats ignoresRuleFiles) [d, c] toyLaws
+  revert this
+  decide +kernel
+
 theorem wrong_updating_one_link_breaks_own_write_reaches_links :
     ¬ OwnWriteReachesLinks { ownLinks := false } := by
   intro h
-  have := h toy [scan linked1 10] bothChanged wroteA [] 14 (file 7 12 twoTasks).stat [b]
+  have := (h toy [scan linked1 10] bothChanged wroteA linked2 14 (file 7 12 twoTasks).stat [b]
     ⟨[b], some twoTasks, true, []⟩ toyLaws (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)).2
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)
   revert this
   decide +kernel
 
@@ -271,6 +298,18 @@ theorem wrong_rereading_everything_breaks_reads_only_needed : ¬ ReadsOnlyNeeded
   revert hu
   decide +kernel
 
+theorem wrong_reading_rules_in_ignored_folders_breaks_reads_only_needed :
+    ¬ ReadsOnlyNeeded { ruleSkip := .nothing } := by
+  intro h
+  obtain ⟨m, hm, hk, _⟩ := (h toy [] (scan ignoredTree 10) toyLaws).2.2.1 [d, gi] (by decide +kernel)
+  have hs : StrataWatch.find (stepWith { ruleSkip := .nothing } toy
+      (run { ruleSkip := .nothing } toy []) (scan ignoredTree 10)).index.table [d, gi] =
+      some (file 9 1 a).stat := by decide +kernel
+  rw [hs] at hm
+  cases hm
+  revert hk
+  decide +kernel
+
 theorem wrong_reading_evicted_files_breaks_never_reads_online_only :
     ¬ NeverReadsOnlineOnly { readsOnlineOnly := true } := by
   intro h
@@ -291,8 +330,7 @@ theorem wrong_rewriting_touched_files_breaks_writes_only_needed :
 theorem wrong_relinking_everything_breaks_one_file_update : ¬ OneFileUpdate { relink := .everything } := by
   intro h
   have hw := (h toy [scan vault 10] saveB [b] toyLaws (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel)).2.1
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)).2.1
   have hl : (stepWith { relink := .everything } toy
       (run { relink := .everything } toy [scan vault 10]) saveB).writes.length = 3 := by
     decide +kernel
@@ -300,7 +338,7 @@ theorem wrong_relinking_everything_breaks_one_file_update : ¬ OneFileUpdate { r
 
 theorem wrong_rereading_everything_breaks_quiet_startup : ¬ QuietStartup { skip := .never } := by
   intro h
-  have := (h toy [scan readA 10] (stats readA) readA 20 toyLaws (by decide +kernel) (by decide +kernel)
+  have := (h toy [scan readA 10] (stats readA) readA 20 toyLaws (by decide +kernel)
     (by decide +kernel)).1
   revert this
   decide +kernel
@@ -308,96 +346,218 @@ theorem wrong_rereading_everything_breaks_quiet_startup : ¬ QuietStartup { skip
 theorem wrong_feeding_every_touched_file_breaks_agenda_changes_exact :
     ¬ AgendaChangesExact { feed := .touched } := by
   intro h
-  have := (((h toy [scan readA 10] (event (.changed [a] .file) touchedA 20) toyLaws).2.1 [a]
-    (tasksOf toy [a] (some oneTask))).1 (by decide +kernel)).1
+  have := h toy [scan readA 10] (event (.changed [a] .file) touchedA 20) [a] toyLaws
+  revert this
+  decide +kernel
+
+theorem wrong_taking_the_base_as_held_breaks_agenda_changes_exact :
+    ¬ AgendaChangesExact { baseIsHeld := true } := by
+  intro h
+  have := h toy [scan heldA 10] absorbed [a] toyLaws
+  revert this
+  decide +kernel
+
+theorem wrong_not_refreshing_after_an_abort_breaks_agenda_changes_exact :
+    ¬ AgendaChangesExact { stoppedIsSilent := true } := by
+  intro h
+  have := h toy [scan heldA 10] (stoppedOn shiftedA shifted) [a] toyLaws
   revert this
   decide +kernel
 
 theorem wrong_forgetting_removed_files_breaks_agenda_follows_index :
     ¬ AgendaFollowsIndex { feed := .presentOnly } := by
   intro h
-  have := h toy [scan readA 10] [.step (event (.removed [a] .file) [] 20)] today toyLaws
-    (by decide +kernel) (by decide +kernel)
+  have := (h toy [scan readA 10] [.step (event (.removed [a] .file) [] 20)] today toyLaws
+    (by decide +kernel) (by decide +kernel)).1
   revert this
   decide +kernel
 
-theorem wrong_write_back_as_external_breaks_pending_actions_survive :
-    ¬ PendingActionsSurvive { ownIsExternal := true } := by
+theorem wrong_write_back_as_external_breaks_pending_actions_exact :
+    ¬ PendingActionsExact { ownIsExternal := true } := by
   intro h
-  have := ((h toy [scan editedA 20, event (.changed [a] .file) tickA 21] saveA threePending [a] toyLaws
-    (by decide +kernel)).2 ⟨1, secondTask, .done, today, 2⟩ (by decide +kernel) (by decide +kernel)
-    (by intro b hb; cases hb; decide +kernel)).2 ⟨[a], twoTasks, 0, oneByte⟩
-    ⟨1, secondTask, .done, today, 2⟩ (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel)
+  have := (h toy [scan heldAndB 10] saveA fourPending [a] toyLaws (by decide +kernel)).2
+    ⟨[a], 0, twinsAndC, twinsLater, some ⟨19, 0, 15⟩⟩ (by decide +kernel) (by decide +kernel)
   revert this
   decide +kernel
+
+theorem wrong_taking_the_base_as_held_breaks_pending_actions_exact :
+    ¬ PendingActionsExact { baseIsHeld := true } := by
+  intro h
+  have := (h toy [scan heldA 10] absorbed cThenB [a] toyLaws (by decide +kernel)).2
+    ⟨[a], 0, shifted, shiftedCDone, some ⟨83, 1, 1⟩⟩ (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_not_refreshing_after_an_abort_breaks_pending_actions_exact :
+    ¬ PendingActionsExact { stoppedIsSilent := true } := by
+  intro h
+  have := (h toy [scan heldA 10] { stoppedOn brokenA notText with view := [] } cThenB [a] toyLaws (by decide +kernel)).2
+    ⟨[a], 0, notText, notText, none⟩ (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+def told (W : Watcher) (cfg : Config) (hs : List Handled) (earlier : List Step := []) : Prop :=
+  Delivered W toy (run cfg toy earlier).watch (happenings hs)
+    (stepsOf W toy (run cfg toy earlier).watch hs)
+
+instance (W : Watcher) (cfg : Config) (hs : List Handled) (earlier : List Step) :
+    Decidable (told W cfg hs earlier) := inferInstanceAs (Decidable (Delivered _ _ _ _ _))
 
 theorem wrong_following_the_disk_breaks_mirrors_watcher :
-    ¬ MirrorsWatcher { followsDisk := true } StrataWatch.normalise := by
+    ¬ MirrorsWatcher { followsDisk := true } {} := by
   intro h
-  have := (h toy [] leftoverRow [a] (by decide +kernel)).2 (by decide +kernel)
+  have := (h toy [] _ (happenings leftoverRow) [a] (by decide +kernel :
+    told {} { followsDisk := true } leftoverRow)).2.1
   revert this
   decide +kernel
 
 theorem wrong_following_the_disk_at_launch_breaks_mirrors_watcher :
-    ¬ MirrorsWatcher { followsDisk := true } StrataWatch.normalise := by
+    ¬ MirrorsWatcher { followsDisk := true } {} := by
   intro h
-  have := (h toy [] leftoverAtLaunch [a] (by decide +kernel)).2 (by decide +kernel)
+  have := (h toy [] _ (happenings leftoverAtLaunch) [a] (by decide +kernel :
+    told {} { followsDisk := true } leftoverAtLaunch)).2.1
   revert this
   decide +kernel
 
 theorem wrong_online_only_is_deleted_breaks_mirrors_watcher :
-    ¬ MirrorsWatcher { onlineOnlyIsGone := true } StrataWatch.normalise := by
+    ¬ MirrorsWatcher { onlineOnlyIsGone := true } {} := by
   intro h
-  have := (h toy [] [started evictedA evictedA 10] [a] (by decide +kernel)).2 (by decide +kernel)
-  revert this
-  decide +kernel
-
-theorem wrong_keeping_locked_files_forever_breaks_mirrors_watcher :
-    ¬ MirrorsWatcher { keptForever := true } StrataWatch.normalise := by
-  intro h
-  have := (h toy [scan inFolder 10] lockedAtLaunch [d, c] (by decide +kernel)).2 (by decide +kernel)
+  have := (h toy [] _ (happenings [started evictedA evictedA 10]) [a] (by decide +kernel :
+    told {} { onlineOnlyIsGone := true } [started evictedA evictedA 10])).2.1
   revert this
   decide +kernel
 
 theorem wrong_unreadable_never_clears_breaks_mirrors_watcher :
-    ¬ MirrorsWatcher { unreadableSticks := true } StrataWatch.normalise := by
+    ¬ MirrorsWatcher { unreadableSticks := true } {} := by
   intro h
-  have := (h toy [] lockedWhileRunning [d, c] (by decide +kernel)).1
+  have := (h toy [] _ (happenings lockedWhileRunning) [d, c] (by decide +kernel :
+    told {} { unreadableSticks := true } lockedWhileRunning)).1
   revert this
   decide +kernel
 
-theorem wrong_unreported_eviction_breaks_mirrors_watcher :
-    ¬ MirrorsWatcher correct (StrataWatch.normaliseWith { ctimeCounts := false }) := by
+theorem wrong_forgetting_folders_breaks_mirrors_watcher :
+    ¬ MirrorsWatcher { dropsFolders := true } {} := by
   intro h
-  have := (h toy [] [started readA readA 10, settled evictedA [[a]] evictedA 20] [a]
-    (by decide +kernel)).2 (by decide +kernel)
+  have := (h toy [] _ (happenings [started inFolder inFolder 10]) [d] (by decide +kernel :
+    told {} { dropsFolders := true } [started inFolder inFolder 10])).2.2
   revert this
   decide +kernel
 
-theorem wrong_remembering_vanished_files_breaks_table_catches_up :
-    ¬ TableCatchesUp (StrataWatch.normaliseWith { dropVanished := false }) := by
+def ignoresCtime : Watcher := { normalise := StrataWatch.normaliseWith { ctimeCounts := false } }
+
+theorem wrong_unreported_eviction_breaks_mirrors_watcher : ¬ MirrorsWatcher correct ignoresCtime := by
   intro h
-  have := (h toy ⟨stats readA, []⟩ (seen [] [[a]]) (by decide +kernel) (by decide +kernel)
-    (no_locate_is_sound _ _ _ _ _) (by decide +kernel)).2.2 (by decide +kernel)
+  have := (h toy [] _ (happenings [started readA readA 10, settled evictedA [[a]] evictedA 20]) [a]
+    (by decide +kernel :
+      told ignoresCtime correct [started readA readA 10, settled evictedA [[a]] evictedA 20])).2.1
+  revert this
+  decide +kernel
+
+def keepsVanished : Watcher := { normalise := StrataWatch.normaliseWith { dropVanished := false } }
+
+theorem wrong_remembering_vanished_files_breaks_table_catches_up : ¬ TableCatchesUp keepsVanished := by
+  intro h
+  have := (h toy ⟨stats readA, []⟩ (seen [] [[a]]) [a] (possible (by decide +kernel))
+    (by decide +kernel)).2.2 (by decide +kernel)
+  revert this
+  decide +kernel
+
+def watcherToday : Watcher := { asKnown := asKnownInPlace }
+
+theorem wrong_watcher_today_breaks_moves_unlistable : ¬ MovesUnlistable watcherToday := by
+  intro h
+  have := h toy knownFolder (.settled (movedLocked [[d], [e]])) (movedLocked [[d], [e]]) [d] [e] [c]
+    (file 4 1 oneTask).stat rfl (possible (by decide +kernel)) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+def startsEmpty : Watcher := { startsFromSaved := false }
+
+theorem wrong_starting_from_an_empty_table_breaks_moves_unlistable : ¬ MovesUnlistable startsEmpty := by
+  intro h
+  have := h toy knownFolder (.started (movedLocked [])) (movedLocked []) [d] [e] [c]
+    (file 4 1 oneTask).stat rfl (possible (by decide +kernel)) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_watcher_today_breaks_stays_sound : ¬ StaysSound watcherToday := by
+  intro h
+  have := (h toy ⟨stats twoDeep, []⟩ (.settled (seen insideOut [[d], [l]] [[d], [l]]))
+    (seen insideOut [[d], [l]] [[d], [l]]) rfl (possible (by decide +kernel)) (by decide +kernel)).2
+  revert this
+  decide +kernel
+
+def newLockedD : Disk := [([e], folder 3), ([e, c], file 4 1 oneTask), ([d], folder 9)]
+
+theorem wrong_watcher_today_breaks_invents_nothing : ¬ InventsNothing watcherToday := by
+  intro h
+  obtain ⟨o, r, t, hu, hs, hp, hf⟩ := h toy knownFolder (.settled (seen newLockedD [[d], [e]] [[d]]))
+    (seen newLockedD [[d], [e]] [[d]]) [d, c] (file 4 1 oneTask).stat rfl (possible (by decide +kernel))
+    (by decide +kernel) (by intro y _; decide +kernel) (by decide +kernel)
+  have hr : r = [d] := by
+    simp only [unlistable, seen, Bool.and_eq_true, List.contains_iff_mem, List.mem_singleton] at hu
+    exact hu.1
+  subst hr
+  have ho : o ∉ StrataWatch.keys knownFolder.table ∧ o ≠ [d] := by
+    refine ⟨fun hk => ?_, fun hd => ?_⟩
+    · have : ∀ k ∈ StrataWatch.keys knownFolder.table,
+          sameFolder knownFolder.table (seen newLockedD [[d], [e]] [[d]]) k [d] = false := by
+        decide +kernel
+      rw [this o hk] at hs
+      cases hs
+    · subst hd
+      revert hs
+      decide +kernel
+  have hsome : find (seen newLockedD [[d], [e]] [[d]]).disk [d] = some (folder 9).stat := by
+    decide +kernel
+  unfold sameFolder folderMoved folderIs at hs
+  rw [hsome, StrataWatch.find_none_iff.2 ho.1] at hs
+  dsimp only at hs
+  simp only [Option.any_none, Bool.false_or, Bool.and_eq_true, beq_iff_eq] at hs
+  exact ho.2 hs.1.1
+
+theorem wrong_watcher_today_breaks_moved_folder_keeps_notes :
+    ¬ MovedFolderKeepsNotes correct watcherToday := by
+  intro h
+  have := (h toy [] (stepsOf watcherToday toy start onlyStart) (happenings onlyStart)
+    ⟨.batch [⟨.renamed [d] [e] .dir false, some (folder 3).stat⟩, ⟨.removed [d, c] .file, none⟩] []
+      [[e]], onlyE, 20⟩
+    (.settled (movedLocked [[d], [e]])) (movedLocked [[d], [e]]) [d] [e] [c]
+    (file 4 1 oneTask).stat oneTask toyLaws (by decide +kernel) (by decide +kernel) rfl
+    (possible (by decide +kernel)) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)).1
+  revert this
+  decide +kernel
+
+theorem wrong_starting_from_an_empty_table_breaks_moved_folder_keeps_notes :
+    ¬ MovedFolderKeepsNotes correct startsEmpty := by
+  intro h
+  have := (h toy [scan inFolder 10] [] [] ⟨.startup [([e], (folder 3).stat)] [[e]], onlyE, 20⟩
+    (.started (movedLocked [])) (movedLocked []) [d] [e] [c] (file 4 1 oneTask).stat oneTask toyLaws
+    (by decide +kernel) (by decide +kernel) rfl (possible (by decide +kernel)) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)).1
   revert this
   decide +kernel
 
 theorem wrong_following_the_disk_breaks_index_follows_vault :
-    ¬ IndexFollowsVault { followsDisk := true } StrataWatch.normalise := by
+    ¬ IndexFollowsVault { followsDisk := true } {} := by
   intro h
-  have := h toy [] [scan readA 10, late [.removed [a] .file] [] recreatedA 20] leftoverRow (tick [] 40)
-    toyLaws (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  have := h toy [] [scan readA 10, late [.removed [a] .file] [] recreatedA 20] (tick [] 40)
+    (happenings leftoverRow) toyLaws (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) [a]
   revert this
   decide +kernel
 
 theorem wrong_updating_one_link_breaks_index_follows_vault :
-    ¬ IndexFollowsVault { ownLinks := false } StrataWatch.normalise := by
+    ¬ IndexFollowsVault { ownLinks := false } {} := by
   intro h
-  have := h toy [] linkedBefore linkedWrite (tick linked2 20) toyLaws (by decide +kernel)
+  have := h toy [] linkedBefore (tick linked2 20) (happenings linkedWrite) toyLaws (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel) (by decide +kernel) [b]
+    (by decide +kernel) (by decide +kernel) [b]
   revert this
   decide +kernel
 
