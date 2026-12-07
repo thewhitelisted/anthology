@@ -526,3 +526,27 @@ impl Inline {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Block, BlockKind, BlockNode, Span};
+
+    #[test]
+    fn block_node_and_is_empty_reflect_arena() {
+        let empty = Block::from_nodes(Vec::new());
+        assert!(empty.is_empty());
+        assert!(empty.node(0).is_none());
+
+        let single = Block::from_single(BlockNode {
+            span: Span::new(0, 1),
+            kind: BlockKind::Paragraph,
+            parent: None,
+            first_child: None,
+            next_sibling: None,
+            inlines: Vec::new(),
+        });
+        assert!(!single.is_empty());
+        assert_eq!(single.node(0).map(|n| n.span), Some(Span::new(0, 1)));
+        assert!(single.node(1).is_none());
+    }
+}

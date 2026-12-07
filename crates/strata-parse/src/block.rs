@@ -680,4 +680,13 @@ mod tests {
             assert_eq!(atx, [range], "{line:?}");
         }
     }
+
+    #[test]
+    fn thematic_break_after_earlier_failure_at_nonzero_offset_is_still_recognized() {
+        let (_, events) = step(&State::default(), "> - - > - - -");
+        assert!(
+            events.contains(&super::Event::Rule(8)),
+            "expected Rule(8), got {events:?}"
+        );
+    }
 }
