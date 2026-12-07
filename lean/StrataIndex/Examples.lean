@@ -293,7 +293,6 @@ def keptMtimeA : Disk := [([a], file 1 1 twoTasks 12)]
 def touchedA : Disk := [([a], file 1 1 oneTask 12)]
 def evictedA : Disk := [([a], evicted 1 1 twoTasks)]
 def evictedB : Disk := [([b], evicted 1 1 twoTasks 13)]
-def evictedC : Disk := [([c], evicted 1 1 twoTasks 14)]
 def evictedX : Disk := [([x], evicted 1 1 twoTasks 13)]
 def downloadedA : Disk := [([a], file 1 1 twoTasks 15)]
 
@@ -414,8 +413,6 @@ def twoDeep : Disk :=
   [([d], folder 3), ([d, b], file 6 1 plain), ([d, l], folder 5), ([d, l, c], file 4 1 oneTask)]
 
 def savedB : Disk := vault.map (fun y => if y.1 = [b] then ([b], file 2 12 oneTask) else y)
-
-def oneByte : StrataAgenda.Edit := ⟨3, 1, 1⟩
 
 def heldA : Disk := [([a], file 1 1 twinsAndC)]
 def shiftedA : Disk := [([a], file 1 12 shifted)]

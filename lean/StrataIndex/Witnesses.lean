@@ -264,7 +264,6 @@ theorem sat_quiet_startup :
 def today : Strata.Date := ⟨2026, 12, 7⟩
 def rowA (offset : Nat) : StrataAgenda.Loc := ⟨toyPathId [a], offset⟩
 
-def deferredA : Disk := [([a], file 2 22 twinsLater)]
 def heldAndB : Disk := [([a], file 1 1 twinsAndC), ([b], file 3 1 oneTask)]
 def deferredAndB : Disk := [([a], file 2 22 twinsLater), ([b], file 3 1 oneTask)]
 
