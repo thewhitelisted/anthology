@@ -16,6 +16,7 @@ use crate::registry::overlap::path_key;
 use crate::registry::system::{SystemVolume, Volume as _};
 
 const AT_SYMLINK_NOFOLLOW_ANY: u32 = 0x0800;
+const SF_DATALESS: u32 = 0x4000_0000;
 const DIR_FLAGS: i32 = libc::O_EVTONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW_ANY;
 const VOLFS_FLAGS: i32 = libc::O_EVTONLY | libc::O_SYMLINK | libc::O_NONBLOCK | libc::O_CLOEXEC;
 
@@ -175,6 +176,7 @@ fn meta_of(stat: &Stat) -> Option<Meta> {
         size: u64::try_from(stat.st_size).ok()?,
         mtime_ns: nanos(stat.st_mtime, stat.st_mtime_nsec),
         ctime_ns: nanos(stat.st_ctime, stat.st_ctime_nsec),
+        online_only: stat.st_flags & SF_DATALESS != 0,
     })
 }
 
@@ -314,5 +316,50 @@ impl DiskView {
 
     pub fn relative(&self, absolute: &Path) -> Option<PathBuf> {
         self.host.relative(absolute)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DATALESS: u32 = 0x4000_0000;
+    const NEIGHBOURS: u32 = 0xa000_0000;
+
+    #[test]
+    fn an_entry_is_online_only_exactly_when_its_stat_has_the_dataless_flag() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let note = dir.path().join("a.md");
+        let link = dir.path().join("link.md");
+        fs::write(&note, "one").expect("note");
+        std::os::unix::fs::symlink("a.md", &link).expect("symlink");
+        for (path, kind) in [
+            (note.as_path(), Kind::File),
+            (dir.path(), Kind::Dir),
+            (link.as_path(), Kind::Symlink),
+        ] {
+            let mut stat = statat(CWD, path, AtFlags::SYMLINK_NOFOLLOW).expect("lstat");
+            stat.st_flags = 0;
+            let local = meta_of(&stat).expect("a supported kind");
+            assert_eq!((local.kind, local.online_only), (kind, false));
+            for (flags, online_only) in [
+                (DATALESS, true),
+                (DATALESS | libc::UF_HIDDEN | libc::UF_COMPRESSED, true),
+                (u32::MAX, true),
+                (libc::UF_HIDDEN | libc::UF_COMPRESSED, false),
+                (NEIGHBOURS, false),
+                (!DATALESS, false),
+            ] {
+                stat.st_flags = flags;
+                assert_eq!(
+                    meta_of(&stat),
+                    Some(Meta {
+                        online_only,
+                        ..local
+                    }),
+                    "{kind:?} with flags {flags:#x}"
+                );
+            }
+        }
     }
 }
