@@ -14,7 +14,9 @@ abbrev RunFn := Parser → Nat → Bytes → Request → Result
 
 abbrev FollowFn := Parser → Nat → Stored → Result → Option Stored
 
-abbrev KeepFn := Parser → Nat → Request → Result → Request → Option Request
+abbrev KeepFn := Parser → Nat → Queued → Result → Queued → Option Queued
+
+abbrev StepFn := Parser → Nat → Session → Event → Session
 
 abbrev SessionFn := Parser → Nat → Bytes → Date → List Event → Session
 
@@ -239,7 +241,7 @@ def carried (offset oldLen newLen : Nat) (x : Facts) : Facts :=
 def faithful (parse : Parser) (path : Nat) (text : Bytes) (e : Entry) (new : Task)
     (edits : List Splice) : Bool :=
   let next := splice text edits
-  isUtf8 next && decide (bomOf next = bomOf text) &&
+  isUtf8 next && decide (bomOf next = bomOf text) && decide (new.text = e.task.text) &&
     decide (marksIn next (parse next) = marksIn text (parse text)) &&
     decide ((entriesOf parse path next).map (·.toFacts) =
       (entriesOf parse path text).map (fun x =>
@@ -326,15 +328,6 @@ def QueuedWritesFollowTheirTask (w : RunFn) (f : FollowFn) : Prop :=
         f parse path s r = some ⟨⟨r.file, linesOf (bodyOf r.file)⟩, y.2.offset, y.2.line⟩) ∧
       ((∀ e ∈ entries, ¬ IsStoredTask file entries s e) → f parse path s r = none)
 
-def FailureDropsOnlyTheSameTask (k : KeepFn) : Prop :=
-  ∀ (parse : Parser) (path : Nat) (first : Request) (r : Result),
-    (∀ rc, k parse path first r (.undo rc) = some (.undo rc)) ∧
-    (r.verdict.isWritten = false → ∀ (s : Stored) (today : Date) (a : Action),
-      k parse path first r (.act s today a) =
-        if first.stored = some s then none else some (.act s today a))
-
-def lineNumber (file : Bytes) (offset : Nat) : Nat := ((bodyOf file).take offset).countP isEol
-
 def acrossOutsideEdits (seen : Bytes) (n : Nat) (now : Bytes) : Option Nat :=
   if now = seen then some n
   else
@@ -342,63 +335,154 @@ def acrossOutsideEdits (seen : Bytes) (n : Nat) (now : Bytes) : Option Nat :=
       (linesOf (bodyOf seen))[n]? == some line && copies (bodyOf seen) line == 1 &&
         copies (bodyOf now) line == 1)
 
-def whereIsIt (seen : Bytes) (n : Nat) (now : Bytes) : List Happened → Option Nat
+def tasksOnLine (parse : Parser) (path : Nat) (file : Bytes) (n : Nat) : List Entry :=
+  (entriesOf parse path (bodyOf file)).filter (fun e => lineNumber file e.offset == n)
+
+structure Change where
+  before : Bytes
+  after : Bytes
+deriving DecidableEq, Repr
+
+def whereIsIt (parse : Parser) (path : Nat) (seen : Bytes) (n : Nat) (now : Bytes) :
+    List Change → Option Nat
   | [] => acrossOutsideEdits seen n now
-  | .ran _ r :: later =>
-    if r.verdict.isWritten then
-      (acrossOutsideEdits seen n r.base).bind (fun m => whereIsIt r.file m now later)
-    else whereIsIt seen n now later
-  | _ :: later => whereIsIt seen n now later
+  | write :: later =>
+    match acrossOutsideEdits seen n write.before with
+    | none => none
+    | some m =>
+      if (tasksOnLine parse path write.before m).length = 1 then
+        whereIsIt parse path write.after m now later
+      else none
 
-def OnlyLineChanged (n : Nat) (file next : Bytes) : Prop :=
-  (linesOf (bodyOf next)).eraseIdx n = (linesOf (bodyOf file)).eraseIdx n
+inductive Want where
+  | act (today : Date) (action : Action)
+  | undo (id : Nat)
+deriving DecidableEq, Repr
 
-instance (n : Nat) (file next : Bytes) : Decidable (OnlyLineChanged n file next) := by
-  unfold OnlyLineChanged
-  infer_instance
+structure Asked where
+  id : Nat
+  want : Want
+  shown : Bytes
+  line : Option Nat
+  refreshes : Nat
+  writes : Nat
+deriving DecidableEq, Repr
 
-def ActionsEditOnlyTheClickedTask (go : SessionFn) : Prop :=
-  ∀ (parse : Parser) (path : Nat) (file : Bytes) (today : Date) (events : List Event)
-    (before between after : List Happened) (id : Nat) (held : Bytes) (offset : Nat) (r : Result),
-    (go parse path file today events).log =
-      before ++ [.clicked id held offset] ++ between ++ [.ran id r] ++ after →
-    r.verdict.isWritten = true →
-    ∃ n ∈ whereIsIt held (lineNumber held offset) r.base between, OnlyLineChanged n r.base r.file
+structure History where
+  disk : Bytes
+  shown : Bytes
+  today : Date
+  refreshes : Nat
+  asked : List Asked
+  writes : List Change
+  results : List (Nat × Option Receipt)
 
-def Event.isOutside : Event → Bool
-  | .outside _ => true
-  | _ => false
+def History.waiting (h : History) : List Asked :=
+  h.asked.filter (fun q => h.results.all (fun x => x.1 != q.id))
 
-def clickedLine (log : List Happened) (id : Nat) : Option Nat :=
-  log.findSome? (fun x =>
-    match x with
-    | .clicked k held offset => if k = id then some (lineNumber held offset) else none
-    | _ => none)
+def History.whereIs (parse : Parser) (path : Nat) (h : History) (q : Asked) (now : Bytes) :
+    Option Nat :=
+  q.line.bind (fun n => whereIsIt parse path q.shown n now (h.writes.drop q.writes))
 
-def ranWith (wrote : Bool) (log : List Happened) : List Nat :=
-  log.filterMap (fun x =>
-    match x with
-    | .ran id r => if r.verdict.isWritten = wrote then some id else none
-    | _ => none)
+def History.agenda (parse : Parser) (path : Nat) (h : History) : State :=
+  let rows := if isUtf8 h.shown then (entriesOf parse path (bodyOf h.shown)).map (·.task) else []
+  let rowOf := fun (q : Asked) =>
+    (h.whereIs parse path q h.shown).bind (fun n =>
+      rows.find? (fun t => lineNumber h.shown t.loc.offset == n))
+  { disk := rows
+    today := h.today
+    pending := (h.waiting.filter (fun q => q.refreshes == h.refreshes)).filterMap (fun q =>
+      match q.want with
+      | .act today a => (rowOf q).map (fun t => ⟨q.id, t.loc, a, today, t.text⟩)
+      | .undo _ => none)
+    tickets := h.asked.filterMap (fun q =>
+      match q.want with
+      | .act _ _ => some (q.id, path)
+      | .undo _ => none)
+    nextId := h.asked.length }
 
-def StrataAloneCancelsNothing (go : SessionFn) : Prop :=
-  ∀ (parse : Parser) (path : Nat) (file : Bytes) (today : Date) (events : List Event),
-    OneTaskPerLine (entriesOf parse path (bodyOf file)) →
-    events.all (fun e => !e.isOutside) = true →
-    let log := (go parse path file today events).log
-    (∀ id r, .ran id r ∈ log → (clickedLine log id).isSome = true →
-      r.verdict ≠ .aborted .notFound ∧ r.verdict ≠ .aborted .ambiguous) ∧
-    ∀ id, .told id false ∈ log → ∃ k ∈ ranWith false log,
-      k = id ∨ k < id ∧ ∃ n ∈ clickedLine log k, clickedLine log id = some n
+def History.ask (h : History) (want : Want) (line : Option Nat) : History :=
+  { h with asked := h.asked ++
+      [⟨h.asked.length, want, h.shown, line, h.refreshes, h.writes.length⟩] }
 
-def EveryActionGetsOneResult (go : SessionFn) : Prop :=
+def History.canUndo (h : History) (q : Asked) : Bool :=
+  (match q.want with
+    | .act _ _ => true
+    | .undo _ => false) &&
+    h.results.all (fun x => x != (q.id, none)) && h.asked.all (fun o => o.want != .undo q.id)
+
+def newFile (r : Result) : Option (Bytes × Receipt) :=
+  match r.verdict with
+  | .written w => some (r.file, w.receipt)
+  | _ => none
+
+def History.turn (parse : Parser) (path : Nat) (h : History) (q : Asked) : Option (Bytes × Receipt) :=
+  match q.want with
+  | .act today a =>
+    match (h.whereIs parse path q h.disk).map (tasksOnLine parse path h.disk) with
+    | some [e] =>
+      newFile (run parse path h.disk
+        (.act ⟨⟨h.disk, linesOf (bodyOf h.disk)⟩, e.offset, e.line⟩ today a))
+    | _ => none
+  | .undo id =>
+    match h.results.lookup id with
+    | some (some receipt) => newFile (run parse path h.disk (.undo receipt))
+    | _ => none
+
+def History.settle (parse : Parser) (path : Nat) (h : History) (q : Asked)
+    (wrote : Option (Bytes × Receipt)) : History :=
+  let now := (wrote.map (·.1)).getD h.disk
+  let next : History := { h with
+    disk := now
+    shown := now
+    refreshes := if h.shown = h.disk then h.refreshes else h.refreshes + 1
+    writes := if wrote.isSome then h.writes ++ [⟨h.disk, now⟩] else h.writes
+    results := h.results ++ [(q.id, wrote.map (·.2))] }
+  let failsToo := fun (o : Asked) =>
+    match o.want with
+    | .undo _ => false
+    | .act _ _ =>
+      if wrote.isSome then (next.whereIs parse path o now).isNone
+      else o.refreshes == q.refreshes && o.line == q.line
+  { next with results := next.results ++ (next.waiting.filter failsToo).map (fun o => (o.id, none)) }
+
+def History.next (parse : Parser) (path : Nat) (h : History) : Event → History
+  | .click offset a =>
+    match actOn true true (h.agenda parse path).display h.today ⟨path, offset⟩ a with
+    | .updated _ => h.ask (.act h.today a) (some (lineNumber h.shown offset))
+    | .refused _ => h
+  | .undo id =>
+    match h.asked.find? (fun q => q.id == id && h.canUndo q) with
+    | some q => h.ask (.undo id) (h.whereIs parse path q h.shown)
+    | none => h
+  | .date today => { h with today := today }
+  | .outside file => { h with disk := file }
+  | .noticed => { h with shown := h.disk, refreshes := h.refreshes + 1 }
+  | .write =>
+    match h.waiting with
+    | [] => h
+    | q :: _ => h.settle parse path q (h.turn parse path q)
+  | .writeError =>
+    match h.waiting with
+    | [] => h
+    | q :: _ => h.settle parse path q none
+
+def history (parse : Parser) (path : Nat) (file : Bytes) (today : Date) (events : List Event) :
+    History :=
+  events.foldl (History.next parse path) ⟨file, file, today, 0, [], [], []⟩
+
+def History.told (h : History) : List (Nat × Bool) := h.results.map (fun x => (x.1, x.2.isSome))
+
+def DoesExactlyWhatWasClicked (go : SessionFn) : Prop :=
   ∀ (parse : Parser) (path : Nat) (file : Bytes) (today : Date) (events : List Event),
     let s := go parse path file today events
-    let waiting := s.queue.map (·.id)
-    (∀ p ∈ s.agenda.pending, p.id ∈ waiting) ∧
-    ∀ id, s.log.count (.told id true) + s.log.count (.told id false) + waiting.count id =
-        (if id < s.agenda.nextId then 1 else 0) ∧
-      s.log.count (.told id true) = (ranWith true s.log).count id
+    let h := history parse path file today events
+    s.disk = h.disk ∧ s.told = h.told
+
+def ShowsTheFileAndWhatWaits (go : SessionFn) : Prop :=
+  ∀ (parse : Parser) (path : Nat) (file : Bytes) (today : Date) (events : List Event),
+    (go parse path file today events).agenda =
+      (history parse path file today events).agenda parse path
 
 def AgendaFollowsTheFile (w : RunFn) (f : FeedFn) : Prop :=
   ∀ (parse : Parser) (path : Nat) (held file : Bytes) (q : Request) (id : Nat) (st : State),

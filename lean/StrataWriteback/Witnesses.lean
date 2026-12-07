@@ -260,92 +260,171 @@ theorem sat_queued_writes :
           follow parse 1 (storedAt three 0) elsewhere = some (storedAt elsewhere.file 37)) := by
   decide +kernel
 
-theorem sat_failure_drops_the_same_task :
-    (let failed := stopped three .unsafeEdit
-      let plan := Request.act (storedAt three 0) today .deferDay
-      let gym := Request.act (storedAt three 21) today .done
-      let back := Request.undo (writtenOf (act three (storedAt three 0) .done).verdict).receipt
-      failed.verdict.isWritten = false ∧ keep parse 1 plan failed gym = some gym ∧
-        keep parse 1 plan failed (.act (storedAt three 0) today .done) = none ∧
-        keep parse 1 plan failed back = some back ∧ keep parse 1 back failed plan = some plan) := by
+def gives (file : Bytes) (events : List Event) (disk : Bytes) (told : List (Nat × Bool)) : Prop :=
+  let s := session parse 1 file today events
+  let h := history parse 1 file today events
+  s.disk = disk ∧ h.disk = disk ∧ s.told = told ∧ h.told = told ∧
+    s.agenda.disk = (h.agenda parse 1).disk ∧ s.agenda.pending = (h.agenda parse 1).pending ∧
+    s.agenda.nextId = (h.agenda parse 1).nextId
+
+instance (file : Bytes) (events : List Event) (disk : Bytes) (told : List (Nat × Bool)) :
+    Decidable (gives file events disk told) := by
+  unfold gives
+  infer_instance
+
+def shownAfter (file : Bytes) (events : List Event) : List Status :=
+  (session parse 1 file today events).agenda.display.map (·.status)
+
+def deferBoth : List Event := [.click 0 .deferDay, .click 8 .deferDay, .write, .write]
+
+def dateChanges : List Event :=
+  [.click 0 .deferDay, .click 8 .deferDay, .date (d 2026 12 20), .write, .write, .click 0 .deferDay,
+    .date (d 2026 12 7), .write]
+
+def lineAppended : List Event := [.click 0 .done, .outside (twoTasks ++ b "note\n"), .write]
+
+def headingOnTop : List Event :=
+  [.click 0 .done, .click 8 .done, .outside (b "# T\n" ++ twoTasks), .write, .write]
+
+def doneElsewhere : List Event :=
+  [.click 0 .deferDay, .click 8 .done, .outside (b "- [ ] A\n- [x] B\n"), .write]
+
+theorem sat_each_write_is_its_own_click :
+    gives twoTasks deferBoth (b "- [ ] A @sched(2026-12-08)\n- [ ] B @sched(2026-12-08)\n")
+        [(0, true), (1, true)] ∧
+      gives twoTasks dateChanges (b "- [ ] A @sched(2026-12-21)\n- [ ] B @sched(2026-12-08)\n")
+        [(0, true), (1, true), (2, true)] ∧
+      gives twoTasks lineAppended (b "- [x] A\n- [ ] B\nnote\n") [(0, true)] ∧
+      gives twoTasks headingOnTop (b "# T\n- [x] A\n- [x] B\n") [(0, true), (1, true)] := by
   decide +kernel
 
-def results (s : Session) : List (Nat × Bool) :=
-  s.log.filterMap (fun x => match x with
-    | .told id ok => some (id, ok)
-    | _ => none)
-
-def waiting (s : Session) : List Nat × List Nat := (s.agenda.pending.map (·.id), s.queue.map (·.id))
-
-def clickAndWrite (log : List Happened) (i j : Nat) : Prop :=
-  match log[i]?, log[j]? with
-  | some (.clicked id held offset), some (.ran k r) =>
-    k = id ∧ r.verdict.isWritten = true ∧
-      log = log.take i ++ [.clicked id held offset] ++ (log.drop (i + 1)).take (j - i - 1) ++
-        [.ran id r] ++ log.drop (j + 1)
-  | _, _ => False
-
-instance (log : List Happened) (i j : Nat) : Decidable (clickAndWrite log i j) := by
-  unfold clickAndWrite
-  split <;> infer_instance
+theorem sat_a_cancelled_action_leaves_the_rows :
+    gives twoTasks doneElsewhere (b "- [ ] A @sched(2026-12-08)\n- [x] B\n")
+        [(0, true), (1, false)] ∧
+      shownAfter twoTasks (doneElsewhere.take 3) = [.open_, .done] ∧
+      shownAfter twoTasks doneElsewhere = [.open_, .done] := by
+  decide +kernel
 
 def deferBeforeDone : List Event :=
   [.click 31 (.defer (d 2026 12 10)), .click 0 (.defer (d 2026 12 7)), .click 31 .done,
     .outside (waterTwice ++ b "note\n"), .write, .write, .write]
 
-theorem sat_each_queued_action_keeps_its_own_task :
-    (session parse 1 waterTwice today deferBeforeDone).disk =
-        b "- [ ] Water @sched(2026-12-07)\n- [x] Water @sched(2026-12-10)\nnote\n" ∧
-      results (session parse 1 waterTwice today deferBeforeDone) = [(0, true), (1, true), (2, true)] ∧
-      clickAndWrite (session parse 1 waterTwice today deferBeforeDone).log 2 7 := by
-  decide +kernel
-
 def completedElsewhere : List Event :=
   [.click 0 .deferDay, .click 31 .done,
     .outside (b "- [ ] Water @sched(2026-12-07)\n- [x] Water @sched(2026-12-08)\n"), .write, .write]
 
-theorem sat_an_action_whose_task_is_gone_is_cancelled :
-    (session parse 1 waterNext today completedElsewhere).disk =
-        b "- [ ] Water @sched(2026-12-08)\n- [x] Water @sched(2026-12-08)\n" ∧
-      results (session parse 1 waterNext today completedElsewhere) = [(0, true), (1, false)] ∧
-      waiting (session parse 1 waterNext today completedElsewhere) = ([], []) := by
+theorem sat_each_queued_action_keeps_its_own_task :
+    gives waterTwice deferBeforeDone
+        (b "- [ ] Water @sched(2026-12-07)\n- [x] Water @sched(2026-12-10)\nnote\n")
+        [(0, true), (1, true), (2, true)] ∧
+      gives waterNext completedElsewhere
+        (b "- [ ] Water @sched(2026-12-08)\n- [x] Water @sched(2026-12-08)\n")
+        [(0, true), (1, false)] := by
+  decide +kernel
+
+def payRent : Bytes := b "- [ ] Pay rent\n"
+
+def paid : Bytes := b "- [x] Pay rent\n"
+
+def undoOfNoWrite : List Event := [.click 0 .done, .undo 0, .outside paid, .write, .write]
+
+def deferUndoDone : List Event := [.click 0 .deferDay, .undo 0, .click 0 .done, .write, .write, .write]
+
+def undoAgain : List Event :=
+  [.click 0 .done, .undo 0, .undo 0, .write, .write, .undo 0, .undo 1, .undo 7, .click 0 .done, .write,
+    .undo 0, .write]
+
+def undoneThenDoneAgain : List Event :=
+  [.click 0 .done, .undo 0, .write, .write, .click 0 .done, .write, .undo 0, .write]
+
+def doneThenUndoDefer : List Event :=
+  [.click 0 .deferDay, .write, .click 0 .done, .undo 0, .write, .write]
+
+theorem sat_undo_belongs_to_its_write :
+    gives payRent undoOfNoWrite paid [(0, false), (1, false)] ∧
+      gives payRent deferUndoDone paid [(0, true), (1, true), (2, true)] ∧
+      gives payRent (deferUndoDone.take 5) payRent [(0, true), (1, true)] ∧
+      shownAfter payRent (deferUndoDone.take 5) = [.done] ∧
+      gives payRent undoAgain paid [(0, true), (1, true), (2, true)] ∧
+      (session parse 1 payRent today undoAgain).agenda.nextId = 3 ∧
+      gives payRent undoneThenDoneAgain paid [(0, true), (1, true), (2, true)] ∧
+      gives payRent doneThenUndoDefer (b "- [x] Pay rent @sched(2026-12-08)\n")
+        [(0, true), (1, true), (2, false)] := by
+  decide +kernel
+
+def weekly : Bytes := b "- [ ] Pay rent @sched(2026-12-01) @every(1w)\n"
+
+def undoFailsThenDone : List Event :=
+  [.click 0 .done, .write, .undo 0, .click 0 .done, .writeError, .write]
+
+def undoFailsOnTheRefreshedRow : List Event :=
+  [.click 0 .done, .write, .outside (b "# T\n- [ ] Pay rent @sched(2026-12-08) @every(1w)\n"), .noticed,
+    .undo 0, .click 4 .done, .writeError, .write]
+
+def undoOfNoWriteOnTheRefreshedRow : List Event :=
+  [.click 0 .deferDay, .outside (payRent ++ b "note\n"), .noticed, .undo 0, .click 0 .done, .writeError,
+    .write, .write]
+
+theorem sat_a_failed_undo_drops_later_clicks_on_its_row :
+    gives weekly undoFailsThenDone (b "- [ ] Pay rent @sched(2026-12-08) @every(1w)\n")
+        [(0, true), (1, false), (2, false)] ∧
+      gives weekly undoFailsOnTheRefreshedRow
+        (b "# T\n- [ ] Pay rent @sched(2026-12-08) @every(1w)\n")
+        [(0, true), (1, false), (2, false)] ∧
+      gives payRent undoOfNoWriteOnTheRefreshedRow (b "- [ ] Pay rent\nnote\n")
+        [(0, false), (1, false), (2, false)] := by
+  decide +kernel
+
+def failureSameRow : List Event := [.click 0 .deferDay, .click 8 .done, .click 0 .done, .writeError, .write]
+
+def failureAfterRefresh : List Event :=
+  [.click 0 .deferDay, .outside (twoTasks ++ b "note\n"), .noticed, .click 0 .done, .writeError, .write]
+
+def failureAfterRefreshAndWrite : List Event :=
+  [.click 8 .done, .click 0 .deferDay, .outside (twoTasks ++ b "note\n"), .noticed, .click 0 .done,
+    .write, .writeError, .write]
+
+def failureAfterWriteRefreshes : List Event :=
+  [.click 8 .done, .click 0 .deferDay, .outside (twoTasks ++ b "note\n"), .write, .click 0 .done,
+    .writeError, .write]
+
+theorem sat_a_failure_drops_what_was_clicked_before_the_refresh :
+    gives twoTasks failureSameRow (b "- [ ] A\n- [x] B\n") [(0, false), (2, false), (1, true)] ∧
+      shownAfter twoTasks (failureSameRow.take 3) = [.done, .done] ∧
+      shownAfter twoTasks (failureSameRow.take 4) = [.open_, .done] ∧
+      gives twoTasks failureAfterRefresh (b "- [x] A\n- [ ] B\nnote\n") [(0, false), (1, true)] ∧
+      shownAfter twoTasks (failureAfterRefresh.take 5) = [.done, .open_] ∧
+      gives twoTasks failureAfterRefreshAndWrite (b "- [x] A\n- [x] B\nnote\n")
+        [(0, true), (1, false), (2, true)] ∧
+      shownAfter twoTasks (failureAfterRefreshAndWrite.take 7) = [.done, .done] ∧
+      gives twoTasks failureAfterWriteRefreshes (b "- [x] A\n- [x] B\nnote\n")
+        [(0, true), (1, false), (2, true)] := by
   decide +kernel
 
 def clickOnRefreshedRow : List Event :=
-  [.click 0 .deferDay, .outside (b "- [ ] A 2\n- [ ] B\n"), .noticed, .click 0 .done, .write]
+  [.click 0 .deferDay, .outside (b "- [ ] A 2\n- [ ] B\n"), .noticed, .click 0 .done, .write, .write]
 
 theorem sat_a_click_on_the_refreshed_row_survives_an_earlier_failure :
-    (let shown := session parse 1 twoTasks today clickOnRefreshedRow;
-      results shown = [(0, false)] ∧ waiting shown = ([1], [1]) ∧
-        shown.agenda.display.map (·.status) = [.done, .open_]) ∧
-      (let finished := session parse 1 twoTasks today (clickOnRefreshedRow ++ [.write]);
-        results finished = [(0, false), (1, true)] ∧ waiting finished = ([], []) ∧
-          finished.disk = b "- [x] A 2\n- [ ] B\n") := by
+    gives twoTasks clickOnRefreshedRow (b "- [x] A 2\n- [ ] B\n") [(0, false), (1, true)] ∧
+      shownAfter twoTasks (clickOnRefreshedRow.take 5) = [.done, .open_] := by
   decide +kernel
 
-def failureAfterFollowing : List Event :=
-  [.click 0 .done, .click 8 .deferDay, .outside (twoTasks ++ b "note\n"), .noticed, .click 8 .done,
-    .write, .writeError]
+def invalidForAWhile : List Event :=
+  [.click 0 .done, .click 8 .deferDay, .outside twoTasksNotUtf8, .noticed, .write, .outside twoTasks, .write]
 
-theorem sat_a_dropped_action_is_reported :
-    waiting (session parse 1 twoTasks today (failureAfterFollowing.take 6)) = ([2], [1, 2]) ∧
-      results (session parse 1 twoTasks today failureAfterFollowing) =
-        [(0, true), (1, false), (2, false)] ∧
-      waiting (session parse 1 twoTasks today failureAfterFollowing) = ([], []) ∧
-      (session parse 1 twoTasks today failureAfterFollowing).agenda.display.map (·.status) =
-        [.done, .open_] := by
+theorem sat_a_note_that_stops_being_utf8 :
+    gives twoTasks invalidForAWhile (b "- [ ] A\n- [ ] B @sched(2026-12-08)\n") [(0, false), (1, true)] ∧
+      shownAfter twoTasks (invalidForAWhile.take 4) = [] ∧
+      gives twoTasks (invalidForAWhile.take 5) twoTasksNotUtf8 [(0, false)] := by
   decide +kernel
 
 def strataAlone : List Event :=
-  [.click 0 .deferDay, .click 11 .done, .click 21 .deferDay, .click 21 .done, .write,
-    .undo (writtenOf (act three (storedAt three 0) .deferDay).verdict).receipt, .click 0 .cancel,
-    .write, .writeError, .write, .write]
+  [.click 0 .deferDay, .click 11 .done, .click 21 .deferDay, .click 21 .done, .write, .undo 0,
+    .click 0 .cancel, .write, .writeError, .write, .write]
 
 theorem sat_strata_alone_cancels_nothing :
-    OneTaskPerLine (entries three) ∧ strataAlone.all (fun e => !e.isOutside) = true ∧
-      (session parse 1 three today strataAlone).disk = b "- [-] Plan\n- [x] Gym\n- [ ] Gym\n" ∧
-      results (session parse 1 three today strataAlone) =
-        [(0, true), (1, true), (2, false), (3, false), (4, true), (5, true)] := by
+    gives three strataAlone (b "- [-] Plan\n- [x] Gym\n- [ ] Gym\n")
+      [(0, true), (1, true), (2, false), (3, false), (4, true), (5, true)] := by
   decide +kernel
 
 def otherNote : Task := ⟨⟨2, 0⟩, .open_, .none_, none, none, none, 0, false, textKey (b "Other")⟩
