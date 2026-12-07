@@ -25,10 +25,10 @@ def isDigit (b : UInt8) : Bool := 48 ≤ b && b ≤ 57
 def slice (text : Bytes) (s : Span) : Bytes := (text.drop s.start).take (s.stop - s.start)
 
 def lineStart (text : Bytes) (pos : Nat) : Nat :=
-  pos - ((text.take pos).reverse.takeWhile (fun b => !isEol b)).length
+  (text.take pos).length - ((text.take pos).reverse.takeWhile (fun b => !isEol b)).length
 
 def lineStop (text : Bytes) (pos : Nat) : Nat :=
-  pos + ((text.drop pos).takeWhile (fun b => !isEol b)).length
+  (text.take pos).length + ((text.drop pos).takeWhile (fun b => !isEol b)).length
 
 def lineAt (text : Bytes) (pos : Nat) : Bytes := slice text ⟨lineStart text pos, lineStop text pos⟩
 
@@ -73,10 +73,43 @@ structure TaskSyntax where
   status : Status
   tokens : List Token
   priorities : List (Span × Priority)
-  heading : Option Bytes
 deriving DecidableEq, Repr
 
-abbrev Parser := Bytes → List TaskSyntax
+structure HeadingSyntax where
+  span : Span
+  lines : List Span
+deriving DecidableEq, Repr
+
+inductive MarkKind where
+  | link
+  | image
+  | autolink
+  | tag
+deriving DecidableEq, Repr
+
+structure Mark where
+  kind : MarkKind
+  spans : List Span
+deriving DecidableEq, Repr
+
+structure Parsed where
+  tasks : List TaskSyntax
+  headings : List HeadingSyntax
+  marks : List Mark
+deriving DecidableEq, Repr
+
+abbrev Parser := Bytes → Parsed
+
+def headingText (text : Bytes) (h : HeadingSyntax) : Bytes :=
+  [10].intercalate (h.lines.map (slice text))
+
+def parentHeading (text : Bytes) (headings : List HeadingSyntax) (offset : Nat) : Option Bytes :=
+  let above := headings.filter (fun h => decide (h.span.start < offset))
+  (above.find? (fun h => above.all (fun o => decide (o.span.start ≤ h.span.start)))).map
+    (headingText text)
+
+def marksIn (text : Bytes) (parsed : Parsed) : List (MarkKind × List Bytes) :=
+  parsed.marks.map (fun m => (m.kind, m.spans.map (slice text)))
 
 def TaskSyntax.lineStart (text : Bytes) (r : TaskSyntax) : Nat :=
   StrataWriteback.lineStart text r.checkbox.start
@@ -86,11 +119,14 @@ def TaskSyntax.lineStop (text : Bytes) (r : TaskSyntax) : Nat :=
 
 def TaskSyntax.line (text : Bytes) (r : TaskSyntax) : Bytes := lineAt text r.checkbox.start
 
+def TaskSyntax.holds (text : Bytes) (r : TaskSyntax) (s : Span) : Bool :=
+  decide (r.checkbox.stop ≤ s.start) && decide (s.stop ≤ r.lineStop text)
+
 def TaskSyntax.lineTokens (text : Bytes) (r : TaskSyntax) : List Token :=
-  r.tokens.filter (fun t => decide (t.span.stop ≤ r.lineStop text))
+  r.tokens.filter (fun t => r.holds text t.span)
 
 def TaskSyntax.linePriorities (text : Bytes) (r : TaskSyntax) : List (Span × Priority) :=
-  r.priorities.filter (fun p => decide (p.1.stop ≤ r.lineStop text))
+  r.priorities.filter (fun p => r.holds text p.1)
 
 inductive Meaning where
   | sched (date : Date)
@@ -115,31 +151,23 @@ def meaning (text : Bytes) (t : Token) : Option Meaning :=
     some (((parseInterval arg).map (fun i => .repeats (.after i))).getD .invalid)
   else none
 
-structure Rules where
-  lastCounts : Bool := false
-  insertAfterCheckbox : Bool := false
-deriving DecidableEq, Repr
-
-def Rules.choose (rules : Rules) (l : List α) : Option α :=
-  if rules.lastCounts then l.getLast? else l.head?
-
-def schedToken (rules : Rules) (text : Bytes) (r : TaskSyntax) : Option (Token × Date) :=
-  rules.choose ((r.lineTokens text).filterMap (fun t =>
+def schedTokens (text : Bytes) (r : TaskSyntax) : List (Token × Date) :=
+  (r.lineTokens text).filterMap (fun t =>
     match meaning text t with
     | some (.sched d) => some (t, d)
-    | _ => none))
+    | _ => none)
 
-def dueToken (rules : Rules) (text : Bytes) (r : TaskSyntax) : Option (Token × Date) :=
-  rules.choose ((r.lineTokens text).filterMap (fun t =>
+def dueTokens (text : Bytes) (r : TaskSyntax) : List (Token × Date) :=
+  (r.lineTokens text).filterMap (fun t =>
     match meaning text t with
     | some (.due d) => some (t, d)
-    | _ => none))
+    | _ => none)
 
-def repeatToken (rules : Rules) (text : Bytes) (r : TaskSyntax) : Option (Token × Rule) :=
-  rules.choose ((r.lineTokens text).filterMap (fun t =>
+def repeatTokens (text : Bytes) (r : TaskSyntax) : List (Token × Rule) :=
+  (r.lineTokens text).filterMap (fun t =>
     match meaning text t with
     | some (.repeats rule) => some (t, rule)
-    | _ => none))
+    | _ => none)
 
 def invalidTokens (text : Bytes) (r : TaskSyntax) : List Token :=
   (r.lineTokens text).filter (fun t => meaning text t == some .invalid)
@@ -171,31 +199,42 @@ def stepPastMax (t : Task) : Bool :=
 
 def reflag (t : Task) : Task := { t with pastMax := stepPastMax t }
 
-def taskOf (rules : Rules) (path : Nat) (text : Bytes) (r : TaskSyntax) : Task :=
+def taskOf (path : Nat) (text : Bytes) (r : TaskSyntax) : Task :=
   reflag
     { loc := ⟨path, r.lineStart text⟩
       status := r.status
-      prio := ((rules.choose (r.linePriorities text)).map (·.2)).getD .none_
-      sched := (schedToken rules text r).map (·.2)
-      due := (dueToken rules text r).map (·.2)
-      rule := (repeatToken rules text r).map (·.2)
+      prio := ((r.linePriorities text).head?.map (·.2)).getD .none_
+      sched := (schedTokens text r).head?.map (·.2)
+      due := (dueTokens text r).head?.map (·.2)
+      rule := (repeatTokens text r).head?.map (·.2)
       invalid := (invalidTokens text r).length
       pastMax := false
       text := textKey (title text r) }
 
-structure Entry where
+structure Facts where
   task : Task
   line : Bytes
   heading : Option Bytes
 deriving DecidableEq, Repr
 
-def Entry.offset (e : Entry) : Nat := e.task.loc.offset
+def Facts.offset (e : Facts) : Nat := e.task.loc.offset
 
-def entryOf (rules : Rules) (path : Nat) (text : Bytes) (r : TaskSyntax) : Entry :=
-  ⟨taskOf rules path text r, r.line text, r.heading⟩
+structure Entry extends Facts where
+  source : TaskSyntax
+deriving DecidableEq, Repr
 
-def entriesOf (rules : Rules) (parse : Parser) (path : Nat) (text : Bytes) : List Entry :=
-  (parse text).map (entryOf rules path text)
+structure Note where
+  headings : List Bytes
+  entries : List Entry
+deriving DecidableEq, Repr
+
+def entryOf (path : Nat) (text : Bytes) (headings : List HeadingSyntax) (r : TaskSyntax) : Entry :=
+  ⟨⟨taskOf path text r, r.line text, parentHeading text headings (r.lineStart text)⟩, r⟩
+
+def noteOf (parse : Parser) (path : Nat) (text : Bytes) : Note :=
+  let parsed := parse text
+  ⟨parsed.headings.map (headingText text),
+    parsed.tasks.map (entryOf path text parsed.headings)⟩
 
 structure Stored where
   offset : Nat
@@ -209,20 +248,23 @@ inductive Located where
   | ambiguous
 deriving DecidableEq, Repr
 
+def headingStands (headings : List Bytes) (s : Stored) : Bool := s.heading.all headings.contains
+
+def counted (n : Note) (s : Stored) : List Entry :=
+  let same := n.entries.filter (fun e => e.line == s.line)
+  if headingStands n.headings s then same.filter (fun e => e.heading == s.heading) else same
+
 def distance (s : Stored) (e : Entry) : Nat := (e.offset - s.offset) + (s.offset - e.offset)
 
-def locate (entries : List Entry) (s : Stored) : Located :=
-  let same := entries.filter (fun e => e.line == s.line)
-  match same.filter (fun e => e.offset == s.offset) with
+def nearestOf (es : List Entry) (s : Stored) : List Entry :=
+  es.filter (fun e => es.all (fun o => decide (distance s e ≤ distance s o)))
+
+def toLocated : List Entry → Located
+  | [] => .notFound
   | [e] => .found e
-  | _ =>
-    match same.filter (fun e => same.all (fun o => decide (distance s e ≤ distance s o))) with
-    | [] => .notFound
-    | [e] => .found e
-    | nearest =>
-      match nearest.filter (fun e => e.heading == s.heading) with
-      | [e] => .found e
-      | _ => .ambiguous
+  | _ => .ambiguous
+
+def locate (n : Note) (s : Stored) : Located := toLocated (nearestOf (counted n s) s)
 
 structure Splice where
   span : Span
@@ -243,26 +285,45 @@ def hull : List Splice → Edit
     let added := ((s :: rest).map (·.put.length)).sum
     ⟨s.span.start, stop - s.span.start, stop - s.span.start - removed + added⟩
 
+def invert (text : Bytes) (added removed : Nat) : List Splice → List Splice
+  | [] => []
+  | s :: rest =>
+    let start := s.span.start + added - removed
+    ⟨⟨start, start + s.put.length⟩, slice text s.span⟩ ::
+      invert text (added + s.put.length) (removed + (s.span.stop - s.span.start)) rest
+
+def lowercase (b : UInt8) : Bool := 97 ≤ b && b ≤ 122
+
+def tokenOk (text : Bytes) (t : Token) : Bool :=
+  t.name.start == t.span.start + 1 && t.arg.start == t.name.stop + 1 &&
+    t.span.stop == t.arg.stop + 1 && decide (t.name.start < t.name.stop) &&
+    decide (t.arg.start ≤ t.arg.stop) && text[t.span.start]? == some 64 &&
+    text[t.name.stop]? == some 40 && text[t.arg.stop]? == some 41 &&
+    (slice text t.name).all lowercase && (slice text t.arg).all (fun b => !isEol b && b != 41)
+
+def lineOk (text : Bytes) (r : TaskSyntax) : Bool :=
+  r.checkbox.stop == r.checkbox.start + 3 && slice text r.checkbox == [91, 32, 93] &&
+    (r.lineTokens text).all (tokenOk text) &&
+    decide ((r.lineTokens text).Pairwise (fun a b => a.span.stop ≤ b.span.start))
+
 def markAs (r : TaskSyntax) (mark : UInt8) : Splice :=
   ⟨⟨r.checkbox.start + 1, r.checkbox.start + 2⟩, [mark]⟩
 
-def insertionPoint (rules : Rules) (text : Bytes) (r : TaskSyntax) : Nat :=
-  if rules.insertAfterCheckbox then r.checkbox.stop
-  else
-    let rest := slice text ⟨r.checkbox.stop, r.lineStop text⟩
-    r.checkbox.stop + (rest.length - (rest.reverse.takeWhile isBlank).length)
+def lineEnd (text : Bytes) (r : TaskSyntax) : Nat :=
+  let rest := slice text ⟨r.checkbox.stop, r.lineStop text⟩
+  r.checkbox.stop + (rest.length - (rest.reverse.takeWhile isBlank).length)
 
 def schedText (d : Date) : Bytes := [32, 64] ++ schedName ++ [40] ++ formatDate d ++ [41]
 
-def setSched (rules : Rules) (text : Bytes) (r : TaskSyntax) (to : Option Date) : List Splice :=
-  match to, schedToken rules text r with
-  | none, _ => []
-  | some d, some (t, _) => [⟨t.arg, formatDate d⟩]
-  | some d, none =>
-    [⟨⟨insertionPoint rules text r, insertionPoint rules text r⟩, schedText d⟩]
+def setSched (text : Bytes) (r : TaskSyntax) : Option Date → List (List Splice)
+  | none => [[]]
+  | some d =>
+    match (schedTokens text r).head? with
+    | some (t, _) => [[⟨t.arg, formatDate d⟩]]
+    | none => [lineEnd text r, r.checkbox.stop].map (fun p => [⟨⟨p, p⟩, schedText d⟩])
 
-def setDue (rules : Rules) (text : Bytes) (r : TaskSyntax) (to : Option Date) : List Splice :=
-  match to, dueToken rules text r with
+def setDue (text : Bytes) (r : TaskSyntax) (to : Option Date) : List Splice :=
+  match to, (dueTokens text r).head? with
   | some d, some (t, _) => [⟨t.arg, formatDate d⟩]
   | _, _ => []
 
@@ -276,25 +337,42 @@ def cutToken (text : Bytes) (t : Token) : Splice :=
   let blankBefore := (text[t.span.start - 1]?).any isBlank
   ⟨⟨if loose && blankBefore then t.span.start - 1 else t.span.start, t.span.stop⟩, []⟩
 
-def plan (rules : Rules) (text : Bytes) (r : TaskSyntax) (old new : Task) : Action → List Splice
+def plans (text : Bytes) (r : TaskSyntax) (old new : Task) : Action → List (List Splice)
   | .done =>
-    if old.rule.isNone then [markAs r 120]
-    else inOrder (setSched rules text r new.sched) (setDue rules text r new.due)
-  | .cancel => [markAs r 45]
-  | .defer _ => setSched rules text r new.sched
-  | .deferDay => setSched rules text r new.sched
-  | .removeInvalid => ((invalidTokens text r).map (cutToken text)).take 1
-  | .removeRepeat => ((repeatToken rules text r).map (fun t => cutToken text t.1)).toList
+    if old.rule.isNone then [[markAs r 120]]
+    else (setSched text r new.sched).map (fun x => inOrder x (setDue text r new.due))
+  | .cancel => [[markAs r 45]]
+  | .defer _ => setSched text r new.sched
+  | .deferDay => setSched text r new.sched
+  | .removeInvalid => [((invalidTokens text r).map (cutToken text)).take 1]
+  | .removeRepeat => [(repeatTokens text r).map (fun t => cutToken text t.1)]
+
+def insideLine (text : Bytes) (offset : Nat) (edits : List Splice) : Bool :=
+  !edits.isEmpty &&
+    edits.all (fun e => decide (offset < e.span.start) && decide (e.span.start ≤ e.span.stop) &&
+      decide (e.span.stop ≤ lineStop text offset) && e.put.all (fun b => !isEol b)) &&
+    decide (edits.Pairwise (fun a b => a.span.stop ≤ b.span.start))
 
 def movedBy (edit : Edit) (offset : Nat) : Nat := (edit.remap offset).getD offset
 
-def expected (entries : List Entry) (target : Entry) (new : Task) (line : Bytes) (edit : Edit) :
-    List Entry :=
+def expected (entries : List Entry) (offset : Nat) (new : Task) (line : Bytes) (edit : Edit) :
+    List Facts :=
   entries.map (fun e =>
-    if e.offset = target.offset then { e with task := new, line := line }
-    else { e with task := { e.task with loc := ⟨e.task.loc.path, movedBy edit e.offset⟩ } })
+    if e.offset = offset then { e.toFacts with task := new, line := line }
+    else { e.toFacts with task := { e.task with loc := ⟨e.task.loc.path, movedBy edit e.offset⟩ } })
 
-def rebuild (file : Bytes) (edits : List Splice) : Bytes := bomOf file ++ splice (bodyOf file) edits
+structure Receipt where
+  text : Bytes
+  offset : Nat
+  task : Task
+  back : List Splice
+deriving DecidableEq, Repr
+
+structure Written where
+  edit : Edit
+  after : List Entry
+  receipt : Receipt
+deriving DecidableEq, Repr
 
 inductive Abort where
   | notUtf8
@@ -306,57 +384,122 @@ deriving DecidableEq, Repr
 inductive Verdict where
   | aborted (why : Abort)
   | refused (why : Refusal)
-  | written (edit : Edit) (entries : List Entry)
+  | written (w : Written)
 deriving DecidableEq, Repr
 
 def Verdict.isWritten : Verdict → Bool
-  | .written _ _ => true
+  | .written _ => true
   | _ => false
 
 structure Result where
+  base : Bytes
   file : Bytes
   verdict : Verdict
 deriving DecidableEq, Repr
 
+inductive Request where
+  | act (stored : Stored) (today : Date) (action : Action)
+  | undo (receipt : Receipt)
+deriving DecidableEq, Repr
+
+def linesOf (text : Bytes) : List Bytes :=
+  text.foldr (fun c acc => if isEol c then [] :: acc else (c :: acc.headD []) :: acc.drop 1) [[]]
+
+def copies (text line : Bytes) : Nat := (linesOf text).count line
+
+def Receipt.place (rc : Receipt) (text : Bytes) : Option Nat :=
+  let line := lineAt rc.text rc.offset
+  let above := rc.text.take rc.offset
+  let below := rc.text.drop (rc.offset + line.length)
+  let fits := fun at_ => lineStart text at_ == at_ && lineAt text at_ == line
+  let fromBottom := text.length - below.length - line.length
+  if copies text line ≠ copies rc.text line then none
+  else if fits above.length && text.take above.length == above then some above.length
+  else if fits fromBottom && text.drop (fromBottom + line.length) == below then some fromBottom
+  else none
+
+def slide (from_ to : Nat) (s : Splice) : Splice :=
+  ⟨⟨s.span.start + to - from_, s.span.stop + to - from_⟩, s.put⟩
+
+abbrev Marks := List (MarkKind × List Bytes)
+
 structure Parts where
-  locate : List Entry → Stored → Located := StrataWriteback.locate
+  locate : Note → Stored → Located := StrataWriteback.locate
   act : List Task → Date → Loc → Action → Local := actOn true true
-  plan : Rules → Bytes → TaskSyntax → Task → Task → Action → List Splice := StrataWriteback.plan
+  plans : Bytes → TaskSyntax → Task → Task → Action → List (List Splice) := StrataWriteback.plans
   settle : Task → Task := reflag
-  accept : List Entry → List Entry → Bool := fun reparsed wanted => reparsed == wanted
-  rebuild : Bytes → List Splice → Bytes := StrataWriteback.rebuild
+  place : Receipt → Bytes → Option Nat := Receipt.place
+  insideLine : Bytes → Nat → List Splice → Bool := StrataWriteback.insideLine
+  sameTasks : List Facts → List Facts → Bool := fun reparsed wanted => reparsed == wanted
+  sameMarks : Marks → Marks → Bool := fun reparsed wanted => reparsed == wanted
+  rebuild : Bytes → List Splice → Bytes := fun file edits => bomOf file ++ splice (bodyOf file) edits
   report : Bytes → List Splice → Edit := fun _ edits => hull edits
+  receipt : Bytes → Bytes → Entry → List Splice → Receipt := fun text next e edits =>
+    ⟨next, e.offset, e.task, invert text 0 0 edits⟩
   unsafeFile : Bytes → Bytes → Bytes := fun file _ => file
 
-def editTask (parts : Parts) (rules : Rules) (parse : Parser) (path : Nat) (file : Bytes)
-    (target : Entry) (r : TaskSyntax) (new : Task) (a : Action) : Result :=
-  let text := bodyOf file
-  let edits := parts.plan rules text r target.task new a
+def safeEdit (parts : Parts) (parse : Parser) (path : Nat) (text : Bytes) (e : Entry) (new : Task)
+    (edits : List Splice) : Bool :=
   let next := splice text edits
-  let reparsed := entriesOf rules parse path next
-  let wanted := expected (entriesOf rules parse path text) target (parts.settle new)
-    (lineAt next target.offset) (hull edits)
-  if isUtf8 next && parts.accept reparsed wanted then
-    ⟨parts.rebuild file edits, .written (parts.report file edits) reparsed⟩
-  else ⟨parts.unsafeFile file (parts.rebuild file edits), .aborted .unsafeEdit⟩
+  parts.insideLine text e.offset edits && isUtf8 next &&
+    parts.sameTasks ((noteOf parse path next).entries.map (·.toFacts))
+      (expected (noteOf parse path text).entries e.offset new (lineAt next e.offset) (hull edits)) &&
+    parts.sameMarks (marksIn next (parse next)) (marksIn text (parse text))
 
-def writeBackWith (parts : Parts) (rules : Rules) (parse : Parser) (path : Nat) (file : Bytes)
-    (s : Stored) (today : Date) (a : Action) : Result :=
+def commit (parts : Parts) (parse : Parser) (path : Nat) (file : Bytes) (e : Entry) (new : Task)
+    (candidates : List (List Splice)) : Result :=
   let text := bodyOf file
-  if isUtf8 file then
-    let entries := entriesOf rules parse path text
-    match parts.locate entries s with
-    | .notFound => ⟨file, .aborted .notFound⟩
-    | .ambiguous => ⟨file, .aborted .ambiguous⟩
-    | .found e =>
-      match parts.act (entries.map (·.task)) today e.task.loc a with
-      | .refused why => ⟨file, .refused why⟩
-      | .updated new =>
-        match (parse text).find? (fun r => r.lineStart text == e.offset) with
-        | none => ⟨file, .aborted .notFound⟩
-        | some r => editTask parts rules parse path file e r new a
-  else ⟨file, .aborted .notUtf8⟩
+  match candidates.find? (safeEdit parts parse path text e new) with
+  | some edits =>
+    let next := splice text edits
+    ⟨file, parts.rebuild file edits, .written ⟨parts.report file edits,
+      (noteOf parse path next).entries, parts.receipt text next e edits⟩⟩
+  | none =>
+    ⟨file, parts.unsafeFile file (parts.rebuild file (candidates.headD [])), .aborted .unsafeEdit⟩
 
-def writeBack : Rules → Parser → Nat → Bytes → Stored → Date → Action → Result := writeBackWith {}
+def stopped (file : Bytes) (why : Abort) : Result := ⟨file, file, .aborted why⟩
+
+def actWith (parts : Parts) (parse : Parser) (path : Nat) (file : Bytes) (s : Stored) (today : Date)
+    (a : Action) : Result :=
+  let text := bodyOf file
+  match parts.locate (noteOf parse path text) s with
+  | .notFound => stopped file .notFound
+  | .ambiguous => stopped file .ambiguous
+  | .found e =>
+    match parts.act [e.task] today e.task.loc a with
+    | .refused why => ⟨file, file, .refused why⟩
+    | .updated new =>
+      commit parts parse path file e (parts.settle new)
+        (if lineOk text e.source then parts.plans text e.source e.task new a else [])
+
+def undoWith (parts : Parts) (parse : Parser) (path : Nat) (file : Bytes) (rc : Receipt) : Result :=
+  let text := bodyOf file
+  match parts.place rc text with
+  | none => stopped file .notFound
+  | some at_ =>
+    match (noteOf parse path text).entries.filter (fun e => e.offset == at_) with
+    | [e] =>
+      commit parts parse path file e { rc.task with loc := e.task.loc }
+        [rc.back.map (slide rc.offset at_)]
+    | _ => stopped file .notFound
+
+def runWith (parts : Parts) (parse : Parser) (path : Nat) (file : Bytes) (q : Request) : Result :=
+  if isUtf8 file then
+    match q with
+    | .act s today a => actWith parts parse path file s today a
+    | .undo rc => undoWith parts parse path file rc
+  else stopped file .notUtf8
+
+def run : Parser → Nat → Bytes → Request → Result := runWith {}
+
+def tasksIn (parse : Parser) (path : Nat) (text : Bytes) : List Task :=
+  (noteOf parse path text).entries.map (·.task)
+
+def feed (parse : Parser) (path : Nat) (held : Bytes) (id : Nat) (r : Result) : List Op :=
+  (if held == r.base || !isUtf8 r.base then []
+    else [.file path (tasksIn parse path (bodyOf r.base))]) ++
+    [.resolve id (match r.verdict with
+      | .written w => .ok path (w.after.map (·.task)) w.edit
+      | _ => .fail)]
 
 end StrataWriteback
