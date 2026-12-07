@@ -2,10 +2,7 @@ import StrataIndex.WrongModels
 
 namespace StrataIndex.Examples
 
-open StrataWatch (Path Table find)
-
-def follow (env : Env) (earlier : List Step) (hs : List Handled) (W : Watcher := {}) : Index :=
-  run correct env (earlier ++ stepsOf W env (run correct env earlier).watch hs)
+open StrataWatch (Path)
 
 theorem b1_ignore_name_hidden_from_the_watcher :
     CaughtUp correct gitEnv [scan visibleNote 10] (tick gitHoldsC 20) ∧
@@ -14,18 +11,23 @@ theorem b1_ignore_name_hidden_from_the_watcher :
           rowIn (rebuild gitEnv (fun _ => none) gitHoldsC) p :=
   ⟨caught (by decide +kernel), by decide +kernel⟩
 
+def removalThenRecreated : Step := late [.removed [a] .file] [] recreatedA 20
+
 theorem b2_recreated_before_removal_is_handled :
-    (follow toy [] (leftoverRow.take 2)).rows = [] ∧ (follow toy [] leftoverRow).rows = [] ∧
-      (watch {} toy (watched {} toy start (happenings (leftoverRow.take 2)))
-        (.settled (seen [] [[a]]))).2 = none := by decide +kernel
+    (run correct toy [scan readA 10, removalThenRecreated]).rows = [] ∧
+      (run correct toy [scan readA 10, removalThenRecreated, tick [] 40]).rows = [] := by
+  decide +kernel
 
 theorem b2_created_after_the_launch_table :
-    (follow toy [] (leftoverAtLaunch.take 1)).rows = [] ∧ (follow toy [] leftoverAtLaunch).rows = [] := by
+    (run correct toy [⟨.startup [] [], readA, 10⟩]).rows = [] ∧
+      (run correct toy [⟨.startup [] [], readA, 10⟩, tick [] 30]).rows = [] := by
   decide +kernel
 
 theorem b2_deleted_after_the_launch_table :
-    (follow toy [] [started readA [] 10]).rows = [⟨[a], none, true, []⟩] ∧
-      (follow toy [] [started readA [] 10, settled [] [[a]] [] 20]).rows = [] := by decide +kernel
+    (run correct toy [⟨.startup (stats readA) [], [], 10⟩]).rows = [⟨[a], none, true, []⟩] ∧
+      (run correct toy [⟨.startup (stats readA) [], [], 10⟩, event (.removed [a] .file) [] 20]).rows =
+        [] := by
+  decide +kernel
 
 theorem b2_content_no_longer_matches_the_table :
     (stepWith correct toy (run correct toy [scan readA 10])
@@ -37,9 +39,11 @@ theorem b2_content_no_longer_matches_the_table :
   decide +kernel
 
 theorem b3_own_write_to_a_hard_link :
-    (follow toy [] (linkedWrite.take 2)).rows =
+    let wrote : Step := ⟨.own bothChanged (some wroteA), linked2, 14⟩
+    (run correct toy [scan linked1 10, wrote]).rows =
         [⟨[a], some twoTasks, false, []⟩, ⟨[b], some twoTasks, false, []⟩] ∧
-      (follow toy [] linkedWrite).rows = (follow toy [] (linkedWrite.take 2)).rows := by
+      (run correct toy [scan linked1 10, wrote, tick linked2 20]).rows =
+        (run correct toy [scan linked1 10, wrote]).rows := by
   decide +kernel
 
 theorem b4a_replaced_online_then_renamed :
@@ -92,13 +96,10 @@ def shownOpen (st : StrataAgenda.State) : List Nat :=
   (st.display.filter (fun t => t.status == .open_)).map (·.loc.offset)
 
 theorem b1_outside_edit_absorbed_by_a_write_back :
-    (∀ hs ∈ [wroteC heldA, wroteC shiftedA],
-      let st := pendingOf correct [scan heldA 5] completeCThenB
-        (stepsOf {} toy (run correct toy [scan heldA 5]).watch hs)
+    (∀ steps ∈ [[absorbed], [late [.changed [a] .file] shiftedA writtenA 13, absorbed],
+        [event (.changed [a] .file) shiftedA 13, absorbed]],
+      let st := pendingOf correct [scan heldA 5] completeCThenB steps
       st.pending = [] ∧ shownOpen st = [0, 20, 40]) ∧
-    (let st := pendingOf correct [scan heldA 5] completeCThenB
-      [event (.changed [a] .file) shiftedA 13, ⟨absorbed.msg, writtenA, 20⟩]
-     st.pending = [] ∧ shownOpen st = [0, 20, 40]) ∧
     (let st := pendingOf { baseIsHeld := true } [scan heldA 5] completeCThenB [absorbed]
      st.pending.map (·.loc.offset) = [20] ∧ shownOpen st = [0, 40]) := by
   decide +kernel
@@ -207,167 +208,76 @@ theorem rules_in_ignored_folders_are_not_read :
         (event (.removed [gi] .file) (ignoredTree.drop 1) 20)).reads = [[d, gi], [d, c]] := by
   decide +kernel
 
-theorem n4_start_reports_a_table_and_resume_reports_events :
-    (watch {} toy start (.started (seen readA []))).2 = some (.startup (stats readA) []) ∧
-      (watch {} toy ⟨stats readA, []⟩ (.resumed (seen editedA []))).2 =
-        some (.batch [⟨.changed [a] .file, some (file 1 12 twoTasks).stat⟩] [[]] []) := by
-  decide +kernel
-
-def staleE : List FileRow := [⟨[e, c], some oneTask, true, []⟩]
-
-theorem b2_watcher_today_reports_the_notes_of_a_moved_locked_folder_removed :
-    (watch watcherToday toy knownFolder (.settled (movedLocked [[d], [e]]))).2 =
-        some (.batch [⟨.renamed [d] [e] .dir false, some (folder 3).stat⟩, ⟨.removed [d, c] .file, none⟩]
-          [] [[e]]) ∧
-      (follow toy [] movedInOneBatch watcherToday).rows = [] ∧
-      (watch {} toy knownFolder (.settled (movedLocked [[d], [e]]))).2 = some moveSeen.msg := by
-  decide +kernel
-
-theorem b2_locked_folder_moved_in_one_batch_or_several_or_while_closed :
-    (follow toy [] movedInOneBatch).rows = staleE ∧
-      ([1, 2, 3, 4].map (fun n => (follow toy [] (movedAfterLocking.take n)).rows)) =
-        [[⟨[d, c], some oneTask, false, []⟩], [⟨[d, c], some oneTask, true, []⟩], staleE, staleE] ∧
-      (follow toy [scan inFolder 10] movedWhileClosed).rows = staleE := by decide +kernel
-
-theorem b2_moved_folder_listable_again :
-    (follow toy [] (movedInOneBatch ++ [settled folderE [[e]] folderE 30])).rows =
-        [⟨[e, c], some oneTask, false, []⟩] ∧
-      (stepWith correct toy (follow toy [] movedInOneBatch)
-        ⟨.batch [] [] [], folderE, 30⟩).reads = [] ∧
-      (follow toy [] (movedInOneBatch ++ [settled relisted [[e]] relisted 50])).rows =
-        [⟨[e, c], some twoTasks, false, []⟩, ⟨[e, a], some plain, false, []⟩] ∧
-      (follow toy [] (movedInOneBatch ++ [settled onlyE [[e]] onlyE 30])).rows = [] := by
-  decide +kernel
-
-def movesOf (known : Disk) (v : Disk) (u : List Path) : Table :=
-  (watch {} toy ⟨stats known, []⟩ (.started (seen v [] u))).1.table
-
-theorem b2_nested_folders :
-    movesOf twoDeep [([e], folder 3)] [[e]] =
-        [([e], (folder 3).stat), ([e, b], (file 6 1 plain).stat), ([e, l], (folder 5).stat),
-          ([e, l, c], (file 4 1 oneTask).stat)] ∧
-      movesOf twoDeep [([e], folder 3)] [[e], [e, l]] = movesOf twoDeep [([e], folder 3)] [[e]] ∧
-      movesOf twoDeep [([e], folder 3), ([e, b], file 6 1 plain), ([e, l], folder 5)] [[e, l]] =
-        movesOf twoDeep [([e], folder 3)] [[e]] ∧
-      movesOf twoDeep [([e], folder 3), ([l], folder 5)] [[e], [l]] =
-        [([e], (folder 3).stat), ([l], (folder 5).stat), ([e, b], (file 6 1 plain).stat),
-          ([l, c], (file 4 1 oneTask).stat)] ∧
-      movesOf twoDeep [([e], folder 3), ([l], folder 5), ([l, c], file 4 1 oneTask)] [[e]] =
-        [([e], (folder 3).stat), ([l], (folder 5).stat), ([l, c], (file 4 1 oneTask).stat),
-          ([e, b], (file 6 1 plain).stat)] := by
-  decide +kernel
-
-theorem b2_replaced_and_swapped_folders :
-    movesOf inFolder [([d], folder 9)] [[d]] = [([d], (folder 9).stat), ([d, c], (file 4 1 oneTask).stat)] ∧
-      movesOf inFolder [([d], folder 9), ([e], folder 3)] [[d], [e]] =
-        [([d], (folder 9).stat), ([e], (folder 3).stat), ([e, c], (file 4 1 oneTask).stat)] ∧
-      movesOf inFolder [([e], folder 3)] [[e], [e, c]] = movesOf inFolder [([e], folder 3)] [[e]] ∧
-      movesOf inFolder [([e], folder 3)] [[e, c]] =
-        [([e], (folder 3).stat), ([e, c], (file 4 1 oneTask).stat)] := by
-  decide +kernel
-
-theorem b2_new_folder_at_the_old_path_of_a_moved_folder :
-    movesOf twoDeep [([e], folder 3), ([d], folder 8), ([d, l], folder 9)] [[e], [d, l]] =
-        [([e], (folder 3).stat), ([d], (folder 8).stat), ([d, l], (folder 9).stat),
-          ([e, b], (file 6 1 plain).stat), ([e, l], (folder 5).stat),
-          ([e, l, c], (file 4 1 oneTask).stat)] ∧
-      movesOf twoDeep [([d], folder 8), ([d, l], folder 9)] [[d, l]] =
-        [([d], (folder 8).stat), ([d, l], (folder 9).stat), ([d, l, c], (file 4 1 oneTask).stat)] ∧
-      movesOf inFolder [([e], file 3 1 plain)] [[e]] = [([e], (file 3 1 plain).stat)] := by
-  decide +kernel
-
 def staleAt (p : Path) : FileRow := ⟨p, some oneTask, true, []⟩
 
-theorem locked_folder_below_a_folder_renamed_over_two_batches :
-    ∀ n ∈ [2, 3],
-      (∀ first ∈ [[[d]], [[d, b]]],
-        (follow toy [] ((movedInTwoBatches first).take n)).rowAt [e, l, c] = some (staleAt [e, l, c])) ∧
-      (follow toy [] ((movedInTwoBatches [[d]]).take n) movesOnlyIfNamed).paths = [[e, b]] ∧
-      (follow toy [] ((movedInTwoBatches [[d, b]]).take n) movesOnlyIfNamedAbove).paths = [[e, b]] := by
+def moveSeen (rescanned : List Path) (now : Nat) : Step :=
+  late [.renamed [d] [e] .dir false, .renamed [d, c] [e, c] .file false] folderE onlyE now rescanned [[e]]
+
+def movedLocked : List Step := [scan inFolder 10, moveSeen [] 20]
+
+theorem b2_locked_folder_moved_in_one_batch_or_several_or_while_closed :
+    (run correct toy movedLocked).rows = [staleAt [e, c]] ∧
+      (run correct toy [scan inFolder 10, lockedBatch, moveSeen [[d]] 30]).rows = [staleAt [e, c]] ∧
+      (run correct toy [scan inFolder 10, ⟨.startup (stats folderE) [[e]], onlyE, 20⟩]).rows =
+        [staleAt [e, c]] := by
+  decide +kernel
+
+theorem b2_moved_folder_listable_again :
+    (run correct toy (movedLocked ++ [late [] folderE folderE 30 [[e]]])).rows =
+        [⟨[e, c], some oneTask, false, []⟩] ∧
+      (stepWith correct toy (run correct toy movedLocked) (late [] folderE folderE 30 [[e]])).reads = [] ∧
+      (run correct toy (movedLocked ++
+        [late [.created [e, a] .file, .changed [e, c] .file] relisted relisted 50 [[e]]])).rows =
+          [⟨[e, c], some twoTasks, false, []⟩, ⟨[e, a], some plain, false, []⟩] ∧
+      (run correct toy (movedLocked ++ [late [.removed [e, c] .file] onlyE onlyE 30 [[e]]])).rows = [] := by
   decide +kernel
 
 theorem unrelated_edit_while_a_folder_is_locked :
-    (follow toy [] lockedThenEdited).rows =
-        [⟨[a], some twoTasks, false, []⟩, staleAt [d, c]] ∧
-      (follow toy [] lockedThenEdited forgetsTheSet).rows =
+    let steps := [scan (readA ++ inFolder) 10, lockedBatch]
+    let edit (unreadable : List Path) : Step :=
+      late [.changed [a] .file] (editedA ++ inFolder) (editedA ++ emptyFolder) 30 [] unreadable
+    (run correct toy (steps ++ [edit [[d]]])).rows = [⟨[a], some twoTasks, false, []⟩, staleAt [d, c]] ∧
+      (run correct toy (steps ++ [edit []])).rows =
         [⟨[a], some twoTasks, false, []⟩, ⟨[d, c], some oneTask, false, []⟩] := by
-  decide +kernel
-
-theorem folder_unlocked_with_or_without_an_event :
-    (∀ touched ∈ [[], [[d]]], (follow toy [] (thenUnlocked touched inFolder)).rows =
-        [⟨[a], some twoTasks, false, []⟩, ⟨[d, c], some oneTask, false, []⟩]) ∧
-      (follow toy [] (thenUnlocked [] changedInside)).rows =
-        [⟨[a], some twoTasks, false, []⟩, ⟨[d, c], some twoTasks, false, []⟩,
-          ⟨[d, a], some plain, false, []⟩] ∧
-      (watch {} toy lockedBesideA (.settled (seen (readA ++ emptyFolder) [] [[d]]))).2 = none ∧
-      (watch forgetsTheSet toy knownLocked (.settled (seen inFolder [[d]]))).2 = none := by
-  decide +kernel
-
-theorem locked_folder_moved_before_its_own_events_arrive :
-    let x := seen (editedA ++ onlyE) [[a]] [[e]] (some atE)
-    (watch {} toy lockedBesideA (.settled x)).1.unreadable = [[e]] ∧
-      find (watch {} toy lockedBesideA (.settled x)).1.table [e, c] = some (file 4 1 oneTask).stat := by
-  decide +kernel
-
-theorem folder_that_can_no_longer_be_searched :
-    (watch {} toy knownDeep (.settled unsearchable)).1.unreadable = unsearchable.unreadable ∧
-      sameFiles (watch {} toy knownDeep (.settled unsearchable)).1.table (stats twoDeep) = true ∧
-      StrataWatch.shadowWF (watch {} toy knownDeep (.settled unsearchable)).1.table = true := by
-  decide +kernel
-
-theorem saved_into_a_folder_the_watcher_has_not_seen :
-    StrataWatch.shadowWF savedIntoNewFolder.table = false ∧
-      (watch {} toy savedIntoNewFolder (.settled (seen (readA ++ inFolder) [[d, c]]))).1.table =
-        stats (readA ++ inFolder) ∧ StrataWatch.shadowWF (stats (readA ++ inFolder)) = true := by
-  decide +kernel
-
-theorem new_locked_folder_in_a_renamed_folder :
-    movesOf twoInners innerReplaced [[d, l]] =
-        [([d], (folder 7).stat), ([d, l], (folder 9).stat), ([d, l, b], (file 2 1 plain).stat)] ∧
-      movesOf twoDeep [([e], folder 3), ([e, l], folder 9)] [[e, l]] =
-        [([e], (folder 3).stat), ([e, l], (folder 9).stat), ([e, l, c], (file 4 1 oneTask).stat)] ∧
-      movesOf twoDeep [([e], folder 3), ([e, l], folder 9), ([l], folder 5)] [[e, l], [l]] =
-        [([e], (folder 3).stat), ([e, l], (folder 9).stat), ([l], (folder 5).stat),
-          ([l, c], (file 4 1 oneTask).stat)] := by
   decide +kernel
 
 def movedOut : Disk := [([a], file 4 1 oneTask 12), ([d], folder 3)]
 def stillOutside : Disk := [([a], file 4 1 oneTask), ([d], folder 3)]
 
 theorem note_moved_out_of_a_folder_that_is_then_locked_shows_twice :
-    (follow toy [scan inFolder 10] [⟨some (.started (seen movedOut [] [[d]])), movedOut, 20⟩]).rows =
-        [⟨[d, c], some oneTask, true, []⟩, ⟨[a], some oneTask, false, []⟩] ∧
-      (follow toy [scan inFolder 10] [⟨some (.started (seen movedOut [] [[d]])), movedOut, 20⟩,
-        settled movedOut [[d]] movedOut 30]).rows = [⟨[a], some oneTask, false, []⟩] := by
+    let locked : Step := ⟨.startup (stats (movedOut ++ [([d, c], file 4 1 oneTask)])) [[d]], movedOut, 20⟩
+    (run correct toy [scan inFolder 10, locked]).rows = [staleAt [d, c], ⟨[a], some oneTask, false, []⟩] ∧
+      (run correct toy [scan inFolder 10, locked,
+        late [.removed [d, c] .file] movedOut movedOut 30 [[d]]]).rows =
+          [⟨[a], some oneTask, false, []⟩] := by
   decide +kernel
 
 theorem note_moved_into_a_folder_that_is_then_locked_is_forgotten :
-    let j := follow toy [scan stillOutside 10] [⟨some (.started (seen emptyFolder [] [[d]])), [], 20⟩]
+    let j := run correct toy [scan stillOutside 10, ⟨.startup (stats emptyFolder) [[d]], [], 20⟩]
     j.rows = [] ∧ contentOf j 4 = none := by
   decide +kernel
 
 theorem locked_folder_keeps_stale_rows_until_it_opens :
-    (follow toy [] (lockedWhileRunning.take 2)).rows = [⟨[d, c], some oneTask, true, []⟩] ∧
-      (follow toy [] lockedWhileRunning).rows = [⟨[d, c], some oneTask, false, []⟩] ∧
-      (follow toy [scan inFolder 10] (lockedAtLaunch.take 1)).rows =
-        [⟨[d, c], some oneTask, true, []⟩] ∧
-      (follow toy [scan inFolder 10] lockedAtLaunch).rows = [] := by decide +kernel
+    (run correct toy [scan inFolder 10, lockedBatch]).rows = [staleAt [d, c]] ∧
+      (run correct toy [scan inFolder 10, lockedBatch, late [] inFolder inFolder 30 [[d]]]).rows =
+        [⟨[d, c], some oneTask, false, []⟩] ∧
+      (run correct toy [scan inFolder 10, ⟨.startup (stats inFolder) [[d]], [], 20⟩]).rows =
+        [staleAt [d, c]] ∧
+      (run correct toy [scan inFolder 10, ⟨.startup (stats inFolder) [[d]], [], 20⟩,
+        late [.removed [d, c] .file] emptyFolder emptyFolder 30 [[d]]]).rows = [] := by
+  decide +kernel
 
-def editThenWrite : List Handled :=
-  [started heldA heldA 10, settled shiftedA [[a]] writtenA 20,
-    ⟨some (.wrote (stats writtenA) (some ⟨[a], .saved shiftedCDone, 16⟩)), writtenA, 21⟩]
+def editSeen : Step := late [.changed [a] .file] shiftedA writtenA 20
+def thenWritten : Step :=
+  ⟨.own (reportsBetween (stats shiftedA) (stats writtenA)) (some ⟨[a], .saved shiftedCDone, 16⟩),
+    writtenA, 21⟩
 
-def outOfOrder : List Step :=
-  (stepsOf {} toy start editThenWrite).take 1 ++ ((stepsOf {} toy start editThenWrite).drop 1).reverse
-
-theorem n1_an_older_batch_sent_after_an_own_write_is_never_repaired :
-    (run correct toy (stepsOf {} toy start editThenWrite)).rows =
-        [⟨[a], some shiftedCDone, false, []⟩] ∧
-      (run correct toy outOfOrder).rows = [⟨[a], some shiftedCDone, true, []⟩] ∧
-      (run correct toy (outOfOrder ++ [tick writtenA 30, tick writtenA 40])).rows =
+theorem n1_an_older_batch_after_an_own_write_is_never_repaired :
+    (run correct toy [scan heldA 10, editSeen, thenWritten]).rows = [⟨[a], some shiftedCDone, false, []⟩] ∧
+      (run correct toy [scan heldA 10, thenWritten, editSeen]).rows =
         [⟨[a], some shiftedCDone, true, []⟩] ∧
-      (watch {} toy (watched {} toy start (happenings editThenWrite))
-        (.settled (seen writtenA [[a]]))).2 = none := by
+      (run correct toy [scan heldA 10, thenWritten, editSeen, tick writtenA 30, tick writtenA 40]).rows =
+        [⟨[a], some shiftedCDone, true, []⟩] := by
   decide +kernel
 
 def editedInPlace (since now : Nat) : List Step :=

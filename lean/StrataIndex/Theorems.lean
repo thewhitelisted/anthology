@@ -4,7 +4,7 @@ set_option warn.sorry false
 
 namespace StrataIndex
 
-open StrataWatch (Path Meta Table find keys wanted)
+open StrataWatch (find)
 
 theorem tracks_vault : TracksVault correct := sorry
 
@@ -103,54 +103,5 @@ theorem pending_actions_exact : PendingActionsExact correct := sorry
 theorem follows_messages : FollowsMessages correct := sorry
 
 theorem named_note_is_current : NamedNoteIsCurrent correct := sorry
-
-theorem mirrors_watcher : MirrorsWatcher correct {} := sorry
-
-theorem keeps_unreadable : KeepsUnreadable {} := sorry
-
-theorem readable_again_is_current : ReadableAgainIsCurrent {} := sorry
-
-theorem moves_unlistable : MovesUnlistable {} := sorry
-
-theorem loses_nothing : LosesNothing {} := sorry
-
-theorem stays_sound : StaysSound {} := sorry
-
-theorem invents_nothing : InventsNothing {} := sorry
-
-theorem moved_folder_keeps_notes : MovedFolderKeepsNotes correct {} := sorry
-
-theorem table_catches_up : TableCatchesUp {} := by
-  intro env w x p hx hc
-  have hknown : ∀ known : Table, find (asKnown known x) p = find x.disk p := fun _ => find_asKnown hc
-  refine ⟨?_, ?_, ?_⟩
-  · apply find_files_congr
-    intro hp
-    simp only [watch, Emission.fs, ↓reduceIte]
-    rw [find_whole_vault _ _ _ hp, hknown]
-  · apply find_files_congr
-    intro hp
-    simp only [watch, emit, Emission.fs]
-    rw [find_whole_vault _ _ _ hp, hknown]
-  · intro hr
-    by_cases hu : x.unreadable = []
-    · apply find_files_congr
-      intro hp
-      simp only [asKnown_all_readable hu] at hr
-      simp only [watch, emit, Emission.fs, asKnown_all_readable hu, ↓reduceIte]
-      rw [table_sound_mixed hx.known_ok hr p, StrataWatch.view_find, hp]
-      rfl
-    · sorry
-
-theorem index_follows_vault : IndexFollowsVault correct {} := by
-  intro env earlier later s hs hl hdel before w htab hread hawake hd he hn
-  have hm := fun p => mirrors_watcher env earlier (later ++ [s]) hs p hdel
-  simp only [← List.append_assoc] at hm
-  refine tracks_vault env before s hl ⟨hawake, hd, he, ?_, ?_, hn⟩
-  · rw [sameFiles_iff] at htab ⊢
-    intro p
-    rw [find_files, (hm p).2.1, ← find_files, find_files_idem, htab p]
-  · rw [(hm []).1]
-    exact hread
 
 end StrataIndex
