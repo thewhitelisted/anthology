@@ -195,7 +195,7 @@ Banner (lock icon, `surface-2`): "Read-only: this file isn't valid UTF-8. Strata
 Post-MVP: "Save UTF-8 copy…".
 
 ### Online-only files (iCloud / Dropbox evicted)
-- Non-blocking info banner across the window, under the title bar: "N files are online-only. Set this folder to Keep Downloaded." · Show in Finder · × (dismiss for this session; it returns on next launch while any file is still evicted).
+- Non-blocking info banner across the window, under the title bar: "N files are online-only. Set this folder to Keep Downloaded. Renames don't update links in files Strata hasn't read." · Show in Finder · × (dismiss for this session; it returns on next launch while any file is still evicted).
 - Opening an evicted note downloads it. Its tab shows a **downloading** state: a small determinate ring (`accent`) in place of × and the name in `text-3`; the editor area shows "Downloading from iCloud…" centred, with no content until the file is complete. On failure: "Couldn't download this note" + Retry, in the same place.
 - Evicted notes are not counted as complete in indexes: the index counter includes them in its total until they're read.
 
