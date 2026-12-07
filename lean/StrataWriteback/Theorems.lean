@@ -21,6 +21,10 @@ theorem writes_when_the_parser_sees_only_the_edit : WritesWhenTheParserSeesOnlyT
 theorem bom_is_transparent : BomIsTransparent run := sorry
 theorem pending_actions_follow_their_task : PendingActionsFollowTheirTask run := sorry
 theorem queued_writes_follow_their_task : QueuedWritesFollowTheirTask run follow := sorry
+theorem failure_drops_only_the_same_task : FailureDropsOnlyTheSameTask keep := sorry
+theorem actions_edit_only_the_clicked_task : ActionsEditOnlyTheClickedTask session := sorry
+theorem strata_alone_cancels_nothing : StrataAloneCancelsNothing session := sorry
+theorem every_action_gets_one_result : EveryActionGetsOneResult session := sorry
 theorem agenda_follows_the_file : AgendaFollowsTheFile run feed := sorry
 theorem every_result_is_reported_once : EveryResultIsReportedOnce run feed := sorry
 theorem undo_restores_the_file : UndoRestoresTheFile run := sorry

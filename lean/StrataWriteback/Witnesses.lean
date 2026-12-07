@@ -22,7 +22,6 @@ theorem sat_unchanged_file_uses_the_offset :
 theorem sat_changed_file_uses_the_only_copy :
     offsetFound (found three threeMoved 0) = some 37 ∧ offsetFound (found three oneGymLeft 0) = some 0 ∧
       offsetFound (found three threeGyms 0) = some 0 ∧
-      offsetFound (found three planCopied 0) = some 19 ∧
       offsetFound (found three (bom ++ three) 0) = some 0 := by
   decide +kernel
 
@@ -30,6 +29,7 @@ theorem sat_changed_file_with_several_copies_aborts :
     found three threeMoved 11 = .ambiguous ∧ found three threeMoved 21 = .ambiguous ∧
       found three oneGymLeft 11 = .ambiguous ∧ found three oneGymLeft 21 = .ambiguous ∧
       found three threeGyms 21 = .ambiguous ∧ found three planTwice 0 = .ambiguous ∧
+      found three planCopied 0 = .ambiguous ∧
       found three (bom ++ three) 11 = .ambiguous ∧ found three planDone 0 = .notFound ∧
       found three twoTasks 11 = .notFound := by
   decide +kernel
@@ -39,8 +39,15 @@ theorem sat_lands_on_the_clicked_copy :
       (act three (storedAt three 21) .done).verdict.isWritten = true ∧
       (act threeMoved (storedAt three 0) .done).file =
         b "# Week\n- [ ] Gym\n- [ ] Gym\n- [ ] Run\n- [x] Plan\n" ∧
-      (act threeMoved (storedAt three 0) .done).verdict.isWritten = true ∧
-      (entries three).map (storedIn parse 1 three) = [0, 11, 21].map (storedAt three) := by
+      (act threeMoved (storedAt three 0) .done).verdict.isWritten = true := by
+  decide +kernel
+
+theorem sat_a_copy_in_a_code_block_counts :
+    (act taskThenFenced (storedAt taskThenFenced 0) .done).file =
+        b "- [x] Water\n```\n- [ ] Water\n```\n" ∧
+      (entries (b "```\n" ++ taskThenFenced)).map (·.line) = [b "- [ ] Water"] ∧
+      (act (b "```\n" ++ taskThenFenced) (storedAt taskThenFenced 0) .done).verdict =
+        .aborted .ambiguous := by
   decide +kernel
 
 theorem sat_lines :
@@ -192,14 +199,11 @@ def lazyParse : Parser := table
     (b "- [foo]: /url\n[ ] task @due(2026-01-01) @sched(2026-12-08)\n- [ ] other\n",
       lazyParsed 61 .open_ .open_ [dueAt23, ⟨⟨40, 58⟩, ⟨41, 46⟩, ⟨47, 57⟩⟩])]
 
-def lazyStored (offset : Nat) : Stored :=
-  ⟨⟨lazyCheckbox, (entriesOf lazyParse 1 lazyCheckbox).map (·.line)⟩, offset, lineAt lazyCheckbox offset⟩
-
 theorem sat_checkbox_in_column_zero :
     (entriesOf lazyParse 1 lazyCheckbox).map (·.offset) = [14, 40] ∧
-      (run lazyParse 1 lazyCheckbox (.act (lazyStored 40) today .done)).file =
+      (run lazyParse 1 lazyCheckbox (.act (storedAt lazyCheckbox 40) today .done)).file =
         b "- [foo]: /url\n[ ] task @due(2026-01-01)\n- [x] other\n" ∧
-      (run lazyParse 1 lazyCheckbox (.act (lazyStored 14) today .deferDay)).file =
+      (run lazyParse 1 lazyCheckbox (.act (storedAt lazyCheckbox 14) today .deferDay)).file =
         b "- [foo]: /url\n[ ] task @due(2026-01-01) @sched(2026-12-08)\n- [ ] other\n" := by
   decide +kernel
 
@@ -239,20 +243,109 @@ theorem sat_pending_on_every_task :
           (pendingOn e)).isSome) = true := by
   decide +kernel
 
-def queued (first : Result) (s : Stored) (a : Action) : Result := act first.file (follow s first) a
+def queued (first : Result) (s : Stored) (a : Action) : Option Result :=
+  (follow parse 1 s first).map (fun moved => act first.file moved a)
 
 theorem sat_queued_writes :
     (let first := act three (storedAt three 0) .deferDay;
       first.verdict.isWritten = true ∧
-        follow (storedAt three 21) first = storedAt first.file 40 ∧
-        (queued first (storedAt three 21) .done).file =
-          b "- [ ] Plan @sched(2026-12-08)\n- [ ] Gym\n- [x] Gym\n" ∧
-        (queued first (storedAt three 0) .done).file =
-          b "- [x] Plan @sched(2026-12-08)\n- [ ] Gym\n- [ ] Gym\n") ∧
+        follow parse 1 (storedAt three 21) first = some (storedAt first.file 40) ∧
+        (queued first (storedAt three 21) .done).map (·.file) =
+          some (b "- [ ] Plan @sched(2026-12-08)\n- [ ] Gym\n- [x] Gym\n") ∧
+        (queued first (storedAt three 0) .done).map (·.file) =
+          some (b "- [x] Plan @sched(2026-12-08)\n- [ ] Gym\n- [ ] Gym\n")) ∧
       (let elsewhere := act threeMoved (storedAt three 0) .deferDay;
         elsewhere.verdict.isWritten = true ∧
-          follow (storedAt three 21) elsewhere = storedAt three 21 ∧
-          (queued elsewhere (storedAt three 21) .done).verdict = .aborted .ambiguous) := by
+          follow parse 1 (storedAt three 21) elsewhere = none ∧
+          follow parse 1 (storedAt three 0) elsewhere = some (storedAt elsewhere.file 37)) := by
+  decide +kernel
+
+theorem sat_failure_drops_the_same_task :
+    (let failed := stopped three .unsafeEdit
+      let plan := Request.act (storedAt three 0) today .deferDay
+      let gym := Request.act (storedAt three 21) today .done
+      let back := Request.undo (writtenOf (act three (storedAt three 0) .done).verdict).receipt
+      failed.verdict.isWritten = false ∧ keep parse 1 plan failed gym = some gym ∧
+        keep parse 1 plan failed (.act (storedAt three 0) today .done) = none ∧
+        keep parse 1 plan failed back = some back ∧ keep parse 1 back failed plan = some plan) := by
+  decide +kernel
+
+def results (s : Session) : List (Nat × Bool) :=
+  s.log.filterMap (fun x => match x with
+    | .told id ok => some (id, ok)
+    | _ => none)
+
+def waiting (s : Session) : List Nat × List Nat := (s.agenda.pending.map (·.id), s.queue.map (·.id))
+
+def clickAndWrite (log : List Happened) (i j : Nat) : Prop :=
+  match log[i]?, log[j]? with
+  | some (.clicked id held offset), some (.ran k r) =>
+    k = id ∧ r.verdict.isWritten = true ∧
+      log = log.take i ++ [.clicked id held offset] ++ (log.drop (i + 1)).take (j - i - 1) ++
+        [.ran id r] ++ log.drop (j + 1)
+  | _, _ => False
+
+instance (log : List Happened) (i j : Nat) : Decidable (clickAndWrite log i j) := by
+  unfold clickAndWrite
+  split <;> infer_instance
+
+def deferBeforeDone : List Event :=
+  [.click 31 (.defer (d 2026 12 10)), .click 0 (.defer (d 2026 12 7)), .click 31 .done,
+    .outside (waterTwice ++ b "note\n"), .write, .write, .write]
+
+theorem sat_each_queued_action_keeps_its_own_task :
+    (session parse 1 waterTwice today deferBeforeDone).disk =
+        b "- [ ] Water @sched(2026-12-07)\n- [x] Water @sched(2026-12-10)\nnote\n" ∧
+      results (session parse 1 waterTwice today deferBeforeDone) = [(0, true), (1, true), (2, true)] ∧
+      clickAndWrite (session parse 1 waterTwice today deferBeforeDone).log 2 7 := by
+  decide +kernel
+
+def completedElsewhere : List Event :=
+  [.click 0 .deferDay, .click 31 .done,
+    .outside (b "- [ ] Water @sched(2026-12-07)\n- [x] Water @sched(2026-12-08)\n"), .write, .write]
+
+theorem sat_an_action_whose_task_is_gone_is_cancelled :
+    (session parse 1 waterNext today completedElsewhere).disk =
+        b "- [ ] Water @sched(2026-12-08)\n- [x] Water @sched(2026-12-08)\n" ∧
+      results (session parse 1 waterNext today completedElsewhere) = [(0, true), (1, false)] ∧
+      waiting (session parse 1 waterNext today completedElsewhere) = ([], []) := by
+  decide +kernel
+
+def clickOnRefreshedRow : List Event :=
+  [.click 0 .deferDay, .outside (b "- [ ] A 2\n- [ ] B\n"), .noticed, .click 0 .done, .write]
+
+theorem sat_a_click_on_the_refreshed_row_survives_an_earlier_failure :
+    (let shown := session parse 1 twoTasks today clickOnRefreshedRow;
+      results shown = [(0, false)] ∧ waiting shown = ([1], [1]) ∧
+        shown.agenda.display.map (·.status) = [.done, .open_]) ∧
+      (let finished := session parse 1 twoTasks today (clickOnRefreshedRow ++ [.write]);
+        results finished = [(0, false), (1, true)] ∧ waiting finished = ([], []) ∧
+          finished.disk = b "- [x] A 2\n- [ ] B\n") := by
+  decide +kernel
+
+def failureAfterFollowing : List Event :=
+  [.click 0 .done, .click 8 .deferDay, .outside (twoTasks ++ b "note\n"), .noticed, .click 8 .done,
+    .write, .writeError]
+
+theorem sat_a_dropped_action_is_reported :
+    waiting (session parse 1 twoTasks today (failureAfterFollowing.take 6)) = ([2], [1, 2]) ∧
+      results (session parse 1 twoTasks today failureAfterFollowing) =
+        [(0, true), (1, false), (2, false)] ∧
+      waiting (session parse 1 twoTasks today failureAfterFollowing) = ([], []) ∧
+      (session parse 1 twoTasks today failureAfterFollowing).agenda.display.map (·.status) =
+        [.done, .open_] := by
+  decide +kernel
+
+def strataAlone : List Event :=
+  [.click 0 .deferDay, .click 11 .done, .click 21 .deferDay, .click 21 .done, .write,
+    .undo (writtenOf (act three (storedAt three 0) .deferDay).verdict).receipt, .click 0 .cancel,
+    .write, .writeError, .write, .write]
+
+theorem sat_strata_alone_cancels_nothing :
+    OneTaskPerLine (entries three) ∧ strataAlone.all (fun e => !e.isOutside) = true ∧
+      (session parse 1 three today strataAlone).disk = b "- [-] Plan\n- [x] Gym\n- [ ] Gym\n" ∧
+      results (session parse 1 three today strataAlone) =
+        [(0, true), (1, true), (2, false), (3, false), (4, true), (5, true)] := by
   decide +kernel
 
 def otherNote : Task := ⟨⟨2, 0⟩, .open_, .none_, none, none, none, 0, false, textKey (b "Other")⟩
@@ -403,7 +496,7 @@ def livenessHolds (parser : Parser) (held file : Bytes) (offset : Nat) (a : Acti
   let now := entriesOf parser 1 text
   (entriesOf parser 1 (bodyOf held)).any (fun clicked => clicked.offset == offset &&
     now.any (fun e => isUtf8 file &&
-      decide (IsStoredTask file now (storedIn parser 1 held clicked) e) && taskOk text e.source &&
+      decide (IsStoredTask file now (storedAt held clicked.offset) e) && taskOk text e.source &&
       decide (InRange today) && decide (deferInRange a) && (outcomes e today a).any (fun new =>
         (permitted text e.source e.task new a).any (fun edits =>
           editStandsAlone text (parser text) e.source edits &&

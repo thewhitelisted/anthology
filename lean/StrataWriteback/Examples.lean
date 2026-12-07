@@ -169,9 +169,6 @@ def parse : Parser := fun text => readFrom true 0 false (text.length + 1) text
 
 def entries (file : Bytes) : List Entry := entriesOf parse 1 (bodyOf file)
 
-def storedAt (file : Bytes) (offset : Nat) : Stored :=
-  ⟨⟨file, (entries file).map (·.line)⟩, offset, lineAt (bodyOf file) offset⟩
-
 def today : Date := d 2026 12 7
 
 def act (file : Bytes) (s : Stored) (a : Action) : Result := run parse 1 file (.act s today a)
@@ -249,6 +246,12 @@ def lazyCheckbox : Bytes := b "- [foo]: /url\n[ ] task @due(2026-01-01)\n- [ ] o
 
 def lazyParsed (openedAt : Nat) (first second : Status) (tokens : List Token) : Parsed :=
   ⟨[⟨⟨14, 17⟩, first, tokens, []⟩, ⟨⟨openedAt, openedAt + 3⟩, second, [], []⟩], []⟩
+
+def waterTwice : Bytes := b "- [ ] Water @sched(2026-12-06)\n- [ ] Water @sched(2026-12-07)\n"
+
+def waterNext : Bytes := b "- [ ] Water @sched(2026-12-07)\n- [ ] Water @sched(2026-12-08)\n"
+
+def taskThenFenced : Bytes := b "- [ ] Water\n```\n- [ ] Water\n```\n"
 
 def alwaysOneTask : Parser := fun _ => ⟨[⟨⟨3, 6⟩, .open_, [], []⟩], []⟩
 

@@ -36,6 +36,12 @@ def locateSkipsLineCheck : LocateFn := fun file entries s =>
 
 def locateNothing : LocateFn := fun _ _ _ => .notFound
 
+def locateCountsTaskLines : LocateFn := fun file entries s =>
+  if file = s.seen.file then locate file entries s
+  else if ((Examples.entries s.seen.file).map (·.line)).count s.line = 1 then
+    toLocated (copiesOf entries s)
+  else .ambiguous
+
 def entryAt (file : Bytes) (offset : Nat) : Entry :=
   ((entries file).find? (fun e => e.offset == offset)).getD
     ⟨⟨⟨⟨0, 0⟩, .open_, .none_, none, none, none, 0, false, 0⟩, []⟩, ⟨⟨0, 0⟩, .open_, [], []⟩⟩
@@ -74,6 +80,9 @@ theorem wrong_finds_nothing_fails_locate_rule : ¬ FollowsLocateRule locateNothi
 theorem wrong_skips_line_check_fails_locate_rule : ¬ FollowsLocateRule locateSkipsLineCheck :=
   fun h => absurd ((h three (entries three) { storedAt three 21 with line := b "- [ ] Swim" }).1
     (entryAt three 21)) (by decide +kernel)
+
+theorem wrong_counts_task_lines_fails_locate_rule : ¬ FollowsLocateRule locateCountsTaskLines :=
+  fails_rule _ taskThenFenced (b "```\n" ++ taskThenFenced) 0 20 (by decide +kernel)
 
 def readWith (fix : Bytes → Entry → Entry) : ReadFn := fun parse path text =>
   (entriesOf parse path text).map (fix text)
@@ -207,19 +216,12 @@ theorem wrong_wrapped_token_fails_only_line :
 
 def locatesWith (loc : LocateFn) : Parts := { locate := loc }
 
-def onlyCopy (file line : Bytes) : Prop :=
-  ∃ e ∈ entries file, ∀ o ∈ entries file, o.line = line → o = e
-
-instance (file line : Bytes) : Decidable (onlyCopy file line) := by
-  unfold onlyCopy
-  infer_instance
-
 def breaksCopies (parts : Parts) (held file : Bytes) (offset : Nat) : Prop :=
   let line := (entryAt held offset).line
   entryAt held offset ∈ entries held ∧ file ≠ held ∧
-    (runWith parts parse 1 file (.act (storedIn parse 1 held (entryAt held offset)) today
+    (runWith parts parse 1 file (.act (storedAt held (entryAt held offset).offset) today
       .done)).verdict.isWritten = true ∧
-    ¬ (onlyCopy held line ∧ onlyCopy file line)
+    ¬ (copies (bodyOf held) line = 1 ∧ copies (bodyOf file) line = 1)
 
 instance (parts : Parts) (held file : Bytes) (offset : Nat) :
     Decidable (breaksCopies parts held file offset) := by
@@ -230,8 +232,8 @@ theorem fails_copies (parts : Parts) (held file : Bytes) (offset : Nat)
     (wrong : breaksCopies parts held file offset) : ¬ NeverLandsOnAnotherCopy (runWith parts) := by
   intro h
   obtain ⟨clicked, changed, written, several⟩ := wrong
-  obtain ⟨e, he, _, _, _, both⟩ := h parse 1 held file today .done _ clicked written
-  exact several ⟨⟨_, clicked, (both changed).1⟩, e, he, (both changed).2⟩
+  obtain ⟨_, _, _, _, _, both⟩ := h parse 1 held file today .done _ clicked written
+  exact several (both changed)
 
 theorem wrong_nearest_lands_on_another_copy :
     ¬ NeverLandsOnAnotherCopy (runWith (locatesWith locateNearest)) :=
@@ -248,6 +250,10 @@ theorem wrong_only_counts_before_lands_on_another_copy :
 theorem wrong_trusts_offset_lands_on_another_copy :
     ¬ NeverLandsOnAnotherCopy (runWith (locatesWith locateTrustsOffset)) :=
   fails_copies _ three threeGyms 21 (by decide +kernel)
+
+theorem wrong_counts_task_lines_lands_on_the_former_code_line :
+    ¬ NeverLandsOnAnotherCopy (runWith (locatesWith locateCountsTaskLines)) :=
+  fails_copies _ taskThenFenced (b "```\n" ++ taskThenFenced) 0 (by decide +kernel)
 
 abbrev PlanFn := Bytes → TaskSyntax → Task → Task → Action → List (List Splice)
 
@@ -541,7 +547,9 @@ def queuedFails (w : RunFn) (f : FollowFn) (parser : Parser) (file : Bytes) (q :
   let r := w parser 1 file q
   r.verdict.isWritten = true ∧
     ∃ y ∈ ((entriesOf parser 1 (bodyOf file)).zip (writtenOf r.verdict).after)[i]?,
-      f (storedIn parser 1 file y.1) r ≠ storedIn parser 1 r.file y.2
+      IsStoredTask file (entriesOf parser 1 (bodyOf file)) (storedAt file y.1.offset) y.1 ∧
+        f parser 1 (storedAt file y.1.offset) r ≠
+          some ⟨⟨r.file, linesOf (bodyOf r.file)⟩, y.2.offset, y.2.line⟩
 
 instance (w : RunFn) (f : FollowFn) (parser : Parser) (file : Bytes) (q : Request) (i : Nat) :
     Decidable (queuedFails w f parser file q i) := by
@@ -551,19 +559,27 @@ instance (w : RunFn) (f : FollowFn) (parser : Parser) (file : Bytes) (q : Reques
 theorem fails_queued (w : RunFn) (f : FollowFn) (parser : Parser) (file : Bytes) (q : Request)
     (i : Nat) (wrong : queuedFails w f parser file q i) : ¬ QueuedWritesFollowTheirTask w f := by
   intro h
-  obtain ⟨written, y, hy, differs⟩ := wrong
-  have inZip := List.mem_of_getElem? hy
-  exact differs ((h parser 1 file file q y.1 (List.of_mem_zip inZip).1).2 rfl _
-    (writtenOf_eq written) y inZip rfl)
+  obtain ⟨written, y, hy, stored, differs⟩ := wrong
+  exact differs (((h parser 1 file q _).2 _ (writtenOf_eq written)).1 y
+    (List.mem_of_getElem? hy) stored)
 
-def followKeepsOffset : FollowFn := fun s r => { follow s r with offset := s.offset }
+def followKeepsOffset : FollowFn := fun parse path s r =>
+  (follow parse path s r).map (fun moved => { moved with offset := s.offset })
 
-def followKeepsLine : FollowFn := fun s r => { follow s r with line := s.line }
+def followKeepsLine : FollowFn := fun parse path s r =>
+  (follow parse path s r).map (fun moved => { moved with line := s.line })
 
-def followNever : FollowFn := fun s _ => s
+def followNever : FollowFn := fun _ _ s _ => some s
 
-def followAnyChange : FollowFn := fun s r =>
-  follow { s with seen := { s.seen with file := r.base } } r
+def followOnlyUnchanged : FollowFn := fun parse path s r =>
+  if r.base = s.seen.file then follow parse path s r else some s
+
+def followAnyChange : FollowFn := fun _ _ s r =>
+  match r.verdict with
+  | .written w => (w.edit.remap s.offset).map (storedAt r.file)
+  | _ => some s
+
+def followCancels : FollowFn := fun _ _ s r => if r.verdict.isWritten then none else some s
 
 def deferPlan : Request := .act (storedAt three 0) today .deferDay
 
@@ -588,15 +604,138 @@ def gymOnTop : Bytes := b "- [ ] Gym\n- [ ] Plan\n- [ ] Gym\n- [ ] Gym\n"
 
 theorem wrong_follows_outside_change_fails_queued :
     ¬ QueuedWritesFollowTheirTask run followAnyChange := fun h =>
-  absurd ((h parse 1 three gymOnTop (.act (storedAt three 0) today .done) (entryAt three 21)
-    (by decide +kernel)).1 (.inl (by decide +kernel))) (by decide +kernel)
+  absurd (((h parse 1 gymOnTop (.act (storedAt three 0) today .done) (storedAt three 21)).2 _
+    (writtenOf_eq (by decide +kernel))).2 (by decide +kernel)) (by decide +kernel)
 
 theorem wrong_follows_outside_change_edits_another_copy :
     (let first := act gymOnTop (storedAt three 0) .done;
-      (act first.file (followAnyChange (storedAt three 21) first) .done).file =
-          b "- [ ] Gym\n- [x] Plan\n- [x] Gym\n- [ ] Gym\n" ∧
-        (act first.file (follow (storedAt three 21) first) .done).verdict = .aborted .ambiguous) := by
+      (followAnyChange parse 1 (storedAt three 21) first).map (fun s => (act first.file s .done).file) =
+          some (b "- [ ] Gym\n- [x] Plan\n- [x] Gym\n- [ ] Gym\n") ∧
+        follow parse 1 (storedAt three 21) first = none) := by
   decide +kernel
+
+theorem wrong_only_unchanged_fails_queued :
+    ¬ QueuedWritesFollowTheirTask run followOnlyUnchanged := fun h =>
+  absurd (((h parse 1 gymOnTop (.act (storedAt three 0) today .done) (storedAt three 21)).2 _
+    (writtenOf_eq (by decide +kernel))).2 (by decide +kernel)) (by decide +kernel)
+
+theorem wrong_cancels_everything_fails_queued : ¬ QueuedWritesFollowTheirTask run followCancels :=
+  fails_queued _ _ parse three deferPlan 1 (by decide +kernel)
+
+def keepWith (f : FollowFn) : KeepFn := fun parse path first r q =>
+  match q with
+  | .undo rc => some (.undo rc)
+  | .act s today a =>
+    if r.verdict.isWritten = false ∧ first.stored = some s then none
+    else (f parse path s r).map (fun moved => .act moved today a)
+
+def keepAfterFailure : KeepFn := fun parse path first r q =>
+  if r.verdict.isWritten then keep parse path first r q else some q
+
+def keepUnlessSameOffset : KeepFn := fun parse path first r q =>
+  if r.verdict.isWritten = false ∧ first.stored.map (·.offset) = q.stored.map (·.offset) then none
+  else keep parse path first r q
+
+theorem wrong_keeps_after_a_failure_fails_drops : ¬ FailureDropsOnlyTheSameTask keepAfterFailure :=
+  fun h => absurd ((h parse 1 deferPlan (stopped three .unsafeEdit)).2 rfl (storedAt three 0) today
+    .done) (by decide +kernel)
+
+theorem wrong_drops_the_refreshed_row_fails_drops :
+    ¬ FailureDropsOnlyTheSameTask keepUnlessSameOffset := fun h =>
+  absurd ((h parse 1 deferPlan (stopped oneGymLeft .unsafeEdit)).2 rfl (storedAt oneGymLeft 0) today
+    .done) (by decide +kernel)
+
+theorem wrong_drops_undo_fails_drops : ¬ FailureDropsOnlyTheSameTask keepUnlessSameOffset := fun h =>
+  absurd ((h parse 1 (.undo bomReceipt) (stopped three .unsafeEdit)).1 bomReceipt) (by decide +kernel)
+
+def breaksClicked (parts : QueueParts) (file : Bytes) (events : List Event) (i j : Nat) : Prop :=
+  let log := (sessionWith parts parse 1 file today events).log
+  clickAndWrite log i j ∧
+    match log[i]?, log[j]? with
+    | some (.clicked _ held offset), some (.ran _ r) =>
+      ∀ n ∈ whereIsIt held (lineNumber held offset) r.base ((log.drop (i + 1)).take (j - i - 1)),
+        ¬ OnlyLineChanged n r.base r.file
+    | _, _ => False
+
+instance (parts : QueueParts) (file : Bytes) (events : List Event) (i j : Nat) :
+    Decidable (breaksClicked parts file events i j) := by
+  unfold breaksClicked
+  dsimp only
+  split <;> infer_instance
+
+theorem fails_clicked (parts : QueueParts) (file : Bytes) (events : List Event) (i j : Nat)
+    (wrong : breaksClicked parts file events i j) :
+    ¬ ActionsEditOnlyTheClickedTask (sessionWith parts) := by
+  intro h
+  unfold breaksClicked clickAndWrite at wrong
+  obtain ⟨both, elsewhere⟩ := wrong
+  split at both
+  · rename_i clicked ran
+    simp only [clicked, ran] at elsewhere
+    obtain ⟨n, hn, only⟩ := h parse 1 file today events _ _ _ _ _ _ _ both.2.2 both.2.1
+    exact elsewhere n hn only
+  · exact both
+
+def follows (f : FollowFn) : QueueParts := { keep := keepWith f }
+
+theorem wrong_only_unchanged_edits_the_other_task :
+    ¬ ActionsEditOnlyTheClickedTask (sessionWith (follows followOnlyUnchanged)) :=
+  fails_clicked _ waterTwice deferBeforeDone 2 7 (by decide +kernel)
+
+theorem wrong_only_unchanged_edits_instead_of_cancelling :
+    ¬ ActionsEditOnlyTheClickedTask (sessionWith (follows followOnlyUnchanged)) :=
+  fails_clicked _ waterNext completedElsewhere 1 4 (by decide +kernel)
+
+theorem wrong_only_unchanged_completes_the_other_task :
+    (sessionWith (follows followOnlyUnchanged) parse 1 waterTwice today deferBeforeDone).disk =
+        b "- [x] Water @sched(2026-12-07)\n- [ ] Water @sched(2026-12-10)\nnote\n" ∧
+      results (sessionWith (follows followOnlyUnchanged) parse 1 waterTwice today deferBeforeDone) =
+        [(0, true), (1, true), (2, true)] ∧
+      (sessionWith (follows followOnlyUnchanged) parse 1 waterNext today completedElsewhere).disk =
+        b "- [x] Water @sched(2026-12-08)\n- [x] Water @sched(2026-12-08)\n" := by
+  decide +kernel
+
+def gymMovedUp : List Event := [.click 0 .done, .click 21 .done, .outside gymOnTop, .write, .write]
+
+theorem wrong_stale_offset_edits_another_copy :
+    ¬ ActionsEditOnlyTheClickedTask (sessionWith (follows followAnyChange)) :=
+  fails_clicked _ three gymMovedUp 1 4 (by decide +kernel)
+
+theorem wrong_cancels_everything_fails_alone :
+    ¬ StrataAloneCancelsNothing (sessionWith (follows followCancels)) := fun h =>
+  absurd ((h parse 1 three today (strataAlone.take 5) (by decide +kernel) (by decide +kernel)).2 1
+    (by decide +kernel)) (by decide +kernel)
+
+theorem wrong_keeps_line_fails_alone :
+    ¬ StrataAloneCancelsNothing (sessionWith (follows followKeepsLine)) := fun h =>
+  absurd ((h parse 1 three today [.click 0 .deferDay, .click 0 .done, .write, .write]
+    (by decide +kernel) (by decide +kernel)).1 1
+    (stopped (act three (storedAt three 0) .deferDay).file .notFound) (by decide +kernel)
+    (by decide +kernel)).1 (by decide +kernel)
+
+def silent : QueueParts := { giveUp := fun _ => [] }
+
+def givesUpAsDone : QueueParts :=
+  { giveUp := fun gone => gone.map (fun q => .resolve q.id (.ok 1 [] ⟨0, 0, 0⟩)) }
+
+theorem wrong_silent_fails_one_result : ¬ EveryActionGetsOneResult (sessionWith silent) := fun h =>
+  absurd ((h parse 1 twoTasks today failureAfterFollowing).2 2).1 (by decide +kernel)
+
+theorem wrong_silent_shows_an_action_with_no_write :
+    ¬ EveryActionGetsOneResult (sessionWith silent) := fun h =>
+  absurd (h parse 1 twoTasks today failureAfterFollowing).1 (by decide +kernel)
+
+theorem wrong_silent_shows_the_dropped_action_for_ever :
+    waiting (sessionWith silent parse 1 twoTasks today failureAfterFollowing) = ([2], []) ∧
+      (sessionWith silent parse 1 twoTasks today failureAfterFollowing).agenda.display.map (·.status) =
+        [.done, .done] ∧
+      waiting (sessionWith { silent with keep := keepUnlessSameOffset } parse 1 twoTasks today
+        clickOnRefreshedRow) = ([1], []) := by
+  decide +kernel
+
+theorem wrong_gives_up_as_done_fails_one_result :
+    ¬ EveryActionGetsOneResult (sessionWith givesUpAsDone) := fun h =>
+  absurd ((h parse 1 waterNext today completedElsewhere).2 1).2 (by decide +kernel)
 
 def feedIgnoresOutsideChange : FeedFn := fun parse path _ id r => feed parse path r.base id r
 
