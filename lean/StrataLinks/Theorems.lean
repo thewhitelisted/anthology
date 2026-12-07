@@ -36,6 +36,7 @@ theorem only_destinations_change : OnlyDestinationsChange plan := sorry
 theorem rewritten_links_read_back : RewrittenLinksReadBack plan := sorry
 theorem outcome_is_justified : OutcomeIsJustified plan := sorry
 theorem whole_vault_after_rename : WholeVaultAfterRename rewriteVault := sorry
+theorem records_redirected_links : RecordsRedirectedLinks rewriteVault := sorry
 theorem notes_stay_distinct : NotesStayDistinct rewriteVault := sorry
 theorem no_link_silently_broken : NoLinkSilentlyBroken rewriteVault := sorry
 theorem move_order_irrelevant : MoveOrderIrrelevant plan := sorry
@@ -47,6 +48,8 @@ theorem reverse_rename_keeps_targets : ReverseRenameKeepsTargets plan := sorry
 theorem every_file_returns : EveryFileReturns undoPath := sorry
 theorem undo_never_overwrites : UndoNeverOverwrites undo := sorry
 theorem undo_inverts_only_own_edits : UndoInvertsOnlyOwnEdits undo := sorry
+theorem undo_reports_broken_notes : UndoReportsBrokenNotes undo := sorry
+theorem no_link_silently_broken_by_undo : NoLinkSilentlyBrokenByUndo undo := sorry
 theorem undo_restores_the_vault : UndoRestoresTheVault undo := sorry
 theorem backlinks_are_links_between_notes : BacklinksAreLinksBetweenNotes backlinks := sorry
 

@@ -13,7 +13,8 @@ abbrev DestRewriter := Volume → Change → Path → Dest → Dest
 abbrev Planner := Scan → Volume → Change → Note → Outcome
 abbrev VaultRewriter := Scan → Volume → Change → List Note → Result
 abbrev Returner := Volume → Change → Path → Path
-abbrev Undoer := Volume → Change → List Edit → List Path → List Note → Option Undone
+abbrev Undoer :=
+  Scan → Volume → Change → List Edit → List Stray → List Path → List Path → List Note → Option Undone
 abbrev BacklinkFinder := Scan → Volume → List Path → List Note → Path → List (Path × Nat)
 
 def nameOk (n : Name) : Bool := n != [] && n != [dot] && n != [dot, dot] && !n.contains slash
@@ -383,18 +384,23 @@ def OutcomeIsJustified (pl : Planner) : Prop :=
   ∀ (scan : Scan) (v : Volume) (c : Change) (n : Note),
     (pl scan v c n = .unchanged ↔ ¬ InIndex c n ∨ EveryLinkSettled scan v c n) ∧
     (pl scan v c n = .skipped .contentChanged ↔
-      InIndex c n ∧ ¬ EveryLinkSettled scan v c n ∧ n.indexed ≠ some n.text) ∧
+      InIndex c n ∧ ¬ EveryLinkSettled scan v c n ∧ n.onlineOnly = false ∧
+        n.indexed ≠ some n.text) ∧
     (pl scan v c n = .skipped .linksWouldChange ↔
-      InIndex c n ∧ ¬ EveryLinkSettled scan v c n ∧ n.indexed = some n.text ∧
-        ¬ LinksReadBack scan v c n) ∧
+      InIndex c n ∧ ¬ EveryLinkSettled scan v c n ∧ n.onlineOnly = false ∧
+        n.indexed = some n.text ∧ ¬ LinksReadBack scan v c n) ∧
+    (pl scan v c n = .skipped .onlineOnly ↔
+      InIndex c n ∧ ¬ EveryLinkSettled scan v c n ∧ n.onlineOnly = true) ∧
     pl scan v c n ≠ .skipped .noteMissing
+
+def renamedNote (scan : Scan) (v : Volume) (c : Change) (n : Note) : Note :=
+  match plan scan v c n with
+  | .rewritten text => { n with path := c.move n.path, text := text, indexed := some text }
+  | _ => { n with path := c.move n.path }
 
 def WholeVaultAfterRename (r : VaultRewriter) : Prop :=
   ∀ (scan : Scan) (v : Volume) (c : Change) (notes : List Note),
-    (r scan v c notes).notes.Perm (notes.map (fun n =>
-      match plan scan v c n with
-      | .rewritten text => ⟨c.move n.path, text, some text⟩
-      | _ => ⟨c.move n.path, n.text, n.indexed⟩)) ∧
+    (r scan v c notes).notes.Perm (notes.map (renamedNote scan v c)) ∧
     (r scan v c notes).skipped.Perm (notes.filterMap (fun n =>
       match plan scan v c n with
       | .skipped why => some (c.move n.path, why)
@@ -403,6 +409,27 @@ def WholeVaultAfterRename (r : VaultRewriter) : Prop :=
       match plan scan v c n with
       | .rewritten text => some ⟨n.path, c.move n.path, n.text, text⟩
       | _ => none))
+
+def linkText (scan : Scan) (n : Note) (i : Nat) : Option Bytes :=
+  (linksOf scan n.text)[i]?.map (fun s => (destAt n.text s).raw)
+
+def losesFile (scan : Scan) (v : Volume) (c : Change) (files : List Path) (n : Note)
+    (files' : List Path) (n' : Note) (i : Nat) : Bool :=
+  match linkTarget scan v files n i with
+  | some dst => linkTarget scan v files' n' i != some (undoPath v c dst)
+  | none => false
+
+def losses (scan : Scan) (v : Volume) (c : Change) (files : List Path) (n : Note)
+    (files' : List Path) (n' : Note) (s : Stray) : Nat :=
+  ((List.range (linksOf scan n.text).length).filter (fun i =>
+    losesFile scan v c files n files' n' i && s.note == n.path &&
+      linkText scan n i == some s.target && linkTarget scan v files' n' i == s.origin)).length
+
+def RecordsRedirectedLinks (r : VaultRewriter) : Prop :=
+  ∀ (scan : Scan) (v : Volume) (c : Change) (notes : List Note) (s : Stray),
+    (r scan v c notes).strays.count s =
+      ((notes.filter (fun n => InIndex c n)).map (fun n =>
+        losses scan v c c.after (renamedNote scan v c n) c.before n s)).sum
 
 def NotesStayDistinct (r : VaultRewriter) : Prop :=
   ∀ (scan : Scan) (v : Volume) (c : Change) (notes : List Note),
@@ -415,9 +442,10 @@ def NoLinkSilentlyBroken (r : VaultRewriter) : Prop :=
   ∀ (scan : Scan) (v : Volume) (c : Change) (notes : List Note) (n : Note) (i : Nat)
     (dst dst' : Path), WellFormed c → n ∈ notes → InIndex c n →
     linkTarget scan v c.before n i = some dst → c.follow dst = some dst' →
-    (∃ why, (c.move n.path, why) ∈ (r scan v c notes).skipped) ∨
+    (∃ why, (c.move n.path, why) ∈ (r scan v c notes).skipped ∧
+      (n.onlineOnly = true → why = .onlineOnly)) ∨
     ∃ n' ∈ (r scan v c notes).notes, n'.path = c.move n.path ∧
-      linkTarget scan v c.after n' i = some dst'
+      (n.onlineOnly = true → n'.text = n.text) ∧ linkTarget scan v c.after n' i = some dst'
 
 def MoveOrderIrrelevant (pl : Planner) : Prop :=
   ∀ (scan : Scan) (v : Volume) (c : Change) (n : Note) (moves folders : List Move),
@@ -523,33 +551,61 @@ instance (v : Volume) (c : Change) (p : Path) : Decidable (Returns v c p) :=
   inferInstanceAs (Decidable (undoPath v c p ∈ c.before ∧ c.follow (undoPath v c p) = some p))
 
 def UndoNeverOverwrites (u : Undoer) : Prop :=
-  ∀ (v : Volume) (c : Change) (edits : List Edit) (files : List Path) (notes : List Note),
-    (u v c edits files notes = none ↔
+  ∀ (scan : Scan) (v : Volume) (c : Change) (edits : List Edit) (recorded : List Stray)
+    (files visible : List Path) (notes : List Note),
+    (u scan v c edits recorded files visible notes = none ↔
       ∃ p ∈ files, ∃ q ∈ files, p ≠ q ∧ (undoPath v c p ≠ p ∨ undoPath v c q ≠ q) ∧
         ¬ (Returns v c p ∧ Returns v c q) ∧
         under v (undoPath v c p) (undoPath v c q) = true) ∧
-    ∀ after, u v c edits files notes = some after →
+    ∀ after, u scan v c edits recorded files visible notes = some after →
       after.files.Perm (files.map (undoPath v c)) ∧ (files.Nodup → after.files.Nodup)
 
 def UndoInvertsOnlyOwnEdits (u : Undoer) : Prop :=
-  ∀ (v : Volume) (c : Change) (edits : List Edit) (files : List Path) (notes : List Note)
-    (after : Undone), u v c edits files notes = some after → (edits.map (·.new)).Nodup →
+  ∀ (scan : Scan) (v : Volume) (c : Change) (edits : List Edit) (recorded : List Stray)
+    (files visible : List Path) (notes : List Note) (after : Undone),
+    u scan v c edits recorded files visible notes = some after → (edits.map (·.new)).Nodup →
     after.notes.length = notes.length ∧
     (∀ (k : Nat) (n : Note), notes[k]? = some n →
-      (∀ e ∈ edits, e.new = n.path → e.wrote = n.text →
-        after.notes[k]? = some ⟨undoPath v c n.path, e.was, n.indexed.map (fun _ => e.was)⟩) ∧
-      ((∀ e ∈ edits, ¬ (e.new = n.path ∧ e.wrote = n.text)) →
-        after.notes[k]? = some ⟨undoPath v c n.path, n.text, n.indexed⟩)) ∧
+      (∀ e ∈ edits, e.new = n.path → e.wrote = n.text → n.onlineOnly = false →
+        after.notes[k]? = some { n with
+          path := undoPath v c n.path, text := e.was, indexed := n.indexed.map (fun _ => e.was) }) ∧
+      ((∀ e ∈ edits, ¬ (e.new = n.path ∧ e.wrote = n.text ∧ n.onlineOnly = false)) →
+        after.notes[k]? = some { n with path := undoPath v c n.path })) ∧
     after.skipped.Perm
-      ((edits.filter (fun e => notes.all (fun n => !(e.new == n.path && e.wrote == n.text)))).map
-        (fun e => (e.old, if e.new ∈ notes.map (·.path) then .contentChanged else .noteMissing)))
+      ((edits.filter (fun e => notes.all (fun n =>
+        !(e.new == n.path && e.wrote == n.text && !n.onlineOnly)))).map (fun e =>
+          (e.old, if ∃ n ∈ notes, n.path = e.new ∧ n.onlineOnly = true then .onlineOnly
+            else if e.new ∈ notes.map (·.path) then .contentChanged else .noteMissing)))
+
+def UndoReportsBrokenNotes (u : Undoer) : Prop :=
+  ∀ (scan : Scan) (v : Volume) (c : Change) (edits : List Edit) (recorded : List Stray)
+    (files visible : List Path) (notes : List Note) (after : Undone),
+    u scan v c edits recorded files visible notes = some after →
+    (∀ p, p ∈ after.broken ↔ ∃ e ∈ notes.zip after.notes, e.2.path = p ∧ e.1.indexed ≠ none ∧
+      ∃ s, recorded.count s <
+        losses scan v c visible e.1 (visible.map (undoPath v c)) e.2 s) ∧
+    ((after.notes.map (·.path)).Nodup → after.broken.Nodup)
+
+def NoLinkSilentlyBrokenByUndo (u : Undoer) : Prop :=
+  ∀ (scan : Scan) (v : Volume) (c : Change) (notes : List Note) (files visible : List Path)
+    (later : List Note) (after : Undone) (n : Note) (i : Nat) (dst : Path),
+    u scan v c (rewriteVault scan v c notes).edits (rewriteVault scan v c notes).strays files visible
+      later = some after →
+    n ∈ later → n.indexed ≠ none → linkTarget scan v visible n i = some dst →
+    undoPath v c n.path ∈ after.broken ∨
+    ∃ n' ∈ after.notes, n'.path = undoPath v c n.path ∧
+      (linkTarget scan v (visible.map (undoPath v c)) n' i = some (undoPath v c dst) ∨
+        ∃ m ∈ notes, ∃ j, InIndex c m ∧ c.move m.path = n.path ∧
+          linkText scan (renamedNote scan v c m) j = linkText scan n i ∧
+          losesFile scan v c c.after (renamedNote scan v c m) c.before m j = true ∧
+          linkTarget scan v (visible.map (undoPath v c)) n' i = linkTarget scan v c.before m j)
 
 def UndoRestoresTheVault (u : Undoer) : Prop :=
   ∀ (scan : Scan) (v : Volume) (c : Change) (notes : List Note), RenameOk v c →
     (notes.map (·.path)).Nodup → (∀ n ∈ notes, n.path ∈ c.before) →
-    ∃ after, u v c (rewriteVault scan v c notes).edits c.after (rewriteVault scan v c notes).notes =
-        some after ∧
-      after.files.Perm c.before ∧ after.notes.Perm notes ∧ after.skipped = []
+    ∃ after, u scan v c (rewriteVault scan v c notes).edits (rewriteVault scan v c notes).strays
+        c.after c.after (rewriteVault scan v c notes).notes = some after ∧
+      after.files.Perm c.before ∧ after.notes.Perm notes ∧ after.skipped = [] ∧ after.broken = []
 
 def BacklinksAreLinksBetweenNotes (b : BacklinkFinder) : Prop :=
   ∀ (scan : Scan) (v : Volume) (visible : List Path) (notes : List Note) (dst : Path),

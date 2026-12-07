@@ -336,12 +336,14 @@ structure Note where
   path : Path
   text : Bytes
   indexed : Option Bytes
+  onlineOnly : Bool
 deriving DecidableEq, Repr
 
 inductive Skip where
   | contentChanged
   | linksWouldChange
   | noteMissing
+  | onlineOnly
 deriving DecidableEq, Repr
 
 inductive Outcome where
@@ -367,13 +369,14 @@ def inIndex (c : Change) (n : Note) : Bool := n.indexed.isSome && (c.follow n.pa
 
 def plan (scan : Scan) (v : Volume) (c : Change) (n : Note) : Outcome :=
   if !inIndex c n || !needsEdit scan v c n then .unchanged
+  else if n.onlineOnly then .skipped .onlineOnly
   else if n.indexed != some n.text then .skipped .contentChanged
   else if linksSurvive scan v c n then .rewritten (newText scan v c n)
   else .skipped .linksWouldChange
 
 def Note.settle (c : Change) (n : Note) : Outcome → Note
-  | .rewritten text => ⟨c.move n.path, text, some text⟩
-  | _ => ⟨c.move n.path, n.text, n.indexed⟩
+  | .rewritten text => { n with path := c.move n.path, text := text, indexed := some text }
+  | _ => { n with path := c.move n.path }
 
 structure Edit where
   old : Path
@@ -382,10 +385,17 @@ structure Edit where
   wrote : Bytes
 deriving DecidableEq, Repr
 
+structure Stray where
+  note : Path
+  target : Bytes
+  origin : Option Path
+deriving DecidableEq, Repr
+
 structure Result where
   notes : List Note
   skipped : List (Path × Skip)
   edits : List Edit
+  strays : List Stray
 deriving DecidableEq, Repr
 
 def skipOf (c : Change) (n : Note) : Outcome → Option (Path × Skip)
@@ -396,17 +406,29 @@ def editOf (c : Change) (n : Note) : Outcome → Option Edit
   | .rewritten text => some ⟨n.path, c.move n.path, n.text, text⟩
   | _ => none
 
-def rewriteVault (scan : Scan) (v : Volume) (c : Change) (notes : List Note) : Result :=
-  ⟨notes.map (fun n => n.settle c (plan scan v c n)),
-    notes.filterMap (fun n => skipOf c n (plan scan v c n)),
-    notes.filterMap (fun n => editOf c n (plan scan v c n))⟩
-
 def undoPath (v : Volume) (c : Change) (p : Path) : Path :=
   match c.moves.find? (fun m => m.new == p) with
   | some m => m.old
   | none =>
     if c.before.contains p && c.follow p == some p then p
     else (carry v c.reverse (here p)).path
+
+def linkTarget (scan : Scan) (v : Volume) (files : List Path) (n : Note) (i : Nat) : Option Path :=
+  (linksOf scan n.text)[i]?.bind (fun s => resolve v files n.path (destAt n.text s).raw)
+
+def strays (scan : Scan) (v : Volume) (c : Change) (files : List Path) (n : Note)
+    (files' : List Path) (n' : Note) : List Stray :=
+  (linksOf scan n.text).zipIdx.filterMap (fun e =>
+    (linkTarget scan v files n e.2).bind (fun dst =>
+      if linkTarget scan v files' n' e.2 == some (undoPath v c dst) then none
+      else some ⟨n.path, (destAt n.text e.1).raw, linkTarget scan v files' n' e.2⟩))
+
+def rewriteVault (scan : Scan) (v : Volume) (c : Change) (notes : List Note) : Result :=
+  ⟨notes.map (fun n => n.settle c (plan scan v c n)),
+    notes.filterMap (fun n => skipOf c n (plan scan v c n)),
+    notes.filterMap (fun n => editOf c n (plan scan v c n)),
+    (notes.filter (inIndex c)).flatMap (fun n =>
+      strays scan v c c.after (n.settle c (plan scan v c n)) c.before n)⟩
 
 def returns (v : Volume) (c : Change) (p : Path) : Bool :=
   c.before.contains (undoPath v c p) && c.follow (undoPath v c p) == some p
@@ -415,15 +437,18 @@ def blocks (v : Volume) (c : Change) (p q : Path) : Bool :=
   p != q && (undoPath v c p != p || undoPath v c q != q) && !(returns v c p && returns v c q) &&
     (v.key (undoPath v c p)).isPrefixOf (v.key (undoPath v c q))
 
-def Edit.intact (e : Edit) (n : Note) : Bool := e.new == n.path && e.wrote == n.text
+def Edit.intact (e : Edit) (n : Note) : Bool :=
+  e.new == n.path && e.wrote == n.text && !n.onlineOnly
 
 def undoNote (v : Volume) (c : Change) (edits : List Edit) (n : Note) : Note :=
   match edits.find? (fun e => e.intact n) with
-  | some e => ⟨undoPath v c n.path, e.was, n.indexed.map (fun _ => e.was)⟩
-  | none => ⟨undoPath v c n.path, n.text, n.indexed⟩
+  | some e =>
+    { n with path := undoPath v c n.path, text := e.was, indexed := n.indexed.map (fun _ => e.was) }
+  | none => { n with path := undoPath v c n.path }
 
 def undoSkip (notes : List Note) (e : Edit) : Option (Path × Skip) :=
   if notes.any e.intact then none
+  else if notes.any (fun n => n.path == e.new && n.onlineOnly) then some (e.old, .onlineOnly)
   else if notes.any (fun n => n.path == e.new) then some (e.old, .contentChanged)
   else some (e.old, .noteMissing)
 
@@ -431,16 +456,23 @@ structure Undone where
   files : List Path
   notes : List Note
   skipped : List (Path × Skip)
+  broken : List Path
 deriving DecidableEq, Repr
 
-def undo (v : Volume) (c : Change) (edits : List Edit) (files : List Path) (notes : List Note) :
-    Option Undone :=
+def newlyStray (recorded lost : List Stray) : Bool :=
+  lost.any (fun s => recorded.count s < lost.count s)
+
+def breaksLinks (scan : Scan) (v : Volume) (c : Change) (edits : List Edit) (recorded : List Stray)
+    (visible : List Path) (n : Note) : Bool :=
+  n.indexed.isSome && newlyStray recorded
+    (strays scan v c visible n (visible.map (undoPath v c)) (undoNote v c edits n))
+
+def undo (scan : Scan) (v : Volume) (c : Change) (edits : List Edit) (recorded : List Stray)
+    (files visible : List Path) (notes : List Note) : Option Undone :=
   if files.any (fun p => files.any (blocks v c p)) then none
   else some ⟨files.map (undoPath v c), notes.map (undoNote v c edits),
-    edits.filterMap (undoSkip notes)⟩
-
-def linkTarget (scan : Scan) (v : Volume) (files : List Path) (n : Note) (i : Nat) : Option Path :=
-  (linksOf scan n.text)[i]?.bind (fun s => resolve v files n.path (destAt n.text s).raw)
+    edits.filterMap (undoSkip notes),
+    (notes.filter (breaksLinks scan v c edits recorded visible)).map (fun n => undoPath v c n.path)⟩
 
 def backlinks (scan : Scan) (v : Volume) (visible : List Path) (notes : List Note) (dst : Path) :
     List (Path × Nat) :=
