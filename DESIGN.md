@@ -120,7 +120,7 @@ Toast: "Moved to Tue Dec 8". If the new `@sched` lands after `@due`, allow it: t
 
 ### Write-back toasts
 Toasts float bottom-centre, `space.s4` above the footer. While one is shown, the list gains a bottom inset of `size.toast_h` + `space.s4`, so no row (including a collapsed section's ⚠ count) sits under it.
-Every Agenda write-back (done, defer, cancel, token removal) shows a brief toast naming what changed, with an **Undo button** (never bound to ⌘Z, which belongs to the text buffer).
+Every Agenda write-back (done, defer, cancel, token removal) shows a brief toast naming what changed, with an **Undo button** (never bound to ⌘Z, which belongs to the text buffer). After Undo, the row changes back when the write finishes. If Undo cannot restore the line safely (SPEC "Write-back"), nothing changes and an error toast says "Can't undo: the note has changed", with an "Open line" button.
 - "Done · Weekly review moved to Tue Dec 8" · "Moved to Dec 8" · "Removed @due(2026-02-30) from Submit grant report"
 - Ending a repeating series uses the heavy variant: ✕ icon in `danger`, 3px `danger` inset edge, outlined Undo: "Ended series: Weekly review · won't recur".
 
@@ -195,7 +195,7 @@ Banner (lock icon, `surface-2`): "Read-only: this file isn't valid UTF-8. Strata
 Post-MVP: "Save UTF-8 copy…".
 
 ### Online-only files (iCloud / Dropbox evicted)
-- Non-blocking info banner across the window, under the title bar: "N files are online-only. Set this folder to Keep Downloaded." · Show in Finder · × (dismiss for this session; it returns on next launch while any file is still evicted).
+- Non-blocking info banner across the window, under the title bar: "N files are online-only. Set this folder to Keep Downloaded. Renames don't update links in files Strata hasn't read." · Show in Finder · × (dismiss for this session; it returns on next launch while any file is still evicted).
 - Opening an evicted note downloads it. Its tab shows a **downloading** state: a small determinate ring (`accent`) in place of × and the name in `text-3`; the editor area shows "Downloading from iCloud…" centred, with no content until the file is complete. On failure: "Couldn't download this note" + Retry, in the same place.
 - Evicted notes are not counted as complete in indexes: the index counter includes them in its total until they're read.
 
@@ -225,7 +225,9 @@ The file tree is the exception: it reads the filesystem, not the index, so it wo
     - When the main working tree can't be found from the repository (e.g. `--separate-git-dir` without `core.worktree`), the body is "Open the main working tree instead." It never names the git directory.
     - When the main repository is bare (`core.bare = true`), the body is "Its main repository is bare, so there is no main working tree to open."
 - **Empty vault**: centred "<Vault> is empty", path, key-capped actions (New note ⌘N, Find or create ⌘P, Command palette ⇧⌘P, Open another vault ⇧⌘O), one helper line.
-- **Rename toast**: "Renamed to 'Itô calculus' · Updated 14 links in 9 files" + **Undo button** (performs the reverse rename; not ⌘Z).
+- **Rename toast**: "Renamed to 'Itô calculus' · Updated 14 links in 9 files" + **Undo button** (moves the files back and inverts only the edits Strata made, see SPEC "Rename rewrite"; not ⌘Z).
+  - Undo that leaves broken or redirected links: the toast says how many notes have links to check, and lists them.
+  - Undo refused because another file is in the way: error toast "Can't undo: another file is now at '{path}'". Nothing changes.
 
 ## 7a. File tree (optional sidebar)
 
