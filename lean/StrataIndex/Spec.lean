@@ -554,15 +554,18 @@ def TableCatchesUp (W : Watcher) : Prop :=
 def folderIs (t : Table) (p : Path) (ino : Nat) : Bool :=
   (find t p).any (fun m => decide (m.kind = .dir) && m.ino == ino)
 
-def folderMoved (known : Table) (x : Emission) (d e : Path) (ino : Nat) : Bool :=
-  folderIs known d ino ||
-    (d == e && known.all (fun k => !folderIs known k.1 ino) && !(inoAt known e).any (holds x.seen))
+def stillThere (known : Table) (x : Emission) (e : Path) : Bool :=
+  (folders e ++ [e]).all (fun a => x.seen.all (fun f => inoAt known a != some f.2.ino || f.1 == a))
+
+def folderMoved (known : Table) (x : Emission) (d e : Path) (m : Meta) : Bool :=
+  decide (m.kind = .dir) && (folderIs known d m.ino ||
+    (d == e && known.all (fun k => !folderIs known k.1 m.ino) && stillThere known x e))
 
 def sameFolder (known : Table) (x : Emission) (d e : Path) : Bool :=
   match find x.disk e, find x.disk e.dropLast with
-  | some m, _ => folderMoved known x d e m.ino
+  | some m, _ => folderMoved known x d e m
   | none, some m => !d.isEmpty && d.getLast? == e.getLast? &&
-      folderMoved known x d.dropLast e.dropLast m.ino
+      folderMoved known x d.dropLast e.dropLast m
   | none, none => d == e
 
 def noFolderLeft (known : Table) (x : Emission) (d e t : Path) : Bool :=
@@ -586,8 +589,7 @@ def Happening.emission : Happening → Option Emission
   | _ => none
 
 def reachedFrom (x : Emission) (r : Path) : Bool :=
-  (find x.disk r).all (fun m => decide (m.kind = .dir)) &&
-    (decide (r.length ≤ 1) || (find x.disk r.dropLast).any (fun m => decide (m.kind = .dir)))
+  decide (r.length ≤ 1) || (find x.disk r.dropLast).any (fun m => decide (m.kind = .dir))
 
 def StaysSound (W : Watcher) : Prop :=
   ∀ (env : Env) (w : Watch) (h : Happening) (x : Emission), h.emission = some x →

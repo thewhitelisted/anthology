@@ -516,7 +516,7 @@ theorem wrong_watcher_today_breaks_invents_nothing : ¬ InventsNothing watcherTo
   rw [hsome, StrataWatch.find_none_iff.2 ho.1] at hs
   dsimp only at hs
   simp only [Option.any_none, Bool.false_or, Bool.and_eq_true, beq_iff_eq] at hs
-  exact ho.2 hs.1.1
+  exact ho.2 hs.2.1.1
 
 theorem wrong_watcher_today_breaks_moved_folder_keeps_notes :
     ¬ MovedFolderKeepsNotes correct watcherToday := by

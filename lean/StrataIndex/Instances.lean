@@ -230,6 +230,16 @@ theorem b2_replaced_and_swapped_folders :
         [([e], (folder 3).stat), ([e, c], (file 4 1 oneTask).stat)] := by
   decide +kernel
 
+theorem b2_new_folder_at_the_old_path_of_a_moved_folder :
+    movesOf twoDeep [([e], folder 3), ([d], folder 8), ([d, l], folder 9)] [[e], [d, l]] =
+        [([e], (folder 3).stat), ([d], (folder 8).stat), ([d, l], (folder 9).stat),
+          ([e, b], (file 6 1 plain).stat), ([e, l], (folder 5).stat),
+          ([e, l, c], (file 4 1 oneTask).stat)] ∧
+      movesOf twoDeep [([d], folder 8), ([d, l], folder 9)] [[d, l]] =
+        [([d], (folder 8).stat), ([d, l], (folder 9).stat), ([d, l, c], (file 4 1 oneTask).stat)] ∧
+      movesOf inFolder [([e], file 3 1 plain)] [[e]] = [([e], (file 3 1 plain).stat)] := by
+  decide +kernel
+
 def movedOut : Disk := [([a], file 4 1 oneTask 12), ([d], folder 3)]
 def stillOutside : Disk := [([a], file 4 1 oneTask), ([d], folder 3)]
 

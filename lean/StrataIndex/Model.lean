@@ -725,15 +725,18 @@ def Emission.barriers (x : Emission) : List Path :=
 def folderAt (t : Table) (ino : Nat) : Option Path :=
   (t.find? (fun e => decide (e.2.kind = .dir) && e.2.ino == ino)).map (·.1)
 
-def folderFrom (known : Table) (x : Emission) (r : Path) (ino : Nat) : Option Path :=
-  match folderAt known ino with
-  | some o => some o
-  | none => if (inoAt known r).any (holds x.seen) then none else some r
+def movedOn (known : Table) (x : Emission) (r : Path) : Bool :=
+  (folders r ++ [r]).any (fun a => (inoAt known a).any (fun n =>
+    x.seen.any (fun f => f.2.ino == n && f.1 != a)))
+
+def folderFrom (known : Table) (x : Emission) (r : Path) (m : Meta) : Option Path :=
+  if m.kind ≠ .dir then none
+  else (folderAt known m.ino).or (if movedOn known x r then none else some r)
 
 def cameFrom (known : Table) (x : Emission) (r : Path) : Option Path :=
   match find x.disk r, find x.disk r.dropLast with
-  | some m, _ => folderFrom known x r m.ino
-  | none, some m => (folderFrom known x r.dropLast m.ino).map (· ++ r.drop (r.length - 1))
+  | some m, _ => folderFrom known x r m
+  | none, some m => (folderFrom known x r.dropLast m).map (· ++ r.drop (r.length - 1))
   | none, none => some r
 
 def behind (known : Table) (x : Emission) (r : Path) : Table :=
