@@ -9,22 +9,43 @@ def spelledNote : Spelling :=
 def plainly (s : String) : Spelling := (b s).map (fun x => (x, .plain))
 
 theorem sat_any_spelling_names_the_file :
-    fragmentOk (b "#Plan") = true ∧ spelledNote.okBefore (b "#Plan") = true ∧
+    fragmentOk (b "#Plan") = true ∧ spelledNote.names (b "#Plan") = true ∧
+    relativeTarget (spelledNote.bytes ++ b "#Plan") = true ∧
     spelledNote.bytes = b "My%20\\>%23%c3" ++ [169] ∧ spelledNote.name = b "My >#é" ∧
-    (plainly "100% done.md").okBefore (b "#Plan") = true ∧
-    (plainly "a\\b.md").okBefore [] = true ∧ (plainly "10:30.md").okBefore [] = true ∧
-    (plainly "100%41.md").okBefore [] = false ∧ (plainly "a\\#b.md").okBefore [] = false := by
+    (plainly "100% done.md").names (b "#Plan") = true ∧
+    (plainly "a\\b.md").names [] = true ∧ (plainly "10:30.md").names [] = true ∧
+    (plainly "100%41.md").names [] = false ∧ (plainly "a\\#b.md").names [] = false ∧
+    (plainly "www.b.md").names [] = true ∧ relativeTarget (b "www.b.md") = false ∧
+    (plainly "mailto:b.md").names [] = true ∧ relativeTarget (b "mailto:b.md") = false := by
   decide +kernel
 
-theorem sat_dot_segments :
+def encodedParent : Spelling := [(dot, .upperHex), (dot, .escaped)]
+
+theorem sat_folders_are_walked :
     relativeTarget (b "../x/a.md#h") = true ∧
-    spelledNote.okBefore (slash :: b "../x/a.md#h") = true ∧
-    (plainly "50% off").okBefore (slash :: b "a.md") = true := by
+    spelledNote.names (slash :: b "../x/a.md#h") = true ∧
+    relativeTarget (spelledNote.bytes ++ slash :: b "../x/a.md#h") = true ∧
+    Spelling.readsAsName [(dot, .lowerHex)] (slash :: b "a.md") = true ∧
+    encodedParent.readsAsName (slash :: b "a.md") = true ∧ encodedParent.name = [dot, dot] ∧
+    encodedParent.bytes = b "%2E\\." ∧
+    (plainly "50% off").names (slash :: b "www.a.md") = true := by
   decide +kernel
 
 theorem sat_outside_targets_are_named :
-    path "d/a.md" ≠ [] ∧ fragmentOk [] = true ∧ (plainly "x.png").okBefore [] = true ∧
-    locate (path "d/a.md") (b "../../x.png") = some ⟨1, path "x.png"⟩ := by
+    0 < (path "d").length + 1 ∧ climb 2 ++ b "x/../y/z.png" = b "../../x/../y/z.png" ∧
+    locate (path "d/a.md") (b "../../x/../y/z.png") = some ⟨1, path "y/z.png"⟩ := by
+  decide +kernel
+
+theorem sat_escapes_are_transparent :
+    unescape (b "a\\/b\\%20c\\.md\\#h") = unescape (b "a/b%20c.md#h") ∧
+    locate (path "n.md") (b "a/b%20c.md#h") = some (here (path "a/b c.md")) := by
+  decide +kernel
+
+theorem sat_every_other_target_is_a_path :
+    (locate (path "a.md") (b "dir/")).isNone = true ∧ (locate (path "a.md") (b "dir")).isSome = true ∧
+    (locate (path "a.md") (b "TODO")).isSome = true ∧
+    (locate (path "a.md") (b "./www.x.md")).isSome = true ∧
+    (locate (path "a.md") (b "www.x.md")).isNone = true := by
   decide +kernel
 
 theorem sat_never_leaves_vault :
@@ -34,13 +55,28 @@ theorem sat_never_leaves_vault :
     climb 2 ++ b "Vault/b.md" = b "../../Vault/b.md" := by
   decide +kernel
 
+theorem no_fragment : startsFragment [] := Or.inl rfl
+
+theorem has_fragment (rest : Bytes) : startsFragment (hash :: rest) := Or.inr rfl
+
 theorem sat_non_files_never_resolve :
     NotAFile [] ∧ NotAFile (b "#Plan") ∧ NotAFile (b "/b.md") ∧ NotAFile (b "https://x.org/b.md") ∧
-    NotAFile (b "mailto:b.md") ∧ NotAFile (b "dir/") :=
+    NotAFile (b "mailto:b.md") ∧ NotAFile (b "www.x.org") ∧ NotAFile (b "WwW.x.org/#b") ∧
+    NotAFile (b "dir/") ∧ NotAFile (b "dir/#h") ∧ NotAFile (b ".") ∧ NotAFile (b "..") ∧
+    NotAFile (b "dir/%2E%2E#h") ∧ NotAFile (b "dir%2Fb.md") ∧
+    NotAFile (unescape (b "\\#x")) ∧ NotAFile (unescape (b "mailto\\:b.md")) :=
   ⟨.empty, .fragment (b "Plan"), .absolute (b "b.md"),
     .url 104 (b "ttps") (b "//x.org/b.md") (by decide) (by decide +kernel),
     .url 109 (b "ailto") (b "b.md") (by decide) (by decide +kernel),
-    .folder (b "dir") (by decide +kernel)⟩
+    .web 119 119 119 (b "x.org") (by decide), .web 87 119 87 (b "x.org/#b") (by decide),
+    .folder (b "dir") [] (by decide +kernel) no_fragment,
+    .folder (b "dir") (b "#h") (by decide +kernel) (has_fragment (b "h")),
+    .dots [] (b ".") [] (by decide +kernel) (.inl rfl) (.inl (by decide +kernel)) no_fragment,
+    .dots [] (b "..") [] (by decide +kernel) (.inl rfl) (.inr (by decide +kernel)) no_fragment,
+    .dots (b "dir/") (b "%2E%2E") (b "#h") (by decide +kernel) (.inr (by decide +kernel))
+      (.inr (by decide +kernel)) (has_fragment (b "h")),
+    .encodedSlash (b "dir") (b "b.md") 70 (by decide +kernel) (.inl rfl),
+    .fragment (b "x"), .url 109 (b "ailto") (b "b.md") (by decide) (by decide +kernel)⟩
 
 def sharedKey : List Path := files ["straße.md", "strasse.md"]
 
@@ -79,6 +115,15 @@ theorem sat_written_target_reads_back :
     angleSafe (b "#a\\>b") = true ∧ angleSafe (b "#a>b") = false ∧ angleSafe [] = true := by
   decide +kernel
 
+theorem sat_written_target_is_shortest :
+    path "a/x.md" ≠ [] ∧ (path "b").head? ≠ (path "a/x.md").head? ∧ (path "b").length = 1 ∧
+    path "s/b/n.md" = path "s" ++ path "b" ++ [b "n.md"] ∧
+    writeTarget (path "s/b/n.md") (here (path "s/a/x.md")) = b "../a/x.md" ∧
+    writeTarget (path "s/b/n.md") (here (path "s/b")) = b "../b" ∧
+    writeTarget (path "s/n.md") (here (path "s/www.x.md")) = b "./www.x.md" ∧
+    writeTarget (path "s/n.md") ⟨1, path "www.x.md"⟩ = b "../../www.x.md" := by
+  decide +kernel
+
 def chain : List Move := [move "a.md" "b.md", move "b.md" "c.md"]
 
 def swap : List Move := [move "a.md" "b.md", move "b.md" "a.md"]
@@ -114,6 +159,9 @@ theorem sat_carried_by_deepest_renamed_folder :
 theorem sat_folder_rename_moves_every_file :
     FolderRenameOk insensitive folderFiles (path "Old") (path "New") ∧
     FolderRenameOk insensitive folderFiles (path "Old") (path "old") ∧
+    FolderRenameOk insensitive folderFiles (path "Old") (path "Old/in/side") ∧
+    FolderRenameOk insensitive (files ["a/b/b/r.md", "n.md"]) (path "a/b") (path "a") ∧
+    under insensitive (path "Old") (path "Older/c.md") = false ∧
     (renameFolder folderFiles (path "Old") (path "New")).moves.length = 2 := by
   decide +kernel
 
@@ -150,7 +198,7 @@ theorem sat_rename_keeps_target_moved_together :
 def relocated : Change := change ["p/a.md", "p/y.md", "q/x.md"] [("p/a.md", "q/a.md")]
 
 theorem sat_moved_note_keeps_vacant_location :
-    WellFormed relocated ∧ relocated.move (path "p/a.md") ≠ path "p/a.md" ∧
+    WellFormed relocated ∧ pathOk (path "p/a.md") = true ∧ relocated.move (path "p/a.md") ≠ path "p/a.md" ∧
     vacant insensitive relocated (path "p/a.md") (b "x.md") = some (here (path "p/x.md")) ∧
     resolve insensitive relocated.after (path "q/a.md") (b "x.md") = some (path "q/x.md") ∧
     rewriteDest insensitive relocated (path "p/a.md") (angle "x.md") = angle "../p/x.md" := by
@@ -159,7 +207,7 @@ theorem sat_moved_note_keeps_vacant_location :
 def lost : Change := ⟨files ["p/n.md", "p/a.md", "a.md"], files ["n.md", "a.md"], [move "p/n.md" "n.md"], []⟩
 
 theorem sat_moved_note_keeps_location_of_deleted_file :
-    WellFormed lost ∧ lost.move (path "p/n.md") ≠ path "p/n.md" ∧
+    WellFormed lost ∧ pathOk (path "p/n.md") = true ∧ lost.move (path "p/n.md") ≠ path "p/n.md" ∧
     vacant insensitive lost (path "p/n.md") (b "a.md") = some (here (path "p/a.md")) ∧
     resolve insensitive lost.before (path "p/n.md") (b "a.md") = some (path "p/a.md") ∧
     rewriteDest insensitive lost (path "p/n.md") (angle "a.md") = angle "p/a.md" := by
@@ -173,11 +221,13 @@ theorem sat_unmoved_note_leaves_vacant_links :
   decide +kernel
 
 theorem sat_non_files_untouched :
-    NotAFile (angle "#h").raw ∧ basic.move (path "a.md") ≠ path "a.md" :=
-  ⟨.fragment (b "h"), by decide +kernel⟩
+    NotAFile (unescape (angle "#h").raw) ∧ NotAFile (unescape (bare "www.x.org").raw) ∧
+    NotAFile (unescape (angle "d/#h").raw) ∧ basic.move (path "a.md") ≠ path "a.md" :=
+  ⟨.fragment (b "h"), .web 119 119 119 (b "x.org") (by decide),
+    .folder (b "d") (b "#h") (by decide +kernel) (has_fragment (b "h")), by decide +kernel⟩
 
 theorem sat_dangling_captured_only_by_arrival :
-    WellFormed arrivesTogether ∧
+    WellFormed arrivesTogether ∧ pathOk (path "p/a.md") = true ∧
     (∀ g ∈ arrivesTogether.folders, ∀ p ∈ arrivesTogether.before,
       arrivesTogether.follow p = some p → under insensitive g.new p = false) ∧
     resolve insensitive arrivesTogether.before (path "p/a.md") (b "x.md") = none ∧
@@ -187,7 +237,7 @@ theorem sat_dangling_captured_only_by_arrival :
   decide +kernel
 
 theorem sat_edited_only_when_needed :
-    WellFormed basic ∧ destOk (angle "../a.md#h") = true ∧ destOk (bare "../a.md") = true ∧
+    WellFormed basic ∧ pathOk (path "d/n.md") = true ∧ destOk (angle "../a.md#h") = true ∧ destOk (bare "../a.md") = true ∧
     canonical (path "d/n.md") (here (path "a.md")) (angle "../a.md#h") = true ∧
     canonical (path "d/n.md") (here (path "a.md")) (bare "../a.md") = false ∧
     rewriteDest insensitive basic (path "d/n.md") (angle "../a.md#h") = angle "../x/b c.md#h" ∧
@@ -263,25 +313,38 @@ def declared : Note := note "d/n.md" "note <!IMPORTANT see [a](../a.md) now"
 
 def retyped : Note := edited "d/m.md" "[a](<../a.md>)" "new [a](<../a.md>)"
 
+def unindexed : Note := ⟨path "d/n.md", b "[a](<../a.md>)", none⟩
+
 theorem sat_outcome_is_justified :
     plan scan insensitive basic inbound = .rewritten inboundAfter ∧
     plan scan insensitive basic (note "d/m.md" "[n](<n.md>)") = .unchanged ∧
+    plan scan insensitive basic unindexed = .unchanged ∧ ¬ InIndex basic unindexed ∧
     plan scan insensitive basic retyped = .skipped .contentChanged ∧
     plan scan insensitive basic declared = .skipped .linksWouldChange ∧
+    InIndex basic declared ∧ LinksReadBack scan insensitive basic inbound ∧
+    ¬ LinksReadBack scan insensitive basic declared ∧
     (linksOf scan declared.text).length = 1 ∧
     (linksOf scan (newText scan insensitive basic declared)).length = 0 := by
   decide +kernel
 
-theorem sat_skipped_notes_kept_and_reported :
-    [declared, retyped][0]? = some declared ∧
-    plan scan insensitive basic declared = .skipped .linksWouldChange ∧
-    rewriteVault scan insensitive basic [declared, retyped] =
-      ⟨[declared, retyped],
-        [(path "d/n.md", .linksWouldChange), (path "d/m.md", .contentChanged)]⟩ := by
+def basicNotes : List Note :=
+  [declared, note "d/m.md" "no links", note "a.md" "[a](<a.md>) [m](d/m.md)"]
+
+theorem sat_whole_vault_after_rename :
+    rewriteVault scan insensitive basic basicNotes =
+      ⟨[declared, note "d/m.md" "no links", note "x/b c.md" "[a](<b c.md>) [m](<../d/m.md>)"],
+        [(path "d/n.md", .linksWouldChange)],
+        [⟨path "a.md", path "x/b c.md", b "[a](<a.md>) [m](d/m.md)",
+          b "[a](<b c.md>) [m](<../d/m.md>)"⟩]⟩ := by
+  decide +kernel
+
+theorem sat_notes_stay_distinct :
+    (basic.moves.map (·.new)).Nodup ∧ (basicNotes.map (·.path)).Nodup ∧
+    (∀ n ∈ basicNotes, n.path ∈ basic.before ∧ basic.follow n.path ≠ none) := by
   decide +kernel
 
 theorem sat_no_link_silently_broken :
-    WellFormed basic ∧ [inbound, declared][0]? = some inbound ∧
+    WellFormed basic ∧ inbound ∈ [inbound, retyped] ∧ InIndex basic inbound ∧
     linkTarget scan insensitive basic.before inbound 1 = some (path "a.md") ∧
     basic.follow (path "a.md") = some (path "x/b c.md") ∧
     linkTarget scan insensitive basic.after inbound 1 = none ∧
@@ -370,10 +433,39 @@ theorem sat_reverse_folder_rename_restores_bytes :
     (∀ s ∈ linksOf scan folderNote.text,
       canonicalLink insensitive inFolder folderNote.path (destAt folderNote.text s) = true ∧
       danglingAt insensitive inFolder folderNote.path (destAt folderNote.text s)
-        (fun w => under insensitive (path "t/q") w && !(path "p").isPrefixOf w) = false) ∧
+        (fun w => under insensitive (path "t/q") w &&
+          insensitive.key (path "p") != insensitive.key (path "t/q")) = false) ∧
     plan scan insensitive (renameFolder inFolder (path "p") (path "t/q")) folderNote =
       .rewritten (b ("[x](<x.md>) [c](<../../r/c.md>) [z](<../../r/z.md>) [s](<sub/s.md>) " ++
         "[f](<../q>)")) := by
+  decide +kernel
+
+def nestedNote : Note := note "p/a.md" "[x](<x.md>) [c](<../r/c.md>) [s](<sub/s.md>)"
+
+theorem sat_reverse_folder_rename_restores_bytes_nested :
+    FolderRenameOk insensitive inFolder (path "p") (path "p/q") ∧ nestedNote.path ∈ inFolder ∧
+    (∀ s ∈ linksOf scan nestedNote.text,
+      canonicalLink insensitive inFolder nestedNote.path (destAt nestedNote.text s) = true ∧
+      danglingAt insensitive inFolder nestedNote.path (destAt nestedNote.text s)
+        (fun w => under insensitive (path "p/q") w &&
+          insensitive.key (path "p") != insensitive.key (path "p/q")) = false) ∧
+    plan scan insensitive (renameFolder inFolder (path "p") (path "p/q")) nestedNote =
+      .rewritten (b "[x](<x.md>) [c](<../../r/c.md>) [s](<sub/s.md>)") := by
+  decide +kernel
+
+def recasedNote : Note := note "r/c.md" "[x](<../p/x.md>) [a](<../p/a.md>)"
+
+theorem sat_reverse_folder_rename_restores_bytes_case_only :
+    FolderRenameOk insensitive inFolder (path "p") (path "P") ∧ recasedNote.path ∈ inFolder ∧
+    (∀ s ∈ linksOf scan recasedNote.text,
+      canonicalLink insensitive inFolder recasedNote.path (destAt recasedNote.text s) = true ∧
+      danglingAt insensitive inFolder recasedNote.path (destAt recasedNote.text s)
+        (fun w => under insensitive (path "P") w &&
+          insensitive.key (path "p") != insensitive.key (path "P")) = false) ∧
+    danglingAt insensitive inFolder recasedNote.path (angle "../p/x.md")
+      (fun w => under insensitive (path "P") w) = true ∧
+    plan scan insensitive (renameFolder inFolder (path "p") (path "P")) recasedNote =
+      .rewritten (b "[x](<../p/x.md>) [a](<../P/a.md>)") := by
   decide +kernel
 
 def looseNote : Note := note "b/x.md" "[y](../b/y.md) [z](<./y.md>) [w](Y.md)"
@@ -387,12 +479,50 @@ theorem sat_reverse_rename_keeps_targets :
     (thereAndBack plan scan insensitive outAndBack looseNote).text ≠ looseNote.text := by
   decide +kernel
 
-theorem sat_skipped_unmoved_note_restored :
-    RenameOk insensitive basic ∧ declared.path ∈ basic.before ∧
-    basic.move declared.path = declared.path ∧
-    isSkip (plan scan insensitive basic declared) = true ∧
-    (∀ s ∈ linksOf scan declared.text, destOk (destAt declared.text s) = true ∧
-      undisturbed insensitive basic declared.path (destAt declared.text s).raw = true) := by
+def folderChange : Change :=
+  renameFolder (files ["p/a.md", "p/sub/b.md", "n.md"]) (path "p") (path "q")
+
+theorem sat_every_file_returns :
+    (folderChange.moves.map (·.new)).Nodup ∧ move "p/a.md" "q/a.md" ∈ folderChange.moves ∧
+    (∀ m ∈ folderChange.moves, m.new ≠ path "n.md") ∧ Settled folderChange (path "n.md") ∧
+    (∀ m ∈ folderChange.moves, m.new ≠ path "q/sub/new.md") ∧
+    ¬ Settled folderChange (path "q/sub/new.md") ∧
+    undoPath insensitive folderChange (path "q/sub/new.md") = path "p/sub/new.md" := by
+  decide +kernel
+
+theorem sat_undo_never_overwrites :
+    undo insensitive renameA [] (files ["b.md", "n.md", "A.md"]) [] = none ∧
+    undoPath insensitive renameA (path "b.md") ≠ path "b.md" ∧
+    Returns insensitive renameA (path "b.md") ∧ ¬ Returns insensitive renameA (path "A.md") ∧
+    under insensitive (undoPath insensitive renameA (path "b.md"))
+      (undoPath insensitive renameA (path "A.md")) = true ∧
+    (files ["b.md", "n.md"]).Nodup ∧
+    (undo insensitive renameA [] (files ["b.md", "n.md"]) []).isSome = true := by
+  decide +kernel
+
+def threeNotes : List Note :=
+  [note "n.md" "[a](<a.md>)", note "m.md" "[a](a.md)", note "k.md" "[a](<a.md>)", note "a.md" ""]
+
+def renameAmongThree : Change := change ["a.md", "n.md", "m.md", "k.md"] [("a.md", "b.md")]
+
+def threeEdits : List Edit := (rewriteVault scan insensitive renameAmongThree threeNotes).edits
+
+def laterNotes : List Note :=
+  [note "n.md" "[a](<b.md>)", note "m.md" "[a](<b.md>) more", note "b.md" ""]
+
+theorem sat_undo_inverts_only_own_edits :
+    threeEdits.length = 3 ∧ (threeEdits.map (·.new)).Nodup ∧
+    undo insensitive renameAmongThree threeEdits (files ["b.md", "n.md", "m.md"]) laterNotes =
+      some ⟨files ["a.md", "n.md", "m.md"],
+        [note "n.md" "[a](<a.md>)", note "m.md" "[a](<b.md>) more", note "a.md" ""],
+        [(path "m.md", .contentChanged), (path "k.md", .noteMissing)]⟩ := by
+  decide +kernel
+
+theorem sat_undo_restores_the_vault :
+    RenameOk insensitive swapFiles ∧ (swapWithSkip.map (·.path)).Nodup ∧
+    (∀ n ∈ swapWithSkip, n.path ∈ swapFiles.before) ∧
+    (rewriteVault scan insensitive swapFiles swapWithSkip).skipped ≠ [] ∧
+    (rewriteVault scan insensitive swapFiles swapWithSkip).edits.length = 2 := by
   decide +kernel
 
 def visibleFiles : List Path := files ["straße.md", "strasse.md", "a.md", "pic.png"]
