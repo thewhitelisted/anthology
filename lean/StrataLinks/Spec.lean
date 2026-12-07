@@ -12,6 +12,8 @@ abbrev FolderRenamer := List Path → Path → Path → Change
 abbrev DestRewriter := Volume → Change → Path → Dest → Dest
 abbrev Planner := Scan → Volume → Change → Note → Outcome
 abbrev VaultRewriter := Scan → Volume → Change → List Note → Result
+abbrev Returner := Volume → Change → Path → Path
+abbrev Undoer := Volume → Change → List Edit → List Path → List Note → Option Undone
 abbrev BacklinkFinder := Scan → Volume → List Path → List Note → Path → List (Path × Nat)
 
 def nameOk (n : Name) : Bool := n != [] && n != [dot] && n != [dot, dot] && !n.contains slash
@@ -62,8 +64,7 @@ def Spelling.readsAsName : Spelling → Bytes → Bool
   | (b, f) :: rest, after =>
     formOk b f (Spelling.bytes rest ++ after) && Spelling.readsAsName rest after
 
-def Spelling.okBefore (s : Spelling) (after : Bytes) : Bool :=
-  s.readsAsName after && nameOk s.name && relativeTarget (s.bytes ++ after)
+def Spelling.names (s : Spelling) (after : Bytes) : Bool := s.readsAsName after && nameOk s.name
 
 def climb : Nat → Bytes
   | 0 => []
@@ -71,24 +72,40 @@ def climb : Nat → Bytes
 
 def AnySpellingNamesTheFile (l : Locator) : Prop :=
   ∀ (folder : Path) (note : Name) (s : Spelling) (frag : Bytes), fragmentOk frag = true →
-    s.okBefore frag = true →
-    l (folder ++ [note]) (s.bytes ++ frag) = some (here (folder ++ [s.name]))
+    s.names frag = true →
+    l (folder ++ [note]) (dot :: slash :: s.bytes ++ frag) = some (here (folder ++ [s.name])) ∧
+    (relativeTarget (s.bytes ++ frag) = true →
+      l (folder ++ [note]) (s.bytes ++ frag) = some (here (folder ++ [s.name])))
 
-def DotSegments (l : Locator) : Prop :=
-  ∀ (folder : Path) (note : Name) (s : Spelling) (raw : Bytes), relativeTarget raw = true →
-    l (folder ++ [note]) (dot :: slash :: raw) = l (folder ++ [note]) raw ∧
-    l (folder ++ [s.name, note]) (dot :: dot :: slash :: raw) = l (folder ++ [note]) raw ∧
-    (s.okBefore (slash :: raw) = true →
-      l (folder ++ [note]) (s.bytes ++ slash :: raw) = l (folder ++ [s.name, note]) raw)
+def FoldersAreWalked (l : Locator) : Prop :=
+  ∀ (folder : Path) (x note : Name) (s : Spelling) (raw : Bytes),
+    (relativeTarget raw = true →
+      l (folder ++ [note]) (dot :: slash :: raw) = l (folder ++ [note]) raw) ∧
+    l (folder ++ [note]) (dot :: slash :: slash :: raw) = l (folder ++ [note]) (dot :: slash :: raw) ∧
+    (s.readsAsName (slash :: raw) = true → s.name = [dot] →
+      l (folder ++ [note]) (s.bytes ++ slash :: raw) = l (folder ++ [note]) (dot :: slash :: raw)) ∧
+    (s.readsAsName (slash :: raw) = true → s.name = [dot, dot] →
+      l (folder ++ [note]) (s.bytes ++ slash :: raw) =
+        l (folder ++ [note]) (dot :: dot :: slash :: raw)) ∧
+    l (folder ++ [x, note]) (dot :: dot :: slash :: raw) =
+      l (folder ++ [note]) (dot :: slash :: raw) ∧
+    (s.names (slash :: raw) = true → relativeTarget (s.bytes ++ slash :: raw) = true →
+      l (folder ++ [note]) (s.bytes ++ slash :: raw) =
+        l (folder ++ [s.name, note]) (dot :: slash :: raw))
 
 def OutsideTargetsAreNamed (l : Locator) : Prop :=
-  ∀ (src : Path) (n : Nat) (s : Spelling) (frag : Bytes), src ≠ [] → fragmentOk frag = true →
-    s.okBefore frag = true →
-    l src (climb (src.length - 1 + n) ++ s.bytes ++ frag) = some ⟨n, [s.name]⟩
+  ∀ (folder : Path) (note : Name) (n : Nat) (raw : Bytes), 0 < folder.length + n →
+    l (folder ++ [note]) (climb (folder.length + n) ++ raw) =
+      (l [note] (dot :: slash :: raw)).map (fun m => ⟨m.above + n, m.path⟩)
+
+def EscapesAreTransparent (l : Locator) : Prop :=
+  ∀ (src : Path) (raw raw' : Bytes), unescape raw = unescape raw' → l src raw = l src raw'
 
 def NeverLeavesVault (r : Resolver) : Prop :=
   ∀ (v : Volume) (files : List Path) (src : Path) (n : Nat) (rest : Bytes), src ≠ [] →
     src.length ≤ n → r v files src (climb n ++ rest) = none
+
+def startsFragment (frag : Bytes) : Prop := frag = [] ∨ frag.head? = some hash
 
 inductive NotAFile : Bytes → Prop
   | empty : NotAFile []
@@ -96,10 +113,21 @@ inductive NotAFile : Bytes → Prop
   | absolute (rest : Bytes) : NotAFile (slash :: rest)
   | url (a : UInt8) (scheme rest : Bytes) (ha : isAlpha a = true)
       (hs : scheme.all isSchemeByte = true) : NotAFile (a :: scheme ++ colon :: rest)
-  | folder (rest : Bytes) (h : rest.contains hash = false) : NotAFile (rest ++ [slash])
+  | web (x y z : UInt8) (rest : Bytes) (h : ∀ w ∈ [x, y, z], w = 87 ∨ w = 119) :
+      NotAFile (x :: y :: z :: dot :: rest)
+  | folder (p frag : Bytes) (hp : p.contains hash = false) (hf : startsFragment frag) :
+      NotAFile (p ++ slash :: frag)
+  | dots (p name frag : Bytes) (hp : p.contains hash = false) (hs : p = [] ∨ p.getLast? = some slash)
+      (hn : percentDecode name = [dot] ∨ percentDecode name = [dot, dot])
+      (hf : startsFragment frag) : NotAFile (p ++ name ++ frag)
+  | encodedSlash (p rest : Bytes) (f : UInt8) (hp : p.contains hash = false)
+      (hf : f = 70 ∨ f = 102) : NotAFile (p ++ percent :: 50 :: f :: rest)
+
+def EveryOtherTargetIsAPath (l : Locator) : Prop :=
+  ∀ (src : Path) (raw : Bytes), l src raw = none ↔ NotAFile (unescape raw)
 
 def NonFilesNeverResolve (r : Resolver) : Prop :=
-  ∀ (v : Volume) (files : List Path) (src : Path) (raw : Bytes), NotAFile raw →
+  ∀ (v : Volume) (files : List Path) (src : Path) (raw : Bytes), NotAFile (unescape raw) →
     r v files src raw = none
 
 def Best (v : Volume) (files : List Path) (w dst : Path) : Prop :=
@@ -140,6 +168,15 @@ def WrittenTargetResolves (w : Writer) : Prop :=
 def WrittenTargetReadsBack (w : Writer) : Prop :=
   ∀ (src : Path) (l : Location) (frag rest : Bytes), angleSafe frag = true →
     angleEnd (w src l ++ frag ++ gt :: rest) = some (w src l ++ frag).length
+
+def WrittenTargetIsShortest (w : Writer) : Prop :=
+  (∀ (shared up down : Path) (note : Name), down ≠ [] →
+    (up.head? ≠ down.head? ∨ down.length = 1) →
+    w (shared ++ up ++ [note]) (here (shared ++ down)) =
+      asPath (climb up.length ++ joinSegments (down.map encodeName))) ∧
+  (∀ (folder p : Path) (note : Name) (n : Nat), p ≠ [] →
+    w (folder ++ [note]) ⟨n + 1, p⟩ =
+      climb (folder.length + n + 1) ++ joinSegments (p.map encodeName))
 
 def MovesApplyAsASet (m : Mover) : Prop :=
   ∀ (moves : List Move), (moves.map (·.old)).Nodup →
@@ -210,22 +247,25 @@ instance (v : Volume) (files : List Path) (old new : Path) :
 
 def FolderRenameMovesEveryFile (e : FolderRenamer) : Prop :=
   ∀ (v : Volume) (files : List Path) (old new : Path), FolderRenameOk v files old new →
-    RenameOk v (e files old new) ∧
+    RenameOk v (e files old new) ∧ (e files old new).before.Perm files ∧
     (∀ p ∈ files, (e files old new).move p =
       if inside old p then new ++ p.drop old.length else p) ∧
     (∀ rest, (carry v (e files old new) (here (old ++ rest))).above = 0 ∧
-      v.key (carry v (e files old new) (here (old ++ rest))).path = v.key (new ++ rest))
+      v.key (carry v (e files old new) (here (old ++ rest))).path = v.key (new ++ rest)) ∧
+    (∀ w, under v old w = false → carry v (e files old new) (here w) = here w)
 
 structure WellFormed (c : Change) : Prop where
   beforePaths : ∀ p ∈ c.before, pathOk p = true
   afterPaths : ∀ p ∈ c.after, pathOk p = true
-  folderPaths : ∀ g ∈ c.folders, pathOk g.new = true
+  movePaths : ∀ m ∈ c.moves, pathOk m.old = true ∧ pathOk m.new = true
+  folderPaths : ∀ g ∈ c.folders, pathOk g.old = true ∧ pathOk g.new = true
 
 instance (c : Change) : Decidable (WellFormed c) :=
   decidable_of_iff
     ((∀ p ∈ c.before, pathOk p = true) ∧ (∀ p ∈ c.after, pathOk p = true) ∧
-      (∀ g ∈ c.folders, pathOk g.new = true))
-    ⟨fun ⟨h1, h2, h3⟩ => ⟨h1, h2, h3⟩, fun ⟨h1, h2, h3⟩ => ⟨h1, h2, h3⟩⟩
+      (∀ m ∈ c.moves, pathOk m.old = true ∧ pathOk m.new = true) ∧
+      (∀ g ∈ c.folders, pathOk g.old = true ∧ pathOk g.new = true))
+    ⟨fun ⟨h1, h2, h3, h4⟩ => ⟨h1, h2, h3, h4⟩, fun ⟨h1, h2, h3, h4⟩ => ⟨h1, h2, h3, h4⟩⟩
 
 def RenameKeepsTarget (r : DestRewriter) : Prop :=
   ∀ (v : Volume) (c : Change) (src : Path) (d : Dest) (dst dst' : Path), WellFormed c →
@@ -234,7 +274,7 @@ def RenameKeepsTarget (r : DestRewriter) : Prop :=
 
 def MovedNoteKeepsVacantLocation (r : DestRewriter) : Prop :=
   ∀ (v : Volume) (c : Change) (src : Path) (d : Dest) (l : Location), WellFormed c →
-    c.move src ≠ src → vacant v c src d.raw = some l →
+    pathOk src = true → c.move src ≠ src → vacant v c src d.raw = some l →
     names v (c.move src) (r v c src d).raw (carry v c l) = true
 
 def UnmovedNoteLeavesVacantLinks (r : DestRewriter) : Prop :=
@@ -242,10 +282,12 @@ def UnmovedNoteLeavesVacantLinks (r : DestRewriter) : Prop :=
     followed v c src d.raw = none → r v c src d = d
 
 def NonFilesUntouched (r : DestRewriter) : Prop :=
-  ∀ (v : Volume) (c : Change) (src : Path) (d : Dest), NotAFile d.raw → r v c src d = d
+  ∀ (v : Volume) (c : Change) (src : Path) (d : Dest), NotAFile (unescape d.raw) →
+    r v c src d = d
 
 def DanglingCapturedOnlyByArrival (r : DestRewriter) : Prop :=
   ∀ (v : Volume) (c : Change) (src : Path) (d : Dest) (dst : Path), WellFormed c →
+    pathOk src = true →
     (∀ g ∈ c.folders, ∀ p ∈ c.before, c.follow p = some p → under v g.new p = false) →
     resolve v c.before src d.raw = none →
     resolve v c.after (c.move src) (r v c src d).raw = some dst →
@@ -259,7 +301,8 @@ inductive Aim (v : Volume) (c : Change) (src : Path) (raw : Bytes) : Location �
       Aim v c src raw l (carry v c l) (names v (c.move src) raw (carry v c l))
 
 def EditedOnlyWhenNeeded (r : DestRewriter) : Prop :=
-  ∀ (v : Volume) (c : Change) (src : Path) (d : Dest), WellFormed c → destOk d = true →
+  ∀ (v : Volume) (c : Change) (src : Path) (d : Dest), WellFormed c → pathOk src = true →
+    destOk d = true →
     (r v c src d ≠ d ↔ ∃ was now stillAims, Aim v c src d.raw was now stillAims ∧
       if canonical src was d then writeTarget (c.move src) now ≠ writeTarget src was
       else stillAims = false)
@@ -318,30 +361,62 @@ def RewrittenLinksReadBack (pl : Planner) : Prop :=
 def EveryLinkSettled (scan : Scan) (v : Volume) (c : Change) (n : Note) : Prop :=
   ∀ s ∈ linksOf scan n.text, rewriteDest v c n.path (destAt n.text s) = destAt n.text s
 
+def LinksReadBack (scan : Scan) (v : Volume) (c : Change) (n : Note) : Prop :=
+  spansOk n.text 0 (linksOf scan n.text) = true ∧
+  spansOk (newText scan v c n) 0 (linksOf scan (newText scan v c n)) = true ∧
+  outside (newText scan v c n) 0 (linksOf scan (newText scan v c n)) =
+    outside n.text 0 (linksOf scan n.text) ∧
+  (linksOf scan (newText scan v c n)).map (destAt (newText scan v c n)) =
+    (linksOf scan n.text).map (fun s => rewriteDest v c n.path (destAt n.text s))
+
+instance (scan : Scan) (v : Volume) (c : Change) (n : Note) :
+    Decidable (LinksReadBack scan v c n) := by
+  unfold LinksReadBack
+  infer_instance
+
+def InIndex (c : Change) (n : Note) : Prop := n.indexed ≠ none ∧ c.follow n.path ≠ none
+
+instance (c : Change) (n : Note) : Decidable (InIndex c n) :=
+  inferInstanceAs (Decidable (n.indexed ≠ none ∧ c.follow n.path ≠ none))
+
 def OutcomeIsJustified (pl : Planner) : Prop :=
   ∀ (scan : Scan) (v : Volume) (c : Change) (n : Note),
-    (pl scan v c n = .unchanged ↔ EveryLinkSettled scan v c n) ∧
+    (pl scan v c n = .unchanged ↔ ¬ InIndex c n ∨ EveryLinkSettled scan v c n) ∧
     (pl scan v c n = .skipped .contentChanged ↔
-      ¬ EveryLinkSettled scan v c n ∧ n.indexed ≠ some n.text) ∧
+      InIndex c n ∧ ¬ EveryLinkSettled scan v c n ∧ n.indexed ≠ some n.text) ∧
     (pl scan v c n = .skipped .linksWouldChange ↔
-      ¬ EveryLinkSettled scan v c n ∧ n.indexed = some n.text ∧ linksSurvive scan v c n = false)
+      InIndex c n ∧ ¬ EveryLinkSettled scan v c n ∧ n.indexed = some n.text ∧
+        ¬ LinksReadBack scan v c n) ∧
+    pl scan v c n ≠ .skipped .noteMissing
 
-def SkippedNotesKeptAndReported (r : VaultRewriter) : Prop :=
+def WholeVaultAfterRename (r : VaultRewriter) : Prop :=
   ∀ (scan : Scan) (v : Volume) (c : Change) (notes : List Note),
-    (r scan v c notes).notes.length = notes.length ∧
-    (∀ (k : Nat) (n : Note) (why : Skip), notes[k]? = some n →
-      plan scan v c n = .skipped why →
-      (r scan v c notes).notes[k]? = some ⟨c.move n.path, n.text, n.indexed⟩ ∧
-      (c.move n.path, why) ∈ (r scan v c notes).skipped) ∧
-    (∀ (p : Path) (why : Skip), (p, why) ∈ (r scan v c notes).skipped →
-      ∃ n ∈ notes, c.move n.path = p ∧ plan scan v c n = .skipped why)
+    (r scan v c notes).notes.Perm (notes.map (fun n =>
+      match plan scan v c n with
+      | .rewritten text => ⟨c.move n.path, text, some text⟩
+      | _ => ⟨c.move n.path, n.text, n.indexed⟩)) ∧
+    (r scan v c notes).skipped.Perm (notes.filterMap (fun n =>
+      match plan scan v c n with
+      | .skipped why => some (c.move n.path, why)
+      | _ => none)) ∧
+    (r scan v c notes).edits.Perm (notes.filterMap (fun n =>
+      match plan scan v c n with
+      | .rewritten text => some ⟨n.path, c.move n.path, n.text, text⟩
+      | _ => none))
+
+def NotesStayDistinct (r : VaultRewriter) : Prop :=
+  ∀ (scan : Scan) (v : Volume) (c : Change) (notes : List Note),
+    (c.moves.map (·.new)).Nodup → (notes.map (·.path)).Nodup →
+    (∀ n ∈ notes, n.path ∈ c.before ∧ c.follow n.path ≠ none) →
+    ((r scan v c notes).notes.map (·.path)).Nodup ∧
+    ∀ n ∈ (r scan v c notes).notes, n.path ∈ c.after
 
 def NoLinkSilentlyBroken (r : VaultRewriter) : Prop :=
-  ∀ (scan : Scan) (v : Volume) (c : Change) (notes : List Note) (k : Nat) (n : Note) (i : Nat)
-    (dst dst' : Path), WellFormed c → notes[k]? = some n →
+  ∀ (scan : Scan) (v : Volume) (c : Change) (notes : List Note) (n : Note) (i : Nat)
+    (dst dst' : Path), WellFormed c → n ∈ notes → InIndex c n →
     linkTarget scan v c.before n i = some dst → c.follow dst = some dst' →
     (∃ why, (c.move n.path, why) ∈ (r scan v c notes).skipped) ∨
-    ∃ n', (r scan v c notes).notes[k]? = some n' ∧ n'.path = c.move n.path ∧
+    ∃ n' ∈ (r scan v c notes).notes, n'.path = c.move n.path ∧
       linkTarget scan v c.after n' i = some dst'
 
 def MoveOrderIrrelevant (pl : Planner) : Prop :=
@@ -419,7 +494,7 @@ def ReverseFolderRenameRestoresBytes (pl : Planner) : Prop :=
     FolderRenameOk v files old new → n.path ∈ files →
     (∀ s ∈ linksOf scan n.text, canonicalLink v files n.path (destAt n.text s) = true ∧
       danglingAt v files n.path (destAt n.text s)
-        (fun w => under v new w && !old.isPrefixOf w) = false) →
+        (fun w => under v new w && v.key old != v.key new) = false) →
     isSkip (pl scan v (renameFolder files old new) n) = false →
     isSkip (pl scan v (renameFolder files old new).reverse
       (renamed pl scan v (renameFolder files old new) n)) = false ∧
@@ -434,17 +509,47 @@ def ReverseRenameKeepsTargets (pl : Planner) : Prop :=
     (thereAndBack pl scan v c n).path = n.path ∧
     linkTarget scan v c.before (thereAndBack pl scan v c n) i = some dst
 
-def undisturbed (v : Volume) (c : Change) (src : Path) (raw : Bytes) : Bool :=
-  match resolve v c.after src raw with
-  | none => true
-  | some dst => resolve v c.before src raw == some dst && c.move dst == dst
+def EveryFileReturns (b : Returner) : Prop :=
+  ∀ (v : Volume) (c : Change) (p : Path), (c.moves.map (·.new)).Nodup →
+    (∀ m ∈ c.moves, m.new = p → b v c p = m.old) ∧
+    ((∀ m ∈ c.moves, m.new ≠ p) →
+      (Settled c p → b v c p = p) ∧
+      (¬ Settled c p → here (b v c p) = carry v c.reverse (here p)))
 
-def SkippedUnmovedNoteRestored (pl : Planner) : Prop :=
-  ∀ (scan : Scan) (v : Volume) (c : Change) (n : Note), RenameOk v c → n.path ∈ c.before →
-    c.move n.path = n.path → isSkip (pl scan v c n) = true →
-    (∀ s ∈ linksOf scan n.text, destOk (destAt n.text s) = true ∧
-      undisturbed v c n.path (destAt n.text s).raw = true) →
-    thereAndBack pl scan v c n = n
+def Returns (v : Volume) (c : Change) (p : Path) : Prop :=
+  undoPath v c p ∈ c.before ∧ c.follow (undoPath v c p) = some p
+
+instance (v : Volume) (c : Change) (p : Path) : Decidable (Returns v c p) :=
+  inferInstanceAs (Decidable (undoPath v c p ∈ c.before ∧ c.follow (undoPath v c p) = some p))
+
+def UndoNeverOverwrites (u : Undoer) : Prop :=
+  ∀ (v : Volume) (c : Change) (edits : List Edit) (files : List Path) (notes : List Note),
+    (u v c edits files notes = none ↔
+      ∃ p ∈ files, ∃ q ∈ files, p ≠ q ∧ (undoPath v c p ≠ p ∨ undoPath v c q ≠ q) ∧
+        ¬ (Returns v c p ∧ Returns v c q) ∧
+        under v (undoPath v c p) (undoPath v c q) = true) ∧
+    ∀ after, u v c edits files notes = some after →
+      after.files.Perm (files.map (undoPath v c)) ∧ (files.Nodup → after.files.Nodup)
+
+def UndoInvertsOnlyOwnEdits (u : Undoer) : Prop :=
+  ∀ (v : Volume) (c : Change) (edits : List Edit) (files : List Path) (notes : List Note)
+    (after : Undone), u v c edits files notes = some after → (edits.map (·.new)).Nodup →
+    after.notes.length = notes.length ∧
+    (∀ (k : Nat) (n : Note), notes[k]? = some n →
+      (∀ e ∈ edits, e.new = n.path → e.wrote = n.text →
+        after.notes[k]? = some ⟨undoPath v c n.path, e.was, n.indexed.map (fun _ => e.was)⟩) ∧
+      ((∀ e ∈ edits, ¬ (e.new = n.path ∧ e.wrote = n.text)) →
+        after.notes[k]? = some ⟨undoPath v c n.path, n.text, n.indexed⟩)) ∧
+    after.skipped.Perm
+      ((edits.filter (fun e => notes.all (fun n => !(e.new == n.path && e.wrote == n.text)))).map
+        (fun e => (e.old, if e.new ∈ notes.map (·.path) then .contentChanged else .noteMissing)))
+
+def UndoRestoresTheVault (u : Undoer) : Prop :=
+  ∀ (scan : Scan) (v : Volume) (c : Change) (notes : List Note), RenameOk v c →
+    (notes.map (·.path)).Nodup → (∀ n ∈ notes, n.path ∈ c.before) →
+    ∃ after, u v c (rewriteVault scan v c notes).edits c.after (rewriteVault scan v c notes).notes =
+        some after ∧
+      after.files.Perm c.before ∧ after.notes.Perm notes ∧ after.skipped = []
 
 def BacklinksAreLinksBetweenNotes (b : BacklinkFinder) : Prop :=
   ∀ (scan : Scan) (v : Volume) (visible : List Path) (notes : List Note) (dst : Path),

@@ -76,6 +76,10 @@ def hasScheme : Bytes → Bool
   | [] => false
   | b :: rest => isAlpha b && (rest.dropWhile isSchemeByte).head? == some colon
 
+def lowerAscii (b : UInt8) : UInt8 := if 65 ≤ b && b ≤ 90 then b + 32 else b
+
+def startsWithWww (p : Bytes) : Bool := (p.take 4).map lowerAscii == [119, 119, 119, dot]
+
 structure Location where
   above : Nat
   path : Path
@@ -95,7 +99,8 @@ def walk (folder : Location) : List Bytes → Option Location
     else if rest.isEmpty then some ⟨folder.above, folder.path ++ [s]⟩
     else walk ⟨folder.above, folder.path ++ [s]⟩ rest
 
-def namesFile (p : Bytes) : Bool := !p.isEmpty && p.head? != some slash && !hasScheme p
+def namesFile (p : Bytes) : Bool :=
+  !p.isEmpty && p.head? != some slash && !hasScheme p && !startsWithWww p
 
 def locate (src : Path) (raw : Bytes) : Option Location :=
   let p := unescape (splitFragment raw).1
@@ -142,9 +147,11 @@ def relative : Path → Path → List Bytes
     else List.replicate (ds.length + 1) [dot, dot] ++ (n :: m :: ns).map encodeName
   | ds, ns => List.replicate ds.length [dot, dot] ++ ns.map encodeName
 
+def asPath (p : Bytes) : Bytes := if startsWithWww p then dot :: slash :: p else p
+
 def writeTarget (src : Path) (l : Location) : Bytes :=
-  joinSegments (if l.above == 0 then relative src.dropLast l.path
-    else List.replicate (src.dropLast.length + l.above) [dot, dot] ++ l.path.map encodeName)
+  asPath (joinSegments (if l.above == 0 then relative src.dropLast l.path
+    else List.replicate (src.dropLast.length + l.above) [dot, dot] ++ l.path.map encodeName))
 
 def closeFragment : Bytes → Bytes
   | [] => []
@@ -334,6 +341,7 @@ deriving DecidableEq, Repr
 inductive Skip where
   | contentChanged
   | linksWouldChange
+  | noteMissing
 deriving DecidableEq, Repr
 
 inductive Outcome where
@@ -355,8 +363,10 @@ def linksSurvive (scan : Scan) (v : Volume) (c : Change) (n : Note) : Bool :=
   spansOk n.text 0 (linksOf scan n.text) &&
     linksOf scan (newText scan v c n) == respan 0 0 (newDests scan v c n)
 
+def inIndex (c : Change) (n : Note) : Bool := n.indexed.isSome && (c.follow n.path).isSome
+
 def plan (scan : Scan) (v : Volume) (c : Change) (n : Note) : Outcome :=
-  if !needsEdit scan v c n then .unchanged
+  if !inIndex c n || !needsEdit scan v c n then .unchanged
   else if n.indexed != some n.text then .skipped .contentChanged
   else if linksSurvive scan v c n then .rewritten (newText scan v c n)
   else .skipped .linksWouldChange
@@ -365,18 +375,69 @@ def Note.settle (c : Change) (n : Note) : Outcome → Note
   | .rewritten text => ⟨c.move n.path, text, some text⟩
   | _ => ⟨c.move n.path, n.text, n.indexed⟩
 
+structure Edit where
+  old : Path
+  new : Path
+  was : Bytes
+  wrote : Bytes
+deriving DecidableEq, Repr
+
 structure Result where
   notes : List Note
   skipped : List (Path × Skip)
+  edits : List Edit
 deriving DecidableEq, Repr
 
 def skipOf (c : Change) (n : Note) : Outcome → Option (Path × Skip)
   | .skipped why => some (c.move n.path, why)
   | _ => none
 
+def editOf (c : Change) (n : Note) : Outcome → Option Edit
+  | .rewritten text => some ⟨n.path, c.move n.path, n.text, text⟩
+  | _ => none
+
 def rewriteVault (scan : Scan) (v : Volume) (c : Change) (notes : List Note) : Result :=
   ⟨notes.map (fun n => n.settle c (plan scan v c n)),
-    notes.filterMap (fun n => skipOf c n (plan scan v c n))⟩
+    notes.filterMap (fun n => skipOf c n (plan scan v c n)),
+    notes.filterMap (fun n => editOf c n (plan scan v c n))⟩
+
+def undoPath (v : Volume) (c : Change) (p : Path) : Path :=
+  match c.moves.find? (fun m => m.new == p) with
+  | some m => m.old
+  | none =>
+    if c.before.contains p && c.follow p == some p then p
+    else (carry v c.reverse (here p)).path
+
+def returns (v : Volume) (c : Change) (p : Path) : Bool :=
+  c.before.contains (undoPath v c p) && c.follow (undoPath v c p) == some p
+
+def blocks (v : Volume) (c : Change) (p q : Path) : Bool :=
+  p != q && (undoPath v c p != p || undoPath v c q != q) && !(returns v c p && returns v c q) &&
+    (v.key (undoPath v c p)).isPrefixOf (v.key (undoPath v c q))
+
+def Edit.intact (e : Edit) (n : Note) : Bool := e.new == n.path && e.wrote == n.text
+
+def undoNote (v : Volume) (c : Change) (edits : List Edit) (n : Note) : Note :=
+  match edits.find? (fun e => e.intact n) with
+  | some e => ⟨undoPath v c n.path, e.was, n.indexed.map (fun _ => e.was)⟩
+  | none => ⟨undoPath v c n.path, n.text, n.indexed⟩
+
+def undoSkip (notes : List Note) (e : Edit) : Option (Path × Skip) :=
+  if notes.any e.intact then none
+  else if notes.any (fun n => n.path == e.new) then some (e.old, .contentChanged)
+  else some (e.old, .noteMissing)
+
+structure Undone where
+  files : List Path
+  notes : List Note
+  skipped : List (Path × Skip)
+deriving DecidableEq, Repr
+
+def undo (v : Volume) (c : Change) (edits : List Edit) (files : List Path) (notes : List Note) :
+    Option Undone :=
+  if files.any (fun p => files.any (blocks v c p)) then none
+  else some ⟨files.map (undoPath v c), notes.map (undoNote v c edits),
+    edits.filterMap (undoSkip notes)⟩
 
 def linkTarget (scan : Scan) (v : Volume) (files : List Path) (n : Note) (i : Nat) : Option Path :=
   (linksOf scan n.text)[i]?.bind (fun s => resolve v files n.path (destAt n.text s).raw)
