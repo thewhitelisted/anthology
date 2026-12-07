@@ -269,7 +269,7 @@ def rewriteVaultForgetsStrays : VaultRewriter := fun scan v c notes =>
 
 def rewriteVaultRecordsCapturesOnly : VaultRewriter := fun scan v c notes =>
   { rewriteVault scan v c notes with
-    strays := (rewriteVault scan v c notes).strays.filter (fun s => s.origin == none) }
+    strays := (rewriteVault scan v c notes).strays.filter (fun s => s.withoutRename == none) }
 
 def rewriteVaultRecordsEachTargetOnce : VaultRewriter := fun scan v c notes =>
   { rewriteVault scan v c notes with strays := (rewriteVault scan v c notes).strays.eraseDups }
@@ -357,7 +357,7 @@ def undoExcusesAnyCopy : Undoer := undoReporting (fun scan v c edits recorded vi
 
 def undoExcusesOldResolution : Undoer := undoReporting (fun scan v c edits _ visible n =>
   n.indexed.isSome && (lostLinks scan v c edits visible n).any (fun s =>
-    s.origin != resolve v c.before (undoPath v c n.path) s.target))
+    s.withoutRename != resolve v c.before (undoPath v c n.path) s.target))
 
 def undoReportsUnindexed : Undoer := undoReporting (fun scan v c edits recorded visible n =>
   newlyStray recorded (lostLinks scan v c edits visible n))

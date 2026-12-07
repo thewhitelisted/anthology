@@ -388,7 +388,7 @@ deriving DecidableEq, Repr
 structure Stray where
   note : Path
   target : Bytes
-  origin : Option Path
+  withoutRename : Option Path
 deriving DecidableEq, Repr
 
 structure Result where

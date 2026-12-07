@@ -423,7 +423,7 @@ def losses (scan : Scan) (v : Volume) (c : Change) (files : List Path) (n : Note
     (files' : List Path) (n' : Note) (s : Stray) : Nat :=
   ((List.range (linksOf scan n.text).length).filter (fun i =>
     losesFile scan v c files n files' n' i && s.note == n.path &&
-      linkText scan n i == some s.target && linkTarget scan v files' n' i == s.origin)).length
+      linkText scan n i == some s.target && linkTarget scan v files' n' i == s.withoutRename)).length
 
 def RecordsRedirectedLinks (r : VaultRewriter) : Prop :=
   ∀ (scan : Scan) (v : Volume) (c : Change) (notes : List Note) (s : Stray),
