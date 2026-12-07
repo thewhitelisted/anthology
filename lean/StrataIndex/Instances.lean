@@ -128,6 +128,42 @@ theorem autosave_drops_the_pending_actions_on_its_note :
       (some ⟨[a], .saved twinsLater, 23⟩), [], 24⟩ fourPending = [(3, ⟨toyPathId [b], 0⟩)] := by
   decide +kernel
 
+def renamedToB : Disk := [([b], file 1 1 twinsAndC 12)]
+def deferredInB : Disk := [([b], file 2 22 twinsLater)]
+def rowB (offset : Nat) : StrataAgenda.Loc := ⟨toyPathId [b], offset⟩
+
+def renameThenWrite (ticket : Nat) : List Life :=
+  [.user (.act (rowA 0) .deferDay), .step (event (.renamed [a] [b] .file false) renamedToB 20),
+    .user (.act (rowB 60) .done),
+    .step ⟨.own (reportsBetween (stats renamedToB) (stats deferredInB))
+      (some ⟨[b], .edited ticket twinsAndC twinsLater ⟨19, 0, 15⟩, 23⟩), [], 24⟩]
+
+def agendaAfter (life : List Life) : StrataAgenda.State :=
+  let i := run correct toy [scan heldA 10]
+  StrataAgenda.specRun (i.tasks toy) today (agendaOps correct toy i life)
+
+def ticketsFitAfter (life : List Life) : Bool :=
+  let i := run correct toy [scan heldA 10]
+  ticketsFit correct toy i (StrataAgenda.initState (i.tasks toy) today) life
+
+def indexAfter (life : List Life) : Index := run correct toy ([scan heldA 10] ++ Life.steps life)
+
+theorem queued_write_after_a_rename_with_a_fresh_ticket :
+    let st := agendaAfter (renameThenWrite 2)
+    ticketsFitAfter (renameThenWrite 2) = true ∧
+      (agendaAfter ((renameThenWrite 2).take 3)).nextId = 2 ∧
+      st.disk = (indexAfter (renameThenWrite 2)).tasks toy ∧ st.disk.map (·.loc) = [rowB 0, rowB 35, rowB 75] ∧
+      st.pending.map (fun y => (y.id, y.loc)) = [(1, rowB 75)] ∧ shownOpen st = [0, 35] := by
+  decide +kernel
+
+theorem queued_write_after_a_rename_with_the_old_ticket :
+    let st := agendaAfter (renameThenWrite 0)
+    ticketsFitAfter (renameThenWrite 0) = false ∧
+      (indexAfter (renameThenWrite 0)).tasks toy = (indexAfter (renameThenWrite 2)).tasks toy ∧
+      st.disk ≠ (indexAfter (renameThenWrite 0)).tasks toy ∧ st.disk.map (·.loc) = [rowB 0, rowB 20, rowB 60] ∧
+      st.pending.map (fun y => (y.id, y.loc)) = [(1, rowB 60)] ∧ shownOpen st = [0, 20] := by
+  decide +kernel
+
 def linkedNotes (m : Entry) : Disk := [([a], m), ([b], m)]
 
 theorem write_back_through_one_link_drops_actions_under_the_other :
