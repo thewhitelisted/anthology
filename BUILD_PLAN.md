@@ -57,7 +57,7 @@ Throwaway code in `spikes/`; nothing here ships as-is.
 * **Tasks:** parse states/tokens/priority/tags (+ inherited frontmatter tags); `@every` / `@after` advance with catch-up to first date ≥ today.
 * **Agenda computation:** Overdue / Today (incl. "Scheduled Nd ago" roll-forward) / Upcoming / Inbox. The spec is a pure function of `(tasks, today)`; the app serves it from in-memory section sets updated by deltas (SPEC "Agenda index").
 * **NL dates:** small hand-written grammar: `today`, `tomorrow`, `mon…sun`, `next tue`, `+3d`/`+2w`, `dec 5`, ISO; `every mon`, `every 2w`, `after 1w`. Output canonical tokens.
-* **Write-back:** locate by `(file_id, byte_offset, line_hash)` → identical-text search → tie-break (nearest line, then parent heading) → abort. Disk-hash guard on every write.
+* **Write-back:** locate by identical task line → tie-break (same parent heading, then stored offset, then nearest line) → abort (SPEC "Write-back"). Disk-hash guard on every write.
 * **Vault registry:** UUID per vault, `vaults.json`, security-scoped bookmarks, Missing vaults, Locate folder (with overlap check).
 * **CLI:** `strata index`, `strata agenda`, `strata backlinks <file>`, `strata mv <a> <b>`, `strata done <task>`.
 
