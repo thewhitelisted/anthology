@@ -15,6 +15,8 @@ def A : Name := 20
 def x : Name := 35
 def d : Name := 40
 def D : Name := 50
+def e : Name := 41
+def l : Name := 42
 def h : Name := 60
 def gi : Name := 61
 
@@ -24,8 +26,8 @@ def toyFold (n : Name) : Name :=
 def toyIgnored (rs : Rules) (p : Path) : Bool :=
   rs.any (fun r => StrataWatch.strictUnder r.1 p && (p.drop r.1.length).contains r.2)
 
-def taskAt (offset text : Nat) : Task :=
-  ⟨⟨0, offset⟩, .open_, .none_, none, none, none, 0, false, text⟩
+def taskAt (offset text : Nat) (status : StrataAgenda.Status := .open_) : Task :=
+  ⟨⟨0, offset⟩, status, .none_, none, none, none, 0, false, text⟩
 
 def plain : Content := 100
 def oneTask : Content := 101
@@ -35,6 +37,11 @@ def toLowerA : Content := 104
 def toB : Content := 105
 def toSharp : Content := 106
 def toX : Content := 107
+def twinsAndC : Content := 110
+def shifted : Content := 111
+def shiftedCDone : Content := 112
+def twinsLater : Content := 113
+def notText : Content := 114
 
 def toyParse (n : Content) : Parsed :=
   if n = oneTask then ⟨[], [taskAt 0 1]⟩
@@ -44,6 +51,11 @@ def toyParse (n : Content) : Parsed :=
   else if n = toB then ⟨[[b], [upName, a]], [taskAt 5 3]⟩
   else if n = toSharp then ⟨[[sharp]], []⟩
   else if n = toX then ⟨[[x]], []⟩
+  else if n = twinsAndC then ⟨[], [taskAt 0 1, taskAt 20 1, taskAt 60 3]⟩
+  else if n = shifted then ⟨[], [taskAt 0 9, taskAt 20 1, taskAt 40 1, taskAt 80 3]⟩
+  else if n = shiftedCDone then
+    ⟨[], [taskAt 0 9, taskAt 20 1, taskAt 40 1, taskAt 80 3 .done]⟩
+  else if n = twinsLater then ⟨[], [taskAt 0 1, taskAt 35 1, taskAt 75 3]⟩
   else ⟨[], []⟩
 
 def toyTarget (src : Path) (l : Link) : Path :=
@@ -68,6 +80,7 @@ def toy : Env where
   note n := 10 ≤ n && n < 30
   ignoreName := gi
   ignored := toyIgnored
+  ignoredFolder := toyIgnored
   mtime m := m.stamp
   onlineOnly m := m.cstamp % 2 == 1
   parse := toyParse
@@ -172,6 +185,21 @@ theorem toyIgnored_by_folder (rs rs' : Rules) (p : Path)
   · exact (hr f n ht.1).1 hm
   · exact (hr f n ht.1).2 hm
 
+theorem toyIgnored_hides (rs : Rules) (f p : Path) (hf : toyIgnored rs f = true)
+    (hp : StrataWatch.strictUnder f p = true) : toyIgnored rs p = true := by
+  unfold toyIgnored at hf ⊢
+  rw [List.any_eq_true] at hf ⊢
+  obtain ⟨r, hr, ht⟩ := hf
+  refine ⟨r, hr, ?_⟩
+  simp only [StrataWatch.strictUnder, Bool.and_eq_true, decide_eq_true_eq, List.contains_iff_mem]
+    at ht hp ⊢
+  have hfp := List.isPrefixOf_iff_prefix.1 hp.2
+  obtain ⟨rest, rfl⟩ := hfp
+  refine ⟨⟨by omega, List.isPrefixOf_iff_prefix.2
+    ((List.isPrefixOf_iff_prefix.1 ht.1.2).trans (List.prefix_append _ _))⟩, ?_⟩
+  rw [List.drop_append_of_le_length (Nat.le_of_lt ht.1.1)]
+  exact List.mem_append_left _ ht.2
+
 theorem toyParse_offsets (n : Content) : ((toyParse n).tasks.map (·.loc.offset)).Nodup := by
   unfold toyParse
   repeat' split
@@ -204,8 +232,9 @@ theorem toyPathId_injective : ∀ p q : Path, toyPathId p = toyPathId q → p = 
     rw [hn, toyPathId_injective p q ht]
 
 theorem toyLaws : Laws toy :=
-  ⟨toyResolve_by_key, toyResolve_has_key, toyIgnored_by_folder, toyParse_offsets,
-    toyPathId_injective⟩
+  ⟨toyResolve_by_key, toyResolve_has_key, toyIgnored_by_folder, toyIgnored_by_folder,
+    fun rs f p hf hp => ⟨toyIgnored_hides rs f p hf hp, toyIgnored_hides rs f p hf hp⟩,
+    toyParse_offsets, toyPathId_injective⟩
 
 def file (ino time : Nat) (n : Content) (changed : Nat := time) : Entry :=
   ⟨⟨ino, .file, time, 2 * changed⟩, n⟩
@@ -226,15 +255,31 @@ def event (ev : Event) (v : Disk) (now : Nat) : Step := late [ev] v v now
 
 def tick (v : Disk) (now : Nat) : Step := ⟨.tick, v, now⟩
 
-def seen (v : Disk) (touched : List Path) (unreadable : List Path := []) : Emission :=
-  ⟨stats v, none, ⟨touched, []⟩, unreadable⟩
+def seen (v : Disk) (touched : List Path) (unreadable : List Path := [])
+    (locate : Option (Nat → Option Path) := none) : Emission :=
+  ⟨stats v, locate, ⟨touched, []⟩, unreadable⟩
 
-def started (seenDisk view : Disk) (now : Nat) : Handled := ⟨.started (seen seenDisk []), view, now⟩
+structure Handled where
+  what : Option Happening
+  view : Disk
+  now : Nat
+
+def happenings (hs : List Handled) : List Happening := hs.filterMap (·.what)
+
+def stepsOf (W : Watcher) (env : Env) : Watch → List Handled → List Step
+  | _, [] => []
+  | w, ⟨none, view, now⟩ :: rest => ⟨.tick, view, now⟩ :: stepsOf W env w rest
+  | w, ⟨some h, view, now⟩ :: rest =>
+    (((watch W env w h).2.map (fun m => ⟨m, view, now⟩)).toList : List Step) ++
+      stepsOf W env (watch W env w h).1 rest
+
+def started (seenDisk view : Disk) (now : Nat) : Handled :=
+  ⟨some (.started (seen seenDisk [])), view, now⟩
 
 def settled (seenDisk : Disk) (touched : List Path) (view : Disk) (now : Nat) : Handled :=
-  ⟨.settled (seen seenDisk touched), view, now⟩
+  ⟨some (.settled (seen seenDisk touched)), view, now⟩
 
-def idle (view : Disk) (now : Nat) : Handled := ⟨.idle, view, now⟩
+def idle (view : Disk) (now : Nat) : Handled := ⟨none, view, now⟩
 
 def vault : Disk :=
   [([a], file 1 1 oneTask), ([b], file 2 1 twoTasks), ([d], folder 3), ([d, c], file 4 1 toB),
@@ -271,9 +316,9 @@ def leftoverAtLaunch : List Handled :=
 def linked1 : Disk := [([a], file 7 1 oneTask), ([b], file 7 1 oneTask)]
 def linked2 : Disk := [([a], file 7 12 twoTasks), ([b], file 7 12 twoTasks)]
 
-def wroteLinked : Happening := .wrote (stats linked2) (some ⟨[a], twoTasks, 13, none⟩)
+def wroteLinked : Happening := .wrote (stats linked2) (some ⟨[a], .saved twoTasks, 11⟩)
 def linkedWrite : List Handled :=
-  [started linked1 linked1 10, ⟨wroteLinked, linked2, 14⟩, idle linked2 20]
+  [started linked1 linked1 10, ⟨some wroteLinked, linked2, 14⟩, idle linked2 20]
 
 def replacedA : Disk := [([a], evicted 7 12 twoTasks)]
 def replacedMovedB : Disk := [([b], evicted 7 12 twoTasks 13)]
@@ -298,6 +343,10 @@ def bothReplaced : Disk := [([a], evicted 7 22 toB), ([b], evicted 7 22 toB)]
 
 def linkedReplacement : List Step :=
   [scan twoNotes 10, event (.changed [b] .file) twoNotesLater 20, scan bothReplaced 30]
+
+def tempBesideA : Disk := [([a], file 1 1 oneTask), ([x], file 5 11 twoTasks)]
+
+def backupBesideA : Disk := [([x], file 1 1 oneTask 12), ([a], file 5 12 twoTasks)]
 
 def readAB : Disk := [([a], file 1 1 oneTask), ([b], evicted 2 1 twoTasks)]
 def movedOntoA : Disk := [([a], evicted 2 1 twoTasks 12), ([x], file 1 1 oneTask 12)]
@@ -334,15 +383,52 @@ def folderTick : Disk := [([d], folder 3), ([d, c], file 4 10 oneTask)]
 def folderSameTick : Disk := [([d], folder 3), ([d, c], file 4 10 twoTasks)]
 def emptyFolder : Disk := [([d], folder 3)]
 
-def lockedAtLaunch : List Handled :=
-  [⟨.started (seen inFolder [] [[d]]), [], 20⟩, settled emptyFolder [[d]] emptyFolder 30]
-
 def lockedWhileRunning : List Handled :=
-  [started inFolder inFolder 10, ⟨.settled (seen inFolder [[d]] [[d]]), [], 20⟩,
+  [started inFolder inFolder 10, ⟨some (.settled (seen inFolder [[d]] [[d]])), [], 20⟩,
     settled inFolder [[d]] inFolder 30]
+
+def lockedAtLaunch : List Handled :=
+  [⟨some (.started (seen inFolder [] [[d]])), [], 20⟩, settled emptyFolder [[d]] emptyFolder 30]
+
+def onlyE : Disk := [([e], folder 3)]
+def folderE : Disk := [([e], folder 3), ([e, c], file 4 1 oneTask)]
+def atE (n : Nat) : Option Path := if n = 3 then some [e] else none
+
+def movedLocked (touched : List Path) (locate : Option (Nat → Option Path) := none) : Emission :=
+  seen onlyE touched [[e]] locate
+
+def movedInOneBatch : List Handled :=
+  [started inFolder inFolder 10, ⟨some (.settled (movedLocked [[d], [e]])), onlyE, 20⟩]
+
+def movedAfterLocking : List Handled :=
+  [started inFolder inFolder 10, ⟨some (.settled (seen emptyFolder [[d]] [[d]])), emptyFolder, 20⟩,
+    ⟨some (.settled (movedLocked [[d]] (some atE))), onlyE, 30⟩,
+    ⟨some (.settled (movedLocked [[e]] (some atE))), onlyE, 40⟩]
+
+def movedWhileClosed : List Handled := [⟨some (.started (movedLocked [])), onlyE, 20⟩]
+
+def relisted : Disk :=
+  [([e], folder 3), ([e, c], file 4 45 twoTasks), ([e, a], file 12 44 plain)]
+
+def twoDeep : Disk :=
+  [([d], folder 3), ([d, b], file 6 1 plain), ([d, l], folder 5), ([d, l, c], file 4 1 oneTask)]
 
 def savedB : Disk := vault.map (fun y => if y.1 = [b] then ([b], file 2 12 oneTask) else y)
 
 def oneByte : StrataAgenda.Edit := ⟨3, 1, 1⟩
+
+def heldA : Disk := [([a], file 1 1 twinsAndC)]
+def shiftedA : Disk := [([a], file 1 12 shifted)]
+def writtenA : Disk := [([a], file 2 15 shiftedCDone)]
+def brokenA : Disk := [([a], file 1 12 notText)]
+
+def wroteC (seenBefore : Disk) : List Handled :=
+  [started heldA heldA 10,
+    ⟨some (.settled (seen seenBefore [[a]])), writtenA, 20⟩,
+    ⟨some (.wrote (stats writtenA) (some ⟨[a], .edited 0 shifted shiftedCDone ⟨83, 1, 1⟩, 16⟩)),
+      writtenA, 21⟩]
+
+def stoppedOn (v : Disk) (base : Content) : Step :=
+  ⟨.own (reportsBetween (stats heldA) (stats v)) (some ⟨[a], .stopped 0 base, 16⟩), v, 20⟩
 
 end StrataIndex.Examples
