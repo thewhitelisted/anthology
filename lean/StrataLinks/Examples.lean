@@ -54,9 +54,15 @@ def scanFrom (pos : Nat) (openers : List Nat) : Nat → Bytes → List (Nat × L
 
 def scan : Scan := fun text => (scanFrom 0 [] text.length text).map (·.2)
 
-def note (p text : String) : Note := ⟨path p, b text, some (b text)⟩
+def note (p text : String) : Note := ⟨path p, b text, some (b text), false⟩
 
-def edited (p indexed text : String) : Note := ⟨path p, b text, some (b indexed)⟩
+def edited (p indexed text : String) : Note := ⟨path p, b text, some (b indexed), false⟩
+
+def unlisted (p text : String) : Note := ⟨path p, b text, none, false⟩
+
+def evicted (p lastKnown : String) : Note := ⟨path p, b lastKnown, some (b lastKnown), true⟩
+
+def neverRead (p : String) : Note := evicted p ""
 
 def move (old new : String) : Move := ⟨path old, path new⟩
 
@@ -186,10 +192,10 @@ theorem example_folder_links_are_never_edited :
 theorem example_notes_outside_the_index_are_ignored :
     let c := change ["a.md", "p/n.md"] [("a.md", "b.md"), ("p/n.md", ".trash/n.md")]
     let hidden : Change := { c with after := files ["b.md"] }
-    rewriteVault scan insensitive c [⟨path "ignored.md", b "[a](<a.md>)", none⟩] =
-      ⟨[⟨path "ignored.md", b "[a](<a.md>)", none⟩], [], []⟩ ∧
+    rewriteVault scan insensitive c [unlisted "ignored.md" "[a](<a.md>) [b](<b.md>)"] =
+      ⟨[unlisted "ignored.md" "[a](<a.md>) [b](<b.md>)"], [], [], []⟩ ∧
     rewriteVault scan insensitive hidden [note "p/n.md" "[a](<../a.md>)"] =
-      ⟨[note ".trash/n.md" "[a](<../a.md>)"], [], []⟩ := by
+      ⟨[note ".trash/n.md" "[a](<../a.md>)"], [], [], []⟩ := by
   decide +kernel
 
 theorem example_attachments :
@@ -214,6 +220,31 @@ theorem example_links_would_change :
 theorem example_content_changed :
     plan scan insensitive (change ["p/q/a.md", "p/x.md", "p/q/x.md"] [("p/q/a.md", "p/a.md")])
       (edited "p/q/a.md" "[x](<../x.md>)" "[x](<x.md>)") = .skipped .contentChanged := by
+  decide +kernel
+
+theorem example_online_only_note_is_skipped :
+    let c := change ["a.md", "n.md", "m.md", "k.md", "i.md"] [("a.md", "b.md")]
+    rewriteVault scan insensitive c [evicted "n.md" "[a](<a.md>)", evicted "m.md" "[k](<k.md>)",
+        neverRead "k.md", { evicted "i.md" "[a](<a.md>)" with indexed := none }] =
+      ⟨[evicted "n.md" "[a](<a.md>)", evicted "m.md" "[k](<k.md>)", neverRead "k.md",
+          { evicted "i.md" "[a](<a.md>)" with indexed := none }],
+        [(path "n.md", .onlineOnly)], [], []⟩ := by
+  decide +kernel
+
+theorem example_online_only_note_that_moves :
+    rewriteVault scan insensitive (change ["p/a.md", "p/x.md", "q/x.md"] [("p/a.md", "q/a.md")])
+      [evicted "p/a.md" "[x](<x.md>)"] =
+      ⟨[evicted "q/a.md" "[x](<x.md>)"], [(path "q/a.md", .onlineOnly)], [],
+        [⟨path "q/a.md", b "x.md", some (path "p/x.md")⟩]⟩ ∧
+    rewriteVault scan insensitive (change ["p/a.md", "p/x.md", "q/x.md"] [("p/a.md", "q/a.md")])
+      [neverRead "p/a.md"] = ⟨[neverRead "q/a.md"], [], [], []⟩ := by
+  decide +kernel
+
+theorem example_online_only_note_is_reported_although_its_link_still_works :
+    let c := renameFolder (files ["p/a.md", "n.md"]) (path "p") (path "P")
+    (rewriteVault scan insensitive c [evicted "n.md" "[a](<p/a.md>)"]).skipped =
+      [(path "n.md", .onlineOnly)] ∧
+    linkTarget scan insensitive c.after (evicted "n.md" "[a](<p/a.md>)") 0 = some (path "P/a.md") := by
   decide +kernel
 
 theorem example_replaced_target_keeps_location :
@@ -249,6 +280,17 @@ theorem arrival_at_carried_location_is_not_restored :
       b "[x](<../z.md>)" := by
   decide +kernel
 
+def arrivesAround : Change :=
+  renames (files ["p/a.md", "z/b.md"]) [move "p/a.md" "q/a.md", move "z/b.md" "q/sub/b.md"]
+    [move "p" "q", move "z" "q/sub"]
+
+theorem folder_arrival_around_carried_location_is_not_restored :
+    RenameOk insensitive arrivesAround ∧
+    canonicalLink insensitive arrivesAround.before (path "p/a.md") (angle "sub/x.md") = true ∧
+    (thereAndBack plan scan insensitive arrivesAround (note "p/a.md" "[x](<sub/x.md>)")).text =
+      b "[x](<../z/x.md>)" := by
+  decide +kernel
+
 def nestedRename : Change := renameFolder (files ["p/x.md", "n.md"]) (path "p") (path "p/q")
 
 theorem dangling_link_into_nested_destination_is_not_restored :
@@ -275,7 +317,8 @@ theorem empty_folder_name_would_lose_the_location :
 
 def undoAfter (c : Change) (notes : List Note) (files : List Path) (later : List Note → List Note) :
     Option Undone :=
-  undo insensitive c (rewriteVault scan insensitive c notes).edits files
+  undo scan insensitive c (rewriteVault scan insensitive c notes).edits
+    (rewriteVault scan insensitive c notes).strays files files
     (later (rewriteVault scan insensitive c notes).notes)
 
 def swapWithSkip : List Note :=
@@ -292,14 +335,18 @@ theorem example_finder_swap_back_retargets_skipped_note :
   decide +kernel
 
 theorem example_undo_swap_leaves_skipped_note :
+    (rewriteVault scan insensitive swapFiles swapWithSkip).strays =
+      [⟨path "n.md", b "a.md", some (path "a.md")⟩] ∧
     undoAfter swapFiles swapWithSkip swapFiles.after id =
-      some ⟨swapFiles.before, swapWithSkip, []⟩ := by
+      some ⟨swapFiles.before, swapWithSkip, [], []⟩ := by
   decide +kernel
 
 theorem example_undo_restores_dangling_capture :
+    (rewriteVault scan insensitive (change ["a.md", "n.md"] [("a.md", "b.md")])
+      [note "n.md" "[b](<b.md>) [a](a.md)"]).strays = [⟨path "n.md", b "b.md", none⟩] ∧
     undoAfter (change ["a.md", "n.md"] [("a.md", "b.md")]) [note "n.md" "[b](<b.md>) [a](a.md)"]
       (files ["b.md", "n.md"]) id =
-      some ⟨files ["a.md", "n.md"], [note "n.md" "[b](<b.md>) [a](a.md)"], []⟩ := by
+      some ⟨files ["a.md", "n.md"], [note "n.md" "[b](<b.md>) [a](a.md)"], [], []⟩ := by
   decide +kernel
 
 def renameA : Change := change ["a.md", "n.md"] [("a.md", "b.md")]
@@ -307,25 +354,90 @@ def renameA : Change := change ["a.md", "n.md"] [("a.md", "b.md")]
 theorem example_undo_after_note_edited :
     undoAfter renameA [note "n.md" "[a](<a.md>)"] renameA.after
       (fun _ => [note "n.md" "[a](<b.md>) more"]) =
-      some ⟨renameA.before, [note "n.md" "[a](<b.md>) more"], [(path "n.md", .contentChanged)]⟩ := by
+      some ⟨renameA.before, [note "n.md" "[a](<b.md>) more"], [(path "n.md", .contentChanged)],
+        [path "n.md"]⟩ ∧
+    undoAfter renameA [note "n.md" "[a](<a.md>)"] renameA.after (fun _ => [note "n.md" "rewritten"]) =
+      some ⟨renameA.before, [note "n.md" "rewritten"], [(path "n.md", .contentChanged)], []⟩ := by
   decide +kernel
 
 theorem example_undo_after_note_deleted :
     undoAfter renameA [note "n.md" "[a](<a.md>)"] (files ["b.md"]) (fun _ => []) =
-      some ⟨files ["a.md"], [], [(path "n.md", .noteMissing)]⟩ := by
+      some ⟨files ["a.md"], [], [(path "n.md", .noteMissing)], []⟩ := by
   decide +kernel
 
 theorem example_undo_after_note_created :
     undoAfter renameA [note "n.md" "[a](<a.md>)"] (files ["b.md", "n.md", "new.md"])
       (fun ns => ns ++ [note "new.md" "[b](<b.md>)"]) =
       some ⟨files ["a.md", "n.md", "new.md"],
-        [note "n.md" "[a](<a.md>)", note "new.md" "[b](<b.md>)"], []⟩ := by
+        [note "n.md" "[a](<a.md>)", note "new.md" "[b](<b.md>)"], [], [path "new.md"]⟩ := by
+  decide +kernel
+
+theorem example_undo_after_note_evicted :
+    undoAfter renameA [note "n.md" "[a](<a.md>)"] renameA.after
+      (fun _ => [evicted "n.md" "[a](<b.md>)"]) =
+      some ⟨renameA.before, [evicted "n.md" "[a](<b.md>)"], [(path "n.md", .onlineOnly)],
+        [path "n.md"]⟩ := by
+  decide +kernel
+
+theorem example_undo_redirects_link_added_to_moved_note :
+    undoAfter (change ["p/n.md", "p/x.md", "q/x.md"] [("p/n.md", "q/n.md")]) [note "p/n.md" "hello"]
+      (files ["q/n.md", "p/x.md", "q/x.md"]) (fun _ => [note "q/n.md" "hello [x](<x.md>)"]) =
+      some ⟨files ["p/n.md", "p/x.md", "q/x.md"], [note "p/n.md" "hello [x](<x.md>)"], [],
+        [path "p/n.md"]⟩ := by
+  decide +kernel
+
+theorem example_undo_redirects_link_of_note_created_in_renamed_folder :
+    undoAfter (renameFolder (files ["p/a.md", "t/n.md", "n.md"]) (path "p") (path "t/q")) []
+      (files ["t/q/a.md", "t/n.md", "n.md", "t/q/new.md"])
+      (fun _ => [note "t/q/new.md" "[n](<../n.md>)"]) =
+      some ⟨files ["p/a.md", "t/n.md", "n.md", "p/new.md"], [note "p/new.md" "[n](<../n.md>)"], [],
+        [path "p/new.md"]⟩ := by
+  decide +kernel
+
+def renameBesideM : Change := change ["a.md", "m.md"] [("a.md", "b.md")]
+
+theorem example_undo_breaks_link_added_to_untouched_note :
+    undoAfter renameBesideM [note "m.md" ""] renameBesideM.after
+      (fun _ => [note "m.md" "[b](<b.md>)"]) =
+      some ⟨renameBesideM.before, [note "m.md" "[b](<b.md>)"], [], [path "m.md"]⟩ ∧
+    undoAfter renameBesideM [note "m.md" ""] renameBesideM.after
+      (fun _ => [unlisted "m.md" "[b](<b.md>)"]) =
+      some ⟨renameBesideM.before, [unlisted "m.md" "[b](<b.md>)"], [], []⟩ := by
+  decide +kernel
+
+theorem example_undo_counts_copies_of_a_captured_link :
+    undoAfter renameBesideM [note "m.md" "[b](<b.md>)"] renameBesideM.after
+      (fun _ => [note "m.md" "[b](<b.md>) more"]) =
+      some ⟨renameBesideM.before, [note "m.md" "[b](<b.md>) more"], [], []⟩ ∧
+    undoAfter renameBesideM [note "m.md" "[b](<b.md>)"] renameBesideM.after
+      (fun _ => [note "m.md" "[b](<b.md>) [again](<b.md>)"]) =
+      some ⟨renameBesideM.before, [note "m.md" "[b](<b.md>) [again](<b.md>)"], [],
+        [path "m.md"]⟩ ∧
+    undoAfter renameBesideM [note "m.md" "[b](<b.md>)"] renameBesideM.after
+      (fun _ => [note "m.md" "[again](<b.md>)"]) =
+      some ⟨renameBesideM.before, [note "m.md" "[again](<b.md>)"], [], []⟩ := by
+  decide +kernel
+
+theorem example_undo_takes_away_file_created_for_a_dangling_link :
+    undoAfter (renameFolder (files ["p/a.md", "n.md"]) (path "p") (path "q"))
+      [note "n.md" "[x](<q/x.md>)"] (files ["q/a.md", "n.md", "q/x.md"]) id =
+      some ⟨files ["p/a.md", "n.md", "p/x.md"], [note "n.md" "[x](<q/x.md>)"], [],
+        [path "n.md"]⟩ := by
+  decide +kernel
+
+theorem example_undo_after_captured_note_is_downloaded :
+    undoAfter renameBesideM [evicted "m.md" "[b](<b.md>)"] renameBesideM.after
+      (fun _ => [note "m.md" "[b](<b.md>)"]) =
+      some ⟨renameBesideM.before, [note "m.md" "[b](<b.md>)"], [], []⟩ ∧
+    undoAfter renameBesideM [neverRead "m.md"] renameBesideM.after
+      (fun _ => [note "m.md" "[b](<b.md>)"]) =
+      some ⟨renameBesideM.before, [note "m.md" "[b](<b.md>)"], [], [path "m.md"]⟩ := by
   decide +kernel
 
 theorem example_undo_takes_new_files_along_with_folder :
     undoAfter (renameFolder (files ["p/a.md", "n.md"]) (path "p") (path "q")) []
       (files ["q/a.md", "n.md", "q/new.md"]) id =
-      some ⟨files ["p/a.md", "n.md", "p/new.md"], [], []⟩ := by
+      some ⟨files ["p/a.md", "n.md", "p/new.md"], [], [], []⟩ := by
   decide +kernel
 
 theorem example_undo_refused_when_old_path_is_taken :

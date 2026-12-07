@@ -313,7 +313,9 @@ def declared : Note := note "d/n.md" "note <!IMPORTANT see [a](../a.md) now"
 
 def retyped : Note := edited "d/m.md" "[a](<../a.md>)" "new [a](<../a.md>)"
 
-def unindexed : Note := ⟨path "d/n.md", b "[a](<../a.md>)", none⟩
+def unindexed : Note := unlisted "d/n.md" "[a](<../a.md>)"
+
+def cloudNote : Note := evicted "d/m.md" "[a](<../a.md>) [n](<n.md>)"
 
 theorem sat_outcome_is_justified :
     plan scan insensitive basic inbound = .rewritten inboundAfter ∧
@@ -321,6 +323,8 @@ theorem sat_outcome_is_justified :
     plan scan insensitive basic unindexed = .unchanged ∧ ¬ InIndex basic unindexed ∧
     plan scan insensitive basic retyped = .skipped .contentChanged ∧
     plan scan insensitive basic declared = .skipped .linksWouldChange ∧
+    plan scan insensitive basic cloudNote = .skipped .onlineOnly ∧
+    plan scan insensitive basic (evicted "d/m.md" "[n](<n.md>)") = .unchanged ∧
     InIndex basic declared ∧ LinksReadBack scan insensitive basic inbound ∧
     ¬ LinksReadBack scan insensitive basic declared ∧
     (linksOf scan declared.text).length = 1 ∧
@@ -335,7 +339,20 @@ theorem sat_whole_vault_after_rename :
       ⟨[declared, note "d/m.md" "no links", note "x/b c.md" "[a](<b c.md>) [m](<../d/m.md>)"],
         [(path "d/n.md", .linksWouldChange)],
         [⟨path "a.md", path "x/b c.md", b "[a](<a.md>) [m](d/m.md)",
-          b "[a](<b c.md>) [m](<../d/m.md>)"⟩]⟩ := by
+          b "[a](<b c.md>) [m](<../d/m.md>)"⟩], []⟩ := by
+  decide +kernel
+
+def recapturing : List Note :=
+  [edited "n.md" "" "[a](<a.md>) [again](<a.md>)", note "m.md" "[a](a.md)",
+    unlisted "a.md" "[b](<b.md>)"]
+
+theorem sat_records_redirected_links :
+    (recapturing.filter (fun n => InIndex swapFiles n)).length = 2 ∧
+    (rewriteVault scan insensitive swapFiles recapturing).strays =
+      [⟨path "n.md", b "a.md", some (path "a.md")⟩, ⟨path "n.md", b "a.md", some (path "a.md")⟩] ∧
+    losses scan insensitive swapFiles swapFiles.after
+      (renamedNote scan insensitive swapFiles recapturing[0]) swapFiles.before recapturing[0]
+      ⟨path "n.md", b "a.md", some (path "a.md")⟩ = 2 := by
   decide +kernel
 
 theorem sat_notes_stay_distinct :
@@ -349,6 +366,16 @@ theorem sat_no_link_silently_broken :
     basic.follow (path "a.md") = some (path "x/b c.md") ∧
     linkTarget scan insensitive basic.after inbound 1 = none ∧
     linkTarget scan insensitive basic.before declared 0 = some (path "a.md") := by
+  decide +kernel
+
+theorem sat_no_link_silently_broken_online_only :
+    WellFormed basic ∧ InIndex basic cloudNote ∧ cloudNote.onlineOnly = true ∧
+    linkTarget scan insensitive basic.before cloudNote 0 = some (path "a.md") ∧
+    basic.follow (path "a.md") = some (path "x/b c.md") ∧
+    (rewriteVault scan insensitive basic [cloudNote]).skipped = [(path "d/m.md", .onlineOnly)] ∧
+    (rewriteVault scan insensitive basic [evicted "d/m.md" "[n](<n.md>)"]).skipped = [] ∧
+    linkTarget scan insensitive basic.after (evicted "d/m.md" "[n](<n.md>)") 0 =
+      some (path "d/n.md") := by
   decide +kernel
 
 def chained : Change := renames (files ["a.md", "b.md", "n.md"]) chain []
@@ -491,37 +518,80 @@ theorem sat_every_file_returns :
   decide +kernel
 
 theorem sat_undo_never_overwrites :
-    undo insensitive renameA [] (files ["b.md", "n.md", "A.md"]) [] = none ∧
+    undo scan insensitive renameA [] [] (files ["b.md", "n.md", "A.md"]) (files ["b.md"]) [] = none ∧
     undoPath insensitive renameA (path "b.md") ≠ path "b.md" ∧
     Returns insensitive renameA (path "b.md") ∧ ¬ Returns insensitive renameA (path "A.md") ∧
     under insensitive (undoPath insensitive renameA (path "b.md"))
       (undoPath insensitive renameA (path "A.md")) = true ∧
     (files ["b.md", "n.md"]).Nodup ∧
-    (undo insensitive renameA [] (files ["b.md", "n.md"]) []).isSome = true := by
+    (undo scan insensitive renameA [] [] (files ["b.md", "n.md"]) (files ["b.md"]) []).isSome =
+      true := by
   decide +kernel
 
-def threeNotes : List Note :=
-  [note "n.md" "[a](<a.md>)", note "m.md" "[a](a.md)", note "k.md" "[a](<a.md>)", note "a.md" ""]
+def fourNotes : List Note :=
+  [note "n.md" "[a](<a.md>)", note "m.md" "[a](a.md)", note "k.md" "[a](<a.md>)",
+    note "o.md" "[a](<a.md>)", note "a.md" ""]
 
-def renameAmongThree : Change := change ["a.md", "n.md", "m.md", "k.md"] [("a.md", "b.md")]
+def renameAmongFour : Change :=
+  change ["a.md", "n.md", "m.md", "k.md", "o.md"] [("a.md", "b.md")]
 
-def threeEdits : List Edit := (rewriteVault scan insensitive renameAmongThree threeNotes).edits
+def fourEdits : List Edit := (rewriteVault scan insensitive renameAmongFour fourNotes).edits
 
 def laterNotes : List Note :=
-  [note "n.md" "[a](<b.md>)", note "m.md" "[a](<b.md>) more", note "b.md" ""]
+  [note "n.md" "[a](<b.md>)", note "m.md" "more", evicted "o.md" "[a](<b.md>)", note "b.md" ""]
+
+def laterFiles : List Path := files ["b.md", "n.md", "m.md", "o.md"]
+
+def laterUndone : Undone :=
+  ⟨files ["a.md", "n.md", "m.md", "o.md"],
+    [note "n.md" "[a](<a.md>)", note "m.md" "more", evicted "o.md" "[a](<b.md>)", note "a.md" ""],
+    [(path "m.md", .contentChanged), (path "k.md", .noteMissing), (path "o.md", .onlineOnly)],
+    [path "o.md"]⟩
 
 theorem sat_undo_inverts_only_own_edits :
-    threeEdits.length = 3 ∧ (threeEdits.map (·.new)).Nodup ∧
-    undo insensitive renameAmongThree threeEdits (files ["b.md", "n.md", "m.md"]) laterNotes =
-      some ⟨files ["a.md", "n.md", "m.md"],
-        [note "n.md" "[a](<a.md>)", note "m.md" "[a](<b.md>) more", note "a.md" ""],
-        [(path "m.md", .contentChanged), (path "k.md", .noteMissing)]⟩ := by
+    fourEdits.length = 4 ∧ (fourEdits.map (·.new)).Nodup ∧
+    undo scan insensitive renameAmongFour fourEdits [] laterFiles laterFiles laterNotes =
+      some laterUndone := by
+  decide +kernel
+
+def onDisk : List Path := files ["b.md", "m.md", "k.md", ".c.md", "attic"]
+
+def seen : List Path := files ["b.md", "m.md", "k.md"]
+
+def captured : List Stray := [⟨path "m.md", b "b.md", none⟩]
+
+theorem sat_undo_reports_broken_notes :
+    undo scan insensitive renameBesideM [] captured onDisk seen
+      [note "m.md" "[b](<b.md>)", note "k.md" "[k](<k.md>) [b](<b.md>)", unlisted "b.md" "[b](<b.md>)"] =
+      some ⟨files ["a.md", "m.md", "k.md", ".c.md", "attic"],
+        [note "m.md" "[b](<b.md>)", note "k.md" "[k](<k.md>) [b](<b.md>)",
+          unlisted "a.md" "[b](<b.md>)"], [], [path "k.md"]⟩ ∧
+    captured.count ⟨path "k.md", b "b.md", none⟩ <
+      losses scan insensitive renameBesideM seen (note "k.md" "[k](<k.md>) [b](<b.md>)")
+        (seen.map (undoPath insensitive renameBesideM)) (note "k.md" "[k](<k.md>) [b](<b.md>)")
+        ⟨path "k.md", b "b.md", none⟩ ∧
+    losses scan insensitive renameBesideM seen (note "m.md" "[b](<b.md>)")
+      (seen.map (undoPath insensitive renameBesideM)) (note "m.md" "[b](<b.md>)")
+      ⟨path "m.md", b "b.md", none⟩ = 1 := by
+  decide +kernel
+
+theorem sat_no_link_silently_broken_by_undo :
+    (rewriteVault scan insensitive renameBesideM [note "m.md" "[b](<b.md>)"]).strays = captured ∧
+    InIndex renameBesideM (note "m.md" "[b](<b.md>)") ∧
+    linkTarget scan insensitive seen (note "m.md" "[b](<b.md>) [k](<k.md>)") 0 = some (path "b.md") ∧
+    undoAfter renameBesideM [note "m.md" "[b](<b.md>)"] seen
+      (fun _ => [note "m.md" "[b](<b.md>) [k](<k.md>)", note "k.md" "[b](<b.md>)"]) =
+      some ⟨files ["a.md", "m.md", "k.md"],
+        [note "m.md" "[b](<b.md>) [k](<k.md>)", note "k.md" "[b](<b.md>)"], [], [path "k.md"]⟩ ∧
+    losesFile scan insensitive renameBesideM renameBesideM.after (note "m.md" "[b](<b.md>)")
+      renameBesideM.before (note "m.md" "[b](<b.md>)") 0 = true := by
   decide +kernel
 
 theorem sat_undo_restores_the_vault :
     RenameOk insensitive swapFiles ∧ (swapWithSkip.map (·.path)).Nodup ∧
     (∀ n ∈ swapWithSkip, n.path ∈ swapFiles.before) ∧
     (rewriteVault scan insensitive swapFiles swapWithSkip).skipped ≠ [] ∧
+    (rewriteVault scan insensitive swapFiles swapWithSkip).strays ≠ [] ∧
     (rewriteVault scan insensitive swapFiles swapWithSkip).edits.length = 2 := by
   decide +kernel
 
