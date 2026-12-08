@@ -5,6 +5,9 @@ defaultTargets = ["StrataModel", "strata-model", "StrataWatch", "StrataAgenda", 
 warningAsError = true
 
 [[lean_lib]]
+name = "SharedDefinitions"
+
+[[lean_lib]]
 name = "StrataModel"
 
 [[lean_lib]]

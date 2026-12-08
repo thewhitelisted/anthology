@@ -4,3 +4,8 @@ import StrataLinks.Theorems
 import StrataLinks.Examples
 import StrataLinks.Witnesses
 import StrataLinks.WrongModels
+import StrataLinks.ByteFacts
+import StrataLinks.LinkFacts
+import StrataLinks.NoteFacts
+import StrataLinks.WrongFacts
+import StrataLinks.Shared
