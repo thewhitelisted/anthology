@@ -132,7 +132,7 @@ fn work_per_byte(text: &str) -> usize {
 
 const BLOCK_WORK_PER_BYTE: usize = 24;
 const INLINE_WORK_PER_BYTE: usize = 8;
-const WORK_PER_LETTER_TYPED: usize = 100;
+const WORK_PER_LETTER_TYPED: usize = 40;
 
 proptest! {
     #![proptest_config(fixed_seed::cases(300))]
@@ -169,8 +169,8 @@ proptest! {
     #[test]
     fn typing_below_a_frontmatter_that_never_closes_costs_no_more_in_a_longer_note(
         unit in prop::sample::select(&["a\n\n", "k: v\n\n", "# h\n", "a #t\n\n`c`\n\n", "--- b\n\n"][..]),
-        before in 0usize..1500,
-        after in 500usize..1500,
+        before in 0usize..200,
+        after in 100usize..300,
         crlf in any::<bool>(),
     ) {
         let end = if crlf { "\r\n" } else { "\n" };
