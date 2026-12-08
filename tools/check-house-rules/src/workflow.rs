@@ -114,8 +114,8 @@ fn variable_violations(place: &str, env: &Yaml) -> Vec<String> {
         .map(|name| {
             format!(
                 "{PATH}: {name} in `env` of {place} can change how much the required steps test. \
-                 Set it on the extra step that needs it, or, if it cannot, add it to \
-                 HARMLESS_VARIABLES in {RULE}."
+                 Remove it, or set it only on an extra step. If it has no effect on the tests and \
+                 lints, add it to HARMLESS_VARIABLES in {RULE}."
             )
         })
         .collect()
