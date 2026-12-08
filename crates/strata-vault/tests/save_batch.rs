@@ -6,6 +6,8 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use strata_vault::disk_guard::{
     DiskHash, NonRegularKind, RestoreError, SaveError, SaveOutcome, SaveStrategy,
@@ -1388,6 +1390,26 @@ fn fill(dir: &Path) -> PathBuf {
     path
 }
 
+fn free_space(dir: &Path) -> u64 {
+    let volume = rustix::fs::statvfs(dir).expect("statvfs");
+    volume.f_bavail * volume.f_frsize
+}
+
+fn delete_and_wait_until_no_spawned_process_keeps_its_space(path: &Path) {
+    let dir = path.parent().expect("folder");
+    let size = fs::metadata(path).expect("metadata").len();
+    let wanted = free_space(dir) + size / 2;
+    fs::remove_file(path).expect("make room");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while free_space(dir) < wanted {
+        assert!(
+            Instant::now() < deadline,
+            "the space of a deleted file is still in use"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
 fn is_full(result: &Placed) -> bool {
     matches!(result, Err(SaveError::Io { source, .. })
         if source.raw_os_error() == Some(libc::ENOSPC))
@@ -1420,7 +1442,7 @@ fn on_a_full_disk_every_note_keeps_its_text_and_no_temporary_file_is_left() {
     }
     unchanged("one at a time");
 
-    fs::remove_file(&filler).expect("make room");
+    delete_and_wait_until_no_spawned_process_keeps_its_space(&filler);
     let expected: Vec<DiskHash> = notes
         .iter()
         .map(|note| DiskHash::of_bytes(note.old.as_bytes()))
@@ -1437,7 +1459,7 @@ fn on_a_full_disk_every_note_keeps_its_text_and_no_temporary_file_is_left() {
     drop(batch);
     unchanged("full after the first note");
 
-    fs::remove_file(&filler).expect("make room");
+    delete_and_wait_until_no_spawned_process_keeps_its_space(&filler);
     let saves = ready(&HostDisk, &notes);
     fill(&image.mount);
     for (note, save) in notes.iter().zip(saves) {
@@ -1451,6 +1473,39 @@ fn on_a_full_disk_every_note_keeps_its_text_and_no_temporary_file_is_left() {
     assert_eq!(leftovers(&image.mount), BTreeSet::new());
 }
 
+fn fill_up_to_a_little_room(dir: &Path) {
+    let spare = dir.join("spare");
+    fs::write(&spare, vec![7; 1 << 20]).expect("spare");
+    let written = File::open(&spare).expect("spare");
+    written.sync_all().expect("sync");
+    drop(written);
+    fill(dir);
+    delete_and_wait_until_no_spawned_process_keeps_its_space(&spare);
+}
+
+#[test]
+fn the_old_text_is_put_back_when_the_disk_fills_up_during_a_write_in_place() {
+    let base = scratch();
+    let image = Image::attach(base.path(), "APFS", "mnt");
+    let mut notes = seed(&image.mount, &[Kind::Linked]);
+    notes[0].new = notes[0].new.repeat(1 << 17);
+    let note = &notes[0];
+    fill_up_to_a_little_room(&image.mount);
+
+    let results = one_batch(&HostDisk, &notes);
+    assert!(results.iter().all(is_full), "{results:?}");
+    for link in [&note.path, &other_link(&note.path)] {
+        assert_eq!(fs::read_to_string(link).expect("note"), note.old);
+    }
+
+    let disk = ScriptedDisk::new(|_, _| Ok(()));
+    let results = one_batch(&disk, &notes);
+    assert!(results.iter().all(is_full), "{results:?}");
+    let calls = disk.into_calls();
+    assert_eq!(positions(&calls, |call| *call == Call::Write).len(), 2);
+    assert_eq!(fs::read_to_string(&note.path).expect("note"), note.old);
+}
+
 #[test]
 fn a_save_by_another_app_survives_when_the_disk_fills_up_during_a_write_in_place() {
     let base = scratch();
@@ -1458,11 +1513,7 @@ fn a_save_by_another_app_survives_when_the_disk_fills_up_during_a_write_in_place
     let mut notes = seed(&image.mount, &[Kind::Linked]);
     notes[0].new = notes[0].new.repeat(1 << 17);
     let note = &notes[0];
-    let filler = fill(&image.mount);
-    let filled = fs::metadata(&filler).expect("filler").len();
-    let filler = File::options().write(true).open(filler).expect("filler");
-    filler.set_len(filled - (1 << 20)).expect("a little room");
-    filler.sync_all().expect("sync");
+    fill_up_to_a_little_room(&image.mount);
 
     let wrote = Cell::new(false);
     let disk = ScriptedDisk::new(|_, call| {
