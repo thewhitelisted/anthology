@@ -90,6 +90,8 @@ theorem never_reads_online_only : NeverReadsOnlineOnly correct := by
 
 theorem writes_only_needed : WritesOnlyNeeded correct := sorry
 
+theorem writes_are_enough : WritesAreEnough correct := sorry
+
 theorem one_file_update : OneFileUpdate correct := sorry
 
 theorem quiet_startup : QuietStartup correct := sorry

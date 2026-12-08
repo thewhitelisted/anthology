@@ -101,10 +101,12 @@ theorem sat_rows_show_last_known :
         some ⟨[a], some oneTask, true, []⟩ :=
   ⟨toyLaws, by decide +kernel⟩
 
+def linksOfS (steps : List Step) : List (Option Path) :=
+  ((run correct toy steps).rowAt [s]).toList.flatMap (fun r => r.links.map (·.2))
+
 theorem sat_links_match_vault :
-    Laws toy ∧ ((run correct toy [scan sharpAbsent 10]).rowAt [s]).map (·.links) =
-        some [([sharp], some [ss])] ∧
-      ((run correct toy [scan sharpIgnored 10]).rowAt [s]).map (·.links) = some [([sharp], none)] :=
+    Laws toy ∧ linksOfS [scan sharpAbsent 10] = [some [ss]] ∧
+      linksOfS [scan sharpShown 10] = [some [sharp]] ∧ linksOfS [scan capsBeside 20] = [none] :=
   ⟨toyLaws, by decide +kernel⟩
 
 theorem sat_remembers_last_read :
@@ -235,6 +237,16 @@ theorem sat_never_reads_online_only :
 theorem sat_writes_only_needed :
     Laws toy ∧ (stepWith correct toy (run correct toy [scan onlyLower 10]) addUpper).writes =
       [.put ⟨[A], some plain, false, []⟩, .link [s] 0 (some [A])] :=
+  ⟨toyLaws, by decide +kernel⟩
+
+theorem sat_writes_are_enough :
+    let i := run correct toy untilBusyStep
+    let out := stepWith correct toy i busyStep
+    Laws toy ∧ out.writes =
+        [.put ⟨[A], some plain, false, []⟩, .put ⟨[b], some twoTasks, false, []⟩, .stale [c] true,
+          .stale [ss] false, .drop [d, b], .link [s] 0 (some [A]), .link [d, c] 0 none] ∧
+      out.writes.map (kindOf i) =
+        [.newRow, .newContent, .markStale, .clearStale, .drop, .setLink, .clearLink] :=
   ⟨toyLaws, by decide +kernel⟩
 
 def saveB : Step := event (.changed [b] .file) savedB 20

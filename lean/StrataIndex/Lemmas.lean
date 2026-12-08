@@ -102,6 +102,64 @@ theorem mem_files {t : Table} {e : Path × Meta} (h : e ∈ files t) :
   obtain ⟨m, hm, rfl⟩ := hp
   exact Option.filter_eq_some_iff.1 hm
 
+theorem visible_iff {env : Env} {rs : Rules} {p : Path} : visible env rs p = true ↔
+    p ≠ [] ∧ StrataWatch.gitName ∉ p ∧ (∀ n ∈ p, env.hidden n = false) ∧ env.ignored rs p = false := by
+  simp [visible, visibleWith, correct, wanted, StrataWatch.ignored, inTheOpen, and_assoc]
+
+theorem eligible_iff {env : Env} {rs : Rules} {p : Path} : eligible env rs p = true ↔
+    visible env rs p = true ∧ ∃ d n, p = d ++ [n] ∧ env.note n = true := by
+  unfold eligible
+  rw [Bool.and_eq_true, Option.any_eq_true]
+  simp only [List.getLast?_eq_some_iff]
+  constructor
+  · rintro ⟨h, n, ⟨d, rfl⟩, hn⟩
+    exact ⟨h, d, n, rfl, hn⟩
+  · rintro ⟨h, d, n, rfl, hn⟩
+    exact ⟨h, n, ⟨d, rfl⟩, hn⟩
+
+theorem ignoreFile_iff{env : Env} {p : Path} : ignoreFile env p = true ↔
+    ∃ d, p = d ++ [env.ignoreName] ∧ ∀ n ∈ d, env.hidden n = false := by
+  unfold ignoreFile inTheOpen
+  rw [Bool.and_eq_true, beq_iff_eq, List.getLast?_eq_some_iff]
+  constructor
+  · rintro ⟨⟨d, rfl⟩, h⟩
+    exact ⟨d, rfl, by simpa using h⟩
+  · rintro ⟨d, rfl, h⟩
+    exact ⟨⟨d, rfl⟩, by simpa using h⟩
+
+theorem mem_folders {f p : Path} : f ∈ folders p ↔ StrataWatch.strictUnder f p = true := by
+  unfold folders StrataWatch.strictUnder
+  rw [List.mem_map, Bool.and_eq_true, decide_eq_true_eq, List.isPrefixOf_iff_prefix]
+  constructor
+  · rintro ⟨n, hn, rfl⟩
+    rw [List.mem_range] at hn
+    exact ⟨by rw [List.length_take]; omega, List.take_prefix _ _⟩
+  · rintro ⟨hl, hp⟩
+    exact ⟨f.length, List.mem_range.2 hl, (List.prefix_iff_eq_take.1 hp).symm⟩
+
+theorem blocked_iff {unreadable : List Path} {p : Path} :
+    blocked unreadable p = true ↔ ∃ u ∈ unreadable, u <+: p := by
+  simp [blocked]
+
+theorem holds_iff {t : Table} {ino : Nat} : holds t ino = true ↔ ∃ e ∈ t, e.2.ino = ino := by
+  simp [holds]
+
+theorem onlineOnlyIn_iff {env : Env} {t : Table} {ino : Nat} :
+    onlineOnlyIn env t ino = true ↔ ∃ e ∈ t, e.2.ino = ino ∧ env.onlineOnly e.2 = true := by
+  simp [onlineOnlyIn]
+
+def reportedOn (rs : List Report) (p : Path) : Prop :=
+  ∃ r ∈ rs, StrataWatch.preSubject r.event = some p ∨ StrataWatch.postSubject r.event = some p
+
+theorem names_batch {env : Env} {rs : List Report} {rescanned unreadable : List Path} {p : Path} :
+    names env (.batch rs rescanned unreadable) p = true ↔
+      reportedOn rs p ∨ ∃ f ∈ rescanned, env.foldPath f <+: env.foldPath p := by
+  simp [names, namesWith, correct, about, under, reportedOn]
+
+theorem names_own {env : Env} {rs : List Report} {w : Option Written} {p : Path} :
+    names env (.own rs w) p = true ↔ reportedOn rs p := by
+  simp [names, namesWith, about, reportedOn]
+
 theorem mem_ruleFiles {env : Env} {t : Table} {e : Path × Meta} (h : e ∈ ruleFiles env t) : e ∈ t := by
   unfold ruleFiles at h
   obtain ⟨_, _, h⟩ := List.mem_flatMap.1 h

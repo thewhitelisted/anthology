@@ -229,7 +229,8 @@ def LinksMatchVault (cfg : Config) : Prop :=
   ∀ (env : Env) (steps : List Step) (p : Path) (r : FileRow), Laws env →
     (run cfg env steps).rowAt p = some r →
     r.links = (parsedLinks env r.content).map (fun l =>
-      (l, (env.resolve (visibleFiles env (run cfg env steps).table) p l).filter
+      (l, (env.resolve (visibleFiles env ((run cfg env steps).rules env) (run cfg env steps).table)
+          p l).filter
         (fun q => ((run cfg env steps).rowAt q).isSome)))
 
 def RemembersLastRead (cfg : Config) : Prop :=
@@ -385,6 +386,21 @@ def WritesOnlyNeeded (cfg : Config) : Prop :=
     ((stepWith cfg env (run cfg env steps) s).writes.map Write.subject).Nodup ∧
     ∀ w ∈ (stepWith cfg env (run cfg env steps) s).writes,
       needed (run cfg env steps) (run cfg env (steps ++ [s])) w = true
+
+def stored (rows : Path → Option FileRow) (w : Write) (p : Path) : Option FileRow :=
+  match w with
+  | .put r => if p = r.path then some r else rows p
+  | .drop q => if p = q then none else rows p
+  | .stale q b => if p = q then (rows p).map (fun r => { r with stale := b }) else rows p
+  | .link q n t => if p = q then
+      (rows p).map (fun r => { r with links := r.links.modify n (fun l => (l.1, t)) })
+    else rows p
+
+def WritesAreEnough (cfg : Config) : Prop :=
+  ∀ (env : Env) (steps : List Step) (s : Step), Laws env →
+    let i := run cfg env steps
+    let out := stepWith cfg env i s
+    out.index.paths.Nodup ∧ ∀ p, out.writes.foldl stored i.rowAt p = out.index.rowAt p
 
 def savesOnly (msg : Msg) (p : Path) (u : List Path) : Bool :=
   let onP (rs : List Report) := rs.all (fun r => r.event == .changed p .file)

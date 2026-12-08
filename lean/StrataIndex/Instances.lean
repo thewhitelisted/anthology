@@ -81,6 +81,18 @@ theorem unread_readable_file_keeps_the_replaced_content_until_the_retry :
         late [.renamed [a] [x] .file false, .created [a] .file] backupBesideA [] 20]).rows =
           [⟨[a], some oneTask, true, []⟩] := by decide +kernel
 
+def newBesideRenamed : Disk := [([b], file 1 1 oneTask 22), ([a], file 5 22 twoTasks)]
+
+def renamedThenRecreated : List Step :=
+  [scan readA 10, late [.renamed [a] [b] .file false, .created [a] .file] newBesideRenamed
+    (newBesideRenamed.take 1) 30]
+
+theorem new_file_that_cannot_be_read_yet_shows_the_renamed_note_until_the_retry :
+    (run correct toy renamedThenRecreated).rows =
+        [⟨[a], some oneTask, true, []⟩, ⟨[b], some oneTask, false, []⟩] ∧
+      (run correct toy (renamedThenRecreated ++ [tick newBesideRenamed 40])).rows =
+        [⟨[a], some twoTasks, false, []⟩, ⟨[b], some oneTask, false, []⟩] := by decide +kernel
+
 theorem deleting_forgets_before_an_online_copy_arrives :
     (run correct toy [scan readA 10, event (.removed [a] .file) [] 20,
       event (.created [a] .file) replacedA 30]).rows = [⟨[a], none, true, []⟩] := by decide +kernel
@@ -115,6 +127,13 @@ theorem b1_note_that_is_no_longer_text :
 theorem b1_abort_on_an_unchanged_note_drops_only_its_own_action :
     pendingAfter correct [scan heldA 5] ⟨.own [] (some ⟨[a], .stopped 0 twinsAndC, 16⟩), [], 20⟩ cThenB =
       [(1, rowA 20)] := by decide +kernel
+
+theorem abort_drops_the_action_with_its_own_ticket :
+    cThenB.pending.map (fun y => (y.id, y.loc)) = [(0, rowA 60), (1, rowA 20)] ∧
+      (stepWith correct toy (run correct toy [scan heldA 5])
+        ⟨.own [] (some ⟨[a], .stopped 1 twinsAndC, 16⟩), [], 20⟩).agenda = [.failed [a] 1] ∧
+      pendingAfter correct [scan heldA 5] ⟨.own [] (some ⟨[a], .stopped 1 twinsAndC, 16⟩), [], 20⟩
+        cThenB = [(0, rowA 60)] := by decide +kernel
 
 theorem undo_moves_the_other_actions_back :
     pendingAfter correct [scan heldAndB 10] saveA fourPending =
@@ -311,11 +330,28 @@ theorem n3_now_must_be_rounded_down_to_the_volume_resolution :
         some twoTasks := by
   decide +kernel
 
-theorem visible_but_unindexed_file_takes_a_link :
-    ((run correct toy [scan sharpAbsent 10, event (.created [sharp] .file) sharpIgnored 20]).rowAt
-        [s]).map (·.links) = some [([sharp], none)] ∧
-      ((run correct toy [scan sharpIgnored 10, event (.removed [sharp] .file) sharpAbsent 20]).rowAt
-        [s]).map (·.links) = some [([sharp], some [ss])] := by decide +kernel
+theorem ignored_file_takes_no_link :
+    linksOfS [scan sharpIgnored 10] = [some [ss]] ∧
+      linksOfS [scan sharpAbsent 10, event (.created [sharp] .file) sharpIgnored 20] = [some [ss]] ∧
+      linksOfS [scan sharpShown 10] = [some [sharp]] ∧
+      linksOfS [scan sharpShown 10, event (.created [gi] .file) sharpIgnored 20] = [some [ss]] ∧
+      linksOfS [scan sharpIgnored 10, event (.removed [gi] .file) sharpShown 20] = [some [sharp]] := by
+  decide +kernel
+
+theorem attachment_takes_a_link_until_it_is_ignored :
+    linksOfS [scan capsAbsent 10] = [some [ss]] ∧
+      linksOfS [scan capsAbsent 10, event (.created [sharpMD] .file) capsBeside 20] = [none] ∧
+      linksOfS [scan capsBeside 20, event (.created [gi] .file) capsIgnored 30] = [some [ss]] ∧
+      linksOfS [scan capsIgnored 30, event (.removed [gi] .file) capsBeside 40] = [none] := by
+  decide +kernel
+
+theorem hidden_folder_inside_a_visible_one :
+    (run correct toy [scan hiddenInside 10]).paths = [[d, e, c]] ∧
+      (stepWith correct toy .empty (scan hiddenInside 10)).reads = [[d, e, c]] := by decide +kernel
+
+theorem rules_several_folders_down :
+    (stepWith correct toy .empty (scan ignoredInside 10)).reads = [[d, e, l, gi], [d, e, c]] ∧
+      (run correct toy [scan ignoredInside 10]).paths = [[d, e, c]] := by decide +kernel
 
 theorem eviction_and_download :
     (stepWith correct toy (run correct toy [scan readA 10])

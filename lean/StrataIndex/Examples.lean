@@ -11,6 +11,7 @@ def c : Name := 12
 def s : Name := 13
 def ss : Name := 14
 def sharp : Name := 24
+def sharpMD : Name := 34
 def A : Name := 20
 def x : Name := 35
 def d : Name := 40
@@ -21,7 +22,7 @@ def h : Name := 60
 def gi : Name := 61
 
 def toyFold (n : Name) : Name :=
-  if n = A then a else if n = D then d else if n = sharp then ss else n
+  if n = A then a else if n = D then d else if n = sharp || n = sharpMD then ss else n
 
 def toyIgnored (rs : Rules) (p : Path) : Bool :=
   rs.any (fun r => StrataWatch.strictUnder r.1 p && (p.drop r.1.length).contains r.2)
@@ -33,10 +34,10 @@ def plain : Content := 100
 def oneTask : Content := 101
 def twoTasks : Content := 102
 def toA : Content := 103
-def toLowerA : Content := 104
 def toB : Content := 105
 def toSharp : Content := 106
 def toX : Content := 107
+def toSharpMD : Content := 108
 def twinsAndC : Content := 110
 def shifted : Content := 111
 def shiftedCDone : Content := 112
@@ -47,10 +48,10 @@ def toyParse (n : Content) : Parsed :=
   if n = oneTask then ⟨[], [taskAt 0 1]⟩
   else if n = twoTasks then ⟨[], [taskAt 0 1, taskAt 20 2]⟩
   else if n = toA then ⟨[[A]], []⟩
-  else if n = toLowerA then ⟨[[a]], []⟩
   else if n = toB then ⟨[[b], [upName, a]], [taskAt 5 3]⟩
   else if n = toSharp then ⟨[[sharp]], []⟩
   else if n = toX then ⟨[[x]], []⟩
+  else if n = toSharpMD then ⟨[[sharpMD]], []⟩
   else if n = twinsAndC then ⟨[], [taskAt 0 1, taskAt 20 1, taskAt 60 3]⟩
   else if n = shifted then ⟨[], [taskAt 0 9, taskAt 20 1, taskAt 40 1, taskAt 80 3]⟩
   else if n = shiftedCDone then
@@ -348,11 +349,27 @@ def sharpIgnored : Disk :=
 def sharpAbsent : Disk :=
   [([ss], file 1 1 plain), ([s], file 3 1 toSharp), ([gi], file 8 1 sharp)]
 
+def sharpShown : Disk := sharpIgnored.take 3
+
+def capsAbsent : Disk := [([ss], file 1 1 plain), ([s], file 3 1 toSharpMD)]
+def capsBeside : Disk := capsAbsent ++ [([sharpMD], file 2 11 plain)]
+def capsIgnored : Disk := capsBeside ++ [([gi], file 8 21 sharpMD)]
+
 def toAttachment : Disk := [([x], file 1 1 plain), ([s], file 3 1 toX)]
 
 def linkedPair : Disk := [([a], file 1 1 plain), ([b], symlink 2 twoTasks)]
 def turnedSymlink : Disk := [([a], symlink 9 plain)]
 def hiddenNote : Disk := [([h], folder 6), ([h, a], file 21 1 oneTask), ([x], file 22 1 oneTask)]
+
+def hiddenInside : Disk :=
+  [([d], folder 3), ([d, h], folder 6), ([d, h, a], file 21 1 oneTask), ([d, h, gi], file 22 1 c),
+    ([d, e], folder 7), ([d, e, h], folder 8), ([d, e, h, l], folder 9), ([d, e, h, l, b], file 23 1 plain),
+    ([d, e, c], file 24 1 plain)]
+
+def ignoredInside : Disk :=
+  [([d], folder 3), ([d, e], folder 6), ([d, e, l], folder 7), ([d, e, l, gi], file 8 1 c),
+    ([d, e, l, c], file 21 1 plain), ([d, e, l, e], folder 9), ([d, e, l, e, c], file 22 1 plain),
+    ([d, e, c], file 23 1 plain)]
 
 def inFolder : Disk := [([d], folder 3), ([d, c], file 4 1 oneTask)]
 def folderTick : Disk := [([d], folder 3), ([d, c], file 4 10 oneTask)]
@@ -370,6 +387,22 @@ def heldA : Disk := [([a], file 1 1 twinsAndC)]
 def shiftedA : Disk := [([a], file 1 12 shifted)]
 def writtenA : Disk := [([a], file 2 15 shiftedCDone)]
 def brokenA : Disk := [([a], file 1 12 notText)]
+
+def beforeBusyStep : Disk :=
+  [([a], file 1 1 plain), ([b], file 2 1 oneTask), ([c], file 4 1 plain), ([ss], file 5 1 oneTask),
+    ([s], file 3 1 toA), ([d], folder 6), ([d, c], file 7 1 toB), ([d, b], file 8 1 plain)]
+
+def ssEvicted : Disk :=
+  beforeBusyStep.map (fun y => if y.1 = [ss] then ([ss], evicted 5 1 oneTask 12) else y)
+
+def afterBusyStep : Disk :=
+  [([a], file 1 1 plain), ([A], file 9 22 plain), ([b], file 2 22 twoTasks), ([c], evicted 4 1 plain 22),
+    ([ss], file 5 1 oneTask 23), ([s], file 3 1 toA), ([d], folder 6), ([d, c], file 7 1 toB)]
+
+def untilBusyStep : List Step := [scan beforeBusyStep 10, event (.changed [ss] .file) ssEvicted 20]
+
+def busyStep : Step :=
+  ⟨.batch (reportsBetween (stats ssEvicted) (stats afterBusyStep)) [] [], afterBusyStep, 30⟩
 
 def stoppedOn (v : Disk) (base : Content) : Step :=
   ⟨.own (reportsBetween (stats heldA) (stats v)) (some ⟨[a], .stopped 0 base, 16⟩), v, 20⟩

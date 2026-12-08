@@ -131,7 +131,7 @@ theorem wrong_name_only_as_empty_note_breaks_rows_show_last_known :
 theorem wrong_resolving_among_indexed_breaks_links_match_vault :
     ¬ LinksMatchVault { among := .indexed } := by
   intro h
-  have := h toy [scan sharpIgnored 10] [s] ⟨[s], some toSharp, false, [([sharp], some [ss])]⟩ toyLaws
+  have := h toy [scan capsBeside 20] [s] ⟨[s], some toSharpMD, false, [([sharpMD], some [ss])]⟩ toyLaws
     (by decide +kernel)
   revert this
   decide +kernel
@@ -139,8 +139,24 @@ theorem wrong_resolving_among_indexed_breaks_links_match_vault :
 theorem wrong_relinking_only_on_indexed_files_breaks_links_match_vault :
     ¬ LinksMatchVault { relink := .rowsOnly } := by
   intro h
-  have := h toy [scan sharpAbsent 10, event (.created [sharp] .file) sharpIgnored 20] [s]
-    ⟨[s], some toSharp, false, [([sharp], some [ss])]⟩ toyLaws (by decide +kernel)
+  have := h toy [scan capsAbsent 10, event (.created [sharpMD] .file) capsBeside 20] [s]
+    ⟨[s], some toSharpMD, false, [([sharpMD], some [ss])]⟩ toyLaws (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_counting_ignored_files_breaks_links_match_vault :
+    ¬ LinksMatchVault { countsIgnored := true } := by
+  intro h
+  have := h toy [scan sharpIgnored 10] [s] ⟨[s], some toSharp, false, [([sharp], none)]⟩ toyLaws
+    (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_not_relinking_when_rules_change_breaks_links_match_vault :
+    ¬ LinksMatchVault { relinksOnRules := false } := by
+  intro h
+  have := h toy [scan sharpShown 10, event (.created [gi] .file) sharpIgnored 20] [s]
+    ⟨[s], some toSharp, false, [([sharp], some [sharp])]⟩ toyLaws (by decide +kernel)
   revert this
   decide +kernel
 
@@ -322,6 +338,26 @@ theorem wrong_rewriting_touched_files_breaks_writes_only_needed :
     ¬ WritesOnlyNeeded { rewritesTouched := true } := by
   intro h
   have := (h toy [scan readA 10] (event (.changed [a] .file) touchedA 20) toyLaws).2
+  revert this
+  decide +kernel
+
+theorem wrong_leaving_out_a_kind_of_write_breaks_writes_are_enough (kind : WriteKind) :
+    ¬ WritesAreEnough { leavesOut := some kind } := by
+  intro h
+  have := (h toy untilBusyStep busyStep toyLaws).2
+  cases kind with
+  | drop => exact absurd (this [d, b]) (by decide +kernel)
+  | newRow => exact absurd (this [A]) (by decide +kernel)
+  | newContent => exact absurd (this [b]) (by decide +kernel)
+  | markStale => exact absurd (this [c]) (by decide +kernel)
+  | clearStale => exact absurd (this [ss]) (by decide +kernel)
+  | setLink => exact absurd (this [s]) (by decide +kernel)
+  | clearLink => exact absurd (this [d, c]) (by decide +kernel)
+
+theorem wrong_keeping_replaced_rows_breaks_writes_are_enough :
+    ¬ WritesAreEnough { keepsReplacedRows := true } := by
+  intro h
+  have := (h toy untilBusyStep busyStep toyLaws).1
   revert this
   decide +kernel
 
