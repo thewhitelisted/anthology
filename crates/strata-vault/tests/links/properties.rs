@@ -19,14 +19,14 @@ use super::session::{
 };
 
 const RECORDED: [(&str, &str); 9] = [
-    ("backlinks", "965c81a83c2af73e"),
-    ("dest", "566baae255d9facd"),
+    ("backlinks", "a24fc86842648a87"),
+    ("dest", "2382d9823decac08"),
     ("folder", "adb9f11957eed57c"),
     ("locate", "42720c10b85e1c88"),
-    ("paths", "73fd06dfded0a935"),
+    ("paths", "9deb6f3067c0008e"),
     ("resolve", "41b7867a17512e00"),
-    ("undo", "5736e6adc893b5ae"),
-    ("vault", "f9d7f8b09196c240"),
+    ("undo", "4a3d472eb4234cf0"),
+    ("vault", "e3c306042a7485a2"),
     ("write", "85e5f50cc8dc0bb8"),
 ];
 

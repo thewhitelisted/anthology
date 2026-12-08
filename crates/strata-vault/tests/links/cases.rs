@@ -164,6 +164,7 @@ const ASKED: &[(bool, &str)] = &[
     (true, "../p/x.md"),
     (true, "../../p/a.md"),
     (true, "../p"),
+    (false, "q/x.md"),
     (true, "x.md#i\\>j"),
 ];
 
@@ -247,9 +248,36 @@ const FOLDER_RENAMES: &[(&str, &str)] = &[
     ("q", "p"),
 ];
 
+const NESTED_PATHS: &[&str] = &[
+    "r/s/q/b.md",
+    "P/x.md",
+    "p/q/x.md",
+    "r/x.md",
+    "s/x.md",
+    "p/t/x.md",
+];
+
+const NESTED_RENAMES: &[(&str, &str)] = &[("r", "s"), ("P", "r/s"), ("p/q", "p"), ("q", "p/t")];
+
+fn nested_folder_rename(volume: Volume, present: &[FilePath], outer: &str, inner: &str) -> World {
+    let (mut moves, mut folders) = folder_moves(present, &file("p/q"), &file(inner));
+    let (outer_moves, outer_folders) = folder_moves(present, &file("p"), &file(outer));
+    for (all, more) in [(&mut moves, outer_moves), (&mut folders, outer_folders)] {
+        for m in more {
+            if !all.iter().any(|known| known.old == m.old) {
+                all.push(m);
+            }
+        }
+    }
+    World::renames(volume, present, moves, folders)
+}
+
 fn folder_worlds(volume: Volume) -> Vec<World> {
     let mut worlds = Vec::new();
     for present in subsets(LAYOUT, 1, 3) {
+        for (outer, inner) in NESTED_RENAMES {
+            worlds.push(nested_folder_rename(volume, &present, outer, inner));
+        }
         for (old, new) in FOLDER_RENAMES {
             let alone = World::folder(volume, &present, old, new);
             worlds.push(alone.clone());
@@ -281,7 +309,7 @@ fn tiny_vaults(s: &mut Session, size: Size) {
         }
         for world in folder_worlds(volume) {
             for world in with_visibility(&world) {
-                ask_every_link(s, &world, &[LAYOUT, &["r/s/q/b.md", "P/x.md"]].concat());
+                ask_every_link(s, &world, &[LAYOUT, NESTED_PATHS].concat());
             }
         }
     }
