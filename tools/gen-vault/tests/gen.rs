@@ -17,6 +17,9 @@ use strata_vault::agenda_index::{Action, AgendaIndex, Edit, Loc, Row, TaskDate, 
 use strata_vault::dates::{RepeatRule, parse_date, parse_interval};
 use strata_vault::repeat::TaskDates;
 
+#[path = "../../../tests/support/fixed_seed.rs"]
+mod fixed_seed;
+
 const INPUT_SPACE: &[(&str, &str)] = &[
     ("one note, no links possible", "single_note_vault"),
     ("zero tasks", "zero_tasks_and_zero_links"),
@@ -65,6 +68,18 @@ const INPUT_SPACE: &[(&str, &str)] = &[
     (
         "hub-inbound above notes - 1, up to u64::MAX",
         "hub_inbound_is_capped_at_other_notes",
+    ),
+    (
+        "every count and the total links around their limits, up to usize::MAX",
+        "a_config_is_accepted_exactly_when_every_count_and_the_total_links_are_within_their_limits",
+    ),
+    (
+        "arguments in any order, with and without an empty --out",
+        "arguments_in_any_order_are_read_back_and_an_empty_out_is_always_refused",
+    ),
+    (
+        "arguments of any bytes",
+        "arguments_of_any_bytes_are_read_or_refused_by_the_first_that_is_not_utf8",
     ),
     ("every usage error", "usage_errors"),
     ("CLI exit codes", "cli_exit_codes"),
@@ -1312,4 +1327,122 @@ fn agenda_index_timing_on_full_vault() {
     );
     assert!(save_max < Duration::from_millis(16), "{save_max:?}");
     assert!(own_max < Duration::from_millis(16), "{own_max:?}");
+}
+
+const NOT_UTF8: &[&[u8]] = &[b"\xff", b"\xc3", b"\xed\xa0\x80", b"\xf0\x9f"];
+
+fn around(limit: usize) -> impl Strategy<Value = usize> {
+    prop_oneof![
+        3 => 0..=limit.min(50),
+        2 => limit.saturating_sub(3)..=limit.saturating_add(3),
+        1 => Just(usize::MAX),
+        1 => any::<usize>(),
+    ]
+}
+
+fn around_the_link_limit() -> impl Strategy<Value = (usize, usize)> {
+    (0..=MAX_LINKS_PER_NOTE, 0usize..4, any::<bool>()).prop_map(|(links, off, over)| {
+        let notes = MAX_TOTAL_LINKS / (2 * links + 1);
+        let notes = if over {
+            notes + off
+        } else {
+            notes.saturating_sub(off)
+        };
+        (notes, links)
+    })
+}
+
+proptest! {
+    #![proptest_config(fixed_seed::cases(2000))]
+
+    #[test]
+    fn a_config_is_accepted_exactly_when_every_count_and_the_total_links_are_within_their_limits(
+        (notes, links_per_note) in prop_oneof![
+            (around(MAX_NOTES), around(MAX_LINKS_PER_NOTE)),
+            around_the_link_limit(),
+        ],
+        tasks in around(MAX_TASKS),
+        hub_inbound in around(MAX_TOTAL_LINKS),
+    ) {
+        let config = Config { links_per_note, hub_inbound, ..config(notes, tasks, 1) };
+        let (n, k, h) = (notes as u128, links_per_note as u128, hub_inbound as u128);
+        let links = n.saturating_mul(2 * k + 1).saturating_add(h.min(n.saturating_sub(1)));
+        let expected = if notes == 0 {
+            Some(GenError::NoNotes)
+        } else if notes > 1_000_000 {
+            Some(GenError::TooManyNotes(notes))
+        } else if tasks > 5_000_000 {
+            Some(GenError::TooManyTasks(tasks))
+        } else if links_per_note > 1000 {
+            Some(GenError::TooManyLinks(links_per_note))
+        } else if links > 12_000_000 {
+            Some(GenError::TooManyTotalLinks(links as usize))
+        } else {
+            None
+        };
+        let seen = validate(&config).err();
+        prop_assert_eq!(seen.as_ref().map(GenError::to_string), expected.as_ref().map(GenError::to_string));
+        if seen.is_some() {
+            let generated = generate(&config).err();
+            prop_assert_eq!(generated.map(|e| e.to_string()), expected.map(|e| e.to_string()));
+        }
+    }
+
+    #[test]
+    fn arguments_in_any_order_are_read_back_and_an_empty_out_is_always_refused(
+        out in prop_oneof![Just(String::new()), "\\PC{1,12}"],
+        (notes, tasks, seed) in any::<(usize, usize, u64)>(),
+        (links, hub) in any::<(Option<usize>, Option<usize>)>(),
+        force in any::<bool>(),
+        order in Just((0..7).collect::<Vec<usize>>()).prop_shuffle(),
+    ) {
+        let pair = |flag: &str, value: String| vec![flag.to_owned(), value];
+        let groups = [
+            pair("--out", out.clone()),
+            pair("--notes", notes.to_string()),
+            pair("--tasks", tasks.to_string()),
+            pair("--seed", seed.to_string()),
+            links.map_or_else(Vec::new, |k| pair("--links-per-note", k.to_string())),
+            hub.map_or_else(Vec::new, |h| pair("--hub-inbound", h.to_string())),
+            if force { vec!["--force".to_owned()] } else { Vec::new() },
+        ];
+        let seen = parse_args(order.iter().flat_map(|i| groups[*i].clone()));
+        if out.is_empty() {
+            prop_assert_eq!(seen, Err(UsageError::EmptyOut));
+        } else {
+            let seen = seen.expect("every value is valid");
+            prop_assert_eq!((seen.out, seen.force), (PathBuf::from(out), force));
+            let expected = Config {
+                links_per_note: links.unwrap_or(5),
+                hub_inbound: hub.unwrap_or(200),
+                ..config(notes, tasks, seed)
+            };
+            prop_assert_eq!(seen.config, expected);
+        }
+    }
+
+    #[test]
+    fn arguments_of_any_bytes_are_read_or_refused_by_the_first_that_is_not_utf8(
+        args in prop::collection::vec(
+            prop_oneof![
+                2 => any::<String>().prop_map(String::into_bytes),
+                1 => prop::collection::vec(any::<u8>(), 0..6),
+                1 => (any::<String>(), prop::sample::select(NOT_UTF8), any::<String>())
+                    .prop_map(|(a, bad, b)| [a.as_bytes(), bad, b.as_bytes()].concat()),
+            ],
+            0..5,
+        ),
+    ) {
+        use std::os::unix::ffi::OsStringExt;
+        let seen = utf8_args(args.iter().cloned().map(std::ffi::OsString::from_vec));
+        let expected = args
+            .iter()
+            .map(|arg| {
+                std::str::from_utf8(arg)
+                    .map(str::to_owned)
+                    .map_err(|_| UsageError::NotUtf8(String::from_utf8_lossy(arg).into_owned()))
+            })
+            .collect::<Result<Vec<String>, UsageError>>();
+        prop_assert_eq!(seen, expected);
+    }
 }
