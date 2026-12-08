@@ -96,4 +96,32 @@ def sharedDefinitions : List SharedDefinitions.Row := [
 
 run_cmd SharedDefinitions.check `StrataWriteback.Theorems sharedDefinitions
 
+def without (definition : Lean.Name) : List SharedDefinitions.Row :=
+  sharedDefinitions.filter (fun row => !row.definitions.contains definition)
+
+def describedBy (definition fact : Lean.Name) : List SharedDefinitions.Row :=
+  sharedDefinitions.map (fun row =>
+    if row.definitions.contains definition then { row with describedBy := fact } else row)
+
+def coveredByTheFlag : List SharedDefinitions.Row :=
+  (without `StrataWriteback.ruleInterval).map (fun row =>
+    if row.definitions.contains `StrataWriteback.reflag then
+      { row with covers := `StrataWriteback.ruleInterval :: row.covers }
+    else row)
+
+run_cmd
+  let refuses := SharedDefinitions.refuses `StrataWriteback.Theorems
+  refuses (without `StrataWriteback.isBlank)
+    "StrataWriteback.isBlank is shared by the statements and the model, but has no entry"
+  refuses (describedBy `StrataWriteback.isBlank `StrataWriteback.no_such_fact)
+    "StrataWriteback.no_such_fact does not exist"
+  refuses (describedBy `StrataWriteback.isBlank `StrataWriteback.isEol_is_a_line_ending)
+    "StrataWriteback.isEol_is_a_line_ending does not mention StrataWriteback.isBlank"
+  refuses (describedBy `StrataWriteback.locate `StrataWriteback.follows_locate_rule)
+    "StrataWriteback.follows_locate_rule is not proved: it uses [sorryAx]"
+  refuses [⟨[`StrataWriteback.bodyOf], `StrataWriteback.splits_off_the_bom, [`StrataWriteback.isEol]⟩]
+    "StrataWriteback.isEol is not used by [StrataWriteback.bodyOf], so StrataWriteback.splits_off_the_bom cannot cover it"
+  refuses coveredByTheFlag
+    "StrataWriteback.reflag_changes_only_the_flag describes [StrataWriteback.reflag] with StrataWriteback.ruleInterval, which no earlier entry describes"
+
 end StrataWriteback

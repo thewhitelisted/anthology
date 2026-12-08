@@ -108,4 +108,10 @@ def problems (module : Name) (rows : List Row) : MetaM (Array MessageData) := do
 def check (module : Name) (rows : List Row) : CommandElabM Unit := do
   for problem in ← liftTermElabM (problems module rows) do logError problem
 
+def refuses (module : Name) (rows : List Row) (problem : String) : CommandElabM Unit :=
+  liftTermElabM do
+    let found ← (← problems module rows).mapM (fun message => message.toString)
+    unless found.contains problem do
+      throwError "the check accepts a table that it must refuse: {problem}"
+
 end SharedDefinitions

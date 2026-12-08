@@ -1,5 +1,5 @@
 import StrataWriteback.Witnesses
-import StrataWriteback.Facts
+import StrataWriteback.RunFacts
 
 namespace StrataWriteback.Examples
 
@@ -314,5 +314,223 @@ theorem wrong_accepts_closed_lines_fails_open_task_line :
   intro h
   obtain ⟨⟨before, after, text, _⟩, _⟩ := (h [] ⟨⟨0, 3⟩, .open_, [], []⟩).1 rfl
   simp at text
+
+theorem wrong_thirty_one_days_fails_real_date :
+    ¬ IsARealDate (fun x => 1 ≤ x.m ∧ x.m ≤ 12 ∧ 1 ≤ x.d ∧ x.d ≤ 31) := fun h =>
+  absurd ((h 2026 2 30).1 (by decide)) (by decide)
+
+theorem wrong_a_day_early_fails_last_date : ¬ IsTheLastDate ⟨9999, 12, 30⟩ := fun h =>
+  absurd (h.2 maxDate (by decide)) (by decide)
+
+theorem wrong_skips_a_day_fails_day_after : ¬ IsTheDayAfter (fun x => addDays x 2) := fun h =>
+  absurd ((h (d 2026 1 1) (by decide)).2.2 (d 2026 1 2) (by decide) (by decide)) (by decide +kernel)
+
+theorem wrong_thirty_day_months_fails_counts_days : ¬ CountsDaysFrom1970 (fun x =>
+    365 * (x.y - 1970) + 30 * (x.m - 1) + x.d - 1) := fun h =>
+  absurd (h.2 (d 2026 1 31) (by decide)) (by decide +kernel)
+
+theorem wrong_runs_past_the_month_fails_adds_days :
+    ¬ AddsDays (fun x n => ⟨x.y, x.m, x.d + n⟩) := fun h =>
+  absurd ((h (d 2026 1 31) (by decide)).2 1).1 (by decide)
+
+theorem wrong_eight_day_week_fails_steps_by_the_unit : ¬ StepsByTheUnit (fun x iv k =>
+    jump x (if iv.unit = .week then ⟨8 * iv.count, .day⟩ else iv) k) := fun h =>
+  absurd (h (d 2026 12 7) 1 1).2.1 (by decide +kernel)
+
+theorem wrong_thirteen_month_year_fails_steps_by_the_unit : ¬ StepsByTheUnit (fun x iv k =>
+    jump x (if iv.unit = .year then ⟨13 * iv.count, .month⟩ else iv) k) := fun h =>
+  absurd (h (d 2026 12 7) 1 1).2.2.2.2.2.1 (by decide +kernel)
+
+def jumpForgettingShortMonths (x : Date) (iv : Interval) (k : Int) : Date :=
+  if iv.unit = .month then
+    let to := monthIndex x + k * iv.count
+    ⟨to / 12, to % 12 + 1, min x.d (daysInMonth to)⟩
+  else jump x iv k
+
+theorem wrong_forgets_short_months_fails_steps_by_the_unit :
+    ¬ StepsByTheUnit jumpForgettingShortMonths := fun h =>
+  absurd ((h (d 2026 1 31) 1 2).2.2.1.2.2.2.2.2 1 (by decide) (by decide)) (by decide +kernel)
+
+theorem wrong_one_step_too_many_fails_counts_steps :
+    ¬ CountsStepsToToday (fun x iv now => stepsToReach x iv now + 1) := by
+  intro h
+  obtain ⟨k, steps, _, _, earlier⟩ := h (d 2026 12 1) ⟨1, .week⟩ today (by decide) (by decide) (by decide)
+  have two : (2 : Int) = k := Eq.trans (by decide +kernel) steps
+  exact absurd (earlier 1 (by decide) (by omega)) (by decide +kernel)
+
+theorem wrong_due_stays_fails_advances_by_the_rule : ¬ AdvancesByTheRule (fun dates rule now =>
+    { advance dates rule now with due := dates.due }) := by
+  intro h
+  obtain ⟨placed, after, _, _, _, _, both⟩ :=
+    h ⟨some (d 2026 12 1), some (d 2026 12 3)⟩ (.after ⟨1, .week⟩) today
+  have moved := both _ _ rfl rfl
+  rw [after _ rfl] at moved
+  revert moved
+  decide +kernel
+
+theorem wrong_legacy_remap_fails_moves_positions : ¬ MovesPositionsWithTheEdit Edit.remapLegacy :=
+  fun h => absurd ((h ⟨0, 1, 0⟩ 0).2.2.1 rfl (by decide) rfl) (by decide)
+
+theorem wrong_nothing_moves_fails_moves_positions :
+    ¬ MovesPositionsWithTheEdit (fun _ pos => some pos) := fun h =>
+  absurd ((h ⟨0, 0, 1⟩ 5).2.2.2.2 5 rfl (by decide)) (by decide)
+
+def plainRow (path offset text : Nat) : Task :=
+  ⟨⟨path, offset⟩, .open_, .none_, none, none, none, 0, false, text⟩
+
+def waits (id offset : Nat) (a : Action) : Pending := ⟨id, ⟨1, offset⟩, a, today, 0⟩
+
+theorem wrong_any_title_fails_same_task :
+    ¬ FindsTheSameTaskAfterTheEdit (remapPendingWith Edit.remap false) := by
+  intro h
+  obtain ⟨_, earlier, row, later, at_, split, _, _, text, _⟩ :=
+    ((h 1 ⟨9, 0, 0⟩ [plainRow 1 0 7] (waits 0 0 .done)).2 rfl (waits 0 0 .done)).1 (by decide)
+  have here : row ∈ [plainRow 1 0 7] := by rw [split]; simp
+  rw [List.mem_singleton.1 here] at text
+  revert text
+  decide
+
+theorem wrong_drops_only_itself_fails_drops_later :
+    ¬ DropsTheActionAndLaterOnes (fun waiting id => waiting.filter (fun p => p.id != id)) := fun h =>
+  absurd (((h [waits 0 0 .deferDay, waits 1 0 .done] 0).2 [] _ _ rfl (by simp) rfl).2 (waits 1 0 .done))
+    (by decide)
+
+theorem wrong_two_rows_on_a_line_fails_checks_rows :
+    ¬ ChecksTheRowsOfANote (fun path rows => rows.all (fun t => t.loc.path == path)) opWF := fun h =>
+  absurd ((h.1 1 [plainRow 1 0 7, plainRow 1 0 8]).1 (by decide)).2 (by decide)
+
+theorem wrong_shows_the_disk_fails_waiting_action : ¬ ShowsEveryWaitingAction (·.disk) := fun h =>
+  absurd (((h ⟨[plainRow 1 0 0], today, [], [], 1⟩).2 [] (waits 0 0 .cancel)).2
+    (plainRow 1 0 0, plainRow 1 0 0) (by simp) |>.2.2 rfl { plainRow 1 0 0 with status := .cancelled }
+    (by decide)) (by decide)
+
+theorem wrong_a_refresh_keeps_actions_fails_steps_the_agenda : ¬ StepsTheAgenda (fun st op =>
+    { specStep st op with pending := if op matches .file _ _ then st.pending else (specStep st op).pending }) :=
+  fun h => absurd (congrArg State.pending
+    ((h ⟨[plainRow 1 0 0], today, [waits 0 0 .cancel], [], 1⟩).1 1 [])) (by decide)
+
+theorem wrong_only_newlines_fails_line_ending : ¬ IsALineEnding (· == 10) := fun h =>
+  absurd ((h 13).2 (Or.inr rfl)) (by decide)
+
+theorem wrong_question_marks_are_blank_fails_space_or_tab :
+    ¬ IsASpaceOrATab (fun c => c == 32 || c == 9 || c == 63) := fun h =>
+  absurd ((h 63).1 rfl) (by decide)
+
+theorem wrong_tabs_are_not_blank_fails_space_or_tab : ¬ IsASpaceOrATab (· == 32) := fun h =>
+  absurd ((h 9).2 (Or.inr rfl)) (by decide)
+
+theorem wrong_stops_at_the_end_fails_stops_after_the_line :
+    ¬ StopsAfterTheLine (fun text _ => text.length) := fun h =>
+  absurd (h [97, 10, 98] 0) (by decide)
+
+theorem wrong_start_past_the_end_fails_whole_line :
+    ¬ IsTheWholeLine (fun text pos => if pos ≤ text.length then lineStart text pos else pos) lineAt :=
+  fun h => absurd ((h [97] 5).2 (by decide)).1 (by decide)
+
+theorem wrong_one_byte_more_fails_bytes_of_the_span : ¬ ReadsTheBytesOfTheSpan (fun text s =>
+    (text.drop s.start).take (s.stop + 1 - s.start)) := fun h =>
+  absurd (h [97, 98] ⟨0, 1⟩ 1) (by decide)
+
+theorem wrong_wrapped_lines_count_fails_on_the_line : ¬ KeepsWhatIsOnTheLine
+    (fun text r => r.lineStop text) (fun _ r => r.tokens) (fun text r => r.linePriorities text) :=
+  fun h => absurd ((h [91, 32, 93, 10, 64, 97, 40, 41]
+    ⟨⟨0, 3⟩, .open_, [tokenFrom 4 [97] []], []⟩).2.2.1 (tokenFrom 4 [97] [])) (by decide)
+
+theorem wrong_the_note_is_the_offset_fails_where_the_task_is :
+    ¬ IsWhereTheTaskIs (·.task.loc.path) := fun h =>
+  absurd (h 1 2 (plainRow 0 0 0) []) (by decide)
+
+theorem wrong_loses_the_title_fails_reads_every_task :
+    ¬ ReadsEveryTask (changesRead (fun t => { t with text := 0 })) := by
+  intro h
+  have text := ((h parse 1 rentLineOnly).2 _ (changesRead_rent _)).2.2.2.2.2.2.2.2.2.2.1
+  revert text
+  decide +kernel
+
+theorem wrong_negative_counts_fails_interval : ¬ ReadsCountAndUnit (fun arg =>
+    if arg = b "-1w" then some ⟨-1, .week⟩ else parseInterval arg) := fun h =>
+  absurd (h.2 (b "-1w") ⟨-1, .week⟩ (by decide +kernel)) (by decide)
+
+theorem wrong_after_is_100000_years_fails_written_interval :
+    ¬ ReturnsTheWrittenInterval (fun
+      | .every i => i
+      | .after _ => ⟨100000, .year⟩) := fun h =>
+  absurd (h.1 ⟨1, .week⟩).2 (by decide)
+
+theorem wrong_after_counts_one_fails_written_interval :
+    ¬ ReturnsTheWrittenInterval (fun
+      | .every i => i
+      | .after i => { i with count := 1 }) := fun h =>
+  absurd (h.1 ⟨9000, .year⟩).2 (by decide)
+
+theorem wrong_defers_from_the_old_date_fails_acts : ¬ ActsAsNamed (fun now t a =>
+    if a = .deferDay then .updated { t with sched := some (nextDay (t.sched.getD now)) }
+    else applyAction true true now t a) := fun h =>
+  absurd (((h today { plainRow 1 0 0 with sched := some (d 2026 12 1) }).2.2.2.2.2.2.2.1 today
+    (Or.inr ⟨rfl, fun s hs => by cases hs; decide⟩)).2 (by decide)) (by decide)
+
+theorem wrong_whole_box_fails_marks : ¬ MarksTheBox (fun r c => ⟨r.checkbox, [91, c, 93]⟩) := fun h =>
+  absurd (h [] [] ⟨⟨0, 3⟩, .open_, [], []⟩ 120 rfl).2.1 (by decide)
+
+theorem wrong_shows_the_tokens_fails_visible_words :
+    ¬ ShowsTheVisibleWords (fun text r => tidy false false (slice text ⟨r.checkbox.stop, r.lineStop text⟩)) :=
+  fun h => absurd (h rentLineOnly rentSyntax) (by decide +kernel)
+
+theorem wrong_takes_the_first_match_fails_only_match : ¬ FindsTheOnlyMatch (fun _ entries s =>
+    ((entries.find? (fun e => e.line == s.line)).map .found).getD .notFound) := fun h =>
+  absurd ((h threeMoved (entries threeMoved) (storedAt three 11) _ rfl).2.2 (by decide +kernel)
+    (by decide +kernel)) (by decide +kernel)
+
+def gymReceipt : Receipt := ⟨three, 11, plainRow 1 11 0, []⟩
+
+theorem wrong_same_offset_fails_where_the_line_stands :
+    ¬ FindsWhereTheLineStands (fun rc _ => some rc.offset) := fun h =>
+  absurd ((h gymReceipt []).1 11 rfl) (by decide +kernel)
+
+theorem wrong_only_above_fails_where_the_line_stands : ¬ FindsWhereTheLineStands (fun rc text =>
+    if text.take rc.offset = rc.text.take rc.offset then rc.place text else none) := fun h =>
+  absurd ((h gymReceipt (b "# Week\n" ++ three)).2 (by decide +kernel) 18) (by decide +kernel)
+
+def twoEdits : List Splice := [⟨⟨0, 0⟩, [120]⟩, ⟨⟨2, 3⟩, [121]⟩]
+
+theorem twoEdits_in_order : InOrderWithin [97, 98, 99] twoEdits := by
+  unfold InOrderWithin
+  decide
+
+theorem wrong_only_the_first_edit_fails_covers :
+    ¬ CoversEveryEdit (fun edits => hull (edits.take 1)) := fun h =>
+  absurd (h [97, 98, 99] ⟨⟨0, 0⟩, [120]⟩ ⟨⟨2, 3⟩, [121]⟩ twoEdits twoEdits_in_order rfl rfl).2.1
+    (by decide)
+
+theorem wrong_old_positions_fails_puts_back : ¬ PutsBackWhatWasThere (fun text edits =>
+    edits.map (fun e => ⟨⟨e.span.start, e.span.start + e.put.length⟩, slice text e.span⟩)) := fun h =>
+  absurd (h [97, 98, 99] twoEdits twoEdits_in_order).1 (by decide)
+
+def entryNumber (file : Bytes) (n : Nat) : Entry :=
+  ((entries file)[n]?).getD ⟨⟨plainRow 0 0 0, []⟩, ⟨⟨0, 0⟩, .open_, [], []⟩⟩
+
+def deferredPlan : Task := { (entryNumber three 0).task with sched := some (d 2026 12 8) }
+
+theorem wrong_checkbox_first_fails_permitted :
+    ¬ PlansThePermittedEdits (fun text r old new a => (plans text r old new a).reverse) := fun h =>
+  absurd (h parse 1 three (entryNumber three 0) (by decide +kernel) (by decide +kernel) today .deferDay
+    deferredPlan (by decide +kernel)) (by decide +kernel)
+
+theorem wrong_writes_unsafe_edits_fails_carries_out :
+    ¬ CarriesOutTheRequest (runWith { unsafeFile := fun _ next => next }) := by
+  intro h
+  have r := (((h parse 1 linkedDate).2.1 (by decide +kernel) (storedAt linkedDate 0) today
+    .deferDay).2.2 (entryNumber linkedDate 0) (by decide +kernel)).2
+    { (entryNumber linkedDate 0).task with sched := some (d 2026 12 8) } (by decide +kernel)
+  exact absurd (r.2 (by decide +kernel)) (by decide +kernel)
+
+theorem wrong_reports_no_edit_fails_carries_out :
+    ¬ CarriesOutTheRequest (runWith { report := fun _ _ => ⟨0, 0, 0⟩ }) := by
+  intro h
+  have r := (((h parse 1 three).2.1 (by decide +kernel) (storedAt three 0) today .cancel).2.2
+    (entryNumber three 0) (by decide +kernel)).2
+    { (entryNumber three 0).task with status := .cancelled } (by decide +kernel)
+  exact absurd (r.1 [] [⟨⟨3, 4⟩, [45]⟩] [] (by decide +kernel) (by simp) (by decide +kernel))
+    (by decide +kernel)
 
 end StrataWriteback.Examples
