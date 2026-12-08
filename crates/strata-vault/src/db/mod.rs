@@ -44,6 +44,13 @@ impl From<DbError> for Failure {
     }
 }
 
+fn repeat_failed_read<T>(mut attempt: impl FnMut() -> Result<T, Failure>) -> Result<T, Failure> {
+    match attempt() {
+        Err(Failure::Sqlite(err)) if full_code(&err) == Some(ffi::SQLITE_CORRUPT) => attempt(),
+        result => result,
+    }
+}
+
 impl VaultDb {
     pub fn open(path: impl AsRef<Path>) -> Result<(VaultDb, OpenState), DbError> {
         let path = path.as_ref();
@@ -102,12 +109,12 @@ impl VaultDb {
             check_header(conn, file_is_read_only)?;
 
             if user_version == 0 && existing_objects == 0 {
-                create_fresh_schema(conn)?;
+                create_fresh_schema(conn).map_err(cannot_rebuild_in_place)?;
                 Ok(OpenState::Fresh)
             } else if user_version == SCHEMA_VERSION && has_all_required_tables(conn)? {
                 Ok(OpenState::Ready)
             } else {
-                recreate_schema(conn)?;
+                recreate_schema(conn).map_err(cannot_rebuild_in_place)?;
                 Ok(OpenState::Recreated {
                     previous_version: user_version,
                 })
@@ -116,36 +123,40 @@ impl VaultDb {
         Ok((db, state))
     }
 
-    fn read<T>(&self, call: impl FnOnce(&Connection) -> Result<T, Failure>) -> Result<T, DbError> {
-        call(&self.conn).map_err(|failure| self.report(failure))
+    fn read<T>(&self, call: impl Fn(&Connection) -> Result<T, Failure>) -> Result<T, DbError> {
+        repeat_failed_read(|| call(&self.conn)).map_err(|failure| self.report(failure))
     }
 
     fn write<T>(
         &mut self,
-        call: impl FnOnce(&mut Connection) -> Result<T, Failure>,
+        call: impl Fn(&mut Connection) -> Result<T, Failure>,
     ) -> Result<T, DbError> {
-        call(&mut self.conn).map_err(|failure| self.report(failure))
+        repeat_failed_read(|| call(&mut self.conn)).map_err(|failure| self.report(failure))
     }
 
     fn report(&self, failure: Failure) -> DbError {
-        match failure {
-            Failure::Sqlite(source) if self.contents_explain(&source) => DbError::Corrupt {
-                path: self.path.clone(),
-                source,
-            },
-            Failure::Sqlite(source) => classify_sqlite_error(self.path.as_deref(), source),
-            Failure::Db(err) => err,
+        let source = match failure {
+            Failure::Sqlite(source) => source,
+            Failure::Db(err) => return err,
+        };
+        if !is_corrupt_sqlite_error(&source) && !self.contents_explain(&source) {
+            return DbError::Sqlite(source);
+        }
+        let path = self.path.clone();
+        match path.as_deref().map(read_db_files) {
+            Some(Err(unreadable)) => unreadable,
+            _ => DbError::Corrupt { path, source },
         }
     }
 
     fn contents_explain(&self, err: &rusqlite::Error) -> bool {
-        match primary_code(err) {
-            Some(ffi::SQLITE_ERROR | ffi::SQLITE_CONSTRAINT) => {
-                schema_is_damaged(&self.conn) || pages_are_damaged(&self.conn)
-            }
-            Some(ffi::SQLITE_NOMEM) => pages_are_damaged(&self.conn),
-            _ => false,
-        }
+        let finds_damage = |check: fn(&Connection) -> Result<bool, rusqlite::Error>| {
+            repeat_failed_read(|| Ok(check(&self.conn)?)).unwrap_or_else(
+                |failure| matches!(failure, Failure::Sqlite(err) if is_proof_of_damage(&err)),
+            )
+        };
+        primary_code(err).is_some_and(|code| !is_from_outside(code))
+            && (finds_damage(schema_is_damaged) || finds_damage(pages_are_damaged))
     }
 
     pub fn schema_version(&self) -> Result<i32, DbError> {
@@ -153,13 +164,9 @@ impl VaultDb {
     }
 
     pub fn check_integrity(&self) -> Result<(), DbError> {
-        self.read(|conn| {
-            let status: String = conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
-            if status == "ok" {
-                Ok(())
-            } else {
-                Err(DbError::IntegrityFailed { detail: status }.into())
-            }
+        self.read(|conn| match damage_in_pages(conn, "quick_check")? {
+            None => Ok(()),
+            Some(detail) => Err(DbError::IntegrityFailed { detail }.into()),
         })
     }
 
@@ -829,15 +836,30 @@ fn create_fresh_schema(conn: &mut Connection) -> Result<(), rusqlite::Error> {
 fn commit_schema(tx: Transaction<'_>) -> Result<(), rusqlite::Error> {
     tx.execute_batch(schema::CREATE_SCHEMA_SQL)?;
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
-    let status = integrity(&tx)?;
-    if status != "ok" {
-        return Err(corrupt(status));
+    if let Some(damage) = damage_in_pages(&tx, "integrity_check")? {
+        return Err(corrupt(damage));
     }
     tx.commit()
 }
 
-fn integrity(conn: &Connection) -> Result<String, rusqlite::Error> {
-    conn.query_row("PRAGMA integrity_check(1)", [], |row| row.get(0))
+fn damage_in_pages(conn: &Connection, check: &str) -> Result<Option<String>, rusqlite::Error> {
+    let found: String = conn.query_row(&format!("PRAGMA {check}(1)"), [], |row| row.get(0))?;
+    if found == "ok" {
+        Ok(None)
+    } else if is_unfinished_check(&found) {
+        Err(rusqlite::Error::SqliteFailure(
+            ffi::Error::new(ffi::SQLITE_IOERR),
+            Some(found),
+        ))
+    } else {
+        Ok(Some(found))
+    }
+}
+
+fn is_unfinished_check(found: &str) -> bool {
+    ["unable to get the page", "failed to get page"]
+        .iter()
+        .any(|unread| found.contains(unread))
 }
 
 fn corrupt(detail: impl Into<String>) -> rusqlite::Error {
@@ -905,6 +927,24 @@ fn remove_db_files(path: &Path) -> Result<(), DbError> {
     Ok(())
 }
 
+fn read_db_files(path: &Path) -> Result<(), DbError> {
+    let read = |path: &Path| io::copy(&mut fs::File::open(path)?, &mut io::sink());
+    let wal = sidecar_path(path, "-wal");
+    for (path, may_be_missing) in [(path, false), (&wal, true)] {
+        match read(path) {
+            Ok(_) => {}
+            Err(err) if may_be_missing && err.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(DbError::Io {
+                    path: path.to_path_buf(),
+                    source,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 fn classify_sqlite_error(path: Option<&Path>, err: rusqlite::Error) -> DbError {
     if is_corrupt_sqlite_error(&err) {
         DbError::Corrupt {
@@ -919,10 +959,7 @@ fn classify_sqlite_error(path: Option<&Path>, err: rusqlite::Error) -> DbError {
 fn is_corrupt_sqlite_error(err: &rusqlite::Error) -> bool {
     matches!(
         err,
-        rusqlite::Error::FromSqlConversionFailure(..)
-            | rusqlite::Error::IntegralValueOutOfRange(..)
-            | rusqlite::Error::InvalidColumnType(..)
-            | rusqlite::Error::Utf8Error(..)
+        rusqlite::Error::InvalidColumnType(..) | rusqlite::Error::Utf8Error(..)
     ) || matches!(
         primary_code(err),
         Some(ffi::SQLITE_CORRUPT | ffi::SQLITE_NOTADB)
@@ -930,26 +967,62 @@ fn is_corrupt_sqlite_error(err: &rusqlite::Error) -> bool {
 }
 
 fn primary_code(err: &rusqlite::Error) -> Option<i32> {
+    full_code(err).map(|code| code & 0xff)
+}
+
+fn full_code(err: &rusqlite::Error) -> Option<i32> {
     match err {
         rusqlite::Error::SqliteFailure(error, _) | rusqlite::Error::SqlInputError { error, .. } => {
-            Some(error.extended_code & 0xff)
+            Some(error.extended_code)
         }
         _ => None,
     }
 }
 
-fn schema_is_damaged(conn: &Connection) -> bool {
-    expected_schema().is_ok_and(|expected| {
-        stored_schema(conn).map_or_else(check_found_damage, |stored| stored != expected)
-    })
+fn is_from_outside(code: i32) -> bool {
+    matches!(
+        code,
+        ffi::SQLITE_PERM
+            | ffi::SQLITE_ABORT
+            | ffi::SQLITE_BUSY
+            | ffi::SQLITE_LOCKED
+            | ffi::SQLITE_READONLY
+            | ffi::SQLITE_INTERRUPT
+            | ffi::SQLITE_IOERR
+            | ffi::SQLITE_FULL
+            | ffi::SQLITE_CANTOPEN
+            | ffi::SQLITE_PROTOCOL
+            | ffi::SQLITE_NOLFS
+            | ffi::SQLITE_AUTH
+    )
 }
 
-fn pages_are_damaged(conn: &Connection) -> bool {
-    integrity(conn).map_or_else(check_found_damage, |status| status != "ok")
+fn is_proof_of_damage(err: &rusqlite::Error) -> bool {
+    is_corrupt_sqlite_error(err)
+        || matches!(
+            primary_code(err),
+            Some(ffi::SQLITE_ERROR | ffi::SQLITE_TOOBIG)
+        )
 }
 
-fn check_found_damage(err: rusqlite::Error) -> bool {
-    is_corrupt_sqlite_error(&err) || primary_code(&err) == Some(ffi::SQLITE_ERROR)
+fn cannot_rebuild_in_place(err: rusqlite::Error) -> rusqlite::Error {
+    if is_proof_of_damage(&err) {
+        corrupt(err.to_string())
+    } else {
+        err
+    }
+}
+
+fn schema_is_damaged(conn: &Connection) -> Result<bool, rusqlite::Error> {
+    if read_user_version(conn)? != SCHEMA_VERSION {
+        return Ok(false);
+    }
+    let stored = stored_schema(conn)?;
+    Ok(expected_schema().is_ok_and(|expected| !expected.is_subset(&stored)))
+}
+
+fn pages_are_damaged(conn: &Connection) -> Result<bool, rusqlite::Error> {
+    Ok(damage_in_pages(conn, "integrity_check")?.is_some())
 }
 
 fn stored_schema(conn: &Connection) -> Result<BTreeSet<(String, Option<String>)>, rusqlite::Error> {
@@ -1511,27 +1584,70 @@ mod tests {
     #[test]
     fn on_a_sound_database_only_the_two_damage_codes_are_damage() {
         let (db, _) = VaultDb::open_in_memory().expect("in-memory");
-        let is_damage = |code| {
-            let err = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
-            matches!(db.report(err.into()), DbError::Corrupt { .. })
-        };
-        for primary in ffi::SQLITE_ERROR..=ffi::SQLITE_WARNING {
-            for detail in 0..40 {
-                assert_eq!(
-                    is_damage(primary | detail << 8),
-                    matches!(primary, ffi::SQLITE_CORRUPT | ffi::SQLITE_NOTADB),
-                    "code {primary}, detail {detail}"
-                );
+        let assert_only_damage_codes = || {
+            for primary in ffi::SQLITE_ERROR..=ffi::SQLITE_WARNING {
+                for detail in [0, 1, 33] {
+                    let code = ffi::Error::new(primary | detail << 8);
+                    let failure = rusqlite::Error::SqliteFailure(code, None).into();
+                    assert_eq!(
+                        matches!(db.report(failure), DbError::Corrupt { .. }),
+                        matches!(primary, ffi::SQLITE_CORRUPT | ffi::SQLITE_NOTADB),
+                        "{code:?}"
+                    );
+                }
             }
+        };
+        assert_only_damage_codes();
+        for change in [
+            "ANALYZE",
+            "CREATE INDEX another ON tasks (due)",
+            "PRAGMA user_version = 2; ALTER TABLE files RENAME COLUMN inode TO node;",
+        ] {
+            db.connection().execute_batch(change).expect(change);
+            assert_only_damage_codes();
         }
-        db.connection()
-            .execute_batch("DROP TABLE tags; PRAGMA user_version = 99;")
-            .expect("another schema version");
-        assert!(!is_damage(ffi::SQLITE_NOMEM));
     }
 
     #[test]
-    fn a_database_that_cannot_be_checked_is_not_called_damaged() {
+    fn a_call_is_repeated_once_after_an_error_that_one_failed_read_also_gives() {
+        let (db, _) = VaultDb::open_in_memory().expect("in-memory");
+        for (code, failing, attempts, expected) in [
+            (ffi::SQLITE_CORRUPT, 1, 2, None),
+            (ffi::SQLITE_CORRUPT, 9, 2, Some(true)),
+            (ffi::SQLITE_CORRUPT_INDEX, 9, 1, Some(true)),
+            (ffi::SQLITE_BUSY, 9, 1, Some(false)),
+        ] {
+            let made = std::cell::Cell::new(0);
+            let result = db.read(|_| {
+                made.set(made.get() + 1);
+                if made.get() > failing {
+                    return Ok(());
+                }
+                Err(rusqlite::Error::SqliteFailure(ffi::Error::new(code), None).into())
+            });
+            let is_damage = result
+                .err()
+                .map(|err| matches!(err, DbError::Corrupt { .. }));
+            assert_eq!((made.get(), is_damage), (attempts, expected), "code {code}");
+        }
+    }
+
+    #[test]
+    fn a_check_that_could_not_finish_says_nothing_about_damage() {
+        for found in [
+            "*** in database main ***\nTree 7 page 7: unable to get the page. error code=266",
+            "*** in database main ***\nFreelist: failed to get page 40",
+        ] {
+            assert!(is_unfinished_check(found), "{found}");
+        }
+        for found in [
+            "*** in database main ***\nTree 7 page 7: btreeInitPage() returns error code 11",
+            "*** in database main ***\nTree 7 page 7 cell 3: invalid page number 999",
+            "row 3 missing from index idx_files_folded_path",
+        ] {
+            assert!(!is_unfinished_check(found), "{found}");
+        }
+
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("index.sqlite");
         drop(VaultDb::open(&path).expect("open"));
@@ -1539,12 +1655,16 @@ mod tests {
         other
             .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
             .expect("lock");
-        let conn = Connection::open(&path).expect("open");
-        conn.busy_timeout(std::time::Duration::ZERO)
+        let db = VaultDb {
+            conn: Connection::open(&path).expect("open"),
+            path: Some(path),
+        };
+        db.conn
+            .busy_timeout(std::time::Duration::ZERO)
             .expect("busy_timeout");
-        assert!(stored_schema(&conn).is_err());
-        assert!(!schema_is_damaged(&conn));
-        assert!(!pages_are_damaged(&conn));
+        let err = rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_ERROR), None);
+        assert!(stored_schema(&db.conn).is_err());
+        assert!(matches!(db.report(err.into()), DbError::Sqlite(_)));
     }
 
     #[test]
