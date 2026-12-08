@@ -3264,6 +3264,9 @@ fn a_save_on_a_full_disk_changes_nothing() {
             .is_ok_and(|written| written == size)
         {}
     }
+    let used = ballast.metadata().unwrap().len();
+    ballast.set_len(used - (1 << 18)).unwrap();
+    old.save(&file).unwrap();
     let large = sample_registry(&[(6, vec![7; 1 << 20], "/b".into(), None)]);
     let saved = large.save(&file);
     assert!(
