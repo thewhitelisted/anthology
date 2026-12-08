@@ -14,6 +14,18 @@ Sizes are relative: **S** ≈ days, **M** ≈ 1–2 weeks, **L** ≈ 3+ weeks (s
 
 `strata-text`, `strata-parse`, `strata-vault`, `strata-cli`, `gen-vault`.
 
+**Order of the remaining work:**
+1. Finish the bug tests, the database fix and the nightly run.
+2. Write-back rules.
+3. Links: Rust and proofs.
+4. Watcher change, after the sign-off of the index rules.
+5. Index, then write-back: Rust and proofs.
+6. Parser: slow lists, empty CRLF lines, #27, #33.
+7. `strata-cli` and the `criterion` benchmarks.
+8. Unwritten rules: find them, then prove them or find counterexamples.
+9. Delete code.
+10. Make it faster.
+
 * **Index:** SQLite in `~/Library/Caches/Strata/<vault-id>/`: `files`, `links`, `tags`, `tasks`, FTS5. Full rebuild + incremental update from watcher events. Watcher overflow → reconciliation scan.
 * **Links:** resolve `[x](<rel path>)`; backlinks query; rename/move rewrites links **into** and **out of** the moved file; external renames detected by the watcher comparing inodes (FSEvents doesn't pair renames; see SPEC "File watcher").
 * **Write-back:** locate by stored offset if the file is unchanged since it was indexed, else by a task line that is unique before and now → abort (SPEC "Write-back"). Disk-hash guard on every write.
@@ -22,7 +34,7 @@ Sizes are relative: **S** ≈ days, **M** ≈ 1–2 weeks, **L** ≈ 3+ weeks (s
 **Tests:**
 * `proptest`: write-back changes **only** the target line; rename rewrite then reverse rename restores the bytes or the link targets as defined in SPEC "Rename rewrite".
 
-**Exit:** on a `gen-vault` 10k-note / 50k-task vault: cold full index < 10 s (background), incremental update of one file < 5 ms, Agenda open < 1 ms and file save to updated Agenda row < 16 ms (SPEC "Agenda index"), rename touching 200 inbound links < 100 ms. Benchmarks in CI via `criterion`. The watcher is confirmed to report the eviction and download of a real cloud file (#55).
+**Exit:** on a `gen-vault` 10k-note / 50k-task vault: cold full index < 10 s (background), incremental update of one file < 5 ms, Agenda open < 1 ms and file save to updated Agenda row < 16 ms (SPEC "Agenda index"), rename touching 200 inbound links < 100 ms. Benchmarks in CI via `criterion`. Already met: the watcher reports the eviction and download of a real iCloud file (#55, checked 2026-12-08).
 
 ---
 

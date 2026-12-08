@@ -54,6 +54,10 @@ UI behaviour and visual design live in `DESIGN.md`; design values in `crates/str
 
 ## Technical Architecture
 
+### Headless core (`vault-core`)
+
+Keep every non-rendering operation in a standalone library with zero UI dependencies: file watching, Markdown/task parsing, link refactoring, search indexing, query execution, and Git operations.
+
 ### Live layout (the hardest subsystem)
 
 * **Variable-height GPU canvas:** The core engineering challenge in zero-WebView Live Preview is mapping cursor navigation and Visual selection cleanly across variable-height inline widgets (equations, images, task pills). Model every visual line as a sequence of *inline runs*—either shaped text glyphs or fixed-box inline embeds—each mapped back to exact byte ranges in the rope.
@@ -120,7 +124,8 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
 
 ### Saving & external edits
 
-* **Autosave:** ~300 ms after the last keystroke, always through `disk_guard`; a conflict shows the conflict banner.
+* **Autosave:** ~300 ms after the last keystroke, always through `disk_guard`.
+* **Disk-hash guard:** each open buffer tracks the `disk_hash` of what it last read or wrote, and every autosave compares the file on disk with that hash. If it differs, the write is aborted and the conflict banner is shown.
 * **External change with a clean buffer:** `reload` silently, without a banner.
 
 ### Git snapshots
@@ -176,12 +181,15 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
   * **Fuzzy finder** works immediately from a direct filesystem walk of filenames (fast enough at 10k files), then switches to the index. The walk uses the same ignore rules as the indexer: skips `.git`, hidden files/directories, and `.gitignore`d paths, and does not follow symlinked directories. Frontmatter `aliases` become searchable only once the index finishes.
   * **Backlinks, Agenda, full-text search** show "Indexing… (n / total)" instead of results. No partial lists. A half-built Agenda that looks complete is worse than a spinner.
 * **Vault identity:** the registry is to hold a macOS **security-scoped bookmark** of each vault folder, so that history and index follow a vault that is renamed or moved in Finder. Until then it uses `PathBookmarks`.
+* **Network volumes** are blocked in MVP, because inodes and FSEvents aren't reliable there.
 * **Link path matching** (resolving `[x](<path>)` to files) is a separate concern: there, use Unicode normalization + case-folding matching the volume's case sensitivity.
 * **Online-only (evicted) files** in cloud-provider folders (`st_flags & SF_DATALESS`):
   * Never read during scans, so a startup scan can't stall or trigger mass downloads. A banner reports "N files are online-only. Set this folder to Keep Downloaded. Renames don't update links in files Strata hasn't read."
   * **Index:** keep the file's last-known rows; mark them stale. If never indexed, list the file by name only.
   * **Snapshots:** carry forward the path's previous blob OID unchanged. A dataless file must never appear as deleted in a snapshot.
   * Opening an evicted file in the editor downloads it (user-initiated), then indexes it normally.
+* **Metadata copy failures** during a save are logged as warnings.
+* **Hard-linked files** are written in place. In-place writes aren't crash-atomic; accepted for this rare case.
 * **Symlinks inside a vault:** the indexer, finder walk, and editor ignore **all** symlinks, files and folders alike (no cycles, no reading outside the vault, no atomic save replacing a symlink with a regular file). Snapshots record them verbatim as Git symlink entries (mode `120000`), never following them. The watcher reports symlink changes, never following them, so the snapshot dirty set sees them.
 
 > **Status (2026-12-01):** the storage, Git, vault-registry, and filesystem rules above are **frozen for MVP**. Further edge cases go into an issue list, not this spec, unless they cause data loss.
@@ -198,6 +206,7 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
 
 ### M1 decisions (2026-12-01)
 
+* **Own Markdown parser (2026-12-02, #25; #36):** Strata's own block parser and inline scanner read Markdown. `pulldown-cmark` and `comrak` are test oracles only.
 * **Reference-style links** (`[text][ref]`) are not recognised in MVP; only inline links count for backlinks and rename rewrite.
 * **Link targets (2026-12-07):**
   * The first `#` starts the fragment. The path before it is percent-decoded, so `My%20Note.md` reaches `My Note.md`; an invalid escape stays literal. `%2F` is never a folder separator, so a target containing it never resolves and is never edited. HTML entities are not decoded (#54).
@@ -274,3 +283,4 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
   * **Budgets** (criterion, CI, gen-vault 10k notes / 50k tasks): open the Agenda < 1 ms, file save to updated row < 16 ms, SQLite load at launch < 100 ms. The benchmark vault includes thousands of rolled-forward tasks in Today.
 * **One byte-offset space:** every `byte_offset` in Strata (buffer, parser, index, SQLite `tasks`) is relative to the text after a leading UTF-8 BOM (`strip_bom`). Disk reads and write-back add `bom_len` only at the file boundary.
 * **Leading U+FEFF:** the buffer rejects an edit that leaves one in a file without a BOM, so the editor's paste handler strips it and pasting never fails.
+* **Proptest regression persistence** stays on.
