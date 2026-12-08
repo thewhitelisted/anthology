@@ -1,5 +1,5 @@
 use proptest::prelude::*;
-use strata_parse::{BlockKind, BlockNode, Content, Inline, parse};
+use strata_parse::{BlockKind, BlockNode, Content, Inline, Span, parse};
 use yaml_rust2::parser::{Event, Parser};
 
 #[path = "../../../tests/support/fixed_seed.rs"]
@@ -7,7 +7,7 @@ mod fixed_seed;
 
 #[derive(Debug, Clone)]
 enum Yaml {
-    Word(&'static str, Option<&'static str>),
+    Word(String, Option<String>),
     List(Vec<Yaml>),
     Map(Vec<(&'static str, Yaml)>),
 }
@@ -15,21 +15,48 @@ enum Yaml {
 const WORDS: &[(&str, Option<&str>)] = &[
     ("a", Some("a")),
     ("2024", Some("2024")),
+    ("g h", Some("g h")),
+    ("cafe\u{301}", Some("cafe\u{301}")),
+    ("caf\u{e9}", Some("caf\u{e9}")),
     ("'#b/c'", Some("#b/c")),
-    ("\"d e\"", Some("d e")),
-    ("'#f,#g,, h'", Some("#f,#g,, h")),
-    ("'#'", Some("#")),
-    ("' '", Some(" ")),
     ("\"null\"", Some("null")),
     ("null", None),
     ("~", None),
+];
+const PIECES: &[&str] = &[
+    "",
+    "#",
+    "d",
+    "#f",
+    "e\u{301}t",
+    "#\u{e9}t",
+    "A\u{30a}",
+    "\u{c5}",
+    "\u{1112}\u{1161}\u{11ab}",
+    "\u{d55c}",
+];
+const COMPOSED: &[(&str, &str)] = &[
+    ("e\u{301}", "\u{e9}"),
+    ("A\u{30a}", "\u{c5}"),
+    ("\u{1112}\u{1161}\u{11ab}", "\u{d55c}"),
+];
+const SEPARATORS: &[(&str, &str)] = &[
+    (",", ","),
+    (", ", ", "),
+    (" ", " "),
+    ("\t", "\t"),
+    ("\\t", "\t"),
+    ("\\n", "\n"),
+    ("\\r", "\r"),
+    ("\u{a0}", "\u{a0}"),
+    ("\u{3000}", "\u{3000}"),
 ];
 const KEYS: &[&str] = &["tags", "tags", "aliases", "aliases", "other", "Tags"];
 
 impl Yaml {
     fn written(&self) -> String {
         match self {
-            Yaml::Word(text, _) => (*text).to_owned(),
+            Yaml::Word(text, _) => text.clone(),
             Yaml::List(items) => {
                 let items: Vec<String> = items.iter().map(Yaml::written).collect();
                 format!("[{}]", items.join(", "))
@@ -46,11 +73,11 @@ impl Yaml {
 
     fn words(&self) -> Vec<&str> {
         match self {
-            Yaml::Word(_, text) => text.iter().copied().collect(),
+            Yaml::Word(_, text) => text.as_deref().into_iter().collect(),
             Yaml::List(items) => items
                 .iter()
                 .filter_map(|item| match item {
-                    Yaml::Word(_, text) => *text,
+                    Yaml::Word(_, text) => text.as_deref(),
                     _ => None,
                 })
                 .collect(),
@@ -63,21 +90,41 @@ impl Yaml {
             Yaml::Word(..) => self
                 .words()
                 .iter()
-                .flat_map(|text| text.split([',', ' ']))
+                .flat_map(|text| text.split([',', ' ', '\t', '\n', '\r', '\u{a0}', '\u{3000}']))
                 .filter(|piece| !piece.is_empty())
                 .collect(),
             _ => self.words(),
         };
         words
             .into_iter()
-            .map(|tag| tag.strip_prefix('#').unwrap_or(tag).to_owned())
+            .map(|tag| tag.strip_prefix('#').unwrap_or(tag))
             .filter(|tag| !tag.is_empty())
+            .map(|tag| {
+                COMPOSED
+                    .iter()
+                    .fold(tag.to_owned(), |tag, (from, to)| tag.replace(from, to))
+            })
             .collect()
     }
 }
 
 fn yaml() -> impl Strategy<Value = Yaml> {
-    let word = prop::sample::select(WORDS).prop_map(|(text, value)| Yaml::Word(text, value));
+    let piece = (
+        prop::sample::select(PIECES),
+        prop::sample::select(SEPARATORS),
+    );
+    let word = prop_oneof![
+        prop::sample::select(WORDS)
+            .prop_map(|(text, value)| Yaml::Word(text.to_owned(), value.map(str::to_owned))),
+        prop::collection::vec(piece, 1..5).prop_map(|pieces| {
+            let (mut text, mut value) = (String::new(), String::new());
+            for (piece, (written, read)) in pieces {
+                text += &format!("{piece}{written}");
+                value += &format!("{piece}{read}");
+            }
+            Yaml::Word(format!("\"{text}\""), Some(value))
+        }),
+    ];
     word.prop_recursive(3, 12, 4, |inner| {
         prop_oneof![
             prop::collection::vec(inner.clone(), 0..4).prop_map(Yaml::List),
@@ -198,28 +245,30 @@ proptest! {
     #[test]
     fn a_link_label_holds_the_same_inlines_as_the_label_text_on_its_own(
         parts in prop::collection::vec(prop::sample::select(&[
-            "word", "#tag", "`code`", "$x$", "$$y$$", "<b>", "![i](v)", "![#j `k`](v)", "\\]", "[l]",
+            "word", "#tag", "#e\u{301}", "`code`", "$x$", "$$y$$", "<b>", "<https://x.y>",
+            "![i](v)", "![#j `k`](<v w> 't')", "\\]", "[l]", "@due(x)", "!high",
         ][..]), 1..6),
         image in any::<bool>(),
+        line in prop::sample::select(&["", "# ", "- [ ] "][..]),
     ) {
         let label = format!("w {}", parts.join(" "));
         let open = if image { "![" } else { "[" };
-        let linked = format!("{open}{label}](u)");
-        let inlines = |text: &str, from: usize| -> Vec<(String, usize)> {
-            let doc = parse(text);
-            let block = doc.block(0).expect("a paragraph");
-            block
-                .inlines()
-                .iter()
-                .map(|inline| {
-                    let span = inline.span();
-                    (span.slice(text).expect("in the text").to_owned(), span.start.saturating_sub(from))
-                })
-                .collect()
+        let linked = format!("{line}{open}{label}](u)");
+        let alone = format!("{line}{}{label}", "x".repeat(open.len()));
+        let inlines = |text: &str| -> Vec<Inline> {
+            parse(text).blocks().iter().flat_map(|b| b.nodes()).flat_map(|node| node.inlines.clone()).collect()
         };
-        let mut expected = vec![(linked.clone(), 0)];
-        expected.extend(inlines(&label, 0));
-        prop_assert_eq!(inlines(&linked, open.len()), expected);
+        let target = alone.len() + 2;
+        let mut expected = vec![Inline::Link {
+            span: Span::new(line.len(), linked.len()),
+            image,
+            label: Span::new(line.len() + open.len(), alone.len()),
+            target: Span::new(target, target + 1),
+            angle: false,
+            title: None,
+        }];
+        expected.extend(inlines(&alone));
+        prop_assert_eq!(inlines(&linked), expected, "{:?}", linked);
     }
 }
 

@@ -6,7 +6,7 @@ mod fixed_seed;
 
 use proptest::prelude::*;
 
-use crate::{Edit, block, build, parse, reparse, seq};
+use crate::{Edit, build, counted, parse, reparse, seq};
 
 struct Cost {
     lines: usize,
@@ -121,7 +121,14 @@ fn opening_display_math_at_the_top_re_steps_to_the_end_once() {
     assert!(cost.lines >= remaining, "{} < {remaining}", cost.lines);
 }
 
-const WORK_PER_BYTE: usize = 4;
+fn work_per_byte(text: &str) -> usize {
+    let before = counted::work();
+    parse(text);
+    (counted::work() - before).div_ceil(text.len().max(1))
+}
+
+const BLOCK_WORK_PER_BYTE: usize = 24;
+const INLINE_WORK_PER_BYTE: usize = 8;
 
 proptest! {
     #![proptest_config(fixed_seed::cases(300))]
@@ -135,9 +142,23 @@ proptest! {
         lines in 0usize..1200,
     ) {
         let text = format!("{}{leaf}\n{}", markers.concat().repeat(depth), format!("{line}\n").repeat(lines));
-        let before = block::work();
-        parse(&text);
-        let work = block::work() - before;
-        prop_assert!(work <= WORK_PER_BYTE * text.len(), "{} steps for {} bytes", work, text.len());
+        let work = work_per_byte(&text);
+        prop_assert!(work <= BLOCK_WORK_PER_BYTE, "{} steps per byte of {} bytes", work, text.len());
+    }
+
+    #[test]
+    fn open_brackets_and_finished_links_cost_linear_work(
+        open in prop::collection::vec(prop::sample::select(&["[", "![", "a ", "\\["][..]), 1..4),
+        depth in 0usize..600,
+        link in prop::collection::vec(prop::sample::select(&["[a](b)", "![a](b)", "[a](<b> 'c')", "[a]", "]", "#t "][..]), 1..4),
+        links in 0usize..600,
+        close in prop::sample::select(&["]", "](c)", "](c"][..]),
+        closed in 0usize..600,
+    ) {
+        let text = [(open.concat(), depth), (link.concat(), links), (close.to_owned(), closed)]
+            .map(|(unit, count)| unit.repeat(count))
+            .concat();
+        let work = work_per_byte(&text);
+        prop_assert!(work <= INLINE_WORK_PER_BYTE, "{} steps per byte of {} bytes", work, text.len());
     }
 }
