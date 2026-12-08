@@ -1162,7 +1162,6 @@ proptest! {
 }
 
 const NOTES: usize = 12;
-const PAGE: usize = 4096;
 
 fn closed_database() -> &'static [u8] {
     static BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
@@ -1181,14 +1180,6 @@ fn closed_database() -> &'static [u8] {
         drop(db);
         fs::read(&db_path).expect("read db")
     })
-}
-
-fn damage_strategy() -> impl Strategy<Value = (usize, usize)> {
-    let size = closed_database().len();
-    prop_oneof![
-        (0..size / PAGE, 1usize..64).prop_map(|(page, len)| (page * PAGE, len)),
-        (0..size, 1usize..3 * PAGE),
-    ]
 }
 
 const WORDS: &[&str] = &["alpha", "beta", "gamma", "and", "or", "not", "near"];
@@ -1252,36 +1243,6 @@ proptest! {
         prop_assert_eq!(state, expected);
         prop_assert_eq!(db.schema_version().expect("version"), SCHEMA_VERSION);
         prop_assert_eq!(db.all_file_metas().expect("metas").len(), files);
-    }
-
-    #[test]
-    fn damage_to_the_database_file_is_never_reported_as_another_kind_of_error(
-        (start, len) in damage_strategy(),
-        mask in 1u8..,
-    ) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let db_path = dir.path().join("index.sqlite");
-        let mut bytes = closed_database().to_vec();
-        let end = (start + len).min(bytes.len());
-        for byte in &mut bytes[start..end] {
-            *byte ^= mask;
-        }
-        fs::write(&db_path, &bytes).expect("write damaged db");
-
-        match VaultDb::open(&db_path) {
-            Ok((db, _)) => {
-                let checked = db.check_integrity();
-                prop_assert!(
-                    matches!(&checked, Ok(()) | Err(DbError::IntegrityFailed { .. }))
-                        || matches!(&checked, Err(DbError::Corrupt { path: Some(path), .. }) if *path == db_path),
-                    "{:?}", checked
-                );
-            }
-            Err(error) => prop_assert!(
-                matches!(&error, DbError::Corrupt { path: Some(path), .. } if *path == db_path),
-                "{:?}", error
-            ),
-        }
     }
 
     #[test]

@@ -102,8 +102,16 @@ const INPUT_SPACE: &[(&str, &str)] = &[
         "a_day_before_year_zero_is_refused_wherever_it_enters",
     ),
     (
-        "deleting, replacing and typing into one line of a file, against recomputed line starts",
+        "deleting or replacing some lines of a file and typing into one, against recomputed line starts",
         "a_row_moves_with_its_line_and_a_deleted_line_takes_its_row_away",
+    ),
+    (
+        "the same for every file of up to four short lines",
+        "every_change_to_a_small_file_moves_and_deletes_rows_with_their_lines",
+    ),
+    (
+        "every edit that deletes or replaces some lines of a small file, with every choice of pending writes",
+        "a_pending_write_stays_with_its_line_whichever_lines_an_edit_takes_away",
     ),
 ];
 
@@ -1563,7 +1571,7 @@ fn live_strategy() -> impl Strategy<Value = Live> {
         5 => (
             index(),
             index(),
-            prop_oneof![Just(LINE), 0..=LINE],
+            prop_oneof![(1usize..4).prop_map(|lines| lines * LINE), 0..=LINE],
             prop_oneof![Just(0), 0..2 * LINE],
             any::<bool>(),
             prop_oneof![
@@ -1767,15 +1775,47 @@ proptest! {
 
 #[derive(Debug, Clone, Copy)]
 enum LineEdit {
-    Delete,
-    Replace(usize),
-    Insert(prop::sample::Index, usize),
+    Delete(usize),
+    Replace(usize, usize),
+    Insert(usize, usize),
 }
 
 fn line_starts(lengths: &[usize]) -> Vec<usize> {
     (0..lengths.len())
         .map(|line| lengths[..line].iter().sum())
         .collect()
+}
+
+fn check_line_edit(lengths: &[usize], line: usize, change: LineEdit) {
+    let before = line_starts(lengths);
+    let mut after = lengths.to_vec();
+    let (at, old_len, new_len, gone) = match change {
+        LineEdit::Delete(count) => {
+            let old_len = after.splice(line..line + count, vec![0; count]).sum();
+            (0, old_len, 0, line..line + count)
+        }
+        LineEdit::Replace(count, new_len) => {
+            let old_len = after.splice(line..line + count, vec![0; count]).sum();
+            after[line] = new_len;
+            (0, old_len, new_len, line + 1..line + count)
+        }
+        LineEdit::Insert(at, new_len) => {
+            after[line] += new_len;
+            (at, 0, new_len, 0..0)
+        }
+    };
+    let edit = Edit {
+        start: before[line] + at,
+        old_len,
+        new_len,
+    };
+    for (row, start) in line_starts(&after).into_iter().enumerate() {
+        assert_eq!(
+            edit.remap(before[row]),
+            (!gone.contains(&row)).then_some(start),
+            "line {row} of {lengths:?} after {change:?} at line {line}"
+        );
+    }
 }
 
 proptest! {
@@ -1785,25 +1825,146 @@ proptest! {
     fn a_row_moves_with_its_line_and_a_deleted_line_takes_its_row_away(
         lengths in prop::collection::vec(1usize..12, 1..6),
         line in any::<prop::sample::Index>(),
-        change in prop_oneof![
-            Just(LineEdit::Delete),
-            (1usize..20).prop_map(LineEdit::Replace),
-            (any::<prop::sample::Index>(), 1usize..20).prop_map(|(at, len)| LineEdit::Insert(at, len)),
-        ],
+        count in any::<prop::sample::Index>(),
+        at in any::<prop::sample::Index>(),
+        new_len in 1usize..20,
+        kind in 0..3,
     ) {
         let line = line.index(lengths.len());
-        let (before, length) = (line_starts(&lengths), lengths[line]);
-        let (at, old_len, new_len) = match change {
-            LineEdit::Delete => (0, length, 0),
-            LineEdit::Replace(new_len) => (0, length, new_len),
-            LineEdit::Insert(at, new_len) => (at.index(length), 0, new_len),
+        let count = 1 + count.index(lengths.len() - line);
+        let change = match kind {
+            0 => LineEdit::Delete(count),
+            1 => LineEdit::Replace(count, new_len),
+            _ => LineEdit::Insert(at.index(lengths[line]), new_len),
         };
-        let edit = Edit { start: before[line] + at, old_len, new_len };
-        let mut lengths_after = lengths;
-        lengths_after[line] = length - old_len + new_len;
-        for (row, after) in line_starts(&lengths_after).into_iter().enumerate() {
-            let gone = row == line && matches!(change, LineEdit::Delete);
-            prop_assert_eq!(edit.remap(before[row]), (!gone).then_some(after), "line {}", row);
+        check_line_edit(&lengths, line, change);
+    }
+}
+
+fn runs_of_lines(lines: usize) -> impl Iterator<Item = (usize, usize)> {
+    (0..lines).flat_map(move |line| (1..=lines - line).map(move |count| (line, count)))
+}
+
+#[test]
+fn every_change_to_a_small_file_moves_and_deletes_rows_with_their_lines() {
+    for lines in 1..=4 {
+        for choice in 0..3usize.pow(lines as u32) {
+            let lengths: Vec<usize> = (0..lines as u32)
+                .map(|line| 1 + choice / 3usize.pow(line) % 3)
+                .collect();
+            for (line, count) in runs_of_lines(lines) {
+                check_line_edit(&lengths, line, LineEdit::Delete(count));
+                for new_len in 1..=4 {
+                    check_line_edit(&lengths, line, LineEdit::Replace(count, new_len));
+                }
+            }
+            for (line, length) in lengths.iter().enumerate() {
+                for at in 0..*length {
+                    for new_len in 1..=4 {
+                        check_line_edit(&lengths, line, LineEdit::Insert(at, new_len));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn check_pending_writes_after(
+    before: &[Row],
+    pending: &[bool],
+    written: usize,
+    taken: std::ops::Range<usize>,
+    replacement: Option<&Row>,
+) {
+    let mut index = AgendaIndex::build(before.to_vec(), td(base())).expect("unique rows");
+    let own = index
+        .act(&before[written].loc, Action::DeferOneDay)
+        .expect("an open row");
+    let others: Vec<WriteTicket> = before
+        .iter()
+        .zip(pending)
+        .filter(|(_, pending)| **pending)
+        .map(|(row, _)| index.act(&row.loc, Action::Cancel).expect("an open row"))
+        .collect();
+
+    let mut file: Vec<(Row, bool)> = before
+        .iter()
+        .cloned()
+        .zip(pending.iter().copied())
+        .collect();
+    file.splice(taken.clone(), replacement.map(|row| (row.clone(), false)));
+    for (line, (row, _)) in file.iter_mut().enumerate() {
+        row.loc.byte_offset = line * LINE;
+    }
+    let rows: Vec<Row> = file.iter().map(|(row, _)| row.clone()).collect();
+    let shown: Vec<Row> = file
+        .into_iter()
+        .map(|(row, pending)| Row {
+            state: if pending {
+                TaskState::Cancelled
+            } else {
+                TaskState::Open
+            },
+            ..row
+        })
+        .collect();
+
+    let edit = Edit {
+        start: taken.start * LINE,
+        old_len: taken.len() * LINE,
+        new_len: if replacement.is_some() { LINE } else { 0 },
+    };
+    let texts: Vec<&str> = before.iter().map(|row| row.text.as_str()).collect();
+    let case = format!("{texts:?}, pending {pending:?}, line {written} written, {edit:?}");
+    index
+        .succeed(own, &before[0].loc.path, rows.clone(), edit)
+        .expect("the rows of the file");
+    assert_eq!(store(&index), shown, "{case}");
+    for ticket in others {
+        index.fail(ticket);
+    }
+    assert_eq!(store(&index), rows, "{case}");
+}
+
+#[test]
+fn a_pending_write_stays_with_its_line_whichever_lines_an_edit_takes_away() {
+    let row_of = |line: usize, text: &str| {
+        let day = base().checked_add((line as i64).days()).expect("in range");
+        Row {
+            dates: TaskDates {
+                sched: Some(day),
+                due: None,
+            },
+            text: text.to_owned(),
+            ..row("n.md", line * LINE, "-", "-")
+        }
+    };
+    let replacement = row_of(9, "new");
+    for lines in 1..=4 {
+        let choices = || {
+            (0..1usize << lines).map(|choice| (0..lines).map(move |line| choice >> line & 1 == 1))
+        };
+        for texts in choices() {
+            let before: Vec<Row> = texts
+                .enumerate()
+                .map(|(line, first)| row_of(line, if first { "a" } else { "b" }))
+                .collect();
+            for pending in choices() {
+                let pending: Vec<bool> = pending.collect();
+                for (line, count) in runs_of_lines(lines) {
+                    for written in 0..lines {
+                        for replacement in [None, Some(&replacement)] {
+                            check_pending_writes_after(
+                                &before,
+                                &pending,
+                                written,
+                                line..line + count,
+                                replacement,
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 }
