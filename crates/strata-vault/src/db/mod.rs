@@ -7,7 +7,9 @@ use std::io;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{
+    Connection, MAIN_DB, OptionalExtension, Row, Transaction, TransactionBehavior, ffi, params,
+};
 
 use crate::agenda::{Priority, TaskState, priority_rank};
 use crate::dates::{Interval, RepeatRule, Unit, format_date, parse_date};
@@ -23,6 +25,23 @@ pub use types::{
 pub struct VaultDb {
     conn: Connection,
     path: Option<PathBuf>,
+}
+
+enum Failure {
+    Sqlite(rusqlite::Error),
+    Db(DbError),
+}
+
+impl From<rusqlite::Error> for Failure {
+    fn from(err: rusqlite::Error) -> Failure {
+        Failure::Sqlite(err)
+    }
+}
+
+impl From<DbError> for Failure {
+    fn from(err: DbError) -> Failure {
+        Failure::Db(err)
+    }
 }
 
 impl VaultDb {
@@ -68,53 +87,80 @@ impl VaultDb {
         VaultDb::initialize(conn, None)
     }
 
-    fn initialize(
-        mut conn: Connection,
-        path: Option<&Path>,
-    ) -> Result<(VaultDb, OpenState), DbError> {
-        configure_connection(&conn).map_err(|err| classify_sqlite_error(path, err))?;
-        let user_version =
-            read_user_version(&conn).map_err(|err| classify_sqlite_error(path, err))?;
-        let existing_objects =
-            count_user_objects(&conn).map_err(|err| classify_sqlite_error(path, err))?;
-
-        let state = if user_version == 0 && existing_objects == 0 {
-            create_fresh_schema(&mut conn).map_err(|err| classify_sqlite_error(path, err))?;
-            OpenState::Fresh
-        } else if user_version == SCHEMA_VERSION
-            && has_all_required_tables(&conn).map_err(|err| classify_sqlite_error(path, err))?
-        {
-            OpenState::Ready
-        } else {
-            recreate_schema(&mut conn).map_err(|err| classify_sqlite_error(path, err))?;
-            OpenState::Recreated {
-                previous_version: user_version,
-            }
+    fn initialize(conn: Connection, path: Option<&Path>) -> Result<(VaultDb, OpenState), DbError> {
+        let file_is_read_only = conn
+            .is_readonly(MAIN_DB)
+            .map_err(|err| classify_sqlite_error(path, err))?;
+        let mut db = VaultDb {
+            conn,
+            path: path.map(Path::to_path_buf),
         };
+        let state = db.write(|conn| {
+            configure_connection(conn)?;
+            let user_version = read_user_version(conn)?;
+            let existing_objects = count_user_objects(conn)?;
+            check_header(conn, file_is_read_only)?;
 
-        Ok((
-            VaultDb {
-                conn,
-                path: path.map(Path::to_path_buf),
+            if user_version == 0 && existing_objects == 0 {
+                create_fresh_schema(conn)?;
+                Ok(OpenState::Fresh)
+            } else if user_version == SCHEMA_VERSION && has_all_required_tables(conn)? {
+                Ok(OpenState::Ready)
+            } else {
+                recreate_schema(conn)?;
+                Ok(OpenState::Recreated {
+                    previous_version: user_version,
+                })
+            }
+        })?;
+        Ok((db, state))
+    }
+
+    fn read<T>(&self, call: impl FnOnce(&Connection) -> Result<T, Failure>) -> Result<T, DbError> {
+        call(&self.conn).map_err(|failure| self.report(failure))
+    }
+
+    fn write<T>(
+        &mut self,
+        call: impl FnOnce(&mut Connection) -> Result<T, Failure>,
+    ) -> Result<T, DbError> {
+        call(&mut self.conn).map_err(|failure| self.report(failure))
+    }
+
+    fn report(&self, failure: Failure) -> DbError {
+        match failure {
+            Failure::Sqlite(source) if self.contents_explain(&source) => DbError::Corrupt {
+                path: self.path.clone(),
+                source,
             },
-            state,
-        ))
+            Failure::Sqlite(source) => classify_sqlite_error(self.path.as_deref(), source),
+            Failure::Db(err) => err,
+        }
+    }
+
+    fn contents_explain(&self, err: &rusqlite::Error) -> bool {
+        match primary_code(err) {
+            Some(ffi::SQLITE_ERROR | ffi::SQLITE_CONSTRAINT) => {
+                schema_is_damaged(&self.conn) || pages_are_damaged(&self.conn)
+            }
+            Some(ffi::SQLITE_NOMEM) => pages_are_damaged(&self.conn),
+            _ => false,
+        }
     }
 
     pub fn schema_version(&self) -> Result<i32, DbError> {
-        Ok(read_user_version(&self.conn)?)
+        self.read(|conn| Ok(read_user_version(conn)?))
     }
 
     pub fn check_integrity(&self) -> Result<(), DbError> {
-        let status: String = self
-            .conn
-            .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
-            .map_err(|err| classify_sqlite_error(self.path.as_deref(), err))?;
-        if status == "ok" {
-            Ok(())
-        } else {
-            Err(DbError::IntegrityFailed { detail: status })
-        }
+        self.read(|conn| {
+            let status: String = conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
+            if status == "ok" {
+                Ok(())
+            } else {
+                Err(DbError::IntegrityFailed { detail: status }.into())
+            }
+        })
     }
 
     pub fn connection(&self) -> &Connection {
@@ -122,28 +168,27 @@ impl VaultDb {
     }
 
     pub fn upsert_file(&mut self, record: &FileRecord) -> Result<i64, DbError> {
-        validate_file_record(record)?;
-        let size = usize_or_u64_to_i64(record.size, "files.size")?;
-        let inode = record.inode as i64;
-        let bom_len = i64::from(record.bom_len);
-        let stale = i64::from(record.stale);
+        self.write(|conn| {
+            validate_file_record(record)?;
+            let size = usize_or_u64_to_i64(record.size, "files.size")?;
+            let inode = record.inode as i64;
+            let bom_len = i64::from(record.bom_len);
+            let stale = i64::from(record.stale);
 
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
-        let existing: Option<(i64, String)> = tx
-            .query_row(
-                "SELECT id, folded_path FROM files WHERE path = ?1",
-                params![&record.path],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
+            let existing: Option<(i64, String)> = tx
+                .query_row(
+                    "SELECT id, folded_path FROM files WHERE path = ?1",
+                    params![&record.path],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
 
-        let file_id = match existing {
-            Some((existing_id, old_folded_path)) => {
-                tx.execute(
-                    "UPDATE files
+            let file_id = match existing {
+                Some((existing_id, old_folded_path)) => {
+                    tx.execute(
+                        "UPDATE files
                      SET folded_path = ?1,
                          disk_hash = ?2,
                          mtime_ns = ?3,
@@ -154,52 +199,52 @@ impl VaultDb {
                          stale = ?8,
                          indexed_at = ?9
                      WHERE id = ?10",
-                    params![
-                        &record.folded_path,
-                        record.disk_hash.as_bytes().as_slice(),
-                        record.mtime_ns,
-                        record.ctime_ns,
-                        size,
-                        inode,
-                        bom_len,
-                        stale,
-                        record.indexed_at,
-                        existing_id,
-                    ],
-                )?;
-                tx.execute(
-                    "DELETE FROM aliases WHERE file_id = ?1",
-                    params![existing_id],
-                )?;
-                tx.execute(
-                    "DELETE FROM links WHERE source_file_id = ?1",
-                    params![existing_id],
-                )?;
-                tx.execute("DELETE FROM tags WHERE file_id = ?1", params![existing_id])?;
-                tx.execute("DELETE FROM tasks WHERE file_id = ?1", params![existing_id])?;
-                tx.execute(
-                    "DELETE FROM fts_notes WHERE rowid = ?1",
-                    params![existing_id],
-                )?;
-                if old_folded_path != record.folded_path {
+                        params![
+                            &record.folded_path,
+                            record.disk_hash.as_bytes().as_slice(),
+                            record.mtime_ns,
+                            record.ctime_ns,
+                            size,
+                            inode,
+                            bom_len,
+                            stale,
+                            record.indexed_at,
+                            existing_id,
+                        ],
+                    )?;
                     tx.execute(
-                        "UPDATE links
+                        "DELETE FROM aliases WHERE file_id = ?1",
+                        params![existing_id],
+                    )?;
+                    tx.execute(
+                        "DELETE FROM links WHERE source_file_id = ?1",
+                        params![existing_id],
+                    )?;
+                    tx.execute("DELETE FROM tags WHERE file_id = ?1", params![existing_id])?;
+                    tx.execute("DELETE FROM tasks WHERE file_id = ?1", params![existing_id])?;
+                    tx.execute(
+                        "DELETE FROM fts_notes WHERE rowid = ?1",
+                        params![existing_id],
+                    )?;
+                    if old_folded_path != record.folded_path {
+                        tx.execute(
+                            "UPDATE links
                          SET target_file_id = NULL
                          WHERE target_file_id = ?1 AND target_folded != ?2",
-                        params![existing_id, &record.folded_path],
-                    )?;
-                    tx.execute(
-                        "UPDATE links
+                            params![existing_id, &record.folded_path],
+                        )?;
+                        tx.execute(
+                            "UPDATE links
                          SET target_file_id = ?1
                          WHERE target_folded = ?2 AND target_file_id IS NULL",
-                        params![existing_id, &record.folded_path],
-                    )?;
+                            params![existing_id, &record.folded_path],
+                        )?;
+                    }
+                    existing_id
                 }
-                existing_id
-            }
-            None => {
-                tx.execute(
-                    "INSERT INTO files (
+                None => {
+                    tx.execute(
+                        "INSERT INTO files (
                          path,
                          folded_path,
                          disk_hash,
@@ -211,44 +256,44 @@ impl VaultDb {
                          stale,
                          indexed_at
                      ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                    params![
-                        &record.path,
-                        &record.folded_path,
-                        record.disk_hash.as_bytes().as_slice(),
-                        record.mtime_ns,
-                        record.ctime_ns,
-                        size,
-                        inode,
-                        bom_len,
-                        stale,
-                        record.indexed_at,
-                    ],
-                )?;
-                let new_id = tx.last_insert_rowid();
-                tx.execute(
-                    "UPDATE links
+                        params![
+                            &record.path,
+                            &record.folded_path,
+                            record.disk_hash.as_bytes().as_slice(),
+                            record.mtime_ns,
+                            record.ctime_ns,
+                            size,
+                            inode,
+                            bom_len,
+                            stale,
+                            record.indexed_at,
+                        ],
+                    )?;
+                    let new_id = tx.last_insert_rowid();
+                    tx.execute(
+                        "UPDATE links
                      SET target_file_id = ?1
                      WHERE target_folded = ?2 AND target_file_id IS NULL",
-                    params![new_id, &record.folded_path],
+                        params![new_id, &record.folded_path],
+                    )?;
+                    new_id
+                }
+            };
+
+            if !record.aliases.is_empty() {
+                let mut stmt =
+                    tx.prepare_cached("INSERT INTO aliases (file_id, alias) VALUES (?1, ?2)")?;
+                for alias in &record.aliases {
+                    stmt.execute(params![file_id, alias])?;
+                }
+            }
+
+            if !record.links.is_empty() {
+                let mut lookup_stmt = tx.prepare_cached(
+                    "SELECT id FROM files WHERE folded_path = ?1 ORDER BY id ASC LIMIT 1",
                 )?;
-                new_id
-            }
-        };
-
-        if !record.aliases.is_empty() {
-            let mut stmt =
-                tx.prepare_cached("INSERT INTO aliases (file_id, alias) VALUES (?1, ?2)")?;
-            for alias in &record.aliases {
-                stmt.execute(params![file_id, alias])?;
-            }
-        }
-
-        if !record.links.is_empty() {
-            let mut lookup_stmt = tx.prepare_cached(
-                "SELECT id FROM files WHERE folded_path = ?1 ORDER BY id ASC LIMIT 1",
-            )?;
-            let mut insert_stmt = tx.prepare_cached(
-                "INSERT INTO links (
+                let mut insert_stmt = tx.prepare_cached(
+                    "INSERT INTO links (
                      source_file_id,
                      target_raw,
                      target_folded,
@@ -257,52 +302,52 @@ impl VaultDb {
                      byte_start,
                      byte_end
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            )?;
-            for link in &record.links {
-                let target_file_id: Option<i64> = lookup_stmt
-                    .query_row(params![&link.target_folded], |row| row.get(0))
-                    .optional()?;
-                let byte_start = usize_to_i64(link.byte_start, "links.byte_start")?;
-                let byte_end = usize_to_i64(link.byte_end, "links.byte_end")?;
-                insert_stmt.execute(params![
-                    file_id,
-                    &link.target_raw,
-                    &link.target_folded,
-                    target_file_id,
-                    &link.label,
-                    byte_start,
-                    byte_end,
-                ])?;
+                )?;
+                for link in &record.links {
+                    let target_file_id: Option<i64> = lookup_stmt
+                        .query_row(params![&link.target_folded], |row| row.get(0))
+                        .optional()?;
+                    let byte_start = usize_to_i64(link.byte_start, "links.byte_start")?;
+                    let byte_end = usize_to_i64(link.byte_end, "links.byte_end")?;
+                    insert_stmt.execute(params![
+                        file_id,
+                        &link.target_raw,
+                        &link.target_folded,
+                        target_file_id,
+                        &link.label,
+                        byte_start,
+                        byte_end,
+                    ])?;
+                }
             }
-        }
 
-        if !record.tags.is_empty() {
-            let mut stmt = tx.prepare_cached(
-                "INSERT INTO tags (file_id, tag, source, byte_start, byte_end)
+            if !record.tags.is_empty() {
+                let mut stmt = tx.prepare_cached(
+                    "INSERT INTO tags (file_id, tag, source, byte_start, byte_end)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
-            )?;
-            for tag in &record.tags {
-                let byte_start = match tag.byte_start {
-                    Some(v) => Some(usize_to_i64(v, "tags.byte_start")?),
-                    None => None,
-                };
-                let byte_end = match tag.byte_end {
-                    Some(v) => Some(usize_to_i64(v, "tags.byte_end")?),
-                    None => None,
-                };
-                stmt.execute(params![
-                    file_id,
-                    &tag.tag,
-                    tag.source.as_str(),
-                    byte_start,
-                    byte_end,
-                ])?;
+                )?;
+                for tag in &record.tags {
+                    let byte_start = match tag.byte_start {
+                        Some(v) => Some(usize_to_i64(v, "tags.byte_start")?),
+                        None => None,
+                    };
+                    let byte_end = match tag.byte_end {
+                        Some(v) => Some(usize_to_i64(v, "tags.byte_end")?),
+                        None => None,
+                    };
+                    stmt.execute(params![
+                        file_id,
+                        &tag.tag,
+                        tag.source.as_str(),
+                        byte_start,
+                        byte_end,
+                    ])?;
+                }
             }
-        }
 
-        if !record.tasks.is_empty() {
-            let mut stmt = tx.prepare_cached(
-                "INSERT INTO tasks (
+            if !record.tasks.is_empty() {
+                let mut stmt = tx.prepare_cached(
+                    "INSERT INTO tasks (
                      file_id,
                      byte_offset,
                      line_hash,
@@ -318,75 +363,79 @@ impl VaultDb {
                      flagged,
                      inline_tags
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-            )?;
-            for task in &record.tasks {
-                let byte_offset = usize_to_i64(task.byte_offset, "tasks.byte_offset")?;
-                let sched = task.dates.sched.map(format_date);
-                let due = task.dates.due.map(format_date);
-                let (repeat_kind, repeat_unit, repeat_count) = encode_repeat(task.repeat);
-                let priority = i64::from(priority_rank(task.priority));
-                let flagged = i64::from(task.flagged);
-                let inline_tags = encode_inline_tags(&task.inline_tags)?;
-                stmt.execute(params![
-                    file_id,
-                    byte_offset,
-                    task.line_hash.as_slice(),
-                    encode_task_status(task.status),
-                    &task.text,
-                    task.parent_heading.as_deref(),
-                    sched.as_deref(),
-                    due.as_deref(),
-                    repeat_kind,
-                    repeat_unit,
-                    repeat_count,
-                    priority,
-                    flagged,
-                    inline_tags,
-                ])?;
+                )?;
+                for task in &record.tasks {
+                    let byte_offset = usize_to_i64(task.byte_offset, "tasks.byte_offset")?;
+                    let sched = task.dates.sched.map(format_date);
+                    let due = task.dates.due.map(format_date);
+                    let (repeat_kind, repeat_unit, repeat_count) = encode_repeat(task.repeat);
+                    let priority = i64::from(priority_rank(task.priority));
+                    let flagged = i64::from(task.flagged);
+                    let inline_tags = encode_inline_tags(&task.inline_tags)?;
+                    stmt.execute(params![
+                        file_id,
+                        byte_offset,
+                        task.line_hash.as_slice(),
+                        encode_task_status(task.status),
+                        &task.text,
+                        task.parent_heading.as_deref(),
+                        sched.as_deref(),
+                        due.as_deref(),
+                        repeat_kind,
+                        repeat_unit,
+                        repeat_count,
+                        priority,
+                        flagged,
+                        inline_tags,
+                    ])?;
+                }
             }
-        }
 
-        let aliases_joined = record.aliases.join("\n");
-        tx.execute(
-            "INSERT INTO fts_notes (rowid, path, aliases, body) VALUES (?1, ?2, ?3, ?4)",
-            params![file_id, &record.path, aliases_joined, &record.body],
-        )?;
+            let aliases_joined = record.aliases.join("\n");
+            tx.execute(
+                "INSERT INTO fts_notes (rowid, path, aliases, body) VALUES (?1, ?2, ?3, ?4)",
+                params![file_id, &record.path, aliases_joined, &record.body],
+            )?;
 
-        tx.commit()?;
-        Ok(file_id)
+            tx.commit()?;
+            Ok(file_id)
+        })
     }
 
     pub fn delete_file(&mut self, path: &str) -> Result<bool, DbError> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let existing: Option<i64> = tx
-            .query_row(
-                "SELECT id FROM files WHERE path = ?1",
-                params![path],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(file_id) = existing else {
-            return Ok(false);
-        };
-        tx.execute("DELETE FROM fts_notes WHERE rowid = ?1", params![file_id])?;
-        tx.execute("DELETE FROM files WHERE id = ?1", params![file_id])?;
-        tx.commit()?;
-        Ok(true)
+        self.write(|conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let existing: Option<i64> = tx
+                .query_row(
+                    "SELECT id FROM files WHERE path = ?1",
+                    params![path],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(file_id) = existing else {
+                return Ok(false);
+            };
+            tx.execute("DELETE FROM fts_notes WHERE rowid = ?1", params![file_id])?;
+            tx.execute("DELETE FROM files WHERE id = ?1", params![file_id])?;
+            tx.commit()?;
+            Ok(true)
+        })
     }
 
     pub fn set_file_stale(&mut self, path: &str, stale: bool) -> Result<bool, DbError> {
-        let updated = self.conn.execute(
-            "UPDATE files SET stale = ?1 WHERE path = ?2",
-            params![i64::from(stale), path],
-        )?;
-        Ok(updated > 0)
+        self.write(|conn| {
+            let updated = conn.execute(
+                "UPDATE files SET stale = ?1 WHERE path = ?2",
+                params![i64::from(stale), path],
+            )?;
+            Ok(updated > 0)
+        })
     }
 
     pub fn load_open_tasks(&self) -> Result<Vec<IndexedTask>, DbError> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT
+        self.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT
                  t.id,
                  t.file_id,
                  f.path,
@@ -407,18 +456,20 @@ impl VaultDb {
              FROM tasks t
              INNER JOIN files f ON f.id = t.file_id
              WHERE t.status = 'open'",
-        )?;
-        let mut rows = stmt.query([])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(decode_indexed_task(row)?);
-        }
-        Ok(out)
+            )?;
+            let mut rows = stmt.query([])?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                out.push(decode_indexed_task(row)?);
+            }
+            Ok(out)
+        })
     }
 
     pub fn tasks_for_file(&self, file_id: i64) -> Result<Vec<IndexedTask>, DbError> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT
+        self.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT
                  t.id,
                  t.file_id,
                  f.path,
@@ -440,18 +491,20 @@ impl VaultDb {
              INNER JOIN files f ON f.id = t.file_id
              WHERE t.file_id = ?1
              ORDER BY t.byte_offset ASC",
-        )?;
-        let mut rows = stmt.query(params![file_id])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(decode_indexed_task(row)?);
-        }
-        Ok(out)
+            )?;
+            let mut rows = stmt.query(params![file_id])?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                out.push(decode_indexed_task(row)?);
+            }
+            Ok(out)
+        })
     }
 
     pub fn backlinks_for(&self, target_folded: &str) -> Result<Vec<Backlink>, DbError> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT
+        self.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT
                  l.id,
                  l.source_file_id,
                  f.path,
@@ -466,18 +519,20 @@ impl VaultDb {
              INNER JOIN files f ON f.id = l.source_file_id
              WHERE l.target_folded = ?1
              ORDER BY f.folded_path ASC, f.path ASC, l.byte_start ASC",
-        )?;
-        let mut rows = stmt.query(params![target_folded])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(decode_backlink(row)?);
-        }
-        Ok(out)
+            )?;
+            let mut rows = stmt.query(params![target_folded])?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                out.push(decode_backlink(row)?);
+            }
+            Ok(out)
+        })
     }
 
     pub fn backlinks_for_file_id(&self, target_file_id: i64) -> Result<Vec<Backlink>, DbError> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT
+        self.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT
                  l.id,
                  l.source_file_id,
                  f.path,
@@ -492,18 +547,20 @@ impl VaultDb {
              INNER JOIN files f ON f.id = l.source_file_id
              WHERE l.target_file_id = ?1
              ORDER BY f.folded_path ASC, f.path ASC, l.byte_start ASC",
-        )?;
-        let mut rows = stmt.query(params![target_file_id])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(decode_backlink(row)?);
-        }
-        Ok(out)
+            )?;
+            let mut rows = stmt.query(params![target_file_id])?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                out.push(decode_backlink(row)?);
+            }
+            Ok(out)
+        })
     }
 
     pub fn outbound_links(&self, file_id: i64) -> Result<Vec<OutboundLink>, DbError> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT
+        self.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT
                  id,
                  source_file_id,
                  target_raw,
@@ -515,36 +572,38 @@ impl VaultDb {
              FROM links
              WHERE source_file_id = ?1
              ORDER BY byte_start ASC",
-        )?;
-        let mut rows = stmt.query(params![file_id])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            let byte_start = i64_to_usize(row.get(6)?, "links.byte_start")?;
-            let byte_end = i64_to_usize(row.get(7)?, "links.byte_end")?;
-            out.push(OutboundLink {
-                id: row.get(0)?,
-                source_file_id: row.get(1)?,
-                target_raw: row.get(2)?,
-                target_folded: row.get(3)?,
-                target_file_id: row.get(4)?,
-                label: row.get(5)?,
-                byte_start,
-                byte_end,
-            });
-        }
-        Ok(out)
+            )?;
+            let mut rows = stmt.query(params![file_id])?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                let byte_start = i64_to_usize(row.get(6)?, "links.byte_start")?;
+                let byte_end = i64_to_usize(row.get(7)?, "links.byte_end")?;
+                out.push(OutboundLink {
+                    id: row.get(0)?,
+                    source_file_id: row.get(1)?,
+                    target_raw: row.get(2)?,
+                    target_folded: row.get(3)?,
+                    target_file_id: row.get(4)?,
+                    label: row.get(5)?,
+                    byte_start,
+                    byte_end,
+                });
+            }
+            Ok(out)
+        })
     }
 
     pub fn search_fts(&self, query: &str, limit: usize) -> Result<Vec<FtsHit>, DbError> {
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-        let Some(sanitized) = sanitize_fts_query(query) else {
-            return Ok(Vec::new());
-        };
-        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT
+        self.read(|conn| {
+            if limit == 0 {
+                return Ok(Vec::new());
+            }
+            let Some(sanitized) = sanitize_fts_query(query) else {
+                return Ok(Vec::new());
+            };
+            let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+            let mut stmt = conn.prepare_cached(
+                "SELECT
                  rowid,
                  path,
                  snippet(fts_notes, 2, '[', ']', '...', 16),
@@ -553,60 +612,66 @@ impl VaultDb {
              WHERE fts_notes MATCH ?1
              ORDER BY bm25(fts_notes) ASC, rowid ASC
              LIMIT ?2",
-        )?;
-        let mut rows = stmt.query(params![sanitized, limit_i64])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(FtsHit {
-                file_id: row.get(0)?,
-                path: row.get(1)?,
-                snippet: row.get(2)?,
-                rank: row.get(3)?,
-            });
-        }
-        Ok(out)
+            )?;
+            let mut rows = stmt.query(params![sanitized, limit_i64])?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                out.push(FtsHit {
+                    file_id: row.get(0)?,
+                    path: row.get(1)?,
+                    snippet: row.get(2)?,
+                    rank: row.get(3)?,
+                });
+            }
+            Ok(out)
+        })
     }
 
     pub fn record_file_version(&mut self, entry: &FileVersion) -> Result<(), DbError> {
-        self.conn.execute(
-            "INSERT INTO file_versions (path, commit_oid, blob_oid, timestamp)
+        self.write(|conn| {
+            conn.execute(
+                "INSERT INTO file_versions (path, commit_oid, blob_oid, timestamp)
              VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(path, commit_oid) DO UPDATE SET
                  blob_oid = excluded.blob_oid,
                  timestamp = excluded.timestamp",
-            params![
-                &entry.path,
-                &entry.commit_oid,
-                &entry.blob_oid,
-                entry.timestamp,
-            ],
-        )?;
-        Ok(())
+                params![
+                    &entry.path,
+                    &entry.commit_oid,
+                    &entry.blob_oid,
+                    entry.timestamp,
+                ],
+            )?;
+            Ok(())
+        })
     }
 
     pub fn list_file_versions(&self, path: &str) -> Result<Vec<FileVersion>, DbError> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT path, commit_oid, blob_oid, timestamp
+        self.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT path, commit_oid, blob_oid, timestamp
              FROM file_versions
              WHERE path = ?1
              ORDER BY timestamp DESC, commit_oid ASC",
-        )?;
-        let mut rows = stmt.query(params![path])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(FileVersion {
-                path: row.get(0)?,
-                commit_oid: row.get(1)?,
-                blob_oid: row.get(2)?,
-                timestamp: row.get(3)?,
-            });
-        }
-        Ok(out)
+            )?;
+            let mut rows = stmt.query(params![path])?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                out.push(FileVersion {
+                    path: row.get(0)?,
+                    commit_oid: row.get(1)?,
+                    blob_oid: row.get(2)?,
+                    timestamp: row.get(3)?,
+                });
+            }
+            Ok(out)
+        })
     }
 
     pub fn all_file_metas(&self) -> Result<Vec<StoredFileMeta>, DbError> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT
+        self.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT
                  id,
                  path,
                  folded_path,
@@ -620,18 +685,20 @@ impl VaultDb {
                  indexed_at
              FROM files
              ORDER BY path ASC",
-        )?;
-        let mut rows = stmt.query([])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(decode_file_meta(row)?);
-        }
-        Ok(out)
+            )?;
+            let mut rows = stmt.query([])?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                out.push(decode_file_meta(row)?);
+            }
+            Ok(out)
+        })
     }
 
     pub fn file_by_path(&self, path: &str) -> Result<Option<StoredFileMeta>, DbError> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT
+        self.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT
                  id,
                  path,
                  folded_path,
@@ -645,53 +712,58 @@ impl VaultDb {
                  indexed_at
              FROM files
              WHERE path = ?1",
-        )?;
-        let mut rows = stmt.query(params![path])?;
-        match rows.next()? {
-            Some(row) => Ok(Some(decode_file_meta(row)?)),
-            None => Ok(None),
-        }
+            )?;
+            let mut rows = stmt.query(params![path])?;
+            match rows.next()? {
+                Some(row) => Ok(Some(decode_file_meta(row)?)),
+                None => Ok(None),
+            }
+        })
     }
 
     pub fn aliases_for(&self, file_id: i64) -> Result<Vec<String>, DbError> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT alias FROM aliases WHERE file_id = ?1 ORDER BY rowid ASC")?;
-        let mut rows = stmt.query(params![file_id])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            out.push(row.get(0)?);
-        }
-        Ok(out)
+        self.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT alias FROM aliases WHERE file_id = ?1 ORDER BY rowid ASC",
+            )?;
+            let mut rows = stmt.query(params![file_id])?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                out.push(row.get(0)?);
+            }
+            Ok(out)
+        })
     }
 
     pub fn tags_for(&self, file_id: i64) -> Result<Vec<TagRecord>, DbError> {
-        let mut stmt = self.conn.prepare_cached(
-            "SELECT tag, source, byte_start, byte_end
+        self.read(|conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT tag, source, byte_start, byte_end
              FROM tags
              WHERE file_id = ?1
              ORDER BY rowid ASC",
-        )?;
-        let mut rows = stmt.query(params![file_id])?;
-        let mut out = Vec::new();
-        while let Some(row) = rows.next()? {
-            let source_str: String = row.get(1)?;
-            let byte_start: Option<i64> = row.get(2)?;
-            let byte_end: Option<i64> = row.get(3)?;
-            out.push(TagRecord {
-                tag: row.get(0)?,
-                source: TagSource::parse(&source_str)?,
-                byte_start: match byte_start {
-                    Some(v) => Some(i64_to_usize(v, "tags.byte_start")?),
-                    None => None,
-                },
-                byte_end: match byte_end {
-                    Some(v) => Some(i64_to_usize(v, "tags.byte_end")?),
-                    None => None,
-                },
-            });
-        }
-        Ok(out)
+            )?;
+            let mut rows = stmt.query(params![file_id])?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                let source_str: String = row.get(1)?;
+                let byte_start: Option<i64> = row.get(2)?;
+                let byte_end: Option<i64> = row.get(3)?;
+                out.push(TagRecord {
+                    tag: row.get(0)?,
+                    source: TagSource::parse(&source_str)?,
+                    byte_start: match byte_start {
+                        Some(v) => Some(i64_to_usize(v, "tags.byte_start")?),
+                        None => None,
+                    },
+                    byte_end: match byte_end {
+                        Some(v) => Some(i64_to_usize(v, "tags.byte_end")?),
+                        None => None,
+                    },
+                });
+            }
+            Ok(out)
+        })
     }
 }
 
@@ -734,11 +806,42 @@ fn has_all_required_tables(conn: &Connection) -> Result<bool, rusqlite::Error> {
         .all(|required| names.contains(*required)))
 }
 
+fn check_header(conn: &Connection, file_is_read_only: bool) -> Result<(), rusqlite::Error> {
+    let forbids_writing = !file_is_read_only && conn.is_readonly(MAIN_DB)?;
+    let ignores_descending_indexes: bool = conn.query_row(
+        "SELECT EXISTS (
+             SELECT 1 FROM pragma_index_xinfo('idx_file_versions_path_ts')
+             WHERE name = 'timestamp' AND NOT \"desc\"
+         )",
+        [],
+        |row| row.get(0),
+    )?;
+    if forbids_writing || ignores_descending_indexes {
+        return Err(corrupt("wrong format version in the file header"));
+    }
+    Ok(())
+}
+
 fn create_fresh_schema(conn: &mut Connection) -> Result<(), rusqlite::Error> {
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    commit_schema(conn.transaction_with_behavior(TransactionBehavior::Immediate)?)
+}
+
+fn commit_schema(tx: Transaction<'_>) -> Result<(), rusqlite::Error> {
     tx.execute_batch(schema::CREATE_SCHEMA_SQL)?;
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+    let status = integrity(&tx)?;
+    if status != "ok" {
+        return Err(corrupt(status));
+    }
     tx.commit()
+}
+
+fn integrity(conn: &Connection) -> Result<String, rusqlite::Error> {
+    conn.query_row("PRAGMA integrity_check(1)", [], |row| row.get(0))
+}
+
+fn corrupt(detail: impl Into<String>) -> rusqlite::Error {
+    rusqlite::Error::SqliteFailure(ffi::Error::new(ffi::SQLITE_CORRUPT), Some(detail.into()))
 }
 
 fn recreate_schema(conn: &mut Connection) -> Result<(), rusqlite::Error> {
@@ -748,9 +851,7 @@ fn recreate_schema(conn: &mut Connection) -> Result<(), rusqlite::Error> {
         drop_objects(&tx, "view", "DROP VIEW IF EXISTS")?;
         drop_objects(&tx, "trigger", "DROP TRIGGER IF EXISTS")?;
         drop_objects(&tx, "table", "DROP TABLE IF EXISTS")?;
-        tx.execute_batch(schema::CREATE_SCHEMA_SQL)?;
-        tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
-        tx.commit()
+        commit_schema(tx)
     })();
     let fk_restore = conn.execute_batch("PRAGMA foreign_keys = ON;");
     result?;
@@ -818,12 +919,49 @@ fn classify_sqlite_error(path: Option<&Path>, err: rusqlite::Error) -> DbError {
 fn is_corrupt_sqlite_error(err: &rusqlite::Error) -> bool {
     matches!(
         err,
-        rusqlite::Error::SqliteFailure(ffi_err, _)
-            if matches!(
-                ffi_err.code,
-                ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase
-            )
+        rusqlite::Error::FromSqlConversionFailure(..)
+            | rusqlite::Error::IntegralValueOutOfRange(..)
+            | rusqlite::Error::InvalidColumnType(..)
+            | rusqlite::Error::Utf8Error(..)
+    ) || matches!(
+        primary_code(err),
+        Some(ffi::SQLITE_CORRUPT | ffi::SQLITE_NOTADB)
     )
+}
+
+fn primary_code(err: &rusqlite::Error) -> Option<i32> {
+    match err {
+        rusqlite::Error::SqliteFailure(error, _) | rusqlite::Error::SqlInputError { error, .. } => {
+            Some(error.extended_code & 0xff)
+        }
+        _ => None,
+    }
+}
+
+fn schema_is_damaged(conn: &Connection) -> bool {
+    expected_schema().is_ok_and(|expected| {
+        stored_schema(conn).map_or_else(check_found_damage, |stored| stored != expected)
+    })
+}
+
+fn pages_are_damaged(conn: &Connection) -> bool {
+    integrity(conn).map_or_else(check_found_damage, |status| status != "ok")
+}
+
+fn check_found_damage(err: rusqlite::Error) -> bool {
+    is_corrupt_sqlite_error(&err) || primary_code(&err) == Some(ffi::SQLITE_ERROR)
+}
+
+fn stored_schema(conn: &Connection) -> Result<BTreeSet<(String, Option<String>)>, rusqlite::Error> {
+    conn.prepare("SELECT name, sql FROM sqlite_master")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect()
+}
+
+fn expected_schema() -> Result<BTreeSet<(String, Option<String>)>, rusqlite::Error> {
+    let conn = Connection::open_in_memory()?;
+    conn.execute_batch(schema::CREATE_SCHEMA_SQL)?;
+    stored_schema(&conn)
 }
 
 fn validate_file_record(record: &FileRecord) -> Result<(), DbError> {
@@ -1012,7 +1150,7 @@ fn decode_hash32(bytes: &[u8], column: &'static str) -> Result<[u8; 32], DbError
     })
 }
 
-fn decode_file_meta(row: &Row<'_>) -> Result<StoredFileMeta, DbError> {
+fn decode_file_meta(row: &Row<'_>) -> Result<StoredFileMeta, Failure> {
     let hash_bytes: Vec<u8> = row.get(3)?;
     let disk_hash = DiskHash::from_bytes(decode_hash32(&hash_bytes, "files.disk_hash")?);
     let size_i64: i64 = row.get(6)?;
@@ -1029,7 +1167,8 @@ fn decode_file_meta(row: &Row<'_>) -> Result<StoredFileMeta, DbError> {
             return Err(DbError::InvalidStoredData {
                 column: "files.bom_len",
                 detail: format!("unexpected bom_len {other}"),
-            });
+            }
+            .into());
         }
     };
     let stale_i64: i64 = row.get(9)?;
@@ -1040,7 +1179,8 @@ fn decode_file_meta(row: &Row<'_>) -> Result<StoredFileMeta, DbError> {
             return Err(DbError::InvalidStoredData {
                 column: "files.stale",
                 detail: format!("unexpected stale flag {other}"),
-            });
+            }
+            .into());
         }
     };
     Ok(StoredFileMeta {
@@ -1058,7 +1198,7 @@ fn decode_file_meta(row: &Row<'_>) -> Result<StoredFileMeta, DbError> {
     })
 }
 
-fn decode_indexed_task(row: &Row<'_>) -> Result<IndexedTask, DbError> {
+fn decode_indexed_task(row: &Row<'_>) -> Result<IndexedTask, Failure> {
     let byte_offset = i64_to_usize(row.get(4)?, "tasks.byte_offset")?;
     let line_hash_bytes: Vec<u8> = row.get(5)?;
     let line_hash = decode_hash32(&line_hash_bytes, "tasks.line_hash")?;
@@ -1090,7 +1230,8 @@ fn decode_indexed_task(row: &Row<'_>) -> Result<IndexedTask, DbError> {
             return Err(DbError::InvalidStoredData {
                 column: "tasks.flagged",
                 detail: format!("unexpected flagged value {other}"),
-            });
+            }
+            .into());
         }
     };
     let inline_tags_raw: String = row.get(16)?;
@@ -1113,7 +1254,7 @@ fn decode_indexed_task(row: &Row<'_>) -> Result<IndexedTask, DbError> {
     })
 }
 
-fn decode_backlink(row: &Row<'_>) -> Result<Backlink, DbError> {
+fn decode_backlink(row: &Row<'_>) -> Result<Backlink, Failure> {
     let byte_start = i64_to_usize(row.get(8)?, "links.byte_start")?;
     let byte_end = i64_to_usize(row.get(9)?, "links.byte_end")?;
     Ok(Backlink {
@@ -1365,6 +1506,45 @@ mod tests {
             classify_sqlite_error(Some(Path::new("/tmp/a.db")), busy),
             DbError::Sqlite(_)
         ));
+    }
+
+    #[test]
+    fn on_a_sound_database_only_the_two_damage_codes_are_damage() {
+        let (db, _) = VaultDb::open_in_memory().expect("in-memory");
+        let is_damage = |code| {
+            let err = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+            matches!(db.report(err.into()), DbError::Corrupt { .. })
+        };
+        for primary in ffi::SQLITE_ERROR..=ffi::SQLITE_WARNING {
+            for detail in 0..40 {
+                assert_eq!(
+                    is_damage(primary | detail << 8),
+                    matches!(primary, ffi::SQLITE_CORRUPT | ffi::SQLITE_NOTADB),
+                    "code {primary}, detail {detail}"
+                );
+            }
+        }
+        db.connection()
+            .execute_batch("DROP TABLE tags; PRAGMA user_version = 99;")
+            .expect("another schema version");
+        assert!(!is_damage(ffi::SQLITE_NOMEM));
+    }
+
+    #[test]
+    fn a_database_that_cannot_be_checked_is_not_called_damaged() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("index.sqlite");
+        drop(VaultDb::open(&path).expect("open"));
+        let other = Connection::open(&path).expect("open");
+        other
+            .execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;")
+            .expect("lock");
+        let conn = Connection::open(&path).expect("open");
+        conn.busy_timeout(std::time::Duration::ZERO)
+            .expect("busy_timeout");
+        assert!(stored_schema(&conn).is_err());
+        assert!(!schema_is_damaged(&conn));
+        assert!(!pages_are_damaged(&conn));
     }
 
     #[test]
