@@ -23,6 +23,15 @@ const INPUT_SPACE: &[(&str, &str)] = &[
         "small_cases_have_the_answers_recorded_from_the_lean_model",
     ),
     (
+        "such a name beside a file or a folder that has U+FFFD in place of the bytes that are not \
+         UTF-8",
+        "a_dead_link_with_bytes_that_are_not_utf8_never_follows_a_file_named_with_u_fffd",
+    ),
+    (
+        "control characters in the part after #",
+        "a_fragment_taken_into_angle_brackets_is_closed",
+    ),
+    (
         "every rename of every vault of one or two files over six paths, swaps and overwritten files \
          included, with one file hidden before or after, on both kinds of volume; three files \
          against the Lean model",

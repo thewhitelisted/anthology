@@ -21,6 +21,7 @@ const EXHAUSTIVE_BRANCHES: &[&str] = &[
     "dest: fragment carried over",
     "dest: fragment gained an escape",
     "dest: invalid byte encoded",
+    "dest: invalid bytes, beside a file named with U+FFFD",
     "dest: not a file",
     "dest: other form, no longer reaches its file",
     "dest: other form, still reaches its file",
@@ -37,6 +38,7 @@ const EXHAUSTIVE_BRANCHES: &[&str] = &[
     "record: dangling link came to reach a file",
     "record: link came to reach another file",
     "resolve: exact spelling",
+    "resolve: invalid bytes, beside a file named with U+FFFD",
     "resolve: nothing",
     "resolve: other spelling",
     "resolve: smallest of several",
@@ -62,6 +64,7 @@ const EXHAUSTIVE_BRANCHES: &[&str] = &[
 
 const RANDOM_BRANCHES: &[&str] = &[
     "backlinks: found",
+    "note: invalid bytes, beside a file named with U+FFFD",
     "note: no edit needed",
     "note: not indexed",
     "note: not visible after",
@@ -97,13 +100,7 @@ const RANDOM_BRANCHES: &[&str] = &[
 fn model_binary() -> PathBuf {
     let lean_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"))
         .join("../../lean");
-    let lake = std::env::var("LAKE").unwrap_or_else(|_| "lake".to_owned());
-    let status = Command::new(&lake)
-        .args(["build", "strata-links-model"])
-        .current_dir(&lean_dir)
-        .status()
-        .expect("lake runs");
-    assert!(status.success(), "lake build failed");
+    lake_build::lake_build(&lean_dir, &["strata-links-model"]).expect("lake builds the models");
     lean_dir.join(".lake/build/bin/strata-links-model")
 }
 
@@ -182,6 +179,40 @@ fn size_to_compare() -> Size {
     }
 }
 
+fn case_count(var: Result<String, VarError>) -> usize {
+    match var {
+        Err(VarError::NotPresent) => 20_000,
+        Ok(v) => v
+            .parse()
+            .unwrap_or_else(|e| panic!("STRATA_LINKS_CASES={v:?} is not a case count: {e}")),
+        Err(e) => panic!("STRATA_LINKS_CASES is not a case count: {e}"),
+    }
+}
+
+#[test]
+fn the_case_count_is_strata_links_cases_or_20000_when_unset() {
+    assert_eq!(case_count(Err(VarError::NotPresent)), 20_000);
+    assert_eq!(case_count(Ok("300000".to_owned())), 300_000);
+}
+
+#[test]
+#[should_panic(expected = "STRATA_LINKS_CASES=\"300k\" is not a case count")]
+fn a_mistyped_case_count_fails_loudly() {
+    case_count(Ok("300k".to_owned()));
+}
+
+#[test]
+#[should_panic(expected = "STRATA_LINKS_CASES=\"\" is not a case count")]
+fn an_empty_case_count_fails_loudly() {
+    case_count(Ok(String::new()));
+}
+
+#[test]
+#[should_panic(expected = "STRATA_LINKS_CASES is not a case count")]
+fn a_non_unicode_case_count_fails_loudly() {
+    case_count(Err(VarError::NotUnicode("x".into())));
+}
+
 fn assert_reached(session: &Session, branches: &[&str]) {
     println!("{:#?}", session.counts);
     for branch in branches {
@@ -193,6 +224,8 @@ fn assert_reached(session: &Session, branches: &[&str]) {
 #[test]
 #[ignore = "needs the Lean toolchain; run with --ignored"]
 fn lean_links_model_matches_rust() {
+    let size = size_to_compare();
+    let worlds = case_count(std::env::var("STRATA_LINKS_CASES"));
     let binary = model_binary();
     let mut small = Session::new();
     exhaustive(&mut small, Size::Small);
@@ -207,17 +240,13 @@ fn lean_links_model_matches_rust() {
 
     assert_reached(&small, EXHAUSTIVE_BRANCHES);
 
-    if size_to_compare() == Size::Large {
+    if size == Size::Large {
         let mut large = Session::new();
         exhaustive(&mut large, Size::Large);
         compare(&binary, "large exhaustive", &large);
         assert_reached(&large, EXHAUSTIVE_BRANCHES);
     }
 
-    let worlds: usize = std::env::var("STRATA_LINKS_CASES")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(20_000);
     let mut random_session = Session::new();
     let mut rng = Rng(0x5eed_0f0a_7c4e_6001);
     for _ in 0..worlds {

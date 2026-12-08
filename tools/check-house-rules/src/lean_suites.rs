@@ -1,9 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
+use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::process::Command;
 
 use crate::scan::has_word;
+
+pub const LINKS_SIZE: &str = "STRATA_LINKS_SIZE";
+
+const LINKS_SIZES: &[&str] = &["small", "large"];
 
 pub const COMPARISONS: &[(&str, &str)] = &[
     ("strata-model", "lean_model_matches_rust"),
@@ -95,7 +100,20 @@ pub fn violations(tree: &LeanTree) -> Vec<String> {
     found
 }
 
-pub fn comparison_command(root: &Path, comparisons: &[(&str, &str)]) -> Command {
+pub fn links_size(asked: Option<OsString>) -> Result<&'static str, String> {
+    let asked = asked.unwrap_or_else(|| LINKS_SIZES[0].into());
+    LINKS_SIZES
+        .iter()
+        .copied()
+        .find(|size| asked == OsStr::new(size))
+        .ok_or_else(|| format!("{LINKS_SIZE} is one of {LINKS_SIZES:?}, not {asked:?}"))
+}
+
+pub fn comparison_command(
+    root: &Path,
+    comparisons: &[(&str, &str)],
+    links_size: &'static str,
+) -> Command {
     let mut command = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     command
         .args(["test", "--release", "--workspace", "--locked"])
@@ -103,7 +121,7 @@ pub fn comparison_command(root: &Path, comparisons: &[(&str, &str)]) -> Command 
         .args(comparisons.iter().map(|(_, test)| test))
         .current_dir(root)
         .env("STRATA_CHECK_DEPTH", "3")
-        .env("STRATA_LINKS_SIZE", "small")
+        .env(LINKS_SIZE, links_size)
         .env_remove("LAKE");
     command
 }
@@ -289,6 +307,25 @@ root = "Main"
             let run = format!("{RUST}#[test]\n#[ignore]\nfn {test}() {{ \"{program}\" }}\n");
             let found = check(&lakefile, AUDIT, MODULES, &run);
             assert_eq!(found.is_empty(), program == "a-soak", "{found:?}");
+        }
+    }
+
+    #[test]
+    fn the_links_comparison_is_small_unless_the_large_size_is_asked_for() {
+        assert_eq!(links_size(None), Ok("small"));
+        for size in ["small", "large"] {
+            assert_eq!(links_size(Some(size.into())), Ok(size));
+            let command = comparison_command(Path::new("."), COMPARISONS, size);
+            let passed = command.get_envs().find(|(name, _)| *name == LINKS_SIZE);
+            assert_eq!(passed, Some((OsStr::new(LINKS_SIZE), Some(size.as_ref()))));
+        }
+        for wrong in ["", "Large", "large ", "none", "0"] {
+            assert_eq!(
+                links_size(Some(wrong.into())),
+                Err(format!(
+                    "STRATA_LINKS_SIZE is one of [\"small\", \"large\"], not {wrong:?}"
+                ))
+            );
         }
     }
 

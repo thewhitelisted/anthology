@@ -600,6 +600,37 @@ fn a_dead_link_with_bytes_that_are_not_utf8_does_not_hold_up_its_note() {
 }
 
 #[test]
+fn a_dead_link_with_bytes_that_are_not_utf8_never_follows_a_file_named_with_u_fffd() {
+    let before = ["n.md", "caf\u{fffd}.pdf"];
+    let world = renames(&before, &[("caf\u{fffd}.pdf", "old/menu.pdf")]);
+    let dead = note("n.md", "[p](<caf%E9.pdf>)");
+    assert_eq!(planned(&world, &dead), Outcome::Unchanged);
+    assert_eq!(renamed(&world, &[dead]), Renamed::default());
+    for volume in [INSENSITIVE, SENSITIVE] {
+        for raw in ["caf%E9.pdf", "caf%e9.pdf", "./caf%FF.pdf#h"] {
+            assert_eq!(resolve(volume, &before, "n.md", raw), None, "{raw}");
+            let key = link_key(volume, &file("n.md"), raw.as_bytes());
+            assert_eq!(key, None, "{raw}");
+        }
+    }
+    assert_eq!(
+        rewritten(&world, "n.md", "[p](<caf\u{fffd}.pdf>)"),
+        "[p](<old/menu.pdf>)"
+    );
+}
+
+#[test]
+fn a_dead_link_with_bytes_that_are_not_utf8_never_follows_a_folder_named_with_u_fffd() {
+    let mut world = folder(&["n.md", "p\u{fffd}/a.md"], "p\u{fffd}", "q");
+    world.moves.push(mv("n.md", "r/n.md"));
+    let world = World::renames(world.volume, &world.before, world.moves, world.folders);
+    assert_eq!(
+        rewritten(&world, "n.md", "[x](<p%FF/x.md>) [x](<p\u{fffd}/x.md>)"),
+        "[x](<../p%FF/x.md>) [x](<../q/x.md>)"
+    );
+}
+
+#[test]
 fn bytes_that_are_not_utf8_are_written_percent_encoded() {
     for (named, written) in [
         ("caf%E9.pdf", "caf%E9.pdf"),
@@ -1289,11 +1320,21 @@ fn a_fragment_taken_into_angle_brackets_is_closed() {
         rewritten(&world, "n.md", "[a](a.md#x>y)"),
         "[a](<b.md#x\\>y>)"
     );
+    assert_eq!(
+        rewritten(&world, "n.md", "[a](<a.md#x\ty>)"),
+        "[a](<b.md#x\ty>)"
+    );
+    let controls: String = "a.md#x"
+        .chars()
+        .chain('\0'..' ')
+        .chain(['\u{7f}', 'y'])
+        .collect();
     for (raw, new) in [
         ("a.md#<\\<>\\>", "b.md#\\<\\<\\>\\>"),
         ("a.md#h\\", "b.md#h\\\\"),
         ("a.md#h\\\\", "b.md#h\\\\"),
         ("a.md\\#h\\i", "b.md\\#h\\i"),
+        (&controls, &controls.replace("a.md", "b.md")),
     ] {
         let dest = Dest {
             angle: false,

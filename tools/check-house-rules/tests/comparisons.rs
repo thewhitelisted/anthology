@@ -10,7 +10,7 @@ fn only_the_comparisons_that_failed_or_did_not_run_are_reported() {
         ("c", "passes_after_a_failure"),
         ("d", "does_not_exist"),
     ];
-    let output = comparison_command(&repository_root().join(fixture), &comparisons)
+    let output = comparison_command(&repository_root().join(fixture), &comparisons, "small")
         .env("CARGO_TARGET_DIR", env!("CARGO_TARGET_TMPDIR"))
         .output()
         .expect("cargo runs");

@@ -14,6 +14,7 @@ use strata_vault::registry::system::{SystemVolume, Volume as _};
 
 use super::cases::{
     Rng, Size, exhaustive, random_notes, random_path, random_text, random_world, strings,
+    with_invalid_bytes,
 };
 use super::fixed_seed;
 use super::session::{
@@ -345,6 +346,11 @@ proptest! {
                         link_key(volume, &src, raw.as_bytes()),
                         Some(volume.key(wanted))
                     );
+                    let invalid = with_invalid_bytes(&raw);
+                    if invalid != raw {
+                        prop_assert_eq!(set.resolve(&src, invalid.as_bytes()), None);
+                        prop_assert_eq!(link_key(volume, &src, invalid.as_bytes()), None);
+                    }
                 }
             }
         }

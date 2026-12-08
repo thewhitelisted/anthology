@@ -96,6 +96,7 @@ fn destinations(s: &mut Session, size: Size) {
         "p/e\u{301}",
         "p/q/n.md",
         "p/n.md",
+        "p/\u{fffd}",
     ]);
     let moves = vec![
         mv("p/n.md", "q/r/n.md"),
@@ -188,10 +189,18 @@ fn names_with_invalid_bytes(s: &mut Session, size: Size) {
             s.write(&src, &place);
         }
     }
-    let folder = vec![mv("p", "q")];
-    let moves = vec![mv("p/n.md", "q/r/n.md")];
-    let present = files(&["p/n.md", "p/\u{e9}/a.md"]);
-    s.change(&World::renames(INSENSITIVE, &present, moves, folder));
+    let folders = vec![mv("p", "q"), mv("p/\u{fffd}", "r")];
+    let moves = vec![
+        mv("p/n.md", "q/r/n.md"),
+        mv("p/\u{fffd}/\u{e9}.md", "r/\u{e9}.md"),
+    ];
+    let present = files(&[
+        "p/n.md",
+        "p/\u{e9}/a.md",
+        "p/\u{fffd}\u{fffd}",
+        "p/\u{fffd}/\u{e9}.md",
+    ]);
+    s.change(&World::renames(INSENSITIVE, &present, moves, folders));
     let names = strings(UTF8_EDGES, if size == Size::Large { 3 } else { 2 });
     for name in names.iter().map(|name| percent_encoded(name)) {
         for raw in [
@@ -567,6 +576,7 @@ const FOLDERS: &[&str] = &[
     "cafe\u{301}",
     "a b",
     "50%",
+    "caf\u{fffd}",
 ];
 
 const STEMS: &[&str] = &[
@@ -590,6 +600,7 @@ const STEMS: &[&str] = &[
     "i\"j.md",
     "pic.png",
     "\u{65e5}\u{672c}.md",
+    "\u{fffd}.md",
 ];
 
 pub fn random_path(rng: &mut Rng) -> FilePath {
@@ -602,8 +613,12 @@ pub fn random_path(rng: &mut Rng) -> FilePath {
     file(&path)
 }
 
+pub fn with_invalid_bytes(target: &str) -> String {
+    target.replace('\u{fffd}', "%E9")
+}
+
 fn respelled(rng: &mut Rng, target: &str) -> String {
-    match rng.below(8) {
+    match rng.below(9) {
         0 => target.to_uppercase(),
         1 => target.to_lowercase(),
         2 => format!("./{target}"),
@@ -617,6 +632,7 @@ fn respelled(rng: &mut Rng, target: &str) -> String {
         }),
         5 => target.replace('.', "\\."),
         6 => format!("p/../{target}"),
+        7 => with_invalid_bytes(target),
         _ => target.replace('/', "//"),
     }
 }
@@ -642,7 +658,17 @@ const ODD_TARGETS: &[&str] = &[
 ];
 
 const FRAGMENTS: &[&str] = &[
-    "", "", "", "", "#h", "#h i", "#x\\>y", "#a$b", "\\#z", "#\\",
+    "",
+    "",
+    "",
+    "",
+    "#h",
+    "#h i",
+    "#x\\>y",
+    "#a$b",
+    "\\#z",
+    "#\\",
+    "#i\tj\u{1}",
 ];
 
 const AROUND: &[&str] = &[
@@ -662,7 +688,7 @@ fn random_link(rng: &mut Rng, src: &FilePath, known: &[FilePath]) -> String {
         (*rng.pick(ODD_TARGETS)).to_owned()
     };
     let target = format!("{target}{}", rng.pick(FRAGMENTS));
-    let bare = rng.chance(35) && !target.contains([' ', '(', ')', '<']);
+    let bare = rng.chance(35) && !target.contains([' ', '(', ')', '<', '\t']);
     let dest = if bare { target } else { format!("<{target}>") };
     let title = if rng.chance(15) { " \"t (u)\"" } else { "" };
     let gap = if rng.chance(8) { "\n" } else { "" };

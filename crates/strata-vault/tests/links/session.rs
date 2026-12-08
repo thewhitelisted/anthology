@@ -311,6 +311,15 @@ fn names_invalid_bytes(src: &FilePath, raw: &[u8]) -> bool {
     locate(src, raw).is_some_and(|place| str::from_utf8(place.path()).is_err())
 }
 
+fn seems_to_name_a_file(files: &FileSet, src: &FilePath, raw: &[u8]) -> bool {
+    locate(src, raw).is_some_and(|place| {
+        let seen = String::from_utf8_lossy(place.path());
+        place.levels_above_vault() == 0
+            && seen.as_bytes() != place.path()
+            && files.contains(&file(&seen))
+    })
+}
+
 fn dest_branch(change: &Change, src: &FilePath, dest: &Dest, new: &Dest) -> &'static str {
     let edited = new != dest;
     let moved = change.new_path(src) != *src;
@@ -494,6 +503,10 @@ impl Session {
             };
             *self.counts.entry(branch).or_default() += 1;
         }
+        self.count_if(
+            seems_to_name_a_file(self.change.before(), src, raw),
+            "resolve: invalid bytes, beside a file named with U+FFFD",
+        );
         self.push(
             format!("resolve {} {}", show_path(src), show_text(raw)),
             format!(
@@ -568,6 +581,10 @@ impl Session {
         self.link_names(src, &dest.raw);
         let new = rewrite_dest(&self.change, src, dest);
         self.count(dest_branch(&self.change, src, dest, &new));
+        self.count_if(
+            seems_to_name_a_file(self.change.before(), src, &dest.raw),
+            "dest: invalid bytes, beside a file named with U+FFFD",
+        );
         if new != *dest {
             let fragment = split(&dest.raw).1;
             self.count_if(new.raw.starts_with(b"./"), "dest: ./ guard written");
@@ -599,10 +616,19 @@ impl Session {
         let outcome = self.scanned(scan, std::slice::from_ref(note), |s, scan| {
             plan(scan, &s.change, note)
         });
-        let names_invalid_bytes = self.spans[&note.text].iter().any(|span| {
-            let raw = note.text.as_bytes().get(span.start..span.end);
-            raw.is_some_and(|raw| names_invalid_bytes(&note.path, raw))
-        });
+        let any_link = |holds: &dyn Fn(&[u8]) -> bool| {
+            self.spans[&note.text].iter().any(|span| {
+                let raw = note.text.as_bytes().get(span.start..span.end);
+                raw.is_some_and(holds)
+            })
+        };
+        let names_invalid_bytes = any_link(&|raw| names_invalid_bytes(&note.path, raw));
+        let seems_to_name_a_file =
+            any_link(&|raw| seems_to_name_a_file(self.change.before(), &note.path, raw));
+        self.count_if(
+            seems_to_name_a_file,
+            "note: invalid bytes, beside a file named with U+FFFD",
+        );
         self.count_if(
             names_invalid_bytes && matches!(outcome, Outcome::Rewritten(_)),
             "note: rewritten, with an invalid byte",
