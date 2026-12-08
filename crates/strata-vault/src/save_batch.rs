@@ -1,0 +1,355 @@
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{self, Seek, Write};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use rustix::fs::{Access, AtFlags, CWD, FileType, Stat, StatFs, accessat};
+
+use crate::disk_guard::{
+    DiskHash, GuardCheck, HalfWritten, MetadataWarning, SaveConflict, SaveError, SaveOutcome,
+    SaveStrategy, TempGuard, copy_metadata_fcopyfile, create_temp_file, io_save_err,
+    map_open_save_error, open_create_new, open_read_nofollow, open_rw_nofollow, overwrite_strategy,
+    parent_dir, read_all, require_regular, verify_disk_hash,
+};
+
+const DELETE_OK: Access = Access::from_bits_retain(1 << 12);
+const ONE_FULL_FLUSH_COVERS_EARLIER_FSYNCS: [&str; 4] = ["apfs", "hfs", "msdos", "udf"];
+
+pub trait Disk {
+    fn open(&self, path: &Path) -> io::Result<File>;
+    fn open_for_update(&self, path: &Path) -> io::Result<File>;
+    fn create_new(&self, path: &Path) -> io::Result<File>;
+    fn stat(&self, file: &File) -> io::Result<Stat>;
+    fn file_system(&self, file: &File) -> io::Result<String>;
+    fn may_replace(&self, path: &Path) -> io::Result<()>;
+    fn read(&self, file: &mut File) -> io::Result<Vec<u8>>;
+    fn empty(&self, file: &mut File) -> io::Result<()>;
+    fn write(&self, file: &mut File, bytes: &[u8]) -> io::Result<()>;
+    fn copy_metadata(&self, from: &File, to: &File) -> io::Result<()>;
+    fn set_modified_now(&self, file: &File) -> io::Result<()>;
+    fn fsync(&self, file: &File) -> io::Result<()>;
+    fn full_flush(&self, file: &File) -> io::Result<()>;
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
+    fn remove(&self, path: &Path) -> io::Result<()>;
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HostDisk;
+
+impl Disk for HostDisk {
+    fn open(&self, path: &Path) -> io::Result<File> {
+        open_read_nofollow(path)
+    }
+
+    fn open_for_update(&self, path: &Path) -> io::Result<File> {
+        open_rw_nofollow(path)
+    }
+
+    fn create_new(&self, path: &Path) -> io::Result<File> {
+        open_create_new(path)
+    }
+
+    fn stat(&self, file: &File) -> io::Result<Stat> {
+        Ok(rustix::fs::fstat(file)?)
+    }
+
+    fn file_system(&self, file: &File) -> io::Result<String> {
+        Ok(file_system_name(&rustix::fs::fstatfs(file)?))
+    }
+
+    fn may_replace(&self, path: &Path) -> io::Result<()> {
+        Ok(accessat(CWD, path, DELETE_OK, AtFlags::SYMLINK_NOFOLLOW)?)
+    }
+
+    fn read(&self, file: &mut File) -> io::Result<Vec<u8>> {
+        read_all(file)
+    }
+
+    fn empty(&self, file: &mut File) -> io::Result<()> {
+        file.set_len(0)?;
+        file.rewind()
+    }
+
+    fn write(&self, file: &mut File, bytes: &[u8]) -> io::Result<()> {
+        file.write_all(bytes)
+    }
+
+    fn copy_metadata(&self, from: &File, to: &File) -> io::Result<()> {
+        copy_metadata_fcopyfile(from, to)
+    }
+
+    fn set_modified_now(&self, file: &File) -> io::Result<()> {
+        file.set_modified(SystemTime::now())
+    }
+
+    fn fsync(&self, file: &File) -> io::Result<()> {
+        Ok(rustix::io::retry_on_intr(|| rustix::fs::fsync(file))?)
+    }
+
+    fn full_flush(&self, file: &File) -> io::Result<()> {
+        file.sync_all()
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        fs::rename(from, to)
+    }
+
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        fs::remove_file(path)
+    }
+}
+
+pub(crate) fn file_system_name(volume: &StatFs) -> String {
+    volume
+        .f_fstypename
+        .iter()
+        .take_while(|&&c| c != 0)
+        .map(|&c| char::from(c as u8))
+        .collect()
+}
+
+#[must_use = "a batch that is not flushed puts nothing in place"]
+pub struct SaveBatch<'a, D: Disk> {
+    disk: &'a D,
+    saves: Vec<ReadySave<'a, D>>,
+    unflushed: BTreeMap<i32, Unflushed>,
+}
+
+#[must_use = "a save that is not put in place is discarded"]
+pub struct ReadySave<'a, D: Disk> {
+    disk: &'a D,
+    path: PathBuf,
+    expected: DiskHash,
+    bytes: &'a [u8],
+    temp: Option<TempGuard<'a, D>>,
+    warnings: Vec<MetadataWarning>,
+}
+
+struct Unflushed {
+    device: i32,
+    path: PathBuf,
+    file: File,
+}
+
+impl<'a, D: Disk> SaveBatch<'a, D> {
+    pub fn new(disk: &'a D) -> SaveBatch<'a, D> {
+        SaveBatch {
+            disk,
+            saves: Vec::new(),
+            unflushed: BTreeMap::new(),
+        }
+    }
+
+    pub fn prepare(
+        &mut self,
+        path: &Path,
+        expected: DiskHash,
+        bytes: &'a [u8],
+    ) -> Result<(), SaveError> {
+        let disk = self.disk;
+        self.prepare_with(path, expected, bytes, |from, to| {
+            disk.copy_metadata(from, to)
+        })
+    }
+
+    pub(crate) fn prepare_with(
+        &mut self,
+        path: &Path,
+        expected: DiskHash,
+        bytes: &'a [u8],
+        copy_metadata: impl FnOnce(&File, &File) -> io::Result<()>,
+    ) -> Result<(), SaveError> {
+        let (save, unflushed) = prepare_save(self.disk, path, expected, bytes, copy_metadata)?;
+        self.saves.push(save);
+        if let Some(file) = unflushed {
+            self.unflushed.insert(file.device, file);
+        }
+        Ok(())
+    }
+
+    pub fn flush(self) -> Result<Vec<ReadySave<'a, D>>, SaveError> {
+        for file in self.unflushed.values() {
+            self.disk
+                .full_flush(&file.file)
+                .map_err(|e| io_save_err(&file.path, e))?;
+        }
+        Ok(self.saves)
+    }
+}
+
+impl<D: Disk> ReadySave<'_, D> {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn strategy(&self) -> SaveStrategy {
+        match self.temp {
+            Some(_) => SaveStrategy::Atomic,
+            None => SaveStrategy::InPlaceHardLink,
+        }
+    }
+
+    pub fn moved(&mut self, from: &Path, to: &Path) {
+        rebase(&mut self.path, from, to);
+        if let Some(temp) = &mut self.temp {
+            rebase(temp.path_mut(), from, to);
+        }
+    }
+
+    pub fn put_in_place(self) -> Result<SaveOutcome, SaveError> {
+        let (disk, path) = (self.disk, &self.path);
+        let (mut note, stat) = open_note(disk, path, D::open)?;
+        let replaced = self.temp.filter(|_| !has_other_links(&stat));
+        let Some(mut temp) = replaced else {
+            drop(note);
+            return write_in_place(disk, path, self.expected, self.bytes);
+        };
+        read_expected(disk, path, &mut note, self.expected)?;
+        disk.rename(temp.path(), path)
+            .map_err(|e| io_save_err(path, e))?;
+        temp.defuse();
+        Ok(SaveOutcome {
+            disk_hash: DiskHash::of_bytes(self.bytes),
+            strategy: SaveStrategy::Atomic,
+            warnings: self.warnings,
+        })
+    }
+}
+
+fn rebase(path: &mut PathBuf, from: &Path, to: &Path) {
+    if let Ok(rest) = path.strip_prefix(from) {
+        *path = to.iter().chain(rest).collect();
+    }
+}
+
+fn has_other_links(stat: &Stat) -> bool {
+    overwrite_strategy(u64::from(stat.st_nlink)) == SaveStrategy::InPlaceHardLink
+}
+
+fn open_note<D: Disk>(
+    disk: &D,
+    path: &Path,
+    open: impl FnOnce(&D, &Path) -> io::Result<File>,
+) -> Result<(File, Stat), SaveError> {
+    let file = open(disk, path).map_err(|e| map_open_save_error(path, e))?;
+    let stat = disk.stat(&file).map_err(|e| io_save_err(path, e))?;
+    let file_type = FileType::from_raw_mode(stat.st_mode as rustix::fs::RawMode);
+    require_regular(file_type).map_err(|kind| SaveError::NotRegularFile {
+        path: path.to_path_buf(),
+        kind,
+    })?;
+    if stat.st_nlink == 0 {
+        return Err(SaveError::NotFound {
+            path: path.to_path_buf(),
+        });
+    }
+    Ok((file, stat))
+}
+
+fn read_expected<D: Disk>(
+    disk: &D,
+    path: &Path,
+    note: &mut File,
+    expected: DiskHash,
+) -> Result<Vec<u8>, SaveError> {
+    let disk_bytes = disk.read(note).map_err(|e| io_save_err(path, e))?;
+    match verify_disk_hash(expected, &disk_bytes) {
+        GuardCheck::Match => Ok(disk_bytes),
+        GuardCheck::Mismatch { expected, actual } => {
+            Err(SaveError::Conflict(Box::new(SaveConflict {
+                path: path.to_path_buf(),
+                expected,
+                actual,
+                disk_bytes,
+            })))
+        }
+    }
+}
+
+fn prepare_save<'a, D, F>(
+    disk: &'a D,
+    path: &Path,
+    expected: DiskHash,
+    bytes: &'a [u8],
+    copy_metadata: F,
+) -> Result<(ReadySave<'a, D>, Option<Unflushed>), SaveError>
+where
+    D: Disk,
+    F: FnOnce(&File, &File) -> io::Result<()>,
+{
+    let parent = parent_dir(path)?;
+    let (mut note, stat) = open_note(disk, path, D::open)?;
+    read_expected(disk, path, &mut note, expected)?;
+    let mut save = ReadySave {
+        disk,
+        path: path.to_path_buf(),
+        expected,
+        bytes,
+        temp: None,
+        warnings: Vec::new(),
+    };
+    if has_other_links(&stat) {
+        return Ok((save, None));
+    }
+    disk.may_replace(path)
+        .map_err(|e| map_open_save_error(path, e))?;
+    let (mut file, temp) = create_temp_file(disk, parent).map_err(|e| io_save_err(path, e))?;
+    let temp_err = |e| io_save_err(temp.path(), e);
+    disk.write(&mut file, bytes).map_err(temp_err)?;
+    if let Err(source) = copy_metadata(&note, &file) {
+        save.warnings.push(MetadataWarning {
+            path: path.to_path_buf(),
+            source,
+        });
+    }
+    let _ = disk.set_modified_now(&file);
+    let shares_flush = disk
+        .file_system(&file)
+        .is_ok_and(|name| ONE_FULL_FLUSH_COVERS_EARLIER_FSYNCS.contains(&name.as_str()));
+    let unflushed = if shares_flush {
+        disk.fsync(&file).map_err(temp_err)?;
+        Some(Unflushed {
+            device: stat.st_dev,
+            path: temp.path().to_path_buf(),
+            file,
+        })
+    } else {
+        disk.full_flush(&file).map_err(temp_err)?;
+        None
+    };
+    save.temp = Some(temp);
+    Ok((save, unflushed))
+}
+
+fn write_in_place<D: Disk>(
+    disk: &D,
+    path: &Path,
+    expected: DiskHash,
+    bytes: &[u8],
+) -> Result<SaveOutcome, SaveError> {
+    let (mut note, _) = open_note(disk, path, D::open_for_update)?;
+    let old_text = read_expected(disk, path, &mut note, expected)?;
+    if let Err(source) = overwrite(disk, &mut note, bytes) {
+        return Err(match overwrite(disk, &mut note, &old_text) {
+            Ok(()) => io_save_err(path, source),
+            Err(restore) => SaveError::HalfWritten(Box::new(HalfWritten {
+                path: path.to_path_buf(),
+                source,
+                restore,
+                old_text,
+            })),
+        });
+    }
+    Ok(SaveOutcome {
+        disk_hash: DiskHash::of_bytes(bytes),
+        strategy: SaveStrategy::InPlaceHardLink,
+        warnings: Vec::new(),
+    })
+}
+
+fn overwrite<D: Disk>(disk: &D, note: &mut File, bytes: &[u8]) -> io::Result<()> {
+    disk.empty(note)?;
+    disk.write(note, bytes)?;
+    disk.full_flush(note)
+}

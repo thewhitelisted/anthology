@@ -1,20 +1,23 @@
+use std::ffi::OsStr;
 use std::fmt::{self, Write as _};
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 use rustix::fs::{FileType, fstat};
 use thiserror::Error;
 
+use crate::save_batch::{Disk, HostDisk, SaveBatch};
 use crate::watcher::disk::Volume;
 use crate::watcher::{OwnWrites, WatchError, Watcher, is_ignored, is_vault_relative};
 
 const READ_OPEN_FLAGS: i32 = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
 const CREATE_OPEN_FLAGS: i32 = libc::O_NOFOLLOW | libc::O_CLOEXEC;
 const TEMP_ATTEMPTS: usize = 16;
+const TEMP_PREFIX: &str = ".strata-tmp-";
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct DiskHash([u8; 32]);
@@ -129,6 +132,14 @@ pub struct SaveConflict {
     pub disk_bytes: Vec<u8>,
 }
 
+#[derive(Debug)]
+pub struct HalfWritten {
+    pub path: PathBuf,
+    pub source: io::Error,
+    pub restore: io::Error,
+    pub old_text: Vec<u8>,
+}
+
 #[derive(Debug, Error)]
 pub enum SaveError {
     #[error(
@@ -148,6 +159,13 @@ pub enum SaveError {
     NoParentDir { path: PathBuf },
     #[error("{path}: {source}")]
     Io { path: PathBuf, source: io::Error },
+    #[error(
+        "{} could not be written ({}), and its old text could not be put back ({})",
+        .0.path.display(),
+        .0.source,
+        .0.restore
+    )]
+    HalfWritten(Box<HalfWritten>),
     #[error("watcher echo suppression failed for {path}: {source}")]
     Watcher {
         path: PathBuf,
@@ -155,7 +173,7 @@ pub enum SaveError {
     },
 }
 
-fn require_regular(file_type: FileType) -> Result<(), NonRegularKind> {
+pub(crate) fn require_regular(file_type: FileType) -> Result<(), NonRegularKind> {
     match file_type {
         FileType::RegularFile => Ok(()),
         FileType::Directory => Err(NonRegularKind::Directory),
@@ -164,7 +182,7 @@ fn require_regular(file_type: FileType) -> Result<(), NonRegularKind> {
     }
 }
 
-fn parent_dir(path: &Path) -> Result<&Path, SaveError> {
+pub(crate) fn parent_dir(path: &Path) -> Result<&Path, SaveError> {
     match path.parent() {
         None => Err(SaveError::NoParentDir {
             path: path.to_path_buf(),
@@ -174,18 +192,26 @@ fn parent_dir(path: &Path) -> Result<&Path, SaveError> {
     }
 }
 
-fn open_read_nofollow(path: &Path) -> Result<File, io::Error> {
+pub(crate) fn open_read_nofollow(path: &Path) -> Result<File, io::Error> {
     OpenOptions::new()
         .read(true)
         .custom_flags(READ_OPEN_FLAGS)
         .open(path)
 }
 
-fn open_rw_nofollow(path: &Path) -> Result<File, io::Error> {
+pub(crate) fn open_rw_nofollow(path: &Path) -> Result<File, io::Error> {
     OpenOptions::new()
         .read(true)
         .write(true)
         .custom_flags(READ_OPEN_FLAGS)
+        .open(path)
+}
+
+pub(crate) fn open_create_new(path: &Path) -> Result<File, io::Error> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(CREATE_OPEN_FLAGS)
         .open(path)
 }
 
@@ -202,7 +228,7 @@ fn map_open_read_error(path: &Path, source: io::Error) -> ReadError {
     }
 }
 
-fn map_open_save_error(path: &Path, source: io::Error) -> SaveError {
+pub(crate) fn map_open_save_error(path: &Path, source: io::Error) -> SaveError {
     match source.raw_os_error() {
         Some(libc::ENOENT) => SaveError::NotFound {
             path: path.to_path_buf(),
@@ -232,14 +258,14 @@ fn io_read_err(path: &Path, source: io::Error) -> ReadError {
     }
 }
 
-fn io_save_err(path: &Path, source: io::Error) -> SaveError {
+pub(crate) fn io_save_err(path: &Path, source: io::Error) -> SaveError {
     SaveError::Io {
         path: path.to_path_buf(),
         source,
     }
 }
 
-fn read_all(file: &mut File) -> Result<Vec<u8>, io::Error> {
+pub(crate) fn read_all(file: &mut File) -> Result<Vec<u8>, io::Error> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     Ok(bytes)
@@ -263,63 +289,94 @@ pub fn read_guarded(path: &Path) -> Result<GuardedRead, ReadError> {
 }
 
 fn temp_file_name(random: [u8; 16]) -> String {
-    let mut name = String::with_capacity(".strata-tmp-".len() + 32);
-    name.push_str(".strata-tmp-");
+    let mut name = String::with_capacity(TEMP_PREFIX.len() + 32);
+    name.push_str(TEMP_PREFIX);
     for byte in random {
         let _ = write!(&mut name, "{byte:02x}");
     }
     name
 }
 
+pub fn is_temp_file_name(name: &OsStr) -> bool {
+    name.as_bytes()
+        .strip_prefix(TEMP_PREFIX.as_bytes())
+        .is_some_and(|random| {
+            random.len() == 32
+                && random
+                    .iter()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
 #[derive(Debug)]
-struct TempGuard {
+pub(crate) struct TempGuard<'a, D: Disk = HostDisk> {
+    disk: &'a D,
     path: PathBuf,
     armed: bool,
 }
 
-impl TempGuard {
-    fn new(path: PathBuf) -> TempGuard {
-        TempGuard { path, armed: true }
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-
-    fn defuse(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for TempGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            let _ = fs::remove_file(&self.path);
+impl TempGuard<'static> {
+    fn new(path: PathBuf) -> TempGuard<'static> {
+        TempGuard {
+            disk: &HostDisk,
+            path,
+            armed: true,
         }
     }
 }
 
-fn create_temp_file(dir: &Path) -> Result<(File, TempGuard), io::Error> {
-    create_temp_file_with(dir, |buf| {
+impl<D: Disk> TempGuard<'_, D> {
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub(crate) fn path_mut(&mut self) -> &mut PathBuf {
+        &mut self.path
+    }
+
+    pub(crate) fn defuse(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl<D: Disk> Drop for TempGuard<'_, D> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = self.disk.remove(&self.path);
+        }
+    }
+}
+
+pub(crate) fn create_temp_file<'a, D: Disk>(
+    disk: &'a D,
+    dir: &Path,
+) -> Result<(File, TempGuard<'a, D>), io::Error> {
+    create_temp_file_with(disk, dir, |buf| {
         getrandom::fill(buf).map_err(|e| io::Error::other(e.to_string()))
     })
 }
 
-fn create_temp_file_with<F>(dir: &Path, mut fill: F) -> Result<(File, TempGuard), io::Error>
+fn create_temp_file_with<'a, D: Disk, F>(
+    disk: &'a D,
+    dir: &Path,
+    mut fill: F,
+) -> Result<(File, TempGuard<'a, D>), io::Error>
 where
     F: FnMut(&mut [u8; 16]) -> io::Result<()>,
 {
     for _ in 0..TEMP_ATTEMPTS {
         let mut random = [0u8; 16];
         fill(&mut random)?;
-        let candidate = dir.join(temp_file_name(random));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .custom_flags(CREATE_OPEN_FLAGS)
-            .open(&candidate)
-        {
-            Ok(file) => return Ok((file, TempGuard::new(candidate))),
+        let path = dir.join(temp_file_name(random));
+        match disk.create_new(&path) {
+            Ok(file) => {
+                let guard = TempGuard {
+                    disk,
+                    path,
+                    armed: true,
+                };
+                return Ok((file, guard));
+            }
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(err),
         }
@@ -331,7 +388,7 @@ where
 }
 
 #[allow(unsafe_code)]
-fn copy_metadata_fcopyfile(src: &File, dst: &File) -> io::Result<()> {
+pub(crate) fn copy_metadata_fcopyfile(src: &File, dst: &File) -> io::Result<()> {
     let rc = {
         // SAFETY: Both `src` and `dst` are borrowed open `std::fs::File` handles that remain valid for the entire `fcopyfile` call, and a null `copyfile_state_t` is explicitly permitted by `fcopyfile(3)`.
         unsafe {
@@ -367,124 +424,27 @@ pub fn save_guarded_with<F>(
 where
     F: FnOnce(&File, &File) -> io::Result<()>,
 {
-    let parent = parent_dir(path)?;
-    let src_file = open_read_nofollow(path).map_err(|e| map_open_save_error(path, e))?;
-    let stat = fstat(&src_file).map_err(|e| io_save_err(path, e.into()))?;
-    let file_type = FileType::from_raw_mode(stat.st_mode as rustix::fs::RawMode);
-    require_regular(file_type).map_err(|kind| SaveError::NotRegularFile {
-        path: path.to_path_buf(),
-        kind,
-    })?;
-    let link_count = u64::from(stat.st_nlink);
-    if link_count == 0 {
-        return Err(SaveError::NotFound {
-            path: path.to_path_buf(),
-        });
-    }
-    match overwrite_strategy(link_count) {
-        SaveStrategy::InPlaceHardLink => {
-            drop(src_file);
-            save_in_place_hard_link(path, expected, bytes)
-        }
-        SaveStrategy::Atomic | SaveStrategy::CreateNew => {
-            save_atomic(path, parent, src_file, expected, bytes, copy_metadata)
-        }
-    }
-}
-
-fn save_atomic<F>(
-    path: &Path,
-    parent: &Path,
-    mut src_file: File,
-    expected: DiskHash,
-    bytes: &[u8],
-    copy_metadata: F,
-) -> Result<SaveOutcome, SaveError>
-where
-    F: FnOnce(&File, &File) -> io::Result<()>,
-{
-    let disk_bytes = read_all(&mut src_file).map_err(|e| io_save_err(path, e))?;
-    if let GuardCheck::Mismatch { expected, actual } = verify_disk_hash(expected, &disk_bytes) {
-        return Err(SaveError::Conflict(Box::new(SaveConflict {
-            path: path.to_path_buf(),
-            expected,
-            actual,
-            disk_bytes,
-        })));
-    }
-    let (mut tmp_file, mut guard) = create_temp_file(parent).map_err(|e| io_save_err(path, e))?;
-    tmp_file
-        .write_all(bytes)
-        .map_err(|e| io_save_err(guard.path(), e))?;
-    let mut warnings = Vec::new();
-    if let Err(source) = copy_metadata(&src_file, &tmp_file) {
-        warnings.push(MetadataWarning {
-            path: path.to_path_buf(),
-            source,
-        });
-    }
-    let _ = tmp_file.set_modified(SystemTime::now());
-    tmp_file
-        .sync_all()
-        .map_err(|e| io_save_err(guard.path(), e))?;
-    drop(tmp_file);
-    drop(src_file);
-    fs::rename(guard.path(), path).map_err(|e| io_save_err(path, e))?;
-    guard.defuse();
-    Ok(SaveOutcome {
-        disk_hash: DiskHash::of_bytes(bytes),
-        strategy: SaveStrategy::Atomic,
-        warnings,
-    })
-}
-
-fn save_in_place_hard_link(
-    path: &Path,
-    expected: DiskHash,
-    bytes: &[u8],
-) -> Result<SaveOutcome, SaveError> {
-    let mut rw_file = open_rw_nofollow(path).map_err(|e| map_open_save_error(path, e))?;
-    let stat = fstat(&rw_file).map_err(|e| io_save_err(path, e.into()))?;
-    let file_type = FileType::from_raw_mode(stat.st_mode as rustix::fs::RawMode);
-    require_regular(file_type).map_err(|kind| SaveError::NotRegularFile {
-        path: path.to_path_buf(),
-        kind,
-    })?;
-    if stat.st_nlink == 0 {
-        return Err(SaveError::NotFound {
-            path: path.to_path_buf(),
-        });
-    }
-    let disk_bytes = read_all(&mut rw_file).map_err(|e| io_save_err(path, e))?;
-    if let GuardCheck::Mismatch { expected, actual } = verify_disk_hash(expected, &disk_bytes) {
-        return Err(SaveError::Conflict(Box::new(SaveConflict {
-            path: path.to_path_buf(),
-            expected,
-            actual,
-            disk_bytes,
-        })));
-    }
-    rw_file.set_len(0).map_err(|e| io_save_err(path, e))?;
-    rw_file
-        .seek(SeekFrom::Start(0))
-        .map_err(|e| io_save_err(path, e))?;
-    rw_file.write_all(bytes).map_err(|e| io_save_err(path, e))?;
-    rw_file.sync_all().map_err(|e| io_save_err(path, e))?;
-    Ok(SaveOutcome {
-        disk_hash: DiskHash::of_bytes(bytes),
-        strategy: SaveStrategy::InPlaceHardLink,
-        warnings: Vec::new(),
+    let mut batch = SaveBatch::new(&HostDisk);
+    batch.prepare_with(path, expected, bytes, copy_metadata)?;
+    let save = batch
+        .flush()?
+        .pop()
+        .expect("a batch with one prepared note has one save");
+    save.put_in_place().map_err(|error| match error {
+        SaveError::NotRegularFile {
+            path,
+            kind: NonRegularKind::Directory,
+        } => SaveError::Io {
+            path,
+            source: io::Error::from_raw_os_error(libc::EISDIR),
+        },
+        other => other,
     })
 }
 
 pub fn save_new(path: &Path, bytes: &[u8]) -> Result<SaveOutcome, SaveError> {
     let _ = parent_dir(path)?;
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .custom_flags(CREATE_OPEN_FLAGS)
-        .open(path)
-        .map_err(|e| map_open_save_error(path, e))?;
+    let mut file = open_create_new(path).map_err(|e| map_open_save_error(path, e))?;
     let mut guard = TempGuard::new(path.to_path_buf());
     file.write_all(bytes).map_err(|e| io_save_err(path, e))?;
     file.sync_all().map_err(|e| io_save_err(path, e))?;
@@ -566,6 +526,8 @@ pub fn save_new_in_vault(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
@@ -665,7 +627,7 @@ mod tests {
         fs::write(dir.path().join(temp_file_name(colliding)), b"occupied").expect("seed collision");
 
         let mut attempts = 0usize;
-        let (file, guard) = create_temp_file_with(dir.path(), |buf| {
+        let (file, guard) = create_temp_file_with(&HostDisk, dir.path(), |buf| {
             attempts += 1;
             *buf = if attempts == 1 { colliding } else { fresh };
             Ok(())
@@ -683,7 +645,7 @@ mod tests {
 
         let missing_dir = dir.path().join("does-not-exist");
         let mut missing_attempts = 0usize;
-        let err = create_temp_file_with(&missing_dir, |buf| {
+        let err = create_temp_file_with(&HostDisk, &missing_dir, |buf| {
             missing_attempts += 1;
             *buf = fresh;
             Ok(())
@@ -693,7 +655,7 @@ mod tests {
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
 
         let mut exhaust_attempts = 0usize;
-        let exhaust = create_temp_file_with(dir.path(), |buf| {
+        let exhaust = create_temp_file_with(&HostDisk, dir.path(), |buf| {
             exhaust_attempts += 1;
             *buf = colliding;
             Ok(())

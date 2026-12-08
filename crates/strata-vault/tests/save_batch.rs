@@ -1,0 +1,1130 @@
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
+use std::fs::{self, File, Permissions};
+use std::io::{self, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use strata_vault::disk_guard::{
+    DiskHash, NonRegularKind, SaveError, SaveOutcome, SaveStrategy, is_temp_file_name,
+    save_guarded, save_guarded_with,
+};
+use strata_vault::exclusive_move::move_without_overwriting;
+use strata_vault::save_batch::{Disk, HostDisk, ReadySave, SaveBatch};
+
+#[path = "support/image.rs"]
+mod image;
+#[path = "support/scripted_disk.rs"]
+mod scripted_disk;
+
+use image::Image;
+use scripted_disk::{Call, ScriptedDisk};
+
+const ERRORS: [i32; 5] = [
+    libc::ENOSPC,
+    libc::EACCES,
+    libc::EIO,
+    libc::ENOENT,
+    libc::EEXIST,
+];
+const OTHER: &str = "what another app wrote, longer than both of our texts together";
+
+type Placed = Result<SaveOutcome, SaveError>;
+
+fn scratch() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix("strata-batch-")
+        .tempdir()
+        .expect("temp dir")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Plain,
+    Linked,
+}
+
+#[derive(Debug, Clone)]
+struct Note {
+    kind: Kind,
+    path: PathBuf,
+    old: String,
+    new: String,
+}
+
+fn every_batch_of(len: usize) -> Vec<Vec<Kind>> {
+    let mut batches = vec![Vec::new()];
+    for _ in 0..len {
+        batches = batches
+            .iter()
+            .flat_map(|batch: &Vec<Kind>| {
+                [Kind::Plain, Kind::Linked].map(|kind| [batch.as_slice(), &[kind]].concat())
+            })
+            .collect();
+    }
+    batches
+}
+
+fn seed(dir: &Path, kinds: &[Kind]) -> Vec<Note> {
+    kinds
+        .iter()
+        .enumerate()
+        .map(|(number, &kind)| {
+            let path = dir.join(format!("{number}.md"));
+            let old = format!("old text of {number}");
+            fs::write(&path, &old).expect("seed");
+            if kind == Kind::Linked {
+                fs::hard_link(&path, other_link(&path)).expect("link");
+            }
+            Note {
+                kind,
+                path,
+                old,
+                new: format!("the new and longer text of {number}"),
+            }
+        })
+        .collect()
+}
+
+fn other_link(path: &Path) -> PathBuf {
+    path.with_extension("link")
+}
+
+fn names(dir: &Path) -> BTreeSet<PathBuf> {
+    fs::read_dir(dir)
+        .expect("list")
+        .map(|entry| entry.expect("entry").path())
+        .collect()
+}
+
+fn leftovers(dir: &Path) -> BTreeSet<PathBuf> {
+    names(dir)
+        .into_iter()
+        .filter(|path| {
+            let name = path.file_name().expect("name");
+            name.to_string_lossy().contains("strata-tmp")
+        })
+        .collect()
+}
+
+fn texts(dir: &Path) -> BTreeSet<String> {
+    names(dir)
+        .iter()
+        .filter(|path| path.is_file())
+        .map(|path| fs::read_to_string(path).expect("text"))
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterFailedPrepare {
+    GiveUp,
+    KeepTheOthers,
+}
+
+fn run<D: Disk>(disk: &D, notes: &[Note], policy: AfterFailedPrepare) -> Vec<Option<Placed>> {
+    let mut results: Vec<Option<Placed>> = notes.iter().map(|_| None).collect();
+    let mut batch = SaveBatch::new(disk);
+    let mut prepared = Vec::new();
+    for (number, note) in notes.iter().enumerate() {
+        let expected = DiskHash::of_bytes(note.old.as_bytes());
+        match batch.prepare(&note.path, expected, note.new.as_bytes()) {
+            Ok(()) => prepared.push(number),
+            Err(error) => {
+                results[number] = Some(Err(error));
+                if policy == AfterFailedPrepare::GiveUp {
+                    return results;
+                }
+            }
+        }
+    }
+    if let Ok(saves) = batch.flush() {
+        assert_eq!(saves.len(), prepared.len());
+        for (number, save) in prepared.into_iter().zip(saves) {
+            assert_eq!(save.path(), notes[number].path);
+            results[number] = Some(save.put_in_place());
+        }
+    }
+    results
+}
+
+fn trace(kinds: &[Kind]) -> Vec<Call> {
+    let dir = scratch();
+    let notes = seed(dir.path(), kinds);
+    let disk = ScriptedDisk::new(|_, _| Ok(()));
+    let results = run(&disk, &notes, AfterFailedPrepare::GiveUp);
+    for (note, result) in notes.iter().zip(&results) {
+        let outcome = result.as_ref().expect("placed").as_ref().expect("saved");
+        let strategy = match note.kind {
+            Kind::Plain => SaveStrategy::Atomic,
+            Kind::Linked => SaveStrategy::InPlaceHardLink,
+        };
+        assert_eq!(outcome.strategy, strategy);
+        assert_eq!(outcome.disk_hash, DiskHash::of_bytes(note.new.as_bytes()));
+        assert!(outcome.warnings.is_empty());
+        assert_eq!(fs::read_to_string(&note.path).expect("note"), note.new);
+    }
+    assert_eq!(leftovers(dir.path()), BTreeSet::new());
+    disk.into_calls()
+}
+
+fn check_after_faults(
+    notes: &[Note],
+    results: &[Option<Placed>],
+    failed_removals: &BTreeSet<PathBuf>,
+    case: &str,
+) {
+    for (note, result) in notes.iter().zip(results) {
+        let text = fs::read_to_string(&note.path).expect("note");
+        match result {
+            Some(Ok(outcome)) => {
+                assert_eq!(text, note.new, "{case}");
+                assert_eq!(outcome.disk_hash, DiskHash::of_bytes(text.as_bytes()));
+            }
+            Some(Err(SaveError::HalfWritten(half))) => {
+                assert_eq!(note.kind, Kind::Linked, "{case}");
+                assert_eq!(half.old_text, note.old.as_bytes(), "{case}");
+                assert_eq!(half.path, note.path, "{case}");
+            }
+            Some(Err(_)) | None => assert_eq!(text, note.old, "{case}"),
+        }
+        if note.kind == Kind::Linked {
+            let other = fs::read_to_string(other_link(&note.path)).expect("link");
+            assert_eq!(other, text, "{case}");
+        }
+    }
+    let dir = notes.first().and_then(|note| note.path.parent());
+    if let Some(dir) = dir {
+        assert_eq!(&leftovers(dir), failed_removals, "{case}");
+    }
+}
+
+fn run_with_faults(
+    kinds: &[Kind],
+    policy: AfterFailedPrepare,
+    errno: i32,
+    fails: impl Fn(usize) -> bool,
+    case: &str,
+) -> (Vec<Option<Placed>>, Vec<Call>) {
+    let dir = scratch();
+    let notes = seed(dir.path(), kinds);
+    let failed_removals = RefCell::new(BTreeSet::new());
+    let disk = ScriptedDisk::new(|number, call| {
+        if !fails(number) {
+            return Ok(());
+        }
+        if let Call::Remove(path) = call {
+            failed_removals.borrow_mut().insert(path.clone());
+        }
+        Err(io::Error::from_raw_os_error(errno))
+    });
+    let results = run(&disk, &notes, policy);
+    let calls = disk.into_calls();
+    check_after_faults(&notes, &results, &failed_removals.borrow(), case);
+    (results, calls)
+}
+
+#[test]
+fn each_disk_call_failing_in_turn_leaves_the_old_or_the_new_text_and_no_temporary_file() {
+    let mut runs = 0;
+    for len in 0..=3 {
+        for kinds in every_batch_of(len) {
+            let calls = trace(&kinds);
+            for (number, call) in calls.iter().enumerate() {
+                for errno in ERRORS {
+                    for policy in [
+                        AfterFailedPrepare::GiveUp,
+                        AfterFailedPrepare::KeepTheOthers,
+                    ] {
+                        let case = format!("{kinds:?} {policy:?}: {number} {call:?} fails {errno}");
+                        let (results, _) =
+                            run_with_faults(&kinds, policy, errno, |n| n == number, &case);
+                        runs += 1;
+                        let saved = results.iter().filter(|r| matches!(r, Some(Ok(_)))).count();
+                        let harmless = match call {
+                            Call::CopyMetadata | Call::SetModified | Call::FileSystem => true,
+                            Call::CreateNew(_) => errno == libc::EEXIST,
+                            _ => false,
+                        };
+                        let batch_flush = *call == Call::FullFlush
+                            && calls[..number].contains(&Call::Fsync)
+                            && !calls[..number].contains(&Call::FullFlush)
+                            && !calls[..number].contains(&Call::Empty);
+                        match (harmless, batch_flush, policy) {
+                            (true, _, _) => assert_eq!(saved, len, "{case}"),
+                            (_, true, _) => assert_eq!(saved, 0, "{case}"),
+                            (_, _, AfterFailedPrepare::KeepTheOthers) => {
+                                assert_eq!(saved, len - 1, "{case}");
+                            }
+                            (_, _, AfterFailedPrepare::GiveUp) => assert!(saved < len, "{case}"),
+                        }
+                        let half = results
+                            .iter()
+                            .any(|r| matches!(r, Some(Err(SaveError::HalfWritten(_)))));
+                        assert!(!half, "{case}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(runs > 3000, "{runs}");
+}
+
+#[test]
+fn a_second_failure_leaves_at_most_the_temporary_file_that_could_not_be_deleted() {
+    let (mut kept_files, mut half_written) = (0, 0);
+    for len in 1..=2 {
+        for kinds in every_batch_of(len) {
+            for first in 0..trace(&kinds).len() {
+                let policy = AfterFailedPrepare::KeepTheOthers;
+                let (_, calls) =
+                    run_with_faults(&kinds, policy, libc::EIO, |n| n == first, "first");
+                for second in first + 1..calls.len() {
+                    let case = format!("{kinds:?}: {first} and {second} fail of {calls:?}");
+                    let (results, calls) = run_with_faults(
+                        &kinds,
+                        policy,
+                        libc::EIO,
+                        |n| n == first || n == second,
+                        &case,
+                    );
+                    kept_files += usize::from(matches!(calls[second], Call::Remove(_)));
+                    half_written += results
+                        .iter()
+                        .filter(|r| matches!(r, Some(Err(SaveError::HalfWritten(_)))))
+                        .count();
+                }
+                let case = format!("{kinds:?}: everything fails from {first}");
+                run_with_faults(&kinds, policy, libc::EIO, |n| n >= first, &case);
+            }
+        }
+    }
+    assert!(kept_files > 0 && half_written > 0);
+}
+
+#[test]
+fn a_failed_call_is_reported_with_its_path_and_reason() {
+    let dir = scratch();
+    let notes = seed(dir.path(), &[Kind::Plain]);
+    let path = &notes[0].path;
+    let fail = |wanted: fn(&Call) -> bool| {
+        let disk = ScriptedDisk::new(move |_, call| {
+            if wanted(call) {
+                Err(io::Error::from_raw_os_error(libc::ENOSPC))
+            } else {
+                Ok(())
+            }
+        });
+        let expected = DiskHash::of_bytes(notes[0].old.as_bytes());
+        let mut batch = SaveBatch::new(&disk);
+        batch.prepare(path, expected, notes[0].new.as_bytes())?;
+        let saves = batch.flush()?;
+        assert_eq!(saves.len(), 1);
+        saves.into_iter().try_for_each(|save| {
+            save.put_in_place()?;
+            Ok(())
+        })
+    };
+    let reported = |result: Result<(), SaveError>| match result {
+        Err(SaveError::Io { path, source }) => (path, source.raw_os_error()),
+        other => panic!("{other:?}"),
+    };
+    let full = Some(libc::ENOSPC);
+    let is_temp = |path: &Path| is_temp_file_name(path.file_name().expect("name"));
+    assert_eq!(
+        reported(fail(|call| matches!(call, Call::CreateNew(_)))),
+        (path.clone(), full)
+    );
+    assert_eq!(
+        reported(fail(|call| matches!(call, Call::Rename(..)))),
+        (path.clone(), full)
+    );
+    for wanted in [
+        (|call| *call == Call::Write) as fn(&Call) -> bool,
+        |call| *call == Call::Fsync,
+        |call| *call == Call::FullFlush,
+    ] {
+        let (temp, errno) = reported(fail(wanted));
+        assert!(is_temp(&temp) && errno == full, "{temp:?} {errno:?}");
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Meddling {
+    Edit,
+    SafeSave,
+    Delete,
+    Rename,
+    RenameAndReplace,
+    Symlink,
+    Folder,
+}
+
+const MEDDLING: [Meddling; 7] = [
+    Meddling::Edit,
+    Meddling::SafeSave,
+    Meddling::Delete,
+    Meddling::Rename,
+    Meddling::RenameAndReplace,
+    Meddling::Symlink,
+    Meddling::Folder,
+];
+
+fn meddle(path: &Path, meddling: Meddling) {
+    let aside = path.with_extension("aside");
+    match meddling {
+        Meddling::Edit => fs::write(path, OTHER).expect("edit"),
+        Meddling::SafeSave => {
+            let theirs = path.with_extension("theirs");
+            fs::write(&theirs, OTHER).expect("their temporary file");
+            fs::rename(&theirs, path).expect("safe save");
+        }
+        Meddling::Delete => fs::remove_file(path).expect("delete"),
+        Meddling::Rename => fs::rename(path, aside).expect("rename"),
+        Meddling::RenameAndReplace => {
+            fs::rename(path, aside).expect("rename");
+            fs::write(path, OTHER).expect("new file");
+        }
+        Meddling::Symlink => {
+            fs::remove_file(path).expect("delete");
+            symlink("elsewhere.md", path).expect("symlink");
+        }
+        Meddling::Folder => {
+            fs::remove_file(path).expect("delete");
+            fs::create_dir(path).expect("folder");
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Window {
+    opened: usize,
+    read: usize,
+    done: usize,
+}
+
+fn final_check(calls: &[Call], note: &Note) -> Window {
+    let is_note = |path: &Path| path.file_name() == note.path.file_name();
+    let opened = calls
+        .iter()
+        .rposition(|call| match call {
+            Call::Open(path) => note.kind == Kind::Plain && is_note(path),
+            Call::OpenForUpdate(path) => is_note(path),
+            _ => false,
+        })
+        .expect("the note is opened");
+    let next = |wanted: fn(&Call) -> bool| {
+        opened + calls[opened..].iter().position(wanted).expect("a call")
+    };
+    Window {
+        opened,
+        read: next(|call| *call == Call::Read),
+        done: match note.kind {
+            Kind::Plain => next(is_rename),
+            Kind::Linked => next(|call| *call == Call::Write),
+        },
+    }
+}
+
+fn is_refused(placed: &Placed, meddling: Meddling) -> bool {
+    match (meddling, placed) {
+        (
+            Meddling::Edit | Meddling::SafeSave | Meddling::RenameAndReplace,
+            Err(SaveError::Conflict(conflict)),
+        ) => conflict.disk_bytes == OTHER.as_bytes(),
+        (Meddling::Delete | Meddling::Rename, Err(SaveError::NotFound { .. })) => true,
+        (Meddling::Symlink, Err(SaveError::NotRegularFile { kind, .. })) => {
+            *kind == NonRegularKind::Symlink
+        }
+        (Meddling::Folder, Err(SaveError::NotRegularFile { kind, .. })) => {
+            *kind == NonRegularKind::Directory
+        }
+        _ => false,
+    }
+}
+
+fn is_as_the_other_app_left_it(path: &Path, meddling: Meddling) -> bool {
+    match (meddling, fs::symlink_metadata(path)) {
+        (Meddling::Delete | Meddling::Rename, found) => found.is_err(),
+        (Meddling::Symlink, found) => found.expect("note").is_symlink(),
+        (Meddling::Folder, found) => found.expect("note").is_dir(),
+        (_, found) => {
+            found.expect("note").is_file() && fs::read(path).expect("note") == OTHER.as_bytes()
+        }
+    }
+}
+
+fn check_meddling(
+    kinds: &[Kind],
+    calls: &[Call],
+    victim: usize,
+    meddling: Meddling,
+    number: usize,
+) -> bool {
+    let dir = scratch();
+    let notes = seed(dir.path(), kinds);
+    let note = &notes[victim];
+    let disk = ScriptedDisk::new(|n, _| {
+        if n == number {
+            meddle(&note.path, meddling);
+        }
+        Ok(())
+    });
+    let results = one_batch(&disk, &notes);
+    let call = &calls[number];
+    let case = format!("{kinds:?}: {meddling:?} of {victim} before {number} {call:?}");
+
+    let window = final_check(calls, note);
+    let placed = &results[victim];
+    if number <= window.opened {
+        let unlinks = matches!(
+            meddling,
+            Meddling::SafeSave | Meddling::Symlink | Meddling::Folder
+        );
+        let seen_as_deleted =
+            unlinks && *call == Call::Stat && matches!(placed, Err(SaveError::NotFound { .. }));
+        assert!(
+            is_refused(placed, meddling) || seen_as_deleted,
+            "{case}: {placed:?}"
+        );
+        assert!(is_as_the_other_app_left_it(&note.path, meddling), "{case}");
+    }
+    if matches!(meddling, Meddling::Rename | Meddling::RenameAndReplace) {
+        let aside = fs::read_to_string(note.path.with_extension("aside"));
+        let aside = aside.expect("the file renamed by the other app");
+        assert!(aside == note.old || aside == note.new, "{case}: {aside}");
+    }
+    if meddling == Meddling::Folder {
+        assert!(note.path.is_dir(), "{case}");
+    }
+    for (other, result) in notes.iter().zip(&results) {
+        if other.path != note.path {
+            assert!(result.is_ok(), "{case}: {result:?}");
+            let text = fs::read_to_string(&other.path).expect("other note");
+            assert_eq!(text, other.new, "{case}");
+        }
+    }
+    assert_eq!(leftovers(dir.path()), BTreeSet::new(), "{case}");
+
+    let wrote_text = matches!(
+        meddling,
+        Meddling::Edit | Meddling::SafeSave | Meddling::RenameAndReplace
+    );
+    let lost = wrote_text && !texts(dir.path()).contains(OTHER);
+    if lost {
+        let gap_begins = match (note.kind, meddling) {
+            (_, Meddling::Edit) => window.read,
+            (Kind::Plain, Meddling::SafeSave) => window.opened + 1,
+            (Kind::Plain, _) => window.opened,
+            (Kind::Linked, _) => window.done,
+        };
+        assert!(number > gap_begins && number <= window.done, "{case}: lost");
+    }
+    lost
+}
+
+#[test]
+fn another_app_between_any_two_calls_loses_text_only_in_the_gap_that_cannot_be_closed() {
+    let mut lost = Vec::new();
+    for len in 1..=2 {
+        for kinds in every_batch_of(len) {
+            let calls = trace(&kinds);
+            for victim in 0..len {
+                for meddling in MEDDLING {
+                    for number in 0..calls.len() {
+                        let is_lost = check_meddling(&kinds, &calls, victim, meddling, number);
+                        if is_lost && len == 1 {
+                            lost.push((kinds[victim], meddling, calls[number] == Call::Read));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    use Kind::{Linked, Plain};
+    use Meddling::{Edit, RenameAndReplace, SafeSave};
+    let known_gap = [
+        (Plain, Edit, false),
+        (Plain, SafeSave, true),
+        (Plain, SafeSave, false),
+        (Plain, RenameAndReplace, false),
+        (Plain, RenameAndReplace, true),
+        (Plain, RenameAndReplace, false),
+        (Linked, Edit, false),
+        (Linked, Edit, false),
+    ];
+    assert_eq!(lost, known_gap);
+}
+
+#[test]
+fn a_note_that_is_already_different_is_refused_while_preparing_before_anything_is_written() {
+    let dir = scratch();
+    for note in seed(dir.path(), &[Kind::Plain, Kind::Linked]) {
+        let disk = ScriptedDisk::new(|_, _| Ok(()));
+        let mut batch = SaveBatch::new(&disk);
+        let stale = DiskHash::of_bytes(b"what the caller last saw");
+        let refused = batch.prepare(&note.path, stale, note.new.as_bytes());
+        assert!(
+            matches!(&refused, Err(SaveError::Conflict(conflict))
+                if conflict.expected == stale && conflict.disk_bytes == note.old.as_bytes()),
+            "{refused:?}"
+        );
+        assert!(batch.flush().expect("nothing to flush").is_empty());
+        let calls = disk.into_calls();
+        assert_eq!(calls, [Call::Open(note.path), Call::Stat, Call::Read]);
+    }
+}
+
+#[test]
+fn a_single_save_notices_what_another_app_did_after_its_first_look() {
+    for meddling in MEDDLING {
+        let dir = scratch();
+        let notes = seed(dir.path(), &[Kind::Plain]);
+        let note = &notes[0];
+        let expected = DiskHash::of_bytes(note.old.as_bytes());
+        let placed = save_guarded_with(&note.path, expected, note.new.as_bytes(), |_, _| {
+            meddle(&note.path, meddling);
+            Ok(())
+        });
+        let folder_in_the_way = meddling == Meddling::Folder
+            && matches!(&placed, Err(SaveError::Io { source, .. })
+                if source.raw_os_error() == Some(libc::EISDIR));
+        assert!(
+            is_refused(&placed, meddling) || folder_in_the_way,
+            "{meddling:?}: {placed:?}"
+        );
+        assert!(
+            is_as_the_other_app_left_it(&note.path, meddling),
+            "{meddling:?}"
+        );
+        assert_eq!(leftovers(dir.path()), BTreeSet::new());
+    }
+}
+
+fn chflags(flag: &str, path: &Path) {
+    let status = Command::new("/usr/bin/chflags")
+        .arg(flag)
+        .arg(path)
+        .status();
+    assert!(status.expect("chflags").success(), "{flag}");
+}
+
+fn chmod(change: &[&str], path: &Path) {
+    let status = Command::new("/bin/chmod").args(change).arg(path).status();
+    assert!(status.expect("chmod").success(), "{change:?}");
+}
+
+fn one_batch<D: Disk>(disk: &D, notes: &[Note]) -> Vec<Placed> {
+    run(disk, notes, AfterFailedPrepare::KeepTheOthers)
+        .into_iter()
+        .map(|result| result.expect("a result for every note"))
+        .collect()
+}
+
+#[test]
+fn a_note_that_may_not_be_replaced_is_refused_without_leaving_a_temporary_file() {
+    type Change = fn(&Path);
+    let protections: [(Change, Change, i32); 3] = [
+        (
+            |path| chflags("uchg", path),
+            |path| chflags("nouchg", path),
+            libc::EPERM,
+        ),
+        (
+            |path| chflags("uappnd", path),
+            |path| chflags("nouappnd", path),
+            libc::EPERM,
+        ),
+        (
+            |path| chmod(&["+a", "everyone deny delete"], path),
+            |path| chmod(&["-N"], path),
+            libc::EACCES,
+        ),
+    ];
+    for (protect, release, errno) in protections {
+        for after_flush in [false, true] {
+            let dir = scratch();
+            let notes = seed(dir.path(), &[Kind::Plain, Kind::Plain]);
+            let locked = &notes[0].path;
+            if !after_flush {
+                protect(locked);
+            }
+            let disk = ScriptedDisk::new(|_, call| {
+                if after_flush && *call == Call::FullFlush {
+                    protect(locked);
+                }
+                Ok(())
+            });
+            let results = one_batch(&disk, &notes);
+            let expected = DiskHash::of_bytes(notes[0].old.as_bytes());
+            let alone = save_guarded(locked, expected, notes[0].new.as_bytes());
+            let stale = save_guarded(locked, DiskHash::of_bytes(b"stale"), b"new");
+            release(locked);
+            for refused in [&results[0], &alone] {
+                assert!(
+                    matches!(refused, Err(SaveError::Io { path, source })
+                        if path == locked && source.raw_os_error() == Some(errno)),
+                    "{refused:?}"
+                );
+            }
+            assert!(matches!(stale, Err(SaveError::Conflict(_))), "{stale:?}");
+            assert_eq!(fs::read_to_string(locked).expect("note"), notes[0].old);
+            assert!(results[1].is_ok());
+            assert_eq!(leftovers(dir.path()), BTreeSet::new());
+        }
+    }
+}
+
+#[test]
+fn a_note_without_write_permission_is_replaced_and_keeps_its_permissions() {
+    let dir = scratch();
+    let notes = seed(dir.path(), &[Kind::Plain]);
+    let path = &notes[0].path;
+    fs::set_permissions(path, Permissions::from_mode(0o444)).expect("chmod");
+    chmod(&["+a", "everyone deny write"], path);
+    let results = one_batch(&HostDisk, &notes);
+    assert!(results[0].as_ref().is_ok_and(|o| o.warnings.is_empty()));
+    assert_eq!(fs::read_to_string(path).expect("note"), notes[0].new);
+    let mode = fs::metadata(path).expect("metadata").permissions().mode();
+    assert_eq!(mode & 0o777, 0o444);
+    let listing = Command::new("/bin/ls").arg("-le").arg(path).output();
+    let listing = String::from_utf8(listing.expect("ls").stdout).expect("text");
+    assert!(listing.contains("group:everyone deny write"), "{listing}");
+}
+
+#[test]
+fn metadata_that_cannot_be_copied_is_a_warning_for_that_note_only() {
+    let dir = scratch();
+    let notes = seed(dir.path(), &[Kind::Plain, Kind::Plain]);
+    let copies = Cell::new(0);
+    let disk = ScriptedDisk::new(|_, call| {
+        if *call == Call::CopyMetadata {
+            copies.set(copies.get() + 1);
+            if copies.get() == 2 {
+                return Err(io::Error::from_raw_os_error(libc::EPERM));
+            }
+        }
+        Ok(())
+    });
+    let warned: Vec<Vec<PathBuf>> = one_batch(&disk, &notes)
+        .into_iter()
+        .map(|result| result.expect("saved").warnings)
+        .map(|warnings| warnings.into_iter().map(|w| w.path).collect())
+        .collect();
+    assert_eq!(warned, [vec![], vec![notes[1].path.clone()]]);
+}
+
+fn positions(calls: &[Call], wanted: fn(&Call) -> bool) -> Vec<usize> {
+    let wanted = |(number, call)| wanted(call).then_some(number);
+    calls.iter().enumerate().filter_map(wanted).collect()
+}
+
+fn is_rename(call: &Call) -> bool {
+    matches!(call, Call::Rename(..))
+}
+
+#[test]
+fn one_full_flush_after_every_fsync_and_before_the_first_replacement() {
+    for len in 1..=3 {
+        let calls = trace(&vec![Kind::Plain; len]);
+        let fsyncs = positions(&calls, |call| *call == Call::Fsync);
+        let writes = positions(&calls, |call| {
+            matches!(call, Call::Write | Call::CopyMetadata | Call::SetModified)
+        });
+        let full = positions(&calls, |call| *call == Call::FullFlush);
+        let renames = positions(&calls, is_rename);
+        assert_eq!((fsyncs.len(), full.len(), renames.len()), (len, 1, len));
+        assert_eq!(writes.len(), 3 * len);
+        for (number, fsync) in fsyncs.iter().enumerate() {
+            assert!(writes[3 * number + 2] < *fsync, "{calls:?}");
+        }
+        assert!(fsyncs[len - 1] < full[0] && full[0] < renames[0]);
+    }
+    assert_eq!(trace(&[]), []);
+}
+
+#[test]
+fn a_hard_linked_note_is_written_with_its_own_full_flush_after_the_shared_one() {
+    let calls = trace(&[Kind::Linked, Kind::Plain, Kind::Linked]);
+    let full = positions(&calls, |call| *call == Call::FullFlush);
+    let emptied = positions(&calls, |call| *call == Call::Empty);
+    assert_eq!((full.len(), emptied.len()), (3, 2));
+    assert!(full[0] < emptied[0] && emptied[0] < full[1]);
+    assert!(full[1] < emptied[1] && emptied[1] < full[2]);
+}
+
+fn on_volume(image: &Image, name: &str) -> Vec<Note> {
+    let dir = image.mount.join(name);
+    fs::create_dir(&dir).expect("folder");
+    seed(&dir, &[Kind::Plain; 3])
+}
+
+#[test]
+fn each_volume_gets_the_flushes_that_apple_documents_for_it() {
+    let base = scratch();
+    let apfs = Image::attach(base.path(), "APFS", "apfs");
+    let exfat = Image::attach(base.path(), "ExFAT", "exfat");
+    let fat = Image::attach(base.path(), "MS-DOS", "fat");
+    for (image, fsyncs, full_flushes) in [(&apfs, 3, 1), (&exfat, 0, 3), (&fat, 3, 1)] {
+        let notes = on_volume(image, "flushes");
+        let disk = ScriptedDisk::new(|_, _| Ok(()));
+        assert!(one_batch(&disk, &notes).iter().all(Result::is_ok));
+        let calls = disk.into_calls();
+        let fsynced = positions(&calls, |call| *call == Call::Fsync);
+        let flushed = positions(&calls, |call| *call == Call::FullFlush);
+        let renamed = positions(&calls, is_rename);
+        assert_eq!((fsynced.len(), flushed.len()), (fsyncs, full_flushes));
+        assert!(flushed.iter().chain(&fsynced).all(|f| *f < renamed[0]));
+    }
+
+    let both = [
+        on_volume(&apfs, "both"),
+        seed(base.path(), &[Kind::Plain]),
+        on_volume(&apfs, "again"),
+    ]
+    .concat();
+    let disk = ScriptedDisk::new(|_, _| Ok(()));
+    assert!(one_batch(&disk, &both).iter().all(Result::is_ok));
+    let calls = disk.into_calls();
+    let flushed = positions(&calls, |call| *call == Call::FullFlush);
+    let fsynced = positions(&calls, |call| *call == Call::Fsync);
+    assert_eq!((fsynced.len(), flushed.len()), (7, 2));
+    assert!(fsynced[6] < flushed[0]);
+
+    for image in [&apfs, &exfat, &fat] {
+        let notes = on_volume(image, "real");
+        assert!(one_batch(&HostDisk, &notes).iter().all(Result::is_ok));
+        for note in &notes {
+            assert_eq!(fs::read_to_string(&note.path).expect("note"), note.new);
+        }
+        let dir = image.mount.join("real");
+        assert_eq!(leftovers(&dir), BTreeSet::new());
+        chflags("uchg", &notes[0].path);
+        let text = notes[0].new.as_bytes();
+        let locked = save_guarded(&notes[0].path, DiskHash::of_bytes(text), b"newer");
+        chflags("nouchg", &notes[0].path);
+        assert!(matches!(locked, Err(SaveError::Io { .. })), "{locked:?}");
+        assert_eq!(leftovers(&dir), BTreeSet::new());
+    }
+}
+
+#[test]
+fn an_unknown_volume_gets_a_full_flush_for_every_note() {
+    let dir = scratch();
+    let notes = seed(dir.path(), &[Kind::Plain; 2]);
+    let disk = ScriptedDisk::new(|_, call| match call {
+        Call::FileSystem => Err(io::Error::from_raw_os_error(libc::EIO)),
+        _ => Ok(()),
+    });
+    assert!(one_batch(&disk, &notes).iter().all(Result::is_ok));
+    let calls = disk.into_calls();
+    let full = positions(&calls, |call| *call == Call::FullFlush);
+    assert_eq!(full.len(), 2);
+    assert!(!calls.contains(&Call::Fsync));
+    assert!(full[1] < positions(&calls, is_rename)[0]);
+}
+
+#[test]
+fn both_flushes_reach_the_system() {
+    let (reader, _writer) = io::pipe().expect("pipe");
+    let pipe = File::from(OwnedFd::from(reader));
+    assert!(HostDisk.fsync(&pipe).is_err());
+    assert!(HostDisk.full_flush(&pipe).is_err());
+}
+
+fn fill(dir: &Path) -> PathBuf {
+    let path = dir.join("filler");
+    let mut filler = File::options()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .expect("filler");
+    let mut quiet_rounds = 0;
+    while quiet_rounds < 3 {
+        let before = filler.metadata().expect("filler").len();
+        for chunk in [1 << 20, 1 << 16, 1 << 12] {
+            let bytes = vec![7; chunk];
+            let full = loop {
+                if let Err(error) = filler.write_all(&bytes) {
+                    break error;
+                }
+            };
+            assert_eq!(full.raw_os_error(), Some(libc::ENOSPC));
+        }
+        let _ = filler.sync_all();
+        let grown = filler.metadata().expect("filler").len() - before;
+        quiet_rounds = if grown < 1 << 14 { quiet_rounds + 1 } else { 0 };
+    }
+    path
+}
+
+fn is_full(result: &Placed) -> bool {
+    matches!(result, Err(SaveError::Io { source, .. })
+        if source.raw_os_error() == Some(libc::ENOSPC))
+}
+
+#[test]
+fn on_a_full_disk_every_note_keeps_its_text_and_no_temporary_file_is_left() {
+    let base = scratch();
+    let image = Image::attach(base.path(), "APFS", "mnt");
+    let mut notes = seed(&image.mount, &[Kind::Plain, Kind::Linked, Kind::Plain]);
+    for note in &mut notes {
+        note.new = note.new.repeat(1 << 14);
+    }
+    let unchanged = |case: &str| {
+        for note in &notes {
+            let text = fs::read_to_string(&note.path).expect("note");
+            assert_eq!(text, note.old, "{case}");
+        }
+        assert_eq!(leftovers(&image.mount), BTreeSet::new(), "{case}");
+    };
+
+    let filler = fill(&image.mount);
+    let results = one_batch(&HostDisk, &notes);
+    assert!(results.iter().all(is_full), "{results:?}");
+    unchanged("full from the start");
+    for note in &notes {
+        let expected = DiskHash::of_bytes(note.old.as_bytes());
+        let alone = save_guarded(&note.path, expected, note.new.as_bytes());
+        assert!(is_full(&alone), "{alone:?}");
+    }
+    unchanged("one at a time");
+
+    fs::remove_file(&filler).expect("make room");
+    let expected: Vec<DiskHash> = notes
+        .iter()
+        .map(|note| DiskHash::of_bytes(note.old.as_bytes()))
+        .collect();
+    let mut batch = SaveBatch::new(&HostDisk);
+    batch
+        .prepare(&notes[0].path, expected[0], notes[0].new.as_bytes())
+        .expect("room for one");
+    fill(&image.mount);
+    match batch.prepare(&notes[2].path, expected[2], notes[2].new.as_bytes()) {
+        Err(error) => assert!(is_full(&Err(error))),
+        Ok(()) => panic!("the disk is full"),
+    }
+    drop(batch);
+    unchanged("full after the first note");
+
+    fs::remove_file(&filler).expect("make room");
+    let saves = ready(&HostDisk, &notes);
+    fill(&image.mount);
+    for (note, save) in notes.iter().zip(saves) {
+        let placed = save.put_in_place();
+        let text = fs::read_to_string(&note.path).expect("note");
+        match placed {
+            Ok(_) => assert_eq!(text, note.new),
+            Err(error) => assert!(is_full(&Err(error)) && text == note.old),
+        }
+    }
+    assert_eq!(leftovers(&image.mount), BTreeSet::new());
+}
+
+fn ready<'a, D: Disk>(disk: &'a D, notes: &'a [Note]) -> Vec<ReadySave<'a, D>> {
+    let mut batch = SaveBatch::new(disk);
+    for note in notes {
+        let expected = DiskHash::of_bytes(note.old.as_bytes());
+        batch
+            .prepare(&note.path, expected, note.new.as_bytes())
+            .expect("prepare");
+    }
+    batch.flush().expect("flush")
+}
+
+#[test]
+fn a_dropped_batch_or_save_removes_its_temporary_file_and_a_crash_leaves_a_recognisable_one() {
+    let dir = scratch();
+    let notes = seed(dir.path(), &[Kind::Plain, Kind::Linked, Kind::Plain]);
+    let before = names(dir.path());
+
+    let mut batch = SaveBatch::new(&HostDisk);
+    for note in &notes {
+        let expected = DiskHash::of_bytes(note.old.as_bytes());
+        batch
+            .prepare(&note.path, expected, note.new.as_bytes())
+            .expect("prepare");
+    }
+    assert_eq!(leftovers(dir.path()).len(), 2);
+    drop(batch);
+    assert_eq!(names(dir.path()), before);
+
+    drop(ready(&HostDisk, &notes));
+    assert_eq!(names(dir.path()), before);
+
+    std::mem::forget(ready(&HostDisk, &notes));
+    let after = names(dir.path());
+    let after_crash: Vec<&PathBuf> = after.difference(&before).collect();
+    assert_eq!(after_crash.len(), 2);
+    for path in after_crash {
+        assert!(is_temp_file_name(path.file_name().expect("name")));
+        let text = fs::read_to_string(path).expect("text");
+        assert!(notes.iter().any(|note| note.new == text));
+    }
+}
+
+#[test]
+fn only_the_names_of_temporary_files_are_recognised() {
+    let hex = "0123456789abcdef0123456789abcdef";
+    assert!(is_temp_file_name(format!(".strata-tmp-{hex}").as_ref()));
+    for name in [
+        String::new(),
+        ".strata-tmp-".to_owned(),
+        hex.to_owned(),
+        format!("strata-tmp-{hex}"),
+        format!(".strata-tmp-{hex}0"),
+        format!(".strata-tmp-{}", &hex[1..]),
+        format!(".strata-tmp-{}", hex.to_uppercase()),
+        format!(".strata-tmp-{}g", &hex[1..]),
+        format!(".strata-tmp-{hex}.md"),
+        format!("a.strata-tmp-{hex}"),
+    ] {
+        assert!(!is_temp_file_name(name.as_ref()), "{name}");
+    }
+}
+
+#[test]
+fn a_note_that_gets_a_second_link_after_it_was_prepared_is_written_in_place() {
+    let dir = scratch();
+    let notes = seed(dir.path(), &[Kind::Plain]);
+    let path = &notes[0].path;
+    let inode = fs::metadata(path).expect("metadata").ino();
+    let saves = ready(&HostDisk, &notes);
+    assert_eq!(saves[0].strategy(), SaveStrategy::Atomic);
+    fs::hard_link(path, other_link(path)).expect("link");
+    for save in saves {
+        let outcome = save.put_in_place().expect("saved");
+        assert_eq!(outcome.strategy, SaveStrategy::InPlaceHardLink);
+    }
+    for link in [path, &other_link(path)] {
+        assert_eq!(fs::read_to_string(link).expect("note"), notes[0].new);
+        assert_eq!(fs::metadata(link).expect("metadata").ino(), inode);
+    }
+    assert_eq!(leftovers(dir.path()), BTreeSet::new());
+}
+
+#[test]
+fn a_hard_linked_note_says_so_before_it_is_written() {
+    let dir = scratch();
+    let notes = seed(dir.path(), &[Kind::Linked, Kind::Plain]);
+    let strategies: Vec<SaveStrategy> = ready(&HostDisk, &notes)
+        .iter()
+        .map(ReadySave::strategy)
+        .collect();
+    assert_eq!(
+        strategies,
+        [SaveStrategy::InPlaceHardLink, SaveStrategy::Atomic]
+    );
+}
+
+#[test]
+fn the_second_save_of_one_file_in_a_batch_is_a_conflict() {
+    let dir = scratch();
+    let mut notes = seed(dir.path(), &[Kind::Plain, Kind::Linked]);
+    for (number, path) in [(0, notes[0].path.clone()), (1, other_link(&notes[1].path))] {
+        let second = Note {
+            path,
+            new: "a different plan".to_owned(),
+            ..notes[number].clone()
+        };
+        notes.push(second);
+    }
+    let results = one_batch(&HostDisk, &notes);
+    assert!(results[..2].iter().all(Result::is_ok), "{results:?}");
+    for (first, second) in [(0, 2), (1, 3)] {
+        assert!(
+            matches!(&results[second], Err(SaveError::Conflict(conflict))
+                if conflict.disk_bytes == notes[first].new.as_bytes()),
+            "{results:?}"
+        );
+        let text = fs::read_to_string(&notes[first].path).expect("note");
+        assert_eq!(text, notes[first].new);
+    }
+    assert_eq!(leftovers(dir.path()), BTreeSet::new());
+}
+
+#[test]
+fn saves_follow_a_note_or_folder_that_strata_moves_before_they_are_put_in_place() {
+    let dir = scratch();
+    let root = dir.path();
+    let mut notes = Vec::new();
+    for (sub, kind) in [
+        ("old", Kind::Plain),
+        ("old/deep", Kind::Linked),
+        ("old/deep/er", Kind::Plain),
+        ("older", Kind::Plain),
+    ] {
+        fs::create_dir(root.join(sub)).expect("folder");
+        notes.extend(seed(&root.join(sub), &[kind]));
+    }
+    fs::create_dir(root.join("target")).expect("folder");
+    let moves = [
+        ("old", "new"),
+        ("new", "target/new"),
+        ("older/0.md", "target/moved.md"),
+    ]
+    .map(|(from, to)| (root.join(from), root.join(to)));
+    let places = [
+        "target/new/0.md",
+        "target/new/deep/0.md",
+        "target/new/deep/er/0.md",
+        "target/moved.md",
+    ]
+    .map(|place| root.join(place));
+
+    for put_in_place in [false, true] {
+        let mut saves = ready(&HostDisk, &notes);
+        for (from, to) in &moves {
+            move_without_overwriting(from, to).expect("move");
+            for save in &mut saves {
+                save.moved(from, to);
+            }
+        }
+        for ((save, place), note) in saves.into_iter().zip(&places).zip(&notes) {
+            assert_eq!(save.path(), place);
+            let text = if put_in_place {
+                save.put_in_place().expect("saved");
+                &note.new
+            } else {
+                drop(save);
+                &note.old
+            };
+            assert_eq!(&fs::read_to_string(place).expect("note"), text);
+        }
+        for sub in ["older", "target", "target/new", "target/new/deep/er"] {
+            assert_eq!(leftovers(&root.join(sub)), BTreeSet::new(), "{sub}");
+        }
+        if !put_in_place {
+            for (from, to) in moves.iter().rev() {
+                move_without_overwriting(to, from).expect("move back");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_batch_needs_few_open_files() {
+    const NOTES: usize = 100;
+    const CHILD: &str = "STRATA_FEW_OPEN_FILES";
+    if std::env::var_os(CHILD).is_some() {
+        let dir = scratch();
+        let notes = seed(dir.path(), &[Kind::Plain; NOTES]);
+        assert!(one_batch(&HostDisk, &notes).iter().all(Result::is_ok));
+        println!("saved {NOTES} notes");
+        return;
+    }
+    let child = Command::new("/bin/sh")
+        .args(["-c", "ulimit -n 40 && exec \"$0\" \"$@\""])
+        .arg(std::env::current_exe().expect("this test"))
+        .args(["a_batch_needs_few_open_files", "--exact", "--nocapture"])
+        .env(CHILD, "1")
+        .output()
+        .expect("child");
+    let printed = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && printed.contains("saved 100 notes"),
+        "{printed}{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+}
