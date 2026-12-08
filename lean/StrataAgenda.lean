@@ -10,3 +10,8 @@ import StrataAgenda.Examples
 import StrataAgenda.Witnesses
 import StrataAgenda.WrongModels
 import StrataAgenda.Instances
+import StrataAgenda.DateFacts
+import StrataAgenda.ActionFacts
+import StrataAgenda.OrderFacts
+import StrataAgenda.WrongFacts
+import StrataAgenda.Shared
