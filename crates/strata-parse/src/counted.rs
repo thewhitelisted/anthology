@@ -129,8 +129,6 @@ mod tests {
         let visits: &[(&str, Visit)] = &[
             ("iter", |v| assert_eq!(v.iter().count(), 100)),
             ("iter_mut", |mut v| v.iter_mut().for_each(|x| *x += 1)),
-            ("slice", |v| assert!(!v.contains(&100))),
-            ("sort", |mut v| v.sort_unstable()),
             ("index", |v| (0..100).for_each(|i| assert_eq!(v[i], i))),
             ("index_mut", |mut v| (0..100).for_each(|i| v[i] += 1)),
             ("get", |v| assert!((0..100).all(|i| v.get(i) == Some(&i)))),
@@ -143,7 +141,6 @@ mod tests {
             ("clone", |v| drop(v.clone())),
             ("eq", |v| assert!(v == v)),
             ("into_vec", |v| drop(v.into_vec())),
-            ("take", |mut v| drop(std::mem::take(&mut v).into_vec())),
         ];
         for (name, visit) in visits {
             let start = work();

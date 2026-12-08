@@ -12,6 +12,7 @@ struct Cost {
     lines: usize,
     nodes: usize,
     region: usize,
+    work: usize,
 }
 
 fn insert_cost(doc: &crate::Document, text: &str, at: usize, insert: &str, check: bool) -> Cost {
@@ -22,11 +23,13 @@ fn insert_cost(doc: &crate::Document, text: &str, at: usize, insert: &str, check
         new_end: at + insert.len(),
     };
     let (lines, nodes) = (build::lines_stepped(), seq::nodes_built());
+    let before = counted::work();
     let re = reparse(doc, &new, edit).expect("the edit matches both texts");
     let cost = Cost {
         lines: build::lines_stepped() - lines,
         nodes: seq::nodes_built() - nodes,
         region: re.region.end - re.region.start,
+        work: counted::work() - before,
     };
     if check {
         assert_eq!(re.document, parse(&new), "insert {insert:?} at {at}");
@@ -129,6 +132,7 @@ fn work_per_byte(text: &str) -> usize {
 
 const BLOCK_WORK_PER_BYTE: usize = 24;
 const INLINE_WORK_PER_BYTE: usize = 8;
+const WORK_PER_LETTER_TYPED: usize = 100;
 
 proptest! {
     #![proptest_config(fixed_seed::cases(300))]
@@ -160,5 +164,20 @@ proptest! {
             .concat();
         let work = work_per_byte(&text);
         prop_assert!(work <= INLINE_WORK_PER_BYTE, "{} steps per byte of {} bytes", work, text.len());
+    }
+
+    #[test]
+    fn typing_below_a_frontmatter_that_never_closes_costs_no_more_in_a_longer_note(
+        unit in prop::sample::select(&["a\n\n", "k: v\n\n", "# h\n", "a #t\n\n`c`\n\n", "--- b\n\n"][..]),
+        before in 0usize..1500,
+        after in 500usize..1500,
+        crlf in any::<bool>(),
+    ) {
+        let end = if crlf { "\r\n" } else { "\n" };
+        let [start, unit] = ["---\n", unit].map(|text| text.replace('\n', end));
+        let text = format!("{start}{}", unit.repeat(before + after));
+        let at = start.len() + unit.len() * before + 1;
+        let cost = insert_cost(&parse(&text), &text, at, "x", true);
+        prop_assert!(cost.work <= WORK_PER_LETTER_TYPED, "{} steps in {} bytes", cost.work, text.len());
     }
 }

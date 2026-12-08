@@ -40,13 +40,6 @@ struct Scanner {
     token_fails_before: usize,
 }
 
-#[cfg(test)]
-fn scan_counted(text: &str, segments: &[Span], tokens: bool) -> (Vec<Inline>, usize) {
-    let before = crate::counted::work();
-    let out = scan(text, segments, tokens);
-    (out, crate::counted::work() - before)
-}
-
 pub(crate) fn scan(text: &str, segments: &[Span], tokens: bool) -> Vec<Inline> {
     let mut chars = Vec::new();
     for (i, seg) in segments.iter().enumerate() {
@@ -130,6 +123,7 @@ impl Scanner {
     }
 
     fn content(&self, a: usize, b: usize) -> Content {
+        count(b - a);
         let mut lines = Vec::new();
         let mut start = self.pos(a);
         for k in a..b {
@@ -647,6 +641,7 @@ struct Destination {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::counted::work;
     use crate::lines::{content_end, lines};
     use proptest::prelude::*;
 
@@ -694,7 +689,9 @@ mod tests {
         let segments: Vec<Span> = lines(text, 0, text.len())
             .map(|(start, _)| Span::new(start, content_end(text, start)))
             .collect();
-        scan_counted(text, &segments, tokens).1
+        let before = work();
+        scan(text, &segments, tokens);
+        work() - before
     }
 
     fn assert_linear(text: &str) {

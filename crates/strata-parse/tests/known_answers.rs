@@ -1,5 +1,5 @@
 use proptest::prelude::*;
-use strata_parse::{BlockKind, BlockNode, Content, Inline, Span, parse};
+use strata_parse::{BlockKind, BlockNode, Content, Inline, LineSpan, Span, parse};
 use yaml_rust2::parser::{Event, Parser};
 
 #[path = "../../../tests/support/fixed_seed.rs"]
@@ -341,6 +341,17 @@ fn expanded(text: &str, mut column: usize) -> String {
     out
 }
 
+fn at_column(line: &str, from: usize) -> (usize, u8) {
+    let mut column = 0;
+    for (at, ch) in line.char_indices() {
+        if column >= from {
+            return (at, (column - from) as u8);
+        }
+        column += if ch == '\t' { 4 - column % 4 } else { 1 };
+    }
+    (line.len(), column.saturating_sub(from) as u8)
+}
+
 fn first_prefix(layers: &[Layer]) -> String {
     let parts = layers.iter().map(|layer| match layer {
         Layer::Quote => "> ".to_owned(),
@@ -376,11 +387,11 @@ fn later_prefix(layers: &[Layer], body: &str, tight: bool) -> (String, usize) {
     (out, columns.sum())
 }
 
-fn leaf_content(node: &BlockNode) -> Option<&Content> {
+fn leaf_content(node: &BlockNode) -> Option<(Span, &Content)> {
     match &node.kind {
         BlockKind::FencedCode { content, .. }
         | BlockKind::IndentedCode { content }
-        | BlockKind::DisplayMath { content, .. } => Some(content),
+        | BlockKind::DisplayMath { content, .. } => Some((node.span, content)),
         _ => None,
     }
 }
@@ -403,7 +414,9 @@ proptest! {
             Leaf::Indented(_) => (None, None, [vec![("x", false)], bodies, vec![("z", false)]].concat(), 4),
         };
         let mut text = format!("{}p{end}{}", first_prefix(&layers), later(""));
+        let mut start = text.len();
         text += &open.map(|open| later(&open)).unwrap_or_default();
+        let opened = text.len();
         let mut expected = Vec::new();
         for (body, tight) in &inner {
             let body = match leaf {
@@ -413,34 +426,41 @@ proptest! {
             let tight = *tight && !matches!(leaf, Leaf::Indented("    "));
             let (prefix, columns) = later_prefix(&layers, &body, tight);
             let line = format!("{prefix}{body}");
-            text += &format!("{line}{end}");
             let all = expanded(&line, 0);
             let own = all.get(columns..).unwrap_or_default();
             let spaces = own.len() - own.trim_start_matches(' ').len();
             let skip = columns + extra.min(spaces);
-            expected.push((all.get(skip..).unwrap_or_default().to_owned(), skip, line));
+            let (from, leftover) = at_column(&line, skip);
+            let shown = " ".repeat(leftover.into()) + &expanded(&line[from..], skip + usize::from(leftover));
+            prop_assert_eq!(&shown, all.get(skip..).unwrap_or_default(), "{:?}", line);
+            let after_cr = usize::from(crlf && from == line.len() && !matches!(leaf, Leaf::Math));
+            expected.push(LineSpan::new(text.len() + from + after_cr, text.len() + line.len() + after_cr, leftover));
+            text += &format!("{line}{end}");
         }
+        let closed = text.len();
         text += &close.map(later).unwrap_or_default();
+        let span = match leaf {
+            Leaf::Fence(_) => Span::new(opened, closed),
+            Leaf::Indented(_) => Span::new(expected[0].start, closed),
+            Leaf::Math => {
+                let (first, last) = (opened - end.len(), text.len() - end.len() - 2);
+                expected.insert(0, LineSpan::new(first, first, 0));
+                expected.push(LineSpan::new(last, last, 0));
+                Span::new(first, last)
+            }
+        };
 
         let doc = parse(&text);
         let blocks = doc.blocks();
-        let found: Vec<&Content> = blocks.iter().flat_map(|b| b.nodes()).filter_map(leaf_content).collect();
-        prop_assert_eq!(found.len(), 1, "{:?}", text);
-        let mut lines = found[0].lines.clone();
-        if let Leaf::Math = leaf {
-            prop_assert!(lines.len() >= 2, "{:?}", text);
-            lines.pop();
-            lines.remove(0);
+        let found: Vec<(Span, &Content)> = blocks.iter().flat_map(|b| b.nodes()).filter_map(leaf_content).collect();
+        if !layers.is_empty() {
+            start = match leaf {
+                Leaf::Indented(_) => span.start,
+                _ => start + later_prefix(&layers, "", false).0.len() + extra,
+            };
         }
-        prop_assert_eq!(lines.len(), expected.len(), "{:?} gave {:?}", text, lines);
-        for (line, (content, skip, source)) in lines.iter().zip(&expected) {
-            let slice = line.slice(&text).expect("in the text");
-            let leftover = usize::from(line.leftover);
-            let shown = " ".repeat(leftover) + &expanded(slice, skip + leftover);
-            prop_assert_eq!(&shown, content, "{:?} of {:?}", line, text);
-            prop_assert!(source.ends_with(slice), "{:?} of {:?}", line, text);
-            prop_assert!(leftover == 0 || source[..source.len() - slice.len()].ends_with('\t'), "{:?} of {:?}", line, text);
-        }
+        let expected = Content { span, lines: expected };
+        prop_assert_eq!(found, vec![(Span::new(start, text.len()), &expected)], "{:?}", text);
     }
 
     #[test]
@@ -448,21 +468,42 @@ proptest! {
         layers in prop::collection::vec(layer(), 0..4),
         words in prop::collection::vec(prop::sample::select(&["x", "y z", "w1"][..]), 1..5),
         around in prop::sample::select(&["`", "``", "$", "$$"][..]),
+        underline in prop::sample::select(&["", "===", "---"][..]),
         crlf in any::<bool>(),
     ) {
         let end = if crlf { "\r\n" } else { "\n" };
-        let mut text = format!("{}a {around}{}", first_prefix(&layers), words[0]);
-        for word in &words[1..] {
-            text += &format!("{end}{}{word}", later_prefix(&layers, "", false).0);
+        let prefix = later_prefix(&layers, "", false).0;
+        let mut text = first_prefix(&layers);
+        let first = text.len();
+        text += &format!("a {around}");
+        let mut lines = Vec::new();
+        for (i, word) in words.iter().enumerate() {
+            if i > 0 {
+                text += &format!("{end}{prefix}");
+            }
+            lines.push(LineSpan::new(text.len(), text.len() + word.len(), 0));
+            text += word;
         }
-        text += &format!("{around} b{end}");
+        let inside = Content { span: Span::new(lines[0].start, text.len()), lines };
+        text += &format!("{around} b");
+        let mut heading = Content { span: Span::new(first, text.len()), lines: inside.lines.clone() };
+        heading.lines[0].start = first;
+        heading.lines[words.len() - 1].end = text.len();
+        text += end;
+        if !underline.is_empty() {
+            text += &format!("{prefix}{underline}{end}");
+        }
         let doc = parse(&text);
         let blocks = doc.blocks();
         let inlines: Vec<&Inline> = blocks.iter().flat_map(|b| b.nodes()).flat_map(|node| &node.inlines).collect();
         let [Inline::Code { content, .. } | Inline::Math { content, .. }] = inlines.as_slice() else {
             return Err(TestCaseError::fail(format!("{inlines:?} in {text:?}")));
         };
-        let lines: Vec<&str> = content.lines.iter().map(|line| line.slice(&text).expect("in the text")).collect();
-        prop_assert_eq!(lines, words, "{:?}", text);
+        prop_assert_eq!(content, &inside, "{:?}", text);
+        let headings: Vec<&Content> = blocks.iter().flat_map(|b| b.nodes()).filter_map(|node| match &node.kind {
+            BlockKind::Heading { content, .. } => Some(content),
+            _ => None,
+        }).collect();
+        prop_assert_eq!(headings, if underline.is_empty() { vec![] } else { vec![&heading] }, "{:?}", text);
     }
 }
