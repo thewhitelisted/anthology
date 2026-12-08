@@ -87,8 +87,6 @@ fn guarded_lints_are_switched_off_only_in_approved_files() {
         "unsafe_code",
         "clippy::disallowed_methods",
         "clippy::disallowed_types",
-        "clippy::unwrap_used",
-        "clippy::todo",
         "clippy::style",
         "clippy::all",
         "warnings",
@@ -105,7 +103,7 @@ fn guarded_lints_are_switched_off_only_in_approved_files() {
     for source in [
         "#[allow(dead_code)]",
         "#[deny(unsafe_code)]",
-        "let todo = x.expect(\"all\");",
+        "let warnings = x.expect(\"all\");",
     ] {
         assert_eq!(lines(OTHER_FILE, source), [0usize; 0], "{source}");
     }
@@ -224,6 +222,13 @@ fn shell_text_that_only_looks_like_a_comment_passes() {
 }
 
 #[test]
+fn a_refused_shell_line_is_not_called_a_comment() {
+    let found = source_violations("tools/a.sh", "echo \"see issue #42\"\n");
+    assert_eq!(found.len(), 1);
+    assert!(found[0].starts_with("tools/a.sh:1: \"#42\\\"\" starts with `#`."));
+}
+
+#[test]
 fn ignore_file_comments_are_found() {
     assert_eq!(lines(".gitignore", "/target\n# a\nb#c\n"), [2]);
 }
@@ -256,11 +261,41 @@ fn new_prose_files_are_refused_and_test_data_is_not() {
     for path in [
         "SPEC.md",
         "tests/fixtures/vault/note.md",
+        "tests/fixtures/vault/photo.png",
+        "crates/strata-vault/tests/data/old.sqlite",
         "crates/strata-parse/tests/data/examples.txt",
         "Cargo.lock",
         "lean/lean-toolchain",
     ] {
         assert_eq!(file_violation(path), None, "{path}");
+    }
+}
+
+#[test]
+fn test_data_may_have_comments_and_test_code_may_not() {
+    for path in [
+        "tests/fixtures/vault/.gitignore",
+        "crates/strata-vault/tests/data/vault/.gitignore",
+        "tests/fixtures/settings.toml",
+        "tests/fixtures/settings.yml",
+    ] {
+        assert_eq!(lines(path, "# a\n"), [0usize; 0], "{path}");
+        assert_eq!(file_violation(path), None, "{path}");
+    }
+    assert_eq!(lines("tests/fixtures/a.rs", "// a\n"), [1]);
+    assert_eq!(lines("tests/fixtures/a.lean", "-- a\n"), [1]);
+    assert_eq!(lines("tests/fixtures/a.sh", "# a\n"), [1]);
+    assert_eq!(lines("crates/strata-vault/tests/.gitignore", "# a\n"), [1]);
+}
+
+#[test]
+fn cargo_settings_that_can_switch_off_lints_are_refused() {
+    for path in [
+        ".cargo/config.toml",
+        ".cargo/config",
+        "crates/strata-vault/.cargo/config.toml",
+    ] {
+        assert!(file_violation(path).is_some(), "{path}");
     }
 }
 
@@ -305,11 +340,12 @@ fn changed_workspace_lint_levels_are_reported() {
     assert_eq!(manifest_violation("Cargo.toml", good), None);
     for (from, to) in [
         ("unsafe_code = \"deny\"", "unsafe_code = \"allow\""),
-        ("todo = \"deny\"\n", ""),
-        ("todo = \"deny\"", "todo = \"warn\""),
+        ("todo = \"forbid\"\n", ""),
+        ("todo = \"forbid\"", "todo = \"deny\""),
+        ("unwrap_used = \"forbid\"", "unwrap_used = \"warn\""),
         (
-            "unimplemented = \"deny\"\n",
-            "unimplemented = \"deny\"\nrestriction = { level = \"allow\", priority = 1 }\n",
+            "unimplemented = \"forbid\"\n",
+            "unimplemented = \"forbid\"\nrestriction = { level = \"allow\", priority = 1 }\n",
         ),
     ] {
         assert!(good.contains(from), "{from}");

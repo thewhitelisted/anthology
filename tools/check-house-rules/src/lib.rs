@@ -17,17 +17,11 @@ pub const LINT_EXCEPTIONS: &[(&str, &str)] = &[
 
 const GUARDED_LINTS: &[&str] = &[
     "unsafe_code",
-    "undocumented_unsafe_blocks",
-    "unwrap_used",
-    "dbg_macro",
-    "todo",
-    "unimplemented",
     "disallowed_methods",
     "disallowed_types",
     "warnings",
     "clippy::all",
     "clippy::style",
-    "clippy::restriction",
 ];
 
 const WORKSPACE_LINTS: &str = r#"
@@ -35,11 +29,11 @@ const WORKSPACE_LINTS: &str = r#"
 unsafe_code = "deny"
 
 [workspace.lints.clippy]
-unwrap_used = "deny"
-undocumented_unsafe_blocks = "deny"
-dbg_macro = "deny"
-todo = "deny"
-unimplemented = "deny"
+unwrap_used = "forbid"
+undocumented_unsafe_blocks = "forbid"
+dbg_macro = "forbid"
+todo = "forbid"
+unimplemented = "forbid"
 
 ["#;
 
@@ -75,6 +69,10 @@ pub fn kind(path: &str) -> Kind {
     let is_test_data = parts
         .windows(2)
         .any(|pair| matches!(pair, ["tests", "data" | "fixtures"]));
+    let extension = name.rsplit_once('.').map(|(_, extension)| extension);
+    if is_test_data && !matches!(extension, Some("rs" | "lean" | "sh")) {
+        return Kind::NoComments;
+    }
     match name {
         ".gitignore" => return Kind::IgnoreFile,
         "Cargo.lock" | "LICENSE-APACHE" | "LICENSE-MIT" | "lean-toolchain" | ".gitkeep" => {
@@ -82,14 +80,13 @@ pub fn kind(path: &str) -> Kind {
         }
         _ => {}
     }
-    match name.rsplit_once('.').map(|(_, extension)| extension) {
+    match extension {
         Some("rs") => Kind::Rust,
         Some("lean") => Kind::Lean,
         Some("toml") => Kind::Toml,
         Some("yml" | "yaml") => Kind::Yaml,
         Some("sh") => Kind::Shell,
         Some("json" | "proptest-regressions") => Kind::NoComments,
-        Some("md" | "txt") if is_test_data => Kind::NoComments,
         Some("md" | "txt") => Kind::Prose,
         _ => Kind::Unknown,
     }
@@ -99,6 +96,9 @@ pub fn file_violation(path: &str) -> Option<String> {
     match kind(path) {
         Kind::Toml if path != "clippy.toml" && path.ends_with("clippy.toml") => Some(format!(
             "{path}: replaces the bans in the root clippy.toml. Put the setting there."
+        )),
+        Kind::Toml if path.contains(".cargo/") => Some(format!(
+            "{path}: can switch off lints with rustflags. Put the setting in Cargo.toml."
         )),
         Kind::Prose if !PROSE_FILES.contains(&path) => Some(format!(
             "{path}: a new prose file. Write a type, a lint or a test instead, or put the \
@@ -118,11 +118,25 @@ pub fn source_violations(path: &str, source: &str) -> Vec<String> {
         Kind::Lean => return lean_violations(path, &scan::lean(source)),
         Kind::Toml => scan::toml(source),
         Kind::Yaml => scan::yaml(source),
-        Kind::Shell => scan::shell(source),
+        Kind::Shell => return shell_violations(path, &scan::shell(source)),
         Kind::IgnoreFile => scan::ignore_file(source),
         Kind::Prose | Kind::NoComments | Kind::Unknown => return Vec::new(),
     };
     comment_violations(path, scan.comments.iter())
+}
+
+fn shell_violations(path: &str, scan: &Scan) -> Vec<String> {
+    scan.comments
+        .iter()
+        .map(|comment| {
+            format!(
+                "{path}:{}: {:?} starts with `#`. This check cannot tell a comment from a string \
+                 or a heredoc, so it refuses every `#` after a space. Delete a comment; write other \
+                 text without it.",
+                comment.line, comment.text
+            )
+        })
+        .collect()
 }
 
 fn comment_violations<'a>(path: &str, comments: impl Iterator<Item = &'a Comment>) -> Vec<String> {

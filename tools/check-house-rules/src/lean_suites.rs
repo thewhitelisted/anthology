@@ -2,10 +2,39 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::scan::has_word;
 
+pub const COMPARISONS: &[(&str, &str)] = &[
+    ("strata-model", "lean_model_matches_rust"),
+    ("strata-watch-model", "lean_watch_model_matches_rust"),
+    ("strata-agenda-model", "agenda_index_matches_lean_model"),
+    ("strata-parse-model", "lean_diff::lean_model_matches_rust"),
+    (
+        "strata-parse-check",
+        "lean_diff::t2b_checker_accepts_the_spec_examples_and_enumerated_documents_and_catches_every_wrong_builder",
+    ),
+];
+
+const CI_STEP: &str = "
+      - name: Compare Rust with the Lean models
+        run: cargo run --locked -p check-house-rules
+
+";
+
+const CI_TRIGGERS: &str = "
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+";
+
+const SKIPPING_KEYS: &[&str] = &["if", "continue-on-error", "defaults"];
+
 pub struct LeanTree<'a> {
     pub lakefile: &'a str,
     pub audit: &'a str,
     pub workflow: &'a str,
+    pub comparisons: &'a [(&'a str, &'a str)],
     pub modules: BTreeMap<String, String>,
     pub rust: &'a [String],
 }
@@ -53,38 +82,73 @@ pub fn violations(tree: &LeanTree) -> Vec<String> {
             ));
         }
     }
-    let filters = ci_filters(tree.workflow);
     for executable in &executables {
-        let is_run = |source: &String| {
-            source.contains(executable)
-                && run_by(&filters, source)
+        let tests: Vec<&str> = tree
+            .comparisons
+            .iter()
+            .filter(|(program, _)| program == executable)
+            .map(|(_, test)| *test)
+            .collect();
+        let uses = |test: &&str| {
+            tree.rust.iter().any(|source| {
+                run_by(test, source)
                     .iter()
                     .any(|body| has_word(body, executable))
+            })
         };
-        if !tree.rust.iter().any(is_run) {
+        if tests.is_empty() || !tests.iter().all(uses) {
             found.push(format!(
-                "CI runs no test that uses {executable}: use it in an #[ignore]d test, directly or \
-                 through functions of the same file, whose name contains one of {filters:?} (the \
-                 --ignored filters in ci.yml)"
+                "no test in COMPARISONS runs {executable}: add one that is #[ignore]d and uses the \
+                 program directly or through functions of the same file"
+            ));
+        }
+    }
+    found.extend(workflow_violations(tree.workflow));
+    found
+}
+
+fn workflow_violations(workflow: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for (what, text) in [("step", CI_STEP), ("triggers", CI_TRIGGERS)] {
+        if !format!("{workflow}\n").contains(text) {
+            found.push(format!(
+                "ci.yml must have exactly these {what}, so that every pull request compares Rust \
+                 with the Lean models:{text}"
+            ));
+        }
+    }
+    for (index, line) in workflow.lines().enumerate() {
+        let key = line.trim_start_matches([' ', '-', '"', '\'']);
+        let key = key.split([':', '"', '\'']).next().unwrap_or_default();
+        if SKIPPING_KEYS.contains(&key) {
+            found.push(format!(
+                "ci.yml:{}: `{key}` can skip a check or hide its failure: remove it",
+                index + 1
             ));
         }
     }
     found
 }
 
-fn ci_filters(workflow: &str) -> Vec<&str> {
-    workflow
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("run: cargo test "))
-        .filter_map(|arguments| arguments.split_once(" -- --ignored "))
-        .flat_map(|(_, filters)| filters.split_whitespace())
+pub fn comparisons_not_passed<'a>(
+    comparisons: &[(&str, &'a str)],
+    test_output: &str,
+) -> Vec<&'a str> {
+    comparisons
+        .iter()
+        .map(|(_, test)| *test)
+        .filter(|test| {
+            let passed = format!("test {test} ... ok");
+            test_output.lines().filter(|line| *line == passed).count() != 1
+        })
         .collect()
 }
 
-fn run_by<'a>(filters: &[&str], source: &'a str) -> Vec<&'a str> {
+fn run_by<'a>(test: &str, source: &'a str) -> Vec<&'a str> {
     fn name(body: &str) -> &str {
         body.split(['(', '<']).next().unwrap_or_default()
     }
+    let test = test.rsplit("::").next().unwrap_or_default();
     let parts: Vec<&str> = source.split("fn ").collect();
     let mut open: Vec<&str> = parts
         .windows(2)
@@ -92,7 +156,7 @@ fn run_by<'a>(filters: &[&str], source: &'a str) -> Vec<&'a str> {
             let attributes = pair[0].rsplit('}').next().unwrap_or_default();
             attributes.contains("#[test]")
                 && attributes.contains("#[ignore")
-                && filters.iter().any(|filter| name(pair[1]).contains(filter))
+                && name(pair[1]) == test
         })
         .map(|pair| pair[1])
         .collect();
@@ -172,7 +236,8 @@ root = "Main"
         violations(&LeanTree {
             lakefile,
             audit,
-            workflow: WORKFLOW,
+            workflow: include_str!("../../../.github/workflows/ci.yml"),
+            comparisons: &[("a-model", "a_matches_rust"), ("a-soak", "deep::soak")],
             modules: modules
                 .iter()
                 .map(|(name, source)| ((*name).to_owned(), (*source).to_owned()))
@@ -190,10 +255,9 @@ root = "Main"
         ("Main", "import A\n"),
     ];
     const AUDIT: &str = "import A\nimport B\n";
-    const WORKFLOW: &str = "run: cargo test --release -- --ignored matches_rust model_check\n";
     const RUST: &str = "fn ask() { Command::new(\"a-model\") }\n\
                         #[test]\n#[ignore = \"slow\"]\nfn a_matches_rust() { ask() }\n\
-                        #[test]\n#[ignore]\nfn soak() { Command::new(\"a-soak\") }\n";
+                        #[test]\n#[ignore]\nfn other() { Command::new(\"a-new\") }\n";
 
     #[test]
     fn a_covered_tree_passes() {
@@ -232,18 +296,81 @@ root = "Main"
         ] {
             let found = check(LAKEFILE, AUDIT, MODULES, rust);
             assert_eq!(found.len(), 1, "{rust}");
-            assert!(found[0].starts_with("CI runs no test that uses a-model"));
+            assert!(found[0].starts_with("no test in COMPARISONS runs a-model"));
         }
     }
 
     #[test]
-    fn each_program_needs_its_own_test_in_ci() {
-        let soak = LAKEFILE.replace("\"a-model\"]", "\"a-model\", \"a-soak\"]")
-            + "\n[[lean_exe]]\nname = \"a-soak\"\nroot = \"Main\"\n";
-        let found = check(&soak, AUDIT, MODULES, RUST);
-        assert_eq!(found.len(), 1);
-        assert!(found[0].starts_with("CI runs no test that uses a-soak"));
-        let run = RUST.replace("fn soak()", "fn soak_model_check()");
-        assert_eq!(check(&soak, AUDIT, MODULES, &run), [""; 0]);
+    fn each_program_needs_its_own_comparison() {
+        for (program, test) in [("a-soak", "soak"), ("a-new", "other")] {
+            let lakefile = LAKEFILE
+                .replace("\"a-model\"]", &format!("\"a-model\", \"{program}\"]"))
+                + &format!("\n[[lean_exe]]\nname = \"{program}\"\nroot = \"Main\"\n");
+            let found = check(&lakefile, AUDIT, MODULES, RUST);
+            assert_eq!(found.len(), 1, "{program}");
+            assert!(found[0].starts_with(&format!("no test in COMPARISONS runs {program}")));
+            let run = format!("{RUST}#[test]\n#[ignore]\nfn {test}() {{ \"{program}\" }}\n");
+            let found = check(&lakefile, AUDIT, MODULES, &run);
+            assert_eq!(found.is_empty(), program == "a-soak", "{found:?}");
+        }
+    }
+
+    #[test]
+    fn ci_must_run_the_comparisons_on_every_pull_request() {
+        let good = include_str!("../../../.github/workflows/ci.yml");
+        assert_eq!(workflow_violations(good), [""; 0]);
+        let run = "        run: cargo run --locked -p check-house-rules\n";
+        let job = "    name: Rust\n";
+        for (from, to) in [
+            (
+                run,
+                "        run: cargo test -p strata-parse -- --ignored\n".to_owned(),
+            ),
+            (run, run.replace("rules\n", "rules -- --skip watch\n")),
+            (run, run.replace("rules\n", "rules || true\n")),
+            (
+                run,
+                format!("{run}        if: github.ref == 'refs/heads/main'\n"),
+            ),
+            (run, format!("{run}        continue-on-error: true\n")),
+            (
+                run,
+                format!("{run}        env:\n          LAKE: \"true\"\n"),
+            ),
+            (run, String::new()),
+            (job, format!("{job}    if: false\n")),
+            (job, format!("{job}    \"continue-on-error\": true\n")),
+            (
+                "jobs:\n",
+                "defaults:\n  run:\n    shell: bash {0} || true\njobs:\n".to_owned(),
+            ),
+            ("  pull_request:\n", String::new()),
+            (
+                "  pull_request:\n",
+                "  pull_request:\n    paths:\n      - crates/**\n".to_owned(),
+            ),
+        ] {
+            assert_eq!(good.matches(from).count(), 1, "{from}");
+            let bad = good.replace(from, &to);
+            assert!(!workflow_violations(&bad).is_empty(), "{from} -> {to}");
+        }
+    }
+
+    #[test]
+    fn a_comparison_counts_only_if_it_passed_once() {
+        let comparisons = [("a", "a_test"), ("b", "deep::b_test")];
+        let good = "test a_test ... ok\n\nrunning 1 test\ntest deep::b_test ... ok\n";
+        assert_eq!(comparisons_not_passed(&comparisons, good), [""; 0]);
+        for bad in [
+            "test a_test ... ok\n".to_owned(),
+            good.replace("b_test ... ok", "b_test ... FAILED"),
+            good.replace("b_test ... ok", "b_test ... ignored"),
+            good.replace("deep::b_test", "b_test"),
+            format!("{good}test deep::b_test ... ok\n"),
+        ] {
+            let missing = comparisons_not_passed(&comparisons, &bad);
+            assert_eq!(missing, ["deep::b_test"], "{bad}");
+        }
+        assert_eq!(comparisons_not_passed(&comparisons, "").len(), 2);
     }
 }

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use check_house_rules::commits::{LOG_FORMAT, commit_violations};
-use check_house_rules::lean_suites::{self, LeanTree};
+use check_house_rules::lean_suites::{self, COMPARISONS, LeanTree};
 use check_house_rules::{
     Kind, LINT_EXCEPTIONS, PROSE_FILES, file_violation, kind, manifest_violation, scan,
     source_violations, tokens,
@@ -105,7 +105,7 @@ fn every_lint_exception_is_still_needed() {
 fn every_crate_has_the_approved_workspace_lints() {
     let found: Vec<String> = sources(Kind::Toml)
         .iter()
-        .filter(|(path, _)| path.ends_with("Cargo.toml") && !path.contains("/fixtures/"))
+        .filter(|(path, _)| path.ends_with("Cargo.toml"))
         .filter_map(|(path, manifest)| manifest_violation(path, manifest))
         .collect();
     assert_none(&found);
@@ -140,6 +140,7 @@ fn every_lean_suite_is_audited_and_ci_runs_every_lean_program() {
         lakefile: &read("lean/lakefile.toml"),
         audit: &read("lean/Audit.lean"),
         workflow: &read(".github/workflows/ci.yml"),
+        comparisons: COMPARISONS,
         modules,
         rust: &rust,
     }));
