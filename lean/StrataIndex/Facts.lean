@@ -91,6 +91,13 @@ theorem tasksAt_reads_the_row : ShowsTheTasksOfARow Index.tasksAt := by
   have : r.path = p := by simpa using List.find?_some h
   simp [Index.tasksAt, Index.contentAt, h, this]
 
+def ListsTheTasksOfEveryRow (tasks : Env → Index → List Task) : Prop :=
+  ∀ env : Env, ReadsOnlyTheRows (fun list => list [] = [] ∧
+    ∀ r rest, list (r :: rest) = tasksOf env r.path r.content ++ list rest) (tasks env)
+
+theorem tasks_lists_the_tasks_of_every_row : ListsTheTasksOfEveryRow Index.tasks :=
+  fun _ _ => ⟨rfl, fun _ _ => by simp [Index.tasks]⟩
+
 def IsWhatTheWriteLeft (content : Written → Content) : Prop :=
   ∀ (p : Path) (since : Nat) (c : Content), content ⟨p, .saved c, since⟩ = c ∧
     (∀ id base edit, content ⟨p, .edited id base c edit, since⟩ = c) ∧

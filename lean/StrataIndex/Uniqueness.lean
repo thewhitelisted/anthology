@@ -94,6 +94,18 @@ theorem ShowsTheTasksOfARow.only {f : Env → Index → Path → List Task} (h :
     f = Index.tasksAt :=
   funext (fun env => (h env).only (tasksAt_reads_the_row env))
 
+theorem ListsTheTasksOfEveryRow.only {f : Env → Index → List Task} (h : ListsTheTasksOfEveryRow f) :
+    f = Index.tasks := by
+  funext env i
+  have all : ∀ rows, f env { i with rows } = Index.tasks env { i with rows } := by
+    intro rows
+    induction rows with
+    | nil => exact (h env i).1
+    | cons r rest ih =>
+      exact ((h env i).2 r rest).trans ((congrArg _ ih).trans
+        ((tasks_lists_the_tasks_of_every_row env i).2 r rest).symm)
+  exact all i.rows
+
 theorem IsWhatTheWriteLeft.only {f : Written → Content} (h : IsWhatTheWriteLeft f) :
     f = Written.content := by
   funext ⟨p, what, since⟩

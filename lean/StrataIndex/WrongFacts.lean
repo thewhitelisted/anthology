@@ -141,6 +141,10 @@ theorem wrong_tasks_under_the_folder :
     ¬ ShowsTheTasksOfARow (fun env i p => tasksOf env p.dropLast (i.contentAt p)) := fun h =>
   absurd (agree_at (fun f => f many indexed deep) h.only) (by decide +kernel)
 
+theorem wrong_stale_notes_have_no_tasks : ¬ ListsTheTasksOfEveryRow (fun env i =>
+    Index.tasks env { i with rows := i.rows.filter (fun r => !r.stale) }) := fun h =>
+  absurd (agree_at (fun f => f many indexed) h.only) (by decide +kernel)
+
 theorem wrong_edit_left_the_base : ¬ IsWhatTheWriteLeft (fun w =>
     match w.what with
     | .edited _ base _ _ => base
