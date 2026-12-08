@@ -1,4 +1,5 @@
 use std::cell::{Cell, RefCell};
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::fs::{self, File, Permissions};
 use std::io::{self, Write};
@@ -48,6 +49,36 @@ enum Kind {
     Linked,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Old {
+    Empty,
+    Shorter,
+    SameLength,
+    Longer,
+}
+
+const OLD_TEXTS: [Old; 4] = [Old::Empty, Old::Shorter, Old::SameLength, Old::Longer];
+const _: () = assert!(ERRORS.len() >= OLD_TEXTS.len());
+const OLD_TEXTS_AND_BATCH_SIZES: [(Old, usize); 4] = [
+    (Old::Empty, 1),
+    (Old::Shorter, 2),
+    (Old::SameLength, 1),
+    (Old::Longer, 2),
+];
+
+fn old_text(old: Old, number: usize, new: &str) -> String {
+    let text = format!("old text of {number}");
+    let padded = |len: usize| format!("{text:.<len$}");
+    let (text, expected) = match old {
+        Old::Empty => (String::new(), Ordering::Less),
+        Old::Shorter => (text, Ordering::Less),
+        Old::SameLength => (padded(new.len()), Ordering::Equal),
+        Old::Longer => (padded(new.len() + 6), Ordering::Greater),
+    };
+    assert_eq!(text.len().cmp(&new.len()), expected);
+    text
+}
+
 #[derive(Debug, Clone)]
 struct Note {
     kind: Kind,
@@ -70,12 +101,17 @@ fn every_batch_of(len: usize) -> Vec<Vec<Kind>> {
 }
 
 fn seed(dir: &Path, kinds: &[Kind]) -> Vec<Note> {
+    seed_over(dir, kinds, Old::Shorter)
+}
+
+fn seed_over(dir: &Path, kinds: &[Kind], old: Old) -> Vec<Note> {
     kinds
         .iter()
         .enumerate()
         .map(|(number, &kind)| {
             let path = dir.join(format!("{number}.md"));
-            let old = format!("old text of {number}");
+            let new = format!("the new and longer text of {number}");
+            let old = old_text(old, number, &new);
             fs::write(&path, &old).expect("seed");
             if kind == Kind::Linked {
                 fs::hard_link(&path, other_link(&path)).expect("link");
@@ -84,7 +120,7 @@ fn seed(dir: &Path, kinds: &[Kind]) -> Vec<Note> {
                 kind,
                 path,
                 old,
-                new: format!("the new and longer text of {number}"),
+                new,
             }
         })
         .collect()
@@ -208,6 +244,7 @@ fn is_not_restored(result: &Option<Placed>) -> bool {
 }
 
 fn run_with_faults(
+    old: Old,
     kinds: &[Kind],
     policy: AfterFailedPrepare,
     errno: i32,
@@ -215,7 +252,7 @@ fn run_with_faults(
     case: &str,
 ) -> (Vec<Option<Placed>>, Vec<Call>) {
     let dir = scratch();
-    let notes = seed(dir.path(), kinds);
+    let notes = seed_over(dir.path(), kinds, old);
     let failed_removals = RefCell::new(BTreeSet::new());
     let disk = ScriptedDisk::new(|number, call| {
         if !fails(number) {
@@ -232,6 +269,17 @@ fn run_with_faults(
     (results, calls)
 }
 
+fn errors_and_old_texts(batch: usize) -> Vec<(i32, Old)> {
+    if batch > 1 {
+        let each_at_least_once = ERRORS.into_iter().zip(OLD_TEXTS.into_iter().cycle());
+        return each_at_least_once.collect();
+    }
+    ERRORS
+        .into_iter()
+        .flat_map(|errno| OLD_TEXTS.map(|old| (errno, old)))
+        .collect()
+}
+
 #[test]
 fn each_disk_call_failing_in_turn_leaves_the_old_or_the_new_text_and_no_temporary_file() {
     let mut runs = 0;
@@ -239,14 +287,17 @@ fn each_disk_call_failing_in_turn_leaves_the_old_or_the_new_text_and_no_temporar
         for kinds in every_batch_of(len) {
             let calls = trace(&kinds);
             for (number, call) in calls.iter().enumerate() {
-                for errno in ERRORS {
+                for (errno, old) in errors_and_old_texts(len) {
                     for policy in [
                         AfterFailedPrepare::GiveUp,
                         AfterFailedPrepare::KeepTheOthers,
                     ] {
-                        let case = format!("{kinds:?} {policy:?}: {number} {call:?} fails {errno}");
+                        let case = format!(
+                            "{old:?} {kinds:?} {policy:?}: {number} {call:?} fails {errno}"
+                        );
+                        let fails = |n| n == number;
                         let (results, _) =
-                            run_with_faults(&kinds, policy, errno, |n| n == number, &case);
+                            run_with_faults(old, &kinds, policy, errno, fails, &case);
                         runs += 1;
                         let saved = results.iter().filter(|r| matches!(r, Some(Ok(_)))).count();
                         let harmless = match call {
@@ -264,7 +315,9 @@ fn each_disk_call_failing_in_turn_leaves_the_old_or_the_new_text_and_no_temporar
                             (_, _, AfterFailedPrepare::KeepTheOthers) => {
                                 assert_eq!(saved, len - 1, "{case}");
                             }
-                            (_, _, AfterFailedPrepare::GiveUp) => assert!(saved < len, "{case}"),
+                            (_, _, AfterFailedPrepare::GiveUp) => {
+                                assert!(saved < len, "{case}");
+                            }
                         }
                         assert!(!results.iter().any(is_not_restored), "{case}");
                     }
@@ -277,31 +330,30 @@ fn each_disk_call_failing_in_turn_leaves_the_old_or_the_new_text_and_no_temporar
 
 #[test]
 fn a_second_failure_leaves_at_most_the_temporary_file_that_could_not_be_deleted() {
-    let (mut kept_files, mut not_restored) = (0, 0);
-    for len in 1..=2 {
-        for kinds in every_batch_of(len) {
-            for first in 0..trace(&kinds).len() {
-                let policy = AfterFailedPrepare::KeepTheOthers;
-                let (_, calls) =
-                    run_with_faults(&kinds, policy, libc::EIO, |n| n == first, "first");
-                for second in first + 1..calls.len() {
-                    let case = format!("{kinds:?}: {first} and {second} fail of {calls:?}");
-                    let (results, calls) = run_with_faults(
-                        &kinds,
-                        policy,
-                        libc::EIO,
-                        |n| n == first || n == second,
-                        &case,
-                    );
-                    kept_files += usize::from(matches!(calls[second], Call::Remove(_)));
-                    not_restored += results.iter().filter(|r| is_not_restored(r)).count();
+    for (old, largest_batch) in OLD_TEXTS_AND_BATCH_SIZES {
+        let (mut kept_files, mut not_restored) = (0, 0);
+        for len in 1..=largest_batch {
+            for kinds in every_batch_of(len) {
+                for first in 0..trace(&kinds).len() {
+                    let run = |fails: &dyn Fn(usize) -> bool, case: &str| {
+                        let policy = AfterFailedPrepare::KeepTheOthers;
+                        run_with_faults(old, &kinds, policy, libc::EIO, fails, case)
+                    };
+                    let (_, calls) = run(&|n| n == first, "first");
+                    for second in first + 1..calls.len() {
+                        let case =
+                            format!("{old:?} {kinds:?}: {first} and {second} fail of {calls:?}");
+                        let (results, calls) = run(&|n| n == first || n == second, &case);
+                        kept_files += usize::from(matches!(calls[second], Call::Remove(_)));
+                        not_restored += results.iter().filter(|r| is_not_restored(r)).count();
+                    }
+                    let case = format!("{old:?} {kinds:?}: everything fails from {first}");
+                    run(&|n| n >= first, &case);
                 }
-                let case = format!("{kinds:?}: everything fails from {first}");
-                run_with_faults(&kinds, policy, libc::EIO, |n| n >= first, &case);
             }
         }
+        assert!(kept_files > 0 && not_restored > 0, "{old:?}");
     }
-    assert!(kept_files > 0 && not_restored > 0);
 }
 
 #[test]
@@ -457,6 +509,7 @@ fn is_as_the_other_app_left_it(path: &Path, meddling: Meddling) -> bool {
 }
 
 fn check_meddling(
+    old: Old,
     kinds: &[Kind],
     calls: &[Call],
     victim: usize,
@@ -464,7 +517,7 @@ fn check_meddling(
     number: usize,
 ) -> bool {
     let dir = scratch();
-    let notes = seed(dir.path(), kinds);
+    let notes = seed_over(dir.path(), kinds, old);
     let note = &notes[victim];
     let disk = ScriptedDisk::new(|n, _| {
         if n == number {
@@ -474,7 +527,7 @@ fn check_meddling(
     });
     let results = one_batch(&disk, &notes);
     let call = &calls[number];
-    let case = format!("{kinds:?}: {meddling:?} of {victim} before {number} {call:?}");
+    let case = format!("{old:?} {kinds:?}: {meddling:?} of {victim} before {number} {call:?}");
 
     let window = final_check(calls, note);
     let placed = &results[victim];
@@ -527,22 +580,6 @@ fn check_meddling(
 
 #[test]
 fn another_app_between_any_two_calls_loses_text_only_in_the_gap_that_cannot_be_closed() {
-    let mut lost = Vec::new();
-    for len in 1..=2 {
-        for kinds in every_batch_of(len) {
-            let calls = trace(&kinds);
-            for victim in 0..len {
-                for meddling in MEDDLING {
-                    for number in 0..calls.len() {
-                        let is_lost = check_meddling(&kinds, &calls, victim, meddling, number);
-                        if is_lost && len == 1 {
-                            lost.push((kinds[victim], meddling, calls[number] == Call::Read));
-                        }
-                    }
-                }
-            }
-        }
-    }
     use Kind::{Linked, Plain};
     use Meddling::{Edit, RenameAndReplace, SafeSave};
     let known_gap = [
@@ -555,7 +592,26 @@ fn another_app_between_any_two_calls_loses_text_only_in_the_gap_that_cannot_be_c
         (Linked, Edit, false),
         (Linked, Edit, false),
     ];
-    assert_eq!(lost, known_gap);
+    for (old, largest_batch) in OLD_TEXTS_AND_BATCH_SIZES {
+        let mut lost = Vec::new();
+        for len in 1..=largest_batch {
+            for kinds in every_batch_of(len) {
+                let calls = trace(&kinds);
+                for victim in 0..len {
+                    for meddling in MEDDLING {
+                        for number in 0..calls.len() {
+                            let is_lost =
+                                check_meddling(old, &kinds, &calls, victim, meddling, number);
+                            if is_lost && len == 1 {
+                                lost.push((kinds[victim], meddling, calls[number] == Call::Read));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(lost, known_gap, "{old:?}");
+    }
 }
 
 fn gap_with_a_failure(
@@ -581,6 +637,12 @@ fn gap_with_a_failure(
 
 #[test]
 fn another_app_around_a_failing_call_loses_text_only_in_the_gap_that_cannot_be_closed() {
+    for old in OLD_TEXTS {
+        check_another_app_around_a_failing_call(old);
+    }
+}
+
+fn check_another_app_around_a_failing_call(old: Old) {
     let failure = |number, failing| match number == failing {
         true => Err(io::Error::from_raw_os_error(libc::EIO)),
         false => Ok(()),
@@ -590,7 +652,8 @@ fn another_app_around_a_failing_call_loses_text_only_in_the_gap_that_cannot_be_c
     for kind in [Kind::Plain, Kind::Linked] {
         for failing in 0..trace(&[kind]).len() {
             let policy = AfterFailedPrepare::KeepTheOthers;
-            let (_, calls) = run_with_faults(&[kind], policy, libc::EIO, |n| n == failing, "alone");
+            let fails = |n| n == failing;
+            let (_, calls) = run_with_faults(old, &[kind], policy, libc::EIO, fails, "alone");
             let writes_in_place = positions(&calls, |call| *call == Call::Empty);
             let check = (failing..calls.len()).find(|n| calls[*n] == Call::Read);
             for number in 0..calls.len() {
@@ -601,7 +664,7 @@ fn another_app_around_a_failing_call_loses_text_only_in_the_gap_that_cannot_be_c
                         }
                         runs += 1;
                         let dir = scratch();
-                        let notes = seed(dir.path(), &[kind]);
+                        let notes = seed_over(dir.path(), &[kind], old);
                         let note = &notes[0];
                         let target = match through_other_link {
                             true => other_link(&note.path),
@@ -619,10 +682,13 @@ fn another_app_around_a_failing_call_loses_text_only_in_the_gap_that_cannot_be_c
                         });
                         let results = run(&disk, &notes, policy);
                         let case = format!(
-                            "{kind:?}: {meddling:?} (other link: {through_other_link}) before \
-                             {number}, {failing} fails, of {calls:?}: {results:?}"
+                            "{old:?} {kind:?}: {meddling:?} (other link: {through_other_link}) \
+                             before {number}, {failing} fails, of {calls:?}: {results:?}"
                         );
                         assert_eq!(leftovers(dir.path()), kept.take(), "{case}");
+                        if let Some(Err(SaveError::NotRestored(failure))) = &results[0] {
+                            assert_eq!(failure.old_text, note.old.as_bytes(), "{case}");
+                        }
 
                         let writes_text = matches!(
                             meddling,
@@ -651,7 +717,6 @@ fn another_app_around_a_failing_call_loses_text_only_in_the_gap_that_cannot_be_c
                                 matches!(failure.reason, RestoreError::ChangedMeanwhile),
                                 "{case}"
                             );
-                            assert_eq!(failure.old_text, note.old.as_bytes(), "{case}");
                             assert_eq!(failure.source.raw_os_error(), Some(libc::EIO), "{case}");
                             assert_eq!(fs::read_to_string(&target).expect("note"), OTHER);
                         }
@@ -661,13 +726,14 @@ fn another_app_around_a_failing_call_loses_text_only_in_the_gap_that_cannot_be_c
         }
     }
     assert!(runs > 2000 && overtaken == 6, "{runs} {overtaken}");
-    let known_gap = [
-        "(FullFlush, Empty)",
-        "(FullFlush, Write)",
-        "(Write, Empty)",
-        "(Write, Write)",
-    ];
-    assert_eq!(lost_while_restoring, known_gap.map(str::to_owned).into());
+    let while_emptying = ["(FullFlush, Empty)", "(Write, Empty)"];
+    let while_writing = ["(FullFlush, Write)", "(Write, Write)"];
+    let known_gap = match old {
+        Old::Empty => while_emptying.to_vec(),
+        Old::Shorter | Old::SameLength | Old::Longer => [while_emptying, while_writing].concat(),
+    };
+    let known_gap = known_gap.into_iter().map(str::to_owned).collect();
+    assert_eq!(lost_while_restoring, known_gap, "{old:?}");
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -687,13 +753,14 @@ struct TwoSteps {
 
 fn save_in_two_steps(
     kind: Kind,
+    old: Old,
     fault: Fault,
     empties: usize,
     writes: usize,
     theirs: &str,
 ) -> TwoSteps {
     let dir = scratch();
-    let notes = seed(dir.path(), &[kind]);
+    let notes = seed_over(dir.path(), &[kind], old);
     let path = &notes[0].path;
     let target = match kind {
         Kind::Plain => path.clone(),
@@ -749,50 +816,108 @@ fn moment(calls: &[Call], number: usize) -> String {
     let Some(call) = calls.get(number) else {
         return "the end".to_owned();
     };
-    let opened = calls[..number]
+    let opened = calls
         .iter()
-        .rposition(|call| matches!(call, Call::Open(_) | Call::OpenForUpdate(_)));
-    let since = &calls[opened.unwrap_or(0)..=number];
+        .rposition(|call| matches!(call, Call::Open(_) | Call::OpenForUpdate(_)))
+        .expect("the note is opened");
+    let checked = calls[opened..].iter().position(|call| *call == Call::Read);
+    if checked.is_none_or(|checked| number <= opened + checked) {
+        return UP_TO_THE_CHECK.to_owned();
+    }
+    let since = &calls[opened..=number];
     let times = since.iter().filter(|c| name(c) == name(call)).count();
     format!("{} {times}", name(call))
 }
 
+const UP_TO_THE_CHECK: &str = "the check or an earlier call";
+
+type KnownGap = (
+    Kind,
+    Fault,
+    &'static [&'static str],
+    &'static [&'static str],
+);
+
+const KNOWN_GAPS: [KnownGap; 5] = [
+    (
+        Kind::Plain,
+        Fault::Nothing,
+        &["Rename 1"],
+        &["Rename 1", "the end"],
+    ),
+    (
+        Kind::Linked,
+        Fault::Nothing,
+        &["Empty 1", "Write 1"],
+        &["Empty 1", "Write 1", "FullFlush 1", "the end"],
+    ),
+    (
+        Kind::Linked,
+        Fault::WriteOfNothing,
+        &["Empty 1", "Write 1", "Read 2", "Empty 2", "Write 2"],
+        &["Empty 1", "Empty 2", "Write 2", "the end"],
+    ),
+    (
+        Kind::Linked,
+        Fault::WriteOfHalf,
+        &["Empty 1", "Write 1", "Empty 2", "Write 2"],
+        &["Empty 1", "Write 1", "Empty 2", "Write 2", "the end"],
+    ),
+    (
+        Kind::Linked,
+        Fault::Flush,
+        &["Empty 1", "Write 1", "Empty 2", "Write 2"],
+        &["Empty 1", "Write 1", "Empty 2", "Write 2", "the end"],
+    ),
+];
+
+const KNOWN_GAPS_OF_AN_EMPTY_NOTE: [KnownGap; 5] = [
+    (
+        Kind::Plain,
+        Fault::Nothing,
+        &[UP_TO_THE_CHECK, "Rename 1"],
+        &["Rename 1", "the end"],
+    ),
+    (
+        Kind::Linked,
+        Fault::Nothing,
+        &[UP_TO_THE_CHECK, "Empty 1", "Write 1"],
+        &["Empty 1", "Write 1", "FullFlush 1", "the end"],
+    ),
+    (
+        Kind::Linked,
+        Fault::WriteOfNothing,
+        &[UP_TO_THE_CHECK, "Empty 1", "Write 1", "Read 2", "Empty 2"],
+        &["Empty 1", "Empty 2"],
+    ),
+    (
+        Kind::Linked,
+        Fault::WriteOfHalf,
+        &[UP_TO_THE_CHECK, "Empty 1", "Write 1", "Empty 2"],
+        &["Empty 1", "Write 1", "Empty 2"],
+    ),
+    (
+        Kind::Linked,
+        Fault::Flush,
+        &[UP_TO_THE_CHECK, "Empty 1", "Write 1", "Empty 2"],
+        &["Empty 1", "Write 1", "Empty 2"],
+    ),
+];
+
 #[test]
 fn another_app_that_saves_in_two_steps_is_damaged_unnoticed_only_in_the_known_gaps() {
+    for old in OLD_TEXTS {
+        let known_gaps = match old {
+            Old::Empty => KNOWN_GAPS_OF_AN_EMPTY_NOTE,
+            Old::Shorter | Old::SameLength | Old::Longer => KNOWN_GAPS,
+        };
+        check_two_steps(old, known_gaps);
+    }
+}
+
+fn check_two_steps(old: Old, known_gaps: [KnownGap; 5]) {
     const THEIRS: &str = "theirs";
     const MORE_THAN_ALL_CALLS: usize = 20;
-    let known_gaps: [(Kind, Fault, &[&str], &[&str]); 5] = [
-        (
-            Kind::Plain,
-            Fault::Nothing,
-            &["Rename 1"],
-            &["Rename 1", "the end"],
-        ),
-        (
-            Kind::Linked,
-            Fault::Nothing,
-            &["Empty 1", "Write 1"],
-            &["Empty 1", "Write 1", "FullFlush 1", "the end"],
-        ),
-        (
-            Kind::Linked,
-            Fault::WriteOfNothing,
-            &["Empty 1", "Write 1", "Read 2", "Empty 2", "Write 2"],
-            &["Empty 1", "Empty 2", "Write 2", "the end"],
-        ),
-        (
-            Kind::Linked,
-            Fault::WriteOfHalf,
-            &["Empty 1", "Write 1", "Empty 2", "Write 2"],
-            &["Empty 1", "Write 1", "Empty 2", "Write 2", "the end"],
-        ),
-        (
-            Kind::Linked,
-            Fault::Flush,
-            &["Empty 1", "Write 1", "Empty 2", "Write 2"],
-            &["Empty 1", "Write 1", "Empty 2", "Write 2", "the end"],
-        ),
-    ];
     let mut looks_like_our_text = 0;
     for (kind, fault, emptied_before, written_before) in known_gaps {
         let mut unnoticed = BTreeSet::new();
@@ -805,13 +930,16 @@ fn another_app_that_saves_in_two_steps_is_damaged_unnoticed_only_in_the_known_ga
                         placed,
                         calls,
                         text,
-                    } = save_in_two_steps(kind, fault, empties, writes, theirs);
+                    } = save_in_two_steps(kind, old, fault, empties, writes, theirs);
+                    if writes > calls.len() && writes > empties {
+                        break;
+                    }
                     assert!(calls.len() < MORE_THAN_ALL_CALLS, "{calls:?}");
                     let emptied = moment(&calls, empties);
                     let written = moment(&calls, writes);
                     let case = format!(
-                        "{kind:?} {fault:?}: emptied before {emptied}, {theirs:?} written before \
-                         {written}: {text:?} {placed:?}"
+                        "{old:?} {kind:?} {fault:?}: emptied before {emptied}, {theirs:?} written \
+                         before {written}: {text:?} {placed:?}"
                     );
                     match &placed {
                         Ok(_) => assert_eq!(fault, Fault::Nothing, "{case}"),
@@ -853,7 +981,7 @@ fn another_app_that_saves_in_two_steps_is_damaged_unnoticed_only_in_the_known_ga
                 }
             }
         }
-        assert_eq!(unnoticed, in_gap, "{kind:?} {fault:?}");
+        assert_eq!(unnoticed, in_gap, "{old:?} {kind:?} {fault:?}");
         for moment in emptied_before {
             assert!(unnoticed.iter().any(|(m, _)| m == moment), "{moment}");
         }
@@ -861,60 +989,74 @@ fn another_app_that_saves_in_two_steps_is_damaged_unnoticed_only_in_the_known_ga
             assert!(unnoticed.iter().any(|(_, m)| m == moment), "{moment}");
         }
     }
-    assert!(looks_like_our_text > 0);
+    assert!(looks_like_our_text > 0, "{old:?}");
 }
 
 #[test]
 fn the_error_carries_the_old_text_if_every_link_of_the_note_disappears_while_it_is_written() {
-    for failing in [Call::Write, Call::FullFlush] {
-        let first = trace(&[Kind::Linked])
-            .iter()
-            .position(|call| *call == failing)
-            .expect("the call that fails");
-        let fails = |number| number == first;
-        let policy = AfterFailedPrepare::KeepTheOthers;
-        let (_, calls) = run_with_faults(&[Kind::Linked], policy, libc::EIO, fails, "alone");
-        let last_stat = calls.iter().rposition(|call| *call == Call::Stat);
-        let emptied = calls.iter().position(|call| *call == Call::Empty);
-        for number in emptied.expect("emptied")..=last_stat.expect("a last look") {
-            for every_link in [true, false] {
-                let case = format!("{failing:?} fails, {every_link} before {number} of {calls:?}");
-                let dir = scratch();
-                let notes = seed(dir.path(), &[Kind::Linked]);
-                let note = &notes[0];
-                let disk = ScriptedDisk::new(|n, _| {
-                    if n == number {
-                        fs::remove_file(&note.path).expect("delete");
-                        if every_link {
-                            fs::remove_file(other_link(&note.path)).expect("delete");
-                        }
+    for old in OLD_TEXTS {
+        for (failing, calls_to_try) in [(Call::Write, 7), (Call::FullFlush, 8)] {
+            check_disappearing_links(old, &failing, calls_to_try);
+        }
+    }
+}
+
+fn check_disappearing_links(old: Old, failing: &Call, calls_to_try: usize) {
+    let policy = AfterFailedPrepare::KeepTheOthers;
+    let first = trace(&[Kind::Linked])
+        .iter()
+        .position(|call| call == failing)
+        .expect("the call that fails");
+    let fails = |number| number == first;
+    let (_, calls) = run_with_faults(old, &[Kind::Linked], policy, libc::EIO, fails, "alone");
+    let emptied = calls.iter().position(|call| *call == Call::Empty);
+    let flushed_again = calls.iter().rposition(|call| *call == Call::FullFlush);
+    let moments = emptied.expect("emptied")..=flushed_again.expect("flushed") + 1;
+    assert_eq!(moments.clone().count(), calls_to_try, "{calls:?}");
+    for number in moments {
+        for every_link in [true, false] {
+            let case = format!(
+                "{old:?}: {failing:?} fails, every link deleted: {every_link}, before {number} of \
+                 {calls:?}"
+            );
+            let dir = scratch();
+            let notes = seed_over(dir.path(), &[Kind::Linked], old);
+            let note = &notes[0];
+            let deleted = Cell::new(false);
+            let disk = ScriptedDisk::new(|n, _| {
+                if n == number {
+                    deleted.set(true);
+                    fs::remove_file(&note.path).expect("delete");
+                    if every_link {
+                        fs::remove_file(other_link(&note.path)).expect("delete");
                     }
-                    match fails(n) {
-                        true => Err(io::Error::from_raw_os_error(libc::EIO)),
-                        false => Ok(()),
-                    }
-                });
-                let error = one_batch(&disk, &notes).remove(0).expect_err("it failed");
-                match (every_link, &error) {
-                    (true, SaveError::NotRestored(failure)) => {
-                        assert!(matches!(failure.reason, RestoreError::Deleted), "{case}");
-                        assert_eq!(failure.old_text, note.old.as_bytes(), "{case}");
-                        assert_eq!(
-                            error.to_string(),
-                            format!(
-                                "{} could not be written (Input/output error (os error 5)), and \
-                                 its old text was not put back (the note was deleted)",
-                                note.path.display()
-                            )
-                        );
-                        assert_eq!(names(dir.path()), BTreeSet::new(), "{case}");
-                    }
-                    (false, SaveError::Io { .. }) => {
-                        let text = fs::read_to_string(other_link(&note.path)).expect("link");
-                        assert_eq!(text, note.old, "{case}");
-                    }
-                    _ => panic!("{case}: {error:?}"),
                 }
+                match fails(n) {
+                    true => Err(io::Error::from_raw_os_error(libc::EIO)),
+                    false => Ok(()),
+                }
+            });
+            let error = one_batch(&disk, &notes).remove(0).expect_err("it failed");
+            assert!(deleted.get(), "{case}");
+            match (every_link, &error) {
+                (true, SaveError::NotRestored(failure)) => {
+                    assert!(matches!(failure.reason, RestoreError::Deleted), "{case}");
+                    assert_eq!(failure.old_text, note.old.as_bytes(), "{case}");
+                    assert_eq!(
+                        error.to_string(),
+                        format!(
+                            "{} could not be written (Input/output error (os error 5)), and its \
+                             old text was not put back (the note was deleted)",
+                            note.path.display()
+                        )
+                    );
+                    assert_eq!(names(dir.path()), BTreeSet::new(), "{case}");
+                }
+                (false, SaveError::Io { .. }) => {
+                    let text = fs::read_to_string(other_link(&note.path)).expect("link");
+                    assert_eq!(text, note.old, "{case}");
+                }
+                _ => panic!("{case}: {error:?}"),
             }
         }
     }
@@ -927,7 +1069,14 @@ fn an_old_text_that_is_put_back_gets_its_own_full_flush_and_is_checked_after_it(
         let number = calls.iter().position(|call| *call == failing);
         let fails = |n| Some(n) == number;
         let policy = AfterFailedPrepare::KeepTheOthers;
-        let (_, calls) = run_with_faults(&[Kind::Linked], policy, libc::EIO, fails, "one");
+        let (_, calls) = run_with_faults(
+            Old::Shorter,
+            &[Kind::Linked],
+            policy,
+            libc::EIO,
+            fails,
+            "one",
+        );
         let restoring = [
             failing,
             Call::Read,
@@ -943,48 +1092,56 @@ fn an_old_text_that_is_put_back_gets_its_own_full_flush_and_is_checked_after_it(
 
 #[test]
 fn the_old_text_is_put_back_only_over_exactly_what_strata_wrote() {
-    for (failing_call, theirs) in [
-        (Call::Write, ""),
-        (Call::Write, "the new"),
-        (Call::Write, "the new and longer text of 0"),
-        (Call::Write, "as long as our"),
-        (Call::FullFlush, ""),
-        (Call::FullFlush, "as long as all that we wrote"),
-        (Call::FullFlush, "the new and longer text of"),
-        (Call::FullFlush, "the new and longer text of 0 and more"),
-        (Call::FullFlush, "old text of 0"),
-    ] {
-        let dir = scratch();
-        let notes = seed(dir.path(), &[Kind::Linked]);
-        let path = &notes[0].path;
-        let failed = Cell::new(false);
-        let disk = ScriptedDisk::new(|_, call| {
-            if failed.get() && *call == Call::Read {
-                fs::write(other_link(path), theirs).expect("another app");
-            }
-            if *call == failing_call {
-                failed.set(true);
-                return Err(io::Error::from_raw_os_error(libc::EIO));
-            }
-            Ok(())
-        });
-        let results = one_batch(&disk, &notes);
-        let error = results[0].as_ref().expect_err("the write failed");
-        assert!(
-            matches!(error, SaveError::NotRestored(failure)
-                if matches!(failure.reason, RestoreError::ChangedMeanwhile)),
-            "{failing_call:?} {theirs:?}: {error:?}"
-        );
-        assert_eq!(
-            error.to_string(),
-            format!(
-                "{} could not be written (Input/output error (os error 5)), and its old text was \
-                 not put back (the note no longer holds what Strata wrote)",
-                path.display()
-            )
-        );
-        assert_eq!(fs::read_to_string(path).expect("note"), theirs);
+    for old in OLD_TEXTS {
+        let old_text = old_text(old, 0, "the new and longer text of 0");
+        for (failing_call, theirs) in [
+            (Call::Write, ""),
+            (Call::Write, "the new"),
+            (Call::Write, "the new and longer text of 0"),
+            (Call::Write, "as long as our"),
+            (Call::FullFlush, ""),
+            (Call::FullFlush, "as long as all that we wrote"),
+            (Call::FullFlush, "the new and longer text of"),
+            (Call::FullFlush, "the new and longer text of 0 and more"),
+            (Call::FullFlush, &old_text),
+        ] {
+            check_not_put_back(old, &failing_call, theirs);
+        }
     }
+}
+
+fn check_not_put_back(old: Old, failing_call: &Call, theirs: &str) {
+    let case = format!("{old:?} {failing_call:?} {theirs:?}");
+    let dir = scratch();
+    let notes = seed_over(dir.path(), &[Kind::Linked], old);
+    let path = &notes[0].path;
+    let failed = Cell::new(false);
+    let disk = ScriptedDisk::new(|_, call| {
+        if failed.get() && *call == Call::Read {
+            fs::write(other_link(path), theirs).expect("another app");
+        }
+        if call == failing_call {
+            failed.set(true);
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+        Ok(())
+    });
+    let error = one_batch(&disk, &notes).remove(0).expect_err("it failed");
+    let SaveError::NotRestored(failure) = &error else {
+        panic!("{case}: {error:?}");
+    };
+    let changed = matches!(failure.reason, RestoreError::ChangedMeanwhile);
+    assert!(changed, "{case}: {error:?}");
+    assert_eq!(failure.old_text, notes[0].old.as_bytes(), "{case}");
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "{} could not be written (Input/output error (os error 5)), and its old text was not \
+             put back (the note no longer holds what Strata wrote)",
+            path.display()
+        )
+    );
+    assert_eq!(fs::read_to_string(path).expect("note"), theirs, "{case}");
 }
 
 #[test]
