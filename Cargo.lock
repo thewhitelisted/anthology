@@ -131,6 +131,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "check-house-rules"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "yaml-rust2",
+]
+
+[[package]]
 name = "check-layering"
 version = "0.1.0"
 dependencies = [

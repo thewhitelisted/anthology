@@ -423,7 +423,9 @@ where
             source,
         });
     }
-    let _ = tmp_file.set_modified(SystemTime::now());
+    #[allow(clippy::disallowed_methods)]
+    let saved_at = SystemTime::now();
+    let _ = tmp_file.set_modified(saved_at);
     tmp_file
         .sync_all()
         .map_err(|e| io_save_err(guard.path(), e))?;

@@ -12,11 +12,11 @@ license = "MIT OR Apache-2.0"
 unsafe_code = "deny"
 
 [workspace.lints.clippy]
-unwrap_used = "deny"
-undocumented_unsafe_blocks = "deny"
-dbg_macro = "deny"
-todo = "deny"
-unimplemented = "deny"
+unwrap_used = "forbid"
+undocumented_unsafe_blocks = "forbid"
+dbg_macro = "forbid"
+todo = "forbid"
+unimplemented = "forbid"
 
 [profile.release]
 panic = "unwind"

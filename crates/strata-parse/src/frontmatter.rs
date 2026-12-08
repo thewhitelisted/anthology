@@ -22,7 +22,10 @@ pub(crate) fn locate_within(text: &str, from: usize, to: usize) -> Option<(Span,
         return None;
     }
     lines(text, yaml_start.max(line_start(text, from)), to)
-        .find(|&(line, _)| is_delimiter(text, line))
+        .find(|&(line, _)| {
+            crate::counted::count(1);
+            is_delimiter(text, line)
+        })
         .map(|(line, next)| (Span::new(0, next), Span::new(yaml_start, line)))
 }
 

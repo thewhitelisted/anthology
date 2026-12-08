@@ -344,6 +344,50 @@ displaymath " x\ny " "$$ x\ny $$  \n"
 }
 
 #[test]
+fn a_rule_after_closed_display_math_is_not_a_setext_underline() {
+    golden(
+        "$$x$$\n---\n$$\ny\n$$\n---\n",
+        r#########"displaymath "x" "$$x$$\n"
+rule "---\n"
+displaymath "\ny\n" "$$\ny\n$$\n"
+rule "---\n"
+"#########,
+    );
+}
+
+#[test]
+fn unterminated_display_math_keeps_its_trailing_blank_lines() {
+    golden(
+        "$$\nx\n\n\n",
+        r#########"displaymath unterminated "\nx\n\n" "$$\nx\n\n\n"
+"#########,
+    );
+    golden(
+        "- $$\n  x\n\nb\n",
+        r#########"list "- $$\n  x\n\n"
+  item d0 "-" "- $$\n  x\n\n"
+    displaymath unterminated "\nx\n" "$$\n  x\n\n"
+para "b\n"
+"#########,
+    );
+}
+
+#[test]
+fn unclosed_html_blocks_of_types_1_to_5_keep_their_trailing_blank_lines() {
+    for open in ["<pre>", "<script>", "<!-- c", "<?php", "<!X", "<![CDATA["] {
+        for text in [format!("{open}\nx\n\n\n"), format!("{open}\n \n")] {
+            golden(&text, &format!("html {text:?}\n"));
+        }
+        let item = format!("- {open}\n  x\n\n");
+        let html = &item[2..];
+        golden(
+            &format!("{item}b\n"),
+            &format!("list {item:?}\n  item d0 \"-\" {item:?}\n    html {html:?}\npara \"b\\n\"\n"),
+        );
+    }
+}
+
+#[test]
 fn display_math_unterminated() {
     golden(
         "$$\nunterminated #t\n\nstill math",

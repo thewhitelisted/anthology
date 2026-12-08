@@ -1,3 +1,4 @@
+use crate::counted::Counted;
 use crate::defs::Defs;
 use crate::scan::{
     Cursor, Html, MathOpen, atx, closing_fence, html_start, list_marker, math_closer, math_open,
@@ -39,16 +40,16 @@ pub(crate) enum Leaf {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct State {
-    pub(crate) containers: Vec<Container>,
-    pub(crate) blank_stops: Vec<usize>,
+    pub(crate) containers: Counted<Container>,
+    pub(crate) blank_stops: Counted<usize>,
     pub(crate) leaf: Leaf,
 }
 
 impl Default for State {
     fn default() -> Self {
         Self {
-            containers: Vec::new(),
-            blank_stops: Vec::new(),
+            containers: Counted::default(),
+            blank_stops: Counted::default(),
             leaf: Leaf::None,
         }
     }
@@ -435,7 +436,7 @@ pub(crate) fn advance(state: &mut State, text: &str, out: &mut Vec<Event>) {
 pub(crate) fn describe(state: &State) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
-    for c in &state.containers {
+    for c in state.containers.iter() {
         match *c {
             Container::Quote => out.push_str("q."),
             Container::List(ListKind::Bullet(b)) => {
@@ -487,9 +488,16 @@ mod tests {
         (&[], "$$", "m"),
         (&[], "$$ x", "m"),
         (&[], "$$x$$", "n"),
+        (&[], "$$x$$ \t", "n"),
+        (&[], "$$ x$$$", "m"),
         (&[], "$$$$", "n"),
         (&[], "$$$", "p"),
         (&[], "$$ a $$ b", "p"),
+        (&[], "   $$", "m"),
+        (&[], "    $$", "c"),
+        (&[], ">    $$", "q.m"),
+        (&[], ">     $$", "q.c"),
+        (&[], "-     $$", "lb45.i2f.c"),
         (&[], "\\$$", "p"),
         (&[], "<div>", "hb"),
         (&[], "<!--", "hc"),
@@ -548,6 +556,20 @@ mod tests {
         (&["$$"], "$$ x", "m"),
         (&["$$"], "", "m"),
         (&["$$"], "- a", "m"),
+        (&["$$"], "+ a", "m"),
+        (&["$$"], "* a", "m"),
+        (&["$$"], "1. a", "m"),
+        (&["$$"], "# a", "m"),
+        (&["$$"], "> a", "m"),
+        (&["$$"], "===", "m"),
+        (&["$$"], "---", "m"),
+        (&["$$"], "***", "m"),
+        (&["$$"], "___", "m"),
+        (&["$$"], "```", "m"),
+        (&["$$"], "~~~", "m"),
+        (&["$$"], "[a]: /u", "m"),
+        (&["$$"], "<div>", "m"),
+        (&["$$"], "<!--", "m"),
         (&["$$"], "\\$$", "m"),
         (&["$$"], "x$$$", "m"),
         (&["$$"], "$$$$", "m"),
@@ -561,6 +583,8 @@ mod tests {
         (&["    a"], "b", "p"),
         (&["> a"], "> b", "q.p"),
         (&["> a"], "b", "q.p"),
+        (&["> a"], ">    $$", "q.m"),
+        (&["> a"], ">     $$", "q.p"),
         (&["> a"], "", "n"),
         (&["> a"], "> ", "q.n"),
         (&["> ```"], "x", "p"),
@@ -571,6 +595,8 @@ mod tests {
         (&["- a"], "", "lb45.i2f.n"),
         (&["- a", ""], "  c", "lb45.i2f.p"),
         (&["- a", ""], "c", "p"),
+        (&["- a", ""], "     $$", "lb45.i2f.m"),
+        (&["- a", ""], "      $$", "lb45.i2f.c"),
         (&["- a"], "- c", "lb45.i2f.p"),
         (&["- a"], "* c", "lb42.i2f.p"),
         (&["-"], "", "lb45.n"),
@@ -650,7 +676,7 @@ mod tests {
                     .enumerate()
                     .filter_map(|(i, c)| c.is_blank_stop().then_some(i))
                     .collect();
-                proptest::prop_assert_eq!(&next.blank_stops, &expected_stops);
+                proptest::prop_assert_eq!(&*next.blank_stops, &*expected_stops);
                 for event in &events {
                     for (a, b) in ranges(event) {
                         proptest::prop_assert!(a <= b && b <= line.len(), "{event:?} on {line:?}");
