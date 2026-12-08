@@ -13,6 +13,9 @@ use strata_vault::watcher::{
 #[path = "support/model_fs.rs"]
 mod model_fs;
 
+#[path = "../../../tests/support/fixed_seed.rs"]
+mod fixed_seed;
+
 use model_fs::{ModelFs, fold};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender, TryRecvError};
@@ -23,7 +26,7 @@ use strata_vault::watcher::Recorder;
 use strata_vault::watcher::WatchError;
 use strata_vault::watcher::WatchMessage;
 use strata_vault::watcher::disk::{RootId, Spelled, Volume};
-use strata_vault::watcher::run::{OwnWrites, Raw, open};
+use strata_vault::watcher::run::{OwnWrites, Raw, Shared, open};
 use unicode_normalization::UnicodeNormalization;
 
 fn render(event: &WatchEvent) -> String {
@@ -3764,5 +3767,958 @@ proptest! {
         seen.sort();
         prop_assert_eq!(seen, expected);
         prop_assert_eq!(shadow_map(&shadow), visible(&world.fs));
+    }
+}
+
+fn spelled(path: &Path, mask: u8) -> PathBuf {
+    path.components()
+        .enumerate()
+        .map(|(depth, part)| {
+            if mask >> (depth % 8) & 1 == 1 {
+                model::respelled(Path::new(part.as_os_str()))
+            } else {
+                PathBuf::from(part.as_os_str())
+            }
+        })
+        .collect()
+}
+
+fn recorded_exactly(fs: &ModelFs) -> Shadow {
+    fs.entries.iter().map(|(p, m)| (p.clone(), *m)).collect()
+}
+
+fn world_of(volfs: bool, setup: &[model::Op]) -> model::World {
+    let mut world = model::folder_world(volfs, setup);
+    world.pending.clear();
+    world
+}
+
+mod own_tree {
+    use super::*;
+
+    const NAMES: [&str; 5] = ["a.md", "b.md", "d1", "x.md", "caf\u{e9}"];
+
+    #[derive(Debug, Clone)]
+    pub enum Step {
+        FlipOutside(usize),
+        RespellOutside(usize),
+        Save(usize, bool, u8),
+        Create(usize, usize, bool, u8),
+        Rename(usize, usize, usize, u8, u8),
+        Respell(usize, u8),
+        Remove(usize, u8),
+    }
+
+    pub fn step() -> impl Strategy<Value = Step> {
+        let i = || 0usize..64;
+        let n = || 0usize..NAMES.len();
+        prop_oneof![
+            3 => i().prop_map(Step::FlipOutside),
+            2 => i().prop_map(Step::RespellOutside),
+            3 => (i(), any::<bool>(), any::<u8>()).prop_map(|(p, a, s)| Step::Save(p, a, s)),
+            2 => (i(), n(), any::<bool>(), any::<u8>()).prop_map(|(d, n, k, s)| Step::Create(d, n, k, s)),
+            4 => (i(), i(), n(), any::<u8>(), any::<u8>()).prop_map(|(p, d, n, s, t)| Step::Rename(p, d, n, s, t)),
+            1 => (i(), any::<u8>()).prop_map(|(p, s)| Step::Respell(p, s)),
+            2 => (i(), any::<u8>()).prop_map(|(p, s)| Step::Remove(p, s)),
+        ]
+    }
+
+    pub struct World {
+        pub fs: ModelFs,
+        pub shadow: Shadow,
+        held_as: BTreeMap<String, PathBuf>,
+        online_only: BTreeMap<u64, bool>,
+        clock: u64,
+    }
+
+    impl World {
+        pub fn new(fs: ModelFs) -> World {
+            World {
+                shadow: recorded_exactly(&fs),
+                held_as: fs.entries.keys().map(|p| (fold(p), p.clone())).collect(),
+                online_only: fs
+                    .entries
+                    .values()
+                    .map(|m| (m.ino, m.online_only))
+                    .collect(),
+                clock: 10_000,
+                fs,
+            }
+        }
+
+        fn tick(&mut self) -> u64 {
+            self.clock += 1;
+            self.clock
+        }
+
+        fn fresh(&mut self, kind: Kind) -> Meta {
+            let ino = self.tick();
+            self.online_only.insert(ino, false);
+            Meta {
+                ino,
+                kind,
+                size: 1,
+                mtime_ns: i128::from(ino),
+                ctime_ns: i128::from(ino),
+                online_only: false,
+            }
+        }
+
+        fn pick(&self, i: usize) -> Option<(PathBuf, Meta)> {
+            let count = self.fs.entries.len().max(1);
+            let (path, meta) = self.fs.entries.iter().nth(i % count)?;
+            Some((path.clone(), *meta))
+        }
+
+        fn folder(&self, i: usize) -> PathBuf {
+            let mut dirs = vec![PathBuf::new()];
+            dirs.extend(
+                self.fs
+                    .entries
+                    .iter()
+                    .filter(|(_, m)| m.kind == Kind::Dir)
+                    .map(|(p, _)| p.clone()),
+            );
+            dirs.swap_remove(i % dirs.len())
+        }
+
+        fn status_changed_by_us(&mut self, ino: u64) {
+            let t = i128::from(self.tick());
+            for meta in self.fs.entries.values_mut().filter(|m| m.ino == ino) {
+                meta.ctime_ns = t;
+                self.online_only.insert(ino, meta.online_only);
+            }
+        }
+
+        fn under(&self, path: &Path) -> Vec<(PathBuf, Meta)> {
+            self.fs
+                .entries
+                .iter()
+                .filter(|(p, _)| p.starts_with(path))
+                .map(|(p, m)| (p.clone(), *m))
+                .collect()
+        }
+
+        fn move_entry(&mut self, from: &Path, to: &Path) -> bool {
+            let occupant = self.fs.find(to).filter(|(p, _)| fold(p) != fold(from));
+            let moving = self.fs.entries[from];
+            if fold(to).starts_with(&format!("{}/", fold(from))) {
+                return false;
+            }
+            if let Some((path, meta)) = &occupant {
+                let empty = self.under(path).len() == 1;
+                let both_folders = meta.kind == Kind::Dir && moving.kind == Kind::Dir && empty;
+                let no_folder = meta.kind != Kind::Dir && moving.kind != Kind::Dir;
+                if meta.ino == moving.ino || !(both_folders || no_folder) {
+                    return false;
+                }
+            }
+            let listed = occupant.as_ref().map_or(to, |(p, _)| p).to_path_buf();
+            let held = match &occupant {
+                Some((p, _)) => self.held_as[&fold(p)].clone(),
+                None => listed.clone(),
+            };
+            let depth = from.components().count();
+            let moved = self.under(from);
+            let held_before: Vec<PathBuf> = moved
+                .iter()
+                .filter_map(|(p, _)| {
+                    self.fs.entries.remove(p);
+                    self.held_as.remove(&fold(p))
+                })
+                .collect();
+            for ((path, meta), was) in moved.into_iter().zip(held_before) {
+                let below = |top: &Path, p: &Path| -> PathBuf {
+                    top.components().chain(p.components().skip(depth)).collect()
+                };
+                let now = below(&listed, &path);
+                self.held_as.insert(fold(&now), below(&held, &was));
+                self.fs.entries.insert(now, meta);
+            }
+            if let Some((_, meta)) = occupant {
+                self.status_changed_by_us(meta.ino);
+            }
+            self.status_changed_by_us(moving.ino);
+            true
+        }
+
+        pub fn apply(&mut self, step: &Step) -> Result<(), WatchError> {
+            match *step {
+                Step::FlipOutside(i) => {
+                    if let Some((_, meta)) = self.pick(i) {
+                        let links = self.fs.entries.values_mut();
+                        for link in links.filter(|m| m.ino == meta.ino) {
+                            link.online_only = !link.online_only;
+                        }
+                    }
+                }
+                Step::RespellOutside(i) => {
+                    if let Some((path, meta)) = self.pick(i)
+                        && meta.kind != Kind::Dir
+                    {
+                        self.fs.entries.remove(&path);
+                        self.fs.entries.insert(model::respelled(&path), meta);
+                    }
+                }
+                Step::Save(i, atomic, spelling) => {
+                    let Some((path, meta)) = self.pick(i) else {
+                        return Ok(());
+                    };
+                    if meta.kind != Kind::File {
+                        return Ok(());
+                    }
+                    if atomic {
+                        let new = self.fresh(Kind::File);
+                        self.fs.entries.insert(path.clone(), new);
+                    } else {
+                        let t = i128::from(self.tick());
+                        for link in self.fs.entries.values_mut().filter(|m| m.ino == meta.ino) {
+                            (link.size, link.mtime_ns) = (link.size + 1, t);
+                        }
+                    }
+                    self.status_changed_by_us(meta.ino);
+                    return self.record().wrote(&spelled(&path, spelling));
+                }
+                Step::Create(dir, name, folder, spelling) => {
+                    let path = self.folder(dir).join(NAMES[name]);
+                    if self.fs.find(&path).is_none() {
+                        let meta = self.fresh(if folder { Kind::Dir } else { Kind::File });
+                        self.fs.entries.insert(path.clone(), meta);
+                        self.held_as.insert(fold(&path), path.clone());
+                        return self.record().wrote(&spelled(&path, spelling));
+                    }
+                }
+                Step::Rename(i, dir, name, from_spelling, to_spelling) => {
+                    let to = self.folder(dir).join(NAMES[name]);
+                    if let Some((from, _)) = self.pick(i)
+                        && fold(&from) != fold(&to)
+                        && self.move_entry(&from, &to)
+                    {
+                        let (from, to) = (spelled(&from, from_spelling), spelled(&to, to_spelling));
+                        return self.record().renamed(&from, &to);
+                    }
+                }
+                Step::Respell(i, from_spelling) => {
+                    if let Some((from, _)) = self.pick(i) {
+                        let to = model::respelled(&from);
+                        self.move_entry(&from, &to);
+                        return self.record().renamed(&spelled(&from, from_spelling), &to);
+                    }
+                }
+                Step::Remove(i, spelling) => {
+                    if let Some((path, _)) = self.pick(i) {
+                        for (gone, meta) in self.under(&path) {
+                            self.fs.entries.remove(&gone);
+                            self.held_as.remove(&fold(&gone));
+                            self.status_changed_by_us(meta.ino);
+                        }
+                        return self.record().removed(&spelled(&path, spelling));
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        fn record(&mut self) -> OwnRecord<'_> {
+            OwnRecord {
+                shadow: &mut self.shadow,
+                fs: &self.fs,
+            }
+        }
+
+        pub fn left_to_report(&self) -> Vec<String> {
+            let mut out = Vec::new();
+            let mut respelled: BTreeMap<u64, Vec<(&PathBuf, &PathBuf, Meta)>> = BTreeMap::new();
+            for (now, meta) in &self.fs.entries {
+                let was = &self.held_as[&fold(now)];
+                if was != now {
+                    respelled
+                        .entry(meta.ino)
+                        .or_default()
+                        .push((was, now, *meta));
+                } else if meta.kind != Kind::Dir && self.online_only[&meta.ino] != meta.online_only
+                {
+                    out.push(render(&WatchEvent::Changed {
+                        now: Item::new(now, meta.kind),
+                    }));
+                }
+            }
+            for links in respelled.into_values() {
+                let one = links.len() == 1;
+                for (was, now, meta) in links {
+                    let (from, to) = (Item::new(was, meta.kind), Item::new(now, meta.kind));
+                    if one {
+                        out.push(render(&WatchEvent::Renamed {
+                            from,
+                            to,
+                            content_changed: false,
+                        }));
+                    } else {
+                        out.push(render(&WatchEvent::Removed { was: from }));
+                        out.push(render(&WatchEvent::Created { now: to }));
+                    }
+                }
+            }
+            out.sort();
+            out
+        }
+    }
+
+    struct OwnRecord<'a> {
+        shadow: &'a mut Shadow,
+        fs: &'a ModelFs,
+    }
+
+    impl OwnRecord<'_> {
+        fn wrote(self, path: &Path) -> Result<(), WatchError> {
+            Recorder::new(self.shadow, &Spelled::new(self.fs)).wrote(path)
+        }
+
+        fn renamed(self, from: &Path, to: &Path) -> Result<(), WatchError> {
+            Recorder::new(self.shadow, &Spelled::new(self.fs)).renamed(from, to)
+        }
+
+        fn removed(self, path: &Path) -> Result<(), WatchError> {
+            Recorder::new(self.shadow, &Spelled::new(self.fs)).removed(path)
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(fixed_seed::cases(1024))]
+
+    #[test]
+    fn own_operations_on_any_tree_leave_exactly_the_changes_made_outside_to_the_next_rescan(
+        volfs in any::<bool>(),
+        mut setup in prop::collection::vec(model::op(), 0..12),
+        links in prop::collection::vec((0usize..64, 0usize..64, 0usize..7), 0..8),
+        steps in prop::collection::vec(own_tree::step(), 1..10),
+    ) {
+        setup.extend(links.into_iter().map(|(p, d, n)| model::Op::HardLink(p, d, n)));
+        let mut world = own_tree::World::new(world_of(volfs, &setup).fs);
+        for step in &steps {
+            world.apply(step).unwrap_or_else(|e| panic!("{step:?}: {e}"));
+            prop_assert!(own::fold_unique(&world.shadow), "after {:?}: {:?}", step, world.shadow);
+        }
+        let expected = world.left_to_report();
+        let everything = Touched { paths: BTreeSet::new(), rescan: [PathBuf::new()].into() };
+        let batch = run(&mut world.shadow, &everything, &world.fs);
+        let mut seen: Vec<String> = batch.events.iter().map(render).collect();
+        seen.sort();
+        prop_assert_eq!(seen, expected);
+        prop_assert_eq!(shadow_map(&world.shadow), visible(&world.fs));
+    }
+
+    #[test]
+    fn a_note_respelled_on_disk_is_renamed_to_its_listed_spelling_whatever_links_it_has_gained(
+        setup in prop::collection::vec(model::op(), 0..12),
+        pick in any::<prop::sample::Index>(),
+        links in prop::collection::vec(model::op(), 0..3),
+        located in any::<prop::sample::Index>(),
+        mask in any::<u8>(),
+    ) {
+        let mut world = world_of(true, &setup);
+        let mut shadow = recorded_exactly(&world.fs);
+        let files: Vec<(PathBuf, Meta)> = world
+            .fs
+            .entries
+            .iter()
+            .filter(|(_, m)| m.kind != Kind::Dir)
+            .map(|(p, m)| (p.clone(), *m))
+            .collect();
+        prop_assume!(!files.is_empty());
+        let (was, meta) = pick.get(&files).clone();
+        let now = model::respelled(&was);
+        world.fs.entries.remove(&was);
+        world.fs.entries.insert(now.clone(), meta);
+        for (i, _) in links.iter().enumerate() {
+            world.fs.entries.insert(PathBuf::from(format!("link{i}.md")), meta);
+        }
+        let holders: Vec<PathBuf> =
+            world.fs.entries.iter().filter(|(_, m)| m.ino == meta.ino).map(|(p, _)| p.clone()).collect();
+        world.fs.located = Some([(meta.ino, located.get(&holders).clone())].into());
+        let touched = Touched { paths: [was.clone(), spelled(&was, mask)].into(), rescan: BTreeSet::new() };
+        let batch = run(&mut shadow, &touched, &world.fs);
+        let rename = format!("renamed {} -> {}", was.display(), now.display());
+        prop_assert!(
+            matches!(batch.events.as_slice(), [event] if render(event).starts_with(&rename)),
+            "{}: {:?}", rename, batch.events
+        );
+    }
+
+    #[test]
+    fn a_folder_touched_under_any_spelling_settles_everything_inside_it(
+        volfs in any::<bool>(),
+        setup in prop::collection::vec(model::op(), 0..12),
+        pick in any::<prop::sample::Index>(),
+        lost in prop::collection::vec(any::<bool>(), 8),
+        gained in any::<bool>(),
+        fate in prop::sample::select(&["stays", "is respelled", "is gone"][..]),
+        mask in any::<u8>(),
+    ) {
+        let mut world = world_of(volfs, &setup);
+        let mut shadow = recorded_exactly(&world.fs);
+        let folders: Vec<PathBuf> =
+            world.fs.entries.iter().filter(|(_, m)| m.kind == Kind::Dir).map(|(p, _)| p.clone()).collect();
+        let folder = pick.get(&folders).clone();
+        let inside: Vec<PathBuf> =
+            world.fs.entries.keys().filter(|p| p.starts_with(&folder) && **p != folder).cloned().collect();
+        for (path, _) in inside.iter().zip(lost.iter().cycle()).filter(|(_, lost)| **lost) {
+            world.fs.entries.retain(|p, _| !p.starts_with(path));
+        }
+        if gained {
+            let meta = Meta { ino: 9000, kind: Kind::File, size: 1, mtime_ns: 1, ctime_ns: 1, online_only: false };
+            world.fs.entries.insert(folder.join("gained.md"), meta);
+        }
+        match fate {
+            "is respelled" => world.rename(&folder, &model::respelled(&folder)),
+            "is gone" => world.fs.entries.retain(|p, _| !p.starts_with(&folder)),
+            _ => {}
+        }
+        run(&mut shadow, &Touched { paths: [spelled(&folder, mask)].into(), rescan: BTreeSet::new() }, &world.fs);
+        let depth = folder.components().count();
+        let within = |entries: BTreeMap<PathBuf, Meta>| -> BTreeMap<PathBuf, Meta> {
+            entries
+                .into_iter()
+                .filter(|(p, _)| fold(&p.components().take(depth).collect::<PathBuf>()) == fold(&folder))
+                .collect()
+        };
+        prop_assert_eq!(within(shadow_map(&shadow)), within(visible(&world.fs)));
+    }
+
+    #[test]
+    fn a_note_found_under_another_spelling_of_a_lost_one_takes_its_place_in_the_table(
+        setup in prop::collection::vec(model::op(), 0..12),
+        home in any::<prop::sample::Index>(),
+        pick in any::<prop::sample::Index>(),
+    ) {
+        let mut world = world_of(true, &setup);
+        let folders: Vec<PathBuf> =
+            world.fs.entries.iter().filter(|(_, m)| m.kind == Kind::Dir).map(|(p, _)| p.clone()).collect();
+        let meta = |ino| Meta { ino, kind: Kind::File, size: 1, mtime_ns: 1, ctime_ns: 1, online_only: false };
+        world.fs.entries.insert(home.get(&folders).join("lost.md"), meta(9000));
+        let notes: Vec<PathBuf> =
+            world.fs.entries.iter().filter(|(_, m)| m.kind != Kind::Dir).map(|(p, _)| p.clone()).collect();
+        let (lost, moved) = (pick.get(&notes), PathBuf::from("moved.md"));
+        world.fs.entries.insert(moved.clone(), meta(9001));
+        let mut shadow = recorded_exactly(&world.fs);
+        world.fs.entries.remove(lost);
+        world.fs.entries.remove(&moved);
+        world.fs.entries.insert(model::respelled(lost), meta(9001));
+        run(&mut shadow, &Touched { paths: [moved.clone()].into(), rescan: BTreeSet::new() }, &world.fs);
+        let held: Vec<(PathBuf, Meta)> = shadow_map(&shadow).into_iter().filter(|(p, _)| fold(p) == fold(lost) || *p == moved).collect();
+        prop_assert_eq!(held, vec![(model::respelled(lost), meta(9001))]);
+    }
+
+    #[test]
+    fn an_inode_number_used_again_by_another_kind_of_entry_is_another_object(
+        volfs in any::<bool>(),
+        setup in prop::collection::vec(model::op(), 0..12),
+        pick in any::<prop::sample::Index>(),
+        elsewhere in any::<bool>(),
+        turn in 1usize..3,
+        ops in prop::collection::vec(model::op(), 0..4),
+    ) {
+        let mut world = world_of(volfs, &setup);
+        let mut shadow = recorded_exactly(&world.fs);
+        let single: Vec<(PathBuf, Meta)> = world
+            .fs
+            .entries
+            .iter()
+            .filter(|(_, m)| shadow.paths_with(m.ino).count() == 1)
+            .map(|(p, m)| (p.clone(), *m))
+            .collect();
+        prop_assume!(!single.is_empty());
+        let (old, meta) = pick.get(&single).clone();
+        world.fs.entries.retain(|p, _| !p.starts_with(&old));
+        let kinds = [Kind::File, Kind::Dir, Kind::Symlink];
+        let at = kinds.iter().position(|k| *k == meta.kind).expect("one of three kinds");
+        let new = if elsewhere { PathBuf::from("reused") } else { old.clone() };
+        let reused = Meta { kind: kinds[(at + turn) % 3], ..meta };
+        world.fs.entries.insert(new.clone(), reused);
+        world.pending.extend([old.clone(), new.clone()]);
+        for op in &ops {
+            world.apply(op);
+        }
+        let all = world.pending.len();
+        let touched = world.take(all);
+        let batch = run(&mut shadow, &touched, &world.fs);
+        prop_assert_eq!(shadow_map(&shadow), visible(&world.fs));
+        if ops.is_empty() {
+            let kind = |item: &Item| (item.path.clone(), item.kind);
+            let expected = if elsewhere {
+                batch.events.iter().any(|e| matches!(e, WatchEvent::Removed { was } if kind(was) == (old.clone(), meta.kind)))
+                    && batch.events.iter().any(|e| matches!(e, WatchEvent::Created { now } if kind(now) == (new.clone(), reused.kind)))
+            } else {
+                batch.events.iter().any(|e| matches!(e, WatchEvent::Changed { now } if kind(now) == (new.clone(), reused.kind)))
+            };
+            prop_assert!(expected, "{:?}", batch.events);
+        }
+    }
+
+    #[test]
+    fn a_pass_lists_every_folder_at_most_once(
+        volfs in any::<bool>(),
+        setup in prop::collection::vec(model::op(), 0..12),
+        ops in prop::collection::vec(model::op(), 0..8),
+        rescan in any::<bool>(),
+        masks in prop::collection::vec(any::<u8>(), 16),
+    ) {
+        let mut world = world_of(volfs, &setup);
+        let mut shadow = recorded_exactly(&world.fs);
+        for op in &ops {
+            world.apply(op);
+        }
+        let all = world.pending.len();
+        world.rescan = rescan;
+        let mut touched = world.take(all);
+        touched.paths = touched.paths.iter().zip(masks.iter().cycle()).map(|(p, mask)| spelled(p, *mask)).collect();
+        normalise(&mut shadow, &touched, &Spelled::new(&world.fs));
+        let more_than_once: Vec<_> = world.fs.listings.take().into_iter().filter(|(_, times)| *times > 1).collect();
+        prop_assert_eq!(more_than_once, vec![]);
+    }
+
+    #[test]
+    fn no_spelling_of_a_path_inside_the_git_folder_is_ever_recorded_or_reported(
+        setup in prop::collection::vec(model::op(), 0..12),
+        home in any::<prop::sample::Index>(),
+        pick in any::<prop::sample::Index>(),
+        git in prop::sample::select(&[".git", ".GIT", ".Git", ".gIT"][..]),
+        inside in prop::sample::select(&["", "config", "Config", "objects/ab", "OBJECTS/AB"][..]),
+        mask in any::<u8>(),
+    ) {
+        let mut world = world_of(true, &setup);
+        let mut shadow = recorded_exactly(&world.fs);
+        let before = shadow.clone();
+        let mut homes = vec![PathBuf::new()];
+        homes.extend(world.fs.entries.iter().filter(|(_, m)| m.kind == Kind::Dir).map(|(p, _)| p.clone()));
+        let home = home.get(&homes);
+        let held: Vec<PathBuf> = world.fs.entries.keys().cloned().collect();
+        let meta = |ino, kind| Meta { ino, kind, size: 1, mtime_ns: 1, ctime_ns: 1, online_only: false };
+        for (ino, (name, kind)) in (5000..).zip([
+            (".git", Kind::Dir),
+            (".git/config", Kind::File),
+            (".git/objects", Kind::Dir),
+            (".git/objects/ab", Kind::File),
+        ]) {
+            world.fs.entries.insert(home.join(name), meta(ino, kind));
+        }
+        let target = [spelled(home, mask), PathBuf::from(git), PathBuf::from(inside)].iter().filter(|p| !p.as_os_str().is_empty()).collect::<PathBuf>();
+        let pass = Spelled::new(&world.fs);
+        let wrote = Recorder::new(&mut shadow, &pass).wrote(&target);
+        prop_assert!(matches!(&wrote, Err(WatchError::NotInVault(_))), "{:?}", wrote);
+        if !held.is_empty() {
+            let renamed = Recorder::new(&mut shadow, &pass).renamed(pick.get(&held), &target);
+            prop_assert!(matches!(&renamed, Err(WatchError::NotInVault(_))), "{:?}", renamed);
+        }
+        let batch = run(&mut shadow, &Touched { paths: [target].into(), rescan: BTreeSet::new() }, &world.fs);
+        prop_assert_eq!(batch.events, vec![]);
+        prop_assert_eq!(shadow, before);
+    }
+}
+
+mod faults {
+    use super::*;
+    use std::ffi::OsString;
+
+    pub const VAULT: RootId = RootId { dev: 1, ino: 2 };
+    pub const SEALED: Fail = Fail::Unreadable(io::ErrorKind::PermissionDenied);
+    const NEVER: usize = usize::MAX;
+
+    pub struct Closed {
+        pub fs: ModelFs,
+        pub closed: BTreeSet<PathBuf>,
+        pub vanishing: BTreeSet<PathBuf>,
+    }
+
+    impl Closed {
+        pub fn holds(folders: &BTreeSet<PathBuf>, path: &Path) -> bool {
+            path.ancestors()
+                .skip(1)
+                .any(|a| folders.iter().any(|f| fold(f) == fold(a)))
+        }
+    }
+
+    impl Volume for Closed {
+        fn root_id(&self) -> Result<RootId, Fail> {
+            Ok(VAULT)
+        }
+        fn lstat(&self, rel: &Path) -> Result<Meta, Fail> {
+            if Closed::holds(&self.closed, rel) {
+                return Err(SEALED);
+            }
+            self.fs.lstat(rel)
+        }
+        fn names(&self, dir: &Path) -> Result<Vec<OsString>, Fail> {
+            if Closed::holds(&self.closed, &dir.join("inside")) {
+                return Err(SEALED);
+            }
+            if self.vanishing.iter().any(|v| fold(v) == fold(dir)) {
+                return Err(Fail::Absent);
+            }
+            self.fs.names(dir)
+        }
+        fn by_ino(&self, ino: u64) -> Option<PathBuf> {
+            self.fs.by_ino(ino)
+        }
+        fn fold(&self, rel: &Path) -> String {
+            Volume::fold(&self.fs, rel)
+        }
+    }
+
+    struct Sides {
+        before: ModelFs,
+        after: ModelFs,
+        after_id: Result<RootId, Fail>,
+        calls: usize,
+        switch_at: usize,
+    }
+
+    #[derive(Clone)]
+    pub struct Switching(Arc<Mutex<Sides>>);
+
+    impl Switching {
+        pub fn new(before: ModelFs, after: ModelFs, after_id: Result<RootId, Fail>) -> Switching {
+            Switching(Arc::new(Mutex::new(Sides {
+                before,
+                after,
+                after_id,
+                calls: 0,
+                switch_at: NEVER,
+            })))
+        }
+
+        fn sides(&self) -> MutexGuard<'_, Sides> {
+            self.0.lock().expect("no thread panicked holding the model")
+        }
+
+        pub fn switch_at(self, call: usize) -> Switching {
+            self.sides().switch_at = call;
+            self
+        }
+
+        pub fn set_switched(&self, switched: bool) {
+            self.sides().switch_at = if switched { 0 } else { NEVER };
+        }
+
+        pub fn change(&self, fs: ModelFs) {
+            self.sides().before = fs;
+        }
+
+        pub fn calls(&self) -> usize {
+            self.sides().calls
+        }
+
+        fn ask<T>(&self, ask: impl Fn(&ModelFs, RootId) -> Result<T, Fail>) -> Result<T, Fail> {
+            let mut sides = self.sides();
+            sides.calls += 1;
+            if sides.calls <= sides.switch_at {
+                ask(&sides.before, VAULT)
+            } else {
+                ask(&sides.after, sides.after_id?)
+            }
+        }
+    }
+
+    impl Volume for Switching {
+        fn root_id(&self) -> Result<RootId, Fail> {
+            self.ask(|_, id| Ok(id))
+        }
+        fn lstat(&self, rel: &Path) -> Result<Meta, Fail> {
+            self.ask(|fs, _| fs.lstat(rel))
+        }
+        fn names(&self, dir: &Path) -> Result<Vec<OsString>, Fail> {
+            self.ask(|fs, _| fs.names(dir))
+        }
+        fn by_ino(&self, ino: u64) -> Option<PathBuf> {
+            self.ask(|fs, _| fs.by_ino(ino).ok_or(Fail::Absent)).ok()
+        }
+        fn fold(&self, rel: &Path) -> String {
+            fold(rel)
+        }
+    }
+
+    pub fn root_after() -> impl Strategy<Value = (Result<RootId, Fail>, Fail)> {
+        prop_oneof![
+            Just((Err(Fail::Absent), Fail::Absent)),
+            Just((Ok(RootId { dev: 1, ino: 7 }), Fail::Absent)),
+            Just((Ok(RootId { dev: 3, ino: 2 }), Fail::Absent)),
+            Just((Err(SEALED), SEALED)),
+        ]
+    }
+}
+
+proptest! {
+    #![proptest_config(fixed_seed::cases(1024))]
+
+    #[test]
+    fn closed_and_vanishing_folders_hide_only_what_is_inside_them_and_settle_once_they_are_open_or_gone(
+        volfs in any::<bool>(),
+        setup in prop::collection::vec(model::op(), 0..16),
+        ops in prop::collection::vec(model::op(), 0..6),
+        closed in prop::collection::vec(any::<prop::sample::Index>(), 0..3),
+        vanishing in prop::collection::vec(any::<prop::sample::Index>(), 0..2),
+        extra in prop::collection::vec((any::<prop::sample::Index>(), any::<bool>()), 0..4),
+        rescan in prop::bool::weighted(0.2),
+    ) {
+        let mut world = world_of(volfs, &setup);
+        let mut shadow = recorded_exactly(&world.fs);
+        for op in &ops {
+            world.apply(op);
+        }
+        let folders: Vec<PathBuf> =
+            world.fs.entries.iter().filter(|(_, m)| m.kind == Kind::Dir).map(|(p, _)| p.clone()).collect();
+        let some = |picks: &[prop::sample::Index]| -> BTreeSet<PathBuf> {
+            if folders.is_empty() { BTreeSet::new() } else { picks.iter().map(|i| i.get(&folders).clone()).collect() }
+        };
+        let (closed, mut vanishing) = (some(&closed), some(&vanishing));
+        vanishing.retain(|v| !closed.iter().any(|c| c.starts_with(v) || v.starts_with(c)));
+        let all = world.pending.len();
+        world.rescan = rescan;
+        let mut touched = world.take(all);
+        for (pick, itself) in extra {
+            if !folders.is_empty() {
+                let folder = pick.get(&folders);
+                touched.paths.insert(if itself { folder.clone() } else { folder.join("new.md") });
+            }
+        }
+        let before = shadow.clone();
+        let disk = faults::Closed { fs: world.fs.clone(), closed: closed.clone(), vanishing: vanishing.clone() };
+        let kinds_before = kinds(&shadow);
+        let batch = normalise(&mut shadow, &touched, &Spelled::new(&disk));
+        prop_assert_eq!(apply(&kinds_before, &batch), kinds(&shadow));
+
+        let hidden = |p: &Path| faults::Closed::holds(&closed, p);
+        let entries_hidden = |shadow: &Shadow| -> BTreeMap<PathBuf, Meta> {
+            shadow.iter().filter(|(p, _)| hidden(p)).map(|(p, m)| (p.clone(), *m)).collect()
+        };
+        prop_assert_eq!(entries_hidden(&shadow), entries_hidden(&before), "{:?}", batch.events);
+        let led_to: BTreeSet<u64> = before
+            .iter()
+            .filter(|(p, _)| {
+                let touched = touched.rescan.iter().chain(&touched.paths).any(|t| p.starts_with(t));
+                let replaced = p.ancestors().any(|a| {
+                    let (was, now) = (before.get(a), world.fs.entries.get(a));
+                    !hidden(a) && was.zip(now).map(|(was, now)| was.same_object(now)) != (was.is_some() || now.is_some()).then_some(true)
+                });
+                touched || replaced
+            })
+            .map(|(_, m)| m.ino)
+            .chain(world.fs.entries.iter().filter(|(p, _)| !hidden(p)).map(|(_, m)| m.ino))
+            .collect();
+        for (path, kind) in &batch.unreadable {
+            prop_assert_eq!(*kind, io::ErrorKind::PermissionDenied);
+            let asked = closed.contains(path)
+                || touched.paths.iter().any(|t| t.starts_with(path))
+                || before.iter().any(|(p, m)| p.starts_with(path) && led_to.contains(&m.ino));
+            prop_assert!(asked && (closed.contains(path) || hidden(path)), "{} in {:?} after {:?}", path.display(), batch.unreadable, touched);
+        }
+        for gone in &vanishing {
+            if touched.paths.contains(gone) && !hidden(gone) {
+                prop_assert!(shadow.iter().all(|(p, _)| hidden(p) || !p.starts_with(gone)), "{} is gone: {:?}", gone.display(), shadow);
+            }
+        }
+
+        world.fs.entries.retain(|p, _| !vanishing.iter().any(|v| p.starts_with(v)));
+        let mut again = touched.paths.clone();
+        again.extend(closed.into_iter().chain(vanishing));
+        run(&mut shadow, &Touched { paths: again, rescan: touched.rescan }, &world.fs);
+        prop_assert_eq!(shadow_map(&shadow), visible(&world.fs));
+    }
+
+    #[test]
+    fn a_root_lost_replaced_or_sealed_at_any_moment_of_a_batch_changes_nothing(
+        volfs in any::<bool>(),
+        setup in prop::collection::vec(model::op(), 0..10),
+        ops in prop::collection::vec(model::op(), 0..6),
+        rescan in any::<bool>(),
+        (after_id, expected) in faults::root_after(),
+        replacement in prop::collection::vec(model::op(), 0..4),
+        moment in any::<prop::sample::Index>(),
+    ) {
+        let mut world = world_of(volfs, &setup);
+        let shadow = recorded_exactly(&world.fs);
+        for op in &ops {
+            world.apply(op);
+        }
+        let all = world.pending.len();
+        world.rescan = rescan;
+        let touched = world.take(all);
+        let after = || world_of(volfs, &replacement).fs;
+        let steady = faults::Switching::new(world.fs.clone(), after(), after_id);
+        let mut settled = shadow.clone();
+        normalise_under_root(&mut settled, &touched, &Spelled::new(&steady), faults::VAULT)
+            .expect("the root stays in place");
+        prop_assert_eq!(shadow_map(&settled), visible(&world.fs));
+
+        for call in [0, moment.index(steady.calls()), steady.calls() - 1] {
+            let volume = faults::Switching::new(world.fs.clone(), after(), after_id).switch_at(call);
+            let mut kept = shadow.clone();
+            let result = normalise_under_root(&mut kept, &touched, &Spelled::new(&volume), faults::VAULT);
+            prop_assert_eq!(result, Err(expected), "at call {} of {}", call, steady.calls());
+            prop_assert_eq!(&kept, &shadow, "at call {}", call);
+        }
+    }
+}
+
+struct Session {
+    shared: Arc<Shared<faults::Switching>>,
+    worker: Option<JoinHandle<()>>,
+    raw: Sender<Raw>,
+    out: mpsc::Receiver<WatchMessage>,
+}
+
+impl Session {
+    fn open(volume: &faults::Switching, shadow: &Shadow) -> Session {
+        let (raw, raw_rx) = mpsc::channel();
+        let (out_tx, out) = mpsc::channel();
+        let (shared, worker) = open(
+            volume.clone(),
+            faults::VAULT,
+            shadow.clone(),
+            true,
+            raw_rx,
+            out_tx,
+        )
+        .expect("the receiver is alive");
+        Session {
+            shared,
+            worker,
+            raw,
+            out,
+        }
+    }
+
+    fn shadow(&self) -> Shadow {
+        self.shared.shadow_snapshot().expect("not poisoned")
+    }
+
+    fn send(&self, raw: Raw) {
+        self.raw.send(raw).expect("the worker is running");
+    }
+
+    fn batch(&self) -> WatchBatch {
+        match self.out.recv_timeout(Duration::from_secs(60)) {
+            Ok(WatchMessage::Batch(batch)) => batch,
+            other => panic!("expected a batch, got {other:?}"),
+        }
+    }
+
+    fn settle(&self) {
+        let marker = PathBuf::from("marker");
+        self.send(Raw::Rescan(marker.clone()));
+        while !self.batch().rescanned.contains(&marker) {}
+    }
+
+    fn stop(self) {
+        self.send(Raw::Stop);
+        self.worker
+            .expect("a worker was started")
+            .join()
+            .expect("the worker did not panic");
+    }
+}
+
+fn only_the_root_is_unreadable() -> WatchBatch {
+    WatchBatch {
+        unreadable: vec![(PathBuf::new(), io::ErrorKind::PermissionDenied)],
+        ..WatchBatch::default()
+    }
+}
+
+proptest! {
+    #![proptest_config(fixed_seed::cases(48))]
+
+    #[test]
+    fn a_root_lost_replaced_or_sealed_while_the_watcher_opens_keeps_the_table(
+        setup in prop::collection::vec(model::op(), 0..10),
+        ops in prop::collection::vec(model::op(), 0..6),
+        (after_id, expected) in faults::root_after(),
+        moment in any::<prop::sample::Index>(),
+    ) {
+        let mut world = world_of(true, &setup);
+        let shadow = recorded_exactly(&world.fs);
+        for op in &ops {
+            world.apply(op);
+        }
+        let steady = faults::Switching::new(world.fs.clone(), ModelFs::default(), after_id);
+        Session::open(&steady, &shadow).stop();
+        let volume = faults::Switching::new(world.fs.clone(), ModelFs::default(), after_id)
+            .switch_at(moment.index(steady.calls()));
+        let session = Session::open(&volume, &shadow);
+        prop_assert_eq!(session.shadow(), shadow);
+        if expected == Fail::Absent {
+            prop_assert!(matches!(session.out.try_recv(), Ok(WatchMessage::RootLost)));
+            prop_assert!(matches!(session.out.try_recv(), Err(TryRecvError::Disconnected)));
+            prop_assert!(session.worker.is_none());
+        } else {
+            prop_assert_eq!(session.batch(), only_the_root_is_unreadable());
+            volume.set_switched(false);
+            session.settle();
+            prop_assert_eq!(shadow_map(&session.shadow()), visible(&world.fs));
+            session.stop();
+        }
+    }
+
+    #[test]
+    fn whatever_was_touched_while_the_root_was_sealed_is_settled_once_it_is_readable(
+        setup in prop::collection::vec(model::op(), 0..10),
+        rounds in prop::collection::vec(prop::collection::vec(model::op(), 1..4), 1..4),
+    ) {
+        let mut world = world_of(true, &setup);
+        let shadow = recorded_exactly(&world.fs);
+        let volume = faults::Switching::new(world.fs.clone(), ModelFs::default(), Err(faults::SEALED));
+        let session = Session::open(&volume, &shadow);
+        prop_assert_eq!(session.batch().events, vec![]);
+        volume.set_switched(true);
+        for ops in &rounds {
+            for op in ops {
+                world.apply(op);
+            }
+            session.send(Raw::Touched(PathBuf::from("untouched.md")));
+            for path in world.pending.drain(..) {
+                session.send(Raw::Touched(path));
+            }
+            prop_assert_eq!(session.batch(), only_the_root_is_unreadable());
+            prop_assert_eq!(&session.shadow(), &shadow);
+        }
+        volume.change(world.fs.clone());
+        volume.set_switched(false);
+        session.settle();
+        prop_assert_eq!(shadow_map(&session.shadow()), visible(&world.fs));
+        session.stop();
+    }
+
+    #[test]
+    fn an_own_operation_is_refused_once_the_vault_is_not_at_its_path(
+        setup in prop::collection::vec(model::op(), 0..10),
+        (after_id, expected) in faults::root_after(),
+        pick in any::<prop::sample::Index>(),
+        target in any::<prop::sample::Index>(),
+    ) {
+        let world = world_of(true, &setup);
+        let shadow = recorded_exactly(&world.fs);
+        let mut other = world.fs.clone();
+        for meta in other.entries.values_mut() {
+            meta.size += 1;
+        }
+        let volume = faults::Switching::new(world.fs.clone(), other, after_id);
+        let session = Session::open(&volume, &shadow);
+        volume.set_switched(true);
+        let paths: Vec<PathBuf> = world.fs.entries.keys().cloned().collect();
+        let (path, to) = (pick.get(&paths), target.get(&paths));
+        let own = |act: &dyn Fn(&mut OwnWrites<'_, faults::Switching>) -> Result<(), WatchError>| {
+            act(&mut session.shared.own_writes().expect("not poisoned"))
+        };
+        for result in [own(&|o| o.wrote(path)), own(&|o| o.renamed(path, to)), own(&|o| o.removed(path))] {
+            let refused = match &result {
+                Err(WatchError::RootLost) => Fail::Absent,
+                Err(WatchError::RootUnreadable(kind)) => Fail::Unreadable(*kind),
+                _ => return Err(TestCaseError::fail(format!("{path:?} {to:?}: {result:?}"))),
+            };
+            prop_assert_eq!(refused, expected);
+        }
+        prop_assert_eq!(session.shadow(), shadow);
+        session.stop();
     }
 }
