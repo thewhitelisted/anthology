@@ -1123,13 +1123,7 @@ fn fixture_cases(names: &mut Names) -> Vec<Case> {
 fn lean_watch_model_matches_rust() {
     let lean_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"))
         .join("../../lean");
-    let lake = std::env::var("LAKE").unwrap_or_else(|_| "lake".to_owned());
-    let status = Command::new(&lake)
-        .args(["build", "strata-watch-model"])
-        .current_dir(&lean_dir)
-        .status()
-        .expect("lake runs");
-    assert!(status.success(), "lake build failed");
+    lake_build::lake_build(&lean_dir, &["strata-watch-model"]).expect("lake builds the models");
 
     let mut names = Names::fixed();
     let mut cases = fixture_cases(&mut names);
