@@ -241,14 +241,9 @@ fn cases() -> Vec<Case> {
 #[test]
 #[ignore = "needs the Lean toolchain; run with --ignored"]
 fn lean_model_matches_rust() {
-    let lean_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lean");
-    let lake = std::env::var("LAKE").unwrap_or_else(|_| "lake".to_owned());
-    let status = Command::new(&lake)
-        .arg("build")
-        .current_dir(&lean_dir)
-        .status()
-        .expect("lake runs");
-    assert!(status.success(), "lake build failed");
+    let lean_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"))
+        .join("../../lean");
+    lake_build::lake_build(&lean_dir, &[]).expect("lake builds the models");
     let cases = cases();
     let mut child = Command::new(lean_dir.join(".lake/build/bin/strata-model"))
         .stdin(Stdio::piped())

@@ -1,1 +1,13 @@
 allow-unwrap-in-tests = true
+disallowed-methods = [
+  { path = "jiff::ZonedDateTime::now", reason = "core logic takes today as an argument; only the app reads the clock" },
+  { path = "std::time::SystemTime::now", reason = "core logic takes today as an argument; only the app reads the clock" },
+  { path = "std::time::SystemTime::elapsed", reason = "core logic takes today as an argument; only the app reads the clock" },
+  { path = "jiff::Timestamp::now", reason = "core logic takes today as an argument; only the app reads the clock" },
+  { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "the core and its tests never use the network" },
+]
+disallowed-types = [
+  { path = "std::net::TcpStream", reason = "the core and its tests never use the network" },
+  { path = "std::net::TcpListener", reason = "the core and its tests never use the network" },
+  { path = "std::net::UdpSocket", reason = "the core and its tests never use the network" },
+]

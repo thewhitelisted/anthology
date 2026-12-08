@@ -64,7 +64,7 @@ Typing `@` on a task line opens it, anchored at the token. Placement follows the
 - Kind toggle **Scheduled / Due / Repeat** (⇥ cycles). Kind is auto-detected from input ("due fri", "every mon").
 - Parsed header: date (16/600), relative hint ("in 7 days"), and the **exact canonical token that will be written** (`writes @sched(2026-12-08)`).
 - Month calendar: today has an `accent-line` ring; chosen day is filled `accent`. ↑↓ ±1 day, ⌥←/→ month.
-- Inputs: "next tue", "+3d", "every mon", "dec 5", "in 2w".
+- Inputs: "next tue", "+3d", "every mon", "dec 5".
 - ↩ writes the canonical token. **Esc keeps the typed text as plain text.**
 - **Unparseable input** ("dec 32"): no red. Header "Not a date yet" + the input; token line "writes nothing · ↩ does nothing"; ↩ hint greyed; "Did you mean" suggestion pills (↑↓ moves through them); calendar shows no selection.
 - `@` followed by words that never became a token is prose. No flag, ever.
@@ -253,6 +253,7 @@ Parser rules: dates strict `YYYY-MM-DD` (four-digit year, so 0000-01-01 … 9999
 |---|---|---|
 | `NotIsoDate` | `@sched(fri)` | Not an ISO date: use YYYY-MM-DD |
 | `NoSuchDate` | `@due(2026-02-30)` | No such date: {Mon} {d}, {yyyy} |
+| `NoSuchDate`, no such month | `@due(2026-13-01)` | No such date: {date as typed} |
 | `IntervalEmpty` | `@every()` | Missing interval, e.g. 1w |
 | `CountNegative` | `@every(-1w)` | Repeat count must be positive |
 | `CountMissing` | `@every(w)` | Interval must start with a number |

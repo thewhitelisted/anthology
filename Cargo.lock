@@ -131,6 +131,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "check-house-rules"
+version = "0.1.0"
+dependencies = [
+ "lake-build",
+ "serde_json",
+ "yaml-rust2",
+]
+
+[[package]]
 name = "check-layering"
 version = "0.1.0"
 dependencies = [
@@ -389,6 +398,13 @@ checksum = "07293a4e297ac234359b510362495713f75ea345d5307140414f20c69ffeb087"
 dependencies = [
  "bitflags",
  "libc",
+]
+
+[[package]]
+name = "lake-build"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]
@@ -834,6 +850,7 @@ name = "strata-parse"
 version = "0.1.0"
 dependencies = [
  "comrak",
+ "lake-build",
  "proptest",
  "pulldown-cmark",
  "unicode-normalization",
@@ -858,6 +875,7 @@ dependencies = [
  "caseless",
  "getrandom",
  "jiff",
+ "lake-build",
  "libc",
  "notify",
  "proptest",

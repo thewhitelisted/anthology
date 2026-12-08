@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
@@ -9,8 +9,9 @@ use std::rc::Rc;
 use proptest::prelude::*;
 use strata_vault::registry::folder::{
     CoreConfig, FileId, FolderFacts, FolderIdentity, LinkedWorktree, MainWorktree, Nesting,
-    Refusal, WORKTREE_BARE_BODY, WORKTREE_UNKNOWN_BODY, find_linked_worktree, main_worktree_of,
-    nesting, nesting_by_path, parse_core_config, parse_git_file, refusal, worktree_body,
+    Refusal, WORKTREE_BARE_BODY, WORKTREE_TITLE, WORKTREE_UNKNOWN_BODY, find_linked_worktree,
+    identify, main_worktree_of, nesting, nesting_by_path, parse_core_config, parse_git_file,
+    refusal, worktree_body,
 };
 use strata_vault::registry::overlap::{Overlap, folder_paths, overlap, path_key};
 use strata_vault::registry::store::{
@@ -59,6 +60,10 @@ const INPUT_SPACE: &[(&str, &str)] = &[
     ("random subsets vs reference", "overlap_matches_reference"),
     ("inside, contains, same, unrelated", "nesting_table"),
     ("random trees", "nesting_is_symmetric"),
+    (
+        "all parents of a folder",
+        "every_folder_above_is_an_ancestor_up_to_the_root",
+    ),
     ("refusal order", "refusal_order"),
     ("dialog open and closed", "dialog_logic"),
     (
@@ -148,6 +153,10 @@ const INPUT_SPACE: &[(&str, &str)] = &[
     ("remove escape attempts", "remove_refuses_escapes"),
     ("partial delete failure", "remove_partial_failure"),
     ("uuid parsing", "vault_id_parsing"),
+    (
+        "same folder opened again after its vault was removed",
+        "vault_ids_do_not_come_from_the_folder",
+    ),
     ("plain-path bookmarks", "path_bookmarks"),
     ("system volume probes", "system_volume"),
     ("real end-to-end", "end_to_end_with_path_bookmarks"),
@@ -599,6 +608,19 @@ fn make_worktree(world: &World, main_git: &Path, name: &str) -> PathBuf {
     fs::write(tree.join(".git"), format!("gitdir: {}\n", admin.display()))
         .expect(".git file can be written");
     tree
+}
+
+#[test]
+fn linked_worktree_refusal_texts() {
+    assert_eq!(
+        WORKTREE_TITLE,
+        "Linked worktrees can't be opened as vaults yet."
+    );
+    assert_eq!(WORKTREE_UNKNOWN_BODY, "Open the main working tree instead.");
+    assert_eq!(
+        WORKTREE_BARE_BODY,
+        "Its main repository is bare, so there is no main working tree to open."
+    );
 }
 
 #[test]
@@ -1265,6 +1287,15 @@ fn failed_save_leaves_memory_unchanged() {
     assert_eq!(after_remove, before);
     assert_eq!(world.on_disk(), before);
     assert!(temp_files(&app_support).is_empty());
+}
+
+#[test]
+fn every_folder_above_is_an_ancestor_up_to_the_root() {
+    let world = World::new();
+    let (real, identity) = identify(&world.folder("a/b")).unwrap();
+    let above: Vec<FileId> = real.ancestors().skip(1).map(file_id).collect();
+    assert_eq!(above.last(), Some(&file_id(Path::new("/"))));
+    assert_eq!(identity.ancestors, above);
 }
 
 #[test]
@@ -1938,6 +1969,20 @@ fn vault_id_parsing() {
 }
 
 #[test]
+fn vault_ids_do_not_come_from_the_folder() {
+    let world = World::new();
+    let folder = world.folder("vault");
+    let mut seen = BTreeSet::new();
+    for _ in 0..3 {
+        let mut registry = world.registry();
+        let (id, created) = opened(registry.open_folder(&folder, 1).unwrap());
+        assert!(created);
+        assert!(seen.insert(id), "{id} was used before for the same folder");
+        registry.remove_vault(id).unwrap();
+    }
+}
+
+#[test]
 fn path_bookmarks() {
     let world = World::new();
     let sealed = world.folder("sealed");
@@ -2105,6 +2150,8 @@ fn folder_paths_lists_files_and_links_not_git() {
             "a.md".into(),
             "sub/b.md".into(),
             ".hidden".into(),
+            ".obsidian/app.json".into(),
+            "sub/.trash/c.md".into(),
             ".git/HEAD".into(),
             "sub/.git/x".into(),
         ],
@@ -2113,7 +2160,14 @@ fn folder_paths_lists_files_and_links_not_git() {
     fs::create_dir(folder.join("empty")).unwrap();
     assert_eq!(
         folder_paths(&folder).unwrap(),
-        [".hidden", "a.md", "link", "sub/b.md"]
+        [
+            ".hidden",
+            ".obsidian/app.json",
+            "a.md",
+            "link",
+            "sub/.trash/c.md",
+            "sub/b.md"
+        ]
     );
 }
 

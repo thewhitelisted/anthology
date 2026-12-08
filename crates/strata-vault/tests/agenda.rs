@@ -198,6 +198,7 @@ fn ordering() {
         at("-", "-", Some(Low), "a.md", 4),
         at("-", "-", Some(Med), "z.md", 0),
         at("-", "-", None, "a.md", 3),
+        at("-", "-", Some(High), "z.md", 1),
     ];
     let got = agenda(&tasks, today);
     let entry = |task, n| TodayEntry {
@@ -225,7 +226,7 @@ fn ordering() {
                 day("2026-12-09", vec![13, 14, 11]),
                 day("2126-01-01", vec![15]),
             ],
-            inbox: vec![18, 19, 16, 17],
+            inbox: vec![20, 18, 19, 16, 17],
         }
     );
 }

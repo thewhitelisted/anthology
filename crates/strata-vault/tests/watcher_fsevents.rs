@@ -18,7 +18,11 @@ use strata_vault::watcher::{
 #[path = "support/image.rs"]
 mod image;
 
+#[path = "../../../tests/support/fixed_seed.rs"]
+mod fixed_seed;
+
 use image::Image;
+use proptest::prelude::*;
 
 const DEADLINE: Duration = Duration::from_secs(20);
 const SF_DATALESS: u32 = 0x4000_0000;
@@ -1397,4 +1401,118 @@ fn a_root_replaced_at_its_path_while_a_batch_is_pending_reports_nothing_but_root
         first.events.iter().map(render).collect::<Vec<_>>(),
         ["changed a.md"]
     );
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Made {
+    File,
+    Folder,
+    LinkToFile,
+    LinkToFolder,
+    LinkToNothing,
+}
+
+const MADE: [Made; 5] = [
+    Made::File,
+    Made::Folder,
+    Made::LinkToFile,
+    Made::LinkToFolder,
+    Made::LinkToNothing,
+];
+
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("chmod");
+}
+
+fn make(path: &Path, made: Made, mode: u32) {
+    let target = path.with_extension("target");
+    match made {
+        Made::File => {
+            fs::write(path, "note").expect("file");
+            set_mode(path, mode);
+        }
+        Made::Folder => {
+            fs::create_dir(path).expect("folder");
+            set_mode(path, mode);
+        }
+        Made::LinkToFile => {
+            fs::write(&target, "target").expect("target file");
+            symlink(&target, path).expect("link to a file");
+            set_mode(&target, mode);
+        }
+        Made::LinkToFolder => {
+            fs::create_dir(&target).expect("target folder");
+            symlink(&target, path).expect("link to a folder");
+            set_mode(&target, mode);
+        }
+        Made::LinkToNothing => symlink(&target, path).expect("link to nothing"),
+    }
+}
+
+fn reopen(dir: &Path) {
+    for entry in fs::read_dir(dir).expect("list") {
+        let entry = entry.expect("entry");
+        if !entry.file_type().expect("type").is_symlink() {
+            set_mode(&entry.path(), 0o700);
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(fixed_seed::cases(96))]
+
+    #[test]
+    fn an_entry_of_a_readable_folder_is_present_whatever_its_own_permissions_are(
+        entries in prop::collection::vec((prop::sample::select(&MADE[..]), 0u32..0o1000), 1..6),
+    ) {
+        let dir = scratch();
+        let folder = dir.path().join("d");
+        fs::create_dir(&folder).expect("folder");
+        let mut expected = Vec::new();
+        for (i, (made, mode)) in entries.iter().enumerate() {
+            let name = format!("e{i}");
+            make(&folder.join(&name), *made, *mode);
+            let path = Path::new("d").join(name);
+            let target = path.with_extension("target");
+            match made {
+                Made::File => expected.push((path, Kind::File)),
+                Made::Folder => expected.push((path, Kind::Dir)),
+                Made::LinkToFile => expected.extend([(path, Kind::Symlink), (target, Kind::File)]),
+                Made::LinkToFolder => expected.extend([(path, Kind::Symlink), (target, Kind::Dir)]),
+                Made::LinkToNothing => expected.push((path, Kind::Symlink)),
+            }
+        }
+        expected.sort();
+        let view = DiskView::new(dir.path()).expect("view");
+        let observed: Vec<Observed> = expected.iter().map(|(path, _)| view.pass().observe(path)).collect();
+        let listed = view.pass().list(Path::new("d"));
+        reopen(&folder);
+        for ((path, kind), observed) in expected.iter().zip(observed) {
+            prop_assert!(
+                matches!(&observed, Observed::Present { exact, meta } if exact == path && meta.kind == *kind),
+                "{} is {:?}", path.display(), observed
+            );
+        }
+        let mut listed: Vec<(PathBuf, Kind)> =
+            listed.expect("the folder is readable").into_iter().map(|(path, meta)| (path, meta.kind)).collect();
+        listed.sort();
+        prop_assert_eq!(listed, expected);
+    }
+
+    #[test]
+    fn a_root_that_is_not_a_folder_is_refused_as_one_whatever_its_permissions_are(
+        linked in any::<bool>(),
+        mode in 0u32..0o1000,
+    ) {
+        let dir = scratch();
+        let root = dir.path().join("r");
+        make(&root, if linked { Made::LinkToFile } else { Made::File }, mode);
+        let opened = DiskView::new(&root).err();
+        let started = Watcher::start(&root).err();
+        reopen(dir.path());
+        for error in [opened, started] {
+            prop_assert!(matches!(&error, Some(WatchError::NotAFolder(p)) if *p == root), "{:?}", error);
+        }
+    }
 }

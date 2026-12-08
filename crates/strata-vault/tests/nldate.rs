@@ -174,6 +174,7 @@ fn month_days() {
 #[test]
 fn relative() {
     assert_eq!(canon("+3d", TUE, None), "2026-12-04");
+    assert_eq!(canon("+3d", TUE, Some("2026-12-10")), "2026-12-04");
     assert_eq!(canon("+2w", TUE, None), "2026-12-15");
     assert_eq!(canon("+1m", "2026-01-31", None), "2026-02-28");
     assert_eq!(canon("+1m", "2028-01-31", None), "2028-02-29");
@@ -270,6 +271,7 @@ fn errors() {
         NlError::UnknownWord("yesterday".to_owned())
     );
     assert_eq!(err("tues"), NlError::UnknownWord("tues".to_owned()));
+    assert_eq!(err("in 2w"), NlError::UnknownWord("in".to_owned()));
     assert_eq!(err("octo 5"), NlError::UnknownWord("octo".to_owned()));
     assert_eq!(err("janu 5"), NlError::UnknownWord("janu".to_owned()));
     assert_eq!(err("septe 5"), NlError::UnknownWord("septe".to_owned()));
