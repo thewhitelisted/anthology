@@ -145,7 +145,7 @@ sources=("$lean"/SharedDefinitions.lean "$lean"/SharedDefinitions/*.lean "$lean"
 
 if [ "${1:-}" = "--write" ]; then
   {
-    echo "import SharedDefinitions.Refusals"
+    echo "import SharedDefinitions"
     echo "import StrataModel"
     echo "import StrataParse"
     echo "import StrataWatch"

@@ -1,4 +1,4 @@
-import SharedDefinitions.Refusals
+import SharedDefinitions
 import StrataModel
 import StrataParse
 import StrataWatch
