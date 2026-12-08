@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use check_layering::{
-    UI_MEMBER, cargo_failure_message, forbidden_ropey_features, package_names,
+    UI_MEMBER, cargo_failure_message, forbidden_ropey_features, markdown_oracles_in, package_names,
     resolved_features_of, ui_packages_in,
 };
 
@@ -31,7 +31,11 @@ fn cargo_tree(workspace: &Path, args: &[&str]) -> String {
     run_cargo_offline(workspace, "tree", &args)
 }
 
-fn violations(workspace: &Path) -> Vec<String> {
+fn dependents(
+    workspace: &Path,
+    tree_args: &[&str],
+    forbidden_in: fn(&str) -> Vec<String>,
+) -> Vec<String> {
     let members = package_names(&cargo_tree(workspace, &["--workspace", "--depth", "0"]));
     assert!(
         members.iter().any(|m| m == UI_MEMBER) && members.iter().any(|m| m == "strata-vault"),
@@ -39,12 +43,23 @@ fn violations(workspace: &Path) -> Vec<String> {
     );
     members
         .iter()
-        .filter(|member| *member != UI_MEMBER)
         .filter_map(|member| {
-            let found = ui_packages_in(&cargo_tree(workspace, &["--package", member]));
+            let args = [&["--package", member], tree_args].concat();
+            let found = forbidden_in(&cargo_tree(workspace, &args));
             (!found.is_empty()).then(|| format!("{member} depends on {}", found.join(", ")))
         })
         .collect()
+}
+
+fn violations(workspace: &Path) -> Vec<String> {
+    let mut found = dependents(workspace, &[], ui_packages_in);
+    found.retain(|violation| !violation.starts_with(&format!("{UI_MEMBER} ")));
+    found
+}
+
+fn markdown_library_users(workspace: &Path) -> Vec<String> {
+    let direct_outside_tests = ["--depth", "1", "--edges", "normal,build"];
+    dependents(workspace, &direct_outside_tests, markdown_oracles_in)
 }
 
 fn manifest_dir() -> PathBuf {
@@ -79,6 +94,21 @@ fn detects_dev_optional_other_target_and_via_app_dependencies() {
             "strata-text depends on gpui",
             "strata-vault depends on gpui",
         ]
+    );
+}
+
+#[test]
+fn markdown_libraries_are_only_test_oracles() {
+    let found = markdown_library_users(&manifest_dir());
+    assert!(
+        found.is_empty(),
+        "Strata parses Markdown with its own parser, strata-parse. Other Markdown libraries only \
+         check it in tests: move them to [dev-dependencies].\n{}",
+        found.join("\n")
+    );
+    assert_eq!(
+        markdown_library_users(&fixture("violations")),
+        ["strata-parse depends on comrak"]
     );
 }
 

@@ -9,8 +9,9 @@ use std::rc::Rc;
 use proptest::prelude::*;
 use strata_vault::registry::folder::{
     CoreConfig, FileId, FolderFacts, FolderIdentity, LinkedWorktree, MainWorktree, Nesting,
-    Refusal, WORKTREE_BARE_BODY, WORKTREE_UNKNOWN_BODY, find_linked_worktree, main_worktree_of,
-    nesting, nesting_by_path, parse_core_config, parse_git_file, refusal, worktree_body,
+    Refusal, WORKTREE_BARE_BODY, WORKTREE_TITLE, WORKTREE_UNKNOWN_BODY, find_linked_worktree,
+    main_worktree_of, nesting, nesting_by_path, parse_core_config, parse_git_file, refusal,
+    worktree_body,
 };
 use strata_vault::registry::overlap::{Overlap, folder_paths, overlap, path_key};
 use strata_vault::registry::store::{
@@ -572,6 +573,19 @@ fn make_worktree(world: &World, main_git: &Path, name: &str) -> PathBuf {
     fs::write(tree.join(".git"), format!("gitdir: {}\n", admin.display()))
         .expect(".git file can be written");
     tree
+}
+
+#[test]
+fn linked_worktree_refusal_texts() {
+    assert_eq!(
+        WORKTREE_TITLE,
+        "Linked worktrees can't be opened as vaults yet."
+    );
+    assert_eq!(WORKTREE_UNKNOWN_BODY, "Open the main working tree instead.");
+    assert_eq!(
+        WORKTREE_BARE_BODY,
+        "Its main repository is bare, so there is no main working tree to open."
+    );
 }
 
 #[test]
