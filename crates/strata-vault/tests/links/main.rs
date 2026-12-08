@@ -17,6 +17,12 @@ const INPUT_SPACE: &[(&str, &str)] = &[
         "small_cases_have_the_answers_recorded_from_the_lean_model",
     ),
     (
+        "every name of up to 3 bytes at the edges of UTF-8 (overlong forms, surrogates, values above \
+         U+10FFFF, characters cut short), and of up to 4 of the main ones, as a file, a folder and \
+         outside the vault; up to 4 and 6 bytes and every pair of bytes against the Lean model",
+        "small_cases_have_the_answers_recorded_from_the_lean_model",
+    ),
+    (
         "every rename of every vault of one or two files over six paths, swaps and overwritten files \
          included, with one file hidden before or after, on both kinds of volume; three files \
          against the Lean model",

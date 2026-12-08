@@ -309,10 +309,10 @@ fn written_targets() {
     let outside = locate(&file("a.md"), b"../Photos/x.png").expect("a place outside the vault");
     assert_eq!(
         target_naming(&file("d/a.md"), &outside),
-        b"../../Photos/x.png"
+        "../../Photos/x.png"
     );
     let same_name = locate(&file("a.md"), b"../d/x.png").expect("a place outside the vault");
-    assert_eq!(target_naming(&file("d/a.md"), &same_name), b"../../d/x.png");
+    assert_eq!(target_naming(&file("d/a.md"), &same_name), "../../d/x.png");
 }
 
 #[test]
@@ -569,16 +569,72 @@ fn a_note_whose_links_would_change_is_skipped() {
 }
 
 #[test]
-fn a_name_that_is_not_utf8_is_never_written() {
-    let world = renames(&["p/n.md", "p/a.md"], &[("p/n.md", "n.md")]);
+fn a_dead_link_with_bytes_that_are_not_utf8_does_not_hold_up_its_note() {
+    let world = renames(&["p/n.md", "p/a.md", "b.md"], &[("p/n.md", "q/n.md")]);
+    let text = "[pdf](<caf%E9.pdf>) [x](%FF.md#caf\u{e9}) [a](<a.md>) [b](<../b.md>) \
+                [m](<caf%C3%A9/%c3%A9%c3.md>) [out](<../../%ED%A0%80>)";
+    let new = "[pdf](<../p/caf%E9.pdf>) [x](<../p/%FF.md#caf\u{e9}>) [a](<../p/a.md>) [b](<../b.md>) \
+               [m](<../p/caf\u{e9}/\u{e9}%C3.md>) [out](<../../%ED%A0%80>)";
+    let notes = [note("p/n.md", text)];
+    let done = renamed(&world, &notes);
+    assert_eq!(done.skipped, []);
+    assert_eq!(done.edits.len(), 1);
+    assert_eq!(done.edits[0].wrote, new);
+    let links = |path: &str, text: &str| {
+        let mut spans = link_spans(text);
+        spans.sort();
+        let place = |span: &LinkSpan| locate(&file(path), &text.as_bytes()[span.start..span.end]);
+        spans.iter().map(place).collect::<Vec<_>>()
+    };
+    assert_eq!(links("q/n.md", new), links("p/n.md", text));
+    assert_eq!(links("q/n.md", new).len(), 6);
     assert_eq!(
-        planned(&world, &note("p/n.md", "[x](<%FF.md>) [a](<a.md>)")),
-        Outcome::Skipped(Skip::LinksWouldChange)
+        rewritten(&world.reversed(), "q/n.md", new),
+        "[pdf](<caf%E9.pdf>) [x](<%FF.md#caf\u{e9}>) [a](<a.md>) [b](<../b.md>) \
+         [m](<caf\u{e9}/\u{e9}%C3.md>) [out](<../../%ED%A0%80>)"
     );
     assert_eq!(
-        planned(&world, &note("p/n.md", "[a](<a.md>)")),
-        Outcome::Rewritten("[a](<p/a.md>)".to_owned())
+        there_and_back(&world, "p/n.md", "[pdf](<caf%E9.pdf>) [x](<%FF.md>)"),
+        "[pdf](<caf%E9.pdf>) [x](<%FF.md>)"
     );
+}
+
+#[test]
+fn bytes_that_are_not_utf8_are_written_percent_encoded() {
+    for (named, written) in [
+        ("caf%E9.pdf", "caf%E9.pdf"),
+        ("%FF.md", "%FF.md"),
+        ("%ff.md", "%FF.md"),
+        ("caf%C3%A9.pdf", "caf\u{e9}.pdf"),
+        ("%C3%A9%C3", "\u{e9}%C3"),
+        ("%A9%C3%A9", "%A9\u{e9}"),
+        ("%C3%C3%A9", "%C3\u{e9}"),
+        ("%C3%25%A9", "%C3%25%A9"),
+        ("%C3/%A9", "%C3/%A9"),
+        ("%E2%82", "%E2%82"),
+        ("%E2%82%AC", "\u{20ac}"),
+        ("%E2%82a", "%E2%82a"),
+        ("%F0%9F%98%80", "\u{1f600}"),
+        ("%F0%9F%98", "%F0%9F%98"),
+        ("%C0%AF", "%C0%AF"),
+        ("%E0%80%AF", "%E0%80%AF"),
+        ("%E0%A0%80", "\u{800}"),
+        ("%F0%80%80%AF", "%F0%80%80%AF"),
+        ("%F0%90%80%80", "\u{10000}"),
+        ("%ED%9F%BF", "\u{d7ff}"),
+        ("%ED%A0%80", "%ED%A0%80"),
+        ("%ED%A0%BD%ED%B8%80", "%ED%A0%BD%ED%B8%80"),
+        ("%EE%80%80", "\u{e000}"),
+        ("%F4%8F%BF%BF", "\u{10ffff}"),
+        ("%F4%90%80%80", "%F4%90%80%80"),
+        ("%F5%80%80%80", "%F5%80%80%80"),
+    ] {
+        let place = locate(&file("n.md"), named.as_bytes()).expect("these name files");
+        let target = target_naming(&file("n.md"), &place);
+        assert_eq!(target, written, "{named}");
+        let read = locate(&file("n.md"), target.as_bytes());
+        assert_eq!(read, Some(place), "{named}");
+    }
 }
 
 #[test]

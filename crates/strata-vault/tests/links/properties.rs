@@ -6,7 +6,8 @@ use proptest::prelude::*;
 use strata_vault::links::{
     AffectedNotes, Change, Dest, FilePath, FileSet, IndexState, Move, Note, Outcome, Renamed,
     Volume, backlinks, link_key, link_spans, locate, notes_affected_by_rename,
-    notes_affected_by_undo, plan, rewrite_dest, rewrite_vault, target_for, undo_moves, undo_texts,
+    notes_affected_by_undo, plan, rewrite_dest, rewrite_vault, target_for, target_naming,
+    undo_moves, undo_texts,
 };
 use strata_vault::registry::overlap::path_key;
 use strata_vault::registry::system::{SystemVolume, Volume as _};
@@ -22,14 +23,14 @@ use super::session::{
 
 const RECORDED: [(&str, &str); 9] = [
     ("backlinks", "a24fc86842648a87"),
-    ("dest", "2382d9823decac08"),
+    ("dest", "b90f28adde1055be"),
     ("folder", "adb9f11957eed57c"),
-    ("locate", "42720c10b85e1c88"),
+    ("locate", "13b623f12d1a16dc"),
     ("paths", "9deb6f3067c0008e"),
-    ("resolve", "41b7867a17512e00"),
+    ("resolve", "fbdf3b0133d364de"),
     ("undo", "4a3d472eb4234cf0"),
     ("vault", "e3c306042a7485a2"),
-    ("write", "85e5f50cc8dc0bb8"),
+    ("write", "b494e75a339668f8"),
 ];
 
 pub fn assert_answers_are_the_recorded_ones(answers: &[(&str, &str)]) {
@@ -121,9 +122,20 @@ fn chosen(affected: &AffectedNotes, volume: Volume, notes: &[Note]) -> Vec<Note>
             .filter_map(|dest| link_key(volume, &note.path, &dest.raw))
             .collect()
     };
+    let asked_for = |note: &Note| {
+        note.index == IndexState::Outdated
+            || affected.moved_or_edited().contains(&note.path)
+            || stored_keys(note)
+                .iter()
+                .any(|key| affected.link_keys().contains(key))
+    };
+    for note in notes {
+        let included = affected.include(&note.path, note.index, stored_keys(note));
+        assert_eq!(included, asked_for(note), "{note:?}");
+    }
     notes
         .iter()
-        .filter(|note| affected.include(&note.path, note.index, stored_keys(note)))
+        .filter(|note| asked_for(note))
         .cloned()
         .collect()
 }
@@ -138,6 +150,16 @@ fn vary(rng: &mut Rng, visible: &mut Vec<FilePath>, known: &[FilePath]) {
         });
     }
     shuffle(rng, visible);
+}
+
+fn moves_to_distinct_paths(rng: &mut Rng) -> (Vec<FilePath>, World) {
+    loop {
+        let (present, world) = random_world(rng);
+        let arrivals: BTreeSet<&FilePath> = world.moves.iter().map(|m| &m.new).collect();
+        if arrivals.len() == world.moves.len() {
+            return (present, world);
+        }
+    }
 }
 
 struct Clean {
@@ -452,9 +474,7 @@ proptest! {
     #[test]
     fn the_chosen_notes_give_the_result_of_all_notes(seed in 1..u64::MAX) {
         let rng = &mut Rng(seed);
-        let (present, mut world) = random_world(rng);
-        let arrivals: BTreeSet<&FilePath> = world.moves.iter().map(|m| &m.new).collect();
-        prop_assume!(arrivals.len() == world.moves.len());
+        let (present, mut world) = moves_to_distinct_paths(rng);
         let known: Vec<FilePath> = present.iter().chain(&world.after).cloned().collect();
         vary(rng, &mut world.before, &known);
         vary(rng, &mut world.after, &known);
@@ -576,22 +596,17 @@ fn an_edited_destination_is_canonical_and_reads_back() {
             if new == dest {
                 continue;
             }
-            let Ok(shown) = str::from_utf8(&new.raw) else {
-                continue;
-            };
+            let shown = str::from_utf8(&new.raw).expect("valid text stays valid");
             edited += 1;
             let moved = change.new_path(&src);
             let text = format!("[l](<{shown}>)");
             assert_eq!(links_of(&note(moved.as_str(), &text)), vec![new.clone()]);
             let place = locate(&moved, &new.raw).expect("an edited link names a file");
-            let path = file(str::from_utf8(place.path()).expect("a UTF-8 target names UTF-8"));
-            if place.levels_above_vault() == 0 {
-                let written = target_for(&moved, &path);
-                let fragment = shown.strip_prefix(&written).expect("canonical");
-                assert!(
-                    fragment.is_empty() || fragment.starts_with('#') || fragment.starts_with("\\#")
-                );
-            }
+            let written = target_naming(&moved, &place);
+            let fragment = shown.strip_prefix(&written).expect("canonical");
+            assert!(
+                fragment.is_empty() || fragment.starts_with('#') || fragment.starts_with("\\#")
+            );
         }
     }
     assert!(edited > 1000, "{edited}");

@@ -182,11 +182,15 @@ pub fn undo_moves<'a>(change: &'a Change, files: &FilesOnDisk) -> Option<MovesBa
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AffectedNotes {
-    paths: HashSet<FilePath>,
+    moved_or_edited: HashSet<FilePath>,
     link_keys: HashSet<String>,
 }
 
 impl AffectedNotes {
+    pub fn moved_or_edited(&self) -> &HashSet<FilePath> {
+        &self.moved_or_edited
+    }
+
     pub fn link_keys(&self) -> &HashSet<String> {
         &self.link_keys
     }
@@ -198,7 +202,7 @@ impl AffectedNotes {
         link_keys: impl IntoIterator<Item = K>,
     ) -> bool {
         index == IndexState::Outdated
-            || self.paths.contains(note)
+            || self.moved_or_edited.contains(note)
             || link_keys
                 .into_iter()
                 .any(|key| self.link_keys.contains(key.as_ref()))
@@ -207,7 +211,7 @@ impl AffectedNotes {
 
 pub fn notes_affected_by_rename(change: &Change) -> AffectedNotes {
     AffectedNotes {
-        paths: change.moved_files().cloned().collect(),
+        moved_or_edited: change.moved_files().cloned().collect(),
         link_keys: change.disturbed_keys(change.before(), change.after()),
     }
 }
@@ -221,7 +225,7 @@ pub fn notes_affected_by_undo(
     let moved = back.moves.iter().map(|m| &m.old);
     let edited = renamed.edits.iter().map(|edit| &edit.new);
     AffectedNotes {
-        paths: moved.chain(edited).cloned().collect(),
+        moved_or_edited: moved.chain(edited).cloned().collect(),
         link_keys: back.change.disturbed_keys(visible, visible_next),
     }
 }

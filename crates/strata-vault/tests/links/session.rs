@@ -307,6 +307,10 @@ fn split(raw: &[u8]) -> (&[u8], &[u8]) {
     raw.split_at(at)
 }
 
+fn names_invalid_bytes(src: &FilePath, raw: &[u8]) -> bool {
+    locate(src, raw).is_some_and(|place| str::from_utf8(place.path()).is_err())
+}
+
 fn dest_branch(change: &Change, src: &FilePath, dest: &Dest, new: &Dest) -> &'static str {
     let edited = new != dest;
     let moved = change.new_path(src) != *src;
@@ -315,7 +319,7 @@ fn dest_branch(change: &Change, src: &FilePath, dest: &Dest, new: &Dest) -> &'st
     };
     let target = change.before().resolve(src, &dest.raw);
     let was: Location = target.as_ref().map_or(place, Location::from);
-    let canonical = dest.angle && split(&dest.raw).0 == target_naming(src, &was);
+    let canonical = dest.angle && split(&dest.raw).0 == target_naming(src, &was).as_bytes();
     let followed = target.as_ref().and_then(|target| change.follow(target));
     match (&target, followed, moved, canonical, edited) {
         (_, Some(_), _, true, true) => "dest: canonical, rewritten",
@@ -502,13 +506,17 @@ impl Session {
 
     pub fn write(&mut self, src: &FilePath, place: &Location) {
         let target = target_naming(src, place);
-        self.count_if(target.starts_with(b"./"), "write: ./ guard");
-        self.count_if(target.contains(&b'%'), "write: percent-encoded");
-        self.count_if(target.starts_with(b"../"), "write: climbs");
+        self.count_if(target.starts_with("./"), "write: ./ guard");
+        self.count_if(target.contains('%'), "write: percent-encoded");
+        self.count_if(
+            str::from_utf8(place.path()).is_err(),
+            "write: invalid byte encoded",
+        );
+        self.count_if(target.starts_with("../"), "write: climbs");
         self.count_if(place.levels_above_vault() > 0, "write: outside the vault");
         self.push(
             format!("write {} {}", show_path(src), show_place(place)),
-            show_text(&target),
+            show_text(target.as_bytes()),
         );
     }
 
@@ -569,9 +577,12 @@ impl Session {
                 "dest: fragment gained an escape",
             );
             self.count_if(
-                str::from_utf8(&new.raw).is_err(),
-                "dest: written text not UTF-8",
+                names_invalid_bytes(src, &dest.raw),
+                "dest: invalid byte encoded",
             );
+        }
+        if str::from_utf8(&dest.raw).is_ok() {
+            assert!(str::from_utf8(&new.raw).is_ok(), "{dest:?} became {new:?}");
         }
         self.push(
             format!(
@@ -588,6 +599,14 @@ impl Session {
         let outcome = self.scanned(scan, std::slice::from_ref(note), |s, scan| {
             plan(scan, &s.change, note)
         });
+        let names_invalid_bytes = self.spans[&note.text].iter().any(|span| {
+            let raw = note.text.as_bytes().get(span.start..span.end);
+            raw.is_some_and(|raw| names_invalid_bytes(&note.path, raw))
+        });
+        self.count_if(
+            names_invalid_bytes && matches!(outcome, Outcome::Rewritten(_)),
+            "note: rewritten, with an invalid byte",
+        );
         let hidden = self.change.follow(&note.path).is_none();
         let revealed = !self.change.before().contains(&note.path);
         self.count(match &outcome {

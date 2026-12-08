@@ -26,11 +26,11 @@ impl Dest {
     }
 
     pub(super) fn is_canonical(&self, note: &FilePath, place: &Location) -> bool {
-        self.angle && split_fragment(&self.raw).0 == target_naming(note, place)
+        self.angle && split_fragment(&self.raw).0 == target_naming(note, place).as_bytes()
     }
 
     pub(super) fn naming(&self, note: &FilePath, place: &Location) -> Dest {
-        let mut raw = target_naming(note, place);
+        let mut raw = target_naming(note, place).into_bytes();
         close_fragment(split_fragment(&self.raw).1, &mut raw);
         Dest { angle: true, raw }
     }
@@ -80,11 +80,10 @@ pub fn link_key(volume: Volume, note: &FilePath, raw: &[u8]) -> Option<String> {
 }
 
 pub fn target_for(note: &FilePath, file: &FilePath) -> String {
-    String::from_utf8(target_naming(note, &file.into()))
-        .expect("escaping ASCII bytes of a UTF-8 path leaves it UTF-8")
+    target_naming(note, &file.into())
 }
 
-pub fn target_naming(note: &FilePath, place: &Location) -> Vec<u8> {
+pub fn target_naming(note: &FilePath, place: &Location) -> String {
     let mut folders = note
         .folder()
         .split_terminator('/')
@@ -101,18 +100,28 @@ pub fn target_naming(note: &FilePath, place: &Location) -> Vec<u8> {
             folders.next();
         }
     }
-    let mut out = b"../".repeat(folders.count() + place.above);
-    for &b in rest {
-        if b.is_ascii_control() || b"#$%:<>\\`".contains(&b) {
-            out.extend([b'%', hex_digit(b / 16), hex_digit(b % 16)]);
-        } else {
-            out.push(b);
+    let mut out = "../".repeat(folders.count() + place.above);
+    for chunk in rest.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            match c {
+                '\0'..'\x20' | '\x7f' | '#' | '$' | '%' | ':' | '<' | '>' | '\\' | '`' => {
+                    push_encoded(c as u8, &mut out);
+                }
+                _ => out.push(c),
+            }
+        }
+        for &b in chunk.invalid() {
+            push_encoded(b, &mut out);
         }
     }
-    if starts_with_www(&out) {
-        out.splice(0..0, *b"./");
+    if starts_with_www(out.as_bytes()) {
+        out.insert_str(0, "./");
     }
     out
+}
+
+fn push_encoded(b: u8, out: &mut String) {
+    out.extend(['%', hex_digit(b / 16), hex_digit(b % 16)]);
 }
 
 fn has_scheme(path: &[u8]) -> bool {
@@ -202,6 +211,6 @@ fn hex_value(digit: u8) -> Option<u8> {
     }
 }
 
-fn hex_digit(value: u8) -> u8 {
-    b"0123456789ABCDEF"[usize::from(value)]
+fn hex_digit(value: u8) -> char {
+    char::from(b"0123456789ABCDEF"[usize::from(value)])
 }

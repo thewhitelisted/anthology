@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,6 +17,7 @@ struct Vault {
     paths: Vec<FilePath>,
     notes: Vec<Note>,
     by_key: HashMap<String, Vec<usize>>,
+    by_path: HashMap<FilePath, usize>,
 }
 
 fn path_of(at: usize, accented: bool) -> String {
@@ -57,8 +58,10 @@ fn vault(accented: bool) -> Vault {
             }
         }
     }
+    let by_path = paths.iter().cloned().zip(0..).collect();
     Vault {
         paths,
+        by_path,
         notes,
         by_key,
     }
@@ -66,18 +69,13 @@ fn vault(accented: bool) -> Vault {
 
 impl Vault {
     fn chosen(&self, affected: &AffectedNotes) -> Vec<Note> {
-        let mut stored: HashMap<usize, Vec<&str>> = HashMap::new();
-        for key in affected.link_keys() {
-            for &at in self.by_key.get(key).into_iter().flatten() {
-                stored.entry(at).or_default().push(key);
-            }
-        }
-        let keys = |at| stored.get(&at).into_iter().flatten();
-        let notes = self.notes.iter().enumerate();
-        notes
-            .filter(|(at, note)| affected.include(&note.path, note.index, keys(*at)))
-            .map(|(_, note)| note.clone())
-            .collect()
+        let by_key = |key| self.by_key.get(key).into_iter().flatten();
+        let linking = affected.link_keys().iter().flat_map(by_key);
+        let moved = affected.moved_or_edited().iter();
+        let moved = moved.filter_map(|path| self.by_path.get(path));
+        let asked_for: BTreeSet<&usize> = linking.chain(moved).collect();
+        let notes = asked_for.into_iter().map(|&at| self.notes[at].clone());
+        notes.collect()
     }
 }
 

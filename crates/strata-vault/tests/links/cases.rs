@@ -54,10 +54,25 @@ const TOKENS: &[&[u8]] = &[
     b"%C3%A9",
     b"e%CC%81",
     b"%FF",
+    b"%C3",
+    b"%a9",
     b"<",
     b"\\>",
     b" ",
 ];
+
+const UTF8_EDGES: &[u8] = &[
+    b'a', b'%', 0x7F, 0x80, 0x8F, 0x90, 0x9F, 0xA0, 0xBF, 0xC1, 0xC2, 0xDF, 0xE0, 0xE1, 0xED, 0xEF,
+    0xF0, 0xF3, 0xF4, 0xF5, 0xFF,
+];
+
+const FEW_UTF8_EDGES: &[u8] = &[b'a', 0x80, 0x90, 0xA0, 0xC3, 0xE0, 0xED, 0xF0, 0xF4];
+
+fn percent_encoded(name: &[u8]) -> Vec<u8> {
+    name.iter()
+        .flat_map(|b| format!("%{b:02X}").into_bytes())
+        .collect()
+}
 
 fn sources() -> Vec<FilePath> {
     files(&["n.md", "p/n.md", "p/q/n.md"])
@@ -149,6 +164,39 @@ fn written_targets(s: &mut Session) {
             let outside = format!("../../{}", target_for(&file("n.md"), path));
             let place = locate(&file("n.md"), outside.as_bytes()).expect("a relative path");
             s.write(&src, &place);
+        }
+    }
+}
+
+fn names_with_invalid_bytes(s: &mut Session, size: Size) {
+    let (longest, longest_of_few) = if size == Size::Large { (4, 6) } else { (3, 4) };
+    let mut names = strings(UTF8_EDGES, longest);
+    names.extend(strings(FEW_UTF8_EDGES, longest_of_few));
+    if size == Size::Large {
+        let bytes: Vec<u8> = (0..=u8::MAX).collect();
+        names.extend(strings(&bytes, 2));
+    }
+    let src = file("p/n.md");
+    for name in names {
+        if let Some(place) = locate(&src, &percent_encoded(&name)) {
+            s.write(&src, &place);
+        }
+    }
+    let folder = vec![mv("p", "q")];
+    let moves = vec![mv("p/n.md", "q/r/n.md")];
+    let present = files(&["p/n.md", "p/\u{e9}/a.md"]);
+    s.change(&World::renames(INSENSITIVE, &present, moves, folder));
+    let names = strings(UTF8_EDGES, if size == Size::Large { 3 } else { 2 });
+    for name in names.iter().map(|name| percent_encoded(name)) {
+        for raw in [
+            [&name[..], b"#", "\u{e9}".as_bytes()].concat(),
+            [b"../p/", &name[..], b"/%C3%A9.md"].concat(),
+            [b"../../", &name[..]].concat(),
+        ] {
+            for angle in [false, true] {
+                let raw = raw.clone();
+                s.dest(&src, &Dest { angle, raw });
+            }
         }
     }
 }
@@ -476,6 +524,7 @@ fn tiny_undos(s: &mut Session, size: Size) {
 pub fn exhaustive(s: &mut Session, size: Size) {
     destinations(s, size);
     written_targets(s);
+    names_with_invalid_bytes(s, size);
     tiny_vaults(s, size);
     tiny_undos(s, size);
 }
@@ -581,6 +630,8 @@ const ODD_TARGETS: &[&str] = &[
     "www.a.md",
     "..%2Fa.md",
     "%FF.md",
+    "caf%E9.pdf",
+    "../%c3%a9%c3/%A9.md",
     "caf%C3%A9/z.md",
 ];
 
