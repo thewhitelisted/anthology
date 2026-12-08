@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -29,6 +29,7 @@ type Script<'s> = Box<dyn FnMut(usize, &Call) -> io::Result<()> + 's>;
 
 pub struct ScriptedDisk<'s> {
     pub calls: RefCell<Vec<Call>>,
+    pub written_by_a_failing_write: Cell<fn(usize) -> usize>,
     script: RefCell<Script<'s>>,
 }
 
@@ -36,6 +37,7 @@ impl<'s> ScriptedDisk<'s> {
     pub fn new(script: impl FnMut(usize, &Call) -> io::Result<()> + 's) -> ScriptedDisk<'s> {
         ScriptedDisk {
             calls: RefCell::default(),
+            written_by_a_failing_write: Cell::new(|len| len / 2),
             script: RefCell::new(Box::new(script)),
         }
     }
@@ -94,7 +96,8 @@ impl Disk for ScriptedDisk<'_> {
 
     fn write(&self, file: &mut File, bytes: &[u8]) -> io::Result<()> {
         if let Err(error) = self.before(Call::Write) {
-            HostDisk.write(file, &bytes[..bytes.len() / 2])?;
+            let written = self.written_by_a_failing_write.get()(bytes.len());
+            HostDisk.write(file, &bytes[..written])?;
             return Err(error);
         }
         HostDisk.write(file, bytes)

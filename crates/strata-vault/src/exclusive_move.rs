@@ -88,6 +88,7 @@ fn move_with(
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::os::unix::fs::symlink;
 
     use super::*;
 
@@ -97,30 +98,38 @@ mod tests {
 
     #[test]
     fn what_disappears_just_before_the_rename_is_named() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let from = dir.path().join("a.md");
-        let folder = dir.path().join("sub");
-        let to = folder.join("b.md");
-
-        for (folder_goes, source_goes) in [(true, false), (false, true), (true, true)] {
-            fs::write(&from, "A").expect("source");
-            fs::create_dir_all(&folder).expect("folder");
-            let result = move_with(&from, &to, |from, to| {
-                if folder_goes {
-                    fs::remove_dir(&folder).expect("the folder goes");
+        for source_is_a_dangling_symlink in [false, true] {
+            for (folder_goes, source_goes) in [(true, false), (false, true), (true, true)] {
+                let dir = tempfile::tempdir().expect("temp dir");
+                let from = dir.path().join("a.md");
+                let folder = dir.path().join("sub");
+                let to = folder.join("b.md");
+                match source_is_a_dangling_symlink {
+                    true => symlink("nowhere.md", &from).expect("source"),
+                    false => fs::write(&from, "A").expect("source"),
                 }
-                if source_goes {
-                    fs::remove_file(from).expect("the source goes");
-                }
-                rename(from, to)
-            });
-            let named = match result.expect_err("something is missing") {
-                MoveError::SourceMissing { .. } => source_goes,
-                MoveError::ParentMissing { .. } => folder_goes && !source_goes,
-                _ => false,
-            };
-            assert!(named, "folder: {folder_goes}, source: {source_goes}");
-            assert_eq!(from.exists(), !source_goes);
+                fs::create_dir(&folder).expect("folder");
+                let result = move_with(&from, &to, |from, to| {
+                    if folder_goes {
+                        fs::remove_dir(&folder).expect("the folder goes");
+                    }
+                    if source_goes {
+                        fs::remove_file(from).expect("the source goes");
+                    }
+                    rename(from, to)
+                });
+                let named = match result.expect_err("something is missing") {
+                    MoveError::SourceMissing { .. } => source_goes,
+                    MoveError::ParentMissing { .. } => folder_goes && !source_goes,
+                    _ => false,
+                };
+                assert!(
+                    named,
+                    "symlink: {source_is_a_dangling_symlink}, folder: {folder_goes}, \
+                     source: {source_goes}"
+                );
+                assert_eq!(lstat(&from).is_ok(), !source_goes);
+            }
         }
     }
 

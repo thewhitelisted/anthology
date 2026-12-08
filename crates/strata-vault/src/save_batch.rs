@@ -368,5 +368,12 @@ fn restore<D: Disk>(
         return Err(RestoreError::ChangedMeanwhile);
     }
     disk.empty(note)?;
-    Ok(fill(disk, note, old_text)?)
+    fill(disk, note, old_text)?;
+    if disk.stat(note)?.st_nlink == 0 {
+        return Err(RestoreError::Deleted);
+    }
+    if disk.read(note)? != old_text {
+        return Err(RestoreError::ChangedMeanwhile);
+    }
+    Ok(())
 }

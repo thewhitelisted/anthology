@@ -136,6 +136,8 @@ pub struct SaveConflict {
 pub enum RestoreError {
     #[error("the note no longer holds what Strata wrote")]
     ChangedMeanwhile,
+    #[error("the note was deleted")]
+    Deleted,
     #[error(transparent)]
     Io(#[from] io::Error),
 }
