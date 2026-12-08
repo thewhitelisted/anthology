@@ -93,6 +93,14 @@ theorem new_file_that_cannot_be_read_yet_shows_the_renamed_note_until_the_retry 
       (run correct toy (renamedThenRecreated ++ [tick newBesideRenamed 40])).rows =
         [⟨[a], some twoTasks, false, []⟩, ⟨[b], some oneTask, false, []⟩] := by decide +kernel
 
+def replacedAgain : Step := late [.changed [a] .file] [([a], file 6 35 twoTasks)] [] 40
+def thenEvicted : Step := late [.changed [a] .file] [([a], evicted 6 35 twoTasks 45)] [] 50
+
+theorem borrowed_content_is_not_kept_through_a_second_replacement :
+    (run correct toy (tempSeen ++ [tempOverA, replacedAgain])).rows = [⟨[a], some oneTask, true, []⟩] ∧
+      (run correct toy (tempSeen ++ [tempOverA, replacedAgain, thenEvicted])).rows =
+        [⟨[a], none, true, []⟩] := by decide +kernel
+
 theorem deleting_forgets_before_an_online_copy_arrives :
     (run correct toy [scan readA 10, event (.removed [a] .file) [] 20,
       event (.created [a] .file) replacedA 30]).rows = [⟨[a], none, true, []⟩] := by decide +kernel
@@ -134,6 +142,13 @@ theorem abort_drops_the_action_with_its_own_ticket :
         ⟨.own [] (some ⟨[a], .stopped 1 twinsAndC, 16⟩), [], 20⟩).agenda = [.failed [a] 1] ∧
       pendingAfter correct [scan heldA 5] ⟨.own [] (some ⟨[a], .stopped 1 twinsAndC, 16⟩), [], 20⟩
         cThenB = [(0, rowA 60)] := by decide +kernel
+
+theorem write_back_to_a_note_that_left_the_index_shows_no_tasks :
+    (stepWith correct toy (run correct toy [scan heldA 10, event (.created [gi] .file)
+        (heldA ++ [([gi], file 8 11 a)]) 20])
+      ⟨.own [⟨.changed [a] .file, some (file 2 22 twinsLater).stat⟩]
+        (some ⟨[a], .edited 3 twinsAndC twinsLater ⟨19, 0, 15⟩, 23⟩), [], 24⟩).agenda =
+      [.ours [a] [] 3 ⟨19, 0, 15⟩] := by decide +kernel
 
 theorem undo_moves_the_other_actions_back :
     pendingAfter correct [scan heldAndB 10] saveA fourPending =
@@ -229,6 +244,11 @@ theorem rules_in_ignored_folders_are_not_read :
       (stepWith correct toy (run correct toy [scan ignoredTree 10])
         (event (.removed [gi] .file) (ignoredTree.drop 1) 20)).reads = [[d, gi], [d, c]] := by
   decide +kernel
+
+theorem pattern_for_folders_only :
+    (stepWith correct folderPatterns .empty (scan ignoredTree 10)).reads =
+        [[gi], [e, gi], [a], [e, c]] ∧
+      (run correct folderPatterns [scan ignoredTree 10]).paths = [[a], [e, c]] := by decide +kernel
 
 def staleAt (p : Path) : FileRow := ⟨p, some oneTask, true, []⟩
 

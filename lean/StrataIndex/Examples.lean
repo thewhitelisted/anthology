@@ -237,6 +237,30 @@ theorem toyLaws : Laws toy :=
     fun rs f p hf hp => ⟨toyIgnored_hides rs f p hf hp, toyIgnored_hides rs f p hf hp⟩,
     toyParse_offsets, toyPathId_injective⟩
 
+def folderPatterns : Env := { toy with ignored := fun rs p => toyIgnored rs p.dropLast }
+
+theorem folderPatternsLaws : Laws folderPatterns := by
+  refine { toyLaws with ignore_by_folder := ?_, ignored_folder_hides := ?_ }
+  · intro rs rs' p hr
+    refine toyIgnored_by_folder rs rs' p.dropLast (fun f n hf => hr f n ?_)
+    simp only [StrataWatch.strictUnder, Bool.and_eq_true, decide_eq_true_eq,
+      List.isPrefixOf_iff_prefix, List.length_dropLast] at hf ⊢
+    exact ⟨by omega, hf.2.trans (List.dropLast_prefix p)⟩
+  · intro rs f p hf hp
+    refine ⟨?_, toyIgnored_hides rs f p hf hp⟩
+    show toyIgnored rs p.dropLast = true
+    simp only [StrataWatch.strictUnder, Bool.and_eq_true, decide_eq_true_eq,
+      List.isPrefixOf_iff_prefix] at hp
+    have hd : f <+: p.dropLast := List.prefix_of_prefix_length_le hp.2 (List.dropLast_prefix p)
+      (by rw [List.length_dropLast]; omega)
+    by_cases hl : f.length = p.dropLast.length
+    · rw [← hd.eq_of_length hl]
+      exact hf
+    · refine toyIgnored_hides rs f p.dropLast hf ?_
+      simp only [StrataWatch.strictUnder, Bool.and_eq_true, decide_eq_true_eq,
+        List.isPrefixOf_iff_prefix]
+      exact ⟨Nat.lt_of_le_of_ne hd.length_le hl, hd⟩
+
 def file (ino time : Nat) (n : Content) (changed : Nat := time) : Entry :=
   ⟨⟨ino, .file, time, 2 * changed⟩, n⟩
 
