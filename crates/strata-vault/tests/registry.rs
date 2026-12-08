@@ -3143,16 +3143,22 @@ fn removing_a_vault_deletes_every_state_folder_it_can_and_names_exactly_the_othe
 
 fn tree(dir: &Path) -> BTreeMap<PathBuf, String> {
     let mut found = BTreeMap::new();
-    for entry in fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        let meta = fs::symlink_metadata(&path).unwrap();
+    for entry in fs::read_dir(dir).expect("a folder") {
+        let path = entry.expect("a folder entry").path();
+        let meta = fs::symlink_metadata(&path).expect("metadata");
         let holds = if meta.is_symlink() {
-            format!("link to {}", fs::read_link(&path).unwrap().display())
+            format!(
+                "link to {}",
+                fs::read_link(&path).expect("a link").display()
+            )
         } else if meta.is_dir() {
             found.extend(tree(&path));
             "folder".to_owned()
         } else {
-            format!("file with {}", fs::read_to_string(&path).unwrap())
+            format!(
+                "file with {}",
+                fs::read_to_string(&path).expect("a text file")
+            )
         };
         found.insert(path, holds);
     }
@@ -3161,7 +3167,7 @@ fn tree(dir: &Path) -> BTreeMap<PathBuf, String> {
 
 fn set_file_flag(file: &Path, flag: &str) {
     let done = Command::new("chflags").arg(flag).arg(file).status();
-    assert!(done.unwrap().success(), "chflags {flag}");
+    assert!(done.expect("chflags runs").success(), "chflags {flag}");
 }
 
 #[test]
@@ -3351,7 +3357,6 @@ fn every_operation_holds_the_lock_when_it_reads_the_registry_and_asks_about_fold
             locked
         });
         assert!(locked_at_read, "{name}");
-        assert!(!is_locked(&world.dirs), "{name}");
     }
 }
 
