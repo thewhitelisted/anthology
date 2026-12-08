@@ -682,13 +682,7 @@ fn agenda_case(rng: &mut Rng, paths: &Paths) -> Case {
 fn agenda_index_matches_lean_model() {
     let lean_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"))
         .join("../../lean");
-    let lake = std::env::var("LAKE").unwrap_or_else(|_| "lake".to_owned());
-    let status = Command::new(&lake)
-        .args(["build", "strata-agenda-model"])
-        .current_dir(&lean_dir)
-        .status()
-        .expect("lake runs");
-    assert!(status.success(), "lake build failed");
+    lake_build::lake_build(&lean_dir, &["strata-agenda-model"]).expect("lake builds the models");
     let paths = Paths::new();
     let mut rng = Rng(0x5eed_a6e1_da00_0001);
     let mut cases: Vec<Case> = (0..30_000).map(|_| agenda_case(&mut rng, &paths)).collect();
