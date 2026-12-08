@@ -1,3 +1,4 @@
+use crate::counted::Counted;
 use crate::defs::Defs;
 use crate::scan::{
     Cursor, Html, MathOpen, atx, closing_fence, html_start, list_marker, math_closer, math_open,
@@ -39,16 +40,16 @@ pub(crate) enum Leaf {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct State {
-    pub(crate) containers: Vec<Container>,
-    pub(crate) blank_stops: Vec<usize>,
+    pub(crate) containers: Counted<Container>,
+    pub(crate) blank_stops: Counted<usize>,
     pub(crate) leaf: Leaf,
 }
 
 impl Default for State {
     fn default() -> Self {
         Self {
-            containers: Vec::new(),
-            blank_stops: Vec::new(),
+            containers: Counted::default(),
+            blank_stops: Counted::default(),
             leaf: Leaf::None,
         }
     }
@@ -435,7 +436,7 @@ pub(crate) fn advance(state: &mut State, text: &str, out: &mut Vec<Event>) {
 pub(crate) fn describe(state: &State) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
-    for c in &state.containers {
+    for c in state.containers.iter() {
         match *c {
             Container::Quote => out.push_str("q."),
             Container::List(ListKind::Bullet(b)) => {
@@ -650,7 +651,7 @@ mod tests {
                     .enumerate()
                     .filter_map(|(i, c)| c.is_blank_stop().then_some(i))
                     .collect();
-                proptest::prop_assert_eq!(&next.blank_stops, &expected_stops);
+                proptest::prop_assert_eq!(&*next.blank_stops, &*expected_stops);
                 for event in &events {
                     for (a, b) in ranges(event) {
                         proptest::prop_assert!(a <= b && b <= line.len(), "{event:?} on {line:?}");
