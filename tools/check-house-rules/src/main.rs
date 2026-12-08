@@ -1,7 +1,9 @@
+use std::ffi::OsStr;
 use std::process::{ExitCode, Stdio};
 
 use check_house_rules::lean_suites::{COMPARISONS, comparison_command, comparisons_not_passed};
 use check_house_rules::{repository_root, workflow};
+use lake_build::lake_build_with;
 
 fn main() -> ExitCode {
     match check() {
@@ -24,6 +26,9 @@ fn check() -> Result<(), String> {
     if !unchecked.is_empty() {
         return Err(unchecked.join("\n"));
     }
+    lake_build_with(OsStr::new("lake"), &root.join("lean"), &[]).map_err(|error| {
+        format!("the Lean models were not built, so nothing was compared: {error}")
+    })?;
     let output = comparison_command(&root, COMPARISONS)
         .stderr(Stdio::inherit())
         .output()
