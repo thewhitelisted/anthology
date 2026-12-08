@@ -176,9 +176,9 @@ fn corrupt_db_returns_corrupt_error_and_recreate_recovers() {
     fs::write(&db_path, b"this is definitely not a sqlite database").expect("write garbage");
 
     let err = VaultDb::open(&db_path).err().expect("must fail as corrupt");
-    assert!(matches!(err, DbError::Corrupt { path: Some(_), .. }));
+    assert!(matches!(err, DbError::Corrupt { .. }));
 
-    let (mut db, state) = VaultDb::open_or_recreate(&db_path).expect("open_or_recreate");
+    let (mut db, state) = VaultDb::open_or_recreate(&db_path, &mut true).expect("open_or_recreate");
     assert_eq!(
         state,
         OpenState::Recreated {
@@ -196,7 +196,7 @@ fn corrupt_db_returns_corrupt_error_and_recreate_recovers() {
     fs::write(&db_path, &bytes).expect("corrupt header");
 
     let err2 = VaultDb::open(&db_path).err().expect("corrupt header");
-    assert!(matches!(err2, DbError::Corrupt { path: Some(_), .. }));
+    assert!(matches!(err2, DbError::Corrupt { .. }));
 
     let (db2, state2) = VaultDb::recreate(&db_path).expect("recreate");
     assert_eq!(state2, OpenState::Fresh);
@@ -235,7 +235,7 @@ fn check_integrity_detects_corrupted_data_page() {
     assert!(
         matches!(
             err,
-            DbError::Corrupt { path: Some(_), .. } | DbError::IntegrityFailed { .. }
+            DbError::Corrupt { .. } | DbError::IntegrityFailed { .. }
         ),
         "expected Corrupt or IntegrityFailed, got {err:?}"
     );

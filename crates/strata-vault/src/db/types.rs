@@ -1,6 +1,7 @@
 use std::io;
 use std::path::PathBuf;
 
+use rusqlite::ErrorCode;
 use thiserror::Error;
 
 use crate::agenda::{Priority, TaskState};
@@ -10,9 +11,8 @@ use crate::repeat::TaskDates;
 
 #[derive(Debug, Error)]
 pub enum DbError {
-    #[error("database file is corrupt{}: {source}", path.as_ref().map(|p| format!(" ({})", p.display())).unwrap_or_default())]
+    #[error("database file is corrupt: {source}")]
     Corrupt {
-        path: Option<PathBuf>,
         #[source]
         source: rusqlite::Error,
     },
@@ -32,7 +32,37 @@ pub enum DbError {
         source: io::Error,
     },
     #[error("sqlite error: {0}")]
-    Sqlite(#[from] rusqlite::Error),
+    Sqlite(#[source] rusqlite::Error),
+}
+
+impl DbError {
+    pub fn is_damage(&self) -> bool {
+        match self {
+            DbError::Corrupt { .. }
+            | DbError::IntegrityFailed { .. }
+            | DbError::InvalidStoredData { .. } => true,
+            DbError::InvalidInput { .. } | DbError::Io { .. } | DbError::Sqlite(_) => false,
+        }
+    }
+}
+
+impl From<rusqlite::Error> for DbError {
+    fn from(source: rusqlite::Error) -> DbError {
+        match source.sqlite_error_code() {
+            Some(
+                ErrorCode::PermissionDenied
+                | ErrorCode::DatabaseBusy
+                | ErrorCode::DatabaseLocked
+                | ErrorCode::OutOfMemory
+                | ErrorCode::ReadOnly
+                | ErrorCode::SystemIoFailure
+                | ErrorCode::DiskFull
+                | ErrorCode::CannotOpen
+                | ErrorCode::FileLockingProtocolFailed,
+            ) => DbError::Sqlite(source),
+            _ => DbError::Corrupt { source },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
