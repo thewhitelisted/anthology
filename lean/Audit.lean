@@ -1,9 +1,38 @@
+import SharedDefinitions.Refusals
 import StrataModel
 import StrataParse
 import StrataWatch
 import StrataAgenda
 import StrataLinks
 
+#print axioms SharedDefinitions.Refusals.blank_and_end_apart
+#print axioms SharedDefinitions.Refusals.blank_answers
+#print axioms SharedDefinitions.Refusals.blank_answers_like_itself
+#print axioms SharedDefinitions.Refusals.blank_does_not_answer
+#print axioms SharedDefinitions.Refusals.blank_is_a_space_or_a_tab
+#print axioms SharedDefinitions.Refusals.blank_is_itself
+#print axioms SharedDefinitions.Refusals.blank_is_itself_or_true
+#print axioms SharedDefinitions.Refusals.blank_is_the_same_as_isBlank
+#print axioms SharedDefinitions.Refusals.blank_of_a_blank
+#print axioms SharedDefinitions.Refusals.blank_when_never_asked
+#print axioms SharedDefinitions.Refusals.both_wrong_fails_apart
+#print axioms SharedDefinitions.Refusals.end_is_a_line_end
+#print axioms SharedDefinitions.Refusals.fails_if_impossible
+#print axioms SharedDefinitions.Refusals.nothing_does_not_answer_like_blank
+#print axioms SharedDefinitions.Refusals.nothing_ends_fails
+#print axioms SharedDefinitions.Refusals.nothing_is_not_the_same
+#print axioms SharedDefinitions.Refusals.nothing_is_small_fails
+#print axioms SharedDefinitions.Refusals.only_spaces_fails
+#print axioms SharedDefinitions.Refusals.only_spaces_fails_apart
+#print axioms SharedDefinitions.Refusals.says_itself
+#print axioms SharedDefinitions.Refusals.small_is_one_or_two
+#print axioms SharedDefinitions.Refusals.space_if_impossible
+#print axioms SharedDefinitions.Toy.words_keeps_the_words
+#print axioms SharedDefinitions.ToyArguments.keep_keeps_even
+#print axioms SharedDefinitions.ToyCovers.keep_keeps_every_one
+#print axioms SharedDefinitions.ToyCovers.keep_keeps_only_small
+#print axioms SharedDefinitions.ToySettings.right_steps_once
+#print axioms SharedDefinitions.ToyTypes.keep_keeps_some
 #print axioms Strata.advance_every_placement
 #print axioms Strata.advance_placement
 #print axioms Strata.after_invariant_calendar

@@ -187,6 +187,6 @@ def sharedDefinitions : List SharedDefinitions.Row := [
   ⟨[`StrataLinks.rewriteVault], `StrataLinks.rewriteVault_rewrites_the_vault,
     [`StrataLinks.Examples.wrong_revealed_notes_are_not_recorded], []⟩]
 
-run_cmd SharedDefinitions.check `StrataLinks.Theorems sharedDefinitions
+run_cmd SharedDefinitions.check { theorems := `StrataLinks.Theorems } sharedDefinitions
 
 end StrataLinks
