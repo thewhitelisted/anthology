@@ -1,7 +1,5 @@
 import StrataLinks.Undo
-import StrataLinks.Plan
-
-set_option warn.sorry false
+import StrataLinks.Folder
 
 namespace StrataLinks
 
@@ -22,7 +20,7 @@ theorem written_target_is_shortest : WrittenTargetIsShortest writeTarget := writ
 theorem moves_apply_as_a_set : MovesApplyAsASet moveAll := applies_moves_as_a_set
 theorem follows_the_file : FollowsTheFile Change.follow := follows_file
 theorem carried_by_deepest_renamed_folder : CarriedByDeepestRenamedFolder carry := carries_by_deepest_folder
-theorem folder_rename_moves_every_file : FolderRenameMovesEveryFile renameFolder := sorry
+theorem folder_rename_moves_every_file : FolderRenameMovesEveryFile renameFolder := folder_moves_files
 theorem rename_keeps_target : RenameKeepsTarget rewriteDest := keeps_target
 theorem moved_note_keeps_vacant_location : MovedNoteKeepsVacantLocation rewriteDest := keeps_vacant_location
 theorem unmoved_note_leaves_vacant_links : UnmovedNoteLeavesVacantLinks rewriteDest := leaves_vacant_links
@@ -43,9 +41,9 @@ theorem no_link_silently_broken : NoLinkSilentlyBroken rewriteVault := no_silent
 theorem move_order_irrelevant : MoveOrderIrrelevant plan := move_order
 theorem scan_order_irrelevant : ScanOrderIrrelevant plan := scan_order
 theorem hidden_note_returns_untouched : HiddenNoteReturnsUntouched plan := hidden_note_returns
-theorem reverse_rename_restores_bytes : ReverseRenameRestoresBytes plan := sorry
-theorem reverse_file_rename_restores_bytes : ReverseFileRenameRestoresBytes plan := sorry
-theorem reverse_folder_rename_restores_bytes : ReverseFolderRenameRestoresBytes plan := sorry
+theorem reverse_rename_restores_bytes : ReverseRenameRestoresBytes plan := reverse_restores
+theorem reverse_file_rename_restores_bytes : ReverseFileRenameRestoresBytes plan := reverse_file_restores
+theorem reverse_folder_rename_restores_bytes : ReverseFolderRenameRestoresBytes plan := reverse_folder_restores
 theorem reverse_rename_keeps_targets : ReverseRenameKeepsTargets plan := reverse_keeps_targets
 theorem every_file_returns : EveryFileReturns undoPath := files_return
 theorem undo_never_overwrites : UndoNeverOverwrites undo := never_overwrites
