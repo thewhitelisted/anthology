@@ -11,7 +11,7 @@ def c : Name := 12
 def s : Name := 13
 def ss : Name := 14
 def sharp : Name := 24
-def sharpMD : Name := 34
+def lookalike : Name := 34
 def A : Name := 20
 def x : Name := 35
 def d : Name := 40
@@ -22,7 +22,7 @@ def h : Name := 60
 def gi : Name := 61
 
 def toyFold (n : Name) : Name :=
-  if n = A then a else if n = D then d else if n = sharp || n = sharpMD then ss else n
+  if n = A then a else if n = D then d else if n = sharp || n = lookalike then ss else n
 
 def toyIgnored (rs : Rules) (p : Path) : Bool :=
   rs.any (fun r => StrataWatch.strictUnder r.1 p && (p.drop r.1.length).contains r.2)
@@ -37,7 +37,7 @@ def toA : Content := 103
 def toB : Content := 105
 def toSharp : Content := 106
 def toX : Content := 107
-def toSharpMD : Content := 108
+def toLookalike : Content := 108
 def twinsAndC : Content := 110
 def shifted : Content := 111
 def shiftedCDone : Content := 112
@@ -51,7 +51,7 @@ def toyParse (n : Content) : Parsed :=
   else if n = toB then ⟨[[b], [upName, a]], [taskAt 5 3]⟩
   else if n = toSharp then ⟨[[sharp]], []⟩
   else if n = toX then ⟨[[x]], []⟩
-  else if n = toSharpMD then ⟨[[sharpMD]], []⟩
+  else if n = toLookalike then ⟨[[lookalike]], []⟩
   else if n = twinsAndC then ⟨[], [taskAt 0 1, taskAt 20 1, taskAt 60 3]⟩
   else if n = shifted then ⟨[], [taskAt 0 9, taskAt 20 1, taskAt 40 1, taskAt 80 3]⟩
   else if n = shiftedCDone then
@@ -375,9 +375,9 @@ def sharpAbsent : Disk :=
 
 def sharpShown : Disk := sharpIgnored.take 3
 
-def capsAbsent : Disk := [([ss], file 1 1 plain), ([s], file 3 1 toSharpMD)]
-def capsBeside : Disk := capsAbsent ++ [([sharpMD], file 2 11 plain)]
-def capsIgnored : Disk := capsBeside ++ [([gi], file 8 21 sharpMD)]
+def lookalikeAbsent : Disk := [([ss], file 1 1 plain), ([s], file 3 1 toLookalike)]
+def lookalikeBeside : Disk := lookalikeAbsent ++ [([lookalike], file 2 11 plain)]
+def lookalikeIgnored : Disk := lookalikeBeside ++ [([gi], file 8 21 lookalike)]
 
 def toAttachment : Disk := [([x], file 1 1 plain), ([s], file 3 1 toX)]
 

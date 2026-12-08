@@ -359,10 +359,10 @@ theorem ignored_file_takes_no_link :
   decide +kernel
 
 theorem attachment_takes_a_link_until_it_is_ignored :
-    linksOfS [scan capsAbsent 10] = [some [ss]] ∧
-      linksOfS [scan capsAbsent 10, event (.created [sharpMD] .file) capsBeside 20] = [none] ∧
-      linksOfS [scan capsBeside 20, event (.created [gi] .file) capsIgnored 30] = [some [ss]] ∧
-      linksOfS [scan capsIgnored 30, event (.removed [gi] .file) capsBeside 40] = [none] := by
+    linksOfS [scan lookalikeAbsent 10] = [some [ss]] ∧
+      linksOfS [scan lookalikeAbsent 10, event (.created [lookalike] .file) lookalikeBeside 20] = [none] ∧
+      linksOfS [scan lookalikeBeside 20, event (.created [gi] .file) lookalikeIgnored 30] = [some [ss]] ∧
+      linksOfS [scan lookalikeIgnored 30, event (.removed [gi] .file) lookalikeBeside 40] = [none] := by
   decide +kernel
 
 theorem hidden_folder_inside_a_visible_one :

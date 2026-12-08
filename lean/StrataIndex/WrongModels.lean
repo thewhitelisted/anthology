@@ -131,7 +131,7 @@ theorem wrong_name_only_as_empty_note_breaks_rows_show_last_known :
 theorem wrong_resolving_among_indexed_breaks_links_match_vault :
     ¬ LinksMatchVault { among := .indexed } := by
   intro h
-  have := h toy [scan capsBeside 20] [s] ⟨[s], some toSharpMD, false, [([sharpMD], some [ss])]⟩ toyLaws
+  have := h toy [scan lookalikeBeside 20] [s] ⟨[s], some toLookalike, false, [([lookalike], some [ss])]⟩ toyLaws
     (by decide +kernel)
   revert this
   decide +kernel
@@ -139,8 +139,8 @@ theorem wrong_resolving_among_indexed_breaks_links_match_vault :
 theorem wrong_relinking_only_on_indexed_files_breaks_links_match_vault :
     ¬ LinksMatchVault { relink := .rowsOnly } := by
   intro h
-  have := h toy [scan capsAbsent 10, event (.created [sharpMD] .file) capsBeside 20] [s]
-    ⟨[s], some toSharpMD, false, [([sharpMD], some [ss])]⟩ toyLaws (by decide +kernel)
+  have := h toy [scan lookalikeAbsent 10, event (.created [lookalike] .file) lookalikeBeside 20] [s]
+    ⟨[s], some toLookalike, false, [([lookalike], some [ss])]⟩ toyLaws (by decide +kernel)
   revert this
   decide +kernel
 

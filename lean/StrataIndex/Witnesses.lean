@@ -106,7 +106,7 @@ def linksOfS (steps : List Step) : List (Option Path) :=
 
 theorem sat_links_match_vault :
     Laws toy ∧ linksOfS [scan sharpAbsent 10] = [some [ss]] ∧
-      linksOfS [scan sharpShown 10] = [some [sharp]] ∧ linksOfS [scan capsBeside 20] = [none] :=
+      linksOfS [scan sharpShown 10] = [some [sharp]] ∧ linksOfS [scan lookalikeBeside 20] = [none] :=
   ⟨toyLaws, by decide +kernel⟩
 
 theorem sat_remembers_last_read :
