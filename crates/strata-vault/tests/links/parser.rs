@@ -319,10 +319,12 @@ fn dests(text: &str, spans: &[LinkSpan]) -> Vec<Dest> {
 }
 
 fn same_place(world: &World, a: &[u8], b: &[u8]) -> bool {
-    match (str::from_utf8(a), str::from_utf8(b)) {
+    let same_name = |(a, b): (&[u8], &[u8])| match (str::from_utf8(a), str::from_utf8(b)) {
         (Ok(a), Ok(b)) => world.volume.key(a) == world.volume.key(b),
         _ => a == b,
-    }
+    };
+    let names = |path| <[u8]>::split(path, |b| *b == b'/');
+    names(a).count() == names(b).count() && names(a).zip(names(b)).all(same_name)
 }
 
 fn carried(world: &World, path: &[u8]) -> Vec<u8> {
