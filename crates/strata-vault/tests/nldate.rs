@@ -260,6 +260,7 @@ fn errors() {
         NlError::UnknownWord("yesterday".to_owned())
     );
     assert_eq!(err("tues"), NlError::UnknownWord("tues".to_owned()));
+    assert_eq!(err("in 2w"), NlError::UnknownWord("in".to_owned()));
     assert_eq!(err("octo 5"), NlError::UnknownWord("octo".to_owned()));
     assert_eq!(err("janu 5"), NlError::UnknownWord("janu".to_owned()));
     assert_eq!(err("septe 5"), NlError::UnknownWord("septe".to_owned()));

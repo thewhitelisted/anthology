@@ -28,9 +28,21 @@ strata/
 
 **Dependency rule:** only `strata-app` depends on GPUI. `strata-layout` takes a `Shaper` trait so it is testable with a fake monospace shaper. `strata-vault` and `strata-git` have no UI deps (keeps v2 MCP/CLI a thin wrapper).
 
-**Key crates:** `ropey`, `gpui` (pinned rev), `gix`, `rusqlite` (bundled, FTS5), `notify` (FSEvents backend), `mitex` + `typst` math, `nucleo` (fuzzy), `proptest`, `criterion`.
+**Key crates:** `ropey`, `gpui` (pinned rev), `gix`, `rusqlite` (bundled, FTS5), `notify` (FSEvents backend) or `fsevent-sys` directly, `mitex` + `typst` math, `nucleo` (fuzzy), `proptest`, `criterion`.
 
-**Go/no-go:** if GPUI fails IME, switch to wgpu + parley + winit before M2 (M1 is unaffected).
+---
+
+## M0 — Risk spikes (M)
+
+Throwaway code in `spikes/`; nothing here ships as-is.
+
+| Spike | Prove | Exit criteria |
+| --- | --- | --- |
+| **GPUI editor canvas** | Custom element drawing shaped text runs + one fixed-size inline box on the same line; caret moves across it; IME composition (Japanese/Chinese input) works; selection highlight spans the box. | Typing latency measured < 8 ms keystroke→present on Apple Silicon; IME commit/marked text correct; pinned GPUI rev chosen. |
+| **Native math** | MiTeX → Typst math layout → paths drawn in GPUI for the full coverage list (`\mathbb`, `\mathcal`, `\mathrm`, `\text`, `\operatorname`, `aligned`, `cases`, `pmatrix`/`bmatrix`, `\frac`/`\sqrt`/`\sum`/`\int`). | All render correctly; cold render < 2 ms per typical inline formula; error spans reported with byte ranges. If coverage fails → decide MicroTeX fallback here, not later. |
+| **gix snapshot** | Build a tree in memory from a dir (honoring `.gitignore`), commit to `refs/strata/snapshots` with CAS, in both a bare external repo (work tree = vault) and an existing `.git`. | `.git/index` and `HEAD` untouched (verified by hash before/after); 10k-file incremental snapshot of 5 dirty files < 20 ms. |
+
+**Go/no-go:** if GPUI fails latency or IME, switch to wgpu + parley + winit before M2 (M1 is unaffected).
 
 ---
 
@@ -50,15 +62,21 @@ strata/
 9. Delete code.
 10. Make it faster.
 
+* **Text:** rope + transactions (each edit = one undoable unit), undo groups, external-reload-as-transaction, LF/CRLF preservation, non-UTF-8 detection.
+* **Parse:** block structure (headings, lists, code fences, display math, frontmatter) + inline scanner. Every node carries a byte range. Incremental: re-parse only the affected block(s) on edit.
 * **Index:** SQLite in `~/Library/Caches/Strata/<vault-id>/`: `files`, `links`, `tags`, `tasks`, FTS5. Full rebuild + incremental update from watcher events. Watcher overflow → reconciliation scan.
 * **Links:** resolve `[x](<rel path>)`; backlinks query; rename/move rewrites links **into** and **out of** the moved file; external renames detected by the watcher comparing inodes (FSEvents doesn't pair renames; see SPEC "File watcher").
 * **Tasks:** parse states/tokens/priority/tags (+ inherited frontmatter tags); `@every` / `@after` advance with catch-up to first date ≥ today.
+* **Agenda computation:** Overdue / Today (incl. "Scheduled Nd ago" roll-forward) / Upcoming / Inbox. The spec is a pure function of `(tasks, today)`; the app serves it from in-memory section sets updated by deltas (SPEC "Agenda index").
+* **NL dates:** small hand-written grammar: `today`, `tomorrow`, `mon…sun`, `next tue`, `+3d`/`+2w`, `dec 5`, ISO; `every mon`, `every 2w`, `after 1w`. Output canonical tokens.
 * **Write-back:** locate by stored offset if the file is unchanged since it was indexed, else by a task line that is unique before and now → abort (SPEC "Write-back"). Disk-hash guard on every write.
 * **Vault registry:** UUID per vault, `vaults.json`, security-scoped bookmarks, Missing vaults, Locate folder (with overlap check).
 * **CLI:** `strata index`, `strata agenda`, `strata backlinks <file>`, `strata mv <a> <b>`, `strata done <task>`.
 
 **Tests:**
-* `proptest`: write-back changes **only** the target line; rename rewrite then reverse rename restores the bytes or the link targets as defined in SPEC "Rename rewrite".
+* Golden-file parser tests for every syntax in SPEC (incl. nasty cases: `$` in code, `$5 and $6`, escaped `\$`, tokens inside math, links with `>` in path).
+* `proptest`: parse never panics; byte ranges cover input exactly; write-back changes **only** the target line; rename rewrite then reverse rename restores the bytes or the link targets as defined in SPEC "Rename rewrite".
+* Agenda table tests with fixed `today` (incl. DST and month/year rollovers for repeats).
 
 **Exit:** on a `gen-vault` 10k-note / 50k-task vault: cold full index < 10 s (background), incremental update of one file < 5 ms, Agenda open < 1 ms and file save to updated Agenda row < 16 ms (SPEC "Agenda index"), rename touching 200 inbound links < 100 ms. Benchmarks in CI via `criterion`. Already met: the watcher reports the eviction and download of a real iCloud file (#55, checked 2026-12-08).
 
@@ -116,7 +134,7 @@ Can start right after M1 in parallel with M2–M4 (no UI deps until the panel).
 * `file_versions` table populated per snapshot; background rebuild from the ref.
 * Previous versions panel: Auto-snapshots + Git commits (last 50, lazy), `+N/−M` vs previous version, read-only preview, Restore (pre-snapshot + buffer transaction).
 
-**Exit:** kill-9 during edits loses ≤ 300 ms of typing and zero snapshots corrupt; an existing repo's `HEAD`, index, and `git status` are byte-identical before/after a day of use; a 10k-file incremental snapshot of 5 dirty files takes < 20 ms.
+**Exit:** kill-9 during edits loses ≤ 300 ms of typing and zero snapshots corrupt; an existing repo's `HEAD`, index, and `git status` are byte-identical before/after a day of use.
 
 ---
 

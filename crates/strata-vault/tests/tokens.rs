@@ -197,6 +197,7 @@ fn error_messages() {
         ("0007-12-00", "No such date: Dec 0, 0007"),
         ("2026-13-01", "No such date: 2026-13-01"),
         ("2026-00-10", "No such date: 2026-00-10"),
+        ("0007-99-00", "No such date: 0007-99-00"),
     ] {
         let error = parse_date(argument).expect_err(argument);
         assert_eq!(error.to_string(), message, "{argument}");
