@@ -1,4 +1,4 @@
-import SharedDefinitions
+import SharedDefinitions.Check
 import SharedDefinitions.Toy
 import SharedDefinitions.ToyArguments
 import SharedDefinitions.ToyCovers
