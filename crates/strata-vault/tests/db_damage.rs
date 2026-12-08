@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt::Debug;
 use std::fs::{self, OpenOptions, Permissions};
 use std::io::Write;
@@ -766,13 +767,39 @@ fn an_index_that_another_program_builds_at_the_same_time_is_kept() {
     }
 }
 
-const ONLY_COMPARED: [&str; 5] = [
-    "aliases.file_id",
-    "links.source_file_id",
-    "tags.file_id",
-    "tasks.file_id",
-    "file_versions.path",
-];
+fn calls_that_return(table: &str, column: &str) -> &'static [&'static str] {
+    match (table, column) {
+        ("aliases" | "tags" | "tasks", "file_id")
+        | ("links", "source_file_id")
+        | ("file_versions", "path") => &[],
+        ("files", "path") => &[
+            "all_file_metas",
+            "backlinks_by_id",
+            "backlinks_for",
+            "load_open_tasks",
+            "tasks_for_file",
+        ],
+        ("files", "folded_path") => &[
+            "all_file_metas",
+            "backlinks_by_id",
+            "backlinks_for",
+            "file_by_path",
+            "load_open_tasks",
+            "tasks_for_file",
+        ],
+        ("files", _) => &["all_file_metas", "file_by_path"],
+        ("aliases", _) => &["aliases_for"],
+        ("links", "target_folded") => &["backlinks_by_id", "outbound_links"],
+        ("links", "target_file_id") => &["backlinks_for", "outbound_links"],
+        ("links", _) => &["backlinks_by_id", "backlinks_for", "outbound_links"],
+        ("tags", _) => &["tags_for"],
+        ("tasks", "status") => &["tasks_for_file"],
+        ("tasks", _) => &["load_open_tasks", "tasks_for_file"],
+        ("file_versions", _) => &["file_versions"],
+        ("fts_notes_content", "c0") => &["search_fts"],
+        _ => panic!("say which calls return {table}.{column}"),
+    }
+}
 
 fn check_nonsense(table: &str, column: &str, value: &str) {
     let what = format!("{table}.{column} = {value}");
@@ -783,16 +810,21 @@ fn check_nonsense(table: &str, column: &str, value: &str) {
     ));
     let (db, state) = VaultDb::open(&file.path).expect(&what);
     assert_eq!(state, OpenState::Ready);
-    let errors: Vec<DbError> = ask_every_read(&db)
-        .into_iter()
-        .filter_map(|(_, result)| result.err())
-        .collect();
-    assert!(!errors.is_empty(), "{what} is not noticed");
-    assert!(errors.iter().all(DbError::is_damage), "{what}: {errors:?}");
+    let mut reported = BTreeSet::new();
+    for (call, result) in ask_every_read(&db) {
+        if let Err(error) = result {
+            assert!(error.is_damage(), "{what}, {call}: {error:?}");
+            reported.insert(call);
+        }
+    }
+    assert!(
+        reported.iter().eq(calls_that_return(table, column)),
+        "{what} is reported by {reported:?}"
+    );
 }
 
 #[test]
-fn a_value_of_the_wrong_type_is_damage_in_every_column_that_is_read() {
+fn every_call_that_returns_a_value_of_the_wrong_type_reports_damage() {
     let file = IndexFile::sound();
     let columns: Vec<(String, String, String)> = Connection::open(&file.path)
         .and_then(|conn| {
@@ -804,19 +836,8 @@ fn a_value_of_the_wrong_type_is_damage_in_every_column_that_is_read() {
             .collect()
         })
         .expect("columns");
-    let names: Vec<String> = columns
-        .iter()
-        .map(|(table, column, _)| format!("{table}.{column}"))
-        .collect();
-    assert!(
-        ONLY_COMPARED
-            .iter()
-            .all(|name| names.iter().any(|n| n == name))
-    );
-    for ((table, column, kind), name) in columns.iter().zip(&names) {
-        if ONLY_COMPARED.contains(&name.as_str()) {
-            continue;
-        }
+    assert!(!columns.is_empty());
+    for (table, column, kind) in &columns {
         check_nonsense(table, column, "X'ff'");
         match kind.as_str() {
             "TEXT" => check_nonsense(table, column, "CAST(X'ff' AS TEXT)"),
@@ -828,7 +849,7 @@ fn a_value_of_the_wrong_type_is_damage_in_every_column_that_is_read() {
 }
 
 #[test]
-fn a_value_that_makes_no_sense_is_damage() {
+fn every_call_that_returns_a_value_that_makes_no_sense_reports_damage() {
     for (table, column, values) in [
         ("files", "disk_hash", &["zeroblob(31)", "zeroblob(33)"][..]),
         ("files", "size", &["-1"]),
@@ -1158,8 +1179,10 @@ fn a_damaged_index_that_cannot_be_deleted_is_left_as_it_was() {
     bytes[0] ^= 1;
     let file = IndexFile::with(&bytes);
     let read_only = Mode::set(&file.folder, 0o555);
-    let error = VaultDb::open_or_recreate(&file.path, &mut true).err();
+    let mut may_recreate = true;
+    let error = VaultDb::open_or_recreate(&file.path, &mut may_recreate).err();
     assert!(matches!(error, Some(DbError::Io { .. })), "{error:?}");
+    assert!(!may_recreate);
     drop(read_only);
     file.assert_holds(&bytes);
 }

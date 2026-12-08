@@ -397,6 +397,50 @@ fn upsert_file_inserts_and_replaces_atomically_preserving_file_id() {
 }
 
 #[test]
+fn empty_spans_of_links_and_tags_are_read_back_as_written() {
+    let (mut db, _) = VaultDb::open_in_memory().expect("in-memory");
+    let mut file = minimal_file("Note.md", "body");
+    for at in [0, 4] {
+        file.links.push(LinkRecord {
+            target_raw: "Note".to_owned(),
+            target_folded: file.folded_path.clone(),
+            label: String::new(),
+            byte_start: at,
+            byte_end: at,
+        });
+        file.tags.push(TagRecord {
+            tag: "work".to_owned(),
+            source: TagSource::Inline,
+            byte_start: Some(at),
+            byte_end: Some(at),
+        });
+    }
+    let id = db.upsert_file(&file).expect("upsert");
+
+    let written = [(0, 0), (4, 4)];
+    let outbound = db.outbound_links(id).expect("outbound");
+    assert!(
+        outbound
+            .iter()
+            .map(|l| (l.byte_start, l.byte_end))
+            .eq(written)
+    );
+    for backlinks in [
+        db.backlinks_for(&file.folded_path),
+        db.backlinks_for_file_id(id),
+    ] {
+        let backlinks = backlinks.expect("backlinks");
+        assert!(
+            backlinks
+                .iter()
+                .map(|l| (l.byte_start, l.byte_end))
+                .eq(written)
+        );
+    }
+    assert_eq!(db.tags_for(id).expect("tags"), file.tags);
+}
+
+#[test]
 fn delete_file_cascades_all_children_and_clears_fts() {
     let (mut db, _) = VaultDb::open_in_memory().expect("in-memory");
 
