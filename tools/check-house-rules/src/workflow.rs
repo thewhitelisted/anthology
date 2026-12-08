@@ -1,67 +1,124 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use yaml_rust2::{ScanError, Yaml, YamlLoader};
 
 pub const PATH: &str = ".github/workflows/ci.yml";
 
-const REQUIRED_STEPS: &[&str] = &[
-    "run: cargo fmt --all --check",
-    "run: cargo clippy --workspace --all-targets --locked -- -D warnings",
-    "run: cargo test --workspace --locked",
-    "run: cargo test -p check-layering --locked",
-    "run: cargo run --locked -p check-house-rules",
-    "run: lake build\nworking-directory: lean",
-    "run: tools/lean-audit.sh",
+const REQUIRED_JOBS: &[(&str, &[&str])] = &[
+    (
+        "Rust",
+        &[
+            "run: cargo fmt --all --check",
+            "run: cargo clippy --workspace --all-targets --locked -- -D warnings",
+            "run: cargo test --workspace --locked",
+            "run: cargo test -p check-layering --locked",
+            "run: cargo run --locked -p check-house-rules",
+        ],
+    ),
+    (
+        "Lean",
+        &[
+            "run: lake build\nworking-directory: lean",
+            "run: tools/lean-audit.sh",
+        ],
+    ),
 ];
 
 const TRIGGERS: &str = "pull_request:\npush:\n  branches:\n    - main\n";
 
-const LABEL_KEYS: &[&str] = &["name", "id"];
+const EXTRA_TRIGGERS: &[&str] = &["workflow_dispatch", "merge_group"];
 
-const SKIPPING_JOB_KEYS: &[&str] = &["if", "continue-on-error", "needs", "defaults"];
+const HARMLESS_STEP_KEYS: &[&str] = &["name", "id", "timeout-minutes"];
+
+const REFUSED_JOB_KEYS: &[&str] = &["if", "continue-on-error", "needs", "defaults", "strategy"];
+
+const HARMLESS_VARIABLES: &[&str] = &["CARGO_NET_OFFLINE", "CARGO_TERM_COLOR", "RUST_BACKTRACE"];
+
+const RULE: &str = "tools/check-house-rules/src/workflow.rs";
+
+const PROTECTION: &str = "Branch protection on main waits only for the jobs named Rust and Lean, so a check that fails \
+     in any other job does not stop a merge.";
 
 pub fn violations(workflow: &str) -> Vec<String> {
     let workflow = match parse(workflow) {
         Ok(workflow) => workflow,
         Err(error) => return vec![format!("{PATH} is not valid YAML: {error}")],
     };
-    let mut found = BTreeSet::new();
-    if Ok(&workflow["on"]) != parse(TRIGGERS).as_ref() {
-        found.insert(format!(
-            "{PATH} must have exactly these triggers, so that every pull request is checked:\n\
+    let mut found = Vec::new();
+    if parse(TRIGGERS).is_ok_and(|required| {
+        entries_except(&workflow["on"], EXTRA_TRIGGERS) != entries_except(&required, &[])
+    }) {
+        found.push(format!(
+            "{PATH} must have these triggers without any filter, so that every pull request is \
+             checked. Only {EXTRA_TRIGGERS:?} may be added. The rule is TRIGGERS in {RULE}:\n\
              {TRIGGERS}"
         ));
     }
-    if !workflow["defaults"].is_badvalue() {
-        found.insert(format!(
+    if is_set(&workflow, "defaults") {
+        found.push(format!(
             "{PATH}: `defaults` can hide the failure of a required step: remove it"
         ));
     }
-    for required in REQUIRED_STEPS {
-        let jobs: Vec<(&str, &Yaml)> = workflow["jobs"]
+    found.extend(variable_violations("the workflow", &workflow["env"]));
+    for (name, steps) in REQUIRED_JOBS {
+        let jobs: Vec<&Yaml> = workflow["jobs"]
             .as_hash()
             .into_iter()
-            .flatten()
-            .filter(|(_, job)| has_step(job, required))
-            .map(|(name, job)| (name.as_str().unwrap_or_default(), job))
+            .flat_map(|jobs| jobs.values())
+            .filter(|job| job["name"].as_str() == Some(name))
             .collect();
-        if jobs.is_empty() {
-            found.insert(format!(
-                "{PATH} must have a step with these keys and no others except {LABEL_KEYS:?}. If \
-                 the check itself changes, change REQUIRED_STEPS in workflow.rs too:\n{required}"
+        if let [job] = jobs[..] {
+            found.extend(job_violations(name, job, steps));
+        } else {
+            found.push(format!(
+                "{PATH} must have exactly one job with `name: {name}`. {PROTECTION}"
             ));
         }
-        if jobs.iter().all(|(_, job)| !skipping_keys(job).is_empty()) {
-            for (name, job) in jobs {
-                found.insert(format!(
-                    "{PATH}: {:?} on the job {name:?} can skip its required steps or hide their \
-                     failure: remove it, or move the steps that need it to another job",
-                    skipping_keys(job)
-                ));
-            }
+    }
+    found
+}
+
+fn job_violations(name: &str, job: &Yaml, steps: &[&str]) -> Vec<String> {
+    let mut found = variable_violations(&format!("the job {name}"), &job["env"]);
+    for key in REFUSED_JOB_KEYS.iter().filter(|key| is_set(job, key)) {
+        found.push(format!(
+            "{PATH}: `{key}` on the job {name} can skip its required steps, hide their failure or \
+             change the name of the job. Remove `{key}`. The required steps must stay in this job; \
+             only other work may move to a job of its own."
+        ));
+    }
+    for required in steps {
+        if !has_step(job, required) {
+            found.push(format!(
+                "{PATH}: the job {name} must have a step with these keys. Only \
+                 {HARMLESS_STEP_KEYS:?} may be added. {PROTECTION} If the check itself changes, \
+                 change REQUIRED_JOBS in {RULE} too:\n{required}"
+            ));
         }
     }
-    found.into_iter().collect()
+    found
+}
+
+fn variable_violations(place: &str, env: &Yaml) -> Vec<String> {
+    let refused: Vec<&str> = match env {
+        Yaml::BadValue | Yaml::Null => Vec::new(),
+        Yaml::Hash(variables) => variables
+            .keys()
+            .map(|name| name.as_str().unwrap_or("a name that is not text"))
+            .filter(|name| !HARMLESS_VARIABLES.contains(name))
+            .collect(),
+        _ => vec!["an expression"],
+    };
+    refused
+        .into_iter()
+        .map(|name| {
+            format!(
+                "{PATH}: {name} in `env` of {place} can change how much the required steps test. \
+                 Set it on the extra step that needs it, or, if it cannot, add it to \
+                 HARMLESS_VARIABLES in {RULE}."
+            )
+        })
+        .collect()
 }
 
 fn parse(source: &str) -> Result<Yaml, ScanError> {
@@ -69,29 +126,33 @@ fn parse(source: &str) -> Result<Yaml, ScanError> {
     Ok(documents.pop().unwrap_or(Yaml::BadValue))
 }
 
+fn is_set(parent: &Yaml, key: &str) -> bool {
+    let value = &parent[key];
+    !value.is_badvalue() && !is_off(key, value)
+}
+
+fn is_off(key: &str, value: &Yaml) -> bool {
+    key == "continue-on-error" && value.as_bool() == Some(false)
+}
+
 fn has_step(job: &Yaml, required: &str) -> bool {
     parse(required).is_ok_and(|required| {
+        let required = entries_except(&required, &[]);
         job["steps"]
             .as_vec()
             .into_iter()
             .flatten()
-            .any(|step| keys_but_labels(step) == keys_but_labels(&required))
+            .any(|step| entries_except(step, HARMLESS_STEP_KEYS) == required)
     })
 }
 
-fn keys_but_labels(step: &Yaml) -> BTreeMap<&Yaml, &Yaml> {
-    step.as_hash()
+fn entries_except<'a>(parent: &'a Yaml, ignored: &[&str]) -> BTreeMap<Option<&'a str>, &'a Yaml> {
+    parent
+        .as_hash()
         .into_iter()
         .flatten()
-        .filter(|(key, _)| !key.as_str().is_some_and(|key| LABEL_KEYS.contains(&key)))
-        .collect()
-}
-
-fn skipping_keys(job: &Yaml) -> Vec<&'static str> {
-    SKIPPING_JOB_KEYS
-        .iter()
-        .copied()
-        .filter(|key| !job[*key].is_badvalue())
+        .map(|(key, value)| (key.as_str(), value))
+        .filter(|(key, value)| !key.is_some_and(|key| ignored.contains(&key) || is_off(key, value)))
         .collect()
 }
 
@@ -107,6 +168,17 @@ mod tests {
         let good = ci();
         assert_eq!(good.matches(from).count(), 1, "{from}");
         violations(&good.replace(from, to))
+    }
+
+    fn required_lines() -> Vec<(&'static str, String)> {
+        REQUIRED_JOBS
+            .iter()
+            .flat_map(|(_, steps)| *steps)
+            .map(|required| {
+                let command = required.lines().next().expect("the command comes first");
+                (*required, format!("        {command}\n"))
+            })
+            .collect()
     }
 
     #[test]
@@ -149,12 +221,8 @@ mod tests {
 
     #[test]
     fn every_required_step_must_run_as_it_is() {
-        for required in REQUIRED_STEPS {
-            let command = required
-                .lines()
-                .find(|line| line.starts_with("run: "))
-                .expect("a required step runs a command");
-            let line = format!("        {command}\n");
+        for (required, line) in required_lines() {
+            let command = line.trim();
             for to in [
                 String::new(),
                 "        run: cargo test -p strata-text --locked\n".to_owned(),
@@ -162,6 +230,7 @@ mod tests {
                 format!("{line}        if: failure()\n"),
                 format!("{line}        \"if\": failure()\n"),
                 format!("{line}        continue-on-error: true\n"),
+                format!("{line}        continue-on-error: ${{{{ always() }}}}\n"),
                 format!("{line}        shell: bash {{0}} || true\n"),
                 format!("{line}        env:\n          RUSTFLAGS: --cap-lints allow\n"),
             ] {
@@ -169,45 +238,144 @@ mod tests {
                 assert_eq!(found.len(), 1, "{command} -> {to}");
                 assert!(found[0].ends_with(required), "{}", found[0]);
             }
+            for harmless in [
+                "timeout-minutes: 20",
+                "continue-on-error: false",
+                "id: checked",
+            ] {
+                let found = changed(&line, &format!("{line}        {harmless}\n"));
+                assert_eq!(found, [""; 0], "{command} {harmless}");
+            }
         }
         assert_eq!(changed("        working-directory: lean\n", "").len(), 1);
     }
 
     #[test]
-    fn a_job_with_required_steps_must_not_be_skipped() {
+    fn a_required_step_in_another_job_does_not_count() {
+        for (required, line) in required_lines() {
+            let mut workflow = ci().replace(&line, "        run: echo moved\n");
+            workflow
+                .push_str("\n  moved:\n    name: Moved\n    runs-on: macos-latest\n    steps:\n");
+            let step = required.replace('\n', "\n        ");
+            workflow.push_str(&format!("      - {step}\n"));
+            let found = violations(&workflow);
+            assert_eq!(found.len(), 1, "{required}: {found:?}");
+            assert!(found[0].contains(PROTECTION), "{}", found[0]);
+            assert!(found[0].ends_with(required), "{}", found[0]);
+        }
+    }
+
+    #[test]
+    fn the_required_jobs_keep_the_names_that_branch_protection_uses() {
         for job in ["Rust", "Lean"] {
-            for key in [
-                "if: failure()",
-                "continue-on-error: true",
-                "needs: other",
-                "defaults: { run: { shell: \"bash {0} || true\" } }",
+            let name = format!("    name: {job}\n");
+            for to in [
+                String::new(),
+                format!("    name: {job} checks\n"),
+                format!("    name: {}\n", job.to_lowercase()),
+                format!("    name: {job} ${{{{ matrix.os }}}}\n"),
+                format!("{name}    steps: []\n  copy:\n{name}"),
             ] {
-                let name = format!("    name: {job}\n");
-                let found = changed(&name, &format!("{name}    {key}\n"));
-                assert_eq!(found.len(), 1, "{job} {key}: {found:?}");
-                let (key, _) = key.split_once(':').expect("a key");
-                let (expected, _) = found[0].split_once(" can skip").expect("says why");
-                let job = job.to_lowercase();
-                assert_eq!(expected, format!("{PATH}: [{key:?}] on the job {job:?}"));
+                let found = changed(&name, &to);
+                let expected =
+                    format!("{PATH} must have exactly one job with `name: {job}`. {PROTECTION}");
+                assert_eq!(found, [expected], "{to}");
             }
+        }
+    }
+
+    #[test]
+    fn a_job_with_required_steps_must_not_be_skipped_or_renamed() {
+        for job in ["Rust", "Lean"] {
+            let name = format!("    name: {job}\n");
+            for (key, value) in [
+                ("if", "failure()"),
+                ("continue-on-error", "true"),
+                ("needs", "other"),
+                ("defaults", "{ run: { shell: \"bash {0} || true\" } }"),
+                ("strategy", "{ matrix: { os: [a, b] } }"),
+            ] {
+                let found = changed(&name, &format!("{name}    {key}: {value}\n"));
+                assert_eq!(found.len(), 1, "{job} {key}: {found:?}");
+                let start = format!("{PATH}: `{key}` on the job {job} can skip");
+                assert!(found[0].starts_with(&start), "{}", found[0]);
+                assert!(found[0].contains("The required steps must stay in this job"));
+            }
+            let off = format!("{name}    continue-on-error: false\n");
+            assert_eq!(changed(&name, &off), [""; 0]);
+        }
+    }
+
+    #[test]
+    fn variables_that_can_change_the_tests_are_refused() {
+        let places = [
+            ("jobs:\n", "", "the workflow"),
+            ("    name: Rust\n", "    ", "the job Rust"),
+            ("    name: Lean\n", "    ", "the job Lean"),
+        ];
+        for (at, indent, place) in places {
+            let with = |env: &str| changed(at, &format!("{indent}env:{env}\n{at}"));
+            for name in [
+                "PROPTEST_CASES",
+                "PROPTEST_RNG_SEED",
+                "STRATA_CASES",
+                "STRATA_WATCH_CASES",
+                "RUSTFLAGS",
+                "CARGO_ENCODED_RUSTFLAGS",
+            ] {
+                let found = with(&format!(
+                    "\n{indent}  CARGO_TERM_COLOR: always\n{indent}  {name}: 1"
+                ));
+                assert_eq!(found.len(), 1, "{place} {name}: {found:?}");
+                let start = format!("{PATH}: {name} in `env` of {place} can change");
+                assert!(found[0].starts_with(&start), "{}", found[0]);
+            }
+            assert_eq!(with(" ${{ fromJSON(vars.ENV) }}").len(), 1);
+            assert_eq!(with(""), [""; 0]);
+            for name in HARMLESS_VARIABLES {
+                assert_eq!(with(&format!("\n{indent}  {name}: 1")), [""; 0]);
+            }
+        }
+    }
+
+    #[test]
+    fn only_triggers_that_check_more_may_be_added() {
+        let request = "  pull_request:\n";
+        for harmless in ["workflow_dispatch:", "merge_group:"] {
+            assert_eq!(
+                changed(request, &format!("{request}  {harmless}\n")),
+                [""; 0]
+            );
+        }
+        for to in [
+            "  workflow_dispatch:\n".to_owned(),
+            format!("{request}    branches:\n      - main\n"),
+            format!("{request}    types: [opened]\n"),
+            format!("{request}  pull_request_target:\n"),
+            format!("{request}  schedule:\n    - cron: \"0 3 * * *\"\n"),
+        ] {
+            let found = changed(request, &to);
+            assert_eq!(found.len(), 1, "{to}");
+            assert!(found[0].contains(&format!("The rule is TRIGGERS in {RULE}")));
         }
     }
 
     #[test]
     fn extra_steps_and_jobs_may_have_conditions() {
         let step = "      - name: Save failing seeds\n        if: failure()\n        \
-                    continue-on-error: true\n        uses: actions/upload-artifact@v4\n\n";
+                    continue-on-error: true\n        env:\n          PROPTEST_CASES: 1\n        \
+                    uses: actions/upload-artifact@v4\n\n";
         let layering = "      - name: Check crate layering\n";
         let audit = "      - name: Audit Lean axioms\n";
         for (from, to) in [
             (layering, format!("{step}{layering}")),
             (audit, format!("{step}{audit}")),
-            (layering, format!("{layering}        id: layering\n")),
             (
                 "jobs:\n",
                 format!(
                     "jobs:\n  extra:\n    if: github.ref == 'refs/heads/main'\n    needs: rust\n    \
-                     steps:\n{step}      - run: cargo test --workspace --locked\n\n"
+                     env:\n      PROPTEST_CASES: 100000\n    strategy:\n      matrix:\n        os: \
+                     [a, b]\n    steps:\n{step}      - run: cargo test --workspace --locked\n\n"
                 ),
             ),
         ] {
@@ -218,6 +386,6 @@ mod tests {
     #[test]
     fn a_broken_or_empty_workflow_is_reported() {
         assert_eq!(violations("a: [").len(), 1);
-        assert_eq!(violations("").len(), REQUIRED_STEPS.len() + 1);
+        assert_eq!(violations("").len(), REQUIRED_JOBS.len() + 1);
     }
 }
