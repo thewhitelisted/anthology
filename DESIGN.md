@@ -237,7 +237,7 @@ Hidden by default; the finder stays primary.
 
 ## 8. Token error messages
 
-The messages are the `Display` texts of `DateError` and `IntervalError`. A task flagged `RepeatPastMax` shows "Repeat goes past 9999-12-31".
+The messages are the `Display` texts of `DateError` and `IntervalError`. `@every` and `@after` use the same interval parser. A task flagged `RepeatPastMax` shows "Repeat goes past 9999-12-31".
 
 Where messages appear: editor tooltip = `{message}` · Agenda ⚠ tooltip = `{token} ignored · {message} · click to open the line` · fix popover header = "Not a date yet" + `{message}` · check-off failure toast = "Can't advance: next date would be past 9999-12-31".
 
@@ -310,6 +310,6 @@ Not bound: ⌘E (macOS "Use Selection for Find"), ⌥→ (word-right), ⌘. (mac
 
 ## 11. Accessibility
 
-- `faint` is decoration only, never text.
+- `faint` is decoration only.
 - Colours that must be told apart also differ in lightness (overdue red vs !high amber vs accent blue).
 - Icon-only buttons get accessibility labels (e.g. the Agenda ⚠: "Ignored token: … Open the line").

@@ -1,12 +1,36 @@
 # Strata — MVP Build Plan
 
-Scope is the **MVP slice** in `SPEC.md` → Decisions Log.
+Scope is the **MVP slice** in `SPEC.md` → Decisions Log. Order is chosen to kill the two biggest risks (GPUI editor canvas, native math) first, then build the headless core that everything else sits on, then layer UI.
 
 Sizes are relative: **S** ≈ days, **M** ≈ 1–2 weeks, **L** ≈ 3+ weeks (solo).
 
 ---
 
-**Crates still to add:** `gpui` (pinned rev), `gix`, `mitex` + `typst` math, `nucleo` (fuzzy), `criterion`.
+## Workspace layout
+
+```
+strata/
+  Cargo.toml                 # workspace; pins GPUI git rev
+  crates/
+    strata-text/             # rope buffer, edit transactions, undo/redo, line endings, UTF-8 guard
+    strata-parse/            # block AST + inline scanner: math spans, links, @tokens, !prio, #tags, frontmatter
+    strata-vault/            # "vault-core": registry, FSEvents watcher, SQLite index (+FTS5), links/backlinks,
+                             #   rename rewrite, tasks, agenda computation, NL dates, write-back, autosave guard
+    strata-git/              # snapshots (gix), stat cache, dirty set, refs/strata/snapshots, file_versions, restore
+    strata-math/             # MiTeX → Typst math layout → vector paths; hash-keyed cache
+    strata-layout/           # inline runs, visual lines, hit-testing, byte↔visual mapping (shaper behind a trait)
+    strata-app/              # GPUI: editor element, panes, Agenda, finder, panels, CommandRegistry + keymap
+    strata-cli/              # dev tool: index / agenda / links / snapshot dumps against a vault path
+  tools/
+    gen-vault/               # synthetic vault generator (10k notes, 50k tasks, links, math, frontmatter)
+  tests/fixtures/            # golden vaults and edge-case .md files
+```
+
+**Dependency rule:** only `strata-app` depends on GPUI. `strata-layout` takes a `Shaper` trait so it is testable with a fake monospace shaper. `strata-vault` and `strata-git` have no UI deps (keeps v2 MCP/CLI a thin wrapper).
+
+**Key crates:** `ropey`, `gpui` (pinned rev), `gix`, `rusqlite` (bundled, FTS5), `notify` (FSEvents backend), `mitex` + `typst` math, `nucleo` (fuzzy), `proptest`, `criterion`.
+
+**Go/no-go:** if GPUI fails IME, switch to wgpu + parley + winit before M2 (M1 is unaffected).
 
 ---
 
@@ -28,7 +52,9 @@ Sizes are relative: **S** ≈ days, **M** ≈ 1–2 weeks, **L** ≈ 3+ weeks (s
 
 * **Index:** SQLite in `~/Library/Caches/Strata/<vault-id>/`: `files`, `links`, `tags`, `tasks`, FTS5. Full rebuild + incremental update from watcher events. Watcher overflow → reconciliation scan.
 * **Links:** resolve `[x](<rel path>)`; backlinks query; rename/move rewrites links **into** and **out of** the moved file; external renames detected by the watcher comparing inodes (FSEvents doesn't pair renames; see SPEC "File watcher").
+* **Tasks:** parse states/tokens/priority/tags (+ inherited frontmatter tags); `@every` / `@after` advance with catch-up to first date ≥ today.
 * **Write-back:** locate by stored offset if the file is unchanged since it was indexed, else by a task line that is unique before and now → abort (SPEC "Write-back"). Disk-hash guard on every write.
+* **Vault registry:** UUID per vault, `vaults.json`, security-scoped bookmarks, Missing vaults, Locate folder (with overlap check).
 * **CLI:** `strata index`, `strata agenda`, `strata backlinks <file>`, `strata mv <a> <b>`, `strata done <task>`.
 
 **Tests:**
@@ -54,7 +80,7 @@ Sizes are relative: **S** ≈ days, **M** ≈ 1–2 weeks, **L** ≈ 3+ weeks (s
 
 ## M3 — Live preview + math (L) — hardest milestone
 
-`strata-layout`, `strata-math`, editor element rewrite. `strata-layout` takes a `Shaper` trait so it is testable with a fake monospace shaper.
+`strata-layout`, `strata-math`, editor element rewrite.
 
 * Visual lines = sequences of inline runs (shaped text | hidden span | inline box), each mapped to byte ranges.
 * Syntax hiding on inactive lines; reveal on cursor entering line (block constructs) or span (inline).
