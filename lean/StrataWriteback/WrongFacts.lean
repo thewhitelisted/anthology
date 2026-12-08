@@ -1,3 +1,5 @@
+import StrataAgenda.WrongFacts
+import StrataWriteback.HelperFacts
 import StrataWriteback.Witnesses
 import StrataWriteback.RunFacts
 
@@ -5,6 +7,7 @@ namespace StrataWriteback.Examples
 
 open Strata StrataAgenda StrataWriteback
 open StrataParse (Span)
+open StrataAgenda.Examples (plainRow)
 
 theorem wrong_keeps_the_bom_fails_splits : ¬ SplitsOffTheBom bomOf (fun file => file) := fun h =>
   absurd (h []).2.2 (by decide)
@@ -164,14 +167,6 @@ theorem wrong_a_deleted_note_keeps_its_path_fails_about :
     ¬ IsAboutAnotherNote (fun path tickets op => path.isSome && aboutOther path tickets op) := fun h =>
   absurd ((h none [] (.file 1 [])).2 (Or.inl ⟨1, [], rfl, by simp, by decide⟩)) (by decide)
 
-theorem wrong_any_path_fits_fails_clicked_elsewhere :
-    ¬ FitsUnlessClickedElsewhere (fun _ _ _ => true) := fun h =>
-  absurd ((h [(0, 1)] 0 4 (by decide)).1 rfl 1 (by decide)) (by decide)
-
-theorem wrong_no_ticket_no_fit_fails_clicked_elsewhere :
-    ¬ FitsUnlessClickedElsewhere (fun tickets id path => tickets.contains (id, path)) := fun h =>
-  absurd ((h [] 0 1 (by decide)).2 (by simp)) (by decide)
-
 theorem wrong_refusals_are_written_fails_tells :
     ¬ TellsWhatWasWritten (fun v => !(v matches .aborted _)) := by
   intro h
@@ -237,36 +232,6 @@ theorem wrong_flag_never_set_fails_flag :
   absurd ((h { rentEntry.task with sched := some maxDate }).2.2
     ⟨.every ⟨1, .month⟩, by decide +kernel, maxDate, by decide +kernel, by decide +kernel⟩) (by decide)
 
-theorem wrong_cancel_completes_fails_acts :
-    ¬ ActsAsNamed (fun today t a => applyAction true true today t (if a = .cancel then .done else a)) :=
-  fun h => absurd (h (d 2026 12 7) { rentEntry.task with rule := none }).1 (by decide +kernel)
-
-theorem wrong_defer_moves_due_fails_acts :
-    ¬ ActsAsNamed (fun today t a =>
-      match a with
-      | .defer x => .updated { t with sched := some x, due := some x }
-      | _ => applyAction true true today t a) :=
-  fun h => absurd ((h (d 2026 12 7) rentEntry.task).2.1 (d 2026 12 20)) (by decide +kernel)
-
-theorem wrong_acts_on_closed_rows_fails_open_row :
-    ¬ ActsOnTheOpenRow (fun tasks today loc a =>
-      match tasks.find? (fun x => x.loc == loc) with
-      | none => .refused .notOnAgenda
-      | some t => applyAction true true today t a) := by
-  intro h
-  have := ((h [{ rentEntry.task with status := .done }] (d 2026 12 7) rentEntry.task.loc .cancel).2 []
-    { rentEntry.task with status := .done } [] rfl (by simp) rfl).1 (by decide)
-  revert this
-  decide +kernel
-
-theorem wrong_acts_on_the_first_row_fails_open_row :
-    ¬ ActsOnTheOpenRow (fun tasks today _ a =>
-      (tasks.head?.map (fun t => applyAction true true today t a)).getD (.refused .notOnAgenda)) := by
-  intro h
-  have := (h [rentEntry.task] (d 2026 12 7) ⟨2, 0⟩ .cancel).1 (by decide +kernel)
-  revert this
-  decide +kernel
-
 theorem wrong_marks_the_bracket_fails_marks :
     ¬ MarksTheBox (fun r c => ⟨⟨r.checkbox.start, r.checkbox.start + 1⟩, [c]⟩) := fun h =>
   absurd (h [] [] ⟨⟨0, 3⟩, .open_, [], []⟩ 120 rfl).1 (by decide)
@@ -317,122 +282,6 @@ theorem wrong_accepts_closed_lines_fails_open_task_line :
   intro h
   obtain ⟨⟨before, after, text, _⟩, _⟩ := (h [] ⟨⟨0, 3⟩, .open_, [], []⟩).1 rfl
   simp at text
-
-theorem wrong_2000_is_no_leap_year_fails_leap_year :
-    ¬ IsALeapYear (fun y => y % 4 == 0 && y % 100 != 0) := fun h =>
-  absurd ((h 2000).2 (by decide)) (by decide)
-
-theorem wrong_months_from_one_fails_numbers_months : ¬ NumbersTheMonths (fun x => x.y * 12 + x.m) :=
-  fun h => absurd (h 0 1) (by decide)
-
-theorem wrong_september_has_31_days_fails_length : ¬ GivesTheLengthOfTheMonth (fun index =>
-    if index % 12 = 8 then 31 else daysInMonth index) := fun h =>
-  absurd (h 2026 9 1 (by decide)) (by decide)
-
-theorem wrong_a_date_before_itself_fails_compares :
-    ¬ ComparesYearMonthDay (fun x y => !before y x) := fun h =>
-  absurd ((h today today).1 (by decide)) (by decide)
-
-theorem wrong_a_day_late_fails_day_number_back : ¬ ReadsTheDayNumberBack (fun n => ofDays (n + 1)) :=
-  fun h => absurd (h today (by decide)) (by decide +kernel)
-
-theorem wrong_thirty_one_days_fails_real_date :
-    ¬ IsARealDate (fun x => 1 ≤ x.m ∧ x.m ≤ 12 ∧ 1 ≤ x.d ∧ x.d ≤ 31) := fun h =>
-  absurd ((h 2026 2 30).1 (by decide)) (by decide)
-
-theorem wrong_a_day_early_fails_last_date : ¬ IsTheLastDate ⟨9999, 12, 30⟩ := fun h =>
-  absurd (h.2 maxDate (by decide)) (by decide)
-
-theorem wrong_skips_a_day_fails_day_after : ¬ IsTheDayAfter (fun x => addDays x 2) := fun h =>
-  absurd ((h (d 2026 1 1) (by decide)).2.2 (d 2026 1 2) (by decide) (by decide)) (by decide +kernel)
-
-theorem wrong_thirty_day_months_fails_counts_days : ¬ CountsDaysFrom1970 (fun x =>
-    365 * (x.y - 1970) + 30 * (x.m - 1) + x.d - 1) := fun h =>
-  absurd (h.2 (d 2026 1 31) (by decide)) (by decide +kernel)
-
-theorem wrong_runs_past_the_month_fails_adds_days :
-    ¬ AddsDays (fun x n => ⟨x.y, x.m, x.d + n⟩) := fun h =>
-  absurd ((h (d 2026 1 31) (by decide)).2 1).1 (by decide)
-
-theorem wrong_eight_day_week_fails_steps_by_the_unit : ¬ StepsByTheUnit (fun x iv k =>
-    jump x (if iv.unit = .week then ⟨8 * iv.count, .day⟩ else iv) k) := fun h =>
-  absurd (h (d 2026 12 7) 1 1).2.1 (by decide +kernel)
-
-theorem wrong_thirteen_month_year_fails_steps_by_the_unit : ¬ StepsByTheUnit (fun x iv k =>
-    jump x (if iv.unit = .year then ⟨13 * iv.count, .month⟩ else iv) k) := fun h =>
-  absurd (h (d 2026 12 7) 1 1).2.2.2.2.2.1 (by decide +kernel)
-
-def jumpForgettingShortMonths (x : Date) (iv : Interval) (k : Int) : Date :=
-  if iv.unit = .month then
-    let to := monthIndex x + k * iv.count
-    ⟨to / 12, to % 12 + 1, min x.d (daysInMonth to)⟩
-  else jump x iv k
-
-theorem wrong_forgets_short_months_fails_steps_by_the_unit :
-    ¬ StepsByTheUnit jumpForgettingShortMonths := fun h =>
-  absurd ((h (d 2026 1 31) 1 2).2.2.1.2.2.2.2.2 1 (by decide) (by decide)) (by decide +kernel)
-
-theorem wrong_one_step_too_many_fails_counts_steps :
-    ¬ CountsStepsToToday (fun x iv now => stepsToReach x iv now + 1) := by
-  intro h
-  obtain ⟨k, steps, _, _, earlier⟩ := h (d 2026 12 1) ⟨1, .week⟩ today (by decide) (by decide) (by decide)
-  have two : (2 : Int) = k := Eq.trans (by decide +kernel) steps
-  exact absurd (earlier 1 (by decide) (by omega)) (by decide +kernel)
-
-theorem wrong_due_stays_fails_advances_by_the_rule : ¬ AdvancesByTheRule (fun dates rule now =>
-    { advance dates rule now with due := dates.due }) := by
-  intro h
-  obtain ⟨placed, after, _, _, _, _, both⟩ :=
-    h ⟨some (d 2026 12 1), some (d 2026 12 3)⟩ (.after ⟨1, .week⟩) today
-  have moved := both _ _ rfl rfl
-  rw [after _ rfl] at moved
-  revert moved
-  decide +kernel
-
-theorem wrong_legacy_remap_fails_moves_positions : ¬ MovesPositionsWithTheEdit Edit.remapLegacy :=
-  fun h => absurd ((h ⟨0, 1, 0⟩ 0).2.2.1 rfl (by decide) rfl) (by decide)
-
-theorem wrong_nothing_moves_fails_moves_positions :
-    ¬ MovesPositionsWithTheEdit (fun _ pos => some pos) := fun h =>
-  absurd ((h ⟨0, 0, 1⟩ 5).2.2.2.2 5 rfl (by decide)) (by decide)
-
-def plainRow (path offset text : Nat) : Task :=
-  ⟨⟨path, offset⟩, .open_, .none_, none, none, none, 0, false, text⟩
-
-def waits (id offset : Nat) (a : Action) : Pending := ⟨id, ⟨1, offset⟩, a, today, 0⟩
-
-theorem wrong_any_title_fails_same_task :
-    ¬ FindsTheSameTaskAfterTheEdit (remapPendingWith Edit.remap false) := by
-  intro h
-  obtain ⟨_, earlier, row, later, at_, split, _, _, text, _⟩ :=
-    ((h 1 ⟨9, 0, 0⟩ [plainRow 1 0 7] (waits 0 0 .done)).2 rfl (waits 0 0 .done)).1 (by decide)
-  have here : row ∈ [plainRow 1 0 7] := by rw [split]; simp
-  rw [List.mem_singleton.1 here] at text
-  revert text
-  decide
-
-theorem wrong_drops_only_itself_fails_drops_later :
-    ¬ DropsTheActionAndLaterOnes (fun waiting id => waiting.filter (fun p => p.id != id)) := fun h =>
-  absurd (((h [waits 0 0 .deferDay, waits 1 0 .done] 0).2 [] _ _ rfl (by simp) rfl).2 (waits 1 0 .done))
-    (by decide)
-
-theorem wrong_two_rows_on_a_line_fails_checks_rows :
-    ¬ ChecksTheRowsOfANote (fun path rows => rows.all (fun t => t.loc.path == path)) opWF := fun h =>
-  absurd ((h.1 1 [plainRow 1 0 7, plainRow 1 0 8]).1 (by decide)).2 (by decide)
-
-theorem wrong_a_written_note_is_not_checked_fails_checks_rows :
-    ¬ ChecksTheRowsOfANote fileWF (fun op => (op matches .resolve _ _) || opWF op) := fun h =>
-  absurd (h.2.2.1 0 1 [plainRow 2 0 7] ⟨0, 0, 0⟩) (by decide)
-
-theorem wrong_shows_the_disk_fails_waiting_action : ¬ ShowsEveryWaitingAction (·.disk) := fun h =>
-  absurd (((h ⟨[plainRow 1 0 0], today, [], [], 1⟩).2 [] (waits 0 0 .cancel)).2
-    (plainRow 1 0 0, plainRow 1 0 0) (by simp) |>.2.2 rfl { plainRow 1 0 0 with status := .cancelled }
-    (by decide)) (by decide)
-
-theorem wrong_a_refresh_keeps_actions_fails_steps_the_agenda : ¬ StepsTheAgenda (fun st op =>
-    { specStep st op with pending := if op matches .file _ _ then st.pending else (specStep st op).pending }) :=
-  fun h => absurd (congrArg State.pending
-    ((h ⟨[plainRow 1 0 0], today, [waits 0 0 .cancel], [], 1⟩).1 1 [])) (by decide)
 
 theorem wrong_only_newlines_fails_line_ending : ¬ IsALineEnding (· == 10) := fun h =>
   absurd ((h 13).2 (Or.inr rfl)) (by decide)
@@ -497,12 +346,6 @@ theorem wrong_after_counts_one_fails_written_interval :
       | .after i => { i with count := 1 }) := fun h =>
   absurd (h.1 ⟨9000, .year⟩).2 (by decide)
 
-theorem wrong_defers_from_the_old_date_fails_acts : ¬ ActsAsNamed (fun now t a =>
-    if a = .deferDay then .updated { t with sched := some (nextDay (t.sched.getD now)) }
-    else applyAction true true now t a) := fun h =>
-  absurd (((h today { plainRow 1 0 0 with sched := some (d 2026 12 1) }).2.2.2.2.2.2.2.1 today
-    (Or.inr ⟨rfl, fun s hs => by cases hs; decide⟩)).2 (by decide)) (by decide)
-
 theorem wrong_whole_box_fails_marks : ¬ MarksTheBox (fun r c => ⟨r.checkbox, [91, c, 93]⟩) := fun h =>
   absurd (h [] [] ⟨⟨0, 3⟩, .open_, [], []⟩ 120 rfl).2.1 (by decide)
 
@@ -566,5 +409,47 @@ theorem wrong_reports_no_edit_fails_carries_out :
     { (entryNumber three 0).task with status := .cancelled } (by decide +kernel)
   exact absurd (r.1 [] [⟨⟨3, 4⟩, [45]⟩] [] (by decide +kernel) (by simp) (by decide +kernel))
     (by decide +kernel)
+
+theorem wrong_half_a_mark_fails_byte_order_mark : ¬ IsTheByteOrderMark [239, 187] := fun h =>
+  absurd (show [239, 187] = String.utf8EncodeChar (Char.ofNat 0xFEFF) from h) (by decide)
+
+theorem wrong_nine_is_no_digit_fails_decimal_digit : ¬ IsADecimalDigit (fun c => isDigit c && c != 57) :=
+  fun h => absurd (h 57) (by decide)
+
+theorem wrong_reads_backwards_fails_decimal_value :
+    ¬ ReadsTheDecimalValue (fun digits => number digits.reverse) := fun h =>
+  absurd (h.2 [49] 2 (by decide)) (by decide)
+
+theorem wrong_the_word_due_fails_word_sched : ¬ IsTheWordSched dueName := fun h =>
+  absurd (show dueName = "sched".toList.map (fun c => UInt8.ofNat c.toNat) from h) (by decide)
+
+def twoTokens (name arg : Bytes) : Bytes × TaskSyntax :=
+  let one := [64] ++ name ++ [40] ++ arg ++ [41]
+  ([91, 32, 93] ++ one ++ one,
+    ⟨⟨0, 3⟩, .open_, [tokenFrom 3 name arg, tokenFrom (3 + one.length) name arg], []⟩)
+
+theorem wrong_only_the_first_sched_fails_tokens_that_say :
+    ¬ ListsTheTokensThatSay Meaning.sched (fun text r => (schedTokens text r).take 1) := fun h =>
+  let two := twoTokens schedName (formatDate today)
+  absurd ((h two.1 two.2).2 (tokenFrom 21 schedName (formatDate today)) today) (by decide +kernel)
+
+theorem wrong_only_the_first_due_fails_tokens_that_say :
+    ¬ ListsTheTokensThatSay Meaning.due (fun text r => (dueTokens text r).take 1) := fun h =>
+  let two := twoTokens dueName (formatDate today)
+  absurd ((h two.1 two.2).2 (tokenFrom 19 dueName (formatDate today)) today) (by decide +kernel)
+
+theorem wrong_only_the_first_repeat_fails_tokens_that_say :
+    ¬ ListsTheTokensThatSay Meaning.repeats (fun text r => (repeatTokens text r).take 1) := fun h =>
+  let two := twoTokens everyName (b "1w")
+  absurd ((h two.1 two.2).2 (tokenFrom 13 everyName (b "1w")) (.every ⟨1, .week⟩)) (by decide +kernel)
+
+theorem wrong_only_the_first_invalid_fails_invalid_tokens :
+    ¬ ListsTheInvalidTokens (fun text r => (invalidTokens text r).take 1) := fun h =>
+  let two := twoTokens dueName (b "x")
+  absurd ((h two.1 two.2).2 (tokenFrom 10 dueName (b "x"))) (by decide +kernel)
+
+theorem wrong_an_abort_empties_the_file_fails_as_it_is :
+    ¬ LeavesTheFileAsItIs (fun file why => ⟨file, [], .aborted why⟩) := fun h =>
+  absurd (h [97] .notFound).2.1 (by decide)
 
 end StrataWriteback.Examples

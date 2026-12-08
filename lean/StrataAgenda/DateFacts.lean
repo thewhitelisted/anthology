@@ -1,6 +1,6 @@
 import StrataModel.Invariants
 
-namespace StrataWriteback
+namespace StrataAgenda
 
 open Strata
 
@@ -84,6 +84,14 @@ theorem addDays_adds_days : AddsDays addDays := by
   refine ⟨by simp [addDays, ofDays_toDays date valid], fun n => ⟨ofDays_valid _, ?_⟩⟩
   unfold addDays
   rw [← ofDays_succ, Int.add_assoc]
+
+def DaysOfAUnit (days : TimeUnit → Int) : Prop := days .day = 1 ∧ days .week = 7
+
+theorem daysPerUnit_days_of_a_unit : DaysOfAUnit daysPerUnit := ⟨rfl, rfl⟩
+
+def MonthsOfAUnit (months : TimeUnit → Int) : Prop := months .month = 1 ∧ months .year = 12
+
+theorem monthsPerUnit_months_of_a_unit : MonthsOfAUnit monthsPerUnit := ⟨rfl, rfl⟩
 
 def IsMonthsLater (date : Date) (step : Int) (k : Nat) (to : Date) : Prop :=
   1 ≤ to.m ∧ to.m ≤ 12 ∧ monthIndex to = monthIndex date + k * step ∧
@@ -203,4 +211,4 @@ theorem advance_advances_by_the_rule : AdvancesByTheRule advance := by
     | some due => rfl
   · rintro s d rfl rfl; rfl
 
-end StrataWriteback
+end StrataAgenda

@@ -1,66 +1,15 @@
-import SharedDefinitions.Refusals
+import StrataAgenda.Shared
 import StrataWriteback.WrongFacts
 import StrataWriteback.Theorems
 
 namespace StrataWriteback
 
 def sharedDefinitions : List SharedDefinitions.Row := [
-  ⟨[`Strata.isLeap], `StrataWriteback.isLeap_is_a_leap_year,
-    [`StrataWriteback.Examples.wrong_2000_is_no_leap_year_fails_leap_year], []⟩,
-  ⟨[`Strata.monthIndex], `StrataWriteback.monthIndex_numbers_the_months,
-    [`StrataWriteback.Examples.wrong_months_from_one_fails_numbers_months], []⟩,
-  ⟨[`Strata.daysInMonth], `StrataWriteback.daysInMonth_gives_the_length,
-    [`StrataWriteback.Examples.wrong_september_has_31_days_fails_length], []⟩,
-  ⟨[`Strata.Date.Valid], `StrataWriteback.valid_is_a_real_date,
-    [`StrataWriteback.Examples.wrong_thirty_one_days_fails_real_date], []⟩,
-  ⟨[`Strata.before], `StrataWriteback.before_compares_year_month_day,
-    [`StrataWriteback.Examples.wrong_a_date_before_itself_fails_compares], []⟩,
-  ⟨[`Strata.maxDate], `StrataWriteback.maxDate_is_the_last_date,
-    [`StrataWriteback.Examples.wrong_a_day_early_fails_last_date], []⟩,
-  ⟨[`Strata.nextDay], `StrataWriteback.nextDay_is_the_day_after,
-    [`StrataWriteback.Examples.wrong_skips_a_day_fails_day_after], []⟩,
-  ⟨[`Strata.toDays], `StrataWriteback.toDays_counts_days,
-    [`StrataWriteback.Examples.wrong_thirty_day_months_fails_counts_days], []⟩,
-  ⟨[`Strata.ofDays], `StrataWriteback.ofDays_reads_the_day_number_back,
-    [`StrataWriteback.Examples.wrong_a_day_late_fails_day_number_back], []⟩,
-  ⟨[`Strata.addDays], `StrataWriteback.addDays_adds_days,
-    [`StrataWriteback.Examples.wrong_runs_past_the_month_fails_adds_days], []⟩,
-  ⟨[`Strata.jump], `StrataWriteback.jump_steps_by_the_unit,
-    [`StrataWriteback.Examples.wrong_eight_day_week_fails_steps_by_the_unit],
-    [`Strata.daysPerUnit, `Strata.monthsPerUnit, `Strata.clampCap, `Strata.capScan,
-      `Strata.clampPeriodMonths]⟩,
-  ⟨[`Strata.stepsToReach], `StrataWriteback.stepsToReach_counts_steps,
-    [`StrataWriteback.Examples.wrong_one_step_too_many_fails_counts_steps],
-    [`Strata.atLeastOneCeil]⟩,
-  ⟨[`Strata.advance], `StrataWriteback.advance_advances_by_the_rule,
-    [`StrataWriteback.Examples.wrong_due_stays_fails_advances_by_the_rule],
-    [`Strata.newPlacement, `Strata.TaskDates.placement, `Strata.place]⟩,
-  ⟨[`StrataAgenda.applyAction], `StrataWriteback.acts_as_named,
-    [`StrataWriteback.Examples.wrong_cancel_completes_fails_acts],
-    [`StrataAgenda.overflows, `StrataAgenda.deferBase]⟩,
-  ⟨[`StrataAgenda.actOn], `StrataWriteback.acts_on_the_open_row,
-    [`StrataWriteback.Examples.wrong_acts_on_closed_rows_fails_open_row], []⟩,
-  ⟨[`StrataAgenda.Edit.remap], `StrataWriteback.remap_moves_positions,
-    [`StrataWriteback.Examples.wrong_legacy_remap_fails_moves_positions], []⟩,
-  ⟨[`StrataAgenda.remapPending], `StrataWriteback.remapPending_finds_the_same_task,
-    [`StrataWriteback.Examples.wrong_any_title_fails_same_task], [`StrataAgenda.remapPendingWith]⟩,
-  ⟨[`StrataAgenda.dropFrom], `StrataWriteback.dropFrom_drops_the_action,
-    [`StrataWriteback.Examples.wrong_drops_only_itself_fails_drops_later], []⟩,
-  ⟨[`StrataAgenda.ticketPathOk], `StrataWriteback.ticket_fits_unless_clicked_elsewhere,
-    [`StrataWriteback.Examples.wrong_any_path_fits_fails_clicked_elsewhere], []⟩,
-  ⟨[`StrataAgenda.fileWF, `StrataAgenda.opWF], `StrataWriteback.rows_of_a_note_are_checked,
-    [`StrataWriteback.Examples.wrong_two_rows_on_a_line_fails_checks_rows,
-      `StrataWriteback.Examples.wrong_a_written_note_is_not_checked_fails_checks_rows],
-    [`StrataAgenda.nodupLocs]⟩,
-  ⟨[`StrataAgenda.State.display], `StrataWriteback.display_shows_every_waiting_action,
-    [`StrataWriteback.Examples.wrong_shows_the_disk_fails_waiting_action],
-    [`StrataAgenda.replayAt, `StrataAgenda.replayOne]⟩,
-  ⟨[`StrataAgenda.specStep], `StrataWriteback.specStep_steps_the_agenda,
-    [`StrataWriteback.Examples.wrong_a_refresh_keeps_actions_fails_steps_the_agenda],
-    [`StrataAgenda.State.applyFile, `StrataAgenda.State.applyOwn]⟩,
+  ⟨[`StrataWriteback.bom], `StrataWriteback.bom_is_the_byte_order_mark,
+    [`StrataWriteback.Examples.wrong_half_a_mark_fails_byte_order_mark], []⟩,
   ⟨[`StrataWriteback.bomOf, `StrataWriteback.bodyOf], `StrataWriteback.splits_off_the_bom,
     [`StrataWriteback.Examples.wrong_loses_the_bom_fails_splits,
-      `StrataWriteback.Examples.wrong_keeps_the_bom_fails_splits], [`StrataWriteback.bom]⟩,
+      `StrataWriteback.Examples.wrong_keeps_the_bom_fails_splits], []⟩,
   ⟨[`StrataWriteback.isUtf8], `StrataWriteback.utf8_is_encoded_text,
     [`StrataWriteback.Examples.wrong_accepts_every_byte_fails_encoded], []⟩,
   ⟨[`StrataWriteback.isEol], `StrataWriteback.isEol_is_a_line_ending,
@@ -83,31 +32,41 @@ def sharedDefinitions : List SharedDefinitions.Row := [
   ⟨[`StrataWriteback.storedAt], `StrataWriteback.stores_what_was_seen,
     [`StrataWriteback.Examples.wrong_stores_no_lines_fails_stores], []⟩,
   ⟨[`StrataWriteback.splice], `StrataWriteback.splice_applies_the_last_edit_first,
-    [`StrataWriteback.Examples.wrong_splice_in_order_fails_last_first],
-    [`StrataWriteback.spliceFrom]⟩,
+    [`StrataWriteback.Examples.wrong_splice_in_order_fails_last_first], [`StrataWriteback.spliceFrom]⟩,
+  ⟨[`StrataWriteback.isDigit], `StrataWriteback.isDigit_is_a_decimal_digit,
+    [`StrataWriteback.Examples.wrong_nine_is_no_digit_fails_decimal_digit], []⟩,
+  ⟨[`StrataWriteback.number], `StrataWriteback.number_reads_the_decimal_value,
+    [`StrataWriteback.Examples.wrong_reads_backwards_fails_decimal_value], []⟩,
   ⟨[`StrataWriteback.formatDate], `StrataWriteback.writes_year_month_day,
     [`StrataWriteback.Examples.wrong_month_before_year_fails_format], [`StrataWriteback.digit]⟩,
   ⟨[`StrataWriteback.parseDate], `StrataWriteback.reads_year_month_day,
     [`StrataWriteback.Examples.wrong_reads_day_before_month_fails_read_date], []⟩,
   ⟨[`StrataWriteback.parseInterval], `StrataWriteback.reads_count_and_unit,
     [`StrataWriteback.Examples.wrong_no_years_fails_interval],
-    [`StrataWriteback.isDigit, `StrataWriteback.number, `StrataWriteback.maxCount,
-      `StrataWriteback.parseUnit]⟩,
+    [`StrataWriteback.maxCount, `StrataWriteback.parseUnit]⟩,
+  ⟨[`StrataWriteback.schedName], `StrataWriteback.schedName_is_the_word_sched,
+    [`StrataWriteback.Examples.wrong_the_word_due_fails_word_sched], []⟩,
   ⟨[`StrataWriteback.meaning], `StrataWriteback.tokens_mean_what_they_say,
     [`StrataWriteback.Examples.wrong_forgets_after_fails_meaning],
-    [`StrataWriteback.schedName, `StrataWriteback.dueName, `StrataWriteback.everyName,
-      `StrataWriteback.afterName]⟩,
+    [`StrataWriteback.dueName, `StrataWriteback.everyName, `StrataWriteback.afterName]⟩,
   ⟨[`StrataWriteback.ruleInterval], `StrataWriteback.ruleInterval_returns_the_written_interval,
     [`StrataWriteback.Examples.wrong_after_is_100000_years_fails_written_interval], []⟩,
   ⟨[`StrataWriteback.reflag], `StrataWriteback.reflag_changes_only_the_flag,
-    [`StrataWriteback.Examples.wrong_flag_drops_the_rule_fails_flag],
-    [`StrataWriteback.stepPastMax, `StrataAgenda.Task.placement]⟩,
+    [`StrataWriteback.Examples.wrong_flag_drops_the_rule_fails_flag], [`StrataWriteback.stepPastMax]⟩,
   ⟨[`StrataWriteback.TaskSyntax.lineStop, `StrataWriteback.TaskSyntax.lineTokens,
       `StrataWriteback.TaskSyntax.linePriorities], `StrataWriteback.keeps_what_is_on_the_line,
     [`StrataWriteback.Examples.wrong_the_line_stops_at_the_end_fails_on_the_line,
       `StrataWriteback.Examples.wrong_wrapped_lines_count_fails_on_the_line,
       `StrataWriteback.Examples.wrong_wrapped_priorities_count_fails_on_the_line],
     [`StrataWriteback.TaskSyntax.holds]⟩,
+  ⟨[`StrataWriteback.schedTokens], `StrataWriteback.schedTokens_lists_the_sched_tokens,
+    [`StrataWriteback.Examples.wrong_only_the_first_sched_fails_tokens_that_say], []⟩,
+  ⟨[`StrataWriteback.dueTokens], `StrataWriteback.dueTokens_lists_the_due_tokens,
+    [`StrataWriteback.Examples.wrong_only_the_first_due_fails_tokens_that_say], []⟩,
+  ⟨[`StrataWriteback.repeatTokens], `StrataWriteback.repeatTokens_lists_the_repeat_tokens,
+    [`StrataWriteback.Examples.wrong_only_the_first_repeat_fails_tokens_that_say], []⟩,
+  ⟨[`StrataWriteback.invalidTokens], `StrataWriteback.invalidTokens_lists_the_invalid_tokens,
+    [`StrataWriteback.Examples.wrong_only_the_first_invalid_fails_invalid_tokens], []⟩,
   ⟨[`StrataWriteback.title], `StrataWriteback.title_shows_the_visible_words,
     [`StrataWriteback.Examples.wrong_shows_the_tokens_fails_visible_words], [`StrataWriteback.tidy]⟩,
   ⟨[`StrataWriteback.textKey], `StrataWriteback.textKey_tells_titles_apart,
@@ -142,8 +101,7 @@ def sharedDefinitions : List SharedDefinitions.Row := [
   ⟨[`StrataWriteback.plans], `StrataWriteback.plans_the_permitted_edits,
     [`StrataWriteback.Examples.wrong_checkbox_first_fails_permitted],
     [`StrataWriteback.setSched, `StrataWriteback.setDue, `StrataWriteback.inOrder,
-      `StrataWriteback.lineEnd, `StrataWriteback.cutToken, `StrataWriteback.schedTokens,
-      `StrataWriteback.dueTokens, `StrataWriteback.repeatTokens, `StrataWriteback.invalidTokens]⟩,
+      `StrataWriteback.lineEnd, `StrataWriteback.cutToken]⟩,
   ⟨[`StrataWriteback.insideLine], `StrataWriteback.insideLine_stays_inside_the_line,
     [`StrataWriteback.Examples.wrong_anywhere_fails_inside], []⟩,
   ⟨[`StrataWriteback.hull], `StrataWriteback.hull_covers_every_edit,
@@ -154,13 +112,19 @@ def sharedDefinitions : List SharedDefinitions.Row := [
     [`StrataWriteback.Examples.wrong_same_offset_fails_where_the_line_stands], []⟩,
   ⟨[`StrataWriteback.slide], `StrataWriteback.slide_moves_the_edit,
     [`StrataWriteback.Examples.wrong_stays_put_fails_moves], []⟩,
+  ⟨[`StrataWriteback.stopped], `StrataWriteback.stopped_leaves_the_file_as_it_is,
+    [`StrataWriteback.Examples.wrong_an_abort_empties_the_file_fails_as_it_is], []⟩,
   ⟨[`StrataWriteback.run], `StrataWriteback.run_carries_out_the_request,
     [`StrataWriteback.Examples.wrong_writes_unsafe_edits_fails_carries_out],
     [`StrataWriteback.runWith, `StrataWriteback.actWith, `StrataWriteback.undoWith,
-      `StrataWriteback.commit, `StrataWriteback.stopped, `StrataWriteback.safeEdit,
-      `StrataWriteback.sameEncoding, `StrataWriteback.expected, `StrataWriteback.movedBy]⟩]
+      `StrataWriteback.commit, `StrataWriteback.safeEdit, `StrataWriteback.sameEncoding,
+      `StrataWriteback.expected, `StrataWriteback.movedBy]⟩]
 
-run_cmd SharedDefinitions.check `StrataWriteback.Theorems sharedDefinitions
+def suite : SharedDefinitions.Suite where
+  theorems := `StrataWriteback.Theorems
+  buildsOn := StrataAgenda.sharedDefinitions
+
+run_cmd SharedDefinitions.check suite sharedDefinitions
 
 def without (definition : Lean.Name) : List SharedDefinitions.Row :=
   sharedDefinitions.filter (fun row => !row.definitions.contains definition)
@@ -176,7 +140,7 @@ def coveredByTheFlag : List SharedDefinitions.Row :=
     else row)
 
 run_cmd
-  let refuses := SharedDefinitions.refuses `StrataWriteback.Theorems
+  let refuses := SharedDefinitions.refuses suite
   refuses (without `StrataWriteback.isBlank)
     "StrataWriteback.isBlank is shared by the statements and the model, but has no entry"
   refuses (describedBy `StrataWriteback.isBlank `StrataWriteback.no_such_fact)

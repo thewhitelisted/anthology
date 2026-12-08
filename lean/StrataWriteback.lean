@@ -5,8 +5,7 @@ import StrataWriteback.Examples
 import StrataWriteback.Witnesses
 import StrataWriteback.WrongModels
 import StrataWriteback.Facts
-import StrataWriteback.DateFacts
-import StrataWriteback.AgendaFacts
+import StrataWriteback.HelperFacts
 import StrataWriteback.WriteFacts
 import StrataWriteback.RunFacts
 import StrataWriteback.WrongFacts

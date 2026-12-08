@@ -1,5 +1,3 @@
-import StrataWriteback.AgendaFacts
-import StrataWriteback.DateFacts
 import StrataWriteback.Facts
 
 namespace StrataWriteback

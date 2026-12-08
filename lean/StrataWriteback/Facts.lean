@@ -1,5 +1,4 @@
-import StrataAgenda.Pure
-import StrataWriteback.AgendaFacts
+import StrataAgenda.ActionFacts
 import StrataWriteback.Spec
 
 namespace StrataWriteback
@@ -756,20 +755,6 @@ def LeavesThisNoteAlone (about : Option Nat → List (Nat × Nat) → Op → Boo
     about (some path) st.tickets op = true →
     SameFor (fun f => f == path) (specStep st op) st ∧ (specStep st op).today = st.today
 
-theorem find_ticket {tickets : List (Nat × Nat)} {k f : Nat} (once : (tickets.map (·.1)).Nodup)
-    (h : (k, f) ∈ tickets) : tickets.find? (fun t => t.1 == k) = some (k, f) := by
-  induction tickets with
-  | nil => cases h
-  | cons t rest ih =>
-    rw [List.map_cons, List.nodup_cons] at once
-    rcases List.mem_cons.1 h with rfl | h
-    · simp
-    · have : t.1 ≠ k := by
-        rintro rfl
-        exact once.1 (List.mem_map.2 ⟨_, h, rfl⟩)
-      rw [List.find?_cons_of_neg (by simpa using this)]
-      exact ih once.2 h
-
 theorem aboutOther_leaves_this_note_alone : LeavesThisNoteAlone aboutOther := by
   intro path st op once tickets about
   rcases (aboutOther_is_about_another_note (some path) st.tickets op).1 about with
@@ -796,23 +781,6 @@ theorem aboutOther_leaves_this_note_alone : LeavesThisNoteAlone aboutOther := by
     rw [beq_eq_false_iff_ne]
     intro own
     exact none path rfl (hid ▸ tickets p hp own)
-
-def FitsUnlessClickedElsewhere (fits : List (Nat × Nat) → Nat → Nat → Bool) : Prop :=
-  ∀ (tickets : List (Nat × Nat)) (id path : Nat), (tickets.map (·.1)).Nodup →
-    (fits tickets id path = true ↔ ∀ clicked, (id, clicked) ∈ tickets → clicked = path)
-
-theorem ticket_fits_unless_clicked_elsewhere : FitsUnlessClickedElsewhere ticketPathOk := by
-  intro tickets id path once
-  constructor
-  · intro fits clicked h
-    simpa [ticketPathOk, find_ticket once h] using fits
-  · intro only
-    unfold ticketPathOk
-    split
-    · rfl
-    · rename_i k clicked found
-      have same : k = id := by simpa using List.find?_some found
-      simpa using only clicked (same ▸ List.mem_of_find?_eq_some found)
 
 def TellsWhatWasWritten (wrote : Verdict → Bool) : Prop :=
   ∀ verdict : Verdict, wrote verdict = true ↔ ∃ w, verdict = .written w
@@ -1166,68 +1134,6 @@ theorem reflag_changes_only_the_flag : ChangesOnlyTheFlag reflag := by
   refine ⟨rfl, ?_⟩
   simp only [reflag, stepPastMax, Task.placement, stepOnce]
   cases t.rule <;> cases t.sched.or t.due <;> simp
-
-def ActsAsNamed (act : ActionFn) : Prop :=
-  ∀ (today : Date) (t : Task),
-    act today t .cancel = .updated { t with status := .cancelled } ∧
-    (∀ d, act today t (.defer d) = .updated { t with sched := some d }) ∧
-    (t.rule = none → act today t .done = .updated { t with status := .done }) ∧
-    (t.invalid = 0 → act today t .removeInvalid = .refused .noSuchToken) ∧
-    (∀ n, t.invalid = n + 1 → act today t .removeInvalid = .updated { t with invalid := n }) ∧
-    (t.pastMax = false → act today t .removeRepeat = .refused .noSuchToken) ∧
-    (t.pastMax = true →
-      act today t .removeRepeat = .updated { t with rule := none, pastMax := false }) ∧
-    (∀ start, (t.sched = some start ∧ before today start = true) ∨
-        (start = today ∧ ∀ s, t.sched = some s → before today s = false) →
-      (before maxDate (nextDay start) = true → act today t .deferDay = .refused .deferPastMax) ∧
-      (before maxDate (nextDay start) = false →
-        act today t .deferDay = .updated { t with sched := some (nextDay start) })) ∧
-    ∀ rule, t.rule = some rule →
-      let next := advance ⟨t.sched, t.due⟩ rule today
-      let past := ∃ d, (next.sched = some d ∨ next.due = some d) ∧ before maxDate d = true
-      (past → act today t .done = .refused .repeatPastMax) ∧
-      (¬ past → act today t .done = .updated { t with sched := next.sched, due := next.due })
-
-theorem acts_as_named : ActsAsNamed (applyAction true true) := by
-  intro today t
-  refine ⟨rfl, fun _ => rfl, fun h => by simp [applyAction, h], fun h => by simp [applyAction, h],
-    fun n h => by simp [applyAction, h], fun h => by simp [applyAction, h],
-    fun h => by simp [applyAction, h], fun start h => ?_, fun rule h => ?_⟩
-  · have base : deferBase today t = start := by
-      unfold deferBase
-      rcases h with ⟨sched, later⟩ | ⟨rfl, none⟩
-      · simp [sched, before_asymm _ _ later]
-      · cases hs : t.sched with
-        | none => rfl
-        | some s =>
-          rcases before_trichotomy s start with lt | eq | gt
-          · simp [lt]
-          · simp [eq, before_irrefl]
-          · rw [none s hs] at gt; cases gt
-    exact ⟨fun past => by simp [applyAction, base, overflows, past],
-      fun fits => by simp [applyAction, base, overflows, fits]⟩
-  simp only [applyAction, h]
-  cases hs : (advance ⟨t.sched, t.due⟩ rule today).sched <;>
-    cases hd : (advance ⟨t.sched, t.due⟩ rule today).due <;>
-    simp_all [overflows]
-
-def ActsOnTheOpenRow (act : List Task → Date → Loc → Action → Local) : Prop :=
-  ∀ (tasks : List Task) (today : Date) (loc : Loc) (a : Action),
-    ((∀ t ∈ tasks, t.loc ≠ loc) → act tasks today loc a = .refused .notOnAgenda) ∧
-    ∀ earlier t later, tasks = earlier ++ t :: later → (∀ o ∈ earlier, o.loc ≠ loc) → t.loc = loc →
-      (t.status ≠ .open_ → act tasks today loc a = .refused .notOnAgenda) ∧
-      (t.status = .open_ → act tasks today loc a = applyAction true true today t a)
-
-theorem acts_on_the_open_row : ActsOnTheOpenRow (actOn true true) := by
-  intro tasks today loc a
-  refine ⟨fun missing => ?_, fun earlier t later split missing here => ?_⟩
-  · have : tasks.find? (fun x => x.loc == loc) = none :=
-      List.find?_eq_none.2 (fun x hx => by simpa using missing x hx)
-    simp [actOn, this]
-  · have : tasks.find? (fun x => x.loc == loc) = some t := by
-      rw [split, List.find?_append, List.find?_eq_none.2 (fun x hx => by simpa using missing x hx)]
-      simp [here]
-    exact ⟨fun closed => by simp [actOn, this, closed], fun opened => by simp [actOn, this, opened]⟩
 
 def MarksTheBox (mark : TaskSyntax → UInt8 → Splice) : Prop :=
   ∀ (before after : Bytes) (r : TaskSyntax) (c : UInt8),
