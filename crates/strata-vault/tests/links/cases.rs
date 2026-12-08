@@ -33,6 +33,7 @@ const BYTES: &[u8] = b"a./\\#%2FE:w";
 const TOKENS: &[&[u8]] = &[
     b"a.md",
     b"A.MD",
+    b"../",
     b"p",
     b"/",
     b".",
@@ -118,6 +119,11 @@ fn destinations(s: &mut Session, size: Size) {
             for angle in [false, true] {
                 let raw = raw.clone();
                 s.dest(&file("p/n.md"), &Dest { angle, raw });
+            }
+        }
+        for start in ["", "./", "../p/", ".././P/"] {
+            for name in ["a.mD", "a.Md", "a.MD", "A.md", "A.mD", "A.Md", "A.MD"] {
+                s.resolve(&file("p/n.md"), format!("{start}{name}").as_bytes());
             }
         }
         for raw in tokens(if size == Size::Large { 3 } else { 2 }) {

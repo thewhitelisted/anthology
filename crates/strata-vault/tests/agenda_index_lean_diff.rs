@@ -680,7 +680,8 @@ fn agenda_case(rng: &mut Rng, paths: &Paths) -> Case {
 #[test]
 #[ignore = "needs the Lean toolchain; run with --ignored"]
 fn agenda_index_matches_lean_model() {
-    let lean_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lean");
+    let lean_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"))
+        .join("../../lean");
     let lake = std::env::var("LAKE").unwrap_or_else(|_| "lake".to_owned());
     let status = Command::new(&lake)
         .args(["build", "strata-agenda-model"])

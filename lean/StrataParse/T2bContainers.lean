@@ -1047,7 +1047,6 @@ private theorem content_false_implies_blank_and_no_quote (st : State) (b : List 
             (matchContainers b (st.containers.take p) ⟨0, 0, false⟩ 0).1 p
           rw [← hsp.2] at this; exact this
         · exfalso
-          -- If matched < p, then matchContainers on take p also has .2 < p, contradicting hr2 = p!
           have hstop : ∀ (k : Nat) (cs : List Container) (c : Cur) (m : Nat),
               (matchContainers b cs c m).2 < m + k →
               (matchContainers b (cs.take k) c m).2 = (matchContainers b cs c m).2 := by
@@ -1269,7 +1268,6 @@ theorem advance_split (st : State) (b : List Char) (hf : FenceWF st) : AdvanceSp
     pt_matchContainers b st.containers ⟨0, 0, false⟩ 0 ⟨fun h => by simp at h, Nat.zero_le _⟩
   have hmc_le := matchContainers_le b st.containers ⟨0, 0, false⟩ 0
   simp only [Nat.zero_add] at hmc_le
-  -- Helper to close the p < K obligations when we have LeafCont
   have hleaf_case : ∀ (c : Cur) (matched : Nat),
       matchContainers b st.containers ⟨0, 0, false⟩ 0 = (c, matched) →
       matched = st.containers.length →
@@ -1301,7 +1299,6 @@ theorem advance_split (st : State) (b : List Char) (hf : FenceWF st) : AdvanceSp
           · exact Or.inr (Or.inr hact)
         · unfold step at hq; rw [hadv] at hq; exact Or.inr (Or.inl hq)
       · exact Or.inl hkb
-  -- Helper to close the p < K obligations when we have openBlocks
   have hob_case : ∀ (c : Cur) (matched : Nat) (st1 : State) (pre : List Event) (lc ml pt : Bool),
       matchContainers b st.containers ⟨0, 0, false⟩ 0 = (c, matched) →
       advance st b = ((openBlocks b lc ⟨st1, matched, true⟩ c ml pt false).1,
@@ -1406,7 +1403,6 @@ theorem advance_split (st : State) (b : List Char) (hf : FenceWF st) : AdvanceSp
             exact Or.inr (Or.inr (hnb_o hnb))
           · unfold step at hq; rw [hadv] at hq; exact Or.inr (Or.inl hq)
         · exact Or.inl hkb
-  -- Now dispatch by hall and st.leaf
   generalize hmc : matchContainers b st.containers ⟨0, 0, false⟩ 0 = mc at hpt hmc_le
   rcases mc with ⟨c, matched⟩
   dsimp only at hpt hmc_le
@@ -1533,8 +1529,6 @@ theorem advance_split (st : State) (b : List Char) (hf : FenceWF st) : AdvanceSp
     · rfl
     · exact Or.inl ⟨rfl, rfl⟩
     · intro h0; rcases h0 with h0 | h0; exact h0; simp at h0
-
-/-! ### No top-level item invariant -/
 
 def NoTopItem (cs : List Container) : Prop :=
   ∀ w e, cs[0]? ≠ some (.item w e)
@@ -1696,8 +1690,6 @@ theorem stateBefore_noTopItem (lines : List (List Char)) (n : Nat) :
   | nil => intro st h; exact h
   | cons x xs ih => intro st h; exact ih _ (step_noTopItem st _ h)
 
-/-! ### Container invariant and closeTop / closeAll preservation -/
-
 def OutContOK (lines : List (List Char)) (out : List Tree) : Prop :=
   ContainersAtFrom lines 0 out ∧
   ∀ t ∈ out, isContainer t.tag = true → KindAt lines t
@@ -1824,7 +1816,6 @@ private theorem nodeEffStop_closeTop_attach (pos : Nat) (v w : Node) (rest : Lis
       have h2 := LinesOK.mem hlinesOK (List.getLast_mem hls_ne)
       omega
     have hv_last_le : (ls.getLast hls_ne).stop ≤ pos := (LinesOK.mem hlinesOK (List.getLast_mem hls_ne)).2.2.2
-    -- First compute defsBlock on ⟨w :: rest, out⟩
     have hdefs : ∃ w1, Bld.defsBlock v ls d ⟨w :: rest, out⟩ = ⟨w1 :: rest, out⟩ ∧
         w1.children = w.children ∧ w1.lstart = w.lstart ∧ w1.start = w.start ∧ w1.stop = w.stop ∧
         isContainerKind w1.kind = true ∧ kindTag w1.kind = kindTag w.kind ∧
@@ -1972,7 +1963,6 @@ theorem contInvAt_closeTop (lines : List (List Char)) (n d pos : Nat) (bl : Bld)
   | nil => exact absurd rfl hne
   | cons v rest =>
     simp only [List.length_cons] at hle hcan ⊢
-    -- Helper: if v is a container at depth d - 1, build its ContainerRule
     have hclose_rule : d = rest.length + 1 →
         let t : Tree := match v.kind with
           | .quote => .mk .quote v.start v.stop v.children
@@ -2085,18 +2075,14 @@ theorem contInvAt_closeTop (lines : List (List Char)) (n d pos : Nat) (bl : Bld)
             cases hvk : v.kind <;> simp [isContainerKind, hvk, kindTag, Tree.snap, Tree.tag] at hv_ck htag_k ⊢
             exact htag_k.symm
           | item w e => exact absurd h0 (hnti w e)
-    -- Now split on whether rest is [] or w :: rest'
     cases rest with
     | nil =>
       simp only [List.length_nil] at hle hcan ⊢
-      -- bl.stack = [v], so d ≤ 1
       by_cases hlt : d < 1
       · have hd0 : d = 0 := by omega
         subst hd0
         simp only [Nat.zero_add, Nat.zero_lt_one, ↓reduceIte]
-        -- v is a top-level leaf!
         refine ⟨?_, fun p hp => by omega⟩
-        -- When v is a top-level leaf, Bld.closeTop attaches leaf trees to out
         have hattach_leaf : ∀ (t : Tree), isContainer t.tag = false → t.children = [] →
             OutContOK lines (out ++ [t.snap v.lstart]) := by
           intro t hnc hcs
@@ -2172,7 +2158,6 @@ theorem contInvAt_closeTop (lines : List (List Char)) (n d pos : Nat) (bl : Bld)
         | _ => simp [isContainerKind, hvk] at hv_ck
     | cons w rest' =>
       simp only [List.length_cons] at hle hcan ⊢
-      -- bl.stack = v :: w :: rest', length = rest'.length + 2
       have hv_list : ∀ o, v.kind = .list o → v.children ≠ [] := by
         intro o hvk
         by_cases hdeq : d = rest'.length + 2
@@ -3846,7 +3831,7 @@ theorem contInvAt_step (lines : List (List Char)) (n : Nat) (hn : n < lines.leng
   dsimp only at hadv
   rcases hadv with ⟨hlc, hcont_eq, hpc⟩ |
     ⟨closes, pushes, leafEvs, hevs, hcl, hlf_cl, hcl_le, hp, hlfi, hlo, hpc⟩
-  · -- Case 1: LeafCont
+  ·
     have hK_full : kept lines n = st'.containers.length := by
       rw [hK_eq, leafCont_countP_isPush hlc, Nat.sub_zero]
     obtain ⟨hout3, hlen3, hall3⟩ := contInvAt_leafCont lines n st b c bl evs hcorr hinv hlc rfl rfl
@@ -3906,7 +3891,7 @@ theorem contInvAt_step (lines : List (List Char)) (n : Nat) (hn : n < lines.leng
         exact ⟨hck3, hcs3, hlist4, k, by omega, n, by omega, by omega, hkept_k, by rw [htag3]; exact htag_k,
           hmid', by rw [hls3]; exact hu0_ls, by rw [hst3]; exact hu0_st_ge, by rw [hst3]; exact hu0_st_lt,
           Or.inr hcn, fun j hj hnj => by omega, heff4⟩
-  · -- Case 2: closes ++ pushes ++ leafEvs
+  ·
     have hcountP : evs.countP isPush = pushes.length := by
       change (advance st b).2.countP isPush = pushes.length
       rw [hevs, countP_isPush_append, countP_isPush_append,
@@ -3927,7 +3912,6 @@ theorem contInvAt_step (lines : List (List Char)) (n : Nat) (hn : n < lines.leng
         have hpos : 0 < closes.length := List.length_pos_iff.mpr hne
         rw [hlf] at hlen_bl; simp at hlen_bl; omega
     have hbl1_len_ge_K : kept lines n ≤ bl.stack.length - closes.length := by
-      -- We first determine bl1.stack.length = kept lines n from stackAbs
       have hlen1 : bl1.stack.length = bl.stack.length - closes.length := by
         have hsub : ∀ (es : List Event) (b0 : Bld), (∀ e ∈ es, e = .close) → es.length ≤ b0.stack.length →
             (b0.applyAll c es).stack.length = b0.stack.length - es.length := by
@@ -3948,7 +3932,6 @@ theorem contInvAt_step (lines : List (List Char)) (n : Nat) (hn : n < lines.leng
             simp only [Bld.applyAll, List.foldl_cons, Bld.apply] at h1 ⊢
             rw [h1, hct]; simp; omega
         exact hsub closes bl hcl hcl_le_bl
-      -- Show every node in bl1.stack is a container
       have hbl1_cont : ∀ u ∈ bl1.stack, isContainerKind u.kind = true := by
         have hgood1 : BldGoodStack bl1.stack := by
           have hsub : ∀ (es : List Event) (b0 : Bld), (∀ e ∈ es, e = .close) → BldGoodStack b0.stack →
@@ -3965,7 +3948,7 @@ theorem contInvAt_step (lines : List (List Char)) (n : Nat) (hn : n < lines.leng
         | cons v vs =>
           intro u hu
           rcases List.mem_cons.mp hu with rfl | hu'
-          · -- top of bl1.stack is a container because bl1.stack.length ≤ st.containers.length
+          ·
             have hcorr1 : stackAbs bl1 = (absOf st).drop closes.length := by
               have hsub : ∀ (es : List Event) (b0 : Bld), (∀ e ∈ es, e = .close) →
                   stackAbs (b0.applyAll c es) = (stackAbs b0).drop es.length := by
@@ -4024,7 +4007,6 @@ theorem contInvAt_step (lines : List (List Char)) (n : Nat) (hn : n < lines.leng
           cases hlf : st'.leaf <;> simp [hlf] at hlf_ne ⊢
         simp only [hbeq, Bool.false_eq_true, ↓reduceIte] at hlen_bl3
         omega
-    -- Now run contInvAt_closes!
     have hleaf_top : st.containers.length < bl.stack.length → ∀ v rest, bl.stack = v :: rest → isContainerKind v.kind = false := by
       intro hlt v rest hst
       have hlf_ne : st.leaf ≠ .none := by intro h0; rw [h0] at hlen_bl; simp at hlen_bl; omega
@@ -4091,7 +4073,7 @@ theorem contInvAt_step (lines : List (List Char)) (n : Nat) (hn : n < lines.leng
           · rw [heq]; simp
         · right; simp only [bl4, Bld.endLine, List.length_map]; omega
       by_cases hpK : p < kept lines n
-      · -- Kept container: p < K
+      ·
         rw [hrev2_old p (by omega)] at hu2
         obtain ⟨hck1, hcs1, hlist1, k, hk, k', hk', hkk', hkept_k, htag_k, hmid, hu1_ls, hu1_st_ge, hu1_st_lt,
           hc_k', hc_after, heff1⟩ := hinv1.2 p (by omega) u2 hu2
@@ -4141,7 +4123,7 @@ theorem contInvAt_step (lines : List (List Char)) (n : Nat) (hn : n < lines.leng
           exact ⟨by rw [hu3_k]; exact hck1, hcs3 hcs1, hlist3 hlist2, k, by omega, n, by omega, by omega, hkept_k,
             by rw [hu3_k]; exact htag_k, hmid', by rw [hu3_ls]; exact hu1_ls, by rw [hu3_st]; exact hu1_st_ge,
             by rw [hu3_st]; exact hu1_st_lt, Or.inr hcn, fun j hj hnj => by omega, heff4⟩
-      · -- Newly pushed container: K ≤ p < st'.containers.length
+      ·
         have hpush_ne : pushes ≠ [] := by
           intro hp0
           have hlen2' : bl2.stack.length = bl1.stack.length + pushes.length := hlen2

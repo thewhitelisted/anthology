@@ -328,6 +328,16 @@ theorem sat_rewritten_text_is_utf8 :
     isUtf8 [99, 97, 102, 233, 46, 112, 100, 102] = false := by
   decide +kernel
 
+def cutsCharacter : Scan := fun text =>
+  if text == b "éa.md" then [⟨1, 6, false⟩] else [⟨2, text.length - 1, true⟩]
+
+theorem cut_character_would_break_the_text :
+    isUtf8 (b "éa.md") = true ∧
+    plan cutsCharacter insensitive movesN (note "d/n.md" "éa.md") =
+      .rewritten (195 :: b "<../d/%A9a.md>") ∧
+    isUtf8 (195 :: b "<../d/%A9a.md>") = false := by
+  decide +kernel
+
 def declared : Note := note "d/n.md" "note <!IMPORTANT see [a](../a.md) now"
 
 def retyped : Note := edited "d/m.md" "[a](<../a.md>)" "new [a](<../a.md>)"

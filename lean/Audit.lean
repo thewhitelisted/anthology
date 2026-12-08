@@ -1,9 +1,9 @@
 import SharedDefinitions
+import StrataAgenda
+import StrataLinks
 import StrataModel
 import StrataParse
 import StrataWatch
-import StrataAgenda
-import StrataLinks
 
 #print axioms SharedDefinitions.Refusals.blank_and_end_apart
 #print axioms SharedDefinitions.Refusals.blank_answers
@@ -582,6 +582,7 @@ import StrataLinks
 #print axioms StrataLinks.Examples.arrival_at_carried_location_is_not_restored
 #print axioms StrataLinks.Examples.bare_fragment_gains_escape
 #print axioms StrataLinks.Examples.basic_unsettled
+#print axioms StrataLinks.Examples.cut_character_would_break_the_text
 #print axioms StrataLinks.Examples.dangling_capture_is_not_restored
 #print axioms StrataLinks.Examples.dangling_link_into_destination_folder_is_not_restored
 #print axioms StrataLinks.Examples.dangling_link_into_enclosing_destination_is_not_restored

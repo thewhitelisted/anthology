@@ -1,3 +1,4 @@
+use std::env::VarError;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -94,7 +95,8 @@ const RANDOM_BRANCHES: &[&str] = &[
 ];
 
 fn model_binary() -> PathBuf {
-    let lean_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lean");
+    let lean_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"))
+        .join("../../lean");
     let lake = std::env::var("LAKE").unwrap_or_else(|_| "lake".to_owned());
     let status = Command::new(&lake)
         .args(["build", "strata-links-model"])
@@ -172,6 +174,14 @@ fn compare(binary: &Path, name: &str, session: &Session) -> Vec<String> {
     outputs
 }
 
+fn size_to_compare() -> Size {
+    match std::env::var("STRATA_LINKS_SIZE").as_deref() {
+        Err(VarError::NotPresent) | Ok("large") => Size::Large,
+        Ok("small") => Size::Small,
+        other => panic!("STRATA_LINKS_SIZE is small or large, not {other:?}"),
+    }
+}
+
 fn assert_reached(session: &Session, branches: &[&str]) {
     println!("{:#?}", session.counts);
     for branch in branches {
@@ -195,10 +205,14 @@ fn lean_links_model_matches_rust() {
         .collect();
     assert_answers_are_the_recorded_ones(&answers);
 
-    let mut session = Session::new();
-    exhaustive(&mut session, Size::Large);
-    compare(&binary, "large exhaustive", &session);
-    assert_reached(&session, EXHAUSTIVE_BRANCHES);
+    assert_reached(&small, EXHAUSTIVE_BRANCHES);
+
+    if size_to_compare() == Size::Large {
+        let mut large = Session::new();
+        exhaustive(&mut large, Size::Large);
+        compare(&binary, "large exhaustive", &large);
+        assert_reached(&large, EXHAUSTIVE_BRANCHES);
+    }
 
     let worlds: usize = std::env::var("STRATA_LINKS_CASES")
         .ok()

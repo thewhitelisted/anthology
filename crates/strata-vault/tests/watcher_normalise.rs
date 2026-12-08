@@ -234,7 +234,7 @@ mod fixtures {
     }
 
     fn load(case: &str) -> Fixture {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        let path = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"))
             .join("tests/fixtures/watcher")
             .join(format!("{case}.json"));
         let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));

@@ -638,6 +638,34 @@ fn bytes_that_are_not_utf8_are_written_percent_encoded() {
 }
 
 #[test]
+fn a_span_that_cuts_a_character_is_never_used() {
+    let change = renames(&["p/n.md"], &[("p/n.md", "q/n.md")]).change();
+    let planned = |text: &str, start, new: &str| {
+        let angle = LinkSpan {
+            start: new.len() - "../p/%A9a.md>".len(),
+            end: new.len() - 1,
+            angle: true,
+        };
+        let bare = LinkSpan {
+            start,
+            end: text.len(),
+            angle: false,
+        };
+        let scan = |seen: &str| vec![if seen == text { bare } else { angle }];
+        plan(&scan, &change, &note("p/n.md", text))
+    };
+    let new = "x<../p/%A9a.md>";
+    assert_eq!(
+        planned("x%A9a.md", 1, new),
+        Outcome::Rewritten(new.to_owned())
+    );
+    assert_eq!(
+        planned("\u{e9}a.md", 1, new),
+        Outcome::Skipped(Skip::LinksWouldChange)
+    );
+}
+
+#[test]
 fn spans_that_do_not_fit_the_text_are_never_used() {
     let world = renames(
         &["a.md", "<a.md", "n.md"],

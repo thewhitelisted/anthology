@@ -1,5 +1,7 @@
 pub const UI_PACKAGES: &[&str] = &["gpui", "wgpu", "winit", "parley", "cosmic-text", "metal"];
 
+pub const MARKDOWN_ORACLES: &[&str] = &["comrak", "pulldown-cmark"];
+
 pub const UI_MEMBER: &str = "strata-app";
 
 pub fn package_names(tree_output: &str) -> Vec<String> {
@@ -16,10 +18,18 @@ pub fn package_names(tree_output: &str) -> Vec<String> {
 }
 
 pub fn ui_packages_in(tree_output: &str) -> Vec<String> {
+    listed_in(tree_output, UI_PACKAGES)
+}
+
+pub fn markdown_oracles_in(tree_output: &str) -> Vec<String> {
+    listed_in(tree_output, MARKDOWN_ORACLES)
+}
+
+fn listed_in(tree_output: &str, packages: &[&str]) -> Vec<String> {
     let mut found: Vec<String> = package_names(tree_output)
         .into_iter()
         .map(|name| name.replace('_', "-"))
-        .filter(|name| UI_PACKAGES.contains(&name.as_str()))
+        .filter(|name| packages.contains(&name.as_str()))
         .collect();
     found.sort();
     found
@@ -209,9 +219,12 @@ mod tests {
     }
 
     #[test]
-    fn every_ui_package_is_detected() {
+    fn every_ui_package_and_markdown_oracle_is_detected() {
         for name in UI_PACKAGES {
             assert_eq!(ui_packages_in(&format!("{name} v1.0.0\n")), [*name]);
+        }
+        for name in MARKDOWN_ORACLES {
+            assert_eq!(markdown_oracles_in(&format!("{name} v1.0.0\n")), [*name]);
         }
     }
 }
