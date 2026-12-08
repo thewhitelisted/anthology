@@ -409,13 +409,11 @@ theorem kept_zero_quote_ne (lines : List (List Char)) (j : Nat) (hj : j < lines.
     dsimp only at hk hq'
     by_cases hcond : (decide (indentOf b ⟨0, 0, false⟩ ≤ 3) && b[(nonspace b ⟨0, 0, false⟩).1]? == some '>') = true
     · simp only [hcond, ↓reduceIte] at hk hq'
-      -- matched ≥ 1! Since c0 = .quote, makeRoom never pops index 0, so kept ≥ 1!
       have hge1 : 1 ≤ (matchContainers b rest
           (if peekSpace b (advBytes (toNonspace b ⟨0, 0, false⟩) 1) then
             advCols b 1 (advBytes (toNonspace b ⟨0, 0, false⟩) 1)
           else advBytes (toNonspace b ⟨0, 0, false⟩) 1) 1).2 :=
         matchContainers_ge b rest _ 1
-      -- Prove kept ≥ 1 directly:
       have hml : (matchContainers b rest
           (if peekSpace b (advBytes (toNonspace b ⟨0, 0, false⟩) 1) then
             advCols b 1 (advBytes (toNonspace b ⟨0, 0, false⟩) 1)
@@ -644,14 +642,10 @@ theorem kept_zero_quote_ne (lines : List (List Char)) (j : Nat) (hj : j < lines.
           ⟨fun _ => by rw [hcs_eq, hcs]; exact hml, fun h => by simp at h⟩ (fun _ => hge1)
           (by rw [hcs_eq, hcs]; rfl)
         omega
-    · -- Quote did NOT match! So indent > 3 or b[at_]? ≠ some '>'!
+    ·
       simp only [hcond] at hk hq'
       have h0ne : (0 == (Container.quote :: rest).length) = false := by simp
       simp only [h0ne, Bool.false_eq_true, ↓reduceIte, Bool.not_false, Bool.true_and, Bool.false_and, List.nil_append] at hk hq'
-      -- Now openBlocks is called with l = ⟨st, 0, true⟩, c = ⟨0, 0, false⟩, op = false, pt = false
-      -- And kept = 0 means finish did NOT take the lazy paraLine branch (which would keep st.containers.length ≥ 1!)
-      -- And the quote branch CANNOT fire because ¬(indent ≤ 3 ∧ b[at_]? = some '>')!
-      -- Every other branch has containers[0]? ≠ some .quote!
       have hmk0 : ∀ item, (Line.makeRoom ⟨st, 0, true⟩ item).state.containers = [] := by
         intro item; simp [Line.makeRoom, Line.closeUnmatched, setLastEmptyFalse]
       have hcu0 : (Line.closeUnmatched ⟨st, 0, true⟩).state.containers = [] := by
@@ -724,8 +718,6 @@ theorem kept_zero_quote_ne (lines : List (List Char)) (j : Nat) (hj : j < lines.
                     | some m =>
                       rw [hlm] at hk hq'
                       dsimp only at hq'
-                      -- Here l' has containers = [], so fresh = true, l3 has [.list m.kind, .item m.width true]
-                      -- And openBlocks_kept_go with op = true preserves index 0 = .list m.kind ≠ .quote!
                       have hfresh : ((Line.makeRoom ⟨st, 0, true⟩ (some m.kind)).state.containers.getLast? != some (.list m.kind)) = true := by
                         simp [hmk0]
                       simp only [hfresh, ↓reduceIte] at hq'
@@ -762,7 +754,6 @@ theorem kept_zero_list_ne (lines : List (List Char)) (j : Nat) (hj : j < lines.l
     dsimp only at hk hl'
     rw [hcs] at hk hl'
     unfold matchContainers at hk hl'
-    -- .list K ALWAYS matches at index 0, so matched ≥ 1!
     have hge1 : 1 ≤ (matchContainers b rest ⟨0, 0, false⟩ 1).2 := matchContainers_ge b rest _ 1
     have hml : (matchContainers b rest ⟨0, 0, false⟩ 1).2 ≤ rest.length + 1 := by
       have := matchContainers_le b rest ⟨0, 0, false⟩ 1
@@ -802,14 +793,6 @@ theorem kept_zero_list_ne (lines : List (List Char)) (j : Nat) (hj : j < lines.l
       have hcp0 : (if (m1 == (Container.list K :: rest).length) = true then leafEvents b st c1 else []).countP isPush = 0 := by
         split; exact hle_cp; rfl
       simp only [countP_isPush_append, hcp0, Nat.zero_add] at hk
-      -- Now openBlocks is called with l = ⟨st', m1, true⟩ where m1 ≥ 1 and st'.containers = .list K :: rest.
-      -- For kept = 0, (l.makeRoom item).state.containers MUST be []!
-      -- That ONLY happens if m1 = 1 AND item ≠ some K!
-      -- Let's check: in every branch of openBlocks:
-      --   - makeRoom none with containers = [] -> pushes nothing or .quote (index 0 ≠ .list K)!
-      --   - makeRoom (some m.kind) with m.kind = K -> keeps .list K at index 0, so kept ≥ 1 (contradicts hk = 0)!
-      --   - makeRoom (some m.kind) with m.kind ≠ K -> pushes .list m.kind at index 0 ≠ .list K!
-      --   - finish / setext -> kept ≥ 1 (contradicts hk = 0) or containers = [] (index 0 ≠ .list K)!
       let l : Line := ⟨st', m1, true⟩
       have hlok : LOK l := ⟨fun _ => by simp [l, hcs_eq, hcs]; exact hml, fun h => by simp [l] at h⟩
       have hcs_l : l.state.containers = .list K :: rest := by simp [l, hcs_eq, hcs]

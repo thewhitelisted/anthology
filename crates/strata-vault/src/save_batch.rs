@@ -81,7 +81,9 @@ impl Disk for HostDisk {
     }
 
     fn set_modified_now(&self, file: &File) -> io::Result<()> {
-        file.set_modified(SystemTime::now())
+        #[allow(clippy::disallowed_methods)]
+        let now = SystemTime::now();
+        file.set_modified(now)
     }
 
     fn fsync(&self, file: &File) -> io::Result<()> {

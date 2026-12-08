@@ -370,7 +370,7 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
 * **Dates library:** `jiff` civil dates.
 * **One byte-offset space:** every `byte_offset` in Strata (buffer, parser, index, SQLite `tasks`) is relative to the text after a leading UTF-8 BOM, via one shared BOM-strip helper. Disk reads and write-back add `bom_len` (0 or 3) only at the file boundary. `disk_hash` hashes the raw on-disk bytes, BOM included, so adding or removing a BOM externally is a detected change.
 * **Leading U+FEFF:** a buffer without a BOM may never have text starting with U+FEFF; an edit that would leave it so is rejected with no side effects (checked per transaction, not per sub-edit). The editor's paste handler strips a leading U+FEFF so pasting never fails.
-* **Generated files** (`Cargo.lock`, `*.proptest-regressions`) are exempt from the no-comments rule. Proptest regression persistence stays on.
+* **Generated files** (`Cargo.lock`, `*.proptest-regressions`) are exempt from the no-comments rule. Proptest regression persistence stays on, except for tests with a fixed seed, because the same seed repeats the failure.
 * **Offline tests:** tests never touch the network. Any CI runs `cargo fetch` before `cargo test`.
 * **Natural-language dates** (case-insensitive; full names like `monday`, `december` accepted):
   * `today`, `tomorrow`, ISO `YYYY-MM-DD`.

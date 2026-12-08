@@ -1,8 +1,8 @@
 import SharedDefinitions
+import StrataAgenda
 import StrataModel
 import StrataParse
 import StrataWatch
-import StrataAgenda
 
 #print axioms SharedDefinitions.Refusals.blank_and_end_apart
 #print axioms SharedDefinitions.Refusals.blank_answers
