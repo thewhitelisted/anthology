@@ -260,12 +260,22 @@ theorem sat_queued_writes :
           follow parse 1 (storedAt three 0) elsewhere = some (storedAt elsewhere.file 37)) := by
   decide +kernel
 
-def gives (file : Bytes) (events : List Event) (disk : Bytes) (told : List (Nat × Bool)) : Prop :=
-  let s := session parse 1 file today events
-  let h := history parse 1 file today events
-  s.disk = disk ∧ h.disk = disk ∧ s.told = told ∧ h.told = told ∧
-    s.agenda.disk = (h.agenda parse 1).disk ∧ s.agenda.pending = (h.agenda parse 1).pending ∧
-    s.agenda.nextId = (h.agenda parse 1).nextId
+def alone (file : Bytes) : State := onlyNote parse 1 file today
+
+def givesFrom (start : State) (file : Bytes) (events : List Event) (disk : Bytes)
+    (told : List (Nat × Bool)) : Prop :=
+  let s := session parse 1 file start events
+  let h := history parse 1 file start events
+  StartsFrom parse 1 file start ∧ s.disk = disk ∧ h.disk = disk ∧ s.told = told ∧ h.told = told ∧
+    SameAgenda 1 s.agenda (h.agenda parse 1)
+
+instance (start : State) (file : Bytes) (events : List Event) (disk : Bytes)
+    (told : List (Nat × Bool)) : Decidable (givesFrom start file events disk told) := by
+  unfold givesFrom
+  infer_instance
+
+def gives (file : Bytes) : List Event → Bytes → List (Nat × Bool) → Prop :=
+  givesFrom (alone file) file
 
 instance (file : Bytes) (events : List Event) (disk : Bytes) (told : List (Nat × Bool)) :
     Decidable (gives file events disk told) := by
@@ -273,7 +283,7 @@ instance (file : Bytes) (events : List Event) (disk : Bytes) (told : List (Nat �
   infer_instance
 
 def shownAfter (file : Bytes) (events : List Event) : List Status :=
-  (session parse 1 file today events).agenda.display.map (·.status)
+  (session parse 1 file (alone file) events).agenda.display.map (·.status)
 
 def deferBoth : List Event := [.click 0 .deferDay, .click 8 .deferDay, .write, .write]
 
@@ -346,7 +356,7 @@ theorem sat_undo_belongs_to_its_write :
       gives payRent (deferUndoDone.take 5) payRent [(0, true), (1, true)] ∧
       shownAfter payRent (deferUndoDone.take 5) = [.done] ∧
       gives payRent undoAgain paid [(0, true), (1, true), (2, true)] ∧
-      (session parse 1 payRent today undoAgain).agenda.nextId = 3 ∧
+      (session parse 1 payRent (alone payRent) undoAgain).agenda.nextId = 3 ∧
       gives payRent undoneThenDoneAgain paid [(0, true), (1, true), (2, true)] ∧
       gives payRent doneThenUndoDefer (b "- [x] Pay rent @sched(2026-12-08)\n")
         [(0, true), (1, true), (2, false)] := by
@@ -365,14 +375,60 @@ def undoOfNoWriteOnTheRefreshedRow : List Event :=
   [.click 0 .deferDay, .outside (payRent ++ b "note\n"), .noticed, .undo 0, .click 0 .done, .writeError,
     .write, .write]
 
+def undoOfNoWriteInTurn : List Event :=
+  [.click 0 .deferDay, .outside paid, .noticed, .outside payRent, .noticed, .undo 0, .click 0 .done,
+    .writeError, .write, .write]
+
+def undoFindsNothing : List Event :=
+  [.click 0 .done, .write, .outside (b "# A\n- [ ] Pay rent @sched(2026-12-08) @every(1w)\n# B\n"),
+    .undo 0, .click 0 .done, .write, .write]
+
 theorem sat_a_failed_undo_drops_later_clicks_on_its_row :
     gives weekly undoFailsThenDone (b "- [ ] Pay rent @sched(2026-12-08) @every(1w)\n")
         [(0, true), (1, false), (2, false)] ∧
       gives weekly undoFailsOnTheRefreshedRow
         (b "# T\n- [ ] Pay rent @sched(2026-12-08) @every(1w)\n")
         [(0, true), (1, false), (2, false)] ∧
-      gives payRent undoOfNoWriteOnTheRefreshedRow (b "- [ ] Pay rent\nnote\n")
-        [(0, false), (1, false), (2, false)] := by
+      gives weekly undoFindsNothing (b "# A\n- [ ] Pay rent @sched(2026-12-08) @every(1w)\n# B\n")
+        [(0, true), (1, false), (2, false)] := by
+  decide +kernel
+
+theorem sat_an_undo_of_no_write_drops_nothing :
+    gives payRent undoOfNoWriteOnTheRefreshedRow (b "- [x] Pay rent\nnote\n")
+        [(0, false), (1, false), (2, true)] ∧
+      gives payRent undoOfNoWriteInTurn paid [(0, false), (1, false), (2, true)] := by
+  decide +kernel
+
+def undoTriedAgain : List Event :=
+  [.click 0 .done, .write, .undo 0, .undo 0, .writeError, .undo 0, .undo 0, .write, .undo 0]
+
+def undoWaitsForTheFile : List Event :=
+  [.click 0 .done, .write, .outside (b "- [x] Pay rent now\n"), .undo 0, .write, .outside paid, .undo 0,
+    .write]
+
+def undoFailsTwiceThenDone : List Event :=
+  [.click 0 .done, .write, .undo 0, .writeError, .undo 0, .click 0 .done, .writeError, .write, .undo 0,
+    .write]
+
+def noUndoAfterAFailure : List Event :=
+  [.click 0 .done, .undo 0, .writeError, .write, .undo 0, .undo 1, .write]
+
+theorem sat_a_failed_undo_can_be_tried_again :
+    gives payRent undoTriedAgain payRent [(0, true), (1, false), (2, true)] ∧
+      (session parse 1 payRent (alone payRent) undoTriedAgain).agenda.nextId = 3 ∧
+      gives payRent undoWaitsForTheFile payRent [(0, true), (1, false), (2, true)] ∧
+      gives weekly undoFailsTwiceThenDone weekly
+        [(0, true), (1, false), (2, false), (3, false), (4, true)] ∧
+      gives payRent noUndoAfterAFailure payRent [(0, false), (1, false)] ∧
+      (session parse 1 payRent (alone payRent) noUndoAfterAFailure).agenda.nextId = 2 := by
+  decide +kernel
+
+def doneTwiceAcrossARefresh : List Event :=
+  [.click 0 .done, .outside (weekly ++ b "note\n"), .noticed, .click 0 .done, .write, .write]
+
+theorem sat_known_limit_a_repeat_advances_twice :
+    gives weekly doneTwiceAcrossARefresh
+      (b "- [ ] Pay rent @sched(2026-12-15) @every(1w)\nnote\n") [(0, true), (1, true)] := by
   decide +kernel
 
 def failureSameRow : List Event := [.click 0 .deferDay, .click 8 .done, .click 0 .done, .writeError, .write]
@@ -425,6 +481,63 @@ def strataAlone : List Event :=
 theorem sat_strata_alone_cancels_nothing :
     gives three strataAlone (b "- [-] Plan\n- [x] Gym\n- [ ] Gym\n")
       [(0, true), (1, true), (2, false), (3, false), (4, true), (5, true)] := by
+  decide +kernel
+
+def otherPending (st : State) : List (Nat × Loc) :=
+  (st.pending.filter (fun p => p.loc.path != 1)).map (fun p => (p.id, p.loc))
+
+def otherRows (st : State) : List (Loc × Status × Option Date) :=
+  (st.display.filter (fun t => t.loc.path != 1)).map (fun t => (t.loc, t.status, t.sched))
+
+def vault (file : Bytes) : State :=
+  let rows := tasksOf parse 2 waterTwice ++ tasksOf parse 1 file ++ tasksOf parse 0 rent
+  [Op.act ⟨2, 31⟩ .done, .act ⟨0, 8⟩ .deferDay].foldl specStep
+    ⟨rows, today, [], [(0, 1), (3, 2)], 5⟩
+
+theorem sat_vault :
+    StartsFrom parse 1 twoTasks (vault twoTasks) ∧ (vault twoTasks).nextId = 7 ∧
+      (vault twoTasks).tickets = [(0, 1), (3, 2), (5, 2), (6, 0)] ∧
+      otherPending (vault twoTasks) = [(5, ⟨2, 31⟩), (6, ⟨0, 8⟩)] ∧
+      (vault twoTasks).disk.map (·.loc) = [⟨2, 0⟩, ⟨2, 31⟩, ⟨1, 0⟩, ⟨1, 8⟩, ⟨0, 8⟩, ⟨0, 73⟩] := by
+  decide +kernel
+
+def everyEvent : List Event :=
+  [.click 0 .done, .click 8 .deferDay, .write, .undo 7, .undo 5, .click 8 .cancel, .date (d 2026 12 8),
+    .writeError, .writeError, .undo 7, .write, .outside (twoTasks ++ b "note\n"), .noticed, .click 0 .done,
+    .click 8 .done, .outside (b "- [ ] A\n"), .write]
+
+theorem sat_other_notes_stay_as_they_are :
+    givesFrom (vault twoTasks) twoTasks everyEvent (b "- [x] A\n")
+        [(7, true), (8, false), (10, false), (9, false), (11, true), (12, true), (13, false)] ∧
+      (session parse 1 twoTasks (vault twoTasks) everyEvent).agenda.nextId = 14 ∧
+      otherPending (session parse 1 twoTasks (vault twoTasks) everyEvent).agenda =
+        [(5, ⟨2, 31⟩), (6, ⟨0, 8⟩)] ∧
+      otherRows (session parse 1 twoTasks (vault twoTasks) everyEvent).agenda =
+        [(⟨2, 0⟩, .open_, some (d 2026 12 6)), (⟨2, 31⟩, .done, some (d 2026 12 7)),
+          (⟨0, 8⟩, .open_, some (d 2026 12 8)), (⟨0, 73⟩, .done, none)] := by
+  decide +kernel
+
+def rentNext : Bytes :=
+  rentLine "- [ ] Rent @sched(2027-01-01) @due(2027-01-03) @every(1m) !high"
+
+def clicksElsewhere : List Event :=
+  [.click 0 .done, .elsewhere (.act ⟨2, 0⟩ .cancel), .click 8 .done, .elsewhere (.resolve 5 .fail),
+    .elsewhere (.resolve 7 .fail), .write,
+    .elsewhere (.resolve 6 (.ok 0 (tasksOf parse 0 rentNext) ⟨26, 27, 27⟩)),
+    .elsewhere (.file 2 (tasksOf parse 2 waterNext)), .elsewhere (.file 1 []),
+    .elsewhere (.act ⟨1, 8⟩ .cancel), .elsewhere (.act ⟨2, 0⟩ .done), .undo 7, .writeError, .write]
+
+theorem sat_other_notes_change_only_by_themselves :
+    givesFrom (vault twoTasks) twoTasks clicksElsewhere twoTasks [(7, true), (9, false), (11, true)] ∧
+      otherPending (session parse 1 twoTasks (vault twoTasks) (clicksElsewhere.take 5)).agenda =
+        [(6, ⟨0, 8⟩), (8, ⟨2, 0⟩)] ∧
+      otherPending (session parse 1 twoTasks (vault twoTasks) clicksElsewhere).agenda =
+        [(10, ⟨2, 0⟩)] ∧
+      (session parse 1 twoTasks (vault twoTasks) clicksElsewhere).agenda.tickets =
+        [(0, 1), (3, 2), (5, 2), (6, 0), (7, 1), (8, 2), (9, 1), (10, 2)] ∧
+      otherRows (session parse 1 twoTasks (vault twoTasks) clicksElsewhere).agenda =
+        [(⟨0, 8⟩, .open_, some (d 2027 1 1)), (⟨0, 73⟩, .done, none),
+          (⟨2, 0⟩, .done, some (d 2026 12 7)), (⟨2, 31⟩, .open_, some (d 2026 12 8))] := by
   decide +kernel
 
 def otherNote : Task := ⟨⟨2, 0⟩, .open_, .none_, none, none, none, 0, false, textKey (b "Other")⟩

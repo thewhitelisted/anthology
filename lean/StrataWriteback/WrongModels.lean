@@ -623,31 +623,40 @@ theorem wrong_only_unchanged_fails_queued :
 theorem wrong_cancels_everything_fails_queued : ¬ QueuedWritesFollowTheirTask run followCancels :=
   fails_queued _ _ parse three deferPlan 1 (by decide +kernel)
 
-def breaksClicked (next : StepFn) (file : Bytes) (events : List Event) (disk : Bytes)
-    (told : List (Nat × Bool)) : Prop :=
-  let s := sessionWith next parse 1 file today events
-  let h := history parse 1 file today events
-  s.disk = disk ∧ s.told = told ∧ (disk ≠ h.disk ∨ told ≠ h.told)
+def breaksClickedFrom (start : State) (next : StepFn) (file : Bytes) (events : List Event)
+    (disk : Bytes) (told : List (Nat × Bool)) : Prop :=
+  let s := sessionWith next parse 1 file start events
+  let h := history parse 1 file start events
+  StartsFrom parse 1 file start ∧ s.disk = disk ∧ s.told = told ∧ (disk ≠ h.disk ∨ told ≠ h.told)
 
-instance (next : StepFn) (file : Bytes) (events : List Event) (disk : Bytes)
-    (told : List (Nat × Bool)) : Decidable (breaksClicked next file events disk told) := by
-  unfold breaksClicked
+instance (start : State) (next : StepFn) (file : Bytes) (events : List Event) (disk : Bytes)
+    (told : List (Nat × Bool)) : Decidable (breaksClickedFrom start next file events disk told) := by
+  unfold breaksClickedFrom
   infer_instance
 
-theorem fails_clicked (next : StepFn) (file : Bytes) (events : List Event) (disk : Bytes)
-    (told : List (Nat × Bool)) (wrong : breaksClicked next file events disk told) :
+theorem fails_clicked_from (start : State) (next : StepFn) (file : Bytes) (events : List Event)
+    (disk : Bytes) (told : List (Nat × Bool))
+    (wrong : breaksClickedFrom start next file events disk told) :
     ¬ DoesExactlyWhatWasClicked (sessionWith next) := by
   intro h
-  obtain ⟨hdisk, htold, differs⟩ := wrong
-  obtain ⟨sameDisk, sameTold⟩ := h parse 1 file today events
+  obtain ⟨starts, hdisk, htold, differs⟩ := wrong
+  obtain ⟨sameDisk, sameTold⟩ := h parse 1 file start events starts
   exact differs.elim (fun x => x (hdisk.symm.trans sameDisk)) (fun x => x (htold.symm.trans sameTold))
+
+theorem fails_clicked (next : StepFn) (file : Bytes) (events : List Event) (disk : Bytes)
+    (told : List (Nat × Bool)) (wrong : breaksClickedFrom (alone file) next file events disk told) :
+    ¬ DoesExactlyWhatWasClicked (sessionWith next) :=
+  fails_clicked_from _ _ _ _ _ _ wrong
 
 def rowsShown (s : State) : List (Status × Option Date) := s.display.map (fun t => (t.status, t.sched))
 
 def breaksShown (next : StepFn) (parser : Parser) (file : Bytes) (events : List Event)
     (rows : List (Status × Option Date)) : Prop :=
-  rowsShown (sessionWith next parser 1 file today events).agenda = rows ∧
-    rows ≠ rowsShown ((history parser 1 file today events).agenda parser 1)
+  let start := onlyNote parser 1 file today
+  let shown := (sessionWith next parser 1 file start events).agenda
+  let wanted := (history parser 1 file start events).agenda parser 1
+  StartsFrom parser 1 file start ∧ rowsShown shown = rows ∧ rows ≠ rowsShown wanted ∧
+    ¬ SameAgenda 1 shown wanted
 
 instance (next : StepFn) (parser : Parser) (file : Bytes) (events : List Event)
     (rows : List (Status × Option Date)) : Decidable (breaksShown next parser file events rows) := by
@@ -657,7 +666,26 @@ instance (next : StepFn) (parser : Parser) (file : Bytes) (events : List Event)
 theorem fails_shown (next : StepFn) (parser : Parser) (file : Bytes) (events : List Event)
     (rows : List (Status × Option Date)) (wrong : breaksShown next parser file events rows) :
     ¬ ShowsTheFileAndWhatWaits (sessionWith next) := fun h =>
-  wrong.2 (wrong.1.symm.trans (congrArg rowsShown (h parser 1 file today events)))
+  wrong.2.2.2 (h parser 1 file _ events wrong.1)
+
+def breaksShownElsewhere (next : StepFn) (events : List Event) (waiting : List Nat)
+    (rows : List (Loc × Status × Option Date)) : Prop :=
+  let shown := (sessionWith next parse 1 twoTasks (vault twoTasks) events).agenda
+  StartsFrom parse 1 twoTasks (vault twoTasks) ∧ (otherPending shown).map (·.1) = waiting ∧
+    otherRows shown = rows ∧
+    ¬ SameAgenda 1 shown ((history parse 1 twoTasks (vault twoTasks) events).agenda parse 1)
+
+instance (next : StepFn) (events : List Event) (waiting : List Nat)
+    (rows : List (Loc × Status × Option Date)) :
+    Decidable (breaksShownElsewhere next events waiting rows) := by
+  unfold breaksShownElsewhere
+  infer_instance
+
+theorem fails_shown_elsewhere (next : StepFn) (events : List Event) (waiting : List Nat)
+    (rows : List (Loc × Status × Option Date))
+    (wrong : breaksShownElsewhere next events waiting rows) :
+    ¬ ShowsTheFileAndWhatWaits (sessionWith next) := fun h =>
+  wrong.2.2.2 (h parse 1 twoTasks _ events wrong.1)
 
 def keepWith (f : FollowFn) : KeepFn := fun parse path first r q =>
   match q.job with
@@ -807,10 +835,10 @@ theorem wrong_keeps_receipts_undoes_a_later_action :
   fails_clicked _ payRent undoneThenDoneAgain payRent [(0, true), (1, true), (2, true), (3, true)]
     (by decide +kernel)
 
-theorem wrong_undo_goes_first_never_acts :
+theorem wrong_undo_goes_first_undoes_nothing :
     ¬ DoesExactlyWhatWasClicked (sessionWith undoGoesFirst) :=
-  fails_clicked _ payRent (deferUndoDone.take 5) payRent [(1, false), (0, false), (2, false)]
-    (by decide +kernel)
+  fails_clicked _ payRent (deferUndoDone.take 5) (b "- [ ] Pay rent @sched(2026-12-08)\n")
+    [(1, false), (0, true)] (by decide +kernel)
 
 theorem wrong_undo_goes_first_undoes_too_early :
     ¬ DoesExactlyWhatWasClicked (sessionWith undoGoesFirst) :=
@@ -907,6 +935,169 @@ theorem wrong_shows_invalid_files_fails_shown :
   fails_shown _ parse twoTasks (invalidForAWhile.take 4) [(.open_, none), (.open_, none)]
     (by decide +kernel)
 
+def forgetsFailedUndos (f : Done → Option Done) : StepFn := fun parse path s e =>
+  let next := step {} parse path s e
+  let job := (s.queue.head?).map (·.job)
+  if e matches .write | .writeError then
+    { next with done := next.done.filterMap (fun x => if job = some (.undo x.id) then f x else some x) }
+  else next
+
+def neverTriesAnUndoAgain : StepFn := forgetsFailedUndos (fun _ => none)
+
+def forgetsTheRowAfterAFailedUndo : StepFn := forgetsFailedUndos (fun x => some { x with stored := none })
+
+def undoesWhileOneIsQueued : StepFn := fun parse path s e =>
+  match e with
+  | .undo id =>
+    let others := s.queue.filter (fun q => q.job != .undo id)
+    let next := step {} parse path { s with queue := others } e
+    { next with queue := s.queue ++ next.queue.drop others.length }
+  | _ => step {} parse path s e
+
+theorem wrong_never_tries_an_undo_again_fails_clicked :
+    ¬ DoesExactlyWhatWasClicked (sessionWith neverTriesAnUndoAgain) :=
+  fails_clicked _ payRent undoTriedAgain paid [(0, true), (1, false)] (by decide +kernel)
+
+theorem wrong_undoes_while_one_is_queued_fails_clicked :
+    ¬ DoesExactlyWhatWasClicked (sessionWith undoesWhileOneIsQueued) :=
+  fails_clicked _ payRent (undoTriedAgain.take 5 ++ [.write]) payRent
+    [(0, true), (1, false), (2, true)] (by decide +kernel)
+
+theorem wrong_undoes_again_after_success_fails_clicked :
+    ¬ DoesExactlyWhatWasClicked (sessionWith keepsReceipts) :=
+  fails_clicked _ payRent (undoTriedAgain ++ [.write]) payRent
+    [(0, true), (1, false), (2, true), (3, false)] (by decide +kernel)
+
+theorem wrong_forgets_the_row_after_a_failed_undo_advances_twice :
+    ¬ DoesExactlyWhatWasClicked (sessionWith forgetsTheRowAfterAFailedUndo) :=
+  fails_clicked _ weekly (undoFailsTwiceThenDone.take 8)
+    (b "- [ ] Pay rent @sched(2026-12-15) @every(1w)\n")
+    [(0, true), (1, false), (2, false), (3, true)] (by decide +kernel)
+
+def attempts (f : Session → Queued → Option Result → Option Result) : StepFn := fun parse path s e =>
+  match e, s.queue with
+  | .write, q :: rest =>
+    finish {} parse path s q rest (f s q ((s.request q.job).map (run parse path s.disk)))
+  | .writeError, q :: rest =>
+    finish {} parse path s q rest (f s q ((s.request q.job).map (fun _ => stopped s.disk .unsafeEdit)))
+  | _, _ => step {} parse path s e
+
+def dropsForAnUndoOfNoWrite : StepFn :=
+  attempts (fun s _ r => some (r.getD (stopped s.disk .notFound)))
+
+def dropsNothingWhenUndoFindsNothing : StepFn := attempts (fun _ q r =>
+  match q.job with
+  | .undo _ => r.filter (fun x => x.verdict != .aborted .notFound)
+  | .act _ _ _ => r)
+
+theorem wrong_drops_for_an_undo_of_no_write_fails_clicked :
+    ¬ DoesExactlyWhatWasClicked (sessionWith dropsForAnUndoOfNoWrite) :=
+  fails_clicked _ payRent undoOfNoWriteOnTheRefreshedRow (b "- [ ] Pay rent\nnote\n")
+    [(0, false), (1, false), (2, false)] (by decide +kernel)
+
+theorem wrong_drops_nothing_when_undo_finds_nothing_advances_twice :
+    ¬ DoesExactlyWhatWasClicked (sessionWith dropsNothingWhenUndoFindsNothing) :=
+  fails_clicked _ weekly undoFindsNothing
+    (b "# A\n- [ ] Pay rent @sched(2026-12-15) @every(1w)\n# B\n")
+    [(0, true), (1, false), (2, true)] (by decide +kernel)
+
+def onAgenda (f : Nat → Event → State → State) : StepFn := fun parse path s e =>
+  let next := step {} parse path s e
+  { next with agenda := f path e next.agenda }
+
+def wipesOtherNotes : StepFn := onAgenda (fun path _ st =>
+  { st with
+    disk := st.disk.filter (fun t => t.loc.path == path)
+    pending := st.pending.filter (fun p => p.loc.path == path) })
+
+def noticedClearsEveryPending : StepFn := onAgenda (fun _ e st =>
+  if e matches .noticed then { st with pending := [] } else st)
+
+def givesUpOnAnotherNote : StepFn :=
+  step { giveUp := fun gone => gone.map (fun q => .resolve q.id .fail) ++ [.file 2 []] }
+
+def failureDropsTheFirstPending : StepFn := onAgenda (fun _ e st =>
+  if e matches .writeError then { st with pending := st.pending.drop 1 } else st)
+
+def undoTakesAnyId : StepFn := onAgenda (fun _ e st =>
+  match e with
+  | .undo id => { st with pending := st.pending.filter (fun p => p.id != id) }
+  | _ => st)
+
+def dateChangesWhatWaits : StepFn := onAgenda (fun _ e st =>
+  match e with
+  | .date today => { st with pending := st.pending.map (fun p => { p with today := today }) }
+  | _ => st)
+
+def writeForgetsOtherTickets : StepFn := onAgenda (fun path e st =>
+  if e matches .write then { st with tickets := st.tickets.filter (fun t => t.2 == path) } else st)
+
+def ignoresElsewhere : StepFn := fun parse path s e =>
+  if e matches .elsewhere _ then s else step {} parse path s e
+
+def countsItsOwnIds : StepFn := fun parse path s e =>
+  let last := (s.told.map (·.1) ++ s.queue.map (·.id)).max?
+  if e matches .click _ _ then
+    step {} parse path
+      { s with agenda := { s.agenda with nextId := (last.map (· + 1)).getD s.agenda.nextId } } e
+  else step {} parse path s e
+
+def elsewhereRefreshesThisNote : StepFn := fun parse path s e =>
+  if e matches .elsewhere _ then { step {} parse path s e with refreshes := s.refreshes + 1 }
+  else step {} parse path s e
+
+def shownInVault (second : Status) (rentOn : Date) : List (Loc × Status × Option Date) :=
+  [(⟨2, 0⟩, .open_, some (d 2026 12 6)), (⟨2, 31⟩, second, some (d 2026 12 7)),
+    (⟨0, 8⟩, .open_, some rentOn), (⟨0, 73⟩, .done, none)]
+
+theorem wrong_wipes_other_notes_fails_shown :
+    ¬ ShowsTheFileAndWhatWaits (sessionWith wipesOtherNotes) :=
+  fails_shown_elsewhere _ [.click 0 .done] [] [] (by decide +kernel)
+
+theorem wrong_noticed_clears_every_pending_fails_shown :
+    ¬ ShowsTheFileAndWhatWaits (sessionWith noticedClearsEveryPending) :=
+  fails_shown_elsewhere _ [.noticed] [] (shownInVault .open_ (d 2026 12 1)) (by decide +kernel)
+
+theorem wrong_gives_up_on_another_note_fails_shown :
+    ¬ ShowsTheFileAndWhatWaits (sessionWith givesUpOnAnotherNote) :=
+  fails_shown_elsewhere _ doneElsewhere [6] ((shownInVault .open_ (d 2026 12 8)).drop 2)
+    (by decide +kernel)
+
+theorem wrong_failure_drops_the_first_pending_fails_shown :
+    ¬ ShowsTheFileAndWhatWaits (sessionWith failureDropsTheFirstPending) :=
+  fails_shown_elsewhere _ [.click 0 .done, .writeError] [6] (shownInVault .open_ (d 2026 12 8))
+    (by decide +kernel)
+
+theorem wrong_undo_takes_any_id_fails_shown :
+    ¬ ShowsTheFileAndWhatWaits (sessionWith undoTakesAnyId) :=
+  fails_shown_elsewhere _ [.undo 5] [6] (shownInVault .open_ (d 2026 12 8)) (by decide +kernel)
+
+theorem wrong_date_changes_what_waits_fails_shown :
+    ¬ ShowsTheFileAndWhatWaits (sessionWith dateChangesWhatWaits) :=
+  fails_shown_elsewhere _ [.date (d 2026 12 20)] [5, 6] (shownInVault .done (d 2026 12 21))
+    (by decide +kernel)
+
+theorem wrong_write_forgets_other_tickets_fails_shown :
+    ¬ ShowsTheFileAndWhatWaits (sessionWith writeForgetsOtherTickets) :=
+  fails_shown_elsewhere _ [.click 0 .done, .write] [5, 6] (shownInVault .done (d 2026 12 8))
+    (by decide +kernel)
+
+theorem wrong_ignores_elsewhere_fails_shown :
+    ¬ ShowsTheFileAndWhatWaits (sessionWith ignoresElsewhere) :=
+  fails_shown_elsewhere _ [.elsewhere (.act ⟨2, 0⟩ .cancel)] [5, 6] (shownInVault .done (d 2026 12 8))
+    (by decide +kernel)
+
+theorem wrong_counts_its_own_ids_fails_clicked :
+    ¬ DoesExactlyWhatWasClicked (sessionWith countsItsOwnIds) :=
+  fails_clicked_from (vault twoTasks) _ twoTasks (clicksElsewhere.take 3 ++ [.write, .write])
+    (b "- [x] A\n- [x] B\n") [(7, true), (8, true)] (by decide +kernel)
+
+theorem wrong_elsewhere_refreshes_this_note_fails_clicked :
+    ¬ DoesExactlyWhatWasClicked (sessionWith elsewhereRefreshesThisNote) :=
+  fails_clicked_from (vault weekly) _ weekly
+    [.click 0 .done, .elsewhere (.file 2 []), .click 0 .done, .writeError, .write]
+    (b "- [ ] Pay rent @sched(2026-12-08) @every(1w)\n") [(7, false), (8, true)] (by decide +kernel)
+
 def partsRename : Parts := { sameTitle := fun _ _ => true }
 
 def hidesALetter : Parser := fun text =>
@@ -925,8 +1116,8 @@ theorem wrong_rename_hides_an_action_that_still_runs :
   fails_shown _ hidesALetter payRent undoRenames [(.open_, none)] (by decide +kernel)
 
 theorem wrong_rename_then_completes_the_open_row :
-    (sessionWith (step { run := runWith partsRename }) hidesALetter 1 payRent today
-      (undoRenames ++ [.write])).disk = b "- [x] Pay rent\n$\n" := by
+    (sessionWith (step { run := runWith partsRename }) hidesALetter 1 payRent
+      (onlyNote hidesALetter 1 payRent today) (undoRenames ++ [.write])).disk = b "- [x] Pay rent\n$\n" := by
   decide +kernel
 
 def feedIgnoresOutsideChange : FeedFn := fun parse path _ id r => feed parse path r.base id r

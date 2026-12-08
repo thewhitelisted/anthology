@@ -530,7 +530,7 @@ def remember (parse : Parser) (path : Nat) (first : Queued) (r : Result) (done :
   let own := match first.job, r.verdict with
     | .act s _ _, .written w => [⟨first.id, w.receipt, some s⟩]
     | _, _ => []
-  (done.filter (fun x => first.job != .undo x.id) ++ own).map (fun x =>
+  (done.filter (fun x => !(r.verdict.isWritten && first.job == .undo x.id)) ++ own).map (fun x =>
     { x with stored := x.stored.bind (fun s => follow parse path s r) })
 
 def tasksOf (parse : Parser) (path : Nat) (file : Bytes) : List Task :=
@@ -555,7 +555,17 @@ inductive Event where
   | noticed
   | write
   | writeError
-deriving DecidableEq, Repr
+  | elsewhere (op : Op)
+deriving Repr
+
+def aboutOther (path : Nat) (tickets : List (Nat × Nat)) (op : Op) : Bool :=
+  opWF op &&
+    match op with
+    | .file f _ => f != path
+    | .date _ => false
+    | .act loc _ => loc.path != path
+    | .resolve _ (.ok f _ _) => f != path
+    | .resolve id .fail => !tickets.contains (id, path)
 
 structure Session where
   disk : Bytes
@@ -584,8 +594,9 @@ structure QueueParts where
   giveUp : List Queued → List Op := fun gone => gone.map (fun q => .resolve q.id .fail)
 
 def finish (parts : QueueParts) (parse : Parser) (path : Nat) (s : Session) (first : Queued)
-    (rest : List Queued) (r : Result) : Session :=
-  let kept := parts.keep parse path first r
+    (rest : List Queued) (attempt : Option Result) : Session :=
+  let r := attempt.getD (stopped s.disk .notFound)
+  let kept := if attempt.isSome then parts.keep parse path first r else some
   let ops := feed parse path s.held first.id r ++
     parts.giveUp (rest.filter (fun q => (kept q).isNone))
   { disk := r.file
@@ -625,19 +636,22 @@ def step (parts : QueueParts) (parse : Parser) (path : Nat) (s : Session) : Even
     match s.queue with
     | [] => s
     | q :: rest =>
-      finish parts parse path s q rest
-        (match s.request q.job with
-        | some request => parts.run parse path s.disk request
-        | none => stopped s.disk .notFound)
+      finish parts parse path s q rest ((s.request q.job).map (parts.run parse path s.disk))
   | .writeError =>
     match s.queue with
     | [] => s
-    | q :: rest => finish parts parse path s q rest (stopped s.disk .unsafeEdit)
+    | q :: rest =>
+      finish parts parse path s q rest ((s.request q.job).map (fun _ => stopped s.disk .unsafeEdit))
+  | .elsewhere op =>
+    if aboutOther path s.agenda.tickets op then { s with agenda := specStep s.agenda op } else s
+
+def onlyNote (parse : Parser) (path : Nat) (file : Bytes) (today : Date) : State :=
+  initState (tasksOf parse path file) today
 
 def sessionWith (next : Parser → Nat → Session → Event → Session) (parse : Parser) (path : Nat)
-    (file : Bytes) (today : Date) (events : List Event) : Session :=
-  events.foldl (next parse path) ⟨file, file, initState (tasksOf parse path file) today, 0, [], [], []⟩
+    (file : Bytes) (start : State) (events : List Event) : Session :=
+  events.foldl (next parse path) ⟨file, file, start, 0, [], [], []⟩
 
-def session : Parser → Nat → Bytes → Date → List Event → Session := sessionWith (step {})
+def session : Parser → Nat → Bytes → State → List Event → Session := sessionWith (step {})
 
 end StrataWriteback

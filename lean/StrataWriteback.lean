@@ -4,3 +4,5 @@ import StrataWriteback.Theorems
 import StrataWriteback.Examples
 import StrataWriteback.Witnesses
 import StrataWriteback.WrongModels
+import StrataWriteback.Facts
+import StrataWriteback.WrongFacts
