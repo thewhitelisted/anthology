@@ -1,17 +1,12 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::process::Command;
 
 use check_house_rules::commits::{LOG_FORMAT, commit_violations};
 use check_house_rules::lean_suites::{self, COMPARISONS, LeanTree};
 use check_house_rules::{
-    Kind, LINT_EXCEPTIONS, PROSE_FILES, file_violation, kind, manifest_violation, scan,
-    source_violations, tokens,
+    Kind, LINT_EXCEPTIONS, PROSE_FILES, file_violation, kind, manifest_violation,
+    repository_root as root, scan, source_violations, tokens, workflow,
 };
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
 
 fn git(args: &[&str]) -> String {
     let output = Command::new("git")
@@ -139,11 +134,15 @@ fn every_lean_suite_is_audited_and_ci_runs_every_lean_program() {
     assert_none(&lean_suites::violations(&LeanTree {
         lakefile: &read("lean/lakefile.toml"),
         audit: &read("lean/Audit.lean"),
-        workflow: &read(".github/workflows/ci.yml"),
         comparisons: COMPARISONS,
         modules,
         rust: &rust,
     }));
+}
+
+#[test]
+fn ci_runs_every_required_check() {
+    assert_none(&workflow::violations(&read(workflow::PATH)));
 }
 
 fn design_tokens() -> serde_json::Value {

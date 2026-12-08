@@ -2,6 +2,10 @@ pub mod commits;
 pub mod lean_suites;
 pub mod scan;
 pub mod tokens;
+pub mod workflow;
+
+use std::env;
+use std::path::PathBuf;
 
 use scan::{Comment, Scan, has_word};
 
@@ -61,6 +65,12 @@ pub enum Kind {
     Prose,
     NoComments,
     Unknown,
+}
+
+pub fn repository_root() -> PathBuf {
+    let package = env::var_os("CARGO_MANIFEST_DIR")
+        .expect("run this through cargo, which names the package of the clone it was started in");
+    PathBuf::from(package).join("../..")
 }
 
 pub fn kind(path: &str) -> Kind {

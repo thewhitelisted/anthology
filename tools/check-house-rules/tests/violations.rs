@@ -1,5 +1,6 @@
 use check_house_rules::{
-    Kind, LINT_EXCEPTIONS, file_violation, kind, manifest_violation, scan, source_violations,
+    Kind, LINT_EXCEPTIONS, file_violation, kind, manifest_violation, repository_root, scan,
+    source_violations,
 };
 
 const UNSAFE_FILE: &str = "crates/strata-vault/src/disk_guard.rs";
@@ -289,6 +290,16 @@ fn test_data_may_have_comments_and_test_code_may_not() {
 }
 
 #[test]
+fn another_workflow_may_have_conditions_and_its_own_triggers() {
+    let path = ".github/workflows/nightly.yml";
+    let nightly = "name: Nightly\non:\n  schedule:\n    - cron: \"0 3 * * *\"\njobs:\n  soak:\n    \
+                   if: github.repository_owner == 'x'\n    steps:\n      - run: cargo test\n        \
+                   continue-on-error: true\n      - run: echo\n        if: failure()\n";
+    assert_eq!(file_violation(path), None);
+    assert_eq!(lines(path, nightly), [0usize; 0]);
+}
+
+#[test]
 fn cargo_settings_that_can_switch_off_lints_are_refused() {
     for path in [
         ".cargo/config.toml",
@@ -336,8 +347,8 @@ fn a_crate_without_the_workspace_lints_is_reported() {
 
 #[test]
 fn changed_workspace_lint_levels_are_reported() {
-    let good = include_str!("../../../Cargo.toml");
-    assert_eq!(manifest_violation("Cargo.toml", good), None);
+    let good = std::fs::read_to_string(repository_root().join("Cargo.toml")).expect("readable");
+    assert_eq!(manifest_violation("Cargo.toml", &good), None);
     for (from, to) in [
         ("unsafe_code = \"deny\"", "unsafe_code = \"allow\""),
         ("todo = \"forbid\"\n", ""),

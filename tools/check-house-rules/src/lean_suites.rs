@@ -1,4 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::env;
+use std::path::Path;
+use std::process::Command;
 
 use crate::scan::has_word;
 
@@ -13,27 +16,9 @@ pub const COMPARISONS: &[(&str, &str)] = &[
     ),
 ];
 
-const CI_STEP: &str = "
-      - name: Compare Rust with the Lean models
-        run: cargo run --locked -p check-house-rules
-
-";
-
-const CI_TRIGGERS: &str = "
-on:
-  pull_request:
-  push:
-    branches:
-      - main
-
-";
-
-const SKIPPING_KEYS: &[&str] = &["if", "continue-on-error", "defaults"];
-
 pub struct LeanTree<'a> {
     pub lakefile: &'a str,
     pub audit: &'a str,
-    pub workflow: &'a str,
     pub comparisons: &'a [(&'a str, &'a str)],
     pub modules: BTreeMap<String, String>,
     pub rust: &'a [String],
@@ -103,31 +88,19 @@ pub fn violations(tree: &LeanTree) -> Vec<String> {
             ));
         }
     }
-    found.extend(workflow_violations(tree.workflow));
     found
 }
 
-fn workflow_violations(workflow: &str) -> Vec<String> {
-    let mut found = Vec::new();
-    for (what, text) in [("step", CI_STEP), ("triggers", CI_TRIGGERS)] {
-        if !format!("{workflow}\n").contains(text) {
-            found.push(format!(
-                "ci.yml must have exactly these {what}, so that every pull request compares Rust \
-                 with the Lean models:{text}"
-            ));
-        }
-    }
-    for (index, line) in workflow.lines().enumerate() {
-        let key = line.trim_start_matches([' ', '-', '"', '\'']);
-        let key = key.split([':', '"', '\'']).next().unwrap_or_default();
-        if SKIPPING_KEYS.contains(&key) {
-            found.push(format!(
-                "ci.yml:{}: `{key}` can skip a check or hide its failure: remove it",
-                index + 1
-            ));
-        }
-    }
-    found
+pub fn comparison_command(root: &Path, comparisons: &[(&str, &str)]) -> Command {
+    let mut command = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    command
+        .args(["test", "--release", "--workspace", "--locked"])
+        .args(["--no-fail-fast", "--", "--ignored", "--exact"])
+        .args(comparisons.iter().map(|(_, test)| test))
+        .current_dir(root)
+        .env("STRATA_CHECK_DEPTH", "3")
+        .env_remove("LAKE");
+    command
 }
 
 pub fn comparisons_not_passed<'a>(
@@ -236,7 +209,6 @@ root = "Main"
         violations(&LeanTree {
             lakefile,
             audit,
-            workflow: include_str!("../../../.github/workflows/ci.yml"),
             comparisons: &[("a-model", "a_matches_rust"), ("a-soak", "deep::soak")],
             modules: modules
                 .iter()
@@ -312,47 +284,6 @@ root = "Main"
             let run = format!("{RUST}#[test]\n#[ignore]\nfn {test}() {{ \"{program}\" }}\n");
             let found = check(&lakefile, AUDIT, MODULES, &run);
             assert_eq!(found.is_empty(), program == "a-soak", "{found:?}");
-        }
-    }
-
-    #[test]
-    fn ci_must_run_the_comparisons_on_every_pull_request() {
-        let good = include_str!("../../../.github/workflows/ci.yml");
-        assert_eq!(workflow_violations(good), [""; 0]);
-        let run = "        run: cargo run --locked -p check-house-rules\n";
-        let job = "    name: Rust\n";
-        for (from, to) in [
-            (
-                run,
-                "        run: cargo test -p strata-parse -- --ignored\n".to_owned(),
-            ),
-            (run, run.replace("rules\n", "rules -- --skip watch\n")),
-            (run, run.replace("rules\n", "rules || true\n")),
-            (
-                run,
-                format!("{run}        if: github.ref == 'refs/heads/main'\n"),
-            ),
-            (run, format!("{run}        continue-on-error: true\n")),
-            (
-                run,
-                format!("{run}        env:\n          LAKE: \"true\"\n"),
-            ),
-            (run, String::new()),
-            (job, format!("{job}    if: false\n")),
-            (job, format!("{job}    \"continue-on-error\": true\n")),
-            (
-                "jobs:\n",
-                "defaults:\n  run:\n    shell: bash {0} || true\njobs:\n".to_owned(),
-            ),
-            ("  pull_request:\n", String::new()),
-            (
-                "  pull_request:\n",
-                "  pull_request:\n    paths:\n      - crates/**\n".to_owned(),
-            ),
-        ] {
-            assert_eq!(good.matches(from).count(), 1, "{from}");
-            let bad = good.replace(from, &to);
-            assert!(!workflow_violations(&bad).is_empty(), "{from} -> {to}");
         }
     }
 
