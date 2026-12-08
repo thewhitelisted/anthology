@@ -1,4 +1,4 @@
-import StrataWriteback.Examples
+import StrataWriteback.Witnesses
 import StrataWriteback.Facts
 
 namespace StrataWriteback.Examples
@@ -155,7 +155,29 @@ theorem wrong_other_note_is_wiped_fails_leaves_others :
   decide +kernel
 
 theorem wrong_nothing_is_elsewhere_fails_about : ¬ IsAboutAnotherNote (fun _ _ _ => false) := fun h =>
-  absurd ((h 1 [] (.act ⟨2, 0⟩ .done)).2 (Or.inr (Or.inl ⟨_, _, rfl, by decide⟩))) (by decide)
+  absurd ((h (some 1) [] (.act ⟨2, 0⟩ .done)).2 (Or.inr (Or.inl ⟨_, _, rfl, by decide⟩))) (by decide)
+
+theorem wrong_a_deleted_note_keeps_its_path_fails_about :
+    ¬ IsAboutAnotherNote (fun path tickets op => path.isSome && aboutOther path tickets op) := fun h =>
+  absurd ((h none [] (.file 1 [])).2 (Or.inl ⟨1, [], rfl, by simp, by decide⟩)) (by decide)
+
+theorem wrong_any_path_fits_fails_clicked_elsewhere :
+    ¬ FitsUnlessClickedElsewhere (fun _ _ _ => true) := fun h =>
+  absurd ((h [(0, 1)] 0 4 (by decide)).1 rfl 1 (by decide)) (by decide)
+
+theorem wrong_no_ticket_no_fit_fails_clicked_elsewhere :
+    ¬ FitsUnlessClickedElsewhere (fun tickets id path => tickets.contains (id, path)) := fun h =>
+  absurd ((h [] 0 1 (by decide)).2 (by simp)) (by decide)
+
+theorem wrong_refusals_are_written_fails_tells :
+    ¬ TellsWhatWasWritten (fun v => !(v matches .aborted _)) := by
+  intro h
+  obtain ⟨w, same⟩ := (h (.refused .notOnAgenda)).1 rfl
+  cases same
+
+theorem wrong_an_unchanged_note_with_a_waiting_action_needs_a_reload :
+    ¬ SameAgenda (specStep twins (.file 2 (twins.disk.filter (fun t => t.loc.path == 2)))) twins := by
+  decide +kernel
 
 theorem wrong_any_failure_is_elsewhere_fails_leaves_this :
     ¬ LeavesThisNoteAlone (fun path tickets op =>

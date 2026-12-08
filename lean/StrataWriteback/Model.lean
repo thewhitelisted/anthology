@@ -510,6 +510,7 @@ structure Queued where
   id : Nat
   row : Row
   job : Job
+  renamed : Bool
 deriving DecidableEq, Repr
 
 structure Done where
@@ -553,27 +554,33 @@ inductive Event where
   | date (today : Date)
   | outside (file : Bytes)
   | noticed
+  | renamed (to : Nat) (left : Option Bytes := none)
+  | deleted (left : Option Bytes := none)
   | write
   | writeError
+  | readError
   | elsewhere (op : Op)
+  | countedElsewhere
 deriving Repr
 
-def aboutOther (path : Nat) (tickets : List (Nat × Nat)) (op : Op) : Bool :=
+def aboutOther (path : Option Nat) (tickets : List (Nat × Nat)) (op : Op) : Bool :=
   opWF op &&
     match op with
-    | .file f _ => f != path
+    | .file f _ => some f != path
     | .date _ => false
-    | .act loc _ => loc.path != path
-    | .resolve _ (.ok f _ _) => f != path
-    | .resolve id .fail => !tickets.contains (id, path)
+    | .act loc _ => some loc.path != path
+    | .resolve _ (.ok f _ _) => some f != path
+    | .resolve id .fail => path.all (fun own => !tickets.contains (id, own))
 
 structure Session where
+  path : Option Nat
   disk : Bytes
   held : Bytes
   agenda : State
   refreshes : Nat
   queue : List Queued
   done : List Done
+  saves : List (Nat × Bytes)
   told : List (Nat × Bool)
 
 def Session.undoable (s : Session) (id : Nat) : Option (Option Stored) :=
@@ -588,27 +595,41 @@ def Session.request (s : Session) : Job → Option Request
   | .act stored today a => some (.act stored today a)
   | .undo id => (s.done.find? (fun x => x.id == id)).map (fun x => .undo x.receipt)
 
+def ticketFor (st : State) (q : Queued) : Nat := if q.renamed then st.nextId else q.id
+
+def failAll (st : State) (path : Nat) : State :=
+  ((st.pending.filter (fun p => p.loc.path == path)).map (fun p => .resolve p.id .fail)).foldl
+    specStep st
+
+def reload (st : State) (path : Nat) (rows : List Task) : State :=
+  if st.disk.filter (fun t => t.loc.path == path) = rows then st else specStep st (.file path rows)
+
 structure QueueParts where
   run : Parser → Nat → Bytes → Request → Result := StrataWriteback.run
   keep : Parser → Nat → Queued → Result → Queued → Option Queued := StrataWriteback.keep
   giveUp : List Queued → List Op := fun gone => gone.map (fun q => .resolve q.id .fail)
+  ticketFor : State → Queued → Nat := StrataWriteback.ticketFor
 
 def finish (parts : QueueParts) (parse : Parser) (path : Nat) (s : Session) (first : Queued)
-    (rest : List Queued) (attempt : Option Result) : Session :=
-  let r := attempt.getD (stopped s.disk .notFound)
+    (rest : List Queued) (seen : Bytes) (attempt : Option Result) : Session :=
+  let r := attempt.getD (stopped seen .notFound)
   let kept := if attempt.isSome then parts.keep parse path first r else some
-  let ops := feed parse path s.held first.id r ++
-    parts.giveUp (rest.filter (fun q => (kept q).isNone))
-  { disk := r.file
+  let ticket := if r.verdict.isWritten then parts.ticketFor s.agenda first else first.id
+  let dropped := parts.giveUp (rest.filter (fun q => (kept q).isNone))
+  { s with
+    disk := r.file
     held := r.file
-    agenda := ops.foldl specStep s.agenda
+    agenda := (feed parse path s.held ticket r ++ dropped).foldl specStep
+      { s.agenda with nextId := max s.agenda.nextId (ticket + 1) }
     refreshes := if s.held = r.base then s.refreshes else s.refreshes + 1
     queue := rest.filterMap kept
     done := remember parse path first r s.done
-    told := s.told ++ ops.filterMap reported }
+    saves := if r.verdict.isWritten then s.saves ++ [(path, r.file)] else s.saves
+    told := s.told ++ (first.id, r.verdict.isWritten) :: dropped.filterMap reported }
 
-def step (parts : QueueParts) (parse : Parser) (path : Nat) (s : Session) : Event → Session
-  | .click offset a =>
+def step (parts : QueueParts) (parse : Parser) (s : Session) (e : Event) : Session :=
+  match e, s.path with
+  | .click offset a, some path =>
     let id := s.agenda.nextId
     let agenda := specStep s.agenda (.act ⟨path, offset⟩ a)
     if agenda.nextId = id then s
@@ -616,41 +637,69 @@ def step (parts : QueueParts) (parse : Parser) (path : Nat) (s : Session) : Even
       { s with
         agenda := agenda
         queue := s.queue ++ [⟨id, ⟨s.refreshes, some (lineNumber s.held offset)⟩,
-          .act (storedAt s.held offset) s.agenda.today a⟩] }
-  | .undo id =>
+          .act (storedAt s.held offset) s.agenda.today a, false⟩] }
+  | .undo id, path =>
     match s.undoable id with
     | none => s
     | some stored =>
-      { s with
-        agenda := { s.agenda with nextId := s.agenda.nextId + 1 }
-        queue := s.queue ++
-          [⟨s.agenda.nextId, ⟨s.refreshes, stored.bind (lineNow s.held)⟩, .undo id⟩] }
-  | .date today => { s with agenda := specStep s.agenda (.date today) }
-  | .outside file => { s with disk := file }
-  | .noticed =>
+      let asked := { s with agenda := { s.agenda with nextId := s.agenda.nextId + 1 } }
+      if path.isNone then { asked with told := s.told ++ [(s.agenda.nextId, false)] }
+      else
+        { asked with
+          queue := s.queue ++
+            [⟨s.agenda.nextId, ⟨s.refreshes, stored.bind (lineNow s.held)⟩, .undo id, false⟩] }
+  | .date today, _ => { s with agenda := specStep s.agenda (.date today) }
+  | .outside file, some _ => { s with disk := file }
+  | .noticed, some path =>
     { s with
       held := s.disk
       agenda := specStep s.agenda (.file path (tasksOf parse path s.disk))
       refreshes := s.refreshes + 1 }
-  | .write =>
+  | .renamed to left, some path =>
+    let failed := failAll (failAll s.agenda path) to
+    { s with
+      path := some to
+      agenda := reload (reload failed path (left.toList.flatMap (tasksOf parse path))) to
+        (tasksOf parse to s.held)
+      refreshes := s.refreshes + 1
+      queue := s.queue.map (fun q => { q with renamed := true }) }
+  | .deleted left, some path =>
+    let ops := parts.giveUp s.queue
+    { s with
+      path := none
+      agenda := reload (ops.foldl specStep s.agenda) path (left.toList.flatMap (tasksOf parse path))
+      queue := []
+      told := s.told ++ ops.filterMap reported }
+  | .write, some path =>
     match s.queue with
     | [] => s
     | q :: rest =>
-      finish parts parse path s q rest ((s.request q.job).map (parts.run parse path s.disk))
-  | .writeError =>
+      finish parts parse path s q rest s.disk ((s.request q.job).map (parts.run parse path s.disk))
+  | .writeError, some path =>
     match s.queue with
     | [] => s
     | q :: rest =>
-      finish parts parse path s q rest ((s.request q.job).map (fun _ => stopped s.disk .unsafeEdit))
-  | .elsewhere op =>
+      finish parts parse path s q rest s.disk
+        ((s.request q.job).map (fun _ => stopped s.disk .unsafeEdit))
+  | .readError, some path =>
+    match s.queue with
+    | [] => s
+    | q :: rest =>
+      { finish parts parse path s q rest s.held
+          ((s.request q.job).map (fun _ => stopped s.held .notFound)) with
+        disk := s.disk }
+  | .elsewhere op, path =>
     if aboutOther path s.agenda.tickets op then { s with agenda := specStep s.agenda op } else s
+  | .countedElsewhere, _ =>
+    { s with agenda := { s.agenda with nextId := s.agenda.nextId + 1 } }
+  | _, none => s
 
 def onlyNote (parse : Parser) (path : Nat) (file : Bytes) (today : Date) : State :=
   initState (tasksOf parse path file) today
 
-def sessionWith (next : Parser → Nat → Session → Event → Session) (parse : Parser) (path : Nat)
+def sessionWith (next : Parser → Session → Event → Session) (parse : Parser) (path : Nat)
     (file : Bytes) (start : State) (events : List Event) : Session :=
-  events.foldl (next parse path) ⟨file, file, start, 0, [], [], []⟩
+  events.foldl (next parse) ⟨some path, file, file, start, 0, [], [], [], []⟩
 
 def session : Parser → Nat → Bytes → State → List Event → Session := sessionWith (step {})
 

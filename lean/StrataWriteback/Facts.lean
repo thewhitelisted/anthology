@@ -643,36 +643,40 @@ theorem feed_leaves_other_notes_alone : LeavesOtherNotesAlone feed := by
       (fun p hp hid => own p (List.mem_filter.1 hp |>.1) hid)
     exact ⟨rest.1.trans first, rest.2⟩
 
-def IsAboutAnotherNote (about : Nat → List (Nat × Nat) → Op → Bool) : Prop :=
-  ∀ (path : Nat) (tickets : List (Nat × Nat)) (op : Op), about path tickets op = true ↔
-    (∃ f ts, op = .file f ts ∧ f ≠ path ∧ fileWF f ts = true) ∨
-    (∃ loc a, op = .act loc a ∧ loc.path ≠ path) ∨
-    (∃ id f ts e, op = .resolve id (.ok f ts e) ∧ f ≠ path ∧ fileWF f ts = true) ∨
-    ∃ id, op = .resolve id .fail ∧ (id, path) ∉ tickets
+def IsAboutAnotherNote (about : Option Nat → List (Nat × Nat) → Op → Bool) : Prop :=
+  ∀ (path : Option Nat) (tickets : List (Nat × Nat)) (op : Op), about path tickets op = true ↔
+    (∃ f ts, op = .file f ts ∧ path ≠ some f ∧ fileWF f ts = true) ∨
+    (∃ loc a, op = .act loc a ∧ path ≠ some loc.path) ∨
+    (∃ id f ts e, op = .resolve id (.ok f ts e) ∧ path ≠ some f ∧ fileWF f ts = true) ∨
+    ∃ id, op = .resolve id .fail ∧ ∀ own, path = some own → (id, own) ∉ tickets
 
 theorem aboutOther_is_about_another_note : IsAboutAnotherNote aboutOther := by
   intro path tickets op
   cases op with
   | file f ts =>
     simp only [aboutOther, opWF, Bool.and_eq_true, bne_iff_ne]
-    exact ⟨fun h => Or.inl ⟨f, ts, rfl, h.2, h.1⟩, by
+    exact ⟨fun h => Or.inl ⟨f, ts, rfl, h.2.symm, h.1⟩, by
       rintro (⟨_, _, h, x, y⟩ | ⟨_, _, h, _⟩ | ⟨_, _, _, _, h, _⟩ | ⟨_, h, _⟩) <;> cases h
-      exact ⟨y, x⟩⟩
+      exact ⟨y, x.symm⟩⟩
   | date today => simp [aboutOther]
-  | act loc a => simp [aboutOther, opWF]
+  | act loc a =>
+    simp only [aboutOther, opWF, Bool.true_and, bne_iff_ne]
+    exact ⟨fun h => Or.inr (Or.inl ⟨loc, a, rfl, h.symm⟩), by
+      rintro (⟨_, _, h, _⟩ | ⟨_, _, h, x⟩ | ⟨_, _, _, _, h, _⟩ | ⟨_, h, _⟩) <;> cases h
+      exact x.symm⟩
   | resolve id o =>
     cases o with
-    | fail => simp [aboutOther, opWF]
+    | fail => cases path <;> simp [aboutOther, opWF]
     | ok f ts e =>
       simp only [aboutOther, opWF, Bool.and_eq_true, bne_iff_ne]
-      exact ⟨fun h => Or.inr (Or.inr (Or.inl ⟨id, f, ts, e, rfl, h.2, h.1⟩)), by
+      exact ⟨fun h => Or.inr (Or.inr (Or.inl ⟨id, f, ts, e, rfl, h.2.symm, h.1⟩)), by
         rintro (⟨_, _, h, _⟩ | ⟨_, _, h, _⟩ | ⟨_, _, _, _, h, x, y⟩ | ⟨_, h, _⟩) <;> cases h
-        exact ⟨y, x⟩⟩
+        exact ⟨y, x.symm⟩⟩
 
-def LeavesThisNoteAlone (about : Nat → List (Nat × Nat) → Op → Bool) : Prop :=
+def LeavesThisNoteAlone (about : Option Nat → List (Nat × Nat) → Op → Bool) : Prop :=
   ∀ (path : Nat) (st : State) (op : Op), (st.tickets.map (·.1)).Nodup →
     (∀ p ∈ st.pending, p.loc.path = path → (p.id, path) ∈ st.tickets) →
-    about path st.tickets op = true →
+    about (some path) st.tickets op = true →
     SameFor (fun f => f == path) (specStep st op) st ∧ (specStep st op).today = st.today
 
 theorem find_ticket {tickets : List (Nat × Nat)} {k f : Nat} (once : (tickets.map (·.1)).Nodup)
@@ -691,28 +695,60 @@ theorem find_ticket {tickets : List (Nat × Nat)} {k f : Nat} (once : (tickets.m
 
 theorem aboutOther_leaves_this_note_alone : LeavesThisNoteAlone aboutOther := by
   intro path st op once tickets about
-  rcases (aboutOther_is_about_another_note path st.tickets op).1 about with
+  rcases (aboutOther_is_about_another_note (some path) st.tickets op).1 about with
     ⟨f, ts, rfl, other, wf⟩ | ⟨loc, a, rfl, other⟩ | ⟨id, f, ts, e, rfl, other, wf⟩ | ⟨id, rfl, none⟩
   · simp only [fileWF, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at wf
-    exact ⟨file_leaves _ _ _ _ (by simpa using other) wf.1, rfl⟩
-  · simp only [specStep]
+    exact ⟨file_leaves _ _ _ _ (by simpa using fun same => other (by rw [same])) wf.1, rfl⟩
+  · have apart : loc.path ≠ path := fun same => other (by rw [same])
+    simp only [specStep]
     split
-    · exact ⟨⟨rfl, by simp [List.filter_append, other]⟩, rfl⟩
+    · exact ⟨⟨rfl, by simp [List.filter_append, apart]⟩, rfl⟩
     · exact ⟨SameFor.refl _ _, rfl⟩
-  · simp only [fileWF, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at wf
-    refine ⟨ok_leaves _ _ _ _ _ _ (by simpa using other) wf.1 (fun fits p hp hid => ?_), ?_⟩
+  · have apart : f ≠ path := fun same => other (by rw [same])
+    simp only [fileWF, Bool.and_eq_true, List.all_eq_true, beq_iff_eq] at wf
+    refine ⟨ok_leaves _ _ _ _ _ _ (by simpa using apart) wf.1 (fun fits p hp hid => ?_), ?_⟩
     · rw [beq_eq_false_iff_ne]
       intro own
       have found := find_ticket once (tickets p hp own)
       rw [hid] at found
       simp only [ticketPathOk, found, beq_iff_eq] at fits
-      exact other fits.symm
+      exact apart fits.symm
     · simp only [specStep]
       split <;> rfl
   · refine ⟨fail_leaves _ _ _ (fun p hp hid => ?_), rfl⟩
     rw [beq_eq_false_iff_ne]
     intro own
-    exact none (hid ▸ tickets p hp own)
+    exact none path rfl (hid ▸ tickets p hp own)
+
+def FitsUnlessClickedElsewhere (fits : List (Nat × Nat) → Nat → Nat → Bool) : Prop :=
+  ∀ (tickets : List (Nat × Nat)) (id path : Nat), (tickets.map (·.1)).Nodup →
+    (fits tickets id path = true ↔ ∀ clicked, (id, clicked) ∈ tickets → clicked = path)
+
+theorem ticket_fits_unless_clicked_elsewhere : FitsUnlessClickedElsewhere ticketPathOk := by
+  intro tickets id path once
+  constructor
+  · intro fits clicked h
+    simpa [ticketPathOk, find_ticket once h] using fits
+  · intro only
+    unfold ticketPathOk
+    split
+    · rfl
+    · rename_i k clicked found
+      have same : k = id := by simpa using List.find?_some found
+      simpa using only clicked (same ▸ List.mem_of_find?_eq_some found)
+
+def TellsWhatWasWritten (wrote : Verdict → Bool) : Prop :=
+  ∀ verdict : Verdict, wrote verdict = true ↔ ∃ w, verdict = .written w
+
+theorem tells_what_was_written : TellsWhatWasWritten Verdict.isWritten := by
+  intro verdict
+  cases verdict <;> simp [Verdict.isWritten]
+
+theorem a_new_ticket_fits_every_path (st : State) (path : Nat)
+    (given : ∀ t ∈ st.tickets, t.1 < st.nextId) : ticketPathOk st.tickets st.nextId path = true := by
+  have none : st.tickets.find? (fun t => t.1 == st.nextId) = none :=
+    List.find?_eq_none.2 (fun t ht => by have := given t ht; simp; omega)
+  simp [ticketPathOk, none]
 
 def TokensMeanWhatTheySay (means : Bytes → Token → Option Meaning) : Prop :=
   ∀ (text : Bytes) (t : Token),
@@ -1359,140 +1395,613 @@ theorem SameFor.rows {notes : Nat → Bool} {a b : State} (h : SameFor notes a b
   have own := (List.mem_filter.1 hx).2
   rw [replayAt_filter notes a.pending _ own, replayAt_filter notes b.pending _ own, h.2]
 
-theorem same_agenda_looks_the_same (path : Nat) (a b : State) (h : SameAgenda path a b)
+theorem SameAgenda.every {a b : State} (h : SameAgenda a b) (note : Nat) :
+    SameFor (fun f => f == note) a b := by
+  by_cases at_ : note ∈ notesIn a ++ notesIn b
+  · exact h.1 note at_
+  · simp only [notesIn, List.mem_append, List.mem_map, not_or, not_exists, not_and] at at_
+    have none {α : Type} (l : List α) (f : α → Nat) (no : ∀ x ∈ l, ¬ f x = note) :
+        l.filter (fun x => f x == note) = [] :=
+      List.filter_eq_nil_iff.2 (fun x hx => by simpa using no x hx)
+    exact ⟨(none _ _ at_.1.1).trans (none _ _ at_.2.1).symm,
+      (none _ _ at_.1.2).trans (none _ _ at_.2.2).symm⟩
+
+theorem perm_of_same_notes {α β : Type} (key : α → Nat) (f g : α → β) (n : Nat) : ∀ l m : List α,
+    l.length ≤ n → (∀ k, (l.filter (fun x => key x == k)).map f = (m.filter (fun x => key x == k)).map g) →
+    List.Perm (l.map f) (m.map g) := by
+  induction n with
+  | zero =>
+    intro l m len same
+    cases List.length_eq_zero_iff.1 (Nat.le_zero.1 len)
+    cases m with
+    | nil => exact List.Perm.refl _
+    | cons x m => have := same (key x); simp at this
+  | succ n ih =>
+    intro l m len same
+    cases l with
+    | nil =>
+      cases m with
+      | nil => exact List.Perm.refl _
+      | cons x m => have := same (key x); simp at this
+    | cons a l =>
+      have parts : ∀ (l : List α) (f : α → β), List.Perm (l.map f)
+          ((l.filter (fun x => key x == key a)).map f ++ (l.filter (fun x => !(key x == key a))).map f) := by
+        intro l f
+        rw [← List.map_append]
+        exact (List.filter_append_perm (fun x => key x == key a) l).symm.map f
+      refine (parts (a :: l) f).trans (List.Perm.trans ?_ (parts m g).symm)
+      rw [same (key a)]
+      refine List.Perm.append_left _ (ih _ _ ?_ (fun k => ?_))
+      · have : ((a :: l).filter (fun x => !(key x == key a))) = l.filter (fun x => !(key x == key a)) := by
+          simp
+        rw [this]
+        exact Nat.le_trans (List.length_filter_le _ _) (Nat.le_of_succ_le_succ len)
+      · by_cases hk : k = key a
+        · have none : ∀ l : List α, (l.filter (fun x => !(key x == key a))).filter (fun x => key x == k) = [] :=
+            fun l => List.filter_eq_nil_iff.2 (fun x hx => by
+              have := (List.mem_filter.1 hx).2
+              simp only [hk]
+              simpa using this)
+          rw [none, none]
+          rfl
+        · have keep : ∀ l : List α, (l.filter (fun x => !(key x == key a))).filter (fun x => key x == k) =
+              l.filter (fun x => key x == k) := fun l =>
+            filter_filter_absorb _ _ _ (fun x _ hx => by
+              have : key x = k := by simpa using hx
+              simp [this, hk])
+          rw [keep, keep]
+          exact same k
+
+theorem same_agenda_looks_the_same (a b : State) (h : SameAgenda a b)
     (once : nodupLocs a.display = true) : agenda a.display a.today = agenda b.display b.today := by
-  obtain ⟨own, others, rest⟩ := h
-  have parts : ∀ s : State, List.Perm s.display
-      ((s.disk.filter (fun t => t.loc.path == path)).map (fun x => replayAt s.pending x.loc x) ++
-        (s.disk.filter (fun t => t.loc.path != path)).map (fun x => replayAt s.pending x.loc x)) := by
-    intro s
-    unfold State.display
-    rw [← List.map_append]
-    exact ((List.filter_append_perm (fun t => t.loc.path == path) s.disk).symm).map _
-  have perm : List.Perm a.display b.display := by
-    refine (parts a).trans ?_
-    rw [own.rows, others.rows]
-    exact (parts b).symm
-  rw [agenda_perm_invariant_proof _ _ _ once perm, (Prod.mk.inj rest).1]
+  have perm : List.Perm a.display b.display :=
+    perm_of_same_notes (·.loc.path) _ _ _ a.disk b.disk (Nat.le_refl _) (fun k => (h.every k).rows)
+  rw [agenda_perm_invariant_proof _ _ _ once perm, (Prod.mk.inj h.2).1]
+
+theorem an_unchanged_note_needs_no_reload (st : State) (path : Nat)
+    (none : ∀ p ∈ st.pending, p.loc.path ≠ path) :
+    SameAgenda (specStep st (.file path (st.disk.filter (fun t => t.loc.path == path)))) st := by
+  refine ⟨fun note _ => ?_, rfl⟩
+  have pending : st.pending.filter (fun p => p.loc.path != path) = st.pending :=
+    List.filter_eq_self.2 (fun p hp => by simpa using none p hp)
+  refine ⟨?_, by simp only [specStep, State.applyFile, pending]⟩
+  simp only [specStep, State.applyFile, List.filter_append, List.filter_filter]
+  by_cases same : note = path
+  · subst same
+    have gone : st.disk.filter (fun t => t.loc.path == note && t.loc.path != note) = [] :=
+      List.filter_eq_nil_iff.2 (fun t _ => by simp)
+    simp [gone]
+  · have gone : st.disk.filter (fun t => t.loc.path == note && t.loc.path == path) = [] :=
+      List.filter_eq_nil_iff.2 (fun t _ => by simp; intro h; rw [h]; exact same)
+    have kept : st.disk.filter (fun t => t.loc.path == note && t.loc.path != path) =
+        st.disk.filter (fun t => t.loc.path == note) :=
+      List.filter_congr (fun t _ => by
+        by_cases h : t.loc.path = note
+        · simp [h, same]
+        · simp [h])
+    rw [gone, kept, List.append_nil]
 
 theorem onlyNote_starts (parse : Parser) (path : Nat) (file : Bytes) (today : Date) :
     StartsFrom parse path file (onlyNote parse path file today) := by
   refine ⟨List.filter_eq_self.2 (fun t ht => ?_), by simp [onlyNote, initState],
-    by simp [onlyNote, initState]⟩
+    by simp [onlyNote, initState], by simp [onlyNote, initState]⟩
   simpa using tasksOf_path parse path file t ht
 
-def History.leaves (path : Nat) (start : State) (h : History) : Prop :=
-  h.others.disk = start.disk.filter (fun t => t.loc.path != path) ∧
-    h.others.pending = start.pending ∧
-    h.others.tickets.filter (fun t => t.2 != path) = start.tickets.filter (fun t => t.2 != path)
+theorem look_keeps (h : History) : h.look.others = h.others ∧ h.look.path = h.path ∧
+    h.look.asked = h.asked ∧ h.look.results = h.results := by
+  unfold History.look
+  split <;> exact ⟨rfl, rfl, rfl, rfl⟩
 
-theorem ask_leaves {path : Nat} {start : State} {h : History} (want : Want) (line : Option Nat)
-    (same : h.leaves path start) : (h.ask path want line).leaves path start := by
+theorem writesFor_keeps (parse : Parser) (path : Nat) (h : History) (q : Asked) (now : Bytes)
+    (receipt : Receipt) : let next := h.writesFor parse path q now receipt
+    next.path = h.path ∧ next.others.disk = h.others.disk ∧ next.others.pending = h.others.pending ∧
+      next.others.tickets = h.others.tickets := by
+  simp only [History.writesFor]
+  split <;> exact ⟨rfl, rfl, rfl, rfl⟩
+
+def Event.isTurn : Event → Bool
+  | .write => true
+  | .writeError => true
+  | .readError => true
+  | _ => false
+
+theorem next_turn_keeps (parse : Parser) (h : History) (e : Event) (turn : e.isTurn = true) :
+    let next := h.next parse e
+    next.path = h.path ∧ next.others.disk = h.others.disk ∧ next.others.pending = h.others.pending ∧
+      next.others.tickets = h.others.tickets := by
+  obtain ⟨others, path, _, _⟩ := look_keeps h
+  have same : h.look.path = h.path ∧ h.look.others.disk = h.others.disk ∧
+      h.look.others.pending = h.others.pending ∧ h.look.others.tickets = h.others.tickets := by
+    rw [others]; exact ⟨path, rfl, rfl, rfl⟩
+  cases hp : h.path with
+  | none =>
+    cases e <;> simp only [Event.isTurn, Bool.false_eq_true] at turn <;> simp only [History.next, hp] <;>
+      exact ⟨trivial, trivial, trivial, trivial⟩
+  | some own =>
+    rw [hp] at same
+    cases e <;> simp only [Event.isTurn, Bool.false_eq_true] at turn <;> simp only [History.next, hp] <;>
+      split <;> first | exact ⟨hp, rfl, rfl, rfl⟩ | skip
+    · split
+      · obtain ⟨a, b, c, d⟩ := writesFor_keeps parse own h.look ‹_› ‹_› ‹_›
+        exact ⟨a.trans same.1, b.trans same.2.1, c.trans same.2.2.1, d.trans same.2.2.2⟩
+      · exact same
+    · exact same
+
+def placesOf (path : Nat) (events : List Event) : List Nat :=
+  path :: events.filterMap (fun e => match e with
+    | .renamed to _ => some to
+    | _ => none)
+
+def History.leaves (places : List Nat) (start : State) (h : History) : Prop :=
+  (∀ own ∈ h.path, own ∈ places) ∧ SameFor (fun f => !places.contains f) h.others start ∧
+    h.others.tickets.filter (fun t => !places.contains t.2) =
+      start.tickets.filter (fun t => !places.contains t.2)
+
+theorem leftAt_path (parse : Parser) (path : Nat) (left : Option Bytes) :
+    ∀ t ∈ left.toList.flatMap (tasksOf parse path), t.loc.path = path := by
+  intro t ht
+  obtain ⟨file, _, h⟩ := List.mem_flatMap.1 ht
+  exact tasksOf_path parse path file t h
+
+theorem left_leaves {places : List Nat} {path : Nat} (here : path ∈ places) (parse : Parser)
+    (left : Option Bytes) :
+    (left.toList.flatMap (tasksOf parse path)).filter (fun t => !places.contains t.loc.path) = [] :=
+  List.filter_eq_nil_iff.2 (fun t ht => by simp [leftAt_path parse path left t ht, here])
+
+theorem ask_leaves {places : List Nat} {start : State} {h : History} (want : Want) (line : Option Nat)
+    (same : h.leaves places start) : (h.ask want line).leaves places start := by
   refine ⟨same.1, same.2.1, ?_⟩
-  cases want <;> simp [History.ask, List.filter_append, same.2.2]
+  simp only [History.ask, List.filter_append, same.2.2]
+  split
+  · cases hp : h.path with
+    | none => simp
+    | some own => simpa using same.1 own hp
+  · simp
 
-theorem next_leaves {path : Nat} {start : State} {h : History} (parse : Parser) (e : Event)
-    (own : ∀ op, e ≠ .elsewhere op) (same : h.leaves path start) :
-    (h.next parse path e).leaves path start := by
+theorem next_leaves {places : List Nat} {start : State} {h : History} (parse : Parser) (e : Event)
+    (own : ∀ op, e ≠ .elsewhere op) (goes : ∀ to left, e = .renamed to left → to ∈ places)
+    (same : h.leaves places start) : (h.next parse e).leaves places start := by
+  have turn : e.isTurn = true → (h.next parse e).leaves places start := by
+    intro turn
+    obtain ⟨a, b, c, d⟩ := next_turn_keeps parse h e turn
+    exact ⟨by rw [a]; exact same.1, ⟨by rw [b]; exact same.2.1.1, by rw [c]; exact same.2.1.2⟩,
+      by rw [d]; exact same.2.2⟩
   cases e with
   | elsewhere op => exact absurd rfl (own op)
-  | click offset a =>
-    simp only [History.next]
-    split
-    · exact ask_leaves _ _ same
-    · exact same
+  | write => exact turn rfl
+  | writeError => exact turn rfl
+  | readError => exact turn rfl
   | undo id =>
     simp only [History.next]
     split
-    · exact ask_leaves _ _ same
     · exact same
-  | _ => simp only [History.next]; first | exact same | (split <;> exact same)
+    · rename_i q _
+      split <;> exact ask_leaves (.undo id) (h.whereIs parse q h.shown) same
+  | date today => exact same
+  | countedElsewhere => exact same
+  | click offset a =>
+    cases hp : h.path with
+    | none => simpa only [History.next, hp] using same
+    | some path =>
+      simp only [History.next, hp]
+      split
+      · exact ask_leaves _ _ same
+      · exact same
+  | outside file =>
+    cases hp : h.path <;> simp only [History.next, hp]
+    · exact same
+    · exact ⟨by rw [← hp]; exact same.1, same.2⟩
+  | noticed =>
+    cases hp : h.path <;> simp only [History.next, hp] <;> exact same
+  | deleted left =>
+    cases hp : h.path with
+    | none => simpa only [History.next, hp] using same
+    | some path =>
+      simp only [History.next, hp]
+      refine ⟨by simp, ⟨?_, same.2.1.2⟩, same.2.2⟩
+      rw [List.filter_append, left_leaves (same.1 path hp), List.append_nil]
+      exact same.2.1.1
+  | renamed to left =>
+    cases hp : h.path with
+    | none => simpa only [History.next, hp] using same
+    | some path =>
+      simp only [History.next, hp]
+      have here := goes to left rfl
+      refine ⟨by simpa using here, ⟨?_, ?_⟩, same.2.2⟩
+      · refine Eq.trans (filter_filter_absorb _ _ _ (fun x _ hx => ?_)) (Eq.trans ?_ same.2.1.1)
+        rotate_left
+        · rw [List.filter_append, left_leaves (same.1 path hp), List.append_nil]
+        rw [bne_iff_ne]
+        rintro rfl
+        simp [here] at hx
+      · refine Eq.trans (filter_filter_absorb _ _ _ (fun x _ hx => ?_)) same.2.1.2
+        rw [bne_iff_ne]
+        rintro rfl
+        simp [here] at hx
 
 theorem history_leaves (parse : Parser) (path : Nat) (file : Bytes) (start : State)
     (events : List Event) (own : ∀ op, .elsewhere op ∉ events) :
-    (history parse path file start events).leaves path start := by
-  have all : ∀ (events : List Event) (h : History), (∀ op, .elsewhere op ∉ events) →
-      h.leaves path start → (events.foldl (History.next parse path) h).leaves path start := by
-    intro events
+    (history parse path file start events).leaves (placesOf path events) start := by
+  have all : ∀ (places : List Nat) (events : List Event) (h : History), (∀ op, .elsewhere op ∉ events) →
+      (∀ to left, .renamed to left ∈ events → to ∈ places) → h.leaves places start →
+      (events.foldl (History.next parse) h).leaves places start := by
+    intro places events
     induction events with
-    | nil => exact fun _ _ same => same
+    | nil => exact fun _ _ _ same => same
     | cons e events ih =>
-      intro h own same
-      refine ih _ (fun op hop => own op (List.mem_cons_of_mem _ hop)) (next_leaves parse e ?_ same)
-      rintro op rfl
-      exact own op List.mem_cons_self
-  exact all events _ own ⟨rfl, rfl, rfl⟩
+      intro h own goes same
+      refine ih _ (fun op hop => own op (List.mem_cons_of_mem _ hop))
+        (fun to left hto => goes to left (List.mem_cons_of_mem _ hto)) (next_leaves parse e ?_ ?_ same)
+      · rintro op rfl
+        exact own op List.mem_cons_self
+      · rintro to left rfl
+        exact goes to left List.mem_cons_self
+  refine all _ events _ own (fun to left hto => ?_) ⟨by simp [placesOf], ⟨?_, rfl⟩, rfl⟩
+  · exact List.mem_cons_of_mem _ (List.mem_filterMap.2 ⟨_, hto, rfl⟩)
+  · refine filter_filter_absorb _ _ _ (fun x _ hx => ?_)
+    rw [bne_iff_ne]
+    rintro same
+    simp [same, placesOf] at hx
 
-theorem agenda_rows (parse : Parser) (path : Nat) (h : History) :
-    ∃ rows waiting, (h.agenda parse path).disk = h.others.disk ++ rows ∧
-      (h.agenda parse path).pending = h.others.pending ++ waiting ∧
-      (∀ t ∈ rows, t.loc.path = path) ∧ ∀ p ∈ waiting, p.loc.path = path := by
-  refine ⟨_, _, rfl, rfl, tasksOf_path parse path h.shown, fun p hp => ?_⟩
-  obtain ⟨q, _, hq⟩ := List.mem_filterMap.1 hp
-  split at hq
-  · obtain ⟨t, ht, rfl⟩ := Option.map_eq_some_iff.1 hq
-    obtain ⟨n, _, hf⟩ := Option.bind_eq_some_iff.1 ht
-    exact tasksOf_path parse path h.shown t (List.mem_of_find?_eq_some hf)
-  · cases hq
+theorem agenda_rows (parse : Parser) (h : History) :
+    ∃ rows waiting, (h.agenda parse).disk = h.others.disk ++ rows ∧
+      (h.agenda parse).pending = h.others.pending ++ waiting ∧
+      (∀ t ∈ rows, h.path = some t.loc.path) ∧ ∀ p ∈ waiting, h.path = some p.loc.path := by
+  cases path : h.path with
+  | none =>
+    simp only [History.agenda, path]
+    exact ⟨[], [], by simp, by simp, by simp, by simp⟩
+  | some own =>
+    simp only [History.agenda, path]
+    refine ⟨_, _, rfl, rfl, fun t ht => by rw [tasksOf_path parse own h.shown t ht], fun p hp => ?_⟩
+    obtain ⟨q, _, hq⟩ := List.mem_filterMap.1 hp
+    split at hq
+    · obtain ⟨t, ht, rfl⟩ := Option.map_eq_some_iff.1 hq
+      obtain ⟨n, _, hf⟩ := Option.bind_eq_some_iff.1 ht
+      rw [tasksOf_path parse own h.shown t (List.mem_of_find?_eq_some hf)]
+    · cases hq
 
 theorem other_notes_stay_untouched (go : SessionFn) (shows : ShowsTheFileAndWhatWaits go)
     (parse : Parser) (path : Nat) (file : Bytes) (start : State) (events : List Event)
     (starts : StartsFrom parse path file start) (own : ∀ op, .elsewhere op ∉ events) :
     let after := (go parse path file start events).agenda
-    SameFor (fun f => f != path) after start ∧
-      after.tickets.filter (fun t => t.2 != path) = start.tickets.filter (fun t => t.2 != path) := by
-  obtain ⟨_, others, rest⟩ := shows parse path file start events starts
-  obtain ⟨disk, pending, tickets⟩ := history_leaves parse path file start events own
+    let places := placesOf path events
+    (∀ note, note ∉ places → SameFor (fun f => f == note) after start) ∧
+      after.tickets.filter (fun t => !places.contains t.2) =
+        start.tickets.filter (fun t => !places.contains t.2) := by
+  have every := (shows parse path file start events starts).every
+  have rest := (shows parse path file start events starts).2
+  obtain ⟨here, same, tickets⟩ := history_leaves parse path file start events own
   obtain ⟨rows, waiting, hd, hp, rowsOwn, waitingOwn⟩ :=
-    agenda_rows parse path (history parse path file start events)
-  have noRows : rows.filter (fun t => t.loc.path != path) = [] :=
-    List.filter_eq_nil_iff.2 (fun t ht => by simp [rowsOwn t ht])
-  have noWaiting : waiting.filter (fun p => p.loc.path != path) = [] :=
-    List.filter_eq_nil_iff.2 (fun p hp => by simp [waitingOwn p hp])
+    agenda_rows parse (history parse path file start events)
+  generalize history parse path file start events = h at *
+  generalize placesOf path events = places at *
   simp only [Prod.mk.injEq] at rest
-  refine ⟨⟨others.1.trans ?_, others.2.trans ?_⟩, ?_⟩
-  · rw [hd, disk, List.filter_append, noRows, List.append_nil, List.filter_filter]
-    simp
-  · rw [hp, pending, List.filter_append, noWaiting, List.append_nil]
-  · rw [rest.2.1]
-    exact tickets
+  refine ⟨fun note away => ?_, by rw [rest.2.1, ← tickets]; congr 1; simp only [History.agenda]; split <;> rfl⟩
+  have noRows : rows.filter (fun t => t.loc.path == note) = [] :=
+    List.filter_eq_nil_iff.2 (fun t ht at_ => away (beq_iff_eq.1 at_ ▸ here _ (rowsOwn t ht)))
+  have noWaiting : waiting.filter (fun p => p.loc.path == note) = [] :=
+    List.filter_eq_nil_iff.2 (fun p hp at_ => away (beq_iff_eq.1 at_ ▸ here _ (waitingOwn p hp)))
+  have narrow {α : Type} (l m : List α) (f : α → Nat)
+      (eq : l.filter (fun x => !places.contains (f x)) = m.filter (fun x => !places.contains (f x))) :
+      l.filter (fun x => f x == note) = m.filter (fun x => f x == note) := by
+    have inside : ∀ l : List α, (l.filter (fun x => !places.contains (f x))).filter (fun x => f x == note) =
+        l.filter (fun x => f x == note) := fun l =>
+      filter_filter_absorb _ _ _ (fun x _ hx => by simpa [beq_iff_eq.1 hx] using away)
+    rw [← inside l, eq, inside m]
+  refine ⟨(every note).1.trans ?_, (every note).2.trans ?_⟩
+  · rw [hd, List.filter_append, noRows, List.append_nil]
+    exact narrow _ _ (fun t : Task => t.loc.path) same.1
+  · rw [hp, List.filter_append, noWaiting, List.append_nil]
+    exact narrow _ _ (fun p : Pending => p.loc.path) same.2
+
+def Event.alone : Event → Bool
+  | .elsewhere _ => false
+  | .renamed _ left => left.isNone
+  | .deleted left => left.isNone
+  | _ => true
+
+theorem next_adds_no_other_note (parse : Parser) (h : History) (e : Event) (own : e.alone = true)
+    (none : h.others.disk = [] ∧ h.others.pending = []) :
+    (h.next parse e).others.disk = [] ∧ (h.next parse e).others.pending = [] := by
+  have turn : e.isTurn = true →
+      (h.next parse e).others.disk = [] ∧ (h.next parse e).others.pending = [] := by
+    intro turn
+    obtain ⟨_, b, c, _⟩ := next_turn_keeps parse h e turn
+    exact ⟨b.trans none.1, c.trans none.2⟩
+  cases e with
+  | elsewhere op => cases own
+  | write => exact turn rfl
+  | writeError => exact turn rfl
+  | readError => exact turn rfl
+  | undo id =>
+    simp only [History.next]
+    split
+    · exact none
+    · split <;> exact none
+  | date today => exact none
+  | countedElsewhere => exact none
+  | click offset a =>
+    cases hp : h.path <;> simp only [History.next, hp]
+    · exact none
+    · split <;> exact none
+  | outside file => cases hp : h.path <;> simp only [History.next, hp] <;> exact none
+  | noticed => cases hp : h.path <;> simp only [History.next, hp] <;> exact none
+  | deleted left =>
+    cases left with
+    | some file => cases own
+    | none =>
+      cases hp : h.path <;> simp only [History.next, hp]
+      · exact none
+      · simpa using none
+  | renamed to left =>
+    cases left with
+    | some file => cases own
+    | none =>
+      cases hp : h.path <;> simp only [History.next, hp]
+      · exact none
+      · simp [none.1, none.2]
 
 theorem one_note_is_the_simple_case (go : SessionFn) (shows : ShowsTheFileAndWhatWaits go)
     (parse : Parser) (path : Nat) (file : Bytes) (today : Date) (events : List Event)
-    (alone : ∀ op, .elsewhere op ∉ events) :
+    (alone : ∀ e ∈ events, e.alone = true) :
     (go parse path file (onlyNote parse path file today) events).agenda =
-      (history parse path file (onlyNote parse path file today) events).agenda parse path := by
-  obtain ⟨own, others, rest⟩ := shows parse path file _ events (onlyNote_starts parse path file today)
-  obtain ⟨disk, pending, _⟩ := history_leaves parse path file (onlyNote parse path file today) events alone
-  have disk : (history parse path file (onlyNote parse path file today) events).others.disk = [] := by
-    rw [disk, List.filter_eq_nil_iff]
-    intro t ht
-    simpa using tasksOf_path parse path file t ht
+      (history parse path file (onlyNote parse path file today) events).agenda parse := by
+  have every := (shows parse path file _ events (onlyNote_starts parse path file today)).every
+  have rest := (shows parse path file _ events (onlyNote_starts parse path file today)).2
+  have all : ∀ (events : List Event) (h : History), (∀ e ∈ events, e.alone = true) →
+      h.others.disk = [] ∧ h.others.pending = [] →
+      (events.foldl (History.next parse) h).others.disk = [] ∧
+        (events.foldl (History.next parse) h).others.pending = [] := by
+    intro events
+    induction events with
+    | nil => exact fun _ _ none => none
+    | cons e events ih =>
+      exact fun h alone none => ih _ (fun x hx => alone x (List.mem_cons_of_mem _ hx))
+        (next_adds_no_other_note parse h e (alone e List.mem_cons_self) none)
+  have empty := all events ⟨some path, file, file,
+      { onlyNote parse path file today with
+        disk := (onlyNote parse path file today).disk.filter (fun t => t.loc.path != path) },
+      0, 0, [], [], []⟩
+    alone ⟨List.filter_eq_nil_iff.2 (fun t ht => by simpa using tasksOf_path parse path file t ht), rfl⟩
+  change (history parse path file (onlyNote parse path file today) events).others.disk = [] ∧
+    (history parse path file (onlyNote parse path file today) events).others.pending = [] at empty
   generalize history parse path file (onlyNote parse path file today) events = h at *
   generalize (go parse path file (onlyNote parse path file today) events).agenda = a at *
-  obtain ⟨rowsHere, waitingHere, hd, hp, rowsOwn, waitingOwn⟩ := agenda_rows parse path h
-  have rows : ∀ t ∈ (h.agenda parse path).disk, t.loc.path = path := by
-    rw [hd, disk]; exact rowsOwn
-  have waiting : ∀ p ∈ (h.agenda parse path).pending, p.loc.path = path := by
-    rw [hp, pending]; exact waitingOwn
-  have both : ∀ {α : Type} (l m : List α) (f : α → Nat), (∀ x ∈ m, f x = path) →
-      l.filter (fun x => f x == path) = m.filter (fun x => f x == path) →
-      l.filter (fun x => f x != path) = m.filter (fun x => f x != path) → l = m := by
-    intro α l m f all mine theirs
-    have m0 : m.filter (fun x => f x != path) = [] :=
-      List.filter_eq_nil_iff.2 (fun x hx => by simp [all x hx])
-    have m1 : m.filter (fun x => f x == path) = m :=
-      List.filter_eq_self.2 (fun x hx => by simp [all x hx])
-    rw [m0, List.filter_eq_nil_iff] at theirs
-    have l1 : l.filter (fun x => f x == path) = l :=
-      List.filter_eq_self.2 (fun x hx => by simpa using theirs x hx)
-    rwa [m1, l1] at mine
-  have hd := both a.disk (h.agenda parse path).disk (·.loc.path) rows own.1 others.1
-  have hp := both a.pending (h.agenda parse path).pending (·.loc.path) waiting own.2 others.2
+  obtain ⟨rowsHere, waitingHere, hd, hp, rowsOwn, waitingOwn⟩ := agenda_rows parse h
+  have both : ∀ {α : Type} (l m : List α) (f : α → Nat), (∀ x ∈ m, h.path = some (f x)) →
+      (∀ note, l.filter (fun x => f x == note) = m.filter (fun x => f x == note)) → l = m := by
+    intro α l m f all same
+    have inM : ∀ x ∈ l, x ∈ m := fun x hx =>
+      (List.mem_filter.1 (same (f x) ▸ List.mem_filter.2 ⟨hx, by simp⟩)).1
+    cases at_ : h.path with
+    | none =>
+      have no : ∀ x, x ∉ m := fun x hx => by have := all x hx; rw [at_] at this; cases this
+      rw [List.eq_nil_iff_forall_not_mem.2 (fun x hx => no x (inM x hx)),
+        List.eq_nil_iff_forall_not_mem.2 no]
+    | some note =>
+      have on : ∀ x ∈ m, (f x == note) = true := fun x hx => by
+        have := all x hx
+        rw [at_] at this
+        simpa using (Option.some.inj this).symm
+      rw [← List.filter_eq_self.2 (fun x hx => on x (inM x hx)), same note, List.filter_eq_self.2 on]
+  have hd := both a.disk (h.agenda parse).disk (·.loc.path) (by rw [hd, empty.1]; exact rowsOwn)
+    (fun note => (every note).1)
+  have hp := both a.pending (h.agenda parse).pending (·.loc.path)
+    (by rw [hp, empty.2]; exact waitingOwn) (fun note => (every note).2)
   cases a
   simp only [Prod.mk.injEq] at rest
   simp only at hd hp
   rw [hd, hp, rest.1, rest.2.1, rest.2.2]
+
+def History.inOrder (h : History) : Prop :=
+  (h.asked.map (·.id)).Nodup ∧ (∀ q ∈ h.asked, q.id < h.others.nextId) ∧ (h.results.map (·.1)).Nodup ∧
+    ∀ x ∈ h.results, x.1 ∈ h.asked.map (·.id)
+
+theorem waiting_sublist (h : History) : (h.waiting.map (·.id)).Sublist (h.asked.map (·.id)) :=
+  List.filter_sublist.map _
+
+theorem answer_inOrder {h : History} (good : h.inOrder) {some_ : List Asked}
+    (wait : some_.Sublist h.waiting) (receipt : Option Receipt) : (h.answer some_ receipt).inOrder := by
+  obtain ⟨once, given, told, known⟩ := good
+  have ids : ((some_.map (fun q => (q.id, receipt))).map (·.1)) = some_.map (·.id) := by
+    simp [Function.comp_def]
+  refine ⟨once, given, ?_, ?_⟩
+  · simp only [History.answer, List.map_append, ids]
+    refine List.nodup_append.2 ⟨told, ((wait.map _).trans (waiting_sublist h)).nodup once, ?_⟩
+    rintro a ha b hb rfl
+    obtain ⟨q, hq, rfl⟩ := List.mem_map.1 hb
+    obtain ⟨x, hx, same⟩ := List.mem_map.1 ha
+    have := List.all_eq_true.1 (List.mem_filter.1 (wait.subset hq)).2 x hx
+    simp [same] at this
+  · intro x hx
+    rcases List.mem_append.1 hx with hx | hx
+    · exact known x hx
+    · obtain ⟨q, hq, rfl⟩ := List.mem_map.1 hx
+      exact ((wait.map _).trans (waiting_sublist h)).subset (List.mem_map.2 ⟨q, hq, rfl⟩)
+
+theorem ask_inOrder {h : History} (good : h.inOrder) (want : Want) (line : Option Nat) :
+    (h.ask want line).inOrder := by
+  obtain ⟨once, given, told, known⟩ := good
+  refine ⟨?_, ?_, told, ?_⟩
+  · simp only [History.ask, List.map_append, List.map_cons, List.map_nil]
+    refine List.nodup_append.2 ⟨once, by simp, ?_⟩
+    rintro a ha b hb rfl
+    obtain ⟨q, hq, rfl⟩ := List.mem_map.1 ha
+    have := given q hq
+    simp only [List.mem_singleton] at hb
+    omega
+  · intro q hq
+    simp only [History.ask, List.mem_append, List.mem_singleton] at hq ⊢
+    rcases hq with hq | rfl
+    · have := given q hq; omega
+    · simp
+  · intro x hx
+    simp only [History.ask, List.map_append, List.mem_append]
+    exact Or.inl (known x hx)
+
+theorem inOrder_of_same {h g : History} (good : h.inOrder) (asked : g.asked = h.asked)
+    (results : g.results = h.results) (next : h.others.nextId ≤ g.others.nextId) : g.inOrder := by
+  obtain ⟨once, given, told, known⟩ := good
+  exact ⟨by rw [asked]; exact once, fun q hq => by have := given q (asked ▸ hq); omega,
+    by rw [results]; exact told, fun x hx => by rw [asked]; exact known x (results ▸ hx)⟩
+
+theorem specStep_counts (st : State) (op : Op) : st.nextId ≤ (specStep st op).nextId := by
+  cases op with
+  | file f ts => exact Nat.le_refl _
+  | date today => exact Nat.le_refl _
+  | act loc a => simp only [specStep]; split <;> simp
+  | resolve id o =>
+    cases o with
+    | fail => exact Nat.le_refl _
+    | ok f ts e => simp only [specStep]; split <;> exact Nat.le_refl _
+
+theorem first_waits {h : History} {q : Asked} {rest : List Asked} (wait : h.waiting = q :: rest) :
+    [q].Sublist h.waiting := by
+  rw [wait]
+  exact List.singleton_sublist.2 List.mem_cons_self
+
+theorem look_waiting (h : History) : h.look.waiting = h.waiting := by
+  obtain ⟨_, _, asked, results⟩ := look_keeps h
+  simp only [History.waiting, asked, results]
+
+theorem look_inOrder {h : History} (good : h.inOrder) : h.look.inOrder := by
+  obtain ⟨others, _, asked, results⟩ := look_keeps h
+  exact inOrder_of_same good asked results (by rw [others]; exact Nat.le_refl _)
+
+theorem fails_inOrder {h : History} (good : h.inOrder) {q : Asked} (wait : [q].Sublist h.waiting) :
+    (h.fails q).inOrder :=
+  answer_inOrder (answer_inOrder good wait none) List.filter_sublist none
+
+theorem writesFor_inOrder {h : History} (good : h.inOrder) {q : Asked} (wait : [q].Sublist h.waiting)
+    (parse : Parser) (path : Nat) (now : Bytes) (receipt : Receipt) :
+    (h.writesFor parse path q now receipt).inOrder := by
+  have written : ({ h with disk := now, shown := now, writes := h.writes ++ [⟨path, h.disk, now⟩] } :
+      History).inOrder := inOrder_of_same good rfl rfl (Nat.le_refl _)
+  have next := answer_inOrder written wait (some receipt)
+  simp only [History.writesFor]
+  split
+  · exact answer_inOrder next List.filter_sublist none
+  · exact inOrder_of_same (answer_inOrder next List.filter_sublist none) rfl rfl (Nat.le_succ _)
+
+theorem answered_all (h : History) : (h.answer h.waiting none).waiting = [] := by
+  refine List.filter_eq_nil_iff.2 (fun q hq all => ?_)
+  simp only [History.answer, List.all_append, Bool.and_eq_true] at all
+  have wait : q ∈ h.waiting := List.mem_filter.2 ⟨hq, all.1⟩
+  have := List.all_eq_true.1 all.2 (q.id, none) (List.mem_map.2 ⟨q, wait, rfl⟩)
+  simp at this
+
+theorem next_inOrder (parse : Parser) (h : History) (e : Event)
+    (good : h.inOrder ∧ (h.path = none → h.waiting = [])) :
+    (h.next parse e).inOrder ∧ ((h.next parse e).path = none → (h.next parse e).waiting = []) := by
+  obtain ⟨good, gone⟩ := good
+  cases path : h.path with
+  | none =>
+    cases e with
+    | undo id =>
+      simp only [History.next, path]
+      split
+      · exact ⟨good, fun _ => gone path⟩
+      · exact ⟨answer_inOrder (ask_inOrder good _ _) (List.Sublist.refl _) none,
+          fun _ => answered_all _⟩
+    | date today => exact ⟨good, fun _ => gone path⟩
+    | countedElsewhere => exact ⟨inOrder_of_same good rfl rfl (Nat.le_succ _), fun _ => gone path⟩
+    | elsewhere op =>
+      simp only [History.next]
+      split
+      · exact ⟨inOrder_of_same good rfl rfl (specStep_counts _ _), fun _ => gone path⟩
+      · exact ⟨good, fun _ => gone path⟩
+    | _ => simp only [History.next, path]; exact ⟨good, fun _ => gone path⟩
+  | some own =>
+    have stays : ∀ g : History, g.inOrder → g.path = some own →
+        g.inOrder ∧ (g.path = none → g.waiting = []) :=
+      fun g ok at_ => ⟨ok, fun none => by rw [at_] at none; cases none⟩
+    have lookPath : h.look.path = some own := (look_keeps h).2.1.trans path
+    cases e with
+    | undo id =>
+      simp only [History.next, path]
+      split
+      · exact stays _ good path
+      · exact stays _ (ask_inOrder good _ _) path
+    | date today => exact stays _ good path
+    | countedElsewhere => exact stays _ (inOrder_of_same good rfl rfl (Nat.le_succ _)) path
+    | elsewhere op =>
+      simp only [History.next]
+      split
+      · exact stays _ (inOrder_of_same good rfl rfl (specStep_counts _ _)) path
+      · exact stays _ good path
+    | click offset a =>
+      simp only [History.next, path]
+      split
+      · exact stays _ (ask_inOrder good _ _) path
+      · exact stays _ good path
+    | outside file => simp only [History.next, path]; exact stays _ good rfl
+    | noticed => simp only [History.next, path]; exact stays _ good path
+    | renamed to left =>
+      simp only [History.next, path]
+      exact ⟨good, fun none => by cases none⟩
+    | deleted left =>
+      simp only [History.next, path]
+      exact ⟨answer_inOrder good (List.Sublist.refl _) none, fun _ => answered_all h⟩
+    | write =>
+      simp only [History.next, path]
+      split
+      · exact stays _ good path
+      · rename_i q rest wait
+        have first : [q].Sublist h.look.waiting := by rw [look_waiting]; exact first_waits wait
+        split
+        · exact stays _ (writesFor_inOrder (look_inOrder good) first _ _ _ _)
+            ((writesFor_keeps _ _ _ _ _ _).1.trans lookPath)
+        · exact stays _ (fails_inOrder (look_inOrder good) first) lookPath
+    | writeError =>
+      simp only [History.next, path]
+      split
+      · exact stays _ good path
+      · rename_i q rest wait
+        exact stays _ (fails_inOrder (look_inOrder good) (by rw [look_waiting]; exact first_waits wait))
+          lookPath
+    | readError =>
+      simp only [History.next, path]
+      split
+      · exact stays _ good path
+      · rename_i q rest wait
+        exact stays _ (fails_inOrder good (first_waits wait)) path
+
+theorem each_click_is_answered_once (parse : Parser) (path : Nat) (file : Bytes) (start : State)
+    (events : List Event) :
+    let h := history parse path file start events
+    (h.asked.map (·.id)).Nodup ∧ (h.told.map (·.1)).Nodup ∧
+      (∀ id, id ∈ h.asked.map (·.id) ↔ id ∈ h.told.map (·.1) ∨ id ∈ h.waiting.map (·.id)) ∧
+      (h.path = none → h.waiting = []) := by
+  have all : ∀ (events : List Event) (h : History), h.inOrder ∧ (h.path = none → h.waiting = []) →
+      (events.foldl (History.next parse) h).inOrder ∧
+        ((events.foldl (History.next parse) h).path = none →
+          (events.foldl (History.next parse) h).waiting = []) := by
+    intro events
+    induction events with
+    | nil => exact fun _ good => good
+    | cons e events ih => exact fun h good => ih _ (next_inOrder parse h e good)
+  obtain ⟨⟨once, _, told, known⟩, gone⟩ := all events ⟨some path, file, file,
+    { start with disk := start.disk.filter (fun t => t.loc.path != path) }, 0, 0, [], [], []⟩
+    ⟨⟨by simp, by simp, by simp, by simp⟩, by simp⟩
+  change let h := history parse path file start events; _
+  intro h
+  have ids : h.told.map (·.1) = h.results.map (·.1) := by simp [History.told, Function.comp_def]
+  refine ⟨once, by rw [ids]; exact told, fun id => ?_, gone⟩
+  rw [ids]
+  constructor
+  · intro hid
+    by_cases answered : id ∈ h.results.map (·.1)
+    · exact Or.inl answered
+    · obtain ⟨q, hq, rfl⟩ := List.mem_map.1 hid
+      refine Or.inr (List.mem_map.2
+        ⟨q, List.mem_filter.2 ⟨hq, List.all_eq_true.2 (fun x hx => ?_)⟩, rfl⟩)
+      rw [bne_iff_ne]
+      exact fun same => answered (List.mem_map.2 ⟨x, hx, same⟩)
+  · rintro (hid | hid)
+    · obtain ⟨x, hx, rfl⟩ := List.mem_map.1 hid
+      exact known x hx
+    · exact (waiting_sublist h).subset hid
 
 theorem only_one {α : Type} {p : α → Bool} {l : List α} (once : l.countP p = 1) {x y : α}
     (hx : x ∈ l) (px : p x = true) (hy : y ∈ l) (py : p y = true) : x = y := by

@@ -266,8 +266,9 @@ def givesFrom (start : State) (file : Bytes) (events : List Event) (disk : Bytes
     (told : List (Nat × Bool)) : Prop :=
   let s := session parse 1 file start events
   let h := history parse 1 file start events
-  StartsFrom parse 1 file start ∧ s.disk = disk ∧ h.disk = disk ∧ s.told = told ∧ h.told = told ∧
-    SameAgenda 1 s.agenda (h.agenda parse 1)
+  StartsFrom parse 1 file start ∧ s.path = h.path ∧ s.disk = disk ∧ h.disk = disk ∧
+    s.saves = h.saves ∧ s.told = told ∧ h.told = told ∧
+    SameAgenda s.agenda (h.agenda parse)
 
 instance (start : State) (file : Bytes) (events : List Event) (disk : Bytes)
     (told : List (Nat × Bool)) : Decidable (givesFrom start file events disk told) := by
@@ -444,6 +445,14 @@ def failureAfterWriteRefreshes : List Event :=
   [.click 8 .done, .click 0 .deferDay, .outside (twoTasks ++ b "note\n"), .write, .click 0 .done,
     .writeError, .write]
 
+def failureRefreshes : List Event :=
+  [.click 0 .deferDay, .click 8 .done, .outside (twoTasks ++ b "note\n"), .writeError]
+
+theorem sat_a_failed_write_refreshes_a_changed_note :
+    gives twoTasks failureRefreshes (twoTasks ++ b "note\n") [(0, false)] ∧
+      shownAfter twoTasks failureRefreshes = [.open_, .open_] := by
+  decide +kernel
+
 theorem sat_a_failure_drops_what_was_clicked_before_the_refresh :
     gives twoTasks failureSameRow (b "- [ ] A\n- [x] B\n") [(0, false), (2, false), (1, true)] ∧
       shownAfter twoTasks (failureSameRow.take 3) = [.done, .done] ∧
@@ -538,6 +547,231 @@ theorem sat_other_notes_change_only_by_themselves :
       otherRows (session parse 1 twoTasks (vault twoTasks) clicksElsewhere).agenda =
         [(⟨0, 8⟩, .open_, some (d 2027 1 1)), (⟨0, 73⟩, .done, none),
           (⟨2, 0⟩, .done, some (d 2026 12 7)), (⟨2, 31⟩, .open_, some (d 2026 12 8))] := by
+  decide +kernel
+
+def after (file : Bytes) (events : List Event) : Session := session parse 1 file (alone file) events
+
+def datesShown (file : Bytes) (events : List Event) : List (Option Date) :=
+  (after file events).agenda.display.map (·.sched)
+
+def failedRead : List Event := [.click 0 .deferDay, .click 8 .done, .click 0 .done, .readError, .write]
+
+def failedReadThenClick : List Event :=
+  [.click 8 .deferDay, .click 0 .deferDay, .outside (twoTasks ++ b "note\n"), .readError, .click 0 .done,
+    .writeError, .write]
+
+def failedReadThenUndo : List Event :=
+  [.click 0 .done, .write, .undo 0, .readError, .undo 0, .write]
+
+def failedReadOfAnUndo : List Event :=
+  [.click 0 .done, .write, .undo 0, .click 0 .done, .readError, .write]
+
+def failedReadOfNoWrite : List Event :=
+  [.click 0 .deferDay, .outside (payRent ++ b "note\n"), .noticed, .undo 0, .click 0 .done, .readError,
+    .readError, .write]
+
+def failedReadsBeforeAnotherTask : List Event :=
+  [.click 0 .deferDay, .undo 0, .click 8 .done, .outside (twoTasks ++ b "note\n"), .readError, .readError]
+
+theorem sat_a_failed_read_is_a_failed_write_without_a_refresh :
+    gives twoTasks failedRead (b "- [ ] A\n- [x] B\n") [(0, false), (2, false), (1, true)] ∧
+      shownAfter twoTasks (failedRead.take 4) = [.open_, .done] ∧
+      (after twoTasks failedRead).saves = [(1, b "- [ ] A\n- [x] B\n")] ∧
+      gives twoTasks failedReadThenClick (twoTasks ++ b "note\n")
+        [(0, false), (1, false), (2, false)] ∧
+      datesShown twoTasks (failedReadThenClick.take 4) = [some (d 2026 12 8), none] ∧
+      gives payRent failedReadThenUndo payRent [(0, true), (1, false), (2, true)] ∧
+      gives weekly failedReadOfAnUndo (b "- [ ] Pay rent @sched(2026-12-08) @every(1w)\n")
+        [(0, true), (1, false), (2, false)] ∧
+      gives payRent failedReadOfNoWrite (b "- [x] Pay rent\nnote\n")
+        [(0, false), (1, false), (2, true)] ∧
+      gives twoTasks failedReadsBeforeAnotherTask (twoTasks ++ b "note\n") [(0, false), (1, false)] ∧
+      shownAfter twoTasks failedReadsBeforeAnotherTask = [.open_, .done] := by
+  decide +kernel
+
+def aDone : Bytes := b "- [x] A\n- [ ] B\n"
+
+def deletedWithAQueue : List Event :=
+  [.click 0 .done, .write, .click 8 .deferDay, .undo 0, .deleted, .write, .readError, .undo 0, .undo 1,
+    .undo 0, .click 0 .done, .outside three, .noticed, .renamed 4, .deleted]
+
+def recreated : List Event :=
+  [.click 0 .done, .write, .click 8 .done, .deleted, .elsewhere (.file 1 (tasksOf parse 1 twoTasks)),
+    .elsewhere (.act ⟨1, 0⟩ .cancel), .undo 7]
+
+def allPending (st : State) : List (Nat × Loc) := st.pending.map (fun p => (p.id, p.loc))
+
+def allRows (st : State) : List (Loc × Status) := st.display.map (fun t => (t.loc, t.status))
+
+def inVault (events : List Event) : Session := session parse 1 twoTasks (vault twoTasks) events
+
+theorem sat_a_deletion_fails_everything_once :
+    gives twoTasks deletedWithAQueue aDone
+        [(0, true), (1, false), (2, false), (3, false), (4, false)] ∧
+      shownAfter twoTasks (deletedWithAQueue.take 4) = [.done, .open_] ∧
+      shownAfter twoTasks (deletedWithAQueue.take 5) = [] ∧
+      (after twoTasks deletedWithAQueue).path = none ∧
+      (after twoTasks deletedWithAQueue).agenda.nextId = 5 ∧
+      (after twoTasks deletedWithAQueue).saves = [(1, aDone)] := by
+  decide +kernel
+
+theorem sat_a_new_file_at_the_old_path_is_another_note :
+    givesFrom (vault twoTasks) twoTasks recreated aDone [(7, true), (8, false), (10, false)] ∧
+      (inVault recreated).saves = [(1, aDone)] ∧
+      allPending (inVault recreated).agenda = [(5, ⟨2, 31⟩), (6, ⟨0, 8⟩), (9, ⟨1, 0⟩)] ∧
+      allRows (inVault recreated).agenda = [(⟨2, 0⟩, .open_), (⟨2, 31⟩, .done), (⟨0, 8⟩, .open_),
+        (⟨0, 73⟩, .done), (⟨1, 0⟩, .cancelled), (⟨1, 8⟩, .open_)] := by
+  decide +kernel
+
+def renamedThenWritten : List Event := [.click 0 .done, .renamed 4, .write]
+
+def renamedAndBack : List Event := [.click 0 .done, .renamed 4, .renamed 1, .write]
+
+def renamedTwice : List Event := [.click 0 .done, .renamed 4, .renamed 5, .write]
+
+theorem sat_a_queued_write_follows_a_rename :
+    gives twoTasks renamedThenWritten aDone [(0, true)] ∧
+      (after twoTasks renamedThenWritten).path = some 4 ∧
+      (after twoTasks renamedThenWritten).saves = [(4, aDone)] ∧
+      (after twoTasks renamedThenWritten).agenda.tickets = [(0, 1)] ∧
+      (after twoTasks renamedThenWritten).agenda.nextId = 2 ∧
+      allRows (after twoTasks (renamedThenWritten.take 1)).agenda =
+        [(⟨1, 0⟩, .done), (⟨1, 8⟩, .open_)] ∧
+      allRows (after twoTasks (renamedThenWritten.take 2)).agenda =
+        [(⟨4, 0⟩, .open_), (⟨4, 8⟩, .open_)] ∧
+      allRows (after twoTasks renamedThenWritten).agenda = [(⟨4, 0⟩, .done), (⟨4, 8⟩, .open_)] ∧
+      gives twoTasks renamedAndBack aDone [(0, true)] ∧
+      (after twoTasks renamedAndBack).saves = [(1, aDone)] ∧
+      (after twoTasks renamedAndBack).agenda.nextId = 2 ∧
+      gives twoTasks renamedTwice aDone [(0, true)] ∧
+      (after twoTasks renamedTwice).saves = [(5, aDone)] ∧
+      (after twoTasks renamedTwice).agenda.nextId = 2 := by
+  decide +kernel
+
+def clickAfterRename : List Event :=
+  [.click 0 .done, .renamed 4, .click 8 .done, .write, .write, .undo 0]
+
+def failedAfterRename : List Event :=
+  [.click 0 .deferDay, .renamed 4, .click 0 .done, .writeError, .write]
+
+def editedAndRenamed : List Event :=
+  [.click 0 .done, .outside (b "# T\n" ++ twoTasks), .renamed 4, .write]
+
+def invalidAndRenamed : List Event :=
+  [.click 0 .done, .click 8 .done, .outside twoTasksNotUtf8, .noticed, .renamed 4, .write,
+    .outside twoTasks, .write]
+
+theorem sat_a_rename_counts_as_a_refresh :
+    gives twoTasks clickAfterRename (b "- [x] A\n- [x] B\n") [(0, true), (1, true)] ∧
+      shownAfter twoTasks (clickAfterRename.take 4) = [.done, .done] ∧
+      allPending (after twoTasks (clickAfterRename.take 4)).agenda = [(1, ⟨4, 8⟩)] ∧
+      (after twoTasks clickAfterRename).agenda.nextId = 4 ∧
+      gives twoTasks failedAfterRename aDone [(0, false), (1, true)] ∧
+      gives twoTasks editedAndRenamed (b "# T\n" ++ aDone) [(0, true)] ∧
+      gives twoTasks (editedAndRenamed.take 3) (b "# T\n" ++ twoTasks) [] ∧
+      allRows (after twoTasks (editedAndRenamed.take 3)).agenda =
+        [(⟨4, 0⟩, .open_), (⟨4, 8⟩, .open_)] ∧
+      allRows (after twoTasks (editedAndRenamed.take 3 ++ [.noticed])).agenda =
+        [(⟨4, 4⟩, .open_), (⟨4, 12⟩, .open_)] ∧
+      gives twoTasks invalidAndRenamed (b "- [ ] A\n- [x] B\n") [(0, false), (1, true)] ∧
+      (after twoTasks invalidAndRenamed).agenda.nextId = 3 ∧
+      gives twoTasks [.click 0 .done, .renamed 1 (some three), .write] aDone [(0, true)] ∧
+      allRows (after twoTasks [.click 0 .done, .renamed 1 (some three)]).agenda =
+        [(⟨1, 0⟩, .open_), (⟨1, 8⟩, .open_)] := by
+  decide +kernel
+
+def renamedBeforeItsUndo : List Event := [.click 0 .done, .write, .renamed 4, .undo 0, .write]
+
+def renamedWhileUndoWaits : List Event := [.click 0 .done, .write, .undo 0, .renamed 4, .write]
+
+theorem sat_an_undo_follows_a_rename :
+    gives twoTasks renamedBeforeItsUndo twoTasks [(0, true), (1, true)] ∧
+      (after twoTasks renamedBeforeItsUndo).saves = [(1, aDone), (4, twoTasks)] ∧
+      (after twoTasks renamedBeforeItsUndo).agenda.nextId = 2 ∧
+      gives twoTasks renamedWhileUndoWaits twoTasks [(0, true), (1, true)] ∧
+      (after twoTasks renamedWhileUndoWaits).saves = [(1, aDone), (4, twoTasks)] ∧
+      (after twoTasks renamedWhileUndoWaits).agenda.nextId = 3 ∧
+      allRows (after twoTasks renamedWhileUndoWaits).agenda =
+        [(⟨4, 0⟩, .open_), (⟨4, 8⟩, .open_)] := by
+  decide +kernel
+
+def doneTwiceAcrossARename : List Event := [.click 0 .done, .renamed 4, .click 0 .done, .write, .write]
+
+theorem sat_known_limit_a_repeat_advances_twice_across_a_rename :
+    gives weekly doneTwiceAcrossARename (b "- [ ] Pay rent @sched(2026-12-15) @every(1w)\n")
+      [(0, true), (1, true)] := by
+  decide +kernel
+
+def renamedOntoAnotherNote : List Event := [.click 0 .done, .renamed 2, .write]
+
+def otherNoteMovesAway : List Event :=
+  [.click 0 .done, .elsewhere (.file 2 []), .elsewhere (.file 3 (tasksOf parse 3 waterTwice)),
+    .renamed 2, .write]
+
+def waterDone : Bytes := b "- [ ] Water @sched(2026-12-06)\n- [x] Water @sched(2026-12-07)\n"
+
+def swappedWithAnotherNote : List Event :=
+  [.click 0 .done, .renamed 2, .elsewhere (.file 1 (tasksOf parse 1 waterTwice)),
+    .elsewhere (.act ⟨1, 0⟩ .cancel), .write, .countedElsewhere,
+    .elsewhere (.resolve 10 (.ok 1 (tasksOf parse 1 waterDone) ⟨34, 1, 1⟩)), .click 8 .done, .write]
+
+theorem sat_a_rename_among_other_notes :
+    givesFrom (vault twoTasks) twoTasks renamedOntoAnotherNote aDone [(7, true)] ∧
+      (inVault renamedOntoAnotherNote).saves = [(2, aDone)] ∧
+      (inVault renamedOntoAnotherNote).agenda.tickets = [(0, 1), (3, 2), (5, 2), (6, 0), (7, 1)] ∧
+      (inVault renamedOntoAnotherNote).agenda.nextId = 9 ∧
+      allPending (inVault renamedOntoAnotherNote).agenda = [(6, ⟨0, 8⟩)] ∧
+      allRows (inVault renamedOntoAnotherNote).agenda =
+        [(⟨0, 8⟩, .open_), (⟨0, 73⟩, .done), (⟨2, 0⟩, .done), (⟨2, 8⟩, .open_)] ∧
+      givesFrom (vault twoTasks) twoTasks otherNoteMovesAway aDone [(7, true)] ∧
+      allRows (inVault otherNoteMovesAway).agenda = [(⟨0, 8⟩, .open_), (⟨0, 73⟩, .done),
+        (⟨3, 0⟩, .open_), (⟨3, 31⟩, .open_), (⟨2, 0⟩, .done), (⟨2, 8⟩, .open_)] ∧
+      givesFrom (vault twoTasks) twoTasks swappedWithAnotherNote (b "- [x] A\n- [x] B\n")
+        [(7, true), (11, true)] ∧
+      (inVault swappedWithAnotherNote).saves = [(2, aDone), (2, b "- [x] A\n- [x] B\n")] ∧
+      (inVault swappedWithAnotherNote).agenda.nextId = 12 ∧
+      allPending (inVault swappedWithAnotherNote).agenda = [(6, ⟨0, 8⟩), (8, ⟨1, 0⟩)] ∧
+      allRows (inVault swappedWithAnotherNote).agenda = [(⟨0, 8⟩, .open_), (⟨0, 73⟩, .done),
+        (⟨1, 0⟩, .cancelled), (⟨1, 31⟩, .done), (⟨2, 0⟩, .done), (⟨2, 8⟩, .done)] := by
+  decide +kernel
+
+def identicalFileLeft : List Event :=
+  [.click 0 .done, .renamed 4 (some twoTasks), .elsewhere (.act ⟨1, 0⟩ .cancel), .write]
+
+def otherFileLeft : List Event := [.click 0 .done, .renamed 4 (some payRent), .write]
+
+def twins : State :=
+  specStep ⟨tasksOf parse 1 twoTasks ++ tasksOf parse 2 twoTasks, today, [], [], 0⟩ (.act ⟨2, 0⟩ .done)
+
+def amongTwins (events : List Event) : Session := session parse 1 twoTasks twins events
+
+def twinsSwap : List Event := [.click 8 .done, .renamed 2 (some twoTasks), .write]
+
+theorem sat_an_identical_file_at_the_old_path_shows_no_change :
+    gives twoTasks identicalFileLeft aDone [(0, true)] ∧
+      allPending (after twoTasks (identicalFileLeft.take 2)).agenda = [] ∧
+      allRows (after twoTasks (identicalFileLeft.take 2)).agenda =
+        [(⟨1, 0⟩, .open_), (⟨1, 8⟩, .open_), (⟨4, 0⟩, .open_), (⟨4, 8⟩, .open_)] ∧
+      allPending (after twoTasks identicalFileLeft).agenda = [(1, ⟨1, 0⟩)] ∧
+      allRows (after twoTasks identicalFileLeft).agenda =
+        [(⟨1, 0⟩, .cancelled), (⟨1, 8⟩, .open_), (⟨4, 0⟩, .done), (⟨4, 8⟩, .open_)] ∧
+      gives twoTasks otherFileLeft aDone [(0, true)] ∧
+      allRows (after twoTasks otherFileLeft).agenda =
+        [(⟨1, 0⟩, .open_), (⟨4, 0⟩, .done), (⟨4, 8⟩, .open_)] ∧
+      gives twoTasks [.click 0 .done, .deleted (some twoTasks)] twoTasks [(0, false)] ∧
+      allRows (after twoTasks [.click 0 .done, .deleted (some twoTasks)]).agenda =
+        [(⟨1, 0⟩, .open_), (⟨1, 8⟩, .open_)] := by
+  decide +kernel
+
+theorem sat_identical_notes_trade_places :
+    allRows twins = [(⟨1, 0⟩, .open_), (⟨1, 8⟩, .open_), (⟨2, 0⟩, .done), (⟨2, 8⟩, .open_)] ∧
+      givesFrom twins twoTasks [.renamed 2] twoTasks [] ∧
+      allRows (amongTwins [.renamed 2]).agenda = [(⟨2, 0⟩, .open_), (⟨2, 8⟩, .open_)] ∧
+      givesFrom twins twoTasks twinsSwap (b "- [ ] A\n- [x] B\n") [(1, true)] ∧
+      allRows (amongTwins (twinsSwap.take 2)).agenda =
+        [(⟨1, 0⟩, .open_), (⟨1, 8⟩, .open_), (⟨2, 0⟩, .open_), (⟨2, 8⟩, .open_)] ∧
+      allRows (amongTwins twinsSwap).agenda =
+        [(⟨1, 0⟩, .open_), (⟨1, 8⟩, .open_), (⟨2, 0⟩, .open_), (⟨2, 8⟩, .done)] := by
   decide +kernel
 
 def otherNote : Task := ⟨⟨2, 0⟩, .open_, .none_, none, none, none, 0, false, textKey (b "Other")⟩

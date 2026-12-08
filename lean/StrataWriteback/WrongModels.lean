@@ -627,7 +627,8 @@ def breaksClickedFrom (start : State) (next : StepFn) (file : Bytes) (events : L
     (disk : Bytes) (told : List (Nat × Bool)) : Prop :=
   let s := sessionWith next parse 1 file start events
   let h := history parse 1 file start events
-  StartsFrom parse 1 file start ∧ s.disk = disk ∧ s.told = told ∧ (disk ≠ h.disk ∨ told ≠ h.told)
+  StartsFrom parse 1 file start ∧ s.disk = disk ∧ s.told = told ∧
+    ¬ (s.path = h.path ∧ s.disk = h.disk ∧ s.saves = h.saves ∧ s.told = h.told)
 
 instance (start : State) (next : StepFn) (file : Bytes) (events : List Event) (disk : Bytes)
     (told : List (Nat × Bool)) : Decidable (breaksClickedFrom start next file events disk told) := by
@@ -637,11 +638,8 @@ instance (start : State) (next : StepFn) (file : Bytes) (events : List Event) (d
 theorem fails_clicked_from (start : State) (next : StepFn) (file : Bytes) (events : List Event)
     (disk : Bytes) (told : List (Nat × Bool))
     (wrong : breaksClickedFrom start next file events disk told) :
-    ¬ DoesExactlyWhatWasClicked (sessionWith next) := by
-  intro h
-  obtain ⟨starts, hdisk, htold, differs⟩ := wrong
-  obtain ⟨sameDisk, sameTold⟩ := h parse 1 file start events starts
-  exact differs.elim (fun x => x (hdisk.symm.trans sameDisk)) (fun x => x (htold.symm.trans sameTold))
+    ¬ DoesExactlyWhatWasClicked (sessionWith next) := fun h =>
+  wrong.2.2.2 (h parse 1 file start events wrong.1)
 
 theorem fails_clicked (next : StepFn) (file : Bytes) (events : List Event) (disk : Bytes)
     (told : List (Nat × Bool)) (wrong : breaksClickedFrom (alone file) next file events disk told) :
@@ -654,9 +652,9 @@ def breaksShown (next : StepFn) (parser : Parser) (file : Bytes) (events : List 
     (rows : List (Status × Option Date)) : Prop :=
   let start := onlyNote parser 1 file today
   let shown := (sessionWith next parser 1 file start events).agenda
-  let wanted := (history parser 1 file start events).agenda parser 1
-  StartsFrom parser 1 file start ∧ rowsShown shown = rows ∧ rows ≠ rowsShown wanted ∧
-    ¬ SameAgenda 1 shown wanted
+  let h := history parser 1 file start events
+  StartsFrom parser 1 file start ∧ rowsShown shown = rows ∧ rows ≠ rowsShown (h.agenda parser) ∧
+    ¬ SameAgenda shown (h.agenda parser)
 
 instance (next : StepFn) (parser : Parser) (file : Bytes) (events : List Event)
     (rows : List (Status × Option Date)) : Decidable (breaksShown next parser file events rows) := by
@@ -671,9 +669,9 @@ theorem fails_shown (next : StepFn) (parser : Parser) (file : Bytes) (events : L
 def breaksShownElsewhere (next : StepFn) (events : List Event) (waiting : List Nat)
     (rows : List (Loc × Status × Option Date)) : Prop :=
   let shown := (sessionWith next parse 1 twoTasks (vault twoTasks) events).agenda
+  let h := history parse 1 twoTasks (vault twoTasks) events
   StartsFrom parse 1 twoTasks (vault twoTasks) ∧ (otherPending shown).map (·.1) = waiting ∧
-    otherRows shown = rows ∧
-    ¬ SameAgenda 1 shown ((history parse 1 twoTasks (vault twoTasks) events).agenda parse 1)
+    otherRows shown = rows ∧ ¬ SameAgenda shown (h.agenda parse)
 
 instance (next : StepFn) (events : List Event) (waiting : List Nat)
     (rows : List (Loc × Status × Option Date)) :
@@ -719,10 +717,10 @@ theorem wrong_waiting_get_a_day_later_fails_clicked :
     (b "- [ ] A @sched(2026-12-08)\n- [ ] B @sched(2026-12-09)\n") [(0, true), (1, true)]
     (by decide +kernel)
 
-def atTurn (f : Session → Session) : StepFn := fun parse path s e =>
+def atTurn (f : Session → Session) : StepFn := fun parse s e =>
   match e with
-  | .write => step {} parse path (f s) .write
-  | _ => step {} parse path s e
+  | .write => step {} parse (f s) .write
+  | _ => step {} parse s e
 
 def writesTheShownFile : StepFn := atTurn (fun s => { s with disk := s.held })
 
@@ -739,10 +737,10 @@ theorem wrong_uses_the_date_of_the_write_fails_clicked :
     (b "- [ ] A @sched(2026-12-21)\n- [ ] B @sched(2026-12-21)\n") [(0, true), (1, true)]
     (by decide +kernel)
 
-def ignoresDateChanges : StepFn := fun parse path s e =>
+def ignoresDateChanges : StepFn := fun parse s e =>
   match e with
   | .date _ => s
-  | _ => step {} parse path s e
+  | _ => step {} parse s e
 
 theorem wrong_ignores_date_changes_fails_clicked :
     ¬ DoesExactlyWhatWasClicked (sessionWith ignoresDateChanges) :=
@@ -811,19 +809,19 @@ def predictedReceipt (parse : Parser) (path : Nat) (s : Session) (id : Nat) : Li
       else none
     | .undo _ => none)
 
-def onUndo (f : Parser → Nat → Nat → Session → Session → Session) : StepFn := fun parse path s e =>
+def onUndo (f : Parser → Nat → Session → Session → Session) : StepFn := fun parse s e =>
   match e with
-  | .undo id => f parse path id s (step {} parse path s e)
-  | _ => step {} parse path s e
+  | .undo id => f parse id s (step {} parse s e)
+  | _ => step {} parse s e
 
-def predictsTheReceipt : StepFn := onUndo (fun parse path id s next =>
-  { next with done := next.done ++ predictedReceipt parse path s id })
+def predictsTheReceipt : StepFn := onUndo (fun parse id s next =>
+  { next with done := next.done ++ predictedReceipt parse 1 s id })
 
-def keepsReceipts : StepFn := fun parse path s e =>
-  let next := step {} parse path s e
+def keepsReceipts : StepFn := fun parse s e =>
+  let next := step {} parse s e
   { next with done := next.done ++ s.done.filter (fun x => next.done.all (fun y => y.id != x.id)) }
 
-def undoGoesFirst : StepFn := onUndo (fun _ _ _ s next =>
+def undoGoesFirst : StepFn := onUndo (fun _ _ s next =>
   { next with queue := next.queue.drop s.queue.length ++ s.queue })
 
 theorem wrong_predicts_the_receipt_reopens_a_task_completed_elsewhere :
@@ -887,7 +885,7 @@ theorem wrong_drops_nothing_after_an_undo_advances_twice :
   fails_clicked _ weekly undoFailsThenDone (b "- [ ] Pay rent @sched(2026-12-15) @every(1w)\n")
     [(0, true), (1, false), (2, true)] (by decide +kernel)
 
-def undoKeepsTheOldRow : StepFn := onUndo (fun _ _ _ s next =>
+def undoKeepsTheOldRow : StepFn := onUndo (fun _ _ s next =>
   { next with queue := s.queue ++
       (next.queue.drop s.queue.length).map (fun q => { q with row := ⟨0, some 0⟩ }) })
 
@@ -915,7 +913,7 @@ theorem wrong_gives_up_as_done_fails_clicked :
   fails_clicked _ twoTasks doneElsewhere (b "- [ ] A @sched(2026-12-08)\n- [x] B\n")
     [(0, true), (1, true)] (by decide +kernel)
 
-def undoRevertsTheRowAtOnce : StepFn := onUndo (fun _ _ id _ next =>
+def undoRevertsTheRowAtOnce : StepFn := onUndo (fun _ id _ next =>
   { next with agenda :=
       { next.agenda with pending := next.agenda.pending.filter (fun p => p.id != id) } })
 
@@ -923,20 +921,20 @@ theorem wrong_undo_reverts_the_row_at_once_fails_shown :
     ¬ ShowsTheFileAndWhatWaits (sessionWith undoRevertsTheRowAtOnce) :=
   fails_shown _ parse payRent (undoOfNoWrite.take 2) [(.open_, none)] (by decide +kernel)
 
-def showsInvalidFiles : StepFn := fun parse path s e =>
-  match e with
-  | .noticed =>
-    { step {} parse path s e with
+def showsInvalidFiles : StepFn := fun parse s e =>
+  match e, s.path with
+  | .noticed, some path =>
+    { step {} parse s e with
       agenda := specStep s.agenda (.file path ((entriesOf parse path (bodyOf s.disk)).map (·.task))) }
-  | _ => step {} parse path s e
+  | _, _ => step {} parse s e
 
 theorem wrong_shows_invalid_files_fails_shown :
     ¬ ShowsTheFileAndWhatWaits (sessionWith showsInvalidFiles) :=
   fails_shown _ parse twoTasks (invalidForAWhile.take 4) [(.open_, none), (.open_, none)]
     (by decide +kernel)
 
-def forgetsFailedUndos (f : Done → Option Done) : StepFn := fun parse path s e =>
-  let next := step {} parse path s e
+def forgetsFailedUndos (f : Done → Option Done) : StepFn := fun parse s e =>
+  let next := step {} parse s e
   let job := (s.queue.head?).map (·.job)
   if e matches .write | .writeError then
     { next with done := next.done.filterMap (fun x => if job = some (.undo x.id) then f x else some x) }
@@ -946,13 +944,13 @@ def neverTriesAnUndoAgain : StepFn := forgetsFailedUndos (fun _ => none)
 
 def forgetsTheRowAfterAFailedUndo : StepFn := forgetsFailedUndos (fun x => some { x with stored := none })
 
-def undoesWhileOneIsQueued : StepFn := fun parse path s e =>
+def undoesWhileOneIsQueued : StepFn := fun parse s e =>
   match e with
   | .undo id =>
     let others := s.queue.filter (fun q => q.job != .undo id)
-    let next := step {} parse path { s with queue := others } e
+    let next := step {} parse { s with queue := others } e
     { next with queue := s.queue ++ next.queue.drop others.length }
-  | _ => step {} parse path s e
+  | _ => step {} parse s e
 
 theorem wrong_never_tries_an_undo_again_fails_clicked :
     ¬ DoesExactlyWhatWasClicked (sessionWith neverTriesAnUndoAgain) :=
@@ -974,13 +972,14 @@ theorem wrong_forgets_the_row_after_a_failed_undo_advances_twice :
     (b "- [ ] Pay rent @sched(2026-12-15) @every(1w)\n")
     [(0, true), (1, false), (2, false), (3, true)] (by decide +kernel)
 
-def attempts (f : Session → Queued → Option Result → Option Result) : StepFn := fun parse path s e =>
-  match e, s.queue with
-  | .write, q :: rest =>
-    finish {} parse path s q rest (f s q ((s.request q.job).map (run parse path s.disk)))
-  | .writeError, q :: rest =>
-    finish {} parse path s q rest (f s q ((s.request q.job).map (fun _ => stopped s.disk .unsafeEdit)))
-  | _, _ => step {} parse path s e
+def attempts (f : Session → Queued → Option Result → Option Result) : StepFn := fun parse s e =>
+  match e, s.path, s.queue with
+  | .write, some path, q :: rest =>
+    finish {} parse path s q rest s.disk (f s q ((s.request q.job).map (run parse path s.disk)))
+  | .writeError, some path, q :: rest =>
+    finish {} parse path s q rest s.disk
+      (f s q ((s.request q.job).map (fun _ => stopped s.disk .unsafeEdit)))
+  | _, _, _ => step {} parse s e
 
 def dropsForAnUndoOfNoWrite : StepFn :=
   attempts (fun s _ r => some (r.getD (stopped s.disk .notFound)))
@@ -1001,14 +1000,14 @@ theorem wrong_drops_nothing_when_undo_finds_nothing_advances_twice :
     (b "# A\n- [ ] Pay rent @sched(2026-12-15) @every(1w)\n# B\n")
     [(0, true), (1, false), (2, true)] (by decide +kernel)
 
-def onAgenda (f : Nat → Event → State → State) : StepFn := fun parse path s e =>
-  let next := step {} parse path s e
-  { next with agenda := f path e next.agenda }
+def onAgenda (f : Option Nat → Event → State → State) : StepFn := fun parse s e =>
+  let next := step {} parse s e
+  { next with agenda := f next.path e next.agenda }
 
 def wipesOtherNotes : StepFn := onAgenda (fun path _ st =>
   { st with
-    disk := st.disk.filter (fun t => t.loc.path == path)
-    pending := st.pending.filter (fun p => p.loc.path == path) })
+    disk := st.disk.filter (fun t => some t.loc.path == path)
+    pending := st.pending.filter (fun p => some p.loc.path == path) })
 
 def noticedClearsEveryPending : StepFn := onAgenda (fun _ e st =>
   if e matches .noticed then { st with pending := [] } else st)
@@ -1030,21 +1029,21 @@ def dateChangesWhatWaits : StepFn := onAgenda (fun _ e st =>
   | _ => st)
 
 def writeForgetsOtherTickets : StepFn := onAgenda (fun path e st =>
-  if e matches .write then { st with tickets := st.tickets.filter (fun t => t.2 == path) } else st)
+  if e matches .write then { st with tickets := st.tickets.filter (fun t => some t.2 == path) } else st)
 
-def ignoresElsewhere : StepFn := fun parse path s e =>
-  if e matches .elsewhere _ then s else step {} parse path s e
+def ignoresElsewhere : StepFn := fun parse s e =>
+  if e matches .elsewhere _ then s else step {} parse s e
 
-def countsItsOwnIds : StepFn := fun parse path s e =>
+def countsItsOwnIds : StepFn := fun parse s e =>
   let last := (s.told.map (·.1) ++ s.queue.map (·.id)).max?
   if e matches .click _ _ then
-    step {} parse path
+    step {} parse
       { s with agenda := { s.agenda with nextId := (last.map (· + 1)).getD s.agenda.nextId } } e
-  else step {} parse path s e
+  else step {} parse s e
 
-def elsewhereRefreshesThisNote : StepFn := fun parse path s e =>
-  if e matches .elsewhere _ then { step {} parse path s e with refreshes := s.refreshes + 1 }
-  else step {} parse path s e
+def elsewhereRefreshesThisNote : StepFn := fun parse s e =>
+  if e matches .elsewhere _ then { step {} parse s e with refreshes := s.refreshes + 1 }
+  else step {} parse s e
 
 def shownInVault (second : Status) (rentOn : Date) : List (Loc × Status × Option Date) :=
   [(⟨2, 0⟩, .open_, some (d 2026 12 6)), (⟨2, 31⟩, second, some (d 2026 12 7)),
@@ -1097,6 +1096,318 @@ theorem wrong_elsewhere_refreshes_this_note_fails_clicked :
   fails_clicked_from (vault weekly) _ weekly
     [.click 0 .done, .elsewhere (.file 2 []), .click 0 .done, .writeError, .write]
     (b "- [ ] Pay rent @sched(2026-12-08) @every(1w)\n") [(7, false), (8, true)] (by decide +kernel)
+
+def insteadOf (f : Event → Event) : StepFn := fun parse s e => step {} parse s (f e)
+
+def failedReadRefreshes : StepFn := insteadOf (fun e => if e matches .readError then .writeError else e)
+
+def failedReadIsADeletion : StepFn := insteadOf (fun e => if e matches .readError then .deleted none else e)
+
+def readErrorWith (f : Parser → Nat → Session → Queued → List Queued → Session) : StepFn :=
+  fun parse s e =>
+    match e, s.path, s.queue with
+    | .readError, some path, q :: rest => f parse path s q rest
+    | _, _, _ => step {} parse s e
+
+def failedReadDropsNothing : StepFn := readErrorWith (fun parse path s q rest =>
+  { finish {} parse path s q rest s.held none with disk := s.disk })
+
+def failedReadIsForgotten : StepFn := readErrorWith (fun _ _ s _ rest => { s with queue := rest })
+
+def failedReadWritesTheShownFile : StepFn := readErrorWith (fun parse path s q rest =>
+  finish {} parse path s q rest s.held ((s.request q.job).map (run parse path s.held)))
+
+def failedReadClearsTheRows : StepFn := onAgenda (fun path e st =>
+  match e, path with
+  | .readError, some own => specStep st (.file own [])
+  | _, _ => st)
+
+theorem wrong_failed_read_refreshes_fails_clicked :
+    ¬ DoesExactlyWhatWasClicked (sessionWith failedReadRefreshes) :=
+  fails_clicked _ twoTasks failedReadThenClick (aDone ++ b "note\n")
+    [(0, false), (1, false), (2, true)] (by decide +kernel)
+
+theorem wrong_failed_read_refreshes_fails_shown :
+    ¬ ShowsTheFileAndWhatWaits (sessionWith failedReadRefreshes) :=
+  fails_shown _ parse twoTasks (failedReadThenClick.take 4) [(.open_, none), (.open_, none)]
+    (by decide +kernel)
+
+theorem wrong_failed_read_drops_nothing_fails_clicked :
+    ¬ DoesExactlyWhatWasClicked (sessionWith failedReadDropsNothing) :=
+  fails_clicked _ twoTasks (failedRead ++ [.write]) (b "- [x] A\n- [x] B\n")
+    [(0, false), (1, true), (2, true)] (by decide +kernel)
+
+theorem wrong_failed_read_is_a_deletion_fails_clicked :
+    ¬ DoesExactlyWhatWasClicked (sessionWith failedReadIsADeletion) :=
+  fails_clicked _ twoTasks failedRead twoTasks [(0, false), (1, false), (2, false)] (by decide +kernel)
+
+theorem wrong_failed_read_is_forgotten_fails_clicked :
+    ¬ DoesExactlyWhatWasClicked (sessionWith failedReadIsForgotten) :=
+  fails_clicked _ twoTasks [.click 0 .done, .readError] twoTasks [] (by decide +kernel)
+
+theorem wrong_failed_read_writes_the_shown_file_fails_clicked :
+    ¬ DoesExactlyWhatWasClicked (sessionWith failedReadWritesTheShownFile) :=
+  fails_clicked _ twoTasks [.click 0 .done, .outside (twoTasks ++ b "note\n"), .readError] aDone
+    [(0, true)] (by decide +kernel)
+
+theorem wrong_failed_read_clears_the_rows_fails_shown :
+    ¬ ShowsTheFileAndWhatWaits (sessionWith failedReadClearsTheRows) :=
+  fails_shown _ parse twoTasks (failedRead.take 4) [] (by decide +kernel)
+
+def onDeleted (f : Session → Session → Session) : StepFn := fun parse s e =>
+  match e, s.path with
+  | .deleted _, some _ => f s (step {} parse s e)
+  | _, _ => step {} parse s e
+
+def deletionFailsOnlyTheFirst : StepFn := onDeleted (fun s next =>
+  { next with told := next.told.take (s.told.length + 1) })
+
+def deletionReportsTwice : StepFn := onDeleted (fun s next =>
+  { next with told := next.told ++ next.told.drop s.told.length })
+
+def deletionLeavesTheQueue : StepFn := onDeleted (fun s next =>
+  { next with path := s.path, queue := s.queue, told := s.told })
+
+def deletionKeepsTheRows : StepFn := onDeleted (fun s next =>
+  { next with agenda := { next.agenda with disk := s.agenda.disk } })
+
+def deletionFailsOtherNotes : StepFn := onDeleted (fun _ next =>
+  { next with agenda := { next.agenda with pending := [] } })
+
+def deletionKeepsThePath : StepFn := onDeleted (fun s next => { next with path := s.path })
+
+def noUndoAfterADeletion : StepFn := fun parse s e =>
+  match e, s.path with
+  | .undo _, none => s
+  | _, _ => step {} parse s e
+
+theorem wrong_deletion_fails_only_the_first_fails_clicked :
+    ¬ DoesExactlyWhatWasClicked (sessionWith deletionFailsOnlyTheFirst) :=
+  fails_clicked _ twoTasks (deletedWithAQueue.take 5) aDone [(0, true), (1, false)] (by decide +kernel)
+
+theorem wrong_deletion_reports_twice_fails_clicked :
+    ¬ DoesExactlyWhatWasClicked (sessionWith deletionReportsTwice) :=
+  fails_clicked _ twoTasks [.click 0 .done, .deleted] twoTasks [(0, false), (0, false)]
+    (by decide +kernel)
+
+theorem wrong_deletion_leaves_the_queue_writes_a_new_file :
+    ¬ DoesExactlyWhatWasClicked (sessionWith deletionLeavesTheQueue) :=
+  fails_clicked _ twoTasks [.click 0 .done, .deleted, .outside (twoTasks ++ b "new\n"), .write]
+    (aDone ++ b "new\n") [(0, true)] (by decide +kernel)
+
+theorem wrong_deletion_keeps_the_path_undoes_in_a_new_file :
+    ¬ DoesExactlyWhatWasClicked (sessionWith deletionKeepsThePath) :=
+  fails_clicked _ twoTasks [.click 0 .done, .write, .deleted, .outside aDone, .undo 0, .write] twoTasks
+    [(0, true), (1, true)] (by decide +kernel)
+
+theorem wrong_no_undo_after_a_deletion_fails_clicked :
+    ¬ DoesExactlyWhatWasClicked (sessionWith noUndoAfterADeletion) :=
+  fails_clicked _ twoTasks [.click 0 .done, .write, .deleted, .undo 0] aDone [(0, true)]
+    (by decide +kernel)
+
+theorem wrong_deletion_keeps_the_rows_fails_shown :
+    ¬ ShowsTheFileAndWhatWaits (sessionWith deletionKeepsTheRows) :=
+  fails_shown _ parse twoTasks [.click 0 .done, .deleted] [(.open_, none), (.open_, none)]
+    (by decide +kernel)
+
+theorem wrong_deletion_fails_other_notes_fails_shown :
+    ¬ ShowsTheFileAndWhatWaits (sessionWith deletionFailsOtherNotes) :=
+  fails_shown_elsewhere _ [.click 0 .done, .deleted] [] (shownInVault .open_ (d 2026 12 1))
+    (by decide +kernel)
+
+def onRenamed (f : Parser → Nat → Nat → Session → Session → Session) : StepFn := fun parse s e =>
+  match e, s.path with
+  | .renamed to _, some path => f parse path to s (step {} parse s e)
+  | _, _ => step {} parse s e
+
+def renameLosesTheQueue : StepFn := onRenamed (fun _ _ _ _ next => { next with queue := [] })
+
+def renameFailsTheQueue : StepFn := onRenamed (fun _ _ _ s next =>
+  { next with queue := [], told := s.told ++ s.queue.map (fun q => (q.id, false)) })
+
+def renameForgetsUndo : StepFn := onRenamed (fun _ _ _ _ next => { next with done := [] })
+
+def renameIsNoRefresh : StepFn := onRenamed (fun _ _ _ s next => { next with refreshes := s.refreshes })
+
+def renameKeepsTheOldRows : StepFn := onRenamed (fun parse _ to s next =>
+  { next with agenda := specStep s.agenda (.file to (tasksOf parse to s.held)) })
+
+def renameShowsTheUnreadFile : StepFn := onRenamed (fun parse _ to s next =>
+  { next with agenda := specStep next.agenda (.file to (tasksOf parse to s.disk)) })
+
+def renameFailsNothing : StepFn := fun parse s e =>
+  match e, s.path with
+  | .renamed to left, some path =>
+    { step {} parse s e with
+      agenda := reload (reload s.agenda path (left.toList.flatMap (tasksOf parse path))) to
+        (tasksOf parse to s.held) }
+  | _, _ => step {} parse s e
+
+def renameFailsOnlyItsOwn : StepFn := fun parse s e =>
+  match e, s.path with
+  | .renamed to left, some path =>
+    { step {} parse s e with
+      agenda := reload (reload (failAll s.agenda path) path
+        (left.toList.flatMap (tasksOf parse path))) to (tasksOf parse to s.held) }
+  | _, _ => step {} parse s e
+
+def renameTellsTheUser : StepFn := onRenamed (fun _ _ _ s next =>
+  { next with told := s.told ++ s.queue.map (fun q => (q.id, false)) })
+
+def deletionFailsNothing : StepFn := fun parse s e =>
+  match e, s.path with
+  | .deleted left, some path =>
+    { step {} parse s e with
+      agenda := reload s.agenda path (left.toList.flatMap (tasksOf parse path)) }
+  | _, _ => step {} parse s e
+
+def renameShowsNothing : StepFn := onRenamed (fun _ path _ s next =>
+  { next with agenda := specStep s.agenda (.file path []) })
+
+def renameKeepsTheReplacedRows : StepFn := onRenamed (fun parse path to s next =>
+  { next with agenda :=
+      { next.agenda with
+        disk := s.agenda.disk.filter (fun t => t.loc.path != path) ++ tasksOf parse to s.held } })
+
+def renameKeepsTheReplacedPending : StepFn := onRenamed (fun _ path _ s next =>
+  { next with agenda :=
+      { next.agenda with pending := s.agenda.pending.filter (fun p => p.loc.path != path) } })
+
+def renameClearsOtherPending : StepFn := onRenamed (fun _ _ _ _ next =>
+  { next with agenda := { next.agenda with pending := [] } })
+
+def clickedAt (s : Session) : Option Nat :=
+  (s.queue.head?).bind (fun q => s.agenda.tickets.lookup q.id)
+
+def writesToTheOldPath : StepFn := fun parse s e =>
+  let next := step {} parse s e
+  match clickedAt s with
+  | some old =>
+    if next.saves.length = s.saves.length ∨ some old = s.path then next
+    else { next with disk := s.disk, saves := s.saves ++ [(old, next.disk)] }
+  | none => next
+
+def reportsUnderTheOldTicket : StepFn := step { ticketFor := fun _ q => q.id }
+
+def alwaysTakesATicket : StepFn := step { ticketFor := fun st _ => st.nextId }
+
+def tellsTheUserTheTicket : StepFn := fun parse s e =>
+  let next := step {} parse s e
+  match s.queue, e with
+  | q :: _, .write =>
+    { next with told := next.told.map (fun x =>
+        if x.1 = q.id then (ticketFor s.agenda q, x.2) else x) }
+  | _, _ => next
+
+def forgetsTheTicketItTook : StepFn := fun parse s e =>
+  let next := step {} parse s e
+  if e matches .write then { next with agenda := { next.agenda with nextId := s.agenda.nextId } }
+  else next
+
+def ignoresTicketsTakenElsewhere : StepFn := fun parse s e =>
+  if e matches .countedElsewhere then s else step {} parse s e
+
+def reportsAsAnOutsideChange : StepFn := fun parse s e =>
+  let next := step {} parse s e
+  match s.path with
+  | some path =>
+    if next.saves.length = s.saves.length ∨ clickedAt s = s.path then next
+    else { next with agenda := specStep next.agenda (.file path (tasksOf parse path next.disk)) }
+  | none => next
+
+theorem wrong_rename_loses_the_queue_fails_clicked :
+    ¬ DoesExactlyWhatWasClicked (sessionWith renameLosesTheQueue) :=
+  fails_clicked _ twoTasks renamedThenWritten twoTasks [] (by decide +kernel)
+
+theorem wrong_rename_fails_the_queue_fails_clicked :
+    ¬ DoesExactlyWhatWasClicked (sessionWith renameFailsTheQueue) :=
+  fails_clicked _ twoTasks renamedThenWritten twoTasks [(0, false)] (by decide +kernel)
+
+theorem wrong_rename_forgets_undo_fails_clicked :
+    ¬ DoesExactlyWhatWasClicked (sessionWith renameForgetsUndo) :=
+  fails_clicked _ twoTasks renamedBeforeItsUndo aDone [(0, true)] (by decide +kernel)
+
+theorem wrong_rename_is_no_refresh_fails_clicked :
+    ¬ DoesExactlyWhatWasClicked (sessionWith renameIsNoRefresh) :=
+  fails_clicked _ twoTasks failedAfterRename twoTasks [(0, false), (1, false)] (by decide +kernel)
+
+theorem wrong_writes_to_the_old_path_fails_clicked :
+    ¬ DoesExactlyWhatWasClicked (sessionWith writesToTheOldPath) :=
+  fails_clicked _ twoTasks renamedThenWritten twoTasks [(0, true)] (by decide +kernel)
+
+theorem wrong_tells_the_user_the_ticket_fails_clicked :
+    ¬ DoesExactlyWhatWasClicked (sessionWith tellsTheUserTheTicket) :=
+  fails_clicked _ twoTasks renamedThenWritten aDone [(1, true)] (by decide +kernel)
+
+theorem wrong_forgets_the_ticket_it_took_fails_clicked :
+    ¬ DoesExactlyWhatWasClicked (sessionWith forgetsTheTicketItTook) :=
+  fails_clicked _ twoTasks (renamedThenWritten ++ [.click 8 .done, .write]) (b "- [x] A\n- [x] B\n")
+    [(0, true), (1, true)] (by decide +kernel)
+
+theorem wrong_ignores_tickets_taken_elsewhere_fails_clicked :
+    ¬ DoesExactlyWhatWasClicked (sessionWith ignoresTicketsTakenElsewhere) :=
+  fails_clicked _ twoTasks [.countedElsewhere, .click 0 .done, .write] aDone [(0, true)]
+    (by decide +kernel)
+
+theorem wrong_reports_under_the_old_ticket_fails_shown :
+    ¬ ShowsTheFileAndWhatWaits (sessionWith reportsUnderTheOldTicket) :=
+  fails_shown _ parse twoTasks renamedThenWritten [(.open_, none), (.open_, none)] (by decide +kernel)
+
+theorem wrong_always_takes_a_ticket_fails_shown :
+    ¬ ShowsTheFileAndWhatWaits (sessionWith alwaysTakesATicket) :=
+  fails_shown _ parse weekly [.click 0 .done, .write] [(.open_, some (d 2026 12 15))] (by decide +kernel)
+
+theorem wrong_reports_as_an_outside_change_fails_shown :
+    ¬ ShowsTheFileAndWhatWaits (sessionWith reportsAsAnOutsideChange) :=
+  fails_shown _ parse twoTasks (clickAfterRename.take 4) [(.done, none), (.open_, none)]
+    (by decide +kernel)
+
+theorem wrong_rename_keeps_the_old_rows_fails_shown :
+    ¬ ShowsTheFileAndWhatWaits (sessionWith renameKeepsTheOldRows) :=
+  fails_shown _ parse twoTasks (renamedThenWritten.take 2)
+    [(.done, none), (.open_, none), (.open_, none), (.open_, none)] (by decide +kernel)
+
+theorem wrong_rename_shows_the_unread_file_fails_shown :
+    ¬ ShowsTheFileAndWhatWaits (sessionWith renameShowsTheUnreadFile) :=
+  fails_shown _ parse twoTasks [.outside aDone, .renamed 4] [(.done, none), (.open_, none)]
+    (by decide +kernel)
+
+theorem wrong_rename_fails_nothing_changes_an_identical_new_file :
+    ¬ ShowsTheFileAndWhatWaits (sessionWith renameFailsNothing) :=
+  fails_shown _ parse twoTasks (identicalFileLeft.take 2)
+    [(.done, none), (.open_, none), (.open_, none), (.open_, none)] (by decide +kernel)
+
+theorem wrong_rename_fails_only_its_own_changes_the_moved_note :
+    ¬ ShowsTheFileAndWhatWaits (sessionWith renameFailsOnlyItsOwn) := fun h =>
+  absurd (h parse 1 twoTasks twins [.renamed 2] (by decide +kernel)) (by decide +kernel)
+
+theorem wrong_deletion_fails_nothing_changes_an_identical_new_file :
+    ¬ ShowsTheFileAndWhatWaits (sessionWith deletionFailsNothing) :=
+  fails_shown _ parse twoTasks [.click 0 .done, .deleted (some twoTasks)]
+    [(.done, none), (.open_, none)] (by decide +kernel)
+
+theorem wrong_rename_tells_the_user_fails_clicked :
+    ¬ DoesExactlyWhatWasClicked (sessionWith renameTellsTheUser) :=
+  fails_clicked _ twoTasks renamedThenWritten aDone [(0, false), (0, true)] (by decide +kernel)
+
+theorem wrong_rename_shows_nothing_fails_shown :
+    ¬ ShowsTheFileAndWhatWaits (sessionWith renameShowsNothing) :=
+  fails_shown _ parse twoTasks (renamedThenWritten.take 2) [] (by decide +kernel)
+
+theorem wrong_rename_keeps_the_replaced_rows_fails_shown :
+    ¬ ShowsTheFileAndWhatWaits (sessionWith renameKeepsTheReplacedRows) :=
+  fails_shown_elsewhere _ [.renamed 2] [6] (shownInVault .open_ (d 2026 12 8) ++
+    [(⟨2, 0⟩, .open_, none), (⟨2, 8⟩, .open_, none)]) (by decide +kernel)
+
+theorem wrong_rename_keeps_the_replaced_pending_fails_shown :
+    ¬ ShowsTheFileAndWhatWaits (sessionWith renameKeepsTheReplacedPending) :=
+  fails_shown_elsewhere _ [.renamed 2] [5, 6] ((shownInVault .open_ (d 2026 12 8)).drop 2 ++
+    [(⟨2, 0⟩, .open_, none), (⟨2, 8⟩, .open_, none)]) (by decide +kernel)
+
+theorem wrong_rename_clears_other_pending_fails_shown :
+    ¬ ShowsTheFileAndWhatWaits (sessionWith renameClearsOtherPending) :=
+  fails_shown_elsewhere _ [.renamed 4] [] (shownInVault .open_ (d 2026 12 1) ++
+    [(⟨4, 0⟩, .open_, none), (⟨4, 8⟩, .open_, none)]) (by decide +kernel)
 
 def partsRename : Parts := { sameTitle := fun _ _ => true }
 
