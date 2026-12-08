@@ -1,4 +1,4 @@
-import StrataLinks.Spec
+import StrataLinks.Undo
 
 set_option warn.sorry false
 
@@ -18,9 +18,9 @@ theorem written_target_names_location : WrittenTargetNamesLocation writeTarget :
 theorem written_target_resolves : WrittenTargetResolves writeTarget := sorry
 theorem written_target_reads_back : WrittenTargetReadsBack writeTarget := sorry
 theorem written_target_is_shortest : WrittenTargetIsShortest writeTarget := sorry
-theorem moves_apply_as_a_set : MovesApplyAsASet moveAll := sorry
-theorem follows_the_file : FollowsTheFile Change.follow := sorry
-theorem carried_by_deepest_renamed_folder : CarriedByDeepestRenamedFolder carry := sorry
+theorem moves_apply_as_a_set : MovesApplyAsASet moveAll := applies_moves_as_a_set
+theorem follows_the_file : FollowsTheFile Change.follow := follows_file
+theorem carried_by_deepest_renamed_folder : CarriedByDeepestRenamedFolder carry := carries_by_deepest_folder
 theorem folder_rename_moves_every_file : FolderRenameMovesEveryFile renameFolder := sorry
 theorem rename_keeps_target : RenameKeepsTarget rewriteDest := sorry
 theorem moved_note_keeps_vacant_location : MovedNoteKeepsVacantLocation rewriteDest := sorry
@@ -35,9 +35,9 @@ theorem unaffected_untouched : UnaffectedUntouched rewriteDest := sorry
 theorem only_destinations_change : OnlyDestinationsChange plan := sorry
 theorem rewritten_links_read_back : RewrittenLinksReadBack plan := sorry
 theorem outcome_is_justified : OutcomeIsJustified plan := sorry
-theorem whole_vault_after_rename : WholeVaultAfterRename rewriteVault := sorry
-theorem records_redirected_links : RecordsRedirectedLinks rewriteVault := sorry
-theorem notes_stay_distinct : NotesStayDistinct rewriteVault := sorry
+theorem whole_vault_after_rename : WholeVaultAfterRename rewriteVault := vault_after_rename
+theorem records_redirected_links : RecordsRedirectedLinks rewriteVault := redirected_links_recorded
+theorem notes_stay_distinct : NotesStayDistinct rewriteVault := notes_distinct
 theorem no_link_silently_broken : NoLinkSilentlyBroken rewriteVault := sorry
 theorem move_order_irrelevant : MoveOrderIrrelevant plan := sorry
 theorem scan_order_irrelevant : ScanOrderIrrelevant plan := sorry
@@ -46,12 +46,12 @@ theorem reverse_rename_restores_bytes : ReverseRenameRestoresBytes plan := sorry
 theorem reverse_file_rename_restores_bytes : ReverseFileRenameRestoresBytes plan := sorry
 theorem reverse_folder_rename_restores_bytes : ReverseFolderRenameRestoresBytes plan := sorry
 theorem reverse_rename_keeps_targets : ReverseRenameKeepsTargets plan := sorry
-theorem every_file_returns : EveryFileReturns undoPath := sorry
-theorem undo_never_overwrites : UndoNeverOverwrites undo := sorry
-theorem undo_inverts_only_own_edits : UndoInvertsOnlyOwnEdits undo := sorry
-theorem undo_reports_broken_notes : UndoReportsBrokenNotes undo := sorry
-theorem no_link_silently_broken_by_undo : NoLinkSilentlyBrokenByUndo undo := sorry
-theorem undo_restores_the_vault : UndoRestoresTheVault undo := sorry
-theorem backlinks_are_links_between_notes : BacklinksAreLinksBetweenNotes backlinks := sorry
+theorem every_file_returns : EveryFileReturns undoPath := files_return
+theorem undo_never_overwrites : UndoNeverOverwrites undo := never_overwrites
+theorem undo_inverts_only_own_edits : UndoInvertsOnlyOwnEdits undo := inverts_only_own_edits
+theorem undo_reports_broken_notes : UndoReportsBrokenNotes undo := reports_broken_notes
+theorem no_link_silently_broken_by_undo : NoLinkSilentlyBrokenByUndo undo := no_silent_break_by_undo
+theorem undo_restores_the_vault : UndoRestoresTheVault undo := undo_restores
+theorem backlinks_are_links_between_notes : BacklinksAreLinksBetweenNotes backlinks := backlinks_between_notes
 
 end StrataLinks
