@@ -1,5 +1,6 @@
 pub const OWNER_EMAIL: &str = "53957527+thewhitelisted@users.noreply.github.com";
 pub const GITHUB_EMAIL: &str = "noreply@github.com";
+pub const ACCEPTED_EMAILS: &[&str] = &[OWNER_EMAIL];
 
 pub const LOG_FORMAT: &str = "--format=%H%x1f%ae%x1f%ce%x1f%B%x1e";
 
@@ -22,11 +23,13 @@ pub fn commit_violations(log: &str) -> Result<Vec<String>, String> {
             return Err(format!("unexpected git log record {record:?}"));
         };
         let short = &hash[..hash.len().min(12)];
-        if author != OWNER_EMAIL || ![OWNER_EMAIL, GITHUB_EMAIL].contains(&committer) {
+        let accepted = |address: &str| ACCEPTED_EMAILS.contains(&address);
+        if !accepted(author) || !(accepted(committer) || committer == GITHUB_EMAIL) {
             found.push(format!(
-                "{short}: the author or committer address is not the noreply address. This \
-                 repository is public: run git config user.email {OWNER_EMAIL} and rewrite the \
-                 commit before pushing it."
+                "{short}: the author or committer address is not accepted, because this \
+                 repository is public. Owner: run git config user.email {OWNER_EMAIL} and rewrite \
+                 the commit before pushing it. Everyone else: commit with your own GitHub noreply \
+                 address, and the owner adds it to ACCEPTED_EMAILS."
             ));
         }
         for line in message.lines().map(str::trim) {
@@ -76,6 +79,10 @@ mod tests {
             assert_eq!(found.len(), 1, "{author} {committer}");
             assert!(found[0].starts_with("0123456789ab: the author or committer"));
             assert!(!found[0].contains("example.com"));
+            assert!(found[0].contains(&format!("Owner: run git config user.email {OWNER_EMAIL}")));
+            assert!(
+                found[0].contains("Everyone else: commit with your own GitHub noreply address")
+            );
         }
     }
 

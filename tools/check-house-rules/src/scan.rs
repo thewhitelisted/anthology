@@ -10,11 +10,14 @@ pub struct Scan {
     pub code: String,
 }
 
-pub fn has_word(line: &str, word: &str) -> bool {
-    line.match_indices(word).any(|(at, _)| {
-        let before = line[..at].chars().next_back();
-        let after = line[at + word.len()..].chars().next();
-        !before.is_some_and(is_word_char) && !after.is_some_and(is_word_char)
+pub fn has_word(text: &str, word: &str) -> bool {
+    let joined = |inside: Option<char>, outside: Option<char>| {
+        inside.is_some_and(is_word_char) && outside.is_some_and(is_word_char)
+    };
+    text.match_indices(word).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + word.len()..].chars().next();
+        !joined(word.chars().next(), before) && !joined(word.chars().next_back(), after)
     })
 }
 
@@ -214,7 +217,7 @@ pub fn toml(source: &str) -> Scan {
     cursor.scan
 }
 
-pub fn yaml(source: &str) -> Scan {
+fn hash_comments(source: &str, quotes: &[char], starts_after: fn(char) -> bool) -> Scan {
     let mut cursor = Cursor::new(source);
     let mut quote = None;
     while let Some(c) = cursor.peek(0) {
@@ -226,9 +229,9 @@ pub fn yaml(source: &str) -> Scan {
             if cursor.advance(false) == Some(open) {
                 quote = None;
             }
-        } else if c == '#' && before.is_none_or(char::is_whitespace) {
+        } else if c == '#' && before.is_none_or(starts_after) {
             cursor.line_comment();
-        } else if matches!(c, '"' | '\'') && !before.is_some_and(char::is_alphanumeric) {
+        } else if quotes.contains(&c) && !before.is_some_and(char::is_alphanumeric) {
             quote = Some(c);
             cursor.advance(false);
         } else {
@@ -238,118 +241,20 @@ pub fn yaml(source: &str) -> Scan {
     cursor.scan
 }
 
+pub fn yaml(source: &str) -> Scan {
+    hash_comments(source, &['"', '\''], char::is_whitespace)
+}
+
 pub fn ignore_file(source: &str) -> Scan {
-    let mut cursor = Cursor::new(source);
-    while let Some(c) = cursor.peek(0) {
-        if c == '#' && cursor.previous().is_none_or(|before| before == '\n') {
-            cursor.line_comment();
-        } else {
-            cursor.advance(true);
-        }
-    }
-    cursor.scan
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ShellNest {
-    DoubleQuotes,
-    Parenthesis,
-}
-
-struct Heredoc {
-    delimiter: String,
-    strip_tabs: bool,
+    hash_comments(source, &[], |before| before == '\n')
 }
 
 pub fn shell(source: &str) -> Scan {
-    let mut cursor = Cursor::new(source);
-    let mut nest: Vec<ShellNest> = Vec::new();
-    let mut heredocs: Vec<Heredoc> = Vec::new();
-    if cursor.starts_with("#!") {
-        while cursor.peek(0).is_some_and(|c| c != '\n') {
-            cursor.advance(true);
-        }
+    let mut scan = hash_comments(source, &[], |before| {
+        before.is_whitespace() || ";&|()`".contains(before)
+    });
+    if source.starts_with("#!") {
+        scan.comments.retain(|comment| comment.line != 1);
     }
-    while let Some(c) = cursor.peek(0) {
-        let quoted = nest.last() == Some(&ShellNest::DoubleQuotes);
-        let at_word_start = cursor
-            .previous()
-            .is_none_or(|before| before.is_whitespace() || ";&|()".contains(before));
-        if c == '\n' && !quoted {
-            cursor.advance(true);
-            for heredoc in heredocs.drain(..) {
-                skip_heredoc(&mut cursor, &heredoc);
-            }
-        } else if c == '\\' {
-            cursor.skip(2);
-        } else if c == '"' {
-            if quoted {
-                nest.pop();
-            } else {
-                nest.push(ShellNest::DoubleQuotes);
-            }
-            cursor.advance(false);
-        } else if cursor.starts_with("$(") {
-            nest.push(ShellNest::Parenthesis);
-            cursor.skip(2);
-        } else if quoted {
-            cursor.advance(false);
-        } else if c == '\'' {
-            cursor.verbatim(1, "'");
-        } else if c == '(' {
-            nest.push(ShellNest::Parenthesis);
-            cursor.advance(true);
-        } else if c == ')' {
-            nest.pop();
-            cursor.advance(true);
-        } else if c == '#' && at_word_start {
-            cursor.line_comment();
-        } else if cursor.starts_with("<<<") {
-            cursor.skip(3);
-        } else if cursor.starts_with("<<") {
-            heredocs.push(heredoc_opener(&mut cursor));
-        } else {
-            cursor.advance(true);
-        }
-    }
-    cursor.scan
-}
-
-fn heredoc_opener(cursor: &mut Cursor) -> Heredoc {
-    cursor.skip(2);
-    let strip_tabs = cursor.peek(0) == Some('-');
-    if strip_tabs {
-        cursor.advance(false);
-    }
-    while cursor.peek(0) == Some(' ') {
-        cursor.advance(false);
-    }
-    let mut delimiter = String::new();
-    while let Some(c) = cursor.peek(0).filter(|c| !c.is_whitespace()) {
-        if !matches!(c, '\'' | '"' | '\\') {
-            delimiter.push(c);
-        }
-        cursor.advance(false);
-    }
-    Heredoc {
-        delimiter,
-        strip_tabs,
-    }
-}
-
-fn skip_heredoc(cursor: &mut Cursor, heredoc: &Heredoc) {
-    while cursor.peek(0).is_some() {
-        let mut line = String::new();
-        while let Some(c) = cursor.advance(false).filter(|&c| c != '\n') {
-            line.push(c);
-        }
-        let body = if heredoc.strip_tabs {
-            line.trim_start_matches('\t')
-        } else {
-            &line
-        };
-        if body == heredoc.delimiter {
-            return;
-        }
-    }
+    scan
 }

@@ -5,7 +5,7 @@ use std::process::Command;
 use check_house_rules::commits::{LOG_FORMAT, commit_violations};
 use check_house_rules::lean_suites::{self, LeanTree};
 use check_house_rules::{
-    APPROVED_UNSAFE, Kind, PROSE_FILES, file_violation, kind, manifest_violation,
+    Kind, LINT_EXCEPTIONS, PROSE_FILES, file_violation, kind, manifest_violation, scan,
     source_violations, tokens,
 };
 
@@ -92,17 +92,17 @@ fn source_files_follow_the_comment_unsafe_and_proof_rules() {
 }
 
 #[test]
-fn every_approved_unsafe_file_still_needs_its_approval() {
-    for path in APPROVED_UNSAFE {
+fn every_lint_exception_is_still_needed() {
+    for (path, lint) in LINT_EXCEPTIONS {
         assert!(
-            read(path).contains("allow(unsafe_code)"),
-            "{path} has no unsafe code any more: remove it from APPROVED_UNSAFE"
+            scan::has_word(&read(path), lint),
+            "{path} no longer switches off {lint}: remove it from LINT_EXCEPTIONS"
         );
     }
 }
 
 #[test]
-fn every_crate_inherits_the_workspace_lints() {
+fn every_crate_has_the_approved_workspace_lints() {
     let found: Vec<String> = sources(Kind::Toml)
         .iter()
         .filter(|(path, _)| path.ends_with("Cargo.toml") && !path.contains("/fixtures/"))
@@ -123,7 +123,7 @@ fn every_commit_uses_the_noreply_address_and_has_no_attribution() {
 }
 
 #[test]
-fn every_lean_suite_is_built_audited_and_compared_with_rust() {
+fn every_lean_suite_is_audited_and_ci_runs_every_lean_program() {
     let modules: BTreeMap<String, String> = sources(Kind::Lean)
         .into_iter()
         .filter_map(|(path, source)| {
@@ -139,6 +139,7 @@ fn every_lean_suite_is_built_audited_and_compared_with_rust() {
     assert_none(&lean_suites::violations(&LeanTree {
         lakefile: &read("lean/lakefile.toml"),
         audit: &read("lean/Audit.lean"),
+        workflow: &read(".github/workflows/ci.yml"),
         modules,
         rust: &rust,
     }));

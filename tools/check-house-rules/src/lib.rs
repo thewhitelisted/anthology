@@ -7,7 +7,41 @@ use scan::{Comment, Scan, has_word};
 
 pub const PROSE_FILES: &[&str] = &["BUILD_PLAN.md", "CLAUDE.md", "DESIGN.md", "SPEC.md"];
 
-pub const APPROVED_UNSAFE: &[&str] = &["crates/strata-vault/src/disk_guard.rs"];
+pub const LINT_EXCEPTIONS: &[(&str, &str)] = &[
+    ("crates/strata-vault/src/disk_guard.rs", "unsafe_code"),
+    (
+        "crates/strata-vault/src/disk_guard.rs",
+        "disallowed_methods",
+    ),
+];
+
+const GUARDED_LINTS: &[&str] = &[
+    "unsafe_code",
+    "undocumented_unsafe_blocks",
+    "unwrap_used",
+    "dbg_macro",
+    "todo",
+    "unimplemented",
+    "disallowed_methods",
+    "disallowed_types",
+    "warnings",
+    "clippy::all",
+    "clippy::style",
+    "clippy::restriction",
+];
+
+const WORKSPACE_LINTS: &str = r#"
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+undocumented_unsafe_blocks = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+["#;
 
 const FORBIDDEN_LEAN_WORDS: &[&str] = &[
     "sorry",
@@ -15,10 +49,11 @@ const FORBIDDEN_LEAN_WORDS: &[&str] = &[
     "admit",
     "axiom",
     "native_decide",
-    "+native",
+    "native",
     "ofReduceBool",
     "ofReduceNat",
     "trustCompiler",
+    "skipKernelTC",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +71,10 @@ pub enum Kind {
 
 pub fn kind(path: &str) -> Kind {
     let name = path.rsplit('/').next().unwrap_or(path);
-    let is_test_data = path.split('/').any(|part| part == "tests");
+    let parts: Vec<&str> = path.split('/').collect();
+    let is_test_data = parts
+        .windows(2)
+        .any(|pair| matches!(pair, ["tests", "data" | "fixtures"]));
     match name {
         ".gitignore" => return Kind::IgnoreFile,
         "Cargo.lock" | "LICENSE-APACHE" | "LICENSE-MIT" | "lean-toolchain" | ".gitkeep" => {
@@ -59,9 +97,12 @@ pub fn kind(path: &str) -> Kind {
 
 pub fn file_violation(path: &str) -> Option<String> {
     match kind(path) {
+        Kind::Toml if path != "clippy.toml" && path.ends_with("clippy.toml") => Some(format!(
+            "{path}: replaces the bans in the root clippy.toml. Put the setting there."
+        )),
         Kind::Prose if !PROSE_FILES.contains(&path) => Some(format!(
             "{path}: a new prose file. Write a type, a lint or a test instead, or put the \
-             decision in one of {PROSE_FILES:?}. Test data belongs under a tests folder."
+             decision in one of {PROSE_FILES:?}. Test data belongs in tests/data or tests/fixtures."
         )),
         Kind::Unknown => Some(format!(
             "{path}: no comment rule for this kind of file. Add it to check_house_rules::kind \
@@ -97,36 +138,77 @@ fn comment_violations<'a>(path: &str, comments: impl Iterator<Item = &'a Comment
         .collect()
 }
 
-fn is_safety_comment(comment: &Comment, scan: &Scan) -> bool {
-    let reason = comment.text.strip_prefix("// SAFETY:").map(str::trim);
-    let next = scan
-        .code
-        .lines()
-        .skip(comment.line)
-        .find(|line| !line.trim().is_empty());
-    reason.is_some_and(|reason| !reason.is_empty())
-        && next.is_some_and(|line| has_word(line, "unsafe"))
+fn unjustified_comments(scan: &Scan) -> impl Iterator<Item = &Comment> {
+    let lines: Vec<&str> = scan.code.lines().map(str::trim).collect();
+    let mut justified = None;
+    scan.comments.iter().filter(move |comment| {
+        let alone = lines
+            .get(comment.line - 1)
+            .is_none_or(|code| code.is_empty());
+        let reason = comment.text.strip_prefix("// SAFETY:").map(str::trim);
+        let continues = justified == Some(comment.line - 1) && comment.text.starts_with("// ");
+        let guarded = lines
+            .iter()
+            .skip(comment.line)
+            .find(|code| has_word(code, "unsafe") || !(code.is_empty() || code.starts_with("#[")));
+        let allowed = alone
+            && (continues || reason.is_some_and(|reason| !reason.is_empty()))
+            && guarded.is_some_and(|code| has_word(code, "unsafe"));
+        if allowed {
+            justified = Some(comment.line);
+        }
+        !allowed
+    })
+}
+
+fn attributes(code: &str) -> Vec<(usize, String)> {
+    let openers = code.match_indices("#[").chain(code.match_indices("#!["));
+    openers
+        .map(|(at, _)| {
+            let mut depth = 0usize;
+            let mut text = String::new();
+            for c in code[at..].chars().filter(|c| !c.is_whitespace()) {
+                text.push(c);
+                match c {
+                    '[' => depth += 1,
+                    ']' => depth -= 1,
+                    _ => continue,
+                }
+                if depth == 0 {
+                    break;
+                }
+            }
+            (code[..at].matches('\n').count() + 1, text)
+        })
+        .collect()
 }
 
 fn rust_violations(path: &str, scan: &Scan) -> Vec<String> {
-    let mut found = comment_violations(
-        path,
-        scan.comments
-            .iter()
-            .filter(|comment| !is_safety_comment(comment, scan)),
-    );
-    for (index, line) in scan.code.lines().enumerate() {
-        let dense: String = line.chars().filter(|c| !c.is_whitespace()).collect();
-        if dense.contains("[doc=") {
+    let is_exception = |lint: &str| LINT_EXCEPTIONS.contains(&(path, lint));
+    let mut found = comment_violations(path, unjustified_comments(scan));
+    for (line, attribute) in attributes(&scan.code) {
+        if has_word(&attribute, "doc=") {
             found.push(format!(
-                "{path}:{}: a doc attribute is a comment. Say it in a name, a type or a test.",
-                index + 1
+                "{path}:{line}: a doc attribute is a comment. Say it in a name, a type or a test."
             ));
         }
-        if has_word(line, "unsafe_code") && !APPROVED_UNSAFE.contains(&path) {
+        if !has_word(&attribute, "allow(") && !has_word(&attribute, "expect(") {
+            continue;
+        }
+        for lint in GUARDED_LINTS {
+            if has_word(&attribute, lint) && !is_exception(lint) {
+                found.push(format!(
+                    "{path}:{line}: switches off {lint}. Change the code instead. If there is no \
+                     other way, the owner approves it by adding the file to LINT_EXCEPTIONS."
+                ));
+            }
+        }
+    }
+    for (index, line) in scan.code.lines().enumerate() {
+        if has_word(line, "unsafe") && !is_exception("unsafe_code") {
             found.push(format!(
-                "{path}:{}: lifts the unsafe_code lint. Use a safe crate. If unsafe is the only \
-                 way, the owner approves it by adding the file to APPROVED_UNSAFE.",
+                "{path}:{}: unsafe code. Use a safe crate. If unsafe is the only way, the owner \
+                 approves it by adding the file to LINT_EXCEPTIONS.",
                 index + 1
             ));
         }
@@ -151,17 +233,14 @@ fn lean_violations(path: &str, scan: &Scan) -> Vec<String> {
 }
 
 pub fn manifest_violation(path: &str, manifest: &str) -> Option<String> {
-    let mut section = "";
-    let mut is_package = false;
-    let mut inherits = false;
-    for line in manifest.lines().map(str::trim) {
-        if line.starts_with('[') {
-            section = line;
-            is_package |= section == "[package]";
-        }
-        inherits |= section == "[lints]" && line.replace(' ', "") == "workspace=true";
+    if path == "Cargo.toml" && !manifest.contains(WORKSPACE_LINTS) {
+        return Some(format!(
+            "{path}: the workspace lints are not the approved ones. Restore them, or let the owner \
+             approve the change in WORKSPACE_LINTS:{WORKSPACE_LINTS}"
+        ));
     }
-    (is_package && !inherits).then(|| {
+    let inherits = manifest.contains("\n[lints]\nworkspace = true\n");
+    (manifest.contains("[package]") && !inherits).then(|| {
         format!(
             "{path}: does not inherit the workspace lints, so unsafe_code, unwrap_used, todo and \
              the rest are off in this crate. Add [lints] with workspace = true."

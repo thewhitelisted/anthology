@@ -1,16 +1,34 @@
 use serde_json::Value;
 
-pub const TEXT_COLOURS: &[&str] = &[
-    "text",
-    "text-2",
-    "text-3",
-    "syntax",
-    "accent",
-    "link",
-    "danger",
-    "warning",
-    "success",
-    "pill-text",
+pub const NOT_PAGE_TEXT: &[&str] = &[
+    "bg",
+    "chrome",
+    "surface",
+    "surface-2",
+    "hover",
+    "border",
+    "border-strong",
+    "faint",
+    "accent-ink",
+    "accent-soft",
+    "accent-line",
+    "link-underline",
+    "selection",
+    "caret",
+    "cursor-line",
+    "danger-soft",
+    "danger-line",
+    "warning-soft",
+    "warning-line",
+    "success-soft",
+    "pill-border",
+    "tag-bg",
+    "diff-add-bg",
+    "diff-add-mark",
+    "diff-del-bg",
+    "diff-del-mark",
+    "code-bg",
+    "scrim",
 ];
 
 pub const TEXT_BACKGROUNDS: &[&str] = &["bg", "surface", "surface-2", "chrome"];
@@ -36,9 +54,16 @@ pub fn unresolved_references(prose: &str, tokens: &Value) -> Vec<String> {
 }
 
 pub fn low_contrast(tokens: &Value) -> Result<Vec<String>, String> {
+    let colours = tokens["color"]
+        .as_object()
+        .ok_or("tokens.json has no colours")?;
+    let text_colours: Vec<&String> = colours
+        .keys()
+        .filter(|name| !NOT_PAGE_TEXT.contains(&name.as_str()))
+        .collect();
     let mut found = Vec::new();
     for theme in ["light", "dark"] {
-        for text in TEXT_COLOURS {
+        for text in &text_colours {
             for background in TEXT_BACKGROUNDS {
                 let ratio = contrast(
                     luminance(colour(tokens, text, theme)?)?,
@@ -47,7 +72,8 @@ pub fn low_contrast(tokens: &Value) -> Result<Vec<String>, String> {
                 if ratio < MIN_CONTRAST {
                     found.push(format!(
                         "{theme}: {text} on {background} has contrast {ratio:.2}, below \
-                         {MIN_CONTRAST}"
+                         {MIN_CONTRAST}. Change the colour, or add it to NOT_PAGE_TEXT if it \
+                         never colours text on these backgrounds"
                     ));
                 }
             }
@@ -106,29 +132,24 @@ mod tests {
     }
 
     #[test]
-    fn a_faint_text_colour_is_reported_in_its_theme() {
-        let mut color = serde_json::Map::new();
-        for name in TEXT_COLOURS {
-            color.insert(
-                (*name).to_owned(),
-                json!({"light": "#000000", "dark": "#FFFFFF"}),
-            );
-        }
+    fn every_colour_not_listed_as_something_else_is_checked_as_text() {
+        let mut good = json!({"color": {"faint": {"light": "#FFFFFF", "dark": "#000000"}}});
         for name in TEXT_BACKGROUNDS {
-            color.insert(
-                (*name).to_owned(),
-                json!({"light": "#FFFFFF", "dark": "#000000"}),
-            );
+            good["color"][*name] = json!({"light": "#FFFFFF", "dark": "#000000"});
         }
-        let good = json!({ "color": color });
         assert_eq!(low_contrast(&good), Ok(vec![]));
-        let mut bad = good.clone();
-        bad["color"]["text-3"]["light"] = json!("#999999");
-        let found = low_contrast(&bad).expect("all colours are opaque");
-        assert_eq!(found.len(), TEXT_BACKGROUNDS.len());
-        assert!(found[0].starts_with("light: text-3 on bg has contrast 2.85"));
-        bad["color"]["text-3"] = json!({});
-        assert!(low_contrast(&bad).is_err());
+        for name in ["text-3", "diff-add-text", "code-com", "added-later"] {
+            let mut tokens = good.clone();
+            tokens["color"][name] = json!({"light": "#000000", "dark": "#FFFFFF"});
+            assert_eq!(low_contrast(&tokens), Ok(vec![]), "{name}");
+            tokens["color"][name]["light"] = json!("#999999");
+            let found = low_contrast(&tokens).expect("all colours are opaque");
+            assert_eq!(found.len(), TEXT_BACKGROUNDS.len(), "{name}");
+            assert!(found[0].starts_with(&format!("light: {name} on bg has contrast 2.85")));
+            tokens["color"][name] = json!({});
+            assert!(low_contrast(&tokens).is_err(), "{name}");
+        }
+        assert!(low_contrast(&json!({})).is_err());
     }
 
     #[test]

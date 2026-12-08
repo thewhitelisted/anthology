@@ -75,7 +75,9 @@ jobs:
             ${{ runner.os }}-lake-
 
       - name: Compare Rust with the Lean models
-        run: cargo test --release --workspace --locked -- --ignored matches_rust matches_lean_model
+        env:
+          STRATA_CHECK_DEPTH: 3
+        run: cargo test --release --workspace --locked -- --ignored matches_rust matches_lean_model t2b_checker
 
   lean:
     name: Lean

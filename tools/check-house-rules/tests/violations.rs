@@ -1,6 +1,9 @@
 use check_house_rules::{
-    APPROVED_UNSAFE, Kind, file_violation, kind, manifest_violation, scan, source_violations,
+    Kind, LINT_EXCEPTIONS, file_violation, kind, manifest_violation, scan, source_violations,
 };
+
+const UNSAFE_FILE: &str = "crates/strata-vault/src/disk_guard.rs";
+const OTHER_FILE: &str = "crates/strata-vault/src/dates.rs";
 
 fn lines(path: &str, source: &str) -> Vec<usize> {
     source_violations(path, source)
@@ -30,12 +33,19 @@ fn rust_comments_are_found() {
         "let s = r#\"\"#; // after a raw string",
         "fn f<'a>(x: &'a str) {} // after a lifetime",
         "let r#type = 1; // after a raw identifier",
+        "#[cfg_attr(all(), doc = \"hidden comment\")]",
+        "#[doc = include_str!(\"a\")]",
         "// SAFETY: there is no unsafe code here\nlet x = 1;",
         "// SAFETY:\nunsafe {}",
         "/// SAFETY: a doc comment\nunsafe {}",
+        "let x = 1; // SAFETY: not above the code\nunsafe {}",
+        "// plain\n// SAFETY: the reason comes second\nunsafe {}",
+        "// SAFETY: an attribute, but no unsafe code\n#[inline]\nfn f() {}",
     ] {
-        assert_eq!(lines("src/a.rs", source), [1], "{source}");
+        assert_eq!(lines(UNSAFE_FILE, source), [1], "{source}");
     }
+    let after = "// SAFETY: a\nunsafe { f() } // b\n// c\n\n// d\nunsafe { g() }\n";
+    assert_eq!(lines(UNSAFE_FILE, after), [2, 3, 5]);
 }
 
 #[test]
@@ -49,9 +59,11 @@ fn rust_text_that_only_looks_like_a_comment_passes() {
         "let c = '/'; let d = '\"'; let s = \"// x\";",
         "let c = b'\\''; let s = \"//\";",
         "// SAFETY: the handles outlive the call.\nunsafe { f() }",
+        "// SAFETY: the handles outlive\n// the call.\nunsafe { f() }",
+        "// SAFETY: the caller keeps the handle.\n#[inline]\nunsafe fn f() {}",
         "#[doc(hidden)]\nfn f() {}",
     ] {
-        assert_eq!(lines("src/a.rs", source), [0usize; 0], "{source}");
+        assert_eq!(lines(UNSAFE_FILE, source), [0usize; 0], "{source}");
     }
 }
 
@@ -63,9 +75,44 @@ fn rust_line_numbers_count_lines_inside_strings_and_blocks() {
 
 #[test]
 fn unsafe_needs_an_approved_file() {
-    let source = "#[allow(unsafe_code)]\nfn f() {}\n#![expect( unsafe_code )]\n";
-    assert_eq!(lines("crates/strata-vault/src/db/mod.rs", source), [1, 3]);
-    assert_eq!(lines(APPROVED_UNSAFE[0], source), [0usize; 0]);
+    let source = "fn f() {\n    // SAFETY: a reason.\n    unsafe { g() }\n}\n\
+                  #[unsafe(no_mangle)]\nunsafe fn h() {}\nlet unsafe_code = \"unsafe\";\n";
+    assert_eq!(lines(OTHER_FILE, source), [3, 5, 6]);
+    assert_eq!(lines(UNSAFE_FILE, source), [0usize; 0]);
+}
+
+#[test]
+fn guarded_lints_are_switched_off_only_in_approved_files() {
+    for lint in [
+        "unsafe_code",
+        "clippy::disallowed_methods",
+        "clippy::disallowed_types",
+        "clippy::unwrap_used",
+        "clippy::todo",
+        "clippy::style",
+        "clippy::all",
+        "warnings",
+    ] {
+        for source in [
+            format!("#[allow({lint})]"),
+            format!("#![expect( {lint} )]"),
+            format!("#[cfg_attr(test, allow(dead_code, {lint}))]"),
+            format!("#[allow(\n    dead_code,\n    {lint},\n)]"),
+        ] {
+            assert_eq!(lines(OTHER_FILE, &source), [1], "{source}");
+        }
+    }
+    for source in [
+        "#[allow(dead_code)]",
+        "#[deny(unsafe_code)]",
+        "let todo = x.expect(\"all\");",
+    ] {
+        assert_eq!(lines(OTHER_FILE, source), [0usize; 0], "{source}");
+    }
+    for (path, lint) in LINT_EXCEPTIONS {
+        let source = format!("#[allow({lint})]");
+        assert_eq!(lines(path, &source), [0usize; 0], "{source}");
+    }
 }
 
 #[test]
@@ -107,6 +154,9 @@ fn unfinished_and_compiled_lean_proofs_are_found() {
         "axiom a : False",
         "theorem t : True := by native_decide",
         "theorem t : True := by decide +native",
+        "theorem t : True := by decide+native",
+        "theorem t : True := by decide (config := { native := true })",
+        "set_option debug.skipKernelTC true",
         "theorem t : True := sorryAx _",
         "theorem t : True := Lean.ofReduceBool _ _ rfl",
         "theorem t : True := Lean.ofReduceNat _ _ rfl",
@@ -153,11 +203,13 @@ fn shell_comments_are_found() {
         "x=\"$(sed \"s/a/b/\")\" # c",
         "x=\"$(echo a # b\n)\"",
         "cat <<< \"a\" # b",
+        "x=$((1<<4)) # b",
+        "x='a # in a string too, so that none can be missed'",
     ] {
         assert_eq!(lines("tools/a.sh", source), [1], "{source}");
     }
     assert_eq!(lines("tools/a.sh", "#!/bin/sh\n# a\n"), [2]);
-    assert_eq!(lines("tools/a.sh", "cat <<-'E'\n# a\n\tE\n# b\n"), [4]);
+    assert_eq!(lines("tools/a.sh", "cat <<-'E'\n# a\n\tE\n# b\n"), [2, 4]);
 }
 
 #[test]
@@ -165,9 +217,7 @@ fn shell_text_that_only_looks_like_a_comment_passes() {
     for source in [
         "#!/usr/bin/env bash\n",
         "echo '# a' \"# b\" \\# c#d $# ${a#b}",
-        "x=\"$(echo \"a # b\") # c\"",
-        "cat <<'EOF'\n# a\nEOF\n",
-        "awk '\n  # inside a program\n'",
+        "printf '#print axioms %s\\n' a",
     ] {
         assert_eq!(lines("tools/a.sh", source), [0usize; 0], "{source}");
     }
@@ -195,6 +245,10 @@ fn new_prose_files_are_refused_and_test_data_is_not() {
         "crates/strata-text/README.md",
         "notes.txt",
         ".claude/skills/x/SKILL.md",
+        "tests/README.md",
+        "crates/strata-vault/tests/NOTES.md",
+        "crates/strata-vault/tests/support/notes.txt",
+        "docs/data/notes.md",
     ] {
         assert_eq!(kind(path), Kind::Prose, "{path}");
         assert!(file_violation(path).is_some(), "{path}");
@@ -207,6 +261,14 @@ fn new_prose_files_are_refused_and_test_data_is_not() {
         "lean/lean-toolchain",
     ] {
         assert_eq!(file_violation(path), None, "{path}");
+    }
+}
+
+#[test]
+fn only_the_root_clippy_settings_are_allowed() {
+    assert_eq!(file_violation("clippy.toml"), None);
+    for path in [".clippy.toml", "crates/strata-vault/clippy.toml"] {
+        assert!(file_violation(path).is_some(), "{path}");
     }
 }
 
@@ -225,14 +287,33 @@ fn files_of_an_unknown_kind_are_refused() {
 
 #[test]
 fn a_crate_without_the_workspace_lints_is_reported() {
+    let path = "crates/a/Cargo.toml";
     let good = "[package]\nname = \"a\"\n\n[lints]\nworkspace = true\n";
-    assert_eq!(manifest_violation("Cargo.toml", good), None);
-    assert_eq!(manifest_violation("Cargo.toml", "[workspace]\n"), None);
+    assert_eq!(manifest_violation(path, good), None);
     for bad in [
         "[package]\nname = \"a\"\n",
         "[package]\nname = \"a\"\n[lints]\nworkspace = false\n",
         "[package]\nname = \"a\"\n[lints]\n[dependencies]\nworkspace = true\n",
     ] {
-        assert!(manifest_violation("Cargo.toml", bad).is_some(), "{bad}");
+        assert!(manifest_violation(path, bad).is_some(), "{bad}");
+    }
+}
+
+#[test]
+fn changed_workspace_lint_levels_are_reported() {
+    let good = include_str!("../../../Cargo.toml");
+    assert_eq!(manifest_violation("Cargo.toml", good), None);
+    for (from, to) in [
+        ("unsafe_code = \"deny\"", "unsafe_code = \"allow\""),
+        ("todo = \"deny\"\n", ""),
+        ("todo = \"deny\"", "todo = \"warn\""),
+        (
+            "unimplemented = \"deny\"\n",
+            "unimplemented = \"deny\"\nrestriction = { level = \"allow\", priority = 1 }\n",
+        ),
+    ] {
+        assert!(good.contains(from), "{from}");
+        let bad = good.replace(from, to);
+        assert!(manifest_violation("Cargo.toml", &bad).is_some(), "{to}");
     }
 }

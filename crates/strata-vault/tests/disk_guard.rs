@@ -4,7 +4,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use proptest::prelude::*;
 use strata_vault::disk_guard::{
@@ -300,7 +300,9 @@ fn atomic_save_preserves_macos_permissions_xattrs_and_birthtime_and_updates_mtim
     fs::set_permissions(&path, Permissions::from_mode(0o640)).expect("chmod 0640");
     set_xattr(&path, "user.strata.test", "preserved-tag");
 
-    let old_mtime = SystemTime::now()
+    let old_mtime = fs::symlink_metadata(&path)
+        .and_then(|meta| meta.modified())
+        .expect("seeded mtime")
         .checked_sub(Duration::from_secs(120))
         .expect("old mtime");
     fs::OpenOptions::new()
