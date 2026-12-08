@@ -505,13 +505,7 @@ fn document_case(rng: &mut Rng) -> Case {
 pub(crate) fn build_model() -> PathBuf {
     let lean_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"))
         .join("../../lean");
-    let lake = std::env::var("LAKE").unwrap_or_else(|_| "lake".to_owned());
-    let status = Command::new(&lake)
-        .arg("build")
-        .current_dir(&lean_dir)
-        .status()
-        .expect("lake runs");
-    assert!(status.success(), "lake build failed");
+    lake_build::lake_build(&lean_dir, &[]).expect("lake builds the models");
     lean_dir.join(".lake/build/bin/strata-parse-model")
 }
 
