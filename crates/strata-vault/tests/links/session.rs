@@ -90,6 +90,11 @@ impl World {
         )
     }
 
+    pub fn unmoved_arrivals(&self, on_disk: &[FilePath]) -> Vec<FilePath> {
+        let new = self.after.iter().filter(|path| !on_disk.contains(path));
+        new.cloned().collect()
+    }
+
     pub fn reversed(&self) -> World {
         let back = |moves: &[Move]| {
             moves

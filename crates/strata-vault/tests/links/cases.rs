@@ -228,7 +228,11 @@ fn with_visibility(world: &World) -> Vec<World> {
     hidden_after.after.remove(0);
     let mut hidden_before = world.clone();
     hidden_before.before.remove(0);
-    vec![world.clone(), hidden_after, hidden_before]
+    let mut old_path_reused = world.clone();
+    let vacated = world.moves.iter().map(|m| &m.old);
+    let vacated = vacated.filter(|old| !world.after.contains(old)).take(1);
+    old_path_reused.after.extend(vacated.cloned());
+    vec![world.clone(), hidden_after, hidden_before, old_path_reused]
 }
 
 const LAYOUT: &[&str] = &["p/a.md", "p/q/b.md", "q/a.md", "a.md"];
@@ -353,6 +357,7 @@ fn undo_since(s: &mut Session, world: &World, present: &[FilePath], notes: &[Not
     let change = world.change();
     let mut notes = notes.to_vec();
     let mut on_disk = files_after(world, present);
+    on_disk.extend(world.unmoved_arrivals(&on_disk));
     let mut visible = world.after.clone();
     let add = |path: &str, on_disk: &mut Vec<FilePath>, visible: &mut Vec<FilePath>| {
         if !on_disk.contains(&file(path)) {
@@ -426,7 +431,7 @@ fn tiny_undos(s: &mut Session, size: Size) {
         let seen = if size == Size::Large {
             &visibility[..]
         } else {
-            &visibility[k % 3..=k % 3]
+            &visibility[k % 4..=k % 4]
         };
         let present = &world.before;
         for world in seen {
@@ -640,6 +645,15 @@ pub fn random_world(rng: &mut Rng) -> (Vec<FilePath>, World) {
     let mut world = World::renames(volume, &present, moves, folders);
     world.before.retain(|_| !rng.chance(8));
     world.after.retain(|_| !rng.chance(8));
+    if rng.chance(20) {
+        let arrival = match world.moves.first() {
+            Some(first) if rng.chance(70) => first.old.clone(),
+            _ => random_path(rng),
+        };
+        if !world.after.contains(&arrival) {
+            world.after.push(arrival);
+        }
+    }
     (present, world)
 }
 
@@ -769,6 +783,7 @@ pub fn random(s: &mut Session, rng: &mut Rng) {
     s.backlinks(scan, &notes, &file("pic.png"));
     let change = world.change();
     let mut on_disk = files_after(&world, &present);
+    on_disk.extend(world.unmoved_arrivals(&on_disk));
     let mut visible = world.after.clone();
     for _ in 0..2 {
         let mut visible_next: Vec<FilePath> =

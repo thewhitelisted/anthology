@@ -10,7 +10,7 @@ use crate::registry::overlap::path_key;
 #[error("{0:?} is not the path of a file or folder inside the vault")]
 pub struct NotAFilePath(pub String);
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FilePath(pub(super) Arc<str>);
 
 impl FilePath {
@@ -53,12 +53,6 @@ impl Ord for FilePath {
 impl fmt::Display for FilePath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
-    }
-}
-
-impl fmt::Debug for FilePath {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(&self.0, f)
     }
 }
 

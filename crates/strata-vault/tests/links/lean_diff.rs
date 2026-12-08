@@ -1,4 +1,4 @@
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -102,33 +102,42 @@ fn model_binary() -> PathBuf {
     lean_dir.join(".lake/build/bin/strata-links-model")
 }
 
-fn run_model(binary: &Path, lines: &[(String, String)]) -> Vec<String> {
+fn run_model(binary: &Path, lines: &[(String, String)]) -> (Vec<String>, String) {
     let mut child = Command::new(binary)
-        .env("LEAN_ABORT_ON_PANIC", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("model binary starts");
     let mut stdin = BufWriter::new(child.stdin.take().expect("piped stdin"));
     let stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
-    let outputs = std::thread::scope(|scope| {
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let answers = std::thread::scope(|scope| {
+        let complaints = scope.spawn(move || {
+            let mut text = String::new();
+            stderr
+                .read_to_string(&mut text)
+                .expect("the model complains in UTF-8");
+            text
+        });
         scope.spawn(move || {
             for (input, _) in lines {
                 writeln!(stdin, "{input}").expect("the model reads every case");
             }
             stdin.flush().expect("the model reads every case");
         });
-        stdout
+        let outputs = stdout
             .lines()
             .map(|line| line.expect("the model writes UTF-8"))
-            .collect()
+            .collect();
+        (outputs, complaints.join().expect("stderr is read"))
     });
     assert!(child.wait().expect("the model exits").success());
-    outputs
+    answers
 }
 
 fn compare(binary: &Path, name: &str, session: &Session) -> Vec<String> {
-    let outputs = run_model(binary, &session.lines);
+    let (outputs, complaints) = run_model(binary, &session.lines);
     assert_eq!(outputs.len(), session.lines.len());
     let questions = session.lines.iter().filter(|(_, rust)| rust != "ok");
     println!("{name}: {} questions compared", questions.count());
@@ -155,6 +164,8 @@ fn compare(binary: &Path, name: &str, session: &Session) -> Vec<String> {
         wrong.len(),
         shown.join("\n")
     );
+    let first = complaints.lines().next();
+    assert_eq!(first, None, "{name}: the model was not given all it needs");
     outputs
 }
 

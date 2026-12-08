@@ -308,6 +308,8 @@ fn written_targets() {
         target_naming(&file("d/a.md"), &outside),
         b"../../Photos/x.png"
     );
+    let same_name = locate(&file("a.md"), b"../d/x.png").expect("a place outside the vault");
+    assert_eq!(target_naming(&file("d/a.md"), &same_name), b"../../d/x.png");
 }
 
 #[test]
@@ -410,6 +412,25 @@ fn a_dangling_link_moves_with_its_folder() {
     assert_eq!(
         planned(&world, &note("n.md", "[x](<p/x.md>)")),
         Outcome::Unchanged
+    );
+    assert_eq!(
+        planned(&world, &note("p/a.md", "[x](<../../p/x.md>)")),
+        Outcome::Unchanged
+    );
+}
+
+#[test]
+fn a_new_file_at_the_old_path_does_not_take_over_the_links() {
+    let mut world = renames(&["a.md", "n.md"], &[("a.md", "b.md")]);
+    world.after.push(file("a.md"));
+    let change = world.change();
+    assert_eq!(
+        rewritten(&world, "n.md", "[a](<a.md>) [a](a.md)"),
+        "[a](<b.md>) [a](<b.md>)"
+    );
+    assert_eq!(
+        change.disturbed_keys(change.before(), change.after()),
+        ["a.md", "b.md"].map(str::to_owned).into()
     );
 }
 
@@ -568,6 +589,8 @@ fn spans_that_do_not_fit_the_text_are_never_used() {
         ("<a.md", vec![span(0, 5, false)], vec![span(1, 5, true)]),
         ("a.md#\n", vec![span(0, 6, false)], vec![span(1, 7, true)]),
         ("<a.md#>>", vec![span(1, 7, true)], vec![span(1, 8, true)]),
+        ("<a.md#<>", vec![span(1, 7, true)], vec![span(1, 8, true)]),
+        ("<a.md#\n>", vec![span(1, 7, true)], vec![span(1, 7, true)]),
         ("<a.md>", vec![span(1, 5, true)], vec![span(1, 4, true)]),
         ("<a.md>", vec![span(1, 5, true)], Vec::new()),
     ] {
@@ -900,6 +923,35 @@ fn undo_takes_new_files_along_with_their_folder() {
             dangling.to_vec(),
             &[],
             &["n.md"]
+        )
+    );
+}
+
+#[test]
+fn undo_leaves_files_that_were_always_in_the_new_folder() {
+    let world = folder(&["p/a.md", "q/b.md"], "p", "q");
+    assert_eq!(
+        undo_after(&world, &[], &["q/a.md", "q/b.md", "q/new.md"], None),
+        undone(&["p/a.md", "q/b.md", "p/new.md"], Vec::new(), &[], &[])
+    );
+}
+
+#[test]
+fn undo_reports_a_moved_note_under_its_old_path() {
+    let world = renames(&["p/n.md", "p/a.md"], &[("p/n.md", "n.md")]);
+    let later = note("n.md", "[a](<p/a.md>) more");
+    assert_eq!(
+        undo_after(
+            &world,
+            &[note("p/n.md", "[a](<a.md>)")],
+            &["n.md", "p/a.md"],
+            Some(vec![later.clone()])
+        ),
+        undone(
+            &["p/n.md", "p/a.md"],
+            vec![note("p/n.md", &later.text)],
+            &[("p/n.md", Skip::ContentChanged)],
+            &["p/n.md"]
         )
     );
 }
