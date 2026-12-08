@@ -1,8 +1,8 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use anthology_vault::dates::parse_date;
 use jiff::civil::Date;
-use strata_vault::dates::parse_date;
 use thiserror::Error;
 
 use crate::Config;

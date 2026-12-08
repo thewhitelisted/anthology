@@ -1,0 +1,791 @@
+use std::collections::BTreeSet;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use notify::{Config, Event, FsEventWatcher, RecursiveMode, Watcher as _};
+
+use super::disk::{DiskView, Host, RootId, Spelled, Volume};
+use super::normalise::{Fail, FsView, Observed, Touched, folded_under, normalise};
+use super::{Meta, Shadow, WatchBatch, WatchError, WatchMessage, is_ignored, is_vault_relative};
+
+pub const QUIET: Duration = Duration::from_millis(20);
+pub const MAX_WAIT: Duration = Duration::from_millis(250);
+pub const ROOT_CHANGED_INFO: &str = "root changed";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Raw {
+    Touched(PathBuf),
+    Rescan(PathBuf),
+    RootChanged,
+    Stop,
+}
+
+pub fn classify(root: &Path, event: notify::Result<Event>) -> Vec<Raw> {
+    let Ok(event) = event else {
+        return vec![Raw::Rescan(PathBuf::new())];
+    };
+    if event.info() == Some(ROOT_CHANGED_INFO) {
+        return vec![Raw::RootChanged];
+    }
+    let relative = |p: &PathBuf| p.strip_prefix(root).ok().map(Path::to_path_buf);
+    if event.need_rescan() {
+        let mut out: Vec<Raw> = event
+            .paths
+            .iter()
+            .map(|p| Raw::Rescan(relative(p).unwrap_or_default()))
+            .collect();
+        if out.is_empty() {
+            out.push(Raw::Rescan(PathBuf::new()));
+        }
+        return out;
+    }
+    event
+        .paths
+        .iter()
+        .filter_map(relative)
+        .filter(|rel| !rel.as_os_str().is_empty())
+        .map(Raw::Touched)
+        .collect()
+}
+
+pub struct Shared<V> {
+    volume: V,
+    root: RootId,
+    shadow: Mutex<Shadow>,
+}
+
+pub struct Watcher {
+    view: DiskView,
+    shared: Arc<Shared<Host>>,
+    stop: Sender<Raw>,
+    notify: Option<FsEventWatcher>,
+    worker: Option<JoinHandle<()>>,
+}
+
+pub struct OwnWrites<'a, V = Host> {
+    shadow: MutexGuard<'a, Shadow>,
+    volume: &'a V,
+    root: RootId,
+}
+
+fn checked(rel: &Path) -> Result<&Path, WatchError> {
+    if rel.as_os_str().is_empty() || !is_vault_relative(rel) || is_ignored(rel) {
+        Err(WatchError::NotInVault(rel.to_path_buf()))
+    } else {
+        Ok(rel)
+    }
+}
+
+impl<V: Volume> OwnWrites<'_, V> {
+    pub fn wrote(&mut self, rel: &Path) -> Result<(), WatchError> {
+        let fs = under_root(self.volume, self.root)?;
+        Recorder::new(&mut self.shadow, &fs).wrote(rel)
+    }
+
+    pub fn renamed(&mut self, from: &Path, to: &Path) -> Result<(), WatchError> {
+        let fs = under_root(self.volume, self.root)?;
+        Recorder::new(&mut self.shadow, &fs).renamed(from, to)
+    }
+
+    pub fn removed(&mut self, rel: &Path) -> Result<(), WatchError> {
+        let fs = under_root(self.volume, self.root)?;
+        Recorder::new(&mut self.shadow, &fs).removed(rel)
+    }
+}
+
+fn under_root<V: Volume>(volume: &V, root: RootId) -> Result<Spelled<'_, V>, WatchError> {
+    let fs = Spelled::new(volume);
+    match same_root(&fs, root) {
+        Ok(()) => Ok(fs),
+        Err(Fail::Absent) => Err(WatchError::RootLost),
+        Err(Fail::Unreadable(kind)) => Err(WatchError::RootUnreadable(kind)),
+    }
+}
+
+pub struct Recorder<'a, F> {
+    shadow: &'a mut Shadow,
+    fs: &'a F,
+}
+
+impl<'a, F: FsView> Recorder<'a, F> {
+    pub fn new(shadow: &'a mut Shadow, fs: &'a F) -> Recorder<'a, F> {
+        Recorder { shadow, fs }
+    }
+
+    pub fn wrote(&mut self, rel: &Path) -> Result<(), WatchError> {
+        let (listed, meta) = self.current(rel)?;
+        let key = self.stored(&listed, None)?.unwrap_or(listed);
+        let before = self.shadow.get(&key).map(|m| m.ino);
+        self.shadow.insert(key, meta);
+        self.refresh_links(before.into_iter().chain([meta.ino]));
+        Ok(())
+    }
+
+    pub fn renamed(&mut self, from: &Path, to: &Path) -> Result<(), WatchError> {
+        let from = checked(from)?;
+        self.stored(from, None)?;
+        let (listed, meta) = self.current(to)?;
+        let to = self.stored(&listed, Some(from))?.unwrap_or(listed);
+        let moving: BTreeSet<PathBuf> = self.under(from).into_iter().collect();
+        let displaced: Vec<PathBuf> = self
+            .under(&to)
+            .into_iter()
+            .filter(|p| !moving.contains(p))
+            .collect();
+        let depth = from.components().count();
+        let moved: Vec<(PathBuf, Meta)> = moving
+            .iter()
+            .filter_map(|p| {
+                let mut target = to.clone();
+                target.extend(p.components().skip(depth));
+                Some((target, *self.shadow.get(p)?))
+            })
+            .collect();
+        let gone = self.inos(&displaced);
+        for p in moving.iter().chain(&displaced) {
+            self.shadow.remove(p);
+        }
+        for (p, m) in moved {
+            self.shadow.insert(p, m);
+        }
+        self.shadow.insert(to, meta);
+        self.refresh_links(gone.into_iter().chain([meta.ino]));
+        Ok(())
+    }
+
+    pub fn removed(&mut self, rel: &Path) -> Result<(), WatchError> {
+        let rel = checked(rel)?;
+        self.stored(rel, None)?;
+        let gone = self.under(rel);
+        let inos = self.inos(&gone);
+        for p in &gone {
+            self.shadow.remove(p);
+        }
+        self.refresh_links(inos);
+        Ok(())
+    }
+
+    fn stored(&self, rel: &Path, moving: Option<&Path>) -> Result<Option<PathBuf>, WatchError> {
+        let spellings: Vec<&PathBuf> = self
+            .shadow
+            .caseless_spellings(rel)
+            .filter(|s| self.fs.same_name(s, rel))
+            .filter(|s| !moving.is_some_and(|from| folded_under(self.fs, from, s)))
+            .collect();
+        match spellings.as_slice() {
+            [] => Ok(None),
+            [only] => Ok(Some((*only).clone())),
+            _ => Err(WatchError::AmbiguousSpelling(rel.to_path_buf())),
+        }
+    }
+
+    fn under(&self, rel: &Path) -> Vec<PathBuf> {
+        self.shadow
+            .caseless_under(rel)
+            .filter(|p| folded_under(self.fs, rel, p))
+            .cloned()
+            .collect()
+    }
+
+    fn inos(&self, paths: &[PathBuf]) -> Vec<u64> {
+        paths
+            .iter()
+            .filter_map(|p| self.shadow.get(p).map(|m| m.ino))
+            .collect()
+    }
+
+    fn current(&self, rel: &Path) -> Result<(PathBuf, Meta), WatchError> {
+        let source = match self.fs.observe(checked(rel)?) {
+            Observed::Present { exact, meta } => {
+                checked(&exact)?;
+                return Ok((exact, meta));
+            }
+            Observed::Absent => io::ErrorKind::NotFound.into(),
+            Observed::Unreadable(kind) => kind.into(),
+        };
+        Err(WatchError::Io {
+            path: rel.to_path_buf(),
+            source,
+        })
+    }
+
+    fn refresh_links(&mut self, inos: impl IntoIterator<Item = u64>) {
+        for ino in inos {
+            let links: Vec<PathBuf> = self.shadow.paths_with(ino).cloned().collect();
+            for link in links {
+                if let Observed::Present { meta, .. } = self.fs.observe(&link)
+                    && meta.ino == ino
+                {
+                    self.shadow.insert(link, meta);
+                }
+            }
+        }
+    }
+}
+
+impl Watcher {
+    pub fn start(root: &Path) -> Result<(Watcher, Receiver<WatchMessage>), WatchError> {
+        Watcher::launch(root, Shadow::new(), false)
+    }
+
+    pub fn resume(
+        root: &Path,
+        shadow: Shadow,
+    ) -> Result<(Watcher, Receiver<WatchMessage>), WatchError> {
+        Watcher::launch(root, shadow, true)
+    }
+
+    fn launch(
+        root: &Path,
+        shadow: Shadow,
+        report_events: bool,
+    ) -> Result<(Watcher, Receiver<WatchMessage>), WatchError> {
+        let view = DiskView::new(root)?;
+        let (raw_tx, raw_rx) = mpsc::channel::<Raw>();
+        let (out_tx, out_rx) = mpsc::channel::<WatchMessage>();
+        let notify_err = |source| WatchError::Notify {
+            path: view.root().to_path_buf(),
+            source,
+        };
+        let handler_root = view.root().to_path_buf();
+        let handler_tx = raw_tx.clone();
+        let mut notify = FsEventWatcher::new(
+            move |event| {
+                for raw in classify(&handler_root, event) {
+                    if handler_tx.send(raw).is_err() {
+                        return;
+                    }
+                }
+            },
+            Config::default(),
+        )
+        .map_err(notify_err)?;
+        notify
+            .watch(view.root(), RecursiveMode::Recursive)
+            .map_err(notify_err)?;
+        let (shared, worker) = open(
+            view.host().clone(),
+            view.root_id(),
+            shadow,
+            report_events,
+            raw_rx,
+            out_tx,
+        )?;
+        Ok((
+            Watcher {
+                notify: worker.is_some().then_some(notify),
+                view,
+                shared,
+                stop: raw_tx,
+                worker,
+            },
+            out_rx,
+        ))
+    }
+
+    pub fn root(&self) -> &Path {
+        self.view.root()
+    }
+
+    pub fn relative(&self, absolute: &Path) -> Option<PathBuf> {
+        self.view.relative(absolute)
+    }
+
+    pub fn has_volfs(&self) -> bool {
+        self.view.has_volfs()
+    }
+
+    pub fn own_writes(&self) -> Result<OwnWrites<'_>, WatchError> {
+        self.shared.own_writes()
+    }
+
+    pub fn shadow_snapshot(&self) -> Result<Shadow, WatchError> {
+        self.shared.shadow_snapshot()
+    }
+}
+
+impl<V> Shared<V> {
+    pub fn own_writes(&self) -> Result<OwnWrites<'_, V>, WatchError> {
+        let shadow = self.shadow.lock().map_err(|_| WatchError::Poisoned)?;
+        Ok(OwnWrites {
+            shadow,
+            volume: &self.volume,
+            root: self.root,
+        })
+    }
+
+    pub fn shadow_snapshot(&self) -> Result<Shadow, WatchError> {
+        Ok(self
+            .shadow
+            .lock()
+            .map_err(|_| WatchError::Poisoned)?
+            .clone())
+    }
+}
+
+pub fn open<V: Volume + Send + Sync + 'static>(
+    volume: V,
+    root: RootId,
+    mut shadow: Shadow,
+    report_events: bool,
+    raw_rx: Receiver<Raw>,
+    out_tx: Sender<WatchMessage>,
+) -> Result<Opened<V>, WatchError> {
+    let mut carried = Touched::default();
+    let initial = settle(
+        &volume,
+        root,
+        &mut shadow,
+        Touched {
+            rescan: [PathBuf::new()].into(),
+            ..Touched::default()
+        },
+        &mut carried,
+    );
+    let message = match initial {
+        Settled::RootLost => Some(WatchMessage::RootLost),
+        Settled::Batch(batch) => {
+            let report = if report_events {
+                batch
+            } else {
+                WatchBatch {
+                    unreadable: batch.unreadable,
+                    ..WatchBatch::default()
+                }
+            };
+            (!report.is_empty()).then_some(WatchMessage::Batch(report))
+        }
+    };
+    let lost = matches!(message, Some(WatchMessage::RootLost));
+    if let Some(message) = message {
+        out_tx.send(message).map_err(|_| WatchError::Disconnected)?;
+    }
+    let shared = Arc::new(Shared {
+        volume,
+        root,
+        shadow: Mutex::new(shadow),
+    });
+    if lost {
+        return Ok((shared, None));
+    }
+    let worker_shared = Arc::clone(&shared);
+    let worker = thread::Builder::new()
+        .name("anthology-watcher".into())
+        .spawn(move || work(&worker_shared, &raw_rx, &out_tx, carried))
+        .map_err(WatchError::Spawn)?;
+    Ok((shared, Some(worker)))
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        drop(self.notify.take());
+        let _worker_gone = self.stop.send(Raw::Stop);
+        if let Some(worker) = self.worker.take() {
+            let _joined = worker.join();
+        }
+    }
+}
+
+#[derive(Default)]
+struct Pending {
+    touched: Touched,
+    root_lost: bool,
+    stop: bool,
+}
+
+impl Pending {
+    fn absorb(&mut self, raw: Raw) {
+        match raw {
+            Raw::Touched(path) => {
+                self.touched.paths.insert(path);
+            }
+            Raw::Rescan(path) => {
+                self.touched.rescan.insert(path);
+            }
+            Raw::RootChanged => self.root_lost = true,
+            Raw::Stop => self.stop = true,
+        }
+    }
+
+    fn carry(&mut self, carried: Touched) {
+        self.touched.paths.extend(carried.paths);
+        self.touched.rescan.extend(carried.rescan);
+    }
+}
+
+trait Inbox {
+    fn now(&self) -> Instant;
+    fn wait(&self) -> Option<Raw>;
+    fn wait_at_most(&self, limit: Duration) -> Result<Raw, RecvTimeoutError>;
+}
+
+impl Inbox for Receiver<Raw> {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn wait(&self) -> Option<Raw> {
+        self.recv().ok()
+    }
+
+    fn wait_at_most(&self, limit: Duration) -> Result<Raw, RecvTimeoutError> {
+        self.recv_timeout(limit)
+    }
+}
+
+fn collect(inbox: &impl Inbox) -> Option<Pending> {
+    let first = inbox.wait()?;
+    let mut pending = Pending::default();
+    pending.absorb(first);
+    let deadline = inbox.now() + MAX_WAIT;
+    while !pending.stop && !pending.root_lost {
+        let left = deadline.saturating_duration_since(inbox.now());
+        if left.is_zero() {
+            break;
+        }
+        match inbox.wait_at_most(QUIET.min(left)) {
+            Ok(raw) => pending.absorb(raw),
+            Err(RecvTimeoutError::Timeout) => break,
+            Err(RecvTimeoutError::Disconnected) => pending.stop = true,
+        }
+    }
+    Some(pending)
+}
+
+pub fn normalise_under_root<V: Volume>(
+    shadow: &mut Shadow,
+    touched: &Touched,
+    fs: &Spelled<'_, V>,
+    root: RootId,
+) -> Result<WatchBatch, Fail> {
+    same_root(fs, root)?;
+    fs.list_root()?;
+    let mut next = shadow.clone();
+    let batch = normalise(&mut next, touched, fs);
+    same_root(fs, root)?;
+    *shadow = next;
+    Ok(batch)
+}
+
+fn same_root<V: Volume>(fs: &Spelled<'_, V>, root: RootId) -> Result<(), Fail> {
+    if fs.root_id()? == root {
+        Ok(())
+    } else {
+        Err(Fail::Absent)
+    }
+}
+
+enum Settled {
+    Batch(WatchBatch),
+    RootLost,
+}
+
+fn settle<V: Volume>(
+    volume: &V,
+    root: RootId,
+    shadow: &mut Shadow,
+    touched: Touched,
+    carried: &mut Touched,
+) -> Settled {
+    match normalise_under_root(shadow, &touched, &Spelled::new(volume), root) {
+        Ok(batch) => Settled::Batch(batch),
+        Err(Fail::Absent) => Settled::RootLost,
+        Err(Fail::Unreadable(kind)) => {
+            *carried = touched;
+            Settled::Batch(WatchBatch {
+                unreadable: vec![(PathBuf::new(), kind)],
+                ..WatchBatch::default()
+            })
+        }
+    }
+}
+
+fn work<V: Volume>(
+    shared: &Shared<V>,
+    raw_rx: &Receiver<Raw>,
+    out_tx: &Sender<WatchMessage>,
+    mut carried: Touched,
+) {
+    while let Some(mut pending) = collect(raw_rx) {
+        if pending.stop {
+            return;
+        }
+        if pending.root_lost {
+            let _receiver_gone = out_tx.send(WatchMessage::RootLost);
+            return;
+        }
+        pending.carry(std::mem::take(&mut carried));
+        let settled = match shared.shadow.lock() {
+            Ok(mut shadow) => settle(
+                &shared.volume,
+                shared.root,
+                &mut shadow,
+                pending.touched,
+                &mut carried,
+            ),
+            Err(_) => {
+                let _receiver_gone = out_tx.send(WatchMessage::Stopped(WatchError::Poisoned));
+                return;
+            }
+        };
+        let batch = match settled {
+            Settled::Batch(batch) => batch,
+            Settled::RootLost => {
+                let _receiver_gone = out_tx.send(WatchMessage::RootLost);
+                return;
+            }
+        };
+        if !batch.is_empty() && out_tx.send(WatchMessage::Batch(batch)).is_err() {
+            return;
+        }
+    }
+}
+
+pub type Opened<V> = (Arc<Shared<V>>, Option<JoinHandle<()>>);
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
+
+    use super::*;
+
+    const TICK: Duration = Duration::from_nanos(1);
+
+    struct Scripted {
+        first: Instant,
+        now: Cell<Instant>,
+        arrivals: RefCell<VecDeque<(Instant, Option<Raw>)>>,
+        read_time: Duration,
+    }
+
+    impl Scripted {
+        fn new(offsets: impl IntoIterator<Item = Duration>) -> Scripted {
+            let touched = |i| Raw::Touched(PathBuf::from(format!("{i}.md")));
+            Scripted::of(
+                offsets
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, at)| (at, Some(touched(i)))),
+            )
+        }
+
+        fn queued(raws: Vec<Raw>) -> Scripted {
+            Scripted::of(raws.into_iter().map(|raw| (Duration::ZERO, Some(raw))))
+        }
+
+        fn of(arrivals: impl IntoIterator<Item = (Duration, Option<Raw>)>) -> Scripted {
+            let opened = Instant::now();
+            let first = opened + MAX_WAIT * 2;
+            Scripted {
+                first,
+                now: Cell::new(opened),
+                arrivals: RefCell::new(
+                    arrivals
+                        .into_iter()
+                        .map(|(at, raw)| (first + at, raw))
+                        .collect(),
+                ),
+                read_time: Duration::ZERO,
+            }
+        }
+
+        fn next_batch(&self) -> (usize, Duration) {
+            let pending = collect(self).expect("an event is scripted");
+            assert!(!pending.root_lost && !pending.stop);
+            (pending.touched.paths.len(), self.now.get() - self.first)
+        }
+    }
+
+    impl Inbox for Scripted {
+        fn now(&self) -> Instant {
+            self.now.get()
+        }
+
+        fn wait(&self) -> Option<Raw> {
+            let (at, raw) = self.arrivals.borrow_mut().pop_front()?;
+            self.now.set(self.now.get().max(at));
+            raw
+        }
+
+        fn wait_at_most(&self, limit: Duration) -> Result<Raw, RecvTimeoutError> {
+            let now = self.now.get();
+            let in_time = |(at, _): &mut (Instant, Option<Raw>)| *at <= now || *at < now + limit;
+            match self.arrivals.borrow_mut().pop_front_if(in_time) {
+                Some((at, raw)) => {
+                    self.now.set(now.max(at) + self.read_time);
+                    raw.ok_or(RecvTimeoutError::Disconnected)
+                }
+                None => {
+                    self.now.set(now + limit);
+                    Err(RecvTimeoutError::Timeout)
+                }
+            }
+        }
+    }
+
+    fn queued(raws: Vec<Raw>) -> (Sender<Raw>, Receiver<Raw>) {
+        let (tx, rx) = mpsc::channel();
+        for raw in raws {
+            tx.send(raw).expect("the receiver is alive");
+        }
+        (tx, rx)
+    }
+
+    #[test]
+    fn queued_touches_are_collected_into_one_batch() {
+        let script = Scripted::queued(vec![
+            Raw::Touched(PathBuf::from("a.md")),
+            Raw::Rescan(PathBuf::from("d")),
+            Raw::Touched(PathBuf::from("b.md")),
+        ]);
+        let pending = collect(&script).expect("an event is scripted");
+        assert_eq!(
+            pending.touched.paths,
+            [PathBuf::from("a.md"), PathBuf::from("b.md")].into()
+        );
+        assert_eq!(pending.touched.rescan, [PathBuf::from("d")].into());
+        assert!(!pending.root_lost && !pending.stop);
+    }
+
+    #[test]
+    fn carried_touches_and_rescans_join_the_next_batch() {
+        let script = Scripted::queued(vec![
+            Raw::Touched(PathBuf::from("a.md")),
+            Raw::Touched(PathBuf::from("c.md")),
+            Raw::Rescan(PathBuf::from("d")),
+        ]);
+        let mut pending = collect(&script).expect("an event is scripted");
+        pending.carry(Touched {
+            paths: [PathBuf::from("a.md"), PathBuf::from("b.md")].into(),
+            rescan: [PathBuf::new()].into(),
+        });
+        assert_eq!(
+            pending.touched,
+            Touched {
+                paths: ["a.md", "b.md", "c.md"].map(PathBuf::from).into(),
+                rescan: [PathBuf::new(), PathBuf::from("d")].into(),
+            }
+        );
+    }
+
+    #[test]
+    fn root_changed_ends_collection_at_once() {
+        let script = Scripted::queued(vec![
+            Raw::Touched(PathBuf::from("a.md")),
+            Raw::RootChanged,
+            Raw::Touched(PathBuf::from("b.md")),
+        ]);
+        let pending = collect(&script).expect("an event is scripted");
+        assert!(pending.root_lost);
+        assert_eq!(pending.touched.paths, [PathBuf::from("a.md")].into());
+        assert_eq!(script.now.get(), script.first);
+    }
+
+    #[test]
+    fn stop_ends_collection_at_once() {
+        let (_tx, rx) = queued(vec![Raw::Stop, Raw::Touched(PathBuf::from("a.md"))]);
+        let pending = collect(&rx).expect("a raw event is queued");
+        assert!(pending.stop);
+        assert!(pending.touched.paths.is_empty());
+    }
+
+    #[test]
+    fn a_closed_channel_stops_the_worker() {
+        let script = Scripted::of([
+            (Duration::ZERO, Some(Raw::Touched(PathBuf::from("a.md")))),
+            (Duration::ZERO, None),
+        ]);
+        let pending = collect(&script).expect("an event is scripted");
+        assert!(pending.stop);
+        assert_eq!(script.now.get(), script.first);
+        assert!(collect(&script).is_none());
+    }
+
+    #[test]
+    fn a_channel_hands_over_what_is_queued_and_then_reports_that_it_closed() {
+        let (tx, rx) = queued(vec![Raw::Touched(PathBuf::from("a.md")), Raw::RootChanged]);
+        drop(tx);
+        assert_eq!(rx.wait(), Some(Raw::Touched(PathBuf::from("a.md"))));
+        assert_eq!(rx.wait_at_most(QUIET), Ok(Raw::RootChanged));
+        assert_eq!(rx.wait_at_most(QUIET), Err(RecvTimeoutError::Disconnected));
+        assert_eq!(rx.wait(), None);
+    }
+
+    #[test]
+    fn a_closed_channel_is_collected_to_its_end_in_however_many_batches() {
+        let (tx, rx) = queued(vec![
+            Raw::Touched(PathBuf::from("a.md")),
+            Raw::Rescan(PathBuf::from("d")),
+            Raw::Touched(PathBuf::from("b.md")),
+        ]);
+        drop(tx);
+        let mut all = Pending::default();
+        for pending in (0..3).map_while(|_| collect(&rx)) {
+            all.carry(pending.touched);
+        }
+        assert!(collect(&rx).is_none());
+        assert_eq!(
+            all.touched,
+            Touched {
+                paths: [PathBuf::from("a.md"), PathBuf::from("b.md")].into(),
+                rescan: [PathBuf::from("d")].into(),
+            }
+        );
+    }
+
+    #[test]
+    fn events_less_than_quiet_apart_are_one_batch() {
+        let gap = QUIET - TICK;
+        let script = Scripted::new([Duration::ZERO, gap, gap * 2]);
+        assert_eq!(script.next_batch(), (3, gap * 2 + QUIET));
+    }
+
+    #[test]
+    fn an_event_quiet_after_the_last_one_starts_the_next_batch() {
+        let gap = QUIET - TICK;
+        let script = Scripted::new([Duration::ZERO, gap, gap + QUIET]);
+        assert_eq!(script.next_batch(), (2, gap + QUIET));
+        assert_eq!(script.next_batch(), (1, gap + QUIET * 2));
+    }
+
+    #[test]
+    fn a_steady_stream_is_cut_at_max_wait() {
+        let script = Scripted::new((0..200).map(|i| MAX_WAIT / 50 * i));
+        for batch in 1..=4 {
+            assert_eq!(script.next_batch(), (50, MAX_WAIT * batch));
+        }
+    }
+
+    #[test]
+    fn an_event_just_before_max_wait_is_in_the_batch_and_one_at_max_wait_is_not() {
+        let stream_then = |last| (0..25).map(|i| MAX_WAIT / 25 * i).chain([last]);
+        let before = Scripted::new(stream_then(MAX_WAIT - TICK));
+        assert_eq!(before.next_batch(), (26, MAX_WAIT));
+        let at = Scripted::new(stream_then(MAX_WAIT));
+        assert_eq!(at.next_batch(), (25, MAX_WAIT));
+        assert_eq!(at.next_batch(), (1, MAX_WAIT + QUIET));
+    }
+
+    #[test]
+    fn a_backlog_that_never_empties_is_cut_at_max_wait() {
+        let script = Scripted {
+            read_time: MAX_WAIT / 50,
+            ..Scripted::new([Duration::ZERO; 200])
+        };
+        assert_eq!(script.next_batch(), (51, MAX_WAIT));
+    }
+
+    #[test]
+    fn a_channel_is_waited_on_in_real_time() {
+        let (_tx, rx) = queued(vec![]);
+        let before = Instant::now();
+        assert_eq!(rx.wait_at_most(QUIET), Err(RecvTimeoutError::Timeout));
+        let after = rx.now();
+        assert!(before + QUIET <= after && after <= Instant::now());
+    }
+}

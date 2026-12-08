@@ -4,6 +4,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use anthology_vault::agenda::{Priority, Section, SectionKind, Task, TaskState, classify};
+use anthology_vault::agenda_index::{Action, AgendaIndex, Edit, Loc, Row, TaskDate, VaultPath};
+use anthology_vault::dates::{RepeatRule, parse_date, parse_interval};
+use anthology_vault::repeat::TaskDates;
 use gen_vault::cli::{DEFAULT_TODAY, USAGE, UsageError, parse_args, utf8_args};
 use gen_vault::{
     Config, GenError, MAX_LINKS_PER_NOTE, MAX_NOTES, MAX_TASKS, MAX_TOTAL_LINKS, NASTY_KINDS,
@@ -12,10 +16,6 @@ use gen_vault::{
 };
 use jiff::civil::{Date, date};
 use proptest::prelude::*;
-use strata_vault::agenda::{Priority, Section, SectionKind, Task, TaskState, classify};
-use strata_vault::agenda_index::{Action, AgendaIndex, Edit, Loc, Row, TaskDate, VaultPath};
-use strata_vault::dates::{RepeatRule, parse_date, parse_interval};
-use strata_vault::repeat::TaskDates;
 
 #[path = "../../../tests/support/fixed_seed.rs"]
 mod fixed_seed;

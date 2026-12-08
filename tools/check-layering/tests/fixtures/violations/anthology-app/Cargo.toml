@@ -1,0 +1,8 @@
+[package]
+name = "anthology-app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anthology-layout = { path = "../anthology-layout", features = ["ui"] }
+gpui = { path = "../../gpui" }

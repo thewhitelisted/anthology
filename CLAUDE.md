@@ -1,4 +1,4 @@
-# Strata
+# Anthology
 
 ## Core logic is model-first
 

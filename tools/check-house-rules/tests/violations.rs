@@ -3,8 +3,8 @@ use check_house_rules::{
     source_violations,
 };
 
-const UNSAFE_FILE: &str = "crates/strata-vault/src/disk_guard.rs";
-const OTHER_FILE: &str = "crates/strata-vault/src/dates.rs";
+const UNSAFE_FILE: &str = "crates/anthology-vault/src/disk_guard.rs";
+const OTHER_FILE: &str = "crates/anthology-vault/src/dates.rs";
 
 fn lines(path: &str, source: &str) -> Vec<usize> {
     source_violations(path, source)
@@ -248,12 +248,12 @@ fn new_prose_files_are_refused_and_test_data_is_not() {
         "README.md",
         "AGENTS.md",
         "docs/DESIGN.md",
-        "crates/strata-text/README.md",
+        "crates/anthology-text/README.md",
         "notes.txt",
         ".claude/skills/x/SKILL.md",
         "tests/README.md",
-        "crates/strata-vault/tests/NOTES.md",
-        "crates/strata-vault/tests/support/notes.txt",
+        "crates/anthology-vault/tests/NOTES.md",
+        "crates/anthology-vault/tests/support/notes.txt",
         "docs/data/notes.md",
     ] {
         assert_eq!(kind(path), Kind::Prose, "{path}");
@@ -263,8 +263,8 @@ fn new_prose_files_are_refused_and_test_data_is_not() {
         "SPEC.md",
         "tests/fixtures/vault/note.md",
         "tests/fixtures/vault/photo.png",
-        "crates/strata-vault/tests/data/old.sqlite",
-        "crates/strata-parse/tests/data/examples.txt",
+        "crates/anthology-vault/tests/data/old.sqlite",
+        "crates/anthology-parse/tests/data/examples.txt",
         "Cargo.lock",
         "lean/lean-toolchain",
     ] {
@@ -276,7 +276,7 @@ fn new_prose_files_are_refused_and_test_data_is_not() {
 fn test_data_may_have_comments_and_test_code_may_not() {
     for path in [
         "tests/fixtures/vault/.gitignore",
-        "crates/strata-vault/tests/data/vault/.gitignore",
+        "crates/anthology-vault/tests/data/vault/.gitignore",
         "tests/fixtures/settings.toml",
         "tests/fixtures/settings.yml",
     ] {
@@ -286,7 +286,10 @@ fn test_data_may_have_comments_and_test_code_may_not() {
     assert_eq!(lines("tests/fixtures/a.rs", "// a\n"), [1]);
     assert_eq!(lines("tests/fixtures/a.lean", "-- a\n"), [1]);
     assert_eq!(lines("tests/fixtures/a.sh", "# a\n"), [1]);
-    assert_eq!(lines("crates/strata-vault/tests/.gitignore", "# a\n"), [1]);
+    assert_eq!(
+        lines("crates/anthology-vault/tests/.gitignore", "# a\n"),
+        [1]
+    );
 }
 
 #[test]
@@ -304,7 +307,7 @@ fn cargo_settings_that_can_switch_off_lints_are_refused() {
     for path in [
         ".cargo/config.toml",
         ".cargo/config",
-        "crates/strata-vault/.cargo/config.toml",
+        "crates/anthology-vault/.cargo/config.toml",
     ] {
         assert!(file_violation(path).is_some(), "{path}");
     }
@@ -313,7 +316,7 @@ fn cargo_settings_that_can_switch_off_lints_are_refused() {
 #[test]
 fn only_the_root_clippy_settings_are_allowed() {
     assert_eq!(file_violation("clippy.toml"), None);
-    for path in [".clippy.toml", "crates/strata-vault/clippy.toml"] {
+    for path in [".clippy.toml", "crates/anthology-vault/clippy.toml"] {
         assert!(file_violation(path).is_some(), "{path}");
     }
 }

@@ -1,0 +1,13 @@
+[package]
+name = "anthology-app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "anthology-app"
+path = "src/main.rs"
+
+[lints]
+workspace = true

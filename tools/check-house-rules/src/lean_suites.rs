@@ -6,12 +6,15 @@ use std::process::Command;
 use crate::scan::has_word;
 
 pub const COMPARISONS: &[(&str, &str)] = &[
-    ("strata-model", "lean_model_matches_rust"),
-    ("strata-watch-model", "lean_watch_model_matches_rust"),
-    ("strata-agenda-model", "agenda_index_matches_lean_model"),
-    ("strata-parse-model", "lean_diff::lean_model_matches_rust"),
+    ("anthology-model", "lean_model_matches_rust"),
+    ("anthology-watch-model", "lean_watch_model_matches_rust"),
+    ("anthology-agenda-model", "agenda_index_matches_lean_model"),
     (
-        "strata-parse-check",
+        "anthology-parse-model",
+        "lean_diff::lean_model_matches_rust",
+    ),
+    (
+        "anthology-parse-check",
         "lean_diff::t2b_checker_accepts_the_spec_examples_and_enumerated_documents_and_catches_every_wrong_builder",
     ),
 ];
@@ -98,7 +101,7 @@ pub fn comparison_command(root: &Path, comparisons: &[(&str, &str)]) -> Command 
         .args(["--no-fail-fast", "--", "--ignored", "--exact"])
         .args(comparisons.iter().map(|(_, test)| test))
         .current_dir(root)
-        .env("STRATA_CHECK_DEPTH", "3")
+        .env("ANTHOLOGY_CHECK_DEPTH", "3")
         .env_remove("LAKE");
     command
 }

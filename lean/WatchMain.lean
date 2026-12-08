@@ -1,6 +1,6 @@
-import StrataWatch.Model
+import AnthologyWatch.Model
 
-open StrataWatch
+open AnthologyWatch
 
 def parsePath (s : String) : Option Path :=
   if s = "." then some [] else (s.splitOn "/").mapM String.toNat?

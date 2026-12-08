@@ -205,7 +205,7 @@ mod tests {
         for (from, to) in [
             (
                 run,
-                "        run: cargo test -p strata-parse -- --ignored\n".to_owned(),
+                "        run: cargo test -p anthology-parse -- --ignored\n".to_owned(),
             ),
             (run, run.replace("rules\n", "rules -- --skip watch\n")),
             (run, run.replace("rules\n", "rules || true\n")),
@@ -241,7 +241,7 @@ mod tests {
             let command = line.trim();
             for to in [
                 String::new(),
-                "        run: cargo test -p strata-text --locked\n".to_owned(),
+                "        run: cargo test -p anthology-text --locked\n".to_owned(),
                 format!("        {command} || true\n"),
                 format!("{line}        if: failure()\n"),
                 format!("{line}        \"if\": failure()\n"),
@@ -355,8 +355,8 @@ mod tests {
             for name in [
                 "PROPTEST_CASES",
                 "PROPTEST_RNG_SEED",
-                "STRATA_CASES",
-                "STRATA_WATCH_CASES",
+                "ANTHOLOGY_CASES",
+                "ANTHOLOGY_WATCH_CASES",
                 "RUSTFLAGS",
                 "CARGO_ENCODED_RUSTFLAGS",
             ] {

@@ -10,8 +10,8 @@ name = "gen-vault"
 path = "src/main.rs"
 
 [dependencies]
+anthology-vault = { path = "../../crates/anthology-vault" }
 jiff = { version = "1.0.3", default-features = false, features = ["std"] }
-strata-vault = { path = "../../crates/strata-vault" }
 thiserror = "2"
 
 [dev-dependencies]
