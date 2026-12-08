@@ -141,7 +141,7 @@ EOF
   echo "self-test: native_decide fails, extra axiom fails, sorry fails, calendar dependent is clean"
 }
 
-sources=("$lean"/StrataModel/*.lean "$lean"/StrataParse/*.lean "$lean"/StrataWatch/*.lean "$lean"/StrataAgenda/*.lean)
+sources=("$lean"/StrataModel/*.lean "$lean"/StrataParse/*.lean "$lean"/StrataWatch/*.lean "$lean"/StrataAgenda/*.lean "$lean"/StrataLinks/*.lean)
 
 if [ "${1:-}" = "--write" ]; then
   {
@@ -149,6 +149,7 @@ if [ "${1:-}" = "--write" ]; then
     echo "import StrataParse"
     echo "import StrataWatch"
     echo "import StrataAgenda"
+    echo "import StrataLinks"
     echo
     declared "${sources[@]}" | sed 's/^/#print axioms /'
   } > "$audit"
