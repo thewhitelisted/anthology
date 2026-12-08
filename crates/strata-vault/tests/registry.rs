@@ -2123,6 +2123,8 @@ fn folder_paths_lists_files_and_links_not_git() {
             "a.md".into(),
             "sub/b.md".into(),
             ".hidden".into(),
+            ".obsidian/app.json".into(),
+            "sub/.trash/c.md".into(),
             ".git/HEAD".into(),
             "sub/.git/x".into(),
         ],
@@ -2131,7 +2133,14 @@ fn folder_paths_lists_files_and_links_not_git() {
     fs::create_dir(folder.join("empty")).unwrap();
     assert_eq!(
         folder_paths(&folder).unwrap(),
-        [".hidden", "a.md", "link", "sub/b.md"]
+        [
+            ".hidden",
+            ".obsidian/app.json",
+            "a.md",
+            "link",
+            "sub/.trash/c.md",
+            "sub/b.md"
+        ]
     );
 }
 
