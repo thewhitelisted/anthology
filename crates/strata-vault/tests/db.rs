@@ -239,6 +239,7 @@ fn check_integrity_detects_corrupted_data_page() {
         ),
         "expected Corrupt or IntegrityFailed, got {err:?}"
     );
+    assert!(err.is_damage());
 }
 
 #[test]

@@ -663,7 +663,14 @@ fn an_unreadable_schema_is_rebuilt_at_open() {
     );
     let mut unknown_format = sound().closed.clone();
     unknown_format[47] = 5;
-    for bytes in [long_schema_row, unknown_format, b"not a database".to_vec()] {
+    let mut without_version = unknown_format.clone();
+    without_version[63] = 0;
+    for bytes in [
+        long_schema_row,
+        unknown_format,
+        without_version,
+        b"not a database".to_vec(),
+    ] {
         let file = IndexFile::with(&bytes);
         let mut may_recreate = false;
         let error = VaultDb::open_or_recreate(&file.path, &mut may_recreate).err();
