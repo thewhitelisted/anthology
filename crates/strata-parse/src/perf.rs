@@ -124,15 +124,17 @@ fn opening_display_math_at_the_top_re_steps_to_the_end_once() {
     assert!(cost.lines >= remaining, "{} < {remaining}", cost.lines);
 }
 
-fn work_per_byte(text: &str) -> usize {
+fn parse_work(text: &str) -> usize {
     let before = counted::work();
     parse(text);
-    (counted::work() - before).div_ceil(text.len().max(1))
+    counted::work() - before
 }
 
-const BLOCK_WORK_PER_BYTE: usize = 24;
-const INLINE_WORK_PER_BYTE: usize = 8;
+const BLOCK_WORK_PER_BYTE: usize = 17;
+const INLINE_WORK_PER_PARSE: usize = 8;
+const INLINE_WORK_PER_BYTE: usize = 3;
 const WORK_PER_LETTER_TYPED: usize = 40;
+const NODES_PER_LEVEL: usize = 12;
 
 proptest! {
     #![proptest_config(fixed_seed::cases(300))]
@@ -146,8 +148,8 @@ proptest! {
         lines in 0usize..1200,
     ) {
         let text = format!("{}{leaf}\n{}", markers.concat().repeat(depth), format!("{line}\n").repeat(lines));
-        let work = work_per_byte(&text);
-        prop_assert!(work <= BLOCK_WORK_PER_BYTE, "{} steps per byte of {} bytes", work, text.len());
+        let work = parse_work(&text);
+        prop_assert!(work <= BLOCK_WORK_PER_BYTE * text.len(), "{} steps for {} bytes", work, text.len());
     }
 
     #[test]
@@ -162,8 +164,8 @@ proptest! {
         let text = [(open.concat(), depth), (link.concat(), links), (close.to_owned(), closed)]
             .map(|(unit, count)| unit.repeat(count))
             .concat();
-        let work = work_per_byte(&text);
-        prop_assert!(work <= INLINE_WORK_PER_BYTE, "{} steps per byte of {} bytes", work, text.len());
+        let work = parse_work(&text);
+        prop_assert!(work <= INLINE_WORK_PER_PARSE + INLINE_WORK_PER_BYTE * text.len(), "{} steps for {} bytes", work, text.len());
     }
 
     #[test]
@@ -177,7 +179,10 @@ proptest! {
         let [start, unit] = ["---\n", unit].map(|text| text.replace('\n', end));
         let text = format!("{start}{}", unit.repeat(before + after));
         let at = start.len() + unit.len() * before + 1;
-        let cost = insert_cost(&parse(&text), &text, at, "x", true);
+        let doc = parse(&text);
+        let cost = insert_cost(&doc, &text, at, "x", true);
         prop_assert!(cost.work <= WORK_PER_LETTER_TYPED, "{} steps in {} bytes", cost.work, text.len());
+        let height = doc.block_count().ilog2() as usize + 1;
+        prop_assert!(cost.nodes <= NODES_PER_LEVEL * height, "{} tree nodes built for {} blocks", cost.nodes, doc.block_count());
     }
 }

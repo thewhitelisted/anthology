@@ -312,8 +312,8 @@ enum Leaf {
 }
 
 const BODIES: &[&str] = &[
-    "x", "", " ", "\t", "\tx", " \tx", "  \t y", "\t\tz", "    w", "> q", "- i", "# h", " x\t",
-    "\t ",
+    "x", "", " ", "   ", "\t", "\tx", " \tx", "  \t y", "\t\tz", "    w", "> q", "- i", "# h",
+    " x\t", "\t ",
 ];
 
 fn layer() -> impl Strategy<Value = Layer> {
@@ -404,6 +404,7 @@ proptest! {
         layers in prop::collection::vec(layer(), 0..4),
         leaf in leaf(),
         bodies in prop::collection::vec((prop::sample::select(BODIES), any::<bool>()), 0..6),
+        short_blanks in any::<bool>(),
         crlf in any::<bool>(),
     ) {
         let end = if crlf { "\r\n" } else { "\n" };
@@ -419,11 +420,13 @@ proptest! {
         let opened = text.len();
         let mut expected = Vec::new();
         for (body, tight) in &inner {
-            let body = match leaf {
-                Leaf::Indented(lead) => format!("{lead}{body}"),
-                _ => (*body).to_owned(),
+            let lead = match leaf {
+                Leaf::Indented(_) if short_blanks && body.trim().is_empty() => "",
+                Leaf::Indented(lead) => lead,
+                _ => "",
             };
-            let tight = *tight && !matches!(leaf, Leaf::Indented("    "));
+            let body = format!("{lead}{body}");
+            let tight = *tight && lead != "    ";
             let (prefix, columns) = later_prefix(&layers, &body, tight);
             let line = format!("{prefix}{body}");
             let all = expanded(&line, 0);
