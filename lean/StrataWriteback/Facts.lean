@@ -1,4 +1,5 @@
 import StrataAgenda.Pure
+import StrataWriteback.AgendaFacts
 import StrataWriteback.Spec
 
 namespace StrataWriteback
@@ -36,6 +37,18 @@ theorem utf8_is_encoded_text : IsEncodedText isUtf8 := by
     simpa [List.utf8Encode] using this
   · rintro ⟨chars, rfl⟩
     exact ⟨chars, by simp [List.utf8Encode]⟩
+
+def IsALineEnding (ends : UInt8 → Bool) : Prop := ∀ c : UInt8, ends c = true ↔ c = 10 ∨ c = 13
+
+theorem isEol_is_a_line_ending : IsALineEnding isEol := by
+  intro c
+  simp [isEol]
+
+def IsASpaceOrATab (blank : UInt8 → Bool) : Prop := ∀ c : UInt8, blank c = true ↔ c = 32 ∨ c = 9
+
+theorem isBlank_is_a_space_or_a_tab : IsASpaceOrATab isBlank := by
+  intro c
+  simp [isBlank]
 
 def NoLineEnding (line : Bytes) : Prop := ∀ c ∈ line, c ≠ 10 ∧ c ≠ 13
 
@@ -132,10 +145,18 @@ theorem lineStop_eq (text : Bytes) (pos : Nat) :
   simp only [lineStart, lineStop, List.length_append, List.length_reverse] at *
   omega
 
+def StopsAfterTheLine (stop : Bytes → Nat → Nat) : Prop :=
+  ∀ (text : Bytes) (pos : Nat), stop text pos = lineStart text pos + (lineAt text pos).length
+
+theorem lineStop_stops_after_the_line : StopsAfterTheLine lineStop :=
+  fun text pos => (lineStop_eq text pos).symm
+
 def IsTheWholeLine (start : Bytes → Nat → Nat) (line : Bytes → Nat → Bytes) : Prop :=
-  ∀ (text : Bytes) (pos : Nat), pos ≤ text.length →
-    IsLineAt text (start text pos) (line text pos) ∧ start text pos ≤ pos ∧
-      pos ≤ start text pos + (line text pos).length
+  ∀ (text : Bytes) (pos : Nat),
+    (pos ≤ text.length → IsLineAt text (start text pos) (line text pos) ∧ start text pos ≤ pos ∧
+      pos ≤ start text pos + (line text pos).length) ∧
+    (text.length ≤ pos →
+      start text pos = start text text.length ∧ line text pos = line text text.length)
 
 theorem head_dropWhile (p : UInt8 → Bool) (l : Bytes) :
     (l.drop (l.takeWhile p).length).head?.all (fun c => !p c) = true := by
@@ -147,7 +168,13 @@ theorem head_dropWhile (p : UInt8 → Bool) (l : Bytes) :
     · simp [h]
 
 theorem line_is_the_whole_line : IsTheWholeLine lineStart lineAt := by
-  intro text pos hpos
+  refine fun text pos => ⟨fun hpos => ?_, fun past => ?_⟩
+  case refine_2 =>
+    have take : text.take pos = text.take text.length := by
+      rw [List.take_of_length_le past, List.take_length]
+    have drop : text.drop pos = text.drop text.length := by
+      rw [List.drop_of_length_le past, List.drop_length]
+    exact ⟨by simp only [lineStart, take], by simp only [lineAt_pieces, take, drop]⟩
   have stop := lineStop_eq text pos
   have start := lineStart_le text pos
   have len : (text.take pos).length = pos := by simp [hpos]
@@ -289,7 +316,7 @@ def StoresWhatWasSeen (store : Bytes → Nat → Stored) : Prop :=
 theorem stores_what_was_seen : StoresWhatWasSeen storedAt := by
   intro file above below h starts
   refine ⟨rfl, rfl, rfl, ?_⟩
-  have whole := (line_is_the_whole_line (bodyOf file) above.length (by rw [h]; simp)).1
+  have whole := ((line_is_the_whole_line (bodyOf file) above.length).1 (by rw [h]; simp)).1
   have here : lineStart (bodyOf file) above.length = above.length := by
     simp only [lineStart, h, List.take_left]
     have : above.reverse.takeWhile (fun c => !isEol c) = [] := by
@@ -310,6 +337,17 @@ def CutsOutTheSpan (cut : Bytes → Span → Bytes) : Prop :=
 theorem slice_cuts_out_the_span : CutsOutTheSpan slice := by
   intro before inside after
   simp [slice]
+
+def ReadsTheBytesOfTheSpan (cut : Bytes → Span → Bytes) : Prop :=
+  ∀ (text : Bytes) (s : Span) (i : Nat),
+    (cut text s)[i]? = if s.start + i < s.stop then text[s.start + i]? else none
+
+theorem slice_reads_the_bytes_of_the_span : ReadsTheBytesOfTheSpan slice := by
+  intro text s i
+  simp only [slice, List.getElem?_take, List.getElem?_drop]
+  by_cases h : s.start + i < s.stop
+  · rw [ite_eq_left h, ite_eq_left (by omega)]
+  · rw [ite_eq_right h, ite_eq_right (by omega)]
 
 def AppliesTheLastEditFirst (apply : Bytes → List Splice → Bytes) : Prop :=
   ∀ text : Bytes, apply text [] = text ∧
@@ -350,6 +388,42 @@ def ListsEveryMark (marks : Bytes → Parsed → List (MarkKind × List Bytes)) 
 theorem marksIn_lists_every_mark : ListsEveryMark marksIn :=
   fun _ _ => ⟨rfl, fun _ _ => rfl⟩
 
+def KeepsWhatIsOnTheLine (stop : Bytes → TaskSyntax → Nat)
+    (tokens : Bytes → TaskSyntax → List Token)
+    (priorities : Bytes → TaskSyntax → List (Span × Priority)) : Prop :=
+  ∀ (text : Bytes) (r : TaskSyntax),
+    let inside := fun (s : Span) => r.checkbox.stop ≤ s.start ∧
+      s.stop ≤ StrataWriteback.lineStop text r.checkbox.start
+    stop text r = StrataWriteback.lineStop text r.checkbox.start ∧
+    (tokens text r).Sublist r.tokens ∧
+    (∀ t, (tokens text r).count t = if inside t.span then r.tokens.count t else 0) ∧
+    (priorities text r).Sublist r.priorities ∧
+    ∀ p, (priorities text r).count p = if inside p.1 then r.priorities.count p else 0
+
+theorem count_filter_iff {α : Type} [DecidableEq α] (p : α → Bool) (l : List α) (x : α) :
+    (l.filter p).count x = if p x = true then l.count x else 0 := by
+  split
+  · rename_i h; exact List.count_filter h
+  · rename_i h
+    exact List.count_eq_zero.2 (fun hx => h (List.mem_filter.1 hx).2)
+
+theorem keeps_what_is_on_the_line : KeepsWhatIsOnTheLine (fun text r => r.lineStop text)
+    (fun text r => r.lineTokens text) (fun text r => r.linePriorities text) := by
+  intro text r
+  refine ⟨rfl, List.filter_sublist, fun t => ?_, List.filter_sublist, fun p => ?_⟩
+  · simp only [TaskSyntax.lineTokens, count_filter_iff, TaskSyntax.holds, TaskSyntax.lineStop,
+      Bool.and_eq_true, decide_eq_true_iff]
+    exact ite_congr (propext (and_congr_right (fun _ => decide_eq_true_iff))) (fun _ => rfl) (fun _ => rfl)
+  · simp only [TaskSyntax.linePriorities, count_filter_iff, TaskSyntax.holds, TaskSyntax.lineStop,
+      Bool.and_eq_true, decide_eq_true_iff]
+    exact ite_congr (propext (and_congr_right (fun _ => decide_eq_true_iff))) (fun _ => rfl) (fun _ => rfl)
+
+def IsWhereTheTaskIs (offset : Facts → Nat) : Prop :=
+  ∀ (path pos : Nat) (task : Task) (line : Bytes),
+    offset ⟨{ task with loc := ⟨path, pos⟩ }, line⟩ = pos
+
+theorem offset_is_where_the_task_is : IsWhereTheTaskIs Facts.offset := fun _ _ _ _ => rfl
+
 def FirstOf {α β : Type} (list : List α) (gives : α → Option β) (first : Option β) : Prop :=
   ((∀ x ∈ list, gives x = none) → first = none) ∧
     ∀ earlier x later y, list = earlier ++ x :: later → (∀ o ∈ earlier, gives o = none) →
@@ -387,7 +461,10 @@ def ReadsEveryTask (read : ReadFn) : Prop :=
       e.task.invalid = (tokens.filter (fun t => meaning text t = some .invalid)).length ∧
       e.task.prio = (priorities.map (·.2)).headD .none_ ∧
       (e.source.checkbox.start ≤ text.length → IsLineAt text e.offset e.line ∧
-        e.offset ≤ e.source.checkbox.start ∧ e.source.checkbox.start ≤ e.offset + e.line.length)
+        e.offset ≤ e.source.checkbox.start ∧ e.source.checkbox.start ≤ e.offset + e.line.length) ∧
+      e.offset = StrataWriteback.lineStart text e.source.checkbox.start ∧
+      e.line = lineAt text e.source.checkbox.start ∧
+      e.task.text = textKey (title text e.source) ∧ reflag e.task = e.task
 
 theorem holds_is_onLine (path : Nat) (text : Bytes) (r : TaskSyntax) (s : Span) :
     r.holds text s = onLine (entryOf path text r) s := by
@@ -411,7 +488,7 @@ theorem reads_every_task : ReadsEveryTask entriesOf := by
     have := firstOf_filterMap (r.lineTokens text) want
     rw [← funext same, ← List.map_filterMap, List.head?_map] at this
     rwa [funext same] at this
-  refine ⟨rfl, rfl, ?_, ?_, ?_, ?_, ?_, fun inside => ?_⟩
+  refine ⟨rfl, rfl, ?_, ?_, ?_, ?_, ?_, fun inside => ?_, rfl, rfl, rfl, rfl⟩
   · rw [show (entryOf path text r).source = r from rfl, ← tokens]
     refine first _ _ (fun t => ?_)
     rcases meaning text t with _ | (_ | _ | _ | _) <;> rfl
@@ -427,7 +504,7 @@ theorem reads_every_task : ReadsEveryTask entriesOf := by
     exact List.filter_congr (fun t _ => by simp [Bool.beq_eq_decide_eq])
   · rw [show (entryOf path text r).source = r from rfl, ← priorities]
     simp [entryOf, taskOf, reflag, List.headD_eq_head?_getD]
-  · exact line_is_the_whole_line text r.checkbox.start inside
+  · exact (line_is_the_whole_line text r.checkbox.start).1 inside
 
 def ListsTheTasksOfValidNotes (rows : Parser → Nat → Bytes → List Task) : Prop :=
   ∀ (parse : Parser) (path : Nat) (file : Bytes),
@@ -894,8 +971,9 @@ def unitLetter : TimeUnit → UInt8
   | .year => 121
 
 def ReadsCountAndUnit (read : Bytes → Option Interval) : Prop :=
-  ∀ (arg : Bytes) (count : Nat) (unit : TimeUnit), read arg = some ⟨count, unit⟩ ↔
-    1 ≤ count ∧ count ≤ 4294967295 ∧ arg = decimal count ++ [unitLetter unit]
+  (∀ (arg : Bytes) (count : Nat) (unit : TimeUnit), read arg = some ⟨count, unit⟩ ↔
+    1 ≤ count ∧ count ≤ 4294967295 ∧ arg = decimal count ++ [unitLetter unit]) ∧
+  ∀ (arg : Bytes) (i : Interval), read arg = some i → 1 ≤ i.count
 
 theorem number_snoc (l : Bytes) (c : UInt8) : number (l ++ [c]) = number l * 10 + ((c.toNat : Int) - 48) := by
   simp [number, List.foldl_append]
@@ -959,7 +1037,18 @@ theorem unit_letter (l : Bytes) (u : TimeUnit) : parseUnit l = some u ↔ l = [u
     cases u <;> rfl
 
 theorem reads_count_and_unit : ReadsCountAndUnit parseInterval := by
-  intro arg count unit
+  refine ⟨fun arg count unit => ?_, fun arg i h => ?_⟩
+  case refine_2 =>
+    unfold parseInterval at h
+    simp only at h
+    split at h
+    · cases h
+    · rename_i ok
+      simp only [not_or, List.isEmpty_iff] at ok
+      obtain ⟨u, _, rfl⟩ := Option.map_eq_some_iff.1 h
+      obtain ⟨n, one, value, _⟩ := decimal_of_digits _ _ rfl List.all_takeWhile ok.1 ok.2.1
+      simp only [value]
+      omega
   constructor
   · intro h
     unfold parseInterval at h
@@ -1044,6 +1133,29 @@ theorem textKey_tells_titles_apart : TellsTitlesApart textKey := by
         rw [← List.dropLast_concat_getLast na, ← List.dropLast_concat_getLast nb, init, last]
   exact fun a b => all _ a b rfl
 
+def ReturnsTheWrittenInterval (interval : Rule → Interval) : Prop :=
+  (∀ i : Interval, interval (.every i) = i ∧ interval (.after i) = i) ∧
+    ∀ (text : Bytes) (t : Token) (rule : Rule), meaning text t = some (.repeats rule) →
+      parseInterval (slice text t.arg) = some (interval rule)
+
+theorem ruleInterval_returns_the_written_interval : ReturnsTheWrittenInterval ruleInterval := by
+  refine ⟨fun _ => ⟨rfl, rfl⟩, fun text t rule h => ?_⟩
+  unfold meaning at h
+  simp only at h
+  split at h
+  · cases hd : parseDate (slice text t.arg) <;> simp [hd] at h
+  · split at h
+    · cases hd : parseDate (slice text t.arg) <;> simp [hd] at h
+    · split at h
+      · cases hi : parseInterval (slice text t.arg) with
+        | none => simp [hi] at h
+        | some i => simp [hi] at h; rw [← h]; rfl
+      · split at h
+        · cases hi : parseInterval (slice text t.arg) with
+          | none => simp [hi] at h
+          | some i => simp [hi] at h; rw [← h]; rfl
+        · cases h
+
 def ChangesOnlyTheFlag (flag : Task → Task) : Prop :=
   ∀ t : Task, { flag t with pastMax := t.pastMax } = t ∧
     ((flag t).pastMax = true ↔ ∃ rule ∈ t.rule, ∃ placed ∈ t.sched.or t.due,
@@ -1060,6 +1172,16 @@ def ActsAsNamed (act : ActionFn) : Prop :=
     act today t .cancel = .updated { t with status := .cancelled } ∧
     (∀ d, act today t (.defer d) = .updated { t with sched := some d }) ∧
     (t.rule = none → act today t .done = .updated { t with status := .done }) ∧
+    (t.invalid = 0 → act today t .removeInvalid = .refused .noSuchToken) ∧
+    (∀ n, t.invalid = n + 1 → act today t .removeInvalid = .updated { t with invalid := n }) ∧
+    (t.pastMax = false → act today t .removeRepeat = .refused .noSuchToken) ∧
+    (t.pastMax = true →
+      act today t .removeRepeat = .updated { t with rule := none, pastMax := false }) ∧
+    (∀ start, (t.sched = some start ∧ before today start = true) ∨
+        (start = today ∧ ∀ s, t.sched = some s → before today s = false) →
+      (before maxDate (nextDay start) = true → act today t .deferDay = .refused .deferPastMax) ∧
+      (before maxDate (nextDay start) = false →
+        act today t .deferDay = .updated { t with sched := some (nextDay start) })) ∧
     ∀ rule, t.rule = some rule →
       let next := advance ⟨t.sched, t.due⟩ rule today
       let past := ∃ d, (next.sched = some d ∨ next.due = some d) ∧ before maxDate d = true
@@ -1068,7 +1190,22 @@ def ActsAsNamed (act : ActionFn) : Prop :=
 
 theorem acts_as_named : ActsAsNamed (applyAction true true) := by
   intro today t
-  refine ⟨rfl, fun _ => rfl, fun h => by simp [applyAction, h], fun rule h => ?_⟩
+  refine ⟨rfl, fun _ => rfl, fun h => by simp [applyAction, h], fun h => by simp [applyAction, h],
+    fun n h => by simp [applyAction, h], fun h => by simp [applyAction, h],
+    fun h => by simp [applyAction, h], fun start h => ?_, fun rule h => ?_⟩
+  · have base : deferBase today t = start := by
+      unfold deferBase
+      rcases h with ⟨sched, later⟩ | ⟨rfl, none⟩
+      · simp [sched, before_asymm _ _ later]
+      · cases hs : t.sched with
+        | none => rfl
+        | some s =>
+          rcases before_trichotomy s start with lt | eq | gt
+          · simp [lt]
+          · simp [eq, before_irrefl]
+          · rw [none s hs] at gt; cases gt
+    exact ⟨fun past => by simp [applyAction, base, overflows, past],
+      fun fits => by simp [applyAction, base, overflows, fits]⟩
   simp only [applyAction, h]
   cases hs : (advance ⟨t.sched, t.due⟩ rule today).sched <;>
     cases hd : (advance ⟨t.sched, t.due⟩ rule today).due <;>
@@ -1095,7 +1232,8 @@ theorem acts_on_the_open_row : ActsOnTheOpenRow (actOn true true) := by
 def MarksTheBox (mark : TaskSyntax → UInt8 → Splice) : Prop :=
   ∀ (before after : Bytes) (r : TaskSyntax) (c : UInt8),
     r.checkbox = ⟨before.length, before.length + 3⟩ →
-    splice (before ++ [91, 32, 93] ++ after) [mark r c] = before ++ [91, c, 93] ++ after
+    splice (before ++ [91, 32, 93] ++ after) [mark r c] = before ++ [91, c, 93] ++ after ∧
+      (mark r c).put = [c] ∧ (mark r c).span.start = before.length + 1
 
 theorem marks_the_box : MarksTheBox markAs := by
   intro before after r c h
@@ -1103,6 +1241,7 @@ theorem marks_the_box : MarksTheBox markAs := by
     rw [List.take_append, List.take_of_length_le (by omega)]; simp
   have right : (before ++ 91 :: 32 :: 93 :: after).drop (before.length + 2) = 93 :: after := by
     rw [List.drop_append, List.drop_of_length_le (by omega)]; simp
+  refine ⟨?_, rfl, by simp [markAs, h]⟩
   simp [markAs, h, splice, spliceFrom, slice, left, right]
 
 def tokenFrom (start : Nat) (name arg : Bytes) : Token :=
@@ -1452,11 +1591,101 @@ theorem perm_of_same_notes {α β : Type} (key : α → Nat) (f g : α → β) (
           rw [keep, keep]
           exact same k
 
-theorem same_agenda_looks_the_same (a b : State) (h : SameAgenda a b)
-    (once : nodupLocs a.display = true) : agenda a.display a.today = agenda b.display b.today := by
+theorem mem_insertBy_sorted {key : Task → List Int} {t x : Task} {l : List Task}
+    (sorted : l.Pairwise (KeyLt key)) :
+    x ∈ insertBy key t l ↔ x = t ∨ x ∈ l ∧ key x ≠ key t := by
+  have later {a b : Task} (h : KeyLt key a b) : key b ≠ key a := by
+    intro same
+    unfold KeyLt at h
+    rw [same, lexLt_irrefl] at h
+    cases h
+  induction l with
+  | nil => simp [insertBy]
+  | cons y l ih =>
+    rw [List.pairwise_cons] at sorted
+    simp only [insertBy]
+    split
+    · rename_i first
+      rw [List.mem_cons]
+      refine or_congr_right ⟨fun hx => ⟨hx, ?_⟩, And.left⟩
+      rcases List.mem_cons.1 hx with rfl | hx
+      · exact later first
+      · exact later (lexLt_trans first (sorted.1 x hx))
+    · split
+      · rename_i same
+        have same : key t = key y := by simpa using same
+        rw [List.mem_cons, List.mem_cons, same]
+        refine or_congr_right ⟨fun hx => ⟨Or.inr hx, later (sorted.1 x hx)⟩, ?_⟩
+        rintro ⟨rfl | hx, other⟩
+        · exact absurd rfl other
+        · exact hx
+      · rename_i other
+        have other : key y ≠ key t := fun same => other (by simp [same])
+        have rest : x ∈ insertBy key t l ↔ x = t ∨ x ∈ l ∧ key x ≠ key t := ih sorted.2
+        refine List.mem_cons.trans ((or_congr_right rest).trans ?_)
+        rw [List.mem_cons]
+        constructor
+        · rintro (rfl | rfl | ⟨hx, ne⟩)
+          · exact Or.inr ⟨Or.inl rfl, other⟩
+          · exact Or.inl rfl
+          · exact Or.inr ⟨Or.inr hx, ne⟩
+        · rintro (rfl | ⟨rfl | hx, ne⟩)
+          · exact Or.inr (Or.inl rfl)
+          · exact Or.inl rfl
+          · exact Or.inr (Or.inr ⟨hx, ne⟩)
+
+theorem mem_sortBy_first {key : Task → List Int} {x : Task} {l : List Task} :
+    x ∈ sortBy key l ↔ l.find? (fun y => key y == key x) = some x := by
+  induction l with
+  | nil => simp [sortBy]
+  | cons y l ih =>
+    show x ∈ insertBy key y (sortBy key l) ↔ _
+    rw [mem_insertBy_sorted (sortBy_sorted key l), ih, List.find?_cons]
+    by_cases same : key y = key x
+    · simp [same, eq_comm]
+    · have apart : x ≠ y := fun h => same (by rw [h])
+      simp [beq_eq_false_iff_ne.2 same, Ne.symm same, apart]
+
+theorem sortBy_of_same_notes {key : Task → List Int} (loc : LocSuffix key) {l m : List Task}
+    (same : ∀ note, l.filter (fun t => t.loc.path == note) = m.filter (fun t => t.loc.path == note)) :
+    sortBy key l = sortBy key m := by
+  refine eq_of_sorted_mem (sortBy_sorted key l) (sortBy_sorted key m) (fun x => ?_)
+  have own : ∀ l : List Task, l.find? (fun y => key y == key x) =
+      (l.filter (fun t => t.loc.path == x.loc.path)).find? (fun y => key y == key x) := by
+    intro l
+    rw [List.find?_filter]
+    congr 1
+    funext y
+    by_cases h : key y = key x
+    · rw [beq_iff_eq.2 h, loc y x h, beq_self_eq_true]; rfl
+    · rw [beq_eq_false_iff_ne.2 h]; simp
+  rw [mem_sortBy_first, mem_sortBy_first, own l, own m, same]
+
+theorem same_agenda_looks_the_same (a b : State) (h : SameAgenda a b) :
+    agenda a.display a.today = agenda b.display b.today := by
   have perm : List.Perm a.display b.display :=
     perm_of_same_notes (·.loc.path) _ _ _ a.disk b.disk (Nat.le_refl _) (fun k => (h.every k).rows)
-  rw [agenda_perm_invariant_proof _ _ _ once perm, (Prod.mk.inj h.2).1]
+  have notes : ∀ note, a.display.filter (fun t => t.loc.path == note) =
+      b.display.filter (fun t => t.loc.path == note) := by
+    intro note
+    simp only [State.display, List.filter_map, Function.comp_def, replayAt_loc]
+    exact (h.every note).rows
+  have picked : ∀ s note, (pick a.display b.today s).filter (fun t => t.loc.path == note) =
+      (pick b.display b.today s).filter (fun t => t.loc.path == note) := by
+    intro s note
+    have swap : ∀ l : List Task, (pick l b.today s).filter (fun t => t.loc.path == note) =
+        (l.filter (fun t => t.loc.path == note)).filter (inSection b.today s) := by
+      intro l
+      simp only [pick, List.filter_filter]
+      exact List.filter_congr (fun _ _ => Bool.and_comm _ _)
+    rw [swap, swap, notes]
+  have flagged : ∀ s, flaggedIn a.display b.today s = flaggedIn b.display b.today s :=
+    fun s => ((perm.filter _).filter _).length_eq
+  rw [(Prod.mk.inj h.2).1]
+  simp only [agenda, flagged, sortBy_of_same_notes overdueKey_loc (picked .overdue),
+    sortBy_of_same_notes todayFullKey_loc (picked .today),
+    sortBy_of_same_notes upcomingKey_loc (picked .upcoming),
+    sortBy_of_same_notes inboxKey_loc (picked .inbox)]
 
 theorem an_unchanged_note_needs_no_reload (st : State) (path : Nat)
     (none : ∀ p ∈ st.pending, p.loc.path ≠ path) :

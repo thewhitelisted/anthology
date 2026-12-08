@@ -39,11 +39,11 @@ theorem wrong_counts_one_copy_fails_counts :
 
 theorem wrong_line_to_the_end_fails_whole_line :
     ¬ IsTheWholeLine lineStart (fun text pos => text.drop (lineStart text pos)) := fun h =>
-  absurd (h [97, 10, 98] 0 (by decide)).1 (by decide)
+  absurd ((h [97, 10, 98] 0).1 (by decide)).1 (by decide)
 
 theorem wrong_line_from_the_click_fails_whole_line :
     ¬ IsTheWholeLine (fun _ pos => pos) (fun text pos => slice text ⟨pos, lineStop text pos⟩) :=
-  fun h => absurd (h [97, 98] 1 (by decide)).1 (by decide)
+  fun h => absurd ((h [97, 98] 1).1 (by decide)).1 (by decide)
 
 theorem wrong_every_line_is_first_fails_numbers : ¬ NumbersLinesFromTheTop (fun _ _ => 0) := fun h =>
   absurd (h [97, 10, 98] [97, 10] [98] (by decide)).1 (by decide)
@@ -211,12 +211,12 @@ theorem wrong_month_before_year_fails_format :
 
 theorem wrong_no_years_fails_interval :
     ¬ ReadsCountAndUnit (fun arg => (parseInterval arg).filter (fun i => decide (i.unit ≠ .year))) :=
-  fun h => absurd ((h (b "10y") 10 .year).2 ⟨by decide, by decide, by decide +kernel⟩)
+  fun h => absurd ((h.1 (b "10y") 10 .year).2 ⟨by decide, by decide, by decide +kernel⟩)
     (by decide +kernel)
 
 theorem wrong_leading_zero_fails_interval :
     ¬ ReadsCountAndUnit (fun arg => parseInterval (arg.dropWhile (· == 48))) := fun h =>
-  absurd ((h (b "01w") 1 .week).1 (by decide +kernel)).2.2 (by decide +kernel)
+  absurd ((h.1 (b "01w") 1 .week).1 (by decide +kernel)).2.2 (by decide +kernel)
 
 theorem wrong_length_fails_titles_apart : ¬ TellsTitlesApart List.length := fun h =>
   absurd (h [97] [98] rfl) (by decide)
@@ -266,7 +266,7 @@ theorem wrong_acts_on_the_first_row_fails_open_row :
 
 theorem wrong_marks_the_bracket_fails_marks :
     ¬ MarksTheBox (fun r c => ⟨⟨r.checkbox.start, r.checkbox.start + 1⟩, [c]⟩) := fun h =>
-  absurd (h [] [] ⟨⟨0, 3⟩, .open_, [], []⟩ 120 rfl) (by decide)
+  absurd (h [] [] ⟨⟨0, 3⟩, .open_, [], []⟩ 120 rfl).1 (by decide)
 
 theorem wrong_adds_due_fails_sched_token :
     ¬ AddsASchedToken (fun x => [32, 64] ++ dueName ++ [40] ++ formatDate x ++ [41]) := fun h =>
