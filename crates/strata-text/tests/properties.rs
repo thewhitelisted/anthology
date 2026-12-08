@@ -6,6 +6,9 @@ use strata_text::{
     ReplaceRangesError, TextBuffer, TransactionError, strip_bom,
 };
 
+#[path = "../../../tests/support/fixed_seed.rs"]
+mod fixed_seed;
+
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 const INVALID_SEQUENCES: &[&[u8]] = &[b"\xFF", b"\xC0\xAF", b"\xED\xA0\x80", b"\xE2\x82", b"\x80"];
 const PIECES: &[&str] = &[
@@ -653,6 +656,143 @@ proptest! {
                 buffer.offset(line, content_len + 1),
                 Err(PositionError::ColumnOutOfBounds { line, column: content_len + 1, max: content_len })
             );
+        }
+    }
+}
+
+fn with_other_line_endings(text: &str) -> String {
+    let lf = text.replace("\r\n", "\n");
+    if lf == text {
+        text.replace('\n', "\r\n")
+    } else {
+        lf
+    }
+}
+
+type Visible = (Vec<u8>, LineEnding, u64, bool, bool, bool);
+
+fn visible(buffer: &TextBuffer) -> Visible {
+    (
+        buffer.to_bytes(),
+        buffer.line_ending(),
+        buffer.revision(),
+        buffer.is_dirty(),
+        buffer.can_undo(),
+        buffer.can_redo(),
+    )
+}
+
+fn edits_near_the_start() -> impl Strategy<Value = Step> {
+    let edit = (
+        0usize..3,
+        0usize..5,
+        prop::sample::select(&["", "a", "\u{feff}", "\u{feff}a", "a\u{feff}"][..]),
+    )
+        .prop_map(|(start, width, text)| Edit::new(start..start + width, text));
+    (prop::collection::vec(edit, 1..3), any::<bool>()).prop_map(|(edits, at_once)| {
+        if at_once {
+            Step::ReplaceRanges(edits)
+        } else {
+            Step::Apply(edits)
+        }
+    })
+}
+
+proptest! {
+    #![proptest_config(fixed_seed::cases(256))]
+
+    #[test]
+    fn a_group_that_ends_on_the_bytes_it_started_from_changes_nothing(
+        initial in file_strategy(),
+        earlier in prop::collection::vec(operation_strategy(), 0..6),
+        before_reload in prop::collection::vec(step_strategy(), 0..3),
+        after_reload in prop::collection::vec(step_strategy(), 0..3),
+    ) {
+        let mut buffer = editable(initial);
+        for operation in &earlier {
+            run_buffer(&mut buffer, operation);
+        }
+        let before = visible(&buffer);
+        let (text, bom_len) = (buffer.text(), buffer.bom_len());
+        buffer.group(|group| {
+            for step in &before_reload {
+                run_buffer_step(group, step);
+            }
+            let restyled = [&BOM[..bom_len], with_other_line_endings(&text).as_bytes()].concat();
+            group.reload(&restyled).expect("valid UTF-8");
+            for step in &after_reload {
+                run_buffer_step(group, step);
+            }
+            let whole = 0..group.len_bytes();
+            group.apply(&[Edit::new(whole, "")]).expect("the whole text is a valid range");
+            group.reload(&BOM[..bom_len]).expect("valid UTF-8");
+            group.apply(&[Edit::new(0..0, text.clone())]).expect("a text the buffer held before");
+        });
+        prop_assert_eq!(visible(&buffer), before.clone());
+
+        buffer.insert_newline(text.len()).expect("the end is never inside a line break");
+        prop_assert_eq!(buffer.text(), text + before.1.as_str());
+    }
+
+    #[test]
+    fn a_reload_that_only_adds_or_removes_the_bom_keeps_the_text_and_the_line_ending(
+        bom in any::<bool>(),
+        crlf in any::<bool>(),
+        rest in text_strategy(6),
+    ) {
+        let (own, other) = if crlf { ("\r\n", "\n") } else { ("\n", "\r\n") };
+        let initial = format!("a{own}{rest}");
+        let mut buffer = editable(if bom { with_bom(&initial) } else { initial.clone().into_bytes() });
+        buffer.apply(&[Edit::new(0..0, format!("b{other}"))]).expect("a valid edit");
+        let before = visible(&buffer);
+        let text = format!("b{other}{initial}");
+        let toggled = if bom { text.clone().into_bytes() } else { with_bom(&text) };
+
+        prop_assert_eq!(buffer.reload(&toggled), Ok(vec![]));
+        prop_assert_eq!(buffer.to_bytes(), toggled);
+        prop_assert_eq!(buffer.text(), text);
+        prop_assert_eq!(buffer.line_ending().as_str(), own);
+        buffer.undo().expect("the BOM change is one undo unit");
+        prop_assert_eq!((buffer.to_bytes(), buffer.line_ending(), buffer.revision()), (before.0, before.1, before.2));
+    }
+
+    #[test]
+    fn an_edit_is_refused_exactly_when_it_would_leave_a_bom_character_first_in_a_text_without_a_bom(
+        bom in prop::bool::weighted(0.25),
+        rest in prop::sample::select(&["", "\u{feff}", "\u{feff}b", "b\u{feff}", "bc\u{feff}d"][..]),
+        steps in prop::collection::vec(edits_near_the_start(), 1..4),
+    ) {
+        let text = format!("a{rest}");
+        let initial = if bom { with_bom(&text) } else { text.into_bytes() };
+        let mut buffer = editable(initial.clone());
+        let mut model = Model::new(model_decode(&initial).unwrap());
+        for step in steps {
+            let operation = Operation::Step(step);
+            prop_assert_eq!(run_buffer(&mut buffer, &operation), model.run(&operation), "{:?}", operation);
+            assert_matches_model(&buffer, &model);
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(fixed_seed::cases(256))]
+
+    #[test]
+    fn a_newline_goes_in_at_every_character_boundary_that_is_not_inside_a_line_break(text in text_strategy(8)) {
+        for at in 0..=text.len() + 1 {
+            let mut buffer = editable(with_bom(&text));
+            let inserted = buffer.insert_newline(at);
+            if !text.is_char_boundary(at) {
+                prop_assert!(matches!(inserted, Err(TransactionError::InvalidEdit { .. })), "{:?}", inserted);
+                prop_assert_eq!(buffer.text(), text.clone());
+            } else if text[..at].ends_with('\r') && text[at..].starts_with('\n') {
+                prop_assert_eq!(inserted, Err(TransactionError::InsideLineBreak { offset: at }));
+                prop_assert_eq!(buffer.text(), text.clone());
+            } else {
+                prop_assert!(inserted.is_ok(), "{:?}", inserted);
+                let expected = [&text[..at], model_line_ending(&text).as_str(), &text[at..]].concat();
+                prop_assert_eq!(buffer.text(), expected);
+            }
         }
     }
 }
