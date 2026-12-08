@@ -96,15 +96,11 @@ theorem plain : 1 + 1 = 2 := rfl
 
 end AuditSelfTest
 
-#print axioms Strata.ofDays_toDays
-#print axioms Strata.toDays_strict_mono
-#print axioms Strata.ofDays_succ
-#print axioms AuditSelfTest.extra_native
-#print axioms AuditSelfTest.uses_extra_axiom
-#print axioms AuditSelfTest.uses_sorry
-#print axioms AuditSelfTest.depends_on_calendar
-#print axioms AuditSelfTest.plain
 EOF
+  printf '#print axioms %s\n' \
+    Strata.ofDays_toDays Strata.toDays_strict_mono Strata.ofDays_succ \
+    AuditSelfTest.extra_native AuditSelfTest.uses_extra_axiom AuditSelfTest.uses_sorry \
+    AuditSelfTest.depends_on_calendar AuditSelfTest.plain >> "$dir/AuditSelfTest.lean"
   printf 'theorem a : True := trivial\n' > "$dir/Declared.lean"
   out="$(cd "$lean" && lake env lean "$dir/AuditSelfTest.lean" 2>&1 | join_messages)"
   verdicts="$(check_report "$out" || true)"
@@ -141,15 +137,24 @@ EOF
   echo "self-test: native_decide fails, extra axiom fails, sorry fails, calendar dependent is clean"
 }
 
-sources=("$lean"/SharedDefinitions.lean "$lean"/SharedDefinitions/*.lean "$lean"/StrataModel/*.lean "$lean"/StrataParse/*.lean "$lean"/StrataWatch/*.lean "$lean"/StrataAgenda/*.lean)
+skipped=" Audit $(sed -n 's/^root = "\(.*\)"$/\1/p' "$lean/lakefile.toml" | tr '\n' ' ') "
+suites=()
+for path in "$lean"/*/ "$lean"/*.lean; do
+  suite="$(basename "$path" .lean)"
+  case "$skipped" in *" $suite "*) continue ;; esac
+  skipped="$skipped$suite "
+  suites+=("$suite")
+done
+sources=()
+while IFS= read -r file; do
+  sources+=("$file")
+done < <(for suite in "${suites[@]}"; do
+  find "$lean" -name .lake -prune -o \( -path "$lean/$suite.lean" -o -path "$lean/$suite/*.lean" \) -print
+done | LC_ALL=C sort)
 
 if [ "${1:-}" = "--write" ]; then
   {
-    echo "import SharedDefinitions"
-    echo "import StrataModel"
-    echo "import StrataParse"
-    echo "import StrataWatch"
-    echo "import StrataAgenda"
+    printf 'import %s\n' "${suites[@]}"
     echo
     declared "${sources[@]}" | sed 's/^/#print axioms /'
   } > "$audit"

@@ -1,0 +1,3 @@
+[package]
+name = "first-fails"
+edition = "2024"
