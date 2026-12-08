@@ -1,4 +1,4 @@
-import SharedDefinitions.Refusals
+import StrataAgenda.Shared
 import StrataIndex.WrongFacts
 import StrataIndex.Theorems
 
@@ -113,6 +113,17 @@ def sharedDefinitions : List SharedDefinitions.Row := [
   ⟨[`StrataIndex.correct], `StrataIndex.correct_sets_the_shared_parts,
     [`StrataIndex.Examples.wrong_symlinks_are_notes], []⟩]
 
-run_cmd SharedDefinitions.check `StrataIndex.Theorems sharedDefinitions (model := [`StrataIndex.stepWith])
+def suite : SharedDefinitions.Suite where
+  theorems := `StrataIndex.Theorems
+  model := [`StrataIndex.stepWith, `StrataAgenda.run]
+  buildsOn := StrataAgenda.sharedDefinitions
+
+run_cmd SharedDefinitions.check suite sharedDefinitions
+
+def withoutTheAgenda : SharedDefinitions.Suite := { suite with model := [`StrataIndex.stepWith] }
+
+run_cmd
+  SharedDefinitions.refuses withoutTheAgenda sharedDefinitions
+    "the statements use StrataAgenda.run, which takes settings, so it belongs in the list of the model's functions"
 
 end StrataIndex
