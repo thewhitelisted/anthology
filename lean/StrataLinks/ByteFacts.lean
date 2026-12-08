@@ -1,5 +1,6 @@
 import StrataLinks.Write
 import StrataLinks.Fragment
+import StrataLinks.Utf8
 
 namespace StrataLinks
 
@@ -249,23 +250,32 @@ theorem DecodesHexPairsOnce.only {f : Bytes → Bytes} (h : DecodesHexPairsOnce 
   · rw [pair h l x y t hx hy, pair' h l x y t hx hy, ih]
   · rw [other _ t (.inr ht), other' _ t (.inr ht), ih]
 
+def IsEncodedText (valid : Bytes → Bool) : Prop :=
+  ∀ text : Bytes, valid text = true ↔ ∃ chars : List Char, text = chars.flatMap String.utf8EncodeChar
+
+theorem isUtf8_is_encoded_text : IsEncodedText isUtf8 := fun _ => isUtf8_iff
+
+theorem IsEncodedText.only {f : Bytes → Bool} (h : IsEncodedText f) : f = isUtf8 :=
+  funext (fun text => same_answer (h text) isUtf8_iff)
+
 def EncodesWhatMustBeEncoded (f : Name → Bytes) : Prop :=
-  f [] = [] ∧ ∀ b n,
-    (needsEncoding b = true → f (b :: n) = percent :: hexDigit (b / 16) :: hexDigit (b % 16) :: f n) ∧
-    (needsEncoding b = false → f (b :: n) = b :: f n)
+  f [] = [] ∧
+    (∀ (c : Char) (n : Name), (∀ b ∈ String.utf8EncodeChar c, needsEncoding b = false) →
+      f (String.utf8EncodeChar c ++ n) = String.utf8EncodeChar c ++ f n) ∧
+    ∀ (b : UInt8) (n : Name),
+      (needsEncoding b = true ∨ ∀ c rest, b :: n ≠ String.utf8EncodeChar c ++ rest) →
+      f (b :: n) = percent :: hexDigit (b / 16) :: hexDigit (b % 16) :: f n
 
 theorem encodeName_encodes_what_must_be : EncodesWhatMustBeEncoded encodeName :=
-  ⟨rfl, fun b n => ⟨fun h => by simp [encodeName, h], fun h => by simp [encodeName, h]⟩⟩
+  ⟨rfl, fun _ n h => encodeName_char h n, fun _ _ h => encodeName_byte h⟩
 
 theorem EncodesWhatMustBeEncoded.only {f : Name → Bytes} (h : EncodesWhatMustBeEncoded f) :
     f = encodeName := by
   funext n
-  induction n with
+  induction n using name_induction with
   | nil => exact h.1
-  | cons b n ih =>
-    cases must : needsEncoding b with
-    | true => rw [(h.2 b n).1 must, (encodeName_encodes_what_must_be.2 b n).1 must, ih]
-    | false => rw [(h.2 b n).2 must, (encodeName_encodes_what_must_be.2 b n).2 must, ih]
+  | char c n plain ih => rw [h.2.1 c n plain, encodeName_char plain, ih]
+  | byte b n must ih => rw [h.2.2 b n must, encodeName_byte must, ih]
 
 def ClosesAngleBracketsInTheFragment (f : Bytes → Bytes) : Prop :=
   f [] = [] ∧ f [backslash] = [backslash, backslash] ∧

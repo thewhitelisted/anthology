@@ -1,5 +1,6 @@
 import StrataLinks.Undo
 import StrataLinks.Folder
+import StrataLinks.Text
 
 namespace StrataLinks
 
@@ -33,6 +34,7 @@ theorem rewritten_destination_reads_back : RewrittenDestinationReadsBack rewrite
 theorem unaffected_untouched : UnaffectedUntouched rewriteDest := unaffected_kept
 theorem only_destinations_change : OnlyDestinationsChange plan := only_destinations
 theorem rewritten_links_read_back : RewrittenLinksReadBack plan := links_read_back
+theorem rewritten_text_is_utf8 : RewrittenTextIsUtf8 plan := text_stays_utf8
 theorem outcome_is_justified : OutcomeIsJustified plan := outcome_justified
 theorem whole_vault_after_rename : WholeVaultAfterRename rewriteVault := vault_after_rename
 theorem records_redirected_links : RecordsRedirectedLinks rewriteVault := redirected_links_recorded

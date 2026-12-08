@@ -167,6 +167,8 @@ theorem sat_folder_rename_moves_every_file :
 
 def basic : Change := change ["a.md", "d/n.md", "d/m.md"] [("a.md", "x/b c.md")]
 
+def movesN : Change := change ["a.md", "d/n.md", "d/m.md"] [("d/n.md", "x/n.md")]
+
 def swapped : Change := renames (files ["a.md", "b.md", "n.md"]) swap []
 
 theorem sat_rename_keeps_target_into :
@@ -307,6 +309,23 @@ theorem sat_rewritten_links_read_back :
     scan linkedImage.text ≠ linksOf scan linkedImage.text ∧
     spansOk linkedImage.text 0 (scan linkedImage.text) = false ∧
     spansOk linkedImage.text 0 (linksOf scan linkedImage.text) = true := by
+  decide +kernel
+
+def notText : Note :=
+  note "d/n.md" "café [a](<../a.md>) [p](<caf%E9.pdf>) [q](%FF.md#hé>) [r](<%C3/%C3%A9%C3.md>) []() [m](m.md)"
+
+def notTextAfter : Bytes :=
+  b ("café [a](<../a.md>) [p](<../d/caf%E9.pdf>) [q](<../d/%FF.md#hé\\>>) " ++
+    "[r](<../d/%C3/é%C3.md>) []() [m](<../d/m.md>)")
+
+theorem sat_rewritten_text_is_utf8 :
+    isUtf8 notText.text = true ∧
+    (∀ s ∈ linksOf scan notText.text, isUtf8 (destAt notText.text s).raw = true) ∧
+    (linksOf scan notText.text).length = 6 ∧
+    plan scan insensitive movesN notText = .rewritten notTextAfter ∧
+    locate (path "d/n.md") (b "caf%E9.pdf") = some (here [b "d", [99, 97, 102, 233, 46, 112, 100, 102]]) ∧
+    locate (path "x/n.md") (b "../d/caf%E9.pdf") = locate (path "d/n.md") (b "caf%E9.pdf") ∧
+    isUtf8 [99, 97, 102, 233, 46, 112, 100, 102] = false := by
   decide +kernel
 
 def declared : Note := note "d/n.md" "note <!IMPORTANT see [a](../a.md) now"

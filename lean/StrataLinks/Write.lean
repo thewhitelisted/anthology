@@ -5,18 +5,31 @@ namespace StrataLinks
 def plainByte (b : UInt8) : Prop :=
   b ≠ hash ∧ b ≠ backslash ∧ b ≠ lt ∧ b ≠ gt ∧ b ≠ newline ∧ b ≠ colon
 
-theorem encoded_byte (b : UInt8) :
-    ∀ x ∈ (if needsEncoding b then [percent, hexDigit (b / 16), hexDigit (b % 16)] else [b]),
-      plainByte x ∧ (x = slash → b = slash) :=
-  forall_byte (P := fun b =>
-    ∀ x ∈ (if needsEncoding b then [percent, hexDigit (b / 16), hexDigit (b % 16)] else [b]),
-      plainByte x ∧ (x = slash → b = slash)) (by unfold plainByte; decide +kernel) b
+theorem encoded_byte (b : UInt8) : ∀ x ∈ [percent, hexDigit (b / 16), hexDigit (b % 16)],
+    plainByte x ∧ x ≠ slash :=
+  forall_byte (P := fun b => ∀ x ∈ [percent, hexDigit (b / 16), hexDigit (b % 16)],
+    plainByte x ∧ x ≠ slash) (by unfold plainByte; decide +kernel) b
+
+theorem literal_byte {b : UInt8} (h : needsEncoding b = false) : plainByte b := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> rintro rfl <;> exact absurd h (by decide)
+
+theorem encodeFrom_plain {k : Nat} {n : Name} {x : UInt8} (h : x ∈ encodeFrom k n) :
+    plainByte x ∧ (x = slash → slash ∈ n) := by
+  induction n generalizing k with
+  | nil => simp [encodeFrom] at h
+  | cons b n ih =>
+    simp only [encodeFrom] at h
+    generalize (if k == 0 then charLength (b :: n) else k) = length at h
+    rcases List.mem_append.1 h with h | h
+    · split at h
+      · exact ⟨(encoded_byte b x h).1, fun hs => absurd hs (encoded_byte b x h).2⟩
+      · rename_i plain
+        obtain rfl := List.mem_singleton.1 h
+        exact ⟨literal_byte (by simp_all), fun hs => hs ▸ List.mem_cons_self⟩
+    · exact ⟨(ih h).1, fun hs => List.mem_cons_of_mem _ ((ih h).2 hs)⟩
 
 theorem encodeName_plain {n : Name} {x : UInt8} (h : x ∈ encodeName n) :
-    plainByte x ∧ (x = slash → slash ∈ n) := by
-  obtain ⟨b, hb, hx⟩ := List.mem_flatMap.1 h
-  have := encoded_byte b x hx
-  exact ⟨this.1, fun hs => this.2 hs ▸ hb⟩
+    plainByte x ∧ (x = slash → slash ∈ n) := encodeFrom_plain h
 
 theorem encodeName_ne_nil {n : Name} (h : n ≠ []) : encodeName n ≠ [] := fun he => h (by
   rw [← percentDecode_encodeName n, he]

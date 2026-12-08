@@ -586,6 +586,7 @@ import StrataLinks
 #print axioms StrataLinks.Examples.dangling_link_into_destination_folder_is_not_restored
 #print axioms StrataLinks.Examples.dangling_link_into_enclosing_destination_is_not_restored
 #print axioms StrataLinks.Examples.dangling_link_into_nested_destination_is_not_restored
+#print axioms StrataLinks.Examples.default_encoder_is_write
 #print axioms StrataLinks.Examples.default_reporting_is_undo
 #print axioms StrataLinks.Examples.default_variant_is_dest_model
 #print axioms StrataLinks.Examples.default_variant_is_plan
@@ -695,6 +696,7 @@ import StrataLinks
 #print axioms StrataLinks.Examples.sat_reverse_rename_restores_bytes_swap
 #print axioms StrataLinks.Examples.sat_rewritten_destination_reads_back
 #print axioms StrataLinks.Examples.sat_rewritten_links_read_back
+#print axioms StrataLinks.Examples.sat_rewritten_text_is_utf8
 #print axioms StrataLinks.Examples.sat_scan_order_irrelevant
 #print axioms StrataLinks.Examples.sat_unaffected_untouched
 #print axioms StrataLinks.Examples.sat_undo_inverts_only_own_edits
@@ -714,6 +716,7 @@ import StrataLinks
 #print axioms StrataLinks.Examples.wrong_a_link_is_lost
 #print axioms StrataLinks.Examples.wrong_above_the_vault_leads_into_it
 #print axioms StrataLinks.Examples.wrong_absolute_path_is_in_the_vault
+#print axioms StrataLinks.Examples.wrong_accents_are_encoded
 #print axioms StrataLinks.Examples.wrong_always_rewrites_breaks_edited_only_when_needed
 #print axioms StrataLinks.Examples.wrong_always_rewrites_breaks_unaffected_untouched
 #print axioms StrataLinks.Examples.wrong_among_notes_breaks_backlinks
@@ -728,6 +731,7 @@ import StrataLinks
 #print axioms StrataLinks.Examples.wrong_bare_target_is_canonical
 #print axioms StrataLinks.Examples.wrong_brackets_are_part_of_the_target
 #print axioms StrataLinks.Examples.wrong_by_key_breaks_backlinks
+#print axioms StrataLinks.Examples.wrong_bytes_that_are_not_text_stay
 #print axioms StrataLinks.Examples.wrong_capital_www_is_a_file
 #print axioms StrataLinks.Examples.wrong_capitals_stay
 #print axioms StrataLinks.Examples.wrong_captures_only_breaks_records_redirected_links
@@ -746,6 +750,9 @@ import StrataLinks
 #print axioms StrataLinks.Examples.wrong_colon_is_a_semicolon
 #print axioms StrataLinks.Examples.wrong_comparing_spellings_breaks_undo_never_overwrites
 #print axioms StrataLinks.Examples.wrong_copies_fragment_breaks_rewritten_destination_reads_back
+#print axioms StrataLinks.Examples.wrong_cut_characters_stay
+#print axioms StrataLinks.Examples.wrong_decoded_bytes_breaks_rewritten_text_is_utf8
+#print axioms StrataLinks.Examples.wrong_decoded_bytes_breaks_written_target_is_shortest
 #print axioms StrataLinks.Examples.wrong_decodes_twice
 #print axioms StrataLinks.Examples.wrong_decoding_first_breaks_every_other_target_is_a_path
 #print axioms StrataLinks.Examples.wrong_dollar_is_an_ampersand
@@ -759,7 +766,9 @@ import StrataLinks
 #print axioms StrataLinks.Examples.wrong_empties_linkless_breaks_whole_vault_after_rename
 #print axioms StrataLinks.Examples.wrong_empty_link_is_not_a_destination
 #print axioms StrataLinks.Examples.wrong_empty_name_is_a_folder
+#print axioms StrataLinks.Examples.wrong_encoded_accents_breaks_written_target_is_shortest
 #print axioms StrataLinks.Examples.wrong_escaped_hash_is_a_name
+#print axioms StrataLinks.Examples.wrong_every_byte_is_text
 #print axioms StrataLinks.Examples.wrong_exact_breaks_carried
 #print axioms StrataLinks.Examples.wrong_exact_match_is_not_preferred
 #print axioms StrataLinks.Examples.wrong_excuses_any_copy_breaks_undo_reports_broken_notes
@@ -801,6 +810,7 @@ import StrataLinks
 #print axioms StrataLinks.Examples.wrong_inside_only_breaks_written_target_names_location
 #print axioms StrataLinks.Examples.wrong_last_link_at_the_end_does_not_fit
 #print axioms StrataLinks.Examples.wrong_last_move_counts
+#print axioms StrataLinks.Examples.wrong_lead_byte_breaks_rewritten_text_is_utf8
 #print axioms StrataLinks.Examples.wrong_least_key_breaks_best_match
 #print axioms StrataLinks.Examples.wrong_leaves_dangling_breaks_dangling_captured_only_by_arrival
 #print axioms StrataLinks.Examples.wrong_leaves_dangling_breaks_moved_note_keeps_vacant_location
@@ -844,6 +854,7 @@ import StrataLinks
 #print axioms StrataLinks.Examples.wrong_online_only_as_changed_breaks_no_link_silently_broken
 #print axioms StrataLinks.Examples.wrong_online_only_as_changed_breaks_outcome_is_justified
 #print axioms StrataLinks.Examples.wrong_online_only_as_changed_breaks_undo_inverts_only_own_edits
+#print axioms StrataLinks.Examples.wrong_only_ascii_is_text
 #print axioms StrataLinks.Examples.wrong_only_renamed_folders_are_known
 #print axioms StrataLinks.Examples.wrong_only_the_first_link_changes
 #print axioms StrataLinks.Examples.wrong_only_the_first_links
@@ -851,6 +862,7 @@ import StrataLinks
 #print axioms StrataLinks.Examples.wrong_opening_bracket_is_not_counted
 #print axioms StrataLinks.Examples.wrong_over_existing_breaks_undo_never_overwrites
 #print axioms StrataLinks.Examples.wrong_over_hidden_breaks_undo_never_overwrites
+#print axioms StrataLinks.Examples.wrong_overlong_forms_are_text
 #print axioms StrataLinks.Examples.wrong_own_edits_only_breaks_no_link_silently_broken_by_undo
 #print axioms StrataLinks.Examples.wrong_own_edits_only_breaks_undo_reports_broken_notes
 #print axioms StrataLinks.Examples.wrong_parser_order_breaks_only_destinations_change
@@ -884,6 +896,7 @@ import StrataLinks
 #print axioms StrataLinks.Examples.wrong_silent_breaks_undo_inverts_only_own_edits
 #print axioms StrataLinks.Examples.wrong_silent_skip_breaks_whole_vault_after_rename
 #print axioms StrataLinks.Examples.wrong_skipped_note_has_its_old_name
+#print axioms StrataLinks.Examples.wrong_skips_dead_links_breaks_outcome_is_justified
 #print axioms StrataLinks.Examples.wrong_slash_is_a_backslash
 #print axioms StrataLinks.Examples.wrong_small_hex_digits
 #print axioms StrataLinks.Examples.wrong_space_is_in_a_scheme
@@ -895,6 +908,7 @@ import StrataLinks
 #print axioms StrataLinks.Examples.wrong_subfolders_are_flattened
 #print axioms StrataLinks.Examples.wrong_subfolders_are_not_listed
 #print axioms StrataLinks.Examples.wrong_subfolders_stay_behind
+#print axioms StrataLinks.Examples.wrong_surrogates_are_text
 #print axioms StrataLinks.Examples.wrong_takes_the_last_path
 #print axioms StrataLinks.Examples.wrong_target_in_the_next_line
 #print axioms StrataLinks.Examples.wrong_text_prefix_breaks_folder_rename
@@ -909,6 +923,7 @@ import StrataLinks
 #print axioms StrataLinks.Examples.wrong_unescaped_breaks_escapes_are_transparent
 #print axioms StrataLinks.Examples.wrong_unguarded_breaks_written_target_names_location
 #print axioms StrataLinks.Examples.wrong_unread_notes_are_recorded
+#print axioms StrataLinks.Examples.wrong_values_beyond_unicode_are_text
 #print axioms StrataLinks.Examples.wrong_vault_is_the_folder_above
 #print axioms StrataLinks.Examples.wrong_web_address_is_not_guarded
 #print axioms StrataLinks.Examples.wrong_web_addresses_breaks_non_files
@@ -937,6 +952,7 @@ import StrataLinks
 #print axioms StrataLinks.IsADigit.only
 #print axioms StrataLinks.IsAnAsciiLetter.only
 #print axioms StrataLinks.IsAsciiPunctuation.only
+#print axioms StrataLinks.IsEncodedText.only
 #print axioms StrataLinks.IsInTheUndoRecord.only
 #print axioms StrataLinks.IsStrictlyInside.only
 #print axioms StrataLinks.IsTheCharacter.only
@@ -1022,6 +1038,8 @@ import StrataLinks
 #print axioms StrataLinks.any_spelling_names_the_file
 #print axioms StrataLinks.applies_moves_as_a_set
 #print axioms StrataLinks.asPath_guards_web_addresses
+#print axioms StrataLinks.ascii_char
+#print axioms StrataLinks.ascii_first
 #print axioms StrataLinks.backlinks_are_links_between_notes
 #print axioms StrataLinks.backlinks_between_notes
 #print axioms StrataLinks.backslash_is_a_backslash
@@ -1052,8 +1070,11 @@ import StrataLinks
 #print axioms StrataLinks.carry_of_not_under
 #print axioms StrataLinks.carry_ok
 #print axioms StrataLinks.change_ext
+#print axioms StrataLinks.charLength_char
+#print axioms StrataLinks.charLength_other
 #print axioms StrataLinks.charOf_inj
 #print axioms StrataLinks.charOf_toNat
+#print axioms StrataLinks.char_cons
 #print axioms StrataLinks.climb_plain
 #print axioms StrataLinks.closeFragment_closes_angle_brackets
 #print axioms StrataLinks.close_angle
@@ -1093,6 +1114,10 @@ import StrataLinks
 #print axioms StrataLinks.edited_link_is_canonical
 #print axioms StrataLinks.edited_only_when_needed
 #print axioms StrataLinks.edited_when_needed
+#print axioms StrataLinks.encodeFrom_inside
+#print axioms StrataLinks.encodeFrom_plain
+#print axioms StrataLinks.encodeName_byte
+#print axioms StrataLinks.encodeName_char
 #print axioms StrataLinks.encodeName_encodes_what_must_be
 #print axioms StrataLinks.encodeName_ne_nil
 #print axioms StrataLinks.encodeName_plain
@@ -1109,6 +1134,7 @@ import StrataLinks
 #print axioms StrataLinks.find_first
 #print axioms StrataLinks.find_of_nodup
 #print axioms StrataLinks.find_perm
+#print axioms StrataLinks.first_of_char
 #print axioms StrataLinks.folderMoves_moves_every_file_inside
 #print axioms StrataLinks.folderMoves_olds
 #print axioms StrataLinks.folder_moves_files
@@ -1159,6 +1185,22 @@ import StrataLinks
 #print axioms StrataLinks.isDigit_is_a_digit
 #print axioms StrataLinks.isPunct_is_ascii_punctuation
 #print axioms StrataLinks.isSchemeByte_may_stand_in_a_scheme
+#print axioms StrataLinks.isUtf8_after
+#print axioms StrataLinks.isUtf8_after_char
+#print axioms StrataLinks.isUtf8_append
+#print axioms StrataLinks.isUtf8_ascii
+#print axioms StrataLinks.isUtf8_char
+#print axioms StrataLinks.isUtf8_closeFragment
+#print axioms StrataLinks.isUtf8_encodeName
+#print axioms StrataLinks.isUtf8_fragment
+#print axioms StrataLinks.isUtf8_iff
+#print axioms StrataLinks.isUtf8_is_encoded_text
+#print axioms StrataLinks.isUtf8_join
+#print axioms StrataLinks.isUtf8_rebuild
+#print axioms StrataLinks.isUtf8_render
+#print axioms StrataLinks.isUtf8_rewriteDest
+#print axioms StrataLinks.isUtf8_split
+#print axioms StrataLinks.isUtf8_writeTarget
 #print axioms StrataLinks.joinSegments_climb
 #print axioms StrataLinks.joinSegments_puts_slashes_between
 #print axioms StrataLinks.keeps_fragment
@@ -1183,6 +1225,7 @@ import StrataLinks
 #print axioms StrataLinks.linksSurvive_iff
 #print axioms StrataLinks.linksSurvive_reads_the_new_links_back
 #print axioms StrataLinks.links_read_back
+#print axioms StrataLinks.literal_byte
 #print axioms StrataLinks.literal_cons
 #print axioms StrataLinks.literal_no_hash
 #print axioms StrataLinks.literal_no_slash
@@ -1230,6 +1273,7 @@ import StrataLinks
 #print axioms StrataLinks.nameLe_trans
 #print axioms StrataLinks.nameOk_iff
 #print axioms StrataLinks.name_cases
+#print axioms StrataLinks.name_induction
 #print axioms StrataLinks.namesFile_dot
 #print axioms StrataLinks.namesFile_eq_false
 #print axioms StrataLinks.namesFile_names_a_file
@@ -1241,6 +1285,7 @@ import StrataLinks
 #print axioms StrataLinks.narrower_set_agrees
 #print axioms StrataLinks.needsEdit_has_a_link_to_change
 #print axioms StrataLinks.needsEdit_iff
+#print axioms StrataLinks.needsEncoding_ascii
 #print axioms StrataLinks.needsEncoding_must_be_encoded
 #print axioms StrataLinks.never_escapes_vault
 #print axioms StrataLinks.never_leaves_vault
@@ -1298,6 +1343,7 @@ import StrataLinks
 #print axioms StrataLinks.pathPart_unescape_fragment
 #print axioms StrataLinks.percentDecode_cons
 #print axioms StrataLinks.percentDecode_decodes_hex_pairs_once
+#print axioms StrataLinks.percentDecode_encodeFrom
 #print axioms StrataLinks.percentDecode_encodeName
 #print axioms StrataLinks.percentDecode_eq_nil
 #print axioms StrataLinks.percentDecode_hex
@@ -1383,6 +1429,7 @@ import StrataLinks
 #print axioms StrataLinks.rewriteVault_rewrites_the_vault
 #print axioms StrataLinks.rewrite_canonical
 #print axioms StrataLinks.rewrite_cases
+#print axioms StrataLinks.rewrite_nothing
 #print axioms StrataLinks.rewrite_of_aim
 #print axioms StrataLinks.rewrite_of_no_aim
 #print axioms StrataLinks.rewrite_returns
@@ -1390,6 +1437,7 @@ import StrataLinks
 #print axioms StrataLinks.rewritten_destination_reads_back
 #print axioms StrataLinks.rewritten_links_read_back
 #print axioms StrataLinks.rewritten_reads_back
+#print axioms StrataLinks.rewritten_text_is_utf8
 #print axioms StrataLinks.round_trip_path
 #print axioms StrataLinks.same_answer
 #print axioms StrataLinks.same_option
@@ -1447,8 +1495,10 @@ import StrataLinks
 #print axioms StrataLinks.startsWithHexPair_append
 #print axioms StrataLinks.startsWithWww_iff
 #print axioms StrataLinks.startsWithWww_in_any_case
+#print axioms StrataLinks.starts_char
 #print axioms StrataLinks.still_aims
 #print axioms StrataLinks.strays_lists_every_lost_link
+#print axioms StrataLinks.text_stays_utf8
 #print axioms StrataLinks.unaffected_kept
 #print axioms StrataLinks.unaffected_untouched
 #print axioms StrataLinks.under_append

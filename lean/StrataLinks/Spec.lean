@@ -360,6 +360,13 @@ def RewrittenLinksReadBack (pl : Planner) : Prop :=
     (linksOf scan text).map (destAt text) =
       (linksOf scan n.text).map (fun s => rewriteDest v c n.path (destAt n.text s))
 
+def isUtf8 (text : Bytes) : Bool := text.toByteArray.validateUTF8
+
+def RewrittenTextIsUtf8 (pl : Planner) : Prop :=
+  ∀ (scan : Scan) (v : Volume) (c : Change) (n : Note) (text : Bytes), isUtf8 n.text = true →
+    (∀ s ∈ linksOf scan n.text, isUtf8 (destAt n.text s).raw = true) →
+    pl scan v c n = .rewritten text → isUtf8 text = true
+
 def EveryLinkSettled (scan : Scan) (v : Volume) (c : Change) (n : Note) : Prop :=
   ∀ s ∈ linksOf scan n.text, rewriteDest v c n.path (destAt n.text s) = destAt n.text s
 

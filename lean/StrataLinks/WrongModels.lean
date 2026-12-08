@@ -85,6 +85,57 @@ def rawRelative : Path → Path → List Bytes
     else List.replicate (ds.length + 1) [dot, dot] ++ n :: m :: ns
   | ds, ns => List.replicate ds.length [dot, dot] ++ ns
 
+def leadLength (x : UInt8) : Nat :=
+  if x < 128 then 1 else if x < 192 then 0 else if x < 224 then 2 else if x < 240 then 3
+  else if x < 248 then 4 else 0
+
+def countsFrom : Nat → Bytes → Bool
+  | k, [] => k == 0
+  | 0, x :: rest => leadLength x != 0 && countsFrom (leadLength x - 1) rest
+  | k + 1, x :: rest => 128 ≤ x && x < 192 && countsFrom k rest
+
+def countsBytes (text : Bytes) : Bool := countsFrom 0 text
+
+def encodeEachByte (n : Name) : Bytes :=
+  n.flatMap (fun x => if needsEncoding x then [percent, hexDigit (x / 16), hexDigit (x % 16)] else [x])
+
+def encodeNonAscii (n : Name) : Bytes :=
+  n.flatMap (fun x =>
+    if needsEncoding x || 128 ≤ x then [percent, hexDigit (x / 16), hexDigit (x % 16)] else [x])
+
+def encodeByLeadByteFrom (inside : Nat) : Name → Bytes
+  | [] => []
+  | x :: rest =>
+    let length := if inside == 0 then leadLength x else inside
+    (if length == 0 || needsEncoding x then [percent, hexDigit (x / 16), hexDigit (x % 16)] else [x]) ++
+      encodeByLeadByteFrom (length - 1) rest
+
+def encodeByLeadByte (n : Name) : Bytes := encodeByLeadByteFrom 0 n
+
+def writeWith (encode : Name → Bytes) : Writer := fun src l =>
+  asPath (joinSegments ((if l.above == 0 then rawRelative src.dropLast l.path
+    else List.replicate (src.dropLast.length + l.above) [dot, dot] ++ l.path).map encode))
+
+theorem default_encoder_is_write : writeWith encodeName = writeTarget := by
+  have dots : encodeName [dot, dot] = [dot, dot] := by decide +kernel
+  have same : ∀ ds ns, (rawRelative ds ns).map encodeName = relative ds ns := by
+    intro ds
+    induction ds with
+    | nil => intro ns; cases ns <;> simp [rawRelative, relative]
+    | cons d ds ih =>
+      rintro (_ | ⟨n, _ | ⟨m, ns⟩⟩)
+      · simp [rawRelative, relative, dots]
+      · simp [rawRelative, relative, dots]
+      · simp only [rawRelative, relative]
+        split
+        · exact ih (m :: ns)
+        · simp [dots]
+  funext src l
+  simp only [writeWith, writeTarget]
+  split
+  · rw [same]
+  · simp [dots]
+
 def writeUnencoded : Writer := fun src l => joinSegments (rawRelative src.dropLast l.path)
 
 def writeUnguarded : Writer := fun src l => joinSegments (relative src.dropLast l.path)
@@ -211,6 +262,9 @@ def dropsFragment : Variant := { write := fun src l _ => ⟨true, writeTarget sr
 def copiesFragment : Variant :=
   { write := fun src l d => ⟨true, writeTarget src l ++ (splitFragment d.raw).2⟩ }
 
+def encodesWith (encode : Name → Bytes) : Variant :=
+  { write := fun src l d => ⟨true, writeWith encode src l ++ closeFragment (splitFragment d.raw).2⟩ }
+
 def leavesDangling : Variant := { onVacant := fun _ _ _ _ d => some d }
 
 def carriesForEveryNote : Variant :=
@@ -243,6 +297,11 @@ def replaceAt (text : Bytes) (s : LinkSpan) (d : Dest) : Bytes :=
 
 def planStaleOffsets : Planner := fun scan v c n =>
   .rewritten ((newDests scan v c n).foldl (fun text e => replaceAt text e.1 e.2) n.text)
+
+def planSkipsDeadLinks : Planner := fun scan v c n =>
+  match planWith (encodesWith encodeEachByte) {} scan v c n with
+  | .rewritten text => if isUtf8 text then .rewritten text else .skipped .linksWouldChange
+  | o => o
 
 def planTimid : Planner := fun scan v c n =>
   match plan scan v c n with
@@ -590,6 +649,20 @@ theorem wrong_through_root_breaks_written_target_is_shortest :
   revert this
   decide +kernel
 
+theorem wrong_decoded_bytes_breaks_written_target_is_shortest :
+    ¬ WrittenTargetIsShortest (writeWith encodeEachByte) := by
+  intro h
+  have := h.1 [] [] [[233]] (b "a.md") (by decide +kernel) (.inr (by decide +kernel))
+  revert this
+  decide +kernel
+
+theorem wrong_encoded_accents_breaks_written_target_is_shortest :
+    ¬ WrittenTargetIsShortest (writeWith encodeNonAscii) := by
+  intro h
+  have := h.1 [] [] (path "é.md") (b "a.md") (by decide +kernel) (.inr (by decide +kernel))
+  revert this
+  decide +kernel
+
 theorem wrong_unencoded_breaks_written_target_resolves : ¬ WrittenTargetResolves writeUnencoded := by
   intro h
   have := h insensitive (files ["C# notes.md"]) (path "a.md") (path "C# notes.md") []
@@ -869,6 +942,28 @@ theorem wrong_no_rescan_breaks_rewritten_links_read_back :
     (by decide +kernel)
   revert this
   decide +kernel
+
+theorem wrong_decoded_bytes_breaks_rewritten_text_is_utf8 :
+    ¬ RewrittenTextIsUtf8 (planWith (encodesWith encodeEachByte) {}) := by
+  intro h
+  have := h scan insensitive movesN (note "d/n.md" "[p](<caf%E9.pdf>)")
+    (b "[p](<../d/caf" ++ 233 :: b ".pdf>)") (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_lead_byte_breaks_rewritten_text_is_utf8 :
+    ¬ RewrittenTextIsUtf8 (planWith (encodesWith encodeByLeadByte) {}) := by
+  intro h
+  have := h scan insensitive movesN (note "d/n.md" "[p](<a%C3>)")
+    (b "[p](<../d/a" ++ 195 :: b ">)") (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_skips_dead_links_breaks_outcome_is_justified : ¬ OutcomeIsJustified planSkipsDeadLinks := by
+  intro h
+  exact absurd (((h scan insensitive movesN notText).2.2.1).1 (by decide +kernel)).2.2.2.2
+    (by decide +kernel)
 
 theorem basic_unsettled (n : Note) (h : needsEdit scan insensitive basic n = true) :
     ¬ EveryLinkSettled scan insensitive basic n := by

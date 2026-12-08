@@ -1,4 +1,4 @@
-import StrataLinks.Witnesses
+import StrataLinks.WrongModels
 import StrataLinks.NoteFacts
 
 namespace StrataLinks.Examples
@@ -114,10 +114,34 @@ theorem wrong_decodes_twice :
     ¬ DecodesHexPairsOnce (fun t => percentDecode (percentDecode t)) := fun h =>
   absurd (agree_at (fun f => f (b "%2541")) h.only) (by decide +kernel)
 
+theorem wrong_every_byte_is_text : ¬ IsEncodedText (fun _ => true) := fun h =>
+  absurd (agree_at (fun f => f [233]) h.only) (by decide +kernel)
+
+theorem wrong_only_ascii_is_text : ¬ IsEncodedText (fun text => text.all (· < 128)) := fun h =>
+  absurd (agree_at (fun f => f (b "é")) h.only) (by decide +kernel)
+
+theorem wrong_overlong_forms_are_text : ¬ IsEncodedText countsBytes := fun h =>
+  absurd (agree_at (fun f => f [192, 175]) h.only) (by decide +kernel)
+
+theorem wrong_surrogates_are_text : ¬ IsEncodedText countsBytes := fun h =>
+  absurd (agree_at (fun f => f [237, 160, 128]) h.only) (by decide +kernel)
+
+theorem wrong_values_beyond_unicode_are_text : ¬ IsEncodedText countsBytes := fun h =>
+  absurd (agree_at (fun f => f [244, 144, 128, 128]) h.only) (by decide +kernel)
+
 theorem wrong_second_digit_repeats :
     ¬ EncodesWhatMustBeEncoded (fun n => n.flatMap (fun x => if needsEncoding x then [percent, hexDigit
       (x / 16), hexDigit (x / 16)] else [x])) := fun h =>
   absurd (agree_at (fun f => f (b "#")) h.only) (by decide +kernel)
+
+theorem wrong_bytes_that_are_not_text_stay : ¬ EncodesWhatMustBeEncoded encodeEachByte := fun h =>
+  absurd (agree_at (fun f => f [99, 97, 102, 233]) h.only) (by decide +kernel)
+
+theorem wrong_accents_are_encoded : ¬ EncodesWhatMustBeEncoded encodeNonAscii := fun h =>
+  absurd (agree_at (fun f => f (b "é")) h.only) (by decide +kernel)
+
+theorem wrong_cut_characters_stay : ¬ EncodesWhatMustBeEncoded encodeByLeadByte := fun h =>
+  absurd (agree_at (fun f => f [97, 195]) h.only) (by decide +kernel)
 
 theorem wrong_open_bracket_in_a_fragment :
     ¬ ClosesAngleBracketsInTheFragment (fun t => if t = b "#<a" then t else closeFragment t) := fun h =>

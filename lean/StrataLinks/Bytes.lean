@@ -453,18 +453,21 @@ theorem hexValue_lower (b : UInt8) :
 theorem split_byte (b : UInt8) : b / 16 * 16 + b % 16 = b :=
   forall_byte (P := fun b => b / 16 * 16 + b % 16 = b) (by decide +kernel) b
 
-theorem percentDecode_encodeName (n : Name) : percentDecode (encodeName n) = n := by
-  induction n with
+theorem percentDecode_encodeFrom (k : Nat) (n : Name) : percentDecode (encodeFrom k n) = n := by
+  induction n generalizing k with
   | nil => rfl
   | cons b n ih =>
-    unfold encodeName at ih ⊢
-    rw [List.flatMap_cons]
-    by_cases h : needsEncoding b = true
-    · simp only [h, ite_true, List.cons_append, List.nil_append]
+    simp only [encodeFrom]
+    generalize (if k == 0 then charLength (b :: n) else k) = length
+    split
+    · simp only [List.cons_append, List.nil_append]
       rw [percentDecode_hex (hexValue_upper b).1 (hexValue_upper b).2, ih, split_byte]
-    · have hb : b ≠ percent := fun e => h (e ▸ by decide)
-      simp only [h, Bool.false_eq_true, ite_false, List.cons_append, List.nil_append]
-      rw [percentDecode_cons hb, ih]
+    · rename_i h
+      have hb : b ≠ percent := fun e => h (by rw [e]; simp [needsEncoding])
+      rw [List.singleton_append, percentDecode_cons hb, ih]
+
+theorem percentDecode_encodeName (n : Name) : percentDecode (encodeName n) = n :=
+  percentDecode_encodeFrom 0 n
 
 theorem percentDecode_slash {f : UInt8} (hf : f = 70 ∨ f = 102) (p r : Bytes) :
     slash ∈ percentDecode (p ++ percent :: 50 :: f :: r) := by

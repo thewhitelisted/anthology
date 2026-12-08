@@ -133,8 +133,17 @@ def needsEncoding (b : UInt8) : Bool :=
 
 def hexDigit (n : UInt8) : UInt8 := if n < 10 then 48 + n else 55 + n
 
-def encodeName (n : Name) : Bytes :=
-  n.flatMap (fun b => if needsEncoding b then [percent, hexDigit (b / 16), hexDigit (b % 16)] else [b])
+def charLength (text : Bytes) : Nat :=
+  ((text.toByteArray.utf8DecodeChar? 0).map Char.utf8Size).getD 0
+
+def encodeFrom (inside : Nat) : Name → Bytes
+  | [] => []
+  | b :: rest =>
+    let length := if inside == 0 then charLength (b :: rest) else inside
+    (if length == 0 || needsEncoding b then [percent, hexDigit (b / 16), hexDigit (b % 16)] else [b]) ++
+      encodeFrom (length - 1) rest
+
+def encodeName (n : Name) : Bytes := encodeFrom 0 n
 
 def joinSegments : List Bytes → Bytes
   | [] => []
