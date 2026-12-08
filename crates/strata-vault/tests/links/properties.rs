@@ -1,10 +1,12 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use proptest::prelude::*;
 use strata_vault::links::{
-    Change, Dest, FilePath, FileSet, IndexState, Move, Note, Outcome, Volume, backlinks, link_key,
-    link_spans, locate, plan, rewrite_dest, rewrite_vault, target_for, undo_moves, undo_texts,
+    AffectedNotes, Change, Dest, FilePath, FileSet, IndexState, Move, Note, Outcome, Renamed,
+    Volume, backlinks, link_key, link_spans, locate, notes_affected_by_rename,
+    notes_affected_by_undo, plan, rewrite_dest, rewrite_vault, target_for, undo_moves, undo_texts,
 };
 use strata_vault::registry::overlap::path_key;
 use strata_vault::registry::system::{SystemVolume, Volume as _};
@@ -14,7 +16,7 @@ use super::cases::{
 };
 use super::fixed_seed;
 use super::session::{
-    INSENSITIVE, SENSITIVE, Session, Undo, UndoneVault, World, file, files, mv, note,
+    INSENSITIVE, SENSITIVE, Session, Undo, UndoneVault, World, file, files, mv, note, on_disk,
     renamed_notes, undo,
 };
 
@@ -109,11 +111,33 @@ fn links_of(note: &Note) -> Vec<Dest> {
         .collect()
 }
 
-fn is_concerned(note: &Note, volume: Volume, disturbed: &HashSet<String>) -> bool {
-    links_of(note)
+fn chosen(affected: &AffectedNotes, volume: Volume, notes: &[Note]) -> Vec<Note> {
+    let stored_keys = |note: &Note| -> Vec<String> {
+        if note.index != IndexState::Current {
+            return Vec::new();
+        }
+        links_of(note)
+            .iter()
+            .filter_map(|dest| link_key(volume, &note.path, &dest.raw))
+            .collect()
+    };
+    notes
         .iter()
-        .filter_map(|dest| link_key(volume, &note.path, &dest.raw))
-        .any(|key| disturbed.contains(&key))
+        .filter(|note| affected.include(&note.path, note.index, stored_keys(note)))
+        .cloned()
+        .collect()
+}
+
+fn vary(rng: &mut Rng, visible: &mut Vec<FilePath>, known: &[FilePath]) {
+    visible.retain(|_| !rng.chance(12));
+    for _ in 0..rng.below(4) {
+        visible.push(match rng.below(3) {
+            0 => random_path(rng),
+            1 => file(&rng.pick(known).as_str().to_uppercase()),
+            _ => rng.pick(known).clone(),
+        });
+    }
+    shuffle(rng, visible);
 }
 
 struct Clean {
@@ -426,51 +450,48 @@ proptest! {
     }
 
     #[test]
-    fn only_notes_with_disturbed_links_need_a_look(seed in 1..u64::MAX) {
+    fn the_chosen_notes_give_the_result_of_all_notes(seed in 1..u64::MAX) {
         let rng = &mut Rng(seed);
-        let (present, world) = random_world(rng);
+        let (present, mut world) = random_world(rng);
+        let arrivals: BTreeSet<&FilePath> = world.moves.iter().map(|m| &m.new).collect();
+        prop_assume!(arrivals.len() == world.moves.len());
+        let known: Vec<FilePath> = present.iter().chain(&world.after).cloned().collect();
+        vary(rng, &mut world.before, &known);
+        vary(rng, &mut world.after, &known);
         let change = world.change();
         let notes = random_notes(rng, &present, &world);
-        let disturbed = change.disturbed_keys(change.before(), change.after());
-        let some: Vec<Note> = notes
-            .iter()
-            .filter(|note| {
-                change.new_path(&note.path) != note.path
-                    || is_concerned(note, world.volume, &disturbed)
-            })
-            .cloned()
-            .collect();
         let renamed = rewrite_vault(&link_spans, &change, &notes);
+        let some = chosen(&notes_affected_by_rename(&change), world.volume, &notes);
         prop_assert_eq!(&rewrite_vault(&link_spans, &change, &some), &renamed);
 
         let mut later = renamed_notes(&change, &renamed, &notes);
-        let known: Vec<FilePath> = later.iter().map(|note| note.path.clone()).collect();
         for note in &mut later {
             if rng.chance(20) {
-                note.text = random_text(rng, &note.path, &present);
+                note.text = random_text(rng, &note.path, &known);
+                note.index = *rng.pick(&[IndexState::Outdated, IndexState::Current]);
+            }
+            note.online_only ^= rng.chance(10);
+        }
+        later.retain(|_| !rng.chance(10));
+        for path in (0..rng.below(3)).map(|_| random_path(rng)).collect::<Vec<_>>() {
+            if !later.iter().any(|note| note.path == path) {
+                later.push(note(path.as_str(), &random_text(rng, &path, &known)));
             }
         }
-        let mut visible = known;
-        visible.extend((0..rng.below(3)).map(|_| random_path(rng)));
-        let seen = FileSet::new(world.volume, visible.iter().cloned());
-        let seen_next = if rng.chance(50) {
-            FileSet::new(world.volume, world.before.iter().cloned())
-        } else {
-            FileSet::new(world.volume, visible.iter().map(|path| change.undo_path(path)))
+        let files: Vec<FilePath> = later.iter().map(|note| note.path.clone()).collect();
+        let Some(back) = undo_moves(&change, &on_disk(&files)) else {
+            return Ok(());
         };
-        let disturbed = change.disturbed_keys(&seen, &seen_next);
-        let some: Vec<Note> = later
-            .iter()
-            .filter(|note| {
-                change.undo_path(&note.path) != note.path
-                    || renamed.edits.iter().any(|edit| edit.new == note.path)
-                    || is_concerned(note, world.volume, &disturbed)
-            })
-            .cloned()
-            .collect();
-        let undone = |notes: &[Note]| {
-            undo_texts(&link_spans, &change, &renamed, &seen, &seen_next, notes)
-        };
+        let mut visible = files.clone();
+        let mut visible_next = files.iter().map(|path| change.undo_path(path)).collect();
+        vary(rng, &mut visible, &known);
+        vary(rng, &mut visible_next, &known);
+        let seen = FileSet::new(world.volume, visible);
+        let next = FileSet::new(world.volume, visible_next);
+        let affected = notes_affected_by_undo(&back, &renamed, &seen, &next);
+        let some = chosen(&affected, world.volume, &later);
+        let undone =
+            |notes: &[Note]| undo_texts(&link_spans, &back, &renamed, &seen, &next, notes);
         prop_assert_eq!(undone(&some), undone(&later));
     }
 
@@ -479,9 +500,9 @@ proptest! {
         let rng = &mut Rng(seed);
         let (present, world) = random_world(rng);
         let change = world.change();
-        let mut on_disk = on_disk_after(&change, &present);
+        let mut present_now = on_disk_after(&change, &present);
         for _ in 0..rng.below(4) {
-            on_disk.push(if rng.chance(50) {
+            present_now.push(if rng.chance(50) {
                 file(&rng.pick(&present).as_str().to_uppercase())
             } else {
                 random_path(rng)
@@ -491,8 +512,8 @@ proptest! {
             let undone = change.undo_path(path);
             world.before.contains(&undone) && change.follow(&undone).as_ref() == Some(path)
         };
-        let taken = on_disk.iter().any(|p| {
-            on_disk.iter().any(|q| {
+        let taken = present_now.iter().any(|p| {
+            present_now.iter().any(|q| {
                 let (up, uq) = (change.undo_path(p), change.undo_path(q));
                 p != q
                     && (up != *p || uq != *q)
@@ -500,7 +521,7 @@ proptest! {
                     && under(world.volume, &up, &uq)
             })
         });
-        prop_assert_eq!(undo_moves(&change, &on_disk).is_none(), taken);
+        prop_assert_eq!(undo_moves(&change, &on_disk(&present_now)).is_none(), taken);
     }
 
     #[test]
@@ -581,4 +602,26 @@ fn an_edited_destination_is_canonical_and_reads_back() {
 fn a_change_across_volumes_is_refused() {
     let set = |volume| Arc::new(FileSet::new(volume, files(&["a.md"])));
     Change::new(set(INSENSITIVE), set(SENSITIVE), &[], &[]);
+}
+
+#[test]
+fn undo_refuses_visible_files_of_another_volume() {
+    let world = World::renames(INSENSITIVE, &files(&["a.md"]), Vec::new(), Vec::new());
+    let change = world.change();
+    let back = undo_moves(&change, &on_disk(&world.after)).expect("nothing is in the way");
+    let renamed = Renamed::default();
+    let set = |volume| FileSet::new(volume, files(&["a.md"]));
+    let refused = |seen: Volume, next: Volume| {
+        let (seen, next) = (set(seen), set(next));
+        let choosing = catch_unwind(AssertUnwindSafe(|| {
+            notes_affected_by_undo(&back, &renamed, &seen, &next)
+        }));
+        let undoing = catch_unwind(AssertUnwindSafe(|| {
+            undo_texts(&link_spans, &back, &renamed, &seen, &next, &[])
+        }));
+        (choosing.is_err(), undoing.is_err())
+    };
+    assert_eq!(refused(INSENSITIVE, INSENSITIVE), (false, false));
+    assert_eq!(refused(SENSITIVE, INSENSITIVE), (true, true));
+    assert_eq!(refused(INSENSITIVE, SENSITIVE), (true, true));
 }

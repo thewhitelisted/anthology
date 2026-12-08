@@ -41,6 +41,7 @@ pub fn folder_moves<'a>(
 struct Folders {
     renamed: HashMap<FilePath, FilePath>,
     known: FileSet,
+    levels: usize,
 }
 
 impl Folders {
@@ -56,18 +57,20 @@ impl Folders {
                 }
             }
         }
+        let levels = |folder: &FilePath| folder.folders().count() + 1;
         Folders {
+            levels: renamed.keys().map(levels).max().unwrap_or(0),
             renamed,
             known: FileSet::new(files.volume(), known.into_iter().map(FilePath)),
         }
     }
 
     fn deepest(&self, path: &[u8]) -> Option<(usize, &FilePath)> {
-        if self.renamed.is_empty() {
-            return None;
-        }
-        let ends = (0..=path.len()).filter(|&at| at == path.len() || path[at] == b'/');
-        ends.rev().find_map(|end| {
+        let ends: Vec<usize> = (0..=path.len())
+            .filter(|&at| at == path.len() || path[at] == b'/')
+            .take(self.levels)
+            .collect();
+        ends.into_iter().rev().find_map(|end| {
             let folder = self.known.pick(str::from_utf8(&path[..end]).ok()?)?;
             Some((end, self.renamed.get(&folder)?))
         })
@@ -174,14 +177,25 @@ impl Change {
         self.before.contains(undone) && self.follow(undone).as_ref() == Some(file)
     }
 
-    pub fn disturbed_keys(&self, seen: &FileSet, seen_next: &FileSet) -> HashSet<String> {
+    pub(super) fn moved_files(&self) -> impl Iterator<Item = &FilePath> {
+        self.moves.keys()
+    }
+
+    pub(super) fn check_volume(&self, files: &FileSet) {
+        assert_eq!(
+            files.volume(),
+            self.volume(),
+            "the visible files are on the volume of the rename"
+        );
+    }
+
+    pub(super) fn disturbed_keys(&self, seen: &FileSet, seen_next: &FileSet) -> HashSet<String> {
+        self.check_volume(seen);
+        self.check_volume(seen_next);
         seen.iter()
             .chain(seen_next.iter())
             .filter(|file| {
-                !(seen.contains(file)
-                    && seen_next.contains(file)
-                    && self.is_settled(file)
-                    && self.undo_path(file) == *file)
+                !(seen.contains(file) && seen_next.contains(file) && self.is_settled(file))
             })
             .map(|file| self.volume().key(file.as_str()))
             .collect()

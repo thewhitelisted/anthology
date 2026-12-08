@@ -1,11 +1,14 @@
 use strata_vault::links::{
-    Change, Dest, Edit, FilePath, FileSet, IndexState, LinkSpan, Note, Outcome, Renamed, Skip,
-    Stray, Volume, backlinks, folder_moves, link_spans, locate, plan, rewrite_dest, rewrite_vault,
-    target_for, target_naming,
+    Change, Dest, Edit, FilePath, FileSet, FilesOnDisk, IndexState, LinkSpan, Note, Outcome,
+    Renamed, Skip, Stray, Volume, backlinks, folder_moves, link_key, link_spans, locate,
+    notes_affected_by_rename, notes_affected_by_undo, plan, rewrite_dest, rewrite_vault,
+    target_for, target_naming, undo_moves, undo_texts,
 };
+use strata_vault::watcher::Kind;
 
 use super::session::{
-    INSENSITIVE, SENSITIVE, Undo, UndoneVault, World, file, files, mv, note, renamed_notes, undo,
+    INSENSITIVE, SENSITIVE, Undo, UndoneVault, World, file, files, mv, note, on_disk,
+    renamed_notes, undo,
 };
 
 fn edited(path: &str, text: &str) -> Note {
@@ -428,10 +431,28 @@ fn a_new_file_at_the_old_path_does_not_take_over_the_links() {
         rewritten(&world, "n.md", "[a](<a.md>) [a](a.md)"),
         "[a](<b.md>) [a](<b.md>)"
     );
+    let affected = notes_affected_by_rename(&change);
     assert_eq!(
-        change.disturbed_keys(change.before(), change.after()),
+        *affected.link_keys(),
         ["a.md", "b.md"].map(str::to_owned).into()
     );
+    let include = |path, index, keys: &[&str]| affected.include(&file(path), index, keys);
+    assert!(include("n.md", IndexState::Current, &["x.md", "a.md"]));
+    assert!(include("a.md", IndexState::Current, &[]));
+    assert!(include("m.md", IndexState::Outdated, &[]));
+    assert!(!include("m.md", IndexState::Current, &["x.md"]));
+    assert!(!include("m.md", IndexState::NotIndexed, &[]));
+}
+
+#[test]
+fn a_respelled_folder_leaves_a_working_place_alone() {
+    let text = "[x](<../p/x.md>)";
+    let world = |volume| World::folder(volume, &files(&["p/a.md"]), "p", "P");
+    assert_eq!(
+        planned(&world(INSENSITIVE), &note("p/a.md", text)),
+        Outcome::Unchanged
+    );
+    assert_eq!(rewritten(&world(SENSITIVE), "p/a.md", text), "[x](<x.md>)");
 }
 
 #[test]
@@ -934,6 +955,92 @@ fn undo_leaves_files_that_were_always_in_the_new_folder() {
         undo_after(&world, &[], &["q/a.md", "q/b.md", "q/new.md"], None),
         undone(&["p/a.md", "q/b.md", "p/new.md"], Vec::new(), &[], &[])
     );
+}
+
+#[test]
+fn undo_tells_apart_folders_that_fold_alike() {
+    let mut world = folder(&["p/a.md"], "p", "q");
+    world.after.push(file("Q/b.md"));
+    let change = world.change();
+    assert_eq!(change.undo_path(&file("Q/new.md")), file("Q/new.md"));
+    assert_eq!(change.undo_path(&file("q/new.md")), file("p/new.md"));
+}
+
+fn broken_by_undo_after_rules_return(
+    present: &[&str],
+    visible: &[&str],
+    visible_next: &[&str],
+    text: &str,
+) -> Vec<FilePath> {
+    let world = renames(present, &[(".gitignore", "old-rules")]);
+    let change = world.change();
+    let notes = [note("n.md", text), note("m.md", "[n](n.md)")];
+    let renamed = rewrite_vault(&link_spans, &change, &notes);
+    let back = undo_moves(&change, &on_disk(&world.after)).expect("nothing is in the way");
+    let seen = FileSet::new(INSENSITIVE, files(visible));
+    let next = FileSet::new(INSENSITIVE, files(visible_next));
+    let affected = notes_affected_by_undo(&back, &renamed, &seen, &next);
+    let chosen: Vec<Note> = notes
+        .iter()
+        .filter(|note| {
+            let keys = link_spans(&note.text).into_iter().filter_map(|span| {
+                let raw = &note.text.as_bytes()[span.start..span.end];
+                link_key(INSENSITIVE, &note.path, raw)
+            });
+            affected.include(&note.path, note.index, keys)
+        })
+        .cloned()
+        .collect();
+    assert!(!chosen.contains(&notes[1]));
+    undo_texts(&link_spans, &back, &renamed, &seen, &next, &chosen).broken
+}
+
+#[test]
+fn undo_that_hides_an_unmoved_file_reports_links_to_it() {
+    assert_eq!(
+        broken_by_undo_after_rules_return(
+            &[".gitignore", "draft.md", "n.md", "m.md"],
+            &["draft.md", "n.md", "m.md"],
+            &["n.md", "m.md"],
+            "[d](<draft.md>)"
+        ),
+        files(&["n.md"])
+    );
+}
+
+#[test]
+fn undo_that_reveals_an_unmoved_file_reports_links_it_takes_over() {
+    let both = [".gitignore", "strasse.md", "stra\u{df}e.md", "n.md", "m.md"];
+    assert_eq!(
+        broken_by_undo_after_rules_return(
+            &both,
+            &["stra\u{df}e.md", "n.md", "m.md"],
+            &["strasse.md", "stra\u{df}e.md", "n.md", "m.md"],
+            "[s](STRASSE.md)"
+        ),
+        files(&["n.md"])
+    );
+}
+
+#[test]
+fn undo_looks_at_files_and_symlinks_but_not_at_folders() {
+    let world = renames(&["d/a.md", "d/b.md"], &[("d/a.md", "d/c.md")]);
+    let change = world.change();
+    let entries = |more: &[(&str, Kind)]| {
+        let there = [
+            ("d", Kind::Dir),
+            ("d/c.md", Kind::File),
+            ("d/b.md", Kind::File),
+            ("d/c.md", Kind::File),
+        ];
+        let all = there.iter().chain(more);
+        FilesOnDisk::from_all_entries(all.map(|(path, kind)| (file(path), *kind)))
+    };
+    let back = undo_moves(&change, &entries(&[])).expect("nothing is in the way");
+    assert_eq!(back.moves(), [mv("d/c.md", "d/a.md")]);
+    for kind in [Kind::File, Kind::Symlink] {
+        assert!(undo_moves(&change, &entries(&[("d/A.md", kind)])).is_none());
+    }
 }
 
 #[test]

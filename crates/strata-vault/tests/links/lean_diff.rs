@@ -78,6 +78,7 @@ const RANDOM_BRANCHES: &[&str] = &[
     "since: file created",
     "undo: broken beyond the record",
     "undo: done",
+    "undo: hidden file revealed",
     "undo: refused",
     "undo: skipped, content changed",
     "undo: skipped, missing",

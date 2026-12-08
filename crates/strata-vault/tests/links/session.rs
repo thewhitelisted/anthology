@@ -4,10 +4,12 @@ use std::fmt::Write;
 use std::sync::Arc;
 
 use strata_vault::links::{
-    Change, Dest, Edit, FilePath, FileSet, IndexState, LinkSpan, Location, Move, Note, Outcome,
-    Renamed, Scan, Skip, Stray, Volume, backlinks, folder_moves, locate, plan, rewrite_dest,
-    rewrite_vault, target_naming, undo_moves, undo_texts,
+    Change, Dest, Edit, FilePath, FileSet, FilesOnDisk, IndexState, LinkSpan, Location, Move, Note,
+    Outcome, Renamed, Scan, Skip, Stray, Volume, backlinks, folder_moves, locate, plan,
+    rewrite_dest, rewrite_vault, target_naming, undo_moves, undo_texts,
 };
+
+use strata_vault::watcher::Kind;
 
 pub fn file(path: &str) -> FilePath {
     FilePath::new(path).expect("test paths are valid")
@@ -130,6 +132,16 @@ pub fn renamed_notes(change: &Change, renamed: &Renamed, notes: &[Note]) -> Vec<
         .collect()
 }
 
+pub fn on_disk(files: &[FilePath]) -> FilesOnDisk {
+    let folders = files.iter().flat_map(|file| {
+        let path = file.as_str();
+        path.match_indices('/').map(move |(end, _)| &path[..end])
+    });
+    let folders = folders.map(|folder| (file(folder), Kind::Dir));
+    let files = files.iter().map(|file| (file.clone(), Kind::File));
+    FilesOnDisk::from_all_entries(folders.chain(files))
+}
+
 pub struct Undo<'a> {
     pub files: &'a [FilePath],
     pub visible: &'a [FilePath],
@@ -146,11 +158,11 @@ pub struct UndoneVault {
 }
 
 pub fn undo(scan: Scan, change: &Change, renamed: &Renamed, from: &Undo) -> Option<UndoneVault> {
-    let moves = undo_moves(change, from.files)?;
+    let back = undo_moves(change, &on_disk(from.files))?;
     let volume = change.before().volume();
     let undone = undo_texts(
         scan,
-        change,
+        &back,
         renamed,
         &FileSet::new(volume, from.visible.iter().cloned()),
         &FileSet::new(volume, from.visible_next.iter().cloned()),
@@ -179,7 +191,7 @@ pub fn undo(scan: Scan, change: &Change, renamed: &Renamed, from: &Undo) -> Opti
             .files
             .iter()
             .map(|file| {
-                moves
+                back.moves()
                     .iter()
                     .find(|m| m.old == *file)
                     .map_or(file, |m| &m.new)

@@ -3,11 +3,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use strata_vault::links::{
-    Change, FilePath, FileSet, Move, Note, Renamed, backlinks, folder_moves, link_key, link_spans,
-    rewrite_vault, undo_moves, undo_texts,
+    AffectedNotes, Change, Dest, FilePath, FileSet, IndexState, Move, Note, Renamed, backlinks,
+    folder_moves, link_key, link_spans, notes_affected_by_rename, notes_affected_by_undo,
+    rewrite_dest, rewrite_vault, undo_moves, undo_texts,
 };
 
-use super::session::{INSENSITIVE, file, mv, note, renamed_notes};
+use super::session::{INSENSITIVE, World, file, files, mv, note, on_disk, renamed_notes};
 
 const NOTES: usize = 10_000;
 const INBOUND: usize = 200;
@@ -64,24 +65,19 @@ fn vault(accented: bool) -> Vault {
 }
 
 impl Vault {
-    fn concerned(
-        &self,
-        change: &Change,
-        seen: &FileSet,
-        next: &FileSet,
-        moved: &[usize],
-    ) -> Vec<Note> {
-        let mut at: Vec<usize> = change
-            .disturbed_keys(seen, next)
-            .iter()
-            .filter_map(|key| self.by_key.get(key))
-            .flatten()
-            .chain(moved)
-            .copied()
-            .collect();
-        at.sort_unstable();
-        at.dedup();
-        at.into_iter().map(|at| self.notes[at].clone()).collect()
+    fn chosen(&self, affected: &AffectedNotes) -> Vec<Note> {
+        let mut stored: HashMap<usize, Vec<&str>> = HashMap::new();
+        for key in affected.link_keys() {
+            for &at in self.by_key.get(key).into_iter().flatten() {
+                stored.entry(at).or_default().push(key);
+            }
+        }
+        let keys = |at| stored.get(&at).into_iter().flatten();
+        let notes = self.notes.iter().enumerate();
+        notes
+            .filter(|(at, note)| affected.include(&note.path, note.index, keys(*at)))
+            .map(|(_, note)| note.clone())
+            .collect()
     }
 }
 
@@ -109,9 +105,6 @@ impl Timed {
 }
 
 fn rename(vault: &Vault, moves: &[Move], folders: &[Move]) -> (Timed, Timed, Renamed, usize) {
-    let moved: Vec<usize> = (0..NOTES)
-        .filter(|&at| moves.iter().any(|m| m.old == vault.paths[at]))
-        .collect();
     let mut go = Timed::new();
     let before = Arc::new(FileSet::new(INSENSITIVE, vault.paths.iter().cloned()));
     go.step("files before");
@@ -125,27 +118,29 @@ fn rename(vault: &Vault, moves: &[Move], folders: &[Move]) -> (Timed, Timed, Ren
     go.step("files after");
     let change = Change::new(before, after, moves, folders);
     go.step("change");
-    let notes = vault.concerned(&change, change.before(), change.after(), &moved);
-    go.step("concerned notes");
+    let notes = vault.chosen(&notes_affected_by_rename(&change));
+    go.step("chosen notes");
     let renamed = rewrite_vault(&link_spans, &change, &notes);
     go.step("rewrite");
 
     let later = renamed_notes(&change, &renamed, &notes);
     let mut back = Timed::new();
-    let undone = undo_moves(&change, &files_after).expect("nothing is in the way");
+    let undone = undo_moves(&change, &on_disk(&files_after)).expect("nothing is in the way");
     back.step("moves back");
-    change.disturbed_keys(change.after(), change.before());
-    back.step("disturbed keys");
+    let affected = notes_affected_by_undo(&undone, &renamed, change.after(), change.before());
+    back.step("affected notes");
     let texts = undo_texts(
         &link_spans,
-        &change,
+        &undone,
         &renamed,
         change.after(),
         change.before(),
         &later,
     );
     back.step("texts back");
-    assert_eq!(undone.len(), moves.len());
+    let chosen = |path| affected.include(path, IndexState::Current, [""; 0]);
+    assert!(renamed.edits.iter().all(|edit| chosen(&edit.new)));
+    assert_eq!(undone.moves().len(), moves.len());
     assert_eq!(texts.restored.len(), renamed.edits.len());
     assert!(texts.broken.is_empty() && texts.skipped.is_empty());
     (go, back, renamed, notes.len())
@@ -206,4 +201,53 @@ fn links_in_a_ten_thousand_note_vault_are_fast() {
         let found = backlinks(&link_spans, &set, &notes, &vault.paths[0]);
         println!("{} backlinks in {:?}", found.len(), start.elapsed());
     }
+}
+
+fn fold_alike(count: usize) -> Vec<FilePath> {
+    (0..count)
+        .map(|at| {
+            let name: String = (0..17)
+                .map(|bit| if at >> bit & 1 == 1 { 'A' } else { 'a' })
+                .collect();
+            file(&format!("q/{name}"))
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "timing; run with --release --ignored"]
+fn time_grows_with_the_size_of_unlikely_input() {
+    let undo = |count| {
+        let after = fold_alike(count);
+        let before: Vec<FilePath> = after
+            .iter()
+            .map(|path| file(&path.as_str().replace('q', "p")))
+            .collect();
+        let change = World::folder(INSENSITIVE, &before, "p", "q").change();
+        let disk = on_disk(&after);
+        let start = Instant::now();
+        let back = undo_moves(&change, &disk).expect("they were side by side before");
+        assert_eq!(back.moves().len(), count);
+        start.elapsed()
+    };
+    let deep_link = |folders| {
+        let change = World::folder(INSENSITIVE, &files(&["p/n.md"]), "p", "q").change();
+        let dest = Dest {
+            angle: true,
+            raw: format!("{}x.md", "a/".repeat(folders)).into_bytes(),
+        };
+        let start = Instant::now();
+        assert_eq!(rewrite_dest(&change, &file("p/n.md"), &dest), dest);
+        start.elapsed()
+    };
+    println!(
+        "Undo of files that fold alike: {:?}",
+        [10_000, 20_000, 40_000].map(undo)
+    );
+    println!(
+        "a link through many folders: {:?}",
+        [8_000, 32_000].map(deep_link)
+    );
+    assert!(undo(40_000) < Duration::from_millis(400));
+    assert!(deep_link(32_000) < Duration::from_millis(50));
 }

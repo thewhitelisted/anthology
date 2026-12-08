@@ -11,5 +11,6 @@ pub use note::{IndexState, LinkSpan, Note, Outcome, Scan, Skip, link_spans, plan
 pub use path::{FilePath, Location, NotAFilePath, Volume};
 pub use target::{Dest, link_key, locate, target_for, target_naming};
 pub use vault::{
-    Edit, Renamed, Restored, Stray, Undone, backlinks, rewrite_vault, undo_moves, undo_texts,
+    AffectedNotes, Edit, FilesOnDisk, MovesBack, Renamed, Restored, Stray, Undone, backlinks,
+    notes_affected_by_rename, notes_affected_by_undo, rewrite_vault, undo_moves, undo_texts,
 };

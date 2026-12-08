@@ -821,6 +821,12 @@ pub fn random(s: &mut Session, rng: &mut Rng) {
         } else if rng.chance(50) {
             visible_next = world.before.clone();
         }
+        let hidden = on_disk.iter().filter(|path| !visible.contains(path));
+        let revealed: Vec<&FilePath> = hidden.filter(|_| rng.chance(40)).collect();
+        if !revealed.is_empty() {
+            s.count("undo: hidden file revealed");
+        }
+        visible_next.extend(revealed.into_iter().map(|path| change.undo_path(path)));
         let from = Undo {
             files: &on_disk,
             visible: &visible,
