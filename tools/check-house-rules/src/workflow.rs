@@ -64,18 +64,27 @@ pub fn violations(workflow: &str) -> Vec<String> {
         let jobs: Vec<&Yaml> = workflow["jobs"]
             .as_hash()
             .into_iter()
-            .flat_map(|jobs| jobs.values())
-            .filter(|job| job["name"].as_str() == Some(name))
+            .flatten()
+            .filter(|(key, job)| shown_name(key, job) == Some(name))
+            .map(|(_, job)| job)
             .collect();
         if let [job] = jobs[..] {
             found.extend(job_violations(name, job, steps));
         } else {
             found.push(format!(
-                "{PATH} must have exactly one job with `name: {name}`. {PROTECTION}"
+                "{PATH} must have exactly one job with `name: {name}`. A job without `name` is \
+                 named after its key. {PROTECTION}"
             ));
         }
     }
     found
+}
+
+fn shown_name<'a>(key: &'a Yaml, job: &'a Yaml) -> Option<&'a str> {
+    match &job["name"] {
+        Yaml::BadValue | Yaml::Null => key.as_str(),
+        name => name.as_str(),
+    }
 }
 
 fn job_violations(name: &str, job: &Yaml, steps: &[&str]) -> Vec<String> {
@@ -168,6 +177,13 @@ mod tests {
         let good = ci();
         assert_eq!(good.matches(from).count(), 1, "{from}");
         violations(&good.replace(from, to))
+    }
+
+    fn job_name_violation(job: &str) -> String {
+        format!(
+            "{PATH} must have exactly one job with `name: {job}`. A job without `name` is named \
+             after its key. {PROTECTION}"
+        )
     }
 
     fn required_lines() -> Vec<(&'static str, String)> {
@@ -276,11 +292,32 @@ mod tests {
                 format!("    name: {job} ${{{{ matrix.os }}}}\n"),
                 format!("{name}    steps: []\n  copy:\n{name}"),
             ] {
-                let found = changed(&name, &to);
-                let expected =
-                    format!("{PATH} must have exactly one job with `name: {job}`. {PROTECTION}");
-                assert_eq!(found, [expected], "{to}");
+                assert_eq!(changed(&name, &to), [job_name_violation(job)], "{to}");
             }
+        }
+    }
+
+    #[test]
+    fn a_job_without_a_name_is_named_after_its_key() {
+        for job in ["Rust", "Lean"] {
+            let second = |keys: &str| {
+                changed(
+                    "jobs:\n",
+                    &format!("jobs:\n  {job}:\n{keys}    steps: []\n"),
+                )
+            };
+            for no_name in ["", "    name:\n"] {
+                assert_eq!(
+                    second(no_name),
+                    [job_name_violation(job)],
+                    "{job} {no_name}"
+                );
+            }
+            for other_name in ["    name: Other\n", "    name: 5\n"] {
+                assert_eq!(second(other_name), [""; 0], "{job} {other_name}");
+            }
+            let with_name = format!("  {}:\n    name: {job}\n", job.to_lowercase());
+            assert_eq!(changed(&with_name, &format!("  {job}:\n")), [""; 0]);
         }
     }
 
