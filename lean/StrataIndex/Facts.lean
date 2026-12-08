@@ -2,8 +2,7 @@ import StrataIndex.Lemmas
 
 namespace StrataIndex
 
-open StrataWatch (Path Meta Table Event find keys inoAt wanted gitName dedup strictUnder preSubject
-  postSubject)
+open StrataWatch (Path Meta Table Event find keys inoAt wanted dedup strictUnder preSubject postSubject)
 
 def FindsTheFirst {α β κ : Type} (key : α → κ) (value : α → β) (get : List α → κ → Option β) : Prop :=
   (∀ l k, (∀ x ∈ l, key x ≠ k) → get l k = none) ∧
@@ -35,8 +34,11 @@ theorem rowIn_finds_the_first : FindsTheFirst (·.path) id rowIn := by
   simp only [Option.map_id, id] at this
   exact this
 
-theorem rowAt_finds_the_first (i : Index) :
-    FindsTheFirst (·.path) id (fun rows => Index.rowAt { i with rows }) := rowIn_finds_the_first
+def ReadsOnlyTheRows {β : Type} (how : (List FileRow → β) → Prop) (read : Index → β) : Prop :=
+  ∀ i : Index, how (fun rows => read { i with rows })
+
+theorem rowAt_finds_the_first : ReadsOnlyTheRows (FindsTheFirst (·.path) id) Index.rowAt :=
+  fun _ => rowIn_finds_the_first
 
 def ListsEach {α β : Type} (what : α → β) (list : List α → List β) : Prop :=
   list [] = [] ∧ ∀ x rest, list (x :: rest) = what x :: list rest
@@ -45,10 +47,12 @@ theorem keys_lists_each_path : ListsEach (·.1) keys := ⟨rfl, fun _ _ => rfl�
 
 theorem stats_lists_each_stat : ListsEach (fun e => (e.1, e.2.stat)) stats := ⟨rfl, fun _ _ => rfl⟩
 
-theorem paths_lists_each_row (i : Index) :
-    ListsEach (·.path) (fun rows => Index.paths { i with rows }) := ⟨rfl, fun _ _ => rfl⟩
+theorem paths_lists_each_row : ReadsOnlyTheRows (ListsEach (·.path)) Index.paths :=
+  fun _ => ⟨rfl, fun _ _ => rfl⟩
 
-theorem foldPath_folds_each_name (env : Env) : ListsEach env.fold env.foldPath := ⟨rfl, fun _ _ => rfl⟩
+def FoldsEachName (fold : Env → Path → Path) : Prop := ∀ env : Env, ListsEach env.fold (fold env)
+
+theorem foldPath_folds_each_name : FoldsEachName Env.foldPath := fun _ => ⟨rfl, fun _ _ => rfl⟩
 
 def KeepsTheParsedTasks (tasks : Env → Path → Option Content → List Task) : Prop :=
   ∀ (env : Env) (p : Path), tasks env p none = [] ∧
@@ -73,13 +77,17 @@ def ReadsTheRow {β : Type} (absent : β) (present : FileRow → β) (read : Ind
 theorem contentAt_reads_the_row : ReadsTheRow none (·.content) Index.contentAt :=
   fun i p => ⟨fun h => by simp [Index.contentAt, h], fun r h => by simp [Index.contentAt, h]⟩
 
-theorem shownAs_reads_the_row (c : Content) :
-    ReadsTheRow none (fun _ => some c) (fun i p => shownAs i p c) :=
-  fun i p => ⟨fun h => by simp [shownAs, h], fun r h => by simp [shownAs, h]⟩
+def ShowsTheContentOfARow (shown : Index → Path → Content → Option Content) : Prop :=
+  ∀ c : Content, ReadsTheRow none (fun _ => some c) (fun i p => shown i p c)
 
-theorem tasksAt_reads_the_row (env : Env) :
-    ReadsTheRow [] (fun r => tasksOf env r.path r.content) (fun i p => i.tasksAt env p) := by
-  refine fun i p => ⟨fun h => by simp [Index.tasksAt, Index.contentAt, h, tasksOf], fun r h => ?_⟩
+theorem shownAs_reads_the_row : ShowsTheContentOfARow shownAs :=
+  fun _ i p => ⟨fun h => by simp [shownAs, h], fun r h => by simp [shownAs, h]⟩
+
+def ShowsTheTasksOfARow (tasks : Env → Index → Path → List Task) : Prop :=
+  ∀ env : Env, ReadsTheRow [] (fun r => tasksOf env r.path r.content) (tasks env)
+
+theorem tasksAt_reads_the_row : ShowsTheTasksOfARow Index.tasksAt := by
+  refine fun env i p => ⟨fun h => by simp [Index.tasksAt, Index.contentAt, h, tasksOf], fun r h => ?_⟩
   have : r.path = p := by simpa using List.find?_some h
   simp [Index.tasksAt, Index.contentAt, h, this]
 
@@ -96,14 +104,14 @@ def ReportsAgendaWrites (back : Msg → Option WriteBack) : Prop :=
     (∃ e, b.edit = some e ∧ msg = .own rs (some ⟨b.path, .edited b.id b.base b.content e, since⟩)) ∨
     (b.edit = none ∧ b.content = b.base ∧ msg = .own rs (some ⟨b.path, .stopped b.id b.base, since⟩))
 
-theorem writeBack_reports_agenda_writes : ReportsAgendaWrites writeBack := by
+theorem writeBack_reports_agenda_writes : ReportsAgendaWrites (writeBackWith correct) := by
   rintro msg ⟨path, id, base, content, edit⟩
   cases msg with
   | own rs w =>
     rcases w with _ | ⟨p, what, since⟩
-    · simp [writeBack, writeBackWith]
-    · cases what <;> cases edit <;> simp [writeBack, writeBackWith, correct] <;> grind
-  | _ => simp [writeBack, writeBackWith]
+    · simp [writeBackWith]
+    · cases what <;> cases edit <;> simp [writeBackWith, correct] <;> grind
+  | _ => simp [writeBackWith]
 
 def TellsTheAgenda (op : Env → Change → StrataAgenda.Op) : Prop :=
   ∀ (env : Env) (c : Change) (ts : List Task) (id : Nat),
@@ -152,15 +160,15 @@ theorem dedup_keeps_last_copies : KeepsLastCopies dedup :=
   ⟨rfl, fun _ _ => ⟨fun h => by simp [dedup, StrataWatch.mem_dedup, h],
     fun h => by simp [dedup, StrataWatch.mem_dedup, h]⟩⟩
 
-def IsInsideGit (ignored : Path → Bool) : Prop := ∀ p : Path, ignored p = true ↔ gitName ∈ p
+def IsInsideNameZero (ignored : Path → Bool) : Prop := ∀ p : Path, ignored p = true ↔ 0 ∈ p
 
-theorem ignored_is_inside_git : IsInsideGit StrataWatch.ignored :=
-  fun _ => by simp [StrataWatch.ignored]
+theorem ignored_is_inside_name_zero : IsInsideNameZero StrataWatch.ignored :=
+  fun _ => by simp [StrataWatch.ignored, StrataWatch.gitName]
 
-def IsOutsideGit (wanted : Path → Bool) : Prop := ∀ p : Path, wanted p = true ↔ p ≠ [] ∧ gitName ∉ p
+def IsOutsideGit (wanted : Path → Bool) : Prop :=
+  ∀ p : Path, wanted p = true ↔ p ≠ [] ∧ StrataWatch.ignored p = false
 
-theorem wanted_is_outside_git : IsOutsideGit wanted :=
-  fun _ => by simp [wanted, StrataWatch.ignored]
+theorem wanted_is_outside_git : IsOutsideGit wanted := fun _ => by simp [wanted]
 
 def IsARegularFile (isFile : Meta → Bool) : Prop := ∀ m : Meta, isFile m = true ↔ m.kind = .file
 
@@ -169,7 +177,7 @@ theorem isFile_is_a_regular_file : IsARegularFile (isFile correct) :=
 
 def KeepsRegularFiles (files : Table → Table) : Prop :=
   ∀ t : Table, (keys (files t)).Sublist (dedup (keys t)) ∧ ∀ p m, (p, m) ∈ files t ↔
-    find t p = some m ∧ p ≠ [] ∧ gitName ∉ p ∧ m.kind = .file
+    find t p = some m ∧ wanted p = true ∧ m.kind = .file
 
 theorem files_keeps_regular_files : KeepsRegularFiles files := by
   refine fun t => ⟨?_, fun p m => ?_⟩
@@ -181,13 +189,15 @@ theorem files_keeps_regular_files : KeepsRegularFiles files := by
       cases (find t p).filter (keepFile p) with
       | none => exact ih.cons p
       | some m => exact ih.cons_cons p
-  · have kept : keepFile p m = true ↔ p ≠ [] ∧ gitName ∉ p ∧ m.kind = .file := by
-      simp [keepFile, wanted_is_outside_git p, and_assoc]
+  · have kept : keepFile p m = true ↔ wanted p = true ∧ m.kind = .file := by simp [keepFile]
     rw [← kept]
     refine ⟨mem_files, fun h => ?_⟩
     rw [files_eq, List.mem_filterMap]
     refine ⟨p, StrataWatch.mem_dedup.2 (StrataWatch.find_isSome_iff.1 (by simp [h.1])), ?_⟩
     simp [h.1, h.2]
+
+theorem filesWith_keeps_regular_files : KeepsRegularFiles (filesWith correct) :=
+  files_keeps_regular_files
 
 def Names (ev : Event) (p : Path) : Prop :=
   (∃ k, ev = .created p k ∨ ev = .changed p k ∨ ev = .removed p k) ∨
@@ -234,10 +244,10 @@ def NamesWhatWasReported (names : Env → Msg → Path → Bool) : Prop :=
     (∀ w, names env (.own rs w) p = true ↔ ∃ r ∈ rs, Names r.event p) ∧
     names env .tick p = false ∧ names env .rootLost p = false
 
-theorem names_what_was_reported : NamesWhatWasReported names := by
+theorem names_what_was_reported : NamesWhatWasReported (namesWith correct) := by
   intro env p rs rescanned unreadable
   have each (r : Report) := about_is_about_the_path r p
-  simp [names, namesWith, correct, each]
+  simp [namesWith, correct, each]
 
 def DoubtsUnlessReadLater (racy : Env → Known → Bool) : Prop :=
   ∀ (env : Env) (k : Known), racy env k = false ↔ ∀ m, k.stat = some m → env.mtime m < k.since
@@ -260,11 +270,13 @@ theorem inTheOpen_has_no_hidden_name : HasNoHiddenName inTheOpen := fun _ _ => b
 
 def IsVisible (visible : Env → Rules → Path → Bool) : Prop :=
   ∀ (env : Env) (rs : Rules) (p : Path), visible env rs p = true ↔
-    p ≠ [] ∧ gitName ∉ p ∧ (∀ n ∈ p, env.hidden n = false) ∧ env.ignored rs p = false
+    wanted p = true ∧ (∀ n ∈ p, env.hidden n = false) ∧ env.ignored rs p = false
 
 theorem visible_is_visible : IsVisible visible := by
   intro env rs p
-  simp [visible, visibleWith, correct, wanted, StrataWatch.ignored, inTheOpen, and_assoc]
+  simp [visible, visibleWith, correct, inTheOpen, and_assoc]
+
+theorem visibleWith_is_visible : IsVisible (visibleWith correct) := visible_is_visible
 
 def IsAVisibleNote (eligible : Env → Rules → Path → Bool) : Prop :=
   ∀ (env : Env) (rs : Rules) (p : Path), eligible env rs p = true ↔
@@ -286,7 +298,7 @@ def ListsVisibleFiles (list : Env → Rules → Table → List Path) : Prop :=
     (visible env rs p = true → list env rs ((p, m) :: rest) = p :: list env rs rest) ∧
     (visible env rs p = false → list env rs ((p, m) :: rest) = list env rs rest)
 
-theorem visibleFiles_lists_visible_files : ListsVisibleFiles visibleFiles :=
+theorem visibleFiles_lists_visible_files : ListsVisibleFiles (visibleFilesWith correct) :=
   fun _ _ => ⟨rfl, fun _ _ _ => ⟨fun h => List.filter_cons_of_pos h,
     fun h => List.filter_cons_of_neg (Bool.eq_false_iff.1 h)⟩⟩
 
@@ -480,15 +492,6 @@ theorem ruleContent_keeps_last_known_rules : KeepsLastKnownRules (ruleContent co
   fun _ _ _ _ _ => ⟨fun h => by simp [ruleContent, correct, h],
     fun _ h => by simp [ruleContent, correct, h]⟩
 
-def ReadsRulesFromMemory (rules : Env → Table → Memory → List Path → Rules) : Prop :=
-  ∀ (env : Env) (t : Table) (mem : Memory) (unreadable : List Path)
-    (contentOf : Path × Meta → Option Content),
-    (∀ e ∈ t, contentOf e = ruleContent correct env mem unreadable e) →
-    rules env t mem unreadable = rulesFrom correct env contentOf t
-
-theorem rulesWith_reads_from_memory : ReadsRulesFromMemory (rulesWith correct) :=
-  fun _ _ _ _ _ h => rulesFrom_congr (fun e he => (h e he).symm)
-
 def HasALinkThatCounts (forRules : Env → Table → Rules → Meta → Bool) : Prop :=
   ∀ (env : Env) (t : Table) (rs : Rules) (m : Meta), forRules env t rs m = true ↔
     ∃ folder link, (folder ++ [env.ignoreName], link) ∈ t ∧ link.ino = m.ino ∧
@@ -510,17 +513,6 @@ def LinksToIndexedNotes (target : Env → Targets → Path → Link → Option P
 theorem target_is_an_indexed_note : LinksToIndexedNotes (targetWith correct) := by
   intro env ts src l q
   simp [targetWith, correct]
-
-def ChangesOnlyTheLinks (linked : Env → Targets → FileRow → FileRow) : Prop :=
-  ∀ (env : Env) (ts : Targets) (r : FileRow), { linked env ts r with links := r.links } = r ∧
-    (linked env ts r).links.map (·.1) = parsedLinks env r.content ∧
-    ∀ l t, (l, t) ∈ (linked env ts r).links → t = targetWith correct env ts r.path l
-
-theorem linked_changes_only_the_links : ChangesOnlyTheLinks (linked correct) := by
-  refine fun env ts r => ⟨rfl, by simp [linked, Function.comp_def], fun l t h => ?_⟩
-  obtain ⟨_, _, same⟩ := List.mem_map.1 h
-  cases same
-  rfl
 
 def TakesEveryStep (cfg : Config) (run : Env → List Step → Index) : Prop :=
   ∀ env : Env, run env [] = ⟨[], [], [], [], []⟩ ∧

@@ -1,5 +1,5 @@
 import StrataIndex.Examples
-import StrataIndex.Uniqueness
+import StrataIndex.SharedFacts
 
 namespace StrataIndex.Examples
 
@@ -62,13 +62,17 @@ theorem wrong_rows_change_a_field (f : FileRow → FileRow) (hf : f ∈ rowEdits
   (by decide +kernel : ∀ f ∈ rowEdits, (rowIn threeRows deep).map f ≠ rowIn threeRows deep) f hf
     (agree_at (fun g => g threeRows deep) (h.only rowIn_finds_the_first))
 
-theorem wrong_index_hides_unreadable_rows : ¬ FindsTheFirst (·.path) id
-    (fun rows p => if blocked indexed.unreadable p then none else Index.rowAt { indexed with rows } p) :=
-  fun h => absurd (agree_at (fun f => f [⟨[e, l, c], none, true, []⟩] [e, l, c])
-    (h.only (rowAt_finds_the_first indexed))) (by decide +kernel)
+theorem wrong_index_hides_unreadable_rows : ¬ ReadsOnlyTheRows (FindsTheFirst (·.path) id)
+    (fun i p => if blocked i.unreadable p then none else i.rowAt p) := fun h =>
+  absurd (agree_at (fun f => f { indexed with rows := [⟨[e, l, c], none, true, []⟩] } [e, l, c])
+    (h.only FindsTheFirst.only rowAt_finds_the_first)) (by decide +kernel)
 
 theorem wrong_keys_skip_repeats : ¬ ListsEach (·.1) (fun t => dedup (keys t)) := fun h =>
   absurd (agree_at (fun f => f (twice 70)) (h.only keys_lists_each_path)) (by decide +kernel)
+
+theorem wrong_stats_skip_folders : ¬ ListsEach (fun y => (y.1, y.2.stat))
+    (fun disk => (stats disk).filter (fun y => decide (y.2.kind = .file))) := fun h =>
+  absurd (agree_at (fun f => f ignoredInside) (h.only stats_lists_each_stat)) (by decide +kernel)
 
 theorem wrong_stats_change_a_field (f : Meta → Meta) (hf : f ∈ metaEdits) :
     ¬ ListsEach (fun y => (y.1, y.2.stat)) (fun disk => (stats disk).map (fun y => (y.1, f y.2))) :=
@@ -77,12 +81,12 @@ theorem wrong_stats_change_a_field (f : Meta → Meta) (hf : f ∈ metaEdits) :
       (agree_at (fun g => g ignoredInside) (h.only stats_lists_each_stat))
 
 theorem wrong_paths_stop_after_two :
-    ¬ ListsEach (·.path) (fun rows => (Index.paths { indexed with rows }).take 2) := fun h =>
-  absurd (agree_at (fun f => f threeRows) (h.only (paths_lists_each_row indexed))) (by decide +kernel)
+    ¬ ReadsOnlyTheRows (ListsEach (·.path)) (fun i => i.paths.take 2) := fun h =>
+  absurd (agree_at (fun f => f indexed) (h.only ListsEach.only paths_lists_each_row)) (by decide +kernel)
 
 theorem wrong_folding_only_the_file_name :
-    ¬ ListsEach toy.fold (fun p => p.dropLast ++ toy.foldPath (p.drop (p.length - 1))) := fun h =>
-  absurd (agree_at (fun f => f [d, D, A]) (h.only (foldPath_folds_each_name toy))) (by decide +kernel)
+    ¬ FoldsEachName (fun env p => p.dropLast ++ env.foldPath (p.drop (p.length - 1))) := fun h =>
+  absurd (agree_at (fun f => f toy [d, D, A]) h.only) (by decide +kernel)
 
 def fullTask : Task :=
   ⟨⟨9, 90⟩, .done, .high, some ⟨2026, 12, 1⟩, some ⟨2026, 12, 3⟩, some (.every ⟨2, .week⟩), 2, true, 5⟩
@@ -125,17 +129,17 @@ theorem wrong_content_only_if_current : ¬ ReadsTheRow none (·.content)
     (fun i p => (i.rowAt p).bind (fun r => if r.stale then none else r.content)) := fun h =>
   absurd (agree_at (fun f => f indexed deep) (h.only contentAt_reads_the_row)) (by decide +kernel)
 
-theorem wrong_shown_without_a_row : ¬ ReadsTheRow none (fun _ => some toB) (fun _ _ => some toB) :=
-  fun h => absurd (agree_at (fun f => f indexed [x]) (h.only (shownAs_reads_the_row toB))) (by decide +kernel)
+theorem wrong_shown_without_a_row : ¬ ShowsTheContentOfARow (fun _ _ n => some n) := fun h =>
+  absurd (agree_at (fun f => f indexed [x] toB) h.only) (by decide +kernel)
 
-theorem wrong_shown_only_with_content : ¬ ReadsTheRow none (fun _ => some toB)
-    (fun i p => (i.contentAt p).map (fun _ => toB)) := fun h =>
-  absurd (agree_at (fun f => f { indexed with rows := [⟨[a], none, true, []⟩] } [a])
-    (h.only (shownAs_reads_the_row toB))) (by decide +kernel)
+theorem wrong_shown_only_with_content :
+    ¬ ShowsTheContentOfARow (fun i p n => (i.contentAt p).map (fun _ => n)) := fun h =>
+  absurd (agree_at (fun f => f { indexed with rows := [⟨[a], none, true, []⟩] } [a] toB) h.only)
+    (by decide +kernel)
 
-theorem wrong_tasks_under_the_folder : ¬ ReadsTheRow [] (fun r => tasksOf many r.path r.content)
-    (fun i p => tasksOf many p.dropLast (i.contentAt p)) := fun h =>
-  absurd (agree_at (fun f => f indexed deep) (h.only (tasksAt_reads_the_row many))) (by decide +kernel)
+theorem wrong_tasks_under_the_folder :
+    ¬ ShowsTheTasksOfARow (fun env i p => tasksOf env p.dropLast (i.contentAt p)) := fun h =>
+  absurd (agree_at (fun f => f many indexed deep) h.only) (by decide +kernel)
 
 theorem wrong_edit_left_the_base : ¬ IsWhatTheWriteLeft (fun w =>
     match w.what with
@@ -212,7 +216,7 @@ theorem wrong_inode_of_files_only : ¬ ReadsTheInode (fun t p =>
 theorem wrong_dedup_keeps_first_copies : ¬ KeepsLastCopies (fun ps => (dedup ps.reverse).reverse) :=
   fun h => absurd (agree_at (fun f => f [[a], deep, [a]]) h.only) (by decide +kernel)
 
-theorem wrong_git_only_at_the_top : ¬ IsInsideGit (fun p => p.head? == some gitName) := fun h =>
+theorem wrong_git_only_at_the_top : ¬ IsInsideNameZero (fun p => p.head? == some gitName) := fun h =>
   absurd (agree_at (fun f => f [d, e, gitName, a]) h.only) (by decide +kernel)
 
 theorem wrong_vault_folder_is_wanted : ¬ IsOutsideGit (fun p => !StrataWatch.ignored p) := fun h =>
@@ -357,6 +361,10 @@ theorem wrong_links_among_notes_only : ¬ LinksToIndexedNotes (targetWith { amon
 
 def unlinked : FileRow := ⟨[d, c], some plain, true, []⟩
 
+theorem wrong_linking_clears_the_stale_mark :
+    ¬ ChangesOnlyTheLinks (fun env ts r => { linked correct env ts r with stale := false }) := fun h =>
+  absurd (agree_at (fun f => f many ⟨[[d, a]], [[d, a]]⟩ unlinked) h.only) (by decide +kernel)
+
 theorem wrong_linking_changes_a_field (f : FileRow → FileRow)
     (hf : f ∈ [({ · with path := [] }), ({ · with content := none }), ({ · with stale := false }),
       (fun r => { r with links := r.links.take 5 }),
@@ -365,6 +373,13 @@ theorem wrong_linking_changes_a_field (f : FileRow → FileRow)
   (by decide +kernel : ∀ f ∈ _, f (linked correct many ⟨[[d, a]], [[d, a]]⟩ unlinked) ≠
     linked correct many ⟨[[d, a]], [[d, a]]⟩ unlinked) f hf
       (agree_at (fun g => g many ⟨[[d, a]], [[d, a]]⟩ unlinked) h.only)
+
+theorem wrong_online_only_notes_are_current : ¬ ListsTheVaultFromScratch (fun env last disk =>
+    (rebuild env last disk).map (fun r => { r with stale := false })) := fun h =>
+  absurd (agree_at (fun f => f toy (fun _ => none) evictedA) h.only) (by decide +kernel)
+
+theorem wrong_symlinks_are_notes : ¬ SetsTheSharedParts { indexesSymlinks := true } := fun h =>
+  wrong_symlink_is_a_file h.1
 
 theorem wrong_run_stops_after_two_steps :
     ¬ TakesEveryStep correct (fun env steps => run correct env (steps.take 2)) := fun h =>

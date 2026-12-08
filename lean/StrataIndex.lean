@@ -3,9 +3,11 @@ import StrataIndex.Spec
 import StrataIndex.Lemmas
 import StrataIndex.Facts
 import StrataIndex.Uniqueness
+import StrataIndex.SharedFacts
 import StrataIndex.Theorems
 import StrataIndex.Examples
 import StrataIndex.Witnesses
 import StrataIndex.WrongModels
 import StrataIndex.WrongFacts
 import StrataIndex.Instances
+import StrataIndex.Shared

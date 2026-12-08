@@ -43,6 +43,14 @@ theorem ListsEach.only {α β : Type} {what : α → β} {f g : List α → List
   | nil => rw [hf.1, hg.1]
   | cons x l ih => rw [hf.2, hg.2, ih]
 
+theorem ReadsOnlyTheRows.only {β : Type} {how : (List FileRow → β) → Prop} {f g : Index → β}
+    (one : ∀ {r s : List FileRow → β}, how r → how s → r = s) (hf : ReadsOnlyTheRows how f)
+    (hg : ReadsOnlyTheRows how g) : f = g :=
+  funext (fun i => congrFun (one (hf i) (hg i)) i.rows)
+
+theorem FoldsEachName.only {f : Env → Path → Path} (h : FoldsEachName f) : f = Env.foldPath :=
+  funext (fun env => (h env).only (foldPath_folds_each_name env))
+
 theorem KeepsTheParsedTasks.only {f : Env → Path → Option Content → List Task}
     (h : KeepsTheParsedTasks f) : f = tasksOf := by
   funext env p c
@@ -77,6 +85,15 @@ theorem ReadsTheRow.only {β : Type} {absent : β} {present : FileRow → β} {f
   | none => rw [(hf i p).1 h, (hg i p).1 h]
   | some r => rw [(hf i p).2 r h, (hg i p).2 r h]
 
+theorem ShowsTheContentOfARow.only {f : Index → Path → Content → Option Content}
+    (h : ShowsTheContentOfARow f) : f = shownAs :=
+  funext (fun i => funext (fun p => funext (fun c =>
+    congrFun (congrFun ((h c).only (shownAs_reads_the_row c)) i) p)))
+
+theorem ShowsTheTasksOfARow.only {f : Env → Index → Path → List Task} (h : ShowsTheTasksOfARow f) :
+    f = Index.tasksAt :=
+  funext (fun env => (h env).only (tasksAt_reads_the_row env))
+
 theorem IsWhatTheWriteLeft.only {f : Written → Content} (h : IsWhatTheWriteLeft f) :
     f = Written.content := by
   funext ⟨p, what, since⟩
@@ -86,7 +103,7 @@ theorem IsWhatTheWriteLeft.only {f : Written → Content} (h : IsWhatTheWriteLef
   | stopped id base => exact (h p since base).2.2 id
 
 theorem ReportsAgendaWrites.only {f : Msg → Option WriteBack} (h : ReportsAgendaWrites f) :
-    f = writeBack :=
+    f = writeBackWith correct :=
   funext (fun msg => same_option (h msg) (writeBack_reports_agenda_writes msg))
 
 theorem TellsTheAgenda.only {f : Env → Change → StrataAgenda.Op} (h : TellsTheAgenda f) :
@@ -123,8 +140,8 @@ theorem KeepsLastCopies.only {f : List Path → List Path} (h : KeepsLastCopies 
     · rw [(h.2 p l).1 again, (dedup_keeps_last_copies.2 p l).1 again, ih]
     · rw [(h.2 p l).2 again, (dedup_keeps_last_copies.2 p l).2 again, ih]
 
-theorem IsInsideGit.only {f : Path → Bool} (h : IsInsideGit f) : f = StrataWatch.ignored :=
-  funext (fun p => same_answer (h p) (ignored_is_inside_git p))
+theorem IsInsideNameZero.only {f : Path → Bool} (h : IsInsideNameZero f) : f = StrataWatch.ignored :=
+  funext (fun p => same_answer (h p) (ignored_is_inside_name_zero p))
 
 theorem IsOutsideGit.only {f : Path → Bool} (h : IsOutsideGit f) : f = wanted :=
   funext (fun p => same_answer (h p) (wanted_is_outside_git p))
@@ -198,7 +215,7 @@ theorem IsUnderAnySpelling.only {f : Env → Path → Path → Bool} (h : IsUnde
     same_answer (h env root p) (under_is_under_any_spelling env root p))))
 
 theorem NamesWhatWasReported.only {f : Env → Msg → Path → Bool} (h : NamesWhatWasReported f) :
-    f = names := by
+    f = namesWith correct := by
   funext env msg p
   have hf := h env p
   have hg := names_what_was_reported env p
@@ -229,7 +246,7 @@ theorem IsAVisibleNote.only {f : Env → Rules → Path → Bool} (h : IsAVisibl
     same_answer (h env rs p) (eligible_is_a_visible_note env rs p))))
 
 theorem ListsVisibleFiles.only {f : Env → Rules → Table → List Path} (h : ListsVisibleFiles f) :
-    f = visibleFiles := by
+    f = visibleFilesWith correct := by
   funext env rs t
   obtain ⟨empty_f, cons_f⟩ := h env rs
   obtain ⟨empty_g, cons_g⟩ := visibleFiles_lists_visible_files env rs
@@ -353,11 +370,6 @@ theorem KeepsLastKnownRules.only {f : Env → Memory → List Path → Path × M
   | none => rw [hf.1 known, hg.1 known]
   | some k => rw [hf.2 k known, hg.2 k known]
 
-theorem ReadsRulesFromMemory.only {f : Env → Table → Memory → List Path → Rules}
-    (h : ReadsRulesFromMemory f) : f = rulesWith correct :=
-  funext (fun env => funext (fun t => funext (fun mem => funext (fun unreadable =>
-    h env t mem unreadable _ (fun _ _ => rfl)))))
-
 theorem HasALinkThatCounts.only {f : Env → Table → Rules → Meta → Bool} (h : HasALinkThatCounts f) :
     f = forRules correct :=
   funext (fun env => funext (fun t => funext (fun rs => funext (fun m =>
@@ -367,20 +379,6 @@ theorem LinksToIndexedNotes.only {f : Env → Targets → Path → Link → Opti
     (h : LinksToIndexedNotes f) : f = targetWith correct :=
   funext (fun env => funext (fun ts => funext (fun src => funext (fun l =>
     same_option (h env ts src l) (target_is_an_indexed_note env ts src l)))))
-
-theorem ChangesOnlyTheLinks.only {f : Env → Targets → FileRow → FileRow} (h : ChangesOnlyTheLinks f) :
-    f = linked correct := by
-  funext env ts r
-  obtain ⟨rest_f, links_f, targets_f⟩ := h env ts r
-  obtain ⟨_, links_g, targets_g⟩ := linked_changes_only_the_links env ts r
-  have links := same_pairs (R := fun l t => t = targetWith correct env ts r.path l)
-    (fun h h' => h.trans h'.symm) (links_f.trans links_g.symm) targets_f targets_g
-  show f env ts r = { r with links := (linked correct env ts r).links }
-  rw [← links]
-  generalize f env ts r = shown at rest_f
-  obtain ⟨_, _, _, _⟩ := r
-  obtain ⟨_, _, _, _⟩ := shown
-  simpa using rest_f
 
 theorem TakesEveryStep.only {cfg : Config} {f : Env → List Step → Index} (h : TakesEveryStep cfg f) :
     f = run cfg := by
