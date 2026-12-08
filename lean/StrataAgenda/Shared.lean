@@ -1,4 +1,4 @@
-import SharedDefinitions.Refusals
+import SharedDefinitions
 import StrataAgenda.Theorems
 import StrataAgenda.WrongFacts
 
