@@ -1,4 +1,4 @@
-import SharedDefinitions.Refusals
+import SharedDefinitions
 import StrataLinks.WrongFacts
 import StrataLinks.Theorems
 
