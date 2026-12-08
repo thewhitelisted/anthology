@@ -1,0 +1,200 @@
+use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use super::cases::{Rng, Size, exhaustive, random};
+use super::properties::assert_answers_are_the_recorded_ones;
+use super::session::Session;
+
+const EXHAUSTIVE_BRANCHES: &[&str] = &[
+    "backlinks: found",
+    "backlinks: none",
+    "dest: ./ guard written",
+    "dest: canonical, rewritten",
+    "dest: canonical, still right",
+    "dest: dangling or lost, note not moved",
+    "dest: dangling, moved note, kept",
+    "dest: dangling, moved note, rewritten",
+    "dest: file lost, moved note, kept",
+    "dest: file lost, moved note, rewritten",
+    "dest: fragment carried over",
+    "dest: fragment gained an escape",
+    "dest: not a file",
+    "dest: other form, no longer reaches its file",
+    "dest: other form, still reaches its file",
+    "dest: outside the vault, kept",
+    "dest: outside the vault, rewritten",
+    "dest: written text not UTF-8",
+    "folder: folders inside",
+    "folder: no folders inside",
+    "locate: in the vault",
+    "locate: name not UTF-8",
+    "locate: not a file",
+    "locate: outside the vault",
+    "paths: moves back",
+    "paths: not followed",
+    "record: dangling link came to reach a file",
+    "record: link came to reach another file",
+    "resolve: exact spelling",
+    "resolve: nothing",
+    "resolve: other spelling",
+    "resolve: smallest of several",
+    "undo: broken beyond the record",
+    "undo: done",
+    "undo: note reported as broken",
+    "undo: refused",
+    "undo: skipped, content changed",
+    "undo: skipped, missing",
+    "undo: skipped, online-only",
+    "undo: text restored",
+    "undo: the record explains the loss",
+    "undo: unseen file carried back",
+    "vault: note hidden by the rename",
+    "vault: note revealed by the rename",
+    "vault: several notes edited",
+    "write: ./ guard",
+    "write: climbs",
+    "write: outside the vault",
+    "write: percent-encoded",
+];
+
+const RANDOM_BRANCHES: &[&str] = &[
+    "backlinks: found",
+    "note: no edit needed",
+    "note: not indexed",
+    "note: not visible after",
+    "note: not visible before",
+    "note: rewritten",
+    "note: skipped, content changed",
+    "note: skipped, links would change",
+    "note: skipped, online-only",
+    "note: the parser would read other links",
+    "record: dangling link came to reach a file",
+    "record: link came to reach another file",
+    "scan: spans from the real parser",
+    "scan: spans that do not fit the text",
+    "since: downloaded",
+    "since: evicted",
+    "since: file created",
+    "undo: broken beyond the record",
+    "undo: done",
+    "undo: refused",
+    "undo: skipped, content changed",
+    "undo: skipped, missing",
+    "undo: skipped, online-only",
+    "undo: text restored",
+    "undo: the record explains the loss",
+    "undo: unseen file carried back",
+    "vault: note hidden by the rename",
+    "vault: note revealed by the rename",
+    "vault: several notes edited",
+];
+
+fn model_binary() -> PathBuf {
+    let lean_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../lean");
+    let lake = std::env::var("LAKE").unwrap_or_else(|_| "lake".to_owned());
+    let status = Command::new(&lake)
+        .args(["build", "strata-links-model"])
+        .current_dir(&lean_dir)
+        .status()
+        .expect("lake runs");
+    assert!(status.success(), "lake build failed");
+    lean_dir.join(".lake/build/bin/strata-links-model")
+}
+
+fn run_model(binary: &Path, lines: &[(String, String)]) -> Vec<String> {
+    let mut child = Command::new(binary)
+        .env("LEAN_ABORT_ON_PANIC", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("model binary starts");
+    let mut stdin = BufWriter::new(child.stdin.take().expect("piped stdin"));
+    let stdout = BufReader::new(child.stdout.take().expect("piped stdout"));
+    let outputs = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            for (input, _) in lines {
+                writeln!(stdin, "{input}").expect("the model reads every case");
+            }
+            stdin.flush().expect("the model reads every case");
+        });
+        stdout
+            .lines()
+            .map(|line| line.expect("the model writes UTF-8"))
+            .collect()
+    });
+    assert!(child.wait().expect("the model exits").success());
+    outputs
+}
+
+fn compare(binary: &Path, name: &str, session: &Session) -> Vec<String> {
+    let outputs = run_model(binary, &session.lines);
+    assert_eq!(outputs.len(), session.lines.len());
+    let questions = session.lines.iter().filter(|(_, rust)| rust != "ok");
+    println!("{name}: {} questions compared", questions.count());
+    let wrong: Vec<usize> = (0..outputs.len())
+        .filter(|&at| outputs[at] != session.lines[at].1)
+        .collect();
+    let shown: Vec<String> = wrong
+        .iter()
+        .take(5)
+        .map(|&at| {
+            let change = session.lines[..at]
+                .iter()
+                .rfind(|(input, _)| input.starts_with("change "));
+            let (input, rust) = &session.lines[at];
+            format!(
+                "{change:?}\n{input}\n  rust: {rust}\n  lean: {}",
+                outputs[at]
+            )
+        })
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "{name}: {} answers differ\n{}",
+        wrong.len(),
+        shown.join("\n")
+    );
+    outputs
+}
+
+fn assert_reached(session: &Session, branches: &[&str]) {
+    println!("{:#?}", session.counts);
+    for branch in branches {
+        let reached = session.counts.get(branch).copied().unwrap_or_default();
+        assert!(reached >= 20, "only {reached} cases reach {branch:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs the Lean toolchain; run with --ignored"]
+fn lean_links_model_matches_rust() {
+    let binary = model_binary();
+    let mut small = Session::new();
+    exhaustive(&mut small, Size::Small);
+    let answers = compare(&binary, "small exhaustive", &small);
+    let answers: Vec<(&str, &str)> = small
+        .lines
+        .iter()
+        .zip(&answers)
+        .map(|((input, _), answer)| (input.as_str(), answer.as_str()))
+        .collect();
+    assert_answers_are_the_recorded_ones(&answers);
+
+    let mut session = Session::new();
+    exhaustive(&mut session, Size::Large);
+    compare(&binary, "large exhaustive", &session);
+    assert_reached(&session, EXHAUSTIVE_BRANCHES);
+
+    let worlds: usize = std::env::var("STRATA_LINKS_CASES")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(20_000);
+    let mut random_session = Session::new();
+    let mut rng = Rng(0x5eed_0f0a_7c4e_6001);
+    for _ in 0..worlds {
+        random(&mut random_session, &mut rng);
+    }
+    compare(&binary, "random", &random_session);
+    assert_reached(&random_session, RANDOM_BRANCHES);
+}
