@@ -178,6 +178,7 @@ fn interval_errors() {
         ("1W", IntervalError::UnknownUnit('W')),
         ("1h", IntervalError::UnknownUnit('h')),
         ("1 w", IntervalError::UnknownUnit(' ')),
+        ("1.0w", IntervalError::UnknownUnit('.')),
         ("1é", IntervalError::UnknownUnit('é')),
         ("1wk", IntervalError::TrailingInput),
         ("1w ", IntervalError::TrailingInput),
@@ -199,6 +200,13 @@ fn error_messages() {
     ] {
         let error = parse_date(argument).expect_err(argument);
         assert_eq!(error.to_string(), message, "{argument}");
+    }
+    let months = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    for (month, name) in (1..).zip(months) {
+        let error = parse_date(&format!("2026-{month:02}-32")).expect_err(name);
+        assert_eq!(error.to_string(), format!("No such date: {name} 32, 2026"));
     }
     for (argument, message) in [
         ("", "Missing interval, e.g. 1w"),

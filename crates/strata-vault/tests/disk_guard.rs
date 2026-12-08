@@ -333,6 +333,39 @@ fn atomic_save_preserves_macos_permissions_xattrs_and_birthtime_and_updates_mtim
     assert!(temp_leftovers(dir.path()).is_empty());
 }
 
+fn access_control_list(path: &Path) -> Vec<String> {
+    let output = Command::new("/bin/ls")
+        .arg("-le")
+        .arg(path)
+        .output()
+        .expect("invoke ls -le");
+    assert!(output.status.success(), "ls -le failed");
+    let listing = String::from_utf8(output.stdout).expect("utf8 listing");
+    listing.lines().skip(1).map(str::to_owned).collect()
+}
+
+#[test]
+fn atomic_save_preserves_the_access_control_list() {
+    let dir = scratch();
+    let path = dir.path().join("shared.md");
+    fs::write(&path, b"initial").expect("seed");
+    let status = Command::new("/bin/chmod")
+        .args(["+a", "everyone allow read"])
+        .arg(&path)
+        .status()
+        .expect("invoke chmod +a");
+    assert!(status.success(), "chmod +a failed with {status}");
+    let before = access_control_list(&path);
+    assert_eq!(before, [" 0: group:everyone allow read"]);
+
+    let loaded = read_guarded(&path).expect("read");
+    let outcome = save_guarded(&path, loaded.disk_hash, b"updated body").expect("save");
+    assert_eq!(outcome.strategy, SaveStrategy::Atomic);
+    assert!(outcome.warnings.is_empty());
+    assert_eq!(access_control_list(&path), before);
+    assert_eq!(fs::read(&path).expect("read back"), b"updated body");
+}
+
 #[test]
 fn metadata_copy_failure_is_non_blocking_and_reports_warning() {
     let dir = scratch();
