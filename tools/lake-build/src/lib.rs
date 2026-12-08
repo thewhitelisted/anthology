@@ -119,7 +119,7 @@ mod tests {
         let dir = temp.path();
         fake_lake(
             dir,
-            "touch started; until [ -e finish ]; do sleep 0.01; done; touch finished",
+            "touch started; while [ -e started ] && [ ! -e finish ]; do sleep 0.01; done; touch finished",
         );
         let name = "a_killed_holder_frees_the_lock_as_soon_as_its_lake_has_finished";
         let mut holder = this_test_in_another_process(name, dir);
