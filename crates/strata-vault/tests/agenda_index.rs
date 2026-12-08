@@ -11,6 +11,9 @@ use strata_vault::agenda_index::{
 use strata_vault::dates::{Interval, RepeatRule, Unit, parse_date};
 use strata_vault::repeat::{TaskDates, advance};
 
+#[path = "../../../tests/support/fixed_seed.rs"]
+mod fixed_seed;
+
 const INPUT_SPACE: &[(&str, &str)] = &[
     ("empty index", "empty_index_has_empty_sections"),
     (
@@ -89,6 +92,18 @@ const INPUT_SPACE: &[(&str, &str)] = &[
     (
         "random operation sequences against a slow reference of the spec",
         "index_matches_reference",
+    ),
+    (
+        "acts, failures and successes aimed at live rows and tickets, with every kind of refused reparse",
+        "pending_writes_follow_their_own_tasks_and_a_refused_success_changes_nothing",
+    ),
+    (
+        "rows with days on both sides of 0000-01-01 at every entry point",
+        "a_day_before_year_zero_is_refused_wherever_it_enters",
+    ),
+    (
+        "deleting, replacing and typing into one line of a file, against recomputed line starts",
+        "a_row_moves_with_its_line_and_a_deleted_line_takes_its_row_away",
     ),
 ];
 
@@ -1500,6 +1515,295 @@ proptest! {
         }
         if new_len == 0 && o1 >= start && o1 - start < old_len {
             prop_assert_eq!(edit.remap(o1), None);
+        }
+    }
+}
+
+const LINE: usize = 10;
+
+#[derive(Debug, Clone, Copy)]
+enum Reparse {
+    WellFormed,
+    OfAnotherFile,
+    HoldsARowTwice,
+    HoldsARowOfAnotherFile,
+    HoldsADayBeforeYearZero,
+}
+
+#[derive(Debug, Clone)]
+enum Live {
+    Act(prop::sample::Index, Action),
+    Fail(prop::sample::Index),
+    Succeed {
+        ticket: prop::sample::Index,
+        edited: prop::sample::Index,
+        old_len: usize,
+        new_len: usize,
+        retext: bool,
+        reparse: Reparse,
+    },
+    Date(i64),
+}
+
+fn lines_of(path: usize) -> impl Strategy<Value = Vec<Row>> {
+    prop::collection::vec(row_strategy(path), 2..5).prop_map(|mut rows| {
+        for (line, row) in rows.iter_mut().enumerate() {
+            row.loc.byte_offset = line * LINE;
+            row.state = TaskState::Open;
+        }
+        rows
+    })
+}
+
+fn live_strategy() -> impl Strategy<Value = Live> {
+    let index = any::<prop::sample::Index>;
+    prop_oneof![
+        6 => (index(), action_strategy()).prop_map(|(row, action)| Live::Act(row, action)),
+        2 => index().prop_map(Live::Fail),
+        5 => (
+            index(),
+            index(),
+            prop_oneof![Just(LINE), 0..=LINE],
+            prop_oneof![Just(0), 0..2 * LINE],
+            any::<bool>(),
+            prop_oneof![
+                6 => Just(Reparse::WellFormed),
+                1 => Just(Reparse::OfAnotherFile),
+                1 => Just(Reparse::HoldsARowTwice),
+                1 => Just(Reparse::HoldsARowOfAnotherFile),
+                1 => Just(Reparse::HoldsADayBeforeYearZero),
+            ],
+        )
+            .prop_map(|(ticket, edited, old_len, new_len, retext, reparse)| Live::Succeed {
+                ticket, edited, old_len, new_len, retext, reparse,
+            }),
+        1 => (-3i64..=3).prop_map(Live::Date),
+    ]
+}
+
+fn after_edit(disk: &BTreeMap<Loc, Row>, path: &VaultPath, edit: Edit, retext: bool) -> Vec<Row> {
+    let in_file = disk.values().filter(|row| row.loc.path == *path);
+    let moved = in_file.filter_map(|row| {
+        let offset = reference_remap(edit, row.loc.byte_offset)?;
+        let mut row = row.clone();
+        row.loc.byte_offset = offset;
+        if retext && offset >= edit.start {
+            row.text.push('!');
+        }
+        Some((row.loc.clone(), row))
+    });
+    moved.collect::<BTreeMap<_, _>>().into_values().collect()
+}
+
+fn shows(index: &AgendaIndex, reference: &Reference) -> Result<(), TestCaseError> {
+    prop_assert_eq!(
+        store(index),
+        reference.display().into_values().collect::<Vec<_>>()
+    );
+    let (lists, flags) = reference.sections();
+    let locs = |rows: Vec<&Row>| rows.iter().map(|r| r.loc.clone()).collect::<Vec<_>>();
+    let got = [
+        (SectionKind::Overdue, locs(index.overdue().collect())),
+        (SectionKind::Today, locs(index.today_rows().collect())),
+        (SectionKind::Upcoming, locs(index.upcoming().collect())),
+        (SectionKind::Inbox, locs(index.inbox().collect())),
+    ];
+    for (slot, (kind, rows)) in got.into_iter().enumerate() {
+        prop_assert_eq!(index.count(kind), rows.len());
+        prop_assert_eq!(index.flagged(kind), flags[slot]);
+        prop_assert_eq!(&rows, &lists[slot]);
+    }
+    Ok(())
+}
+
+fn rows_around_year_zero() -> impl Strategy<Value = Vec<Row>> {
+    let day = || {
+        prop::option::of((-400i64..4000).prop_map(|days| {
+            Date::new(0, 1, 1)
+                .expect("jiff date")
+                .checked_add(days.days())
+                .expect("in range")
+        }))
+    };
+    prop::collection::vec((day(), day()), 1..4).prop_map(|days| {
+        let rows = days
+            .into_iter()
+            .enumerate()
+            .map(|(line, (sched, due))| Row {
+                dates: TaskDates { sched, due },
+                ..row("n.md", line * LINE, "-", "-")
+            });
+        rows.collect()
+    })
+}
+
+proptest! {
+    #![proptest_config(fixed_seed::cases(600))]
+
+    #[test]
+    fn pending_writes_follow_their_own_tasks_and_a_refused_success_changes_nothing(
+        files in (lines_of(0), lines_of(2)),
+        ops in prop::collection::vec(live_strategy(), 1..20),
+    ) {
+        let (first, second) = (VaultPath::new(POOL[0]), VaultPath::new(POOL[2]));
+        let rows = [files.0, files.1].concat();
+        let mut index = AgendaIndex::build(rows.clone(), td(base())).expect("unique rows");
+        let mut reference = Reference {
+            today: base(),
+            disk: rows.into_iter().map(|r| (r.loc.clone(), r)).collect(),
+            pending: Vec::new(),
+            next: 0,
+        };
+        let mut tickets: BTreeMap<u64, WriteTicket> = BTreeMap::new();
+        for op in ops {
+            match op {
+                Live::Date(k) => {
+                    reference.today = base().checked_add(k.days()).expect("in range");
+                    index.set_today(td(reference.today));
+                }
+                Live::Act(pick, action) => {
+                    let mut open = reference.display();
+                    open.retain(|_, row| row.state == TaskState::Open);
+                    if open.is_empty() {
+                        continue;
+                    }
+                    let shown = pick.get(&open.into_values().collect::<Vec<_>>()).clone();
+                    match (index.act(&shown.loc, action), reference_action(&shown, action, reference.today)) {
+                        (Ok(ticket), Ok(next)) => {
+                            reference.pending.push((ticket.id(), shown.loc, action, reference.today, next.text));
+                            tickets.insert(ticket.id(), ticket);
+                        }
+                        (got, want) => prop_assert_eq!(got.map(|t| t.id()).err(), want.err()),
+                    }
+                }
+                Live::Fail(pick) => {
+                    if tickets.is_empty() {
+                        continue;
+                    }
+                    let id = *pick.get(&tickets.keys().copied().collect::<Vec<_>>());
+                    index.fail(tickets.remove(&id).expect("a live ticket"));
+                    reference.fail(id);
+                }
+                Live::Succeed { ticket, edited, old_len, new_len, retext, reparse } => {
+                    if tickets.is_empty() {
+                        continue;
+                    }
+                    let id = *ticket.get(&tickets.keys().copied().collect::<Vec<_>>());
+                    let ticket = tickets.remove(&id).expect("a live ticket");
+                    let own = ticket.path().clone();
+                    let other = if own == first { second.clone() } else { first.clone() };
+                    let path = if matches!(reparse, Reparse::OfAnotherFile) { other.clone() } else { own.clone() };
+                    let starts: Vec<usize> = reference
+                        .disk
+                        .keys()
+                        .filter(|at| at.path == path)
+                        .map(|at| at.byte_offset)
+                        .collect();
+                    let start = if starts.is_empty() { 0 } else { *edited.get(&starts) };
+                    let edit = Edit { start, old_len, new_len };
+                    let mut rows = after_edit(&reference.disk, &path, edit, retext);
+                    let spare = Row { loc: loc(POOL[0], 1000), ..row("n.md", 0, "-", "-") };
+                    let expected = match reparse {
+                        Reparse::WellFormed => None,
+                        Reparse::OfAnotherFile => {
+                            Some(IndexError::WrongPath { file: path.clone(), task: own.clone() })
+                        }
+                        Reparse::HoldsARowTwice => {
+                            let at = Loc { path: path.clone(), byte_offset: 1000 };
+                            rows.extend([Row { loc: at.clone(), ..spare.clone() }, Row { loc: at.clone(), ..spare }]);
+                            Some(IndexError::DuplicateLoc(at))
+                        }
+                        Reparse::HoldsARowOfAnotherFile => {
+                            rows.push(Row { loc: Loc { path: other.clone(), byte_offset: 0 }, ..spare });
+                            Some(IndexError::WrongPath { file: path.clone(), task: other })
+                        }
+                        Reparse::HoldsADayBeforeYearZero => {
+                            let at = Loc { path: path.clone(), byte_offset: 1000 };
+                            let due = Date::new(-1, 12, 31).ok();
+                            rows.push(Row { loc: at.clone(), dates: TaskDates { sched: None, due }, ..spare });
+                            Some(IndexError::RowDateOutOfRange(at))
+                        }
+                    };
+                    match (index.succeed(ticket, &path, rows.clone(), edit), expected) {
+                        (Ok(()), None) => reference.succeed(id, &path, &rows, edit),
+                        (Err(rejected), Some(error)) => {
+                            prop_assert_eq!(rejected.error, error);
+                            prop_assert_eq!(rejected.ticket.id(), id);
+                            tickets.insert(id, rejected.ticket);
+                        }
+                        (got, want) => prop_assert!(false, "{:?} but expected {:?}", got, want),
+                    }
+                }
+            }
+            shows(&index, &reference)?;
+        }
+        for (id, ticket) in tickets {
+            index.fail(ticket);
+            reference.fail(id);
+            shows(&index, &reference)?;
+        }
+        prop_assert_eq!(store(&index), reference.disk.into_values().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_day_before_year_zero_is_refused_wherever_it_enters(rows in rows_around_year_zero()) {
+        let early = |day: Option<Date>| day.is_some_and(|day| day.year() < 0);
+        for day in rows.iter().flat_map(|row| [row.dates.sched, row.dates.due]).flatten() {
+            let want = if day.year() < 0 { Err(IndexError::DateOutOfRange(day)) } else { Ok(day) };
+            prop_assert_eq!(TaskDate::new(day).map(TaskDate::get), want);
+        }
+        let want = match rows.iter().find(|row| early(row.dates.sched) || early(row.dates.due)) {
+            Some(row) => Err(IndexError::RowDateOutOfRange(row.loc.clone())),
+            None => Ok(rows.clone()),
+        };
+        let built = AgendaIndex::build(rows.clone(), td(base()));
+        prop_assert_eq!(built.map(|index| store(&index)), want.clone());
+        let mut index = AgendaIndex::new(td(base()));
+        let applied = index.apply_file(&VaultPath::new("n.md"), rows);
+        prop_assert_eq!(applied.map(|()| store(&index)), want.clone());
+        prop_assert_eq!(store(&index), want.unwrap_or_default());
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum LineEdit {
+    Delete,
+    Replace(usize),
+    Insert(prop::sample::Index, usize),
+}
+
+fn line_starts(lengths: &[usize]) -> Vec<usize> {
+    (0..lengths.len())
+        .map(|line| lengths[..line].iter().sum())
+        .collect()
+}
+
+proptest! {
+    #![proptest_config(fixed_seed::cases(256))]
+
+    #[test]
+    fn a_row_moves_with_its_line_and_a_deleted_line_takes_its_row_away(
+        lengths in prop::collection::vec(1usize..12, 1..6),
+        line in any::<prop::sample::Index>(),
+        change in prop_oneof![
+            Just(LineEdit::Delete),
+            (1usize..20).prop_map(LineEdit::Replace),
+            (any::<prop::sample::Index>(), 1usize..20).prop_map(|(at, len)| LineEdit::Insert(at, len)),
+        ],
+    ) {
+        let line = line.index(lengths.len());
+        let (before, length) = (line_starts(&lengths), lengths[line]);
+        let (at, old_len, new_len) = match change {
+            LineEdit::Delete => (0, length, 0),
+            LineEdit::Replace(new_len) => (0, length, new_len),
+            LineEdit::Insert(at, new_len) => (at.index(length), 0, new_len),
+        };
+        let edit = Edit { start: before[line] + at, old_len, new_len };
+        let mut lengths_after = lengths;
+        lengths_after[line] = length - old_len + new_len;
+        for (row, after) in line_starts(&lengths_after).into_iter().enumerate() {
+            let gone = row == line && matches!(change, LineEdit::Delete);
+            prop_assert_eq!(edit.remap(before[row]), (!gone).then_some(after), "line {}", row);
         }
     }
 }

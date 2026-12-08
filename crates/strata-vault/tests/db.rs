@@ -15,6 +15,9 @@ use strata_vault::disk_guard::DiskHash;
 use strata_vault::registry::overlap::path_key;
 use strata_vault::repeat::TaskDates;
 
+#[path = "../../../tests/support/fixed_seed.rs"]
+mod fixed_seed;
+
 fn hash_of(seed: &str) -> DiskHash {
     DiskHash::of_bytes(seed.as_bytes())
 }
@@ -1110,5 +1113,197 @@ proptest! {
         }
 
         db.check_integrity().expect("integrity ok");
+    }
+}
+
+const NOTES: usize = 12;
+const PAGE: usize = 4096;
+
+fn closed_database() -> &'static [u8] {
+    static BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    BYTES.get_or_init(|| {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("whole.sqlite");
+        let (mut db, _) = VaultDb::open(&db_path).expect("open");
+        for i in 0..NOTES {
+            let body = format!("payload {i} {}", "x".repeat(400));
+            db.upsert_file(&minimal_file(&format!("Note_{i:02}.md"), &body))
+                .expect("upsert");
+        }
+        db.connection()
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .expect("checkpoint");
+        drop(db);
+        fs::read(&db_path).expect("read db")
+    })
+}
+
+fn damage_strategy() -> impl Strategy<Value = (usize, usize)> {
+    let size = closed_database().len();
+    prop_oneof![
+        (0..size / PAGE, 1usize..64).prop_map(|(page, len)| (page * PAGE, len)),
+        (0..size, 1usize..3 * PAGE),
+    ]
+}
+
+const WORDS: &[&str] = &["alpha", "beta", "gamma", "and", "or", "not", "near"];
+
+#[derive(Debug, Clone)]
+struct Term {
+    word: usize,
+    nul_at: Vec<prop::sample::Index>,
+    open: &'static str,
+    close: &'static str,
+    gap: &'static str,
+}
+
+impl Term {
+    fn typed(&self) -> String {
+        let mut typed = format!("{}{}{}", self.open, WORDS[self.word], self.close);
+        for at in &self.nul_at {
+            typed.insert(at.index(typed.len() + 1), '\0');
+        }
+        typed + self.gap
+    }
+}
+
+fn term_strategy() -> impl Strategy<Value = Term> {
+    (
+        0..WORDS.len(),
+        prop::collection::vec(any::<prop::sample::Index>(), 0..3),
+        prop::sample::select(&["", "", "\"", "(", "-", "^"][..]),
+        prop::sample::select(&["", "", "\"", ")", "*", ":"][..]),
+        prop::sample::select(&[" ", "\t\n", " \0 ", " \0\0\u{3000}"][..]),
+    )
+        .prop_map(|(word, nul_at, open, close, gap)| Term {
+            word,
+            nul_at,
+            open,
+            close,
+            gap,
+        })
+}
+
+proptest! {
+    #![proptest_config(fixed_seed::cases(96))]
+
+    #[test]
+    fn a_database_of_any_other_version_is_rebuilt_and_reported_with_that_version(
+        version in prop_oneof![any::<i32>(), -2i32..=2],
+    ) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("index.sqlite");
+        fs::write(&db_path, closed_database()).expect("write db");
+        rusqlite::Connection::open(&db_path)
+            .and_then(|conn| conn.execute_batch(&format!("PRAGMA user_version = {version};")))
+            .expect("any i32 is a valid user_version");
+
+        let (db, state) = VaultDb::open(&db_path).expect("a whole database opens");
+        let (expected, files) = if version == SCHEMA_VERSION {
+            (OpenState::Ready, NOTES)
+        } else {
+            (OpenState::Recreated { previous_version: version }, 0)
+        };
+        prop_assert_eq!(state, expected);
+        prop_assert_eq!(db.schema_version().expect("version"), SCHEMA_VERSION);
+        prop_assert_eq!(db.all_file_metas().expect("metas").len(), files);
+    }
+
+    #[test]
+    fn damage_to_the_database_file_is_never_reported_as_another_kind_of_error(
+        (start, len) in damage_strategy(),
+        mask in 1u8..,
+    ) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("index.sqlite");
+        let mut bytes = closed_database().to_vec();
+        let end = (start + len).min(bytes.len());
+        for byte in &mut bytes[start..end] {
+            *byte ^= mask;
+        }
+        fs::write(&db_path, &bytes).expect("write damaged db");
+
+        match VaultDb::open(&db_path) {
+            Ok((db, _)) => {
+                let checked = db.check_integrity();
+                prop_assert!(
+                    matches!(&checked, Ok(()) | Err(DbError::IntegrityFailed { .. }))
+                        || matches!(&checked, Err(DbError::Corrupt { path: Some(path), .. }) if *path == db_path),
+                    "{:?}", checked
+                );
+            }
+            Err(error) => prop_assert!(
+                matches!(&error, DbError::Corrupt { path: Some(path), .. } if *path == db_path),
+                "{:?}", error
+            ),
+        }
+    }
+
+    #[test]
+    fn a_tag_is_stored_exactly_when_it_has_no_span_or_a_whole_one_in_order(
+        spans in prop::collection::vec((prop::option::of(0usize..5), prop::option::of(0usize..5)), 1..3),
+        inline in any::<bool>(),
+    ) {
+        let (mut db, _) = VaultDb::open_in_memory().expect("in-memory");
+        let earlier = minimal_file("a.md", "earlier");
+        let id = db.upsert_file(&earlier).expect("a plain file");
+        let whole = |&(start, end): &(Option<usize>, Option<usize>)| match (start, end) {
+            (None, None) => true,
+            (Some(start), Some(end)) => start <= end,
+            _ => false,
+        };
+        let source = if inline { TagSource::Inline } else { TagSource::Frontmatter };
+        let tags: Vec<TagRecord> = spans
+            .iter()
+            .map(|&(byte_start, byte_end)| TagRecord { tag: "t".to_owned(), source, byte_start, byte_end })
+            .collect();
+
+        for (tag, span) in tags.iter().zip(&spans) {
+            let to_i64 = |offset: Option<usize>| offset.map(|offset| offset as i64);
+            let inserted = db.connection().execute(
+                "INSERT INTO tags (file_id, tag, source, byte_start, byte_end) VALUES (?1, 'raw', ?2, ?3, ?4)",
+                rusqlite::params![id, if inline { "inline" } else { "frontmatter" }, to_i64(tag.byte_start), to_i64(tag.byte_end)],
+            );
+            prop_assert_eq!(inserted.is_ok(), whole(span), "{:?}", span);
+        }
+        db.upsert_file(&earlier).expect("a plain file");
+
+        let upserted = db.upsert_file(&FileRecord { tags: tags.clone(), ..minimal_file("a.md", "later") });
+        let stored = db.file_by_path("a.md").expect("read").expect("still there");
+        if spans.iter().all(whole) {
+            prop_assert_eq!(upserted.expect("whole spans"), id);
+            prop_assert_eq!(db.tags_for(id).expect("tags"), tags);
+            prop_assert_eq!(stored.disk_hash, hash_of("later"));
+        } else {
+            prop_assert!(matches!(upserted, Err(DbError::InvalidInput { .. })), "{:?}", upserted);
+            prop_assert_eq!(db.tags_for(id).expect("tags"), vec![]);
+            prop_assert_eq!(stored.disk_hash, hash_of("earlier"));
+        }
+    }
+
+    #[test]
+    fn a_search_finds_the_notes_with_every_word_whatever_else_was_typed(
+        notes in prop::collection::vec(prop::collection::vec(0..WORDS.len(), 0..5), 1..5),
+        terms in prop::collection::vec(term_strategy(), 0..4),
+    ) {
+        let (mut db, _) = VaultDb::open_in_memory().expect("in-memory");
+        for (i, words) in notes.iter().enumerate() {
+            let body: Vec<&str> = words.iter().map(|&word| WORDS[word]).collect();
+            db.upsert_file(&minimal_file(&format!("n{i}.md"), &body.join(" "))).expect("upsert");
+        }
+        let query: String = terms.iter().map(Term::typed).collect();
+        let found: BTreeSet<String> = db
+            .search_fts(&query, 10)
+            .map_err(|error| TestCaseError::fail(format!("{query:?}: {error:?}")))?
+            .into_iter()
+            .map(|hit| hit.path)
+            .collect();
+        let expected: BTreeSet<String> = notes
+            .iter()
+            .enumerate()
+            .filter(|(_, words)| !terms.is_empty() && terms.iter().all(|term| words.contains(&term.word)))
+            .map(|(i, _)| format!("n{i}.md"))
+            .collect();
+        prop_assert_eq!(found, expected, "{:?}", query);
     }
 }
