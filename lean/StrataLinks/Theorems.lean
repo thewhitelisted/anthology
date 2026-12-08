@@ -1,5 +1,5 @@
 import StrataLinks.Undo
-import StrataLinks.Resolve
+import StrataLinks.Rewrite
 
 set_option warn.sorry false
 
@@ -15,24 +15,24 @@ theorem non_files_never_resolve : NonFilesNeverResolve resolve := non_files_unre
 theorem resolves_to_best_match : ResolvesToBestMatch resolve := resolves_best
 theorem discovery_order_irrelevant : DiscoveryOrderIrrelevant resolve := resolve_ignores_order
 theorem narrower_set_agrees : NarrowerSetAgrees resolve := narrower_agrees
-theorem written_target_names_location : WrittenTargetNamesLocation writeTarget := sorry
-theorem written_target_resolves : WrittenTargetResolves writeTarget := sorry
-theorem written_target_reads_back : WrittenTargetReadsBack writeTarget := sorry
-theorem written_target_is_shortest : WrittenTargetIsShortest writeTarget := sorry
+theorem written_target_names_location : WrittenTargetNamesLocation writeTarget := written_names_location
+theorem written_target_resolves : WrittenTargetResolves writeTarget := written_resolves
+theorem written_target_reads_back : WrittenTargetReadsBack writeTarget := written_reads_back
+theorem written_target_is_shortest : WrittenTargetIsShortest writeTarget := written_is_shortest
 theorem moves_apply_as_a_set : MovesApplyAsASet moveAll := applies_moves_as_a_set
 theorem follows_the_file : FollowsTheFile Change.follow := follows_file
 theorem carried_by_deepest_renamed_folder : CarriedByDeepestRenamedFolder carry := carries_by_deepest_folder
 theorem folder_rename_moves_every_file : FolderRenameMovesEveryFile renameFolder := sorry
-theorem rename_keeps_target : RenameKeepsTarget rewriteDest := sorry
-theorem moved_note_keeps_vacant_location : MovedNoteKeepsVacantLocation rewriteDest := sorry
-theorem unmoved_note_leaves_vacant_links : UnmovedNoteLeavesVacantLinks rewriteDest := sorry
-theorem non_files_untouched : NonFilesUntouched rewriteDest := sorry
-theorem dangling_captured_only_by_arrival : DanglingCapturedOnlyByArrival rewriteDest := sorry
-theorem edited_only_when_needed : EditedOnlyWhenNeeded rewriteDest := sorry
-theorem edited_link_is_canonical : EditedLinkIsCanonical rewriteDest := sorry
-theorem fragment_kept : FragmentKept rewriteDest := sorry
-theorem rewritten_destination_reads_back : RewrittenDestinationReadsBack rewriteDest := sorry
-theorem unaffected_untouched : UnaffectedUntouched rewriteDest := sorry
+theorem rename_keeps_target : RenameKeepsTarget rewriteDest := keeps_target
+theorem moved_note_keeps_vacant_location : MovedNoteKeepsVacantLocation rewriteDest := keeps_vacant_location
+theorem unmoved_note_leaves_vacant_links : UnmovedNoteLeavesVacantLinks rewriteDest := leaves_vacant_links
+theorem non_files_untouched : NonFilesUntouched rewriteDest := non_files_kept
+theorem dangling_captured_only_by_arrival : DanglingCapturedOnlyByArrival rewriteDest := captured_only_by_arrival
+theorem edited_only_when_needed : EditedOnlyWhenNeeded rewriteDest := edited_when_needed
+theorem edited_link_is_canonical : EditedLinkIsCanonical rewriteDest := edited_is_canonical
+theorem fragment_kept : FragmentKept rewriteDest := keeps_fragment
+theorem rewritten_destination_reads_back : RewrittenDestinationReadsBack rewriteDest := destination_reads_back
+theorem unaffected_untouched : UnaffectedUntouched rewriteDest := unaffected_kept
 theorem only_destinations_change : OnlyDestinationsChange plan := sorry
 theorem rewritten_links_read_back : RewrittenLinksReadBack plan := sorry
 theorem outcome_is_justified : OutcomeIsJustified plan := sorry
