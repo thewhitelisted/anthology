@@ -308,6 +308,7 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
     * A note moved out of a folder that then cannot be listed is shown twice, the old copy marked stale, until the folder can be listed.
     * A note moved into a folder that then cannot be listed is treated as deleted until the folder can be listed. If it is online-only by then, it is listed by name only.
     * If a folder and its parent are both replaced and the inner one cannot be listed, the old notes stay there, marked stale.
+  * A file whose name ends in `.md`, in any letter case, is a note, so `README.MD` is indexed like `README.md`. This holds on case-sensitive volumes too.
   * A note that is not valid UTF-8 has no tasks in the Agenda until it is valid again.
   * Only `.gitignore` files inside the vault apply, not global excludes or `.git/info/exclude`. Those inside folders that are already ignored are not read. An online-only `.gitignore` keeps its last-known rules. If Strata never read it, it has no rules until it is downloaded, so the notes it would ignore are shown.
   * A write by Strata that is not an Agenda write-back, such as an autosave, drops the pending Agenda actions on that file from the display. Their queued writes still run, so a row may briefly show its old state (accepted for v1).
