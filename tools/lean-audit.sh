@@ -141,10 +141,11 @@ EOF
   echo "self-test: native_decide fails, extra axiom fails, sorry fails, calendar dependent is clean"
 }
 
-sources=("$lean"/StrataModel/*.lean "$lean"/StrataParse/*.lean "$lean"/StrataWatch/*.lean "$lean"/StrataAgenda/*.lean)
+sources=("$lean"/SharedDefinitions.lean "$lean"/SharedDefinitions/*.lean "$lean"/StrataModel/*.lean "$lean"/StrataParse/*.lean "$lean"/StrataWatch/*.lean "$lean"/StrataAgenda/*.lean)
 
 if [ "${1:-}" = "--write" ]; then
   {
+    echo "import SharedDefinitions.Refusals"
     echo "import StrataModel"
     echo "import StrataParse"
     echo "import StrataWatch"
