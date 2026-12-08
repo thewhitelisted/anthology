@@ -7,8 +7,8 @@ use std::time::SystemTime;
 use rustix::fs::{Access, AtFlags, CWD, FileType, Stat, StatFs, accessat};
 
 use crate::disk_guard::{
-    DiskHash, GuardCheck, HalfWritten, MetadataWarning, SaveConflict, SaveError, SaveOutcome,
-    SaveStrategy, TempGuard, copy_metadata_fcopyfile, create_temp_file, io_save_err,
+    DiskHash, GuardCheck, MetadataWarning, NotRestored, RestoreError, SaveConflict, SaveError,
+    SaveOutcome, SaveStrategy, TempGuard, copy_metadata_fcopyfile, create_temp_file, io_save_err,
     map_open_save_error, open_create_new, open_read_nofollow, open_rw_nofollow, overwrite_strategy,
     parent_dir, read_all, require_regular, verify_disk_hash,
 };
@@ -63,12 +63,13 @@ impl Disk for HostDisk {
     }
 
     fn read(&self, file: &mut File) -> io::Result<Vec<u8>> {
+        file.rewind()?;
         read_all(file)
     }
 
     fn empty(&self, file: &mut File) -> io::Result<()> {
-        file.set_len(0)?;
-        file.rewind()
+        file.rewind()?;
+        file.set_len(0)
     }
 
     fn write(&self, file: &mut File, bytes: &[u8]) -> io::Result<()> {
@@ -290,6 +291,8 @@ where
         warnings: Vec::new(),
     };
     if has_other_links(&stat) {
+        disk.open_for_update(path)
+            .map_err(|e| map_open_save_error(path, e))?;
         return Ok((save, None));
     }
     disk.may_replace(path)
@@ -310,7 +313,7 @@ where
     let unflushed = if shares_flush {
         disk.fsync(&file).map_err(temp_err)?;
         Some(Unflushed {
-            device: stat.st_dev,
+            device: disk.stat(&file).map_err(temp_err)?.st_dev,
             path: temp.path().to_path_buf(),
             file,
         })
@@ -330,13 +333,14 @@ fn write_in_place<D: Disk>(
 ) -> Result<SaveOutcome, SaveError> {
     let (mut note, _) = open_note(disk, path, D::open_for_update)?;
     let old_text = read_expected(disk, path, &mut note, expected)?;
-    if let Err(source) = overwrite(disk, &mut note, bytes) {
-        return Err(match overwrite(disk, &mut note, &old_text) {
+    disk.empty(&mut note).map_err(|e| io_save_err(path, e))?;
+    if let Err(source) = fill(disk, &mut note, bytes) {
+        return Err(match restore(disk, &mut note, bytes, &old_text) {
             Ok(()) => io_save_err(path, source),
-            Err(restore) => SaveError::HalfWritten(Box::new(HalfWritten {
+            Err(reason) => SaveError::NotRestored(Box::new(NotRestored {
                 path: path.to_path_buf(),
                 source,
-                restore,
+                reason,
                 old_text,
             })),
         });
@@ -348,8 +352,21 @@ fn write_in_place<D: Disk>(
     })
 }
 
-fn overwrite<D: Disk>(disk: &D, note: &mut File, bytes: &[u8]) -> io::Result<()> {
+fn fill<D: Disk>(disk: &D, emptied: &mut File, bytes: &[u8]) -> io::Result<()> {
+    disk.write(emptied, bytes)?;
+    disk.full_flush(emptied)
+}
+
+fn restore<D: Disk>(
+    disk: &D,
+    note: &mut File,
+    bytes: &[u8],
+    old_text: &[u8],
+) -> Result<(), RestoreError> {
+    let written = usize::try_from(note.stream_position()?).map_err(io::Error::other)?;
+    if bytes.get(..written) != Some(disk.read(note)?.as_slice()) {
+        return Err(RestoreError::ChangedMeanwhile);
+    }
     disk.empty(note)?;
-    disk.write(note, bytes)?;
-    disk.full_flush(note)
+    Ok(fill(disk, note, old_text)?)
 }

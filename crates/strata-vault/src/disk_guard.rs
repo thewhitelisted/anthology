@@ -132,11 +132,19 @@ pub struct SaveConflict {
     pub disk_bytes: Vec<u8>,
 }
 
+#[derive(Debug, Error)]
+pub enum RestoreError {
+    #[error("the note no longer holds what Strata wrote")]
+    ChangedMeanwhile,
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
 #[derive(Debug)]
-pub struct HalfWritten {
+pub struct NotRestored {
     pub path: PathBuf,
     pub source: io::Error,
-    pub restore: io::Error,
+    pub reason: RestoreError,
     pub old_text: Vec<u8>,
 }
 
@@ -160,12 +168,12 @@ pub enum SaveError {
     #[error("{path}: {source}")]
     Io { path: PathBuf, source: io::Error },
     #[error(
-        "{} could not be written ({}), and its old text could not be put back ({})",
+        "{} could not be written ({}), and its old text was not put back ({})",
         .0.path.display(),
         .0.source,
-        .0.restore
+        .0.reason
     )]
-    HalfWritten(Box<HalfWritten>),
+    NotRestored(Box<NotRestored>),
     #[error("watcher echo suppression failed for {path}: {source}")]
     Watcher {
         path: PathBuf,

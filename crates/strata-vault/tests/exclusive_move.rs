@@ -89,7 +89,7 @@ struct Case {
     to: &'static str,
 }
 
-const CASES: [Case; 23] = [
+const CASES: [Case; 25] = [
     Case {
         name: "a file to a free name",
         set_up: |d| fs::write(d.join("a.md"), "A"),
@@ -263,6 +263,18 @@ const CASES: [Case; 23] = [
         to: "b.md",
     },
     Case {
+        name: "a file to a name with a slash at the end",
+        set_up: |d| fs::write(d.join("a.md"), "A"),
+        from: "a.md",
+        to: "b.md/",
+    },
+    Case {
+        name: "a file given with a slash at the end",
+        set_up: |d| fs::write(d.join("a.md"), "A"),
+        from: "a.md/",
+        to: "b.md",
+    },
+    Case {
         name: "a folder into itself",
         set_up: |d| fs::create_dir(d.join("a")),
         from: "a",
@@ -276,6 +288,8 @@ fn expected(case: &str, file_system: &str) -> Verdict {
         (_, "ExFAT" | "MS-DOS") => Unsupported,
         ("a missing source" | "a file as the folder of the source", _) => SourceMissing,
         ("a folder into itself", _) => Verdict::Failed(libc::EINVAL),
+        ("a file to a name with a slash at the end", _) => Verdict::Failed(libc::ENOENT),
+        ("a file given with a slash at the end", _) => Verdict::Failed(libc::ENOTDIR),
         ("to the same name", "Case-sensitive APFS") => TargetExists,
         ("another file in another letter case", "Case-sensitive APFS") => Moved,
         (
