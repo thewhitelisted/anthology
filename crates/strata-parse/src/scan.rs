@@ -194,6 +194,8 @@ pub(crate) fn thematic_break_fail(b: &[u8], at: usize) -> Result<(), Option<usiz
     }
     let mut count = 0;
     for (offset, &c) in b[at..].iter().enumerate() {
+        #[cfg(test)]
+        crate::block::count_work();
         if c == mark {
             count += 1;
         } else if !is_space(c) {

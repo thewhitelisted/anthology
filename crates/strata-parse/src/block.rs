@@ -119,6 +119,21 @@ pub(crate) enum Event {
 }
 
 #[cfg(test)]
+thread_local! {
+    static WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn work() -> usize {
+    WORK.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(crate) fn count_work() {
+    WORK.with(|w| w.set(w.get() + 1));
+}
+
+#[cfg(test)]
 pub(crate) fn step(state: &State, line: &str) -> (State, Vec<Event>) {
     let mut next = state.clone();
     let mut events = Vec::new();
@@ -167,6 +182,8 @@ pub(crate) fn advance(state: &mut State, text: &str, out: &mut Vec<Event>) {
     let mut matched = 0;
     let mut stop_idx = 0;
     while matched < state.containers.len() {
+        #[cfg(test)]
+        count_work();
         if c.pos() == b.len() {
             matched = state
                 .blank_stops

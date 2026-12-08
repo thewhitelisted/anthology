@@ -1,7 +1,12 @@
 #[path = "../tests/support/note.rs"]
 mod note;
 
-use crate::{Edit, build, parse, reparse, seq};
+#[path = "../../../tests/support/fixed_seed.rs"]
+mod fixed_seed;
+
+use proptest::prelude::*;
+
+use crate::{Edit, block, build, parse, reparse, seq};
 
 struct Cost {
     lines: usize,
@@ -114,4 +119,25 @@ fn opening_display_math_at_the_top_re_steps_to_the_end_once() {
     let remaining = line_starts(&text[body..]).len();
     assert!(cost.lines <= remaining + 1, "{} > {remaining}", cost.lines);
     assert!(cost.lines >= remaining, "{} < {remaining}", cost.lines);
+}
+
+const WORK_PER_BYTE: usize = 4;
+
+proptest! {
+    #![proptest_config(fixed_seed::cases(300))]
+
+    #[test]
+    fn open_containers_and_failed_rules_cost_linear_work(
+        markers in prop::collection::vec(prop::sample::select(&["- ", "* ", "+ ", "1. ", ">", "> "][..]), 1..4),
+        depth in 1usize..300,
+        leaf in prop::sample::select(&["a", "***", "- x", "```", ""][..]),
+        line in prop::sample::select(&["", "lazy", ">", "> ", "-", "* * x"][..]),
+        lines in 0usize..1200,
+    ) {
+        let text = format!("{}{leaf}\n{}", markers.concat().repeat(depth), format!("{line}\n").repeat(lines));
+        let before = block::work();
+        parse(&text);
+        let work = block::work() - before;
+        prop_assert!(work <= WORK_PER_BYTE * text.len(), "{} steps for {} bytes", work, text.len());
+    }
 }
