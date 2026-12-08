@@ -1,19 +1,20 @@
 import StrataLinks.Undo
+import StrataLinks.Resolve
 
 set_option warn.sorry false
 
 namespace StrataLinks
 
-theorem any_spelling_names_the_file : AnySpellingNamesTheFile locate := sorry
-theorem folders_are_walked : FoldersAreWalked locate := sorry
-theorem outside_targets_are_named : OutsideTargetsAreNamed locate := sorry
-theorem escapes_are_transparent : EscapesAreTransparent locate := sorry
-theorem every_other_target_is_a_path : EveryOtherTargetIsAPath locate := sorry
-theorem never_leaves_vault : NeverLeavesVault resolve := sorry
-theorem non_files_never_resolve : NonFilesNeverResolve resolve := sorry
-theorem resolves_to_best_match : ResolvesToBestMatch resolve := sorry
-theorem discovery_order_irrelevant : DiscoveryOrderIrrelevant resolve := sorry
-theorem narrower_set_agrees : NarrowerSetAgrees resolve := sorry
+theorem any_spelling_names_the_file : AnySpellingNamesTheFile locate := spelling_names_file
+theorem folders_are_walked : FoldersAreWalked locate := walked_folders
+theorem outside_targets_are_named : OutsideTargetsAreNamed locate := outside_targets
+theorem escapes_are_transparent : EscapesAreTransparent locate := escapes_transparent
+theorem every_other_target_is_a_path : EveryOtherTargetIsAPath locate := other_targets_are_paths
+theorem never_leaves_vault : NeverLeavesVault resolve := never_escapes_vault
+theorem non_files_never_resolve : NonFilesNeverResolve resolve := non_files_unresolved
+theorem resolves_to_best_match : ResolvesToBestMatch resolve := resolves_best
+theorem discovery_order_irrelevant : DiscoveryOrderIrrelevant resolve := resolve_ignores_order
+theorem narrower_set_agrees : NarrowerSetAgrees resolve := narrower_agrees
 theorem written_target_names_location : WrittenTargetNamesLocation writeTarget := sorry
 theorem written_target_resolves : WrittenTargetResolves writeTarget := sorry
 theorem written_target_reads_back : WrittenTargetReadsBack writeTarget := sorry
