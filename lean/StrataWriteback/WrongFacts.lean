@@ -12,6 +12,9 @@ theorem wrong_keeps_the_bom_fails_splits : ¬ SplitsOffTheBom bomOf (fun file =>
 theorem wrong_never_sees_a_bom_fails_splits : ¬ SplitsOffTheBom (fun _ => []) (fun file => file) :=
   fun h => absurd (h []).2.1 (by decide)
 
+theorem wrong_loses_the_bom_fails_splits : ¬ SplitsOffTheBom (fun _ => []) bodyOf := fun h =>
+  absurd (h []).2.1 (by decide)
+
 theorem wrong_accepts_every_byte_fails_encoded : ¬ IsEncodedText (fun _ => true) := fun h =>
   absurd ((utf8_is_encoded_text [255]).2 ((h [255]).1 rfl)) (by decide +kernel)
 
@@ -315,6 +318,24 @@ theorem wrong_accepts_closed_lines_fails_open_task_line :
   obtain ⟨⟨before, after, text, _⟩, _⟩ := (h [] ⟨⟨0, 3⟩, .open_, [], []⟩).1 rfl
   simp at text
 
+theorem wrong_2000_is_no_leap_year_fails_leap_year :
+    ¬ IsALeapYear (fun y => y % 4 == 0 && y % 100 != 0) := fun h =>
+  absurd ((h 2000).2 (by decide)) (by decide)
+
+theorem wrong_months_from_one_fails_numbers_months : ¬ NumbersTheMonths (fun x => x.y * 12 + x.m) :=
+  fun h => absurd (h 0 1) (by decide)
+
+theorem wrong_september_has_31_days_fails_length : ¬ GivesTheLengthOfTheMonth (fun index =>
+    if index % 12 = 8 then 31 else daysInMonth index) := fun h =>
+  absurd (h 2026 9 1 (by decide)) (by decide)
+
+theorem wrong_a_date_before_itself_fails_compares :
+    ¬ ComparesYearMonthDay (fun x y => !before y x) := fun h =>
+  absurd ((h today today).1 (by decide)) (by decide)
+
+theorem wrong_a_day_late_fails_day_number_back : ¬ ReadsTheDayNumberBack (fun n => ofDays (n + 1)) :=
+  fun h => absurd (h today (by decide)) (by decide +kernel)
+
 theorem wrong_thirty_one_days_fails_real_date :
     ¬ IsARealDate (fun x => 1 ≤ x.m ∧ x.m ≤ 12 ∧ 1 ≤ x.d ∧ x.d ≤ 31) := fun h =>
   absurd ((h 2026 2 30).1 (by decide)) (by decide)
@@ -399,6 +420,10 @@ theorem wrong_two_rows_on_a_line_fails_checks_rows :
     ¬ ChecksTheRowsOfANote (fun path rows => rows.all (fun t => t.loc.path == path)) opWF := fun h =>
   absurd ((h.1 1 [plainRow 1 0 7, plainRow 1 0 8]).1 (by decide)).2 (by decide)
 
+theorem wrong_a_written_note_is_not_checked_fails_checks_rows :
+    ¬ ChecksTheRowsOfANote fileWF (fun op => (op matches .resolve _ _) || opWF op) := fun h =>
+  absurd (h.2.2.1 0 1 [plainRow 2 0 7] ⟨0, 0, 0⟩) (by decide)
+
 theorem wrong_shows_the_disk_fails_waiting_action : ¬ ShowsEveryWaitingAction (·.disk) := fun h =>
   absurd (((h ⟨[plainRow 1 0 0], today, [], [], 1⟩).2 [] (waits 0 0 .cancel)).2
     (plainRow 1 0 0, plainRow 1 0 0) (by simp) |>.2.2 rfl { plainRow 1 0 0 with status := .cancelled }
@@ -435,6 +460,15 @@ theorem wrong_wrapped_lines_count_fails_on_the_line : ¬ KeepsWhatIsOnTheLine
     (fun text r => r.lineStop text) (fun _ r => r.tokens) (fun text r => r.linePriorities text) :=
   fun h => absurd ((h [91, 32, 93, 10, 64, 97, 40, 41]
     ⟨⟨0, 3⟩, .open_, [tokenFrom 4 [97] []], []⟩).2.2.1 (tokenFrom 4 [97] [])) (by decide)
+
+theorem wrong_the_line_stops_at_the_end_fails_on_the_line : ¬ KeepsWhatIsOnTheLine
+    (fun text _ => text.length) (fun text r => r.lineTokens text) (fun text r => r.linePriorities text) :=
+  fun h => absurd (h [91, 32, 93, 10, 97] ⟨⟨0, 3⟩, .open_, [], []⟩).1 (by decide)
+
+theorem wrong_wrapped_priorities_count_fails_on_the_line : ¬ KeepsWhatIsOnTheLine
+    (fun text r => r.lineStop text) (fun text r => r.lineTokens text) (fun _ r => r.priorities) :=
+  fun h => absurd ((h [91, 32, 93, 10, 33] ⟨⟨0, 3⟩, .open_, [], [(⟨4, 5⟩, .high)]⟩).2.2.2.2
+    (⟨4, 5⟩, .high)) (by decide)
 
 theorem wrong_the_note_is_the_offset_fails_where_the_task_is :
     ¬ IsWhereTheTaskIs (·.task.loc.path) := fun h =>

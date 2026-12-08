@@ -4,6 +4,28 @@ namespace StrataWriteback
 
 open Strata
 
+def IsALeapYear (leap : Int → Bool) : Prop :=
+  ∀ year : Int, leap year = true ↔ ((year % 4 = 0 ∧ year % 100 ≠ 0) ∨ year % 400 = 0)
+
+theorem isLeap_is_a_leap_year : IsALeapYear isLeap := isLeap_iff
+
+def NumbersTheMonths (index : Date → Int) : Prop := ∀ t d : Int, index ⟨t / 12, t % 12 + 1, d⟩ = t
+
+theorem monthIndex_numbers_the_months : NumbersTheMonths monthIndex := monthIndex_mk
+
+def GivesTheLengthOfTheMonth (days : Int → Int) : Prop :=
+  ∀ y m d : Int, 1 ≤ m ∧ m ≤ 12 → days (monthIndex ⟨y, m, d⟩) =
+    if m = 2 then (if isLeap y then 29 else 28)
+    else if m = 4 ∨ m = 6 ∨ m = 9 ∨ m = 11 then 30 else 31
+
+theorem daysInMonth_gives_the_length : GivesTheLengthOfTheMonth daysInMonth := daysInMonth_monthIndex
+
+def ComparesYearMonthDay (earlier : Date → Date → Bool) : Prop :=
+  ∀ a b : Date, earlier a b = true ↔
+    (a.y < b.y ∨ (a.y = b.y ∧ (a.m < b.m ∨ (a.m = b.m ∧ a.d < b.d))))
+
+theorem before_compares_year_month_day : ComparesYearMonthDay before := before_iff
+
 def IsARealDate (valid : Date → Prop) : Prop :=
   ∀ y m d : Int, valid ⟨y, m, d⟩ ↔ 1 ≤ m ∧ m ≤ 12 ∧ 1 ≤ d ∧
     d ≤ if m = 2 then (if isLeap y then 29 else 28)
@@ -47,6 +69,11 @@ def CountsDaysFrom1970 (days : Date → Int) : Prop :=
   days ⟨1970, 1, 1⟩ = 0 ∧ ∀ date : Date, date.Valid → days (nextDay date) = days date + 1
 
 theorem toDays_counts_days : CountsDaysFrom1970 toDays := ⟨by decide, toDays_nextDay⟩
+
+def ReadsTheDayNumberBack (date : Int → Date) : Prop :=
+  ∀ x : Date, x.Valid → date (toDays x) = x
+
+theorem ofDays_reads_the_day_number_back : ReadsTheDayNumberBack ofDays := ofDays_toDays
 
 def AddsDays (add : Date → Int → Date) : Prop :=
   ∀ date : Date, date.Valid → add date 0 = date ∧
