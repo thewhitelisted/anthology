@@ -12,15 +12,15 @@ Sizes are relative: **S** ≈ days, **M** ≈ 1–2 weeks, **L** ≈ 3+ weeks (s
 anthology/
   Cargo.toml                 # workspace; pins GPUI git rev
   crates/
-    anthology-text/             # rope buffer, edit transactions, undo/redo, line endings, UTF-8 guard
-    anthology-parse/            # block AST + inline scanner: math spans, links, @tokens, !prio, #tags, frontmatter
-    anthology-vault/            # "vault-core": registry, FSEvents watcher, SQLite index (+FTS5), links/backlinks,
+    anthology-text/          # rope buffer, edit transactions, undo/redo, line endings, UTF-8 guard
+    anthology-parse/         # block AST + inline scanner: math spans, links, @tokens, !prio, #tags, frontmatter
+    anthology-vault/         # "vault-core": registry, FSEvents watcher, SQLite index (+FTS5), links/backlinks,
                              #   rename rewrite, tasks, agenda computation, NL dates, write-back, autosave guard
-    anthology-git/              # snapshots (gix), stat cache, dirty set, refs/anthology/snapshots, file_versions, restore
-    anthology-math/             # MiTeX → Typst math layout → vector paths; hash-keyed cache
-    anthology-layout/           # inline runs, visual lines, hit-testing, byte↔visual mapping (shaper behind a trait)
-    anthology-app/              # GPUI: editor element, panes, Agenda, finder, panels, CommandRegistry + keymap
-    anthology-cli/              # dev tool: index / agenda / links / snapshot dumps against a vault path
+    anthology-git/           # snapshots (gix), stat cache, dirty set, refs/anthology/snapshots, file_versions, restore
+    anthology-math/          # MiTeX → Typst math layout → vector paths; hash-keyed cache
+    anthology-layout/        # inline runs, visual lines, hit-testing, byte↔visual mapping (shaper behind a trait)
+    anthology-app/           # GPUI: editor element, panes, Agenda, finder, panels, CommandRegistry + keymap
+    anthology-cli/           # dev tool: index / agenda / links / snapshot dumps against a vault path
   tools/
     gen-vault/               # synthetic vault generator (10k notes, 50k tasks, links, math, frontmatter)
   tests/fixtures/            # golden vaults and edge-case .md files
