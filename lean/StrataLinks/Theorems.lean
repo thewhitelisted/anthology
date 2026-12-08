@@ -1,5 +1,5 @@
 import StrataLinks.Undo
-import StrataLinks.Rewrite
+import StrataLinks.Plan
 
 set_option warn.sorry false
 
@@ -33,20 +33,20 @@ theorem edited_link_is_canonical : EditedLinkIsCanonical rewriteDest := edited_i
 theorem fragment_kept : FragmentKept rewriteDest := keeps_fragment
 theorem rewritten_destination_reads_back : RewrittenDestinationReadsBack rewriteDest := destination_reads_back
 theorem unaffected_untouched : UnaffectedUntouched rewriteDest := unaffected_kept
-theorem only_destinations_change : OnlyDestinationsChange plan := sorry
-theorem rewritten_links_read_back : RewrittenLinksReadBack plan := sorry
-theorem outcome_is_justified : OutcomeIsJustified plan := sorry
+theorem only_destinations_change : OnlyDestinationsChange plan := only_destinations
+theorem rewritten_links_read_back : RewrittenLinksReadBack plan := links_read_back
+theorem outcome_is_justified : OutcomeIsJustified plan := outcome_justified
 theorem whole_vault_after_rename : WholeVaultAfterRename rewriteVault := vault_after_rename
 theorem records_redirected_links : RecordsRedirectedLinks rewriteVault := redirected_links_recorded
 theorem notes_stay_distinct : NotesStayDistinct rewriteVault := notes_distinct
-theorem no_link_silently_broken : NoLinkSilentlyBroken rewriteVault := sorry
-theorem move_order_irrelevant : MoveOrderIrrelevant plan := sorry
-theorem scan_order_irrelevant : ScanOrderIrrelevant plan := sorry
-theorem hidden_note_returns_untouched : HiddenNoteReturnsUntouched plan := sorry
+theorem no_link_silently_broken : NoLinkSilentlyBroken rewriteVault := no_silent_break
+theorem move_order_irrelevant : MoveOrderIrrelevant plan := move_order
+theorem scan_order_irrelevant : ScanOrderIrrelevant plan := scan_order
+theorem hidden_note_returns_untouched : HiddenNoteReturnsUntouched plan := hidden_note_returns
 theorem reverse_rename_restores_bytes : ReverseRenameRestoresBytes plan := sorry
 theorem reverse_file_rename_restores_bytes : ReverseFileRenameRestoresBytes plan := sorry
 theorem reverse_folder_rename_restores_bytes : ReverseFolderRenameRestoresBytes plan := sorry
-theorem reverse_rename_keeps_targets : ReverseRenameKeepsTargets plan := sorry
+theorem reverse_rename_keeps_targets : ReverseRenameKeepsTargets plan := reverse_keeps_targets
 theorem every_file_returns : EveryFileReturns undoPath := files_return
 theorem undo_never_overwrites : UndoNeverOverwrites undo := never_overwrites
 theorem undo_inverts_only_own_edits : UndoInvertsOnlyOwnEdits undo := inverts_only_own_edits
