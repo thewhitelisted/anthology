@@ -1,10 +1,10 @@
 use Outcome::{Detached, Ran};
 use std::ffi::OsStr;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,7 +16,7 @@ pub struct Image {
     pub mount: PathBuf,
     device: PathBuf,
     device_ino: u64,
-    dir: tempfile::TempDir,
+    _dir: tempfile::TempDir,
 }
 
 enum Outcome {
@@ -54,20 +54,43 @@ impl Format {
     }
 }
 
+fn succeeded(program: &str, args: &[&OsStr], out: io::Result<Output>) -> Result<String, String> {
+    let out = out
+        .map_err(|error| format!("{program} could not be run for the disk image tests: {error}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "{program} {args:?} failed: {}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn try_run(program: &str, args: &[&OsStr]) -> Result<String, String> {
+    succeeded(program, args, Command::new(program).args(args).output())
+}
+
 fn run(program: &str, args: &[&OsStr]) -> String {
+    try_run(program, args).unwrap_or_else(|error| panic!("{error}"))
+}
+
+fn run_on(input: &[u8], program: &str, args: &[&OsStr]) -> String {
     let out = Command::new(program)
         .args(args)
-        .output()
-        .unwrap_or_else(|error| {
-            panic!("{program} could not be run for the disk image tests: {error}")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            let written = child.stdin.take().expect("stdin is piped").write_all(input);
+            let out = child.wait_with_output()?;
+            match written {
+                Err(error) if out.status.success() => Err(error),
+                _ => Ok(out),
+            }
         });
-    assert!(
-        out.status.success(),
-        "{program} {args:?} failed: {}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).into_owned()
+    succeeded(program, args, out).unwrap_or_else(|error| panic!("{error}"))
 }
 
 fn attached_device(attached: &str, kind_matches: impl Fn(&str) -> bool) -> Option<PathBuf> {
@@ -79,14 +102,60 @@ fn attached_device(attached: &str, kind_matches: impl Fn(&str) -> bool) -> Optio
     })
 }
 
+fn base_disk(attached: &str) -> Result<(PathBuf, u64), String> {
+    let device = attached_device(attached, |kind| kind.ends_with("_partition_scheme"))
+        .ok_or_else(|| format!("no base disk in {attached:?}"))?;
+    let found = fs::metadata(&device)
+        .map_err(|error| format!("the attached device {}: {error}", device.display()))?;
+    Ok((device, found.ino()))
+}
+
+fn base_disk_of_file(image_file: &Path) -> Result<(PathBuf, u64), String> {
+    let file =
+        fs::metadata(image_file).map_err(|error| format!("{}: {error}", image_file.display()))?;
+    let same_file = |path: &str| {
+        fs::metadata(path).is_ok_and(|found| (found.dev(), found.ino()) == (file.dev(), file.ino()))
+    };
+    let info = try_run("hdiutil", &["info".as_ref()])?;
+    let mut images = vec![String::new()];
+    for line in info.lines() {
+        if !line.is_empty() && line.bytes().all(|byte| byte == b'=') {
+            images.push(String::new());
+        } else if let Some(image) = images.last_mut() {
+            image.push_str(line);
+            image.push('\n');
+        }
+    }
+    let image = images
+        .iter()
+        .find(|image| {
+            image.lines().any(|line| {
+                line.split_once(':').is_some_and(|(key, value)| {
+                    key.trim_end() == "image-path" && same_file(value.trim_start())
+                })
+            })
+        })
+        .ok_or_else(|| format!("hdiutil info lists no disk for {}", image_file.display()))?;
+    base_disk(image)
+}
+
 impl Image {
     pub fn attach(base: &Path, filesystem: &str, mount_name: &str) -> Image {
+        Image::attach_calling(base, filesystem, mount_name, |_, _| {})
+    }
+
+    pub fn attach_calling(
+        base: &Path,
+        filesystem: &str,
+        mount_name: &str,
+        before_each_try: impl FnMut(&str, &[&OsStr]),
+    ) -> Image {
         let format = Format::of(filesystem);
         let dir = tempfile::Builder::new()
             .prefix("anthology-image-")
             .tempdir_in(base)
             .expect("temp dir");
-        let image = dir.path().join("vault.dmg");
+        let file = dir.path().join("vault.dmg");
         let mount = dir.path().join(mount_name);
         fs::create_dir(&mount).expect("mount point");
         run(
@@ -99,7 +168,7 @@ impl Image {
                 format.layout.as_ref(),
                 "-partitionType".as_ref(),
                 format.partition_type.as_ref(),
-                image.as_os_str(),
+                file.as_os_str(),
             ],
         );
         let attached = run(
@@ -108,19 +177,41 @@ impl Image {
                 "attach".as_ref(),
                 "-nomount".as_ref(),
                 "-nobrowse".as_ref(),
-                image.as_os_str(),
+                file.as_os_str(),
             ],
         );
-        let device = attached_device(&attached, |kind| kind.ends_with("_partition_scheme"))
-            .unwrap_or_else(|| panic!("hdiutil attach printed no base disk: {attached}"));
-        let device_ino = fs::metadata(&device).expect("attached device").ino();
+        let printed = base_disk(&attached);
+        let (device, device_ino) = match &printed {
+            Ok(disk) => disk.clone(),
+            Err(failure) => base_disk_of_file(&file).unwrap_or_else(|unfound| {
+                panic!(
+                    "after hdiutil attach, {failure}, and no disk was found to detach: {unfound}"
+                )
+            }),
+        };
         let image = Image {
             mount,
             device,
             device_ino,
-            dir,
+            _dir: dir,
         };
-        let partition = attached_device(&attached, |kind| kind == format.partition_type)
+        if let Err(failure) = printed {
+            panic!(
+                "after hdiutil attach, {failure}; {}, found by hdiutil info, is detached",
+                image.device.display()
+            );
+        }
+        image.format_and_mount(&format, &attached, before_each_try);
+        image
+    }
+
+    fn format_and_mount(
+        &self,
+        format: &Format,
+        attached: &str,
+        mut before_each_try: impl FnMut(&str, &[&OsStr]),
+    ) {
+        let partition = attached_device(attached, |kind| kind == format.partition_type)
             .unwrap_or_else(|| {
                 panic!(
                     "hdiutil attach printed no {} partition: {attached}",
@@ -129,27 +220,32 @@ impl Image {
             });
         let mut newfs: Vec<&OsStr> = format.options.iter().map(OsStr::new).collect();
         newfs.extend(["-v".as_ref(), VOLUME_NAME.as_ref(), partition.as_os_str()]);
-        image.run_while_attached(format.newfs, &newfs);
+        self.run_while_attached(format.newfs, &newfs, &mut before_each_try);
         let volume = if format.is_apfs() {
-            image.apfs_volume(&partition)
+            apfs_volume(&partition)
         } else {
             partition
         };
-        image.run_while_attached(
+        self.run_while_attached(
             "diskutil",
             &[
                 "mount".as_ref(),
                 "nobrowse".as_ref(),
                 "-mountPoint".as_ref(),
-                image.mount.as_os_str(),
+                self.mount.as_os_str(),
                 volume.as_os_str(),
             ],
+            &mut before_each_try,
         );
-        image
     }
 
-    fn run_while_attached(&self, program: &str, args: &[&OsStr]) {
-        match self.run_until_not_busy(program, args) {
+    fn run_while_attached(
+        &self,
+        program: &str,
+        args: &[&OsStr],
+        before_each_try: &mut dyn FnMut(&str, &[&OsStr]),
+    ) {
+        match self.run_until_not_busy(program, args, before_each_try) {
             Ok(Ran) => {}
             Ok(Detached) => panic!(
                 "{} was detached before {program} {args:?} ran",
@@ -159,36 +255,12 @@ impl Image {
         }
     }
 
-    fn apfs_volume(&self, partition: &Path) -> PathBuf {
-        let container = self.diskutil_plist_value(
-            &["info".as_ref(), "-plist".as_ref(), partition.as_os_str()],
-            "APFSContainerReference",
-        );
-        let volume = self.diskutil_plist_value(
-            &["list".as_ref(), "-plist".as_ref(), container.as_ref()],
-            "AllDisksAndPartitions.0.APFSVolumes.0.DeviceIdentifier",
-        );
-        Path::new("/dev").join(volume)
-    }
-
-    fn diskutil_plist_value(&self, diskutil: &[&OsStr], key_path: &str) -> String {
-        let plist = self.dir.path().join("diskutil.plist");
-        fs::write(&plist, run("diskutil", diskutil)).expect("diskutil plist");
-        let value = run(
-            "plutil",
-            &[
-                "-extract".as_ref(),
-                key_path.as_ref(),
-                "raw".as_ref(),
-                "-o".as_ref(),
-                "-".as_ref(),
-                plist.as_os_str(),
-            ],
-        );
-        value.trim_end().to_owned()
-    }
-
-    fn run_until_not_busy(&self, program: &str, args: &[&OsStr]) -> Result<Outcome, String> {
+    fn run_until_not_busy(
+        &self,
+        program: &str,
+        args: &[&OsStr],
+        before_each_try: &mut dyn FnMut(&str, &[&OsStr]),
+    ) -> Result<Outcome, String> {
         let device = self.device.display();
         let deadline = Instant::now() + BUSY_LIMIT;
         loop {
@@ -198,6 +270,7 @@ impl Image {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Detached),
                 Err(error) => return Err(format!("{device} could not be checked: {error}")),
             }
+            before_each_try(program, args);
             let out = Command::new(program)
                 .args(args)
                 .output()
@@ -230,9 +303,39 @@ impl Image {
                 "-force".as_ref(),
                 self.device.as_os_str(),
             ],
+            &mut |_, _| {},
         )
         .map(|_| ())
     }
+}
+
+fn apfs_volume(partition: &Path) -> PathBuf {
+    let container = diskutil_plist_value(
+        &["info".as_ref(), "-plist".as_ref(), partition.as_os_str()],
+        "APFSContainerReference",
+    );
+    let volume = diskutil_plist_value(
+        &["list".as_ref(), "-plist".as_ref(), container.as_ref()],
+        "AllDisksAndPartitions.0.APFSVolumes.0.DeviceIdentifier",
+    );
+    Path::new("/dev").join(volume)
+}
+
+fn diskutil_plist_value(diskutil: &[&OsStr], key_path: &str) -> String {
+    let plist = run("diskutil", diskutil);
+    let value = run_on(
+        plist.as_bytes(),
+        "plutil",
+        &[
+            "-extract".as_ref(),
+            key_path.as_ref(),
+            "raw".as_ref(),
+            "-o".as_ref(),
+            "-".as_ref(),
+            "-".as_ref(),
+        ],
+    );
+    value.trim_end().to_owned()
 }
 
 impl Drop for Image {
