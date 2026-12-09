@@ -1,11 +1,12 @@
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
@@ -224,12 +225,21 @@ const INPUT_SPACE: &[(&str, &str)] = &[
         "every_operation_that_writes_keeps_the_lock_until_its_write_is_done",
     ),
     (
-        "no lock, a shared lock and an exclusive lock held by another program",
+        "no lock, a shared lock and an exclusive lock held by another program, while programs start",
         "is_locked_sees_only_an_exclusive_lock",
     ),
     (
         "work that finishes, panics or hangs",
         "a_bounded_wait_returns_the_result_or_the_panic_and_fails_when_the_work_hangs",
+    ),
+    (
+        "work that reads the pipe; panics, ends, or opens it and ends, before it is written; hangs; \
+         panics or hangs after reading",
+        "a_wait_for_the_pipe_returns_its_writer_or_the_panic_and_fails_when_the_work_ends_or_hangs",
+    ),
+    (
+        "a program started under the lock, found by path and on PATH",
+        "a_program_started_under_the_registry_lock_does_not_keep_it",
     ),
     (
         "every pair of a vault that can't be checked and a chosen folder in a small tree",
@@ -3601,20 +3611,119 @@ fn lock_if_free(dirs: &Dirs) -> Option<fs::File> {
 #[test]
 fn is_locked_sees_only_an_exclusive_lock() {
     let world = World::new();
-    path_registry(&world.dirs)
-        .open_folder(&world.folder("a"), 1)
-        .unwrap();
+    fs::create_dir_all(&world.dirs.app_support).unwrap();
     let lock = world.dirs.app_support.join(LOCK_FILE);
-    assert!(!is_locked(&world.dirs));
-    for (operation, locked) in [
-        (FlockOperation::LockShared, false),
-        (FlockOperation::LockExclusive, true),
-    ] {
-        let holder = fs::File::open(&lock).unwrap();
-        flock(&holder, operation).unwrap();
-        assert_eq!(is_locked(&world.dirs), locked, "{operation:?}");
-        drop(holder);
-        assert!(!is_locked(&world.dirs), "{operation:?}");
+    fs::File::create(&lock).unwrap();
+    let starters: Vec<_> = (0..4)
+        .map(|_| {
+            thread::spawn(|| {
+                for _ in 0..100 {
+                    let started = Command::new("/usr/bin/true").status();
+                    assert!(started.expect("true runs").success());
+                }
+            })
+        })
+        .collect();
+    loop {
+        assert!(!is_locked(&world.dirs));
+        for (operation, locked) in [
+            (FlockOperation::LockShared, false),
+            (FlockOperation::LockExclusive, true),
+        ] {
+            let holder = fs::File::open(&lock).unwrap();
+            flock(&holder, operation).unwrap();
+            assert_eq!(is_locked(&world.dirs), locked, "{operation:?}");
+            flock(&holder, FlockOperation::Unlock).unwrap();
+            assert!(!is_locked(&world.dirs), "{operation:?}");
+        }
+        if starters.iter().all(|starter| starter.is_finished()) {
+            break;
+        }
+    }
+    for starter in starters {
+        starter.join().unwrap();
+    }
+}
+
+struct StartsProgramsWhileLocked {
+    dirs: Dirs,
+    started: Rc<RefCell<Vec<Child>>>,
+}
+
+impl Bookmarks for StartsProgramsWhileLocked {
+    fn create(&self, folder: &Path) -> Result<Vec<u8>, BookmarkError> {
+        assert!(is_locked(&self.dirs), "create without the lock");
+        let mut found_on_path = Command::new("cat");
+        found_on_path.env("PATH", "/bin");
+        for mut program in [Command::new("/bin/cat"), found_on_path] {
+            let child = program.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
+            self.started.borrow_mut().push(child.expect("cat starts"));
+        }
+        PathBookmarks.create(folder)
+    }
+
+    fn resolve(&self, data: &[u8]) -> Result<Option<Resolved>, BookmarkError> {
+        PathBookmarks.resolve(data)
+    }
+
+    fn start_access(&self, folder: &Path) -> bool {
+        PathBookmarks.start_access(folder)
+    }
+
+    fn stop_access(&self, folder: &Path) {
+        PathBookmarks.stop_access(folder);
+    }
+}
+
+fn open_file_names(pid: u32) -> Vec<String> {
+    let listed = Command::new("lsof")
+        .args(["-a", "-p", &pid.to_string(), "-Fn"])
+        .output()
+        .expect("lsof runs");
+    String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .filter_map(|line| line.strip_prefix('n'))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_program_started_under_the_registry_lock_does_not_keep_it() {
+    let world = World::new();
+    let started = Rc::new(RefCell::new(Vec::new()));
+    let starts = StartsProgramsWhileLocked {
+        dirs: world.dirs.clone(),
+        started: started.clone(),
+    };
+    let mut registry = VaultRegistry::load(world.dirs.clone(), starts, SystemVolume).unwrap();
+    assert!(opened(registry.open_folder(&world.folder("a"), 1).unwrap()).1);
+    let lock = world.dirs.app_support.join(LOCK_FILE);
+    let children = started.take();
+    assert_eq!(children.len(), 2);
+    for mut child in children {
+        let mut input = child.stdin.take().expect("stdin is piped");
+        let mut output = child.stdout.take().expect("stdout is piped");
+        input.write_all(b"x").unwrap();
+        let mut echoed = [0];
+        output.read_exact(&mut echoed).unwrap();
+        assert_eq!(&echoed, b"x", "cat is running");
+        let names = open_file_names(child.id());
+        assert!(names.iter().any(|name| name == "/bin/cat"), "{names:?}");
+        assert!(
+            !names.iter().any(|name| Path::new(name) == lock),
+            "cat holds the registry lock file: {names:?}"
+        );
+        let other = lock.clone();
+        finishing_in_time(move || {
+            let file = fs::File::open(other).unwrap();
+            flock(&file, FlockOperation::LockExclusive).unwrap();
+        })
+        .wait(
+            "another program taking the registry lock while cat runs",
+            Instant::now() + LONGEST_OPERATION,
+        );
+        drop(input);
+        assert!(child.wait().unwrap().success());
     }
 }
 
@@ -3648,12 +3757,229 @@ impl<T> Finishing<T> {
         match self.0.recv_timeout(left) {
             Ok(Ok(value)) => value,
             Ok(Err(panicked)) => panic::resume_unwind(panicked),
-            Err(_) => panic!(
-                "{name} did not finish within {LONGEST_OPERATION:?}; an operation that opens the \
-                 registry file without reading it waits here for ever"
+            Err(_) => panic!("{name} did not finish within {left:?}"),
+        }
+    }
+}
+
+fn panic_text(payload: &(dyn Any + Send)) -> String {
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| {
+            payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+        })
+        .unwrap_or_else(|| "a panic without a message".to_owned())
+}
+
+enum Reached<T> {
+    Opened(io::Result<fs::File>),
+    Finished(thread::Result<T>),
+}
+
+struct OpeningOrFinishing<T> {
+    pipe: PathBuf,
+    reached: mpsc::Receiver<Reached<T>>,
+}
+
+fn opening_or_finishing<T: Send + 'static>(
+    pipe: PathBuf,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> OpeningOrFinishing<T> {
+    let (finished, reached) = mpsc::channel();
+    let opened = finished.clone();
+    let writing = pipe.clone();
+    thread::spawn(move || {
+        let _ = opened.send(Reached::Opened(
+            OpenOptions::new().write(true).open(writing),
+        ));
+    });
+    thread::spawn(move || {
+        let _ = finished.send(Reached::Finished(panic::catch_unwind(AssertUnwindSafe(
+            work,
+        ))));
+    });
+    OpeningOrFinishing { pipe, reached }
+}
+
+impl<T> OpeningOrFinishing<T> {
+    fn next(&self, name: &str, deadline: Instant, awaited: &str) -> Reached<T> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        self.reached
+            .recv_timeout(left)
+            .unwrap_or_else(|_| panic!("{name}: {awaited} within {left:?}"))
+    }
+
+    fn opened(&self, name: &str, deadline: Instant) -> fs::File {
+        let awaited = "the work neither opened the pipe nor finished";
+        let finished = match self.next(name, deadline, awaited) {
+            Reached::Opened(writer) => return writer.expect("the pipe opens for writing"),
+            Reached::Finished(finished) => finished,
+        };
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&self.pipe)
+            .expect("the pipe opens for reading, so its writer stops waiting");
+        match finished {
+            Err(panicked) => panic::resume_unwind(panicked),
+            Ok(_) => panic!("{name}: the work finished before anything was written to the pipe"),
+        }
+    }
+
+    fn step<R>(&self, deadline: Instant, step: impl FnOnce() -> R) -> R {
+        let failed = match panic::catch_unwind(AssertUnwindSafe(step)) {
+            Ok(value) => return value,
+            Err(failed) => failed,
+        };
+        let left = deadline.saturating_duration_since(Instant::now());
+        let work = match self.reached.recv_timeout(left) {
+            Ok(Reached::Finished(Ok(_))) => "the work finished".to_owned(),
+            Ok(Reached::Finished(Err(panicked))) => {
+                format!("the work panicked: {}", panic_text(&*panicked))
+            }
+            Ok(Reached::Opened(_)) => unreachable!("the pipe is opened once, before this step"),
+            Err(_) => format!("the work did not finish within {left:?}"),
+        };
+        panic!("{}; {work}", panic_text(&*failed))
+    }
+
+    fn finished(self, name: &str, deadline: Instant) -> T {
+        match self.next(name, deadline, "the work did not finish") {
+            Reached::Finished(Ok(value)) => value,
+            Reached::Finished(Err(panicked)) => panic::resume_unwind(panicked),
+            Reached::Opened(_) => unreachable!("the pipe is opened once, before this wait"),
+        }
+    }
+}
+
+#[test]
+fn a_wait_for_the_pipe_returns_its_writer_or_the_panic_and_fails_when_the_work_ends_or_hangs() {
+    let soon = || Instant::now() + Duration::from_secs(5);
+    let root = tempfile::tempdir().unwrap();
+    let fifo = |name: &str| {
+        let path = root.path().join(name);
+        let made = Command::new("mkfifo").arg(&path).status();
+        assert!(made.expect("mkfifo runs").success(), "mkfifo");
+        path
+    };
+    let reads = fifo("reads");
+    let reading = reads.clone();
+    let working = opening_or_finishing(reads, move || fs::read(reading).unwrap());
+    working.opened("reads", soon()).write_all(b"text").unwrap();
+    assert_eq!(working.finished("reads", soon()), b"text");
+
+    let failure = |working: OpeningOrFinishing<()>, name: &str, deadline: Instant| {
+        let failed = panic::catch_unwind(AssertUnwindSafe(|| working.opened(name, deadline)));
+        panic_text(&*failed.expect_err("a failure"))
+    };
+    let panics = opening_or_finishing(fifo("panics"), || panic!("before the pipe"));
+    assert_eq!(failure(panics, "panics", soon()), "before the pipe");
+    let ends = opening_or_finishing(fifo("ends"), || {});
+    assert_eq!(
+        failure(ends, "ends", soon()),
+        "ends: the work finished before anything was written to the pipe"
+    );
+    for round in 0..20 {
+        let name = format!("closes{round}");
+        let closes = fifo(&name);
+        let closing = closes.clone();
+        let working = opening_or_finishing(closes, move || drop(fs::File::open(closing).unwrap()));
+        match panic::catch_unwind(AssertUnwindSafe(|| working.opened(&name, soon()))) {
+            Ok(writer) => {
+                drop(writer);
+                working.finished(&name, soon());
+            }
+            Err(payload) => assert_eq!(
+                payload.downcast_ref::<String>(),
+                Some(&format!(
+                    "{name}: the work finished before anything was written to the pipe"
+                ))
             ),
         }
     }
+    let after = fifo("after");
+    let reading = after.clone();
+    let working = opening_or_finishing(after, move || {
+        fs::read(reading).unwrap();
+        panic!("after reading");
+    });
+    working.opened("after", soon()).write_all(b"text").unwrap();
+    let panicked = panic::catch_unwind(AssertUnwindSafe(|| working.finished("after", soon())));
+    let payload = panicked.expect_err("the panic is passed on");
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"after reading"));
+    let (_keeps_it_reading, never) = mpsc::channel::<()>();
+    let stays = fifo("stays");
+    let reading = stays.clone();
+    let working = opening_or_finishing(stays, move || {
+        fs::read(reading).unwrap();
+        let _ = never.recv();
+    });
+    working.opened("stays", soon()).write_all(b"text").unwrap();
+    let timed_out = panic::catch_unwind(AssertUnwindSafe(|| {
+        working.finished("stays", Instant::now() + Duration::from_millis(50))
+    }));
+    let message = timed_out.expect_err("a hang is a failure");
+    let message = message
+        .downcast_ref::<String>()
+        .expect("a formatted message");
+    assert!(
+        message.starts_with("stays: the work did not finish within"),
+        "{message}"
+    );
+    for round in 0..20 {
+        let name = format!("fails{round}");
+        let fails = fifo(&name);
+        let opening = fails.clone();
+        let working = opening_or_finishing(fails, move || {
+            let _opened = fs::File::open(opening).unwrap();
+            panic!("opened, then panicked");
+        });
+        let reported = panic::catch_unwind(AssertUnwindSafe(|| {
+            let writer = working.opened(&name, soon());
+            working.step(soon(), || {
+                let mut writer = writer;
+                writer.write_all(b"text").unwrap();
+            });
+            working.finished(&name, soon());
+        }));
+        let reported = panic_text(&*reported.expect_err("the work panicked"));
+        assert!(
+            reported.contains("opened, then panicked"),
+            "{name}: {reported}"
+        );
+    }
+    let wrong = fifo("wrong");
+    let reading = wrong.clone();
+    let working = opening_or_finishing(wrong, move || fs::read(reading).unwrap());
+    let writer = working.opened("wrong", soon());
+    let reported = panic::catch_unwind(AssertUnwindSafe(|| {
+        working.step(soon(), || {
+            drop(writer);
+            panic!("the step failed");
+        })
+    }));
+    assert_eq!(
+        panic_text(&*reported.expect_err("the step failed")),
+        "the step failed; the work finished"
+    );
+    let (_keeps_it_waiting, never) = mpsc::channel::<()>();
+    let hanging = fifo("hangs");
+    let hangs = opening_or_finishing(hanging.clone(), move || {
+        let _ = never.recv();
+    });
+    let hangs = failure(hangs, "hangs", Instant::now() + Duration::from_millis(50));
+    assert!(
+        hangs.starts_with("hangs: the work neither opened the pipe nor finished within"),
+        "{hangs}"
+    );
+    let _lets_the_writer_go = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(hanging)
+        .unwrap();
 }
 
 #[test]
@@ -3761,7 +4087,7 @@ fn every_operation_holds_the_lock_when_it_reads_the_registry_and_asks_about_fold
             .custom_flags(libc::O_NONBLOCK)
             .open(pipe(&root, reads.load(Ordering::SeqCst)))
             .unwrap();
-        let locked_at_reads = answering.wait(name, deadline);
+        let locked_at_reads = answering.wait(&format!("{name}, answering its reads"), deadline);
         assert!(
             !locked_at_reads.is_empty() && locked_at_reads.iter().all(|locked| *locked),
             "{name} must read the registry, and hold the lock each time: {locked_at_reads:?}"
@@ -3797,14 +4123,15 @@ fn every_operation_that_writes_keeps_the_lock_until_its_write_is_done() {
             put_pipe(&world.root, &file, 0);
 
             let deadline = Instant::now() + LONGEST_OPERATION;
-            let working = finishing_in_time(move || operation(&mut registry, missing, &found));
-            let reading = pipe(&world.root, 0);
-            let mut reader =
-                finishing_in_time(move || OpenOptions::new().write(true).open(reading).unwrap())
-                    .wait(&case, deadline);
-            assert!(is_locked(&world.dirs), "{case}: read without the lock");
-            reader.write_all(&text).unwrap();
-            drop(reader);
+            let working = opening_or_finishing(pipe(&world.root, 0), move || {
+                operation(&mut registry, missing, &found);
+            });
+            let reader = working.opened(&case, deadline);
+            working.step(deadline, || {
+                let mut reader = reader;
+                assert!(is_locked(&world.dirs), "{case}: read without the lock");
+                reader.write_all(&text).unwrap();
+            });
             let seen = loop {
                 if let Some(lock) = lock_if_free(&world.dirs) {
                     let still_the_pipe =
@@ -3819,7 +4146,7 @@ fn every_operation_that_writes_keeps_the_lock_until_its_write_is_done() {
                 );
                 thread::yield_now();
             };
-            working.wait(&case, deadline);
+            working.finished(&case, deadline);
             let written = fs::read(&file).unwrap();
             assert_ne!(written, text, "{case}");
             assert_eq!(
