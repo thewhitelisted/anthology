@@ -357,6 +357,8 @@ mod tests {
                 "PROPTEST_RNG_SEED",
                 "STRATA_CASES",
                 "STRATA_WATCH_CASES",
+                "STRATA_LINKS_CASES",
+                "STRATA_LINKS_SIZE",
                 "RUSTFLAGS",
                 "CARGO_ENCODED_RUSTFLAGS",
             ] {
