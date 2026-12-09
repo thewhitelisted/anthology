@@ -58,7 +58,22 @@ theorem a_batch_reads_only_reported_paths_and_stale_doubted_links : SettleIsBoun
 
 theorem only_inodes_missing_links_are_doubted : DoubtsOnlyMissingLinks settle := sorry
 
-theorem fixpoint_stops_when_nothing_grows : FixpointStopsWhenNothingGrows fixpoint := sorry
+theorem fixpoint_stops_when_nothing_grows : FixpointStopsWhenNothingGrows fixpoint := by
+  intro f n
+  induction n with
+  | zero => intro s; exact ⟨0, Nat.le_refl 0, rfl, fun j hj => absurd hj (Nat.not_lt_zero j), fun h => absurd h (Nat.lt_irrefl 0)⟩
+  | succ n ih =>
+    intro s
+    by_cases h : (f s).length = s.length
+    · refine ⟨0, Nat.zero_le _, ?_, fun j hj => absurd hj (Nat.not_lt_zero j), fun _ => h⟩
+      simp [fixpoint, h, iter]
+    · obtain ⟨k, hk, he, hj, hl⟩ := ih (f s)
+      refine ⟨k + 1, Nat.succ_le_succ hk, ?_, fun j hjk => ?_, fun hlt => hl (Nat.lt_of_succ_lt_succ hlt)⟩
+      · simp only [fixpoint, beq_iff_eq, h, ite_false]
+        exact he
+      · cases j with
+        | zero => exact h
+        | succ j => exact hj j (Nat.lt_of_succ_lt_succ hjk)
 
 theorem fuel_suffices_to_reach_the_fixpoint : FuelSuffices fuel := sorry
 
@@ -131,15 +146,68 @@ theorem strictUnder_is_strictly_below : StrictUnderIsStrictlyBelow strictUnder :
     simp only [List.length_append]
     exact Nat.lt_add_of_pos_right (List.length_pos_iff.2 hs)
 
-theorem foldedUnder_in_any_spelling : FoldedUnderInAnySpelling foldedUnder := sorry
+theorem foldedUnder_in_any_spelling : FoldedUnderInAnySpelling foldedUnder := by
+  intro fs r p
+  rw [foldedUnder, List.isPrefixOf_iff_prefix]
+  constructor
+  · rintro ⟨t, ht⟩
+    refine ⟨p.take r.length, p.drop r.length, (List.take_append_drop _ _).symm, ?_⟩
+    rw [List.map_take, ← ht, List.take_left' (List.length_map _)]
+  · rintro ⟨q, s, rfl, hq⟩
+    exact ⟨s.map fs.fold, by rw [← hq, List.map_append]⟩
 
-theorem walkUnder_follows_the_setting : WalkUnderFollowsTheSetting walkUnder := sorry
+theorem walkUnder_follows_the_setting : WalkUnderFollowsTheSetting walkUnder := by
+  intro v fs r p
+  unfold walkUnder BelowAs
+  cases hv : v.foldWalks
+  · simp only [Bool.false_eq_true, ite_false, List.isPrefixOf_iff_prefix]
+    constructor
+    · rintro ⟨t, rfl⟩
+      exact ⟨r, t, rfl, rfl⟩
+    · rintro ⟨q, s, rfl, rfl⟩
+      exact ⟨s, rfl⟩
+  · simp only [ite_true]
+    exact foldedUnder_in_any_spelling fs r p
 
-theorem maximalTouched_is_outermost : MaximalTouchedIsOutermost maximalTouched := sorry
+theorem maximalTouched_is_outermost : MaximalTouchedIsOutermost maximalTouched := by
+  intro b x
+  simp only [maximalTouched, List.mem_filter, Bool.not_eq_true', List.any_eq_false, Bool.and_eq_true,
+    not_and, Outermost]
+  constructor
+  · rintro ⟨⟨hx, hw⟩, hn⟩
+    refine ⟨hx, hw, ?_⟩
+    rintro ⟨a, ha, haw, hs⟩
+    exact hn a ha haw ((strictUnder_is_strictly_below a x).2 hs)
+  · rintro ⟨hx, hw, hn⟩
+    exact ⟨⟨hx, hw⟩, fun a ha haw hs => hn ⟨a, ha, haw, (strictUnder_is_strictly_below a x).1 hs⟩⟩
 
-theorem walkRoots_follow_the_setting : WalkRootsFollowTheSetting walkRoots := sorry
+theorem walkRoots_follow_the_setting : WalkRootsFollowTheSetting walkRoots := by
+  intro v b x
+  unfold walkRoots
+  cases hv : v.walkEvery
+  · simp only [Bool.false_eq_true, ite_false, maximalTouched_is_outermost b x, forall_const]
+  · simp [List.mem_filter]
 
-theorem seeded_is_what_the_batch_names : SeededIsWhatTheBatchNames seeded := sorry
+theorem seeded_is_what_the_batch_names : SeededIsWhatTheBatchNames seeded := by
+  intro v sh fs b x
+  have hroots : (∃ t ∈ walkRoots v b, BelowAs v fs t x) ↔
+      ∃ t ∈ b.touched, wanted t = true ∧ (v.walkEvery = true ∨ Outermost b t) ∧ BelowAs v fs t x := by
+    constructor
+    · rintro ⟨t, ht, hb⟩
+      obtain ⟨h1, h2, h3⟩ := (walkRoots_follow_the_setting v b t).1 ht
+      refine ⟨t, h1, h2, ?_, hb⟩
+      cases hw : v.walkEvery
+      · exact Or.inr (h3 hw)
+      · exact Or.inl rfl
+    · rintro ⟨t, h1, h2, h3, hb⟩
+      refine ⟨t, (walkRoots_follow_the_setting v b t).2 ⟨h1, h2, fun hw => ?_⟩, hb⟩
+      rcases h3 with h3 | h3
+      · rw [hw] at h3
+        cases h3
+      · exact h3
+  have hw : ∀ r, walkUnder v fs r x = true ↔ BelowAs v fs r x := fun r => walkUnder_follows_the_setting v fs r x
+  simp only [seeded, Bool.and_eq_true, Bool.or_eq_true, List.contains_iff_mem, List.any_eq_true, hw]
+  rw [hroots, or_assoc]
 
 theorem sameObject_compares_inodes : SameObjectComparesInodes sameObject := by
   intro v a b
@@ -147,7 +215,11 @@ theorem sameObject_compares_inodes : SameObjectComparesInodes sameObject := by
 
 theorem grow_adds_what_the_rules_name : GrowAddsWhatTheRulesName grow := sorry
 
-theorem scope_is_the_grown_seeds : ScopeIsTheGrownSeeds scope := sorry
+theorem scope_is_the_grown_seeds : ScopeIsTheGrownSeeds scope := by
+  intro v sh fs b hc
+  obtain ⟨k, -, he, -, -⟩ := fixpoint_stops_when_nothing_grows (grow v sh fs) (fuel sh fs (seeds v sh fs b))
+    (seeds v sh fs b)
+  exact ⟨k, he, fuel_suffices_to_reach_the_fixpoint v sh fs b hc⟩
 
 theorem correct_is_the_watcher : CorrectIsTheWatcher correct := by
   simp [CorrectIsTheWatcher, correct]
