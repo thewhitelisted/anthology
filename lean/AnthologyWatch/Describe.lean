@@ -1,4 +1,4 @@
-import AnthologyWatch.Model
+import AnthologyWatch.Spec
 
 namespace AnthologyWatch
 
@@ -14,13 +14,25 @@ def BelowAs (v : Variant) (fs : Fs) (r p : Path) : Prop :=
 def Outermost (b : Batch) (t : Path) : Prop :=
   ¬ ∃ a ∈ b.touched, wanted a = true ∧ StrictlyBelow a t
 
+def ProperAncestorsAreTheFoldersAbove (f : Path → List Path) : Prop :=
+  ∀ p, (f p).Nodup ∧ ∀ x, x ∈ f p ↔ x ≠ [] ∧ StrictlyBelow x p
+
+def SeedsAreTheSeeded (f : Variant → Table → Fs → Batch → List Path) : Prop :=
+  ∀ v sh fs b, (f v sh fs b).Nodup ∧ ∀ x, x ∈ f v sh fs b ↔ seeded v sh fs b x = true
+
 def FixpointStopsWhenNothingGrows (fp : (List Path → List Path) → Nat → List Path → List Path) : Prop :=
   ∀ f n s, ∃ k, k ≤ n ∧ fp f n s = iter f k s ∧
     (∀ j, j < k → (f (iter f j s)).length ≠ (iter f j s).length) ∧
     (k < n → (f (iter f k s)).length = (iter f k s).length)
 
-def FuelBoundsTheScope (fu : Table → Fs → List Path → Nat) : Prop :=
-  ∀ sh fs s, (dedup (s ++ s.flatMap properAncestors ++ keys fs.entries ++ keys sh)).length < fu sh fs s
+def ScopeConditions (sh : Table) (fs : Fs) : Prop :=
+  LocateSound fs ∧
+    ((treeClosed sh = true ∧ treeClosed fs.entries = true) ∨ ∀ x y, fs.fold x = fs.fold y → x = y)
+
+def FuelSuffices (fu : Table → Fs → List Path → Nat) : Prop :=
+  ∀ v sh fs b, ScopeConditions sh fs →
+    ∀ x, x ∈ grow v sh fs (fixpoint (grow v sh fs) (fu sh fs (seeds v sh fs b)) (seeds v sh fs b)) ↔
+      x ∈ fixpoint (grow v sh fs) (fu sh fs (seeds v sh fs b)) (seeds v sh fs b)
 
 def IsKindReadsTheKind (f : Kind → Option Meta → Bool) : Prop :=
   ∀ k m, f k m = true ↔ ∃ x, m = some x ∧ x.kind = k
@@ -71,8 +83,8 @@ def GrowAddsWhatTheRulesName (f : Variant → Table → Fs → List Path → Lis
   ∀ v sh fs s, (f v sh fs s).Nodup ∧ ∀ x, x ∈ f v sh fs s ↔ wanted x = true ∧ (x ∈ s ∨ Grows v sh fs s x)
 
 def ScopeIsTheGrownSeeds (sc : Variant → Table → Fs → Batch → List Path) : Prop :=
-  ∀ v sh fs b, ∃ k, sc v sh fs b = iter (grow v sh fs) k (seeds v sh fs b) ∧
-    (grow v sh fs (sc v sh fs b)).length = (sc v sh fs b).length
+  ∀ v sh fs b, ScopeConditions sh fs → ∃ k, sc v sh fs b = iter (grow v sh fs) k (seeds v sh fs b) ∧
+    ∀ x, x ∈ grow v sh fs (sc v sh fs b) ↔ x ∈ sc v sh fs b
 
 def CorrectIsTheWatcher (v : Variant) : Prop :=
   v.dirRule = true ∧ v.siblings = true ∧ v.ancestors = true ∧ v.rescanSeeds = true ∧

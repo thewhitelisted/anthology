@@ -10,36 +10,37 @@ def world (t : Table) (out : Nat → Nat := fun _ => 0) : World := ⟨noLocate t
 def report (ps : List Path) : Batch := ⟨ps, []⟩
 
 def topNote : Table := [([a], file 10 1 1)]
-def topLinked : Table := [([a], file 10 1 2), ([z], file 10 1 2)]
-def topUnlinked : Table := [([a], file 10 1 3)]
 
 def shortLink : List Moment :=
-  [.change (world topLinked) (report [[z], []]),
-   .change (world topUnlinked) (report [[z]]),
+  [.change (.link [a] [z] 2) none (report [[z], []]),
+   .change (.remove [z] 3) none (report [[z]]),
    .handle (report [[z], []])]
 
 def inFolder : Table := [([d], dir 20), ([d, a], file 10 1 1)]
-def linkMade : Table := [([d], dir 20), ([d, a], file 10 1 2), ([z], file 10 1 2)]
-def linkRenamed : Table := [([d], dir 20), ([d, a], file 10 1 3), ([c], file 10 1 3)]
-def linkChmod : Table := [([d], dir 20), ([d, a], file 10 1 4), ([c], file 10 1 4)]
-def linkGone : Table := [([d], dir 20), ([d, a], file 10 1 5)]
 
 def outsideLink : Nat → Nat := fun i => if i = 10 then 1 else 0
 
 def renamedDuringBatch : List Moment :=
-  [.change (world linkMade) (report [[z], [d]]),
-   .change (world linkRenamed) (report [[z], [c]]),
+  [.change (.link [d, a] [z] 2) none (report [[z], [d]]),
+   .change (.move [z] [c] 3) none (report [[z], [c]]),
    .handle (report [[z], [d]]),
-   .change (world linkChmod) (report [[c]]),
-   .change (world linkGone outsideLink) (report [[c]]),
+   .change (.chmod [c] 4) none (report [[c]]),
+   .change (.moveOut [c] 5) none (report [[c]]),
    .handle (report [[z], [c]])]
 
 def renamedOneBatch : List Moment :=
-  [.change (world linkMade) (report [[z], [d]]),
-   .change (world linkRenamed) (report [[z], [c]]),
-   .change (world linkChmod) (report [[c]]),
-   .change (world linkGone outsideLink) (report [[c]]),
+  [.change (.link [d, a] [z] 2) none (report [[z], [d]]),
+   .change (.move [z] [c] 3) none (report [[z], [c]]),
+   .change (.chmod [c] 4) none (report [[c]]),
+   .change (.moveOut [c] 5) none (report [[c]]),
    .handle (report [[z], [d], [c]])]
+
+def backupLinkedIn : List Moment :=
+  [.change (.linkIn [z] (file 10 1) 2) none (report [[z]]),
+   .change (.remove [z] 3) none (report [[z]]),
+   .handle (report [[z]])]
+
+def unseenRun (k : Nat) : List Moment := [.change (.unseen 10 1 k) none (report [])]
 
 def finalTable (S : Settler) (d0 : World) (ms : List Moment) : Table :=
   (runWith S record (S ⟨[], []⟩ d0 wholeVault, d0) ms).1.table
@@ -73,36 +74,37 @@ def apartFolder : Table := [([a], file 10 1), ([d], dir 20), ([d, b], file 12 1)
 def intoFolder : List (Path × Meta) := [([a], file 11 2)]
 
 def goneRun : List Moment :=
-  [.change (world []) (report [[a]]), .own renameA (stamps 5) (report []), .handle (report [[a]])]
+  [.change (.remove [a] 2) none (report [[a]]), .own renameA (stamps 5) none (report []),
+   .handle (report [[a]])]
 
-def sameInodeRun : List Moment := [.own renameA (stamps 5) (report [])]
+def sameInodeRun : List Moment := [.own renameA (stamps 5) none (report [])]
 
-def ownWriteRun : List Moment := [.own writeA (stamps 3) (report [[a], [b]]), .handle (report [[a], [b]])]
+def ownWriteRun : List Moment :=
+  [.own writeA (stamps 3) none (report [[a], [b]]), .handle (report [[a], [b]])]
 
 def ownRenameRun : List Moment :=
-  [.change (world editedA) (report [[a]]), .own renameA (stamps 5) (report [[a], [b]]),
+  [.change (.write 10 true 9) none (report [[a]]), .own renameA (stamps 5) none (report [[a], [b]]),
    .handle (report [[a], [b]])]
 
 def nestedBefore : Table := [([d], dir 20), ([d, x], dir 21), ([d, x, a], file 10 1), ([a], file 10 1)]
-def nestedAfter : Table := [([e], dir 20), ([e, x], dir 21), ([e, x, a], file 10 1), ([a], file 10 1)]
 
-def nestedRun : List Moment := [.change (world nestedAfter) (report [[d], [e]]), .handle (report [[d], [e]])]
+def nestedRun : List Moment := [.change (.move [d] [e] 2) none (report [[d], [e]]), .handle (report [[d], [e]])]
 
-def movedOver : Table := [([d], dir 20), ([d, x], dir 21), ([a], file 10 1 2), ([d, z], file 10 1 2)]
+def ownNestedRun : List Moment :=
+  [.own (.renamed [d] [e]) (stamps 2) none (report [[d], [e]]),
+   .change (.chmod [e, x, a] 3) none (report [[e, x, a]]),
+   .handle (report [[d], [e], [e, x, a]])]
 
 def displacedRun : List Moment :=
-  [.change (world movedOver) (report [[d, x, a], [d, z]]),
-   .own (.wrote [d, x, a] (file 100 3)) (stamps 3) (report [[d, x, a]]),
+  [.change (.move [d, x, a] [d, z] 2) none (report [[d, x, a], [d, z]]),
+   .own (.wrote [d, x, a] (file 100 3)) (stamps 3) none (report [[d, x, a]]),
    .handle (report [[d, x, a]]),
-   .own (.renamed [d, x, a] [d, z]) (stamps 4) (report [[d, x, a], [d, z]]),
+   .own (.renamed [d, x, a] [d, z]) (stamps 4) none (report [[d, x, a], [d, z]]),
    .handle (report [[d, x, a], [d, z]])]
 
 def folderBefore : Table := [([d], dir 20), ([d, a], file 10 1)]
-def folderAfter : Table := [([d], ⟨20, .dir, 1, 1⟩), ([d, a], file 10 1), ([d, b], file 11 1)]
 
-def folderRun : List Moment := [.change (world folderAfter) (report [[d, b]]), .handle (report [[d, b]])]
-
-def folderStamped : Table := [([d], ⟨20, .dir, 5, 0⟩), ([d, a], file 10 1)]
-def removeInFolder : Own := .removed [d, a]
+def folderRun : List Moment :=
+  [.change (.create [d, b] (file 11 1)) none (report [[d, b]]), .handle (report [[d, b]])]
 
 end AnthologyWatch.Examples

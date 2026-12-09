@@ -3,30 +3,21 @@ import AnthologyWatch.RunModel
 
 namespace AnthologyWatch
 
-def announced (before after : Table) (r : Batch) (p : Path) : Bool :=
-  r.touched.any (fun t => t.isPrefixOf p) || r.rescan.any (fun x => x.isPrefixOf p) ||
-    match find before p, find after p with
-    | some m, some n => m.ino == n.ino && r.touched.any (fun t => wanted t &&
-        (inoAt before t == some m.ino || inoAt after t == some m.ino))
-    | _, _ => false
+def covers (b : Batch) (ps : List Path) : Bool :=
+  ps.all (fun p => b.touched.contains p || b.rescan.any (fun r => r.isPrefixOf p))
 
-def linksAnnounced (before after : Table) (r : Batch) : Bool :=
-  (view after).all (fun e => e.2.kind == .dir || inoAt before e.1 == some e.2.ino ||
-    (view before).all (fun s => s.2.ino != e.2.ino) ||
-    (view before).any (fun s => s.2.ino == e.2.ino &&
-      r.touched.any (fun t => t.isPrefixOf s.1 || t == s.1.dropLast)))
-
-def explained (before after : Table) (r : Batch) : Bool :=
-  (diffPaths (comparableTable (view before)) (comparableTable after)).all (announced before after r) &&
-    linksAnnounced before after r
+def reportedStep (d : World) : Moment → Bool
+  | .change op _ sent => op.seen && ((applyOp op d).isNone || covers sent (fsReports op d.fs.entries))
+  | .own op c _ sent => (applyOwn op d.fs.entries c).isNone || covers sent (ownReports c op d.fs.entries)
+  | .handle _ => true
 
 def worlds (d : World) : List Moment → List World
   | [] => [d]
   | m :: ms => d :: worlds (m.world d) ms
 
-def explainedSteps (d : World) : List Moment → Bool
+def reportedSteps (d : World) : List Moment → Bool
   | [] => true
-  | m :: ms => explained d.fs.entries (m.world d).fs.entries m.sent && explainedSteps (m.world d) ms
+  | m :: ms => reportedStep d m && reportedSteps (m.world d) ms
 
 def handles (m : Moment) (b : Batch → Bool) : Bool :=
   match m with
@@ -46,7 +37,7 @@ def WorldOK (d0 d : World) : Prop :=
 def Converges (S : Settler) (R : Recorder) : Prop :=
   ∀ (d0 : World) (ms : List Moment),
     (∀ d ∈ worlds d0 ms, WorldOK d0 d) →
-    explainedSteps d0 ms = true →
+    reportedSteps d0 ms = true →
     handledLater ms = true →
     SameTable (comparableTable (runWith S R (S ⟨[], []⟩ d0 wholeVault, d0) ms).1.table)
       (comparableTable (view (runWith S R (S ⟨[], []⟩ d0 wholeVault, d0) ms).2.fs.entries))
@@ -71,8 +62,7 @@ def ownFits (d : Table) : Own → Bool
       | _, none => true
       | _, _ => false
   | .removed p => wanted p && (find d p).isSome
-  | .wroteAll ws => ws.all (fun w => writeFits d w.1 w.2) &&
-    ws.all (fun w => ws.all (fun v => w.2.ino != v.2.ino || w.1 == v.1))
+  | .wroteAll ws => ws.all (fun w => writeFits d w.1 w.2)
 
 def OwnRecordsOnlyWhatAnthologyDid (R : Recorder) : Prop :=
   ∀ (sh d d' : Table) (op : Own) (x : Path), recordable d op = true → recordable d' op = true →
@@ -134,10 +124,11 @@ def ListsEachFolderOnce (R : Recorder) (F : Table → List (Path × Meta) → Li
         d'.filter (fun e => (F sh ws).contains (folderOf e.1)) →
       R sh d (.wroteAll ws) = R sh d' (.wroteAll ws)
 
-def WidenIsBounded (W : WatchState → World → Batch → Batch) : Prop :=
-  ∀ (w : WatchState) (d : World) (b : Batch),
-    (b.touched.contains [] = false → (W w d b).rescan = b.rescan) ∧
-    ∀ x ∈ (W w d b).touched, x ∈ b.touched ∨
+def SettleIsBounded (S : Settler) : Prop :=
+  ∀ (w : WatchState) (d : World) (b : Batch), ∃ b' : Batch,
+    (S w d b).table = (normalise w.table d.fs b').shadow ∧
+    (b.touched.contains [] = false → b'.rescan = b.rescan) ∧
+    ∀ x ∈ b'.touched, x ∈ b.touched ∨
       (∃ m, (x, m) ∈ w.table ∧ m.ino ∈ w.doubted) ∧ find w.table x ≠ find d.fs.entries x
 
 def DoubtsOnlyMissingLinks (S : Settler) : Prop :=

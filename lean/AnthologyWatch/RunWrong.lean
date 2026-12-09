@@ -6,42 +6,63 @@ namespace AnthologyWatch.Examples
 
 theorem wrong_current_watcher_breaks_converges : ¬ Converges current record := by
   intro h
-  have := h (world topNote) shortLink shortLink_worlds_ok (by decide) (by decide) [a]
+  have := h (world topNote) shortLink (worlds_ok _ _ (by decide)) (by decide) (by decide) [a]
   revert this
   decide
 
 theorem wrong_no_root_rescan_breaks_converges : ¬ Converges noRootRescan record := by
   intro h
-  have := h (world topNote) shortLink shortLink_worlds_ok (by decide) (by decide) [a]
+  have := h (world topNote) shortLink (worlds_ok _ _ (by decide)) (by decide) (by decide) [a]
   revert this
   decide
 
 theorem wrong_no_doubt_breaks_converges_across_split_batches : ¬ Converges noDoubt record := by
   intro h
-  have := h (world inFolder) renamedDuringBatch renamedDuringBatch_worlds_ok (by decide) (by decide)
-    [d, a]
+  have := h (world inFolder) renamedDuringBatch (worlds_ok _ _ (by decide)) (by decide) (by decide) [d, a]
+  revert this
+  decide
+
+theorem wrong_no_doubt_breaks_converges_with_a_backup_link : ¬ Converges noDoubt record := by
+  intro h
+  have := h (world topNote outsideLink) backupLinkedIn (worlds_ok _ _ (by decide)) (by decide) (by decide) [a]
   revert this
   decide
 
 theorem wrong_current_watcher_breaks_converges_across_split_batches : ¬ Converges current record := by
   intro h
-  have := h (world inFolder) renamedDuringBatch renamedDuringBatch_worlds_ok (by decide) (by decide)
-    [d, a]
+  have := h (world inFolder) renamedDuringBatch (worlds_ok _ _ (by decide)) (by decide) (by decide) [d, a]
   revert this
   decide
 
-def stepDoubtingNothing (s : WatchState × World) (m : Moment) : WatchState × World :=
+theorem no_settler_follows_an_unseen_change (S : Settler) (R : Recorder) :
+    ¬ (SameTable (comparableTable (runWith S R (S ⟨[], []⟩ (world topNote outsideLink) wholeVault,
+          world topNote outsideLink) (unseenRun 2)).1.table)
+        (comparableTable (view (runWith S R (S ⟨[], []⟩ (world topNote outsideLink) wholeVault,
+          world topNote outsideLink) (unseenRun 2)).2.fs.entries)) ∧
+      SameTable (comparableTable (runWith S R (S ⟨[], []⟩ (world topNote outsideLink) wholeVault,
+          world topNote outsideLink) (unseenRun 3)).1.table)
+        (comparableTable (view (runWith S R (S ⟨[], []⟩ (world topNote outsideLink) wholeVault,
+          world topNote outsideLink) (unseenRun 3)).2.fs.entries))) := by
+  rintro ⟨h2, h3⟩
+  have e2 := h2 [a]
+  have e3 := h3 [a]
+  simp only [runWith, unseenRun, List.foldl, stepWith] at e2 e3
+  rw [e2] at e3
+  revert e3
+  decide
+
+def stepWithoutDoubt (S : Settler) (R : Recorder) (s : WatchState × World) (m : Moment) : WatchState × World :=
   match m with
-  | .own op c _ =>
+  | .own op c _ _ =>
     match applyOwn op s.2.fs.entries c with
-    | some t => ({ s.1 with table := record s.1.table t op }, m.world s.2)
+    | some t => ({ s.1 with table := R s.1.table t op }, m.world s.2)
     | none => s
-  | _ => stepWith settle record s m
+  | _ => stepWith S R s m
 
 theorem wrong_own_operations_doubting_nothing_leave_a_link_stale :
-    let s := displacedRun.foldl stepDoubtingNothing (settle ⟨[], []⟩ (world nestedBefore) wholeVault,
+    let s := displacedRun.foldl (stepWithoutDoubt settle record) (settle ⟨[], []⟩ (world nestedBefore) wholeVault,
       world nestedBefore)
-    sameRows s.1.table (view s.2.fs.entries) = false := by
+    sameRows (comparableTable s.1.table) (comparableTable (view s.2.fs.entries)) = false := by
   decide
 
 def diskMetadata : Recorder := recordWith { knownContent := false }
@@ -54,7 +75,7 @@ def uncheckedDisk : Recorder := recordWith { checksDisk := false }
 
 theorem wrong_unchecked_disk_breaks_converges : ¬ Converges settle uncheckedDisk := by
   intro h
-  have := h (world linkPair) sameInodeRun sameInodeRun_worlds_ok (by decide) (by decide) [a]
+  have := h (world linkPair) sameInodeRun (worlds_ok _ _ (by decide)) (by decide) (by decide) [a]
   revert this
   decide
 
@@ -146,17 +167,29 @@ theorem wrong_every_folder_listed_breaks_each_folder_once :
     simp only [apartFolder, List.mem_cons, List.not_mem_nil, or_false, Prod.mk.injEq] at hm
     rcases hm with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> revert hf hi <;> decide
 
-theorem wrong_rescan_every_batch_breaks_widen_is_bounded :
-    ¬ WidenIsBounded (widen { rescansEveryBatch := true }) := by
+theorem wrong_rescan_every_batch_breaks_settle_is_bounded :
+    ¬ SettleIsBounded (settleWith { rescansEveryBatch := true }) := by
   intro h
-  have := (h ⟨[], []⟩ (world []) (report [[a]])).1 (by decide)
-  revert this
+  obtain ⟨b', ht, hr, hx⟩ := h ⟨knownA, []⟩ (world editedA) (report [])
+  have hnil : b'.touched = [] := by
+    apply List.eq_nil_iff_forall_not_mem.2
+    intro y hy
+    rcases hx y hy with hy | ⟨⟨m, -, hm⟩, -⟩
+    · cases hy
+    · cases hm
+  have hb : b' = ⟨[], []⟩ := by
+    rcases b' with ⟨t, r⟩
+    simp only at hnil hr
+    rw [hnil, hr (by decide)]
+    rfl
+  subst hb
+  revert ht
   decide
 
-theorem wrong_read_every_doubted_link_breaks_widen_is_bounded :
-    ¬ WidenIsBounded (widen { readsEveryDoubtedLink := true }) := by
+theorem wrong_read_every_doubted_link_breaks_widen :
+    ¬ WidenAddsStaleDoubtedLinks (widen { readsEveryDoubtedLink := true }) := by
   intro h
-  rcases (h ⟨knownA, [10]⟩ (world knownA) (report [])).2 [a] (by decide) with hx | ⟨_, hs⟩
+  rcases ((h ⟨knownA, [10]⟩ (world knownA) (report [])).2 [a]).1 (by decide) with hx | ⟨_, hs⟩
   · revert hx
     decide
   · exact hs rfl
@@ -224,13 +257,170 @@ def renameAnything (op : Own) (d : Table) (c : Nat → Nat) : Option Table :=
 
 theorem wrong_rename_of_a_missing_note_works : ¬ ApplyOwnFollowsTheDisk renameAnything := by
   intro h
-  have := h.2.2.1 [] [a] [b] (stamps 1)
+  have := h.2.1 [] [a] [b] (stamps 1)
+  revert this
+  decide
+
+theorem wrong_stampAll_stamps_nothing : ¬ StampAllStampsTheInodes (fun t _ _ => t) := by
+  intro h
+  have := (h knownA [10] (stamps 5)).2 [a]
+  revert this
+  decide
+
+theorem wrong_a_top_path_has_no_parent_folder :
+    ¬ ParentIsFolderReadsTheParent (fun d p => isKind .dir (find d p.dropLast)) := by
+  intro h
+  have := (h [] [a]).2 (Or.inl rfl)
+  revert this
+  decide
+
+theorem wrong_a_full_folder_is_empty : ¬ EmptyFolderHasNothingBelow (fun d p => isKind .dir (find d p)) := by
+  intro h
+  have := ((h folderBefore [d]).1 (by decide)).2 ([d, a], file 10 1) (by simp [folderBefore])
+  exact this ⟨[a], by simp, rfl⟩
+
+theorem wrong_in_place_write_is_refused :
+    ¬ NewInodeIsFreshOrInPlace (fun d _ m => !(d.map (·.2.ino)).contains m.ino) := by
+  intro h
+  have := (h knownA [a] (file 10 2)).2 (Or.inl rfl)
+  revert this
+  decide
+
+theorem wrong_write_over_a_folder_works :
+    ¬ WriteWorksLikeTheDisk (fun d p m => !p.isEmpty && parentIsFolder d p && decide (m.kind ≠ .dir) &&
+      newInode d p m) := by
+  intro h
+  have := ((h [([d], dir 20)] [d] (file 30 1)).1 (by decide)).2.2.1 (dir 20) (by decide)
+  exact this rfl
+
+def renameWorksAnywhere (d : Table) (src dst : Path) : Bool :=
+  match find d src, find d dst with
+  | some _, none => !dst.isEmpty && parentIsFolder d dst
+  | some m, some n => m.ino == n.ino || if m.kind = .dir then isKind .dir (some n) && emptyFolder d dst else n.kind != .dir
+  | none, _ => false
+
+theorem wrong_a_folder_moves_into_itself : ¬ RenameWorksLikeTheDisk renameWorksAnywhere := by
+  intro h
+  have := ((h [([d], dir 20)] [d] [d, x]).1 (by decide)).1
+  exact this ⟨[x], by simp, rfl⟩
+
+theorem wrong_writeOn_updates_one_link_only :
+    ¬ WriteOnWritesEveryLink (fun t p m c => t.filter (fun e => e.1 != p) ++ [(p, { m with cstamp := c m.ino })]) := by
+  intro h
+  have := (h linkPair [a] (file 10 2) (stamps 3)).2 [b] (by decide)
+  revert this
+  decide
+
+def renameOnStampingOnlyTheMoved (d : Table) (src dst : Path) (m : Meta) (c : Nat → Nat) : Table :=
+  let rest := d.filter (fun e => !below src e.1 && !below dst e.1)
+  let moved := (d.filter (fun e => below src e.1)).map (fun e =>
+    if e.1 = src then (dst, { m with cstamp := c m.ino }) else (moveUnder src dst e.1, e.2))
+  stampAll rest [m.ino] c ++ moved
+
+theorem wrong_renameOn_leaves_displaced_links : ¬ RenameOnMovesTheTree renameOnStampingOnlyTheMoved := by
+  intro h
+  have := (h [([a], file 10 1), ([b], file 11 1), ([c], file 11 1)] [a] [b] (file 10 1) (stamps 5)).2.2.2 [c]
+    (by decide) (by decide)
+  revert this
+  decide
+
+theorem wrong_removeOn_leaves_other_links : ¬ RemoveOnRemovesTheTree (fun t p _ => t.filter (fun e => !below p e.1)) := by
+  intro h
+  have := (h linkPair [a] (stamps 5) [b]).2 (by decide)
+  revert this
+  decide
+
+theorem wrong_applyWrite_never_fails :
+    ¬ ApplyWriteWritesWhenItWorks (fun c d w => some (writeOn d w.1 w.2 c)) := by
+  intro h
+  have := h (stamps 1) [([d], dir 20)] ([d], file 30 1)
+  revert this
+  decide
+
+def writeOneLink (op : Own) (d : Table) (c : Nat → Nat) : Option Table :=
+  match op with
+  | .wrote p m => if writeWorks d p m then some (d.filter (fun e => e.1 != p) ++ [(p, { m with cstamp := c m.ino })]) else none
+  | _ => applyOwn op d c
+
+theorem wrong_own_write_updates_one_link_only : ¬ ApplyOwnFollowsTheDisk writeOneLink := by
+  intro h
+  have := h.1 linkPair [a] (file 10 2) (stamps 3)
+  revert this
+  decide
+
+theorem wrong_own_operations_touch_no_inode : ¬ OwnInosAreTheTouchedInodes (fun _ _ => []) := by
+  intro h
+  have := ((h knownA 10).1 [a] (file 10 2)).2 (Or.inl rfl)
+  cases this
+
+theorem wrong_own_operations_doubt_nothing : ¬ StepWithFollowsTheMoment stepWithoutDoubt := by
+  intro h
+  have := congrArg (fun s => s.1.doubted)
+    ((h settle record (⟨knownA, []⟩, world knownA)).2.2.1 writeA (stamps 3) none (report [])
+      [([a], file 10 2 3)] (by decide))
+  revert this
+  decide
+
+theorem wrong_sameMeta_ignores_the_kind : ¬ SameMetaComparesInodes (fun _ o n => o.ino == n.ino) := by
+  intro h
+  have := ((h correct (file 10 1) (dir 10)).1 (by decide)).2 rfl
+  cases this
+
+theorem wrong_inosOf_skips_folders :
+    ¬ InosOfListsEveryInode (fun t => (t.filter (fun e => e.2.kind != .dir)).map (·.2.ino)) := by
+  intro h
+  have := h [([d], dir 20)]
+  revert this
+  decide
+
+theorem wrong_freeAt_ignores_the_folder :
+    ¬ FreeAtIsAnEmptySpot (fun d p => !p.isEmpty && (find d p).isNone) := by
+  intro h
+  have := ((h [] [d, a]).1 (by decide)).2.2
+  revert this
+  decide
+
+theorem wrong_metaOf_ignores_the_vault : ¬ MetaOfReadsALink (fun _ _ m => m) := by
+  intro h
+  rcases h knownA 10 (file 10 5) with ⟨e, he, -, hf⟩ | ⟨hall, -⟩
+  · simp only [knownA, List.mem_singleton] at he
+    subst he
+    revert hf
+    decide
+  · exact hall ([a], file 10 1) (by simp [knownA]) rfl
+
+theorem wrong_countIn_counts_folders :
+    ¬ CountInCountsTheFileLinks (fun t i => (t.filter (fun e => e.2.ino == i)).length) := by
+  intro h
+  have := h [([d], dir 20)] 20
+  revert this
+  decide
+
+theorem wrong_onDisk_keeps_the_outside_links :
+    ¬ OnDiskReplacesTheEntries (fun w t _ => ⟨{ w.fs with entries := t }, w.outside⟩) := by
+  intro h
+  have := congrFun (h (world []) [] (fun _ => 1)).2.2.2 0
+  revert this
+  decide
+
+def linkKeepsStatus (op : DiskOp) (w : World) : Option World :=
+  match op with
+  | .link src dst k => (find w.fs.entries src).bind (fun m =>
+      if m.kind = .dir || !freeAt w.fs.entries dst then none
+      else some (onDisk w (w.fs.entries ++ [(dst, { m with cstamp := k })]) w.outside))
+  | _ => applyOp op w
+
+theorem wrong_a_link_keeps_the_status_of_the_others : ¬ ApplyOpChangesTheDisk linkKeepsStatus := by
+  intro h
+  have := congrArg (Option.map (·.fs.entries)) ((h (world topNote)).2.2.2.2.1 [a] [z] 2)
   revert this
   decide
 
 theorem wrong_moment_world_stays : ¬ MomentWorldIsTheDiskAfter (fun d _ => d) := by
   intro h
-  have := congrArg (fun w => w.fs.entries) (h.1 (world []) (world topNote) (report []))
+  have := congrArg (fun w => w.fs.entries)
+    (h.1 (world []) (.create [a] (file 10 1)) none (report [])
+      (onDisk (world []) [([a], file 10 1)] (world []).outside) rfl)
   revert this
   decide
 
@@ -260,9 +450,61 @@ theorem wrong_fixpoint_one_step_late : ¬ FixpointStopsWhenNothingGrows fixLate 
     decide
   | succ k => exact hj 0 (Nat.succ_pos k) rfl
 
-theorem wrong_fuel_counts_only_the_seeds : ¬ FuelBoundsTheScope (fun _ _ s => s.length) := by
+def chainTable : Table := [([c], file 10 1), ([a], dir 20), ([a, b], file 10 1)]
+
+theorem chainTable_conditions : ScopeConditions chainTable (noLocate []) :=
+  ⟨noLocate_sound _, Or.inl ⟨by decide, by decide⟩⟩
+
+theorem wrong_fuel_counts_only_the_seeds : ¬ FuelSuffices (fun _ _ s => s.length) := by
   intro h
-  have := h [] (noLocate [([a], file 10 1)]) []
+  have := (h correct chainTable (noLocate []) (touched [[c]]) chainTable_conditions [a]).1 (by decide)
+  revert this
+  decide
+
+def collapsing : Name → Name := fun n => if 11 ≤ n ∧ n ≤ 19 then n + 10 else n
+
+def spellingChain : Table :=
+  [([100], file 1 1), ([11, 1], file 1 1), ([21], file 2 1), ([12, 1], file 2 1), ([22], file 3 1),
+   ([13, 1], file 3 1), ([23], file 4 1), ([14, 1], file 4 1)]
+
+theorem scope_falls_short_without_the_conditions :
+    LocateSound ⟨[], none, collapsing⟩ ∧ treeClosed spellingChain = false ∧ collapsing 11 = collapsing 21 ∧
+      [14] ∈ grow correct spellingChain ⟨[], none, collapsing⟩
+        (scope correct spellingChain ⟨[], none, collapsing⟩ (touched [[100]])) ∧
+      [14] ∉ scope correct spellingChain ⟨[], none, collapsing⟩ (touched [[100]]) :=
+  ⟨(fun _ _ _ h _ => nomatch h), by decide, by decide, by decide, by decide⟩
+
+theorem scope_conditions_hold_where_the_normaliser_is_specified (sh : Table) (fs : Fs)
+    (hs : shadowWF sh = true) (hd : diskWF fs.entries = true) (hl : LocateSound fs) :
+    ScopeConditions sh fs := by
+  simp only [shadowWF, diskWF, Bool.and_eq_true] at hs hd
+  exact ⟨hl, Or.inl ⟨hs.1.2, hd.1.1.2⟩⟩
+
+def ownWriteIntoNewFolder : List Moment :=
+  [.change (.create [d] (dir 20)) none (report [[d]]),
+   .own (.wrote [d, a] (file 100 2)) (stamps 2) none (report [[d, a]]),
+   .handle (report [[d], [d, a]])]
+
+theorem a_run_table_need_not_be_tree_closed :
+    plainWorlds (world []) ownWriteIntoNewFolder = true ∧
+      reportedSteps (world []) ownWriteIntoNewFolder = true ∧ handledLater ownWriteIntoNewFolder = true ∧
+      treeClosed (runWith settle record (settle ⟨[], []⟩ (world []) wholeVault, world [])
+        (ownWriteIntoNewFolder.take 2)).1.table = false ∧
+      sameRows (finalTable settle (world []) ownWriteIntoNewFolder)
+        (finalDisk settle (world []) ownWriteIntoNewFolder) = true := by
+  decide
+
+theorem wrong_properAncestors_include_the_vault_folder :
+    ¬ ProperAncestorsAreTheFoldersAbove (fun p => (List.range p.length).map (fun k => p.take k)) := by
+  intro h
+  have := ((h [a, b]).2 []).1 (by decide)
+  exact this.1 rfl
+
+theorem wrong_seeds_keep_repeats :
+    ¬ SeedsAreTheSeeded (fun v sh fs b => (b.touched ++ b.rescan ++ keys fs.entries ++ keys sh).filter
+      (seeded v sh fs b)) := by
+  intro h
+  have := (h correct [] (noLocate knownA) (touched [[a]])).1
   revert this
   decide
 
@@ -336,8 +578,10 @@ theorem wrong_grow_without_siblings :
 theorem wrong_scope_is_only_the_seeds :
     ¬ ScopeIsTheGrownSeeds (fun v sh fs b => seeds v sh fs b) := by
   intro h
-  obtain ⟨k, _, hlen⟩ := h correct knownA (noLocate [([b], file 10 1 2)]) (touched [[b]])
-  revert hlen
+  obtain ⟨k, _, hfix⟩ := h correct knownA (noLocate [([b], file 10 1 2)]) (touched [[b]])
+    ⟨noLocate_sound _, Or.inl ⟨by decide, by decide⟩⟩
+  have := (hfix [a]).1 (by decide)
+  revert this
   decide
 
 theorem wrong_ctime_does_not_count : ¬ CorrectIsTheWatcher { ctimeCounts := false } := by

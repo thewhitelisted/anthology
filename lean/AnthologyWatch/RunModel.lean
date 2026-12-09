@@ -198,21 +198,134 @@ def recordWith (r : Recording) (sh d : Table) (op : Own) : Table :=
 
 def record : Table → Table → Own → Table := recordWith recording
 
+inductive DiskOp where
+  | create (p : Path) (m : Meta)
+  | write (i : Nat) (content : Bool) (k : Nat)
+  | chmod (p : Path) (k : Nat)
+  | remove (p : Path) (k : Nat)
+  | link (src dst : Path) (k : Nat)
+  | linkOut (src : Path) (k : Nat)
+  | linkIn (dst : Path) (m : Meta) (k : Nat)
+  | move (src dst : Path) (k : Nat)
+  | moveOut (p : Path) (k : Nat)
+  | moveIn (dst : Path) (t : Table) (k : Nat)
+  | touchRoot
+  | unseen (i n k : Nat)
+
+def freeAt (d : Table) (p : Path) : Bool := !p.isEmpty && (find d p).isNone && parentIsFolder d p
+
+def metaOf (d : Table) (i : Nat) (m : Meta) : Meta := ((d.find? (fun e => e.2.ino == i)).map (·.2)).getD m
+
+def countIn (t : Table) (i : Nat) : Nat := (t.filter (fun e => e.2.kind != .dir && e.2.ino == i)).length
+
+def onDisk (w : World) (t : Table) (o : Nat → Nat) : World := ⟨{ w.fs with entries := t }, o⟩
+
+def applyOp (op : DiskOp) (w : World) : Option World :=
+  let d := w.fs.entries
+  match op with
+  | .create p m =>
+    if freeAt d p && !(inosOf d).contains m.ino && w.outside m.ino == 0 then
+      some (onDisk w (d ++ [(p, m)]) w.outside)
+    else none
+  | .write i content k =>
+    if d.any (fun e => e.2.ino == i && e.2.kind == .dir) then none
+    else some (onDisk w (d.map (fun e => if e.2.ino == i then
+      (e.1, { e.2 with stamp := if content then k else e.2.stamp, cstamp := k }) else e)) w.outside)
+  | .chmod p k => (find d p).map (fun m => onDisk w (stampAll d [m.ino] (fun _ => k)) w.outside)
+  | .remove p k =>
+    match find d p with
+    | some m =>
+      if m.kind = .dir && (keys d).any (strictUnder p) then none
+      else some (onDisk w (stampAll (d.filter (fun e => e.1 != p)) [m.ino] (fun _ => k)) w.outside)
+    | none => none
+  | .link src dst k =>
+    match find d src with
+    | some m =>
+      if m.kind = .dir || !freeAt d dst then none
+      else some (onDisk w (stampAll d [m.ino] (fun _ => k) ++ [(dst, { m with cstamp := k })]) w.outside)
+    | none => none
+  | .linkOut src k =>
+    match find d src with
+    | some m =>
+      if m.kind = .dir then none
+      else some (onDisk w (stampAll d [m.ino] (fun _ => k))
+        (fun j => if j = m.ino then w.outside j + 1 else w.outside j))
+    | none => none
+  | .linkIn dst m k =>
+    let n := metaOf d m.ino m
+    if n.kind = .dir || !freeAt d dst || w.outside m.ino == 0 then none
+    else some (onDisk w (stampAll d [m.ino] (fun _ => k) ++ [(dst, { n with cstamp := k })]) w.outside)
+  | .move src dst k => (applyOwn (.renamed src dst) d (fun _ => k)).map (fun t => onDisk w t w.outside)
+  | .moveOut p k =>
+    match find d p with
+    | some m =>
+      some (onDisk w (stampAll (d.filter (fun e => !below p e.1)) [m.ino] (fun _ => k))
+        (fun j => w.outside j + countIn (d.filter (fun e => below p e.1)) j))
+    | none => none
+  | .moveIn dst t k =>
+    match find t [] with
+    | some m =>
+      if !freeAt d dst || t.any (fun e => decide (w.outside e.2.ino < countIn t e.2.ino)) then none
+      else some (onDisk w (stampAll d [m.ino] (fun _ => k) ++ t.map (fun e =>
+          (dst ++ e.1, if e.1.isEmpty then { metaOf d e.2.ino e.2 with cstamp := k } else metaOf d e.2.ino e.2)))
+        (fun j => w.outside j - countIn t j))
+    | none => none
+  | .touchRoot => some w
+  | .unseen i n k =>
+    if w.outside i == 0 then none
+    else some (onDisk w (stampAll d [i] (fun _ => k)) (fun j => if j = i then n else w.outside j))
+
+def DiskOp.seen : DiskOp → Bool
+  | .unseen _ _ _ => false
+  | _ => true
+
+def fsReports (op : DiskOp) (d : Table) : List Path :=
+  match op with
+  | .create p _ => [p]
+  | .write i _ _ => holders d i
+  | .chmod p _ => [p]
+  | .remove p _ => [p]
+  | .link src dst _ => [dst, folderOf src]
+  | .linkOut src _ => [folderOf src]
+  | .linkIn dst _ _ => [dst]
+  | .move src dst _ => if (inoAt d src).isSome && inoAt d src == inoAt d dst then [] else [src, dst]
+  | .moveOut p _ => [p]
+  | .moveIn dst _ _ => [dst]
+  | .touchRoot => [[]]
+  | .unseen _ _ _ => []
+
+def ownWriteReports (d : Table) (w : Path × Meta) : List Path :=
+  if inoAt d w.1 == some w.2.ino then fsReports (.write w.2.ino true 0) d else [w.1]
+
+def ownReports (c : Nat → Nat) (op : Own) (d : Table) : List Path :=
+  match op with
+  | .wrote p m => ownWriteReports d (p, m)
+  | .renamed src dst => fsReports (.move src dst 0) d
+  | .removed p => fsReports (.remove p 0) d
+  | .wroteAll ws =>
+    (ws.foldl (fun (acc : Table × List Path) w =>
+      ((applyWrite c acc.1 w).getD acc.1, acc.2 ++ ownWriteReports acc.1 w)) (d, [])).2
+
+abbrev Lookup := Option (Nat → Option Path)
+
 inductive Moment where
-  | change (after : World) (sent : Batch)
-  | own (op : Own) (stamps : Nat → Nat) (sent : Batch)
+  | change (op : DiskOp) (look : Lookup) (sent : Batch)
+  | own (op : Own) (stamps : Nat → Nat) (look : Lookup) (sent : Batch)
   | handle (b : Batch)
 
 def Moment.sent : Moment → Batch
-  | .change _ r => r
-  | .own _ _ r => r
+  | .change _ _ r => r
+  | .own _ _ _ r => r
   | .handle _ => ⟨[], []⟩
 
 def Moment.world (d : World) : Moment → World
-  | .change after _ => after
-  | .own op c _ =>
+  | .change op look _ =>
+    match applyOp op d with
+    | some w => { w with fs := { w.fs with locate := look } }
+    | none => d
+  | .own op c look _ =>
     match applyOwn op d.fs.entries c with
-    | some t => { d with fs := { d.fs with entries := t } }
+    | some t => { d with fs := { d.fs with entries := t, locate := look } }
     | none => d
   | .handle _ => d
 
@@ -228,11 +341,11 @@ def ownInos (sh : Table) : Own → List Nat
 def stepWith (S : Settler) (R : Recorder) (s : WatchState × World) (m : Moment) : WatchState × World :=
   match m with
   | .handle b => (S s.1 s.2 b, s.2)
-  | .own op c _ =>
+  | .own op c _ _ =>
     match applyOwn op s.2.fs.entries c with
     | some t => (⟨R s.1.table t op, s.1.doubted ++ ownInos s.1.table op⟩, m.world s.2)
     | none => s
-  | .change after _ => (s.1, after)
+  | .change _ _ _ => (s.1, m.world s.2)
 
 def runWith (S : Settler) (R : Recorder) (s : WatchState × World) (ms : List Moment) :
     WatchState × World :=
