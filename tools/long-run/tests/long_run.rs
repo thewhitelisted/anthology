@@ -118,6 +118,10 @@ fn a_run_without_a_seed_or_with_an_unknown_knob_does_not_start() {
             &[("ANTHOLOGY_SEED", "1"), ("ANTHOLOGY_LINK_CASES", "9")][..],
             "unknown test knobs are set",
         ),
+        (
+            &[("ANTHOLOGY_SEED", "1"), ("OTHER_LINKS_SIZE", "large")][..],
+            "unknown test knobs are set",
+        ),
     ] {
         let dir = tempfile::tempdir().expect("temp dir");
         let output = long_run(dir.path(), "touch started", env, &["parse", "--", "test"]);

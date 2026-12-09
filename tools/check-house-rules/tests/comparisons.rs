@@ -25,7 +25,7 @@ fn only_the_comparisons_that_failed_or_did_not_run_are_reported() {
 
 #[test]
 fn an_unknown_knob_stops_the_comparisons_before_they_start() {
-    for name in ["ANTHOLOGY_", "ANTHOLOGY_LINK_CASES"] {
+    for name in ["ANTHOLOGY_", "ANTHOLOGY_LINK_CASES", "OTHER_LINKS_SIZE"] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_check-house-rules"))
             .env(name, "large")
             .output()

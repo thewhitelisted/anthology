@@ -31,6 +31,30 @@ pub const KNOBS: &[&str] = &[
     "ANTHOLOGY_WATCH_RESPELL_CASES",
 ];
 
+pub const ENDINGS: &[&str] = &[
+    "_CHECK_DEPTH",
+    "_EXHAUSTIVE_LINES",
+    "_EXHAUSTIVE_REPARSE_LINES",
+    "_FEW_OPEN_FILES",
+    "_GATE_B_CHUNK",
+    "_GATE_B_LINES",
+    "_LAKE_BUILD_CHILD",
+    "_LINKS_CASES",
+    "_LINKS_SIZE",
+    "_WATCH_CASES",
+    "_WATCH_RESPELL_CASES",
+];
+
+pub const GENERIC_ENDINGS: &[&str] = &[
+    "_CASES",
+    "_EXPLORE",
+    "_SCALE",
+    "_SEED",
+    "_SURVEY",
+    "_TEST_TMP",
+    "_THREADS",
+];
+
 pub const FIXED_SEED: u64 = 20_261_207;
 
 pub fn unknown_knobs(names: impl IntoIterator<Item = OsString>) -> Vec<String> {
@@ -38,10 +62,19 @@ pub fn unknown_knobs(names: impl IntoIterator<Item = OsString>) -> Vec<String> {
         .into_iter()
         .map(|name| name.to_string_lossy().into_owned())
         .filter_map(|name| {
-            if name.starts_with("ANTHOLOGY_") && !KNOBS.contains(&name.as_str()) {
-                Some(format!("{name}: no test reads it; the knobs are {KNOBS:?}"))
+            if name.starts_with("ANTHOLOGY_") {
+                (!KNOBS.contains(&name.as_str()))
+                    .then(|| format!("{name}: no test reads it; the knobs are {KNOBS:?}"))
             } else {
-                None
+                ENDINGS
+                    .iter()
+                    .find(|ending| name.ends_with(*ending))
+                    .map(|ending| {
+                        format!(
+                            "{name}: ends like the knob ANTHOLOGY{ending}, and no test reads \
+                             it under any other name"
+                        )
+                    })
             }
         })
         .collect();
@@ -281,6 +314,211 @@ mod tests {
         assert_eq!(found.len(), 2, "{found:?}");
         assert!(found[0].starts_with("ANTHOLOGY_: no test reads it"));
         assert!(found[1].starts_with("ANTHOLOGY_LINK_CASES: no test reads it"));
+    }
+
+    #[test]
+    fn a_knob_under_another_prefix_is_named() {
+        let found = unknown_knobs(names(&[
+            "OTHER_LINKS_SIZE",
+            "X_WATCH_RESPELL_CASES",
+            "_CHECK_DEPTH",
+            "LINKS_SIZE",
+            "OTHER_SEED",
+            "OTHER_LINKS_SIZES",
+        ]));
+        assert_eq!(
+            found,
+            [
+                "OTHER_LINKS_SIZE: ends like the knob ANTHOLOGY_LINKS_SIZE, and no test reads it \
+                 under any other name",
+                "X_WATCH_RESPELL_CASES: ends like the knob ANTHOLOGY_WATCH_RESPELL_CASES, and no \
+                 test reads it under any other name",
+                "_CHECK_DEPTH: ends like the knob ANTHOLOGY_CHECK_DEPTH, and no test reads it \
+                 under any other name",
+            ]
+        );
+    }
+
+    #[test]
+    fn every_knob_ending_is_matched_only_if_it_is_distinctive() {
+        let mut endings: Vec<&str> = ENDINGS.iter().chain(GENERIC_ENDINGS).copied().collect();
+        endings.sort_unstable();
+        let mut from_knobs: Vec<&str> = KNOBS
+            .iter()
+            .map(|knob| {
+                knob.strip_prefix("ANTHOLOGY")
+                    .expect("every knob is ANTHOLOGY_")
+            })
+            .collect();
+        from_knobs.sort_unstable();
+        assert_eq!(endings, from_knobs);
+        for ending in ENDINGS {
+            assert!(ending.matches('_').count() >= 2, "{ending} is one word");
+            assert!(!GENERIC_ENDINGS.contains(ending), "{ending}");
+        }
+    }
+
+    #[test]
+    fn realistic_unrelated_variables_pass() {
+        let found = unknown_knobs(names(&[
+            "PATH",
+            "HOME",
+            "USER",
+            "LOGNAME",
+            "SHELL",
+            "SHLVL",
+            "PWD",
+            "OLDPWD",
+            "LANG",
+            "LC_ALL",
+            "TERM",
+            "TERM_PROGRAM",
+            "TERM_PROGRAM_VERSION",
+            "TERMINFO",
+            "COLORTERM",
+            "TMPDIR",
+            "TMP",
+            "TEMP",
+            "MANPATH",
+            "EDITOR",
+            "GIT_EDITOR",
+            "SSH_AUTH_SOCK",
+            "COMMAND_MODE",
+            "XPC_FLAGS",
+            "XPC_SERVICE_NAME",
+            "__CF_USER_TEXT_ENCODING",
+            "__CFBundleIdentifier",
+            "OSLogRateLimit",
+            "NVM_DIR",
+            "NVM_BIN",
+            "NVM_INC",
+            "OPAM_SWITCH_PREFIX",
+            "XDG_CONFIG_HOME",
+            "XDG_CACHE_HOME",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+            "XDG_DATA_DIRS",
+            "XDG_CONFIG_DIRS",
+            "XDG_RUNTIME_DIR",
+            "HOMEBREW_PREFIX",
+            "HOMEBREW_CELLAR",
+            "HOMEBREW_REPOSITORY",
+            "HOMEBREW_NO_AUTO_UPDATE",
+            "HOMEBREW_CLEANUP_PERIODIC_FULL_DAYS",
+            "CARGO",
+            "CARGO_HOME",
+            "CARGO_TARGET_DIR",
+            "CARGO_TARGET_TMPDIR",
+            "CARGO_TERM_COLOR",
+            "CARGO_INCREMENTAL",
+            "CARGO_BUILD_JOBS",
+            "CARGO_MANIFEST_DIR",
+            "CARGO_MANIFEST_PATH",
+            "CARGO_PKG_NAME",
+            "CARGO_PKG_VERSION",
+            "CARGO_CRATE_NAME",
+            "CARGO_PRIMARY_PACKAGE",
+            "CARGO_BIN_EXE_long-run",
+            "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS",
+            "CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS",
+            "CARGO_REGISTRIES_CRATES_IO_PROTOCOL",
+            "RUSTC",
+            "RUSTDOC",
+            "RUSTC_WRAPPER",
+            "RUSTFLAGS",
+            "RUSTDOCFLAGS",
+            "RUSTUP_HOME",
+            "RUSTUP_TOOLCHAIN",
+            "RUST_BACKTRACE",
+            "RUST_LOG",
+            "RUST_MIN_STACK",
+            "RUST_TEST_THREADS",
+            "RUST_TEST_NOCAPTURE",
+            "PROPTEST_CASES",
+            "PROPTEST_RNG_SEED",
+            "PROPTEST_RNG_ALGORITHM",
+            "PROPTEST_MAX_SHRINK_ITERS",
+            "PROPTEST_MAX_SHRINK_TIME",
+            "PROPTEST_MAX_LOCAL_REJECTS",
+            "PROPTEST_MAX_GLOBAL_REJECTS",
+            "PROPTEST_MAX_FLAT_MAP_REGENS",
+            "PROPTEST_MAX_DEFAULT_SIZE_RANGE",
+            "PROPTEST_DISABLE_FAILURE_PERSISTENCE",
+            "PROPTEST_FORK",
+            "PROPTEST_TIMEOUT",
+            "PROPTEST_VERBOSE",
+            "CI",
+            "GITHUB_ACTION",
+            "GITHUB_ACTIONS",
+            "GITHUB_ACTOR",
+            "GITHUB_API_URL",
+            "GITHUB_BASE_REF",
+            "GITHUB_ENV",
+            "GITHUB_EVENT_NAME",
+            "GITHUB_EVENT_PATH",
+            "GITHUB_HEAD_REF",
+            "GITHUB_JOB",
+            "GITHUB_OUTPUT",
+            "GITHUB_PATH",
+            "GITHUB_REF",
+            "GITHUB_REF_NAME",
+            "GITHUB_REPOSITORY",
+            "GITHUB_RUN_ATTEMPT",
+            "GITHUB_RUN_ID",
+            "GITHUB_RUN_NUMBER",
+            "GITHUB_SERVER_URL",
+            "GITHUB_SHA",
+            "GITHUB_STATE",
+            "GITHUB_STEP_SUMMARY",
+            "GITHUB_WORKFLOW",
+            "GITHUB_WORKSPACE",
+            "RUNNER_ARCH",
+            "RUNNER_DEBUG",
+            "RUNNER_ENVIRONMENT",
+            "RUNNER_NAME",
+            "RUNNER_OS",
+            "RUNNER_TEMP",
+            "RUNNER_TOOL_CACHE",
+            "RUNNER_TRACKING_ID",
+            "RUNNER_WORKSPACE",
+            "ACTIONS_RUNNER_DEBUG",
+            "ACTIONS_STEP_DEBUG",
+            "ImageOS",
+            "ImageVersion",
+            "AGENT_TOOLSDIRECTORY",
+            "ANDROID_HOME",
+            "ANDROID_NDK",
+            "ANDROID_NDK_HOME",
+            "ANDROID_NDK_LATEST_HOME",
+            "ANDROID_NDK_ROOT",
+            "ANDROID_SDK_ROOT",
+            "CHROMEWEBDRIVER",
+            "EDGEWEBDRIVER",
+            "GECKOWEBDRIVER",
+            "SELENIUM_JAR_PATH",
+            "CONDA",
+            "VCPKG_INSTALLATION_ROOT",
+            "JAVA_HOME",
+            "DEBIAN_FRONTEND",
+            "DOTNET_NOLOGO",
+            "ELAN_HOME",
+            "LEAN_PATH",
+            "LAKE_HOME",
+            "GIT_DEPTH",
+            "GIT_SUBMODULE_DEPTH",
+            "TEST_TMPDIR",
+            "PYTHONHASHSEED",
+            "RANDOM_SEED",
+            "QUICKCHECK_TESTS",
+            "HISTSIZE",
+            "GDK_SCALE",
+            "QT_SCALE_FACTOR",
+            "XCURSOR_SIZE",
+            "MAX_DEPTH",
+            "OPENBLAS_NUM_THREADS",
+            "OMP_NUM_THREADS",
+        ]));
+        assert_eq!(found, [""; 0]);
     }
 
     #[test]
