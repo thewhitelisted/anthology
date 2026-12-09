@@ -1,11 +1,11 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
@@ -224,12 +224,16 @@ const INPUT_SPACE: &[(&str, &str)] = &[
         "every_operation_that_writes_keeps_the_lock_until_its_write_is_done",
     ),
     (
-        "no lock, a shared lock and an exclusive lock held by another program",
+        "no lock, a shared lock and an exclusive lock held by another program, while programs start",
         "is_locked_sees_only_an_exclusive_lock",
     ),
     (
         "work that finishes, panics or hangs",
         "a_bounded_wait_returns_the_result_or_the_panic_and_fails_when_the_work_hangs",
+    ),
+    (
+        "a program started under the lock, found by path and on PATH",
+        "a_program_started_under_the_registry_lock_does_not_keep_it",
     ),
     (
         "every pair of a vault that can't be checked and a chosen folder in a small tree",
@@ -3601,20 +3605,119 @@ fn lock_if_free(dirs: &Dirs) -> Option<fs::File> {
 #[test]
 fn is_locked_sees_only_an_exclusive_lock() {
     let world = World::new();
-    path_registry(&world.dirs)
-        .open_folder(&world.folder("a"), 1)
-        .unwrap();
+    fs::create_dir_all(&world.dirs.app_support).unwrap();
     let lock = world.dirs.app_support.join(LOCK_FILE);
-    assert!(!is_locked(&world.dirs));
-    for (operation, locked) in [
-        (FlockOperation::LockShared, false),
-        (FlockOperation::LockExclusive, true),
-    ] {
-        let holder = fs::File::open(&lock).unwrap();
-        flock(&holder, operation).unwrap();
-        assert_eq!(is_locked(&world.dirs), locked, "{operation:?}");
-        drop(holder);
-        assert!(!is_locked(&world.dirs), "{operation:?}");
+    fs::File::create(&lock).unwrap();
+    let starters: Vec<_> = (0..4)
+        .map(|_| {
+            thread::spawn(|| {
+                for _ in 0..100 {
+                    let started = Command::new("/usr/bin/true").status();
+                    assert!(started.expect("true runs").success());
+                }
+            })
+        })
+        .collect();
+    loop {
+        assert!(!is_locked(&world.dirs));
+        for (operation, locked) in [
+            (FlockOperation::LockShared, false),
+            (FlockOperation::LockExclusive, true),
+        ] {
+            let holder = fs::File::open(&lock).unwrap();
+            flock(&holder, operation).unwrap();
+            assert_eq!(is_locked(&world.dirs), locked, "{operation:?}");
+            flock(&holder, FlockOperation::Unlock).unwrap();
+            assert!(!is_locked(&world.dirs), "{operation:?}");
+        }
+        if starters.iter().all(|starter| starter.is_finished()) {
+            break;
+        }
+    }
+    for starter in starters {
+        starter.join().unwrap();
+    }
+}
+
+struct StartsProgramsWhileLocked {
+    dirs: Dirs,
+    started: Rc<RefCell<Vec<Child>>>,
+}
+
+impl Bookmarks for StartsProgramsWhileLocked {
+    fn create(&self, folder: &Path) -> Result<Vec<u8>, BookmarkError> {
+        assert!(is_locked(&self.dirs), "create without the lock");
+        let mut found_on_path = Command::new("cat");
+        found_on_path.env("PATH", "/bin");
+        for mut program in [Command::new("/bin/cat"), found_on_path] {
+            let child = program.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn();
+            self.started.borrow_mut().push(child.expect("cat starts"));
+        }
+        PathBookmarks.create(folder)
+    }
+
+    fn resolve(&self, data: &[u8]) -> Result<Option<Resolved>, BookmarkError> {
+        PathBookmarks.resolve(data)
+    }
+
+    fn start_access(&self, folder: &Path) -> bool {
+        PathBookmarks.start_access(folder)
+    }
+
+    fn stop_access(&self, folder: &Path) {
+        PathBookmarks.stop_access(folder);
+    }
+}
+
+fn open_file_names(pid: u32) -> Vec<String> {
+    let listed = Command::new("lsof")
+        .args(["-a", "-p", &pid.to_string(), "-Fn"])
+        .output()
+        .expect("lsof runs");
+    String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .filter_map(|line| line.strip_prefix('n'))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_program_started_under_the_registry_lock_does_not_keep_it() {
+    let world = World::new();
+    let started = Rc::new(RefCell::new(Vec::new()));
+    let starts = StartsProgramsWhileLocked {
+        dirs: world.dirs.clone(),
+        started: started.clone(),
+    };
+    let mut registry = VaultRegistry::load(world.dirs.clone(), starts, SystemVolume).unwrap();
+    assert!(opened(registry.open_folder(&world.folder("a"), 1).unwrap()).1);
+    let lock = world.dirs.app_support.join(LOCK_FILE);
+    let children = started.take();
+    assert_eq!(children.len(), 2);
+    for mut child in children {
+        let mut input = child.stdin.take().expect("stdin is piped");
+        let mut output = child.stdout.take().expect("stdout is piped");
+        input.write_all(b"x").unwrap();
+        let mut echoed = [0];
+        output.read_exact(&mut echoed).unwrap();
+        assert_eq!(&echoed, b"x", "cat is running");
+        let names = open_file_names(child.id());
+        assert!(names.iter().any(|name| name == "/bin/cat"), "{names:?}");
+        assert!(
+            !names.iter().any(|name| Path::new(name) == lock),
+            "cat holds the registry lock file: {names:?}"
+        );
+        let other = lock.clone();
+        finishing_in_time(move || {
+            let file = fs::File::open(other).unwrap();
+            flock(&file, FlockOperation::LockExclusive).unwrap();
+        })
+        .wait(
+            "another program taking the registry lock while cat runs",
+            Instant::now() + LONGEST_OPERATION,
+        );
+        drop(input);
+        assert!(child.wait().unwrap().success());
     }
 }
 
