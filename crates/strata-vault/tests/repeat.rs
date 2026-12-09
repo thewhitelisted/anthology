@@ -69,7 +69,7 @@ const INPUT_SPACE: &[(&str, &str)] = &[
         "inputs_before_year_zero_are_rejected",
     ),
     (
-        "every date within three years of 0000, 2026 and 9997 in every slot",
+        "random sched, due and today within three years of 0000, 2026 and 9997",
         "days_before_year_zero_are_refused_and_all_others_match_reference",
     ),
 ];

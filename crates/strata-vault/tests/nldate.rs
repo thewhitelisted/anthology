@@ -46,11 +46,11 @@ const INPUT_SPACE: &[(&str, &str)] = &[
     ),
     ("random unicode input never panics", "never_panics"),
     (
-        "every month name, day, padding and letter case against a day-by-day search",
-        "a_month_and_day_name_the_next_such_day_in_every_spelling",
+        "random month names, days, paddings and letter cases against a day-by-day search",
+        "a_month_and_day_name_the_next_such_day_however_they_are_spelled",
     ),
     (
-        "every form with today and sched on both sides of 0000-01-01",
+        "random inputs of each form with today and sched on both sides of 0000-01-01",
         "days_before_year_zero_are_refused_and_all_others_give_a_day_a_note_can_hold",
     ),
 ];
@@ -475,7 +475,7 @@ proptest! {
     #![proptest_config(fixed_seed::cases(500))]
 
     #[test]
-    fn a_month_and_day_name_the_next_such_day_in_every_spelling(
+    fn a_month_and_day_name_the_next_such_day_however_they_are_spelled(
         (month, longest, name) in spelled_month(),
         day in prop_oneof![1i8..=9, 1i8..=31],
         padded in any::<bool>(),

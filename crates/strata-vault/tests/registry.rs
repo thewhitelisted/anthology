@@ -6,6 +6,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use proptest::prelude::*;
 use rustix::fs::{FlockOperation, flock};
@@ -172,11 +173,15 @@ const INPUT_SPACE: &[(&str, &str)] = &[
         "stale_spelling_is_refreshed_with_path_bookmarks",
     ),
     (
-        "two registries and folders that are recreated, deleted, locked or cut off, in any order",
-        "every_registry_keeps_every_entry_and_tells_live_missing_and_unavailable_folders_apart",
+        "every operation in every state of up to two vaults and two folders that are there, deleted, locked or cut off",
+        "every_operation_on_a_small_registry_is_right_whatever_state_it_is_in",
     ),
     (
-        "git folder names and generated core config",
+        "random steps of two registries on three folders that are recreated, deleted, locked, unlocked or cut off",
+        "two_registries_keep_every_entry_and_tell_live_missing_and_unavailable_folders_apart",
+    ),
+    (
+        "git folder names and random core config",
         "the_main_working_tree_is_what_its_config_says_and_never_the_git_folder",
     ),
     (
@@ -188,7 +193,7 @@ const INPUT_SPACE: &[(&str, &str)] = &[
         "a_new_vault_takes_the_first_offered_id_that_no_vault_has",
     ),
     (
-        "letterless folder names and contents at any depth",
+        "folders up to three deep with and without letters, with every mix of three files, on both kinds of volume",
         "a_folder_takes_the_case_rule_of_its_volume_whatever_its_name_and_contents",
     ),
     (
@@ -2730,69 +2735,35 @@ fn fresh_id_skips_taken_ids() {
 enum Slot {
     Absent,
     Present(u32),
-    Locked,
+    Locked(u32),
     UnderAFile,
     UnderALoop,
 }
 
 #[derive(Debug, Clone, Copy)]
-enum RegistryStep {
-    Recreate(usize),
-    Delete(usize),
-    Lock(usize),
-    ReplaceParentByFile(usize),
-    ReplaceParentByLoop(usize),
-    Open {
-        by: usize,
-        slot: usize,
-    },
-    Locate {
-        by: usize,
-        entry: prop::sample::Index,
-        slot: usize,
-    },
-    Remove {
-        by: usize,
-        entry: prop::sample::Index,
-    },
-    List {
-        by: usize,
-    },
-}
-
-const SLOTS: usize = 3;
-
-fn registry_step() -> impl Strategy<Value = RegistryStep> {
-    let slot = || 0..SLOTS;
-    let by = || 0usize..2;
-    let entry = any::<prop::sample::Index>;
-    prop_oneof![
-        2 => slot().prop_map(RegistryStep::Recreate),
-        1 => slot().prop_map(RegistryStep::Delete),
-        2 => slot().prop_map(RegistryStep::Lock),
-        1 => slot().prop_map(RegistryStep::ReplaceParentByFile),
-        1 => slot().prop_map(RegistryStep::ReplaceParentByLoop),
-        5 => (by(), slot()).prop_map(|(by, slot)| RegistryStep::Open { by, slot }),
-        1 => (by(), entry(), slot()).prop_map(|(by, entry, slot)| RegistryStep::Locate { by, entry, slot }),
-        1 => (by(), entry()).prop_map(|(by, entry)| RegistryStep::Remove { by, entry }),
-        1 => by().prop_map(|by| RegistryStep::List { by }),
-    ]
+enum Change {
+    Recreate,
+    Delete,
+    Lock,
+    Unlock,
+    ReplaceParentByFile,
+    ReplaceParentByLoop,
 }
 
 struct Folders {
     world: World,
-    slots: [Slot; SLOTS],
+    slots: Vec<Slot>,
     created: u32,
 }
 
 impl Folders {
-    fn new() -> Folders {
+    fn new(count: usize) -> Folders {
         let mut folders = Folders {
             world: World::new(),
-            slots: [Slot::Absent; SLOTS],
+            slots: vec![Slot::Absent; count],
             created: 0,
         };
-        for slot in 0..SLOTS {
+        for slot in 0..count {
             folders.recreate(slot);
         }
         folders
@@ -2806,10 +2777,11 @@ impl Folders {
         self.parent(slot).join("notes")
     }
 
-    fn unlock(&self, slot: usize) {
-        if self.slots[slot] == Slot::Locked {
+    fn unlock(&mut self, slot: usize) {
+        if let Slot::Locked(created) = self.slots[slot] {
             fs::set_permissions(self.parent(slot), fs::Permissions::from_mode(0o700))
                 .expect("unlock");
+            self.slots[slot] = Slot::Present(created);
         }
     }
 
@@ -2824,42 +2796,96 @@ impl Folders {
         self.slots[slot] = Slot::Absent;
     }
 
-    fn recreate(&mut self, slot: usize) {
+    fn recreate(&mut self, slot: usize) -> u32 {
         self.clear(slot);
         fs::create_dir_all(self.path(slot)).expect("create the folder");
         self.created += 1;
         self.slots[slot] = Slot::Present(self.created);
+        self.created
     }
 
-    fn change(&mut self, step: RegistryStep) {
-        match step {
-            RegistryStep::Recreate(slot) => self.recreate(slot),
-            RegistryStep::Delete(slot) => self.clear(slot),
-            RegistryStep::Lock(slot) => {
+    fn change(&mut self, slot: usize, change: Change) {
+        match change {
+            Change::Recreate => {
                 self.recreate(slot);
+            }
+            Change::Delete => self.clear(slot),
+            Change::Lock => {
+                let created = match self.slots[slot] {
+                    Slot::Present(created) | Slot::Locked(created) => created,
+                    _ => self.recreate(slot),
+                };
                 fs::set_permissions(self.parent(slot), fs::Permissions::from_mode(0o000))
                     .expect("lock");
-                self.slots[slot] = Slot::Locked;
+                self.slots[slot] = Slot::Locked(created);
             }
-            RegistryStep::ReplaceParentByFile(slot) => {
+            Change::Unlock => self.unlock(slot),
+            Change::ReplaceParentByFile => {
                 self.clear(slot);
                 fs::write(self.parent(slot), "x").expect("write the file");
                 self.slots[slot] = Slot::UnderAFile;
             }
-            RegistryStep::ReplaceParentByLoop(slot) => {
+            Change::ReplaceParentByLoop => {
                 self.clear(slot);
                 symlink(self.parent(slot), self.parent(slot)).expect("link to itself");
                 self.slots[slot] = Slot::UnderALoop;
             }
-            _ => {}
         }
     }
 
-    fn status(&self, (slot, created): (usize, u32)) -> VaultStatus {
+    fn entry(&self, slot: usize, opened: i64) -> Entry {
         let path = self.path(slot);
-        match self.slots[slot] {
-            Slot::Present(now) if now == created => VaultStatus::Live { path },
-            Slot::Locked => VaultStatus::Unavailable {
+        Entry {
+            bookmark: PathBookmarks.create(&path).expect("a folder that is there"),
+            last_path: path,
+            last_opened: Some(opened),
+        }
+    }
+}
+
+impl Drop for Folders {
+    fn drop(&mut self) {
+        for slot in 0..self.slots.len() {
+            self.unlock(slot);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Made {
+    id: VaultId,
+    slot: usize,
+    created: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Operation {
+    Open { slot: usize },
+    Locate { vault: usize, slot: usize },
+    Remove { vault: usize },
+    List,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Aim {
+    Anything,
+    MissingVaultAtFreeFolder,
+    MissingVaultAtTakenFolder,
+    UnavailableVaultAtFolder,
+}
+
+struct Model {
+    folders: Folders,
+    vaults: Vec<Made>,
+    file: Registry,
+}
+
+impl Model {
+    fn status(&self, vault: Made) -> VaultStatus {
+        let path = self.folders.path(vault.slot);
+        match self.folders.slots[vault.slot] {
+            Slot::Present(now) if now == vault.created => VaultStatus::Live { path },
+            Slot::Locked(_) => VaultStatus::Unavailable {
                 last_path: path.clone(),
                 error: EntryError::Io {
                     path,
@@ -2870,89 +2896,299 @@ impl Folders {
             _ => VaultStatus::Missing { last_path: path },
         }
     }
-}
 
-impl Drop for Folders {
-    fn drop(&mut self) {
-        for slot in 0..SLOTS {
-            self.unlock(slot);
+    fn vault_at(&self, slot: usize) -> Option<VaultId> {
+        let found = self.vaults.iter().find(|vault| {
+            vault.slot == slot && self.folders.slots[slot] == Slot::Present(vault.created)
+        });
+        found.map(|vault| vault.id)
+    }
+
+    fn fits(&self, aim: Aim, vault: usize, slot: usize) -> bool {
+        let there = matches!(self.folders.slots[slot], Slot::Present(_));
+        let taken = self.vault_at(slot).is_some();
+        match (aim, self.status(self.vaults[vault])) {
+            (Aim::Anything, _) => true,
+            (Aim::MissingVaultAtFreeFolder, VaultStatus::Missing { .. }) => there && !taken,
+            (Aim::MissingVaultAtTakenFolder, VaultStatus::Missing { .. }) => taken,
+            (Aim::UnavailableVaultAtFolder, VaultStatus::Unavailable { .. }) => there,
+            _ => false,
         }
     }
+
+    fn aimed(&self, aim: Aim, pick: prop::sample::Index) -> Option<Operation> {
+        let slots = self.folders.slots.len();
+        let pairs: Vec<(usize, usize)> = (0..self.vaults.len())
+            .flat_map(|vault| (0..slots).map(move |slot| (vault, slot)))
+            .collect();
+        let mut best = pairs.clone();
+        best.retain(|&(vault, slot)| self.fits(aim, vault, slot));
+        let from = if best.is_empty() { pairs } else { best };
+        (!from.is_empty()).then(|| {
+            let (vault, slot) = *pick.get(&from);
+            Operation::Locate { vault, slot }
+        })
+    }
+
+    fn check(
+        &mut self,
+        registry: &mut VaultRegistry<PathBookmarks, SystemVolume>,
+        operation: Operation,
+        now: i64,
+    ) -> Result<(), TestCaseError> {
+        match operation {
+            Operation::Open { slot } => {
+                let outcome = registry.open_folder(&self.folders.path(slot), now);
+                let known = self.vault_at(slot);
+                match (self.folders.slots[slot], &outcome) {
+                    (Slot::Present(made), &Ok(OpenOutcome::Opened { id, created })) => {
+                        prop_assert_eq!((known.unwrap_or(id), known.is_none()), (id, created));
+                        let before = self.file.vaults.insert(id, self.folders.entry(slot, now));
+                        prop_assert_eq!(before.is_none(), created);
+                        if created {
+                            self.vaults.push(Made {
+                                id,
+                                slot,
+                                created: made,
+                            });
+                        }
+                    }
+                    (Slot::Present(_), _) => prop_assert!(false, "{:?}", outcome),
+                    _ => prop_assert!(
+                        matches!(outcome, Err(RegistryError::Io { .. })),
+                        "{:?}",
+                        outcome
+                    ),
+                }
+            }
+            Operation::Locate { vault, slot } => {
+                let made = self.vaults[vault];
+                let outcome = registry.locate(made.id, &self.folders.path(slot), &[], false, now);
+                let right = match (self.status(made), self.folders.slots[slot]) {
+                    (VaultStatus::Live { .. }, _) => {
+                        matches!(outcome, Err(RegistryError::NotMissing(id)) if id == made.id)
+                    }
+                    (
+                        VaultStatus::Unavailable {
+                            error: expected, ..
+                        },
+                        _,
+                    ) => {
+                        matches!(&outcome, Err(RegistryError::Unavailable { id, error })
+                            if *id == made.id && *error == expected)
+                    }
+                    (VaultStatus::Missing { .. }, Slot::Present(created)) => {
+                        if let Some(id) = self.vault_at(slot) {
+                            matches!(outcome, Ok(LocateOutcome::AlreadyRegistered { other })
+                                if other == id)
+                        } else {
+                            let entry = self.folders.entry(slot, now);
+                            self.file.vaults.insert(made.id, entry);
+                            self.vaults[vault] = Made {
+                                slot,
+                                created,
+                                ..made
+                            };
+                            matches!(outcome, Ok(LocateOutcome::Assigned))
+                        }
+                    }
+                    (VaultStatus::Missing { .. }, _) => {
+                        matches!(outcome, Err(RegistryError::Io { .. }))
+                    }
+                };
+                prop_assert!(right, "{:?}: {:?}", operation, outcome);
+            }
+            Operation::Remove { vault } => {
+                let id = self.vaults.remove(vault).id;
+                let removed = registry.remove_vault(id);
+                prop_assert!(removed.is_ok(), "{:?}", removed);
+                self.file.vaults.remove(&id);
+            }
+            Operation::List => {
+                let mut expected: Vec<_> = self
+                    .vaults
+                    .iter()
+                    .map(|vault| (vault.id, self.status(*vault)))
+                    .collect();
+                expected.sort_by_key(|(id, _)| *id);
+                let listed = registry.statuses();
+                prop_assert!(
+                    listed.as_ref().is_ok_and(|listed| *listed == expected),
+                    "{:?} but expected {:?}",
+                    listed,
+                    expected
+                );
+            }
+        }
+        prop_assert_eq!(registry.registry(), &self.file);
+        prop_assert_eq!(&self.folders.world.on_disk(), &self.file);
+        let left_over = temp_files(&self.folders.world.dirs.app_support);
+        prop_assert!(left_over.is_empty(), "{:?}", left_over);
+        Ok(())
+    }
+}
+
+#[test]
+fn every_operation_on_a_small_registry_is_right_whatever_state_it_is_in() {
+    let changes = [
+        None,
+        Some(Change::Delete),
+        Some(Change::Lock),
+        Some(Change::ReplaceParentByFile),
+        Some(Change::ReplaceParentByLoop),
+    ];
+    let ids = [1, 2, 3].map(|raw| VaultId::parse(&uuid_text(raw)).unwrap());
+    for pair in changes.iter().flat_map(|a| changes.map(|b| [*a, b])) {
+        let mut folders = Folders::new(2);
+        let read_before = Registry {
+            vaults: BTreeMap::from([(ids[0], folders.entry(1, 0)), (ids[2], folders.entry(0, 0))]),
+        };
+        let mut places = [0, 1]
+            .map(|slot| (slot, 0, folders.entry(slot, 1)))
+            .to_vec();
+        let deleted = places.len();
+        for (slot, change) in pair.into_iter().enumerate() {
+            let created = folders.recreate(slot);
+            let entry = folders.entry(slot, 1);
+            if let Some(change) = change {
+                folders.change(slot, change);
+            }
+            if matches!(folders.slots[slot], Slot::Present(_) | Slot::Locked(_)) {
+                places.push((slot, created, entry));
+            }
+        }
+        let count = places.len();
+        let mut seeds = vec![vec![]];
+        seeds.extend((0..count).map(|at| vec![at]));
+        seeds.extend(
+            (0..count)
+                .flat_map(|a| (0..count).map(move |b| vec![a, b]))
+                .filter(|both| both[0] != both[1] || both[0] < deleted),
+        );
+        let mut model = Model {
+            folders,
+            vaults: Vec::new(),
+            file: Registry::default(),
+        };
+        let dirs = model.folders.world.dirs.clone();
+        fs::create_dir_all(&dirs.app_support).unwrap();
+        for seed in seeds {
+            let mut operations = vec![Operation::List];
+            operations.extend([0, 1].map(|slot| Operation::Open { slot }));
+            for vault in 0..seed.len() {
+                operations.push(Operation::Remove { vault });
+                operations.extend([0, 1].map(|slot| Operation::Locate { vault, slot }));
+            }
+            for operation in operations {
+                fs::write(dirs.registry_file(), read_before.to_json().unwrap()).unwrap();
+                let mut registry = path_registry(&dirs);
+                model.vaults.clear();
+                model.file.vaults.clear();
+                for (id, &at) in ids.into_iter().zip(&seed) {
+                    let (slot, created, entry) = places[at].clone();
+                    model.vaults.push(Made { id, slot, created });
+                    model.file.vaults.insert(id, entry);
+                }
+                fs::write(dirs.registry_file(), model.file.to_json().unwrap()).unwrap();
+                let (slots, vaults) = (&model.folders.slots, &model.vaults);
+                let case = format!("{operation:?} with {slots:?} and {vaults:?}");
+                if let Err(error) = model.check(&mut registry, operation, 2) {
+                    panic!("{case}: {error}");
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum RegistryStep {
+    Change {
+        slot: usize,
+        change: Change,
+    },
+    Open {
+        by: usize,
+        slot: usize,
+    },
+    Locate {
+        by: usize,
+        aim: Aim,
+        pick: prop::sample::Index,
+    },
+    Remove {
+        by: usize,
+        pick: prop::sample::Index,
+    },
+    List {
+        by: usize,
+    },
+}
+
+const SLOTS: usize = 3;
+
+fn registry_step() -> impl Strategy<Value = RegistryStep> {
+    let by = || 0usize..2;
+    let pick = any::<prop::sample::Index>;
+    let change = prop_oneof![
+        2 => Just(Change::Recreate),
+        2 => Just(Change::Delete),
+        2 => Just(Change::Lock),
+        1 => Just(Change::Unlock),
+        1 => Just(Change::ReplaceParentByFile),
+        1 => Just(Change::ReplaceParentByLoop),
+    ];
+    let aim = prop_oneof![
+        Just(Aim::Anything),
+        Just(Aim::MissingVaultAtFreeFolder),
+        Just(Aim::MissingVaultAtTakenFolder),
+        Just(Aim::UnavailableVaultAtFolder),
+    ];
+    prop_oneof![
+        6 => (0..SLOTS, change).prop_map(|(slot, change)| RegistryStep::Change { slot, change }),
+        3 => (by(), 0..SLOTS).prop_map(|(by, slot)| RegistryStep::Open { by, slot }),
+        6 => (by(), aim, pick()).prop_map(|(by, aim, pick)| RegistryStep::Locate { by, aim, pick }),
+        1 => (by(), pick()).prop_map(|(by, pick)| RegistryStep::Remove { by, pick }),
+        1 => by().prop_map(|by| RegistryStep::List { by }),
+    ]
 }
 
 proptest! {
     #![proptest_config(fixed_seed::cases(48))]
 
     #[test]
-    fn every_registry_keeps_every_entry_and_tells_live_missing_and_unavailable_folders_apart(
-        steps in prop::collection::vec(registry_step(), 4..12),
+    fn two_registries_keep_every_entry_and_tell_live_missing_and_unavailable_folders_apart(
+        opened_first in 0..=SLOTS,
+        steps in prop::collection::vec(registry_step(), 6..16),
     ) {
-        let mut folders = Folders::new();
+        let folders = Folders::new(SLOTS);
         let dirs = folders.world.dirs.clone();
         let mut registries = [path_registry(&dirs), path_registry(&dirs)];
-        let mut entries: BTreeMap<VaultId, (usize, u32)> = BTreeMap::new();
-        for step in steps {
-            match step {
-                RegistryStep::Open { by, slot } => {
-                    let outcome = registries[by].open_folder(&folders.path(slot), 1);
-                    let Slot::Present(created) = folders.slots[slot] else {
-                        prop_assert!(matches!(outcome, Err(RegistryError::Io { .. })), "{:?}", outcome);
-                        continue;
-                    };
-                    let known = entries.iter().find(|(_, at)| **at == (slot, created)).map(|(id, _)| *id);
-                    match (outcome, known) {
-                        (Ok(OpenOutcome::Opened { id, created: false }), Some(known)) => prop_assert_eq!(id, known),
-                        (Ok(OpenOutcome::Opened { id, created: true }), None) => {
-                            prop_assert_eq!(entries.insert(id, (slot, created)), None);
-                        }
-                        (outcome, known) => prop_assert!(false, "{:?}, known as {:?}", outcome, known),
-                    }
+        let mut model = Model { folders, vaults: Vec::new(), file: Registry::default() };
+        for slot in 0..opened_first {
+            model.check(&mut registries[slot % 2], Operation::Open { slot }, 1)?;
+        }
+        for (now, step) in (2i64..).zip(steps) {
+            let (by, operation) = match step {
+                RegistryStep::Change { slot, change } => {
+                    model.folders.change(slot, change);
+                    continue;
                 }
-                RegistryStep::Locate { by, entry, slot } if !entries.is_empty() => {
-                    let id = *entry.get(&entries.keys().copied().collect::<Vec<_>>());
-                    let outcome = registries[by].locate(id, &folders.path(slot), &[], false, 2);
-                    match (folders.status(entries[&id]), folders.slots[slot]) {
-                        (VaultStatus::Live { .. }, _) => {
-                            prop_assert!(matches!(outcome, Err(RegistryError::NotMissing(at)) if at == id));
-                        }
-                        (VaultStatus::Unavailable { .. }, _) => {
-                            prop_assert!(matches!(outcome, Err(RegistryError::Unavailable { id: at, .. }) if at == id), "{:?}", outcome);
-                        }
-                        (VaultStatus::Missing { .. }, Slot::Present(created)) => {
-                            let other = entries.iter().find(|(_, at)| **at == (slot, created)).map(|(id, _)| *id);
-                            let expected = match other {
-                                Some(other) => LocateOutcome::AlreadyRegistered { other },
-                                None => {
-                                    entries.insert(id, (slot, created));
-                                    LocateOutcome::Assigned
-                                }
-                            };
-                            prop_assert_eq!(outcome.expect("a folder that is there"), expected);
-                        }
-                        (VaultStatus::Missing { .. }, _) => {
-                            prop_assert!(matches!(outcome, Err(RegistryError::Io { .. })), "{:?}", outcome);
-                        }
-                    }
-                }
-                RegistryStep::Remove { by, entry } if !entries.is_empty() => {
-                    let id = *entry.get(&entries.keys().copied().collect::<Vec<_>>());
-                    registries[by].remove_vault(id).expect("no state folders to fail on");
-                    entries.remove(&id);
-                }
-                RegistryStep::List { by } => {
-                    let expected: Vec<_> = entries.iter().map(|(id, at)| (*id, folders.status(*at))).collect();
-                    prop_assert_eq!(registries[by].statuses().expect("statuses never fail as a whole"), expected);
-                }
-                change => folders.change(change),
-            }
-            let on_disk: Vec<VaultId> = folders.world.on_disk().vaults.into_keys().collect();
-            prop_assert_eq!(on_disk, entries.keys().copied().collect::<Vec<_>>());
+                RegistryStep::Open { by, slot } => (by, Operation::Open { slot }),
+                RegistryStep::Locate { by, aim, pick } => match model.aimed(aim, pick) {
+                    Some(locate) => (by, locate),
+                    None => continue,
+                },
+                RegistryStep::Remove { by, pick } => match model.vaults.len() {
+                    0 => continue,
+                    made => (by, Operation::Remove { vault: pick.index(made) }),
+                },
+                RegistryStep::List { by } => (by, Operation::List),
+            };
+            model.check(&mut registries[by], operation, now)?;
         }
         for registry in &mut registries {
-            let expected: Vec<_> = entries.iter().map(|(id, at)| (*id, folders.status(*at))).collect();
-            prop_assert_eq!(registry.statuses().expect("statuses never fail as a whole"), expected);
+            model.check(registry, Operation::List, 0)?;
         }
-        prop_assert!(temp_files(&dirs.app_support).is_empty());
     }
 }
 
@@ -3073,25 +3309,57 @@ proptest! {
         prop_assert_eq!(fresh, id(offered[first]));
         prop_assert_eq!(script.count(), offered.len() - first - 1);
     }
+}
 
-    #[test]
-    fn a_folder_takes_the_case_rule_of_its_volume_whatever_its_name_and_contents(
-        names in prop::collection::vec(prop::sample::select(&["123", "\u{65e5}\u{672c}", "7", "\u{e9}", "Ab"][..]), 1..5),
-        files in prop::collection::vec(prop::sample::select(&["1", "\u{672c}.2", "a.md"][..]), 0..3),
-    ) {
-        let world = World::new();
-        fs::write(world.root.join("probe"), "x").unwrap();
-        let insensitive = fs::metadata(world.root.join("PROBE")).is_ok();
-        let folder = world.folder(&names.join("/"));
-        for file in files {
-            fs::write(folder.join(file), "x").unwrap();
+#[test]
+fn a_folder_takes_the_case_rule_of_its_volume_whatever_its_name_and_contents() {
+    let names = ["123", "\u{65e5}\u{672c}", "7", "\u{e9}", "Ab"];
+    let inside = |paths: &[String]| -> Vec<String> {
+        let longer = |path: &String| names.map(|name| format!("{path}/{name}"));
+        paths.iter().flat_map(longer).collect()
+    };
+    let one = names.map(str::to_owned).to_vec();
+    let two = inside(&one);
+    let three = inside(&two);
+    let paths = [one, two, three].concat();
+    let files = ["1", "\u{672c}.2", "a.md"];
+    let world = World::new();
+    let is_insensitive = |dir: &Path| {
+        fs::write(dir.join("probe"), "x").unwrap();
+        dir.join("PROBE").exists()
+    };
+    let here = is_insensitive(&world.root);
+    let other = if here { "Case-sensitive APFS" } else { "APFS" };
+    let image = Image::attach(&world.root, other, "other");
+    assert_eq!(is_insensitive(&image.mount), !here, "{other}");
+    for (base, insensitive) in [(&world.root, here), (&image.mount, !here)] {
+        for (number, path) in paths.iter().enumerate() {
+            for mix in 0..1 << files.len() {
+                let folder = base.join(format!("Tree/{number}/{mix}/{path}"));
+                fs::create_dir_all(&folder).unwrap();
+                for (bit, file) in files.iter().enumerate() {
+                    if mix >> bit & 1 == 1 {
+                        fs::write(folder.join(file), "x").unwrap();
+                    }
+                }
+                assert_eq!(
+                    SystemVolume.is_case_sensitive(&folder).unwrap(),
+                    !insensitive,
+                    "{folder:?}"
+                );
+            }
         }
-        prop_assert_eq!(SystemVolume.is_case_sensitive(&folder).unwrap(), !insensitive);
     }
 }
 
 #[test]
 fn removing_a_vault_deletes_every_state_folder_it_can_and_names_exactly_the_others() {
+    struct Locked(PathBuf);
+    impl Drop for Locked {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+        }
+    }
     #[derive(Clone, Copy, PartialEq)]
     enum State {
         Absent,
@@ -3106,14 +3374,16 @@ fn removing_a_vault_deletes_every_state_folder_it_can_and_names_exactly_the_othe
         let (id, _) = opened(registry.open_folder(&vault, 1).unwrap());
         let (state, cache) = state_dirs(&world, id);
         let places = [state, cache];
-        let locked = |place: &Path| place.join("locked");
+        let mut locks = Vec::new();
         for (place, state) in places.iter().zip(states) {
             match state {
                 State::Absent => fs::remove_dir_all(place).unwrap(),
                 State::Deletable => {}
                 State::Undeletable => {
                     fill(place, &["locked/file".to_owned()]);
-                    fs::set_permissions(locked(place), fs::Permissions::from_mode(0o500)).unwrap();
+                    let locked = place.join("locked");
+                    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+                    locks.push(Locked(locked));
                 }
             }
         }
@@ -3122,7 +3392,6 @@ fn removing_a_vault_deletes_every_state_folder_it_can_and_names_exactly_the_othe
         for (place, state) in places.iter().zip(states) {
             assert_eq!(place.exists(), state == State::Undeletable);
             if state == State::Undeletable {
-                fs::set_permissions(locked(place), fs::Permissions::from_mode(0o700)).unwrap();
                 stuck.push(fs::canonicalize(place).unwrap());
             }
         }
@@ -3335,31 +3604,49 @@ fn every_operation_holds_the_lock_when_it_reads_the_registry_and_asks_about_fold
 
         let file = world.dirs.registry_file();
         let text = fs::read(&file).unwrap();
-        let pipe = world.root.join("pipe");
-        let made = Command::new("mkfifo").arg(&pipe).status();
-        assert!(made.unwrap().success(), "mkfifo");
-        fs::remove_file(&file).unwrap();
-        fs::hard_link(&pipe, &file).unwrap();
-        let locked_at_read = std::thread::scope(|scope| {
+        let pipe = |read: usize| world.root.join(format!("pipe{read}"));
+        let put_pipe = |read: usize| {
+            let made = Command::new("mkfifo").arg(pipe(read)).status();
+            assert!(made.unwrap().success(), "mkfifo");
+            let link = world.root.join("link");
+            fs::hard_link(pipe(read), &link).unwrap();
+            fs::rename(&link, &file).unwrap();
+        };
+        put_pipe(0);
+        let reads = AtomicUsize::new(0);
+        let running = AtomicBool::new(true);
+        let locked_at_reads = std::thread::scope(|scope| {
             let answering = scope.spawn(|| {
-                let mut reader = OpenOptions::new().write(true).open(&pipe).unwrap();
-                let locked = is_locked(&world.dirs);
-                reader.write_all(&text).unwrap();
-                locked
+                let mut locked = Vec::new();
+                loop {
+                    let opened = OpenOptions::new().write(true).open(pipe(locked.len()));
+                    let mut reader = opened.unwrap();
+                    if !running.load(Ordering::SeqCst) {
+                        return locked;
+                    }
+                    locked.push(is_locked(&world.dirs));
+                    put_pipe(locked.len());
+                    reads.store(locked.len(), Ordering::SeqCst);
+                    reader.write_all(&text).unwrap();
+                }
             });
             let done = scope
                 .spawn(|| operation(&mut registry, missing, &found))
                 .join();
-            let _answers_if_nothing_was_read = OpenOptions::new()
+            running.store(false, Ordering::SeqCst);
+            let _ends_the_answers = OpenOptions::new()
                 .read(true)
                 .custom_flags(libc::O_NONBLOCK)
-                .open(&pipe)
+                .open(pipe(reads.load(Ordering::SeqCst)))
                 .unwrap();
             let locked = answering.join().unwrap();
             done.unwrap();
             locked
         });
-        assert!(locked_at_read, "{name}");
+        assert!(
+            !locked_at_reads.is_empty() && locked_at_reads.iter().all(|locked| *locked),
+            "{name} must read the registry, and hold the lock each time: {locked_at_reads:?}"
+        );
     }
 }
 

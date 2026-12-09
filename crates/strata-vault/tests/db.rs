@@ -1225,7 +1225,7 @@ proptest! {
 
     #[test]
     fn a_database_of_any_other_version_is_rebuilt_and_reported_with_that_version(
-        version in prop_oneof![any::<i32>(), -2i32..=2],
+        version in prop_oneof![any::<i32>(), -2i32..=0, SCHEMA_VERSION - 2..=SCHEMA_VERSION + 2],
     ) {
         let dir = tempfile::tempdir().expect("tempdir");
         let db_path = dir.path().join("index.sqlite");
@@ -1243,48 +1243,6 @@ proptest! {
         prop_assert_eq!(state, expected);
         prop_assert_eq!(db.schema_version().expect("version"), SCHEMA_VERSION);
         prop_assert_eq!(db.all_file_metas().expect("metas").len(), files);
-    }
-
-    #[test]
-    fn a_tag_is_stored_exactly_when_it_has_no_span_or_a_whole_one_in_order(
-        spans in prop::collection::vec((prop::option::of(0usize..5), prop::option::of(0usize..5)), 1..3),
-        inline in any::<bool>(),
-    ) {
-        let (mut db, _) = VaultDb::open_in_memory().expect("in-memory");
-        let earlier = minimal_file("a.md", "earlier");
-        let id = db.upsert_file(&earlier).expect("a plain file");
-        let whole = |&(start, end): &(Option<usize>, Option<usize>)| match (start, end) {
-            (None, None) => true,
-            (Some(start), Some(end)) => start <= end,
-            _ => false,
-        };
-        let source = if inline { TagSource::Inline } else { TagSource::Frontmatter };
-        let tags: Vec<TagRecord> = spans
-            .iter()
-            .map(|&(byte_start, byte_end)| TagRecord { tag: "t".to_owned(), source, byte_start, byte_end })
-            .collect();
-
-        for (tag, span) in tags.iter().zip(&spans) {
-            let to_i64 = |offset: Option<usize>| offset.map(|offset| offset as i64);
-            let inserted = db.connection().execute(
-                "INSERT INTO tags (file_id, tag, source, byte_start, byte_end) VALUES (?1, 'raw', ?2, ?3, ?4)",
-                rusqlite::params![id, if inline { "inline" } else { "frontmatter" }, to_i64(tag.byte_start), to_i64(tag.byte_end)],
-            );
-            prop_assert_eq!(inserted.is_ok(), whole(span), "{:?}", span);
-        }
-        db.upsert_file(&earlier).expect("a plain file");
-
-        let upserted = db.upsert_file(&FileRecord { tags: tags.clone(), ..minimal_file("a.md", "later") });
-        let stored = db.file_by_path("a.md").expect("read").expect("still there");
-        if spans.iter().all(whole) {
-            prop_assert_eq!(upserted.expect("whole spans"), id);
-            prop_assert_eq!(db.tags_for(id).expect("tags"), tags);
-            prop_assert_eq!(stored.disk_hash, hash_of("later"));
-        } else {
-            prop_assert!(matches!(upserted, Err(DbError::InvalidInput { .. })), "{:?}", upserted);
-            prop_assert_eq!(db.tags_for(id).expect("tags"), vec![]);
-            prop_assert_eq!(stored.disk_hash, hash_of("earlier"));
-        }
     }
 
     #[test]
@@ -1311,5 +1269,74 @@ proptest! {
             .map(|(i, _)| format!("n{i}.md"))
             .collect();
         prop_assert_eq!(found, expected, "{:?}", query);
+    }
+}
+
+#[test]
+fn a_tag_is_stored_exactly_when_it_has_no_span_or_a_whole_one_in_order() {
+    let offsets = [None, Some(0), Some(1), Some(2), Some(3), Some(4)];
+    let spans: Vec<(Option<usize>, Option<usize>)> = offsets
+        .iter()
+        .flat_map(|start| offsets.map(|end| (*start, end)))
+        .collect();
+    let whole = |&(start, end): &(Option<usize>, Option<usize>)| match (start, end) {
+        (None, None) => true,
+        (Some(start), Some(end)) => start <= end,
+        _ => false,
+    };
+    let one = spans.iter().map(|span| vec![*span]);
+    let two = spans
+        .iter()
+        .flat_map(|first| spans.iter().map(|second| vec![*first, *second]));
+    let lists: Vec<_> = one.chain(two).collect();
+
+    let (mut db, _) = VaultDb::open_in_memory().expect("in-memory");
+    let earlier = minimal_file("a.md", "earlier");
+    let id = db.upsert_file(&earlier).expect("a plain file");
+    for (source, name) in [
+        (TagSource::Inline, "inline"),
+        (TagSource::Frontmatter, "frontmatter"),
+    ] {
+        for (start, end) in &spans {
+            let to_i64 = |offset: &Option<usize>| offset.map(|offset| offset as i64);
+            let inserted = db.connection().execute(
+                "INSERT INTO tags (file_id, tag, source, byte_start, byte_end) VALUES (?1, 'raw', ?2, ?3, ?4)",
+                rusqlite::params![id, name, to_i64(start), to_i64(end)],
+            );
+            assert_eq!(
+                inserted.is_ok(),
+                whole(&(*start, *end)),
+                "{name} {start:?} to {end:?}: {inserted:?}"
+            );
+        }
+        for list in &lists {
+            let case = format!("{name} {list:?}");
+            assert_eq!(db.upsert_file(&earlier).expect("a plain file"), id);
+            let tags: Vec<TagRecord> = list
+                .iter()
+                .map(|&(byte_start, byte_end)| TagRecord {
+                    tag: "t".to_owned(),
+                    source,
+                    byte_start,
+                    byte_end,
+                })
+                .collect();
+            let upserted = db.upsert_file(&FileRecord {
+                tags: tags.clone(),
+                ..minimal_file("a.md", "later")
+            });
+            let stored = db.file_by_path("a.md").expect("read").expect("still there");
+            let found = db.tags_for(id).expect("tags");
+            if list.iter().all(whole) {
+                assert_eq!(upserted.expect(&case), id, "{case}");
+                assert_eq!(found, tags, "{case}");
+                assert_eq!(stored.disk_hash, hash_of("later"), "{case}");
+            } else {
+                let refused = matches!(upserted, Err(DbError::InvalidInput { .. }));
+                assert!(refused, "{case}: {upserted:?}");
+                assert_eq!(found, vec![], "{case}");
+                assert_eq!(stored.disk_hash, hash_of("earlier"), "{case}");
+            }
+        }
     }
 }

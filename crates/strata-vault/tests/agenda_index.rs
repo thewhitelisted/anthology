@@ -94,19 +94,19 @@ const INPUT_SPACE: &[(&str, &str)] = &[
         "index_matches_reference",
     ),
     (
-        "acts, failures and successes aimed at live rows and tickets, with every kind of refused reparse",
+        "random acts, failures and successes aimed at live rows and tickets, with four kinds of refused reparse",
         "pending_writes_follow_their_own_tasks_and_a_refused_success_changes_nothing",
     ),
     (
-        "rows with days on both sides of 0000-01-01 at every entry point",
+        "random rows with days on both sides of 0000-01-01, built, applied and as single dates",
         "a_day_before_year_zero_is_refused_wherever_it_enters",
     ),
     (
-        "deleting or replacing some lines of a file and typing into one, against recomputed line starts",
+        "randomly deleting or replacing some lines of a file or typing into one, against recomputed line starts",
         "a_row_moves_with_its_line_and_a_deleted_line_takes_its_row_away",
     ),
     (
-        "the same for every file of up to four short lines",
+        "the same for every file of up to four lines of 1 to 3 bytes and up to 4 new bytes",
         "every_change_to_a_small_file_moves_and_deletes_rows_with_their_lines",
     ),
     (
