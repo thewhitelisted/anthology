@@ -19,6 +19,14 @@ pub struct Image {
     _dir: tempfile::TempDir,
 }
 
+pub trait Watch {
+    fn printed(&mut self, _listing: &mut String) {}
+
+    fn trying(&mut self, _program: &str, _args: &[&OsStr]) {}
+}
+
+impl Watch for () {}
+
 enum Identity {
     DeviceInode(u64),
     ImageFile(PathBuf),
@@ -115,13 +123,17 @@ fn base_disk(attached: &str) -> Result<(PathBuf, u64), String> {
     Ok((device, found.ino()))
 }
 
-fn base_disk_of_file(image_file: &Path) -> Result<Option<PathBuf>, String> {
+fn disk_of_file(
+    image_file: &Path,
+    read: &mut dyn FnMut(&mut String),
+) -> Result<Option<PathBuf>, String> {
     let file =
         fs::metadata(image_file).map_err(|error| format!("{}: {error}", image_file.display()))?;
     let same_file = |path: &str| {
         fs::metadata(path).is_ok_and(|found| (found.dev(), found.ino()) == (file.dev(), file.ino()))
     };
-    let info = try_run("hdiutil", &["info".as_ref()])?;
+    let mut info = try_run("hdiutil", &["info".as_ref()])?;
+    read(&mut info);
     let mut images = vec![String::new()];
     for line in info.lines() {
         if !line.is_empty() && line.bytes().all(|byte| byte == b'=') {
@@ -140,11 +152,16 @@ fn base_disk_of_file(image_file: &Path) -> Result<Option<PathBuf>, String> {
     }) else {
         return Ok(None);
     };
-    attached_device(image, |kind| kind.ends_with("_partition_scheme"))
+    image
+        .lines()
+        .find_map(|line| {
+            let device = line.split_whitespace().next()?;
+            device.starts_with("/dev/").then(|| device.into())
+        })
         .map(Some)
         .ok_or_else(|| {
             format!(
-                "hdiutil info lists {} with no base disk: {image:?}",
+                "hdiutil info lists {} with no device: {image:?}",
                 image_file.display()
             )
         })
@@ -152,14 +169,14 @@ fn base_disk_of_file(image_file: &Path) -> Result<Option<PathBuf>, String> {
 
 impl Image {
     pub fn attach(base: &Path, filesystem: &str, mount_name: &str) -> Image {
-        Image::attach_calling(base, filesystem, mount_name, |_, _| {})
+        Image::attach_watched(base, filesystem, mount_name, ())
     }
 
-    pub fn attach_calling(
+    pub fn attach_watched(
         base: &Path,
         filesystem: &str,
         mount_name: &str,
-        before_each_try: impl FnMut(&str, &[&OsStr]),
+        mut watch: impl Watch,
     ) -> Image {
         let format = Format::of(filesystem);
         let dir = tempfile::Builder::new()
@@ -182,7 +199,7 @@ impl Image {
                 file.as_os_str(),
             ],
         );
-        let attached = run(
+        let mut attached = run(
             "hdiutil",
             &[
                 "attach".as_ref(),
@@ -191,10 +208,11 @@ impl Image {
                 file.as_os_str(),
             ],
         );
+        watch.printed(&mut attached);
         let printed = base_disk(&attached);
         let (device, identity) = match &printed {
             Ok((device, ino)) => (device.clone(), Identity::DeviceInode(*ino)),
-            Err(failure) => match base_disk_of_file(&file) {
+            Err(failure) => match disk_of_file(&file, &mut |info| watch.printed(info)) {
                 Ok(Some(device)) => (device, Identity::ImageFile(file.clone())),
                 Ok(None) => panic!(
                     "after hdiutil attach, {failure}; hdiutil info lists no disk for {}",
@@ -218,20 +236,17 @@ impl Image {
                 Err(error) => format!("could not be detached: {error}"),
             };
             panic!(
-                "after hdiutil attach, {failure}; {}, the image's disk in hdiutil info, {detached}",
+                "after hdiutil attach, {failure}; {}, listed for the image file by hdiutil info, \
+                 {detached}",
                 image.device.display()
             );
         }
-        image.format_and_mount(&format, &attached, before_each_try);
+        image.format_and_mount(&format, &attached, watch);
         image
     }
 
-    fn format_and_mount(
-        &self,
-        format: &Format,
-        attached: &str,
-        mut before_each_try: impl FnMut(&str, &[&OsStr]),
-    ) {
+    fn format_and_mount(&self, format: &Format, attached: &str, mut watch: impl Watch) {
+        let mut before_each_try = |program: &str, args: &[&OsStr]| watch.trying(program, args);
         let partition = attached_device(attached, |kind| kind == format.partition_type)
             .unwrap_or_else(|| {
                 panic!(
@@ -322,7 +337,7 @@ impl Image {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
                 Err(error) => Err(format!("{device} could not be checked: {error}")),
             },
-            Identity::ImageFile(file) => match base_disk_of_file(file)? {
+            Identity::ImageFile(file) => match disk_of_file(file, &mut |_| {})? {
                 Some(found) if found == self.device => Ok(true),
                 Some(found) => Err(format!(
                     "{} is attached as {} now, not {device}; not touching {device}",

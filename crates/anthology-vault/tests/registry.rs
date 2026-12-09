@@ -1,3 +1,4 @@
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, OpenOptions};
@@ -3761,6 +3762,18 @@ impl<T> Finishing<T> {
     }
 }
 
+fn panic_text(payload: &(dyn Any + Send)) -> String {
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| {
+            payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+        })
+        .unwrap_or_else(|| "a panic without a message".to_owned())
+}
+
 enum Reached<T> {
     Opened(io::Result<fs::File>),
     Finished(thread::Result<T>),
@@ -3816,6 +3829,23 @@ impl<T> OpeningOrFinishing<T> {
         }
     }
 
+    fn step<R>(&self, deadline: Instant, step: impl FnOnce() -> R) -> R {
+        let failed = match panic::catch_unwind(AssertUnwindSafe(step)) {
+            Ok(value) => return value,
+            Err(failed) => failed,
+        };
+        let left = deadline.saturating_duration_since(Instant::now());
+        let work = match self.reached.recv_timeout(left) {
+            Ok(Reached::Finished(Ok(_))) => "the work finished".to_owned(),
+            Ok(Reached::Finished(Err(panicked))) => {
+                format!("the work panicked: {}", panic_text(&*panicked))
+            }
+            Ok(Reached::Opened(_)) => unreachable!("the pipe is opened once, before this step"),
+            Err(_) => format!("the work did not finish within {left:?}"),
+        };
+        panic!("{}; {work}", panic_text(&*failed))
+    }
+
     fn finished(self, name: &str, deadline: Instant) -> T {
         match self.next(name, deadline, "the work did not finish") {
             Reached::Finished(Ok(value)) => value,
@@ -3843,16 +3873,7 @@ fn a_wait_for_the_pipe_returns_its_writer_or_the_panic_and_fails_when_the_work_e
 
     let failure = |working: OpeningOrFinishing<()>, name: &str, deadline: Instant| {
         let failed = panic::catch_unwind(AssertUnwindSafe(|| working.opened(name, deadline)));
-        let payload = failed.expect_err("a failure");
-        payload
-            .downcast_ref::<String>()
-            .cloned()
-            .or_else(|| {
-                payload
-                    .downcast_ref::<&str>()
-                    .map(|text| (*text).to_owned())
-            })
-            .expect("a message")
+        panic_text(&*failed.expect_err("a failure"))
     };
     let panics = opening_or_finishing(fifo("panics"), || panic!("before the pipe"));
     assert_eq!(failure(panics, "panics", soon()), "before the pipe");
@@ -3907,6 +3928,42 @@ fn a_wait_for_the_pipe_returns_its_writer_or_the_panic_and_fails_when_the_work_e
     assert!(
         message.starts_with("stays: the work did not finish within"),
         "{message}"
+    );
+    for round in 0..20 {
+        let name = format!("fails{round}");
+        let fails = fifo(&name);
+        let opening = fails.clone();
+        let working = opening_or_finishing(fails, move || {
+            let _opened = fs::File::open(opening).unwrap();
+            panic!("opened, then panicked");
+        });
+        let reported = panic::catch_unwind(AssertUnwindSafe(|| {
+            let writer = working.opened(&name, soon());
+            working.step(soon(), || {
+                let mut writer = writer;
+                writer.write_all(b"text").unwrap();
+            });
+            working.finished(&name, soon());
+        }));
+        let reported = panic_text(&*reported.expect_err("the work panicked"));
+        assert!(
+            reported.contains("opened, then panicked"),
+            "{name}: {reported}"
+        );
+    }
+    let wrong = fifo("wrong");
+    let reading = wrong.clone();
+    let working = opening_or_finishing(wrong, move || fs::read(reading).unwrap());
+    let writer = working.opened("wrong", soon());
+    let reported = panic::catch_unwind(AssertUnwindSafe(|| {
+        working.step(soon(), || {
+            drop(writer);
+            panic!("the step failed");
+        })
+    }));
+    assert_eq!(
+        panic_text(&*reported.expect_err("the step failed")),
+        "the step failed; the work finished"
     );
     let (_keeps_it_waiting, never) = mpsc::channel::<()>();
     let hanging = fifo("hangs");
@@ -4069,10 +4126,12 @@ fn every_operation_that_writes_keeps_the_lock_until_its_write_is_done() {
             let working = opening_or_finishing(pipe(&world.root, 0), move || {
                 operation(&mut registry, missing, &found);
             });
-            let mut reader = working.opened(&case, deadline);
-            assert!(is_locked(&world.dirs), "{case}: read without the lock");
-            reader.write_all(&text).unwrap();
-            drop(reader);
+            let reader = working.opened(&case, deadline);
+            working.step(deadline, || {
+                let mut reader = reader;
+                assert!(is_locked(&world.dirs), "{case}: read without the lock");
+                reader.write_all(&text).unwrap();
+            });
             let seen = loop {
                 if let Some(lock) = lock_if_free(&world.dirs) {
                     let still_the_pipe =
