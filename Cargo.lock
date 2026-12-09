@@ -474,6 +474,7 @@ name = "lake-build"
 version = "0.1.0"
 dependencies = [
  "tempfile",
+ "test-knobs",
 ]
 
 [[package]]
