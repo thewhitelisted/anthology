@@ -1,6 +1,6 @@
 # Anthology — v1 Product Spec
 
-Anthology is a personal knowledge and work environment. The vision is one place that brings together writing, journaling, research, ideas, tasks, projects and external information sources, so that separate thoughts and works become a connected whole. This spec covers v1 only; the parts of the vision that it does not describe are not decided.
+Anthology is a personal knowledge and work environment. The vision is one place that brings together writing, journaling, research, ideas, tasks, projects, and external information sources, so that separate thoughts and works become a connected whole. This spec covers v1 only; the parts of the vision that it does not describe are not decided.
 
 v1 is local-first and native, with zero WebViews, and works on plain Markdown files. It pairs Obsidian's atomic linking and live math rendering with Org-mode's task scheduling, live queries, and invisible Git history, and is built for sub-frame input latency and plain-text longevity.
 
