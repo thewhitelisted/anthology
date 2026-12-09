@@ -1313,7 +1313,7 @@ fn lean_watch_runs_pass_the_bounded_check() {
     let text = String::from_utf8(out.stdout).expect("utf-8 output");
     assert!(out.status.success(), "{text}");
     assert!(
-        text.contains("own operation checks on 173 disks fails 0"),
+        text.contains("own operation checks on 196 disks fails 0"),
         "{text}"
     );
     assert!(text.contains("wrong models not caught 0"), "{text}");
