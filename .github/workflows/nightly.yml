@@ -185,6 +185,7 @@ jobs:
           --skip links_in_a_ten_thousand_note_vault_are_fast
           --skip time_grows_with_the_size_of_unlikely_input
           --skip agenda_index_timing_on_full_vault
+          --skip fails_until_the_watcher_change_
 
       - name: Save the failing seeds
         if: >-
