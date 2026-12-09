@@ -13,6 +13,10 @@ const LINKS_SIZES: &[&str] = &["small", "large"];
 pub const COMPARISONS: &[(&str, &str)] = &[
     ("anthology-model", "lean_model_matches_rust"),
     ("anthology-watch-model", "lean_watch_model_matches_rust"),
+    (
+        "anthology-watch-runs",
+        "lean_watch_runs_pass_the_bounded_check",
+    ),
     ("anthology-agenda-model", "agenda_index_matches_lean_model"),
     (
         "anthology-links-model",
