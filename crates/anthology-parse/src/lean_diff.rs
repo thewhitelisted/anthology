@@ -559,7 +559,8 @@ fn lean_model_matches_rust() {
         cases.push(step_case(&mut rng));
     }
     let mut splices = 0;
-    while splices < test_knobs::scaled(4000) {
+    let wanted_splices = test_knobs::scaled(4000);
+    while splices < wanted_splices {
         if let Some(case) = splice_case(&mut rng) {
             cases.push(case);
             splices += 1;

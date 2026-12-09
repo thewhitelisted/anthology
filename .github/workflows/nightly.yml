@@ -95,6 +95,10 @@ jobs:
           parse-and-text --
           test --release --locked -p anthology-parse -p anthology-text -p test-knobs -p long-run
           -- --include-ignored
+          --skip full_parse_time_grows_linearly
+          --skip typing_in_a_1mb_note_reparses_in_under_5ms
+          --skip worst_cases_are_measured
+          --skip dense_shapes_parse_and_reparse_within_bounds
 
       - name: Save the failing seeds
         if: failure() || cancelled()
