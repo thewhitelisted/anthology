@@ -1078,6 +1078,34 @@ mod cases {
     }
 
     #[test]
+    #[ignore = "fails until the watcher change: an own rename records the disk and hides an earlier outside edit"]
+    fn fails_until_the_watcher_change_outside_edit_before_own_rename() {
+        let mut shadow = shadow_of(&[("a.md", file(1, 1, 1))]);
+        let disk = fs_of(&[("b.md", file(1, 9, 2))], false);
+        Recorder::new(&mut shadow, &Spelled::new(&disk))
+            .renamed(Path::new("a.md"), Path::new("b.md"))
+            .expect("recorded rename");
+        assert_eq!(
+            events(&run(&mut shadow, &everything(), &disk)),
+            vec!["changed b.md file"]
+        );
+    }
+
+    #[test]
+    #[ignore = "fails until the watcher change: an own write records the disk and hides an outside edit made after it"]
+    fn fails_until_the_watcher_change_outside_edit_after_own_write() {
+        let mut shadow = shadow_of(&[("a.md", file(1, 1, 1))]);
+        let edited_after_the_write = fs_of(&[("a.md", file(1, 9, 3))], false);
+        Recorder::new(&mut shadow, &Spelled::new(&edited_after_the_write))
+            .wrote(Path::new("a.md"))
+            .expect("recorded write");
+        assert_eq!(
+            events(&run(&mut shadow, &everything(), &edited_after_the_write)),
+            vec!["changed a.md file"]
+        );
+    }
+
+    #[test]
     fn an_own_folder_rename_keeps_the_recorded_flag_of_every_note_inside_so_a_flip_is_reported() {
         let local = file(1, 1, 1);
         let evicted = online_only(local);
@@ -3373,6 +3401,160 @@ mod model {
     }
 }
 
+type Converged = (BTreeMap<PathBuf, Meta>, BTreeMap<PathBuf, Meta>);
+
+fn converge(volfs: bool, setup: &[model::Op], steps: &[model::Step]) -> Converged {
+    let mut world = model::World::new(volfs);
+    for op in setup {
+        world.apply(op);
+    }
+    world.pending.clear();
+    let mut shadow: Shadow = visible(&world.fs).into_iter().collect();
+    for step in steps {
+        match step {
+            model::Step::Op(op) => world.apply(op),
+            model::Step::Flush(k) => {
+                let touched = world.take(*k);
+                run(&mut shadow, &touched, &world.fs);
+            }
+            model::Step::Overflow => {
+                world.pending.clear();
+                world.rescan = true;
+            }
+        }
+    }
+    let rest = world.pending.len();
+    let touched = world.take(rest);
+    run(&mut shadow, &touched, &world.fs);
+    (shadow_map(&shadow), visible(&world.fs))
+}
+
+mod late_reports {
+    use super::model::Op::{
+        CaseRename, CreateFile, HardLink, Mkdir, MoveIn, MoveOut, Remove, Rename, Write,
+    };
+    use super::model::Step::{Flush, Op};
+    use super::*;
+
+    #[test]
+    #[ignore = "fails until the watcher change: seed 8919, a link renamed over another note is never recorded"]
+    fn fails_until_the_watcher_change_seed_8919_converges() {
+        let (table, disk) = converge(
+            false,
+            &[MoveIn(0, 3)],
+            &[
+                Op(CreateFile(0, 4)),
+                Op(HardLink(1, 5, 2)),
+                Op(Mkdir(48, 0)),
+                Op(Rename(14, 32, 1)),
+                Flush(3),
+                Op(Write(32)),
+                Op(Remove(57)),
+            ],
+        );
+        assert_eq!(table, disk);
+    }
+
+    #[test]
+    #[ignore = "fails until the watcher change: seed cc 0739d066, a new link is reported after it moved"]
+    fn fails_until_the_watcher_change_seed_0739d066_converges() {
+        let (table, disk) = converge(
+            false,
+            &[MoveIn(0, 0), MoveIn(6, 5), CreateFile(19, 2)],
+            &[
+                Op(MoveIn(43, 3)),
+                Flush(1),
+                Op(CreateFile(1, 4)),
+                Op(Rename(20, 1, 0)),
+                Flush(3),
+                Flush(1),
+                Op(CaseRename(0)),
+                Op(CreateFile(10, 2)),
+                Op(HardLink(12, 4, 1)),
+                Flush(4),
+                Op(Write(11)),
+                Op(Rename(2, 12, 1)),
+            ],
+        );
+        assert_eq!(table, disk);
+    }
+
+    #[test]
+    #[ignore = "fails until the watcher change: seed cc 072c004f, a link moved out before its report"]
+    fn fails_until_the_watcher_change_seed_072c004f_converges() {
+        let (table, disk) = converge(
+            false,
+            &[MoveIn(0, 0)],
+            &[
+                Op(HardLink(1, 0, 1)),
+                Flush(1),
+                Op(Write(51)),
+                Op(MoveOut(19)),
+            ],
+        );
+        assert_eq!(table, disk);
+    }
+
+    fn file(ino: u64, ctime: i128) -> Meta {
+        Meta {
+            ino,
+            kind: Kind::File,
+            size: 1,
+            mtime_ns: 1,
+            ctime_ns: ctime,
+            online_only: false,
+        }
+    }
+
+    fn dir(ino: u64) -> Meta {
+        Meta {
+            ino,
+            kind: Kind::Dir,
+            size: 0,
+            mtime_ns: 0,
+            ctime_ns: 0,
+            online_only: false,
+        }
+    }
+
+    fn disk(entries: &[(&str, Meta)]) -> model_fs::ModelFs {
+        model_fs::ModelFs {
+            entries: entries
+                .iter()
+                .map(|(p, m)| (PathBuf::from(p), *m))
+                .collect(),
+            ..model_fs::ModelFs::default()
+        }
+    }
+
+    fn reports(paths: &[&str]) -> Touched {
+        Touched {
+            paths: paths.iter().map(PathBuf::from).collect(),
+            rescan: BTreeSet::new(),
+        }
+    }
+
+    #[test]
+    #[ignore = "fails until the watcher change: a link handled after it moved is never recorded, as on a real disk"]
+    fn fails_until_the_watcher_change_status_change_through_a_moved_link() {
+        let mut table: Shadow = [
+            (PathBuf::from("s1"), dir(1)),
+            (PathBuf::from("s1/a.md"), file(2, 1)),
+        ]
+        .into_iter()
+        .collect();
+        let linked = disk(&[
+            ("s1", dir(1)),
+            ("s1/a.md", file(2, 2)),
+            ("c.md", file(2, 2)),
+        ]);
+        run(&mut table, &reports(&["z.md", "s1"]), &linked);
+        let moved_out = disk(&[("s1", dir(1)), ("s1/a.md", file(2, 4))]);
+        run(&mut table, &reports(&["z.md", "c.md"]), &moved_out);
+        assert_eq!(shadow_map(&table), visible(&moved_out));
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
 
@@ -3382,29 +3564,8 @@ proptest! {
         setup in prop::collection::vec(model::op(), 0..12),
         steps in prop::collection::vec(model::step(), 0..40),
     ) {
-        let mut world = model::World::new(volfs);
-        for op in &setup {
-            world.apply(op);
-        }
-        world.pending.clear();
-        let mut shadow: Shadow = visible(&world.fs).into_iter().collect();
-        for step in &steps {
-            match step {
-                model::Step::Op(op) => world.apply(op),
-                model::Step::Flush(k) => {
-                    let touched = world.take(*k);
-                    run(&mut shadow, &touched, &world.fs);
-                }
-                model::Step::Overflow => {
-                    world.pending.clear();
-                    world.rescan = true;
-                }
-            }
-        }
-        let rest = world.pending.len();
-        let touched = world.take(rest);
-        run(&mut shadow, &touched, &world.fs);
-        prop_assert_eq!(shadow_map(&shadow), visible(&world.fs));
+        let (table, disk) = converge(volfs, &setup, &steps);
+        prop_assert_eq!(table, disk);
     }
 
     #[test]

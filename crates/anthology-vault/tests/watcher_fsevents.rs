@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::os::macos::fs::MetadataExt as _;
-use std::os::unix::fs::{MetadataExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -440,9 +440,14 @@ fn own_writes_to_a_hard_linked_file_are_silent_on_every_link() {
 }
 
 fn assert_shadow_is_current(watcher: &Watcher, what: &str) {
+    let shadow = watcher.shadow_snapshot().expect("shadow");
+    assert_table_is_current(&shadow, watcher.root(), what);
+}
+
+fn assert_table_is_current(shadow: &Shadow, root: &Path, what: &str) {
     let nanos = |s: i64, ns: i64| i128::from(s) * 1_000_000_000 + i128::from(ns);
-    for (path, meta) in watcher.shadow_snapshot().expect("shadow").iter() {
-        let disk = fs::symlink_metadata(watcher.root().join(path)).expect("lstat");
+    for (path, meta) in shadow.iter() {
+        let disk = fs::symlink_metadata(root.join(path)).expect("lstat");
         assert_eq!(
             (
                 meta.ino,
@@ -462,6 +467,89 @@ fn assert_shadow_is_current(watcher: &Watcher, what: &str) {
             path.display()
         );
     }
+}
+
+fn whole_vault() -> Touched {
+    Touched {
+        paths: BTreeSet::new(),
+        rescan: [PathBuf::new()].into(),
+    }
+}
+
+fn reported(root: &Path, events: &[&[&str]]) -> Touched {
+    let mut touched = Touched {
+        paths: BTreeSet::new(),
+        rescan: BTreeSet::new(),
+    };
+    for paths in events {
+        let event = paths
+            .iter()
+            .fold(notify::Event::new(EventKind::Any), |event, p| {
+                event.add_path(if p.is_empty() {
+                    root.to_path_buf()
+                } else {
+                    root.join(p)
+                })
+            });
+        for raw in classify(root, Ok(event)) {
+            match raw {
+                Raw::Touched(p) => touched.paths.insert(p),
+                Raw::Rescan(p) => touched.rescan.insert(p),
+                Raw::RootChanged | Raw::Stop => panic!("the vault folder is still in place"),
+            };
+        }
+    }
+    touched
+}
+
+#[test]
+#[ignore = "fails until the watcher change: a link to a top note made and removed in one batch leaves the note's status stale, because the report of the vault folder is dropped"]
+fn fails_until_the_watcher_change_short_lived_link_to_a_top_note() {
+    let dir = scratch();
+    fs::write(dir.path().join("a.md"), "one").expect("seed");
+    let view = DiskView::new(dir.path()).expect("view");
+    let root = view.root().to_path_buf();
+    let mut shadow = Shadow::new();
+    normalise(&mut shadow, &whole_vault(), &view.pass());
+    fs::hard_link(root.join("a.md"), root.join("z.md")).expect("link");
+    fs::remove_file(root.join("z.md")).expect("unlink");
+    let batch = reported(&root, &[&["z.md", ""], &["z.md"]]);
+    assert_eq!(batch.paths, [PathBuf::from("z.md")].into());
+    normalise(&mut shadow, &batch, &view.pass());
+    assert_table_is_current(
+        &shadow,
+        &root,
+        "a link to a.md made and removed in one batch",
+    );
+}
+
+#[test]
+#[ignore = "fails until the watcher change: a link renamed while a batch is handled is never recorded, so later status changes through it are missed"]
+fn fails_until_the_watcher_change_link_renamed_during_a_batch() {
+    let dir = scratch();
+    let outside = scratch();
+    fs::create_dir(dir.path().join("s1")).expect("s1");
+    fs::write(dir.path().join("s1/a.md"), "one").expect("seed");
+    let view = DiskView::new(dir.path()).expect("view");
+    let root = view.root().to_path_buf();
+    let mut shadow = Shadow::new();
+    normalise(&mut shadow, &whole_vault(), &view.pass());
+    fs::hard_link(root.join("s1/a.md"), root.join("z.md")).expect("link");
+    fs::rename(root.join("z.md"), root.join("c.md")).expect("rename the link");
+    normalise(
+        &mut shadow,
+        &reported(&root, &[&["z.md", "s1"]]),
+        &view.pass(),
+    );
+    fs::set_permissions(root.join("c.md"), fs::Permissions::from_mode(0o600)).expect("chmod");
+    fs::rename(root.join("c.md"), outside.path().join("c.md")).expect("move the link out");
+    let rest = reported(&root, &[&["z.md", "c.md"], &["c.md"], &["c.md"]]);
+    normalise(&mut shadow, &rest, &view.pass());
+    assert_table_is_current(
+        &shadow,
+        &root,
+        "a status change through a link renamed during a batch",
+    );
 }
 
 #[test]
