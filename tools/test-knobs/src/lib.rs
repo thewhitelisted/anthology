@@ -359,6 +359,22 @@ mod tests {
     }
 
     #[test]
+    fn a_generic_ending_under_another_prefix_passes() {
+        let found = unknown_knobs(names(&[
+            "OTHER_CASES",
+            "OTHER_EXPLORE",
+            "OTHER_SCALE",
+            "OTHER_SEED",
+            "OTHER_SURVEY",
+            "OTHER_TEST_TMP",
+            "OTHER_THREADS",
+            "CI_TEST_TMP",
+            "BAZEL_TEST_TMP",
+        ]));
+        assert_eq!(found, [""; 0]);
+    }
+
+    #[test]
     fn realistic_unrelated_variables_pass() {
         let found = unknown_knobs(names(&[
             "PATH",
