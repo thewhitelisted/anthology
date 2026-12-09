@@ -1,5 +1,5 @@
-name = "strata_model"
-defaultTargets = ["SharedDefinitions", "StrataModel", "strata-model", "StrataWatch", "strata-watch-model", "StrataAgenda", "strata-agenda-model", "StrataLinks", "strata-links-model", "StrataParse", "strata-parse-model", "strata-parse-check"]
+name = "anthology_model"
+defaultTargets = ["SharedDefinitions", "AnthologyModel", "anthology-model", "AnthologyWatch", "anthology-watch-model", "AnthologyAgenda", "anthology-agenda-model", "AnthologyLinks", "anthology-links-model", "AnthologyParse", "anthology-parse-model", "anthology-parse-check"]
 
 [leanOptions]
 warningAsError = true
@@ -8,40 +8,40 @@ warningAsError = true
 name = "SharedDefinitions"
 
 [[lean_lib]]
-name = "StrataModel"
+name = "AnthologyModel"
 
 [[lean_lib]]
-name = "StrataWatch"
+name = "AnthologyWatch"
 
 [[lean_lib]]
-name = "StrataAgenda"
+name = "AnthologyAgenda"
 
 [[lean_lib]]
-name = "StrataLinks"
+name = "AnthologyLinks"
 
 [[lean_exe]]
-name = "strata-model"
+name = "anthology-model"
 root = "Main"
 
 [[lean_exe]]
-name = "strata-watch-model"
+name = "anthology-watch-model"
 root = "WatchMain"
 
 [[lean_exe]]
-name = "strata-agenda-model"
+name = "anthology-agenda-model"
 root = "AgendaMain"
 
 [[lean_lib]]
-name = "StrataParse"
+name = "AnthologyParse"
 
 [[lean_exe]]
-name = "strata-parse-model"
+name = "anthology-parse-model"
 root = "ParseMain"
 
 [[lean_exe]]
-name = "strata-parse-check"
+name = "anthology-parse-check"
 root = "CheckMain"
 
 [[lean_exe]]
-name = "strata-links-model"
+name = "anthology-links-model"
 root = "LinksMain"

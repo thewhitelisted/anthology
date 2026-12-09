@@ -146,7 +146,7 @@ fn ci_runs_every_required_check() {
 }
 
 fn design_tokens() -> serde_json::Value {
-    serde_json::from_str(&read("crates/strata-app/tokens.json")).expect("tokens.json is JSON")
+    serde_json::from_str(&read("crates/anthology-app/tokens.json")).expect("tokens.json is JSON")
 }
 
 #[test]

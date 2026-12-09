@@ -1,6 +1,6 @@
-import StrataParse
+import AnthologyParse
 
-open StrataParse
+open AnthologyParse
 
 def nums (words : List String) : Option (List Nat) :=
   words.mapM String.toNat?

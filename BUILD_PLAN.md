@@ -1,4 +1,4 @@
-# Strata — MVP Build Plan
+# Anthology — MVP Build Plan
 
 Scope is the **MVP slice** in `SPEC.md` → Decisions Log. Order is chosen to kill the two biggest risks (GPUI editor canvas, native math) first, then build the headless core that everything else sits on, then layer UI.
 
@@ -9,24 +9,24 @@ Sizes are relative: **S** ≈ days, **M** ≈ 1–2 weeks, **L** ≈ 3+ weeks (s
 ## Workspace layout
 
 ```
-strata/
+anthology/
   Cargo.toml                 # workspace; pins GPUI git rev
   crates/
-    strata-text/             # rope buffer, edit transactions, undo/redo, line endings, UTF-8 guard
-    strata-parse/            # block AST + inline scanner: math spans, links, @tokens, !prio, #tags, frontmatter
-    strata-vault/            # "vault-core": registry, FSEvents watcher, SQLite index (+FTS5), links/backlinks,
+    anthology-text/          # rope buffer, edit transactions, undo/redo, line endings, UTF-8 guard
+    anthology-parse/         # block AST + inline scanner: math spans, links, @tokens, !prio, #tags, frontmatter
+    anthology-vault/         # "vault-core": registry, FSEvents watcher, SQLite index (+FTS5), links/backlinks,
                              #   rename rewrite, tasks, agenda computation, NL dates, write-back, autosave guard
-    strata-git/              # snapshots (gix), stat cache, dirty set, refs/strata/snapshots, file_versions, restore
-    strata-math/             # MiTeX → Typst math layout → vector paths; hash-keyed cache
-    strata-layout/           # inline runs, visual lines, hit-testing, byte↔visual mapping (shaper behind a trait)
-    strata-app/              # GPUI: editor element, panes, Agenda, finder, panels, CommandRegistry + keymap
-    strata-cli/              # dev tool: index / agenda / links / snapshot dumps against a vault path
+    anthology-git/           # snapshots (gix), stat cache, dirty set, refs/anthology/snapshots, file_versions, restore
+    anthology-math/          # MiTeX → Typst math layout → vector paths; hash-keyed cache
+    anthology-layout/        # inline runs, visual lines, hit-testing, byte↔visual mapping (shaper behind a trait)
+    anthology-app/           # GPUI: editor element, panes, Agenda, finder, panels, CommandRegistry + keymap
+    anthology-cli/           # dev tool: index / agenda / links / snapshot dumps against a vault path
   tools/
     gen-vault/               # synthetic vault generator (10k notes, 50k tasks, links, math, frontmatter)
   tests/fixtures/            # golden vaults and edge-case .md files
 ```
 
-**Dependency rule:** only `strata-app` depends on GPUI. `strata-layout` takes a `Shaper` trait so it is testable with a fake monospace shaper. `strata-vault` and `strata-git` have no UI deps (keeps v2 MCP/CLI a thin wrapper).
+**Dependency rule:** only `anthology-app` depends on GPUI. `anthology-layout` takes a `Shaper` trait so it is testable with a fake monospace shaper. `anthology-vault` and `anthology-git` have no UI deps (keeps v2 MCP/CLI a thin wrapper).
 
 **Key crates:** `ropey`, `gpui` (pinned rev), `gix`, `rusqlite` (bundled, FTS5), `notify` (FSEvents backend) or `fsevent-sys` directly, `mitex` + `typst` math, `nucleo` (fuzzy), `proptest`, `criterion`.
 
@@ -40,7 +40,7 @@ Throwaway code in `spikes/`; nothing here ships as-is.
 | --- | --- | --- |
 | **GPUI editor canvas** | Custom element drawing shaped text runs + one fixed-size inline box on the same line; caret moves across it; IME composition (Japanese/Chinese input) works; selection highlight spans the box. | Typing latency measured < 8 ms keystroke→present on Apple Silicon; IME commit/marked text correct; pinned GPUI rev chosen. |
 | **Native math** | MiTeX → Typst math layout → paths drawn in GPUI for the full coverage list (`\mathbb`, `\mathcal`, `\mathrm`, `\text`, `\operatorname`, `aligned`, `cases`, `pmatrix`/`bmatrix`, `\frac`/`\sqrt`/`\sum`/`\int`). | All render correctly; cold render < 2 ms per typical inline formula; error spans reported with byte ranges. If coverage fails → decide MicroTeX fallback here, not later. |
-| **gix snapshot** | Build a tree in memory from a dir (honoring `.gitignore`), commit to `refs/strata/snapshots` with CAS, in both a bare external repo (work tree = vault) and an existing `.git`. | `.git/index` and `HEAD` untouched (verified by hash before/after); 10k-file incremental snapshot of 5 dirty files < 20 ms. |
+| **gix snapshot** | Build a tree in memory from a dir (honoring `.gitignore`), commit to `refs/anthology/snapshots` with CAS, in both a bare external repo (work tree = vault) and an existing `.git`. | `.git/index` and `HEAD` untouched (verified by hash before/after); 10k-file incremental snapshot of 5 dirty files < 20 ms. |
 
 **Go/no-go:** if GPUI fails latency or IME, switch to wgpu + parley + winit before M2 (M1 is unaffected).
 
@@ -48,7 +48,7 @@ Throwaway code in `spikes/`; nothing here ships as-is.
 
 ## M1 — Headless core (L)
 
-`strata-text`, `strata-parse`, `strata-vault`, `strata-cli`, `gen-vault`.
+`anthology-text`, `anthology-parse`, `anthology-vault`, `anthology-cli`, `gen-vault`.
 
 **Order of the remaining work:**
 1. Finish the bug tests, the database fix and the nightly run.
@@ -57,21 +57,21 @@ Throwaway code in `spikes/`; nothing here ships as-is.
 4. Watcher change, after the sign-off of the index rules.
 5. Index, then write-back: Rust and proofs.
 6. Parser: slow lists, empty CRLF lines, #27, #33.
-7. `strata-cli` and the `criterion` benchmarks.
+7. `anthology-cli` and the `criterion` benchmarks.
 8. Unwritten rules: find them, then prove them or find counterexamples.
 9. Delete code.
 10. Make it faster.
 
 * **Text:** rope + transactions (each edit = one undoable unit), undo groups, external-reload-as-transaction, LF/CRLF preservation, non-UTF-8 detection.
 * **Parse:** block structure (headings, lists, code fences, display math, frontmatter) + inline scanner. Every node carries a byte range. Incremental: re-parse only the affected block(s) on edit.
-* **Index:** SQLite in `~/Library/Caches/Strata/<vault-id>/`: `files`, `links`, `tags`, `tasks`, FTS5. Full rebuild + incremental update from watcher events. Watcher overflow → reconciliation scan.
+* **Index:** SQLite in `~/Library/Caches/Anthology/<vault-id>/`: `files`, `links`, `tags`, `tasks`, FTS5. Full rebuild + incremental update from watcher events. Watcher overflow → reconciliation scan.
 * **Links:** resolve `[x](<rel path>)`; backlinks query; rename/move rewrites links **into** and **out of** the moved file; external renames detected by the watcher comparing inodes (FSEvents doesn't pair renames; see SPEC "File watcher").
 * **Tasks:** parse states/tokens/priority/tags (+ inherited frontmatter tags); `@every` / `@after` advance with catch-up to first date ≥ today.
 * **Agenda computation:** Overdue / Today (incl. "Scheduled Nd ago" roll-forward) / Upcoming / Inbox. The spec is a pure function of `(tasks, today)`; the app serves it from in-memory section sets updated by deltas (SPEC "Agenda index").
 * **NL dates:** small hand-written grammar: `today`, `tomorrow`, `mon…sun`, `next tue`, `+3d`/`+2w`, `dec 5`, ISO; `every mon`, `every 2w`, `after 1w`. Output canonical tokens.
 * **Write-back:** locate by stored offset if the file is unchanged since it was indexed, else by a task line that is unique before and now → abort (SPEC "Write-back"). Disk-hash guard on every write.
 * **Vault registry:** UUID per vault, `vaults.json`, security-scoped bookmarks, Missing vaults, Locate folder (with overlap check).
-* **CLI:** `strata index`, `strata agenda`, `strata backlinks <file>`, `strata mv <a> <b>`, `strata done <task>`.
+* **CLI:** `anthology index`, `anthology agenda`, `anthology backlinks <file>`, `anthology mv <a> <b>`, `anthology done <task>`.
 
 **Tests:**
 * Golden-file parser tests for every syntax in SPEC (incl. nasty cases: `$` in code, `$5 and $6`, escaped `\$`, tokens inside math, links with `>` in path).
@@ -84,7 +84,7 @@ Throwaway code in `spikes/`; nothing here ships as-is.
 
 ## M2 — Plain editor shell (M)
 
-`strata-app` on `strata-text` + `strata-vault`, **raw Markdown, no live preview yet.**
+`anthology-app` on `anthology-text` + `anthology-vault`, **raw Markdown, no live preview yet.**
 
 * Window, tabs, splits; session restore from `session.json`; launch → editable note < 300 ms with empty Caches.
 * Caret, selection, mouse, standard macOS keybindings, undo/redo, IME.
@@ -98,17 +98,17 @@ Throwaway code in `spikes/`; nothing here ships as-is.
 
 ## M3 — Live preview + math (L) — hardest milestone
 
-`strata-layout`, `strata-math`, editor element rewrite.
+`anthology-layout`, `anthology-math`, editor element rewrite.
 
 * Visual lines = sequences of inline runs (shaped text | hidden span | inline box), each mapped to byte ranges.
 * Syntax hiding on inactive lines; reveal on cursor entering line (block constructs) or span (inline).
 * Headings, emphasis, inline code, code fences, links, frontmatter (collapsed), lists/checkboxes.
-* Inline `$…$` and display `$$…$$` math as boxes from `strata-math`; texture/path cache keyed by TeX hash; error styling only after cursor exits.
+* Inline `$…$` and display `$$…$$` math as boxes from `anthology-math`; texture/path cache keyed by TeX hash; error styling only after cursor exits.
 * Caret motion, selection, and click hit-testing across hidden spans and boxes; vertical motion preserves goal-x across variable-height lines.
 * Scrolling with variable line heights: height cache per block, invalidated by edits/resizes.
 * Math snippets inside math delimiters (`mk`, `dm`, `sr`, `//` → `\frac{}{}`), driven by a static table.
 
-**Tests:** `strata-layout` unit tests with the fake shaper for every caret/selection transition across hidden spans and boxes. Screenshot-diff tests for a fixture note.
+**Tests:** `anthology-layout` unit tests with the fake shaper for every caret/selection transition across hidden spans and boxes. Screenshot-diff tests for a fixture note.
 
 **Exit:** a math-heavy fixture note edits with no caret jumps, keystroke latency still < 8 ms, scroll at 120 Hz.
 
@@ -130,7 +130,7 @@ Throwaway code in `spikes/`; nothing here ships as-is.
 
 Can start right after M1 in parallel with M2–M4 (no UI deps until the panel).
 
-* `strata-git`: repo discovery (existing `.git` vs external `repo.git`), stat cache with racy-clean rule, dirty set from watcher, 10 MB cap + notice, CAS ref update, triggers (idle 30–60 s, blur, tab switch, quit), identity fallback.
+* `anthology-git`: repo discovery (existing `.git` vs external `repo.git`), stat cache with racy-clean rule, dirty set from watcher, 10 MB cap + notice, CAS ref update, triggers (idle 30–60 s, blur, tab switch, quit), identity fallback.
 * `file_versions` table populated per snapshot; background rebuild from the ref.
 * Previous versions panel: Auto-snapshots + Git commits (last 50, lazy), `+N/−M` vs previous version, read-only preview, Restore (pre-snapshot + buffer transaction).
 

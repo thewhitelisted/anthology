@@ -1,6 +1,6 @@
-import StrataAgenda.Model
+import AnthologyAgenda.Model
 
-open Strata StrataAgenda
+open Anthology AnthologyAgenda
 
 def parseDate (s : String) : Option Date :=
   match s.splitOn "-" with
