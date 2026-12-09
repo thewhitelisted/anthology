@@ -1,10 +1,12 @@
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use long_run::{Outcome, header, plan, recorded, report};
+use rustix::process::{Pid, Signal, kill_process_group};
 
 fn main() -> ExitCode {
     match run() {
@@ -57,13 +59,16 @@ fn copy_output(
     let mut log = File::create(dir.join("output.log")).map_err(|error| ("output.log", error))?;
     let mut lines = BufReader::new(reader);
     let mut line = Vec::new();
+    let mut shown = io::stdout().lock();
     while lines
         .read_until(b'\n', &mut line)
         .map_err(|error| ("read cargo's output", error))?
         > 0
     {
         let text = String::from_utf8_lossy(&line);
-        print!("{text}");
+        shown
+            .write_all(&line)
+            .map_err(|error| ("long-run's own output", error))?;
         log.write_all(&line)
             .map_err(|error| ("output.log", error))?;
         output.push_str(&text);
@@ -112,6 +117,7 @@ fn run() -> Result<String, String> {
         cargo
             .args(&plan.cargo)
             .env("CARGO_TERM_COLOR", "never")
+            .process_group(0)
             .stdout(writer.try_clone().map_err(failed_at("pipe"))?)
             .stderr(writer);
         cargo.spawn().map_err(failed_at("start cargo"))?
@@ -119,7 +125,9 @@ fn run() -> Result<String, String> {
     let mut output = String::new();
     let copied = copy_output(&dir, reader, &mut output);
     if let Err(error) = copied {
-        let stopped = child.kill().and_then(|()| child.wait());
+        let stopped = kill_process_group(Pid::from_child(&child), Signal::KILL)
+            .map_err(io::Error::from)
+            .and_then(|()| child.wait());
         return Err(match stopped {
             Ok(status) => format!(
                 "{}; cargo was stopped ({status})",

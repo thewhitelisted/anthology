@@ -6,6 +6,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+rustix = { version = "1.1.6", features = ["process"] }
 test-knobs = { path = "../test-knobs" }
 
 [dev-dependencies]
