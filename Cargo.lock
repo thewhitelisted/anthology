@@ -883,6 +883,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "strata-parse",
  "tempfile",
  "thiserror",
  "unicode-normalization",
