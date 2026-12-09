@@ -3125,6 +3125,7 @@ mod model {
         clock: i128,
         pub pending: Vec<PathBuf>,
         pub rescan: bool,
+        links_reported_as_fsevents: bool,
     }
 
     impl World {
@@ -3138,6 +3139,14 @@ mod model {
                 clock: 1,
                 pending: Vec::new(),
                 rescan: false,
+                links_reported_as_fsevents: false,
+            }
+        }
+
+        pub fn reporting_links_as_fsevents(volfs: bool) -> World {
+            World {
+                links_reported_as_fsevents: true,
+                ..World::new(volfs)
             }
         }
 
@@ -3200,24 +3209,50 @@ mod model {
             }
         }
 
+        fn restamp_links(&mut self, inos: &[u64]) {
+            if !self.links_reported_as_fsevents {
+                return;
+            }
+            let t = self.tick();
+            for m in self
+                .fs
+                .entries
+                .values_mut()
+                .filter(|m| inos.contains(&m.ino))
+            {
+                m.ctime_ns = t;
+            }
+        }
+
+        fn write_ino(&mut self, m: Meta) {
+            let t = self.tick();
+            self.touch_ino(
+                m.ino,
+                Meta {
+                    size: m.size + 1,
+                    mtime_ns: t,
+                    ctime_ns: t,
+                    ..m
+                },
+            );
+            let links: Vec<PathBuf> = self
+                .fs
+                .entries
+                .iter()
+                .filter(|(_, x)| x.ino == m.ino)
+                .map(|(p, _)| p.clone())
+                .collect();
+            for link in links {
+                self.touch(&link);
+            }
+        }
+
         pub fn apply(&mut self, op: &Op) {
             match *op {
                 Op::CreateFile(d, n) => {
                     let target = self.pick_dir(d).join(NAMES[n]);
                     match self.fs.find(&target) {
-                        Some((exact, m)) if m.kind == Kind::File => {
-                            let t = self.tick();
-                            self.touch_ino(
-                                m.ino,
-                                Meta {
-                                    size: m.size + 1,
-                                    mtime_ns: t,
-                                    ctime_ns: t,
-                                    ..m
-                                },
-                            );
-                            self.touch(&exact);
-                        }
+                        Some((_, m)) if m.kind == Kind::File => self.write_ino(m),
                         Some(_) => {}
                         None => {
                             let meta = self.fresh(Kind::File);
@@ -3231,33 +3266,27 @@ mod model {
                         && let Some(m) = self.fs.entries.get(&path).copied()
                         && m.kind == Kind::File
                     {
-                        let t = self.tick();
-                        self.touch_ino(
-                            m.ino,
-                            Meta {
-                                size: m.size + 1,
-                                mtime_ns: t,
-                                ctime_ns: t,
-                                ..m
-                            },
-                        );
-                        self.touch(&path);
+                        self.write_ino(m);
                     }
                 }
                 Op::Remove(p) => {
                     if let Some(path) = self.pick(p) {
+                        let mut inos = Vec::new();
                         for gone in self.subtree(&path).into_iter().rev() {
-                            self.fs.entries.remove(&gone);
+                            inos.extend(self.fs.entries.remove(&gone).map(|m| m.ino));
                             self.touch(&gone);
                         }
+                        self.restamp_links(&inos);
                     }
                 }
                 Op::MoveOut(p) => {
                     if let Some(path) = self.pick(p) {
+                        let top = self.fs.entries.get(&path).map(|m| m.ino);
                         for gone in self.subtree(&path) {
                             self.fs.entries.remove(&gone);
                         }
                         self.touch(&path);
+                        self.restamp_links(&top.into_iter().collect::<Vec<_>>());
                     }
                 }
                 Op::Rename(p, d, n) => {
@@ -3306,8 +3335,12 @@ mod model {
                             .collect();
                         self.touch_ino(m.ino, linked);
                         self.fs.entries.insert(target.clone(), linked);
-                        for link in links {
-                            self.touch(&link);
+                        if self.links_reported_as_fsevents {
+                            self.touch(path.parent().unwrap_or(Path::new("")));
+                        } else {
+                            for link in links {
+                                self.touch(&link);
+                            }
                         }
                         self.touch(&target);
                     }
@@ -3368,6 +3401,7 @@ mod model {
                 }
                 self.fs.entries.remove(exact);
                 self.touch(exact);
+                self.restamp_links(&[m.ino]);
             }
             let t = self.tick();
             let moved: Vec<(PathBuf, Meta)> = self
@@ -3384,6 +3418,11 @@ mod model {
                 })
                 .collect();
             self.fs.entries.extend(moved);
+            if self.links_reported_as_fsevents {
+                for m in self.fs.entries.values_mut().filter(|m| m.ino == moving.ino) {
+                    m.ctime_ns = t;
+                }
+            }
             self.touch(from);
             self.touch(to);
         }
@@ -3404,7 +3443,18 @@ mod model {
 type Converged = (BTreeMap<PathBuf, Meta>, BTreeMap<PathBuf, Meta>);
 
 fn converge(volfs: bool, setup: &[model::Op], steps: &[model::Step]) -> Converged {
-    let mut world = model::World::new(volfs);
+    converge_in(model::World::new(volfs), setup, steps)
+}
+
+fn converge_as_fsevents(setup: &[model::Op], steps: &[model::Step]) -> Converged {
+    converge_in(
+        model::World::reporting_links_as_fsevents(false),
+        setup,
+        steps,
+    )
+}
+
+fn converge_in(mut world: model::World, setup: &[model::Op], steps: &[model::Step]) -> Converged {
     for op in setup {
         world.apply(op);
     }
@@ -3430,66 +3480,38 @@ fn converge(volfs: bool, setup: &[model::Op], steps: &[model::Step]) -> Converge
 }
 
 mod late_reports {
-    use super::model::Op::{
-        CaseRename, CreateFile, HardLink, Mkdir, MoveIn, MoveOut, Remove, Rename, Write,
-    };
+    use super::model::Op::{CreateFile, HardLink, MoveOut, Remove, Rename};
     use super::model::Step::{Flush, Op};
     use super::*;
 
     #[test]
-    #[ignore = "fails until the watcher change: seed 8919, a link renamed over another note is never recorded"]
-    fn fails_until_the_watcher_change_seed_8919_converges() {
-        let (table, disk) = converge(
-            false,
-            &[MoveIn(0, 3)],
-            &[
-                Op(CreateFile(0, 4)),
-                Op(HardLink(1, 5, 2)),
-                Op(Mkdir(48, 0)),
-                Op(Rename(14, 32, 1)),
-                Flush(3),
-                Op(Write(32)),
-                Op(Remove(57)),
-            ],
+    #[ignore = "fails until the watcher change: a link to a top note made and removed before its report leaves the note's ctime stale, because the report of the vault folder is dropped"]
+    fn fails_until_the_watcher_change_a_top_note_linked_and_unlinked_before_the_report() {
+        let (table, disk) =
+            converge_as_fsevents(&[CreateFile(0, 0)], &[Op(HardLink(0, 0, 2)), Op(Remove(1))]);
+        assert_eq!(table, disk);
+    }
+
+    #[test]
+    #[ignore = "fails until the watcher change: a link to a top note made and moved out before its report leaves the note's ctime stale"]
+    fn fails_until_the_watcher_change_a_top_note_linked_and_the_link_moved_out_before_the_report() {
+        let (table, disk) = converge_as_fsevents(
+            &[CreateFile(0, 0)],
+            &[Op(HardLink(0, 0, 2)), Op(MoveOut(1))],
         );
         assert_eq!(table, disk);
     }
 
     #[test]
-    #[ignore = "fails until the watcher change: seed cc 0739d066, a new link is reported after it moved"]
-    fn fails_until_the_watcher_change_seed_0739d066_converges() {
-        let (table, disk) = converge(
-            false,
-            &[MoveIn(0, 0), MoveIn(6, 5), CreateFile(19, 2)],
+    #[ignore = "fails until the watcher change: a link renamed before its first report and moved out before its second leaves the note's ctime stale"]
+    fn fails_until_the_watcher_change_a_link_renamed_before_its_report_then_moved_out() {
+        let (table, disk) = converge_as_fsevents(
+            &[CreateFile(0, 0)],
             &[
-                Op(MoveIn(43, 3)),
-                Flush(1),
-                Op(CreateFile(1, 4)),
-                Op(Rename(20, 1, 0)),
-                Flush(3),
-                Flush(1),
-                Op(CaseRename(0)),
-                Op(CreateFile(10, 2)),
-                Op(HardLink(12, 4, 1)),
-                Flush(4),
-                Op(Write(11)),
-                Op(Rename(2, 12, 1)),
-            ],
-        );
-        assert_eq!(table, disk);
-    }
-
-    #[test]
-    #[ignore = "fails until the watcher change: seed cc 072c004f, a link moved out before its report"]
-    fn fails_until_the_watcher_change_seed_072c004f_converges() {
-        let (table, disk) = converge(
-            false,
-            &[MoveIn(0, 0)],
-            &[
-                Op(HardLink(1, 0, 1)),
-                Flush(1),
-                Op(Write(51)),
-                Op(MoveOut(19)),
+                Op(HardLink(0, 0, 2)),
+                Op(Rename(1, 0, 1)),
+                Flush(2),
+                Op(MoveOut(1)),
             ],
         );
         assert_eq!(table, disk);
@@ -3552,6 +3574,23 @@ mod late_reports {
         let moved_out = disk(&[("s1", dir(1)), ("s1/a.md", file(2, 4))]);
         run(&mut table, &reports(&["z.md", "c.md"]), &moved_out);
         assert_eq!(shadow_map(&table), visible(&moved_out));
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 8192, ..ProptestConfig::default() })]
+
+    #[test]
+    #[ignore = "fails until the watcher change: with links reported as FSEvents reports them, a status change at one link leaves the others stale"]
+    fn fails_until_the_watcher_change_the_shadow_converges_with_links_reported_as_fsevents(
+        setup in prop::collection::vec(model::op(), 0..12),
+        steps in prop::collection::vec(prop_oneof![
+            6 => model::op().prop_map(model::Step::Op),
+            2 => (0usize..6).prop_map(model::Step::Flush),
+        ], 0..40),
+    ) {
+        let (table, disk) = converge_as_fsevents(&setup, &steps);
+        prop_assert_eq!(table, disk);
     }
 }
 
