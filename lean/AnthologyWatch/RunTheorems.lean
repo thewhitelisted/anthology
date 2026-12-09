@@ -3,6 +3,7 @@ import AnthologyWatch.Describe
 import AnthologyWatch.RunDescribe
 import AnthologyWatch.Lemmas
 import AnthologyWatch.RunLemmas
+import AnthologyWatch.RunWellFormed
 
 set_option warn.sorry false
 
@@ -474,25 +475,25 @@ theorem renameWorks_like_the_disk : RenameWorksLikeTheDisk renameWorks := by
 
 theorem writeOn_writes_every_link : WriteOnWritesEveryLink writeOn := by
   intro t p m c
-  have hg : (fun e : Path × Meta => if e.2.ino == m.ino then (e.1, { m with cstamp := c m.ino }) else e) =
-      (fun e => (e.1, if e.2.ino = m.ino then { m with cstamp := c m.ino } else e.2)) := by
+  have hg : (fun e : Path × Meta => if e.2.ino == m.ino then (e.1, restamp m (c m.ino)) else e) =
+      (fun e => (e.1, if e.2.ino = m.ino then restamp m (c m.ino) else e.2)) := by
     funext e
     by_cases h : e.2.ino = m.ino <;> simp [h]
   have hA : ∀ x, x ≠ p → find (stampAll ((t.filter (fun e => e.1 != p)).map
-      (fun e => if e.2.ino == m.ino then (e.1, { m with cstamp := c m.ino }) else e))
+      (fun e => if e.2.ino == m.ino then (e.1, restamp m (c m.ino)) else e))
       (((find t p).map (·.ino)).toList.filter (· != m.ino)) c) x =
-      (find t x).map (fun n => if n.ino = m.ino then { m with cstamp := c m.ino }
-        else if inoAt t p = some n.ino then { n with cstamp := c n.ino } else n) := by
+      (find t x).map (fun n => if n.ino = m.ino then restamp m (c m.ino)
+        else if inoAt t p = some n.ino then restamp n (c n.ino) else n) := by
     intro x hx
-    rw [find_stampAll, hg, find_map_meta (g := fun n => if n.ino = m.ino then { m with cstamp := c m.ino } else n),
+    rw [find_stampAll, hg, find_map_meta (g := fun n => if n.ino = m.ino then restamp m (c m.ino) else n),
       find_filter_ne hx, Option.map_map]
     congr 1
     funext n
     by_cases hn : n.ino = m.ino
     · simp [hn]
     · have key : ∀ o : Option Meta, (if n.ino ∈ (o.map (·.ino)).toList.filter (· != m.ino) then
-          { n with cstamp := c n.ino } else n) =
-          (if o.map (·.ino) = some n.ino then { n with cstamp := c n.ino } else n) := by
+          restamp n (c n.ino) else n) =
+          (if o.map (·.ino) = some n.ino then restamp n (c n.ino) else n) := by
         intro o
         cases o with
         | none => simp
@@ -503,9 +504,9 @@ theorem writeOn_writes_every_link : WriteOnWritesEveryLink writeOn := by
       simp only [Function.comp, hn, ite_false, inoAt]
       exact key (find t p)
   have hnone : find (stampAll ((t.filter (fun e => e.1 != p)).map
-      (fun e => if e.2.ino == m.ino then (e.1, { m with cstamp := c m.ino }) else e))
+      (fun e => if e.2.ino == m.ino then (e.1, restamp m (c m.ino)) else e))
       (((find t p).map (·.ino)).toList.filter (· != m.ino)) c) p = none := by
-    rw [find_stampAll, hg, find_map_meta (g := fun n => if n.ino = m.ino then { m with cstamp := c m.ino } else n),
+    rw [find_stampAll, hg, find_map_meta (g := fun n => if n.ino = m.ino then restamp m (c m.ino) else n),
       find_filter_key (g := fun q => q != p)]
     simp
   refine ⟨?_, fun x hx => ?_⟩
@@ -514,7 +515,7 @@ theorem writeOn_writes_every_link : WriteOnWritesEveryLink writeOn := by
     simp [find_cons]
   · simp only [writeOn]
     rw [find_append, hA x hx]
-    have hq : find [(p, { m with cstamp := c m.ino })] x = none := by
+    have hq : find [(p, restamp m (c m.ino))] x = none := by
       rw [find_cons, ite_eq_right (Ne.symm hx)]
       rfl
     rw [hq]
@@ -522,36 +523,88 @@ theorem writeOn_writes_every_link : WriteOnWritesEveryLink writeOn := by
 
 theorem renameOn_moves_the_tree : RenameOnMovesTheTree renameOn := by
   intro t src dst m c
+  let keep : Path → Bool := fun x => !below dst x || below src x
+  let σ : Path → Path := fun x => if below src x then moveUnder src dst x else x
+  let inos := m.ino :: (t.filter (fun e => below dst e.1 && !below src e.1)).map (·.2.ino)
   have hr : renameOn t src dst m c =
-      stampAll (t.filter (fun e => !below src e.1 && !below dst e.1))
-        (m.ino :: (t.filter (fun e => below dst e.1 && !below src e.1)).map (·.2.ino)) c ++
-      movedPart t src dst { m with cstamp := c m.ino } := rfl
-  have hrest : ∀ x, find (t.filter (fun e => !below src e.1 && !below dst e.1)) x =
-      if (!below src x && !below dst x) = true then find t x else none := fun x =>
-    find_filter_key (g := fun q => !below src q && !below dst q)
-  refine ⟨fun h => ?_, fun s hs => ?_, fun x hs hd => ?_, fun x hs hd => ?_⟩
-  · rw [hr, find_append, find_stampAll, hrest, find_movedPart_dst h]
-    simp [below_self]
-  · rw [hr, find_append, find_stampAll, hrest, find_movedPart_below hs]
-    simp [below_append]
-  · rw [hr, find_append, find_stampAll, hrest, find_movedPart_outside hd]
-    simp [hs]
-  · rw [hr, find_append, find_stampAll, hrest, find_movedPart_outside hd]
-    simp only [hs, hd, Bool.not_false, Bool.and_self, ite_true]
-    cases find t x with
+      stampAll ((t.filter (fun e => keep e.1)).map (fun e => (σ e.1, e.2))) inos c := rfl
+  have hc : ∀ n : Meta, n.ino ∈ inos ↔
+      (n.ino = m.ino ∨ (t.any fun e => below dst e.1 && !below src e.1 && e.2.ino == n.ino) = true) := by
+    intro n
+    simp only [inos, List.mem_cons, List.mem_map, List.mem_filter, List.any_eq_true, Bool.and_eq_true,
+      beq_iff_eq]
+    exact or_congr Iff.rfl ⟨fun ⟨e, ⟨he, hb⟩, hi⟩ => ⟨e, he, hb, hi⟩, fun ⟨e, he, hb, hi⟩ => ⟨e, ⟨he, hb⟩, hi⟩⟩
+  have hst : ∀ o : Option Meta, o.map (fun n => if n.ino ∈ inos then restamp n (c n.ino) else n) =
+      o.map (fun n => if n.ino = m.ino ∨ (t.any fun e => below dst e.1 && !below src e.1 && e.2.ino == n.ino) = true
+        then restamp n (c n.ino) else n) := by
+    intro o
+    cases o with
     | none => rfl
     | some n =>
-      simp only [Option.map_some, Option.some_or]
-      congr 1
-      have hc : n.ino ∈ m.ino :: (t.filter (fun e => below dst e.1 && !below src e.1)).map (·.2.ino) ↔
-          (n.ino = m.ino ∨ (t.any fun e => below dst e.1 && !below src e.1 && e.2.ino == n.ino) = true) := by
-        simp only [List.mem_cons, List.mem_map, List.mem_filter, List.any_eq_true, Bool.and_eq_true,
-          beq_iff_eq]
-        exact or_congr Iff.rfl ⟨fun ⟨e, ⟨he, hb⟩, hi⟩ => ⟨e, he, hb, hi⟩, fun ⟨e, he, hb, hi⟩ => ⟨e, ⟨he, hb⟩, hi⟩⟩
+      simp only [Option.map_some, Option.some.injEq]
       by_cases h1 : n.ino = m.ino ∨ (t.any fun e => below dst e.1 && !below src e.1 && e.2.ino == n.ino) = true
-      · rw [ite_eq_left (hc.2 h1), ite_eq_left h1]
-      · rw [ite_eq_right_of_eq_false _ _ (eq_false (fun h => h1 (hc.1 h))),
-          ite_eq_right_of_eq_false _ _ (eq_false h1)]
+      · rw [ite_eq_left ((hc n).2 h1), ite_eq_left h1]
+      · rw [ite_eq_right (fun h => h1 ((hc n).1 h)), ite_eq_right h1]
+  have hσb : ∀ r, σ (src ++ r) = dst ++ r := by
+    intro r; simp [σ, below_append, moveUnder_append]
+  have hσn : ∀ x, below src x = false → σ x = x := by
+    intro x hx; simp [σ, hx]
+  have hkept : ∀ e ∈ t.filter (fun e => keep e.1), below src e.1 = false → below dst e.1 = false := by
+    intro e he hb
+    have := (List.mem_filter.1 he).2
+    simp only [keep, hb, Bool.or_false, Bool.not_eq_true'] at this
+    exact this
+  have hside : ∀ s y, (∀ e ∈ t.filter (fun e => keep e.1), below src e.1 = false → σ e.1 = dst ++ s → False) →
+      y = src ++ s → ∀ e ∈ t.filter (fun e => keep e.1), σ e.1 = dst ++ s ↔ e.1 = y := by
+    intro s y hn hy e he
+    subst hy
+    cases hb : below src e.1
+    · refine ⟨fun h => absurd h (fun h' => hn e he hb h'), fun h => ?_⟩
+      rw [h, below_append] at hb
+      cases hb
+    · obtain ⟨r, hr⟩ := (below_iff _ _).1 hb
+      rw [hr, hσb]
+      exact ⟨fun h => by rw [List.append_cancel_left h], fun h => by rw [List.append_cancel_left h]⟩
+  have hnot : ∀ s, ∀ e ∈ t.filter (fun e => keep e.1), below src e.1 = false → σ e.1 = dst ++ s → False := by
+    intro s e he hb h
+    have := hkept e he hb
+    rw [← hσn _ hb, h, below_append] at this
+    cases this
+  have hkeep_src : ∀ s, (fun e : Path × Meta => keep e.1) (src ++ s, m) = true := by
+    intro s; simp [keep, below_append]
+  refine ⟨fun hm => ?_, fun s hs => ?_, fun x hs hd => ?_, fun x hs hd => ?_⟩
+  · have hk := hside [] src (hnot []) (by simp)
+    simp only [List.append_nil] at hk
+    rw [hr, find_stampAll, find_map_key hk, find_filter_key (g := keep)]
+    simp [keep, below_self, hm, inos]
+  · rw [hr, find_stampAll, find_map_key (hside s (src ++ s) (hnot s) rfl), find_filter_key (g := keep)]
+    have : keep (src ++ s) = true := by simp [keep, below_append]
+    rw [this, ite_eq_left rfl]
+    exact hst _
+  · rw [hr, find_stampAll, find_map_key_none]
+    · rfl
+    · intro e he h
+      cases hb : below src e.1
+      · rw [hσn _ hb] at h
+        rw [h, hs] at hb
+        cases hb
+      · obtain ⟨r, hr'⟩ := (below_iff _ _).1 hb
+        rw [hr', hσb] at h
+        rw [← h, below_append] at hd
+        cases hd
+  · have hk : ∀ e ∈ t.filter (fun e => keep e.1), σ e.1 = x ↔ e.1 = x := by
+      intro e he
+      cases hb : below src e.1
+      · rw [hσn _ hb]
+      · obtain ⟨r, hr'⟩ := (below_iff _ _).1 hb
+        rw [hr', hσb]
+        constructor
+        · intro h; rw [← h, below_append] at hd; cases hd
+        · intro h; rw [← h, below_append] at hs; cases hs
+    rw [hr, find_stampAll, find_map_key hk, find_filter_key (g := keep)]
+    have : keep x = true := by simp [keep, hd]
+    rw [this, ite_eq_left rfl]
+    exact hst _
 
 theorem removeOn_removes_the_tree : RemoveOnRemovesTheTree removeOn := by
   intro t p c x
@@ -587,7 +640,7 @@ theorem applyOwn_follows_the_disk : ApplyOwnFollowsTheDisk applyOwn := by
 theorem ownInos_are_the_touched_inodes : OwnInosAreTheTouchedInodes ownInos := by
   intro sh i
   refine ⟨fun p m => by simp [ownInos], fun src dst => ?_, fun p => ?_, fun ws => by simp [ownInos]⟩ <;>
-    simp only [ownInos, List.mem_map, List.mem_filter, Bool.or_eq_true, Prod.exists] <;>
+    simp only [ownInos, List.mem_map, List.mem_filter, Prod.exists] <;>
     exact ⟨fun ⟨a, b, ⟨h1, h2⟩, h3⟩ => ⟨a, b, h1, h3, h2⟩, fun ⟨a, b, h1, h3, h2⟩ => ⟨a, b, ⟨h1, h2⟩, h3⟩⟩
 
 theorem stepWith_follows_the_moment : StepWithFollowsTheMoment stepWith := by
@@ -627,9 +680,9 @@ theorem onDisk_replaces_the_entries : OnDiskReplacesTheEntries onDisk := fun _ _
 
 theorem applyOp_changes_the_disk : ApplyOpChangesTheDisk applyOp := by
   intro w
-  refine ⟨fun p m => ?_, fun i content k => ?_, fun p k => rfl, fun p k => ?_, fun src dst k => ?_,
-    fun src k => ?_, fun dst m k => ?_, fun src dst k => rfl, fun p k => ?_, fun dst t k => ?_, rfl,
-    fun i n k => ?_⟩
+  refine ⟨fun p m => ?_, fun i content k => ?_, fun p k => rfl, fun p k => ?_, fun p k => ?_,
+    fun src dst k => ?_, fun src k => ?_, fun dst m k => ?_, fun src dst k => rfl, fun p k => ?_,
+    fun dst t k => ?_, fun a b k => ?_, rfl, fun i n k => ?_⟩
   · simp only [applyOp]
     by_cases h : freeAt w.fs.entries p = true ∧ m.ino ∉ inosOf w.fs.entries ∧ w.outside m.ino = 0
     · rw [ite_eq_left h]; simp_all
@@ -637,7 +690,22 @@ theorem applyOp_changes_the_disk : ApplyOpChangesTheDisk applyOp := by
   · simp only [applyOp]
     by_cases h : ∃ e ∈ w.fs.entries, e.2.ino = i ∧ e.2.kind = .dir
     · rw [ite_eq_left h]; simp_all
-    · rw [ite_eq_right h]; simp_all <;> exact h
+    · rw [ite_eq_right h]
+      have hb : (w.fs.entries.any fun e => e.2.ino == i && e.2.kind == .dir) = false := by
+        simpa [List.any_eq_true] using h
+      rw [hb]
+      simp only [Bool.false_eq_true, ite_false, stampAll, List.map_map, Option.some.injEq]
+      congr 2
+      funext e
+      by_cases he : e.2.ino = i <;> simp [he]
+  · simp only [applyOp]
+    cases find w.fs.entries p with
+    | none => rfl
+    | some m =>
+      simp only [Option.map_some, Option.some.injEq]
+      congr 2
+      funext e
+      by_cases he : e.2.ino = m.ino <;> simp [he]
   · simp only [applyOp]
     cases find w.fs.entries p with
     | none => rfl
@@ -660,15 +728,22 @@ theorem applyOp_changes_the_disk : ApplyOpChangesTheDisk applyOp := by
     cases find t [] with
     | none => rfl
     | some n =>
-      have hm : (fun e : Path × Meta => (dst ++ e.1, if e.1.isEmpty then { metaOf w.fs.entries e.2.ino e.2 with cstamp := k }
-          else metaOf w.fs.entries e.2.ino e.2)) = (fun e => (dst ++ e.1, if e.1 = [] then
-          { metaOf w.fs.entries e.2.ino e.2 with cstamp := k } else metaOf w.fs.entries e.2.ino e.2)) := by
-        funext e
-        cases e.1 <;> rfl
       dsimp only [Option.bind]
-      by_cases h : freeAt w.fs.entries dst = false ∨ ∃ e ∈ t, w.outside e.2.ino < countIn t e.2.ino
-      · rw [ite_eq_left h, ite_eq_left (by simpa [List.any_eq_true] using h)]
-      · rw [ite_eq_right h, ite_eq_right (by simpa [List.any_eq_true] using h), hm]
+      by_cases h : freeAt w.fs.entries dst = false ∨ fitsIn w.fs.entries t = false ∨
+          ∃ e ∈ t, w.outside e.2.ino < countIn t e.2.ino
+      · rw [ite_eq_left h, ite_eq_left (by simpa [List.any_eq_true, or_assoc] using h)]
+      · rw [ite_eq_right h, ite_eq_right (by simpa [List.any_eq_true, and_assoc] using h)]
+  · simp only [applyOp]
+    cases find w.fs.entries a with
+    | none => rfl
+    | some ma =>
+      cases find w.fs.entries b with
+      | none => rfl
+      | some mb =>
+        dsimp only
+        by_cases h : below a b = true ∨ below b a = true
+        · rw [ite_eq_left h, ite_eq_left (by simpa using h)]
+        · rw [ite_eq_right h, ite_eq_right (by simpa using h)]
   · simp only [applyOp]
     by_cases h : w.outside i = 0 <;> simp [h]
 
@@ -680,5 +755,93 @@ theorem worlds_list_every_disk : WorldsListEveryDisk worlds := fun _ => ⟨rfl, 
 
 theorem runWith_takes_the_moments_in_order : RunWithTakesTheMomentsInOrder runWith :=
   fun _ _ _ => ⟨rfl, fun _ _ => rfl⟩
+
+theorem restamp_sets_the_ctime_and_keeps_the_flag : RestampSetsTheCtimeAndKeepsTheFlag restamp := by
+  intro m k
+  exact ⟨rfl, rfl, rfl, by simp only [restamp, flagOf]; omega, by simp only [restamp, flagOf]; omega⟩
+
+theorem flipped_sets_the_ctime_and_flips_the_flag : FlippedSetsTheCtimeAndFlipsTheFlag flipped := by
+  intro m k
+  exact ⟨rfl, rfl, rfl, by simp only [flipped, flagOf]; omega, by simp only [flipped, flagOf]; omega⟩
+
+theorem flagOf_is_the_low_bit : FlagOfIsTheLowBit flagOf := by
+  intro m
+  refine ⟨Nat.mod_lt _ (by decide), fun k b hb => ?_⟩
+  simp only [flagOf]
+  omega
+
+theorem swapPath_exchanges_the_trees : SwapPathExchangesTheTrees swapPath := by
+  intro a b hab hba
+  have hna : ∀ s, below b (a ++ s) = false := by
+    intro s
+    cases h : below b (a ++ s)
+    · rfl
+    · exfalso
+      obtain ⟨r, hr⟩ := (below_iff _ _).1 h
+      rcases List.append_eq_append_iff.1 hr with ⟨u, rfl, -⟩ | ⟨u, rfl, -⟩
+      · simp [below_append] at hab
+      · simp [below_append] at hba
+  refine ⟨fun s => ?_, fun s => ?_, fun x hx hy => ?_⟩
+  · simp [swapPath, below_append, moveUnder_append]
+  · have hb : below a (b ++ s) = false := by
+      cases h : below a (b ++ s)
+      · rfl
+      · exfalso
+        obtain ⟨r, hr⟩ := (below_iff _ _).1 h
+        rcases List.append_eq_append_iff.1 hr with ⟨u, rfl, -⟩ | ⟨u, rfl, -⟩
+        · simp [below_append] at hba
+        · simp [below_append] at hab
+    simp [swapPath, hb, below_append, moveUnder_append]
+  · simp [swapPath, hx, hy]
+
+theorem diskWF_is_a_well_formed_tree : DiskWFIsAWellFormedTree diskWF := by
+  intro t
+  simp only [diskWF, Bool.and_eq_true, nodupKeys_iff, treeClosed, linksShare, List.all_eq_true,
+    Bool.or_eq_true, beq_iff_eq, bne_iff_ne, ne_eq, Bool.not_eq_true', List.isEmpty_eq_false_iff, and_assoc]
+  apply and_congr Iff.rfl
+  refine and_congr ?_ (and_congr ?_ Iff.rfl)
+  · apply forall_congr'
+    intro e
+    apply imp_congr_right
+    intro _
+    rw [isKind_reads_the_kind]
+  · constructor
+    · intro h e he g hg hi
+      rcases h e he g hg with h1 | ⟨h2, h3⟩
+      · exact absurd hi h1
+      · exact ⟨h2, fun hk => by
+          rcases h3 with h3 | h3
+          · exact absurd hk h3
+          · exact h3⟩
+    · intro h e he g hg
+      by_cases hi : e.2.ino = g.2.ino
+      · obtain ⟨h2, h3⟩ := h e he g hg hi
+        refine Or.inr ⟨h2, ?_⟩
+        by_cases hk : e.2.kind = .dir
+        · exact Or.inr (h3 hk)
+        · exact Or.inl hk
+      · exact Or.inl hi
+
+theorem fitsIn_is_a_tree_of_new_or_file_inodes : FitsInIsATreeOfNewOrFileInodes fitsIn := by
+  intro d t
+  simp only [fitsIn, Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true, bne_iff_ne, ne_eq,
+    Bool.and_eq_true]
+  apply and_congr Iff.rfl
+  constructor
+  · intro h e he g hg hi
+    rcases h e he g hg with h1 | ⟨h2, h3⟩
+    · exact absurd hi h1
+    · exact ⟨by simpa using h2, by simpa using h3⟩
+  · intro h e he g hg
+    by_cases hi : g.2.ino = e.2.ino
+    · obtain ⟨h2, h3⟩ := h e he g hg hi
+      exact Or.inr ⟨by simpa using h2, by simpa using h3⟩
+    · exact Or.inl hi
+
+theorem disk_operations_keep_the_disk_well_formed : ApplyOpKeepsTheDiskWellFormed applyOp :=
+  fun op w w' h he => diskWF_iff.2 (wf_apply_op op w w' (diskWF_iff.1 h) he)
+
+theorem own_operations_keep_the_disk_well_formed : ApplyOwnKeepsTheDiskWellFormed applyOwn :=
+  fun op d c d' h he => diskWF_iff.2 (wf_apply_own op d c d' (diskWF_iff.1 h) he)
 
 end AnthologyWatch

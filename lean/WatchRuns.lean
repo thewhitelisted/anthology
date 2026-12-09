@@ -22,6 +22,10 @@ def showPaths (ps : List Path) : String := "[" ++ ", ".intercalate (ps.map showP
 def linkedOut (w : World) : List Nat :=
   (dedupNat (inosOf w.fs.entries ++ outsideCandidates)).filter (fun i => w.outside i > 0)
 
+def pairsOf : List Path → List (Path × Path)
+  | [] => []
+  | p :: ps => ps.map (fun q => (p, q)) ++ pairsOf ps
+
 def diskOps (light : Bool) (w : World) (k next : Nat) : List (String × DiskOp) :=
   let t := w.fs.entries
   let fs := filesOf t
@@ -31,6 +35,13 @@ def diskOps (light : Bool) (w : World) (k next : Nat) : List (String × DiskOp) 
   let mvs := fs.flatMap (fun f => (fileSpots.filter (· != f.1)).map (fun q =>
     (s!"mv {showPath f.1} {showPath q}", DiskOp.move f.1 q k)))
   let chmods := fs.map (fun f => (s!"chmod {showPath f.1}", DiskOp.chmod f.1 k))
+  let flips := fs.map (fun f => (s!"evict or download {showPath f.1}", DiskOp.flip f.1 k))
+  let fileSwaps := (pairsOf (keys fs)).map (fun (p, q) => (s!"swap {showPath p} {showPath q}", DiskOp.swap p q k))
+  let unseens := outs.flatMap (fun i =>
+    [(s!"chmod out/{i}", DiskOp.unseen i (w.outside i) k), (s!"rm out/{i}", DiskOp.unseen i (w.outside i - 1) k),
+     (s!"ln out/{i} out/more", DiskOp.unseen i (w.outside i + 1) k)])
+  let otherSwaps := (pairsOf (keys t)).filter (fun (p, q) => !((keys fs).contains p && (keys fs).contains q))
+    |>.map (fun (p, q) => (s!"swap {showPath p} {showPath q}", DiskOp.swap p q k))
   let mvOuts := fs.map (fun f => (s!"mv {showPath f.1} out", DiskOp.moveOut f.1 k))
   let lnOuts := fs.map (fun f => (s!"ln {showPath f.1} out", DiskOp.linkOut f.1 k))
   let outWrites := outs.map (fun i => (s!"write {i} through a link outside", DiskOp.write i true k))
@@ -48,8 +59,9 @@ def diskOps (light : Bool) (w : World) (k next : Nat) : List (String × DiskOp) 
   let dirOuts := (foldersOf t).map (fun f => (s!"mv {showPath f.1} out", DiskOp.moveOut f.1 k))
   let dirIns := outs.flatMap (fun i => folderSpots.map (fun g =>
     (s!"mv out/folder-with-{i} {showPath g}", DiskOp.moveIn g [([], dir next), ([a], file i k)] k)))
-  lns ++ rms ++ mvs ++ chmods ++ mvOuts ++ lnOuts ++ outWrites ++ lnIns ++ mvIns ++ dirMoves ++
-    (if light then [] else writes ++ creates ++ mkdirs ++ rmdirs ++ dirOuts ++ dirIns ++
+  lns ++ rms ++ mvs ++ chmods ++ flips ++ fileSwaps ++ unseens ++ mvOuts ++ lnOuts ++ outWrites ++ lnIns ++
+    mvIns ++ dirMoves ++
+    (if light then [] else otherSwaps ++ writes ++ creates ++ mkdirs ++ rmdirs ++ dirOuts ++ dirIns ++
       [("touch the vault folder", DiskOp.touchRoot)])
 
 def ownOps (light : Bool) (sh disk : Table) (k next : Nat) : List (String × Own) :=
@@ -193,7 +205,7 @@ def ownChecks (R : Recorder) : Nat × Option String := Id.run do
         if !(diskWF d1 && ownFits d1 op) then continue
         let some d1' := applyOwn op d1 c | continue
         if recordable d0' op && recordable d1' op &&
-            !(contentKeys [d0', d1', sh]).all (fun x => contentAt (R sh d0' op) x == contentAt (R sh d1' op) x) then
+            !(contentKeys [d0', d1', sh]).all (fun x => contentAndFlagAt (R sh d0' op) x == contentAndFlagAt (R sh d1' op) x) then
           ok := false
         if !(recordable d1' op || R sh d1' op == sh) then ok := false
         if !(recordable d1 op || R sh d1 op == sh) then ok := false
@@ -203,7 +215,7 @@ def ownChecks (R : Recorder) : Nat × Option String := Id.run do
           if !diskWF d3 then continue
           let events := (normalise (R sh d1' op) ⟨d3, none, id⟩ wholeVault).events
           for x in contentKeys [d0', d3] do
-            if wanted x && contentAt d0' x != contentAt d3 x && !events.any (fun e => eventNames e x) then
+            if wanted x && contentAndFlagAt d0' x != contentAndFlagAt d3 x && !events.any (fun e => eventNames e x) then
               ok := false
           for ev in events do
             let names := contentKeys [d0', d1', d3, R sh d1' op]
@@ -238,7 +250,7 @@ def main (args : List String) : IO UInt32 := do
       (fun ((l, s), i) => if only.all (· == i) then some (l, s) else none) do
     for (light, n) in plans do
       let t := search settle record true light true false s n
-      let ops := if light then "renames, links, removals, status changes and moves across the vault edge"
+      let ops := if light then "renames, swaps, links, removals, status changes, unseen changes and moves across the vault edge"
         else "every operation"
       IO.println s!"bounded check depth {n} with {ops} start {label}: runs {t.runs} bad {t.bad} unreported {t.unreported} invalid {t.invalid} unbounded {t.unbounded}"
       if let some x := t.example_ then IO.println s!"  first: {x}"
@@ -260,7 +272,8 @@ def main (args : List String) : IO UInt32 := do
   let wrongRecorders : List (String × Recorder) :=
     [("disk metadata", diskMetadata), ("old status", oldStatus), ("one link only", oneLinkOnly),
      ("every status from disk", everyStatusFromDisk), ("last write wins", lastWriteWins),
-     ("written folders only", writtenFoldersOnly), ("unchecked disk", uncheckedDisk)]
+     ("written folders only", writtenFoldersOnly), ("unchecked disk", uncheckedDisk),
+     ("flag from disk", flagFromDisk)]
   for (label, R) in wrongRecorders do
     let caught := decide ((ownChecks R).1 > 0)
     IO.println s!"wrong recorder {label} caught {caught}"

@@ -7,7 +7,7 @@ def covers (b : Batch) (ps : List Path) : Bool :=
   ps.all (fun p => b.touched.contains p || b.rescan.any (fun r => r.isPrefixOf p))
 
 def reportedStep (d : World) : Moment → Bool
-  | .change op _ sent => op.seen && ((applyOp op d).isNone || covers sent (fsReports op d.fs.entries))
+  | .change op _ sent => (applyOp op d).isNone || covers sent (fsReports op d.fs.entries)
   | .own op c _ sent => (applyOwn op d.fs.entries c).isNone || covers sent (ownReports c op d.fs.entries)
   | .handle _ => true
 
@@ -31,6 +31,17 @@ def handledLater : List Moment → Bool
     m.sent.rescan.all (fun r => ms.any (fun n => handles n (fun h => h.rescan.contains r))) &&
     handledLater ms
 
+def isHandle : Moment → Bool
+  | .handle _ => true
+  | _ => false
+
+def unseenHandledLater : List Moment → Bool
+  | [] => true
+  | m :: ms =>
+    (match m with
+      | .change op _ _ => op.seen || ms.any isHandle
+      | _ => true) && unseenHandledLater ms
+
 def WorldOK (d0 d : World) : Prop :=
   diskWF d.fs.entries = true ∧ LocateSound d.fs ∧ d.fs.fold = d0.fs.fold
 
@@ -39,12 +50,14 @@ def Converges (S : Settler) (R : Recorder) : Prop :=
     (∀ d ∈ worlds d0 ms, WorldOK d0 d) →
     reportedSteps d0 ms = true →
     handledLater ms = true →
+    unseenHandledLater ms = true →
     SameTable (comparableTable (runWith S R (S ⟨[], []⟩ d0 wholeVault, d0) ms).1.table)
       (comparableTable (view (runWith S R (S ⟨[], []⟩ d0 wholeVault, d0) ms).2.fs.entries))
 
-def contentOf (m : Meta) : Nat × Kind × Nat := ((comparable m).ino, (comparable m).kind, (comparable m).stamp)
+def contentAndFlagOf (m : Meta) : Nat × Kind × Nat × Nat :=
+  ((comparable m).ino, (comparable m).kind, (comparable m).stamp, flagOf (comparable m))
 
-def contentAt (t : Table) (x : Path) : Option (Nat × Kind × Nat) := (find t x).map contentOf
+def contentAndFlagAt (t : Table) (x : Path) : Option (Nat × Kind × Nat × Nat) := (find t x).map contentAndFlagOf
 
 def sameAt (a b : Table) (x : Path) : Bool := (find a x).map comparable == (find b x).map comparable
 
@@ -66,7 +79,7 @@ def ownFits (d : Table) : Own → Bool
 
 def OwnRecordsOnlyWhatAnthologyDid (R : Recorder) : Prop :=
   ∀ (sh d d' : Table) (op : Own) (x : Path), recordable d op = true → recordable d' op = true →
-    contentAt (R sh d op) x = contentAt (R sh d' op) x
+    contentAndFlagAt (R sh d op) x = contentAndFlagAt (R sh d' op) x
 
 def OwnFailsLikeTheDisk (R : Recorder) : Prop :=
   ∀ (sh d : Table) (op : Own), recordable d op = false → R sh d op = sh
@@ -84,7 +97,7 @@ def OwnLeavesOutsideChanges (R : Recorder) : Prop :=
     shadowWF sh = true → diskWF d0 = true → diskWF d1 = true → diskWF d3 = true →
     SameTable (comparableTable sh) (comparableTable (view d0)) → ownFits d0 op = true →
     ownFits d1 op = true → applyOwn op d0 c = some d0' → applyOwn op d1 c = some d1' →
-    wanted x = true → contentAt d0' x ≠ contentAt d3 x →
+    wanted x = true → contentAndFlagAt d0' x ≠ contentAndFlagAt d3 x →
     (normalise (R sh d1' op) ⟨d3, none, id⟩ wholeVault).events.any (fun e => eventNames e x) = true
 
 def OwnReportsOnlyOutsideChanges (R : Recorder) : Prop :=

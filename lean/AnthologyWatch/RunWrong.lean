@@ -6,31 +6,31 @@ namespace AnthologyWatch.Examples
 
 theorem wrong_current_watcher_breaks_converges : ¬ Converges current record := by
   intro h
-  have := h (world topNote) shortLink (worlds_ok _ _ (by decide)) (by decide) (by decide) [a]
+  have := h (world topNote) shortLink (worlds_ok _ _ (by decide)) (by decide) (by decide) (by decide) [a]
   revert this
   decide
 
 theorem wrong_no_root_rescan_breaks_converges : ¬ Converges noRootRescan record := by
   intro h
-  have := h (world topNote) shortLink (worlds_ok _ _ (by decide)) (by decide) (by decide) [a]
+  have := h (world topNote) shortLink (worlds_ok _ _ (by decide)) (by decide) (by decide) (by decide) [a]
   revert this
   decide
 
 theorem wrong_no_doubt_breaks_converges_across_split_batches : ¬ Converges noDoubt record := by
   intro h
-  have := h (world inFolder) renamedDuringBatch (worlds_ok _ _ (by decide)) (by decide) (by decide) [d, a]
+  have := h (world inFolder) renamedDuringBatch (worlds_ok _ _ (by decide)) (by decide) (by decide) (by decide) [d, a]
   revert this
   decide
 
 theorem wrong_no_doubt_breaks_converges_with_a_backup_link : ¬ Converges noDoubt record := by
   intro h
-  have := h (world topNote outsideLink) backupLinkedIn (worlds_ok _ _ (by decide)) (by decide) (by decide) [a]
+  have := h (world topNote outsideLink) backupLinkedIn (worlds_ok _ _ (by decide)) (by decide) (by decide) (by decide) [a]
   revert this
   decide
 
 theorem wrong_current_watcher_breaks_converges_across_split_batches : ¬ Converges current record := by
   intro h
-  have := h (world inFolder) renamedDuringBatch (worlds_ok _ _ (by decide)) (by decide) (by decide) [d, a]
+  have := h (world inFolder) renamedDuringBatch (worlds_ok _ _ (by decide)) (by decide) (by decide) (by decide) [d, a]
   revert this
   decide
 
@@ -72,10 +72,11 @@ def everyStatusFromDisk : Recorder := recordWith { restampsAll := true }
 def lastWriteWins : Recorder := recordWith { everyWrite := false }
 def writtenFoldersOnly : Recorder := recordWith { linkFolders := false }
 def uncheckedDisk : Recorder := recordWith { checksDisk := false }
+def flagFromDisk : Recorder := recordWith { diskFlag := true }
 
 theorem wrong_unchecked_disk_breaks_converges : ¬ Converges settle uncheckedDisk := by
   intro h
-  have := h (world linkPair) sameInodeRun (worlds_ok _ _ (by decide)) (by decide) (by decide) [a]
+  have := h (world linkPair) sameInodeRun (worlds_ok _ _ (by decide)) (by decide) (by decide) (by decide) [a]
   revert this
   decide
 
@@ -95,7 +96,7 @@ theorem wrong_unchecked_disk_breaks_fails_like_the_disk : ¬ OwnFailsLikeTheDisk
 theorem wrong_disk_metadata_breaks_outside_changes_are_reported :
     ¬ OwnLeavesOutsideChanges diskMetadata := by
   intro h
-  have := h knownA knownA editedA [([b], file 10 1 5)] [([b], file 10 9 5)] [([b], file 10 9 5)]
+  have := h knownA knownA editedA [([b], file 10 1 11)] [([b], file 10 9 10)] [([b], file 10 9 10)]
     renameA (stamps 5) [b] (by decide) (by decide) (by decide) (by decide) (fun _ => rfl)
     (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
   revert this
@@ -104,22 +105,22 @@ theorem wrong_disk_metadata_breaks_outside_changes_are_reported :
 theorem wrong_old_status_breaks_reports_only_outside_changes :
     ¬ OwnReportsOnlyOutsideChanges oldStatus := by
   intro h
-  obtain ⟨x, _, hs⟩ := h knownA knownA knownA [([b], file 10 1 5)] [([b], file 10 1 5)]
-    [([b], file 10 1 5)] renameA (stamps 5) (.changed [b] .file) (by decide) (by decide)
+  obtain ⟨x, _, hs⟩ := h knownA knownA knownA [([b], file 10 1 11)] [([b], file 10 1 11)]
+    [([b], file 10 1 11)] renameA (stamps 5) (.changed [b] .file) (by decide) (by decide)
     (by decide) (by decide) (fun _ => rfl) (by decide) (by decide) (by decide) (by decide)
     (by decide)
   rcases hs with hs | hs <;> simp [sameAt] at hs
 
 theorem wrong_old_status_breaks_own_operations_are_quiet : ¬ OwnAloneIsQuiet oldStatus := by
   intro h
-  have := h knownA knownA [([b], file 10 1 7)] renameA (stamps 7) (by decide) (by decide)
+  have := h knownA knownA [([b], file 10 1 15)] renameA (stamps 7) (by decide) (by decide)
     (fun _ => rfl) (by decide) (by decide) (by decide) [b]
   revert this
   decide
 
 theorem wrong_one_link_only_breaks_own_operations_are_quiet : ¬ OwnAloneIsQuiet oneLinkOnly := by
   intro h
-  have := h linkPair linkPair [([b], file 10 2 3), ([a], file 10 2 3)] writeA (stamps 3)
+  have := h linkPair linkPair [([b], file 10 2 6), ([a], file 10 2 6)] writeA (stamps 3)
     (by decide) (by decide) (fun _ => rfl) (by decide) (by decide) (by decide) [b]
   revert this
   decide
@@ -357,7 +358,7 @@ theorem wrong_own_operations_doubt_nothing : ¬ StepWithFollowsTheMoment stepWit
   intro h
   have := congrArg (fun s => s.1.doubted)
     ((h settle record (⟨knownA, []⟩, world knownA)).2.2.1 writeA (stamps 3) none (report [])
-      [([a], file 10 2 3)] (by decide))
+      [([a], file 10 2 6)] (by decide))
   revert this
   decide
 
@@ -412,7 +413,7 @@ def linkKeepsStatus (op : DiskOp) (w : World) : Option World :=
 
 theorem wrong_a_link_keeps_the_status_of_the_others : ¬ ApplyOpChangesTheDisk linkKeepsStatus := by
   intro h
-  have := congrArg (Option.map (·.fs.entries)) ((h (world topNote)).2.2.2.2.1 [a] [z] 2)
+  have := congrArg (Option.map (·.fs.entries)) ((h (world topNote)).2.2.2.2.2.1 [a] [z] 2)
   revert this
   decide
 
@@ -588,5 +589,84 @@ theorem wrong_ctime_does_not_count : ¬ CorrectIsTheWatcher { ctimeCounts := fal
   intro h
   obtain ⟨-, -, -, -, -, -, -, -, -, hc, -⟩ := h
   cases hc
+
+theorem wrong_restamp_overwrites_the_flag :
+    ¬ RestampSetsTheCtimeAndKeepsTheFlag (fun m k => { m with cstamp := k }) := by
+  intro h
+  have := (h (file 10 1 1) 0).2.2.2.2
+  revert this
+  decide
+
+theorem wrong_flipped_keeps_the_flag : ¬ FlippedSetsTheCtimeAndFlipsTheFlag restamp := by
+  intro h
+  have := (h (file 10 1 1) 0).2.2.2.2
+  revert this
+  decide
+
+theorem wrong_flagOf_is_the_whole_cstamp : ¬ FlagOfIsTheLowBit (fun m => m.cstamp) := by
+  intro h
+  have := (h (file 10 1 5)).1
+  revert this
+  decide
+
+theorem wrong_swapPath_moves_nothing : ¬ SwapPathExchangesTheTrees (fun _ _ x => x) := by
+  intro h
+  have := (h [a] [b] (by decide) (by decide)).1 []
+  revert this
+  decide
+
+theorem wrong_diskWF_checks_only_the_keys : ¬ DiskWFIsAWellFormedTree nodupKeys := by
+  intro h
+  exact ((h [([], file 10 1)]).1 (by decide)).2.2.2 _ List.mem_cons_self rfl
+
+theorem wrong_fitsIn_ignores_the_vault :
+    ¬ FitsInIsATreeOfNewOrFileInodes (fun _ t => diskWF (t.map (fun e => (1 :: e.1, e.2)))) := by
+  intro h
+  exact (((h [([d], dir 20)] [([], dir 20)]).1 (by decide)).2 _ List.mem_cons_self _ List.mem_cons_self rfl).1 rfl
+
+def moveInUnchecked (op : DiskOp) (w : World) : Option World :=
+  match op with
+  | .moveIn dst t k =>
+    match find t [] with
+    | some m =>
+      if !freeAt w.fs.entries dst then none
+      else some (onDisk w (stampAll (w.fs.entries ++ t.map (fun e => (dst ++ e.1, metaOf w.fs.entries e.2.ino e.2)))
+        [m.ino] (fun _ => k)) w.outside)
+    | none => none
+  | _ => applyOp op w
+
+theorem wrong_move_in_of_a_broken_tree_breaks_the_disk :
+    ¬ ApplyOpKeepsTheDiskWellFormed moveInUnchecked := by
+  intro h
+  have := h (.moveIn [b] [([], dir 30), ([e, x], file 31 1)] 2) (world topNote) _ (by decide) rfl
+  revert this
+  decide
+
+def removeTopOnly (op : Own) (d : Table) (c : Nat → Nat) : Option Table :=
+  match op with
+  | .removed p => if (find d p).isSome then some (d.filter (fun e => e.1 != p)) else none
+  | _ => applyOwn op d c
+
+theorem wrong_removing_only_the_folder_breaks_the_disk : ¬ ApplyOwnKeepsTheDiskWellFormed removeTopOnly := by
+  intro h
+  have := h (.removed [d]) inFolder (stamps 1) _ (by decide) rfl
+  revert this
+  decide
+
+theorem wrong_flag_from_disk_breaks_outside_changes_are_reported :
+    ¬ OwnLeavesOutsideChanges flagFromDisk := by
+  intro h
+  have := h knownA knownA evictedA [([b], file 10 1 11)] [([b], file 10 1 10)] [([b], file 10 1 10)]
+    renameA (stamps 5) [b] (by decide) (by decide) (by decide) (by decide) (fun _ => rfl)
+    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+  revert this
+  decide
+
+theorem wrong_no_doubt_misses_an_unseen_change_before_a_batch : ¬ Converges noDoubt record := by
+  intro h
+  have := h (world topNote outsideLink) unseenThenBatch (worlds_ok _ _ (by decide)) (by decide) (by decide)
+    (by decide) [a]
+  revert this
+  decide
 
 end AnthologyWatch.Examples

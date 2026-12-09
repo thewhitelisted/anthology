@@ -1,4 +1,4 @@
-import AnthologyWatch.Model
+import AnthologyWatch.Spec
 
 namespace AnthologyWatch
 
@@ -65,8 +65,14 @@ def below (p x : Path) : Bool := p.isPrefixOf x
 
 def moveUnder (src dst x : Path) : Path := dst ++ x.drop src.length
 
+def flagOf (m : Meta) : Nat := m.cstamp % 2
+
+def restamp (m : Meta) (k : Nat) : Meta := { m with cstamp := 2 * k + flagOf m }
+
+def flipped (m : Meta) (k : Nat) : Meta := { m with cstamp := 2 * k + (1 - flagOf m) }
+
 def stampAll (t : Table) (inos : List Nat) (c : Nat → Nat) : Table :=
-  t.map (fun e => if inos.contains e.2.ino then (e.1, { e.2 with cstamp := c e.2.ino }) else e)
+  t.map (fun e => if inos.contains e.2.ino then (e.1, restamp e.2 (c e.2.ino)) else e)
 
 def parentIsFolder (d : Table) (p : Path) : Bool := p.length == 1 || isKind .dir (find d p.dropLast)
 
@@ -88,16 +94,14 @@ def renameWorks (d : Table) (src dst : Path) : Bool :=
 
 def writeOn (t : Table) (p : Path) (m : Meta) (c : Nat → Nat) : Table :=
   let old := ((find t p).map (·.ino)).toList.filter (· != m.ino)
-  let m' := { m with cstamp := c m.ino }
+  let m' := restamp m (c m.ino)
   stampAll ((t.filter (fun e => e.1 != p)).map (fun e => if e.2.ino == m.ino then (e.1, m') else e)) old c
     ++ [(p, m')]
 
 def renameOn (d : Table) (src dst : Path) (m : Meta) (c : Nat → Nat) : Table :=
   let displaced := d.filter (fun e => below dst e.1 && !below src e.1)
-  let rest := d.filter (fun e => !below src e.1 && !below dst e.1)
-  let moved := (d.filter (fun e => below src e.1)).map (fun e =>
-    if e.1 = src then (dst, { m with cstamp := c m.ino }) else (moveUnder src dst e.1, e.2))
-  stampAll rest (m.ino :: displaced.map (·.2.ino)) c ++ moved
+  stampAll ((d.filter (fun e => !below dst e.1 || below src e.1)).map (fun e =>
+    (if below src e.1 then moveUnder src dst e.1 else e.1, e.2))) (m.ino :: displaced.map (·.2.ino)) c
 
 def removeOn (d : Table) (p : Path) (c : Nat → Nat) : Table :=
   stampAll (d.filter (fun e => !below p e.1)) ((d.filter (fun e => below p e.1)).map (·.2.ino)) c
@@ -119,6 +123,7 @@ def applyOwn (op : Own) (d : Table) (c : Nat → Nat) : Option Table :=
 structure Recording where
   knownContent : Bool := true
   diskStatus : Bool := true
+  diskFlag : Bool := false
   otherLinks : Bool := true
   everyWrite : Bool := true
   linkFolders : Bool := true
@@ -140,7 +145,8 @@ def restampWith (r : Recording) (d : Table) (p : Path) (m : Meta) : Meta :=
   match find d p with
   | some n =>
     if !r.knownContent then n
-    else if r.diskStatus && n.ino == m.ino && decide (n.kind = m.kind) then { m with cstamp := n.cstamp }
+    else if r.diskStatus && n.ino == m.ino && decide (n.kind = m.kind) then
+      if r.diskFlag then { m with cstamp := n.cstamp } else restamp m (n.cstamp / 2)
     else m
   | none => m
 
@@ -202,6 +208,7 @@ inductive DiskOp where
   | create (p : Path) (m : Meta)
   | write (i : Nat) (content : Bool) (k : Nat)
   | chmod (p : Path) (k : Nat)
+  | flip (p : Path) (k : Nat)
   | remove (p : Path) (k : Nat)
   | link (src dst : Path) (k : Nat)
   | linkOut (src : Path) (k : Nat)
@@ -209,6 +216,7 @@ inductive DiskOp where
   | move (src dst : Path) (k : Nat)
   | moveOut (p : Path) (k : Nat)
   | moveIn (dst : Path) (t : Table) (k : Nat)
+  | swap (a b : Path) (k : Nat)
   | touchRoot
   | unseen (i n k : Nat)
 
@@ -220,6 +228,13 @@ def countIn (t : Table) (i : Nat) : Nat := (t.filter (fun e => e.2.kind != .dir 
 
 def onDisk (w : World) (t : Table) (o : Nat → Nat) : World := ⟨{ w.fs with entries := t }, o⟩
 
+def fitsIn (d t : Table) : Bool :=
+  diskWF (t.map (fun e => (1 :: e.1, e.2))) &&
+    t.all (fun e => d.all (fun f => f.2.ino != e.2.ino || (e.2.kind != .dir && f.2.kind != .dir)))
+
+def swapPath (a b x : Path) : Path :=
+  if below a x then moveUnder a b x else if below b x then moveUnder b a x else x
+
 def applyOp (op : DiskOp) (w : World) : Option World :=
   let d := w.fs.entries
   match op with
@@ -229,9 +244,11 @@ def applyOp (op : DiskOp) (w : World) : Option World :=
     else none
   | .write i content k =>
     if d.any (fun e => e.2.ino == i && e.2.kind == .dir) then none
-    else some (onDisk w (d.map (fun e => if e.2.ino == i then
-      (e.1, { e.2 with stamp := if content then k else e.2.stamp, cstamp := k }) else e)) w.outside)
+    else some (onDisk w (stampAll (d.map (fun e => if e.2.ino == i then
+      (e.1, { e.2 with stamp := if content then k else e.2.stamp }) else e)) [i] (fun _ => k)) w.outside)
   | .chmod p k => (find d p).map (fun m => onDisk w (stampAll d [m.ino] (fun _ => k)) w.outside)
+  | .flip p k => (find d p).map (fun m => onDisk w (d.map (fun e =>
+      if e.2.ino == m.ino then (e.1, flipped e.2 k) else e)) w.outside)
   | .remove p k =>
     match find d p with
     | some m =>
@@ -242,7 +259,7 @@ def applyOp (op : DiskOp) (w : World) : Option World :=
     match find d src with
     | some m =>
       if m.kind = .dir || !freeAt d dst then none
-      else some (onDisk w (stampAll d [m.ino] (fun _ => k) ++ [(dst, { m with cstamp := k })]) w.outside)
+      else some (onDisk w (stampAll (d ++ [(dst, m)]) [m.ino] (fun _ => k)) w.outside)
     | none => none
   | .linkOut src k =>
     match find d src with
@@ -254,7 +271,7 @@ def applyOp (op : DiskOp) (w : World) : Option World :=
   | .linkIn dst m k =>
     let n := metaOf d m.ino m
     if n.kind = .dir || !freeAt d dst || w.outside m.ino == 0 then none
-    else some (onDisk w (stampAll d [m.ino] (fun _ => k) ++ [(dst, { n with cstamp := k })]) w.outside)
+    else some (onDisk w (stampAll (d ++ [(dst, n)]) [m.ino] (fun _ => k)) w.outside)
   | .move src dst k => (applyOwn (.renamed src dst) d (fun _ => k)).map (fun t => onDisk w t w.outside)
   | .moveOut p k =>
     match find d p with
@@ -265,11 +282,17 @@ def applyOp (op : DiskOp) (w : World) : Option World :=
   | .moveIn dst t k =>
     match find t [] with
     | some m =>
-      if !freeAt d dst || t.any (fun e => decide (w.outside e.2.ino < countIn t e.2.ino)) then none
-      else some (onDisk w (stampAll d [m.ino] (fun _ => k) ++ t.map (fun e =>
-          (dst ++ e.1, if e.1.isEmpty then { metaOf d e.2.ino e.2 with cstamp := k } else metaOf d e.2.ino e.2)))
+      if !freeAt d dst || !fitsIn d t || t.any (fun e => decide (w.outside e.2.ino < countIn t e.2.ino)) then none
+      else some (onDisk w (stampAll (d ++ t.map (fun e => (dst ++ e.1, metaOf d e.2.ino e.2))) [m.ino] (fun _ => k))
         (fun j => w.outside j - countIn t j))
     | none => none
+  | .swap a b k =>
+    match find d a, find d b with
+    | some ma, some mb =>
+      if below a b || below b a then none
+      else some (onDisk w (stampAll (d.map (fun e => (swapPath a b e.1, e.2))) [ma.ino, mb.ino] (fun _ => k))
+        w.outside)
+    | _, _ => none
   | .touchRoot => some w
   | .unseen i n k =>
     if w.outside i == 0 then none
@@ -284,6 +307,7 @@ def fsReports (op : DiskOp) (d : Table) : List Path :=
   | .create p _ => [p]
   | .write i _ _ => holders d i
   | .chmod p _ => [p]
+  | .flip p _ => [p]
   | .remove p _ => [p]
   | .link src dst _ => [dst, folderOf src]
   | .linkOut src _ => [folderOf src]
@@ -291,6 +315,7 @@ def fsReports (op : DiskOp) (d : Table) : List Path :=
   | .move src dst _ => if (inoAt d src).isSome && inoAt d src == inoAt d dst then [] else [src, dst]
   | .moveOut p _ => [p]
   | .moveIn dst _ _ => [dst]
+  | .swap a b _ => [a, b]
   | .touchRoot => [[]]
   | .unseen _ _ _ => []
 
@@ -334,7 +359,7 @@ abbrev Recorder := Table → Table → Own → Table
 
 def ownInos (sh : Table) : Own → List Nat
   | .wrote p m => m.ino :: (inoAt sh p).toList
-  | .renamed src dst => (sh.filter (fun e => below src e.1 || below dst e.1)).map (·.2.ino)
+  | .renamed src _ => (sh.filter (fun e => below src e.1)).map (·.2.ino)
   | .removed p => (sh.filter (fun e => below p e.1)).map (·.2.ino)
   | .wroteAll ws => ws.flatMap (fun w => w.2.ino :: (inoAt sh w.1).toList)
 

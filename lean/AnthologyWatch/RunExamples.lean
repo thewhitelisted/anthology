@@ -42,6 +42,10 @@ def backupLinkedIn : List Moment :=
 
 def unseenRun (k : Nat) : List Moment := [.change (.unseen 10 1 k) none (report [])]
 
+def unseenThenBatch : List Moment :=
+  [.change (.unseen 10 1 2) none (report []), .change (.create [b] (file 11 1)) none (report [[b]]),
+    .handle (report [[b]])]
+
 def finalTable (S : Settler) (d0 : World) (ms : List Moment) : Table :=
   (runWith S record (S ⟨[], []⟩ d0 wholeVault, d0) ms).1.table
 
@@ -59,6 +63,8 @@ def stamps (n : Nat) : Nat → Nat := fun _ => n
 
 def knownA : Table := [([a], file 10 1)]
 def editedA : Table := [([a], file 10 9 2)]
+
+def evictedA : Table := [([a], file 10 1 2)]
 def renameA : Own := .renamed [a] [b]
 
 def linkPair : Table := [([a], file 10 1), ([b], file 10 1)]
