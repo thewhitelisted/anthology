@@ -1,0 +1,367 @@
+use std::env::{self, VarError};
+use std::ffi::OsString;
+use std::fmt::Display;
+use std::str::FromStr;
+
+use proptest::test_runner::{Config, RngSeed};
+
+pub const SEED: &str = "ANTHOLOGY_SEED";
+pub const SCALE: &str = "ANTHOLOGY_SCALE";
+pub const PROPTEST_CASES: &str = "PROPTEST_CASES";
+pub const PROPTEST_RNG_SEED: &str = "PROPTEST_RNG_SEED";
+
+pub const KNOBS: &[&str] = &[
+    "ANTHOLOGY_CASES",
+    "ANTHOLOGY_CHECK_DEPTH",
+    "ANTHOLOGY_EXHAUSTIVE_LINES",
+    "ANTHOLOGY_EXHAUSTIVE_REPARSE_LINES",
+    "ANTHOLOGY_EXPLORE",
+    "ANTHOLOGY_FEW_OPEN_FILES",
+    "ANTHOLOGY_GATE_B_CHUNK",
+    "ANTHOLOGY_GATE_B_LINES",
+    "ANTHOLOGY_LAKE_BUILD_CHILD",
+    "ANTHOLOGY_LINKS_CASES",
+    "ANTHOLOGY_LINKS_SIZE",
+    SCALE,
+    SEED,
+    "ANTHOLOGY_SURVEY",
+    "ANTHOLOGY_TEST_TMP",
+    "ANTHOLOGY_THREADS",
+    "ANTHOLOGY_WATCH_CASES",
+    "ANTHOLOGY_WATCH_RESPELL_CASES",
+];
+
+pub const FIXED_SEED: u64 = 20_261_207;
+
+pub fn unknown_knobs(names: impl IntoIterator<Item = OsString>) -> Vec<String> {
+    let mut unknown: Vec<String> = names
+        .into_iter()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter_map(|name| {
+            if name.starts_with("ANTHOLOGY_") && !KNOBS.contains(&name.as_str()) {
+                Some(format!("{name}: no test reads it; the knobs are {KNOBS:?}"))
+            } else {
+                None
+            }
+        })
+        .collect();
+    unknown.sort();
+    unknown
+}
+
+pub fn check() {
+    let unknown = unknown_knobs(env::vars_os().map(|(name, _)| name));
+    assert!(
+        unknown.is_empty(),
+        "unknown test knobs are set, so the run would not be the one asked for:\n{}",
+        unknown.join("\n")
+    );
+}
+
+pub fn parse<T>(name: &str, value: Result<String, VarError>) -> Option<T>
+where
+    T: FromStr,
+    T::Err: Display,
+{
+    match value {
+        Err(VarError::NotPresent) => None,
+        Ok(text) => Some(
+            text.parse()
+                .unwrap_or_else(|error| panic!("{name}={text:?} is not a number: {error}")),
+        ),
+        Err(error) => panic!("{name} is not a number: {error}"),
+    }
+}
+
+fn read<T>(name: &str) -> Option<T>
+where
+    T: FromStr,
+    T::Err: Display,
+{
+    check();
+    parse(name, env::var(name))
+}
+
+pub fn seed() -> Option<u64> {
+    read(SEED)
+}
+
+pub fn scale_from(asked: Option<u32>) -> u32 {
+    match asked {
+        None => 1,
+        Some(0) => panic!("{SCALE}=0 would run no cases; it is 1 or more"),
+        Some(scale) => scale,
+    }
+}
+
+pub fn scaled_by(default: usize, scale: u32) -> usize {
+    let scale = usize::try_from(scale).expect("a u32 fits in usize on every supported target");
+    default
+        .checked_mul(scale)
+        .unwrap_or_else(|| panic!("{default} cases times {SCALE}={scale} is too many"))
+}
+
+pub fn scaled(default: usize) -> usize {
+    scaled_by(default, scale_from(read(SCALE)))
+}
+
+pub fn count(name: &str, default: usize) -> usize {
+    assert!(KNOBS.contains(&name), "{name} is not in KNOBS");
+    read(name).unwrap_or_else(|| scaled(default))
+}
+
+pub fn mixed(default: u64, seed: Option<u64>) -> u64 {
+    let Some(seed) = seed else {
+        return default;
+    };
+    let mut z = (default ^ seed).wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    (z ^ (z >> 31)) | 1
+}
+
+pub fn generator_seed(default: u64) -> u64 {
+    mixed(default, seed())
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Knobs {
+    pub seed: Option<u64>,
+    pub scale: Option<u32>,
+    pub proptest_cases: Option<u32>,
+    pub proptest_seed: Option<u64>,
+}
+
+impl Knobs {
+    pub fn from_env() -> Knobs {
+        Knobs {
+            seed: read(SEED),
+            scale: read(SCALE),
+            proptest_cases: read(PROPTEST_CASES),
+            proptest_seed: read(PROPTEST_RNG_SEED),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cases {
+    Scaled(u32),
+    Exactly(u32),
+}
+
+pub fn config_with(base: Config, knobs: Knobs, cases: Cases, replay_failures: bool) -> Config {
+    let rng_seed = match (knobs.seed, knobs.proptest_seed) {
+        (Some(ours), Some(theirs)) if ours != theirs => {
+            panic!("{SEED}={ours} and {PROPTEST_RNG_SEED}={theirs} differ: set one, or both alike")
+        }
+        (Some(seed), _) | (None, Some(seed)) => RngSeed::Fixed(seed),
+        (None, None) => RngSeed::Fixed(FIXED_SEED),
+    };
+    let cases = match (cases, knobs.proptest_cases, knobs.scale) {
+        (Cases::Exactly(cases), _, _) => cases,
+        (Cases::Scaled(_), Some(_), Some(_)) => {
+            panic!("{PROPTEST_CASES} and {SCALE} are both set: set one")
+        }
+        (Cases::Scaled(_), Some(cases), None) => cases,
+        (Cases::Scaled(in_ci), None, scale) => {
+            let scaled = scaled_by(in_ci as usize, scale_from(scale));
+            u32::try_from(scaled).unwrap_or_else(|_| panic!("{scaled} cases do not fit proptest"))
+        }
+    };
+    let failure_persistence = if replay_failures {
+        base.failure_persistence.clone()
+    } else {
+        None
+    };
+    Config {
+        cases,
+        rng_seed,
+        failure_persistence,
+        ..base
+    }
+}
+
+pub fn cases(in_ci: u32) -> Config {
+    config_with(
+        Config::default(),
+        Knobs::from_env(),
+        Cases::Scaled(in_ci),
+        false,
+    )
+}
+
+pub fn cases_replaying_failures(in_ci: u32) -> Config {
+    config_with(
+        Config::default(),
+        Knobs::from_env(),
+        Cases::Scaled(in_ci),
+        true,
+    )
+}
+
+pub fn exactly(cases: u32) -> Config {
+    config_with(
+        Config::default(),
+        Knobs::from_env(),
+        Cases::Exactly(cases),
+        false,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(names: &[&str]) -> Vec<OsString> {
+        names.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn every_known_knob_and_every_other_variable_passes() {
+        let mut all = names(KNOBS);
+        all.extend(names(&[
+            "PATH",
+            "PROPTEST_CASES",
+            "ANTHOLOGY",
+            "anthology_seed",
+        ]));
+        assert_eq!(unknown_knobs(all), [""; 0]);
+    }
+
+    #[test]
+    fn a_mistyped_knob_is_named() {
+        let found = unknown_knobs(names(&[
+            "ANTHOLOGY_LINK_CASES",
+            "ANTHOLOGY_LINKS_CASES",
+            "ANTHOLOGY_",
+        ]));
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].starts_with("ANTHOLOGY_: no test reads it"));
+        assert!(found[1].starts_with("ANTHOLOGY_LINK_CASES: no test reads it"));
+    }
+
+    #[test]
+    fn knobs_parse_or_fail_loudly() {
+        assert_eq!(parse::<u64>(SEED, Err(VarError::NotPresent)), None);
+        assert_eq!(parse::<u64>(SEED, Ok("0".to_owned())), Some(0));
+        assert_eq!(parse::<u64>(SEED, Ok(u64::MAX.to_string())), Some(u64::MAX));
+        for (value, message) in [
+            (
+                Ok("12k".to_owned()),
+                "ANTHOLOGY_SEED=\"12k\" is not a number",
+            ),
+            (Ok(String::new()), "ANTHOLOGY_SEED=\"\" is not a number"),
+            (Ok("-1".to_owned()), "ANTHOLOGY_SEED=\"-1\" is not a number"),
+            (
+                Ok("18446744073709551616".to_owned()),
+                "ANTHOLOGY_SEED=\"18446744073709551616\" is not a number",
+            ),
+            (
+                Err(VarError::NotUnicode("x".into())),
+                "ANTHOLOGY_SEED is not a number",
+            ),
+        ] {
+            let failed = std::panic::catch_unwind(|| parse::<u64>(SEED, value.clone()));
+            let payload = failed.expect_err("a bad knob fails");
+            let shown = payload.downcast_ref::<String>().expect("a message");
+            assert!(shown.starts_with(message), "{shown}");
+        }
+    }
+
+    #[test]
+    fn the_scale_multiplies_and_is_at_least_one() {
+        assert_eq!(scale_from(None), 1);
+        assert_eq!(scale_from(Some(7)), 7);
+        assert_eq!(scaled_by(4000, 1), 4000);
+        assert_eq!(scaled_by(4000, 20), 80_000);
+        assert!(std::panic::catch_unwind(|| scale_from(Some(0))).is_err());
+        assert!(std::panic::catch_unwind(|| scaled_by(usize::MAX, 2)).is_err());
+    }
+
+    #[test]
+    fn a_generator_keeps_its_seed_unless_a_run_seed_is_given() {
+        for default in [1, 0x5eed_0f0a_7c4e_6001, u64::MAX] {
+            assert_eq!(mixed(default, None), default);
+            for seed in [0, 1, default, u64::MAX] {
+                let derived = mixed(default, Some(seed));
+                assert_ne!(derived, 0);
+                assert_eq!(derived, mixed(default, Some(seed)));
+            }
+            assert_ne!(mixed(default, Some(1)), mixed(default, Some(2)));
+        }
+        assert_ne!(mixed(1, Some(5)), mixed(2, Some(5)));
+    }
+
+    fn built(knobs: Knobs, cases: Cases, replay: bool) -> Config {
+        config_with(Config::default(), knobs, cases, replay)
+    }
+
+    #[test]
+    fn pull_requests_get_the_fixed_seed_and_the_same_case_count() {
+        let config = built(Knobs::default(), Cases::Scaled(256), false);
+        assert_eq!(config.cases, 256);
+        assert_eq!(config.rng_seed, RngSeed::Fixed(FIXED_SEED));
+        assert!(config.failure_persistence.is_none());
+        let exact = built(Knobs::default(), Cases::Exactly(4000), false);
+        assert_eq!(
+            (exact.cases, exact.rng_seed),
+            (4000, RngSeed::Fixed(FIXED_SEED))
+        );
+    }
+
+    #[test]
+    fn failures_are_replayed_only_where_asked() {
+        let base = Config::default();
+        assert!(base.failure_persistence.is_some());
+        let kept = config_with(base.clone(), Knobs::default(), Cases::Scaled(1), true);
+        assert!(kept.failure_persistence.is_some());
+        let dropped = config_with(base, Knobs::default(), Cases::Scaled(1), false);
+        assert!(dropped.failure_persistence.is_none());
+    }
+
+    #[test]
+    fn a_long_run_gets_its_seed_and_more_cases() {
+        let knobs = Knobs {
+            seed: Some(99),
+            scale: Some(20),
+            ..Knobs::default()
+        };
+        let config = built(knobs, Cases::Scaled(48), false);
+        assert_eq!((config.cases, config.rng_seed), (960, RngSeed::Fixed(99)));
+        let exact = built(knobs, Cases::Exactly(5), false);
+        assert_eq!((exact.cases, exact.rng_seed), (5, RngSeed::Fixed(99)));
+        let theirs = Knobs {
+            proptest_seed: Some(7),
+            proptest_cases: Some(3),
+            ..Knobs::default()
+        };
+        let config = built(theirs, Cases::Scaled(48), false);
+        assert_eq!((config.cases, config.rng_seed), (3, RngSeed::Fixed(7)));
+        let alike = Knobs {
+            proptest_seed: Some(99),
+            ..knobs
+        };
+        assert_eq!(
+            built(alike, Cases::Scaled(1), false).rng_seed,
+            RngSeed::Fixed(99)
+        );
+    }
+
+    #[test]
+    fn contradicting_knobs_fail_loudly() {
+        let seeds = Knobs {
+            seed: Some(1),
+            proptest_seed: Some(2),
+            ..Knobs::default()
+        };
+        let counts = Knobs {
+            scale: Some(2),
+            proptest_cases: Some(2),
+            ..Knobs::default()
+        };
+        for knobs in [seeds, counts] {
+            let failed = std::panic::catch_unwind(|| built(knobs, Cases::Scaled(1), false));
+            assert!(failed.is_err(), "{knobs:?}");
+        }
+    }
+}

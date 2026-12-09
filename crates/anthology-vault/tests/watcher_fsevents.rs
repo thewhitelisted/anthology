@@ -18,9 +18,6 @@ use notify::event::{EventKind, Flag};
 #[path = "support/image.rs"]
 mod image;
 
-#[path = "../../../tests/support/fixed_seed.rs"]
-mod fixed_seed;
-
 use image::Image;
 use proptest::prelude::*;
 
@@ -1461,7 +1458,7 @@ fn reopen(dir: &Path) {
 }
 
 proptest! {
-    #![proptest_config(fixed_seed::cases(96))]
+    #![proptest_config(test_knobs::cases(96))]
 
     #[test]
     fn an_entry_of_a_readable_folder_is_present_whatever_its_own_permissions_are(

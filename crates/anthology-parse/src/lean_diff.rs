@@ -553,28 +553,28 @@ pub(crate) fn state_trace(lines: &[String]) -> String {
 #[test]
 #[ignore = "needs the Lean toolchain; run with --ignored"]
 fn lean_model_matches_rust() {
-    let mut rng = Rng(0x5eed_1234_abcd_0001);
+    let mut rng = Rng(test_knobs::generator_seed(0x5eed_1234_abcd_0001));
     let mut cases = fixed_cases();
-    for _ in 0..20_000 {
+    for _ in 0..test_knobs::scaled(20_000) {
         cases.push(step_case(&mut rng));
     }
     let mut splices = 0;
-    while splices < 4000 {
+    while splices < test_knobs::scaled(4000) {
         if let Some(case) = splice_case(&mut rng) {
             cases.push(case);
             splices += 1;
         }
     }
-    for _ in 0..2000 {
+    for _ in 0..test_knobs::scaled(2000) {
         cases.push(document_case(&mut rng));
     }
-    for _ in 0..20_000 {
+    for _ in 0..test_knobs::scaled(20_000) {
         cases.push(event_case(&mut rng));
     }
-    for _ in 0..BUILDS {
+    for _ in 0..test_knobs::scaled(BUILDS) {
         cases.push(build_case(&mut rng));
     }
-    for _ in 0..LINES {
+    for _ in 0..test_knobs::scaled(LINES) {
         cases.push(line_case(&mut rng));
         cases.push(edit_case(&mut rng));
     }
@@ -647,6 +647,7 @@ fn t2b_checker_accepts_the_spec_examples_and_enumerated_documents_and_catches_ev
     assert_eq!(examples.len(), 652);
     let spec = run_checker(&model, &["spec"], &input);
     assert!(spec.contains("total 652 fails 0"), "{spec}");
+    test_knobs::check();
     let depth: u32 = match std::env::var("ANTHOLOGY_CHECK_DEPTH") {
         Err(std::env::VarError::NotPresent) => 4,
         Ok(v) => v

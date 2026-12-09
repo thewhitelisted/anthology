@@ -622,6 +622,8 @@ fn watcher_echo_suppression_silences_own_guarded_saves() {
 }
 
 proptest! {
+    #![proptest_config(test_knobs::cases_replaying_failures(256))]
+
     #[test]
     fn prop_atomic_roundtrip_and_conflict_detection(
         initial in proptest::collection::vec(any::<u8>(), 0..2048),

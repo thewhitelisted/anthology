@@ -160,6 +160,7 @@ fn parse_env_usize(name: &str, var: Result<String, std::env::VarError>, default:
 }
 
 fn env_usize(name: &str, default: usize) -> usize {
+    test_knobs::check();
     parse_env_usize(name, std::env::var(name), default)
 }
 

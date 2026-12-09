@@ -15,9 +15,6 @@ use anthology_vault::repeat::TaskDates;
 use jiff::civil::Date;
 use proptest::prelude::*;
 
-#[path = "../../../tests/support/fixed_seed.rs"]
-mod fixed_seed;
-
 fn hash_of(seed: &str) -> DiskHash {
     DiskHash::of_bytes(seed.as_bytes())
 }
@@ -1010,7 +1007,7 @@ fn priority_for(code: u8) -> Option<Priority> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(48))]
+    #![proptest_config(test_knobs::cases_replaying_failures(48))]
 
     #[test]
     fn proptest_arbitrary_file_operations_match_reference_model(
@@ -1221,7 +1218,7 @@ fn term_strategy() -> impl Strategy<Value = Term> {
 }
 
 proptest! {
-    #![proptest_config(fixed_seed::cases(96))]
+    #![proptest_config(test_knobs::cases(96))]
 
     #[test]
     fn a_database_of_any_other_version_is_rebuilt_and_reported_with_that_version(

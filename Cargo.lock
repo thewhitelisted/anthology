@@ -30,6 +30,7 @@ dependencies = [
  "lake-build",
  "proptest",
  "pulldown-cmark",
+ "test-knobs",
  "unicode-normalization",
  "unicode-properties",
  "yaml-rust2",
@@ -41,6 +42,7 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "ropey",
+ "test-knobs",
  "thiserror",
 ]
 
@@ -62,6 +64,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "test-knobs",
  "thiserror",
  "unicode-normalization",
 ]
@@ -200,6 +203,7 @@ version = "0.1.0"
 dependencies = [
  "lake-build",
  "serde_json",
+ "test-knobs",
  "yaml-rust2",
 ]
 
@@ -340,6 +344,7 @@ dependencies = [
  "jiff",
  "proptest",
  "tempfile",
+ "test-knobs",
  "thiserror",
 ]
 
@@ -499,6 +504,14 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "long-run"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "test-knobs",
+]
 
 [[package]]
 name = "memchr"
@@ -911,6 +924,13 @@ dependencies = [
  "once_cell",
  "rustix",
  "windows-sys",
+]
+
+[[package]]
+name = "test-knobs"
+version = "0.1.0"
+dependencies = [
+ "proptest",
 ]
 
 [[package]]

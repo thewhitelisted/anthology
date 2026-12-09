@@ -25,6 +25,13 @@ fn main() -> ExitCode {
 }
 
 fn check() -> Result<&'static str, String> {
+    let unknown = test_knobs::unknown_knobs(env::vars_os().map(|(name, _)| name));
+    if !unknown.is_empty() {
+        return Err(format!(
+            "unknown test knobs are set, so the comparisons would not be the ones asked for:\n{}",
+            unknown.join("\n")
+        ));
+    }
     let size = links_size(env::var_os(LINKS_SIZE))?;
     let root = repository_root();
     let ci = std::fs::read_to_string(root.join(workflow::PATH))
