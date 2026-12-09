@@ -2,11 +2,15 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use anthology_vault::registry::folder::{
     CoreConfig, FileId, FolderFacts, FolderIdentity, LinkedWorktree, MainWorktree, Nesting,
@@ -143,7 +147,10 @@ const INPUT_SPACE: &[(&str, &str)] = &[
         "missing vault comes back",
         "returning_vault_rechecks_nesting",
     ),
-    ("duplicate folder", "duplicate_folder_is_typed_error"),
+    (
+        "duplicate folder, opened or chosen for a missing vault",
+        "duplicate_folder_is_typed_error",
+    ),
     ("locate preconditions", "locate_preconditions"),
     ("locate order and branches", "locate_branches"),
     (
@@ -208,6 +215,18 @@ const INPUT_SPACE: &[(&str, &str)] = &[
     (
         "every operation, seen by another program while it runs",
         "every_operation_holds_the_lock_when_it_reads_the_registry_and_asks_about_folders",
+    ),
+    (
+        "every operation that writes, with another program waiting for the lock",
+        "every_operation_that_writes_keeps_the_lock_until_its_write_is_done",
+    ),
+    (
+        "no lock, a shared lock and an exclusive lock held by another program",
+        "is_locked_sees_only_an_exclusive_lock",
+    ),
+    (
+        "work that finishes, panics or hangs",
+        "a_bounded_wait_returns_the_result_or_the_panic_and_fails_when_the_work_hangs",
     ),
     (
         "every pair of a vault that can't be checked and a chosen folder in a small tree",
@@ -1565,20 +1584,30 @@ fn returning_vault_rechecks_nesting() {
 fn duplicate_folder_is_typed_error() {
     let world = World::new();
     let folder = world.folder("dup");
+    let gone = world.folder("gone");
     let a = world.bookmarks.create(&folder).unwrap();
     let b = world.bookmarks.create(&folder).unwrap();
+    let c = world.bookmarks.create(&gone).unwrap();
+    fs::remove_dir(&gone).unwrap();
     let mut registry = Registry::default();
     let ids = [VaultId::random(), VaultId::random()];
-    for (id, bookmark) in ids.iter().zip([a, b]) {
+    let missing = VaultId::fresh(&registry.vaults, VaultId::random);
+    let entries = [
+        (ids[0], a, &folder),
+        (ids[1], b, &folder),
+        (missing, c, &gone),
+    ];
+    for (id, bookmark, last_path) in entries {
         registry.vaults.insert(
-            *id,
+            id,
             Entry {
                 bookmark,
-                last_path: folder.clone(),
+                last_path: last_path.clone(),
                 last_opened: None,
             },
         );
     }
+    assert_eq!(registry.vaults.len(), 3);
     registry.save(&world.dirs.registry_file()).unwrap();
     let mut vaults = world.registry();
     let mut expected = ids.to_vec();
@@ -1587,6 +1616,12 @@ fn duplicate_folder_is_typed_error() {
         vaults.open_folder(&folder, 1),
         Err(RegistryError::DuplicateFolder { ids }) if ids == expected
     ));
+    assert_eq!(world.on_disk(), registry);
+    let located = vaults.locate(missing, &folder, &[], true, 2);
+    assert!(
+        matches!(&located, Err(RegistryError::DuplicateFolder { ids }) if *ids == expected),
+        "{located:?}"
+    );
     assert_eq!(world.on_disk(), registry);
 }
 
@@ -3554,7 +3589,97 @@ fn is_locked(dirs: &Dirs) -> bool {
     let Ok(file) = fs::File::open(dirs.app_support.join(LOCK_FILE)) else {
         return false;
     };
-    flock(&file, FlockOperation::NonBlockingLockExclusive) == Err(Errno::WOULDBLOCK)
+    flock(&file, FlockOperation::NonBlockingLockShared) == Err(Errno::WOULDBLOCK)
+}
+
+fn lock_if_free(dirs: &Dirs) -> Option<fs::File> {
+    let file = fs::File::open(dirs.app_support.join(LOCK_FILE)).expect("the lock file exists");
+    match flock(&file, FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Some(file),
+        Err(Errno::WOULDBLOCK) => None,
+        Err(errno) => panic!("flock: {errno}"),
+    }
+}
+
+#[test]
+fn is_locked_sees_only_an_exclusive_lock() {
+    let world = World::new();
+    path_registry(&world.dirs)
+        .open_folder(&world.folder("a"), 1)
+        .unwrap();
+    let lock = world.dirs.app_support.join(LOCK_FILE);
+    assert!(!is_locked(&world.dirs));
+    for (operation, locked) in [
+        (FlockOperation::LockShared, false),
+        (FlockOperation::LockExclusive, true),
+    ] {
+        let holder = fs::File::open(&lock).unwrap();
+        flock(&holder, operation).unwrap();
+        assert_eq!(is_locked(&world.dirs), locked, "{operation:?}");
+        drop(holder);
+        assert!(!is_locked(&world.dirs), "{operation:?}");
+    }
+}
+
+const LONGEST_OPERATION: Duration = Duration::from_secs(60);
+
+fn pipe(root: &Path, read: usize) -> PathBuf {
+    root.join(format!("pipe{read}"))
+}
+
+fn put_pipe(root: &Path, file: &Path, read: usize) {
+    let made = Command::new("mkfifo").arg(pipe(root, read)).status();
+    assert!(made.expect("mkfifo runs").success(), "mkfifo");
+    let link = root.join("link");
+    fs::hard_link(pipe(root, read), &link).expect("the pipe gets a second name");
+    fs::rename(&link, file).expect("the pipe takes the place of the registry file");
+}
+
+struct Finishing<T>(mpsc::Receiver<thread::Result<T>>);
+
+fn finishing_in_time<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Finishing<T> {
+    let (sender, result) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = sender.send(panic::catch_unwind(AssertUnwindSafe(work)));
+    });
+    Finishing(result)
+}
+
+impl<T> Finishing<T> {
+    fn wait(self, name: &str, deadline: Instant) -> T {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match self.0.recv_timeout(left) {
+            Ok(Ok(value)) => value,
+            Ok(Err(panicked)) => panic::resume_unwind(panicked),
+            Err(_) => panic!(
+                "{name} did not finish within {LONGEST_OPERATION:?}; an operation that opens the \
+                 registry file without reading it waits here for ever"
+            ),
+        }
+    }
+}
+
+#[test]
+fn a_bounded_wait_returns_the_result_or_the_panic_and_fails_when_the_work_hangs() {
+    let soon = || Instant::now() + Duration::from_secs(5);
+    assert_eq!(finishing_in_time(|| 7).wait("seven", soon()), 7);
+    let panicked =
+        panic::catch_unwind(|| finishing_in_time(|| panic!("inside")).wait("panics", soon()));
+    let payload = panicked.expect_err("the panic is passed on");
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"inside"));
+    let (_keeps_it_waiting, never) = mpsc::channel::<()>();
+    let hangs = finishing_in_time(move || never.recv());
+    let timed_out = panic::catch_unwind(AssertUnwindSafe(|| {
+        hangs.wait("hangs", Instant::now() + Duration::from_millis(50))
+    }));
+    let message = timed_out.expect_err("a hang is a failure");
+    let message = message
+        .downcast_ref::<String>()
+        .expect("a formatted message");
+    assert!(
+        message.starts_with("hangs did not finish within"),
+        "{message}"
+    );
 }
 
 struct AskedWhileLocked(Dirs);
@@ -3607,49 +3732,105 @@ fn every_operation_holds_the_lock_when_it_reads_the_registry_and_asks_about_fold
 
         let file = world.dirs.registry_file();
         let text = fs::read(&file).unwrap();
-        let pipe = |read: usize| world.root.join(format!("pipe{read}"));
-        let put_pipe = |read: usize| {
-            let made = Command::new("mkfifo").arg(pipe(read)).status();
-            assert!(made.unwrap().success(), "mkfifo");
-            let link = world.root.join("link");
-            fs::hard_link(pipe(read), &link).unwrap();
-            fs::rename(&link, &file).unwrap();
-        };
-        put_pipe(0);
-        let reads = AtomicUsize::new(0);
-        let running = AtomicBool::new(true);
-        let locked_at_reads = std::thread::scope(|scope| {
-            let answering = scope.spawn(|| {
+        let root = world.root.clone();
+        put_pipe(&root, &file, 0);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let running = Arc::new(AtomicBool::new(true));
+        let answering = {
+            let (reads, running, dirs) = (reads.clone(), running.clone(), world.dirs.clone());
+            let (root, file) = (root.clone(), file.clone());
+            finishing_in_time(move || {
                 let mut locked = Vec::new();
                 loop {
-                    let opened = OpenOptions::new().write(true).open(pipe(locked.len()));
+                    let opened = OpenOptions::new()
+                        .write(true)
+                        .open(pipe(&root, locked.len()));
                     let mut reader = opened.unwrap();
                     if !running.load(Ordering::SeqCst) {
                         return locked;
                     }
-                    locked.push(is_locked(&world.dirs));
-                    put_pipe(locked.len());
+                    locked.push(is_locked(&dirs));
+                    put_pipe(&root, &file, locked.len());
                     reads.store(locked.len(), Ordering::SeqCst);
                     reader.write_all(&text).unwrap();
                 }
-            });
-            let done = scope
-                .spawn(|| operation(&mut registry, missing, &found))
-                .join();
-            running.store(false, Ordering::SeqCst);
-            let _ends_the_answers = OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NONBLOCK)
-                .open(pipe(reads.load(Ordering::SeqCst)))
-                .unwrap();
-            let locked = answering.join().unwrap();
-            done.unwrap();
-            locked
-        });
+            })
+        };
+        let deadline = Instant::now() + LONGEST_OPERATION;
+        finishing_in_time(move || operation(&mut registry, missing, &found)).wait(name, deadline);
+        running.store(false, Ordering::SeqCst);
+        let _ends_the_answers = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(pipe(&root, reads.load(Ordering::SeqCst)))
+            .unwrap();
+        let locked_at_reads = answering.wait(name, deadline);
         assert!(
             !locked_at_reads.is_empty() && locked_at_reads.iter().all(|locked| *locked),
             "{name} must read the registry, and hold the lock each time: {locked_at_reads:?}"
         );
+    }
+}
+
+#[test]
+fn every_operation_that_writes_keeps_the_lock_until_its_write_is_done() {
+    type Operation = fn(&mut VaultRegistry<PathBookmarks, SystemVolume>, VaultId, &Path);
+    let operations: [(&str, Operation); 3] = [
+        ("open", |registry, _, folder| {
+            assert!(opened(registry.open_folder(folder, 2).unwrap()).1);
+        }),
+        ("locate", |registry, missing, folder| {
+            let outcome = registry.locate(missing, folder, &[], false, 2);
+            assert_eq!(outcome.unwrap(), LocateOutcome::Assigned);
+        }),
+        ("remove", |registry, missing, _| {
+            registry.remove_vault(missing).unwrap();
+        }),
+    ];
+    for (name, operation) in operations {
+        for round in 0..5 {
+            let case = format!("{name}, round {round}");
+            let world = World::new();
+            let (gone, found) = (world.folder("gone"), world.folder("found"));
+            let (missing, _) = opened(path_registry(&world.dirs).open_folder(&gone, 1).unwrap());
+            fs::remove_dir(&gone).unwrap();
+            let mut registry = path_registry(&world.dirs);
+            let file = world.dirs.registry_file();
+            let text = fs::read(&file).unwrap();
+            put_pipe(&world.root, &file, 0);
+
+            let deadline = Instant::now() + LONGEST_OPERATION;
+            let working = finishing_in_time(move || operation(&mut registry, missing, &found));
+            let reading = pipe(&world.root, 0);
+            let mut reader =
+                finishing_in_time(move || OpenOptions::new().write(true).open(reading).unwrap())
+                    .wait(&case, deadline);
+            assert!(is_locked(&world.dirs), "{case}: read without the lock");
+            reader.write_all(&text).unwrap();
+            drop(reader);
+            let seen = loop {
+                if let Some(lock) = lock_if_free(&world.dirs) {
+                    let still_the_pipe =
+                        fs::symlink_metadata(&file).is_ok_and(|meta| meta.file_type().is_fifo());
+                    let seen = (!still_the_pipe).then(|| fs::read(&file).unwrap());
+                    drop(lock);
+                    break seen;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "{case}: the lock was never given up"
+                );
+                thread::yield_now();
+            };
+            working.wait(&case, deadline);
+            let written = fs::read(&file).unwrap();
+            assert_ne!(written, text, "{case}");
+            assert_eq!(
+                seen.as_ref(),
+                Some(&written),
+                "{case}: another program took the lock before the write was done"
+            );
+        }
     }
 }
 
