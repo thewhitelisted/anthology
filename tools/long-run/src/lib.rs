@@ -94,8 +94,14 @@ pub fn reproduction(env: &[(String, String)], cargo: &[String], test: &str) -> S
     command_line(env, &build)
 }
 
-pub fn header(name: &str, commit: &str, env: &[(String, String)], cargo: &[String]) -> String {
-    let mut text = format!("long run: {name}\ncommit: {commit}\n");
+pub fn header(
+    name: &str,
+    commit: &str,
+    toolchain: &str,
+    env: &[(String, String)],
+    cargo: &[String],
+) -> String {
+    let mut text = format!("long run: {name}\ncommit: {commit}\ntoolchain: {toolchain}\n");
     for (variable, value) in env {
         writeln!(text, "{variable}={value}").expect("writing to a String does not fail");
     }
@@ -273,8 +279,10 @@ mod tests {
             expected: vec!["large exhaustive: 1 questions compared".to_owned()],
             cargo: words("test -p anthology-vault --test links -- --ignored --show-output"),
         };
-        let header = header("links", "abc", &env(), &plan.cargo);
-        assert!(header.starts_with("long run: links\ncommit: abc\nANTHOLOGY_SCALE=20\n"));
+        let header = header("links", "abc", "rustc 1.0.0", &env(), &plan.cargo);
+        assert!(header.starts_with(
+            "long run: links\ncommit: abc\ntoolchain: rustc 1.0.0\nANTHOLOGY_SCALE=20\n"
+        ));
         assert!(header.ends_with("--ignored --show-output\n"), "{header}");
         let clean = "test x ... ok\nlarge exhaustive: 1 questions compared\n";
         let outcome = |succeeded, output| Outcome {

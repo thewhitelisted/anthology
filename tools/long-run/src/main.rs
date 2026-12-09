@@ -34,6 +34,21 @@ fn commit() -> String {
         )
 }
 
+fn toolchain() -> String {
+    let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    match Command::new(&rustc).arg("-V").output() {
+        Ok(output) if output.status.success() => {
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        }
+        Ok(output) => format!(
+            "unknown: rustc -V failed with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ),
+        Err(error) => format!("unknown: rustc -V did not start: {error}"),
+    }
+}
+
 fn run() -> Result<String, String> {
     let args: Vec<String> = env::args().skip(1).collect();
     let plan = plan(&args)?;
@@ -63,7 +78,7 @@ fn run() -> Result<String, String> {
         move |error: io::Error| format!("{dir}: {what}: {error}")
     };
     fs::create_dir_all(&dir).map_err(failed_at("create"))?;
-    let header = header(&plan.name, &commit(), &env, &plan.cargo);
+    let header = header(&plan.name, &commit(), &toolchain(), &env, &plan.cargo);
     fs::write(dir.join("run.txt"), &header).map_err(failed_at("write run.txt"))?;
     print!("{header}");
     println!("seed {seed}");

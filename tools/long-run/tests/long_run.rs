@@ -10,6 +10,13 @@ fn fake_cargo(dir: &Path, script: &str) -> std::path::PathBuf {
     cargo
 }
 
+fn fake_rustc(dir: &Path) -> std::path::PathBuf {
+    let rustc = dir.join("fake-rustc");
+    fs::write(&rustc, "#!/bin/sh\necho \"rustc 9.9.9 ($*)\"\n").expect("script");
+    fs::set_permissions(&rustc, fs::Permissions::from_mode(0o755)).expect("chmod");
+    rustc
+}
+
 fn long_run(dir: &Path, script: &str, env: &[(&str, &str)], args: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_long-run"));
     for (name, _) in std::env::vars_os() {
@@ -25,6 +32,7 @@ fn long_run(dir: &Path, script: &str, env: &[(&str, &str)], args: &[&str]) -> Ou
         .args(args)
         .envs(env.iter().copied())
         .env("CARGO", fake_cargo(dir, script))
+        .env("RUSTC", fake_rustc(dir))
         .env("GITHUB_SHA", "0123abc")
         .current_dir(dir)
         .output()
@@ -55,7 +63,7 @@ fn a_failing_test_leaves_its_seed_name_and_reproduction_in_the_run_folder() {
     let header = read(&run.join("run.txt"));
     assert_eq!(
         header,
-        "long run: parse\ncommit: 0123abc\nANTHOLOGY_SCALE=3\nANTHOLOGY_SEED=77\ncommand: \
+        "long run: parse\ncommit: 0123abc\ntoolchain: rustc 9.9.9 (-V)\nANTHOLOGY_SCALE=3\nANTHOLOGY_SEED=77\ncommand: \
          ANTHOLOGY_SCALE=3 ANTHOLOGY_SEED=77 cargo test -p anthology-parse -- --include-ignored\n"
     );
     let log = read(&run.join("output.log"));
