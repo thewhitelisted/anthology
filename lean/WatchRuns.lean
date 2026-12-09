@@ -237,16 +237,27 @@ def ownChecks (R : Recorder) : Nat × Option String := Id.run do
 
 def minimumDepth : Nat := 3
 
+def expectedCleanLines : Nat := 12
+
+def expectedDisks : Nat := 196
+
 def depthFrom (args : List String) : Nat := (args.head?.bind String.toNat?).getD minimumDepth
 
+def isClean (t : Tally) : Bool := t.bad + t.unreported + t.invalid + t.unbounded == 0
+
 def main (args : List String) : IO UInt32 := do
-  let depth := depthFrom args
-  if depth < minimumDepth then
-    IO.eprintln s!"depth {depth} is below the minimum {minimumDepth}: at depth 2 the wrong model in which own operations doubt nothing is not caught"
+  let shallow := args.head? == some "shallow"
+  let rest := if shallow then args.drop 1 else args
+  let depth := depthFrom rest
+  if !shallow && depth < minimumDepth then
+    IO.eprintln s!"depth {depth} is below the minimum {minimumDepth}: at depth 2 the wrong model in which own operations doubt nothing is not caught; a check of the wrapper alone is `shallow {depth}`"
     return 2
+  if shallow then
+    IO.println s!"shallow wrapper check at depth {depth}: not the bounded check, and wrong models need not be caught"
   let mut failed := false
-  let only := (args.drop 1).head?.bind String.toNat?
-  let plans := [(false, 2), (true, depth)]
+  let only := (rest.drop 1).head?.bind String.toNat?
+  let plans := [(false, min depth 2), (true, depth)]
+  let mut clean := 0
   for (label, s) in (starts.zip (List.range starts.length)).filterMap
       (fun ((l, s), i) => if only.all (· == i) then some (l, s) else none) do
     for (light, n) in plans do
@@ -256,7 +267,18 @@ def main (args : List String) : IO UInt32 := do
       IO.println s!"bounded check depth {n} with {ops} start {label}: runs {t.runs} bad {t.bad} unreported {t.unreported} invalid {t.invalid} unbounded {t.unbounded}"
       if let some x := t.example_ then IO.println s!"  first: {x}"
       (← IO.getStdout).flush
-      if t.bad + t.unreported + t.invalid + t.unbounded > 0 then failed := true
+      if isClean t then clean := clean + 1 else failed := true
+  if only.isNone && clean != expectedCleanLines then
+    IO.println s!"clean bounded-check lines {clean}, expected {expectedCleanLines}"
+    failed := true
+  let (fails, ex) := ownChecks record
+  IO.println s!"own operation checks on {smallDisks.length} disks fails {fails}"
+  if let some x := ex then IO.println s!"  first: {x}"
+  if smallDisks.length != expectedDisks then
+    IO.println s!"small disks {smallDisks.length}, expected {expectedDisks}"
+    failed := true
+  if shallow then
+    return if failed || fails > 0 then 1 else 0
   let wrongSettlers : List (String × Settler × Recorder ×
       (Settler → Recorder → WatchState × World → Moment → WatchState × World)) :=
     [("current", current, record, stepWith), ("no root rescan", noRootRescan, record, stepWith),
@@ -269,9 +291,6 @@ def main (args : List String) : IO UInt32 := do
     IO.println s!"wrong run model {label} caught {caught}"
     (← IO.getStdout).flush
     if !caught then missed := missed + 1
-  let (fails, ex) := ownChecks record
-  IO.println s!"own operation checks on {smallDisks.length} disks fails {fails}"
-  if let some x := ex then IO.println s!"  first: {x}"
   let wrongRecorders : List (String × Recorder) :=
     [("disk metadata", diskMetadata), ("old status", oldStatus), ("one link only", oneLinkOnly),
      ("every status from disk", everyStatusFromDisk), ("last write wins", lastWriteWins),

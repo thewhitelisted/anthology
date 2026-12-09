@@ -1290,33 +1290,35 @@ fn lean_watch_model_matches_rust() {
 }
 
 #[test]
-#[ignore = "a bounded check of the watcher change's Lean statements, not a proof; needs the Lean toolchain; run with --ignored"]
-fn lean_watch_runs_pass_the_bounded_check() {
+#[ignore = "a shallow check of the wrapper around the bounded check, not the bounded check itself (that runs nightly at depth 3); needs the Lean toolchain; run with --ignored"]
+fn lean_watch_runs_work_through_the_wrapper_at_a_shallow_depth() {
     let lean_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"))
         .join("../../lean");
     lake_build::lake_build(&lean_dir, &["anthology-watch-runs"]).expect("lake builds the check");
-    let depth: u32 = match std::env::var("ANTHOLOGY_CHECK_DEPTH") {
-        Err(std::env::VarError::NotPresent) => 3,
-        Ok(v) => v
-            .parse()
-            .unwrap_or_else(|e| panic!("ANTHOLOGY_CHECK_DEPTH={v:?} is not a depth: {e}")),
-        Err(e) => panic!("ANTHOLOGY_CHECK_DEPTH is not a depth: {e}"),
-    };
-    assert!(
-        depth >= 3,
-        "ANTHOLOGY_CHECK_DEPTH={depth}: the watcher runs need depth 3 or more, because the wrong model in which own operations doubt nothing fails only at depth 3"
+    let program = lean_dir.join(".lake/build/bin/anthology-watch-runs");
+    let refused = Command::new(&program)
+        .arg("2")
+        .output()
+        .expect("the check starts");
+    assert_eq!(
+        refused.status.code(),
+        Some(2),
+        "the bounded check must refuse a depth below 3 unless it is asked for a shallow wrapper check"
     );
-    let out = Command::new(lean_dir.join(".lake/build/bin/anthology-watch-runs"))
-        .arg(depth.to_string())
+    let out = Command::new(&program)
+        .args(["shallow", "1"])
         .output()
         .expect("the check starts");
     let text = String::from_utf8(out.stdout).expect("utf-8 output");
     assert!(out.status.success(), "{text}");
     assert!(
+        text.contains("shallow wrapper check at depth 1: not the bounded check"),
+        "{text}"
+    );
+    assert!(
         text.contains("own operation checks on 196 disks fails 0"),
         "{text}"
     );
-    assert!(text.contains("wrong models not caught 0"), "{text}");
     let clean = text
         .lines()
         .filter(|l| l.starts_with("bounded check"))

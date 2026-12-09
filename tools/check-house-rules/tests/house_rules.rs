@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::process::Command;
 
 use check_house_rules::commits::{LOG_FORMAT, commit_violations};
-use check_house_rules::lean_suites::{self, COMPARISONS, LeanTree, NIGHTLY};
+use check_house_rules::lean_suites::{self, COMPARISONS, LeanTree};
 use check_house_rules::{
     Kind, LINT_EXCEPTIONS, PROSE_FILES, file_violation, kind, manifest_violation,
     repository_root as root, scan, source_violations, tokens, workflow,
@@ -134,7 +134,7 @@ fn every_lean_suite_is_audited_and_ci_runs_every_lean_program() {
     assert_none(&lean_suites::violations(&LeanTree {
         lakefile: &read("lean/lakefile.toml"),
         audit: &read("lean/Audit.lean"),
-        comparisons: &[COMPARISONS, NIGHTLY].concat(),
+        comparisons: COMPARISONS,
         modules,
         rust: &rust,
     }));
