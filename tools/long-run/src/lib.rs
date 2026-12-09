@@ -1,4 +1,6 @@
 use std::fmt::Write;
+use std::iter::Peekable;
+use std::str::Chars;
 
 pub const RECORDED_PREFIXES: &[&str] = &["ANTHOLOGY_", "PROPTEST_", "CARGO_PROFILE_"];
 
@@ -157,33 +159,82 @@ pub fn report(
 
 pub fn without_colour(text: &str) -> String {
     let mut plain = String::with_capacity(text.len());
-    let mut chars = text.chars();
+    let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
-        if c != '\u{1b}' {
-            plain.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('[') => {
-                for c in chars.by_ref() {
-                    if ('@'..='~').contains(&c) {
-                        break;
-                    }
+        match c {
+            '\u{1b}' => match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    skip_control_sequence(&mut chars);
                 }
-            }
-            Some(']') => {
-                let mut escaped = false;
-                for c in chars.by_ref() {
-                    if c == '\u{7}' || (escaped && c == '\\') {
-                        break;
-                    }
-                    escaped = c == '\u{1b}';
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    chars.next();
+                    skip_control_string(&mut chars);
                 }
-            }
-            _ => {}
+                Some(' '..='/') => skip_escape_with_intermediates(&mut chars),
+                Some('0'..='~') => {
+                    chars.next();
+                }
+                _ => {}
+            },
+            '\u{9b}' => skip_control_sequence(&mut chars),
+            '\u{90}' | '\u{98}' | '\u{9d}' | '\u{9e}' | '\u{9f}' => skip_control_string(&mut chars),
+            _ => plain.push(c),
         }
     }
     plain
+}
+
+fn skip_control_sequence(chars: &mut Peekable<Chars>) {
+    while let Some(&c) = chars.peek() {
+        match c {
+            ' '..='?' => {
+                chars.next();
+            }
+            '@'..='~' => {
+                chars.next();
+                return;
+            }
+            _ => return,
+        }
+    }
+}
+
+fn skip_control_string(chars: &mut Peekable<Chars>) {
+    while let Some(&c) = chars.peek() {
+        match c {
+            '\n' => return,
+            '\u{7}' | '\u{9c}' => {
+                chars.next();
+                return;
+            }
+            '\u{1b}' => {
+                chars.next();
+                if chars.peek() == Some(&'\\') {
+                    chars.next();
+                }
+                return;
+            }
+            _ => {
+                chars.next();
+            }
+        }
+    }
+}
+
+fn skip_escape_with_intermediates(chars: &mut Peekable<Chars>) {
+    while let Some(&c) = chars.peek() {
+        match c {
+            ' '..='/' => {
+                chars.next();
+            }
+            '0'..='~' => {
+                chars.next();
+                return;
+            }
+            _ => return,
+        }
+    }
 }
 
 pub fn cargo_errors(output: &str) -> Vec<&str> {
@@ -423,6 +474,65 @@ mod tests {
             "a link b"
         );
         assert_eq!(without_colour("plain\ttext\n"), "plain\ttext\n");
+    }
+
+    #[test]
+    fn every_kind_of_escape_is_taken_out_and_no_text_with_it() {
+        let cases = [
+            ("CSI colour", "a\u{1b}[1;31mb\u{1b}[0mc", "abc"),
+            ("CSI 256 colours", "a\u{1b}[38;5;9mb", "ab"),
+            ("CSI private parameter", "a\u{1b}[?25lb", "ab"),
+            ("CSI with an intermediate byte", "a\u{1b}[2 qb", "ab"),
+            ("CSI without parameters", "a\u{1b}[mb", "ab"),
+            ("single-byte CSI", "a\u{9b}31mb\u{9b}0mc", "abc"),
+            ("OSC ended by BEL", "a\u{1b}]0;title\u{7}b", "ab"),
+            ("OSC ended by ST", "a\u{1b}]8;;https://x\u{1b}\\b", "ab"),
+            ("OSC ended by C1 ST", "a\u{1b}]0;t\u{9c}b", "ab"),
+            ("DCS ended by ST", "a\u{1b}Pq#0\u{1b}\\b", "ab"),
+            ("ESC ( B, libtest's reset", "a\u{1b}(Bb", "ab"),
+            ("ESC with two intermediates", "a\u{1b}$(Cb", "ab"),
+            ("two-byte ESC 7", "a\u{1b}7b", "ab"),
+            ("two-byte ESC c", "a\u{1b}cb", "ab"),
+            ("ESC then a newline", "a\u{1b}\nb", "a\nb"),
+            ("CSI cut by a newline", "a\u{1b}[\nb", "a\nb"),
+            ("CSI parameters cut by a newline", "a\u{1b}[12;\nb", "a\nb"),
+            ("single-byte CSI cut by a newline", "a\u{9b}\nb", "a\nb"),
+            ("OSC cut by a newline", "a\u{1b}]0;title\nb\nc", "a\nb\nc"),
+            ("ESC ( cut by a newline", "a\u{1b}(\nb", "a\nb"),
+            ("ESC at the end", "a\u{1b}", "a"),
+            ("CSI at the end", "a\u{1b}[12", "a"),
+            ("OSC at the end", "a\u{1b}]0;t", "a"),
+            ("no escape", "plain\ttext\n", "plain\ttext\n"),
+        ];
+        for (name, coloured, plain) in cases {
+            assert_eq!(without_colour(coloured), plain, "{name}");
+        }
+    }
+
+    #[test]
+    fn libtests_coloured_failed_line_is_read() {
+        let output = "test a::one ... \u{1b}[31mFAILED\u{1b}(B\u{1b}[m\n\
+                      test a::two ... \u{1b}[32mok\u{1b}(B\u{1b}[m\n";
+        assert_eq!(failed_tests(&without_colour(output)), ["a::one"]);
+        let plan = Plan {
+            name: "parse".to_owned(),
+            expected: Vec::new(),
+            cargo: words("test -p anthology-parse -- --include-ignored"),
+        };
+        let header = header("parse", "abc", "rustc 1.0.0", &env(), &plan.cargo);
+        let text = report(
+            &header,
+            &env(),
+            &plan,
+            &Outcome {
+                succeeded: false,
+                status: "exit status: 101".to_owned(),
+                output,
+            },
+        )
+        .expect("a report");
+        assert!(text.contains("\nfailed: a::one\nreproduce: "), "{text}");
+        assert!(!text.contains("no failing test is named"), "{text}");
     }
 
     #[test]
