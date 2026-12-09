@@ -878,6 +878,46 @@ fn every_call_that_returns_a_value_that_makes_no_sense_reports_damage() {
     }
 }
 
+#[test]
+fn a_search_that_finds_a_note_without_a_body_reports_damage() {
+    let file = changed_by("UPDATE fts_notes_content SET c2 = NULL WHERE id = 1;");
+    let (db, state) = VaultDb::open(&file.path).expect("open");
+    assert_eq!(state, OpenState::Ready);
+    let error = db.search_fts("payload", 20).expect_err("no body");
+    assert!(error.is_damage(), "{error:?}");
+    let others = db.search_fts("word2", 20).expect("a note with its body");
+    assert_eq!(others.len(), 1);
+}
+
+#[test]
+fn a_note_whose_old_folded_path_is_unreadable_reports_damage_and_keeps_its_links() {
+    let id = 1 + 3;
+    let links = |db: &VaultDb| {
+        let out = db.outbound_links(id).expect("outbound links");
+        let into: Vec<Option<i64>> = db
+            .connection()
+            .prepare("SELECT target_file_id FROM links WHERE target_folded = ?1")
+            .and_then(|mut stmt| stmt.query_map([folded(3)], |row| row.get(0))?.collect())
+            .expect("links into the note");
+        (out, into)
+    };
+    for value in ["X'ff'", "CAST(X'ff' AS TEXT)"] {
+        let file = changed_by(&format!(
+            "UPDATE files SET folded_path = {value} WHERE id = {id};"
+        ));
+        let (mut db, state) = VaultDb::open(&file.path).expect("open");
+        assert_eq!(state, OpenState::Ready);
+        let before = links(&db);
+        assert_eq!(before.0.len(), 3);
+        assert_eq!(before.1, [Some(id); 3]);
+        let mut later = note(3, 1);
+        later.links.clear();
+        let error = db.upsert_file(&later).expect_err(value);
+        assert!(error.is_damage(), "{value}: {error:?}");
+        assert_eq!(links(&db), before, "{value}");
+    }
+}
+
 const OUTSIDE: [i32; 9] = [
     SQLITE_PERM,
     SQLITE_BUSY,

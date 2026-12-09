@@ -4,6 +4,9 @@ use proptest::prelude::*;
 use strata_vault::dates::{Interval, RepeatRule, Unit, parse_date, parse_interval};
 use strata_vault::repeat::{AdvanceError, TaskDates, advance};
 
+#[path = "../../../tests/support/fixed_seed.rs"]
+mod fixed_seed;
+
 const INPUT_SPACE: &[(&str, &str)] = &[
     ("today == sched takes exactly one step", "table"),
     (
@@ -64,6 +67,10 @@ const INPUT_SPACE: &[(&str, &str)] = &[
     (
         "sched, due or today before 0000-01-01",
         "inputs_before_year_zero_are_rejected",
+    ),
+    (
+        "random sched, due and today within three years of 0000, 2026 and 9997",
+        "days_before_year_zero_are_refused_and_all_others_match_reference",
     ),
 ];
 
@@ -737,5 +744,45 @@ proptest! {
         if let Ok(out) = out {
             check_invariant(dates, out, today)?;
         }
+    }
+}
+
+fn days_around_one_year() -> impl Strategy<Value = (TaskDates, Date)> {
+    prop_oneof![Just(0i16), Just(2026), Just(9997)].prop_flat_map(|centre| {
+        let day = (
+            -3i16..=3,
+            1i8..=12,
+            prop_oneof![1i8..=3, 27i8..=31, 1i8..=31],
+        )
+            .prop_map(move |(years, month, day)| {
+                let first = Date::new((centre + years).min(9999), month, 1).expect("valid month");
+                Date::new(first.year(), month, day.min(first.days_in_month())).expect("clamped day")
+            })
+            .boxed();
+        (
+            proptest::option::of(day.clone()),
+            proptest::option::of(day.clone()),
+            day,
+        )
+            .prop_map(|(sched, due, today)| (TaskDates { sched, due }, today))
+    })
+}
+
+proptest! {
+    #![proptest_config(fixed_seed::cases(1000))]
+
+    #[test]
+    fn days_before_year_zero_are_refused_and_all_others_match_reference(
+        (dates, today) in days_around_one_year(),
+        every in any::<bool>(),
+        iv in interval(),
+    ) {
+        let rule = if every { RepeatRule::Every(iv) } else { RepeatRule::After(iv) };
+        let before_year_zero = [Some(today), dates.sched, dates.due]
+            .into_iter()
+            .flatten()
+            .any(|day| day.year() < 0);
+        let expected = if before_year_zero { None } else { reference(dates, rule, today) };
+        prop_assert_eq!(advance(dates, rule, today), expected.ok_or(AdvanceError::OutOfRange));
     }
 }

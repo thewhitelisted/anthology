@@ -3,6 +3,9 @@ use proptest::prelude::*;
 use strata_vault::dates::{DateError, IntervalError, format_date, parse_date};
 use strata_vault::nldate::{NlError, NlOutcome, parse_nl_date};
 
+#[path = "../../../tests/support/fixed_seed.rs"]
+mod fixed_seed;
+
 const INPUT_SPACE: &[(&str, &str)] = &[
     ("today, tomorrow, tomorrow across a year end", "fixed_words"),
     (
@@ -42,6 +45,14 @@ const INPUT_SPACE: &[(&str, &str)] = &[
         "out_of_range",
     ),
     ("random unicode input never panics", "never_panics"),
+    (
+        "random month names, days, paddings and letter cases against a day-by-day search",
+        "a_month_and_day_name_the_next_such_day_however_they_are_spelled",
+    ),
+    (
+        "random inputs of each form with today and sched on both sides of 0000-01-01",
+        "days_before_year_zero_are_refused_and_all_others_give_a_day_a_note_can_hold",
+    ),
 ];
 
 #[test]
@@ -418,6 +429,90 @@ proptest! {
             prop_assert_eq!(parse_date(&format_date(date)), Ok(date));
         } else {
             prop_assert!(false, "{} did not give a date", input);
+        }
+    }
+}
+
+const MONTH_NAMES: &[(i8, i8, &[&str])] = &[
+    (1, 31, &["jan", "january"]),
+    (2, 29, &["feb", "february"]),
+    (3, 31, &["mar", "march"]),
+    (4, 30, &["apr", "april"]),
+    (5, 31, &["may"]),
+    (6, 30, &["jun", "june"]),
+    (7, 31, &["jul", "july"]),
+    (8, 31, &["aug", "august"]),
+    (9, 30, &["sep", "sept", "september"]),
+    (10, 31, &["oct", "october"]),
+    (11, 30, &["nov", "november"]),
+    (12, 31, &["dec", "december"]),
+];
+
+fn spelled_month() -> impl Strategy<Value = (i8, i8, String)> {
+    (
+        prop::sample::select(MONTH_NAMES),
+        any::<prop::sample::Index>(),
+        0..3,
+    )
+        .prop_map(|((month, longest, names), pick, case)| {
+            let name = names[pick.index(names.len())];
+            let name = match case {
+                0 => name.to_owned(),
+                1 => name.to_ascii_uppercase(),
+                _ => name[..1].to_ascii_uppercase() + &name[1..],
+            };
+            (month, longest, name)
+        })
+}
+
+fn day_around(year: i16) -> impl Strategy<Value = Date> {
+    (-4i16..=4, 1i8..=12, 1i8..=28).prop_map(move |(years, month, day)| {
+        Date::new(year + years, month, day).expect("a real day")
+    })
+}
+
+proptest! {
+    #![proptest_config(fixed_seed::cases(500))]
+
+    #[test]
+    fn a_month_and_day_name_the_next_such_day_however_they_are_spelled(
+        (month, longest, name) in spelled_month(),
+        day in prop_oneof![1i8..=9, 1i8..=31],
+        padded in any::<bool>(),
+        today in day_around(2026),
+    ) {
+        let input = if padded { format!("{name} {day:02}") } else { format!("{name} {day}") };
+        let expected = if day > longest {
+            Err(NlError::NoSuchDate { month, day })
+        } else {
+            Ok(NlOutcome::Date(
+                today
+                    .series(jiff::Span::new().days(1))
+                    .find(|date| (date.month(), date.day()) == (month, day))
+                    .expect("every such day comes round within eight years"),
+            ))
+        };
+        prop_assert_eq!(parse_nl_date(&input, today, None), expected, "{}", input);
+    }
+
+    #[test]
+    fn days_before_year_zero_are_refused_and_all_others_give_a_day_a_note_can_hold(
+        input in prop_oneof![
+            "(today|tomorrow|2026-12-03)", "(next |every |)(mon|thu|sunday)", "(every |after |\\+)[1-9][dwmy]",
+            "(jan|jun|dec) (01|9|28)",
+        ],
+        today in prop_oneof![day_around(0), day_around(2026)],
+        sched in prop::option::of(prop_oneof![day_around(0), day_around(2026)]),
+    ) {
+        let outcome = parse_nl_date(&input, today, sched);
+        if today.year() < 0 || sched.is_some_and(|sched| sched.year() < 0) {
+            prop_assert_eq!(outcome, Err(NlError::OutOfRange), "{}", input);
+        } else {
+            let day = match outcome.expect("a well formed input and days far from year 9999") {
+                NlOutcome::Date(date) => Some(date),
+                NlOutcome::Repeat { sched, .. } => sched,
+            };
+            prop_assert!(day.is_none_or(|day| parse_date(&format_date(day)) == Ok(day)), "{}", input);
         }
     }
 }
