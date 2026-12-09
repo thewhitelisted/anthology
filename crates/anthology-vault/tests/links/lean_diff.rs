@@ -183,9 +183,11 @@ fn size_to_compare() -> Size {
 fn case_count(var: Result<String, VarError>, unset: usize) -> usize {
     match var {
         Err(VarError::NotPresent) => unset,
-        Ok(v) => v
-            .parse()
-            .unwrap_or_else(|e| panic!("ANTHOLOGY_LINKS_CASES={v:?} is not a case count: {e}")),
+        Ok(v) => test_knobs::some_cases(
+            "ANTHOLOGY_LINKS_CASES",
+            v.parse()
+                .unwrap_or_else(|e| panic!("ANTHOLOGY_LINKS_CASES={v:?} is not a case count: {e}")),
+        ),
         Err(e) => panic!("ANTHOLOGY_LINKS_CASES is not a case count: {e}"),
     }
 }
@@ -200,6 +202,12 @@ fn the_case_count_is_anthology_links_cases_or_20000_when_unset() {
 #[should_panic(expected = "ANTHOLOGY_LINKS_CASES=\"300k\" is not a case count")]
 fn a_mistyped_case_count_fails_loudly() {
     case_count(Ok("300k".to_owned()), 20_000);
+}
+
+#[test]
+#[should_panic(expected = "ANTHOLOGY_LINKS_CASES=0 would run no cases; it is 1 or more")]
+fn a_case_count_of_zero_fails_loudly() {
+    case_count(Ok("0".to_owned()), 20_000);
 }
 
 #[test]

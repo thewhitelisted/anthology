@@ -25,8 +25,7 @@ const DEADLINE: Duration = Duration::from_secs(20);
 const SF_DATALESS: u32 = 0x4000_0000;
 
 fn scratch() -> tempfile::TempDir {
-    let base =
-        std::env::var_os("ANTHOLOGY_TEST_TMP").map_or_else(std::env::temp_dir, PathBuf::from);
+    let base = test_knobs::os("ANTHOLOGY_TEST_TMP").map_or_else(std::env::temp_dir, PathBuf::from);
     fs::create_dir_all(&base).expect("scratch base");
     tempfile::Builder::new()
         .prefix("anthology-watch-")

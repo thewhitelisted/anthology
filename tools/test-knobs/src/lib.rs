@@ -105,9 +105,48 @@ pub fn scaled(default: usize) -> usize {
     scaled_by(default, scale_from(read(SCALE)))
 }
 
-pub fn count(name: &str, default: usize) -> usize {
+fn known(name: &str) {
     assert!(KNOBS.contains(&name), "{name} is not in KNOBS");
-    read(name).unwrap_or_else(|| scaled(default))
+}
+
+pub fn some_cases(name: &str, cases: usize) -> usize {
+    if cases == 0 {
+        panic!("{name}=0 would run no cases; it is 1 or more");
+    }
+    cases
+}
+
+pub fn count(name: &str, default: usize) -> usize {
+    known(name);
+    match read(name) {
+        Some(cases) => some_cases(name, cases),
+        None => scaled(default),
+    }
+}
+
+pub fn value<T>(name: &str) -> Option<T>
+where
+    T: FromStr,
+    T::Err: Display,
+{
+    known(name);
+    read(name)
+}
+
+pub fn text(name: &str) -> Option<String> {
+    known(name);
+    check();
+    match env::var(name) {
+        Ok(text) => Some(text),
+        Err(VarError::NotPresent) => None,
+        Err(error) => panic!("{name} is not text: {error}"),
+    }
+}
+
+pub fn os(name: &str) -> Option<OsString> {
+    known(name);
+    check();
+    env::var_os(name)
 }
 
 pub fn mixed(default: u64, seed: Option<u64>) -> u64 {
@@ -158,9 +197,13 @@ pub fn config_with(base: Config, knobs: Knobs, cases: Cases, replay_failures: bo
         (None, None) => RngSeed::Fixed(FIXED_SEED),
     };
     let cases = match (cases, knobs.proptest_cases, knobs.scale) {
+        (Cases::Exactly(0), _, _) => panic!("a proptest of exactly 0 cases runs nothing"),
         (Cases::Exactly(cases), _, _) => cases,
         (Cases::Scaled(_), Some(_), Some(_)) => {
             panic!("{PROPTEST_CASES} and {SCALE} are both set: set one")
+        }
+        (Cases::Scaled(_), Some(0), None) => {
+            panic!("{PROPTEST_CASES}=0 would run no cases; it is 1 or more")
         }
         (Cases::Scaled(_), Some(cases), None) => cases,
         (Cases::Scaled(in_ci), None, scale) => {
@@ -345,6 +388,28 @@ mod tests {
             built(alike, Cases::Scaled(1), false).rng_seed,
             RngSeed::Fixed(99)
         );
+    }
+
+    #[test]
+    fn a_count_of_zero_fails_loudly() {
+        assert_eq!(some_cases("ANTHOLOGY_WATCH_CASES", 1), 1);
+        let zero = std::panic::catch_unwind(|| some_cases("ANTHOLOGY_WATCH_CASES", 0));
+        let payload = zero.expect_err("0 cases fail");
+        assert_eq!(
+            payload.downcast_ref::<String>().map(String::as_str),
+            Some("ANTHOLOGY_WATCH_CASES=0 would run no cases; it is 1 or more")
+        );
+        let none = Knobs {
+            proptest_cases: Some(0),
+            ..Knobs::default()
+        };
+        for (knobs, cases) in [
+            (none, Cases::Scaled(5)),
+            (Knobs::default(), Cases::Exactly(0)),
+        ] {
+            let failed = std::panic::catch_unwind(|| built(knobs, cases, false));
+            assert!(failed.is_err(), "{knobs:?} {cases:?}");
+        }
     }
 
     #[test]

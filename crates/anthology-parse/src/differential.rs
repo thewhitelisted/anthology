@@ -789,9 +789,11 @@ const WHOLE_TEXT_SKIPS: &[&str] = &[
 fn case_count(var: Result<String, std::env::VarError>, unset: u32) -> u32 {
     match var {
         Err(std::env::VarError::NotPresent) => unset,
-        Ok(v) => v
-            .parse()
-            .unwrap_or_else(|e| panic!("ANTHOLOGY_CASES={v:?} is not a case count: {e}")),
+        Ok(v) => match v.parse() {
+            Ok(0) => panic!("ANTHOLOGY_CASES=0 would run no cases; it is 1 or more"),
+            Ok(cases) => cases,
+            Err(e) => panic!("ANTHOLOGY_CASES={v:?} is not a case count: {e}"),
+        },
         Err(e) => panic!("ANTHOLOGY_CASES is not a case count: {e}"),
     }
 }
@@ -894,12 +896,9 @@ impl Rng {
 
 #[test]
 fn survey() {
-    let Ok(count) = std::env::var("ANTHOLOGY_SURVEY") else {
+    let Some(count) = test_knobs::value::<usize>("ANTHOLOGY_SURVEY") else {
         return;
     };
-    let count: usize = count
-        .parse()
-        .unwrap_or_else(|e| panic!("ANTHOLOGY_SURVEY={count:?} is not a case count: {e}"));
     let mut rng = Rng(0x2545_f491_4f6c_dd1d);
     let mut found: Vec<String> = Vec::new();
     for _ in 0..count {
@@ -931,7 +930,7 @@ fn survey() {
 
 #[test]
 fn explore() {
-    if let Ok(text) = std::env::var("ANTHOLOGY_EXPLORE") {
+    if let Some(text) = test_knobs::text("ANTHOLOGY_EXPLORE") {
         let text = text.replace("\\n", "\n").replace("\\t", "\t");
         let ours = strip(&parse(&text).blocks());
         println!("ours:\n{}", show(&text, &ours));
@@ -1518,6 +1517,12 @@ fn the_case_count_is_anthology_cases_or_4000_when_unset() {
 #[should_panic(expected = "ANTHOLOGY_CASES=\"1.6e8\" is not a case count")]
 fn a_case_count_in_float_notation_fails_loudly() {
     case_count(Ok("1.6e8".to_owned()), 4000);
+}
+
+#[test]
+#[should_panic(expected = "ANTHOLOGY_CASES=0 would run no cases; it is 1 or more")]
+fn a_case_count_of_zero_fails_loudly() {
+    case_count(Ok("0".to_owned()), 4000);
 }
 
 #[test]
