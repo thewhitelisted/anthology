@@ -90,6 +90,7 @@ jobs:
         run: lake build
 
       - name: Every test of the parser and the text buffer, the ignored ones too
+        id: parse
         run: >-
           cargo run --locked --release -p long-run --
           parse-and-text --
@@ -101,7 +102,7 @@ jobs:
           --skip dense_shapes_parse_and_reparse_within_bounds
 
       - name: Save the failing seeds
-        if: failure() || cancelled()
+        if: always() && (steps.parse.outcome == 'failure' || steps.parse.outcome == 'cancelled')
         uses: actions/upload-artifact@v4
         with:
           name: long-run-linux-${{ github.run_id }}-${{ github.run_attempt }}
@@ -161,6 +162,7 @@ jobs:
         run: lake build
 
       - name: The links comparison at its full size
+        id: links
         env:
           ANTHOLOGY_LINKS_SIZE: large
         run: >-
@@ -170,7 +172,8 @@ jobs:
           -- --ignored --exact lean_diff::lean_links_model_matches_rust --show-output
 
       - name: Every other test of the vault and the vault generator, the ignored ones too
-        if: ${{ !cancelled() }}
+        id: vault
+        if: ${{ !cancelled() && (steps.links.outcome == 'success' || steps.links.outcome == 'failure') }}
         run: >-
           cargo run --locked --release -p long-run --
           vault --
@@ -184,7 +187,9 @@ jobs:
           --skip agenda_index_timing_on_full_vault
 
       - name: Save the failing seeds
-        if: failure() || cancelled()
+        if: >-
+          always() && (steps.links.outcome == 'failure' || steps.links.outcome == 'cancelled'
+          || steps.vault.outcome == 'failure' || steps.vault.outcome == 'cancelled')
         uses: actions/upload-artifact@v4
         with:
           name: long-run-macos-${{ github.run_id }}-${{ github.run_attempt }}
