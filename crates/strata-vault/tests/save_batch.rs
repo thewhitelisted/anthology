@@ -7,9 +7,11 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::slice;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustix::fs::{CWD, CloneFlags, fclonefileat};
 use strata_vault::disk_guard::{
     DiskHash, NonRegularKind, RestoreError, SaveError, SaveOutcome, SaveStrategy,
     is_temp_file_name, save_guarded, save_guarded_with,
@@ -55,16 +57,33 @@ enum Old {
     Shorter,
     SameLength,
     Longer,
+    MuchLonger,
 }
 
-const OLD_TEXTS: [Old; 4] = [Old::Empty, Old::Shorter, Old::SameLength, Old::Longer];
+const OLD_TEXTS: [Old; 5] = [
+    Old::Empty,
+    Old::Shorter,
+    Old::SameLength,
+    Old::Longer,
+    Old::MuchLonger,
+];
 const _: () = assert!(ERRORS.len() >= OLD_TEXTS.len());
-const OLD_TEXTS_AND_BATCH_SIZES: [(Old, usize); 4] = [
+const OLD_TEXTS_AND_BATCH_SIZES: [(Old, usize); 5] = [
     (Old::Empty, 1),
     (Old::Shorter, 2),
     (Old::SameLength, 1),
     (Old::Longer, 2),
+    (Old::MuchLonger, 1),
 ];
+
+fn lines_after(text: &str, len: usize) -> String {
+    let mut text = text.to_owned();
+    while text.len() < len {
+        text += &format!("\nline at {}", text.len());
+    }
+    text.truncate(len);
+    text
+}
 
 fn old_text(old: Old, number: usize, new: &str) -> String {
     let text = format!("old text of {number}");
@@ -74,6 +93,7 @@ fn old_text(old: Old, number: usize, new: &str) -> String {
         Old::Shorter => (text, Ordering::Less),
         Old::SameLength => (padded(new.len()), Ordering::Equal),
         Old::Longer => (padded(new.len() + 6), Ordering::Greater),
+        Old::MuchLonger => (lines_after(&text, 20_000), Ordering::Greater),
     };
     assert_eq!(text.len().cmp(&new.len()), expected);
     text
@@ -730,7 +750,9 @@ fn check_another_app_around_a_failing_call(old: Old) {
     let while_writing = ["(FullFlush, Write)", "(Write, Write)"];
     let known_gap = match old {
         Old::Empty => while_emptying.to_vec(),
-        Old::Shorter | Old::SameLength | Old::Longer => [while_emptying, while_writing].concat(),
+        Old::Shorter | Old::SameLength | Old::Longer | Old::MuchLonger => {
+            [while_emptying, while_writing].concat()
+        }
     };
     let known_gap = known_gap.into_iter().map(str::to_owned).collect();
     assert_eq!(lost_while_restoring, known_gap, "{old:?}");
@@ -748,6 +770,7 @@ struct TwoSteps {
     note: Note,
     placed: Placed,
     calls: Vec<Call>,
+    at_the_second_check: Option<String>,
     text: String,
 }
 
@@ -782,8 +805,13 @@ fn save_in_two_steps(
         Fault::Flush => Some(Call::FullFlush),
     };
     let failed = Cell::new(false);
+    let (mut emptied_by_us, mut at_the_second_check) = (0, None);
     let disk = ScriptedDisk::new(|number, call| {
         step(number);
+        emptied_by_us += usize::from(*call == Call::Empty);
+        if emptied_by_us == 2 && *call == Call::Read {
+            at_the_second_check = Some(fs::read_to_string(path).expect("note"));
+        }
         if Some(call) == faulty_call.as_ref() && !failed.replace(true) {
             return Err(io::Error::from_raw_os_error(libc::ENOSPC));
         }
@@ -793,7 +821,7 @@ fn save_in_two_steps(
         disk.written_by_a_failing_write.set(|_| 0);
     }
     let placed = one_batch(&disk, &notes).remove(0);
-    let calls = disk.calls.take();
+    let calls = disk.into_calls();
     (calls.len()..=writes).for_each(step);
     let text = fs::read_to_string(path).expect("note");
     if kind == Kind::Linked {
@@ -804,6 +832,7 @@ fn save_in_two_steps(
         note: notes[0].clone(),
         placed,
         calls,
+        at_the_second_check,
         text,
     }
 }
@@ -909,7 +938,7 @@ fn another_app_that_saves_in_two_steps_is_damaged_unnoticed_only_in_the_known_ga
     for old in OLD_TEXTS {
         let known_gaps = match old {
             Old::Empty => KNOWN_GAPS_OF_AN_EMPTY_NOTE,
-            Old::Shorter | Old::SameLength | Old::Longer => KNOWN_GAPS,
+            Old::Shorter | Old::SameLength | Old::Longer | Old::MuchLonger => KNOWN_GAPS,
         };
         check_two_steps(old, known_gaps);
     }
@@ -929,6 +958,7 @@ fn check_two_steps(old: Old, known_gaps: [KnownGap; 5]) {
                         note,
                         placed,
                         calls,
+                        at_the_second_check,
                         text,
                     } = save_in_two_steps(kind, old, fault, empties, writes, theirs);
                     if writes > calls.len() && writes > empties {
@@ -949,10 +979,12 @@ fn check_two_steps(old: Old, known_gaps: [KnownGap; 5]) {
                             assert_eq!(failure.source.raw_os_error(), Some(libc::ENOSPC));
                             let changed = matches!(failure.reason, RestoreError::ChangedMeanwhile);
                             assert!(changed, "{case}");
+                            assert_ne!(at_the_second_check.as_ref(), Some(&note.old), "{case}");
                             continue;
                         }
                         Err(SaveError::Io { source, .. }) => {
                             assert_eq!(source.raw_os_error(), Some(libc::ENOSPC), "{case}");
+                            assert_eq!(at_the_second_check.as_ref(), Some(&note.old), "{case}");
                             let rest = note.old.get(theirs.len()..).unwrap_or_default();
                             let over_the_old_text = format!("{theirs}{rest}");
                             let expected = [theirs, &note.old, &over_the_old_text];
@@ -1630,12 +1662,15 @@ fn on_a_full_disk_every_note_keeps_its_text_and_no_temporary_file_is_left() {
     assert_eq!(leftovers(&image.mount), BTreeSet::new());
 }
 
+fn sync(path: &Path) {
+    let file = File::open(path).expect("file");
+    file.sync_all().expect("sync");
+}
+
 fn fill_up_to_a_little_room(dir: &Path) {
     let spare = dir.join("spare");
     fs::write(&spare, vec![7; 1 << 20]).expect("spare");
-    let written = File::open(&spare).expect("spare");
-    written.sync_all().expect("sync");
-    drop(written);
+    sync(&spare);
     fill(dir);
     delete_and_wait_until_no_spawned_process_keeps_its_space(&spare);
 }
@@ -1661,6 +1696,55 @@ fn the_old_text_is_put_back_when_the_disk_fills_up_during_a_write_in_place() {
     let calls = disk.into_calls();
     assert_eq!(positions(&calls, |call| *call == Call::Write).len(), 2);
     assert_eq!(fs::read_to_string(&note.path).expect("note"), note.old);
+}
+
+fn summary(placed: &Placed) -> String {
+    format!("{:?}", placed.as_ref().map_err(SaveError::to_string))
+}
+
+fn note_of_several_megabytes(dir: &Path) -> Note {
+    let mut note = seed(dir, &[Kind::Linked]).remove(0);
+    note.old = lines_after(&note.old, 6 << 20);
+    note.new = lines_after(&note.new, 14 << 20);
+    fs::write(&note.path, &note.old).expect("a large note");
+    sync(&note.path);
+    note
+}
+
+#[test]
+fn several_megabytes_of_old_text_are_put_back_when_the_disk_fills_up_during_a_write_in_place() {
+    let base = scratch();
+    let image = Image::attach(base.path(), "APFS", "mnt");
+    let note = note_of_several_megabytes(&image.mount);
+    fill_up_to_a_little_room(&image.mount);
+    let results = one_batch(&HostDisk, slice::from_ref(&note));
+    assert!(is_full(&results[0]), "{}", summary(&results[0]));
+    for link in [&note.path, &other_link(&note.path)] {
+        assert!(fs::read(link).expect("note") == note.old.as_bytes());
+    }
+}
+
+#[test]
+fn the_error_carries_several_megabytes_of_old_text_if_an_apfs_copy_keeps_their_space() {
+    let base = scratch();
+    let image = Image::attach(base.path(), "APFS", "mnt");
+    let note = note_of_several_megabytes(&image.mount);
+    let copy = note.path.with_extension("copy");
+    let original = File::open(&note.path).expect("note");
+    fclonefileat(&original, CWD, &copy, CloneFlags::empty()).expect("an APFS copy");
+    drop(original);
+    sync(&copy);
+    fill_up_to_a_little_room(&image.mount);
+    let results = one_batch(&HostDisk, slice::from_ref(&note));
+    let Err(SaveError::NotRestored(failure)) = &results[0] else {
+        panic!("{}", summary(&results[0]));
+    };
+    assert!(failure.old_text == note.old.as_bytes());
+    assert_eq!(failure.source.raw_os_error(), Some(libc::ENOSPC));
+    let no_room = matches!(&failure.reason, RestoreError::Io(source)
+        if source.raw_os_error() == Some(libc::ENOSPC));
+    assert!(no_room, "{:?}", failure.reason);
+    assert!(fs::read(&copy).expect("copy") == note.old.as_bytes());
 }
 
 #[test]
