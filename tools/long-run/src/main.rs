@@ -1,7 +1,7 @@
 use std::env;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use long_run::{Outcome, header, plan, recorded, report};
@@ -49,6 +49,29 @@ fn toolchain() -> String {
     }
 }
 
+fn copy_output(
+    dir: &Path,
+    reader: io::PipeReader,
+    output: &mut String,
+) -> Result<(), (&'static str, io::Error)> {
+    let mut log = File::create(dir.join("output.log")).map_err(|error| ("output.log", error))?;
+    let mut lines = BufReader::new(reader);
+    let mut line = Vec::new();
+    while lines
+        .read_until(b'\n', &mut line)
+        .map_err(|error| ("read cargo's output", error))?
+        > 0
+    {
+        let text = String::from_utf8_lossy(&line);
+        print!("{text}");
+        log.write_all(&line)
+            .map_err(|error| ("output.log", error))?;
+        output.push_str(&text);
+        line.clear();
+    }
+    Ok(())
+}
+
 fn run() -> Result<String, String> {
     let args: Vec<String> = env::args().skip(1).collect();
     let plan = plan(&args)?;
@@ -88,24 +111,25 @@ fn run() -> Result<String, String> {
         let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
         cargo
             .args(&plan.cargo)
+            .env("CARGO_TERM_COLOR", "never")
             .stdout(writer.try_clone().map_err(failed_at("pipe"))?)
             .stderr(writer);
         cargo.spawn().map_err(failed_at("start cargo"))?
     };
-    let mut log = File::create(dir.join("output.log")).map_err(failed_at("output.log"))?;
     let mut output = String::new();
-    let mut lines = BufReader::new(reader);
-    let mut line = Vec::new();
-    while lines
-        .read_until(b'\n', &mut line)
-        .map_err(failed_at("read cargo's output"))?
-        > 0
-    {
-        let text = String::from_utf8_lossy(&line);
-        print!("{text}");
-        log.write_all(&line).map_err(failed_at("output.log"))?;
-        output.push_str(&text);
-        line.clear();
+    let copied = copy_output(&dir, reader, &mut output);
+    if let Err(error) = copied {
+        let stopped = child.kill().and_then(|()| child.wait());
+        return Err(match stopped {
+            Ok(status) => format!(
+                "{}; cargo was stopped ({status})",
+                failed_at(error.0)(error.1)
+            ),
+            Err(stop) => format!(
+                "{}; cargo could not be stopped: {stop}",
+                failed_at(error.0)(error.1)
+            ),
+        });
     }
     let status = child.wait().map_err(failed_at("wait for cargo"))?;
     let outcome = Outcome {

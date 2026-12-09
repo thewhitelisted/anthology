@@ -2,6 +2,8 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output};
+use std::thread;
+use std::time::{Duration, Instant};
 
 fn fake_cargo(dir: &Path, script: &str) -> std::path::PathBuf {
     let cargo = dir.join("fake-cargo");
@@ -130,5 +132,80 @@ fn a_run_without_a_seed_or_with_an_unknown_knob_does_not_start() {
         assert!(stderr.starts_with(message), "{stderr}");
         assert!(!dir.path().join("started").exists(), "{env:?}");
         assert!(!dir.path().join("long-run").exists(), "{env:?}");
+    }
+}
+
+#[test]
+fn cargo_is_started_without_colour_whatever_the_environment_says() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let script = "echo \"${CARGO_TERM_COLOR-unset}\" > colour";
+    let env = [("ANTHOLOGY_SEED", "1"), ("CARGO_TERM_COLOR", "always")];
+    let output = long_run(dir.path(), script, &env, &["parse", "--", "test"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(read(&dir.path().join("colour")), "never\n");
+}
+
+#[test]
+fn coloured_errors_from_cargo_name_every_failed_binary() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let red = r"\033[1m\033[91merror\033[0m";
+    let script = format!(
+        "printf 'test a::one ... FAILED\\n' >&2\n\
+         printf '{red}: test failed, to rerun pass `-p anthology-vault --test a`\\n' >&2\n\
+         printf '{red}: test failed, to rerun pass `-p anthology-vault --test crashes`\\n' >&2\n\
+         printf '{red}: 2 targets failed:\\n' >&2\n\
+         printf '    `-p anthology-vault --test a`\\n    `-p anthology-vault --test crashes`\\n' >&2\n\
+         exit 101"
+    );
+    let env = [("ANTHOLOGY_SEED", "1")];
+    let output = long_run(dir.path(), &script, &env, &["vault", "--", "test"]);
+    assert!(!output.status.success());
+    let failures = read(&dir.path().join("long-run/vault/failures.txt"));
+    assert!(failures.contains("\nfailed: a::one\n"), "{failures}");
+    assert!(
+        failures.ends_with(
+            "\ncargo's errors:\n\
+             error: test failed, to rerun pass `-p anthology-vault --test a`\n\
+             error: test failed, to rerun pass `-p anthology-vault --test crashes`\n\
+             error: 2 targets failed:\n    \
+             `-p anthology-vault --test a`\n    \
+             `-p anthology-vault --test crashes`\n"
+        ),
+        "{failures}"
+    );
+}
+
+fn alive(pid: &str) -> bool {
+    Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("kill runs")
+        .success()
+}
+
+#[test]
+fn cargo_is_stopped_when_its_output_cannot_be_kept() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    fs::create_dir_all(dir.path().join("long-run/stop/output.log")).expect("a folder in the way");
+    let script = "echo $$ > pid.tmp && mv pid.tmp pid\nexec sleep 30";
+    let env = [("ANTHOLOGY_SEED", "1")];
+    let output = long_run(dir.path(), script, &env, &["stop", "--", "test"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("output.log"), "{stderr}");
+    assert!(stderr.contains("cargo was stopped"), "{stderr}");
+    let pid_file = dir.path().join("pid");
+    let started = Instant::now();
+    while !pid_file.exists() && started.elapsed() < Duration::from_secs(3) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    if pid_file.exists() {
+        let pid = read(&pid_file);
+        let pid = pid.trim();
+        while alive(pid) && started.elapsed() < Duration::from_secs(10) {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!alive(pid), "cargo {pid} still runs after long-run gave up");
     }
 }

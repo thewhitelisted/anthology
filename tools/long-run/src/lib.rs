@@ -122,8 +122,9 @@ pub fn report(
     plan: &Plan,
     outcome: &Outcome,
 ) -> Option<String> {
-    let failed = failed_tests(outcome.output);
-    let missing = missing_lines(outcome.output, &plan.expected);
+    let output = without_colour(outcome.output);
+    let failed = failed_tests(&output);
+    let missing = missing_lines(&output, &plan.expected);
     if outcome.succeeded && failed.is_empty() && missing.is_empty() {
         return None;
     }
@@ -147,11 +148,42 @@ pub fn report(
         writeln!(
             text,
             "\ncargo's errors:\n{}",
-            cargo_errors(outcome.output).join("\n")
+            cargo_errors(&output).join("\n")
         )
         .expect("writing to a String does not fail");
     }
     Some(text)
+}
+
+pub fn without_colour(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            plain.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('[') => {
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                let mut escaped = false;
+                for c in chars.by_ref() {
+                    if c == '\u{7}' || (escaped && c == '\\') {
+                        break;
+                    }
+                    escaped = c == '\u{1b}';
+                }
+            }
+            _ => {}
+        }
+    }
+    plain
 }
 
 pub fn cargo_errors(output: &str) -> Vec<&str> {
@@ -375,6 +407,64 @@ mod tests {
                  `-p anthology-vault --test a`\n    \
                  `-p anthology-vault --test crashes`\n    \
                  `-p anthology-vault --test c`\n"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn colour_codes_are_taken_out_before_the_output_is_read() {
+        assert_eq!(
+            without_colour("\u{1b}[1m\u{1b}[91merror\u{1b}[0m: x\u{1b}[38;5;9m!\u{1b}[m"),
+            "error: x!"
+        );
+        assert_eq!(
+            without_colour("a \u{1b}]8;;https://x\u{7}link\u{1b}]8;;\u{1b}\\ b"),
+            "a link b"
+        );
+        assert_eq!(without_colour("plain\ttext\n"), "plain\ttext\n");
+    }
+
+    #[test]
+    fn coloured_cargo_output_still_reports_every_failed_binary() {
+        let plan = Plan {
+            name: "vault".to_owned(),
+            expected: vec!["large exhaustive: 1 questions compared".to_owned()],
+            cargo: words("test --no-fail-fast -p anthology-vault -- --include-ignored"),
+        };
+        let header = header("vault", "abc", "rustc 1.0.0", &env(), &plan.cargo);
+        let red = "\u{1b}[1m\u{1b}[91merror\u{1b}[0m";
+        let output = format!(
+            "test a::one ... \u{1b}[31mFAILED\u{1b}[0m\n\
+             {red}: test failed, to rerun pass `-p anthology-vault --test a`\n\
+             large exhaustive: 1 questions \u{1b}[1mcompared\u{1b}[0m\n\
+             {red}: test failed, to rerun pass `-p anthology-vault --test crashes`\n\
+             {red}: 2 targets failed:\n    \
+             `-p anthology-vault --test a`\n    \
+             \u{1b}[1m`-p anthology-vault --test crashes`\u{1b}[0m\n"
+        );
+        let text = report(
+            &header,
+            &env(),
+            &plan,
+            &Outcome {
+                succeeded: false,
+                status: "exit status: 101".to_owned(),
+                output: &output,
+            },
+        )
+        .expect("a report");
+        assert!(text.contains("\nfailed: a::one\nreproduce: "), "{text}");
+        assert!(!text.contains("the output does not have"), "{text}");
+        assert!(!text.contains('\u{1b}'), "{text}");
+        assert!(
+            text.ends_with(
+                "\ncargo's errors:\n\
+                 error: test failed, to rerun pass `-p anthology-vault --test a`\n\
+                 error: test failed, to rerun pass `-p anthology-vault --test crashes`\n\
+                 error: 2 targets failed:\n    \
+                 `-p anthology-vault --test a`\n    \
+                 `-p anthology-vault --test crashes`\n"
             ),
             "{text}"
         );
