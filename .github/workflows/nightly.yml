@@ -46,7 +46,7 @@ jobs:
     env:
       ANTHOLOGY_SEED: ${{ needs.seed.outputs.seed }}
       PROPTEST_RNG_SEED: ${{ needs.seed.outputs.seed }}
-      ANTHOLOGY_SCALE: "20"
+      ANTHOLOGY_SCALE: "100"
       ANTHOLOGY_CHECK_DEPTH: "4"
       CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
       CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
