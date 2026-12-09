@@ -1,0 +1,108 @@
+use std::env;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Command, ExitCode};
+
+use long_run::{Outcome, header, plan, recorded, report};
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(name) => {
+            println!("long run {name}: clean");
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn commit() -> String {
+    if let Ok(sha) = env::var("GITHUB_SHA") {
+        return sha;
+    }
+    Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map_or_else(
+            || "unknown: no GITHUB_SHA and git rev-parse failed".to_owned(),
+            |output| String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+        )
+}
+
+fn run() -> Result<String, String> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let plan = plan(&args)?;
+    let unknown = test_knobs::unknown_knobs(env::vars_os().map(|(name, _)| name));
+    if !unknown.is_empty() {
+        return Err(format!(
+            "unknown test knobs are set, so the run would not be the one asked for:\n{}",
+            unknown.join("\n")
+        ));
+    }
+    let variables = env::vars_os().map(|(name, value)| {
+        (
+            name.to_string_lossy().into_owned(),
+            value.to_string_lossy().into_owned(),
+        )
+    });
+    let env = recorded(variables);
+    let seed = test_knobs::seed().ok_or_else(|| {
+        format!(
+            "a long run needs {}: set it to a fresh u64, and keep it to run the same cases again",
+            test_knobs::SEED
+        )
+    })?;
+    let dir = PathBuf::from("long-run").join(&plan.name);
+    let failed_at = |what: &'static str| {
+        let dir = dir.display().to_string();
+        move |error: io::Error| format!("{dir}: {what}: {error}")
+    };
+    fs::create_dir_all(&dir).map_err(failed_at("create"))?;
+    let header = header(&plan.name, &commit(), &env, &plan.cargo);
+    fs::write(dir.join("run.txt"), &header).map_err(failed_at("write run.txt"))?;
+    print!("{header}");
+    println!("seed {seed}");
+
+    let (reader, writer) = io::pipe().map_err(failed_at("pipe"))?;
+    let mut child = {
+        let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+        cargo
+            .args(&plan.cargo)
+            .stdout(writer.try_clone().map_err(failed_at("pipe"))?)
+            .stderr(writer);
+        cargo.spawn().map_err(failed_at("start cargo"))?
+    };
+    let mut log = File::create(dir.join("output.log")).map_err(failed_at("output.log"))?;
+    let mut output = String::new();
+    let mut lines = BufReader::new(reader);
+    let mut line = Vec::new();
+    while lines
+        .read_until(b'\n', &mut line)
+        .map_err(failed_at("read cargo's output"))?
+        > 0
+    {
+        let text = String::from_utf8_lossy(&line);
+        print!("{text}");
+        log.write_all(&line).map_err(failed_at("output.log"))?;
+        output.push_str(&text);
+        line.clear();
+    }
+    let status = child.wait().map_err(failed_at("wait for cargo"))?;
+    let outcome = Outcome {
+        succeeded: status.success(),
+        status: status.to_string(),
+        output: &output,
+    };
+    match report(&header, &env, &plan, &outcome) {
+        None => Ok(plan.name),
+        Some(text) => {
+            fs::write(dir.join("failures.txt"), &text).map_err(failed_at("failures.txt"))?;
+            Err(text)
+        }
+    }
+}
