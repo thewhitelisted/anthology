@@ -524,6 +524,20 @@ fn fails_until_the_watcher_change_short_lived_link_to_a_top_note() {
 }
 
 #[test]
+#[ignore = "fails until the watcher change: through the real FSEvents adapter, a link to a top note made and removed leaves the note's ctime stale in the table, because only the vault folder and the gone link are reported"]
+fn fails_until_the_watcher_change_short_lived_link_through_the_adapter() {
+    let dir = scratch();
+    fs::write(dir.path().join("a.md"), "one").expect("seed");
+    let (watcher, rx) = Watcher::start(dir.path()).expect("watch");
+    let root = watcher.root().to_path_buf();
+    std::thread::sleep(Duration::from_millis(800));
+    fs::hard_link(root.join("a.md"), root.join("z.md")).expect("link");
+    fs::remove_file(root.join("z.md")).expect("unlink");
+    while rx.recv_timeout(Duration::from_millis(2500)).is_ok() {}
+    assert_shadow_is_current(&watcher, "a link to a.md made and removed");
+}
+
+#[test]
 #[ignore = "fails until the watcher change: a link renamed while a batch is handled is never recorded, so later status changes through it are missed"]
 fn fails_until_the_watcher_change_link_renamed_during_a_batch() {
     let dir = scratch();
