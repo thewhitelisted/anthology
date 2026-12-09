@@ -48,6 +48,7 @@ dependencies = [
 name = "anthology-vault"
 version = "0.1.0"
 dependencies = [
+ "anthology-parse",
  "blake3",
  "caseless",
  "getrandom",

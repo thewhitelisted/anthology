@@ -357,6 +357,8 @@ mod tests {
                 "PROPTEST_RNG_SEED",
                 "ANTHOLOGY_CASES",
                 "ANTHOLOGY_WATCH_CASES",
+                "ANTHOLOGY_LINKS_CASES",
+                "ANTHOLOGY_LINKS_SIZE",
                 "RUSTFLAGS",
                 "CARGO_ENCODED_RUSTFLAGS",
             ] {

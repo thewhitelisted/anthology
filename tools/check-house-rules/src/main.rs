@@ -1,14 +1,20 @@
+use std::env;
 use std::ffi::OsStr;
 use std::process::{ExitCode, Stdio};
 
-use check_house_rules::lean_suites::{COMPARISONS, comparison_command, comparisons_not_passed};
+use check_house_rules::lean_suites::{
+    COMPARISONS, LINKS_SIZE, comparison_command, comparisons_not_passed, links_size,
+};
 use check_house_rules::{repository_root, workflow};
 use lake_build::lake_build_with;
 
 fn main() -> ExitCode {
     match check() {
-        Ok(()) => {
-            println!("{} Lean comparisons passed", COMPARISONS.len());
+        Ok(size) => {
+            println!(
+                "{} Lean comparisons passed, the links comparison with {LINKS_SIZE}={size}",
+                COMPARISONS.len()
+            );
             ExitCode::SUCCESS
         }
         Err(message) => {
@@ -18,7 +24,8 @@ fn main() -> ExitCode {
     }
 }
 
-fn check() -> Result<(), String> {
+fn check() -> Result<&'static str, String> {
+    let size = links_size(env::var_os(LINKS_SIZE))?;
     let root = repository_root();
     let ci = std::fs::read_to_string(root.join(workflow::PATH))
         .map_err(|error| format!("{}: {error}", workflow::PATH))?;
@@ -29,7 +36,7 @@ fn check() -> Result<(), String> {
     lake_build_with(OsStr::new("lake"), &root.join("lean"), &[]).map_err(|error| {
         format!("the Lean models were not built, so nothing was compared: {error}")
     })?;
-    let output = comparison_command(&root, COMPARISONS)
+    let output = comparison_command(&root, COMPARISONS, size)
         .stderr(Stdio::inherit())
         .output()
         .map_err(|error| format!("cargo did not start: {error}"))?;
@@ -45,5 +52,5 @@ fn check() -> Result<(), String> {
     if !output.status.success() {
         return Err("every Lean comparison passed, but cargo test failed".to_owned());
     }
-    Ok(())
+    Ok(size)
 }

@@ -234,4 +234,26 @@ mod tests {
             })
         );
     }
+
+    #[test]
+    fn a_stored_folder_is_missing_exactly_when_the_error_says_it_cannot_exist() {
+        let root = tempfile::tempdir().expect("a temp dir can be created");
+        let folder = root.path().join("vault");
+        fs::create_dir(&folder).expect("the vault folder can be created");
+        let stored = stored_id(&folder);
+        for errno in 1..=libc::ELAST {
+            let resolved = resolve_stored(folder.clone(), stored, |_| {
+                Err(io::Error::from_raw_os_error(errno))
+            });
+            let missing = [libc::ENOENT, libc::ENOTDIR, libc::ELOOP].contains(&errno);
+            match &resolved {
+                Ok(None) => assert!(missing, "{errno}"),
+                Err(BookmarkError::Io { path, source }) => {
+                    assert_eq!((path, source.raw_os_error()), (&folder, Some(errno)));
+                    assert!(!missing, "{errno}");
+                }
+                _ => panic!("{errno}: {resolved:?}"),
+            }
+        }
+    }
 }

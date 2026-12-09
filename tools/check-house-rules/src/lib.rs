@@ -14,7 +14,7 @@ pub const PROSE_FILES: &[&str] = &["BUILD_PLAN.md", "CLAUDE.md", "DESIGN.md", "S
 pub const LINT_EXCEPTIONS: &[(&str, &str)] = &[
     ("crates/anthology-vault/src/disk_guard.rs", "unsafe_code"),
     (
-        "crates/anthology-vault/src/disk_guard.rs",
+        "crates/anthology-vault/src/save_batch.rs",
         "disallowed_methods",
     ),
 ];

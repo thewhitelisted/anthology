@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+anthology-parse = { path = "../anthology-parse" }
 blake3 = { version = "1.8.8", default-features = false, features = ["pure"] }
 caseless = "0.2.2"
 getrandom = "0.4.3"
