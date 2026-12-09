@@ -2393,6 +2393,7 @@ import SharedDefinitions
 #print axioms AnthologyWatch.Examples.fixed_settles_own_rename_between_links_of_one_inode
 #print axioms AnthologyWatch.Examples.fixed_settles_own_rename_over_an_unseen_link
 #print axioms AnthologyWatch.Examples.fixed_settles_own_write_to_a_linked_pair
+#print axioms AnthologyWatch.Examples.fixed_settles_rename_over_a_flipped_link
 #print axioms AnthologyWatch.Examples.fixed_settles_short_link
 #print axioms AnthologyWatch.Examples.fixed_settles_split_batches
 #print axioms AnthologyWatch.Examples.fixed_settles_unseen_change_then_a_batch
@@ -2416,6 +2417,7 @@ import SharedDefinitions
 #print axioms AnthologyWatch.Examples.sat_converges_own_rename_between_links_of_one_inode
 #print axioms AnthologyWatch.Examples.sat_converges_own_rename_over_an_unseen_link
 #print axioms AnthologyWatch.Examples.sat_converges_own_write_to_a_linked_pair
+#print axioms AnthologyWatch.Examples.sat_converges_rename_over_a_flipped_link
 #print axioms AnthologyWatch.Examples.sat_converges_short_link
 #print axioms AnthologyWatch.Examples.sat_converges_split_batches
 #print axioms AnthologyWatch.Examples.sat_converges_unseen_change_then_a_batch
@@ -2556,6 +2558,8 @@ import SharedDefinitions
 #print axioms AnthologyWatch.Examples.wrong_own_operations_doubt_nothing
 #print axioms AnthologyWatch.Examples.wrong_own_operations_doubting_nothing_leave_a_link_stale
 #print axioms AnthologyWatch.Examples.wrong_own_operations_touch_no_inode
+#print axioms AnthologyWatch.Examples.wrong_own_renames_doubt_only_the_source
+#print axioms AnthologyWatch.Examples.wrong_own_renames_doubting_only_the_source_leave_a_link_stale
 #print axioms AnthologyWatch.Examples.wrong_own_write_updates_one_link_only
 #print axioms AnthologyWatch.Examples.wrong_properAncestors_include_the_vault_folder
 #print axioms AnthologyWatch.Examples.wrong_read_every_doubted_link_breaks_widen

@@ -59,6 +59,30 @@ def stepWithoutDoubt (S : Settler) (R : Recorder) (s : WatchState × World) (m :
     | none => s
   | _ => stepWith S R s m
 
+def ownInosSourceOnly (sh : Table) : Own → List Nat
+  | .renamed src _ => (sh.filter (fun e => below src e.1)).map (·.2.ino)
+  | op => ownInos sh op
+
+def stepSourceOnly (S : Settler) (R : Recorder) (s : WatchState × World) (m : Moment) : WatchState × World :=
+  match m with
+  | .own op c _ _ =>
+    match applyOwn op s.2.fs.entries c with
+    | some t => (⟨R s.1.table t op, s.1.doubted ++ ownInosSourceOnly s.1.table op⟩, m.world s.2)
+    | none => s
+  | _ => stepWith S R s m
+
+theorem wrong_own_renames_doubting_only_the_source_leave_a_link_stale :
+    let s := renameOverAFlippedLink.foldl (stepSourceOnly settle record)
+      (settle ⟨[], []⟩ (world flippedLinkBefore) wholeVault, world flippedLinkBefore)
+    sameRows (comparableTable s.1.table) (comparableTable (view s.2.fs.entries)) = false := by
+  decide
+
+theorem wrong_own_renames_doubt_only_the_source : ¬ OwnInosAreTheTouchedInodes ownInosSourceOnly := by
+  intro h
+  have := ((h [([a], file 10 1), ([b], file 11 1)] 11).2.1 [a] [b]).2 ⟨([b], file 11 1), by simp, rfl, Or.inr rfl⟩
+  revert this
+  decide
+
 theorem wrong_own_operations_doubting_nothing_leave_a_link_stale :
     let s := displacedRun.foldl (stepWithoutDoubt settle record) (settle ⟨[], []⟩ (world nestedBefore) wholeVault,
       world nestedBefore)

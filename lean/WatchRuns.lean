@@ -127,7 +127,8 @@ def moments (light ownMoves : Bool) (d : World) (w : WatchState) (k next : Nat) 
         ⟨if works then ownReports (fun _ => k) op d.fs.entries else [], []⟩))
   outside ++ own
 
-def search (S : Settler) (R : Recorder) (ownDoubts light ownMoves stopAtBad : Bool) (start : World)
+def search (S : Settler) (R : Recorder) (step : Settler → Recorder → WatchState × World → Moment → WatchState × World)
+    (light ownMoves stopAtBad : Bool) (start : World)
     (depth : Nat) : Tally :=
   Id.run do
     let mut tally : Tally := {}
@@ -160,7 +161,7 @@ def search (S : Settler) (R : Recorder) (ownDoubts light ownMoves stopAtBad : Bo
               if tally.example_.isNone then
                 tally := { tally with example_ := some ("unreported " ++ " ; ".intercalate (trail.reverse ++ [name])) }
             else
-              let (w1, _) := (if ownDoubts then stepWith S R else stepWithoutDoubt S R) (w, d) m
+              let (w1, _) := step S R (w, d) m
               let pend' := dedup (pend ++ m.sent.touched)
               for h in handleSets pend' do
                 let w2 := if h.isEmpty then w1 else S w1 d' ⟨h, []⟩
@@ -249,17 +250,19 @@ def main (args : List String) : IO UInt32 := do
   for (label, s) in (starts.zip (List.range starts.length)).filterMap
       (fun ((l, s), i) => if only.all (· == i) then some (l, s) else none) do
     for (light, n) in plans do
-      let t := search settle record true light true false s n
+      let t := search settle record stepWith light true false s n
       let ops := if light then "renames, swaps, links, removals, status changes, unseen changes and moves across the vault edge"
         else "every operation"
       IO.println s!"bounded check depth {n} with {ops} start {label}: runs {t.runs} bad {t.bad} unreported {t.unreported} invalid {t.invalid} unbounded {t.unbounded}"
       if let some x := t.example_ then IO.println s!"  first: {x}"
       (← IO.getStdout).flush
       if t.bad + t.unreported + t.invalid + t.unbounded > 0 then failed := true
-  let wrongSettlers : List (String × Settler × Recorder × Bool) :=
-    [("current", current, record, true), ("no root rescan", noRootRescan, record, true),
-     ("no doubt", noDoubt, record, true), ("unchecked disk", settle, uncheckedDisk, true),
-     ("own operations doubt nothing", settle, record, false)]
+  let wrongSettlers : List (String × Settler × Recorder ×
+      (Settler → Recorder → WatchState × World → Moment → WatchState × World)) :=
+    [("current", current, record, stepWith), ("no root rescan", noRootRescan, record, stepWith),
+     ("no doubt", noDoubt, record, stepWith), ("unchecked disk", settle, uncheckedDisk, stepWith),
+     ("own operations doubt nothing", settle, record, stepWithoutDoubt),
+     ("own renames doubt only the source", settle, record, stepSourceOnly)]
   let mut missed := 0
   for (label, S, R, own) in wrongSettlers do
     let caught := plans.any (fun (light, n) => teethStarts.any (fun (_, s) => (search S R own light true true s n).bad > 0))

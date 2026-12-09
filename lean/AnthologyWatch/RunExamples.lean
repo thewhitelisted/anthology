@@ -42,6 +42,12 @@ def backupLinkedIn : List Moment :=
 
 def unseenRun (k : Nat) : List Moment := [.change (.unseen 10 1 k) none (report [])]
 
+def flippedLinkBefore : Table := [([a], file 10 1 2), ([d], dir 20), ([d, a], file 11 1 2), ([d, z], file 11 1 2)]
+
+def renameOverAFlippedLink : List Moment :=
+  [.change (.flip [d, z] 3) none (report [[d, z]]), .own (.renamed [a] [d, z]) (fun _ => 4) none (report [[a], [d, z]]),
+    .handle (report [[a], [d, z]])]
+
 def unseenThenBatch : List Moment :=
   [.change (.unseen 10 1 2) none (report []), .change (.create [b] (file 11 1)) none (report [[b]]),
     .handle (report [[b]])]

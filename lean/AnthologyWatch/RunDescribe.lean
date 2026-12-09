@@ -127,7 +127,7 @@ def ApplyOwnFollowsTheDisk (f : Own → Table → (Nat → Nat) → Option Table
 def OwnInosAreTheTouchedInodes (f : Table → Own → List Nat) : Prop :=
   ∀ sh i,
     (∀ p m, i ∈ f sh (.wrote p m) ↔ i = m.ino ∨ inoAt sh p = some i) ∧
-    (∀ src dst, i ∈ f sh (.renamed src dst) ↔ ∃ e ∈ sh, e.2.ino = i ∧ below src e.1 = true) ∧
+    (∀ src dst, i ∈ f sh (.renamed src dst) ↔ ∃ e ∈ sh, e.2.ino = i ∧ (below src e.1 = true ∨ below dst e.1 = true)) ∧
     (∀ p, i ∈ f sh (.removed p) ↔ ∃ e ∈ sh, e.2.ino = i ∧ below p e.1 = true) ∧
     (∀ ws, i ∈ f sh (.wroteAll ws) ↔ ∃ w ∈ ws, i = w.2.ino ∨ inoAt sh w.1 = some i)
 

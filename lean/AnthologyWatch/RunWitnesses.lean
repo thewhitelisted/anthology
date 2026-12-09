@@ -263,6 +263,17 @@ theorem sat_own_operations_keep_the_disk_well_formed :
     diskWF inFolder = true ∧ (applyOwn (.renamed [d] [e]) inFolder (stamps 1)).isSome = true := by
   decide
 
+theorem sat_converges_rename_over_a_flipped_link :
+    (∀ w ∈ worlds (world flippedLinkBefore) renameOverAFlippedLink, WorldOK (world flippedLinkBefore) w) ∧
+      reportedSteps (world flippedLinkBefore) renameOverAFlippedLink = true ∧
+      handledLater renameOverAFlippedLink = true ∧ unseenHandledLater renameOverAFlippedLink = true :=
+  ⟨worlds_ok _ _ (by decide), by decide, by decide, by decide⟩
+
+theorem fixed_settles_rename_over_a_flipped_link :
+    sameRows (comparableTable (finalTable settle (world flippedLinkBefore) renameOverAFlippedLink))
+      (comparableTable (finalDisk settle (world flippedLinkBefore) renameOverAFlippedLink)) = true := by
+  decide
+
 theorem sat_converges_unseen_change_then_a_batch :
     (∀ w ∈ worlds (world topNote outsideLink) unseenThenBatch, WorldOK (world topNote outsideLink) w) ∧
       reportedSteps (world topNote outsideLink) unseenThenBatch = true ∧ handledLater unseenThenBatch = true ∧

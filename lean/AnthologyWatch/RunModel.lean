@@ -359,7 +359,7 @@ abbrev Recorder := Table → Table → Own → Table
 
 def ownInos (sh : Table) : Own → List Nat
   | .wrote p m => m.ino :: (inoAt sh p).toList
-  | .renamed src _ => (sh.filter (fun e => below src e.1)).map (·.2.ino)
+  | .renamed src dst => (sh.filter (fun e => below src e.1 || below dst e.1)).map (·.2.ino)
   | .removed p => (sh.filter (fun e => below p e.1)).map (·.2.ino)
   | .wroteAll ws => ws.flatMap (fun w => w.2.ino :: (inoAt sh w.1).toList)
 

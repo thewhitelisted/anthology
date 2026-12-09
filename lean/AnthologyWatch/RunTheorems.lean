@@ -640,7 +640,7 @@ theorem applyOwn_follows_the_disk : ApplyOwnFollowsTheDisk applyOwn := by
 theorem ownInos_are_the_touched_inodes : OwnInosAreTheTouchedInodes ownInos := by
   intro sh i
   refine ⟨fun p m => by simp [ownInos], fun src dst => ?_, fun p => ?_, fun ws => by simp [ownInos]⟩ <;>
-    simp only [ownInos, List.mem_map, List.mem_filter, Prod.exists] <;>
+    simp only [ownInos, List.mem_map, List.mem_filter, Bool.or_eq_true, Prod.exists] <;>
     exact ⟨fun ⟨a, b, ⟨h1, h2⟩, h3⟩ => ⟨a, b, h1, h3, h2⟩, fun ⟨a, b, h1, h3, h2⟩ => ⟨a, b, ⟨h1, h2⟩, h3⟩⟩
 
 theorem stepWith_follows_the_moment : StepWithFollowsTheMoment stepWith := by
