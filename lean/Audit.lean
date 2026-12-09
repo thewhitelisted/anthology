@@ -2590,7 +2590,10 @@ import SharedDefinitions
 #print axioms AnthologyWatch.applyOp_changes_the_disk
 #print axioms AnthologyWatch.applyOwn_follows_the_disk
 #print axioms AnthologyWatch.applyWrite_writes_when_it_works
+#print axioms AnthologyWatch.below_append
+#print axioms AnthologyWatch.below_iff
 #print axioms AnthologyWatch.below_is_a_prefix
+#print axioms AnthologyWatch.below_self
 #print axioms AnthologyWatch.cand_intro
 #print axioms AnthologyWatch.cand_spec
 #print axioms AnthologyWatch.candidates_distinct
@@ -2635,6 +2638,9 @@ import SharedDefinitions
 #print axioms AnthologyWatch.find_filter_ne
 #print axioms AnthologyWatch.find_isSome_iff
 #print axioms AnthologyWatch.find_map_meta
+#print axioms AnthologyWatch.find_movedPart_below
+#print axioms AnthologyWatch.find_movedPart_dst
+#print axioms AnthologyWatch.find_movedPart_outside
 #print axioms AnthologyWatch.find_nil
 #print axioms AnthologyWatch.find_none_iff
 #print axioms AnthologyWatch.find_normalise_shadow
@@ -2705,7 +2711,11 @@ import SharedDefinitions
 #print axioms AnthologyWatch.mem_under
 #print axioms AnthologyWatch.metaOf_reads_a_link
 #print axioms AnthologyWatch.moment_world_is_the_disk_after
+#print axioms AnthologyWatch.moveUnder_append
 #print axioms AnthologyWatch.moveUnder_swaps_the_prefix
+#print axioms AnthologyWatch.movedPart_moved
+#print axioms AnthologyWatch.movedPart_skip
+#print axioms AnthologyWatch.movedPart_src
 #print axioms AnthologyWatch.moved_tree_settled
 #print axioms AnthologyWatch.moves_closed
 #print axioms AnthologyWatch.moves_distinct

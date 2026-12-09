@@ -2,17 +2,8 @@ import AnthologyWatch.RunWrong
 
 open AnthologyWatch AnthologyWatch.Examples
 
-structure Disk where
-  t : Table
-  out : List (Nat × Nat)
-
-def outOf (o : List (Nat × Nat)) (i : Nat) : Nat := ((o.find? (·.1 == i)).map (·.2)).getD 0
-
-def toWorld (d : Disk) : World := ⟨⟨d.t, none, id⟩, outOf d.out⟩
-
-def bump (t : Table) (i k : Nat) (content : Bool) : Table :=
-  t.map (fun e => if e.2.ino == i then
-    (e.1, { e.2 with cstamp := k, stamp := if content then k else e.2.stamp }) else e)
+def toWorld (t : Table) (out : List (Nat × Nat)) : World :=
+  ⟨⟨t, none, id⟩, fun i => ((out.find? (·.1 == i)).map (·.2)).getD 0⟩
 
 def filesOf (t : Table) : List (Path × Meta) := t.filter (fun e => e.2.kind == .file)
 
@@ -22,44 +13,44 @@ def fileSpots : List Path := [[a], [z], [d, a], [d, z]]
 
 def folderSpots : List Path := [[e], [d, x]]
 
-def free (t : Table) (q : Path) : Bool := (find t q).isNone && parentIsFolder t q
+def outsideCandidates : List Nat := [10, 11, 30]
 
 def showPath (p : Path) : String := "/".intercalate (p.map toString)
 
 def showPaths (ps : List Path) : String := "[" ++ ", ".intercalate (ps.map showPath) ++ "]"
 
-def outsideMoves (light : Bool) (d : Disk) (k next : Nat) : List (String × Disk × List Path) :=
-  let fs := filesOf d.t
-  let lns := fs.flatMap (fun f => (fileSpots.filter (free d.t)).map (fun q =>
-    (s!"ln {showPath f.1} {showPath q}", ⟨bump (d.t ++ [(q, f.2)]) f.2.ino k false, d.out⟩,
-      [q, f.1.dropLast])))
-  let rms := fs.map (fun f =>
-    (s!"rm {showPath f.1}", ⟨bump (d.t.filter (·.1 != f.1)) f.2.ino k false, d.out⟩, [f.1]))
-  let mvs := fs.flatMap (fun f => (fileSpots.filter (fun q => q != f.1 && parentIsFolder d.t q &&
-      match find d.t q with
-      | none => true
-      | some n => n.kind == .file && n.ino != f.2.ino)).map (fun q =>
-    let gone := (find d.t q).map (·.ino)
-    let t0 := bump (d.t.filter (fun e => e.1 != f.1 && e.1 != q) ++ [(q, f.2)]) f.2.ino k false
-    (s!"mv {showPath f.1} {showPath q}", ⟨(gone.map (fun i => bump t0 i k false)).getD t0, d.out⟩,
-      [f.1, q])))
-  let chmods := fs.map (fun f => (s!"chmod {showPath f.1}", ⟨bump d.t f.2.ino k false, d.out⟩, [f.1]))
-  let outs := fs.map (fun f =>
-    (s!"mv {showPath f.1} out", ⟨bump (d.t.filter (·.1 != f.1)) f.2.ino k false,
-      (f.2.ino, outOf d.out f.2.ino + 1) :: d.out.filter (·.1 != f.2.ino)⟩, [f.1]))
-  let writes := fs.map (fun f =>
-    (s!"write {showPath f.1}", ⟨bump d.t f.2.ino k true, d.out⟩, holders d.t f.2.ino))
-  let outWrites := (dedupNat (fs.map (·.2.ino))).filterMap (fun i =>
-    if outOf d.out i == 0 then none
-    else some (s!"write {i} outside", ⟨bump d.t i k true, d.out⟩, holders d.t i))
-  let dirMoves := (foldersOf d.t).flatMap (fun f => (folderSpots.filter (fun g =>
-      free d.t g && !below f.1 g)).map (fun g =>
-    (s!"mv {showPath f.1} {showPath g}",
-      ⟨d.t.map (fun e => if below f.1 e.1 then (moveUnder f.1 g e.1, e.2) else e), d.out⟩, [f.1, g])))
-  let creates := (fileSpots.filter (free d.t)).map (fun q =>
-    (s!"create {showPath q}", ⟨d.t ++ [(q, file next k)], d.out⟩, [q]))
-  lns ++ rms ++ mvs ++ chmods ++ outs ++ outWrites ++ dirMoves ++
-    (if light then [] else writes ++ creates)
+def linkedOut (w : World) : List Nat :=
+  (dedupNat (inosOf w.fs.entries ++ outsideCandidates)).filter (fun i => w.outside i > 0)
+
+def diskOps (light : Bool) (w : World) (k next : Nat) : List (String × DiskOp) :=
+  let t := w.fs.entries
+  let fs := filesOf t
+  let outs := linkedOut w
+  let lns := fs.flatMap (fun f => fileSpots.map (fun q => (s!"ln {showPath f.1} {showPath q}", DiskOp.link f.1 q k)))
+  let rms := fs.map (fun f => (s!"rm {showPath f.1}", DiskOp.remove f.1 k))
+  let mvs := fs.flatMap (fun f => (fileSpots.filter (· != f.1)).map (fun q =>
+    (s!"mv {showPath f.1} {showPath q}", DiskOp.move f.1 q k)))
+  let chmods := fs.map (fun f => (s!"chmod {showPath f.1}", DiskOp.chmod f.1 k))
+  let mvOuts := fs.map (fun f => (s!"mv {showPath f.1} out", DiskOp.moveOut f.1 k))
+  let lnOuts := fs.map (fun f => (s!"ln {showPath f.1} out", DiskOp.linkOut f.1 k))
+  let outWrites := outs.map (fun i => (s!"write {i} through a link outside", DiskOp.write i true k))
+  let lnIns := outs.flatMap (fun i => fileSpots.map (fun q =>
+    (s!"ln out/{i} {showPath q}", DiskOp.linkIn q (file i k) k)))
+  let mvIns := outs.flatMap (fun i => fileSpots.map (fun q =>
+    (s!"mv out/{i} {showPath q}", DiskOp.moveIn q [([], file i k)] k)))
+  let dirMoves := (foldersOf t).flatMap (fun f => folderSpots.map (fun g =>
+    (s!"mv {showPath f.1} {showPath g}", DiskOp.move f.1 g k)))
+  let writes := (dedupNat (fs.map (·.2.ino))).flatMap (fun i =>
+    [(s!"write {i}", DiskOp.write i true k), (s!"xattr {i}", DiskOp.write i false k)])
+  let creates := fileSpots.map (fun q => (s!"create {showPath q}", DiskOp.create q (file next k)))
+  let mkdirs := folderSpots.map (fun g => (s!"mkdir {showPath g}", DiskOp.create g (dir next)))
+  let rmdirs := (foldersOf t).map (fun f => (s!"rmdir {showPath f.1}", DiskOp.remove f.1 k))
+  let dirOuts := (foldersOf t).map (fun f => (s!"mv {showPath f.1} out", DiskOp.moveOut f.1 k))
+  let dirIns := outs.flatMap (fun i => folderSpots.map (fun g =>
+    (s!"mv out/folder-with-{i} {showPath g}", DiskOp.moveIn g [([], dir next), ([a], file i k)] k)))
+  lns ++ rms ++ mvs ++ chmods ++ mvOuts ++ lnOuts ++ outWrites ++ lnIns ++ mvIns ++ dirMoves ++
+    (if light then [] else writes ++ creates ++ mkdirs ++ rmdirs ++ dirOuts ++ dirIns ++
+      [("touch the vault folder", DiskOp.touchRoot)])
 
 def ownOps (light : Bool) (sh disk : Table) (k next : Nat) : List (String × Own) :=
   let fs := filesOf sh
@@ -76,38 +67,36 @@ def ownOps (light : Bool) (sh disk : Table) (k next : Nat) : List (String × Own
   let pairs := fs.flatMap (fun f => (fs.filter (fun g => g.1 != f.1)).map (fun g =>
     (s!"own batch {showPath f.1} {showPath g.1}",
       Own.wroteAll [(f.1, file next k), (g.1, file (next + 1) k)])))
+  let inPlacePairs := fs.flatMap (fun f => (fs.filter (fun g => g.1 != f.1)).map (fun g =>
+    (s!"own batch in place {showPath f.1} {showPath g.1}",
+      Own.wroteAll [(f.1, file ((inoAt disk f.1).getD next) k), (g.1, file ((inoAt disk g.1).getD (next + 1)) k)])))
   atomic ++ renames ++ dirRenames ++ removes ++
-    (if light then [] else inPlace ++ sameTwice ++ pairs)
+    (if light then [] else inPlace ++ sameTwice ++ pairs ++ inPlacePairs)
 
-def ownReport (before after : Table) : Own → List Path
-  | .wrote p m => if inoAt before p == some m.ino then holders after m.ino else [p]
-  | .renamed src dst => [src, dst]
-  | .removed p => [p]
-  | .wroteAll ws => dedup (ws.flatMap (fun w => w.1 :: holders after w.2.ino))
-
-def sameRowsB (x y : Table) : Bool := sameRows x y
-
-def agrees (w : WatchState) (d : Disk) : Bool :=
-  sameRowsB (comparableTable w.table) (comparableTable (view d.t))
+def agrees (w : WatchState) (d : World) : Bool :=
+  sameRows (comparableTable w.table) (comparableTable (view d.fs.entries))
 
 structure Tally where
   runs : Nat := 0
   bad : Nat := 0
-  unexplained : Nat := 0
+  unreported : Nat := 0
   invalid : Nat := 0
   unbounded : Nat := 0
   example_ : Option String := none
 
-def doubtsOk (w : WatchState) (d : Disk) : Bool :=
+def doubtsOk (w : WatchState) (d : World) : Bool :=
   w.doubted.all (fun i =>
     let held := (w.table.filter (fun e => e.2.ino == i)).length
-    0 < held && decide (held < (d.t.filter (fun e => e.2.ino == i)).length + outOf d.out i))
+    0 < held && decide (held < (d.fs.entries.filter (fun e => e.2.ino == i)).length + d.outside i))
 
-def widenOk (w : WatchState) (d : Disk) (b : Batch) : Bool :=
-  let b' := widen fixed w (toWorld d) b
-  (b.touched.contains [] || b'.rescan == b.rescan) &&
-    b'.touched.all (fun x => b.touched.contains x ||
-      w.table.any (fun e => e.1 == x && w.doubted.contains e.2.ino) && find w.table x != find d.t x)
+def widenOk (w : WatchState) (d : World) (b : Batch) : Bool :=
+  let b' := widen fixed w d b
+  let staleDoubted (x : Path) : Bool :=
+    w.table.any (fun e => e.1 == x && w.doubted.contains e.2.ino) && find w.table x != find d.fs.entries x
+  b'.rescan == b.rescan ++ (if b.touched.contains [] then [[]] else []) &&
+    b'.touched.all (fun x => b.touched.contains x || staleDoubted x) &&
+    (keys w.table).all (fun x => !staleDoubted x || b'.touched.contains x) &&
+    (settle w d b).table == (normalise w.table d.fs b').shadow
 
 def handleSets (pend : List Path) : List (List Path) :=
   let ones := pend.map (fun p => [p])
@@ -115,28 +104,32 @@ def handleSets (pend : List Path) : List (List Path) :=
     (fun q => [p, q]))
   [] :: ones ++ (if pend.length > 2 then twos else []) ++ (if pend.length > 1 then [pend] else [])
 
-def stepPlain (S : Settler) (R : Recorder) (s : WatchState × World) (m : Moment) : WatchState × World :=
-  match m with
-  | .own op c _ =>
-    match applyOwn op s.2.fs.entries c with
-    | some t => ({ s.1 with table := R s.1.table t op }, m.world s.2)
-    | none => s
-  | _ => stepWith S R s m
+def moments (light ownMoves : Bool) (d : World) (w : WatchState) (k next : Nat) :
+    List (String × Moment) :=
+  let outside := (diskOps light d k next).filterMap (fun (name, op) =>
+    (applyOp op d).map (fun _ => (name, Moment.change op none ⟨fsReports op d.fs.entries, []⟩)))
+  let own := if !ownMoves then [] else (ownOps light (view w.table) d.fs.entries k next).map
+    (fun (name, op) =>
+      let works := (applyOwn op d.fs.entries (fun _ => k)).isSome
+      (name, Moment.own op (fun _ => k) none
+        ⟨if works then ownReports (fun _ => k) op d.fs.entries else [], []⟩))
+  outside ++ own
 
-def search (S : Settler) (R : Recorder) (ownDoubts light ownMoves : Bool) (start : Disk) (depth : Nat) : Tally :=
+def search (S : Settler) (R : Recorder) (ownDoubts light ownMoves stopAtBad : Bool) (start : World)
+    (depth : Nat) : Tally :=
   Id.run do
     let mut tally : Tally := {}
-    let w0 := S ⟨[], []⟩ (toWorld start) wholeVault
-    let mut stack : List (Disk × WatchState × List Path × Nat × Nat × Nat × List String) :=
+    let w0 := S ⟨[], []⟩ start wholeVault
+    let mut stack : List (World × WatchState × List Path × Nat × Nat × Nat × List String) :=
       [(start, w0, [], depth, 1, 100, [])]
-    while !stack.isEmpty do
+    while !stack.isEmpty && !(stopAtBad && tally.bad > 0) do
       match stack with
       | [] => pure ()
       | (d, w, pend, n, k, next, trail) :: rest =>
         stack := rest
         tally := { tally with runs := tally.runs + 1 }
         let b : Batch := ⟨pend, []⟩
-        let final := S w (toWorld d) b
+        let final := S w d b
         if !(widenOk w d b && doubtsOk final d) then
           tally := { tally with unbounded := tally.unbounded + 1 }
         if !(agrees final d) then
@@ -144,56 +137,59 @@ def search (S : Settler) (R : Recorder) (ownDoubts light ownMoves : Bool) (start
           if tally.example_.isNone then
             tally := { tally with example_ := some (" ; ".intercalate (trail.reverse ++ [s!"handle {showPaths pend}"])) }
         if n > 0 then
-          let outside := (outsideMoves light d k next).map (fun (name, d', sent) =>
-            (name, Moment.change (toWorld d') ⟨sent, []⟩, d'))
-          let own := if !ownMoves then [] else (ownOps light (view w.table) d.t k next).map (fun (name, op) =>
-            let m := Moment.own op (fun _ => k) ⟨[], []⟩
-            let after := m.world (toWorld d)
-            let sent : Batch := ⟨if after.fs.entries != d.t then ownReport d.t after.fs.entries op else [], []⟩
-            (name, Moment.own op (fun _ => k) sent, ⟨after.fs.entries, d.out⟩))
-          for (name, m, d') in outside ++ own do
-            if diskWF d'.t = false then
+          for (name, m) in moments light ownMoves d w k next do
+            let d' := m.world d
+            if diskWF d'.fs.entries = false then
               tally := { tally with invalid := tally.invalid + 1 }
-            else if !(explained d.t d'.t m.sent) then
-              tally := { tally with unexplained := tally.unexplained + 1 }
               if tally.example_.isNone then
-                tally := { tally with example_ := some ("unexplained " ++ " ; ".intercalate (trail.reverse ++ [name])) }
+                tally := { tally with example_ := some ("invalid " ++ " ; ".intercalate (trail.reverse ++ [name])) }
+            else if !(reportedStep d m) then
+              tally := { tally with unreported := tally.unreported + 1 }
+              if tally.example_.isNone then
+                tally := { tally with example_ := some ("unreported " ++ " ; ".intercalate (trail.reverse ++ [name])) }
             else
-              let (w1, _) := (if ownDoubts then stepWith S R else stepPlain S R) (w, toWorld d) m
+              let (w1, _) := (if ownDoubts then stepWith S R else stepWithoutDoubt S R) (w, d) m
               let pend' := dedup (pend ++ m.sent.touched)
               for h in handleSets pend' do
-                let w2 := if h.isEmpty then w1 else S w1 (toWorld d') ⟨h, []⟩
+                let w2 := if h.isEmpty then w1 else S w1 d' ⟨h, []⟩
                 let label := if h.isEmpty then [name] else [s!"handle {showPaths h}", name]
                 stack := (d', w2, pend'.filter (fun p => !h.contains p), n - 1, k + 1, next + 2,
                   label ++ trail) :: stack
     return tally
 
-def starts : List (String × Disk) :=
-  [("one note", ⟨[([a], file 10 1)], []⟩),
-   ("a note in a folder", ⟨[([d], dir 20), ([d, a], file 10 1)], []⟩),
-   ("two notes", ⟨[([a], file 10 1), ([d], dir 20), ([d, a], file 11 1)], []⟩),
-   ("a nested link", ⟨[([a], file 10 1), ([d], dir 20), ([d, x], dir 21), ([d, x, a], file 10 1)], []⟩),
-   ("a note with a backup link", ⟨[([a], file 10 1), ([d], dir 20)], [(10, 1)]⟩)]
+def starts : List (String × World) :=
+  [("one note", toWorld [([a], file 10 1)] []),
+   ("a note in a folder", toWorld [([d], dir 20), ([d, a], file 10 1)] []),
+   ("two notes", toWorld [([a], file 10 1), ([d], dir 20), ([d, a], file 11 1)] []),
+   ("a nested link", toWorld [([a], file 10 1), ([d], dir 20), ([d, x], dir 21), ([d, x, a], file 10 1)] []),
+   ("a note with a backup link and a file outside", toWorld [([a], file 10 1), ([d], dir 20)] [(10, 1), (30, 1)]),
+   ("a nested note with a backup link", toWorld [([d], dir 20), ([d, x], dir 21), ([d, x, a], file 10 1)] [(10, 1)])]
 
-def smallDisks : List Disk :=
-  starts.flatMap (fun (_, s) => s :: (outsideMoves false s 2 60).map (·.2.1)) |>.filter (fun d => diskWF d.t)
+def teethStarts : List (String × World) := starts.filter (·.1 == "a nested link") ++ starts.filter (·.1 != "a nested link")
+
+def smallDisks : List World :=
+  starts.flatMap (fun (_, s) => s :: (diskOps false s 2 60).filterMap (fun (_, op) => applyOp op s))
+    |>.filter (fun w => diskWF w.fs.entries)
 
 def contentKeys (xs : List Table) : List Path := dedup (xs.flatMap keys)
+
+def nextDisks (w : World) (k next : Nat) : List Table :=
+  w.fs.entries :: (diskOps false w k next).filterMap (fun (_, op) => (applyOp op w).map (·.fs.entries))
 
 def ownChecks (R : Recorder) : Nat × Option String := Id.run do
   let c : Nat → Nat := fun _ => 50
   let mut fails := 0
   let mut ex : Option String := none
-  for d0 in smallDisks do
-    let sh := view d0.t
-    for (name, op) in ownOps false sh d0.t 40 70 do
-      if !ownFits d0.t op then continue
-      let some d0' := applyOwn op d0.t c | continue
+  for w0 in smallDisks do
+    let d0 := w0.fs.entries
+    let sh := view d0
+    for (name, op) in ownOps false sh d0 40 70 do
+      if !ownFits d0 op then continue
+      let some d0' := applyOwn op d0 c | continue
       if !diskWF d0' then continue
       let mut ok := true
-      if !sameRowsB (comparableTable (R sh d0' op)) (comparableTable (view d0')) then ok := false
-      let ones := (outsideMoves false ⟨d0.t, d0.out⟩ 45 80).map (·.2.1.t)
-      for d1 in d0.t :: ones do
+      if !sameRows (comparableTable (R sh d0' op)) (comparableTable (view d0')) then ok := false
+      for d1 in nextDisks w0 45 80 do
         if !(diskWF d1 && ownFits d1 op) then continue
         let some d1' := applyOwn op d1 c | continue
         if recordable d0' op && recordable d1' op &&
@@ -203,8 +199,7 @@ def ownChecks (R : Recorder) : Nat × Option String := Id.run do
         if !(recordable d1 op || R sh d1 op == sh) then ok := false
         if !(contentKeys [sh, d1']).all (fun x => touchedBy sh op x || find (R sh d1' op) x == find sh x) then
           ok := false
-        let threes := (outsideMoves false ⟨d1', d0.out⟩ 55 90).map (·.2.1.t)
-        for d3 in d1' :: threes do
+        for d3 in nextDisks { w0 with fs := { w0.fs with entries := d1' } } 55 90 do
           if !diskWF d3 then continue
           let events := (normalise (R sh d1' op) ⟨d3, none, id⟩ wholeVault).events
           for x in contentKeys [d0', d3] do
@@ -217,39 +212,47 @@ def ownChecks (R : Recorder) : Nat × Option String := Id.run do
       match op with
       | .wroteAll ws =>
         if recordable d0' op then
-          if !sameRowsB (R sh d0' op) (ws.foldl (fun t w => R t d0' (.wrote w.1 w.2)) sh) then ok := false
+          if !sameRows (R sh d0' op) (ws.foldl (fun t w => R t d0' (.wrote w.1 w.2)) sh) then ok := false
         let fs := batchFolders sh ws
         if (dedup fs).length != fs.length then ok := false
         if R sh d0' op != R sh (d0'.filter (fun e => fs.contains (folderOf e.1))) op then ok := false
       | _ => pure ()
       if !ok then
         fails := fails + 1
-        if ex.isNone then ex := some s!"{name} on {repr d0.t}"
+        if ex.isNone then ex := some s!"{name} on {repr d0}"
   return (fails, ex)
 
-def depthFrom (args : List String) : Nat := (args.head?.bind String.toNat?).getD 3
+def minimumDepth : Nat := 3
+
+def depthFrom (args : List String) : Nat := (args.head?.bind String.toNat?).getD minimumDepth
 
 def main (args : List String) : IO UInt32 := do
   let depth := depthFrom args
+  if depth < minimumDepth then
+    IO.eprintln s!"depth {depth} is below the minimum {minimumDepth}: at depth 2 the wrong model in which own operations doubt nothing is not caught"
+    return 2
   let mut failed := false
   let only := (args.drop 1).head?.bind String.toNat?
-  let plans := [(false, min depth 2)] ++ (if depth > 2 then [(true, depth)] else [])
+  let plans := [(false, 2), (true, depth)]
   for (label, s) in (starts.zip (List.range starts.length)).filterMap
       (fun ((l, s), i) => if only.all (· == i) then some (l, s) else none) do
     for (light, n) in plans do
-      let t := search settle record true light true s n
-      let ops := if light then "renames, links, removals and status changes" else "every operation"
-      IO.println s!"bounded check depth {n} with {ops} start {label}: runs {t.runs} bad {t.bad} unexplained {t.unexplained} invalid {t.invalid} unbounded {t.unbounded}"
+      let t := search settle record true light true false s n
+      let ops := if light then "renames, links, removals, status changes and moves across the vault edge"
+        else "every operation"
+      IO.println s!"bounded check depth {n} with {ops} start {label}: runs {t.runs} bad {t.bad} unreported {t.unreported} invalid {t.invalid} unbounded {t.unbounded}"
       if let some x := t.example_ then IO.println s!"  first: {x}"
-      if t.bad + t.unexplained + t.invalid + t.unbounded > 0 then failed := true
+      (← IO.getStdout).flush
+      if t.bad + t.unreported + t.invalid + t.unbounded > 0 then failed := true
   let wrongSettlers : List (String × Settler × Recorder × Bool) :=
     [("current", current, record, true), ("no root rescan", noRootRescan, record, true),
      ("no doubt", noDoubt, record, true), ("unchecked disk", settle, uncheckedDisk, true),
      ("own operations doubt nothing", settle, record, false)]
   let mut missed := 0
   for (label, S, R, own) in wrongSettlers do
-    let caught := plans.any (fun (light, n) => starts.any (fun (_, s) => (search S R own light true s n).bad > 0))
+    let caught := plans.any (fun (light, n) => teethStarts.any (fun (_, s) => (search S R own light true true s n).bad > 0))
     IO.println s!"wrong run model {label} caught {caught}"
+    (← IO.getStdout).flush
     if !caught then missed := missed + 1
   let (fails, ex) := ownChecks record
   IO.println s!"own operation checks on {smallDisks.length} disks fails {fails}"

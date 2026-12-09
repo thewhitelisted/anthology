@@ -1302,6 +1302,10 @@ fn lean_watch_runs_pass_the_bounded_check() {
             .unwrap_or_else(|e| panic!("ANTHOLOGY_CHECK_DEPTH={v:?} is not a depth: {e}")),
         Err(e) => panic!("ANTHOLOGY_CHECK_DEPTH is not a depth: {e}"),
     };
+    assert!(
+        depth >= 3,
+        "ANTHOLOGY_CHECK_DEPTH={depth}: the watcher runs need depth 3 or more, because the wrong model in which own operations doubt nothing fails only at depth 3"
+    );
     let out = Command::new(lean_dir.join(".lake/build/bin/anthology-watch-runs"))
         .arg(depth.to_string())
         .output()
@@ -1309,15 +1313,15 @@ fn lean_watch_runs_pass_the_bounded_check() {
     let text = String::from_utf8(out.stdout).expect("utf-8 output");
     assert!(out.status.success(), "{text}");
     assert!(
-        text.contains("own operation checks on 87 disks fails 0"),
+        text.contains("own operation checks on 173 disks fails 0"),
         "{text}"
     );
     assert!(text.contains("wrong models not caught 0"), "{text}");
     let clean = text
         .lines()
         .filter(|l| l.starts_with("bounded check"))
-        .filter(|l| l.ends_with(" bad 0 unexplained 0 invalid 0 unbounded 0"))
+        .filter(|l| l.ends_with(" bad 0 unreported 0 invalid 0 unbounded 0"))
         .count();
-    assert_eq!(clean, if depth > 2 { 10 } else { 5 }, "{text}");
+    assert_eq!(clean, 12, "{text}");
     println!("{text}");
 }
