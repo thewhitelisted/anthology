@@ -213,7 +213,155 @@ theorem sameObject_compares_inodes : SameObjectComparesInodes sameObject := by
   intro v a b
   cases a <;> cases b <;> simp only [sameObject, sameMeta] <;> cases v.kindIdentity <;> simp
 
-theorem grow_adds_what_the_rules_name : GrowAddsWhatTheRulesName grow := sorry
+theorem grow_adds_what_the_rules_name : GrowAddsWhatTheRulesName grow := by
+  intro v sh fs s
+  refine ⟨nodup_dedup _, fun x => ?_⟩
+  have hso : ∀ a b, sameObject v a b = true ↔
+      ∃ x y, a = some x ∧ b = some y ∧ x.ino = y.ino ∧ (v.kindIdentity = true → x.kind = y.kind) :=
+    sameObject_compares_inodes v
+  have hk : ∀ k m, isKind k m = true ↔ ∃ x, m = some x ∧ x.kind = k := isKind_reads_the_kind
+  have hsu : ∀ a p, strictUnder a p = true ↔ StrictlyBelow a p := strictUnder_is_strictly_below
+  have hpa : ∀ p y, y ∈ properAncestors p ↔ y ≠ [] ∧ StrictlyBelow y p :=
+    fun p => (properAncestors_are_the_folders_above p).2
+  simp only [grow, mem_dedup, List.mem_filter, List.mem_append]
+  rw [and_comm]
+  apply and_congr Iff.rfl
+  unfold Grows
+  constructor
+  · rintro (((((hs | ha) | hd) | hl) | hi) | hp)
+    · exact Or.inl hs
+    · right; left
+      split at ha
+      · next hv =>
+        obtain ⟨p, hp, hx⟩ := List.mem_flatMap.1 ha
+        exact ⟨hv, p, hp, ((hpa p x).1 hx).1, ((hpa p x).1 hx).2⟩
+      · cases ha
+    · right; right; left
+      split at hd
+      · next hv =>
+        obtain ⟨p, hp, hx⟩ := List.mem_flatMap.1 hd
+        split at hx
+        · cases hx
+        · next hno =>
+          refine ⟨hv, p, hp, fun ⟨o, n, ho, hn, hi, hkk⟩ => hno ((hso _ _).2 ⟨o, n, ho, hn, hi, hkk⟩), ?_⟩
+          rcases List.mem_append.1 hx with hx | hx
+          · split at hx
+            · next hdk =>
+              obtain ⟨hxk, hxs⟩ := List.mem_filter.1 hx
+              exact ⟨(hsu p x).1 hxs, Or.inl ⟨(hk _ _).1 hdk, hxk⟩⟩
+            · cases hx
+          · split at hx
+            · next hsk =>
+              obtain ⟨hxk, hxs⟩ := List.mem_filter.1 hx
+              exact ⟨(hsu p x).1 hxs, Or.inr ⟨(hk _ _).1 hsk, hxk⟩⟩
+            · cases hx
+      · cases hd
+    · right; right; right; left
+      revert hl
+      cases hloc : fs.locate with
+      | none => intro hl; cases hl
+      | some f =>
+        intro hl
+        cases hu : v.useLocate
+        · simp [hu] at hl
+        · simp only [hu, Bool.not_true, Bool.false_eq_true, ite_false] at hl
+          obtain ⟨p, hp, hx⟩ := List.mem_filterMap.1 hl
+          refine ⟨rfl, f, rfl, p, hp, ?_⟩
+          revert hx
+          cases hm : find sh p with
+          | none => intro hx; cases hx
+          | some m =>
+            intro hx
+            cases hb : s.any (fun q => inoAt fs.entries q == some m.ino)
+            · simp [hb] at hx
+              refine ⟨m, rfl, fun ⟨q, hq, hi⟩ => ?_, hx⟩
+              have := List.any_eq_false.1 hb q hq
+              simp [hi] at this
+            · simp [hb] at hx
+    · right; right; right; right; left
+      split at hi
+      · next hv =>
+        obtain ⟨p, hp, hx⟩ := List.mem_flatMap.1 hi
+        obtain ⟨m, hm, hx⟩ := List.mem_flatMap.1 hx
+        have hm' : find sh p = some m ∨ find fs.entries p = some m := by
+          simp only [List.mem_filterMap, List.mem_cons, List.not_mem_nil, or_false, id] at hm
+          obtain ⟨o, ho, ho'⟩ := hm
+          rcases ho with h | h
+          · exact Or.inl (h ▸ ho')
+          · exact Or.inr (h ▸ ho')
+        split at hx
+        · next hc =>
+          simp only [keys, List.mem_map, List.mem_filter, beq_iff_eq] at hx
+          obtain ⟨e, ⟨he, hei⟩, rfl⟩ := hx
+          refine ⟨hv, p, hp, m, hm', ?_, e, he, rfl, hei⟩
+          simpa using hc
+        · cases hx
+      · cases hi
+    · right; right; right; right; right
+      split at hp
+      · next hv =>
+        obtain ⟨p, hp, hx⟩ := List.mem_flatMap.1 hp
+        obtain ⟨hk', hc⟩ := List.mem_filter.1 hx
+        simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq] at hc
+        refine ⟨hv, p, hp, hc.1, hc.2, ?_⟩
+        rcases List.mem_append.1 hk' with h1 | h1
+        · exact Or.inl h1
+        · split at h1
+          · next hsh => exact Or.inr ⟨hsh, h1⟩
+          · cases h1
+      · cases hp
+  · rintro (hs | ⟨hv, p, hp, hx0, hxb⟩ | ⟨hv, p, hp, hno, hxb, hk'⟩ | ⟨hv, f, hf, p, hp, m, hm, hh, hx⟩ |
+      ⟨hv, p, hp, m, hm, hfo, e, he, hex, hei⟩ | ⟨hv, p, hp, hxp, hfold, hk'⟩)
+    · exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl hs))))
+    · refine Or.inl (Or.inl (Or.inl (Or.inl (Or.inr ?_))))
+      simp only [hv, ite_true]
+      exact List.mem_flatMap.2 ⟨p, hp, (hpa p x).2 ⟨hx0, hxb⟩⟩
+    · refine Or.inl (Or.inl (Or.inl (Or.inr ?_)))
+      simp only [hv, ite_true]
+      refine List.mem_flatMap.2 ⟨p, hp, ?_⟩
+      have hns : sameObject v (find sh p) (find fs.entries p) = false := by
+        cases h : sameObject v (find sh p) (find fs.entries p)
+        · rfl
+        · obtain ⟨o, n, ho, hn, hi, hkk⟩ := (hso _ _).1 h
+          exact absurd ⟨o, n, ho, hn, hi, hkk⟩ hno
+      simp only [hns, Bool.false_eq_true, ite_false]
+      rcases hk' with ⟨hdk, hxk⟩ | ⟨hsk, hxk⟩
+      · refine List.mem_append.2 (Or.inl ?_)
+        rw [ite_eq_left ((hk _ _).2 hdk)]
+        exact List.mem_filter.2 ⟨hxk, (hsu p x).2 hxb⟩
+      · refine List.mem_append.2 (Or.inr ?_)
+        rw [ite_eq_left ((hk _ _).2 hsk)]
+        exact List.mem_filter.2 ⟨hxk, (hsu p x).2 hxb⟩
+    · refine Or.inl (Or.inl (Or.inr ?_))
+      rw [hf]
+      simp only [hv, Bool.not_true, Bool.false_eq_true, ite_false]
+      refine List.mem_filterMap.2 ⟨p, hp, ?_⟩
+      rw [hm]
+      have hn : (s.any fun q => inoAt fs.entries q == some m.ino) = false := by
+        cases h : s.any fun q => inoAt fs.entries q == some m.ino
+        · rfl
+        · obtain ⟨q, hq, hi⟩ := List.any_eq_true.1 h
+          exact absurd ⟨q, hq, by simpa using hi⟩ hh
+      simp only [hn, Bool.false_eq_true, ite_false]
+      exact hx
+    · refine Or.inl (Or.inr ?_)
+      simp only [hv, ite_true]
+      refine List.mem_flatMap.2 ⟨p, hp, List.mem_flatMap.2 ⟨m, ?_, ?_⟩⟩
+      · simp only [List.mem_filterMap, List.mem_cons, List.not_mem_nil, or_false, id]
+        rcases hm with hm | hm
+        · exact ⟨_, Or.inl rfl, hm⟩
+        · exact ⟨_, Or.inr rfl, hm⟩
+      · have hc : (!v.fileSiblingsOnly || decide (m.kind = .file)) = true := by
+          rcases hfo with h | h <;> simp [h]
+        rw [ite_eq_left hc]
+        simp only [keys, List.mem_map, List.mem_filter, beq_iff_eq]
+        exact ⟨e, ⟨he, hei⟩, hex⟩
+    · refine Or.inr ?_
+      simp only [hv, ite_true]
+      refine List.mem_flatMap.2 ⟨p, hp, List.mem_filter.2 ⟨?_, by simp [hxp, hfold]⟩⟩
+      rcases hk' with h1 | ⟨hsh, h1⟩
+      · exact List.mem_append.2 (Or.inl h1)
+      · exact List.mem_append.2 (Or.inr (by simp only [hsh, ite_true]; exact h1))
 
 theorem scope_is_the_grown_seeds : ScopeIsTheGrownSeeds scope := by
   intro v sh fs b hc
