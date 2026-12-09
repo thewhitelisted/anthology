@@ -13,10 +13,6 @@ const LINKS_SIZES: &[&str] = &["small", "large"];
 pub const COMPARISONS: &[(&str, &str)] = &[
     ("anthology-model", "lean_model_matches_rust"),
     ("anthology-watch-model", "lean_watch_model_matches_rust"),
-    (
-        "anthology-watch-runs",
-        "lean_watch_runs_pass_the_bounded_check",
-    ),
     ("anthology-agenda-model", "agenda_index_matches_lean_model"),
     (
         "anthology-links-model",
@@ -31,6 +27,11 @@ pub const COMPARISONS: &[(&str, &str)] = &[
         "lean_diff::t2b_checker_accepts_the_spec_examples_and_enumerated_documents_and_catches_every_wrong_builder",
     ),
 ];
+
+pub const NIGHTLY: &[(&str, &str)] = &[(
+    "anthology-watch-runs",
+    "lean_watch_runs_pass_the_bounded_check",
+)];
 
 pub struct LeanTree<'a> {
     pub lakefile: &'a str,
@@ -99,8 +100,8 @@ pub fn violations(tree: &LeanTree) -> Vec<String> {
         };
         if tests.is_empty() || !tests.iter().all(uses) {
             found.push(format!(
-                "no test in COMPARISONS runs {executable}: add one that is #[ignore]d and uses the \
-                 program directly or through functions of the same file"
+                "no test in COMPARISONS or NIGHTLY runs {executable}: add one that is #[ignore]d and \
+                 uses the program directly or through functions of the same file"
             ));
         }
     }
@@ -298,7 +299,7 @@ root = "Main"
         ] {
             let found = check(LAKEFILE, AUDIT, MODULES, rust);
             assert_eq!(found.len(), 1, "{rust}");
-            assert!(found[0].starts_with("no test in COMPARISONS runs a-model"));
+            assert!(found[0].starts_with("no test in COMPARISONS or NIGHTLY runs a-model"));
         }
     }
 
@@ -310,7 +311,9 @@ root = "Main"
                 + &format!("\n[[lean_exe]]\nname = \"{program}\"\nroot = \"Main\"\n");
             let found = check(&lakefile, AUDIT, MODULES, RUST);
             assert_eq!(found.len(), 1, "{program}");
-            assert!(found[0].starts_with(&format!("no test in COMPARISONS runs {program}")));
+            assert!(
+                found[0].starts_with(&format!("no test in COMPARISONS or NIGHTLY runs {program}"))
+            );
             let run = format!("{RUST}#[test]\n#[ignore]\nfn {test}() {{ \"{program}\" }}\n");
             let found = check(&lakefile, AUDIT, MODULES, &run);
             assert_eq!(found.is_empty(), program == "a-soak", "{found:?}");
