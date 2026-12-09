@@ -1220,6 +1220,47 @@ fn term_strategy() -> impl Strategy<Value = Term> {
         })
 }
 
+fn assert_opened_as_its_version_says(version: i32) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("index.sqlite");
+    fs::write(&db_path, closed_database()).expect("write db");
+    rusqlite::Connection::open(&db_path)
+        .and_then(|conn| conn.execute_batch(&format!("PRAGMA user_version = {version};")))
+        .expect("any i32 is a valid user_version");
+
+    let (db, state) = VaultDb::open(&db_path).expect("a whole database opens");
+    let (expected, files) = if version == SCHEMA_VERSION {
+        (OpenState::Ready, NOTES)
+    } else {
+        (
+            OpenState::Recreated {
+                previous_version: version,
+            },
+            0,
+        )
+    };
+    assert_eq!(state, expected, "version {version}");
+    assert_eq!(
+        db.schema_version().expect("version"),
+        SCHEMA_VERSION,
+        "version {version}"
+    );
+    assert_eq!(
+        db.all_file_metas().expect("metas").len(),
+        files,
+        "version {version}"
+    );
+}
+
+#[test]
+fn every_version_near_zero_and_near_the_schema_version_opens_as_it_says() {
+    let near = (-2..=0).chain(SCHEMA_VERSION - 2..=SCHEMA_VERSION + 2);
+    let versions: BTreeSet<i32> = near.chain([i32::MIN, i32::MAX]).collect();
+    for version in versions {
+        assert_opened_as_its_version_says(version);
+    }
+}
+
 proptest! {
     #![proptest_config(fixed_seed::cases(96))]
 
@@ -1227,22 +1268,7 @@ proptest! {
     fn a_database_of_any_other_version_is_rebuilt_and_reported_with_that_version(
         version in prop_oneof![any::<i32>(), -2i32..=0, SCHEMA_VERSION - 2..=SCHEMA_VERSION + 2],
     ) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let db_path = dir.path().join("index.sqlite");
-        fs::write(&db_path, closed_database()).expect("write db");
-        rusqlite::Connection::open(&db_path)
-            .and_then(|conn| conn.execute_batch(&format!("PRAGMA user_version = {version};")))
-            .expect("any i32 is a valid user_version");
-
-        let (db, state) = VaultDb::open(&db_path).expect("a whole database opens");
-        let (expected, files) = if version == SCHEMA_VERSION {
-            (OpenState::Ready, NOTES)
-        } else {
-            (OpenState::Recreated { previous_version: version }, 0)
-        };
-        prop_assert_eq!(state, expected);
-        prop_assert_eq!(db.schema_version().expect("version"), SCHEMA_VERSION);
-        prop_assert_eq!(db.all_file_metas().expect("metas").len(), files);
+        assert_opened_as_its_version_says(version);
     }
 
     #[test]
