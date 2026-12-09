@@ -140,20 +140,34 @@ pub fn report(
         )
         .expect("writing to a String does not fail");
     }
-    if failed.is_empty() && !outcome.succeeded {
-        let errors: Vec<&str> = outcome
-            .output
-            .lines()
-            .filter(|line| line.starts_with("error"))
-            .collect();
+    if !outcome.succeeded {
+        if failed.is_empty() {
+            text.push_str("\nno failing test is named; reproduce with the whole command above\n");
+        }
         writeln!(
             text,
-            "\nno failing test is named; reproduce with the whole command above\n{}",
-            errors.join("\n")
+            "\ncargo's errors:\n{}",
+            cargo_errors(outcome.output).join("\n")
         )
         .expect("writing to a String does not fail");
     }
     Some(text)
+}
+
+pub fn cargo_errors(output: &str) -> Vec<&str> {
+    let mut errors = Vec::new();
+    let mut listing = false;
+    for line in output.lines() {
+        if line.starts_with("error") {
+            errors.push(line);
+            listing = line.ends_with("failed:");
+        } else if listing && line.starts_with(char::is_whitespace) {
+            errors.push(line);
+        } else {
+            listing = false;
+        }
+    }
+    errors
 }
 
 #[cfg(test)]
@@ -309,5 +323,60 @@ mod tests {
         let text = report(&header, &env(), &plan, &outcome(false, crashed)).expect("a report");
         assert!(text.contains("no failing test is named"), "{text}");
         assert!(text.ends_with("--test links`\n"), "{text}");
+    }
+
+    #[test]
+    fn a_run_that_goes_on_after_a_failure_reports_every_failed_binary() {
+        let plan = Plan {
+            name: "vault".to_owned(),
+            expected: Vec::new(),
+            cargo: words("test --no-fail-fast -p anthology-vault -- --include-ignored"),
+        };
+        let header = header("vault", "abc", "rustc 1.0.0", &env(), &plan.cargo);
+        let output = "\
+            test a::one ... FAILED\n\
+            error: test failed, to rerun pass `-p anthology-vault --test a`\n\
+            test b::two ... ok\n\
+            error: test failed, to rerun pass `-p anthology-vault --test crashes`\n\
+            test c::three ... FAILED\n\
+            error: test failed, to rerun pass `-p anthology-vault --test c`\n\
+            error: 3 targets failed:\n    \
+                `-p anthology-vault --test a`\n    \
+                `-p anthology-vault --test crashes`\n    \
+                `-p anthology-vault --test c`\n\
+            ";
+        let text = report(
+            &header,
+            &env(),
+            &plan,
+            &Outcome {
+                succeeded: false,
+                status: "exit status: 101".to_owned(),
+                output,
+            },
+        )
+        .expect("a report");
+        assert!(text.contains("\nfailed: a::one\nreproduce: "), "{text}");
+        assert!(text.contains("\nfailed: c::three\nreproduce: "), "{text}");
+        assert!(
+            text.contains(
+                "test --no-fail-fast -p anthology-vault -- --include-ignored --exact c::three\n"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("no failing test is named"), "{text}");
+        assert!(
+            text.ends_with(
+                "\ncargo's errors:\n\
+                 error: test failed, to rerun pass `-p anthology-vault --test a`\n\
+                 error: test failed, to rerun pass `-p anthology-vault --test crashes`\n\
+                 error: test failed, to rerun pass `-p anthology-vault --test c`\n\
+                 error: 3 targets failed:\n    \
+                 `-p anthology-vault --test a`\n    \
+                 `-p anthology-vault --test crashes`\n    \
+                 `-p anthology-vault --test c`\n"
+            ),
+            "{text}"
+        );
     }
 }

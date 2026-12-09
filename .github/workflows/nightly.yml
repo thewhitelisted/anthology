@@ -94,7 +94,7 @@ jobs:
         run: >-
           cargo run --locked --release -p long-run --
           parse-and-text --
-          test --release --locked -p anthology-parse -p anthology-text -p test-knobs -p long-run
+          test --release --locked --no-fail-fast -p anthology-parse -p anthology-text -p test-knobs -p long-run
           -- --include-ignored
           --skip full_parse_time_grows_linearly
           --skip typing_in_a_1mb_note_reparses_in_under_5ms
@@ -168,7 +168,7 @@ jobs:
         run: >-
           cargo run --locked --release -p long-run --
           links-large --expect "large exhaustive: 2349710 questions compared" --
-          test --release --locked -p anthology-vault --test links
+          test --release --locked --no-fail-fast -p anthology-vault --test links
           -- --ignored --exact lean_diff::lean_links_model_matches_rust --show-output
 
       - name: Every other test of the vault and the vault generator, the ignored ones too
@@ -177,7 +177,7 @@ jobs:
         run: >-
           cargo run --locked --release -p long-run --
           vault --
-          test --release --locked -p anthology-vault -p gen-vault
+          test --release --locked --no-fail-fast -p anthology-vault -p gen-vault
           -- --include-ignored
           --skip lean_diff::lean_links_model_matches_rust
           --skip save_timing_one_at_a_time_and_in_one_batch
