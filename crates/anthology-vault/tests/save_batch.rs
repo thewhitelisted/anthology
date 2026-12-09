@@ -5,8 +5,9 @@ use std::fs::{self, File, Permissions};
 use std::io::{self, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::slice;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -38,11 +39,71 @@ const OTHER: &str = "what another app wrote, longer than both of our texts toget
 
 type Placed = Result<SaveOutcome, SaveError>;
 
-fn scratch() -> tempfile::TempDir {
-    tempfile::Builder::new()
+struct Scratch(Option<tempfile::TempDir>);
+
+impl Scratch {
+    fn path(&self) -> &Path {
+        self.0.as_ref().expect("removed only when dropped").path()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let Some(dir) = self.0.take() else {
+            return;
+        };
+        for (program, args) in [
+            ("/usr/bin/chflags", &["-R", "nouchg,nouappnd"][..]),
+            ("/bin/chmod", &["-R", "-N"][..]),
+            ("/bin/chmod", &["-R", "u+rwX"][..]),
+        ] {
+            let _ = Command::new(program)
+                .args(args)
+                .arg(dir.path())
+                .stderr(Stdio::null())
+                .status();
+        }
+        let removed = dir.close();
+        if thread::panicking() {
+            return;
+        }
+        removed.expect("the scratch folder and everything in it are removed");
+    }
+}
+
+fn scratch() -> Scratch {
+    let dir = tempfile::Builder::new()
         .prefix("anthology-batch-")
         .tempdir()
-        .expect("temp dir")
+        .expect("temp dir");
+    Scratch(Some(dir))
+}
+
+#[test]
+fn a_scratch_folder_is_removed_with_its_locked_files_also_when_a_test_fails() {
+    for fails in [false, true] {
+        let mut used = None;
+        let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+            let dir = scratch();
+            used = Some(dir.path().to_path_buf());
+            let folder = dir.path().join("folder");
+            fs::create_dir(&folder).expect("folder");
+            for (name, flag) in [("locked", "uchg"), ("append-only", "uappnd")] {
+                let path = folder.join(name);
+                fs::write(&path, name).expect("file");
+                chflags(flag, &path);
+            }
+            let undeletable = folder.join("undeletable");
+            fs::write(&undeletable, "text").expect("file");
+            chmod(&["+a", "everyone deny delete"], &undeletable);
+            chflags("uchg", &folder);
+            assert!(fs::remove_dir_all(&folder).is_err());
+            assert!(!fails, "a failing test");
+        }));
+        assert_eq!(outcome.is_err(), fails);
+        let used = used.expect("the test ran");
+        assert!(!used.exists(), "{} is left behind", used.display());
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1142,6 +1203,75 @@ fn the_old_text_is_put_back_only_over_exactly_what_anthology_wrote() {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LastChange {
+    Append,
+    MiddleByte,
+}
+
+fn change_before_the_last_look(path: &Path, change: LastChange) -> Vec<u8> {
+    let mut text = fs::read(path).expect("note");
+    match change {
+        LastChange::Append => text.extend_from_slice(b" and what another app added"),
+        LastChange::MiddleByte => {
+            let middle = text.len() / 2;
+            text[middle] = if text[middle] == b'#' { b'%' } else { b'#' };
+        }
+    }
+    fs::write(other_link(path), &text).expect("another app");
+    text
+}
+
+#[test]
+fn a_put_back_text_that_another_app_changes_before_the_last_look_is_reported() {
+    let changes = [LastChange::Append, LastChange::MiddleByte];
+    let cases = OLD_TEXTS
+        .into_iter()
+        .flat_map(|old| changes.map(|change| (old, change)))
+        .filter(|&case| case != (Old::Empty, LastChange::MiddleByte));
+    for (old, change) in cases {
+        let case = format!("{old:?} {change:?}");
+        let dir = scratch();
+        let notes = seed_over(dir.path(), &[Kind::Linked], old);
+        let path = &notes[0].path;
+        let failed = Cell::new(false);
+        let reads_after_the_failure = Cell::new(0);
+        let theirs = RefCell::new(None);
+        let disk = ScriptedDisk::new(|_, call| {
+            if failed.get() && *call == Call::Read {
+                reads_after_the_failure.set(reads_after_the_failure.get() + 1);
+                if reads_after_the_failure.get() == 2 {
+                    *theirs.borrow_mut() = Some(change_before_the_last_look(path, change));
+                }
+            }
+            if *call == Call::Write && !failed.get() {
+                failed.set(true);
+                return Err(io::Error::from_raw_os_error(libc::EIO));
+            }
+            Ok(())
+        });
+        let error = one_batch(&disk, &notes).remove(0).expect_err("it failed");
+        let SaveError::NotRestored(failure) = &error else {
+            panic!("{case}: {error:?}");
+        };
+        let changed = matches!(failure.reason, RestoreError::ChangedMeanwhile);
+        assert!(changed, "{case}: {error:?}");
+        assert_eq!(failure.old_text, notes[0].old.as_bytes(), "{case}");
+        let restoring = [
+            Call::Write,
+            Call::Read,
+            Call::Empty,
+            Call::Write,
+            Call::FullFlush,
+            Call::Stat,
+            Call::Read,
+        ];
+        assert!(disk.into_calls().ends_with(&restoring), "{case}");
+        let theirs = theirs.into_inner().expect("the other app changed the note");
+        assert_eq!(fs::read(path).expect("note"), theirs, "{case}");
+    }
+}
+
 fn check_not_put_back(old: Old, failing_call: &Call, theirs: &str) {
     let case = format!("{old:?} {failing_call:?} {theirs:?}");
     let dir = scratch();
@@ -1725,7 +1855,7 @@ fn several_megabytes_of_old_text_are_put_back_when_the_disk_fills_up_during_a_wr
 }
 
 #[test]
-fn the_error_carries_several_megabytes_of_old_text_if_an_apfs_copy_keeps_their_space() {
+fn several_megabytes_are_put_back_or_carried_by_the_error_if_an_apfs_copy_keeps_their_space() {
     let base = scratch();
     let image = Image::attach(base.path(), "APFS", "mnt");
     let note = note_of_several_megabytes(&image.mount);
@@ -1736,15 +1866,46 @@ fn the_error_carries_several_megabytes_of_old_text_if_an_apfs_copy_keeps_their_s
     sync(&copy);
     fill_up_to_a_little_room(&image.mount);
     let results = one_batch(&HostDisk, slice::from_ref(&note));
+    match &results[0] {
+        Err(SaveError::NotRestored(failure)) => {
+            assert!(failure.old_text == note.old.as_bytes());
+            assert_eq!(failure.source.raw_os_error(), Some(libc::ENOSPC));
+        }
+        put_back => {
+            assert!(is_full(put_back), "{}", summary(put_back));
+            for link in [&note.path, &other_link(&note.path)] {
+                assert!(fs::read(link).expect("note") == note.old.as_bytes());
+            }
+        }
+    }
+    assert!(fs::read(&copy).expect("copy") == note.old.as_bytes());
+}
+
+#[test]
+fn the_error_carries_several_megabytes_of_old_text_when_they_cannot_be_written_back() {
+    let dir = scratch();
+    let note = note_of_several_megabytes(dir.path());
+    assert!(note.old.len() > 20_000);
+    let disk = ScriptedDisk::new(|_, call| match call {
+        Call::Write => Err(io::Error::from_raw_os_error(libc::EIO)),
+        _ => Ok(()),
+    });
+    let results = one_batch(&disk, slice::from_ref(&note));
     let Err(SaveError::NotRestored(failure)) = &results[0] else {
         panic!("{}", summary(&results[0]));
     };
-    assert!(failure.old_text == note.old.as_bytes());
-    assert_eq!(failure.source.raw_os_error(), Some(libc::ENOSPC));
-    let no_room = matches!(&failure.reason, RestoreError::Io(source)
-        if source.raw_os_error() == Some(libc::ENOSPC));
-    assert!(no_room, "{:?}", failure.reason);
-    assert!(fs::read(&copy).expect("copy") == note.old.as_bytes());
+    assert!(
+        failure.old_text == note.old.as_bytes(),
+        "the error carries {} of {} bytes",
+        failure.old_text.len(),
+        note.old.len()
+    );
+    assert_eq!(failure.source.raw_os_error(), Some(libc::EIO));
+    let failed_again = matches!(&failure.reason, RestoreError::Io(source)
+        if source.raw_os_error() == Some(libc::EIO));
+    assert!(failed_again, "{:?}", failure.reason);
+    let calls = disk.into_calls();
+    assert_eq!(positions(&calls, |call| *call == Call::Write).len(), 2);
 }
 
 #[test]
