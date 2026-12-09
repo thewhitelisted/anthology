@@ -232,7 +232,8 @@ const INPUT_SPACE: &[(&str, &str)] = &[
         "a_bounded_wait_returns_the_result_or_the_panic_and_fails_when_the_work_hangs",
     ),
     (
-        "work that opens the pipe, panics first, ends without opening it, or hangs",
+        "work that reads the pipe; panics, ends, or opens it and ends, before it is written; hangs; \
+         panics or hangs after reading",
         "a_wait_for_the_pipe_returns_its_writer_or_the_panic_and_fails_when_the_work_ends_or_hangs",
     ),
     (
@@ -3755,7 +3756,7 @@ impl<T> Finishing<T> {
         match self.0.recv_timeout(left) {
             Ok(Ok(value)) => value,
             Ok(Err(panicked)) => panic::resume_unwind(panicked),
-            Err(_) => panic!("{name} did not finish within {LONGEST_OPERATION:?}"),
+            Err(_) => panic!("{name} did not finish within {left:?}"),
         }
     }
 }
@@ -3795,7 +3796,7 @@ impl<T> OpeningOrFinishing<T> {
         let left = deadline.saturating_duration_since(Instant::now());
         self.reached
             .recv_timeout(left)
-            .unwrap_or_else(|_| panic!("{name}: {awaited} within {LONGEST_OPERATION:?}"))
+            .unwrap_or_else(|_| panic!("{name}: {awaited} within {left:?}"))
     }
 
     fn opened(&self, name: &str, deadline: Instant) -> fs::File {
@@ -3811,7 +3812,7 @@ impl<T> OpeningOrFinishing<T> {
             .expect("the pipe opens for reading, so its writer stops waiting");
         match finished {
             Err(panicked) => panic::resume_unwind(panicked),
-            Ok(_) => panic!("{name}: the work finished without opening the pipe"),
+            Ok(_) => panic!("{name}: the work finished before anything was written to the pipe"),
         }
     }
 
@@ -3858,7 +3859,54 @@ fn a_wait_for_the_pipe_returns_its_writer_or_the_panic_and_fails_when_the_work_e
     let ends = opening_or_finishing(fifo("ends"), || {});
     assert_eq!(
         failure(ends, "ends", soon()),
-        "ends: the work finished without opening the pipe"
+        "ends: the work finished before anything was written to the pipe"
+    );
+    for round in 0..20 {
+        let name = format!("closes{round}");
+        let closes = fifo(&name);
+        let closing = closes.clone();
+        let working = opening_or_finishing(closes, move || drop(fs::File::open(closing).unwrap()));
+        match panic::catch_unwind(AssertUnwindSafe(|| working.opened(&name, soon()))) {
+            Ok(writer) => {
+                drop(writer);
+                working.finished(&name, soon());
+            }
+            Err(payload) => assert_eq!(
+                payload.downcast_ref::<String>(),
+                Some(&format!(
+                    "{name}: the work finished before anything was written to the pipe"
+                ))
+            ),
+        }
+    }
+    let after = fifo("after");
+    let reading = after.clone();
+    let working = opening_or_finishing(after, move || {
+        fs::read(reading).unwrap();
+        panic!("after reading");
+    });
+    working.opened("after", soon()).write_all(b"text").unwrap();
+    let panicked = panic::catch_unwind(AssertUnwindSafe(|| working.finished("after", soon())));
+    let payload = panicked.expect_err("the panic is passed on");
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"after reading"));
+    let (_keeps_it_reading, never) = mpsc::channel::<()>();
+    let stays = fifo("stays");
+    let reading = stays.clone();
+    let working = opening_or_finishing(stays, move || {
+        fs::read(reading).unwrap();
+        let _ = never.recv();
+    });
+    working.opened("stays", soon()).write_all(b"text").unwrap();
+    let timed_out = panic::catch_unwind(AssertUnwindSafe(|| {
+        working.finished("stays", Instant::now() + Duration::from_millis(50))
+    }));
+    let message = timed_out.expect_err("a hang is a failure");
+    let message = message
+        .downcast_ref::<String>()
+        .expect("a formatted message");
+    assert!(
+        message.starts_with("stays: the work did not finish within"),
+        "{message}"
     );
     let (_keeps_it_waiting, never) = mpsc::channel::<()>();
     let hanging = fifo("hangs");

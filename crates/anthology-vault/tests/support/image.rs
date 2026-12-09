@@ -15,8 +15,13 @@ const VOLUME_NAME: &str = "ANTHOLOGYX";
 pub struct Image {
     pub mount: PathBuf,
     device: PathBuf,
-    device_ino: u64,
+    identity: Identity,
     _dir: tempfile::TempDir,
+}
+
+enum Identity {
+    DeviceInode(u64),
+    ImageFile(PathBuf),
 }
 
 enum Outcome {
@@ -110,7 +115,7 @@ fn base_disk(attached: &str) -> Result<(PathBuf, u64), String> {
     Ok((device, found.ino()))
 }
 
-fn base_disk_of_file(image_file: &Path) -> Result<(PathBuf, u64), String> {
+fn base_disk_of_file(image_file: &Path) -> Result<Option<PathBuf>, String> {
     let file =
         fs::metadata(image_file).map_err(|error| format!("{}: {error}", image_file.display()))?;
     let same_file = |path: &str| {
@@ -126,17 +131,23 @@ fn base_disk_of_file(image_file: &Path) -> Result<(PathBuf, u64), String> {
             image.push('\n');
         }
     }
-    let image = images
-        .iter()
-        .find(|image| {
-            image.lines().any(|line| {
-                line.split_once(':').is_some_and(|(key, value)| {
-                    key.trim_end() == "image-path" && same_file(value.trim_start())
-                })
+    let Some(image) = images.iter().find(|image| {
+        image.lines().any(|line| {
+            line.split_once(':').is_some_and(|(key, value)| {
+                key.trim_end() == "image-path" && same_file(value.trim_start())
             })
         })
-        .ok_or_else(|| format!("hdiutil info lists no disk for {}", image_file.display()))?;
-    base_disk(image)
+    }) else {
+        return Ok(None);
+    };
+    attached_device(image, |kind| kind.ends_with("_partition_scheme"))
+        .map(Some)
+        .ok_or_else(|| {
+            format!(
+                "hdiutil info lists {} with no base disk: {image:?}",
+                image_file.display()
+            )
+        })
 }
 
 impl Image {
@@ -181,23 +192,33 @@ impl Image {
             ],
         );
         let printed = base_disk(&attached);
-        let (device, device_ino) = match &printed {
-            Ok(disk) => disk.clone(),
-            Err(failure) => base_disk_of_file(&file).unwrap_or_else(|unfound| {
-                panic!(
-                    "after hdiutil attach, {failure}, and no disk was found to detach: {unfound}"
-                )
-            }),
+        let (device, identity) = match &printed {
+            Ok((device, ino)) => (device.clone(), Identity::DeviceInode(*ino)),
+            Err(failure) => match base_disk_of_file(&file) {
+                Ok(Some(device)) => (device, Identity::ImageFile(file.clone())),
+                Ok(None) => panic!(
+                    "after hdiutil attach, {failure}; hdiutil info lists no disk for {}",
+                    file.display()
+                ),
+                Err(unfound) => panic!(
+                    "after hdiutil attach, {failure}; the disk could not be found to detach: \
+                     {unfound}"
+                ),
+            },
         };
         let image = Image {
             mount,
             device,
-            device_ino,
+            identity,
             _dir: dir,
         };
         if let Err(failure) = printed {
+            let detached = match image.eject() {
+                Ok(()) => "is detached".to_owned(),
+                Err(error) => format!("could not be detached: {error}"),
+            };
             panic!(
-                "after hdiutil attach, {failure}; {}, found by hdiutil info, is detached",
+                "after hdiutil attach, {failure}; {}, the image's disk in hdiutil info, {detached}",
                 image.device.display()
             );
         }
@@ -264,11 +285,8 @@ impl Image {
         let device = self.device.display();
         let deadline = Instant::now() + BUSY_LIMIT;
         loop {
-            match fs::metadata(&self.device) {
-                Ok(found) if found.ino() == self.device_ino => {}
-                Ok(_) => return Err(format!("{device} is another disk now, not touching it")),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Detached),
-                Err(error) => return Err(format!("{device} could not be checked: {error}")),
+            if !self.still_attached()? {
+                return Ok(Detached);
             }
             before_each_try(program, args);
             let out = Command::new(program)
@@ -292,6 +310,27 @@ impl Image {
                 ));
             }
             thread::sleep(BUSY_PAUSE);
+        }
+    }
+
+    fn still_attached(&self) -> Result<bool, String> {
+        let device = self.device.display();
+        match &self.identity {
+            Identity::DeviceInode(ino) => match fs::metadata(&self.device) {
+                Ok(found) if found.ino() == *ino => Ok(true),
+                Ok(_) => Err(format!("{device} is another disk now, not touching it")),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(format!("{device} could not be checked: {error}")),
+            },
+            Identity::ImageFile(file) => match base_disk_of_file(file)? {
+                Some(found) if found == self.device => Ok(true),
+                Some(found) => Err(format!(
+                    "{} is attached as {} now, not {device}; not touching {device}",
+                    file.display(),
+                    found.display()
+                )),
+                None => Ok(false),
+            },
         }
     }
 

@@ -8,6 +8,26 @@ mod image;
 
 use image::Image;
 
+const INPUT_SPACE: &[(&str, &str)] = &[
+    (
+        "a new ExFAT disk whose partition is held read-only while it is formatted, \
+         and again while it is mounted",
+        "a_new_disk_held_while_it_is_formatted_is_waited_for_and_then_mounted",
+    ),
+    (
+        "an HFS+ image with a file on it, dropped",
+        "a_dropped_image_is_detached_and_its_folder_removed",
+    ),
+];
+
+#[test]
+fn input_space_entries_name_real_tests() {
+    let source = include_str!("disk_image.rs");
+    for (_, test) in INPUT_SPACE {
+        assert!(source.contains(&format!("fn {test}(")), "{test}");
+    }
+}
+
 #[test]
 fn a_new_disk_held_while_it_is_formatted_is_waited_for_and_then_mounted() {
     let base = tempfile::tempdir().expect("temp dir");
@@ -23,10 +43,9 @@ fn a_new_disk_held_while_it_is_formatted_is_waited_for_and_then_mounted() {
             holding.push(fs::File::open(device).expect("this test's own new device opens"));
         }
     });
-    assert_eq!(
-        tries.get("newfs_exfat"),
-        Some(&2),
-        "formatting is busy while the device is held, and tried again once it is not: {tries:?}"
+    assert!(
+        tries.get("newfs_exfat").is_some_and(|tried| *tried >= 2),
+        "formatting is busy while the device is held, and tried again until it is not: {tries:?}"
     );
     assert!(
         tries.contains_key("diskutil"),
