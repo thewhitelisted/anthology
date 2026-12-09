@@ -1,5 +1,5 @@
 name = "anthology_model"
-defaultTargets = ["SharedDefinitions", "AnthologyModel", "anthology-model", "AnthologyWatch", "anthology-watch-model", "AnthologyAgenda", "anthology-agenda-model", "AnthologyLinks", "anthology-links-model", "AnthologyParse", "anthology-parse-model", "anthology-parse-check"]
+defaultTargets = ["SharedDefinitions", "AnthologyModel", "anthology-model", "AnthologyWatch", "anthology-watch-model", "anthology-watch-runs", "AnthologyAgenda", "anthology-agenda-model", "AnthologyLinks", "anthology-links-model", "AnthologyParse", "anthology-parse-model", "anthology-parse-check"]
 
 [leanOptions]
 warningAsError = true
@@ -26,6 +26,10 @@ root = "Main"
 [[lean_exe]]
 name = "anthology-watch-model"
 root = "WatchMain"
+
+[[lean_exe]]
+name = "anthology-watch-runs"
+root = "WatchRuns"
 
 [[lean_exe]]
 name = "anthology-agenda-model"

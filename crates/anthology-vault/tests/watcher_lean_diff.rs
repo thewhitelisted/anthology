@@ -1288,3 +1288,36 @@ fn lean_watch_model_matches_rust() {
         assert!(tags.contains(tag), "generator never produced {tag}");
     }
 }
+
+#[test]
+#[ignore = "a bounded check of the watcher change's Lean statements, not a proof; needs the Lean toolchain; run with --ignored"]
+fn lean_watch_runs_pass_the_bounded_check() {
+    let lean_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"))
+        .join("../../lean");
+    lake_build::lake_build(&lean_dir, &["anthology-watch-runs"]).expect("lake builds the check");
+    let depth: u32 = match std::env::var("ANTHOLOGY_CHECK_DEPTH") {
+        Err(std::env::VarError::NotPresent) => 3,
+        Ok(v) => v
+            .parse()
+            .unwrap_or_else(|e| panic!("ANTHOLOGY_CHECK_DEPTH={v:?} is not a depth: {e}")),
+        Err(e) => panic!("ANTHOLOGY_CHECK_DEPTH is not a depth: {e}"),
+    };
+    let out = Command::new(lean_dir.join(".lake/build/bin/anthology-watch-runs"))
+        .arg(depth.to_string())
+        .output()
+        .expect("the check starts");
+    let text = String::from_utf8(out.stdout).expect("utf-8 output");
+    assert!(out.status.success(), "{text}");
+    assert!(
+        text.contains("own operation checks on 87 disks fails 0"),
+        "{text}"
+    );
+    assert!(text.contains("wrong models not caught 0"), "{text}");
+    let clean = text
+        .lines()
+        .filter(|l| l.starts_with("bounded check"))
+        .filter(|l| l.ends_with(" bad 0 unexplained 0 invalid 0 unbounded 0"))
+        .count();
+    assert_eq!(clean, if depth > 2 { 10 } else { 5 }, "{text}");
+    println!("{text}");
+}
