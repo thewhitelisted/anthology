@@ -1,7 +1,14 @@
 mod buffer;
 mod error;
+mod grapheme;
+mod selection;
 
 pub use buffer::{
-    AppliedEdit, Content, Edit, Group, LineEnding, Loaded, ReadOnlyText, TextBuffer, strip_bom,
+    AppliedEdit, Bias, Content, Edit, Group, LineEnding, Loaded, ReadOnlyText, TextBuffer,
+    map_offset, strip_bom,
 };
-pub use error::{InvalidUtf8, PositionError, RangeError, ReplaceRangesError, TransactionError};
+pub use error::{
+    InvalidUtf8, PositionError, RangeError, ReplaceRangesError, SessionError, TransactionError,
+};
+pub use grapheme::UNICODE_VERSION;
+pub use selection::{Selection, SelectionKind, VisualKind};
