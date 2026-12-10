@@ -393,3 +393,73 @@ fn a_rejected_edit_inside_a_session_changes_nothing() {
     buffer.close_session().unwrap();
     assert!(!buffer.can_undo());
 }
+
+#[test]
+fn an_unchanged_open_session_also_rejects_a_second_open() {
+    let mut buffer = editable("a");
+    buffer.open_session().unwrap();
+    assert_eq!(buffer.open_session(), Err(SessionError::AlreadyOpen));
+    assert!(buffer.is_session_open());
+    buffer.close_session().unwrap();
+    assert!(!buffer.is_session_open());
+}
+
+#[test]
+fn reload_inside_an_unchanged_session_is_its_own_step_and_the_session_goes_on() {
+    let mut buffer = editable("a");
+    buffer.open_session().unwrap();
+    buffer.reload(b"ab").unwrap();
+    assert!(buffer.is_session_open());
+    assert!(buffer.can_undo());
+    insert(&mut buffer, 2, "c");
+    buffer.close_session().unwrap();
+    buffer.undo().unwrap();
+    assert_eq!(buffer.text(), "ab");
+    buffer.undo().unwrap();
+    assert_eq!(buffer.text(), "a");
+    assert!(!buffer.can_undo());
+}
+
+#[test]
+fn a_failed_reload_inside_an_unchanged_session_changes_nothing() {
+    let mut buffer = editable("a");
+    buffer.open_session().unwrap();
+    assert!(buffer.reload(b"\xc0").is_err());
+    assert!(buffer.is_session_open());
+    assert!(!buffer.can_undo());
+    assert_eq!(buffer.text(), "a");
+}
+
+#[test]
+fn saving_inside_an_unchanged_session_marks_the_opening_revision_saved() {
+    let mut buffer = editable("a");
+    insert(&mut buffer, 1, "b");
+    let revision = buffer.revision();
+    buffer.open_session().unwrap();
+    buffer.mark_saved();
+    assert!(!buffer.is_dirty());
+    assert_eq!(buffer.revision(), revision);
+    buffer.close_session().unwrap();
+    assert!(!buffer.is_dirty());
+    buffer.undo().unwrap();
+    assert!(buffer.is_dirty());
+}
+
+#[test]
+fn edits_that_change_nothing_or_are_rejected_keep_a_changed_session_as_it_is() {
+    let mut buffer = editable("a");
+    buffer.open_session().unwrap();
+    insert(&mut buffer, 1, "b");
+    let revision = buffer.revision();
+    buffer
+        .apply(&[Edit::new(0..1, "a")])
+        .expect("a valid replacement");
+    assert_eq!(buffer.revision(), revision);
+    assert!(buffer.apply(&[Edit::new(1..9, "")]).is_err());
+    assert_eq!(buffer.revision(), revision);
+    assert!(buffer.can_undo());
+    buffer.close_session().unwrap();
+    buffer.undo().unwrap();
+    assert_eq!(buffer.text(), "a");
+    assert!(!buffer.can_undo());
+}
