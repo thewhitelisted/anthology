@@ -126,7 +126,8 @@ Every Agenda write-back (done, defer, cancel, token removal) shows a brief toast
 - Ending a repeating series uses the heavy variant: ✕ icon in `danger`, 3px `danger` inset edge, outlined Undo: "Ended series: Weekly review · won't recur".
 
 ### Repeats that would overflow
-- Flagged up front (`RepeatPastMax`) when one repeat step from the task's placement date passes 9999-12-31 (rules in `SPEC.md`).
+- Flagged up front (`RepeatPastMax`) when one repeat step from the task's current placement date passes 9999-12-31. Depends only on the line.
+- A repeating task with no `@sched` and no `@due` is not checked up front; it advances from the completion date (today) and writes `@sched`.
 - Backstop at check-off: error toast "Can't advance: next date would be past 9999-12-31", **line unchanged, no Undo**, "Open line" button. Row stays.
 
 ## 5. Finding things
