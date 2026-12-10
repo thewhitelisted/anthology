@@ -4,6 +4,15 @@ pub const MARKDOWN_ORACLES: &[&str] = &["comrak", "pulldown-cmark"];
 
 pub const UI_MEMBER: &str = "anthology-app";
 
+pub const SEPARATED: &[(&str, &str)] = &[
+    ("anthology-layout", "anthology-vim"),
+    ("anthology-vim", "anthology-layout"),
+];
+
+pub const GRAPHEME_SEGMENTER: &str = "unicode-segmentation";
+
+pub const GRAPHEME_OWNER: &str = "anthology-text";
+
 pub fn package_names(tree_output: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for name in tree_output
@@ -25,7 +34,7 @@ pub fn markdown_oracles_in(tree_output: &str) -> Vec<String> {
     listed_in(tree_output, MARKDOWN_ORACLES)
 }
 
-fn listed_in(tree_output: &str, packages: &[&str]) -> Vec<String> {
+pub fn listed_in(tree_output: &str, packages: &[&str]) -> Vec<String> {
     let mut found: Vec<String> = package_names(tree_output)
         .into_iter()
         .map(|name| name.replace('_', "-"))
@@ -217,6 +226,14 @@ mod tests {
         assert!(
             ui_packages_in("metallic v1.0.0\ngpu-alloc v0.6.0\nwinit-extras v0.1.0\n").is_empty()
         );
+    }
+
+    #[test]
+    fn listed_in_finds_only_the_named_packages() {
+        let out = "anthology-vim v0.1.0 (/v)\nanthology-layout v0.1.0 (/v)\nunicode_segmentation v1.14.0\n";
+        assert_eq!(listed_in(out, &["anthology-layout"]), ["anthology-layout"]);
+        assert_eq!(listed_in(out, &[GRAPHEME_SEGMENTER]), [GRAPHEME_SEGMENTER]);
+        assert!(listed_in(out, &["anthology-app"]).is_empty());
     }
 
     #[test]

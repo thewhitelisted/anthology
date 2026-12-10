@@ -1,0 +1,3 @@
+[workspace]
+resolver = "3"
+members = ["anthology-text", "anthology-parse", "anthology-layout"]
