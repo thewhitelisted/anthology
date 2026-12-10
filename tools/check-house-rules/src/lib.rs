@@ -6,6 +6,7 @@ pub mod workflow;
 
 use std::env;
 use std::path::PathBuf;
+use std::process::Command;
 
 use scan::{Comment, Scan, has_word};
 
@@ -73,7 +74,32 @@ pub fn repository_root() -> PathBuf {
     PathBuf::from(package).join("../..")
 }
 
+pub fn resolve_repository_root() -> Result<PathBuf, String> {
+    if let Ok(output) = Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        && output.status.success()
+    {
+        let path = String::from_utf8(output.stdout)
+            .map_err(|error| format!("git rev-parse output is not UTF-8: {error}"))?;
+        let trimmed = path.trim_end_matches(['\r', '\n']);
+        if !trimmed.is_empty() {
+            return Ok(PathBuf::from(trimmed));
+        }
+    }
+    env::var_os("CARGO_MANIFEST_DIR")
+        .map(|package| PathBuf::from(package).join("../.."))
+        .ok_or_else(|| {
+            "could not locate repository root via git rev-parse --show-toplevel or \
+             CARGO_MANIFEST_DIR"
+                .to_owned()
+        })
+}
+
 pub fn kind(path: &str) -> Kind {
+    if path == "tools/git-hooks/commit-msg" {
+        return Kind::Shell;
+    }
     let name = path.rsplit('/').next().unwrap_or(path);
     let parts: Vec<&str> = path.split('/').collect();
     let is_test_data = parts
