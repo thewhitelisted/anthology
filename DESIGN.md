@@ -128,7 +128,7 @@ Every Agenda write-back (done, defer, cancel, token removal) shows a brief toast
 ### Repeats that would overflow
 - Flagged up front (`RepeatPastMax`) when one repeat step from the task's current placement date passes 9999-12-31. Depends only on the line.
 - A repeating task with no `@sched` and no `@due` is not checked up front; it advances from the completion date (today) and writes `@sched`.
-- Backstop at check-off: error toast "Can't advance: next date would be past 9999-12-31", **line unchanged, no Undo**, "Open line" button. Row stays.
+- Backstop at check-off (`AdvancePastMax`): error toast "Can't advance: next date would be past 9999-12-31", **line unchanged, no Undo**, "Open line" button. Row stays. Both `RepeatPastMax` and `AdvancePastMax` display `"Repeat goes past 9999-12-31"` in token/error messages.
 
 ## 5. Finding things
 
@@ -136,7 +136,7 @@ All three are centred overlays (`e2`) over a `scrim`, top 64–76, `radius.xl`.
 
 - **Fuzzy finder (⌘P)**, `size.palette_w` wide. Input 48 high, result count right ("5 of 1,284 notes"). Rows: icon · name with matched characters semibold + accent underline · folder path (`text-3`) · hints on the selected row.
   ↩ open · ⌘↩ open in split · **⇥ insert a link** to the selected note · typing `>` switches to commands.
-  Last row: **Create note "<query>"** showing the **sanitized filename** it will create: illegal characters stripped, " 2" suffix on collision, in the current note's folder (vault root if no note focused). E.g. "Risk: Q4/review" → `Projects/Risk Q4review 2.md`.
+  Last row: **Create note "<query>"** showing the **sanitized filename** it will create (sanitization, collision, and atomic creation rules in `SPEC.md`), in the current note's folder (vault root if no note focused). E.g. "Risk: Q4/review" → `Projects/Risk Q4review 2.md`.
 - **Command palette (⇧⌘P)**: same shell; section labels ("Commands", "Recently used"); key caps right. ⌫ on empty input returns to files.
 - **Full-text search (⇧⌘F)**, `size.search_w` wide: results grouped by note with match count; hit rows show line number + snippet with `selection`-highlighted match. Toggles Aa (⌥C) and Tasks only. **No regex in MVP** (the index can't do it at the sub-10 ms target).
 
@@ -183,12 +183,13 @@ Opens the finder shell (§5) in **link mode**. Header line above the input names
 - While indexing: "Indexing history…" in place of the list.
 - While previewing, the status bar's right side reads "Today 13:05 · read-only preview" in place of position, words and mode.
 - Selecting an entry shows a **read-only preview** of that version in the editor with an info banner: "Previewing Today 13:05 · auto-snapshot · read-only" · **Back to current (esc)** (in Vim mode, the editor's last `Esc` level, §9a) · **Restore this version** (primary).
-- **Large files:** files over 10 MB are skipped in history. Non-blocking notice in the Versions panel footer: "› 2 large files aren't kept in history" (`text-3`). Click or → expands an inline list (file name, size); ↩ on an item reveals it in Finder. Omit the notice when there are none.
+- **Large files:** files over 10 MiB are skipped in history. Non-blocking notice in the Versions panel footer: "› 2 large files aren't kept in history" (`text-3`). Click or → expands an inline list (file name, size); ↩ on an item reveals it in Finder. Omit the notice when there are none.
 - **Post-MVP, do not build:** diff toggle, side-by-side diff, timeline scrubber.
 
-### Conflict banner
-Shown when the file changed on disk while the buffer has unsaved edits. `warning-soft` banner: "This note changed on disk while you had unsaved edits. Nothing is lost until you choose." · Hide diff · **Take theirs (⌥⌘T)** · **Keep mine (⌥⌘K, primary)**.
-Inline diff **direction: disk → your buffer** (so "Keep mine" keeps the + lines). Diff: header with timestamps and +N/−M, collapsed unchanged-line gaps, line numbers, `diff-*-bg` lines, `diff-*-mark` changed words.
+### Conflict and deleted-on-disk banners
+- **Conflict banner:** shown when the file changed on disk while the buffer has unsaved edits. `warning-soft` banner: "This note changed on disk while you had unsaved edits. Nothing is lost until you choose." · Hide diff · **Take theirs (⌥⌘T)** · **Keep mine (⌥⌘K, primary)**.
+  Inline diff **direction: disk → your buffer** (so "Keep mine" keeps the + lines). Diff: header with timestamps and +N/−M, collapsed unchanged-line gaps, line numbers, `diff-*-bg` lines, `diff-*-mark` changed words.
+- **Deleted-on-disk banner:** shown when an open tab's file is deleted externally (clean or dirty), keeping the tab open: "Deleted on disk — [Save to recreate] [Close]". Autosave is paused while either banner is active (guard and resolution rules in `SPEC.md`).
 
 ### Non-UTF-8 files
 Read-only. **Never guess an encoding.** Show the file with each invalid byte as a boxed hex marker (`badbyte`: `warning` text on `warning-soft`, `warning-line` border, `radius.byte_marker`, mono 0.62 em; tooltip with offset).
@@ -280,7 +281,7 @@ When Vim mode is enabled (toggleable at runtime; OFF by default; full behavioral
 - **Cursor shape by mode:** block cursor in Normal, Visual, and Operator-pending modes (covering the active grapheme cluster); vertical hairline bar in Insert; horizontal underline in Replace (`r`/`R`).
 - **Line numbers:** gutter OFF by default to preserve the centred prose aesthetic; opt-in absolute (`number`) or relative (`relativenumber`) line numbers in `text-3` mono via config or Command Palette.
 - **Status bar:** shows the current Vim mode (`NORMAL`, `INSERT`, `VISUAL`, `V-LINE`, `V-BLOCK`, `REPLACE`) and any pending count/operator/key prefix (e.g., `2d`, `<Space>t`).
-- **Command & search bar:** pressing `/`, `?`, or `:` opens an inline bar anchored at the bottom of the editor (replacing the status bar while active), showing the prompt, pattern/command input, and match count (`3/14`) during search. `↩` executes; `Esc` cancels.
+- **Command & search bar:** pressing `/`, `?`, or `:` opens an inline bar anchored at the bottom of the editor (replacing the status bar while active), showing the prompt, pattern/command input, and match count (`3/14`) during search (or `(y/n/a/q/l)` confirmation with the active match highlighted during `:s/.../c`, where `Esc` = `q`). `↩` executes; `Esc` cancels.
 - **Which-key hint bar:** after `which_key_delay_ms` (default 300 ms) on an incomplete prefix (`<Space>`, `<Space>t`, `<Space>l`, `<Space>m`, `g`, `]`, `[`, `Ctrl-W`), a subtle, compact one- or two-row hint strip floats above the status bar listing valid next keys and their labels. Disappears immediately on completion or `Esc`.
 - **Dangling link toast:** pressing `gf` on a note link whose target does not exist shows a non-blocking toast naming the missing path with a **Create note** button (and key hint) rather than creating the file silently.
 - **Config reload notice:** a syntax or binding error in `config.toml` shows a non-blocking warning toast naming the line/key while keeping the last valid keymap active.

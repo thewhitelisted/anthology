@@ -57,7 +57,7 @@ Sizes are relative: **S** ≈ days, **M** ≈ 1–2 weeks, **L** ≈ 3+ weeks (s
 * Inline `$…$` and display `$$…$$` math as boxes from `anthology-math`; texture/path cache keyed by TeX hash; cold render < 2 ms per typical inline formula; error spans reported with byte ranges; error styling only after cursor exits.
 * Caret motion, selection, and click hit-testing across hidden spans and boxes; vertical motion preserves goal-x across variable-height lines.
 * Scrolling with variable line heights: height cache per block, invalidated by edits/resizes.
-* Math snippets inside math delimiters (`mk`, `dm`, `sr`, `//` → `\frac{}{}`), driven by a static table.
+* Math snippets (outside-math `mk`/`dm` and inside-math `sr`/`//` → `\frac{}{}`, `Tab`-triggered with exit stops, driven by a static table; `SPEC.md` "Math").
 * Vim + Live Preview integration: Unicode-safe buffer-authoritative reveal-on-enter (incl. block cursor on span delimiters and Visual selection reveal), `j`/`k` logical vs `gj`/`gk` visual lines via layout trait, `i$`/`a$`/`ic`/`ac`/`ih`/`ah`/`i*`/`a*`/`i_`/`a_` (preserving `it`/`at`) text objects, `]]`/`[[`/`]$`/`[$`/`]d`/`[d` jumps, and dot-repeat across expanded math snippets.
 
 **Tests:** `anthology-layout` unit tests with the fake shaper for every caret/selection transition across hidden spans and boxes. Screenshot-diff tests for a fixture note.
@@ -83,7 +83,7 @@ Sizes are relative: **S** ≈ days, **M** ≈ 1–2 weeks, **L** ≈ 3+ weeks (s
 
 Queued until one of the three active tracks frees up (see "Execution Strategy"); no UI deps until the panel.
 
-* `anthology-git`: repo discovery (existing `.git` vs external `repo.git`), stat cache with racy-clean rule, dirty set from watcher, 10 MB cap + notice, CAS ref update, triggers (idle 30–60 s, blur, tab switch, quit), identity fallback.
+* `anthology-git`: repo discovery (existing `.git` vs external `repo.git`), stat cache with racy-clean rule, dirty set from watcher, 10 MiB cap + notice, CAS ref update, triggers (idle 30–60 s, blur, tab switch, quit with 2 s timeout), identity fallback.
 * `file_versions` table populated per snapshot; background rebuild from the ref.
 * Previous versions panel: Auto-snapshots + Git commits (last 50, lazy), `+N/−M` vs previous version, read-only preview, Restore (pre-snapshot + buffer transaction).
 
