@@ -150,7 +150,7 @@ Do **not** rely exclusively on fake-shaper tests to validate M3's rendering arch
 
 ### `anthology-git` (M5) dependency audit & scheduling
 
-* **Audit result:** ~90% of `anthology-git` (repo discovery, bare `repo.git`, stat cache with racy-clean rule, in-memory tree construction, CAS update on `refs/anthology/snapshots`, 10 MB skip, `HEAD` commit fallback) has **zero** dependency on `anthology-vault`. Its only two touchpoints — dirty-path feeds (including symlinks and `SF_DATALESS` flags) and writing `file_versions` rows — decouple cleanly behind narrow `DirtyEntry` and `VersionSink` traits.
+* **Audit result:** ~90% of `anthology-git` (repo discovery, bare `repo.git`, stat cache with racy-clean rule, in-memory tree construction, CAS update on `refs/anthology/snapshots`, 10 MiB skip, `HEAD` commit fallback) has **zero** dependency on `anthology-vault`. Its only two touchpoints — dirty-path feeds (including symlinks and `SF_DATALESS` flags) and writing `file_versions` rows — decouple cleanly behind narrow `DirtyEntry` and `VersionSink` traits.
 * **Scheduling:** Queued until one of the three active tracks frees up (no fourth active track).
 
 ### Planning target
