@@ -1,7 +1,7 @@
-import StrataLinks.Model
+import AnthologyLinks.Model
 import Std.Data.HashMap
 
-open StrataLinks
+open AnthologyLinks
 
 structure Tables where
   spans : Std.HashMap Bytes (List LinkSpan) := {}

@@ -5,9 +5,9 @@ use std::io;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
+use anthology_vault::dates::{Interval, RepeatRule, Unit, format_date};
 use jiff::Span;
 use jiff::civil::Date;
-use strata_vault::dates::{Interval, RepeatRule, Unit, format_date};
 use thiserror::Error;
 
 pub const MAX_NOTES: usize = 1_000_000;

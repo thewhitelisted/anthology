@@ -39,7 +39,7 @@ fn dependents(
 ) -> Vec<String> {
     let members = package_names(&cargo_tree(workspace, &["--workspace", "--depth", "0"]));
     assert!(
-        members.iter().any(|m| m == UI_MEMBER) && members.iter().any(|m| m == "strata-vault"),
+        members.iter().any(|m| m == UI_MEMBER) && members.iter().any(|m| m == "anthology-vault"),
         "workspace member list looks wrong: {members:?}"
     );
     members
@@ -72,7 +72,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 #[test]
-fn only_strata_app_depends_on_ui_packages() {
+fn only_anthology_app_depends_on_ui_packages() {
     let found = violations(&manifest_dir());
     assert!(
         found.is_empty(),
@@ -90,10 +90,10 @@ fn detects_dev_optional_other_target_and_via_app_dependencies() {
     assert_eq!(
         found,
         [
-            "strata-cli depends on gpui",
-            "strata-layout depends on gpui",
-            "strata-text depends on gpui",
-            "strata-vault depends on gpui",
+            "anthology-cli depends on gpui",
+            "anthology-layout depends on gpui",
+            "anthology-text depends on gpui",
+            "anthology-vault depends on gpui",
         ]
     );
 }
@@ -103,13 +103,13 @@ fn markdown_libraries_are_only_test_oracles() {
     let found = markdown_library_users(&manifest_dir());
     assert!(
         found.is_empty(),
-        "Strata parses Markdown with its own parser, strata-parse. Other Markdown libraries only \
+        "Anthology parses Markdown with its own parser, anthology-parse. Other Markdown libraries only \
          check it in tests: move them to [dev-dependencies].\n{}",
         found.join("\n")
     );
     assert_eq!(
         markdown_library_users(&fixture("violations")),
-        ["strata-parse depends on comrak"]
+        ["anthology-parse depends on comrak"]
     );
 }
 
@@ -124,13 +124,13 @@ fn ropey_is_resolved_without_line_break_features_beyond_lf() {
     assert!(
         !sets.is_empty(),
         "ropey is not in this workspace, so the line-feature check below would pass for \
-         nothing. If strata-text stopped using ropey, update this test."
+         nothing. If anthology-text stopped using ropey, update this test."
     );
     let found = forbidden_ropey_features(&sets);
     assert!(
         found.is_empty(),
         "ropey resolves with {found:?} in this workspace. Those features make lone CR, \
-         U+2028 and friends split lines, which breaks strata-text's line model. Depend on \
+         U+2028 and friends split lines, which breaks anthology-text's line model. Depend on \
          ropey with default-features = false, features = [\"simd\"], and do not enable \
          ropey features from any [features] table."
     );

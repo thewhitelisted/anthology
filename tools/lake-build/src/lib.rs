@@ -36,7 +36,7 @@ fn lock_file(lean_dir: &Path) -> io::Result<File> {
         .create(true)
         .write(true)
         .truncate(false)
-        .open(dir.join("strata-build.lock"))
+        .open(dir.join("anthology-build.lock"))
 }
 
 #[cfg(test)]
@@ -50,7 +50,7 @@ mod tests {
 
     use super::*;
 
-    const CHILD: &str = "STRATA_LAKE_BUILD_CHILD";
+    const CHILD: &str = "ANTHOLOGY_LAKE_BUILD_CHILD";
     const THREADS: usize = 4;
 
     fn fake_lake(dir: &Path, script: &str) -> PathBuf {

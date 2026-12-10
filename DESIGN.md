@@ -1,6 +1,6 @@
-# Strata — UI design spec
+# Anthology — UI design spec
 
-Source of truth for building Strata's UI. Values live in `crates/strata-app/tokens.json`; this file holds behaviour.
+Source of truth for building Anthology's UI. Values live in `crates/anthology-app/tokens.json`; this file holds behaviour.
 The HTML mockups and PNGs are visual reference only: do not port their DOM/CSS structure into GPUI.
 
 Principles: native macOS (traffic lights, system UI font for chrome, no hamburger menus, no web-style hover cards), keyboard-first,
@@ -16,7 +16,7 @@ Never show a half-built list that looks complete.
 - **The fuzzy finder is the primary navigation.** An optional file tree sidebar exists, hidden by default (section 7a).
 - **Right side panel** (`size.side_panel_w` wide, `surface-2`): one panel with a segmented control **Backlinks | Versions**. Toggled from the title bar or keys.
 - Editor column max measure `type.body.max_measure`, centred. Status bar (`size.statusbar_h` high): vault name · snapshot state · position · word count · mode ("Live preview" / "Source"), all `text-3`.
-- **Snapshot state.** Strata never commits to a branch: snapshots go to a hidden ref, and fresh vaults have no branch. Show "Snapshot 4 min ago", or "No snapshots yet". Only when the vault is an existing Git repo, prefix the current branch: "main · snapshot 4 min ago".
+- **Snapshot state.** Anthology never commits to a branch: snapshots go to a hidden ref, and fresh vaults have no branch. Show "Snapshot 4 min ago", or "No snapshots yet". Only when the vault is an existing Git repo, prefix the current branch: "main · snapshot 4 min ago".
 - **Popover placement (global).** Every popover — the `@` date popover, the math chip, the `[[` link picker and any future popover — opens below its anchor and **flips above when it would not fit in the window**. Popovers never clip.
 - **Tabs and splits.** ⌘\ splits right; each pane has its own tab strip (`size.pane_tab_h` high). Inactive pane content is not dimmed beyond a subtle opacity (0.92).
 
@@ -191,11 +191,11 @@ Inline diff **direction: disk → your buffer** (so "Keep mine" keeps the + line
 
 ### Non-UTF-8 files
 Read-only. **Never guess an encoding.** Show the file with each invalid byte as a boxed hex marker (`badbyte`: `warning` text on `warning-soft`, `warning-line` border, `radius.byte_marker`, mono 0.62 em; tooltip with offset).
-Banner (lock icon, `surface-2`): "Read-only: this file isn't valid UTF-8. Strata can't edit it without risking your bytes. N invalid bytes are boxed below; the first is on line L." · **Reveal in Finder**. Tab shows a lock icon. Status bar "Not UTF-8 · read-only · N invalid bytes".
+Banner (lock icon, `surface-2`): "Read-only: this file isn't valid UTF-8. Anthology can't edit it without risking your bytes. N invalid bytes are boxed below; the first is on line L." · **Reveal in Finder**. Tab shows a lock icon. Status bar "Not UTF-8 · read-only · N invalid bytes".
 Post-MVP: "Save UTF-8 copy…".
 
 ### Online-only files (iCloud / Dropbox evicted)
-- Non-blocking info banner across the window, under the title bar: "N files are online-only. Set this folder to Keep Downloaded. Renames don't update links in files Strata hasn't read." · Show in Finder · × (dismiss for this session; it returns on next launch while any file is still evicted).
+- Non-blocking info banner across the window, under the title bar: "N files are online-only. Set this folder to Keep Downloaded. Renames don't update links in files Anthology hasn't read." · Show in Finder · × (dismiss for this session; it returns on next launch while any file is still evicted).
 - Opening an evicted note downloads it. Its tab shows a **downloading** state: a small determinate ring (`accent`) in place of × and the name in `text-3`; the editor area shows "Downloading from iCloud…" centred, with no content until the file is complete. On failure: "Couldn't download this note" + Retry, in the same place.
 - Evicted notes are not counted as complete in indexes: the index counter includes them in its total until they're read.
 
@@ -207,7 +207,7 @@ The file tree is the exception: it reads the filesystem, not the index, so it wo
 
 - **Vault picker**: "Open a vault · One vault per window". Recent vaults (name, path, note count, last opened). **Missing vaults** section (amber ⚠, "folder not found"): **Locate folder…** and ×.
   ↑↓ select · ↩ open · ⌘↩ open in new window. Footer: New vault… · Open folder… · Open <name> (primary).
-- **× on a missing vault** opens a confirmation sheet: "Remove 'Archive 2025' from Strata? Its snapshot history will be **permanently deleted and can't be recovered**. The folder and its Git history aren't touched, if you find them later." Buttons: "Delete History and Remove" (destructive: `danger` text and border) · **Cancel (default, rightmost)**.
+- **× on a missing vault** opens a confirmation sheet: "Remove 'Archive 2025' from Anthology? Its snapshot history will be **permanently deleted and can't be recovered**. The folder and its Git history aren't touched, if you find them later." Buttons: "Delete History and Remove" (destructive: `danger` text and border) · **Cancel (default, rightmost)**.
 - **Locate folder…** opens the standard folder picker, then checks the chosen folder in this order:
   1. **Refusals** (below). Stop.
   2. **Already registered as another vault** → dialog "This folder is already the vault 'Notes'." Body names both vaults: "You're locating 'Archive 2025', but this folder belongs to 'Notes'[, which is open in another window]." Buttons are **stacked full width** (labels are long): **Open 'Notes' instead** (primary; reads **Switch to 'Notes'** if it's open in a window) · **Remove 'Notes' (deletes 214 snapshots)** (destructive; disabled while that vault is open, with "Close the 'Notes' window first to remove it." directly under the button) · Cancel. After Remove, the folder is assigned to the missing vault.
@@ -220,12 +220,12 @@ The file tree is the exception: it reads the filesystem, not the index, so it wo
 - **All vault sheets** show the chosen folder's path in a mono line under the body, so the user can see what they picked. Two-button sheets put the default button rightmost; when Cancel is the default, the other action sits to its left (including "Delete History and Remove").
 - **Refusals**: a sheet that explains and offers **no override**. Applies to Open folder…, New vault… and Locate folder…. Buttons: **Choose Another Folder…** (default) · Cancel.
   - Nested vault: title "This folder is inside, or contains, the vault 'Notes'." Body: "Vaults can't overlap, because both would track the same files."
-  - Network volume: title "Strata can't watch network folders reliably." Body: "Changes from other machines could be missed. Use a folder on this Mac, including a synced folder like iCloud Drive."
+  - Network volume: title "Anthology can't watch network folders reliably." Body: "Changes from other machines could be missed. Use a folder on this Mac, including a synced folder like iCloud Drive."
   - Linked Git worktree: title "Linked worktrees can't be opened as vaults yet." Body: "Open the main working tree instead: {path}."
     - When the main working tree can't be found from the repository (e.g. `--separate-git-dir` without `core.worktree`), the body is "Open the main working tree instead." It never names the git directory.
     - When the main repository is bare (`core.bare = true`), the body is "Its main repository is bare, so there is no main working tree to open."
 - **Empty vault**: centred "<Vault> is empty", path, key-capped actions (New note ⌘N, Find or create ⌘P, Command palette ⇧⌘P, Open another vault ⇧⌘O), one helper line.
-- **Rename toast**: "Renamed to 'Itô calculus' · Updated 14 links in 9 files" + **Undo button** (moves the files back and inverts only the edits Strata made, see SPEC "Rename rewrite"; not ⌘Z).
+- **Rename toast**: "Renamed to 'Itô calculus' · Updated 14 links in 9 files" + **Undo button** (moves the files back and inverts only the edits Anthology made, see SPEC "Rename rewrite"; not ⌘Z).
   - Undo that leaves broken or redirected links: the toast says how many notes have links to check, and lists them.
   - Undo refused because another file is in the way: error toast "Can't undo: another file is now at '{path}'". Nothing changes.
 
