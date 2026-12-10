@@ -148,6 +148,8 @@ Can start right after M1 in parallel with M2–M4 (no UI deps until the panel).
 
 **MVP done** when every M-exit holds and nothing in the dogfood log is a data-loss or corruption bug.
 
+**Release rule:** no release while a known bug is open that the owner hasn't accepted, and only after a clean long random run (`.github/workflows/nightly.yml`) on the exact commit being released.
+
 ---
 
 ## After MVP (rest of v1, in order)

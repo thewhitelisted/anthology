@@ -26,8 +26,6 @@ use rusqlite::ffi::{
     SQLITE_LOCKED, SQLITE_NOMEM, SQLITE_PERM, SQLITE_PROTOCOL, SQLITE_READONLY, SQLITE_TOOBIG,
 };
 
-#[path = "../../../tests/support/fixed_seed.rs"]
-mod fixed_seed;
 #[path = "support/image.rs"]
 mod image;
 
@@ -510,7 +508,7 @@ fn check_damaged_file(target: Target, change: impl Fn(&mut Vec<u8>)) {
 }
 
 proptest! {
-    #![proptest_config(fixed_seed::cases(256))]
+    #![proptest_config(test_knobs::cases(256))]
 
     #[test]
     fn after_damage_every_call_answers_or_reports_a_known_cause_and_a_rebuild_works(

@@ -13,9 +13,6 @@ use serde_json::Value;
 #[path = "support/model_fs.rs"]
 mod model_fs;
 
-#[path = "../../../tests/support/fixed_seed.rs"]
-mod fixed_seed;
-
 use anthology_vault::watcher::Recorder;
 use anthology_vault::watcher::WatchError;
 use anthology_vault::watcher::WatchMessage;
@@ -3374,7 +3371,7 @@ mod model {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
+    #![proptest_config(test_knobs::cases_replaying_failures(512))]
 
     #[test]
     fn events_explain_every_batch_and_the_shadow_converges(
@@ -3482,7 +3479,7 @@ proptest! {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
+    #![proptest_config(test_knobs::cases_replaying_failures(512))]
 
     #[test]
     fn a_folder_rename_seen_destination_first_moves_every_entry_inside_it(
@@ -3532,7 +3529,7 @@ proptest! {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
+    #![proptest_config(test_knobs::cases_replaying_failures(512))]
 
     #[test]
     fn online_only_flips_change_every_path_of_the_flipped_files_and_nothing_else(
@@ -3748,7 +3745,7 @@ mod own {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 512, ..ProptestConfig::default() })]
+    #![proptest_config(test_knobs::cases_replaying_failures(512))]
 
     #[test]
     fn own_writes_keep_one_spelling_per_name_and_leave_external_respellings_to_the_next_batch(
@@ -4085,7 +4082,7 @@ mod own_tree {
 }
 
 proptest! {
-    #![proptest_config(fixed_seed::cases(1024))]
+    #![proptest_config(test_knobs::cases(1024))]
 
     #[test]
     fn own_operations_on_any_tree_leave_exactly_the_changes_made_outside_to_the_next_rescan(
@@ -4449,7 +4446,7 @@ mod faults {
 }
 
 proptest! {
-    #![proptest_config(fixed_seed::cases(1024))]
+    #![proptest_config(test_knobs::cases(1024))]
 
     #[test]
     fn closed_and_vanishing_folders_hide_only_what_is_inside_them_and_settle_once_they_are_open_or_gone(
@@ -4627,7 +4624,7 @@ fn only_the_root_is_unreadable() -> WatchBatch {
 }
 
 proptest! {
-    #![proptest_config(fixed_seed::cases(48))]
+    #![proptest_config(test_knobs::cases(48))]
 
     #[test]
     fn a_root_lost_replaced_or_sealed_while_the_watcher_opens_keeps_the_table(

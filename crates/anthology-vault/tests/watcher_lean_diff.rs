@@ -1128,21 +1128,15 @@ fn lean_watch_model_matches_rust() {
     let mut names = Names::fixed();
     let mut cases = fixture_cases(&mut names);
     let fixtures = cases.len();
-    let mut rng = Rng(0x5eed_0f0a_7c4e_5001);
+    let mut rng = Rng(test_knobs::generator_seed(0x5eed_0f0a_7c4e_5001));
     let mut tags = BTreeSet::new();
-    let random: usize = std::env::var("ANTHOLOGY_WATCH_CASES")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(20_000);
+    let random = test_knobs::count("ANTHOLOGY_WATCH_CASES", 20_000);
     let mut names = Names::fixed();
     for _ in 0..random {
         cases.push(random_case(&mut rng, &mut names, &mut tags));
     }
-    let respelling: usize = std::env::var("ANTHOLOGY_WATCH_RESPELL_CASES")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(10_000);
-    let mut rng = Rng(0x5eed_0f0a_7c4e_5002);
+    let respelling = test_knobs::count("ANTHOLOGY_WATCH_RESPELL_CASES", 10_000);
+    let mut rng = Rng(test_knobs::generator_seed(0x5eed_0f0a_7c4e_5002));
     for _ in 0..respelling {
         cases.push(respelling_case(&mut rng, &mut names, &mut tags));
     }

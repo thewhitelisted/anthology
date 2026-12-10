@@ -48,9 +48,10 @@ const INSERTS: &[&str] = &[
 
 #[test]
 fn chains_of_random_edits_reparse_like_a_full_parse_with_the_same_checkpoints() {
-    let mut rng = Rng(0x0dd_ba11_cafe_f00d);
+    let mut rng = Rng(test_knobs::generator_seed(0x0dd_ba11_cafe_f00d));
+    let texts = test_knobs::scaled(400);
     let mut edits = 0;
-    for _ in 0..400 {
+    for _ in 0..texts {
         let mut text: String = (0..rng.below(60))
             .map(|_| FRAGMENTS[rng.below(FRAGMENTS.len())])
             .collect();
@@ -74,5 +75,5 @@ fn chains_of_random_edits_reparse_like_a_full_parse_with_the_same_checkpoints() 
             edits += 1;
         }
     }
-    assert_eq!(edits, 10_000);
+    assert_eq!(edits, texts * 25);
 }

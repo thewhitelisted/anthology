@@ -4,9 +4,6 @@ use jiff::civil::Date;
 use jiff::{Span, ToSpan};
 use proptest::prelude::*;
 
-#[path = "../../../tests/support/fixed_seed.rs"]
-mod fixed_seed;
-
 const INPUT_SPACE: &[(&str, &str)] = &[
     ("today == sched takes exactly one step", "table"),
     (
@@ -668,7 +665,7 @@ fn today_near(dates: TaskDates) -> BoxedStrategy<Date> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(4000))]
+    #![proptest_config(test_knobs::cases_replaying_failures(4000))]
 
     #[test]
     fn matches_reference(
@@ -728,7 +725,7 @@ fn far_month_interval() -> impl Strategy<Value = Interval> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(1500))]
+    #![proptest_config(test_knobs::cases_replaying_failures(1500))]
 
     #[test]
     fn far_month_steps_match_reference(
@@ -769,7 +766,7 @@ fn days_around_one_year() -> impl Strategy<Value = (TaskDates, Date)> {
 }
 
 proptest! {
-    #![proptest_config(fixed_seed::cases(1000))]
+    #![proptest_config(test_knobs::cases(1000))]
 
     #[test]
     fn days_before_year_zero_are_refused_and_all_others_match_reference(

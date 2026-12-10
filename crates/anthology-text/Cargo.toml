@@ -10,6 +10,7 @@ ropey = { version = "1.6", default-features = false, features = ["simd"] }
 thiserror = "2"
 
 [dev-dependencies]
+test-knobs = { path = "../../tools/test-knobs" }
 proptest = "1"
 
 [lints]

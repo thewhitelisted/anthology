@@ -39,9 +39,6 @@ mod image;
 
 use image::Image;
 
-#[path = "../../../tests/support/fixed_seed.rs"]
-mod fixed_seed;
-
 fn temp_files(dir: &Path) -> Vec<String> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
@@ -456,6 +453,8 @@ fn overlap_normalization() {
 }
 
 proptest! {
+    #![proptest_config(test_knobs::cases_replaying_failures(256))]
+
     #[test]
     fn overlap_matches_reference(
         snapshot in proptest::collection::btree_set("[a-c]{1,3}", 0..30),
@@ -514,6 +513,8 @@ fn nesting_table() {
 }
 
 proptest! {
+    #![proptest_config(test_knobs::cases_replaying_failures(256))]
+
     #[test]
     fn nesting_is_symmetric(
         raw_parents in proptest::collection::vec(any::<prop::sample::Index>(), 1..24),
@@ -1054,6 +1055,8 @@ fn uuid_text(raw: u128) -> String {
 }
 
 proptest! {
+    #![proptest_config(test_knobs::cases_replaying_failures(256))]
+
     #[test]
     fn registry_round_trip(
         seed in proptest::collection::vec(
@@ -1392,7 +1395,7 @@ fn folder_identity_follows_the_filesystem() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(24))]
+    #![proptest_config(test_knobs::cases_replaying_failures(24))]
     #[test]
     fn open_by_path_is_idempotent(ops in proptest::collection::vec((0usize..4, any::<bool>()), 1..12)) {
         let world = World::new();
@@ -3198,7 +3201,7 @@ fn registry_step() -> impl Strategy<Value = RegistryStep> {
 }
 
 proptest! {
-    #![proptest_config(fixed_seed::cases(48))]
+    #![proptest_config(test_knobs::cases(48))]
 
     #[test]
     fn two_registries_keep_every_entry_and_tell_live_missing_and_unavailable_folders_apart(
@@ -3264,7 +3267,7 @@ fn config_line() -> impl Strategy<Value = ConfigLine> {
 }
 
 proptest! {
-    #![proptest_config(fixed_seed::cases(256))]
+    #![proptest_config(test_knobs::cases(256))]
 
     #[test]
     fn the_main_working_tree_is_what_its_config_says_and_never_the_git_folder(

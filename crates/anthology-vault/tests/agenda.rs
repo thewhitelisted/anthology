@@ -362,7 +362,7 @@ fn keyed(a: &Agenda, tasks: &[Task]) -> Keyed {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(2000))]
+    #![proptest_config(test_knobs::cases_replaying_failures(2000))]
 
     #[test]
     fn partition(tasks in unique_tasks(), today in date_near()) {
