@@ -1,5 +1,6 @@
 pub mod commits;
 pub mod lean_suites;
+pub mod pr;
 pub mod scan;
 pub mod tokens;
 pub mod workflow;
