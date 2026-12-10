@@ -182,7 +182,9 @@ fn comment_violations<'a>(path: &str, comments: impl Iterator<Item = &'a Comment
             let shown = comment.text.lines().next().unwrap_or_default();
             format!(
                 "{path}:{}: comment {shown:?}. Say it in a name, a type or a test (only \
-                 `// SAFETY:` above approved unsafe code is allowed).",
+                 `// SAFETY:` above approved unsafe code is allowed). If a non-obvious OS/UI \
+                 workaround genuinely cannot be expressed in a name, type, or test, surface it in \
+                 `## Decisions & Risks` on the PR to ask the owner.",
                 comment.line
             )
         })

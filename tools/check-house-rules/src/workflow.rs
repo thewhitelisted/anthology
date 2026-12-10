@@ -180,6 +180,29 @@ mod tests {
         violations(&good.replace(from, to))
     }
 
+    fn changed_in_job(job_name: &str, from: &str, to: &str) -> Vec<String> {
+        let good = ci();
+        let header = format!("    name: {job_name}\n");
+        let start = good.find(&header).expect("job header exists");
+        let rest = &good[start..];
+        let end = rest[header.len()..]
+            .match_indices("\n  ")
+            .find(|&(offset, _)| {
+                rest[header.len() + offset + 3..]
+                    .chars()
+                    .next()
+                    .is_some_and(|ch| ch != ' ' && ch != '\n')
+            })
+            .map_or(good.len(), |(offset, _)| start + header.len() + offset);
+        let section = &good[start..end];
+        assert_eq!(section.matches(from).count(), 1, "{job_name}: {from}");
+        let mut mutated = String::with_capacity(good.len() + to.len());
+        mutated.push_str(&good[..start]);
+        mutated.push_str(&section.replace(from, to));
+        mutated.push_str(&good[end..]);
+        violations(&mutated)
+    }
+
     fn job_name_violation(job: &str) -> String {
         format!(
             "{PATH} must have exactly one job with `name: {job}`. A job without `name` is named \
@@ -187,13 +210,13 @@ mod tests {
         )
     }
 
-    fn required_lines() -> Vec<(&'static str, String)> {
+    fn required_lines() -> Vec<(&'static str, &'static str, String)> {
         REQUIRED_JOBS
             .iter()
-            .flat_map(|(_, steps)| *steps)
-            .map(|required| {
+            .flat_map(|(job, steps)| steps.iter().map(move |required| (*job, *required)))
+            .map(|(job, required)| {
                 let command = required.lines().next().expect("the command comes first");
-                (*required, format!("        {command}\n"))
+                (job, required, format!("        {command}\n"))
             })
             .collect()
     }
@@ -238,7 +261,7 @@ mod tests {
 
     #[test]
     fn every_required_step_must_run_as_it_is() {
-        for (required, line) in required_lines() {
+        for (job, required, line) in required_lines() {
             let command = line.trim();
             for to in [
                 String::new(),
@@ -251,7 +274,7 @@ mod tests {
                 format!("{line}        shell: bash {{0}} || true\n"),
                 format!("{line}        env:\n          RUSTFLAGS: --cap-lints allow\n"),
             ] {
-                let found = changed(&line, &to);
+                let found = changed_in_job(job, &line, &to);
                 assert_eq!(found.len(), 1, "{command} -> {to}");
                 assert!(found[0].ends_with(required), "{}", found[0]);
             }
@@ -260,7 +283,7 @@ mod tests {
                 "continue-on-error: false",
                 "id: checked",
             ] {
-                let found = changed(&line, &format!("{line}        {harmless}\n"));
+                let found = changed_in_job(job, &line, &format!("{line}        {harmless}\n"));
                 assert_eq!(found, [""; 0], "{command} {harmless}");
             }
         }
@@ -269,7 +292,7 @@ mod tests {
 
     #[test]
     fn a_required_step_in_another_job_does_not_count() {
-        for (required, line) in required_lines() {
+        for (_, required, line) in required_lines() {
             let mut workflow = ci().replace(&line, "        run: echo moved\n");
             workflow
                 .push_str("\n  moved:\n    name: Moved\n    runs-on: macos-latest\n    steps:\n");
@@ -381,9 +404,11 @@ mod tests {
     #[test]
     fn only_triggers_that_check_more_may_be_added() {
         let request = "  pull_request:\n";
+        let base = ci().replace("  merge_group:\n", "");
+        assert_eq!(violations(&base), [""; 0]);
         for harmless in ["workflow_dispatch:", "merge_group:"] {
             assert_eq!(
-                changed(request, &format!("{request}  {harmless}\n")),
+                violations(&base.replace(request, &format!("{request}  {harmless}\n"))),
                 [""; 0]
             );
         }
