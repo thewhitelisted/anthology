@@ -15,7 +15,7 @@ Never show a half-built list that looks complete.
   Agenda, Backlinks, Previous versions.
 - **The fuzzy finder is the primary navigation.** An optional file tree sidebar exists, hidden by default (section 7a).
 - **Right side panel** (`size.side_panel_w` wide, `surface-2`): one panel with a segmented control **Backlinks | Versions**. Toggled from the title bar or keys.
-- Editor column max measure `type.body.max_measure`, centred. Status bar (`size.statusbar_h` high): vault name · snapshot state · position · word count · mode ("Live preview" / "Source"), all `text-3`.
+- Editor column max measure `type.body.max_measure`, centred. Status bar (`size.statusbar_h` high): vault name · snapshot state · position · word count · mode ("Live preview" / "Source"), all `text-3`. When Vim mode is enabled, the status bar adds a mode indicator (`NORMAL`, `INSERT`, `VISUAL`, `V-LINE`, `V-BLOCK`, `REPLACE`) and pending key/count sequence (§9a).
 - **Snapshot state.** Anthology never commits to a branch: snapshots go to a hidden ref, and fresh vaults have no branch. Show "Snapshot 4 min ago", or "No snapshots yet". Only when the vault is an existing Git repo, prefix the current branch: "main · snapshot 4 min ago".
 - **Popover placement (global).** Every popover — the `@` date popover, the math chip, the `[[` link picker and any future popover — opens below its anchor and **flips above when it would not fit in the window**. Popovers never clip.
 - **Tabs and splits.** ⌘\ splits right; each pane has its own tab strip (`size.pane_tab_h` high). Inactive pane content is not dimmed beyond a subtle opacity (0.92).
@@ -293,6 +293,27 @@ Avoid every standard macOS text-editing shortcut.
 
 Not bound: ⌘E (macOS "Use Selection for Find"), ⌥→ (word-right), ⌘. (macOS Cancel), ⌘Z for toasts.
 
+## 9a. Vim mode (UI & app-wide navigation)
+
+When Vim mode is enabled (toggleable at runtime; OFF by default; full behavioral spec in `SPEC.md` → "Vim Mode Specification"):
+
+### Editor chrome
+- **Cursor shape by mode:** block cursor in Normal, Visual, and Operator-pending modes (covering the active grapheme cluster); vertical hairline bar in Insert; horizontal underline in Replace (`r`/`R`).
+- **Line numbers:** gutter OFF by default to preserve the centred prose aesthetic; opt-in absolute (`number`) or relative (`relativenumber`) line numbers in `text-3` mono via config or Command Palette.
+- **Status bar:** shows the current Vim mode (`NORMAL`, `INSERT`, `VISUAL`, `V-LINE`, `V-BLOCK`, `REPLACE`) and any pending count/operator/key prefix (e.g., `2d`, `<Space>t`).
+- **Command & search bar:** pressing `/`, `?`, or `:` opens an inline bar anchored at the bottom of the editor (replacing the status bar while active), showing the prompt, pattern/command input, and match count (`3/14`) during search. `↩` executes; `Esc` cancels.
+- **Which-key hint bar:** after `which_key_delay_ms` (default 300 ms) on an incomplete prefix (`<Space>`, `<Space>t`, `g`, `]`, `[`, `Ctrl-W`), a subtle, compact one- or two-row hint strip floats above the status bar listing valid next keys and their labels. Disappears immediately on completion or `Esc`.
+- **Dangling link toast:** pressing `gf` on a note link whose target does not exist shows a non-blocking toast naming the missing path with a **Create note** button (and key hint) rather than creating the file silently.
+- **Config reload notice:** a syntax or binding error in `config.toml` shows a non-blocking warning toast naming the line/key while keeping the last valid keymap active.
+
+### App-wide modal navigation (when Vim mode is ON)
+Standard `⌘` chords and arrow keys keep working alongside Vim keys everywhere.
+- **Cross-pane focus (`Ctrl-W`, Normal/Visual only):** `Ctrl-W h/j/k/l` moves focus seamlessly across editor splits **and** open side panels (File Tree on the left, Backlinks / Previous Versions on the right). In Insert mode, `Ctrl-W` remains delete-previous-word.
+- **Agenda (§4):** `j`/`k` move rows and section headers · `h`/`l` collapse/expand a selected section header · `gg`/`G` top/bottom · `Ctrl-D`/`Ctrl-U` half-page scroll · `␣` Done · `d` Defer (`@` popover) · `D` Defer +1d · `x` Cancel · `↩` Jump to source line (pushed to `Ctrl-O` jump list).
+- **File Tree (§7a):** `j`/`k` move · `h` collapse (or go to parent) · `l` expand (or go to first child) · `gg`/`G` top/bottom · `↩` open · `Ctrl-W v` / `⌘↩` open in split · `r` rename inline (alongside `F2`) · `a` new note in selected folder (alongside `⌘N`) · `Esc` or `Ctrl-W l` return focus to editor.
+- **Backlinks (§5a) & Previous Versions (§6):** `j`/`k` move · `gg`/`G` top/bottom · `h`/`l` collapse/expand the Versions large-files footer notice · `↩` open / preview · `Ctrl-W v` / `⌘↩` open in split (Backlinks) · `Esc` or `Ctrl-W h` return focus to editor.
+- **Overlays & popovers (Finder, Command Palette, Full-text Search, `[[` link picker, `@` date popover):** `Ctrl-N`/`Ctrl-P` and `Ctrl-J`/`Ctrl-K` move selection without leaving the input. In Insert mode with `[[` or `@` open, the first `Esc` closes the popover (keeping typed literal text and staying in Insert); a second `Esc` exits Insert to Normal.
+
 ## 10. Components and states
 
 | Component | Variants and states |
@@ -331,7 +352,9 @@ Not bound: ⌘E (macOS "Use Selection for Find"), ⌥→ (word-right), ⌘. (mac
 | Sidebar header | vault name · notes-only / all-files toggle (off · on) |
 | Tree row | folder (collapsed · expanded) · note · other file; default · selected focused (`accent-soft`) · selected unfocused (`hover`) · current note (`type.tree_row.current_weight` + accent icon) · drag source (0.45) · drop target · renaming (text field) · muted placeholder ("No notes") |
 | Vault row | default · selected · missing (⚠, Locate folder…, ×) |
-| Status bar | vault · snapshot state ("Snapshot N ago" · "No snapshots yet" · "branch · snapshot N ago") · position · words · mode |
+| Status bar | vault · snapshot state ("Snapshot N ago" · "No snapshots yet" · "branch · snapshot N ago") · position · words · mode · Vim mode + pending keys (when Vim on) |
+| Vim command / search bar | `/` forward search · `?` backward search · `:` command-line; match counter (`N/M`) · error message |
+| Which-key hint strip | compact pending-prefix hint bar above status bar (leader / `g` / `]` / `[` / `Ctrl-W`) |
 | Empty state | title · path · key-capped actions · helper line |
 
 ## 11. Accessibility

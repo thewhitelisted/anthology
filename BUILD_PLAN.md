@@ -19,6 +19,7 @@ anthology/
     anthology-git/           # snapshots (gix), stat cache, dirty set, refs/anthology/snapshots, file_versions, restore
     anthology-math/          # MiTeX → Typst math layout → vector paths; hash-keyed cache
     anthology-layout/        # inline runs, visual lines, hit-testing, byte↔visual mapping (shaper behind a trait)
+    anthology-vim/           # headless Vim state machine, motions, text objects, dot-repeat, registers, TOML/vimrc config (zero GPUI dep)
     anthology-app/           # GPUI: editor element, panes, Agenda, finder, panels, CommandRegistry + keymap
     anthology-cli/           # dev tool: index / agenda / links / snapshot dumps against a vault path
   tools/
@@ -50,17 +51,14 @@ Throwaway code in `spikes/`; nothing here ships as-is.
 
 `anthology-text`, `anthology-parse`, `anthology-vault`, `anthology-cli`, `gen-vault`.
 
-**Order of the remaining work:**
-1. Finish the bug tests, the database fix and the nightly run.
-2. Write-back rules.
-3. Links: Rust and proofs.
-4. Watcher change, after the sign-off of the index rules.
-5. Index, then write-back: Rust and proofs.
-6. Parser: slow lists, empty CRLF lines, #27, #33.
-7. `anthology-cli` and the `criterion` benchmarks.
-8. Unwritten rules: find them, then prove them or find counterexamples.
-9. Delete code.
-10. Make it faster.
+**Order of the remaining M1 work (Track A):**
+1. Merge #89 (nightly long run).
+2. #90 watcher change (stage 2 Rust + stage 3 Lean proofs).
+3. Renames on disk (links slice C).
+4. Index Rust + proofs (`m1/index-model`), then write-back (`m1/writeback-model`).
+5. Parser remaining bugs (slow lists, empty CRLF lines, #27, #33).
+6. `anthology-cli` and the `criterion` M1 exit benchmarks.
+*(Deferred to M6 hardening: #91 test-helper follow-ups, unwritten rules, delete code, non-blocking speed passes.)*
 
 * **Text:** rope + transactions (each edit = one undoable unit), undo groups, external-reload-as-transaction, LF/CRLF preservation, non-UTF-8 detection.
 * **Parse:** block structure (headings, lists, code fences, display math, frontmatter) + inline scanner. Every node carries a byte range. Incremental: re-parse only the affected block(s) on edit.
@@ -89,6 +87,7 @@ Throwaway code in `spikes/`; nothing here ships as-is.
 * Window, tabs, splits; session restore from `session.json`; launch → editable note < 300 ms with empty Caches.
 * Caret, selection, mouse, standard macOS keybindings, undo/redo, IME.
 * `CommandRegistry` + declarative keymap table from day one (every action is a named command).
+* `anthology-vim` core (model-first Lean state machine + Rust): Normal/Insert/Visual (char/line/block)/Operator-pending/Replace/Search/`:` command-line, core motions/operators/counts, separate `""` vs `"+` registers (`unnamedplus` option), jump list (`Ctrl-O`/`Ctrl-I`), semantic dot-repeat, declarative `[vim]` TOML config (toggleable, OFF by default), cursor shapes, status bar mode/command bar, and which-key hint strip.
 * Autosave (~300 ms idle) with disk-hash guard; conflict banner with inline diff; silent reload of clean buffers as an undoable transaction; non-UTF-8 read-only banner.
 * Fuzzy file finder (< 10 ms), full-text search panel (FTS5), command palette.
 
@@ -107,6 +106,7 @@ Throwaway code in `spikes/`; nothing here ships as-is.
 * Caret motion, selection, and click hit-testing across hidden spans and boxes; vertical motion preserves goal-x across variable-height lines.
 * Scrolling with variable line heights: height cache per block, invalidated by edits/resizes.
 * Math snippets inside math delimiters (`mk`, `dm`, `sr`, `//` → `\frac{}{}`), driven by a static table.
+* Vim + Live Preview integration: Unicode-safe buffer-authoritative reveal-on-enter (incl. block cursor on span delimiters and Visual selection reveal), `j`/`k` logical vs `gj`/`gk` visual lines via layout trait, `i$`/`a$`/`ic`/`ac`/`ih`/`ah` (preserving `it`/`at`) text objects, `]]`/`[[`/`]$`/`[$`/`]d`/`[d` jumps, and dot-repeat across expanded math snippets.
 
 **Tests:** `anthology-layout` unit tests with the fake shaper for every caret/selection transition across hidden spans and boxes. Screenshot-diff tests for a fixture note.
 
@@ -121,6 +121,7 @@ Throwaway code in `spikes/`; nothing here ships as-is.
 * Rename/move in app (and external) → link rewrite with a toast summarizing "Updated N links in M files".
 * Task pills on inactive task lines; click pill → edit; `@` popover with NL date input writing canonical tokens.
 * Agenda view (one keybind): Overdue, Today (with "Scheduled Nd ago"), Upcoming, Inbox; check off / defer / complete-repeating via write-back; inline tags only as badges.
+* Vim domain bindings & app-wide navigation: `gf`/`gF`/`Ctrl-W f`/`Ctrl-W gf`/`gx`/`gl`, `il`/`al`, `]k`/`[k`/`]-`/`[-`, `<Space>t` task namespace (incl. Visual line selections and semantic dot-repeat), `<Space>l`/`<Space>m`/workspace leader binds, `Ctrl-W` across splits & side panels (Normal/Visual only; Insert `Ctrl-W`/`Ctrl-R` preserved), Agenda/Tree/Backlinks/Versions/popover Vim keys, two-step `Esc` on `[[`/`@`, and one-shot `.vimrc`/`.ideavimrc` importer.
 
 **Exit:** a full day's task workflow done entirely from Agenda with source files verified correct afterward.
 
@@ -152,13 +153,57 @@ Can start right after M1 in parallel with M2–M4 (no UI deps until the panel).
 
 ## After MVP (rest of v1, in order)
 
-1. Vim mode (Normal/Insert/Visual, motions, counts, text objects, search, dot-repeat across math/pills) — all via `CommandRegistry`.
-2. Query blocks (DSL grammar → parameterized SQL; live invalidation).
-3. Inline images.
-4. Timeline scrubber, side-by-side diffs, section restore.
-5. Remote sync + visual conflict resolver.
-6. v1.1: heading folding.
+1. Query blocks (DSL grammar → parameterized SQL; live invalidation).
+2. Inline images.
+3. Timeline scrubber, side-by-side diffs, section restore.
+4. Remote sync + visual conflict resolver.
+5. v1.1: heading folding; Vim extensions (macros `q`/`@`, named registers `"a`–`"z`, marks `m`/`'`, rich Ex commands).
+
+## Execution Strategy (2026-12-09)
+
+Operate with **three parallel tracks** (respecting the 3-agent cap; no fourth active track until one frees up) and optimize for **working, integrated product increments** rather than PR count or LOC.
+
+### Track allocation
+
+* **Track A (M1 Core → Native App Shell):** Finish M1's critical functional core (#89 merge, #90 watcher, links slice C, index + write-back), then transition to `anthology-app` (M2 shell + GPUI wiring).
+* **Track B (`anthology-vim`):** Begin immediately on `anthology-text` + `anthology-parse`. Tightly scoped Lean proofs (modal state machine + `Esc` stack, UTF-8/grapheme-safe ranges, semantic dot-repeat/undo soundness), Rust implementation, declarative TOML/vimrc config, and comprehensive golden keystroke-sequence tests.
+* **Track C (`anthology-layout` → Early GPUI Prototype):** Begin immediately on `anthology-text` + `anthology-parse` + `anthology-math` (inline runs, visual lines, reveal-on-enter, hit-testing), then partner with Track A to stand up the early native GPUI prototype.
+
+### Prerequisite: upfront interface contracts
+
+Before independent implementation diverges across tracks, lock down explicit interface contracts for:
+1. **Text positions & UTF-8/grapheme safety** (BOM-stripped byte-offset space in `anthology-text`, valid char/grapheme boundaries).
+2. **Selections** (collapsed caret, anchor/head ranges, Vim charwise/linewise/blockwise selections).
+3. **Transactions & undo groups** (`anthology-text::TextBuffer`, `Edit`, `Group`, `AppliedEdit`, atomic picker/task commits).
+4. **Syntax spans & incremental reparse** (`anthology-parse::Document`, `Block`, `Inline`, `Span`, `Reparsed`).
+5. **Layout query trait** (`anthology-layout` ↔ `anthology-vim`: visual lines for `gj`/`gk`, soft wraps, goal-x, viewport scroll, reveal state).
+6. **`CommandRegistry` & key dispatch** (`anthology-vim` ↔ `anthology-app`: named commands, mode-scoped bindings, pending prefix / which-key queries).
+
+### Early native GPUI editor prototype (mandatory de-risking gate)
+
+Do **not** rely exclusively on fake-shaper tests to validate M3's rendering architecture. Stand up a minimal real GPUI application prototype as early as possible demonstrating:
+* Real Markdown file loading and saving (`anthology-text` + disk-hash guard)
+* Real GPUI text shaping and soft wrapping
+* Cursor positioning and mouse hit-testing
+* Live Preview reveal-on-enter (inline spans + block lines)
+* Live editing with undo/redo
+
+### Tiered review & testing policy
+
+* **Tier 1 — Data integrity & core editing correctness** (`anthology-vault`, `anthology-parse`, `anthology-text`, `anthology-git`, `anthology-vim` core, `anthology-layout` core): never defer data-integrity or core-editing tests; keep Lean proofs tightly scoped to high-value invariants and cover full behavior with proptest, golden keystroke-sequence tests, and regression tests.
+* **Tier 2 — Dev tools, test-infra polish, UI chrome, low-priority cleanup:** 1 focused review pass + green CI; avoid multi-round review cycles on low-severity nits. Defer optional test-infrastructure improvements (#91 follow-up), non-blocking performance micro-tuning, and cleanup ("unwritten rules", "delete code", "speed") to M6.
+
+### `anthology-git` (M5) dependency audit & scheduling
+
+* **Audit result:** ~90% of `anthology-git` (repo discovery, bare `repo.git`, stat cache with racy-clean rule, in-memory tree construction, CAS update on `refs/anthology/snapshots`, 10 MB skip, `HEAD` commit fallback) has **zero** dependency on `anthology-vault`. Its only two touchpoints — dirty-path feeds (including symlinks and `SF_DATALESS` flags) and writing `file_versions` rows — decouple cleanly behind narrow `DirtyEntry` and `VersionSink` traits.
+* **Scheduling:** Queued until one of the three active tracks frees up (no fourth active track).
+
+### Planning target
+
+* **8–10 weeks** is an **aggressive planning target**, not a commitment. Reassess the remaining timeline once the early native GPUI editor prototype is running and initial 3-track integration results are measured.
+
+---
 
 ## Critical path
 
-`M0 → M1 → M2 → M3 → M4 → M6`, with **M5 in parallel after M1**. M3 is the schedule risk; if it slips, M4's Agenda (no layout dependency) can proceed against the M2 raw editor.
+`Interface Contracts → [Track A: M1 functional core | Track B: anthology-vim | Track C: anthology-layout] → Early Native GPUI Prototype (reassess timeline) → M2/M3 Integration → M4 + M5 (when a track frees up) → M6 Hardening`.

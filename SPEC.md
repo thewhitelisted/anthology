@@ -12,7 +12,7 @@ v1 is local-first and native, with zero WebViews, and works on plain Markdown fi
 * **True Live Preview:** Markdown syntax hides on inactive lines and reveals cleanly when the cursor enters the span or line.
 * **Strict LaTeX + fast math input:** Inline (`$...$`) and display (`$$...$$`) LaTeX rendered natively inline, paired with built-in, math-context-aware auto-expanding snippets (e.g., `mk` for inline math, `sr` for superscripts, auto-fractions) that only trigger inside math delimiters.
 * **Inline images:** Local and relative Markdown images rendered directly inside the flow without breaking line scrolling.
-* **Optional Vim mode:** Toggleable at runtime. Ships with Normal, Insert, and Visual modes, core motions, counts, text objects (`ciw`, `da"`), search, and dot-repeat that behaves predictably across inline math and task pills.
+* **First-class Vim mode:** Core part of the editor (toggleable at runtime, OFF by default). Ships in MVP with Normal, Insert, Visual (char/line/block), Operator-pending, Replace, Search, minimal `:` command-line, counts, standard + Anthology text objects (`ciw`, `da"`, `ci$`, `cil`), structural jumps, jump list, `<Space>` Leader + `g`-prefix bindings, semantic dot-repeat across math and tasks, and declarative TOML remapping with `.vimrc` import. Details in "Vim Mode Specification" below and DESIGN.md §9a.
 
 ### Atomic Notes & Frictionless Linking
 
@@ -96,7 +96,7 @@ Everything deferred stays out of the v1 critical path while leaving clean seams 
 
 | Deferred Feature | Why Cut from v1 | v1 Architectural Hook |
 | --- | --- | --- |
-| **Lua Scripting & Custom Bindings** | Stabilizing a public scripting API slows core editor iteration. | Route every built-in Vim motion, operator, and app action through a central `CommandRegistry` + declarative keymap table. v2 simply exposes that registry to an embedded Lua VM. |
+| **Lua Scripting & Custom Bindings** | Stabilizing a public scripting API slows core editor iteration. | Route every built-in Vim motion, operator, and app action through a central `CommandRegistry` + declarative TOML keymap table (shipped in v1). v2 exposes that registry to an embedded Lua VM. |
 | **MCP Server & Client** | Agent protocols and tool UIs churn fast and distract from editor feel. | Because all reads, queries, and task mutations live in `vault-core`, the v2 MCP Server is just a thin JSON-RPC wrapper over existing library calls. |
 | **Calendar Overlay (Read-Only then Two-Way)** | OAuth flows, `.ics` recurrence rules (`RRULE`), and timezone edge cases are notorious time sinks. | Build the Agenda view around a generic `ScheduleProvider` trait where Vault Tasks is Provider #1. v2 plugs read-only `.ics`/CalDAV in as Provider #2. |
 | **Graph View & Canvas** | High rendering effort for low daily utility compared to fast search and backlinks. | The directed link graph already lives in SQLite; any future visual view just reads existing tables. |
@@ -120,9 +120,9 @@ Settled decisions that unblock the MVP. These override anything ambiguous above.
 
 ### MVP slice (first usable build)
 
-In: live preview, inline/display math, links + backlinks + rename-safe rewrite, YAML frontmatter, tasks with pills and `@` date popover, Agenda with write-back (incl. Inbox), autosave, local auto-commit, minimal per-note "Previous versions" list with whole-file restore.
+In: live preview, inline/display math, Vim mode (core modal editing, Anthology text objects/bindings, declarative TOML config + `.vimrc` import), links + backlinks + rename-safe rewrite, YAML frontmatter, tasks with pills and `@` date popover, Agenda with write-back (incl. Inbox), autosave, local auto-commit, minimal per-note "Previous versions" list with whole-file restore.
 
-After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side diffs + section restore, remote sync + conflict resolver, inline images.
+After MVP (still v1): query blocks, timeline scrubber + side-by-side diffs + section restore, remote sync + conflict resolver, inline images. Post-v1 Vim extensions: macros (`q`/`@`), named registers (`"a`–`"z`), marks (`m`/`'`), rich Ex commands.
 
 ### Notes, links & frontmatter
 
@@ -381,3 +381,94 @@ After MVP (still v1): Vim mode, query blocks, timeline scrubber + side-by-side d
   * Day of month is 1–2 digits (`dec 5`, `dec 05`); `00` and 3+ digits are errors. `sept` is accepted alongside `sep`. These looser forms exist only in the popover parser; on-disk tokens stay strict ISO.
   * `+3d` / `+2w` / `+1m` / `+1y` count from today, with the month-end clamp above.
   * `every mon` writes `@every(1w)` and schedules the next Monday; `every 2w` writes `@every(2w)` and keeps an existing `sched`, else schedules today; `after 1w` writes `@after(1w)`.
+
+---
+
+## Vim Mode Specification (2026-12-09)
+
+Vim mode is a core, first-class part of Anthology from M2 onward. It is toggleable at runtime (Command Palette / settings / config) and **OFF by default**, so standard macOS editing remains the default out of the box while Vim users get native, zero-latency modal editing built directly into the editor and workspace.
+
+### Philosophy & architecture
+
+* **Muscle-memory fidelity first:** Vim mode prioritizes compatibility with established Vim/Neovim muscle memory. Prose-friendly remaps (such as `j` → `gj`) are supported via declarative config, not forced as defaults.
+* **Headless crate (`anthology-vim`):** The modal state machine, keymap resolver, motion/operator engine, text-object resolver, register store, jump list, and dot-repeat recorder live in a pure Rust crate (`crates/anthology-vim`) with **zero GPUI dependency**. It depends only on `anthology-text`, `anthology-parse`, and a small layout query trait (for visual-line `gj`/`gk` and viewport scrolling).
+* **Model-first Lean verification:** Following `CLAUDE.md`, the core modal state machine, dot-repeat semantics, and text-object span invariants are modelled and proved in Lean and differential-tested against the Rust implementation, alongside property tests and golden keystroke-sequence tests.
+* **Extensibility seams:** Every motion, operator, text object, and app action routes through `CommandRegistry` + a declarative keymap table and a `RegisterStore` abstraction, with a key-event recording seam so future versions can add macros (`q`/`@`), named registers (`"a`–`"z`), local/global marks (`m`/`'`), and richer Ex commands without architectural rewrites.
+
+### Modes (v1)
+
+* **Normal**, **Insert**, **Visual** (characterwise `v`, linewise `V`, blockwise `Ctrl-V`), **Operator-pending**, **Replace** (`r` single-char, `R` replace mode), **Search** (`/` forward, `?` backward), and **Command-line** (`:`).
+* **Read-only buffers** (Previous versions preview, non-UTF-8 files): all motions, Visual selections, search, and yanks work normally; mutating operators and Insert/Replace entry no-op cleanly with a subtle status notice.
+
+### Live Preview & variable-height canvas interaction
+
+* **Logical vs. visual lines:** `j`/`k` always move by **logical (buffer) lines**; `gj`/`gk` move by **visual (soft-wrapped) lines** (standard editing mode handles visual-line navigation naturally; Vim users who prefer visual `j`/`k` can remap `j = "gj"` / `k = "gk"` in config).
+* **Buffer-authoritative & Unicode-safe reveal-on-enter:** All horizontal motions (`h`/`l`, `w`/`b`/`e`/`W`/`B`/`E`, `f`/`F`/`t`/`T`/`;`/`,`, `0`/`^`/`$`), operators, and dot-repeat operate on the authoritative Markdown buffer (never skipping hidden syntax). Internal byte offsets are always UTF-8 character-boundary and grapheme-cluster safe: cursor movement and edit ranges never produce invalid UTF-8 or split a multi-byte code point or user-perceived character. When the cursor lands inside an inline span (link, `**bold**`, `` `code` ``, `$math$`), that span reveals its raw syntax per DESIGN.md §2.
+* **Block cursor on span boundaries:** In Normal/Visual/Operator-pending mode, the block cursor sits *on* a grapheme cluster rather than between characters. Sitting on an opening or closing delimiter (`[`, `)`, `$`, `*`, `` ` ``) counts as inside the span and reveals it.
+* **Multi-line collapsed blocks (`$$...$$`, YAML frontmatter):** Moving vertically with `j`/`k` enters their raw lines directly (revealing the block on entry and collapsing it again when the cursor leaves). Task lines reveal their raw tokens when the cursor is on the line and collapse to pills when the cursor leaves.
+* **Visual selection reveal:** Any inline span or multi-line block (`$$...$$`, frontmatter, task pills) intersecting a Visual selection reveals its raw syntax while selected, so the user always sees the exact bytes being yanked, deleted, or changed.
+
+### Core editing mechanics
+
+* **Standard motions, counts, operators:** Full core Vim set — counts (`[count]motion`, `[count]operator[count]motion`), operators (`d`, `c`, `y`, `>`, `<`, `=`, `gu`, `gU`, `g~`, `~`), line/char shorthands (`dd`/`cc`/`yy`, `D`/`C`, classic Vim `Y` as `yy` — remappable to `y$` in config — `x`/`X`, `s`/`S`, `J`/`gJ`, `p`/`P`, `o`/`O`, `i`/`I`/`a`/`A`), scroll motions (`Ctrl-D`/`Ctrl-U`/`Ctrl-F`/`Ctrl-B`, `zz`/`zt`/`zb`), and `%` bracket matching.
+* **Mode-specific control chords:** In **Normal/Visual** mode, `Ctrl-R` performs redo and `Ctrl-W` starts window/panel navigation. In **Insert** mode, standard Vim bindings are preserved: `Ctrl-W` deletes the previous word, and `Ctrl-R <reg>` inserts register contents (e.g., `Ctrl-R "` or `Ctrl-R +`).
+* **Registers & system clipboard:** Separate unnamed register (`""`) and macOS system clipboard (`"+` / `"*`) by default, matching stock Vim/Neovim so `d`/`x`/`c` do not clobber the system clipboard. Black-hole register (`"_`) supported. Standard `⌘C`/`⌘V`/`⌘X` always use the system clipboard. A config option (`clipboard = "unnamedplus"`) syncs `""` with the system clipboard.
+* **In-buffer search (`/`, `?`, `n`, `N`, `*`, `#`):** Standard Rust regex syntax with **`ignorecase = true` and `smartcase = true`** by default (case-insensitive unless the pattern contains an uppercase letter), incremental highlight while typing, and `wrapscan` on. `*` and `#` automatically escape regex metacharacters and match whole words. `:noh` is the canonical command to clear persistent search highlights; clearing highlights on `Esc` in Normal mode is opt-in via `clear_search_on_esc` (default `false`).
+* **Undo (`u` / `Ctrl-R`) & semantic dot-repeat (`.`):**
+  * Each Insert session (enter Insert → type → `Esc`) commits as one undo transaction, matching `anthology-text` undo groups and `⌘Z`/`⇧⌘Z`.
+  * `.` performs **semantic repeat** on **committed mutations only** (never non-mutating operations such as `y` yank, `/` search, cursor motions, or pane/tab navigation): it repeats committed buffer edits (operators, changes, Insert sessions including expanded math snippets) AND committed Anthology Normal-mode mutations (task toggle, cancel, defer, priority cycle).
+  * Interactive pickers (`[[` link picker, `@` date popover, `gl`/`⌘K`) commit as single undo steps; if triggered inside an Insert session, `.` replays the resulting inserted text rather than re-opening the picker UI.
+* **Jump list (`Ctrl-O` / `Ctrl-I`):** Tracks jumps both within a note and **across notes** (`gf`, `gF`, `Ctrl-W f`, `gg`, `G`, `/`, `?`, Agenda jump, Backlinks jump, Fuzzy Finder), so following a chain of links and jumping back with `Ctrl-O` works seamlessly.
+* **Minimal `:` Ex-commands:** `:w` (force immediate save), `:q` (flush any pending < 300 ms autosave and close the current tab/pane; refuses if an unresolved conflict banner is active), `:wq` (save and close), `:q!` (close the current tab/pane immediately without prompting, discarding any unflushed < 300 ms buffer edits since the last disk write and dismissing an active conflict or read-only state; never reverts data already written to disk), `:e <path>`, `:sp` / `:vsp` (splits), `:s/pat/rep/[g][i][c]` and `:%s/...` (with Visual range `:'<,'>s/...`), `:noh`, `:set [no]number|[no]relativenumber|[no]smartcase|[no]ignorecase`, and Anthology commands (`:Agenda`, `:Backlinks`, `:Versions`, `:Source`, `:ImportVimConfig`).
+* **Escape, IME, and macOS chords:**
+  * All macOS `⌘` shortcuts (DESIGN.md §9, plus `⌘C`/`⌘V`/`⌘X`/`⌘Z`/`⇧⌘Z`/`⌘A`/`⌘W`/`⌘Q`) work in every Vim mode and are never shadowed.
+  * `Ctrl-[` and `Ctrl-C` act as `Esc` aliases.
+  * Strict `Esc` priority stack: (1) cancel active IME composition (staying in Insert/Search/Command-line) → (2) close open inline popover (`[[` or `@`, keeping typed literal text and staying in Insert) → (3) exit Insert / Visual / Replace / Operator-pending / Command-line to Normal → (4) if `clear_search_on_esc = true`, clear active search highlights in Normal mode.
+  * Normal, Visual, and Operator-pending modes bypass IME dead-key composition and consume raw keystrokes directly.
+
+### Anthology text objects & structural motions
+
+Powered directly by `anthology-parse` spans, alongside all standard Vim text objects — explicitly preserving `it`/`at` (HTML/XML tag blocks) as well as `iw`/`aw`, `iW`/`aW`, `ip`/`ap`, `is`/`as`, `i"`/`i'`/`i\``, `i(`/ `i[`/`i{`/`i<`, `i*`/`i_`:
+
+| Text object | Inner (`i…`) | Around (`a…`) |
+|---|---|---|
+| `i$` / `a$` | Math content inside `$…$` or `$$…$$` | Full math span including `$` / `$$` delimiters |
+| `il` / `al` | Link label inside `[label](<target>)` | Full Markdown link `[label](<target>)` |
+| `ic` / `ac` | Fenced code block body lines | Full fenced code block including ```` ``` ```` fences |
+| `ih` / `ah` | Body lines under current Markdown heading | Heading line plus its entire section (up to next same/higher-level heading) |
+
+Structural jump motions (Normal & Visual, accept counts; chosen to avoid conflicting with Vim's `]m`/`[m` method motions and Neovim 0.11's `]l`/`[l` location-list and `]t`/`[t` tag-matchlist defaults):
+
+| Keys | Motion |
+|---|---|
+| `]]` / `[[` | Next / previous Markdown heading in Markdown buffers (`[[` in Insert mode remains the inline link picker; Neovim 0.11's terminal-buffer prompt navigation does not apply) |
+| `]$` / `[$` | Next / previous math span (inline or display) |
+| `]k` / `[k` | Next / previous Markdown link in note (echoes `⌘K`) |
+| `]-` / `[-` | Next / previous open task (`- [ ]`) in note |
+| `]d` / `[d` | Next / previous diagnostic (broken math or invalid task token; intentional deviation from stock Vim's C-style macro-definition search, adopting Neovim 0.11's diagnostic-navigation semantics) |
+
+### Anthology custom bindings (`g`-prefix & `<Space>` Leader)
+
+* **Cursor-local `g`-prefix** (Normal & Visual):
+  * `gf` — follow **note link** under cursor (pushes to `Ctrl-O` jump list). On a dangling note link, shows a non-blocking prompt/toast to create the note (never silently creates files on disk).
+  * `gF` — preserved with standard Vim semantics (follow note link under cursor and jump to a trailing `:line` number if present).
+  * `Ctrl-W f` / `Ctrl-W gf` — follow note link under cursor in a split / new tab (standard Vim).
+  * `gx` — open **external URL** under cursor in the default browser.
+  * `gl` — same as `⌘K` (in Visual: link selection; in Normal: edit link under cursor, or insert link at cursor).
+  * `Enter` keeps standard Vim behavior (first non-blank character of next line).
+* **`<Space>` Leader** (default leader `" "`, configurable; all task actions live under `<Space>t` without claiming top-level keys):
+  * **Tasks (`<Space>t`):** `<Space>tt` toggle done (advances repeating tasks in place matching Agenda; converts a plain list item to `- [ ]`), `<Space>tc` cancel (`[-]`), `<Space>td` defer +1d (`@sched`), `<Space>tD` open `@` date popover, `<Space>tp` cycle priority (`none` → `!high` → `!med` → `!low` → `none`), `<Space>tf` fix invalid token on line. All `<Space>t` mutations support Visual line selections as a single undoable transaction.
+  * **Links (`<Space>l`):** `<Space>ll` link/edit (`⌘K`), `<Space>lu` unlink (`[label](<target>)` → `label`), `<Space>lb` toggle Backlinks panel.
+  * **Math (`<Space>m`):** `<Space>mm` insert display math (`$$...$$`), `<Space>mi` insert/wrap inline math (`$...$`).
+  * **Workspace & panels:** `<Space>f` fuzzy finder, `<Space>/` full-text vault search, `<Space>a` toggle Agenda, `<Space>e` toggle File Tree, `<Space>h` toggle Previous Versions, `<Space>u` toggle Source/Live Preview, `<Space>n` new note, `<Space>r` rename note, `<Space>p` command palette.
+* **Splits & tabs (Normal/Visual):** `Ctrl-W` (`h`/`j`/`k`/`l` moves focus seamlessly across editor splits **and** open side panels — File Tree, Backlinks, Versions; `v` split right, `s` split down, `c` close pane, `o` close other panes, `w` cycle panes, `=` equalize, `f` open link under cursor in split, `gf` open link under cursor in new tab); `gt` / `gT` next/previous tab.
+
+### Configuration & `.vimrc` import (v1)
+
+* **Canonical config:** Declarative TOML at `~/Library/Application Support/Anthology/config.toml` under `[vim]`, hot-reloaded on save. Parse or binding errors surface in a non-blocking notice and keep the last valid keymap active (a broken config never bricks the editor).
+* **Options:** `enabled` (bool, default `false`), `leader` (default `" "`), `clipboard` (`"separate"` | `"unnamedplus"`, default `"separate"`), `ignorecase` (default `true`), `smartcase` (default `true`), `clear_search_on_esc` (default `false`), `number` (default `false`), `relativenumber` (default `false`), `timeout_ms` (default `500`), `which_key_delay_ms` (default `300`).
+* **Mode-scoped non-recursive remaps:** `[vim.maps.normal]`, `[vim.maps.insert]`, `[vim.maps.visual]`, `[vim.maps.operator_pending]` map a key sequence to either another key sequence (e.g., `j = "gj"`, `Y = "y$"`, `jj = "<Esc>"`) or a named `CommandRegistry` action (e.g., `"<leader>a" = "agenda.toggle"`).
+* **Precedence & conflict handling:** User `[vim.maps.*]` entries override Anthology's built-in Vim defaults for that mode and LHS; duplicate LHS entries in the same mode emit a non-blocking warning (last definition wins, matching Vim); prefix overlaps are disambiguated by `timeout_ms`.
+* **`.vimrc` / `.ideavimrc` import:** One-shot importer (Command Palette: **Import Vim config…**) that parses a supported subset (`nnoremap`, `inoremap`, `vnoremap`, `onoremap`, `mapleader`, and `set` options matching the table above, including `timeoutlen` → `timeout_ms`), writes them into canonical `[vim]` TOML, and reports any unsupported lines or shadowed bindings without failing the import.
+
+> **Status (2026-12-09):** the Vim mode specification above is **frozen for implementation**. Prioritize implementation and regression testing (especially golden keystroke-sequence tests across Vim motions, Live Preview, math, tasks, link pickers, semantic dot-repeat, and undo/redo) over further spec expansion.
