@@ -149,7 +149,7 @@ Right panel, Backlinks tab (⌥⌘B). **Linked mentions only** (no unlinked ment
 - Note paths are relative to the current note's folder and always in angle brackets. The label is the target note's title (its filename without `.md`) unless the user's selection supplies it.
 - In labels, `[`, `]` and `\` are escaped with `\`. A URL containing spaces or parentheses is written in angle brackets: `[label](<url>)`.
 - A typed or pasted URL is anything starting with a scheme (`https:`, `mailto:` …) or `www.`; `www.` gets `https://` prepended.
-- After any insertion the caret sits just after the closing `)`. A caret at a span's edge does not count as inside it, so the new link renders at once.
+- After any insertion the caret sits just after the closing `)`. A standard or Vim Insert-mode caret sits between characters, so a caret at a span's edge (just outside `[` or `)`) does not count as inside it, and the new link renders at once. A Vim Normal-mode block cursor sits on a character, so a block cursor on `[` or `)` counts as inside and reveals the span (SPEC.md "Vim Mode Specification"), including after `gl` at the end of a line, where the Normal cursor rests on the closing `)`.
 - Every insertion or edit is **one undo step** (⌘Z).
 
 ### ⌘K — link the selection
@@ -181,7 +181,7 @@ Opens the finder shell (§5) in **link mode**. Header line above the input names
 - Two sections: **Auto-snapshots** (clock icon) and **Git commits** (git icon, short hash + message). Each entry: timestamp, subtitle, `+N −M` badge (`diff-add-text` / `diff-del-text`, mono 11).
 - While indexing: "Indexing history…" in place of the list.
 - While previewing, the status bar's right side reads "Today 13:05 · read-only preview" in place of position, words and mode.
-- Selecting an entry shows a **read-only preview** of that version in the editor with an info banner: "Previewing Today 13:05 · auto-snapshot · read-only" · **Back to current (esc)** · **Restore this version** (primary).
+- Selecting an entry shows a **read-only preview** of that version in the editor with an info banner: "Previewing Today 13:05 · auto-snapshot · read-only" · **Back to current (esc)** (in Vim mode, the editor's last `Esc` level, §9a) · **Restore this version** (primary).
 - **Large files:** files over 10 MB are skipped in history. Non-blocking notice in the Versions panel footer: "› 2 large files aren't kept in history" (`text-3`). Click or → expands an inline list (file name, size); ↩ on an item reveals it in Finder. Omit the notice when there are none.
 - **Post-MVP, do not build:** diff toggle, side-by-side diff, timeline scrubber.
 
@@ -302,16 +302,16 @@ When Vim mode is enabled (toggleable at runtime; OFF by default; full behavioral
 - **Line numbers:** gutter OFF by default to preserve the centred prose aesthetic; opt-in absolute (`number`) or relative (`relativenumber`) line numbers in `text-3` mono via config or Command Palette.
 - **Status bar:** shows the current Vim mode (`NORMAL`, `INSERT`, `VISUAL`, `V-LINE`, `V-BLOCK`, `REPLACE`) and any pending count/operator/key prefix (e.g., `2d`, `<Space>t`).
 - **Command & search bar:** pressing `/`, `?`, or `:` opens an inline bar anchored at the bottom of the editor (replacing the status bar while active), showing the prompt, pattern/command input, and match count (`3/14`) during search. `↩` executes; `Esc` cancels.
-- **Which-key hint bar:** after `which_key_delay_ms` (default 300 ms) on an incomplete prefix (`<Space>`, `<Space>t`, `g`, `]`, `[`, `Ctrl-W`), a subtle, compact one- or two-row hint strip floats above the status bar listing valid next keys and their labels. Disappears immediately on completion or `Esc`.
+- **Which-key hint bar:** after `which_key_delay_ms` (default 300 ms) on an incomplete prefix (`<Space>`, `<Space>t`, `<Space>l`, `<Space>m`, `g`, `]`, `[`, `Ctrl-W`), a subtle, compact one- or two-row hint strip floats above the status bar listing valid next keys and their labels. Disappears immediately on completion or `Esc`.
 - **Dangling link toast:** pressing `gf` on a note link whose target does not exist shows a non-blocking toast naming the missing path with a **Create note** button (and key hint) rather than creating the file silently.
 - **Config reload notice:** a syntax or binding error in `config.toml` shows a non-blocking warning toast naming the line/key while keeping the last valid keymap active.
 
 ### App-wide modal navigation (when Vim mode is ON)
 Standard `⌘` chords and arrow keys keep working alongside Vim keys everywhere.
 - **Cross-pane focus (`Ctrl-W`, Normal/Visual only):** `Ctrl-W h/j/k/l` moves focus seamlessly across editor splits **and** open side panels (File Tree on the left, Backlinks / Previous Versions on the right). In Insert mode, `Ctrl-W` remains delete-previous-word.
-- **Agenda (§4):** `j`/`k` move rows and section headers · `h`/`l` collapse/expand a selected section header · `gg`/`G` top/bottom · `Ctrl-D`/`Ctrl-U` half-page scroll · `␣` Done · `d` Defer (`@` popover) · `D` Defer +1d · `x` Cancel · `↩` Jump to source line (pushed to `Ctrl-O` jump list).
+- **Agenda (§4):** `j`/`k` move rows and section headers · `h`/`l` collapse/expand a selected section header · `gg`/`G` top/bottom · `Ctrl-D`/`Ctrl-U` half-page scroll · `␣` Done · `d` Defer (`@` popover) · `D` Defer +1d · `x` Cancel · `↩` Jump to source line (pushed to `Ctrl-O` jump list) · close with `⌘J` or `Ctrl-W q` / `Ctrl-W c` (`␣` is Done here, not the leader).
 - **File Tree (§7a):** `j`/`k` move · `h` collapse (or go to parent) · `l` expand (or go to first child) · `gg`/`G` top/bottom · `↩` open · `Ctrl-W v` / `⌘↩` open in split · `r` rename inline (alongside `F2`) · `a` new note in selected folder (alongside `⌘N`) · `Esc` or `Ctrl-W l` return focus to editor.
-- **Backlinks (§5a) & Previous Versions (§6):** `j`/`k` move · `gg`/`G` top/bottom · `h`/`l` collapse/expand the Versions large-files footer notice · `↩` open / preview · `Ctrl-W v` / `⌘↩` open in split (Backlinks) · `Esc` or `Ctrl-W h` return focus to editor.
+- **Backlinks (§5a) & Previous Versions (§6):** `j`/`k` move · `gg`/`G` top/bottom · `h`/`l` collapse/expand the Versions large-files footer notice · `↩` open / preview · `Ctrl-W v` / `⌘↩` open in split (Backlinks) · `Esc` or `Ctrl-W h` return focus to editor (an open Previous Versions preview stays open; in the editor, leaving it is the last `Esc` level, SPEC.md "Escape, IME, and macOS chords").
 - **Overlays & popovers (Finder, Command Palette, Full-text Search, `[[` link picker, `@` date popover):** `Ctrl-N`/`Ctrl-P` and `Ctrl-J`/`Ctrl-K` move selection without leaving the input. In Insert mode with `[[` or `@` open, the first `Esc` closes the popover (keeping typed literal text and staying in Insert); a second `Esc` exits Insert to Normal.
 
 ## 10. Components and states

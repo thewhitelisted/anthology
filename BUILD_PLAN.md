@@ -129,7 +129,7 @@ Throwaway code in `spikes/`; nothing here ships as-is.
 
 ## M5 — Snapshots & Previous versions (M)
 
-Can start right after M1 in parallel with M2–M4 (no UI deps until the panel).
+Queued until one of the three active tracks frees up (see "Execution Strategy"); no UI deps until the panel.
 
 * `anthology-git`: repo discovery (existing `.git` vs external `repo.git`), stat cache with racy-clean rule, dirty set from watcher, 10 MB cap + notice, CAS ref update, triggers (idle 30–60 s, blur, tab switch, quit), identity fallback.
 * `file_versions` table populated per snapshot; background rebuild from the ref.
@@ -165,8 +165,8 @@ Operate with **three parallel tracks** (respecting the 3-agent cap; no fourth ac
 
 ### Track allocation
 
-* **Track A (M1 Core → Native App Shell):** Finish M1's critical functional core (#89 merge, #90 watcher, links slice C, index + write-back), then transition to `anthology-app` (M2 shell + GPUI wiring).
-* **Track B (`anthology-vim`):** Begin immediately on `anthology-text` + `anthology-parse`. Tightly scoped Lean proofs (modal state machine + `Esc` stack, UTF-8/grapheme-safe ranges, semantic dot-repeat/undo soundness), Rust implementation, declarative TOML/vimrc config, and comprehensive golden keystroke-sequence tests.
+* **Track A (M1 Core → Native App Shell):** Finish M1's critical functional core (#89 merge, #90 watcher, links slice C, index + write-back), then the rest of M1's exit work (parser bugs, `anthology-cli`, `criterion` M1 exit benchmarks), then transition to `anthology-app` (M2 shell + GPUI wiring).
+* **Track B (`anthology-vim`):** Begin immediately on `anthology-text` + `anthology-parse`. Tightly scoped Lean proofs (modal state machine + `Esc` stack, UTF-8/grapheme-safe ranges, text-object span invariants, semantic dot-repeat/undo soundness), Rust implementation, declarative TOML/vimrc config, and comprehensive golden keystroke-sequence tests.
 * **Track C (`anthology-layout` → Early GPUI Prototype):** Begin immediately on `anthology-text` + `anthology-parse` + `anthology-math` (inline runs, visual lines, reveal-on-enter, hit-testing), then partner with Track A to stand up the early native GPUI prototype.
 
 ### Prerequisite: upfront interface contracts
