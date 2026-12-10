@@ -13,8 +13,11 @@ const REQUIRED_JOBS: &[(&str, &[&str])] = &[
             "run: cargo clippy --workspace --all-targets --locked -- -D warnings",
             "run: cargo test --workspace --locked",
             "run: cargo test -p check-layering --locked",
-            "run: cargo run --locked -p check-house-rules",
         ],
+    ),
+    (
+        "Rust-Lean",
+        &["run: cargo run --locked -p check-house-rules"],
     ),
     (
         "Lean",
@@ -37,8 +40,8 @@ const HARMLESS_VARIABLES: &[&str] = &["CARGO_NET_OFFLINE", "CARGO_TERM_COLOR", "
 
 const RULE: &str = "tools/check-house-rules/src/workflow.rs";
 
-const PROTECTION: &str = "Branch protection on main waits only for the jobs named Rust and Lean, so a check that fails \
-     in any other job does not stop a merge.";
+const PROTECTION: &str = "Branch protection on main waits only for the jobs named Rust, Rust-Lean, \
+     and Lean, so a check that fails in any other job does not stop a merge.";
 
 pub fn violations(workflow: &str) -> Vec<String> {
     let workflow = match parse(workflow) {
@@ -225,7 +228,7 @@ mod tests {
     fn ci_must_run_the_comparisons_on_every_pull_request() {
         assert_eq!(violations(&ci()), [""; 0]);
         let run = "        run: cargo run --locked -p check-house-rules\n";
-        let job = "    name: Rust\n";
+        let job = "    name: Rust-Lean\n";
         for (from, to) in [
             (
                 run,
@@ -307,7 +310,7 @@ mod tests {
 
     #[test]
     fn the_required_jobs_keep_the_names_that_branch_protection_uses() {
-        for job in ["Rust", "Lean"] {
+        for job in ["Rust", "Rust-Lean", "Lean"] {
             let name = format!("    name: {job}\n");
             for to in [
                 String::new(),
@@ -323,7 +326,7 @@ mod tests {
 
     #[test]
     fn a_job_without_a_name_is_named_after_its_key() {
-        for job in ["Rust", "Lean"] {
+        for job in ["Rust", "Rust-Lean", "Lean"] {
             let second = |keys: &str| {
                 changed(
                     "jobs:\n",
@@ -347,7 +350,7 @@ mod tests {
 
     #[test]
     fn a_job_with_required_steps_must_not_be_skipped_or_renamed() {
-        for job in ["Rust", "Lean"] {
+        for job in ["Rust", "Rust-Lean", "Lean"] {
             let name = format!("    name: {job}\n");
             for (key, value) in [
                 ("if", "failure()"),
@@ -372,6 +375,7 @@ mod tests {
         let places = [
             ("jobs:\n", "", "the workflow"),
             ("    name: Rust\n", "    ", "the job Rust"),
+            ("    name: Rust-Lean\n", "    ", "the job Rust-Lean"),
             ("    name: Lean\n", "    ", "the job Lean"),
         ];
         for (at, indent, place) in places {
@@ -431,9 +435,11 @@ mod tests {
                     continue-on-error: true\n        env:\n          PROPTEST_CASES: 1\n        \
                     uses: actions/upload-artifact@v4\n\n";
         let layering = "      - name: Check crate layering\n";
+        let compare = "      - name: Compare Rust with the Lean models\n";
         let audit = "      - name: Audit Lean axioms\n";
         for (from, to) in [
             (layering, format!("{step}{layering}")),
+            (compare, format!("{step}{compare}")),
             (audit, format!("{step}{audit}")),
             (
                 "jobs:\n",
