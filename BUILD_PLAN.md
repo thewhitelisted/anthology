@@ -150,6 +150,8 @@ Queued until one of the three active tracks frees up (see "Execution Strategy");
 
 **MVP done** when every M-exit holds and nothing in the dogfood log is a data-loss or corruption bug.
 
+**Release rule:** no release while a known bug is open that the owner hasn't accepted, and only after a clean long random run (`.github/workflows/nightly.yml`) on the exact commit being released.
+
 ---
 
 ## After MVP (rest of v1, in order)

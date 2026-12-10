@@ -444,7 +444,7 @@ fn math_mix() -> impl Strategy<Value = String> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: crate::differential::cases(), failure_persistence: None, ..ProptestConfig::default() })]
+    #![proptest_config(test_knobs::exactly(crate::differential::cases()))]
 
     #[test]
     fn math_blocks_match_comrak_on_container_mixes(text in math_mix()) {

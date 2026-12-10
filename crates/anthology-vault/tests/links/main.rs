@@ -6,9 +6,6 @@ mod properties;
 mod session;
 mod speed;
 
-#[path = "../../../../tests/support/fixed_seed.rs"]
-mod fixed_seed;
-
 const INPUT_SPACE: &[(&str, &str)] = &[
     (
         "every destination of up to 4 bytes over a . / \\ # % 2 F E : w, and every sequence of up to \

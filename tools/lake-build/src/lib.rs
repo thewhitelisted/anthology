@@ -91,7 +91,7 @@ mod tests {
 
     #[test]
     fn builds_of_several_threads_and_processes_never_overlap() {
-        if let Some(dir) = env::var_os(CHILD) {
+        if let Some(dir) = test_knobs::os(CHILD) {
             return build_in_threads(Path::new(&dir));
         }
         let temp = tempfile::tempdir().expect("temp dir");
@@ -112,7 +112,7 @@ mod tests {
 
     #[test]
     fn a_killed_holder_frees_the_lock_as_soon_as_its_lake_has_finished() {
-        if let Some(dir) = env::var_os(CHILD) {
+        if let Some(dir) = test_knobs::os(CHILD) {
             return build_in(Path::new(&dir)).expect("killed before this");
         }
         let temp = tempfile::tempdir().expect("temp dir");
