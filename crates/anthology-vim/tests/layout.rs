@@ -347,10 +347,14 @@ impl LayoutQuery for Flawed {
     fn revealed(&self) -> Vec<Range<usize>> {
         match self.flaw {
             Flaw::OverlappingReveal => vec![0..2, 1..3],
-            Flaw::RevealedOnly(start, end) => Vec::from_iter([start..end]),
+            Flaw::RevealedOnly(start, end) => only(start..end),
             _ => self.fake.revealed(),
         }
     }
+}
+
+fn only(range: Range<usize>) -> Vec<Range<usize>> {
+    vec![range]
 }
 
 fn line(start: usize, end: usize) -> VisualLine {
@@ -458,7 +462,7 @@ fn revealed_ranges_must_be_non_empty_and_on_grapheme_boundaries() {
             assert_eq!(
                 found,
                 Err(LayoutViolation::RevealedRanges {
-                    revealed: Vec::from_iter([start..end])
+                    revealed: only(start..end)
                 }),
                 "{start}..{end}"
             );
