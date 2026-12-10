@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 use std::process::Command;
 
-use check_house_rules::commits::{LOG_FORMAT, commit_violations};
+use check_house_rules::commits::{
+    FORMAT_CUTOFF, FORMAT_LOG_FORMAT, LOG_FORMAT, allowed_scopes, commit_format_violations,
+    commit_violations,
+};
 use check_house_rules::lean_suites::{self, COMPARISONS, LeanTree};
 use check_house_rules::{
     Kind, LINT_EXCEPTIONS, PROSE_FILES, file_violation, kind, manifest_violation,
@@ -114,6 +117,30 @@ fn every_commit_uses_the_noreply_address_and_has_no_attribution() {
         "this check needs the whole history: use fetch-depth: 0, or git fetch --unshallow"
     );
     let found = commit_violations(&git(&["log", LOG_FORMAT, "HEAD"])).expect("git log is readable");
+    assert_none(&found);
+}
+
+#[test]
+fn every_commit_after_cutoff_follows_the_message_format() {
+    assert_eq!(
+        git(&["rev-parse", "--is-shallow-repository"]).trim(),
+        "false",
+        "this check needs the whole history: use fetch-depth: 0, or git fetch --unshallow"
+    );
+    let is_ancestor = Command::new("git")
+        .args(["merge-base", "--is-ancestor", FORMAT_CUTOFF, "HEAD"])
+        .current_dir(root())
+        .status()
+        .expect("git runs")
+        .success();
+    assert!(
+        is_ancestor,
+        "FORMAT_CUTOFF ({FORMAT_CUTOFF}) is not an ancestor of HEAD; fetch full history or rebase onto main"
+    );
+    let scopes = allowed_scopes(&root()).expect("allowed scopes are readable");
+    let range = format!("{FORMAT_CUTOFF}..HEAD");
+    let log = git(&["log", FORMAT_LOG_FORMAT, &range]);
+    let found = commit_format_violations(&log, &scopes).expect("git log is readable");
     assert_none(&found);
 }
 
