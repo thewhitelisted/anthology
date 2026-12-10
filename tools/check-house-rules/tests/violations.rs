@@ -50,6 +50,20 @@ fn rust_comments_are_found() {
 }
 
 #[test]
+fn comment_violation_includes_pr_escalation_hint() {
+    let found = source_violations(OTHER_FILE, "// workaround\nlet x = 1;\n");
+    assert_eq!(found.len(), 1);
+    assert!(
+        found[0].contains(
+            "If a non-obvious OS/UI workaround genuinely cannot be expressed in a name, type, or \
+             test, surface it in `## Decisions & Risks` on the PR to ask the owner."
+        ),
+        "{}",
+        found[0]
+    );
+}
+
+#[test]
 fn rust_text_that_only_looks_like_a_comment_passes() {
     for source in [
         "let s = \"// not /* a comment\";",
