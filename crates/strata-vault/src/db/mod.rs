@@ -4,10 +4,12 @@ pub mod types;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io;
+use std::mem;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, ErrorCode, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 use crate::agenda::{Priority, TaskState, priority_rank};
 use crate::dates::{Interval, RepeatRule, Unit, format_date, parse_date};
@@ -22,7 +24,6 @@ pub use types::{
 
 pub struct VaultDb {
     conn: Connection,
-    path: Option<PathBuf>,
 }
 
 impl VaultDb {
@@ -36,8 +37,21 @@ impl VaultDb {
                 source,
             })?;
         }
-        let conn = Connection::open(path).map_err(|err| classify_sqlite_error(Some(path), err))?;
-        VaultDb::initialize(conn, Some(path))
+        let mut conn = Connection::open(path)?;
+        let previous_version = read_user_version(&conn)?;
+        match initialize(&mut conn).map_err(DbError::from) {
+            Ok(state) => Ok((VaultDb { conn }, state)),
+            Err(err)
+                if err.is_damage()
+                    && previous_version != 0
+                    && previous_version != SCHEMA_VERSION =>
+            {
+                drop(conn);
+                let (db, _) = VaultDb::recreate(path)?;
+                Ok((db, OpenState::Recreated { previous_version }))
+            }
+            Err(err) => Err(err),
+        }
     }
 
     pub fn recreate(path: impl AsRef<Path>) -> Result<(VaultDb, OpenState), DbError> {
@@ -46,59 +60,31 @@ impl VaultDb {
         VaultDb::open(path)
     }
 
-    pub fn open_or_recreate(path: impl AsRef<Path>) -> Result<(VaultDb, OpenState), DbError> {
+    pub fn open_or_recreate(
+        path: impl AsRef<Path>,
+        may_recreate: &mut bool,
+    ) -> Result<(VaultDb, OpenState), DbError> {
         let path = path.as_ref();
-        match VaultDb::open(path) {
-            Ok(result) => Ok(result),
-            Err(DbError::Corrupt { .. }) => {
-                let (db, _) = VaultDb::recreate(path)?;
-                Ok((
-                    db,
-                    OpenState::Recreated {
-                        previous_version: 0,
-                    },
-                ))
-            }
-            Err(err) => Err(err),
+        VaultDb::open(path).or_else(|err| VaultDb::recreate_once(path, err, may_recreate))
+    }
+
+    pub fn recreate_once(
+        path: impl AsRef<Path>,
+        reason: DbError,
+        may_recreate: &mut bool,
+    ) -> Result<(VaultDb, OpenState), DbError> {
+        if !reason.is_damage() || !mem::take(may_recreate) {
+            return Err(reason);
         }
+        let previous_version = 0;
+        let (db, _) = VaultDb::recreate(path)?;
+        Ok((db, OpenState::Recreated { previous_version }))
     }
 
     pub fn open_in_memory() -> Result<(VaultDb, OpenState), DbError> {
-        let conn = Connection::open_in_memory().map_err(|err| classify_sqlite_error(None, err))?;
-        VaultDb::initialize(conn, None)
-    }
-
-    fn initialize(
-        mut conn: Connection,
-        path: Option<&Path>,
-    ) -> Result<(VaultDb, OpenState), DbError> {
-        configure_connection(&conn).map_err(|err| classify_sqlite_error(path, err))?;
-        let user_version =
-            read_user_version(&conn).map_err(|err| classify_sqlite_error(path, err))?;
-        let existing_objects =
-            count_user_objects(&conn).map_err(|err| classify_sqlite_error(path, err))?;
-
-        let state = if user_version == 0 && existing_objects == 0 {
-            create_fresh_schema(&mut conn).map_err(|err| classify_sqlite_error(path, err))?;
-            OpenState::Fresh
-        } else if user_version == SCHEMA_VERSION
-            && has_all_required_tables(&conn).map_err(|err| classify_sqlite_error(path, err))?
-        {
-            OpenState::Ready
-        } else {
-            recreate_schema(&mut conn).map_err(|err| classify_sqlite_error(path, err))?;
-            OpenState::Recreated {
-                previous_version: user_version,
-            }
-        };
-
-        Ok((
-            VaultDb {
-                conn,
-                path: path.map(Path::to_path_buf),
-            },
-            state,
-        ))
+        let mut conn = Connection::open_in_memory()?;
+        let state = initialize(&mut conn)?;
+        Ok((VaultDb { conn }, state))
     }
 
     pub fn schema_version(&self) -> Result<i32, DbError> {
@@ -108,8 +94,7 @@ impl VaultDb {
     pub fn check_integrity(&self) -> Result<(), DbError> {
         let status: String = self
             .conn
-            .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
-            .map_err(|err| classify_sqlite_error(self.path.as_deref(), err))?;
+            .query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
         if status == "ok" {
             Ok(())
         } else {
@@ -519,8 +504,7 @@ impl VaultDb {
         let mut rows = stmt.query(params![file_id])?;
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
-            let byte_start = i64_to_usize(row.get(6)?, "links.byte_start")?;
-            let byte_end = i64_to_usize(row.get(7)?, "links.byte_end")?;
+            let (byte_start, byte_end) = decode_span(row, 6, LINK_SPAN)?;
             out.push(OutboundLink {
                 id: row.get(0)?,
                 source_file_id: row.get(1)?,
@@ -676,19 +660,15 @@ impl VaultDb {
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
             let source_str: String = row.get(1)?;
-            let byte_start: Option<i64> = row.get(2)?;
-            let byte_end: Option<i64> = row.get(3)?;
+            let span = match (row.get_ref(2)?, row.get_ref(3)?) {
+                (ValueRef::Null, ValueRef::Null) => None,
+                _ => Some(decode_span(row, 2, TAG_SPAN)?),
+            };
             out.push(TagRecord {
                 tag: row.get(0)?,
                 source: TagSource::parse(&source_str)?,
-                byte_start: match byte_start {
-                    Some(v) => Some(i64_to_usize(v, "tags.byte_start")?),
-                    None => None,
-                },
-                byte_end: match byte_end {
-                    Some(v) => Some(i64_to_usize(v, "tags.byte_end")?),
-                    None => None,
-                },
+                byte_start: span.map(|(start, _)| start),
+                byte_end: span.map(|(_, end)| end),
             });
         }
         Ok(out)
@@ -734,27 +714,39 @@ fn has_all_required_tables(conn: &Connection) -> Result<bool, rusqlite::Error> {
         .all(|required| names.contains(*required)))
 }
 
-fn create_fresh_schema(conn: &mut Connection) -> Result<(), rusqlite::Error> {
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    tx.execute_batch(schema::CREATE_SCHEMA_SQL)?;
-    tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
-    tx.commit()
+fn initialize(conn: &mut Connection) -> Result<OpenState, rusqlite::Error> {
+    configure_connection(conn)?;
+    if is_current(conn)? {
+        return Ok(OpenState::Ready);
+    }
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+    let state = build_schema(conn)?;
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    Ok(state)
 }
 
-fn recreate_schema(conn: &mut Connection) -> Result<(), rusqlite::Error> {
-    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
-    let result = (|| -> Result<(), rusqlite::Error> {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        drop_objects(&tx, "view", "DROP VIEW IF EXISTS")?;
-        drop_objects(&tx, "trigger", "DROP TRIGGER IF EXISTS")?;
-        drop_objects(&tx, "table", "DROP TABLE IF EXISTS")?;
-        tx.execute_batch(schema::CREATE_SCHEMA_SQL)?;
-        tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
-        tx.commit()
-    })();
-    let fk_restore = conn.execute_batch("PRAGMA foreign_keys = ON;");
-    result?;
-    fk_restore
+fn is_current(conn: &Connection) -> Result<bool, rusqlite::Error> {
+    Ok(read_user_version(conn)? == SCHEMA_VERSION && has_all_required_tables(conn)?)
+}
+
+fn build_schema(conn: &mut Connection) -> Result<OpenState, rusqlite::Error> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if is_current(&tx)? {
+        return Ok(OpenState::Ready);
+    }
+    let previous_version = read_user_version(&tx)?;
+    let state = if previous_version == 0 && count_user_objects(&tx)? == 0 {
+        OpenState::Fresh
+    } else {
+        OpenState::Recreated { previous_version }
+    };
+    drop_objects(&tx, "view", "DROP VIEW IF EXISTS")?;
+    drop_objects(&tx, "trigger", "DROP TRIGGER IF EXISTS")?;
+    drop_objects(&tx, "table", "DROP TABLE IF EXISTS")?;
+    tx.execute_batch(schema::CREATE_SCHEMA_SQL)?;
+    tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+    tx.commit()?;
+    Ok(state)
 }
 
 fn drop_objects(conn: &Connection, kind: &str, drop_prefix: &str) -> Result<(), rusqlite::Error> {
@@ -802,28 +794,6 @@ fn remove_db_files(path: &Path) -> Result<(), DbError> {
     remove_file_if_exists(&sidecar_path(path, "-wal"))?;
     remove_file_if_exists(&sidecar_path(path, "-shm"))?;
     Ok(())
-}
-
-fn classify_sqlite_error(path: Option<&Path>, err: rusqlite::Error) -> DbError {
-    if is_corrupt_sqlite_error(&err) {
-        DbError::Corrupt {
-            path: path.map(Path::to_path_buf),
-            source: err,
-        }
-    } else {
-        DbError::Sqlite(err)
-    }
-}
-
-fn is_corrupt_sqlite_error(err: &rusqlite::Error) -> bool {
-    matches!(
-        err,
-        rusqlite::Error::SqliteFailure(ffi_err, _)
-            if matches!(
-                ffi_err.code,
-                ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase
-            )
-    )
 }
 
 fn validate_file_record(record: &FileRecord) -> Result<(), DbError> {
@@ -883,6 +853,25 @@ fn i64_to_usize(value: i64, column: &'static str) -> Result<usize, DbError> {
         column,
         detail: format!("negative or out-of-range integer {value}"),
     })
+}
+
+const LINK_SPAN: [&str; 2] = ["links.byte_start", "links.byte_end"];
+const TAG_SPAN: [&str; 2] = ["tags.byte_start", "tags.byte_end"];
+
+fn decode_span(
+    row: &Row<'_>,
+    at: usize,
+    [start_column, end_column]: [&'static str; 2],
+) -> Result<(usize, usize), DbError> {
+    let start = i64_to_usize(row.get(at)?, start_column)?;
+    let end = i64_to_usize(row.get(at + 1)?, end_column)?;
+    if end < start {
+        return Err(DbError::InvalidStoredData {
+            column: end_column,
+            detail: format!("{end} is before the start {start}"),
+        });
+    }
+    Ok((start, end))
 }
 
 fn encode_task_status(status: TaskState) -> &'static str {
@@ -1114,8 +1103,7 @@ fn decode_indexed_task(row: &Row<'_>) -> Result<IndexedTask, DbError> {
 }
 
 fn decode_backlink(row: &Row<'_>) -> Result<Backlink, DbError> {
-    let byte_start = i64_to_usize(row.get(8)?, "links.byte_start")?;
-    let byte_end = i64_to_usize(row.get(9)?, "links.byte_end")?;
+    let (byte_start, byte_end) = decode_span(row, 8, LINK_SPAN)?;
     Ok(Backlink {
         id: row.get(0)?,
         source_file_id: row.get(1)?,
@@ -1337,33 +1325,6 @@ mod tests {
         assert!(matches!(
             i64_to_usize(-1, "c"),
             Err(DbError::InvalidStoredData { column: "c", .. })
-        ));
-    }
-
-    #[test]
-    fn corrupt_error_classifier_recognizes_corrupt_and_notadb() {
-        let notadb = rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOTADB),
-            None,
-        );
-        let corrupt = rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
-            None,
-        );
-        let busy = rusqlite::Error::SqliteFailure(
-            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
-            None,
-        );
-        assert!(is_corrupt_sqlite_error(&notadb));
-        assert!(is_corrupt_sqlite_error(&corrupt));
-        assert!(!is_corrupt_sqlite_error(&busy));
-        assert!(matches!(
-            classify_sqlite_error(Some(Path::new("/tmp/a.db")), notadb),
-            DbError::Corrupt { path: Some(_), .. }
-        ));
-        assert!(matches!(
-            classify_sqlite_error(Some(Path::new("/tmp/a.db")), busy),
-            DbError::Sqlite(_)
         ));
     }
 

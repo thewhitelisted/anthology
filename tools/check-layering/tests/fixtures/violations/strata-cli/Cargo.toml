@@ -5,3 +5,6 @@ edition = "2024"
 
 [dependencies]
 strata-app = { path = "../strata-app" }
+
+[dev-dependencies]
+comrak = { path = "../../comrak" }

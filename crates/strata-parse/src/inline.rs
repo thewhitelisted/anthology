@@ -1,11 +1,10 @@
-#[cfg(test)]
-use std::cell::Cell;
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
 use unicode_normalization::UnicodeNormalization;
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory};
 
+use crate::counted::{Counted, count};
 use crate::lines::next_line_start;
 use crate::model::{Content, Inline, LineSpan, Priority, Span};
 
@@ -30,13 +29,11 @@ struct Scanner {
     chars: Vec<C>,
     end: usize,
     tokens: bool,
-    out: Vec<Inline>,
-    openers: Vec<Opener>,
+    out: Counted<Inline>,
+    openers: Counted<Opener>,
     inactive_below: usize,
     parens: Option<Parens>,
     display_fails_from: Option<usize>,
-    #[cfg(test)]
-    steps: Cell<usize>,
     occurrences: HashMap<&'static str, Vec<usize>>,
     code_runs: Option<HashMap<usize, Vec<usize>>>,
     math_fails_from: Option<usize>,
@@ -44,16 +41,6 @@ struct Scanner {
 }
 
 pub(crate) fn scan(text: &str, segments: &[Span], tokens: bool) -> Vec<Inline> {
-    scanned(text, segments, tokens).out
-}
-
-#[cfg(test)]
-fn scan_counted(text: &str, segments: &[Span], tokens: bool) -> (Vec<Inline>, usize) {
-    let scanner = scanned(text, segments, tokens);
-    (scanner.out, scanner.steps.get())
-}
-
-fn scanned(text: &str, segments: &[Span], tokens: bool) -> Scanner {
     let mut chars = Vec::new();
     for (i, seg) in segments.iter().enumerate() {
         if i > 0 {
@@ -75,13 +62,11 @@ fn scanned(text: &str, segments: &[Span], tokens: bool) -> Scanner {
         chars,
         end,
         tokens,
-        out: Vec::new(),
-        openers: Vec::new(),
+        out: Counted::default(),
+        openers: Counted::default(),
         inactive_below: 0,
         parens: None,
         display_fails_from: None,
-        #[cfg(test)]
-        steps: Cell::new(0),
         occurrences: HashMap::new(),
         code_runs: None,
         math_fails_from: None,
@@ -91,7 +76,7 @@ fn scanned(text: &str, segments: &[Span], tokens: bool) -> Scanner {
     scanner
         .out
         .sort_by_key(|inline| (inline.span().start, Reverse(inline.span().end)));
-    scanner
+    scanner.out.into_vec()
 }
 
 pub(crate) fn is_tag_char(ch: char) -> bool {
@@ -112,13 +97,8 @@ pub(crate) fn normalize_tag(name: &str) -> String {
 }
 
 impl Scanner {
-    fn step(&self) {
-        #[cfg(test)]
-        self.steps.set(self.steps.get() + 1);
-    }
-
     fn ch(&self, i: usize) -> Option<char> {
-        self.step();
+        count(1);
         self.chars.get(i).map(|c| c.ch)
     }
 
@@ -143,6 +123,7 @@ impl Scanner {
     }
 
     fn content(&self, a: usize, b: usize) -> Content {
+        count(b - a);
         let mut lines = Vec::new();
         let mut start = self.pos(a);
         for k in a..b {
@@ -520,8 +501,7 @@ impl Scanner {
         let parens = self.parens.get_or_insert_with(|| Parens::new(&self.chars));
         let mut j = start;
         loop {
-            #[cfg(test)]
-            self.steps.set(self.steps.get() + 1);
+            count(1);
             j = parens.next_special.get(j).copied().unwrap_or(j);
             match self.chars.get(j).map(|c| c.ch) {
                 Some('(') => j = parens.closing[j]? + 1,
@@ -661,6 +641,7 @@ struct Destination {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::counted::work;
     use crate::lines::{content_end, lines};
     use proptest::prelude::*;
 
@@ -708,7 +689,9 @@ mod tests {
         let segments: Vec<Span> = lines(text, 0, text.len())
             .map(|(start, _)| Span::new(start, content_end(text, start)))
             .collect();
-        scan_counted(text, &segments, tokens).1
+        let before = work();
+        scan(text, &segments, tokens);
+        work() - before
     }
 
     fn assert_linear(text: &str) {

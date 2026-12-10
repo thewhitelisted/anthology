@@ -9,12 +9,20 @@ pub enum DateError {
     InvalidDate { year: i16, month: i8, day: i8 },
 }
 
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
 impl fmt::Display for DateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            DateError::Malformed => write!(f, "expected a date as YYYY-MM-DD"),
+            DateError::Malformed => write!(f, "Not an ISO date: use YYYY-MM-DD"),
             DateError::InvalidDate { year, month, day } => {
-                write!(f, "{year:04}-{month:02}-{day:02} is not a calendar date")
+                let name = usize::try_from(month - 1).ok().and_then(|m| MONTHS.get(m));
+                match name {
+                    Some(name) => write!(f, "No such date: {name} {day}, {year:04}"),
+                    None => write!(f, "No such date: {year:04}-{month:02}-{day:02}"),
+                }
             }
         }
     }
@@ -96,17 +104,17 @@ pub enum IntervalError {
 impl fmt::Display for IntervalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            IntervalError::Empty => write!(f, "expected an interval such as 1w"),
-            IntervalError::Negative => write!(f, "interval count must be positive"),
-            IntervalError::MissingCount => write!(f, "interval must start with a count"),
-            IntervalError::LeadingZero => write!(f, "interval count has a leading zero"),
-            IntervalError::Zero => write!(f, "interval count must be at least 1"),
-            IntervalError::Overflow => write!(f, "interval count is too large"),
-            IntervalError::MissingUnit => write!(f, "interval needs a unit: d, w, m or y"),
+            IntervalError::Empty => write!(f, "Missing interval, e.g. 1w"),
+            IntervalError::Negative => write!(f, "Repeat count must be positive"),
+            IntervalError::MissingCount => write!(f, "Interval must start with a number"),
+            IntervalError::LeadingZero => write!(f, "Remove the leading zero"),
+            IntervalError::Zero => write!(f, "Repeat count must be at least 1"),
+            IntervalError::Overflow => write!(f, "Repeat count is too large"),
+            IntervalError::MissingUnit => write!(f, "Add a unit: d, w, m or y"),
             IntervalError::UnknownUnit(c) => {
-                write!(f, "unknown interval unit {c:?}; expected d, w, m or y")
+                write!(f, "Unknown unit '{c}': use d, w, m or y")
             }
-            IntervalError::TrailingInput => write!(f, "unexpected text after interval unit"),
+            IntervalError::TrailingInput => write!(f, "Unexpected text after the unit"),
         }
     }
 }

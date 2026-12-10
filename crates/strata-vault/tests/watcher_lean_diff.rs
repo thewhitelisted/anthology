@@ -1042,7 +1042,8 @@ fn reshape_touched(rng: &mut Rng, world: &mut World, shadow: &Table, touched: &m
 }
 
 fn fixture_cases(names: &mut Names) -> Vec<Case> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/watcher");
+    let dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"))
+        .join("tests/fixtures/watcher");
     let mut files: Vec<PathBuf> = fs::read_dir(&dir)
         .expect("fixture dir")
         .map(|e| e.expect("fixture entry").path())
@@ -1120,14 +1121,9 @@ fn fixture_cases(names: &mut Names) -> Vec<Case> {
 #[test]
 #[ignore = "needs the Lean toolchain; run with --ignored"]
 fn lean_watch_model_matches_rust() {
-    let lean_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../lean");
-    let lake = std::env::var("LAKE").unwrap_or_else(|_| "lake".to_owned());
-    let status = Command::new(&lake)
-        .args(["build", "strata-watch-model"])
-        .current_dir(&lean_dir)
-        .status()
-        .expect("lake runs");
-    assert!(status.success(), "lake build failed");
+    let lean_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"))
+        .join("../../lean");
+    lake_build::lake_build(&lean_dir, &["strata-watch-model"]).expect("lake builds the models");
 
     let mut names = Names::fixed();
     let mut cases = fixture_cases(&mut names);
