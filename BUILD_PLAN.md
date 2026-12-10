@@ -4,61 +4,13 @@ Scope is the **MVP slice** in `SPEC.md` → Decisions Log. Order is chosen to ki
 
 Sizes are relative: **S** ≈ days, **M** ≈ 1–2 weeks, **L** ≈ 3+ weeks (solo).
 
----
-
-## Workspace layout
-
-```
-anthology/
-  Cargo.toml                 # workspace; pins GPUI git rev
-  crates/
-    anthology-text/          # rope buffer, edit transactions, undo/redo, line endings, UTF-8 guard
-    anthology-parse/         # block AST + inline scanner: math spans, links, @tokens, !prio, #tags, frontmatter
-    anthology-vault/         # "vault-core": registry, FSEvents watcher, SQLite index (+FTS5), links/backlinks,
-                             #   rename rewrite, tasks, agenda computation, NL dates, write-back, autosave guard
-    anthology-git/           # snapshots (gix), stat cache, dirty set, refs/anthology/snapshots, file_versions, restore
-    anthology-math/          # MiTeX → Typst math layout → vector paths; hash-keyed cache
-    anthology-layout/        # inline runs, visual lines, hit-testing, byte↔visual mapping (shaper behind a trait)
-    anthology-vim/           # headless Vim state machine, motions, text objects, dot-repeat, registers, TOML/vimrc config (zero GPUI dep)
-    anthology-app/           # GPUI: editor element, panes, Agenda, finder, panels, CommandRegistry + keymap
-    anthology-cli/           # dev tool: index / agenda / links / snapshot dumps against a vault path
-  tools/
-    gen-vault/               # synthetic vault generator (10k notes, 50k tasks, links, math, frontmatter)
-  tests/fixtures/            # golden vaults and edge-case .md files
-```
-
-**Dependency rule:** only `anthology-app` depends on GPUI. `anthology-layout` takes a `Shaper` trait so it is testable with a fake monospace shaper. `anthology-vault` and `anthology-git` have no UI deps (keeps v2 MCP/CLI a thin wrapper).
-
-**Key crates:** `ropey`, `gpui` (pinned rev), `gix`, `rusqlite` (bundled, FTS5), `notify` (FSEvents backend) or `fsevent-sys` directly, `mitex` + `typst` math, `nucleo` (fuzzy), `proptest`, `criterion`.
-
----
-
-## M0 — Risk spikes (M)
-
-Throwaway code in `spikes/`; nothing here ships as-is.
-
-| Spike | Prove | Exit criteria |
-| --- | --- | --- |
-| **GPUI editor canvas** | Custom element drawing shaped text runs + one fixed-size inline box on the same line; caret moves across it; IME composition (Japanese/Chinese input) works; selection highlight spans the box. | Typing latency measured < 8 ms keystroke→present on Apple Silicon; IME commit/marked text correct; pinned GPUI rev chosen. |
-| **Native math** | MiTeX → Typst math layout → paths drawn in GPUI for the full coverage list (`\mathbb`, `\mathcal`, `\mathrm`, `\text`, `\operatorname`, `aligned`, `cases`, `pmatrix`/`bmatrix`, `\frac`/`\sqrt`/`\sum`/`\int`). | All render correctly; cold render < 2 ms per typical inline formula; error spans reported with byte ranges. If coverage fails → decide MicroTeX fallback here, not later. |
-| **gix snapshot** | Build a tree in memory from a dir (honoring `.gitignore`), commit to `refs/anthology/snapshots` with CAS, in both a bare external repo (work tree = vault) and an existing `.git`. | `.git/index` and `HEAD` untouched (verified by hash before/after); 10k-file incremental snapshot of 5 dirty files < 20 ms. |
-
-**Go/no-go:** if GPUI fails latency or IME, switch to wgpu + parley + winit before M2 (M1 is unaffected).
+**Dependency rule:** only `anthology-app` depends on GPUI (enforced by `tools/check-layering`). `anthology-layout` takes a `Shaper` trait so it is testable with a fake monospace shaper. `anthology-vault` and `anthology-git` have no UI deps (keeps v2 MCP/CLI a thin wrapper), and `anthology-git` has no dependency on `anthology-vault`.
 
 ---
 
 ## M1 — Headless core (L)
 
 `anthology-text`, `anthology-parse`, `anthology-vault`, `anthology-cli`, `gen-vault`.
-
-**Order of the remaining M1 work (Track A):**
-1. Merge #89 (nightly long run).
-2. #90 watcher change (stage 2 Rust + stage 3 Lean proofs).
-3. Renames on disk (links slice C).
-4. Index Rust + proofs (`m1/index-model`), then write-back (`m1/writeback-model`).
-5. Parser remaining bugs (slow lists, empty CRLF lines, #27, #33).
-6. `anthology-cli` and the `criterion` M1 exit benchmarks.
-*(Deferred to M6 hardening: #91 test-helper follow-ups, unwritten rules, delete code, non-blocking speed passes.)*
 
 * **Text:** rope + transactions (each edit = one undoable unit), undo groups, external-reload-as-transaction, LF/CRLF preservation, non-UTF-8 detection.
 * **Parse:** block structure (headings, lists, code fences, display math, frontmatter) + inline scanner. Every node carries a byte range. Incremental: re-parse only the affected block(s) on edit.
@@ -89,7 +41,7 @@ Throwaway code in `spikes/`; nothing here ships as-is.
 * `CommandRegistry` + declarative keymap table from day one (every action is a named command).
 * `anthology-vim` core (model-first Lean, scope as in Track B under "Execution Strategy", + Rust): Normal/Insert/Visual (char/line/block)/Operator-pending/Replace/Search/`:` command-line, core motions/operators/counts, separate `""` vs `"+` registers (`unnamedplus` option), jump list (`Ctrl-O`/`Ctrl-I`), semantic dot-repeat, declarative `[vim]` TOML config (toggleable, OFF by default), cursor shapes, status bar mode/command bar, and which-key hint strip.
 * Autosave (~300 ms idle) with disk-hash guard; conflict banner with inline diff; silent reload of clean buffers as an undoable transaction; non-UTF-8 read-only banner.
-* Fuzzy file finder (< 10 ms), full-text search panel (FTS5), command palette.
+* Fuzzy file finder (`nucleo`, < 10 ms), full-text search panel (FTS5), command palette.
 
 **Exit:** usable as a plain Markdown editor for a week of dogfooding; zero data-loss bugs in a scripted "external editor fights autosave" test.
 
@@ -102,7 +54,7 @@ Throwaway code in `spikes/`; nothing here ships as-is.
 * Visual lines = sequences of inline runs (shaped text | hidden span | inline box), each mapped to byte ranges.
 * Syntax hiding on inactive lines; reveal on cursor entering line (block constructs) or span (inline).
 * Headings, emphasis, inline code, code fences, links, frontmatter (collapsed), lists/checkboxes.
-* Inline `$…$` and display `$$…$$` math as boxes from `anthology-math`; texture/path cache keyed by TeX hash; error styling only after cursor exits.
+* Inline `$…$` and display `$$…$$` math as boxes from `anthology-math`; texture/path cache keyed by TeX hash; cold render < 2 ms per typical inline formula; error spans reported with byte ranges; error styling only after cursor exits.
 * Caret motion, selection, and click hit-testing across hidden spans and boxes; vertical motion preserves goal-x across variable-height lines.
 * Scrolling with variable line heights: height cache per block, invalidated by edits/resizes.
 * Math snippets inside math delimiters (`mk`, `dm`, `sr`, `//` → `\frac{}{}`), driven by a static table.
@@ -135,7 +87,7 @@ Queued until one of the three active tracks frees up (see "Execution Strategy");
 * `file_versions` table populated per snapshot; background rebuild from the ref.
 * Previous versions panel: Auto-snapshots + Git commits (last 50, lazy), `+N/−M` vs previous version, read-only preview, Restore (pre-snapshot + buffer transaction).
 
-**Exit:** kill-9 during edits loses ≤ 300 ms of typing and zero snapshots corrupt; an existing repo's `HEAD`, index, and `git status` are byte-identical before/after a day of use.
+**Exit:** kill-9 during edits loses ≤ 300 ms of typing and zero snapshots corrupt; 10k-file incremental snapshot of 5 dirty files < 20 ms; an existing repo's `HEAD`, index, and `git status` are byte-identical before/after a day of use.
 
 ---
 
@@ -146,7 +98,7 @@ Queued until one of the three active tracks frees up (see "Execution Strategy");
 * Crash/restart matrix: watcher overflow, vault moved while open, Caches purged, DB schema bump, disk full.
 * Signed + notarized `.app`; crash reporting to local log only.
 * Two weeks of daily dogfooding on a real vault.
-* Work deferred here from M1: the #91 test-helper follow-ups, the remaining #89 long-run follow-ups, finding unwritten rules (prove them or find counterexamples), deleting code, and non-blocking speed passes; none may remove a test, check or proof.
+* Work deferred here from M1: items tracked in GitHub Issue #101, finding unwritten rules (prove them or find counterexamples), and deleting code; none may remove a test, check or proof.
 
 **MVP done** when every M-exit holds and nothing in the dogfood log is a data-loss or corruption bug.
 
@@ -168,7 +120,7 @@ Operate with **three parallel tracks** (no fourth active track until one frees u
 
 ### Track allocation
 
-* **Track A (M1 Core → Native App Shell):** Finish M1's critical functional core (#89 merge, #90 watcher, links slice C, index + write-back), then the rest of M1's exit work (parser bugs, `anthology-cli`, `criterion` M1 exit benchmarks), then transition to `anthology-app` (M2 shell + GPUI wiring).
+* **Track A (M1 Core → Native App Shell):** Finish M1's critical functional core (watcher, links/renames, index, write-back), then the rest of M1's exit work (parser bugs, `anthology-cli`, `criterion` M1 exit benchmarks), then transition to `anthology-app` (M2 shell + GPUI wiring).
 * **Track B (`anthology-vim`):** Begin immediately on `anthology-text` + `anthology-parse`. Tightly scoped Lean proofs (modal state machine + `Esc` stack, UTF-8/grapheme-safe ranges, text-object span invariants, semantic dot-repeat/undo soundness), Rust implementation, declarative TOML/vimrc config, and comprehensive golden keystroke-sequence tests.
 * **Track C (`anthology-layout` → Early GPUI Prototype):** Begin immediately on `anthology-text` + `anthology-parse` + `anthology-math` (inline runs, visual lines, reveal-on-enter, hit-testing), then partner with Track A to stand up the early native GPUI prototype.
 
@@ -194,7 +146,7 @@ Do **not** rely exclusively on fake-shaper tests to validate M3's rendering arch
 ### Tiered review & testing policy
 
 * **Tier 1 — Data integrity & core editing correctness** (`anthology-vault`, `anthology-parse`, `anthology-text`, `anthology-git`, `anthology-vim` core, `anthology-layout` core): never defer data-integrity or core-editing tests; keep Lean proofs tightly scoped to high-value invariants and cover full behavior with proptest, golden keystroke-sequence tests, and regression tests.
-* **Tier 2 — Dev tools, test-infra polish, UI chrome, low-priority cleanup:** 1 focused review pass + green CI; avoid multi-round review cycles on low-severity nits. Defer optional test-infrastructure improvements (#91 follow-up), non-blocking performance micro-tuning, and cleanup ("unwritten rules", "delete code", "speed") to M6.
+* **Tier 2 — Dev tools, test-infra polish, UI chrome, low-priority cleanup:** 1 focused review pass + green CI; avoid multi-round review cycles on low-severity nits. Defer optional test-infrastructure polish, non-blocking performance micro-tuning, and cleanup to M6 (tracked in GitHub Issue #101).
 
 ### `anthology-git` (M5) dependency audit & scheduling
 

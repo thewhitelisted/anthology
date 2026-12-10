@@ -1,7 +1,6 @@
 # Anthology — UI design spec
 
 Source of truth for building Anthology's UI. Values live in `crates/anthology-app/tokens.json`; this file holds behaviour.
-The HTML mockups and PNGs are visual reference only: do not port their DOM/CSS structure into GPUI.
 
 Principles: native macOS (traffic lights, system UI font for chrome, no hamburger menus, no web-style hover cards), keyboard-first,
 calm and dense. The text is the hero. No gratuitous icons, gradients or shadows; shadows only on floating things (`elevation.e2`).
@@ -14,11 +13,12 @@ Never show a half-built list that looks complete.
 - One vault per window. Native title bar holds the traffic lights, then the tab strip, then right-aligned icon toggles:
   Agenda, Backlinks, Previous versions.
 - **The fuzzy finder is the primary navigation.** An optional file tree sidebar exists, hidden by default (section 7a).
-- **Right side panel** (`size.side_panel_w` wide, `surface-2`): one panel with a segmented control **Backlinks | Versions**. Toggled from the title bar or keys.
+- **Right side panel** (`size.side_panel_w` wide, `surface-2`): one panel with a segmented control **Backlinks | Versions** (on/off/count) and key hint. Toggled from the title bar or keys.
+- **Buttons:** variants `primary`, `secondary`, `ghost`, and `destructive`; `size.button_h` / `size.button_lg_h` high; with key hint where applicable.
 - Editor column max measure `type.body.max_measure`, centred. Status bar (`size.statusbar_h` high): vault name · snapshot state · position · word count · mode ("Live preview" / "Source"), all `text-3`. When Vim mode is enabled, the status bar adds a mode indicator (`NORMAL`, `INSERT`, `VISUAL`, `V-LINE`, `V-BLOCK`, `REPLACE`) and pending key/count sequence (§9a).
 - **Snapshot state.** Anthology never commits to a branch: snapshots go to a hidden ref, and fresh vaults have no branch. Show "Snapshot 4 min ago", or "No snapshots yet". Only when the vault is an existing Git repo, prefix the current branch: "main · snapshot 4 min ago".
 - **Popover placement (global).** Every popover — the `@` date popover, the math chip, the `[[` link picker and any future popover — opens below its anchor and **flips above when it would not fit in the window**. Popovers never clip.
-- **Tabs and splits.** ⌘\ splits right; each pane has its own tab strip (`size.pane_tab_h` high). Inactive pane content is not dimmed beyond a subtle opacity (0.92).
+- **Tabs and splits.** ⌘\ splits right; each pane has its own tab strip (`size.pane_tab_h` high). Unsaved tabs show a dot in place of `×`. Inactive pane content is not dimmed beyond a subtle opacity (0.92).
 
 ## 2. Editor: live preview
 
@@ -41,6 +41,7 @@ Never show a half-built list that looks complete.
 | Code block | `code-bg`, `radius.lg`, language label top-right | fences revealed |
 
 Typeset math uses **STIX Two Math** (OpenType MATH table, SIL OFL, bundled): its weight and x-height sit well beside Source Serif 4. Scale is in `tokens.font.math`.
+- **Render fallback notice:** single state (`size.render_notice_h` high): `warning` icon + one line on `warning-soft`; region below is plain text.
 
 ### Math chip
 Small popover (`e2`) just under the caret line while the caret is inside inline math, showing only the render (no hint text). Follows the caret, not the mouse; placement follows the global popover rule (§1).
@@ -51,10 +52,10 @@ Small popover (`e2`) just under the caret line while the caret is inside inline 
 ## 3. Tasks
 
 On disk: `- [ ] Draft storage engine spec @sched(2026-12-03) @due(2026-12-05) @every(1w) !high #ml`.
-States `[ ]` open, `[x]` done, `[-]` cancelled (struck through, `text-3`).
+States `[ ]` open, `[x]` done (`accent` fill), `[-]` cancelled (dash; struck through, `text-3`). Checkbox size: `size.checkbox` in editor, `size.checkbox_agenda` in Agenda.
 
 ### Pills (inactive lines only)
-- Tokens collapse to pills **only on lines the caret is not on.** When the caret enters a task line, all tokens show as raw text and are edited as text (or via `@`).
+- Tokens collapse to pills **only on lines the caret is not on.** When the caret enters a task line, all tokens show as raw text and are edited as text (or via `@`): `@key(value)` in mono `syntax` with value in `text-2`, `!high` amber, `#tag` in `text-2`, and typing `@…` gets an accent underline.
 - Pill kinds: scheduled (calendar icon), due (flag icon), repeat (↻), priority, #tag.
 - At rest: hairline `pill-border`, `pill-text`, no fill. Colour only for: overdue due date (`danger` on `danger-soft`), `!high` (`warning`), today (`accent`). `!low` uses a dashed border. #tags use `tag-bg` fill.
 - **The only pill interaction: click opens the `@` date popover** for that token. Open state: `accent-soft` fill, `accent-line` border. There is no keyboard focus onto pills (⌥→ is word-right).
@@ -83,11 +84,11 @@ Come from hand edits, other editors or sync: e.g. `@due(2026-02-30)`, `@sched(fr
 
 Toggle **⌘J**. Opens as a tab. Title "Agenda" + date; summary "N open tasks in M notes".
 
-Sections, in order:
+Sections, in order (all section headers are collapsible — collapsed/expanded — showing their count and `· ⚠ N` when N > 0; headers are stops in the ↑↓ list, where ← collapses and → expands, same as the file tree; no global chord since ⌘. is macOS Cancel):
 1. **Overdue**: past due date. Header and rule in `danger`. Row shows "Due Nov 28 · 3d" in `danger`, weight 500.
 2. **Today**: placed today, plus missed scheduled tasks rolled forward with muted "Scheduled 3d ago".
 3. **Upcoming**: every future task, grouped by date subheaders ("Thu Dec 3 · in 2 days"), no horizon.
-4. **Inbox / Unscheduled**: no dates. Collapsible, collapsed by default. Section headers are stops in the ↑↓ list: on a selected header, ← collapses and → expands (same as the file tree). No global chord (⌘. is macOS Cancel).
+4. **Inbox / Unscheduled**: no dates. Collapsed by default.
 
 Order within a section: `!high` > `!med` > none > `!low`.
 
@@ -125,9 +126,8 @@ Every Agenda write-back (done, defer, cancel, token removal) shows a brief toast
 - Ending a repeating series uses the heavy variant: ✕ icon in `danger`, 3px `danger` inset edge, outlined Undo: "Ended series: Weekly review · won't recur".
 
 ### Repeats that would overflow
-- Flag up front (`RepeatPastMax`) when **one repeat step from the task's current placement date** passes 9999-12-31. Depends only on the line.
-- A repeating task with no @sched and no @due is not checked up front; it advances from the completion date (today) and writes @sched.
-- Backstop for anything still failing at check-off: error toast "Can't advance: next date would be past 9999-12-31", **line unchanged, no Undo**, "Open line" button. Row stays.
+- Flagged up front (`RepeatPastMax`) when one repeat step from the task's placement date passes 9999-12-31 (rules in `SPEC.md`).
+- Backstop at check-off: error toast "Can't advance: next date would be past 9999-12-31", **line unchanged, no Undo**, "Open line" button. Row stays.
 
 ## 5. Finding things
 
@@ -207,15 +207,11 @@ The file tree is the exception: it reads the filesystem, not the index, so it wo
 
 - **Vault picker**: "Open a vault · One vault per window". Recent vaults (name, path, note count, last opened). **Missing vaults** section (amber ⚠, "folder not found"): **Locate folder…** and ×.
   ↑↓ select · ↩ open · ⌘↩ open in new window. Footer: New vault… · Open folder… · Open <name> (primary).
-- **× on a missing vault** opens a confirmation sheet: "Remove 'Archive 2025' from Anthology? Its snapshot history will be **permanently deleted and can't be recovered**. The folder and its Git history aren't touched, if you find them later." Buttons: "Delete History and Remove" (destructive: `danger` text and border) · **Cancel (default, rightmost)**.
+- **× on a missing vault** opens a confirmation sheet (with a `warning` icon): "Remove 'Archive 2025' from Anthology? Its snapshot history will be **permanently deleted and can't be recovered**. The folder and its Git history aren't touched, if you find them later." Buttons: "Delete History and Remove" (destructive: `danger` text and border) · **Cancel (default, rightmost)**.
 - **Locate folder…** opens the standard folder picker, then checks the chosen folder in this order:
   1. **Refusals** (below). Stop.
   2. **Already registered as another vault** → dialog "This folder is already the vault 'Notes'." Body names both vaults: "You're locating 'Archive 2025', but this folder belongs to 'Notes'[, which is open in another window]." Buttons are **stacked full width** (labels are long): **Open 'Notes' instead** (primary; reads **Switch to 'Notes'** if it's open in a window) · **Remove 'Notes' (deletes 214 snapshots)** (destructive; disabled while that vault is open, with "Close the 'Notes' window first to remove it." directly under the button) · Cancel. After Remove, the folder is assigned to the missing vault.
-  3. **Low overlap with the last snapshot** → sheet "This folder doesn't look like 'Research'. Only {pct}% of its files match the last snapshot." · **Cancel (default)** · Use This Folder.
-     - overlap = |paths in the latest snapshot that also exist in the chosen folder| ÷ |paths in the latest snapshot|.
-     - Paths are compared Unicode-normalized and case-folded according to the chosen volume's case sensitivity.
-     - Warn when overlap < 50%. `{pct}` = overlap × 100, **rounded down** (11.9% shows "11%").
-     - Skip the check entirely when the vault has no snapshots.
+  3. **Low overlap with the last snapshot** → sheet "This folder doesn't look like 'Research'. Only {pct}% of its files match the last snapshot." · **Cancel (default)** · Use This Folder. Warn when overlap < 50% (`{pct}` rounded down, e.g. 11.9% → "11%"); skip when the vault has no snapshots (comparison rules in `crates/anthology-vault/src/registry/overlap.rs`).
   4. Otherwise the folder is assigned and the vault opens.
 - **All vault sheets** show the chosen folder's path in a mono line under the body, so the user can see what they picked. Two-button sheets put the default button rightmost; when Cancel is the default, the other action sits to its left (including "Delete History and Remove").
 - **Refusals**: a sheet that explains and offers **no override**. Applies to Open folder…, New vault… and Locate folder…. Buttons: **Choose Another Folder…** (default) · Cancel.
@@ -243,27 +239,9 @@ Hidden by default; the finder stays primary.
 - **Empty folder:** an expanded empty folder shows one muted row "No notes" (`text-3`); with notes-only on and other files present: "No notes · 3 other files".
 - **Empty vault:** the tree shows "No notes yet" and a "New note ⌘N" row.
 
-## 8. Token error messages (exact strings)
+## 8. Token error messages
 
-One message per error kind. Kind names are suggestions; map the parser's typed errors to them. `{braces}` are filled in.
-
-Parser rules: dates strict `YYYY-MM-DD` (four-digit year, so 0000-01-01 … 9999-12-31; `@due(10000-01-01)` is `NotIsoDate`). A date can only go out of range by advancing a repeat, which is covered by `RepeatPastMax` and the check-off toast. Intervals (`@every`, `@after`, same parser): positive whole count, no sign, no leading zero, max 4294967295; unit `d w m y`, lowercase only (`1W` is UnitUnknown).
-
-| Kind | Example | Message |
-|---|---|---|
-| `NotIsoDate` | `@sched(fri)` | Not an ISO date: use YYYY-MM-DD |
-| `NoSuchDate` | `@due(2026-02-30)` | No such date: {Mon} {d}, {yyyy} |
-| `NoSuchDate`, no such month | `@due(2026-13-01)` | No such date: {date as typed} |
-| `IntervalEmpty` | `@every()` | Missing interval, e.g. 1w |
-| `CountNegative` | `@every(-1w)` | Repeat count must be positive |
-| `CountMissing` | `@every(w)` | Interval must start with a number |
-| `CountLeadingZero` | `@every(02w)` | Remove the leading zero |
-| `CountZero` | `@every(0w)` | Repeat count must be at least 1 |
-| `CountTooLarge` | `@every(4294967296d)` | Repeat count is too large |
-| `UnitMissing` | `@after(3)` | Add a unit: d, w, m or y |
-| `UnitUnknown` | `@every(1W)` | Unknown unit '{u}': use d, w, m or y |
-| `TrailingText` | `@after(1w2d)` | Unexpected text after the unit |
-| `RepeatPastMax` | `@every(100000y)` | Repeat goes past 9999-12-31 |
+Exact per-error strings and parser rules are enforced in `crates/anthology-vault/src/dates.rs` and `crates/anthology-vault/src/repeat.rs`.
 
 Where messages appear: editor tooltip = `{message}` · Agenda ⚠ tooltip = `{token} ignored · {message} · click to open the line` · fix popover header = "Not a date yet" + `{message}` · check-off failure toast = "Can't advance: next date would be past 9999-12-31".
 
@@ -314,51 +292,7 @@ Standard `⌘` chords and arrow keys keep working alongside Vim keys everywhere.
 - **Backlinks (§5a) & Previous Versions (§6):** `j`/`k` move · `gg`/`G` top/bottom · `h`/`l` collapse/expand the Versions large-files footer notice · `↩` open / preview · `Ctrl-W v` / `⌘↩` open in split (Backlinks) · `Esc` or `Ctrl-W h` return focus to editor (an open Previous Versions preview stays open; in the editor, leaving it is the last `Esc` level, SPEC.md "Escape, IME, and macOS chords").
 - **Overlays & popovers (Finder, Command Palette, Full-text Search, `[[` link picker, `@` date popover):** `Ctrl-N`/`Ctrl-P` and `Ctrl-J`/`Ctrl-K` move selection without leaving the input. In Insert mode with `[[` or `@` open, the first `Esc` closes the popover (keeping typed literal text and staying in Insert); a second `Esc` exits Insert to Normal.
 
-## 10. Components and states
+## 10. Accessibility
 
-| Component | Variants and states |
-|---|---|
-| Tab | active · inactive · unsaved (dot replaces ×) · downloading (ring replaces ×) · with icon (Agenda, lock) · in-pane (`size.pane_tab_h` high) |
-| Pill | scheduled · due · repeat · !high · !med · !low (dashed) · #tag (filled); at rest · today · overdue · open |
-| Raw token | `@key(value)` mono `syntax`, value `text-2` · `!high` amber · `#tag` `text-2` · typing `@…` accent underline |
-| Invalid token | caret off line: `danger` + wavy underline + tooltip · caret on line: plain · popover open: pill open state |
-| Task checkbox | open · done (`accent` fill) · cancelled (dash); `size.checkbox` editor / `size.checkbox_agenda` Agenda |
-| Date popover | kind toggle · parsed · unparseable (suggestions, ↩ disabled) · prefilled fix mode · calendar day default / today / chosen |
-| Inline link picker (`[[`) | recent (empty query) · results (default · selected · match highlight) · scrolling past max rows · no match (create row with filename) · footer hints |
-| Render fallback notice | single state: `warning` icon + one line on `warning-soft`; region below is plain text |
-| Math chip | live render · stale (`opacity.stale_math_render`) · hidden |
-| Broken math | `danger` raw TeX + wavy underline + tooltip |
-| Frontmatter | collapsed line · raw YAML |
-| Agenda section header | Overdue (danger) · Today · Upcoming · collapsible collapsed/expanded · count · `· ⚠ N` when N > 0 |
-| Agenda date subheader | date + relative |
-| Agenda row | default · selected · overdue · rolled forward · due-label · repeating · priority · invalid-token ⚠ · moving after repeat done |
-| Toast | success (✓ + Undo button) · heavy (✕, danger edge, outlined Undo) · error (⚠, danger edge, Open line, no Undo) |
-| Banner | conflict (with/without diff) · read-only · info (previewing version) · online-only files (dismissible) |
-| Diff | header · gap · context · removed · added · changed-word mark |
-| Invalid-byte marker | single state, tooltip with offset |
-| List row | default · selected · match highlight · path · key hint / key cap · create-note row with filename · search hit · section label |
-| Palette input | files · commands (`>`) · link mode (header: Link "…" / Insert link / Edit link "…"; placeholder "Link to note or paste URL"; URL row) · search with toggles (off/on) · count |
-| Panel header | segmented Backlinks/Versions (on/off/count) + key hint |
-| Backlink entry | default · selected (linked mentions only) |
-| Version entry | snapshot · commit; default · selected · +N/−M badge · "Indexing history…" |
-| Versions footer notice | collapsed ("› N large files aren't kept in history") · expanded list · absent when N = 0 |
-| Indexing state | "Indexing… (n / total)" + progress + one line; replaces the whole list |
-| Button | primary · secondary · ghost · destructive; `size.button_h` / `size.button_lg_h` high; with key hint |
-| Key cap | single |
-| Confirmation sheet | warning icon · title · body with bold irreversible clause · Cancel (default) · destructive |
-| Refusal sheet | title · one-line reason · Choose Another Folder… (default) · Cancel; no override |
-| Locate: low-overlap sheet | title with % match · Cancel (default) · Use This Folder |
-| Locate: already-registered dialog | stacked full-width buttons: Open / Switch to (primary) · Remove (destructive; enabled · disabled with reason under it) · Cancel |
-| Sidebar header | vault name · notes-only / all-files toggle (off · on) |
-| Tree row | folder (collapsed · expanded) · note · other file; default · selected focused (`accent-soft`) · selected unfocused (`hover`) · current note (`type.tree_row.current_weight` + accent icon) · drag source (0.45) · drop target · renaming (text field) · muted placeholder ("No notes") |
-| Vault row | default · selected · missing (⚠, Locate folder…, ×) |
-| Status bar | vault · snapshot state ("Snapshot N ago" · "No snapshots yet" · "branch · snapshot N ago") · position · words · mode · Vim mode + pending keys (when Vim on) |
-| Vim command / search bar | `/` forward search · `?` backward search · `:` command-line; match counter (`N/M`) · error message |
-| Which-key hint strip | compact pending-prefix hint bar above status bar (leader / `g` / `]` / `[` / `Ctrl-W`) |
-| Empty state | title · path · key-capped actions · helper line |
-
-## 11. Accessibility
-
-- Every text colour in `tokens.json` passes 4.5:1 on `bg`, `surface`, `surface-2` and `chrome` in its theme. `faint` is decoration only.
-- Colours that must be told apart also differ in lightness (overdue red vs !high amber vs accent blue).
+- Contrast (≥ 4.5:1) and semantic lightness separation (`danger` / `warning` / `accent`) in `tokens.json` are enforced by `tools/check-house-rules`. `faint` is decoration only.
 - Icon-only buttons get accessibility labels (e.g. the Agenda ⚠: "Ignored token: … Open the line").

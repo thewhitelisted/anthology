@@ -35,6 +35,10 @@ pub const TEXT_BACKGROUNDS: &[&str] = &["bg", "surface", "surface-2", "chrome"];
 
 pub const MIN_CONTRAST: f64 = 4.5;
 
+pub const DISTINCT_SEMANTIC_COLOURS: &[&str] = &["danger", "warning", "accent"];
+
+pub const MIN_LIGHTNESS_SEPARATION: f64 = 0.5;
+
 pub fn unresolved_references(prose: &str, tokens: &Value) -> Vec<String> {
     prose
         .split('`')
@@ -82,6 +86,30 @@ pub fn low_contrast(tokens: &Value) -> Result<Vec<String>, String> {
     Ok(found)
 }
 
+pub fn low_lightness_separation(tokens: &Value) -> Result<Vec<String>, String> {
+    let mut found = Vec::new();
+    for theme in ["light", "dark"] {
+        let mut values = Vec::with_capacity(DISTINCT_SEMANTIC_COLOURS.len());
+        for &name in DISTINCT_SEMANTIC_COLOURS {
+            let l = lightness(luminance(colour(tokens, name, theme)?)?);
+            values.push((name, l));
+        }
+        for (index, &(first, l_first)) in values.iter().enumerate() {
+            for &(second, l_second) in &values[index + 1..] {
+                let delta = (l_first - l_second).abs();
+                if delta < MIN_LIGHTNESS_SEPARATION {
+                    found.push(format!(
+                        "{theme}: {first} (L*={l_first:.2}) and {second} (L*={l_second:.2}) \
+                         differ in lightness by {delta:.2}, below {MIN_LIGHTNESS_SEPARATION}. \
+                         Adjust their lightness so they remain distinguishable without colour vision"
+                    ));
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
 fn colour<'a>(tokens: &'a Value, name: &str, theme: &str) -> Result<&'a str, String> {
     tokens["color"][name][theme]
         .as_str()
@@ -107,6 +135,14 @@ fn luminance(hex: &str) -> Result<f64, String> {
 
 fn contrast(a: f64, b: f64) -> f64 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+fn lightness(y: f64) -> f64 {
+    if y <= 216.0 / 24389.0 {
+        y * (24389.0 / 27.0)
+    } else {
+        116.0 * y.cbrt() - 16.0
+    }
 }
 
 #[cfg(test)]
@@ -161,5 +197,37 @@ mod tests {
             unresolved_references(prose, &tokens),
             ["size.gone", "type.ui_row.gone"]
         );
+    }
+
+    #[test]
+    fn lightness_matches_cie_reference_points() {
+        assert!((lightness(0.0) - 0.0).abs() < 1e-9);
+        assert!((lightness(0.005) - 0.005 * (24389.0 / 27.0)).abs() < 1e-9);
+        assert!((lightness(1.0) - 100.0).abs() < 1e-9);
+        assert!((lightness(0.184_186_518_512_444_16) - 50.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn semantic_colours_with_near_identical_lightness_are_reported() {
+        let distinct = json!({
+            "color": {
+                "danger": {"light": "#B3322A", "dark": "#F07D72"},
+                "warning": {"light": "#8F560A", "dark": "#E2AA55"},
+                "accent": {"light": "#2E59B5", "dark": "#86A8F0"}
+            }
+        });
+        assert_eq!(low_lightness_separation(&distinct), Ok(vec![]));
+
+        let colliding = json!({
+            "color": {
+                "danger": {"light": "#666666", "dark": "#F07D72"},
+                "warning": {"light": "#676767", "dark": "#E2AA55"},
+                "accent": {"light": "#2E59B5", "dark": "#86A8F0"}
+            }
+        });
+        let found = low_lightness_separation(&colliding).expect("all colours are opaque");
+        assert_eq!(found.len(), 1);
+        assert!(found[0].starts_with("light: danger"));
+        assert!(found[0].contains("and warning"));
     }
 }

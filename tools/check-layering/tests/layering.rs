@@ -175,3 +175,20 @@ fn ropey_without_default_features_passes() {
     assert_eq!(sets, [["simd".to_owned()]]);
     assert!(forbidden_ropey_features(&sets).is_empty());
 }
+
+#[test]
+fn anthology_git_does_not_depend_on_anthology_vault() {
+    let deps = package_names(&cargo_tree(
+        &manifest_dir(),
+        &["--package", "anthology-git"],
+    ));
+    assert!(
+        deps.iter().any(|name| name == "anthology-git"),
+        "anthology-git is missing from cargo tree output: {deps:?}"
+    );
+    assert!(
+        !deps.iter().any(|name| name == "anthology-vault"),
+        "anthology-git must not depend on anthology-vault (directly or transitively); \
+         decouple through traits such as DirtyEntry and VersionSink."
+    );
+}
