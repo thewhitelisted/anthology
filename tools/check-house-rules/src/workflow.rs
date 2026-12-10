@@ -8,6 +8,7 @@ const REQUIRED_JOBS: &[(&str, &[&str])] = &[
     (
         "Rust",
         &[
+            "run: cargo run --locked -p check-house-rules -- --pr-check",
             "run: cargo fmt --all --check",
             "run: cargo clippy --workspace --all-targets --locked -- -D warnings",
             "run: cargo test --workspace --locked",

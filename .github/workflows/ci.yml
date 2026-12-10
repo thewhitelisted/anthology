@@ -37,6 +37,9 @@ jobs:
           cargo fetch --locked
           echo "CARGO_NET_OFFLINE=true" >> "$GITHUB_ENV"
 
+      - name: Check pull request metadata
+        run: cargo run --locked -p check-house-rules -- --pr-check
+
       - name: Check formatting
         run: cargo fmt --all --check
 
