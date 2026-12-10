@@ -6,9 +6,6 @@ use anthology_text::{
 };
 use proptest::prelude::*;
 
-#[path = "../../../tests/support/fixed_seed.rs"]
-mod fixed_seed;
-
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 const INVALID_SEQUENCES: &[&[u8]] = &[b"\xFF", b"\xC0\xAF", b"\xED\xA0\x80", b"\xE2\x82", b"\x80"];
 const PIECES: &[&str] = &[
@@ -434,6 +431,8 @@ fn model_common_suffix(old: &str, new: &str, prefix: usize) -> usize {
 }
 
 proptest! {
+    #![proptest_config(test_knobs::cases_replaying_failures(256))]
+
     #[test]
     fn buffer_matches_string_reference_model(
         initial in file_strategy(),
@@ -699,7 +698,7 @@ fn edits_near_the_start() -> impl Strategy<Value = Step> {
 }
 
 proptest! {
-    #![proptest_config(fixed_seed::cases(256))]
+    #![proptest_config(test_knobs::cases(256))]
 
     #[test]
     fn a_group_that_ends_on_the_bytes_it_started_from_changes_nothing(
@@ -775,7 +774,7 @@ proptest! {
 }
 
 proptest! {
-    #![proptest_config(fixed_seed::cases(256))]
+    #![proptest_config(test_knobs::cases(256))]
 
     #[test]
     fn a_newline_goes_in_at_every_character_boundary_that_is_not_inside_a_line_break(text in text_strategy(8)) {

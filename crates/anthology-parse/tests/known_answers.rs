@@ -2,9 +2,6 @@ use anthology_parse::{BlockKind, BlockNode, Content, Inline, LineSpan, Span, par
 use proptest::prelude::*;
 use yaml_rust2::parser::{Event, Parser};
 
-#[path = "../../../tests/support/fixed_seed.rs"]
-mod fixed_seed;
-
 #[derive(Debug, Clone)]
 enum Yaml {
     Word(String, Option<String>),
@@ -150,7 +147,7 @@ fn yaml_root() -> impl Strategy<Value = YamlRoot> {
 }
 
 proptest! {
-    #![proptest_config(fixed_seed::cases(1000))]
+    #![proptest_config(test_knobs::cases(1000))]
 
     #[test]
     fn tags_and_aliases_come_only_from_the_outermost_mapping(root in yaml_root()) {
@@ -397,7 +394,7 @@ fn leaf_content(node: &BlockNode) -> Option<(Span, &Content)> {
 }
 
 proptest! {
-    #![proptest_config(fixed_seed::cases(2000))]
+    #![proptest_config(test_knobs::cases(2000))]
 
     #[test]
     fn block_content_is_each_source_line_without_exactly_the_columns_of_its_containers(

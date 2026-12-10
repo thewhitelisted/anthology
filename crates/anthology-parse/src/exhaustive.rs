@@ -152,14 +152,19 @@ fn sequences(len: usize, first: usize) -> impl Iterator<Item = Vec<usize>> {
 fn parse_env_usize(name: &str, var: Result<String, std::env::VarError>, default: usize) -> usize {
     match var {
         Err(std::env::VarError::NotPresent) => default,
-        Ok(v) => v
-            .parse()
-            .unwrap_or_else(|e| panic!("{name}={v:?} is not a usize: {e}")),
+        Ok(v) => match v.parse() {
+            Ok(0) => panic!(
+                "{name}=0 would run nothing or leave a part of the check out; it is 1 or more"
+            ),
+            Ok(n) => n,
+            Err(e) => panic!("{name}={v:?} is not a usize: {e}"),
+        },
         Err(e) => panic!("{name} is not a usize: {e}"),
     }
 }
 
 fn env_usize(name: &str, default: usize) -> usize {
+    test_knobs::check();
     parse_env_usize(name, std::env::var(name), default)
 }
 
@@ -1014,10 +1019,33 @@ fn env_usize_returns_default_when_unset_and_parses_valid_values() {
         200_000
     );
     assert_eq!(
-        parse_env_usize("ANTHOLOGY_THREADS", Ok("0".to_owned()), 4),
-        0
+        parse_env_usize("ANTHOLOGY_THREADS", Ok("1".to_owned()), 4),
+        1
     );
     assert_eq!(env_usize("ANTHOLOGY_TEST_UNSET_ENV_USIZE", 42), 42);
+}
+
+#[test]
+fn env_usize_refuses_zero_for_every_count() {
+    for name in [
+        "ANTHOLOGY_THREADS",
+        "ANTHOLOGY_EXHAUSTIVE_LINES",
+        "ANTHOLOGY_EXHAUSTIVE_REPARSE_LINES",
+        "ANTHOLOGY_GATE_B_LINES",
+        "ANTHOLOGY_GATE_B_CHUNK",
+    ] {
+        let zero = std::panic::catch_unwind(|| parse_env_usize(name, Ok("0".to_owned()), 4));
+        let payload = zero.expect_err(name);
+        assert_eq!(
+            payload.downcast_ref::<String>().map(String::as_str),
+            Some(
+                format!(
+                    "{name}=0 would run nothing or leave a part of the check out; it is 1 or more"
+                )
+                .as_str()
+            )
+        );
+    }
 }
 
 #[test]

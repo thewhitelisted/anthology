@@ -786,18 +786,22 @@ const WHOLE_TEXT_SKIPS: &[&str] = &[
     "comrak: an empty item keeps a whitespace-only line",
 ];
 
-fn case_count(var: Result<String, std::env::VarError>) -> u32 {
+fn case_count(var: Result<String, std::env::VarError>, unset: u32) -> u32 {
     match var {
-        Err(std::env::VarError::NotPresent) => 4000,
-        Ok(v) => v
-            .parse()
-            .unwrap_or_else(|e| panic!("ANTHOLOGY_CASES={v:?} is not a case count: {e}")),
+        Err(std::env::VarError::NotPresent) => unset,
+        Ok(v) => match v.parse() {
+            Ok(0) => panic!("ANTHOLOGY_CASES=0 would run no cases; it is 1 or more"),
+            Ok(cases) => cases,
+            Err(e) => panic!("ANTHOLOGY_CASES={v:?} is not a case count: {e}"),
+        },
         Err(e) => panic!("ANTHOLOGY_CASES is not a case count: {e}"),
     }
 }
 
 pub(crate) fn cases() -> u32 {
-    case_count(std::env::var("ANTHOLOGY_CASES"))
+    let unset =
+        u32::try_from(test_knobs::scaled(4000)).expect("ANTHOLOGY_SCALE keeps 4000 cases in u32");
+    case_count(std::env::var("ANTHOLOGY_CASES"), unset)
 }
 
 pub(crate) enum Verdict {
@@ -892,10 +896,9 @@ impl Rng {
 
 #[test]
 fn survey() {
-    let Ok(count) = std::env::var("ANTHOLOGY_SURVEY") else {
+    let Some(count) = test_knobs::value::<usize>("ANTHOLOGY_SURVEY") else {
         return;
     };
-    let count: usize = count.parse().unwrap_or(10_000);
     let mut rng = Rng(0x2545_f491_4f6c_dd1d);
     let mut found: Vec<String> = Vec::new();
     for _ in 0..count {
@@ -927,7 +930,7 @@ fn survey() {
 
 #[test]
 fn explore() {
-    if let Ok(text) = std::env::var("ANTHOLOGY_EXPLORE") {
+    if let Some(text) = test_knobs::text("ANTHOLOGY_EXPLORE") {
         let text = text.replace("\\n", "\n").replace("\\t", "\t");
         let ours = strip(&parse(&text).blocks());
         println!("ours:\n{}", show(&text, &ours));
@@ -1505,33 +1508,39 @@ fn soak_gate_collects_every_unrecognised_disagreement_on_fragments() {
 
 #[test]
 fn the_case_count_is_anthology_cases_or_4000_when_unset() {
-    assert_eq!(case_count(Err(std::env::VarError::NotPresent)), 4000);
-    assert_eq!(case_count(Ok("160000000".to_owned())), 160_000_000);
-    assert_eq!(case_count(Ok("1".to_owned())), 1);
+    assert_eq!(case_count(Err(std::env::VarError::NotPresent), 4000), 4000);
+    assert_eq!(case_count(Ok("160000000".to_owned()), 4000), 160_000_000);
+    assert_eq!(case_count(Ok("1".to_owned()), 4000), 1);
 }
 
 #[test]
 #[should_panic(expected = "ANTHOLOGY_CASES=\"1.6e8\" is not a case count")]
 fn a_case_count_in_float_notation_fails_loudly() {
-    case_count(Ok("1.6e8".to_owned()));
+    case_count(Ok("1.6e8".to_owned()), 4000);
+}
+
+#[test]
+#[should_panic(expected = "ANTHOLOGY_CASES=0 would run no cases; it is 1 or more")]
+fn a_case_count_of_zero_fails_loudly() {
+    case_count(Ok("0".to_owned()), 4000);
 }
 
 #[test]
 #[should_panic(expected = "ANTHOLOGY_CASES=\"\" is not a case count")]
 fn an_empty_case_count_fails_loudly() {
-    case_count(Ok(String::new()));
+    case_count(Ok(String::new()), 4000);
 }
 
 #[test]
 #[should_panic(expected = "ANTHOLOGY_CASES=\"5000000000\" is not a case count")]
 fn a_case_count_beyond_u32_fails_loudly() {
-    case_count(Ok("5000000000".to_owned()));
+    case_count(Ok("5000000000".to_owned()), 4000);
 }
 
 #[test]
 #[should_panic(expected = "ANTHOLOGY_CASES is not a case count")]
 fn a_non_unicode_case_count_fails_loudly() {
-    case_count(Err(std::env::VarError::NotUnicode("x".into())));
+    case_count(Err(std::env::VarError::NotUnicode("x".into())), 4000);
 }
 
 #[test]
@@ -1722,7 +1731,7 @@ fn the_gate_fails_when_more_cases_ran_than_requested() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: crate::differential::cases(), failure_persistence: None, ..ProptestConfig::default() })]
+    #![proptest_config(test_knobs::exactly(crate::differential::cases()))]
 
     #[test]
     fn the_conversion_is_idempotent_on_pulldown_trees(text in prop_oneof![container_mix(), fragments()]) {

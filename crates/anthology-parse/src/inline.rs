@@ -741,7 +741,7 @@ mod tests {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig { cases: 300, failure_persistence: None, ..ProptestConfig::default() })]
+        #![proptest_config(test_knobs::cases(300))]
 
         #[test]
         fn random_inline_soup_scans_in_linear_work(

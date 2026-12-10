@@ -553,28 +553,29 @@ pub(crate) fn state_trace(lines: &[String]) -> String {
 #[test]
 #[ignore = "needs the Lean toolchain; run with --ignored"]
 fn lean_model_matches_rust() {
-    let mut rng = Rng(0x5eed_1234_abcd_0001);
+    let mut rng = Rng(test_knobs::generator_seed(0x5eed_1234_abcd_0001));
     let mut cases = fixed_cases();
-    for _ in 0..20_000 {
+    for _ in 0..test_knobs::scaled(20_000) {
         cases.push(step_case(&mut rng));
     }
     let mut splices = 0;
-    while splices < 4000 {
+    let wanted_splices = test_knobs::scaled(4000);
+    while splices < wanted_splices {
         if let Some(case) = splice_case(&mut rng) {
             cases.push(case);
             splices += 1;
         }
     }
-    for _ in 0..2000 {
+    for _ in 0..test_knobs::scaled(2000) {
         cases.push(document_case(&mut rng));
     }
-    for _ in 0..20_000 {
+    for _ in 0..test_knobs::scaled(20_000) {
         cases.push(event_case(&mut rng));
     }
-    for _ in 0..BUILDS {
+    for _ in 0..test_knobs::scaled(BUILDS) {
         cases.push(build_case(&mut rng));
     }
-    for _ in 0..LINES {
+    for _ in 0..test_knobs::scaled(LINES) {
         cases.push(line_case(&mut rng));
         cases.push(edit_case(&mut rng));
     }
@@ -637,6 +638,47 @@ fn escape(text: &str) -> String {
         .replace('\t', "\\t")
 }
 
+fn check_depth(var: Result<String, std::env::VarError>) -> u32 {
+    match var {
+        Err(std::env::VarError::NotPresent) => 4,
+        Ok(v) => match v.parse() {
+            Ok(0) => panic!(
+                "ANTHOLOGY_CHECK_DEPTH=0 would enumerate a single document of depth 0; it is 1 or more"
+            ),
+            Ok(depth) => depth,
+            Err(e) => panic!("ANTHOLOGY_CHECK_DEPTH={v:?} is not a depth: {e}"),
+        },
+        Err(e) => panic!("ANTHOLOGY_CHECK_DEPTH is not a depth: {e}"),
+    }
+}
+
+#[test]
+fn the_check_depth_is_4_unless_set_and_never_0() {
+    assert_eq!(check_depth(Err(std::env::VarError::NotPresent)), 4);
+    assert_eq!(check_depth(Ok("1".to_owned())), 1);
+    assert_eq!(check_depth(Ok("6".to_owned())), 6);
+    for (value, message) in [
+        (
+            Ok("0".to_owned()),
+            "ANTHOLOGY_CHECK_DEPTH=0 would enumerate a single document of depth 0; it is 1 or more",
+        ),
+        (
+            Ok("four".to_owned()),
+            "ANTHOLOGY_CHECK_DEPTH=\"four\" is not a depth: invalid digit found in string",
+        ),
+    ] {
+        let refused = std::panic::catch_unwind(|| check_depth(value));
+        let payload = refused.expect_err(message);
+        assert_eq!(
+            payload
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| payload.downcast_ref::<&str>().copied()),
+            Some(message)
+        );
+    }
+}
+
 #[test]
 #[ignore = "a bounded check of the T2b rules deferred to #36 (kind, cover, line alignment, containers, leaves); needs the Lean toolchain; run with --ignored"]
 fn t2b_checker_accepts_the_spec_examples_and_enumerated_documents_and_catches_every_wrong_builder()
@@ -647,13 +689,8 @@ fn t2b_checker_accepts_the_spec_examples_and_enumerated_documents_and_catches_ev
     assert_eq!(examples.len(), 652);
     let spec = run_checker(&model, &["spec"], &input);
     assert!(spec.contains("total 652 fails 0"), "{spec}");
-    let depth: u32 = match std::env::var("ANTHOLOGY_CHECK_DEPTH") {
-        Err(std::env::VarError::NotPresent) => 4,
-        Ok(v) => v
-            .parse()
-            .unwrap_or_else(|e| panic!("ANTHOLOGY_CHECK_DEPTH={v:?} is not a depth: {e}")),
-        Err(e) => panic!("ANTHOLOGY_CHECK_DEPTH is not a depth: {e}"),
-    };
+    test_knobs::check();
+    let depth = check_depth(std::env::var("ANTHOLOGY_CHECK_DEPTH"));
     let documents: usize = (0..=depth).map(|k| CHECK_TEMPLATES.pow(k)).sum();
     let enumerated = run_checker(&model, &["enum", &depth.to_string()], "");
     assert!(

@@ -657,7 +657,7 @@ mod tests {
     }
 
     proptest::proptest! {
-        #![proptest_config(proptest::prelude::ProptestConfig { cases: crate::differential::cases(), failure_persistence: None, ..proptest::prelude::ProptestConfig::default() })]
+        #![proptest_config(test_knobs::exactly(crate::differential::cases()))]
 
         #[test]
         fn every_event_range_is_ordered_and_inside_its_line(

@@ -7,7 +7,6 @@ use anthology_vault::links::{
 use proptest::prelude::*;
 
 use super::cases::{Rng, random_notes, random_text, random_world, strings};
-use super::fixed_seed;
 use super::session::{INSENSITIVE, World, files, mv, note};
 
 const PIECES: &[&str] = &[
@@ -475,7 +474,7 @@ fn pairs_of_surroundings_keep_their_parse() {
 }
 
 proptest! {
-    #![proptest_config(fixed_seed::cases(4096))]
+    #![proptest_config(test_knobs::cases(4096))]
 
     #[test]
     fn parser_spans_are_what_the_model_assumes(text in soup()) {
