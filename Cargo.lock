@@ -68,6 +68,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "anthology-vim"
+version = "0.1.0"
+dependencies = [
+ "anthology-parse",
+ "anthology-text",
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
 name = "arraydeque"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
