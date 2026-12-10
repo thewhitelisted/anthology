@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use anthology_text::{
     AppliedEdit, Edit, InvalidUtf8, LineEnding, Loaded, PositionError, RangeError,
-    ReplaceRangesError, TextBuffer, TransactionError, strip_bom,
+    ReplaceRangesError, SessionError, TextBuffer, TransactionError, strip_bom,
 };
 use proptest::prelude::*;
 
@@ -42,6 +42,7 @@ struct Model {
     redo: Vec<Version>,
     versions_created: u64,
     saved_id: u64,
+    session: Option<Version>,
 }
 
 fn model_line_ending(text: &str) -> LineEnding {
@@ -129,11 +130,43 @@ impl Model {
             redo: Vec::new(),
             versions_created: 0,
             saved_id: 0,
+            session: None,
         }
     }
 
     fn is_dirty(&self) -> bool {
         self.current.id != self.saved_id
+    }
+
+    fn session_changed(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|opened| opened.id != self.current.id)
+    }
+
+    fn can_undo(&self) -> bool {
+        !self.undo.is_empty() || self.session_changed()
+    }
+
+    fn can_redo(&self) -> bool {
+        !self.redo.is_empty() && !self.session_changed()
+    }
+
+    fn commit(&mut self, opened: Version) {
+        if opened.id != self.current.id {
+            self.undo.push(opened);
+            self.redo.clear();
+        }
+    }
+
+    fn interrupting(&mut self, operation: impl FnOnce(&mut Self) -> Outcome) -> Outcome {
+        let Some(opened) = self.session.take() else {
+            return operation(self);
+        };
+        self.commit(opened);
+        let outcome = operation(self);
+        self.session = Some(self.current.clone());
+        outcome
     }
 
     fn edited(&self, edits: &[Edit]) -> Result<String, TransactionError> {
@@ -150,6 +183,34 @@ impl Model {
     }
 
     fn run(&mut self, operation: &Operation) -> Outcome {
+        match operation {
+            Operation::Undo => self.interrupting(|model| model.run_committed(operation)),
+            Operation::Redo => self.interrupting(|model| model.run_committed(operation)),
+            Operation::BufferReload(bytes) => match model_decode(bytes) {
+                Ok(_) => self.interrupting(|model| {
+                    model.run_committed(&Operation::Step(Step::Reload(bytes.clone())))
+                }),
+                Err(error) => Outcome::Reloaded(Err(error)),
+            },
+            Operation::OpenSession => Outcome::Session(match self.session {
+                Some(_) => Err(SessionError::AlreadyOpen),
+                None => {
+                    self.session = Some(self.current.clone());
+                    Ok(())
+                }
+            }),
+            Operation::CloseSession => Outcome::Session(match self.session.take() {
+                Some(opened) => {
+                    self.commit(opened);
+                    Ok(())
+                }
+                None => Err(SessionError::NotOpen),
+            }),
+            _ => self.run_committed(operation),
+        }
+    }
+
+    fn run_committed(&mut self, operation: &Operation) -> Outcome {
         match operation {
             Operation::Undo => match self.undo.pop() {
                 Some(previous) => {
@@ -182,12 +243,24 @@ impl Model {
                 self.finish_unit(before);
                 Outcome::Group(outcomes)
             }
+            Operation::BufferReload(_) | Operation::OpenSession | Operation::CloseSession => {
+                unreachable!("run handles {operation:?} itself")
+            }
         }
     }
 
     fn finish_unit(&mut self, before: ModelState) {
         if before.bytes() == self.current.state.bytes() {
             self.current.state = before;
+            return;
+        }
+        if let Some(opened) = &self.session {
+            if opened.state.bytes() == self.current.state.bytes() {
+                self.current = opened.clone();
+            } else {
+                self.versions_created += 1;
+                self.current.id = self.versions_created;
+            }
             return;
         }
         self.versions_created += 1;
@@ -255,6 +328,9 @@ enum Operation {
     Undo,
     Redo,
     MarkSaved,
+    BufferReload(Vec<u8>),
+    OpenSession,
+    CloseSession,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -264,6 +340,7 @@ enum Outcome {
     Reloaded(Result<(), InvalidUtf8>),
     Stepped(bool),
     Group(Vec<Outcome>),
+    Session(Result<(), SessionError>),
 }
 
 fn run_buffer_step(buffer: &mut anthology_text::Group<'_>, step: &Step) -> Outcome {
@@ -299,6 +376,9 @@ fn run_buffer(buffer: &mut TextBuffer, operation: &Operation) -> Outcome {
             buffer.mark_saved();
             Outcome::Stepped(true)
         }
+        Operation::BufferReload(bytes) => Outcome::Reloaded(buffer.reload(bytes).map(drop)),
+        Operation::OpenSession => Outcome::Session(buffer.open_session()),
+        Operation::CloseSession => Outcome::Session(buffer.close_session()),
         Operation::Step(step) => buffer.group(|group| run_buffer_step(group, step)),
         Operation::Group(steps) => buffer.group(|group| {
             Outcome::Group(
@@ -386,6 +466,9 @@ fn operation_strategy() -> impl Strategy<Value = Operation> {
         3 => Just(Operation::Undo),
         2 => Just(Operation::Redo),
         1 => Just(Operation::MarkSaved),
+        1 => reload_bytes_strategy().prop_map(Operation::BufferReload),
+        2 => Just(Operation::OpenSession),
+        2 => Just(Operation::CloseSession),
     ]
 }
 
@@ -406,9 +489,10 @@ fn assert_matches_model(buffer: &TextBuffer, model: &Model) {
     assert_eq!(buffer.text(), state.text);
     assert_eq!(buffer.bom_len(), if state.bom { 3 } else { 0 });
     assert_eq!(buffer.line_ending(), state.line_ending);
-    assert_eq!(buffer.can_undo(), !model.undo.is_empty());
-    assert_eq!(buffer.can_redo(), !model.redo.is_empty());
+    assert_eq!(buffer.can_undo(), model.can_undo());
+    assert_eq!(buffer.can_redo(), model.can_redo());
     assert_eq!(buffer.is_dirty(), model.is_dirty());
+    assert_eq!(buffer.is_session_open(), model.session.is_some());
     assert!(state.bom || !state.text.starts_with('\u{feff}'));
     assert!(buffer.bom_len() > 0 || !buffer.text().starts_with('\u{feff}'));
 }
@@ -444,9 +528,11 @@ proptest! {
         assert_matches_model(&buffer, &model);
         let mut highest_revision = buffer.revision();
         let mut revision_of_version = std::collections::HashMap::from([(model.current.id, buffer.revision())]);
+        let mut version_of_revision = std::collections::HashMap::from([(buffer.revision(), model.current.id)]);
         for operation in &operations {
             let revision_before = buffer.revision();
             let created_before = model.versions_created;
+            let version_before = model.current.id;
             let actual = run_buffer(&mut buffer, operation);
             let expected = model.run(operation);
             prop_assert_eq!(actual, expected, "{:?}", operation);
@@ -455,10 +541,11 @@ proptest! {
                 prop_assert!(buffer.revision() > highest_revision, "{:?}", operation);
                 highest_revision = buffer.revision();
                 revision_of_version.insert(model.current.id, buffer.revision());
-            } else if !matches!(operation, Operation::Undo | Operation::Redo) {
+            } else if model.current.id == version_before {
                 prop_assert_eq!(buffer.revision(), revision_before, "{:?}", operation);
             }
             prop_assert_eq!(revision_of_version.get(&model.current.id), Some(&buffer.revision()));
+            prop_assert_eq!(*version_of_revision.entry(buffer.revision()).or_insert(model.current.id), model.current.id);
         }
     }
 
