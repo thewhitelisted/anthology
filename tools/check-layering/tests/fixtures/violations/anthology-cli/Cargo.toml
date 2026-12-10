@@ -1,0 +1,10 @@
+[package]
+name = "anthology-cli"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anthology-app = { path = "../anthology-app" }
+
+[dev-dependencies]
+comrak = { path = "../../comrak" }

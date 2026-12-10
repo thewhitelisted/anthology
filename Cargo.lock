@@ -3,6 +3,70 @@
 version = 4
 
 [[package]]
+name = "anthology-app"
+version = "0.1.0"
+
+[[package]]
+name = "anthology-cli"
+version = "0.1.0"
+
+[[package]]
+name = "anthology-git"
+version = "0.1.0"
+
+[[package]]
+name = "anthology-layout"
+version = "0.1.0"
+
+[[package]]
+name = "anthology-math"
+version = "0.1.0"
+
+[[package]]
+name = "anthology-parse"
+version = "0.1.0"
+dependencies = [
+ "comrak",
+ "lake-build",
+ "proptest",
+ "pulldown-cmark",
+ "unicode-normalization",
+ "unicode-properties",
+ "yaml-rust2",
+]
+
+[[package]]
+name = "anthology-text"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "ropey",
+ "thiserror",
+]
+
+[[package]]
+name = "anthology-vault"
+version = "0.1.0"
+dependencies = [
+ "anthology-parse",
+ "blake3",
+ "caseless",
+ "getrandom",
+ "jiff",
+ "lake-build",
+ "libc",
+ "notify",
+ "proptest",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "arraydeque"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -272,9 +336,9 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 name = "gen-vault"
 version = "0.1.0"
 dependencies = [
+ "anthology-vault",
  "jiff",
  "proptest",
- "strata-vault",
  "tempfile",
  "thiserror",
 ]
@@ -824,70 +888,6 @@ name = "str_indices"
 version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d08889ec5408683408db66ad89e0e1f93dff55c73a4ccc71c427d5b277ee47e6"
-
-[[package]]
-name = "strata-app"
-version = "0.1.0"
-
-[[package]]
-name = "strata-cli"
-version = "0.1.0"
-
-[[package]]
-name = "strata-git"
-version = "0.1.0"
-
-[[package]]
-name = "strata-layout"
-version = "0.1.0"
-
-[[package]]
-name = "strata-math"
-version = "0.1.0"
-
-[[package]]
-name = "strata-parse"
-version = "0.1.0"
-dependencies = [
- "comrak",
- "lake-build",
- "proptest",
- "pulldown-cmark",
- "unicode-normalization",
- "unicode-properties",
- "yaml-rust2",
-]
-
-[[package]]
-name = "strata-text"
-version = "0.1.0"
-dependencies = [
- "proptest",
- "ropey",
- "thiserror",
-]
-
-[[package]]
-name = "strata-vault"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "caseless",
- "getrandom",
- "jiff",
- "lake-build",
- "libc",
- "notify",
- "proptest",
- "rusqlite",
- "rustix",
- "serde",
- "serde_json",
- "strata-parse",
- "tempfile",
- "thiserror",
- "unicode-normalization",
-]
 
 [[package]]
 name = "syn"

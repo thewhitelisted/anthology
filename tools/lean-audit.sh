@@ -77,7 +77,7 @@ self_test() {
   local dir out verdicts status=0
   dir="$(mktemp -d)"
   cat > "$dir/AuditSelfTest.lean" <<'EOF'
-import StrataModel
+import AnthologyModel
 
 namespace AuditSelfTest
 
@@ -89,8 +89,8 @@ theorem uses_extra_axiom : 1 = 2 := extra_axiom
 
 theorem uses_sorry : 1 = 2 := by sorry
 
-theorem depends_on_calendar : Strata.ofDays (Strata.toDays Strata.minDate) = Strata.minDate :=
-  Strata.ofDays_toDays Strata.minDate (by decide +kernel)
+theorem depends_on_calendar : Anthology.ofDays (Anthology.toDays Anthology.minDate) = Anthology.minDate :=
+  Anthology.ofDays_toDays Anthology.minDate (by decide +kernel)
 
 theorem plain : 1 + 1 = 2 := rfl
 
@@ -98,7 +98,7 @@ end AuditSelfTest
 
 EOF
   printf '#print axioms %s\n' \
-    Strata.ofDays_toDays Strata.toDays_strict_mono Strata.ofDays_succ \
+    Anthology.ofDays_toDays Anthology.toDays_strict_mono Anthology.ofDays_succ \
     AuditSelfTest.extra_native AuditSelfTest.uses_extra_axiom AuditSelfTest.uses_sorry \
     AuditSelfTest.depends_on_calendar AuditSelfTest.plain >> "$dir/AuditSelfTest.lean"
   printf 'theorem a : True := trivial\n' > "$dir/Declared.lean"

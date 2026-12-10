@@ -1,6 +1,6 @@
-import StrataModel
+import AnthologyModel
 
-open Strata
+open Anthology
 
 def pad (width : Nat) (n : Int) : String :=
   let s := toString n.natAbs

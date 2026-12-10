@@ -1,5 +1,5 @@
-import StrataParse
-open StrataParse.Model
+import AnthologyParse
+open AnthologyParse.Model
 
 def unesc : List Char → List Char
   | '\\' :: 'n' :: r => '\n' :: unesc r

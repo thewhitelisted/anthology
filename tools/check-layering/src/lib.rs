@@ -2,7 +2,7 @@ pub const UI_PACKAGES: &[&str] = &["gpui", "wgpu", "winit", "parley", "cosmic-te
 
 pub const MARKDOWN_ORACLES: &[&str] = &["comrak", "pulldown-cmark"];
 
-pub const UI_MEMBER: &str = "strata-app";
+pub const UI_MEMBER: &str = "anthology-app";
 
 pub fn package_names(tree_output: &str) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
@@ -118,13 +118,13 @@ mod tests {
             {"name": "ropey", "id": "ropey-1.6.1"},
             {"name": "ropey", "id": "ropey-2.0.0"},
             {"name": "ropey-extra", "id": "ropey-extra-1.0.0"},
-            {"name": "strata-text", "id": "strata-text-0.1.0"}
+            {"name": "anthology-text", "id": "anthology-text-0.1.0"}
         ],
         "resolve": {"nodes": [
             {"id": "ropey-1.6.1", "features": ["simd"]},
             {"id": "ropey-2.0.0", "features": ["cr_lines", "default", "unicode_lines"]},
             {"id": "ropey-extra-1.0.0", "features": ["cr_lines"]},
-            {"id": "strata-text-0.1.0", "features": ["unicode_lines"]}
+            {"id": "anthology-text-0.1.0", "features": ["unicode_lines"]}
         ]}
     }"#;
 
@@ -184,8 +184,9 @@ mod tests {
 
     #[test]
     fn package_names_takes_first_token_and_dedupes() {
-        let out = "strata-text v0.1.0 (/v/crates/strata-text)\n\nropey v1.6.1\nropey v1.6.1 (*)\n";
-        assert_eq!(package_names(out), ["strata-text", "ropey"]);
+        let out =
+            "anthology-text v0.1.0 (/v/crates/anthology-text)\n\nropey v1.6.1\nropey v1.6.1 (*)\n";
+        assert_eq!(package_names(out), ["anthology-text", "ropey"]);
     }
 
     #[test]
@@ -196,13 +197,13 @@ mod tests {
 
     #[test]
     fn headless_tree_has_no_ui_packages() {
-        let out = "strata-vault v0.1.0 (/v)\nrusqlite v0.32.0\nnotify v6.1.1\n";
+        let out = "anthology-vault v0.1.0 (/v)\nrusqlite v0.32.0\nnotify v6.1.1\n";
         assert!(ui_packages_in(out).is_empty());
     }
 
     #[test]
     fn finds_direct_and_transitive_ui_packages_sorted_once() {
-        let out = "strata-layout v0.1.0 (/v)\nwgpu v24.0.0\nwgpu-core v24.0.0\ngpui v0.1.0 (https://github.com/zed-industries/zed?rev=abc#abc)\nwgpu v24.0.0 (*)\n";
+        let out = "anthology-layout v0.1.0 (/v)\nwgpu v24.0.0\nwgpu-core v24.0.0\ngpui v0.1.0 (https://github.com/zed-industries/zed?rev=abc#abc)\nwgpu v24.0.0 (*)\n";
         assert_eq!(ui_packages_in(out), ["gpui", "wgpu"]);
     }
 
