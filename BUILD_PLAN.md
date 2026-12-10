@@ -87,7 +87,7 @@ Throwaway code in `spikes/`; nothing here ships as-is.
 * Window, tabs, splits; session restore from `session.json`; launch → editable note < 300 ms with empty Caches.
 * Caret, selection, mouse, standard macOS keybindings, undo/redo, IME.
 * `CommandRegistry` + declarative keymap table from day one (every action is a named command).
-* `anthology-vim` core (model-first Lean state machine + Rust): Normal/Insert/Visual (char/line/block)/Operator-pending/Replace/Search/`:` command-line, core motions/operators/counts, separate `""` vs `"+` registers (`unnamedplus` option), jump list (`Ctrl-O`/`Ctrl-I`), semantic dot-repeat, declarative `[vim]` TOML config (toggleable, OFF by default), cursor shapes, status bar mode/command bar, and which-key hint strip.
+* `anthology-vim` core (model-first Lean, scope as in Track B under "Execution Strategy", + Rust): Normal/Insert/Visual (char/line/block)/Operator-pending/Replace/Search/`:` command-line, core motions/operators/counts, separate `""` vs `"+` registers (`unnamedplus` option), jump list (`Ctrl-O`/`Ctrl-I`), semantic dot-repeat, declarative `[vim]` TOML config (toggleable, OFF by default), cursor shapes, status bar mode/command bar, and which-key hint strip.
 * Autosave (~300 ms idle) with disk-hash guard; conflict banner with inline diff; silent reload of clean buffers as an undoable transaction; non-UTF-8 read-only banner.
 * Fuzzy file finder (< 10 ms), full-text search panel (FTS5), command palette.
 
@@ -106,7 +106,7 @@ Throwaway code in `spikes/`; nothing here ships as-is.
 * Caret motion, selection, and click hit-testing across hidden spans and boxes; vertical motion preserves goal-x across variable-height lines.
 * Scrolling with variable line heights: height cache per block, invalidated by edits/resizes.
 * Math snippets inside math delimiters (`mk`, `dm`, `sr`, `//` → `\frac{}{}`), driven by a static table.
-* Vim + Live Preview integration: Unicode-safe buffer-authoritative reveal-on-enter (incl. block cursor on span delimiters and Visual selection reveal), `j`/`k` logical vs `gj`/`gk` visual lines via layout trait, `i$`/`a$`/`ic`/`ac`/`ih`/`ah` (preserving `it`/`at`) text objects, `]]`/`[[`/`]$`/`[$`/`]d`/`[d` jumps, and dot-repeat across expanded math snippets.
+* Vim + Live Preview integration: Unicode-safe buffer-authoritative reveal-on-enter (incl. block cursor on span delimiters and Visual selection reveal), `j`/`k` logical vs `gj`/`gk` visual lines via layout trait, `i$`/`a$`/`ic`/`ac`/`ih`/`ah`/`i*`/`a*`/`i_`/`a_` (preserving `it`/`at`) text objects, `]]`/`[[`/`]$`/`[$`/`]d`/`[d` jumps, and dot-repeat across expanded math snippets.
 
 **Tests:** `anthology-layout` unit tests with the fake shaper for every caret/selection transition across hidden spans and boxes. Screenshot-diff tests for a fixture note.
 
@@ -146,6 +146,7 @@ Queued until one of the three active tracks frees up (see "Execution Strategy");
 * Crash/restart matrix: watcher overflow, vault moved while open, Caches purged, DB schema bump, disk full.
 * Signed + notarized `.app`; crash reporting to local log only.
 * Two weeks of daily dogfooding on a real vault.
+* Work deferred here from M1: the #91 test-helper follow-ups, the remaining #89 long-run follow-ups, finding unwritten rules (prove them or find counterexamples), deleting code, and non-blocking speed passes; none may remove a test, check or proof.
 
 **MVP done** when every M-exit holds and nothing in the dogfood log is a data-loss or corruption bug.
 
@@ -161,7 +162,7 @@ Queued until one of the three active tracks frees up (see "Execution Strategy");
 
 ## Execution Strategy (2026-12-09)
 
-Operate with **three parallel tracks** (respecting the 3-agent cap; no fourth active track until one frees up) and optimize for **working, integrated product increments** rather than PR count or LOC.
+Operate with **three parallel tracks** (no fourth active track until one frees up) and optimize for **working, integrated product increments** rather than PR count or LOC.
 
 ### Track allocation
 
@@ -206,4 +207,4 @@ Do **not** rely exclusively on fake-shaper tests to validate M3's rendering arch
 
 ## Critical path
 
-`Interface Contracts → [Track A: M1 functional core | Track B: anthology-vim | Track C: anthology-layout] → Early Native GPUI Prototype (reassess timeline) → M2/M3 Integration → M4 + M5 (when a track frees up) → M6 Hardening`.
+`Interface Contracts → [Track A: M1 functional core + M1 exit work | Track B: anthology-vim | Track C: anthology-layout] → Early Native GPUI Prototype (reassess timeline) → M2/M3 Integration → M4 + M5 (when a track frees up) → M6 Hardening`.
