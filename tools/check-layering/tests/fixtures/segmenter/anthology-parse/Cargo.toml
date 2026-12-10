@@ -1,0 +1,7 @@
+[package]
+name = "anthology-parse"
+version = "0.1.0"
+edition = "2024"
+
+[dev-dependencies]
+unicode-segmentation = { path = "../../unicode-segmentation" }
