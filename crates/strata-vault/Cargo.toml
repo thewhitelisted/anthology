@@ -19,9 +19,11 @@ rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"
 rustix = { version = "1.1.6", features = ["fs"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+strata-parse = { path = "../strata-parse" }
 thiserror = "2"
 unicode-normalization = "0.1.26"
 
 [dev-dependencies]
+lake-build = { path = "../../tools/lake-build" }
 proptest = "1.12.0"
 tempfile = "3"

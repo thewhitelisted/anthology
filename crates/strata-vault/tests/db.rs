@@ -15,6 +15,9 @@ use strata_vault::disk_guard::DiskHash;
 use strata_vault::registry::overlap::path_key;
 use strata_vault::repeat::TaskDates;
 
+#[path = "../../../tests/support/fixed_seed.rs"]
+mod fixed_seed;
+
 fn hash_of(seed: &str) -> DiskHash {
     DiskHash::of_bytes(seed.as_bytes())
 }
@@ -176,9 +179,9 @@ fn corrupt_db_returns_corrupt_error_and_recreate_recovers() {
     fs::write(&db_path, b"this is definitely not a sqlite database").expect("write garbage");
 
     let err = VaultDb::open(&db_path).err().expect("must fail as corrupt");
-    assert!(matches!(err, DbError::Corrupt { path: Some(_), .. }));
+    assert!(matches!(err, DbError::Corrupt { .. }));
 
-    let (mut db, state) = VaultDb::open_or_recreate(&db_path).expect("open_or_recreate");
+    let (mut db, state) = VaultDb::open_or_recreate(&db_path, &mut true).expect("open_or_recreate");
     assert_eq!(
         state,
         OpenState::Recreated {
@@ -196,7 +199,7 @@ fn corrupt_db_returns_corrupt_error_and_recreate_recovers() {
     fs::write(&db_path, &bytes).expect("corrupt header");
 
     let err2 = VaultDb::open(&db_path).err().expect("corrupt header");
-    assert!(matches!(err2, DbError::Corrupt { path: Some(_), .. }));
+    assert!(matches!(err2, DbError::Corrupt { .. }));
 
     let (db2, state2) = VaultDb::recreate(&db_path).expect("recreate");
     assert_eq!(state2, OpenState::Fresh);
@@ -235,10 +238,11 @@ fn check_integrity_detects_corrupted_data_page() {
     assert!(
         matches!(
             err,
-            DbError::Corrupt { path: Some(_), .. } | DbError::IntegrityFailed { .. }
+            DbError::Corrupt { .. } | DbError::IntegrityFailed { .. }
         ),
         "expected Corrupt or IntegrityFailed, got {err:?}"
     );
+    assert!(err.is_damage());
 }
 
 #[test]
@@ -393,6 +397,50 @@ fn upsert_file_inserts_and_replaces_atomically_preserving_file_id() {
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].file_id, id1);
     assert_eq!(hits[0].path, "Projects/Roadmap.md");
+}
+
+#[test]
+fn empty_spans_of_links_and_tags_are_read_back_as_written() {
+    let (mut db, _) = VaultDb::open_in_memory().expect("in-memory");
+    let mut file = minimal_file("Note.md", "body");
+    for at in [0, 4] {
+        file.links.push(LinkRecord {
+            target_raw: "Note".to_owned(),
+            target_folded: file.folded_path.clone(),
+            label: String::new(),
+            byte_start: at,
+            byte_end: at,
+        });
+        file.tags.push(TagRecord {
+            tag: "work".to_owned(),
+            source: TagSource::Inline,
+            byte_start: Some(at),
+            byte_end: Some(at),
+        });
+    }
+    let id = db.upsert_file(&file).expect("upsert");
+
+    let written = [(0, 0), (4, 4)];
+    let outbound = db.outbound_links(id).expect("outbound");
+    assert!(
+        outbound
+            .iter()
+            .map(|l| (l.byte_start, l.byte_end))
+            .eq(written)
+    );
+    for backlinks in [
+        db.backlinks_for(&file.folded_path),
+        db.backlinks_for_file_id(id),
+    ] {
+        let backlinks = backlinks.expect("backlinks");
+        assert!(
+            backlinks
+                .iter()
+                .map(|l| (l.byte_start, l.byte_end))
+                .eq(written)
+        );
+    }
+    assert_eq!(db.tags_for(id).expect("tags"), file.tags);
 }
 
 #[test]
@@ -1110,5 +1158,185 @@ proptest! {
         }
 
         db.check_integrity().expect("integrity ok");
+    }
+}
+
+const NOTES: usize = 12;
+
+fn closed_database() -> &'static [u8] {
+    static BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    BYTES.get_or_init(|| {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("whole.sqlite");
+        let (mut db, _) = VaultDb::open(&db_path).expect("open");
+        for i in 0..NOTES {
+            let body = format!("payload {i} {}", "x".repeat(400));
+            db.upsert_file(&minimal_file(&format!("Note_{i:02}.md"), &body))
+                .expect("upsert");
+        }
+        db.connection()
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .expect("checkpoint");
+        drop(db);
+        fs::read(&db_path).expect("read db")
+    })
+}
+
+const WORDS: &[&str] = &["alpha", "beta", "gamma", "and", "or", "not", "near"];
+
+#[derive(Debug, Clone)]
+struct Term {
+    word: usize,
+    nul_at: Vec<prop::sample::Index>,
+    open: &'static str,
+    close: &'static str,
+    gap: &'static str,
+}
+
+impl Term {
+    fn typed(&self) -> String {
+        let mut typed = format!("{}{}{}", self.open, WORDS[self.word], self.close);
+        for at in &self.nul_at {
+            typed.insert(at.index(typed.len() + 1), '\0');
+        }
+        typed + self.gap
+    }
+}
+
+fn term_strategy() -> impl Strategy<Value = Term> {
+    (
+        0..WORDS.len(),
+        prop::collection::vec(any::<prop::sample::Index>(), 0..3),
+        prop::sample::select(&["", "", "\"", "(", "-", "^"][..]),
+        prop::sample::select(&["", "", "\"", ")", "*", ":"][..]),
+        prop::sample::select(&[" ", "\t\n", " \0 ", " \0\0\u{3000}"][..]),
+    )
+        .prop_map(|(word, nul_at, open, close, gap)| Term {
+            word,
+            nul_at,
+            open,
+            close,
+            gap,
+        })
+}
+
+proptest! {
+    #![proptest_config(fixed_seed::cases(96))]
+
+    #[test]
+    fn a_database_of_any_other_version_is_rebuilt_and_reported_with_that_version(
+        version in prop_oneof![any::<i32>(), -2i32..=0, SCHEMA_VERSION - 2..=SCHEMA_VERSION + 2],
+    ) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("index.sqlite");
+        fs::write(&db_path, closed_database()).expect("write db");
+        rusqlite::Connection::open(&db_path)
+            .and_then(|conn| conn.execute_batch(&format!("PRAGMA user_version = {version};")))
+            .expect("any i32 is a valid user_version");
+
+        let (db, state) = VaultDb::open(&db_path).expect("a whole database opens");
+        let (expected, files) = if version == SCHEMA_VERSION {
+            (OpenState::Ready, NOTES)
+        } else {
+            (OpenState::Recreated { previous_version: version }, 0)
+        };
+        prop_assert_eq!(state, expected);
+        prop_assert_eq!(db.schema_version().expect("version"), SCHEMA_VERSION);
+        prop_assert_eq!(db.all_file_metas().expect("metas").len(), files);
+    }
+
+    #[test]
+    fn a_search_finds_the_notes_with_every_word_whatever_else_was_typed(
+        notes in prop::collection::vec(prop::collection::vec(0..WORDS.len(), 0..5), 1..5),
+        terms in prop::collection::vec(term_strategy(), 0..4),
+    ) {
+        let (mut db, _) = VaultDb::open_in_memory().expect("in-memory");
+        for (i, words) in notes.iter().enumerate() {
+            let body: Vec<&str> = words.iter().map(|&word| WORDS[word]).collect();
+            db.upsert_file(&minimal_file(&format!("n{i}.md"), &body.join(" "))).expect("upsert");
+        }
+        let query: String = terms.iter().map(Term::typed).collect();
+        let found: BTreeSet<String> = db
+            .search_fts(&query, 10)
+            .map_err(|error| TestCaseError::fail(format!("{query:?}: {error:?}")))?
+            .into_iter()
+            .map(|hit| hit.path)
+            .collect();
+        let expected: BTreeSet<String> = notes
+            .iter()
+            .enumerate()
+            .filter(|(_, words)| !terms.is_empty() && terms.iter().all(|term| words.contains(&term.word)))
+            .map(|(i, _)| format!("n{i}.md"))
+            .collect();
+        prop_assert_eq!(found, expected, "{:?}", query);
+    }
+}
+
+#[test]
+fn a_tag_is_stored_exactly_when_it_has_no_span_or_a_whole_one_in_order() {
+    let offsets = [None, Some(0), Some(1), Some(2), Some(3), Some(4)];
+    let spans: Vec<(Option<usize>, Option<usize>)> = offsets
+        .iter()
+        .flat_map(|start| offsets.map(|end| (*start, end)))
+        .collect();
+    let whole = |&(start, end): &(Option<usize>, Option<usize>)| match (start, end) {
+        (None, None) => true,
+        (Some(start), Some(end)) => start <= end,
+        _ => false,
+    };
+    let one = spans.iter().map(|span| vec![*span]);
+    let two = spans
+        .iter()
+        .flat_map(|first| spans.iter().map(|second| vec![*first, *second]));
+    let lists: Vec<_> = one.chain(two).collect();
+
+    let (mut db, _) = VaultDb::open_in_memory().expect("in-memory");
+    let earlier = minimal_file("a.md", "earlier");
+    let id = db.upsert_file(&earlier).expect("a plain file");
+    for (source, name) in [
+        (TagSource::Inline, "inline"),
+        (TagSource::Frontmatter, "frontmatter"),
+    ] {
+        for (start, end) in &spans {
+            let to_i64 = |offset: &Option<usize>| offset.map(|offset| offset as i64);
+            let inserted = db.connection().execute(
+                "INSERT INTO tags (file_id, tag, source, byte_start, byte_end) VALUES (?1, 'raw', ?2, ?3, ?4)",
+                rusqlite::params![id, name, to_i64(start), to_i64(end)],
+            );
+            assert_eq!(
+                inserted.is_ok(),
+                whole(&(*start, *end)),
+                "{name} {start:?} to {end:?}: {inserted:?}"
+            );
+        }
+        for list in &lists {
+            let case = format!("{name} {list:?}");
+            assert_eq!(db.upsert_file(&earlier).expect("a plain file"), id);
+            let tags: Vec<TagRecord> = list
+                .iter()
+                .map(|&(byte_start, byte_end)| TagRecord {
+                    tag: "t".to_owned(),
+                    source,
+                    byte_start,
+                    byte_end,
+                })
+                .collect();
+            let upserted = db.upsert_file(&FileRecord {
+                tags: tags.clone(),
+                ..minimal_file("a.md", "later")
+            });
+            let stored = db.file_by_path("a.md").expect("read").expect("still there");
+            let found = db.tags_for(id).expect("tags");
+            if list.iter().all(whole) {
+                assert_eq!(upserted.expect(&case), id, "{case}");
+                assert_eq!(found, tags, "{case}");
+                assert_eq!(stored.disk_hash, hash_of("later"), "{case}");
+            } else {
+                let refused = matches!(upserted, Err(DbError::InvalidInput { .. }));
+                assert!(refused, "{case}: {upserted:?}");
+                assert_eq!(found, vec![], "{case}");
+                assert_eq!(stored.disk_hash, hash_of("earlier"), "{case}");
+            }
+        }
     }
 }

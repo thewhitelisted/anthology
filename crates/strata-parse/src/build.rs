@@ -1,4 +1,5 @@
 use crate::block::{Event, State, advance};
+use crate::counted::Counted;
 use crate::defs::definition_lines;
 use crate::inline;
 use crate::lines::{content_end, line_start, next_line_start};
@@ -65,8 +66,8 @@ struct OpenNode {
 
 struct Builder<'a> {
     src: &'a str,
-    stack: Vec<OpenNode>,
-    nodes: Vec<BlockNode>,
+    stack: Counted<OpenNode>,
+    nodes: Counted<BlockNode>,
     out: Vec<Top>,
     line: usize,
     text_end: usize,
@@ -407,7 +408,7 @@ impl Builder<'_> {
                     if self.stack.is_empty() {
                         let nodes = std::mem::take(&mut self.nodes);
                         self.out.push(Top {
-                            block: Block::from_nodes(nodes),
+                            block: Block::from_nodes(nodes.into_vec()),
                             resume: node.resume,
                         });
                     }
@@ -426,7 +427,7 @@ impl Builder<'_> {
                     if self.stack.is_empty() {
                         let nodes = std::mem::take(&mut self.nodes);
                         self.out.push(Top {
-                            block: Block::from_nodes(nodes),
+                            block: Block::from_nodes(nodes.into_vec()),
                             resume: node.resume,
                         });
                     }
@@ -452,7 +453,7 @@ impl Builder<'_> {
                     if self.stack.is_empty() {
                         let nodes = std::mem::take(&mut self.nodes);
                         self.out.push(Top {
-                            block: Block::from_nodes(nodes),
+                            block: Block::from_nodes(nodes.into_vec()),
                             resume: node.resume,
                         });
                     }
@@ -614,8 +615,8 @@ pub(crate) struct Run {
 pub(crate) fn run(src: &str, from: usize, mut stop: impl FnMut(usize) -> bool) -> Run {
     let mut builder = Builder {
         src,
-        stack: Vec::new(),
-        nodes: Vec::new(),
+        stack: Counted::default(),
+        nodes: Counted::default(),
         out: Vec::new(),
         line: from,
         text_end: from,

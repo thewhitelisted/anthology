@@ -1,5 +1,5 @@
 name = "strata_model"
-defaultTargets = ["SharedDefinitions", "StrataModel", "strata-model", "StrataWatch", "StrataAgenda", "StrataIndex", "strata-agenda-model", "StrataParse", "strata-parse-model", "strata-parse-check"]
+defaultTargets = ["SharedDefinitions", "StrataModel", "strata-model", "StrataWatch", "strata-watch-model", "StrataAgenda", "strata-agenda-model", "StrataLinks", "strata-links-model", "StrataIndex", "StrataParse", "strata-parse-model", "strata-parse-check"]
 
 [leanOptions]
 warningAsError = true
@@ -15,6 +15,9 @@ name = "StrataWatch"
 
 [[lean_lib]]
 name = "StrataAgenda"
+
+[[lean_lib]]
+name = "StrataLinks"
 
 [[lean_lib]]
 name = "StrataIndex"
@@ -41,3 +44,7 @@ root = "ParseMain"
 [[lean_exe]]
 name = "strata-parse-check"
 root = "CheckMain"
+
+[[lean_exe]]
+name = "strata-links-model"
+root = "LinksMain"

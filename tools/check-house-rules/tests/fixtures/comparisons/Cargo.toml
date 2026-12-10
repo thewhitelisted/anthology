@@ -1,0 +1,3 @@
+[workspace]
+resolver = "3"
+members = ["first-fails", "second-passes"]

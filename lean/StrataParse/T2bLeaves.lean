@@ -1645,8 +1645,6 @@ theorem advance_leaf_close_info (st : State) (b : List Char)
     exact ⟨fun _ => Or.inl hk_lt, fun _ _ _ ⟨hm, _, _⟩ => absurd hm hmeq,
       fun _ _ _ _ => hk_lt, fun _ => hk_lt, fun _ _ => Or.inl hk_lt⟩
 
-/-! ### Section 3: Leaf Invariant and Final Proofs -/
-
 def LeafTreeOK (lines : List (List Char)) (p : Nat) (t : Tree) : Prop :=
   isContainer t.tag = false → (0 < p → LeafRule lines t p) ∧ (p = 0 → KindAt lines t)
 
@@ -3170,7 +3168,7 @@ private theorem leafInv_step (lines : List (List Char)) (n : Nat) (hn : n < line
   dsimp only at hadv
   rcases hadv with ⟨hlc, hcont_eq, _⟩ |
     ⟨closes, pushes, leafEvs, hevs, hcl, hlf_cl, hcl_le, hp, _, hlo, _⟩
-  · -- Case 1: LeafCont
+  ·
     have hK_full : kept lines n = st'.containers.length := by
       rw [hK_eq, leafCont_countP_isPush hlc, Nat.sub_zero]
     have hK_st : kept lines n = st.containers.length := by rw [hK_full]; exact congrArg List.length hcont_eq
@@ -3423,7 +3421,6 @@ private theorem leafInv_step (lines : List (List Char)) (n : Nat) (hn : n < line
           have hmc_eq : matchContainers (textOf lines n) ((stateBefore lines n).containers.take ns.length) ⟨0, 0, false⟩ 0 =
               matchContainers b st.containers ⟨0, 0, false⟩ 0 := by rw [htake]
           have hmc_matched : (matchContainers b st.containers ⟨0, 0, false⟩ 0).2 = ns.length := by
-            -- setext only fires when matched == st.containers.length (pt = true)
             have hmc_le := matchContainers_le b st.containers ⟨0, 0, false⟩ 0
             simp only [Nat.zero_add] at hmc_le
             by_cases hm : (matchContainers b st.containers ⟨0, 0, false⟩ 0).2 = st.containers.length
@@ -3651,7 +3648,7 @@ private theorem leafInv_step (lines : List (List Char)) (n : Nat) (hn : n < line
             exact ⟨k, by omega, n, hn, by omega, hst_ge, hst_lt, rfl,
               Or.inr ⟨n - 1, by omega, hrun, hendAt.symm, by rw [hn1]; simp [hn, show ns.length ≤ kept lines n by omega]⟩⟩
         | _ => rw [hk] at hck_f hcm; simp only [isContainerKind] at hck_f; simp only [st] at hlf; rw [hlf] at hcm; simp at hck_f hcm
-  · -- Case 2: closes ++ pushes ++ leafEvs
+  ·
     have hcountP : evs.countP isPush = pushes.length := by
       change (advance st b).2.countP isPush = pushes.length
       rw [hevs, countP_isPush_append, countP_isPush_append,
@@ -3663,7 +3660,6 @@ private theorem leafInv_step (lines : List (List Char)) (n : Nat) (hn : n < line
     have hbl3_eq : bl3 = bl2.applyAll ctx leafEvs := by
       change bl.applyAll ctx (advance st b).2 = ((bl.applyAll ctx closes).applyAll ctx pushes).applyAll ctx leafEvs
       rw [hevs]; simp only [Bld.applyAll, List.foldl_append]
-    -- Step 2a: apply closes → (LeavesAtFrom, StackContsLeavesOK)
     have hbl1_ok : LeavesAtFrom lines 0 bl1.out ∧ StackContsLeavesOK lines bl1.stack ∧
         bl1.stack.length = bl.stack.length - closes.length := by
       cases hlf : st.leaf with
@@ -3722,7 +3718,6 @@ private theorem leafInv_step (lines : List (List Char)) (n : Nat) (hn : n < line
             have hlen_all := apply_closes_length ctx closes bl hcl
             rw [hcls, hst_eq] at hlen_all
             simpa [Bld.applyAll, Bld.apply, Nat.succ_sub_succ] using hlen_all
-    -- Step 2b: apply pushes → (LeavesAtFrom, StackContsLeavesOK)
     have hbl2_ok := apply_pushes_conts lines ctx pushes bl1 (fun e he => (hp e he).1) hbl1_ok.1 hbl1_ok.2.1
     have hbl2_len_p : bl2.stack.length = bl1.stack.length + pushes.length :=
       apply_pushes_length ctx pushes bl1 (fun e he => (hp e he).1)
@@ -3734,7 +3729,6 @@ private theorem leafInv_step (lines : List (List Char)) (n : Nat) (hn : n < line
         cases hlo with
         | nil =>
           have hlf'_none : st'.leaf = .none := by
-            -- leafEvs = [], bl3 = bl2 (all containers), so st'.leaf = .none
             cases hst2 : bl2.stack with
             | nil =>
               have hlen3 := hlen_bl3; rw [hbl3_eq] at hlen3; simp [Bld.applyAll, hst2] at hlen3
@@ -3779,7 +3773,6 @@ private theorem leafInv_step (lines : List (List Char)) (n : Nat) (hn : n < line
           obtain ⟨h, h0⟩ := hinfo3.2.2.2.2.1 p0 rfl
           rw [← hst'_eq] at h0; rw [h0]; simp [Bld.applyAll, Bld.apply, Bld.push]
       omega
-    -- Step 2c: hprev_leaf for apply_leafOpen_leafInv
     have hprev_leaf : ∀ x : Leaf, x ≠ .none → (stateAfter lines n).leaf = x →
         n = 0 ∨ kept lines n < (stateAfter lines n).containers.length ∨
         topAt (stateAfter lines (n - 1)) (stateAfter lines n).containers.length ≠ leafTop x := by

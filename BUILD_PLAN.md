@@ -50,6 +50,18 @@ Throwaway code in `spikes/`; nothing here ships as-is.
 
 `strata-text`, `strata-parse`, `strata-vault`, `strata-cli`, `gen-vault`.
 
+**Order of the remaining work:**
+1. Finish the bug tests, the database fix and the nightly run.
+2. Write-back rules.
+3. Links: Rust and proofs.
+4. Watcher change, after the sign-off of the index rules.
+5. Index, then write-back: Rust and proofs.
+6. Parser: slow lists, empty CRLF lines, #27, #33.
+7. `strata-cli` and the `criterion` benchmarks.
+8. Unwritten rules: find them, then prove them or find counterexamples.
+9. Delete code.
+10. Make it faster.
+
 * **Text:** rope + transactions (each edit = one undoable unit), undo groups, external-reload-as-transaction, LF/CRLF preservation, non-UTF-8 detection.
 * **Parse:** block structure (headings, lists, code fences, display math, frontmatter) + inline scanner. Every node carries a byte range. Incremental: re-parse only the affected block(s) on edit.
 * **Index:** SQLite in `~/Library/Caches/Strata/<vault-id>/`: `files`, `links`, `tags`, `tasks`, FTS5. Full rebuild + incremental update from watcher events. Watcher overflow → reconciliation scan.
@@ -66,7 +78,7 @@ Throwaway code in `spikes/`; nothing here ships as-is.
 * `proptest`: parse never panics; byte ranges cover input exactly; write-back changes **only** the target line; rename rewrite then reverse rename restores the bytes or the link targets as defined in SPEC "Rename rewrite".
 * Agenda table tests with fixed `today` (incl. DST and month/year rollovers for repeats).
 
-**Exit:** on a `gen-vault` 10k-note / 50k-task vault: cold full index < 10 s (background), incremental update of one file < 5 ms, Agenda open < 1 ms and file save to updated Agenda row < 16 ms (SPEC "Agenda index"), rename touching 200 inbound links < 100 ms. Benchmarks in CI via `criterion`. The watcher is confirmed to report the eviction and download of a real cloud file (#55).
+**Exit:** on a `gen-vault` 10k-note / 50k-task vault: cold full index < 10 s (background), incremental update of one file < 5 ms, Agenda open < 1 ms and file save to updated Agenda row < 16 ms (SPEC "Agenda index"), rename touching 200 inbound links < 100 ms. Benchmarks in CI via `criterion`. Already met: the watcher reports the eviction and download of a real iCloud file (#55, checked 2026-12-08).
 
 ---
 

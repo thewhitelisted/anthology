@@ -4,6 +4,7 @@ mod build;
 mod chained;
 #[cfg(test)]
 mod conformance;
+mod counted;
 mod defs;
 #[cfg(test)]
 mod differential;

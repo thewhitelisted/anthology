@@ -1,16 +1,21 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap};
-use std::fs;
-use std::io;
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use proptest::prelude::*;
+use rustix::fs::{FlockOperation, flock};
+use rustix::io::Errno;
 use strata_vault::registry::folder::{
     CoreConfig, FileId, FolderFacts, FolderIdentity, LinkedWorktree, MainWorktree, Nesting,
-    Refusal, WORKTREE_BARE_BODY, WORKTREE_UNKNOWN_BODY, find_linked_worktree, main_worktree_of,
-    nesting, nesting_by_path, parse_core_config, parse_git_file, refusal, worktree_body,
+    Refusal, WORKTREE_BARE_BODY, WORKTREE_TITLE, WORKTREE_UNKNOWN_BODY, find_linked_worktree,
+    identify, main_worktree_of, nesting, nesting_by_path, parse_core_config, parse_git_file,
+    refusal, worktree_body,
 };
 use strata_vault::registry::overlap::{Overlap, folder_paths, overlap, path_key};
 use strata_vault::registry::store::{
@@ -28,6 +33,9 @@ use strata_vault::registry::{
 mod image;
 
 use image::Image;
+
+#[path = "../../../tests/support/fixed_seed.rs"]
+mod fixed_seed;
 
 fn temp_files(dir: &Path) -> Vec<String> {
     let Ok(entries) = fs::read_dir(dir) else {
@@ -56,6 +64,10 @@ const INPUT_SPACE: &[(&str, &str)] = &[
     ("random subsets vs reference", "overlap_matches_reference"),
     ("inside, contains, same, unrelated", "nesting_table"),
     ("random trees", "nesting_is_symmetric"),
+    (
+        "all parents of a folder",
+        "every_folder_above_is_an_ancestor_up_to_the_root",
+    ),
     ("refusal order", "refusal_order"),
     ("dialog open and closed", "dialog_logic"),
     (
@@ -145,6 +157,10 @@ const INPUT_SPACE: &[(&str, &str)] = &[
     ("remove escape attempts", "remove_refuses_escapes"),
     ("partial delete failure", "remove_partial_failure"),
     ("uuid parsing", "vault_id_parsing"),
+    (
+        "same folder opened again after its vault was removed",
+        "vault_ids_do_not_come_from_the_folder",
+    ),
     ("plain-path bookmarks", "path_bookmarks"),
     ("system volume probes", "system_volume"),
     ("real end-to-end", "end_to_end_with_path_bookmarks"),
@@ -155,6 +171,50 @@ const INPUT_SPACE: &[(&str, &str)] = &[
     (
         "same folder, stale path spelling",
         "stale_spelling_is_refreshed_with_path_bookmarks",
+    ),
+    (
+        "every operation in every state of up to two vaults and two folders that are there, deleted, locked or cut off",
+        "every_operation_on_a_small_registry_is_right_whatever_state_it_is_in",
+    ),
+    (
+        "random steps of two registries on three folders that are recreated, deleted, locked, unlocked or cut off",
+        "two_registries_keep_every_entry_and_tell_live_missing_and_unavailable_folders_apart",
+    ),
+    (
+        "git folder names and random core config",
+        "the_main_working_tree_is_what_its_config_says_and_never_the_git_folder",
+    ),
+    (
+        "registry files with and without a repeated id",
+        "a_registry_file_loads_exactly_when_no_id_is_written_twice",
+    ),
+    (
+        "id sources that offer taken ids",
+        "a_new_vault_takes_the_first_offered_id_that_no_vault_has",
+    ),
+    (
+        "folders up to three deep with and without letters, with every mix of three files, on both kinds of volume",
+        "a_folder_takes_the_case_rule_of_its_volume_whatever_its_name_and_contents",
+    ),
+    (
+        "every mix of absent, deletable and undeletable state folders",
+        "removing_a_vault_deletes_every_state_folder_it_can_and_names_exactly_the_others",
+    ),
+    (
+        "every mix of a file that can or can't be replaced and what else is in its folder",
+        "a_save_changes_only_the_registry_file_and_a_failed_one_changes_nothing",
+    ),
+    (
+        "a disk that is full",
+        "a_save_on_a_full_disk_changes_nothing",
+    ),
+    (
+        "every operation, seen by another program while it runs",
+        "every_operation_holds_the_lock_when_it_reads_the_registry_and_asks_about_folders",
+    ),
+    (
+        "every pair of a vault that can't be checked and a chosen folder in a small tree",
+        "a_vault_that_cannot_be_checked_keeps_its_place",
     ),
 ];
 
@@ -572,6 +632,19 @@ fn make_worktree(world: &World, main_git: &Path, name: &str) -> PathBuf {
     fs::write(tree.join(".git"), format!("gitdir: {}\n", admin.display()))
         .expect(".git file can be written");
     tree
+}
+
+#[test]
+fn linked_worktree_refusal_texts() {
+    assert_eq!(
+        WORKTREE_TITLE,
+        "Linked worktrees can't be opened as vaults yet."
+    );
+    assert_eq!(WORKTREE_UNKNOWN_BODY, "Open the main working tree instead.");
+    assert_eq!(
+        WORKTREE_BARE_BODY,
+        "Its main repository is bare, so there is no main working tree to open."
+    );
 }
 
 #[test]
@@ -1238,6 +1311,15 @@ fn failed_save_leaves_memory_unchanged() {
     assert_eq!(after_remove, before);
     assert_eq!(world.on_disk(), before);
     assert!(temp_files(&app_support).is_empty());
+}
+
+#[test]
+fn every_folder_above_is_an_ancestor_up_to_the_root() {
+    let world = World::new();
+    let (real, identity) = identify(&world.folder("a/b")).unwrap();
+    let above: Vec<FileId> = real.ancestors().skip(1).map(file_id).collect();
+    assert_eq!(above.last(), Some(&file_id(Path::new("/"))));
+    assert_eq!(identity.ancestors, above);
 }
 
 #[test]
@@ -1911,6 +1993,20 @@ fn vault_id_parsing() {
 }
 
 #[test]
+fn vault_ids_do_not_come_from_the_folder() {
+    let world = World::new();
+    let folder = world.folder("vault");
+    let mut seen = BTreeSet::new();
+    for _ in 0..3 {
+        let mut registry = world.registry();
+        let (id, created) = opened(registry.open_folder(&folder, 1).unwrap());
+        assert!(created);
+        assert!(seen.insert(id), "{id} was used before for the same folder");
+        registry.remove_vault(id).unwrap();
+    }
+}
+
+#[test]
 fn path_bookmarks() {
     let world = World::new();
     let sealed = world.folder("sealed");
@@ -2078,6 +2174,8 @@ fn folder_paths_lists_files_and_links_not_git() {
             "a.md".into(),
             "sub/b.md".into(),
             ".hidden".into(),
+            ".obsidian/app.json".into(),
+            "sub/.trash/c.md".into(),
             ".git/HEAD".into(),
             "sub/.git/x".into(),
         ],
@@ -2086,7 +2184,14 @@ fn folder_paths_lists_files_and_links_not_git() {
     fs::create_dir(folder.join("empty")).unwrap();
     assert_eq!(
         folder_paths(&folder).unwrap(),
-        [".hidden", "a.md", "link", "sub/b.md"]
+        [
+            ".hidden",
+            ".obsidian/app.json",
+            "a.md",
+            "link",
+            "sub/.trash/c.md",
+            "sub/b.md"
+        ]
     );
 }
 
@@ -2624,4 +2729,993 @@ fn fresh_id_skips_taken_ids() {
         ids[0]
     });
     assert_eq!((first, calls), (ids[0], 1));
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Slot {
+    Absent,
+    Present(u32),
+    Locked(u32),
+    UnderAFile,
+    UnderALoop,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Change {
+    Recreate,
+    Delete,
+    Lock,
+    Unlock,
+    ReplaceParentByFile,
+    ReplaceParentByLoop,
+}
+
+struct Folders {
+    world: World,
+    slots: Vec<Slot>,
+    created: u32,
+}
+
+impl Folders {
+    fn new(count: usize) -> Folders {
+        let mut folders = Folders {
+            world: World::new(),
+            slots: vec![Slot::Absent; count],
+            created: 0,
+        };
+        for slot in 0..count {
+            folders.recreate(slot);
+        }
+        folders
+    }
+
+    fn parent(&self, slot: usize) -> PathBuf {
+        self.world.root.join(format!("parent{slot}"))
+    }
+
+    fn path(&self, slot: usize) -> PathBuf {
+        self.parent(slot).join("notes")
+    }
+
+    fn unlock(&mut self, slot: usize) {
+        if let Slot::Locked(created) = self.slots[slot] {
+            fs::set_permissions(self.parent(slot), fs::Permissions::from_mode(0o700))
+                .expect("unlock");
+            self.slots[slot] = Slot::Present(created);
+        }
+    }
+
+    fn clear(&mut self, slot: usize) {
+        self.unlock(slot);
+        let parent = self.parent(slot);
+        match fs::symlink_metadata(&parent) {
+            Ok(meta) if meta.is_dir() => fs::remove_dir_all(&parent).expect("remove the folder"),
+            Ok(_) => fs::remove_file(&parent).expect("remove the file"),
+            Err(_) => {}
+        }
+        self.slots[slot] = Slot::Absent;
+    }
+
+    fn recreate(&mut self, slot: usize) -> u32 {
+        self.clear(slot);
+        fs::create_dir_all(self.path(slot)).expect("create the folder");
+        self.created += 1;
+        self.slots[slot] = Slot::Present(self.created);
+        self.created
+    }
+
+    fn change(&mut self, slot: usize, change: Change) {
+        match change {
+            Change::Recreate => {
+                self.recreate(slot);
+            }
+            Change::Delete => self.clear(slot),
+            Change::Lock => {
+                let created = match self.slots[slot] {
+                    Slot::Present(created) | Slot::Locked(created) => created,
+                    _ => self.recreate(slot),
+                };
+                fs::set_permissions(self.parent(slot), fs::Permissions::from_mode(0o000))
+                    .expect("lock");
+                self.slots[slot] = Slot::Locked(created);
+            }
+            Change::Unlock => self.unlock(slot),
+            Change::ReplaceParentByFile => {
+                self.clear(slot);
+                fs::write(self.parent(slot), "x").expect("write the file");
+                self.slots[slot] = Slot::UnderAFile;
+            }
+            Change::ReplaceParentByLoop => {
+                self.clear(slot);
+                symlink(self.parent(slot), self.parent(slot)).expect("link to itself");
+                self.slots[slot] = Slot::UnderALoop;
+            }
+        }
+    }
+
+    fn entry(&self, slot: usize, opened: i64) -> Entry {
+        let path = self.path(slot);
+        Entry {
+            bookmark: PathBookmarks.create(&path).expect("a folder that is there"),
+            last_path: path,
+            last_opened: Some(opened),
+        }
+    }
+}
+
+impl Drop for Folders {
+    fn drop(&mut self) {
+        for slot in 0..self.slots.len() {
+            self.unlock(slot);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Made {
+    id: VaultId,
+    slot: usize,
+    created: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Operation {
+    Open { slot: usize },
+    Locate { vault: usize, slot: usize },
+    Remove { vault: usize },
+    List,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Aim {
+    Anything,
+    MissingVaultAtFreeFolder,
+    MissingVaultAtTakenFolder,
+    UnavailableVaultAtFolder,
+}
+
+struct Model {
+    folders: Folders,
+    vaults: Vec<Made>,
+    file: Registry,
+}
+
+impl Model {
+    fn status(&self, vault: Made) -> VaultStatus {
+        let path = self.folders.path(vault.slot);
+        match self.folders.slots[vault.slot] {
+            Slot::Present(now) if now == vault.created => VaultStatus::Live { path },
+            Slot::Locked(_) => VaultStatus::Unavailable {
+                last_path: path.clone(),
+                error: EntryError::Io {
+                    path,
+                    kind: io::ErrorKind::PermissionDenied,
+                    errno: Some(libc::EACCES),
+                },
+            },
+            _ => VaultStatus::Missing { last_path: path },
+        }
+    }
+
+    fn vault_at(&self, slot: usize) -> Option<VaultId> {
+        let found = self.vaults.iter().find(|vault| {
+            vault.slot == slot && self.folders.slots[slot] == Slot::Present(vault.created)
+        });
+        found.map(|vault| vault.id)
+    }
+
+    fn fits(&self, aim: Aim, vault: usize, slot: usize) -> bool {
+        let there = matches!(self.folders.slots[slot], Slot::Present(_));
+        let taken = self.vault_at(slot).is_some();
+        match (aim, self.status(self.vaults[vault])) {
+            (Aim::Anything, _) => true,
+            (Aim::MissingVaultAtFreeFolder, VaultStatus::Missing { .. }) => there && !taken,
+            (Aim::MissingVaultAtTakenFolder, VaultStatus::Missing { .. }) => taken,
+            (Aim::UnavailableVaultAtFolder, VaultStatus::Unavailable { .. }) => there,
+            _ => false,
+        }
+    }
+
+    fn aimed(&self, aim: Aim, pick: prop::sample::Index) -> Option<Operation> {
+        let slots = self.folders.slots.len();
+        let pairs: Vec<(usize, usize)> = (0..self.vaults.len())
+            .flat_map(|vault| (0..slots).map(move |slot| (vault, slot)))
+            .collect();
+        let mut best = pairs.clone();
+        best.retain(|&(vault, slot)| self.fits(aim, vault, slot));
+        let from = if best.is_empty() { pairs } else { best };
+        (!from.is_empty()).then(|| {
+            let (vault, slot) = *pick.get(&from);
+            Operation::Locate { vault, slot }
+        })
+    }
+
+    fn check(
+        &mut self,
+        registry: &mut VaultRegistry<PathBookmarks, SystemVolume>,
+        operation: Operation,
+        now: i64,
+    ) -> Result<(), TestCaseError> {
+        match operation {
+            Operation::Open { slot } => {
+                let outcome = registry.open_folder(&self.folders.path(slot), now);
+                let known = self.vault_at(slot);
+                match (self.folders.slots[slot], &outcome) {
+                    (Slot::Present(made), &Ok(OpenOutcome::Opened { id, created })) => {
+                        prop_assert_eq!((known.unwrap_or(id), known.is_none()), (id, created));
+                        let before = self.file.vaults.insert(id, self.folders.entry(slot, now));
+                        prop_assert_eq!(before.is_none(), created);
+                        if created {
+                            self.vaults.push(Made {
+                                id,
+                                slot,
+                                created: made,
+                            });
+                        }
+                    }
+                    (Slot::Present(_), _) => prop_assert!(false, "{:?}", outcome),
+                    _ => prop_assert!(
+                        matches!(outcome, Err(RegistryError::Io { .. })),
+                        "{:?}",
+                        outcome
+                    ),
+                }
+            }
+            Operation::Locate { vault, slot } => {
+                let made = self.vaults[vault];
+                let outcome = registry.locate(made.id, &self.folders.path(slot), &[], false, now);
+                let right = match (self.status(made), self.folders.slots[slot]) {
+                    (VaultStatus::Live { .. }, _) => {
+                        matches!(outcome, Err(RegistryError::NotMissing(id)) if id == made.id)
+                    }
+                    (
+                        VaultStatus::Unavailable {
+                            error: expected, ..
+                        },
+                        _,
+                    ) => {
+                        matches!(&outcome, Err(RegistryError::Unavailable { id, error })
+                            if *id == made.id && *error == expected)
+                    }
+                    (VaultStatus::Missing { .. }, Slot::Present(created)) => {
+                        if let Some(id) = self.vault_at(slot) {
+                            matches!(outcome, Ok(LocateOutcome::AlreadyRegistered { other })
+                                if other == id)
+                        } else {
+                            let entry = self.folders.entry(slot, now);
+                            self.file.vaults.insert(made.id, entry);
+                            self.vaults[vault] = Made {
+                                slot,
+                                created,
+                                ..made
+                            };
+                            matches!(outcome, Ok(LocateOutcome::Assigned))
+                        }
+                    }
+                    (VaultStatus::Missing { .. }, _) => {
+                        matches!(outcome, Err(RegistryError::Io { .. }))
+                    }
+                };
+                prop_assert!(right, "{:?}: {:?}", operation, outcome);
+            }
+            Operation::Remove { vault } => {
+                let id = self.vaults.remove(vault).id;
+                let removed = registry.remove_vault(id);
+                prop_assert!(removed.is_ok(), "{:?}", removed);
+                self.file.vaults.remove(&id);
+            }
+            Operation::List => {
+                let mut expected: Vec<_> = self
+                    .vaults
+                    .iter()
+                    .map(|vault| (vault.id, self.status(*vault)))
+                    .collect();
+                expected.sort_by_key(|(id, _)| *id);
+                let listed = registry.statuses();
+                prop_assert!(
+                    listed.as_ref().is_ok_and(|listed| *listed == expected),
+                    "{:?} but expected {:?}",
+                    listed,
+                    expected
+                );
+            }
+        }
+        prop_assert_eq!(registry.registry(), &self.file);
+        prop_assert_eq!(&self.folders.world.on_disk(), &self.file);
+        let left_over = temp_files(&self.folders.world.dirs.app_support);
+        prop_assert!(left_over.is_empty(), "{:?}", left_over);
+        Ok(())
+    }
+}
+
+#[test]
+fn every_operation_on_a_small_registry_is_right_whatever_state_it_is_in() {
+    let changes = [
+        None,
+        Some(Change::Delete),
+        Some(Change::Lock),
+        Some(Change::ReplaceParentByFile),
+        Some(Change::ReplaceParentByLoop),
+    ];
+    let ids = [1, 2, 3].map(|raw| VaultId::parse(&uuid_text(raw)).unwrap());
+    for pair in changes.iter().flat_map(|a| changes.map(|b| [*a, b])) {
+        let mut folders = Folders::new(2);
+        let read_before = Registry {
+            vaults: BTreeMap::from([(ids[0], folders.entry(1, 0)), (ids[2], folders.entry(0, 0))]),
+        };
+        let mut places = [0, 1]
+            .map(|slot| (slot, 0, folders.entry(slot, 1)))
+            .to_vec();
+        let deleted = places.len();
+        for (slot, change) in pair.into_iter().enumerate() {
+            let created = folders.recreate(slot);
+            let entry = folders.entry(slot, 1);
+            if let Some(change) = change {
+                folders.change(slot, change);
+            }
+            if matches!(folders.slots[slot], Slot::Present(_) | Slot::Locked(_)) {
+                places.push((slot, created, entry));
+            }
+        }
+        let count = places.len();
+        let mut seeds = vec![vec![]];
+        seeds.extend((0..count).map(|at| vec![at]));
+        seeds.extend(
+            (0..count)
+                .flat_map(|a| (0..count).map(move |b| vec![a, b]))
+                .filter(|both| both[0] != both[1] || both[0] < deleted),
+        );
+        let mut model = Model {
+            folders,
+            vaults: Vec::new(),
+            file: Registry::default(),
+        };
+        let dirs = model.folders.world.dirs.clone();
+        fs::create_dir_all(&dirs.app_support).unwrap();
+        for seed in seeds {
+            let mut operations = vec![Operation::List];
+            operations.extend([0, 1].map(|slot| Operation::Open { slot }));
+            for vault in 0..seed.len() {
+                operations.push(Operation::Remove { vault });
+                operations.extend([0, 1].map(|slot| Operation::Locate { vault, slot }));
+            }
+            for operation in operations {
+                fs::write(dirs.registry_file(), read_before.to_json().unwrap()).unwrap();
+                let mut registry = path_registry(&dirs);
+                model.vaults.clear();
+                model.file.vaults.clear();
+                for (id, &at) in ids.into_iter().zip(&seed) {
+                    let (slot, created, entry) = places[at].clone();
+                    model.vaults.push(Made { id, slot, created });
+                    model.file.vaults.insert(id, entry);
+                }
+                fs::write(dirs.registry_file(), model.file.to_json().unwrap()).unwrap();
+                let (slots, vaults) = (&model.folders.slots, &model.vaults);
+                let case = format!("{operation:?} with {slots:?} and {vaults:?}");
+                if let Err(error) = model.check(&mut registry, operation, 2) {
+                    panic!("{case}: {error}");
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum RegistryStep {
+    Change {
+        slot: usize,
+        change: Change,
+    },
+    Open {
+        by: usize,
+        slot: usize,
+    },
+    Locate {
+        by: usize,
+        aim: Aim,
+        pick: prop::sample::Index,
+    },
+    Remove {
+        by: usize,
+        pick: prop::sample::Index,
+    },
+    List {
+        by: usize,
+    },
+}
+
+const SLOTS: usize = 3;
+
+fn registry_step() -> impl Strategy<Value = RegistryStep> {
+    let by = || 0usize..2;
+    let pick = any::<prop::sample::Index>;
+    let change = prop_oneof![
+        2 => Just(Change::Recreate),
+        2 => Just(Change::Delete),
+        2 => Just(Change::Lock),
+        1 => Just(Change::Unlock),
+        1 => Just(Change::ReplaceParentByFile),
+        1 => Just(Change::ReplaceParentByLoop),
+    ];
+    let aim = prop_oneof![
+        Just(Aim::Anything),
+        Just(Aim::MissingVaultAtFreeFolder),
+        Just(Aim::MissingVaultAtTakenFolder),
+        Just(Aim::UnavailableVaultAtFolder),
+    ];
+    prop_oneof![
+        6 => (0..SLOTS, change).prop_map(|(slot, change)| RegistryStep::Change { slot, change }),
+        3 => (by(), 0..SLOTS).prop_map(|(by, slot)| RegistryStep::Open { by, slot }),
+        6 => (by(), aim, pick()).prop_map(|(by, aim, pick)| RegistryStep::Locate { by, aim, pick }),
+        1 => (by(), pick()).prop_map(|(by, pick)| RegistryStep::Remove { by, pick }),
+        1 => by().prop_map(|by| RegistryStep::List { by }),
+    ]
+}
+
+proptest! {
+    #![proptest_config(fixed_seed::cases(48))]
+
+    #[test]
+    fn two_registries_keep_every_entry_and_tell_live_missing_and_unavailable_folders_apart(
+        opened_first in 0..=SLOTS,
+        steps in prop::collection::vec(registry_step(), 6..16),
+    ) {
+        let folders = Folders::new(SLOTS);
+        let dirs = folders.world.dirs.clone();
+        let mut registries = [path_registry(&dirs), path_registry(&dirs)];
+        let mut model = Model { folders, vaults: Vec::new(), file: Registry::default() };
+        for slot in 0..opened_first {
+            model.check(&mut registries[slot % 2], Operation::Open { slot }, 1)?;
+        }
+        for (now, step) in (2i64..).zip(steps) {
+            let (by, operation) = match step {
+                RegistryStep::Change { slot, change } => {
+                    model.folders.change(slot, change);
+                    continue;
+                }
+                RegistryStep::Open { by, slot } => (by, Operation::Open { slot }),
+                RegistryStep::Locate { by, aim, pick } => match model.aimed(aim, pick) {
+                    Some(locate) => (by, locate),
+                    None => continue,
+                },
+                RegistryStep::Remove { by, pick } => match model.vaults.len() {
+                    0 => continue,
+                    made => (by, Operation::Remove { vault: pick.index(made) }),
+                },
+                RegistryStep::List { by } => (by, Operation::List),
+            };
+            model.check(&mut registries[by], operation, now)?;
+        }
+        for registry in &mut registries {
+            model.check(registry, Operation::List, 0)?;
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ConfigLine {
+    Bare(bool, &'static str),
+    Tree(usize, bool),
+    Decoy(&'static str),
+}
+
+const TRUE: &[&str] = &["= true", "=yes", " = ON ; note", "= 1", "", "= \"true\""];
+const FALSE: &[&str] = &["= false", "=no", " = Off # note", "= 0", "="];
+const DECOYS: &[&str] = &[
+    "# bare = true",
+    "; worktree = /decoy",
+    "barely = true",
+    "[remote \"o\"]\nbare = true\nworktree = /decoy\n[core]",
+    "[core \"sub\"]\nbare = true\n[CORE]",
+];
+
+fn config_line() -> impl Strategy<Value = ConfigLine> {
+    prop_oneof![
+        prop::sample::select(TRUE).prop_map(|text| ConfigLine::Bare(true, text)),
+        prop::sample::select(FALSE).prop_map(|text| ConfigLine::Bare(false, text)),
+        (0usize..2, any::<bool>()).prop_map(|(tree, relative)| ConfigLine::Tree(tree, relative)),
+        prop::sample::select(DECOYS).prop_map(ConfigLine::Decoy),
+    ]
+}
+
+proptest! {
+    #![proptest_config(fixed_seed::cases(256))]
+
+    #[test]
+    fn the_main_working_tree_is_what_its_config_says_and_never_the_git_folder(
+        common in prop::sample::select(&["repo/.git", "repo.git", "gitdirs/repo", ".git"][..]),
+        lines in prop::option::of(prop::collection::vec(config_line(), 0..5)),
+    ) {
+        let world = World::new();
+        let common_dir = world.folder(common);
+        let trees = ["trees/a", "b"].map(|tree| world.folder(tree));
+        let linked = make_worktree(&world, &common_dir, "linked");
+        let up = "../".repeat(Path::new(common).components().count());
+        if let Some(lines) = &lines {
+            let mut text = "[core]\n".to_owned();
+            for line in lines {
+                text += &match line {
+                    ConfigLine::Bare(_, value) => format!("\tbare{value}\n"),
+                    ConfigLine::Tree(tree, false) => format!("worktree = \"{}\"\n", trees[*tree].display()),
+                    ConfigLine::Tree(tree, true) => format!("WorkTree={up}{}\n", ["trees/a", "./b"][*tree]),
+                    ConfigLine::Decoy(decoy) => format!("{decoy}\n"),
+                };
+            }
+            fs::write(common_dir.join("config"), text).unwrap();
+        }
+        let lines = lines.unwrap_or_default();
+        let bare = lines.iter().rev().find_map(|line| match line {
+            ConfigLine::Bare(bare, _) => Some(*bare),
+            _ => None,
+        });
+        let tree = lines.iter().rev().find_map(|line| match line {
+            ConfigLine::Tree(tree, _) => Some(trees[*tree].clone()),
+            _ => None,
+        });
+        let expected = match (bare, tree) {
+            (Some(true), _) => MainWorktree::Bare,
+            (_, Some(tree)) => MainWorktree::Path(tree),
+            _ => match common {
+                "repo/.git" => MainWorktree::Path(world.root.join("repo")),
+                ".git" => MainWorktree::Path(world.root.clone()),
+                _ => MainWorktree::Unknown,
+            },
+        };
+        let found = find_linked_worktree(&linked).unwrap().expect("a linked worktree");
+        prop_assert_ne!(&found.main_worktree, &MainWorktree::Path(common_dir));
+        prop_assert_eq!(found, LinkedWorktree { root: linked, main_worktree: expected });
+    }
+
+    #[test]
+    fn a_registry_file_loads_exactly_when_no_id_is_written_twice(
+        ids in prop::collection::vec((0u128..12, any::<bool>()), 0..6),
+    ) {
+        let entries: Vec<String> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, &(id, escaped))| {
+                let id = uuid_text(id);
+                let key = if escaped { format!("\\u0030{}", &id[1..]) } else { id };
+                format!("\"{key}\": {{\"bookmark\": \"00\", \"last_path\": \"/{i}\", \"last_opened\": null}}")
+            })
+            .collect();
+        let text = format!("{{\"schema\": 1, \"vaults\": {{{}}}}}", entries.join(", "));
+        let loaded = Registry::from_json(text.as_bytes(), Path::new("vaults.json"));
+        let expected: BTreeMap<VaultId, PathBuf> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, &(id, _))| (VaultId::parse(&uuid_text(id)).unwrap(), PathBuf::from(format!("/{i}"))))
+            .collect();
+        if expected.len() < ids.len() {
+            prop_assert!(matches!(loaded, Err(RegistryError::Corrupt { .. })), "{:?}", loaded);
+        } else {
+            let paths: BTreeMap<VaultId, PathBuf> =
+                loaded.unwrap().vaults.into_iter().map(|(id, entry)| (id, entry.last_path)).collect();
+            prop_assert_eq!(paths, expected);
+        }
+    }
+
+    #[test]
+    fn a_new_vault_takes_the_first_offered_id_that_no_vault_has(
+        taken in prop::collection::btree_set(0u128..6, 0..6),
+        offered in prop::collection::vec(0u128..6, 0..12),
+    ) {
+        let id = |raw: u128| VaultId::parse(&uuid_text(raw)).unwrap();
+        let entries: Vec<_> = taken.iter().map(|&raw| (raw, vec![], "/".to_owned(), None)).collect();
+        let offered: Vec<u128> = offered.into_iter().chain([6]).collect();
+        let first = offered.iter().position(|raw| !taken.contains(raw)).expect("6 is never taken");
+        let mut script = offered.iter().map(|&raw| id(raw));
+        let fresh = VaultId::fresh(&sample_registry(&entries).vaults, || script.next().expect("a free id was offered"));
+        prop_assert_eq!(fresh, id(offered[first]));
+        prop_assert_eq!(script.count(), offered.len() - first - 1);
+    }
+}
+
+#[test]
+fn a_folder_takes_the_case_rule_of_its_volume_whatever_its_name_and_contents() {
+    let names = ["123", "\u{65e5}\u{672c}", "7", "\u{e9}", "Ab"];
+    let inside = |paths: &[String]| -> Vec<String> {
+        let longer = |path: &String| names.map(|name| format!("{path}/{name}"));
+        paths.iter().flat_map(longer).collect()
+    };
+    let one = names.map(str::to_owned).to_vec();
+    let two = inside(&one);
+    let three = inside(&two);
+    let paths = [one, two, three].concat();
+    let files = ["1", "\u{672c}.2", "a.md"];
+    let world = World::new();
+    let is_insensitive = |dir: &Path| {
+        fs::write(dir.join("probe"), "x").unwrap();
+        dir.join("PROBE").exists()
+    };
+    let here = is_insensitive(&world.root);
+    let other = if here { "Case-sensitive APFS" } else { "APFS" };
+    let image = Image::attach(&world.root, other, "other");
+    assert_eq!(is_insensitive(&image.mount), !here, "{other}");
+    for (base, insensitive) in [(&world.root, here), (&image.mount, !here)] {
+        for (number, path) in paths.iter().enumerate() {
+            for mix in 0..1 << files.len() {
+                let folder = base.join(format!("Tree/{number}/{mix}/{path}"));
+                fs::create_dir_all(&folder).unwrap();
+                for (bit, file) in files.iter().enumerate() {
+                    if mix >> bit & 1 == 1 {
+                        fs::write(folder.join(file), "x").unwrap();
+                    }
+                }
+                assert_eq!(
+                    SystemVolume.is_case_sensitive(&folder).unwrap(),
+                    !insensitive,
+                    "{folder:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn removing_a_vault_deletes_every_state_folder_it_can_and_names_exactly_the_others() {
+    struct Locked(PathBuf);
+    impl Drop for Locked {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+        }
+    }
+    #[derive(Clone, Copy, PartialEq)]
+    enum State {
+        Absent,
+        Deletable,
+        Undeletable,
+    }
+    let all = [State::Absent, State::Deletable, State::Undeletable];
+    for states in all.iter().flat_map(|&a| all.map(|b| [a, b])) {
+        let world = World::new();
+        let mut registry = world.registry();
+        let vault = world.folder("vault");
+        let (id, _) = opened(registry.open_folder(&vault, 1).unwrap());
+        let (state, cache) = state_dirs(&world, id);
+        let places = [state, cache];
+        let mut locks = Vec::new();
+        for (place, state) in places.iter().zip(states) {
+            match state {
+                State::Absent => fs::remove_dir_all(place).unwrap(),
+                State::Deletable => {}
+                State::Undeletable => {
+                    fill(place, &["locked/file".to_owned()]);
+                    let locked = place.join("locked");
+                    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+                    locks.push(Locked(locked));
+                }
+            }
+        }
+        let result = registry.remove_vault(id);
+        let mut stuck = Vec::new();
+        for (place, state) in places.iter().zip(states) {
+            assert_eq!(place.exists(), state == State::Undeletable);
+            if state == State::Undeletable {
+                stuck.push(fs::canonicalize(place).unwrap());
+            }
+        }
+        match result {
+            Ok(()) => assert!(stuck.is_empty()),
+            Err(RegistryError::RemoveDir { id: of, failures }) => {
+                assert_eq!(of, id);
+                assert_eq!(
+                    failures.into_iter().map(|f| f.path).collect::<Vec<_>>(),
+                    stuck
+                );
+            }
+            Err(error) => panic!("{error:?}"),
+        }
+        assert!(world.on_disk().vaults.is_empty() && vault.exists());
+    }
+}
+
+fn tree(dir: &Path) -> BTreeMap<PathBuf, String> {
+    let mut found = BTreeMap::new();
+    for entry in fs::read_dir(dir).expect("a folder") {
+        let path = entry.expect("a folder entry").path();
+        let meta = fs::symlink_metadata(&path).expect("metadata");
+        let holds = if meta.is_symlink() {
+            format!(
+                "link to {}",
+                fs::read_link(&path).expect("a link").display()
+            )
+        } else if meta.is_dir() {
+            found.extend(tree(&path));
+            "folder".to_owned()
+        } else {
+            format!(
+                "file with {}",
+                fs::read_to_string(&path).expect("a text file")
+            )
+        };
+        found.insert(path, holds);
+    }
+    found
+}
+
+fn set_file_flag(file: &Path, flag: &str) {
+    let done = Command::new("chflags").arg(flag).arg(file).status();
+    assert!(done.expect("chflags runs").success(), "chflags {flag}");
+}
+
+#[test]
+fn a_save_changes_only_the_registry_file_and_a_failed_one_changes_nothing() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Target {
+        Absent,
+        File,
+        LockedFile,
+        Folder,
+        FileInAReadOnlyFolder,
+    }
+    #[derive(Debug, Clone, Copy)]
+    enum Beside {
+        Nothing,
+        File,
+        Link,
+        Folder,
+    }
+    let old = sample_registry(&[(5, vec![1, 2], "/a".into(), None)]);
+    let new = sample_registry(&[(5, vec![3], "/b".into(), Some(1))]);
+    let cases = [
+        Target::Absent,
+        Target::File,
+        Target::LockedFile,
+        Target::Folder,
+        Target::FileInAReadOnlyFolder,
+    ]
+    .into_iter()
+    .flat_map(|target| {
+        [Beside::Nothing, Beside::File, Beside::Link, Beside::Folder].map(|beside| (target, beside))
+    });
+    for (target, beside) in cases {
+        let world = World::new();
+        let dir = world.folder("app");
+        let file = dir.join("vaults.json");
+        match target {
+            Target::Absent => {}
+            Target::Folder => {
+                fs::create_dir(&file).unwrap();
+                fs::write(file.join("inside"), "kept").unwrap();
+            }
+            _ => old.save(&file).unwrap(),
+        }
+        let neighbour = dir.join("vaults.json.tmp");
+        match beside {
+            Beside::Nothing => {}
+            Beside::File => fs::write(&neighbour, "not ours").unwrap(),
+            Beside::Link => {
+                fs::write(world.root.join("note.md"), "a note").unwrap();
+                symlink(world.root.join("note.md"), &neighbour).unwrap();
+            }
+            Beside::Folder => fs::create_dir(&neighbour).unwrap(),
+        }
+        let mut expected = tree(&world.root);
+        if target == Target::LockedFile {
+            set_file_flag(&file, "uchg");
+        }
+        if target == Target::FileInAReadOnlyFolder {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+        }
+        let saved = new.save(&file);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        if target == Target::LockedFile {
+            set_file_flag(&file, "nouchg");
+        }
+        if matches!(target, Target::Absent | Target::File) {
+            assert!(saved.is_ok(), "{target:?}, {beside:?}: {saved:?}");
+            expected.insert(file, format!("file with {}", new.to_json().unwrap()));
+        } else {
+            assert!(
+                matches!(saved, Err(RegistryError::Io { .. })),
+                "{target:?}, {beside:?}: {saved:?}"
+            );
+        }
+        assert_eq!(tree(&world.root), expected, "{target:?}, {beside:?}");
+    }
+}
+
+#[test]
+fn a_save_on_a_full_disk_changes_nothing() {
+    let world = World::new();
+    let image = Image::attach(&world.root, "HFS+", "full");
+    let dir = image.mount.join("app");
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("vaults.json");
+    let old = sample_registry(&[(5, vec![1, 2], "/a".into(), None)]);
+    old.save(&file).unwrap();
+    let before = tree(&dir);
+    let mut ballast = fs::File::create(image.mount.join("ballast")).unwrap();
+    for size in [1 << 20, 1 << 12, 1] {
+        while ballast
+            .write(&vec![0; size])
+            .is_ok_and(|written| written == size)
+        {}
+    }
+    let used = ballast.metadata().unwrap().len();
+    ballast.set_len(used - (1 << 18)).unwrap();
+    old.save(&file).unwrap();
+    let large = sample_registry(&[(6, vec![7; 1 << 20], "/b".into(), None)]);
+    let saved = large.save(&file);
+    assert!(
+        matches!(&saved, Err(RegistryError::Io { path, source })
+            if path.extension() == Some("tmp".as_ref())
+                && source.kind() == io::ErrorKind::StorageFull),
+        "{saved:?}"
+    );
+    assert_eq!(tree(&dir), before);
+}
+
+fn is_locked(dirs: &Dirs) -> bool {
+    let Ok(file) = fs::File::open(dirs.app_support.join(LOCK_FILE)) else {
+        return false;
+    };
+    flock(&file, FlockOperation::NonBlockingLockExclusive) == Err(Errno::WOULDBLOCK)
+}
+
+struct AskedWhileLocked(Dirs);
+
+impl Bookmarks for AskedWhileLocked {
+    fn create(&self, folder: &Path) -> Result<Vec<u8>, BookmarkError> {
+        assert!(is_locked(&self.0), "create without the lock");
+        PathBookmarks.create(folder)
+    }
+
+    fn resolve(&self, data: &[u8]) -> Result<Option<Resolved>, BookmarkError> {
+        assert!(is_locked(&self.0), "resolve without the lock");
+        PathBookmarks.resolve(data)
+    }
+
+    fn start_access(&self, folder: &Path) -> bool {
+        PathBookmarks.start_access(folder)
+    }
+
+    fn stop_access(&self, folder: &Path) {
+        PathBookmarks.stop_access(folder);
+    }
+}
+
+#[test]
+fn every_operation_holds_the_lock_when_it_reads_the_registry_and_asks_about_folders() {
+    type Operation = fn(&mut VaultRegistry<AskedWhileLocked, SystemVolume>, VaultId, &Path);
+    let operations: [(&str, Operation); 4] = [
+        ("open", |registry, _, folder| {
+            assert!(opened(registry.open_folder(folder, 2).unwrap()).1);
+        }),
+        ("locate", |registry, missing, folder| {
+            let outcome = registry.locate(missing, folder, &[], false, 2);
+            assert_eq!(outcome.unwrap(), LocateOutcome::Assigned);
+        }),
+        ("remove", |registry, missing, _| {
+            registry.remove_vault(missing).unwrap();
+        }),
+        ("list", |registry, _, _| {
+            assert_eq!(registry.statuses().unwrap().len(), 1);
+        }),
+    ];
+    for (name, operation) in operations {
+        let world = World::new();
+        let (gone, found) = (world.folder("gone"), world.folder("found"));
+        let (missing, _) = opened(path_registry(&world.dirs).open_folder(&gone, 1).unwrap());
+        fs::remove_dir(&gone).unwrap();
+        let asked = AskedWhileLocked(world.dirs.clone());
+        let mut registry = VaultRegistry::load(world.dirs.clone(), asked, SystemVolume).unwrap();
+
+        let file = world.dirs.registry_file();
+        let text = fs::read(&file).unwrap();
+        let pipe = |read: usize| world.root.join(format!("pipe{read}"));
+        let put_pipe = |read: usize| {
+            let made = Command::new("mkfifo").arg(pipe(read)).status();
+            assert!(made.unwrap().success(), "mkfifo");
+            let link = world.root.join("link");
+            fs::hard_link(pipe(read), &link).unwrap();
+            fs::rename(&link, &file).unwrap();
+        };
+        put_pipe(0);
+        let reads = AtomicUsize::new(0);
+        let running = AtomicBool::new(true);
+        let locked_at_reads = std::thread::scope(|scope| {
+            let answering = scope.spawn(|| {
+                let mut locked = Vec::new();
+                loop {
+                    let opened = OpenOptions::new().write(true).open(pipe(locked.len()));
+                    let mut reader = opened.unwrap();
+                    if !running.load(Ordering::SeqCst) {
+                        return locked;
+                    }
+                    locked.push(is_locked(&world.dirs));
+                    put_pipe(locked.len());
+                    reads.store(locked.len(), Ordering::SeqCst);
+                    reader.write_all(&text).unwrap();
+                }
+            });
+            let done = scope
+                .spawn(|| operation(&mut registry, missing, &found))
+                .join();
+            running.store(false, Ordering::SeqCst);
+            let _ends_the_answers = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(pipe(reads.load(Ordering::SeqCst)))
+                .unwrap();
+            let locked = answering.join().unwrap();
+            done.unwrap();
+            locked
+        });
+        assert!(
+            !locked_at_reads.is_empty() && locked_at_reads.iter().all(|locked| *locked),
+            "{name} must read the registry, and hold the lock each time: {locked_at_reads:?}"
+        );
+    }
+}
+
+#[test]
+fn a_vault_that_cannot_be_checked_keeps_its_place() {
+    let folders = ["a", "a/b", "a/b/c", "a/bc", "ab", "d"];
+    let pairs = folders
+        .iter()
+        .flat_map(|stuck_at| folders.map(|chosen| (*stuck_at, chosen)));
+    for (stuck_at, chosen) in pairs {
+        let world = World::new();
+        let [stuck, missing] = [1, 2].map(|raw| VaultId::parse(&uuid_text(raw)).unwrap());
+        let gone = PathBookmarks.create(&world.folder("gone")).unwrap();
+        fs::remove_dir(world.root.join("gone")).unwrap();
+        let last_path = world.root.join(stuck_at).display().to_string();
+        let seed = sample_registry(&[
+            (1, b"junk".to_vec(), last_path, None),
+            (2, gone, "/gone".to_owned(), None),
+        ]);
+        for folder in folders {
+            world.folder(folder);
+        }
+        let nested = |nesting| {
+            Some(Refusal::Nested {
+                other: stuck,
+                nesting,
+            })
+        };
+        let refusal = if chosen.starts_with(&format!("{stuck_at}/")) {
+            nested(Nesting::Inside)
+        } else if stuck_at.starts_with(&format!("{chosen}/")) {
+            nested(Nesting::Contains)
+        } else {
+            None
+        };
+        let folder = world.root.join(chosen);
+        for locate in [false, true] {
+            seed.save(&world.dirs.registry_file()).unwrap();
+            let mut registry = path_registry(&world.dirs);
+            let refused = if locate {
+                let outcome = registry.locate(missing, &folder, &[], false, 3);
+                outcome.map(|outcome| match outcome {
+                    LocateOutcome::Refused(refusal) => Some(refusal),
+                    LocateOutcome::Assigned => None,
+                    other => panic!("{other:?}"),
+                })
+            } else {
+                let outcome = registry.open_folder(&folder, 3);
+                outcome.map(|outcome| match outcome {
+                    OpenOutcome::Refused(refusal) => Some(refusal),
+                    opened => {
+                        assert!(matches!(opened, OpenOutcome::Opened { created: true, .. }));
+                        None
+                    }
+                })
+            };
+            let case = format!("{chosen} beside {stuck_at}, locate {locate}: {refused:?}");
+            let on_disk = world.on_disk();
+            assert_eq!(on_disk.vaults[&stuck], seed.vaults[&stuck], "{case}");
+            if chosen == stuck_at {
+                assert!(
+                    matches!(refused, Err(RegistryError::Unavailable { id, .. }) if id == stuck),
+                    "{case}"
+                );
+                assert_eq!(on_disk, seed, "{case}");
+            } else {
+                assert_eq!(refused.unwrap(), refusal, "{case}");
+                assert_eq!(on_disk == seed, refusal.is_some(), "{case}");
+            }
+        }
+    }
 }
