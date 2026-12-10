@@ -195,3 +195,10 @@ fn design_text_names_only_tokens_that_exist() {
 fn text_colours_are_readable_in_both_themes() {
     assert_none(&tokens::low_contrast(&design_tokens()).expect("text colours are opaque"));
 }
+
+#[test]
+fn semantic_colours_differ_in_lightness_in_both_themes() {
+    assert_none(
+        &tokens::low_lightness_separation(&design_tokens()).expect("semantic colours are opaque"),
+    );
+}
