@@ -1,0 +1,201 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: "The seed of an earlier run, to run it again; empty for a fresh seed"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  seed:
+    name: Seed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      seed: ${{ steps.pick.outputs.seed }}
+    steps:
+      - name: Pick the seed
+        id: pick
+        shell: bash
+        env:
+          ASKED: ${{ inputs.seed }}
+        run: |
+          seed="${ASKED:-$(od -An -N8 -tu8 /dev/urandom | tr -d ' ')}"
+          case "$seed" in
+            ''|*[!0-9]*) echo "the seed is a u64, not '$seed'" >&2; exit 1 ;;
+          esac
+          echo "seed $seed"
+          echo "seed=$seed" >> "$GITHUB_OUTPUT"
+
+  linux:
+    name: Parser and text on Linux
+    needs: seed
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      ANTHOLOGY_SEED: ${{ needs.seed.outputs.seed }}
+      PROPTEST_RNG_SEED: ${{ needs.seed.outputs.seed }}
+      ANTHOLOGY_SCALE: "100"
+      ANTHOLOGY_CHECK_DEPTH: "4"
+      CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
+      CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install elan
+        shell: bash
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Lean toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan/toolchains
+          key: ${{ runner.os }}-elan-${{ hashFiles('lean/lean-toolchain') }}
+
+      - name: Install Lean toolchain
+        shell: bash
+        run: elan toolchain install "$(tr -d '[:space:]' < lean/lean-toolchain)"
+
+      - name: Cache Lake build
+        uses: actions/cache@v4
+        with:
+          path: lean/.lake/build
+          key: ${{ runner.os }}-lake-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
+          restore-keys: |
+            ${{ runner.os }}-lake-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
+            ${{ runner.os }}-lake-
+
+      - name: Build the Lean models
+        working-directory: lean
+        run: lake build
+
+      - name: Every test of the parser and the text buffer, the ignored ones too
+        id: parse
+        run: >-
+          cargo run --locked --release -p long-run --
+          parse-and-text --
+          test --release --locked --no-fail-fast -p anthology-parse -p anthology-text -p test-knobs -p long-run
+          -- --include-ignored
+          --skip full_parse_time_grows_linearly
+          --skip typing_in_a_1mb_note_reparses_in_under_5ms
+          --skip worst_cases_are_measured
+          --skip dense_shapes_parse_and_reparse_within_bounds
+
+      - name: Save the failing seeds
+        if: always() && (steps.parse.outcome == 'failure' || steps.parse.outcome == 'cancelled')
+        uses: actions/upload-artifact@v4
+        with:
+          name: long-run-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            long-run/
+            crates/**/*.proptest-regressions
+          if-no-files-found: warn
+
+  macos:
+    name: Vault on macOS
+    needs: seed
+    runs-on: macos-latest
+    timeout-minutes: 120
+    env:
+      ANTHOLOGY_SEED: ${{ needs.seed.outputs.seed }}
+      PROPTEST_RNG_SEED: ${{ needs.seed.outputs.seed }}
+      ANTHOLOGY_SCALE: "4"
+      CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
+      CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install elan
+        shell: bash
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Lean toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan/toolchains
+          key: ${{ runner.os }}-elan-${{ hashFiles('lean/lean-toolchain') }}
+
+      - name: Install Lean toolchain
+        shell: bash
+        run: elan toolchain install "$(tr -d '[:space:]' < lean/lean-toolchain)"
+
+      - name: Cache Lake build
+        uses: actions/cache@v4
+        with:
+          path: lean/.lake/build
+          key: ${{ runner.os }}-lake-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
+          restore-keys: |
+            ${{ runner.os }}-lake-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
+            ${{ runner.os }}-lake-
+
+      - name: Build the Lean models
+        working-directory: lean
+        run: lake build
+
+      - name: The links comparison at its full size
+        id: links
+        env:
+          ANTHOLOGY_LINKS_SIZE: large
+        run: >-
+          cargo run --locked --release -p long-run --
+          links-large --expect "large exhaustive: 2349710 questions compared" --
+          test --release --locked --no-fail-fast -p anthology-vault --test links
+          -- --ignored --exact lean_diff::lean_links_model_matches_rust --show-output
+
+      - name: Every other test of the vault and the vault generator, the ignored ones too
+        id: vault
+        if: ${{ !cancelled() && (steps.links.outcome == 'success' || steps.links.outcome == 'failure') }}
+        run: >-
+          cargo run --locked --release -p long-run --
+          vault --
+          test --release --locked --no-fail-fast -p anthology-vault -p gen-vault
+          -- --include-ignored
+          --skip lean_diff::lean_links_model_matches_rust
+          --skip save_timing_one_at_a_time_and_in_one_batch
+          --skip recorder_timing_in_a_large_folder
+          --skip links_in_a_ten_thousand_note_vault_are_fast
+          --skip time_grows_with_the_size_of_unlikely_input
+          --skip agenda_index_timing_on_full_vault
+          --skip fails_until_the_watcher_change_
+
+      - name: Save the failing seeds
+        if: >-
+          always() && (steps.links.outcome == 'failure' || steps.links.outcome == 'cancelled'
+          || steps.vault.outcome == 'failure' || steps.vault.outcome == 'cancelled')
+        uses: actions/upload-artifact@v4
+        with:
+          name: long-run-macos-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            long-run/
+            crates/**/*.proptest-regressions
+            tools/**/*.proptest-regressions
+          if-no-files-found: warn

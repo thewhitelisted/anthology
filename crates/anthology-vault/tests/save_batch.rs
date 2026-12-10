@@ -2177,7 +2177,7 @@ fn saves_follow_a_note_or_folder_that_anthology_moves_before_they_are_put_in_pla
 fn a_batch_needs_few_open_files() {
     const NOTES: usize = 100;
     const CHILD: &str = "ANTHOLOGY_FEW_OPEN_FILES";
-    if std::env::var_os(CHILD).is_some() {
+    if test_knobs::os(CHILD).is_some() {
         let dir = scratch();
         let notes = seed(dir.path(), &[Kind::Plain; NOTES]);
         assert!(one_batch(&HostDisk, &notes).iter().all(Result::is_ok));

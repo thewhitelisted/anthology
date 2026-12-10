@@ -11,9 +11,6 @@ use jiff::ToSpan;
 use jiff::civil::Date;
 use proptest::prelude::*;
 
-#[path = "../../../tests/support/fixed_seed.rs"]
-mod fixed_seed;
-
 const INPUT_SPACE: &[(&str, &str)] = &[
     ("empty index", "empty_index_has_empty_sections"),
     (
@@ -1402,7 +1399,7 @@ fn initial_strategy() -> impl Strategy<Value = Vec<Row>> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(600))]
+    #![proptest_config(test_knobs::cases_replaying_failures(600))]
 
     #[test]
     fn index_matches_reference(init in initial_strategy(), ops in proptest::collection::vec(op_strategy(), 0..14)) {
@@ -1646,7 +1643,7 @@ fn rows_around_year_zero() -> impl Strategy<Value = Vec<Row>> {
 }
 
 proptest! {
-    #![proptest_config(fixed_seed::cases(600))]
+    #![proptest_config(test_knobs::cases(600))]
 
     #[test]
     fn pending_writes_follow_their_own_tasks_and_a_refused_success_changes_nothing(
@@ -1819,7 +1816,7 @@ fn check_line_edit(lengths: &[usize], line: usize, change: LineEdit) {
 }
 
 proptest! {
-    #![proptest_config(fixed_seed::cases(256))]
+    #![proptest_config(test_knobs::cases(256))]
 
     #[test]
     fn a_row_moves_with_its_line_and_a_deleted_line_takes_its_row_away(

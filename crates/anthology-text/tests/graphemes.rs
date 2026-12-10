@@ -4,9 +4,6 @@ use anthology_text::{Edit, Loaded, PositionError, TextBuffer, UNICODE_VERSION};
 use proptest::prelude::*;
 use unicode_segmentation::UnicodeSegmentation;
 
-#[path = "../../../tests/support/fixed_seed.rs"]
-mod fixed_seed;
-
 const BREAK_TEST: &str = include_str!("data/GraphemeBreakTest-18.0.0.txt");
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 
@@ -285,7 +282,7 @@ fn reference_column(text: &str, offset: usize) -> usize {
 }
 
 proptest! {
-    #![proptest_config(fixed_seed::cases(256))]
+    #![proptest_config(test_knobs::cases(256))]
 
     #[test]
     fn boundaries_match_the_segmenter_on_the_whole_string(text in cluster_text(64)) {

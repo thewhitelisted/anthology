@@ -437,7 +437,7 @@ fn lines_that_break_the_shape_rules_are_reported() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
+    #![proptest_config(test_knobs::cases(256))]
 
     #[test]
     fn a_monospace_wrapping_layout_satisfies_the_laws(

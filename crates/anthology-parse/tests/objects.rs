@@ -439,7 +439,7 @@ fn edit_case() -> impl Strategy<Value = (String, usize, usize, String)> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 512, failure_persistence: None, ..ProptestConfig::default() })]
+    #![proptest_config(test_knobs::cases(512))]
 
     #[test]
     fn generated_documents_match_the_reference_at_every_offset(text in markdownish()) {

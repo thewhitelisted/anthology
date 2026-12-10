@@ -5,9 +5,6 @@ use anthology_text::{Loaded, PositionError, Selection, SelectionKind, TextBuffer
 use proptest::prelude::*;
 use unicode_segmentation::UnicodeSegmentation;
 
-#[path = "../../../tests/support/fixed_seed.rs"]
-mod fixed_seed;
-
 const PIECES: &[&str] = &[
     "a",
     "b",
@@ -293,7 +290,7 @@ fn small_texts_match_the_reference_for_every_pair_of_ends() {
 }
 
 proptest! {
-    #![proptest_config(fixed_seed::cases(256))]
+    #![proptest_config(test_knobs::cases(256))]
 
     #[test]
     fn ranges_match_the_reference_for_every_pair_of_ends(
