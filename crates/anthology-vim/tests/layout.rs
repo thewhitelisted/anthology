@@ -226,6 +226,10 @@ enum Flaw {
     DecreasingX,
     HitAlwaysAtStart,
     HitPastTheLine,
+    HitFarBetweenStops,
+    HitFarLeftOfTheLine,
+    HitFarRightOfTheLine,
+    RevealedOnly(usize, usize),
     ViewportUpsideDown,
     OverlappingReveal,
 }
@@ -297,6 +301,35 @@ impl LayoutQuery for Flawed {
         match self.flaw {
             Flaw::HitAlwaysAtStart => line.start,
             Flaw::HitPastTheLine => line.end,
+            Flaw::HitFarBetweenStops | Flaw::HitFarLeftOfTheLine | Flaw::HitFarRightOfTheLine => {
+                let nearest = self.fake.offset_at_x(line, x);
+                let is_last = self.fake.index_of(line) == Some(self.fake.lines.len() - 1);
+                let stops: Vec<usize> = self
+                    .fake
+                    .boundaries
+                    .iter()
+                    .copied()
+                    .filter(|&at| {
+                        (line.start <= at && at < line.end) || (is_last && at == line.end)
+                    })
+                    .collect();
+                let xs: Vec<f32> = stops.iter().map(|&at| self.fake.x_of(at)).collect();
+                let low = xs.iter().copied().fold(f32::INFINITY, f32::min);
+                let high = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                let flawed_here = match self.flaw {
+                    Flaw::HitFarBetweenStops => low < x && x < high && !xs.contains(&x),
+                    Flaw::HitFarLeftOfTheLine => x < low,
+                    _ => x > high,
+                };
+                if !flawed_here {
+                    return nearest;
+                }
+                stops
+                    .iter()
+                    .zip(&xs)
+                    .max_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs()))
+                    .map_or(nearest, |(&stop, _)| stop)
+            }
             _ => self.fake.offset_at_x(line, x),
         }
     }
@@ -314,6 +347,7 @@ impl LayoutQuery for Flawed {
     fn revealed(&self) -> Vec<Range<usize>> {
         match self.flaw {
             Flaw::OverlappingReveal => vec![0..2, 1..3],
+            Flaw::RevealedOnly(start, end) => Vec::from_iter([start..end]),
             _ => self.fake.revealed(),
         }
     }
@@ -373,6 +407,15 @@ fn every_broken_law_is_reported() {
         (Flaw::HitPastTheLine, |v| {
             matches!(v, LayoutViolation::HitOutsideLine { .. })
         }),
+        (Flaw::HitFarBetweenStops, |v| {
+            matches!(v, LayoutViolation::HitNotNearest { .. })
+        }),
+        (Flaw::HitFarLeftOfTheLine, |v| {
+            matches!(v, LayoutViolation::HitNotNearest { .. })
+        }),
+        (Flaw::HitFarRightOfTheLine, |v| {
+            matches!(v, LayoutViolation::HitNotNearest { .. })
+        }),
         (Flaw::ViewportUpsideDown, |v| {
             matches!(v, LayoutViolation::ViewportNotInLayout { .. })
         }),
@@ -387,6 +430,39 @@ fn every_broken_law_is_reported() {
         };
         let found = check_layout(&flawed, &content, &document);
         assert!(found.as_ref().is_err_and(expected), "{flaw:?}: {found:?}");
+    }
+}
+
+#[test]
+fn revealed_ranges_must_be_non_empty_and_on_grapheme_boundaries() {
+    let text = "ae\u{301}b\n";
+    let content = buffer(text);
+    let document = parse(text);
+    let fake = Fake::wrapped(&content, &document, 8);
+    for (start, end, accepted) in [
+        (1, 4, true),
+        (0, 6, true),
+        (1, 1, false),
+        (4, 4, false),
+        (2, 4, false),
+        (1, 2, false),
+    ] {
+        let flawed = Flawed {
+            fake: fake.clone(),
+            flaw: Flaw::RevealedOnly(start, end),
+        };
+        let found = check_layout(&flawed, &content, &document);
+        if accepted {
+            assert_eq!(found, Ok(()), "{start}..{end}");
+        } else {
+            assert_eq!(
+                found,
+                Err(LayoutViolation::RevealedRanges {
+                    revealed: Vec::from_iter([start..end])
+                }),
+                "{start}..{end}"
+            );
+        }
     }
 }
 
