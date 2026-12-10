@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use anthology_vault::watcher::disk::{DiskView, RootId, Volume};
 use anthology_vault::watcher::run::{Raw, classify};
 use anthology_vault::watcher::{
-    Fail, FsView, Kind, Observed, Shadow, Touched, WatchError, WatchEvent, WatchMessage, Watcher,
-    normalise,
+    Fail, FsView, Kind, Meta, Observed, Shadow, Touched, WatchError, WatchEvent, WatchMessage,
+    Watcher, normalise,
 };
 use notify::event::{EventKind, Flag};
 
@@ -31,6 +31,15 @@ fn scratch() -> tempfile::TempDir {
         .prefix("anthology-watch-")
         .tempdir_in(base)
         .expect("temp dir")
+}
+
+fn written(root: &Path, rel: &str) -> Meta {
+    let view = DiskView::new(root).expect("view");
+    let (meta, _) = view
+        .host()
+        .lstat(Path::new(rel))
+        .expect("the note Anthology wrote");
+    meta
 }
 
 fn path_of(event: &WatchEvent) -> &Path {
@@ -82,16 +91,18 @@ fn own_atomic_save_is_silent_and_a_later_external_edit_is_changed() {
         let tmp = root.join(".a.md.anthology-save");
         fs::write(&tmp, "two, saved by Anthology").expect("temp write");
         fs::rename(&tmp, root.join("a.md")).expect("atomic rename");
+        let saved = written(&root, "a.md");
         for outside in ["../outside.md", ".git/config", ""] {
             assert!(
                 matches!(
-                    own.wrote(Path::new(outside)),
+                    own.wrote(Path::new(outside), saved),
                     Err(WatchError::NotInVault(_))
                 ),
                 "{outside:?} was accepted as an own write"
             );
         }
-        own.wrote(Path::new("a.md")).expect("record own write");
+        own.wrote(Path::new("a.md"), saved)
+            .expect("record own write");
     }
     assert!(
         matches!(
@@ -349,7 +360,10 @@ fn notify_rescan_and_root_changed_events_are_classified() {
         .add_path(PathBuf::from("/elsewhere/b.md"));
     assert_eq!(
         classify(root, Ok(plain)),
-        [Raw::Touched(PathBuf::from("a.md"))]
+        [
+            Raw::Touched(PathBuf::new()),
+            Raw::Touched(PathBuf::from("a.md"))
+        ]
     );
 }
 
@@ -410,7 +424,8 @@ fn own_writes_to_a_hard_linked_file_are_silent_on_every_link() {
     {
         let mut own = watcher.own_writes().expect("lock");
         fs::write(root.join("a.md"), "two, in place").expect("in-place write");
-        own.wrote(Path::new("a.md")).expect("record in-place write");
+        own.wrote(Path::new("a.md"), written(&root, "a.md"))
+            .expect("record in-place write");
     }
     assert_only_marker_follows(&rx, &root, "own in-place write to a hard link");
     {
@@ -418,7 +433,8 @@ fn own_writes_to_a_hard_linked_file_are_silent_on_every_link() {
         let tmp = root.join(".a.md.anthology-save");
         fs::write(&tmp, "three, saved atomically").expect("temp write");
         fs::rename(&tmp, root.join("a.md")).expect("atomic rename");
-        own.wrote(Path::new("a.md")).expect("record atomic save");
+        own.wrote(Path::new("a.md"), written(&root, "a.md"))
+            .expect("record atomic save");
     }
     assert_only_marker_follows(&rx, &root, "own atomic save over a hard link");
     {
@@ -499,19 +515,18 @@ fn reported(root: &Path, events: &[&[&str]]) -> Touched {
 }
 
 #[test]
-#[ignore = "fails until the watcher change: a link to a top note made and removed in one batch leaves the note's status stale, because the report of the vault folder is dropped"]
 fn fails_until_the_watcher_change_short_lived_link_to_a_top_note() {
     let dir = scratch();
     fs::write(dir.path().join("a.md"), "one").expect("seed");
     let view = DiskView::new(dir.path()).expect("view");
     let root = view.root().to_path_buf();
     let mut shadow = Shadow::new();
-    normalise(&mut shadow, &whole_vault(), &view.pass());
+    anthology_vault::watcher::settle(&mut shadow, &whole_vault(), &view.pass());
     fs::hard_link(root.join("a.md"), root.join("z.md")).expect("link");
     fs::remove_file(root.join("z.md")).expect("unlink");
     let batch = reported(&root, &[&["z.md", ""], &["z.md"]]);
-    assert_eq!(batch.paths, [PathBuf::from("z.md")].into());
-    normalise(&mut shadow, &batch, &view.pass());
+    assert_eq!(batch.paths, [PathBuf::new(), PathBuf::from("z.md")].into());
+    anthology_vault::watcher::settle(&mut shadow, &batch, &view.pass());
     assert_table_is_current(
         &shadow,
         &root,
@@ -520,7 +535,6 @@ fn fails_until_the_watcher_change_short_lived_link_to_a_top_note() {
 }
 
 #[test]
-#[ignore = "fails until the watcher change: through the real FSEvents adapter, a link to a top note made and removed leaves the note's ctime stale in the table, because only the vault folder and the gone link are reported"]
 fn fails_until_the_watcher_change_short_lived_link_through_the_adapter() {
     let dir = scratch();
     fs::write(dir.path().join("a.md"), "one").expect("seed");
@@ -534,7 +548,6 @@ fn fails_until_the_watcher_change_short_lived_link_through_the_adapter() {
 }
 
 #[test]
-#[ignore = "fails until the watcher change: a link renamed while a batch is handled is never recorded, so later status changes through it are missed"]
 fn fails_until_the_watcher_change_link_renamed_during_a_batch() {
     let dir = scratch();
     let outside = scratch();
@@ -543,10 +556,10 @@ fn fails_until_the_watcher_change_link_renamed_during_a_batch() {
     let view = DiskView::new(dir.path()).expect("view");
     let root = view.root().to_path_buf();
     let mut shadow = Shadow::new();
-    normalise(&mut shadow, &whole_vault(), &view.pass());
+    anthology_vault::watcher::settle(&mut shadow, &whole_vault(), &view.pass());
     fs::hard_link(root.join("s1/a.md"), root.join("z.md")).expect("link");
     fs::rename(root.join("z.md"), root.join("c.md")).expect("rename the link");
-    normalise(
+    anthology_vault::watcher::settle(
         &mut shadow,
         &reported(&root, &[&["z.md", "s1"]]),
         &view.pass(),
@@ -554,7 +567,7 @@ fn fails_until_the_watcher_change_link_renamed_during_a_batch() {
     fs::set_permissions(root.join("c.md"), fs::Permissions::from_mode(0o600)).expect("chmod");
     fs::rename(root.join("c.md"), outside.path().join("c.md")).expect("move the link out");
     let rest = reported(&root, &[&["z.md", "c.md"], &["c.md"], &["c.md"]]);
-    normalise(&mut shadow, &rest, &view.pass());
+    anthology_vault::watcher::settle(&mut shadow, &rest, &view.pass());
     assert_table_is_current(
         &shadow,
         &root,
@@ -604,7 +617,8 @@ fn own_rename_onto_another_spelling_of_a_note_on_apfs_is_silent() {
         own.renamed(Path::new("x.md"), Path::new(".h.md"))
             .expect("record own rename");
         fs::write(root.join("d/a.md"), "a, saved by Anthology").expect("own write");
-        own.wrote(Path::new("D/A.md")).expect("record own write");
+        own.wrote(Path::new("D/A.md"), written(&root, "d/a.md"))
+            .expect("record own write");
     }
     assert_eq!(shadow_paths(&watcher), [".H.md", "d", "d/a.md"]);
     assert_shadow_is_current(&watcher, "an own rename onto another spelling");
@@ -616,19 +630,24 @@ fn own_writes_must_name_an_existing_vault_path() {
     let dir = scratch();
     fs::write(dir.path().join("a.md"), "one").expect("seed");
     let (watcher, _rx) = Watcher::start(dir.path()).expect("watch");
+    let note = written(watcher.root(), "a.md");
     let mut own = watcher.own_writes().expect("lock");
     assert!(matches!(
-        own.wrote(Path::new("missing.md")),
+        own.wrote(Path::new("missing.md"), note),
         Err(WatchError::Io { .. })
     ));
     assert!(matches!(
         own.renamed(Path::new("a.md"), Path::new("missing.md")),
         Err(WatchError::Io { .. })
     ));
-    own.wrote(Path::new("A.md"))
+    own.wrote(Path::new("A.md"), note)
         .expect("another spelling of a.md is recorded as a.md");
     own.renamed(Path::new("a.md"), Path::new("A.md"))
         .expect("a rename onto another spelling of itself is recorded as a.md");
+    assert!(matches!(
+        own.renamed(Path::new("a.md"), Path::new("a.md")),
+        Err(WatchError::SourceStillListed(source)) if source == Path::new("a.md")
+    ));
     for outside in ["../outside.md", ".git/config", ""] {
         assert!(matches!(
             own.renamed(Path::new("a.md"), Path::new(outside)),
@@ -691,7 +710,8 @@ fn respell_folder_on_apfs(old: &str, new: &str) {
         view.pass().observe(&Path::new(old).join("x.md")),
         Observed::Present {
             exact: PathBuf::from(&inner),
-            meta: *shadow.get(Path::new(&inner)).expect("inner entry")
+            meta: *shadow.get(Path::new(&inner)).expect("inner entry"),
+            nlink: 1
         }
     );
 }
@@ -770,13 +790,13 @@ fn a_file_without_read_permission_is_present_however_it_is_reached() {
         "{seen:?}"
     );
     let meta = match observed {
-        Observed::Present { exact, meta } => {
+        Observed::Present { exact, meta, .. } => {
             assert_eq!(exact, Path::new("d/sealed.md"));
             meta
         }
         other => panic!("a mode 000 file observed as {other:?}"),
     };
-    assert_eq!(listed, [(PathBuf::from("d/sealed.md"), meta)]);
+    assert_eq!(listed, [(PathBuf::from("d/sealed.md"), meta, 1)]);
     assert_eq!(
         rescan.events.iter().map(render).collect::<Vec<_>>(),
         ["created d", "created d/sealed.md"]
@@ -854,7 +874,7 @@ fn the_host_resolves_no_path_through_a_symlink() {
     assert_eq!(host.names(Path::new("out")), Err(Fail::Absent));
     assert_eq!(host.lstat(Path::new("into/x.md")), Err(Fail::Absent));
     assert_eq!(
-        host.lstat(Path::new("link")).map(|m| m.kind),
+        host.lstat(Path::new("link")).map(|(m, _)| m.kind),
         Ok(Kind::Symlink)
     );
     assert_eq!(view.pass().list(Path::new("out")), Err(Fail::Absent));
@@ -1184,7 +1204,8 @@ fn a_folder_touched_under_another_spelling_on_apfs_settles_the_notes_inside() {
             view.pass().observe(Path::new("a/b.md")),
             Observed::Present {
                 exact: PathBuf::from("a/b.md"),
-                meta: *shadow.get(Path::new("a/b.md")).expect("note entry")
+                meta: *shadow.get(Path::new("a/b.md")).expect("note entry"),
+                nlink: 1
             },
             "touched {spelling}"
         );
@@ -1255,7 +1276,8 @@ fn a_note_renamed_over_another_spelling_of_the_occupant_on_apfs_keeps_the_stored
                 view.pass().observe(Path::new(asked)),
                 Observed::Present {
                     exact: PathBuf::from(".H.md"),
-                    meta: moved
+                    meta: moved,
+                    nlink: 1
                 },
                 "{touched:?} {asked}"
             );
@@ -1289,14 +1311,15 @@ fn a_folder_renamed_over_another_spelling_of_an_empty_folder_on_apfs_keeps_the_s
         let note = *shadow.get(Path::new("H/a.md")).expect("note entry");
         assert_eq!(
             view.pass().list(Path::new("H")),
-            Ok(vec![(PathBuf::from("H/a.md"), note)])
+            Ok(vec![(PathBuf::from("H/a.md"), note, 1)])
         );
         assert_eq!(view.pass().list(Path::new("h")), Err(Fail::Absent));
         assert_eq!(
             view.pass().observe(Path::new("h/a.md")),
             Observed::Present {
                 exact: PathBuf::from("H/a.md"),
-                meta: note
+                meta: note,
+                nlink: 1
             },
             "{touched:?}"
         );
@@ -1322,7 +1345,8 @@ fn an_own_write_through_a_stale_spelling_on_apfs_leaves_the_external_rename_to_t
                 fs::write(root.join("A.md"), "two, saved by Anthology").expect("in-place write");
             }
             assert_eq!(listing(&root), ["a.md".to_owned()].into());
-            own.wrote(Path::new("A.md")).expect("record own write");
+            own.wrote(Path::new("A.md"), written(&root, "A.md"))
+                .expect("record own write");
         }
         assert_eq!(shadow_paths(&watcher), ["A.md"], "atomic: {atomic}");
         let seen = collect_until(&rx, |s| !s.is_empty());
@@ -1589,12 +1613,12 @@ proptest! {
         reopen(&folder);
         for ((path, kind), observed) in expected.iter().zip(observed) {
             prop_assert!(
-                matches!(&observed, Observed::Present { exact, meta } if exact == path && meta.kind == *kind),
+                matches!(&observed, Observed::Present { exact, meta, .. } if exact == path && meta.kind == *kind),
                 "{} is {:?}", path.display(), observed
             );
         }
         let mut listed: Vec<(PathBuf, Kind)> =
-            listed.expect("the folder is readable").into_iter().map(|(path, meta)| (path, meta.kind)).collect();
+            listed.expect("the folder is readable").into_iter().map(|(path, meta, _)| (path, meta.kind)).collect();
         listed.sort();
         prop_assert_eq!(listed, expected);
     }

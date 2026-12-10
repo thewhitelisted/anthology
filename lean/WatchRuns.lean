@@ -235,6 +235,61 @@ def ownChecks (R : Recorder) : Nat × Option String := Id.run do
         if ex.isNone then ex := some s!"{name} on {repr d0}"
   return (fails, ex)
 
+def mirrorPath (p : Path) : String :=
+  if p.isEmpty then "." else "/".intercalate (p.map toString)
+
+def mirrorKind : Kind → String
+  | .file => "f"
+  | .dir => "d"
+  | .symlink => "s"
+
+def mirrorMeta (m : Meta) : String :=
+  s!"{m.ino}:{mirrorKind m.kind}:{m.stamp}:{m.cstamp}"
+
+def mirrorList (l : List String) : String :=
+  if l.isEmpty then "-" else ",".intercalate l
+
+def mirrorTable (t : Table) : String :=
+  mirrorList ((t.map (fun e => mirrorPath e.1 ++ ":" ++ mirrorMeta e.2)).mergeSort (fun a b => !(decide (b < a))))
+
+def mirrorOwn : Own → String
+  | .wrote p m => s!"wrote {mirrorPath p} {mirrorMeta m}"
+  | .renamed src dst => s!"renamed {mirrorPath src} {mirrorPath dst}"
+  | .removed p => s!"removed {mirrorPath p}"
+  | .wroteAll ws => s!"all {mirrorList (ws.map (fun w => mirrorPath w.1 ++ "=" ++ mirrorMeta w.2))}"
+
+def mirrorMoment (d : World) : Moment → String
+  | .own op c _ _ => s!"own {if (applyOwn op d.fs.entries c).isSome then 1 else 0} {mirrorOwn op}"
+  | _ => "change"
+
+def mirrorNode (level : Nat) (moment : String) (d : World) (h pend : List Path) (final : WatchState) : String :=
+  " | ".intercalate
+    ["node " ++ toString level, moment, mirrorTable d.fs.entries,
+     mirrorList ((dedupNat (inosOf d.fs.entries)).filter (fun i => d.outside i > 0) |>.map (fun i => s!"{i}>{d.outside i}")),
+     mirrorList (h.map mirrorPath), mirrorList (pend.map mirrorPath), mirrorTable final.table,
+     mirrorList (((dedupNat final.doubted).mergeSort (fun a b => decide (a ≤ b))).map toString)]
+
+def mirror (light : Bool) (start : World) (depth : Nat) (out : IO.FS.Stream) : IO Unit := do
+  let w0 := settle ⟨[], []⟩ start wholeVault
+  let mut stack : List (World × WatchState × List Path × Nat × Nat × Nat × Nat × String × List Path) :=
+    [(start, w0, [], depth, 1, 100, 0, "start", [])]
+  while !stack.isEmpty do
+    match stack with
+    | [] => pure ()
+    | (d, w, pend, n, k, next, level, moment, h) :: rest =>
+      stack := rest
+      out.putStrLn (mirrorNode level moment d h pend (settle w d ⟨pend, []⟩))
+      if n > 0 then
+        for (_, m) in moments light true d w k next do
+          let d' := m.world d
+          if diskWF d'.fs.entries && reportedStep d m then
+            let (w1, _) := stepWith settle record (w, d) m
+            let pend' := dedup (pend ++ m.sent.touched)
+            for h' in handleSets pend' do
+              let w2 := if h'.isEmpty then w1 else settle w1 d' ⟨h', []⟩
+              stack := (d', w2, pend'.filter (fun p => !h'.contains p), n - 1, k + 1, next + 2, level + 1,
+                mirrorMoment d m, h') :: stack
+
 def minimumDepth : Nat := 3
 
 def expectedCleanLines : Nat := 12
@@ -246,6 +301,15 @@ def depthFrom (args : List String) : Nat := (args.head?.bind String.toNat?).getD
 def isClean (t : Tally) : Bool := t.bad + t.unreported + t.invalid + t.unbounded == 0
 
 def main (args : List String) : IO UInt32 := do
+  if args.head? == some "mirror" then
+    let depth := depthFrom (args.drop 1)
+    let out ← IO.getStdout
+    for (label, s) in starts do
+      for (light, n) in [(false, min depth 2), (true, depth)] do
+        out.putStrLn s!"plan {label} {light} {n}"
+        mirror light s n out
+    out.flush
+    return 0
   let shallow := args.head? == some "shallow"
   let rest := if shallow then args.drop 1 else args
   let depth := depthFrom rest

@@ -17,6 +17,14 @@ pub const COMPARISONS: &[(&str, &str)] = &[
         "anthology-watch-runs",
         "lean_watch_runs_work_through_the_wrapper_at_a_shallow_depth",
     ),
+    (
+        "anthology-watch-runs",
+        "lean_mirror::the_bounded_check_of_watcher_runs_holds_for_the_rust_watcher_and_recorder",
+    ),
+    (
+        "anthology-watch-run-model",
+        "lean_runs::lean_watch_run_model_matches_the_watcher_and_the_recorder",
+    ),
     ("anthology-agenda-model", "agenda_index_matches_lean_model"),
     (
         "anthology-links-model",

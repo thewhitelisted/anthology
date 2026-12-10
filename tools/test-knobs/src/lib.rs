@@ -22,6 +22,7 @@ pub const KNOBS: &[&str] = &[
     "ANTHOLOGY_LAKE_BUILD_CHILD",
     "ANTHOLOGY_LINKS_CASES",
     "ANTHOLOGY_LINKS_SIZE",
+    "ANTHOLOGY_MIRROR_DEPTH",
     SCALE,
     SEED,
     "ANTHOLOGY_SURVEY",
@@ -29,6 +30,7 @@ pub const KNOBS: &[&str] = &[
     "ANTHOLOGY_THREADS",
     "ANTHOLOGY_WATCH_CASES",
     "ANTHOLOGY_WATCH_RESPELL_CASES",
+    "ANTHOLOGY_WATCH_RUNS",
 ];
 
 pub const ENDINGS: &[&str] = &[
@@ -41,8 +43,10 @@ pub const ENDINGS: &[&str] = &[
     "_LAKE_BUILD_CHILD",
     "_LINKS_CASES",
     "_LINKS_SIZE",
+    "_MIRROR_DEPTH",
     "_WATCH_CASES",
     "_WATCH_RESPELL_CASES",
+    "_WATCH_RUNS",
 ];
 
 pub const GENERIC_ENDINGS: &[&str] = &[

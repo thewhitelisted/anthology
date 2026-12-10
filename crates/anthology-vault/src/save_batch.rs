@@ -12,6 +12,8 @@ use crate::disk_guard::{
     map_open_save_error, open_create_new, open_read_nofollow, open_rw_nofollow, overwrite_strategy,
     parent_dir, read_all, require_regular, verify_disk_hash,
 };
+use crate::watcher::Meta;
+use crate::watcher::disk::meta_of;
 
 const DELETE_OK: Access = Access::from_bits_retain(1 << 12);
 const ONE_FULL_FLUSH_COVERS_EARLIER_FSYNCS: [&str; 4] = ["apfs", "hfs", "msdos", "udf"];
@@ -125,8 +127,13 @@ pub struct ReadySave<'a, D: Disk> {
     path: PathBuf,
     expected: DiskHash,
     bytes: &'a [u8],
-    temp: Option<TempGuard<'a, D>>,
+    temp: Option<Temp<'a, D>>,
     warnings: Vec<MetadataWarning>,
+}
+
+struct Temp<'a, D: Disk> {
+    guard: TempGuard<'a, D>,
+    written: Meta,
 }
 
 struct Unflushed {
@@ -196,7 +203,7 @@ impl<D: Disk> ReadySave<'_, D> {
     pub fn moved(&mut self, from: &Path, to: &Path) {
         rebase(&mut self.path, from, to);
         if let Some(temp) = &mut self.temp {
-            rebase(temp.path_mut(), from, to);
+            rebase(temp.guard.path_mut(), from, to);
         }
     }
 
@@ -209,13 +216,14 @@ impl<D: Disk> ReadySave<'_, D> {
             return write_in_place(disk, path, self.expected, self.bytes);
         };
         read_expected(disk, path, &mut note, self.expected)?;
-        disk.rename(temp.path(), path)
+        disk.rename(temp.guard.path(), path)
             .map_err(|e| io_save_err(path, e))?;
-        temp.defuse();
+        temp.guard.defuse();
         Ok(SaveOutcome {
             disk_hash: DiskHash::of_bytes(self.bytes),
             strategy: SaveStrategy::Atomic,
             warnings: self.warnings,
+            written: Some(temp.written),
         })
     }
 }
@@ -309,13 +317,15 @@ where
         });
     }
     let _ = disk.set_modified_now(&file);
+    let stat = disk.stat(&file).map_err(temp_err)?;
+    let written = meta_of(&stat).ok_or_else(|| temp_err(io::ErrorKind::InvalidData.into()))?;
     let shares_flush = disk
         .file_system(&file)
         .is_ok_and(|name| ONE_FULL_FLUSH_COVERS_EARLIER_FSYNCS.contains(&name.as_str()));
     let unflushed = if shares_flush {
         disk.fsync(&file).map_err(temp_err)?;
         Some(Unflushed {
-            device: disk.stat(&file).map_err(temp_err)?.st_dev,
+            device: stat.st_dev,
             path: temp.path().to_path_buf(),
             file,
         })
@@ -323,7 +333,10 @@ where
         disk.full_flush(&file).map_err(temp_err)?;
         None
     };
-    save.temp = Some(temp);
+    save.temp = Some(Temp {
+        guard: temp,
+        written,
+    });
     Ok((save, unflushed))
 }
 
@@ -347,10 +360,25 @@ fn write_in_place<D: Disk>(
             })),
         });
     }
+    let mut warnings = Vec::new();
+    let read = disk
+        .stat(&note)
+        .and_then(|stat| meta_of(&stat).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData)));
+    let written = match read {
+        Ok(meta) => Some(meta),
+        Err(source) => {
+            warnings.push(MetadataWarning {
+                path: path.to_path_buf(),
+                source,
+            });
+            None
+        }
+    };
     Ok(SaveOutcome {
         disk_hash: DiskHash::of_bytes(bytes),
         strategy: SaveStrategy::InPlaceHardLink,
-        warnings: Vec::new(),
+        warnings,
+        written,
     })
 }
 
