@@ -10,6 +10,7 @@ pub struct Shadow {
     entries: BTreeMap<PathBuf, Meta>,
     by_ino: HashMap<u64, BTreeSet<PathBuf>>,
     by_caseless: BTreeMap<String, BTreeSet<PathBuf>>,
+    doubted: BTreeSet<u64>,
 }
 
 fn caseless(rel: &Path) -> String {
@@ -76,6 +77,18 @@ impl Shadow {
                 self.by_ino.remove(&ino);
             }
         }
+    }
+
+    pub fn doubted(&self) -> impl Iterator<Item = u64> + '_ {
+        self.doubted.iter().copied()
+    }
+
+    pub fn doubt(&mut self, inos: impl IntoIterator<Item = u64>) {
+        self.doubted.extend(inos);
+    }
+
+    pub(super) fn keep_doubting(&mut self, inos: BTreeSet<u64>) {
+        self.doubted = inos;
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&PathBuf, &Meta)> {

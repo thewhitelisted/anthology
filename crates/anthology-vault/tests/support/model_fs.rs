@@ -29,6 +29,7 @@ pub struct ModelFs {
     pub case_sensitive: bool,
     pub unlisted: BTreeSet<PathBuf>,
     pub listings: RefCell<BTreeMap<PathBuf, usize>>,
+    pub outside: BTreeMap<u64, u64>,
 }
 
 impl ModelFs {
@@ -46,6 +47,11 @@ impl ModelFs {
             .iter()
             .find(|(p, _)| self.key(p) == key)
             .map(|(p, m)| (p.clone(), *m))
+    }
+
+    pub fn nlink(&self, ino: u64) -> u64 {
+        let inside = self.entries.values().filter(|m| m.ino == ino).count();
+        u64::try_from(inside).expect("few entries") + self.outside.get(&ino).copied().unwrap_or(0)
     }
 
     fn is_dir(&self, rel: &Path) -> bool {
@@ -88,8 +94,10 @@ impl Volume for ModelFs {
         Ok(self.root)
     }
 
-    fn lstat(&self, rel: &Path) -> Result<Meta, Fail> {
-        self.resolve(rel).map(|(_, m)| m).ok_or(Fail::Absent)
+    fn lstat(&self, rel: &Path) -> Result<(Meta, u64), Fail> {
+        self.resolve(rel)
+            .map(|(_, m)| (m, self.nlink(m.ino)))
+            .ok_or(Fail::Absent)
     }
 
     fn names(&self, dir: &Path) -> Result<Vec<OsString>, Fail> {
@@ -119,7 +127,7 @@ impl FsView for ModelFs {
         Spelled::new(self).observe(rel)
     }
 
-    fn list(&self, dir: &Path) -> Result<Vec<(PathBuf, Meta)>, Fail> {
+    fn list(&self, dir: &Path) -> Result<Vec<(PathBuf, Meta, u64)>, Fail> {
         Spelled::new(self).list(dir)
     }
 
