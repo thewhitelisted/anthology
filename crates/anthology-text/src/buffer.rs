@@ -3,7 +3,10 @@ use std::ops::{Deref, Range};
 
 use ropey::Rope;
 
-use crate::error::{InvalidUtf8, PositionError, RangeError, ReplaceRangesError, TransactionError};
+use crate::error::{
+    InvalidUtf8, PositionError, RangeError, ReplaceRangesError, SessionError, TransactionError,
+};
+use crate::grapheme;
 
 const BOM: &[u8] = b"\xEF\xBB\xBF";
 const BOM_CHAR: char = '\u{feff}';
@@ -56,6 +59,33 @@ impl Edit {
 pub struct AppliedEdit {
     pub replaced: Range<usize>,
     pub inserted: Range<usize>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bias {
+    Before,
+    After,
+}
+
+impl AppliedEdit {
+    pub fn map(&self, offset: usize, bias: Bias) -> usize {
+        if offset < self.replaced.start {
+            offset
+        } else if offset > self.replaced.end {
+            offset - self.replaced.end + self.inserted.end
+        } else {
+            match bias {
+                Bias::Before => self.inserted.start,
+                Bias::After => self.inserted.end,
+            }
+        }
+    }
+}
+
+pub fn map_offset(applied: &[AppliedEdit], offset: usize, bias: Bias) -> usize {
+    applied
+        .iter()
+        .fold(offset, |offset, edit| edit.map(offset, bias))
 }
 
 #[derive(Debug)]
@@ -115,6 +145,27 @@ struct UndoUnit {
 }
 
 #[derive(Debug, Clone)]
+struct Session {
+    before: Content,
+    edits: Vec<RecordedEdit>,
+    revision: Option<u64>,
+}
+
+impl Session {
+    fn opened_on(content: &Content) -> Self {
+        Session {
+            before: content.clone(),
+            edits: Vec::new(),
+            revision: None,
+        }
+    }
+}
+
+fn bytes_differ(a: &Content, b: &Content) -> bool {
+    a.format.bom != b.format.bom || a.rope.len_bytes() != b.rope.len_bytes() || a.rope != b.rope
+}
+
+#[derive(Debug, Clone)]
 pub struct Content {
     rope: Rope,
     format: Format,
@@ -127,6 +178,7 @@ pub struct TextBuffer {
     redo: Vec<UndoUnit>,
     next_revision: u64,
     saved_revision: u64,
+    session: Option<Session>,
 }
 
 const LOADED_REVISION: u64 = 0;
@@ -310,6 +362,71 @@ impl Content {
         Ok(offset)
     }
 
+    fn check_char_boundary(&self, offset: usize) -> Result<(), PositionError> {
+        let len = self.rope.len_bytes();
+        if offset > len {
+            return Err(PositionError::OffsetOutOfBounds { offset, len });
+        }
+        if !self.is_char_boundary(offset) {
+            return Err(PositionError::NotCharBoundary { offset });
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_grapheme_boundary(&self, offset: usize) -> Result<(), PositionError> {
+        self.check_char_boundary(offset)?;
+        if !grapheme::is_boundary(&self.rope, offset) {
+            return Err(PositionError::NotGraphemeBoundary { offset });
+        }
+        Ok(())
+    }
+
+    pub fn is_grapheme_boundary(&self, offset: usize) -> bool {
+        self.check_grapheme_boundary(offset).is_ok()
+    }
+
+    pub fn next_grapheme_boundary(&self, offset: usize) -> Result<Option<usize>, PositionError> {
+        self.check_char_boundary(offset)?;
+        Ok(grapheme::next_boundary(&self.rope, offset))
+    }
+
+    pub fn prev_grapheme_boundary(&self, offset: usize) -> Result<Option<usize>, PositionError> {
+        self.check_char_boundary(offset)?;
+        Ok(grapheme::prev_boundary(&self.rope, offset))
+    }
+
+    pub(crate) fn line_of(&self, offset: usize) -> usize {
+        self.rope.byte_to_line(offset)
+    }
+
+    pub fn grapheme_column(&self, offset: usize) -> Result<usize, PositionError> {
+        self.check_grapheme_boundary(offset)?;
+        let mut at = self.rope.line_to_byte(self.line_of(offset));
+        let mut column = 0;
+        while at < offset {
+            at = grapheme::next_boundary(&self.rope, at)
+                .expect("a position before another position is not the end of the text");
+            column += 1;
+        }
+        Ok(column)
+    }
+
+    pub fn offset_at_grapheme_column(
+        &self,
+        line: usize,
+        column: usize,
+    ) -> Result<usize, PositionError> {
+        let content = self.line_content_range(line)?;
+        let mut at = content.start;
+        for _ in 0..column {
+            match grapheme::next_boundary(&self.rope, at) {
+                Some(next) if next <= content.end => at = next,
+                _ => break,
+            }
+        }
+        Ok(at)
+    }
+
     fn replace_recorded(&mut self, range: Range<usize>, text: &str) -> AppliedEdit {
         debug_assert_eq!(check_range(&self.rope, &range), Ok(()));
         replace_checked_range(&mut self.rope, range, text).applied()
@@ -350,15 +467,23 @@ impl TextBuffer {
                 redo: Vec::new(),
                 next_revision: LOADED_REVISION + 1,
                 saved_revision: LOADED_REVISION,
+                session: None,
             }),
             Err(error) => Loaded::ReadOnly(ReadOnlyText { bytes, error }),
         }
     }
 
-    pub fn revision(&self) -> u64 {
+    fn committed_revision(&self) -> u64 {
         self.undo
             .last()
             .map_or(LOADED_REVISION, |unit| unit.revision)
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.session
+            .as_ref()
+            .and_then(|session| session.revision)
+            .unwrap_or_else(|| self.committed_revision())
     }
 
     pub fn mark_saved(&mut self) {
@@ -369,12 +494,97 @@ impl TextBuffer {
         self.revision() != self.saved_revision
     }
 
+    fn session_changes_bytes(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| session.revision.is_some())
+    }
+
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+        !self.undo.is_empty() || self.session_changes_bytes()
     }
 
     pub fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
+        !self.redo.is_empty() && !self.session_changes_bytes()
+    }
+
+    pub fn is_session_open(&self) -> bool {
+        self.session.is_some()
+    }
+
+    pub fn open_session(&mut self) -> Result<(), SessionError> {
+        if self.session.is_some() {
+            return Err(SessionError::AlreadyOpen);
+        }
+        self.session = Some(Session::opened_on(&self.content));
+        Ok(())
+    }
+
+    pub fn close_session(&mut self) -> Result<(), SessionError> {
+        let session = self.session.take().ok_or(SessionError::NotOpen)?;
+        self.commit_session(session);
+        Ok(())
+    }
+
+    fn commit_session(&mut self, session: Session) {
+        if let Some(revision) = session.revision {
+            self.push_unit(UndoUnit {
+                revision,
+                edits: session.edits,
+                format_before: session.before.format,
+                format_after: self.content.format,
+            });
+        }
+    }
+
+    fn interrupting_session<R>(&mut self, operation: impl FnOnce(&mut Self) -> R) -> R {
+        let Some(session) = self.session.take() else {
+            return operation(self);
+        };
+        self.commit_session(session);
+        let result = operation(self);
+        self.session = Some(Session::opened_on(&self.content));
+        result
+    }
+
+    fn push_unit(&mut self, unit: UndoUnit) {
+        self.undo.push(unit);
+        self.redo.clear();
+    }
+
+    fn fresh_revision(&mut self) -> u64 {
+        let revision = self.next_revision;
+        self.next_revision += 1;
+        revision
+    }
+
+    fn record_group(&mut self, before: &Content, edits: Vec<RecordedEdit>) {
+        if !bytes_differ(before, &self.content) {
+            self.content.format = before.format;
+            return;
+        }
+        match self.session.take() {
+            None => {
+                let revision = self.fresh_revision();
+                self.push_unit(UndoUnit {
+                    revision,
+                    edits,
+                    format_before: before.format,
+                    format_after: self.content.format,
+                });
+            }
+            Some(mut session) => {
+                if bytes_differ(&session.before, &self.content) {
+                    session.edits.extend(edits);
+                    session.revision = Some(self.fresh_revision());
+                } else {
+                    session.edits.clear();
+                    session.revision = None;
+                    self.content.format = session.before.format;
+                }
+                self.session = Some(session);
+            }
+        }
     }
 
     pub fn group<R>(&mut self, build: impl FnOnce(&mut Group<'_>) -> R) -> R {
@@ -403,10 +613,19 @@ impl TextBuffer {
     }
 
     pub fn reload(&mut self, file_bytes: &[u8]) -> Result<Vec<AppliedEdit>, InvalidUtf8> {
-        self.group(|group| group.reload(file_bytes))
+        decode(file_bytes)?;
+        self.interrupting_session(|buffer| buffer.group(|group| group.reload(file_bytes)))
     }
 
     pub fn undo(&mut self) -> Option<Vec<AppliedEdit>> {
+        self.interrupting_session(Self::undo_committed)
+    }
+
+    pub fn redo(&mut self) -> Option<Vec<AppliedEdit>> {
+        self.interrupting_session(Self::redo_committed)
+    }
+
+    fn undo_committed(&mut self) -> Option<Vec<AppliedEdit>> {
         let unit = self.undo.pop()?;
         let applied = unit
             .edits
@@ -422,7 +641,7 @@ impl TextBuffer {
         Some(applied)
     }
 
-    pub fn redo(&mut self) -> Option<Vec<AppliedEdit>> {
+    fn redo_committed(&mut self) -> Option<Vec<AppliedEdit>> {
         let unit = self.redo.pop()?;
         let applied = unit
             .edits
@@ -520,22 +739,7 @@ impl Deref for Group<'_> {
 
 impl Drop for Group<'_> {
     fn drop(&mut self) {
-        let after = &self.buffer.content;
-        let bytes_changed = after.format.bom != self.before.format.bom
-            || after.rope.len_bytes() != self.before.rope.len_bytes()
-            || after.rope != self.before.rope;
-        if !bytes_changed {
-            self.buffer.content.format = self.before.format;
-            return;
-        }
-        let revision = self.buffer.next_revision;
-        self.buffer.next_revision += 1;
-        self.buffer.undo.push(UndoUnit {
-            revision,
-            edits: mem::take(&mut self.edits),
-            format_before: self.before.format,
-            format_after: self.buffer.content.format,
-        });
-        self.buffer.redo.clear();
+        self.buffer
+            .record_group(&self.before, mem::take(&mut self.edits));
     }
 }

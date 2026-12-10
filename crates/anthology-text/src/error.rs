@@ -38,6 +38,8 @@ pub enum PositionError {
     NotCharBoundary { offset: usize },
     #[error("offset {offset} is between the CR and LF of a line break")]
     InsideLineBreak { offset: usize },
+    #[error("offset {offset} is inside a grapheme cluster")]
+    NotGraphemeBoundary { offset: usize },
     #[error("line {line} does not exist (the text has {line_count} lines)")]
     LineOutOfBounds { line: usize, line_count: usize },
     #[error("column {column} is past the end of line {line} (at most {max})")]
@@ -58,4 +60,12 @@ pub enum ReplaceRangesError {
         start: usize,
         previous_end: usize,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum SessionError {
+    #[error("an undo session is already open")]
+    AlreadyOpen,
+    #[error("no undo session is open")]
+    NotOpen,
 }

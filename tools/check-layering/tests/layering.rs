@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use check_layering::{
-    UI_MEMBER, cargo_failure_message, forbidden_ropey_features, markdown_oracles_in, package_names,
-    resolved_features_of, ui_packages_in,
+    GRAPHEME_OWNER, GRAPHEME_SEGMENTER, SEPARATED, UI_MEMBER, cargo_failure_message,
+    forbidden_ropey_features, listed_in, markdown_oracles_in, package_names, resolved_features_of,
+    ui_packages_in,
 };
 
 fn run_cargo_offline(workspace: &Path, subcommand: &str, args: &[&str]) -> String {
@@ -94,6 +95,7 @@ fn detects_dev_optional_other_target_and_via_app_dependencies() {
             "anthology-layout depends on gpui",
             "anthology-text depends on gpui",
             "anthology-vault depends on gpui",
+            "anthology-vim depends on gpui",
         ]
     );
 }
@@ -174,4 +176,90 @@ fn ropey_without_default_features_passes() {
     let sets = ropey_feature_sets(&fixture("ropey-plain"));
     assert_eq!(sets, [["simd".to_owned()]]);
     assert!(forbidden_ropey_features(&sets).is_empty());
+}
+
+fn members(workspace: &Path) -> Vec<String> {
+    package_names(&cargo_tree(workspace, &["--workspace", "--depth", "0"]))
+}
+
+fn separation_violations(workspace: &Path) -> Vec<String> {
+    let members = members(workspace);
+    SEPARATED
+        .iter()
+        .filter(|(member, _)| members.iter().any(|m| m == member))
+        .filter(|(member, forbidden)| {
+            !listed_in(&cargo_tree(workspace, &["--package", member]), &[forbidden]).is_empty()
+        })
+        .map(|(member, forbidden)| format!("{member} depends on {forbidden}"))
+        .collect()
+}
+
+#[test]
+fn the_vim_engine_and_the_layout_do_not_depend_on_each_other() {
+    let members = members(&manifest_dir());
+    for (member, other) in SEPARATED {
+        assert!(
+            members.iter().any(|m| m == member) && members.iter().any(|m| m == other),
+            "{member} and {other} must both be workspace members, or this rule checks nothing: {members:?}"
+        );
+    }
+    let found = separation_violations(&manifest_dir());
+    assert!(
+        found.is_empty(),
+        "anthology-vim defines the LayoutQuery trait and anthology-layout lays out text; neither may \
+         depend on the other, in any kind of dependency. Bridge them with an adapter in {UI_MEMBER}.\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn detects_a_dev_dependency_and_a_transitive_dependency_between_the_vim_engine_and_the_layout() {
+    assert_eq!(
+        separation_violations(&fixture("layout-uses-vim")),
+        ["anthology-layout depends on anthology-vim"]
+    );
+    assert_eq!(
+        separation_violations(&fixture("vim-uses-layout")),
+        ["anthology-vim depends on anthology-layout"]
+    );
+}
+
+fn segmenter_users(workspace: &Path) -> Vec<String> {
+    members(workspace)
+        .into_iter()
+        .filter(|member| member != GRAPHEME_OWNER)
+        .filter(|member| {
+            let direct = cargo_tree(workspace, &["--package", member, "--depth", "1"]);
+            !listed_in(&direct, &[GRAPHEME_SEGMENTER]).is_empty()
+        })
+        .map(|member| format!("{member} depends on {GRAPHEME_SEGMENTER}"))
+        .collect()
+}
+
+#[test]
+fn only_anthology_text_uses_the_grapheme_segmenter() {
+    let owner = cargo_tree(
+        &manifest_dir(),
+        &["--package", GRAPHEME_OWNER, "--depth", "1"],
+    );
+    assert_eq!(
+        listed_in(&owner, &[GRAPHEME_SEGMENTER]),
+        [GRAPHEME_SEGMENTER],
+        "{GRAPHEME_OWNER} no longer depends on {GRAPHEME_SEGMENTER}, so this rule checks nothing: update it"
+    );
+    let found = segmenter_users(&manifest_dir());
+    assert!(
+        found.is_empty(),
+        "Grapheme boundaries come from {GRAPHEME_OWNER} (Content::is_grapheme_boundary and its \
+         neighbours), so that every crate agrees on them. Call those instead of {GRAPHEME_SEGMENTER}.\n{}",
+        found.join("\n")
+    );
+}
+
+#[test]
+fn detects_a_direct_user_of_the_segmenter_but_not_a_transitive_one() {
+    assert_eq!(
+        segmenter_users(&fixture("segmenter")),
+        ["anthology-parse depends on unicode-segmentation"]
+    );
 }
