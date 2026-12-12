@@ -185,7 +185,6 @@ jobs:
           --skip links_in_a_ten_thousand_note_vault_are_fast
           --skip time_grows_with_the_size_of_unlikely_input
           --skip agenda_index_timing_on_full_vault
-          --skip fails_until_the_watcher_change_
 
       - name: Save the failing seeds
         if: >-
@@ -199,3 +198,43 @@ jobs:
             crates/**/*.proptest-regressions
             tools/**/*.proptest-regressions
           if-no-files-found: warn
+
+  watch-runs:
+    name: Watcher runs bounded check
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install elan
+        shell: bash
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Lean toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan/toolchains
+          key: ${{ runner.os }}-elan-${{ hashFiles('lean/lean-toolchain') }}
+
+      - name: Install Lean toolchain
+        shell: bash
+        run: elan toolchain install "$(tr -d '[:space:]' < lean/lean-toolchain)"
+
+      - name: Cache Lake build
+        uses: actions/cache@v4
+        with:
+          path: lean/.lake/build
+          key: ${{ runner.os }}-lake-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
+          restore-keys: |
+            ${{ runner.os }}-lake-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
+            ${{ runner.os }}-lake-
+
+      - name: Build the watcher runs checker
+        working-directory: lean
+        run: lake build anthology-watch-runs
+
+      - name: Run the bounded check of watcher runs at depth 3
+        run: lean/.lake/build/bin/anthology-watch-runs
