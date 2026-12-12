@@ -1,7 +1,7 @@
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -21,9 +21,39 @@ fn fake_rustc(dir: &Path) -> std::path::PathBuf {
 }
 
 fn long_run(dir: &Path, script: &str, env: &[(&str, &str)], args: &[&str]) -> Output {
-    long_run_command(dir, script, env, args)
+    let mut long_run = long_run_command(dir, script, env, args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("long-run starts");
+    let pid = long_run.id().to_string();
+    while long_run.try_wait().expect("try_wait").is_none() {
+        if cpu_seconds(&pid) >= 2.0 {
+            long_run.kill().expect("kill long-run");
+            long_run.wait().expect("wait for long-run");
+            panic!("long-run used 2 s of CPU time without ending, so it never will");
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    long_run.wait_with_output().expect("long-run's output")
+}
+
+fn cpu_seconds(pid: &str) -> f64 {
+    let ps = Command::new("ps")
+        .args(["-o", "time=", "-p", pid])
         .output()
-        .expect("long-run starts")
+        .expect("ps runs");
+    let time = String::from_utf8_lossy(&ps.stdout);
+    time.trim()
+        .split(':')
+        .filter(|part| !part.is_empty())
+        .fold(0.0, |seconds, part| {
+            seconds * 60.0
+                + part
+                    .parse::<f64>()
+                    .unwrap_or_else(|error| panic!("ps time {time:?}: {error}"))
+        })
 }
 
 fn long_run_command(dir: &Path, script: &str, env: &[(&str, &str)], args: &[&str]) -> Command {
@@ -194,26 +224,20 @@ fn alive(pid: &str) -> bool {
 fn cargo_is_stopped_when_its_output_cannot_be_kept() {
     let dir = tempfile::tempdir().expect("temp dir");
     fs::create_dir_all(dir.path().join("long-run/stop/output.log")).expect("a folder in the way");
-    let script = "echo $$ > pid.tmp && mv pid.tmp pid\nexec sleep 30";
+    let script = "echo $$ > pids.tmp && mv pids.tmp pids\nexec sleep 10";
     let env = [("ANTHOLOGY_SEED", "1")];
     let output = long_run(dir.path(), script, &env, &["stop", "--", "test"]);
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("output.log"), "{stderr}");
-    assert!(stderr.contains("cargo was stopped"), "{stderr}");
-    let pid_file = dir.path().join("pid");
+    let pid_file = dir.path().join("pids");
     let started = Instant::now();
     while !pid_file.exists() && started.elapsed() < Duration::from_secs(3) {
         thread::sleep(Duration::from_millis(20));
     }
-    if pid_file.exists() {
-        let pid = read(&pid_file);
-        let pid = pid.trim();
-        while alive(pid) && started.elapsed() < Duration::from_secs(10) {
-            thread::sleep(Duration::from_millis(20));
-        }
-        assert!(!alive(pid), "cargo {pid} still runs after long-run gave up");
-    }
+    let running = left_running(dir.path());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("output.log"), "{stderr}");
+    assert!(stderr.contains("cargo was stopped"), "{stderr}");
+    assert_eq!(running, [""; 0], "still running after long-run gave up");
 }
 
 const CARGO_WITH_A_CHILD: &str = "sleep 30 &\n\
@@ -221,17 +245,19 @@ const CARGO_WITH_A_CHILD: &str = "sleep 30 &\n\
     echo 'Running tests/slow'\n\
     while :; do echo tick; sleep 0.1; done";
 
-fn read_until_running(output: impl std::io::Read) {
-    let mut lines = BufReader::new(output).lines();
-    loop {
-        let line = lines
-            .next()
-            .expect("long-run shows cargo's output")
-            .expect("a line");
+const LONG_RUN_EXITED: &str = "the test saw long-run exit";
+
+fn read_until_running(output: impl Read) -> bool {
+    for line in BufReader::new(output).lines() {
+        let line = line.expect("a line");
         if line.contains("Running tests/slow") {
-            return;
+            return true;
+        }
+        if line == LONG_RUN_EXITED {
+            return false;
         }
     }
+    false
 }
 
 fn finished_in_time(mut long_run: Child) -> Output {
@@ -247,10 +273,11 @@ fn finished_in_time(mut long_run: Child) -> Output {
 }
 
 fn left_running(dir: &Path) -> Vec<String> {
-    let pids: Vec<String> = read(&dir.join("pids"))
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect();
+    let pids: Vec<String> = match fs::read_to_string(dir.join("pids")) {
+        Ok(pids) => pids.split_whitespace().map(str::to_owned).collect(),
+        Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+        Err(error) => panic!("pids: {error}"),
+    };
     let started = Instant::now();
     while pids.iter().any(|pid| alive(pid)) && started.elapsed() < Duration::from_secs(5) {
         thread::sleep(Duration::from_millis(20));
@@ -265,10 +292,8 @@ fn left_running(dir: &Path) -> Vec<String> {
     running
 }
 
-#[test]
-fn cargo_and_its_children_are_stopped_when_the_log_breaks() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let log = dir.path().join("long-run/fifo/output.log");
+fn fifo_in_place_of_the_log(dir: &Path, name: &str) -> PathBuf {
+    let log = dir.join("long-run").join(name).join("output.log");
     fs::create_dir_all(log.parent().expect("a folder")).expect("folder");
     assert!(
         Command::new("mkfifo")
@@ -277,7 +302,23 @@ fn cargo_and_its_children_are_stopped_when_the_log_breaks() {
             .expect("mkfifo runs")
             .success()
     );
-    let reader = thread::spawn(move || read_until_running(fs::File::open(&log).expect("fifo")));
+    log
+}
+
+fn open_without_waiting(fifo: &Path) -> fs::File {
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(fifo)
+        .expect("the fifo")
+}
+
+#[test]
+fn cargo_and_its_children_are_stopped_when_the_log_breaks() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let log = fifo_in_place_of_the_log(dir.path(), "fifo");
+    let fifo = open_without_waiting(&log);
+    let reader = thread::spawn(move || read_until_running(fifo));
     let long_run = long_run_command(
         dir.path(),
         CARGO_WITH_A_CHILD,
@@ -288,10 +329,17 @@ fn cargo_and_its_children_are_stopped_when_the_log_breaks() {
     .stderr(Stdio::piped())
     .spawn()
     .expect("long-run starts");
-    reader.join().expect("the reader saw cargo start");
     let output = finished_in_time(long_run);
+    open_without_waiting(&log)
+        .write_all(format!("{LONG_RUN_EXITED}\n").as_bytes())
+        .expect("write to the fifo");
+    let saw_running = reader.join().expect("the reader");
     let running = left_running(dir.path());
     let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        saw_running,
+        "long-run exited without writing cargo's output to output.log: {stderr}"
+    );
     assert!(!output.status.success(), "{stderr}");
     assert!(stderr.contains("output.log"), "{stderr}");
     assert!(stderr.contains("cargo was stopped"), "{stderr}");
@@ -311,12 +359,73 @@ fn cargo_and_its_children_are_stopped_when_long_runs_own_output_breaks() {
     .stderr(Stdio::piped())
     .spawn()
     .expect("long-run starts");
-    read_until_running(long_run.stdout.take().expect("stdout"));
+    let saw_running = read_until_running(long_run.stdout.take().expect("stdout"));
     let output = finished_in_time(long_run);
     let running = left_running(dir.path());
     let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        saw_running,
+        "long-run's output ended before cargo's tests started: {stderr}"
+    );
     assert!(!output.status.success(), "{stderr}");
     assert!(stderr.contains("long-run's own output"), "{stderr}");
     assert!(stderr.contains("cargo was stopped"), "{stderr}");
     assert_eq!(running, [""; 0], "still running after long-run gave up");
+}
+
+fn process_state(pid: &str) -> String {
+    let ps = Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
+        .output()
+        .expect("ps runs");
+    String::from_utf8_lossy(&ps.stdout).trim().to_owned()
+}
+
+#[test]
+fn cargo_that_has_already_ended_is_reaped_when_long_runs_output_breaks() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let log = fifo_in_place_of_the_log(dir.path(), "ended");
+    let script = "echo $$ > pids.tmp && mv pids.tmp pids\necho 'last line'\nexit 3";
+    let mut long_run = long_run_command(
+        dir.path(),
+        script,
+        &[("ANTHOLOGY_SEED", "1")],
+        &["ended", "--", "test"],
+    )
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .expect("long-run starts");
+    let shown = BufReader::new(long_run.stdout.take().expect("stdout"));
+    let seed_shown = shown.lines().any(|line| line.expect("a line") == "seed 1");
+    let pid_file = dir.path().join("pids");
+    while seed_shown && !pid_file.exists() && long_run.try_wait().expect("try_wait").is_none() {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let mut state = String::new();
+    if pid_file.exists() {
+        let pid = read(&pid_file);
+        state = process_state(pid.trim());
+        while !state.is_empty() && !state.starts_with('Z') {
+            thread::sleep(Duration::from_millis(20));
+            state = process_state(pid.trim());
+        }
+    }
+    let fifo = open_without_waiting(&log);
+    let output = finished_in_time(long_run);
+    drop(fifo);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        state.starts_with('Z'),
+        "cargo was not left ended and unreaped while long-run waited for output.log \
+         (state {state:?}): {stderr}"
+    );
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("long-run's own output"), "{stderr}");
+    let stopped = if cfg!(target_os = "macos") {
+        "cargo had already ended (exit status: 3)"
+    } else {
+        "cargo was stopped (exit status: 3)"
+    };
+    assert!(stderr.ends_with(&format!("; {stopped}\n")), "{stderr}");
 }
