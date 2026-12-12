@@ -353,6 +353,34 @@ fn an_unclosed_fence_and_display_math_run_to_the_end() {
 }
 
 #[test]
+fn section_jumps_visit_headings_of_any_level_and_skip_quoted_headings() {
+    let text = "# Title\nintro\n## Sub\n> ### Quoted\n### Deep\nbody\n";
+    let doc = parse(text);
+    let at = |needle: &str| text.find(needle).expect("needle in text");
+    assert_eq!(
+        doc.next_object(ObjectKind::Section, at("# Title"))
+            .map(|s| s.outer.start),
+        Some(at("## Sub"))
+    );
+    assert_eq!(
+        doc.next_object(ObjectKind::Section, at("## Sub"))
+            .map(|s| s.outer.start),
+        Some(at("### Deep"))
+    );
+    assert_eq!(doc.next_object(ObjectKind::Section, at("### Deep")), None);
+    assert_eq!(
+        doc.prev_object(ObjectKind::Section, at("### Deep"))
+            .map(|s| s.outer.start),
+        Some(at("## Sub"))
+    );
+    assert_eq!(
+        doc.prev_object(ObjectKind::Section, at("## Sub"))
+            .map(|s| s.outer.start),
+        Some(at("# Title"))
+    );
+}
+
+#[test]
 fn input_space_corpus_matches_the_reference_at_every_offset() {
     for (class, text) in INPUT_SPACE {
         check_queries(text, &parse(text)).unwrap_or_else(|error| panic!("{class}: {error}"));
