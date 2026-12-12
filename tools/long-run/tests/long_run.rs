@@ -21,9 +21,39 @@ fn fake_rustc(dir: &Path) -> std::path::PathBuf {
 }
 
 fn long_run(dir: &Path, script: &str, env: &[(&str, &str)], args: &[&str]) -> Output {
-    long_run_command(dir, script, env, args)
+    let mut long_run = long_run_command(dir, script, env, args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("long-run starts");
+    let pid = long_run.id().to_string();
+    while long_run.try_wait().expect("try_wait").is_none() {
+        if cpu_seconds(&pid) >= 2.0 {
+            long_run.kill().expect("kill long-run");
+            long_run.wait().expect("wait for long-run");
+            panic!("long-run used 2 s of CPU time without ending, so it never will");
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    long_run.wait_with_output().expect("long-run's output")
+}
+
+fn cpu_seconds(pid: &str) -> f64 {
+    let ps = Command::new("ps")
+        .args(["-o", "time=", "-p", pid])
         .output()
-        .expect("long-run starts")
+        .expect("ps runs");
+    let time = String::from_utf8_lossy(&ps.stdout);
+    time.trim()
+        .split(':')
+        .filter(|part| !part.is_empty())
+        .fold(0.0, |seconds, part| {
+            seconds * 60.0
+                + part
+                    .parse::<f64>()
+                    .unwrap_or_else(|error| panic!("ps time {time:?}: {error}"))
+        })
 }
 
 fn long_run_command(dir: &Path, script: &str, env: &[(&str, &str)], args: &[&str]) -> Command {
@@ -194,7 +224,7 @@ fn alive(pid: &str) -> bool {
 fn cargo_is_stopped_when_its_output_cannot_be_kept() {
     let dir = tempfile::tempdir().expect("temp dir");
     fs::create_dir_all(dir.path().join("long-run/stop/output.log")).expect("a folder in the way");
-    let script = "echo $$ > pids.tmp && mv pids.tmp pids\nexec sleep 30";
+    let script = "echo $$ > pids.tmp && mv pids.tmp pids\nexec sleep 10";
     let env = [("ANTHOLOGY_SEED", "1")];
     let output = long_run(dir.path(), script, &env, &["stop", "--", "test"]);
     let pid_file = dir.path().join("pids");
