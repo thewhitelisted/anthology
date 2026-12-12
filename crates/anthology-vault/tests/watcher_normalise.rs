@@ -822,8 +822,17 @@ mod cases {
         assert!(batch.is_empty(), "{batch:?}");
         let batch = run(&mut shadow, &touched(&["", ".git/index"]), &disk);
         assert_eq!(events(&batch), ["created x dir"]);
-        assert_eq!(batch.rescanned, [PathBuf::new()]);
+        assert!(batch.rescanned.is_empty(), "{batch:?}");
         let batch = run(&mut shadow, &touched(&[""]), &disk);
+        assert!(batch.is_empty(), "{batch:?}");
+        let batch = run(
+            &mut shadow,
+            &Touched {
+                paths: BTreeSet::new(),
+                rescan: [PathBuf::new()].into(),
+            },
+            &disk,
+        );
         assert!(batch.events.is_empty(), "{batch:?}");
         assert_eq!(batch.rescanned, [PathBuf::new()]);
     }

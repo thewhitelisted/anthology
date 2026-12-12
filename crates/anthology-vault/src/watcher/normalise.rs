@@ -451,7 +451,8 @@ pub fn settle<F: FsView>(shadow: &mut Shadow, touched: &Touched, fs: &F) -> Watc
     if widened.paths.contains(Path::new("")) {
         widened.rescan.insert(PathBuf::new());
     }
-    let done = pass(shadow, &widened, fs);
+    let mut done = pass(shadow, &widened, fs);
+    done.batch.rescanned = touched.rescan.iter().cloned().collect();
     for (ino, count) in done.names {
         let known = names.entry(ino).or_insert(count);
         *known = (*known).max(count);

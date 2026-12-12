@@ -1421,8 +1421,8 @@ fn a_batch_under_an_unreadable_root_keeps_the_shadow_and_is_settled_once_the_roo
     {
         let _worker_waits = watcher.own_writes().expect("lock");
         fs::write(root.join("a.md"), "one, edited").expect("edit a");
-        std::thread::sleep(Duration::from_secs(1));
         fs::set_permissions(&root, fs::Permissions::from_mode(0o000)).expect("seal root");
+        std::thread::sleep(Duration::from_secs(1));
     }
     let sealed = rx.recv_timeout(DEADLINE);
     let quiet = rx.recv_timeout(Duration::from_secs(2));

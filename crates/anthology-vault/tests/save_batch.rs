@@ -384,6 +384,7 @@ fn each_disk_call_failing_in_turn_leaves_the_old_or_the_new_text_and_no_temporar
                         let harmless = match call {
                             Call::CopyMetadata | Call::SetModified | Call::FileSystem => true,
                             Call::CreateNew(_) => errno == libc::EEXIST,
+                            Call::Stat => number > 0 && calls[number - 1] == Call::FullFlush,
                             _ => false,
                         };
                         let batch_flush = *call == Call::FullFlush
@@ -939,7 +940,7 @@ const KNOWN_GAPS: [KnownGap; 5] = [
         Kind::Linked,
         Fault::Nothing,
         &["Empty 1", "Write 1"],
-        &["Empty 1", "Write 1", "FullFlush 1", "the end"],
+        &["Empty 1", "Write 1", "FullFlush 1", "Stat 2", "the end"],
     ),
     (
         Kind::Linked,
@@ -972,7 +973,7 @@ const KNOWN_GAPS_OF_AN_EMPTY_NOTE: [KnownGap; 5] = [
         Kind::Linked,
         Fault::Nothing,
         &[UP_TO_THE_CHECK, "Empty 1", "Write 1"],
-        &["Empty 1", "Write 1", "FullFlush 1", "the end"],
+        &["Empty 1", "Write 1", "FullFlush 1", "Stat 2", "the end"],
     ),
     (
         Kind::Linked,
