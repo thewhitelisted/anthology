@@ -1,9 +1,6 @@
 use anthology_text::{AppliedEdit, Bias, Edit, Loaded, TextBuffer, map_offset};
 use proptest::prelude::*;
 
-#[path = "../../../tests/support/fixed_seed.rs"]
-mod fixed_seed;
-
 const PIECES: &[&str] = &["a", "b", "é", "\u{65e5}", "\r\n", "\n", "e\u{301}"];
 
 fn holding(text: &str) -> TextBuffer {
@@ -98,7 +95,7 @@ fn run(buffer: &mut TextBuffer, change: &Change) -> Option<Vec<AppliedEdit>> {
 }
 
 proptest! {
-    #![proptest_config(fixed_seed::cases(512))]
+    #![proptest_config(test_knobs::cases(512))]
 
     #[test]
     fn every_character_no_edit_touched_is_found_where_the_mapping_puts_it(

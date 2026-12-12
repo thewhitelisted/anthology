@@ -11,6 +11,7 @@ anthology-text = { path = "../anthology-text" }
 thiserror = "2"
 
 [dev-dependencies]
+test-knobs = { path = "../../tools/test-knobs" }
 proptest = "1"
 
 [lints]

@@ -117,7 +117,7 @@ fn any_key() -> impl Strategy<Value = Key> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 4096, failure_persistence: None, ..ProptestConfig::default() })]
+    #![proptest_config(test_knobs::cases(4096))]
 
     #[test]
     fn different_keys_are_written_differently(a in any_key(), b in any_key()) {
