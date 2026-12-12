@@ -1,0 +1,653 @@
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use anthology_parse::{BlockKind, BlockNode, Document, Inline, TaskState};
+use anthology_text::Content;
+
+use crate::reveal::{RevealState, line_of_offset, snap_to_grapheme_back, snap_to_grapheme_forward};
+use crate::shaper::{InlineBoxKind, RunStyle};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BoxKind {
+    InlineMath {
+        tex: String,
+    },
+    DisplayMath {
+        tex: String,
+    },
+    Frontmatter {
+        tags: Vec<String>,
+        aliases: Vec<String>,
+    },
+    Checkbox {
+        state: TaskState,
+    },
+    TaskPill {
+        text: String,
+    },
+}
+
+impl BoxKind {
+    pub fn as_shaper_kind(&self) -> InlineBoxKind<'_> {
+        match self {
+            Self::InlineMath { tex } => InlineBoxKind::InlineMath { tex },
+            Self::DisplayMath { tex } => InlineBoxKind::DisplayMath { tex },
+            Self::Frontmatter { tags, aliases } => InlineBoxKind::Frontmatter {
+                tags: tags.len(),
+                aliases: aliases.len(),
+            },
+            Self::Checkbox { state } => InlineBoxKind::Checkbox { state: *state },
+            Self::TaskPill { text } => InlineBoxKind::TaskPill { text },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunKind {
+    Text(RunStyle),
+    Hidden,
+    InlineBox(BoxKind),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct InlineRun {
+    pub range: Range<usize>,
+    pub kind: RunKind,
+    pub x: f32,
+    pub width: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LogicalRun {
+    pub range: Range<usize>,
+    pub kind: RunKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CollapsedBlock {
+    pub range: Range<usize>,
+    pub box_kind: BoxKind,
+}
+
+pub(crate) struct DocumentDecorations {
+    pub collapsed: BTreeMap<usize, CollapsedBlock>,
+    line_styles: BTreeMap<usize, RunStyle>,
+    line_decorations: BTreeMap<usize, Vec<LogicalRun>>,
+}
+
+impl DocumentDecorations {
+    pub(crate) fn build(text: &Content, document: &Document, reveal: &RevealState) -> Self {
+        let mut collapsed = BTreeMap::new();
+        let mut line_styles = BTreeMap::new();
+        let mut line_decorations: BTreeMap<usize, Vec<LogicalRun>> = BTreeMap::new();
+        let len = text.len_bytes();
+
+        for block in document.blocks() {
+            for (idx, node) in block.nodes().iter().enumerate() {
+                if node.span.start >= node.span.end || node.span.end > len {
+                    continue;
+                }
+                let Some((first_line, last_line)) =
+                    span_lines(text, node.span.start, node.span.end)
+                else {
+                    continue;
+                };
+
+                match &node.kind {
+                    BlockKind::Frontmatter(fm) if !reveal.is_block_revealed(node.span) => {
+                        let start = text
+                            .line_range(first_line)
+                            .map_or(node.span.start, |r| r.start);
+                        let end = snap_to_grapheme_forward(text, node.span.end);
+                        if start < end {
+                            collapsed.insert(
+                                first_line,
+                                CollapsedBlock {
+                                    range: start..end,
+                                    box_kind: BoxKind::Frontmatter {
+                                        tags: fm.tags.clone(),
+                                        aliases: fm.aliases.clone(),
+                                    },
+                                },
+                            );
+                        }
+                        continue;
+                    }
+                    BlockKind::DisplayMath { content, .. }
+                        if !reveal.is_block_revealed(node.span) =>
+                    {
+                        let start = text
+                            .line_range(first_line)
+                            .map_or(node.span.start, |r| r.start);
+                        let end = snap_to_grapheme_forward(text, node.span.end);
+                        if start < end {
+                            let tex = text
+                                .slice(content.span.start..content.span.end)
+                                .unwrap_or_default();
+                            collapsed.insert(
+                                first_line,
+                                CollapsedBlock {
+                                    range: start..end,
+                                    box_kind: BoxKind::DisplayMath { tex },
+                                },
+                            );
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+
+                if let Some(style) = base_style_for_node(node) {
+                    for line in first_line..=last_line {
+                        line_styles.insert(line, style);
+                    }
+                }
+
+                collect_block_decorations(
+                    text,
+                    node,
+                    first_line,
+                    last_line,
+                    reveal,
+                    &mut line_decorations,
+                );
+
+                let in_task_item = matches!(&node.kind, BlockKind::ListItem(item) if item.task.is_some())
+                    || block.ancestors(idx).any(|anc| {
+                        block.node(anc).is_some_and(
+                            |n| matches!(&n.kind, BlockKind::ListItem(item) if item.task.is_some()),
+                        )
+                    });
+
+                for inline in &node.inlines {
+                    collect_inline_decorations(
+                        text,
+                        inline,
+                        in_task_item,
+                        reveal,
+                        &mut line_decorations,
+                    );
+                }
+            }
+        }
+
+        Self {
+            collapsed,
+            line_styles,
+            line_decorations,
+        }
+    }
+
+    pub(crate) fn base_style(&self, line: usize) -> RunStyle {
+        self.line_styles
+            .get(&line)
+            .copied()
+            .unwrap_or(RunStyle::Body)
+    }
+
+    pub(crate) fn runs_for_line(
+        &self,
+        text: &Content,
+        line: usize,
+        content_range: Range<usize>,
+    ) -> Vec<LogicalRun> {
+        let base = self.base_style(line);
+        if content_range.is_empty() {
+            return Vec::new();
+        }
+        let Some(raw) = self.line_decorations.get(&line) else {
+            return vec![LogicalRun {
+                range: content_range,
+                kind: RunKind::Text(base),
+            }];
+        };
+
+        let mut clamped: Vec<LogicalRun> = raw
+            .iter()
+            .filter_map(|run| {
+                let s = snap_to_grapheme_back(text, run.range.start.max(content_range.start))
+                    .max(content_range.start);
+                let e = snap_to_grapheme_forward(text, run.range.end.min(content_range.end))
+                    .min(content_range.end);
+                (s < e).then(|| LogicalRun {
+                    range: s..e,
+                    kind: run.kind.clone(),
+                })
+            })
+            .collect();
+
+        clamped.sort_by_key(|r| (r.range.start, r.range.end));
+
+        let mut runs = Vec::new();
+        let mut cursor = content_range.start;
+
+        for dec in clamped {
+            if dec.range.start < cursor {
+                continue;
+            }
+            if dec.range.start > cursor {
+                runs.push(LogicalRun {
+                    range: cursor..dec.range.start,
+                    kind: RunKind::Text(base),
+                });
+            }
+            cursor = dec.range.end;
+            runs.push(dec);
+        }
+
+        if cursor < content_range.end {
+            runs.push(LogicalRun {
+                range: cursor..content_range.end,
+                kind: RunKind::Text(base),
+            });
+        }
+
+        runs
+    }
+}
+
+fn base_style_for_node(node: &BlockNode) -> Option<RunStyle> {
+    match &node.kind {
+        BlockKind::Heading { level, .. } => Some(RunStyle::Heading(*level)),
+        BlockKind::FencedCode { .. } | BlockKind::IndentedCode { .. } => Some(RunStyle::Code),
+        BlockKind::Frontmatter(_) => Some(RunStyle::Frontmatter),
+        BlockKind::DisplayMath { .. } => Some(RunStyle::MathSource),
+        BlockKind::BlockQuote => Some(RunStyle::BlockQuote),
+        BlockKind::Paragraph
+        | BlockKind::List { .. }
+        | BlockKind::ListItem(_)
+        | BlockKind::ThematicBreak
+        | BlockKind::Html
+        | BlockKind::LinkDefinitions => None,
+    }
+}
+
+fn collect_block_decorations(
+    text: &Content,
+    node: &BlockNode,
+    first_line: usize,
+    last_line: usize,
+    reveal: &RevealState,
+    out: &mut BTreeMap<usize, Vec<LogicalRun>>,
+) {
+    match &node.kind {
+        BlockKind::Heading { content, .. } => {
+            for line in first_line..=last_line {
+                let Ok(lc) = text.line_content_range(line) else {
+                    continue;
+                };
+                let syntax_kind = if reveal.is_line_touched(line) {
+                    RunKind::Text(RunStyle::SyntaxRevealed)
+                } else {
+                    RunKind::Hidden
+                };
+                if let Some(hl) = content
+                    .lines
+                    .iter()
+                    .find(|l| l.start >= lc.start && l.end <= lc.end)
+                {
+                    if lc.start < hl.start {
+                        push_dec(out, line, lc.start..hl.start, syntax_kind.clone());
+                    }
+                    if hl.end < lc.end {
+                        push_dec(out, line, hl.end..lc.end, syntax_kind);
+                    }
+                } else if lc.start < lc.end {
+                    push_dec(out, line, lc, syntax_kind);
+                }
+            }
+        }
+        BlockKind::FencedCode { content, .. } => {
+            let fence_kind = if reveal.is_block_revealed(node.span) {
+                RunKind::Text(RunStyle::SyntaxRevealed)
+            } else {
+                RunKind::Hidden
+            };
+            if let Ok(open_lc) = text.line_content_range(first_line)
+                && open_lc.start < open_lc.end
+            {
+                push_dec(out, first_line, open_lc, fence_kind.clone());
+            }
+            let body_end_line = content
+                .lines
+                .last()
+                .and_then(|l| line_of_offset(text, l.start))
+                .unwrap_or(first_line);
+            if last_line > body_end_line
+                && let Ok(close_lc) = text.line_content_range(last_line)
+                && close_lc.start < close_lc.end
+            {
+                push_dec(out, last_line, close_lc, fence_kind);
+            }
+        }
+        BlockKind::ListItem(item) => {
+            let Some(line) = line_of_offset(text, item.marker.start) else {
+                return;
+            };
+            let touched = reveal.is_line_touched(line);
+            if let Some(task) = item.task {
+                if touched {
+                    if item.marker.start < item.marker.end {
+                        push_dec(
+                            out,
+                            line,
+                            item.marker.start..item.marker.end,
+                            RunKind::Text(RunStyle::SyntaxRevealed),
+                        );
+                    }
+                    if task.checkbox.start < task.checkbox.end {
+                        push_dec(
+                            out,
+                            line,
+                            task.checkbox.start..task.checkbox.end,
+                            RunKind::Text(RunStyle::SyntaxRevealed),
+                        );
+                    }
+                } else {
+                    if item.marker.start < task.checkbox.start {
+                        push_dec(
+                            out,
+                            line,
+                            item.marker.start..task.checkbox.start,
+                            RunKind::Hidden,
+                        );
+                    }
+                    if task.checkbox.start < task.checkbox.end {
+                        push_dec(
+                            out,
+                            line,
+                            task.checkbox.start..task.checkbox.end,
+                            RunKind::InlineBox(BoxKind::Checkbox { state: task.state }),
+                        );
+                    }
+                }
+            } else if touched && item.marker.start < item.marker.end {
+                push_dec(
+                    out,
+                    line,
+                    item.marker.start..item.marker.end,
+                    RunKind::Text(RunStyle::SyntaxRevealed),
+                );
+            }
+        }
+        BlockKind::BlockQuote => {
+            for line in first_line..=last_line {
+                let Ok(lc) = text.line_content_range(line) else {
+                    continue;
+                };
+                let Ok(slice) = text.slice(lc.clone()) else {
+                    continue;
+                };
+                let bytes = slice.as_bytes();
+                let mut i = 0;
+                while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+                    i += 1;
+                }
+                if bytes.get(i) == Some(&b'>') {
+                    i += 1;
+                    if bytes.get(i) == Some(&b' ') {
+                        i += 1;
+                    }
+                    let kind = if reveal.is_line_touched(line) {
+                        RunKind::Text(RunStyle::SyntaxRevealed)
+                    } else {
+                        RunKind::Hidden
+                    };
+                    push_dec(out, line, lc.start..lc.start + i, kind);
+                }
+            }
+        }
+        BlockKind::ThematicBreak => {
+            for line in first_line..=last_line {
+                if let Ok(lc) = text.line_content_range(line)
+                    && lc.start < lc.end
+                {
+                    let kind = if reveal.is_line_touched(line) {
+                        RunKind::Text(RunStyle::SyntaxRevealed)
+                    } else {
+                        RunKind::Hidden
+                    };
+                    push_dec(out, line, lc, kind);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_inline_decorations(
+    text: &Content,
+    inline: &Inline,
+    in_task_item: bool,
+    reveal: &RevealState,
+    out: &mut BTreeMap<usize, Vec<LogicalRun>>,
+) {
+    let span = inline.span();
+    if span.start >= span.end || span.end > text.len_bytes() {
+        return;
+    }
+    let Some((first_line, last_line)) = span_lines(text, span.start, span.end) else {
+        return;
+    };
+    let revealed = reveal.is_inline_revealed(span);
+
+    match inline {
+        Inline::Code { content, .. } => {
+            let delim = if revealed {
+                RunKind::Text(RunStyle::SyntaxRevealed)
+            } else {
+                RunKind::Hidden
+            };
+            push_span_across_lines(
+                text,
+                first_line,
+                last_line,
+                span.start..content.span.start,
+                &delim,
+                out,
+            );
+            push_span_across_lines(
+                text,
+                first_line,
+                last_line,
+                content.span.start..content.span.end,
+                &RunKind::Text(RunStyle::Code),
+                out,
+            );
+            push_span_across_lines(
+                text,
+                first_line,
+                last_line,
+                content.span.end..span.end,
+                &delim,
+                out,
+            );
+        }
+        Inline::Math { content, .. } => {
+            if revealed {
+                let delim = RunKind::Text(RunStyle::SyntaxRevealed);
+                push_span_across_lines(
+                    text,
+                    first_line,
+                    last_line,
+                    span.start..content.span.start,
+                    &delim,
+                    out,
+                );
+                push_span_across_lines(
+                    text,
+                    first_line,
+                    last_line,
+                    content.span.start..content.span.end,
+                    &RunKind::Text(RunStyle::MathSource),
+                    out,
+                );
+                push_span_across_lines(
+                    text,
+                    first_line,
+                    last_line,
+                    content.span.end..span.end,
+                    &delim,
+                    out,
+                );
+            } else {
+                let tex = text
+                    .slice(content.span.start..content.span.end)
+                    .unwrap_or_default();
+                let kind = RunKind::InlineBox(BoxKind::InlineMath { tex });
+                push_span_across_lines(
+                    text,
+                    first_line,
+                    last_line,
+                    span.start..span.end,
+                    &kind,
+                    out,
+                );
+            }
+        }
+        Inline::Link { label, .. } => {
+            let delim = if revealed {
+                RunKind::Text(RunStyle::SyntaxRevealed)
+            } else {
+                RunKind::Hidden
+            };
+            push_span_across_lines(
+                text,
+                first_line,
+                last_line,
+                span.start..label.start,
+                &delim,
+                out,
+            );
+            push_span_across_lines(
+                text,
+                first_line,
+                last_line,
+                label.start..label.end,
+                &RunKind::Text(RunStyle::LinkLabel),
+                out,
+            );
+            push_span_across_lines(
+                text,
+                first_line,
+                last_line,
+                label.end..span.end,
+                &delim,
+                out,
+            );
+        }
+        Inline::Autolink { target, .. } => {
+            let delim = if revealed {
+                RunKind::Text(RunStyle::SyntaxRevealed)
+            } else {
+                RunKind::Hidden
+            };
+            push_span_across_lines(
+                text,
+                first_line,
+                last_line,
+                span.start..target.start,
+                &delim,
+                out,
+            );
+            push_span_across_lines(
+                text,
+                first_line,
+                last_line,
+                target.start..target.end,
+                &RunKind::Text(RunStyle::LinkLabel),
+                out,
+            );
+            push_span_across_lines(
+                text,
+                first_line,
+                last_line,
+                target.end..span.end,
+                &delim,
+                out,
+            );
+        }
+        Inline::Html { .. } => {
+            if revealed {
+                push_span_across_lines(
+                    text,
+                    first_line,
+                    last_line,
+                    span.start..span.end,
+                    &RunKind::Text(RunStyle::SyntaxRevealed),
+                    out,
+                );
+            }
+        }
+        Inline::TaskToken { .. } | Inline::Priority { .. } | Inline::Tag { .. } => {
+            if !in_task_item {
+                return;
+            }
+            let raw = text.slice(span.start..span.end).unwrap_or_default();
+            for line in first_line..=last_line {
+                let kind = if reveal.is_line_touched(line) {
+                    RunKind::Text(RunStyle::SyntaxRevealed)
+                } else {
+                    RunKind::InlineBox(BoxKind::TaskPill { text: raw.clone() })
+                };
+                if let Ok(lc) = text.line_content_range(line) {
+                    let s = span.start.max(lc.start);
+                    let e = span.end.min(lc.end);
+                    if s < e {
+                        push_dec(out, line, s..e, kind);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn push_span_across_lines(
+    text: &Content,
+    first_line: usize,
+    last_line: usize,
+    range: Range<usize>,
+    kind: &RunKind,
+    out: &mut BTreeMap<usize, Vec<LogicalRun>>,
+) {
+    if range.start >= range.end {
+        return;
+    }
+    for line in first_line..=last_line {
+        let Ok(lc) = text.line_content_range(line) else {
+            continue;
+        };
+        let s = range.start.max(lc.start);
+        let e = range.end.min(lc.end);
+        if s < e {
+            push_dec(out, line, s..e, kind.clone());
+        }
+    }
+}
+
+fn push_dec(
+    out: &mut BTreeMap<usize, Vec<LogicalRun>>,
+    line: usize,
+    range: Range<usize>,
+    kind: RunKind,
+) {
+    if range.start < range.end {
+        out.entry(line)
+            .or_default()
+            .push(LogicalRun { range, kind });
+    }
+}
+
+fn span_lines(text: &Content, start: usize, end: usize) -> Option<(usize, usize)> {
+    if start >= end || end > text.len_bytes() {
+        return None;
+    }
+    let first = line_of_offset(text, start)?;
+    let last_offset = text
+        .prev_grapheme_boundary(end)
+        .ok()
+        .flatten()
+        .unwrap_or(start);
+    let last = line_of_offset(text, last_offset).unwrap_or(first);
+    Some((first, last))
+}
