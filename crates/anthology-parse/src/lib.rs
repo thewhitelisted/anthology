@@ -16,6 +16,7 @@ mod inline;
 mod lean_diff;
 mod lines;
 mod model;
+mod objects;
 #[cfg(test)]
 mod oracle;
 #[cfg(test)]
@@ -32,6 +33,7 @@ pub use model::{
     Ancestors, Block, BlockKind, BlockNode, Children, Content, Diagnostic, Document, Frontmatter,
     Inline, LineSpan, ListItem, Preorder, Priority, Span, Task, TaskState,
 };
+pub use objects::{ObjectKind, TextObject};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Edit {
