@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use anthology_parse::{BlockKind, BlockNode, Document, Inline, Span};
+use anthology_parse::{Block, BlockKind, BlockNode, Document, Inline, Span};
 use anthology_text::{Content, Selection, SelectionKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,7 +79,7 @@ pub fn compute_reveal(text: &Content, document: &Document, cursor: CursorState) 
     let mut raw_ranges: Vec<Range<usize>> = Vec::new();
 
     for block in document.blocks() {
-        for node in block.nodes() {
+        for (idx, node) in block.nodes().iter().enumerate() {
             collect_block_reveal(
                 text,
                 node,
@@ -88,10 +88,7 @@ pub fn compute_reveal(text: &Content, document: &Document, cursor: CursorState) 
                 &mut raw_ranges,
             );
 
-            let is_task_item = matches!(
-                &node.kind,
-                BlockKind::ListItem(item) if item.task.is_some()
-            );
+            let in_task_item = is_in_task_item(&block, idx);
 
             for inline in &node.inlines {
                 let span = inline.span();
@@ -110,43 +107,12 @@ pub fn compute_reveal(text: &Content, document: &Document, cursor: CursorState) 
                         }
                     }
                     Inline::TaskToken { .. } | Inline::Priority { .. } | Inline::Tag { .. } => {
-                        if is_task_item && span_touches_lines(text, span, &touched_lines) {
-                            revealed_inlines.push(span);
+                        if in_task_item && span_touches_lines(text, span, &touched_lines) {
+                            if !revealed_inlines.contains(&span) {
+                                revealed_inlines.push(span);
+                            }
                             raw_ranges.push(span.start..span.end);
                         }
-                    }
-                }
-            }
-        }
-    }
-
-    for block in document.blocks() {
-        for (idx, node) in block.nodes().iter().enumerate() {
-            if !matches!(node.kind, BlockKind::Paragraph) {
-                continue;
-            }
-            let in_task_item = block.ancestors(idx).any(|anc| {
-                block.node(anc).is_some_and(
-                    |n| matches!(&n.kind, BlockKind::ListItem(item) if item.task.is_some()),
-                )
-            });
-            if !in_task_item {
-                continue;
-            }
-            for inline in &node.inlines {
-                if matches!(
-                    inline,
-                    Inline::TaskToken { .. } | Inline::Priority { .. } | Inline::Tag { .. }
-                ) {
-                    let span = inline.span();
-                    if span.start < span.end
-                        && span.end <= text.len_bytes()
-                        && span_touches_lines(text, span, &touched_lines)
-                    {
-                        if !revealed_inlines.contains(&span) {
-                            revealed_inlines.push(span);
-                        }
-                        raw_ranges.push(span.start..span.end);
                     }
                 }
             }
@@ -281,22 +247,37 @@ fn collect_block_reveal(
     }
 }
 
-fn blockquote_prefix_range(text: &Content, line: usize) -> Option<Range<usize>> {
+pub(crate) fn is_in_task_item(block: &Block, node_idx: usize) -> bool {
+    std::iter::once(node_idx)
+        .chain(block.ancestors(node_idx))
+        .find_map(|idx| match &block.node(idx)?.kind {
+            BlockKind::ListItem(item) => Some(item.task.is_some()),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
+pub(crate) fn blockquote_prefix_range(text: &Content, line: usize) -> Option<Range<usize>> {
     let range = text.line_content_range(line).ok()?;
     let slice = text.slice(range.clone()).ok()?;
     let bytes = slice.as_bytes();
     let mut i = 0;
-    while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
-        i += 1;
+    let mut matched = false;
+    loop {
+        let mut j = i;
+        while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
+            j += 1;
+        }
+        if bytes.get(j) != Some(&b'>') {
+            break;
+        }
+        matched = true;
+        i = j + 1;
+        if bytes.get(i) == Some(&b' ') {
+            i += 1;
+        }
     }
-    if bytes.get(i) != Some(&b'>') {
-        return None;
-    }
-    i += 1;
-    if bytes.get(i) == Some(&b' ') {
-        i += 1;
-    }
-    Some(range.start..range.start + i)
+    matched.then_some(range.start..range.start + i)
 }
 
 fn inline_is_revealed(
@@ -379,7 +360,7 @@ fn insert_range_lines(text: &Content, range: &Range<usize>, out: &mut BTreeSet<u
     }
 }
 
-fn span_line_bounds(text: &Content, span: Span) -> Option<(usize, usize)> {
+pub(crate) fn span_line_bounds(text: &Content, span: Span) -> Option<(usize, usize)> {
     if span.start >= span.end || span.end > text.len_bytes() {
         return None;
     }

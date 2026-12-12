@@ -270,8 +270,19 @@ impl Layout {
             return line.start;
         };
         let layout_line = &self.lines[index];
-        if layout_line.is_collapsed || !x.is_finite() {
+        if layout_line.is_collapsed || x.is_nan() {
             return layout_line.range.start;
+        }
+        let Some(first) = layout_line.stops.first() else {
+            return layout_line.range.start;
+        };
+        if x <= first.x {
+            return first.offset;
+        }
+        if let Some(last) = layout_line.stops.last()
+            && x >= last.x
+        {
+            return last.offset;
         }
         layout_line
             .stops
@@ -281,8 +292,11 @@ impl Layout {
     }
 
     pub fn line_at_y(&self, y: f32) -> &VisualLineLayout {
-        if !y.is_finite() || y <= 0.0 {
+        if y.is_nan() || y <= 0.0 {
             return &self.lines[0];
+        }
+        if y.is_infinite() {
+            return &self.lines[self.lines.len() - 1];
         }
         let idx = self
             .lines
@@ -324,8 +338,12 @@ impl Layout {
     }
 
     pub fn scroll_to_y(&mut self, y: f32) {
-        if !y.is_finite() || y <= 0.0 {
+        if y.is_nan() || y <= 0.0 {
             self.first_visible_index = 0;
+            return;
+        }
+        if y.is_infinite() {
+            self.first_visible_index = self.lines.len() - 1;
             return;
         }
         let idx = self

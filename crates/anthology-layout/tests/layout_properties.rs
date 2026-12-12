@@ -314,6 +314,51 @@ fn viewport_helpers_and_scroll_to_first_line() {
     assert_eq!(hit, text.find("line 1").expect("line 1") + 2);
 }
 
+#[test]
+fn non_finite_and_extreme_coordinates_clamp_cleanly() {
+    let text = "abcd\nefgh";
+    let buf = buffer(text);
+    let doc = parse(text);
+    let shaper = MonospaceShaper::new(8.0, 20.0);
+
+    let mut layout = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(0),
+        &shaper,
+        LayoutConfig {
+            max_width: None,
+            viewport_height: 20.0,
+        },
+    );
+    let first_line = layout.lines()[0].range;
+    let last_line = layout.lines()[1].range;
+
+    assert_eq!(layout.offset_at_x(first_line, f32::NAN), 0);
+    assert_eq!(layout.offset_at_x(first_line, f32::NEG_INFINITY), 0);
+    assert_eq!(layout.offset_at_x(first_line, f32::INFINITY), 4);
+    assert_eq!(layout.offset_at_x(first_line, f32::MAX), 4);
+
+    assert_eq!(layout.offset_at_x(last_line, f32::NAN), 5);
+    assert_eq!(layout.offset_at_x(last_line, f32::NEG_INFINITY), 5);
+    assert_eq!(layout.offset_at_x(last_line, f32::INFINITY), 9);
+    assert_eq!(layout.offset_at_x(last_line, f32::MAX), 9);
+
+    assert_eq!(layout.line_at_y(f32::NAN).range, first_line);
+    assert_eq!(layout.line_at_y(f32::NEG_INFINITY).range, first_line);
+    assert_eq!(layout.line_at_y(f32::INFINITY).range, last_line);
+    assert_eq!(layout.line_at_y(f32::MAX).range, last_line);
+
+    layout.scroll_to_y(f32::INFINITY);
+    assert_eq!(layout.viewport().first, last_line);
+    layout.scroll_to_y(f32::MAX);
+    assert_eq!(layout.viewport().first, last_line);
+    layout.scroll_to_y(f32::NEG_INFINITY);
+    assert_eq!(layout.viewport().first, first_line);
+    layout.scroll_to_y(f32::NAN);
+    assert_eq!(layout.viewport().first, first_line);
+}
+
 fn arb_markdown() -> impl Strategy<Value = String> {
     prop::collection::vec(prop::sample::select(PIECES), 0..24).prop_map(|parts| parts.concat())
 }

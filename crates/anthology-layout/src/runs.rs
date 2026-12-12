@@ -1,10 +1,14 @@
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
 use anthology_parse::{BlockKind, BlockNode, Document, Inline, TaskState};
 use anthology_text::Content;
 
-use crate::reveal::{RevealState, line_of_offset, snap_to_grapheme_back, snap_to_grapheme_forward};
+use crate::reveal::{
+    RevealState, blockquote_prefix_range, is_in_task_item, line_of_offset, snap_to_grapheme_back,
+    snap_to_grapheme_forward, span_line_bounds,
+};
 use crate::shaper::{InlineBoxKind, RunStyle};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,9 +91,7 @@ impl DocumentDecorations {
                 if node.span.start >= node.span.end || node.span.end > len {
                     continue;
                 }
-                let Some((first_line, last_line)) =
-                    span_lines(text, node.span.start, node.span.end)
-                else {
+                let Some((first_line, last_line)) = span_line_bounds(text, node.span) else {
                     continue;
                 };
 
@@ -152,12 +154,7 @@ impl DocumentDecorations {
                     &mut line_decorations,
                 );
 
-                let in_task_item = matches!(&node.kind, BlockKind::ListItem(item) if item.task.is_some())
-                    || block.ancestors(idx).any(|anc| {
-                        block.node(anc).is_some_and(
-                            |n| matches!(&n.kind, BlockKind::ListItem(item) if item.task.is_some()),
-                        )
-                    });
+                let in_task_item = is_in_task_item(&block, idx);
 
                 for inline in &node.inlines {
                     collect_inline_decorations(
@@ -216,34 +213,88 @@ impl DocumentDecorations {
             })
             .collect();
 
-        clamped.sort_by_key(|r| (r.range.start, r.range.end));
+        clamped.sort_by_key(|r| (Reverse(r.range.len()), decoration_precedence(&r.kind)));
 
-        let mut runs = Vec::new();
-        let mut cursor = content_range.start;
+        let mut segments = vec![LogicalRun {
+            range: content_range,
+            kind: RunKind::Text(base),
+        }];
 
         for dec in clamped {
-            if dec.range.start < cursor {
-                continue;
-            }
-            if dec.range.start > cursor {
-                runs.push(LogicalRun {
-                    range: cursor..dec.range.start,
-                    kind: RunKind::Text(base),
-                });
-            }
-            cursor = dec.range.end;
-            runs.push(dec);
+            segments = paint_decoration(segments, dec);
         }
 
-        if cursor < content_range.end {
-            runs.push(LogicalRun {
-                range: cursor..content_range.end,
-                kind: RunKind::Text(base),
+        coalesce_runs(segments)
+    }
+}
+
+fn decoration_precedence(kind: &RunKind) -> u8 {
+    match kind {
+        RunKind::Text(RunStyle::SyntaxRevealed) => 1,
+        RunKind::Text(_) => 0,
+        RunKind::Hidden => 2,
+        RunKind::InlineBox(_) => 3,
+    }
+}
+
+fn paint_decoration(segments: Vec<LogicalRun>, dec: LogicalRun) -> Vec<LogicalRun> {
+    let mut out = Vec::with_capacity(segments.len() + 2);
+    let mut placed = false;
+
+    for seg in segments {
+        if seg.range.end <= dec.range.start {
+            out.push(seg);
+            continue;
+        }
+        if seg.range.start >= dec.range.end {
+            if !placed {
+                out.push(dec.clone());
+                placed = true;
+            }
+            out.push(seg);
+            continue;
+        }
+        if seg.range.start < dec.range.start {
+            out.push(LogicalRun {
+                range: seg.range.start..dec.range.start,
+                kind: seg.kind.clone(),
             });
         }
-
-        runs
+        if !placed {
+            out.push(dec.clone());
+            placed = true;
+        }
+        if seg.range.end > dec.range.end {
+            out.push(LogicalRun {
+                range: dec.range.end..seg.range.end,
+                kind: seg.kind,
+            });
+        }
     }
+
+    if !placed {
+        out.push(dec);
+    }
+
+    out
+}
+
+fn coalesce_runs(segments: Vec<LogicalRun>) -> Vec<LogicalRun> {
+    let mut merged: Vec<LogicalRun> = Vec::with_capacity(segments.len());
+    for seg in segments {
+        let can_merge = !matches!(seg.kind, RunKind::InlineBox(_))
+            && merged
+                .last()
+                .is_some_and(|prev| prev.kind == seg.kind && prev.range.end == seg.range.start);
+        if can_merge {
+            if let Some(prev) = merged.last_mut() {
+                prev.range.end = seg.range.end;
+            }
+        } else {
+            merged.push(seg);
+        }
+    }
+    merged
 }
 
 fn base_style_for_node(node: &BlockNode) -> Option<RunStyle> {
@@ -372,28 +423,13 @@ fn collect_block_decorations(
         }
         BlockKind::BlockQuote => {
             for line in first_line..=last_line {
-                let Ok(lc) = text.line_content_range(line) else {
-                    continue;
-                };
-                let Ok(slice) = text.slice(lc.clone()) else {
-                    continue;
-                };
-                let bytes = slice.as_bytes();
-                let mut i = 0;
-                while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
-                    i += 1;
-                }
-                if bytes.get(i) == Some(&b'>') {
-                    i += 1;
-                    if bytes.get(i) == Some(&b' ') {
-                        i += 1;
-                    }
+                if let Some(prefix) = blockquote_prefix_range(text, line) {
                     let kind = if reveal.is_line_touched(line) {
                         RunKind::Text(RunStyle::SyntaxRevealed)
                     } else {
                         RunKind::Hidden
                     };
-                    push_dec(out, line, lc.start..lc.start + i, kind);
+                    push_dec(out, line, prefix, kind);
                 }
             }
         }
@@ -426,7 +462,7 @@ fn collect_inline_decorations(
     if span.start >= span.end || span.end > text.len_bytes() {
         return;
     }
-    let Some((first_line, last_line)) = span_lines(text, span.start, span.end) else {
+    let Some((first_line, last_line)) = span_line_bounds(text, span) else {
         return;
     };
     let revealed = reveal.is_inline_revealed(span);
@@ -636,18 +672,4 @@ fn push_dec(
             .or_default()
             .push(LogicalRun { range, kind });
     }
-}
-
-fn span_lines(text: &Content, start: usize, end: usize) -> Option<(usize, usize)> {
-    if start >= end || end > text.len_bytes() {
-        return None;
-    }
-    let first = line_of_offset(text, start)?;
-    let last_offset = text
-        .prev_grapheme_boundary(end)
-        .ok()
-        .flatten()
-        .unwrap_or(start);
-    let last = line_of_offset(text, last_offset).unwrap_or(first);
-    Some((first, last))
 }

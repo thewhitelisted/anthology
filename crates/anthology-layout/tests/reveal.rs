@@ -352,3 +352,203 @@ fn revealed_range_adjacent_to_combining_mark_stays_grapheme_aligned() {
         assert!(buf.is_grapheme_boundary(range.end));
     }
 }
+
+#[test]
+fn blockquote_heading_hides_full_prefix_when_inactive() {
+    let text = "> # Title\nAfter";
+    let buf = buffer(text);
+    let doc = parse(text);
+    let shaper = MonospaceShaper::default();
+    let after = text.find("After").expect("after");
+
+    let inactive = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(after),
+        &shaper,
+        LayoutConfig::default(),
+    );
+    let line0 = &inactive.lines()[0];
+    assert_eq!(line0.runs.len(), 2);
+    assert_eq!(line0.runs[0].kind, RunKind::Hidden);
+    assert_eq!(line0.runs[0].range, 0..4);
+    assert_eq!(line0.runs[0].width, 0.0);
+    assert_eq!(line0.runs[1].kind, RunKind::Text(RunStyle::Heading(1)));
+    assert_eq!(line0.runs[1].range, 4..9);
+
+    let active = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(5),
+        &shaper,
+        LayoutConfig::default(),
+    );
+    assert_eq!(active.revealed(), single(0, 4));
+    assert_eq!(
+        active.lines()[0].runs[0].kind,
+        RunKind::Text(RunStyle::SyntaxRevealed)
+    );
+    assert_eq!(active.lines()[0].runs[0].range, 0..4);
+}
+
+#[test]
+fn blockquote_fenced_code_hides_full_opening_and_closing_fences() {
+    let text = "> ```rust\n> let x = 1;\n> ```\nAfter";
+    let buf = buffer(text);
+    let doc = parse(text);
+    let shaper = MonospaceShaper::default();
+    let after = text.find("After").expect("after");
+
+    let inactive = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(after),
+        &shaper,
+        LayoutConfig::default(),
+    );
+    assert_eq!(inactive.lines()[0].runs.len(), 1);
+    assert_eq!(inactive.lines()[0].runs[0].kind, RunKind::Hidden);
+    assert_eq!(inactive.lines()[0].runs[0].range, 0..9);
+    assert_eq!(inactive.lines()[2].runs.len(), 1);
+    assert_eq!(inactive.lines()[2].runs[0].kind, RunKind::Hidden);
+}
+
+#[test]
+fn nested_blockquote_hides_and_reveals_all_quote_prefixes() {
+    let text = "> > quoted\nAfter";
+    let buf = buffer(text);
+    let doc = parse(text);
+    let shaper = MonospaceShaper::default();
+    let after = text.find("After").expect("after");
+
+    let inactive = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(after),
+        &shaper,
+        LayoutConfig::default(),
+    );
+    assert_eq!(inactive.lines()[0].runs[0].kind, RunKind::Hidden);
+    assert_eq!(inactive.lines()[0].runs[0].range, 0..4);
+    assert_eq!(inactive.lines()[0].runs[1].range, 4..10);
+
+    let active = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(5),
+        &shaper,
+        LayoutConfig::default(),
+    );
+    assert_eq!(active.revealed(), single(0, 4));
+    assert_eq!(
+        active.lines()[0].runs[0].kind,
+        RunKind::Text(RunStyle::SyntaxRevealed)
+    );
+    assert_eq!(active.lines()[0].runs[0].range, 0..4);
+}
+
+#[test]
+fn nested_inline_code_inside_link_label_preserves_both_styles() {
+    let text = "[a `code`](url)\nAfter";
+    let buf = buffer(text);
+    let doc = parse(text);
+    let shaper = MonospaceShaper::default();
+    let after = text.find("After").expect("after");
+
+    let inactive = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(after),
+        &shaper,
+        LayoutConfig::default(),
+    );
+    let runs: Vec<(Range<usize>, RunKind)> = inactive.lines()[0]
+        .runs
+        .iter()
+        .map(|r| (r.range.clone(), r.kind.clone()))
+        .collect();
+    assert_eq!(
+        runs,
+        vec![
+            (0..1, RunKind::Hidden),
+            (1..3, RunKind::Text(RunStyle::LinkLabel)),
+            (3..4, RunKind::Hidden),
+            (4..8, RunKind::Text(RunStyle::Code)),
+            (8..15, RunKind::Hidden),
+        ]
+    );
+}
+
+#[test]
+fn nested_non_task_bullet_inside_task_item_is_not_treated_as_task() {
+    let text = "- [ ] parent @due(2026-12-05)\n  - child @due(2026-12-06) #tag\nAfter";
+    let buf = buffer(text);
+    let doc = parse(text);
+    let shaper = MonospaceShaper::default();
+    let after = text.find("After").expect("after");
+
+    let inactive = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(after),
+        &shaper,
+        LayoutConfig::default(),
+    );
+    assert!(
+        inactive.lines()[0]
+            .runs
+            .iter()
+            .any(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::TaskPill { .. })))
+    );
+    assert!(
+        !inactive.lines()[1]
+            .runs
+            .iter()
+            .any(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::TaskPill { .. })))
+    );
+
+    let child_offset = text.find("child").expect("child");
+    let child_active = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(child_offset),
+        &shaper,
+        LayoutConfig::default(),
+    );
+    let child_marker_start = text.find("- child").expect("child marker");
+    assert_eq!(
+        child_active.revealed(),
+        single(child_marker_start, child_marker_start + 1)
+    );
+}
+
+#[test]
+fn visual_block_and_non_empty_exclusive_selections_reveal_overlapping_spans() {
+    let text = "aa `one` zz\nbb `two` yy";
+    let buf = buffer(text);
+    let doc = parse(text);
+
+    let one_start = text.find("`one`").expect("one");
+    let one_end = one_start + "`one`".len();
+    let two_start = text.find("`two`").expect("two");
+    let two_end = two_start + "`two`".len();
+
+    let vblock = Selection {
+        anchor: one_start + 1,
+        head: two_start + 2,
+        kind: SelectionKind::Visual(VisualKind::Block { to_line_end: false }),
+    };
+    let reveal_block = compute_reveal(&buf, &doc, CursorState::new(vblock, CaretShape::Block));
+    assert_eq!(
+        reveal_block.ranges(),
+        &[one_start..one_end, two_start..two_end]
+    );
+
+    let exclusive = Selection {
+        anchor: 0,
+        head: one_start + 1,
+        kind: SelectionKind::Exclusive,
+    };
+    let reveal_excl = compute_reveal(&buf, &doc, CursorState::new(exclusive, CaretShape::Bar));
+    assert_eq!(reveal_excl.ranges(), single(one_start, one_end));
+}
