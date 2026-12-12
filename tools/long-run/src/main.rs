@@ -3,9 +3,10 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Child, Command, ExitCode};
 
 use long_run::{Outcome, header, plan, recorded, report};
+use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process_group};
 
 fn main() -> ExitCode {
@@ -77,6 +78,34 @@ fn copy_output(
     Ok(())
 }
 
+fn stop(cargo: &mut Child) -> String {
+    let group = Pid::from_child(cargo);
+    let refused = match kill_process_group(group, Signal::KILL) {
+        Ok(()) => {
+            return match cargo.wait() {
+                Ok(status) => format!("cargo was stopped ({status})"),
+                Err(error) => format!("cargo could not be stopped: {error}"),
+            };
+        }
+        Err(refused) => io::Error::from(refused),
+    };
+    let status = match cargo.try_wait() {
+        Ok(Some(status)) => status,
+        Ok(None) => return format!("cargo could not be stopped: {refused}"),
+        Err(error) => return format!("cargo could not be stopped: {refused}; {error}"),
+    };
+    match kill_process_group(group, Signal::KILL) {
+        Err(Errno::SRCH) => format!("cargo had already ended ({status})"),
+        Ok(()) => {
+            format!("cargo had already ended ({status}); the rest of its process group was stopped")
+        }
+        Err(left) => format!(
+            "cargo had already ended ({status}), but the rest of its process group could not be stopped: {}",
+            io::Error::from(left)
+        ),
+    }
+}
+
 fn run() -> Result<String, String> {
     let args: Vec<String> = env::args().skip(1).collect();
     let plan = plan(&args)?;
@@ -125,19 +154,11 @@ fn run() -> Result<String, String> {
     let mut output = String::new();
     let copied = copy_output(&dir, reader, &mut output);
     if let Err(error) = copied {
-        let stopped = kill_process_group(Pid::from_child(&child), Signal::KILL)
-            .map_err(io::Error::from)
-            .and_then(|()| child.wait());
-        return Err(match stopped {
-            Ok(status) => format!(
-                "{}; cargo was stopped ({status})",
-                failed_at(error.0)(error.1)
-            ),
-            Err(stop) => format!(
-                "{}; cargo could not be stopped: {stop}",
-                failed_at(error.0)(error.1)
-            ),
-        });
+        return Err(format!(
+            "{}; {}",
+            failed_at(error.0)(error.1),
+            stop(&mut child)
+        ));
     }
     let status = child.wait().map_err(failed_at("wait for cargo"))?;
     let outcome = Outcome {
