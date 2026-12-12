@@ -7,7 +7,11 @@ use super::{Item, Kind, Meta, Shadow, WatchBatch, WatchEvent, is_ignored, is_vau
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Observed {
     Absent,
-    Present { exact: PathBuf, meta: Meta },
+    Present {
+        exact: PathBuf,
+        meta: Meta,
+        nlink: u64,
+    },
     Unreadable(io::ErrorKind),
 }
 
@@ -19,7 +23,7 @@ pub enum Fail {
 
 pub trait FsView {
     fn observe(&self, rel: &Path) -> Observed;
-    fn list(&self, dir: &Path) -> Result<Vec<(PathBuf, Meta)>, Fail>;
+    fn list(&self, dir: &Path) -> Result<Vec<(PathBuf, Meta, u64)>, Fail>;
     fn locate(&self, ino: u64) -> Option<PathBuf>;
     fn fold(&self, rel: &Path) -> String;
 
@@ -46,6 +50,12 @@ fn is_dir(meta: Option<&Meta>) -> bool {
     meta.is_some_and(|m| m.kind == Kind::Dir)
 }
 
+fn count_names(names: &mut HashMap<u64, u64>, meta: &Meta, nlink: u64) {
+    let count = if meta.kind == Kind::Dir { 1 } else { nlink };
+    let known = names.entry(meta.ino).or_insert(count);
+    *known = (*known).max(count);
+}
+
 pub(super) fn folded_under<F: FsView>(fs: &F, root: &Path, path: &Path) -> bool {
     let depth = root.components().count();
     path.components().count() >= depth
@@ -61,6 +71,7 @@ struct Disk<'a, F: FsView> {
     spellings: BTreeSet<PathBuf>,
     respelled: BTreeMap<PathBuf, PathBuf>,
     located: HashMap<u64, Option<PathBuf>>,
+    names: HashMap<u64, u64>,
 }
 
 impl<F: FsView> Disk<'_, F> {
@@ -70,11 +81,15 @@ impl<F: FsView> Disk<'_, F> {
         }
         let meta = match self.fs.observe(path) {
             Observed::Absent => None,
-            Observed::Present { exact, meta } if exact == path => Some(meta),
-            Observed::Present { exact, .. } => {
-                self.respelled.insert(path.to_path_buf(), exact.clone());
-                self.spellings.insert(exact);
-                None
+            Observed::Present { exact, meta, nlink } => {
+                count_names(&mut self.names, &meta, nlink);
+                if exact == path {
+                    Some(meta)
+                } else {
+                    self.respelled.insert(path.to_path_buf(), exact.clone());
+                    self.spellings.insert(exact);
+                    None
+                }
             }
             Observed::Unreadable(kind) => {
                 self.unreadable.insert(path.to_path_buf(), kind);
@@ -108,10 +123,11 @@ impl<F: FsView> Disk<'_, F> {
         }
         match self.fs.list(dir) {
             Ok(children) => {
-                for (child, meta) in children {
+                for (child, meta, nlink) in children {
                     if !wanted(&child) {
                         continue;
                     }
+                    count_names(&mut self.names, &meta, nlink);
                     self.seen.entry(child.clone()).or_insert(Some(meta));
                     out.insert(child.clone());
                     if meta.kind == Kind::Dir {
@@ -295,6 +311,16 @@ fn accepted_moves<'p>(
 }
 
 pub fn normalise<F: FsView>(shadow: &mut Shadow, touched: &Touched, fs: &F) -> WatchBatch {
+    pass(shadow, touched, fs).batch
+}
+
+struct Pass {
+    batch: WatchBatch,
+    seen: BTreeSet<u64>,
+    names: HashMap<u64, u64>,
+}
+
+fn pass<F: FsView>(shadow: &mut Shadow, touched: &Touched, fs: &F) -> Pass {
     let mut disk = Disk {
         fs,
         seen: BTreeMap::new(),
@@ -304,6 +330,7 @@ pub fn normalise<F: FsView>(shadow: &mut Shadow, touched: &Touched, fs: &F) -> W
         spellings: BTreeSet::new(),
         respelled: BTreeMap::new(),
         located: HashMap::new(),
+        names: HashMap::new(),
     };
     let mut scope = seeds(shadow, touched, &mut disk);
     let mut frontier: Vec<PathBuf> = scope.iter().cloned().collect();
@@ -384,13 +411,59 @@ pub fn normalise<F: FsView>(shadow: &mut Shadow, touched: &Touched, fs: &F) -> W
         }
     }
 
+    let seen = new
+        .values()
+        .filter(|m| m.kind != Kind::Dir)
+        .map(|m| m.ino)
+        .collect();
     let mut events = removed;
     events.extend(renamed);
     events.extend(created);
     events.extend(changed);
-    WatchBatch {
-        events,
-        rescanned: touched.rescan.iter().cloned().collect(),
-        unreadable: disk.unreadable.into_iter().collect(),
+    Pass {
+        batch: WatchBatch {
+            events,
+            rescanned: touched.rescan.iter().cloned().collect(),
+            unreadable: disk.unreadable.into_iter().collect(),
+        },
+        seen,
+        names: disk.names,
     }
+}
+
+pub fn settle<F: FsView>(shadow: &mut Shadow, touched: &Touched, fs: &F) -> WatchBatch {
+    let mut widened = touched.clone();
+    let mut names = HashMap::new();
+    for ino in shadow.doubted() {
+        for path in shadow.paths_with(ino) {
+            let current = match fs.observe(path) {
+                Observed::Present { exact, meta, nlink } => {
+                    count_names(&mut names, &meta, nlink);
+                    exact == *path && shadow.get(path) == Some(&meta)
+                }
+                Observed::Absent | Observed::Unreadable(_) => false,
+            };
+            if !current {
+                widened.paths.insert(path.clone());
+            }
+        }
+    }
+    if widened.paths.contains(Path::new("")) {
+        widened.rescan.insert(PathBuf::new());
+    }
+    let done = pass(shadow, &widened, fs);
+    for (ino, count) in done.names {
+        let known = names.entry(ino).or_insert(count);
+        *known = (*known).max(count);
+    }
+    let doubted = shadow
+        .doubted()
+        .chain(done.seen)
+        .filter(|ino| {
+            let held = shadow.paths_with(*ino).count() as u64;
+            held > 0 && names.get(ino).is_none_or(|&count| held < count)
+        })
+        .collect();
+    shadow.keep_doubting(doubted);
+    done.batch
 }

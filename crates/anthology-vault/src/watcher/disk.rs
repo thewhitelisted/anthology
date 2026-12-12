@@ -28,7 +28,7 @@ pub struct RootId {
 
 pub trait Volume {
     fn root_id(&self) -> Result<RootId, Fail>;
-    fn lstat(&self, rel: &Path) -> Result<Meta, Fail>;
+    fn lstat(&self, rel: &Path) -> Result<(Meta, u64), Fail>;
     fn names(&self, dir: &Path) -> Result<Vec<OsString>, Fail>;
     fn by_ino(&self, ino: u64) -> Option<PathBuf>;
     fn fold(&self, rel: &Path) -> String;
@@ -112,15 +112,15 @@ impl<V: Volume> FsView for Spelled<'_, V> {
         let found = self
             .volume
             .lstat(rel)
-            .and_then(|meta| Ok((self.exact(rel)?, meta)));
+            .and_then(|stat| Ok((self.exact(rel)?, stat)));
         match found {
-            Ok((exact, meta)) => Observed::Present { exact, meta },
+            Ok((exact, (meta, nlink))) => Observed::Present { exact, meta, nlink },
             Err(Fail::Absent) => Observed::Absent,
             Err(Fail::Unreadable(kind)) => Observed::Unreadable(kind),
         }
     }
 
-    fn list(&self, dir: &Path) -> Result<Vec<(PathBuf, Meta)>, Fail> {
+    fn list(&self, dir: &Path) -> Result<Vec<(PathBuf, Meta, u64)>, Fail> {
         if self.exact(dir)? != dir {
             return Err(Fail::Absent);
         }
@@ -128,7 +128,7 @@ impl<V: Volume> FsView for Spelled<'_, V> {
         for name in &self.listing(dir)?.names {
             let path = dir.join(name);
             match self.volume.lstat(&path) {
-                Ok(meta) => entries.push((path, meta)),
+                Ok((meta, nlink)) => entries.push((path, meta, nlink)),
                 Err(Fail::Absent) => {}
                 Err(unreadable @ Fail::Unreadable(_)) => return Err(unreadable),
             }
@@ -143,7 +143,7 @@ impl<V: Volume> FsView for Spelled<'_, V> {
     fn locate(&self, ino: u64) -> Option<PathBuf> {
         let found = self.volume.by_ino(ino)?;
         match self.observe(&found) {
-            Observed::Present { exact, meta } if meta.ino == ino => Some(exact),
+            Observed::Present { exact, meta, .. } if meta.ino == ino => Some(exact),
             _ => None,
         }
     }
@@ -163,7 +163,7 @@ fn nanos(sec: i64, nsec: i64) -> i128 {
     i128::from(sec) * 1_000_000_000 + i128::from(nsec)
 }
 
-fn meta_of(stat: &Stat) -> Option<Meta> {
+pub(crate) fn meta_of(stat: &Stat) -> Option<Meta> {
     let kind = match FileType::from_raw_mode(stat.st_mode as rustix::fs::RawMode) {
         FileType::RegularFile => Kind::File,
         FileType::Directory => Kind::Dir,
@@ -225,9 +225,11 @@ impl Volume for Host {
         }
     }
 
-    fn lstat(&self, rel: &Path) -> Result<Meta, Fail> {
+    fn lstat(&self, rel: &Path) -> Result<(Meta, u64), Fail> {
         match statat(CWD, self.root.join(rel), NO_FOLLOW) {
-            Ok(stat) => meta_of(&stat).ok_or(Fail::Absent),
+            Ok(stat) => meta_of(&stat)
+                .map(|meta| (meta, u64::from(stat.st_nlink)))
+                .ok_or(Fail::Absent),
             Err(error) => Err(fail(&error.into())),
         }
     }

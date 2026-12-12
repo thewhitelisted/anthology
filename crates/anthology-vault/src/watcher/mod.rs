@@ -10,8 +10,8 @@ use std::path::{Component, Path, PathBuf};
 
 use thiserror::Error;
 
-pub use normalise::{Fail, FsView, Observed, Touched, normalise, walk_roots};
-pub use run::{OwnWrites, Recorder, Watcher, normalise_under_root};
+pub use normalise::{Fail, FsView, Observed, Touched, normalise, settle, walk_roots};
+pub use run::{OwnWrites, Recorder, Watcher, settle_under_root};
 pub use shadow::Shadow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -189,6 +189,8 @@ pub enum WatchError {
     AmbiguousSpelling(PathBuf),
     #[error("{0} does not fit the map this batch was applied to")]
     NotApplicable(PathBuf),
+    #[error("{0} is still listed after the rename, so the rename is not recorded")]
+    SourceStillListed(PathBuf),
 }
 
 pub fn is_ignored(rel: &Path) -> bool {
