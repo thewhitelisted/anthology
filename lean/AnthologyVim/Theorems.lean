@@ -1,8 +1,7 @@
 import AnthologyVim.Spec
+import AnthologyVim.SelectionProof
 
 namespace AnthologyVim
-
-/-! ## Part A: Modal state machine & `Esc` priority stack -/
 
 private theorem isEscKey_esc : isEscKey {} Key.esc = true := by decide
 private theorem isEscKey_ctrlLB : isEscKey {} Key.ctrlLeftBracket = true := by decide
@@ -76,8 +75,6 @@ theorem esc_strictly_decreases_rank : EscStrictlyDecreasesRank .correct := by
           Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.true_and, hne, hnorm, true_and]
         split <;> omega
 
-/-! ## Part B: UTF-8 / grapheme-safe cursor & selection ranges (Gate 0 C1/C2) -/
-
 theorem selection_rejects_non_boundary : SelectionRejectsNonBoundary .correct := by
   intro buf sel hbad
   rcases hbad with ha | hh
@@ -88,33 +85,24 @@ theorem selection_empty_buffer : SelectionEmptyBuffer .correct := by
   refine ⟨by decide, by decide, by decide, fun b => ?_⟩
   cases b <;> decide
 
-/-! Stage 1 statements for deeper list-induction C1/C2 properties (proved in Stage 3). -/
+theorem boundaries_include_endpoints : BoundariesIncludeEndpoints :=
+  boundaries_include_endpoints_proof
 
-section Stage1PartB
-set_option warn.sorry false
+theorem crlf_never_split : CrlfNeverSplit :=
+  crlf_never_split_proof
 
-theorem boundaries_include_endpoints : BoundariesIncludeEndpoints := by
-  sorry
+theorem selection_ranges_well_formed : SelectionRangesWellFormed .correct :=
+  selection_ranges_well_formed_proof
 
-theorem crlf_never_split : CrlfNeverSplit := by
-  sorry
-
-theorem selection_ranges_well_formed : SelectionRangesWellFormed .correct := by
-  sorry
-
-theorem selection_char_includes_end_cluster : SelectionCharIncludesEndCluster .correct := by
-  sorry
+theorem selection_char_includes_end_cluster : SelectionCharIncludesEndCluster .correct :=
+  selection_char_includes_end_cluster_proof
 
 theorem selection_block_excludes_line_breaks_and_empty :
-    SelectionBlockExcludesLineBreaksAndEmpty .correct := by
-  sorry
+    SelectionBlockExcludesLineBreaksAndEmpty .correct :=
+  selection_block_excludes_line_breaks_and_empty_proof
 
-theorem snap_back_is_boundary : SnapBackIsBoundary := by
-  sorry
-
-end Stage1PartB
-
-/-! ## Part C: Text-object span invariants (Gate 0 C4, `SPEC.md:307-308`) -/
+theorem snap_back_is_boundary : SnapBackIsBoundary :=
+  snap_back_is_boundary_proof
 
 private theorem mem_pickInnermost {l : List TextObject} {o : TextObject}
     (h : pickInnermost l = some o) : o ∈ l := by
@@ -329,8 +317,6 @@ theorem structural_jump_strictly_monotone : StructuralJumpStrictlyMonotone .corr
       have hmem := mem_pickLatest hp
       rw [List.mem_filter] at hmem
       exact of_decide_eq_true hmem.2
-
-/-! ## Part D: Semantic dot-repeat & undo-session soundness (Gate 0 C3/C6, `SPEC.md:265, 281-284`) -/
 
 theorem read_only_emits_no_buffer_effects : ReadOnlyEmitsNoBufferEffects .correct := by
   intro eng act hmode hopen

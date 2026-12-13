@@ -82,7 +82,6 @@ pub struct ConfigLoad {
     pub warnings: Vec<String>,
 }
 
-/// Parse a Vim key sequence such as `"<leader>a"`, `"<C-d>"`, `"jj"`, `"<Space>tt"`.
 pub fn parse_key_sequence(input: &str, leader: Key) -> Result<Vec<Key>, ConfigError> {
     let mut keys = Vec::new();
     let mut chars = input.chars().peekable();
@@ -170,7 +169,6 @@ fn parse_angle_key(token: &str) -> Result<Key, ConfigError> {
 }
 
 impl VimConfig {
-    /// Parse the `[vim]` and `[vim.maps.*]` sections from a TOML string (`SPEC.md:338-341`).
     pub fn parse_toml(
         src: &str,
         catalogue: Option<&dyn CommandCatalogue>,

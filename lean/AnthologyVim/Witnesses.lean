@@ -2,8 +2,6 @@ import AnthologyVim.Spec
 
 namespace AnthologyVim.Examples
 
-/-! ## Concrete fixtures shared by `Witnesses.lean` and `Wrong.lean` -/
-
 def cfgClear : VimConfig := { clearSearchOnEsc := true }
 def cfgKeep : VimConfig := { clearSearchOnEsc := false }
 
@@ -48,12 +46,6 @@ def normalIdleState : ModalState :=
     searchHighlightActive := false
     undoSessionOpen := false }
 
-/-- Sample buffer with:
-    - Line 0: 3-byte UTF-8 cluster + 1-byte ASCII + CRLF (`breakLen = 2`) → bytes `[0..6)`
-      Boundaries on line 0: `0, 3, 4, 6` (`contentEnd = 4`, `5` is inside CRLF!)
-    - Line 1: 1-byte ASCII + LF (`breakLen = 1`) → bytes `[6..8)`
-      Boundaries on line 1: `6, 7, 8`
-    - Line 2: empty last line (`breakLen = 0`) → bytes `[8..8)` -/
 def sampleBuf : BufferModel :=
   { lines := [
       { clusters := [3, 1], breakLen := 2 },
@@ -61,14 +53,6 @@ def sampleBuf : BufferModel :=
       { clusters := [], breakLen := 0 }
     ] }
 
-/-- Sample document with:
-    - Preamble line `[0..5)` (non-blank)
-    - Heading 1 `# A\n` `[5..9)` (level 1)
-    - Blank line `\n` `[9..10)` (blank)
-    - Heading 2 `# B\n` `[10..14)` (level 1)
-    - Body line `x $a$\n` `[14..20)` (non-blank), math `$a$` outer `[16..19)` inner `[17..18)`
-    - Blank line `\n` `[20..21)` (blank)
-    - Fenced code `[21..35)` outer, `[25..31)` inner -/
 def sampleDoc : DocModel :=
   { len := 35
     lines := [
@@ -94,8 +78,6 @@ def sampleUndoBuf : UndoBuffer :=
 
 def normalEngine : EditEngine :=
   { mode := .normal, undoSessionOpen := false, lastChange := some (.insertText [120, 121]) }
-
-/-! ## Satisfiability witnesses for every theorem's hypotheses -/
 
 theorem sat_esc_confirm_priority :
     confirmState.confirmActive = true ∧ confirmState.pending.isActive = true := by

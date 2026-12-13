@@ -5,7 +5,7 @@ use crate::dispatch::{Location, NoteId};
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct JumpList {
     entries: Vec<Location>,
-    /// Index of the current entry, or `entries.len()` when at the newest tip.
+
     cursor: usize,
 }
 
@@ -22,7 +22,6 @@ impl JumpList {
         self.cursor = self.entries.len();
     }
 
-    /// `Ctrl-O`: step backward in the jump list.
     pub fn backward(&mut self, current: Location) -> Option<Location> {
         if self.entries.is_empty() || self.cursor == 0 {
             return None;
@@ -34,7 +33,6 @@ impl JumpList {
         self.entries.get(self.cursor).copied()
     }
 
-    /// `Ctrl-I`: step forward in the jump list.
     pub fn forward(&mut self) -> Option<Location> {
         if self.cursor + 1 >= self.entries.len() {
             return None;

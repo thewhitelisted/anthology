@@ -16,7 +16,6 @@ pub struct CharFind {
     pub till: bool,
 }
 
-/// Snap any byte offset to a valid grapheme boundary in `0..=content.len_bytes()`.
 pub fn snap_grapheme(content: &Content, offset: usize) -> usize {
     let mut o = offset.min(content.len_bytes());
     while o > 0 && !content.is_char_boundary(o) {
@@ -33,13 +32,11 @@ pub fn snap_grapheme(content: &Content, offset: usize) -> usize {
     }
 }
 
-/// Return the 0-based line index containing `offset` (snapped to a grapheme boundary).
 pub fn line_of(content: &Content, offset: usize) -> usize {
     let o = snap_grapheme(content, offset);
     content.line_column(o).map(|(l, _)| l).unwrap_or(0)
 }
 
-/// Clamp a Normal-mode block cursor off the line break on non-empty lines (`SPEC.md`, C2).
 pub fn clamp_normal_caret(content: &Content, offset: usize) -> usize {
     let o = snap_grapheme(content, offset);
     let line = line_of(content, o);
@@ -157,7 +154,6 @@ pub fn move_line_end(content: &Content, offset: usize, count: usize, inclusive: 
     }
 }
 
-/// Logical vertical motion (`j` / `k`) with sticky grapheme column (Gate 0 C1, C5).
 pub fn move_logical_vertical(
     content: &Content,
     offset: usize,
@@ -186,7 +182,6 @@ pub fn move_logical_vertical(
     (landed, col)
 }
 
-/// Visual-line vertical motion (`gj` / `gk`) with sticky goal-x via `LayoutQuery` (Gate 0 C5).
 pub fn move_visual_vertical(
     content: &Content,
     layout: &dyn LayoutQuery,
@@ -284,7 +279,7 @@ pub fn move_word_forward(content: &Content, offset: usize, count: usize, big_wor
                 pos = cur + rel + ch.len_utf8();
             }
         }
-        // Skip whitespace to start of next word
+
         let mut landed = pos;
         for (rel, ch) in text[pos..].char_indices() {
             if !ch.is_whitespace() {
@@ -307,7 +302,7 @@ pub fn move_word_backward(content: &Content, offset: usize, count: usize, big_wo
         }
         let prefix = &text[..cur];
         let mut rev = prefix.char_indices().rev().peekable();
-        // Skip whitespace backwards
+
         while let Some(&(_, ch)) = rev.peek() {
             if ch.is_whitespace() {
                 rev.next();
@@ -344,7 +339,7 @@ pub fn move_word_end(content: &Content, offset: usize, count: usize, big_word: b
             break;
         }
         let mut iter = text[next..].char_indices().peekable();
-        // Skip leading whitespace
+
         while let Some(&(_, ch)) = iter.peek() {
             if ch.is_whitespace() {
                 iter.next();
@@ -417,7 +412,6 @@ pub fn find_char_on_line(
     }
 }
 
-/// `%` bracket matching on the current line / buffer.
 pub fn match_bracket(content: &Content, offset: usize) -> Option<usize> {
     let text = content.text();
     let cur = snap_grapheme(content, offset);
@@ -425,7 +419,6 @@ pub fn match_bracket(content: &Content, offset: usize) -> Option<usize> {
     let cr = content.line_content_range(line).ok()?;
     let pairs = [('(', ')'), ('[', ']'), ('{', '}')];
 
-    // Find bracket at or after cursor on the current line
     let mut start_pos = None;
     for (rel, ch) in text[cur..cr.end].char_indices() {
         if pairs.iter().any(|&(o, c)| ch == o || ch == c) {
@@ -465,9 +458,6 @@ pub fn match_bracket(content: &Content, offset: usize) -> Option<usize> {
     }
 }
 
-/// Counted structural jump (`]]`/`[[`, `]$`/`[$`, `]k`/`[k`, `]-`/`[-`; Gate 0 C4).
-/// Clamps to the last/first available target when count exceeds remaining targets;
-/// returns `None` (no-op) if no target exists in that direction.
 pub fn structural_jump(
     doc: &Document,
     kind: ObjectKind,
@@ -493,7 +483,6 @@ pub fn structural_jump(
     moved.then_some(pos)
 }
 
-/// Counted diagnostic jump (`]d`/`[d`; Gate 0 C4). Clamps to last/first available target.
 pub fn diagnostic_jump(
     diagnostics: &[Span],
     dir: JumpDirection,
@@ -526,7 +515,6 @@ pub fn diagnostic_jump(
     moved.then_some(pos)
 }
 
-/// Count visual lines from `first` to `last` inclusive via `LayoutQuery`.
 pub fn viewport_lines(layout: &dyn LayoutQuery) -> Vec<VisualLine> {
     let vp = layout.viewport();
     let mut lines = vec![vp.first];
@@ -542,7 +530,6 @@ pub fn viewport_lines(layout: &dyn LayoutQuery) -> Vec<VisualLine> {
     lines
 }
 
-/// `Ctrl-D` / `Ctrl-U` half-page scroll + caret move (Gate 0 C5).
 pub fn scroll_half_page(
     content: &Content,
     layout: &dyn LayoutQuery,
@@ -576,7 +563,6 @@ pub fn scroll_half_page(
     (caret, first)
 }
 
-/// `zz` / `zt` / `zb` viewport scroll target (Gate 0 C5).
 pub fn scroll_align_caret(layout: &dyn LayoutQuery, offset: usize, align: char) -> VisualLine {
     let cur = layout.visual_line_at(offset);
     let vp_len = viewport_lines(layout).len();
@@ -597,7 +583,6 @@ pub fn scroll_align_caret(layout: &dyn LayoutQuery, offset: usize, align: char) 
     first
 }
 
-/// `H` / `M` / `L` viewport caret target (Gate 0 C5).
 pub fn viewport_jump(
     content: &Content,
     layout: &dyn LayoutQuery,

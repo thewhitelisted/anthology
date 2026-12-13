@@ -17,10 +17,6 @@ pub struct ResolvedObject {
     pub linewise: bool,
 }
 
-/// Resolve `ih` / `ah` section text object (`SPEC.md:307`, Gate 0 C4).
-/// - No-op in preamble/frontmatter before the first heading.
-/// - `ah` includes heading line + body + trailing blank lines up to next heading with `level <= current`.
-/// - `ih` selects body below heading excluding trailing blank lines; returns `None` when empty or all blank.
 pub fn resolve_section(
     content: &Content,
     doc: &Document,
@@ -72,8 +68,6 @@ pub fn resolve_section(
     }
 }
 
-/// Resolve inline Anthology text objects (`i$`/`a$`, `il`/`al`; `SPEC.md:308`, Gate 0 C4).
-/// If cursor is inside a span, select it; otherwise seek forward on the current line only.
 pub fn resolve_inline_object(
     content: &Content,
     doc: &Document,
@@ -104,7 +98,6 @@ pub fn resolve_inline_object(
     }
 }
 
-/// Resolve fenced code block text object (`ic` / `ac`; Gate 0 C4).
 pub fn resolve_fenced_code(
     doc: &Document,
     scope: ObjectScope,
@@ -121,7 +114,6 @@ pub fn resolve_fenced_code(
     })
 }
 
-/// Resolve standard word text objects (`iw`/`aw`, `iW`/`aW`).
 pub fn resolve_word_object(
     content: &Content,
     scope: ObjectScope,
@@ -187,7 +179,6 @@ pub fn resolve_word_object(
     })
 }
 
-/// Resolve quote text objects (`i"`/`a"`, `i'`/`a'`, `` i` ``/`` a` ``) on the current line.
 pub fn resolve_quote_object(
     content: &Content,
     quote: char,
@@ -217,7 +208,6 @@ pub fn resolve_quote_object(
     None
 }
 
-/// Resolve paired delimiter text objects (`(`, `[`, `{`, `<`).
 pub fn resolve_pair_object(
     content: &Content,
     open: char,
@@ -227,7 +217,7 @@ pub fn resolve_pair_object(
 ) -> Option<ResolvedObject> {
     let text = content.text();
     let cur = snap_grapheme(content, cursor);
-    // Find enclosing pair (prefer innermost)
+
     let mut stack = Vec::new();
     let mut best: Option<(usize, usize)> = None;
     for (idx, ch) in text.char_indices() {
@@ -253,7 +243,6 @@ pub fn resolve_pair_object(
     })
 }
 
-/// Resolve any text object by its character specifier (`h`, `$`, `l`, `c`, `w`, `W`, quotes, brackets).
 pub fn resolve_text_object(
     content: &Content,
     doc: &Document,

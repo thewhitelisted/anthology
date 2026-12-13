@@ -2,11 +2,10 @@ use crate::config::ClipboardMode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegisterName {
-    /// Unnamed register `""`.
     Unnamed,
-    /// System clipboard register `"+` / `"*`.
+
     SystemClipboard,
-    /// Black-hole register `"_`.
+
     BlackHole,
 }
 

@@ -2,13 +2,11 @@ import AnthologyVim.Types
 
 namespace AnthologyVim
 
-/-- Error from undo-session lifecycle violations (Gate 0 C3). -/
 inductive SessionError where
   | alreadyOpen
   | notOpen
   deriving Repr, DecidableEq, BEq
 
-/-- Abstract `TextBuffer` undo-session model (Gate 0 C3). -/
 structure UndoBuffer where
   text : List Nat
   undoStack : List (List Nat) := []
@@ -19,7 +17,6 @@ structure UndoBuffer where
 def UndoBuffer.isSessionOpen (b : UndoBuffer) : Bool :=
   b.sessionStart.isSome
 
-/-- Policy switches for wrong undo/dot-repeat models. -/
 structure EditPolicy where
   enforceReadOnly : Bool := true
   openSessionOnEnter : Bool := true
@@ -32,16 +29,12 @@ structure EditPolicy where
 
 def EditPolicy.correct : EditPolicy := {}
 
-/-- Open an undo session on `UndoBuffer` (Gate 0 C3). -/
 def UndoBuffer.openSession (b : UndoBuffer) : Except SessionError UndoBuffer :=
   if b.sessionStart.isSome then
     .error .alreadyOpen
   else
     .ok { b with sessionStart := some b.text }
 
-/-- Close an undo session on `UndoBuffer` (Gate 0 C3).
-    Commits all edits since open as one step and clears redo; if bytes are unchanged,
-    leaves no step and preserves redo. -/
 def UndoBuffer.closeSessionWith (p : EditPolicy) (b : UndoBuffer) : Except SessionError UndoBuffer :=
   match b.sessionStart with
   | none => .error .notOpen
@@ -57,7 +50,6 @@ def UndoBuffer.closeSessionWith (p : EditPolicy) (b : UndoBuffer) : Except Sessi
 def UndoBuffer.closeSession (b : UndoBuffer) : Except SessionError UndoBuffer :=
   b.closeSessionWith .correct
 
-/-- Apply a buffer byte mutation (append `added` bytes, or delete `dropCount` bytes) to `UndoBuffer`. -/
 def UndoBuffer.applyMutation (b : UndoBuffer) (newText : List Nat) : UndoBuffer :=
   if b.sessionStart.isSome then
     { b with text := newText }
@@ -69,8 +61,6 @@ def UndoBuffer.applyMutation (b : UndoBuffer) (newText : List Nat) : UndoBuffer 
       undoStack := b.text :: b.undoStack
       redoStack := [] }
 
-/-- Undo one step on `UndoBuffer` (Gate 0 C3).
-    If a session is open, commits changes so far (if any), runs undo, and keeps a fresh session open. -/
 def UndoBuffer.undo (b : UndoBuffer) : UndoBuffer :=
   match b.sessionStart with
   | none =>
@@ -98,14 +88,12 @@ def UndoBuffer.undo (b : UndoBuffer) : UndoBuffer :=
         redoStack := committed.text :: committed.redoStack
         sessionStart := some prev }
 
-/-- Recorded semantic change for dot-repeat (`.` — `SPEC.md:283-284`). -/
 inductive RecordedChange where
   | insertText (bytes : List Nat)
   | deleteCount (n : Nat)
   | taskToggle
   deriving Repr, DecidableEq, BEq
 
-/-- Non-mutating operations that must never clobber `lastChange` (`SPEC.md:283`). -/
 inductive NonMutatingOp where
   | yank
   | motion
@@ -113,7 +101,6 @@ inductive NonMutatingOp where
   | navigate
   deriving Repr, DecidableEq, BEq
 
-/-- Abstract buffer effect emitted by the edit engine for replay against `UndoBuffer`. -/
 inductive EditBufferEff where
   | openSession
   | closeSession
@@ -122,7 +109,6 @@ inductive EditBufferEff where
   | toggleTaskByte
   deriving Repr, DecidableEq, BEq
 
-/-- Apply a single `EditBufferEff` to `UndoBuffer`. -/
 def applyEditEffWith (p : EditPolicy) (b : UndoBuffer) :
     EditBufferEff → Except SessionError UndoBuffer
   | .openSession => b.openSession
@@ -131,7 +117,6 @@ def applyEditEffWith (p : EditPolicy) (b : UndoBuffer) :
   | .dropBytes n => .ok (b.applyMutation (b.text.take (b.text.length - n)))
   | .toggleTaskByte => .ok (b.applyMutation (b.text ++ [120]))
 
-/-- Apply a list of `EditBufferEff`s in order. -/
 def applyEditEffsWith (p : EditPolicy) (b : UndoBuffer) :
     List EditBufferEff → Except SessionError UndoBuffer
   | [] => .ok b
@@ -140,7 +125,6 @@ def applyEditEffsWith (p : EditPolicy) (b : UndoBuffer) :
     | .error err => .error err
     | .ok b' => applyEditEffsWith p b' rest
 
-/-- Actions processed by the edit/undo/dot-repeat state machine. -/
 inductive EditAction where
   | enterInsert
   | typeBytes (bytes : List Nat)
@@ -152,7 +136,6 @@ inductive EditAction where
   | dotRepeat
   deriving Repr, DecidableEq, BEq
 
-/-- State of the Vim edit/undo/dot-repeat engine. -/
 structure EditEngine where
   mode : Mode := .normal
   undoSessionOpen : Bool := false
@@ -166,7 +149,6 @@ structure EditStepResult where
   effects : List EditBufferEff
   deriving Repr, DecidableEq, BEq
 
-/-- Single step of the Vim edit/undo/dot-repeat state machine (Gate 0 C3/C6, `SPEC.md:265, 281-284`). -/
 def stepEditWith (p : EditPolicy) (readOnly : Bool) (eng : EditEngine) (act : EditAction) :
     EditStepResult :=
   match act with
@@ -271,7 +253,6 @@ def stepEditWith (p : EditPolicy) (readOnly : Bool) (eng : EditEngine) (act : Ed
 def stepEdit (readOnly : Bool) (eng : EditEngine) (act : EditAction) : EditStepResult :=
   stepEditWith .correct readOnly eng act
 
-/-- Run a sequence of `EditAction`s, accumulating all emitted `EditBufferEff`s in order. -/
 def runEditActionsWith (p : EditPolicy) (readOnly : Bool) (eng : EditEngine) :
     List EditAction → EditStepResult
   | [] => { engine := eng, effects := [] }

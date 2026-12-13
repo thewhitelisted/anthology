@@ -213,7 +213,6 @@ impl VimEngine {
         self.last_change.as_ref()
     }
 
-    /// Manually enter `:s/.../c` confirm state (for tests or command execution).
     pub fn set_confirm_state(&mut self, confirm: Option<ConfirmState>) {
         self.confirm = confirm;
     }
@@ -259,9 +258,7 @@ impl VimEngine {
             && matches!(key.code(), KeyCode::Char('[') | KeyCode::Char('c'))
     }
 
-    /// Strict Vim-owned `Esc` priority stack (`SPEC.md:290`, `lean/AnthologyVim/Modal.lean`).
     fn handle_esc(&mut self, context: &Context<'_>) -> (Vec<Effect>, bool) {
-        // Level 1: Exit active `:s/.../c` confirm prompt (keeping accepted replacements).
         if self.confirm.is_some() {
             self.confirm = None;
             self.clear_pending();
@@ -274,7 +271,6 @@ impl VimEngine {
             return (effects, true);
         }
 
-        // Level 4: Cancel pending count, operator, prefix, or which-key strip.
         if self.is_pending_active() {
             self.clear_pending();
             if self.mode == Mode::OperatorPending {
@@ -283,7 +279,6 @@ impl VimEngine {
             return (Vec::new(), true);
         }
 
-        // Level 5: Exit non-Normal mode to Normal.
         if self.mode != Mode::Normal {
             let prev_mode = self.mode;
             self.mode = Mode::Normal;
@@ -322,13 +317,11 @@ impl VimEngine {
             return (effects, true);
         }
 
-        // Level 6: Clear active search highlights in Normal mode if configured.
         if self.config.clear_search_on_esc && self.search_highlight_active {
             self.search_highlight_active = false;
             return (Vec::new(), true);
         }
 
-        // Level 7 handoff: unconsumed so the app may run Back to current.
         (Vec::new(), false)
     }
 
@@ -824,7 +817,6 @@ impl VimEngine {
     fn step_normal_like_key(&mut self, key: Key, context: &Context<'_>) -> Vec<Effect> {
         let cur = snap_grapheme(context.text, context.selection.head);
 
-        // Handle active prefix states first
         match self.prefix.clone() {
             PrefixState::RegisterSelect => {
                 self.prefix = PrefixState::None;
@@ -953,7 +945,6 @@ impl VimEngine {
             PrefixState::None => {}
         }
 
-        // Count digits (`1`..=`9`, or `0` when count already started)
         if let (KeyCode::Char(c), Modifiers::NONE) = (key.code(), key.modifiers())
             && ((c.is_ascii_digit() && c != '0') || (c == '0' && self.count.is_some()))
         {
@@ -968,7 +959,6 @@ impl VimEngine {
             return Vec::new();
         }
 
-        // Ctrl chords
         if key.modifiers() == Modifiers::CTRL {
             return match key.code() {
                 KeyCode::Char('r') if self.mode == Mode::Normal => {
@@ -1034,7 +1024,6 @@ impl VimEngine {
             return Vec::new();
         };
 
-        // Operator-pending doubled operators (`dd`, `cc`, `yy`, `>>`, `<<`) or text-object prefixes (`i`, `a`)
         if self.mode == Mode::OperatorPending {
             match (self.operator, c) {
                 (Some(Operator::Delete), 'd') => {
@@ -1073,7 +1062,6 @@ impl VimEngine {
             }
         }
 
-        // Visual-mode text objects (`i`/`a`) and operators (`d`/`c`/`y`/`>`/`<`)
         if matches!(self.mode, Mode::Visual(_)) {
             match c {
                 'i' => {
@@ -1125,7 +1113,6 @@ impl VimEngine {
         }
 
         match c {
-            // Prefix starters
             'g' => {
                 self.prefix = PrefixState::G;
                 self.pending_keys.push(key);
@@ -1200,7 +1187,7 @@ impl VimEngine {
                 self.clear_pending();
                 Vec::new()
             }
-            // Motions
+
             'h' => {
                 let count = self.effective_count();
                 let target = move_left(context.text, cur, count, false);
@@ -1308,7 +1295,7 @@ impl VimEngine {
                 self.sticky_x = None;
                 self.apply_motion_target(context, cur, target, false, true)
             }
-            // Visual mode entry
+
             'v' if self.mode == Mode::Normal => {
                 self.clear_pending();
                 self.mode = Mode::Visual(VisualKind::Char);
@@ -1327,7 +1314,7 @@ impl VimEngine {
                     kind: SelectionKind::Visual(VisualKind::Line),
                 })]
             }
-            // Operators (Normal → OperatorPending)
+
             'd' | 'c' | 'y' | '>' | '<' if self.mode == Mode::Normal => {
                 let op = match c {
                     'd' => Operator::Delete,
@@ -1343,7 +1330,7 @@ impl VimEngine {
                 self.which_key_open = true;
                 Vec::new()
             }
-            // Insert / Replace entry
+
             'i' if self.mode == Mode::Normal => self.enter_insert(context, cur),
             'I' if self.mode == Mode::Normal => {
                 let at = move_first_non_blank(context.text, cur);
@@ -1401,7 +1388,7 @@ impl VimEngine {
                     (start, start)
                 };
                 let mut effects = self.enter_insert(context, caret_after);
-                // Insert newline inside the newly opened session before positioning caret
+
                 let sel = effects.pop();
                 effects.push(Effect::Buffer(BufferEffect::Replace(vec![Edit::new(
                     insert_at..insert_at,
@@ -1419,7 +1406,7 @@ impl VimEngine {
                 Vec::new()
             }
             'R' if self.mode == Mode::Normal => self.enter_replace(context),
-            // Shorthand editing commands
+
             'x' | 'X' if self.mode == Mode::Normal => {
                 let count = self.effective_count();
                 self.clear_pending();
@@ -1526,7 +1513,7 @@ impl VimEngine {
                 self.clear_pending();
                 self.execute_dot_repeat(context, cur)
             }
-            // Search & Command-line
+
             '/' | '?' if self.mode == Mode::Normal => {
                 self.clear_pending();
                 self.mode = Mode::Search;
@@ -1857,7 +1844,7 @@ impl VimEngine {
         if ranges.len() == 1 {
             return self.apply_operator_on_range(context, op, ranges[0].clone(), linewise, reg);
         }
-        // Multi-range (blockwise visual selection)
+
         let joined: String = ranges
             .iter()
             .filter_map(|r| context.text.slice(r.clone()).ok())
@@ -1916,7 +1903,7 @@ impl VimEngine {
                     },
                     self.config.clipboard,
                 );
-                // Yank is non-mutating: never overwrites `last_change` (`SPEC.md:283`).
+
                 vec![Effect::Select(Selection::caret(clamp_normal_caret(
                     context.text,
                     range.start,
@@ -1958,7 +1945,7 @@ impl VimEngine {
                     },
                     self.config.clipboard,
                 );
-                // Keep trailing line break on linewise change (`cc`)
+
                 let del_range = if linewise && range.end > range.start {
                     let last_line =
                         line_of(context.text, range.end.saturating_sub(1).max(range.start));
@@ -2293,7 +2280,7 @@ impl VimEngine {
                 }
             }
         };
-        // Preserve `last_change` for repeated `.` presses (`SPEC.md:283`).
+
         self.last_change = Some(change);
         effects
     }
@@ -2401,7 +2388,6 @@ impl Engine for VimEngine {
         }
         let mut out = Vec::new();
 
-        // User-defined keymap continuations
         if !self.pending_keys.is_empty()
             && let Some(map_mode) = self.mode.map_mode()
             && let Some(mappings) = self.config.maps.get(&map_mode)
@@ -2432,7 +2418,6 @@ impl Engine for VimEngine {
             }
         }
 
-        // Built-in prefix continuations
         let builtins: &[(&str, char)] = match self.prefix {
             PrefixState::G => &[
                 ("first line", 'g'),

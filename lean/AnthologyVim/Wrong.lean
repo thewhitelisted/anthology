@@ -2,8 +2,6 @@ import AnthologyVim.Witnesses
 
 namespace AnthologyVim.Examples
 
-/-! ## Part A: Wrong models failing each `Esc` priority theorem -/
-
 theorem wrong_pending_before_confirm_breaks_confirm_priority :
     ¬ EscConfirmPriority { confirmBeforePending := false } := by
   intro h
@@ -53,8 +51,6 @@ theorem wrong_ignores_ctrl_aliases_breaks_aliases_equivalent :
   revert this
   decide
 
-/-! ## Part B: Wrong models failing each selection theorem -/
-
 theorem wrong_no_boundary_check_breaks_rejects_non_boundary :
     ¬ SelectionRejectsNonBoundary { checkBoundaries := false } := by
   intro h
@@ -95,8 +91,6 @@ theorem wrong_block_keeps_empty_lines_breaks_empty_buffer :
   revert this
   decide
 
-/-! ## Part C: Wrong models failing each text-object theorem -/
-
 theorem wrong_no_trim_blanks_breaks_section_inner_trims_trailing_blanks :
     ¬ SectionInnerTrimsTrailingBlanks { trimInnerSectionBlanks := false } := by
   intro h
@@ -130,8 +124,6 @@ theorem wrong_non_strict_jump_breaks_structural_jump_strictly_monotone :
   intro h
   have := (h sampleDoc .section 5 5).1 (by decide)
   omega
-
-/-! ## Part D: Wrong models failing each undo / dot-repeat theorem -/
 
 theorem wrong_ignores_read_only_breaks_read_only_no_buffer_effects :
     ¬ ReadOnlyEmitsNoBufferEffects { enforceReadOnly := false } := by

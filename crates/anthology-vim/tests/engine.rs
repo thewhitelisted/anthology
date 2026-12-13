@@ -27,8 +27,6 @@ impl CommandCatalogue for TestCatalogue {
     }
 }
 
-/// Simple wrapping layout that splits each logical line into chunks of `wrap_cols` bytes
-/// (falling back to whole lines if a chunk lands mid-char) so `gj`/`gk` and scroll are testable.
 struct WrappingLayout {
     lines: Vec<VisualLine>,
     vp_first: usize,
@@ -278,34 +276,28 @@ fn esc_priority_stack_and_aliases_and_level7_handoff() {
     };
     let mut h = Harness::with_config("foo bar foo\n", cfg, &[]);
 
-    // Search sets highlight active
     h.keys("/foo");
     h.enter();
     assert!(h.engine.search_highlight_active());
 
-    // Enter Visual, then start pending `g` prefix:
-    // Esc #1 cancels pending prefix (level 4), staying in Visual
     h.keys("vg");
     assert_eq!(h.engine.mode(), Mode::Visual(VisualKind::Char));
     assert!(!h.engine.pending().is_empty());
-    h.ctrl('['); // Ctrl-[ alias
+    h.ctrl('[');
     assert!(h.last_consumed);
     assert_eq!(h.engine.mode(), Mode::Visual(VisualKind::Char));
     assert!(h.engine.pending().is_empty());
     assert!(h.engine.search_highlight_active());
 
-    // Esc #2 exits Visual to Normal (level 5), preserving search highlight
-    h.ctrl('c'); // Ctrl-C alias
+    h.ctrl('c');
     assert!(h.last_consumed);
     assert_eq!(h.engine.mode(), Mode::Normal);
     assert!(h.engine.search_highlight_active());
 
-    // Esc #3 clears search highlight (level 6)
     h.esc();
     assert!(h.last_consumed);
     assert!(!h.engine.search_highlight_active());
 
-    // Esc #4 in idle Normal returns consumed = false for app Level 7 (Back to current)
     let effs = h.esc();
     assert!(!h.last_consumed);
     assert!(effs.is_empty());
@@ -313,25 +305,23 @@ fn esc_priority_stack_and_aliases_and_level7_handoff() {
 
 #[test]
 fn logical_and_visual_vertical_motions_preserve_sticky_columns_and_goal_x() {
-    // Logical j/k with sticky grapheme column across multi-byte UTF-8 and short middle line
     let mut h = Harness::new("€abc\nx\n€def\n");
-    h.keys("ll"); // col 2 ('b')
+    h.keys("ll");
     assert_eq!(h.selection.head, "€a".len());
-    h.key('j'); // short line "x", clamped to 'x' (col 0)
+    h.key('j');
     assert_eq!(h.selection.head, "€abc\n".len());
-    h.key('j'); // restores col 2 ('e' in "€def")!
+    h.key('j');
     assert_eq!(h.selection.head, "€abc\nx\n€d".len());
 
-    // Visual gj/gk on a soft-wrapped single logical line
     let mut h2 = Harness::new("0123456789abcdef\n");
     h2.set_wrap(6, 4);
-    h2.keys("lll"); // offset 3 on visual line 0 (0..6)
+    h2.keys("lll");
     assert_eq!(h2.selection.head, 3);
-    h2.keys("gj"); // offset 9 on visual line 1 (6..12)
+    h2.keys("gj");
     assert_eq!(h2.selection.head, 9);
-    h2.keys("gj"); // offset 15 on visual line 2 (12..17)
+    h2.keys("gj");
     assert_eq!(h2.selection.head, 15);
-    h2.keys("gk"); // back to offset 9
+    h2.keys("gk");
     assert_eq!(h2.selection.head, 9);
 }
 
@@ -347,11 +337,9 @@ fn core_motions_viewport_scroll_and_operators() {
     h.key('0');
     assert_eq!(h.selection.head, 0);
 
-    // 2dd deletes first two lines
     h.keys("2dd");
     assert_eq!(h.buffer.text(), "third line\nfourth line\n");
 
-    // u restores, Ctrl-R redoes
     h.key('u');
     assert_eq!(
         h.buffer.text(),
@@ -360,7 +348,6 @@ fn core_motions_viewport_scroll_and_operators() {
     h.ctrl('r');
     assert_eq!(h.buffer.text(), "third line\nfourth line\n");
 
-    // Scroll & viewport commands emit Scroll / move caret
     h.keys("zz");
     assert!(!h.scrolls.is_empty());
     h.ctrl('d');
@@ -371,41 +358,35 @@ fn core_motions_viewport_scroll_and_operators() {
 
 #[test]
 fn anthology_text_objects_ih_ah_math_link_code() {
-    // Preamble + empty/blank-only heading + populated heading with trailing blank
     let md = "pre\n# Empty\n\n# Pop\nbody\n\n# Next\nok\n";
     let mut h = Harness::new(md);
 
-    // In preamble: dih and dah are no-ops
     h.keys("dih");
     assert_eq!(h.buffer.text(), md);
     h.keys("dah");
     assert_eq!(h.buffer.text(), md);
 
-    // On "# Empty\n\n": dih is a no-op (only blank line), dah deletes heading + blank line
     h.key('j');
     h.keys("dih");
     assert_eq!(h.buffer.text(), md);
     h.keys("dah");
     assert_eq!(h.buffer.text(), "pre\n# Pop\nbody\n\n# Next\nok\n");
 
-    // On "# Pop\nbody\n\n": dih deletes "body\n" leaving the trailing blank line intact!
     h.keys("dih");
     assert_eq!(h.buffer.text(), "pre\n# Pop\n\n# Next\nok\n");
 
-    // Inline math & link: inside span + seek forward on same line only
     let mut h2 = Harness::new("no math here\nx $a+b$ and [lbl](t.md)\n");
-    // On line 0, di$ must NOT jump to line 1!
+
     h2.keys("di$");
     assert_eq!(h2.buffer.text(), "no math here\nx $a+b$ and [lbl](t.md)\n");
-    // On line 1 at col 0 ('x'), di$ seeks forward on the same line to `$a+b$`
+
     h2.key('j');
     h2.keys("di$");
     assert_eq!(h2.buffer.text(), "no math here\nx $$ and [lbl](t.md)\n");
-    // Seek forward on same line to `[lbl](t.md)` and delete inner label
+
     h2.keys("dil");
     assert_eq!(h2.buffer.text(), "no math here\nx $$ and [](t.md)\n");
 
-    // Fenced code ic / ac
     let mut h3 = Harness::new("```\nlet x = 1;\n```\nafter\n");
     h3.key('j');
     h3.keys("dic");
@@ -418,18 +399,17 @@ fn anthology_text_objects_ih_ah_math_link_code() {
 fn counted_structural_jumps_clamp_to_last_or_first_target() {
     let md = "# H1\n$a$\n# H2\n$b$\n# H3\n";
     let mut h = Harness::new(md);
-    // 5]] clamps to H3 (the last heading)
+
     h.keys("5]]");
     assert_eq!(h.selection.head, md.find("# H3").expect("H3"));
-    // Another ]] is a no-op
+
     let before = h.selection.head;
     h.keys("]]");
     assert_eq!(h.selection.head, before);
-    // 10[[ clamps to H1 (the first heading)
+
     h.keys("10[[");
     assert_eq!(h.selection.head, 0);
 
-    // Diagnostics ]d / [d clamping
     h.diagnostics = vec![Span::new(5, 8), Span::new(14, 17)];
     h.keys("3]d");
     assert_eq!(h.selection.head, 14);
@@ -440,12 +420,11 @@ fn counted_structural_jumps_clamp_to_last_or_first_target() {
 #[test]
 fn registers_separate_vs_unnamedplus_and_black_hole() {
     let mut h = Harness::new("one\ntwo\nthree\n");
-    // Yank line 1 into system clipboard `"+yy`
+
     h.keys("\"+yy");
     assert_eq!(h.engine.registers().system().expect("sys").text, "one\n");
     assert!(h.engine.registers().unnamed().is_none());
 
-    // Delete line 1 into unnamed `dd` — does NOT clobber system clipboard!
     h.keys("dd");
     assert_eq!(
         h.engine.registers().unnamed().expect("unnamed").text,
@@ -453,7 +432,6 @@ fn registers_separate_vs_unnamedplus_and_black_hole() {
     );
     assert_eq!(h.engine.registers().system().expect("sys").text, "one\n");
 
-    // Black-hole delete `"_dd` does NOT overwrite unnamed register!
     h.keys("\"_dd");
     assert_eq!(h.buffer.text(), "three\n");
     assert_eq!(
@@ -461,7 +439,6 @@ fn registers_separate_vs_unnamedplus_and_black_hole() {
         "one\n"
     );
 
-    // `unnamedplus` syncs `""` and `"+`
     let cfg = VimConfig {
         clipboard: ClipboardMode::UnnamedPlus,
         ..VimConfig::default()
@@ -474,29 +451,28 @@ fn registers_separate_vs_unnamedplus_and_black_hole() {
 #[test]
 fn jumplist_ctrl_o_and_ctrl_i_roundtrip() {
     let mut h = Harness::new("line1\nline2\nline3\n");
-    h.key('G'); // jump from 0 to line3 (12)
+    h.key('G');
     assert_eq!(h.selection.head, 12);
-    h.ctrl('o'); // back to 0
+    h.ctrl('o');
     assert_eq!(h.selection.head, 0);
-    h.ctrl('i'); // forward to 12
+    h.ctrl('i');
     assert_eq!(h.selection.head, 12);
 }
 
 #[test]
 fn semantic_dot_repeat_insert_operator_and_yank_preservation() {
     let mut h = Harness::new("foo bar baz\n");
-    // Insert session -> 1 undo step, repeatable via `.`, preserved across `yy`
+
     h.key('i');
     h.text("hi ");
     h.esc();
     assert_eq!(h.buffer.text(), "hi foo bar baz\n");
-    h.keys("yy"); // non-mutating: must not clobber `.`
+    h.keys("yy");
     h.key('.');
     assert_eq!(h.buffer.text(), "hi hi foo bar baz\n");
     h.key('u');
     assert_eq!(h.buffer.text(), "hi foo bar baz\n");
 
-    // `diw` + `.`
     let mut h2 = Harness::new("alpha beta gamma\n");
     h2.keys("diw");
     assert_eq!(h2.buffer.text(), " beta gamma\n");
@@ -512,14 +488,14 @@ fn substitute_confirm_keeps_accepted_replacements_on_esc_as_one_undo_step() {
     h.enter();
     assert!(h.engine.confirm_active());
     assert!(h.buffer.is_session_open());
-    h.key('y'); // accept 1st
-    h.key('n'); // skip 2nd
-    h.esc(); // quit confirm prompt, keeping 1st replacement
+    h.key('y');
+    h.key('n');
+    h.esc();
     assert!(!h.engine.confirm_active());
     assert!(!h.buffer.is_session_open());
     assert_eq!(h.engine.mode(), Mode::Normal);
     assert_eq!(h.buffer.text(), "fox dog cat bird cat\n");
-    // Single undo reverts it cleanly
+
     h.key('u');
     assert_eq!(h.buffer.text(), "cat dog cat bird cat\n");
 }
@@ -549,16 +525,14 @@ j = "gj"
     assert_eq!(loaded.config.clipboard, ClipboardMode::UnnamedPlus);
     assert!(loaded.config.clear_search_on_esc);
     assert_eq!(loaded.config.timeout_ms, 400);
-    assert_eq!(loaded.warnings.len(), 1); // duplicate `j` warning
+    assert_eq!(loaded.warnings.len(), 1);
 
-    // Unknown command rejected
     let bad = "[vim.maps.normal]\n\"<leader>z\" = \"no.such_cmd\"\n";
     assert_eq!(
         VimConfig::parse_toml(bad, Some(&cat)),
         Err(ConfigError::UnknownCommand("no.such_cmd".to_owned()))
     );
 
-    // Which-key continuations and command execution
     let mut h = Harness::with_config(
         "- [ ] item\n",
         loaded.config,
@@ -585,7 +559,6 @@ j = "gj"
     assert_eq!(h.ran_commands, vec!["agenda.toggle"]);
     assert!(h.engine.pending().is_empty());
 
-    // Timeout clears unfinished pending sequence
     h.key(' ');
     assert!(!h.engine.pending().is_empty());
     h.feed(Input::Timeout);
@@ -629,7 +602,7 @@ proptest! {
             prop_assert!(h.buffer.is_grapheme_boundary(h.selection.anchor));
             prop_assert!(h.buffer.is_grapheme_boundary(h.selection.head));
         }
-        // Pressing Esc at most 4 times always returns to idle Normal with closed undo session
+
         for _ in 0..4 {
             h.esc();
         }

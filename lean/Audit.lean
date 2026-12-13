@@ -2403,7 +2403,9 @@ import SharedDefinitions
 #print axioms AnthologyVim.Examples.wrong_pending_exits_visual_breaks_pending_priority
 #print axioms AnthologyVim.Examples.wrong_yank_clobbers_last_change_breaks_non_mutating_preserves_last_change
 #print axioms AnthologyVim.boundaries_include_endpoints
+#print axioms AnthologyVim.boundaries_include_endpoints_proof
 #print axioms AnthologyVim.crlf_never_split
+#print axioms AnthologyVim.crlf_never_split_proof
 #print axioms AnthologyVim.dot_repeat_atomic_and_repeatable
 #print axioms AnthologyVim.empty_insert_session_preserves_redo
 #print axioms AnthologyVim.esc_aliases_equivalent
@@ -2422,11 +2424,15 @@ import SharedDefinitions
 #print axioms AnthologyVim.section_inner_trims_trailing_blanks
 #print axioms AnthologyVim.section_preamble_is_none
 #print axioms AnthologyVim.selection_block_excludes_line_breaks_and_empty
+#print axioms AnthologyVim.selection_block_excludes_line_breaks_and_empty_proof
 #print axioms AnthologyVim.selection_char_includes_end_cluster
+#print axioms AnthologyVim.selection_char_includes_end_cluster_proof
 #print axioms AnthologyVim.selection_empty_buffer
 #print axioms AnthologyVim.selection_ranges_well_formed
+#print axioms AnthologyVim.selection_ranges_well_formed_proof
 #print axioms AnthologyVim.selection_rejects_non_boundary
 #print axioms AnthologyVim.snap_back_is_boundary
+#print axioms AnthologyVim.snap_back_is_boundary_proof
 #print axioms AnthologyVim.structural_jump_strictly_monotone
 #print axioms AnthologyWatch.Examples.correct_drops_the_old_spelling_of_a_located_target
 #print axioms AnthologyWatch.Examples.correct_on_ancestor_closure

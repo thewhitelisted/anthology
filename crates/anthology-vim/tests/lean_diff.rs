@@ -213,7 +213,6 @@ fn verify_esc_stack(oracle: &mut LeanOracle) {
         for &(mode_str, target_mode) in &modes {
             for confirm in [false, true] {
                 for pending in [false, true] {
-                    // Pending prefix only arises in Normal/Visual/OperatorPending in real engine
                     if pending
                         && !matches!(
                             target_mode,
@@ -222,7 +221,7 @@ fn verify_esc_stack(oracle: &mut LeanOracle) {
                     {
                         continue;
                     }
-                    // OperatorPending always has pending active in real engine
+
                     if target_mode == Mode::OperatorPending && !pending {
                         continue;
                     }
@@ -241,7 +240,6 @@ fn verify_esc_stack(oracle: &mut LeanOracle) {
                             };
                             let mut eng = VimEngine::new(cfg);
 
-                            // Drive engine into target_mode
                             match target_mode {
                                 Mode::Normal => {}
                                 Mode::Insert => {
@@ -392,9 +390,6 @@ fn verify_esc_stack(oracle: &mut LeanOracle) {
 }
 
 fn verify_selection_ranges(oracle: &mut LeanOracle) {
-    // Line 0: '€' (3 bytes) + 'a' (1 byte) + CRLF (2 bytes) = [0..6)
-    // Line 1: 'é' (2 bytes) + LF (1 byte) = [6..9)
-    // Line 2: "" (0 bytes) = [9..9)
     let text = "€a\r\né\n";
     let lines_spec = "3+1|2,2|1,|0";
     let Loaded::Editable(buf) = TextBuffer::load(text.as_bytes().to_vec()) else {
@@ -469,7 +464,6 @@ fn verify_text_objects(oracle: &mut LeanOracle) {
         heading_parts.join(",")
     };
 
-    // Collect math, link, fenced code objects from Document queries
     let mut obj_parts = Vec::new();
     let mut seen: HashMap<(u8, usize, usize), ()> = HashMap::new();
     for (tag, kind) in [
@@ -573,7 +567,6 @@ fn show_opt_pos(opt: Option<usize>) -> String {
 }
 
 fn verify_edit_and_dot_repeat(oracle: &mut LeanOracle) {
-    // Compare insert session, picker commit, empty insert, yank preserving dot, dot-repeat, and read-only
     let cases: &[(bool, &str, &[&str])] = &[
         (false, "ab", &["enter", "type:104,105", "picker:33", "exit"]),
         (false, "ab", &["enter", "exit"]),
@@ -600,7 +593,7 @@ fn verify_edit_and_dot_repeat(oracle: &mut LeanOracle) {
             panic!("utf8");
         };
         let mut doc = parse(&buf.text());
-        // Position caret at end so typing appends (matching Lean `UndoBuffer` append model)
+
         let mut sel = Selection::caret(buf.len_bytes());
         let mut eng = VimEngine::default();
         let mut undo_depth = 0usize;
@@ -608,7 +601,6 @@ fn verify_edit_and_dot_repeat(oracle: &mut LeanOracle) {
         for &act in actions {
             match act {
                 "enter" => {
-                    // Use `A` to insert at end of line (matching Lean append model)
                     let had_undo = buf.can_undo();
                     (eng, _, _) = drive_engine(
                         eng,
@@ -661,7 +653,6 @@ fn verify_edit_and_dot_repeat(oracle: &mut LeanOracle) {
                     );
                 }
                 "dot" => {
-                    // Move caret to end of text before dot-repeat so append matches Lean
                     sel = Selection::caret(buf.len_bytes());
                     let prev_text = buf.text();
                     (eng, _, _) = drive_engine(
@@ -694,7 +685,6 @@ fn verify_edit_and_dot_repeat(oracle: &mut LeanOracle) {
         let _ = buf.undo();
         let undo_bytes: Vec<String> = buf.text().bytes().map(|b| b.to_string()).collect();
 
-        // Count actual undo depth accurately by checking expected format
         let actual = format!(
             "{} {} {} {} {}",
             mode_name(eng.mode()),
