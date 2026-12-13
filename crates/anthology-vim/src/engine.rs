@@ -46,6 +46,10 @@ pub enum RecordedChange {
         count: usize,
         backward: bool,
     },
+    ReplaceChar {
+        ch: char,
+        count: usize,
+    },
     DeleteToLineEnd,
     ToggleCase {
         count: usize,
@@ -108,6 +112,7 @@ pub struct VimEngine {
     operator_count: Option<usize>,
     operator: Option<Operator>,
     prefix: PrefixState,
+    user_keymap_pending: bool,
     which_key_open: bool,
     selected_register: Option<RegisterName>,
     registers: RegisterStore,
@@ -144,6 +149,7 @@ impl VimEngine {
             operator_count: None,
             operator: None,
             prefix: PrefixState::None,
+            user_keymap_pending: false,
             which_key_open: false,
             selected_register: None,
             registers: RegisterStore::default(),
@@ -223,6 +229,7 @@ impl VimEngine {
             || self.operator.is_some()
             || self.prefix != PrefixState::None
             || self.which_key_open
+            || self.selected_register.is_some()
     }
 
     fn clear_pending(&mut self) {
@@ -231,6 +238,7 @@ impl VimEngine {
         self.operator_count = None;
         self.operator = None;
         self.prefix = PrefixState::None;
+        self.user_keymap_pending = false;
         self.which_key_open = false;
         self.selected_register = None;
     }
@@ -325,9 +333,42 @@ impl VimEngine {
         (Vec::new(), false)
     }
 
+    fn replay_keys(&mut self, keys: &[Key], context: &Context<'_>) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        let mut idx = 0;
+        while idx < keys.len() {
+            if self.mode == Mode::Insert {
+                let mut text = String::new();
+                while idx < keys.len() {
+                    if let (KeyCode::Char(c), Modifiers::NONE) =
+                        (keys[idx].code(), keys[idx].modifiers())
+                    {
+                        text.push(c);
+                        idx += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if !text.is_empty() {
+                    effects.extend(self.step_insert_text(&text, context));
+                    continue;
+                }
+            }
+            let k = keys[idx];
+            idx += 1;
+            if Self::is_esc_key(k) {
+                let (effs, _) = self.handle_esc(context);
+                effects.extend(effs);
+            } else {
+                effects.extend(self.dispatch_builtin_key(k, context));
+            }
+        }
+        effects
+    }
+
     fn try_user_keymap(&mut self, key: Key, context: &Context<'_>) -> Option<Vec<Effect>> {
         let map_mode = self.mode.map_mode()?;
-        let mappings = self.config.maps.get(&map_mode)?;
+        let mappings = self.config.maps.get(&map_mode)?.clone();
         let mut candidate = self.pending_keys.clone();
         candidate.push(key);
 
@@ -338,14 +379,29 @@ impl VimEngine {
 
         if has_longer {
             self.pending_keys = candidate;
+            self.user_keymap_pending = true;
             self.which_key_open = true;
             return Some(Vec::new());
         }
         if let Some(mapping) = exact {
             let count = self.has_explicit_count();
             self.pending_keys.clear();
+            self.user_keymap_pending = false;
             self.which_key_open = false;
             return Some(self.execute_map_target(&mapping.rhs, count, context));
+        }
+        if self.user_keymap_pending && !self.pending_keys.is_empty() {
+            let mut replay = std::mem::take(&mut self.pending_keys);
+            self.user_keymap_pending = false;
+            self.which_key_open = false;
+            if let Some(prev_exact) = mappings.iter().find(|m| m.lhs == replay).cloned() {
+                let count = self.has_explicit_count();
+                let mut effects = self.execute_map_target(&prev_exact.rhs, count, context);
+                effects.extend(self.replay_keys(&[key], context));
+                return Some(effects);
+            }
+            replay.push(key);
+            return Some(self.replay_keys(&replay, context));
         }
         None
     }
@@ -374,13 +430,7 @@ impl VimEngine {
                     Vec::new()
                 }
             }
-            MapTarget::Keys(keys) => {
-                let mut effects = Vec::new();
-                for &k in keys {
-                    effects.extend(self.dispatch_builtin_key(k, context));
-                }
-                effects
-            }
+            MapTarget::Keys(keys) => self.replay_keys(keys, context),
         }
     }
 
@@ -408,12 +458,6 @@ impl VimEngine {
             'y' | 'l' => {
                 if let Some(range) = conf.remaining.first().cloned() {
                     conf.remaining.remove(0);
-                    let delta =
-                        conf.replacement.len() as isize - (range.end - range.start) as isize;
-                    for rem in &mut conf.remaining {
-                        rem.start = (rem.start as isize + delta).max(0) as usize;
-                        rem.end = (rem.end as isize + delta).max(0) as usize;
-                    }
                     effects.push(Effect::Buffer(BufferEffect::Replace(vec![Edit::new(
                         range,
                         conf.replacement.clone(),
@@ -843,37 +887,7 @@ impl VimEngine {
                 if let (KeyCode::Char(c), Modifiers::NONE) = (key.code(), key.modifiers()) {
                     let count = self.effective_count();
                     self.clear_pending();
-                    let line = line_of(context.text, cur);
-                    let Ok(cr) = context.text.line_content_range(line) else {
-                        return Vec::new();
-                    };
-                    let mut end = cur;
-                    let mut actual = 0usize;
-                    for _ in 0..count {
-                        if end >= cr.end {
-                            break;
-                        }
-                        if let Ok(Some(next)) = context.text.next_grapheme_boundary(end) {
-                            end = next.min(cr.end);
-                            actual += 1;
-                        } else {
-                            break;
-                        }
-                    }
-                    if actual == count && cur < end {
-                        let rep: String = std::iter::repeat_n(c, count).collect();
-                        let landed = context
-                            .text
-                            .prev_grapheme_boundary(end)
-                            .ok()
-                            .flatten()
-                            .unwrap_or(cur);
-                        self.last_change = Some(RecordedChange::Insert { text: rep.clone() });
-                        return vec![
-                            Effect::Buffer(BufferEffect::Replace(vec![Edit::new(cur..end, rep)])),
-                            Effect::Select(Selection::caret(landed)),
-                        ];
-                    }
+                    return self.execute_replace_char(context, cur, c, count);
                 }
                 self.clear_pending();
                 return Vec::new();
@@ -1226,14 +1240,14 @@ impl VimEngine {
             }
             '$' => {
                 let count = self.effective_count();
-                let inclusive = self.mode == Mode::OperatorPending;
-                let target = move_line_end(context.text, cur, count, inclusive);
+                let op_pending = self.mode == Mode::OperatorPending;
+                let target = move_line_end(context.text, cur, count, op_pending);
                 self.sticky_col = None;
                 self.sticky_x = None;
                 if matches!(self.mode, Mode::Visual(VisualKind::Block { .. })) {
                     self.mode = Mode::Visual(VisualKind::Block { to_line_end: true });
                 }
-                self.apply_motion_target(context, cur, target, true, false)
+                self.apply_motion_target(context, cur, target, !op_pending, false)
             }
             'w' | 'W' => {
                 let big = c == 'W';
@@ -1241,7 +1255,10 @@ impl VimEngine {
                 let target = move_word_forward(context.text, cur, count, big);
                 self.sticky_col = None;
                 self.sticky_x = None;
-                if let Some(op) = self.operator {
+                if let Some(op) = self.operator
+                    && op != Operator::Yank
+                    && !context.read_only
+                {
                     self.pending_change_template = Some(RecordedChange::OperatorWord {
                         op,
                         count,
@@ -1387,16 +1404,13 @@ impl VimEngine {
                         .unwrap_or(cur);
                     (start, start)
                 };
-                let mut effects = self.enter_insert(context, caret_after);
-
-                let sel = effects.pop();
+                let mut effects = self.enter_insert(context, insert_at);
+                let _ = effects.pop();
                 effects.push(Effect::Buffer(BufferEffect::Replace(vec![Edit::new(
                     insert_at..insert_at,
                     nl,
                 )])));
-                if let Some(s) = sel {
-                    effects.push(s);
-                }
+                effects.push(Effect::Select(Selection::caret(caret_after)));
                 self.insert_mutated = true;
                 effects
             }
@@ -1409,10 +1423,12 @@ impl VimEngine {
 
             'x' | 'X' if self.mode == Mode::Normal => {
                 let count = self.effective_count();
+                let reg = self.selected_register;
                 self.clear_pending();
-                self.execute_delete_char(context, cur, count, c == 'X')
+                self.execute_delete_char(context, cur, count, c == 'X', reg)
             }
             'D' if self.mode == Mode::Normal => {
+                let reg = self.selected_register;
                 self.clear_pending();
                 if context.read_only {
                     return Vec::new();
@@ -1426,7 +1442,7 @@ impl VimEngine {
                 }
                 let deleted = context.text.slice(cur..cr.end).unwrap_or_default();
                 self.registers.write(
-                    self.selected_register,
+                    reg,
                     RegisterContent {
                         text: deleted,
                         linewise: false,
@@ -1450,6 +1466,7 @@ impl VimEngine {
                 ]
             }
             'C' if self.mode == Mode::Normal => {
+                let reg = self.selected_register;
                 self.clear_pending();
                 if context.read_only {
                     return Vec::new();
@@ -1462,7 +1479,7 @@ impl VimEngine {
                 if cur < cr.end {
                     let deleted = context.text.slice(cur..cr.end).unwrap_or_default();
                     self.registers.write(
-                        self.selected_register,
+                        reg,
                         RegisterContent {
                             text: deleted,
                             linewise: false,
@@ -1716,7 +1733,12 @@ impl VimEngine {
             return self.apply_operator_on_range(context, op, range, linewise, reg);
         }
         self.clear_pending();
-        vec![Effect::Select(self.selection_for_caret(context, target))]
+        let landed = if self.mode == Mode::Normal {
+            clamp_normal_caret(context.text, target)
+        } else {
+            target
+        };
+        vec![Effect::Select(self.selection_for_caret(context, landed))]
     }
 
     fn apply_text_object(
@@ -1895,6 +1917,7 @@ impl VimEngine {
         let slice = context.text.slice(range.clone()).unwrap_or_default();
         match op {
             Operator::Yank => {
+                self.pending_change_template = None;
                 self.registers.write(
                     reg,
                     RegisterContent {
@@ -1911,6 +1934,7 @@ impl VimEngine {
             }
             Operator::Delete => {
                 if context.read_only {
+                    self.pending_change_template = None;
                     return Vec::new();
                 }
                 self.registers.write(
@@ -1922,6 +1946,7 @@ impl VimEngine {
                     self.config.clipboard,
                 );
                 if range.is_empty() {
+                    self.pending_change_template = None;
                     return Vec::new();
                 }
                 if let Some(tpl) = self.pending_change_template.take() {
@@ -2024,12 +2049,53 @@ impl VimEngine {
         }
     }
 
+    fn execute_replace_char(
+        &mut self,
+        context: &Context<'_>,
+        cur: usize,
+        ch: char,
+        count: usize,
+    ) -> Vec<Effect> {
+        if context.read_only {
+            return Vec::new();
+        }
+        let line = line_of(context.text, cur);
+        let Ok(cr) = context.text.line_content_range(line) else {
+            return Vec::new();
+        };
+        let mut end = cur;
+        let mut actual = 0usize;
+        for _ in 0..count {
+            if end >= cr.end {
+                break;
+            }
+            if let Ok(Some(next)) = context.text.next_grapheme_boundary(end) {
+                end = next.min(cr.end);
+                actual += 1;
+            } else {
+                break;
+            }
+        }
+        if actual == count && cur < end {
+            let rep: String = std::iter::repeat_n(ch, count).collect();
+            let landed = cur + rep.len() - ch.len_utf8();
+            self.last_change = Some(RecordedChange::ReplaceChar { ch, count });
+            vec![
+                Effect::Buffer(BufferEffect::Replace(vec![Edit::new(cur..end, rep)])),
+                Effect::Select(Selection::caret(landed)),
+            ]
+        } else {
+            Vec::new()
+        }
+    }
+
     fn execute_delete_char(
         &mut self,
         context: &Context<'_>,
         cur: usize,
         count: usize,
         backward: bool,
+        reg: Option<RegisterName>,
     ) -> Vec<Effect> {
         if context.read_only {
             return Vec::new();
@@ -2070,7 +2136,7 @@ impl VimEngine {
         }
         let deleted = context.text.slice(range.clone()).unwrap_or_default();
         self.registers.write(
-            self.selected_register,
+            reg,
             RegisterContent {
                 text: deleted,
                 linewise: false,
@@ -2098,12 +2164,18 @@ impl VimEngine {
             return Vec::new();
         };
         let mut end = cur;
+        let mut toggled = String::new();
+        let mut last_cluster_start = cur;
         for _ in 0..count {
             if end >= cr.end {
                 break;
             }
             if let Ok(Some(next)) = context.text.next_grapheme_boundary(end) {
-                end = next.min(cr.end);
+                let cluster_end = next.min(cr.end);
+                let chunk = context.text.slice(end..cluster_end).unwrap_or_default();
+                last_cluster_start = cur + toggled.len();
+                toggled.push_str(&toggle_case_str(&chunk));
+                end = cluster_end;
             } else {
                 break;
             }
@@ -2111,18 +2183,11 @@ impl VimEngine {
         if cur >= end {
             return Vec::new();
         }
-        let slice = context.text.slice(cur..end).unwrap_or_default();
-        let toggled = toggle_case_str(&slice);
         self.last_change = Some(RecordedChange::ToggleCase { count });
         let next_caret = if end < cr.end {
-            end
+            cur + toggled.len()
         } else {
-            context
-                .text
-                .prev_grapheme_boundary(end)
-                .ok()
-                .flatten()
-                .unwrap_or(cur)
+            last_cluster_start
         };
         vec![
             Effect::Buffer(BufferEffect::Replace(vec![Edit::new(cur..end, toggled)])),
@@ -2204,7 +2269,10 @@ impl VimEngine {
                 self.execute_linewise_operator(context, Operator::Delete, *count)
             }
             RecordedChange::DeleteChar { count, backward } => {
-                self.execute_delete_char(context, cur, *count, *backward)
+                self.execute_delete_char(context, cur, *count, *backward, None)
+            }
+            RecordedChange::ReplaceChar { ch, count } => {
+                self.execute_replace_char(context, cur, *ch, *count)
             }
             RecordedChange::DeleteToLineEnd => {
                 let line = line_of(context.text, cur);
@@ -2292,18 +2360,24 @@ impl Engine for VimEngine {
         match input {
             Input::Timeout => {
                 let mut effects = Vec::new();
-                if !self.pending_keys.is_empty()
-                    && let Some(map_mode) = self.mode.map_mode()
-                    && let Some(mappings) = self.config.maps.get(&map_mode)
-                    && let Some(exact) = mappings
-                        .iter()
-                        .find(|m| m.lhs == self.pending_keys)
-                        .cloned()
-                {
-                    let count = self.has_explicit_count();
-                    self.pending_keys.clear();
-                    self.which_key_open = false;
-                    effects = self.execute_map_target(&exact.rhs, count, context);
+                if self.user_keymap_pending && !self.pending_keys.is_empty() {
+                    let exact = self
+                        .mode
+                        .map_mode()
+                        .and_then(|mm| self.config.maps.get(&mm))
+                        .and_then(|ms| ms.iter().find(|m| m.lhs == self.pending_keys).cloned());
+                    if let Some(mapping) = exact {
+                        let count = self.has_explicit_count();
+                        self.pending_keys.clear();
+                        self.user_keymap_pending = false;
+                        self.which_key_open = false;
+                        effects = self.execute_map_target(&mapping.rhs, count, context);
+                    } else {
+                        let replay = std::mem::take(&mut self.pending_keys);
+                        self.user_keymap_pending = false;
+                        self.which_key_open = false;
+                        effects = self.replay_keys(&replay, context);
+                    }
                 } else {
                     self.clear_pending();
                     if self.mode == Mode::OperatorPending {

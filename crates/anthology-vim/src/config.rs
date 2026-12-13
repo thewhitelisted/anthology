@@ -206,7 +206,7 @@ impl VimConfig {
             if section == Section::Other {
                 continue;
             }
-            let Some((raw_key, raw_val)) = line.split_once('=') else {
+            let Some((raw_key, raw_val)) = split_toml_kv(line) else {
                 return Err(ConfigError::Parse {
                     line: line_no,
                     message: "expected key = value".to_owned(),
@@ -283,6 +283,24 @@ impl VimConfig {
 
         Ok(ConfigLoad { config, warnings })
     }
+}
+
+fn split_toml_kv(line: &str) -> Option<(&str, &str)> {
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for (i, c) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match c {
+            '\\' if in_quotes => escaped = true,
+            '"' => in_quotes = !in_quotes,
+            '=' if !in_quotes => return Some((&line[..i], &line[i + 1..])),
+            _ => {}
+        }
+    }
+    None
 }
 
 fn strip_toml_comment(line: &str) -> &str {

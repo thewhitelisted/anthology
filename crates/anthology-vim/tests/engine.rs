@@ -501,6 +501,192 @@ fn substitute_confirm_keeps_accepted_replacements_on_esc_as_one_undo_step() {
 }
 
 #[test]
+fn substitute_confirm_unequal_lengths_does_not_double_shift() {
+    let mut h_longer = Harness::new("a x a x a\n");
+    h_longer.keys(":%s/a/long/gc");
+    h_longer.enter();
+    h_longer.key('y');
+    h_longer.key('n');
+    h_longer.key('y');
+    assert!(!h_longer.engine.confirm_active());
+    assert_eq!(h_longer.buffer.text(), "long x a x long\n");
+
+    let mut h_shorter = Harness::new("hello x hello x hello\n");
+    h_shorter.keys(":%s/hello/h/gc");
+    h_shorter.enter();
+    h_shorter.key('y');
+    h_shorter.key('y');
+    h_shorter.key('l');
+    assert!(!h_shorter.engine.confirm_active());
+    assert_eq!(h_shorter.buffer.text(), "h x h x h\n");
+}
+
+#[test]
+fn dollar_operators_preserve_line_breaks() {
+    let mut h1 = Harness::new("alpha beta\ngamma\n");
+    h1.keys("wd$");
+    assert_eq!(h1.buffer.text(), "alpha \ngamma\n");
+
+    let mut h2 = Harness::new("alpha beta\ngamma\n");
+    h2.keys("wc$");
+    h2.text("Z");
+    h2.esc();
+    assert_eq!(h2.buffer.text(), "alpha Z\ngamma\n");
+
+    let mut h3 = Harness::new("alpha beta\ngamma\n");
+    h3.keys("wy$");
+    assert_eq!(
+        h3.engine.registers().unnamed().expect("unnamed").text,
+        "beta"
+    );
+    assert_eq!(h3.buffer.text(), "alpha beta\ngamma\n");
+}
+
+#[test]
+fn shorthand_deletes_respect_selected_register_and_esc_cancels_register() {
+    let mut h = Harness::new("abcdef\n");
+    h.keys("\"+x");
+    assert_eq!(h.buffer.text(), "bcdef\n");
+    assert_eq!(h.engine.registers().system().expect("sys").text, "a");
+
+    h.keys("\"_x");
+    assert_eq!(h.buffer.text(), "cdef\n");
+    assert_eq!(h.engine.registers().system().expect("sys").text, "a");
+
+    h.key('l');
+    h.keys("\"+X");
+    assert_eq!(h.buffer.text(), "def\n");
+    assert_eq!(h.engine.registers().system().expect("sys").text, "c");
+
+    h.keys("\"+D");
+    assert_eq!(h.buffer.text(), "\n");
+    assert_eq!(h.engine.registers().system().expect("sys").text, "def");
+
+    let mut h2 = Harness::new("xyz\n");
+    h2.keys("\"_D");
+    assert_eq!(h2.buffer.text(), "\n");
+    assert!(h2.engine.registers().unnamed().is_none());
+
+    let mut h3 = Harness::new("hello\n");
+    h3.keys("\"+C");
+    h3.text("world");
+    h3.esc();
+    assert_eq!(h3.buffer.text(), "world\n");
+    assert_eq!(h3.engine.registers().system().expect("sys").text, "hello");
+
+    let mut h4 = Harness::new("abc\n");
+    h4.keys("\"+");
+    h4.esc();
+    assert!(h4.last_consumed);
+    h4.key('x');
+    assert_eq!(h4.engine.registers().unnamed().expect("unnamed").text, "a");
+    assert!(h4.engine.registers().system().is_none());
+}
+
+#[test]
+fn multi_key_insert_keymap_esc_mismatch_and_timeout_replay() {
+    let toml = r#"
+[vim]
+enabled = true
+
+[vim.maps.insert]
+jj = "<Esc>"
+
+[vim.maps.normal]
+"=" = "agenda.toggle"
+"#;
+    let cat = TestCatalogue::new(&[("agenda.toggle", "Toggle Agenda")]);
+    let loaded = VimConfig::parse_toml(toml, Some(&cat)).expect("valid toml");
+
+    let mut h = Harness::with_config("hi\n", loaded.config, &[("agenda.toggle", "Toggle Agenda")]);
+    h.key('=');
+    assert_eq!(h.ran_commands, vec!["agenda.toggle"]);
+
+    h.key('A');
+    assert_eq!(h.engine.mode(), Mode::Insert);
+    h.keys("jj");
+    assert_eq!(h.engine.mode(), Mode::Normal);
+    assert!(!h.buffer.is_session_open());
+    assert_eq!(h.buffer.text(), "hi\n");
+
+    h.key('A');
+    h.keys("ja");
+    assert_eq!(h.engine.mode(), Mode::Insert);
+    assert_eq!(h.buffer.text(), "hija\n");
+    h.key('j');
+    h.feed(Input::Timeout);
+    assert_eq!(h.buffer.text(), "hijaj\n");
+    h.esc();
+    assert_eq!(h.engine.mode(), Mode::Normal);
+}
+
+#[test]
+fn pending_change_template_does_not_leak_across_yw_or_read_only_dw() {
+    let mut h = Harness::new("one two three\n");
+    h.keys("yw");
+    h.key('i');
+    h.text("hi ");
+    h.esc();
+    assert_eq!(h.buffer.text(), "hi one two three\n");
+    h.key('.');
+    assert_eq!(h.buffer.text(), "hi hi one two three\n");
+
+    let mut h2 = Harness::new("one two three\n");
+    h2.read_only = true;
+    h2.keys("dw");
+    h2.read_only = false;
+    h2.key('i');
+    h2.text("ok ");
+    h2.esc();
+    assert_eq!(h2.buffer.text(), "ok one two three\n");
+    h2.key('.');
+    assert_eq!(h2.buffer.text(), "ok ok one two three\n");
+}
+
+#[test]
+fn post_edit_carets_for_o_counted_r_dot_and_unicode_toggle_case() {
+    let mut h1 = Harness::new("abc");
+    h1.key('o');
+    h1.text("def");
+    h1.esc();
+    assert_eq!(h1.buffer.text(), "abc\ndef");
+
+    let mut h2 = Harness::new("😀😀😀😀\n");
+    h2.keys("2ra");
+    assert_eq!(h2.buffer.text(), "aa😀😀\n");
+    assert_eq!(h2.selection.head, 1);
+    h2.key('l');
+    h2.key('.');
+    assert_eq!(h2.buffer.text(), "aaaa\n");
+
+    let mut h3 = Harness::new("İx\n");
+    h3.key('~');
+    assert_eq!(h3.buffer.text(), "i\u{307}x\n");
+    assert_eq!(h3.selection.head, "i\u{307}".len());
+
+    let mut h4 = Harness::new("İ\n");
+    h4.key('~');
+    assert_eq!(h4.buffer.text(), "i\u{307}\n");
+    assert_eq!(h4.selection.head, 0);
+}
+
+#[test]
+fn normal_word_motion_clamps_inside_last_word() {
+    let mut h = Harness::new("alpha beta");
+    h.key('w');
+    assert_eq!(h.selection.head, 6);
+    h.key('w');
+    assert_eq!(h.selection.head, 9);
+    assert!(h.buffer.is_grapheme_boundary(h.selection.head));
+
+    let mut h2 = Harness::new("alpha €");
+    h2.key('W');
+    assert_eq!(h2.selection.head, 6);
+    h2.key('W');
+    assert_eq!(h2.selection.head, 6);
+}
+
+#[test]
 fn toml_config_leader_keymaps_which_key_and_validation() {
     let toml = r#"
 [vim]
