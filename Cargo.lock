@@ -17,6 +17,12 @@ version = "0.1.0"
 [[package]]
 name = "anthology-layout"
 version = "0.1.0"
+dependencies = [
+ "anthology-parse",
+ "anthology-text",
+ "proptest",
+ "test-knobs",
+]
 
 [[package]]
 name = "anthology-math"
