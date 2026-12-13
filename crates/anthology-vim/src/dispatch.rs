@@ -57,8 +57,15 @@ pub struct Context<'a> {
     pub read_only: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepOutcome<E> {
+    pub engine: E,
+    pub effects: Vec<Effect>,
+    pub consumed: bool,
+}
+
 pub trait Engine: Sized {
-    fn step(self, input: Input, context: &Context<'_>) -> (Self, Vec<Effect>);
+    fn step(self, input: Input, context: &Context<'_>) -> StepOutcome<Self>;
     fn edited(self, applied: &[AppliedEdit]) -> Self;
     fn mode(&self) -> Mode;
     fn pending(&self) -> &[Key];
