@@ -5,7 +5,10 @@ pub mod shaper;
 pub mod theme;
 
 pub use editor_state::{BufferState, DocumentSource, EditorSaveError, EditorState};
-pub use editor_view::{EditorView, Quit, bind_editor_keys};
+pub use editor_view::{
+    EditorView, Quit, bind_editor_keys, resolve_ime_selection, utf8_offset_to_utf16,
+    utf16_offset_to_utf8,
+};
 pub use layout_adapter::VimLayoutAdapter;
 pub use shaper::GpuiTextShaper;
 pub use theme::EditorTheme;

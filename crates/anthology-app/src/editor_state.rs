@@ -285,6 +285,18 @@ impl EditorState {
         self.goal_x = None;
     }
 
+    pub fn set_selection(&mut self, anchor: usize, head: usize) {
+        let Some(content) = self.content() else {
+            return;
+        };
+        self.cursor.selection = Selection {
+            anchor: snap_grapheme_back(content, anchor),
+            head: snap_grapheme_back(content, head),
+            kind: SelectionKind::Exclusive,
+        };
+        self.goal_x = None;
+    }
+
     pub fn extend_selection_to(&mut self, offset: usize) {
         let Some(content) = self.content() else {
             return;
@@ -585,18 +597,44 @@ impl EditorState {
     }
 
     pub fn save_as(&mut self, path: PathBuf) -> Result<SaveOutcome, EditorSaveError> {
-        self.source = DocumentSource::File {
-            path,
-            disk_hash: None,
+        let bytes = match &self.buffer {
+            BufferState::Editable(buf) => buf.to_bytes(),
+            BufferState::ReadOnly(_) => {
+                self.status_message = "Cannot save read-only file".to_owned();
+                return Err(EditorSaveError::ReadOnly);
+            }
         };
-        self.save()
+        match disk_guard::save_new(&path, &bytes) {
+            Ok(outcome) => {
+                if let BufferState::Editable(buf) = &mut self.buffer {
+                    buf.mark_saved();
+                }
+                self.source = DocumentSource::File {
+                    path: path.clone(),
+                    disk_hash: Some(outcome.disk_hash),
+                };
+                self.conflict = None;
+                self.status_message = format!("Saved {}", path.display());
+                Ok(outcome)
+            }
+            Err(err) => {
+                self.status_message = format!("Save failed: {err}");
+                Err(EditorSaveError::Save(err))
+            }
+        }
     }
 
     pub fn reload_from_disk(&mut self) -> Result<bool, ReadError> {
         let Some(path) = self.file_path().map(Path::to_path_buf) else {
             return Ok(false);
         };
-        let read = disk_guard::read_guarded(&path)?;
+        let read = match disk_guard::read_guarded(&path) {
+            Ok(read) => read,
+            Err(err) => {
+                self.status_message = format!("Reload failed: {err}");
+                return Err(err);
+            }
+        };
         match &mut self.buffer {
             BufferState::Editable(buf) => match buf.reload(&read.bytes) {
                 Ok(applied) => {

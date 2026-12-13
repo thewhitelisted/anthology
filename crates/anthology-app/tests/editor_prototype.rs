@@ -1,6 +1,9 @@
 use std::fs;
 
-use anthology_app::{EditorSaveError, EditorState, VimLayoutAdapter};
+use anthology_app::{
+    DocumentSource, EditorSaveError, EditorState, VimLayoutAdapter, resolve_ime_selection,
+    utf8_offset_to_utf16, utf16_offset_to_utf8,
+};
 use anthology_layout::{CaretShape, LayoutConfig, MonospaceShaper, RunKind, RunStyle};
 use anthology_vim::check_layout;
 
@@ -194,4 +197,86 @@ fn mouse_hit_testing_and_vertical_motion_preserve_goal_x() {
         layout.lines()[3].range
     );
     assert!((layout.x_of(fourth_line_head) - 50.0).abs() < 1e-3);
+}
+
+#[test]
+fn save_as_succeeds_and_failure_preserves_prior_source_and_hash() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let original_path = dir.path().join("original.md");
+    let existing_path = dir.path().join("existing.md");
+    let new_path = dir.path().join("saved_copy.md");
+    fs::write(&original_path, "Original content\n").expect("seed original");
+    fs::write(&existing_path, "Already exists\n").expect("seed existing");
+
+    let mut editor = EditorState::open_file(&original_path).expect("open original");
+    let original_source = editor.source().clone();
+    let original_hash = editor.disk_hash().expect("initial disk hash");
+    editor.set_caret(editor.text().len());
+    assert!(editor.insert_text("More text\n"));
+
+    let err = editor
+        .save_as(existing_path.clone())
+        .expect_err("save_as to existing file must fail");
+    assert!(matches!(err, EditorSaveError::Save(_)));
+    assert_eq!(editor.source(), &original_source);
+    assert_eq!(editor.disk_hash(), Some(original_hash));
+    assert!(editor.is_dirty());
+    assert_eq!(
+        fs::read_to_string(&existing_path).expect("existing untouched"),
+        "Already exists\n"
+    );
+
+    let outcome = editor.save_as(new_path.clone()).expect("save_as new file");
+    assert!(!editor.is_dirty());
+    assert_eq!(
+        editor.source(),
+        &DocumentSource::File {
+            path: new_path.clone(),
+            disk_hash: Some(outcome.disk_hash),
+        }
+    );
+    assert_eq!(
+        fs::read_to_string(&new_path).expect("read new file"),
+        "Original content\nMore text\n"
+    );
+}
+
+#[test]
+fn reload_error_surfaces_in_status_message() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let path = dir.path().join("vanished.md");
+    fs::write(&path, "hello\n").expect("seed file");
+
+    let mut editor = EditorState::open_file(&path).expect("open file");
+    fs::remove_file(&path).expect("remove file");
+
+    let err = editor
+        .reload_from_disk()
+        .expect_err("reload of deleted file must fail");
+    assert!(editor.status_message().contains("Reload failed:"));
+    assert!(editor.status_message().contains(&err.to_string()));
+}
+
+#[test]
+fn ime_utf16_conversion_and_relative_selection_handle_emoji_and_cjk() {
+    let sample = "😀日本語a";
+    assert_eq!(utf16_offset_to_utf8(sample, 0), 0);
+    assert_eq!(utf16_offset_to_utf8(sample, 2), 4);
+    assert_eq!(utf16_offset_to_utf8(sample, 3), 7);
+    assert_eq!(utf16_offset_to_utf8(sample, 5), 13);
+    assert_eq!(utf16_offset_to_utf8(sample, 6), 14);
+    assert_eq!(utf16_offset_to_utf8(sample, 99), 14);
+
+    assert_eq!(utf8_offset_to_utf16(sample, 0), 0);
+    assert_eq!(utf8_offset_to_utf16(sample, 4), 2);
+    assert_eq!(utf8_offset_to_utf16(sample, 7), 3);
+    assert_eq!(utf8_offset_to_utf16(sample, 13), 5);
+    assert_eq!(utf8_offset_to_utf16(sample, 14), 6);
+
+    let insert_start = 10;
+    let caret_sel = resolve_ime_selection(insert_start, sample, 3..3);
+    assert_eq!(caret_sel, 17..17);
+
+    let range_sel = resolve_ime_selection(insert_start, sample, 2..5);
+    assert_eq!(range_sel, 14..23);
 }

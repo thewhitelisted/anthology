@@ -46,6 +46,42 @@ actions!(
     ]
 );
 
+pub fn utf16_offset_to_utf8(text: &str, utf16_offset: usize) -> usize {
+    let mut utf8_offset = 0;
+    let mut utf16_count = 0;
+    for ch in text.chars() {
+        if utf16_count >= utf16_offset {
+            break;
+        }
+        utf16_count += ch.len_utf16();
+        utf8_offset += ch.len_utf8();
+    }
+    utf8_offset
+}
+
+pub fn utf8_offset_to_utf16(text: &str, utf8_offset: usize) -> usize {
+    let mut utf16_offset = 0;
+    let mut utf8_count = 0;
+    for ch in text.chars() {
+        if utf8_count >= utf8_offset {
+            break;
+        }
+        utf8_count += ch.len_utf8();
+        utf16_offset += ch.len_utf16();
+    }
+    utf16_offset
+}
+
+pub fn resolve_ime_selection(
+    insert_start: usize,
+    new_text: &str,
+    relative_utf16: Range<usize>,
+) -> Range<usize> {
+    let rel_start = utf16_offset_to_utf8(new_text, relative_utf16.start);
+    let rel_end = utf16_offset_to_utf8(new_text, relative_utf16.end);
+    insert_start + rel_start..insert_start + rel_end
+}
+
 pub fn bind_editor_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("backspace", Backspace, None),
@@ -137,26 +173,31 @@ impl EditorView {
     }
 
     fn on_left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked_range = None;
         self.state.move_left(false);
         cx.notify();
     }
 
     fn on_right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked_range = None;
         self.state.move_right(false);
         cx.notify();
     }
 
     fn on_select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked_range = None;
         self.state.move_left(true);
         cx.notify();
     }
 
     fn on_select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked_range = None;
         self.state.move_right(true);
         cx.notify();
     }
 
     fn on_up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked_range = None;
         if let Some(layout) = self.last_layout.as_ref() {
             self.state.move_up_in_layout(layout, false);
             cx.notify();
@@ -164,6 +205,7 @@ impl EditorView {
     }
 
     fn on_down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked_range = None;
         if let Some(layout) = self.last_layout.as_ref() {
             self.state.move_down_in_layout(layout, false);
             cx.notify();
@@ -171,6 +213,7 @@ impl EditorView {
     }
 
     fn on_select_up(&mut self, _: &SelectUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked_range = None;
         if let Some(layout) = self.last_layout.as_ref() {
             self.state.move_up_in_layout(layout, true);
             cx.notify();
@@ -178,6 +221,7 @@ impl EditorView {
     }
 
     fn on_select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked_range = None;
         if let Some(layout) = self.last_layout.as_ref() {
             self.state.move_down_in_layout(layout, true);
             cx.notify();
@@ -185,11 +229,13 @@ impl EditorView {
     }
 
     fn on_line_start(&mut self, _: &LineStart, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked_range = None;
         self.state.move_line_start(false);
         cx.notify();
     }
 
     fn on_line_end(&mut self, _: &LineEnd, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked_range = None;
         self.state.move_line_end(false);
         cx.notify();
     }
@@ -200,16 +246,19 @@ impl EditorView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.marked_range = None;
         self.state.move_line_start(true);
         cx.notify();
     }
 
     fn on_select_line_end(&mut self, _: &SelectLineEnd, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked_range = None;
         self.state.move_line_end(true);
         cx.notify();
     }
 
     fn on_select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked_range = None;
         self.state.select_all();
         cx.notify();
     }
@@ -234,6 +283,7 @@ impl EditorView {
     }
 
     fn on_reload(&mut self, _: &Reload, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked_range = None;
         let _ = self.state.reload_from_disk();
         cx.notify();
     }
@@ -246,6 +296,7 @@ impl EditorView {
 
     fn on_cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = self.state.selected_text() {
+            self.marked_range = None;
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             self.state.backspace();
             cx.notify();
@@ -288,6 +339,7 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle);
+        self.marked_range = None;
         self.is_selecting = true;
         let offset = self.offset_for_mouse_position(event.position);
         if event.modifiers.shift {
@@ -328,31 +380,11 @@ impl EditorView {
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {
-        let text = self.state.text();
-        let mut utf8_offset = 0;
-        let mut utf16_count = 0;
-        for ch in text.chars() {
-            if utf16_count >= offset {
-                break;
-            }
-            utf16_count += ch.len_utf16();
-            utf8_offset += ch.len_utf8();
-        }
-        utf8_offset
+        utf16_offset_to_utf8(&self.state.text(), offset)
     }
 
     fn offset_to_utf16(&self, offset: usize) -> usize {
-        let text = self.state.text();
-        let mut utf16_offset = 0;
-        let mut utf8_count = 0;
-        for ch in text.chars() {
-            if utf8_count >= offset {
-                break;
-            }
-            utf8_count += ch.len_utf8();
-            utf16_offset += ch.len_utf16();
-        }
-        utf16_offset
+        utf8_offset_to_utf16(&self.state.text(), offset)
     }
 
     fn range_from_utf16(&self, range_utf16: &Range<usize>) -> Range<usize> {
@@ -479,8 +511,12 @@ impl EntityInputHandler for EditorView {
                 self.marked_range = Some(start..start + new_text.len());
             }
             if let Some(sel_utf16) = new_selected_range_utf16 {
-                let rel = self.range_from_utf16(&sel_utf16);
-                self.state.set_caret(start + rel.end);
+                let sel = resolve_ime_selection(start, new_text, sel_utf16);
+                if sel.start == sel.end {
+                    self.state.set_caret(sel.end);
+                } else {
+                    self.state.set_selection(sel.start, sel.end);
+                }
             }
             cx.notify();
         }
