@@ -136,10 +136,10 @@ def recording : Recording := {}
 def inosOf (t : Table) : List Nat := t.map (·.2.ino)
 
 def recordable (d : Table) : Own → Bool
-  | .wrote p _ => (find d p).isSome
-  | .renamed src dst => (find d dst).isSome && (find d src).isNone
-  | .removed _ => true
-  | .wroteAll ws => ws.all (fun w => (find d w.1).isSome)
+  | .wrote p _ => wanted p && (find d p).isSome
+  | .renamed src dst => wanted src && wanted dst && (find d dst).isSome && (find d src).isNone
+  | .removed p => wanted p
+  | .wroteAll ws => ws.all (fun w => wanted w.1 && (find d w.1).isSome)
 
 def restampWith (r : Recording) (d : Table) (p : Path) (m : Meta) : Meta :=
   match find d p with

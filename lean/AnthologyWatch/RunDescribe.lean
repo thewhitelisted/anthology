@@ -110,10 +110,11 @@ def ComparableTableComparesEveryEntry (f : Table → Table) : Prop :=
   ∀ t p, find (f t) p = (find t p).map comparable
 
 def RecordableIsWhatTheDiskShows (f : Table → Own → Bool) : Prop :=
-  (∀ d p m, f d (.wrote p m) = true ↔ ∃ n, find d p = some n) ∧
-  (∀ d src dst, f d (.renamed src dst) = true ↔ (∃ n, find d dst = some n) ∧ find d src = none) ∧
-  (∀ d p, f d (.removed p) = true) ∧
-  (∀ d ws, f d (.wroteAll ws) = true ↔ ∀ w ∈ ws, ∃ n, find d w.1 = some n)
+  (∀ d p m, f d (.wrote p m) = true ↔ wanted p = true ∧ ∃ n, find d p = some n) ∧
+  (∀ d src dst, f d (.renamed src dst) = true ↔
+    wanted src = true ∧ wanted dst = true ∧ (∃ n, find d dst = some n) ∧ find d src = none) ∧
+  (∀ d p, f d (.removed p) = true ↔ wanted p = true) ∧
+  (∀ d ws, f d (.wroteAll ws) = true ↔ ∀ w ∈ ws, wanted w.1 = true ∧ ∃ n, find d w.1 = some n)
 
 def ApplyOwnFollowsTheDisk (f : Own → Table → (Nat → Nat) → Option Table) : Prop :=
   (∀ d p m c, f (.wrote p m) d c = applyWrite c d (p, m)) ∧

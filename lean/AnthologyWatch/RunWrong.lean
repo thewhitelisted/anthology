@@ -271,7 +271,7 @@ theorem wrong_comparable_table_keeps_folder_stamps : ¬ ComparableTableComparesE
 
 theorem wrong_recordable_always : ¬ RecordableIsWhatTheDiskShows (fun _ _ => true) := by
   intro h
-  have := ((h.2.1 linkPair [a] [b]).1 rfl).2
+  have := ((h.2.1 linkPair [a] [b]).1 rfl).2.2.2
   revert this
   decide
 
@@ -489,15 +489,38 @@ theorem wrong_fuel_counts_only_the_seeds : ¬ FuelSuffices (fun _ _ s => s.lengt
 def collapsing : Name → Name := fun n => if 11 ≤ n ∧ n ≤ 19 then n + 10 else n
 
 def spellingChain : Table :=
-  [([100], file 1 1), ([11, 1], file 1 1), ([21], file 2 1), ([12, 1], file 2 1), ([22], file 3 1),
-   ([13, 1], file 3 1), ([23], file 4 1), ([14, 1], file 4 1)]
+  [([11, 1], file 1 1), ([12, 1], file 2 1), ([13, 1], file 3 1), ([14, 1], file 4 1)]
+
+def spellingChainShadow : Table :=
+  [([100], file 1 1), ([21], file 2 1), ([22], file 3 1), ([23], file 4 1)]
+
+def spellingChainLocate : Nat → Option Path :=
+  fun i =>
+    if i = 1 then some [11, 1]
+    else if i = 2 then some [12, 1]
+    else if i = 3 then some [13, 1]
+    else if i = 4 then some [14, 1]
+    else none
 
 theorem scope_falls_short_without_the_conditions :
-    LocateSound ⟨[], none, collapsing⟩ ∧ treeClosed spellingChain = false ∧ collapsing 11 = collapsing 21 ∧
-      [14] ∈ grow correct spellingChain ⟨[], none, collapsing⟩
-        (scope correct spellingChain ⟨[], none, collapsing⟩ (touched [[100]])) ∧
-      [14] ∉ scope correct spellingChain ⟨[], none, collapsing⟩ (touched [[100]]) :=
-  ⟨(fun _ _ _ h _ => nomatch h), by decide, by decide, by decide, by decide⟩
+    LocateSound ⟨spellingChain, some spellingChainLocate, collapsing⟩ ∧
+      treeClosed spellingChain = false ∧ collapsing 11 = collapsing 21 ∧
+      [14] ∈ grow correct spellingChainShadow ⟨spellingChain, some spellingChainLocate, collapsing⟩
+        (scope correct spellingChainShadow ⟨spellingChain, some spellingChainLocate, collapsing⟩ (touched [[100]])) ∧
+      [14] ∉ scope correct spellingChainShadow ⟨spellingChain, some spellingChainLocate, collapsing⟩ (touched [[100]]) := by
+  refine ⟨?_, by decide, by decide, by decide, by decide⟩
+  intro f i p hf hp
+  cases hf
+  simp only [spellingChainLocate] at hp
+  split at hp
+  · subst_vars; cases hp; exact ⟨file 1 1, by decide, rfl⟩
+  · split at hp
+    · subst_vars; cases hp; exact ⟨file 2 1, by decide, rfl⟩
+    · split at hp
+      · subst_vars; cases hp; exact ⟨file 3 1, by decide, rfl⟩
+      · split at hp
+        · subst_vars; cases hp; exact ⟨file 4 1, by decide, rfl⟩
+        · cases hp
 
 theorem scope_conditions_hold_where_the_normaliser_is_specified (sh : Table) (fs : Fs)
     (hs : shadowWF sh = true) (hd : diskWF fs.entries = true) (hl : LocateSound fs) :

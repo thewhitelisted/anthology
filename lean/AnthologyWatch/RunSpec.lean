@@ -74,7 +74,10 @@ def ownFits (d : Table) : Own → Bool
       | some m, some n => decide (m.kind ≠ .dir) && decide (n.kind ≠ .dir) && m.ino != n.ino
       | _, none => true
       | _, _ => false
-  | .removed p => wanted p && (find d p).isSome
+  | .removed p =>
+    wanted p && (find d p).isSome &&
+      d.all (fun e => !below p e.1 || wanted e.1 ||
+        d.all (fun f => below p f.1 || !wanted f.1 || f.2.ino != e.2.ino))
   | .wroteAll ws => ws.all (fun w => writeFits d w.1 w.2)
 
 def OwnRecordsOnlyWhatAnthologyDid (R : Recorder) : Prop :=
