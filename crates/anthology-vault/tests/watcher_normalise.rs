@@ -1093,7 +1093,7 @@ mod cases {
     }
 
     #[test]
-    fn fails_until_the_watcher_change_outside_edit_before_own_rename() {
+    fn outside_edit_before_own_rename() {
         let mut shadow = shadow_of(&[("a.md", file(1, 1, 1))]);
         let disk = fs_of(&[("b.md", file(1, 9, 2))], false);
         Recorder::new(&mut shadow, &Spelled::new(&disk))
@@ -1106,7 +1106,7 @@ mod cases {
     }
 
     #[test]
-    fn fails_until_the_watcher_change_outside_edit_after_own_write() {
+    fn outside_edit_after_own_write() {
         let mut shadow = shadow_of(&[("a.md", file(1, 1, 1))]);
         let written_by_anthology = file(1, 5, 2);
         let edited_after_the_write = fs_of(&[("a.md", file(1, 9, 3))], false);
@@ -3187,6 +3187,9 @@ mod model {
         path.components()
             .map(|c| {
                 let name = c.as_os_str().to_string_lossy();
+                if name == ".git" {
+                    return "0".to_owned();
+                }
                 let id = NAMES
                     .iter()
                     .position(|n| *n == name)
@@ -3894,7 +3897,7 @@ mod late_reports {
     use super::*;
 
     #[test]
-    fn fails_until_the_watcher_change_a_top_note_linked_and_unlinked_before_the_report() {
+    fn a_top_note_linked_and_unlinked_before_the_report() {
         let (table, disk) = converge(
             false,
             &[CreateFile(0, 0)],
@@ -3904,7 +3907,7 @@ mod late_reports {
     }
 
     #[test]
-    fn fails_until_the_watcher_change_a_top_note_linked_and_the_link_moved_out_before_the_report() {
+    fn a_top_note_linked_and_the_link_moved_out_before_the_report() {
         let (table, disk) = converge(
             false,
             &[CreateFile(0, 0)],
@@ -3914,7 +3917,7 @@ mod late_reports {
     }
 
     #[test]
-    fn fails_until_the_watcher_change_a_link_renamed_before_its_report_then_moved_out() {
+    fn a_link_renamed_before_its_report_then_moved_out() {
         let (table, disk) = converge(
             false,
             &[CreateFile(0, 0)],
@@ -3968,7 +3971,7 @@ mod late_reports {
     }
 
     #[test]
-    fn fails_until_the_watcher_change_status_change_through_a_moved_link() {
+    fn status_change_through_a_moved_link() {
         let mut table: Shadow = [
             (PathBuf::from("s1"), dir(1)),
             (PathBuf::from("s1/a.md"), file(2, 1)),
@@ -3991,7 +3994,7 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: 8192, ..ProptestConfig::default() })]
 
     #[test]
-    fn fails_until_the_watcher_change_the_shadow_converges_with_links_reported_as_fsevents(
+    fn the_shadow_converges_with_links_reported_as_fsevents(
         setup in prop::collection::vec(model::op(), 0..12),
         steps in prop::collection::vec(prop_oneof![
             6 => model::op().prop_map(model::Step::Op),
@@ -5495,6 +5498,7 @@ mod lean_runs {
         match result {
             Ok(()) => "recorded",
             Err(WatchError::SourceStillListed(_)) => "refused: source still listed",
+            Err(WatchError::NotInVault(_)) => "refused: not in vault",
             Err(WatchError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
                 "refused: not found"
             }
@@ -5661,6 +5665,106 @@ mod lean_runs {
         }
     }
 
+    fn ignored_own_run() -> Run {
+        let mut world = model::World::new(false);
+        let dir = Meta {
+            ino: 1,
+            kind: Kind::Dir,
+            size: 1,
+            mtime_ns: 1,
+            ctime_ns: 1,
+            online_only: false,
+        };
+        let git_file = Meta {
+            ino: 2,
+            kind: Kind::File,
+            size: 1,
+            mtime_ns: 1,
+            ctime_ns: 1,
+            online_only: false,
+        };
+        let note = Meta {
+            ino: 3,
+            kind: Kind::File,
+            size: 1,
+            mtime_ns: 1,
+            ctime_ns: 1,
+            online_only: false,
+        };
+        world.fs.entries.insert(PathBuf::from(".git"), dir);
+        world
+            .fs
+            .entries
+            .insert(PathBuf::from(".git/a.md"), git_file);
+        world.fs.entries.insert(PathBuf::from("a.md"), note);
+        world.logging = true;
+        let start = now(&world);
+        let mut shadow = Shadow::new();
+        let everything = Touched {
+            paths: BTreeSet::new(),
+            rescan: [PathBuf::new()].into(),
+        };
+        run(&mut shadow, &everything, &world.fs);
+        let mut sim = Sim {
+            volfs: false,
+            snaps: vec![Snap::of(&start, &shadow)],
+            world,
+            shadow,
+            moments: Vec::new(),
+            tags: Vec::new(),
+            outcomes: Vec::new(),
+        };
+        let from = PathBuf::from(".git/a.md");
+        let to = PathBuf::from(".git/b.md");
+        let mut moved = sim
+            .world
+            .fs
+            .entries
+            .remove(&from)
+            .expect("ignored source exists");
+        moved.ctime_ns = 2;
+        sim.world.fs.entries.insert(to.clone(), moved);
+        sim.world.pending.push(from.clone());
+        sim.world.pending.push(to.clone());
+        sim.world.log.push(model::Moment {
+            logged: Logged::Own(
+                2,
+                format!("renamed {} {}", lean_path(&from), lean_path(&to)),
+            ),
+            reports: vec![from.clone(), to.clone()],
+            entries: sim.world.fs.entries.clone(),
+            outside: sim.world.fs.outside.clone(),
+        });
+        sim.record(|own| own.renamed(&from, &to));
+        sim.drain();
+        sim.world.fs.entries.remove(&to);
+        sim.world.pending.push(to.clone());
+        sim.world.log.push(model::Moment {
+            logged: Logged::Own(3, format!("removed {}", lean_path(&to))),
+            reports: vec![to.clone()],
+            entries: sim.world.fs.entries.clone(),
+            outside: sim.world.fs.outside.clone(),
+        });
+        sim.record(|own| own.removed(&to));
+        sim.drain();
+        let rest = sim.world.pending.len();
+        sim.flush(rest);
+        let input = [
+            shown(&start.entries),
+            "-".to_owned(),
+            "-".to_owned(),
+            look(&start.entries, false),
+            sim.moments.join(" ; "),
+        ]
+        .join(" | ");
+        Run {
+            input,
+            expected: sim.snaps.iter().map(|s| s.show(&[])).collect(),
+            tags: sim.tags,
+            outcomes: sim.outcomes,
+        }
+    }
+
     #[test]
     #[ignore = "needs the Lean toolchain; run with --ignored"]
     fn lean_watch_run_model_matches_the_watcher_and_the_recorder() {
@@ -5677,7 +5781,7 @@ mod lean_runs {
             TestRng::from_seed(RngAlgorithm::ChaCha, &bytes),
         );
         let count = test_knobs::count("ANTHOLOGY_WATCH_RUNS", 10_000);
-        let runs: Vec<Run> = (0..count)
+        let mut runs: Vec<Run> = (0..count)
             .map(|_| {
                 let (volfs, setup, steps) = run_case()
                     .new_tree(&mut runner)
@@ -5686,6 +5790,7 @@ mod lean_runs {
                 simulate(volfs, &setup, &steps)
             })
             .collect();
+        runs.push(ignored_own_run());
 
         let mut child = Command::new(lean_dir.join(".lake/build/bin/anthology-watch-run-model"))
             .stdin(Stdio::piped())
@@ -5778,7 +5883,11 @@ mod lean_runs {
             let seen = tags.get(tag).copied().unwrap_or(0);
             assert!(seen >= 50, "only {seen} moments are a {tag}: {tags:?}");
         }
-        for o in ["recorded", "refused: source still listed"] {
+        for o in [
+            "recorded",
+            "refused: source still listed",
+            "refused: not in vault",
+        ] {
             assert!(outcomes.contains_key(o), "no own operation was {o}");
         }
         assert!(doubting > 0, "no state kept a doubted inode");

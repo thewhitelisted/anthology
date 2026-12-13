@@ -136,9 +136,12 @@ impl<'a, F: FsView> Recorder<'a, F> {
             inos.insert(written.ino);
         }
         self.shadow.doubt(inos.iter().copied());
-        let mut folders: Vec<PathBuf> = writes.iter().map(|(rel, _)| folder_of(rel)).collect();
+        let mut folders: Vec<(PathBuf, bool)> = writes
+            .iter()
+            .map(|(rel, _)| (folder_of(rel), true))
+            .collect();
         for &ino in &inos {
-            folders.extend(self.shadow.paths_with(ino).map(|p| folder_of(p)));
+            folders.extend(self.shadow.paths_with(ino).map(|p| (folder_of(p), false)));
         }
         let listed = Listed::read(self.fs, folders)?;
         for (rel, _) in writes {
@@ -339,26 +342,27 @@ struct Listed<'a, F> {
 }
 
 impl<'a, F: FsView> Listed<'a, F> {
-    fn read(fs: &'a F, folders: Vec<PathBuf>) -> Result<Listed<'a, F>, WatchError> {
+    fn read(fs: &'a F, folders: Vec<(PathBuf, bool)>) -> Result<Listed<'a, F>, WatchError> {
         let mut listed = Listed {
             fs,
             entries: BTreeMap::new(),
             folded: HashMap::new(),
         };
         let mut done = BTreeSet::new();
-        for folder in folders {
+        for (folder, required) in folders {
             let exact = if folder.as_os_str().is_empty() {
                 folder
             } else {
                 match fs.observe(&folder) {
                     Observed::Present { exact, meta, .. } if meta.kind == Kind::Dir => exact,
                     Observed::Present { .. } | Observed::Absent => continue,
-                    Observed::Unreadable(kind) => {
+                    Observed::Unreadable(kind) if required => {
                         return Err(WatchError::Io {
                             path: folder,
                             source: kind.into(),
                         });
                     }
+                    Observed::Unreadable(_) => continue,
                 }
             };
             if !done.insert(exact.clone()) {
@@ -367,12 +371,13 @@ impl<'a, F: FsView> Listed<'a, F> {
             let children = match fs.list(&exact) {
                 Ok(children) => children,
                 Err(Fail::Absent) => continue,
-                Err(Fail::Unreadable(kind)) => {
+                Err(Fail::Unreadable(kind)) if required => {
                     return Err(WatchError::Io {
                         path: exact,
                         source: kind.into(),
                     });
                 }
+                Err(Fail::Unreadable(_)) => continue,
             };
             for (path, meta, nlink) in children {
                 listed

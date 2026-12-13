@@ -515,7 +515,7 @@ fn reported(root: &Path, events: &[&[&str]]) -> Touched {
 }
 
 #[test]
-fn fails_until_the_watcher_change_short_lived_link_to_a_top_note() {
+fn short_lived_link_to_a_top_note() {
     let dir = scratch();
     fs::write(dir.path().join("a.md"), "one").expect("seed");
     let view = DiskView::new(dir.path()).expect("view");
@@ -535,7 +535,7 @@ fn fails_until_the_watcher_change_short_lived_link_to_a_top_note() {
 }
 
 #[test]
-fn fails_until_the_watcher_change_short_lived_link_through_the_adapter() {
+fn short_lived_link_through_the_adapter() {
     let dir = scratch();
     fs::write(dir.path().join("a.md"), "one").expect("seed");
     let (watcher, rx) = Watcher::start(dir.path()).expect("watch");
@@ -548,7 +548,7 @@ fn fails_until_the_watcher_change_short_lived_link_through_the_adapter() {
 }
 
 #[test]
-fn fails_until_the_watcher_change_link_renamed_during_a_batch() {
+fn link_renamed_during_a_batch() {
     let dir = scratch();
     let outside = scratch();
     fs::create_dir(dir.path().join("s1")).expect("s1");
