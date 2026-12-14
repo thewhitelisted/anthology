@@ -971,6 +971,153 @@ fn verify_visual_entry_and_exit(oracle: &mut LeanOracle) {
     }
 }
 
+fn plain_lines(buf: &TextBuffer) -> String {
+    let lines: Vec<String> = (0..buf.line_count())
+        .map(|line| {
+            let whole = buf.line_range(line).expect("line in range");
+            let content = buf.line_content_range(line).expect("line in range");
+            let mut widths = Vec::new();
+            let mut at = content.start;
+            while at < content.end {
+                let next = buf
+                    .next_grapheme_boundary(at)
+                    .expect("boundary")
+                    .expect("a boundary before the content end has a successor");
+                widths.push((next - at).to_string());
+                at = next;
+            }
+            format!("{}|{}", widths.join("+"), whole.end - content.end)
+        })
+        .collect();
+    lines.join(",")
+}
+
+fn grapheme_boundaries(buf: &TextBuffer) -> Vec<usize> {
+    std::iter::successors(Some(0), |&at| {
+        buf.next_grapheme_boundary(at)
+            .expect("a boundary has a next boundary query")
+    })
+    .collect()
+}
+
+fn loaded(text: &str) -> TextBuffer {
+    let Loaded::Editable(buf) = TextBuffer::load(text.as_bytes().to_vec()) else {
+        panic!("utf8");
+    };
+    buf
+}
+
+fn type_over_and_repeat(
+    text: &str,
+    range: Range<usize>,
+    replace: bool,
+    caret: usize,
+) -> Option<(String, String)> {
+    let mut buf = loaded(text);
+    let mut doc = parse(&buf.text());
+    let mut sel = Selection::caret(range.start);
+    let mut eng = VimEngine::new(VimConfig::default());
+    let entry = if replace { 'R' } else { 'i' };
+    (eng, _, _) = drive_engine(
+        eng,
+        Input::Key(Key::char(entry).expect("entry")),
+        &mut buf,
+        &mut doc,
+        &mut sel,
+        false,
+    );
+    let first = if replace { "Q" } else { "" };
+    eng.note_typed_over_selection(&buf, range.clone(), first);
+    let applied = buf
+        .replace_ranges(&[anthology_text::Edit::new(range.clone(), first)])
+        .expect("a boundary range is replaceable");
+    eng = eng.edited(&applied);
+    doc = parse(&buf.text());
+    sel = Selection::caret(range.start + first.len());
+    for typed in ["X", "\u{e9}"] {
+        (eng, _, _) = drive_engine(
+            eng,
+            Input::Text(typed.to_owned()),
+            &mut buf,
+            &mut doc,
+            &mut sel,
+            false,
+        );
+    }
+    (eng, _, _) = drive_engine(
+        eng,
+        Input::Key(Key::new(KeyCode::Esc, Modifiers::NONE).expect("esc")),
+        &mut buf,
+        &mut doc,
+        &mut sel,
+        false,
+    );
+    let after = buf.text();
+    if caret > after.len() || !buf.is_grapheme_boundary(caret) {
+        return None;
+    }
+    sel = Selection::caret(caret);
+    (_, _, _) = drive_engine(
+        eng,
+        Input::Key(Key::char('.').expect(".")),
+        &mut buf,
+        &mut doc,
+        &mut sel,
+        false,
+    );
+    Some((after, buf.text()))
+}
+
+fn verify_extent_repeat(oracle: &mut LeanOracle) {
+    let texts = [
+        "keep word here\nkeep word here\n",
+        "ab\r\ncd\n\nxyz",
+        "e\u{301}x\nyy\nz",
+        "aaaa bbbb\ncccc\nlast",
+    ];
+    for text in texts {
+        let original = loaded(text);
+        let spec = plain_lines(&original);
+        let bounds = grapheme_boundaries(&original);
+        for (ai, &a) in bounds.iter().enumerate() {
+            for &b in &bounds[ai + 1..] {
+                let ext = oracle.ask(&format!("XREC {spec} {a} {b}"));
+                let mut parts = ext.split(' ');
+                let (lines, last) = (
+                    parts.next().expect("lines"),
+                    parts.next().expect("last clusters"),
+                );
+                for replace in [false, true] {
+                    for caret in 0..=text.len() + 2 {
+                        let Some((after, repeated)) =
+                            type_over_and_repeat(text, a..b, replace, caret)
+                        else {
+                            continue;
+                        };
+                        let after_buf = loaded(&after);
+                        let after_spec = plain_lines(&after_buf);
+                        let end: usize = oracle
+                            .ask(&format!("XEND {after_spec} {lines} {last} {caret}"))
+                            .parse()
+                            .expect("an offset");
+                        let steps = if replace { 2 } else { 0 };
+                        let reach: usize = oracle
+                            .ask(&format!("XOVER {after_spec} {end} {steps}"))
+                            .parse()
+                            .expect("an offset");
+                        let inserted = if replace { "QX\u{e9}" } else { "X\u{e9}" };
+                        let expected = format!("{}{inserted}{}", &after[..caret], &after[reach..]);
+                        assert_eq!(
+                            repeated, expected,
+                            "{text:?} {a}..{b} replace={replace} caret={caret}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 #[ignore = "builds and queries the Lean anthology-vim-model"]
 fn lean_vim_model_matches_rust() {
@@ -981,4 +1128,5 @@ fn lean_vim_model_matches_rust() {
     verify_edit_and_dot_repeat(&mut oracle);
     verify_units(&mut oracle);
     verify_visual_entry_and_exit(&mut oracle);
+    verify_extent_repeat(&mut oracle);
 }

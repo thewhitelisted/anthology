@@ -180,4 +180,34 @@ theorem wrong_accepts_normal_breaks_leave_visual_refusal :
   revert this
   decide
 
+theorem wrong_cluster_before_click_breaks_word_at_is_click_run :
+    ¬ WordAtIsClickRun { hitStartsAtClick := false } := by
+  intro h
+  obtain ⟨s, e, hr, hs, he, hel, _, _, _⟩ :=
+    (h fooBarBuf 3 0 fooBarBounds fooBarLine (by decide) (by decide) (by decide) (by decide)
+      (by decide)).2.2 3 .space (by decide) (Or.inl (by decide))
+  have hw : fooBarBuf.wordAtWith { hitStartsAtClick := false } 3 = some ⟨0, 3⟩ := by decide
+  rw [hw] at hr
+  have key : ∀ s, s ≤ 3 → ∀ e, e ≤ 7 →
+      (some ⟨0, 3⟩ : Option ByteRange) =
+        some ⟨0 + widthBefore (fooBarLine.clusters.map (·.1)) s,
+          0 + widthBefore (fooBarLine.clusters.map (·.1)) e⟩ → ¬ 3 < e := by decide
+  exact key s hs e (Nat.le_trans hel (Nat.le_of_eq (by decide))) hr he
+
+theorem wrong_hit_cluster_only_breaks_word_at_is_click_run :
+    ¬ WordAtIsClickRun { extendLeft := false, extendRight := false } := by
+  intro h
+  obtain ⟨s, e, hr, hs, he, hel, _, hleft, _⟩ :=
+    (h fooBarBuf 1 0 fooBarBounds fooBarLine (by decide) (by decide) (by decide) (by decide)
+      (by decide)).2.2 1 .word (by decide) (Or.inl (by decide))
+  have hw : fooBarBuf.wordAtWith { extendLeft := false, extendRight := false } 1 =
+      some ⟨1, 2⟩ := by decide
+  rw [hw] at hr
+  have key : ∀ s, s ≤ 1 → ∀ e, e ≤ 7 →
+      (some ⟨1, 2⟩ : Option ByteRange) =
+        some ⟨0 + widthBefore (fooBarLine.clusters.map (·.1)) s,
+          0 + widthBefore (fooBarLine.clusters.map (·.1)) e⟩ → s = 1 := by decide
+  have hs1 := key s hs e (Nat.le_trans hel (Nat.le_of_eq (by decide))) hr
+  exact hleft 0 hs1 (by decide)
+
 end AnthologyVim.Examples

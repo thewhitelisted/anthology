@@ -171,7 +171,7 @@ theorem lineBoundsAux_bounds {base : Nat} {ls : List LineSpec} {i : Nat} {lb : L
       have hltot : l.totalLen = l.contentLen + l.breakLen := rfl
       omega
 
-private theorem lineBoundsAux_mono {base : Nat} {ls : List LineSpec} {i j : Nat}
+theorem lineBoundsAux_mono {base : Nat} {ls : List LineSpec} {i j : Nat}
     {lb1 lb2 : LineBounds} (hij : i < j)
     (h1 : (lineBoundsAux base ls)[i]? = some lb1)
     (h2 : (lineBoundsAux base ls)[j]? = some lb2) :
@@ -370,7 +370,7 @@ private theorem crlf_not_mem_lineBoundariesFrom {base : Nat} {ls : List LineSpec
           omega
       · exact hrec (List.mem_cons_of_mem _ hrest)
 
-private theorem lineOfAux_mono {lbs : List LineBounds} {idx a b : Nat} (hab : a ≤ b) :
+theorem lineOfAux_mono {lbs : List LineBounds} {idx a b : Nat} (hab : a ≤ b) :
     lineOfAux idx a lbs ≤ lineOfAux idx b lbs := by
   induction lbs generalizing idx with
   | nil => simp [lineOfAux]

@@ -52,6 +52,7 @@ structure UnitPolicy where
   lineEndTakesLastCluster : Bool := true
   lineUnitKeepsBreak : Bool := true
   checksBoundary : Bool := true
+  hitStartsAtClick : Bool := true
   deriving Repr, DecidableEq, BEq
 
 def UnitPolicy.correct : UnitPolicy := {}
@@ -75,7 +76,8 @@ def lineWordWith (p : UnitPolicy) (cs : List (Nat × ClusterFacts)) (rel : Nat) 
   let cls := cs.map (·.2.wordClass)
   let before := countClustersBefore 0 rel ws
   let hit :=
-    if before < cls.length then before
+    if !p.hitStartsAtClick then before - 1
+    else if before < cls.length then before
     else if p.lineEndTakesLastCluster then cls.length - 1
     else before
   match cls[hit]? with

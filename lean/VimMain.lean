@@ -277,6 +277,26 @@ private def runLeaveVisual (args : List String) : Option String := do
   let st ← modalFrom modeS confS pendS
   pure (showVisualResult (leaveVisual st (← atS.toNat?)))
 
+private def parseBufferModel (s : String) : Option BufferModel := do
+  let lines ← (s.splitOn ",").mapM parseLineSpec
+  pure { lines := lines }
+
+private def runExtentRecord (args : List String) : Option String := do
+  let [linesS, aS, bS] := args | none
+  let buf ← parseBufferModel linesS
+  let ext := recordExtent buf ⟨← aS.toNat?, ← bS.toNat?⟩
+  pure s!"{ext.lines} {ext.lastClusters}"
+
+private def runExtentEnd (args : List String) : Option String := do
+  let [linesS, linesN, lastN, caretS] := args | none
+  let buf ← parseBufferModel linesS
+  pure (toString (extentEnd buf ⟨← linesN.toNat?, ← lastN.toNat?⟩ (← caretS.toNat?)))
+
+private def runOverwriteEnd (args : List String) : Option String := do
+  let [linesS, oS, nS] := args | none
+  let buf ← parseBufferModel linesS
+  pure (toString (overwriteEnd buf (← oS.toNat?) (← nS.toNat?)))
+
 def runLine (line : String) : String :=
   let words := (line.splitOn " ").filter (· ≠ "")
   let result := match words with
@@ -289,6 +309,9 @@ def runLine (line : String) : String :=
     | "SPAN" :: args => runSpan args
     | "ENTERV" :: args => runEnterVisual args
     | "LEAVEV" :: args => runLeaveVisual args
+    | "XREC" :: args => runExtentRecord args
+    | "XEND" :: args => runExtentEnd args
+    | "XOVER" :: args => runOverwriteEnd args
     | _ => none
   result.getD ("BAD " ++ line)
 

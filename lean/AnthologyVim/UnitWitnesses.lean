@@ -17,6 +17,14 @@ def classedBuf : ClassedBuffer :=
       { clusters := [], breakLen := 0 }
     ] }
 
+def fooBarLine : ClassedLine :=
+  { clusters := [(1, wordF), (1, wordF), (1, wordF), (1, spaceF), (1, wordF), (1, wordF), (1, wordF)],
+    breakLen := 0 }
+
+def fooBarBuf : ClassedBuffer := { lines := [fooBarLine] }
+
+def fooBarBounds : LineBounds := { start := 0, contentEnd := 7, end_ := 7 }
+
 def visualLineState : ModalState := { mode := .visual .line }
 def opPendingState : ModalState := { mode := .operatorPending, pending := { hasOperator := true } }
 def insertState : ModalState := { mode := .insert }
@@ -60,6 +68,19 @@ theorem sat_word_at_covers_click :
     classedBuf.toBuffer.lineBounds = [{ start := 0, contentEnd := 15, end_ := 16 },
       { start := 16, contentEnd := 16, end_ := 16 }] := by
   decide
+
+theorem sat_word_at_is_click_run :
+    fooBarBuf.toBuffer.wf = true ∧
+    fooBarBuf.toBuffer.isGraphemeBoundary 3 = true ∧
+    fooBarBuf.toBuffer.lineOf 3 = 0 ∧
+    fooBarBuf.toBuffer.lineBounds[0]? = some fooBarBounds ∧
+    fooBarBuf.lines[0]? = some fooBarLine ∧
+    (fooBarLine.clusters.map (·.2.wordClass))[3]? = some .space ∧
+    ClickCluster (fooBarLine.clusters.map (·.1)) 7 0 3 3 ∧
+    ClickCluster (fooBarLine.clusters.map (·.1)) 7 0 7 6 ∧
+    classedBuf.lines[1]? = some { clusters := [], breakLen := 0 } := by
+  refine ⟨by decide, by decide, by decide, by decide, by decide, by decide,
+    Or.inl (by decide), Or.inr ⟨by decide, by decide⟩, by decide⟩
 
 theorem sat_units_tile :
     UnitsTile ⟨2, 3⟩ ⟨2, 3⟩ ∧ UnitsTile ⟨2, 3⟩ ⟨0, 2⟩ ∧ UnitsTile ⟨2, 3⟩ ⟨3, 4⟩ := by

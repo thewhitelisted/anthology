@@ -53,6 +53,28 @@ def WordAtCoversClick (p : UnitPolicy) : Prop :=
       b.toBuffer.isGraphemeBoundary r.start = true ∧
       b.toBuffer.isGraphemeBoundary r.end_ = true
 
+def ClickCluster (ws : List Nat) (n start at_ h : Nat) : Prop :=
+  start + widthBefore ws h = at_ ∨ (h + 1 = n ∧ at_ = start + widthBefore ws n)
+
+def WordAtIsClickRun (p : UnitPolicy) : Prop :=
+  ∀ (b : ClassedBuffer) (at_ k : Nat) (lb : LineBounds) (cl : ClassedLine),
+    b.toBuffer.wf = true →
+    b.toBuffer.isGraphemeBoundary at_ = true →
+    b.toBuffer.lineOf at_ = k →
+    b.toBuffer.lineBounds[k]? = some lb →
+    b.lines[k]? = some cl →
+    let ws := cl.clusters.map (·.1)
+    let cls := cl.clusters.map (·.2.wordClass)
+    (cls = [] → b.wordAtWith p at_ = some ⟨at_, at_⟩) ∧
+    (cls ≠ [] → ∃ h c, cls[h]? = some c ∧ ClickCluster ws cls.length lb.start at_ h) ∧
+    ∀ h c, cls[h]? = some c → ClickCluster ws cls.length lb.start at_ h →
+      ∃ s e,
+        b.wordAtWith p at_ = some ⟨lb.start + widthBefore ws s, lb.start + widthBefore ws e⟩ ∧
+        s ≤ h ∧ h < e ∧ e ≤ cls.length ∧
+        (∀ j, s ≤ j → j < e → cls[j]? = some c) ∧
+        (∀ j, s = j + 1 → cls[j]? ≠ some c) ∧
+        cls[e]? ≠ some c
+
 def LineAtIsContainingLine (p : UnitPolicy) : Prop :=
   ∀ (b : ClassedBuffer) (at_ : Nat),
     b.toBuffer.wf = true →

@@ -15,3 +15,6 @@ import AnthologyVim.UnitTheorems
 import AnthologyVim.UnitWitnesses
 import AnthologyVim.UnitWrong
 import AnthologyVim.UnitWordProof
+import AnthologyVim.Extent
+import AnthologyVim.ExtentProof
+import AnthologyVim.ExtentExamples
