@@ -83,7 +83,7 @@ Sizes are relative: **S** ≈ days, **M** ≈ 1–2 weeks, **L** ≈ 3+ weeks (s
 
 Queued until one of the three active tracks frees up (see "Execution Strategy"); no UI deps until the panel.
 
-* `anthology-git`: repo discovery (existing `.git` vs external `repo.git`), stat cache with racy-clean rule, dirty set from watcher, 10 MiB cap + notice, CAS ref update, triggers (idle 30–60 s, blur, tab switch, quit with 2 s timeout), identity fallback.
+* `anthology-git`: repo discovery (existing `.git` vs external `repo.git`), stat cache with racy-clean rule, dirty set from watcher, 10 MiB cap for non-Markdown files + notice, CAS ref update, triggers (idle 30–60 s, blur, tab switch, quit with 2 s timeout), identity fallback.
 * `file_versions` table populated per snapshot; background rebuild from the ref.
 * Previous versions panel: Auto-snapshots + Git commits (last 50, lazy), `+N/−M` vs previous version, read-only preview, Restore (pre-snapshot + buffer transaction).
 
