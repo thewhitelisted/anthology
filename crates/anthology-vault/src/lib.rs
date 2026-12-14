@@ -10,4 +10,5 @@ pub mod nldate;
 pub mod registry;
 pub mod repeat;
 pub mod save_batch;
+pub mod tasks;
 pub mod watcher;
