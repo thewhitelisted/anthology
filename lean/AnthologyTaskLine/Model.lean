@@ -1,0 +1,242 @@
+namespace AnthologyTaskLine
+
+abbrev Bytes := List UInt8
+
+def isUtf8 (text : Bytes) : Bool := text.toByteArray.validateUTF8
+
+inductive Zone where
+  | prose
+  | code
+  deriving Repr, DecidableEq
+
+structure Line where
+  text : Bytes
+  zone : Zone
+  deriving Repr, DecidableEq
+
+inductive Kind where
+  | task
+  | bullet
+  deriving Repr, DecidableEq
+
+inductive Shape where
+  | blank (ws : Bytes)
+  | numbered (indent rest : Bytes)
+  | plain (indent body : Bytes)
+  | bullet (indent : Bytes) (marker : UInt8) (sep body : Bytes)
+  | task (indent : Bytes) (marker : UInt8) (sep box gap body : Bytes)
+  deriving Repr, DecidableEq
+
+def space : UInt8 := 32
+def tab : UInt8 := 9
+def dash : UInt8 := 45
+def openBox : Bytes := [91, 32, 93]
+
+def isWs (b : UInt8) : Bool := b == space || b == tab
+
+def isMarker (b : UInt8) : Bool := b == 45 || b == 42 || b == 43
+
+def isDigit (b : UInt8) : Bool := 48 ≤ b && b ≤ 57
+
+def isBox (bs : Bytes) : Bool :=
+  bs == [91, 32, 93] || bs == [91, 120, 93] || bs == [91, 88, 93] || bs == [91, 45, 93]
+
+def atBreak : Bytes → Bool
+  | [] => true
+  | b :: _ => isWs b
+
+def isNumberedRest (rest : Bytes) : Bool :=
+  let digits := rest.takeWhile isDigit
+  match rest.dropWhile isDigit with
+  | d :: tail => 1 ≤ digits.length && digits.length ≤ 9 && (d == 46 || d == 41) && atBreak tail
+  | [] => false
+
+def classifyRest (indent : Bytes) : Bytes → Shape
+  | [] => .blank indent
+  | m :: afterMarker =>
+    if isMarker m && atBreak afterMarker then
+      let sep := afterMarker.takeWhile isWs
+      let afterSep := afterMarker.dropWhile isWs
+      let box := afterSep.take 3
+      let afterBox := afterSep.drop 3
+      if isBox box && atBreak afterBox then
+        .task indent m sep box (afterBox.takeWhile isWs) (afterBox.dropWhile isWs)
+      else
+        .bullet indent m sep afterSep
+    else if isNumberedRest (m :: afterMarker) then
+      .numbered indent (m :: afterMarker)
+    else
+      .plain indent (m :: afterMarker)
+
+def classify (text : Bytes) : Shape :=
+  classifyRest (text.takeWhile isWs) (text.dropWhile isWs)
+
+def Shape.kind? : Shape → Option Kind
+  | .task .. => some .task
+  | .bullet .. => some .bullet
+  | _ => none
+
+def Shape.indent : Shape → Bytes
+  | .blank ws => ws
+  | .numbered i _ => i
+  | .plain i _ => i
+  | .bullet i _ _ _ => i
+  | .task i _ _ _ _ _ => i
+
+def Shape.body : Shape → Bytes
+  | .blank _ => []
+  | .numbered _ r => r
+  | .plain _ b => b
+  | .bullet _ _ _ b => b
+  | .task _ _ _ _ _ b => b
+
+def Shape.marker? : Shape → Option UInt8
+  | .bullet _ m _ _ => some m
+  | .task _ m _ _ _ _ => some m
+  | _ => none
+
+def Shape.box? : Shape → Option Bytes
+  | .task _ _ _ box _ _ => some box
+  | _ => none
+
+def Shape.isEligible : Shape → Bool
+  | .plain .. | .bullet .. | .task .. => true
+  | _ => false
+
+def eligible (l : Line) : Bool :=
+  l.zone == .prose && (classify l.text).isEligible
+
+def startsWithBox (body : Bytes) : Bool :=
+  isBox (body.take 3) && atBreak (body.drop 3)
+
+structure Policy where
+  respectZone : Bool := true
+  skipNumbered : Bool := true
+  skipBlank : Bool := true
+  stripToPlain : Bool := true
+  keepIndent : Bool := true
+  keepMarker : Bool := true
+  alignSelection : Bool := true
+  extraLines : Nat := 0
+  noUndoOnNoop : Bool := true
+  continueOpenBox : Bool := true
+  continueKeepsIndent : Bool := true
+  exitOnMarkerOnly : Bool := true
+  continueRespectsZone : Bool := true
+  splitAtCaret : Bool := true
+  deriving Repr, DecidableEq
+
+def Policy.correct : Policy := {}
+
+def effectiveShape (p : Policy) (l : Line) : Option Shape :=
+  if p.respectZone && l.zone == .code then none
+  else
+    match classify l.text with
+    | .blank ws => if p.skipBlank then none else some (.plain ws [])
+    | .numbered i r => if p.skipNumbered then none else some (.plain i r)
+    | s => some s
+
+def lacks (k : Kind) (s : Shape) : Bool := s.kind? != some k
+
+def keptIndent (p : Policy) (i : Bytes) : Bytes := if p.keepIndent then i else []
+
+def keptMarker (p : Policy) (m : UInt8) : UInt8 := if p.keepMarker then m else dash
+
+def setKindWith (p : Policy) (k : Kind) (text : Bytes) : Shape → Bytes
+  | .plain i b =>
+    match k with
+    | .task => keptIndent p i ++ [dash, space] ++ openBox ++ [space] ++ b
+    | .bullet => keptIndent p i ++ [dash, space] ++ b
+  | .bullet i m sep b =>
+    match k with
+    | .task => keptIndent p i ++ [keptMarker p m] ++ (if sep.isEmpty then [space] else sep) ++
+        openBox ++ [space] ++ b
+    | .bullet => text
+  | .task i m sep _ _ b =>
+    match k with
+    | .task => text
+    | .bullet => keptIndent p i ++ [keptMarker p m] ++ sep ++ b
+  | _ => text
+
+def stripWith (p : Policy) (text : Bytes) : Shape → Bytes
+  | .bullet i _ _ b => keptIndent p i ++ b
+  | .task i m sep _ _ b =>
+    if p.stripToPlain then keptIndent p i ++ b else keptIndent p i ++ [keptMarker p m] ++ sep ++ b
+  | _ => text
+
+def toggleLineWith (p : Policy) (k : Kind) (text : Bytes) (s : Shape) : Bytes :=
+  if lacks k s then setKindWith p k text s else stripWith p text s
+
+def inSpan (p : Policy) (lo hi i : Nat) : Bool := lo ≤ i && i ≤ hi + p.extraLines
+
+def spannedLacking (p : Policy) (k : Kind) (lo hi : Nat) (lines : List Line) : Bool :=
+  (lines.mapIdx fun i l =>
+    inSpan p lo hi i && match effectiveShape p l with
+      | some s => lacks k s
+      | none => false).any id
+
+def rewriteLine (p : Policy) (k : Kind) (setAll : Bool) (l : Line) : Bytes :=
+  match effectiveShape p l with
+  | none => l.text
+  | some s =>
+    if p.alignSelection then
+      if setAll then (if lacks k s then setKindWith p k l.text s else l.text)
+      else stripWith p l.text s
+    else toggleLineWith p k l.text s
+
+structure ToggleResult where
+  texts : List Bytes
+  undoSteps : Nat
+  deriving Repr, DecidableEq
+
+def toggleWith (p : Policy) (k : Kind) (lines : List Line) (lo hi : Nat) : ToggleResult :=
+  let setAll := spannedLacking p k lo hi lines
+  let texts := lines.mapIdx fun i l =>
+    if inSpan p lo hi i then rewriteLine p k setAll l else l.text
+  { texts := texts
+    undoSteps := if p.noUndoOnNoop && texts == lines.map Line.text then 0 else 1 }
+
+def toggle (k : Kind) (lines : List Line) (lo hi : Nat) : ToggleResult :=
+  toggleWith .correct k lines lo hi
+
+def withTexts (lines : List Line) (texts : List Bytes) : List Line :=
+  (lines.zip texts).map fun (l, t) => { l with text := t }
+
+def stripped (s : Shape) : Bytes := s.indent ++ s.body
+
+structure ReturnResult where
+  lines : List Bytes
+  caretLine : Nat
+  caretCol : Nat
+  deriving Repr, DecidableEq
+
+def taskPrefix (i : Bytes) (m : UInt8) : Bytes := i ++ [m, space] ++ openBox ++ [space]
+
+def bulletPrefix (i : Bytes) (m : UInt8) : Bytes := i ++ [m, space]
+
+def continueWith (p : Policy) (l : Line) (caret : Nat) : ReturnResult :=
+  let cut := if p.splitAtCaret then caret else caret + 1
+  let before := l.text.take cut
+  let after := l.text.drop cut
+  let plainSplit : ReturnResult := { lines := [before, after], caretLine := 1, caretCol := 0 }
+  let exit : ReturnResult := { lines := [[]], caretLine := 0, caretCol := 0 }
+  let ind (i : Bytes) : Bytes := if p.continueKeepsIndent then i else []
+  if p.continueRespectsZone && l.zone == .code then plainSplit
+  else
+    match classify l.text with
+    | .task i m _ box _ b =>
+      if p.exitOnMarkerOnly && b.isEmpty then exit
+      else
+        let pre := ind i ++ [m, space] ++ (if p.continueOpenBox then openBox else box) ++ [space]
+        { lines := [before, pre ++ after], caretLine := 1, caretCol := pre.length }
+    | .bullet i m _ b =>
+      if p.exitOnMarkerOnly && b.isEmpty then exit
+      else
+        let pre := ind i ++ [m, space]
+        { lines := [before, pre ++ after], caretLine := 1, caretCol := pre.length }
+    | _ => plainSplit
+
+def continueLine (l : Line) (caret : Nat) : ReturnResult :=
+  continueWith .correct l caret
+
+end AnthologyTaskLine
