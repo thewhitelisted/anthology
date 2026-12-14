@@ -64,6 +64,7 @@ pub struct EditorState {
     source: DocumentSource,
     status_message: String,
     conflict: Option<Box<SaveConflict>>,
+    read_only_override: bool,
 }
 
 impl EditorState {
@@ -101,6 +102,7 @@ impl EditorState {
                     source,
                     status_message,
                     conflict: None,
+                    read_only_override: false,
                 }
             }
             Loaded::ReadOnly(read_only) => {
@@ -114,13 +116,22 @@ impl EditorState {
                     source,
                     status_message: format!("Read-only: invalid UTF-8 at file byte {offset}"),
                     conflict: None,
+                    read_only_override: false,
                 }
             }
         }
     }
 
     pub fn is_read_only(&self) -> bool {
-        matches!(self.buffer, BufferState::ReadOnly(_))
+        self.read_only_override || matches!(self.buffer, BufferState::ReadOnly(_))
+    }
+
+    pub fn set_read_only(&mut self, read_only: bool) {
+        self.read_only_override = read_only;
+    }
+
+    pub fn set_status_message(&mut self, message: impl Into<String>) {
+        self.status_message = message.into();
     }
 
     pub fn read_only_text(&self) -> Option<&ReadOnlyText> {
@@ -297,6 +308,24 @@ impl EditorState {
         self.goal_x = None;
     }
 
+    pub fn set_vim_selection(&mut self, selection: Selection) {
+        let Some(content) = self.content() else {
+            return;
+        };
+        self.cursor.selection = Selection {
+            anchor: snap_grapheme_back(content, selection.anchor),
+            head: snap_grapheme_back(content, selection.head),
+            kind: selection.kind,
+        };
+        self.goal_x = None;
+    }
+
+    pub fn scroll_to_visual_line(&mut self, layout: &Layout, line_start: usize) {
+        if let Some(vl) = layout.lines().iter().find(|l| l.range.start == line_start) {
+            self.set_scroll_y(vl.y);
+        }
+    }
+
     pub fn extend_selection_to(&mut self, offset: usize) {
         let Some(content) = self.content() else {
             return;
@@ -452,20 +481,69 @@ impl EditorState {
     }
 
     pub fn replace_range(&mut self, range: Range<usize>, text: &str) -> bool {
+        self.replace_range_with_edits(range, text).is_some()
+    }
+
+    pub fn replace_range_with_edits(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+    ) -> Option<Vec<AppliedEdit>> {
+        if self.is_read_only() {
+            return None;
+        }
         let BufferState::Editable(buf) = &mut self.buffer else {
-            return false;
+            return None;
         };
         let start = snap_char_back(buf, range.start);
         let end = snap_char_back(buf, range.end).max(start);
-        let Ok(applied) = buf.replace_ranges(&[Edit::new(start..end, text)]) else {
-            return false;
-        };
+        let applied = buf.replace_ranges(&[Edit::new(start..end, text)]).ok()?;
         let new_caret = map_offset(&applied, end, Bias::After);
         self.after_edit(&applied, new_caret);
-        true
+        Some(applied)
+    }
+
+    pub fn replace_ranges_with_edits(&mut self, edits: &[Edit]) -> Option<Vec<AppliedEdit>> {
+        if self.is_read_only() {
+            return None;
+        }
+        let BufferState::Editable(buf) = &mut self.buffer else {
+            return None;
+        };
+        let applied = buf.replace_ranges(edits).ok()?;
+        let new_caret = map_offset(&applied, self.cursor.selection.head, Bias::After);
+        self.after_edit(&applied, new_caret);
+        Some(applied)
+    }
+
+    pub fn open_undo_session(&mut self) -> bool {
+        if self.is_read_only() {
+            return false;
+        }
+        let BufferState::Editable(buf) = &mut self.buffer else {
+            return false;
+        };
+        buf.open_session().is_ok()
+    }
+
+    pub fn close_undo_session(&mut self) -> bool {
+        let BufferState::Editable(buf) = &mut self.buffer else {
+            return false;
+        };
+        buf.close_session().is_ok()
+    }
+
+    pub fn is_undo_session_open(&self) -> bool {
+        match &self.buffer {
+            BufferState::Editable(buf) => buf.is_session_open(),
+            BufferState::ReadOnly(_) => false,
+        }
     }
 
     pub fn insert_newline(&mut self) -> bool {
+        if self.is_read_only() {
+            return false;
+        }
         let range = self.selected_range();
         let BufferState::Editable(buf) = &mut self.buffer else {
             return false;
@@ -489,20 +567,20 @@ impl EditorState {
     }
 
     pub fn backspace(&mut self) -> bool {
+        self.backspace_with_edits().is_some()
+    }
+
+    pub fn backspace_with_edits(&mut self) -> Option<Vec<AppliedEdit>> {
         let range = self.selected_range();
         let delete_range = if !range.is_empty() {
             range
         } else {
-            let Some(content) = self.content() else {
-                return false;
-            };
+            let content = self.content()?;
             let head = snap_grapheme_back(content, self.cursor.selection.head);
-            let Some(prev) = content.prev_grapheme_boundary(head).ok().flatten() else {
-                return false;
-            };
+            let prev = content.prev_grapheme_boundary(head).ok().flatten()?;
             prev..head
         };
-        self.replace_range(delete_range, "")
+        self.replace_range_with_edits(delete_range, "")
     }
 
     pub fn delete_forward(&mut self) -> bool {
@@ -523,30 +601,44 @@ impl EditorState {
     }
 
     pub fn undo(&mut self) -> bool {
+        self.undo_with_edits().is_some()
+    }
+
+    pub fn undo_with_edits(&mut self) -> Option<Vec<AppliedEdit>> {
+        if self.is_read_only() {
+            return None;
+        }
         let BufferState::Editable(buf) = &mut self.buffer else {
-            return false;
+            return None;
         };
-        let Some(applied) = buf.undo() else {
-            return false;
-        };
+        let applied = buf.undo()?;
         let caret = earliest_changed_start(&applied, self.cursor.selection.head);
         self.after_edit(&applied, caret);
-        true
+        Some(applied)
     }
 
     pub fn redo(&mut self) -> bool {
+        self.redo_with_edits().is_some()
+    }
+
+    pub fn redo_with_edits(&mut self) -> Option<Vec<AppliedEdit>> {
+        if self.is_read_only() {
+            return None;
+        }
         let BufferState::Editable(buf) = &mut self.buffer else {
-            return false;
+            return None;
         };
-        let Some(applied) = buf.redo() else {
-            return false;
-        };
+        let applied = buf.redo()?;
         let caret = earliest_changed_start(&applied, self.cursor.selection.head);
         self.after_edit(&applied, caret);
-        true
+        Some(applied)
     }
 
     pub fn save(&mut self) -> Result<SaveOutcome, EditorSaveError> {
+        if self.is_read_only() {
+            self.status_message = "Cannot save read-only file".to_owned();
+            return Err(EditorSaveError::ReadOnly);
+        }
         let bytes = match &self.buffer {
             BufferState::Editable(buf) => buf.to_bytes(),
             BufferState::ReadOnly(_) => {
@@ -625,8 +717,13 @@ impl EditorState {
     }
 
     pub fn reload_from_disk(&mut self) -> Result<bool, ReadError> {
+        self.reload_from_disk_with_edits()
+            .map(|applied| applied.is_some())
+    }
+
+    pub fn reload_from_disk_with_edits(&mut self) -> Result<Option<Vec<AppliedEdit>>, ReadError> {
         let Some(path) = self.file_path().map(Path::to_path_buf) else {
-            return Ok(false);
+            return Ok(None);
         };
         let read = match disk_guard::read_guarded(&path) {
             Ok(read) => read,
@@ -647,7 +744,7 @@ impl EditorState {
                     let mapped = map_offset(&applied, self.cursor.selection.head, Bias::Before);
                     self.after_edit(&applied, mapped);
                     self.status_message = format!("Reloaded {}", path.display());
-                    Ok(true)
+                    Ok(Some(applied))
                 }
                 Err(_) => {
                     let source = DocumentSource::File {
@@ -655,7 +752,7 @@ impl EditorState {
                         disk_hash: Some(read.disk_hash),
                     };
                     *self = Self::from_loaded(TextBuffer::load(read.bytes), source);
-                    Ok(true)
+                    Ok(Some(Vec::new()))
                 }
             },
             BufferState::ReadOnly(_) => {
@@ -664,7 +761,7 @@ impl EditorState {
                     disk_hash: Some(read.disk_hash),
                 };
                 *self = Self::from_loaded(TextBuffer::load(read.bytes), source);
-                Ok(true)
+                Ok(Some(Vec::new()))
             }
         }
     }

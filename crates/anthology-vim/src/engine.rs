@@ -771,6 +771,20 @@ impl VimEngine {
             self.search_highlight_active = false;
             return Vec::new();
         }
+        if matches!(cmd, "w" | "write") {
+            return Self::run_command_if_known("file.save", context);
+        }
+        if matches!(cmd, "q" | "quit") {
+            return Self::run_command_if_known("file.close", context);
+        }
+        if matches!(cmd, "q!" | "quit!") {
+            return Self::run_command_if_known("file.force_close", context);
+        }
+        if cmd == "wq" {
+            let mut effects = Self::run_command_if_known("file.save", context);
+            effects.extend(Self::run_command_if_known("file.close", context));
+            return effects;
+        }
         if let Some(opt) = cmd.strip_prefix("set ") {
             match opt.trim() {
                 "number" => self.config.number = true,
@@ -790,6 +804,19 @@ impl VimEngine {
             return self.execute_substitute(sub, whole_file, context);
         }
         Vec::new()
+    }
+
+    fn run_command_if_known(name: &str, context: &Context<'_>) -> Vec<Effect> {
+        if let Ok(cmd) = CommandName::new(name)
+            && context.commands.label(&cmd).is_some()
+        {
+            vec![Effect::Run(Invocation {
+                name: cmd,
+                count: None,
+            })]
+        } else {
+            Vec::new()
+        }
     }
 
     fn execute_substitute(

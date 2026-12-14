@@ -1,0 +1,534 @@
+use std::fs;
+
+use anthology_app::{CommandRegistry, EditorState, VimHost, VimLayoutAdapter};
+use anthology_layout::{CaretShape, LayoutConfig, MonospaceShaper};
+use anthology_text::{SelectionKind, VisualKind};
+use anthology_vim::{
+    CommandCatalogue, CommandName, Input, Invocation, Key, KeyCode, Mode, Modifiers, check_layout,
+};
+use gpui::{Keystroke, Modifiers as GpuiModifiers};
+
+struct VimHarness {
+    state: EditorState,
+    vim: VimHost,
+    shaper: MonospaceShaper,
+    layout_config: LayoutConfig,
+}
+
+impl VimHarness {
+    fn new(text: &str) -> Self {
+        let mut state = EditorState::from_text(text);
+        let mut vim = VimHost::new();
+        vim.set_enabled(true, &mut state);
+        Self {
+            state,
+            vim,
+            shaper: MonospaceShaper::new(10.0, 20.0),
+            layout_config: LayoutConfig {
+                max_width: Some(400.0),
+                viewport_height: 200.0,
+            },
+        }
+    }
+
+    fn with_state(mut state: EditorState, mut vim: VimHost) -> Self {
+        if !vim.is_enabled() {
+            vim.set_enabled(true, &mut state);
+        } else {
+            state.set_caret_shape(VimHost::caret_shape_for_mode(vim.mode()));
+        }
+        Self {
+            state,
+            vim,
+            shaper: MonospaceShaper::new(10.0, 20.0),
+            layout_config: LayoutConfig {
+                max_width: Some(400.0),
+                viewport_height: 200.0,
+            },
+        }
+    }
+
+    fn build_layout(&self) -> anthology_layout::Layout {
+        self.state
+            .build_layout(&self.shaper, self.layout_config)
+            .unwrap_or_else(|| {
+                let empty = EditorState::from_text("");
+                empty
+                    .build_layout(&self.shaper, self.layout_config)
+                    .expect("empty layout")
+            })
+    }
+
+    fn key(&mut self, key: Key) -> anthology_app::VimStepReport {
+        let layout = self.build_layout();
+        self.vim
+            .step(Input::Key(key), &mut self.state, &layout, &[])
+    }
+
+    fn ch(&mut self, c: char) -> anthology_app::VimStepReport {
+        self.key(Key::char(c).expect("valid char key"))
+    }
+
+    fn ctrl(&mut self, c: char) -> anthology_app::VimStepReport {
+        self.key(Key::new(KeyCode::Char(c), Modifiers::CTRL).expect("valid ctrl key"))
+    }
+
+    fn esc(&mut self) -> anthology_app::VimStepReport {
+        self.key(Key::new(KeyCode::Esc, Modifiers::NONE).expect("esc key"))
+    }
+
+    fn enter(&mut self) -> anthology_app::VimStepReport {
+        self.key(Key::new(KeyCode::Enter, Modifiers::NONE).expect("enter key"))
+    }
+
+    fn text(&mut self, s: &str) -> anthology_app::VimStepReport {
+        let layout = self.build_layout();
+        self.vim
+            .step(Input::Text(s.to_owned()), &mut self.state, &layout, &[])
+    }
+
+    fn keys(&mut self, seq: &str) {
+        for c in seq.chars() {
+            self.ch(c);
+        }
+    }
+
+    fn ex(&mut self, cmd: &str) {
+        self.ch(':');
+        for c in cmd.chars() {
+            self.ch(c);
+        }
+        self.enter();
+    }
+}
+
+#[test]
+fn default_vim_mode_is_disabled_and_toggleable() {
+    let mut state = EditorState::from_text("hello\n");
+    let mut vim = VimHost::new();
+    assert!(!vim.is_enabled());
+    assert_eq!(state.caret_shape(), CaretShape::Bar);
+
+    assert!(vim.toggle_enabled(&mut state));
+    assert!(vim.is_enabled());
+    assert_eq!(vim.mode(), Mode::Normal);
+    assert_eq!(vim.mode_label(), "NORMAL");
+    assert_eq!(state.caret_shape(), CaretShape::Block);
+
+    assert!(!vim.toggle_enabled(&mut state));
+    assert!(!vim.is_enabled());
+    assert_eq!(state.caret_shape(), CaretShape::Bar);
+}
+
+#[test]
+fn mode_transitions_and_caret_shapes() {
+    let mut h = VimHarness::new("alpha beta\ngamma\n");
+    assert_eq!(h.vim.mode(), Mode::Normal);
+    assert_eq!(h.vim.mode_label(), "NORMAL");
+    assert_eq!(h.state.caret_shape(), CaretShape::Block);
+
+    h.ch('i');
+    assert_eq!(h.vim.mode(), Mode::Insert);
+    assert_eq!(h.vim.mode_label(), "INSERT");
+    assert_eq!(h.state.caret_shape(), CaretShape::Bar);
+    h.esc();
+    assert_eq!(h.vim.mode(), Mode::Normal);
+    assert_eq!(h.state.caret_shape(), CaretShape::Block);
+
+    h.ch('v');
+    assert_eq!(h.vim.mode(), Mode::Visual(VisualKind::Char));
+    assert_eq!(h.vim.mode_label(), "VISUAL");
+    assert_eq!(h.state.caret_shape(), CaretShape::Block);
+    h.esc();
+
+    h.ch('V');
+    assert_eq!(h.vim.mode(), Mode::Visual(VisualKind::Line));
+    assert_eq!(h.vim.mode_label(), "V-LINE");
+    assert_eq!(h.state.caret_shape(), CaretShape::Block);
+    h.esc();
+
+    h.ctrl('v');
+    assert_eq!(
+        h.vim.mode(),
+        Mode::Visual(VisualKind::Block { to_line_end: false })
+    );
+    assert_eq!(h.vim.mode_label(), "V-BLOCK");
+    assert_eq!(h.state.caret_shape(), CaretShape::Block);
+    h.esc();
+
+    h.ch('R');
+    assert_eq!(h.vim.mode(), Mode::Replace);
+    assert_eq!(h.vim.mode_label(), "REPLACE");
+    assert_eq!(h.state.caret_shape(), CaretShape::Bar);
+    h.esc();
+
+    h.ch('/');
+    assert_eq!(h.vim.mode(), Mode::Search);
+    assert_eq!(h.vim.mode_label(), "SEARCH");
+    assert_eq!(h.vim.command_line_display().as_deref(), Some("/"));
+    h.esc();
+
+    h.ch(':');
+    assert_eq!(h.vim.mode(), Mode::CommandLine);
+    assert_eq!(h.vim.mode_label(), "COMMAND");
+    assert_eq!(h.vim.command_line_display().as_deref(), Some(":"));
+    h.esc();
+    assert_eq!(h.vim.mode(), Mode::Normal);
+}
+
+#[test]
+fn motions_hjkl_and_gj_gk_via_layout_adapter() {
+    let text = "01234567890123456789\nsecond\n";
+    let mut h = VimHarness::new(text);
+    h.layout_config = LayoutConfig {
+        max_width: Some(100.0),
+        viewport_height: 200.0,
+    };
+
+    let layout = h.build_layout();
+    assert!(layout.line_count() >= 3);
+    let content = h.state.content().expect("editable content");
+    assert_eq!(
+        check_layout(&VimLayoutAdapter::new(&layout), content, h.state.document()),
+        Ok(())
+    );
+
+    h.keys("ll");
+    assert_eq!(h.state.selection().head, 2);
+    h.ch('h');
+    assert_eq!(h.state.selection().head, 1);
+
+    h.keys("gj");
+    let after_gj = h.state.selection().head;
+    assert!(
+        (10..20).contains(&after_gj),
+        "gj must land on second visual wrapped segment, got {after_gj}"
+    );
+
+    h.keys("gk");
+    assert_eq!(h.state.selection().head, 1);
+
+    h.ch('j');
+    assert_eq!(h.state.selection().head, 22);
+    h.ch('k');
+    assert_eq!(h.state.selection().head, 1);
+}
+
+#[test]
+fn operators_dd_dw_ciw_and_delete_to_line_end() {
+    let mut h = VimHarness::new("one two three\nfour five\nsix\n");
+    h.keys("dw");
+    assert_eq!(h.state.text(), "two three\nfour five\nsix\n");
+
+    h.keys("d$");
+    assert_eq!(h.state.text(), "\nfour five\nsix\n");
+
+    h.ch('j');
+    h.keys("ciw");
+    assert_eq!(h.vim.mode(), Mode::Insert);
+    h.text("FOUR");
+    h.esc();
+    assert_eq!(h.state.text(), "\nFOUR five\nsix\n");
+
+    h.keys("dd");
+    assert_eq!(h.state.text(), "\nsix\n");
+}
+
+#[test]
+fn visual_selections_char_line_and_block() {
+    let mut h = VimHarness::new("abcd\nefgh\nijkl\n");
+    h.keys("vld");
+    assert_eq!(h.state.text(), "cd\nefgh\nijkl\n");
+    assert_eq!(h.vim.mode(), Mode::Normal);
+
+    h.keys("Vjd");
+    assert_eq!(h.state.text(), "ijkl\n");
+
+    let mut h2 = VimHarness::new("1234\n5678\n90ab\n");
+    h2.ctrl('v');
+    h2.keys("jjl");
+    assert_eq!(
+        h2.state.selection().kind,
+        SelectionKind::Visual(VisualKind::Block { to_line_end: false })
+    );
+    h2.ch('d');
+    assert_eq!(h2.state.text(), "34\n78\nab\n");
+}
+
+#[test]
+fn ex_write_noh_and_confirm_substitute() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vim_save.md");
+    fs::write(&path, "foo bar foo\nbaz foo\n").expect("seed file");
+
+    let state = EditorState::open_file(&path).expect("open file");
+    let mut h = VimHarness::with_state(state, VimHost::new());
+
+    h.ch('/');
+    h.keys("foo");
+    h.enter();
+    assert!(h.vim.engine().search_highlight_active());
+
+    h.ex("noh");
+    assert!(!h.vim.engine().search_highlight_active());
+
+    h.ex("%s/foo/qux/gc");
+    assert!(h.vim.engine().confirm_active());
+    assert_eq!(
+        h.vim.command_line_display().as_deref(),
+        Some("replace (y/n/a/q/l)?")
+    );
+    h.ch('y');
+    h.ch('n');
+    h.ch('q');
+    assert!(!h.vim.engine().confirm_active());
+    assert_eq!(h.vim.mode(), Mode::Normal);
+    assert_eq!(h.state.text(), "qux bar foo\nbaz foo\n");
+
+    h.ex("w");
+    assert!(!h.state.is_dirty());
+    assert_eq!(
+        fs::read_to_string(&path).expect("read saved"),
+        "qux bar foo\nbaz foo\n"
+    );
+
+    h.ch('u');
+    assert_eq!(h.state.text(), "foo bar foo\nbaz foo\n");
+}
+
+#[test]
+fn task_toggle_via_space_tt_and_shared_command_ignores_code_and_frontmatter() {
+    let doc = "\
+---
+title: - [ ] not a task
+---
+- [ ] first task
+- [x] second task
+- [-] cancelled task
+```markdown
+- [ ] fenced task
+```
+plain line
+";
+    let mut h = VimHarness::new(doc);
+
+    h.ch('j');
+    h.keys(" tt");
+    assert_eq!(h.state.text(), doc);
+    assert!(!h.state.can_undo());
+
+    let first_offset = h.state.text().find("- [ ] first").expect("first task");
+    h.state.set_caret(first_offset);
+
+    h.ch(' ');
+    assert_eq!(h.vim.pending_display(), "<Space>");
+    let layout = h.build_layout();
+    let cont1 = h.vim.continuations(&h.state, &layout, &[]);
+    assert!(cont1.iter().any(|c| c.key == Key::char('t').unwrap()));
+
+    h.ch('t');
+    assert_eq!(h.vim.pending_display(), "<Space>t");
+    let cont2 = h.vim.continuations(&h.state, &layout, &[]);
+    assert!(
+        cont2
+            .iter()
+            .any(|c| c.key == Key::char('t').unwrap() && c.label == "Toggle task")
+    );
+    assert!(
+        cont2
+            .iter()
+            .any(|c| c.key == Key::char('c').unwrap() && c.label == "Cancel task")
+    );
+
+    h.ch('t');
+    assert!(h.state.text().contains("- [x] first task"));
+
+    let fence_offset = h.state.text().find("- [ ] fenced").expect("fenced task");
+    h.state.set_caret(fence_offset);
+    h.keys(" tt");
+    assert!(h.state.text().contains("- [ ] fenced task"));
+
+    h.state.set_caret(first_offset);
+    h.keys("Vjj tt");
+    assert!(h.state.text().contains("- [ ] first task"));
+    assert!(h.state.text().contains("- [ ] second task"));
+    assert!(h.state.text().contains("- [ ] cancelled task"));
+
+    h.esc();
+    h.ch('u');
+    assert!(h.state.text().contains("- [x] first task"));
+    assert!(h.state.text().contains("- [x] second task"));
+    assert!(h.state.text().contains("- [-] cancelled task"));
+
+    let registry = CommandRegistry::new();
+    let toggle_cmd = CommandName::new("task.toggle").expect("valid cmd");
+    assert_eq!(registry.label(&toggle_cmd).as_deref(), Some("Toggle task"));
+    h.state.set_caret(first_offset);
+    let res = registry.execute(
+        &Invocation {
+            name: toggle_cmd,
+            count: None,
+        },
+        &mut h.state,
+    );
+    assert!(res.mutated);
+    assert!(h.state.text().contains("- [ ] first task"));
+}
+
+#[test]
+fn dot_repeat_and_undo_redo_sessions() {
+    let mut h = VimHarness::new("alpha\nbeta\ngamma\n");
+    h.ch('i');
+    h.text("hi ");
+    h.text("there ");
+    h.esc();
+    assert_eq!(h.state.text(), "hi there alpha\nbeta\ngamma\n");
+
+    h.ch('u');
+    assert_eq!(h.state.text(), "alpha\nbeta\ngamma\n");
+    h.ctrl('r');
+    assert_eq!(h.state.text(), "hi there alpha\nbeta\ngamma\n");
+
+    h.keys("dd");
+    assert_eq!(h.state.text(), "beta\ngamma\n");
+    h.ch('.');
+    assert_eq!(h.state.text(), "gamma\n");
+
+    let mut task_h = VimHarness::new("- [ ] one\n- [ ] two\n");
+    task_h.keys(" tt");
+    assert_eq!(task_h.state.text(), "- [x] one\n- [ ] two\n");
+    task_h.ch('j');
+    task_h.ch('.');
+    assert_eq!(task_h.state.text(), "- [x] one\n- [x] two\n");
+}
+
+#[test]
+fn read_only_buffer_allows_motions_and_refuses_mutations() {
+    let mut state = EditorState::from_text("- [ ] item one\nitem two\n");
+    state.set_read_only(true);
+    let mut h = VimHarness::with_state(state, VimHost::new());
+
+    h.ch('j');
+    assert!(h.state.selection().head > 0);
+    h.ch('k');
+    assert_eq!(h.state.selection().head, 0);
+
+    h.ch('i');
+    assert_eq!(h.vim.mode(), Mode::Normal);
+    h.keys("dd");
+    assert_eq!(h.state.text(), "- [ ] item one\nitem two\n");
+    h.keys(" tt");
+    assert_eq!(h.state.text(), "- [ ] item one\nitem two\n");
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let bad_path = dir.path().join("binary.md");
+    fs::write(&bad_path, [0x61, 0xFF, 0xFE]).expect("write invalid utf8");
+    let ro_state = EditorState::open_file(&bad_path).expect("open non-utf8");
+    assert!(ro_state.is_read_only());
+    let mut ro_h = VimHarness::with_state(ro_state, VimHost::new());
+    ro_h.keys("dd");
+    assert_eq!(ro_h.vim.mode(), Mode::Normal);
+}
+
+#[test]
+fn esc_stack_returns_consumed_false_when_nothing_to_cancel() {
+    let mut h = VimHarness::new("hello world\n");
+    let first = h.esc();
+    assert!(!first.consumed);
+
+    h.ch('i');
+    let exit_insert = h.esc();
+    assert!(exit_insert.consumed);
+    assert_eq!(h.vim.mode(), Mode::Normal);
+
+    let idle_again = h.esc();
+    assert!(!idle_again.consumed);
+}
+
+#[test]
+fn toml_config_loading_and_hot_reload_error_recovery() {
+    let toml = r#"
+[vim]
+enabled = true
+leader = ","
+clear_search_on_esc = true
+
+[vim.maps.normal]
+j = "gj"
+"<leader>s" = "file.save"
+"#;
+    let vim = VimHost::from_toml(toml).expect("parse valid toml");
+    assert!(vim.is_enabled());
+    assert!(vim.engine().config().clear_search_on_esc);
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("cfg.md");
+    fs::write(&path, "hello\n").expect("seed file");
+    let mut state = EditorState::open_file(&path).expect("open file");
+    state.insert_text("edited ");
+    assert!(state.is_dirty());
+
+    let mut h = VimHarness::with_state(state, vim);
+    h.keys(",s");
+    assert!(!h.state.is_dirty());
+
+    let bad = "[vim]\nenabled = not_a_bool\n";
+    assert!(h.vim.reload_toml(bad).is_err());
+    assert!(h.vim.last_config_error().is_some());
+    assert!(h.vim.is_enabled());
+}
+
+#[test]
+fn keystroke_translation_never_passes_cmd_chords_to_vim() {
+    let cmd_s = Keystroke {
+        modifiers: GpuiModifiers {
+            platform: true,
+            ..Default::default()
+        },
+        key: "s".to_owned(),
+        key_char: Some("s".to_owned()),
+    };
+    assert_eq!(VimHost::translate_keystroke(&cmd_s), None);
+
+    let mut vim = VimHost::new();
+    let mut state = EditorState::from_text("abc");
+    vim.set_enabled(true, &mut state);
+    assert!(!vim.should_route_to_vim_key_down(&cmd_s));
+
+    let ctrl_r = Keystroke {
+        modifiers: GpuiModifiers {
+            control: true,
+            ..Default::default()
+        },
+        key: "r".to_owned(),
+        key_char: None,
+    };
+    assert_eq!(
+        VimHost::translate_keystroke(&ctrl_r),
+        Some(Key::new(KeyCode::Char('r'), Modifiers::CTRL).unwrap())
+    );
+    assert!(vim.should_route_to_vim_key_down(&ctrl_r));
+
+    let esc = Keystroke {
+        modifiers: GpuiModifiers::default(),
+        key: "escape".to_owned(),
+        key_char: None,
+    };
+    assert_eq!(
+        VimHost::translate_keystroke(&esc),
+        Some(Key::new(KeyCode::Esc, Modifiers::NONE).unwrap())
+    );
+
+    let upper_a = Keystroke {
+        modifiers: GpuiModifiers {
+            shift: true,
+            ..Default::default()
+        },
+        key: "a".to_owned(),
+        key_char: Some("A".to_owned()),
+    };
+    assert_eq!(
+        VimHost::translate_keystroke(&upper_a),
+        Some(Key::char('A').unwrap())
+    );
+}
