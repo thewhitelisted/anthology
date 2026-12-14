@@ -4,11 +4,10 @@ namespace AnthologyIndex.Examples
 
 open AnthologyWatch (Path)
 
-theorem b1_ignore_name_hidden_from_the_watcher :
-    CaughtUp correct gitEnv [scan visibleNote 10] (tick gitHoldsC 20) ∧
-      ∀ p ∈ [[a], [d, c]],
-        (run correct gitEnv ([scan visibleNote 10] ++ [tick gitHoldsC 20])).rowAt p =
-          rowIn (rebuild gitEnv (fun _ => none) gitHoldsC) p :=
+theorem notes_inside_git_are_skipped :
+    CaughtUp correct toy [scan visibleNote 10] (tick gitHoldsC 20) ∧
+      (run correct toy ([scan visibleNote 10] ++ [tick gitHoldsC 20])).paths = [[a], [d, c]] ∧
+      (run correct toy [scan gitHoldsC 10]).paths = [[a], [d, c]] :=
   ⟨caught (by decide +kernel), by decide +kernel⟩
 
 def removalThenRecreated : Step := late [.removed [a] .file] [] recreatedA 20
@@ -144,10 +143,9 @@ theorem abort_drops_the_action_with_its_own_ticket :
         cThenB = [(0, rowA 60)] := by decide +kernel
 
 theorem write_back_to_a_note_that_left_the_index_shows_no_tasks :
-    (stepWith correct toy (run correct toy [scan heldA 10, event (.created [gi] .file)
-        (heldA ++ [([gi], file 8 11 a)]) 20])
-      ⟨.own [⟨.changed [a] .file, some (file 2 22 twinsLater).stat⟩]
-        (some ⟨[a], .edited 3 twinsAndC twinsLater ⟨19, 0, 15⟩, 23⟩), [], 24⟩).agenda =
+    (stepWith correct toy (run correct toy [scan heldA 10,
+        event (.renamed [a] [h, a] .file false) [([h], folder 6), ([h, a], file 1 1 twinsAndC 12)] 20])
+      ⟨.own [] (some ⟨[a], .edited 3 twinsAndC twinsLater ⟨19, 0, 15⟩, 23⟩), [], 24⟩).agenda =
       [.ours [a] [] 3 ⟨19, 0, 15⟩] := by decide +kernel
 
 theorem undo_moves_the_other_actions_back :
@@ -231,24 +229,13 @@ theorem n2_batch_handled_while_unreachable :
       (run correct toy (missedEdit ++ [tick editedA 30])).rows = [⟨[a], some twoTasks, false, []⟩] := by
   decide +kernel
 
-theorem n3_rules_are_read_and_kept :
-    (stepWith correct toy .empty (scan ignoresC 10)).reads = [[gi], [a]] ∧
-      contentOf (run correct toy [scan ignoresC 10]) 8 = some c ∧
-      (run correct toy [scan ignoresC 10, rulesEvicted]).paths = [[a]] ∧
-      (run correct toy [scan ignoresC 10, rulesEvicted, scan ignoresCOnline 30]).paths = [[a]] ∧
-      (run correct toy [scan ignoresCOnline 10]).paths = [[a], [d, c]] := by decide +kernel
-
-theorem rules_in_ignored_folders_are_not_read :
-    (stepWith correct toy .empty (scan ignoredTree 10)).reads = [[gi], [e, gi], [a]] ∧
-      (run correct toy [scan ignoredTree 10]).paths = [[a]] ∧
-      (stepWith correct toy (run correct toy [scan ignoredTree 10])
-        (event (.removed [gi] .file) (ignoredTree.drop 1) 20)).reads = [[d, gi], [d, c]] := by
-  decide +kernel
-
-theorem pattern_for_folders_only :
-    (stepWith correct folderPatterns .empty (scan ignoredTree 10)).reads =
-        [[gi], [e, gi], [a], [e, c]] ∧
-      (run correct folderPatterns [scan ignoredTree 10]).paths = [[a], [e, c]] := by decide +kernel
+theorem gitignore_is_an_ordinary_hidden_file :
+    (stepWith correct toy .empty (scan withGitignore 10)).reads = [[a], [d, c]] ∧
+      contentOf (run correct toy [scan withGitignore 10]) 8 = none ∧
+      (run correct toy [scan visibleNote 10, event (.created [gi] .file) withGitignore 20]).rows =
+        (run correct toy [scan visibleNote 10]).rows ∧
+      (stepWith correct toy (run correct toy [scan withGitignore 10])
+        (event (.changed [gi] .file) withGitignoreOnline 20)).writes = [] := by decide +kernel
 
 def staleAt (p : Path) : FileRow := ⟨p, some oneTask, true, []⟩
 
@@ -350,28 +337,27 @@ theorem n3_now_must_be_rounded_down_to_the_volume_resolution :
         some twoTasks := by
   decide +kernel
 
-theorem ignored_file_takes_no_link :
-    linksOfS [scan sharpIgnored 10] = [some [ss]] ∧
-      linksOfS [scan sharpAbsent 10, event (.created [sharp] .file) sharpIgnored 20] = [some [ss]] ∧
-      linksOfS [scan sharpShown 10] = [some [sharp]] ∧
-      linksOfS [scan sharpShown 10, event (.created [gi] .file) sharpIgnored 20] = [some [ss]] ∧
-      linksOfS [scan sharpIgnored 10, event (.removed [gi] .file) sharpShown 20] = [some [sharp]] := by
+theorem exact_spelling_takes_the_link :
+    linksOfS [scan sharpAbsent 10] = [some [ss]] ∧
+      linksOfS [scan sharpAbsent 10, event (.created [sharp] .file) sharpShown 20] = [some [sharp]] ∧
+      linksOfS [scan sharpShown 10, event (.removed [sharp] .file) sharpAbsent 20] = [some [ss]] := by
   decide +kernel
 
-theorem attachment_takes_a_link_until_it_is_ignored :
+theorem attachment_takes_a_link :
     linksOfS [scan lookalikeAbsent 10] = [some [ss]] ∧
       linksOfS [scan lookalikeAbsent 10, event (.created [lookalike] .file) lookalikeBeside 20] = [none] ∧
-      linksOfS [scan lookalikeBeside 20, event (.created [gi] .file) lookalikeIgnored 30] = [some [ss]] ∧
-      linksOfS [scan lookalikeIgnored 30, event (.removed [gi] .file) lookalikeBeside 40] = [none] := by
+      linksOfS [scan lookalikeBeside 20, event (.removed [lookalike] .file) lookalikeAbsent 30] =
+        [some [ss]] := by
   decide +kernel
 
 theorem hidden_folder_inside_a_visible_one :
     (run correct toy [scan hiddenInside 10]).paths = [[d, e, c]] ∧
       (stepWith correct toy .empty (scan hiddenInside 10)).reads = [[d, e, c]] := by decide +kernel
 
-theorem rules_several_folders_down :
-    (stepWith correct toy .empty (scan ignoredInside 10)).reads = [[d, e, l, gi], [d, e, c]] ∧
-      (run correct toy [scan ignoredInside 10]).paths = [[d, e, c]] := by decide +kernel
+theorem gitignore_several_folders_down_changes_nothing :
+    (stepWith correct toy .empty (scan deepTree 10)).reads = [[d, e, l, c], [d, e, l, e, c], [d, e, c]] ∧
+      (run correct toy [scan deepTree 10]).paths = [[d, e, l, c], [d, e, l, e, c], [d, e, c]] := by
+  decide +kernel
 
 theorem eviction_and_download :
     (stepWith correct toy (run correct toy [scan readA 10])

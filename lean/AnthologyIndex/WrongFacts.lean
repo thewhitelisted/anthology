@@ -9,7 +9,7 @@ theorem agree_at {α β : Type} {right wrong : α} (input : α → β) (same : w
     input wrong = input right := same ▸ rfl
 
 def deep : Path := [d, e, l, c]
-def tree : Table := stats ignoredInside
+def tree : Table := stats deepTree
 def twice (k : Nat) : Table := tree ++ tree.map (fun y => (y.1, { y.2 with ino := k }))
 def metaEdits : List (Meta → Meta) :=
   [({ · with ino := 0 }), ({ · with kind := .dir }), ({ · with stamp := 0 }), ({ · with cstamp := 0 })]
@@ -24,13 +24,13 @@ theorem wrong_table_changes_a_field (f : Meta → Meta) (hf : f ∈ metaEdits) :
 
 theorem wrong_disk_stops_after_four_files :
     ¬ FindsTheFirst (·.1) (·.2) (fun disk p => lookup (disk.take 4) p) := fun h =>
-  absurd (agree_at (fun f => f ignoredInside deep) (h.only lookup_finds_the_first)) (by decide +kernel)
+  absurd (agree_at (fun f => f deepTree deep) (h.only lookup_finds_the_first)) (by decide +kernel)
 
 theorem wrong_disk_changes_a_field (f : Entry → Entry)
     (hf : f ∈ [({ · with content := 0 }), (fun y : Entry => { y with stat := (folder 3).stat })]) :
     ¬ FindsTheFirst (·.1) (·.2) (fun disk p => (lookup disk p).map f) := fun h =>
-  (by decide +kernel : ∀ f ∈ _, (lookup ignoredInside deep).map f ≠ lookup ignoredInside deep) f hf
-    (agree_at (fun g => g ignoredInside deep) (h.only lookup_finds_the_first))
+  (by decide +kernel : ∀ f ∈ _, (lookup deepTree deep).map f ≠ lookup deepTree deep) f hf
+    (agree_at (fun g => g deepTree deep) (h.only lookup_finds_the_first))
 
 def memories : Memory :=
   [(1, ⟨none, plain, 3, false⟩), (2, ⟨none, toA, 4, false⟩), (21, ⟨some (file 21 5 toB).stat, toB, 6, true⟩),
@@ -72,13 +72,13 @@ theorem wrong_keys_skip_repeats : ¬ ListsEach (·.1) (fun t => dedup (keys t)) 
 
 theorem wrong_stats_skip_folders : ¬ ListsEach (fun y => (y.1, y.2.stat))
     (fun disk => (stats disk).filter (fun y => decide (y.2.kind = .file))) := fun h =>
-  absurd (agree_at (fun f => f ignoredInside) (h.only stats_lists_each_stat)) (by decide +kernel)
+  absurd (agree_at (fun f => f deepTree) (h.only stats_lists_each_stat)) (by decide +kernel)
 
 theorem wrong_stats_change_a_field (f : Meta → Meta) (hf : f ∈ metaEdits) :
     ¬ ListsEach (fun y => (y.1, y.2.stat)) (fun disk => (stats disk).map (fun y => (y.1, f y.2))) :=
   fun h => (by decide +kernel :
-    ∀ f ∈ metaEdits, (stats ignoredInside).map (fun y => (y.1, f y.2)) ≠ stats ignoredInside) f hf
-      (agree_at (fun g => g ignoredInside) (h.only stats_lists_each_stat))
+    ∀ f ∈ metaEdits, (stats deepTree).map (fun y => (y.1, f y.2)) ≠ stats deepTree) f hf
+      (agree_at (fun g => g deepTree) (h.only stats_lists_each_stat))
 
 theorem wrong_paths_stop_after_two :
     ¬ ReadsOnlyTheRows (ListsEach (·.path)) (fun i => i.paths.take 2) := fun h =>
@@ -273,87 +273,23 @@ theorem wrong_same_tick_is_safe :
     ¬ DoubtsUnlessReadLater (fun env k => k.stat.any (fun m => decide (k.since < env.mtime m))) := fun h =>
   absurd (agree_at (fun f => f toy ⟨some ⟨21, .file, 10, 20⟩, toB, 10, false⟩) h.only) (by decide +kernel)
 
-theorem wrong_fits_by_size_and_time : ¬ FitsWhatWasRead (fits { skip := .sameStamp }) := fun h =>
-  absurd (agree_at (fun f => f memories ⟨21, .file, 5, 99⟩) h.only) (by decide +kernel)
-
 theorem wrong_hidden_only_by_its_own_name :
     ¬ HasNoHiddenName (fun env p => p.getLast?.all (fun n => !env.hidden n)) := fun wrong =>
   absurd (agree_at (fun f => f toy [d, h, l, c]) wrong.only) (by decide +kernel)
 
-theorem wrong_ignored_is_visible : ¬ IsVisible (visibleWith { countsIgnored := true }) := fun h =>
-  absurd (agree_at (fun f => f toy [([d, e], c)] deep) h.only) (by decide +kernel)
+theorem wrong_hidden_is_visible : ¬ IsVisible (fun _ p => wanted p) := fun wrong =>
+  absurd (agree_at (fun f => f toy [d, h, c]) wrong.only) (by decide +kernel)
 
-theorem wrong_note_by_its_folder : ¬ IsAVisibleNote (fun env rs p => visible env rs p && p.any env.note) :=
-  fun h => absurd (agree_at (fun f => f toy [] [a, x]) h.only) (by decide +kernel)
+theorem wrong_git_is_visible : ¬ IsVisible (fun env p => inTheOpen env p) := fun h =>
+  absurd (agree_at (fun f => f toy [gitName, c]) h.only) (by decide +kernel)
+
+theorem wrong_note_by_its_folder : ¬ IsAVisibleNote (fun env p => visible env p && p.any env.note) :=
+  fun h => absurd (agree_at (fun f => f toy [a, x]) h.only) (by decide +kernel)
 
 theorem wrong_only_notes_are_visible :
-    ¬ ListsVisibleFiles (fun env rs t => (visibleFiles env rs t).filter (eligible env rs)) := fun h =>
-  absurd (agree_at (fun f => f toy [] [([a], ⟨1, .file, 1, 2⟩), ([d, x], ⟨2, .file, 1, 2⟩)]) h.only)
+    ¬ ListsVisibleFiles (fun env t => (visibleFiles env t).filter (eligible env)) := fun h =>
+  absurd (agree_at (fun f => f toy [([a], ⟨1, .file, 1, 2⟩), ([d, x], ⟨2, .file, 1, 2⟩)]) h.only)
     (by decide +kernel)
-
-theorem wrong_vault_folder_is_not_above : ¬ ListsFoldersAbove (fun p => (folders p).drop 1) := fun h =>
-  absurd (agree_at (fun f => f deep) h.only) (by decide +kernel)
-
-theorem wrong_inside_one_level : ¬ IsStrictlyInside (fun folder p => p != [] && p.dropLast == folder) :=
-  fun h => absurd (agree_at (fun f => f [d] deep) h.only) (by decide +kernel)
-
-theorem wrong_ignore_file_only_at_the_top : ¬ IsAnIgnoreFile (fun env p => p == [env.ignoreName]) :=
-  fun h => absurd (agree_at (fun f => f toy [d, e, l, gi]) h.only) (by decide +kernel)
-
-theorem wrong_depth_of_the_last_file :
-    ¬ IsTheGreatestDepth (fun t => (t.getLast?.map (·.1.length)).getD 0) := fun h =>
-  absurd (agree_at (fun f => f tree) h.only) (by decide +kernel)
-
-def nested : Table :=
-  [([d, e, l, gi], ⟨24, .file, 1, 2⟩), ([d, gi], ⟨22, .file, 1, 2⟩), ([a], ⟨1, .file, 1, 2⟩),
-    ([e, gi], ⟨23, .file, 1, 2⟩), ([gi], ⟨21, .file, 1, 2⟩)]
-
-theorem wrong_ignore_files_as_listed :
-    ¬ ListsIgnoreFilesFromTheTop (fun env t => t.filter (fun y => ignoreFile env y.1)) := fun h =>
-  absurd (agree_at (fun f => f toy nested) h.only) (by decide +kernel)
-
-theorem wrong_ignore_files_two_folders_down :
-    ¬ ListsIgnoreFilesFromTheTop (fun env t => (ruleFiles env t).filter (fun y => decide (y.1.length < 4))) :=
-  fun h => absurd (agree_at (fun f => f toy nested) h.only) (by decide +kernel)
-
-theorem wrong_ignored_folder_counts : ¬ CountsOutsideIgnoredFolders (counts { ruleSkip := .nothing }) :=
-  fun h => absurd (agree_at (fun f => f toy [([d], e)] [d, e, l, gi]) h.only) (by decide +kernel)
-
-theorem wrong_rules_belong_to_the_file :
-    ¬ AddsKnownRules (fun rs p n => rs ++ (n.map (fun y => (p, y))).toList) := fun h =>
-  absurd (agree_at (fun f => f [([], a)] [d, e, gi] (some c)) h.only) (by decide +kernel)
-
-theorem wrong_rules_replace_earlier_ones :
-    ¬ AddsKnownRules (fun rs p n => if n.isSome then addRule [] p n else rs) := fun h =>
-  absurd (agree_at (fun f => f [([], a)] [d, e, gi] (some c)) h.only) (by decide +kernel)
-
-def nestedRules (y : Path × Meta) : Option Content :=
-  if y.2.ino = 21 then some l else if y.2.ino = 24 then some a else if y.2.ino = 22 then none else some b
-
-theorem wrong_rules_in_ignored_folders :
-    ¬ ReadsRulesFromTheTop (rulesFrom { ruleSkip := .nothing }) := fun h =>
-  absurd (agree_at (fun f => f toy nestedRules nested) h.only) (by decide +kernel)
-
-theorem wrong_rules_from_two_files : ¬ ReadsRulesFromTheTop (fun env contentOf t =>
-    (rulesFrom correct env contentOf t).take 2) := fun h =>
-  absurd (agree_at (fun f => f toy (fun _ => some b) nested) h.only) (by decide +kernel)
-
-theorem wrong_rules_lapse_when_evicted :
-    ¬ KeepsLastKnownRules (ruleContent { rulesLastKnown := false }) := fun h =>
-  absurd (agree_at (fun f => f toy memories [] ([d, gi], ⟨21, .file, 5, 11⟩)) h.only) (by decide +kernel)
-
-theorem wrong_rules_lapse_when_unreadable : ¬ ReadsRulesFromMemory (fun env t mem unreadable =>
-    rulesWith correct env (t.filter (fun y => !blocked unreadable y.1)) mem unreadable) := fun h =>
-  absurd (agree_at (fun f => f toy nested memories [[gi]]) h.only) (by decide +kernel)
-
-theorem wrong_ignore_file_by_this_link_only : ¬ HasALinkThatCounts (fun env t rs m =>
-    (t.find? (fun y => y.2.ino == m.ino)).any (fun y => forRules correct env [y] rs m)) := fun h =>
-  absurd (agree_at (fun f => f toy [([x], ⟨21, .file, 1, 2⟩), ([d, e, gi], ⟨21, .file, 1, 2⟩)] []
-    ⟨21, .file, 1, 2⟩) h.only) (by decide +kernel)
-
-theorem wrong_ignore_file_in_an_ignored_folder :
-    ¬ HasALinkThatCounts (forRules { ruleSkip := .nothing }) := fun h =>
-  absurd (agree_at (fun f => f toy nested [([], l)] ⟨24, .file, 1, 2⟩) h.only) (by decide +kernel)
 
 theorem wrong_links_to_attachments :
     ¬ LinksToIndexedNotes (targetWith { keepsUnindexedTargets := true }) := fun h =>

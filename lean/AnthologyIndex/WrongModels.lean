@@ -47,11 +47,11 @@ theorem wrong_exact_rescan_root_breaks_tracks_vault : ¬ TracksVault { rescanFol
   revert this
   decide +kernel
 
-theorem wrong_ignore_file_is_just_hidden_breaks_tracks_disk_alone :
-    ¬ TracksDiskAlone { ignoreWidens := false } := by
+theorem wrong_storing_whatever_is_there_breaks_tracks_disk_alone :
+    ¬ TracksDiskAlone { trustsView := true } := by
   intro h
-  have := h toy [scan visibleNote 10] (event (.created [gi] .file) ignoresC 20) toyLaws
-    (caught (by decide +kernel)) (by decide +kernel) [d, c]
+  have := h toy [⟨.startup (stats readA) [], swappedA, 10⟩] (tick readA 20) toyLaws
+    (caught (by decide +kernel)) (by decide +kernel) [a]
   revert this
   decide +kernel
 
@@ -109,13 +109,6 @@ theorem wrong_indexing_symlinks_breaks_rows_are_eligible_files :
   revert this
   decide +kernel
 
-theorem wrong_skipping_ineligible_breaks_rows_are_eligible_files :
-    ¬ RowsAreEligibleFiles { dropsIneligible := false } := by
-  intro h
-  have := h toy [scan visibleNote 10, event (.created [gi] .file) ignoresC 20] [d, c] toyLaws
-  revert this
-  decide +kernel
-
 theorem wrong_name_only_as_empty_note_breaks_rows_show_last_known :
     ¬ RowsShowLastKnown { nameOnlyAsEmpty := true } := by
   intro h
@@ -141,22 +134,6 @@ theorem wrong_relinking_only_on_indexed_files_breaks_links_match_vault :
   intro h
   have := h toy [scan lookalikeAbsent 10, event (.created [lookalike] .file) lookalikeBeside 20] [s]
     ⟨[s], some toLookalike, false, [([lookalike], some [ss])]⟩ toyLaws (by decide +kernel)
-  revert this
-  decide +kernel
-
-theorem wrong_counting_ignored_files_breaks_links_match_vault :
-    ¬ LinksMatchVault { countsIgnored := true } := by
-  intro h
-  have := h toy [scan sharpIgnored 10] [s] ⟨[s], some toSharp, false, [([sharp], none)]⟩ toyLaws
-    (by decide +kernel)
-  revert this
-  decide +kernel
-
-theorem wrong_not_relinking_when_rules_change_breaks_links_match_vault :
-    ¬ LinksMatchVault { relinksOnRules := false } := by
-  intro h
-  have := h toy [scan sharpShown 10, event (.created [gi] .file) sharpIgnored 20] [s]
-    ⟨[s], some toSharp, false, [([sharp], some [sharp])]⟩ toyLaws (by decide +kernel)
   revert this
   decide +kernel
 
@@ -268,21 +245,6 @@ theorem wrong_unreachable_is_deleted_breaks_unreadable_is_kept :
   revert this
   decide +kernel
 
-theorem wrong_online_only_rules_lapse_breaks_rules_outlive_their_file :
-    ¬ RulesOutliveTheirFile { rulesLastKnown := false } := by
-  intro h
-  have := h toy [scan ignoresC 10] rulesEvicted [d, c] toyLaws (by decide +kernel) (by decide +kernel)
-    (by decide +kernel)
-  revert this
-  decide +kernel
-
-theorem wrong_skipping_ignored_rule_files_breaks_skipped_rules :
-    ¬ SkippedRulesChangeNothing (rulesFrom { ruleSkip := .ignoredFile }) := by
-  intro h
-  have := h toy (ruleOf ignoresRuleFiles) (stats ignoresRuleFiles) [d, c] toyLaws
-  revert this
-  decide +kernel
-
 theorem wrong_updating_one_link_breaks_own_write_reaches_links :
     ¬ OwnWriteReachesLinks { ownLinks := false } := by
   intro h
@@ -310,18 +272,6 @@ theorem wrong_rereading_everything_breaks_reads_only_needed : ¬ ReadsOnlyNeeded
   rw [hs] at hm
   cases hm
   revert hu
-  decide +kernel
-
-theorem wrong_reading_rules_in_ignored_folders_breaks_reads_only_needed :
-    ¬ ReadsOnlyNeeded { ruleSkip := .nothing } := by
-  intro h
-  obtain ⟨m, hm, hk, _⟩ := (h toy [] (scan ignoredTree 10) toyLaws).2.2.1 [d, gi] (by decide +kernel)
-  have hs : AnthologyWatch.find (stepWith { ruleSkip := .nothing } toy
-      (run { ruleSkip := .nothing } toy []) (scan ignoredTree 10)).index.table [d, gi] =
-      some (file 9 1 a).stat := by decide +kernel
-  rw [hs] at hm
-  cases hm
-  revert hk
   decide +kernel
 
 theorem wrong_reading_evicted_files_breaks_never_reads_online_only :
@@ -364,7 +314,7 @@ theorem wrong_keeping_replaced_rows_breaks_writes_are_enough :
 theorem wrong_relinking_everything_breaks_one_file_update : ¬ OneFileUpdate { relink := .everything } := by
   intro h
   have hw := (h toy [scan vault 10] saveB [b] toyLaws (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)).2.1
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)).2.1
   have hl : (stepWith { relink := .everything } toy
       (run { relink := .everything } toy [scan vault 10]) saveB).writes.length = 3 := by
     decide +kernel

@@ -10,24 +10,10 @@ structure Laws (env : Env) : Prop where
     env.resolve s src l = env.resolve s' src l
   resolve_has_key : ∀ (s : List Path) (src : Path) (l : Link) (x : Path),
     env.resolve s src l = some x → env.foldPath x = env.linkKey src l
-  ignore_by_folder : ∀ (rs rs' : Rules) (p : Path),
-    (∀ d c, AnthologyWatch.strictUnder d p = true → ((d, c) ∈ rs ↔ (d, c) ∈ rs')) →
-    env.ignored rs p = env.ignored rs' p
-  folder_by_folder : ∀ (rs rs' : Rules) (p : Path),
-    (∀ d c, AnthologyWatch.strictUnder d p = true → ((d, c) ∈ rs ↔ (d, c) ∈ rs')) →
-    env.ignoredFolder rs p = env.ignoredFolder rs' p
-  ignored_folder_hides : ∀ (rs : Rules) (d p : Path),
-    env.ignoredFolder rs d = true → AnthologyWatch.strictUnder d p = true →
-    env.ignored rs p = true ∧ env.ignoredFolder rs p = true
   offsets_distinct : ∀ c, ((env.parse c).tasks.map (·.loc.offset)).Nodup
   pathId_injective : ∀ p q, env.pathId p = env.pathId q → p = q
 
 def names : Env → Msg → Path → Bool := namesWith correct
-
-def Index.rules (env : Env) (i : Index) : Rules := AnthologyIndex.rulesWith correct env i.table i.memory []
-
-def Index.eligible (env : Env) (i : Index) (p : Path) : Bool :=
-  AnthologyIndex.eligible env (i.rules env) p
 
 def contentOf (i : Index) (ino : Nat) : Option Content := (knownOf i.memory ino).map (·.content)
 
@@ -158,8 +144,7 @@ structure CaughtUp (cfg : Config) (env : Env) (steps : List Step) (s : Step) : P
   no_silent_edits : noSilentEdits cfg env steps s = true
 
 def mustKnow (env : Env) (j : Index) (e : Path × Meta) : Bool :=
-  (forRules correct env j.table (j.rules env) e.2 || j.eligible env e.1) && !env.onlineOnly e.2 &&
-    !blocked j.unreadable e.1
+  eligible env e.1 && !env.onlineOnly e.2 && !blocked j.unreadable e.1
 
 def SameRows (i : Index) (rows : List FileRow) : Prop := ∀ p, i.rowAt p = rowIn rows p
 
@@ -200,7 +185,7 @@ def ReadableFileIsCurrent (cfg : Config) : Prop :=
     (∀ f ∈ (run cfg env (steps ++ [s])).table, f.2.ino = e.stat.ino →
       f.2 = e.stat ∨ blocked (run cfg env (steps ++ [s])).unreadable f.1 = true) →
     env.onlineOnly e.stat = false → blocked (run cfg env (steps ++ [s])).unreadable p = false →
-    (run cfg env (steps ++ [s])).eligible env p = true →
+    eligible env p = true →
     ∃ r, (run cfg env (steps ++ [s])).rowAt p = some r ∧ r.content = some e.content ∧ r.stale = false
 
 def SettledIsCurrent (cfg : Config) : Prop :=
@@ -214,8 +199,7 @@ def SettledIsCurrent (cfg : Config) : Prop :=
 def RowsAreEligibleFiles (cfg : Config) : Prop :=
   ∀ (env : Env) (steps : List Step) (p : Path), Laws env →
     ((run cfg env steps).rowAt p).isSome =
-      ((find (run cfg env steps).table p).any (fun m => decide (m.kind = .file)) &&
-        (run cfg env steps).eligible env p)
+      ((find (run cfg env steps).table p).any (fun m => decide (m.kind = .file)) && eligible env p)
 
 def RowsShowLastKnown (cfg : Config) : Prop :=
   ∀ (env : Env) (steps : List Step) (p : Path) (r : FileRow), Laws env →
@@ -229,8 +213,7 @@ def LinksMatchVault (cfg : Config) : Prop :=
   ∀ (env : Env) (steps : List Step) (p : Path) (r : FileRow), Laws env →
     (run cfg env steps).rowAt p = some r →
     r.links = (parsedLinks env r.content).map (fun l =>
-      (l, (env.resolve (visibleFiles env ((run cfg env steps).rules env) (run cfg env steps).table)
-          p l).filter
+      (l, (env.resolve (visibleFiles env (run cfg env steps).table) p l).filter
         (fun q => ((run cfg env steps).rowAt q).isSome)))
 
 def RemembersLastRead (cfg : Config) : Prop :=
@@ -289,25 +272,6 @@ def UnreadableIsKept (cfg : Config) : Prop :=
     (bringsNothing env i j m.ino = false → learns s (stepWith cfg env i s) m.ino = false →
       contentOf j m.ino = contentOf i m.ino) ∧
     (blocked j.unreadable p = true → (j.rowAt p).all (·.stale) = true)
-
-def RulesOutliveTheirFile (cfg : Config) : Prop :=
-  ∀ (env : Env) (steps : List Step) (s : Step) (p : Path), Laws env →
-    let i := run cfg env steps
-    let j := run cfg env (steps ++ [s])
-    (∀ f ∈ folders p, inoAt i.table (f ++ [env.ignoreName]) = inoAt j.table (f ++ [env.ignoreName]) ∧
-      (inoAt i.table (f ++ [env.ignoreName])).all (fun n =>
-        !learns s (stepWith cfg env i s) n &&
-          (!bringsNothing env i j n || ((contentOf i n).isNone && (contentOf j n).isNone))) = true) →
-    (find i.table p).isSome = true → (find j.table p).isSome = true →
-    (j.rowAt p).isSome = (i.rowAt p).isSome
-
-abbrev RuleReader := Env → (Path × Meta → Option Content) → Table → Rules
-
-def SkippedRulesChangeNothing (rr : RuleReader) : Prop :=
-  ∀ (env : Env) (contentOf : Path × Meta → Option Content) (t : Table) (p : Path), Laws env →
-    env.ignored (rr env contentOf t) p =
-      env.ignored ((t.filter (fun e => ignoreFile env e.1)).flatMap (fun e =>
-        addRule [] e.1 (contentOf e))) p
 
 def readableAs (view : Disk) (e : Path × Meta) : Bool :=
   (lookup view e.1).any (fun f => f.stat == e.2)
@@ -417,7 +381,6 @@ def OneFileUpdate (cfg : Config) : Prop :=
     (i.rowAt p).isSome = true → (out.index.rowAt p).isSome = true →
     (∀ e ∈ i.table ++ out.index.table, e.1 ≠ p → some e.2.ino ≠ inoAt i.table p ∧
       some e.2.ino ≠ inoAt out.index.table p) →
-    ignoreFile env p = false →
     (∀ e ∈ i.table, e.1 ≠ p → mustKnow env i e = true →
       (knownOf i.memory e.2.ino).any (fun k => k.stat == some e.2) = true) →
     (out.reads = [] ∨ out.reads = [p]) ∧
@@ -566,7 +529,7 @@ def NamedNoteIsCurrent (cfg : Config) : Prop :=
     find j.table p = some e.stat → lookup s.view p = some e →
     (∀ f ∈ s.view, f.2.stat = e.stat → f.2.content = e.content) →
     (∀ f ∈ j.table, f.2.ino = e.stat.ino → f.2 = e.stat) →
-    env.onlineOnly e.stat = false → (∀ u ∈ j.unreadable, ¬ u <+: p) → j.eligible env p = true →
+    env.onlineOnly e.stat = false → (∀ u ∈ j.unreadable, ¬ u <+: p) → eligible env p = true →
     ∃ r, j.rowAt p = some r ∧ r.content = some e.content ∧ r.stale = false
 
 end AnthologyIndex

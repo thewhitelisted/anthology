@@ -24,9 +24,6 @@ def gi : Name := 61
 def toyFold (n : Name) : Name :=
   if n = A then a else if n = D then d else if n = sharp || n = lookalike then ss else n
 
-def toyIgnored (rs : Rules) (p : Path) : Bool :=
-  rs.any (fun r => AnthologyWatch.strictUnder r.1 p && (p.drop r.1.length).contains r.2)
-
 def taskAt (offset text : Nat) (status : AnthologyAgenda.Status := .open_) : Task :=
   ⟨⟨0, offset⟩, status, .none_, none, none, none, 0, false, text⟩
 
@@ -79,9 +76,6 @@ def toy : Env where
   fold := toyFold
   hidden n := 60 ≤ n && n < 70
   note n := 10 ≤ n && n < 30
-  ignoreName := gi
-  ignored := toyIgnored
-  ignoredFolder := toyIgnored
   mtime m := m.stamp
   onlineOnly m := m.cstamp % 2 == 1
   parse := toyParse
@@ -176,31 +170,6 @@ theorem toyResolve_has_key (ps : List Path) (src : Path) (l : Link) (p : Path)
     rfl
   · exact eq_of_beq (List.mem_filter.1 (leastPath_spec hr).1).2
 
-theorem toyIgnored_by_folder (rs rs' : Rules) (p : Path)
-    (hr : ∀ f n, AnthologyWatch.strictUnder f p = true → ((f, n) ∈ rs ↔ (f, n) ∈ rs')) :
-    toyIgnored rs p = toyIgnored rs' p := by
-  unfold toyIgnored
-  rw [Bool.eq_iff_iff, List.any_eq_true, List.any_eq_true]
-  constructor <;> rintro ⟨⟨f, n⟩, hm, ht⟩ <;> refine ⟨(f, n), ?_, ht⟩ <;>
-    rw [Bool.and_eq_true] at ht
-  · exact (hr f n ht.1).1 hm
-  · exact (hr f n ht.1).2 hm
-
-theorem toyIgnored_hides (rs : Rules) (f p : Path) (hf : toyIgnored rs f = true)
-    (hp : AnthologyWatch.strictUnder f p = true) : toyIgnored rs p = true := by
-  unfold toyIgnored at hf ⊢
-  rw [List.any_eq_true] at hf ⊢
-  obtain ⟨r, hr, ht⟩ := hf
-  refine ⟨r, hr, ?_⟩
-  simp only [AnthologyWatch.strictUnder, Bool.and_eq_true, decide_eq_true_eq, List.contains_iff_mem]
-    at ht hp ⊢
-  have hfp := List.isPrefixOf_iff_prefix.1 hp.2
-  obtain ⟨rest, rfl⟩ := hfp
-  refine ⟨⟨by omega, List.isPrefixOf_iff_prefix.2
-    ((List.isPrefixOf_iff_prefix.1 ht.1.2).trans (List.prefix_append _ _))⟩, ?_⟩
-  rw [List.drop_append_of_le_length (Nat.le_of_lt ht.1.1)]
-  exact List.mem_append_left _ ht.2
-
 theorem toyParse_offsets (n : Content) : ((toyParse n).tasks.map (·.loc.offset)).Nodup := by
   unfold toyParse
   repeat' split
@@ -233,33 +202,7 @@ theorem toyPathId_injective : ∀ p q : Path, toyPathId p = toyPathId q → p = 
     rw [hn, toyPathId_injective p q ht]
 
 theorem toyLaws : Laws toy :=
-  ⟨toyResolve_by_key, toyResolve_has_key, toyIgnored_by_folder, toyIgnored_by_folder,
-    fun rs f p hf hp => ⟨toyIgnored_hides rs f p hf hp, toyIgnored_hides rs f p hf hp⟩,
-    toyParse_offsets, toyPathId_injective⟩
-
-def folderPatterns : Env := { toy with ignored := fun rs p => toyIgnored rs p.dropLast }
-
-theorem folderPatternsLaws : Laws folderPatterns := by
-  refine { toyLaws with ignore_by_folder := ?_, ignored_folder_hides := ?_ }
-  · intro rs rs' p hr
-    refine toyIgnored_by_folder rs rs' p.dropLast (fun f n hf => hr f n ?_)
-    simp only [AnthologyWatch.strictUnder, Bool.and_eq_true, decide_eq_true_eq,
-      List.isPrefixOf_iff_prefix, List.length_dropLast] at hf ⊢
-    exact ⟨by omega, hf.2.trans (List.dropLast_prefix p)⟩
-  · intro rs f p hf hp
-    refine ⟨?_, toyIgnored_hides rs f p hf hp⟩
-    show toyIgnored rs p.dropLast = true
-    simp only [AnthologyWatch.strictUnder, Bool.and_eq_true, decide_eq_true_eq,
-      List.isPrefixOf_iff_prefix] at hp
-    have hd : f <+: p.dropLast := List.prefix_of_prefix_length_le hp.2 (List.dropLast_prefix p)
-      (by rw [List.length_dropLast]; omega)
-    by_cases hl : f.length = p.dropLast.length
-    · rw [← hd.eq_of_length hl]
-      exact hf
-    · refine toyIgnored_hides rs f p.dropLast hf ?_
-      simp only [AnthologyWatch.strictUnder, Bool.and_eq_true, decide_eq_true_eq,
-        List.isPrefixOf_iff_prefix]
-      exact ⟨Nat.lt_of_le_of_ne hd.length_le hl, hd⟩
+  ⟨toyResolve_by_key, toyResolve_has_key, toyParse_offsets, toyPathId_injective⟩
 
 def file (ino time : Nat) (n : Content) (changed : Nat := time) : Entry :=
   ⟨⟨ino, .file, time, 2 * changed⟩, n⟩
@@ -311,12 +254,11 @@ def downloadedA : Disk := [([a], file 1 1 twoTasks 15)]
 def tickA : Disk := [([a], file 1 10 oneTask)]
 def sameTickA : Disk := [([a], file 1 10 twoTasks)]
 
-def gitEnv : Env := { toy with ignoreName := AnthologyWatch.gitName }
-
 def visibleNote : Disk := [([a], file 1 1 oneTask), ([d], folder 3), ([d, c], file 4 1 plain)]
-def ignoresC : Disk := visibleNote ++ [([gi], file 8 1 c)]
-def ignoresCOnline : Disk := visibleNote ++ [([gi], evicted 8 1 c 12)]
-def gitHoldsC : Disk := visibleNote ++ [([AnthologyWatch.gitName], file 8 1 c)]
+def withGitignore : Disk := visibleNote ++ [([gi], file 8 1 c)]
+def withGitignoreOnline : Disk := visibleNote ++ [([gi], evicted 8 1 c 12)]
+def gitHoldsC : Disk :=
+  visibleNote ++ [([AnthologyWatch.gitName], folder 8), ([AnthologyWatch.gitName, c], file 9 1 oneTask)]
 
 def linked1 : Disk := [([a], file 7 1 oneTask), ([b], file 7 1 oneTask)]
 def linked2 : Disk := [([a], file 7 12 twoTasks), ([b], file 7 12 twoTasks)]
@@ -368,16 +310,11 @@ def upperThenLower : List Step := [scan onlyUpper 10]
 def addUpper : Step := event (.created [A] .file) spellingsBoth 20
 def addLower : Step := event (.created [a] .file) spellingsBoth 20
 
-def sharpIgnored : Disk :=
-  [([ss], file 1 1 plain), ([sharp], file 2 1 plain), ([s], file 3 1 toSharp), ([gi], file 8 1 sharp)]
-def sharpAbsent : Disk :=
-  [([ss], file 1 1 plain), ([s], file 3 1 toSharp), ([gi], file 8 1 sharp)]
-
-def sharpShown : Disk := sharpIgnored.take 3
+def sharpAbsent : Disk := [([ss], file 1 1 plain), ([s], file 3 1 toSharp)]
+def sharpShown : Disk := [([ss], file 1 1 plain), ([sharp], file 2 1 plain), ([s], file 3 1 toSharp)]
 
 def lookalikeAbsent : Disk := [([ss], file 1 1 plain), ([s], file 3 1 toLookalike)]
 def lookalikeBeside : Disk := lookalikeAbsent ++ [([lookalike], file 2 11 plain)]
-def lookalikeIgnored : Disk := lookalikeBeside ++ [([gi], file 8 21 lookalike)]
 
 def toAttachment : Disk := [([x], file 1 1 plain), ([s], file 3 1 toX)]
 
@@ -390,7 +327,7 @@ def hiddenInside : Disk :=
     ([d, e], folder 7), ([d, e, h], folder 8), ([d, e, h, l], folder 9), ([d, e, h, l, b], file 23 1 plain),
     ([d, e, c], file 24 1 plain)]
 
-def ignoredInside : Disk :=
+def deepTree : Disk :=
   [([d], folder 3), ([d, e], folder 6), ([d, e, l], folder 7), ([d, e, l, gi], file 8 1 c),
     ([d, e, l, c], file 21 1 plain), ([d, e, l, e], folder 9), ([d, e, l, e, c], file 22 1 plain),
     ([d, e, c], file 23 1 plain)]

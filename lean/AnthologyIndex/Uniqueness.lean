@@ -2,7 +2,7 @@ import AnthologyIndex.Facts
 
 namespace AnthologyIndex
 
-open AnthologyWatch (Path Meta Table find keys inoAt wanted dedup strictUnder preSubject postSubject)
+open AnthologyWatch (Path Meta Table find keys inoAt wanted dedup preSubject postSubject)
 
 theorem same_answer {b c : Bool} {P : Prop} (hb : b = true ↔ P) (hc : c = true ↔ P) : b = c :=
   Bool.eq_iff_iff.2 (hb.trans hc.symm)
@@ -243,149 +243,26 @@ theorem DoubtsUnlessReadLater.only {f : Env → Known → Bool} (h : DoubtsUnles
   have := (h env k).trans (racy_doubts_unless_read_later env k).symm
   cases hf : f env k <;> cases hg : racy env k <;> simp_all
 
-theorem FitsWhatWasRead.only {f : Memory → Meta → Bool} (h : FitsWhatWasRead f) : f = fits correct :=
-  funext (fun mem => funext (fun m => same_answer (h mem m) (fits_what_was_read mem m)))
-
 theorem HasNoHiddenName.only {f : Env → Path → Bool} (h : HasNoHiddenName f) : f = inTheOpen :=
   funext (fun env => funext (fun p => same_answer (h env p) (inTheOpen_has_no_hidden_name env p)))
 
-theorem IsVisible.only {f : Env → Rules → Path → Bool} (h : IsVisible f) : f = visible :=
-  funext (fun env => funext (fun rs => funext (fun p =>
-    same_answer (h env rs p) (visible_is_visible env rs p))))
+theorem IsVisible.only {f : Env → Path → Bool} (h : IsVisible f) : f = visible :=
+  funext (fun env => funext (fun p => same_answer (h env p) (visible_is_visible env p)))
 
-theorem IsAVisibleNote.only {f : Env → Rules → Path → Bool} (h : IsAVisibleNote f) : f = eligible :=
-  funext (fun env => funext (fun rs => funext (fun p =>
-    same_answer (h env rs p) (eligible_is_a_visible_note env rs p))))
+theorem IsAVisibleNote.only {f : Env → Path → Bool} (h : IsAVisibleNote f) : f = eligible :=
+  funext (fun env => funext (fun p => same_answer (h env p) (eligible_is_a_visible_note env p)))
 
-theorem ListsVisibleFiles.only {f : Env → Rules → Table → List Path} (h : ListsVisibleFiles f) :
-    f = visibleFilesWith correct := by
-  funext env rs t
-  obtain ⟨empty_f, cons_f⟩ := h env rs
-  obtain ⟨empty_g, cons_g⟩ := visibleFiles_lists_visible_files env rs
+theorem ListsVisibleFiles.only {f : Env → Table → List Path} (h : ListsVisibleFiles f) :
+    f = visibleFiles := by
+  funext env t
+  obtain ⟨empty_f, cons_f⟩ := h env
+  obtain ⟨empty_g, cons_g⟩ := visibleFiles_lists_visible_files env
   induction t with
   | nil => rw [empty_f, empty_g]
   | cons e t ih =>
-    cases shown : visible env rs e.1 with
+    cases shown : visible env e.1 with
     | true => rw [(cons_f e.1 e.2 t).1 shown, (cons_g e.1 e.2 t).1 shown, ih]
     | false => rw [(cons_f e.1 e.2 t).2 shown, (cons_g e.1 e.2 t).2 shown, ih]
-
-theorem ListsFoldersAbove.only {f : Path → List Path} (h : ListsFoldersAbove f) : f = folders := by
-  funext p
-  induction p using snoc_induction with
-  | empty => exact h.1
-  | snoc p n ih => rw [h.2, folders_lists_folders_above.2, ih]
-
-theorem IsStrictlyInside.only {f : Path → Path → Bool} (h : IsStrictlyInside f) : f = strictUnder :=
-  funext (fun a => funext (fun p => same_answer (h a p) (strictUnder_is_strictly_inside a p)))
-
-theorem IsAnIgnoreFile.only {f : Env → Path → Bool} (h : IsAnIgnoreFile f) : f = ignoreFile :=
-  funext (fun env => funext (fun p => same_answer (h env p) (ignoreFile_is_an_ignore_file env p)))
-
-theorem IsTheGreatestDepth.only {f : Table → Nat} (h : IsTheGreatestDepth f) : f = deepest := by
-  funext t
-  cases t with
-  | nil => exact h.1
-  | cons e t =>
-    obtain ⟨low_f, x, hx, at_f⟩ := h.2 e t
-    obtain ⟨low_g, y, hy, at_g⟩ := deepest_is_the_greatest_depth.2 e t
-    have := low_f y hy
-    have := low_g x hx
-    omega
-
-theorem sorted_by_depth : ∀ {a b : Table}, a.Pairwise (fun e f => e.1.length ≤ f.1.length) →
-    b.Pairwise (fun e f => e.1.length ≤ f.1.length) →
-    (∀ depth, a.filter (fun e => e.1.length == depth) = b.filter (fun e => e.1.length == depth)) → a = b
-  | [], [], _, _, _ => rfl
-  | [], e :: b, _, _, same => by simpa using same e.1.length
-  | e :: a, [], _, _, same => by simpa using same e.1.length
-  | e :: a, f :: b, ha, hb, same => by
-    have low {x y : Path × Meta} {l m : Table} (hm : (y :: m).Pairwise (fun e f => e.1.length ≤ f.1.length))
-        (same : (x :: l).filter (fun e => e.1.length == x.1.length) =
-          (y :: m).filter (fun e => e.1.length == x.1.length)) : y.1.length ≤ x.1.length := by
-      have held : x ∈ (y :: m).filter (fun e => e.1.length == x.1.length) := same ▸ by simp
-      rcases List.mem_cons.1 (List.mem_filter.1 held).1 with rfl | held
-      · exact Nat.le_refl _
-      · exact (List.pairwise_cons.1 hm).1 x held
-    have level : e.1.length = f.1.length :=
-      Nat.le_antisymm (low ha (same f.1.length).symm) (low hb (same e.1.length))
-    have first : e = f := by
-      have := same e.1.length
-      simp only [List.filter_cons, beq_self_eq_true, ↓reduceIte, level] at this
-      exact (List.cons.inj this).1
-    subst first
-    refine congrArg _ (sorted_by_depth (List.pairwise_cons.1 ha).2 (List.pairwise_cons.1 hb).2
-      (fun depth => ?_))
-    have := same depth
-    simp only [List.filter_cons] at this
-    split at this
-    · exact (List.cons.inj this).2
-    · exact this
-
-theorem ListsIgnoreFilesFromTheTop.only {f : Env → Table → Table} (h : ListsIgnoreFilesFromTheTop f) :
-    f = ruleFiles :=
-  funext (fun env => funext (fun t => sorted_by_depth (h env t).1 (ruleFiles_from_the_top env t).1
-    (fun depth => ((h env t).2 depth).trans ((ruleFiles_from_the_top env t).2 depth).symm)))
-
-theorem folder_of (p : Path) : IsFolderOf p.dropLast p := ⟨List.dropLast_prefix p, List.length_dropLast⟩
-
-theorem CountsOutsideIgnoredFolders.only {f : Env → Rules → Path → Bool}
-    (h : CountsOutsideIgnoredFolders f) : f = counts correct :=
-  funext (fun env => funext (fun rs => funext (fun p => same_answer (h env rs _ p (folder_of p))
-    (counts_outside_ignored_folders env rs _ p (folder_of p)))))
-
-theorem AddsKnownRules.only {f : Rules → Path → Option Content → Rules} (h : AddsKnownRules f) :
-    f = addRule := by
-  funext rs p c
-  have hf := h rs _ p (folder_of p)
-  have hg := addRule_adds_known_rules rs _ p (folder_of p)
-  cases c with
-  | none => rw [hf.1, hg.1]
-  | some c => rw [hf.2, hg.2]
-
-theorem ReadsRulesFromTheTop.only {f : Env → (Path × Meta → Option Content) → Table → Rules}
-    (h : ReadsRulesFromTheTop f) : f = rulesFrom correct := by
-  funext env contentOf t
-  obtain ⟨a, rules_a, len_a, each_a⟩ := h env contentOf t
-  obtain ⟨b, rules_b, len_b, each_b⟩ := rulesFrom_reads_from_the_top env contentOf t
-  have same (n : Nat) : a.take n = b.take n := by
-    induction n with
-    | zero => rfl
-    | succ n ih =>
-      rw [List.take_add_one, List.take_add_one, ih]
-      congr 2
-      cases at_n : (ruleFiles env t)[n]? with
-      | none =>
-        rw [List.getElem?_eq_none_iff] at at_n
-        rw [List.getElem?_eq_none (by omega), List.getElem?_eq_none (by omega)]
-      | some e =>
-        obtain ⟨p, m⟩ := e
-        have listed : (p, m) ∈ (ruleFiles env t).filter (fun e => e.1.length == p.length) :=
-          List.mem_filter.2 ⟨List.mem_of_getElem? at_n, by simp⟩
-        rw [(ruleFiles_from_the_top env t).2] at listed
-        obtain ⟨folder, rfl, _⟩ := (ignoreFile_is_an_ignore_file env p).1 (List.mem_filter.1 listed).2
-        have hf := each_a n folder m at_n
-        have hg := each_b n folder m at_n
-        rw [ih] at hf
-        cases counted : env.ignoredFolder (b.take n).flatten folder with
-        | true => rw [hf.1 counted, hg.1 counted]
-        | false => rw [hf.2 counted, hg.2 counted]
-  have := same (ruleFiles env t).length
-  rw [List.take_of_length_le (by omega), List.take_of_length_le (by omega)] at this
-  rw [rules_a, rules_b, this]
-
-theorem KeepsLastKnownRules.only {f : Env → Memory → List Path → Path × Meta → Option Content}
-    (h : KeepsLastKnownRules f) : f = ruleContent correct := by
-  funext env mem unreadable ⟨p, m⟩
-  have hf := h env mem unreadable p m
-  have hg := ruleContent_keeps_last_known_rules env mem unreadable p m
-  cases known : knownOf mem m.ino with
-  | none => rw [hf.1 known, hg.1 known]
-  | some k => rw [hf.2 k known, hg.2 k known]
-
-theorem HasALinkThatCounts.only {f : Env → Table → Rules → Meta → Bool} (h : HasALinkThatCounts f) :
-    f = forRules correct :=
-  funext (fun env => funext (fun t => funext (fun rs => funext (fun m =>
-    same_answer (h env t rs m) (forRules_has_a_link_that_counts env t rs m)))))
 
 theorem LinksToIndexedNotes.only {f : Env → Targets → Path → Link → Option Path}
     (h : LinksToIndexedNotes f) : f = targetWith correct :=

@@ -14,15 +14,10 @@ structure Parsed where
   tasks : List Task
 deriving DecidableEq, Repr
 
-abbrev Rules := List (Path × Content)
-
 structure Env where
   fold : Name → Name
   hidden : Name → Bool
   note : Name → Bool
-  ignoreName : Name
-  ignored : Rules → Path → Bool
-  ignoredFolder : Rules → Path → Bool
   mtime : Meta → Nat
   onlineOnly : Meta → Bool
   parse : Content → Parsed
@@ -172,12 +167,6 @@ inductive WriteKind where
   | clearLink
 deriving DecidableEq, Repr
 
-inductive RuleSkip where
-  | ignoredFolder
-  | ignoredFile
-  | nothing
-deriving DecidableEq, Repr
-
 inductive Feed where
   | changed
   | touched
@@ -207,17 +196,11 @@ structure Config where
   skip : Skip := .sameStat
   trustsView : Bool := false
   readsOnlineOnly : Bool := false
-  rulesLastKnown : Bool := true
-  ruleSkip : RuleSkip := .ignoredFolder
-  ignoreWidens : Bool := true
-  dropsIneligible : Bool := true
   nameOnlyAsEmpty : Bool := false
   linkChoice : LinkChoice := .resolver
   among : Among := .visible
-  countsIgnored : Bool := false
   keepsUnindexedTargets : Bool := false
   relink : Relink := .byKey
-  relinksOnRules : Bool := true
   rewritesTouched : Bool := false
   leavesOut : Option WriteKind := none
   keepsReplacedRows : Bool := false
@@ -402,54 +385,11 @@ def look (cfg : Config) (env : Env) (unreadable : List Path) (s : Step) (acc : L
 
 def inTheOpen (env : Env) (p : Path) : Bool := p.all (fun n => !env.hidden n)
 
-def visibleWith (cfg : Config) (env : Env) (rs : Rules) (p : Path) : Bool :=
-  wanted p && inTheOpen env p && (cfg.countsIgnored || !env.ignored rs p)
+def visible (env : Env) (p : Path) : Bool := wanted p && inTheOpen env p
 
-def visible : Env → Rules → Path → Bool := visibleWith correct
+def eligible (env : Env) (p : Path) : Bool := visible env p && p.getLast?.any env.note
 
-def ignoreFile (env : Env) (p : Path) : Bool :=
-  p.getLast? == some env.ignoreName && inTheOpen env p.dropLast
-
-def deepest (t : Table) : Nat := t.foldl (fun n e => max n e.1.length) 0
-
-def ruleFiles (env : Env) (t : Table) : Table :=
-  (List.range (deepest t + 1)).flatMap (fun n =>
-    t.filter (fun e => ignoreFile env e.1 && e.1.length == n))
-
-def counts (cfg : Config) (env : Env) (rs : Rules) (p : Path) : Bool :=
-  match cfg.ruleSkip with
-  | .ignoredFolder => !env.ignoredFolder rs p.dropLast
-  | .ignoredFile => !env.ignored rs p
-  | .nothing => true
-
-def addRule (rs : Rules) (p : Path) (c : Option Content) : Rules :=
-  rs ++ (c.map (fun x => (p.dropLast, x))).toList
-
-def rulesFrom (cfg : Config) (env : Env) (contentOf : Path × Meta → Option Content) (t : Table) :
-    Rules :=
-  (ruleFiles env t).foldl (fun rs e =>
-    if counts cfg env rs e.1 then addRule rs e.1 (contentOf e) else rs) []
-
-def ruleContent (cfg : Config) (env : Env) (mem : Memory) (unreadable : List Path)
-    (e : Path × Meta) : Option Content :=
-  if cfg.rulesLastKnown || (fits cfg mem e.2 && !env.onlineOnly e.2 && !blocked unreadable e.1) then
-    (knownOf mem e.2.ino).map (·.content)
-  else none
-
-def rulesWith (cfg : Config) (env : Env) (t : Table) (mem : Memory) (unreadable : List Path) :
-    Rules :=
-  rulesFrom cfg env (ruleContent cfg env mem unreadable) t
-
-def eligible (env : Env) (rs : Rules) (p : Path) : Bool :=
-  visible env rs p && p.getLast?.any env.note
-
-def forRules (cfg : Config) (env : Env) (t : Table) (rs : Rules) (m : Meta) : Bool :=
-  t.any (fun f => ignoreFile env f.1 && counts cfg env rs f.1 && f.2.ino == m.ino)
-
-def visibleFilesWith (cfg : Config) (env : Env) (rs : Rules) (t : Table) : List Path :=
-  (keys t).filter (visibleWith cfg env rs)
-
-def visibleFiles : Env → Rules → Table → List Path := visibleFilesWith correct
+def visibleFiles (env : Env) (t : Table) : List Path := (keys t).filter (visible env)
 
 def restoreDoubted (cfg : Config) (before after : Memory) : Memory :=
   if cfg.doubtSticks then after
@@ -459,67 +399,40 @@ def restoreDoubted (cfg : Config) (before after : Memory) : Memory :=
       if e.2.stat.isNone && k.content = e.2.content then (e.1, { e.2 with stat := k.stat }) else e
     | none => e)
 
-structure Descent where
-  looked : Looked
-  rules : Rules
-  tried : List Nat
-
-def descend (cfg : Config) (env : Env) (table : Table) (unreadable : List Path) (s : Step)
-    (acc : Descent) (e : Path × Meta) : Descent :=
-  if !counts cfg env acc.rules e.1 then acc
-  else
-    let looked := if acc.tried.contains e.2.ino then acc.looked
-      else (table.filter (fun f => f.2.ino == e.2.ino)).foldl (look cfg env unreadable s) acc.looked
-    ⟨looked, addRule acc.rules e.1 (ruleContent cfg env looked.memory unreadable e),
-      e.2.ino :: acc.tried⟩
-
 structure Gathered where
   memory : Memory
-  rules : Rules
   reads : List Path
 
 def gather (cfg : Config) (env : Env) (i : Index) (table : Table) (unreadable : List Path)
     (s : Step) : Gathered :=
   let carried := carryAll cfg env i.table table i.memory
   let start := recordWritten cfg env table (doubtNamed cfg env s.msg table carried) s.msg
-  let first := (ruleFiles env table).foldl (descend cfg env table unreadable s) ⟨⟨start, []⟩, [], []⟩
-  let last := (table.filter (fun e =>
-      !forRules cfg env table first.rules e.2 && eligible env first.rules e.1)).foldl
-    (look cfg env unreadable s) first.looked
+  let last := (table.filter (fun e => eligible env e.1)).foldl (look cfg env unreadable s) ⟨start, []⟩
   let memory := restoreDoubted cfg carried last.memory
   { memory := if cfg.forgetsUnindexed then memory.filter (fun k => table.any (fun e =>
-        e.2.ino == k.1 && (forRules cfg env table first.rules e.2 || eligible env first.rules e.1)))
+        e.2.ino == k.1 && eligible env e.1))
       else memory
-    rules := rulesWith cfg env table memory unreadable
     reads := last.reads }
-
-def ruleAt (rs : Rules) (folder : Path) : Option Content :=
-  (rs.find? (fun r => r.1 == folder)).map (·.2)
-
-def folders (p : Path) : List Path := (List.range p.length).map p.take
 
 structure State where
   table : Table
   unreadable : List Path
   memory : Memory
-  rules : Rules
 
-def Index.state (cfg : Config) (env : Env) (i : Index) : State :=
-  ⟨i.table, i.unreadable, i.memory, rulesWith cfg env i.table i.memory i.unreadable⟩
+def Index.state (i : Index) : State := ⟨i.table, i.unreadable, i.memory⟩
 
 def knownAt (st : State) (p : Path) : Option Known :=
   (find st.table p).bind (fun m => knownOf st.memory m.ino)
 
-def touched (cfg : Config) (before after : State) (p : Path) : Bool :=
+def touched (before after : State) (p : Path) : Bool :=
   find before.table p != find after.table p || knownAt before p != knownAt after p ||
-    blocked before.unreadable p != blocked after.unreadable p ||
-    (cfg.ignoreWidens && (folders p).any (fun f => ruleAt before.rules f != ruleAt after.rules f))
+    blocked before.unreadable p != blocked after.unreadable p
 
-def settle (cfg : Config) (env : Env) (i : Index) (st : State) (p : Path) : Option FileRow :=
+def settle (cfg : Config) (env : Env) (st : State) (p : Path) : Option FileRow :=
   match find st.table p with
   | none => none
   | some m =>
-    if !eligible env st.rules p then (if cfg.dropsIneligible then none else i.rowAt p)
+    if !eligible env p then none
     else some {
       path := p
       content := ((knownOf st.memory m.ino).map (·.content)).or
@@ -698,16 +611,15 @@ def refresh (cfg : Config) (env : Env) (i : Index) (s : Step) : Out :=
   let entries := nextEntries cfg i s
   let table := prune cfg env unreadable s.view (filesWith cfg entries)
   let got := gather cfg env i table unreadable s
-  let before := i.state cfg env
-  let after : State := ⟨table, unreadable, got.memory, got.rules⟩
+  let before := i.state
+  let after : State := ⟨table, unreadable, got.memory⟩
   let scope := (AnthologyWatch.dedup (keys table ++ i.paths)).filter (fun p =>
-    touched cfg before after p || (cfg.rewritesTouched && namesWith cfg env s.msg p))
-  let settled := scope.map (fun p => (p, settle cfg env i after p))
+    touched before after p || (cfg.rewritesTouched && namesWith cfg env s.msg p))
+  let settled := scope.map (fun p => (p, settle cfg env after p))
   let indexed := i.paths.filter (fun p => !scope.contains p) ++
     (settled.filter (·.2.isSome)).map (·.1)
-  let was : Targets :=
-    ⟨visibleFilesWith cfg env (if cfg.relinksOnRules then before.rules else after.rules) i.table, i.paths⟩
-  let now : Targets := ⟨visibleFilesWith cfg env after.rules table, indexed⟩
+  let was : Targets := ⟨visibleFiles env i.table, i.paths⟩
+  let now : Targets := ⟨visibleFiles env table, indexed⟩
   let rowPart := settled.flatMap (fun x => rowWrites cfg env now x.1 (i.rowAt x.1) x.2)
   let moved := shifted cfg was now
   let linkPart := (i.rows.filter (fun r => !(rowsWritten rowPart).contains r.path)).flatMap
@@ -735,9 +647,8 @@ def rebuildWith (cfg : Config) (env : Env) (last : Nat → Option Content) (d : 
   let t := files (stats d)
   let contentOf (e : Path × Meta) : Option Content :=
     if env.onlineOnly e.2 then last e.2.ino else (lookup d e.1).map (·.content)
-  let rs := rulesFrom cfg env contentOf t
-  let listed := t.filter (fun e => eligible env rs e.1)
-  let ts : Targets := ⟨visibleFilesWith cfg env rs t, keys listed⟩
+  let listed := t.filter (fun e => eligible env e.1)
+  let ts : Targets := ⟨visibleFiles env t, keys listed⟩
   listed.map (fun e => linked cfg env ts ⟨e.1, contentOf e, env.onlineOnly e.2, []⟩)
 
 def rebuild : Env → (Nat → Option Content) → Disk → List FileRow := rebuildWith correct

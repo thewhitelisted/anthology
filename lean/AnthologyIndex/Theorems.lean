@@ -69,10 +69,6 @@ theorem never_indexed_is_name_only : NeverIndexedIsNameOnly correct := sorry
 
 theorem unreadable_is_kept : UnreadableIsKept correct := sorry
 
-theorem skipped_rules_change_nothing : SkippedRulesChangeNothing (rulesFrom correct) := sorry
-
-theorem rules_outlive_their_file : RulesOutliveTheirFile correct := sorry
-
 theorem own_write_reaches_links : OwnWriteReachesLinks correct := sorry
 
 theorem root_lost_inert : RootLostInert correct := by

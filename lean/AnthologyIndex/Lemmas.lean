@@ -102,26 +102,6 @@ theorem mem_files {t : Table} {e : Path × Meta} (h : e ∈ files t) :
   obtain ⟨m, hm, rfl⟩ := hp
   exact Option.filter_eq_some_iff.1 hm
 
-theorem mem_ruleFiles {env : Env} {t : Table} {e : Path × Meta} (h : e ∈ ruleFiles env t) : e ∈ t := by
-  unfold ruleFiles at h
-  obtain ⟨_, _, h⟩ := List.mem_flatMap.1 h
-  exact (List.mem_filter.1 h).1
-
-theorem foldl_congr_mem {α β : Type} {l : List β} {f g : α → β → α}
-    (h : ∀ a, ∀ x ∈ l, f a x = g a x) (a : α) : l.foldl f a = l.foldl g a := by
-  induction l generalizing a with
-  | nil => rfl
-  | cons x xs ih =>
-    rw [List.foldl_cons, List.foldl_cons, h a x List.mem_cons_self]
-    exact ih (fun b y hy => h b y (List.mem_cons_of_mem _ hy)) _
-
-theorem rulesFrom_congr {cfg : Config} {env : Env} {f g : Path × Meta → Option Content} {t : Table}
-    (h : ∀ e ∈ t, f e = g e) : rulesFrom cfg env f t = rulesFrom cfg env g t := by
-  unfold rulesFrom
-  apply foldl_congr_mem
-  intro rs e he
-  rw [h e (mem_ruleFiles he)]
-
 theorem rebuild_ignores_last {env : Env} {f g : Nat → Option Content} {d : Disk}
     (h : nothingOnlineOnly env d = true) : rebuild env f d = rebuild env g d := by
   have hoff : ∀ e ∈ files (stats d), env.onlineOnly e.2 = false := by
@@ -139,9 +119,6 @@ theorem rebuild_ignores_last {env : Env} {f g : Nat → Option Content} {d : Dis
     simp only [hoff e he, Bool.false_eq_true, ↓reduceIte]
   unfold rebuild rebuildWith
   dsimp only
-  rw [rulesFrom_congr (f := fun e => if env.onlineOnly e.2 then f e.2.ino else
-      (lookup d e.1).map (·.content)) (g := fun e => if env.onlineOnly e.2 then g e.2.ino else
-      (lookup d e.1).map (·.content)) hsame]
   apply List.map_congr_left
   intro e he
   rw [hsame e (List.mem_filter.1 he).1]
@@ -192,26 +169,10 @@ theorem look_all_sound {env : Env} {unreadable : List Path} {s : Step} (es : Tab
   | nil => exact h
   | cons e es ih => exact ih _ (look_sound h)
 
-theorem descend_all_sound {env : Env} {table : Table} {unreadable : List Path} {s : Step}
-    (es : Table) (acc : Descent) (h : ∀ p ∈ acc.looked.reads, soundRead env unreadable s p) :
-    ∀ p ∈ (es.foldl (descend correct env table unreadable s) acc).looked.reads,
-      soundRead env unreadable s p := by
-  induction es generalizing acc with
-  | nil => exact h
-  | cons e es ih =>
-    apply ih
-    unfold descend
-    split
-    · exact h
-    · dsimp only
-      split
-      · exact h
-      · exact look_all_sound _ _ h
-
 theorem refresh_reads_sound {env : Env} {i : Index} {s : Step} :
     ∀ p ∈ (refresh correct env i s).reads,
       soundRead env (refresh correct env i s).index.unreadable s p := by
   unfold refresh gather
-  exact look_all_sound _ _ (descend_all_sound _ _ (by simp))
+  exact look_all_sound _ _ (by simp)
 
 end AnthologyIndex

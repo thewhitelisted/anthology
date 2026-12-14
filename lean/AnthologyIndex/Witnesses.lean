@@ -27,7 +27,7 @@ theorem sat_tracks_vault :
     Laws toy ∧ CaughtUp correct toy mixed (tick mixedDisk 40) ∧
       nothingOnlineOnly toy mixedDisk = false ∧
       (run correct toy (mixed ++ [tick mixedDisk 40])).contentAt [c] = some twoTasks ∧
-      (run correct toy (mixed ++ [tick mixedDisk 40])).paths = [[a], [d, c], [c]] :=
+      (run correct toy (mixed ++ [tick mixedDisk 40])).paths = [[a], [d, c], [d, b], [c]] :=
   ⟨toyLaws, caught (by decide +kernel), by decide +kernel⟩
 
 theorem sat_caught_up_is_not_automatic :
@@ -85,14 +85,14 @@ theorem sat_readable_file_is_current :
       (∀ f ∈ halfSeen.view, f.2.stat = (file 2 12 oneTask).stat → f.2.content = oneTask) ∧
       (∀ f ∈ j.table, f.2.ino = 2 → f.2 = (file 2 12 oneTask).stat) ∧
       toy.onlineOnly (file 2 12 oneTask).stat = false ∧ blocked j.unreadable [b] = false ∧
-      j.eligible toy [b] = true ∧ sameFiles j.table (stats halfSeen.view) = false :=
+      eligible toy [b] = true ∧ sameFiles j.table (stats halfSeen.view) = false :=
   ⟨toyLaws, by decide +kernel⟩
 
 theorem sat_rows_are_eligible_files :
     Laws toy ∧ (linkedPair ++ hiddenNote).length = 5 ∧
       (run correct toy [scan (linkedPair ++ hiddenNote) 10]).paths = [[a]] ∧
-      (run correct toy [scan ignoresC 10]).paths = [[a]] ∧
-      ((run correct toy [scan visibleNote 10]).rowAt [d, c]).isSome = true :=
+      (run correct toy [scan withGitignore 10]).paths = [[a], [d, c]] ∧
+      (run correct toy [scan gitHoldsC 10]).paths = [[a], [d, c]] :=
   ⟨toyLaws, by decide +kernel⟩
 
 theorem sat_rows_show_last_known :
@@ -172,34 +172,6 @@ theorem sat_unreadable_is_kept :
       blocked j.unreadable [d, c] = true ∧ j.rowAt [d, c] = some ⟨[d, c], some oneTask, true, []⟩ :=
   ⟨toyLaws, by decide +kernel⟩
 
-def rulesEvicted : Step := event (.changed [gi] .file) ignoresCOnline 20
-
-def ignoresRuleFiles : Disk :=
-  [([gi], file 8 1 gi), ([d], folder 3), ([d, gi], file 9 1 c), ([d, c], file 4 1 plain)]
-
-theorem sat_rules_outlive_their_file :
-    let i := run correct toy [scan ignoresC 10]
-    let j := run correct toy ([scan ignoresC 10] ++ [rulesEvicted])
-    Laws toy ∧ (∀ f ∈ folders [d, c],
-        inoAt i.table (f ++ [toy.ignoreName]) = inoAt j.table (f ++ [toy.ignoreName]) ∧
-        (inoAt i.table (f ++ [toy.ignoreName])).all (fun n =>
-          !learns rulesEvicted (stepWith correct toy i rulesEvicted) n &&
-            (!bringsNothing toy i j n || ((contentOf i n).isNone && (contentOf j n).isNone))) = true) ∧
-      (find i.table [d, c]).isSome = true ∧ (find j.table [d, c]).isSome = true ∧
-      find i.table [gi] ≠ find j.table [gi] ∧ i.paths = [[a]] :=
-  ⟨toyLaws, by decide +kernel⟩
-
-def ignoredTree : Disk :=
-  [([gi], file 8 1 d), ([a], file 1 1 oneTask), ([d], folder 3), ([d, gi], file 9 1 a),
-    ([d, c], file 4 1 plain), ([e], folder 5), ([e, gi], file 10 1 c), ([e, c], file 6 1 plain)]
-
-def ruleOf (v : Disk) (f : Path × Meta) : Option Content := (lookup v f.1).map (·.content)
-
-theorem sat_skipped_rules_change_nothing :
-    Laws toy ∧ rulesFrom correct toy (ruleOf ignoredTree) (stats ignoredTree) = [([], d), ([e], c)] ∧
-      (rulesFrom { ruleSkip := .nothing } toy (ruleOf ignoredTree) (stats ignoredTree)).length = 3 :=
-  ⟨toyLaws, by decide +kernel⟩
-
 def bothChanged : List Report :=
   [⟨.changed [a] .file, some (file 7 12 twoTasks).stat⟩,
     ⟨.changed [b] .file, some (file 7 12 twoTasks).stat⟩]
@@ -223,10 +195,9 @@ theorem sat_own_write_reaches_links :
 theorem sat_root_lost_inert : (run correct toy [scan readA 10]).rows ≠ [] := by decide +kernel
 
 theorem sat_reads_only_needed :
-    Laws toy ∧ (stepWith correct toy .empty (scan ignoresC 10)).reads = [[gi], [a]] ∧
-      (stepWith correct toy (run correct toy [scan ignoresC 10]) (scan ignoresC 20)).reads = [] ∧
-      (stepWith correct toy .empty (scan linked1 10)).reads.length = 1 ∧
-      (stepWith correct toy .empty (scan ignoredTree 10)).reads = [[gi], [e, gi], [a]] :=
+    Laws toy ∧ (stepWith correct toy .empty (scan withGitignore 10)).reads = [[a], [d, c]] ∧
+      (stepWith correct toy (run correct toy [scan withGitignore 10]) (scan withGitignore 20)).reads = [] ∧
+      (stepWith correct toy .empty (scan linked1 10)).reads.length = 1 :=
   ⟨toyLaws, by decide +kernel⟩
 
 theorem sat_never_reads_online_only :
@@ -258,7 +229,6 @@ theorem sat_one_file_update :
       (out.index.rowAt [b]).isSome = true ∧
       (∀ e ∈ i.table ++ out.index.table, e.1 ≠ [b] → some e.2.ino ≠ inoAt i.table [b] ∧
         some e.2.ino ≠ inoAt out.index.table [b]) ∧
-      ignoreFile toy [b] = false ∧
       (∀ e ∈ i.table, e.1 ≠ [b] → mustKnow toy i e = true →
         (knownOf i.memory e.2.ino).any (fun k => k.stat == some e.2) = true) ∧
       out.reads = [[b]] ∧ out.writes.length = 1 ∧ i.rows.length = 4 :=
@@ -380,7 +350,7 @@ theorem sat_named_note_is_current :
       lookup reopened.view [d, c] = some (file 4 10 twoTasks) ∧
       (∀ f ∈ reopened.view, f.2.stat = m → f.2.content = twoTasks) ∧
       (∀ f ∈ j.table, f.2.ino = m.ino → f.2 = m) ∧ toy.onlineOnly m = false ∧ j.unreadable = [[l]] ∧
-      (∀ u ∈ j.unreadable, ¬ u <+: [d, c]) ∧ j.eligible toy [d, c] = true ∧
+      (∀ u ∈ j.unreadable, ¬ u <+: [d, c]) ∧ eligible toy [d, c] = true ∧
       i.rowAt [d, c] = some ⟨[d, c], some oneTask, true, []⟩ :=
   ⟨toyLaws, by decide +kernel⟩
 
