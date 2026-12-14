@@ -86,7 +86,7 @@ fn tokens_in(inlines: &[&Inline], text: &str, line: Range<usize>) -> TaskLineTok
                         },
                         "done" => {
                             tokens.done_spans.push(*span);
-                            true
+                            parse_date(arg).is_ok()
                         }
                         _ => continue,
                     };

@@ -113,6 +113,21 @@ fn the_first_valid_token_counts_and_invalid_ones_are_counted() {
 }
 
 #[test]
+fn a_done_token_without_a_valid_date_is_counted_invalid() {
+    let text = "- [x] a @done(2026-02-30) @done(today) @done(2026-12-01)\n";
+    let [t] = tasks(text).try_into().expect("one task");
+    assert_eq!(t.invalid_tokens, 2);
+    assert_eq!(t.text, "a");
+    let [block] = parse(text).blocks().try_into().expect("one block");
+    assert_eq!(
+        task_line_tokens(&block, text, 0..text.len() - 1)
+            .done_spans
+            .len(),
+        3
+    );
+}
+
+#[test]
 fn tokens_on_wrapped_lines_do_not_count() {
     let text = "- [ ] first line\n  @due(2026-12-08) !high\n";
     let [t] = tasks(text).try_into().expect("one task");
