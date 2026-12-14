@@ -106,6 +106,10 @@ impl VaultDb {
         &self.conn
     }
 
+    pub(crate) fn connection_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
     pub fn upsert_file(&mut self, record: &FileRecord) -> Result<i64, DbError> {
         validate_file_record(record)?;
         let size = usize_or_u64_to_i64(record.size, "files.size")?;
