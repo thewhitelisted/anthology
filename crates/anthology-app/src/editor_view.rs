@@ -141,6 +141,9 @@ impl EditorView {
         if vim.is_enabled() {
             state.set_caret_shape(VimHost::caret_shape_for_mode(vim.mode()));
         }
+        if let Some(err) = vim.last_config_error() {
+            state.set_status_message(err.to_owned());
+        }
         Self {
             state,
             vim,
@@ -163,28 +166,33 @@ impl EditorView {
 
     fn on_backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
         self.marked_range = None;
-        if self.state.backspace() {
+        if let Some(applied) = self.state.backspace_with_edits() {
+            self.vim.notify_edited(&applied);
             cx.notify();
         }
     }
 
     fn on_delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
         self.marked_range = None;
-        if self.state.delete_forward() {
+        if let Some(applied) = self.state.delete_forward_with_edits() {
+            self.vim.notify_edited(&applied);
             cx.notify();
         }
     }
 
     fn on_enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
         self.marked_range = None;
-        if self.state.insert_newline() {
+        if let Some(applied) = self.state.insert_newline_with_edits() {
+            self.vim.notify_edited(&applied);
             cx.notify();
         }
     }
 
     fn on_tab(&mut self, _: &Tab, _: &mut Window, cx: &mut Context<Self>) {
         self.marked_range = None;
-        if self.state.insert_text("    ") {
+        let range = self.state.selected_range();
+        if let Some(applied) = self.state.replace_range_with_edits(range, "    ") {
+            self.vim.notify_edited(&applied);
             cx.notify();
         }
     }
@@ -365,7 +373,7 @@ impl EditorView {
         }
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.marked_range.is_some() || !self.vim.should_route_to_vim_key_down(&event.keystroke) {
             return;
         }
@@ -377,8 +385,13 @@ impl EditorView {
         };
         let report = self.vim.step(Input::Key(key), &mut self.state, layout, &[]);
         for action in report.actions {
-            if action == CommandAction::ToggleVim {
-                self.vim.toggle_enabled(&mut self.state);
+            match action {
+                CommandAction::ToggleVim => {
+                    self.vim.toggle_enabled(&mut self.state);
+                }
+                CommandAction::CloseTab | CommandAction::ForceCloseTab => {
+                    window.remove_window();
+                }
             }
         }
         if report.consumed {
@@ -544,20 +557,51 @@ impl EntityInputHandler for EditorView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.vim.is_enabled()
-            && self.marked_range.is_none()
-            && range_utf16.is_none()
-            && matches!(self.vim.mode(), Mode::Insert | Mode::Replace)
-            && let Some(layout) = self.last_layout.as_ref()
-        {
-            self.vim.step(
-                Input::Text(new_text.to_owned()),
-                &mut self.state,
-                layout,
-                &[],
-            );
-            cx.notify();
-            return;
+        if self.vim.is_enabled() {
+            if matches!(
+                self.vim.mode(),
+                Mode::Normal | Mode::Visual(_) | Mode::OperatorPending
+            ) || self.vim.engine().confirm_active()
+            {
+                self.marked_range = None;
+                return;
+            }
+            if matches!(self.vim.mode(), Mode::Search | Mode::CommandLine) {
+                self.marked_range = None;
+                if let Some(layout) = self.last_layout.as_ref() {
+                    self.vim.step(
+                        Input::Text(new_text.to_owned()),
+                        &mut self.state,
+                        layout,
+                        &[],
+                    );
+                    cx.notify();
+                }
+                return;
+            }
+            if matches!(self.vim.mode(), Mode::Insert | Mode::Replace) {
+                let clear_range = range_utf16
+                    .as_ref()
+                    .map(|r| self.range_from_utf16(r))
+                    .or_else(|| self.marked_range.take());
+                self.marked_range = None;
+                if let Some(range) = clear_range
+                    && !range.is_empty()
+                    && let Some(applied) = self.state.replace_range_with_edits(range, "")
+                {
+                    self.vim.notify_edited(&applied);
+                }
+                if let Some(layout) = self.last_layout.as_ref() {
+                    self.vim.step(
+                        Input::Text(new_text.to_owned()),
+                        &mut self.state,
+                        layout,
+                        &[],
+                    );
+                    cx.notify();
+                }
+                return;
+            }
         }
         let range = range_utf16
             .as_ref()
@@ -579,6 +623,14 @@ impl EntityInputHandler for EditorView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.vim.is_enabled()
+            && (matches!(
+                self.vim.mode(),
+                Mode::Normal | Mode::Visual(_) | Mode::OperatorPending
+            ) || self.vim.engine().confirm_active())
+        {
+            return;
+        }
         let range = range_utf16
             .as_ref()
             .map(|r| self.range_from_utf16(r))

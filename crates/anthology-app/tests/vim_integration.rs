@@ -1,6 +1,6 @@
 use std::fs;
 
-use anthology_app::{CommandRegistry, EditorState, VimHost, VimLayoutAdapter};
+use anthology_app::{CommandAction, CommandRegistry, EditorState, VimHost, VimLayoutAdapter};
 use anthology_layout::{CaretShape, LayoutConfig, MonospaceShaper};
 use anthology_text::{SelectionKind, VisualKind};
 use anthology_vim::{
@@ -93,12 +93,12 @@ impl VimHarness {
         }
     }
 
-    fn ex(&mut self, cmd: &str) {
+    fn ex(&mut self, cmd: &str) -> anthology_app::VimStepReport {
         self.ch(':');
         for c in cmd.chars() {
             self.ch(c);
         }
-        self.enter();
+        self.enter()
     }
 }
 
@@ -350,11 +350,11 @@ plain line
 
     h.state.set_caret(first_offset);
     h.keys("Vjj tt");
+    assert_eq!(h.vim.mode(), Mode::Normal);
     assert!(h.state.text().contains("- [ ] first task"));
     assert!(h.state.text().contains("- [ ] second task"));
     assert!(h.state.text().contains("- [ ] cancelled task"));
 
-    h.esc();
     h.ch('u');
     assert!(h.state.text().contains("- [x] first task"));
     assert!(h.state.text().contains("- [x] second task"));
@@ -531,4 +531,136 @@ fn keystroke_translation_never_passes_cmd_chords_to_vim() {
         VimHost::translate_keystroke(&upper_a),
         Some(Key::char('A').unwrap())
     );
+
+    let alt_j = Keystroke {
+        modifiers: GpuiModifiers {
+            alt: true,
+            ..Default::default()
+        },
+        key: "j".to_owned(),
+        key_char: Some("∆".to_owned()),
+    };
+    assert_eq!(
+        VimHost::translate_keystroke(&alt_j),
+        Some(
+            Key::new(
+                KeyCode::Char('j'),
+                Modifiers {
+                    ctrl: false,
+                    alt: true,
+                    shift: false,
+                },
+            )
+            .unwrap()
+        )
+    );
+
+    let left_arrow = Keystroke {
+        modifiers: GpuiModifiers::default(),
+        key: "left".to_owned(),
+        key_char: None,
+    };
+    let mut h = VimHarness::new("hello\n");
+    assert!(h.vim.should_route_to_vim_key_down(&left_arrow));
+    h.ch('i');
+    assert!(!h.vim.should_route_to_vim_key_down(&left_arrow));
+    h.esc();
+    h.ch(':');
+    assert!(!h.vim.should_route_to_vim_key_down(&left_arrow));
+    h.esc();
+}
+
+#[test]
+fn ex_quit_and_write_quit_respect_dirty_scratch_and_conflict() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("quit_test.md");
+    fs::write(&path, "initial\n").expect("seed file");
+
+    let state = EditorState::open_file(&path).expect("open file");
+    let mut h = VimHarness::with_state(state, VimHost::new());
+
+    let clean_q = h.ex("q");
+    assert_eq!(clean_q.actions, vec![CommandAction::CloseTab]);
+
+    h.ch('i');
+    h.text("dirty ");
+    h.esc();
+    assert!(h.state.is_dirty());
+
+    let dirty_q = h.ex("q");
+    assert!(dirty_q.actions.is_empty());
+
+    let force_q = h.ex("q!");
+    assert_eq!(force_q.actions, vec![CommandAction::ForceCloseTab]);
+
+    let wq_ok = h.ex("wq");
+    assert_eq!(wq_ok.actions, vec![CommandAction::CloseTab]);
+    assert!(!h.state.is_dirty());
+    assert_eq!(
+        fs::read_to_string(&path).expect("read saved"),
+        "dirty initial\n"
+    );
+
+    fs::write(&path, "external conflict\n").expect("external write");
+    h.ch('i');
+    h.text("more ");
+    h.esc();
+    let wq_conflict = h.ex("wq");
+    assert!(wq_conflict.actions.is_empty());
+    assert!(h.state.conflict().is_some());
+
+    let mut scratch = VimHarness::new("unsaved scratch\n");
+    let wq_scratch = scratch.ex("wq");
+    assert!(wq_scratch.actions.is_empty());
+}
+
+#[test]
+fn repeating_task_toggle_done_clearing_and_overflow_abort() {
+    let doc = "\
+- [ ] weekly @sched(2026-12-01) @due(2026-12-03) @every(1w)
+- [ ] dateless @after(3d)
+- [x] finished @done(2026-12-10) @sched(2026-12-12) @every(1w)
+";
+    let mut h = VimHarness::new(doc);
+    h.vim
+        .registry_mut()
+        .set_today_override(Some("2026-12-14".to_owned()));
+
+    h.keys(" tt");
+    assert!(
+        h.state
+            .text()
+            .contains("- [ ] weekly @sched(2026-12-15) @due(2026-12-17) @every(1w)")
+    );
+
+    h.ch('j');
+    h.keys(" tt");
+    assert!(
+        h.state
+            .text()
+            .contains("- [ ] dateless @after(3d) @sched(2026-12-17)")
+    );
+
+    h.ch('j');
+    h.keys(" tt");
+    assert!(
+        h.state
+            .text()
+            .contains("- [ ] finished @sched(2026-12-12) @every(1w)")
+    );
+    assert!(!h.state.text().contains("@done(2026-12-10)"));
+
+    let overflow_doc = "\
+- [ ] normal task
+- [ ] overflow @sched(9999-12-30) @every(1w)
+";
+    let mut ov = VimHarness::new(overflow_doc);
+    ov.vim
+        .registry_mut()
+        .set_today_override(Some("2026-12-14".to_owned()));
+    ov.keys("Vj tt");
+    assert_eq!(ov.state.text(), overflow_doc);
+    assert!(!ov.state.can_undo());
+    assert_eq!(ov.state.status_message(), "Repeat goes past 9999-12-31");
+    assert_eq!(ov.vim.mode(), Mode::Normal);
 }

@@ -541,29 +541,28 @@ impl EditorState {
     }
 
     pub fn insert_newline(&mut self) -> bool {
+        self.insert_newline_with_edits().is_some()
+    }
+
+    pub fn insert_newline_with_edits(&mut self) -> Option<Vec<AppliedEdit>> {
         if self.is_read_only() {
-            return false;
+            return None;
         }
         let range = self.selected_range();
         let BufferState::Editable(buf) = &mut self.buffer else {
-            return false;
+            return None;
         };
         let applied = if range.is_empty() {
             let at = snap_grapheme_back(buf, range.start);
-            match buf.insert_newline(at) {
-                Ok(applied) => applied,
-                Err(_) => return false,
-            }
+            buf.insert_newline(at).ok()?
         } else {
             let line_break = buf.line_ending().as_str().to_owned();
-            match buf.replace_ranges(&[Edit::new(range.clone(), line_break)]) {
-                Ok(applied) => applied,
-                Err(_) => return false,
-            }
+            buf.replace_ranges(&[Edit::new(range.clone(), line_break)])
+                .ok()?
         };
         let new_caret = map_offset(&applied, range.end, Bias::After);
         self.after_edit(&applied, new_caret);
-        true
+        Some(applied)
     }
 
     pub fn backspace(&mut self) -> bool {
@@ -584,20 +583,20 @@ impl EditorState {
     }
 
     pub fn delete_forward(&mut self) -> bool {
+        self.delete_forward_with_edits().is_some()
+    }
+
+    pub fn delete_forward_with_edits(&mut self) -> Option<Vec<AppliedEdit>> {
         let range = self.selected_range();
         let delete_range = if !range.is_empty() {
             range
         } else {
-            let Some(content) = self.content() else {
-                return false;
-            };
+            let content = self.content()?;
             let head = snap_grapheme_back(content, self.cursor.selection.head);
-            let Some(next) = content.next_grapheme_boundary(head).ok().flatten() else {
-                return false;
-            };
+            let next = content.next_grapheme_boundary(head).ok().flatten()?;
             head..next
         };
-        self.replace_range(delete_range, "")
+        self.replace_range_with_edits(delete_range, "")
     }
 
     pub fn undo(&mut self) -> bool {

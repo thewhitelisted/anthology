@@ -423,7 +423,7 @@ impl VimHost {
             return None;
         }
 
-        if let Some(ref key_char) = keystroke.key_char {
+        if !alt && let Some(ref key_char) = keystroke.key_char {
             let mut chars = key_char.chars();
             if let (Some(ch), None) = (chars.next(), chars.next())
                 && !ch.is_control()
@@ -432,7 +432,7 @@ impl VimHost {
                     KeyCode::Char(ch),
                     Modifiers {
                         ctrl: false,
-                        alt,
+                        alt: false,
                         shift: false,
                     },
                 )
@@ -456,6 +456,23 @@ impl VimHost {
             .ok();
         }
 
+        if alt && let Some(ref key_char) = keystroke.key_char {
+            let mut chars = key_char.chars();
+            if let (Some(ch), None) = (chars.next(), chars.next())
+                && !ch.is_control()
+            {
+                return Key::new(
+                    KeyCode::Char(ch),
+                    Modifiers {
+                        ctrl: false,
+                        alt: true,
+                        shift: false,
+                    },
+                )
+                .ok();
+            }
+        }
+
         None
     }
 
@@ -464,30 +481,15 @@ impl VimHost {
             return false;
         }
         match self.engine.mode() {
-            Mode::Normal
-            | Mode::Visual(_)
-            | Mode::OperatorPending
-            | Mode::Search
-            | Mode::CommandLine => true,
-            Mode::Insert | Mode::Replace => {
+            Mode::Normal | Mode::Visual(_) | Mode::OperatorPending => true,
+            Mode::CommandLine if self.engine.confirm_active() => true,
+            Mode::Insert | Mode::Replace | Mode::Search | Mode::CommandLine => {
                 if keystroke.modifiers.control {
                     return true;
                 }
                 matches!(
                     keystroke.key.as_str(),
-                    "escape"
-                        | "enter"
-                        | "tab"
-                        | "backspace"
-                        | "delete"
-                        | "up"
-                        | "down"
-                        | "left"
-                        | "right"
-                        | "home"
-                        | "end"
-                        | "pageup"
-                        | "pagedown"
+                    "escape" | "enter" | "tab" | "backspace"
                 )
             }
         }
