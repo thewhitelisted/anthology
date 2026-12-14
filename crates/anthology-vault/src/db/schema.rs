@@ -117,21 +117,21 @@ CREATE TABLE index_files (
     mtime BLOB NOT NULL CHECK (length(mtime) = 16),
     ctime BLOB NOT NULL CHECK (length(ctime) = 16),
     online_only INTEGER NOT NULL CHECK (online_only IN (0, 1))
-) WITHOUT ROWID;
+);
 
 CREATE TABLE index_folders (
     path BLOB PRIMARY KEY,
     seq INTEGER NOT NULL,
     ino INTEGER NOT NULL
-) WITHOUT ROWID;
+);
 
 CREATE TABLE index_unreadable (
-    pos INTEGER PRIMARY KEY,
+    pos INTEGER NOT NULL UNIQUE,
     path BLOB NOT NULL
 );
 
 CREATE TABLE index_memory (
-    ino INTEGER PRIMARY KEY,
+    ino INTEGER NOT NULL UNIQUE,
     stat_ino INTEGER,
     stat_kind INTEGER CHECK (stat_kind IS NULL OR stat_kind IN (0, 1, 2)),
     stat_size INTEGER,
@@ -154,7 +154,7 @@ CREATE TABLE index_rows (
     seq INTEGER NOT NULL,
     content_hash BLOB CHECK (content_hash IS NULL OR length(content_hash) = 32),
     stale INTEGER NOT NULL CHECK (stale IN (0, 1))
-) WITHOUT ROWID;
+);
 
 CREATE TABLE index_links (
     path BLOB NOT NULL REFERENCES index_rows(path) ON DELETE CASCADE,
@@ -162,7 +162,7 @@ CREATE TABLE index_links (
     link BLOB NOT NULL,
     target BLOB,
     PRIMARY KEY (path, n)
-) WITHOUT ROWID;
+);
 
 CREATE INDEX idx_index_links_target ON index_links(target);
 "#;

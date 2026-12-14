@@ -377,14 +377,6 @@ fn flag(column: &'static str, v: i64) -> Result<bool, DbError> {
 
 type StoredLinks = BTreeMap<usize, (Vec<u8>, Option<Vec<u8>>)>;
 
-type MemoryRow = (
-    i64,
-    Option<(i64, i64, i64, Vec<u8>, Vec<u8>, i64)>,
-    Vec<u8>,
-    Vec<u8>,
-    i64,
-);
-
 pub fn load<E: Env>(db: &VaultDb, env: &E) -> Result<Index, DbError> {
     let conn = db.connection();
     let mut files = Vec::new();
@@ -420,12 +412,19 @@ pub fn load<E: Env>(db: &VaultDb, env: &E) -> Result<Index, DbError> {
     unique_keys("index_folders.seq", folders.iter().map(|f| f.0))?;
     let mut unreadable = Vec::new();
     {
-        let mut stmt = conn.prepare("SELECT path FROM index_unreadable ORDER BY pos")?;
+        let mut stmt = conn.prepare("SELECT pos, path FROM index_unreadable ORDER BY pos")?;
         let mut rows = stmt.query([])?;
         while let Some(r) = rows.next()? {
+            let pos: i64 = r.get(0)?;
+            if usize::try_from(pos).ok() != Some(unreadable.len()) {
+                return Err(bad(
+                    "index_unreadable.pos",
+                    format!("{pos} is out of place"),
+                ));
+            }
             unreadable.push(decode_path(
                 "index_unreadable.path",
-                &r.get::<_, Vec<u8>>(0)?,
+                &r.get::<_, Vec<u8>>(1)?,
             )?);
         }
     }
@@ -438,21 +437,24 @@ pub fn load<E: Env>(db: &VaultDb, env: &E) -> Result<Index, DbError> {
         )?;
         let mut rows = stmt.query([])?;
         while let Some(r) = rows.next()? {
-            let stat_ino: Option<i64> = r.get(1)?;
-            let row: MemoryRow = (
-                r.get(0)?,
-                match stat_ino {
-                    Some(i) => Some((i, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
-                    None => None,
-                },
-                r.get(7)?,
-                r.get(8)?,
-                r.get(9)?,
-            );
-            let (ino, stat, content, since, borrowed) = row;
-            let stat = stat
-                .map(|(i, k, s, mt, ct, o)| meta_from("index_memory", i, k, s, &mt, &ct, o))
-                .transpose()?;
+            let stat = match (
+                r.get::<_, Option<i64>>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+                r.get::<_, Option<Vec<u8>>>(4)?,
+                r.get::<_, Option<Vec<u8>>>(5)?,
+                r.get::<_, Option<i64>>(6)?,
+            ) {
+                (Some(i), Some(k), Some(sz), Some(mt), Some(ct), Some(o)) => {
+                    Some(meta_from("index_memory", i, k, sz, &mt, &ct, o)?)
+                }
+                (None, None, None, None, None, None) => None,
+                _ => return Err(bad("index_memory.stat", "a stat is half there")),
+            };
+            let ino: i64 = r.get(0)?;
+            let content: Vec<u8> = r.get(7)?;
+            let since: Vec<u8> = r.get(8)?;
+            let borrowed: i64 = r.get(9)?;
             memory.push((
                 ino_of(ino),
                 Known {
@@ -516,6 +518,18 @@ pub fn load<E: Env>(db: &VaultDb, env: &E) -> Result<Index, DbError> {
                     .map(|t| decode_path("index_links.target", &t))
                     .transpose()?;
                 row_links.push((Content::from(l), t));
+            }
+            let parsed = content
+                .as_ref()
+                .map(|c| env.parse(c).links)
+                .unwrap_or_default();
+            if parsed.len() != row_links.len()
+                || parsed.iter().zip(&row_links).any(|(a, (b, _))| a != b)
+            {
+                return Err(bad(
+                    "index_links.link",
+                    "the links do not match the content",
+                ));
             }
             rows.push((
                 r.get::<_, i64>(1)?,

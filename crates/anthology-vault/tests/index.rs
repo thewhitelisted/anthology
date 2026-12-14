@@ -273,7 +273,14 @@ fn damaged(sql: &str) -> DbError {
         ],
         10,
     )];
-    let (db, _) = saved(&steps);
+    let (mut db, mut index) = saved(&steps);
+    let locked = Msg::Batch {
+        reports: Vec::new(),
+        rescanned: Vec::new(),
+        unreadable: vec![path(&[50])],
+    };
+    let out = index.step(&Toy, &Disk::default(), &locked, 20);
+    store::save(&mut db, &mut index, &out.writes).expect("save");
     db.connection()
         .execute_batch(&format!("PRAGMA ignore_check_constraints = ON; {sql}"))
         .expect("tamper");
@@ -295,6 +302,9 @@ fn damaged_index_tables_are_reported_as_damage() {
         "UPDATE index_files SET kind = 7",
         "UPDATE index_rows SET stale = 2",
         "UPDATE index_memory SET since = x'00'",
+        "UPDATE index_memory SET stat_kind = NULL",
+        "UPDATE index_links SET link = x'00'",
+        "UPDATE index_unreadable SET pos = 5",
     ] {
         let e = damaged(sql);
         assert!(
