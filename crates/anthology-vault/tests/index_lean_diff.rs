@@ -317,12 +317,6 @@ fn lean_index_model_matches_rust() {
         .count();
     let seen = branches(&generated);
     println!("index lean differential branches: {seen:?}");
-    let missed: Vec<&&str> = seen
-        .iter()
-        .filter(|(_, n)| **n == 0)
-        .map(|(b, _)| b)
-        .collect();
-    assert!(missed.is_empty(), "random histories never reach {missed:?}");
     let random: Vec<String> = generated.iter().map(|h| show_history(h)).collect();
     let (random_steps, random_mismatches) = compare(&binary, &random);
     let kinds = |f: fn(&Msg) -> bool| generated.iter().flatten().filter(|s| f(&s.msg)).count();
@@ -346,4 +340,10 @@ fn lean_index_model_matches_rust() {
         "{}",
         all.iter().take(5).cloned().collect::<Vec<_>>().join("\n")
     );
+    let missed: Vec<&&str> = seen
+        .iter()
+        .filter(|(_, n)| **n == 0)
+        .map(|(b, _)| b)
+        .collect();
+    assert!(missed.is_empty(), "random histories never reach {missed:?}");
 }

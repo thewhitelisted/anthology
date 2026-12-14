@@ -512,6 +512,16 @@ fn evolve(rng: &mut Rng, disk: &mut Disk, now: i128) -> Vec<Event> {
                 }
                 events.push(Event::Changed(disk.0[n].0.clone(), m.kind));
             }
+            5 if disk.0.len() > 1 && rng.chance(1, 2) => {
+                let m = random_meta(rng, now, Kind::File);
+                let c = content(rng.pick(CONTENTS));
+                for _ in 0..2 {
+                    let n = rng.below(disk.0.len());
+                    disk.0[n].1 = m;
+                    disk.0[n].2 = c.clone();
+                    events.push(Event::Changed(disk.0[n].0.clone(), Kind::File));
+                }
+            }
             2 if !disk.0.is_empty() => {
                 let n = rng.below(disk.0.len());
                 let (p, m, _) = disk.0.remove(n);
