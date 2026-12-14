@@ -323,6 +323,23 @@ fn damaged_index_tables_are_reported_as_damage() {
 }
 
 #[test]
+fn a_row_whose_path_is_not_in_the_table_is_reported_as_damage() {
+    let hex: String = store::encode_path(&path(&[60]))
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    for content_hash in [
+        "NULL",
+        "(SELECT content_hash FROM index_rows WHERE seq = 0)",
+    ] {
+        let sql = format!("INSERT INTO index_rows VALUES (x'{hex}', 9, {content_hash}, 1)");
+        let e = damaged(&sql);
+        assert!(matches!(e, DbError::InvalidStoredData { .. }), "{sql}: {e}");
+        assert!(e.is_damage(), "{sql}: {e}");
+    }
+}
+
+#[test]
 fn writes_that_do_not_lead_to_the_rows_are_refused_and_change_nothing() {
     let first = scan(&[(&[10], file(1, 1), 101)], 10);
     let (mut db, mut index) = saved(std::slice::from_ref(&first));

@@ -531,13 +531,15 @@ pub fn load<E: Env>(db: &VaultDb, env: &E) -> Result<Index, DbError> {
         while let Some(r) = stored.next()? {
             let raw: Vec<u8> = r.get(0)?;
             let p = decode_path("index_rows.path", &raw)?;
+            let m = by_path
+                .get(&p)
+                .ok_or_else(|| bad("index_rows.path", "a row has no file"))?;
             let hash: Option<Vec<u8>> = r.get(2)?;
             let content = match hash {
                 None => None,
                 Some(h) => {
-                    let k = by_path
-                        .get(&p)
-                        .and_then(|m| known.get(&m.ino))
+                    let k = known
+                        .get(&m.ino)
                         .ok_or_else(|| bad("index_rows.content_hash", "no remembered content"))?;
                     if DiskHash::of_bytes(&k.content).as_bytes()[..] != h[..] {
                         return Err(bad(
