@@ -53,6 +53,7 @@ Small popover (`e2`) just under the caret line while the caret is inside inline 
 
 On disk: `- [ ] Draft storage engine spec @sched(2026-12-03) @due(2026-12-05) @every(1w) !high #ml`.
 States `[ ]` open, `[x]` done (`accent` fill), `[-]` cancelled (dash; struck through, `text-3`). Checkbox size: `size.checkbox` in editor, `size.checkbox_agenda` in Agenda.
+In the editor, clicking a checkbox toggles it as ⌘↩ does and ⌥-click cancels it as ⌥⌘↩ does (SPEC "Tasks").
 
 ### Pills (inactive lines only)
 - Tokens collapse to pills **only on lines the caret is not on.** When the caret enters a task line, all tokens show as raw text and are edited as text (or via `@`): `@key(value)` in mono `syntax` with value in `text-2`, `!high` amber, `#tag` in `text-2`, and typing `@…` gets an accent underline.
@@ -263,6 +264,9 @@ Avoid every standard macOS text-editing shortcut.
 | ⌥⌘U | Toggle source mode (secondary chrome; palette and status bar only) |
 | ⌘\ | Split right |
 | ⌘↩ | Open in split (finder, backlinks) / toggle task state (editor) |
+| ⌥⌘↩ | Cancel task (editor) |
+| ⌘L | Line ↔ task (editor) |
+| ⇧⌘L | Line ↔ bullet (editor) |
 | ⌘N | New note (current note's folder; in the tree, the selected folder) |
 | ⇧⌘O | Open vault |
 | ⌃⌘M | Insert display math |
