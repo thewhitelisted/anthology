@@ -1089,6 +1089,54 @@ fn own_writes_are_announced_on_the_watchers_channel_with_the_shadows_meta() {
 }
 
 #[test]
+fn a_stopped_write_whose_base_is_still_on_disk_reports_every_path_with_the_base_meta() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = fs::canonicalize(dir.path()).expect("root");
+    write(&root, "a.md", "one");
+    fs::hard_link(root.join("a.md"), root.join("b.md")).expect("hard link");
+    let (watcher, rx) = Watcher::start(&root).expect("watcher");
+    let base = *watcher
+        .shadow_snapshot()
+        .expect("shadow")
+        .get(FsPath::new("a.md"))
+        .expect("a.md");
+    watcher
+        .own_writes()
+        .expect("own writes")
+        .announce(
+            FsPath::new("A.md"),
+            Wrote::Stopped {
+                id: 7,
+                base: Content::from(&b"one"[..]),
+            },
+            31,
+            Some(base),
+        )
+        .expect("announced");
+    let own = loop {
+        if let WatchMessage::Own(own) = wait_for(&rx, "own write") {
+            break own;
+        }
+    };
+    assert_eq!(own.path, PathBuf::from("a.md"));
+    assert_eq!(
+        own.table,
+        vec![(PathBuf::from("a.md"), base), (PathBuf::from("b.md"), base)]
+    );
+    match Feed::new(CASELESS, 1).own(&own) {
+        Fed::Index(Msg::Own {
+            reports,
+            written: Some(w),
+        }) => {
+            assert_eq!(w.path, p("a.md"));
+            assert!(matches!(w.what, Wrote::Stopped { id: 7, .. }));
+            assert_eq!(reports.len(), 2);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn own_writes_are_announced_under_the_shadows_spelling() {
     let dir = tempfile::tempdir().expect("temp dir");
     let root = fs::canonicalize(dir.path()).expect("root");
