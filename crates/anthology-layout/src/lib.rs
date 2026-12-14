@@ -5,5 +5,5 @@ mod shaper;
 
 pub use layout::{CaretStop, Layout, LayoutConfig, Viewport, VisualLine, VisualLineLayout};
 pub use reveal::{CaretShape, CursorState, RevealState, compute_reveal};
-pub use runs::{BoxKind, InlineRun, RunKind};
+pub use runs::{BoxKind, InlineRun, LineBlockStyle, RunKind};
 pub use shaper::{BoxSize, InlineBoxKind, LineMetrics, MonospaceShaper, RunStyle, TextShaper};
