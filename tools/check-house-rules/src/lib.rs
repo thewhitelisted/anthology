@@ -14,6 +14,7 @@ use scan::{Comment, Scan, has_word};
 pub const PROSE_FILES: &[&str] = &["BUILD_PLAN.md", "CLAUDE.md", "DESIGN.md", "SPEC.md"];
 
 pub const LINT_EXCEPTIONS: &[(&str, &str)] = &[
+    ("crates/anthology-app/src/clock.rs", "disallowed_methods"),
     ("crates/anthology-vault/src/disk_guard.rs", "unsafe_code"),
     (
         "crates/anthology-vault/src/save_batch.rs",

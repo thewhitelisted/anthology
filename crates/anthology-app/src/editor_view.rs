@@ -14,10 +14,13 @@ use gpui::{
     Subscription, Task, UTF16Selection, Window, actions, div, fill, point, prelude::*, px, quad,
     relative, size,
 };
+use jiff::civil::Date;
 
 use crate::caret_blink::CaretBlink;
+use crate::clock::{local_now, until_next_date_check};
 use crate::command_registry::{CommandAction, RepeatCompletion, TaskCommand};
 use crate::editor_state::{EditStamp, EditorState, MouseDragTracker};
+use crate::pill::{IconShape, PILL_ICON_GAP, PILL_ICON_SIZE, PillIcon};
 use crate::shaper::{GpuiTextShaper, pill_geometry, pixels_to_f32};
 use crate::task_feedback::{CompletionFeedback, Toast};
 use crate::theme::{EditorTheme, TaskTone};
@@ -150,6 +153,8 @@ pub struct EditorView {
     toast: Option<Toast>,
     frame_task: Option<Task<()>>,
     subscriptions: Vec<Subscription>,
+    date_watch: Option<Task<()>>,
+    today: Date,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,13 +163,16 @@ struct LayoutKey {
     cursor: CursorState,
     width_bits: u32,
     height_bits: u32,
+    today: Date,
 }
 
 type InputKey = (Option<EditStamp>, CursorState, Option<Range<usize>>);
 
 impl EditorView {
     pub fn new(mut state: EditorState, cx: &mut Context<Self>) -> Self {
-        let vim = VimHost::load_default_config();
+        let today = local_now().date();
+        let mut vim = VimHost::load_default_config();
+        vim.registry_mut().set_today(today);
         if vim.is_enabled() {
             state.set_caret_shape(VimHost::caret_shape_for_mode(vim.mode()));
         }
@@ -187,7 +195,17 @@ impl EditorView {
             toast: None,
             frame_task: None,
             subscriptions: Vec::new(),
+            date_watch: None,
+            today,
         }
+    }
+
+    fn refresh_today(&mut self) -> bool {
+        let today = local_now().date();
+        self.vim.registry_mut().set_today(today);
+        let changed = today != self.today;
+        self.today = today;
+        changed
     }
 
     fn start_completion_feedback(
@@ -210,7 +228,10 @@ impl EditorView {
         if self.subscriptions.is_empty() {
             let focus_handle = self.focus_handle.clone();
             self.subscriptions
-                .push(cx.observe_window_activation(window, |_, _, cx| cx.notify()));
+                .push(cx.observe_window_activation(window, |view, _, cx| {
+                    view.refresh_today();
+                    cx.notify();
+                }));
             self.subscriptions
                 .push(cx.on_focus_in(&focus_handle, window, |_, _, cx| cx.notify()));
             self.subscriptions
@@ -236,6 +257,23 @@ impl EditorView {
         let stamp = self.state.edit_stamp();
         self.feedback
             .take_if(|feedback| !feedback.is_live(stamp, now));
+        self.refresh_today();
+        if self.date_watch.is_none() {
+            self.date_watch = Some(cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    let wait = until_next_date_check(&local_now());
+                    cx.background_executor().timer(wait).await;
+                    let watched = this.update(cx, |view, cx| {
+                        if view.refresh_today() {
+                            cx.notify();
+                        }
+                    });
+                    if watched.is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
 
         let next = [
             self.blink.next_change(now).map(|delay| now + delay),
@@ -465,6 +503,7 @@ impl EditorView {
         self.marked_range = None;
         if let Ok(name) = CommandName::new(name) {
             let invocation = Invocation { name, count: None };
+            self.refresh_today();
             let previous_status = self.state.status_message().to_owned();
             let result = self.vim.registry().execute(&invocation, &mut self.state);
             self.vim.notify_edited(&result.applied);
@@ -474,6 +513,7 @@ impl EditorView {
     }
 
     fn run_task_command_at(&mut self, command: TaskCommand, offset: usize, cx: &mut Context<Self>) {
+        self.refresh_today();
         let previous_status = self.state.status_message().to_owned();
         let result = self
             .vim
@@ -502,6 +542,7 @@ impl EditorView {
         let Some(key) = VimHost::translate_keystroke(&event.keystroke) else {
             return;
         };
+        self.refresh_today();
         let Some(layout) = self.last_layout.as_mut() else {
             return;
         };
@@ -864,6 +905,8 @@ struct EditorPrepaintState {
     inline_boxes: Vec<PaintedInlineBox>,
     checkbox_quads: Vec<PaintQuad>,
     checkbox_paths: Vec<PaintedPath>,
+    pill_icon_quads: Vec<PaintQuad>,
+    pill_icon_paths: Vec<PaintedPath>,
     strike_quads: Vec<PaintQuad>,
     caret_quad: Option<PaintQuad>,
 }
@@ -902,6 +945,52 @@ fn build_checkmark_path(box_origin: Point<Pixels>, box_size: f32) -> Option<Path
         box_origin.y + px(box_size * 0.28),
     ));
     builder.build().ok()
+}
+
+fn pill_icon_shapes(
+    icon: PillIcon,
+    origin: Point<Pixels>,
+    color: Hsla,
+    quads: &mut Vec<PaintQuad>,
+    paths: &mut Vec<PaintedPath>,
+) {
+    let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
+    for shape in icon.shapes() {
+        match shape {
+            IconShape::Outline {
+                x,
+                y,
+                w,
+                h,
+                radius,
+                stroke,
+            } => quads.push(quad(
+                Bounds::new(at(x, y), size(px(w), px(h))),
+                px(radius),
+                Hsla::transparent_black(),
+                px(stroke),
+                color,
+                BorderStyle::Solid,
+            )),
+            IconShape::Bar { x, y, w, h } => {
+                quads.push(fill(Bounds::new(at(x, y), size(px(w), px(h))), color));
+            }
+            IconShape::Polygon(points) => {
+                let mut builder = PathBuilder::fill();
+                let mut corners = points.iter().map(|&(x, y)| at(x, y));
+                if let Some(first) = corners.next() {
+                    builder.move_to(first);
+                    for corner in corners {
+                        builder.line_to(corner);
+                    }
+                    builder.close();
+                }
+                if let Ok(path) = builder.build() {
+                    paths.push(PaintedPath { path, color });
+                }
+            }
+        }
+    }
 }
 
 struct EditorCanvasElement {
@@ -956,14 +1045,18 @@ impl Element for EditorCanvasElement {
             max_width: Some(width),
             viewport_height: height,
         };
-        let theme = self.editor.read(cx).theme.clone();
-        let shaper = GpuiTextShaper::new(window.text_system().clone(), theme.clone());
+        let (theme, today) = {
+            let view = self.editor.read(cx);
+            (view.theme.clone(), view.today)
+        };
+        let shaper = GpuiTextShaper::new(window.text_system().clone(), theme.clone(), today);
         let (layout_key, layout) = self.editor.update(cx, |view, _| {
             let key = LayoutKey {
                 stamp: view.state.edit_stamp(),
                 cursor: view.state.cursor(),
                 width_bits: width.to_bits(),
                 height_bits: height.to_bits(),
+                today,
             };
             let cached = if view.layout_key == Some(key) {
                 view.last_layout.take()
@@ -994,6 +1087,8 @@ impl Element for EditorCanvasElement {
                 inline_boxes: Vec::new(),
                 checkbox_quads: Vec::new(),
                 checkbox_paths: Vec::new(),
+                pill_icon_quads: Vec::new(),
+                pill_icon_paths: Vec::new(),
                 strike_quads: Vec::new(),
                 caret_quad: None,
             };
@@ -1010,6 +1105,8 @@ impl Element for EditorCanvasElement {
                 inline_boxes: Vec::new(),
                 checkbox_quads: Vec::new(),
                 checkbox_paths: Vec::new(),
+                pill_icon_quads: Vec::new(),
+                pill_icon_paths: Vec::new(),
                 strike_quads: Vec::new(),
                 caret_quad: None,
             };
@@ -1039,6 +1136,8 @@ impl Element for EditorCanvasElement {
         let mut inline_boxes = Vec::new();
         let mut checkbox_quads = Vec::new();
         let mut checkbox_paths = Vec::new();
+        let mut pill_icon_quads = Vec::new();
+        let mut pill_icon_paths = Vec::new();
         let mut strike_quads = Vec::new();
         let body_sample = shaper.shape_styled_text("x", RunStyle::Body);
 
@@ -1222,39 +1321,61 @@ impl Element for EditorCanvasElement {
                             }
                         }
                     }
-                    RunKind::InlineBox(box_kind @ BoxKind::TaskPill { text }) => {
-                        let label = shaper.shape_box_label(box_kind, tone);
+                    RunKind::InlineBox(BoxKind::TaskPill { text }) => {
+                        let pill = shaper.shape_pill(text, tone);
                         let (bg, border) = if !tone.is_struck()
                             && feedback.is_some_and(|f| f.flashes(&run.range, stamp, now))
                         {
                             (theme.accent_soft, theme.accent)
                         } else {
-                            theme.pill_fill(text)
+                            (pill.look.fill, pill.look.border)
+                        };
+                        let border_style = if pill.look.dashed {
+                            BorderStyle::Dashed
+                        } else {
+                            BorderStyle::Solid
                         };
                         let inset_y = 3.5_f32;
                         let geometry = pill_geometry(run_x, run.width);
                         let box_h = (line.height - inset_y * 2.0).max(16.0);
+                        let box_top = line_top + inset_y;
                         let box_bounds = Bounds::new(
                             point(
                                 bounds.left() + px(geometry.box_x),
-                                bounds.top() + px(line_top + inset_y),
+                                bounds.top() + px(box_top),
                             ),
                             size(px(geometry.box_w), px(box_h)),
                         );
                         let background =
-                            quad(box_bounds, px(5.0), bg, px(1.0), border, BorderStyle::Solid);
+                            quad(box_bounds, px(5.0), bg, px(1.0), border, border_style);
+                        let mut text_x = geometry.label_x;
+                        if let Some(icon) = pill.label.icon {
+                            let icon_origin = point(
+                                (bounds.left() + px(geometry.label_x)).round(),
+                                (bounds.top() + px(box_top + (box_h - PILL_ICON_SIZE) * 0.5))
+                                    .round(),
+                            );
+                            pill_icon_shapes(
+                                icon,
+                                icon_origin,
+                                pill.look.text,
+                                &mut pill_icon_quads,
+                                &mut pill_icon_paths,
+                            );
+                            text_x += PILL_ICON_SIZE + PILL_ICON_GAP;
+                        }
                         inline_boxes.push(PaintedInlineBox {
                             background,
                             label_origin: point(
-                                bounds.left() + px(geometry.label_x),
+                                bounds.left() + px(text_x),
                                 bounds.top() + px(line_top),
                             ),
                             label_height: px(line.height),
-                            label,
+                            label: pill.text,
                         });
                     }
                     RunKind::InlineBox(box_kind) => {
-                        let label = shaper.shape_box_label(box_kind, tone);
+                        let label = shaper.shape_box_label(box_kind);
                         let (bg, border, inset_x, inset_y) = match box_kind {
                             BoxKind::InlineMath { .. } | BoxKind::DisplayMath { .. } => {
                                 (theme.accent_soft, theme.accent, 0.0_f32, 2.0_f32)
@@ -1352,6 +1473,8 @@ impl Element for EditorCanvasElement {
             inline_boxes,
             checkbox_quads,
             checkbox_paths,
+            pill_icon_quads,
+            pill_icon_paths,
             strike_quads,
             caret_quad,
         }
@@ -1391,6 +1514,14 @@ impl Element for EditorCanvasElement {
             let _ = item
                 .label
                 .paint(item.label_origin, item.label_height, window, cx);
+        }
+
+        for icon_quad in prepaint.pill_icon_quads.drain(..) {
+            window.paint_quad(icon_quad);
+        }
+
+        for icon_path in prepaint.pill_icon_paths.drain(..) {
+            window.paint_path(icon_path.path, icon_path.color);
         }
 
         for checkbox_quad in prepaint.checkbox_quads.drain(..) {

@@ -60,7 +60,8 @@ Completing a repeating task in the editor: the checkbox shows done for about 600
 ### Pills
 - A token shows as raw text only while the caret or a selection is inside it; every other token stays a pill, also on the caret's line. A revealed token is edited as text (or via `@`): `@key(value)` in the pill font with `syntax` colour and value in `text-2`, `!high` amber, `#tag` in `text-2`, and typing `@…` gets an accent underline.
 - Pill kinds: scheduled (calendar icon), due (flag icon), repeat (↻), priority, #tag.
-- At rest: hairline `pill-border`, `pill-text`, no fill. Colour only for: overdue due date (`danger` on `danger-soft`), `!high` (`warning`), today (`accent`). `!low` uses a dashed border. #tags use `tag-bg` fill.
+- Labels: dates read `Today`, `Tomorrow` or `Dec 5`, with the year only outside the current year (`Dec 5, 2027`); repeats read `↻ every 2w` / `↻ after 1w`.
+- At rest: hairline `pill-border`, `pill-text`, no fill. Colour only for: overdue due date (`danger` on `danger-soft`), `!high` (`warning`), today (`accent`); each of these has a thin outline in its `-line` token. `!low` uses a dashed border. #tags use `tag-bg` fill, no outline.
 - **The only pill interaction: click opens the `@` date popover** for that token. Open state: `accent-soft` fill, `accent-line` border. There is no keyboard focus onto pills (⌥→ is word-right).
 - On done and cancelled lines, pills and #tags are struck through and drop their state colours.
 

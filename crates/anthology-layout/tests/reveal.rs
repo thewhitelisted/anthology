@@ -881,7 +881,9 @@ impl TextShaper for SlotShaper {
 
     fn measure_box(&self, kind: InlineBoxKind<'_>) -> BoxSize {
         match kind {
-            InlineBoxKind::TaskPill { text } => BoxSize::new(slot_width(text), 20.0),
+            InlineBoxKind::TaskPill { text } => {
+                BoxSize::new(slot_width(text), 20.0).with_ink_inset(SLOT_PILL_INSET)
+            }
             InlineBoxKind::Checkbox { .. } => BoxSize::new(5.0 * SLOT_CHAR_W, 20.0),
             InlineBoxKind::InlineMath { tex } => {
                 BoxSize::new(tex.chars().count() as f32 * SLOT_CHAR_W, 20.0)
