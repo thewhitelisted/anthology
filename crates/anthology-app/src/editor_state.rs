@@ -1,0 +1,729 @@
+use std::fmt;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+use anthology_layout::{CaretShape, CursorState, Layout, LayoutConfig, TextShaper};
+use anthology_parse::{Document, Edit as ParseEdit, parse, reparse};
+use anthology_text::{
+    AppliedEdit, Bias, Content, Edit, Loaded, ReadOnlyText, Selection, SelectionKind, TextBuffer,
+    map_offset,
+};
+use anthology_vault::disk_guard::{
+    self, DiskHash, ReadError, SaveConflict, SaveError, SaveOutcome,
+};
+
+#[derive(Debug)]
+pub enum BufferState {
+    Editable(TextBuffer),
+    ReadOnly(ReadOnlyText),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DocumentSource {
+    Scratch,
+    File {
+        path: PathBuf,
+        disk_hash: Option<DiskHash>,
+    },
+}
+
+#[derive(Debug)]
+pub enum EditorSaveError {
+    ReadOnly,
+    NoFilePath,
+    Conflict(Box<SaveConflict>),
+    Save(SaveError),
+}
+
+impl fmt::Display for EditorSaveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ReadOnly => write!(f, "buffer is read-only (non-UTF-8 file)"),
+            Self::NoFilePath => write!(f, "no file path associated with scratch buffer"),
+            Self::Conflict(conflict) => write!(
+                f,
+                "conflict: {} changed on disk (expected {}, actual {})",
+                conflict.path.display(),
+                conflict.expected,
+                conflict.actual
+            ),
+            Self::Save(err) => write!(f, "{err}"),
+        }
+    }
+}
+
+impl std::error::Error for EditorSaveError {}
+
+#[derive(Debug)]
+pub struct EditorState {
+    buffer: BufferState,
+    document: Document,
+    cursor: CursorState,
+    goal_x: Option<f32>,
+    scroll_y: f32,
+    source: DocumentSource,
+    status_message: String,
+    conflict: Option<Box<SaveConflict>>,
+}
+
+impl EditorState {
+    pub fn from_bytes(bytes: Vec<u8>) -> Self {
+        Self::from_loaded(TextBuffer::load(bytes), DocumentSource::Scratch)
+    }
+
+    pub fn from_text(text: impl Into<String>) -> Self {
+        Self::from_bytes(text.into().into_bytes())
+    }
+
+    pub fn open_file(path: &Path) -> Result<Self, ReadError> {
+        let read = disk_guard::read_guarded(path)?;
+        let source = DocumentSource::File {
+            path: path.to_path_buf(),
+            disk_hash: Some(read.disk_hash),
+        };
+        Ok(Self::from_loaded(TextBuffer::load(read.bytes), source))
+    }
+
+    fn from_loaded(loaded: Loaded, source: DocumentSource) -> Self {
+        match loaded {
+            Loaded::Editable(buffer) => {
+                let document = parse(&buffer.text());
+                let status_message = match &source {
+                    DocumentSource::Scratch => "Scratch buffer".to_owned(),
+                    DocumentSource::File { path, .. } => format!("Opened {}", path.display()),
+                };
+                Self {
+                    buffer: BufferState::Editable(buffer),
+                    document,
+                    cursor: CursorState::bar(0),
+                    goal_x: None,
+                    scroll_y: 0.0,
+                    source,
+                    status_message,
+                    conflict: None,
+                }
+            }
+            Loaded::ReadOnly(read_only) => {
+                let offset = read_only.error().file_offset;
+                Self {
+                    buffer: BufferState::ReadOnly(read_only),
+                    document: parse(""),
+                    cursor: CursorState::bar(0),
+                    goal_x: None,
+                    scroll_y: 0.0,
+                    source,
+                    status_message: format!("Read-only: invalid UTF-8 at file byte {offset}"),
+                    conflict: None,
+                }
+            }
+        }
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        matches!(self.buffer, BufferState::ReadOnly(_))
+    }
+
+    pub fn read_only_text(&self) -> Option<&ReadOnlyText> {
+        match &self.buffer {
+            BufferState::ReadOnly(ro) => Some(ro),
+            BufferState::Editable(_) => None,
+        }
+    }
+
+    pub fn content(&self) -> Option<&Content> {
+        match &self.buffer {
+            BufferState::Editable(buf) => Some(buf),
+            BufferState::ReadOnly(_) => None,
+        }
+    }
+
+    pub fn buffer(&self) -> Option<&TextBuffer> {
+        match &self.buffer {
+            BufferState::Editable(buf) => Some(buf),
+            BufferState::ReadOnly(_) => None,
+        }
+    }
+
+    pub fn document(&self) -> &Document {
+        &self.document
+    }
+
+    pub fn cursor(&self) -> CursorState {
+        self.cursor
+    }
+
+    pub fn selection(&self) -> Selection {
+        self.cursor.selection
+    }
+
+    pub fn caret_shape(&self) -> CaretShape {
+        self.cursor.shape
+    }
+
+    pub fn set_caret_shape(&mut self, shape: CaretShape) {
+        self.cursor.shape = shape;
+    }
+
+    pub fn toggle_caret_shape(&mut self) {
+        self.cursor.shape = match self.cursor.shape {
+            CaretShape::Bar => CaretShape::Block,
+            CaretShape::Block => CaretShape::Bar,
+        };
+    }
+
+    pub fn goal_x(&self) -> Option<f32> {
+        self.goal_x
+    }
+
+    pub fn scroll_y(&self) -> f32 {
+        self.scroll_y
+    }
+
+    pub fn set_scroll_y(&mut self, y: f32) {
+        self.scroll_y = if y.is_finite() && y > 0.0 { y } else { 0.0 };
+    }
+
+    pub fn scroll_by(&mut self, delta_y: f32, max_scroll_y: f32) {
+        if !delta_y.is_finite() {
+            return;
+        }
+        let max_y = if max_scroll_y.is_finite() && max_scroll_y > 0.0 {
+            max_scroll_y
+        } else {
+            0.0
+        };
+        self.scroll_y = (self.scroll_y + delta_y).clamp(0.0, max_y);
+    }
+
+    pub fn source(&self) -> &DocumentSource {
+        &self.source
+    }
+
+    pub fn file_path(&self) -> Option<&Path> {
+        match &self.source {
+            DocumentSource::Scratch => None,
+            DocumentSource::File { path, .. } => Some(path.as_path()),
+        }
+    }
+
+    pub fn disk_hash(&self) -> Option<DiskHash> {
+        match &self.source {
+            DocumentSource::Scratch => None,
+            DocumentSource::File { disk_hash, .. } => *disk_hash,
+        }
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        match &self.buffer {
+            BufferState::Editable(buf) => buf.is_dirty(),
+            BufferState::ReadOnly(_) => false,
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        match &self.buffer {
+            BufferState::Editable(buf) => buf.can_undo(),
+            BufferState::ReadOnly(_) => false,
+        }
+    }
+
+    pub fn can_redo(&self) -> bool {
+        match &self.buffer {
+            BufferState::Editable(buf) => buf.can_redo(),
+            BufferState::ReadOnly(_) => false,
+        }
+    }
+
+    pub fn status_message(&self) -> &str {
+        &self.status_message
+    }
+
+    pub fn conflict(&self) -> Option<&SaveConflict> {
+        self.conflict.as_deref()
+    }
+
+    pub fn selected_range(&self) -> Range<usize> {
+        let low = self.cursor.selection.anchor.min(self.cursor.selection.head);
+        let high = self.cursor.selection.anchor.max(self.cursor.selection.head);
+        low..high
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        let content = self.content()?;
+        let range = self.selected_range();
+        if range.is_empty() {
+            return None;
+        }
+        content.slice(range).ok()
+    }
+
+    pub fn text(&self) -> String {
+        self.content().map(Content::text).unwrap_or_default()
+    }
+
+    pub fn build_layout<S: TextShaper>(&self, shaper: &S, config: LayoutConfig) -> Option<Layout> {
+        let content = self.content()?;
+        let mut layout = Layout::build(content, &self.document, self.cursor, shaper, config);
+        layout.scroll_to_y(self.scroll_y);
+        Some(layout)
+    }
+
+    pub fn hit_test_point(&self, layout: &Layout, x: f32, y: f32) -> usize {
+        let raw = layout.offset_at_point(x, y);
+        match self.content() {
+            Some(content) => snap_grapheme_back(content, raw),
+            None => 0,
+        }
+    }
+
+    pub fn set_caret(&mut self, offset: usize) {
+        let Some(content) = self.content() else {
+            return;
+        };
+        let snapped = snap_grapheme_back(content, offset);
+        self.cursor.selection = Selection::caret(snapped);
+        self.goal_x = None;
+    }
+
+    pub fn set_selection(&mut self, anchor: usize, head: usize) {
+        let Some(content) = self.content() else {
+            return;
+        };
+        self.cursor.selection = Selection {
+            anchor: snap_grapheme_back(content, anchor),
+            head: snap_grapheme_back(content, head),
+            kind: SelectionKind::Exclusive,
+        };
+        self.goal_x = None;
+    }
+
+    pub fn extend_selection_to(&mut self, offset: usize) {
+        let Some(content) = self.content() else {
+            return;
+        };
+        let snapped = snap_grapheme_back(content, offset);
+        self.cursor.selection = Selection {
+            anchor: snap_grapheme_back(content, self.cursor.selection.anchor),
+            head: snapped,
+            kind: SelectionKind::Exclusive,
+        };
+        self.goal_x = None;
+    }
+
+    pub fn select_all(&mut self) {
+        let Some(content) = self.content() else {
+            return;
+        };
+        self.cursor.selection = Selection {
+            anchor: 0,
+            head: content.len_bytes(),
+            kind: SelectionKind::Exclusive,
+        };
+        self.goal_x = None;
+    }
+
+    pub fn move_left(&mut self, extend: bool) {
+        let Some(content) = self.content() else {
+            return;
+        };
+        let range = self.selected_range();
+        if !extend && !range.is_empty() {
+            self.set_caret(range.start);
+            return;
+        }
+        let head = snap_grapheme_back(content, self.cursor.selection.head);
+        let prev = content
+            .prev_grapheme_boundary(head)
+            .ok()
+            .flatten()
+            .unwrap_or(0);
+        if extend {
+            self.extend_selection_to(prev);
+        } else {
+            self.set_caret(prev);
+        }
+    }
+
+    pub fn move_right(&mut self, extend: bool) {
+        let Some(content) = self.content() else {
+            return;
+        };
+        let range = self.selected_range();
+        if !extend && !range.is_empty() {
+            self.set_caret(range.end);
+            return;
+        }
+        let head = snap_grapheme_back(content, self.cursor.selection.head);
+        let next = content
+            .next_grapheme_boundary(head)
+            .ok()
+            .flatten()
+            .unwrap_or(content.len_bytes());
+        if extend {
+            self.extend_selection_to(next);
+        } else {
+            self.set_caret(next);
+        }
+    }
+
+    pub fn move_line_start(&mut self, extend: bool) {
+        let Some(content) = self.content() else {
+            return;
+        };
+        let head = snap_grapheme_back(content, self.cursor.selection.head);
+        let target = content
+            .line_column(head)
+            .ok()
+            .and_then(|(line, _)| content.line_range(line).ok())
+            .map_or(0, |r| r.start);
+        if extend {
+            self.extend_selection_to(target);
+        } else {
+            self.set_caret(target);
+        }
+    }
+
+    pub fn move_line_end(&mut self, extend: bool) {
+        let Some(content) = self.content() else {
+            return;
+        };
+        let head = snap_grapheme_back(content, self.cursor.selection.head);
+        let target = content
+            .line_column(head)
+            .ok()
+            .and_then(|(line, _)| content.line_content_range(line).ok())
+            .map_or(content.len_bytes(), |r| r.end);
+        if extend {
+            self.extend_selection_to(target);
+        } else {
+            self.set_caret(target);
+        }
+    }
+
+    pub fn move_up_in_layout(&mut self, layout: &Layout, extend: bool) {
+        let Some(content) = self.content() else {
+            return;
+        };
+        let head = snap_grapheme_back(content, self.cursor.selection.head);
+        let goal = self.goal_x.unwrap_or_else(|| layout.x_of(head));
+        let line = layout.visual_line_at(head);
+        let target = match layout.visual_line_above(line) {
+            Some(above) => snap_grapheme_back(content, layout.offset_at_x(above, goal)),
+            None => 0,
+        };
+        if extend {
+            self.cursor.selection = Selection {
+                anchor: snap_grapheme_back(content, self.cursor.selection.anchor),
+                head: target,
+                kind: SelectionKind::Exclusive,
+            };
+        } else {
+            self.cursor.selection = Selection::caret(target);
+        }
+        self.goal_x = Some(goal);
+    }
+
+    pub fn move_down_in_layout(&mut self, layout: &Layout, extend: bool) {
+        let Some(content) = self.content() else {
+            return;
+        };
+        let head = snap_grapheme_back(content, self.cursor.selection.head);
+        let goal = self.goal_x.unwrap_or_else(|| layout.x_of(head));
+        let line = layout.visual_line_at(head);
+        let target = match layout.visual_line_below(line) {
+            Some(below) => snap_grapheme_back(content, layout.offset_at_x(below, goal)),
+            None => content.len_bytes(),
+        };
+        if extend {
+            self.cursor.selection = Selection {
+                anchor: snap_grapheme_back(content, self.cursor.selection.anchor),
+                head: target,
+                kind: SelectionKind::Exclusive,
+            };
+        } else {
+            self.cursor.selection = Selection::caret(target);
+        }
+        self.goal_x = Some(goal);
+    }
+
+    pub fn insert_text(&mut self, text: &str) -> bool {
+        let range = self.selected_range();
+        self.replace_range(range, text)
+    }
+
+    pub fn replace_range(&mut self, range: Range<usize>, text: &str) -> bool {
+        let BufferState::Editable(buf) = &mut self.buffer else {
+            return false;
+        };
+        let start = snap_char_back(buf, range.start);
+        let end = snap_char_back(buf, range.end).max(start);
+        let Ok(applied) = buf.replace_ranges(&[Edit::new(start..end, text)]) else {
+            return false;
+        };
+        let new_caret = map_offset(&applied, end, Bias::After);
+        self.after_edit(&applied, new_caret);
+        true
+    }
+
+    pub fn insert_newline(&mut self) -> bool {
+        let range = self.selected_range();
+        let BufferState::Editable(buf) = &mut self.buffer else {
+            return false;
+        };
+        let applied = if range.is_empty() {
+            let at = snap_grapheme_back(buf, range.start);
+            match buf.insert_newline(at) {
+                Ok(applied) => applied,
+                Err(_) => return false,
+            }
+        } else {
+            let line_break = buf.line_ending().as_str().to_owned();
+            match buf.replace_ranges(&[Edit::new(range.clone(), line_break)]) {
+                Ok(applied) => applied,
+                Err(_) => return false,
+            }
+        };
+        let new_caret = map_offset(&applied, range.end, Bias::After);
+        self.after_edit(&applied, new_caret);
+        true
+    }
+
+    pub fn backspace(&mut self) -> bool {
+        let range = self.selected_range();
+        let delete_range = if !range.is_empty() {
+            range
+        } else {
+            let Some(content) = self.content() else {
+                return false;
+            };
+            let head = snap_grapheme_back(content, self.cursor.selection.head);
+            let Some(prev) = content.prev_grapheme_boundary(head).ok().flatten() else {
+                return false;
+            };
+            prev..head
+        };
+        self.replace_range(delete_range, "")
+    }
+
+    pub fn delete_forward(&mut self) -> bool {
+        let range = self.selected_range();
+        let delete_range = if !range.is_empty() {
+            range
+        } else {
+            let Some(content) = self.content() else {
+                return false;
+            };
+            let head = snap_grapheme_back(content, self.cursor.selection.head);
+            let Some(next) = content.next_grapheme_boundary(head).ok().flatten() else {
+                return false;
+            };
+            head..next
+        };
+        self.replace_range(delete_range, "")
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let BufferState::Editable(buf) = &mut self.buffer else {
+            return false;
+        };
+        let Some(applied) = buf.undo() else {
+            return false;
+        };
+        let caret = earliest_changed_start(&applied, self.cursor.selection.head);
+        self.after_edit(&applied, caret);
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let BufferState::Editable(buf) = &mut self.buffer else {
+            return false;
+        };
+        let Some(applied) = buf.redo() else {
+            return false;
+        };
+        let caret = earliest_changed_start(&applied, self.cursor.selection.head);
+        self.after_edit(&applied, caret);
+        true
+    }
+
+    pub fn save(&mut self) -> Result<SaveOutcome, EditorSaveError> {
+        let bytes = match &self.buffer {
+            BufferState::Editable(buf) => buf.to_bytes(),
+            BufferState::ReadOnly(_) => {
+                self.status_message = "Cannot save read-only file".to_owned();
+                return Err(EditorSaveError::ReadOnly);
+            }
+        };
+
+        let (path, expected_hash) = match &self.source {
+            DocumentSource::Scratch => {
+                self.status_message = "Scratch buffer has no file path".to_owned();
+                return Err(EditorSaveError::NoFilePath);
+            }
+            DocumentSource::File { path, disk_hash } => (path.clone(), *disk_hash),
+        };
+
+        let result = match expected_hash {
+            Some(expected) => disk_guard::save_guarded(&path, expected, &bytes),
+            None => disk_guard::save_new(&path, &bytes),
+        };
+
+        match result {
+            Ok(outcome) => {
+                if let BufferState::Editable(buf) = &mut self.buffer {
+                    buf.mark_saved();
+                }
+                self.source = DocumentSource::File {
+                    path: path.clone(),
+                    disk_hash: Some(outcome.disk_hash),
+                };
+                self.conflict = None;
+                self.status_message = format!("Saved {}", path.display());
+                Ok(outcome)
+            }
+            Err(SaveError::Conflict(conflict)) => {
+                self.status_message = format!(
+                    "Save blocked: {} modified on disk (Cmd-R to reload)",
+                    conflict.path.display()
+                );
+                self.conflict = Some(conflict.clone());
+                Err(EditorSaveError::Conflict(conflict))
+            }
+            Err(err) => {
+                self.status_message = format!("Save failed: {err}");
+                Err(EditorSaveError::Save(err))
+            }
+        }
+    }
+
+    pub fn save_as(&mut self, path: PathBuf) -> Result<SaveOutcome, EditorSaveError> {
+        let bytes = match &self.buffer {
+            BufferState::Editable(buf) => buf.to_bytes(),
+            BufferState::ReadOnly(_) => {
+                self.status_message = "Cannot save read-only file".to_owned();
+                return Err(EditorSaveError::ReadOnly);
+            }
+        };
+        match disk_guard::save_new(&path, &bytes) {
+            Ok(outcome) => {
+                if let BufferState::Editable(buf) = &mut self.buffer {
+                    buf.mark_saved();
+                }
+                self.source = DocumentSource::File {
+                    path: path.clone(),
+                    disk_hash: Some(outcome.disk_hash),
+                };
+                self.conflict = None;
+                self.status_message = format!("Saved {}", path.display());
+                Ok(outcome)
+            }
+            Err(err) => {
+                self.status_message = format!("Save failed: {err}");
+                Err(EditorSaveError::Save(err))
+            }
+        }
+    }
+
+    pub fn reload_from_disk(&mut self) -> Result<bool, ReadError> {
+        let Some(path) = self.file_path().map(Path::to_path_buf) else {
+            return Ok(false);
+        };
+        let read = match disk_guard::read_guarded(&path) {
+            Ok(read) => read,
+            Err(err) => {
+                self.status_message = format!("Reload failed: {err}");
+                return Err(err);
+            }
+        };
+        match &mut self.buffer {
+            BufferState::Editable(buf) => match buf.reload(&read.bytes) {
+                Ok(applied) => {
+                    buf.mark_saved();
+                    self.source = DocumentSource::File {
+                        path: path.clone(),
+                        disk_hash: Some(read.disk_hash),
+                    };
+                    self.conflict = None;
+                    let mapped = map_offset(&applied, self.cursor.selection.head, Bias::Before);
+                    self.after_edit(&applied, mapped);
+                    self.status_message = format!("Reloaded {}", path.display());
+                    Ok(true)
+                }
+                Err(_) => {
+                    let source = DocumentSource::File {
+                        path,
+                        disk_hash: Some(read.disk_hash),
+                    };
+                    *self = Self::from_loaded(TextBuffer::load(read.bytes), source);
+                    Ok(true)
+                }
+            },
+            BufferState::ReadOnly(_) => {
+                let source = DocumentSource::File {
+                    path,
+                    disk_hash: Some(read.disk_hash),
+                };
+                *self = Self::from_loaded(TextBuffer::load(read.bytes), source);
+                Ok(true)
+            }
+        }
+    }
+
+    fn after_edit(&mut self, applied: &[AppliedEdit], caret: usize) {
+        let BufferState::Editable(buf) = &self.buffer else {
+            return;
+        };
+        let text = buf.text();
+        self.document = if applied.len() == 1 {
+            let edit = &applied[0];
+            reparse(
+                &self.document,
+                &text,
+                ParseEdit {
+                    start: edit.replaced.start,
+                    old_end: edit.replaced.end,
+                    new_end: edit.inserted.end,
+                },
+            )
+            .map_or_else(|_| parse(&text), |reparsed| reparsed.document)
+        } else {
+            parse(&text)
+        };
+        let snapped = snap_grapheme_back(buf, caret);
+        self.cursor.selection = Selection::caret(snapped);
+        self.goal_x = None;
+    }
+}
+
+fn earliest_changed_start(applied: &[AppliedEdit], fallback: usize) -> usize {
+    if applied.is_empty() {
+        return fallback;
+    }
+    applied
+        .iter()
+        .enumerate()
+        .map(|(idx, edit)| map_offset(&applied[idx + 1..], edit.inserted.start, Bias::Before))
+        .min()
+        .unwrap_or(fallback)
+}
+
+fn snap_char_back(content: &Content, offset: usize) -> usize {
+    let mut off = offset.min(content.len_bytes());
+    while off > 0 && !content.is_char_boundary(off) {
+        off -= 1;
+    }
+    off
+}
+
+pub fn snap_grapheme_back(content: &Content, offset: usize) -> usize {
+    let off = snap_char_back(content, offset);
+    if content.is_grapheme_boundary(off) {
+        off
+    } else {
+        content
+            .prev_grapheme_boundary(off)
+            .ok()
+            .flatten()
+            .unwrap_or(0)
+    }
+}
