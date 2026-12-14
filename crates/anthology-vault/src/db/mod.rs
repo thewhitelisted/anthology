@@ -684,7 +684,8 @@ fn configure_connection(conn: &Connection) -> Result<(), rusqlite::Error> {
         "PRAGMA busy_timeout = 5000;
          PRAGMA journal_mode = WAL;
          PRAGMA foreign_keys = ON;
-         PRAGMA synchronous = NORMAL;",
+         PRAGMA synchronous = NORMAL;
+         PRAGMA wal_autocheckpoint = 100;",
     )
 }
 

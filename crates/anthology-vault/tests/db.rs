@@ -48,7 +48,7 @@ fn minimal_file(path: &str, body: &str) -> FileRecord {
 }
 
 #[test]
-fn open_file_configures_wal_foreign_keys_synchronous_busy_timeout() {
+fn open_file_configures_wal_checkpoints_foreign_keys_synchronous_busy_timeout() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("nested").join("index.sqlite");
 
@@ -77,6 +77,11 @@ fn open_file_configures_wal_foreign_keys_synchronous_busy_timeout() {
         .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
         .expect("busy_timeout");
     assert_eq!(busy, 5000);
+
+    let checkpoint: i64 = conn
+        .query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))
+        .expect("wal_autocheckpoint");
+    assert_eq!(checkpoint, 100);
 }
 
 #[test]
