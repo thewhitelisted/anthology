@@ -13,6 +13,7 @@ pub enum RunStyle {
     CollapsedSummary,
     ListMarker,
     PillToken,
+    InvalidToken,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

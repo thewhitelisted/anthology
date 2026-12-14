@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use anthology_layout::{
     BoxKind, BoxSize, CaretShape, CursorState, InlineBoxKind, Layout, LayoutConfig, LineMetrics,
-    MonospaceShaper, RunKind, RunStyle, TextShaper, compute_reveal,
+    MonospaceShaper, RunKind, RunStyle, TextShaper, TokenClass, compute_reveal,
 };
 use anthology_parse::parse;
 use anthology_text::{Loaded, Selection, SelectionKind, TextBuffer, VisualKind};
@@ -16,6 +16,10 @@ fn buffer(text: &str) -> TextBuffer {
 
 fn single(start: usize, end: usize) -> Vec<Range<usize>> {
     vec![Range { start, end }]
+}
+
+fn all_pills(_: &str) -> TokenClass {
+    TokenClass::Pill
 }
 
 #[test]
@@ -165,6 +169,7 @@ fn heading_prefix_hides_when_inactive_and_reveals_when_active() {
         CursorState::bar(body_offset),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     assert!(inactive.revealed().is_empty());
     let h_line = &inactive.lines()[0];
@@ -183,6 +188,7 @@ fn heading_prefix_hides_when_inactive_and_reveals_when_active() {
         CursorState::bar(5),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     assert_eq!(active.revealed(), single(0, 3));
     let h_line = &active.lines()[0];
@@ -206,6 +212,7 @@ fn display_math_and_frontmatter_collapse_when_inactive_and_expand_when_entered()
         CursorState::bar(after),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     assert!(collapsed.revealed().is_empty());
 
@@ -231,6 +238,7 @@ fn display_math_and_frontmatter_collapse_when_inactive_and_expand_when_entered()
         CursorState::bar(inside_dm),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     assert!(expanded_dm.lines()[0].is_collapsed);
     assert!(!expanded_dm.visual_line_layout_at(inside_dm).is_collapsed);
@@ -246,6 +254,7 @@ fn display_math_and_frontmatter_collapse_when_inactive_and_expand_when_entered()
         CursorState::bar(inside_fm),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     assert!(!expanded_fm.lines()[0].is_collapsed);
     assert_eq!(expanded_fm.lines()[0].range.start, 0);
@@ -266,6 +275,7 @@ fn fenced_code_reveals_opening_and_closing_fences_when_cursor_inside() {
         CursorState::bar(after),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     assert!(inactive.revealed().is_empty());
     assert_eq!(inactive.lines()[0].runs[0].kind, RunKind::Hidden);
@@ -278,6 +288,7 @@ fn fenced_code_reveals_opening_and_closing_fences_when_cursor_inside() {
         CursorState::bar(body),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     let close_start = text.rfind("```").expect("closing fence");
     assert_eq!(active.revealed(), vec![0..7, close_start..close_start + 3]);
@@ -305,6 +316,7 @@ fn task_line_renders_checkbox_and_pills_when_inactive_and_reveals_scoped_spans()
         CursorState::bar(next),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     assert!(inactive.revealed().is_empty());
     let task_line = &inactive.lines()[0];
@@ -328,6 +340,7 @@ fn task_line_renders_checkbox_and_pills_when_inactive_and_reveals_scoped_spans()
         CursorState::bar(title_off),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     assert!(
         in_title.revealed().is_empty(),
@@ -354,6 +367,7 @@ fn task_line_renders_checkbox_and_pills_when_inactive_and_reveals_scoped_spans()
         CursorState::bar(3),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     assert_eq!(in_checkbox.revealed(), single(0, 5));
     assert!(
@@ -379,6 +393,7 @@ fn task_line_renders_checkbox_and_pills_when_inactive_and_reveals_scoped_spans()
         CursorState::bar(due_start + 5),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     assert_eq!(in_due.revealed(), single(due_start, due_end));
     assert!(
@@ -426,6 +441,7 @@ fn blockquote_heading_hides_full_prefix_when_inactive() {
         CursorState::bar(after),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     let line0 = &inactive.lines()[0];
     assert_eq!(line0.runs.len(), 2);
@@ -441,6 +457,7 @@ fn blockquote_heading_hides_full_prefix_when_inactive() {
         CursorState::bar(5),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     assert_eq!(active.revealed(), single(0, 4));
     assert_eq!(
@@ -464,6 +481,7 @@ fn blockquote_fenced_code_hides_full_opening_and_closing_fences() {
         CursorState::bar(after),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     assert_eq!(inactive.lines()[0].runs.len(), 1);
     assert_eq!(inactive.lines()[0].runs[0].kind, RunKind::Hidden);
@@ -486,6 +504,7 @@ fn nested_blockquote_hides_and_reveals_all_quote_prefixes() {
         CursorState::bar(after),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     assert_eq!(inactive.lines()[0].runs[0].kind, RunKind::Hidden);
     assert_eq!(inactive.lines()[0].runs[0].range, 0..4);
@@ -497,6 +516,7 @@ fn nested_blockquote_hides_and_reveals_all_quote_prefixes() {
         CursorState::bar(5),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     assert_eq!(active.revealed(), single(0, 4));
     assert_eq!(
@@ -520,6 +540,7 @@ fn nested_inline_code_inside_link_label_preserves_both_styles() {
         CursorState::bar(after),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     let runs: Vec<(Range<usize>, RunKind)> = inactive.lines()[0]
         .runs
@@ -552,6 +573,7 @@ fn nested_non_task_bullet_inside_task_item_is_not_treated_as_task() {
         CursorState::bar(after),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     assert!(
         inactive.lines()[0]
@@ -579,6 +601,7 @@ fn nested_non_task_bullet_inside_task_item_is_not_treated_as_task() {
         CursorState::bar(child_offset),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     let child_marker_start = text.find("- child").expect("child marker");
     assert_eq!(
@@ -631,6 +654,7 @@ fn click_inside_inline_and_display_math_maps_proportionally_into_tex() {
         CursorState::bar(tail),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
 
     let inline_line = &layout.lines()[0];
@@ -694,6 +718,7 @@ fn click_inside_inline_and_display_math_maps_proportionally_into_tex() {
         CursorState::bar(bot_mid),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     assert!(!expanded.visual_line_layout_at(bot_mid).is_collapsed);
 }
@@ -712,6 +737,7 @@ fn blockquote_checkbox_and_list_text_keep_stable_x_when_toggling_active() {
         CursorState::bar(after),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
 
     let quote_text = text.find("Quoted").expect("quoted");
@@ -721,6 +747,7 @@ fn blockquote_checkbox_and_list_text_keep_stable_x_when_toggling_active() {
         CursorState::bar(quote_text),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     assert_eq!(inactive.x_of(quote_text), quote_active.x_of(quote_text));
     assert_eq!(inactive.lines()[0].block_style.blockquote_depth, 1);
@@ -734,6 +761,7 @@ fn blockquote_checkbox_and_list_text_keep_stable_x_when_toggling_active() {
         CursorState::bar(task_checkbox_inside),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     assert_eq!(inactive.x_of(task_text), task_active.x_of(task_text));
 
@@ -744,6 +772,7 @@ fn blockquote_checkbox_and_list_text_keep_stable_x_when_toggling_active() {
         CursorState::bar(bullet_text),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     assert_eq!(inactive.x_of(bullet_text), bullet_active.x_of(bullet_text));
 }
@@ -762,6 +791,7 @@ fn thematic_break_and_fenced_code_expose_block_style_metadata() {
         CursorState::bar(after),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     let hr_off = text.find("---").expect("hr");
     let hr_line = inactive.visual_line_layout_at(hr_off);
@@ -778,6 +808,7 @@ fn thematic_break_and_fenced_code_expose_block_style_metadata() {
         CursorState::bar(hr_off + 1),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     let active_hr_line = active_hr.visual_line_layout_at(hr_off);
     assert!(active_hr_line.block_style.is_thematic_break);
@@ -803,6 +834,7 @@ fn click_inside_task_pill_maps_proportionally_into_token_and_reveals_only_that_p
         CursorState::bar(after),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     let task_line = &layout.lines()[0];
     let due_run = task_line
@@ -842,6 +874,7 @@ fn click_inside_task_pill_maps_proportionally_into_token_and_reveals_only_that_p
         CursorState::bar(mid_off),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     assert_eq!(revealed.revealed(), vec![due_run.range.clone()]);
     assert!(
@@ -915,7 +948,14 @@ const SLOT_TOKENS: [(usize, &str); 8] = [
 fn slot_layout(cursor: CursorState) -> Layout {
     let buf = buffer(SLOT_TEXT);
     let doc = parse(SLOT_TEXT);
-    Layout::build(&buf, &doc, cursor, &SlotShaper, LayoutConfig::default())
+    Layout::build(
+        &buf,
+        &doc,
+        cursor,
+        &SlotShaper,
+        LayoutConfig::default(),
+        all_pills,
+    )
 }
 
 fn token_start(line: usize, token: &str) -> usize {
@@ -1156,7 +1196,14 @@ fn a_revealed_token_at_the_end_of_the_buffer_ends_its_caret_flush_with_the_glyph
     let buf = buffer(text);
     let doc = parse(text);
     let build = |cursor: CursorState| {
-        Layout::build(&buf, &doc, cursor, &SlotShaper, LayoutConfig::default())
+        Layout::build(
+            &buf,
+            &doc,
+            cursor,
+            &SlotShaper,
+            LayoutConfig::default(),
+            all_pills,
+        )
     };
     let inactive = build(CursorState::bar(0));
     let pill = inactive.lines()[1]
@@ -1191,6 +1238,7 @@ fn strike_text_layout(text: &str, cursor: usize, max_width: Option<f32>) -> Layo
             max_width,
             viewport_height: 600.0,
         },
+        all_pills,
     )
 }
 
@@ -1305,6 +1353,7 @@ fn done_and_cancelled_task_lines_are_marked_and_lay_out_exactly_like_open_ones()
             CursorState::bar(cursor),
             &shaper,
             LayoutConfig::default(),
+            all_pills,
         )
     };
     let geometry = |layout: &Layout| {
@@ -1359,6 +1408,7 @@ fn setext_underline_and_standalone_thematic_break_expose_distinct_styles() {
         CursorState::bar(after),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     let setext_under_off = text.find("----------------").expect("setext underline");
     let hr_off = text.rfind("----------------").expect("standalone hr");
@@ -1380,6 +1430,7 @@ fn setext_underline_and_standalone_thematic_break_expose_distinct_styles() {
         CursorState::bar(setext_under_off + 2),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     assert!(
         active_setext
@@ -1404,6 +1455,7 @@ fn hashtag_renders_as_pill_in_paragraphs_bullets_and_headings_and_reveals_on_ent
         CursorState::bar(after),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
 
     assert!(inactive.lines()[0].runs.iter().any(|r| {
@@ -1438,6 +1490,7 @@ fn hashtag_renders_as_pill_in_paragraphs_bullets_and_headings_and_reveals_on_ent
         CursorState::bar(rust_start + 2),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
     assert_eq!(active.revealed(), single(rust_start, rust_start + 5));
     assert!(!active.lines()[0].runs.iter().any(|r| {
@@ -1475,6 +1528,7 @@ Tail
         CursorState::bar(tail),
         &shaper,
         LayoutConfig::default(),
+        all_pills,
     );
 
     for probe in [
@@ -1498,6 +1552,7 @@ Tail
             CursorState::bar(off + 1),
             &shaper,
             LayoutConfig::default(),
+            all_pills,
         );
         let active_h = active.visual_line_layout_at(off).height;
         assert!(
@@ -1519,6 +1574,7 @@ fn an_email_autolink_lays_out_like_a_uri_autolink() {
             cursor,
             &shaper,
             LayoutConfig::default(),
+            all_pills,
         );
         let runs: Vec<(RunKind, Range<usize>)> = layout.lines()[0]
             .runs
@@ -1548,6 +1604,7 @@ fn emphasis_delimiters_reveal_only_for_the_span_holding_the_caret() {
             cursor,
             &shaper,
             LayoutConfig::default(),
+            all_pills,
         );
         let mut kinds = vec![None; text.len()];
         for run in &layout.lines()[0].runs {

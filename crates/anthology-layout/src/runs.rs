@@ -46,6 +46,15 @@ impl BoxKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenClass {
+    Pill,
+    Invalid,
+    Plain,
+}
+
+pub type TokenClassifier = fn(&str) -> TokenClass;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RunKind {
     Text(RunStyle),
@@ -94,7 +103,12 @@ pub(crate) struct DocumentDecorations {
 }
 
 impl DocumentDecorations {
-    pub(crate) fn build(text: &Content, document: &Document, reveal: &RevealState) -> Self {
+    pub(crate) fn build(
+        text: &Content,
+        document: &Document,
+        reveal: &RevealState,
+        classify: TokenClassifier,
+    ) -> Self {
         let mut collapsed = BTreeMap::new();
         let mut line_styles = BTreeMap::new();
         let mut line_block_styles: BTreeMap<usize, LineBlockStyle> = BTreeMap::new();
@@ -185,6 +199,7 @@ impl DocumentDecorations {
                         inline,
                         in_task_item,
                         reveal,
+                        classify,
                         &mut line_decorations,
                     );
                 }
@@ -545,6 +560,7 @@ fn collect_inline_decorations(
     inline: &Inline,
     in_task_item: bool,
     reveal: &RevealState,
+    classify: TokenClassifier,
     out: &mut BTreeMap<usize, Vec<LogicalRun>>,
 ) {
     let span = inline.span();
@@ -730,7 +746,27 @@ fn collect_inline_decorations(
                 out,
             );
         }
-        Inline::TaskToken { .. } | Inline::Priority { .. } => {
+        Inline::TaskToken { .. } => {
+            if !in_task_item {
+                return;
+            }
+            let raw = text.slice(span.start..span.end).unwrap_or_default();
+            match classify(&raw) {
+                TokenClass::Pill => {
+                    push_pill_slot(text, first_line, last_line, span, revealed, out);
+                }
+                TokenClass::Invalid => push_span_across_lines(
+                    text,
+                    first_line,
+                    last_line,
+                    span.start..span.end,
+                    &RunKind::Text(RunStyle::InvalidToken),
+                    out,
+                ),
+                TokenClass::Plain => {}
+            }
+        }
+        Inline::Priority { .. } => {
             if !in_task_item {
                 return;
             }

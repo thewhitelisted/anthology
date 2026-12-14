@@ -62,7 +62,36 @@ pub struct EditorTheme {
     pub max_measure: f32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextUnderline {
+    pub color: Hsla,
+    pub wavy: bool,
+}
+
 impl EditorTheme {
+    pub fn text_color(&self, style: RunStyle, tone: TaskTone) -> Hsla {
+        match style {
+            RunStyle::InvalidToken => self.danger,
+            _ => self
+                .struck_text_color(tone)
+                .unwrap_or_else(|| self.color_for_style(style)),
+        }
+    }
+
+    pub fn text_underline(&self, style: RunStyle, tone: TaskTone) -> Option<TextUnderline> {
+        match style {
+            RunStyle::LinkLabel => Some(TextUnderline {
+                color: self.text_color(style, tone),
+                wavy: false,
+            }),
+            RunStyle::InvalidToken => Some(TextUnderline {
+                color: self.danger,
+                wavy: true,
+            }),
+            _ => None,
+        }
+    }
+
     pub fn struck_text_color(&self, tone: TaskTone) -> Option<Hsla> {
         match tone {
             TaskTone::Active => None,
@@ -87,6 +116,7 @@ impl EditorTheme {
             PillState::Today => (none, self.accent_line, self.accent),
             PillState::High => (none, self.warning_line, self.warning),
             PillState::Tag => (self.tag_bg, self.tag_bg, self.pill_text),
+            PillState::Done => (none, none, self.text_muted),
         };
         PillLook {
             fill,
@@ -158,7 +188,7 @@ impl EditorTheme {
             RunStyle::Body | RunStyle::LinkLabel | RunStyle::BlockQuote => {
                 font(self.body_font_family)
             }
-            RunStyle::CollapsedSummary | RunStyle::PillToken => Font {
+            RunStyle::CollapsedSummary | RunStyle::PillToken | RunStyle::InvalidToken => Font {
                 weight: FontWeight::MEDIUM,
                 ..font(self.ui_font_family)
             },
@@ -174,7 +204,7 @@ impl EditorTheme {
             RunStyle::Code => self.body_font_size * 0.84,
             RunStyle::SyntaxRevealed | RunStyle::ListMarker => self.body_font_size * 0.82,
             RunStyle::MathSource | RunStyle::Frontmatter | RunStyle::CollapsedSummary => 13.0,
-            RunStyle::PillToken => PILL_FONT_SIZE,
+            RunStyle::PillToken | RunStyle::InvalidToken => PILL_FONT_SIZE,
             RunStyle::Body | RunStyle::LinkLabel | RunStyle::BlockQuote => self.body_font_size,
         };
         px(size)
@@ -202,6 +232,7 @@ impl EditorTheme {
             RunStyle::SyntaxRevealed | RunStyle::Frontmatter | RunStyle::PillToken => self.syntax,
             RunStyle::LinkLabel => self.link,
             RunStyle::MathSource => self.accent,
+            RunStyle::InvalidToken => self.danger,
             RunStyle::BlockQuote | RunStyle::CollapsedSummary | RunStyle::ListMarker => {
                 self.text_muted
             }

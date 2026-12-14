@@ -1,4 +1,5 @@
 use anthology_app::VimLayoutAdapter;
+use anthology_app::pill::token_class;
 use anthology_layout::{CaretShape, CursorState, Layout, LayoutConfig, MonospaceShaper};
 use anthology_parse::parse;
 use anthology_text::{Loaded, Selection, SelectionKind, TextBuffer, VisualKind};
@@ -28,7 +29,7 @@ fn assert_layout_valid(text: &str, cursor: CursorState, config: LayoutConfig, sc
     let buf = load_buffer(text);
     let doc = parse(&buf.text());
     let shaper = MonospaceShaper::default();
-    let mut layout = Layout::build(&buf, &doc, cursor, &shaper, config);
+    let mut layout = Layout::build(&buf, &doc, cursor, &shaper, config, token_class);
     layout.scroll_to_y(scroll_y);
     let adapter = VimLayoutAdapter::new(&layout);
     let result = check_layout(&adapter, &buf, &doc);
@@ -195,6 +196,7 @@ fn adapter_exposes_visual_line_navigation_and_revealed_ranges() {
             max_width: Some(120.0),
             viewport_height: 40.0,
         },
+        token_class,
     );
 
     let adapter = VimLayoutAdapter::new(&layout);
