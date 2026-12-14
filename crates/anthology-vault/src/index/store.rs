@@ -114,11 +114,23 @@ fn put_folder(tx: &Transaction, key: i64, p: &Path, ino: u64) -> Result<(), DbEr
     Ok(())
 }
 
+pub const PART_BYTES: usize = 1 << 20;
+
+fn forget(tx: &Transaction, ino: u64) -> Result<(), DbError> {
+    tx.prepare_cached("DELETE FROM index_memory_parts WHERE ino = ?1")?
+        .execute(params![ino_code(ino)])?;
+    tx.prepare_cached("DELETE FROM index_memory WHERE ino = ?1")?
+        .execute(params![ino_code(ino)])?;
+    Ok(())
+}
+
 fn put_known(tx: &Transaction, ino: u64, k: &Known) -> Result<(), DbError> {
     let stat = k.stat.as_ref();
+    let parts: Vec<&[u8]> = k.content.chunks(PART_BYTES).collect();
+    forget(tx, ino)?;
     tx.prepare_cached(
-        "INSERT OR REPLACE INTO index_memory
-         (ino, stat_ino, stat_kind, stat_size, stat_mtime, stat_ctime, stat_online, content, since,
+        "INSERT INTO index_memory
+         (ino, stat_ino, stat_kind, stat_size, stat_mtime, stat_ctime, stat_online, parts, since,
           borrowed)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     )?
@@ -130,10 +142,16 @@ fn put_known(tx: &Transaction, ino: u64, k: &Known) -> Result<(), DbError> {
         stat.map(|m| time_bytes(m.mtime_ns).to_vec()),
         stat.map(|m| time_bytes(m.ctime_ns).to_vec()),
         stat.map(|m| i64::from(m.online_only)),
-        &k.content[..],
+        i64::try_from(parts.len()).expect("fewer than 2^63 parts"),
         time_bytes(k.since).as_slice(),
         i64::from(k.borrowed),
     ])?;
+    let mut insert =
+        tx.prepare_cached("INSERT INTO index_memory_parts (ino, n, part) VALUES (?1, ?2, ?3)")?;
+    for (n, part) in parts.iter().enumerate() {
+        let n = i64::try_from(n).expect("fewer than 2^63 parts");
+        insert.execute(params![ino_code(ino), n, part])?;
+    }
     Ok(())
 }
 
@@ -279,10 +297,7 @@ pub fn save(db: &mut VaultDb, index: &mut Index, writes: &[Write]) -> Result<(),
     for &ino in &journal.inos {
         match index.known(ino) {
             Some(k) => put_known(&tx, ino, k)?,
-            None => {
-                tx.prepare_cached("DELETE FROM index_memory WHERE ino = ?1")?
-                    .execute(params![ino_code(ino)])?;
-            }
+            None => forget(&tx, ino)?,
         }
     }
     if journal.unreadable {
@@ -312,6 +327,7 @@ pub fn save_all(db: &mut VaultDb, index: &mut Index) -> Result<(), DbError> {
         "index_rows",
         "index_files",
         "index_folders",
+        "index_memory_parts",
         "index_memory",
     ] {
         tx.execute(&format!("DELETE FROM {table}"), [])?;
@@ -428,11 +444,23 @@ pub fn load<E: Env>(db: &VaultDb, env: &E) -> Result<Index, DbError> {
             )?);
         }
     }
+    let mut parts: HashMap<i64, Vec<(i64, Vec<u8>)>> = HashMap::new();
+    {
+        let mut stmt =
+            conn.prepare("SELECT ino, n, part FROM index_memory_parts ORDER BY ino, n")?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            parts
+                .entry(r.get(0)?)
+                .or_default()
+                .push((r.get(1)?, r.get(2)?));
+        }
+    }
     let mut memory: Vec<(u64, Known)> = Vec::new();
     {
         let mut stmt = conn.prepare(
             "SELECT ino, stat_ino, stat_kind, stat_size, stat_mtime, stat_ctime, stat_online,
-                    content, since, borrowed
+                    parts, since, borrowed
              FROM index_memory",
         )?;
         let mut rows = stmt.query([])?;
@@ -452,7 +480,20 @@ pub fn load<E: Env>(db: &VaultDb, env: &E) -> Result<Index, DbError> {
                 _ => return Err(bad("index_memory.stat", "a stat is half there")),
             };
             let ino: i64 = r.get(0)?;
-            let content: Vec<u8> = r.get(7)?;
+            let count: i64 = r.get(7)?;
+            let stored = parts.remove(&ino).unwrap_or_default();
+            if usize::try_from(count).ok() != Some(stored.len())
+                || stored
+                    .iter()
+                    .enumerate()
+                    .any(|(at, (n, _))| usize::try_from(*n).ok() != Some(at))
+            {
+                return Err(bad("index_memory_parts.n", "a part is missing"));
+            }
+            let mut content = Vec::new();
+            for (_, part) in stored {
+                content.extend_from_slice(&part);
+            }
             let since: Vec<u8> = r.get(8)?;
             let borrowed: i64 = r.get(9)?;
             memory.push((
@@ -465,6 +506,9 @@ pub fn load<E: Env>(db: &VaultDb, env: &E) -> Result<Index, DbError> {
                 },
             ));
         }
+    }
+    if !parts.is_empty() {
+        return Err(bad("index_memory_parts.ino", "a part has no memory"));
     }
     let mut links: HashMap<Vec<u8>, StoredLinks> = HashMap::new();
     {

@@ -305,6 +305,10 @@ fn damaged_index_tables_are_reported_as_damage() {
         "UPDATE index_memory SET stat_kind = NULL",
         "UPDATE index_links SET link = x'00'",
         "UPDATE index_unreadable SET pos = 5",
+        "DELETE FROM index_memory_parts WHERE ino = 1",
+        "UPDATE index_memory SET parts = 2 WHERE ino = 1",
+        "UPDATE index_memory_parts SET n = 3 WHERE ino = 1",
+        "PRAGMA foreign_keys = OFF; INSERT INTO index_memory_parts VALUES (999, 0, x'00')",
     ] {
         let e = damaged(sql);
         assert!(

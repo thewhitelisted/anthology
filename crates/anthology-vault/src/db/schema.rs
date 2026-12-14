@@ -12,6 +12,7 @@ pub(crate) const REQUIRED_TABLES: &[&str] = &[
     "index_folders",
     "index_unreadable",
     "index_memory",
+    "index_memory_parts",
     "index_rows",
     "index_links",
 ];
@@ -138,7 +139,7 @@ CREATE TABLE index_memory (
     stat_mtime BLOB CHECK (stat_mtime IS NULL OR length(stat_mtime) = 16),
     stat_ctime BLOB CHECK (stat_ctime IS NULL OR length(stat_ctime) = 16),
     stat_online INTEGER CHECK (stat_online IS NULL OR stat_online IN (0, 1)),
-    content BLOB NOT NULL,
+    parts INTEGER NOT NULL CHECK (parts >= 0),
     since BLOB NOT NULL CHECK (length(since) = 16),
     borrowed INTEGER NOT NULL CHECK (borrowed IN (0, 1)),
     CHECK (
@@ -147,6 +148,13 @@ CREATE TABLE index_memory (
         OR (stat_ino IS NOT NULL AND stat_kind IS NOT NULL AND stat_size IS NOT NULL
             AND stat_mtime IS NOT NULL AND stat_ctime IS NOT NULL AND stat_online IS NOT NULL)
     )
+);
+
+CREATE TABLE index_memory_parts (
+    ino INTEGER NOT NULL REFERENCES index_memory(ino) ON DELETE CASCADE,
+    n INTEGER NOT NULL CHECK (n >= 0),
+    part BLOB NOT NULL,
+    PRIMARY KEY (ino, n)
 );
 
 CREATE TABLE index_rows (
