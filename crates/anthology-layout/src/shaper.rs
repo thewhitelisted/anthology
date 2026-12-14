@@ -36,11 +36,20 @@ impl LineMetrics {
 pub struct BoxSize {
     pub width: f32,
     pub height: f32,
+    pub ink_inset: f32,
 }
 
 impl BoxSize {
     pub const fn new(width: f32, height: f32) -> Self {
-        Self { width, height }
+        Self {
+            width,
+            height,
+            ink_inset: 0.0,
+        }
+    }
+
+    pub const fn with_ink_inset(self, ink_inset: f32) -> Self {
+        Self { ink_inset, ..self }
     }
 }
 

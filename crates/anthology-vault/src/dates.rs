@@ -9,7 +9,7 @@ pub enum DateError {
     InvalidDate { year: i16, month: i8, day: i8 },
 }
 
-const MONTHS: [&str; 12] = [
+pub const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 

@@ -4,8 +4,10 @@ use std::sync::Arc;
 use anthology_layout::{BoxKind, BoxSize, InlineBoxKind, LineMetrics, RunStyle, TextShaper};
 use anthology_parse::TaskState;
 use gpui::{Hsla, Pixels, ShapedLine, SharedString, TextRun, UnderlineStyle, WindowTextSystem, px};
+use jiff::civil::Date;
 
-use crate::theme::{EditorTheme, TaskTone};
+use crate::pill::{PILL_ICON_GAP, PILL_ICON_SIZE, PillLabel, pill_label, pill_state};
+use crate::theme::{EditorTheme, PillLook, TaskTone};
 
 const TAB_SPACES: &str = "    ";
 const BOX_PADDING_X: f32 = 12.0;
@@ -17,11 +19,22 @@ const COMPACT_BOX_HEIGHT: f32 = 21.5;
 pub struct GpuiTextShaper {
     text_system: Arc<WindowTextSystem>,
     theme: EditorTheme,
+    today: Date,
+}
+
+pub struct ShapedPill {
+    pub label: PillLabel,
+    pub look: PillLook,
+    pub text: ShapedLine,
 }
 
 impl GpuiTextShaper {
-    pub fn new(text_system: Arc<WindowTextSystem>, theme: EditorTheme) -> Self {
-        Self { text_system, theme }
+    pub fn new(text_system: Arc<WindowTextSystem>, theme: EditorTheme, today: Date) -> Self {
+        Self {
+            text_system,
+            theme,
+            today,
+        }
     }
 
     pub fn theme(&self) -> &EditorTheme {
@@ -67,20 +80,21 @@ impl GpuiTextShaper {
             .shape_line(SharedString::from(safe_text), font_size, &runs, None)
     }
 
-    pub fn shape_box_label(&self, kind: &BoxKind, tone: TaskTone) -> ShapedLine {
-        match kind {
-            BoxKind::TaskPill { text } => self.shape_pill_label(text, tone),
-            _ => {
-                let label = box_label_text(kind.as_shaper_kind());
-                let style = box_label_style(kind.as_shaper_kind());
-                self.shape_styled_text(&label, style)
-            }
-        }
+    pub fn shape_box_label(&self, kind: &BoxKind) -> ShapedLine {
+        let label = box_label_text(kind.as_shaper_kind());
+        let style = box_label_style(kind.as_shaper_kind());
+        self.shape_styled_text(&label, style)
     }
 
-    fn shape_pill_label(&self, text: &str, tone: TaskTone) -> ShapedLine {
+    pub fn shape_pill(&self, token: &str, tone: TaskTone) -> ShapedPill {
+        let label = pill_label(token, self.today);
+        let look = self.theme.pill_look(pill_state(token, self.today, tone));
+        let text = self.shape_pill_text(&label.text, look.text);
+        ShapedPill { label, look, text }
+    }
+
+    fn shape_pill_text(&self, text: &str, color: Hsla) -> ShapedLine {
         let safe_text = sanitize_single_line(text);
-        let color = self.theme.pill_label_color(&safe_text, tone);
         self.shape_pill_font_spans(safe_text.clone(), &[(0..safe_text.len(), color)])
     }
 
@@ -162,12 +176,9 @@ impl TextShaper for GpuiTextShaper {
                 let marker_w = self.measure_single_line("- [ ]", RunStyle::SyntaxRevealed);
                 BoxSize::new(marker_w.max(24.0), COMPACT_BOX_HEIGHT)
             }
-            InlineBoxKind::TaskPill { text } => {
-                let label_w = sanitize_non_negative(f32::from(
-                    self.shape_pill_label(text, TaskTone::Active).width,
-                ));
-                BoxSize::new(pill_footprint_width(label_w), COMPACT_BOX_HEIGHT)
-            }
+            InlineBoxKind::TaskPill { text } => pill_box_size(text, self.today, |label| {
+                f32::from(self.shape_pill_text(label, self.theme.pill_text).width)
+            }),
         }
     }
 
@@ -213,6 +224,29 @@ pub struct PillGeometry {
     pub box_x: f32,
     pub box_w: f32,
     pub label_x: f32,
+}
+
+pub fn pill_label_width(label: &PillLabel, text_w: f32) -> f32 {
+    let icon_w = if label.icon.is_some() {
+        PILL_ICON_SIZE + PILL_ICON_GAP
+    } else {
+        0.0
+    };
+    icon_w + sanitize_non_negative(text_w)
+}
+
+pub fn pill_box_width(token: &str, today: Date, measure_text: impl Fn(&str) -> f32) -> f32 {
+    let label = pill_label(token, today);
+    let text_w = measure_text(&label.text);
+    pill_footprint_width(pill_label_width(&label, text_w))
+}
+
+pub fn pill_box_size(token: &str, today: Date, measure_text: impl Fn(&str) -> f32) -> BoxSize {
+    BoxSize::new(
+        pill_box_width(token, today, measure_text),
+        COMPACT_BOX_HEIGHT,
+    )
+    .with_ink_inset(PILL_MARGIN_X)
 }
 
 pub fn pill_footprint_width(label_w: f32) -> f32 {

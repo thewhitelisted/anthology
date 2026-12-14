@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use std::time::{Duration, Instant};
 
+use anthology_app::pill::pill_state;
 use anthology_app::{
     CommandRegistry, CommandResult, CompletionFeedback, DocumentSource, EditorSaveError,
     EditorState, EditorTheme, MOUSE_DRAG_THRESHOLD_PX, MouseDragTracker, RepeatCompletion,
@@ -540,8 +541,59 @@ Body
 
 fn task_registry() -> CommandRegistry {
     let mut registry = CommandRegistry::new();
-    registry.set_today_override(Some("2026-12-13".to_owned()));
+    registry.set_today(jiff::civil::date(2026, 12, 13));
     registry
+}
+
+#[test]
+fn completing_a_repeat_uses_the_date_the_registry_was_given_as_today() {
+    let today = jiff::civil::date(2026, 12, 20);
+    let mut registry = CommandRegistry::new();
+    registry.set_today(today);
+
+    let mut every =
+        EditorState::from_text("- [ ] x @sched(2026-12-10) @due(2026-12-10) @every(1w)\n");
+    assert!(run_command(&registry, "task.toggle", &mut every).mutated);
+    assert_eq!(
+        every.text(),
+        "- [ ] x @sched(2026-12-24) @due(2026-12-24) @every(1w)\n"
+    );
+    for token in ["@sched(2026-12-24)", "@due(2026-12-24)"] {
+        assert_eq!(
+            pill_state(token, today, TaskTone::Active),
+            anthology_app::pill::PillState::Rest,
+            "{token} after completion on {today}"
+        );
+    }
+
+    let mut after = EditorState::from_text("- [ ] y @after(1w)\n");
+    assert!(run_command(&registry, "task.toggle", &mut after).mutated);
+    assert_eq!(after.text(), "- [ ] y @after(1w) @sched(2026-12-27)\n");
+
+    registry.set_today(jiff::civil::date(2026, 12, 25));
+    let mut later = EditorState::from_text("- [ ] y @after(1w)\n");
+    assert!(run_command(&registry, "task.toggle", &mut later).mutated);
+    assert_eq!(later.text(), "- [ ] y @after(1w) @sched(2027-01-01)\n");
+}
+
+#[test]
+fn completing_a_repeat_without_a_today_fails_loudly_and_edits_nothing() {
+    let registry = CommandRegistry::new();
+    let text = "- [ ] y @after(1w)\n- [ ] plain\n";
+    let mut editor = EditorState::from_text(text);
+    editor.set_selection(0, text.len());
+    let result = run_command(&registry, "task.toggle", &mut editor);
+    assert!(!result.mutated);
+    assert_eq!(editor.text(), text);
+    assert!(!editor.can_undo());
+    assert_eq!(
+        editor.status_message(),
+        "Cannot complete a repeat: today's date is unknown"
+    );
+
+    let mut plain = EditorState::from_text("- [ ] plain\n");
+    assert!(run_command(&registry, "task.toggle", &mut plain).mutated);
+    assert_eq!(plain.text(), "- [x] plain\n");
 }
 
 fn run_command(registry: &CommandRegistry, name: &str, editor: &mut EditorState) -> CommandResult {
@@ -1247,25 +1299,21 @@ fn done_and_cancelled_lines_are_struck_with_their_own_text_colours_and_plain_pil
         Some(theme.text_muted)
     );
 
-    assert_eq!(
-        theme.pill_label_color("!high", TaskTone::Active),
-        theme.warning
-    );
+    let today = jiff::civil::date(2026, 12, 13);
+    let look = |token: &str, tone| theme.pill_look(pill_state(token, today, tone));
+    assert_eq!(look("!high", TaskTone::Active).text, theme.warning);
     assert_ne!(theme.warning, theme.danger);
     assert_eq!(
-        theme.pill_label_color("!high", TaskTone::Active),
+        look("!high", TaskTone::Active).text,
         theme.pill_part_color(anthology_app::shaper::PillPart::HighPriority)
     );
     for tone in [TaskTone::Done, TaskTone::Cancelled] {
-        assert_eq!(theme.pill_label_color("!high", tone), theme.text_muted);
+        assert_eq!(look("!high", tone).text, theme.pill_text);
         assert_eq!(
-            theme.pill_label_color("@due(2026-12-01)", tone),
-            theme.pill_label_color("@due(2026-12-01)", TaskTone::Active)
+            look("@due(2026-12-01)", tone),
+            look("@due(2026-12-20)", TaskTone::Active)
         );
-        assert_eq!(
-            theme.pill_label_color("#home", tone),
-            theme.pill_label_color("#home", TaskTone::Active)
-        );
+        assert_eq!(look("#home", tone), look("#home", TaskTone::Active));
     }
 }
 

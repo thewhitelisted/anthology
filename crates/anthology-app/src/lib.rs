@@ -1,8 +1,10 @@
 pub mod caret_blink;
+pub mod clock;
 pub mod command_registry;
 pub mod editor_state;
 pub mod editor_view;
 pub mod layout_adapter;
+pub mod pill;
 pub mod shaper;
 pub mod task_feedback;
 pub mod theme;

@@ -1,5 +1,6 @@
 use anthology_layout::{LineBlockStyle, RunStyle};
 
+use crate::pill::PillState;
 use crate::shaper::{PILL_FONT_SIZE, PillPart};
 use gpui::{Font, FontWeight, Hsla, Pixels, font, px, rgb, rgba};
 
@@ -39,6 +40,7 @@ pub struct EditorTheme {
     pub syntax: Hsla,
     pub accent: Hsla,
     pub accent_soft: Hsla,
+    pub accent_line: Hsla,
     pub link: Hsla,
     pub selection: Hsla,
     pub caret: Hsla,
@@ -46,8 +48,12 @@ pub struct EditorTheme {
     pub code_bg: Hsla,
     pub danger: Hsla,
     pub danger_soft: Hsla,
+    pub danger_line: Hsla,
     pub warning: Hsla,
+    pub warning_line: Hsla,
     pub pill_border: Hsla,
+    pub pill_text: Hsla,
+    pub tag_bg: Hsla,
     pub body_font_family: &'static str,
     pub mono_font_family: &'static str,
     pub ui_font_family: &'static str,
@@ -65,16 +71,6 @@ impl EditorTheme {
         }
     }
 
-    pub fn pill_label_color(&self, text: &str, tone: TaskTone) -> Hsla {
-        if text.starts_with('#') {
-            self.text_secondary
-        } else if !tone.is_struck() && text.starts_with("!high") {
-            self.warning
-        } else {
-            self.text_muted
-        }
-    }
-
     pub fn pill_part_color(&self, part: PillPart) -> Hsla {
         match part {
             PillPart::Syntax => self.syntax,
@@ -83,13 +79,30 @@ impl EditorTheme {
         }
     }
 
-    pub fn pill_fill(&self, text: &str) -> (Hsla, Hsla) {
-        if text.starts_with('#') {
-            (self.chrome, self.border)
-        } else {
-            (self.surface, self.pill_border)
+    pub fn pill_look(&self, state: PillState) -> PillLook {
+        let none = Hsla::transparent_black();
+        let (fill, border, text) = match state {
+            PillState::Rest | PillState::Low => (none, self.pill_border, self.pill_text),
+            PillState::Overdue => (self.danger_soft, self.danger_line, self.danger),
+            PillState::Today => (none, self.accent_line, self.accent),
+            PillState::High => (none, self.warning_line, self.warning),
+            PillState::Tag => (self.tag_bg, self.tag_bg, self.pill_text),
+        };
+        PillLook {
+            fill,
+            border,
+            dashed: state == PillState::Low,
+            text,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PillLook {
+    pub fill: Hsla,
+    pub border: Hsla,
+    pub dashed: bool,
+    pub text: Hsla,
 }
 
 impl Default for EditorTheme {
@@ -106,6 +119,7 @@ impl Default for EditorTheme {
             syntax: rgb(0x6E6A63).into(),
             accent: rgb(0x2E59B5).into(),
             accent_soft: rgb(0xE7EDF9).into(),
+            accent_line: rgba(0x2E59B552).into(),
             link: rgb(0x2A56B0).into(),
             selection: rgb(0xD5E0F6).into(),
             caret: rgb(0x2E59B5).into(),
@@ -113,8 +127,12 @@ impl Default for EditorTheme {
             code_bg: rgb(0xF6F5F2).into(),
             danger: rgb(0xB3322A).into(),
             danger_soft: rgb(0xFBEAE7).into(),
-            warning: rgb(0xA8650F).into(),
+            danger_line: rgba(0xB3322A61).into(),
+            warning: rgb(0x8F560A).into(),
+            warning_line: rgba(0x8F560A61).into(),
             pill_border: rgb(0xDBD8D2).into(),
+            pill_text: rgb(0x5A5752).into(),
+            tag_bg: rgb(0xEFEEEA).into(),
             body_font_family: "Iowan Old Style",
             mono_font_family: "Menlo",
             ui_font_family: ".SystemUIFont",
