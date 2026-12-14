@@ -6,8 +6,8 @@ use anthology_parse::{BlockKind, BlockNode, Document, Inline, Span, TaskState};
 use anthology_text::Content;
 
 use crate::reveal::{
-    RevealState, blockquote_prefix_range, is_in_task_item, line_of_offset, snap_to_grapheme_back,
-    snap_to_grapheme_forward, span_line_bounds,
+    RevealState, blockquote_prefix_range, line_of_offset, on_task_line, snap_to_grapheme_back,
+    snap_to_grapheme_forward, span_line_bounds, task_line,
 };
 use crate::shaper::{InlineBoxKind, RunStyle};
 
@@ -191,13 +191,13 @@ impl DocumentDecorations {
                     &mut line_decorations,
                 );
 
-                let in_task_item = is_in_task_item(&block, idx);
+                let own_line = task_line(text, &block, idx);
 
                 for inline in &node.inlines {
                     collect_inline_decorations(
                         text,
                         inline,
-                        in_task_item,
+                        own_line.as_ref(),
                         reveal,
                         classify,
                         &mut line_decorations,
@@ -558,7 +558,7 @@ fn collect_block_decorations(
 fn collect_inline_decorations(
     text: &Content,
     inline: &Inline,
-    in_task_item: bool,
+    task_line: Option<&Range<usize>>,
     reveal: &RevealState,
     classify: TokenClassifier,
     out: &mut BTreeMap<usize, Vec<LogicalRun>>,
@@ -747,7 +747,7 @@ fn collect_inline_decorations(
             );
         }
         Inline::TaskToken { .. } => {
-            if !in_task_item {
+            if !on_task_line(span, task_line) {
                 return;
             }
             let raw = text.slice(span.start..span.end).unwrap_or_default();
@@ -767,7 +767,7 @@ fn collect_inline_decorations(
             }
         }
         Inline::Priority { .. } => {
-            if !in_task_item {
+            if !on_task_line(span, task_line) {
                 return;
             }
             push_pill_slot(text, first_line, last_line, span, revealed, out);

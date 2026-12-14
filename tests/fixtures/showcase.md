@@ -67,6 +67,11 @@ next line.
 1. [ ] Ordered task
 2. [x] Ordered done task
 
+- [ ] Task whose continuation line holds tokens
+  @due(2026-12-15) !high and @every(0w) stay plain text on this indented line
+- [ ] Task with a lazy continuation
+@due(2026-02-30) !low on this lazy line stays plain, never a pill or red
+
 ## Lists
 
 - Bullet one
