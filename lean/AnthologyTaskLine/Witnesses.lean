@@ -117,6 +117,12 @@ theorem sat_continue_exit :
     (classify (quoted "> " "  - ").content).body = [] := by
   decide +kernel
 
+theorem sat_continue_quote_exit :
+    0 < (quoted "> " "").quoteLen ∧ (classify (quoted "> " "").content).isBlank = true ∧
+    0 < (quotedIn "> " "> " " ").quoteLen ∧
+    (classify (quotedIn "> " "> " " ").content).isBlank = true := by
+  decide +kernel
+
 theorem sat_continue_plain_elsewhere :
     (code (bytes "- [ ] foo")).block ≠ .prose ∧ (classify (bytes "1. foo")).kind? = none ∧
     (classify (bytes "foo")).kind? = none := by
@@ -125,6 +131,7 @@ theorem sat_continue_plain_elsewhere :
 theorem sat_continue_utf8 :
     isUtf8 (accented.text.take 4) = true ∧ isUtf8 (accented.text.drop 4) = true ∧
     isUtf8 accented.quote = true ∧ isUtf8 accented.content = true ∧
+    isUtf8 (accented.text.take accented.quoteOuterLen) = true ∧
     isUtf8 (accented.text.take 5) = false := by
   decide +kernel
 

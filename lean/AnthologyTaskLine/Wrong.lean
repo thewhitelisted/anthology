@@ -207,6 +207,25 @@ theorem wrong_no_exit_breaks_continue_exit :
   revert this
   decide +kernel
 
+theorem wrong_quote_line_stays_breaks_continue_quote_exit :
+    ¬ ContinueQuoteExit { exitQuoteLine := false } := by
+  intro h
+  have := h (quoted "> " "") 2 rfl (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_all_quote_levels_breaks_continue_quote_exit :
+    ¬ ContinueQuoteExit { quoteOneLevel := false } := by
+  intro h
+  have := h (quotedIn "> " "> " "") 4 rfl (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_quote_line_stays_breaks_continue_examples :
+    ¬ ContinueExamples { exitQuoteLine := false } := by
+  unfold ContinueExamples
+  decide +kernel
+
 theorem wrong_continue_in_code_breaks_continue_plain_elsewhere :
     ¬ ContinuePlainElsewhere { continueRespectsBlock := false } := by
   intro h
@@ -218,7 +237,7 @@ theorem wrong_split_after_caret_breaks_continue_utf8 :
     ¬ ContinueUtf8 { splitAtCaret := false } := by
   intro h
   have := h accented 4 (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by intro _ e; cases e) (accented.text.take 5) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by intro _ e; cases e) (accented.text.take 5) (by decide +kernel)
   revert this
   decide +kernel
 

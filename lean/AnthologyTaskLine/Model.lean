@@ -16,6 +16,7 @@ structure Line where
   text : Bytes
   block : Block := .prose
   quoteLen : Nat := 0
+  quoteOuterLen : Nat := 0
   parentIndent : Option Bytes := none
   deriving Repr, DecidableEq
 
@@ -113,6 +114,10 @@ def Shape.box? : Shape → Option Bytes
   | .task _ _ _ box _ _ => some box
   | _ => none
 
+def Shape.isBlank : Shape → Bool
+  | .blank _ => true
+  | _ => false
+
 def Shape.isEligible : Shape → Bool
   | .plain .. | .bullet .. | .task .. => true
   | _ => false
@@ -145,6 +150,8 @@ structure Policy where
   outdentToParent : Bool := true
   continueRespectsBlock : Bool := true
   splitAtCaret : Bool := true
+  exitQuoteLine : Bool := true
+  quoteOneLevel : Bool := true
   deriving Repr, DecidableEq
 
 def Policy.correct : Policy := {}
@@ -273,6 +280,11 @@ def continueWith (p : Policy) (l : Line) (caret : Nat) : ReturnResult :=
       let full := l.quote ++ pre
       { lines := [before, full ++ moved], caretLine := 1, caretCol := full.length }
   if p.continueRespectsBlock && l.block != .prose then plainSplit
+  else if 0 < l.quoteLen && (classify l.content).isBlank then
+    if p.exitQuoteLine then
+      let outer := if p.quoteOneLevel then l.text.take l.quoteOuterLen else []
+      { lines := [outer], caretLine := 0, caretCol := outer.length }
+    else { lines := [l.text, l.quote], caretLine := 1, caretCol := l.quote.length }
   else
     match classify l.content with
     | s@(.task i m _ box _ _) =>

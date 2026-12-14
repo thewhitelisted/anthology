@@ -8,6 +8,10 @@ def prose (t : Bytes) : Line := { text := t }
 
 def quoted (q t : String) : Line := { text := bytes (q ++ t), quoteLen := (bytes q).length }
 
+def quotedIn (outer inner t : String) : Line :=
+  { text := bytes (outer ++ inner ++ t), quoteLen := (bytes (outer ++ inner)).length
+    quoteOuterLen := (bytes outer).length }
+
 def nested (t parent : String) : Line := { text := bytes t, parentIndent := some (bytes parent) }
 
 def pressLineWith (p : Policy) (k : Kind) (l : Line) : Bytes :=
@@ -46,6 +50,8 @@ def DocumentedExamples (p : Policy) : Prop :=
   pressOnceWith p .bullet (bytes "- - foo") = bytes "- foo" ∧
   pressOnceWith p .task (bytes "-   foo") = bytes "- [ ] foo" ∧
   pressOnceWith p .bullet (bytes "*  [x]  foo") = bytes "* foo" ∧
+  pressOnceWith p .task (bytes "-\tfoo") = bytes "- [ ] foo" ∧
+  pressOnceWith p .bullet (bytes "[ ] foo") = bytes "- [ ] foo" ∧
   pressLineWith p .task (quoted "> " "foo") = bytes "> - [ ] foo" ∧
   pressLineWith p .task (quoted "> " "- [ ] foo") = bytes "> foo" ∧
   pressLineWith p .bullet (quoted "> > " "foo") = bytes "> > - foo" ∧
@@ -148,13 +154,20 @@ def ContinueExit (p : Policy) : Prop :=
     (classify l.content).body = [] → l.text.length ≤ c → l.parentIndent = none →
     continueWith p l c = { lines := [l.quote], caretLine := 0, caretCol := l.quote.length }
 
+def ContinueQuoteExit (p : Policy) : Prop :=
+  ∀ l c, l.block = .prose → 0 < l.quoteLen → (classify l.content).isBlank = true →
+    continueWith p l c =
+      { lines := [l.text.take l.quoteOuterLen], caretLine := 0
+        caretCol := (l.text.take l.quoteOuterLen).length }
+
 def ContinuePlainElsewhere (p : Policy) : Prop :=
-  ∀ l c, (l.block ≠ .prose ∨ (classify l.content).kind? = none) →
+  ∀ l c, (l.block ≠ .prose ∨
+      ((classify l.content).kind? = none ∧ (l.quoteLen = 0 ∨ (classify l.content).isBlank = false))) →
     continueWith p l c = { lines := [l.text.take c, l.text.drop c], caretLine := 1, caretCol := 0 }
 
 def ContinueUtf8 (p : Policy) : Prop :=
   ∀ l c, isUtf8 (l.text.take c) = true → isUtf8 (l.text.drop c) = true →
-    isUtf8 l.quote = true → isUtf8 l.content = true →
+    isUtf8 l.quote = true → isUtf8 l.content = true → isUtf8 (l.text.take l.quoteOuterLen) = true →
     (∀ parent, l.parentIndent = some parent → isUtf8 parent = true) →
     ∀ x ∈ (continueWith p l c).lines, isUtf8 x = true
 
@@ -165,6 +178,15 @@ def ContinueExamples (p : Policy) : Prop :=
     { lines := [bytes "  * [-] foo", bytes "  * [ ] "], caretLine := 1, caretCol := 8 } ∧
   continueWith p (prose (bytes "- [ ] buy  milk")) 9 =
     { lines := [bytes "- [ ] buy", bytes "- [ ] milk"], caretLine := 1, caretCol := 6 } ∧
+  continueWith p (prose (bytes "- [ ] buy\t milk")) 9 =
+    { lines := [bytes "- [ ] buy", bytes "- [ ] milk"], caretLine := 1, caretCol := 6 } ∧
+  continueWith p (quoted "> " "- [ ] foo") 11 =
+    { lines := [bytes "> - [ ] foo", bytes "> - [ ] "], caretLine := 1, caretCol := 8 } ∧
+  continueWith p (quoted "> " "") 2 = { lines := [[]], caretLine := 0, caretCol := 0 } ∧
+  continueWith p (quotedIn "> " "> " "") 4 =
+    { lines := [bytes "> "], caretLine := 0, caretCol := 2 } ∧
+  continueWith p (quotedIn "> " "> " "- ") 6 =
+    { lines := [bytes "> > "], caretLine := 0, caretCol := 4 } ∧
   continueWith p (prose (bytes "\t+ foo")) 4 =
     { lines := [bytes "\t+ f", bytes "\t+ oo"], caretLine := 1, caretCol := 3 } ∧
   continueWith p (prose (bytes "- [ ] foo")) 0 =

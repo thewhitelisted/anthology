@@ -50,31 +50,35 @@ theorem continue_split : ContinueSplit .correct := by
   intro l c hb _
   refine ⟨fun i m sep box gap body hc hne hc' => ?_, fun i m sep body hc hne hc' => ?_⟩ <;>
     simp [continueWith, Policy.correct, hb, hc, hne, bodyStart, Shape.body, taskPrefix,
-      bulletPrefix, Nat.not_lt.2 hc']
+      bulletPrefix, Nat.not_lt.2 hc', Shape.isBlank]
 
 theorem continue_before_text : ContinueBeforeText .correct := by
   intro l c hb hk hc
   simp only [continueWith, Policy.correct, hb]
-  cases hs : classify l.content <;> simp_all [Shape.kind?, Shape.body, bodyStart]
+  cases hs : classify l.content <;> simp_all [Shape.kind?, Shape.body, bodyStart, Shape.isBlank]
 
 theorem continue_outdent : ContinueOutdent .correct := by
   intro l c parent hb hk he hc hp
   simp only [continueWith, Policy.correct, hb]
   cases hs : classify l.content <;>
-    simp_all [Shape.kind?, Shape.body, Shape.indent, bodyStart, endMarkerOnly]
+    simp_all [Shape.kind?, Shape.body, Shape.indent, bodyStart, endMarkerOnly, Shape.isBlank]
 
 theorem continue_exit : ContinueExit .correct := by
   intro l c hb hk he hc hp
   simp only [continueWith, Policy.correct, hb]
   cases hs : classify l.content <;>
-    simp_all [Shape.kind?, Shape.body, bodyStart, endMarkerOnly]
+    simp_all [Shape.kind?, Shape.body, bodyStart, endMarkerOnly, Shape.isBlank]
+
+theorem continue_quote_exit : ContinueQuoteExit .correct := by
+  intro l c hb hq hs
+  simp [continueWith, Policy.correct, hb, hq, hs]
 
 theorem continue_plain_elsewhere : ContinuePlainElsewhere .correct := by
   intro l c h
   simp only [continueWith, Policy.correct]
-  rcases h with hb | hk
+  rcases h with hb | ⟨hk, hq⟩
   · simp [hb]
-  · cases hs : classify l.content <;> simp_all [Shape.kind?]
+  · rcases hq with hq | hq <;> cases hs : classify l.content <;> simp_all [Shape.kind?, Shape.isBlank]
 
 theorem quote_prefix_kept : QuotePrefixKept .correct := by
   intro k l he

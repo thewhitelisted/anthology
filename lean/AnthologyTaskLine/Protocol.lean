@@ -23,12 +23,13 @@ def parseParent (s : String) : Option (Option Bytes) :=
 
 def parseLine (s : String) : Option Line :=
   match s.splitOn ":" with
-  | [blockS, quoteS, parentS, textS] => do
+  | [blockS, quoteS, outerS, parentS, textS] => do
     let block ← parseBlock blockS
     let quoteLen ← quoteS.toNat?
+    let quoteOuterLen ← outerS.toNat?
     let parentIndent ← parseParent parentS
     let text ← parseBytes textS
-    pure { text, block, quoteLen, parentIndent }
+    pure { text, block, quoteLen, quoteOuterLen, parentIndent }
   | _ => none
 
 def parseKind : String → Option Kind
