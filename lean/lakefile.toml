@@ -1,5 +1,5 @@
 name = "anthology_model"
-defaultTargets = ["SharedDefinitions", "AnthologyModel", "anthology-model", "AnthologyWatch", "anthology-watch-model", "anthology-watch-runs", "anthology-watch-run-model", "AnthologyAgenda", "anthology-agenda-model", "AnthologyLinks", "anthology-links-model", "AnthologyIndex", "AnthologyParse", "anthology-parse-model", "anthology-parse-check", "AnthologyVim", "anthology-vim-model"]
+defaultTargets = ["SharedDefinitions", "AnthologyModel", "anthology-model", "AnthologyWatch", "anthology-watch-model", "anthology-watch-runs", "anthology-watch-run-model", "AnthologyAgenda", "anthology-agenda-model", "AnthologyLinks", "anthology-links-model", "AnthologyIndex", "anthology-index-model", "AnthologyParse", "anthology-parse-model", "anthology-parse-check", "AnthologyVim", "anthology-vim-model"]
 
 [leanOptions]
 warningAsError = true
@@ -59,6 +59,10 @@ root = "CheckMain"
 [[lean_exe]]
 name = "anthology-links-model"
 root = "LinksMain"
+
+[[lean_exe]]
+name = "anthology-index-model"
+root = "IndexMain"
 
 [[lean_exe]]
 name = "anthology-vim-model"
