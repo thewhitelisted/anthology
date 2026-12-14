@@ -1,4 +1,4 @@
-use anthology_app::list_editing::enter;
+use anthology_app::list_editing::{enter, line_models};
 use anthology_app::task_line::{Block, Kind, Line, list_kind};
 use anthology_app::{CommandRegistry, EditorState, VimHost, editor_key_bindings};
 use anthology_layout::{LayoutConfig, MonospaceShaper};
@@ -229,8 +229,15 @@ struct Vim {
 
 impl Vim {
     fn new(text: &str, caret: usize) -> Self {
+        Self::with(VimHost::new(), text, caret)
+    }
+
+    fn mapped(toml: &str, text: &str, caret: usize) -> Self {
+        Self::with(VimHost::from_toml(toml).expect("vim config"), text, caret)
+    }
+
+    fn with(mut vim: VimHost, text: &str, caret: usize) -> Self {
         let mut state = at(text, caret);
-        let mut vim = VimHost::new();
         vim.set_enabled(true, &mut state);
         Self { state, vim }
     }
@@ -299,6 +306,96 @@ fn enter_in_vim_insert_continues_the_list_and_undoes_with_the_insert() {
     h.keys("a");
     h.named(KeyCode::Enter);
     assert_eq!(shown(&h.state), ("f\noo\n".to_owned(), 2));
+}
+
+#[test]
+fn enter_after_a_pending_insert_mapping_keeps_the_flushed_keys() {
+    let mut h = Vim::mapped("[vim.maps.insert]\njj = \"<Esc>\"\n", "- [ ] a\n", 0);
+    h.keys("Aj");
+    h.named(KeyCode::Enter);
+    h.keys("b");
+    assert_eq!(h.state.text(), "- [ ] aj\n- [ ] b\n");
+
+    let mut h = Vim::mapped("[vim.maps.insert]\n\"<CR>\" = \";<CR>\"\n", "- [ ] a\n", 0);
+    h.keys("A");
+    h.named(KeyCode::Enter);
+    h.keys("b");
+    assert_eq!(h.state.text(), "- [ ] a;\n- [ ] b\n");
+}
+
+#[test]
+fn dot_repeats_an_insert_session_that_continued_a_list() {
+    let mut h = Vim::new("- [ ] a\n- [ ] c\n", 0);
+    h.keys("A");
+    h.named(KeyCode::Enter);
+    h.keys("b");
+    h.named(KeyCode::Esc);
+    assert_eq!(h.state.text(), "- [ ] a\n- [ ] b\n- [ ] c\n");
+    h.keys("j.");
+    assert_eq!(
+        shown(&h.state),
+        ("- [ ] a\n- [ ] b\n- [ ] \n- [ ] bc\n".to_owned(), 30)
+    );
+    h.keys("u");
+    assert_eq!(h.state.text(), "- [ ] a\n- [ ] b\n- [ ] c\n");
+
+    let mut h = Vim::new("- [ ] a bc d\n- [ ] c de f\n", 8);
+    h.keys("cw");
+    h.named(KeyCode::Enter);
+    h.keys("x");
+    h.named(KeyCode::Esc);
+    assert_eq!(h.state.text(), "- [ ] a \n- [ ] xd\n- [ ] c de f\n");
+    h.keys("jw.");
+    assert_eq!(h.state.text(), "- [ ] a \n- [ ] xd\n- [ ] c \n- [ ] xf\n");
+    h.keys("u");
+    assert_eq!(h.state.text(), "- [ ] a \n- [ ] xd\n- [ ] c de f\n");
+}
+
+#[test]
+fn normal_mode_toggle_keeps_the_caret_on_a_character() {
+    let mut h = Vim::new("- \nx\n", 0);
+    h.keys(" tl");
+    assert_eq!(shown(&h.state), ("- [ ] \nx\n".to_owned(), 5));
+    let mut h = Vim::new("foo\n", 2);
+    h.keys(" tl");
+    assert_eq!(shown(&h.state), ("- [ ] foo\n".to_owned(), 8));
+
+    let mut h = Vim::new("- \nx\n", 0);
+    assert!(command("task.toggle_line", &mut h.state));
+    assert_eq!(shown(&h.state), ("- [ ] \nx\n".to_owned(), 6));
+    h.vim.settle_normal_caret(&mut h.state);
+    assert_eq!(shown(&h.state), ("- [ ] \nx\n".to_owned(), 5));
+
+    let mut h = Vim::new("ab\n", 0);
+    h.keys("A");
+    h.vim.settle_normal_caret(&mut h.state);
+    assert_eq!(h.state.selection().head, 2);
+}
+
+#[test]
+fn enter_on_an_empty_item_in_a_quote_inside_a_list_removes_the_marker() {
+    assert_eq!(press_enter("- a\n  > - ", 10), ("- a\n  > ".to_owned(), 8));
+    assert_eq!(
+        press_enter("> - a\n>   > - ", 14),
+        ("> - a\n>   > ".to_owned(), 12)
+    );
+}
+
+#[test]
+fn enter_on_an_empty_nested_item_outdents_to_its_parent_marker() {
+    assert_eq!(
+        press_enter("- - a\n\n    - ", 13),
+        ("- - a\n\n  - ".to_owned(), 11)
+    );
+}
+
+#[test]
+fn enter_splits_a_quoted_plain_line_in_its_indentation_and_continues_a_quoted_code_block() {
+    assert_eq!(press_enter(">   foo", 3), (">  \n> foo".to_owned(), 6));
+    assert_eq!(
+        press_enter("> ```\n> \n> ```\n", 8),
+        ("> ```\n> \n> \n> ```\n".to_owned(), 11)
+    );
 }
 
 #[test]
@@ -384,4 +481,130 @@ fn the_line_shape_agrees_with_the_parser_on_every_prose_list_line() {
         }
     }
     assert!(agreed > 5_000, "{agreed}");
+}
+
+fn well_formed_quote(line: &Line) -> bool {
+    !line.text.contains(&b'\r')
+        && line.quote_len <= line.text.len()
+        && if line.quote_len == 0 {
+            line.quote_outer_len == 0
+        } else {
+            line.quote_outer_len < line.quote_len
+        }
+}
+
+fn well_formed_parent(line: &Line) -> bool {
+    let content = &line.text[line.quote_len.min(line.text.len())..];
+    let indent = content
+        .iter()
+        .take_while(|&&b| b == b' ' || b == b'\t')
+        .count();
+    line.parent_indent.as_ref().is_none_or(|p| p.len() < indent)
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % n as u64) as usize
+    }
+
+    fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
+        items[self.below(items.len())]
+    }
+}
+
+fn random_document(rng: &mut Rng, tabs: bool) -> String {
+    let mut text = String::new();
+    let indents: &[&str] = if tabs {
+        &["", "  ", "    ", "\t", " \t", "\t\t"]
+    } else {
+        &["", "", "  ", "   ", "    ", "      ", "        "]
+    };
+    let markers: &[&str] = if tabs {
+        &["", "- ", "* ", "1. ", "- - ", "-\t", "-\t- "]
+    } else {
+        &["", "- ", "* ", "+ ", "1. ", "- - ", "2) ", "-  "]
+    };
+    for _ in 0..1 + rng.below(6) {
+        let quote = rng.pick(&["", "", "> ", "> > ", ">", "  > ", ">   > "]);
+        let indent = rng.pick(indents);
+        let marker = rng.pick(markers);
+        let task = rng.pick(&["", "", "[ ] ", "[x] "]);
+        let body = rng.pick(&["", "a", "a", "# h", "> q"]);
+        text.push_str(&format!("{quote}{indent}{marker}{task}{body}"));
+        text.push_str(rng.pick(&["\n", "\n", "\n\n", "\r\n"]));
+    }
+    text
+}
+
+fn parsed_line_kind(
+    blocks: &[anthology_parse::Block],
+    marker_start: usize,
+    line_end: usize,
+) -> Option<Option<Kind>> {
+    for block in blocks {
+        for idx in block.preorder() {
+            if let BlockKind::ListItem(item) = &block[idx].kind
+                && item.marker.start == marker_start
+                && item.task.is_none_or(|task| task.checkbox.start < line_end)
+            {
+                let ordered = block
+                    .ancestors(idx)
+                    .find(|&a| matches!(block[a].kind, BlockKind::List { .. }))
+                    .is_some_and(|a| block[a].kind == BlockKind::List { ordered: true });
+                return Some((!ordered).then_some(if item.task.is_some() {
+                    Kind::Task
+                } else {
+                    Kind::Bullet
+                }));
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn every_line_built_from_a_document_is_well_formed_and_parsed_items_keep_their_kind() {
+    let mut rng = Rng(test_knobs::generator_seed(0x11e5_7a5c));
+    let mut parents = 0;
+    let mut items = 0;
+    for round in 0..test_knobs::scaled(6_000) {
+        let tabs = round % 3 == 0;
+        let text = random_document(&mut rng, tabs);
+        let state = EditorState::from_text(&text);
+        let lines = line_models(&state).expect("line models");
+        let content = state.content().expect("editable");
+        let blocks = state.document().blocks();
+        for (n, line) in lines.iter().enumerate() {
+            assert!(well_formed_quote(line), "{text:?} line {n}: {line:?}");
+            assert!(
+                tabs || well_formed_parent(line),
+                "{text:?} line {n}: {line:?}"
+            );
+            parents += usize::from(line.parent_indent.is_some());
+            let range = content.line_content_range(n).expect("line");
+            let start = range.start;
+            let rest = &line.text[line.quote_len..];
+            let marker = start
+                + line.quote_len
+                + rest
+                    .iter()
+                    .take_while(|&&b| b == b' ' || b == b'\t')
+                    .count();
+            if line.block == Block::Prose
+                && let Some(kind) = parsed_line_kind(&blocks, marker, range.end)
+            {
+                assert_eq!(list_kind(line), kind, "{text:?} line {n}: {line:?}");
+                items += 1;
+            }
+        }
+    }
+    assert!(
+        parents > 500 && items > 2_000,
+        "{parents} parents, {items} items"
+    );
 }

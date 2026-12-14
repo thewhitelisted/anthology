@@ -528,6 +528,7 @@ impl EditorView {
             let previous_status = self.state.status_message().to_owned();
             let result = self.vim.registry().execute(&invocation, &mut self.state);
             self.vim.notify_edited(&result.applied);
+            self.vim.settle_normal_caret(&mut self.state);
             self.start_completion_feedback(previous_status, result.repeat_completions);
             cx.notify();
         }

@@ -4,18 +4,18 @@ use std::path::{Path, PathBuf};
 
 use anthology_layout::{CaretShape, Layout};
 use anthology_parse::Span;
-use anthology_text::{AppliedEdit, Loaded, Selection, SelectionKind, TextBuffer, VisualKind};
+use anthology_text::{AppliedEdit, Edit, Loaded, Selection, SelectionKind, TextBuffer, VisualKind};
 use anthology_vim::{
     BufferEffect, CommandName, ConfigError, Context, Continuation, Effect, Engine, Input, Key,
-    KeyCode, KeyMapping, Location, MapMode, MapTarget, Mode, Modifiers, NoteId, VimConfig,
-    VimEngine, parse_key_sequence,
+    KeyCode, KeyMapping, Location, MapMode, MapTarget, Mode, Modifiers, NoteId, RecordedChange,
+    VimConfig, VimEngine, clamp_normal_caret, parse_key_sequence, snap_grapheme,
 };
 use gpui::Keystroke;
 
 use crate::command_registry::{CommandAction, CommandRegistry, RepeatCompletion};
 use crate::editor_state::EditorState;
 use crate::layout_adapter::VimLayoutAdapter;
-use crate::list_editing::continue_at_caret;
+use crate::list_editing::{continue_at_caret, replay_typed};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct VimStepReport {
@@ -294,6 +294,64 @@ impl VimHost {
         self.engine = engine.edited(applied);
     }
 
+    pub fn settle_normal_caret(&self, state: &mut EditorState) {
+        if !self.enabled || self.engine.mode() != Mode::Normal {
+            return;
+        }
+        let Some(content) = state.content() else {
+            return;
+        };
+        let head = state.selection().head;
+        let caret = clamp_normal_caret(content, head);
+        if caret != head || state.selection().anchor != head {
+            state.set_caret(caret);
+        }
+    }
+
+    fn typed_line_break(&self, input: &Input, state: &EditorState) -> Option<Edit> {
+        let Input::Key(key) = input else {
+            return None;
+        };
+        if !self.enabled
+            || self.engine.mode() != Mode::Insert
+            || key.code() != KeyCode::Enter
+            || key.modifiers() != Modifiers::NONE
+        {
+            return None;
+        }
+        let content = state.content()?;
+        let at = snap_grapheme(content, state.selection().head);
+        Some(Edit::new(at..at, content.line_ending().as_str()))
+    }
+
+    fn replayed_typing(&self, input: &Input) -> Option<String> {
+        let Input::Key(key) = input else {
+            return None;
+        };
+        if !self.enabled
+            || self.engine.mode() != Mode::Normal
+            || key.code() != KeyCode::Char('.')
+            || key.modifiers() != Modifiers::NONE
+        {
+            return None;
+        }
+        match self.engine.last_change()? {
+            RecordedChange::Insert { text } | RecordedChange::ChangeExtent { text, .. } => {
+                Some(text.clone())
+            }
+            RecordedChange::OperatorTextObject {
+                replacement: Some(text),
+                ..
+            }
+            | RecordedChange::OperatorWord {
+                replacement: Some(text),
+                ..
+            } => Some(text.clone()),
+            _ => None,
+        }
+        .filter(|text| text.contains(['\r', '\n']))
+    }
+
     pub fn step(
         &mut self,
         input: Input,
@@ -333,9 +391,8 @@ impl VimHost {
                 }
             }
         }
-        let mut continues_list = self.enabled
-            && self.engine.mode() == Mode::Insert
-            && matches!(&input, Input::Key(key) if key.code() == KeyCode::Enter && key.modifiers() == Modifiers::NONE);
+        let mut line_break = self.typed_line_break(&input, state);
+        let mut replayed = self.replayed_typing(&input);
         let mut skip_select = false;
         let adapter = VimLayoutAdapter::new(layout);
         let outcome = {
@@ -367,15 +424,16 @@ impl VimHost {
             match effect {
                 Effect::Buffer(buf_effect) => match buf_effect {
                     BufferEffect::Replace(edits) => {
-                        let inserts_line_break = matches!(
-                            edits.as_slice(),
-                            [edit] if edit.range.is_empty() && edit.range.start == state.selection().head
-                        );
-                        let continued = if continues_list && inserts_line_break {
-                            continues_list = false;
-                            continue_at_caret(state)
-                        } else {
-                            None
+                        let continued = match edits.as_slice() {
+                            [edit] if line_break.as_ref() == Some(edit) => {
+                                line_break = None;
+                                continue_at_caret(state)
+                            }
+                            [edit] if replayed.as_deref() == Some(edit.text.as_str()) => {
+                                replayed = None;
+                                replay_typed(state, edit)
+                            }
+                            _ => None,
                         };
                         if let Some(applied) = continued {
                             self.notify_edited(&applied);
@@ -424,6 +482,7 @@ impl VimHost {
                 }
                 Effect::Run(invocation) => {
                     let result = self.registry.execute(&invocation, state);
+                    self.settle_normal_caret(state);
                     if !result.applied.is_empty() {
                         self.notify_edited(&result.applied);
                     }

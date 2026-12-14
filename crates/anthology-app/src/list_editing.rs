@@ -58,7 +58,9 @@ impl Blocks {
             })?;
             block
                 .ancestors(item)
-                .find_map(|idx| match &block[idx].kind {
+                .map(|idx| &block[idx].kind)
+                .take_while(|kind| **kind != BlockKind::BlockQuote)
+                .find_map(|kind| match kind {
                     BlockKind::ListItem(parent) => Some(parent.marker.start),
                     _ => None,
                 })
@@ -105,11 +107,16 @@ fn line_model(blocks: &Blocks, content: &Content, line: usize) -> Option<(Range<
     let (quote_len, quote_outer_len) = quote_prefix(&text, blocks.quote_depth(range.clone()));
     let marker_start = range.start + quote_len + leading_ws(&text[quote_len..]);
     let parent_indent = blocks.parent_item_marker(marker_start).and_then(|parent| {
-        let (parent_line, _) = content.line_column(parent).ok()?;
+        let (parent_line, parent_col) = content.line_column(parent).ok()?;
         let (parent_range, parent_text) = line_text(content, parent_line)?;
         let (parent_quote, _) = quote_prefix(&parent_text, blocks.quote_depth(parent_range));
-        let rest = &parent_text[parent_quote..];
-        Some(rest[..leading_ws(rest)].to_vec())
+        let before_marker = parent_text.get(parent_quote..parent_col)?;
+        Some(
+            before_marker
+                .iter()
+                .map(|&b| if b == b'\t' { b } else { b' ' })
+                .collect(),
+        )
     });
     let model = Line {
         block: blocks.line_block(range.clone()),
@@ -119,6 +126,14 @@ fn line_model(blocks: &Blocks, content: &Content, line: usize) -> Option<(Range<
         parent_indent,
     };
     Some((range, model))
+}
+
+pub fn line_models(state: &EditorState) -> Option<Vec<Line>> {
+    let content = state.content()?;
+    let blocks = Blocks::of(state.document());
+    (0..content.line_count())
+        .map(|line| line_model(&blocks, content, line).map(|(_, model)| model))
+        .collect()
 }
 
 fn line_edit(range: Range<usize>, old: &[u8], new: &[u8]) -> Option<Edit> {
@@ -227,4 +242,41 @@ pub fn enter(state: &mut EditorState) -> Option<Vec<AppliedEdit>> {
         });
     state.close_undo_session();
     applied
+}
+
+fn type_text(state: &mut EditorState, range: Range<usize>, text: &str) -> Option<Vec<AppliedEdit>> {
+    let caret = range.start + text.len();
+    let applied = if range.is_empty() && text.is_empty() {
+        Vec::new()
+    } else {
+        state.replace_ranges_with_edits(&[Edit::new(range, text)])?
+    };
+    state.set_caret(caret);
+    Some(applied)
+}
+
+fn replay_lines(
+    state: &mut EditorState,
+    edit: &Edit,
+    applied: &mut Vec<AppliedEdit>,
+) -> Option<()> {
+    let line_ending = state.content()?.line_ending().as_str();
+    let mut segments = edit.text.split(line_ending);
+    applied.extend(type_text(state, edit.range.clone(), segments.next()?)?);
+    for segment in segments {
+        applied.extend(continue_at_caret(state).or_else(|| state.insert_newline_with_edits())?);
+        let at = state.selection().head;
+        applied.extend(type_text(state, at..at, segment)?);
+    }
+    Some(())
+}
+
+pub fn replay_typed(state: &mut EditorState, edit: &Edit) -> Option<Vec<AppliedEdit>> {
+    let opened = !state.is_undo_session_open() && state.open_undo_session();
+    let mut applied = Vec::new();
+    let replayed = replay_lines(state, edit, &mut applied);
+    if opened {
+        state.close_undo_session();
+    }
+    (replayed.is_some() || !applied.is_empty()).then_some(applied)
 }
