@@ -661,7 +661,10 @@ fn collect_inline_decorations(
                 out,
             );
         }
-        Inline::Autolink { target, .. } => {
+        Inline::Autolink { target, .. }
+        | Inline::EmailAutolink {
+            address: target, ..
+        } => {
             let delim = if revealed {
                 RunKind::Text(RunStyle::SyntaxRevealed)
             } else {
@@ -703,6 +706,29 @@ fn collect_inline_decorations(
                     out,
                 );
             }
+        }
+        Inline::Emphasis { content, .. } | Inline::Strong { content, .. } => {
+            let delim = if revealed {
+                RunKind::Text(RunStyle::SyntaxRevealed)
+            } else {
+                RunKind::Hidden
+            };
+            push_span_across_lines(
+                text,
+                first_line,
+                last_line,
+                span.start..content.start,
+                &delim,
+                out,
+            );
+            push_span_across_lines(
+                text,
+                first_line,
+                last_line,
+                content.end..span.end,
+                &delim,
+                out,
+            );
         }
         Inline::TaskToken { .. } | Inline::Priority { .. } => {
             if !in_task_item {

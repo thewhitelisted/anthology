@@ -104,7 +104,10 @@ pub fn compute_reveal(text: &Content, document: &Document, cursor: CursorState) 
                     | Inline::Math { .. }
                     | Inline::Link { .. }
                     | Inline::Autolink { .. }
-                    | Inline::Html { .. } => {
+                    | Inline::EmailAutolink { .. }
+                    | Inline::Html { .. }
+                    | Inline::Emphasis { .. }
+                    | Inline::Strong { .. } => {
                         if inline_is_revealed(span, selection, cursor.shape, &active_ranges) {
                             revealed_inlines.push(span);
                             raw_ranges.push(span.start..span.end);

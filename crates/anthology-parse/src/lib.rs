@@ -30,8 +30,9 @@ use lines::next_line_start;
 use seq::Blocks;
 
 pub use model::{
-    Ancestors, Block, BlockKind, BlockNode, Children, Content, Diagnostic, Document, Frontmatter,
-    Inline, LineSpan, ListItem, Preorder, Priority, Span, Task, TaskState,
+    Ancestors, Block, BlockKind, BlockNode, Children, Content, Diagnostic, Document,
+    EmphasisMarker, Frontmatter, Inline, LineSpan, ListItem, Preorder, Priority, Span, Task,
+    TaskState,
 };
 pub use objects::{ObjectKind, TextObject};
 
