@@ -20,6 +20,7 @@ use crate::caret_blink::CaretBlink;
 use crate::clock::{local_now, until_next_date_check};
 use crate::command_registry::{CommandAction, RepeatCompletion, TaskCommand};
 use crate::editor_state::{EditStamp, EditorState, MouseDragTracker};
+use crate::mouse_selection::{MouseSelection, Press, PressOutcome};
 use crate::pill::{IconShape, PILL_ICON_GAP, PILL_ICON_SIZE, PillIcon};
 use crate::shaper::{GpuiTextShaper, pill_geometry, pixels_to_f32};
 use crate::task_feedback::{CompletionFeedback, Toast};
@@ -145,6 +146,7 @@ pub struct EditorView {
     last_layout: Option<Layout>,
     last_bounds: Option<Bounds<Pixels>>,
     drag_tracker: MouseDragTracker,
+    mouse: MouseSelection,
     marked_range: Option<Range<usize>>,
     layout_key: Option<LayoutKey>,
     blink: CaretBlink,
@@ -187,6 +189,7 @@ impl EditorView {
             last_layout: None,
             last_bounds: None,
             drag_tracker: MouseDragTracker::default(),
+            mouse: MouseSelection::default(),
             marked_range: None,
             layout_key: None,
             blink: CaretBlink::new(Instant::now()),
@@ -585,46 +588,55 @@ impl EditorView {
         window.focus(&self.focus_handle);
         self.blink.input(Instant::now());
         self.marked_range = None;
-
-        if !event.modifiers.shift
-            && let (Some((local_x, local_y)), Some(layout)) = (
-                self.local_point_for_mouse(event.position),
-                self.last_layout.as_ref(),
-            )
-            && let Some(cb_range) = self.state.checkbox_range_at_point(layout, local_x, local_y)
-        {
-            self.drag_tracker.end();
-            let command = if event.modifiers.alt {
-                TaskCommand::Cancel
-            } else {
-                TaskCommand::Toggle
-            };
-            self.run_task_command_at(command, cb_range.start, cx);
+        let (Some((x, y)), Some(layout)) = (
+            self.local_point_for_mouse(event.position),
+            self.last_layout.as_ref(),
+        ) else {
             return;
+        };
+        let press = Press {
+            x,
+            y,
+            click_count: event.click_count,
+            shift: event.modifiers.shift,
+            alt: event.modifiers.alt,
+        };
+        match self
+            .mouse
+            .press(press, &mut self.state, &mut self.vim, layout)
+        {
+            PressOutcome::Task { command, offset } => {
+                self.drag_tracker.end();
+                self.run_task_command_at(command, offset, cx);
+            }
+            PressOutcome::Selected => {
+                self.drag_tracker.begin(
+                    pixels_to_f32(event.position.x),
+                    pixels_to_f32(event.position.y),
+                );
+                cx.notify();
+            }
         }
-
-        self.drag_tracker.begin(
-            pixels_to_f32(event.position.x),
-            pixels_to_f32(event.position.y),
-        );
-        let offset = self.offset_for_mouse_position(event.position);
-        if event.modifiers.shift {
-            self.state.extend_selection_to(offset);
-        } else {
-            self.state.set_caret(offset);
-        }
-        cx.notify();
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.drag_tracker.update(
+        if !self.drag_tracker.update(
             pixels_to_f32(event.position.x),
             pixels_to_f32(event.position.y),
         ) {
-            let offset = self.offset_for_mouse_position(event.position);
-            self.state.extend_selection_to(offset);
-            cx.notify();
+            return;
         }
+        let (Some((x, y)), Some(layout)) = (
+            self.local_point_for_mouse(event.position),
+            self.last_layout.as_ref(),
+        ) else {
+            return;
+        };
+        if !self.mouse.drag(x, y, &mut self.state, &self.vim, layout) {
+            let offset = self.state.hit_test_point(layout, x, y);
+            self.state.extend_selection_to(offset);
+        }
+        cx.notify();
     }
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {

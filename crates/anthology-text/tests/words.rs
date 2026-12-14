@@ -47,9 +47,15 @@ fn punctuation_runs_and_whitespace_runs_are_units() {
 fn unicode_letters_and_digits_are_word_characters() {
     assert_eq!(word("café au", 0), "café");
     assert_eq!(word("cafe\u{301} au", 3), "cafe\u{301}");
-    assert_eq!(word("\u{65e5}\u{672c}\u{8a9e} x", 3), "\u{65e5}\u{672c}\u{8a9e}");
+    assert_eq!(
+        word("\u{65e5}\u{672c}\u{8a9e} x", 3),
+        "\u{65e5}\u{672c}\u{8a9e}"
+    );
     assert_eq!(word("Straße.", 0), "Straße");
-    assert_eq!(word("\u{43f}\u{440}\u{438}\u{432}\u{435}\u{442} x", 4), "\u{43f}\u{440}\u{438}\u{432}\u{435}\u{442}");
+    assert_eq!(
+        word("\u{43f}\u{440}\u{438}\u{432}\u{435}\u{442} x", 4),
+        "\u{43f}\u{440}\u{438}\u{432}\u{435}\u{442}"
+    );
     assert_eq!(word("x\u{661}\u{662}y z", 1), "x\u{661}\u{662}y");
 }
 
@@ -61,7 +67,10 @@ fn emoji_are_never_split_and_group_with_punctuation() {
     let text = format!("ok{thumbs}{family}!go {flag}");
     let after_ok = 2;
     assert_eq!(word(&text, after_ok), format!("{thumbs}{family}!"));
-    assert_eq!(word(&text, after_ok + thumbs.len()), format!("{thumbs}{family}!"));
+    assert_eq!(
+        word(&text, after_ok + thumbs.len()),
+        format!("{thumbs}{family}!")
+    );
     assert_eq!(word(&text, 0), "ok");
     let go = text.find("go").expect("go is in the text");
     assert_eq!(word(&text, go), "go");
@@ -177,11 +186,11 @@ fn reference_word(text: &str, at: usize) -> Range<usize> {
         .grapheme_indices(true)
         .map(|(i, g)| line.start + i..line.start + i + g.len())
         .collect();
-    let Some(hit) = clusters
-        .iter()
-        .position(|c| c.start == at)
-        .or_else(|| (at == line.end).then(|| clusters.len().checked_sub(1)).flatten())
-    else {
+    let Some(hit) = clusters.iter().position(|c| c.start == at).or_else(|| {
+        (at == line.end)
+            .then(|| clusters.len().checked_sub(1))
+            .flatten()
+    }) else {
         return at..at;
     };
     let wanted = class(&text[clusters[hit].clone()]);
@@ -209,7 +218,10 @@ fn check_all_offsets(text: &str) {
         let got = buffer.word_at(at).expect("every boundary is accepted");
         assert_eq!(got, reference_word(text, at), "{text:?} at {at}");
         let line = line_content(text, at);
-        assert!(line.start <= got.start && got.end <= line.end, "{text:?} at {at}");
+        assert!(
+            line.start <= got.start && got.end <= line.end,
+            "{text:?} at {at}"
+        );
         assert!(
             got.contains(&at) || got.end == at || got.is_empty(),
             "{text:?} at {at}"
@@ -247,8 +259,29 @@ fn every_offset_of_every_short_text_matches_the_reference() {
 
 fn piece() -> impl Strategy<Value = &'static str> {
     prop::sample::select(vec![
-        "a", "Z", "_", "0", "\u{661}", "\u{65e5}", "é", "e\u{301}", " ", "\t", "\u{a0}", ".", "-",
-        "(", ")", "@", "#", "!", "\u{1f44d}\u{1f3fd}", "\u{1f1eb}\u{1f1f7}", "\n", "\r\n", "\r",
+        "a",
+        "Z",
+        "_",
+        "0",
+        "\u{661}",
+        "\u{65e5}",
+        "é",
+        "e\u{301}",
+        " ",
+        "\t",
+        "\u{a0}",
+        ".",
+        "-",
+        "(",
+        ")",
+        "@",
+        "#",
+        "!",
+        "\u{1f44d}\u{1f3fd}",
+        "\u{1f1eb}\u{1f1f7}",
+        "\n",
+        "\r\n",
+        "\r",
     ])
 }
 

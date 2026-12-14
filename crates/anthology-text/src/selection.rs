@@ -135,7 +135,9 @@ impl Content {
             return Ok(at..at);
         };
         let rel = at - line.start;
-        let hit = graphemes.partition_point(|&(start, _)| start < rel).min(last);
+        let hit = graphemes
+            .partition_point(|&(start, _)| start < rel)
+            .min(last);
         let class = word_class(graphemes[hit].1);
         let first = graphemes[..hit]
             .iter()

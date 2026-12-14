@@ -1,0 +1,703 @@
+use std::ops::Range;
+
+use anthology_app::shaper::pill_box_size;
+use anthology_app::{
+    EditorState, MouseSelection, Press, PressOutcome, TaskCommand, VimHost, VimLayoutAdapter,
+};
+use anthology_layout::{
+    BoxKind, BoxSize, InlineBoxKind, InlineRun, Layout, LayoutConfig, LineMetrics, RunKind,
+    RunStyle, TextShaper,
+};
+use anthology_text::{SelectUnit, Selection, SelectionKind, VisualKind};
+use anthology_vim::{Input, Key, KeyCode, Mode, Modifiers, check_layout};
+use jiff::civil::{Date, date};
+
+const TODAY: Date = date(2026, 12, 13);
+const BODY_W: f32 = 10.0;
+const PILL_W: f32 = 7.0;
+const LINE_H: f32 = 20.0;
+
+struct FormattingShaper;
+
+impl TextShaper for FormattingShaper {
+    fn measure_grapheme(&self, cluster: &str, style: RunStyle) -> f32 {
+        match (cluster, style) {
+            ("" | "\n" | "\r\n", _) => 0.0,
+            (_, RunStyle::PillToken) => PILL_W,
+            _ => BODY_W,
+        }
+    }
+
+    fn line_metrics(&self, _style: RunStyle) -> LineMetrics {
+        LineMetrics::new(LINE_H, 16.0, 4.0)
+    }
+
+    fn measure_box(&self, kind: InlineBoxKind<'_>) -> BoxSize {
+        match kind {
+            InlineBoxKind::TaskPill { text } => {
+                pill_box_size(text, TODAY, |label| label.chars().count() as f32 * PILL_W)
+            }
+            InlineBoxKind::Checkbox { .. } => BoxSize::new(5.0 * BODY_W, LINE_H),
+            _ => BoxSize::new(100.0, LINE_H),
+        }
+    }
+}
+
+struct Harness {
+    state: EditorState,
+    vim: VimHost,
+    mouse: MouseSelection,
+    config: LayoutConfig,
+}
+
+impl Harness {
+    fn new(text: &str) -> Self {
+        Self {
+            state: EditorState::from_text(text),
+            vim: VimHost::new(),
+            mouse: MouseSelection::default(),
+            config: LayoutConfig {
+                max_width: None,
+                viewport_height: 400.0,
+            },
+        }
+    }
+
+    fn vim(text: &str) -> Self {
+        let mut harness = Self::new(text);
+        harness.vim.set_enabled(true, &mut harness.state);
+        harness
+    }
+
+    fn wrapped(text: &str, width: f32) -> Self {
+        let mut harness = Self::new(text);
+        harness.config.max_width = Some(width);
+        harness
+    }
+
+    fn layout(&self) -> Layout {
+        let layout = self
+            .state
+            .build_layout(&FormattingShaper, self.config)
+            .expect("editable text has a layout");
+        if let Some(content) = self.state.content() {
+            check_layout(&VimLayoutAdapter::new(&layout), content)
+                .expect("layout laws hold after every mouse step");
+        }
+        layout
+    }
+
+    fn press(&mut self, (x, y): (f32, f32), click_count: usize, shift: bool) -> PressOutcome {
+        let layout = self.layout();
+        self.mouse.press(
+            Press {
+                x,
+                y,
+                click_count,
+                shift,
+                alt: false,
+            },
+            &mut self.state,
+            &mut self.vim,
+            &layout,
+        )
+    }
+
+    fn clicks(&mut self, point: (f32, f32), count: usize) {
+        for n in 1..=count {
+            assert_eq!(self.press(point, n, false), PressOutcome::Selected);
+        }
+    }
+
+    fn drag(&mut self, (x, y): (f32, f32)) -> bool {
+        let layout = self.layout();
+        self.mouse.drag(x, y, &mut self.state, &self.vim, &layout)
+    }
+
+    fn at(&self, offset: usize, fraction: f32) -> (f32, f32) {
+        let layout = self.layout();
+        let line = layout.visual_line_layout_at(offset);
+        let run = line
+            .runs
+            .iter()
+            .find(|run| run.range.contains(&offset) && run.width > 0.0)
+            .unwrap_or_else(|| panic!("a visible run holds offset {offset}"));
+        let x = match run.kind {
+            RunKind::Text(_) => {
+                let left = layout.x_of(offset);
+                let step = match run.kind {
+                    RunKind::Text(RunStyle::PillToken) => PILL_W,
+                    _ => BODY_W,
+                };
+                left + step * fraction
+            }
+            _ => run.x + run.width * fraction,
+        };
+        (x, line.y + line.height * 0.5)
+    }
+
+    fn line_point(&self, offset: usize, x: f32) -> (f32, f32) {
+        let layout = self.layout();
+        let line = layout.visual_line_layout_at(offset);
+        (x, line.y + line.height * 0.5)
+    }
+
+    fn selected(&self) -> String {
+        let content = self.state.content().expect("editable");
+        let ranges = self
+            .state
+            .selection()
+            .ranges(content)
+            .expect("grapheme-aligned");
+        ranges
+            .into_iter()
+            .map(|range| content.slice(range).expect("in bounds"))
+            .collect()
+    }
+
+    fn key(&mut self, ch: char) {
+        let layout = self.layout();
+        let key = Key::char(ch).expect("valid key");
+        self.vim
+            .step(Input::Key(key), &mut self.state, &layout, &[]);
+    }
+
+    fn named(&mut self, code: KeyCode) {
+        let layout = self.layout();
+        let key = Key::new(code, Modifiers::NONE).expect("valid key");
+        self.vim
+            .step(Input::Key(key), &mut self.state, &layout, &[]);
+    }
+
+    fn text(&mut self, text: &str) {
+        let layout = self.layout();
+        self.vim
+            .step(Input::Text(text.to_owned()), &mut self.state, &layout, &[]);
+    }
+}
+
+fn exclusive(anchor: usize, head: usize) -> Selection {
+    Selection {
+        anchor,
+        head,
+        kind: SelectionKind::Exclusive,
+    }
+}
+
+fn pill_runs(layout: &Layout, line: usize) -> Vec<InlineRun> {
+    layout.lines()[line]
+        .runs
+        .iter()
+        .filter(|run| matches!(run.kind, RunKind::InlineBox(BoxKind::TaskPill { .. })))
+        .cloned()
+        .collect()
+}
+
+fn find(text: &str, needle: &str) -> usize {
+    text.find(needle)
+        .unwrap_or_else(|| panic!("{needle:?} is in {text:?}"))
+}
+
+#[test]
+fn double_click_selects_the_word_under_the_pointer() {
+    let text = "say foo_bar, task2 now";
+    for (needle, inner, want) in [
+        ("foo_bar", 0, "foo_bar"),
+        ("foo_bar", 6, "foo_bar"),
+        ("task2", 4, "task2"),
+        (", ", 0, ","),
+        (", ", 1, " "),
+        ("say", 0, "say"),
+        ("now", 2, "now"),
+    ] {
+        for fraction in [0.1, 0.9] {
+            let mut h = Harness::new(text);
+            let at = find(text, needle) + inner;
+            h.clicks(h.at(at, fraction), 2);
+            assert_eq!(h.selected(), want, "{needle}+{inner} at {fraction}");
+            assert_eq!(h.state.selection().kind, SelectionKind::Exclusive);
+            assert_eq!(h.mouse.unit(), Some(SelectUnit::Word));
+        }
+    }
+}
+
+#[test]
+fn double_click_on_the_right_half_of_a_word_end_keeps_that_word() {
+    let text = "foo bar";
+    let mut h = Harness::new(text);
+    h.clicks(h.at(2, 0.95), 2);
+    assert_eq!(h.state.selection(), exclusive(0, 3));
+}
+
+#[test]
+fn double_click_past_the_line_end_or_on_an_empty_line() {
+    let text = "alpha beta\n\ngamma";
+    let mut h = Harness::new(text);
+    h.clicks(h.line_point(0, 500.0), 2);
+    assert_eq!(h.selected(), "beta");
+
+    let mut h = Harness::new(text);
+    h.clicks(h.line_point(11, 40.0), 2);
+    assert_eq!(h.state.selection(), exclusive(11, 11));
+
+    let mut h = Harness::new(text);
+    h.clicks(h.line_point(12, -20.0), 2);
+    assert_eq!(h.selected(), "gamma");
+}
+
+#[test]
+fn double_click_keeps_its_first_press_target_when_the_first_press_reveals_syntax() {
+    let text = "x **bold** and";
+    let mut h = Harness::new(text);
+    let point = h.at(find(text, "bold") + 1, 0.5);
+    assert_eq!(h.press(point, 1, false), PressOutcome::Selected);
+    let revealed = h.layout();
+    assert!(
+        !revealed.revealed().is_empty(),
+        "the first press reveals the span"
+    );
+    assert_eq!(h.press(point, 2, false), PressOutcome::Selected);
+    assert_eq!(h.selected(), "bold");
+}
+
+#[test]
+fn triple_click_selects_the_whole_logical_line_even_when_wrapped() {
+    let text = "first line\none two three four five six seven\nlast";
+    let mut h = Harness::wrapped(text, 120.0);
+    let second = find(text, "one");
+    let layout = h.layout();
+    let visual_rows = layout
+        .lines()
+        .iter()
+        .filter(|line| line.logical_line == 1)
+        .count();
+    assert!(
+        visual_rows > 1,
+        "the middle line wraps into {visual_rows} rows"
+    );
+    let in_last_row = find(text, "seven") + 2;
+    h.clicks(h.at(in_last_row, 0.5), 3);
+    assert_eq!(h.selected(), "one two three four five six seven\n");
+    assert_eq!(h.state.selection(), exclusive(second, find(text, "last")));
+    assert_eq!(h.mouse.unit(), Some(SelectUnit::Line));
+
+    let mut h = Harness::new(text);
+    h.clicks(h.at(find(text, "last"), 0.5), 3);
+    assert_eq!(h.selected(), "last");
+}
+
+#[test]
+fn triple_click_drag_extends_by_whole_lines() {
+    let text = "aa aa\nbb bb\ncc cc\ndd dd\n";
+    let mut h = Harness::new(text);
+    h.clicks(h.at(find(text, "bb") + 1, 0.5), 3);
+    assert!(h.drag(h.at(find(text, "dd") + 3, 0.5)));
+    assert_eq!(h.state.selection(), exclusive(6, 24));
+    assert!(h.drag(h.at(1, 0.5)));
+    assert_eq!(h.state.selection(), exclusive(12, 0));
+    assert!(h.drag(h.at(7, 0.5)));
+    assert_eq!(h.state.selection(), exclusive(6, 12));
+}
+
+#[test]
+fn double_click_drag_extends_by_whole_words_both_ways() {
+    let text = "one two three four";
+    let mut h = Harness::new(text);
+    h.clicks(h.at(find(text, "two") + 1, 0.5), 2);
+    assert!(h.drag(h.at(find(text, "four") + 1, 0.5)));
+    assert_eq!(h.state.selection(), exclusive(4, 18));
+    assert!(h.drag(h.at(find(text, "three") + 2, 0.5)));
+    assert_eq!(h.state.selection(), exclusive(4, 13));
+    assert!(h.drag(h.at(1, 0.5)));
+    assert_eq!(h.state.selection(), exclusive(7, 0));
+    assert!(h.drag(h.at(3, 0.5)));
+    assert_eq!(h.state.selection(), exclusive(7, 3));
+}
+
+#[test]
+fn a_single_click_drag_still_extends_by_characters() {
+    let text = "one two three";
+    let mut h = Harness::new(text);
+    h.clicks(h.at(5, 0.1), 1);
+    assert!(!h.drag(h.at(9, 0.1)));
+    assert_eq!(h.mouse.unit(), None);
+}
+
+#[test]
+fn shift_click_after_a_double_click_extends_by_words() {
+    let text = "one two three four";
+    let mut h = Harness::new(text);
+    h.clicks(h.at(find(text, "two"), 0.5), 2);
+    assert_eq!(
+        h.press(h.at(find(text, "four") + 1, 0.5), 1, true),
+        PressOutcome::Selected
+    );
+    assert_eq!(h.state.selection(), exclusive(4, 18));
+    assert_eq!(h.press(h.at(1, 0.5), 1, true), PressOutcome::Selected);
+    assert_eq!(h.state.selection(), exclusive(7, 0));
+    assert_eq!(h.mouse.unit(), Some(SelectUnit::Word));
+}
+
+#[test]
+fn shift_click_after_a_triple_click_extends_by_lines() {
+    let text = "aa\nbb\ncc\n";
+    let mut h = Harness::new(text);
+    h.clicks(h.at(3, 0.5), 3);
+    h.press(h.at(7, 0.5), 1, true);
+    assert_eq!(h.state.selection(), exclusive(3, 9));
+}
+
+#[test]
+fn shift_click_extends_by_characters_after_a_single_click_or_a_keyboard_move() {
+    let text = "one two three four";
+    let mut h = Harness::new(text);
+    h.clicks(h.at(5, 0.1), 1);
+    h.press(h.at(9, 0.1), 1, true);
+    assert_eq!(h.state.selection(), exclusive(5, 9));
+
+    let mut h = Harness::new(text);
+    h.clicks(h.at(find(text, "two"), 0.5), 2);
+    h.state.move_right(true);
+    h.press(h.at(find(text, "four") + 2, 0.1), 1, true);
+    assert_eq!(h.state.selection(), exclusive(4, 16));
+    assert_eq!(h.mouse.unit(), None);
+}
+
+#[test]
+fn shift_double_click_without_a_word_selection_extends_by_words_from_the_anchor() {
+    let text = "one two three four";
+    let mut h = Harness::new(text);
+    h.clicks(h.at(5, 0.1), 1);
+    h.press(h.at(find(text, "four") + 1, 0.5), 2, true);
+    assert_eq!(h.state.selection(), exclusive(5, 18));
+}
+
+const TASK: &str = "- [ ] Ship @sched(2026-12-13) @due(2026-12-05) @every(2w) @after(1w) !high #ml tail\n- [x] Done @done(2026-12-01) #old\n";
+
+#[test]
+fn double_click_on_a_pill_reveals_it_and_selects_the_whole_raw_token() {
+    let tokens = [
+        (0, "@sched(2026-12-13)"),
+        (0, "@due(2026-12-05)"),
+        (0, "@every(2w)"),
+        (0, "@after(1w)"),
+        (0, "!high"),
+        (0, "#ml"),
+        (1, "@done(2026-12-01)"),
+        (1, "#old"),
+    ];
+    for (line, token) in tokens {
+        let mut h = Harness::new(TASK);
+        h.state.set_caret(TASK.len());
+        let start = find(TASK, token);
+        let layout = h.layout();
+        let pills_before = pill_runs(&layout, line);
+        let run = pills_before
+            .iter()
+            .find(|run| run.range.start == start)
+            .unwrap_or_else(|| panic!("{token} is a pill"))
+            .clone();
+        let point = (
+            run.x + run.width * 0.3,
+            layout.lines()[line].y + LINE_H * 0.5,
+        );
+        h.clicks(point, 2);
+        assert_eq!(h.selected(), token);
+        assert_eq!(h.state.selection(), exclusive(start, start + token.len()));
+        let after = h.layout();
+        assert_eq!(
+            after.revealed(),
+            vec![start..start + token.len()],
+            "{token}"
+        );
+        assert_eq!(
+            pill_runs(&after, line).len(),
+            pills_before.len() - 1,
+            "{token}: every other pill stays a pill"
+        );
+    }
+}
+
+#[test]
+fn pill_hits_use_the_formatted_pill_footprint() {
+    let mut h = Harness::new(TASK);
+    h.state.set_caret(TASK.len());
+    let layout = h.layout();
+    let token = "@sched(2026-12-13)";
+    let start = find(TASK, token);
+    let run = pill_runs(&layout, 0)
+        .into_iter()
+        .find(|run| run.range.start == start)
+        .expect("sched pill");
+    let raw_width = token.chars().count() as f32 * BODY_W;
+    assert!(
+        run.width < raw_width,
+        "the formatted pill is narrower than its raw text"
+    );
+    let y = layout.lines()[0].y + LINE_H * 0.5;
+
+    let mut inside = Harness::new(TASK);
+    inside.state.set_caret(TASK.len());
+    inside.clicks((run.x + run.width - 0.5, y), 2);
+    assert_eq!(inside.selected(), token);
+
+    let just_past = run.x + run.width + 0.5;
+    assert!(just_past < run.x + raw_width);
+    h.clicks((just_past, y), 2);
+    assert_ne!(h.selected(), token);
+    assert_eq!(h.selected(), " ");
+}
+
+#[test]
+fn checkboxes_toggle_on_every_press_and_never_select_or_reveal() {
+    let mut h = Harness::new(TASK);
+    h.state.set_caret(TASK.len());
+    let layout = h.layout();
+    let checkbox = layout.lines()[0]
+        .runs
+        .iter()
+        .find(|run| matches!(run.kind, RunKind::InlineBox(BoxKind::Checkbox { .. })))
+        .expect("checkbox")
+        .clone();
+    let point = (
+        checkbox.x + checkbox.width * 0.5,
+        layout.lines()[0].y + LINE_H * 0.5,
+    );
+    let before = h.state.selection();
+    for count in 1..=3 {
+        assert_eq!(
+            h.press(point, count, false),
+            PressOutcome::Task {
+                command: TaskCommand::Toggle,
+                offset: checkbox.range.start
+            },
+            "press {count}"
+        );
+        assert_eq!(h.state.selection(), before, "press {count}");
+        assert!(h.layout().revealed().is_empty(), "press {count}");
+        assert_eq!(h.mouse.unit(), None);
+    }
+    let layout = h.layout();
+    let outcome = h.mouse.press(
+        Press {
+            x: point.0,
+            y: point.1,
+            click_count: 2,
+            shift: false,
+            alt: true,
+        },
+        &mut h.state,
+        &mut h.vim,
+        &layout,
+    );
+    assert_eq!(
+        outcome,
+        PressOutcome::Task {
+            command: TaskCommand::Cancel,
+            offset: checkbox.range.start
+        }
+    );
+    assert!(!h.drag((point.0 + 200.0, point.1)));
+    assert_eq!(h.state.selection(), before);
+}
+
+#[test]
+fn a_double_click_after_a_checkbox_press_does_not_reuse_a_stale_target() {
+    let text = "- [ ] alpha beta\n";
+    let mut h = Harness::new(text);
+    h.state.set_caret(text.len());
+    h.clicks(h.at(find(text, "beta"), 0.5), 1);
+    let layout = h.layout();
+    let checkbox = layout.lines()[0]
+        .runs
+        .iter()
+        .find(|run| matches!(run.kind, RunKind::InlineBox(BoxKind::Checkbox { .. })))
+        .expect("checkbox")
+        .clone();
+    let cb = (checkbox.x + 1.0, layout.lines()[0].y + 5.0);
+    assert!(matches!(h.press(cb, 1, false), PressOutcome::Task { .. }));
+    let alpha = h.at(find(text, "alpha"), 0.5);
+    assert_eq!(h.press(alpha, 2, false), PressOutcome::Selected);
+    assert_eq!(h.selected(), "alpha");
+}
+
+fn vim_selection(h: &Harness) -> (Mode, SelectionKind) {
+    (h.vim.mode(), h.state.selection().kind)
+}
+
+#[test]
+fn vim_double_click_from_normal_enters_charwise_visual_on_the_word() {
+    let text = "keep foo_bar here\n";
+    let mut h = Harness::vim(text);
+    h.clicks(h.at(find(text, "foo_bar") + 3, 0.5), 2);
+    assert_eq!(
+        vim_selection(&h),
+        (
+            Mode::Visual(VisualKind::Char),
+            SelectionKind::Visual(VisualKind::Char)
+        )
+    );
+    assert_eq!(h.selected(), "foo_bar");
+    assert_eq!(h.vim.mode_label(), "VISUAL");
+    h.key('d');
+    assert_eq!(h.state.text(), "keep  here\n");
+    assert_eq!(h.vim.mode(), Mode::Normal);
+}
+
+#[test]
+fn vim_double_click_then_y_and_c_act_on_the_word() {
+    let text = "keep word here\n";
+    let mut h = Harness::vim(text);
+    h.clicks(h.at(find(text, "word"), 0.5), 2);
+    h.key('y');
+    assert_eq!(h.vim.mode(), Mode::Normal);
+    assert_eq!(h.state.text(), text);
+    h.key('P');
+    assert_eq!(h.state.text(), "keep wordword here\n");
+
+    let mut h = Harness::vim(text);
+    h.clicks(h.at(find(text, "word") + 3, 0.5), 2);
+    h.key('c');
+    assert_eq!(h.vim.mode(), Mode::Insert);
+    h.text("line");
+    assert_eq!(h.state.text(), "keep line here\n");
+}
+
+#[test]
+fn vim_triple_click_from_normal_enters_linewise_visual() {
+    let text = "one\ntwo two\nthree\n";
+    let mut h = Harness::vim(text);
+    h.clicks(h.at(find(text, "two") + 5, 0.5), 3);
+    assert_eq!(
+        vim_selection(&h),
+        (
+            Mode::Visual(VisualKind::Line),
+            SelectionKind::Visual(VisualKind::Line)
+        )
+    );
+    assert_eq!(h.selected(), "two two\n");
+    assert_eq!(h.vim.mode_label(), "V-LINE");
+    h.key('d');
+    assert_eq!(h.state.text(), "one\nthree\n");
+}
+
+#[test]
+fn vim_visual_drag_and_shift_click_extend_by_units() {
+    let text = "one two three four\n";
+    let mut h = Harness::vim(text);
+    h.clicks(h.at(find(text, "three") + 1, 0.5), 2);
+    assert!(h.drag(h.at(1, 0.5)));
+    assert_eq!(h.selected(), "one two three");
+    assert_eq!(
+        h.state.selection().kind,
+        SelectionKind::Visual(VisualKind::Char)
+    );
+    h.press(h.at(find(text, "four") + 2, 0.5), 1, true);
+    assert_eq!(h.selected(), "three four");
+    assert_eq!(h.vim.mode(), Mode::Visual(VisualKind::Char));
+
+    let text = "aa\nbb\ncc\ndd\n";
+    let mut h = Harness::vim(text);
+    h.clicks(h.at(4, 0.5), 3);
+    assert!(h.drag(h.at(10, 0.5)));
+    assert_eq!(h.selected(), "bb\ncc\ndd\n");
+    assert!(h.drag(h.at(0, 0.5)));
+    assert_eq!(h.selected(), "aa\nbb\n");
+    h.key('d');
+    assert_eq!(h.state.text(), "cc\ndd\n");
+}
+
+#[test]
+fn vim_double_click_from_operator_pending_cancels_the_operator() {
+    let text = "one two\n";
+    let mut h = Harness::vim(text);
+    h.key('d');
+    assert_eq!(h.vim.mode(), Mode::OperatorPending);
+    h.clicks(h.at(5, 0.5), 2);
+    assert_eq!(h.vim.mode(), Mode::Visual(VisualKind::Char));
+    assert_eq!(h.selected(), "two");
+    assert_eq!(h.state.text(), text);
+}
+
+#[test]
+fn vim_insert_double_click_is_a_native_selection_that_typing_replaces() {
+    let text = "keep word here\n";
+    let mut h = Harness::vim(text);
+    h.key('i');
+    h.clicks(h.at(find(text, "word"), 0.5), 2);
+    assert_eq!(vim_selection(&h), (Mode::Insert, SelectionKind::Exclusive));
+    assert_eq!(h.selected(), "word");
+    h.text("text");
+    assert_eq!(h.state.text(), "keep text here\n");
+    assert_eq!(h.vim.mode(), Mode::Insert);
+    h.text("!");
+    assert_eq!(h.state.text(), "keep text! here\n");
+
+    let mut h = Harness::vim(text);
+    h.key('i');
+    h.clicks(h.at(find(text, "word"), 0.5), 2);
+    h.named(KeyCode::Backspace);
+    assert_eq!(h.state.text(), "keep  here\n");
+    assert_eq!(h.vim.mode(), Mode::Insert);
+    assert_eq!(h.state.selection(), exclusive(5, 5));
+    h.named(KeyCode::Backspace);
+    assert_eq!(h.state.text(), "keep here\n");
+
+    let mut h = Harness::vim(text);
+    h.key('i');
+    h.clicks(h.at(find(text, "here"), 0.5), 3);
+    assert_eq!(h.selected(), text);
+    h.named(KeyCode::Enter);
+    assert_eq!(h.state.text(), "\n");
+    assert_eq!(h.vim.mode(), Mode::Insert);
+}
+
+#[test]
+fn vim_insert_typing_replaces_the_selection_as_one_undo_step() {
+    let text = "keep word here\n";
+    let mut h = Harness::vim(text);
+    h.key('i');
+    h.clicks(h.at(find(text, "word"), 0.5), 2);
+    h.text("x");
+    h.named(KeyCode::Esc);
+    assert_eq!(h.state.text(), "keep x here\n");
+    h.key('u');
+    assert_eq!(h.state.text(), text);
+}
+
+#[test]
+fn mouse_selections_leave_the_layout_laws_intact() {
+    let text = "# Head **bold** [link](<a.md>) $x^2$\n- [ ] task @due(2026-12-05) #t\n\nplain\n";
+    for count in 1..=3 {
+        for offset in [2, 9, 18, find(text, "task") + 1, find(text, "plain") + 2] {
+            let mut h = Harness::wrapped(text, 90.0);
+            let point = h.at(offset, 0.5);
+            h.clicks(point, count);
+            h.layout();
+            h.drag((point.0 + 35.0, point.1 + LINE_H));
+            h.layout();
+        }
+    }
+}
+
+#[test]
+fn a_selection_range_never_splits_a_grapheme() {
+    let text = "go e\u{301}te \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}! na\u{ef}ve\n";
+    let boundaries: Vec<usize> = {
+        use unicode_segmentation::UnicodeSegmentation;
+        text.grapheme_indices(true)
+            .map(|(i, _)| i)
+            .chain([text.len()])
+            .collect()
+    };
+    for start in boundaries.iter().copied().filter(|&b| b < text.len() - 1) {
+        let mut h = Harness::new(text);
+        h.clicks(h.at(start, 0.5), 2);
+        let Range { start: s, end: e } = h.state.selected_range();
+        assert!(
+            boundaries.contains(&s) && boundaries.contains(&e),
+            "{start}"
+        );
+        assert!(s <= start && start < e, "{start}: {s}..{e}");
+    }
+}

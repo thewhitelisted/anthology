@@ -198,6 +198,14 @@ impl VimHost {
         self.engine.mode()
     }
 
+    pub fn enter_visual(&mut self, kind: VisualKind, state: &mut EditorState) -> bool {
+        if !self.enabled || !self.engine.enter_visual(kind) {
+            return false;
+        }
+        state.set_caret_shape(Self::caret_shape_for_mode(self.engine.mode()));
+        true
+    }
+
     pub fn mode_label(&self) -> &'static str {
         match self.engine.mode() {
             Mode::Normal | Mode::OperatorPending => "NORMAL",
@@ -276,6 +284,27 @@ impl VimHost {
         layout: &Layout,
         diagnostics: &[Span],
     ) -> VimStepReport {
+        if let Some(deletes_only) = replaces_selection(&input)
+            && self.enabled
+            && self.engine.mode() == Mode::Insert
+            && state.selection().kind == SelectionKind::Exclusive
+            && !state.selected_range().is_empty()
+        {
+            let mutated = match state.replace_range_with_edits(state.selected_range(), "") {
+                Some(applied) => {
+                    self.notify_edited(&applied);
+                    true
+                }
+                None => false,
+            };
+            if deletes_only || !mutated {
+                return VimStepReport {
+                    consumed: true,
+                    mutated,
+                    ..VimStepReport::default()
+                };
+            }
+        }
         let adapter = VimLayoutAdapter::new(layout);
         let outcome = {
             let text = state.content().unwrap_or(&self.empty_fallback);
@@ -496,6 +525,18 @@ impl VimHost {
                 )
             }
         }
+    }
+}
+
+fn replaces_selection(input: &Input) -> Option<bool> {
+    match input {
+        Input::Text(text) => Some(text.is_empty()),
+        Input::Key(key) if key.modifiers() == Modifiers::NONE => match key.code() {
+            KeyCode::Backspace | KeyCode::Delete => Some(true),
+            KeyCode::Enter | KeyCode::Tab | KeyCode::Char(_) => Some(false),
+            _ => None,
+        },
+        _ => None,
     }
 }
 
