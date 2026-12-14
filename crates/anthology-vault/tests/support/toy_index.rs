@@ -689,11 +689,19 @@ fn own_write(rng: &mut Rng, disk: &mut Disk, now: i128) -> Msg {
 }
 
 pub fn history(rng: &mut Rng) -> Vec<Step> {
+    history_with(rng, 2..9, 1)
+}
+
+pub fn long_history(rng: &mut Rng) -> Vec<Step> {
+    history_with(rng, 30..61, 5)
+}
+
+fn history_with(rng: &mut Rng, steps_in: std::ops::Range<usize>, rarity: usize) -> Vec<Step> {
     let mut disk = Disk::default();
     let mut steps = Vec::new();
     let mut now: i128 = 10;
     let mut first = true;
-    for _ in 0..2 + rng.below(7) {
+    for _ in 0..steps_in.start + rng.below(steps_in.len()) {
         now += 1 + rng.below(8) as i128;
         let msg = if first {
             first = false;
@@ -704,8 +712,9 @@ pub fn history(rng: &mut Rng) -> Vec<Step> {
                 unreadable: unreadable(rng),
             }
         } else {
+            let rare = rarity == 1 || rng.chance(1, rarity);
             match rng.below(12) {
-                0 => {
+                0 if rare => {
                     evolve(rng, &mut disk, now);
                     let mut table: Vec<(Path, Meta)> =
                         disk.0.iter().map(|(p, m, _)| (p.clone(), *m)).collect();
@@ -718,7 +727,7 @@ pub fn history(rng: &mut Rng) -> Vec<Step> {
                     }
                 }
                 1 => Msg::Tick,
-                2 => Msg::RootLost,
+                2 if rare => Msg::RootLost,
                 3 | 4 => own_write(rng, &mut disk, now),
                 _ => {
                     let events = evolve(rng, &mut disk, now);

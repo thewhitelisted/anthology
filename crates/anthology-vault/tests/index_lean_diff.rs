@@ -10,7 +10,9 @@ use std::collections::BTreeMap;
 use anthology_vault::index::{
     Change, Edit, Event, Index, Kind, Meta, Msg, Path, Report, Write, Written, Wrote,
 };
-use toy_index::{Disk, Rng, Step, Toy, content, history, meta, path, show_history, show_out};
+use toy_index::{
+    Disk, Rng, Step, Toy, content, history, long_history, meta, path, show_history, show_out,
+};
 
 fn parse_path(s: &str) -> Path {
     if s == "." {
@@ -307,9 +309,9 @@ fn lean_index_model_matches_rust() {
     assert!(named.len() >= 80, "{} scenarios", named.len());
     let (named_steps, named_mismatches) = compare(&binary, &named);
     let mut rng = Rng(test_knobs::generator_seed(0x5eed_1de0_0000_0001));
-    let generated: Vec<Vec<Step>> = (0..test_knobs::scaled(20_000))
-        .map(|_| history(&mut rng))
-        .collect();
+    let short = test_knobs::scaled(20_000);
+    let mut generated: Vec<Vec<Step>> = (0..short).map(|_| history(&mut rng)).collect();
+    generated.extend((0..test_knobs::scaled(2_000)).map(|_| long_history(&mut rng)));
     let rescans = generated
         .iter()
         .flatten()
@@ -319,16 +321,29 @@ fn lean_index_model_matches_rust() {
     println!("index lean differential branches: {seen:?}");
     let random: Vec<String> = generated.iter().map(|h| show_history(h)).collect();
     let (random_steps, random_mismatches) = compare(&binary, &random);
-    let kinds = |f: fn(&Msg) -> bool| generated.iter().flatten().filter(|s| f(&s.msg)).count();
+    for (name, set) in [
+        ("short", &generated[..short]),
+        ("long", &generated[short..]),
+    ] {
+        let kinds = |f: fn(&Msg) -> bool| set.iter().flatten().filter(|s| f(&s.msg)).count();
+        let lengths: Vec<usize> = set.iter().map(Vec::len).collect();
+        println!(
+            "index lean differential, {name} random histories: {} histories of {} to {} steps, {} steps: {} startups, {} batches, {} own writes, {} ticks, {} root lost",
+            set.len(),
+            lengths.iter().min().unwrap_or(&0),
+            lengths.iter().max().unwrap_or(&0),
+            lengths.iter().sum::<usize>(),
+            kinds(|m| matches!(m, Msg::Startup { .. })),
+            kinds(|m| matches!(m, Msg::Batch { .. })),
+            kinds(|m| matches!(m, Msg::Own { .. })),
+            kinds(|m| matches!(m, Msg::Tick)),
+            kinds(|m| matches!(m, Msg::RootLost)),
+        );
+    }
     println!(
-        "index lean differential: {} named histories ({named_steps} steps), {} random histories ({random_steps} steps; {} startups, {} batches, {} own writes, {} ticks, {} root lost, {rescans} rescans), {} mismatches",
+        "index lean differential: {} named histories ({named_steps} steps), {} random histories ({random_steps} steps, {rescans} rescans), {} mismatches",
         named.len(),
         random.len(),
-        kinds(|m| matches!(m, Msg::Startup { .. })),
-        kinds(|m| matches!(m, Msg::Batch { .. })),
-        kinds(|m| matches!(m, Msg::Own { .. })),
-        kinds(|m| matches!(m, Msg::Tick)),
-        kinds(|m| matches!(m, Msg::RootLost)),
         named_mismatches.len() + random_mismatches.len()
     );
     let all: Vec<String> = named_mismatches
