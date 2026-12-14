@@ -562,7 +562,7 @@ fn build_wrap_units<S: TextShaper>(
                                 .iter()
                                 .sum::<f32>();
                         let inset = ((width - raw_width) * 0.5).max(0.0);
-                        Some((inset, inset + raw_width))
+                        Some((inset, (inset + raw_width).min(width)))
                     }
                     _ => Some((0.0, width)),
                 };
