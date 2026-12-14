@@ -2,7 +2,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use anthology_parse::{BlockKind, BlockNode, Document, Inline, TaskState};
+use anthology_parse::{BlockKind, BlockNode, Document, Inline, Span, TaskState};
 use anthology_text::Content;
 
 use crate::reveal::{
@@ -61,10 +61,23 @@ pub struct InlineRun {
     pub width: f32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LineBlockStyle {
+    pub blockquote_depth: u8,
+    pub in_fenced_code: bool,
+    pub is_thematic_break: bool,
+    pub is_heading: bool,
+    pub is_setext_underline: bool,
+    pub is_cancelled_task: bool,
+    pub is_done_task: bool,
+    pub task_text_start: Option<usize>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LogicalRun {
     pub range: Range<usize>,
     pub kind: RunKind,
+    pub pill_slot: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +89,7 @@ pub(crate) struct CollapsedBlock {
 pub(crate) struct DocumentDecorations {
     pub collapsed: BTreeMap<usize, CollapsedBlock>,
     line_styles: BTreeMap<usize, RunStyle>,
+    line_block_styles: BTreeMap<usize, LineBlockStyle>,
     line_decorations: BTreeMap<usize, Vec<LogicalRun>>,
 }
 
@@ -83,6 +97,7 @@ impl DocumentDecorations {
     pub(crate) fn build(text: &Content, document: &Document, reveal: &RevealState) -> Self {
         let mut collapsed = BTreeMap::new();
         let mut line_styles = BTreeMap::new();
+        let mut line_block_styles: BTreeMap<usize, LineBlockStyle> = BTreeMap::new();
         let mut line_decorations: BTreeMap<usize, Vec<LogicalRun>> = BTreeMap::new();
         let len = text.len_bytes();
 
@@ -94,6 +109,14 @@ impl DocumentDecorations {
                 let Some((first_line, last_line)) = span_line_bounds(text, node.span) else {
                     continue;
                 };
+
+                record_line_block_style(
+                    text,
+                    &node.kind,
+                    first_line,
+                    last_line,
+                    &mut line_block_styles,
+                );
 
                 match &node.kind {
                     BlockKind::Frontmatter(fm) if !reveal.is_block_revealed(node.span) => {
@@ -171,6 +194,7 @@ impl DocumentDecorations {
         Self {
             collapsed,
             line_styles,
+            line_block_styles,
             line_decorations,
         }
     }
@@ -180,6 +204,13 @@ impl DocumentDecorations {
             .get(&line)
             .copied()
             .unwrap_or(RunStyle::Body)
+    }
+
+    pub(crate) fn block_style(&self, line: usize) -> LineBlockStyle {
+        self.line_block_styles
+            .get(&line)
+            .copied()
+            .unwrap_or_default()
     }
 
     pub(crate) fn runs_for_line(
@@ -196,6 +227,7 @@ impl DocumentDecorations {
             return vec![LogicalRun {
                 range: content_range,
                 kind: RunKind::Text(base),
+                pill_slot: false,
             }];
         };
 
@@ -209,6 +241,7 @@ impl DocumentDecorations {
                 (s < e).then(|| LogicalRun {
                     range: s..e,
                     kind: run.kind.clone(),
+                    pill_slot: run.pill_slot,
                 })
             })
             .collect();
@@ -218,6 +251,7 @@ impl DocumentDecorations {
         let mut segments = vec![LogicalRun {
             range: content_range,
             kind: RunKind::Text(base),
+            pill_slot: false,
         }];
 
         for dec in clamped {
@@ -258,6 +292,7 @@ fn paint_decoration(segments: Vec<LogicalRun>, dec: LogicalRun) -> Vec<LogicalRu
             out.push(LogicalRun {
                 range: seg.range.start..dec.range.start,
                 kind: seg.kind.clone(),
+                pill_slot: seg.pill_slot,
             });
         }
         if !placed {
@@ -268,6 +303,7 @@ fn paint_decoration(segments: Vec<LogicalRun>, dec: LogicalRun) -> Vec<LogicalRu
             out.push(LogicalRun {
                 range: dec.range.end..seg.range.end,
                 kind: seg.kind,
+                pill_slot: seg.pill_slot,
             });
         }
     }
@@ -283,9 +319,10 @@ fn coalesce_runs(segments: Vec<LogicalRun>) -> Vec<LogicalRun> {
     let mut merged: Vec<LogicalRun> = Vec::with_capacity(segments.len());
     for seg in segments {
         let can_merge = !matches!(seg.kind, RunKind::InlineBox(_))
-            && merged
-                .last()
-                .is_some_and(|prev| prev.kind == seg.kind && prev.range.end == seg.range.start);
+            && !seg.pill_slot
+            && merged.last().is_some_and(|prev| {
+                !prev.pill_slot && prev.kind == seg.kind && prev.range.end == seg.range.start
+            });
         if can_merge {
             if let Some(prev) = merged.last_mut() {
                 prev.range.end = seg.range.end;
@@ -295,6 +332,62 @@ fn coalesce_runs(segments: Vec<LogicalRun>) -> Vec<LogicalRun> {
         }
     }
     merged
+}
+
+fn record_line_block_style(
+    text: &Content,
+    kind: &BlockKind,
+    first_line: usize,
+    last_line: usize,
+    out: &mut BTreeMap<usize, LineBlockStyle>,
+) {
+    match kind {
+        BlockKind::BlockQuote => {
+            for line in first_line..=last_line {
+                let entry = out.entry(line).or_default();
+                entry.blockquote_depth = entry.blockquote_depth.saturating_add(1);
+            }
+        }
+        BlockKind::FencedCode { .. } => {
+            for line in first_line..=last_line {
+                out.entry(line).or_default().in_fenced_code = true;
+            }
+        }
+        BlockKind::ThematicBreak => {
+            for line in first_line..=last_line {
+                out.entry(line).or_default().is_thematic_break = true;
+            }
+        }
+        BlockKind::Heading { content, .. } => {
+            for line in first_line..=last_line {
+                let entry = out.entry(line).or_default();
+                entry.is_heading = true;
+                if let Ok(lc) = text.line_content_range(line)
+                    && lc.start < lc.end
+                    && !content
+                        .lines
+                        .iter()
+                        .any(|l| l.start >= lc.start && l.end <= lc.end)
+                {
+                    entry.is_setext_underline = true;
+                }
+            }
+        }
+        BlockKind::ListItem(item) => {
+            if let Some(task) = item.task
+                && let Some(line) = line_of_offset(text, item.marker.start)
+            {
+                let entry = out.entry(line).or_default();
+                entry.task_text_start = Some(task.checkbox.end);
+                match task.state {
+                    TaskState::Cancelled => entry.is_cancelled_task = true,
+                    TaskState::Done => entry.is_done_task = true,
+                    TaskState::Open => {}
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 fn base_style_for_node(node: &BlockNode) -> Option<RunStyle> {
@@ -377,20 +470,16 @@ fn collect_block_decorations(
             };
             let touched = reveal.is_line_touched(line);
             if let Some(task) = item.task {
-                if touched {
-                    if item.marker.start < item.marker.end {
+                let prefix_span = Span {
+                    start: item.marker.start,
+                    end: task.checkbox.end,
+                };
+                if reveal.is_inline_revealed(prefix_span) {
+                    if item.marker.start < task.checkbox.end {
                         push_dec(
                             out,
                             line,
-                            item.marker.start..item.marker.end,
-                            RunKind::Text(RunStyle::SyntaxRevealed),
-                        );
-                    }
-                    if task.checkbox.start < task.checkbox.end {
-                        push_dec(
-                            out,
-                            line,
-                            task.checkbox.start..task.checkbox.end,
+                            item.marker.start..task.checkbox.end,
                             RunKind::Text(RunStyle::SyntaxRevealed),
                         );
                     }
@@ -412,13 +501,13 @@ fn collect_block_decorations(
                         );
                     }
                 }
-            } else if touched && item.marker.start < item.marker.end {
-                push_dec(
-                    out,
-                    line,
-                    item.marker.start..item.marker.end,
-                    RunKind::Text(RunStyle::SyntaxRevealed),
-                );
+            } else if item.marker.start < item.marker.end {
+                let kind = if touched {
+                    RunKind::Text(RunStyle::SyntaxRevealed)
+                } else {
+                    RunKind::Text(RunStyle::ListMarker)
+                };
+                push_dec(out, line, item.marker.start..item.marker.end, kind);
             }
         }
         BlockKind::BlockQuote => {
@@ -615,25 +704,44 @@ fn collect_inline_decorations(
                 );
             }
         }
-        Inline::TaskToken { .. } | Inline::Priority { .. } | Inline::Tag { .. } => {
+        Inline::TaskToken { .. } | Inline::Priority { .. } => {
             if !in_task_item {
                 return;
             }
-            let raw = text.slice(span.start..span.end).unwrap_or_default();
-            for line in first_line..=last_line {
-                let kind = if reveal.is_line_touched(line) {
-                    RunKind::Text(RunStyle::SyntaxRevealed)
-                } else {
-                    RunKind::InlineBox(BoxKind::TaskPill { text: raw.clone() })
-                };
-                if let Ok(lc) = text.line_content_range(line) {
-                    let s = span.start.max(lc.start);
-                    let e = span.end.min(lc.end);
-                    if s < e {
-                        push_dec(out, line, s..e, kind);
-                    }
-                }
-            }
+            push_pill_slot(text, first_line, last_line, span, revealed, out);
+        }
+        Inline::Tag { .. } => {
+            push_pill_slot(text, first_line, last_line, span, revealed, out);
+        }
+    }
+}
+
+fn push_pill_slot(
+    text: &Content,
+    first_line: usize,
+    last_line: usize,
+    span: Span,
+    revealed: bool,
+    out: &mut BTreeMap<usize, Vec<LogicalRun>>,
+) {
+    let raw = text.slice(span.start..span.end).unwrap_or_default();
+    let kind = if revealed {
+        RunKind::Text(RunStyle::PillToken)
+    } else {
+        RunKind::InlineBox(BoxKind::TaskPill { text: raw })
+    };
+    for line in first_line..=last_line {
+        let Ok(lc) = text.line_content_range(line) else {
+            continue;
+        };
+        let s = span.start.max(lc.start);
+        let e = span.end.min(lc.end);
+        if s < e {
+            out.entry(line).or_default().push(LogicalRun {
+                range: s..e,
+                kind: kind.clone(),
+                pill_slot: true,
+            });
         }
     }
 }
@@ -668,8 +776,10 @@ fn push_dec(
     kind: RunKind,
 ) {
     if range.start < range.end {
-        out.entry(line)
-            .or_default()
-            .push(LogicalRun { range, kind });
+        out.entry(line).or_default().push(LogicalRun {
+            range,
+            kind,
+            pill_slot: false,
+        });
     }
 }

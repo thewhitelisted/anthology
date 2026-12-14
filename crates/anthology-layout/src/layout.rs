@@ -1,11 +1,17 @@
 use std::ops::Range;
 
-use anthology_parse::Document;
+use anthology_parse::{BlockKind, Document, Inline, LineSpan, Span};
 use anthology_text::Content;
 
-use crate::reveal::{CursorState, RevealState, compute_reveal};
-use crate::runs::{DocumentDecorations, InlineRun, LogicalRun, RunKind};
-use crate::shaper::{RunStyle, TextShaper, sanitize_non_negative, sanitize_positive};
+use crate::reveal::{
+    CursorState, RevealState, blockquote_prefix_range, compute_reveal, snap_to_grapheme_back,
+};
+use crate::runs::{BoxKind, DocumentDecorations, InlineRun, LineBlockStyle, LogicalRun, RunKind};
+use crate::shaper::{
+    InlineBoxKind, RunStyle, TextShaper, sanitize_non_negative, sanitize_positive,
+};
+
+const BLOCKQUOTE_BAR_GUTTER: f32 = 12.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct VisualLine {
@@ -49,6 +55,8 @@ pub struct VisualLineLayout {
     pub width: f32,
     pub height: f32,
     pub is_collapsed: bool,
+    pub block_style: LineBlockStyle,
+    pub strike: Option<(f32, f32)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -125,6 +133,8 @@ impl Layout {
                     width,
                     height,
                     is_collapsed: true,
+                    block_style: decorations.block_style(logical_line),
+                    strike: None,
                 });
 
                 while logical_line < line_count
@@ -141,7 +151,15 @@ impl Layout {
                 .line_content_range(logical_line)
                 .unwrap_or_else(|_| line_range.clone());
             let base_style = decorations.base_style(logical_line);
+            let block_style = decorations.block_style(logical_line);
             let base_height = sanitize_positive(shaper.line_metrics(base_style).line_height, 1.0);
+            let start_x = blockquote_line_start_x(
+                text,
+                logical_line,
+                block_style.blockquote_depth,
+                reveal.is_line_touched(logical_line),
+                shaper,
+            );
 
             if content_range.is_empty() {
                 lines.push(VisualLineLayout {
@@ -150,12 +168,14 @@ impl Layout {
                     runs: Vec::new(),
                     stops: vec![CaretStop {
                         offset: line_range.start,
-                        x: 0.0,
+                        x: start_x,
                     }],
                     y: 0.0,
-                    width: 0.0,
+                    width: start_x,
                     height: base_height,
                     is_collapsed: false,
+                    block_style,
+                    strike: None,
                 });
             } else {
                 let logical_runs =
@@ -163,11 +183,15 @@ impl Layout {
                 let units = build_wrap_units(text, &logical_runs, shaper, base_height);
                 wrap_units_into_lines(
                     &units,
-                    logical_line,
-                    line_range,
-                    content_range,
-                    base_height,
-                    max_width,
+                    LineWrapContext {
+                        logical_line,
+                        line_range,
+                        content_range,
+                        base_height,
+                        start_x,
+                        block_style,
+                        max_width,
+                    },
                     &mut lines,
                 );
             }
@@ -187,6 +211,8 @@ impl Layout {
                 width: 0.0,
                 height: base_height,
                 is_collapsed: false,
+                block_style: LineBlockStyle::default(),
+                strike: None,
             });
         }
 
@@ -260,7 +286,7 @@ impl Layout {
         }
         match line.stops.binary_search_by_key(&offset, |stop| stop.offset) {
             Ok(idx) => line.stops[idx].x,
-            Err(0) => 0.0,
+            Err(0) => line.stops.first().map_or(0.0, |stop| stop.x),
             Err(idx) => line.stops[idx - 1].x,
         }
     }
@@ -310,6 +336,85 @@ impl Layout {
         self.offset_at_x(line, x)
     }
 
+    pub fn run_at_point(&self, x: f32, y: f32) -> Option<(&VisualLineLayout, &InlineRun)> {
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        let line = self.line_at_y(y);
+        if y < line.y || y > line.y + line.height {
+            return None;
+        }
+        let run = line
+            .runs
+            .iter()
+            .find(|run| run.width > 0.0 && x >= run.x && x <= run.x + run.width)?;
+        Some((line, run))
+    }
+
+    pub fn click_offset_at_point(
+        &self,
+        text: &Content,
+        document: &Document,
+        x: f32,
+        y: f32,
+    ) -> usize {
+        if let Some((line, run)) = self.run_at_point(x, y) {
+            match &run.kind {
+                RunKind::InlineBox(BoxKind::InlineMath { .. }) => {
+                    let rel_x = ((x - run.x) / run.width.max(1.0)).clamp(0.0, 1.0);
+                    let inner = find_inline_math_inner(document, &run.range)
+                        .unwrap_or_else(|| fallback_inline_math_inner(text, &run.range));
+                    return proportional_grapheme_in_range(text, inner, rel_x);
+                }
+                RunKind::InlineBox(BoxKind::DisplayMath { .. }) => {
+                    let rel_x = ((x - run.x) / run.width.max(1.0)).clamp(0.0, 1.0);
+                    let rel_y = ((y - line.y) / line.height.max(1.0)).clamp(0.0, 1.0);
+                    if let Some((span, lines)) = find_display_math_content(document, &run.range) {
+                        let non_empty: Vec<Range<usize>> = lines
+                            .iter()
+                            .filter_map(|l| {
+                                let mut end = l.end;
+                                while end > l.start
+                                    && text
+                                        .slice(end - 1..end)
+                                        .is_ok_and(|ch| ch == "\n" || ch == "\r")
+                                {
+                                    end -= 1;
+                                }
+                                (l.start < end).then_some(l.start..end)
+                            })
+                            .collect();
+                        if !non_empty.is_empty() {
+                            let idx = ((non_empty.len() as f32) * rel_y)
+                                .floor()
+                                .clamp(0.0, (non_empty.len() - 1) as f32)
+                                as usize;
+                            return proportional_grapheme_in_range(
+                                text,
+                                non_empty[idx].clone(),
+                                rel_x,
+                            );
+                        }
+                        if span.start < span.end {
+                            return proportional_grapheme_in_range(
+                                text,
+                                span.start..span.end,
+                                rel_x,
+                            );
+                        }
+                        return snap_to_grapheme_back(text, span.start);
+                    }
+                }
+                RunKind::InlineBox(BoxKind::TaskPill { .. }) => {
+                    let rel_x = ((x - run.x) / run.width.max(1.0)).clamp(0.0, 1.0);
+                    return proportional_interior_grapheme_in_range(text, run.range.clone(), rel_x);
+                }
+                _ => {}
+            }
+        }
+        self.offset_at_point(x, y)
+    }
+
     pub fn viewport(&self) -> Viewport {
         let slice = self.viewport_lines();
         let first = slice.first().map_or(self.lines[0].range, |line| line.range);
@@ -353,6 +458,10 @@ impl Layout {
         self.first_visible_index = idx;
     }
 
+    pub fn viewport_height(&self) -> f32 {
+        self.viewport_height
+    }
+
     pub fn set_viewport_height(&mut self, height: f32) {
         self.viewport_height = sanitize_non_negative(height);
     }
@@ -373,7 +482,10 @@ impl Layout {
 struct WrapUnit {
     range: Range<usize>,
     kind: RunKind,
+    lead: f32,
     width: f32,
+    trail: f32,
+    ink: Option<(f32, f32)>,
     height: f32,
     is_whitespace: bool,
     grapheme_starts: Vec<usize>,
@@ -429,7 +541,10 @@ fn build_wrap_units<S: TextShaper>(
                     units.push(WrapUnit {
                         range: pair[0]..pair[1],
                         kind: RunKind::Hidden,
+                        lead: 0.0,
                         width: 0.0,
+                        trail: 0.0,
+                        ink: None,
                         height: base_height,
                         is_whitespace: false,
                         grapheme_starts: vec![pair[0]],
@@ -439,12 +554,27 @@ fn build_wrap_units<S: TextShaper>(
             RunKind::InlineBox(box_kind) => {
                 let size = shaper.measure_box(box_kind.as_shaper_kind());
                 let width = sanitize_non_negative(size.width);
+                let ink = match box_kind {
+                    BoxKind::Checkbox { .. } => None,
+                    BoxKind::TaskPill { .. } => {
+                        let raw_width =
+                            grapheme_widths(text, run.range.clone(), &boundaries, shaper)
+                                .iter()
+                                .sum::<f32>();
+                        let inset = ((width - raw_width) * 0.5).max(0.0);
+                        Some((inset, inset + raw_width))
+                    }
+                    _ => Some((0.0, width)),
+                };
                 let height = sanitize_positive(size.height, base_height).max(base_height);
                 let grapheme_starts = boundaries[..boundaries.len() - 1].to_vec();
                 units.push(WrapUnit {
                     range: run.range.clone(),
                     kind: RunKind::InlineBox(box_kind.clone()),
+                    lead: 0.0,
                     width,
+                    trail: 0.0,
+                    ink,
                     height,
                     is_whitespace: false,
                     grapheme_starts,
@@ -460,23 +590,36 @@ fn build_wrap_units<S: TextShaper>(
                 let line_h =
                     sanitize_positive(shaper.line_metrics(*style).line_height, base_height)
                         .max(base_height);
+                let glyph_widths = monotone_widths(&raw_xs, boundaries.len() - 1);
+                let (lead, trail) = if run.pill_slot {
+                    let raw_width = glyph_widths.iter().sum::<f32>();
+                    let slot_width = sanitize_non_negative(
+                        shaper
+                            .measure_box(InlineBoxKind::TaskPill { text: &slice })
+                            .width,
+                    );
+                    let lead = ((slot_width - raw_width) * 0.5).max(0.0);
+                    (lead, (slot_width - raw_width - lead).max(0.0))
+                } else {
+                    (0.0, 0.0)
+                };
+                let last_idx = glyph_widths.len() - 1;
 
-                let mut prev_x = 0.0_f32;
                 for (idx, pair) in boundaries.windows(2).enumerate() {
-                    let next_raw = raw_xs.get(idx + 1).copied().unwrap_or(prev_x);
-                    let next_x = sanitize_non_negative(next_raw).max(prev_x);
-                    let width = (next_x - prev_x).max(0.0);
-                    prev_x = next_x;
-
                     let cluster = slice
                         .get(rel_offsets[idx]..rel_offsets[idx + 1])
                         .unwrap_or("");
                     let is_whitespace = cluster == " " || cluster == "\t";
+                    let unit_lead = if idx == 0 { lead } else { 0.0 };
+                    let glyph = glyph_widths[idx];
 
                     units.push(WrapUnit {
                         range: pair[0]..pair[1],
                         kind: RunKind::Text(*style),
-                        width,
+                        lead: unit_lead,
+                        width: glyph,
+                        trail: if idx == last_idx { trail } else { 0.0 },
+                        ink: (!is_whitespace).then_some((unit_lead, unit_lead + glyph)),
                         height: line_h,
                         is_whitespace,
                         grapheme_starts: vec![pair[0]],
@@ -489,103 +632,152 @@ fn build_wrap_units<S: TextShaper>(
     units
 }
 
-fn wrap_units_into_lines(
-    units: &[WrapUnit],
+fn monotone_widths(raw_xs: &[f32], count: usize) -> Vec<f32> {
+    let mut widths = Vec::with_capacity(count);
+    let mut prev_x = 0.0_f32;
+    for idx in 0..count {
+        let next_raw = raw_xs.get(idx + 1).copied().unwrap_or(prev_x);
+        let next_x = sanitize_non_negative(next_raw).max(prev_x);
+        widths.push((next_x - prev_x).max(0.0));
+        prev_x = next_x;
+    }
+    widths
+}
+
+fn grapheme_widths<S: TextShaper>(
+    text: &Content,
+    range: Range<usize>,
+    boundaries: &[usize],
+    shaper: &S,
+) -> Vec<f32> {
+    let slice = text.slice(range.clone()).unwrap_or_default();
+    let rel_offsets: Vec<usize> = boundaries.iter().map(|&abs| abs - range.start).collect();
+    let raw_xs = shaper.shape_run(&slice, RunStyle::PillToken, &rel_offsets);
+    monotone_widths(&raw_xs, boundaries.len() - 1)
+}
+
+struct LineWrapContext {
     logical_line: usize,
     line_range: Range<usize>,
     content_range: Range<usize>,
     base_height: f32,
+    start_x: f32,
+    block_style: LineBlockStyle,
     max_width: Option<f32>,
+}
+
+fn wrap_units_into_lines(
+    units: &[WrapUnit],
+    ctx: LineWrapContext,
     out: &mut Vec<VisualLineLayout>,
 ) {
     if units.is_empty() {
         out.push(VisualLineLayout {
-            range: VisualLine::new(line_range.start, line_range.end),
-            logical_line,
+            range: VisualLine::new(ctx.line_range.start, ctx.line_range.end),
+            logical_line: ctx.logical_line,
             runs: Vec::new(),
             stops: vec![CaretStop {
-                offset: line_range.start,
-                x: 0.0,
+                offset: ctx.line_range.start,
+                x: ctx.start_x,
             }],
             y: 0.0,
-            width: 0.0,
-            height: base_height,
+            width: ctx.start_x,
+            height: ctx.base_height,
             is_collapsed: false,
+            block_style: ctx.block_style,
+            strike: None,
         });
         return;
     }
 
     let mut line_start_unit = 0usize;
-    let mut cur_x = 0.0_f32;
+    let mut cur_x = ctx.start_x;
     let mut last_break_unit: Option<usize> = None;
 
     for i in 0..units.len() {
         let unit = &units[i];
-        if let Some(max_w) = max_width {
-            while cur_x > 0.0 && cur_x + unit.width > max_w {
+        if let Some(max_w) = ctx.max_width {
+            while cur_x > ctx.start_x && cur_x + unit.lead + unit.width + unit.trail > max_w {
                 let split_at = match last_break_unit {
                     Some(brk) if brk > line_start_unit && brk <= i => brk,
                     _ => i,
                 };
                 emit_visual_line(
                     &units[line_start_unit..split_at],
-                    logical_line,
+                    &ctx,
                     units[line_start_unit].range.start,
                     units[split_at - 1].range.end,
                     None,
-                    base_height,
                     out,
                 );
                 line_start_unit = split_at;
-                cur_x = 0.0;
+                cur_x = ctx.start_x;
                 last_break_unit = None;
                 for (offset_idx, carried) in units[line_start_unit..i].iter().enumerate() {
-                    cur_x += carried.width;
+                    cur_x += carried.lead + carried.width + carried.trail;
                     if carried.is_whitespace {
                         last_break_unit = Some(line_start_unit + offset_idx + 1);
                     }
                 }
             }
         }
-        cur_x += unit.width;
+        cur_x += unit.lead + unit.width + unit.trail;
         if unit.is_whitespace {
             last_break_unit = Some(i + 1);
         }
     }
 
-    let trailing_break = (content_range.end < line_range.end).then_some(content_range.end);
     emit_visual_line(
         &units[line_start_unit..],
-        logical_line,
+        &ctx,
         units[line_start_unit].range.start,
-        line_range.end,
-        trailing_break,
-        base_height,
+        ctx.line_range.end,
+        Some(ctx.content_range.end),
         out,
     );
 }
 
 fn emit_visual_line(
     slice: &[WrapUnit],
-    logical_line: usize,
+    ctx: &LineWrapContext,
     start: usize,
     end: usize,
-    trailing_break_offset: Option<usize>,
-    base_height: f32,
+    end_stop_offset: Option<usize>,
     out: &mut Vec<VisualLineLayout>,
 ) {
     let mut runs: Vec<InlineRun> = Vec::new();
     let mut stops: Vec<CaretStop> = Vec::with_capacity(slice.len() + 1);
-    let mut x = 0.0_f32;
-    let mut height = base_height;
+    let mut x = ctx.start_x;
+    let mut boundary_x = x;
+    let mut prev_trail = 0.0_f32;
+    let mut height = ctx.base_height;
+
+    let struck = ctx.block_style.is_done_task || ctx.block_style.is_cancelled_task;
+    let strike_from = ctx.block_style.task_text_start.unwrap_or(0);
+    let mut strike: Option<(f32, f32)> = None;
 
     for unit in slice {
         height = height.max(unit.height);
-        for &offset in &unit.grapheme_starts {
-            stops.push(CaretStop { offset, x });
+        if struck
+            && unit.range.start >= strike_from
+            && let Some((ink_start, ink_end)) = unit.ink
+        {
+            let span = (x + ink_start, x + ink_end);
+            strike = Some(strike.map_or(span, |(s, e)| (s.min(span.0), e.max(span.1))));
+        }
+        x += unit.lead;
+        for (idx, &offset) in unit.grapheme_starts.iter().enumerate() {
+            let stop_x = if idx == 0 && unit.lead <= 0.0 {
+                boundary_x
+            } else {
+                x
+            };
+            stops.push(CaretStop { offset, x: stop_x });
         }
 
         let can_merge = !matches!(unit.kind, RunKind::InlineBox(_))
+            && unit.lead <= 0.0
+            && prev_trail <= 0.0
             && runs
                 .last()
                 .is_some_and(|prev| prev.kind == unit.kind && prev.range.end == unit.range.start);
@@ -605,23 +797,143 @@ fn emit_visual_line(
         }
 
         x += unit.width;
+        boundary_x = x;
+        x += unit.trail;
+        prev_trail = unit.trail;
     }
 
-    if let Some(break_offset) = trailing_break_offset {
+    if let Some(offset) = end_stop_offset {
         stops.push(CaretStop {
-            offset: break_offset,
-            x,
+            offset,
+            x: boundary_x,
         });
     }
 
     out.push(VisualLineLayout {
         range: VisualLine::new(start, end),
-        logical_line,
+        logical_line: ctx.logical_line,
         runs,
         stops,
         y: 0.0,
         width: x,
         height,
         is_collapsed: false,
+        block_style: ctx.block_style,
+        strike,
     });
+}
+
+fn blockquote_line_start_x<S: TextShaper>(
+    text: &Content,
+    line: usize,
+    depth: u8,
+    is_touched: bool,
+    shaper: &S,
+) -> f32 {
+    if depth == 0 {
+        return 0.0;
+    }
+    if is_touched {
+        return BLOCKQUOTE_BAR_GUTTER;
+    }
+    let prefix_w = if let Some(prefix_range) = blockquote_prefix_range(text, line)
+        && let Ok(slice) = text.slice(prefix_range.clone())
+        && !slice.is_empty()
+    {
+        let boundaries = grapheme_boundaries_in(text, prefix_range.clone());
+        let rel: Vec<usize> = boundaries
+            .iter()
+            .map(|&abs| abs - prefix_range.start)
+            .collect();
+        shaper
+            .shape_run(&slice, RunStyle::SyntaxRevealed, &rel)
+            .last()
+            .copied()
+            .map(sanitize_non_negative)
+            .unwrap_or(0.0)
+    } else {
+        let single = sanitize_non_negative(shaper.measure_grapheme(">", RunStyle::SyntaxRevealed))
+            + sanitize_non_negative(shaper.measure_grapheme(" ", RunStyle::SyntaxRevealed));
+        single * f32::from(depth)
+    };
+    BLOCKQUOTE_BAR_GUTTER + prefix_w
+}
+
+fn find_inline_math_inner(document: &Document, run_range: &Range<usize>) -> Option<Range<usize>> {
+    for block in document.blocks() {
+        for node in block.nodes() {
+            for inline in &node.inlines {
+                if let Inline::Math { span, content, .. } = inline
+                    && span.start == run_range.start
+                    && span.end == run_range.end
+                {
+                    return Some(content.span.start..content.span.end);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn fallback_inline_math_inner(text: &Content, run_range: &Range<usize>) -> Range<usize> {
+    let Ok(slice) = text.slice(run_range.clone()) else {
+        return run_range.clone();
+    };
+    let delim = if slice.starts_with("$$") && slice.ends_with("$$") && slice.len() >= 4 {
+        2
+    } else if slice.starts_with('$') && slice.ends_with('$') && slice.len() >= 2 {
+        1
+    } else {
+        0
+    };
+    (run_range.start + delim)..(run_range.end.saturating_sub(delim))
+}
+
+fn find_display_math_content(
+    document: &Document,
+    run_range: &Range<usize>,
+) -> Option<(Span, Vec<LineSpan>)> {
+    for block in document.blocks() {
+        for node in block.nodes() {
+            if let BlockKind::DisplayMath { content, .. } = &node.kind
+                && node.span.start < run_range.end
+                && run_range.start < node.span.end
+            {
+                return Some((content.span, content.lines.clone()));
+            }
+        }
+    }
+    None
+}
+
+fn proportional_grapheme_in_range(text: &Content, range: Range<usize>, rel_x: f32) -> usize {
+    if range.start >= range.end {
+        return snap_to_grapheme_back(text, range.start);
+    }
+    let boundaries = grapheme_boundaries_in(text, range);
+    if boundaries.is_empty() {
+        return 0;
+    }
+    let last_idx = boundaries.len() - 1;
+    let chosen = ((last_idx as f32) * rel_x.clamp(0.0, 1.0)).round() as usize;
+    boundaries[chosen.min(last_idx)]
+}
+
+fn proportional_interior_grapheme_in_range(
+    text: &Content,
+    range: Range<usize>,
+    rel_x: f32,
+) -> usize {
+    if range.start >= range.end {
+        return snap_to_grapheme_back(text, range.start);
+    }
+    let boundaries = grapheme_boundaries_in(text, range);
+    if boundaries.len() >= 3 {
+        let interior = &boundaries[1..boundaries.len() - 1];
+        let last_idx = interior.len() - 1;
+        let chosen = ((last_idx as f32) * rel_x.clamp(0.0, 1.0)).round() as usize;
+        interior[chosen.min(last_idx)]
+    } else {
+        boundaries.first().copied().unwrap_or(0)
+    }
 }

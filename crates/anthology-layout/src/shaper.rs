@@ -11,6 +11,8 @@ pub enum RunStyle {
     Frontmatter,
     BlockQuote,
     CollapsedSummary,
+    ListMarker,
+    PillToken,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -135,9 +137,9 @@ impl TextShaper for MonospaceShaper {
             InlineBoxKind::Frontmatter { .. } => {
                 BoxSize::new(self.char_width * 24.0, self.line_height)
             }
-            InlineBoxKind::Checkbox { .. } => BoxSize::new(self.char_width * 2.0, self.line_height),
+            InlineBoxKind::Checkbox { .. } => BoxSize::new(self.char_width * 5.0, self.line_height),
             InlineBoxKind::TaskPill { text } => {
-                let cols = (text.chars().count().max(1) + 2) as f32;
+                let cols = text.chars().count().max(1) as f32;
                 BoxSize::new(cols * self.char_width, self.line_height)
             }
         }

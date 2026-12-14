@@ -1,5 +1,6 @@
 use anthology_layout::{
-    CaretShape, CursorState, Layout, LayoutConfig, MonospaceShaper, VisualLine,
+    BoxSize, CaretShape, CursorState, InlineBoxKind, Layout, LayoutConfig, LineMetrics,
+    MonospaceShaper, RunStyle, TextShaper, VisualLine,
 };
 use anthology_parse::{BlockKind, Document, parse};
 use anthology_text::{Content, Loaded, Selection, SelectionKind, TextBuffer, VisualKind};
@@ -24,6 +25,7 @@ const PIECES: &[&str] = &[
     "---\ntags: [a]\n---\n",
     "```rust\nfn f() {}\n```\n",
     "- [ ] task @due(2026-12-05) !high #t\n",
+    "- [ ] x #t",
     "> quote\n",
     "[lbl](target)",
     "`code`",
@@ -359,6 +361,37 @@ fn non_finite_and_extreme_coordinates_clamp_cleanly() {
     assert_eq!(layout.viewport().first, first_line);
 }
 
+struct InsetShaper {
+    base: MonospaceShaper,
+    inset: f32,
+}
+
+const PILL_GLYPH_W: f32 = 6.0;
+
+impl TextShaper for InsetShaper {
+    fn measure_grapheme(&self, cluster: &str, style: RunStyle) -> f32 {
+        match (cluster, style) {
+            ("" | "\n" | "\r\n", _) => 0.0,
+            (_, RunStyle::PillToken) => PILL_GLYPH_W,
+            _ => self.base.measure_grapheme(cluster, style),
+        }
+    }
+
+    fn line_metrics(&self, style: RunStyle) -> LineMetrics {
+        self.base.line_metrics(style)
+    }
+
+    fn measure_box(&self, kind: InlineBoxKind<'_>) -> BoxSize {
+        match kind {
+            InlineBoxKind::TaskPill { text } => BoxSize::new(
+                text.chars().count() as f32 * PILL_GLYPH_W + 2.0 * self.inset,
+                self.base.line_height,
+            ),
+            other => self.base.measure_box(other),
+        }
+    }
+}
+
 fn arb_markdown() -> impl Strategy<Value = String> {
     prop::collection::vec(prop::sample::select(PIECES), 0..24).prop_map(|parts| parts.concat())
 }
@@ -406,6 +439,7 @@ proptest! {
         head_idx in any::<usize>(),
         mode in arb_mode(),
         max_width in arb_max_width(),
+        inset in prop::sample::select(&[0.0_f32, 5.0][..]),
     ) {
         let buf = buffer(&text);
         let doc = parse(&text);
@@ -450,7 +484,10 @@ proptest! {
             ),
         };
 
-        let shaper = MonospaceShaper::default();
+        let shaper = InsetShaper {
+            base: MonospaceShaper::default(),
+            inset,
+        };
         let mut layout = Layout::build(
             &buf,
             &doc,

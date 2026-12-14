@@ -1,9 +1,12 @@
 use std::fmt;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use anthology_layout::{CaretShape, CursorState, Layout, LayoutConfig, TextShaper};
-use anthology_parse::{Document, Edit as ParseEdit, parse, reparse};
+use anthology_layout::{
+    BoxKind, CaretShape, CursorState, Layout, LayoutConfig, RunKind, TextShaper,
+};
+use anthology_parse::{BlockKind, Document, Edit as ParseEdit, parse, reparse};
 use anthology_text::{
     AppliedEdit, Bias, Content, Edit, Loaded, ReadOnlyText, Selection, SelectionKind, TextBuffer,
     map_offset,
@@ -11,6 +14,44 @@ use anthology_text::{
 use anthology_vault::disk_guard::{
     self, DiskHash, ReadError, SaveConflict, SaveError, SaveOutcome,
 };
+
+pub const MOUSE_DRAG_THRESHOLD_PX: f32 = 5.0;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MouseDragTracker {
+    anchor_pos: Option<(f32, f32)>,
+    drag_active: bool,
+}
+
+impl MouseDragTracker {
+    pub fn begin(&mut self, x: f32, y: f32) {
+        self.anchor_pos = Some((x, y));
+        self.drag_active = false;
+    }
+
+    pub fn update(&mut self, x: f32, y: f32) -> bool {
+        let Some((ax, ay)) = self.anchor_pos else {
+            return false;
+        };
+        if !self.drag_active {
+            let dx = x - ax;
+            let dy = y - ay;
+            if (dx * dx + dy * dy).sqrt() >= MOUSE_DRAG_THRESHOLD_PX {
+                self.drag_active = true;
+            }
+        }
+        self.drag_active
+    }
+
+    pub fn end(&mut self) {
+        self.anchor_pos = None;
+        self.drag_active = false;
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.drag_active
+    }
+}
 
 #[derive(Debug)]
 pub enum BufferState {
@@ -54,13 +95,24 @@ impl fmt::Display for EditorSaveError {
 
 impl std::error::Error for EditorSaveError {}
 
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditStamp {
+    generation: u64,
+    revision: u64,
+}
+
 #[derive(Debug)]
 pub struct EditorState {
+    generation: u64,
     buffer: BufferState,
     document: Document,
     cursor: CursorState,
     goal_x: Option<f32>,
     scroll_y: f32,
+    followed: Option<CursorState>,
+    edit_at_caret: bool,
     source: DocumentSource,
     status_message: String,
     conflict: Option<Box<SaveConflict>>,
@@ -89,16 +141,20 @@ impl EditorState {
         match loaded {
             Loaded::Editable(buffer) => {
                 let document = parse(&buffer.text());
+                let initial_caret = initial_caret_offset(&buffer, &document);
                 let status_message = match &source {
                     DocumentSource::Scratch => "Scratch buffer".to_owned(),
                     DocumentSource::File { path, .. } => format!("Opened {}", path.display()),
                 };
                 Self {
+                    generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
                     buffer: BufferState::Editable(buffer),
                     document,
-                    cursor: CursorState::bar(0),
+                    cursor: CursorState::bar(initial_caret),
                     goal_x: None,
                     scroll_y: 0.0,
+                    followed: None,
+                    edit_at_caret: false,
                     source,
                     status_message,
                     conflict: None,
@@ -108,11 +164,14 @@ impl EditorState {
             Loaded::ReadOnly(read_only) => {
                 let offset = read_only.error().file_offset;
                 Self {
+                    generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
                     buffer: BufferState::ReadOnly(read_only),
                     document: parse(""),
                     cursor: CursorState::bar(0),
                     goal_x: None,
                     scroll_y: 0.0,
+                    followed: None,
+                    edit_at_caret: false,
                     source,
                     status_message: format!("Read-only: invalid UTF-8 at file byte {offset}"),
                     conflict: None,
@@ -153,6 +212,13 @@ impl EditorState {
             BufferState::Editable(buf) => Some(buf),
             BufferState::ReadOnly(_) => None,
         }
+    }
+
+    pub fn edit_stamp(&self) -> Option<EditStamp> {
+        self.buffer().map(|buffer| EditStamp {
+            generation: self.generation,
+            revision: buffer.revision(),
+        })
     }
 
     pub fn document(&self) -> &Document {
@@ -275,15 +341,46 @@ impl EditorState {
     pub fn build_layout<S: TextShaper>(&self, shaper: &S, config: LayoutConfig) -> Option<Layout> {
         let content = self.content()?;
         let mut layout = Layout::build(content, &self.document, self.cursor, shaper, config);
-        layout.scroll_to_y(self.scroll_y);
+        self.apply_scroll(&mut layout);
         Some(layout)
     }
 
+    pub fn apply_scroll(&self, layout: &mut Layout) {
+        layout.scroll_to_y(self.scroll_y);
+    }
+
+    pub fn follow_caret(&mut self, layout: &mut Layout) {
+        if self.edit_at_caret || self.followed != Some(self.cursor) {
+            self.followed = Some(self.cursor);
+            self.edit_at_caret = false;
+            let line = layout.visual_line_layout_at(self.cursor.selection.head);
+            let top = line.y;
+            let bottom = line.y + line.height;
+            let height = layout.viewport_height();
+            if top < self.scroll_y {
+                self.set_scroll_y(top);
+            } else if bottom > self.scroll_y + height {
+                self.set_scroll_y((bottom - height).min(top));
+            }
+        }
+        self.apply_scroll(layout);
+    }
+
     pub fn hit_test_point(&self, layout: &Layout, x: f32, y: f32) -> usize {
-        let raw = layout.offset_at_point(x, y);
         match self.content() {
-            Some(content) => snap_grapheme_back(content, raw),
+            Some(content) => {
+                let raw = layout.click_offset_at_point(content, &self.document, x, y);
+                snap_grapheme_back(content, raw)
+            }
             None => 0,
+        }
+    }
+
+    pub fn checkbox_range_at_point(&self, layout: &Layout, x: f32, y: f32) -> Option<Range<usize>> {
+        let (_, run) = layout.run_at_point(x, y)?;
+        match run.kind {
+            RunKind::InlineBox(BoxKind::Checkbox { .. }) => Some(run.range.clone()),
+            _ => None,
         }
     }
 
@@ -513,6 +610,21 @@ impl EditorState {
         let applied = buf.replace_ranges(edits).ok()?;
         let new_caret = map_offset(&applied, self.cursor.selection.head, Bias::After);
         self.after_edit(&applied, new_caret);
+        Some(applied)
+    }
+
+    pub fn replace_ranges_preserving_selection(
+        &mut self,
+        edits: &[Edit],
+    ) -> Option<Vec<AppliedEdit>> {
+        if self.is_read_only() {
+            return None;
+        }
+        let BufferState::Editable(buf) = &mut self.buffer else {
+            return None;
+        };
+        let applied = buf.replace_ranges(edits).ok()?;
+        self.after_edit_preserving_selection(&applied);
         Some(applied)
     }
 
@@ -766,6 +878,63 @@ impl EditorState {
     }
 
     fn after_edit(&mut self, applied: &[AppliedEdit], caret: usize) {
+        let before = self.cursor;
+        self.reparse_after_edit(applied);
+        let BufferState::Editable(buf) = &self.buffer else {
+            return;
+        };
+        let snapped = snap_grapheme_back(buf, caret);
+        self.cursor.selection = Selection::caret(snapped);
+        self.goal_x = None;
+        self.track_follow(applied, before);
+    }
+
+    fn track_follow(&mut self, applied: &[AppliedEdit], before: CursorState) {
+        let BufferState::Editable(buf) = &self.buffer else {
+            return;
+        };
+        let map =
+            |offset: usize| snap_grapheme_back(buf, map_offset(applied, offset, Bias::Before));
+        let carried = CursorState {
+            selection: Selection {
+                anchor: map(before.selection.anchor),
+                head: map(before.selection.head),
+                kind: before.selection.kind,
+            },
+            shape: before.shape,
+        };
+        if self.followed == Some(before) && carried == self.cursor {
+            self.followed = Some(self.cursor);
+        }
+        if edits_touch_line_of(buf, applied, self.cursor.selection.head) {
+            self.edit_at_caret = true;
+        }
+    }
+
+    fn after_edit_preserving_selection(&mut self, applied: &[AppliedEdit]) {
+        let before = self.cursor;
+        self.reparse_after_edit(applied);
+        let BufferState::Editable(buf) = &self.buffer else {
+            return;
+        };
+        let anchor = snap_grapheme_back(
+            buf,
+            map_offset(applied, self.cursor.selection.anchor, Bias::Before),
+        );
+        let head = snap_grapheme_back(
+            buf,
+            map_offset(applied, self.cursor.selection.head, Bias::Before),
+        );
+        self.cursor.selection = Selection {
+            anchor,
+            head,
+            kind: self.cursor.selection.kind,
+        };
+        self.goal_x = None;
+        self.track_follow(applied, before);
+    }
+
+    fn reparse_after_edit(&mut self, applied: &[AppliedEdit]) {
         let BufferState::Editable(buf) = &self.buffer else {
             return;
         };
@@ -785,10 +954,29 @@ impl EditorState {
         } else {
             parse(&text)
         };
-        let snapped = snap_grapheme_back(buf, caret);
-        self.cursor.selection = Selection::caret(snapped);
-        self.goal_x = None;
     }
+}
+
+fn initial_caret_offset(content: &Content, document: &Document) -> usize {
+    if let Some(first) = document.blocks().first()
+        && matches!(first.kind(), BlockKind::Frontmatter(_))
+    {
+        return snap_grapheme_back(content, first.span().end);
+    }
+    0
+}
+
+fn edits_touch_line_of(content: &Content, applied: &[AppliedEdit], offset: usize) -> bool {
+    let line_of = |at: usize| content.line_column(at).map(|(line, _)| line).ok();
+    let Some(caret_line) = line_of(offset) else {
+        return false;
+    };
+    applied.iter().enumerate().any(|(idx, edit)| {
+        let later = &applied[idx + 1..];
+        let start = line_of(map_offset(later, edit.inserted.start, Bias::Before));
+        let end = line_of(map_offset(later, edit.inserted.end, Bias::After));
+        matches!((start, end), (Some(s), Some(e)) if s <= caret_line && caret_line <= e)
+    })
 }
 
 fn earliest_changed_start(applied: &[AppliedEdit], fallback: usize) -> usize {
