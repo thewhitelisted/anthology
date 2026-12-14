@@ -1003,7 +1003,7 @@ theorem wrong_reports_unindexed_breaks_outcome_is_justified :
 theorem wrong_rewrites_revealed_breaks_outcome_is_justified :
     ¬ OutcomeIsJustified (planWith {} { scope := inUndoRecord }) := by
   intro h
-  have := (h scan insensitive archivesN.reverse (note "archive/n.md" "[a](<a.md>)")).1.mpr
+  have := (h scan insensitive archivesN.reverse (note ".archive/n.md" "[a](<a.md>)")).1.mpr
     (.inl (by decide +kernel))
   revert this
   decide +kernel
@@ -1103,7 +1103,7 @@ theorem wrong_captures_only_breaks_records_redirected_links :
 theorem wrong_rename_scope_only_breaks_records_redirected_links :
     ¬ RecordsRedirectedLinks rewriteVaultRecordsRenameScopeOnly := by
   intro h
-  have := h scan insensitive archivesN.reverse [note "archive/n.md" "[a](<a.md>)"]
+  have := h scan insensitive archivesN.reverse [note ".archive/n.md" "[a](<a.md>)"]
     ⟨path "n.md", b "a.md", none⟩
   revert this
   decide +kernel
@@ -1183,9 +1183,9 @@ theorem wrong_parser_order_breaks_scan_order_irrelevant :
 
 theorem old_condition_rewrites_returning_notes :
     planWith {} { scope := inUndoRecord } scan insensitive archivesN.reverse
-      (note "archive/n.md" "[a](<a.md>)") = .rewritten (b "[a](<archive/a.md>)") ∧
+      (note ".archive/n.md" "[a](<a.md>)") = .rewritten (b "[a](<.archive/a.md>)") ∧
     planWith {} { scope := inUndoRecord } scan insensitive archivesNote.reverse
-      (note "archive/n.md" "[r](<../r.md>)") = .rewritten (b "[r](<../../r.md>)") := by
+      (note ".archive/n.md" "[r](<../r.md>)") = .rewritten (b "[r](<../../r.md>)") := by
   decide +kernel
 
 theorem wrong_rewrites_revealed_breaks_hidden_note_returns_untouched :
@@ -1415,11 +1415,11 @@ theorem wrong_reports_ignored_notes_breaks_undo_reports_broken_notes :
     ¬ UndoReportsBrokenNotes undoReportsIgnoredNotes := by
   intro h
   obtain ⟨e, he, _, _, hv, _⟩ := ((h scan insensitive archivesNote [] []
-    (files ["archive/n.md", "p/r.md", "r.md"]) archivesNote.after archivesNote.before
-    [note "archive/n.md" "[r](<../r.md>)"]
+    (files [".archive/n.md", "p/r.md", "r.md"]) archivesNote.after archivesNote.before
+    [note ".archive/n.md" "[r](<../r.md>)"]
     ⟨archivesNote.before, [note "p/s/n.md" "[r](<../r.md>)"], [], [path "p/s/n.md"]⟩
     (by decide +kernel)).1 (path "p/s/n.md")).mp (by decide +kernel)
-  have hall : ∀ e ∈ [note "archive/n.md" "[r](<../r.md>)"].zip [note "p/s/n.md" "[r](<../r.md>)"],
+  have hall : ∀ e ∈ [note ".archive/n.md" "[r](<../r.md>)"].zip [note "p/s/n.md" "[r](<../r.md>)"],
       e.1.path ∉ archivesNote.after := by decide +kernel
   exact hall e he hv
 
@@ -1540,15 +1540,15 @@ theorem wrong_forgets_revealed_breaks_undo_restores_the_vault :
     ¬ UndoRestoresTheVault undoForgetsRevealedNotes := by
   intro h
   obtain ⟨after, hu, _, _, _, hb⟩ := h scan insensitive archivesN.reverse
-    (files ["a.md", "archive/n.md"]) archivesN.before [note "archive/n.md" "[a](<a.md>)"]
+    (files ["a.md", ".archive/n.md"]) archivesN.before [note ".archive/n.md" "[a](<a.md>)"]
     (by decide +kernel) (by decide +kernel) (by decide +kernel)
   have e : undoForgetsRevealedNotes scan insensitive archivesN.reverse
-      (rewriteVault scan insensitive archivesN.reverse [note "archive/n.md" "[a](<a.md>)"]).edits
-      (rewriteVault scan insensitive archivesN.reverse [note "archive/n.md" "[a](<a.md>)"]).strays
+      (rewriteVault scan insensitive archivesN.reverse [note ".archive/n.md" "[a](<a.md>)"]).edits
+      (rewriteVault scan insensitive archivesN.reverse [note ".archive/n.md" "[a](<a.md>)"]).strays
       archivesN.before archivesN.reverse.after archivesN.reverse.before
-      (rewriteVault scan insensitive archivesN.reverse [note "archive/n.md" "[a](<a.md>)"]).notes =
-      some ⟨files ["a.md", "archive/n.md"], [note "archive/n.md" "[a](<a.md>)"], [],
-        [path "archive/n.md"]⟩ := by
+      (rewriteVault scan insensitive archivesN.reverse [note ".archive/n.md" "[a](<a.md>)"]).notes =
+      some ⟨files ["a.md", ".archive/n.md"], [note ".archive/n.md" "[a](<a.md>)"], [],
+        [path ".archive/n.md"]⟩ := by
     decide +kernel
   rw [e] at hu
   cases hu
