@@ -10,10 +10,25 @@ def showBytes (bs : Bytes) : String :=
   if bs.isEmpty then "-"
   else String.intercalate "," (bs.map fun b => toString b.toNat)
 
+def parseBlock : String → Option Block
+  | "p" => some .prose
+  | "c" => some .code
+  | "h" => some .heading
+  | "r" => some .rule
+  | "t" => some .table
+  | _ => none
+
+def parseParent (s : String) : Option (Option Bytes) :=
+  if s == "_" then some none else (parseBytes s).map some
+
 def parseLine (s : String) : Option Line :=
   match s.splitOn ":" with
-  | ["p", t] => (parseBytes t).map fun t => { text := t, zone := .prose }
-  | ["c", t] => (parseBytes t).map fun t => { text := t, zone := .code }
+  | [blockS, quoteS, parentS, textS] => do
+    let block ← parseBlock blockS
+    let quoteLen ← quoteS.toNat?
+    let parentIndent ← parseParent parentS
+    let text ← parseBytes textS
+    pure { text, block, quoteLen, parentIndent }
   | _ => none
 
 def parseKind : String → Option Kind

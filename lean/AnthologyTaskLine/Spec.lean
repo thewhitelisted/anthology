@@ -4,10 +4,18 @@ namespace AnthologyTaskLine
 
 def bytes (s : String) : Bytes := s.toList.flatMap String.utf8EncodeChar
 
-def prose (t : Bytes) : Line := { text := t, zone := .prose }
+def prose (t : Bytes) : Line := { text := t }
 
-def pressOnceWith (p : Policy) (k : Kind) (t : Bytes) : Bytes :=
-  (toggleWith p k [prose t] 0 0).texts.headD []
+def quoted (q t : String) : Line := { text := bytes (q ++ t), quoteLen := (bytes q).length }
+
+def nested (t parent : String) : Line := { text := bytes t, parentIndent := some (bytes parent) }
+
+def pressLineWith (p : Policy) (k : Kind) (l : Line) : Bytes :=
+  (toggleWith p k [l] 0 0).texts.headD []
+
+def pressOnceWith (p : Policy) (k : Kind) (t : Bytes) : Bytes := pressLineWith p k (prose t)
+
+def strippedLine (l : Line) : Bytes := l.quote ++ stripped (classify l.content)
 
 def boxSafe (k : Kind) (s : Shape) : Prop := k = .bullet → startsWithBox s.body = false
 
@@ -33,7 +41,18 @@ def DocumentedExamples (p : Policy) : Prop :=
   pressOnceWith p .bullet (bytes "  * foo") = bytes "  foo" ∧
   pressOnceWith p .task (bytes "-") = bytes "- [ ] " ∧
   pressOnceWith p .task (bytes "1. foo") = bytes "1. foo" ∧
-  pressOnceWith p .task (bytes "   ") = bytes "   "
+  pressOnceWith p .task (bytes "   ") = bytes "   " ∧
+  pressOnceWith p .bullet (bytes "- 1. foo") = bytes "1. foo" ∧
+  pressOnceWith p .bullet (bytes "- - foo") = bytes "- foo" ∧
+  pressOnceWith p .task (bytes "-   foo") = bytes "- [ ] foo" ∧
+  pressOnceWith p .bullet (bytes "*  [x]  foo") = bytes "* foo" ∧
+  pressLineWith p .task (quoted "> " "foo") = bytes "> - [ ] foo" ∧
+  pressLineWith p .task (quoted "> " "- [ ] foo") = bytes "> foo" ∧
+  pressLineWith p .bullet (quoted "> > " "foo") = bytes "> > - foo" ∧
+  pressLineWith p .task { text := bytes "# foo", block := .heading } = bytes "# foo" ∧
+  pressLineWith p .task { text := bytes "- - -", block := .rule } = bytes "- - -" ∧
+  pressLineWith p .task { text := bytes "| a |", block := .table } = bytes "| a |" ∧
+  pressLineWith p .bullet { text := bytes "    foo", block := .code } = bytes "    foo"
 
 def SetKindShape (p : Policy) : Prop :=
   ∀ k t, (classify t).isEligible = true → lacks k (classify t) = true → boxSafe k (classify t) →
@@ -43,10 +62,15 @@ def SetKindShape (p : Policy) : Prop :=
     s'.indent = s.indent ∧
     s'.body = s.body ∧
     s'.marker? = some (s.marker?.getD dash) ∧
+    s'.sep? = some [space] ∧
     (k = .task → s'.box? = some openBox)
 
 def StripExact (p : Policy) : Prop :=
   ∀ k t, (classify t).kind? = some k → pressOnceWith p k t = stripped (classify t)
+
+def QuotePrefixKept (p : Policy) : Prop :=
+  ∀ k l, eligible l = true →
+    pressLineWith p k l = l.quote ++ pressOnceWith p k l.content
 
 def IneligibleUntouched (p : Policy) : Prop :=
   ∀ k lines lo hi i (h : i < lines.length), eligible lines[i] = false →
@@ -60,27 +84,28 @@ def OnlySpannedChange (p : Policy) : Prop :=
 
 def SpannedLacking (k : Kind) (lines : List Line) (lo hi : Nat) : Prop :=
   ∃ i, ∃ h : i < lines.length, lo ≤ i ∧ i ≤ hi ∧
-    eligible lines[i] = true ∧ lacks k (classify lines[i].text) = true
+    eligible lines[i] = true ∧ lacks k (classify lines[i].content) = true
 
 def SelectionAlignment (p : Policy) : Prop :=
   ∀ k lines lo hi,
     (SpannedLacking k lines lo hi →
       ∀ i (h : i < lines.length), lo ≤ i → i ≤ hi → eligible lines[i] = true →
         (toggleWith p k lines lo hi).texts[i]? =
-          some (if lacks k (classify lines[i].text) then pressOnceWith .correct k lines[i].text
+          some (if lacks k (classify lines[i].content) then pressLineWith .correct k lines[i]
             else lines[i].text)) ∧
     (¬ SpannedLacking k lines lo hi →
       ∀ i (h : i < lines.length), lo ≤ i → i ≤ hi → eligible lines[i] = true →
-        (toggleWith p k lines lo hi).texts[i]? = some (stripped (classify lines[i].text)))
+        (toggleWith p k lines lo hi).texts[i]? = some (strippedLine lines[i]))
 
 def SecondPressStrips (p : Policy) : Prop :=
   ∀ k lines lo hi,
-    (∀ i (h : i < lines.length), eligible lines[i] = true → boxSafe k (classify lines[i].text)) →
+    (∀ i (h : i < lines.length), eligible lines[i] = true →
+      lines[i].quoteLen ≤ lines[i].text.length ∧ boxSafe k (classify lines[i].content)) →
     SpannedLacking k lines lo hi →
     let first := toggleWith p k lines lo hi
     let second := toggleWith p k (withTexts lines first.texts) lo hi
     ∀ i (h : i < lines.length), lo ≤ i → i ≤ hi → eligible lines[i] = true →
-      second.texts[i]? = some (stripped (classify lines[i].text))
+      second.texts[i]? = some (strippedLine lines[i])
 
 def NoOpIffNothingEligible (p : Policy) : Prop :=
   ∀ k lines lo hi,
@@ -93,28 +118,44 @@ def UndoSteps (p : Policy) : Prop :=
     r.undoSteps = if r.texts = lines.map Line.text then 0 else 1
 
 def ContinueSplit (p : Policy) : Prop :=
-  ∀ t c, c ≤ t.length →
-    (∀ i m sep box gap body, classify t = .task i m sep box gap body → body ≠ [] →
-      continueWith p (prose t) c =
-        { lines := [t.take c, taskPrefix i m ++ t.drop c]
+  ∀ l c, l.block = .prose → c ≤ l.text.length →
+    (∀ i m sep box gap body, classify l.content = .task i m sep box gap body → body ≠ [] →
+      l.text.length - body.length ≤ c →
+      continueWith p l c =
+        { lines := [l.text.take c, l.quote ++ taskPrefix i m ++ (l.text.drop c).dropWhile isWs]
           caretLine := 1
-          caretCol := (taskPrefix i m).length }) ∧
-    (∀ i m sep body, classify t = .bullet i m sep body → body ≠ [] →
-      continueWith p (prose t) c =
-        { lines := [t.take c, bulletPrefix i m ++ t.drop c]
+          caretCol := (l.quote ++ taskPrefix i m).length }) ∧
+    (∀ i m sep body, classify l.content = .bullet i m sep body → body ≠ [] →
+      l.text.length - body.length ≤ c →
+      continueWith p l c =
+        { lines := [l.text.take c, l.quote ++ bulletPrefix i m ++ (l.text.drop c).dropWhile isWs]
           caretLine := 1
-          caretCol := (bulletPrefix i m).length })
+          caretCol := (l.quote ++ bulletPrefix i m).length })
+
+def ContinueBeforeText (p : Policy) : Prop :=
+  ∀ l c, l.block = .prose → (classify l.content).kind?.isSome = true →
+    c < l.text.length - (classify l.content).body.length →
+    continueWith p l c = { lines := [l.quote, l.text], caretLine := 1, caretCol := c }
+
+def ContinueOutdent (p : Policy) : Prop :=
+  ∀ l c parent, l.block = .prose → (classify l.content).kind?.isSome = true →
+    (classify l.content).body = [] → l.text.length ≤ c → l.parentIndent = some parent →
+    let line := l.quote ++ parent ++ l.content.drop (classify l.content).indent.length
+    continueWith p l c = { lines := [line], caretLine := 0, caretCol := line.length }
 
 def ContinueExit (p : Policy) : Prop :=
-  ∀ t c, (classify t).kind?.isSome = true → (classify t).body = [] →
-    continueWith p (prose t) c = { lines := [[]], caretLine := 0, caretCol := 0 }
+  ∀ l c, l.block = .prose → (classify l.content).kind?.isSome = true →
+    (classify l.content).body = [] → l.text.length ≤ c → l.parentIndent = none →
+    continueWith p l c = { lines := [l.quote], caretLine := 0, caretCol := l.quote.length }
 
 def ContinuePlainElsewhere (p : Policy) : Prop :=
-  ∀ l c, (l.zone = .code ∨ (classify l.text).kind? = none) →
+  ∀ l c, (l.block ≠ .prose ∨ (classify l.content).kind? = none) →
     continueWith p l c = { lines := [l.text.take c, l.text.drop c], caretLine := 1, caretCol := 0 }
 
 def ContinueUtf8 (p : Policy) : Prop :=
   ∀ l c, isUtf8 (l.text.take c) = true → isUtf8 (l.text.drop c) = true →
+    isUtf8 l.quote = true → isUtf8 l.content = true →
+    (∀ parent, l.parentIndent = some parent → isUtf8 parent = true) →
     ∀ x ∈ (continueWith p l c).lines, isUtf8 x = true
 
 def ContinueExamples (p : Policy) : Prop :=
@@ -122,17 +163,30 @@ def ContinueExamples (p : Policy) : Prop :=
     { lines := [bytes "- [x] foo", bytes "- [ ] "], caretLine := 1, caretCol := 6 } ∧
   continueWith p (prose (bytes "  * [-] foo")) 11 =
     { lines := [bytes "  * [-] foo", bytes "  * [ ] "], caretLine := 1, caretCol := 8 } ∧
-  continueWith p (prose (bytes "- [ ] foo bar")) 10 =
-    { lines := [bytes "- [ ] foo ", bytes "- [ ] bar"], caretLine := 1, caretCol := 6 } ∧
+  continueWith p (prose (bytes "- [ ] buy  milk")) 9 =
+    { lines := [bytes "- [ ] buy", bytes "- [ ] milk"], caretLine := 1, caretCol := 6 } ∧
   continueWith p (prose (bytes "\t+ foo")) 4 =
     { lines := [bytes "\t+ f", bytes "\t+ oo"], caretLine := 1, caretCol := 3 } ∧
+  continueWith p (prose (bytes "- [ ] foo")) 0 =
+    { lines := [[], bytes "- [ ] foo"], caretLine := 1, caretCol := 0 } ∧
+  continueWith p (prose (bytes "  - foo")) 1 =
+    { lines := [[], bytes "  - foo"], caretLine := 1, caretCol := 1 } ∧
+  continueWith p (prose (bytes "- [ ] foo")) 6 =
+    { lines := [bytes "- [ ] ", bytes "- [ ] foo"], caretLine := 1, caretCol := 6 } ∧
   continueWith p (prose (bytes "- [ ] ")) 6 = { lines := [[]], caretLine := 0, caretCol := 0 } ∧
   continueWith p (prose (bytes "  - ")) 4 = { lines := [[]], caretLine := 0, caretCol := 0 } ∧
+  continueWith p (nested "    - [ ] " "  ") 10 =
+    { lines := [bytes "  - [ ] "], caretLine := 0, caretCol := 8 } ∧
+  continueWith p (nested "   - " "") 5 = { lines := [bytes "- "], caretLine := 0, caretCol := 2 } ∧
+  continueWith p (quoted "> " "- [ ] a") 9 =
+    { lines := [bytes "> - [ ] a", bytes "> - [ ] "], caretLine := 1, caretCol := 8 } ∧
+  continueWith p (quoted "> " "- [ ] ") 8 =
+    { lines := [bytes "> "], caretLine := 0, caretCol := 2 } ∧
   continueWith p (prose (bytes "foo")) 1 =
     { lines := [bytes "f", bytes "oo"], caretLine := 1, caretCol := 0 } ∧
   continueWith p (prose (bytes "1. foo")) 6 =
     { lines := [bytes "1. foo", []], caretLine := 1, caretCol := 0 } ∧
-  continueWith p { text := bytes "- [ ] foo", zone := .code } 9 =
+  continueWith p { text := bytes "- [ ] foo", block := .code } 9 =
     { lines := [bytes "- [ ] foo", []], caretLine := 1, caretCol := 0 }
 
 end AnthologyTaskLine

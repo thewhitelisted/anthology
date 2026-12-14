@@ -49,24 +49,50 @@ theorem wrong_dash_marker_breaks_set_kind_shape :
   revert this
   decide +kernel
 
-theorem wrong_code_lines_convert_breaks_ineligible_untouched :
-    ¬ IneligibleUntouched { respectZone := false } := by
+theorem wrong_extra_separator_kept_breaks_set_kind_shape :
+    ¬ SetKindShape { singleSpace := false } := by
   intro h
-  have := h .task mixed 1 5 3 (by decide) (by decide +kernel)
+  have := h .task (bytes "-   foo") (by decide +kernel) (by decide +kernel) (by intro e; cases e)
+  revert this
+  decide +kernel
+
+theorem wrong_extra_separator_kept_breaks_documented_examples :
+    ¬ DocumentedExamples { singleSpace := false } := by
+  unfold DocumentedExamples
+  decide +kernel
+
+theorem wrong_quote_prefix_lost_breaks_quote_prefix_kept :
+    ¬ QuotePrefixKept { keepQuote := false } := by
+  intro h
+  have := h .task (quoted "> " "foo") (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_code_lines_convert_breaks_ineligible_untouched :
+    ¬ IneligibleUntouched { respectCode := false } := by
+  intro h
+  have := h .task mixed 1 7 3 (by decide) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_headings_convert_breaks_ineligible_untouched :
+    ¬ IneligibleUntouched { respectBlocks := false } := by
+  intro h
+  have := h .task mixed 1 7 6 (by decide) (by decide +kernel)
   revert this
   decide +kernel
 
 theorem wrong_numbered_convert_breaks_ineligible_untouched :
     ¬ IneligibleUntouched { skipNumbered := false } := by
   intro h
-  have := h .task mixed 1 5 5 (by decide) (by decide +kernel)
+  have := h .task mixed 1 7 5 (by decide) (by decide +kernel)
   revert this
   decide +kernel
 
 theorem wrong_blank_convert_breaks_ineligible_untouched :
     ¬ IneligibleUntouched { skipBlank := false } := by
   intro h
-  have := h .task mixed 1 5 4 (by decide) (by decide +kernel)
+  have := h .task mixed 1 7 4 (by decide) (by decide +kernel)
   revert this
   decide +kernel
 
@@ -84,24 +110,24 @@ theorem wrong_blank_convert_breaks_no_op :
 theorem wrong_span_past_end_breaks_only_spanned_change :
     ¬ OnlySpannedChange { extraLines := 1 } := by
   intro h
-  have := (h .task mixed 1 5).2 6 (by decide) (Or.inr (by decide))
+  have := (h .task mixed 1 7).2 8 (by decide) (Or.inr (by decide))
   revert this
   decide +kernel
 
 theorem wrong_span_past_end_breaks_no_op :
     ¬ NoOpIffNothingEligible { extraLines := 1 } := by
   intro h
-  have := (h .task nothingEligible 1 3).2 (by
+  have := (h .task nothingEligible 1 4).2 (by
     intro i hi lo up
     match i, lo, up with
-    | 1, _, _ | 2, _, _ | 3, _, _ => decide +kernel +revert)
+    | 1, _, _ | 2, _, _ | 3, _, _ | 4, _, _ => decide +kernel +revert)
   revert this
   decide +kernel
 
 theorem wrong_per_line_toggle_breaks_selection_alignment :
     ¬ SelectionAlignment { alignSelection := false } := by
   intro h
-  have := (h .task mixed 1 5).1 sat_spanned_lacking.1 2 (by decide) (by decide) (by decide)
+  have := (h .task mixed 1 7).1 sat_spanned_lacking.1 2 (by decide) (by decide) (by decide)
     (by decide +kernel)
   revert this
   decide +kernel
@@ -109,23 +135,23 @@ theorem wrong_per_line_toggle_breaks_selection_alignment :
 theorem wrong_per_line_toggle_breaks_second_press_strips :
     ¬ SecondPressStrips { alignSelection := false } := by
   intro h
-  have := h .task mixed 1 5 (by intro _ _ _ e; cases e) sat_spanned_lacking.1 2 (by decide)
-    (by decide) (by decide) (by decide +kernel)
+  have := h .task mixed 1 7 (fun i hi he => ⟨(sat_second_press_premise i hi he).1, by intro e; cases e⟩)
+    sat_spanned_lacking.1 2 (by decide) (by decide) (by decide) (by decide +kernel)
   revert this
   decide +kernel
 
 theorem wrong_undo_on_no_op_breaks_undo_steps :
     ¬ UndoSteps { noUndoOnNoop := false } := by
   intro h
-  have := h .task nothingEligible 1 3
+  have := h .task nothingEligible 1 4
   revert this
   decide +kernel
 
 theorem wrong_copy_box_breaks_continue_split :
     ¬ ContinueSplit { continueOpenBox := false } := by
   intro h
-  have := (h (bytes "- [x] foo") 9 (by decide +kernel)).1 [] dash [space] [91, 120, 93] [space]
-    (bytes "foo") (by decide +kernel) (by decide +kernel)
+  have := (h (prose (bytes "- [x] foo")) 9 rfl (by decide +kernel)).1 [] dash [space]
+    [91, 120, 93] [space] (bytes "foo") (by decide +kernel) (by decide +kernel) (by decide +kernel)
   revert this
   decide +kernel
 
@@ -137,30 +163,62 @@ theorem wrong_copy_box_breaks_continue_examples :
 theorem wrong_continue_drops_indent_breaks_continue_split :
     ¬ ContinueSplit { continueKeepsIndent := false } := by
   intro h
-  have := (h (bytes "\t+ foo") 4 (by decide +kernel)).2 [tab] 43 [space] (bytes "foo")
-    (by decide +kernel) (by decide +kernel)
+  have := (h (prose (bytes "\t+ foo")) 4 rfl (by decide +kernel)).2 [tab] 43 [space] (bytes "foo")
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_leading_spaces_moved_breaks_continue_split :
+    ¬ ContinueSplit { dropMovedSpaces := false } := by
+  intro h
+  have := (h (prose (bytes "- [ ] buy  milk")) 9 rfl (by decide +kernel)).1 [] dash [space]
+    openBox [space] (bytes "buy  milk") (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_marker_before_text_breaks_continue_before_text :
+    ¬ ContinueBeforeText { plainBeforeText := false } := by
+  intro h
+  have := h (prose (bytes "- [ ] foo")) 0 rfl (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_clear_nested_breaks_continue_outdent :
+    ¬ ContinueOutdent { outdentNested := false } := by
+  intro h
+  have := h outdented 10 (bytes "  ") rfl (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) rfl
+  revert this
+  decide +kernel
+
+theorem wrong_fixed_width_outdent_breaks_continue_outdent :
+    ¬ ContinueOutdent { outdentToParent := false } := by
+  intro h
+  have := h (nested "   - " "") 5 [] rfl (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) rfl
   revert this
   decide +kernel
 
 theorem wrong_no_exit_breaks_continue_exit :
     ¬ ContinueExit { exitOnMarkerOnly := false } := by
   intro h
-  have := h (bytes "- [ ] ") 6 (by decide +kernel) (by decide +kernel)
+  have := h (prose (bytes "- [ ] ")) 6 rfl (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) rfl
   revert this
   decide +kernel
 
 theorem wrong_continue_in_code_breaks_continue_plain_elsewhere :
-    ¬ ContinuePlainElsewhere { continueRespectsZone := false } := by
+    ¬ ContinuePlainElsewhere { continueRespectsBlock := false } := by
   intro h
-  have := h (code (bytes "- [ ] foo")) 9 (Or.inl rfl)
+  have := h (code (bytes "- [ ] foo")) 9 (Or.inl (by decide))
   revert this
   decide +kernel
 
 theorem wrong_split_after_caret_breaks_continue_utf8 :
     ¬ ContinueUtf8 { splitAtCaret := false } := by
   intro h
-  have := h (prose accented) 2 (by decide +kernel) (by decide +kernel) (accented.take 3)
-    (by decide +kernel)
+  have := h accented 4 (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by intro _ e; cases e) (accented.text.take 5) (by decide +kernel)
   revert this
   decide +kernel
 

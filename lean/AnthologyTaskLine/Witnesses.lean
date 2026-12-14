@@ -4,20 +4,25 @@ namespace AnthologyTaskLine.Examples
 
 open AnthologyTaskLine
 
-def code (t : Bytes) : Line := { text := t, zone := .code }
+def code (t : Bytes) : Line := { text := t, block := .code }
+
+def heading (t : Bytes) : Line := { text := t, block := .heading }
 
 def mixed : List Line :=
   [prose (bytes "before"), prose (bytes "foo"), prose (bytes "- [ ] bar"), code (bytes "- baz"),
-    prose (bytes ""), prose (bytes "2. qux"), prose (bytes "after")]
+    prose (bytes ""), prose (bytes "2. qux"), heading (bytes "# head"), quoted "> " "- [ ] q",
+    prose (bytes "after")]
 
 def allTasks : List Line :=
   [prose (bytes "- [ ] foo"), prose (bytes "  * [x] bar"), code (bytes "plain")]
 
 def nothingEligible : List Line :=
   [prose (bytes "foo"), code (bytes "- [ ] a"), prose (bytes "  "), prose (bytes "3) b"),
-    prose (bytes "bar")]
+    heading (bytes "# h"), prose (bytes "bar")]
 
-def accented : Bytes := bytes "- é"
+def accented : Line := quoted "> " "- é"
+
+def outdented : Line := nested "    - [ ] " "  "
 
 theorem sat_plain_round_trip :
     classify (bytes "foo") = .plain [] (bytes "foo") ∧
@@ -25,11 +30,11 @@ theorem sat_plain_round_trip :
   decide +kernel
 
 theorem sat_toggle_twice_strips :
-    (classify (bytes "- foo")).isEligible = true ∧ lacks .task (classify (bytes "- foo")) = true ∧
+    (classify (bytes "-   foo")).isEligible = true ∧ lacks .task (classify (bytes "-   foo")) = true ∧
     (classify (bytes "- [x] foo")).isEligible = true ∧
     lacks .bullet (classify (bytes "- [x] foo")) = true ∧
     startsWithBox (classify (bytes "- [x] foo")).body = false ∧
-    stripped (classify (bytes "- foo")) ≠ bytes "- foo" := by
+    stripped (classify (bytes "-   foo")) ≠ bytes "-   foo" := by
   decide +kernel
 
 theorem sat_box_safe_excludes :
@@ -41,23 +46,28 @@ theorem sat_box_safe_excludes :
 
 theorem sat_strip_exact :
     (classify (bytes "  * [x] foo")).kind? = some .task ∧
-    (classify (bytes "+ foo")).kind? = some .bullet := by
+    (classify (bytes "+ - foo")).kind? = some .bullet := by
+  decide +kernel
+
+theorem sat_quote_prefix_kept :
+    eligible (quoted "> " "foo") = true ∧ (quoted "> " "foo").quote = bytes "> " ∧
+    eligible (quoted "> > " "- [x] a") = true := by
   decide +kernel
 
 theorem sat_ineligible_untouched :
-    mixed.length = 7 ∧ eligible (code (bytes "- baz")) = false ∧
+    mixed.length = 9 ∧ eligible (code (bytes "- baz")) = false ∧
     eligible (prose (bytes "")) = false ∧ eligible (prose (bytes "2. qux")) = false ∧
+    eligible (heading (bytes "# head")) = false ∧
     mixed[3]? = some (code (bytes "- baz")) ∧ mixed[4]? = some (prose (bytes "")) ∧
-    mixed[5]? = some (prose (bytes "2. qux")) := by
+    mixed[5]? = some (prose (bytes "2. qux")) ∧ mixed[6]? = some (heading (bytes "# head")) := by
   decide +kernel
 
 theorem sat_only_spanned_change :
-    mixed.length = 7 ∧ eligible (prose (bytes "before")) = true ∧
-    eligible (prose (bytes "after")) = true := by
+    eligible (prose (bytes "before")) = true ∧ eligible (prose (bytes "after")) = true := by
   decide +kernel
 
 theorem sat_spanned_lacking :
-    SpannedLacking .task mixed 1 5 ∧ SpannedLacking .bullet mixed 1 5 ∧
+    SpannedLacking .task mixed 1 7 ∧ SpannedLacking .bullet mixed 1 7 ∧
     ¬ SpannedLacking .task allTasks 0 2 ∧ eligible (prose (bytes "- [ ] foo")) = true := by
   refine ⟨⟨1, by decide, by decide, by decide, by decide +kernel, by decide +kernel⟩,
     ⟨1, by decide, by decide, by decide, by decide +kernel, by decide +kernel⟩, ?_, by decide +kernel⟩
@@ -68,36 +78,54 @@ theorem sat_spanned_lacking :
   | 1, _ => revert hl; decide +kernel +revert
   | 2, _ => revert he; decide +kernel +revert
 
-theorem sat_box_safe_mixed :
-    ∀ i (h : i < mixed.length), eligible mixed[i] = true → boxSafe .bullet (classify mixed[i].text) := by
-  intro i h he hk
-  have : i < 7 := h
+theorem sat_second_press_premise :
+    ∀ i (h : i < mixed.length), eligible mixed[i] = true →
+      mixed[i].quoteLen ≤ mixed[i].text.length ∧ boxSafe .bullet (classify mixed[i].content) := by
+  intro i h he
+  have : i < 9 := h
+  refine ⟨?_, fun _ => ?_⟩ <;>
   match i, this with
-  | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ => revert he; decide +kernel +revert
+  | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ | 8, _ => revert he; decide +kernel +revert
 
 theorem sat_no_op_both_sides :
-    (toggle .task nothingEligible 1 3).texts = nothingEligible.map Line.text ∧
-    (toggle .task mixed 1 5).texts ≠ mixed.map Line.text := by
+    (toggle .task nothingEligible 1 4).texts = nothingEligible.map Line.text ∧
+    (toggle .task mixed 1 7).texts ≠ mixed.map Line.text := by
   decide +kernel
 
 theorem sat_continue_split :
     classify (bytes "- [x] foo") = .task [] dash [space] [91, 120, 93] [space] (bytes "foo") ∧
-    classify (bytes "\t+ foo") = .bullet [tab] 43 [space] (bytes "foo") := by
+    classify (bytes "\t+ foo") = .bullet [tab] 43 [space] (bytes "foo") ∧
+    (bytes "- [x] foo").length - (bytes "foo").length ≤ 9 ∧
+    (bytes "\t+ foo").length - (bytes "foo").length ≤ 4 := by
+  decide +kernel
+
+theorem sat_continue_before_text :
+    (classify (bytes "- [ ] foo")).kind?.isSome = true ∧
+    0 < (bytes "- [ ] foo").length - (classify (bytes "- [ ] foo")).body.length ∧
+    (classify (bytes "  - ")).kind?.isSome = true ∧
+    1 < (bytes "  - ").length - (classify (bytes "  - ")).body.length := by
+  decide +kernel
+
+theorem sat_continue_outdent :
+    (classify outdented.content).kind?.isSome = true ∧ (classify outdented.content).body = [] ∧
+    outdented.text.length ≤ 10 ∧ outdented.parentIndent = some (bytes "  ") := by
   decide +kernel
 
 theorem sat_continue_exit :
     (classify (bytes "- [ ] ")).kind?.isSome = true ∧ (classify (bytes "- [ ] ")).body = [] ∧
-    (classify (bytes "  - ")).kind?.isSome = true ∧ (classify (bytes "  - ")).body = [] := by
+    (classify (quoted "> " "  - ").content).kind?.isSome = true ∧
+    (classify (quoted "> " "  - ").content).body = [] := by
   decide +kernel
 
 theorem sat_continue_plain_elsewhere :
-    (code (bytes "- [ ] foo")).zone = .code ∧ (classify (bytes "1. foo")).kind? = none ∧
+    (code (bytes "- [ ] foo")).block ≠ .prose ∧ (classify (bytes "1. foo")).kind? = none ∧
     (classify (bytes "foo")).kind? = none := by
   decide +kernel
 
 theorem sat_continue_utf8 :
-    isUtf8 (accented.take 2) = true ∧ isUtf8 (accented.drop 2) = true ∧
-    isUtf8 (accented.take 3) = false := by
+    isUtf8 (accented.text.take 4) = true ∧ isUtf8 (accented.text.drop 4) = true ∧
+    isUtf8 accented.quote = true ∧ isUtf8 accented.content = true ∧
+    isUtf8 (accented.text.take 5) = false := by
   decide +kernel
 
 end AnthologyTaskLine.Examples

@@ -28,11 +28,10 @@ theorem effectiveShape_of_ineligible {l : Line} (h : eligible l = false) :
     effectiveShape .correct l = none := by
   unfold eligible at h
   unfold effectiveShape
-  cases hz : l.zone with
-  | code => simp [Policy.correct]
-  | prose =>
-    rw [hz] at h
-    cases hc : classify l.text <;> simp_all [Shape.isEligible, Policy.correct]
+  have hc : contentWith .correct l = l.content := rfl
+  rw [hc]
+  cases hb : l.block <;> simp [hb, Policy.correct] at h ⊢
+  cases hs : classify l.content <;> simp_all [Shape.isEligible]
 
 theorem ineligible_untouched : IneligibleUntouched .correct := by
   intro k lines lo hi i h he
@@ -41,26 +40,50 @@ theorem ineligible_untouched : IneligibleUntouched .correct := by
 
 theorem strip_exact : StripExact .correct := by
   intro k t hk
-  simp only [pressOnceWith, toggleWith, spannedLacking, prose, List.mapIdx_cons, List.mapIdx_nil,
-    inSpan, rewriteLine, effectiveShape, Policy.correct]
-  cases hc : classify t <;> simp_all [Shape.kind?, lacks, stripWith, keptIndent, stripped,
-    Shape.indent, Shape.body] <;> cases k <;> simp_all
+  simp only [pressOnceWith, pressLineWith, toggleWith, spannedLacking, prose, List.mapIdx_cons,
+    List.mapIdx_nil, inSpan, rewriteLine, effectiveShape, contentWith, quoteWith, Line.quote,
+    Line.content, Policy.correct]
+  cases hc : classify t <;> cases k <;> simp_all [Shape.kind?, lacks, stripWith, keptIndent, stripped,
+    Shape.indent, Shape.body]
 
 theorem continue_split : ContinueSplit .correct := by
-  intro t c _
-  refine ⟨fun i m sep box gap body hc hb => ?_, fun i m sep body hc hb => ?_⟩ <;>
-    simp [continueWith, Policy.correct, prose, hc, hb, taskPrefix, bulletPrefix]
+  intro l c hb _
+  refine ⟨fun i m sep box gap body hc hne hc' => ?_, fun i m sep body hc hne hc' => ?_⟩ <;>
+    simp [continueWith, Policy.correct, hb, hc, hne, bodyStart, Shape.body, taskPrefix,
+      bulletPrefix, Nat.not_lt.2 hc']
+
+theorem continue_before_text : ContinueBeforeText .correct := by
+  intro l c hb hk hc
+  simp only [continueWith, Policy.correct, hb]
+  cases hs : classify l.content <;> simp_all [Shape.kind?, Shape.body, bodyStart]
+
+theorem continue_outdent : ContinueOutdent .correct := by
+  intro l c parent hb hk he hc hp
+  simp only [continueWith, Policy.correct, hb]
+  cases hs : classify l.content <;>
+    simp_all [Shape.kind?, Shape.body, Shape.indent, bodyStart, endMarkerOnly]
 
 theorem continue_exit : ContinueExit .correct := by
-  intro t c hk hb
-  simp only [continueWith, Policy.correct, prose]
-  cases hc : classify t <;> simp_all [Shape.kind?, Shape.body]
+  intro l c hb hk he hc hp
+  simp only [continueWith, Policy.correct, hb]
+  cases hs : classify l.content <;>
+    simp_all [Shape.kind?, Shape.body, bodyStart, endMarkerOnly]
 
 theorem continue_plain_elsewhere : ContinuePlainElsewhere .correct := by
   intro l c h
   simp only [continueWith, Policy.correct]
-  rcases h with hz | hk
-  · simp [hz]
-  · cases hc : classify l.text <;> simp_all [Shape.kind?]
+  rcases h with hb | hk
+  · simp [hb]
+  · cases hs : classify l.content <;> simp_all [Shape.kind?]
+
+theorem quote_prefix_kept : QuotePrefixKept .correct := by
+  intro k l he
+  unfold eligible at he
+  simp only [Bool.and_eq_true, beq_iff_eq] at he
+  obtain ⟨hb, hs⟩ := he
+  simp only [pressOnceWith, pressLineWith, toggleWith, spannedLacking, prose, List.mapIdx_cons,
+    List.mapIdx_nil, inSpan, rewriteLine, effectiveShape, contentWith, quoteWith, Line.quote,
+    Line.content, Policy.correct, hb]
+  cases h : classify (List.drop l.quoteLen l.text) <;> simp_all [Shape.isEligible, Line.content]
 
 end AnthologyTaskLine
