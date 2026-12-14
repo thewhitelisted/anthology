@@ -1,4 +1,5 @@
 import AnthologyAgenda
+import AnthologyIndex
 import AnthologyLinks
 import AnthologyModel
 import AnthologyParse
@@ -534,6 +535,55 @@ import SharedDefinitions
 #print axioms AnthologyAgenda.wf_around
 #print axioms AnthologyAgenda.wf_prefix
 #print axioms AnthologyAgenda.zip_map_map
+#print axioms AnthologyIndex.agenda_changes_exact
+#print axioms AnthologyIndex.agenda_follows_index
+#print axioms AnthologyIndex.arrival_order_free
+#print axioms AnthologyIndex.descend_all_sound
+#print axioms AnthologyIndex.files_eq
+#print axioms AnthologyIndex.filter_all
+#print axioms AnthologyIndex.find_files
+#print axioms AnthologyIndex.find_files_idem
+#print axioms AnthologyIndex.find_stats
+#print axioms AnthologyIndex.find_tagged
+#print axioms AnthologyIndex.foldl_congr_mem
+#print axioms AnthologyIndex.follows_messages
+#print axioms AnthologyIndex.known_content_follows_file
+#print axioms AnthologyIndex.links_match_vault
+#print axioms AnthologyIndex.look_all_sound
+#print axioms AnthologyIndex.look_sound
+#print axioms AnthologyIndex.lookup_mem
+#print axioms AnthologyIndex.mem_files
+#print axioms AnthologyIndex.mem_ruleFiles
+#print axioms AnthologyIndex.named_note_is_current
+#print axioms AnthologyIndex.never_indexed_is_name_only
+#print axioms AnthologyIndex.never_reads_online_only
+#print axioms AnthologyIndex.one_file_update
+#print axioms AnthologyIndex.own_write_reaches_links
+#print axioms AnthologyIndex.pending_actions_exact
+#print axioms AnthologyIndex.quiet_startup
+#print axioms AnthologyIndex.readable_file_is_current
+#print axioms AnthologyIndex.reads_only_needed
+#print axioms AnthologyIndex.rebuild_ignores_last
+#print axioms AnthologyIndex.refresh_reads_sound
+#print axioms AnthologyIndex.remembers_last_read
+#print axioms AnthologyIndex.replacement_inherits
+#print axioms AnthologyIndex.root_lost_inert
+#print axioms AnthologyIndex.rows_are_eligible_files
+#print axioms AnthologyIndex.rows_show_last_known
+#print axioms AnthologyIndex.rulesFrom_congr
+#print axioms AnthologyIndex.rules_outlive_their_file
+#print axioms AnthologyIndex.run_snoc
+#print axioms AnthologyIndex.sameFiles_iff
+#print axioms AnthologyIndex.settled_is_current
+#print axioms AnthologyIndex.skipped_rules_change_nothing
+#print axioms AnthologyIndex.startup_is_rebuild
+#print axioms AnthologyIndex.startup_table
+#print axioms AnthologyIndex.tracks_disk_alone
+#print axioms AnthologyIndex.tracks_vault
+#print axioms AnthologyIndex.unreadable_is_kept
+#print axioms AnthologyIndex.walk_order_free
+#print axioms AnthologyIndex.writes_are_enough
+#print axioms AnthologyIndex.writes_only_needed
 #print axioms AnthologyLinks.AppliesTheMoves.only
 #print axioms AnthologyLinks.CanBeADestination.only
 #print axioms AnthologyLinks.CarriesWithTheDeepestFolder.only
