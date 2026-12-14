@@ -53,16 +53,16 @@ impl GpuiTextShaper {
     ) -> ShapedLine {
         let safe_text = sanitize_single_line(text);
         let font_size = self.theme.font_size_for_style(style);
-        let color = self
-            .theme
-            .struck_text_color(tone)
-            .unwrap_or_else(|| self.theme.color_for_style(style));
+        let color = self.theme.text_color(style, tone);
         let background_color = matches!(style, RunStyle::Code).then_some(self.theme.code_bg);
-        let underline = matches!(style, RunStyle::LinkLabel).then_some(UnderlineStyle {
-            color: Some(color),
-            thickness: px(1.0),
-            wavy: false,
-        });
+        let underline = self
+            .theme
+            .text_underline(style, tone)
+            .map(|line| UnderlineStyle {
+                color: Some(line.color),
+                thickness: px(1.0),
+                wavy: line.wavy,
+            });
         let run = TextRun {
             len: safe_text.len(),
             font: self.theme.font_for_style(style),

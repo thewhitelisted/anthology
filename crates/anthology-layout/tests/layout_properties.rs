@@ -1,6 +1,6 @@
 use anthology_layout::{
     BoxSize, CaretShape, CursorState, InlineBoxKind, Layout, LayoutConfig, LineMetrics,
-    MonospaceShaper, RunStyle, TextShaper, VisualLine,
+    MonospaceShaper, RunStyle, TextShaper, TokenClass, VisualLine,
 };
 use anthology_parse::{BlockKind, Document, parse};
 use anthology_text::{Content, Loaded, Selection, SelectionKind, TextBuffer, VisualKind};
@@ -33,6 +33,10 @@ const PIECES: &[&str] = &[
     "<https://example.com>",
     "\u{301}",
 ];
+
+fn all_pills(_: &str) -> TokenClass {
+    TokenClass::Pill
+}
 
 fn buffer(text: &str) -> TextBuffer {
     match TextBuffer::load(text.as_bytes().to_vec()) {
@@ -249,6 +253,7 @@ fn empty_and_trailing_newline_buffers_satisfy_c5() {
                 max_width: Some(16.0),
                 viewport_height: 100.0,
             },
+            all_pills,
         );
         assert_c5_laws(&layout, &buf, &doc);
     }
@@ -270,6 +275,7 @@ fn soft_wrap_prefers_word_boundaries_and_assigns_wrap_point_to_line_below() {
             max_width: Some(70.0),
             viewport_height: 200.0,
         },
+        all_pills,
     );
     assert_c5_laws(&layout, &buf, &doc);
     assert_eq!(layout.line_count(), 3);
@@ -297,6 +303,7 @@ fn viewport_helpers_and_scroll_to_first_line() {
             max_width: None,
             viewport_height: 50.0,
         },
+        all_pills,
     );
     assert_c5_laws(&layout, &buf, &doc);
     assert_eq!(layout.viewport_lines().len(), 3);
@@ -332,6 +339,7 @@ fn non_finite_and_extreme_coordinates_clamp_cleanly() {
             max_width: None,
             viewport_height: 20.0,
         },
+        all_pills,
     );
     let first_line = layout.lines()[0].range;
     let last_line = layout.lines()[1].range;
@@ -496,8 +504,7 @@ proptest! {
             LayoutConfig {
                 max_width,
                 viewport_height: 60.0,
-            },
-        );
+            }, all_pills);
         assert_c5_laws(&layout, &buf, &doc);
 
         let scroll_target = layout.lines()[anchor_idx % layout.line_count()].range;
@@ -525,8 +532,7 @@ proptest! {
             LayoutConfig {
                 max_width,
                 viewport_height: 80.0,
-            },
-        );
+            }, all_pills);
         assert_c5_laws(&layout, &buf, &doc);
     }
 }

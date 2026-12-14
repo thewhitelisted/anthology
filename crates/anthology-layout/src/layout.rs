@@ -6,7 +6,9 @@ use anthology_text::Content;
 use crate::reveal::{
     CursorState, RevealState, blockquote_prefix_range, compute_reveal, snap_to_grapheme_back,
 };
-use crate::runs::{BoxKind, DocumentDecorations, InlineRun, LineBlockStyle, LogicalRun, RunKind};
+use crate::runs::{
+    BoxKind, DocumentDecorations, InlineRun, LineBlockStyle, LogicalRun, RunKind, TokenClassifier,
+};
 use crate::shaper::{
     InlineBoxKind, RunStyle, TextShaper, sanitize_non_negative, sanitize_positive,
 };
@@ -90,9 +92,10 @@ impl Layout {
         cursor: CursorState,
         shaper: &S,
         config: LayoutConfig,
+        classify: TokenClassifier,
     ) -> Self {
         let reveal = compute_reveal(text, document, cursor);
-        let decorations = DocumentDecorations::build(text, document, &reveal);
+        let decorations = DocumentDecorations::build(text, document, &reveal, classify);
         let max_width = config.max_width.filter(|w| w.is_finite() && *w > 0.0);
         let viewport_height = sanitize_non_negative(config.viewport_height);
 
