@@ -1,5 +1,6 @@
 import AnthologyParse.InlineSpec
 import AnthologyParse.InlineProof
+import AnthologyParse.InlineTail
 
 namespace AnthologyParse.Inline
 
@@ -349,5 +350,32 @@ theorem link_destination_examples : LinkDestinationExamples .correct := by
 theorem tokens_inside_emphasis : TokensInsideEmphasis .correct := by
   unfold TokensInsideEmphasis
   decide
+
+theorem delimiter_fidelity : DelimiterFidelity .correct :=
+  delimiter_fidelity_proof
+
+theorem flanking_soundness : FlankingSoundness .correct :=
+  flanking_soundness_proof
+
+theorem rule_of_three_on_output : RuleOfThreeOnOutput .correct :=
+  rule_of_three_on_output_proof
+
+theorem parametric_completeness : ParametricCompleteness .correct :=
+  parametric_completeness_proof
+
+theorem escapes_both_ways : EscapesBothWays .correct :=
+  escapes_both_ways_proof
+
+theorem link_destination_opaque : LinkDestinationOpaque .correct :=
+  link_destination_opaque_proof
+
+theorem tag_trailing_sound : TagTrailingSound .correct :=
+  tag_trailing_sound_proof
+
+theorem email_autolink_recognised : EmailAutolinkRecognised .correct :=
+  email_autolink_recognised_proof
+
+theorem bare_destination_ascii_space : BareDestinationAsciiSpace .correct :=
+  bare_destination_ascii_space_proof
 
 end AnthologyParse.Inline

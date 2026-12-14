@@ -2,23 +2,23 @@ import AnthologyParse.InlineSpec
 
 namespace AnthologyParse.Inline
 
-private theorem mem_ite_singleton' {α : Type} {P : Prop} [Decidable P] {x y : α}
+theorem mem_ite_singleton' {α : Type} {P : Prop} [Decidable P] {x y : α}
     (h : x ∈ if P then [y] else []) : x = y := by
   by_cases hP : P
   · simp [hP] at h; exact h
   · simp [hP] at h
 
-private theorem mem_ite_append_singleton' {α : Type} {b : Bool} {xs : List α} {x y : α}
+theorem mem_ite_append_singleton' {α : Type} {b : Bool} {xs : List α} {x y : α}
     (h : x ∈ if b then xs ++ [y] else xs) : x ∈ xs ∨ x = y := by
   cases b <;> simp at h
   · exact Or.inl h
   · exact h
 
-private theorem mem_ite_false' {α : Type} {b : Bool} {xs : List α} {x : α}
+theorem mem_ite_false' {α : Type} {b : Bool} {xs : List α} {x : α}
     (hb : b = false) (h : x ∈ if b = true then xs else []) : False := by
   simp [hb] at h
 
-private theorem mem_insertInlineSorted' {x y : InlineSpan} {xs : List InlineSpan} :
+theorem mem_insertInlineSorted' {x y : InlineSpan} {xs : List InlineSpan} :
     x ∈ insertInlineSorted y xs ↔ x = y ∨ x ∈ xs := by
   induction xs with
   | nil => simp [insertInlineSorted]
@@ -37,14 +37,14 @@ private theorem mem_insertInlineSorted' {x y : InlineSpan} {xs : List InlineSpan
         · exact Or.inl rfl
         · exact Or.inr (Or.inr h)
 
-private theorem mem_sortInlines' {x : InlineSpan} {xs : List InlineSpan} :
+theorem mem_sortInlines' {x : InlineSpan} {xs : List InlineSpan} :
     x ∈ sortInlines xs ↔ x ∈ xs := by
   induction xs with
   | nil => simp [sortInlines]
   | cons y ys ih =>
     simp only [sortInlines, mem_insertInlineSorted', List.mem_cons, ih]
 
-private theorem runLenFuel_le (chars : List Char) (ch : Char) (fuel i : Nat) :
+theorem runLenFuel_le (chars : List Char) (ch : Char) (fuel i : Nat) :
     i + runLenFuel chars ch fuel i ≤ max i chars.length ∧
     (chars.length - i ≤ fuel → chars[i + runLenFuel chars ch fuel i]? ≠ some ch) := by
   induction fuel generalizing i with
@@ -78,7 +78,7 @@ private theorem runLenFuel_le (chars : List Char) (ch : Char) (fuel i : Nat) :
         injection hEq with hEq
         exact hne (beq_iff_eq.mpr hEq)
 
-private theorem runLen_bounds (chars : List Char) (i : Nat) (ch : Char) (h : chars[i]? = some ch) :
+theorem runLen_bounds (chars : List Char) (i : Nat) (ch : Char) (h : chars[i]? = some ch) :
     1 ≤ runLen chars i ch ∧
     i + runLen chars i ch ≤ chars.length ∧
     chars[i + runLen chars i ch]? ≠ some ch := by
@@ -96,7 +96,7 @@ private theorem runLen_bounds (chars : List Char) (i : Nat) (ch : Char) (h : cha
   unfold runLen
   omega
 
-private theorem startsWithAt_nonempty_bounds (chars : List Char) (i : Nat) (c : Char) (cs : List Char)
+theorem startsWithAt_nonempty_bounds (chars : List Char) (i : Nat) (c : Char) (cs : List Char)
     (h : startsWithAt chars i (c :: cs) = true) : i + (c :: cs).length ≤ chars.length := by
   induction cs generalizing i c with
   | nil =>
@@ -110,7 +110,7 @@ private theorem startsWithAt_nonempty_bounds (chars : List Char) (i : Nat) (c : 
     simp at this ⊢
     omega
 
-private theorem skipWsFuel_bounds (chars : List Char) (fuel i : Nat) (hle : i ≤ chars.length) :
+theorem skipWsFuel_bounds (chars : List Char) (fuel i : Nat) (hle : i ≤ chars.length) :
     i ≤ skipWsFuel chars fuel i ∧ skipWsFuel chars fuel i ≤ chars.length := by
   induction fuel generalizing i with
   | zero => exact ⟨Nat.le_refl _, hle⟩
@@ -126,11 +126,11 @@ private theorem skipWsFuel_bounds (chars : List Char) (fuel i : Nat) (hle : i �
         exact ⟨by omega, h2⟩
       · exact ⟨Nat.le_refl _, hle⟩
 
-private theorem skipWs_bounds (chars : List Char) (i : Nat) (hle : i ≤ chars.length) :
+theorem skipWs_bounds (chars : List Char) (i : Nat) (hle : i ≤ chars.length) :
     i ≤ skipWs chars i ∧ skipWs chars i ≤ chars.length :=
   skipWsFuel_bounds chars (chars.length - i) i hle
 
-private theorem findSeqFuel_bounds (chars : List Char) (c : Char) (cs : List Char) (fuel i stop : Nat)
+theorem findSeqFuel_bounds (chars : List Char) (c : Char) (cs : List Char) (fuel i stop : Nat)
     (h : findSeqFuel chars (c :: cs) fuel i = some stop) :
     i + (c :: cs).length ≤ stop ∧ stop ≤ chars.length := by
   induction fuel generalizing i with
@@ -147,12 +147,12 @@ private theorem findSeqFuel_bounds (chars : List Char) (c : Char) (cs : List Cha
         exact ⟨by omega, h2⟩
     · cases h
 
-private theorem findSeq_bounds (chars : List Char) (c : Char) (cs : List Char) (i stop : Nat)
+theorem findSeq_bounds (chars : List Char) (c : Char) (cs : List Char) (i stop : Nat)
     (h : findSeq chars (c :: cs) i = some stop) :
     i + (c :: cs).length ≤ stop ∧ stop ≤ chars.length :=
   findSeqFuel_bounds chars c cs (chars.length - i) i stop h
 
-private theorem findCodeCloseFuel_bounds (chars : List Char) (openLen fuel i close : Nat)
+theorem findCodeCloseFuel_bounds (chars : List Char) (openLen fuel i close : Nat)
     (h : findCodeCloseFuel chars openLen fuel i = some close) :
     i ≤ close ∧ close + openLen ≤ chars.length := by
   induction fuel generalizing i with
@@ -178,7 +178,7 @@ private theorem findCodeCloseFuel_bounds (chars : List Char) (openLen fuel i clo
       · have ⟨h1, h2⟩ := ih (i + 1) h
         exact ⟨by omega, h2⟩
 
-private theorem findDisplayMathCloseFuel_bounds (chars : List Char) (fuel i close : Nat)
+theorem findDisplayMathCloseFuel_bounds (chars : List Char) (fuel i close : Nat)
     (h : findDisplayMathCloseFuel chars fuel i = some close) :
     i ≤ close ∧ close + 2 ≤ chars.length := by
   induction fuel generalizing i with
@@ -200,7 +200,7 @@ private theorem findDisplayMathCloseFuel_bounds (chars : List Char) (fuel i clos
         · have ⟨h1, h2⟩ := ih (i + 1) h; exact ⟨by omega, h2⟩
       · have ⟨h1, h2⟩ := ih (i + 1) h; exact ⟨by omega, h2⟩
 
-private theorem findInlineMathCloseFuel_bounds (chars : List Char) (fuel i close : Nat)
+theorem findInlineMathCloseFuel_bounds (chars : List Char) (fuel i close : Nat)
     (h : findInlineMathCloseFuel chars fuel i = some close) :
     i ≤ close ∧ close + 1 ≤ chars.length := by
   fun_induction findInlineMathCloseFuel chars fuel i with
@@ -214,7 +214,7 @@ private theorem findInlineMathCloseFuel_bounds (chars : List Char) (fuel i close
   | case5 _ _ _ _ _ _ ih => have ⟨h1, h2⟩ := ih h; exact ⟨by omega, h2⟩
   | case6 _ _ _ _ _ _ ih => have ⟨h1, h2⟩ := ih h; exact ⟨by omega, h2⟩
 
-private theorem autolinkSchemeEndFuel_bounds (chars : List Char) (fuel i : Nat) (hle : i ≤ chars.length) :
+theorem autolinkSchemeEndFuel_bounds (chars : List Char) (fuel i : Nat) (hle : i ≤ chars.length) :
     i ≤ autolinkSchemeEndFuel chars fuel i ∧ autolinkSchemeEndFuel chars fuel i ≤ chars.length := by
   induction fuel generalizing i with
   | zero => exact ⟨Nat.le_refl _, hle⟩
@@ -229,7 +229,7 @@ private theorem autolinkSchemeEndFuel_bounds (chars : List Char) (fuel i : Nat) 
       · have ⟨h1, h2⟩ := ih (i + 1) (by omega); exact ⟨by omega, h2⟩
       · exact ⟨Nat.le_refl _, hle⟩
 
-private theorem autolinkBodyEndFuel_bounds (chars : List Char) (fuel i stop : Nat)
+theorem autolinkBodyEndFuel_bounds (chars : List Char) (fuel i stop : Nat)
     (h : autolinkBodyEndFuel chars fuel i = some stop) :
     i < stop ∧ stop ≤ chars.length := by
   induction fuel generalizing i with
@@ -248,7 +248,7 @@ private theorem autolinkBodyEndFuel_bounds (chars : List Char) (fuel i stop : Na
         · cases h
         · have ⟨h1, h2⟩ := ih (i + 1) h; exact ⟨by omega, h2⟩
 
-private theorem autolinkEnd_bounds (chars : List Char) (i stop : Nat)
+theorem autolinkEnd_bounds (chars : List Char) (i stop : Nat)
     (h : autolinkEnd chars i = some stop) :
     i + 2 ≤ stop ∧ stop ≤ chars.length := by
   unfold autolinkEnd at h
@@ -265,7 +265,7 @@ private theorem autolinkEnd_bounds (chars : List Char) (i stop : Nat)
         exact ⟨by omega, h3⟩
       · cases h
 
-private theorem emailLabelEndFuel_bounds (chars : List Char) (fuel i : Nat) (hle : i ≤ chars.length) :
+theorem emailLabelEndFuel_bounds (chars : List Char) (fuel i : Nat) (hle : i ≤ chars.length) :
     i ≤ emailLabelEndFuel chars fuel i ∧ emailLabelEndFuel chars fuel i ≤ chars.length := by
   induction fuel generalizing i with
   | zero => exact ⟨Nat.le_refl _, hle⟩
@@ -280,7 +280,7 @@ private theorem emailLabelEndFuel_bounds (chars : List Char) (fuel i : Nat) (hle
       · have ⟨h1, h2⟩ := ih (i + 1) (by omega); exact ⟨by omega, h2⟩
       · exact ⟨Nat.le_refl _, hle⟩
 
-private theorem emailDomainEndFuel_bounds (chars : List Char) (fuel j stop : Nat)
+theorem emailDomainEndFuel_bounds (chars : List Char) (fuel j stop : Nat)
     (h : emailDomainEndFuel chars fuel j = some stop) :
     j < stop ∧ stop ≤ chars.length := by
   induction fuel generalizing j with
@@ -302,7 +302,7 @@ private theorem emailDomainEndFuel_bounds (chars : List Char) (fuel j stop : Nat
       · cases h
     · cases h
 
-private theorem emailAutolinkEnd_bounds (chars : List Char) (i stop : Nat)
+theorem emailAutolinkEnd_bounds (chars : List Char) (i stop : Nat)
     (h : emailAutolinkEnd chars i = some stop) :
     i + 2 ≤ stop ∧ stop ≤ chars.length := by
   unfold emailAutolinkEnd at h
@@ -314,7 +314,7 @@ private theorem emailAutolinkEnd_bounds (chars : List Char) (i stop : Nat)
     exact ⟨by omega, h2⟩
   · cases h
 
-private theorem tagNameLoopFuel_bounds (chars : List Char) (fuel i : Nat) (hle : i ≤ chars.length) :
+theorem tagNameLoopFuel_bounds (chars : List Char) (fuel i : Nat) (hle : i ≤ chars.length) :
     i ≤ tagNameLoopFuel chars fuel i ∧ tagNameLoopFuel chars fuel i ≤ chars.length := by
   induction fuel generalizing i with
   | zero => exact ⟨Nat.le_refl _, hle⟩
@@ -329,7 +329,7 @@ private theorem tagNameLoopFuel_bounds (chars : List Char) (fuel i : Nat) (hle :
       · have ⟨h1, h2⟩ := ih (i + 1) (by omega); exact ⟨by omega, h2⟩
       · exact ⟨Nat.le_refl _, hle⟩
 
-private theorem tagNameEnd_bounds (chars : List Char) (i stop : Nat)
+theorem tagNameEnd_bounds (chars : List Char) (i stop : Nat)
     (h : tagNameEnd chars i = some stop) :
     i < stop ∧ stop ≤ chars.length := by
   unfold tagNameEnd at h
@@ -344,7 +344,7 @@ private theorem tagNameEnd_bounds (chars : List Char) (i stop : Nat)
       exact ⟨by omega, h2⟩
     · cases h
 
-private theorem unquotedAttrEndFuel_bounds (chars : List Char) (fuel i : Nat) (hle : i ≤ chars.length) :
+theorem unquotedAttrEndFuel_bounds (chars : List Char) (fuel i : Nat) (hle : i ≤ chars.length) :
     i ≤ unquotedAttrEndFuel chars fuel i ∧ unquotedAttrEndFuel chars fuel i ≤ chars.length := by
   induction fuel generalizing i with
   | zero => exact ⟨Nat.le_refl _, hle⟩
@@ -359,7 +359,7 @@ private theorem unquotedAttrEndFuel_bounds (chars : List Char) (fuel i : Nat) (h
       · have ⟨h1, h2⟩ := ih (i + 1) (by omega); exact ⟨by omega, h2⟩
       · exact ⟨Nat.le_refl _, hle⟩
 
-private theorem attrNameLoopFuel_bounds (chars : List Char) (fuel i : Nat) (hle : i ≤ chars.length) :
+theorem attrNameLoopFuel_bounds (chars : List Char) (fuel i : Nat) (hle : i ≤ chars.length) :
     i ≤ attrNameLoopFuel chars fuel i ∧ attrNameLoopFuel chars fuel i ≤ chars.length := by
   induction fuel generalizing i with
   | zero => exact ⟨Nat.le_refl _, hle⟩
@@ -374,7 +374,7 @@ private theorem attrNameLoopFuel_bounds (chars : List Char) (fuel i : Nat) (hle 
       · have ⟨h1, h2⟩ := ih (i + 1) (by omega); exact ⟨by omega, h2⟩
       · exact ⟨Nat.le_refl _, hle⟩
 
-private theorem attributeEnd_bounds (chars : List Char) (i stop : Nat)
+theorem attributeEnd_bounds (chars : List Char) (i stop : Nat)
     (h : attributeEnd chars i = some stop) :
     i < stop ∧ stop ≤ chars.length := by
   unfold attributeEnd at h
@@ -405,7 +405,7 @@ private theorem attributeEnd_bounds (chars : List Char) (i stop : Nat)
           · injection h with h; subst h; exact ⟨by omega, he2⟩
           · cases h
 
-private theorem htmlOpenTagLoopFuel_bounds (chars : List Char) (fuel j stop : Nat)
+theorem htmlOpenTagLoopFuel_bounds (chars : List Char) (fuel j stop : Nat)
     (hjle : j ≤ chars.length) (h : htmlOpenTagLoopFuel chars fuel j = some stop) :
     j < stop ∧ stop ≤ chars.length := by
   induction fuel generalizing j with
@@ -435,7 +435,7 @@ private theorem htmlOpenTagLoopFuel_bounds (chars : List Char) (fuel j stop : Na
             have ⟨h1, h2⟩ := ih j' ha2 h
             exact ⟨by omega, h2⟩
 
-private theorem htmlEnd_bounds (chars : List Char) (i stop : Nat)
+theorem htmlEnd_bounds (chars : List Char) (i stop : Nat)
     (h : htmlEnd chars i = some stop) :
     i < stop ∧ stop ≤ chars.length := by
   unfold htmlEnd at h
@@ -478,7 +478,7 @@ private theorem htmlEnd_bounds (chars : List Char) (i stop : Nat)
               have ⟨h1, h2⟩ := htmlOpenTagLoopFuel_bounds chars _ j stop ht2 h
               exact ⟨by omega, h2⟩
 
-private theorem angleTargetEndFuel_bounds (chars : List Char) (fuel i stop : Nat)
+theorem angleTargetEndFuel_bounds (chars : List Char) (fuel i stop : Nat)
     (h : angleTargetEndFuel chars fuel i = some stop) :
     i ≤ stop ∧ stop < chars.length := by
   induction fuel generalizing i with
@@ -498,7 +498,7 @@ private theorem angleTargetEndFuel_bounds (chars : List Char) (fuel i stop : Nat
       · cases h
       · have ⟨h1, h2⟩ := ih (i + 1) h; exact ⟨by omega, h2⟩
 
-private theorem escapedLen_le (chars : List Char) (i : Nat) (hlt : i < chars.length) :
+theorem escapedLen_le (chars : List Char) (i : Nat) (hlt : i < chars.length) :
     i + escapedLen chars i ≤ chars.length := by
   unfold escapedLen
   cases hnext : chars[i + 1]? with
@@ -507,7 +507,7 @@ private theorem escapedLen_le (chars : List Char) (i : Nat) (hlt : i < chars.len
     have hlt2 : i + 1 < chars.length := (List.getElem?_eq_some_iff.mp hnext).1
     dsimp only; split <;> omega
 
-private theorem bareTargetEndFuel_bounds (p : EmphasisPolicy) (chars : List Char) (fuel i depth stop : Nat)
+theorem bareTargetEndFuel_bounds (p : EmphasisPolicy) (chars : List Char) (fuel i depth stop : Nat)
     (hle : i ≤ chars.length) (h : bareTargetEndFuel p chars fuel i depth = some stop) :
     i ≤ stop ∧ stop ≤ chars.length := by
   fun_induction bareTargetEndFuel p chars fuel i depth
@@ -530,7 +530,7 @@ private theorem bareTargetEndFuel_bounds (p : EmphasisPolicy) (chars : List Char
     have ⟨h1, h2⟩ := ih (by omega) h
     exact ⟨by omega, h2⟩
 
-private theorem titleEndFuel_bounds (chars : List Char) (openQ closeQ : Char) (fuel i stop : Nat)
+theorem titleEndFuel_bounds (chars : List Char) (openQ closeQ : Char) (fuel i stop : Nat)
     (h : titleEndFuel chars openQ closeQ fuel i = some stop) :
     i ≤ stop ∧ stop < chars.length := by
   induction fuel generalizing i with
@@ -551,7 +551,7 @@ private theorem titleEndFuel_bounds (chars : List Char) (openQ closeQ : Char) (f
           · cases h
           · have ⟨h1, h2⟩ := ih (i + 1) h; exact ⟨by omega, h2⟩
 
-private theorem linkTarget_bounds (p : EmphasisPolicy) (chars : List Char) (paren atEnd : Nat)
+theorem linkTarget_bounds (p : EmphasisPolicy) (chars : List Char) (paren atEnd : Nat)
     (t : Span) (hplt : paren < chars.length) (h : linkTarget p chars paren = some (t, atEnd)) :
     paren + 1 ≤ atEnd ∧ atEnd ≤ chars.length := by
   unfold linkTarget at h
@@ -572,7 +572,7 @@ private theorem linkTarget_bounds (p : EmphasisPolicy) (chars : List Char) (pare
       have ⟨h1, h2⟩ := bareTargetEndFuel_bounds p chars _ j0 0 e hj02 hbare
       exact ⟨by omega, by omega⟩
 
-private theorem destinationEnd_bounds (p : EmphasisPolicy) (chars : List Char) (paren stop : Nat)
+theorem destinationEnd_bounds (p : EmphasisPolicy) (chars : List Char) (paren stop : Nat)
     (h : destinationEnd p chars paren = some stop) :
     paren + 2 ≤ stop ∧ stop ≤ chars.length := by
   unfold destinationEnd at h
@@ -630,7 +630,7 @@ private theorem destinationEnd_bounds (p : EmphasisPolicy) (chars : List Char) (
         · cases h
       · cases h
 
-private theorem wordEndFuel_bounds (chars : List Char) (fuel i : Nat) (hle : i ≤ chars.length) :
+theorem wordEndFuel_bounds (chars : List Char) (fuel i : Nat) (hle : i ≤ chars.length) :
     i ≤ wordEndFuel chars fuel i ∧ wordEndFuel chars fuel i ≤ chars.length := by
   induction fuel generalizing i with
   | zero => exact ⟨Nat.le_refl _, hle⟩
@@ -645,7 +645,7 @@ private theorem wordEndFuel_bounds (chars : List Char) (fuel i : Nat) (hle : i �
       · have ⟨h1, h2⟩ := ih (i + 1) (by omega); exact ⟨by omega, h2⟩
       · exact ⟨Nat.le_refl _, hle⟩
 
-private theorem trimTrailingUnderscoresFuel_bounds (chars : List Char) (start fuel stop : Nat)
+theorem trimTrailingUnderscoresFuel_bounds (chars : List Char) (start fuel stop : Nat)
     (hle : stop ≤ chars.length) :
     trimTrailingUnderscoresFuel chars start fuel stop ≤ chars.length := by
   induction fuel generalizing stop with
@@ -656,7 +656,7 @@ private theorem trimTrailingUnderscoresFuel_bounds (chars : List Char) (start fu
     · exact ih (stop - 1) (by omega)
     · exact hle
 
-private theorem tagStop_le (chars : List Char) (start : Nat) (closes : Bool)
+theorem tagStop_le (chars : List Char) (start : Nat) (closes : Bool)
     (hle : start ≤ chars.length) :
     (if closes = true then trailingUnderscoreStart chars start (wordEnd chars start)
       else wordEnd chars start) ≤ chars.length := by
@@ -665,7 +665,7 @@ private theorem tagStop_le (chars : List Char) (start : Nat) (closes : Bool)
   · exact trimTrailingUnderscoresFuel_bounds chars start _ _ hw2
   · exact hw2
 
-private theorem lowerEndFuel_bounds (chars : List Char) (fuel i : Nat) (hle : i ≤ chars.length) :
+theorem lowerEndFuel_bounds (chars : List Char) (fuel i : Nat) (hle : i ≤ chars.length) :
     i ≤ lowerEndFuel chars fuel i ∧ lowerEndFuel chars fuel i ≤ chars.length := by
   induction fuel generalizing i with
   | zero => exact ⟨Nat.le_refl _, hle⟩
@@ -680,7 +680,7 @@ private theorem lowerEndFuel_bounds (chars : List Char) (fuel i : Nat) (hle : i 
       · have ⟨h1, h2⟩ := ih (i + 1) (by omega); exact ⟨by omega, h2⟩
       · exact ⟨Nat.le_refl _, hle⟩
 
-private theorem findTokenCloseFuel_bounds (chars : List Char) (fuel i close : Nat)
+theorem findTokenCloseFuel_bounds (chars : List Char) (fuel i close : Nat)
     (h : findTokenCloseFuel chars fuel i = some close) :
     i ≤ close ∧ close < chars.length := by
   induction fuel generalizing i with
@@ -698,7 +698,7 @@ private theorem findTokenCloseFuel_bounds (chars : List Char) (fuel i close : Na
       · cases h
       · have ⟨h1, h2⟩ := ih (i + 1) h; exact ⟨by omega, h2⟩
 
-private theorem sliceHasLetter_gt (chars : List Char) (a b : Nat)
+theorem sliceHasLetter_gt (chars : List Char) (a b : Nat)
     (h : sliceHasLetter chars a b = true) : a < b := by
   unfold sliceHasLetter at h
   by_cases hlt : a < b
@@ -707,7 +707,7 @@ private theorem sliceHasLetter_gt (chars : List Char) (a b : Nat)
     have hsub : b - a = 0 := by omega
     simp [hsub] at h
 
-private theorem sliceEqWord_gt (chars : List Char) (a b : Nat) (c : Char) (cs : List Char)
+theorem sliceEqWord_gt (chars : List Char) (a b : Nat) (c : Char) (cs : List Char)
     (h : sliceEqWord chars a b (c :: cs) = true) : a < b := by
   unfold sliceEqWord at h
   by_cases hlt : a < b
@@ -716,7 +716,7 @@ private theorem sliceEqWord_gt (chars : List Char) (a b : Nat) (c : Char) (cs : 
     have hsub : b - a = 0 := by omega
     simp [hsub] at h
 
-private def SpanValid (n : Nat) (x : InlineSpan) : Prop :=
+def SpanValid (n : Nat) (x : InlineSpan) : Prop :=
   x.span.start < x.span.stop ∧
   x.span.stop ≤ n ∧
   x.span.start ≤ x.content.start ∧
@@ -733,7 +733,7 @@ private def SpanValid (n : Nat) (x : InlineSpan) : Prop :=
     x.content.stop + 2 = x.span.stop ∧
     (x.marker = some .star ∨ x.marker = some .underscore))
 
-private def PairValid (x y : InlineSpan) : Prop :=
+def PairValid (x y : InlineSpan) : Prop :=
   spansWellNested x.span y.span = true ∧
   (isEmphasisKind x.kind = true →
     x.span.start < y.span.start →
@@ -751,7 +751,7 @@ private def PairValid (x y : InlineSpan) : Prop :=
     (x.content.start ≤ y.span.start ∧ y.span.stop ≤ x.content.stop) ∨
     (y.span.start < x.span.start ∧ x.span.stop < y.span.stop))
 
-private theorem pairValid_disjoint {x y : InlineSpan}
+theorem pairValid_disjoint {x y : InlineSpan}
     (h : x.span.stop ≤ y.span.start ∨ y.span.stop ≤ x.span.start)
     (hx : x.span.start < x.span.stop ∧ x.span.start ≤ x.content.start ∧ x.content.stop ≤ x.span.stop)
     (hy : y.span.start < y.span.stop) :
@@ -764,7 +764,7 @@ private theorem pairValid_disjoint {x y : InlineSpan}
     refine ⟨by omega, by omega, by omega⟩
   · intro _ _ h1 h2; omega
 
-private theorem pairValid_refl {n : Nat} {x : InlineSpan} (_hx : SpanValid n x) :
+theorem pairValid_refl {n : Nat} {x : InlineSpan} (_hx : SpanValid n x) :
     PairValid x x := by
   refine ⟨?_, ?_, ?_, ?_⟩
   · unfold spansWellNested
@@ -776,16 +776,16 @@ private theorem pairValid_refl {n : Nat} {x : InlineSpan} (_hx : SpanValid n x) 
     rw [hl] at he
     cases he
 
-private def DelimStackValid (n : Nat) (stack : List DelimRun) : Prop :=
+def DelimStackValid (n : Nat) (stack : List DelimRun) : Prop :=
   (∀ d ∈ stack, 0 < d.len ∧ d.start + d.len ≤ n ∧ (d.ch = .star ∨ d.ch = .underscore)) ∧
   (∀ a b, a < b → (ha : a < stack.length) → (hb : b < stack.length) →
     stack[a].start + stack[a].len ≤ stack[b].start ∧
     (stack[a].ch = stack[b].ch → stack[a].start + stack[a].len < stack[b].start))
 
-private def DisjointFromStack (xs : List InlineSpan) (stack : List DelimRun) : Prop :=
+def DisjointFromStack (xs : List InlineSpan) (stack : List DelimRun) : Prop :=
   ∀ y ∈ xs, ∀ d ∈ stack, y.span.stop ≤ d.start ∨ d.start + d.len ≤ y.span.start
 
-private theorem findNearestOpenerIdx_spec (p : EmphasisPolicy) (stack : List DelimRun) (closer : DelimRun) :
+theorem findNearestOpenerIdx_spec (p : EmphasisPolicy) (stack : List DelimRun) (closer : DelimRun) :
     ∀ k idx, findNearestOpenerIdx p stack closer k = some idx →
       idx < k ∧
       ∃ op, stack[idx]? = some op ∧ op.ch = closer.ch ∧ op.len > 0 := by
@@ -811,7 +811,7 @@ private theorem findNearestOpenerIdx_spec (p : EmphasisPolicy) (stack : List Del
       · have ⟨h1, h2⟩ := ih idx h
         exact ⟨by omega, h2⟩
 
-private theorem findOpenerIdx_spec (p : EmphasisPolicy) (hp : p.nearestOpener = true)
+theorem findOpenerIdx_spec (p : EmphasisPolicy) (hp : p.nearestOpener = true)
     (stack : List DelimRun) (closer : DelimRun) :
     ∀ k idx, findOpenerIdx p stack closer k = some idx →
       idx < k ∧
@@ -821,7 +821,7 @@ private theorem findOpenerIdx_spec (p : EmphasisPolicy) (hp : p.nearestOpener = 
   rw [ite_eq_left_iff.mpr (fun h' => absurd hp h')] at h
   exact findNearestOpenerIdx_spec p stack closer k idx h
 
-private theorem processEmphasisFuel_acc_eq :
+theorem processEmphasisFuel_acc_eq :
     ∀ fuel stack idx acc,
       (processEmphasisFuel .correct fuel stack idx acc).2 =
         acc.reverse ++ (processEmphasisFuel .correct fuel stack idx []).2 := by
@@ -848,7 +848,7 @@ private theorem processEmphasisFuel_acc_eq :
             simp [List.append_assoc]
       · exact ih stack (idx + 1) acc
 
-private theorem processEmphasisFuel_inv (n lo hi : Nat) :
+theorem processEmphasisFuel_inv (n lo hi : Nat) :
     ∀ fuel stack idx acc,
       DelimStackValid n stack →
       (∀ d ∈ stack, lo ≤ d.start ∧ d.start + d.len ≤ hi) →
@@ -1167,10 +1167,10 @@ private theorem processEmphasisFuel_inv (n lo hi : Nat) :
               hnewPair hnewDisj
       · exact ih stack (idx + 1) acc hst hrange hacc hpair hdisj
 
-private def BracketLinkStart (b : BracketOpener) : Nat :=
+def BracketLinkStart (b : BracketOpener) : Nat :=
   if b.image then b.bracketIdx - 1 else b.bracketIdx
 
-private def BracketValid (i : Nat) (delims : List DelimRun)
+def BracketValid (i : Nat) (delims : List DelimRun)
     (out : List InlineSpan) (b : BracketOpener) : Prop :=
   b.bracketIdx < i ∧
   b.delimStackLen ≤ delims.length ∧
@@ -1180,7 +1180,7 @@ private def BracketValid (i : Nat) (delims : List DelimRun)
     b.bracketIdx + 1 ≤ delims[k].start) ∧
   (∀ y ∈ out, y.span.stop ≤ BracketLinkStart b ∨ b.bracketIdx + 1 ≤ y.span.start)
 
-private def BracketsMonotone : List BracketOpener → Prop
+def BracketsMonotone : List BracketOpener → Prop
   | [] => True
   | [_] => True
   | b1 :: b2 :: rest =>
@@ -1188,7 +1188,7 @@ private def BracketsMonotone : List BracketOpener → Prop
     b2.bracketIdx + 1 ≤ BracketLinkStart b1 ∧
     BracketsMonotone (b2 :: rest)
 
-private theorem deactivateLinks_inv (i : Nat) (delims : List DelimRun) (out : List InlineSpan) :
+theorem deactivateLinks_inv (i : Nat) (delims : List DelimRun) (out : List InlineSpan) :
     ∀ bs,
       (∀ b ∈ bs, BracketValid i delims out b) →
       BracketsMonotone bs →
@@ -1225,7 +1225,7 @@ private theorem deactivateLinks_inv (i : Nat) (delims : List DelimRun) (out : Li
         · simp [BracketLinkStart, hi1] at h2 ⊢; exact ⟨h1, h2, by simpa [deactivateLinks, hi2] using hmono'⟩
         · simp [BracketLinkStart, hi1] at h2 ⊢; exact ⟨h1, h2, by simpa [deactivateLinks, hi2] using hmono'⟩
 
-private theorem finishScan_inv (chars : List Char) (delims : List DelimRun) (out : List InlineSpan)
+theorem finishScan_inv (chars : List Char) (delims : List DelimRun) (out : List InlineSpan)
     (hst : DelimStackValid chars.length delims)
     (hout : ∀ x ∈ out, SpanValid chars.length x)
     (hpair : ∀ x ∈ out, ∀ y ∈ out, PairValid x y)
@@ -1250,7 +1250,7 @@ private theorem finishScan_inv (chars : List Char) (delims : List DelimRun) (out
     rw [hfin, mem_sortInlines', ← hEq] at hx hy
     exact h2 x hx y hy
 
-private theorem delimStackValid_take (n k : Nat) (stack : List DelimRun)
+theorem delimStackValid_take (n k : Nat) (stack : List DelimRun)
     (hst : DelimStackValid n stack) : DelimStackValid n (stack.take k) := by
   refine ⟨fun d hd => hst.1 d (List.mem_of_mem_take hd), ?_⟩
   intro a b hab ha hb
@@ -1259,7 +1259,7 @@ private theorem delimStackValid_take (n k : Nat) (stack : List DelimRun)
   simp only [List.getElem_take]
   exact hst.2 a b hab ha' hb'
 
-private theorem delimStackValid_drop (n k : Nat) (stack : List DelimRun)
+theorem delimStackValid_drop (n k : Nat) (stack : List DelimRun)
     (hst : DelimStackValid n stack) : DelimStackValid n (stack.drop k) := by
   refine ⟨fun d hd => hst.1 d (List.mem_of_mem_drop hd), ?_⟩
   intro a b hab ha hb
@@ -1268,7 +1268,7 @@ private theorem delimStackValid_drop (n k : Nat) (stack : List DelimRun)
   simp only [List.getElem_drop]
   exact hst.2 (k + a) (k + b) (by omega) ha' hb'
 
-private theorem atomic_step_inv (chars : List Char) (i next : Nat)
+theorem atomic_step_inv (chars : List Char) (i next : Nat)
     (brackets : List BracketOpener) (delims : List DelimRun) (out : List InlineSpan)
     (item : InlineSpan)
     (hnext : i < next ∧ next ≤ chars.length)
@@ -1315,7 +1315,7 @@ private theorem atomic_step_inv (chars : List Char) (i next : Nat)
     · right; omega
     · exact hbb.2.2.2.2 y hy
 
-private theorem skip_step_inv (chars : List Char) (i next : Nat)
+theorem skip_step_inv (chars : List Char) (i next : Nat)
     (brackets : List BracketOpener) (delims : List DelimRun) (out : List InlineSpan)
     (hnext : i ≤ next)
     (hdel : ∀ d ∈ delims, d.start + d.len ≤ i ∧ chars[d.start + d.len]? ≠ some d.ch.toChar)
@@ -1328,7 +1328,7 @@ private theorem skip_step_inv (chars : List Char) (i next : Nat)
     fun x hx => ⟨(hout x hx).1, by have := (hout x hx).2; omega⟩,
     fun b hb => ⟨by have := (hbr b hb).1; omega, (hbr b hb).2.1, (hbr b hb).2.2.1, (hbr b hb).2.2.2.1, (hbr b hb).2.2.2.2⟩⟩
 
-private theorem scanLoopFuel_inv (tokens : Bool) (chars : List Char)
+theorem scanLoopFuel_inv (tokens : Bool) (chars : List Char)
     (fuel i : Nat) (brackets : List BracketOpener) (delims : List DelimRun)
     (out : List InlineSpan) :
     i ≤ chars.length →
@@ -1863,7 +1863,7 @@ theorem link_label_scoping_proof : LinkLabelScoping .correct := by
     (by simp) (by simp) (by simp) (by simp [DisjointFromStack]) (by simp) trivial
   exact (hP l hl e he).2.2.2 hlk hemp h1 h2
 
-private theorem processEmphasis_singleton_empty (stack : List DelimRun) (h : stack.length ≤ 1) :
+theorem processEmphasis_singleton_empty (stack : List DelimRun) (h : stack.length ≤ 1) :
     (processEmphasisWith .correct stack).2 = [] := by
   unfold processEmphasisWith
   have hgen : ∀ fuel idx, (processEmphasisFuel .correct fuel stack idx []).2 = [] := by
@@ -1886,7 +1886,7 @@ private theorem processEmphasis_singleton_empty (stack : List DelimRun) (h : sta
         · exact ih 1
   exact hgen _ 0
 
-private theorem alnum_not_special (c : Char) (h : isAsciiAlnum c = true) :
+theorem alnum_not_special (c : Char) (h : isAsciiAlnum c = true) :
     c ≠ '\\' ∧ c ≠ '`' ∧ c ≠ '$' ∧ c ≠ '<' ∧ c ≠ '[' ∧ c ≠ '!' ∧
     c ≠ ']' ∧ c ≠ '#' ∧ c ≠ '@' ∧ c ≠ '*' ∧ c ≠ '_' := by
   unfold isAsciiAlnum isAsciiAlpha isAsciiDigit at h
