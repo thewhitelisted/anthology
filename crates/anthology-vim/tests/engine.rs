@@ -4,9 +4,9 @@ use std::ops::Range;
 use anthology_parse::{Document, Span, parse};
 use anthology_text::{Loaded, Selection, TextBuffer, VisualKind};
 use anthology_vim::{
-    BufferEffect, ClipboardMode, CommandCatalogue, CommandName, ConfigError, Context, Effect,
-    Engine, Input, Key, KeyCode, LayoutQuery, Mode, Modifiers, NoteId, StepOutcome, Viewport,
-    VimConfig, VimEngine, VisualLine,
+    BufferEffect, ClipboardMode, CommandCatalogue, CommandName, ConfigError, ConfirmState, Context,
+    Effect, Engine, Input, Key, KeyCode, LayoutQuery, Mode, Modifiers, NoteId, StepOutcome,
+    Viewport, VimConfig, VimEngine, VisualLine,
 };
 use proptest::prelude::*;
 
@@ -796,5 +796,87 @@ proptest! {
         prop_assert!(!h.engine.undo_session_open());
         prop_assert!(!h.buffer.is_session_open());
         prop_assert!(h.engine.pending().is_empty());
+    }
+}
+
+#[test]
+fn enter_visual_starts_visual_from_normal_visual_and_operator_pending_only() {
+    let span = Selection {
+        anchor: 6,
+        head: 9,
+        kind: anthology_text::SelectionKind::Exclusive,
+    };
+    let visual = |kind| Selection {
+        kind: anthology_text::SelectionKind::Visual(kind),
+        ..span
+    };
+    let mut h = Harness::new("alpha beta\ngamma\n");
+    assert_eq!(
+        h.engine.enter_visual(VisualKind::Char, span),
+        Some(visual(VisualKind::Char))
+    );
+    assert_eq!(h.engine.mode(), Mode::Visual(VisualKind::Char));
+    assert_eq!(
+        h.engine.enter_visual(VisualKind::Line, span),
+        Some(visual(VisualKind::Line))
+    );
+    assert_eq!(h.engine.mode(), Mode::Visual(VisualKind::Line));
+
+    let mut h = Harness::new("alpha beta\ngamma\n");
+    h.keys("2d");
+    assert_eq!(h.engine.mode(), Mode::OperatorPending);
+    h.selection = h
+        .engine
+        .enter_visual(VisualKind::Char, span)
+        .expect("operator-pending accepts visual entry");
+    assert_eq!(h.engine.mode(), Mode::Visual(VisualKind::Char));
+    assert!(h.engine.pending().is_empty());
+    h.key('d');
+    assert_eq!(h.buffer.text(), "alpha \ngamma\n");
+    assert_eq!(h.engine.mode(), Mode::Normal);
+
+    for entry in ["i", ":", "/", "R"] {
+        let mut h = Harness::new("alpha beta\n");
+        h.keys(entry);
+        let before = h.engine.mode();
+        assert_eq!(
+            h.engine.enter_visual(VisualKind::Char, span),
+            None,
+            "{entry}"
+        );
+        assert_eq!(h.engine.mode(), before, "{entry}");
+    }
+
+    let mut h = Harness::new("alpha beta\n");
+    h.engine.set_confirm_state(Some(ConfirmState {
+        pattern: "a".to_owned(),
+        replacement: "b".to_owned(),
+        ignore_case: false,
+        remaining: vec![Range { start: 0, end: 1 }],
+    }));
+    assert_eq!(h.engine.enter_visual(VisualKind::Char, span), None);
+    assert_eq!(h.engine.mode(), Mode::Normal);
+}
+
+#[test]
+fn leave_visual_returns_to_normal_with_a_caret_only_from_visual() {
+    for entry in ["v", "V", "vi"] {
+        let mut h = Harness::new("alpha beta\n");
+        h.keys(entry);
+        assert!(matches!(h.engine.mode(), Mode::Visual(_)), "{entry}");
+        assert_eq!(
+            h.engine.leave_visual(4),
+            Some(Selection::caret(4)),
+            "{entry}"
+        );
+        assert_eq!(h.engine.mode(), Mode::Normal, "{entry}");
+        assert!(h.engine.pending().is_empty(), "{entry}");
+    }
+    for entry in ["", "d", "i", "R", ":", "/"] {
+        let mut h = Harness::new("alpha beta\n");
+        h.keys(entry);
+        let before = h.engine.mode();
+        assert_eq!(h.engine.leave_visual(4), None, "{entry}");
+        assert_eq!(h.engine.mode(), before, "{entry}");
     }
 }

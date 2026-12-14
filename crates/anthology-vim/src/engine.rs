@@ -2,7 +2,9 @@ use std::num::NonZeroUsize;
 use std::ops::Range;
 
 use anthology_parse::ObjectKind;
-use anthology_text::{AppliedEdit, Bias, Edit, Selection, SelectionKind, VisualKind, map_offset};
+use anthology_text::{
+    AppliedEdit, Bias, Content, Edit, Selection, SelectionKind, VisualKind, map_offset,
+};
 
 use crate::command::{CommandName, Invocation};
 use crate::config::{MapTarget, VimConfig};
@@ -73,6 +75,11 @@ pub enum RecordedChange {
     Command {
         name: CommandName,
         count: Option<NonZeroUsize>,
+    },
+    ChangeExtent {
+        lines: usize,
+        last_clusters: usize,
+        text: String,
     },
 }
 
@@ -223,6 +230,63 @@ impl VimEngine {
         self.confirm = confirm;
     }
 
+    pub fn enter_visual(&mut self, kind: VisualKind, selection: Selection) -> Option<Selection> {
+        if self.confirm.is_some()
+            || !matches!(
+                self.mode,
+                Mode::Normal | Mode::Visual(_) | Mode::OperatorPending
+            )
+        {
+            return None;
+        }
+        self.clear_pending();
+        self.sticky_col = None;
+        self.sticky_x = None;
+        self.mode = Mode::Visual(kind);
+        Some(Selection {
+            anchor: selection.anchor,
+            head: selection.head,
+            kind: SelectionKind::Visual(kind),
+        })
+    }
+
+    pub fn note_typed_over_selection(&mut self, text: &Content, range: Range<usize>) {
+        if !matches!(self.mode, Mode::Insert | Mode::Replace) {
+            return;
+        }
+        let (Ok(start_col), Ok(end_col)) = (
+            text.grapheme_column(range.start),
+            text.grapheme_column(range.end),
+        ) else {
+            return;
+        };
+        let lines = line_of(text, range.end) - line_of(text, range.start);
+        let last_clusters = if lines == 0 {
+            end_col - start_col
+        } else {
+            end_col
+        };
+        self.mode = Mode::Insert;
+        self.insert_buffer.clear();
+        self.insert_mutated = true;
+        self.pending_change_template = Some(RecordedChange::ChangeExtent {
+            lines,
+            last_clusters,
+            text: String::new(),
+        });
+    }
+
+    pub fn leave_visual(&mut self, at: usize) -> Option<Selection> {
+        if self.confirm.is_some() || !matches!(self.mode, Mode::Visual(_)) {
+            return None;
+        }
+        self.clear_pending();
+        self.sticky_col = None;
+        self.sticky_x = None;
+        self.mode = Mode::Normal;
+        Some(Selection::caret(at))
+    }
+
     fn is_pending_active(&self) -> bool {
         !self.pending_keys.is_empty()
             || self.count.is_some()
@@ -303,6 +367,9 @@ impl VimEngine {
                         RecordedChange::OperatorTextObject { replacement, .. }
                         | RecordedChange::OperatorWord { replacement, .. } => {
                             *replacement = Some(text);
+                        }
+                        RecordedChange::ChangeExtent { text: typed, .. } => {
+                            typed.push_str(&text);
                         }
                         _ => {}
                     }
@@ -2365,6 +2432,23 @@ impl VimEngine {
                     self.apply_operator_on_range(context, *op, cur..target, false, None)
                 }
             }
+            RecordedChange::ChangeExtent {
+                lines,
+                last_clusters,
+                text,
+            } => {
+                let end = extent_end(context.text, cur, *lines, *last_clusters);
+                let caret = cur + text.len();
+                vec![
+                    Effect::Buffer(BufferEffect::OpenUndoSession),
+                    Effect::Buffer(BufferEffect::Replace(vec![Edit::new(
+                        cur..end,
+                        text.clone(),
+                    )])),
+                    Effect::Buffer(BufferEffect::CloseUndoSession),
+                    Effect::Select(Selection::caret(caret)),
+                ]
+            }
             RecordedChange::Command { name, count } => {
                 if context.commands.label(name).is_some() {
                     vec![Effect::Run(Invocation {
@@ -2568,6 +2652,25 @@ impl Engine for VimEngine {
             }
         }
         out
+    }
+}
+
+fn advance_on_line(text: &Content, line: usize, column: usize) -> usize {
+    text.offset_at_grapheme_column(line, column)
+        .expect("a line index below the line count is in range")
+}
+
+fn extent_end(text: &Content, caret: usize, lines: usize, last_clusters: usize) -> usize {
+    let line = line_of(text, caret);
+    let column = text
+        .grapheme_column(caret)
+        .expect("the dot-repeat caret is snapped to a grapheme boundary");
+    if lines == 0 {
+        advance_on_line(text, line, column + last_clusters)
+    } else if line + lines < text.line_count() {
+        advance_on_line(text, line + lines, last_clusters)
+    } else {
+        text.len_bytes()
     }
 }
 

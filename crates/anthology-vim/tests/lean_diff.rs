@@ -5,13 +5,14 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use anthology_parse::{BlockKind, Document, ObjectKind, Span, parse};
-use anthology_text::{Loaded, Selection, SelectionKind, TextBuffer, VisualKind};
+use anthology_text::{Loaded, SelectUnit, Selection, SelectionKind, TextBuffer, VisualKind};
 use anthology_vim::{
     BufferEffect, CommandCatalogue, CommandName, ConfirmState, Context, Effect, Engine, Input,
     JumpDirection, Key, KeyCode, LayoutQuery, Mode, Modifiers, NoteId, ObjectScope, StepOutcome,
     Viewport, VimConfig, VimEngine, VisualLine, resolve_fenced_code, resolve_inline_object,
     resolve_section, structural_jump,
 };
+use unicode_properties::{EmojiStatus, UnicodeEmoji};
 
 struct EmptyCatalogue;
 impl CommandCatalogue for EmptyCatalogue {
@@ -697,6 +698,441 @@ fn verify_edit_and_dot_repeat(oracle: &mut LeanOracle) {
     }
 }
 
+fn cluster_facts(cluster: &str) -> String {
+    let first = cluster.chars().next().expect("a cluster is never empty");
+    let later: Vec<char> = cluster.chars().skip(1).collect();
+    let presentation = matches!(
+        first.emoji_status(),
+        EmojiStatus::EmojiPresentation
+            | EmojiStatus::EmojiPresentationAndModifierBase
+            | EmojiStatus::EmojiPresentationAndEmojiComponent
+            | EmojiStatus::EmojiPresentationAndModifierAndEmojiComponent
+    );
+    let mark = later
+        .iter()
+        .any(|&c| c == '\u{fe0f}' || c == '\u{20e3}' || ('\u{1f3fb}'..='\u{1f3ff}').contains(&c));
+    let bits = [
+        first.is_emoji_char(),
+        presentation,
+        mark,
+        later.contains(&'\u{fe0e}'),
+        first.is_alphanumeric() || first == '_',
+        first.is_whitespace(),
+    ];
+    bits.iter().map(|&b| if b { '1' } else { '0' }).collect()
+}
+
+fn classed_lines(buf: &TextBuffer) -> String {
+    let text = buf.text();
+    let lines: Vec<String> = (0..buf.line_count())
+        .map(|line| {
+            let whole = buf.line_range(line).expect("line in range");
+            let content = buf.line_content_range(line).expect("line in range");
+            let mut clusters = Vec::new();
+            let mut at = content.start;
+            while at < content.end {
+                let next = buf
+                    .next_grapheme_boundary(at)
+                    .expect("boundary")
+                    .expect("a boundary before the content end has a successor");
+                clusters.push(format!("{}.{}", next - at, cluster_facts(&text[at..next])));
+                at = next;
+            }
+            format!("{}|{}", clusters.join("+"), whole.end - content.end)
+        })
+        .collect();
+    lines.join(",")
+}
+
+fn show_range(r: Result<Range<usize>, anthology_text::PositionError>) -> String {
+    match r {
+        Ok(r) => format!("OK {}:{}", r.start, r.end),
+        Err(_) => "NONE".to_owned(),
+    }
+}
+
+const UNIT_PIECES: &[&str] = &[
+    "a",
+    "_",
+    "7",
+    " ",
+    ".",
+    "\n",
+    "\r\n",
+    "\r",
+    "e\u{301}",
+    "\u{1f44d}\u{1f3fd}",
+    "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+    "\u{1f1eb}\u{1f1f7}",
+    "1\u{fe0f}\u{20e3}",
+    "\u{2764}",
+    "\u{2764}\u{fe0f}",
+    "\u{1f600}\u{fe0e}",
+];
+
+fn unit_texts() -> Vec<String> {
+    let mut texts = vec![String::new()];
+    let mut frontier = vec![String::new()];
+    for _ in 0..3 {
+        frontier = frontier
+            .iter()
+            .flat_map(|prefix| {
+                UNIT_PIECES
+                    .iter()
+                    .map(move |piece| format!("{prefix}{piece}"))
+            })
+            .collect();
+        texts.extend(frontier.iter().cloned());
+    }
+    texts.extend(
+        [
+            "keep foo_bar, here\n",
+            "@due(2026-12-05) #tag\r\n\r\nlast",
+            "ok\u{1f44d}\u{1f3fd}\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}!go \u{1f1eb}\u{1f1f7}\n",
+            "a1\u{fe0f}\u{20e3}#\u{fe0f}\u{20e3}b \u{a9}\u{a9}\u{fe0f} \u{261d}\u{1f3fd}x",
+            "caf\u{e9} \u{65e5}\u{672c}  \t x\u{661}y\n\n",
+        ]
+        .map(str::to_owned),
+    );
+    texts
+}
+
+fn verify_units(oracle: &mut LeanOracle) {
+    for text in unit_texts() {
+        let Loaded::Editable(buf) = TextBuffer::load(text.as_bytes().to_vec()) else {
+            panic!("utf8");
+        };
+        let lines = classed_lines(&buf);
+        let mut words = Vec::new();
+        for at in 0..=text.len() + 1 {
+            let query = format!("WORD {lines} {at}");
+            let word = buf.word_at(at);
+            assert_eq!(
+                show_range(word.clone()),
+                oracle.ask(&query),
+                "{query} {text:?}"
+            );
+            let query = format!("LINEU {lines} {at}");
+            let line = buf.unit_at(at, SelectUnit::Line);
+            assert_eq!(
+                show_range(line.clone()),
+                oracle.ask(&query),
+                "{query} {text:?}"
+            );
+            words.extend(word);
+            words.extend(line);
+        }
+        for origin in &words {
+            for target in &words {
+                verify_span(oracle, origin.clone(), target.clone());
+            }
+        }
+    }
+    for os in 0..4 {
+        for oe in os..4 {
+            for ts in 0..4 {
+                for te in ts..4 {
+                    verify_span(oracle, os..oe, ts..te);
+                }
+            }
+        }
+    }
+}
+
+fn verify_span(oracle: &mut LeanOracle, origin: Range<usize>, target: Range<usize>) {
+    let query = format!(
+        "SPAN {} {} {} {}",
+        origin.start, origin.end, target.start, target.end
+    );
+    let s = Selection::spanning_units(origin, target);
+    assert_eq!(s.kind, SelectionKind::Exclusive, "{query}");
+    assert_eq!(
+        format!("{} {}", s.anchor, s.head),
+        oracle.ask(&query),
+        "{query}"
+    );
+}
+
+fn sel_kind_name(kind: SelectionKind) -> &'static str {
+    match kind {
+        SelectionKind::Exclusive => "excl",
+        SelectionKind::Visual(VisualKind::Char) => "vchar",
+        SelectionKind::Visual(VisualKind::Line) => "vline",
+        SelectionKind::Visual(VisualKind::Block { .. }) => "vblock",
+    }
+}
+
+fn show_visual(eng: &VimEngine, result: Option<Selection>) -> String {
+    match result {
+        None => "NONE".to_owned(),
+        Some(sel) => format!(
+            "OK {} {} {} {} {} {}",
+            mode_name(eng.mode()),
+            usize::from(!eng.pending().is_empty()),
+            usize::from(eng.confirm_active()),
+            sel.anchor,
+            sel.head,
+            sel_kind_name(sel.kind)
+        ),
+    }
+}
+
+fn engine_in(mode: &str, pending: bool, confirm: bool) -> VimEngine {
+    let Loaded::Editable(mut buf) = TextBuffer::load(b"hello world\n".to_vec()) else {
+        panic!("utf8");
+    };
+    let mut doc = parse(&buf.text());
+    let mut sel = Selection::caret(0);
+    let mut eng = VimEngine::new(VimConfig::default());
+    let entry = match mode {
+        "normal" => None,
+        "insert" => Some(Key::char('i').expect("i")),
+        "vchar" => Some(Key::char('v').expect("v")),
+        "vline" => Some(Key::char('V').expect("V")),
+        "vblock" => Some(Key::new(KeyCode::Char('v'), Modifiers::CTRL).expect("C-v")),
+        "op" => Some(Key::char('d').expect("d")),
+        "replace" => Some(Key::char('R').expect("R")),
+        "search" => Some(Key::char('/').expect("/")),
+        "cmd" => Some(Key::char(':').expect(":")),
+        other => panic!("unknown mode {other}"),
+    };
+    if let Some(key) = entry {
+        (eng, _, _) = drive_engine(eng, Input::Key(key), &mut buf, &mut doc, &mut sel, false);
+    }
+    if pending && mode != "op" {
+        (eng, _, _) = drive_engine(
+            eng,
+            Input::Key(Key::char('g').expect("g")),
+            &mut buf,
+            &mut doc,
+            &mut sel,
+            false,
+        );
+    }
+    if confirm {
+        eng.set_confirm_state(Some(ConfirmState {
+            pattern: "hello".to_owned(),
+            replacement: "hi".to_owned(),
+            ignore_case: false,
+            remaining: vec![Range { start: 0, end: 5 }],
+        }));
+    }
+    assert_eq!(mode_name(eng.mode()), mode, "{mode}");
+    assert_eq!(!eng.pending().is_empty(), pending, "{mode}");
+    eng
+}
+
+fn verify_visual_entry_and_exit(oracle: &mut LeanOracle) {
+    let modes = [
+        "normal", "insert", "vchar", "vline", "vblock", "op", "replace", "search", "cmd",
+    ];
+    let kinds = [
+        ("char", VisualKind::Char),
+        ("line", VisualKind::Line),
+        ("block", VisualKind::Block { to_line_end: false }),
+    ];
+    for mode in modes {
+        let pendings: &[bool] = match mode {
+            "op" => &[true],
+            "normal" | "vchar" | "vline" | "vblock" => &[false, true],
+            _ => &[false],
+        };
+        for &pending in pendings {
+            for confirm in [false, true] {
+                for (kind_name, kind) in kinds {
+                    for (anchor, head) in [(0, 0), (3, 7), (9, 2)] {
+                        let mut eng = engine_in(mode, pending, confirm);
+                        let query = format!(
+                            "ENTERV {mode} {} {} {kind_name} {anchor} {head}",
+                            usize::from(confirm),
+                            usize::from(pending)
+                        );
+                        let sel = Selection {
+                            anchor,
+                            head,
+                            kind: SelectionKind::Exclusive,
+                        };
+                        let result = eng.enter_visual(kind, sel);
+                        assert_eq!(show_visual(&eng, result), oracle.ask(&query), "{query}");
+                    }
+                }
+                for at in [0, 4, 11] {
+                    let mut eng = engine_in(mode, pending, confirm);
+                    let query = format!(
+                        "LEAVEV {mode} {} {} {at}",
+                        usize::from(confirm),
+                        usize::from(pending)
+                    );
+                    let result = eng.leave_visual(at);
+                    assert_eq!(show_visual(&eng, result), oracle.ask(&query), "{query}");
+                }
+            }
+        }
+    }
+}
+
+fn plain_lines(buf: &TextBuffer) -> String {
+    let lines: Vec<String> = (0..buf.line_count())
+        .map(|line| {
+            let whole = buf.line_range(line).expect("line in range");
+            let content = buf.line_content_range(line).expect("line in range");
+            let mut widths = Vec::new();
+            let mut at = content.start;
+            while at < content.end {
+                let next = buf
+                    .next_grapheme_boundary(at)
+                    .expect("boundary")
+                    .expect("a boundary before the content end has a successor");
+                widths.push((next - at).to_string());
+                at = next;
+            }
+            format!("{}|{}", widths.join("+"), whole.end - content.end)
+        })
+        .collect();
+    lines.join(",")
+}
+
+fn grapheme_boundaries(buf: &TextBuffer) -> Vec<usize> {
+    std::iter::successors(Some(0), |&at| {
+        buf.next_grapheme_boundary(at)
+            .expect("a boundary has a next boundary query")
+    })
+    .collect()
+}
+
+fn loaded(text: &str) -> TextBuffer {
+    let Loaded::Editable(buf) = TextBuffer::load(text.as_bytes().to_vec()) else {
+        panic!("utf8");
+    };
+    buf
+}
+
+struct TypedOver {
+    mode: &'static str,
+    after: String,
+    repeated: Option<String>,
+}
+
+fn type_over_and_repeat(text: &str, range: Range<usize>, replace: bool, caret: usize) -> TypedOver {
+    let mut buf = loaded(text);
+    let mut doc = parse(&buf.text());
+    let mut sel = Selection::caret(range.start);
+    let mut eng = VimEngine::new(VimConfig::default());
+    let entry = if replace { 'R' } else { 'i' };
+    (eng, _, _) = drive_engine(
+        eng,
+        Input::Key(Key::char(entry).expect("entry")),
+        &mut buf,
+        &mut doc,
+        &mut sel,
+        false,
+    );
+    eng.note_typed_over_selection(&buf, range.clone());
+    let mode = mode_name(eng.mode());
+    let applied = buf
+        .replace_ranges(&[anthology_text::Edit::new(range.clone(), "")])
+        .expect("a boundary range is replaceable");
+    eng = eng.edited(&applied);
+    doc = parse(&buf.text());
+    sel = Selection::caret(range.start);
+    for typed in ["X", "\u{e9}"] {
+        (eng, _, _) = drive_engine(
+            eng,
+            Input::Text(typed.to_owned()),
+            &mut buf,
+            &mut doc,
+            &mut sel,
+            false,
+        );
+    }
+    (eng, _, _) = drive_engine(
+        eng,
+        Input::Key(Key::new(KeyCode::Esc, Modifiers::NONE).expect("esc")),
+        &mut buf,
+        &mut doc,
+        &mut sel,
+        false,
+    );
+    let after = buf.text();
+    if caret > after.len() || !buf.is_grapheme_boundary(caret) {
+        return TypedOver {
+            mode,
+            after,
+            repeated: None,
+        };
+    }
+    sel = Selection::caret(caret);
+    (_, _, _) = drive_engine(
+        eng,
+        Input::Key(Key::char('.').expect(".")),
+        &mut buf,
+        &mut doc,
+        &mut sel,
+        false,
+    );
+    TypedOver {
+        mode,
+        after,
+        repeated: Some(buf.text()),
+    }
+}
+
+fn verify_extent_repeat(oracle: &mut LeanOracle) {
+    let texts = [
+        "keep word here\nkeep word here\n",
+        "ab\r\ncd\n\nxyz",
+        "e\u{301}x\nyy\nz",
+        "aaaa bbbb\ncccc\nlast",
+    ];
+    let inserted = "X\u{e9}";
+    for text in texts {
+        let original = loaded(text);
+        let spec = plain_lines(&original);
+        let bounds = grapheme_boundaries(&original);
+        for (ai, &a) in bounds.iter().enumerate() {
+            for &b in &bounds[ai + 1..] {
+                for replace in [false, true] {
+                    let entry = if replace { "replace" } else { "insert" };
+                    let typed =
+                        oracle.ask(&format!("XTYPE {spec} {entry} {a} {b} {}", inserted.len()));
+                    let mut parts = typed.split(' ');
+                    let mode = parts.next().expect("mode");
+                    let lines = parts.next().expect("lines");
+                    let last = parts.next().expect("last clusters");
+                    for caret in 0..=text.len() + 2 {
+                        let run = type_over_and_repeat(text, a..b, replace, caret);
+                        assert_eq!(run.mode, mode, "{text:?} {a}..{b} {entry}");
+                        assert_eq!(
+                            run.after,
+                            format!("{}{inserted}{}", &text[..a], &text[b..]),
+                            "{text:?} {a}..{b} {entry}"
+                        );
+                        let Some(repeated) = run.repeated else {
+                            continue;
+                        };
+                        let after_spec = plain_lines(&loaded(&run.after));
+                        let end: usize = oracle
+                            .ask(&format!("XEND {after_spec} {lines} {last} {caret}"))
+                            .parse()
+                            .expect("an offset");
+                        let expected =
+                            format!("{}{inserted}{}", &run.after[..caret], &run.after[end..]);
+                        assert_eq!(
+                            repeated, expected,
+                            "{text:?} {a}..{b} {entry} caret={caret}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let normal = oracle.ask("XTYPE 1+1|0 normal 0 1 1");
+    let mut eng = VimEngine::new(VimConfig::default());
+    eng.note_typed_over_selection(&loaded("ab"), 0..1);
+    assert_eq!(normal, "NONE");
+    assert_eq!(eng.mode(), Mode::Normal);
+}
+
 #[test]
 #[ignore = "builds and queries the Lean anthology-vim-model"]
 fn lean_vim_model_matches_rust() {
@@ -705,4 +1141,7 @@ fn lean_vim_model_matches_rust() {
     verify_selection_ranges(&mut oracle);
     verify_text_objects(&mut oracle);
     verify_edit_and_dot_repeat(&mut oracle);
+    verify_units(&mut oracle);
+    verify_visual_entry_and_exit(&mut oracle);
+    verify_extent_repeat(&mut oracle);
 }
