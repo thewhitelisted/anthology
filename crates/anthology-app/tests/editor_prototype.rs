@@ -1180,3 +1180,88 @@ fn repeat_completion_keeps_the_task_line_unstruck() {
     assert_eq!(result.repeat_completions.len(), 1);
     assert_eq!(line_tones(&editor)[0], TaskTone::Active);
 }
+
+struct PillTestShaper;
+
+const PILL_TEST_RAW_W: f32 = 10.0;
+const PILL_TEST_LABEL_W: f32 = 7.0;
+
+impl anthology_layout::TextShaper for PillTestShaper {
+    fn measure_grapheme(&self, cluster: &str, _style: RunStyle) -> f32 {
+        match cluster {
+            "" | "\n" | "\r\n" => 0.0,
+            _ => PILL_TEST_RAW_W,
+        }
+    }
+
+    fn line_metrics(&self, _style: RunStyle) -> anthology_layout::LineMetrics {
+        anthology_layout::LineMetrics::new(20.0, 16.0, 4.0)
+    }
+
+    fn measure_box(&self, kind: anthology_layout::InlineBoxKind<'_>) -> anthology_layout::BoxSize {
+        let size = |w: f32| anthology_layout::BoxSize::new(w, 20.0);
+        match kind {
+            anthology_layout::InlineBoxKind::TaskPill { text } => {
+                size(anthology_app::shaper::pill_footprint_width(
+                    text.chars().count() as f32 * PILL_TEST_LABEL_W,
+                ))
+            }
+            anthology_layout::InlineBoxKind::Checkbox { .. } => size(5.0 * PILL_TEST_RAW_W),
+            _ => size(100.0),
+        }
+    }
+}
+
+#[test]
+fn adjacent_pills_short_and_long_are_drawn_across_their_slots_with_equal_gaps() {
+    use anthology_app::shaper::{
+        PILL_MARGIN_X, PILL_PADDING_X, pill_footprint_width, pill_geometry,
+    };
+
+    let text = "- [ ] x !med #a @due(2026-12-05) @every(2w) tail\nAfter\n";
+    let mut editor = EditorState::from_text(text);
+    editor.set_caret(text.len());
+    let layout = editor
+        .build_layout(&PillTestShaper, LayoutConfig::default())
+        .expect("layout");
+    let pills: Vec<_> = layout.lines()[0]
+        .runs
+        .iter()
+        .filter_map(|run| match &run.kind {
+            RunKind::InlineBox(BoxKind::TaskPill { text }) => {
+                let label_w = text.chars().count() as f32 * PILL_TEST_LABEL_W;
+                let raw_w = text.chars().count() as f32 * PILL_TEST_RAW_W;
+                Some((text.clone(), run.x, run.width, label_w, raw_w))
+            }
+            _ => None,
+        })
+        .collect();
+    let names: Vec<&str> = pills.iter().map(|p| p.0.as_str()).collect();
+    assert_eq!(names, ["!med", "#a", "@due(2026-12-05)", "@every(2w)"]);
+    assert!(pills.iter().any(|p| pill_footprint_width(p.3) > p.4));
+    assert!(pills.iter().any(|p| pill_footprint_width(p.3) < p.4));
+
+    let boxes: Vec<_> = pills
+        .iter()
+        .map(|(name, x, w, label_w, raw_w)| {
+            assert_eq!(
+                *w,
+                pill_footprint_width(*label_w).max(*raw_w),
+                "{name} slot"
+            );
+            let g = pill_geometry(*x, *w, *label_w);
+            assert_eq!(g.box_x, x + PILL_MARGIN_X, "{name} box start");
+            assert_eq!(g.box_x + g.box_w, x + w - PILL_MARGIN_X, "{name} box end");
+            let left = g.label_x - g.box_x;
+            let right = g.box_x + g.box_w - (g.label_x + label_w);
+            assert_eq!(left, right, "{name} label centred");
+            assert!(left >= PILL_PADDING_X, "{name} padding");
+            (g.box_x, g.box_x + g.box_w)
+        })
+        .collect();
+    for pair in boxes.windows(2) {
+        assert_eq!(pair[1].0 - pair[0].1, 2.0 * PILL_MARGIN_X + PILL_TEST_RAW_W);
+    }
+    let x_after = layout.x_of(text.find(" tail").expect("tail"));
+    assert_eq!(x_after - boxes[3].1, PILL_MARGIN_X);
+}

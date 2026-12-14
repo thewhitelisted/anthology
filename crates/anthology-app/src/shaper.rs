@@ -212,12 +212,13 @@ pub fn pill_footprint_width(label_w: f32) -> f32 {
     sanitize_non_negative(label_w) + (PILL_PADDING_X + PILL_MARGIN_X) * 2.0
 }
 
-pub fn pill_geometry(slot_x: f32, label_w: f32) -> PillGeometry {
+pub fn pill_geometry(slot_x: f32, slot_w: f32, label_w: f32) -> PillGeometry {
     let box_x = slot_x + PILL_MARGIN_X;
+    let box_w = (sanitize_non_negative(slot_w) - PILL_MARGIN_X * 2.0).max(0.0);
     PillGeometry {
         box_x,
-        box_w: sanitize_non_negative(label_w) + PILL_PADDING_X * 2.0,
-        label_x: box_x + PILL_PADDING_X,
+        box_w,
+        label_x: box_x + (box_w - sanitize_non_negative(label_w)) * 0.5,
     }
 }
 
@@ -291,9 +292,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_pill_has_the_same_padding_and_margin_whatever_its_label_width() {
+    fn a_pill_whose_slot_is_its_own_width_has_uniform_padding_and_margin() {
         for (slot_x, label_w) in [(0.0, 0.0), (10.0, 18.5), (37.25, 24.0), (100.0, 96.75)] {
-            let g = pill_geometry(slot_x, label_w);
+            let g = pill_geometry(slot_x, pill_footprint_width(label_w), label_w);
             assert_eq!(g.box_x - slot_x, PILL_MARGIN_X);
             assert_eq!(g.label_x - g.box_x, PILL_PADDING_X);
             assert_eq!(g.box_x + g.box_w - (g.label_x + label_w), PILL_PADDING_X);
@@ -301,6 +302,22 @@ mod tests {
                 g.box_x + g.box_w + PILL_MARGIN_X - slot_x,
                 pill_footprint_width(label_w)
             );
+        }
+    }
+
+    #[test]
+    fn a_pill_fills_a_wider_slot_with_extra_inner_padding_and_a_centred_label() {
+        for (slot_x, slot_w, label_w) in
+            [(0.0, 160.0, 40.0), (12.5, 100.0, 61.0), (3.0, 64.0, 32.0)]
+        {
+            assert!(slot_w > pill_footprint_width(label_w));
+            let g = pill_geometry(slot_x, slot_w, label_w);
+            assert_eq!(g.box_x, slot_x + PILL_MARGIN_X);
+            assert_eq!(g.box_x + g.box_w, slot_x + slot_w - PILL_MARGIN_X);
+            let left = g.label_x - g.box_x;
+            let right = g.box_x + g.box_w - (g.label_x + label_w);
+            assert_eq!(left, right);
+            assert!(left > PILL_PADDING_X);
         }
     }
 }

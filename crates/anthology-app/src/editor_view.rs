@@ -1208,7 +1208,7 @@ impl Element for EditorCanvasElement {
                             theme.pill_fill(text)
                         };
                         let inset_y = 3.5_f32;
-                        let geometry = pill_geometry(run_x, pixels_to_f32(label.width));
+                        let geometry = pill_geometry(run_x, run.width, pixels_to_f32(label.width));
                         let box_h = (line.height - inset_y * 2.0).max(16.0);
                         let box_bounds = Bounds::new(
                             point(
