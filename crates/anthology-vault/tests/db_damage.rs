@@ -12,8 +12,8 @@ use std::time::Duration;
 use anthology_vault::agenda::{Priority, TaskState};
 use anthology_vault::dates::{Interval, RepeatRule, Unit};
 use anthology_vault::db::{
-    DbError, FileRecord, FileVersion, LinkRecord, OpenState, TagRecord, TagSource, TaskRecord,
-    VaultDb,
+    DbError, FileRecord, FileVersion, LinkRecord, OpenState, SCHEMA_VERSION, TagRecord, TagSource,
+    TaskRecord, VaultDb,
 };
 use anthology_vault::disk_guard::DiskHash;
 use anthology_vault::index::{self, Content, Env, Kind, Meta, Msg, Name, Parsed, View, store};
@@ -830,13 +830,18 @@ fn an_index_of_another_version_is_replaced_and_never_called_damaged() {
         (edit_schema("sql, type = 'future' WHERE name = 'tags'"), 4),
         ("".to_owned(), 5),
     ] {
-        let file = changed_by(&format!("{change} PRAGMA user_version = 2;"));
+        let other = SCHEMA_VERSION + 1;
+        let file = changed_by(&format!("{change} PRAGMA user_version = {other};"));
         let mut bytes = fs::read(&file.path).expect("read db");
         bytes[47] = format;
         fs::write(&file.path, bytes).expect("write db");
         let (mut db, state) = VaultDb::open(&file.path).expect(&change);
-        let previous_version = 2;
-        assert_eq!(state, OpenState::Recreated { previous_version });
+        assert_eq!(
+            state,
+            OpenState::Recreated {
+                previous_version: other
+            }
+        );
         assert_empty_and_working(&mut db);
     }
 }
@@ -844,7 +849,7 @@ fn an_index_of_another_version_is_replaced_and_never_called_damaged() {
 #[test]
 fn an_index_that_another_program_builds_at_the_same_time_is_kept() {
     let empty = "PRAGMA journal_mode = WAL;";
-    let older = "PRAGMA user_version = 2;";
+    let older = &format!("PRAGMA user_version = {};", SCHEMA_VERSION + 1);
     for (bytes, before) in [(&Vec::new(), empty), (&sound().closed, older)] {
         let file = IndexFile::with(bytes);
         let other = Connection::open(&file.path).expect("open");
@@ -863,7 +868,7 @@ fn an_index_that_another_program_builds_at_the_same_time_is_kept() {
         };
         other
             .execute_batch(&format!(
-                "BEGIN IMMEDIATE; {build}; PRAGMA user_version = 1;
+                "BEGIN IMMEDIATE; {build}; PRAGMA user_version = {SCHEMA_VERSION};
                  INSERT INTO file_versions VALUES ('kept', 'a', 'b', 1);"
             ))
             .expect("build the index");

@@ -174,6 +174,70 @@ fn open_lifecycle_fresh_ready_version_mismatch_and_missing_tables_recreate() {
     }
 }
 
+const INDEX_TABLES: [&str; 7] = [
+    "index_links",
+    "index_rows",
+    "index_memory_parts",
+    "index_memory",
+    "index_unreadable",
+    "index_folders",
+    "index_files",
+];
+
+fn version_one_database(db_path: &std::path::Path, drop_index_tables: bool) {
+    let (mut db, _) = VaultDb::open(db_path).expect("fresh open");
+    db.upsert_file(&minimal_file("Notes/A.md", "alpha body"))
+        .expect("insert A");
+    db.record_file_version(&FileVersion {
+        path: "Notes/A.md".to_owned(),
+        commit_oid: "c".repeat(40),
+        blob_oid: "b".repeat(40),
+        timestamp: 1,
+    })
+    .expect("record a version");
+    if drop_index_tables {
+        for table in INDEX_TABLES {
+            db.connection()
+                .execute_batch(&format!("DROP TABLE {table};"))
+                .expect("drop an index table");
+        }
+    }
+    db.connection()
+        .execute_batch("PRAGMA user_version = 1;")
+        .expect("set version 1");
+}
+
+#[test]
+fn a_version_one_database_is_rebuilt_with_or_without_the_index_tables() {
+    for drop_index_tables in [true, false] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("cache.sqlite");
+        version_one_database(&db_path, drop_index_tables);
+        let (db, state) = VaultDb::open(&db_path).expect("reopen");
+        assert_eq!(
+            state,
+            OpenState::Recreated {
+                previous_version: 1
+            },
+            "index tables dropped: {drop_index_tables}"
+        );
+        assert_eq!(db.schema_version().expect("version"), SCHEMA_VERSION);
+        assert!(db.all_file_metas().expect("metas").is_empty());
+        assert!(
+            db.list_file_versions("Notes/A.md")
+                .expect("versions")
+                .is_empty()
+        );
+        for table in INDEX_TABLES {
+            let rows: i64 = db
+                .connection()
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .expect("an index table exists");
+            assert_eq!(rows, 0, "{table}");
+        }
+    }
+}
+
 #[test]
 fn corrupt_db_returns_corrupt_error_and_recreate_recovers() {
     let dir = tempfile::tempdir().expect("tempdir");

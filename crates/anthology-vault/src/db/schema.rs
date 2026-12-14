@@ -1,4 +1,4 @@
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
 
 pub(crate) const REQUIRED_TABLES: &[&str] = &[
     "files",
