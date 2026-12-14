@@ -4,7 +4,8 @@ mod toy_index;
 use anthology_vault::db::{DbError, VaultDb};
 use anthology_vault::index::{Index, Kind, Meta, Msg, Out, store};
 use toy_index::{
-    Disk, Rng, Step, Toy, ToyTask, content, history, meta, path, show_history, show_out,
+    Disk, Rng, Step, Toy, ToyTask, content, history, long_history, meta, path, show_history,
+    show_out,
 };
 
 fn state(i: &Index) -> String {
@@ -72,7 +73,11 @@ fn a_saved_index_loads_back_and_then_behaves_like_the_live_one() {
     let mut rng = Rng(test_knobs::generator_seed(0x5eed_1de0_0000_0002));
     let mut steps_checked = 0;
     for n in 0..test_knobs::scaled(1_500) {
-        let steps = history(&mut rng);
+        let steps = if n % 10 == 0 {
+            long_history(&mut rng)
+        } else {
+            history(&mut rng)
+        };
         let mut db = fresh_db();
         let mut live = Index::new();
         let mut loaded: Option<Index> = None;
