@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use std::time::{Duration, Instant};
 
+use anthology_app::pill::pill_state;
 use anthology_app::{
     CommandRegistry, CommandResult, CompletionFeedback, DocumentSource, EditorSaveError,
     EditorState, EditorTheme, MOUSE_DRAG_THRESHOLD_PX, MouseDragTracker, RepeatCompletion,
@@ -1247,25 +1248,21 @@ fn done_and_cancelled_lines_are_struck_with_their_own_text_colours_and_plain_pil
         Some(theme.text_muted)
     );
 
-    assert_eq!(
-        theme.pill_label_color("!high", TaskTone::Active),
-        theme.warning
-    );
+    let today = jiff::civil::date(2026, 12, 13);
+    let look = |token: &str, tone| theme.pill_look(pill_state(token, today, tone));
+    assert_eq!(look("!high", TaskTone::Active).text, theme.warning);
     assert_ne!(theme.warning, theme.danger);
     assert_eq!(
-        theme.pill_label_color("!high", TaskTone::Active),
+        look("!high", TaskTone::Active).text,
         theme.pill_part_color(anthology_app::shaper::PillPart::HighPriority)
     );
     for tone in [TaskTone::Done, TaskTone::Cancelled] {
-        assert_eq!(theme.pill_label_color("!high", tone), theme.text_muted);
+        assert_eq!(look("!high", tone).text, theme.pill_text);
         assert_eq!(
-            theme.pill_label_color("@due(2026-12-01)", tone),
-            theme.pill_label_color("@due(2026-12-01)", TaskTone::Active)
+            look("@due(2026-12-01)", tone),
+            look("@due(2026-12-20)", TaskTone::Active)
         );
-        assert_eq!(
-            theme.pill_label_color("#home", tone),
-            theme.pill_label_color("#home", TaskTone::Active)
-        );
+        assert_eq!(look("#home", tone), look("#home", TaskTone::Active));
     }
 }
 
