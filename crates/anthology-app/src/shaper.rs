@@ -176,12 +176,9 @@ impl TextShaper for GpuiTextShaper {
                 let marker_w = self.measure_single_line("- [ ]", RunStyle::SyntaxRevealed);
                 BoxSize::new(marker_w.max(24.0), COMPACT_BOX_HEIGHT)
             }
-            InlineBoxKind::TaskPill { text } => {
-                let width = pill_box_width(text, self.today, |label| {
-                    f32::from(self.shape_pill_text(label, self.theme.pill_text).width)
-                });
-                BoxSize::new(width, COMPACT_BOX_HEIGHT)
-            }
+            InlineBoxKind::TaskPill { text } => pill_box_size(text, self.today, |label| {
+                f32::from(self.shape_pill_text(label, self.theme.pill_text).width)
+            }),
         }
     }
 
@@ -242,6 +239,14 @@ pub fn pill_box_width(token: &str, today: Date, measure_text: impl Fn(&str) -> f
     let label = pill_label(token, today);
     let text_w = measure_text(&label.text);
     pill_footprint_width(pill_label_width(&label, text_w))
+}
+
+pub fn pill_box_size(token: &str, today: Date, measure_text: impl Fn(&str) -> f32) -> BoxSize {
+    BoxSize::new(
+        pill_box_width(token, today, measure_text),
+        COMPACT_BOX_HEIGHT,
+    )
+    .with_ink_inset(PILL_MARGIN_X)
 }
 
 pub fn pill_footprint_width(label_w: f32) -> f32 {

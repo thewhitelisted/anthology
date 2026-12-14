@@ -1,7 +1,7 @@
 use anthology_app::pill::{PillState, pill_label, pill_state};
 use anthology_app::shaper::{
-    PILL_MARGIN_X, PILL_PADDING_X, pill_box_width, pill_footprint_width, pill_geometry,
-    pill_label_width,
+    PILL_MARGIN_X, PILL_PADDING_X, pill_box_size, pill_box_width, pill_footprint_width,
+    pill_geometry, pill_label_width,
 };
 use anthology_app::{EditorState, EditorTheme, TaskTone, VimLayoutAdapter};
 use anthology_layout::{
@@ -19,6 +19,7 @@ const PILL_W: f32 = 7.0;
 
 struct FormattingShaper {
     today: Date,
+    label_char_w: f32,
 }
 
 impl TextShaper for FormattingShaper {
@@ -36,7 +37,11 @@ impl TextShaper for FormattingShaper {
 
     fn measure_box(&self, kind: InlineBoxKind<'_>) -> BoxSize {
         let width = match kind {
-            InlineBoxKind::TaskPill { text } => pill_box_width(text, self.today, label_w),
+            InlineBoxKind::TaskPill { text } => {
+                return pill_box_size(text, self.today, |label| {
+                    label.chars().count() as f32 * self.label_char_w
+                });
+            }
             InlineBoxKind::Checkbox { .. } => 5.0 * BODY_W,
             _ => 100.0,
         };
@@ -49,7 +54,10 @@ fn label_w(text: &str) -> f32 {
 }
 
 fn shaper() -> FormattingShaper {
-    FormattingShaper { today: TODAY }
+    FormattingShaper {
+        today: TODAY,
+        label_char_w: PILL_W,
+    }
 }
 
 fn pills(layout: &Layout, line: usize) -> Vec<(String, InlineRun)> {
@@ -196,9 +204,16 @@ fn revealing_a_token_moves_later_text_by_its_overflow_and_nothing_else() {
 #[test]
 fn local_midnight_rollover_relabels_and_recolours_dated_pills() {
     let text = "- [ ] x @due(2026-12-13) @sched(2026-12-14) tail\n";
-    let before = layout_at(text, text.len(), &FormattingShaper { today: TODAY });
+    let before = layout_at(text, text.len(), &shaper());
     let next_day = TODAY.tomorrow().expect("tomorrow");
-    let after = layout_at(text, text.len(), &FormattingShaper { today: next_day });
+    let after = layout_at(
+        text,
+        text.len(),
+        &FormattingShaper {
+            today: next_day,
+            label_char_w: PILL_W,
+        },
+    );
     let widths = |layout: &Layout| -> Vec<f32> {
         pills(layout, 0).iter().map(|(_, run)| run.width).collect()
     };
@@ -295,13 +310,33 @@ fn check_layout_holds_with_formatted_pills_at_every_caret_stop_and_wrap_width() 
 #[test]
 fn struck_lines_strike_across_formatted_pills_without_overrunning_them() {
     let text = "- [x] done @sched(2026-12-05)\n";
-    let layout = layout_at(text, text.len(), &shaper());
-    let line = &layout.lines()[0];
-    let (_, pill) = pills(&layout, 0).pop().expect("pill");
-    let (x0, x1) = line.strike.expect("struck");
-    assert!(x0 < pill.x, "{x0}");
-    assert!(x1 <= pill.x + pill.width, "{x1} ends inside the pill slot");
-    assert!(x1 > pill.x, "{x1} reaches the pill");
+    let token = "@sched(2026-12-05)";
+    let raw_w = token.chars().count() as f32 * PILL_W;
+    let narrow = shaper();
+    let wide = FormattingShaper {
+        today: TODAY,
+        label_char_w: 4.0 * PILL_W,
+    };
+    for (name, shaper, label_wider) in [("raw wider", &narrow, false), ("label wider", &wide, true)]
+    {
+        let layout = layout_at(text, text.len(), shaper);
+        let line = &layout.lines()[0];
+        let (_, pill) = pills(&layout, 0).pop().expect("pill");
+        let label = pill_label(token, TODAY);
+        let label_text_w = label.text.chars().count() as f32 * shaper.label_char_w;
+        let visible_w = pill_label_width(&label, label_text_w) + 2.0 * PILL_PADDING_X;
+        assert_eq!(label_wider, visible_w > raw_w, "{name}");
+        let (x0, x1) = line.strike.expect("struck");
+        assert_eq!(x0, layout.x_of(text.find("done").expect("done")), "{name}");
+        let g = pill_geometry(pill.x, pill.width);
+        assert_eq!(
+            x1,
+            g.box_x + g.box_w,
+            "{name} ends at the pill's visible edge"
+        );
+        assert_eq!(x1, pill.x + PILL_MARGIN_X + visible_w, "{name}");
+        assert_eq!(x1, pill.x + pill.width - PILL_MARGIN_X, "{name}");
+    }
 }
 
 fn token_colour(tokens: &serde_json::Value, name: &str) -> gpui::Hsla {

@@ -556,15 +556,10 @@ fn build_wrap_units<S: TextShaper>(
                 let width = sanitize_non_negative(size.width);
                 let ink = match box_kind {
                     BoxKind::Checkbox { .. } => None,
-                    BoxKind::TaskPill { .. } => {
-                        let raw_width =
-                            grapheme_widths(text, run.range.clone(), &boundaries, shaper)
-                                .iter()
-                                .sum::<f32>();
-                        let inset = ((width - raw_width) * 0.5).max(0.0);
-                        Some((inset, (inset + raw_width).min(width)))
+                    _ => {
+                        let inset = sanitize_non_negative(size.ink_inset).min(width * 0.5);
+                        Some((inset, width - inset))
                     }
-                    _ => Some((0.0, width)),
                 };
                 let height = sanitize_positive(size.height, base_height).max(base_height);
                 let grapheme_starts = boundaries[..boundaries.len() - 1].to_vec();
@@ -642,18 +637,6 @@ fn monotone_widths(raw_xs: &[f32], count: usize) -> Vec<f32> {
         prev_x = next_x;
     }
     widths
-}
-
-fn grapheme_widths<S: TextShaper>(
-    text: &Content,
-    range: Range<usize>,
-    boundaries: &[usize],
-    shaper: &S,
-) -> Vec<f32> {
-    let slice = text.slice(range.clone()).unwrap_or_default();
-    let rel_offsets: Vec<usize> = boundaries.iter().map(|&abs| abs - range.start).collect();
-    let raw_xs = shaper.shape_run(&slice, RunStyle::PillToken, &rel_offsets);
-    monotone_widths(&raw_xs, boundaries.len() - 1)
 }
 
 struct LineWrapContext {
