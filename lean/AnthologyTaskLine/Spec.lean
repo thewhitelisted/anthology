@@ -186,9 +186,9 @@ def ContinueQuoteText (p : Policy) : Prop :=
 
 def ContinueQuoteBeforeText (p : Policy) : Prop :=
   ∀ l c, c < l.quoteLen →
-    ((l.block ≠ .prose ∨ (classify l.content).isBlank = false) →
+    (quoteMark ∈ l.text.take c → (l.block ≠ .prose ∨ (classify l.content).isBlank = false) →
       continueWith p l c = { lines := [l.quote, l.text], caretLine := 1, caretCol := c }) ∧
-    (l.block = .prose → (classify l.content).isBlank = true →
+    ((quoteMark ∉ l.text.take c ∨ (l.block = .prose ∧ (classify l.content).isBlank = true)) →
       continueWith p l c = { lines := [[], l.text], caretLine := 1, caretCol := c })
 
 def ContinuePlainElsewhere (p : Policy) : Prop :=
@@ -222,17 +222,31 @@ def ContinueExamples (p : Policy) : Prop :=
   continueWith p (quoted "> " "some text") 6 =
     { lines := [bytes "> some", bytes "> text"], caretLine := 1, caretCol := 2 } ∧
   continueWith p (quoted "> " "some text") 0 =
-    { lines := [bytes "> ", bytes "> some text"], caretLine := 1, caretCol := 0 } ∧
+    { lines := [[], bytes "> some text"], caretLine := 1, caretCol := 0 } ∧
   continueWith p (quoted "> " "some text") 1 =
     { lines := [bytes "> ", bytes "> some text"], caretLine := 1, caretCol := 1 } ∧
   continueWith p (quotedIn "> " "> " "a") 3 =
     { lines := [bytes "> > ", bytes "> > a"], caretLine := 1, caretCol := 3 } ∧
   continueWith p { quoted "> " "# foo" with block := .heading } 0 =
-    { lines := [bytes "> ", bytes "> # foo"], caretLine := 1, caretCol := 0 } ∧
+    { lines := [[], bytes "> # foo"], caretLine := 1, caretCol := 0 } ∧
+  continueWith p { quoted "> " "# foo" with block := .heading } 1 =
+    { lines := [bytes "> ", bytes "> # foo"], caretLine := 1, caretCol := 1 } ∧
   continueWith p (quotedIn "> " "> " "") 0 =
     { lines := [[], bytes "> > "], caretLine := 1, caretCol := 0 } ∧
   continueWith p { quoted "> " "" with block := .verbatim } 0 =
-    { lines := [bytes "> ", bytes "> "], caretLine := 1, caretCol := 0 } ∧
+    { lines := [[], bytes "> "], caretLine := 1, caretCol := 0 } ∧
+  continueWith p { quoted "> " "" with block := .verbatim } 1 =
+    { lines := [bytes "> ", bytes "> "], caretLine := 1, caretCol := 1 } ∧
+  continueWith p (quoted "> " "foo") 0 =
+    { lines := [[], bytes "> foo"], caretLine := 1, caretCol := 0 } ∧
+  continueWith p (quotedIn "> " "> " "a") 0 =
+    { lines := [[], bytes "> > a"], caretLine := 1, caretCol := 0 } ∧
+  continueWith p (quotedIn "> " "> " "a") 2 =
+    { lines := [bytes "> > ", bytes "> > a"], caretLine := 1, caretCol := 2 } ∧
+  continueWith p (quoted " > " "foo") 1 =
+    { lines := [[], bytes " > foo"], caretLine := 1, caretCol := 1 } ∧
+  continueWith p (quoted "> " "- [ ] foo") 0 =
+    { lines := [[], bytes "> - [ ] foo"], caretLine := 1, caretCol := 0 } ∧
   continueWith p (quoted "> " "") 0 = { lines := [[], bytes "> "], caretLine := 1, caretCol := 0 } ∧
   continueWith p (quoted "> " "- [ ] foo") 2 =
     { lines := [bytes "> ", bytes "> - [ ] foo"], caretLine := 1, caretCol := 2 } ∧

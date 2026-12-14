@@ -239,7 +239,7 @@ theorem wrong_plain_after_quoted_line_breaks_continue_quote_text :
 theorem wrong_quote_exit_before_prefix_breaks_continue_quote_before_text :
     ¬ ContinueQuoteBeforeText { prefixCaretPlain := false } := by
   intro h
-  have := (h (quoted "> " "") 0 (by decide +kernel)).2 rfl (by decide +kernel)
+  have := (h (quoted "> " "") 1 (by decide +kernel)).2 (Or.inr ⟨rfl, by decide +kernel⟩)
   revert this
   decide +kernel
 
@@ -311,7 +311,8 @@ theorem wrong_quote_exit_before_prefix_breaks_continue_examples :
 theorem wrong_empty_above_quoted_text_breaks_continue_quote_before_text :
     ¬ ContinueQuoteBeforeText { quoteAboveText := false } := by
   intro h
-  have := (h (quoted "> " "some text") 1 (by decide +kernel)).1 (Or.inr (by decide +kernel))
+  have := (h (quoted "> " "some text") 1 (by decide +kernel)).1 (by decide +kernel)
+    (Or.inr (by decide +kernel))
   revert this
   decide +kernel
 
@@ -323,13 +324,25 @@ theorem wrong_empty_above_quoted_text_breaks_continue_examples :
 theorem wrong_empty_above_quoted_fence_breaks_continue_quote_before_text :
     ¬ ContinueQuoteBeforeText { blankAboveProseOnly := false } := by
   intro h
-  have := (h { quoted "> " "" with block := .verbatim } 0 (by decide +kernel)).1
-    (Or.inl (by decide))
+  have := (h { quoted "> " "" with block := .verbatim } 1 (by decide +kernel)).1
+    (by decide +kernel) (Or.inl (by decide))
   revert this
   decide +kernel
 
 theorem wrong_empty_above_quoted_fence_breaks_continue_examples :
     ¬ ContinueExamples { blankAboveProseOnly := false } := by
+  unfold ContinueExamples
+  decide +kernel
+
+theorem wrong_quote_above_at_column_zero_breaks_continue_quote_before_text :
+    ¬ ContinueQuoteBeforeText { emptyBeforeQuote := false } := by
+  intro h
+  have := (h (quoted "> " "some text") 0 (by decide +kernel)).2 (Or.inl (by decide +kernel))
+  revert this
+  decide +kernel
+
+theorem wrong_quote_above_at_column_zero_breaks_continue_examples :
+    ¬ ContinueExamples { emptyBeforeQuote := false } := by
   unfold ContinueExamples
   decide +kernel
 

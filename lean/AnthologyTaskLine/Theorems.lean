@@ -215,10 +215,15 @@ theorem continue_quote_text : ContinueQuoteText .correct := by
 
 theorem continue_quote_before_text : ContinueQuoteBeforeText .correct := by
   intro l c hc
-  refine ⟨fun h => ?_, fun hp hb => by simp [continueWith, Policy.correct, hc, hp, hb]⟩
-  rcases h with hp | hb
-  · simp [continueWith, Policy.correct, hc, hp]
-  · simp [continueWith, Policy.correct, hc, hb]
+  refine ⟨fun hm h => ?_, fun h => ?_⟩
+  · have hq : beforeQuote l c = false := by simp [beforeQuote, hm]
+    rcases h with hp | hb
+    · simp [continueWith, Policy.correct, hc, hp, hq]
+    · simp [continueWith, Policy.correct, hc, hb, hq]
+  · rcases h with hm | ⟨hp, hb⟩
+    · have hq : beforeQuote l c = true := by simp [beforeQuote, hm]
+      simp [continueWith, Policy.correct, hc, hq]
+    · simp [continueWith, Policy.correct, hc, hp, hb]
 
 theorem continue_plain_elsewhere : ContinuePlainElsewhere .correct := by
   intro l c hq h

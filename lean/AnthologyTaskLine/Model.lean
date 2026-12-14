@@ -173,6 +173,7 @@ structure Policy where
   blankAboveProseOnly : Bool := true
   gapAfterBox : Bool := true
   beforeTextStrict : Bool := true
+  emptyBeforeQuote : Bool := true
   deriving Repr, DecidableEq
 
 def Policy.correct : Policy := {}
@@ -296,6 +297,10 @@ def bulletPrefix (i : Bytes) (m : UInt8) : Bytes := i ++ [m, space]
 
 def bodyStart (l : Line) (s : Shape) : Nat := l.text.length - s.body.length
 
+def quoteMark : UInt8 := 62
+
+def beforeQuote (l : Line) (caret : Nat) : Bool := !(l.text.take caret).contains quoteMark
+
 def endMarkerOnly (p : Policy) (l : Line) (i : Bytes) : ReturnResult :=
   let exit : ReturnResult := { lines := [l.quote], caretLine := 0, caretCol := l.quote.length }
   match l.parentIndent with
@@ -325,7 +330,8 @@ def continueWith (p : Policy) (l : Line) (caret : Nat) : ReturnResult :=
   if p.prefixCaretPlain && caret < l.quoteLen then
     let blankProse :=
       (!p.blankAboveProseOnly || l.block == .prose) && (classify l.content).isBlank
-    let above := if p.quoteAboveText && !blankProse then l.quote else []
+    let outside := p.emptyBeforeQuote && beforeQuote l caret
+    let above := if p.quoteAboveText && !blankProse && !outside then l.quote else []
     { lines := [above, l.text], caretLine := 1, caretCol := caret }
   else if p.continueRespectsBlock && l.block != .prose then
     if p.quotedBlocksKeepQuote && 0 < l.quoteLen then
