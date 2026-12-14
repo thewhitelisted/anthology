@@ -1,5 +1,28 @@
-use anthology_layout::RunStyle;
+use anthology_layout::{LineBlockStyle, RunStyle};
 use gpui::{Font, FontWeight, Hsla, Pixels, font, px, rgb, rgba};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskTone {
+    Active,
+    Done,
+    Cancelled,
+}
+
+impl TaskTone {
+    pub fn of(style: &LineBlockStyle) -> Self {
+        if style.is_cancelled_task {
+            Self::Cancelled
+        } else if style.is_done_task {
+            Self::Done
+        } else {
+            Self::Active
+        }
+    }
+
+    pub fn is_struck(self) -> bool {
+        self != Self::Active
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct EditorTheme {
@@ -28,6 +51,34 @@ pub struct EditorTheme {
     pub body_font_size: f32,
     pub body_line_height: f32,
     pub max_measure: f32,
+}
+
+impl EditorTheme {
+    pub fn struck_text_color(&self, tone: TaskTone) -> Option<Hsla> {
+        match tone {
+            TaskTone::Active => None,
+            TaskTone::Done => Some(self.text_secondary),
+            TaskTone::Cancelled => Some(self.text_muted),
+        }
+    }
+
+    pub fn pill_label_color(&self, text: &str, tone: TaskTone) -> Hsla {
+        if text.starts_with('#') {
+            self.text_secondary
+        } else if !tone.is_struck() && text.starts_with("!high") {
+            self.danger
+        } else {
+            self.text_muted
+        }
+    }
+
+    pub fn pill_fill(&self, text: &str) -> (Hsla, Hsla) {
+        if text.starts_with('#') {
+            (self.chrome, self.border)
+        } else {
+            (self.surface, self.pill_border)
+        }
+    }
 }
 
 impl Default for EditorTheme {

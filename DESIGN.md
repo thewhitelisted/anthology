@@ -53,7 +53,7 @@ Small popover (`e2`) just under the caret line while the caret is inside inline 
 ## 3. Tasks
 
 On disk: `- [ ] Draft storage engine spec @sched(2026-12-03) @due(2026-12-05) @every(1w) !high #ml`.
-States `[ ]` open, `[x]` done (`accent` fill), `[-]` cancelled (dash; struck through, `text-3`). Checkbox size: `size.checkbox` in editor, `size.checkbox_agenda` in Agenda.
+States `[ ]` open, `[x]` done (`accent` fill; struck through, `text-2`), `[-]` cancelled (dash; struck through, `text-3`). Checkbox size: `size.checkbox` in editor, `size.checkbox_agenda` in Agenda.
 In the editor, clicking a checkbox toggles it as ⌘↩ does and ⌥-click cancels it as ⌥⌘↩ does (SPEC "Tasks").
 Completing a repeating task in the editor: the checkbox shows done for about 600 ms and then returns to open, the advanced date pills flash `accent` once, and a toast says "Done · next {date}" (⌘Z undoes it).
 
@@ -62,6 +62,7 @@ Completing a repeating task in the editor: the checkbox shows done for about 600
 - Pill kinds: scheduled (calendar icon), due (flag icon), repeat (↻), priority, #tag.
 - At rest: hairline `pill-border`, `pill-text`, no fill. Colour only for: overdue due date (`danger` on `danger-soft`), `!high` (`warning`), today (`accent`). `!low` uses a dashed border. #tags use `tag-bg` fill.
 - **The only pill interaction: click opens the `@` date popover** for that token. Open state: `accent-soft` fill, `accent-line` border. There is no keyboard focus onto pills (⌥→ is word-right).
+- On done and cancelled lines, pills and #tags are struck through and drop their state colours.
 
 ### `@` date popover
 Typing `@` on a task line opens it, anchored at the token. Placement follows the global popover rule (§1).

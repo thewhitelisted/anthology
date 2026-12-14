@@ -24,5 +24,5 @@ pub use editor_view::{
 pub use layout_adapter::VimLayoutAdapter;
 pub use shaper::GpuiTextShaper;
 pub use task_feedback::{CompletionFeedback, Toast};
-pub use theme::EditorTheme;
+pub use theme::{EditorTheme, TaskTone};
 pub use vim_host::{VimHost, VimStepReport};

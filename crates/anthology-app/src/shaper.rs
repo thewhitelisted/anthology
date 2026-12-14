@@ -7,7 +7,7 @@ use gpui::{
     UnderlineStyle, WindowTextSystem, font, px,
 };
 
-use crate::theme::EditorTheme;
+use crate::theme::{EditorTheme, TaskTone};
 
 const TAB_SPACES: &str = "    ";
 const BOX_PADDING_X: f32 = 12.0;
@@ -31,22 +31,20 @@ impl GpuiTextShaper {
     }
 
     pub fn shape_styled_text(&self, text: &str, style: RunStyle) -> ShapedLine {
-        self.shape_styled_text_with_strike(text, style, false)
+        self.shape_styled_text_with_tone(text, style, TaskTone::Active)
     }
 
-    pub fn shape_styled_text_with_strike(
+    pub fn shape_styled_text_with_tone(
         &self,
         text: &str,
         style: RunStyle,
-        strikethrough: bool,
+        tone: TaskTone,
     ) -> ShapedLine {
         let safe_text = sanitize_single_line(text);
         let font_size = self.theme.font_size_for_style(style);
-        let color = if strikethrough {
-            self.theme.text_muted
-        } else {
-            self.theme.color_for_style(style)
-        };
+        let struck_color = self.theme.struck_text_color(tone);
+        let strikethrough = struck_color.is_some();
+        let color = struck_color.unwrap_or_else(|| self.theme.color_for_style(style));
         let background_color = matches!(style, RunStyle::Code).then_some(self.theme.code_bg);
         let underline = matches!(style, RunStyle::LinkLabel).then_some(UnderlineStyle {
             color: Some(color),
@@ -55,7 +53,7 @@ impl GpuiTextShaper {
         });
         let strike = strikethrough.then_some(StrikethroughStyle {
             thickness: px(1.0),
-            color: Some(self.theme.text_muted),
+            color: Some(color),
         });
         let run = TextRun {
             len: safe_text.len(),
@@ -74,9 +72,9 @@ impl GpuiTextShaper {
             .shape_line(SharedString::from(safe_text), font_size, &runs, None)
     }
 
-    pub fn shape_box_label(&self, kind: &BoxKind) -> ShapedLine {
+    pub fn shape_box_label(&self, kind: &BoxKind, tone: TaskTone) -> ShapedLine {
         match kind {
-            BoxKind::TaskPill { text } => self.shape_pill_label(text),
+            BoxKind::TaskPill { text } => self.shape_pill_label(text, tone),
             _ => {
                 let label = box_label_text(kind.as_shaper_kind());
                 let style = box_label_style(kind.as_shaper_kind());
@@ -85,15 +83,9 @@ impl GpuiTextShaper {
         }
     }
 
-    fn shape_pill_label(&self, text: &str) -> ShapedLine {
+    fn shape_pill_label(&self, text: &str, tone: TaskTone) -> ShapedLine {
         let safe_text = sanitize_single_line(text);
-        let color = if safe_text.starts_with("!high") {
-            self.theme.danger
-        } else if safe_text.starts_with('#') {
-            self.theme.text_secondary
-        } else {
-            self.theme.text_muted
-        };
+        let color = self.theme.pill_label_color(&safe_text, tone);
         let run = TextRun {
             len: safe_text.len(),
             font: Font {
@@ -103,7 +95,10 @@ impl GpuiTextShaper {
             color,
             background_color: None,
             underline: None,
-            strikethrough: None,
+            strikethrough: tone.is_struck().then_some(StrikethroughStyle {
+                thickness: px(1.0),
+                color: Some(color),
+            }),
         };
         let runs = if safe_text.is_empty() {
             Vec::new()
@@ -161,7 +156,9 @@ impl TextShaper for GpuiTextShaper {
                 BoxSize::new(marker_w.max(24.0), COMPACT_BOX_HEIGHT)
             }
             InlineBoxKind::TaskPill { text } => {
-                let label_w = sanitize_non_negative(f32::from(self.shape_pill_label(text).width));
+                let label_w = sanitize_non_negative(f32::from(
+                    self.shape_pill_label(text, TaskTone::Active).width,
+                ));
                 BoxSize::new(pill_footprint_width(label_w), COMPACT_BOX_HEIGHT)
             }
         }

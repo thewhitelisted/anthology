@@ -69,6 +69,7 @@ pub struct LineBlockStyle {
     pub is_heading: bool,
     pub is_setext_underline: bool,
     pub is_cancelled_task: bool,
+    pub is_done_task: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -373,10 +374,13 @@ fn record_line_block_style(
         }
         BlockKind::ListItem(item) => {
             if let Some(task) = item.task
-                && task.state == TaskState::Cancelled
                 && let Some(line) = line_of_offset(text, item.marker.start)
             {
-                out.entry(line).or_default().is_cancelled_task = true;
+                match task.state {
+                    TaskState::Cancelled => out.entry(line).or_default().is_cancelled_task = true,
+                    TaskState::Done => out.entry(line).or_default().is_done_task = true,
+                    TaskState::Open => {}
+                }
             }
         }
         _ => {}

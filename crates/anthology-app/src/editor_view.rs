@@ -20,7 +20,7 @@ use crate::command_registry::{CommandAction, RepeatCompletion, TaskCommand};
 use crate::editor_state::{EditStamp, EditorState, MouseDragTracker};
 use crate::shaper::{GpuiTextShaper, pill_geometry, pixels_to_f32};
 use crate::task_feedback::{CompletionFeedback, Toast};
-use crate::theme::EditorTheme;
+use crate::theme::{EditorTheme, TaskTone};
 use crate::vim_host::{VimHost, selection_ranges_for_paint};
 
 actions!(
@@ -1114,6 +1114,7 @@ impl Element for EditorCanvasElement {
                 }
             }
 
+            let tone = TaskTone::of(&line.block_style);
             let line_runs_start = text_runs.len();
             for run in &line.runs {
                 let run_x = run.x - hang;
@@ -1123,10 +1124,7 @@ impl Element for EditorCanvasElement {
                         if let Ok(slice) = content.slice(run.range.clone())
                             && !slice.is_empty()
                         {
-                            let strike = line.block_style.is_cancelled_task
-                                && *style != RunStyle::SyntaxRevealed;
-                            let shaped =
-                                shaper.shape_styled_text_with_strike(&slice, *style, strike);
+                            let shaped = shaper.shape_styled_text_with_tone(&slice, *style, tone);
                             text_runs.push(PaintedTextRun {
                                 origin: point(
                                     bounds.left() + px(run_x),
@@ -1201,15 +1199,14 @@ impl Element for EditorCanvasElement {
                         }
                     }
                     RunKind::InlineBox(box_kind @ BoxKind::TaskPill { text }) => {
-                        let label = shaper.shape_box_label(box_kind);
-                        let (bg, border) =
-                            if feedback.is_some_and(|f| f.flashes(&run.range, stamp, now)) {
-                                (theme.accent_soft, theme.accent)
-                            } else if text.starts_with('#') {
-                                (theme.chrome, theme.border)
-                            } else {
-                                (theme.surface, theme.pill_border)
-                            };
+                        let label = shaper.shape_box_label(box_kind, tone);
+                        let (bg, border) = if !tone.is_struck()
+                            && feedback.is_some_and(|f| f.flashes(&run.range, stamp, now))
+                        {
+                            (theme.accent_soft, theme.accent)
+                        } else {
+                            theme.pill_fill(text)
+                        };
                         let inset_y = 3.5_f32;
                         let geometry = pill_geometry(run_x, pixels_to_f32(label.width));
                         let box_h = (line.height - inset_y * 2.0).max(16.0);
@@ -1233,7 +1230,7 @@ impl Element for EditorCanvasElement {
                         });
                     }
                     RunKind::InlineBox(box_kind) => {
-                        let label = shaper.shape_box_label(box_kind);
+                        let label = shaper.shape_box_label(box_kind, tone);
                         let (bg, border, inset_x, inset_y) = match box_kind {
                             BoxKind::InlineMath { .. } | BoxKind::DisplayMath { .. } => {
                                 (theme.accent_soft, theme.accent, 0.0_f32, 2.0_f32)

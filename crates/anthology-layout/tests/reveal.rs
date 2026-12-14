@@ -1231,3 +1231,54 @@ Tail
         );
     }
 }
+
+#[test]
+fn done_and_cancelled_task_lines_are_marked_and_lay_out_exactly_like_open_ones() {
+    let open = "- [ ] Ship !high @due(2026-12-01) #m3 tail\nAfter";
+    let shaper = SlotShaper;
+    let layout_of = |text: &str, cursor: usize| {
+        Layout::build(
+            &buffer(text),
+            &parse(text),
+            CursorState::bar(cursor),
+            &shaper,
+            LayoutConfig::default(),
+        )
+    };
+    let geometry = |layout: &Layout| {
+        let line = &layout.lines()[0];
+        (
+            line.runs
+                .iter()
+                .map(|r| (r.range.clone(), r.x, r.width))
+                .collect::<Vec<_>>(),
+            line.stops
+                .iter()
+                .map(|s| (s.offset, s.x))
+                .collect::<Vec<_>>(),
+            line.width,
+        )
+    };
+    for (marker, done, cancelled) in [
+        ("[ ]", false, false),
+        ("[x]", true, false),
+        ("[-]", false, true),
+    ] {
+        let text = open.replacen("[ ]", marker, 1);
+        for cursor in [text.len(), text.find("Ship").expect("ship") + 1, 3] {
+            let layout = layout_of(&text, cursor);
+            let style = layout.lines()[0].block_style;
+            assert_eq!(style.is_done_task, done, "{marker} done flag");
+            assert_eq!(
+                style.is_cancelled_task, cancelled,
+                "{marker} cancelled flag"
+            );
+            assert!(!layout.lines()[1].block_style.is_done_task);
+            assert_eq!(
+                geometry(&layout),
+                geometry(&layout_of(open, cursor)),
+                "{marker} geometry with cursor at {cursor}"
+            );
+        }
+    }
+}

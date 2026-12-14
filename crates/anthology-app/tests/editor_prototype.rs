@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use anthology_app::{
     CommandRegistry, CommandResult, CompletionFeedback, DocumentSource, EditorSaveError,
     EditorState, EditorTheme, MOUSE_DRAG_THRESHOLD_PX, MouseDragTracker, RepeatCompletion,
-    TaskCommand, Toast, VimLayoutAdapter, heading_hang_offset, repeat_completion_toast,
+    TaskCommand, TaskTone, Toast, VimLayoutAdapter, heading_hang_offset, repeat_completion_toast,
     resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
 };
 use anthology_layout::{BoxKind, CaretShape, LayoutConfig, MonospaceShaper, RunKind, RunStyle};
@@ -1107,4 +1107,76 @@ fn toast_restores_the_previous_status_only_after_it_expires_and_only_if_still_sh
         Some("Scratch buffer")
     );
     assert_eq!(toast.restore_message("Saved"), None);
+}
+
+fn line_tones(editor: &EditorState) -> Vec<TaskTone> {
+    editor
+        .build_layout(&MonospaceShaper::new(10.0, 20.0), LayoutConfig::default())
+        .expect("layout")
+        .lines()
+        .iter()
+        .map(|l| TaskTone::of(&l.block_style))
+        .collect()
+}
+
+#[test]
+fn done_and_cancelled_lines_are_struck_with_their_own_text_colours_and_plain_pills() {
+    let text = "- [ ] open !high @due(2026-12-01)\n- [x] done !high @due(2026-12-01) #home\n- [-] gone !high #home\nPlain\n";
+    let mut editor = EditorState::from_text(text);
+    editor.set_caret(text.len());
+    let tones = line_tones(&editor);
+    assert_eq!(
+        tones[..4],
+        [
+            TaskTone::Active,
+            TaskTone::Done,
+            TaskTone::Cancelled,
+            TaskTone::Active
+        ]
+    );
+    editor.set_caret(text.find("done").expect("done"));
+    assert_eq!(line_tones(&editor)[1], TaskTone::Done);
+    editor.set_caret(text.find("gone").expect("gone"));
+    assert_eq!(line_tones(&editor)[2], TaskTone::Cancelled);
+
+    let theme = EditorTheme::default();
+    assert!(!TaskTone::Active.is_struck());
+    assert!(TaskTone::Done.is_struck());
+    assert!(TaskTone::Cancelled.is_struck());
+    assert_eq!(theme.struck_text_color(TaskTone::Active), None);
+    assert_eq!(
+        theme.struck_text_color(TaskTone::Done),
+        Some(theme.text_secondary)
+    );
+    assert_eq!(
+        theme.struck_text_color(TaskTone::Cancelled),
+        Some(theme.text_muted)
+    );
+
+    assert_eq!(
+        theme.pill_label_color("!high", TaskTone::Active),
+        theme.danger
+    );
+    for tone in [TaskTone::Done, TaskTone::Cancelled] {
+        assert_eq!(theme.pill_label_color("!high", tone), theme.text_muted);
+        assert_eq!(
+            theme.pill_label_color("@due(2026-12-01)", tone),
+            theme.pill_label_color("@due(2026-12-01)", TaskTone::Active)
+        );
+        assert_eq!(
+            theme.pill_label_color("#home", tone),
+            theme.pill_label_color("#home", TaskTone::Active)
+        );
+    }
+}
+
+#[test]
+fn repeat_completion_keeps_the_task_line_unstruck() {
+    let text = "- [ ] Water @every(1w) @sched(2026-12-13)\nTail\n";
+    let registry = task_registry();
+    let mut editor = EditorState::from_text(text);
+    editor.set_caret(text.len());
+    let result = registry.execute_task_at(TaskCommand::Toggle, 0, &mut editor);
+    assert_eq!(result.repeat_completions.len(), 1);
+    assert_eq!(line_tones(&editor)[0], TaskTone::Active);
 }
