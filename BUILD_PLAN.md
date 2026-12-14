@@ -100,7 +100,7 @@ Queued until one of the three active tracks frees up (see "Execution Strategy");
 * Two weeks of daily dogfooding on a real vault.
 * Work deferred here from M1: items tracked in GitHub Issue #101, finding unwritten rules (prove them or find counterexamples), and deleting code; none may remove a test, check or proof.
 
-**MVP done** when every M-exit holds and nothing in the dogfood log is a data-loss or corruption bug.
+**MVP done** when every M-exit holds, nothing in the dogfood log is a data-loss or corruption bug, and the owner has signed off on `tests/fixtures/showcase.md` opened in the app as the final UI gate.
 
 **Release rule:** no release while a known bug is open that the owner hasn't accepted, and only after a clean long random run (`.github/workflows/nightly.yml`) on the exact commit being released.
 
