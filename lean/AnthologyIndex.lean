@@ -4,3 +4,5 @@ import AnthologyIndex.Lemmas
 import AnthologyIndex.Theorems
 import AnthologyIndex.Examples
 import AnthologyIndex.Witnesses
+import AnthologyIndex.WrongModels
+import AnthologyIndex.Instances
