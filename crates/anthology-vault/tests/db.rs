@@ -82,6 +82,26 @@ fn open_file_configures_wal_checkpoints_foreign_keys_synchronous_busy_timeout() 
         .query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))
         .expect("wal_autocheckpoint");
     assert_eq!(checkpoint, 100);
+
+    let limit: i64 = conn
+        .query_row("PRAGMA journal_size_limit", [], |r| r.get(0))
+        .expect("journal_size_limit");
+    assert_eq!(limit, 1 << 20);
+}
+
+#[test]
+fn the_wal_shrinks_back_to_one_mib_after_a_large_write_is_checkpointed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("index.sqlite");
+    let wal = dir.path().join("index.sqlite-wal");
+    let (mut db, _) = VaultDb::open(&db_path).expect("open fresh");
+    let words: String = (0..400_000).map(|n| format!("w{n} ")).collect();
+    db.upsert_file(&minimal_file("Big.md", &words))
+        .expect("a large note");
+    assert!(fs::metadata(&wal).expect("wal").len() > 1 << 21);
+    db.upsert_file(&minimal_file("Small.md", "small"))
+        .expect("a small note");
+    assert!(fs::metadata(&wal).expect("wal").len() <= 1 << 20);
 }
 
 #[test]

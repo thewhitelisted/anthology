@@ -685,7 +685,8 @@ fn configure_connection(conn: &Connection) -> Result<(), rusqlite::Error> {
          PRAGMA journal_mode = WAL;
          PRAGMA foreign_keys = ON;
          PRAGMA synchronous = NORMAL;
-         PRAGMA wal_autocheckpoint = 100;",
+         PRAGMA wal_autocheckpoint = 100;
+         PRAGMA journal_size_limit = 1048576;",
     )
 }
 
