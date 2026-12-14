@@ -3,6 +3,7 @@ import AnthologyParse.InlineSpec
 namespace AnthologyParse.Inline.Examples
 
 def exStarEmph : List Char := ['*', 'a', '*']
+def exStarEmphThenB : List Char := ['*', 'a', '*', 'b']
 def exStarStrong : List Char := ['*', '*', 'a', '*', '*']
 def exStarTriple : List Char := ['*', '*', '*', 'a', '*', '*', '*']
 def exUnderEmph : List Char := ['_', 'a', '_']
