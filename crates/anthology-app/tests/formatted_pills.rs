@@ -1,4 +1,4 @@
-use anthology_app::pill::{PillState, pill_label, pill_state};
+use anthology_app::pill::{PillState, pill_label, pill_state, token_class};
 use anthology_app::shaper::{
     PILL_MARGIN_X, PILL_PADDING_X, pill_box_size, pill_box_width, pill_footprint_width,
     pill_geometry, pill_label_width,
@@ -79,7 +79,7 @@ fn layout_at(text: &str, caret: usize, shaper: &FormattingShaper) -> Layout {
         .expect("layout")
 }
 
-const LINE: &str = "- [ ] x @sched(2026-12-13) @due(2026-12-14) @due(2026-12-05) @sched(2027-12-05) @every(2w) @after(1w) !high !med !low #a @due(2026-02-30) tail\nAfter\n";
+const LINE: &str = "- [ ] x @sched(2026-12-13) @due(2026-12-14) @due(2026-12-05) @sched(2027-12-05) @every(2w) @after(1w) !high !med !low #a @done(2026-12-01) tail\nAfter\n";
 
 const TOKENS: [&str; 11] = [
     "@sched(2026-12-13)",
@@ -92,7 +92,7 @@ const TOKENS: [&str; 11] = [
     "!med",
     "!low",
     "#a",
-    "@due(2026-02-30)",
+    "@done(2026-12-01)",
 ];
 
 #[test]
@@ -112,7 +112,7 @@ fn every_pill_slot_is_its_formatted_label_plus_uniform_padding_and_margins() {
         4.0 * PILL_W,
         4.0 * PILL_W,
         2.0 * PILL_W,
-        16.0 * PILL_W,
+        7.0 * PILL_W,
     ];
     for ((name, run), expected) in found.iter().zip(expected_label_widths) {
         let label = pill_label(name, TODAY);
@@ -295,7 +295,7 @@ fn check_layout_holds_with_formatted_pills_at_every_caret_stop_and_wrap_width() 
         };
         for &caret in &stops {
             for cursor in [CursorState::bar(caret), CursorState::block(caret)] {
-                let layout = Layout::build(&buf, &doc, cursor, &shaper, config);
+                let layout = Layout::build(&buf, &doc, cursor, &shaper, config, token_class);
                 let adapter = VimLayoutAdapter::new(&layout);
                 assert_eq!(
                     check_layout(&adapter, &buf, &doc),
@@ -377,6 +377,7 @@ fn pill_colours_come_from_tokens_json() {
         ("accent", theme.accent),
         ("accent-soft", theme.accent_soft),
         ("accent-line", theme.accent_line),
+        ("text-3", theme.text_muted),
     ] {
         assert_eq!(colour, token_colour(&tokens, name), "{name}");
     }
