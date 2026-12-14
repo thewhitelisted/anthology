@@ -6,6 +6,7 @@ use anthology_text::{AppliedEdit, Content, Edit, Selection, SelectionKind};
 use anthology_vault::dates::{RepeatRule, format_date, parse_date, parse_interval};
 use anthology_vault::repeat::{TaskDates, advance};
 use anthology_vim::{CommandCatalogue, CommandName, Invocation};
+use jiff::civil::Date;
 
 use crate::editor_state::EditorState;
 
@@ -79,7 +80,7 @@ impl CommandResult {
 #[derive(Debug, Clone)]
 pub struct CommandRegistry {
     labels: BTreeMap<CommandName, String>,
-    today_override: Option<String>,
+    today: Option<Date>,
 }
 
 impl Default for CommandRegistry {
@@ -92,7 +93,7 @@ impl CommandRegistry {
     pub fn new() -> Self {
         let mut registry = Self {
             labels: BTreeMap::new(),
-            today_override: None,
+            today: None,
         };
         let builtins = [
             ("task.toggle", "Toggle task"),
@@ -115,8 +116,8 @@ impl CommandRegistry {
         registry
     }
 
-    pub fn set_today_override(&mut self, iso_date: Option<String>) {
-        self.today_override = iso_date;
+    pub fn set_today(&mut self, today: Date) {
+        self.today = Some(today);
     }
 
     pub fn register(&mut self, name: CommandName, label: impl Into<String>) {
@@ -201,7 +202,7 @@ impl CommandRegistry {
         target: TaskTarget,
         state: &mut EditorState,
     ) -> CommandResult {
-        execute_task_command(state, target, command, self.today_override.as_deref())
+        execute_task_command(state, target, command, self.today)
     }
 }
 
@@ -236,8 +237,6 @@ fn spanned_lines(
     };
     start_line..=end_line.max(start_line)
 }
-
-const DEFAULT_TODAY_ISO: &str = "2026-12-14";
 
 struct TaskLineTokens {
     sched: Option<(Span, String)>,
@@ -327,7 +326,7 @@ fn execute_task_command(
     state: &mut EditorState,
     target: TaskTarget,
     command: TaskCommand,
-    today_override: Option<&str>,
+    today: Option<Date>,
 ) -> CommandResult {
     if state.is_read_only() {
         state.set_status_message("Buffer is read-only");
@@ -344,9 +343,6 @@ fn execute_task_command(
             Err(_) => return CommandResult::noop(),
         },
     };
-    let today_str = today_override.unwrap_or(DEFAULT_TODAY_ISO);
-    let today = parse_date(today_str)
-        .unwrap_or_else(|_| parse_date(DEFAULT_TODAY_ISO).expect("valid fallback date"));
 
     let mut edits: Vec<Edit> = Vec::new();
     let mut completions: Vec<PendingCompletion> = Vec::new();
@@ -373,6 +369,12 @@ fn execute_task_command(
                             let dates = TaskDates {
                                 sched: tokens.sched.as_ref().and_then(|(_, s)| parse_date(s).ok()),
                                 due: tokens.due.as_ref().and_then(|(_, s)| parse_date(s).ok()),
+                            };
+                            let Some(today) = today else {
+                                state.set_status_message(
+                                    "Cannot complete a repeat: today's date is unknown",
+                                );
+                                return CommandResult::noop();
                             };
                             let next = match advance(dates, rule, today) {
                                 Ok(next) => next,

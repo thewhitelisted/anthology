@@ -628,7 +628,7 @@ fn repeating_task_toggle_done_clearing_and_overflow_abort() {
     let mut h = VimHarness::new(doc);
     h.vim
         .registry_mut()
-        .set_today_override(Some("2026-12-14".to_owned()));
+        .set_today(jiff::civil::date(2026, 12, 14));
 
     h.keys(" tt");
     assert!(
@@ -661,7 +661,7 @@ fn repeating_task_toggle_done_clearing_and_overflow_abort() {
     let mut ov = VimHarness::new(overflow_doc);
     ov.vim
         .registry_mut()
-        .set_today_override(Some("2026-12-14".to_owned()));
+        .set_today(jiff::civil::date(2026, 12, 14));
     ov.keys("Vj tt");
     assert_eq!(ov.state.text(), overflow_doc);
     assert!(!ov.state.can_undo());
@@ -679,7 +679,7 @@ plain line
     let mut h = VimHarness::new(doc);
     h.vim
         .registry_mut()
-        .set_today_override(Some("2026-12-13".to_owned()));
+        .set_today(jiff::civil::date(2026, 12, 13));
     let plain = doc.find("plain").expect("plain");
     h.state.set_caret(plain);
 
@@ -733,7 +733,7 @@ fn space_tt_on_a_repeating_task_reports_completion_feedback_without_writing_done
     let mut h = VimHarness::new(doc);
     h.vim
         .registry_mut()
-        .set_today_override(Some("2026-12-13".to_owned()));
+        .set_today(jiff::civil::date(2026, 12, 13));
     h.state.set_caret(6);
     h.ch(' ');
     h.ch('t');
