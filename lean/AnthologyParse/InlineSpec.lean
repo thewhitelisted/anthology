@@ -6,6 +6,7 @@ def isAtomicKind : InlineKind → Bool
   | .code => true
   | .math => true
   | .autolink => true
+  | .emailAutolink => true
   | .html => true
   | .tag => true
   | .taskToken => true
@@ -262,7 +263,61 @@ def TagTrailingUnderscore (p : EmphasisPolicy) : Prop :=
   scanInlinesWith p true ['_', '_', 's', 'e', 'e', ' ', '#', 'f', 'o', 'o', '_', '_'] =
     [emSpan .strong .underscore 0 12 2, tagSpan 6 10] ∧
   scanInlinesWith p true ['*', 's', 'e', 'e', ' ', '#', 'f', 'o', 'o', '_', '*'] =
-    [emSpan .emphasis .star 0 11 1, tagSpan 5 10]
+    [emSpan .emphasis .star 0 11 1, tagSpan 5 10] ∧
+  scanInlinesWith p true ['*', '_', 'a', '*', ' ', '#', 'f', 'o', 'o', '_'] =
+    [emSpan .emphasis .star 0 4 1, tagSpan 5 10]
+
+def TagTrailingSound (p : EmphasisPolicy) : Prop :=
+  ∀ (tokens : Bool) (chars : List Char) (t : InlineSpan),
+    t ∈ scanInlinesWith p tokens chars →
+    (t.kind = .tag ∨ t.kind = .priority) →
+    chars[t.span.stop]? = some '_' →
+    (scanInlinesWith p tokens chars).any (fun e =>
+      isEmphasisKind e.kind && e.marker == some .underscore && e.content.stop == t.span.stop) = true
+
+def emailSpan (a b : Nat) : InlineSpan :=
+  { kind := .emailAutolink, span := ⟨a, b⟩, content := ⟨a + 1, b - 1⟩, marker := none }
+
+def EmailAutolinkRecognised (p : EmphasisPolicy) : Prop :=
+  ∀ (tokens : Bool) (u : List Char), PlainWord u →
+    scanInlinesWith p tokens (['<'] ++ u ++ ['@', 'b', '.', 'c', '>']) =
+      [emailSpan 0 (u.length + 6)]
+
+def EmailAutolinkExamples (p : EmphasisPolicy) : Prop :=
+  scanInlinesWith p true ['*', 'a', ' ', '<', 'b', '*', '@', 'c', '.', 'd', 'e', '>'] =
+    [emailSpan 3 12] ∧
+  scanInlinesWith p true ['<', 'f', 'o', 'o', '@', 'b', 'a', 'r', '.', 'e', 'x', 'a', 'm', 'p',
+    'l', 'e', '.', 'c', 'o', 'm', '>'] = [emailSpan 0 21] ∧
+  scanInlinesWith p true ['<', 'a', '.', 'b', '!', '#', '$', '%', '&', '\'', '*', '+', '/', '=',
+    '?', '^', '_', '`', '{', '|', '}', '~', '-', '@', 'c', '-', 'd', '.', 'e', '>'] =
+    [emailSpan 0 30] ∧
+  scanInlinesWith p true ['*', '<', 'a', '@', 'b', '.', 'c', '>', '*'] =
+    [emSpan .emphasis .star 0 9 1, emailSpan 1 8] ∧
+  scanInlinesWith p true ['<', 'a', '@', 'b', '.', '>'] = [] ∧
+  scanInlinesWith p true ['<', 'a', '@', '-', 'b', '.', 'c', '>'] = [] ∧
+  scanInlinesWith p true ['<', 'h', 'h', ':', 'a', '@', 'b', '.', 'c', '>'] =
+    [{ kind := .autolink, span := ⟨0, 10⟩, content := ⟨1, 9⟩, marker := none }]
+
+def linkSpan (a b : Nat) : InlineSpan :=
+  { kind := .link, span := ⟨a, b⟩, content := ⟨1, 2⟩, marker := none }
+
+def BareDestinationAsciiSpace (p : EmphasisPolicy) : Prop :=
+  ∀ (tokens : Bool) (u v : List Char), PlainWord u → PlainWord v →
+    scanInlinesWith p tokens (['[', 'a', ']', '('] ++ u ++ ['\u00A0'] ++ v ++ [')']) =
+      [linkSpan 0 (u.length + v.length + 6)] ∧
+    linkTarget p (['[', 'a', ']', '('] ++ u ++ ['\u00A0'] ++ v ++ [')']) 3 =
+      some (⟨4, u.length + v.length + 5⟩, u.length + v.length + 5)
+
+def LinkDestinationExamples (p : EmphasisPolicy) : Prop :=
+  scanInlinesWith p true ['[', 'a', ']', '(', 'b', '\u00A0', 'c', ')'] = [linkSpan 0 8] ∧
+  linkTarget p ['[', 'a', ']', '(', 'b', '\u00A0', 'c', ')'] 3 = some (⟨4, 7⟩, 7) ∧
+  scanInlinesWith p true ['[', 'a', ']', '(', '\u00A0', 'b', ')'] = [linkSpan 0 7] ∧
+  linkTarget p ['[', 'a', ']', '(', '\u00A0', 'b', ')'] 3 = some (⟨4, 6⟩, 6) ∧
+  scanInlinesWith p true ['[', 'a', ']', '(', '<', 'b', '\u00A0', 'c', '>', ')'] = [linkSpan 0 10] ∧
+  linkTarget p ['[', 'a', ']', '(', '<', 'b', '\u00A0', 'c', '>', ')'] 3 = some (⟨5, 8⟩, 9) ∧
+  scanInlinesWith p true ['[', 'a', ']', '(', '<', 'b', '>', '\u00A0', '"', 't', '"', ')'] =
+    [{ kind := .html, span := ⟨4, 7⟩, content := ⟨4, 7⟩, marker := none }] ∧
+  scanInlinesWith p true ['[', 'a', ']', '(', 'b', '\t', 'c', ')'] = []
 
 def TokensInsideEmphasis (p : EmphasisPolicy) : Prop :=
   scanInlinesWith p true ['*', '#', 't', 'a', 'g', '*'] =

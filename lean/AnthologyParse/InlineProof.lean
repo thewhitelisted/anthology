@@ -265,6 +265,55 @@ private theorem autolinkEnd_bounds (chars : List Char) (i stop : Nat)
         exact ⟨by omega, h3⟩
       · cases h
 
+private theorem emailLabelEndFuel_bounds (chars : List Char) (fuel i : Nat) (hle : i ≤ chars.length) :
+    i ≤ emailLabelEndFuel chars fuel i ∧ emailLabelEndFuel chars fuel i ≤ chars.length := by
+  induction fuel generalizing i with
+  | zero => exact ⟨Nat.le_refl _, hle⟩
+  | succ f ih =>
+    unfold emailLabelEndFuel
+    cases hc : chars[i]? with
+    | none => exact ⟨Nat.le_refl _, hle⟩
+    | some c =>
+      have hlt : i < chars.length := (List.getElem?_eq_some_iff.mp hc).1
+      dsimp only
+      split
+      · have ⟨h1, h2⟩ := ih (i + 1) (by omega); exact ⟨by omega, h2⟩
+      · exact ⟨Nat.le_refl _, hle⟩
+
+private theorem emailDomainEndFuel_bounds (chars : List Char) (fuel j stop : Nat)
+    (h : emailDomainEndFuel chars fuel j = some stop) :
+    j < stop ∧ stop ≤ chars.length := by
+  induction fuel generalizing j with
+  | zero => cases h
+  | succ f ih =>
+    unfold emailDomainEndFuel at h
+    dsimp only at h
+    split at h
+    · next hok =>
+      have hlt : j < emailLabelEndFuel chars (chars.length - j) j := by
+        simp only [emailLabelOk, Bool.and_eq_true, decide_eq_true_eq] at hok
+        exact hok.1.1.1
+      split at h
+      · next hc =>
+        injection h with h
+        have := (List.getElem?_eq_some_iff.mp hc).1
+        omega
+      · have ⟨h1, h2⟩ := ih _ h; exact ⟨by omega, h2⟩
+      · cases h
+    · cases h
+
+private theorem emailAutolinkEnd_bounds (chars : List Char) (i stop : Nat)
+    (h : emailAutolinkEnd chars i = some stop) :
+    i + 2 ≤ stop ∧ stop ≤ chars.length := by
+  unfold emailAutolinkEnd at h
+  dsimp only at h
+  split at h
+  · next hc =>
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+    have ⟨h1, h2⟩ := emailDomainEndFuel_bounds chars _ _ stop h
+    exact ⟨by omega, h2⟩
+  · cases h
+
 private theorem tagNameLoopFuel_bounds (chars : List Char) (fuel i : Nat) (hle : i ≤ chars.length) :
     i ≤ tagNameLoopFuel chars fuel i ∧ tagNameLoopFuel chars fuel i ≤ chars.length := by
   induction fuel generalizing i with
@@ -458,10 +507,10 @@ private theorem escapedLen_le (chars : List Char) (i : Nat) (hlt : i < chars.len
     have hlt2 : i + 1 < chars.length := (List.getElem?_eq_some_iff.mp hnext).1
     dsimp only; split <;> omega
 
-private theorem bareTargetEndFuel_bounds (chars : List Char) (fuel i depth stop : Nat)
-    (hle : i ≤ chars.length) (h : bareTargetEndFuel chars fuel i depth = some stop) :
+private theorem bareTargetEndFuel_bounds (p : EmphasisPolicy) (chars : List Char) (fuel i depth stop : Nat)
+    (hle : i ≤ chars.length) (h : bareTargetEndFuel p chars fuel i depth = some stop) :
     i ≤ stop ∧ stop ≤ chars.length := by
-  fun_induction bareTargetEndFuel chars fuel i depth
+  fun_induction bareTargetEndFuel p chars fuel i depth
   all_goals try (cases h; done)
   all_goals try (injection h with h; exact ⟨by omega, by omega⟩)
   · next _ i _ hc ih =>
@@ -502,8 +551,29 @@ private theorem titleEndFuel_bounds (chars : List Char) (openQ closeQ : Char) (f
           · cases h
           · have ⟨h1, h2⟩ := ih (i + 1) h; exact ⟨by omega, h2⟩
 
-private theorem destinationEnd_bounds (chars : List Char) (paren stop : Nat)
-    (h : destinationEnd chars paren = some stop) :
+private theorem linkTarget_bounds (p : EmphasisPolicy) (chars : List Char) (paren atEnd : Nat)
+    (t : Span) (hplt : paren < chars.length) (h : linkTarget p chars paren = some (t, atEnd)) :
+    paren + 1 ≤ atEnd ∧ atEnd ≤ chars.length := by
+  unfold linkTarget at h
+  have ⟨hj01, hj02⟩ := skipWs_bounds chars (paren + 1) (by omega)
+  generalize skipWs chars (paren + 1) = j0 at hj01 hj02 h
+  dsimp only at h
+  split at h
+  · cases hangle : angleTargetEndFuel chars (chars.length - (j0 + 1)) (j0 + 1) with
+    | none => simp [hangle] at h
+    | some k =>
+      simp only [hangle, Option.map_some, Option.some.injEq, Prod.mk.injEq] at h
+      have ⟨h1, h2⟩ := angleTargetEndFuel_bounds chars _ (j0 + 1) k hangle
+      exact ⟨by omega, by omega⟩
+  · cases hbare : bareTargetEndFuel p chars (chars.length - j0) j0 0 with
+    | none => simp [hbare] at h
+    | some e =>
+      simp only [hbare, Option.map_some, Option.some.injEq, Prod.mk.injEq] at h
+      have ⟨h1, h2⟩ := bareTargetEndFuel_bounds p chars _ j0 0 e hj02 hbare
+      exact ⟨by omega, by omega⟩
+
+private theorem destinationEnd_bounds (p : EmphasisPolicy) (chars : List Char) (paren stop : Nat)
+    (h : destinationEnd p chars paren = some stop) :
     paren + 2 ≤ stop ∧ stop ≤ chars.length := by
   unfold destinationEnd at h
   dsimp only at h
@@ -514,21 +584,10 @@ private theorem destinationEnd_bounds (chars : List Char) (paren stop : Nat)
       cases hpc : chars[paren]? with
       | none => exfalso; exact hp (by simp [hpc])
       | some pc => exact (List.getElem?_eq_some_iff.mp hpc).1
-    have ⟨hj01, hj02⟩ := skipWs_bounds chars (paren + 1) (by omega)
-    generalize hj0eq : skipWs chars (paren + 1) = j0 at hj01 hj02 h
     split at h
     · cases h
-    · next atEnd ha =>
-      have ⟨hat1, hat2⟩ : j0 ≤ atEnd ∧ atEnd ≤ chars.length := by
-        split at ha
-        · cases hangle : angleTargetEndFuel chars (chars.length - (j0 + 1)) (j0 + 1) with
-          | none => simp [hangle] at ha
-          | some k =>
-            simp only [hangle] at ha
-            injection ha with ha; subst ha
-            have ⟨h1, h2⟩ := angleTargetEndFuel_bounds chars _ (j0 + 1) k hangle
-            exact ⟨by omega, by omega⟩
-        · exact bareTargetEndFuel_bounds chars _ j0 0 atEnd hj02 ha
+    · next t atEnd ha =>
+      have ⟨hat1, hat2⟩ := linkTarget_bounds p chars paren atEnd t hplt ha
       have ⟨hj11, hj12⟩ := skipWs_bounds chars atEnd hat2
       generalize hj1eq : skipWs chars atEnd = j1 at hj11 hj12 h
       split at h
@@ -1353,7 +1412,17 @@ private theorem scanLoopFuel_inv (tokens : Bool) (chars : List Char)
     have ⟨hd', ho', hp', hdj', hb'⟩ := atomic_step_inv chars i next brackets delims out item
       ⟨by omega, by omega⟩ ⟨rfl, by simp [item, hnextEq]⟩ hitemValid hdel hout hpair hdisj hbr
     exact ih (by omega) hst hd' ho' hp' hdj' hb' hmono
-  · next fuel i brackets delims out c hc _ _ _ _ _ stop hh item next ih =>
+  · next fuel i brackets delims out c hc _ _ _ _ _ stop he item next ih =>
+    have he' : emailAutolinkEnd chars i = some stop := by simpa [EmphasisPolicy.correct] using he
+    have ⟨he1, he2⟩ := emailAutolinkEnd_bounds chars i stop he'
+    have hnextEq : next = stop := by simp [next, EmphasisPolicy.correct]
+    have hitemValid : SpanValid chars.length item := by
+      refine ⟨by simp [item]; omega, by simp [item]; omega, by simp [item],
+        by simp [item]; omega, by simp [item], by simp [item], by simp [item]⟩
+    have ⟨hd', ho', hp', hdj', hb'⟩ := atomic_step_inv chars i next brackets delims out item
+      ⟨by omega, by omega⟩ ⟨rfl, by simp [item, hnextEq]⟩ hitemValid hdel hout hpair hdisj hbr
+    exact ih (by omega) hst hd' ho' hp' hdj' hb' hmono
+  · next fuel i brackets delims out c hc _ _ _ _ _ _ stop hh item next ih =>
     have ⟨hh1, hh2⟩ := htmlEnd_bounds chars i stop hh
     have hnextEq : next = stop := by simp [next, EmphasisPolicy.correct]
     have hitemValid : SpanValid chars.length item := by
@@ -1362,7 +1431,7 @@ private theorem scanLoopFuel_inv (tokens : Bool) (chars : List Char)
     have ⟨hd', ho', hp', hdj', hb'⟩ := atomic_step_inv chars i next brackets delims out item
       ⟨by omega, by omega⟩ ⟨rfl, by simp [item, hnextEq]⟩ hitemValid hdel hout hpair hdisj hbr
     exact ih (by omega) hst hd' ho' hp' hdj' hb' hmono
-  · next fuel i brackets delims out c hc _ _ _ _ _ _ ih =>
+  · next fuel i brackets delims out c hc _ _ _ _ _ _ _ ih =>
     have hlt : i < chars.length := (List.getElem?_eq_some_iff.mp hc).1
     have ⟨hd', ho', hb'⟩ := skip_step_inv chars i (i + 1) brackets delims out (by omega) hdel hout hbr
     exact ih (by omega) hst hd' ho' hpair hdisj hb' hmono
@@ -1424,7 +1493,7 @@ private theorem scanLoopFuel_inv (tokens : Bool) (chars : List Char)
     exact ih (by omega) hst hd' ho' hpair hdisj (fun b hb => hb' b (List.mem_cons_of_mem _ hb)) hmono'
   · next fuel i delims out c hc _ _ _ _ _ _ _ opener rest _ destEnd hdest linkStart linkItem rest' _ _ below above labelEmph ih =>
     have hlt : i < chars.length := (List.getElem?_eq_some_iff.mp hc).1
-    have ⟨hd1, hd2⟩ := destinationEnd_bounds chars (i + 1) destEnd hdest
+    have ⟨hd1, hd2⟩ := destinationEnd_bounds .correct chars (i + 1) destEnd hdest
     have hopValid := hbr opener List.mem_cons_self
     have hopBrLt : opener.bracketIdx < i := hopValid.1
     have hlsEq : linkStart = BracketLinkStart opener := rfl

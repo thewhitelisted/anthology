@@ -30,6 +30,13 @@ def exMidwordHash : List Char := ['f', 'o', 'o', '#', 'b', 'a', 'r']
 def exWrongAfter : List Char := ['x', ' ', '*', '*', ' ', 'a', '*', '*']
 def exRuleOfThreeMid : List Char := ['*', 'a', '*', '*', 'b', '*']
 def exLinkDestEmph : List Char := ['[', 'a', ']', '(', '*', 'b', '*', ')']
+def exEmailInEmph : List Char := ['*', '<', 'a', '@', 'b', '.', 'c', '>', '*']
+def exStarsInEmail : List Char := ['<', '*', 'a', '*', '@', 'b', '.', 'c', '>']
+def exSeeFoo : List Char := ['_', 's', 'e', 'e', ' ', '#', 'f', 'o', 'o', '_']
+def exPriorityTail : List Char := ['_', 'x', ' ', '!', 'h', 'i', 'g', 'h', '_']
+def exInit : List Char := ['#', '_', '_', 'i', 'n', 'i', 't', '_', '_']
+def exAFoo : List Char := ['_', 'a', '_', ' ', '#', 'f', 'o', 'o', '_']
+def exStarUnderFoo : List Char := ['*', '_', 'a', '*', ' ', '#', 'f', 'o', 'o', '_']
 
 def sampleCloser2 : DelimRun :=
   { ch := .star, start := 9, len := 2, origLen := 2, canOpen := true, canClose := true }
@@ -239,5 +246,38 @@ theorem sat_link_destination_opaque :
     emSpan .emphasis .star 0 8 1 ∈ scanInlines true exEmphWrappingLink ∧
     delimByte (emSpan .emphasis .star 0 8 1) 7 := by
   refine ⟨by decide, by decide, Or.inr ⟨by decide, by decide⟩⟩
+
+theorem sat_atomic_precedence_email :
+    ∃ a e,
+      a ∈ scanInlines true exEmailInEmph ∧
+      e ∈ scanInlines true exEmailInEmph ∧
+      a.kind = .emailAutolink ∧
+      isAtomicKind a.kind = true ∧
+      isEmphasisKind e.kind = true := by
+  refine ⟨emailSpan 1 8, emSpan .emphasis .star 0 9 1,
+    by decide, by decide, rfl, by decide, by decide⟩
+
+theorem sat_email_autolink_recognised :
+    PlainWord ['a'] ∧
+    scanInlines true (['<'] ++ ['a'] ++ ['@', 'b', '.', 'c', '>']) = [emailSpan 0 7] :=
+  ⟨plainWord_a, by decide⟩
+
+theorem sat_bare_destination_ascii_space :
+    PlainWord ['a'] ∧
+    scanInlines true (['[', 'a', ']', '('] ++ ['a'] ++ ['\u00A0'] ++ ['a'] ++ [')']) =
+      [linkSpan 0 8] ∧
+    linkTarget .correct (['[', 'a', ']', '('] ++ ['a'] ++ ['\u00A0'] ++ ['a'] ++ [')']) 3 =
+      some (⟨4, 7⟩, 7) :=
+  ⟨plainWord_a, by decide, by decide⟩
+
+theorem sat_tag_trailing_sound :
+    tagSpan 5 9 ∈ scanInlines true exSeeFoo ∧
+    exSeeFoo[9]? = some '_' ∧
+    { kind := .priority, span := ⟨3, 8⟩, content := ⟨3, 8⟩, marker := none } ∈
+      scanInlines true exPriorityTail ∧
+    exPriorityTail[8]? = some '_' ∧
+    tagSpan 5 10 ∈ scanInlines true exStarUnderFoo ∧
+    exStarUnderFoo[10]? = none := by
+  decide
 
 end AnthologyParse.Inline.Examples

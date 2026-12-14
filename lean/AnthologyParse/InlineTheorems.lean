@@ -338,6 +338,14 @@ theorem tag_trailing_underscore : TagTrailingUnderscore .correct := by
   unfold TagTrailingUnderscore
   decide
 
+theorem email_autolink_examples : EmailAutolinkExamples .correct := by
+  unfold EmailAutolinkExamples
+  decide
+
+theorem link_destination_examples : LinkDestinationExamples .correct := by
+  unfold LinkDestinationExamples
+  decide
+
 theorem tokens_inside_emphasis : TokensInsideEmphasis .correct := by
   unfold TokensInsideEmphasis
   decide

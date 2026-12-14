@@ -14,6 +14,7 @@ inductive InlineKind where
   | math
   | link
   | autolink
+  | emailAutolink
   | html
   | tag
   | taskToken
@@ -34,6 +35,7 @@ inductive TagTrailing where
   | keep
   | drop
   | anyOpener
+  | counting
   deriving DecidableEq, Repr
 
 structure EmphasisPolicy where
@@ -58,6 +60,8 @@ structure EmphasisPolicy where
   resumeAtDestEnd : Bool := true
   tagTrailing : TagTrailing := .closesOpen
   boundarySkipsDelims : Bool := true
+  emailAutolinks : Bool := true
+  unicodeDestSpace : Bool := false
   deriving DecidableEq, Repr
 
 def EmphasisPolicy.correct : EmphasisPolicy := {}
@@ -75,6 +79,9 @@ def isInlineWhitespace (c : Char) : Bool :=
   let n := c.toNat
   n == 9 || n == 10 || n == 12 || n == 13 || n == 32 ||
   (128 ≤ n && inRanges spaceRanges n)
+
+def isSpaceTabOrEol (c : Char) : Bool :=
+  c == ' ' || c == '\t' || c == '\n' || c == '\r'
 
 def isAsciiPunct (c : Char) : Bool :=
   let n := c.toNat
@@ -258,7 +265,7 @@ def skipWsFuel (chars : List Char) : Nat → Nat → Nat
   | 0, i => i
   | fuel + 1, i =>
     match chars[i]? with
-    | some c => if isInlineWhitespace c then skipWsFuel chars fuel (i + 1) else i
+    | some c => if isSpaceTabOrEol c then skipWsFuel chars fuel (i + 1) else i
     | none => i
 
 def skipWs (chars : List Char) (i : Nat) : Nat :=
@@ -342,7 +349,7 @@ def autolinkBodyEndFuel (chars : List Char) : Nat → Nat → Option Nat
     | none => none
     | some '>' => some (i + 1)
     | some c =>
-      if c == '<' || isAsciiControl c || isInlineWhitespace c then none
+      if c == '<' || c == ' ' || isAsciiControl c then none
       else autolinkBodyEndFuel chars fuel (i + 1)
 
 def autolinkEnd (chars : List Char) (i : Nat) : Option Nat :=
@@ -356,6 +363,44 @@ def autolinkEnd (chars : List Char) (i : Nat) : Option Nat :=
         autolinkBodyEndFuel chars (chars.length - (j + 1)) (j + 1)
       else none
   | none => none
+
+def isEmailLocalChar (c : Char) : Bool :=
+  isAsciiAlnum c ||
+  ['.', '!', '#', '$', '%', '&', '\'', '*', '+', '/', '=', '?', '^', '_', '`', '{', '|', '}', '~', '-'].contains c
+
+def emailLocalEndFuel (chars : List Char) : Nat → Nat → Nat
+  | 0, i => i
+  | fuel + 1, i =>
+    match chars[i]? with
+    | some c => if isEmailLocalChar c then emailLocalEndFuel chars fuel (i + 1) else i
+    | none => i
+
+def emailLabelEndFuel (chars : List Char) : Nat → Nat → Nat
+  | 0, i => i
+  | fuel + 1, i =>
+    match chars[i]? with
+    | some c => if isAsciiAlnum c || c == '-' then emailLabelEndFuel chars fuel (i + 1) else i
+    | none => i
+
+def emailLabelOk (chars : List Char) (start stop : Nat) : Bool :=
+  start < stop && stop - start ≤ 63 && chars[start]? != some '-' && chars[stop - 1]? != some '-'
+
+def emailDomainEndFuel (chars : List Char) : Nat → Nat → Option Nat
+  | 0, _ => none
+  | fuel + 1, j =>
+    let e := emailLabelEndFuel chars (chars.length - j) j
+    if emailLabelOk chars j e then
+      match chars[e]? with
+      | some '>' => some (e + 1)
+      | some '.' => emailDomainEndFuel chars fuel (e + 1)
+      | _ => none
+    else none
+
+def emailAutolinkEnd (chars : List Char) (i : Nat) : Option Nat :=
+  let j := emailLocalEndFuel chars (chars.length - (i + 1)) (i + 1)
+  if i + 1 < j && chars[j]? == some '@' then
+    emailDomainEndFuel chars (chars.length - (j + 1)) (j + 1)
+  else none
 
 def tagNameLoopFuel (chars : List Char) : Nat → Nat → Nat
   | 0, i => i
@@ -374,7 +419,7 @@ def unquotedAttrEndFuel (chars : List Char) : Nat → Nat → Nat
   | fuel + 1, i =>
     match chars[i]? with
     | some c =>
-      if !isInlineWhitespace c && c != '"' && c != '\'' && c != '=' && c != '<' && c != '>' && c != '`' then
+      if !isSpaceTabOrEol c && c != '"' && c != '\'' && c != '=' && c != '<' && c != '>' && c != '`' then
         unquotedAttrEndFuel chars fuel (i + 1)
       else i
     | none => i
@@ -460,18 +505,21 @@ def angleTargetEndFuel (chars : List Char) : Nat → Nat → Option Nat
     | some '\n' => none
     | some _ => angleTargetEndFuel chars fuel (i + 1)
 
-def bareTargetEndFuel (chars : List Char) : Nat → Nat → Nat → Option Nat
+def destinationBreak (p : EmphasisPolicy) (c : Char) : Bool :=
+  (if p.unicodeDestSpace then isInlineWhitespace c else c == ' ') || isAsciiControl c
+
+def bareTargetEndFuel (p : EmphasisPolicy) (chars : List Char) : Nat → Nat → Nat → Option Nat
   | 0, i, depth => if depth == 0 then some i else none
   | fuel + 1, i, depth =>
     match chars[i]? with
     | none => if depth == 0 then some i else none
-    | some '\\' => bareTargetEndFuel chars fuel (i + escapedLen chars i) depth
-    | some '(' => if depth ≥ 32 then none else bareTargetEndFuel chars fuel (i + 1) (depth + 1)
-    | some ')' => if depth == 0 then some i else bareTargetEndFuel chars fuel (i + 1) (depth - 1)
+    | some '\\' => bareTargetEndFuel p chars fuel (i + escapedLen chars i) depth
+    | some '(' => if depth ≥ 32 then none else bareTargetEndFuel p chars fuel (i + 1) (depth + 1)
+    | some ')' => if depth == 0 then some i else bareTargetEndFuel p chars fuel (i + 1) (depth - 1)
     | some c =>
-      if isInlineWhitespace c || isAsciiControl c then
+      if destinationBreak p c then
         if depth == 0 then some i else none
-      else bareTargetEndFuel chars fuel (i + 1) depth
+      else bareTargetEndFuel p chars fuel (i + 1) depth
 
 def titleEndFuel (chars : List Char) (openQ closeQ : Char) : Nat → Nat → Option Nat
   | 0, _ => none
@@ -484,20 +532,19 @@ def titleEndFuel (chars : List Char) (openQ closeQ : Char) : Nat → Nat → Opt
       else if openQ == '(' && c == '(' then none
       else titleEndFuel chars openQ closeQ fuel (i + 1)
 
-def destinationEnd (chars : List Char) (paren : Nat) : Option Nat :=
+def linkTarget (p : EmphasisPolicy) (chars : List Char) (paren : Nat) : Option (Span × Nat) :=
+  let j0 := skipWs chars (paren + 1)
+  if chars[j0]? == some '<' then
+    (angleTargetEndFuel chars (chars.length - (j0 + 1)) (j0 + 1)).map fun k => (⟨j0 + 1, k⟩, k + 1)
+  else
+    (bareTargetEndFuel p chars (chars.length - j0) j0 0).map fun e => (⟨j0, e⟩, e)
+
+def destinationEnd (p : EmphasisPolicy) (chars : List Char) (paren : Nat) : Option Nat :=
   if chars[paren]? != some '(' then none
   else
-    let j0 := skipWs chars (paren + 1)
-    let afterTarget :=
-      if chars[j0]? == some '<' then
-        match angleTargetEndFuel chars (chars.length - (j0 + 1)) (j0 + 1) with
-        | some k => some (k + 1)
-        | none => none
-      else
-        bareTargetEndFuel chars (chars.length - j0) j0 0
-    match afterTarget with
+    match linkTarget p chars paren with
     | none => none
-    | some atEnd =>
+    | some (_, atEnd) =>
       let j1 := skipWs chars atEnd
       let j2 :=
         if j1 > atEnd then
@@ -533,6 +580,10 @@ def trailingUnderscoreStart (chars : List Char) (start stop : Nat) : Nat :=
 
 def hasOpenUnderscore (delims : List DelimRun) : Bool :=
   delims.any (fun d => d.ch == .underscore && d.canOpen)
+
+def underscoreOpenersOutnumberClosers (delims : List DelimRun) : Bool :=
+  (delims.filter (fun d => d.ch == .underscore && d.canClose)).length <
+    (delims.filter (fun d => d.ch == .underscore && d.canOpen)).length
 
 def runNeighbours (p : EmphasisPolicy) (chars : List Char) (i len : Nat) :
     Option Char × Option Char :=
@@ -699,17 +750,27 @@ def scanLoopFuel (p : EmphasisPolicy) (tokens : Bool) (chars : List Char) :
           let next := if p.respectAtomicPrecedence then stop else i + 1
           scanLoopFuel p tokens chars fuel next brackets delims (item :: out)
         | none =>
-          match htmlEnd chars i with
+          match (if p.emailAutolinks then emailAutolinkEnd chars i else none) with
           | some stop =>
             let item : InlineSpan :=
-              { kind := .html
+              { kind := .emailAutolink
                 span := ⟨i, stop⟩
-                content := ⟨i, stop⟩
+                content := ⟨i + 1, stop - 1⟩
                 marker := none }
             let next := if p.respectAtomicPrecedence then stop else i + 1
             scanLoopFuel p tokens chars fuel next brackets delims (item :: out)
           | none =>
-            scanLoopFuel p tokens chars fuel (i + 1) brackets delims out
+            match htmlEnd chars i with
+            | some stop =>
+              let item : InlineSpan :=
+                { kind := .html
+                  span := ⟨i, stop⟩
+                  content := ⟨i, stop⟩
+                  marker := none }
+              let next := if p.respectAtomicPrecedence then stop else i + 1
+              scanLoopFuel p tokens chars fuel next brackets delims (item :: out)
+            | none =>
+              scanLoopFuel p tokens chars fuel (i + 1) brackets delims out
       else if c == '[' then
         let b : BracketOpener :=
           { bracketIdx := i, image := false, delimStackLen := delims.length, active := true }
@@ -725,7 +786,7 @@ def scanLoopFuel (p : EmphasisPolicy) (tokens : Bool) (chars : List Char) :
           if !opener.active then
             scanLoopFuel p tokens chars fuel (i + 1) rest delims out
           else
-            match destinationEnd chars (i + 1) with
+            match destinationEnd p chars (i + 1) with
             | none =>
               scanLoopFuel p tokens chars fuel (i + 1) rest delims out
             | some destEnd =>
@@ -753,6 +814,7 @@ def scanLoopFuel (p : EmphasisPolicy) (tokens : Bool) (chars : List Char) :
           | .keep => false
           | .drop => r < rawStop
           | .anyOpener => r < rawStop && hasOpenUnderscore delims
+          | .counting => r < rawStop && underscoreOpenersOutnumberClosers delims
           | .closesOpen =>
             r < rawStop && cand.canClose && isPriorityWord chars (i + 1) r &&
               emphasisClosesAt r
@@ -774,6 +836,7 @@ def scanLoopFuel (p : EmphasisPolicy) (tokens : Bool) (chars : List Char) :
           | .keep => false
           | .drop => r < rawStop
           | .anyOpener => r < rawStop && hasOpenUnderscore delims
+          | .counting => r < rawStop && underscoreOpenersOutnumberClosers delims
           | .closesOpen =>
             r < rawStop && cand.canClose && sliceHasLetter chars (i + 1) r &&
               emphasisClosesAt r

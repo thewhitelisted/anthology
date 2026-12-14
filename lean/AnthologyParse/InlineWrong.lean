@@ -241,4 +241,94 @@ theorem wrong_no_boundary_skip_breaks_tokens_inside_emphasis :
   revert hres
   decide
 
+theorem wrong_counting_breaks_tag_trailing :
+    ¬ TagTrailingUnderscore { tagTrailing := .counting } := by
+  intro h
+  have hres := h.2.2.2.2.2.2
+  revert hres
+  decide
+
+theorem wrong_counting_keeps_owner_examples :
+    let p : EmphasisPolicy := { tagTrailing := .counting }
+    scanInlinesWith p true ['_', 's', 'e', 'e', ' ', '#', 'f', 'o', 'o', '_'] =
+      [emSpan .emphasis .underscore 0 10 1, tagSpan 5 9] ∧
+    scanInlinesWith p true ['#', '_', '_', 'i', 'n', 'i', 't', '_', '_'] =
+      [tagSpan 0 9] ∧
+    scanInlinesWith p true ['_', 'a', '_', ' ', '#', '_', '_', 'i', 'n', 'i', 't', '_', '_'] =
+      [emSpan .emphasis .underscore 0 3 1, tagSpan 4 13] ∧
+    scanInlinesWith p true ['_', 'a', '_', ' ', '#', 'f', 'o', 'o', '_'] =
+      [emSpan .emphasis .underscore 0 3 1, tagSpan 4 9] ∧
+    scanInlinesWith p true ['_', '_', 's', 'e', 'e', ' ', '#', 'f', 'o', 'o', '_', '_'] =
+      [emSpan .strong .underscore 0 12 2, tagSpan 6 10] ∧
+    scanInlinesWith p true ['*', 's', 'e', 'e', ' ', '#', 'f', 'o', 'o', '_', '*'] =
+      [emSpan .emphasis .star 0 11 1, tagSpan 5 10] := by
+  decide
+
+theorem wrong_counting_breaks_tag_trailing_sound :
+    ¬ TagTrailingSound { tagTrailing := .counting } := by
+  intro h
+  have hmem : tagSpan 5 9 ∈ scanInlinesWith { tagTrailing := .counting } true exStarUnderFoo := by
+    decide
+  have hres := h true exStarUnderFoo _ hmem (Or.inl rfl) (by decide)
+  revert hres
+  decide
+
+theorem wrong_drop_breaks_tag_trailing_sound :
+    ¬ TagTrailingSound { tagTrailing := .drop } := by
+  intro h
+  have hmem : tagSpan 0 7 ∈ scanInlinesWith { tagTrailing := .drop } true exInit := by
+    decide
+  have hres := h true exInit _ hmem (Or.inl rfl) (by decide)
+  revert hres
+  decide
+
+theorem wrong_any_opener_breaks_tag_trailing_sound :
+    ¬ TagTrailingSound { tagTrailing := .anyOpener } := by
+  intro h
+  have hmem : tagSpan 4 8 ∈ scanInlinesWith { tagTrailing := .anyOpener } true exAFoo := by
+    decide
+  have hres := h true exAFoo _ hmem (Or.inl rfl) (by decide)
+  revert hres
+  decide
+
+theorem wrong_plain_email_breaks_email_autolink_examples :
+    ¬ EmailAutolinkExamples { emailAutolinks := false } := by
+  intro h
+  have hres := h.1
+  revert hres
+  decide
+
+theorem wrong_plain_email_breaks_email_autolink_recognised :
+    ¬ EmailAutolinkRecognised { emailAutolinks := false } := by
+  intro h
+  have hres := h true ['a'] plainWord_a
+  revert hres
+  decide
+
+theorem wrong_no_atomic_precedence_breaks_atomic_precedence_on_email :
+    ¬ AtomicPrecedence { respectAtomicPrecedence := false } := by
+  intro h
+  have ha : emailSpan 0 9 ∈
+      scanInlinesWith { respectAtomicPrecedence := false } true exStarsInEmail := by
+    decide
+  have he : emSpan .emphasis .star 1 4 1 ∈
+      scanInlinesWith { respectAtomicPrecedence := false } true exStarsInEmail := by
+    decide
+  have hres := (h true exStarsInEmail _ _ ha he rfl rfl).2.2
+  exact hres ⟨by decide, by decide⟩
+
+theorem wrong_unicode_dest_space_breaks_bare_destination :
+    ¬ BareDestinationAsciiSpace { unicodeDestSpace := true } := by
+  intro h
+  have hres := (h true ['a'] ['a'] plainWord_a plainWord_a).1
+  revert hres
+  decide
+
+theorem wrong_unicode_dest_space_breaks_link_destination_examples :
+    ¬ LinkDestinationExamples { unicodeDestSpace := true } := by
+  intro h
+  have hres := h.1
+  revert hres
+  decide
+
 end AnthologyParse.Inline.Examples
