@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 use anthology_vault::disk_guard::{DiskHash, save_guarded};
 use anthology_vault::save_batch::{HostDisk, SaveBatch};
-use anthology_vault::watcher::disk::DiskView;
-use anthology_vault::watcher::{Recorder, Watcher};
+use anthology_vault::watcher::disk::{DiskView, Volume};
+use anthology_vault::watcher::{Meta, Watcher};
 
 const NOTES: usize = 200;
 const ROUNDS: usize = 40;
@@ -106,31 +106,35 @@ fn recorder_timing_in_a_large_folder() {
     }
     let (watcher, _messages) = Watcher::start(dir.path()).expect("watcher");
     let view = DiskView::new(dir.path()).expect("view");
-    let names: Vec<PathBuf> = (0..NOTES)
-        .map(|n| PathBuf::from(format!("note-{}.md", n * (CROWD / NOTES))))
+    let writes: Vec<(PathBuf, Meta)> = (0..NOTES)
+        .map(|n| {
+            let name = PathBuf::from(format!("note-{}.md", n * (CROWD / NOTES)));
+            let (meta, _) = view.host().lstat(&name).expect("note");
+            (name, meta)
+        })
         .collect();
     let (mut separate, mut shared) = (Vec::new(), Vec::new());
     for _ in 0..10 {
         let started = Instant::now();
-        for name in &names {
+        for (name, meta) in &writes {
             let mut own = watcher.own_writes().expect("own writes");
-            own.wrote(name).expect("recorded");
+            own.wrote(name, *meta).expect("recorded");
         }
         separate.push(started.elapsed());
 
-        let mut shadow = watcher.shadow_snapshot().expect("table");
         let started = Instant::now();
-        let pass = view.pass();
-        let mut recorder = Recorder::new(&mut shadow, &pass);
-        for name in &names {
-            recorder.wrote(name).expect("recorded");
-        }
+        let mut own = watcher.own_writes().expect("own writes");
+        own.wrote_all(&writes).expect("recorded");
+        drop(own);
         shared.push(started.elapsed());
     }
     println!("{NOTES} writes recorded in a folder of {CROWD} notes, 10 rounds");
     println!(
-        "  as today        {}",
+        "  one call each    {}",
         median_and_slowest_twentieth(separate)
     );
-    println!("  sharing a list  {}", median_and_slowest_twentieth(shared));
+    println!(
+        "  one call for all {}",
+        median_and_slowest_twentieth(shared)
+    );
 }
