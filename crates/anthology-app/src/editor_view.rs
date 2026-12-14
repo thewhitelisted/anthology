@@ -4,17 +4,20 @@ use anthology_layout::{
     BoxKind, CaretShape, Layout, LayoutConfig, RunKind, RunStyle, VisualLineLayout,
 };
 use anthology_parse::TaskState;
+use anthology_vim::{CommandName, Input, Invocation, Mode};
 use gpui::{
     App, BorderStyle, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId, Hsla,
-    IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PaintQuad, Path, PathBuilder, Pixels, Point, ScrollWheelEvent, ShapedLine, Style,
+    IntoElement, KeyBinding, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PaintQuad, Path, PathBuilder, Pixels, Point, ScrollWheelEvent, ShapedLine, Style,
     UTF16Selection, Window, actions, div, fill, point, prelude::*, px, quad, relative, size,
 };
 
+use crate::command_registry::CommandAction;
 use crate::editor_state::{EditorState, MouseDragTracker};
 use crate::shaper::{GpuiTextShaper, pixels_to_f32};
 use crate::theme::EditorTheme;
+use crate::vim_host::{VimHost, selection_ranges_for_paint};
 
 actions!(
     anthology_editor,
@@ -44,6 +47,7 @@ actions!(
         Cut,
         Paste,
         ToggleCaretShape,
+        ToggleVim,
         ToggleTask,
         CancelTask,
         Quit,
@@ -117,6 +121,7 @@ pub fn bind_editor_keys(cx: &mut App) {
         KeyBinding::new("cmd-x", Cut, None),
         KeyBinding::new("cmd-v", Paste, None),
         KeyBinding::new("cmd-shift-b", ToggleCaretShape, None),
+        KeyBinding::new("cmd-shift-v", ToggleVim, None),
         KeyBinding::new("cmd-enter", ToggleTask, None),
         KeyBinding::new("cmd-alt-enter", CancelTask, None),
         KeyBinding::new("cmd-q", Quit, None),
@@ -125,6 +130,7 @@ pub fn bind_editor_keys(cx: &mut App) {
 
 pub struct EditorView {
     state: EditorState,
+    vim: VimHost,
     focus_handle: FocusHandle,
     theme: EditorTheme,
     last_layout: Option<Layout>,
@@ -134,9 +140,17 @@ pub struct EditorView {
 }
 
 impl EditorView {
-    pub fn new(state: EditorState, cx: &mut Context<Self>) -> Self {
+    pub fn new(mut state: EditorState, cx: &mut Context<Self>) -> Self {
+        let vim = VimHost::load_default_config();
+        if vim.is_enabled() {
+            state.set_caret_shape(VimHost::caret_shape_for_mode(vim.mode()));
+        }
+        if let Some(err) = vim.last_config_error() {
+            state.set_status_message(err.to_owned());
+        }
         Self {
             state,
+            vim,
             focus_handle: cx.focus_handle(),
             theme: EditorTheme::default(),
             last_layout: None,
@@ -150,30 +164,39 @@ impl EditorView {
         &self.state
     }
 
+    pub fn vim(&self) -> &VimHost {
+        &self.vim
+    }
+
     fn on_backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
         self.marked_range = None;
-        if self.state.backspace() {
+        if let Some(applied) = self.state.backspace_with_edits() {
+            self.vim.notify_edited(&applied);
             cx.notify();
         }
     }
 
     fn on_delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
         self.marked_range = None;
-        if self.state.delete_forward() {
+        if let Some(applied) = self.state.delete_forward_with_edits() {
+            self.vim.notify_edited(&applied);
             cx.notify();
         }
     }
 
     fn on_enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
         self.marked_range = None;
-        if self.state.insert_newline() {
+        if let Some(applied) = self.state.insert_newline_with_edits() {
+            self.vim.notify_edited(&applied);
             cx.notify();
         }
     }
 
     fn on_tab(&mut self, _: &Tab, _: &mut Window, cx: &mut Context<Self>) {
         self.marked_range = None;
-        if self.state.insert_text("    ") {
+        let range = self.state.selected_range();
+        if let Some(applied) = self.state.replace_range_with_edits(range, "    ") {
+            self.vim.notify_edited(&applied);
             cx.notify();
         }
     }
@@ -271,14 +294,16 @@ impl EditorView {
 
     fn on_undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
         self.marked_range = None;
-        if self.state.undo() {
+        if let Some(applied) = self.state.undo_with_edits() {
+            self.vim.notify_edited(&applied);
             cx.notify();
         }
     }
 
     fn on_redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
         self.marked_range = None;
-        if self.state.redo() {
+        if let Some(applied) = self.state.redo_with_edits() {
+            self.vim.notify_edited(&applied);
             cx.notify();
         }
     }
@@ -290,7 +315,9 @@ impl EditorView {
 
     fn on_reload(&mut self, _: &Reload, _: &mut Window, cx: &mut Context<Self>) {
         self.marked_range = None;
-        let _ = self.state.reload_from_disk();
+        if let Ok(Some(applied)) = self.state.reload_from_disk_with_edits() {
+            self.vim.notify_edited(&applied);
+        }
         cx.notify();
     }
 
@@ -304,7 +331,9 @@ impl EditorView {
         if let Some(text) = self.state.selected_text() {
             self.marked_range = None;
             cx.write_to_clipboard(ClipboardItem::new_string(text));
-            self.state.backspace();
+            if let Some(applied) = self.state.backspace_with_edits() {
+                self.vim.notify_edited(&applied);
+            }
             cx.notify();
         }
     }
@@ -312,7 +341,9 @@ impl EditorView {
     fn on_paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.marked_range = None;
-            if self.state.insert_text(&text) {
+            let range = self.state.selected_range();
+            if let Some(applied) = self.state.replace_range_with_edits(range, &text) {
+                self.vim.notify_edited(&applied);
                 cx.notify();
             }
         }
@@ -328,9 +359,20 @@ impl EditorView {
         cx.notify();
     }
 
+    fn on_toggle_vim(&mut self, _: &ToggleVim, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked_range = None;
+        self.vim.toggle_enabled(&mut self.state);
+        cx.notify();
+    }
+
     fn on_toggle_task(&mut self, _: &ToggleTask, _: &mut Window, cx: &mut Context<Self>) {
         self.marked_range = None;
-        if self.state.toggle_tasks_in_selection() {
+        if let Ok(name) = CommandName::new("task.toggle") {
+            let invocation = Invocation { name, count: None };
+            let result = self.vim.registry().execute(&invocation, &mut self.state);
+            if !result.applied.is_empty() {
+                self.vim.notify_edited(&result.applied);
+            }
             cx.notify();
         }
     }
@@ -350,6 +392,33 @@ impl EditorView {
         let line = layout.line_at_y(local_y);
         let hang = heading_hang_offset(line);
         Some((raw_x + hang, local_y))
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked_range.is_some() || !self.vim.should_route_to_vim_key_down(&event.keystroke) {
+            return;
+        }
+        let Some(key) = VimHost::translate_keystroke(&event.keystroke) else {
+            return;
+        };
+        let Some(layout) = self.last_layout.as_ref() else {
+            return;
+        };
+        let report = self.vim.step(Input::Key(key), &mut self.state, layout, &[]);
+        for action in report.actions {
+            match action {
+                CommandAction::ToggleVim => {
+                    self.vim.toggle_enabled(&mut self.state);
+                }
+                CommandAction::CloseTab | CommandAction::ForceCloseTab => {
+                    window.remove_window();
+                }
+            }
+        }
+        if report.consumed {
+            cx.stop_propagation();
+        }
+        cx.notify();
     }
 
     fn offset_for_mouse_position(&self, position: Point<Pixels>) -> usize {
@@ -535,13 +604,60 @@ impl EntityInputHandler for EditorView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.vim.is_enabled() {
+            if matches!(
+                self.vim.mode(),
+                Mode::Normal | Mode::Visual(_) | Mode::OperatorPending
+            ) || self.vim.engine().confirm_active()
+            {
+                self.marked_range = None;
+                return;
+            }
+            if matches!(self.vim.mode(), Mode::Search | Mode::CommandLine) {
+                self.marked_range = None;
+                if let Some(layout) = self.last_layout.as_ref() {
+                    self.vim.step(
+                        Input::Text(new_text.to_owned()),
+                        &mut self.state,
+                        layout,
+                        &[],
+                    );
+                    cx.notify();
+                }
+                return;
+            }
+            if matches!(self.vim.mode(), Mode::Insert | Mode::Replace) {
+                let clear_range = range_utf16
+                    .as_ref()
+                    .map(|r| self.range_from_utf16(r))
+                    .or_else(|| self.marked_range.take());
+                self.marked_range = None;
+                if let Some(range) = clear_range
+                    && !range.is_empty()
+                    && let Some(applied) = self.state.replace_range_with_edits(range, "")
+                {
+                    self.vim.notify_edited(&applied);
+                }
+                if let Some(layout) = self.last_layout.as_ref() {
+                    self.vim.step(
+                        Input::Text(new_text.to_owned()),
+                        &mut self.state,
+                        layout,
+                        &[],
+                    );
+                    cx.notify();
+                }
+                return;
+            }
+        }
         let range = range_utf16
             .as_ref()
             .map(|r| self.range_from_utf16(r))
             .or_else(|| self.marked_range.take())
             .unwrap_or_else(|| self.state.selected_range());
         self.marked_range = None;
-        if self.state.replace_range(range, new_text) {
+        if let Some(applied) = self.state.replace_range_with_edits(range, new_text) {
+            self.vim.notify_edited(&applied);
             cx.notify();
         }
     }
@@ -554,13 +670,17 @@ impl EntityInputHandler for EditorView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.vim.is_enabled() && !matches!(self.vim.mode(), Mode::Insert | Mode::Replace) {
+            return;
+        }
         let range = range_utf16
             .as_ref()
             .map(|r| self.range_from_utf16(r))
             .or_else(|| self.marked_range.clone())
             .unwrap_or_else(|| self.state.selected_range());
         let start = range.start;
-        if self.state.replace_range(range, new_text) {
+        if let Some(applied) = self.state.replace_range_with_edits(range, new_text) {
+            self.vim.notify_edited(&applied);
             if new_text.is_empty() {
                 self.marked_range = None;
             } else {
@@ -761,7 +881,7 @@ impl Element for EditorCanvasElement {
         };
 
         let scroll_y = view.state.scroll_y();
-        let sel_range = view.state.selected_range();
+        let sel_ranges = selection_ranges_for_paint(&view.state);
         let head = view.state.selection().head;
         let head_line = layout.visual_line_layout_at(head);
         let head_hang = heading_hang_offset(head_line);
@@ -840,25 +960,27 @@ impl Element for EditorCanvasElement {
                 ));
             }
 
-            if !sel_range.is_empty()
-                && sel_range.start < line.range.end
-                && sel_range.end > line.range.start
-            {
-                let start_off = sel_range.start.max(line.range.start);
-                let end_off = sel_range.end.min(line.range.end);
-                let x0 = layout.x_of(start_off) - hang;
-                let x1 = if end_off >= line.range.end {
-                    (line.width - hang).max(x0 + 6.0)
-                } else {
-                    (layout.x_of(end_off) - hang).max(x0 + 2.0)
-                };
-                selection_quads.push(fill(
-                    Bounds::new(
-                        point(bounds.left() + px(x0), bounds.top() + px(line_top)),
-                        size(px((x1 - x0).max(2.0)), px(line.height)),
-                    ),
-                    theme.selection,
-                ));
+            for sel_range in &sel_ranges {
+                if !sel_range.is_empty()
+                    && sel_range.start < line.range.end
+                    && sel_range.end > line.range.start
+                {
+                    let start_off = sel_range.start.max(line.range.start);
+                    let end_off = sel_range.end.min(line.range.end);
+                    let x0 = layout.x_of(start_off) - hang;
+                    let x1 = if end_off >= line.range.end {
+                        (line.width - hang).max(x0 + 6.0)
+                    } else {
+                        (layout.x_of(end_off) - hang).max(x0 + 2.0)
+                    };
+                    selection_quads.push(fill(
+                        Bounds::new(
+                            point(bounds.left() + px(x0), bounds.top() + px(line_top)),
+                            size(px((x1 - x0).max(2.0)), px(line.height)),
+                        ),
+                        theme.selection,
+                    ));
+                }
             }
 
             let line_runs_start = text_runs.len();
@@ -1154,8 +1276,10 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::on_cut))
             .on_action(cx.listener(Self::on_paste))
             .on_action(cx.listener(Self::on_toggle_caret_shape))
+            .on_action(cx.listener(Self::on_toggle_vim))
             .on_action(cx.listener(Self::on_toggle_task))
-            .on_action(cx.listener(Self::on_cancel_task));
+            .on_action(cx.listener(Self::on_cancel_task))
+            .on_key_down(cx.listener(Self::on_key_down));
 
         if let Some(banner) = banner_text {
             root = root.child(
@@ -1173,45 +1297,104 @@ impl Render for EditorView {
             );
         }
 
-        root = root
-            .child(
-                div()
-                    .flex_1()
-                    .w_full()
-                    .overflow_hidden()
+        root = root.child(
+            div()
+                .flex_1()
+                .w_full()
+                .overflow_hidden()
+                .flex()
+                .justify_center()
+                .px(px(76.0))
+                .py(px(28.0))
+                .cursor(CursorStyle::IBeam)
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+                .on_mouse_move(cx.listener(Self::on_mouse_move))
+                .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+                .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+                .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(self.theme.max_measure))
+                        .h_full()
+                        .child(EditorCanvasElement {
+                            editor: cx.entity(),
+                        }),
+                ),
+        );
+
+        if self.vim.is_enabled()
+            && let Some(layout) = self.last_layout.as_ref()
+        {
+            let continuations = self.vim.continuations(&self.state, layout, &[]);
+            if !continuations.is_empty() {
+                let mut strip = div()
                     .flex()
-                    .justify_center()
-                    .px(px(76.0))
-                    .py(px(28.0))
-                    .cursor(CursorStyle::IBeam)
-                    .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-                    .on_mouse_move(cx.listener(Self::on_mouse_move))
-                    .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-                    .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-                    .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(px(self.theme.max_measure))
-                            .h_full()
-                            .child(EditorCanvasElement {
-                                editor: cx.entity(),
-                            }),
-                    ),
-            )
-            .child(
-                div()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(12.0))
                     .w_full()
                     .px(px(16.0))
-                    .py(px(6.0))
-                    .bg(self.theme.chrome)
+                    .py(px(5.0))
+                    .bg(self.theme.surface)
                     .border_t_1()
                     .border_color(self.theme.border)
                     .font_family(self.theme.ui_font_family)
-                    .text_color(self.theme.text_muted)
-                    .text_size(px(12.0))
-                    .child(self.status_summary()),
+                    .text_size(px(12.0));
+                for cont in continuations {
+                    strip = strip.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_color(self.theme.accent)
+                                    .child(cont.key.to_string()),
+                            )
+                            .child(div().text_color(self.theme.text_muted).child(cont.label)),
+                    );
+                }
+                root = root.child(strip);
+            }
+        }
+
+        let mut status_bar = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(12.0))
+            .w_full()
+            .px(px(16.0))
+            .py(px(6.0))
+            .bg(self.theme.chrome)
+            .border_t_1()
+            .border_color(self.theme.border)
+            .font_family(self.theme.ui_font_family)
+            .text_color(self.theme.text_muted)
+            .text_size(px(12.0));
+
+        if self.vim.is_enabled() {
+            status_bar = status_bar.child(
+                div()
+                    .px(px(6.0))
+                    .py(px(1.0))
+                    .rounded(px(4.0))
+                    .bg(self.theme.accent_soft)
+                    .text_color(self.theme.accent)
+                    .child(self.vim.mode_label()),
             );
+            if let Some(cmdline) = self.vim.command_line_display() {
+                status_bar = status_bar.child(div().text_color(self.theme.text).child(cmdline));
+            }
+            let pending = self.vim.pending_display();
+            if !pending.is_empty() {
+                status_bar = status_bar.child(div().text_color(self.theme.accent).child(pending));
+            }
+        }
+
+        status_bar = status_bar.child(self.status_summary());
+        root = root.child(status_bar);
 
         root
     }
