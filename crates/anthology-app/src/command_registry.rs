@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::ops::RangeInclusive;
+use std::ops::{Range, RangeInclusive};
 
 use anthology_parse::{Block, BlockKind, Inline, Span, TaskState};
 use anthology_text::{AppliedEdit, Content, Edit, Selection, SelectionKind};
@@ -28,11 +28,27 @@ enum TaskTarget {
     LineOf(usize),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepeatCompletion {
+    pub checkbox: Range<usize>,
+    pub advanced: Vec<Range<usize>>,
+    pub next: String,
+}
+
+pub fn repeat_completion_toast(completions: &[RepeatCompletion]) -> Option<String> {
+    match completions {
+        [] => None,
+        [one] => Some(format!("Done · next {}", one.next)),
+        many => Some(format!("Done · {} tasks advanced", many.len())),
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct CommandResult {
     pub applied: Vec<AppliedEdit>,
     pub action: Option<CommandAction>,
     pub mutated: bool,
+    pub repeat_completions: Vec<RepeatCompletion>,
 }
 
 impl CommandResult {
@@ -45,6 +61,7 @@ impl CommandResult {
             applied: Vec::new(),
             action: Some(action),
             mutated: false,
+            repeat_completions: Vec::new(),
         }
     }
 
@@ -54,6 +71,7 @@ impl CommandResult {
             applied,
             action: None,
             mutated,
+            repeat_completions: Vec::new(),
         }
     }
 }
@@ -279,6 +297,32 @@ fn collect_task_line_tokens(
     }
 }
 
+fn push_done_removals(
+    edits: &mut Vec<Edit>,
+    text: &str,
+    line_content: &std::ops::Range<usize>,
+    done_spans: &[Span],
+) {
+    for done_span in done_spans {
+        let remove_start = if done_span.start > line_content.start
+            && text.as_bytes().get(done_span.start - 1) == Some(&b' ')
+        {
+            done_span.start - 1
+        } else {
+            done_span.start
+        };
+        let remove_end = if remove_start == done_span.start
+            && done_span.end < line_content.end
+            && text.as_bytes().get(done_span.end) == Some(&b' ')
+        {
+            done_span.end + 1
+        } else {
+            done_span.end
+        };
+        edits.push(Edit::new(remove_start..remove_end, ""));
+    }
+}
+
 fn execute_task_command(
     state: &mut EditorState,
     target: TaskTarget,
@@ -305,6 +349,7 @@ fn execute_task_command(
         .unwrap_or_else(|_| parse_date(DEFAULT_TODAY_ISO).expect("valid fallback date"));
 
     let mut edits: Vec<Edit> = Vec::new();
+    let mut completions: Vec<PendingCompletion> = Vec::new();
 
     for block in state.document().blocks() {
         for idx in block.preorder() {
@@ -321,6 +366,7 @@ fn execute_task_command(
                 match (command, task.state) {
                     (TaskCommand::Cancel, TaskState::Open | TaskState::Done) => {
                         edits.push(Edit::new(task.checkbox.start..task.checkbox.end, "[-]"));
+                        push_done_removals(&mut edits, &text, &line_content, &tokens.done_spans);
                     }
                     (TaskCommand::Toggle, TaskState::Open) => {
                         if let Some(rule) = tokens.repeat {
@@ -335,14 +381,17 @@ fn execute_task_command(
                                     return CommandResult::noop();
                                 }
                             };
+                            let mut advanced = Vec::new();
                             match (tokens.sched, next.sched) {
                                 (Some((span, _)), Some(new_sched)) => {
+                                    advanced.push((span.start, 0));
                                     edits.push(Edit::new(
                                         span.start..span.end,
                                         format!("@sched({})", format_date(new_sched)),
                                     ));
                                 }
                                 (None, Some(new_sched)) => {
+                                    advanced.push((line_content.end, 1));
                                     edits.push(Edit::new(
                                         line_content.end..line_content.end,
                                         format!(" @sched({})", format_date(new_sched)),
@@ -351,10 +400,18 @@ fn execute_task_command(
                                 _ => {}
                             }
                             if let (Some((span, _)), Some(new_due)) = (tokens.due, next.due) {
+                                advanced.push((span.start, 0));
                                 edits.push(Edit::new(
                                     span.start..span.end,
                                     format!("@due({})", format_date(new_due)),
                                 ));
+                            }
+                            if let Some(placement) = next.placement() {
+                                completions.push(PendingCompletion {
+                                    checkbox: task.checkbox.start..task.checkbox.end,
+                                    advanced,
+                                    next: format_date(placement),
+                                });
                             }
                         } else {
                             edits.push(Edit::new(task.checkbox.start..task.checkbox.end, "[x]"));
@@ -363,24 +420,7 @@ fn execute_task_command(
                     (TaskCommand::Toggle, TaskState::Done | TaskState::Cancelled)
                     | (TaskCommand::Cancel, TaskState::Cancelled) => {
                         edits.push(Edit::new(task.checkbox.start..task.checkbox.end, "[ ]"));
-                        for done_span in tokens.done_spans {
-                            let remove_start = if done_span.start > line_content.start
-                                && text.as_bytes().get(done_span.start - 1) == Some(&b' ')
-                            {
-                                done_span.start - 1
-                            } else {
-                                done_span.start
-                            };
-                            let remove_end = if remove_start == done_span.start
-                                && done_span.end < line_content.end
-                                && text.as_bytes().get(done_span.end) == Some(&b' ')
-                            {
-                                done_span.end + 1
-                            } else {
-                                done_span.end
-                            };
-                            edits.push(Edit::new(remove_start..remove_end, ""));
-                        }
+                        push_done_removals(&mut edits, &text, &line_content, &tokens.done_spans);
                     }
                 }
             }
@@ -397,8 +437,47 @@ fn execute_task_command(
         TaskTarget::Selection { .. } => state.replace_ranges_with_edits(&edits),
         TaskTarget::LineOf(_) => state.replace_ranges_preserving_selection(&edits),
     };
-    match applied {
-        Some(applied) => CommandResult::edited(applied),
-        None => CommandResult::noop(),
+    let Some(applied) = applied else {
+        return CommandResult::noop();
+    };
+    let mut result = CommandResult::edited(applied);
+    result.repeat_completions = completions
+        .into_iter()
+        .map(|pending| pending.resolve(&edits))
+        .collect();
+    if let Some(toast) = repeat_completion_toast(&result.repeat_completions) {
+        state.set_status_message(toast);
+    }
+    result
+}
+
+struct PendingCompletion {
+    checkbox: Range<usize>,
+    advanced: Vec<(usize, usize)>,
+    next: String,
+}
+
+impl PendingCompletion {
+    fn resolve(self, edits: &[Edit]) -> RepeatCompletion {
+        let shift = |offset: usize| -> usize {
+            edits
+                .iter()
+                .filter(|e| e.range.start < offset && e.range.end <= offset)
+                .fold(offset, |at, e| at + e.text.len() - e.range.len())
+        };
+        let advanced = self
+            .advanced
+            .iter()
+            .filter_map(|&(start, lead)| {
+                let edit = edits.iter().find(|e| e.range.start == start)?;
+                let new_start = shift(start) + lead;
+                Some(new_start..new_start + edit.text.len() - lead)
+            })
+            .collect();
+        RepeatCompletion {
+            checkbox: shift(self.checkbox.start)..shift(self.checkbox.end),
+            advanced,
+            next: self.next,
+        }
     }
 }

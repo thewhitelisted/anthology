@@ -725,3 +725,31 @@ plain line
     h.ch('u');
     assert_eq!(h.state.text(), doc);
 }
+
+#[test]
+fn space_tt_on_a_repeating_task_reports_completion_feedback_without_writing_done() {
+    let doc = "- [ ] Water plants @every(1w) @sched(2026-12-13)\n";
+    let mut h = VimHarness::new(doc);
+    h.vim
+        .registry_mut()
+        .set_today_override(Some("2026-12-13".to_owned()));
+    h.state.set_caret(6);
+    h.ch(' ');
+    h.ch('t');
+    let report = h.ch('t');
+    assert_eq!(
+        h.state.text(),
+        "- [ ] Water plants @every(1w) @sched(2026-12-20)\n"
+    );
+    assert!(!h.state.text().contains("[x]"));
+    assert_eq!(report.repeat_completions.len(), 1);
+    let completion = &report.repeat_completions[0];
+    assert_eq!(&h.state.text()[completion.checkbox.clone()], "[ ]");
+    assert_eq!(
+        &h.state.text()[completion.advanced[0].clone()],
+        "@sched(2026-12-20)"
+    );
+    assert_eq!(h.state.status_message(), "Done · next 2026-12-20");
+    h.ch('u');
+    assert_eq!(h.state.text(), doc);
+}

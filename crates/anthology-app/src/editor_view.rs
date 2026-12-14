@@ -1,7 +1,8 @@
 use std::ops::Range;
+use std::time::Instant;
 
 use anthology_layout::{
-    BoxKind, CaretShape, Layout, LayoutConfig, RunKind, RunStyle, VisualLineLayout,
+    BoxKind, CaretShape, CursorState, Layout, LayoutConfig, RunKind, RunStyle, VisualLineLayout,
 };
 use anthology_parse::TaskState;
 use anthology_vim::{CommandName, Input, Invocation, Mode};
@@ -10,12 +11,15 @@ use gpui::{
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId, Hsla,
     IntoElement, KeyBinding, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, PaintQuad, Path, PathBuilder, Pixels, Point, ScrollWheelEvent, ShapedLine, Style,
-    UTF16Selection, Window, actions, div, fill, point, prelude::*, px, quad, relative, size,
+    Subscription, Task, UTF16Selection, Window, actions, div, fill, point, prelude::*, px, quad,
+    relative, size,
 };
 
-use crate::command_registry::{CommandAction, TaskCommand};
-use crate::editor_state::{EditorState, MouseDragTracker};
+use crate::caret_blink::CaretBlink;
+use crate::command_registry::{CommandAction, RepeatCompletion, TaskCommand};
+use crate::editor_state::{EditStamp, EditorState, MouseDragTracker};
 use crate::shaper::{GpuiTextShaper, pill_geometry, pixels_to_f32};
+use crate::task_feedback::{CompletionFeedback, Toast};
 use crate::theme::EditorTheme;
 use crate::vim_host::{VimHost, selection_ranges_for_paint};
 
@@ -137,7 +141,24 @@ pub struct EditorView {
     last_bounds: Option<Bounds<Pixels>>,
     drag_tracker: MouseDragTracker,
     marked_range: Option<Range<usize>>,
+    layout_key: Option<LayoutKey>,
+    blink: CaretBlink,
+    last_input_key: Option<InputKey>,
+    feedback: Option<CompletionFeedback>,
+    toast: Option<Toast>,
+    frame_task: Option<Task<()>>,
+    subscriptions: Vec<Subscription>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LayoutKey {
+    stamp: Option<EditStamp>,
+    cursor: CursorState,
+    width_bits: u32,
+    height_bits: u32,
+}
+
+type InputKey = (Option<EditStamp>, CursorState, Option<Range<usize>>);
 
 impl EditorView {
     pub fn new(mut state: EditorState, cx: &mut Context<Self>) -> Self {
@@ -157,7 +178,81 @@ impl EditorView {
             last_bounds: None,
             drag_tracker: MouseDragTracker::default(),
             marked_range: None,
+            layout_key: None,
+            blink: CaretBlink::new(Instant::now()),
+            last_input_key: None,
+            feedback: None,
+            toast: None,
+            frame_task: None,
+            subscriptions: Vec::new(),
         }
+    }
+
+    fn start_completion_feedback(
+        &mut self,
+        previous_status: String,
+        completions: Vec<RepeatCompletion>,
+    ) {
+        let now = Instant::now();
+        let Some(feedback) = CompletionFeedback::start(completions, self.state.edit_stamp(), now)
+        else {
+            return;
+        };
+        self.feedback = Some(feedback);
+        let current = self.state.status_message().to_owned();
+        if current != previous_status {
+            self.toast = Some(Toast::show(current, previous_status, now));
+        }
+    }
+
+    fn sync_animation_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        if self.subscriptions.is_empty() {
+            let focus_handle = self.focus_handle.clone();
+            self.subscriptions
+                .push(cx.observe_window_activation(window, |_, _, cx| cx.notify()));
+            self.subscriptions
+                .push(cx.on_focus_in(&focus_handle, window, |_, _, cx| cx.notify()));
+            self.subscriptions
+                .push(cx.on_blur(&focus_handle, window, |_, _, cx| cx.notify()));
+        }
+        let focused = self.focus_handle.is_focused(window) && window.is_window_active();
+        self.blink.set_focused(focused, now);
+        self.blink.set_composing(self.marked_range.is_some(), now);
+        let input_key = (
+            self.state.edit_stamp(),
+            self.state.cursor(),
+            self.marked_range.clone(),
+        );
+        if self.last_input_key.as_ref() != Some(&input_key) {
+            self.blink.input(now);
+            self.last_input_key = Some(input_key);
+        }
+        if let Some(toast) = self.toast.take_if(|toast| toast.is_expired(now))
+            && let Some(restore) = toast.restore_message(self.state.status_message())
+        {
+            let restore = restore.to_owned();
+            self.state.set_status_message(restore);
+        }
+        let stamp = self.state.edit_stamp();
+        self.feedback
+            .take_if(|feedback| !feedback.is_live(stamp, now));
+
+        let next = [
+            self.blink.next_change(now).map(|delay| now + delay),
+            self.feedback.as_ref().map(CompletionFeedback::deadline),
+            self.toast.as_ref().map(Toast::deadline),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        self.frame_task = next.map(|at| {
+            let delay = at.saturating_duration_since(now);
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+        });
     }
 
     pub fn state(&self) -> &EditorState {
@@ -377,18 +472,22 @@ impl EditorView {
         self.marked_range = None;
         if let Ok(name) = CommandName::new(name) {
             let invocation = Invocation { name, count: None };
+            let previous_status = self.state.status_message().to_owned();
             let result = self.vim.registry().execute(&invocation, &mut self.state);
             self.vim.notify_edited(&result.applied);
+            self.start_completion_feedback(previous_status, result.repeat_completions);
             cx.notify();
         }
     }
 
     fn run_task_command_at(&mut self, command: TaskCommand, offset: usize, cx: &mut Context<Self>) {
+        let previous_status = self.state.status_message().to_owned();
         let result = self
             .vim
             .registry()
             .execute_task_at(command, offset, &mut self.state);
         self.vim.notify_edited(&result.applied);
+        self.start_completion_feedback(previous_status, result.repeat_completions);
         cx.notify();
     }
 
@@ -403,6 +502,7 @@ impl EditorView {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.blink.input(Instant::now());
         if self.marked_range.is_some() || !self.vim.should_route_to_vim_key_down(&event.keystroke) {
             return;
         }
@@ -412,7 +512,9 @@ impl EditorView {
         let Some(layout) = self.last_layout.as_ref() else {
             return;
         };
+        let previous_status = self.state.status_message().to_owned();
         let report = self.vim.step(Input::Key(key), &mut self.state, layout, &[]);
+        self.start_completion_feedback(previous_status, report.repeat_completions);
         for action in report.actions {
             match action {
                 CommandAction::ToggleVim => {
@@ -446,6 +548,7 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle);
+        self.blink.input(Instant::now());
         self.marked_range = None;
 
         if !event.modifiers.shift
@@ -756,6 +859,7 @@ struct PaintedPath {
 
 struct EditorPrepaintState {
     layout: Option<Layout>,
+    layout_key: LayoutKey,
     block_decorations: Vec<PaintQuad>,
     cursor_line_quad: Option<PaintQuad>,
     selection_quads: Vec<PaintQuad>,
@@ -848,19 +952,39 @@ impl Element for EditorCanvasElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let view = self.editor.read(cx);
-        let theme = view.theme.clone();
-        let shaper = GpuiTextShaper::new(window.text_system().clone(), theme.clone());
         let width = pixels_to_f32(bounds.size.width).max(120.0);
         let height = pixels_to_f32(bounds.size.height).max(120.0);
         let config = LayoutConfig {
             max_width: Some(width),
             viewport_height: height,
         };
+        let cached = self.editor.update(cx, |view, _| {
+            let key = LayoutKey {
+                stamp: view.state.edit_stamp(),
+                cursor: view.state.cursor(),
+                width_bits: width.to_bits(),
+                height_bits: height.to_bits(),
+            };
+            let layout = if view.layout_key == Some(key) {
+                view.last_layout.take()
+            } else {
+                None
+            };
+            (key, layout)
+        });
+        let (layout_key, cached_layout) = cached;
+        let view = self.editor.read(cx);
+        let theme = view.theme.clone();
+        let shaper = GpuiTextShaper::new(window.text_system().clone(), theme.clone());
+        let now = Instant::now();
+        let stamp = view.state.edit_stamp();
+        let feedback = view.feedback.as_ref();
 
-        let Some(layout) = view.state.build_layout(&shaper, config) else {
+        let Some(layout) = cached_layout.or_else(|| view.state.build_layout(&shaper, config))
+        else {
             return EditorPrepaintState {
                 layout: None,
+                layout_key,
                 block_decorations: Vec::new(),
                 cursor_line_quad: None,
                 selection_quads: Vec::new(),
@@ -875,6 +999,7 @@ impl Element for EditorCanvasElement {
         let Some(content) = view.state.content() else {
             return EditorPrepaintState {
                 layout: Some(layout),
+                layout_key,
                 block_decorations: Vec::new(),
                 cursor_line_quad: None,
                 selection_quads: Vec::new(),
@@ -1013,6 +1138,12 @@ impl Element for EditorCanvasElement {
                         }
                     }
                     RunKind::InlineBox(BoxKind::Checkbox { state }) => {
+                        let state =
+                            if feedback.is_some_and(|f| f.shows_done(&run.range, stamp, now)) {
+                                &TaskState::Done
+                            } else {
+                                state
+                            };
                         let cb_size = 15.0_f32;
                         let cb_x = run_x + ((run.width - cb_size) * 0.42).max(2.0);
                         let cb_y = line_top + ((line.height - cb_size) * 0.5 + 0.5).max(0.0);
@@ -1071,11 +1202,14 @@ impl Element for EditorCanvasElement {
                     }
                     RunKind::InlineBox(box_kind @ BoxKind::TaskPill { text }) => {
                         let label = shaper.shape_box_label(box_kind);
-                        let (bg, border) = if text.starts_with('#') {
-                            (theme.chrome, theme.border)
-                        } else {
-                            (theme.surface, theme.pill_border)
-                        };
+                        let (bg, border) =
+                            if feedback.is_some_and(|f| f.flashes(&run.range, stamp, now)) {
+                                (theme.accent_soft, theme.accent)
+                            } else if text.starts_with('#') {
+                                (theme.chrome, theme.border)
+                            } else {
+                                (theme.surface, theme.pill_border)
+                            };
                         let inset_y = 3.5_f32;
                         let geometry = pill_geometry(run_x, pixels_to_f32(label.width));
                         let box_h = (line.height - inset_y * 2.0).max(16.0);
@@ -1149,7 +1283,10 @@ impl Element for EditorCanvasElement {
             }
         }
 
-        let caret_quad = (cursor_line_top + head_line.height >= 0.0 && cursor_line_top <= height)
+        let caret_visible = view.blink.visible(now);
+        let caret_quad = (caret_visible
+            && cursor_line_top + head_line.height >= 0.0
+            && cursor_line_top <= height)
             .then(|| {
                 let caret_x = layout.x_of(head) - head_hang;
                 let caret_width = match view.state.caret_shape() {
@@ -1186,6 +1323,7 @@ impl Element for EditorCanvasElement {
 
         EditorPrepaintState {
             layout: Some(layout),
+            layout_key,
             block_decorations,
             cursor_line_quad,
             selection_quads,
@@ -1252,7 +1390,9 @@ impl Element for EditorCanvasElement {
         }
 
         let layout = prepaint.layout.take();
+        let layout_key = prepaint.layout_key;
         self.editor.update(cx, |view, _| {
+            view.layout_key = layout.is_some().then_some(layout_key);
             view.last_layout = layout;
             view.last_bounds = Some(bounds);
         });
@@ -1260,7 +1400,8 @@ impl Element for EditorCanvasElement {
 }
 
 impl Render for EditorView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_animation_state(window, cx);
         let has_conflict = self.state.conflict().is_some();
         let is_read_only = self.state.is_read_only();
         let banner_text = if has_conflict || is_read_only {

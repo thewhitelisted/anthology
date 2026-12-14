@@ -2,9 +2,12 @@ use std::fs;
 
 use std::ops::Range;
 
+use std::time::{Duration, Instant};
+
 use anthology_app::{
-    CommandRegistry, CommandResult, DocumentSource, EditorSaveError, EditorState, EditorTheme,
-    MOUSE_DRAG_THRESHOLD_PX, MouseDragTracker, TaskCommand, VimLayoutAdapter, heading_hang_offset,
+    CommandRegistry, CommandResult, CompletionFeedback, DocumentSource, EditorSaveError,
+    EditorState, EditorTheme, MOUSE_DRAG_THRESHOLD_PX, MouseDragTracker, RepeatCompletion,
+    TaskCommand, Toast, VimLayoutAdapter, heading_hang_offset, repeat_completion_toast,
     resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
 };
 use anthology_layout::{BoxKind, CaretShape, LayoutConfig, MonospaceShaper, RunKind, RunStyle};
@@ -780,7 +783,7 @@ fn cmd_alt_enter_task_cancel_never_advances_repeats_and_reopen_clears_done() {
         editor.text(),
         "\
 - [-] Water plants @every(1w) @sched(2026-12-13)
-- [-] Filed taxes @done(2026-12-12)
+- [-] Filed taxes
 - [-] overflow @sched(9999-12-30) @every(1w)
 "
     );
@@ -833,11 +836,8 @@ Top
     assert!(editor.text().contains("- [ ] Open item\n"));
 
     assert!(click_checkbox(&registry, &mut editor, 2, TaskCommand::Cancel).mutated);
-    assert!(
-        editor
-            .text()
-            .contains("- [-] Done item @done(2026-12-12)\n")
-    );
+    assert!(editor.text().contains("- [-] Done item\n"));
+    assert!(!editor.text().contains("@done"));
 
     assert!(click_checkbox(&registry, &mut editor, 3, TaskCommand::Cancel).mutated);
     assert!(
@@ -860,4 +860,251 @@ Top
     }
     assert_eq!(editor.text(), text);
     assert!(!editor.can_undo());
+}
+
+#[test]
+fn cmd_alt_enter_cancelling_a_done_task_removes_its_done_token_in_one_undo_step() {
+    let text = "- [x] a @done(2026-12-12)\n";
+    let registry = task_registry();
+    let mut editor = EditorState::from_text(text);
+    editor.set_caret(3);
+
+    assert!(run_command(&registry, "task.cancel", &mut editor).mutated);
+    assert_eq!(editor.text(), "- [-] a\n");
+
+    assert!(editor.undo());
+    assert_eq!(editor.text(), text);
+    assert!(!editor.can_undo());
+}
+
+#[test]
+fn alt_clicking_a_done_task_cancels_it_and_removes_its_done_token_in_one_undo_step() {
+    let text = "Top\n- [x] a @done(2026-12-12)\n";
+    let registry = task_registry();
+    let mut editor = EditorState::from_text(text);
+    editor.set_caret(1);
+
+    assert!(click_checkbox(&registry, &mut editor, 1, TaskCommand::Cancel).mutated);
+    assert_eq!(editor.text(), "Top\n- [-] a\n");
+    assert_eq!(editor.selection().head, 1);
+
+    assert!(editor.undo());
+    assert_eq!(editor.text(), text);
+    assert!(!editor.can_undo());
+}
+
+#[test]
+fn cancelling_a_selection_of_open_and_done_tasks_leaves_no_done_token_in_one_undo_step() {
+    let text = "- [ ] open one\n- [x] done one @done(2026-12-12) #home\n- [x] @done(2026-12-11) done two\n";
+    let registry = task_registry();
+    let mut editor = EditorState::from_text(text);
+    editor.set_selection(0, text.len());
+
+    assert!(run_command(&registry, "task.cancel", &mut editor).mutated);
+    assert_eq!(
+        editor.text(),
+        "- [-] open one\n- [-] done one #home\n- [-] done two\n"
+    );
+    assert!(!editor.text().contains("@done"));
+
+    assert!(editor.undo());
+    assert_eq!(editor.text(), text);
+    assert!(!editor.can_undo());
+}
+
+fn completion_texts(editor: &EditorState, completion: &RepeatCompletion) -> (String, Vec<String>) {
+    let text = editor.text();
+    (
+        text[completion.checkbox.clone()].to_owned(),
+        completion
+            .advanced
+            .iter()
+            .map(|r| text[r.clone()].to_owned())
+            .collect(),
+    )
+}
+
+#[test]
+fn completing_a_repeating_task_reports_its_checkbox_and_advanced_pills_and_toasts_next_date() {
+    let text = "Intro\n- [ ] Water plants @every(1w) @sched(2026-12-13) @due(2026-12-14)\n";
+    let registry = task_registry();
+    for via_click in [true, false] {
+        let mut editor = EditorState::from_text(text);
+        editor.set_caret(2);
+        let result = if via_click {
+            click_checkbox(&registry, &mut editor, 1, TaskCommand::Toggle)
+        } else {
+            editor.set_caret(text.find("Water").expect("water"));
+            run_command(&registry, "task.toggle", &mut editor)
+        };
+        assert!(result.mutated);
+        assert_eq!(
+            editor.text(),
+            "Intro\n- [ ] Water plants @every(1w) @sched(2026-12-20) @due(2026-12-21)\n"
+        );
+        assert!(!editor.text().contains("[x]"));
+        assert_eq!(result.repeat_completions.len(), 1);
+        let (checkbox, advanced) = completion_texts(&editor, &result.repeat_completions[0]);
+        assert_eq!(checkbox, "[ ]");
+        assert_eq!(advanced, ["@sched(2026-12-20)", "@due(2026-12-21)"]);
+        assert_eq!(result.repeat_completions[0].next, "2026-12-20");
+        assert_eq!(editor.status_message(), "Done · next 2026-12-20");
+
+        assert!(editor.undo());
+        assert_eq!(editor.text(), text);
+        assert!(!editor.can_undo());
+    }
+}
+
+#[test]
+fn plain_completion_and_aborted_repeat_report_no_repeat_feedback() {
+    let registry = task_registry();
+    let mut editor = EditorState::from_text("- [ ] plain\n");
+    let result = run_command(&registry, "task.toggle", &mut editor);
+    assert!(result.mutated);
+    assert!(result.repeat_completions.is_empty());
+    assert_eq!(editor.status_message(), "Scratch buffer");
+
+    let mut editor = EditorState::from_text("- [ ] overflow @sched(9999-12-30) @every(1w)\n");
+    let result = run_command(&registry, "task.toggle", &mut editor);
+    assert!(!result.mutated);
+    assert!(result.repeat_completions.is_empty());
+    assert_eq!(editor.status_message(), "Repeat goes past 9999-12-31");
+
+    let mut editor = EditorState::from_text("- [x] done @every(1w) @sched(2026-12-13)\n");
+    let result = run_command(&registry, "task.toggle", &mut editor);
+    assert!(result.mutated);
+    assert!(result.repeat_completions.is_empty());
+
+    let mut editor = EditorState::from_text("- [ ] cancel me @every(1w) @sched(2026-12-13)\n");
+    let result = run_command(&registry, "task.cancel", &mut editor);
+    assert!(result.mutated);
+    assert!(result.repeat_completions.is_empty());
+}
+
+#[test]
+fn batch_completing_several_repeating_tasks_reports_each_with_shifted_ranges_and_one_toast() {
+    let text = "\
+- [ ] first @every(1w)
+- [ ] plain one
+- [ ] second @every(1d) @sched(2026-12-13)
+- [ ] third @after(2w) @due(2026-12-01)
+";
+    let registry = task_registry();
+    let mut editor = EditorState::from_text(text);
+    editor.set_selection(0, text.len());
+
+    let result = run_command(&registry, "task.toggle", &mut editor);
+    assert!(result.mutated);
+    assert_eq!(
+        editor.text(),
+        "\
+- [ ] first @every(1w) @sched(2026-12-20)
+- [x] plain one
+- [ ] second @every(1d) @sched(2026-12-14)
+- [ ] third @after(2w) @due(2026-12-27)
+"
+    );
+    let texts: Vec<_> = result
+        .repeat_completions
+        .iter()
+        .map(|c| completion_texts(&editor, c))
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            ("[ ]".to_owned(), vec!["@sched(2026-12-20)".to_owned()]),
+            ("[ ]".to_owned(), vec!["@sched(2026-12-14)".to_owned()]),
+            ("[ ]".to_owned(), vec!["@due(2026-12-27)".to_owned()]),
+        ]
+    );
+    let lines: Vec<usize> = result
+        .repeat_completions
+        .iter()
+        .map(|c| editor.text()[..c.checkbox.start].matches('\n').count())
+        .collect();
+    assert_eq!(lines, [0, 2, 3]);
+    assert_eq!(editor.status_message(), "Done · 3 tasks advanced");
+
+    assert!(editor.undo());
+    assert_eq!(editor.text(), text);
+    assert!(!editor.can_undo());
+}
+
+#[test]
+fn repeat_completion_toast_names_the_next_date_for_one_task_and_a_count_for_many() {
+    let one = RepeatCompletion {
+        checkbox: 2..5,
+        advanced: std::iter::once(10..28).collect(),
+        next: "2026-12-20".to_owned(),
+    };
+    assert_eq!(repeat_completion_toast(&[]), None);
+    assert_eq!(
+        repeat_completion_toast(std::slice::from_ref(&one)).as_deref(),
+        Some("Done · next 2026-12-20")
+    );
+    assert_eq!(
+        repeat_completion_toast(&[one.clone(), one]).as_deref(),
+        Some("Done · 2 tasks advanced")
+    );
+}
+
+#[test]
+fn completion_feedback_holds_done_and_flash_for_600_ms_and_ends_on_any_later_edit() {
+    let registry = task_registry();
+    let text = "- [ ] Water @every(1w) @sched(2026-12-13)\n- [ ] other\n";
+    let mut editor = EditorState::from_text(text);
+    editor.set_caret(text.len());
+    let result = registry.execute_task_at(TaskCommand::Toggle, 0, &mut editor);
+    let completion = result.repeat_completions[0].clone();
+    let other_checkbox = text.rfind("[ ]").expect("other");
+    let t0 = Instant::now();
+    let ms = Duration::from_millis;
+
+    assert!(CompletionFeedback::start(Vec::new(), editor.edit_stamp(), t0).is_none());
+    let feedback = CompletionFeedback::start(result.repeat_completions, editor.edit_stamp(), t0)
+        .expect("feedback");
+    let stamp = editor.edit_stamp();
+    for at in [0, 300, 599] {
+        assert!(feedback.shows_done(&completion.checkbox, stamp, t0 + ms(at)));
+        assert!(feedback.flashes(&completion.advanced[0], stamp, t0 + ms(at)));
+    }
+    assert!(!feedback.shows_done(&(other_checkbox..other_checkbox + 3), stamp, t0));
+    assert!(!feedback.flashes(&(0..3), stamp, t0));
+    assert!(!feedback.shows_done(&completion.checkbox, stamp, t0 + ms(600)));
+    assert!(!feedback.flashes(&completion.advanced[0], stamp, t0 + ms(600)));
+    assert_eq!(feedback.deadline(), t0 + ms(600));
+
+    editor.set_caret(3);
+    assert_eq!(editor.edit_stamp(), stamp);
+    assert!(feedback.shows_done(&completion.checkbox, editor.edit_stamp(), t0 + ms(100)));
+    editor.set_caret(editor.text().len());
+    assert!(editor.insert_text("x"));
+    assert!(!editor.text().contains("[x]"));
+    assert!(!feedback.is_live(editor.edit_stamp(), t0 + ms(100)));
+}
+
+#[test]
+fn edit_stamp_differs_between_buffers_with_equal_revisions() {
+    let a = EditorState::from_text("same");
+    let b = EditorState::from_text("same");
+    assert_ne!(a.edit_stamp(), b.edit_stamp());
+    assert_eq!(a.edit_stamp(), a.edit_stamp());
+}
+
+#[test]
+fn toast_restores_the_previous_status_only_after_it_expires_and_only_if_still_shown() {
+    let t0 = Instant::now();
+    let toast = Toast::show(
+        "Done · next 2026-12-20".to_owned(),
+        "Scratch buffer".to_owned(),
+        t0,
+    );
+    assert!(!toast.is_expired(t0 + Duration::from_millis(2499)));
+    assert!(toast.is_expired(t0 + Duration::from_millis(2500)));
+    assert_eq!(
+        toast.restore_message("Done · next 2026-12-20"),
+        Some("Scratch buffer")
+    );
+    assert_eq!(toast.restore_message("Saved"), None);
 }

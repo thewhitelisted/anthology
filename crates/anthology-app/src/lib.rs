@@ -1,14 +1,20 @@
+pub mod caret_blink;
 pub mod command_registry;
 pub mod editor_state;
 pub mod editor_view;
 pub mod layout_adapter;
 pub mod shaper;
+pub mod task_feedback;
 pub mod theme;
 pub mod vim_host;
 
-pub use command_registry::{CommandAction, CommandRegistry, CommandResult, TaskCommand};
+pub use caret_blink::CaretBlink;
+pub use command_registry::{
+    CommandAction, CommandRegistry, CommandResult, RepeatCompletion, TaskCommand,
+    repeat_completion_toast,
+};
 pub use editor_state::{
-    BufferState, DocumentSource, EditorSaveError, EditorState, MOUSE_DRAG_THRESHOLD_PX,
+    BufferState, DocumentSource, EditStamp, EditorSaveError, EditorState, MOUSE_DRAG_THRESHOLD_PX,
     MouseDragTracker,
 };
 pub use editor_view::{
@@ -17,5 +23,6 @@ pub use editor_view::{
 };
 pub use layout_adapter::VimLayoutAdapter;
 pub use shaper::GpuiTextShaper;
+pub use task_feedback::{CompletionFeedback, Toast};
 pub use theme::EditorTheme;
 pub use vim_host::{VimHost, VimStepReport};

@@ -1,6 +1,7 @@
 use std::fmt;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anthology_layout::{
     BoxKind, CaretShape, CursorState, Layout, LayoutConfig, RunKind, TextShaper,
@@ -94,8 +95,17 @@ impl fmt::Display for EditorSaveError {
 
 impl std::error::Error for EditorSaveError {}
 
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EditStamp {
+    generation: u64,
+    revision: u64,
+}
+
 #[derive(Debug)]
 pub struct EditorState {
+    generation: u64,
     buffer: BufferState,
     document: Document,
     cursor: CursorState,
@@ -135,6 +145,7 @@ impl EditorState {
                     DocumentSource::File { path, .. } => format!("Opened {}", path.display()),
                 };
                 Self {
+                    generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
                     buffer: BufferState::Editable(buffer),
                     document,
                     cursor: CursorState::bar(initial_caret),
@@ -149,6 +160,7 @@ impl EditorState {
             Loaded::ReadOnly(read_only) => {
                 let offset = read_only.error().file_offset;
                 Self {
+                    generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
                     buffer: BufferState::ReadOnly(read_only),
                     document: parse(""),
                     cursor: CursorState::bar(0),
@@ -194,6 +206,13 @@ impl EditorState {
             BufferState::Editable(buf) => Some(buf),
             BufferState::ReadOnly(_) => None,
         }
+    }
+
+    pub fn edit_stamp(&self) -> Option<EditStamp> {
+        self.buffer().map(|buffer| EditStamp {
+            generation: self.generation,
+            revision: buffer.revision(),
+        })
     }
 
     pub fn document(&self) -> &Document {
