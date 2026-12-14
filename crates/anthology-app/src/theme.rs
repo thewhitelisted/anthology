@@ -24,8 +24,10 @@ pub struct EditorTheme {
     pub pill_border: Hsla,
     pub body_font_family: &'static str,
     pub mono_font_family: &'static str,
+    pub ui_font_family: &'static str,
     pub body_font_size: f32,
     pub body_line_height: f32,
+    pub max_measure: f32,
 }
 
 impl Default for EditorTheme {
@@ -50,10 +52,12 @@ impl Default for EditorTheme {
             danger: rgb(0xB3322A).into(),
             danger_soft: rgb(0xFBEAE7).into(),
             pill_border: rgb(0xDBD8D2).into(),
-            body_font_family: ".SystemUIFont",
+            body_font_family: "Iowan Old Style",
             mono_font_family: "Menlo",
-            body_font_size: 16.0,
-            body_line_height: 26.0,
+            ui_font_family: ".SystemUIFont",
+            body_font_size: 17.0,
+            body_line_height: 28.0,
+            max_measure: 680.0,
         }
     }
 }
@@ -61,10 +65,6 @@ impl Default for EditorTheme {
 impl EditorTheme {
     pub fn font_for_style(&self, style: RunStyle) -> Font {
         match style {
-            RunStyle::Heading(1 | 2) => Font {
-                weight: FontWeight::BOLD,
-                ..font(self.body_font_family)
-            },
             RunStyle::Heading(_) => Font {
                 weight: FontWeight::SEMIBOLD,
                 ..font(self.body_font_family)
@@ -79,23 +79,20 @@ impl EditorTheme {
             }
             RunStyle::CollapsedSummary => Font {
                 weight: FontWeight::MEDIUM,
-                ..font(self.body_font_family)
+                ..font(self.ui_font_family)
             },
         }
     }
 
     pub fn font_size_for_style(&self, style: RunStyle) -> Pixels {
         let size = match style {
-            RunStyle::Heading(1) => self.body_font_size * 1.65,
-            RunStyle::Heading(2) => self.body_font_size * 1.38,
-            RunStyle::Heading(3) => self.body_font_size * 1.18,
-            RunStyle::Heading(_) => self.body_font_size * 1.05,
-            RunStyle::Code | RunStyle::MathSource | RunStyle::Frontmatter => {
-                self.body_font_size * 0.88
-            }
-            RunStyle::SyntaxRevealed | RunStyle::ListMarker | RunStyle::CollapsedSummary => {
-                self.body_font_size * 0.9
-            }
+            RunStyle::Heading(1) => 31.0,
+            RunStyle::Heading(2) => 22.0,
+            RunStyle::Heading(3) => 18.5,
+            RunStyle::Heading(_) => 17.0,
+            RunStyle::Code => self.body_font_size * 0.84,
+            RunStyle::SyntaxRevealed | RunStyle::ListMarker => self.body_font_size * 0.82,
+            RunStyle::MathSource | RunStyle::Frontmatter | RunStyle::CollapsedSummary => 13.0,
             RunStyle::Body | RunStyle::LinkLabel | RunStyle::BlockQuote => self.body_font_size,
         };
         px(size)
@@ -103,9 +100,11 @@ impl EditorTheme {
 
     pub fn line_height_for_style(&self, style: RunStyle) -> f32 {
         match style {
-            RunStyle::Heading(1) => self.body_line_height * 1.6,
-            RunStyle::Heading(2) => self.body_line_height * 1.35,
-            RunStyle::Heading(3) => self.body_line_height * 1.15,
+            RunStyle::Heading(1) => 39.0,
+            RunStyle::Heading(2) => 29.0,
+            RunStyle::Heading(3) => 25.0,
+            RunStyle::Heading(_) => 26.0,
+            RunStyle::Code | RunStyle::MathSource | RunStyle::Frontmatter => 21.5,
             _ => self.body_line_height,
         }
     }

@@ -1115,6 +1115,7 @@ impl Render for EditorView {
                     .bg(self.theme.danger_soft)
                     .border_b_1()
                     .border_color(self.theme.danger)
+                    .font_family(self.theme.ui_font_family)
                     .text_color(self.theme.danger)
                     .text_size(px(13.0))
                     .child(banner),
@@ -1127,6 +1128,8 @@ impl Render for EditorView {
                     .flex_1()
                     .w_full()
                     .overflow_hidden()
+                    .flex()
+                    .justify_center()
                     .px(px(64.0))
                     .py(px(28.0))
                     .cursor(CursorStyle::IBeam)
@@ -1135,9 +1138,15 @@ impl Render for EditorView {
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
                     .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
-                    .child(EditorCanvasElement {
-                        editor: cx.entity(),
-                    }),
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(self.theme.max_measure))
+                            .h_full()
+                            .child(EditorCanvasElement {
+                                editor: cx.entity(),
+                            }),
+                    ),
             )
             .child(
                 div()
@@ -1147,6 +1156,7 @@ impl Render for EditorView {
                     .bg(self.theme.chrome)
                     .border_t_1()
                     .border_color(self.theme.border)
+                    .font_family(self.theme.ui_font_family)
                     .text_color(self.theme.text_muted)
                     .text_size(px(12.0))
                     .child(self.status_summary()),
