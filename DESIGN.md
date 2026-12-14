@@ -29,6 +29,7 @@ Never show a half-built list that looks complete.
 - Revealed syntax: `type.syntax_revealed` (mono, in `syntax`). Content keeps its styling (bold stays bold, link label stays `link`-coloured).
 - **Revealing inline math reflows the line.** Raw TeX has a different width from the rendered box; do not try to hide this.
 - Cursor line gets a `cursor-line` background tint.
+- **Multi-click:** double-click selects a word (a run of letters, digits and `_`, or a run of punctuation, whitespace or emoji) and triple-click the whole logical line; dragging or Shift-clicking after either extends by that unit, double-clicking a pill reveals it and selects its raw token, and checkboxes stay toggles.
 
 ### Elements
 | Element | Caret elsewhere | Caret inside |

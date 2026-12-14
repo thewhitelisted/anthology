@@ -11,4 +11,4 @@ pub use error::{
     InvalidUtf8, PositionError, RangeError, ReplaceRangesError, SessionError, TransactionError,
 };
 pub use grapheme::UNICODE_VERSION;
-pub use selection::{Selection, SelectionKind, VisualKind};
+pub use selection::{SelectUnit, Selection, SelectionKind, VisualKind};
