@@ -17,7 +17,7 @@ use gpui::{
 use jiff::civil::Date;
 
 use crate::caret_blink::CaretBlink;
-use crate::clock::{local_now, until_next_local_midnight};
+use crate::clock::{local_now, until_next_date_check};
 use crate::command_registry::{CommandAction, RepeatCompletion, TaskCommand};
 use crate::editor_state::{EditStamp, EditorState, MouseDragTracker};
 use crate::pill::{IconShape, PILL_ICON_GAP, PILL_ICON_SIZE, PillIcon};
@@ -153,6 +153,7 @@ pub struct EditorView {
     toast: Option<Toast>,
     frame_task: Option<Task<()>>,
     subscriptions: Vec<Subscription>,
+    date_watch: Option<Task<()>>,
     today: Date,
 }
 
@@ -169,7 +170,9 @@ type InputKey = (Option<EditStamp>, CursorState, Option<Range<usize>>);
 
 impl EditorView {
     pub fn new(mut state: EditorState, cx: &mut Context<Self>) -> Self {
-        let vim = VimHost::load_default_config();
+        let today = local_now().date();
+        let mut vim = VimHost::load_default_config();
+        vim.registry_mut().set_today(today);
         if vim.is_enabled() {
             state.set_caret_shape(VimHost::caret_shape_for_mode(vim.mode()));
         }
@@ -192,8 +195,17 @@ impl EditorView {
             toast: None,
             frame_task: None,
             subscriptions: Vec::new(),
-            today: local_now().date(),
+            date_watch: None,
+            today,
         }
+    }
+
+    fn refresh_today(&mut self) -> bool {
+        let today = local_now().date();
+        self.vim.registry_mut().set_today(today);
+        let changed = today != self.today;
+        self.today = today;
+        changed
     }
 
     fn start_completion_feedback(
@@ -216,7 +228,10 @@ impl EditorView {
         if self.subscriptions.is_empty() {
             let focus_handle = self.focus_handle.clone();
             self.subscriptions
-                .push(cx.observe_window_activation(window, |_, _, cx| cx.notify()));
+                .push(cx.observe_window_activation(window, |view, _, cx| {
+                    view.refresh_today();
+                    cx.notify();
+                }));
             self.subscriptions
                 .push(cx.on_focus_in(&focus_handle, window, |_, _, cx| cx.notify()));
             self.subscriptions
@@ -242,12 +257,26 @@ impl EditorView {
         let stamp = self.state.edit_stamp();
         self.feedback
             .take_if(|feedback| !feedback.is_live(stamp, now));
-        let local = local_now();
-        self.today = local.date();
+        self.refresh_today();
+        if self.date_watch.is_none() {
+            self.date_watch = Some(cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    let wait = until_next_date_check(&local_now());
+                    cx.background_executor().timer(wait).await;
+                    let watched = this.update(cx, |view, cx| {
+                        if view.refresh_today() {
+                            cx.notify();
+                        }
+                    });
+                    if watched.is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
 
         let next = [
             self.blink.next_change(now).map(|delay| now + delay),
-            until_next_local_midnight(&local).map(|delay| now + delay),
             self.feedback.as_ref().map(CompletionFeedback::deadline),
             self.toast.as_ref().map(Toast::deadline),
         ]
@@ -474,6 +503,7 @@ impl EditorView {
         self.marked_range = None;
         if let Ok(name) = CommandName::new(name) {
             let invocation = Invocation { name, count: None };
+            self.refresh_today();
             let previous_status = self.state.status_message().to_owned();
             let result = self.vim.registry().execute(&invocation, &mut self.state);
             self.vim.notify_edited(&result.applied);
@@ -483,6 +513,7 @@ impl EditorView {
     }
 
     fn run_task_command_at(&mut self, command: TaskCommand, offset: usize, cx: &mut Context<Self>) {
+        self.refresh_today();
         let previous_status = self.state.status_message().to_owned();
         let result = self
             .vim
@@ -511,6 +542,7 @@ impl EditorView {
         let Some(key) = VimHost::translate_keystroke(&event.keystroke) else {
             return;
         };
+        self.refresh_today();
         let Some(layout) = self.last_layout.as_mut() else {
             return;
         };

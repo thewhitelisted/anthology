@@ -16,6 +16,12 @@ pub fn until_next_local_midnight(now: &ZonedDateTime) -> Option<Duration> {
     Duration::try_from(wait).ok()
 }
 
+pub const DATE_RECHECK: Duration = Duration::from_secs(60);
+
+pub fn until_next_date_check(now: &ZonedDateTime) -> Duration {
+    until_next_local_midnight(now).map_or(DATE_RECHECK, |wait| wait.min(DATE_RECHECK))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -76,6 +82,26 @@ mod tests {
             until_next_local_midnight(&now),
             Some(Duration::from_secs(1))
         );
+    }
+
+    #[test]
+    fn the_date_is_rechecked_at_midnight_or_within_a_minute_whichever_comes_first() {
+        let tz = TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").expect("posix zone");
+        let cases = [
+            ((2026, 12, 13, 12, 0, 0), DATE_RECHECK),
+            ((2026, 12, 13, 23, 58, 59), DATE_RECHECK),
+            ((2026, 12, 13, 23, 59, 0), DATE_RECHECK),
+            ((2026, 12, 13, 23, 59, 1), Duration::from_secs(59)),
+            ((2026, 12, 13, 23, 59, 59), Duration::from_secs(1)),
+            ((2026, 3, 7, 23, 59, 30), Duration::from_secs(30)),
+        ];
+        for ((y, mo, d, h, mi, s), expected) in cases {
+            let now = at(&tz, y, mo, d, h, mi, s);
+            assert_eq!(until_next_date_check(&now), expected, "{now}");
+        }
+        let far_east = TimeZone::posix("<+14>-14").expect("posix zone");
+        let last = at(&far_east, 9999, 12, 31, 11, 0, 0);
+        assert_eq!(until_next_date_check(&last), DATE_RECHECK);
     }
 
     #[test]
