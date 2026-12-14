@@ -582,3 +582,71 @@ fn an_email_autolink_lays_out_like_a_uri_autolink() {
     assert!(inactive.contains(&(RunKind::Text(RunStyle::LinkLabel), 5..11)));
     assert!(inactive.contains(&(RunKind::Hidden, 4..5)));
 }
+
+#[test]
+fn emphasis_delimiters_reveal_only_for_the_span_holding_the_caret() {
+    let text = "a **bold** and _it_ ***x*** z";
+    let shaper = MonospaceShaper::default();
+    let kinds = |cursor: CursorState| {
+        let layout = Layout::build(
+            &buffer(text),
+            &parse(text),
+            cursor,
+            &shaper,
+            LayoutConfig::default(),
+        );
+        let mut kinds = vec![None; text.len()];
+        for run in &layout.lines()[0].runs {
+            for byte in run.range.clone() {
+                kinds[byte] = Some(run.kind.clone());
+            }
+        }
+        let kinds: Vec<RunKind> = kinds
+            .into_iter()
+            .map(|kind| kind.expect("every byte lies in a run"))
+            .collect();
+        (kinds, layout.revealed())
+    };
+    let strong = 2..10;
+    let emphasis = 15..19;
+    let nested = 20..27;
+    let delimiters = [
+        (strong.clone(), vec![2, 3, 8, 9]),
+        (emphasis.clone(), vec![15, 18]),
+        (nested.clone(), vec![20, 21, 22, 24, 25, 26]),
+    ];
+    let body = RunKind::Text(RunStyle::Body);
+    let shown = RunKind::Text(RunStyle::SyntaxRevealed);
+    for cursor in [CursorState::bar(0), CursorState::bar(text.len())] {
+        let (kinds, revealed) = kinds(cursor);
+        assert!(revealed.is_empty(), "{cursor:?}: {revealed:?}");
+        for (_, bytes) in &delimiters {
+            for &byte in bytes {
+                assert_eq!(kinds[byte], RunKind::Hidden, "{cursor:?} byte {byte}");
+            }
+        }
+        for byte in [4, 5, 6, 7, 16, 17, 23] {
+            assert_eq!(kinds[byte], body, "{cursor:?} byte {byte}");
+        }
+    }
+    for (inside, span) in [(5, &strong), (17, &emphasis), (23, &nested)] {
+        let (kinds, revealed) = kinds(CursorState::bar(inside));
+        assert!(
+            revealed
+                .iter()
+                .all(|range| span.start <= range.start && range.end <= span.end),
+            "caret {inside}: {revealed:?}"
+        );
+        assert!(revealed.contains(span), "caret {inside}: {revealed:?}");
+        for (other, bytes) in &delimiters {
+            let want = if other == span {
+                &shown
+            } else {
+                &RunKind::Hidden
+            };
+            for &byte in bytes {
+                assert_eq!(&kinds[byte], want, "caret {inside} byte {byte}");
+            }
+        }
+    }
+}
