@@ -490,7 +490,7 @@ fn a_file_is_read_only_when_its_stat_is_the_one_the_table_has() {
     let dir = tempfile::tempdir().expect("temp dir");
     let root = fs::canonicalize(dir.path()).expect("root");
     write(&root, "a.md", "one");
-    let files = Files::new(&root);
+    let files = Files::new(&root).expect("files");
     let m = lstat(&root.join("a.md"));
     assert_eq!(files.read(&p("a.md"), &m).as_deref(), Some(&b"one"[..]));
     let older = Meta {
@@ -519,7 +519,7 @@ fn a_symlink_or_a_path_through_a_symlinked_folder_is_never_read() {
     write(&root, "sub/a.md", "one");
     std::os::unix::fs::symlink("sub/a.md", root.join("link.md")).expect("symlink");
     std::os::unix::fs::symlink("sub", root.join("linked")).expect("symlink");
-    let files = Files::new(&root);
+    let files = Files::new(&root).expect("files");
     let real = lstat(&root.join("sub").join("a.md"));
     assert!(files.read(&p("sub/a.md"), &real).is_some());
     assert_eq!(files.read(&p("linked/a.md"), &real), None);
@@ -529,6 +529,23 @@ fn a_symlink_or_a_path_through_a_symlinked_folder_is_never_read() {
         ..lstat(&root.join("link.md"))
     };
     assert_eq!(files.read(&p("link.md"), &link), None);
+}
+
+#[test]
+fn a_vault_root_given_through_a_symlink_is_read_and_symlinks_inside_it_are_not() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = fs::canonicalize(dir.path()).expect("root");
+    write(&root, "vault/sub/a.md", "one");
+    std::os::unix::fs::symlink("sub", root.join("vault/linked")).expect("symlink");
+    std::os::unix::fs::symlink("vault", root.join("alias")).expect("symlink");
+    let real = lstat(&root.join("vault/sub/a.md"));
+    let files = Files::new(root.join("alias")).expect("files");
+    assert_eq!(
+        files.read(&p("sub/a.md"), &real).as_deref(),
+        Some(&b"one"[..])
+    );
+    assert_eq!(files.read(&p("linked/a.md"), &real), None);
+    assert!(Files::new(root.join("missing")).is_err());
 }
 
 struct Asked<'a> {
@@ -563,7 +580,7 @@ fn cold(root: &FsPath) -> (Index, Vec<Path>, Vec<Path>) {
     let (shadow, batch) = scanned(root);
     let mut feed = Feed::new(CASELESS, 1);
     let msg = feed.startup(&shadow, &batch.unreadable);
-    let files = Files::new(root);
+    let files = Files::new(root).expect("files");
     let asked = Asked {
         files: &files,
         asked: RefCell::new(Vec::new()),
@@ -678,7 +695,12 @@ fn a_note_larger_than_one_stored_part_round_trips_through_the_store() {
     let msg = Feed::new(CASELESS, 1).startup(&shadow, &batch.unreadable);
     let (mut db, _) = VaultDb::open(root.join("index.sqlite")).expect("open");
     let mut index = Index::new();
-    let out = index.step(&CASELESS, &Files::new(&root), &msg, i128::MAX);
+    let out = index.step(
+        &CASELESS,
+        &Files::new(&root).expect("files"),
+        &msg,
+        i128::MAX,
+    );
     assert_eq!(out.reads, vec![p("big.md")]);
     assert_eq!(
         out.agenda
@@ -1100,13 +1122,7 @@ fn a_stopped_write_whose_base_is_still_on_disk_reports_every_path_with_the_base_
     watcher
         .own_writes()
         .expect("own writes")
-        .announce_stopped(
-            FsPath::new("A.md"),
-            7,
-            Content::from(&b"one"[..]),
-            base,
-            31,
-        )
+        .announce_stopped(FsPath::new("A.md"), 7, Content::from(&b"one"[..]), base, 31)
         .expect("announced");
     let own = loop {
         if let WatchMessage::Own(own) = wait_for(&rx, "own write") {
@@ -1326,7 +1342,7 @@ impl Run {
         )
         .expect("opened");
         let mut feed = Feed::new(CASELESS, 1);
-        let files = Files::new(root);
+        let files = Files::new(root).expect("files");
         let mut index = Index::new();
         let startup = feed.startup(&shadow, &[]);
         index.step(&CASELESS, &files, &startup, i128::MAX);
@@ -1549,7 +1565,12 @@ fn a_cold_index_of_10k_notes_on_disk_takes_under_10_s() {
     let (mut db, _) = VaultDb::open(db_dir.path().join("index.sqlite")).expect("open");
     let mut index = Index::new();
     let step = Instant::now();
-    let out = index.step(&CASELESS, &Files::new(&root), &msg, i128::MAX);
+    let out = index.step(
+        &CASELESS,
+        &Files::new(&root).expect("files"),
+        &msg,
+        i128::MAX,
+    );
     let stepped = step.elapsed();
     let save = Instant::now();
     store::save(&mut db, &mut index, &out.writes).expect("save");

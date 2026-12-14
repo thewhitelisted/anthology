@@ -1,6 +1,6 @@
 use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
-use std::io::Read;
+use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
@@ -18,8 +18,10 @@ pub struct Files {
 }
 
 impl Files {
-    pub fn new(root: impl Into<PathBuf>) -> Files {
-        Files { root: root.into() }
+    pub fn new(root: impl AsRef<std::path::Path>) -> io::Result<Files> {
+        Ok(Files {
+            root: std::fs::canonicalize(root)?,
+        })
     }
 
     pub fn absolute(&self, p: &Path) -> PathBuf {
