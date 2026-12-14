@@ -160,9 +160,20 @@ def ContinueQuoteExit (p : Policy) : Prop :=
       { lines := [l.text.take l.quoteOuterLen], caretLine := 0
         caretCol := (l.text.take l.quoteOuterLen).length }
 
+def ContinueQuoteText (p : Policy) : Prop :=
+  ∀ l c, l.block = .prose → 0 < l.quoteLen → (classify l.content).kind? = none →
+    (classify l.content).isBlank = false → l.quoteLen ≤ c →
+    continueWith p l c =
+      { lines := [l.text.take c, l.quote ++ (l.text.drop c).dropWhile isWs], caretLine := 1
+        caretCol := l.quote.length }
+
+def ContinueQuoteBeforeText (p : Policy) : Prop :=
+  ∀ l c, l.block = .prose → (classify l.content).kind? = none →
+    (classify l.content).isBlank = false → c < l.quoteLen →
+    continueWith p l c = { lines := [l.quote, l.text], caretLine := 1, caretCol := c }
+
 def ContinuePlainElsewhere (p : Policy) : Prop :=
-  ∀ l c, (l.block ≠ .prose ∨
-      ((classify l.content).kind? = none ∧ (l.quoteLen = 0 ∨ (classify l.content).isBlank = false))) →
+  ∀ l c, (l.block ≠ .prose ∨ ((classify l.content).kind? = none ∧ l.quoteLen = 0)) →
     continueWith p l c = { lines := [l.text.take c, l.text.drop c], caretLine := 1, caretCol := 0 }
 
 def ContinueUtf8 (p : Policy) : Prop :=
@@ -187,6 +198,14 @@ def ContinueExamples (p : Policy) : Prop :=
     { lines := [bytes "> "], caretLine := 0, caretCol := 2 } ∧
   continueWith p (quotedIn "> " "> " "- ") 6 =
     { lines := [bytes "> > "], caretLine := 0, caretCol := 4 } ∧
+  continueWith p (quoted "> " "some text") 11 =
+    { lines := [bytes "> some text", bytes "> "], caretLine := 1, caretCol := 2 } ∧
+  continueWith p (quoted "> " "some text") 6 =
+    { lines := [bytes "> some", bytes "> text"], caretLine := 1, caretCol := 2 } ∧
+  continueWith p (quoted "> " "some text") 1 =
+    { lines := [bytes "> ", bytes "> some text"], caretLine := 1, caretCol := 1 } ∧
+  continueWith p (quotedIn "> " "> " "text") 8 =
+    { lines := [bytes "> > text", bytes "> > "], caretLine := 1, caretCol := 4 } ∧
   continueWith p (prose (bytes "\t+ foo")) 4 =
     { lines := [bytes "\t+ f", bytes "\t+ oo"], caretLine := 1, caretCol := 3 } ∧
   continueWith p (prose (bytes "- [ ] foo")) 0 =

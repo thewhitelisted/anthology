@@ -152,6 +152,8 @@ structure Policy where
   splitAtCaret : Bool := true
   exitQuoteLine : Bool := true
   quoteOneLevel : Bool := true
+  continueQuote : Bool := true
+  quoteKeepsNested : Bool := true
   deriving Repr, DecidableEq
 
 def Policy.correct : Policy := {}
@@ -290,7 +292,13 @@ def continueWith (p : Policy) (l : Line) (caret : Nat) : ReturnResult :=
     | s@(.task i m _ box _ _) =>
       listLine s i (ind i ++ [m, space] ++ (if p.continueOpenBox then openBox else box) ++ [space])
     | s@(.bullet i m _ _) => listLine s i (ind i ++ [m, space])
-    | _ => plainSplit
+    | s =>
+      if p.continueQuote && 0 < l.quoteLen && !s.isBlank then
+        if caret < l.quoteLen then { lines := [l.quote, l.text], caretLine := 1, caretCol := caret }
+        else
+          let q := if p.quoteKeepsNested then l.quote else l.text.take l.quoteOuterLen
+          { lines := [before, q ++ moved], caretLine := 1, caretCol := q.length }
+      else plainSplit
 
 def continueLine (l : Line) (caret : Nat) : ReturnResult :=
   continueWith .correct l caret

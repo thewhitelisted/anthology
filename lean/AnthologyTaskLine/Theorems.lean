@@ -73,12 +73,23 @@ theorem continue_quote_exit : ContinueQuoteExit .correct := by
   intro l c hb hq hs
   simp [continueWith, Policy.correct, hb, hq, hs]
 
+theorem continue_quote_text : ContinueQuoteText .correct := by
+  intro l c hb hq hk hs hc
+  simp only [continueWith, Policy.correct, hb]
+  cases h : classify l.content <;> simp_all [Shape.kind?, Shape.isBlank, Nat.not_lt.2 hc]
+
+theorem continue_quote_before_text : ContinueQuoteBeforeText .correct := by
+  intro l c hb hk hs hc
+  have hq : 0 < l.quoteLen := by omega
+  simp only [continueWith, Policy.correct, hb]
+  cases h : classify l.content <;> simp_all [Shape.kind?, Shape.isBlank]
+
 theorem continue_plain_elsewhere : ContinuePlainElsewhere .correct := by
   intro l c h
   simp only [continueWith, Policy.correct]
   rcases h with hb | ⟨hk, hq⟩
   · simp [hb]
-  · rcases hq with hq | hq <;> cases hs : classify l.content <;> simp_all [Shape.kind?, Shape.isBlank]
+  · cases hs : classify l.content <;> simp_all [Shape.kind?, Shape.isBlank]
 
 theorem quote_prefix_kept : QuotePrefixKept .correct := by
   intro k l he

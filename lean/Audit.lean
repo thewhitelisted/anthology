@@ -2363,6 +2363,7 @@ import SharedDefinitions
 #print axioms AnthologyTaskLine.Examples.sat_continue_outdent
 #print axioms AnthologyTaskLine.Examples.sat_continue_plain_elsewhere
 #print axioms AnthologyTaskLine.Examples.sat_continue_quote_exit
+#print axioms AnthologyTaskLine.Examples.sat_continue_quote_text
 #print axioms AnthologyTaskLine.Examples.sat_continue_split
 #print axioms AnthologyTaskLine.Examples.sat_continue_utf8
 #print axioms AnthologyTaskLine.Examples.sat_ineligible_untouched
@@ -2386,6 +2387,7 @@ import SharedDefinitions
 #print axioms AnthologyTaskLine.Examples.wrong_dash_marker_breaks_set_kind_shape
 #print axioms AnthologyTaskLine.Examples.wrong_drop_indent_breaks_documented_examples
 #print axioms AnthologyTaskLine.Examples.wrong_drop_indent_breaks_set_kind_shape
+#print axioms AnthologyTaskLine.Examples.wrong_drops_nested_level_breaks_continue_quote_text
 #print axioms AnthologyTaskLine.Examples.wrong_extra_separator_kept_breaks_documented_examples
 #print axioms AnthologyTaskLine.Examples.wrong_extra_separator_kept_breaks_set_kind_shape
 #print axioms AnthologyTaskLine.Examples.wrong_fixed_width_outdent_breaks_continue_outdent
@@ -2396,6 +2398,8 @@ import SharedDefinitions
 #print axioms AnthologyTaskLine.Examples.wrong_numbered_convert_breaks_ineligible_untouched
 #print axioms AnthologyTaskLine.Examples.wrong_per_line_toggle_breaks_second_press_strips
 #print axioms AnthologyTaskLine.Examples.wrong_per_line_toggle_breaks_selection_alignment
+#print axioms AnthologyTaskLine.Examples.wrong_plain_after_quoted_line_breaks_continue_quote_before_text
+#print axioms AnthologyTaskLine.Examples.wrong_plain_after_quoted_line_breaks_continue_quote_text
 #print axioms AnthologyTaskLine.Examples.wrong_quote_line_stays_breaks_continue_examples
 #print axioms AnthologyTaskLine.Examples.wrong_quote_line_stays_breaks_continue_quote_exit
 #print axioms AnthologyTaskLine.Examples.wrong_quote_prefix_lost_breaks_quote_prefix_kept
@@ -2412,7 +2416,9 @@ import SharedDefinitions
 #print axioms AnthologyTaskLine.continue_exit
 #print axioms AnthologyTaskLine.continue_outdent
 #print axioms AnthologyTaskLine.continue_plain_elsewhere
+#print axioms AnthologyTaskLine.continue_quote_before_text
 #print axioms AnthologyTaskLine.continue_quote_exit
+#print axioms AnthologyTaskLine.continue_quote_text
 #print axioms AnthologyTaskLine.continue_split
 #print axioms AnthologyTaskLine.documented_examples
 #print axioms AnthologyTaskLine.effectiveShape_of_ineligible

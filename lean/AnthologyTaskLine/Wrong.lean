@@ -226,6 +226,30 @@ theorem wrong_quote_line_stays_breaks_continue_examples :
   unfold ContinueExamples
   decide +kernel
 
+theorem wrong_plain_after_quoted_line_breaks_continue_quote_text :
+    ¬ ContinueQuoteText { continueQuote := false } := by
+  intro h
+  have := h (quoted "> " "some text") 11 rfl (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_plain_after_quoted_line_breaks_continue_quote_before_text :
+    ¬ ContinueQuoteBeforeText { continueQuote := false } := by
+  intro h
+  have := h (quoted "> " "some text") 1 rfl (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_drops_nested_level_breaks_continue_quote_text :
+    ¬ ContinueQuoteText { quoteKeepsNested := false } := by
+  intro h
+  have := h (quotedIn "> " "> " "text") 8 rfl (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
 theorem wrong_continue_in_code_breaks_continue_plain_elsewhere :
     ¬ ContinuePlainElsewhere { continueRespectsBlock := false } := by
   intro h

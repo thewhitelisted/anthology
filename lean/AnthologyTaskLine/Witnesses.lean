@@ -123,8 +123,17 @@ theorem sat_continue_quote_exit :
     (classify (quotedIn "> " "> " " ").content).isBlank = true := by
   decide +kernel
 
+theorem sat_continue_quote_text :
+    (classify (quoted "> " "some text").content).kind? = none ∧
+    (classify (quoted "> " "some text").content).isBlank = false ∧
+    (quoted "> " "some text").quoteLen = 2 ∧
+    (classify (quotedIn "> " "> " "text").content).kind? = none ∧
+    (quotedIn "> " "> " "text").quoteLen = 4 := by
+  decide +kernel
+
 theorem sat_continue_plain_elsewhere :
     (code (bytes "- [ ] foo")).block ≠ .prose ∧ (classify (bytes "1. foo")).kind? = none ∧
+    (prose (bytes "1. foo")).quoteLen = 0 ∧
     (classify (bytes "foo")).kind? = none := by
   decide +kernel
 
