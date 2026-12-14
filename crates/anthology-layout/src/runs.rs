@@ -211,6 +211,19 @@ impl DocumentDecorations {
             }
         }
 
+        for (line, marks) in &mut line_emphasis {
+            let depth = line_block_styles
+                .get(line)
+                .map_or(0, |style| style.blockquote_depth);
+            let Some(start) = line_text_start(text, *line, depth) else {
+                continue;
+            };
+            marks.retain_mut(|(range, _)| {
+                range.start = range.start.max(start);
+                range.start < range.end
+            });
+        }
+
         Self {
             collapsed,
             line_styles,
@@ -846,6 +859,27 @@ fn collect_inline_decorations(
             push_pill_slot(text, first_line, last_line, span, revealed, out);
         }
     }
+}
+
+fn line_text_start(text: &Content, line: usize, blockquote_depth: u8) -> Option<usize> {
+    let range = text.line_content_range(line).ok()?;
+    let slice = text.slice(range.clone()).ok()?;
+    let bytes = slice.as_bytes();
+    let blank = |at: &mut usize| {
+        while matches!(bytes.get(*at), Some(b' ' | b'\t')) {
+            *at += 1;
+        }
+    };
+    let mut at = 0;
+    blank(&mut at);
+    for _ in 0..blockquote_depth {
+        if bytes.get(at) != Some(&b'>') {
+            break;
+        }
+        at += 1;
+        blank(&mut at);
+    }
+    Some(range.start + at)
 }
 
 fn push_pill_slot(

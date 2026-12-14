@@ -290,6 +290,75 @@ fn emphasis_spanning_soft_breaks_styles_every_line_including_marker_free_ones() 
     );
 }
 
+fn quote(emphasis: Emphasis) -> RunKind {
+    RunKind::Text(RunStyle::BlockQuote(emphasis))
+}
+
+type Continuation = (
+    &'static str,
+    &'static str,
+    &'static str,
+    fn(Emphasis) -> RunKind,
+);
+
+const CONTINUATIONS: [Continuation; 7] = [
+    ("- *a\n  b*\n", "- a\n  b\n", "  ", body),
+    ("> - *a\n>   b*\n", "> - a\n>   b\n", "  ", quote),
+    ("- *a\nb*\n", "- a\nb\n", "", body),
+    ("- *a\n b*\n", "- a\n b\n", " ", body),
+    ("> *a\n  b*\n", "> a\n  b\n", "  ", quote),
+    ("- *a\n\tb*\n", "- a\n\tb\n", "\t", body),
+    ("> - **a\n> \t b**\n", "> - a\n> \t b\n", "\t ", quote),
+];
+
+#[test]
+fn continuation_line_indent_and_quote_prefix_never_take_the_emphasis() {
+    let mut wrong = Vec::new();
+    for (text, _, indent, style) in CONTINUATIONS {
+        let layout = layout_at(text, text.len());
+        let second = find(text, "\n") + 1;
+        let b = find(text, "b");
+        let emphasis = if text.contains("**") { BOLD } else { ITALIC };
+        let kinds = byte_kinds(&layout, text.len());
+        let want = (second..b - indent.len())
+            .map(|_| RunKind::Hidden)
+            .chain((b - indent.len()..b).map(|_| style(NONE)))
+            .chain([style(emphasis)]);
+        let got: Vec<Option<RunKind>> = kinds[second..=b].to_vec();
+        let want: Vec<Option<RunKind>> = want.map(Some).collect();
+        if got != want {
+            wrong.push((text, got));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[test]
+fn continuation_text_starts_at_the_same_x_as_an_unstyled_continuation() {
+    let mut wrong = Vec::new();
+    for (text, plain, _, _) in CONTINUATIONS {
+        let styled = layout_at(text, text.len()).x_of(find(text, "b"));
+        let unstyled = layout_at(plain, plain.len()).x_of(find(plain, "b"));
+        if styled != unstyled {
+            wrong.push((text, styled, unstyled));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[test]
+fn a_quote_mark_that_is_continuation_text_keeps_the_emphasis() {
+    let text = "- *a\n      > b*\n";
+    let layout = layout_at(text, text.len());
+    expect_bytes_from(
+        text,
+        &layout,
+        find(text, "\n") + 1,
+        &[("      ", body(NONE)), ("> b", body(ITALIC))],
+        text,
+    );
+}
+
 #[test]
 fn emphasis_inside_a_link_label_applies_to_the_label_only() {
     let text = "see [plain *it* **b**](notes/a.md) and **[whole](b.md)** end\n";
