@@ -51,7 +51,6 @@ actions!(
         Cut,
         Paste,
         ToggleCaretShape,
-        ToggleVim,
         ToggleTask,
         CancelTask,
         Quit,
@@ -95,7 +94,11 @@ pub fn resolve_ime_selection(
 }
 
 pub fn bind_editor_keys(cx: &mut App) {
-    cx.bind_keys([
+    cx.bind_keys(editor_key_bindings());
+}
+
+pub fn editor_key_bindings() -> Vec<KeyBinding> {
+    vec![
         KeyBinding::new("backspace", Backspace, None),
         KeyBinding::new("delete", Delete, None),
         KeyBinding::new("enter", Enter, None),
@@ -125,11 +128,10 @@ pub fn bind_editor_keys(cx: &mut App) {
         KeyBinding::new("cmd-x", Cut, None),
         KeyBinding::new("cmd-v", Paste, None),
         KeyBinding::new("cmd-shift-b", ToggleCaretShape, None),
-        KeyBinding::new("cmd-shift-v", ToggleVim, None),
         KeyBinding::new("cmd-enter", ToggleTask, None),
         KeyBinding::new("cmd-alt-enter", CancelTask, None),
         KeyBinding::new("cmd-q", Quit, None),
-    ]);
+    ]
 }
 
 pub struct EditorView {
@@ -448,12 +450,6 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         self.state.toggle_caret_shape();
-        cx.notify();
-    }
-
-    fn on_toggle_vim(&mut self, _: &ToggleVim, _: &mut Window, cx: &mut Context<Self>) {
-        self.marked_range = None;
-        self.vim.toggle_enabled(&mut self.state);
         cx.notify();
     }
 
@@ -1472,7 +1468,6 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::on_cut))
             .on_action(cx.listener(Self::on_paste))
             .on_action(cx.listener(Self::on_toggle_caret_shape))
-            .on_action(cx.listener(Self::on_toggle_vim))
             .on_action(cx.listener(Self::on_toggle_task))
             .on_action(cx.listener(Self::on_cancel_task))
             .on_key_down(cx.listener(Self::on_key_down));

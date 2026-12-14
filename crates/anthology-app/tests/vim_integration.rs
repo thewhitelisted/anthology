@@ -2,6 +2,7 @@ use std::fs;
 
 use anthology_app::{
     CommandAction, CommandRegistry, EditorState, TaskCommand, VimHost, VimLayoutAdapter,
+    editor_key_bindings,
 };
 use anthology_layout::{CaretShape, LayoutConfig, MonospaceShaper};
 use anthology_text::{SelectionKind, VisualKind};
@@ -810,4 +811,28 @@ fn a_cached_layout_follows_scroll_so_h_m_l_use_the_viewport_on_screen() {
         &[],
     );
     assert_eq!(h.state.selection().head, line_start(5));
+}
+
+#[test]
+fn vim_has_no_chord_and_is_toggled_through_the_command() {
+    let banned = Keystroke::parse("cmd-shift-v").expect("keystroke");
+    for binding in editor_key_bindings() {
+        assert!(
+            binding.keystrokes().iter().all(|k| k.inner() != &banned),
+            "cmd-shift-v is bound to {}",
+            binding.action().name()
+        );
+        assert!(!binding.action().name().contains("ToggleVim"));
+    }
+
+    let registry = CommandRegistry::new();
+    let mut state = EditorState::from_text("hello\n");
+    let result = registry.execute(
+        &Invocation {
+            name: CommandName::new("view.toggle_vim").expect("name"),
+            count: None,
+        },
+        &mut state,
+    );
+    assert_eq!(result.action, Some(CommandAction::ToggleVim));
 }

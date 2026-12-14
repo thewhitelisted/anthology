@@ -18,8 +18,8 @@ pub use editor_state::{
     MouseDragTracker,
 };
 pub use editor_view::{
-    CancelTask, EditorView, Quit, ToggleTask, ToggleVim, bind_editor_keys, heading_hang_offset,
-    resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
+    CancelTask, EditorView, Quit, ToggleTask, bind_editor_keys, editor_key_bindings,
+    heading_hang_offset, resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
 };
 pub use layout_adapter::VimLayoutAdapter;
 pub use shaper::GpuiTextShaper;
