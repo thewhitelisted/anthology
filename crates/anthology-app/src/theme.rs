@@ -104,7 +104,11 @@ impl EditorTheme {
             RunStyle::Heading(2) => 29.0,
             RunStyle::Heading(3) => 25.0,
             RunStyle::Heading(_) => 26.0,
-            RunStyle::Code | RunStyle::MathSource | RunStyle::Frontmatter => 21.5,
+            RunStyle::Code
+            | RunStyle::SyntaxRevealed
+            | RunStyle::ListMarker
+            | RunStyle::MathSource
+            | RunStyle::Frontmatter => 21.5,
             _ => self.body_line_height,
         }
     }

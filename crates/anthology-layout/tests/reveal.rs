@@ -853,3 +853,92 @@ fn click_inside_task_pill_maps_proportionally_into_token_and_reveals_only_that_p
         2
     );
 }
+
+#[test]
+fn task_pill_width_never_exceeds_raw_revealed_width() {
+    let text = "- [ ] Ship @due(2026-12-05) !high #m3\nAfter";
+    let buf = buffer(text);
+    let doc = parse(text);
+    let shaper = MonospaceShaper::new(10.0, 20.0);
+    let after = text.find("After").expect("after");
+
+    let inactive = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(after),
+        &shaper,
+        LayoutConfig::default(),
+    );
+
+    for token in ["@due(2026-12-05)", "!high", "#m3"] {
+        let start = text.find(token).expect("token");
+        let pill_run = inactive.lines()[0]
+            .runs
+            .iter()
+            .find(|r| r.range.start == start)
+            .expect("pill run");
+        let active = Layout::build(
+            &buf,
+            &doc,
+            CursorState::bar(start + 1),
+            &shaper,
+            LayoutConfig::default(),
+        );
+        let raw_run = active.lines()[0]
+            .runs
+            .iter()
+            .find(|r| r.range.start == start)
+            .expect("raw run");
+        assert!(
+            pill_run.width <= raw_run.width,
+            "pill {token} width {} must not exceed raw width {}",
+            pill_run.width,
+            raw_run.width
+        );
+    }
+}
+
+#[test]
+fn setext_underline_and_standalone_thematic_break_expose_distinct_styles() {
+    let text = "Setext Heading 2\n----------------\n\n----------------\nAfter";
+    let buf = buffer(text);
+    let doc = parse(text);
+    let shaper = MonospaceShaper::default();
+    let after = text.find("After").expect("after");
+
+    let inactive = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(after),
+        &shaper,
+        LayoutConfig::default(),
+    );
+    let setext_under_off = text.find("----------------").expect("setext underline");
+    let hr_off = text.rfind("----------------").expect("standalone hr");
+
+    let setext_line = inactive.visual_line_layout_at(setext_under_off);
+    assert!(setext_line.block_style.is_heading);
+    assert!(setext_line.block_style.is_setext_underline);
+    assert!(!setext_line.block_style.is_thematic_break);
+    assert!(setext_line.runs.iter().all(|r| r.kind == RunKind::Hidden));
+
+    let hr_line = inactive.visual_line_layout_at(hr_off);
+    assert!(hr_line.block_style.is_thematic_break);
+    assert!(!hr_line.block_style.is_setext_underline);
+    assert!(hr_line.runs.iter().all(|r| r.kind == RunKind::Hidden));
+
+    let active_setext = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(setext_under_off + 2),
+        &shaper,
+        LayoutConfig::default(),
+    );
+    assert!(
+        active_setext
+            .visual_line_layout_at(setext_under_off)
+            .runs
+            .iter()
+            .any(|r| r.kind == RunKind::Text(RunStyle::SyntaxRevealed))
+    );
+}

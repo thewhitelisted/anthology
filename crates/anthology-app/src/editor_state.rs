@@ -341,6 +341,21 @@ impl EditorState {
         true
     }
 
+    pub fn toggle_checkbox_cancelled_at_range(&mut self, checkbox_range: Range<usize>) -> bool {
+        let Some(replacement) = find_task_checkbox_cancel_toggle(&self.document, &checkbox_range)
+        else {
+            return false;
+        };
+        let BufferState::Editable(buf) = &mut self.buffer else {
+            return false;
+        };
+        let Ok(applied) = buf.replace_ranges(&[Edit::new(checkbox_range, replacement)]) else {
+            return false;
+        };
+        self.after_edit_preserving_selection(&applied);
+        true
+    }
+
     pub fn toggle_tasks_in_selection(&mut self) -> bool {
         let Some(content) = self.content() else {
             return false;
@@ -861,6 +876,13 @@ fn toggled_checkbox_str(state: TaskState) -> &'static str {
     }
 }
 
+fn toggled_cancelled_checkbox_str(state: TaskState) -> &'static str {
+    match state {
+        TaskState::Open | TaskState::Done => "[-]",
+        TaskState::Cancelled => "[ ]",
+    }
+}
+
 fn find_task_checkbox_toggle(
     document: &Document,
     checkbox_range: &Range<usize>,
@@ -873,6 +895,24 @@ fn find_task_checkbox_toggle(
                 && task.checkbox.end == checkbox_range.end
             {
                 return Some(toggled_checkbox_str(task.state));
+            }
+        }
+    }
+    None
+}
+
+fn find_task_checkbox_cancel_toggle(
+    document: &Document,
+    checkbox_range: &Range<usize>,
+) -> Option<&'static str> {
+    for block in document.blocks() {
+        for node in block.nodes() {
+            if let BlockKind::ListItem(item) = &node.kind
+                && let Some(task) = item.task
+                && task.checkbox.start == checkbox_range.start
+                && task.checkbox.end == checkbox_range.end
+            {
+                return Some(toggled_cancelled_checkbox_str(task.state));
             }
         }
     }

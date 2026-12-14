@@ -2,7 +2,10 @@ use std::sync::Arc;
 
 use anthology_layout::{BoxKind, BoxSize, InlineBoxKind, LineMetrics, RunStyle, TextShaper};
 use anthology_parse::TaskState;
-use gpui::{Pixels, ShapedLine, SharedString, TextRun, UnderlineStyle, WindowTextSystem, px};
+use gpui::{
+    Pixels, ShapedLine, SharedString, StrikethroughStyle, TextRun, UnderlineStyle,
+    WindowTextSystem, px,
+};
 
 use crate::theme::EditorTheme;
 
@@ -24,14 +27,31 @@ impl GpuiTextShaper {
     }
 
     pub fn shape_styled_text(&self, text: &str, style: RunStyle) -> ShapedLine {
+        self.shape_styled_text_with_strike(text, style, false)
+    }
+
+    pub fn shape_styled_text_with_strike(
+        &self,
+        text: &str,
+        style: RunStyle,
+        strikethrough: bool,
+    ) -> ShapedLine {
         let safe_text = sanitize_single_line(text);
         let font_size = self.theme.font_size_for_style(style);
-        let color = self.theme.color_for_style(style);
+        let color = if strikethrough {
+            self.theme.text_muted
+        } else {
+            self.theme.color_for_style(style)
+        };
         let background_color = matches!(style, RunStyle::Code).then_some(self.theme.code_bg);
         let underline = matches!(style, RunStyle::LinkLabel).then_some(UnderlineStyle {
             color: Some(color),
             thickness: px(1.0),
             wavy: false,
+        });
+        let strike = strikethrough.then_some(StrikethroughStyle {
+            thickness: px(1.0),
+            color: Some(self.theme.text_muted),
         });
         let run = TextRun {
             len: safe_text.len(),
@@ -39,7 +59,7 @@ impl GpuiTextShaper {
             color,
             background_color,
             underline,
-            strikethrough: None,
+            strikethrough: strike,
         };
         let runs = if safe_text.is_empty() {
             Vec::new()
@@ -98,8 +118,10 @@ impl TextShaper for GpuiTextShaper {
                 let marker_w = self.measure_single_line("- [ ]", RunStyle::SyntaxRevealed);
                 BoxSize::new(marker_w.max(24.0), base_h)
             }
-            InlineBoxKind::TaskPill { .. } => {
-                BoxSize::new((text_w + BOX_PADDING_X).max(28.0), base_h)
+            InlineBoxKind::TaskPill { text } => {
+                let raw_w = self.measure_single_line(text, RunStyle::SyntaxRevealed);
+                let pill_w = (text_w + 8.0).min(raw_w);
+                BoxSize::new(pill_w.max(1.0), base_h)
             }
         }
     }

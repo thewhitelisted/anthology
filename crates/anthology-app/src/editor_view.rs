@@ -370,7 +370,12 @@ impl EditorView {
             && let Some(cb_range) = self.state.checkbox_range_at_point(layout, local_x, local_y)
         {
             self.drag_tracker.end();
-            if self.state.toggle_checkbox_at_range(cb_range) {
+            let toggled = if event.modifiers.alt {
+                self.state.toggle_checkbox_cancelled_at_range(cb_range)
+            } else {
+                self.state.toggle_checkbox_at_range(cb_range)
+            };
+            if toggled {
                 cx.notify();
             }
             return;
@@ -574,9 +579,10 @@ impl EntityInputHandler for EditorView {
         let layout = self.last_layout.as_ref()?;
         let range = self.range_from_utf16(&range_utf16);
         let line = layout.visual_line_layout_at(range.start);
+        let hang = heading_hang_offset(line);
         let scroll_y = self.state.scroll_y();
-        let x0 = layout.x_of(range.start);
-        let x1 = layout.x_of(range.end).max(x0 + 2.0);
+        let x0 = layout.x_of(range.start) - hang;
+        let x1 = (layout.x_of(range.end) - hang).max(x0 + 2.0);
         let top = line.y - scroll_y;
         Some(Bounds::from_corners(
             point(bounds.left() + px(x0), bounds.top() + px(top)),
@@ -625,15 +631,17 @@ struct EditorPrepaintState {
     caret_quad: Option<PaintQuad>,
 }
 
-fn heading_hang_offset(line: &VisualLineLayout) -> f32 {
-    if !line.block_style.is_heading || line.block_style.blockquote_depth > 0 {
+pub fn heading_hang_offset(line: &VisualLineLayout) -> f32 {
+    if !line.block_style.is_heading
+        || line.block_style.blockquote_depth > 0
+        || line.block_style.is_setext_underline
+    {
         return 0.0;
     }
-    if let (Some(first), Some(second)) = (line.runs.first(), line.runs.get(1))
+    if let Some(first) = line.runs.first()
         && first.kind == RunKind::Text(RunStyle::SyntaxRevealed)
-        && matches!(second.kind, RunKind::Text(RunStyle::Heading(_)))
     {
-        return first.width.min(56.0);
+        return first.width.min(72.0);
     }
     0.0
 }
@@ -804,6 +812,19 @@ impl Element for EditorCanvasElement {
                 block_decorations.push(fill(
                     Bounds::new(
                         point(bounds.left(), bounds.top() + px(rule_y)),
+                        size(bounds.size.width, px(1.5)),
+                    ),
+                    theme.text_muted.alpha(0.45),
+                ));
+            }
+
+            if line.block_style.is_setext_underline
+                && !line.runs.is_empty()
+                && line.runs.iter().all(|r| r.kind == RunKind::Hidden)
+            {
+                block_decorations.push(fill(
+                    Bounds::new(
+                        point(bounds.left(), bounds.top() + px(line_top + 4.0)),
                         size(bounds.size.width, px(1.0)),
                     ),
                     theme.border_strong,
@@ -840,7 +861,10 @@ impl Element for EditorCanvasElement {
                         if let Ok(slice) = content.slice(run.range.clone())
                             && !slice.is_empty()
                         {
-                            let shaped = shaper.shape_styled_text(&slice, *style);
+                            let strike = line.block_style.is_cancelled_task
+                                && *style != RunStyle::SyntaxRevealed;
+                            let shaped =
+                                shaper.shape_styled_text_with_strike(&slice, *style, strike);
                             text_runs.push(PaintedTextRun {
                                 origin: point(
                                     bounds.left() + px(run_x),
@@ -1130,7 +1154,7 @@ impl Render for EditorView {
                     .overflow_hidden()
                     .flex()
                     .justify_center()
-                    .px(px(64.0))
+                    .px(px(76.0))
                     .py(px(28.0))
                     .cursor(CursorStyle::IBeam)
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))

@@ -67,6 +67,8 @@ pub struct LineBlockStyle {
     pub in_fenced_code: bool,
     pub is_thematic_break: bool,
     pub is_heading: bool,
+    pub is_setext_underline: bool,
+    pub is_cancelled_task: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,7 +107,13 @@ impl DocumentDecorations {
                     continue;
                 };
 
-                record_line_block_style(&node.kind, first_line, last_line, &mut line_block_styles);
+                record_line_block_style(
+                    text,
+                    &node.kind,
+                    first_line,
+                    last_line,
+                    &mut line_block_styles,
+                );
 
                 match &node.kind {
                     BlockKind::Frontmatter(fm) if !reveal.is_block_revealed(node.span) => {
@@ -318,6 +326,7 @@ fn coalesce_runs(segments: Vec<LogicalRun>) -> Vec<LogicalRun> {
 }
 
 fn record_line_block_style(
+    text: &Content,
     kind: &BlockKind,
     first_line: usize,
     last_line: usize,
@@ -340,9 +349,27 @@ fn record_line_block_style(
                 out.entry(line).or_default().is_thematic_break = true;
             }
         }
-        BlockKind::Heading { .. } => {
+        BlockKind::Heading { content, .. } => {
             for line in first_line..=last_line {
-                out.entry(line).or_default().is_heading = true;
+                let entry = out.entry(line).or_default();
+                entry.is_heading = true;
+                if let Ok(lc) = text.line_content_range(line)
+                    && lc.start < lc.end
+                    && !content
+                        .lines
+                        .iter()
+                        .any(|l| l.start >= lc.start && l.end <= lc.end)
+                {
+                    entry.is_setext_underline = true;
+                }
+            }
+        }
+        BlockKind::ListItem(item) => {
+            if let Some(task) = item.task
+                && task.state == TaskState::Cancelled
+                && let Some(line) = line_of_offset(text, item.marker.start)
+            {
+                out.entry(line).or_default().is_cancelled_task = true;
             }
         }
         _ => {}

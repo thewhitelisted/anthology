@@ -138,7 +138,7 @@ impl TextShaper for MonospaceShaper {
             }
             InlineBoxKind::Checkbox { .. } => BoxSize::new(self.char_width * 5.0, self.line_height),
             InlineBoxKind::TaskPill { text } => {
-                let cols = (text.chars().count().max(1) + 2) as f32;
+                let cols = text.chars().count().max(1) as f32;
                 BoxSize::new(cols * self.char_width, self.line_height)
             }
         }

@@ -1,8 +1,9 @@
 use std::fs;
 
 use anthology_app::{
-    DocumentSource, EditorSaveError, EditorState, MOUSE_DRAG_THRESHOLD_PX, MouseDragTracker,
-    VimLayoutAdapter, resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
+    DocumentSource, EditorSaveError, EditorState, EditorTheme, MOUSE_DRAG_THRESHOLD_PX,
+    MouseDragTracker, VimLayoutAdapter, heading_hang_offset, resolve_ime_selection,
+    utf8_offset_to_utf16, utf16_offset_to_utf8,
 };
 use anthology_layout::{BoxKind, CaretShape, LayoutConfig, MonospaceShaper, RunKind, RunStyle};
 use anthology_vim::check_layout;
@@ -572,4 +573,115 @@ fn clicking_task_pill_lands_inside_token_and_keeps_checkbox_and_other_pills_rend
             .count(),
         2
     );
+}
+
+#[test]
+fn headers_h1_through_h6_and_code_heading_have_zero_displacement_when_clicked() {
+    let theme = EditorTheme::default();
+    let syntax_lh = theme.line_height_for_style(RunStyle::SyntaxRevealed);
+    for level in 1..=6 {
+        assert!(
+            syntax_lh <= theme.line_height_for_style(RunStyle::Heading(level)),
+            "revealed syntax height must never exceed H{level} line height"
+        );
+    }
+
+    let text = "\
+# H1 title
+## H2 title
+### H3 title
+#### H4 title
+##### H5 title
+###### H6 title
+# `code` heading
+Body
+";
+    let mut editor = EditorState::from_text(text);
+    let shaper = MonospaceShaper::new(8.0, 20.0);
+    let body_off = text.find("Body").expect("body");
+    editor.set_caret(body_off);
+    let inactive = editor
+        .build_layout(&shaper, LayoutConfig::default())
+        .expect("inactive layout");
+
+    for (line_idx, marker) in [
+        (0, "H1 title"),
+        (1, "H2 title"),
+        (2, "H3 title"),
+        (3, "H4 title"),
+        (4, "H5 title"),
+        (5, "H6 title"),
+        (6, "`code`"),
+    ] {
+        let content_off = text.find(marker).expect("heading content");
+        let inactive_line = &inactive.lines()[line_idx];
+        let inactive_x = inactive.x_of(content_off) - heading_hang_offset(inactive_line);
+
+        editor.set_caret(content_off);
+        let active = editor
+            .build_layout(&shaper, LayoutConfig::default())
+            .expect("active layout");
+        let active_line = &active.lines()[line_idx];
+        let active_x = active.x_of(content_off) - heading_hang_offset(active_line);
+
+        assert!(
+            (active_x - inactive_x).abs() < 1e-3,
+            "heading line {line_idx} shifted horizontally: inactive={inactive_x}, active={active_x}"
+        );
+        assert!(
+            (active_line.height - inactive_line.height).abs() < 1e-3,
+            "heading line {line_idx} shifted vertically: inactive={}, active={}",
+            inactive_line.height,
+            active_line.height
+        );
+    }
+}
+
+#[test]
+fn alt_clicking_checkbox_toggles_cancelled_state_and_marks_cancelled_line_style() {
+    let text = "Top\n- [ ] Open item\n- [x] Done item\n";
+    let mut editor = EditorState::from_text(text);
+    let shaper = MonospaceShaper::new(10.0, 20.0);
+    editor.set_caret(0);
+
+    let layout = editor
+        .build_layout(&shaper, LayoutConfig::default())
+        .expect("layout");
+    let open_line = &layout.lines()[1];
+    assert!(!open_line.block_style.is_cancelled_task);
+    let open_cb = open_line
+        .runs
+        .iter()
+        .find(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::Checkbox { .. })))
+        .expect("open checkbox");
+    let hit = editor
+        .checkbox_range_at_point(&layout, open_cb.x + open_cb.width * 0.5, open_line.y + 10.0)
+        .expect("hit open checkbox");
+
+    assert!(editor.toggle_checkbox_cancelled_at_range(hit.clone()));
+    assert!(editor.text().contains("- [-] Open item"));
+    assert_eq!(editor.selection().head, 0);
+
+    let layout = editor
+        .build_layout(&shaper, LayoutConfig::default())
+        .expect("layout");
+    assert!(layout.lines()[1].block_style.is_cancelled_task);
+
+    assert!(editor.toggle_checkbox_cancelled_at_range(hit));
+    assert!(editor.text().contains("- [ ] Open item"));
+
+    let done_line = &layout.lines()[2];
+    let done_cb = done_line
+        .runs
+        .iter()
+        .find(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::Checkbox { .. })))
+        .expect("done checkbox");
+    let hit_done = editor
+        .checkbox_range_at_point(&layout, done_cb.x + done_cb.width * 0.5, done_line.y + 10.0)
+        .expect("hit done checkbox");
+    assert!(editor.toggle_checkbox_cancelled_at_range(hit_done));
+    assert!(editor.text().contains("- [-] Done item"));
+
+    assert!(editor.undo());
+    assert!(editor.text().contains("- [x] Done item"));
 }
