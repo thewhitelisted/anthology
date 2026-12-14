@@ -433,6 +433,12 @@ pub enum Priority {
     Low,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EmphasisMarker {
+    Star,
+    Underscore,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Inline {
     Code {
@@ -473,6 +479,16 @@ pub enum Inline {
         span: Span,
         level: Priority,
     },
+    Emphasis {
+        span: Span,
+        content: Span,
+        marker: EmphasisMarker,
+    },
+    Strong {
+        span: Span,
+        content: Span,
+        marker: EmphasisMarker,
+    },
 }
 
 impl Inline {
@@ -485,7 +501,9 @@ impl Inline {
             | Self::Html { span }
             | Self::Tag { span, .. }
             | Self::TaskToken { span, .. }
-            | Self::Priority { span, .. } => *span,
+            | Self::Priority { span, .. }
+            | Self::Emphasis { span, .. }
+            | Self::Strong { span, .. } => *span,
         }
     }
 
@@ -522,6 +540,10 @@ impl Inline {
                 *span = span.shifted(delta);
                 *name = name.shifted(delta);
                 *arg = arg.shifted(delta);
+            }
+            Self::Emphasis { span, content, .. } | Self::Strong { span, content, .. } => {
+                *span = span.shifted(delta);
+                *content = content.shifted(delta);
             }
         }
     }

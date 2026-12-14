@@ -25,6 +25,12 @@ def exEmptyRun : List Char := ['*', '*']
 def exStrikethrough : List Char := ['~', '~', 'a', '~', '~']
 def exUnsortedInput : List Char := ['*', 'a', '*', ' ', '*', 'b', '*']
 def exTagWithUnderscore : List Char := ['#', 'f', 'o', 'o', '_', 'b', 'a', 'r', '_']
+def exEmphTag : List Char := ['*', '#', 't', 'a', 'g', '*']
+def exStrongTag : List Char := ['*', '*', '#', 'u', 'r', 'g', 'e', 'n', 't', '*', '*']
+def exUnderTag : List Char := ['_', '#', 'n', 'o', 't', 'e', '_']
+def exStrongPriority : List Char := ['*', '*', '!', 'h', 'i', 'g', 'h', '*', '*']
+def exMidwordStarHash : List Char := ['a', '*', '#', 'b', '*']
+def exMidwordHash : List Char := ['f', 'o', 'o', '#', 'b', 'a', 'r']
 
 def sampleOpener3 : DelimRun :=
   { ch := .star, start := 3, len := 3, origLen := 3, canOpen := true, canClose := true }
@@ -169,6 +175,23 @@ theorem sat_commonmark_smoke :
     scanInlines true exEmptyRun = [] ∧
     scanInlines true exTagWithUnderscore =
       [{ kind := .tag, span := ⟨0, 9⟩, content := ⟨1, 9⟩, marker := none }] := by
+  decide
+
+theorem sat_leading_emphasis_tag_priority :
+    scanInlines true exEmphTag =
+      [{ kind := .emphasis, span := ⟨0, 6⟩, content := ⟨1, 5⟩, marker := some .star },
+       { kind := .tag, span := ⟨1, 5⟩, content := ⟨2, 5⟩, marker := none }] ∧
+    scanInlines true exStrongTag =
+      [{ kind := .strong, span := ⟨0, 11⟩, content := ⟨2, 9⟩, marker := some .star },
+       { kind := .tag, span := ⟨2, 9⟩, content := ⟨3, 9⟩, marker := none }] ∧
+    scanInlines true exUnderTag =
+      [{ kind := .emphasis, span := ⟨0, 7⟩, content := ⟨1, 6⟩, marker := some .underscore },
+       { kind := .tag, span := ⟨1, 6⟩, content := ⟨2, 6⟩, marker := none }] ∧
+    scanInlines true exStrongPriority =
+      [{ kind := .strong, span := ⟨0, 9⟩, content := ⟨2, 7⟩, marker := some .star },
+       { kind := .priority, span := ⟨2, 7⟩, content := ⟨2, 7⟩, marker := none }] ∧
+    scanInlines true exMidwordStarHash = [] ∧
+    scanInlines true exMidwordHash = [] := by
   decide
 
 end AnthologyParse.Inline.Examples

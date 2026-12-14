@@ -586,6 +586,26 @@ private theorem wordEndFuel_bounds (chars : List Char) (fuel i : Nat) (hle : i �
       · have ⟨h1, h2⟩ := ih (i + 1) (by omega); exact ⟨by omega, h2⟩
       · exact ⟨Nat.le_refl _, hle⟩
 
+private theorem trimTrailingUnderscoresFuel_bounds (chars : List Char) (start fuel stop : Nat)
+    (hle : stop ≤ chars.length) :
+    trimTrailingUnderscoresFuel chars start fuel stop ≤ chars.length := by
+  induction fuel generalizing stop with
+  | zero => exact hle
+  | succ f ih =>
+    unfold trimTrailingUnderscoresFuel
+    split
+    · exact ih (stop - 1) (by omega)
+    · exact hle
+
+private theorem tagOrPrioEnd_le (chars : List Char) (delims : List DelimRun) (start : Nat)
+    (hle : start ≤ chars.length) :
+    tagOrPrioEnd chars delims start ≤ chars.length := by
+  unfold tagOrPrioEnd
+  have ⟨_, hw2⟩ := wordEndFuel_bounds chars (chars.length - start) start hle
+  split
+  · exact trimTrailingUnderscoresFuel_bounds chars start _ _ hw2
+  · exact hw2
+
 private theorem lowerEndFuel_bounds (chars : List Char) (fuel i : Nat) (hle : i ≤ chars.length) :
     i ≤ lowerEndFuel chars fuel i ∧ lowerEndFuel chars fuel i ≤ chars.length := by
   induction fuel generalizing i with
@@ -1578,8 +1598,7 @@ private theorem scanLoopFuel_inv (tokens : Bool) (chars : List Char)
   · next hsc _ => simp [EmphasisPolicy.correct] at hsc
   · next fuel i brackets delims out c hc _ _ _ _ _ _ _ _ stop hword item next ih =>
     have hlt : i < chars.length := (List.getElem?_eq_some_iff.mp hc).1
-    have hstopEq : stop = wordEndFuel chars (chars.length - (i + 1)) (i + 1) := rfl
-    have ⟨hw1, hw2⟩ := wordEndFuel_bounds chars (chars.length - (i + 1)) (i + 1) (by omega)
+    have hw2 : stop ≤ chars.length := tagOrPrioEnd_le chars delims (i + 1) (by omega)
     have hgt : i + 1 < stop := by
       simp only [Bool.or_eq_true] at hword
       rcases hword with (h | h) | h
@@ -1599,8 +1618,7 @@ private theorem scanLoopFuel_inv (tokens : Bool) (chars : List Char)
     exact ih (by omega) hst hd' ho' hpair hdisj hb' hmono
   · next fuel i brackets delims out c hc _ _ _ _ _ _ _ _ _ stop hlet item next ih =>
     have hlt : i < chars.length := (List.getElem?_eq_some_iff.mp hc).1
-    have hstopEq : stop = wordEndFuel chars (chars.length - (i + 1)) (i + 1) := rfl
-    have ⟨hw1, hw2⟩ := wordEndFuel_bounds chars (chars.length - (i + 1)) (i + 1) (by omega)
+    have hw2 : stop ≤ chars.length := tagOrPrioEnd_le chars delims (i + 1) (by omega)
     have hgt : i + 1 < stop := sliceHasLetter_gt chars (i + 1) stop hlet
     have hnextEq : next = stop := by simp [next, EmphasisPolicy.correct]
     have hitemValid : SpanValid chars.length item := by

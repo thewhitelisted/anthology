@@ -615,6 +615,29 @@ fn collect_inline_decorations(
                 );
             }
         }
+        Inline::Emphasis { content, .. } | Inline::Strong { content, .. } => {
+            let delim = if revealed {
+                RunKind::Text(RunStyle::SyntaxRevealed)
+            } else {
+                RunKind::Hidden
+            };
+            push_span_across_lines(
+                text,
+                first_line,
+                last_line,
+                span.start..content.start,
+                &delim,
+                out,
+            );
+            push_span_across_lines(
+                text,
+                first_line,
+                last_line,
+                content.end..span.end,
+                &delim,
+                out,
+            );
+        }
         Inline::TaskToken { .. } | Inline::Priority { .. } | Inline::Tag { .. } => {
             if !in_task_item {
                 return;

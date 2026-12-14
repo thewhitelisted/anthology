@@ -1549,6 +1549,7 @@ import SharedDefinitions
 #print axioms AnthologyParse.Inline.Examples.sat_escape_precedence
 #print axioms AnthologyParse.Inline.Examples.sat_in_bounds
 #print axioms AnthologyParse.Inline.Examples.sat_incremental_shift
+#print axioms AnthologyParse.Inline.Examples.sat_leading_emphasis_tag_priority
 #print axioms AnthologyParse.Inline.Examples.sat_link_label_scoping
 #print axioms AnthologyParse.Inline.Examples.sat_no_strikethrough
 #print axioms AnthologyParse.Inline.Examples.sat_rule_of_three

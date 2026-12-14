@@ -5,7 +5,11 @@ use std::process::{Command, Stdio};
 
 use crate::block::{Event, Leaf, State, describe, step};
 use crate::differential::FRAGMENTS;
-use crate::{Block, BlockKind, Edit, build, lines, parse, reparse, splice_parts};
+use crate::inline;
+use crate::{
+    Block, BlockKind, Edit, EmphasisMarker, Inline, Span, build, lines, parse, reparse,
+    splice_parts,
+};
 
 const BUILDS: usize = 20_000;
 const LINES: usize = 10_000;
@@ -579,6 +583,10 @@ fn lean_model_matches_rust() {
         cases.push(line_case(&mut rng));
         cases.push(edit_case(&mut rng));
     }
+    cases.extend(fixed_inline_cases());
+    for _ in 0..test_knobs::scaled(4000) {
+        cases.push(inline_case(&mut rng));
+    }
     let questions: Vec<String> = cases.iter().map(|c| c.question.clone()).collect();
     let answers = ask_model(&questions);
     assert_eq!(answers.len(), cases.len());
@@ -596,15 +604,170 @@ fn lean_model_matches_rust() {
     let builds = cases.iter().filter(|c| c.question.starts_with('B')).count();
     let splits = cases.iter().filter(|c| c.question.starts_with('N')).count();
     let edits = cases.iter().filter(|c| c.question.starts_with('G')).count();
+    let inlines = cases.iter().filter(|c| c.question.starts_with('I')).count();
     let stopped = cases
         .iter()
         .filter(|c| c.question.starts_with("S ") && c.question.split(' ').nth(4) == Some("1"))
         .count();
     println!(
-        "{} cases agree: {steps} step traces, {events} event traces, {builds} block trees, {splits} line splits, {edits} line edits, {splices} splices ({stopped} converged), {} documents",
+        "{} cases agree: {steps} step traces, {events} event traces, {builds} block trees, {splits} line splits, {edits} line edits, {splices} splices ({stopped} converged), {inlines} inline scans, {} documents",
         cases.len(),
-        cases.len() - steps - events - builds - splits - edits - splices
+        cases.len() - steps - events - builds - splits - edits - splices - inlines
     );
+}
+
+const INLINE_PARTS: &[&str] = &[
+    "*",
+    "**",
+    "***",
+    "_",
+    "__",
+    "___",
+    "a",
+    "b",
+    "1",
+    " ",
+    "(",
+    ")",
+    "[",
+    "]",
+    "![",
+    "](u)",
+    "\\*",
+    "\\_",
+    "`",
+    "``",
+    "$",
+    "$$",
+    "#tag",
+    "#a_b",
+    "!high",
+    "@due(x)",
+    "<a>",
+    "<https://x.io>",
+    "~~",
+    "—",
+    "é",
+];
+
+fn inline_case_for(text: &str, tokens: bool) -> Case {
+    let chars: Vec<char> = text.chars().collect();
+    let mut question = format!("I {} {}", usize::from(tokens), chars.len());
+    for ch in &chars {
+        write!(question, " {}", u32::from(*ch)).expect("writing to a String does not fail");
+    }
+    let found = inline::scan(text, &[Span::new(0, text.len())], tokens);
+    let mut expected = String::from("inlines");
+    let to_char = |byte: usize| text[..byte].chars().count();
+    for item in &found {
+        let (kind, span, content, marker) = match item {
+            Inline::Code { span, content } => ("code", *span, content.span, "-"),
+            Inline::Math { span, content, .. } => ("math", *span, content.span, "-"),
+            Inline::Link { span, label, .. } => ("link", *span, *label, "-"),
+            Inline::Autolink { span, target } => ("autolink", *span, *target, "-"),
+            Inline::Html { span } => ("html", *span, *span, "-"),
+            Inline::Tag { span, name, .. } => ("tag", *span, *name, "-"),
+            Inline::TaskToken { span, arg, .. } => ("token", *span, *arg, "-"),
+            Inline::Priority { span, .. } => ("prio", *span, *span, "-"),
+            Inline::Emphasis {
+                span,
+                content,
+                marker,
+            } => (
+                "em",
+                *span,
+                *content,
+                match marker {
+                    EmphasisMarker::Star => "*",
+                    EmphasisMarker::Underscore => "_",
+                },
+            ),
+            Inline::Strong {
+                span,
+                content,
+                marker,
+            } => (
+                "strong",
+                *span,
+                *content,
+                match marker {
+                    EmphasisMarker::Star => "*",
+                    EmphasisMarker::Underscore => "_",
+                },
+            ),
+        };
+        write!(
+            expected,
+            " {kind} {} {} {} {} {marker}",
+            to_char(span.start),
+            to_char(span.end),
+            to_char(content.start),
+            to_char(content.end),
+        )
+        .expect("writing to a String does not fail");
+    }
+    Case {
+        label: format!("inline tokens={tokens} text={text:?}"),
+        question,
+        expected,
+    }
+}
+
+fn fixed_inline_cases() -> Vec<Case> {
+    let inputs = [
+        "*a*",
+        "**a**",
+        "***a***",
+        "_a_",
+        "__a__",
+        "___a___",
+        "a*b*c",
+        "foo_bar_baz",
+        "* a *",
+        "foo***bar**baz",
+        "\\*a*",
+        "\\_a_",
+        "`*a*`",
+        "$a*b*c$",
+        "*`a`*",
+        "*$x$*",
+        "[*a*](b)",
+        "[*a](b) c*",
+        "*[a](b)*",
+        "*a _b* c_",
+        "**",
+        "~~a~~",
+        "#foo_bar_",
+        "*#tag*",
+        "**#urgent**",
+        "_#note_",
+        "__#note__",
+        "**!high**",
+        "_!high_",
+        "**@due(2026-01-01)**",
+        "a*#b*",
+        "foo#bar",
+        "**a**#tag",
+        "*a* *b*",
+        "(_a_)",
+        "—*a*—",
+    ];
+    let mut out = Vec::new();
+    for text in inputs {
+        out.push(inline_case_for(text, true));
+        out.push(inline_case_for(text, false));
+    }
+    out
+}
+
+fn inline_case(rng: &mut Rng) -> Case {
+    let len = rng.below(18);
+    let mut text = String::new();
+    for _ in 0..len {
+        text.push_str(INLINE_PARTS[rng.below(INLINE_PARTS.len())]);
+    }
+    let tokens = rng.below(2) == 1;
+    inline_case_for(&text, tokens)
 }
 
 fn run_checker(model: &std::path::Path, args: &[&str], input: &str) -> String {

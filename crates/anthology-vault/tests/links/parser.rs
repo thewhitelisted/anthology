@@ -243,6 +243,24 @@ impl Written {
             Inline::Priority { span, level } => {
                 format!("priority {:?} {level:?}", self.span(*span))
             }
+            Inline::Emphasis {
+                span,
+                content,
+                marker,
+            } => format!(
+                "em({marker:?}) {:?} {:?}",
+                self.span(*span),
+                self.span(*content)
+            ),
+            Inline::Strong {
+                span,
+                content,
+                marker,
+            } => format!(
+                "strong({marker:?}) {:?} {:?}",
+                self.span(*span),
+                self.span(*content)
+            ),
         }
     }
 

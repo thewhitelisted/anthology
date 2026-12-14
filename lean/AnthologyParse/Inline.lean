@@ -490,6 +490,22 @@ def wordEndFuel (chars : List Char) : Nat → Nat → Nat
 def wordEnd (chars : List Char) (i : Nat) : Nat :=
   wordEndFuel chars (chars.length - i) i
 
+def trimTrailingUnderscoresFuel (chars : List Char) (start : Nat) : Nat → Nat → Nat
+  | 0, stop => stop
+  | fuel + 1, stop =>
+    if stop > start && chars[stop - 1]? == some '_' then
+      trimTrailingUnderscoresFuel chars start fuel (stop - 1)
+    else stop
+
+def hasOpenUnderscore (delims : List DelimRun) : Bool :=
+  delims.any (fun d => d.ch == .underscore && d.canOpen)
+
+def tagOrPrioEnd (chars : List Char) (delims : List DelimRun) (start : Nat) : Nat :=
+  let rawStop := wordEnd chars start
+  if hasOpenUnderscore delims then
+    trimTrailingUnderscoresFuel chars start (rawStop - start) rawStop
+  else rawStop
+
 def lowerEndFuel (chars : List Char) : Nat → Nat → Nat
   | 0, i => i
   | fuel + 1, i =>
@@ -512,13 +528,19 @@ def findTokenCloseFuel (chars : List Char) : Nat → Nat → Option Nat
 def findTokenClose (chars : List Char) (i : Nat) : Option Nat :=
   findTokenCloseFuel chars (chars.length - i) i
 
-def boundaryBefore (chars : List Char) (i : Nat) : Bool :=
-  match i with
-  | 0 => true
-  | k + 1 =>
+def boundaryBeforeFuel (chars : List Char) : Nat → Nat → Bool
+  | _, 0 => true
+  | 0, _ => false
+  | fuel + 1, k + 1 =>
     match chars[k]? with
-    | some c => isInlineWhitespace c
     | none => true
+    | some c =>
+      if isInlineWhitespace c then true
+      else if c == '*' || c == '_' then boundaryBeforeFuel chars fuel k
+      else false
+
+def boundaryBefore (chars : List Char) (i : Nat) : Bool :=
+  boundaryBeforeFuel chars i i
 
 def sliceHasLetter (chars : List Char) (start stop : Nat) : Bool :=
   ((chars.drop start).take (stop - start)).any isLetter
@@ -668,7 +690,7 @@ def scanLoopFuel (p : EmphasisPolicy) (tokens : Bool) (chars : List Char) :
               else
                 scanLoopFuel p tokens chars fuel destEnd rest' delims (linkItem :: out)
       else if c == '!' && tokens && boundaryBefore chars i then
-        let stop := wordEnd chars (i + 1)
+        let stop := tagOrPrioEnd chars delims (i + 1)
         if sliceEqWord chars (i + 1) stop ['h', 'i', 'g', 'h'] ||
            sliceEqWord chars (i + 1) stop ['m', 'e', 'd'] ||
            sliceEqWord chars (i + 1) stop ['l', 'o', 'w'] then
@@ -679,7 +701,7 @@ def scanLoopFuel (p : EmphasisPolicy) (tokens : Bool) (chars : List Char) :
         else
           scanLoopFuel p tokens chars fuel (i + 1) brackets delims out
       else if c == '#' && boundaryBefore chars i then
-        let stop := wordEnd chars (i + 1)
+        let stop := tagOrPrioEnd chars delims (i + 1)
         if sliceHasLetter chars (i + 1) stop then
           let item : InlineSpan :=
             { kind := .tag, span := ⟨i, stop⟩, content := ⟨i + 1, stop⟩, marker := none }

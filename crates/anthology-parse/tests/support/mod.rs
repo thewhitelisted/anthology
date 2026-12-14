@@ -56,6 +56,12 @@ fn inline(text: &str, inline: &Inline) -> String {
             format!("token {} {}", s(text, *name), s(text, *arg))
         }
         Inline::Priority { level, .. } => format!("prio {level:?}"),
+        Inline::Emphasis {
+            content, marker, ..
+        } => format!("em({marker:?}) {}", s(text, *content)),
+        Inline::Strong {
+            content, marker, ..
+        } => format!("strong({marker:?}) {}", s(text, *content)),
     }
 }
 
@@ -150,6 +156,9 @@ pub fn inline_spans(inline: &Inline) -> Vec<Span> {
         Inline::Html { span } | Inline::Priority { span, .. } => vec![*span],
         Inline::Tag { span, name, .. } => vec![*span, *name],
         Inline::TaskToken { span, name, arg } => vec![*span, *name, *arg],
+        Inline::Emphasis { span, content, .. } | Inline::Strong { span, content, .. } => {
+            vec![*span, *content]
+        }
     }
 }
 
@@ -250,8 +259,11 @@ fn check_inlines(text: &str, block: &BlockNode) -> Result<(), String> {
         if let Some(top) = frames.last_mut() {
             top.1 = i.span().end;
         }
-        if let Inline::Link { label, .. } = i {
-            frames.push((*label, label.start));
+        if let Inline::Link { label: inner, .. }
+        | Inline::Emphasis { content: inner, .. }
+        | Inline::Strong { content: inner, .. } = i
+        {
+            frames.push((*inner, inner.start));
         }
     }
     Ok(())
