@@ -166,6 +166,7 @@ structure Policy where
   quoteKeepsNested : Bool := true
   quotedBlocksKeepQuote : Bool := true
   caretFollowsText : Bool := true
+  prefixCaretPlain : Bool := true
   deriving Repr, DecidableEq
 
 def Policy.correct : Policy := {}
@@ -308,7 +309,9 @@ def continueWith (p : Policy) (l : Line) (caret : Nat) : ReturnResult :=
     else
       let full := l.quote ++ pre
       { lines := [before, full ++ moved], caretLine := 1, caretCol := full.length }
-  if p.continueRespectsBlock && l.block != .prose then
+  if p.prefixCaretPlain && caret < l.quoteLen then
+    { lines := [[], l.text], caretLine := 1, caretCol := caret }
+  else if p.continueRespectsBlock && l.block != .prose then
     if p.quotedBlocksKeepQuote && 0 < l.quoteLen then
       if caret < l.quoteLen then { lines := [l.quote, l.text], caretLine := 1, caretCol := caret }
       else { lines := [before, l.quote ++ after], caretLine := 1, caretCol := l.quote.length }

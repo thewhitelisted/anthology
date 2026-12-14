@@ -61,7 +61,13 @@ def DocumentedExamples (p : Policy) : Prop :=
   pressLineWith p .task { text := bytes "title: x", block := .verbatim } = bytes "title: x" ∧
   pressLineWith p .bullet { text := bytes "title: x", block := .verbatim } = bytes "title: x" ∧
   pressLineWith p .task { text := bytes "<div>", block := .verbatim } = bytes "<div>" ∧
-  pressLineWith p .bullet { text := bytes "<div>", block := .verbatim } = bytes "<div>"
+  pressLineWith p .bullet { text := bytes "<div>", block := .verbatim } = bytes "<div>" ∧
+  pressLineWith p .task { text := bytes "$$", block := .verbatim } = bytes "$$" ∧
+  pressLineWith p .bullet { text := bytes "$$", block := .verbatim } = bytes "$$" ∧
+  pressLineWith p .task { text := bytes "x^2 + y^2", block := .verbatim } = bytes "x^2 + y^2" ∧
+  pressLineWith p .bullet { text := bytes "x^2 + y^2", block := .verbatim } = bytes "x^2 + y^2" ∧
+  pressLineWith p .task { text := bytes "[x]: url", block := .verbatim } = bytes "[x]: url" ∧
+  pressLineWith p .bullet { text := bytes "[x]: url", block := .verbatim } = bytes "[x]: url"
 
 def SetKindShape (p : Policy) : Prop :=
   ∀ k t, (classify t).isEligible = true → lacks k (classify t) = true → boxSafe k (classify t) →
@@ -127,7 +133,7 @@ def UndoSteps (p : Policy) : Prop :=
     r.undoSteps = if r.texts = lines.map Line.text then 0 else 1
 
 def ContinueSplit (p : Policy) : Prop :=
-  ∀ l c, l.block = .prose → c ≤ l.text.length →
+  ∀ l c, l.block = .prose → l.quoteLen ≤ c → c ≤ l.text.length →
     (∀ i m sep box gap body, classify l.content = .task i m sep box gap body → body ≠ [] →
       l.text.length - body.length ≤ c →
       continueWith p l c =
@@ -142,7 +148,7 @@ def ContinueSplit (p : Policy) : Prop :=
           caretCol := (l.quote ++ bulletPrefix i m).length })
 
 def ContinueBeforeText (p : Policy) : Prop :=
-  ∀ l c, l.block = .prose → (classify l.content).kind?.isSome = true →
+  ∀ l c, l.block = .prose → l.quoteLen ≤ c → (classify l.content).kind?.isSome = true →
     c < l.text.length - (classify l.content).body.length →
     continueWith p l c = { lines := [l.quote, l.text], caretLine := 1, caretCol := c }
 
@@ -159,20 +165,17 @@ def ContinueExit (p : Policy) : Prop :=
 
 def ContinueQuoteExit (p : Policy) : Prop :=
   ∀ l c, wellFormed l = true → l.block = .prose → 0 < l.quoteLen →
-    (classify l.content).isBlank = true →
+    (classify l.content).isBlank = true → l.quoteLen ≤ c →
     (l.text.take l.quoteOuterLen).length < l.quote.length ∧
     continueWith p l c =
       { lines := [l.text.take l.quoteOuterLen], caretLine := 0
         caretCol := (l.text.take l.quoteOuterLen).length }
 
 def ContinueQuotedBlock (p : Policy) : Prop :=
-  ∀ l c, l.block ≠ .prose → 0 < l.quoteLen →
-    (l.quoteLen ≤ c →
-      continueWith p l c =
-        { lines := [l.text.take c, l.quote ++ l.text.drop c], caretLine := 1
-          caretCol := l.quote.length }) ∧
-    (c < l.quoteLen →
-      continueWith p l c = { lines := [l.quote, l.text], caretLine := 1, caretCol := c })
+  ∀ l c, l.block ≠ .prose → 0 < l.quoteLen → l.quoteLen ≤ c →
+    continueWith p l c =
+      { lines := [l.text.take c, l.quote ++ l.text.drop c], caretLine := 1
+        caretCol := l.quote.length }
 
 def ContinueQuoteText (p : Policy) : Prop :=
   ∀ l c, l.block = .prose → 0 < l.quoteLen → (classify l.content).kind? = none →
@@ -182,9 +185,8 @@ def ContinueQuoteText (p : Policy) : Prop :=
         caretCol := l.quote.length }
 
 def ContinueQuoteBeforeText (p : Policy) : Prop :=
-  ∀ l c, l.block = .prose → (classify l.content).kind? = none →
-    (classify l.content).isBlank = false → c < l.quoteLen →
-    continueWith p l c = { lines := [l.quote, l.text], caretLine := 1, caretCol := c }
+  ∀ l c, c < l.quoteLen →
+    continueWith p l c = { lines := [[], l.text], caretLine := 1, caretCol := c }
 
 def ContinuePlainElsewhere (p : Policy) : Prop :=
   ∀ l c, l.quoteLen = 0 → (l.block ≠ .prose ∨ (classify l.content).kind? = none) →
@@ -217,7 +219,10 @@ def ContinueExamples (p : Policy) : Prop :=
   continueWith p (quoted "> " "some text") 6 =
     { lines := [bytes "> some", bytes "> text"], caretLine := 1, caretCol := 2 } ∧
   continueWith p (quoted "> " "some text") 1 =
-    { lines := [bytes "> ", bytes "> some text"], caretLine := 1, caretCol := 1 } ∧
+    { lines := [[], bytes "> some text"], caretLine := 1, caretCol := 1 } ∧
+  continueWith p (quoted "> " "") 0 = { lines := [[], bytes "> "], caretLine := 1, caretCol := 0 } ∧
+  continueWith p (quoted "> " "- [ ] foo") 2 =
+    { lines := [bytes "> ", bytes "> - [ ] foo"], caretLine := 1, caretCol := 2 } ∧
   continueWith p (quotedIn "> " "> " "text") 8 =
     { lines := [bytes "> > text", bytes "> > "], caretLine := 1, caretCol := 4 } ∧
   continueWith p (prose (bytes "\t+ foo")) 4 =
@@ -263,11 +268,17 @@ def ToggleCaret (p : Policy) : Prop :=
     let start := l.text.length - (classify l.content).body.length
     r.caret.1 = line ∧
     (t = l.text → r.caret.2 = col) ∧
-    (t ≠ l.text → start ≤ col → col ≤ l.text.length → t.drop r.caret.2 = l.text.drop col) ∧
+    (t ≠ l.text → start ≤ col → col ≤ l.text.length →
+      r.caret.2 + (l.text.length - col) = t.length ∧ t.drop r.caret.2 = l.text.drop col) ∧
     (t ≠ l.text → col < start → r.caret.2 = t.length - (classify l.content).body.length)
 
 def ToggleCaretExamples (p : Policy) : Prop :=
   (toggleWith p .task [prose (bytes "foo")] 0 0 (0, 1)).caret = (0, 7) ∧
+  (toggleWith p .task [prose (bytes "foo")] 0 0 (0, 2)).caret = (0, 8) ∧
+  (toggleWith p .task [prose (bytes "- [ ] foo")] 0 0 (0, 2)).caret = (0, 0) ∧
+  (toggleWith p .task [prose (bytes "- [ ] ")] 0 0 (0, 6)).caret = (0, 0) ∧
+  (toggleWith p .task [prose (bytes "- ")] 0 0 (0, 2)).caret = (0, 6) ∧
+  (toggleWith p .task [prose []] 0 0 (0, 0)).caret = (0, 0) ∧
   (toggleWith p .task [prose (bytes "- [ ] foo")] 0 0 (0, 7)).caret = (0, 1) ∧
   (toggleWith p .task [prose (bytes "  - foo")] 0 0 (0, 1)).caret = (0, 8) ∧
   (toggleWith p .bullet [prose (bytes "a"), quoted "> " "- [x] foo"] 0 1 (1, 9)).caret = (1, 5) ∧

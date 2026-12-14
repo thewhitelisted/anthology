@@ -51,41 +51,49 @@ theorem strip_exact : StripExact .correct := by
     Shape.indent, Shape.body]
 
 theorem continue_split : ContinueSplit .correct := by
-  intro l c hb _
+  intro l c hb hq _
   refine ⟨fun i m sep box gap body hc hne hc' => ?_, fun i m sep body hc hne hc' => ?_⟩ <;>
     simp [continueWith, Policy.correct, hb, hc, hne, bodyStart, Shape.body, taskPrefix,
-      bulletPrefix, Nat.not_lt.2 hc', Shape.isBlank]
+      bulletPrefix, Nat.not_lt.2 hc', Nat.not_lt.2 hq, Shape.isBlank]
+
+theorem quoteLen_lt_of_kind {l : Line} (hk : (classify l.content).kind?.isSome = true) :
+    l.quoteLen < l.text.length := by
+  apply Nat.lt_of_not_le
+  intro h
+  have : l.content = [] := List.drop_eq_nil_of_le h
+  rw [this] at hk
+  exact absurd hk (by decide)
 
 theorem continue_before_text : ContinueBeforeText .correct := by
-  intro l c hb hk hc
-  simp only [continueWith, Policy.correct, hb]
+  intro l c hb hq hk hc
+  simp only [continueWith, Policy.correct, hb, Nat.not_lt.2 hq]
   cases hs : classify l.content <;> simp_all [Shape.kind?, Shape.body, bodyStart, Shape.isBlank]
 
 theorem continue_outdent : ContinueOutdent .correct := by
   intro l c parent hb hk he hc hp
-  simp only [continueWith, Policy.correct, hb]
+  have hq := Nat.not_lt.2 (Nat.le_trans (Nat.le_of_lt (quoteLen_lt_of_kind hk)) hc)
+  simp only [continueWith, Policy.correct, hb, hq]
   cases hs : classify l.content <;>
     simp_all [Shape.kind?, Shape.body, Shape.indent, bodyStart, endMarkerOnly, Shape.isBlank]
 
 theorem continue_exit : ContinueExit .correct := by
   intro l c hb hk he hc hp
-  simp only [continueWith, Policy.correct, hb]
+  have hq := Nat.not_lt.2 (Nat.le_trans (Nat.le_of_lt (quoteLen_lt_of_kind hk)) hc)
+  simp only [continueWith, Policy.correct, hb, hq]
   cases hs : classify l.content <;>
     simp_all [Shape.kind?, Shape.body, bodyStart, endMarkerOnly, Shape.isBlank]
 
 theorem continue_quote_exit : ContinueQuoteExit .correct := by
-  intro l c hw hb hq hs
-  refine ⟨?_, by simp [continueWith, Policy.correct, hb, hq, hs]⟩
+  intro l c hw hb hq hs hc
+  refine ⟨?_, by simp [continueWith, Policy.correct, hb, hq, hs, Nat.not_lt.2 hc]⟩
   simp [wellFormed, Nat.ne_of_gt hq] at hw
   simp only [Line.quote, List.length_take]
   omega
 
 theorem continue_quoted_block : ContinueQuotedBlock .correct := by
-  intro l c hb hq
+  intro l c hb hq hc
   have hne : (l.block != Block.prose) = true := by simpa using hb
-  refine ⟨fun hc => ?_, fun hc => ?_⟩
-  · simp [continueWith, Policy.correct, hne, hq, Nat.not_lt.2 hc]
-  · simp [continueWith, Policy.correct, hne, hq, hc]
+  simp [continueWith, Policy.correct, hne, hq, Nat.not_lt.2 hc]
 
 theorem continue_quote_text : ContinueQuoteText .correct := by
   intro l c hb hq hk hs hc
@@ -93,10 +101,8 @@ theorem continue_quote_text : ContinueQuoteText .correct := by
   cases h : classify l.content <;> simp_all [Shape.kind?, Shape.isBlank, Nat.not_lt.2 hc]
 
 theorem continue_quote_before_text : ContinueQuoteBeforeText .correct := by
-  intro l c hb hk hs hc
-  have hq : 0 < l.quoteLen := by omega
-  simp only [continueWith, Policy.correct, hb]
-  cases h : classify l.content <;> simp_all [Shape.kind?, Shape.isBlank]
+  intro l c hc
+  simp [continueWith, Policy.correct, hc]
 
 theorem continue_plain_elsewhere : ContinuePlainElsewhere .correct := by
   intro l c hq h

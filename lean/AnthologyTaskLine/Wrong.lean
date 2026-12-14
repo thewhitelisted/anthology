@@ -150,7 +150,7 @@ theorem wrong_undo_on_no_op_breaks_undo_steps :
 theorem wrong_copy_box_breaks_continue_split :
     ¬ ContinueSplit { continueOpenBox := false } := by
   intro h
-  have := (h (prose (bytes "- [x] foo")) 9 rfl (by decide +kernel)).1 [] dash [space]
+  have := (h (prose (bytes "- [x] foo")) 9 rfl (by decide) (by decide +kernel)).1 [] dash [space]
     [91, 120, 93] [space] (bytes "foo") (by decide +kernel) (by decide +kernel) (by decide +kernel)
   revert this
   decide +kernel
@@ -163,7 +163,7 @@ theorem wrong_copy_box_breaks_continue_examples :
 theorem wrong_continue_drops_indent_breaks_continue_split :
     ¬ ContinueSplit { continueKeepsIndent := false } := by
   intro h
-  have := (h (prose (bytes "\t+ foo")) 4 rfl (by decide +kernel)).2 [tab] 43 [space] (bytes "foo")
+  have := (h (prose (bytes "\t+ foo")) 4 rfl (by decide) (by decide +kernel)).2 [tab] 43 [space] (bytes "foo")
     (by decide +kernel) (by decide +kernel) (by decide +kernel)
   revert this
   decide +kernel
@@ -171,7 +171,7 @@ theorem wrong_continue_drops_indent_breaks_continue_split :
 theorem wrong_leading_spaces_moved_breaks_continue_split :
     ¬ ContinueSplit { dropMovedSpaces := false } := by
   intro h
-  have := (h (prose (bytes "- [ ] buy  milk")) 9 rfl (by decide +kernel)).1 [] dash [space]
+  have := (h (prose (bytes "- [ ] buy  milk")) 9 rfl (by decide) (by decide +kernel)).1 [] dash [space]
     openBox [space] (bytes "buy  milk") (by decide +kernel) (by decide +kernel) (by decide +kernel)
   revert this
   decide +kernel
@@ -179,7 +179,7 @@ theorem wrong_leading_spaces_moved_breaks_continue_split :
 theorem wrong_marker_before_text_breaks_continue_before_text :
     ¬ ContinueBeforeText { plainBeforeText := false } := by
   intro h
-  have := h (prose (bytes "- [ ] foo")) 0 rfl (by decide +kernel) (by decide +kernel)
+  have := h (prose (bytes "- [ ] foo")) 0 rfl (by decide) (by decide +kernel) (by decide +kernel)
   revert this
   decide +kernel
 
@@ -210,7 +210,8 @@ theorem wrong_no_exit_breaks_continue_exit :
 theorem wrong_quote_line_stays_breaks_continue_quote_exit :
     ¬ ContinueQuoteExit { exitQuoteLine := false } := by
   intro h
-  have := (h (quoted "> " "") 2 (by decide +kernel) rfl (by decide +kernel) (by decide +kernel)).2
+  have := (h (quoted "> " "") 2 (by decide +kernel) rfl (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)).2
   revert this
   decide +kernel
 
@@ -218,7 +219,7 @@ theorem wrong_all_quote_levels_breaks_continue_quote_exit :
     ¬ ContinueQuoteExit { quoteOneLevel := false } := by
   intro h
   have := (h (quotedIn "> " "> " "") 4 (by decide +kernel) rfl (by decide +kernel)
-    (by decide +kernel)).2
+    (by decide +kernel) (by decide +kernel)).2
   revert this
   decide +kernel
 
@@ -235,11 +236,10 @@ theorem wrong_plain_after_quoted_line_breaks_continue_quote_text :
   revert this
   decide +kernel
 
-theorem wrong_plain_after_quoted_line_breaks_continue_quote_before_text :
-    ¬ ContinueQuoteBeforeText { continueQuote := false } := by
+theorem wrong_quote_exit_before_prefix_breaks_continue_quote_before_text :
+    ¬ ContinueQuoteBeforeText { prefixCaretPlain := false } := by
   intro h
-  have := h (quoted "> " "some text") 1 rfl (by decide +kernel) (by decide +kernel)
-    (by decide +kernel)
+  have := h (quoted "> " "") 0 (by decide +kernel)
   revert this
   decide +kernel
 
@@ -254,7 +254,7 @@ theorem wrong_drops_nested_level_breaks_continue_quote_text :
 theorem wrong_quoted_block_drops_quote_breaks_continue_quoted_block :
     ¬ ContinueQuotedBlock { quotedBlocksKeepQuote := false } := by
   intro h
-  have := (h { quoted "> " "# foo" with block := .heading } 7 (by decide) (by decide +kernel)).1
+  have := h { quoted "> " "# foo" with block := .heading } 7 (by decide) (by decide +kernel)
     (by decide +kernel)
   revert this
   decide +kernel
@@ -275,6 +275,11 @@ theorem wrong_caret_byte_unchanged_breaks_toggle_caret :
 theorem wrong_caret_byte_unchanged_breaks_toggle_caret_examples :
     ¬ ToggleCaretExamples { caretFollowsText := false } := by
   unfold ToggleCaretExamples
+  decide +kernel
+
+theorem wrong_quote_exit_before_prefix_breaks_continue_examples :
+    ¬ ContinueExamples { prefixCaretPlain := false } := by
+  unfold ContinueExamples
   decide +kernel
 
 theorem wrong_continue_in_code_breaks_continue_plain_elsewhere :

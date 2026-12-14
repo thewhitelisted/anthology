@@ -141,7 +141,7 @@ theorem sat_well_formed :
 
 theorem sat_continue_quoted_block :
     ({ quoted "> " "# foo" with block := .heading } : Line).block ≠ .prose ∧
-    (quoted "> " "# foo").quoteLen = 2 := by
+    (quoted "> " "# foo").quoteLen = 2 ∧ 2 ≤ 7 ∧ 0 < (quoted "> " "").quoteLen := by
   decide +kernel
 
 theorem sat_toggle_caret :
