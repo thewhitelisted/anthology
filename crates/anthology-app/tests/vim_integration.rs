@@ -753,3 +753,61 @@ fn space_tt_on_a_repeating_task_reports_completion_feedback_without_writing_done
     h.ch('u');
     assert_eq!(h.state.text(), doc);
 }
+
+#[test]
+fn a_cached_layout_follows_scroll_so_h_m_l_use_the_viewport_on_screen() {
+    let text: String = (0..40).map(|i| format!("line {i:02}\n")).collect();
+    let line_start = |i: usize| i * "line 00\n".len();
+    let mut h = VimHarness::new(&text);
+    let mut cached = h.build_layout();
+    assert_eq!(cached.viewport().first.start, 0);
+
+    let max_scroll = cached.total_height() - h.layout_config.viewport_height;
+    h.state.scroll_by(200.0, max_scroll);
+    let fresh = h.build_layout();
+    assert_eq!(fresh.viewport().first.start, line_start(10));
+    assert_ne!(cached.viewport(), fresh.viewport());
+
+    h.state.apply_scroll(&mut cached);
+    assert_eq!(cached.viewport(), fresh.viewport());
+    h.vim.step(
+        Input::Key(Key::char('H').expect("H")),
+        &mut h.state,
+        &cached,
+        &[],
+    );
+    assert_eq!(h.state.selection().head, line_start(10));
+    h.vim.step(
+        Input::Key(Key::char('L').expect("L")),
+        &mut h.state,
+        &cached,
+        &[],
+    );
+    assert_eq!(h.state.selection().head, line_start(19));
+
+    let ctrl_d = Key::new(KeyCode::Char('d'), Modifiers::CTRL).expect("ctrl-d");
+    h.vim.step(Input::Key(ctrl_d), &mut h.state, &cached, &[]);
+    let top = h.build_layout().viewport().first.start;
+    assert!(top > line_start(10), "ctrl-d scrolled to {top}");
+    assert_ne!(cached.viewport(), h.build_layout().viewport());
+    h.state.apply_scroll(&mut cached);
+    assert_eq!(cached.viewport(), h.build_layout().viewport());
+    h.vim.step(
+        Input::Key(Key::char('H').expect("H")),
+        &mut h.state,
+        &cached,
+        &[],
+    );
+    assert_eq!(h.state.selection().head, top);
+
+    h.state.scroll_by(-1000.0, max_scroll);
+    h.state.apply_scroll(&mut cached);
+    assert_eq!(cached.viewport().first.start, 0);
+    h.vim.step(
+        Input::Key(Key::char('M').expect("M")),
+        &mut h.state,
+        &cached,
+        &[],
+    );
+    assert_eq!(h.state.selection().head, line_start(5));
+}

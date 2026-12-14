@@ -335,8 +335,12 @@ impl EditorState {
     pub fn build_layout<S: TextShaper>(&self, shaper: &S, config: LayoutConfig) -> Option<Layout> {
         let content = self.content()?;
         let mut layout = Layout::build(content, &self.document, self.cursor, shaper, config);
-        layout.scroll_to_y(self.scroll_y);
+        self.apply_scroll(&mut layout);
         Some(layout)
+    }
+
+    pub fn apply_scroll(&self, layout: &mut Layout) {
+        layout.scroll_to_y(self.scroll_y);
     }
 
     pub fn hit_test_point(&self, layout: &Layout, x: f32, y: f32) -> usize {

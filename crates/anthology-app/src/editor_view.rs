@@ -509,9 +509,10 @@ impl EditorView {
         let Some(key) = VimHost::translate_keystroke(&event.keystroke) else {
             return;
         };
-        let Some(layout) = self.last_layout.as_ref() else {
+        let Some(layout) = self.last_layout.as_mut() else {
             return;
         };
+        self.state.apply_scroll(layout);
         let previous_status = self.state.status_message().to_owned();
         let report = self.vim.step(Input::Key(key), &mut self.state, layout, &[]);
         self.start_completion_feedback(previous_status, report.repeat_completions);
@@ -610,6 +611,9 @@ impl EditorView {
             _ => 0.0,
         };
         self.state.scroll_by(-pixels_to_f32(delta.y), max_scroll);
+        if let Some(layout) = self.last_layout.as_mut() {
+            self.state.apply_scroll(layout);
+        }
         cx.notify();
     }
 
@@ -967,7 +971,10 @@ impl Element for EditorCanvasElement {
                 height_bits: height.to_bits(),
             };
             let layout = if view.layout_key == Some(key) {
-                view.last_layout.take()
+                view.last_layout.take().map(|mut layout| {
+                    view.state.apply_scroll(&mut layout);
+                    layout
+                })
             } else {
                 None
             };
