@@ -572,7 +572,10 @@ fn collect_inline_decorations(
                 out,
             );
         }
-        Inline::Autolink { target, .. } => {
+        Inline::Autolink { target, .. }
+        | Inline::EmailAutolink {
+            address: target, ..
+        } => {
             let delim = if revealed {
                 RunKind::Text(RunStyle::SyntaxRevealed)
             } else {

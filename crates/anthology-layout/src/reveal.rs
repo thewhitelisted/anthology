@@ -100,6 +100,7 @@ pub fn compute_reveal(text: &Content, document: &Document, cursor: CursorState) 
                     | Inline::Math { .. }
                     | Inline::Link { .. }
                     | Inline::Autolink { .. }
+                    | Inline::EmailAutolink { .. }
                     | Inline::Html { .. }
                     | Inline::Emphasis { .. }
                     | Inline::Strong { .. } => {

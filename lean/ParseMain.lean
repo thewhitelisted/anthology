@@ -72,6 +72,7 @@ def showInlineKind : Inline.InlineKind → String
   | .math => "math"
   | .link => "link"
   | .autolink => "autolink"
+  | .emailAutolink => "email"
   | .html => "html"
   | .tag => "tag"
   | .taskToken => "token"
@@ -85,16 +86,23 @@ def showInlineMarker : Option Inline.DelimChar → String
   | some .tilde => "~"
   | none => "-"
 
-def showInlines (xs : List Inline.InlineSpan) : String :=
+def showTarget (chars : List Char) (x : Inline.InlineSpan) : String :=
+  if x.kind = .link then
+    match Inline.linkTarget .correct chars (x.content.stop + 1) with
+    | some (t, _) => s!" {t.start} {t.stop}"
+    | none => " ERR"
+  else ""
+
+def showInlines (chars : List Char) (xs : List Inline.InlineSpan) : String :=
   String.intercalate " " (xs.map fun x =>
-    s!"{showInlineKind x.kind} {x.span.start} {x.span.stop} {x.content.start} {x.content.stop} {showInlineMarker x.marker}")
+    s!"{showInlineKind x.kind} {x.span.start} {x.span.stop} {x.content.start} {x.content.stop} {showInlineMarker x.marker}{showTarget chars x}")
 
 def runInline (args : List Nat) : Option String := do
   let tok :: n :: rest := args | none
   if rest.length != n then none
   let chars := rest.map Char.ofNat
   let res := Inline.scanInlines (tok != 0) chars
-  pure (if res.isEmpty then "inlines" else "inlines " ++ showInlines res)
+  pure (if res.isEmpty then "inlines" else "inlines " ++ showInlines chars res)
 
 def classBit (b : Bool) : Char := if b then '1' else '0'
 

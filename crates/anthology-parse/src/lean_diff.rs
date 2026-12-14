@@ -667,6 +667,18 @@ const INLINE_PARTS: &[&str] = &[
     "!high_",
     "[a](u \"t\")",
     "[a](*b*)",
+    "<a@b.c>",
+    "<a.b-c@d-e.f>",
+    "<a*@b.c>",
+    "@",
+    "-",
+    "<a@",
+    ".c>",
+    "](b\u{A0}c)",
+    "](<b>\u{A0}\"t\")",
+    "<a\u{A0}b>",
+    "<h:a\u{A0}b>",
+    "\t",
 ];
 
 fn inline_case_for(text: &str, tokens: bool) -> Case {
@@ -679,11 +691,16 @@ fn inline_case_for(text: &str, tokens: bool) -> Case {
     let mut expected = String::from("inlines");
     let to_char = |byte: usize| text[..byte].chars().count();
     for item in &found {
+        let target = match item {
+            Inline::Link { target, .. } => Some(*target),
+            _ => None,
+        };
         let (kind, span, content, marker) = match item {
             Inline::Code { span, content } => ("code", *span, content.span, "-"),
             Inline::Math { span, content, .. } => ("math", *span, content.span, "-"),
             Inline::Link { span, label, .. } => ("link", *span, *label, "-"),
             Inline::Autolink { span, target } => ("autolink", *span, *target, "-"),
+            Inline::EmailAutolink { span, address } => ("email", *span, *address, "-"),
             Inline::Html { span } => ("html", *span, *span, "-"),
             Inline::Tag { span, name, .. } => ("tag", *span, *name, "-"),
             Inline::TaskToken { span, arg, .. } => ("token", *span, *arg, "-"),
@@ -724,6 +741,15 @@ fn inline_case_for(text: &str, tokens: bool) -> Case {
             to_char(content.end),
         )
         .expect("writing to a String does not fail");
+        if let Some(target) = target {
+            write!(
+                expected,
+                " {} {}",
+                to_char(target.start),
+                to_char(target.end)
+            )
+            .expect("writing to a String does not fail");
+        }
     }
     Case {
         label: format!("inline tokens={tokens} text={text:?}"),
@@ -798,9 +824,55 @@ fn fixed_inline_cases() -> Vec<Case> {
         "#々",
         "\"*a*\"",
         ".*a*.",
+        "*a <b*@c.de>",
+        "<foo@bar.example.com>",
+        "<a.b!#$%&'*+/=?^_`{|}~-@c-d.e>",
+        "<*a*@b.c>*",
+        "*<a@b.c>*",
+        "_<a_@b.c>_",
+        "<a@b>",
+        "<@b.c>",
+        "<a@-b.c>",
+        "<a@b-.c>",
+        "<a@b.>",
+        "<a@.b>",
+        "<a@b..c>",
+        "<a@b_c.d>",
+        "<a b@c.d>",
+        "<a@b.c",
+        "<a\\@b.c>",
+        "<http://a@b.c>",
+        "<a@b.c>>",
+        "\\<a@b.c>",
+        "`<a@b.c>`",
+        "[<a@b.c>](u)",
+        "[a](b\u{A0}c)",
+        "[a](\u{A0}b)",
+        "[a](b\u{A0}\"t\")",
+        "[a](<b>\u{A0}\"t\")",
+        "[a](<b\u{A0}c>)",
+        "[a](b \"t\u{A0}\")",
+        "[a](b\u{2003}c)",
+        "[a](b\u{85}c)",
+        "[a](b\tc)",
+        "[a](b\t\"t\")",
+        "[a](b c)",
+        "[a](<b c>)",
+        "[a]( b )",
+        "[a](b(c\u{A0}d))",
+        "<h:a\u{A0}b>",
+        "<h:a b>",
+        "<a\u{A0}x=y>",
+        "<a x=y\u{A0}z>",
+        "<a x=y>",
     ];
+    let labels = [62, 63, 64].map(|n| format!("<a@{}.c> <a@c.{}>", "b".repeat(n), "d".repeat(n)));
     let mut out = Vec::new();
-    for text in inputs {
+    for text in inputs
+        .iter()
+        .copied()
+        .chain(labels.iter().map(String::as_str))
+    {
         out.push(inline_case_for(text, true));
         out.push(inline_case_for(text, false));
     }

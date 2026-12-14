@@ -50,6 +50,7 @@ fn inline(text: &str, inline: &Inline) -> String {
             out
         }
         Inline::Autolink { target, .. } => format!("autolink {}", s(text, *target)),
+        Inline::EmailAutolink { address, .. } => format!("email {}", s(text, *address)),
         Inline::Html { span } => format!("html {}", s(text, *span)),
         Inline::Tag { normalized, .. } => format!("tag {normalized:?}"),
         Inline::TaskToken { name, arg, .. } => {
@@ -153,6 +154,7 @@ pub fn inline_spans(inline: &Inline) -> Vec<Span> {
             v
         }
         Inline::Autolink { span, target } => vec![*span, *target],
+        Inline::EmailAutolink { span, address } => vec![*span, *address],
         Inline::Html { span } | Inline::Priority { span, .. } => vec![*span],
         Inline::Tag { span, name, .. } => vec![*span, *name],
         Inline::TaskToken { span, name, arg } => vec![*span, *name, *arg],

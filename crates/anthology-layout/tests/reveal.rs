@@ -552,3 +552,33 @@ fn visual_block_and_non_empty_exclusive_selections_reveal_overlapping_spans() {
     let reveal_excl = compute_reveal(&buf, &doc, CursorState::new(exclusive, CaretShape::Bar));
     assert_eq!(reveal_excl.ranges(), single(one_start, one_end));
 }
+
+#[test]
+fn an_email_autolink_lays_out_like_a_uri_autolink() {
+    let email = "See <a@b.cd> here";
+    let uri = "See <hh:b.c> here";
+    let shaper = MonospaceShaper::default();
+    let kinds = |text: &str, cursor: CursorState| {
+        let layout = Layout::build(
+            &buffer(text),
+            &parse(text),
+            cursor,
+            &shaper,
+            LayoutConfig::default(),
+        );
+        let runs: Vec<(RunKind, Range<usize>)> = layout.lines()[0]
+            .runs
+            .iter()
+            .map(|run| (run.kind.clone(), run.range.clone()))
+            .collect();
+        (runs, layout.revealed().to_vec())
+    };
+    for offset in 0..=email.len() {
+        for cursor in [CursorState::bar(offset), CursorState::block(offset)] {
+            assert_eq!(kinds(email, cursor), kinds(uri, cursor), "{cursor:?}");
+        }
+    }
+    let (inactive, _) = kinds(email, CursorState::bar(0));
+    assert!(inactive.contains(&(RunKind::Text(RunStyle::LinkLabel), 5..11)));
+    assert!(inactive.contains(&(RunKind::Hidden, 4..5)));
+}

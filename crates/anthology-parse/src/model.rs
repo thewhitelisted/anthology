@@ -462,6 +462,10 @@ pub enum Inline {
         span: Span,
         target: Span,
     },
+    EmailAutolink {
+        span: Span,
+        address: Span,
+    },
     Html {
         span: Span,
     },
@@ -498,6 +502,7 @@ impl Inline {
             | Self::Math { span, .. }
             | Self::Link { span, .. }
             | Self::Autolink { span, .. }
+            | Self::EmailAutolink { span, .. }
             | Self::Html { span }
             | Self::Tag { span, .. }
             | Self::TaskToken { span, .. }
@@ -527,7 +532,11 @@ impl Inline {
                     *title = title.shifted(delta);
                 }
             }
-            Self::Autolink { span, target } => {
+            Self::Autolink { span, target }
+            | Self::EmailAutolink {
+                span,
+                address: target,
+            } => {
                 *span = span.shifted(delta);
                 *target = target.shifted(delta);
             }

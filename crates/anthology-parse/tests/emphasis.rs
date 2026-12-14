@@ -1,6 +1,6 @@
 use anthology_parse::{Document, Edit, EmphasisMarker, Inline, Priority, Span, parse, reparse};
 use proptest::prelude::*;
-use pulldown_cmark::{Event, Options, Parser, Tag};
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
 
 fn decode_examples(raw: &str) -> Vec<String> {
     raw.lines()
@@ -234,6 +234,176 @@ fn math_precedence_and_no_strikethrough() {
 
     let strike = parse("~~struck~~");
     assert!(strike.blocks()[0].inlines().is_empty());
+}
+
+type Atomic = (&'static str, usize, usize);
+
+fn our_autolinks(text: &str) -> Vec<Atomic> {
+    let mut out = Vec::new();
+    for block in parse(text).blocks() {
+        for node in block.nodes() {
+            for inline in &node.inlines {
+                match inline {
+                    Inline::Autolink { span, .. } => out.push(("uri", span.start, span.end)),
+                    Inline::EmailAutolink { span, .. } => out.push(("email", span.start, span.end)),
+                    _ => {}
+                }
+            }
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+fn pulldown_autolinks(text: &str) -> Vec<Atomic> {
+    let mut out = Vec::new();
+    for (event, range) in Parser::new_ext(text, Options::empty()).into_offset_iter() {
+        if let Event::Start(Tag::Link { link_type, .. }) = event {
+            match link_type {
+                LinkType::Autolink => out.push(("uri", range.start, range.end)),
+                LinkType::Email => out.push(("email", range.start, range.end)),
+                _ => {}
+            }
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+#[test]
+fn commonmark_autolink_spec_examples_match_pulldown() {
+    let examples = decode_examples(include_str!("data/commonmark-0.31.2-examples.txt"));
+    let mut emails = 0;
+    for number in 594..=612 {
+        let text = &examples[number - 1];
+        let ours = our_autolinks(text);
+        emails += ours.iter().filter(|a| a.0 == "email").count();
+        assert_eq!(ours, pulldown_autolinks(text), "example {number}: {text:?}");
+    }
+    assert_eq!(emails, 2);
+}
+
+#[test]
+fn email_autolinks_are_atomic_and_follow_the_label_rules() {
+    let doc = parse("*a <b*@c.de>");
+    assert_eq!(
+        doc.blocks()[0].inlines(),
+        &[Inline::EmailAutolink {
+            span: Span::new(3, 12),
+            address: Span::new(4, 11),
+        }]
+    );
+    let labels = format!("<a@{}.c> <a@{}.c>", "b".repeat(63), "b".repeat(64));
+    assert_eq!(our_autolinks(&labels), vec![("email", 0, 69)]);
+    assert_eq!(our_autolinks("<a@b>"), vec![("email", 0, 5)]);
+    for text in [
+        "<@b.c>",
+        "<a@-b.c>",
+        "<a@b-.c>",
+        "<a@b.>",
+        "<a@.b>",
+        "<a@b..c>",
+        "<a@b_c.d>",
+        "<a b@c.d>",
+        "<a@b.c",
+        "<a\\@b.c>",
+    ] {
+        assert_eq!(our_autolinks(text), pulldown_autolinks(text), "{text:?}");
+        assert!(
+            !our_autolinks(text).iter().any(|a| a.0 == "email"),
+            "{text:?}"
+        );
+    }
+}
+
+fn email_piece() -> impl Strategy<Value = &'static str> {
+    prop::sample::select(vec![
+        "<", ">", "@", ".", "-", "_", "+", "a", "B", "1", " ", "*", "\\", ":", "h:", "`", "\u{A0}",
+        "é", "#x", "[", "](u)",
+    ])
+}
+
+fn link_destination(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for block in parse(text).blocks() {
+        for node in block.nodes() {
+            for inline in &node.inlines {
+                if let Inline::Link { target, .. } = inline {
+                    out.push(text[target.start..target.end].to_owned());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn pulldown_destinations(text: &str) -> Vec<String> {
+    Parser::new_ext(text, Options::empty())
+        .filter_map(|event| match event {
+            Event::Start(Tag::Link { dest_url, .. }) => Some(dest_url.to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_bare_destination_stops_only_at_ascii_space_or_controls() {
+    for (text, want) in [
+        ("[a](b\u{A0}c)", vec!["b\u{A0}c"]),
+        ("[a](\u{A0}b)", vec!["\u{A0}b"]),
+        ("[a](b\u{2003}c)", vec!["b\u{2003}c"]),
+        ("[a](b\u{A0}\"t\")", vec!["b\u{A0}\"t\""]),
+        ("[a](<b\u{A0}c>)", vec!["b\u{A0}c"]),
+        ("[a](b \"t\u{A0}\")", vec!["b"]),
+        ("[a](b(c\u{A0}d))", vec!["b(c\u{A0}d)"]),
+        ("[a](<b>\u{A0}\"t\")", vec![]),
+        ("[a](b\tc)", vec![]),
+        ("[a](b\u{85}c)", vec!["b\u{85}c"]),
+        ("[a](b c)", vec![]),
+    ] {
+        assert_eq!(link_destination(text), want, "{text:?}");
+        assert_eq!(pulldown_destinations(text), want, "{text:?}");
+    }
+}
+
+fn trailing_piece() -> impl Strategy<Value = &'static str> {
+    prop::sample::select(vec![
+        "_", "__", "*", "**", " ", "a", "#foo", "#a_", "!high", "!low_", "_x", "x_", "[", "](u)",
+        "\\_", "`", "#b__",
+    ])
+}
+
+proptest! {
+    #![proptest_config(test_knobs::cases(500))]
+
+    #[test]
+    fn autolinks_match_pulldown(parts in prop::collection::vec(email_piece(), 1..20)) {
+        let text = format!("x {} y", parts.concat());
+        prop_assert_eq!(our_autolinks(&text), pulldown_autolinks(&text), "text = {:?}", text);
+    }
+
+    #[test]
+    fn a_tag_or_priority_followed_by_underscore_ends_where_an_underscore_emphasis_closes(
+        parts in prop::collection::vec(trailing_piece(), 1..20),
+    ) {
+        let text = parts.concat();
+        let doc = parse(&text);
+        for block in doc.blocks() {
+            for node in block.nodes() {
+                let closes_at = |end: usize| node.inlines.iter().any(|e| matches!(e,
+                    Inline::Emphasis { content, marker: EmphasisMarker::Underscore, .. }
+                    | Inline::Strong { content, marker: EmphasisMarker::Underscore, .. }
+                    if content.end == end));
+                for inline in &node.inlines {
+                    if let Inline::Tag { span, .. } | Inline::Priority { span, .. } = inline
+                        && text[span.end..].starts_with('_')
+                    {
+                        prop_assert!(closes_at(span.end), "text = {:?} at {:?}", text, span);
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn unicode_inline_piece() -> impl Strategy<Value = &'static str> {

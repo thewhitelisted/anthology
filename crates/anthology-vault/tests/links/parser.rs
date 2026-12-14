@@ -44,6 +44,8 @@ const PIECES: &[&str] = &[
     "\"",
     "'",
     "<http:a",
+    "<a@b.c>",
+    "\u{A0}",
     "@due(",
     "@sched(2026-12-03) ",
     " !high ",
@@ -223,6 +225,9 @@ impl Written {
             ),
             Inline::Autolink { span, target } => {
                 format!("autolink {:?} {:?}", self.span(*span), self.span(*target))
+            }
+            Inline::EmailAutolink { span, address } => {
+                format!("email {:?} {:?}", self.span(*span), self.span(*address))
             }
             Inline::Html { span } => format!("html {:?}", self.span(*span)),
             Inline::Tag {
@@ -536,4 +541,19 @@ fn a_destination_that_would_start_an_html_block_is_not_written() {
         check_rewrite(&world, &note("n.md", "[l](\na.md)")),
         Ok(Outcome::Skipped(Skip::LinksWouldChange))
     );
+}
+
+#[test]
+fn an_email_autolink_is_not_a_note_link_and_a_bare_destination_keeps_its_nbsp() {
+    assert_eq!(link_spans("<a.md@b.cd> <h:a.md>"), Vec::new());
+    let text = "[l](a\u{A0}b.md) <a@b.c>";
+    assert_eq!(
+        link_spans(text),
+        vec![LinkSpan {
+            start: 4,
+            end: 4 + "a\u{A0}b.md".len(),
+            angle: false,
+        }]
+    );
+    assert_eq!(check_spans(text), Ok(1));
 }

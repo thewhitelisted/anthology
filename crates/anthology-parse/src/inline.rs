@@ -146,6 +146,18 @@ pub(crate) fn is_cm_whitespace(ch: char) -> bool {
         || ch.general_category() == GeneralCategory::SpaceSeparator
 }
 
+fn is_space_tab_or_eol(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '\n' | '\r')
+}
+
+fn breaks_destination(ch: char) -> bool {
+    ch == ' ' || ch.is_ascii_control()
+}
+
+fn is_email_local_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ".!#$%&'*+/=?^_`{|}~-".contains(ch)
+}
+
 fn opt_ws(ch: Option<char>) -> bool {
     ch.is_none_or(is_cm_whitespace)
 }
@@ -601,6 +613,13 @@ impl Scanner {
             });
             return Some(end);
         }
+        if let Some(end) = self.email_autolink_end(i) {
+            self.out.push(Inline::EmailAutolink {
+                span: self.span(i, end),
+                address: self.span(i + 1, end - 1),
+            });
+            return Some(end);
+        }
         let end = self.html_end(i)?;
         self.out.push(Inline::Html {
             span: self.span(i, end),
@@ -627,14 +646,42 @@ impl Scanner {
         loop {
             match self.ch(j)? {
                 '>' => return Some(j + 1),
-                c if c == '<' || c.is_ascii_control() || is_cm_whitespace(c) => return None,
+                c if c == '<' || breaks_destination(c) => return None,
                 _ => j += 1,
             }
         }
     }
 
+    fn email_autolink_end(&self, i: usize) -> Option<usize> {
+        let mut j = i + 1;
+        while self.ch(j).is_some_and(is_email_local_char) {
+            j += 1;
+        }
+        if j == i + 1 || !self.is(j, '@') {
+            return None;
+        }
+        loop {
+            let start = j + 1;
+            j = start;
+            while self
+                .ch(j)
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '-')
+            {
+                j += 1;
+            }
+            if !(1..=63).contains(&(j - start)) || self.is(start, '-') || self.is(j - 1, '-') {
+                return None;
+            }
+            match self.ch(j)? {
+                '>' => return Some(j + 1),
+                '.' => {}
+                _ => return None,
+            }
+        }
+    }
+
     fn skip_ws(&self, mut j: usize) -> usize {
-        while self.ch(j).is_some_and(is_cm_whitespace) {
+        while self.ch(j).is_some_and(is_space_tab_or_eol) {
             j += 1;
         }
         j
@@ -720,7 +767,7 @@ impl Scanner {
             _ => {
                 let mut e = v;
                 while self.ch(e).is_some_and(|c| {
-                    !is_cm_whitespace(c) && !matches!(c, '"' | '\'' | '=' | '<' | '>' | '`')
+                    !is_space_tab_or_eol(c) && !matches!(c, '"' | '\'' | '=' | '<' | '>' | '`')
                 }) {
                     e += 1;
                 }
@@ -949,12 +996,11 @@ impl Parens {
                 i += 1;
             }
         }
-        let breaks = |c: char| is_cm_whitespace(c) || c.is_ascii_control();
         let mut closing = vec![None; n];
         let mut open: Vec<(usize, usize)> = Vec::new();
         for (k, c) in chars.iter().enumerate() {
             match c.ch {
-                c if breaks(c) => open.clear(),
+                c if breaks_destination(c) => open.clear(),
                 '(' if !escaped[k] => open.push((k, 0)),
                 ')' if !escaped[k] => {
                     if let Some((at, height)) = open.pop() {
@@ -972,7 +1018,7 @@ impl Parens {
         let mut next_special = vec![n; n + 1];
         for k in (0..n).rev() {
             let c = chars[k].ch;
-            next_special[k] = if breaks(c) || (matches!(c, '(' | ')') && !escaped[k]) {
+            next_special[k] = if breaks_destination(c) || (matches!(c, '(' | ')') && !escaped[k]) {
                 k
             } else {
                 next_special[k + 1]
@@ -1035,6 +1081,10 @@ mod tests {
         "<?",
         "<!a",
         "<a:",
+        "<a@",
+        "<a@b.",
+        "<a@b-",
+        "<a.b@c.d",
         "\\(",
         "\\",
         "*",
@@ -1104,7 +1154,7 @@ mod tests {
         prop::sample::select(vec![
             "[", "]", "(", ")", "![", "<", ">", "\"", "'", "\\", "$", "$$", "`", "``", "#a", "@a(",
             "!high", " ", "\n", "a", "<a ", "x=", "<!--", "-->", "<?", "?>", "]]>", "](", "*",
-            "**", "***", "_", "__", "___",
+            "**", "***", "_", "__", "___", "<a@", "b.c>", "\u{A0}",
         ])
     }
 
