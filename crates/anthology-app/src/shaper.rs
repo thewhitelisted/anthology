@@ -12,8 +12,8 @@ use crate::theme::EditorTheme;
 const TAB_SPACES: &str = "    ";
 const BOX_PADDING_X: f32 = 12.0;
 const PILL_FONT_SIZE: f32 = 11.5;
-const PILL_PADDING_X: f32 = 12.0;
-const PILL_MARGIN_X: f32 = 4.0;
+pub const PILL_PADDING_X: f32 = 6.0;
+pub const PILL_MARGIN_X: f32 = 2.0;
 const COMPACT_BOX_HEIGHT: f32 = 21.5;
 
 pub struct GpuiTextShaper {
@@ -161,11 +161,8 @@ impl TextShaper for GpuiTextShaper {
                 BoxSize::new(marker_w.max(24.0), COMPACT_BOX_HEIGHT)
             }
             InlineBoxKind::TaskPill { text } => {
-                let raw_w = self.measure_single_line(text, RunStyle::SyntaxRevealed);
-                let pill_text_w =
-                    sanitize_non_negative(f32::from(self.shape_pill_label(text).width));
-                let pill_w = (pill_text_w + PILL_PADDING_X + PILL_MARGIN_X).min(raw_w);
-                BoxSize::new(pill_w.max(1.0), COMPACT_BOX_HEIGHT)
+                let label_w = sanitize_non_negative(f32::from(self.shape_pill_label(text).width));
+                BoxSize::new(pill_footprint_width(label_w), COMPACT_BOX_HEIGHT)
             }
         }
     }
@@ -204,6 +201,26 @@ impl TextShaper for GpuiTextShaper {
             xs.push(cur);
         }
         xs
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PillGeometry {
+    pub box_x: f32,
+    pub box_w: f32,
+    pub label_x: f32,
+}
+
+pub fn pill_footprint_width(label_w: f32) -> f32 {
+    sanitize_non_negative(label_w) + (PILL_PADDING_X + PILL_MARGIN_X) * 2.0
+}
+
+pub fn pill_geometry(slot_x: f32, label_w: f32) -> PillGeometry {
+    let box_x = slot_x + PILL_MARGIN_X;
+    PillGeometry {
+        box_x,
+        box_w: sanitize_non_negative(label_w) + PILL_PADDING_X * 2.0,
+        label_x: box_x + PILL_PADDING_X,
     }
 }
 
@@ -270,4 +287,23 @@ fn sanitize_non_negative(value: f32) -> f32 {
 
 pub fn pixels_to_f32(value: Pixels) -> f32 {
     f32::from(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_pill_has_the_same_padding_and_margin_whatever_its_label_width() {
+        for (slot_x, label_w) in [(0.0, 0.0), (10.0, 18.5), (37.25, 24.0), (100.0, 96.75)] {
+            let g = pill_geometry(slot_x, label_w);
+            assert_eq!(g.box_x - slot_x, PILL_MARGIN_X);
+            assert_eq!(g.label_x - g.box_x, PILL_PADDING_X);
+            assert_eq!(g.box_x + g.box_w - (g.label_x + label_w), PILL_PADDING_X);
+            assert_eq!(
+                g.box_x + g.box_w + PILL_MARGIN_X - slot_x,
+                pill_footprint_width(label_w)
+            );
+        }
+    }
 }

@@ -75,6 +75,7 @@ pub struct LineBlockStyle {
 pub(crate) struct LogicalRun {
     pub range: Range<usize>,
     pub kind: RunKind,
+    pub pill_slot: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -224,6 +225,7 @@ impl DocumentDecorations {
             return vec![LogicalRun {
                 range: content_range,
                 kind: RunKind::Text(base),
+                pill_slot: false,
             }];
         };
 
@@ -237,6 +239,7 @@ impl DocumentDecorations {
                 (s < e).then(|| LogicalRun {
                     range: s..e,
                     kind: run.kind.clone(),
+                    pill_slot: run.pill_slot,
                 })
             })
             .collect();
@@ -246,6 +249,7 @@ impl DocumentDecorations {
         let mut segments = vec![LogicalRun {
             range: content_range,
             kind: RunKind::Text(base),
+            pill_slot: false,
         }];
 
         for dec in clamped {
@@ -286,6 +290,7 @@ fn paint_decoration(segments: Vec<LogicalRun>, dec: LogicalRun) -> Vec<LogicalRu
             out.push(LogicalRun {
                 range: seg.range.start..dec.range.start,
                 kind: seg.kind.clone(),
+                pill_slot: seg.pill_slot,
             });
         }
         if !placed {
@@ -296,6 +301,7 @@ fn paint_decoration(segments: Vec<LogicalRun>, dec: LogicalRun) -> Vec<LogicalRu
             out.push(LogicalRun {
                 range: dec.range.end..seg.range.end,
                 kind: seg.kind,
+                pill_slot: seg.pill_slot,
             });
         }
     }
@@ -311,9 +317,10 @@ fn coalesce_runs(segments: Vec<LogicalRun>) -> Vec<LogicalRun> {
     let mut merged: Vec<LogicalRun> = Vec::with_capacity(segments.len());
     for seg in segments {
         let can_merge = !matches!(seg.kind, RunKind::InlineBox(_))
-            && merged
-                .last()
-                .is_some_and(|prev| prev.kind == seg.kind && prev.range.end == seg.range.start);
+            && !seg.pill_slot
+            && merged.last().is_some_and(|prev| {
+                !prev.pill_slot && prev.kind == seg.kind && prev.range.end == seg.range.start
+            });
         if can_merge {
             if let Some(prev) = merged.last_mut() {
                 prev.range.end = seg.range.end;
@@ -694,36 +701,40 @@ fn collect_inline_decorations(
             if !in_task_item {
                 return;
             }
-            let raw = text.slice(span.start..span.end).unwrap_or_default();
-            let kind = if revealed {
-                RunKind::Text(RunStyle::SyntaxRevealed)
-            } else {
-                RunKind::InlineBox(BoxKind::TaskPill { text: raw })
-            };
-            push_span_across_lines(
-                text,
-                first_line,
-                last_line,
-                span.start..span.end,
-                &kind,
-                out,
-            );
+            push_pill_slot(text, first_line, last_line, span, revealed, out);
         }
         Inline::Tag { .. } => {
-            let raw = text.slice(span.start..span.end).unwrap_or_default();
-            let kind = if revealed {
-                RunKind::Text(RunStyle::SyntaxRevealed)
-            } else {
-                RunKind::InlineBox(BoxKind::TaskPill { text: raw })
-            };
-            push_span_across_lines(
-                text,
-                first_line,
-                last_line,
-                span.start..span.end,
-                &kind,
-                out,
-            );
+            push_pill_slot(text, first_line, last_line, span, revealed, out);
+        }
+    }
+}
+
+fn push_pill_slot(
+    text: &Content,
+    first_line: usize,
+    last_line: usize,
+    span: Span,
+    revealed: bool,
+    out: &mut BTreeMap<usize, Vec<LogicalRun>>,
+) {
+    let raw = text.slice(span.start..span.end).unwrap_or_default();
+    let kind = if revealed {
+        RunKind::Text(RunStyle::SyntaxRevealed)
+    } else {
+        RunKind::InlineBox(BoxKind::TaskPill { text: raw })
+    };
+    for line in first_line..=last_line {
+        let Ok(lc) = text.line_content_range(line) else {
+            continue;
+        };
+        let s = span.start.max(lc.start);
+        let e = span.end.min(lc.end);
+        if s < e {
+            out.entry(line).or_default().push(LogicalRun {
+                range: s..e,
+                kind: kind.clone(),
+                pill_slot: true,
+            });
         }
     }
 }
@@ -758,8 +769,10 @@ fn push_dec(
     kind: RunKind,
 ) {
     if range.start < range.end {
-        out.entry(line)
-            .or_default()
-            .push(LogicalRun { range, kind });
+        out.entry(line).or_default().push(LogicalRun {
+            range,
+            kind,
+            pill_slot: false,
+        });
     }
 }

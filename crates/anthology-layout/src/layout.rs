@@ -7,7 +7,9 @@ use crate::reveal::{
     CursorState, RevealState, blockquote_prefix_range, compute_reveal, snap_to_grapheme_back,
 };
 use crate::runs::{BoxKind, DocumentDecorations, InlineRun, LineBlockStyle, LogicalRun, RunKind};
-use crate::shaper::{RunStyle, TextShaper, sanitize_non_negative, sanitize_positive};
+use crate::shaper::{
+    InlineBoxKind, RunStyle, TextShaper, sanitize_non_negative, sanitize_positive,
+};
 
 const BLOCKQUOTE_BAR_GUTTER: f32 = 12.0;
 
@@ -537,7 +539,15 @@ fn build_wrap_units<S: TextShaper>(
             }
             RunKind::InlineBox(box_kind) => {
                 let size = shaper.measure_box(box_kind.as_shaper_kind());
-                let width = sanitize_non_negative(size.width);
+                let box_width = sanitize_non_negative(size.width);
+                let width = if run.pill_slot {
+                    let raw_width = grapheme_widths(text, run.range.clone(), &boundaries, shaper)
+                        .iter()
+                        .sum::<f32>();
+                    box_width.max(raw_width)
+                } else {
+                    box_width
+                };
                 let height = sanitize_positive(size.height, base_height).max(base_height);
                 let grapheme_starts = boundaries[..boundaries.len() - 1].to_vec();
                 units.push(WrapUnit {
@@ -559,14 +569,20 @@ fn build_wrap_units<S: TextShaper>(
                 let line_h =
                     sanitize_positive(shaper.line_metrics(*style).line_height, base_height)
                         .max(base_height);
+                let mut widths = monotone_widths(&raw_xs, boundaries.len() - 1);
+                if run.pill_slot {
+                    let raw_width = widths.iter().sum::<f32>();
+                    let pill_width = sanitize_non_negative(
+                        shaper
+                            .measure_box(InlineBoxKind::TaskPill { text: &slice })
+                            .width,
+                    );
+                    if let Some(last) = widths.last_mut() {
+                        *last += (pill_width - raw_width).max(0.0);
+                    }
+                }
 
-                let mut prev_x = 0.0_f32;
                 for (idx, pair) in boundaries.windows(2).enumerate() {
-                    let next_raw = raw_xs.get(idx + 1).copied().unwrap_or(prev_x);
-                    let next_x = sanitize_non_negative(next_raw).max(prev_x);
-                    let width = (next_x - prev_x).max(0.0);
-                    prev_x = next_x;
-
                     let cluster = slice
                         .get(rel_offsets[idx]..rel_offsets[idx + 1])
                         .unwrap_or("");
@@ -575,7 +591,7 @@ fn build_wrap_units<S: TextShaper>(
                     units.push(WrapUnit {
                         range: pair[0]..pair[1],
                         kind: RunKind::Text(*style),
-                        width,
+                        width: widths[idx],
                         height: line_h,
                         is_whitespace,
                         grapheme_starts: vec![pair[0]],
@@ -586,6 +602,30 @@ fn build_wrap_units<S: TextShaper>(
     }
 
     units
+}
+
+fn monotone_widths(raw_xs: &[f32], count: usize) -> Vec<f32> {
+    let mut widths = Vec::with_capacity(count);
+    let mut prev_x = 0.0_f32;
+    for idx in 0..count {
+        let next_raw = raw_xs.get(idx + 1).copied().unwrap_or(prev_x);
+        let next_x = sanitize_non_negative(next_raw).max(prev_x);
+        widths.push((next_x - prev_x).max(0.0));
+        prev_x = next_x;
+    }
+    widths
+}
+
+fn grapheme_widths<S: TextShaper>(
+    text: &Content,
+    range: Range<usize>,
+    boundaries: &[usize],
+    shaper: &S,
+) -> Vec<f32> {
+    let slice = text.slice(range.clone()).unwrap_or_default();
+    let rel_offsets: Vec<usize> = boundaries.iter().map(|&abs| abs - range.start).collect();
+    let raw_xs = shaper.shape_run(&slice, RunStyle::SyntaxRevealed, &rel_offsets);
+    monotone_widths(&raw_xs, boundaries.len() - 1)
 }
 
 struct LineWrapContext {

@@ -15,7 +15,7 @@ use gpui::{
 
 use crate::command_registry::{CommandAction, TaskCommand};
 use crate::editor_state::{EditorState, MouseDragTracker};
-use crate::shaper::{GpuiTextShaper, pixels_to_f32};
+use crate::shaper::{GpuiTextShaper, pill_geometry, pixels_to_f32};
 use crate::theme::EditorTheme;
 use crate::vim_host::{VimHost, selection_ranges_for_paint};
 
@@ -1069,6 +1069,35 @@ impl Element for EditorCanvasElement {
                             }
                         }
                     }
+                    RunKind::InlineBox(box_kind @ BoxKind::TaskPill { text }) => {
+                        let label = shaper.shape_box_label(box_kind);
+                        let (bg, border) = if text.starts_with('#') {
+                            (theme.chrome, theme.border)
+                        } else {
+                            (theme.surface, theme.pill_border)
+                        };
+                        let inset_y = 3.5_f32;
+                        let geometry = pill_geometry(run_x, pixels_to_f32(label.width));
+                        let box_h = (line.height - inset_y * 2.0).max(16.0);
+                        let box_bounds = Bounds::new(
+                            point(
+                                bounds.left() + px(geometry.box_x),
+                                bounds.top() + px(line_top + inset_y),
+                            ),
+                            size(px(geometry.box_w), px(box_h)),
+                        );
+                        let background =
+                            quad(box_bounds, px(5.0), bg, px(1.0), border, BorderStyle::Solid);
+                        inline_boxes.push(PaintedInlineBox {
+                            background,
+                            label_origin: point(
+                                bounds.left() + px(geometry.label_x),
+                                bounds.top() + px(line_top),
+                            ),
+                            label_height: px(line.height),
+                            label,
+                        });
+                    }
                     RunKind::InlineBox(box_kind) => {
                         let label = shaper.shape_box_label(box_kind);
                         let (bg, border, inset_x, inset_y) = match box_kind {
@@ -1078,17 +1107,8 @@ impl Element for EditorCanvasElement {
                             BoxKind::Frontmatter { .. } => {
                                 (theme.chrome, theme.pill_border, 0.0_f32, 2.0_f32)
                             }
-                            BoxKind::Checkbox { .. } => {
+                            BoxKind::Checkbox { .. } | BoxKind::TaskPill { .. } => {
                                 (theme.surface, theme.pill_border, 0.0_f32, 2.0_f32)
-                            }
-                            BoxKind::TaskPill { text } => {
-                                let (pill_bg, pill_border) = if text.starts_with('#') {
-                                    (theme.chrome, theme.border)
-                                } else {
-                                    (theme.surface, theme.pill_border)
-                                };
-                                let margin_x = if run.width >= 20.0 { 2.0_f32 } else { 0.0_f32 };
-                                (pill_bg, pill_border, margin_x, 3.5_f32)
                             }
                         };
                         let box_w = (run.width - inset_x * 2.0).max(16.0);

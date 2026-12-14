@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use anthology_layout::{
-    BoxKind, CaretShape, CursorState, Layout, LayoutConfig, MonospaceShaper, RunKind, RunStyle,
-    compute_reveal,
+    BoxKind, BoxSize, CaretShape, CursorState, InlineBoxKind, Layout, LayoutConfig, LineMetrics,
+    MonospaceShaper, RunKind, RunStyle, TextShaper, compute_reveal,
 };
 use anthology_parse::parse;
 use anthology_text::{Loaded, Selection, SelectionKind, TextBuffer, VisualKind};
@@ -860,46 +860,212 @@ fn click_inside_task_pill_maps_proportionally_into_token_and_reveals_only_that_p
     );
 }
 
+struct SlotShaper;
+
+const SLOT_CHAR_W: f32 = 10.0;
+const SLOT_LABEL_CHAR_W: f32 = 7.0;
+const SLOT_PILL_CHROME_W: f32 = 16.0;
+
+impl TextShaper for SlotShaper {
+    fn measure_grapheme(&self, cluster: &str, _style: RunStyle) -> f32 {
+        match cluster {
+            "" | "\n" | "\r\n" => 0.0,
+            _ => SLOT_CHAR_W,
+        }
+    }
+
+    fn line_metrics(&self, _style: RunStyle) -> LineMetrics {
+        LineMetrics::new(20.0, 16.0, 4.0)
+    }
+
+    fn measure_box(&self, kind: InlineBoxKind<'_>) -> BoxSize {
+        match kind {
+            InlineBoxKind::TaskPill { text } => BoxSize::new(
+                text.chars().count() as f32 * SLOT_LABEL_CHAR_W + SLOT_PILL_CHROME_W,
+                20.0,
+            ),
+            InlineBoxKind::Checkbox { .. } => BoxSize::new(5.0 * SLOT_CHAR_W, 20.0),
+            InlineBoxKind::InlineMath { tex } => {
+                BoxSize::new(tex.chars().count() as f32 * SLOT_CHAR_W, 20.0)
+            }
+            InlineBoxKind::DisplayMath { .. } | InlineBoxKind::Frontmatter { .. } => {
+                BoxSize::new(240.0, 40.0)
+            }
+        }
+    }
+}
+
+fn slot_width(token: &str) -> f32 {
+    let raw = token.chars().count() as f32 * SLOT_CHAR_W;
+    let pill = token.chars().count() as f32 * SLOT_LABEL_CHAR_W + SLOT_PILL_CHROME_W;
+    raw.max(pill)
+}
+
+const SLOT_TEXT: &str = "- [ ] Ship @due(2026-12-05) !med @sched(2026-12-03) !high #m3 @every(1w) done\nPara #tag here and #a\nAfter";
+
+const SLOT_TOKENS: [(usize, &str); 8] = [
+    (0, "@due(2026-12-05)"),
+    (0, "!med"),
+    (0, "@sched(2026-12-03)"),
+    (0, "!high"),
+    (0, "#m3"),
+    (0, "@every(1w)"),
+    (1, "#tag"),
+    (1, "#a"),
+];
+
+fn slot_layout(cursor: CursorState) -> Layout {
+    let buf = buffer(SLOT_TEXT);
+    let doc = parse(SLOT_TEXT);
+    Layout::build(&buf, &doc, cursor, &SlotShaper, LayoutConfig::default())
+}
+
+fn token_start(line: usize, token: &str) -> usize {
+    let line_start = SLOT_TEXT
+        .split_inclusive('\n')
+        .take(line)
+        .map(str::len)
+        .sum::<usize>();
+    line_start + SLOT_TEXT[line_start..].find(token).expect("token")
+}
+
+fn stops_from(layout: &Layout, line: usize, from: usize) -> Vec<(usize, f32)> {
+    layout.lines()[line]
+        .stops
+        .iter()
+        .filter(|s| s.offset >= from)
+        .map(|s| (s.offset, s.x))
+        .collect()
+}
+
 #[test]
-fn task_pill_width_never_exceeds_raw_revealed_width() {
-    let text = "- [ ] Ship @due(2026-12-05) !high #m3\nAfter";
-    let buf = buffer(text);
-    let doc = parse(text);
-    let shaper = MonospaceShaper::new(10.0, 20.0);
-    let after = text.find("After").expect("after");
-
-    let inactive = Layout::build(
-        &buf,
-        &doc,
-        CursorState::bar(after),
-        &shaper,
-        LayoutConfig::default(),
+fn slot_shaper_exercises_pills_both_wider_and_narrower_than_raw_text() {
+    let wider = SLOT_TOKENS
+        .iter()
+        .filter(|(_, t)| slot_width(t) > t.chars().count() as f32 * SLOT_CHAR_W)
+        .count();
+    let narrower = SLOT_TOKENS
+        .iter()
+        .filter(|(_, t)| slot_width(t) == t.chars().count() as f32 * SLOT_CHAR_W)
+        .count();
+    assert!(
+        wider >= 3 && narrower >= 3,
+        "wider {wider} narrower {narrower}"
     );
+}
 
-    for token in ["@due(2026-12-05)", "!high", "#m3"] {
-        let start = text.find(token).expect("token");
-        let pill_run = inactive.lines()[0]
+#[test]
+fn inactive_pill_occupies_the_larger_of_raw_and_pill_width() {
+    let inactive = slot_layout(CursorState::bar(SLOT_TEXT.len()));
+    for (line, token) in SLOT_TOKENS {
+        let start = token_start(line, token);
+        let run = inactive.lines()[line]
             .runs
             .iter()
-            .find(|r| r.range.start == start)
+            .find(|r| r.range == (start..start + token.len()))
             .expect("pill run");
-        let active = Layout::build(
-            &buf,
-            &doc,
-            CursorState::bar(start + 1),
-            &shaper,
-            LayoutConfig::default(),
-        );
-        let raw_run = active.lines()[0]
-            .runs
-            .iter()
-            .find(|r| r.range.start == start)
-            .expect("raw run");
         assert!(
-            pill_run.width <= raw_run.width,
-            "pill {token} width {} must not exceed raw width {}",
-            pill_run.width,
-            raw_run.width
+            matches!(&run.kind, RunKind::InlineBox(BoxKind::TaskPill { text }) if text == token),
+            "{token} renders as a pill: {:?}",
+            run.kind
+        );
+        assert_eq!(run.width, slot_width(token), "{token} slot width");
+    }
+}
+
+#[test]
+fn revealing_one_pill_never_moves_the_text_after_it() {
+    let inactive = slot_layout(CursorState::bar(SLOT_TEXT.len()));
+    for (line, token) in SLOT_TOKENS {
+        let start = token_start(line, token);
+        let end = start + token.len();
+        for cursor in [CursorState::bar(start + 1), CursorState::block(start)] {
+            let active = slot_layout(cursor);
+            assert!(
+                active.revealed().contains(&(start..end)),
+                "{token} revealed by {cursor:?}: {:?}",
+                active.revealed()
+            );
+            let raw_run = active.lines()[line]
+                .runs
+                .iter()
+                .find(|r| r.range.start == start)
+                .expect("raw run");
+            assert_eq!(raw_run.kind, RunKind::Text(RunStyle::SyntaxRevealed));
+            assert_eq!(raw_run.range, start..end, "{token} raw run is its own slot");
+            assert_eq!(raw_run.width, slot_width(token), "{token} raw slot width");
+            assert_eq!(
+                stops_from(&active, line, end),
+                stops_from(&inactive, line, end),
+                "{token}: text after the token keeps its x"
+            );
+            assert_eq!(active.lines()[line].width, inactive.lines()[line].width);
+        }
+    }
+}
+
+#[test]
+fn revealing_every_pill_on_a_task_line_at_once_never_moves_later_text() {
+    let inactive = slot_layout(CursorState::bar(SLOT_TEXT.len()));
+    let ship = SLOT_TEXT.find("Ship").expect("ship");
+    let whole_line = Selection {
+        anchor: ship,
+        head: ship,
+        kind: SelectionKind::Visual(VisualKind::Line),
+    };
+    let active = slot_layout(CursorState::new(whole_line, CaretShape::Block));
+    let revealed = active.revealed();
+    let mut first_line_tokens = 0;
+    for (line, token) in SLOT_TOKENS.iter().filter(|(l, _)| *l == 0) {
+        let start = token_start(*line, token);
+        let end = start + token.len();
+        if !revealed.contains(&(start..end)) {
+            continue;
+        }
+        first_line_tokens += 1;
+        assert_eq!(
+            active.x_of(end),
+            inactive.x_of(end),
+            "{token}: offset after the token keeps its x"
+        );
+    }
+    assert_eq!(first_line_tokens, 6, "revealed: {revealed:?}");
+    let done = SLOT_TEXT.find("done").expect("done");
+    assert_eq!(stops_from(&active, 0, done), stops_from(&inactive, 0, done));
+}
+
+#[test]
+fn caret_and_clicks_inside_a_revealed_raw_token_map_to_its_bytes() {
+    for (line, token) in SLOT_TOKENS {
+        let start = token_start(line, token);
+        let end = start + token.len();
+        let active = slot_layout(CursorState::bar(start + 1));
+        let buf = buffer(SLOT_TEXT);
+        let doc = parse(SLOT_TEXT);
+        let visual = &active.lines()[line];
+        let x0 = active.x_of(start);
+        let y = visual.y + visual.height * 0.5;
+
+        let in_slot: Vec<usize> = visual
+            .stops
+            .iter()
+            .map(|s| s.offset)
+            .filter(|o| (start..=end).contains(o))
+            .collect();
+        assert_eq!(in_slot, (start..=end).collect::<Vec<_>>(), "{token} stops");
+
+        for (i, offset) in (start..end).enumerate() {
+            let x = x0 + i as f32 * SLOT_CHAR_W;
+            assert_eq!(active.x_of(offset), x, "{token} x of byte {offset}");
+            assert_eq!(active.offset_at_point(x + 1.0, y), offset);
+            assert_eq!(active.click_offset_at_point(&buf, &doc, x + 1.0, y), offset);
+        }
+        assert_eq!(active.x_of(end), x0 + slot_width(token));
+        let raw_end_x = x0 + token.len() as f32 * SLOT_CHAR_W;
+        let pad_click = active.click_offset_at_point(&buf, &doc, raw_end_x + 1.0, y);
+        assert!(
+            pad_click == end || pad_click == end - 1,
+            "{token} click just past the raw text lands at {pad_click}"
         );
     }
 }
