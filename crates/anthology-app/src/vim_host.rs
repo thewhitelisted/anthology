@@ -307,17 +307,13 @@ impl VimHost {
             && !state.selected_range().is_empty()
         {
             let range = state.selected_range();
-            let typed = match &over {
-                OverSelection::Type(text) => text.as_str(),
-                OverSelection::Delete | OverSelection::ThenEngine(_) => "",
-            };
             if !state.is_read_only()
                 && let Some(content) = state.content()
             {
                 self.engine
-                    .note_typed_over_selection(content, range.clone(), typed);
+                    .note_typed_over_selection(content, range.clone());
             }
-            let mutated = match state.replace_range_with_edits(range, typed) {
+            let mutated = match state.replace_range_with_edits(range, "") {
                 Some(applied) => {
                     self.notify_edited(&applied);
                     true
@@ -327,6 +323,7 @@ impl VimHost {
             match over {
                 OverSelection::ThenEngine(next) if mutated => input = next,
                 _ => {
+                    state.set_caret_shape(Self::caret_shape_for_mode(self.engine.mode()));
                     return VimStepReport {
                         consumed: true,
                         mutated,
@@ -561,15 +558,12 @@ impl VimHost {
 enum OverSelection {
     Delete,
     ThenEngine(Input),
-    Type(String),
 }
 
 fn over_selection(input: &Input, mode: Mode) -> Option<OverSelection> {
-    let replace = match mode {
-        Mode::Insert => false,
-        Mode::Replace => true,
-        _ => return None,
-    };
+    if !matches!(mode, Mode::Insert | Mode::Replace) {
+        return None;
+    }
     let typed = match input {
         Input::Text(text) if text.is_empty() => return Some(OverSelection::Delete),
         Input::Text(text) => text.clone(),
@@ -586,11 +580,7 @@ fn over_selection(input: &Input, mode: Mode) -> Option<OverSelection> {
         },
         _ => return None,
     };
-    Some(if replace {
-        OverSelection::Type(typed)
-    } else {
-        OverSelection::ThenEngine(Input::Text(typed))
-    })
+    Some(OverSelection::ThenEngine(Input::Text(typed)))
 }
 
 fn empty_buffer() -> TextBuffer {

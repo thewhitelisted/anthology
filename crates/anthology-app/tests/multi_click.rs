@@ -715,7 +715,7 @@ fn vim_shift_click_in_visual_extends_the_visual_selection() {
 }
 
 #[test]
-fn vim_replace_typing_replaces_a_mouse_selection_then_keeps_overwriting() {
+fn vim_replace_typing_over_a_mouse_selection_switches_to_insert() {
     let text = "keep word here\n";
     let mut h = Harness::vim(text);
     h.key('R');
@@ -724,10 +724,11 @@ fn vim_replace_typing_replaces_a_mouse_selection_then_keeps_overwriting() {
     assert_eq!(h.selected(), "word");
     h.key('x');
     assert_eq!(h.state.text(), "keep x here\n");
-    assert_eq!(h.vim.mode(), Mode::Replace);
+    assert_eq!(h.vim.mode(), Mode::Insert);
+    assert_eq!(h.vim.mode_label(), "INSERT");
     assert_eq!(h.state.selection(), exclusive(6, 6));
     h.key('y');
-    assert_eq!(h.state.text(), "keep xyhere\n");
+    assert_eq!(h.state.text(), "keep xy here\n");
     h.named(KeyCode::Esc);
     assert_eq!(h.vim.mode(), Mode::Normal);
     h.key('u');
@@ -736,15 +737,17 @@ fn vim_replace_typing_replaces_a_mouse_selection_then_keeps_overwriting() {
     let mut h = Harness::vim(text);
     h.key('R');
     h.clicks(h.at(find(text, "word"), 0.5), 2);
-    h.text("ab");
-    assert_eq!(h.state.text(), "keep ab here\n");
+    h.key('h');
+    h.key('i');
+    assert_eq!(h.state.text(), "keep hi here\n");
+    assert_eq!(h.vim.mode(), Mode::Insert);
 
     let mut h = Harness::vim(text);
     h.key('R');
     h.clicks(h.at(find(text, "word"), 0.5), 2);
     h.named(KeyCode::Backspace);
     assert_eq!(h.state.text(), "keep  here\n");
-    assert_eq!(h.vim.mode(), Mode::Replace);
+    assert_eq!(h.vim.mode(), Mode::Insert);
 }
 
 #[test]
@@ -903,13 +906,13 @@ fn dot_repeat_after_typing_over_a_selection_replaces_the_same_extent() {
     h.text("x");
     h.text("t");
     h.named(KeyCode::Esc);
-    assert_eq!(h.state.text(), "keep textre\nkeep word here\n");
+    assert_eq!(h.state.text(), "keep text here\nkeep word here\n");
     for key in ['j', '0', 'w', '.'] {
         h.key(key);
     }
-    assert_eq!(h.state.text(), "keep textre\nkeep textre\n");
+    assert_eq!(h.state.text(), "keep text here\nkeep text here\n");
     h.key('u');
-    assert_eq!(h.state.text(), "keep textre\nkeep word here\n");
+    assert_eq!(h.state.text(), "keep text here\nkeep word here\n");
 }
 
 #[test]
@@ -973,10 +976,10 @@ fn dot_repeat_over_a_selection_clamps_at_the_line_and_buffer_end() {
     h.text("2");
     h.text("3");
     h.named(KeyCode::Esc);
-    let after = "keep 123ere\nab\n";
+    let after = "keep 123 here\nab\n";
     assert_eq!(h.state.text(), after);
     dot(&mut h, find(after, "ab"));
-    assert_eq!(h.state.text(), "keep 123ere\n123\n");
+    assert_eq!(h.state.text(), "keep 123 here\n123\n");
 }
 
 #[test]
