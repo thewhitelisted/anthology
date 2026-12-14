@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use anthology_parse::{BlockKind, parse};
+use anthology_parse::{BlockKind, line_content, parse};
 use anthology_vault::agenda::{Priority, TaskState};
 use anthology_vault::dates::{Interval, RepeatRule, Unit, parse_date};
 use anthology_vault::db::VaultDb;
@@ -182,6 +182,8 @@ fn piece() -> impl Strategy<Value = &'static str> {
         " ",
         "\n",
         "\r\n",
+        "\r",
+        "\n\r",
         "\n\n",
         "*",
         "_",
@@ -213,9 +215,10 @@ proptest! {
                 let Some(task) = item.task else {
                     continue;
                 };
-                let start = text[..task.checkbox.start].rfind('\n').map_or(0, |n| n + 1);
-                let end = text[start..].find('\n').map_or(text.len(), |n| start + n);
-                let t = task_line_tokens(&block, &text, start..end);
+                let line = line_content(&text, task.checkbox.start);
+                let start = line.start;
+                prop_assert!(start == 0 || matches!(text.as_bytes()[start - 1], b'\n' | b'\r'), "{text:?}");
+                let t = task_line_tokens(&block, &text, line);
                 expected.push((
                     start,
                     t.priority,
@@ -230,6 +233,9 @@ proptest! {
             .iter()
             .map(|r| (r.byte_offset, r.priority, r.dates.sched, r.dates.due, r.repeat, r.invalid_tokens))
             .collect();
+        for row in &rows {
+            prop_assert!(!row.text.contains(['\r', '\n']), "{text:?}");
+        }
         prop_assert_eq!(got, expected, "{:?}", text);
     }
 }
@@ -244,6 +250,71 @@ fn offsets_are_line_starts_after_a_bom_and_keep_crlf_out_of_the_title() {
         .map(|t| (t.byte_offset, t.text))
         .collect();
     assert_eq!(got, vec![(3, "one".to_owned()), (14, "two".to_owned())]);
+}
+
+#[test]
+fn a_lone_cr_ends_a_task_line_as_the_parser_reads_it() {
+    let got = |text: &str| -> Vec<(usize, Option<Priority>, Option<jiff::civil::Date>, String)> {
+        tasks(text)
+            .into_iter()
+            .map(|t| (t.byte_offset, t.priority, t.dates.due, t.text))
+            .collect()
+    };
+    assert_eq!(
+        got("- [ ] a !high\r- [ ] b @due(2026-01-01)\n"),
+        vec![
+            (0, Some(Priority::High), None, "a".to_owned()),
+            (14, None, date("2026-01-01"), "b".to_owned()),
+        ]
+    );
+    assert_eq!(
+        got("- [ ] b !high\r- [ ] a\n"),
+        vec![
+            (0, Some(Priority::High), None, "b".to_owned()),
+            (14, None, None, "a".to_owned()),
+        ]
+    );
+    assert_eq!(
+        got("- [ ] a\r- [ ] b\r"),
+        vec![
+            (0, None, None, "a".to_owned()),
+            (8, None, None, "b".to_owned())
+        ]
+    );
+}
+
+#[test]
+fn crlf_and_mixed_line_endings_start_each_task_at_its_own_line() {
+    let got = |text: &str| -> Vec<(usize, Option<Priority>, String)> {
+        tasks(text)
+            .into_iter()
+            .map(|t| (t.byte_offset, t.priority, t.text))
+            .collect()
+    };
+    assert_eq!(
+        got("- [ ] a !low\r\n- [ ] b\r\n"),
+        vec![
+            (0, Some(Priority::Low), "a".to_owned()),
+            (14, None, "b".to_owned())
+        ]
+    );
+    assert_eq!(
+        got("- [ ] a\r\n- [ ] b !med\r- [ ] c\n- [ ] d !high"),
+        vec![
+            (0, None, "a".to_owned()),
+            (9, Some(Priority::Med), "b".to_owned()),
+            (22, None, "c".to_owned()),
+            (30, Some(Priority::High), "d".to_owned()),
+        ]
+    );
+    assert_eq!(
+        got("- [ ] a\n\r- [ ] b\r\r\n- [ ] c"),
+        vec![
+            (0, None, "a".to_owned()),
+            (9, None, "b".to_owned()),
+            (19, None, "c".to_owned())
+        ]
+    );
 }
 
 #[test]

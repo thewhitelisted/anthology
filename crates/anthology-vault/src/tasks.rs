@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use anthology_parse::{Block, BlockKind, Inline, Span, parse};
+use anthology_parse::{Block, BlockKind, Inline, Span, line_content, parse};
 
 use crate::agenda::{Priority, TaskState};
 use crate::agenda_index::{Loc, Row, VaultPath};
@@ -140,12 +140,6 @@ fn state(s: anthology_parse::TaskState) -> TaskState {
     }
 }
 
-fn line_around(text: &str, at: usize) -> Range<usize> {
-    let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
-    let end = text[at..].find('\n').map_or(text.len(), |n| at + n);
-    start..end
-}
-
 fn title(text: &str, from: usize, to: usize, known: &[Span]) -> String {
     let mut out = String::new();
     let mut at = from;
@@ -182,7 +176,7 @@ pub fn task_lines(text: &str) -> Vec<TaskLine> {
             let Some(task) = item.task else {
                 continue;
             };
-            let line = line_around(text, task.checkbox.start);
+            let line = line_content(text, task.checkbox.start);
             let from = inlines.partition_point(|i| i.span().start < line.start);
             let to = inlines.partition_point(|i| i.span().start < line.end);
             let tokens = tokens_in(&inlines[from..to], text, line.clone());
