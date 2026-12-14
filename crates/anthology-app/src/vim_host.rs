@@ -300,28 +300,39 @@ impl VimHost {
         layout: &Layout,
         diagnostics: &[Span],
     ) -> VimStepReport {
+        let mut input = input;
         if let Some(over) = over_selection(&input, self.engine.mode())
             && self.enabled
             && state.selection().kind == SelectionKind::Exclusive
             && !state.selected_range().is_empty()
         {
+            let range = state.selected_range();
             let typed = match &over {
                 OverSelection::Type(text) => text.as_str(),
-                OverSelection::Delete | OverSelection::ThenEngine => "",
+                OverSelection::Delete | OverSelection::ThenEngine(_) => "",
             };
-            let mutated = match state.replace_range_with_edits(state.selected_range(), typed) {
+            if !state.is_read_only()
+                && let Some(content) = state.content()
+            {
+                self.engine
+                    .note_typed_over_selection(content, range.clone(), typed);
+            }
+            let mutated = match state.replace_range_with_edits(range, typed) {
                 Some(applied) => {
                     self.notify_edited(&applied);
                     true
                 }
                 None => false,
             };
-            if !matches!(over, OverSelection::ThenEngine) || !mutated {
-                return VimStepReport {
-                    consumed: true,
-                    mutated,
-                    ..VimStepReport::default()
-                };
+            match over {
+                OverSelection::ThenEngine(next) if mutated => input = next,
+                _ => {
+                    return VimStepReport {
+                        consumed: true,
+                        mutated,
+                        ..VimStepReport::default()
+                    };
+                }
             }
         }
         let adapter = VimLayoutAdapter::new(layout);
@@ -549,7 +560,7 @@ impl VimHost {
 
 enum OverSelection {
     Delete,
-    ThenEngine,
+    ThenEngine(Input),
     Type(String),
 }
 
@@ -562,9 +573,13 @@ fn over_selection(input: &Input, mode: Mode) -> Option<OverSelection> {
     let typed = match input {
         Input::Text(text) if text.is_empty() => return Some(OverSelection::Delete),
         Input::Text(text) => text.clone(),
-        Input::Key(key) if key.modifiers() == Modifiers::NONE => match key.code() {
+        Input::Key(key) if !key.modifiers().ctrl && !key.modifiers().alt => match key.code() {
             KeyCode::Backspace | KeyCode::Delete => return Some(OverSelection::Delete),
-            KeyCode::Enter => return Some(OverSelection::ThenEngine),
+            KeyCode::Enter => {
+                let enter = Key::new(KeyCode::Enter, Modifiers::NONE)
+                    .expect("an unmodified Enter is a valid key");
+                return Some(OverSelection::ThenEngine(Input::Key(enter)));
+            }
             KeyCode::Tab => "\t".to_owned(),
             KeyCode::Char(c) => c.to_string(),
             _ => return None,
@@ -574,7 +589,7 @@ fn over_selection(input: &Input, mode: Mode) -> Option<OverSelection> {
     Some(if replace {
         OverSelection::Type(typed)
     } else {
-        OverSelection::ThenEngine
+        OverSelection::ThenEngine(Input::Text(typed))
     })
 }
 

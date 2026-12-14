@@ -60,6 +60,7 @@ impl MouseSelection {
         {
             self.first = None;
             self.gesture = None;
+            vim.leave_visual(state.selection().head, state);
             let command = if press.alt {
                 TaskCommand::Cancel
             } else {

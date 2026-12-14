@@ -768,6 +768,217 @@ fn double_click_on_emoji_selects_the_emoji_run_whole() {
     assert_eq!(h.selected(), "hi");
 }
 
+fn shifted(code: KeyCode) -> Key {
+    Key::new(
+        code,
+        Modifiers {
+            shift: true,
+            ..Modifiers::NONE
+        },
+    )
+    .expect("a shifted named key is valid")
+}
+
+#[test]
+fn shifted_editing_keys_replace_a_mouse_selection_in_insert_and_replace() {
+    let text = "keep word here\n";
+    let cases = [
+        ('i', KeyCode::Enter, "keep \n here\n"),
+        ('i', KeyCode::Tab, "keep \t here\n"),
+        ('i', KeyCode::Backspace, "keep  here\n"),
+        ('i', KeyCode::Delete, "keep  here\n"),
+        ('R', KeyCode::Tab, "keep \t here\n"),
+        ('R', KeyCode::Backspace, "keep  here\n"),
+    ];
+    for (entry, code, want) in cases {
+        let mut h = Harness::vim(text);
+        h.key(entry);
+        h.clicks(h.at(find(text, "word"), 0.5), 2);
+        let layout = h.layout();
+        let report = h
+            .vim
+            .step(Input::Key(shifted(code)), &mut h.state, &layout, &[]);
+        assert!(report.consumed, "{entry} {code:?}");
+        assert_eq!(h.state.text(), want, "{entry} {code:?}");
+    }
+}
+
+const PLAIN_TASK: &str = "- [ ] plain task\nsecond line here\n";
+
+fn checkbox_point(h: &Harness) -> ((f32, f32), usize) {
+    let layout = h.layout();
+    let checkbox = layout.lines()[0]
+        .runs
+        .iter()
+        .find(|run| matches!(run.kind, RunKind::InlineBox(BoxKind::Checkbox { .. })))
+        .expect("checkbox")
+        .clone();
+    (
+        (
+            checkbox.x + checkbox.width * 0.5,
+            layout.lines()[0].y + LINE_H * 0.5,
+        ),
+        checkbox.range.start,
+    )
+}
+
+fn press_checkbox(h: &mut Harness) {
+    let (point, offset) = checkbox_point(h);
+    let outcome = h.press(point, 1, false);
+    assert_eq!(
+        outcome,
+        PressOutcome::Task {
+            command: TaskCommand::Toggle,
+            offset
+        }
+    );
+    let result = h
+        .vim
+        .registry()
+        .execute_task_at(TaskCommand::Toggle, offset, &mut h.state);
+    h.vim.notify_edited(&result.applied);
+}
+
+#[test]
+fn vim_checkbox_press_in_normal_and_insert_toggles_without_selecting_or_revealing() {
+    for entry in [None, Some('i')] {
+        let mut h = Harness::vim(PLAIN_TASK);
+        h.state.set_caret(PLAIN_TASK.len());
+        if let Some(key) = entry {
+            h.key(key);
+        }
+        let mode = h.vim.mode();
+        let before = h.state.selection();
+        press_checkbox(&mut h);
+        assert!(h.state.text().starts_with("- [x] plain"), "{entry:?}");
+        assert_eq!(h.vim.mode(), mode, "{entry:?}");
+        assert_eq!(h.state.selection(), before, "{entry:?}");
+        assert!(h.layout().revealed().is_empty(), "{entry:?}");
+        assert_eq!(h.mouse.unit(), None);
+    }
+}
+
+#[test]
+fn vim_checkbox_press_in_visual_toggles_and_returns_to_normal_at_the_visual_head() {
+    let second = find(PLAIN_TASK, "second") + 2;
+    for entry in ['v', 'V'] {
+        let mut h = Harness::vim(PLAIN_TASK);
+        h.state.set_caret(second);
+        h.key(entry);
+        h.key('l');
+        let head = h.state.selection().head;
+        press_checkbox(&mut h);
+        assert!(h.state.text().starts_with("- [x] plain"), "{entry}");
+        assert_eq!(h.vim.mode(), Mode::Normal, "{entry}");
+        assert_eq!(h.state.selection(), Selection::caret(head), "{entry}");
+        assert!(h.layout().revealed().is_empty(), "{entry}");
+    }
+}
+
+fn dot(h: &mut Harness, at: usize) {
+    h.state.set_caret(at);
+    h.key('.');
+}
+
+#[test]
+fn dot_repeat_after_typing_over_a_selection_replaces_the_same_extent() {
+    let text = "keep word here\nkeep word here\n";
+    let mut h = Harness::vim(text);
+    h.key('i');
+    h.clicks(h.at(find(text, "word"), 0.5), 2);
+    h.text("text");
+    h.named(KeyCode::Esc);
+    for key in ['j', '0', 'w', '.'] {
+        h.key(key);
+    }
+    assert_eq!(h.state.text(), "keep text here\nkeep text here\n");
+    h.key('u');
+    assert_eq!(h.state.text(), "keep text here\nkeep word here\n");
+
+    let mut h = Harness::vim(text);
+    h.key('R');
+    h.clicks(h.at(find(text, "word"), 0.5), 2);
+    h.text("t");
+    h.text("e");
+    h.text("x");
+    h.text("t");
+    h.named(KeyCode::Esc);
+    assert_eq!(h.state.text(), "keep textre\nkeep word here\n");
+    for key in ['j', '0', 'w', '.'] {
+        h.key(key);
+    }
+    assert_eq!(h.state.text(), "keep textre\nkeep textre\n");
+    h.key('u');
+    assert_eq!(h.state.text(), "keep textre\nkeep word here\n");
+}
+
+#[test]
+fn dot_repeat_over_a_multi_line_selection_keeps_the_line_shape() {
+    let text = "aaaa bbbb\ncccc dddd\neeee ffff\ngggg hhhh\n";
+    let mut h = Harness::vim(text);
+    h.key('i');
+    h.clicks(h.at(find(text, "bbbb"), 0.5), 2);
+    assert!(h.drag(h.at(find(text, "cccc"), 0.5)));
+    assert_eq!(h.selected(), "bbbb\ncccc");
+    h.text("Z");
+    h.named(KeyCode::Esc);
+    let after = "aaaa Z dddd\neeee ffff\ngggg hhhh\n";
+    assert_eq!(h.state.text(), after);
+    dot(&mut h, find(after, "ffff"));
+    assert_eq!(h.state.text(), "aaaa Z dddd\neeee Z hhhh\n");
+
+    let text = "keep two\nnext\nlast\n";
+    let mut h = Harness::vim(text);
+    h.key('R');
+    h.clicks(h.at(1, 0.5), 3);
+    assert_eq!(h.selected(), "keep two\n");
+    h.text("X");
+    h.named(KeyCode::Esc);
+    assert_eq!(h.state.text(), "Xnext\nlast\n");
+    dot(&mut h, find("Xnext\nlast\n", "last"));
+    assert_eq!(h.state.text(), "Xnext\nX");
+}
+
+#[test]
+fn dot_repeat_over_a_selection_clamps_at_the_line_and_buffer_end() {
+    let text = "keep word here\nxy\nzz";
+    let mut h = Harness::vim(text);
+    h.key('i');
+    h.clicks(h.at(find(text, "word"), 0.5), 2);
+    h.text("T");
+    h.named(KeyCode::Esc);
+    let after = "keep T here\nxy\nzz";
+    dot(&mut h, find(after, "xy"));
+    assert_eq!(h.state.text(), "keep T here\nT\nzz");
+    h.key('u');
+    assert_eq!(h.state.text(), after);
+
+    let text = "aaaa bbbb\ncccc\nlast";
+    let mut h = Harness::vim(text);
+    h.key('i');
+    h.clicks(h.at(find(text, "bbbb"), 0.5), 2);
+    assert!(h.drag(h.at(find(text, "cccc"), 0.5)));
+    h.text("Z");
+    h.named(KeyCode::Esc);
+    let after = "aaaa Z\nlast";
+    assert_eq!(h.state.text(), after);
+    dot(&mut h, find(after, "ast"));
+    assert_eq!(h.state.text(), "aaaa Z\nlZ");
+
+    let text = "keep word here\nab\n";
+    let mut h = Harness::vim(text);
+    h.key('R');
+    h.clicks(h.at(find(text, "word"), 0.5), 2);
+    h.text("1");
+    h.text("2");
+    h.text("3");
+    h.named(KeyCode::Esc);
+    let after = "keep 123ere\nab\n";
+    assert_eq!(h.state.text(), after);
+    dot(&mut h, find(after, "ab"));
+    assert_eq!(h.state.text(), "keep 123ere\n123\n");
+}
+
 #[test]
 fn mouse_selections_leave_the_layout_laws_intact() {
     let text = "# Head **bold** [link](<a.md>) $x^2$\n- [ ] task @due(2026-12-05) #t\n\nplain\n";
