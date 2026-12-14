@@ -111,6 +111,7 @@ pub struct EditorState {
     cursor: CursorState,
     goal_x: Option<f32>,
     scroll_y: f32,
+    followed: Option<(Option<EditStamp>, CursorState)>,
     source: DocumentSource,
     status_message: String,
     conflict: Option<Box<SaveConflict>>,
@@ -151,6 +152,7 @@ impl EditorState {
                     cursor: CursorState::bar(initial_caret),
                     goal_x: None,
                     scroll_y: 0.0,
+                    followed: None,
                     source,
                     status_message,
                     conflict: None,
@@ -166,6 +168,7 @@ impl EditorState {
                     cursor: CursorState::bar(0),
                     goal_x: None,
                     scroll_y: 0.0,
+                    followed: None,
                     source,
                     status_message: format!("Read-only: invalid UTF-8 at file byte {offset}"),
                     conflict: None,
@@ -341,6 +344,23 @@ impl EditorState {
 
     pub fn apply_scroll(&self, layout: &mut Layout) {
         layout.scroll_to_y(self.scroll_y);
+    }
+
+    pub fn follow_caret(&mut self, layout: &mut Layout) {
+        let key = (self.edit_stamp(), self.cursor);
+        if self.followed != Some(key) {
+            self.followed = Some(key);
+            let line = layout.visual_line_layout_at(self.cursor.selection.head);
+            let top = line.y;
+            let bottom = line.y + line.height;
+            let height = layout.viewport_height();
+            if top < self.scroll_y {
+                self.set_scroll_y(top);
+            } else if bottom > self.scroll_y + height {
+                self.set_scroll_y((bottom - height).min(top));
+            }
+        }
+        self.apply_scroll(layout);
     }
 
     pub fn hit_test_point(&self, layout: &Layout, x: f32, y: f32) -> usize {

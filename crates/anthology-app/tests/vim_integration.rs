@@ -813,6 +813,115 @@ fn a_cached_layout_follows_scroll_so_h_m_l_use_the_viewport_on_screen() {
     assert_eq!(h.state.selection().head, line_start(5));
 }
 
+impl VimHarness {
+    fn frame(&mut self) -> anthology_layout::Layout {
+        let mut layout = self.build_layout();
+        self.state.follow_caret(&mut layout);
+        layout
+    }
+
+    fn followed_keys(&mut self, seq: &[Key]) {
+        for key in seq {
+            let layout = self.frame();
+            self.vim
+                .step(Input::Key(*key), &mut self.state, &layout, &[]);
+        }
+    }
+
+    fn typed(&mut self, seq: &str) {
+        let keys: Vec<Key> = seq.chars().map(|c| Key::char(c).expect("key")).collect();
+        self.followed_keys(&keys);
+    }
+
+    fn assert_caret_visible(&mut self, what: &str) {
+        let layout = self.frame();
+        let head = self.state.selection().head;
+        let line = layout.visual_line_at(head);
+        let viewport = layout.viewport();
+        assert!(
+            viewport.first.start <= line.start && line.start <= viewport.last.start,
+            "{what}: caret {head} on {line:?} outside {viewport:?}"
+        );
+    }
+}
+
+#[test]
+fn every_caret_move_scrolls_just_enough_to_keep_the_caret_line_visible() {
+    let text: String = (0..60).map(|i| format!("line {i:02}\n")).collect();
+    let line_start = |i: usize| i * "line 00\n".len();
+    let mut h = VimHarness::new(&text);
+    let enter = Key::new(KeyCode::Enter, Modifiers::NONE).expect("enter");
+    let esc = Key::new(KeyCode::Esc, Modifiers::NONE).expect("esc");
+    let ctrl_o = Key::new(KeyCode::Char('o'), Modifiers::CTRL).expect("ctrl-o");
+
+    h.assert_caret_visible("start");
+    assert_eq!(h.state.scroll_y(), 0.0);
+
+    h.typed("G");
+    assert_eq!(h.state.selection().head, line_start(59));
+    h.assert_caret_visible("G");
+    assert_eq!(h.frame().viewport().last.start, line_start(59));
+
+    h.typed("gg");
+    h.assert_caret_visible("gg");
+    assert_eq!(h.state.scroll_y(), 0.0);
+
+    for step in 1..=15 {
+        h.typed("j");
+        assert_eq!(h.state.selection().head, line_start(step));
+        h.assert_caret_visible("j");
+    }
+    assert_eq!(h.frame().viewport().first.start, line_start(6));
+    assert_eq!(h.frame().viewport().last.start, line_start(15));
+    h.typed("k");
+    assert_eq!(
+        h.frame().viewport().first.start,
+        line_start(6),
+        "k inside the viewport does not scroll"
+    );
+
+    h.typed("/line 47");
+    h.followed_keys(&[enter]);
+    assert_eq!(h.state.selection().head, line_start(47));
+    h.assert_caret_visible("/ search");
+
+    h.typed("n");
+    h.assert_caret_visible("n");
+
+    h.followed_keys(&[ctrl_o]);
+    assert!(h.state.selection().head < line_start(20));
+    h.assert_caret_visible("ctrl-o");
+
+    h.typed("Go");
+    h.typed("tail");
+    h.followed_keys(&[esc]);
+    h.assert_caret_visible("insert at the end");
+    h.typed("gg");
+    h.typed("u");
+    h.assert_caret_visible("undo");
+
+    h.typed("gg");
+    h.assert_caret_visible("gg again");
+    let layout = h.frame();
+    h.state.move_down_in_layout(&layout, false);
+    for _ in 0..30 {
+        let layout = h.frame();
+        h.state.move_down_in_layout(&layout, false);
+    }
+    h.assert_caret_visible("standard down keys");
+
+    let before = h.state.scroll_y();
+    let max_scroll = h.frame().total_height() - h.layout_config.viewport_height;
+    h.state.scroll_by(-before, max_scroll);
+    assert_eq!(h.state.scroll_y(), 0.0);
+    h.frame();
+    assert_eq!(
+        h.state.scroll_y(),
+        0.0,
+        "a wheel scroll with no caret move stays put"
+    );
+}
+
 #[test]
 fn vim_has_no_chord_and_is_toggled_through_the_command() {
     let banned = Keystroke::parse("cmd-shift-v").expect("keystroke");

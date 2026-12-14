@@ -458,6 +458,10 @@ impl Layout {
         self.first_visible_index = idx;
     }
 
+    pub fn viewport_height(&self) -> f32 {
+        self.viewport_height
+    }
+
     pub fn set_viewport_height(&mut self, height: f32) {
         self.viewport_height = sanitize_non_negative(height);
     }

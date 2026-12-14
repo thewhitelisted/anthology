@@ -956,33 +956,34 @@ impl Element for EditorCanvasElement {
             max_width: Some(width),
             viewport_height: height,
         };
-        let cached = self.editor.update(cx, |view, _| {
+        let theme = self.editor.read(cx).theme.clone();
+        let shaper = GpuiTextShaper::new(window.text_system().clone(), theme.clone());
+        let (layout_key, layout) = self.editor.update(cx, |view, _| {
             let key = LayoutKey {
                 stamp: view.state.edit_stamp(),
                 cursor: view.state.cursor(),
                 width_bits: width.to_bits(),
                 height_bits: height.to_bits(),
             };
-            let layout = if view.layout_key == Some(key) {
-                view.last_layout.take().map(|mut layout| {
-                    view.state.apply_scroll(&mut layout);
-                    layout
-                })
+            let cached = if view.layout_key == Some(key) {
+                view.last_layout.take()
             } else {
                 None
             };
+            let layout = cached
+                .or_else(|| view.state.build_layout(&shaper, config))
+                .map(|mut layout| {
+                    view.state.follow_caret(&mut layout);
+                    layout
+                });
             (key, layout)
         });
-        let (layout_key, cached_layout) = cached;
         let view = self.editor.read(cx);
-        let theme = view.theme.clone();
-        let shaper = GpuiTextShaper::new(window.text_system().clone(), theme.clone());
         let now = Instant::now();
         let stamp = view.state.edit_stamp();
         let feedback = view.feedback.as_ref();
 
-        let Some(layout) = cached_layout.or_else(|| view.state.build_layout(&shaper, config))
-        else {
+        let Some(layout) = layout else {
             return EditorPrepaintState {
                 layout: None,
                 layout_key,
