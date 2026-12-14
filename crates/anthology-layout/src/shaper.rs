@@ -11,6 +11,8 @@ pub enum RunStyle {
     Frontmatter,
     BlockQuote,
     CollapsedSummary,
+    ListMarker,
+    PillToken,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -34,11 +36,20 @@ impl LineMetrics {
 pub struct BoxSize {
     pub width: f32,
     pub height: f32,
+    pub ink_inset: f32,
 }
 
 impl BoxSize {
     pub const fn new(width: f32, height: f32) -> Self {
-        Self { width, height }
+        Self {
+            width,
+            height,
+            ink_inset: 0.0,
+        }
+    }
+
+    pub const fn with_ink_inset(self, ink_inset: f32) -> Self {
+        Self { ink_inset, ..self }
     }
 }
 
@@ -135,9 +146,9 @@ impl TextShaper for MonospaceShaper {
             InlineBoxKind::Frontmatter { .. } => {
                 BoxSize::new(self.char_width * 24.0, self.line_height)
             }
-            InlineBoxKind::Checkbox { .. } => BoxSize::new(self.char_width * 2.0, self.line_height),
+            InlineBoxKind::Checkbox { .. } => BoxSize::new(self.char_width * 5.0, self.line_height),
             InlineBoxKind::TaskPill { text } => {
-                let cols = (text.chars().count().max(1) + 2) as f32;
+                let cols = text.chars().count().max(1) as f32;
                 BoxSize::new(cols * self.char_width, self.line_height)
             }
         }

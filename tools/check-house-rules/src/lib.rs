@@ -14,6 +14,7 @@ use scan::{Comment, Scan, has_word};
 pub const PROSE_FILES: &[&str] = &["BUILD_PLAN.md", "CLAUDE.md", "DESIGN.md", "SPEC.md"];
 
 pub const LINT_EXCEPTIONS: &[(&str, &str)] = &[
+    ("crates/anthology-app/src/clock.rs", "disallowed_methods"),
     ("crates/anthology-vault/src/disk_guard.rs", "unsafe_code"),
     (
         "crates/anthology-vault/src/save_batch.rs",
@@ -108,6 +109,11 @@ pub fn kind(path: &str) -> Kind {
         .any(|pair| matches!(pair, ["tests", "data" | "fixtures"]));
     let extension = name.rsplit_once('.').map(|(_, extension)| extension);
     if is_test_data && !matches!(extension, Some("rs" | "lean" | "sh")) {
+        return Kind::NoComments;
+    }
+    if path.starts_with("crates/anthology-app/assets/")
+        && matches!(extension, Some("svg" | "png" | "icns" | "ico"))
+    {
         return Kind::NoComments;
     }
     match name {

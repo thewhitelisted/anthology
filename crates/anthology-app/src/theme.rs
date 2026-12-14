@@ -1,5 +1,31 @@
-use anthology_layout::RunStyle;
+use anthology_layout::{LineBlockStyle, RunStyle};
+
+use crate::pill::PillState;
+use crate::shaper::{PILL_FONT_SIZE, PillPart};
 use gpui::{Font, FontWeight, Hsla, Pixels, font, px, rgb, rgba};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskTone {
+    Active,
+    Done,
+    Cancelled,
+}
+
+impl TaskTone {
+    pub fn of(style: &LineBlockStyle) -> Self {
+        if style.is_cancelled_task {
+            Self::Cancelled
+        } else if style.is_done_task {
+            Self::Done
+        } else {
+            Self::Active
+        }
+    }
+
+    pub fn is_struck(self) -> bool {
+        self != Self::Active
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct EditorTheme {
@@ -7,12 +33,14 @@ pub struct EditorTheme {
     pub chrome: Hsla,
     pub surface: Hsla,
     pub border: Hsla,
+    pub border_strong: Hsla,
     pub text: Hsla,
     pub text_secondary: Hsla,
     pub text_muted: Hsla,
     pub syntax: Hsla,
     pub accent: Hsla,
     pub accent_soft: Hsla,
+    pub accent_line: Hsla,
     pub link: Hsla,
     pub selection: Hsla,
     pub caret: Hsla,
@@ -20,11 +48,61 @@ pub struct EditorTheme {
     pub code_bg: Hsla,
     pub danger: Hsla,
     pub danger_soft: Hsla,
+    pub danger_line: Hsla,
+    pub warning: Hsla,
+    pub warning_line: Hsla,
     pub pill_border: Hsla,
+    pub pill_text: Hsla,
+    pub tag_bg: Hsla,
     pub body_font_family: &'static str,
     pub mono_font_family: &'static str,
+    pub ui_font_family: &'static str,
     pub body_font_size: f32,
     pub body_line_height: f32,
+    pub max_measure: f32,
+}
+
+impl EditorTheme {
+    pub fn struck_text_color(&self, tone: TaskTone) -> Option<Hsla> {
+        match tone {
+            TaskTone::Active => None,
+            TaskTone::Done => Some(self.text_secondary),
+            TaskTone::Cancelled => Some(self.text_muted),
+        }
+    }
+
+    pub fn pill_part_color(&self, part: PillPart) -> Hsla {
+        match part {
+            PillPart::Syntax => self.syntax,
+            PillPart::Value | PillPart::Tag => self.text_secondary,
+            PillPart::HighPriority => self.warning,
+        }
+    }
+
+    pub fn pill_look(&self, state: PillState) -> PillLook {
+        let none = Hsla::transparent_black();
+        let (fill, border, text) = match state {
+            PillState::Rest | PillState::Low => (none, self.pill_border, self.pill_text),
+            PillState::Overdue => (self.danger_soft, self.danger_line, self.danger),
+            PillState::Today => (none, self.accent_line, self.accent),
+            PillState::High => (none, self.warning_line, self.warning),
+            PillState::Tag => (self.tag_bg, self.tag_bg, self.pill_text),
+        };
+        PillLook {
+            fill,
+            border,
+            dashed: state == PillState::Low,
+            text,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PillLook {
+    pub fill: Hsla,
+    pub border: Hsla,
+    pub dashed: bool,
+    pub text: Hsla,
 }
 
 impl Default for EditorTheme {
@@ -34,12 +112,14 @@ impl Default for EditorTheme {
             chrome: rgb(0xF1F0ED).into(),
             surface: rgb(0xFFFFFF).into(),
             border: rgb(0xE4E2DD).into(),
+            border_strong: rgb(0xCFCCC5).into(),
             text: rgb(0x1D1C1A).into(),
             text_secondary: rgb(0x4C4A45).into(),
             text_muted: rgb(0x68655F).into(),
             syntax: rgb(0x6E6A63).into(),
             accent: rgb(0x2E59B5).into(),
             accent_soft: rgb(0xE7EDF9).into(),
+            accent_line: rgba(0x2E59B552).into(),
             link: rgb(0x2A56B0).into(),
             selection: rgb(0xD5E0F6).into(),
             caret: rgb(0x2E59B5).into(),
@@ -47,11 +127,18 @@ impl Default for EditorTheme {
             code_bg: rgb(0xF6F5F2).into(),
             danger: rgb(0xB3322A).into(),
             danger_soft: rgb(0xFBEAE7).into(),
+            danger_line: rgba(0xB3322A61).into(),
+            warning: rgb(0x8F560A).into(),
+            warning_line: rgba(0x8F560A61).into(),
             pill_border: rgb(0xDBD8D2).into(),
-            body_font_family: ".SystemUIFont",
+            pill_text: rgb(0x5A5752).into(),
+            tag_bg: rgb(0xEFEEEA).into(),
+            body_font_family: "Iowan Old Style",
             mono_font_family: "Menlo",
-            body_font_size: 16.0,
-            body_line_height: 26.0,
+            ui_font_family: ".SystemUIFont",
+            body_font_size: 17.0,
+            body_line_height: 28.0,
+            max_measure: 680.0,
         }
     }
 }
@@ -59,38 +146,35 @@ impl Default for EditorTheme {
 impl EditorTheme {
     pub fn font_for_style(&self, style: RunStyle) -> Font {
         match style {
-            RunStyle::Heading(1 | 2) => Font {
-                weight: FontWeight::BOLD,
-                ..font(self.body_font_family)
-            },
             RunStyle::Heading(_) => Font {
                 weight: FontWeight::SEMIBOLD,
                 ..font(self.body_font_family)
             },
             RunStyle::Code
             | RunStyle::SyntaxRevealed
+            | RunStyle::ListMarker
             | RunStyle::MathSource
             | RunStyle::Frontmatter => font(self.mono_font_family),
             RunStyle::Body | RunStyle::LinkLabel | RunStyle::BlockQuote => {
                 font(self.body_font_family)
             }
-            RunStyle::CollapsedSummary => Font {
+            RunStyle::CollapsedSummary | RunStyle::PillToken => Font {
                 weight: FontWeight::MEDIUM,
-                ..font(self.body_font_family)
+                ..font(self.ui_font_family)
             },
         }
     }
 
     pub fn font_size_for_style(&self, style: RunStyle) -> Pixels {
         let size = match style {
-            RunStyle::Heading(1) => self.body_font_size * 1.65,
-            RunStyle::Heading(2) => self.body_font_size * 1.38,
-            RunStyle::Heading(3) => self.body_font_size * 1.18,
-            RunStyle::Heading(_) => self.body_font_size * 1.05,
-            RunStyle::Code | RunStyle::MathSource | RunStyle::Frontmatter => {
-                self.body_font_size * 0.88
-            }
-            RunStyle::SyntaxRevealed | RunStyle::CollapsedSummary => self.body_font_size * 0.9,
+            RunStyle::Heading(1) => 31.0,
+            RunStyle::Heading(2) => 22.0,
+            RunStyle::Heading(3) => 18.5,
+            RunStyle::Heading(_) => 17.0,
+            RunStyle::Code => self.body_font_size * 0.84,
+            RunStyle::SyntaxRevealed | RunStyle::ListMarker => self.body_font_size * 0.82,
+            RunStyle::MathSource | RunStyle::Frontmatter | RunStyle::CollapsedSummary => 13.0,
+            RunStyle::PillToken => PILL_FONT_SIZE,
             RunStyle::Body | RunStyle::LinkLabel | RunStyle::BlockQuote => self.body_font_size,
         };
         px(size)
@@ -98,9 +182,15 @@ impl EditorTheme {
 
     pub fn line_height_for_style(&self, style: RunStyle) -> f32 {
         match style {
-            RunStyle::Heading(1) => self.body_line_height * 1.6,
-            RunStyle::Heading(2) => self.body_line_height * 1.35,
-            RunStyle::Heading(3) => self.body_line_height * 1.15,
+            RunStyle::Heading(1) => 39.0,
+            RunStyle::Heading(2) => 29.0,
+            RunStyle::Heading(3) => 25.0,
+            RunStyle::Heading(_) => 26.0,
+            RunStyle::Code
+            | RunStyle::SyntaxRevealed
+            | RunStyle::ListMarker
+            | RunStyle::MathSource
+            | RunStyle::Frontmatter => 21.5,
             _ => self.body_line_height,
         }
     }
@@ -109,10 +199,12 @@ impl EditorTheme {
         match style {
             RunStyle::Body | RunStyle::Heading(_) => self.text,
             RunStyle::Code => self.text_secondary,
-            RunStyle::SyntaxRevealed | RunStyle::Frontmatter => self.syntax,
+            RunStyle::SyntaxRevealed | RunStyle::Frontmatter | RunStyle::PillToken => self.syntax,
             RunStyle::LinkLabel => self.link,
             RunStyle::MathSource => self.accent,
-            RunStyle::BlockQuote | RunStyle::CollapsedSummary => self.text_muted,
+            RunStyle::BlockQuote | RunStyle::CollapsedSummary | RunStyle::ListMarker => {
+                self.text_muted
+            }
         }
     }
 }

@@ -1,22 +1,40 @@
+use std::ops::Range;
 use std::sync::Arc;
 
 use anthology_layout::{BoxKind, BoxSize, InlineBoxKind, LineMetrics, RunStyle, TextShaper};
 use anthology_parse::TaskState;
-use gpui::{Pixels, ShapedLine, SharedString, TextRun, UnderlineStyle, WindowTextSystem, px};
+use gpui::{Hsla, Pixels, ShapedLine, SharedString, TextRun, UnderlineStyle, WindowTextSystem, px};
+use jiff::civil::Date;
 
-use crate::theme::EditorTheme;
+use crate::pill::{PILL_ICON_GAP, PILL_ICON_SIZE, PillLabel, pill_label, pill_state};
+use crate::theme::{EditorTheme, PillLook, TaskTone};
 
 const TAB_SPACES: &str = "    ";
 const BOX_PADDING_X: f32 = 12.0;
+pub const PILL_FONT_SIZE: f32 = 11.5;
+pub const PILL_PADDING_X: f32 = 6.0;
+pub const PILL_MARGIN_X: f32 = 2.0;
+const COMPACT_BOX_HEIGHT: f32 = 21.5;
 
 pub struct GpuiTextShaper {
     text_system: Arc<WindowTextSystem>,
     theme: EditorTheme,
+    today: Date,
+}
+
+pub struct ShapedPill {
+    pub label: PillLabel,
+    pub look: PillLook,
+    pub text: ShapedLine,
 }
 
 impl GpuiTextShaper {
-    pub fn new(text_system: Arc<WindowTextSystem>, theme: EditorTheme) -> Self {
-        Self { text_system, theme }
+    pub fn new(text_system: Arc<WindowTextSystem>, theme: EditorTheme, today: Date) -> Self {
+        Self {
+            text_system,
+            theme,
+            today,
+        }
     }
 
     pub fn theme(&self) -> &EditorTheme {
@@ -24,9 +42,21 @@ impl GpuiTextShaper {
     }
 
     pub fn shape_styled_text(&self, text: &str, style: RunStyle) -> ShapedLine {
+        self.shape_styled_text_with_tone(text, style, TaskTone::Active)
+    }
+
+    pub fn shape_styled_text_with_tone(
+        &self,
+        text: &str,
+        style: RunStyle,
+        tone: TaskTone,
+    ) -> ShapedLine {
         let safe_text = sanitize_single_line(text);
         let font_size = self.theme.font_size_for_style(style);
-        let color = self.theme.color_for_style(style);
+        let color = self
+            .theme
+            .struck_text_color(tone)
+            .unwrap_or_else(|| self.theme.color_for_style(style));
         let background_color = matches!(style, RunStyle::Code).then_some(self.theme.code_bg);
         let underline = matches!(style, RunStyle::LinkLabel).then_some(UnderlineStyle {
             color: Some(color),
@@ -54,6 +84,54 @@ impl GpuiTextShaper {
         let label = box_label_text(kind.as_shaper_kind());
         let style = box_label_style(kind.as_shaper_kind());
         self.shape_styled_text(&label, style)
+    }
+
+    pub fn shape_pill(&self, token: &str, tone: TaskTone) -> ShapedPill {
+        let label = pill_label(token, self.today);
+        let look = self.theme.pill_look(pill_state(token, self.today, tone));
+        let text = self.shape_pill_text(&label.text, look.text);
+        ShapedPill { label, look, text }
+    }
+
+    fn shape_pill_text(&self, text: &str, color: Hsla) -> ShapedLine {
+        let safe_text = sanitize_single_line(text);
+        self.shape_pill_font_spans(safe_text.clone(), &[(0..safe_text.len(), color)])
+    }
+
+    pub fn shape_pill_token(&self, text: &str, tone: TaskTone) -> ShapedLine {
+        let safe_text = sanitize_single_line(text);
+        let struck = self.theme.struck_text_color(tone);
+        let spans: Vec<(Range<usize>, Hsla)> = pill_token_parts(&safe_text)
+            .into_iter()
+            .map(|(range, part)| {
+                (
+                    range,
+                    struck.unwrap_or_else(|| self.theme.pill_part_color(part)),
+                )
+            })
+            .collect();
+        self.shape_pill_font_spans(safe_text, &spans)
+    }
+
+    fn shape_pill_font_spans(&self, text: String, spans: &[(Range<usize>, Hsla)]) -> ShapedLine {
+        let runs: Vec<TextRun> = spans
+            .iter()
+            .filter(|(range, _)| !range.is_empty())
+            .map(|(range, color)| TextRun {
+                len: range.len(),
+                font: self.theme.font_for_style(RunStyle::PillToken),
+                color: *color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            })
+            .collect();
+        self.text_system.shape_line(
+            SharedString::from(text),
+            self.theme.font_size_for_style(RunStyle::PillToken),
+            &runs,
+            None,
+        )
     }
 
     fn measure_single_line(&self, text: &str, style: RunStyle) -> f32 {
@@ -94,10 +172,13 @@ impl TextShaper for GpuiTextShaper {
             InlineBoxKind::Frontmatter { .. } => {
                 BoxSize::new((text_w + BOX_PADDING_X * 1.5).max(120.0), base_h)
             }
-            InlineBoxKind::Checkbox { .. } => BoxSize::new(22.0, base_h),
-            InlineBoxKind::TaskPill { .. } => {
-                BoxSize::new((text_w + BOX_PADDING_X).max(28.0), base_h)
+            InlineBoxKind::Checkbox { .. } => {
+                let marker_w = self.measure_single_line("- [ ]", RunStyle::SyntaxRevealed);
+                BoxSize::new(marker_w.max(24.0), COMPACT_BOX_HEIGHT)
             }
+            InlineBoxKind::TaskPill { text } => pill_box_size(text, self.today, |label| {
+                f32::from(self.shape_pill_text(label, self.theme.pill_text).width)
+            }),
         }
     }
 
@@ -136,6 +217,79 @@ impl TextShaper for GpuiTextShaper {
         }
         xs
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PillGeometry {
+    pub box_x: f32,
+    pub box_w: f32,
+    pub label_x: f32,
+}
+
+pub fn pill_label_width(label: &PillLabel, text_w: f32) -> f32 {
+    let icon_w = if label.icon.is_some() {
+        PILL_ICON_SIZE + PILL_ICON_GAP
+    } else {
+        0.0
+    };
+    icon_w + sanitize_non_negative(text_w)
+}
+
+pub fn pill_box_width(token: &str, today: Date, measure_text: impl Fn(&str) -> f32) -> f32 {
+    let label = pill_label(token, today);
+    let text_w = measure_text(&label.text);
+    pill_footprint_width(pill_label_width(&label, text_w))
+}
+
+pub fn pill_box_size(token: &str, today: Date, measure_text: impl Fn(&str) -> f32) -> BoxSize {
+    BoxSize::new(
+        pill_box_width(token, today, measure_text),
+        COMPACT_BOX_HEIGHT,
+    )
+    .with_ink_inset(PILL_MARGIN_X)
+}
+
+pub fn pill_footprint_width(label_w: f32) -> f32 {
+    sanitize_non_negative(label_w) + (PILL_PADDING_X + PILL_MARGIN_X) * 2.0
+}
+
+pub fn pill_geometry(slot_x: f32, slot_w: f32) -> PillGeometry {
+    let box_x = slot_x + PILL_MARGIN_X;
+    PillGeometry {
+        box_x,
+        box_w: (sanitize_non_negative(slot_w) - PILL_MARGIN_X * 2.0).max(0.0),
+        label_x: box_x + PILL_PADDING_X,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PillPart {
+    Syntax,
+    Value,
+    HighPriority,
+    Tag,
+}
+
+pub fn pill_token_parts(text: &str) -> Vec<(Range<usize>, PillPart)> {
+    if text.starts_with('#') {
+        return vec![(0..text.len(), PillPart::Tag)];
+    }
+    if text.starts_with("!high") {
+        return vec![(0..text.len(), PillPart::HighPriority)];
+    }
+    if text.starts_with('@')
+        && let Some(open) = text.find('(')
+        && text.ends_with(')')
+        && open + 2 < text.len()
+    {
+        let close = text.len() - 1;
+        return vec![
+            (0..open + 1, PillPart::Syntax),
+            (open + 1..close, PillPart::Value),
+            (close..text.len(), PillPart::Syntax),
+        ];
+    }
+    vec![(0..text.len(), PillPart::Syntax)]
 }
 
 pub fn box_label_text(kind: InlineBoxKind<'_>) -> String {
@@ -201,4 +355,50 @@ fn sanitize_non_negative(value: f32) -> f32 {
 
 pub fn pixels_to_f32(value: Pixels) -> f32 {
     f32::from(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_pill_box_spans_its_slot_minus_margins_with_the_label_at_uniform_padding() {
+        for (slot_x, label_w) in [(0.0, 0.0), (10.0, 18.5), (37.25, 24.0), (100.0, 96.75)] {
+            let slot_w = pill_footprint_width(label_w);
+            let g = pill_geometry(slot_x, slot_w);
+            assert_eq!(g.box_x, slot_x + PILL_MARGIN_X);
+            assert_eq!(g.box_x + g.box_w, slot_x + slot_w - PILL_MARGIN_X);
+            assert_eq!(g.label_x - g.box_x, PILL_PADDING_X);
+            assert_eq!(g.box_x + g.box_w - (g.label_x + label_w), PILL_PADDING_X);
+        }
+    }
+
+    #[test]
+    fn pill_token_parts_colour_key_syntax_value_priority_and_tag() {
+        assert_eq!(
+            pill_token_parts("@due(2026-12-05)"),
+            [
+                (0..5, PillPart::Syntax),
+                (5..15, PillPart::Value),
+                (15..16, PillPart::Syntax)
+            ]
+        );
+        assert_eq!(pill_token_parts("!high"), [(0..5, PillPart::HighPriority)]);
+        assert_eq!(pill_token_parts("!med"), [(0..4, PillPart::Syntax)]);
+        assert_eq!(pill_token_parts("#a"), [(0..2, PillPart::Tag)]);
+        assert_eq!(pill_token_parts("@every()"), [(0..8, PillPart::Syntax)]);
+        for token in [
+            "@due(2026-12-05)",
+            "!high",
+            "!med",
+            "#a",
+            "@every(2w)",
+            "@x",
+        ] {
+            let parts = pill_token_parts(token);
+            assert_eq!(parts.first().map(|p| p.0.start), Some(0));
+            assert_eq!(parts.last().map(|p| p.0.end), Some(token.len()));
+            assert!(parts.windows(2).all(|w| w[0].0.end == w[1].0.start));
+        }
+    }
 }

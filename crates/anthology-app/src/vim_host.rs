@@ -12,7 +12,7 @@ use anthology_vim::{
 };
 use gpui::Keystroke;
 
-use crate::command_registry::{CommandAction, CommandRegistry};
+use crate::command_registry::{CommandAction, CommandRegistry, RepeatCompletion};
 use crate::editor_state::EditorState;
 use crate::layout_adapter::VimLayoutAdapter;
 
@@ -22,6 +22,7 @@ pub struct VimStepReport {
     pub actions: Vec<CommandAction>,
     pub jump: Option<Location>,
     pub mutated: bool,
+    pub repeat_completions: Vec<RepeatCompletion>,
 }
 
 pub struct VimHost {
@@ -298,6 +299,7 @@ impl VimHost {
             actions: Vec::new(),
             jump: None,
             mutated: false,
+            repeat_completions: Vec::new(),
         };
 
         for effect in outcome.effects {
@@ -353,6 +355,7 @@ impl VimHost {
                     if let Some(action) = result.action {
                         report.actions.push(action);
                     }
+                    report.repeat_completions.extend(result.repeat_completions);
                 }
             }
         }

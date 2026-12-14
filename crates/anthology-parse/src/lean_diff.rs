@@ -5,7 +5,11 @@ use std::process::{Command, Stdio};
 
 use crate::block::{Event, Leaf, State, describe, step};
 use crate::differential::FRAGMENTS;
-use crate::{Block, BlockKind, Edit, build, lines, parse, reparse, splice_parts};
+use crate::inline;
+use crate::{
+    Block, BlockKind, Edit, EmphasisMarker, Inline, Span, build, lines, parse, reparse,
+    splice_parts,
+};
 
 const BUILDS: usize = 20_000;
 const LINES: usize = 10_000;
@@ -579,6 +583,11 @@ fn lean_model_matches_rust() {
         cases.push(line_case(&mut rng));
         cases.push(edit_case(&mut rng));
     }
+    cases.extend(fixed_inline_cases());
+    cases.extend(class_cases());
+    for _ in 0..test_knobs::scaled(4000) {
+        cases.push(inline_case(&mut rng));
+    }
     let questions: Vec<String> = cases.iter().map(|c| c.question.clone()).collect();
     let answers = ask_model(&questions);
     assert_eq!(answers.len(), cases.len());
@@ -596,15 +605,288 @@ fn lean_model_matches_rust() {
     let builds = cases.iter().filter(|c| c.question.starts_with('B')).count();
     let splits = cases.iter().filter(|c| c.question.starts_with('N')).count();
     let edits = cases.iter().filter(|c| c.question.starts_with('G')).count();
+    let inlines = cases.iter().filter(|c| c.question.starts_with('I')).count();
+    let classes = cases.iter().filter(|c| c.question.starts_with('C')).count();
     let stopped = cases
         .iter()
         .filter(|c| c.question.starts_with("S ") && c.question.split(' ').nth(4) == Some("1"))
         .count();
     println!(
-        "{} cases agree: {steps} step traces, {events} event traces, {builds} block trees, {splits} line splits, {edits} line edits, {splices} splices ({stopped} converged), {} documents",
+        "{} cases agree: {steps} step traces, {events} event traces, {builds} block trees, {splits} line splits, {edits} line edits, {splices} splices ({stopped} converged), {inlines} inline scans, {classes} class probes, {} documents",
         cases.len(),
-        cases.len() - steps - events - builds - splits - edits - splices
+        cases.len() - steps - events - builds - splits - edits - splices - inlines - classes
     );
+}
+
+const INLINE_PARTS: &[&str] = &[
+    "*",
+    "**",
+    "***",
+    "_",
+    "__",
+    "___",
+    "a",
+    "b",
+    "1",
+    " ",
+    "(",
+    ")",
+    "[",
+    "]",
+    "![",
+    "](u)",
+    "\\*",
+    "\\_",
+    "`",
+    "``",
+    "$",
+    "$$",
+    "#tag",
+    "#a_b",
+    "!high",
+    "@due(x)",
+    "<a>",
+    "<https://x.io>",
+    "~~",
+    "—",
+    "é",
+    "€",
+    "→",
+    "😀",
+    "ª",
+    "²",
+    "々",
+    "\u{0B}",
+    "\u{85}",
+    "\u{2028}",
+    "\u{A0}",
+    "\"",
+    ".",
+    ",",
+    "#x_",
+    "!high_",
+    "[a](u \"t\")",
+    "[a](*b*)",
+    "<a@b.c>",
+    "<a.b-c@d-e.f>",
+    "<a*@b.c>",
+    "@",
+    "-",
+    "<a@",
+    ".c>",
+    "](b\u{A0}c)",
+    "](<b>\u{A0}\"t\")",
+    "<a\u{A0}b>",
+    "<h:a\u{A0}b>",
+    "\t",
+];
+
+fn inline_case_for(text: &str, tokens: bool) -> Case {
+    let chars: Vec<char> = text.chars().collect();
+    let mut question = format!("I {} {}", usize::from(tokens), chars.len());
+    for ch in &chars {
+        write!(question, " {}", u32::from(*ch)).expect("writing to a String does not fail");
+    }
+    let found = inline::scan(text, &[Span::new(0, text.len())], tokens);
+    let mut expected = String::from("inlines");
+    let to_char = |byte: usize| text[..byte].chars().count();
+    for item in &found {
+        let target = match item {
+            Inline::Link { target, .. } => Some(*target),
+            _ => None,
+        };
+        let (kind, span, content, marker) = match item {
+            Inline::Code { span, content } => ("code", *span, content.span, "-"),
+            Inline::Math { span, content, .. } => ("math", *span, content.span, "-"),
+            Inline::Link { span, label, .. } => ("link", *span, *label, "-"),
+            Inline::Autolink { span, target } => ("autolink", *span, *target, "-"),
+            Inline::EmailAutolink { span, address } => ("email", *span, *address, "-"),
+            Inline::Html { span } => ("html", *span, *span, "-"),
+            Inline::Tag { span, name, .. } => ("tag", *span, *name, "-"),
+            Inline::TaskToken { span, arg, .. } => ("token", *span, *arg, "-"),
+            Inline::Priority { span, .. } => ("prio", *span, *span, "-"),
+            Inline::Emphasis {
+                span,
+                content,
+                marker,
+            } => (
+                "em",
+                *span,
+                *content,
+                match marker {
+                    EmphasisMarker::Star => "*",
+                    EmphasisMarker::Underscore => "_",
+                },
+            ),
+            Inline::Strong {
+                span,
+                content,
+                marker,
+            } => (
+                "strong",
+                *span,
+                *content,
+                match marker {
+                    EmphasisMarker::Star => "*",
+                    EmphasisMarker::Underscore => "_",
+                },
+            ),
+        };
+        write!(
+            expected,
+            " {kind} {} {} {} {} {marker}",
+            to_char(span.start),
+            to_char(span.end),
+            to_char(content.start),
+            to_char(content.end),
+        )
+        .expect("writing to a String does not fail");
+        if let Some(target) = target {
+            write!(
+                expected,
+                " {} {}",
+                to_char(target.start),
+                to_char(target.end)
+            )
+            .expect("writing to a String does not fail");
+        }
+    }
+    Case {
+        label: format!("inline tokens={tokens} text={text:?}"),
+        question,
+        expected,
+    }
+}
+
+fn fixed_inline_cases() -> Vec<Case> {
+    let inputs = [
+        "*a*",
+        "**a**",
+        "***a***",
+        "_a_",
+        "__a__",
+        "___a___",
+        "a*b*c",
+        "foo_bar_baz",
+        "* a *",
+        "foo***bar**baz",
+        "\\*a*",
+        "\\_a_",
+        "`*a*`",
+        "$a*b*c$",
+        "*`a`*",
+        "*$x$*",
+        "[*a*](b)",
+        "[*a](b) c*",
+        "*[a](b)*",
+        "*a _b* c_",
+        "**",
+        "~~a~~",
+        "#foo_bar_",
+        "*#tag*",
+        "**#urgent**",
+        "_#note_",
+        "__#note__",
+        "**!high**",
+        "_!high_",
+        "**@due(2026-01-01)**",
+        "a*#b*",
+        "foo#bar",
+        "**a**#tag",
+        "*a* *b*",
+        "(_a_)",
+        "—*a*—",
+        "_see #foo_",
+        "#__init__",
+        "_a_ #__init__",
+        "_a_ #foo_",
+        "__see #foo__",
+        "*see #foo_*",
+        "_see #foo_ bar_",
+        "_x !high_",
+        "!high_",
+        "_x [ #foo_](u)",
+        "_x [ #foo_ y",
+        "#a-_*b*",
+        "[a](*b*)",
+        "[a](u \"*t*\")",
+        "€*a*€",
+        "→*a*→",
+        "😀*a*😀",
+        "ª*a*ª",
+        "²_a_²",
+        "々_a_々",
+        "a\u{0B}*b*",
+        "*a*\u{85}",
+        "*\u{2028}a*",
+        "*\u{A0}a*",
+        "#a²",
+        "#々",
+        "\"*a*\"",
+        ".*a*.",
+        "*a <b*@c.de>",
+        "<foo@bar.example.com>",
+        "<a.b!#$%&'*+/=?^_`{|}~-@c-d.e>",
+        "<*a*@b.c>*",
+        "*<a@b.c>*",
+        "_<a_@b.c>_",
+        "<a@b>",
+        "<@b.c>",
+        "<a@-b.c>",
+        "<a@b-.c>",
+        "<a@b.>",
+        "<a@.b>",
+        "<a@b..c>",
+        "<a@b_c.d>",
+        "<a b@c.d>",
+        "<a@b.c",
+        "<a\\@b.c>",
+        "<http://a@b.c>",
+        "<a@b.c>>",
+        "\\<a@b.c>",
+        "`<a@b.c>`",
+        "[<a@b.c>](u)",
+        "[a](b\u{A0}c)",
+        "[a](\u{A0}b)",
+        "[a](b\u{A0}\"t\")",
+        "[a](<b>\u{A0}\"t\")",
+        "[a](<b\u{A0}c>)",
+        "[a](b \"t\u{A0}\")",
+        "[a](b\u{2003}c)",
+        "[a](b\u{85}c)",
+        "[a](b\tc)",
+        "[a](b\t\"t\")",
+        "[a](b c)",
+        "[a](<b c>)",
+        "[a]( b )",
+        "[a](b(c\u{A0}d))",
+        "<h:a\u{A0}b>",
+        "<h:a b>",
+        "<a\u{A0}x=y>",
+        "<a x=y\u{A0}z>",
+        "<a x=y>",
+    ];
+    let labels = [62, 63, 64].map(|n| format!("<a@{}.c> <a@c.{}>", "b".repeat(n), "d".repeat(n)));
+    let mut out = Vec::new();
+    for text in inputs
+        .iter()
+        .copied()
+        .chain(labels.iter().map(String::as_str))
+    {
+        out.push(inline_case_for(text, true));
+        out.push(inline_case_for(text, false));
+    }
+    out
+}
+
+fn inline_case(rng: &mut Rng) -> Case {
+    let len = rng.below(18);
+    let mut text = String::new();
+    for _ in 0..len {
+        text.push_str(INLINE_PARTS[rng.below(INLINE_PARTS.len())]);
+    }
+    let tokens = rng.below(2) == 1;
+    inline_case_for(&text, tokens)
 }
 
 fn run_checker(model: &std::path::Path, args: &[&str], input: &str) -> String {
@@ -700,4 +982,121 @@ fn t2b_checker_accepts_the_spec_examples_and_enumerated_documents_and_catches_ev
     let wrong = run_checker(&model, &["wrong"], "");
     assert!(wrong.contains("wrong builders not caught 0"), "{wrong}");
     println!("{spec}{enumerated}{wrong}");
+}
+
+const UNICODE_TABLES: &str = "AnthologyParse/InlineUnicode.lean";
+
+type Class = (&'static str, fn(char) -> bool);
+
+fn unicode_classes() -> [Class; 4] {
+    [
+        ("punctRanges", inline::is_cm_punct),
+        ("spaceRanges", |c| {
+            inline::is_cm_whitespace(c) && !matches!(c, '\t' | '\n' | '\x0C' | '\r')
+        }),
+        ("letterRanges", inline::is_letter),
+        ("markDigitRanges", inline::is_mark_or_digit),
+    ]
+}
+
+fn ranges_above_ascii(class: fn(char) -> bool) -> Vec<(u32, u32)> {
+    let mut out: Vec<(u32, u32)> = Vec::new();
+    for ch in (128..=u32::from(char::MAX)).filter_map(char::from_u32) {
+        if !class(ch) {
+            continue;
+        }
+        let n = u32::from(ch);
+        match out.last_mut() {
+            Some(last) if last.1 + 1 == n => last.1 = n,
+            _ => out.push((n, n)),
+        }
+    }
+    out
+}
+
+fn unicode_tables_lean() -> String {
+    let mut text = String::from("namespace AnthologyParse.Inline\n");
+    for (name, class) in unicode_classes() {
+        let ranges = ranges_above_ascii(class);
+        write!(text, "\ndef {name} : List (Nat × Nat) := [").expect("writing to a String");
+        for (k, (lo, hi)) in ranges.iter().enumerate() {
+            let sep = if k == 0 { "" } else { "," };
+            let gap = if k % 8 == 0 { "\n  " } else { " " };
+            write!(text, "{sep}{gap}({lo}, {hi})").expect("writing to a String");
+        }
+        text.push_str("\n]\n");
+    }
+    text.push_str("\nend AnthologyParse.Inline\n");
+    text
+}
+
+fn class_bits(ch: char) -> String {
+    let bits = [
+        inline::is_cm_whitespace(ch),
+        inline::is_cm_punct(ch),
+        inline::is_letter(ch),
+        inline::is_tag_char(ch),
+    ];
+    bits.iter().map(|&b| if b { '1' } else { '0' }).collect()
+}
+
+fn class_probe_points() -> Vec<u32> {
+    let mut points: Vec<u32> = (0..0x300).collect();
+    for (_, class) in unicode_classes() {
+        for (lo, hi) in ranges_above_ascii(class) {
+            points.extend([lo.saturating_sub(1), lo, hi, hi + 1]);
+        }
+    }
+    points.extend([0x0B, 0x85, 0x2028, 0x2029, 0xFEFF, 0x1F600, 0x10FFFF]);
+    points.sort_unstable();
+    points.dedup();
+    points.retain(|&n| char::from_u32(n).is_some());
+    points
+}
+
+fn class_cases() -> Vec<Case> {
+    class_probe_points()
+        .chunks(200)
+        .map(|chunk| {
+            let mut question = String::from("C");
+            let mut expected = String::from("classes");
+            for &n in chunk {
+                let ch = char::from_u32(n).expect("probe points are chars");
+                write!(question, " {n}").expect("writing to a String");
+                write!(expected, " {}", class_bits(ch)).expect("writing to a String");
+            }
+            Case {
+                label: format!("character classes from {}", chunk[0]),
+                question,
+                expected,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn the_lean_unicode_tables_are_generated_from_the_rust_classes() {
+    for ch in (0u8..128).map(char::from) {
+        assert_eq!(inline::is_cm_punct(ch), ch.is_ascii_punctuation(), "{ch:?}");
+        assert_eq!(
+            inline::is_cm_whitespace(ch),
+            matches!(ch, '\t' | '\n' | '\x0C' | '\r' | ' '),
+            "{ch:?}"
+        );
+        assert_eq!(inline::is_letter(ch), ch.is_ascii_alphabetic(), "{ch:?}");
+        assert_eq!(inline::is_mark_or_digit(ch), ch.is_ascii_digit(), "{ch:?}");
+    }
+    let path = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"))
+        .join("../../lean")
+        .join(UNICODE_TABLES);
+    let expected = unicode_tables_lean();
+    let found = std::fs::read_to_string(&path).unwrap_or_default();
+    if found != expected {
+        let fresh = std::env::temp_dir().join("InlineUnicode.lean");
+        std::fs::write(&fresh, &expected).expect("the temporary directory is writable");
+        panic!(
+            "lean/{UNICODE_TABLES} is stale; the tables generated from the Rust classes are in {}",
+            fresh.display()
+        );
+    }
 }

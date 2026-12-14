@@ -1,20 +1,29 @@
 use std::ops::Range;
+use std::time::Instant;
 
-use anthology_layout::{BoxKind, CaretShape, Layout, LayoutConfig, RunKind};
+use anthology_layout::{
+    BoxKind, CaretShape, CursorState, Layout, LayoutConfig, RunKind, RunStyle, VisualLineLayout,
+};
 use anthology_parse::TaskState;
 use anthology_vim::{CommandName, Input, Invocation, Mode};
 use gpui::{
     App, BorderStyle, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId,
+    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId, Hsla,
     IntoElement, KeyBinding, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, Pixels, Point, ScrollWheelEvent, ShapedLine, Style, UTF16Selection,
-    Window, actions, div, fill, point, prelude::*, px, quad, relative, size,
+    MouseUpEvent, PaintQuad, Path, PathBuilder, Pixels, Point, ScrollWheelEvent, ShapedLine, Style,
+    Subscription, Task, UTF16Selection, Window, actions, div, fill, point, prelude::*, px, quad,
+    relative, size,
 };
+use jiff::civil::Date;
 
-use crate::command_registry::CommandAction;
-use crate::editor_state::EditorState;
-use crate::shaper::{GpuiTextShaper, pixels_to_f32};
-use crate::theme::EditorTheme;
+use crate::caret_blink::CaretBlink;
+use crate::clock::{local_now, until_next_date_check};
+use crate::command_registry::{CommandAction, RepeatCompletion, TaskCommand};
+use crate::editor_state::{EditStamp, EditorState, MouseDragTracker};
+use crate::pill::{IconShape, PILL_ICON_GAP, PILL_ICON_SIZE, PillIcon};
+use crate::shaper::{GpuiTextShaper, pill_geometry, pixels_to_f32};
+use crate::task_feedback::{CompletionFeedback, Toast};
+use crate::theme::{EditorTheme, TaskTone};
 use crate::vim_host::{VimHost, selection_ranges_for_paint};
 
 actions!(
@@ -45,8 +54,8 @@ actions!(
         Cut,
         Paste,
         ToggleCaretShape,
-        ToggleVim,
         ToggleTask,
+        CancelTask,
         Quit,
     ]
 );
@@ -88,7 +97,11 @@ pub fn resolve_ime_selection(
 }
 
 pub fn bind_editor_keys(cx: &mut App) {
-    cx.bind_keys([
+    cx.bind_keys(editor_key_bindings());
+}
+
+pub fn editor_key_bindings() -> Vec<KeyBinding> {
+    vec![
         KeyBinding::new("backspace", Backspace, None),
         KeyBinding::new("delete", Delete, None),
         KeyBinding::new("enter", Enter, None),
@@ -118,10 +131,10 @@ pub fn bind_editor_keys(cx: &mut App) {
         KeyBinding::new("cmd-x", Cut, None),
         KeyBinding::new("cmd-v", Paste, None),
         KeyBinding::new("cmd-shift-b", ToggleCaretShape, None),
-        KeyBinding::new("cmd-shift-v", ToggleVim, None),
         KeyBinding::new("cmd-enter", ToggleTask, None),
+        KeyBinding::new("cmd-alt-enter", CancelTask, None),
         KeyBinding::new("cmd-q", Quit, None),
-    ]);
+    ]
 }
 
 pub struct EditorView {
@@ -131,13 +144,35 @@ pub struct EditorView {
     theme: EditorTheme,
     last_layout: Option<Layout>,
     last_bounds: Option<Bounds<Pixels>>,
-    is_selecting: bool,
+    drag_tracker: MouseDragTracker,
     marked_range: Option<Range<usize>>,
+    layout_key: Option<LayoutKey>,
+    blink: CaretBlink,
+    last_input_key: Option<InputKey>,
+    feedback: Option<CompletionFeedback>,
+    toast: Option<Toast>,
+    frame_task: Option<Task<()>>,
+    subscriptions: Vec<Subscription>,
+    date_watch: Option<Task<()>>,
+    today: Date,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LayoutKey {
+    stamp: Option<EditStamp>,
+    cursor: CursorState,
+    width_bits: u32,
+    height_bits: u32,
+    today: Date,
+}
+
+type InputKey = (Option<EditStamp>, CursorState, Option<Range<usize>>);
 
 impl EditorView {
     pub fn new(mut state: EditorState, cx: &mut Context<Self>) -> Self {
-        let vim = VimHost::load_default_config();
+        let today = local_now().date();
+        let mut vim = VimHost::load_default_config();
+        vim.registry_mut().set_today(today);
         if vim.is_enabled() {
             state.set_caret_shape(VimHost::caret_shape_for_mode(vim.mode()));
         }
@@ -151,9 +186,110 @@ impl EditorView {
             theme: EditorTheme::default(),
             last_layout: None,
             last_bounds: None,
-            is_selecting: false,
+            drag_tracker: MouseDragTracker::default(),
             marked_range: None,
+            layout_key: None,
+            blink: CaretBlink::new(Instant::now()),
+            last_input_key: None,
+            feedback: None,
+            toast: None,
+            frame_task: None,
+            subscriptions: Vec::new(),
+            date_watch: None,
+            today,
         }
+    }
+
+    fn refresh_today(&mut self) -> bool {
+        let today = local_now().date();
+        self.vim.registry_mut().set_today(today);
+        let changed = today != self.today;
+        self.today = today;
+        changed
+    }
+
+    fn start_completion_feedback(
+        &mut self,
+        previous_status: String,
+        completions: Vec<RepeatCompletion>,
+    ) {
+        let now = Instant::now();
+        let Some(feedback) = CompletionFeedback::start(completions, self.state.edit_stamp(), now)
+        else {
+            return;
+        };
+        self.feedback = Some(feedback);
+        let current = self.state.status_message().to_owned();
+        self.toast = Toast::after_completion(self.toast.take(), current, previous_status, now);
+    }
+
+    fn sync_animation_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        if self.subscriptions.is_empty() {
+            let focus_handle = self.focus_handle.clone();
+            self.subscriptions
+                .push(cx.observe_window_activation(window, |view, _, cx| {
+                    view.refresh_today();
+                    cx.notify();
+                }));
+            self.subscriptions
+                .push(cx.on_focus_in(&focus_handle, window, |_, _, cx| cx.notify()));
+            self.subscriptions
+                .push(cx.on_blur(&focus_handle, window, |_, _, cx| cx.notify()));
+        }
+        let focused = self.focus_handle.is_focused(window) && window.is_window_active();
+        self.blink.set_focused(focused, now);
+        self.blink.set_composing(self.marked_range.is_some(), now);
+        let input_key = (
+            self.state.edit_stamp(),
+            self.state.cursor(),
+            self.marked_range.clone(),
+        );
+        if self.last_input_key.as_ref() != Some(&input_key) {
+            self.blink.input(now);
+            self.last_input_key = Some(input_key);
+        }
+        if let Some(restore) =
+            Toast::take_expired_restore(&mut self.toast, self.state.status_message(), now)
+        {
+            self.state.set_status_message(restore);
+        }
+        let stamp = self.state.edit_stamp();
+        self.feedback
+            .take_if(|feedback| !feedback.is_live(stamp, now));
+        self.refresh_today();
+        if self.date_watch.is_none() {
+            self.date_watch = Some(cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    let wait = until_next_date_check(&local_now());
+                    cx.background_executor().timer(wait).await;
+                    let watched = this.update(cx, |view, cx| {
+                        if view.refresh_today() {
+                            cx.notify();
+                        }
+                    });
+                    if watched.is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+
+        let next = [
+            self.blink.next_change(now).map(|delay| now + delay),
+            self.feedback.as_ref().map(CompletionFeedback::deadline),
+            self.toast.as_ref().map(Toast::deadline),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
+        self.frame_task = next.map(|at| {
+            let delay = at.saturating_duration_since(now);
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+        });
     }
 
     pub fn state(&self) -> &EditorState {
@@ -355,35 +491,65 @@ impl EditorView {
         cx.notify();
     }
 
-    fn on_toggle_vim(&mut self, _: &ToggleVim, _: &mut Window, cx: &mut Context<Self>) {
-        self.marked_range = None;
-        self.vim.toggle_enabled(&mut self.state);
-        cx.notify();
+    fn on_toggle_task(&mut self, _: &ToggleTask, _: &mut Window, cx: &mut Context<Self>) {
+        self.run_command("task.toggle", cx);
     }
 
-    fn on_toggle_task(&mut self, _: &ToggleTask, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_cancel_task(&mut self, _: &CancelTask, _: &mut Window, cx: &mut Context<Self>) {
+        self.run_command("task.cancel", cx);
+    }
+
+    fn run_command(&mut self, name: &str, cx: &mut Context<Self>) {
         self.marked_range = None;
-        if let Ok(name) = CommandName::new("task.toggle") {
+        if let Ok(name) = CommandName::new(name) {
             let invocation = Invocation { name, count: None };
+            self.refresh_today();
+            let previous_status = self.state.status_message().to_owned();
             let result = self.vim.registry().execute(&invocation, &mut self.state);
-            if !result.applied.is_empty() {
-                self.vim.notify_edited(&result.applied);
-            }
+            self.vim.notify_edited(&result.applied);
+            self.start_completion_feedback(previous_status, result.repeat_completions);
             cx.notify();
         }
     }
 
+    fn run_task_command_at(&mut self, command: TaskCommand, offset: usize, cx: &mut Context<Self>) {
+        self.refresh_today();
+        let previous_status = self.state.status_message().to_owned();
+        let result = self
+            .vim
+            .registry()
+            .execute_task_at(command, offset, &mut self.state);
+        self.vim.notify_edited(&result.applied);
+        self.start_completion_feedback(previous_status, result.repeat_completions);
+        cx.notify();
+    }
+
+    fn local_point_for_mouse(&self, position: Point<Pixels>) -> Option<(f32, f32)> {
+        let bounds = self.last_bounds.as_ref()?;
+        let layout = self.last_layout.as_ref()?;
+        let raw_x = pixels_to_f32(position.x - bounds.left());
+        let local_y = pixels_to_f32(position.y - bounds.top()) + self.state.scroll_y();
+        let line = layout.line_at_y(local_y);
+        let hang = heading_hang_offset(line);
+        Some((raw_x + hang, local_y))
+    }
+
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.blink.input(Instant::now());
         if self.marked_range.is_some() || !self.vim.should_route_to_vim_key_down(&event.keystroke) {
             return;
         }
         let Some(key) = VimHost::translate_keystroke(&event.keystroke) else {
             return;
         };
-        let Some(layout) = self.last_layout.as_ref() else {
+        self.refresh_today();
+        let Some(layout) = self.last_layout.as_mut() else {
             return;
         };
+        self.state.apply_scroll(layout);
+        let previous_status = self.state.status_message().to_owned();
         let report = self.vim.step(Input::Key(key), &mut self.state, layout, &[]);
+        self.start_completion_feedback(previous_status, report.repeat_completions);
         for action in report.actions {
             match action {
                 CommandAction::ToggleVim => {
@@ -401,12 +567,12 @@ impl EditorView {
     }
 
     fn offset_for_mouse_position(&self, position: Point<Pixels>) -> usize {
-        let (Some(bounds), Some(layout)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
-        else {
+        let Some((local_x, local_y)) = self.local_point_for_mouse(position) else {
             return 0;
         };
-        let local_x = pixels_to_f32(position.x - bounds.left());
-        let local_y = pixels_to_f32(position.y - bounds.top()) + self.state.scroll_y();
+        let Some(layout) = self.last_layout.as_ref() else {
+            return 0;
+        };
         self.state.hit_test_point(layout, local_x, local_y)
     }
 
@@ -417,8 +583,30 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle);
+        self.blink.input(Instant::now());
         self.marked_range = None;
-        self.is_selecting = true;
+
+        if !event.modifiers.shift
+            && let (Some((local_x, local_y)), Some(layout)) = (
+                self.local_point_for_mouse(event.position),
+                self.last_layout.as_ref(),
+            )
+            && let Some(cb_range) = self.state.checkbox_range_at_point(layout, local_x, local_y)
+        {
+            self.drag_tracker.end();
+            let command = if event.modifiers.alt {
+                TaskCommand::Cancel
+            } else {
+                TaskCommand::Toggle
+            };
+            self.run_task_command_at(command, cb_range.start, cx);
+            return;
+        }
+
+        self.drag_tracker.begin(
+            pixels_to_f32(event.position.x),
+            pixels_to_f32(event.position.y),
+        );
         let offset = self.offset_for_mouse_position(event.position);
         if event.modifiers.shift {
             self.state.extend_selection_to(offset);
@@ -429,7 +617,10 @@ impl EditorView {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.is_selecting {
+        if self.drag_tracker.update(
+            pixels_to_f32(event.position.x),
+            pixels_to_f32(event.position.y),
+        ) {
             let offset = self.offset_for_mouse_position(event.position);
             self.state.extend_selection_to(offset);
             cx.notify();
@@ -437,7 +628,7 @@ impl EditorView {
     }
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.is_selecting = false;
+        self.drag_tracker.end();
     }
 
     fn on_scroll_wheel(
@@ -454,6 +645,9 @@ impl EditorView {
             _ => 0.0,
         };
         self.state.scroll_by(-pixels_to_f32(delta.y), max_scroll);
+        if let Some(layout) = self.last_layout.as_mut() {
+            self.state.apply_scroll(layout);
+        }
         cx.notify();
     }
 
@@ -661,9 +855,10 @@ impl EntityInputHandler for EditorView {
         let layout = self.last_layout.as_ref()?;
         let range = self.range_from_utf16(&range_utf16);
         let line = layout.visual_line_layout_at(range.start);
+        let hang = heading_hang_offset(line);
         let scroll_y = self.state.scroll_y();
-        let x0 = layout.x_of(range.start);
-        let x1 = layout.x_of(range.end).max(x0 + 2.0);
+        let x0 = layout.x_of(range.start) - hang;
+        let x1 = (layout.x_of(range.end) - hang).max(x0 + 2.0);
         let top = line.y - scroll_y;
         Some(Bounds::from_corners(
             point(bounds.left() + px(x0), bounds.top() + px(top)),
@@ -695,13 +890,107 @@ struct PaintedInlineBox {
     label: ShapedLine,
 }
 
+struct PaintedPath {
+    path: Path<Pixels>,
+    color: Hsla,
+}
+
 struct EditorPrepaintState {
     layout: Option<Layout>,
+    layout_key: LayoutKey,
+    block_decorations: Vec<PaintQuad>,
     cursor_line_quad: Option<PaintQuad>,
     selection_quads: Vec<PaintQuad>,
     text_runs: Vec<PaintedTextRun>,
     inline_boxes: Vec<PaintedInlineBox>,
+    checkbox_quads: Vec<PaintQuad>,
+    checkbox_paths: Vec<PaintedPath>,
+    pill_icon_quads: Vec<PaintQuad>,
+    pill_icon_paths: Vec<PaintedPath>,
+    strike_quads: Vec<PaintQuad>,
     caret_quad: Option<PaintQuad>,
+}
+
+pub fn heading_hang_offset(line: &VisualLineLayout) -> f32 {
+    if !line.block_style.is_heading
+        || line.block_style.blockquote_depth > 0
+        || line.block_style.is_setext_underline
+    {
+        return 0.0;
+    }
+    if let Some(first) = line.runs.first()
+        && first.kind == RunKind::Text(RunStyle::SyntaxRevealed)
+    {
+        return first.width.min(72.0);
+    }
+    0.0
+}
+
+fn run_baseline_offset(shaped: &ShapedLine, line_height: f32) -> f32 {
+    (line_height + pixels_to_f32(shaped.ascent) - pixels_to_f32(shaped.descent)) * 0.5
+}
+
+fn build_checkmark_path(box_origin: Point<Pixels>, box_size: f32) -> Option<Path<Pixels>> {
+    let mut builder = PathBuilder::stroke(px(1.8));
+    builder.move_to(point(
+        box_origin.x + px(box_size * 0.22),
+        box_origin.y + px(box_size * 0.52),
+    ));
+    builder.line_to(point(
+        box_origin.x + px(box_size * 0.42),
+        box_origin.y + px(box_size * 0.72),
+    ));
+    builder.line_to(point(
+        box_origin.x + px(box_size * 0.78),
+        box_origin.y + px(box_size * 0.28),
+    ));
+    builder.build().ok()
+}
+
+fn pill_icon_shapes(
+    icon: PillIcon,
+    origin: Point<Pixels>,
+    color: Hsla,
+    quads: &mut Vec<PaintQuad>,
+    paths: &mut Vec<PaintedPath>,
+) {
+    let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
+    for shape in icon.shapes() {
+        match shape {
+            IconShape::Outline {
+                x,
+                y,
+                w,
+                h,
+                radius,
+                stroke,
+            } => quads.push(quad(
+                Bounds::new(at(x, y), size(px(w), px(h))),
+                px(radius),
+                Hsla::transparent_black(),
+                px(stroke),
+                color,
+                BorderStyle::Solid,
+            )),
+            IconShape::Bar { x, y, w, h } => {
+                quads.push(fill(Bounds::new(at(x, y), size(px(w), px(h))), color));
+            }
+            IconShape::Polygon(points) => {
+                let mut builder = PathBuilder::fill();
+                let mut corners = points.iter().map(|&(x, y)| at(x, y));
+                if let Some(first) = corners.next() {
+                    builder.move_to(first);
+                    for corner in corners {
+                        builder.line_to(corner);
+                    }
+                    builder.close();
+                }
+                if let Ok(path) = builder.build() {
+                    paths.push(PaintedPath { path, color });
+                }
+            }
+        }
+    }
 }
 
 struct EditorCanvasElement {
@@ -750,23 +1039,57 @@ impl Element for EditorCanvasElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let view = self.editor.read(cx);
-        let theme = view.theme.clone();
-        let shaper = GpuiTextShaper::new(window.text_system().clone(), theme.clone());
         let width = pixels_to_f32(bounds.size.width).max(120.0);
         let height = pixels_to_f32(bounds.size.height).max(120.0);
         let config = LayoutConfig {
             max_width: Some(width),
             viewport_height: height,
         };
+        let (theme, today) = {
+            let view = self.editor.read(cx);
+            (view.theme.clone(), view.today)
+        };
+        let shaper = GpuiTextShaper::new(window.text_system().clone(), theme.clone(), today);
+        let (layout_key, layout) = self.editor.update(cx, |view, _| {
+            let key = LayoutKey {
+                stamp: view.state.edit_stamp(),
+                cursor: view.state.cursor(),
+                width_bits: width.to_bits(),
+                height_bits: height.to_bits(),
+                today,
+            };
+            let cached = if view.layout_key == Some(key) {
+                view.last_layout.take()
+            } else {
+                None
+            };
+            let layout = cached
+                .or_else(|| view.state.build_layout(&shaper, config))
+                .map(|mut layout| {
+                    view.state.follow_caret(&mut layout);
+                    layout
+                });
+            (key, layout)
+        });
+        let view = self.editor.read(cx);
+        let now = Instant::now();
+        let stamp = view.state.edit_stamp();
+        let feedback = view.feedback.as_ref();
 
-        let Some(layout) = view.state.build_layout(&shaper, config) else {
+        let Some(layout) = layout else {
             return EditorPrepaintState {
                 layout: None,
+                layout_key,
+                block_decorations: Vec::new(),
                 cursor_line_quad: None,
                 selection_quads: Vec::new(),
                 text_runs: Vec::new(),
                 inline_boxes: Vec::new(),
+                checkbox_quads: Vec::new(),
+                checkbox_paths: Vec::new(),
+                pill_icon_quads: Vec::new(),
+                pill_icon_paths: Vec::new(),
+                strike_quads: Vec::new(),
                 caret_quad: None,
             };
         };
@@ -774,10 +1097,17 @@ impl Element for EditorCanvasElement {
         let Some(content) = view.state.content() else {
             return EditorPrepaintState {
                 layout: Some(layout),
+                layout_key,
+                block_decorations: Vec::new(),
                 cursor_line_quad: None,
                 selection_quads: Vec::new(),
                 text_runs: Vec::new(),
                 inline_boxes: Vec::new(),
+                checkbox_quads: Vec::new(),
+                checkbox_paths: Vec::new(),
+                pill_icon_quads: Vec::new(),
+                pill_icon_paths: Vec::new(),
+                strike_quads: Vec::new(),
                 caret_quad: None,
             };
         };
@@ -786,6 +1116,7 @@ impl Element for EditorCanvasElement {
         let sel_ranges = selection_ranges_for_paint(&view.state);
         let head = view.state.selection().head;
         let head_line = layout.visual_line_layout_at(head);
+        let head_hang = heading_hang_offset(head_line);
 
         let cursor_line_top = head_line.y - scroll_y;
         let cursor_line_quad =
@@ -799,14 +1130,70 @@ impl Element for EditorCanvasElement {
                 )
             });
 
+        let mut block_decorations = Vec::new();
         let mut selection_quads = Vec::new();
         let mut text_runs = Vec::new();
         let mut inline_boxes = Vec::new();
+        let mut checkbox_quads = Vec::new();
+        let mut checkbox_paths = Vec::new();
+        let mut pill_icon_quads = Vec::new();
+        let mut pill_icon_paths = Vec::new();
+        let mut strike_quads = Vec::new();
+        let body_sample = shaper.shape_styled_text("x", RunStyle::Body);
 
         for line in layout.lines() {
             let line_top = line.y - scroll_y;
             if line_top + line.height < 0.0 || line_top > height {
                 continue;
+            }
+
+            let hang = heading_hang_offset(line);
+
+            if line.block_style.in_fenced_code {
+                block_decorations.push(fill(
+                    Bounds::new(
+                        point(bounds.left() - px(8.0), bounds.top() + px(line_top)),
+                        size(bounds.size.width + px(16.0), px(line.height)),
+                    ),
+                    theme.code_bg,
+                ));
+            }
+
+            if line.block_style.blockquote_depth > 0 {
+                block_decorations.push(fill(
+                    Bounds::new(
+                        point(bounds.left() + px(2.0), bounds.top() + px(line_top)),
+                        size(px(3.0), px(line.height)),
+                    ),
+                    theme.accent.alpha(0.55),
+                ));
+            }
+
+            if line.block_style.is_thematic_break
+                && !line.runs.is_empty()
+                && line.runs.iter().all(|r| r.kind == RunKind::Hidden)
+            {
+                let rule_y = line_top + line.height * 0.5;
+                block_decorations.push(fill(
+                    Bounds::new(
+                        point(bounds.left(), bounds.top() + px(rule_y)),
+                        size(bounds.size.width, px(1.5)),
+                    ),
+                    theme.text_muted.alpha(0.45),
+                ));
+            }
+
+            if line.block_style.is_setext_underline
+                && !line.runs.is_empty()
+                && line.runs.iter().all(|r| r.kind == RunKind::Hidden)
+            {
+                block_decorations.push(fill(
+                    Bounds::new(
+                        point(bounds.left(), bounds.top() + px(line_top + 4.0)),
+                        size(bounds.size.width, px(1.0)),
+                    ),
+                    theme.border_strong,
+                ));
             }
 
             for sel_range in &sel_ranges {
@@ -816,11 +1203,11 @@ impl Element for EditorCanvasElement {
                 {
                     let start_off = sel_range.start.max(line.range.start);
                     let end_off = sel_range.end.min(line.range.end);
-                    let x0 = layout.x_of(start_off);
+                    let x0 = layout.x_of(start_off) - hang;
                     let x1 = if end_off >= line.range.end {
-                        line.width.max(x0 + 6.0)
+                        (line.width - hang).max(x0 + 6.0)
                     } else {
-                        layout.x_of(end_off).max(x0 + 2.0)
+                        (layout.x_of(end_off) - hang).max(x0 + 2.0)
                     };
                     selection_quads.push(fill(
                         Bounds::new(
@@ -832,17 +1219,38 @@ impl Element for EditorCanvasElement {
                 }
             }
 
+            let tone = TaskTone::of(&line.block_style);
+            let body_strike_y = run_baseline_offset(&body_sample, line.height)
+                - pixels_to_f32(body_sample.ascent) * 0.3;
+            if let (Some((x0, x1)), Some(color)) = (line.strike, theme.struck_text_color(tone)) {
+                strike_quads.push(fill(
+                    Bounds::new(
+                        point(
+                            bounds.left() + px(x0 - hang),
+                            bounds.top() + px(line_top + body_strike_y),
+                        ),
+                        size(px((x1 - x0).max(0.0)), px(1.0)),
+                    ),
+                    color,
+                ));
+            }
+            let line_runs_start = text_runs.len();
             for run in &line.runs {
+                let run_x = run.x - hang;
                 match &run.kind {
                     RunKind::Hidden => {}
                     RunKind::Text(style) => {
                         if let Ok(slice) = content.slice(run.range.clone())
                             && !slice.is_empty()
                         {
-                            let shaped = shaper.shape_styled_text(&slice, *style);
+                            let shaped = if *style == RunStyle::PillToken {
+                                shaper.shape_pill_token(&slice, tone)
+                            } else {
+                                shaper.shape_styled_text_with_tone(&slice, *style, tone)
+                            };
                             text_runs.push(PaintedTextRun {
                                 origin: point(
-                                    bounds.left() + px(run.x),
+                                    bounds.left() + px(run_x),
                                     bounds.top() + px(line_top),
                                 ),
                                 line_height: px(line.height),
@@ -850,29 +1258,148 @@ impl Element for EditorCanvasElement {
                             });
                         }
                     }
+                    RunKind::InlineBox(BoxKind::Checkbox { state }) => {
+                        let state =
+                            if feedback.is_some_and(|f| f.shows_done(&run.range, stamp, now)) {
+                                &TaskState::Done
+                            } else {
+                                state
+                            };
+                        let cb_size = 15.0_f32;
+                        let cb_x = run_x + ((run.width - cb_size) * 0.42).max(2.0);
+                        let cb_y = line_top + ((line.height - cb_size) * 0.5 + 0.5).max(0.0);
+                        let cb_origin = point(bounds.left() + px(cb_x), bounds.top() + px(cb_y));
+                        let cb_bounds = Bounds::new(cb_origin, size(px(cb_size), px(cb_size)));
+                        match state {
+                            TaskState::Open => {
+                                checkbox_quads.push(quad(
+                                    cb_bounds,
+                                    px(3.5),
+                                    theme.surface,
+                                    px(1.5),
+                                    theme.border_strong,
+                                    BorderStyle::Solid,
+                                ));
+                            }
+                            TaskState::Done => {
+                                checkbox_quads.push(quad(
+                                    cb_bounds,
+                                    px(3.5),
+                                    theme.accent,
+                                    px(1.5),
+                                    theme.accent,
+                                    BorderStyle::Solid,
+                                ));
+                                if let Some(path) = build_checkmark_path(cb_origin, cb_size) {
+                                    checkbox_paths.push(PaintedPath {
+                                        path,
+                                        color: theme.surface,
+                                    });
+                                }
+                            }
+                            TaskState::Cancelled => {
+                                checkbox_quads.push(quad(
+                                    cb_bounds,
+                                    px(3.5),
+                                    theme.surface,
+                                    px(1.5),
+                                    theme.pill_border,
+                                    BorderStyle::Solid,
+                                ));
+                                let dash_w = 7.0_f32;
+                                let dash_h = 1.8_f32;
+                                checkbox_quads.push(fill(
+                                    Bounds::new(
+                                        point(
+                                            cb_origin.x + px((cb_size - dash_w) * 0.5),
+                                            cb_origin.y + px((cb_size - dash_h) * 0.5),
+                                        ),
+                                        size(px(dash_w), px(dash_h)),
+                                    ),
+                                    theme.text_muted,
+                                ));
+                            }
+                        }
+                    }
+                    RunKind::InlineBox(BoxKind::TaskPill { text }) => {
+                        let pill = shaper.shape_pill(text, tone);
+                        let (bg, border) = if !tone.is_struck()
+                            && feedback.is_some_and(|f| f.flashes(&run.range, stamp, now))
+                        {
+                            (theme.accent_soft, theme.accent)
+                        } else {
+                            (pill.look.fill, pill.look.border)
+                        };
+                        let border_style = if pill.look.dashed {
+                            BorderStyle::Dashed
+                        } else {
+                            BorderStyle::Solid
+                        };
+                        let inset_y = 3.5_f32;
+                        let geometry = pill_geometry(run_x, run.width);
+                        let box_h = (line.height - inset_y * 2.0).max(16.0);
+                        let box_top = line_top + inset_y;
+                        let box_bounds = Bounds::new(
+                            point(
+                                bounds.left() + px(geometry.box_x),
+                                bounds.top() + px(box_top),
+                            ),
+                            size(px(geometry.box_w), px(box_h)),
+                        );
+                        let background =
+                            quad(box_bounds, px(5.0), bg, px(1.0), border, border_style);
+                        let mut text_x = geometry.label_x;
+                        if let Some(icon) = pill.label.icon {
+                            let icon_origin = point(
+                                (bounds.left() + px(geometry.label_x)).round(),
+                                (bounds.top() + px(box_top + (box_h - PILL_ICON_SIZE) * 0.5))
+                                    .round(),
+                            );
+                            pill_icon_shapes(
+                                icon,
+                                icon_origin,
+                                pill.look.text,
+                                &mut pill_icon_quads,
+                                &mut pill_icon_paths,
+                            );
+                            text_x += PILL_ICON_SIZE + PILL_ICON_GAP;
+                        }
+                        inline_boxes.push(PaintedInlineBox {
+                            background,
+                            label_origin: point(
+                                bounds.left() + px(text_x),
+                                bounds.top() + px(line_top),
+                            ),
+                            label_height: px(line.height),
+                            label: pill.text,
+                        });
+                    }
                     RunKind::InlineBox(box_kind) => {
                         let label = shaper.shape_box_label(box_kind);
-                        let (bg, border) = match box_kind {
+                        let (bg, border, inset_x, inset_y) = match box_kind {
                             BoxKind::InlineMath { .. } | BoxKind::DisplayMath { .. } => {
-                                (theme.accent_soft, theme.accent)
+                                (theme.accent_soft, theme.accent, 0.0_f32, 2.0_f32)
                             }
-                            BoxKind::Frontmatter { .. } => (theme.chrome, theme.pill_border),
-                            BoxKind::Checkbox { state } => match state {
-                                TaskState::Done => (theme.accent_soft, theme.accent),
-                                TaskState::Open | TaskState::Cancelled => {
-                                    (theme.surface, theme.pill_border)
-                                }
-                            },
-                            BoxKind::TaskPill { .. } => (theme.code_bg, theme.pill_border),
+                            BoxKind::Frontmatter { .. } => {
+                                (theme.chrome, theme.pill_border, 0.0_f32, 2.0_f32)
+                            }
+                            BoxKind::Checkbox { .. } | BoxKind::TaskPill { .. } => {
+                                (theme.surface, theme.pill_border, 0.0_f32, 2.0_f32)
+                            }
                         };
+                        let box_w = (run.width - inset_x * 2.0).max(16.0);
+                        let box_h = (line.height - inset_y * 2.0).max(16.0);
+                        let box_x = run_x + inset_x;
                         let box_bounds = Bounds::new(
-                            point(bounds.left() + px(run.x), bounds.top() + px(line_top + 2.0)),
-                            size(px(run.width.max(16.0)), px((line.height - 4.0).max(16.0))),
+                            point(
+                                bounds.left() + px(box_x),
+                                bounds.top() + px(line_top + inset_y),
+                            ),
+                            size(px(box_w), px(box_h)),
                         );
                         let background =
                             quad(box_bounds, px(5.0), bg, px(1.0), border, BorderStyle::Solid);
-                        let label_x =
-                            run.x + ((run.width - pixels_to_f32(label.width)) * 0.5).max(3.0);
+                        let label_x = box_x + ((box_w - pixels_to_f32(label.width)) * 0.5).max(2.0);
                         inline_boxes.push(PaintedInlineBox {
                             background,
                             label_origin: point(
@@ -885,11 +1412,25 @@ impl Element for EditorCanvasElement {
                     }
                 }
             }
+
+            if text_runs.len() > line_runs_start + 1 {
+                let target_baseline = text_runs[line_runs_start..]
+                    .iter()
+                    .map(|r| run_baseline_offset(&r.shaped, line.height))
+                    .fold(0.0_f32, f32::max);
+                for painted in &mut text_runs[line_runs_start..] {
+                    let dy = target_baseline - run_baseline_offset(&painted.shaped, line.height);
+                    painted.origin.y += px(dy);
+                }
+            }
         }
 
-        let caret_quad = (cursor_line_top + head_line.height >= 0.0 && cursor_line_top <= height)
+        let caret_visible = view.blink.visible(now);
+        let caret_quad = (caret_visible
+            && cursor_line_top + head_line.height >= 0.0
+            && cursor_line_top <= height)
             .then(|| {
-                let caret_x = layout.x_of(head);
+                let caret_x = layout.x_of(head) - head_hang;
                 let caret_width = match view.state.caret_shape() {
                     CaretShape::Bar => 2.0_f32,
                     CaretShape::Block => {
@@ -899,7 +1440,7 @@ impl Element for EditorCanvasElement {
                             .flatten()
                             .unwrap_or(head);
                         let next_x = if next_off > head && next_off <= head_line.range.end {
-                            layout.x_of(next_off)
+                            layout.x_of(next_off) - head_hang
                         } else {
                             caret_x + 9.0
                         };
@@ -924,10 +1465,17 @@ impl Element for EditorCanvasElement {
 
         EditorPrepaintState {
             layout: Some(layout),
+            layout_key,
+            block_decorations,
             cursor_line_quad,
             selection_quads,
             text_runs,
             inline_boxes,
+            checkbox_quads,
+            checkbox_paths,
+            pill_icon_quads,
+            pill_icon_paths,
+            strike_quads,
             caret_quad,
         }
     }
@@ -949,6 +1497,10 @@ impl Element for EditorCanvasElement {
             cx,
         );
 
+        for decoration in prepaint.block_decorations.drain(..) {
+            window.paint_quad(decoration);
+        }
+
         if let Some(cursor_line) = prepaint.cursor_line_quad.take() {
             window.paint_quad(cursor_line);
         }
@@ -964,8 +1516,28 @@ impl Element for EditorCanvasElement {
                 .paint(item.label_origin, item.label_height, window, cx);
         }
 
+        for icon_quad in prepaint.pill_icon_quads.drain(..) {
+            window.paint_quad(icon_quad);
+        }
+
+        for icon_path in prepaint.pill_icon_paths.drain(..) {
+            window.paint_path(icon_path.path, icon_path.color);
+        }
+
+        for checkbox_quad in prepaint.checkbox_quads.drain(..) {
+            window.paint_quad(checkbox_quad);
+        }
+
+        for checkbox_path in prepaint.checkbox_paths.drain(..) {
+            window.paint_path(checkbox_path.path, checkbox_path.color);
+        }
+
         for run in prepaint.text_runs.drain(..) {
             let _ = run.shaped.paint(run.origin, run.line_height, window, cx);
+        }
+
+        for strike in prepaint.strike_quads.drain(..) {
+            window.paint_quad(strike);
         }
 
         if focus_handle.is_focused(window)
@@ -975,7 +1547,9 @@ impl Element for EditorCanvasElement {
         }
 
         let layout = prepaint.layout.take();
+        let layout_key = prepaint.layout_key;
         self.editor.update(cx, |view, _| {
+            view.layout_key = layout.is_some().then_some(layout_key);
             view.last_layout = layout;
             view.last_bounds = Some(bounds);
         });
@@ -983,7 +1557,8 @@ impl Element for EditorCanvasElement {
 }
 
 impl Render for EditorView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_animation_state(window, cx);
         let has_conflict = self.state.conflict().is_some();
         let is_read_only = self.state.is_read_only();
         let banner_text = if has_conflict || is_read_only {
@@ -1025,8 +1600,8 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::on_cut))
             .on_action(cx.listener(Self::on_paste))
             .on_action(cx.listener(Self::on_toggle_caret_shape))
-            .on_action(cx.listener(Self::on_toggle_vim))
             .on_action(cx.listener(Self::on_toggle_task))
+            .on_action(cx.listener(Self::on_cancel_task))
             .on_key_down(cx.listener(Self::on_key_down));
 
         if let Some(banner) = banner_text {
@@ -1038,6 +1613,7 @@ impl Render for EditorView {
                     .bg(self.theme.danger_soft)
                     .border_b_1()
                     .border_color(self.theme.danger)
+                    .font_family(self.theme.ui_font_family)
                     .text_color(self.theme.danger)
                     .text_size(px(13.0))
                     .child(banner),
@@ -1049,7 +1625,9 @@ impl Render for EditorView {
                 .flex_1()
                 .w_full()
                 .overflow_hidden()
-                .px(px(40.0))
+                .flex()
+                .justify_center()
+                .px(px(76.0))
                 .py(px(28.0))
                 .cursor(CursorStyle::IBeam)
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
@@ -1057,9 +1635,15 @@ impl Render for EditorView {
                 .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
                 .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
                 .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
-                .child(EditorCanvasElement {
-                    editor: cx.entity(),
-                }),
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(self.theme.max_measure))
+                        .h_full()
+                        .child(EditorCanvasElement {
+                            editor: cx.entity(),
+                        }),
+                ),
         );
 
         if self.vim.is_enabled()
@@ -1078,6 +1662,7 @@ impl Render for EditorView {
                     .bg(self.theme.surface)
                     .border_t_1()
                     .border_color(self.theme.border)
+                    .font_family(self.theme.ui_font_family)
                     .text_size(px(12.0));
                 for cont in continuations {
                     strip = strip.child(
@@ -1108,6 +1693,7 @@ impl Render for EditorView {
             .bg(self.theme.chrome)
             .border_t_1()
             .border_color(self.theme.border)
+            .font_family(self.theme.ui_font_family)
             .text_color(self.theme.text_muted)
             .text_size(px(12.0));
 

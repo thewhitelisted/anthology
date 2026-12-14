@@ -16,6 +16,7 @@ Never show a half-built list that looks complete.
 - **Right side panel** (`size.side_panel_w` wide, `surface-2`): one panel with a segmented control **Backlinks | Versions** (on/off/count) and key hint. Toggled from the title bar or keys.
 - **Buttons:** variants `primary`, `secondary`, `ghost`, and `destructive`; `size.button_h` / `size.button_lg_h` high; with key hint where applicable.
 - Editor column max measure `type.body.max_measure`, centred. Status bar (`size.statusbar_h` high): vault name · snapshot state · position · word count · mode ("Live preview" / "Source"), all `text-3`. When Vim mode is enabled, the status bar adds a mode indicator (`NORMAL`, `INSERT`, `VISUAL`, `V-LINE`, `V-BLOCK`, `REPLACE`) and pending key/count sequence (§9a).
+- The caret blinks (about 530 ms on, 530 ms off); it is solid while typing or moving and for 500 ms after, solid during IME composition, and hidden when the window is not focused.
 - **Snapshot state.** Anthology never commits to a branch: snapshots go to a hidden ref, and fresh vaults have no branch. Show "Snapshot 4 min ago", or "No snapshots yet". Only when the vault is an existing Git repo, prefix the current branch: "main · snapshot 4 min ago".
 - **Popover placement (global).** Every popover — the `@` date popover, the math chip, the `[[` link picker and any future popover — opens below its anchor and **flips above when it would not fit in the window**. Popovers never clip.
 - **Tabs and splits.** ⌘\ splits right; each pane has its own tab strip (`size.pane_tab_h` high). Unsaved tabs show a dot in place of `×`. Inactive pane content is not dimmed beyond a subtle opacity (0.92).
@@ -52,14 +53,17 @@ Small popover (`e2`) just under the caret line while the caret is inside inline 
 ## 3. Tasks
 
 On disk: `- [ ] Draft storage engine spec @sched(2026-12-03) @due(2026-12-05) @every(1w) !high #ml`.
-States `[ ]` open, `[x]` done (`accent` fill), `[-]` cancelled (dash; struck through, `text-3`). Checkbox size: `size.checkbox` in editor, `size.checkbox_agenda` in Agenda.
+States `[ ]` open, `[x]` done (`accent` fill; struck through, `text-2`), `[-]` cancelled (dash; struck through, `text-3`). Checkbox size: `size.checkbox` in editor, `size.checkbox_agenda` in Agenda.
 In the editor, clicking a checkbox toggles it as ⌘↩ does and ⌥-click cancels it as ⌥⌘↩ does (SPEC "Tasks").
+Completing a repeating task in the editor: the checkbox shows done for about 600 ms and then returns to open, the advanced date pills flash `accent` once, and a toast says "Done · next {date}" (⌘Z undoes it).
 
-### Pills (inactive lines only)
-- Tokens collapse to pills **only on lines the caret is not on.** When the caret enters a task line, all tokens show as raw text and are edited as text (or via `@`): `@key(value)` in mono `syntax` with value in `text-2`, `!high` amber, `#tag` in `text-2`, and typing `@…` gets an accent underline.
+### Pills
+- A token shows as raw text only while the caret or a selection is inside it; every other token stays a pill, also on the caret's line. A revealed token is edited as text (or via `@`): `@key(value)` in the pill font with `syntax` colour and value in `text-2`, `!high` amber, `#tag` in `text-2`, and typing `@…` gets an accent underline.
 - Pill kinds: scheduled (calendar icon), due (flag icon), repeat (↻), priority, #tag.
-- At rest: hairline `pill-border`, `pill-text`, no fill. Colour only for: overdue due date (`danger` on `danger-soft`), `!high` (`warning`), today (`accent`). `!low` uses a dashed border. #tags use `tag-bg` fill.
+- Labels: dates read `Today`, `Tomorrow` or `Dec 5`, with the year only outside the current year (`Dec 5, 2027`); repeats read `↻ every 2w` / `↻ after 1w`.
+- At rest: hairline `pill-border`, `pill-text`, no fill. Colour only for: overdue due date (`danger` on `danger-soft`), `!high` (`warning`), today (`accent`); each of these has a thin outline in its `-line` token. `!low` uses a dashed border. #tags use `tag-bg` fill, no outline.
 - **The only pill interaction: click opens the `@` date popover** for that token. Open state: `accent-soft` fill, `accent-line` border. There is no keyboard focus onto pills (⌥→ is word-right).
+- On done and cancelled lines, pills and #tags are struck through and drop their state colours.
 
 ### `@` date popover
 Typing `@` on a task line opens it, anchored at the token. Placement follows the global popover rule (§1).

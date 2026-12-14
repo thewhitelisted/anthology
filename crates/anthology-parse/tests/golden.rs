@@ -837,6 +837,7 @@ fn link_labels_hold_tags_math_and_code() {
   ~ tag "urgent"
   ~ math "x^2"
   ~ link "**b** `c` <i>" -> "u"
+  ~ strong(Star) "b"
   ~ code "c"
   ~ html "<i>"
 "#########,

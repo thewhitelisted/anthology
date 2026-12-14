@@ -1,6 +1,9 @@
 use std::fs;
 
-use anthology_app::{CommandAction, CommandRegistry, EditorState, VimHost, VimLayoutAdapter};
+use anthology_app::{
+    CommandAction, CommandRegistry, EditorState, TaskCommand, VimHost, VimLayoutAdapter,
+    editor_key_bindings,
+};
 use anthology_layout::{CaretShape, LayoutConfig, MonospaceShaper};
 use anthology_text::{SelectionKind, VisualKind};
 use anthology_vim::{
@@ -312,7 +315,8 @@ plain line
 ";
     let mut h = VimHarness::new(doc);
 
-    h.ch('j');
+    h.state
+        .set_caret(doc.find("title:").expect("frontmatter line"));
     h.keys(" tt");
     assert_eq!(h.state.text(), doc);
     assert!(!h.state.can_undo());
@@ -624,7 +628,7 @@ fn repeating_task_toggle_done_clearing_and_overflow_abort() {
     let mut h = VimHarness::new(doc);
     h.vim
         .registry_mut()
-        .set_today_override(Some("2026-12-14".to_owned()));
+        .set_today(jiff::civil::date(2026, 12, 14));
 
     h.keys(" tt");
     assert!(
@@ -657,10 +661,396 @@ fn repeating_task_toggle_done_clearing_and_overflow_abort() {
     let mut ov = VimHarness::new(overflow_doc);
     ov.vim
         .registry_mut()
-        .set_today_override(Some("2026-12-14".to_owned()));
+        .set_today(jiff::civil::date(2026, 12, 14));
     ov.keys("Vj tt");
     assert_eq!(ov.state.text(), overflow_doc);
     assert!(!ov.state.can_undo());
     assert_eq!(ov.state.status_message(), "Repeat goes past 9999-12-31");
     assert_eq!(ov.vim.mode(), Mode::Normal);
+}
+
+#[test]
+fn checkbox_click_through_vim_host_matches_space_tt_and_space_tc_and_undoes_with_u() {
+    let doc = "\
+- [ ] Water plants @every(1w) @sched(2026-12-13)
+- [x] filed @done(2026-12-12)
+plain line
+";
+    let mut h = VimHarness::new(doc);
+    h.vim
+        .registry_mut()
+        .set_today(jiff::civil::date(2026, 12, 13));
+    let plain = doc.find("plain").expect("plain");
+    h.state.set_caret(plain);
+
+    let result = h
+        .vim
+        .registry()
+        .execute_task_at(TaskCommand::Toggle, 0, &mut h.state);
+    h.vim.notify_edited(&result.applied);
+    assert!(result.mutated);
+    assert!(
+        h.state
+            .text()
+            .starts_with("- [ ] Water plants @every(1w) @sched(2026-12-20)\n")
+    );
+    assert_eq!(h.state.selection().head, plain);
+
+    let filed = h.state.text().find("filed").expect("filed");
+    let result = h
+        .vim
+        .registry()
+        .execute_task_at(TaskCommand::Toggle, filed, &mut h.state);
+    h.vim.notify_edited(&result.applied);
+    assert!(h.state.text().contains("- [ ] filed\nplain line"));
+    let plain_after = h.state.text().find("plain").expect("plain");
+    assert_eq!(h.state.selection().head, plain_after);
+
+    let result = h
+        .vim
+        .registry()
+        .execute_task_at(TaskCommand::Cancel, filed, &mut h.state);
+    h.vim.notify_edited(&result.applied);
+    assert!(h.state.text().contains("- [-] filed\n"));
+
+    h.state.set_caret(filed);
+    h.keys(" tc");
+    assert!(h.state.text().contains("- [ ] filed\n"));
+
+    h.ch('u');
+    assert!(h.state.text().contains("- [-] filed\n"));
+    h.ch('u');
+    assert!(h.state.text().contains("- [ ] filed\n"));
+    h.ch('u');
+    assert!(h.state.text().contains("- [x] filed @done(2026-12-12)\n"));
+    h.ch('u');
+    assert_eq!(h.state.text(), doc);
+}
+
+#[test]
+fn space_tt_on_a_repeating_task_reports_completion_feedback_without_writing_done() {
+    let doc = "- [ ] Water plants @every(1w) @sched(2026-12-13)\n";
+    let mut h = VimHarness::new(doc);
+    h.vim
+        .registry_mut()
+        .set_today(jiff::civil::date(2026, 12, 13));
+    h.state.set_caret(6);
+    h.ch(' ');
+    h.ch('t');
+    let report = h.ch('t');
+    assert_eq!(
+        h.state.text(),
+        "- [ ] Water plants @every(1w) @sched(2026-12-20)\n"
+    );
+    assert!(!h.state.text().contains("[x]"));
+    assert_eq!(report.repeat_completions.len(), 1);
+    let completion = &report.repeat_completions[0];
+    assert_eq!(&h.state.text()[completion.checkbox.clone()], "[ ]");
+    assert_eq!(
+        &h.state.text()[completion.advanced[0].clone()],
+        "@sched(2026-12-20)"
+    );
+    assert_eq!(h.state.status_message(), "Done · next 2026-12-20");
+    h.ch('u');
+    assert_eq!(h.state.text(), doc);
+}
+
+#[test]
+fn a_cached_layout_follows_scroll_so_h_m_l_use_the_viewport_on_screen() {
+    let text: String = (0..40).map(|i| format!("line {i:02}\n")).collect();
+    let line_start = |i: usize| i * "line 00\n".len();
+    let mut h = VimHarness::new(&text);
+    let mut cached = h.build_layout();
+    assert_eq!(cached.viewport().first.start, 0);
+
+    let max_scroll = cached.total_height() - h.layout_config.viewport_height;
+    h.state.scroll_by(200.0, max_scroll);
+    let fresh = h.build_layout();
+    assert_eq!(fresh.viewport().first.start, line_start(10));
+    assert_ne!(cached.viewport(), fresh.viewport());
+
+    h.state.apply_scroll(&mut cached);
+    assert_eq!(cached.viewport(), fresh.viewport());
+    h.vim.step(
+        Input::Key(Key::char('H').expect("H")),
+        &mut h.state,
+        &cached,
+        &[],
+    );
+    assert_eq!(h.state.selection().head, line_start(10));
+    h.vim.step(
+        Input::Key(Key::char('L').expect("L")),
+        &mut h.state,
+        &cached,
+        &[],
+    );
+    assert_eq!(h.state.selection().head, line_start(19));
+
+    let ctrl_d = Key::new(KeyCode::Char('d'), Modifiers::CTRL).expect("ctrl-d");
+    h.vim.step(Input::Key(ctrl_d), &mut h.state, &cached, &[]);
+    let top = h.build_layout().viewport().first.start;
+    assert!(top > line_start(10), "ctrl-d scrolled to {top}");
+    assert_ne!(cached.viewport(), h.build_layout().viewport());
+    h.state.apply_scroll(&mut cached);
+    assert_eq!(cached.viewport(), h.build_layout().viewport());
+    h.vim.step(
+        Input::Key(Key::char('H').expect("H")),
+        &mut h.state,
+        &cached,
+        &[],
+    );
+    assert_eq!(h.state.selection().head, top);
+
+    h.state.scroll_by(-1000.0, max_scroll);
+    h.state.apply_scroll(&mut cached);
+    assert_eq!(cached.viewport().first.start, 0);
+    h.vim.step(
+        Input::Key(Key::char('M').expect("M")),
+        &mut h.state,
+        &cached,
+        &[],
+    );
+    assert_eq!(h.state.selection().head, line_start(5));
+}
+
+impl VimHarness {
+    fn frame(&mut self) -> anthology_layout::Layout {
+        let mut layout = self.build_layout();
+        self.state.follow_caret(&mut layout);
+        layout
+    }
+
+    fn followed_keys(&mut self, seq: &[Key]) {
+        for key in seq {
+            let layout = self.frame();
+            self.vim
+                .step(Input::Key(*key), &mut self.state, &layout, &[]);
+        }
+    }
+
+    fn typed(&mut self, seq: &str) {
+        let keys: Vec<Key> = seq.chars().map(|c| Key::char(c).expect("key")).collect();
+        self.followed_keys(&keys);
+    }
+
+    fn assert_caret_visible(&mut self, what: &str) {
+        let layout = self.frame();
+        let head = self.state.selection().head;
+        let line = layout.visual_line_at(head);
+        let viewport = layout.viewport();
+        assert!(
+            viewport.first.start <= line.start && line.start <= viewport.last.start,
+            "{what}: caret {head} on {line:?} outside {viewport:?}"
+        );
+    }
+}
+
+#[test]
+fn every_caret_move_scrolls_just_enough_to_keep_the_caret_line_visible() {
+    let text: String = (0..60).map(|i| format!("line {i:02}\n")).collect();
+    let line_start = |i: usize| i * "line 00\n".len();
+    let mut h = VimHarness::new(&text);
+    let enter = Key::new(KeyCode::Enter, Modifiers::NONE).expect("enter");
+    let esc = Key::new(KeyCode::Esc, Modifiers::NONE).expect("esc");
+    let ctrl_o = Key::new(KeyCode::Char('o'), Modifiers::CTRL).expect("ctrl-o");
+
+    h.assert_caret_visible("start");
+    assert_eq!(h.state.scroll_y(), 0.0);
+
+    h.typed("G");
+    assert_eq!(h.state.selection().head, line_start(59));
+    h.assert_caret_visible("G");
+    assert_eq!(h.frame().viewport().last.start, line_start(59));
+
+    h.typed("gg");
+    h.assert_caret_visible("gg");
+    assert_eq!(h.state.scroll_y(), 0.0);
+
+    for step in 1..=15 {
+        h.typed("j");
+        assert_eq!(h.state.selection().head, line_start(step));
+        h.assert_caret_visible("j");
+    }
+    assert_eq!(h.frame().viewport().first.start, line_start(6));
+    assert_eq!(h.frame().viewport().last.start, line_start(15));
+    h.typed("k");
+    assert_eq!(
+        h.frame().viewport().first.start,
+        line_start(6),
+        "k inside the viewport does not scroll"
+    );
+
+    h.typed("/line 47");
+    h.followed_keys(&[enter]);
+    assert_eq!(h.state.selection().head, line_start(47));
+    h.assert_caret_visible("/ search");
+
+    h.typed("n");
+    h.assert_caret_visible("n");
+
+    h.followed_keys(&[ctrl_o]);
+    assert!(h.state.selection().head < line_start(20));
+    h.assert_caret_visible("ctrl-o");
+
+    h.typed("Go");
+    h.typed("tail");
+    h.followed_keys(&[esc]);
+    h.assert_caret_visible("insert at the end");
+    h.typed("gg");
+    h.typed("u");
+    h.assert_caret_visible("undo");
+
+    h.typed("gg");
+    h.assert_caret_visible("gg again");
+    let layout = h.frame();
+    h.state.move_down_in_layout(&layout, false);
+    for _ in 0..30 {
+        let layout = h.frame();
+        h.state.move_down_in_layout(&layout, false);
+    }
+    h.assert_caret_visible("standard down keys");
+
+    let before = h.state.scroll_y();
+    let max_scroll = h.frame().total_height() - h.layout_config.viewport_height;
+    h.state.scroll_by(-before, max_scroll);
+    assert_eq!(h.state.scroll_y(), 0.0);
+    h.frame();
+    assert_eq!(
+        h.state.scroll_y(),
+        0.0,
+        "a wheel scroll with no caret move stays put"
+    );
+}
+
+#[test]
+fn vim_has_no_chord_and_is_toggled_through_the_command() {
+    let banned = Keystroke::parse("cmd-shift-v").expect("keystroke");
+    for binding in editor_key_bindings() {
+        assert!(
+            binding.keystrokes().iter().all(|k| k.inner() != &banned),
+            "cmd-shift-v is bound to {}",
+            binding.action().name()
+        );
+        assert!(!binding.action().name().contains("ToggleVim"));
+    }
+
+    let registry = CommandRegistry::new();
+    let mut state = EditorState::from_text("hello\n");
+    let result = registry.execute(
+        &Invocation {
+            name: CommandName::new("view.toggle_vim").expect("name"),
+            count: None,
+        },
+        &mut state,
+    );
+    assert_eq!(result.action, Some(CommandAction::ToggleVim));
+}
+
+#[test]
+fn an_edit_away_from_the_caret_never_scrolls_but_an_edit_at_the_caret_follows_it() {
+    let text: String = (0..200).map(|i| format!("- [ ] task {i:03}\n")).collect();
+    let line_len = "- [ ] task 000\n".len();
+    let registry = CommandRegistry::new();
+    for (caret_line, command) in [
+        (0, TaskCommand::Toggle),
+        (0, TaskCommand::Cancel),
+        (150, TaskCommand::Toggle),
+        (150, TaskCommand::Cancel),
+    ] {
+        let mut h = VimHarness::new(&text);
+        h.state.set_caret(caret_line * line_len);
+        h.frame();
+        let max_scroll = h.frame().total_height() - h.layout_config.viewport_height;
+        h.state.scroll_by(2000.0 - h.state.scroll_y(), max_scroll);
+        h.frame();
+        assert_eq!(h.state.scroll_y(), 2000.0);
+
+        let before = h.state.text();
+        let result = registry.execute_task_at(command, 105 * line_len + 2, &mut h.state);
+        assert!(result.mutated, "{command:?}");
+        assert_ne!(h.state.text(), before);
+        h.frame();
+        assert_eq!(
+            h.state.scroll_y(),
+            2000.0,
+            "{command:?} on line 105 with the caret on line {caret_line}"
+        );
+        assert!(
+            h.state.text()[h.state.selection().head..]
+                .starts_with(&format!("- [ ] task {caret_line:03}"))
+        );
+    }
+
+    let shifted: String = (0..200)
+        .map(|i| {
+            if i == 105 {
+                "- [x] task 105 @done(2026-12-01)\n".to_owned()
+            } else {
+                format!("- [ ] task {i:03}\n")
+            }
+        })
+        .collect();
+    let mut h = VimHarness::new(&shifted);
+    let caret = shifted.find("- [ ] task 150").expect("line 150");
+    h.state.set_caret(caret);
+    h.frame();
+    let max_scroll = h.frame().total_height() - h.layout_config.viewport_height;
+    h.state.scroll_by(2000.0 - h.state.scroll_y(), max_scroll);
+    h.frame();
+    let at = shifted.find("[x] task 105").expect("line 105");
+    let result = registry.execute_task_at(TaskCommand::Cancel, at, &mut h.state);
+    assert!(result.mutated);
+    assert!(
+        h.state.text().len() < shifted.len(),
+        "the edit shifts the caret's offset"
+    );
+    assert!(h.state.selection().head < caret);
+    h.frame();
+    assert_eq!(
+        h.state.scroll_y(),
+        2000.0,
+        "an offset shift is not a caret move"
+    );
+
+    let mut h = VimHarness::new(&text);
+    h.frame();
+    let max_scroll = h.frame().total_height() - h.layout_config.viewport_height;
+    h.state.scroll_by(2000.0, max_scroll);
+    h.frame();
+    assert_eq!(h.state.scroll_y(), 2000.0);
+    h.typed("x");
+    assert!(h.state.text().starts_with(" [ ] task 000"));
+    h.assert_caret_visible("vim x at the caret");
+    assert_eq!(h.state.scroll_y(), 0.0);
+
+    h.state.scroll_by(2000.0, max_scroll);
+    h.frame();
+    h.typed("p");
+    h.assert_caret_visible("vim p at the caret");
+
+    h.state.scroll_by(2000.0, max_scroll);
+    h.frame();
+    h.typed("u");
+    h.assert_caret_visible("undo at the caret");
+
+    let mut plain = EditorState::from_text(text.clone());
+    let shaper = MonospaceShaper::new(10.0, 20.0);
+    let config = LayoutConfig {
+        max_width: Some(400.0),
+        viewport_height: 200.0,
+    };
+    let frame = |state: &mut EditorState| {
+        let mut layout = state.build_layout(&shaper, config).expect("layout");
+        state.follow_caret(&mut layout);
+        layout
+    };
+    frame(&mut plain);
+    let max_scroll = frame(&mut plain).total_height() - config.viewport_height;
+    plain.scroll_by(2000.0, max_scroll);
+    frame(&mut plain);
+    assert_eq!(plain.scroll_y(), 2000.0);
+    assert!(plain.insert_text("typed "));
+    let layout = frame(&mut plain);
+    assert_eq!(plain.scroll_y(), 0.0);
+    assert_eq!(layout.viewport().first.start, 0);
 }
