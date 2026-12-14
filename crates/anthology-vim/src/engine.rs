@@ -223,6 +223,20 @@ impl VimEngine {
         self.confirm = confirm;
     }
 
+    pub fn enter_visual(&mut self, kind: VisualKind) -> bool {
+        if !matches!(
+            self.mode,
+            Mode::Normal | Mode::Visual(_) | Mode::OperatorPending
+        ) {
+            return false;
+        }
+        self.clear_pending();
+        self.sticky_col = None;
+        self.sticky_x = None;
+        self.mode = Mode::Visual(kind);
+        true
+    }
+
     fn is_pending_active(&self) -> bool {
         !self.pending_keys.is_empty()
             || self.count.is_some()

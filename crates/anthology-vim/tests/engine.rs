@@ -798,3 +798,35 @@ proptest! {
         prop_assert!(h.engine.pending().is_empty());
     }
 }
+
+#[test]
+fn enter_visual_starts_visual_from_normal_visual_and_operator_pending_only() {
+    let mut h = Harness::new("alpha beta\ngamma\n");
+    assert!(h.engine.enter_visual(VisualKind::Char));
+    assert_eq!(h.engine.mode(), Mode::Visual(VisualKind::Char));
+    assert!(h.engine.enter_visual(VisualKind::Line));
+    assert_eq!(h.engine.mode(), Mode::Visual(VisualKind::Line));
+
+    let mut h = Harness::new("alpha beta\ngamma\n");
+    h.keys("2d");
+    assert_eq!(h.engine.mode(), Mode::OperatorPending);
+    assert!(h.engine.enter_visual(VisualKind::Char));
+    assert_eq!(h.engine.mode(), Mode::Visual(VisualKind::Char));
+    assert!(h.engine.pending().is_empty());
+    h.selection = Selection {
+        anchor: 6,
+        head: 9,
+        kind: anthology_text::SelectionKind::Visual(VisualKind::Char),
+    };
+    h.key('d');
+    assert_eq!(h.buffer.text(), "alpha \ngamma\n");
+    assert_eq!(h.engine.mode(), Mode::Normal);
+
+    for entry in ["i", ":", "/", "R"] {
+        let mut h = Harness::new("alpha beta\n");
+        h.keys(entry);
+        let before = h.engine.mode();
+        assert!(!h.engine.enter_visual(VisualKind::Char), "{entry}");
+        assert_eq!(h.engine.mode(), before, "{entry}");
+    }
+}
