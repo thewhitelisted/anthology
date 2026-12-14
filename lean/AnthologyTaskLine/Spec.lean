@@ -283,7 +283,9 @@ def ToggleCaret (p : Policy) : Prop :=
     (t = l.text → r.caret.2 = col) ∧
     (t ≠ l.text → start ≤ col → col ≤ l.text.length →
       r.caret.2 + (l.text.length - col) = t.length ∧ t.drop r.caret.2 = l.text.drop col) ∧
-    (t ≠ l.text → col < start → r.caret.2 = t.length - (classify l.content).body.length)
+    (t ≠ l.text → col < start →
+      r.caret.2 = t.length - (classify l.content).body.length ∧
+      t.drop r.caret.2 = (classify l.content).body)
 
 def ToggleCaretExamples (p : Policy) : Prop :=
   (toggleWith p .task [prose (bytes "foo")] 0 0 (0, 1)).caret = (0, 7) ∧
@@ -295,6 +297,14 @@ def ToggleCaretExamples (p : Policy) : Prop :=
   (toggleWith p .task [prose (bytes "- [ ] foo")] 0 0 (0, 7)).caret = (0, 1) ∧
   (toggleWith p .task [prose (bytes "  - foo")] 0 0 (0, 1)).caret = (0, 8) ∧
   (toggleWith p .bullet [prose (bytes "a"), quoted "> " "- [x] foo"] 0 1 (1, 9)).caret = (1, 5) ∧
-  (toggleWith p .task [{ text := bytes "# foo", block := .heading }] 0 0 (0, 3)).caret = (0, 3)
+  (toggleWith p .task [{ text := bytes "# foo", block := .heading }] 0 0 (0, 3)).caret = (0, 3) ∧
+  (toggleWith p .task [quoted "> " "foo"] 0 0 (0, 0)).caret = (0, 8) ∧
+  (toggleWith p .task [quoted "> " "foo"] 0 0 (0, 1)).caret = (0, 8) ∧
+  (toggleWith p .task [quoted "> " "foo"] 0 0 (0, 3)).caret = (0, 9) ∧
+  (toggleWith p .task [quoted "> " "- [ ] foo"] 0 0 (0, 0)).caret = (0, 2) ∧
+  (toggleWith p .bullet [quoted "> " "  foo"] 0 0 (0, 3)).caret = (0, 6) ∧
+  (toggleWith p .task [prose (bytes "  foo")] 0 0 (0, 0)).caret = (0, 8) ∧
+  (toggleWith p .task [prose (bytes "  - [x] foo")] 0 0 (0, 1)).caret = (0, 2) ∧
+  (toggleWith p .bullet [prose (bytes "  - [x] foo")] 0 0 (0, 5)).caret = (0, 4)
 
 end AnthologyTaskLine

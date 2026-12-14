@@ -14,6 +14,119 @@ theorem toggle_caret_examples : ToggleCaretExamples .correct := by
   unfold ToggleCaretExamples
   decide +kernel
 
+theorem classifyRest_body_suffix (i r : Bytes) : (classifyRest i r).body <:+ r := by
+  cases r with
+  | nil => simp [classifyRest, Shape.body]
+  | cons m am =>
+    simp only [classifyRest]
+    split
+    · split
+      · exact ((List.dropWhile_suffix _).trans (List.drop_suffix _ _)).trans
+          ((List.dropWhile_suffix _).trans (List.suffix_cons _ _))
+      · exact (List.dropWhile_suffix _).trans (List.suffix_cons _ _)
+    · split <;> exact List.suffix_refl _
+
+theorem classify_body_suffix (t : Bytes) : (classify t).body <:+ t :=
+  (classifyRest_body_suffix _ _).trans (List.dropWhile_suffix _)
+
+theorem body_suffix_text (l : Line) : (classify l.content).body <:+ l.text :=
+  (classify_body_suffix _).trans (List.drop_suffix _ _)
+
+theorem effectiveShape_correct {l : Line} {s : Shape} (h : effectiveShape .correct l = some s) :
+    s = classify l.content := by
+  unfold effectiveShape at h
+  have hc : contentWith .correct l = l.content := rfl
+  rw [hc] at h
+  simp only [Policy.correct, Bool.true_and, Bool.or_eq_true, beq_iff_eq] at h
+  split at h
+  · simp at h
+  · split at h
+    · simp at h
+    · split at h <;> simp_all
+
+theorem body_suffix_rewrite (k : Kind) (setAll : Bool) (l : Line) :
+    (classify l.content).body <:+ rewriteLine .correct k setAll l := by
+  unfold rewriteLine
+  split
+  · exact body_suffix_text l
+  · rename_i s hs
+    have := effectiveShape_correct hs
+    subst this
+    refine List.IsSuffix.trans ?_ (List.suffix_append _ _)
+    simp only [Policy.correct, ite_true]
+    have hc : contentWith {} l = l.content := rfl
+    rw [hc]
+    have hb := classify_body_suffix l.content
+    split
+    · split
+      · cases h : classify l.content <;> cases k <;>
+          simp_all only [setKindWith, Shape.body, lacks, Shape.kind?] <;>
+          (try simp only [← List.cons_append, ← List.append_assoc]) <;>
+          exact List.suffix_append _ _
+      · exact hb
+    · cases h : classify l.content <;>
+        simp_all [stripWith, Shape.body, List.suffix_append]
+
+theorem caretAfter_correct (l : Line) (X Y : Bytes) (col : Nat)
+    (hY : Y ++ (classify l.content).body = l.text)
+    (hne : X ++ (classify l.content).body ≠ l.text) :
+    caretAfter .correct l (X ++ (classify l.content).body) col =
+      if Y.length ≤ col then col - Y.length + X.length else X.length := by
+  have hl : l.text.length - (classify l.content).body.length = Y.length := by
+    rw [← hY, List.length_append]; omega
+  simp only [caretAfter, Policy.correct, Bool.not_true, Bool.false_or, hl, List.length_append]
+  have : (X ++ (classify l.content).body == l.text) = false := by simpa using hne
+  simp only [this, Bool.false_eq_true, ite_false]
+  split <;> simp <;> omega
+
+theorem toggle_caret : ToggleCaret .correct := by
+  intro k lines lo hi line col l hl
+  have ht : (toggleWith .correct k lines lo hi (line, col)).texts[line]? =
+      some (if inSpan .correct lo hi line then
+        rewriteLine .correct k (spannedLacking .correct k lo hi lines) l else l.text) := by
+    simp [toggleWith, List.getElem?_mapIdx, hl]
+  have hsuf : (classify l.content).body <:+
+      (if inSpan .correct lo hi line then
+        rewriteLine .correct k (spannedLacking .correct k lo hi lines) l else l.text) := by
+    split
+    · exact body_suffix_rewrite _ _ _
+    · exact body_suffix_text l
+  generalize hT : (if inSpan .correct lo hi line then
+      rewriteLine .correct k (spannedLacking .correct k lo hi lines) l else l.text) = T at ht hsuf
+  have hcaret : (toggleWith .correct k lines lo hi (line, col)).caret =
+      (line, caretAfter .correct l T col) := by
+    have : (toggleWith .correct k lines lo hi (line, col)).texts =
+        lines.mapIdx fun i l => if inSpan .correct lo hi i then
+          rewriteLine .correct k (spannedLacking .correct k lo hi lines) l else l.text := rfl
+    rw [this] at ht
+    simp only [toggleWith, hl, ht]
+  have hgetD : (toggleWith .correct k lines lo hi (line, col)).texts.getD line [] = T := by
+    simp [List.getD_eq_getElem?_getD, ht]
+  simp only [hcaret, hgetD]
+  obtain ⟨X, rfl⟩ := hsuf
+  obtain ⟨Y, hY⟩ := body_suffix_text l
+  refine ⟨trivial, fun h => by simp [caretAfter, h], fun hne hs hc => ?_, fun hne hs => ?_⟩
+  · rw [caretAfter_correct l X Y col hY hne]
+    rw [← hY] at hs hc ⊢
+    generalize (classify l.content).body = b at hs hc ⊢
+    simp only [List.length_append] at hs hc ⊢
+    have h1 : Y.length ≤ col := by omega
+    simp only [h1, ↓reduceIte]
+    refine ⟨by omega, ?_⟩
+    simp only [List.drop_append]
+    rw [List.drop_eq_nil_of_le (by omega : X.length ≤ col - Y.length + X.length),
+      List.drop_eq_nil_of_le (by omega : Y.length ≤ col)]
+    simp only [List.nil_append]
+    congr 1
+    omega
+  · rw [caretAfter_correct l X Y col hY hne]
+    rw [← hY] at hs
+    generalize (classify l.content).body = b at hs ⊢
+    simp only [List.length_append] at hs ⊢
+    have h1 : ¬ Y.length ≤ col := by omega
+    simp only [h1, ↓reduceIte]
+    exact ⟨by omega, by simp⟩
+
 theorem undo_steps : UndoSteps .correct := by
   intro k lines lo hi
   simp only [toggleWith, Policy.correct, Bool.true_and]

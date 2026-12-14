@@ -2386,6 +2386,10 @@ import SharedDefinitions
 #print axioms AnthologyTaskLine.Examples.wrong_caret_at_text_start_plain_breaks_continue_split
 #print axioms AnthologyTaskLine.Examples.wrong_caret_byte_unchanged_breaks_toggle_caret
 #print axioms AnthologyTaskLine.Examples.wrong_caret_byte_unchanged_breaks_toggle_caret_examples
+#print axioms AnthologyTaskLine.Examples.wrong_caret_kept_in_indent_breaks_toggle_caret
+#print axioms AnthologyTaskLine.Examples.wrong_caret_kept_in_indent_breaks_toggle_caret_examples
+#print axioms AnthologyTaskLine.Examples.wrong_caret_kept_in_quote_breaks_toggle_caret
+#print axioms AnthologyTaskLine.Examples.wrong_caret_kept_in_quote_breaks_toggle_caret_examples
 #print axioms AnthologyTaskLine.Examples.wrong_clear_nested_breaks_continue_outdent
 #print axioms AnthologyTaskLine.Examples.wrong_code_lines_convert_breaks_ineligible_untouched
 #print axioms AnthologyTaskLine.Examples.wrong_continue_drops_indent_breaks_continue_split
@@ -2427,6 +2431,11 @@ import SharedDefinitions
 #print axioms AnthologyTaskLine.Examples.wrong_strip_keeps_bullet_breaks_strip_exact
 #print axioms AnthologyTaskLine.Examples.wrong_strip_keeps_bullet_breaks_toggle_twice_strips
 #print axioms AnthologyTaskLine.Examples.wrong_undo_on_no_op_breaks_undo_steps
+#print axioms AnthologyTaskLine.body_suffix_rewrite
+#print axioms AnthologyTaskLine.body_suffix_text
+#print axioms AnthologyTaskLine.caretAfter_correct
+#print axioms AnthologyTaskLine.classifyRest_body_suffix
+#print axioms AnthologyTaskLine.classify_body_suffix
 #print axioms AnthologyTaskLine.continue_before_text
 #print axioms AnthologyTaskLine.continue_examples
 #print axioms AnthologyTaskLine.continue_exit
@@ -2438,12 +2447,14 @@ import SharedDefinitions
 #print axioms AnthologyTaskLine.continue_quoted_block
 #print axioms AnthologyTaskLine.continue_split
 #print axioms AnthologyTaskLine.documented_examples
+#print axioms AnthologyTaskLine.effectiveShape_correct
 #print axioms AnthologyTaskLine.effectiveShape_of_ineligible
 #print axioms AnthologyTaskLine.ineligible_untouched
 #print axioms AnthologyTaskLine.only_spanned_change
 #print axioms AnthologyTaskLine.quoteLen_lt_of_kind
 #print axioms AnthologyTaskLine.quote_prefix_kept
 #print axioms AnthologyTaskLine.strip_exact
+#print axioms AnthologyTaskLine.toggle_caret
 #print axioms AnthologyTaskLine.toggle_caret_examples
 #print axioms AnthologyTaskLine.undo_steps
 #print axioms AnthologyVim.Examples.sat_boundaries_include_endpoints

@@ -277,6 +277,32 @@ theorem wrong_caret_byte_unchanged_breaks_toggle_caret_examples :
   unfold ToggleCaretExamples
   decide +kernel
 
+theorem wrong_caret_kept_in_quote_breaks_toggle_caret :
+    ¬ ToggleCaret { quoteCaretToText := false } := by
+  intro h
+  have := (h .task [quoted "> " "foo"] 0 0 0 0 (quoted "> " "foo") rfl).2.2.2
+    (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_caret_kept_in_quote_breaks_toggle_caret_examples :
+    ¬ ToggleCaretExamples { quoteCaretToText := false } := by
+  unfold ToggleCaretExamples
+  decide +kernel
+
+theorem wrong_caret_kept_in_indent_breaks_toggle_caret :
+    ¬ ToggleCaret { indentCaretToText := false } := by
+  intro h
+  have := (h .task [prose (bytes "  - foo")] 0 0 0 1 (prose (bytes "  - foo")) rfl).2.2.2
+    (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_caret_kept_in_indent_breaks_toggle_caret_examples :
+    ¬ ToggleCaretExamples { indentCaretToText := false } := by
+  unfold ToggleCaretExamples
+  decide +kernel
+
 theorem wrong_quote_exit_before_prefix_breaks_continue_examples :
     ¬ ContinueExamples { prefixCaretPlain := false } := by
   unfold ContinueExamples

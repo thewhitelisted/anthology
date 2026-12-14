@@ -166,6 +166,8 @@ structure Policy where
   quoteKeepsNested : Bool := true
   quotedBlocksKeepQuote : Bool := true
   caretFollowsText : Bool := true
+  quoteCaretToText : Bool := true
+  indentCaretToText : Bool := true
   prefixCaretPlain : Bool := true
   quoteAboveText : Bool := true
   blankAboveProseOnly : Bool := true
@@ -256,7 +258,10 @@ def caretAfter (p : Policy) (l : Line) (t : Bytes) (col : Nat) : Nat :=
     let body := (classify l.content).body.length
     let oldStart := l.text.length - body
     let newStart := t.length - body
-    if oldStart ≤ col then col - oldStart + newStart else newStart
+    if oldStart ≤ col then col - oldStart + newStart
+    else if !p.quoteCaretToText && col < l.quoteLen then col
+    else if !p.indentCaretToText && col < l.quoteLen + (classify l.content).indent.length then col
+    else newStart
 
 def toggleWith (p : Policy) (k : Kind) (lines : List Line) (lo hi : Nat)
     (caret : Nat × Nat := (0, 0)) : ToggleResult :=

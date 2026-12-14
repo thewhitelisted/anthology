@@ -156,7 +156,15 @@ theorem sat_toggle_caret :
     (toggle .task [prose (bytes "  - foo")] 0 0 (0, 1)).texts ≠ [bytes "  - foo"] ∧
     1 < (bytes "  - foo").length - (classify (bytes "  - foo")).body.length ∧
     [prose (bytes "foo")][0]? = some (prose (bytes "foo")) ∧
-    (toggle .task [prose (bytes "foo")] 0 0 (0, 1)).texts ≠ [bytes "foo"] := by
+    (toggle .task [prose (bytes "foo")] 0 0 (0, 1)).texts ≠ [bytes "foo"] ∧
+    (toggle .task [quoted "> " "foo"] 0 0 (0, 0)).texts ≠ [bytes "> foo"] ∧
+    0 < (bytes "> foo").length - (classify (quoted "> " "foo").content).body.length ∧
+    (toggle .task [prose (bytes "- [ ] foo")] 0 0 (0, 2)).texts ≠ [bytes "- [ ] foo"] ∧
+    2 < (bytes "- [ ] foo").length - (classify (bytes "- [ ] foo")).body.length ∧
+    (bytes "- [ ] foo").length - (classify (bytes "- [ ] foo")).body.length ≤ 7 ∧
+    (toggle .task [prose (bytes "- [ ] ")] 0 0 (0, 6)).texts ≠ [bytes "- [ ] "] ∧
+    (bytes "- [ ] ").length - (classify (bytes "- [ ] ")).body.length ≤ 6 ∧
+    (toggle .task [prose []] 0 0 (0, 0)).texts = [[]] := by
   decide +kernel
 
 theorem sat_continue_plain_elsewhere :
