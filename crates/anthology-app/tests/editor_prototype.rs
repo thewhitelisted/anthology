@@ -1249,7 +1249,12 @@ fn done_and_cancelled_lines_are_struck_with_their_own_text_colours_and_plain_pil
 
     assert_eq!(
         theme.pill_label_color("!high", TaskTone::Active),
-        theme.danger
+        theme.warning
+    );
+    assert_ne!(theme.warning, theme.danger);
+    assert_eq!(
+        theme.pill_label_color("!high", TaskTone::Active),
+        theme.pill_part_color(anthology_app::shaper::PillPart::HighPriority)
     );
     for tone in [TaskTone::Done, TaskTone::Cancelled] {
         assert_eq!(theme.pill_label_color("!high", tone), theme.text_muted);

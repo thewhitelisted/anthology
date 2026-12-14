@@ -69,7 +69,7 @@ impl EditorTheme {
         if text.starts_with('#') {
             self.text_secondary
         } else if !tone.is_struck() && text.starts_with("!high") {
-            self.danger
+            self.warning
         } else {
             self.text_muted
         }
