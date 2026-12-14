@@ -750,6 +750,58 @@ fn vim_replace_typing_over_a_mouse_selection_switches_to_insert() {
     assert_eq!(h.vim.mode(), Mode::Insert);
 }
 
+fn unnamed(h: &Harness) -> Option<(String, bool)> {
+    h.vim
+        .engine()
+        .registers()
+        .unnamed()
+        .map(|content| (content.text.clone(), content.linewise))
+}
+
+#[test]
+fn typing_over_a_mouse_selection_in_insert_or_replace_keeps_the_unnamed_register() {
+    let text = "alpha beta gamma\n";
+    for mode in ['i', 'R'] {
+        let mut h = Harness::vim(text);
+        h.key('y');
+        h.key('i');
+        h.key('w');
+        assert_eq!(unnamed(&h), Some(("alpha".to_owned(), false)));
+        h.key(mode);
+        h.clicks(h.at(find(text, "gamma") + 2, 0.5), 2);
+        assert_eq!(h.selected(), "gamma");
+        h.key('x');
+        h.named(KeyCode::Esc);
+        assert_eq!(h.state.text(), "alpha beta x\n", "mode {mode}");
+        assert_eq!(
+            unnamed(&h),
+            Some(("alpha".to_owned(), false)),
+            "mode {mode}"
+        );
+        h.key('p');
+        assert_eq!(h.state.text(), "alpha beta xalpha\n", "mode {mode}");
+    }
+}
+
+#[test]
+fn double_click_from_normal_then_c_writes_the_word_to_the_unnamed_register() {
+    let text = "alpha beta gamma\n";
+    let mut h = Harness::vim(text);
+    h.key('y');
+    h.key('i');
+    h.key('w');
+    h.clicks(h.at(find(text, "beta") + 1, 0.5), 2);
+    assert_eq!(h.vim.mode(), Mode::Visual(VisualKind::Char));
+    h.key('c');
+    assert_eq!(h.vim.mode(), Mode::Insert);
+    assert_eq!(unnamed(&h), Some(("beta".to_owned(), false)));
+    h.text("x");
+    h.named(KeyCode::Esc);
+    h.key('0');
+    h.key('P');
+    assert_eq!(h.state.text(), "betaalpha x gamma\n");
+}
+
 #[test]
 fn double_click_on_emoji_selects_the_emoji_run_whole() {
     let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
