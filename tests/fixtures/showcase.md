@@ -21,6 +21,11 @@ Setext subheading
 Plain text with *italic*, _italic_, **bold**, __bold__, ***bold italic***, ~~strikethrough~~ and `inline code`.
 Nested: **bold with *italic* inside** and *italic with **bold** inside*.
 Intraword: snake_case_stays_plain but foo*bar*baz emphasises.
+Deep nesting: ***bold italic* then bold** and **bold *both _still both_ both* bold** and ___all three___.
+Inside emphasis: **bold around #tag, `code`, $x^2$ and @due(2026-12-15) prose** and *italic around #m3*.
+Link labels: [plain *italic* **bold** label](notes/target.md) and **[bold link](notes/target.md)**.
+*Italic that runs across
+a soft line break* and back to plain.
 Escapes: \*not italic\*, \# not a tag, \`not code\`.
 
 Links: [inline link](notes/target.md), [with title](https://example.com "Title"), <https://example.com>, <someone@example.com>, [[Wiki Link]], [[Wiki Link|alias]], [reference link][ref].
@@ -55,6 +60,8 @@ next line.
 - [ ] More invalid tokens @sched(fri) @due(2026-12-5) @every(02w) @after(1x) @every(1w1d) @due()
 - [ ] Unknown names stay plain text @foo(x) and @schedule(2026-12-20)
 - [ ] Half-typed tokens are never red @due(2026-12-
+- [ ] **Bold task around a pill @due(2026-12-15) !high #m3 and an invalid @every(0w) token** stays bold
+- [ ] *Italic task with @sched(2026-12-28) and a bad @due(2026-02-30) inside* stays italic
 - [x] Done with a completion date from last year @done(2025-11-02)
 - [x] Done today with an invalid completion date @done(2026-02-30) @due(2026-12-14)
 - [x] A long done line with an invalid token in the middle @every(0w) so the strikethrough must run through the wavy red token and keep going across the wrap
