@@ -4,8 +4,8 @@ use anthology_app::pill::token_class;
 use anthology_app::shaper::pill_box_size;
 use anthology_app::{EditorState, VimLayoutAdapter};
 use anthology_layout::{
-    BoxKind, BoxSize, CursorState, InlineBoxKind, Layout, LayoutConfig, LineMetrics, RunKind,
-    RunStyle, TextShaper,
+    BoxKind, BoxSize, CursorState, Emphasis, InlineBoxKind, Layout, LayoutConfig, LineMetrics,
+    RunKind, RunStyle, TextShaper,
 };
 use anthology_parse::{BlockKind, Inline, parse};
 use anthology_text::{Loaded, TextBuffer};
@@ -112,7 +112,7 @@ fn tokens_on_a_tasks_continuation_lines_are_plain_text_at_every_caret() {
             assert!(
                 kinds.iter().all(|kind| matches!(
                     kind,
-                    RunKind::Text(RunStyle::Body | RunStyle::BlockQuote)
+                    RunKind::Text(RunStyle::BODY | RunStyle::BlockQuote(Emphasis::NONE))
                 )),
                 "{text:?} caret {caret}: {kinds:?}"
             );

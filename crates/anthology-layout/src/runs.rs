@@ -9,7 +9,7 @@ use crate::reveal::{
     RevealState, blockquote_prefix_range, line_of_offset, on_task_line, snap_to_grapheme_back,
     snap_to_grapheme_forward, span_line_bounds, task_line,
 };
-use crate::shaper::{InlineBoxKind, RunStyle};
+use crate::shaper::{Emphasis, InlineBoxKind, RunStyle};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BoxKind {
@@ -95,11 +95,14 @@ pub(crate) struct CollapsedBlock {
     pub box_kind: BoxKind,
 }
 
+type LineMarks<T> = BTreeMap<usize, Vec<(Range<usize>, T)>>;
+
 pub(crate) struct DocumentDecorations {
     pub collapsed: BTreeMap<usize, CollapsedBlock>,
     line_styles: BTreeMap<usize, RunStyle>,
     line_block_styles: BTreeMap<usize, LineBlockStyle>,
     line_decorations: BTreeMap<usize, Vec<LogicalRun>>,
+    line_emphasis: LineMarks<Emphasis>,
 }
 
 impl DocumentDecorations {
@@ -113,6 +116,7 @@ impl DocumentDecorations {
         let mut line_styles = BTreeMap::new();
         let mut line_block_styles: BTreeMap<usize, LineBlockStyle> = BTreeMap::new();
         let mut line_decorations: BTreeMap<usize, Vec<LogicalRun>> = BTreeMap::new();
+        let mut line_emphasis: LineMarks<Emphasis> = BTreeMap::new();
         let len = text.len_bytes();
 
         for block in document.blocks() {
@@ -201,6 +205,7 @@ impl DocumentDecorations {
                         reveal,
                         classify,
                         &mut line_decorations,
+                        &mut line_emphasis,
                     );
                 }
             }
@@ -211,6 +216,7 @@ impl DocumentDecorations {
             line_styles,
             line_block_styles,
             line_decorations,
+            line_emphasis,
         }
     }
 
@@ -218,7 +224,7 @@ impl DocumentDecorations {
         self.line_styles
             .get(&line)
             .copied()
-            .unwrap_or(RunStyle::Body)
+            .unwrap_or(RunStyle::BODY)
     }
 
     pub(crate) fn block_style(&self, line: usize) -> LineBlockStyle {
@@ -238,23 +244,22 @@ impl DocumentDecorations {
         if content_range.is_empty() {
             return Vec::new();
         }
-        let Some(raw) = self.line_decorations.get(&line) else {
-            return vec![LogicalRun {
-                range: content_range,
-                kind: RunKind::Text(base),
-                pill_slot: false,
-            }];
+        let clamp = |range: &Range<usize>| {
+            let s = snap_to_grapheme_back(text, range.start.max(content_range.start))
+                .max(content_range.start);
+            let e = snap_to_grapheme_forward(text, range.end.min(content_range.end))
+                .min(content_range.end);
+            (s < e).then_some(s..e)
         };
 
-        let mut clamped: Vec<LogicalRun> = raw
-            .iter()
+        let mut clamped: Vec<LogicalRun> = self
+            .line_decorations
+            .get(&line)
+            .into_iter()
+            .flatten()
             .filter_map(|run| {
-                let s = snap_to_grapheme_back(text, run.range.start.max(content_range.start))
-                    .max(content_range.start);
-                let e = snap_to_grapheme_forward(text, run.range.end.min(content_range.end))
-                    .min(content_range.end);
-                (s < e).then(|| LogicalRun {
-                    range: s..e,
+                clamp(&run.range).map(|range| LogicalRun {
+                    range,
                     kind: run.kind.clone(),
                     pill_slot: run.pill_slot,
                 })
@@ -263,8 +268,16 @@ impl DocumentDecorations {
 
         clamped.sort_by_key(|r| (Reverse(r.range.len()), decoration_precedence(&r.kind)));
 
+        let marks: Vec<(Range<usize>, Emphasis)> = self
+            .line_emphasis
+            .get(&line)
+            .into_iter()
+            .flatten()
+            .filter_map(|(range, emphasis)| clamp(range).map(|r| (r, *emphasis)))
+            .collect();
+
         let mut segments = vec![LogicalRun {
-            range: content_range,
+            range: content_range.clone(),
             kind: RunKind::Text(base),
             pill_slot: false,
         }];
@@ -273,7 +286,7 @@ impl DocumentDecorations {
             segments = paint_decoration(segments, dec);
         }
 
-        coalesce_runs(segments)
+        coalesce_runs(apply_emphasis(coalesce_runs(segments), &marks))
     }
 }
 
@@ -327,6 +340,47 @@ fn paint_decoration(segments: Vec<LogicalRun>, dec: LogicalRun) -> Vec<LogicalRu
         out.push(dec);
     }
 
+    out
+}
+
+fn apply_emphasis(
+    segments: Vec<LogicalRun>,
+    marks: &[(Range<usize>, Emphasis)],
+) -> Vec<LogicalRun> {
+    if marks.is_empty() {
+        return segments;
+    }
+    let mut out = Vec::with_capacity(segments.len());
+    for seg in segments {
+        let RunKind::Text(style) = seg.kind else {
+            out.push(seg);
+            continue;
+        };
+        if seg.pill_slot {
+            out.push(seg);
+            continue;
+        }
+        let mut cuts: Vec<usize> = marks
+            .iter()
+            .flat_map(|(range, _)| [range.start, range.end])
+            .filter(|&at| seg.range.start < at && at < seg.range.end)
+            .collect();
+        cuts.push(seg.range.start);
+        cuts.push(seg.range.end);
+        cuts.sort_unstable();
+        cuts.dedup();
+        for piece in cuts.windows(2) {
+            let emphasis = marks
+                .iter()
+                .filter(|(range, _)| range.start <= piece[0] && piece[1] <= range.end)
+                .fold(Emphasis::NONE, |acc, (_, e)| acc.union(*e));
+            out.push(LogicalRun {
+                range: piece[0]..piece[1],
+                kind: RunKind::Text(style.with_emphasis(emphasis)),
+                pill_slot: false,
+            });
+        }
+    }
     out
 }
 
@@ -407,11 +461,11 @@ fn record_line_block_style(
 
 fn base_style_for_node(node: &BlockNode) -> Option<RunStyle> {
     match &node.kind {
-        BlockKind::Heading { level, .. } => Some(RunStyle::Heading(*level)),
+        BlockKind::Heading { level, .. } => Some(RunStyle::Heading(*level, Emphasis::NONE)),
         BlockKind::FencedCode { .. } | BlockKind::IndentedCode { .. } => Some(RunStyle::Code),
         BlockKind::Frontmatter(_) => Some(RunStyle::Frontmatter),
         BlockKind::DisplayMath { .. } => Some(RunStyle::MathSource),
-        BlockKind::BlockQuote => Some(RunStyle::BlockQuote),
+        BlockKind::BlockQuote => Some(RunStyle::BlockQuote(Emphasis::NONE)),
         BlockKind::Paragraph
         | BlockKind::List { .. }
         | BlockKind::ListItem(_)
@@ -562,6 +616,7 @@ fn collect_inline_decorations(
     reveal: &RevealState,
     classify: TokenClassifier,
     out: &mut BTreeMap<usize, Vec<LogicalRun>>,
+    emphasis_out: &mut LineMarks<Emphasis>,
 ) {
     let span = inline.span();
     if span.start >= span.end || span.end > text.len_bytes() {
@@ -665,7 +720,7 @@ fn collect_inline_decorations(
                 first_line,
                 last_line,
                 label.start..label.end,
-                &RunKind::Text(RunStyle::LinkLabel),
+                &RunKind::Text(RunStyle::LinkLabel(Emphasis::NONE)),
                 out,
             );
             push_span_across_lines(
@@ -699,7 +754,7 @@ fn collect_inline_decorations(
                 first_line,
                 last_line,
                 target.start..target.end,
-                &RunKind::Text(RunStyle::LinkLabel),
+                &RunKind::Text(RunStyle::LinkLabel(Emphasis::NONE)),
                 out,
             );
             push_span_across_lines(
@@ -724,6 +779,21 @@ fn collect_inline_decorations(
             }
         }
         Inline::Emphasis { content, .. } | Inline::Strong { content, .. } => {
+            let emphasis = if matches!(inline, Inline::Strong { .. }) {
+                Emphasis::BOLD
+            } else {
+                Emphasis::ITALIC
+            };
+            for line in first_line..=last_line {
+                let Ok(lc) = text.line_content_range(line) else {
+                    continue;
+                };
+                let s = content.start.max(lc.start);
+                let e = content.end.min(lc.end);
+                if s < e {
+                    emphasis_out.entry(line).or_default().push((s..e, emphasis));
+                }
+            }
             let delim = if revealed {
                 RunKind::Text(RunStyle::SyntaxRevealed)
             } else {
@@ -843,5 +913,46 @@ fn push_dec(
             kind,
             pill_slot: false,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(range: Range<usize>, style: RunStyle) -> LogicalRun {
+        LogicalRun {
+            range,
+            kind: RunKind::Text(style),
+            pill_slot: false,
+        }
+    }
+
+    #[test]
+    fn apply_emphasis_unions_overlapping_marks_and_leaves_atomic_runs_whole() {
+        let pill = LogicalRun {
+            range: 4..8,
+            kind: RunKind::Text(RunStyle::PillToken),
+            pill_slot: true,
+        };
+        let segments = vec![
+            text(0..4, RunStyle::BODY),
+            pill.clone(),
+            text(8..12, RunStyle::Code),
+            text(12..16, RunStyle::LinkLabel(Emphasis::NONE)),
+        ];
+        let marks = [(1..15, Emphasis::BOLD), (2..6, Emphasis::ITALIC)];
+        assert_eq!(
+            coalesce_runs(apply_emphasis(segments, &marks)),
+            vec![
+                text(0..1, RunStyle::BODY),
+                text(1..2, RunStyle::Body(Emphasis::BOLD)),
+                text(2..4, RunStyle::Body(Emphasis::BOLD_ITALIC)),
+                pill,
+                text(8..12, RunStyle::Code),
+                text(12..15, RunStyle::LinkLabel(Emphasis::BOLD)),
+                text(15..16, RunStyle::LinkLabel(Emphasis::NONE)),
+            ]
+        );
     }
 }
