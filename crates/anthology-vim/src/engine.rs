@@ -80,9 +80,6 @@ pub enum RecordedChange {
         lines: usize,
         last_clusters: usize,
         text: String,
-        overwrite: String,
-        overwrite_steps: usize,
-        overwrites: bool,
     },
 }
 
@@ -140,7 +137,6 @@ pub struct VimEngine {
     insert_buffer: String,
     insert_mutated: bool,
     pending_change_template: Option<RecordedChange>,
-    replace_steps: usize,
     last_change: Option<RecordedChange>,
 }
 
@@ -178,7 +174,6 @@ impl VimEngine {
             insert_buffer: String::new(),
             insert_mutated: false,
             pending_change_template: None,
-            replace_steps: 0,
             last_change: None,
         }
     }
@@ -255,12 +250,10 @@ impl VimEngine {
         })
     }
 
-    pub fn note_typed_over_selection(&mut self, text: &Content, range: Range<usize>, typed: &str) {
-        let overwrites = match self.mode {
-            Mode::Insert => false,
-            Mode::Replace => true,
-            _ => return,
-        };
+    pub fn note_typed_over_selection(&mut self, text: &Content, range: Range<usize>) {
+        if !matches!(self.mode, Mode::Insert | Mode::Replace) {
+            return;
+        }
         let (Ok(start_col), Ok(end_col)) = (
             text.grapheme_column(range.start),
             text.grapheme_column(range.end),
@@ -273,16 +266,13 @@ impl VimEngine {
         } else {
             end_col
         };
+        self.mode = Mode::Insert;
         self.insert_buffer.clear();
         self.insert_mutated = true;
-        self.replace_steps = 0;
         self.pending_change_template = Some(RecordedChange::ChangeExtent {
             lines,
             last_clusters,
-            text: typed.to_owned(),
-            overwrite: String::new(),
-            overwrite_steps: 0,
-            overwrites,
+            text: String::new(),
         });
     }
 
@@ -378,19 +368,8 @@ impl VimEngine {
                         | RecordedChange::OperatorWord { replacement, .. } => {
                             *replacement = Some(text);
                         }
-                        RecordedChange::ChangeExtent {
-                            text: typed,
-                            overwrite,
-                            overwrite_steps,
-                            overwrites,
-                            ..
-                        } => {
-                            if *overwrites {
-                                *overwrite = text;
-                                *overwrite_steps = self.replace_steps;
-                            } else {
-                                typed.push_str(&text);
-                            }
+                        RecordedChange::ChangeExtent { text: typed, .. } => {
+                            typed.push_str(&text);
                         }
                         _ => {}
                     }
@@ -693,7 +672,6 @@ impl VimEngine {
         };
         self.insert_buffer.push_str(text);
         self.insert_mutated = true;
-        self.replace_steps += 1;
         vec![
             Effect::Buffer(BufferEffect::Replace(vec![Edit::new(
                 at..replace_end,
@@ -2458,17 +2436,15 @@ impl VimEngine {
                 lines,
                 last_clusters,
                 text,
-                overwrite,
-                overwrite_steps,
-                ..
             } => {
                 let end = extent_end(context.text, cur, *lines, *last_clusters);
-                let reach = overwrite_end(context.text, end, *overwrite_steps);
-                let inserted = format!("{text}{overwrite}");
-                let caret = cur + inserted.len();
+                let caret = cur + text.len();
                 vec![
                     Effect::Buffer(BufferEffect::OpenUndoSession),
-                    Effect::Buffer(BufferEffect::Replace(vec![Edit::new(cur..reach, inserted)])),
+                    Effect::Buffer(BufferEffect::Replace(vec![Edit::new(
+                        cur..end,
+                        text.clone(),
+                    )])),
                     Effect::Buffer(BufferEffect::CloseUndoSession),
                     Effect::Select(Selection::caret(caret)),
                 ]
@@ -2696,13 +2672,6 @@ fn extent_end(text: &Content, caret: usize, lines: usize, last_clusters: usize) 
     } else {
         text.len_bytes()
     }
-}
-
-fn overwrite_end(text: &Content, at: usize, clusters: usize) -> usize {
-    let column = text
-        .grapheme_column(at)
-        .expect("an extent end is a grapheme boundary");
-    advance_on_line(text, line_of(text, at), column + clusters)
 }
 
 fn toggle_case_str(s: &str) -> String {
