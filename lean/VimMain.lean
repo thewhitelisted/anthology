@@ -203,6 +203,80 @@ private def runEdit (args : List String) : Option String := do
       , showBytes buf'.undo.text
       ]
 
+private def parseFacts (s : String) : Option ClusterFacts :=
+  match s.toList.map (· == '1') with
+  | [e, pr, m, t, w, sp] =>
+    some { firstEmoji := e, firstPresentation := pr, emojiMark := m, textSelector := t,
+           firstWord := w, firstSpace := sp }
+  | _ => none
+
+private def parseClassedCluster (s : String) : Option (Nat × ClusterFacts) := do
+  let [wS, fS] := s.splitOn "." | none
+  pure (← wS.toNat?, ← parseFacts fS)
+
+private def parseClassedLine (s : String) : Option ClassedLine := do
+  let [clustersS, brkS] := s.splitOn "|" | none
+  let brk ← brkS.toNat?
+  let clusters ←
+    if clustersS.isEmpty then some [] else (clustersS.splitOn "+").mapM parseClassedCluster
+  pure { clusters := clusters, breakLen := brk }
+
+private def showOptRange : Option ByteRange → String
+  | none => "NONE"
+  | some r => s!"OK {r.start}:{r.end_}"
+
+private def runUnit (word : Bool) (args : List String) : Option String := do
+  let [linesS, atS] := args | none
+  let lines ← (linesS.splitOn ",").mapM parseClassedLine
+  let b : ClassedBuffer := { lines := lines }
+  let at_ ← atS.toNat?
+  pure (showOptRange (if word then b.wordAt at_ else b.lineAt at_))
+
+private def runSpan (args : List String) : Option String := do
+  let [os, oe, ts, te] := args | none
+  let s := spanningUnits ⟨← os.toNat?, ← oe.toNat?⟩ ⟨← ts.toNat?, ← te.toNat?⟩
+  pure s!"{s.anchor} {s.head}"
+
+private def parseVisualKind (s : String) : Option VisualKind :=
+  match s with
+  | "char" => some .char
+  | "line" => some .line
+  | "block" => some (.block false)
+  | _ => none
+
+private def showSelKind : SelectionKind → String
+  | .exclusive => "excl"
+  | .visual .char => "vchar"
+  | .visual .line => "vline"
+  | .visual (.block _) => "vblock"
+
+private def modalFrom (modeS confS pendS : String) : Option ModalState := do
+  let mode ← parseMode modeS
+  let conf ← parseBool confS
+  let pend ← parseBool pendS
+  let pending : PendingState :=
+    if pend then { prefixKeys := [{ code := .char 'g' }], whichKeyOpen := true } else .empty
+  pure { mode := mode, confirmActive := conf, pending := pending }
+
+private def showVisualResult : Option (ModalState × Selection) → String
+  | none => "NONE"
+  | some (st, sel) =>
+    String.intercalate " "
+      [ "OK", showMode st.mode, showBool st.pending.isActive, showBool st.confirmActive
+      , toString sel.anchor, toString sel.head, showSelKind sel.kind ]
+
+private def runEnterVisual (args : List String) : Option String := do
+  let [modeS, confS, pendS, kindS, ancS, headS] := args | none
+  let st ← modalFrom modeS confS pendS
+  let kind ← parseVisualKind kindS
+  let sel : Selection := { anchor := ← ancS.toNat?, head := ← headS.toNat?, kind := .exclusive }
+  pure (showVisualResult (enterVisual st kind sel))
+
+private def runLeaveVisual (args : List String) : Option String := do
+  let [modeS, confS, pendS, atS] := args | none
+  let st ← modalFrom modeS confS pendS
+  pure (showVisualResult (leaveVisual st (← atS.toNat?)))
+
 def runLine (line : String) : String :=
   let words := (line.splitOn " ").filter (· ≠ "")
   let result := match words with
@@ -210,6 +284,11 @@ def runLine (line : String) : String :=
     | "SEL" :: args => runSel args
     | "OBJ" :: args => runObj args
     | "EDIT" :: args => runEdit args
+    | "WORD" :: args => runUnit true args
+    | "LINEU" :: args => runUnit false args
+    | "SPAN" :: args => runSpan args
+    | "ENTERV" :: args => runEnterVisual args
+    | "LEAVEV" :: args => runLeaveVisual args
     | _ => none
   result.getD ("BAD " ++ line)
 

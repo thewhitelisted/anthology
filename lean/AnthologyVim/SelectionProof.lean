@@ -2,7 +2,7 @@ import AnthologyVim.Spec
 
 namespace AnthologyVim
 
-private theorem foldl_add_shift (ws : List Nat) (acc : Nat) :
+theorem foldl_add_shift (ws : List Nat) (acc : Nat) :
     ws.foldl (· + ·) acc = acc + ws.foldl (· + ·) 0 := by
   induction ws generalizing acc with
   | nil => simp
@@ -21,7 +21,7 @@ private theorem foldl_totalLen_shift (ls : List LineSpec) (acc : Nat) :
     rw [ih (acc + l.totalLen), ih l.totalLen]
     omega
 
-private theorem mem_clusterOffsetsFrom_bounds {base x : Nat} {ws : List Nat}
+theorem mem_clusterOffsetsFrom_bounds {base x : Nat} {ws : List Nat}
     (hpos : ws.all (· > 0) = true) (hmem : x ∈ clusterOffsetsFrom base ws) :
     base < x ∧ x ≤ base + ws.foldl (· + ·) 0 := by
   induction ws generalizing base with
@@ -36,7 +36,7 @@ private theorem mem_clusterOffsetsFrom_bounds {base x : Nat} {ws : List Nat}
     · have h := ih hpos.2 hrest
       omega
 
-private theorem clusterOffsetsFrom_end_mem (base : Nat) (ws : List Nat) :
+theorem clusterOffsetsFrom_end_mem (base : Nat) (ws : List Nat) :
     base + ws.foldl (· + ·) 0 ∈ base :: clusterOffsetsFrom base ws := by
   induction ws generalizing base with
   | nil => simp [clusterOffsetsFrom]
@@ -74,7 +74,7 @@ private theorem advanceClusters_mem (base col : Nat) (ws : List Nat) :
       simp only [advanceClusters, clusterOffsetsFrom]
       exact List.mem_cons_of_mem base (ih (base + w) rest)
 
-private theorem linesAllPos_of_wf {ls : List LineSpec} (hwf : linesWF ls = true) :
+theorem linesAllPos_of_wf {ls : List LineSpec} (hwf : linesWF ls = true) :
     ls.all (fun l => l.clusters.all (· > 0)) = true := by
   induction ls with
   | nil => simp [linesWF] at hwf
@@ -87,7 +87,7 @@ private theorem linesAllPos_of_wf {ls : List LineSpec} (hwf : linesWF ls = true)
       simp only [linesWF, Bool.and_eq_true] at hwf
       simp [hwf.1.1, ih hwf.2]
 
-private theorem mem_lineBoundariesFrom_bounds {base x : Nat} {ls : List LineSpec}
+theorem mem_lineBoundariesFrom_bounds {base x : Nat} {ls : List LineSpec}
     (hpos : ls.all (fun l => l.clusters.all (· > 0)) = true)
     (hmem : x ∈ lineBoundariesFrom base ls) :
     base < x ∧ x ≤ base + ls.foldl (fun a l => a + l.totalLen) 0 := by
@@ -141,7 +141,7 @@ private theorem lineBoundariesFrom_end_mem (base : Nat) (ls : List LineSpec) :
         · exact List.mem_cons_of_mem base (List.mem_append_left _ hc')
     · exact List.mem_cons_of_mem base (List.mem_append_right _ hmem)
 
-private theorem mem_boundaries_le_len {buf : BufferModel} {x : Nat}
+theorem mem_boundaries_le_len {buf : BufferModel} {x : Nat}
     (hwf : buf.wf = true) (hmem : x ∈ buf.boundaries) : x ≤ buf.len := by
   simp only [BufferModel.boundaries, List.mem_cons] at hmem
   rcases hmem with rfl | hrest
@@ -150,7 +150,7 @@ private theorem mem_boundaries_le_len {buf : BufferModel} {x : Nat}
     have hb := mem_lineBoundariesFrom_bounds hpos hrest
     simpa [BufferModel.len] using hb.2
 
-private theorem lineBoundsAux_bounds {base : Nat} {ls : List LineSpec} {i : Nat} {lb : LineBounds}
+theorem lineBoundsAux_bounds {base : Nat} {ls : List LineSpec} {i : Nat} {lb : LineBounds}
     (h : (lineBoundsAux base ls)[i]? = some lb) :
     base ≤ lb.start ∧ lb.start ≤ lb.contentEnd ∧ lb.contentEnd ≤ lb.end_ ∧
       lb.end_ ≤ base + ls.foldl (fun a l => a + l.totalLen) 0 := by
@@ -259,7 +259,7 @@ private theorem lineBoundsAux_start_end_mem {base : Nat} {ls : List LineSpec} {i
         · exact List.mem_cons_of_mem base (List.mem_append_right _ hy')
       exact ⟨lift _ hrec.1, lift _ hrec.2.1, lift _ hrec.2.2⟩
 
-private theorem advanceClusters_mem_lineBoundariesFrom {base : Nat} {ls : List LineSpec}
+theorem advanceClusters_mem_lineBoundariesFrom {base : Nat} {ls : List LineSpec}
     {i col : Nat} {l : LineSpec} {lb : LineBounds}
     (hl : ls[i]? = some l) (hlb : (lineBoundsAux base ls)[i]? = some lb) :
     advanceClusters lb.start col l.clusters ∈ base :: lineBoundariesFrom base ls := by
@@ -297,14 +297,14 @@ private theorem advanceClusters_mem_lineBoundariesFrom {base : Nat} {ls : List L
       · rw [heq]; exact hlineEndMem
       · exact List.mem_cons_of_mem base (List.mem_append_right _ hmem)
 
-private theorem lineBoundsAux_len_eq (base : Nat) (ls : List LineSpec) :
+theorem lineBoundsAux_len_eq (base : Nat) (ls : List LineSpec) :
     (lineBoundsAux base ls).length = ls.length := by
   induction ls generalizing base with
   | nil => rfl
   | cons l rest ih =>
     simp only [lineBoundsAux, List.length_cons, ih]
 
-private theorem lineBoundsAux_contentLen_eq {base : Nat} {ls : List LineSpec} {i : Nat}
+theorem lineBoundsAux_contentLen_eq {base : Nat} {ls : List LineSpec} {i : Nat}
     {l : LineSpec} {lb : LineBounds}
     (hl : ls[i]? = some l) (hlb : (lineBoundsAux base ls)[i]? = some lb) :
     lb.contentEnd = lb.start + l.contentLen := by
