@@ -172,11 +172,12 @@ impl Env for Lines {
 struct Files(Vec<(index::Path, Meta, Content)>);
 
 impl View for Files {
-    fn read(&self, p: &index::Path) -> Option<(Meta, Content)> {
+    fn read(&self, p: &index::Path, expected: &Meta) -> Option<Content> {
         self.0
             .iter()
             .find(|f| &f.0 == p)
-            .map(|f| (f.1, f.2.clone()))
+            .filter(|f| &f.1 == expected)
+            .map(|f| f.2.clone())
     }
 }
 

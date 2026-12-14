@@ -650,22 +650,20 @@ impl Index {
                 .files
                 .get(p)
                 .expect("looking lists only paths in the table");
-            let Some((stat, content)) = view.read(p) else {
+            let Some(content) = view.read(p, &m) else {
                 continue;
             };
-            if stat == m {
-                self.set_known(
-                    &mut before,
-                    m.ino,
-                    Some(Known {
-                        stat: Some(m),
-                        content,
-                        since: now,
-                        borrowed: false,
-                    }),
-                );
-                out.reads.push(p.clone());
-            }
+            self.set_known(
+                &mut before,
+                m.ino,
+                Some(Known {
+                    stat: Some(m),
+                    content,
+                    since: now,
+                    borrowed: false,
+                }),
+            );
+            out.reads.push(p.clone());
         }
 
         before

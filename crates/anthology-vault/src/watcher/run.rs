@@ -11,8 +11,10 @@ use notify::{Config, Event, FsEventWatcher, RecursiveMode, Watcher as _};
 use super::disk::{DiskView, Host, RootId, Spelled, Volume};
 use super::normalise::{Fail, FsView, Observed, Touched, folded_under, settle};
 use super::{
-    Kind, Meta, Shadow, WatchBatch, WatchError, WatchMessage, is_ignored, is_vault_relative,
+    Item, Kind, Meta, OwnWrite, Shadow, WatchBatch, WatchError, WatchEvent, WatchMessage,
+    is_ignored, is_vault_relative,
 };
+use crate::index::Wrote;
 
 pub const QUIET: Duration = Duration::from_millis(20);
 pub const MAX_WAIT: Duration = Duration::from_millis(250);
@@ -57,6 +59,7 @@ pub struct Shared<V> {
     volume: V,
     root: RootId,
     shadow: Mutex<Shadow>,
+    out: Mutex<Option<Sender<WatchMessage>>>,
 }
 
 pub struct Watcher {
@@ -71,6 +74,7 @@ pub struct OwnWrites<'a, V = Host> {
     shadow: MutexGuard<'a, Shadow>,
     volume: &'a V,
     root: RootId,
+    out: &'a Mutex<Option<Sender<WatchMessage>>>,
 }
 
 fn checked(rel: &Path) -> Result<&Path, WatchError> {
@@ -100,6 +104,61 @@ impl<V: Volume> OwnWrites<'_, V> {
     pub fn removed(&mut self, rel: &Path) -> Result<(), WatchError> {
         let fs = under_root(self.volume, self.root)?;
         Recorder::new(&mut self.shadow, &fs).removed(rel)
+    }
+
+    pub fn announce(
+        &mut self,
+        rel: &Path,
+        what: Wrote,
+        since: i128,
+        base: Option<Meta>,
+    ) -> Result<(), WatchError> {
+        let fs = under_root(self.volume, self.root)?;
+        let message = announcement(&self.shadow, &fs, rel, what, since, base)?;
+        send(self.out, WatchMessage::Own(message))
+    }
+}
+
+pub fn announcement<F: FsView>(
+    shadow: &Shadow,
+    fs: &F,
+    rel: &Path,
+    what: Wrote,
+    since: i128,
+    base: Option<Meta>,
+) -> Result<OwnWrite, WatchError> {
+    let rel = checked(rel)?;
+    let key = stored(shadow, fs, rel, None)?;
+    let held = key
+        .as_ref()
+        .and_then(|k| shadow.get(k).map(|m| (k.clone(), *m)));
+    let (path, table) = match held {
+        Some((key, meta)) if base.is_none_or(|b| b == meta) => {
+            let table = shadow
+                .paths_with(meta.ino)
+                .filter_map(|p| shadow.get(p).map(|m| (p.clone(), *m)))
+                .collect();
+            (key, table)
+        }
+        Some((key, _)) => (key, Vec::new()),
+        None => (rel.to_path_buf(), Vec::new()),
+    };
+    Ok(OwnWrite {
+        path,
+        table,
+        what,
+        since,
+    })
+}
+
+fn send(
+    out: &Mutex<Option<Sender<WatchMessage>>>,
+    message: WatchMessage,
+) -> Result<(), WatchError> {
+    let out = out.lock().map_err(|_| WatchError::Poisoned)?;
+    match out.as_ref() {
+        Some(tx) => tx.send(message).map_err(|_| WatchError::Disconnected),
+        None => Err(WatchError::Disconnected),
     }
 }
 
@@ -514,6 +573,7 @@ impl<V> Shared<V> {
             shadow,
             volume: &self.volume,
             root: self.root,
+            out: &self.out,
         })
     }
 
@@ -567,6 +627,7 @@ pub fn open<V: Volume + Send + Sync + 'static>(
         volume,
         root,
         shadow: Mutex::new(shadow),
+        out: Mutex::new((!lost).then_some(out_tx)),
     });
     if lost {
         return Ok((shared, None));
@@ -574,7 +635,12 @@ pub fn open<V: Volume + Send + Sync + 'static>(
     let worker_shared = Arc::clone(&shared);
     let worker = thread::Builder::new()
         .name("anthology-watcher".into())
-        .spawn(move || work(&worker_shared, &raw_rx, &out_tx, carried))
+        .spawn(move || {
+            work(&worker_shared, &raw_rx, carried);
+            if let Ok(mut out) = worker_shared.out.lock() {
+                *out = None;
+            }
+        })
         .map_err(WatchError::Spawn)?;
     Ok((shared, Some(worker)))
 }
@@ -664,10 +730,49 @@ pub fn settle_under_root<V: Volume>(
     same_root(fs, root)?;
     fs.list_root()?;
     let mut next = shadow.clone();
-    let batch = settle(&mut next, touched, fs);
+    let mut batch = settle(&mut next, touched, fs);
     same_root(fs, root)?;
+    batch.table = table_of(shadow, &next, &batch, fs);
     *shadow = next;
     Ok(batch)
+}
+
+fn table_of<F: FsView>(
+    before: &Shadow,
+    after: &Shadow,
+    batch: &WatchBatch,
+    fs: &F,
+) -> Vec<(PathBuf, Meta)> {
+    let mut paths: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut inos: BTreeSet<u64> = BTreeSet::new();
+    for event in &batch.events {
+        let subjects: &[&Item] = match event {
+            WatchEvent::Removed { was } => &[was],
+            WatchEvent::Renamed { from, to, .. } => &[from, to],
+            WatchEvent::Created { now } | WatchEvent::Changed { now } => &[now],
+        };
+        for item in subjects {
+            paths.insert(item.path.clone());
+            for shadow in [before, after] {
+                inos.extend(shadow.get(&item.path).map(|m| m.ino));
+            }
+        }
+    }
+    for ino in inos {
+        paths.extend(after.paths_with(ino).cloned());
+    }
+    for (rel, _) in &batch.unreadable {
+        paths.extend(
+            after
+                .caseless_spellings(rel)
+                .filter(|s| fs.same_name(s, rel))
+                .cloned(),
+        );
+    }
+    paths
+        .into_iter()
+        .filter_map(|p| after.get(&p).map(|m| (p, *m)))
+        .collect()
 }
 
 fn same_root<V: Volume>(fs: &Spelled<'_, V>, root: RootId) -> Result<(), Fail> {
@@ -703,44 +808,41 @@ fn handle<V: Volume>(
     }
 }
 
-fn work<V: Volume>(
-    shared: &Shared<V>,
-    raw_rx: &Receiver<Raw>,
-    out_tx: &Sender<WatchMessage>,
-    mut carried: Touched,
-) {
+fn work<V: Volume>(shared: &Shared<V>, raw_rx: &Receiver<Raw>, mut carried: Touched) {
     while let Some(mut pending) = collect(raw_rx) {
         if pending.stop {
             return;
         }
         if pending.root_lost {
-            let _receiver_gone = out_tx.send(WatchMessage::RootLost);
+            let _receiver_gone = send(&shared.out, WatchMessage::RootLost);
             return;
         }
         pending.carry(std::mem::take(&mut carried));
-        let settled = match shared.shadow.lock() {
-            Ok(mut shadow) => handle(
-                &shared.volume,
-                shared.root,
-                &mut shadow,
-                pending.touched,
-                &mut carried,
-            ),
+        let mut shadow = match shared.shadow.lock() {
+            Ok(shadow) => shadow,
             Err(_) => {
-                let _receiver_gone = out_tx.send(WatchMessage::Stopped(WatchError::Poisoned));
+                let _receiver_gone = send(&shared.out, WatchMessage::Stopped(WatchError::Poisoned));
                 return;
             }
         };
+        let settled = handle(
+            &shared.volume,
+            shared.root,
+            &mut shadow,
+            pending.touched,
+            &mut carried,
+        );
         let batch = match settled {
             Settled::Batch(batch) => batch,
             Settled::RootLost => {
-                let _receiver_gone = out_tx.send(WatchMessage::RootLost);
+                let _receiver_gone = send(&shared.out, WatchMessage::RootLost);
                 return;
             }
         };
-        if !batch.is_empty() && out_tx.send(WatchMessage::Batch(batch)).is_err() {
+        if !batch.is_empty() && send(&shared.out, WatchMessage::Batch(batch)).is_err() {
             return;
         }
+        drop(shadow);
     }
 }
 

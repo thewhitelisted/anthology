@@ -187,11 +187,12 @@ impl Env for Toy {
 pub struct Disk(pub Vec<(Path, Meta, Content)>);
 
 impl View for Disk {
-    fn read(&self, p: &Path) -> Option<(Meta, Content)> {
+    fn read(&self, p: &Path, expected: &Meta) -> Option<Content> {
         self.0
             .iter()
             .find(|(q, _, _)| q == p)
-            .map(|(_, m, c)| (*m, c.clone()))
+            .filter(|(_, m, _)| m == expected)
+            .map(|(_, _, c)| c.clone())
     }
 }
 

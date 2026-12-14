@@ -10,6 +10,8 @@ use std::path::{Component, Path, PathBuf};
 
 use thiserror::Error;
 
+use crate::index::Wrote;
+
 pub use normalise::{Fail, FsView, Observed, Touched, normalise, settle, walk_roots};
 pub use run::{OwnWrites, Recorder, Watcher, settle_under_root};
 pub use shadow::Shadow;
@@ -87,6 +89,7 @@ pub struct WatchBatch {
     pub events: Vec<WatchEvent>,
     pub rescanned: Vec<PathBuf>,
     pub unreadable: Vec<(PathBuf, io::ErrorKind)>,
+    pub table: Vec<(PathBuf, Meta)>,
 }
 
 impl WatchBatch {
@@ -155,9 +158,18 @@ impl WatchBatch {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnWrite {
+    pub path: PathBuf,
+    pub table: Vec<(PathBuf, Meta)>,
+    pub what: Wrote,
+    pub since: i128,
+}
+
 #[derive(Debug)]
 pub enum WatchMessage {
     Batch(WatchBatch),
+    Own(OwnWrite),
     RootLost,
     Stopped(WatchError),
 }

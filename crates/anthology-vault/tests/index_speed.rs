@@ -82,8 +82,11 @@ impl Env for Bench {
 struct Memory(HashMap<Path, (Meta, Content)>);
 
 impl View for Memory {
-    fn read(&self, p: &Path) -> Option<(Meta, Content)> {
-        self.0.get(p).cloned()
+    fn read(&self, p: &Path, expected: &Meta) -> Option<Content> {
+        self.0
+            .get(p)
+            .filter(|(m, _)| m == expected)
+            .map(|(_, c)| c.clone())
     }
 }
 

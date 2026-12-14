@@ -1,6 +1,9 @@
+pub mod feed;
+pub mod files;
 mod seq;
 mod state;
 pub mod store;
+pub mod vault;
 
 use std::fmt::Debug;
 use std::sync::Arc;
@@ -198,7 +201,7 @@ pub trait Env {
 }
 
 pub trait View {
-    fn read(&self, path: &Path) -> Option<(Meta, Content)>;
+    fn read(&self, path: &Path, expected: &Meta) -> Option<Content>;
 }
 
 pub const GIT: &[u8] = b".git";

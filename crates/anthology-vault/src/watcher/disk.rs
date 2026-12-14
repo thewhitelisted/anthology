@@ -180,6 +180,10 @@ pub(crate) fn meta_of(stat: &Stat) -> Option<Meta> {
     })
 }
 
+pub(crate) fn lstat_meta(path: &Path) -> Option<Meta> {
+    meta_of(&statat(CWD, path, NO_FOLLOW).ok()?)
+}
+
 fn fail(error: &io::Error) -> Fail {
     match error.raw_os_error() {
         Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP) => Fail::Absent,
