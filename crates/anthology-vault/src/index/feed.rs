@@ -139,7 +139,6 @@ impl<E: Env> Feed<E> {
                 WatchEvent::Created { now } => Event::Created(path_of(&now.path), now.kind),
                 WatchEvent::Changed { now } => Event::Changed(path_of(&now.path), now.kind),
             };
-            named.extend(event.pre_subject().cloned());
             named.extend(event.post_subject().cloned());
             let stat = event.post_subject().and_then(|p| table.get(p).copied());
             reports.push(Report { event, stat });

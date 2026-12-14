@@ -1,12 +1,15 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path as FsPath, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use anthology_parse::{BlockKind, parse};
 use anthology_vault::agenda::{Priority, TaskState};
 use anthology_vault::dates::{Interval, RepeatRule, Unit, parse_date};
 use anthology_vault::db::VaultDb;
@@ -17,12 +20,14 @@ use anthology_vault::index::{
     Content, Env, Event, Index, Kind, Meta, Msg, Name, Path, Report, View, Wrote, store,
 };
 use anthology_vault::links::Volume;
-use anthology_vault::tasks::TaskLine;
-use anthology_vault::watcher::disk::DiskView;
+use anthology_vault::tasks::{TaskLine, task_line_tokens};
+use anthology_vault::watcher::disk::{DiskView, Host, RootId, Volume as WatchVolume};
+use anthology_vault::watcher::run::{Raw, Shared, open};
 use anthology_vault::watcher::{
-    Item, OwnWrite, Shadow, Touched, WatchBatch, WatchEvent, WatchMessage, Watcher,
+    Fail, Item, OwnWrite, Shadow, Touched, WatchBatch, WatchEvent, WatchMessage, Watcher,
     settle_under_root,
 };
+use proptest::prelude::*;
 
 const CASELESS: Vault = Vault {
     volume: Volume {
@@ -131,6 +136,105 @@ fn a_repeat_one_step_past_the_last_date_is_flagged() {
 }
 
 #[test]
+fn the_first_priority_counts_and_every_level_is_read() {
+    for (text, want) in [
+        ("- [ ] a !low !high\n", Priority::Low),
+        ("- [ ] a !med !low\n", Priority::Med),
+        ("- [ ] a !high !med\n", Priority::High),
+    ] {
+        let [t] = tasks(text).try_into().expect("one task");
+        assert_eq!(t.priority, Some(want), "{text:?}");
+        assert_eq!(t.text, "a", "{text:?}");
+    }
+}
+
+#[test]
+fn a_token_that_runs_past_the_given_line_is_not_on_it() {
+    let text = "- [ ] a @due(2026-12-08) !high\n";
+    let [block] = parse(text).blocks().try_into().expect("one block");
+    let token_end = text.find(')').expect("a token") + 1;
+    let cut = task_line_tokens(&block, text, 0..token_end - 1);
+    assert_eq!(cut.due, None);
+    assert!(cut.known.is_empty());
+    let whole = task_line_tokens(&block, text, 0..token_end);
+    assert_eq!(whole.due.map(|(_, d)| d).as_deref(), Some("2026-12-08"));
+    assert_eq!(whole.priority, None);
+}
+
+fn piece() -> impl Strategy<Value = &'static str> {
+    prop::sample::select(vec![
+        "- [ ] ",
+        "  - [x] ",
+        "> - [-] ",
+        "1. [ ] ",
+        "- ",
+        "- [ ] - [ ] ",
+        "@due(2026-12-08)",
+        "@sched(2026-01-01)",
+        "@every(2w)",
+        "@after(0d)",
+        "@due(fri)",
+        "@foo(x)",
+        "!high",
+        "!low",
+        "word",
+        " ",
+        " ",
+        "\n",
+        "\r\n",
+        "\n\n",
+        "*",
+        "_",
+        "`",
+        "#tag",
+        "[l](a.md)",
+        "```\n",
+    ])
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2000))]
+
+    #[test]
+    fn rows_follow_the_document_and_read_the_tokens_of_their_own_line(
+        pieces in prop::collection::vec(piece(), 0..40),
+    ) {
+        let text: String = pieces.concat();
+        let rows = tasks(&text);
+        for pair in rows.windows(2) {
+            prop_assert!(pair[0].byte_offset < pair[1].byte_offset, "{text:?}");
+        }
+        let mut expected = Vec::new();
+        for block in parse(&text).blocks() {
+            for idx in block.preorder() {
+                let BlockKind::ListItem(item) = &block[idx].kind else {
+                    continue;
+                };
+                let Some(task) = item.task else {
+                    continue;
+                };
+                let start = text[..task.checkbox.start].rfind('\n').map_or(0, |n| n + 1);
+                let end = text[start..].find('\n').map_or(text.len(), |n| start + n);
+                let t = task_line_tokens(&block, &text, start..end);
+                expected.push((
+                    start,
+                    t.priority,
+                    t.sched.and_then(|(_, d)| parse_date(&d).ok()),
+                    t.due.and_then(|(_, d)| parse_date(&d).ok()),
+                    t.repeat,
+                    t.invalid,
+                ));
+            }
+        }
+        let got: Vec<_> = rows
+            .iter()
+            .map(|r| (r.byte_offset, r.priority, r.dates.sched, r.dates.due, r.repeat, r.invalid_tokens))
+            .collect();
+        prop_assert_eq!(got, expected, "{:?}", text);
+    }
+}
+
+#[test]
 fn offsets_are_line_starts_after_a_bom_and_keep_crlf_out_of_the_title() {
     let text = "\u{feff}a\r\n- [ ] one\r\n- [x] two @done(2026-12-01)\r\n";
     let got: Vec<(usize, String)> = CASELESS
@@ -171,6 +275,13 @@ fn links_are_the_raw_targets_of_the_note() {
     let parsed = CASELESS.parse(b"[a](Other.md) and [b](<sub/My Note.md>) and <https://x.y>\n");
     let links: Vec<&[u8]> = parsed.links.iter().map(|l| &l[..]).collect();
     assert_eq!(links, vec![&b"Other.md"[..], b"sub/My Note.md"]);
+}
+
+#[test]
+fn links_after_a_bom_are_cut_from_the_text_without_it() {
+    let parsed = CASELESS.parse("\u{feff}[a](Other.md)\n".as_bytes());
+    let links: Vec<&[u8]> = parsed.links.iter().map(|l| &l[..]).collect();
+    assert_eq!(links, vec![&b"Other.md"[..]]);
 }
 
 #[test]
@@ -649,6 +760,48 @@ fn unreadable_paths_are_spelled_as_in_the_table() {
 }
 
 #[test]
+fn a_path_unreadable_at_startup_is_rescanned_once_it_is_readable() {
+    let mut feed = Feed::new(CASELESS, 1);
+    feed.startup(
+        &Shadow::new(),
+        &[(PathBuf::from("locked"), io::ErrorKind::PermissionDenied)],
+    );
+    let (_, rescanned, unreadable) = batch_msg(&mut feed, WatchBatch::default());
+    assert!(unreadable.is_empty());
+    assert_eq!(rescanned, vec![p("locked")]);
+}
+
+#[test]
+fn a_startup_after_the_root_was_lost_needs_no_second_rescan() {
+    let mut feed = Feed::new(CASELESS, 1);
+    feed.message(&WatchMessage::RootLost);
+    feed.startup(&Shadow::new(), &[]);
+    let (_, rescanned, _) = batch_msg(&mut feed, WatchBatch::default());
+    assert!(rescanned.is_empty());
+}
+
+#[test]
+fn an_unreadable_path_reported_in_two_spellings_is_listed_once() {
+    let mut feed = Feed::new(CASELESS, 1);
+    let dir = Meta {
+        kind: Kind::Dir,
+        ..file(7, 1)
+    };
+    let (_, _, unreadable) = batch_msg(
+        &mut feed,
+        WatchBatch {
+            unreadable: vec![
+                (PathBuf::from("Locked"), io::ErrorKind::PermissionDenied),
+                (PathBuf::from("LOCKED"), io::ErrorKind::PermissionDenied),
+            ],
+            table: vec![(PathBuf::from("locked"), dir)],
+            ..WatchBatch::default()
+        },
+    );
+    assert_eq!(unreadable, vec![p("locked")]);
+}
+
+#[test]
 fn every_path_of_a_hard_linked_file_is_reported_with_one_meta() {
     let mut feed = Feed::new(CASELESS, 1);
     let m = file(3, 9);
@@ -850,6 +1003,52 @@ fn own_writes_are_announced_on_the_watchers_channel_with_the_shadows_meta() {
 }
 
 #[test]
+fn own_writes_are_announced_under_the_shadows_spelling() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = fs::canonicalize(dir.path()).expect("root");
+    write(&root, "a.md", "one");
+    let (watcher, rx) = Watcher::start(&root).expect("watcher");
+    let before = *watcher
+        .shadow_snapshot()
+        .expect("shadow")
+        .get(FsPath::new("a.md"))
+        .expect("a.md");
+    fs::write(root.join("a.md"), "two").expect("write");
+    let written = lstat(&root.join("a.md"));
+    {
+        let mut own = watcher.own_writes().expect("own writes");
+        own.wrote(FsPath::new("A.md"), written).expect("recorded");
+        own.announce(
+            FsPath::new("A.md"),
+            Wrote::Saved(Content::from(&b"two"[..])),
+            30,
+            None,
+        )
+        .expect("announced");
+        own.announce(
+            FsPath::new("A.MD"),
+            Wrote::Stopped {
+                id: 1,
+                base: Content::from(&b"one"[..]),
+            },
+            31,
+            Some(before),
+        )
+        .expect("announced");
+    }
+    let mut owns = Vec::new();
+    while owns.len() < 2 {
+        if let WatchMessage::Own(own) = wait_for(&rx, "own write") {
+            owns.push(own);
+        }
+    }
+    assert_eq!(owns[0].path, PathBuf::from("a.md"));
+    assert_eq!(owns[0].table, vec![(PathBuf::from("a.md"), written)]);
+    assert_eq!(owns[1].path, PathBuf::from("a.md"));
+    assert!(owns[1].table.is_empty());
+}
+
+#[test]
 fn a_change_reports_a_hard_link_behind_a_folder_that_cannot_be_listed() {
     let dir = tempfile::tempdir().expect("temp dir");
     let root = fs::canonicalize(dir.path()).expect("root");
@@ -882,6 +1081,311 @@ fn a_change_reports_a_hard_link_behind_a_folder_that_cannot_be_listed() {
     assert!(named.contains("a.md"), "{reports:?}");
     assert!(named.contains("locked/b.md"), "{reports:?}");
     one_meta_per_path(&reports);
+}
+
+#[derive(Default)]
+struct Gate {
+    armed: Option<PathBuf>,
+    inside: bool,
+    open: bool,
+    lstats: usize,
+}
+
+#[derive(Clone)]
+struct Gated {
+    host: Host,
+    gate: Arc<(Mutex<Gate>, Condvar)>,
+}
+
+impl Gated {
+    fn new(view: &DiskView) -> Gated {
+        Gated {
+            host: view.host().clone(),
+            gate: Arc::new((Mutex::new(Gate::default()), Condvar::new())),
+        }
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&mut Gate) -> T) -> T {
+        let (lock, cv) = &*self.gate;
+        let mut gate = lock.lock().expect("gate");
+        let out = f(&mut gate);
+        cv.notify_all();
+        out
+    }
+
+    fn hold_after_lstat_of(&self, rel: &str) {
+        self.with(|g| g.armed = Some(PathBuf::from(rel)));
+    }
+
+    fn wait_until_held(&self) {
+        let (lock, cv) = &*self.gate;
+        let gate = lock.lock().expect("gate");
+        let (gate, waited) = cv
+            .wait_timeout_while(gate, Duration::from_secs(30), |g| !g.inside)
+            .expect("gate");
+        assert!(
+            gate.inside && !waited.timed_out(),
+            "the worker never settled"
+        );
+    }
+
+    fn release(&self) {
+        self.with(|g| g.open = true);
+    }
+
+    fn lstats(&self) -> usize {
+        self.with(|g| g.lstats)
+    }
+}
+
+impl WatchVolume for Gated {
+    fn root_id(&self) -> Result<RootId, Fail> {
+        self.host.root_id()
+    }
+
+    fn lstat(&self, rel: &FsPath) -> Result<(Meta, u64), Fail> {
+        let got = self.host.lstat(rel);
+        let (lock, cv) = &*self.gate;
+        let mut gate = lock.lock().expect("gate");
+        gate.lstats += 1;
+        if gate.armed.as_deref() == Some(rel) {
+            gate.armed = None;
+            gate.inside = true;
+            cv.notify_all();
+            while !gate.open {
+                gate = cv.wait(gate).expect("gate");
+            }
+        }
+        got
+    }
+
+    fn names(&self, dir: &FsPath) -> Result<Vec<OsString>, Fail> {
+        self.host.names(dir)
+    }
+
+    fn by_ino(&self, ino: u64) -> Option<PathBuf> {
+        self.host.by_ino(ino)
+    }
+
+    fn fold(&self, rel: &FsPath) -> String {
+        WatchVolume::fold(&self.host, rel)
+    }
+}
+
+struct Run {
+    volume: Gated,
+    shared: Arc<Shared<Gated>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    raw: mpsc::Sender<Raw>,
+    out: mpsc::Receiver<WatchMessage>,
+    index: Index,
+    feed: Feed<Vault>,
+    files: Files,
+}
+
+impl Run {
+    fn open(root: &FsPath) -> Run {
+        let (shadow, _) = scanned(root);
+        let view = DiskView::new(root).expect("view");
+        let volume = Gated::new(&view);
+        let (raw, raw_rx) = mpsc::channel();
+        let (out_tx, out) = mpsc::channel();
+        let (shared, worker) = open(
+            volume.clone(),
+            view.root_id(),
+            shadow.clone(),
+            true,
+            raw_rx,
+            out_tx,
+        )
+        .expect("opened");
+        let mut feed = Feed::new(CASELESS, 1);
+        let files = Files::new(root);
+        let mut index = Index::new();
+        let startup = feed.startup(&shadow, &[]);
+        index.step(&CASELESS, &files, &startup, i128::MAX);
+        let mut run = Run {
+            volume,
+            shared,
+            worker,
+            raw,
+            out,
+            index,
+            feed,
+            files,
+        };
+        while let Ok(opening) = run.out.try_recv() {
+            run.apply(&opening);
+        }
+        run
+    }
+
+    fn touch(&self, rel: &str) {
+        self.raw
+            .send(Raw::Touched(PathBuf::from(rel)))
+            .expect("the worker is running");
+    }
+
+    fn next(&self) -> WatchMessage {
+        wait_for(&self.out, "a message")
+    }
+
+    fn apply(&mut self, message: &WatchMessage) {
+        match self.feed.message(message) {
+            Some(Fed::Index(msg)) => {
+                self.index.step(&CASELESS, &self.files, &msg, i128::MAX);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn stop(mut self) {
+        self.raw.send(Raw::Stop).expect("the worker is running");
+        self.worker
+            .take()
+            .expect("a worker")
+            .join()
+            .expect("the worker did not panic");
+    }
+}
+
+fn own_save(
+    shared: &Shared<Gated>,
+    rel: &str,
+    text: &str,
+    written: Meta,
+    since: i128,
+) -> Result<(), anthology_vault::watcher::WatchError> {
+    let mut own = shared.own_writes()?;
+    own.wrote(FsPath::new(rel), written)?;
+    own.announce(
+        FsPath::new(rel),
+        Wrote::Saved(Content::from(text.as_bytes())),
+        since,
+        None,
+    )
+}
+
+fn content(index: &Index, rel: &str) -> Option<String> {
+    index
+        .row(&p(rel))
+        .and_then(|r| r.content.as_ref())
+        .map(|c| String::from_utf8_lossy(c).into_owned())
+}
+
+#[test]
+fn an_own_write_made_while_a_batch_settles_waits_and_reaches_the_index_after_it() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = fs::canonicalize(dir.path()).expect("root");
+    write(&root, "a.md", "- [ ] one\n");
+    let mut run = Run::open(&root);
+    write(&root, "a.md", "- [ ] two\n");
+    let outside = lstat(&root.join("a.md"));
+    run.volume.hold_after_lstat_of("a.md");
+    run.touch("a.md");
+    run.volume.wait_until_held();
+    let since = outside.mtime_ns;
+    write(&root, "a.md", "- [ ] three\n");
+    let written = lstat(&root.join("a.md"));
+    assert_ne!(written, outside);
+    let done = Arc::new(AtomicBool::new(false));
+    let own = {
+        let shared = Arc::clone(&run.shared);
+        let done = Arc::clone(&done);
+        std::thread::spawn(move || {
+            own_save(&shared, "a.md", "- [ ] three\n", written, since).expect("own write");
+            done.store(true, Ordering::SeqCst);
+        })
+    };
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        !done.load(Ordering::SeqCst),
+        "the own write must wait while the batch holds the shadow"
+    );
+    run.volume.release();
+    own.join().expect("the own write did not panic");
+    let first = run.next();
+    let second = run.next();
+    match (&first, &second) {
+        (WatchMessage::Batch(batch), WatchMessage::Own(own)) => {
+            assert_eq!(batch.table, vec![(PathBuf::from("a.md"), outside)]);
+            assert_eq!(own.table, vec![(PathBuf::from("a.md"), written)]);
+        }
+        other => panic!("expected the batch, then the own write: {other:?}"),
+    }
+    let mut swapped = run.index.clone();
+    let mut swapped_feed = run.feed.clone();
+    for m in [&second, &first] {
+        if let Some(Fed::Index(msg)) = swapped_feed.message(m) {
+            swapped.step(&CASELESS, &run.files, &msg, i128::MAX);
+        }
+    }
+    assert_eq!(swapped.file(&p("a.md")), Some(&outside));
+    run.apply(&first);
+    run.apply(&second);
+    assert_eq!(run.index.file(&p("a.md")), Some(&written));
+    assert_eq!(
+        content(&run.index, "a.md").as_deref(),
+        Some("- [ ] three\n")
+    );
+    run.stop();
+}
+
+#[test]
+fn a_batch_that_settles_while_an_own_write_holds_the_shadow_reaches_the_index_after_it() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = fs::canonicalize(dir.path()).expect("root");
+    write(&root, "a.md", "- [ ] one\n");
+    write(&root, "b.md", "- [ ] bee\n");
+    let mut run = Run::open(&root);
+    let shared = Arc::clone(&run.shared);
+    let mut own = shared.own_writes().expect("own writes");
+    let since = lstat(&root.join("a.md")).mtime_ns;
+    write(&root, "a.md", "- [ ] four\n");
+    let written = lstat(&root.join("a.md"));
+    write(&root, "b.md", "- [ ] bee two\n");
+    let outside = lstat(&root.join("b.md"));
+    let lstats = run.volume.lstats();
+    run.touch("a.md");
+    run.touch("b.md");
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(
+        run.volume.lstats(),
+        lstats,
+        "the batch waits for the shadow"
+    );
+    assert!(
+        run.out.try_recv().is_err(),
+        "nothing is sent while it waits"
+    );
+    own.wrote(FsPath::new("a.md"), written).expect("recorded");
+    own.announce(
+        FsPath::new("a.md"),
+        Wrote::Saved(Content::from(&b"- [ ] four\n"[..])),
+        since,
+        None,
+    )
+    .expect("announced");
+    drop(own);
+    let first = run.next();
+    let second = run.next();
+    match (&first, &second) {
+        (WatchMessage::Own(own), WatchMessage::Batch(batch)) => {
+            assert_eq!(own.table, vec![(PathBuf::from("a.md"), written)]);
+            assert_eq!(batch.table, vec![(PathBuf::from("b.md"), outside)]);
+        }
+        other => panic!("expected the own write, then the batch: {other:?}"),
+    }
+    run.apply(&first);
+    run.apply(&second);
+    assert_eq!(run.index.file(&p("a.md")), Some(&written));
+    assert_eq!(run.index.file(&p("b.md")), Some(&outside));
+    assert_eq!(content(&run.index, "a.md").as_deref(), Some("- [ ] four\n"));
+    assert_eq!(
+        content(&run.index, "b.md").as_deref(),
+        Some("- [ ] bee two\n")
+    );
+    run.stop();
 }
 
 fn note(at: usize) -> String {

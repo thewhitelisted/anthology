@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::ops::Range;
 
 use anthology_parse::{Block, BlockKind, Inline, Span, parse};
@@ -144,27 +143,18 @@ fn state(s: anthology_parse::TaskState) -> TaskState {
 fn line_around(text: &str, at: usize) -> Range<usize> {
     let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
     let end = text[at..].find('\n').map_or(text.len(), |n| at + n);
-    let end = if text[start..end].ends_with('\r') {
-        end - 1
-    } else {
-        end
-    };
     start..end
 }
 
 fn title(text: &str, from: usize, to: usize, known: &[Span]) -> String {
-    let mut cut: Vec<Span> = known.to_vec();
-    cut.sort_by_key(|s| s.start);
     let mut out = String::new();
     let mut at = from;
-    for span in cut {
-        if span.start >= at {
-            out.push_str(&text[at..span.start]);
-            out.push(' ');
-            at = span.end;
-        }
+    for span in known {
+        out.push_str(&text[at..span.start]);
+        out.push(' ');
+        at = span.end;
     }
-    out.push_str(&text[at.min(to)..to]);
+    out.push_str(&text[at..to]);
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -179,14 +169,12 @@ fn past_max(dates: &TaskDates, repeat: Option<RepeatRule>) -> bool {
 
 pub fn task_lines(text: &str) -> Vec<TaskLine> {
     let mut out: Vec<TaskLine> = Vec::new();
-    let mut lines: HashSet<usize> = HashSet::new();
     for block in parse(text).blocks() {
-        let mut inlines: Vec<&Inline> = block
+        let inlines: Vec<&Inline> = block
             .preorder()
             .flat_map(|idx| block[idx].inlines.iter())
             .filter(|i| matches!(i, Inline::Priority { .. } | Inline::TaskToken { .. }))
             .collect();
-        inlines.sort_by_key(|i| i.span().start);
         for idx in block.preorder() {
             let BlockKind::ListItem(item) = &block[idx].kind else {
                 continue;
@@ -195,9 +183,6 @@ pub fn task_lines(text: &str) -> Vec<TaskLine> {
                 continue;
             };
             let line = line_around(text, task.checkbox.start);
-            if !lines.insert(line.start) {
-                continue;
-            }
             let from = inlines.partition_point(|i| i.span().start < line.start);
             let to = inlines.partition_point(|i| i.span().start < line.end);
             let tokens = tokens_in(&inlines[from..to], text, line.clone());
@@ -217,6 +202,5 @@ pub fn task_lines(text: &str) -> Vec<TaskLine> {
             });
         }
     }
-    out.sort_by_key(|t| t.byte_offset);
     out
 }
