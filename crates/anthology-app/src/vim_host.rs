@@ -198,6 +198,30 @@ impl VimHost {
         self.engine.mode()
     }
 
+    pub fn enter_visual(&mut self, kind: VisualKind, state: &mut EditorState) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let Some(selection) = self.engine.enter_visual(kind, state.selection()) else {
+            return false;
+        };
+        state.set_vim_selection(selection);
+        state.set_caret_shape(Self::caret_shape_for_mode(self.engine.mode()));
+        true
+    }
+
+    pub fn leave_visual(&mut self, at: usize, state: &mut EditorState) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let Some(selection) = self.engine.leave_visual(at) else {
+            return false;
+        };
+        state.set_vim_selection(selection);
+        state.set_caret_shape(Self::caret_shape_for_mode(self.engine.mode()));
+        true
+    }
+
     pub fn mode_label(&self) -> &'static str {
         match self.engine.mode() {
             Mode::Normal | Mode::OperatorPending => "NORMAL",
@@ -276,6 +300,38 @@ impl VimHost {
         layout: &Layout,
         diagnostics: &[Span],
     ) -> VimStepReport {
+        let mut input = input;
+        if let Some(over) = over_selection(&input, self.engine.mode())
+            && self.enabled
+            && state.selection().kind == SelectionKind::Exclusive
+            && !state.selected_range().is_empty()
+        {
+            let range = state.selected_range();
+            if !state.is_read_only()
+                && let Some(content) = state.content()
+            {
+                self.engine
+                    .note_typed_over_selection(content, range.clone());
+            }
+            let mutated = match state.replace_range_with_edits(range, "") {
+                Some(applied) => {
+                    self.notify_edited(&applied);
+                    true
+                }
+                None => false,
+            };
+            match over {
+                OverSelection::ThenEngine(next) if mutated => input = next,
+                _ => {
+                    state.set_caret_shape(Self::caret_shape_for_mode(self.engine.mode()));
+                    return VimStepReport {
+                        consumed: true,
+                        mutated,
+                        ..VimStepReport::default()
+                    };
+                }
+            }
+        }
         let adapter = VimLayoutAdapter::new(layout);
         let outcome = {
             let text = state.content().unwrap_or(&self.empty_fallback);
@@ -497,6 +553,34 @@ impl VimHost {
             }
         }
     }
+}
+
+enum OverSelection {
+    Delete,
+    ThenEngine(Input),
+}
+
+fn over_selection(input: &Input, mode: Mode) -> Option<OverSelection> {
+    if !matches!(mode, Mode::Insert | Mode::Replace) {
+        return None;
+    }
+    let typed = match input {
+        Input::Text(text) if text.is_empty() => return Some(OverSelection::Delete),
+        Input::Text(text) => text.clone(),
+        Input::Key(key) if !key.modifiers().ctrl && !key.modifiers().alt => match key.code() {
+            KeyCode::Backspace | KeyCode::Delete => return Some(OverSelection::Delete),
+            KeyCode::Enter => {
+                let enter = Key::new(KeyCode::Enter, Modifiers::NONE)
+                    .expect("an unmodified Enter is a valid key");
+                return Some(OverSelection::ThenEngine(Input::Key(enter)));
+            }
+            KeyCode::Tab => "\t".to_owned(),
+            KeyCode::Char(c) => c.to_string(),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(OverSelection::ThenEngine(Input::Text(typed)))
 }
 
 fn empty_buffer() -> TextBuffer {

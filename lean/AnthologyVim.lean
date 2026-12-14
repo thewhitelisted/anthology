@@ -8,3 +8,13 @@ import AnthologyVim.SelectionProof
 import AnthologyVim.Theorems
 import AnthologyVim.Witnesses
 import AnthologyVim.Wrong
+import AnthologyVim.Units
+import AnthologyVim.Visual
+import AnthologyVim.UnitSpec
+import AnthologyVim.UnitTheorems
+import AnthologyVim.UnitWitnesses
+import AnthologyVim.UnitWrong
+import AnthologyVim.UnitWordProof
+import AnthologyVim.Extent
+import AnthologyVim.ExtentProof
+import AnthologyVim.ExtentExamples

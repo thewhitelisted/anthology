@@ -4,6 +4,7 @@ pub mod command_registry;
 pub mod editor_state;
 pub mod editor_view;
 pub mod layout_adapter;
+pub mod mouse_selection;
 pub mod pill;
 pub mod shaper;
 pub mod task_feedback;
@@ -24,6 +25,7 @@ pub use editor_view::{
     heading_hang_offset, resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
 };
 pub use layout_adapter::VimLayoutAdapter;
+pub use mouse_selection::{MouseSelection, Press, PressOutcome};
 pub use shaper::GpuiTextShaper;
 pub use task_feedback::{CompletionFeedback, Toast};
 pub use theme::{EditorTheme, TaskTone};

@@ -1,5 +1,8 @@
 use std::ops::Range;
 
+use unicode_properties::{EmojiStatus, UnicodeEmoji};
+use unicode_segmentation::UnicodeSegmentation;
+
 use crate::buffer::Content;
 use crate::error::PositionError;
 
@@ -82,5 +85,99 @@ impl Content {
     pub fn grapheme_after(&self, at: usize) -> Result<Range<usize>, PositionError> {
         self.check_grapheme_boundary(at)?;
         Ok(at..self.next_grapheme_boundary(at)?.unwrap_or(at))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectUnit {
+    Word,
+    Line,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WordClass {
+    Word,
+    Space,
+    Emoji,
+    Other,
+}
+
+fn shows_as_emoji(first: char, grapheme: &str) -> bool {
+    let status = first.emoji_status();
+    let presentation = matches!(
+        status,
+        EmojiStatus::EmojiPresentation
+            | EmojiStatus::EmojiPresentationAndModifierBase
+            | EmojiStatus::EmojiPresentationAndEmojiComponent
+            | EmojiStatus::EmojiPresentationAndModifierAndEmojiComponent
+    );
+    let mut rest = grapheme.chars().skip(1);
+    let marked = rest.clone().any(|c| {
+        c == '\u{FE0F}'
+            || c == '\u{20E3}'
+            || c.emoji_status() == EmojiStatus::EmojiPresentationAndModifierAndEmojiComponent
+    });
+    first.is_emoji_char() && !rest.any(|c| c == '\u{FE0E}') && (presentation || marked)
+}
+
+fn word_class(grapheme: &str) -> WordClass {
+    match grapheme.chars().next() {
+        Some(c) if shows_as_emoji(c, grapheme) => WordClass::Emoji,
+        Some(c) if c.is_alphanumeric() || c == '_' => WordClass::Word,
+        Some(c) if c.is_whitespace() => WordClass::Space,
+        _ => WordClass::Other,
+    }
+}
+
+impl Selection {
+    pub fn spanning_units(origin: Range<usize>, target: Range<usize>) -> Self {
+        let (anchor, head) = if target.start < origin.start {
+            (origin.end, target.start)
+        } else {
+            (origin.start, origin.end.max(target.end))
+        };
+        Selection {
+            anchor,
+            head,
+            kind: SelectionKind::Exclusive,
+        }
+    }
+}
+
+impl Content {
+    pub fn word_at(&self, at: usize) -> Result<Range<usize>, PositionError> {
+        self.check_grapheme_boundary(at)?;
+        let line = self.line_content_range(self.line_of(at))?;
+        let text = self
+            .slice(line.clone())
+            .expect("a line's content range lies inside the text on char boundaries");
+        let graphemes: Vec<(usize, &str)> = text.grapheme_indices(true).collect();
+        let Some(last) = graphemes.len().checked_sub(1) else {
+            return Ok(at..at);
+        };
+        let rel = at - line.start;
+        let hit = graphemes
+            .partition_point(|&(start, _)| start < rel)
+            .min(last);
+        let class = word_class(graphemes[hit].1);
+        let first = graphemes[..hit]
+            .iter()
+            .rposition(|&(_, g)| word_class(g) != class)
+            .map_or(0, |i| i + 1);
+        let end = graphemes[hit..]
+            .iter()
+            .position(|&(_, g)| word_class(g) != class)
+            .map_or(text.len(), |i| graphemes[hit + i].0);
+        Ok(line.start + graphemes[first].0..line.start + end)
+    }
+
+    pub fn unit_at(&self, at: usize, unit: SelectUnit) -> Result<Range<usize>, PositionError> {
+        match unit {
+            SelectUnit::Word => self.word_at(at),
+            SelectUnit::Line => {
+                self.check_grapheme_boundary(at)?;
+                self.line_range(self.line_of(at))
+            }
+        }
     }
 }
