@@ -636,12 +636,12 @@ theorem sat_no_link_silently_broken_by_undo :
       renameBesideM.before (note "m.md" "[b](<b.md>)") 0 = true := by
   decide +kernel
 
-theorem sat_no_link_silently_broken_by_undo_ignored_again :
-    path "q/n.md" ∈ revealsDrafts.after ∧
-    linkTarget scan insensitive revealsDrafts.after (note "q/n.md" "[d](<drafts/d.md>)") 0 =
+theorem sat_no_link_silently_broken_by_undo_turned_hidden_again :
+    path "q/n.md" ∈ draftsTurnVisible.after ∧
+    linkTarget scan insensitive draftsTurnVisible.after (note "q/n.md" "[d](<drafts/d.md>)") 0 =
       some (path "q/drafts/d.md") ∧
-    undoPath insensitive revealsDrafts (path "q/drafts/d.md") = path "p/drafts/d.md" ∧
-    path "p/drafts/d.md" ∉ revealsDrafts.before := by
+    undoPath insensitive draftsTurnVisible (path "q/drafts/d.md") = path "p/drafts/d.md" ∧
+    path "p/drafts/d.md" ∉ draftsTurnVisible.before := by
   decide +kernel
 
 theorem sat_no_link_silently_broken_by_undo_revealed :

@@ -1426,8 +1426,8 @@ theorem wrong_reports_ignored_notes_breaks_undo_reports_broken_notes :
 theorem wrong_assumes_visibility_stays_breaks_undo_reports_broken_notes :
     ¬ UndoReportsBrokenNotes undoAssumesVisibilityStays := by
   intro h
-  have := ((h scan insensitive revealsDrafts [] [] revealsDrafts.after revealsDrafts.after
-    revealsDrafts.before [note "q/n.md" "[d](<drafts/d.md>)"]
+  have := ((h scan insensitive draftsTurnVisible [] [] draftsTurnVisible.after draftsTurnVisible.after
+    draftsTurnVisible.before [note "q/n.md" "[d](<drafts/d.md>)"]
     ⟨draftFiles, [note "p/n.md" "[d](<drafts/d.md>)"], [], []⟩ (by decide +kernel)).1
     (path "p/n.md")).mpr
     ⟨(note "q/n.md" "[d](<drafts/d.md>)", note "p/n.md" "[d](<drafts/d.md>)"), by decide +kernel,
@@ -1458,29 +1458,29 @@ theorem wrong_resolves_every_entry_breaks_undo_reports_broken_notes :
   simp [List.range_succ, h2] at hs
 
 theorem no_link_to_excuse (j : Nat) :
-    losesFile scan insensitive revealsDrafts revealsDrafts.after
-      (renamedNote scan insensitive revealsDrafts (note "p/n.md" "hi")) revealsDrafts.before
+    losesFile scan insensitive draftsTurnVisible draftsTurnVisible.after
+      (renamedNote scan insensitive draftsTurnVisible (note "p/n.md" "hi")) draftsTurnVisible.before
       (note "p/n.md" "hi") j = false := by
-  have e : linksOf scan (renamedNote scan insensitive revealsDrafts (note "p/n.md" "hi")).text = [] := by
+  have e : linksOf scan (renamedNote scan insensitive draftsTurnVisible (note "p/n.md" "hi")).text = [] := by
     decide +kernel
   simp [losesFile, linkTarget, e]
 
 theorem unreported_addition_breaks_no_link_silently_broken_by_undo (u : Undoer)
-    (hu : u scan insensitive revealsDrafts [] [] revealsDrafts.after revealsDrafts.after
-      revealsDrafts.before [note "q/n.md" "[d](<drafts/d.md>)"] =
+    (hu : u scan insensitive draftsTurnVisible [] [] draftsTurnVisible.after draftsTurnVisible.after
+      draftsTurnVisible.before [note "q/n.md" "[d](<drafts/d.md>)"] =
       some ⟨draftFiles, [note "p/n.md" "[d](<drafts/d.md>)"], [], []⟩) :
     ¬ NoLinkSilentlyBrokenByUndo u := by
   intro h
-  have he : (rewriteVault scan insensitive revealsDrafts [note "p/n.md" "hi"]).edits = [] := by
+  have he : (rewriteVault scan insensitive draftsTurnVisible [note "p/n.md" "hi"]).edits = [] := by
     decide +kernel
-  have hs : (rewriteVault scan insensitive revealsDrafts [note "p/n.md" "hi"]).strays = [] := by
+  have hs : (rewriteVault scan insensitive draftsTurnVisible [note "p/n.md" "hi"]).strays = [] := by
     decide +kernel
   have hn : ∀ n' ∈ [note "p/n.md" "[d](<drafts/d.md>)"],
-      linkTarget scan insensitive revealsDrafts.before n' 0 ≠
-        some (undoPath insensitive revealsDrafts (path "q/drafts/d.md")) := by
+      linkTarget scan insensitive draftsTurnVisible.before n' 0 ≠
+        some (undoPath insensitive draftsTurnVisible (path "q/drafts/d.md")) := by
     decide +kernel
-  rcases h scan insensitive revealsDrafts [note "p/n.md" "hi"] revealsDrafts.after revealsDrafts.after
-    revealsDrafts.before [note "q/n.md" "[d](<drafts/d.md>)"] _ (note "q/n.md" "[d](<drafts/d.md>)") 0 (path "q/drafts/d.md")
+  rcases h scan insensitive draftsTurnVisible [note "p/n.md" "hi"] draftsTurnVisible.after draftsTurnVisible.after
+    draftsTurnVisible.before [note "q/n.md" "[d](<drafts/d.md>)"] _ (note "q/n.md" "[d](<drafts/d.md>)") 0 (path "q/drafts/d.md")
     (by rw [he, hs]; exact hu) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) with
     hb | ⟨n', hm, _, ht | ⟨m, hm', j, _, _, _, hl, _⟩⟩

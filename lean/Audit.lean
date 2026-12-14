@@ -954,7 +954,7 @@ import SharedDefinitions
 #print axioms AnthologyLinks.Examples.example_undo_after_note_edited
 #print axioms AnthologyLinks.Examples.example_undo_after_note_evicted
 #print axioms AnthologyLinks.Examples.example_undo_breaks_link_added_to_untouched_note
-#print axioms AnthologyLinks.Examples.example_undo_breaks_link_to_file_that_is_ignored_again
+#print axioms AnthologyLinks.Examples.example_undo_breaks_link_to_file_that_turns_hidden_again
 #print axioms AnthologyLinks.Examples.example_undo_brings_back_hidden_file_without_a_report
 #print axioms AnthologyLinks.Examples.example_undo_counts_copies_of_a_captured_link
 #print axioms AnthologyLinks.Examples.example_undo_of_rename_that_reveals_a_note
@@ -1001,8 +1001,8 @@ import SharedDefinitions
 #print axioms AnthologyLinks.Examples.sat_never_leaves_vault
 #print axioms AnthologyLinks.Examples.sat_no_link_silently_broken
 #print axioms AnthologyLinks.Examples.sat_no_link_silently_broken_by_undo
-#print axioms AnthologyLinks.Examples.sat_no_link_silently_broken_by_undo_ignored_again
 #print axioms AnthologyLinks.Examples.sat_no_link_silently_broken_by_undo_revealed
+#print axioms AnthologyLinks.Examples.sat_no_link_silently_broken_by_undo_turned_hidden_again
 #print axioms AnthologyLinks.Examples.sat_no_link_silently_broken_online_only
 #print axioms AnthologyLinks.Examples.sat_non_files_never_resolve
 #print axioms AnthologyLinks.Examples.sat_non_files_untouched

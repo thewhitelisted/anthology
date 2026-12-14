@@ -440,13 +440,13 @@ theorem example_undo_after_captured_note_is_downloaded :
 
 def draftFiles : List Path := files ["p/n.md", "p/drafts/d.md"]
 
-def revealsDrafts : Change :=
+def draftsTurnVisible : Change :=
   { renameFolder draftFiles (path "p") (path "q") with before := files ["p/n.md"] }
 
-theorem example_undo_breaks_link_to_file_that_is_ignored_again :
-    revealsDrafts.after = files ["q/n.md", "q/drafts/d.md"] ∧
-    undoSeeing revealsDrafts [note "p/n.md" "hi"] revealsDrafts.after revealsDrafts.after
-      revealsDrafts.before (fun _ => [note "q/n.md" "hi [d](<drafts/d.md>)"]) =
+theorem example_undo_breaks_link_to_file_that_turns_hidden_again :
+    draftsTurnVisible.after = files ["q/n.md", "q/drafts/d.md"] ∧
+    undoSeeing draftsTurnVisible [note "p/n.md" "hi"] draftsTurnVisible.after draftsTurnVisible.after
+      draftsTurnVisible.before (fun _ => [note "q/n.md" "hi [d](<drafts/d.md>)"]) =
       some ⟨draftFiles, [note "p/n.md" "hi [d](<drafts/d.md>)"], [], [path "p/n.md"]⟩ := by
   decide +kernel
 
