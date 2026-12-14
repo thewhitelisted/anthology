@@ -73,8 +73,10 @@ dependencies = [
  "anthology-vim",
  "gpui",
  "jiff",
+ "lake-build",
  "serde_json",
  "tempfile",
+ "test-knobs",
 ]
 
 [[package]]

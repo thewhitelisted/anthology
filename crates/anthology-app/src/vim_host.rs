@@ -15,6 +15,7 @@ use gpui::Keystroke;
 use crate::command_registry::{CommandAction, CommandRegistry, RepeatCompletion};
 use crate::editor_state::EditorState;
 use crate::layout_adapter::VimLayoutAdapter;
+use crate::list_editing::continue_at_caret;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct VimStepReport {
@@ -332,6 +333,10 @@ impl VimHost {
                 }
             }
         }
+        let mut continues_list = self.enabled
+            && self.engine.mode() == Mode::Insert
+            && matches!(&input, Input::Key(key) if key.code() == KeyCode::Enter && key.modifiers() == Modifiers::NONE);
+        let mut skip_select = false;
         let adapter = VimLayoutAdapter::new(layout);
         let outcome = {
             let text = state.content().unwrap_or(&self.empty_fallback);
@@ -362,7 +367,21 @@ impl VimHost {
             match effect {
                 Effect::Buffer(buf_effect) => match buf_effect {
                     BufferEffect::Replace(edits) => {
-                        if state.is_read_only() {
+                        let inserts_line_break = matches!(
+                            edits.as_slice(),
+                            [edit] if edit.range.is_empty() && edit.range.start == state.selection().head
+                        );
+                        let continued = if continues_list && inserts_line_break {
+                            continues_list = false;
+                            continue_at_caret(state)
+                        } else {
+                            None
+                        };
+                        if let Some(applied) = continued {
+                            self.notify_edited(&applied);
+                            report.mutated = true;
+                            skip_select = true;
+                        } else if state.is_read_only() {
                             state.set_status_message("Buffer is read-only");
                         } else if let Some(applied) = state.replace_ranges_with_edits(&edits) {
                             self.notify_edited(&applied);
@@ -388,6 +407,9 @@ impl VimHost {
                         }
                     }
                 },
+                Effect::Select(_) if skip_select => {
+                    skip_select = false;
+                }
                 Effect::Select(selection) => {
                     state.set_vim_selection(selection);
                 }
@@ -592,7 +614,12 @@ fn empty_buffer() -> TextBuffer {
 
 fn apply_default_bindings(config: &mut VimConfig) {
     let leader = config.leader;
-    let defaults = [("<leader>tt", "task.toggle"), ("<leader>tc", "task.cancel")];
+    let defaults = [
+        ("<leader>tt", "task.toggle"),
+        ("<leader>tc", "task.cancel"),
+        ("<leader>tl", "task.toggle_line"),
+        ("<leader>tb", "task.toggle_bullet"),
+    ];
     for mode in [MapMode::Normal, MapMode::Visual] {
         let list = config.maps.entry(mode).or_default();
         for (lhs_str, cmd_str) in defaults {

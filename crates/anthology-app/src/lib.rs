@@ -4,10 +4,12 @@ pub mod command_registry;
 pub mod editor_state;
 pub mod editor_view;
 pub mod layout_adapter;
+pub mod list_editing;
 pub mod mouse_selection;
 pub mod pill;
 pub mod shaper;
 pub mod task_feedback;
+pub mod task_line;
 pub mod theme;
 pub mod vim_host;
 
@@ -21,8 +23,9 @@ pub use editor_state::{
     MouseDragTracker,
 };
 pub use editor_view::{
-    CancelTask, EditorView, Quit, ToggleTask, bind_editor_keys, editor_key_bindings,
-    heading_hang_offset, resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
+    CancelTask, EditorView, Quit, ToggleBulletLine, ToggleTask, ToggleTaskLine, bind_editor_keys,
+    editor_key_bindings, heading_hang_offset, resolve_ime_selection, utf8_offset_to_utf16,
+    utf16_offset_to_utf8,
 };
 pub use layout_adapter::VimLayoutAdapter;
 pub use mouse_selection::{MouseSelection, Press, PressOutcome};
