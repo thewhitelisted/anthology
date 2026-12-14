@@ -945,3 +945,112 @@ fn vim_has_no_chord_and_is_toggled_through_the_command() {
     );
     assert_eq!(result.action, Some(CommandAction::ToggleVim));
 }
+
+#[test]
+fn an_edit_away_from_the_caret_never_scrolls_but_an_edit_at_the_caret_follows_it() {
+    let text: String = (0..200).map(|i| format!("- [ ] task {i:03}\n")).collect();
+    let line_len = "- [ ] task 000\n".len();
+    let registry = CommandRegistry::new();
+    for (caret_line, command) in [
+        (0, TaskCommand::Toggle),
+        (0, TaskCommand::Cancel),
+        (150, TaskCommand::Toggle),
+        (150, TaskCommand::Cancel),
+    ] {
+        let mut h = VimHarness::new(&text);
+        h.state.set_caret(caret_line * line_len);
+        h.frame();
+        let max_scroll = h.frame().total_height() - h.layout_config.viewport_height;
+        h.state.scroll_by(2000.0 - h.state.scroll_y(), max_scroll);
+        h.frame();
+        assert_eq!(h.state.scroll_y(), 2000.0);
+
+        let before = h.state.text();
+        let result = registry.execute_task_at(command, 105 * line_len + 2, &mut h.state);
+        assert!(result.mutated, "{command:?}");
+        assert_ne!(h.state.text(), before);
+        h.frame();
+        assert_eq!(
+            h.state.scroll_y(),
+            2000.0,
+            "{command:?} on line 105 with the caret on line {caret_line}"
+        );
+        assert!(
+            h.state.text()[h.state.selection().head..]
+                .starts_with(&format!("- [ ] task {caret_line:03}"))
+        );
+    }
+
+    let shifted: String = (0..200)
+        .map(|i| {
+            if i == 105 {
+                "- [x] task 105 @done(2026-12-01)\n".to_owned()
+            } else {
+                format!("- [ ] task {i:03}\n")
+            }
+        })
+        .collect();
+    let mut h = VimHarness::new(&shifted);
+    let caret = shifted.find("- [ ] task 150").expect("line 150");
+    h.state.set_caret(caret);
+    h.frame();
+    let max_scroll = h.frame().total_height() - h.layout_config.viewport_height;
+    h.state.scroll_by(2000.0 - h.state.scroll_y(), max_scroll);
+    h.frame();
+    let at = shifted.find("[x] task 105").expect("line 105");
+    let result = registry.execute_task_at(TaskCommand::Cancel, at, &mut h.state);
+    assert!(result.mutated);
+    assert!(
+        h.state.text().len() < shifted.len(),
+        "the edit shifts the caret's offset"
+    );
+    assert!(h.state.selection().head < caret);
+    h.frame();
+    assert_eq!(
+        h.state.scroll_y(),
+        2000.0,
+        "an offset shift is not a caret move"
+    );
+
+    let mut h = VimHarness::new(&text);
+    h.frame();
+    let max_scroll = h.frame().total_height() - h.layout_config.viewport_height;
+    h.state.scroll_by(2000.0, max_scroll);
+    h.frame();
+    assert_eq!(h.state.scroll_y(), 2000.0);
+    h.typed("x");
+    assert!(h.state.text().starts_with(" [ ] task 000"));
+    h.assert_caret_visible("vim x at the caret");
+    assert_eq!(h.state.scroll_y(), 0.0);
+
+    h.state.scroll_by(2000.0, max_scroll);
+    h.frame();
+    h.typed("p");
+    h.assert_caret_visible("vim p at the caret");
+
+    h.state.scroll_by(2000.0, max_scroll);
+    h.frame();
+    h.typed("u");
+    h.assert_caret_visible("undo at the caret");
+
+    let mut plain = EditorState::from_text(text.clone());
+    let shaper = MonospaceShaper::new(10.0, 20.0);
+    let config = LayoutConfig {
+        max_width: Some(400.0),
+        viewport_height: 200.0,
+    };
+    let frame = |state: &mut EditorState| {
+        let mut layout = state.build_layout(&shaper, config).expect("layout");
+        state.follow_caret(&mut layout);
+        layout
+    };
+    frame(&mut plain);
+    let max_scroll = frame(&mut plain).total_height() - config.viewport_height;
+    plain.scroll_by(2000.0, max_scroll);
+    frame(&mut plain);
+    assert_eq!(plain.scroll_y(), 2000.0);
+    assert!(plain.insert_text("typed "));
+    let layout = frame(&mut plain);
+    assert_eq!(plain.scroll_y(), 0.0);
+    assert_eq!(layout.viewport().first.start, 0);
+}

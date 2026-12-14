@@ -111,7 +111,8 @@ pub struct EditorState {
     cursor: CursorState,
     goal_x: Option<f32>,
     scroll_y: f32,
-    followed: Option<(Option<EditStamp>, CursorState)>,
+    followed: Option<CursorState>,
+    edit_at_caret: bool,
     source: DocumentSource,
     status_message: String,
     conflict: Option<Box<SaveConflict>>,
@@ -153,6 +154,7 @@ impl EditorState {
                     goal_x: None,
                     scroll_y: 0.0,
                     followed: None,
+                    edit_at_caret: false,
                     source,
                     status_message,
                     conflict: None,
@@ -169,6 +171,7 @@ impl EditorState {
                     goal_x: None,
                     scroll_y: 0.0,
                     followed: None,
+                    edit_at_caret: false,
                     source,
                     status_message: format!("Read-only: invalid UTF-8 at file byte {offset}"),
                     conflict: None,
@@ -347,9 +350,9 @@ impl EditorState {
     }
 
     pub fn follow_caret(&mut self, layout: &mut Layout) {
-        let key = (self.edit_stamp(), self.cursor);
-        if self.followed != Some(key) {
-            self.followed = Some(key);
+        if self.edit_at_caret || self.followed != Some(self.cursor) {
+            self.followed = Some(self.cursor);
+            self.edit_at_caret = false;
             let line = layout.visual_line_layout_at(self.cursor.selection.head);
             let top = line.y;
             let bottom = line.y + line.height;
@@ -875,6 +878,7 @@ impl EditorState {
     }
 
     fn after_edit(&mut self, applied: &[AppliedEdit], caret: usize) {
+        let before = self.cursor;
         self.reparse_after_edit(applied);
         let BufferState::Editable(buf) = &self.buffer else {
             return;
@@ -882,9 +886,33 @@ impl EditorState {
         let snapped = snap_grapheme_back(buf, caret);
         self.cursor.selection = Selection::caret(snapped);
         self.goal_x = None;
+        self.track_follow(applied, before);
+    }
+
+    fn track_follow(&mut self, applied: &[AppliedEdit], before: CursorState) {
+        let BufferState::Editable(buf) = &self.buffer else {
+            return;
+        };
+        let map =
+            |offset: usize| snap_grapheme_back(buf, map_offset(applied, offset, Bias::Before));
+        let carried = CursorState {
+            selection: Selection {
+                anchor: map(before.selection.anchor),
+                head: map(before.selection.head),
+                kind: before.selection.kind,
+            },
+            shape: before.shape,
+        };
+        if self.followed == Some(before) && carried == self.cursor {
+            self.followed = Some(self.cursor);
+        }
+        if edits_touch_line_of(buf, applied, self.cursor.selection.head) {
+            self.edit_at_caret = true;
+        }
     }
 
     fn after_edit_preserving_selection(&mut self, applied: &[AppliedEdit]) {
+        let before = self.cursor;
         self.reparse_after_edit(applied);
         let BufferState::Editable(buf) = &self.buffer else {
             return;
@@ -903,6 +931,7 @@ impl EditorState {
             kind: self.cursor.selection.kind,
         };
         self.goal_x = None;
+        self.track_follow(applied, before);
     }
 
     fn reparse_after_edit(&mut self, applied: &[AppliedEdit]) {
@@ -935,6 +964,19 @@ fn initial_caret_offset(content: &Content, document: &Document) -> usize {
         return snap_grapheme_back(content, first.span().end);
     }
     0
+}
+
+fn edits_touch_line_of(content: &Content, applied: &[AppliedEdit], offset: usize) -> bool {
+    let line_of = |at: usize| content.line_column(at).map(|(line, _)| line).ok();
+    let Some(caret_line) = line_of(offset) else {
+        return false;
+    };
+    applied.iter().enumerate().any(|(idx, edit)| {
+        let later = &applied[idx + 1..];
+        let start = line_of(map_offset(later, edit.inserted.start, Bias::Before));
+        let end = line_of(map_offset(later, edit.inserted.end, Bias::After));
+        matches!((start, end), (Some(s), Some(e)) if s <= caret_line && caret_line <= e)
+    })
 }
 
 fn earliest_changed_start(applied: &[AppliedEdit], fallback: usize) -> usize {
