@@ -623,12 +623,7 @@ impl EntityInputHandler for EditorView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.vim.is_enabled()
-            && (matches!(
-                self.vim.mode(),
-                Mode::Normal | Mode::Visual(_) | Mode::OperatorPending
-            ) || self.vim.engine().confirm_active())
-        {
+        if self.vim.is_enabled() && !matches!(self.vim.mode(), Mode::Insert | Mode::Replace) {
             return;
         }
         let range = range_utf16
