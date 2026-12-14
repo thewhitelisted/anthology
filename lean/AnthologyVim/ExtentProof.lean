@@ -120,7 +120,8 @@ theorem extent_end_in_buffer : ExtentEndInBuffer .correct := by
     lineBoundsAux_contentLen_eq hl hlb
   have hend : lb.end_ = lb.contentEnd + l.breakLen := lineBoundsAux_end_eq hl hlb
   have hlen := line_end_le_len buf k lb hlb
-  simp only [extentEndWith, ExtentPolicy.correct, hk, hcol, ↓reduceIte]
+  simp only [extentEndWith, ExtentPolicy.correct, hk, hcol, ↓reduceIte, Bool.not_true,
+    Bool.false_and, Bool.false_eq_true]
   by_cases h0 : ext.lines = 0
   · simp only [h0, ↓reduceIte]
     rw [advanceOnLine_eq buf k _ lb l hlb hl]
@@ -146,37 +147,44 @@ theorem extent_end_in_buffer : ExtentEndInBuffer .correct := by
       exact ⟨mem_boundaries_le_len hwf hmem, Nat.le_refl _,
         (boundaries_include_endpoints_proof buf hwf).2⟩
 
-theorem single_line_extent_stays_on_line : SingleLineExtentStaysOnLine .correct := by
-  intro buf ext caret lb' hwf hc h0 hlb'
+private theorem wb_min (ws : List Nat) (m : Nat) :
+    widthBefore ws m = widthBefore ws (min m ws.length) := by
+  rcases Nat.le_total m ws.length with h | h
+  · rw [Nat.min_eq_left h]
+  · rw [Nat.min_eq_right h]
+    simp [widthBefore, List.take_of_length_le h]
+
+theorem single_line_extent_is_clamped : SingleLineExtentIsClamped .correct := by
+  intro buf ext caret lb' l' hwf hc h0 hlb' hl'
   obtain ⟨k, lb, l, i, hk, hlb, hl, hi, hci, hcol, he⟩ := boundary_in_line buf caret hwf hc
   rw [hk, hlb] at hlb'
+  rw [hk, hl] at hl'
   have hlbe : lb' = lb := (Option.some.inj hlb').symm
-  subst hlbe
-  have hce : lb'.contentEnd = lb'.start + l.clusters.foldl (· + ·) 0 :=
-    lineBoundsAux_contentLen_eq hl hlb
-  simp only [extentEndWith, ExtentPolicy.correct, hk, hcol, h0, ↓reduceIte]
-  rw [advanceOnLine_eq buf k _ lb' l hlb hl]
-  have := wb_le_total l.clusters (i + ext.lastClusters)
-  omega
+  have hle : l' = l := (Option.some.inj hl').symm
+  subst hlbe hle
+  simp only [extentEndWith, ExtentPolicy.correct, hk, hcol, h0, ↓reduceIte, Bool.not_true,
+    Bool.false_and, Bool.false_eq_true]
+  rw [advanceOnLine_eq buf k _ lb' l' hlb hl, wb_min]
+
+theorem multi_line_extent_lands_on_target_line : MultiLineExtentLandsOnTargetLine .correct := by
+  intro buf ext caret lb l hpos hlb hl
+  have ht : buf.lineOf caret + ext.lines < buf.lines.length := (List.getElem?_eq_some_iff.mp hl).1
+  simp only [extentEndWith, ExtentPolicy.correct, show ext.lines ≠ 0 by omega, ht, ↓reduceIte,
+    Bool.not_true, Bool.false_and, Bool.false_eq_true]
+  rw [advanceOnLine_eq buf _ _ lb l hlb hl, wb_min]
 
 theorem extent_clamps_at_buffer_end : ExtentClampsAtBufferEnd .correct := by
   intro buf ext caret hpos hge
   simp only [extentEndWith, ExtentPolicy.correct, show ext.lines ≠ 0 by omega,
     show ¬ buf.lineOf caret + ext.lines < buf.lines.length by omega, ↓reduceIte]
 
-theorem overwrite_stays_on_line : OverwriteStaysOnLine .correct := by
-  intro buf o n lb' hwf ho hlb'
-  obtain ⟨k, lb, l, i, hk, hlb, hl, hi, hoi, hcol, he⟩ := boundary_in_line buf o hwf ho
-  rw [hk, hlb] at hlb'
-  have hlbe : lb' = lb := (Option.some.inj hlb').symm
-  subst hlbe
-  have hce : lb'.contentEnd = lb'.start + l.clusters.foldl (· + ·) 0 :=
-    lineBoundsAux_contentLen_eq hl hlb
-  simp only [overwriteEndWith, ExtentPolicy.correct, hk, hcol, ↓reduceIte]
-  rw [advanceOnLine_eq buf k _ lb' l hlb hl]
-  have m1 := wb_le_mono l.clusters i (i + n) (by omega)
-  have m2 := wb_le_total l.clusters (i + n)
-  exact ⟨by omega, by omega⟩
+theorem type_over_selection_is_insert : TypeOverSelectionIsInsert .correct := by
+  intro buf r n
+  simp [typeOverSelectionWith, ExtentPolicy.correct]
+
+theorem type_over_selection_only_while_typing : TypeOverSelectionOnlyWhileTyping .correct := by
+  intro buf mode r n hi hr
+  cases mode <;> simp_all [typeOverSelectionWith, ExtentPolicy.correct]
 
 theorem repeat_is_one_edit : RepeatIsOneEdit .correct := by
   intro buf ch caret

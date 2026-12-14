@@ -292,10 +292,13 @@ private def runExtentEnd (args : List String) : Option String := do
   let buf ← parseBufferModel linesS
   pure (toString (extentEnd buf ⟨← linesN.toNat?, ← lastN.toNat?⟩ (← caretS.toNat?)))
 
-private def runOverwriteEnd (args : List String) : Option String := do
-  let [linesS, oS, nS] := args | none
+private def runTypeOver (args : List String) : Option String := do
+  let [linesS, modeS, aS, bS, nS] := args | none
   let buf ← parseBufferModel linesS
-  pure (toString (overwriteEnd buf (← oS.toNat?) (← nS.toNat?)))
+  let mode ← parseMode modeS
+  match typeOverSelectionWith .correct buf mode ⟨← aS.toNat?, ← bS.toNat?⟩ (← nS.toNat?) with
+  | none => pure "NONE"
+  | some (m, ch) => pure s!"{showMode m} {ch.extent.lines} {ch.extent.lastClusters} {ch.insertedLen}"
 
 def runLine (line : String) : String :=
   let words := (line.splitOn " ").filter (· ≠ "")
@@ -311,7 +314,7 @@ def runLine (line : String) : String :=
     | "LEAVEV" :: args => runLeaveVisual args
     | "XREC" :: args => runExtentRecord args
     | "XEND" :: args => runExtentEnd args
-    | "XOVER" :: args => runOverwriteEnd args
+    | "XTYPE" :: args => runTypeOver args
     | _ => none
   result.getD ("BAD " ++ line)
 

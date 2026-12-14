@@ -1,4 +1,6 @@
 import AnthologyVim.Selection
+import AnthologyVim.Modal
+import AnthologyVim.Units
 
 namespace AnthologyVim
 
@@ -10,14 +12,16 @@ structure ChangeExtent where
 structure ExtentChange where
   extent : ChangeExtent
   insertedLen : Nat
-  overwriteClusters : Nat
   deriving Repr, DecidableEq, BEq
 
 structure ExtentPolicy where
   clampsAtLineEnd : Bool := true
+  overflowAdvances : Bool := true
+  multiLineClamps : Bool := true
   multiLineFromLineStart : Bool := true
   clampsAtBufferEnd : Bool := true
-  overwriteStaysOnLine : Bool := true
+  replaceBecomesInsert : Bool := true
+  acceptsOnlyTyping : Bool := true
   oneEdit : Bool := true
   deriving Repr, DecidableEq, BEq
 
@@ -38,39 +42,45 @@ def recordExtent (buf : BufferModel) (r : ByteRange) : ChangeExtent :=
 
 def extentEndWith (p : ExtentPolicy) (buf : BufferModel) (ext : ChangeExtent) (caret : Nat) : Nat :=
   let line := buf.lineOf caret
+  let lineLen := fun l => ((buf.lines[l]?).map (·.clusters.length)).getD 0
   if ext.lines = 0 then
-    if p.clampsAtLineEnd then buf.advanceOnLine line (buf.graphemeColumn caret + ext.lastClusters)
+    if !p.overflowAdvances && lineLen line < buf.graphemeColumn caret + ext.lastClusters then caret
+    else if p.clampsAtLineEnd then buf.advanceOnLine line (buf.graphemeColumn caret + ext.lastClusters)
     else caret + ext.lastClusters
   else if line + ext.lines < buf.lines.length then
-    buf.advanceOnLine (line + ext.lines)
-      (if p.multiLineFromLineStart then ext.lastClusters
-       else buf.graphemeColumn caret + ext.lastClusters)
+    let col :=
+      if p.multiLineFromLineStart then ext.lastClusters
+      else buf.graphemeColumn caret + ext.lastClusters
+    if !p.multiLineClamps && lineLen (line + ext.lines) < col then
+      buf.advanceOnLine (line + ext.lines) col + (col - lineLen (line + ext.lines))
+    else buf.advanceOnLine (line + ext.lines) col
   else if p.clampsAtBufferEnd then buf.len
   else buf.advanceOnLine (buf.lines.length - 1) ext.lastClusters
 
-def overwriteEndWith (p : ExtentPolicy) (buf : BufferModel) (o n : Nat) : Nat :=
-  if p.overwriteStaysOnLine then buf.advanceOnLine (buf.lineOf o) (buf.graphemeColumn o + n)
-  else o + n
+def typeOverSelectionWith (p : ExtentPolicy) (buf : BufferModel) (mode : Mode) (r : ByteRange)
+    (insertedLen : Nat) : Option (Mode × ExtentChange) :=
+  let change : ExtentChange := { extent := recordExtent buf r, insertedLen := insertedLen }
+  match mode with
+  | .insert => some (.insert, change)
+  | .replace => some (if p.replaceBecomesInsert then .insert else .replace, change)
+  | .normal => if p.acceptsOnlyTyping then none else some (.insert, change)
+  | _ => none
 
 def repeatExtentWith (p : ExtentPolicy) (buf : BufferModel) (ch : ExtentChange) (caret : Nat) :
     List Effect :=
   let e := extentEndWith p buf ch.extent caret
-  let oe := overwriteEndWith p buf e ch.overwriteClusters
   if p.oneEdit then
     [ .buffer .openUndoSession
-    , .buffer (.replace [({ start := caret, end_ := oe }, ch.insertedLen)])
+    , .buffer (.replace [({ start := caret, end_ := e }, ch.insertedLen)])
     , .buffer .closeUndoSession
     , .select (Selection.caret (caret + ch.insertedLen)) ]
   else
-    [ .buffer (.replace [({ start := caret, end_ := e }, ch.insertedLen)])
-    , .buffer (.replace [({ start := caret + ch.insertedLen, end_ := oe }, 0)])
+    [ .buffer (.replace [({ start := caret, end_ := e }, 0)])
+    , .buffer (.replace [({ start := caret, end_ := caret }, ch.insertedLen)])
     , .select (Selection.caret (caret + ch.insertedLen)) ]
 
 def extentEnd (buf : BufferModel) (ext : ChangeExtent) (caret : Nat) : Nat :=
   extentEndWith .correct buf ext caret
-
-def overwriteEnd (buf : BufferModel) (o n : Nat) : Nat :=
-  overwriteEndWith .correct buf o n
 
 def ExtentRoundTrip (p : ExtentPolicy) : Prop :=
   ∀ (buf : BufferModel) (a b : Nat),
@@ -87,13 +97,24 @@ def ExtentEndInBuffer (p : ExtentPolicy) : Prop :=
     let e := extentEndWith p buf ext caret
     caret ≤ e ∧ e ≤ buf.len ∧ buf.isGraphemeBoundary e = true
 
-def SingleLineExtentStaysOnLine (p : ExtentPolicy) : Prop :=
-  ∀ (buf : BufferModel) (ext : ChangeExtent) (caret : Nat) (lb : LineBounds),
+def SingleLineExtentIsClamped (p : ExtentPolicy) : Prop :=
+  ∀ (buf : BufferModel) (ext : ChangeExtent) (caret : Nat) (lb : LineBounds) (l : LineSpec),
     buf.wf = true →
     buf.isGraphemeBoundary caret = true →
     ext.lines = 0 →
     buf.lineBounds[buf.lineOf caret]? = some lb →
-    extentEndWith p buf ext caret ≤ lb.contentEnd
+    buf.lines[buf.lineOf caret]? = some l →
+    extentEndWith p buf ext caret =
+      lb.start + widthBefore l.clusters
+        (min (buf.graphemeColumn caret + ext.lastClusters) l.clusters.length)
+
+def MultiLineExtentLandsOnTargetLine (p : ExtentPolicy) : Prop :=
+  ∀ (buf : BufferModel) (ext : ChangeExtent) (caret : Nat) (lb : LineBounds) (l : LineSpec),
+    0 < ext.lines →
+    buf.lineBounds[buf.lineOf caret + ext.lines]? = some lb →
+    buf.lines[buf.lineOf caret + ext.lines]? = some l →
+    extentEndWith p buf ext caret =
+      lb.start + widthBefore l.clusters (min ext.lastClusters l.clusters.length)
 
 def ExtentClampsAtBufferEnd (p : ExtentPolicy) : Prop :=
   ∀ (buf : BufferModel) (ext : ChangeExtent) (caret : Nat),
@@ -101,20 +122,22 @@ def ExtentClampsAtBufferEnd (p : ExtentPolicy) : Prop :=
     buf.lines.length ≤ buf.lineOf caret + ext.lines →
     extentEndWith p buf ext caret = buf.len
 
-def OverwriteStaysOnLine (p : ExtentPolicy) : Prop :=
-  ∀ (buf : BufferModel) (o n : Nat) (lb : LineBounds),
-    buf.wf = true →
-    buf.isGraphemeBoundary o = true →
-    buf.lineBounds[buf.lineOf o]? = some lb →
-    o ≤ overwriteEndWith p buf o n ∧ overwriteEndWith p buf o n ≤ lb.contentEnd
+def TypeOverSelectionIsInsert (p : ExtentPolicy) : Prop :=
+  ∀ (buf : BufferModel) (r : ByteRange) (n : Nat),
+    typeOverSelectionWith p buf .replace r n = typeOverSelectionWith p buf .insert r n ∧
+    typeOverSelectionWith p buf .insert r n =
+      some (.insert, { extent := recordExtent buf r, insertedLen := n })
+
+def TypeOverSelectionOnlyWhileTyping (p : ExtentPolicy) : Prop :=
+  ∀ (buf : BufferModel) (mode : Mode) (r : ByteRange) (n : Nat),
+    mode ≠ .insert → mode ≠ .replace → typeOverSelectionWith p buf mode r n = none
 
 def RepeatIsOneEdit (p : ExtentPolicy) : Prop :=
   ∀ (buf : BufferModel) (ch : ExtentChange) (caret : Nat),
     repeatExtentWith p buf ch caret =
       [ .buffer .openUndoSession
-      , .buffer (.replace [({ start := caret
-                              end_ := overwriteEndWith p buf (extentEndWith p buf ch.extent caret)
-                                ch.overwriteClusters }, ch.insertedLen)])
+      , .buffer (.replace [({ start := caret, end_ := extentEndWith p buf ch.extent caret },
+          ch.insertedLen)])
       , .buffer .closeUndoSession
       , .select (Selection.caret (caret + ch.insertedLen)) ]
 

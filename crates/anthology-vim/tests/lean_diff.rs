@@ -1007,12 +1007,13 @@ fn loaded(text: &str) -> TextBuffer {
     buf
 }
 
-fn type_over_and_repeat(
-    text: &str,
-    range: Range<usize>,
-    replace: bool,
-    caret: usize,
-) -> Option<(String, String)> {
+struct TypedOver {
+    mode: &'static str,
+    after: String,
+    repeated: Option<String>,
+}
+
+fn type_over_and_repeat(text: &str, range: Range<usize>, replace: bool, caret: usize) -> TypedOver {
     let mut buf = loaded(text);
     let mut doc = parse(&buf.text());
     let mut sel = Selection::caret(range.start);
@@ -1026,14 +1027,14 @@ fn type_over_and_repeat(
         &mut sel,
         false,
     );
-    let first = if replace { "Q" } else { "" };
-    eng.note_typed_over_selection(&buf, range.clone(), first);
+    eng.note_typed_over_selection(&buf, range.clone());
+    let mode = mode_name(eng.mode());
     let applied = buf
-        .replace_ranges(&[anthology_text::Edit::new(range.clone(), first)])
+        .replace_ranges(&[anthology_text::Edit::new(range.clone(), "")])
         .expect("a boundary range is replaceable");
     eng = eng.edited(&applied);
     doc = parse(&buf.text());
-    sel = Selection::caret(range.start + first.len());
+    sel = Selection::caret(range.start);
     for typed in ["X", "\u{e9}"] {
         (eng, _, _) = drive_engine(
             eng,
@@ -1054,7 +1055,11 @@ fn type_over_and_repeat(
     );
     let after = buf.text();
     if caret > after.len() || !buf.is_grapheme_boundary(caret) {
-        return None;
+        return TypedOver {
+            mode,
+            after,
+            repeated: None,
+        };
     }
     sel = Selection::caret(caret);
     (_, _, _) = drive_engine(
@@ -1065,7 +1070,11 @@ fn type_over_and_repeat(
         &mut sel,
         false,
     );
-    Some((after, buf.text()))
+    TypedOver {
+        mode,
+        after,
+        repeated: Some(buf.text()),
+    }
 }
 
 fn verify_extent_repeat(oracle: &mut LeanOracle) {
@@ -1075,47 +1084,53 @@ fn verify_extent_repeat(oracle: &mut LeanOracle) {
         "e\u{301}x\nyy\nz",
         "aaaa bbbb\ncccc\nlast",
     ];
+    let inserted = "X\u{e9}";
     for text in texts {
         let original = loaded(text);
         let spec = plain_lines(&original);
         let bounds = grapheme_boundaries(&original);
         for (ai, &a) in bounds.iter().enumerate() {
             for &b in &bounds[ai + 1..] {
-                let ext = oracle.ask(&format!("XREC {spec} {a} {b}"));
-                let mut parts = ext.split(' ');
-                let (lines, last) = (
-                    parts.next().expect("lines"),
-                    parts.next().expect("last clusters"),
-                );
                 for replace in [false, true] {
+                    let entry = if replace { "replace" } else { "insert" };
+                    let typed =
+                        oracle.ask(&format!("XTYPE {spec} {entry} {a} {b} {}", inserted.len()));
+                    let mut parts = typed.split(' ');
+                    let mode = parts.next().expect("mode");
+                    let lines = parts.next().expect("lines");
+                    let last = parts.next().expect("last clusters");
                     for caret in 0..=text.len() + 2 {
-                        let Some((after, repeated)) =
-                            type_over_and_repeat(text, a..b, replace, caret)
-                        else {
+                        let run = type_over_and_repeat(text, a..b, replace, caret);
+                        assert_eq!(run.mode, mode, "{text:?} {a}..{b} {entry}");
+                        assert_eq!(
+                            run.after,
+                            format!("{}{inserted}{}", &text[..a], &text[b..]),
+                            "{text:?} {a}..{b} {entry}"
+                        );
+                        let Some(repeated) = run.repeated else {
                             continue;
                         };
-                        let after_buf = loaded(&after);
-                        let after_spec = plain_lines(&after_buf);
+                        let after_spec = plain_lines(&loaded(&run.after));
                         let end: usize = oracle
                             .ask(&format!("XEND {after_spec} {lines} {last} {caret}"))
                             .parse()
                             .expect("an offset");
-                        let steps = if replace { 2 } else { 0 };
-                        let reach: usize = oracle
-                            .ask(&format!("XOVER {after_spec} {end} {steps}"))
-                            .parse()
-                            .expect("an offset");
-                        let inserted = if replace { "QX\u{e9}" } else { "X\u{e9}" };
-                        let expected = format!("{}{inserted}{}", &after[..caret], &after[reach..]);
+                        let expected =
+                            format!("{}{inserted}{}", &run.after[..caret], &run.after[end..]);
                         assert_eq!(
                             repeated, expected,
-                            "{text:?} {a}..{b} replace={replace} caret={caret}"
+                            "{text:?} {a}..{b} {entry} caret={caret}"
                         );
                     }
                 }
             }
         }
     }
+    let normal = oracle.ask("XTYPE 1+1|0 normal 0 1 1");
+    let mut eng = VimEngine::new(VimConfig::default());
+    eng.note_typed_over_selection(&loaded("ab"), 0..1);
+    assert_eq!(normal, "NONE");
+    assert_eq!(eng.mode(), Mode::Normal);
 }
 
 #[test]
