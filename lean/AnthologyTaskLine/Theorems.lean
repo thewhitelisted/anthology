@@ -10,6 +10,10 @@ theorem continue_examples : ContinueExamples .correct := by
   unfold ContinueExamples
   decide +kernel
 
+theorem toggle_caret_examples : ToggleCaretExamples .correct := by
+  unfold ToggleCaretExamples
+  decide +kernel
+
 theorem undo_steps : UndoSteps .correct := by
   intro k lines lo hi
   simp only [toggleWith, Policy.correct, Bool.true_and]
@@ -70,8 +74,18 @@ theorem continue_exit : ContinueExit .correct := by
     simp_all [Shape.kind?, Shape.body, bodyStart, endMarkerOnly, Shape.isBlank]
 
 theorem continue_quote_exit : ContinueQuoteExit .correct := by
-  intro l c hb hq hs
-  simp [continueWith, Policy.correct, hb, hq, hs]
+  intro l c hw hb hq hs
+  refine ⟨?_, by simp [continueWith, Policy.correct, hb, hq, hs]⟩
+  simp [wellFormed, Nat.ne_of_gt hq] at hw
+  simp only [Line.quote, List.length_take]
+  omega
+
+theorem continue_quoted_block : ContinueQuotedBlock .correct := by
+  intro l c hb hq
+  have hne : (l.block != Block.prose) = true := by simpa using hb
+  refine ⟨fun hc => ?_, fun hc => ?_⟩
+  · simp [continueWith, Policy.correct, hne, hq, Nat.not_lt.2 hc]
+  · simp [continueWith, Policy.correct, hne, hq, hc]
 
 theorem continue_quote_text : ContinueQuoteText .correct := by
   intro l c hb hq hk hs hc
@@ -85,10 +99,10 @@ theorem continue_quote_before_text : ContinueQuoteBeforeText .correct := by
   cases h : classify l.content <;> simp_all [Shape.kind?, Shape.isBlank]
 
 theorem continue_plain_elsewhere : ContinuePlainElsewhere .correct := by
-  intro l c h
+  intro l c hq h
   simp only [continueWith, Policy.correct]
-  rcases h with hb | ⟨hk, hq⟩
-  · simp [hb]
+  rcases h with hb | hk
+  · simp [hb, hq]
   · cases hs : classify l.content <;> simp_all [Shape.kind?, Shape.isBlank]
 
 theorem quote_prefix_kept : QuotePrefixKept .correct := by

@@ -4,7 +4,9 @@ namespace AnthologyTaskLine
 
 def parseBytes (s : String) : Option Bytes :=
   if s == "-" || s.isEmpty then some []
-  else ((s.splitOn ",").mapM String.toNat?).map (·.map UInt8.ofNat)
+  else (s.splitOn ",").mapM fun w => do
+    let n ← w.toNat?
+    if n < 256 then some (UInt8.ofNat n) else none
 
 def showBytes (bs : Bytes) : String :=
   if bs.isEmpty then "-"
@@ -12,10 +14,9 @@ def showBytes (bs : Bytes) : String :=
 
 def parseBlock : String → Option Block
   | "p" => some .prose
-  | "c" => some .code
+  | "v" => some .verbatim
   | "h" => some .heading
   | "r" => some .rule
-  | "t" => some .table
   | _ => none
 
 def parseParent (s : String) : Option (Option Bytes) :=
@@ -40,13 +41,16 @@ def parseKind : String → Option Kind
 def runLine (line : String) : String :=
   let words := (line.splitOn " ").filter (· ≠ "")
   let result : Option String := match words with
-    | "TOGGLE" :: kindS :: loS :: hiS :: lineSs => do
+    | "TOGGLE" :: kindS :: loS :: hiS :: caretLineS :: caretColS :: lineSs => do
       let k ← parseKind kindS
       let lo ← loS.toNat?
       let hi ← hiS.toNat?
+      let caretLine ← caretLineS.toNat?
+      let caretCol ← caretColS.toNat?
       let lines ← lineSs.mapM parseLine
-      let r := toggle k lines lo hi
-      pure (String.intercalate " " (toString r.undoSteps :: r.texts.map showBytes))
+      let r := toggle k lines lo hi (caretLine, caretCol)
+      pure (String.intercalate " "
+        (toString r.undoSteps :: toString r.caret.1 :: toString r.caret.2 :: r.texts.map showBytes))
     | ["RETURN", lineS, caretS] => do
       let l ← parseLine lineS
       let c ← caretS.toNat?

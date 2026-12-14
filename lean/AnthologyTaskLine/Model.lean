@@ -6,10 +6,9 @@ def isUtf8 (text : Bytes) : Bool := text.toByteArray.validateUTF8
 
 inductive Block where
   | prose
-  | code
+  | verbatim
   | heading
   | rule
-  | table
   deriving Repr, DecidableEq
 
 structure Line where
@@ -110,6 +109,10 @@ def Shape.sep? : Shape → Option Bytes
   | .task _ _ s _ _ _ => some s
   | _ => none
 
+def Shape.gap? : Shape → Option Bytes
+  | .task _ _ _ _ g _ => some g
+  | _ => none
+
 def Shape.box? : Shape → Option Bytes
   | .task _ _ _ box _ _ => some box
   | _ => none
@@ -124,6 +127,13 @@ def Shape.isEligible : Shape → Bool
 
 def eligible (l : Line) : Bool :=
   l.block == .prose && (classify l.content).isEligible
+
+def wellFormed (l : Line) : Bool :=
+  !l.text.contains 13 && l.quoteLen ≤ l.text.length &&
+  (if l.quoteLen = 0 then l.quoteOuterLen == 0 else l.quoteOuterLen < l.quoteLen) &&
+  match l.parentIndent with
+  | none => true
+  | some parent => parent.length < (classify l.content).indent.length
 
 def startsWithBox (body : Bytes) : Bool :=
   isBox (body.take 3) && atBreak (body.drop 3)
@@ -154,6 +164,8 @@ structure Policy where
   quoteOneLevel : Bool := true
   continueQuote : Bool := true
   quoteKeepsNested : Bool := true
+  quotedBlocksKeepQuote : Bool := true
+  caretFollowsText : Bool := true
   deriving Repr, DecidableEq
 
 def Policy.correct : Policy := {}
@@ -163,8 +175,8 @@ def quoteWith (p : Policy) (l : Line) : Bytes := if p.keepQuote then l.quote els
 def contentWith (p : Policy) (l : Line) : Bytes := if p.keepQuote then l.content else l.text
 
 def effectiveShape (p : Policy) (l : Line) : Option Shape :=
-  if p.respectCode && l.block == .code then none
-  else if p.respectBlocks && (l.block == .heading || l.block == .rule || l.block == .table) then none
+  if p.respectCode && l.block == .verbatim then none
+  else if p.respectBlocks && (l.block == .heading || l.block == .rule) then none
   else
     match classify (contentWith p l) with
     | .blank ws => if p.skipBlank then none else some (.plain ws [])
@@ -227,17 +239,32 @@ def rewriteLine (p : Policy) (k : Kind) (setAll : Bool) (l : Line) : Bytes :=
 structure ToggleResult where
   texts : List Bytes
   undoSteps : Nat
+  caret : Nat × Nat
   deriving Repr, DecidableEq
 
-def toggleWith (p : Policy) (k : Kind) (lines : List Line) (lo hi : Nat) : ToggleResult :=
+def caretAfter (p : Policy) (l : Line) (t : Bytes) (col : Nat) : Nat :=
+  if !p.caretFollowsText || t == l.text then col
+  else
+    let body := (classify l.content).body.length
+    let oldStart := l.text.length - body
+    let newStart := t.length - body
+    if oldStart ≤ col then col - oldStart + newStart else newStart
+
+def toggleWith (p : Policy) (k : Kind) (lines : List Line) (lo hi : Nat)
+    (caret : Nat × Nat := (0, 0)) : ToggleResult :=
   let setAll := spannedLacking p k lo hi lines
   let texts := lines.mapIdx fun i l =>
     if inSpan p lo hi i then rewriteLine p k setAll l else l.text
+  let col := match lines[caret.1]?, texts[caret.1]? with
+    | some l, some t => caretAfter p l t caret.2
+    | _, _ => caret.2
   { texts := texts
-    undoSteps := if p.noUndoOnNoop && texts == lines.map Line.text then 0 else 1 }
+    undoSteps := if p.noUndoOnNoop && texts == lines.map Line.text then 0 else 1
+    caret := (caret.1, col) }
 
-def toggle (k : Kind) (lines : List Line) (lo hi : Nat) : ToggleResult :=
-  toggleWith .correct k lines lo hi
+def toggle (k : Kind) (lines : List Line) (lo hi : Nat) (caret : Nat × Nat := (0, 0)) :
+    ToggleResult :=
+  toggleWith .correct k lines lo hi caret
 
 def withTexts (lines : List Line) (texts : List Bytes) : List Line :=
   (lines.zip texts).map fun (l, t) => { l with text := t }
@@ -281,7 +308,11 @@ def continueWith (p : Policy) (l : Line) (caret : Nat) : ReturnResult :=
     else
       let full := l.quote ++ pre
       { lines := [before, full ++ moved], caretLine := 1, caretCol := full.length }
-  if p.continueRespectsBlock && l.block != .prose then plainSplit
+  if p.continueRespectsBlock && l.block != .prose then
+    if p.quotedBlocksKeepQuote && 0 < l.quoteLen then
+      if caret < l.quoteLen then { lines := [l.quote, l.text], caretLine := 1, caretCol := caret }
+      else { lines := [before, l.quote ++ after], caretLine := 1, caretCol := l.quote.length }
+    else plainSplit
   else if 0 < l.quoteLen && (classify l.content).isBlank then
     if p.exitQuoteLine then
       let outer := if p.quoteOneLevel then l.text.take l.quoteOuterLen else []

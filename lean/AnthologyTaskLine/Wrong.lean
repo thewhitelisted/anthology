@@ -210,14 +210,15 @@ theorem wrong_no_exit_breaks_continue_exit :
 theorem wrong_quote_line_stays_breaks_continue_quote_exit :
     ¬ ContinueQuoteExit { exitQuoteLine := false } := by
   intro h
-  have := h (quoted "> " "") 2 rfl (by decide +kernel) (by decide +kernel)
+  have := (h (quoted "> " "") 2 (by decide +kernel) rfl (by decide +kernel) (by decide +kernel)).2
   revert this
   decide +kernel
 
 theorem wrong_all_quote_levels_breaks_continue_quote_exit :
     ¬ ContinueQuoteExit { quoteOneLevel := false } := by
   intro h
-  have := h (quotedIn "> " "> " "") 4 rfl (by decide +kernel) (by decide +kernel)
+  have := (h (quotedIn "> " "> " "") 4 (by decide +kernel) rfl (by decide +kernel)
+    (by decide +kernel)).2
   revert this
   decide +kernel
 
@@ -250,10 +251,36 @@ theorem wrong_drops_nested_level_breaks_continue_quote_text :
   revert this
   decide +kernel
 
+theorem wrong_quoted_block_drops_quote_breaks_continue_quoted_block :
+    ¬ ContinueQuotedBlock { quotedBlocksKeepQuote := false } := by
+  intro h
+  have := (h { quoted "> " "# foo" with block := .heading } 7 (by decide) (by decide +kernel)).1
+    (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_quoted_block_drops_quote_breaks_continue_examples :
+    ¬ ContinueExamples { quotedBlocksKeepQuote := false } := by
+  unfold ContinueExamples
+  decide +kernel
+
+theorem wrong_caret_byte_unchanged_breaks_toggle_caret :
+    ¬ ToggleCaret { caretFollowsText := false } := by
+  intro h
+  have := (h .task [prose (bytes "foo")] 0 0 0 1 (prose (bytes "foo")) rfl).2.2.1
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_caret_byte_unchanged_breaks_toggle_caret_examples :
+    ¬ ToggleCaretExamples { caretFollowsText := false } := by
+  unfold ToggleCaretExamples
+  decide +kernel
+
 theorem wrong_continue_in_code_breaks_continue_plain_elsewhere :
     ¬ ContinuePlainElsewhere { continueRespectsBlock := false } := by
   intro h
-  have := h (code (bytes "- [ ] foo")) 9 (Or.inl (by decide))
+  have := h (code (bytes "- [ ] foo")) 9 rfl (Or.inl (by decide))
   revert this
   decide +kernel
 

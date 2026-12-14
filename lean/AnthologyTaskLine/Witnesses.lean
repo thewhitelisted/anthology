@@ -4,7 +4,7 @@ namespace AnthologyTaskLine.Examples
 
 open AnthologyTaskLine
 
-def code (t : Bytes) : Line := { text := t, block := .code }
+def code (t : Bytes) : Line := { text := t, block := .verbatim }
 
 def heading (t : Bytes) : Line := { text := t, block := .heading }
 
@@ -80,7 +80,7 @@ theorem sat_spanned_lacking :
 
 theorem sat_second_press_premise :
     ∀ i (h : i < mixed.length), eligible mixed[i] = true →
-      mixed[i].quoteLen ≤ mixed[i].text.length ∧ boxSafe .bullet (classify mixed[i].content) := by
+      wellFormed mixed[i] = true ∧ boxSafe .bullet (classify mixed[i].content) := by
   intro i h he
   have : i < 9 := h
   refine ⟨?_, fun _ => ?_⟩ <;>
@@ -129,6 +129,27 @@ theorem sat_continue_quote_text :
     (quoted "> " "some text").quoteLen = 2 ∧
     (classify (quotedIn "> " "> " "text").content).kind? = none ∧
     (quotedIn "> " "> " "text").quoteLen = 4 := by
+  decide +kernel
+
+theorem sat_well_formed :
+    mixed.all wellFormed = true ∧ wellFormed outdented = true ∧
+    wellFormed (quotedIn "> " "> " "") = true ∧
+    wellFormed { text := bytes "a" ++ [13] } = false ∧
+    wellFormed { text := bytes "> a", quoteLen := 2, quoteOuterLen := 2 } = false ∧
+    wellFormed (nested "  - a" "  ") = false := by
+  decide +kernel
+
+theorem sat_continue_quoted_block :
+    ({ quoted "> " "# foo" with block := .heading } : Line).block ≠ .prose ∧
+    (quoted "> " "# foo").quoteLen = 2 := by
+  decide +kernel
+
+theorem sat_toggle_caret :
+    [prose (bytes "  - foo")][0]? = some (prose (bytes "  - foo")) ∧
+    (toggle .task [prose (bytes "  - foo")] 0 0 (0, 1)).texts ≠ [bytes "  - foo"] ∧
+    1 < (bytes "  - foo").length - (classify (bytes "  - foo")).body.length ∧
+    [prose (bytes "foo")][0]? = some (prose (bytes "foo")) ∧
+    (toggle .task [prose (bytes "foo")] 0 0 (0, 1)).texts ≠ [bytes "foo"] := by
   decide +kernel
 
 theorem sat_continue_plain_elsewhere :
