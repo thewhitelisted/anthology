@@ -94,7 +94,10 @@ impl TextShaper for GpuiTextShaper {
             InlineBoxKind::Frontmatter { .. } => {
                 BoxSize::new((text_w + BOX_PADDING_X * 1.5).max(120.0), base_h)
             }
-            InlineBoxKind::Checkbox { .. } => BoxSize::new(22.0, base_h),
+            InlineBoxKind::Checkbox { .. } => {
+                let marker_w = self.measure_single_line("- [ ]", RunStyle::SyntaxRevealed);
+                BoxSize::new(marker_w.max(24.0), base_h)
+            }
             InlineBoxKind::TaskPill { .. } => {
                 BoxSize::new((text_w + BOX_PADDING_X).max(28.0), base_h)
             }

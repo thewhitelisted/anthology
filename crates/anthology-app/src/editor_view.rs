@@ -1,16 +1,18 @@
 use std::ops::Range;
 
-use anthology_layout::{BoxKind, CaretShape, Layout, LayoutConfig, RunKind};
+use anthology_layout::{
+    BoxKind, CaretShape, Layout, LayoutConfig, RunKind, RunStyle, VisualLineLayout,
+};
 use anthology_parse::TaskState;
 use gpui::{
     App, BorderStyle, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId,
+    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId, Hsla,
     IntoElement, KeyBinding, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PaintQuad, Pixels, Point, ScrollWheelEvent, ShapedLine, Style, UTF16Selection, Window, actions,
-    div, fill, point, prelude::*, px, quad, relative, size,
+    PaintQuad, Path, PathBuilder, Pixels, Point, ScrollWheelEvent, ShapedLine, Style,
+    UTF16Selection, Window, actions, div, fill, point, prelude::*, px, quad, relative, size,
 };
 
-use crate::editor_state::EditorState;
+use crate::editor_state::{EditorState, MouseDragTracker};
 use crate::shaper::{GpuiTextShaper, pixels_to_f32};
 use crate::theme::EditorTheme;
 
@@ -42,6 +44,7 @@ actions!(
         Cut,
         Paste,
         ToggleCaretShape,
+        ToggleTask,
         Quit,
     ]
 );
@@ -113,6 +116,7 @@ pub fn bind_editor_keys(cx: &mut App) {
         KeyBinding::new("cmd-x", Cut, None),
         KeyBinding::new("cmd-v", Paste, None),
         KeyBinding::new("cmd-shift-b", ToggleCaretShape, None),
+        KeyBinding::new("cmd-enter", ToggleTask, None),
         KeyBinding::new("cmd-q", Quit, None),
     ]);
 }
@@ -123,7 +127,7 @@ pub struct EditorView {
     theme: EditorTheme,
     last_layout: Option<Layout>,
     last_bounds: Option<Bounds<Pixels>>,
-    is_selecting: bool,
+    drag_tracker: MouseDragTracker,
     marked_range: Option<Range<usize>>,
 }
 
@@ -135,7 +139,7 @@ impl EditorView {
             theme: EditorTheme::default(),
             last_layout: None,
             last_bounds: None,
-            is_selecting: false,
+            drag_tracker: MouseDragTracker::default(),
             marked_range: None,
         }
     }
@@ -322,13 +326,30 @@ impl EditorView {
         cx.notify();
     }
 
+    fn on_toggle_task(&mut self, _: &ToggleTask, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked_range = None;
+        if self.state.toggle_tasks_in_selection() {
+            cx.notify();
+        }
+    }
+
+    fn local_point_for_mouse(&self, position: Point<Pixels>) -> Option<(f32, f32)> {
+        let bounds = self.last_bounds.as_ref()?;
+        let layout = self.last_layout.as_ref()?;
+        let raw_x = pixels_to_f32(position.x - bounds.left());
+        let local_y = pixels_to_f32(position.y - bounds.top()) + self.state.scroll_y();
+        let line = layout.line_at_y(local_y);
+        let hang = heading_hang_offset(line);
+        Some((raw_x + hang, local_y))
+    }
+
     fn offset_for_mouse_position(&self, position: Point<Pixels>) -> usize {
-        let (Some(bounds), Some(layout)) = (self.last_bounds.as_ref(), self.last_layout.as_ref())
-        else {
+        let Some((local_x, local_y)) = self.local_point_for_mouse(position) else {
             return 0;
         };
-        let local_x = pixels_to_f32(position.x - bounds.left());
-        let local_y = pixels_to_f32(position.y - bounds.top()) + self.state.scroll_y();
+        let Some(layout) = self.last_layout.as_ref() else {
+            return 0;
+        };
         self.state.hit_test_point(layout, local_x, local_y)
     }
 
@@ -340,7 +361,25 @@ impl EditorView {
     ) {
         window.focus(&self.focus_handle);
         self.marked_range = None;
-        self.is_selecting = true;
+
+        if !event.modifiers.shift
+            && let (Some((local_x, local_y)), Some(layout)) = (
+                self.local_point_for_mouse(event.position),
+                self.last_layout.as_ref(),
+            )
+            && let Some(cb_range) = self.state.checkbox_range_at_point(layout, local_x, local_y)
+        {
+            self.drag_tracker.end();
+            if self.state.toggle_checkbox_at_range(cb_range) {
+                cx.notify();
+            }
+            return;
+        }
+
+        self.drag_tracker.begin(
+            pixels_to_f32(event.position.x),
+            pixels_to_f32(event.position.y),
+        );
         let offset = self.offset_for_mouse_position(event.position);
         if event.modifiers.shift {
             self.state.extend_selection_to(offset);
@@ -351,7 +390,10 @@ impl EditorView {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.is_selecting {
+        if self.drag_tracker.update(
+            pixels_to_f32(event.position.x),
+            pixels_to_f32(event.position.y),
+        ) {
             let offset = self.offset_for_mouse_position(event.position);
             self.state.extend_selection_to(offset);
             cx.notify();
@@ -359,7 +401,7 @@ impl EditorView {
     }
 
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.is_selecting = false;
+        self.drag_tracker.end();
     }
 
     fn on_scroll_wheel(
@@ -566,13 +608,51 @@ struct PaintedInlineBox {
     label: ShapedLine,
 }
 
+struct PaintedPath {
+    path: Path<Pixels>,
+    color: Hsla,
+}
+
 struct EditorPrepaintState {
     layout: Option<Layout>,
+    block_decorations: Vec<PaintQuad>,
     cursor_line_quad: Option<PaintQuad>,
     selection_quads: Vec<PaintQuad>,
     text_runs: Vec<PaintedTextRun>,
     inline_boxes: Vec<PaintedInlineBox>,
+    checkbox_quads: Vec<PaintQuad>,
+    checkbox_paths: Vec<PaintedPath>,
     caret_quad: Option<PaintQuad>,
+}
+
+fn heading_hang_offset(line: &VisualLineLayout) -> f32 {
+    if !line.block_style.is_heading || line.block_style.blockquote_depth > 0 {
+        return 0.0;
+    }
+    if let (Some(first), Some(second)) = (line.runs.first(), line.runs.get(1))
+        && first.kind == RunKind::Text(RunStyle::SyntaxRevealed)
+        && matches!(second.kind, RunKind::Text(RunStyle::Heading(_)))
+    {
+        return first.width.min(56.0);
+    }
+    0.0
+}
+
+fn build_checkmark_path(box_origin: Point<Pixels>, box_size: f32) -> Option<Path<Pixels>> {
+    let mut builder = PathBuilder::stroke(px(1.8));
+    builder.move_to(point(
+        box_origin.x + px(box_size * 0.22),
+        box_origin.y + px(box_size * 0.52),
+    ));
+    builder.line_to(point(
+        box_origin.x + px(box_size * 0.42),
+        box_origin.y + px(box_size * 0.72),
+    ));
+    builder.line_to(point(
+        box_origin.x + px(box_size * 0.78),
+        box_origin.y + px(box_size * 0.28),
+    ));
+    builder.build().ok()
 }
 
 struct EditorCanvasElement {
@@ -634,10 +714,13 @@ impl Element for EditorCanvasElement {
         let Some(layout) = view.state.build_layout(&shaper, config) else {
             return EditorPrepaintState {
                 layout: None,
+                block_decorations: Vec::new(),
                 cursor_line_quad: None,
                 selection_quads: Vec::new(),
                 text_runs: Vec::new(),
                 inline_boxes: Vec::new(),
+                checkbox_quads: Vec::new(),
+                checkbox_paths: Vec::new(),
                 caret_quad: None,
             };
         };
@@ -645,10 +728,13 @@ impl Element for EditorCanvasElement {
         let Some(content) = view.state.content() else {
             return EditorPrepaintState {
                 layout: Some(layout),
+                block_decorations: Vec::new(),
                 cursor_line_quad: None,
                 selection_quads: Vec::new(),
                 text_runs: Vec::new(),
                 inline_boxes: Vec::new(),
+                checkbox_quads: Vec::new(),
+                checkbox_paths: Vec::new(),
                 caret_quad: None,
             };
         };
@@ -657,6 +743,7 @@ impl Element for EditorCanvasElement {
         let sel_range = view.state.selected_range();
         let head = view.state.selection().head;
         let head_line = layout.visual_line_layout_at(head);
+        let head_hang = heading_hang_offset(head_line);
 
         let cursor_line_top = head_line.y - scroll_y;
         let cursor_line_quad =
@@ -670,14 +757,53 @@ impl Element for EditorCanvasElement {
                 )
             });
 
+        let mut block_decorations = Vec::new();
         let mut selection_quads = Vec::new();
         let mut text_runs = Vec::new();
         let mut inline_boxes = Vec::new();
+        let mut checkbox_quads = Vec::new();
+        let mut checkbox_paths = Vec::new();
 
         for line in layout.lines() {
             let line_top = line.y - scroll_y;
             if line_top + line.height < 0.0 || line_top > height {
                 continue;
+            }
+
+            let hang = heading_hang_offset(line);
+
+            if line.block_style.in_fenced_code {
+                block_decorations.push(fill(
+                    Bounds::new(
+                        point(bounds.left() - px(8.0), bounds.top() + px(line_top)),
+                        size(bounds.size.width + px(16.0), px(line.height)),
+                    ),
+                    theme.code_bg,
+                ));
+            }
+
+            if line.block_style.blockquote_depth > 0 {
+                block_decorations.push(fill(
+                    Bounds::new(
+                        point(bounds.left() + px(2.0), bounds.top() + px(line_top)),
+                        size(px(3.0), px(line.height)),
+                    ),
+                    theme.accent.alpha(0.55),
+                ));
+            }
+
+            if line.block_style.is_thematic_break
+                && !line.runs.is_empty()
+                && line.runs.iter().all(|r| r.kind == RunKind::Hidden)
+            {
+                let rule_y = line_top + line.height * 0.5;
+                block_decorations.push(fill(
+                    Bounds::new(
+                        point(bounds.left(), bounds.top() + px(rule_y)),
+                        size(bounds.size.width, px(1.0)),
+                    ),
+                    theme.border_strong,
+                ));
             }
 
             if !sel_range.is_empty()
@@ -686,11 +812,11 @@ impl Element for EditorCanvasElement {
             {
                 let start_off = sel_range.start.max(line.range.start);
                 let end_off = sel_range.end.min(line.range.end);
-                let x0 = layout.x_of(start_off);
+                let x0 = layout.x_of(start_off) - hang;
                 let x1 = if end_off >= line.range.end {
-                    line.width.max(x0 + 6.0)
+                    (line.width - hang).max(x0 + 6.0)
                 } else {
-                    layout.x_of(end_off).max(x0 + 2.0)
+                    (layout.x_of(end_off) - hang).max(x0 + 2.0)
                 };
                 selection_quads.push(fill(
                     Bounds::new(
@@ -702,6 +828,7 @@ impl Element for EditorCanvasElement {
             }
 
             for run in &line.runs {
+                let run_x = run.x - hang;
                 match &run.kind {
                     RunKind::Hidden => {}
                     RunKind::Text(style) => {
@@ -711,12 +838,69 @@ impl Element for EditorCanvasElement {
                             let shaped = shaper.shape_styled_text(&slice, *style);
                             text_runs.push(PaintedTextRun {
                                 origin: point(
-                                    bounds.left() + px(run.x),
+                                    bounds.left() + px(run_x),
                                     bounds.top() + px(line_top),
                                 ),
                                 line_height: px(line.height),
                                 shaped,
                             });
+                        }
+                    }
+                    RunKind::InlineBox(BoxKind::Checkbox { state }) => {
+                        let cb_size = 15.0_f32;
+                        let cb_x = run_x + ((run.width - cb_size) * 0.5).max(0.0);
+                        let cb_y = line_top + ((line.height - cb_size) * 0.5).max(0.0);
+                        let cb_origin = point(bounds.left() + px(cb_x), bounds.top() + px(cb_y));
+                        let cb_bounds = Bounds::new(cb_origin, size(px(cb_size), px(cb_size)));
+                        match state {
+                            TaskState::Open => {
+                                checkbox_quads.push(quad(
+                                    cb_bounds,
+                                    px(3.5),
+                                    theme.surface,
+                                    px(1.5),
+                                    theme.border_strong,
+                                    BorderStyle::Solid,
+                                ));
+                            }
+                            TaskState::Done => {
+                                checkbox_quads.push(quad(
+                                    cb_bounds,
+                                    px(3.5),
+                                    theme.accent,
+                                    px(1.5),
+                                    theme.accent,
+                                    BorderStyle::Solid,
+                                ));
+                                if let Some(path) = build_checkmark_path(cb_origin, cb_size) {
+                                    checkbox_paths.push(PaintedPath {
+                                        path,
+                                        color: theme.surface,
+                                    });
+                                }
+                            }
+                            TaskState::Cancelled => {
+                                checkbox_quads.push(quad(
+                                    cb_bounds,
+                                    px(3.5),
+                                    theme.surface,
+                                    px(1.5),
+                                    theme.pill_border,
+                                    BorderStyle::Solid,
+                                ));
+                                let dash_w = 7.0_f32;
+                                let dash_h = 1.8_f32;
+                                checkbox_quads.push(fill(
+                                    Bounds::new(
+                                        point(
+                                            cb_origin.x + px((cb_size - dash_w) * 0.5),
+                                            cb_origin.y + px((cb_size - dash_h) * 0.5),
+                                        ),
+                                        size(px(dash_w), px(dash_h)),
+                                    ),
+                                    theme.text_muted,
+                                ));
+                            }
                         }
                     }
                     RunKind::InlineBox(box_kind) => {
@@ -726,22 +910,17 @@ impl Element for EditorCanvasElement {
                                 (theme.accent_soft, theme.accent)
                             }
                             BoxKind::Frontmatter { .. } => (theme.chrome, theme.pill_border),
-                            BoxKind::Checkbox { state } => match state {
-                                TaskState::Done => (theme.accent_soft, theme.accent),
-                                TaskState::Open | TaskState::Cancelled => {
-                                    (theme.surface, theme.pill_border)
-                                }
-                            },
+                            BoxKind::Checkbox { .. } => (theme.surface, theme.pill_border),
                             BoxKind::TaskPill { .. } => (theme.code_bg, theme.pill_border),
                         };
                         let box_bounds = Bounds::new(
-                            point(bounds.left() + px(run.x), bounds.top() + px(line_top + 2.0)),
+                            point(bounds.left() + px(run_x), bounds.top() + px(line_top + 2.0)),
                             size(px(run.width.max(16.0)), px((line.height - 4.0).max(16.0))),
                         );
                         let background =
                             quad(box_bounds, px(5.0), bg, px(1.0), border, BorderStyle::Solid);
                         let label_x =
-                            run.x + ((run.width - pixels_to_f32(label.width)) * 0.5).max(3.0);
+                            run_x + ((run.width - pixels_to_f32(label.width)) * 0.5).max(3.0);
                         inline_boxes.push(PaintedInlineBox {
                             background,
                             label_origin: point(
@@ -758,7 +937,7 @@ impl Element for EditorCanvasElement {
 
         let caret_quad = (cursor_line_top + head_line.height >= 0.0 && cursor_line_top <= height)
             .then(|| {
-                let caret_x = layout.x_of(head);
+                let caret_x = layout.x_of(head) - head_hang;
                 let caret_width = match view.state.caret_shape() {
                     CaretShape::Bar => 2.0_f32,
                     CaretShape::Block => {
@@ -768,7 +947,7 @@ impl Element for EditorCanvasElement {
                             .flatten()
                             .unwrap_or(head);
                         let next_x = if next_off > head && next_off <= head_line.range.end {
-                            layout.x_of(next_off)
+                            layout.x_of(next_off) - head_hang
                         } else {
                             caret_x + 9.0
                         };
@@ -793,10 +972,13 @@ impl Element for EditorCanvasElement {
 
         EditorPrepaintState {
             layout: Some(layout),
+            block_decorations,
             cursor_line_quad,
             selection_quads,
             text_runs,
             inline_boxes,
+            checkbox_quads,
+            checkbox_paths,
             caret_quad,
         }
     }
@@ -818,6 +1000,10 @@ impl Element for EditorCanvasElement {
             cx,
         );
 
+        for decoration in prepaint.block_decorations.drain(..) {
+            window.paint_quad(decoration);
+        }
+
         if let Some(cursor_line) = prepaint.cursor_line_quad.take() {
             window.paint_quad(cursor_line);
         }
@@ -831,6 +1017,14 @@ impl Element for EditorCanvasElement {
             let _ = item
                 .label
                 .paint(item.label_origin, item.label_height, window, cx);
+        }
+
+        for checkbox_quad in prepaint.checkbox_quads.drain(..) {
+            window.paint_quad(checkbox_quad);
+        }
+
+        for checkbox_path in prepaint.checkbox_paths.drain(..) {
+            window.paint_path(checkbox_path.path, checkbox_path.color);
         }
 
         for run in prepaint.text_runs.drain(..) {
@@ -893,7 +1087,8 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::on_copy))
             .on_action(cx.listener(Self::on_cut))
             .on_action(cx.listener(Self::on_paste))
-            .on_action(cx.listener(Self::on_toggle_caret_shape));
+            .on_action(cx.listener(Self::on_toggle_caret_shape))
+            .on_action(cx.listener(Self::on_toggle_task));
 
         if let Some(banner) = banner_text {
             root = root.child(
@@ -916,7 +1111,7 @@ impl Render for EditorView {
                     .flex_1()
                     .w_full()
                     .overflow_hidden()
-                    .px(px(40.0))
+                    .px(px(64.0))
                     .py(px(28.0))
                     .cursor(CursorStyle::IBeam)
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))

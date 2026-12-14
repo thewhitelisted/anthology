@@ -7,6 +7,7 @@ pub struct EditorTheme {
     pub chrome: Hsla,
     pub surface: Hsla,
     pub border: Hsla,
+    pub border_strong: Hsla,
     pub text: Hsla,
     pub text_secondary: Hsla,
     pub text_muted: Hsla,
@@ -34,6 +35,7 @@ impl Default for EditorTheme {
             chrome: rgb(0xF1F0ED).into(),
             surface: rgb(0xFFFFFF).into(),
             border: rgb(0xE4E2DD).into(),
+            border_strong: rgb(0xCFCCC5).into(),
             text: rgb(0x1D1C1A).into(),
             text_secondary: rgb(0x4C4A45).into(),
             text_muted: rgb(0x68655F).into(),
@@ -69,6 +71,7 @@ impl EditorTheme {
             },
             RunStyle::Code
             | RunStyle::SyntaxRevealed
+            | RunStyle::ListMarker
             | RunStyle::MathSource
             | RunStyle::Frontmatter => font(self.mono_font_family),
             RunStyle::Body | RunStyle::LinkLabel | RunStyle::BlockQuote => {
@@ -90,7 +93,9 @@ impl EditorTheme {
             RunStyle::Code | RunStyle::MathSource | RunStyle::Frontmatter => {
                 self.body_font_size * 0.88
             }
-            RunStyle::SyntaxRevealed | RunStyle::CollapsedSummary => self.body_font_size * 0.9,
+            RunStyle::SyntaxRevealed | RunStyle::ListMarker | RunStyle::CollapsedSummary => {
+                self.body_font_size * 0.9
+            }
             RunStyle::Body | RunStyle::LinkLabel | RunStyle::BlockQuote => self.body_font_size,
         };
         px(size)
@@ -112,7 +117,9 @@ impl EditorTheme {
             RunStyle::SyntaxRevealed | RunStyle::Frontmatter => self.syntax,
             RunStyle::LinkLabel => self.link,
             RunStyle::MathSource => self.accent,
-            RunStyle::BlockQuote | RunStyle::CollapsedSummary => self.text_muted,
+            RunStyle::BlockQuote | RunStyle::CollapsedSummary | RunStyle::ListMarker => {
+                self.text_muted
+            }
         }
     }
 }

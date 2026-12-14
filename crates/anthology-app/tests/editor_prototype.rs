@@ -1,10 +1,10 @@
 use std::fs;
 
 use anthology_app::{
-    DocumentSource, EditorSaveError, EditorState, VimLayoutAdapter, resolve_ime_selection,
-    utf8_offset_to_utf16, utf16_offset_to_utf8,
+    DocumentSource, EditorSaveError, EditorState, MOUSE_DRAG_THRESHOLD_PX, MouseDragTracker,
+    VimLayoutAdapter, resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
 };
-use anthology_layout::{CaretShape, LayoutConfig, MonospaceShaper, RunKind, RunStyle};
+use anthology_layout::{BoxKind, CaretShape, LayoutConfig, MonospaceShaper, RunKind, RunStyle};
 use anthology_vim::check_layout;
 
 #[test]
@@ -279,4 +279,231 @@ fn ime_utf16_conversion_and_relative_selection_handle_emoji_and_cjk() {
 
     let range_sel = resolve_ime_selection(insert_start, sample, 2..5);
     assert_eq!(range_sel, 14..23);
+}
+
+#[test]
+fn clicking_checkbox_toggles_state_as_one_undo_step_without_moving_caret() {
+    let text = "Intro line\n- [ ] Open task\n- [x] Done task\n- [-] Cancelled task\n";
+    let mut editor = EditorState::from_text(text);
+    let shaper = MonospaceShaper::new(10.0, 20.0);
+    editor.set_caret(0);
+
+    let layout = editor
+        .build_layout(&shaper, LayoutConfig::default())
+        .expect("layout");
+
+    let open_line = &layout.lines()[1];
+    let open_cb = open_line
+        .runs
+        .iter()
+        .find(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::Checkbox { .. })))
+        .expect("open checkbox run");
+    let hit = editor
+        .checkbox_range_at_point(&layout, open_cb.x + open_cb.width * 0.5, open_line.y + 10.0)
+        .expect("hit open checkbox");
+    assert!(editor.toggle_checkbox_at_range(hit));
+    assert_eq!(editor.selection().head, 0);
+    assert!(editor.text().contains("- [x] Open task"));
+
+    let layout = editor
+        .build_layout(&shaper, LayoutConfig::default())
+        .expect("layout");
+    assert!(
+        layout.lines()[1]
+            .runs
+            .iter()
+            .any(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::Checkbox { .. }))),
+        "toggling checkbox by click must keep task line rendered without jumping into raw syntax"
+    );
+
+    let cancel_line = &layout.lines()[3];
+    let cancel_cb = cancel_line
+        .runs
+        .iter()
+        .find(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::Checkbox { .. })))
+        .expect("cancelled checkbox run");
+    let hit_cancel = editor
+        .checkbox_range_at_point(
+            &layout,
+            cancel_cb.x + cancel_cb.width * 0.5,
+            cancel_line.y + 10.0,
+        )
+        .expect("hit cancelled checkbox");
+    assert!(editor.toggle_checkbox_at_range(hit_cancel));
+    assert!(editor.text().contains("- [ ] Cancelled task"));
+    assert_eq!(editor.selection().head, 0);
+
+    assert!(editor.undo());
+    assert!(editor.text().contains("- [-] Cancelled task"));
+    assert!(editor.undo());
+    assert_eq!(editor.text(), text);
+}
+
+#[test]
+fn cmd_enter_task_toggle_handles_selection_and_ignores_code_and_frontmatter() {
+    let text = "\
+---
+note: - [ ] not a task
+---
+Plain paragraph
+- [ ] First task
+- [x] Second task
+- [-] Third task
+```markdown
+- [ ] Code fence fake task
+```
+";
+    let mut editor = EditorState::from_text(text);
+
+    let plain_off = text.find("Plain").expect("plain");
+    editor.set_caret(plain_off);
+    assert!(!editor.toggle_tasks_in_selection());
+    assert!(!editor.can_undo());
+
+    let fence_off = text.find("Code fence").expect("fence");
+    editor.set_caret(fence_off);
+    assert!(!editor.toggle_tasks_in_selection());
+    assert!(!editor.can_undo());
+
+    let fm_off = text.find("note:").expect("fm");
+    editor.set_caret(fm_off);
+    assert!(!editor.toggle_tasks_in_selection());
+    assert!(!editor.can_undo());
+
+    let first_off = text.find("First").expect("first");
+    let third_off = text.find("Third").expect("third");
+    editor.set_selection(first_off, third_off + 5);
+    assert!(editor.toggle_tasks_in_selection());
+    assert!(editor.text().contains("- [x] First task"));
+    assert!(editor.text().contains("- [ ] Second task"));
+    assert!(editor.text().contains("- [ ] Third task"));
+    assert!(editor.text().contains("- [ ] Code fence fake task"));
+    assert!(editor.text().contains("note: - [ ] not a task"));
+
+    assert!(editor.undo());
+    assert_eq!(editor.text(), text);
+    assert!(!editor.can_undo());
+}
+
+#[test]
+fn click_inside_inactive_math_places_caret_inside_tex_and_reveals() {
+    let text = "Intro $x^2 + y^2 = z^2$ outro\n\n$$\na + b\nc + d\n$$\n\nEnd";
+    let mut editor = EditorState::from_text(text);
+    let shaper = MonospaceShaper::new(10.0, 20.0);
+    editor.set_caret(text.len());
+
+    let layout = editor
+        .build_layout(&shaper, LayoutConfig::default())
+        .expect("layout");
+    let inline_line = &layout.lines()[0];
+    let math_run = inline_line
+        .runs
+        .iter()
+        .find(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::InlineMath { .. })))
+        .expect("inline math run");
+    let clicked = editor.hit_test_point(
+        &layout,
+        math_run.x + math_run.width * 0.5,
+        inline_line.y + 10.0,
+    );
+    assert!(clicked > math_run.range.start && clicked < math_run.range.end);
+
+    editor.set_caret(clicked);
+    let revealed = editor
+        .build_layout(&shaper, LayoutConfig::default())
+        .expect("layout");
+    assert_eq!(revealed.revealed(), vec![math_run.range.clone()]);
+}
+
+#[test]
+fn mouse_drag_threshold_prevents_accidental_selection_on_small_jitter() {
+    let mut tracker = MouseDragTracker::default();
+    assert!(!tracker.is_dragging());
+    assert!(!tracker.update(10.0, 10.0));
+
+    tracker.begin(100.0, 100.0);
+    assert!(!tracker.update(102.0, 102.0));
+    assert!(!tracker.update(100.0 + MOUSE_DRAG_THRESHOLD_PX - 0.1, 100.0));
+    assert!(!tracker.is_dragging());
+
+    assert!(tracker.update(100.0 + MOUSE_DRAG_THRESHOLD_PX, 100.0));
+    assert!(tracker.is_dragging());
+    assert!(tracker.update(101.0, 100.0));
+
+    tracker.end();
+    assert!(!tracker.is_dragging());
+    assert!(!tracker.update(200.0, 200.0));
+}
+
+#[test]
+fn initial_caret_skips_frontmatter_and_never_injects_frontmatter() {
+    let with_fm = "---\ntags: [alpha]\n---\n# Heading\nBody\n";
+    let fm_editor = EditorState::from_text(with_fm);
+    let expected_body = with_fm.find("# Heading").expect("body start");
+    assert_eq!(fm_editor.selection().head, expected_body);
+
+    let shaper = MonospaceShaper::default();
+    let layout = fm_editor
+        .build_layout(&shaper, LayoutConfig::default())
+        .expect("layout");
+    assert!(layout.lines()[0].is_collapsed);
+    assert!(matches!(
+        &layout.lines()[0].runs[0].kind,
+        RunKind::InlineBox(BoxKind::Frontmatter { .. })
+    ));
+
+    let without_fm = "# Heading\nBody\n";
+    let plain_editor = EditorState::from_text(without_fm);
+    assert_eq!(plain_editor.selection().head, 0);
+    assert_eq!(plain_editor.text(), without_fm);
+}
+
+#[test]
+fn obsidian_ux_note_passes_vim_layout_check_and_exposes_hr_and_code_styles() {
+    let note = "\
+---
+tags: [ux]
+---
+# Heading
+
+> Blockquote line
+
+- [ ] Task one
+- Plain bullet
+
+---
+
+```rust
+fn main() {}
+```
+
+Inline $a + b$ and display:
+
+$$
+x + y
+$$
+";
+    let editor = EditorState::from_text(note);
+    let shaper = MonospaceShaper::default();
+    let layout = editor
+        .build_layout(&shaper, LayoutConfig::default())
+        .expect("layout");
+    let content = editor.content().expect("content");
+    assert_eq!(
+        check_layout(&VimLayoutAdapter::new(&layout), content, editor.document()),
+        Ok(())
+    );
+    assert!(
+        layout
+            .lines()
+            .iter()
+            .any(|l| l.block_style.is_thematic_break)
+    );
+    assert!(layout.lines().iter().any(|l| l.block_style.in_fenced_code));
+    assert!(
+        layout
+            .lines()
+            .iter()
+            .any(|l| l.block_style.blockquote_depth > 0)
+    );
 }

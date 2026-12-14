@@ -2,8 +2,10 @@ use std::fmt;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use anthology_layout::{CaretShape, CursorState, Layout, LayoutConfig, TextShaper};
-use anthology_parse::{Document, Edit as ParseEdit, parse, reparse};
+use anthology_layout::{
+    BoxKind, CaretShape, CursorState, Layout, LayoutConfig, RunKind, TextShaper,
+};
+use anthology_parse::{BlockKind, Document, Edit as ParseEdit, TaskState, parse, reparse};
 use anthology_text::{
     AppliedEdit, Bias, Content, Edit, Loaded, ReadOnlyText, Selection, SelectionKind, TextBuffer,
     map_offset,
@@ -11,6 +13,44 @@ use anthology_text::{
 use anthology_vault::disk_guard::{
     self, DiskHash, ReadError, SaveConflict, SaveError, SaveOutcome,
 };
+
+pub const MOUSE_DRAG_THRESHOLD_PX: f32 = 5.0;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MouseDragTracker {
+    anchor_pos: Option<(f32, f32)>,
+    drag_active: bool,
+}
+
+impl MouseDragTracker {
+    pub fn begin(&mut self, x: f32, y: f32) {
+        self.anchor_pos = Some((x, y));
+        self.drag_active = false;
+    }
+
+    pub fn update(&mut self, x: f32, y: f32) -> bool {
+        let Some((ax, ay)) = self.anchor_pos else {
+            return false;
+        };
+        if !self.drag_active {
+            let dx = x - ax;
+            let dy = y - ay;
+            if (dx * dx + dy * dy).sqrt() >= MOUSE_DRAG_THRESHOLD_PX {
+                self.drag_active = true;
+            }
+        }
+        self.drag_active
+    }
+
+    pub fn end(&mut self) {
+        self.anchor_pos = None;
+        self.drag_active = false;
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.drag_active
+    }
+}
 
 #[derive(Debug)]
 pub enum BufferState {
@@ -88,6 +128,7 @@ impl EditorState {
         match loaded {
             Loaded::Editable(buffer) => {
                 let document = parse(&buffer.text());
+                let initial_caret = initial_caret_offset(&buffer, &document);
                 let status_message = match &source {
                     DocumentSource::Scratch => "Scratch buffer".to_owned(),
                     DocumentSource::File { path, .. } => format!("Opened {}", path.display()),
@@ -95,7 +136,7 @@ impl EditorState {
                 Self {
                     buffer: BufferState::Editable(buffer),
                     document,
-                    cursor: CursorState::bar(0),
+                    cursor: CursorState::bar(initial_caret),
                     goal_x: None,
                     scroll_y: 0.0,
                     source,
@@ -269,11 +310,92 @@ impl EditorState {
     }
 
     pub fn hit_test_point(&self, layout: &Layout, x: f32, y: f32) -> usize {
-        let raw = layout.offset_at_point(x, y);
         match self.content() {
-            Some(content) => snap_grapheme_back(content, raw),
+            Some(content) => {
+                let raw = layout.click_offset_at_point(content, &self.document, x, y);
+                snap_grapheme_back(content, raw)
+            }
             None => 0,
         }
+    }
+
+    pub fn checkbox_range_at_point(&self, layout: &Layout, x: f32, y: f32) -> Option<Range<usize>> {
+        let (_, run) = layout.run_at_point(x, y)?;
+        match run.kind {
+            RunKind::InlineBox(BoxKind::Checkbox { .. }) => Some(run.range.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn toggle_checkbox_at_range(&mut self, checkbox_range: Range<usize>) -> bool {
+        let Some(replacement) = find_task_checkbox_toggle(&self.document, &checkbox_range) else {
+            return false;
+        };
+        let BufferState::Editable(buf) = &mut self.buffer else {
+            return false;
+        };
+        let Ok(applied) = buf.replace_ranges(&[Edit::new(checkbox_range, replacement)]) else {
+            return false;
+        };
+        self.after_edit_preserving_selection(&applied);
+        true
+    }
+
+    pub fn toggle_tasks_in_selection(&mut self) -> bool {
+        let Some(content) = self.content() else {
+            return false;
+        };
+        let sel_range = self.selected_range();
+        let (first_line, last_line) = if sel_range.is_empty() {
+            let head = snap_grapheme_back(content, self.cursor.selection.head);
+            let line = content.line_column(head).ok().map_or(0, |(line, _)| line);
+            (line, line)
+        } else {
+            let start = snap_grapheme_back(content, sel_range.start);
+            let end_inclusive = content
+                .prev_grapheme_boundary(snap_grapheme_back(content, sel_range.end))
+                .ok()
+                .flatten()
+                .unwrap_or(start)
+                .max(start);
+            let first = content.line_column(start).ok().map_or(0, |(line, _)| line);
+            let last = content
+                .line_column(end_inclusive)
+                .ok()
+                .map_or(first, |(line, _)| line);
+            (first, last)
+        };
+
+        let mut edits: Vec<Edit> = Vec::new();
+        for block in self.document.blocks() {
+            for node in block.nodes() {
+                if let BlockKind::ListItem(item) = &node.kind
+                    && let Some(task) = item.task
+                    && let Ok((line, _)) = content.line_column(task.checkbox.start)
+                    && (first_line..=last_line).contains(&line)
+                {
+                    let replacement = toggled_checkbox_str(task.state);
+                    edits.push(Edit::new(
+                        task.checkbox.start..task.checkbox.end,
+                        replacement,
+                    ));
+                }
+            }
+        }
+        if edits.is_empty() {
+            return false;
+        }
+        edits.sort_by_key(|e| e.range.start);
+        edits.dedup_by_key(|e| e.range.start);
+
+        let BufferState::Editable(buf) = &mut self.buffer else {
+            return false;
+        };
+        let Ok(applied) = buf.replace_ranges(&edits) else {
+            return false;
+        };
+        self.after_edit_preserving_selection(&applied);
+        true
     }
 
     pub fn set_caret(&mut self, offset: usize) {
@@ -670,6 +792,37 @@ impl EditorState {
     }
 
     fn after_edit(&mut self, applied: &[AppliedEdit], caret: usize) {
+        self.reparse_after_edit(applied);
+        let BufferState::Editable(buf) = &self.buffer else {
+            return;
+        };
+        let snapped = snap_grapheme_back(buf, caret);
+        self.cursor.selection = Selection::caret(snapped);
+        self.goal_x = None;
+    }
+
+    fn after_edit_preserving_selection(&mut self, applied: &[AppliedEdit]) {
+        self.reparse_after_edit(applied);
+        let BufferState::Editable(buf) = &self.buffer else {
+            return;
+        };
+        let anchor = snap_grapheme_back(
+            buf,
+            map_offset(applied, self.cursor.selection.anchor, Bias::Before),
+        );
+        let head = snap_grapheme_back(
+            buf,
+            map_offset(applied, self.cursor.selection.head, Bias::Before),
+        );
+        self.cursor.selection = Selection {
+            anchor,
+            head,
+            kind: self.cursor.selection.kind,
+        };
+        self.goal_x = None;
+    }
+
+    fn reparse_after_edit(&mut self, applied: &[AppliedEdit]) {
         let BufferState::Editable(buf) = &self.buffer else {
             return;
         };
@@ -689,10 +842,41 @@ impl EditorState {
         } else {
             parse(&text)
         };
-        let snapped = snap_grapheme_back(buf, caret);
-        self.cursor.selection = Selection::caret(snapped);
-        self.goal_x = None;
     }
+}
+
+fn initial_caret_offset(content: &Content, document: &Document) -> usize {
+    if let Some(first) = document.blocks().first()
+        && matches!(first.kind(), BlockKind::Frontmatter(_))
+    {
+        return snap_grapheme_back(content, first.span().end);
+    }
+    0
+}
+
+fn toggled_checkbox_str(state: TaskState) -> &'static str {
+    match state {
+        TaskState::Open => "[x]",
+        TaskState::Done | TaskState::Cancelled => "[ ]",
+    }
+}
+
+fn find_task_checkbox_toggle(
+    document: &Document,
+    checkbox_range: &Range<usize>,
+) -> Option<&'static str> {
+    for block in document.blocks() {
+        for node in block.nodes() {
+            if let BlockKind::ListItem(item) = &node.kind
+                && let Some(task) = item.task
+                && task.checkbox.start == checkbox_range.start
+                && task.checkbox.end == checkbox_range.end
+            {
+                return Some(toggled_checkbox_str(task.state));
+            }
+        }
+    }
+    None
 }
 
 fn earliest_changed_start(applied: &[AppliedEdit], fallback: usize) -> usize {

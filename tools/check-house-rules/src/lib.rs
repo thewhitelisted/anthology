@@ -110,6 +110,11 @@ pub fn kind(path: &str) -> Kind {
     if is_test_data && !matches!(extension, Some("rs" | "lean" | "sh")) {
         return Kind::NoComments;
     }
+    if path.starts_with("crates/anthology-app/assets/")
+        && matches!(extension, Some("svg" | "png" | "icns" | "ico"))
+    {
+        return Kind::NoComments;
+    }
     match name {
         ".gitignore" => return Kind::IgnoreFile,
         "Cargo.lock" | "LICENSE-APACHE" | "LICENSE-MIT" | "lean-toolchain" | ".gitkeep" => {

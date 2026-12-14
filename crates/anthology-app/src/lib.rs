@@ -4,9 +4,12 @@ pub mod layout_adapter;
 pub mod shaper;
 pub mod theme;
 
-pub use editor_state::{BufferState, DocumentSource, EditorSaveError, EditorState};
+pub use editor_state::{
+    BufferState, DocumentSource, EditorSaveError, EditorState, MOUSE_DRAG_THRESHOLD_PX,
+    MouseDragTracker,
+};
 pub use editor_view::{
-    EditorView, Quit, bind_editor_keys, resolve_ime_selection, utf8_offset_to_utf16,
+    EditorView, Quit, ToggleTask, bind_editor_keys, resolve_ime_selection, utf8_offset_to_utf16,
     utf16_offset_to_utf8,
 };
 pub use layout_adapter::VimLayoutAdapter;

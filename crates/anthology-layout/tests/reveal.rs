@@ -552,3 +552,173 @@ fn visual_block_and_non_empty_exclusive_selections_reveal_overlapping_spans() {
     let reveal_excl = compute_reveal(&buf, &doc, CursorState::new(exclusive, CaretShape::Bar));
     assert_eq!(reveal_excl.ranges(), single(one_start, one_end));
 }
+
+#[test]
+fn click_inside_inline_and_display_math_maps_proportionally_into_tex() {
+    let text = "Start $alpha + beta$ end\n\n$$\nx^2 + y^2\na + b = c\n$$\n\nTail";
+    let buf = buffer(text);
+    let doc = parse(text);
+    let shaper = MonospaceShaper::new(10.0, 20.0);
+    let tail = text.find("Tail").expect("tail");
+    let layout = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(tail),
+        &shaper,
+        LayoutConfig::default(),
+    );
+
+    let inline_line = &layout.lines()[0];
+    let math_run = inline_line
+        .runs
+        .iter()
+        .find(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::InlineMath { .. })))
+        .expect("inline math box");
+    let inner_start = text.find("alpha").expect("alpha");
+    let inner_end = inner_start + "alpha + beta".len();
+
+    let left_off = layout.click_offset_at_point(&buf, &doc, math_run.x + 1.0, inline_line.y + 10.0);
+    let mid_off = layout.click_offset_at_point(
+        &buf,
+        &doc,
+        math_run.x + math_run.width * 0.5,
+        inline_line.y + 10.0,
+    );
+    let right_off = layout.click_offset_at_point(
+        &buf,
+        &doc,
+        math_run.x + math_run.width - 1.0,
+        inline_line.y + 10.0,
+    );
+
+    assert!(buf.is_grapheme_boundary(left_off));
+    assert!(buf.is_grapheme_boundary(mid_off));
+    assert!(buf.is_grapheme_boundary(right_off));
+    assert!(left_off >= inner_start && left_off < mid_off);
+    assert!(mid_off < right_off && right_off <= inner_end);
+
+    let revealed_inline = compute_reveal(&buf, &doc, CursorState::bar(mid_off));
+    assert_eq!(revealed_inline.ranges(), vec![math_run.range.clone()]);
+
+    let dm_start = text.find("$$").expect("display math");
+    let dm_line = layout.visual_line_layout_at(dm_start);
+    let dm_run = &dm_line.runs[0];
+    let top_row = text.find("x^2 + y^2").expect("top row");
+    let bot_row = text.find("a + b = c").expect("bottom row");
+
+    let top_mid = layout.click_offset_at_point(
+        &buf,
+        &doc,
+        dm_run.x + dm_run.width * 0.5,
+        dm_line.y + dm_line.height * 0.25,
+    );
+    let bot_mid = layout.click_offset_at_point(
+        &buf,
+        &doc,
+        dm_run.x + dm_run.width * 0.5,
+        dm_line.y + dm_line.height * 0.75,
+    );
+    assert!(buf.is_grapheme_boundary(top_mid));
+    assert!(buf.is_grapheme_boundary(bot_mid));
+    assert!(top_mid > top_row && top_mid < top_row + "x^2 + y^2".len());
+    assert!(bot_mid > bot_row && bot_mid < bot_row + "a + b = c".len());
+
+    let expanded = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(bot_mid),
+        &shaper,
+        LayoutConfig::default(),
+    );
+    assert!(!expanded.visual_line_layout_at(bot_mid).is_collapsed);
+}
+
+#[test]
+fn blockquote_checkbox_and_list_text_keep_stable_x_when_toggling_active() {
+    let text = "> Quoted text\n- [ ] Task text\n- Bullet text\nAfter";
+    let buf = buffer(text);
+    let doc = parse(text);
+    let shaper = MonospaceShaper::new(10.0, 20.0);
+    let after = text.find("After").expect("after");
+
+    let inactive = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(after),
+        &shaper,
+        LayoutConfig::default(),
+    );
+
+    let quote_text = text.find("Quoted").expect("quoted");
+    let quote_active = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(quote_text),
+        &shaper,
+        LayoutConfig::default(),
+    );
+    assert_eq!(inactive.x_of(quote_text), quote_active.x_of(quote_text));
+    assert_eq!(inactive.lines()[0].block_style.blockquote_depth, 1);
+    assert_eq!(quote_active.lines()[0].block_style.blockquote_depth, 1);
+
+    let task_text = text.find("Task").expect("task");
+    let task_active = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(task_text),
+        &shaper,
+        LayoutConfig::default(),
+    );
+    assert_eq!(inactive.x_of(task_text), task_active.x_of(task_text));
+
+    let bullet_text = text.find("Bullet").expect("bullet");
+    let bullet_active = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(bullet_text),
+        &shaper,
+        LayoutConfig::default(),
+    );
+    assert_eq!(inactive.x_of(bullet_text), bullet_active.x_of(bullet_text));
+}
+
+#[test]
+fn thematic_break_and_fenced_code_expose_block_style_metadata() {
+    let text = "Intro\n\n---\n\n```rust\nlet x = 1;\n```\nAfter";
+    let buf = buffer(text);
+    let doc = parse(text);
+    let shaper = MonospaceShaper::default();
+    let after = text.find("After").expect("after");
+
+    let inactive = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(after),
+        &shaper,
+        LayoutConfig::default(),
+    );
+    let hr_off = text.find("---").expect("hr");
+    let hr_line = inactive.visual_line_layout_at(hr_off);
+    assert!(hr_line.block_style.is_thematic_break);
+    assert!(hr_line.runs.iter().all(|r| r.kind == RunKind::Hidden));
+
+    let code_off = text.find("let x").expect("code");
+    let code_line = inactive.visual_line_layout_at(code_off);
+    assert!(code_line.block_style.in_fenced_code);
+
+    let active_hr = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(hr_off + 1),
+        &shaper,
+        LayoutConfig::default(),
+    );
+    let active_hr_line = active_hr.visual_line_layout_at(hr_off);
+    assert!(active_hr_line.block_style.is_thematic_break);
+    assert!(
+        active_hr_line
+            .runs
+            .iter()
+            .any(|r| r.kind == RunKind::Text(RunStyle::SyntaxRevealed))
+    );
+}
