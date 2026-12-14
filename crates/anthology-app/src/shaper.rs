@@ -3,14 +3,18 @@ use std::sync::Arc;
 use anthology_layout::{BoxKind, BoxSize, InlineBoxKind, LineMetrics, RunStyle, TextShaper};
 use anthology_parse::TaskState;
 use gpui::{
-    Pixels, ShapedLine, SharedString, StrikethroughStyle, TextRun, UnderlineStyle,
-    WindowTextSystem, px,
+    Font, FontWeight, Pixels, ShapedLine, SharedString, StrikethroughStyle, TextRun,
+    UnderlineStyle, WindowTextSystem, font, px,
 };
 
 use crate::theme::EditorTheme;
 
 const TAB_SPACES: &str = "    ";
 const BOX_PADDING_X: f32 = 12.0;
+const PILL_FONT_SIZE: f32 = 11.5;
+const PILL_PADDING_X: f32 = 12.0;
+const PILL_MARGIN_X: f32 = 4.0;
+const COMPACT_BOX_HEIGHT: f32 = 21.5;
 
 pub struct GpuiTextShaper {
     text_system: Arc<WindowTextSystem>,
@@ -71,9 +75,47 @@ impl GpuiTextShaper {
     }
 
     pub fn shape_box_label(&self, kind: &BoxKind) -> ShapedLine {
-        let label = box_label_text(kind.as_shaper_kind());
-        let style = box_label_style(kind.as_shaper_kind());
-        self.shape_styled_text(&label, style)
+        match kind {
+            BoxKind::TaskPill { text } => self.shape_pill_label(text),
+            _ => {
+                let label = box_label_text(kind.as_shaper_kind());
+                let style = box_label_style(kind.as_shaper_kind());
+                self.shape_styled_text(&label, style)
+            }
+        }
+    }
+
+    fn shape_pill_label(&self, text: &str) -> ShapedLine {
+        let safe_text = sanitize_single_line(text);
+        let color = if safe_text.starts_with("!high") {
+            self.theme.danger
+        } else if safe_text.starts_with('#') {
+            self.theme.text_secondary
+        } else {
+            self.theme.text_muted
+        };
+        let run = TextRun {
+            len: safe_text.len(),
+            font: Font {
+                weight: FontWeight::MEDIUM,
+                ..font(self.theme.ui_font_family)
+            },
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let runs = if safe_text.is_empty() {
+            Vec::new()
+        } else {
+            vec![run]
+        };
+        self.text_system.shape_line(
+            SharedString::from(safe_text),
+            px(PILL_FONT_SIZE),
+            &runs,
+            None,
+        )
     }
 
     fn measure_single_line(&self, text: &str, style: RunStyle) -> f32 {
@@ -116,12 +158,14 @@ impl TextShaper for GpuiTextShaper {
             }
             InlineBoxKind::Checkbox { .. } => {
                 let marker_w = self.measure_single_line("- [ ]", RunStyle::SyntaxRevealed);
-                BoxSize::new(marker_w.max(24.0), base_h)
+                BoxSize::new(marker_w.max(24.0), COMPACT_BOX_HEIGHT)
             }
             InlineBoxKind::TaskPill { text } => {
                 let raw_w = self.measure_single_line(text, RunStyle::SyntaxRevealed);
-                let pill_w = (text_w + 8.0).min(raw_w);
-                BoxSize::new(pill_w.max(1.0), base_h)
+                let pill_text_w =
+                    sanitize_non_negative(f32::from(self.shape_pill_label(text).width));
+                let pill_w = (pill_text_w + PILL_PADDING_X + PILL_MARGIN_X).min(raw_w);
+                BoxSize::new(pill_w.max(1.0), COMPACT_BOX_HEIGHT)
             }
         }
     }

@@ -110,10 +110,18 @@ pub fn compute_reveal(text: &Content, document: &Document, cursor: CursorState) 
                             raw_ranges.push(span.start..span.end);
                         }
                     }
-                    Inline::TaskToken { .. } | Inline::Priority { .. } | Inline::Tag { .. } => {
+                    Inline::TaskToken { .. } | Inline::Priority { .. } => {
                         if in_task_item
                             && inline_is_revealed(span, selection, cursor.shape, &active_ranges)
                         {
+                            if !revealed_inlines.contains(&span) {
+                                revealed_inlines.push(span);
+                            }
+                            raw_ranges.push(span.start..span.end);
+                        }
+                    }
+                    Inline::Tag { .. } => {
+                        if inline_is_revealed(span, selection, cursor.shape, &active_ranges) {
                             if !revealed_inlines.contains(&span) {
                                 revealed_inlines.push(span);
                             }

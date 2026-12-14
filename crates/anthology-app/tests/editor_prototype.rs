@@ -685,3 +685,44 @@ fn alt_clicking_checkbox_toggles_cancelled_state_and_marks_cancelled_line_style(
     assert!(editor.undo());
     assert!(editor.text().contains("- [x] Done item"));
 }
+
+#[test]
+fn cmd_alt_enter_cancel_toggle_handles_selection_and_ignores_code_and_frontmatter() {
+    let text = "\
+---
+note: - [ ] not a task
+---
+Plain paragraph
+- [ ] First task
+- [x] Second task
+- [-] Third task
+```markdown
+- [ ] Code fence fake task
+```
+";
+    let mut editor = EditorState::from_text(text);
+
+    let plain_off = text.find("Plain").expect("plain");
+    editor.set_caret(plain_off);
+    assert!(!editor.toggle_tasks_cancelled_in_selection());
+    assert!(!editor.can_undo());
+
+    let fence_off = text.find("Code fence").expect("fence");
+    editor.set_caret(fence_off);
+    assert!(!editor.toggle_tasks_cancelled_in_selection());
+    assert!(!editor.can_undo());
+
+    let first_off = text.find("First").expect("first");
+    let third_off = text.find("Third").expect("third");
+    editor.set_selection(first_off, third_off + 5);
+    assert!(editor.toggle_tasks_cancelled_in_selection());
+    assert!(editor.text().contains("- [-] First task"));
+    assert!(editor.text().contains("- [-] Second task"));
+    assert!(editor.text().contains("- [ ] Third task"));
+    assert!(editor.text().contains("- [ ] Code fence fake task"));
+    assert!(editor.text().contains("note: - [ ] not a task"));
+
+    assert!(editor.undo());
+    assert_eq!(editor.text(), text);
+    assert!(!editor.can_undo());
+}

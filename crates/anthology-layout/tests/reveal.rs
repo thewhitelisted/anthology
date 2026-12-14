@@ -559,12 +559,18 @@ fn nested_non_task_bullet_inside_task_item_is_not_treated_as_task() {
             .iter()
             .any(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::TaskPill { .. })))
     );
-    assert!(
-        !inactive.lines()[1]
-            .runs
-            .iter()
-            .any(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::TaskPill { .. })))
-    );
+    assert!(!inactive.lines()[1].runs.iter().any(|r| {
+        matches!(
+            &r.kind,
+            RunKind::InlineBox(BoxKind::TaskPill { text }) if text.starts_with("@due")
+        )
+    }));
+    assert!(inactive.lines()[1].runs.iter().any(|r| {
+        matches!(
+            &r.kind,
+            RunKind::InlineBox(BoxKind::TaskPill { text }) if text == "#tag"
+        )
+    }));
 
     let child_offset = text.find("child").expect("child");
     let child_active = Layout::build(
@@ -941,4 +947,121 @@ fn setext_underline_and_standalone_thematic_break_expose_distinct_styles() {
             .iter()
             .any(|r| r.kind == RunKind::Text(RunStyle::SyntaxRevealed))
     );
+}
+
+#[test]
+fn hashtag_renders_as_pill_in_paragraphs_bullets_and_headings_and_reveals_on_enter() {
+    let text = "Note with #rust and @due(2026-12-05)\n- Bullet #ml\n## Heading #arch\nAfter";
+    let buf = buffer(text);
+    let doc = parse(text);
+    let shaper = MonospaceShaper::default();
+    let after = text.find("After").expect("after");
+
+    let inactive = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(after),
+        &shaper,
+        LayoutConfig::default(),
+    );
+
+    assert!(inactive.lines()[0].runs.iter().any(|r| {
+        matches!(
+            &r.kind,
+            RunKind::InlineBox(BoxKind::TaskPill { text }) if text == "#rust"
+        )
+    }));
+    assert!(!inactive.lines()[0].runs.iter().any(|r| {
+        matches!(
+            &r.kind,
+            RunKind::InlineBox(BoxKind::TaskPill { text }) if text.starts_with("@due")
+        )
+    }));
+    assert!(inactive.lines()[1].runs.iter().any(|r| {
+        matches!(
+            &r.kind,
+            RunKind::InlineBox(BoxKind::TaskPill { text }) if text == "#ml"
+        )
+    }));
+    assert!(inactive.lines()[2].runs.iter().any(|r| {
+        matches!(
+            &r.kind,
+            RunKind::InlineBox(BoxKind::TaskPill { text }) if text == "#arch"
+        )
+    }));
+
+    let rust_start = text.find("#rust").expect("#rust");
+    let active = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(rust_start + 2),
+        &shaper,
+        LayoutConfig::default(),
+    );
+    assert_eq!(active.revealed(), single(rust_start, rust_start + 5));
+    assert!(!active.lines()[0].runs.iter().any(|r| {
+        matches!(
+            &r.kind,
+            RunKind::InlineBox(BoxKind::TaskPill { text }) if text == "#rust"
+        )
+    }));
+}
+
+#[test]
+fn non_math_block_types_keep_identical_line_height_active_vs_inactive() {
+    let text = "\
+# H1 #tag
+### H3 #tag
+> Quoted line
+- Bullet item
+- [ ] Task item @due(2026-12-05)
+---
+Setext Heading
+--------------
+Paragraph with `code` and [link](a.md) and #tag
+```rust
+let x = 1;
+```
+Tail
+";
+    let buf = buffer(text);
+    let doc = parse(text);
+    let shaper = MonospaceShaper::new(8.0, 20.0);
+    let tail = text.find("Tail").expect("tail");
+    let inactive = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(tail),
+        &shaper,
+        LayoutConfig::default(),
+    );
+
+    for probe in [
+        "H1",
+        "H3",
+        "Quoted",
+        "Bullet",
+        "Task",
+        "---",
+        "--------------",
+        "code",
+        "link",
+        "#tag",
+        "let x",
+    ] {
+        let off = text.find(probe).expect("probe");
+        let inactive_h = inactive.visual_line_layout_at(off).height;
+        let active = Layout::build(
+            &buf,
+            &doc,
+            CursorState::bar(off + 1),
+            &shaper,
+            LayoutConfig::default(),
+        );
+        let active_h = active.visual_line_layout_at(off).height;
+        assert!(
+            (active_h - inactive_h).abs() < 1e-3,
+            "line height changed for {probe}: inactive={inactive_h}, active={active_h}"
+        );
+    }
 }

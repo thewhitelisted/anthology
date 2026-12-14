@@ -690,10 +690,26 @@ fn collect_inline_decorations(
                 );
             }
         }
-        Inline::TaskToken { .. } | Inline::Priority { .. } | Inline::Tag { .. } => {
+        Inline::TaskToken { .. } | Inline::Priority { .. } => {
             if !in_task_item {
                 return;
             }
+            let raw = text.slice(span.start..span.end).unwrap_or_default();
+            let kind = if revealed {
+                RunKind::Text(RunStyle::SyntaxRevealed)
+            } else {
+                RunKind::InlineBox(BoxKind::TaskPill { text: raw })
+            };
+            push_span_across_lines(
+                text,
+                first_line,
+                last_line,
+                span.start..span.end,
+                &kind,
+                out,
+            );
+        }
+        Inline::Tag { .. } => {
             let raw = text.slice(span.start..span.end).unwrap_or_default();
             let kind = if revealed {
                 RunKind::Text(RunStyle::SyntaxRevealed)

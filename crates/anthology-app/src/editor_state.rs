@@ -357,6 +357,14 @@ impl EditorState {
     }
 
     pub fn toggle_tasks_in_selection(&mut self) -> bool {
+        self.toggle_tasks_in_selection_with(toggled_checkbox_str)
+    }
+
+    pub fn toggle_tasks_cancelled_in_selection(&mut self) -> bool {
+        self.toggle_tasks_in_selection_with(toggled_cancelled_checkbox_str)
+    }
+
+    fn toggle_tasks_in_selection_with(&mut self, toggle: fn(TaskState) -> &'static str) -> bool {
         let Some(content) = self.content() else {
             return false;
         };
@@ -389,7 +397,7 @@ impl EditorState {
                     && let Ok((line, _)) = content.line_column(task.checkbox.start)
                     && (first_line..=last_line).contains(&line)
                 {
-                    let replacement = toggled_checkbox_str(task.state);
+                    let replacement = toggle(task.state);
                     edits.push(Edit::new(
                         task.checkbox.start..task.checkbox.end,
                         replacement,
