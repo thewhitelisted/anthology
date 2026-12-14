@@ -31,6 +31,19 @@ struct DelimNode {
     prev: Option<usize>,
     next: Option<usize>,
     active: bool,
+    tail: Option<Tail>,
+}
+
+#[derive(Clone, Copy)]
+enum Tail {
+    Tag {
+        item: usize,
+        start: usize,
+        end: usize,
+    },
+    Priority {
+        item: usize,
+    },
 }
 
 struct Parens {
@@ -47,7 +60,7 @@ struct Scanner {
     delims: Vec<DelimNode>,
     delim_head: Option<usize>,
     delim_tail: Option<usize>,
-    open_underscores: usize,
+    dropped: Vec<usize>,
     inactive_below: usize,
     parens: Option<Parens>,
     display_fails_from: Option<usize>,
@@ -84,7 +97,7 @@ pub(crate) fn scan(text: &str, segments: &[Span], tokens: bool) -> Vec<Inline> {
         delims: Vec::new(),
         delim_head: None,
         delim_tail: None,
-        open_underscores: 0,
+        dropped: Vec::new(),
         inactive_below: 0,
         parens: None,
         display_fails_from: None,
@@ -94,35 +107,47 @@ pub(crate) fn scan(text: &str, segments: &[Span], tokens: bool) -> Vec<Inline> {
         token_fails_before: 0,
     };
     scanner.run();
-    scanner
+    let mut dropped = std::mem::take(&mut scanner.dropped);
+    dropped.sort_unstable();
+    let mut out: Vec<Inline> = scanner
         .out
-        .sort_by_key(|inline| (inline.span().start, Reverse(inline.span().end)));
-    scanner.out.into_vec()
+        .into_vec()
+        .into_iter()
+        .enumerate()
+        .filter(|(k, _)| dropped.binary_search(k).is_err())
+        .map(|(_, inline)| inline)
+        .collect();
+    out.sort_by_key(|inline| (inline.span().start, Reverse(inline.span().end)));
+    out
 }
 
 pub(crate) fn is_tag_char(ch: char) -> bool {
-    matches!(ch, '_' | '-' | '/')
-        || matches!(
-            ch.general_category_group(),
-            GeneralCategoryGroup::Letter | GeneralCategoryGroup::Mark
-        )
-        || ch.general_category() == GeneralCategory::DecimalNumber
+    matches!(ch, '_' | '-' | '/') || is_letter(ch) || is_mark_or_digit(ch)
 }
 
-fn is_letter(ch: char) -> bool {
+pub(crate) fn is_letter(ch: char) -> bool {
     ch.general_category_group() == GeneralCategoryGroup::Letter
 }
 
-fn is_cm_punct(ch: char) -> bool {
-    ch.is_ascii_punctuation()
-        || matches!(
-            ch.general_category_group(),
-            GeneralCategoryGroup::Punctuation | GeneralCategoryGroup::Symbol
-        )
+pub(crate) fn is_mark_or_digit(ch: char) -> bool {
+    ch.general_category_group() == GeneralCategoryGroup::Mark
+        || ch.general_category() == GeneralCategory::DecimalNumber
+}
+
+pub(crate) fn is_cm_punct(ch: char) -> bool {
+    matches!(
+        ch.general_category_group(),
+        GeneralCategoryGroup::Punctuation | GeneralCategoryGroup::Symbol
+    )
+}
+
+pub(crate) fn is_cm_whitespace(ch: char) -> bool {
+    matches!(ch, '\t' | '\n' | '\x0C' | '\r')
+        || ch.general_category() == GeneralCategory::SpaceSeparator
 }
 
 fn opt_ws(ch: Option<char>) -> bool {
-    ch.is_none_or(char::is_whitespace)
+    ch.is_none_or(is_cm_whitespace)
 }
 
 fn opt_punct(ch: Option<char>) -> bool {
@@ -193,7 +218,7 @@ impl Scanner {
         let mut k = i;
         while k > 0 {
             let ch = self.chars[k - 1].ch;
-            if ch.is_whitespace() {
+            if is_cm_whitespace(ch) {
                 return true;
             }
             if ch == '*' || ch == '_' {
@@ -242,6 +267,14 @@ impl Scanner {
 
     fn push_delim(&mut self, i: usize, marker: EmphasisMarker, ch: char) -> usize {
         let len = self.run_len(i, ch);
+        let (can_open, can_close) = self.flanking(i, len, marker);
+        if can_open || can_close {
+            self.push_node(marker, i, len, can_open, can_close, None);
+        }
+        i + len
+    }
+
+    fn flanking(&self, i: usize, len: usize, marker: EmphasisMarker) -> (bool, bool) {
         let before = i
             .checked_sub(1)
             .and_then(|k| self.chars.get(k))
@@ -249,38 +282,80 @@ impl Scanner {
         let after = self.chars.get(i + len).map(|c| c.ch);
         let lf = !opt_ws(after) && (!opt_punct(after) || opt_ws(before) || opt_punct(before));
         let rf = !opt_ws(before) && (!opt_punct(before) || opt_ws(after) || opt_punct(after));
-        let (can_open, can_close) = match marker {
+        match marker {
             EmphasisMarker::Star => (lf, rf),
             EmphasisMarker::Underscore => (
                 lf && (!rf || opt_punct(before)),
                 rf && (!lf || opt_punct(after)),
             ),
-        };
-        if can_open || can_close {
-            let idx = self.delims.len();
-            let prev = self.delim_tail;
-            self.delims.push(DelimNode {
-                marker,
-                start: i,
-                len,
-                orig_len: len,
-                can_open,
-                can_close,
-                prev,
-                next: None,
-                active: true,
-            });
-            if let Some(p) = prev {
-                self.delims[p].next = Some(idx);
-            } else {
-                self.delim_head = Some(idx);
-            }
-            self.delim_tail = Some(idx);
-            if marker == EmphasisMarker::Underscore && can_open {
-                self.open_underscores += 1;
-            }
         }
-        i + len
+    }
+
+    fn push_node(
+        &mut self,
+        marker: EmphasisMarker,
+        start: usize,
+        len: usize,
+        can_open: bool,
+        can_close: bool,
+        tail: Option<Tail>,
+    ) {
+        let idx = self.delims.len();
+        let prev = self.delim_tail;
+        self.delims.push(DelimNode {
+            marker,
+            start,
+            len,
+            orig_len: len,
+            can_open,
+            can_close,
+            prev,
+            next: None,
+            active: true,
+            tail,
+        });
+        if let Some(p) = prev {
+            self.delims[p].next = Some(idx);
+        } else {
+            self.delim_head = Some(idx);
+        }
+        self.delim_tail = Some(idx);
+    }
+
+    fn tail_start(&self, from: usize, end: usize) -> usize {
+        let mut j = end;
+        while j > from && self.chars[j - 1].ch == '_' {
+            j -= 1;
+        }
+        j
+    }
+
+    fn tail_closer(&self, tail: usize, end: usize) -> Option<bool> {
+        if tail == end {
+            return None;
+        }
+        let (can_open, can_close) = self.flanking(tail, end - tail, EmphasisMarker::Underscore);
+        can_close.then_some(can_open)
+    }
+
+    fn push_tail(&mut self, tail: usize, end: usize, can_open: bool, kind: Tail) {
+        self.push_node(
+            EmphasisMarker::Underscore,
+            tail,
+            end - tail,
+            can_open,
+            true,
+            Some(kind),
+        );
+    }
+
+    fn push_tag(&mut self, i: usize, end: usize) {
+        let name: String = self.chars[i + 1..end].iter().map(|c| c.ch).collect();
+        self.out.push(Inline::Tag {
+            span: self.span(i, end),
+            name: self.span(i + 1, end),
+            normalized: normalize_tag(&name),
+        });
     }
 
     fn unlink_delim(&mut self, idx: usize) {
@@ -288,9 +363,6 @@ impl Scanner {
             return;
         }
         self.delims[idx].active = false;
-        if self.delims[idx].marker == EmphasisMarker::Underscore && self.delims[idx].can_open {
-            self.open_underscores = self.open_underscores.saturating_sub(1);
-        }
         let prev = self.delims[idx].prev;
         let next = self.delims[idx].next;
         if let Some(p) = prev {
@@ -344,6 +416,7 @@ impl Scanner {
                 opener = self.delims[o].prev;
             }
             if let Some(o) = found {
+                self.delims[c].tail = None;
                 let use_len = if self.delims[o].len >= 2 && self.delims[c].len >= 2 {
                     2
                 } else {
@@ -391,8 +464,28 @@ impl Scanner {
             } else {
                 openers_bottom[key] = self.delims[c].prev;
                 let next_c = self.delims[c].next;
-                if !self.delims[c].can_open {
-                    self.unlink_delim(c);
+                match self.delims[c].tail.take() {
+                    Some(Tail::Tag { item, start, end }) => {
+                        let name: String =
+                            self.chars[start + 1..end].iter().map(|c| c.ch).collect();
+                        self.out[item] = Inline::Tag {
+                            span: self.span(start, end),
+                            name: self.span(start + 1, end),
+                            normalized: normalize_tag(&name),
+                        };
+                        self.unlink_delim(c);
+                    }
+                    Some(Tail::Priority { item }) => {
+                        self.dropped.push(item);
+                        if !self.delims[c].can_open {
+                            self.unlink_delim(c);
+                        }
+                    }
+                    None => {
+                        if !self.delims[c].can_open {
+                            self.unlink_delim(c);
+                        }
+                    }
                 }
                 cur = next_c;
             }
@@ -474,7 +567,7 @@ impl Scanner {
             self.display_fails_from = Some(i);
             return i + 2;
         }
-        if self.ch(i + 1).is_none_or(char::is_whitespace)
+        if self.ch(i + 1).is_none_or(is_cm_whitespace)
             || self.math_fails_from.is_some_and(|f| i >= f)
         {
             return i + 1;
@@ -483,7 +576,7 @@ impl Scanner {
         while let Some(ch) = self.ch(j) {
             match ch {
                 '\\' => j += 2,
-                '$' if !self.chars[j - 1].ch.is_whitespace()
+                '$' if !is_cm_whitespace(self.chars[j - 1].ch)
                     && !self.ch(j + 1).is_some_and(|c| c.is_ascii_digit()) =>
                 {
                     self.out.push(Inline::Math {
@@ -534,14 +627,14 @@ impl Scanner {
         loop {
             match self.ch(j)? {
                 '>' => return Some(j + 1),
-                c if c == '<' || c.is_ascii_control() || c.is_whitespace() => return None,
+                c if c == '<' || c.is_ascii_control() || is_cm_whitespace(c) => return None,
                 _ => j += 1,
             }
         }
     }
 
     fn skip_ws(&self, mut j: usize) -> usize {
-        while self.ch(j).is_some_and(char::is_whitespace) {
+        while self.ch(j).is_some_and(is_cm_whitespace) {
             j += 1;
         }
         j
@@ -627,7 +720,7 @@ impl Scanner {
             _ => {
                 let mut e = v;
                 while self.ch(e).is_some_and(|c| {
-                    !c.is_whitespace() && !matches!(c, '"' | '\'' | '=' | '<' | '>' | '`')
+                    !is_cm_whitespace(c) && !matches!(c, '"' | '\'' | '=' | '<' | '>' | '`')
                 }) {
                     e += 1;
                 }
@@ -749,11 +842,6 @@ impl Scanner {
         while self.ch(j).is_some_and(is_tag_char) {
             j += 1;
         }
-        if self.open_underscores > 0 {
-            while j > from && self.chars[j - 1].ch == '_' {
-                j -= 1;
-            }
-        }
         j
     }
 
@@ -762,28 +850,55 @@ impl Scanner {
         if !self.chars[i + 1..end].iter().any(|c| is_letter(c.ch)) {
             return None;
         }
-        let name: String = self.chars[i + 1..end].iter().map(|c| c.ch).collect();
-        self.out.push(Inline::Tag {
-            span: self.span(i, end),
-            name: self.span(i + 1, end),
-            normalized: normalize_tag(&name),
-        });
+        let tail = self.tail_start(i + 1, end);
+        let item = self.out.len();
+        match self.tail_closer(tail, end) {
+            Some(can_open) => {
+                self.push_tag(i, tail);
+                self.push_tail(
+                    tail,
+                    end,
+                    can_open,
+                    Tail::Tag {
+                        item,
+                        start: i,
+                        end,
+                    },
+                );
+            }
+            None => self.push_tag(i, end),
+        }
         Some(end)
+    }
+
+    fn level(&self, from: usize, end: usize) -> Option<Priority> {
+        let word: String = self.chars[from..end].iter().map(|c| c.ch).collect();
+        match word.as_str() {
+            "high" => Some(Priority::High),
+            "med" => Some(Priority::Med),
+            "low" => Some(Priority::Low),
+            _ => None,
+        }
     }
 
     fn priority(&mut self, i: usize) -> Option<usize> {
         let end = self.word_end(i + 1);
-        let word: String = self.chars[i + 1..end].iter().map(|c| c.ch).collect();
-        let level = match word.as_str() {
-            "high" => Priority::High,
-            "med" => Priority::Med,
-            "low" => Priority::Low,
-            _ => return None,
-        };
+        if let Some(level) = self.level(i + 1, end) {
+            self.out.push(Inline::Priority {
+                span: self.span(i, end),
+                level,
+            });
+            return Some(end);
+        }
+        let tail = self.tail_start(i + 1, end);
+        let level = self.level(i + 1, tail)?;
+        let can_open = self.tail_closer(tail, end)?;
+        let item = self.out.len();
         self.out.push(Inline::Priority {
-            span: self.span(i, end),
+            span: self.span(i, tail),
             level,
         });
+        self.push_tail(tail, end, can_open, Tail::Priority { item });
         Some(end)
     }
 
@@ -834,7 +949,7 @@ impl Parens {
                 i += 1;
             }
         }
-        let breaks = |c: char| c.is_whitespace() || c.is_ascii_control();
+        let breaks = |c: char| is_cm_whitespace(c) || c.is_ascii_control();
         let mut closing = vec![None; n];
         let mut open: Vec<(usize, usize)> = Vec::new();
         for (k, c) in chars.iter().enumerate() {

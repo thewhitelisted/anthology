@@ -188,6 +188,44 @@ fn midword_hashes_and_standalone_trailing_underscore_tags_do_not_false_positive(
     );
 }
 
+type Found = (&'static str, usize, usize);
+
+fn tags_and_emphasis(text: &str) -> Vec<Found> {
+    let doc = parse(text);
+    let mut out: Vec<Found> = doc.blocks()[0]
+        .inlines()
+        .iter()
+        .filter_map(|inline| match inline {
+            Inline::Tag { name, .. } => Some(("tag", name.start, name.end)),
+            Inline::Emphasis { span, .. } => Some(("em", span.start, span.end)),
+            Inline::Strong { span, .. } => Some(("strong", span.start, span.end)),
+            _ => None,
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+#[test]
+fn a_tags_trailing_underscore_closes_only_an_open_underscore_emphasis() {
+    let cases: &[(&str, &[Found])] = &[
+        ("_see #foo_", &[("em", 0, 10), ("tag", 6, 9)]),
+        ("#__init__", &[("tag", 1, 9)]),
+        ("_a_ #__init__", &[("em", 0, 3), ("tag", 5, 13)]),
+        ("_a_ #foo_", &[("em", 0, 3), ("tag", 5, 9)]),
+        ("__see #foo__", &[("strong", 0, 12), ("tag", 7, 10)]),
+        ("*see #foo_*", &[("em", 0, 11), ("tag", 6, 10)]),
+        ("_a #b_ #c_", &[("em", 0, 6), ("tag", 4, 5), ("tag", 8, 10)]),
+        ("_x [ #foo_](u)", &[("tag", 6, 10)]),
+        ("_x [ #foo_ y", &[("em", 0, 10), ("tag", 6, 9)]),
+    ];
+    for (text, want) in cases {
+        let mut want = want.to_vec();
+        want.sort_unstable();
+        assert_eq!(tags_and_emphasis(text), want, "{text:?}");
+    }
+}
+
 #[test]
 fn math_precedence_and_no_strikethrough() {
     let math_doc = parse("$a*b*c$ $$d_e_f$$ *$x$* **$$y$$**");
