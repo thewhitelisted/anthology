@@ -2,11 +2,6 @@ import AnthologyParse.Inline
 
 namespace AnthologyParse.Inline
 
-def isEmphasisKind : InlineKind → Bool
-  | .emphasis => true
-  | .strong => true
-  | _ => false
-
 def isAtomicKind : InlineKind → Bool
   | .code => true
   | .math => true
@@ -83,10 +78,10 @@ def UnderscoreIntrawordRule (p : EmphasisPolicy) : Prop :=
 
 def RuleOfThree (p : EmphasisPolicy) : Prop :=
   ∀ (opener closer : DelimRun),
-    (opener.canClose = true ∨ closer.canOpen = true) →
-    (opener.origLen + closer.origLen) % 3 = 0 →
-    (opener.origLen % 3 ≠ 0 ∨ closer.origLen % 3 ≠ 0) →
-    ruleOfThreeAllowsWith p opener closer = false
+    ruleOfThreeAllowsWith p opener closer = true ↔
+      ¬ ((opener.canClose = true ∨ closer.canOpen = true) ∧
+        (opener.origLen + closer.origLen) % 3 = 0 ∧
+        (opener.origLen % 3 ≠ 0 ∨ closer.origLen % 3 ≠ 0))
 
 def StrongBeforeEmphasis (p : EmphasisPolicy) : Prop :=
   ∀ (dch : DelimChar) (opener closer : DelimRun),
@@ -94,6 +89,7 @@ def StrongBeforeEmphasis (p : EmphasisPolicy) : Prop :=
     opener.ch = dch →
     closer.ch = dch →
     opener.canOpen = true →
+    opener.tail = false →
     closer.canClose = true →
     opener.len ≥ 2 →
     closer.len ≥ 2 →
@@ -140,9 +136,143 @@ def NoStrikethrough (p : EmphasisPolicy) : Prop :=
     x ∈ scanInlinesWith p tokens chars →
     x.marker ≠ some .tilde
 
-def IncrementalShiftAgreement (p : EmphasisPolicy) : Prop :=
-  ∀ (tokens : Bool) (base : Nat) (chars : List Char),
-    scanInlinesAtWith p tokens base chars =
-      (scanInlinesWith p tokens chars).map (shiftInline base)
+def delimByte (x : InlineSpan) (k : Nat) : Prop :=
+  (x.span.start ≤ k ∧ k < x.content.start) ∨ (x.content.stop ≤ k ∧ k < x.span.stop)
+
+def DelimiterFidelity (p : EmphasisPolicy) : Prop :=
+  ∀ (tokens : Bool) (chars : List Char) (x : InlineSpan),
+    x ∈ scanInlinesWith p tokens chars →
+    isEmphasisKind x.kind = true →
+    ∃ m, x.marker = some m ∧ ∀ k, delimByte x k → chars[k]? = some m.toChar
+
+def backslashesBeforeFuel (chars : List Char) : Nat → Nat → Nat
+  | 0, _ => 0
+  | _, 0 => 0
+  | fuel + 1, j + 1 =>
+    if chars[j]? == some '\\' then backslashesBeforeFuel chars fuel j + 1 else 0
+
+def escapedAt (chars : List Char) (j : Nat) : Bool :=
+  backslashesBeforeFuel chars j j % 2 == 1
+
+def runStartFuel (chars : List Char) (c : Char) : Nat → Nat → Nat
+  | 0, k => k
+  | _, 0 => 0
+  | fuel + 1, k + 1 =>
+    if chars[k]? == some c && !escapedAt chars k then runStartFuel chars c fuel k else k + 1
+
+def runStart (chars : List Char) (c : Char) (k : Nat) : Nat :=
+  runStartFuel chars c k k
+
+def runEnd (chars : List Char) (c : Char) (k : Nat) : Nat :=
+  k + runLen chars k c
+
+def charBefore (chars : List Char) (k : Nat) : Option Char :=
+  if k == 0 then none else chars[k - 1]?
+
+def openerRunFlanks (chars : List Char) (m : DelimChar) (k : Nat) : Bool :=
+  let s := runStart chars m.toChar k
+  let e := runEnd chars m.toChar k
+  canOpenWith .correct m (charBefore chars s) chars[e]?
+
+def closerRunFlanks (chars : List Char) (m : DelimChar) (k : Nat) : Bool :=
+  let s := runStart chars m.toChar k
+  let e := runEnd chars m.toChar k
+  canCloseWith .correct m (charBefore chars s) chars[e]?
+
+def FlankingSoundness (p : EmphasisPolicy) : Prop :=
+  ∀ (tokens : Bool) (chars : List Char) (x : InlineSpan) (m : DelimChar),
+    x ∈ scanInlinesWith p tokens chars →
+    isEmphasisKind x.kind = true →
+    x.marker = some m →
+    openerRunFlanks chars m x.span.start = true ∧
+    closerRunFlanks chars m x.content.stop = true
+
+def ruleOfThreeHolds (chars : List Char) (m : DelimChar) (o c : Nat) : Bool :=
+  let os := runStart chars m.toChar o
+  let oe := runEnd chars m.toChar o
+  let cs := runStart chars m.toChar c
+  let ce := runEnd chars m.toChar c
+  let openerCloses := canCloseWith .correct m (charBefore chars os) chars[oe]?
+  let closerOpens := canOpenWith .correct m (charBefore chars cs) chars[ce]?
+  !(openerCloses || closerOpens) ||
+    ((oe - os) + (ce - cs)) % 3 != 0 ||
+    ((oe - os) % 3 == 0 && (ce - cs) % 3 == 0)
+
+def RuleOfThreeOnOutput (p : EmphasisPolicy) : Prop :=
+  ∀ (tokens : Bool) (chars : List Char) (x : InlineSpan) (m : DelimChar),
+    x ∈ scanInlinesWith p tokens chars →
+    isEmphasisKind x.kind = true →
+    x.marker = some m →
+    ruleOfThreeHolds chars m x.span.start x.content.stop = true
+
+def PlainWord (w : List Char) : Prop :=
+  w ≠ [] ∧ ∀ c ∈ w, isAsciiAlnum c = true
+
+def PlainText (t : List Char) : Prop :=
+  ∀ c ∈ t, isAsciiAlnum c = true ∨ c = ' '
+
+def emSpan (k : InlineKind) (m : DelimChar) (a b w : Nat) : InlineSpan :=
+  { kind := k, span := ⟨a, b⟩, content := ⟨a + w, b - w⟩, marker := some m }
+
+def ParametricCompleteness (p : EmphasisPolicy) : Prop :=
+  ∀ (tokens : Bool) (d : DelimChar) (u v w : List Char),
+    (d = .star ∨ d = .underscore) →
+    PlainWord u → PlainWord v → PlainWord w →
+    scanInlinesWith p tokens ([d.toChar] ++ w ++ [d.toChar]) =
+      [emSpan .emphasis d 0 (w.length + 2) 1] ∧
+    scanInlinesWith p tokens ([d.toChar, d.toChar] ++ w ++ [d.toChar, d.toChar]) =
+      [emSpan .strong d 0 (w.length + 4) 2] ∧
+    scanInlinesWith p tokens ([d.toChar, d.toChar, d.toChar] ++ w ++ [d.toChar, d.toChar, d.toChar]) =
+      [emSpan .emphasis d 0 (w.length + 6) 1, emSpan .strong d 1 (w.length + 5) 2] ∧
+    scanInlinesWith p tokens (['*'] ++ u ++ [' ', '*'] ++ v ++ ['*']) =
+      [emSpan .emphasis .star (u.length + 2) (u.length + v.length + 4) 1] ∧
+    scanInlinesWith p tokens (u ++ ['_'] ++ v ++ ['_'] ++ w) = [] ∧
+    scanInlinesWith p tokens (u ++ ['*'] ++ v ++ ['*'] ++ w) =
+      [emSpan .emphasis .star u.length (u.length + v.length + 2) 1]
+
+def EscapesBothWays (p : EmphasisPolicy) : Prop :=
+  ∀ (tokens : Bool) (d : DelimChar) (pre w : List Char),
+    (d = .star ∨ d = .underscore) →
+    PlainText pre → PlainWord w →
+    (∀ x ∈ scanInlinesWith p tokens (pre ++ [d.toChar] ++ w ++ ['\\', d.toChar]),
+      isEmphasisKind x.kind = false) ∧
+    scanInlinesWith p tokens (pre ++ ['\\', '\\', d.toChar] ++ w ++ [d.toChar]) =
+      [emSpan .emphasis d (pre.length + 2) (pre.length + w.length + 4) 1]
+
+def LinkDestinationOpaque (p : EmphasisPolicy) : Prop :=
+  ∀ (tokens : Bool) (chars : List Char) (l e : InlineSpan),
+    l ∈ scanInlinesWith p tokens chars →
+    e ∈ scanInlinesWith p tokens chars →
+    l.kind = .link →
+    isEmphasisKind e.kind = true →
+    ∀ k, delimByte e k → ¬ (l.content.stop ≤ k ∧ k < l.span.stop)
+
+def tagSpan (a b : Nat) : InlineSpan :=
+  { kind := .tag, span := ⟨a, b⟩, content := ⟨a + 1, b⟩, marker := none }
+
+def TagTrailingUnderscore (p : EmphasisPolicy) : Prop :=
+  scanInlinesWith p true ['_', 's', 'e', 'e', ' ', '#', 'f', 'o', 'o', '_'] =
+    [emSpan .emphasis .underscore 0 10 1, tagSpan 5 9] ∧
+  scanInlinesWith p true ['#', '_', '_', 'i', 'n', 'i', 't', '_', '_'] =
+    [tagSpan 0 9] ∧
+  scanInlinesWith p true ['_', 'a', '_', ' ', '#', '_', '_', 'i', 'n', 'i', 't', '_', '_'] =
+    [emSpan .emphasis .underscore 0 3 1, tagSpan 4 13] ∧
+  scanInlinesWith p true ['_', 'a', '_', ' ', '#', 'f', 'o', 'o', '_'] =
+    [emSpan .emphasis .underscore 0 3 1, tagSpan 4 9] ∧
+  scanInlinesWith p true ['_', '_', 's', 'e', 'e', ' ', '#', 'f', 'o', 'o', '_', '_'] =
+    [emSpan .strong .underscore 0 12 2, tagSpan 6 10] ∧
+  scanInlinesWith p true ['*', 's', 'e', 'e', ' ', '#', 'f', 'o', 'o', '_', '*'] =
+    [emSpan .emphasis .star 0 11 1, tagSpan 5 10]
+
+def TokensInsideEmphasis (p : EmphasisPolicy) : Prop :=
+  scanInlinesWith p true ['*', '#', 't', 'a', 'g', '*'] =
+    [emSpan .emphasis .star 0 6 1, tagSpan 1 5] ∧
+  scanInlinesWith p true ['*', '*', '!', 'h', 'i', 'g', 'h', '*', '*'] =
+    [emSpan .strong .star 0 9 2,
+     { kind := .priority, span := ⟨2, 7⟩, content := ⟨2, 7⟩, marker := none }] ∧
+  scanInlinesWith p true ['_', '@', 'd', 'u', 'e', '(', 'x', ')', '_'] =
+    [emSpan .emphasis .underscore 0 9 1,
+     { kind := .taskToken, span := ⟨1, 8⟩, content := ⟨6, 7⟩, marker := none }] ∧
+  scanInlinesWith p true ['a', '*', '#', 'b', '*'] = []
 
 end AnthologyParse.Inline

@@ -597,10 +597,10 @@ private theorem trimTrailingUnderscoresFuel_bounds (chars : List Char) (start fu
     · exact ih (stop - 1) (by omega)
     · exact hle
 
-private theorem tagOrPrioEnd_le (chars : List Char) (delims : List DelimRun) (start : Nat)
+private theorem tagStop_le (chars : List Char) (start : Nat) (closes : Bool)
     (hle : start ≤ chars.length) :
-    tagOrPrioEnd chars delims start ≤ chars.length := by
-  unfold tagOrPrioEnd
+    (if closes = true then trailingUnderscoreStart chars start (wordEnd chars start)
+      else wordEnd chars start) ≤ chars.length := by
   have ⟨_, hw2⟩ := wordEndFuel_bounds chars (chars.length - start) start hle
   split
   · exact trimTrailingUnderscoresFuel_bounds chars start _ _ hw2
@@ -726,16 +726,16 @@ private def DelimStackValid (n : Nat) (stack : List DelimRun) : Prop :=
 private def DisjointFromStack (xs : List InlineSpan) (stack : List DelimRun) : Prop :=
   ∀ y ∈ xs, ∀ d ∈ stack, y.span.stop ≤ d.start ∨ d.start + d.len ≤ y.span.start
 
-private theorem findOpenerIdx_spec (p : EmphasisPolicy) (stack : List DelimRun) (closer : DelimRun) :
-    ∀ k idx, findOpenerIdx p stack closer k = some idx →
+private theorem findNearestOpenerIdx_spec (p : EmphasisPolicy) (stack : List DelimRun) (closer : DelimRun) :
+    ∀ k idx, findNearestOpenerIdx p stack closer k = some idx →
       idx < k ∧
       ∃ op, stack[idx]? = some op ∧ op.ch = closer.ch ∧ op.len > 0 := by
   intro k
   induction k with
-  | zero => intro idx h; simp [findOpenerIdx] at h
+  | zero => intro idx h; simp [findNearestOpenerIdx] at h
   | succ k ih =>
     intro idx h
-    unfold findOpenerIdx at h
+    unfold findNearestOpenerIdx at h
     cases hd : stack[k]? with
     | none =>
       simp only [hd] at h
@@ -746,10 +746,21 @@ private theorem findOpenerIdx_spec (p : EmphasisPolicy) (stack : List DelimRun) 
       split at h
       · next hcond =>
         injection h with h; subst h
+        unfold openerMatches at hcond
         simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcond
         exact ⟨by omega, d, hd, hcond.1.1.2, hcond.1.2⟩
       · have ⟨h1, h2⟩ := ih idx h
         exact ⟨by omega, h2⟩
+
+private theorem findOpenerIdx_spec (p : EmphasisPolicy) (hp : p.nearestOpener = true)
+    (stack : List DelimRun) (closer : DelimRun) :
+    ∀ k idx, findOpenerIdx p stack closer k = some idx →
+      idx < k ∧
+      ∃ op, stack[idx]? = some op ∧ op.ch = closer.ch ∧ op.len > 0 := by
+  intro k idx h
+  unfold findOpenerIdx at h
+  rw [ite_eq_left_iff.mpr (fun h' => absurd hp h')] at h
+  exact findNearestOpenerIdx_spec p stack closer k idx h
 
 private theorem processEmphasisFuel_acc_eq :
     ∀ fuel stack idx acc,
@@ -813,7 +824,7 @@ private theorem processEmphasisFuel_inv (n lo hi : Nat) :
           | none => exact ih stack (idx + 1) acc hst hrange hacc hpair hdisj
           | some opener =>
             dsimp only
-            have ⟨hltIdx, op', hop', hchEq, _⟩ := findOpenerIdx_spec .correct stack closer idx openIdx hf
+            have ⟨hltIdx, op', hop', hchEq, _⟩ := findOpenerIdx_spec .correct rfl stack closer idx openIdx hf
             rw [ho] at hop'
             injection hop' with hop'
             subst hop'
@@ -871,7 +882,7 @@ private theorem processEmphasisFuel_inv (n lo hi : Nat) :
               · simp [newSpan]; omega
               · rw [hnewStop]; omega
             let openerRest := if opener.len > use then [{ opener with len := opener.len - use }] else []
-            let closerRest := if closer.len > use then [{ closer with start := closer.start + use, len := closer.len - use }] else []
+            let closerRest := if closer.len > use then [{ closer with start := closer.start + use, len := closer.len - use, tail := false }] else []
             let newStack := ((stack.take openIdx ++ openerRest) ++
                 (if EmphasisPolicy.correct.dropInnerDelims then [] else (stack.drop (openIdx + 1)).take (idx - (openIdx + 1)))) ++
               closerRest ++ stack.drop (idx + 1)
@@ -940,7 +951,7 @@ private theorem processEmphasisFuel_inv (n lo hi : Nat) :
                         { opener with len := opener.len - use }) ∨
                     (k = openIdx + openerRest.length ∧ closer.len > use ∧
                       (stack.take openIdx ++ openerRest ++ closerRest ++ stack.drop (idx + 1))[k] =
-                        { closer with start := closer.start + use, len := closer.len - use }) ∨
+                        { closer with start := closer.start + use, len := closer.len - use, tail := false }) ∨
                     (openIdx + openerRest.length + closerRest.length ≤ k ∧
                       ∃ j, k = openIdx + openerRest.length + closerRest.length + j ∧
                         ∃ hj : idx + 1 + j < stack.length,
@@ -1411,7 +1422,7 @@ private theorem scanLoopFuel_inv (tokens : Bool) (chars : List Char)
     have ⟨hd', ho', hb'⟩ := skip_step_inv chars i (i + 1) (opener :: rest) delims out (by omega) hdel hout hbr
     have hmono' : BracketsMonotone rest := by cases rest <;> first | trivial | exact hmono.2.2
     exact ih (by omega) hst hd' ho' hpair hdisj (fun b hb => hb' b (List.mem_cons_of_mem _ hb)) hmono'
-  · next fuel i delims out c hc _ _ _ _ _ _ _ opener rest _ destEnd hdest linkStart linkItem rest' _ below above labelEmph ih =>
+  · next fuel i delims out c hc _ _ _ _ _ _ _ opener rest _ destEnd hdest linkStart linkItem rest' _ _ below above labelEmph ih =>
     have hlt : i < chars.length := (List.getElem?_eq_some_iff.mp hc).1
     have ⟨hd1, hd2⟩ := destinationEnd_bounds chars (i + 1) destEnd hdest
     have hopValid := hbr opener List.mem_cons_self
@@ -1596,11 +1607,11 @@ private theorem scanLoopFuel_inv (tokens : Bool) (chars : List Char)
       · exact deactivateLinks_inv destEnd below (labelEmph ++ linkItem :: out) rest hrestValid.1 hrestValid.2
     exact ih hd2 hbelowSt hbelowDel houtNew hpairNew hdisjNew hrest'Valid.1 hrest'Valid.2
   · next hsc _ => simp [EmphasisPolicy.correct] at hsc
-  · next fuel i brackets delims out c hc _ _ _ _ _ _ _ _ stop hword item next ih =>
+  · next fuel i brackets delims out c hc _ _ _ _ _ _ _ _ rawStop r cand closes stop hword item next _ ih =>
     have hlt : i < chars.length := (List.getElem?_eq_some_iff.mp hc).1
-    have hw2 : stop ≤ chars.length := tagOrPrioEnd_le chars delims (i + 1) (by omega)
+    have hw2 : stop ≤ chars.length := tagStop_le chars (i + 1) closes (by omega)
     have hgt : i + 1 < stop := by
-      simp only [Bool.or_eq_true] at hword
+      simp only [isPriorityWord, Bool.or_eq_true] at hword
       rcases hword with (h | h) | h
       · exact sliceEqWord_gt chars (i + 1) stop 'h' ['i', 'g', 'h'] h
       · exact sliceEqWord_gt chars (i + 1) stop 'm' ['e', 'd'] h
@@ -1612,13 +1623,13 @@ private theorem scanLoopFuel_inv (tokens : Bool) (chars : List Char)
     have ⟨hd', ho', hp', hdj', hb'⟩ := atomic_step_inv chars i next brackets delims out item
       ⟨by omega, by omega⟩ ⟨rfl, by simp [item, hnextEq]⟩ hitemValid hdel hout hpair hdisj hbr
     exact ih (by omega) hst hd' ho' hp' hdj' hb' hmono
-  · next fuel i brackets delims out c hc _ _ _ _ _ _ _ _ _ _ ih =>
+  · next fuel i brackets delims out c hc _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ ih =>
     have hlt : i < chars.length := (List.getElem?_eq_some_iff.mp hc).1
     have ⟨hd', ho', hb'⟩ := skip_step_inv chars i (i + 1) brackets delims out (by omega) hdel hout hbr
     exact ih (by omega) hst hd' ho' hpair hdisj hb' hmono
-  · next fuel i brackets delims out c hc _ _ _ _ _ _ _ _ _ stop hlet item next ih =>
+  · next fuel i brackets delims out c hc _ _ _ _ _ _ _ _ _ rawStop r cand closes stop hlet item next _ ih =>
     have hlt : i < chars.length := (List.getElem?_eq_some_iff.mp hc).1
-    have hw2 : stop ≤ chars.length := tagOrPrioEnd_le chars delims (i + 1) (by omega)
+    have hw2 : stop ≤ chars.length := tagStop_le chars (i + 1) closes (by omega)
     have hgt : i + 1 < stop := sliceHasLetter_gt chars (i + 1) stop hlet
     have hnextEq : next = stop := by simp [next, EmphasisPolicy.correct]
     have hitemValid : SpanValid chars.length item := by
@@ -1627,7 +1638,7 @@ private theorem scanLoopFuel_inv (tokens : Bool) (chars : List Char)
     have ⟨hd', ho', hp', hdj', hb'⟩ := atomic_step_inv chars i next brackets delims out item
       ⟨by omega, by omega⟩ ⟨rfl, by simp [item, hnextEq]⟩ hitemValid hdel hout hpair hdisj hbr
     exact ih (by omega) hst hd' ho' hp' hdj' hb' hmono
-  · next fuel i brackets delims out c hc _ _ _ _ _ _ _ _ _ _ _ ih =>
+  · next fuel i brackets delims out c hc _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ ih =>
     have hlt : i < chars.length := (List.getElem?_eq_some_iff.mp hc).1
     have ⟨hd', ho', hb'⟩ := skip_step_inv chars i (i + 1) brackets delims out (by omega) hdel hout hbr
     exact ih (by omega) hst hd' ho' hpair hdisj hb' hmono
@@ -1650,7 +1661,7 @@ private theorem scanLoopFuel_inv (tokens : Bool) (chars : List Char)
     have hlt : i < chars.length := (List.getElem?_eq_some_iff.mp hc).1
     have ⟨hd', ho', hb'⟩ := skip_step_inv chars i (i + 1) brackets delims out (by omega) hdel hout hbr
     exact ih (by omega) hst hd' ho' hpair hdisj hb' hmono
-  · next fuel i brackets delims out c hc _ _ _ _ _ _ _ _ _ _ hdelim dch len before after co cc extraOut delims' ih =>
+  · next fuel i brackets delims out c hc _ _ _ _ _ _ _ _ _ _ hdelim dch len nb escaped co cc extraOut delims' ih =>
     have ⟨hpos, hle, hne⟩ := runLen_bounds chars i c hc
     have hdchOk : (dch = .star ∨ dch = .underscore) ∧ dch.toChar = c := by
       simp only [EmphasisPolicy.correct, Bool.false_and, Bool.or_false,

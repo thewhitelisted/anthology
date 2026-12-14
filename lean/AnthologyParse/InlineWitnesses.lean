@@ -10,9 +10,6 @@ def exUnderStrong : List Char := ['_', '_', 'a', '_', '_']
 def exIntrawordStar : List Char := ['a', '*', 'b', '*', 'c']
 def exIntrawordUnder : List Char := ['f', 'o', 'o', '_', 'b', 'a', 'r', '_', 'b', 'a', 'z']
 def exSpacedStar : List Char := ['*', ' ', 'a', ' ', '*']
-def exRuleOfThreeBlock : List Char := ['f', 'o', 'o', '*', '*', '*', 'b', 'a', 'r', '*', '*', 'b', 'a', 'z']
-def exEscapedStar : List Char := ['\\', '*', 'a', '*']
-def exEscapedUnder : List Char := ['\\', '_', 'a', '_']
 def exCodeWithStar : List Char := ['`', '*', 'a', '*', '`']
 def exMathWithStar : List Char := ['$', 'a', '*', 'b', '*', 'c', '$']
 def exEmphWrappingCode : List Char := ['*', '`', 'a', '`', '*']
@@ -23,7 +20,6 @@ def exEmphWrappingLink : List Char := ['*', '[', 'a', ']', '(', 'b', ')', '*']
 def exNestedCross : List Char := ['*', 'a', ' ', '_', 'b', '*', ' ', 'c', '_']
 def exEmptyRun : List Char := ['*', '*']
 def exStrikethrough : List Char := ['~', '~', 'a', '~', '~']
-def exUnsortedInput : List Char := ['*', 'a', '*', ' ', '*', 'b', '*']
 def exTagWithUnderscore : List Char := ['#', 'f', 'o', 'o', '_', 'b', 'a', 'r', '_']
 def exEmphTag : List Char := ['*', '#', 't', 'a', 'g', '*']
 def exStrongTag : List Char := ['*', '*', '#', 'u', 'r', 'g', 'e', 'n', 't', '*', '*']
@@ -31,9 +27,9 @@ def exUnderTag : List Char := ['_', '#', 'n', 'o', 't', 'e', '_']
 def exStrongPriority : List Char := ['*', '*', '!', 'h', 'i', 'g', 'h', '*', '*']
 def exMidwordStarHash : List Char := ['a', '*', '#', 'b', '*']
 def exMidwordHash : List Char := ['f', 'o', 'o', '#', 'b', 'a', 'r']
-
-def sampleOpener3 : DelimRun :=
-  { ch := .star, start := 3, len := 3, origLen := 3, canOpen := true, canClose := true }
+def exWrongAfter : List Char := ['x', ' ', '*', '*', ' ', 'a', '*', '*']
+def exRuleOfThreeMid : List Char := ['*', 'a', '*', '*', 'b', '*']
+def exLinkDestEmph : List Char := ['[', 'a', ']', '(', '*', 'b', '*', ')']
 
 def sampleCloser2 : DelimRun :=
   { ch := .star, start := 9, len := 2, origLen := 2, canOpen := true, canClose := true }
@@ -86,9 +82,12 @@ theorem sat_underscore_intraword :
   decide
 
 theorem sat_rule_of_three :
-    (sampleRuleOfThreeOpener.canClose = true ∨ sampleCloser2.canOpen = true) ∧
-    (sampleRuleOfThreeOpener.origLen + sampleCloser2.origLen) % 3 = 0 ∧
-    (sampleRuleOfThreeOpener.origLen % 3 ≠ 0 ∨ sampleCloser2.origLen % 3 ≠ 0) := by
+    ((sampleRuleOfThreeOpener.canClose = true ∨ sampleCloser2.canOpen = true) ∧
+      (sampleRuleOfThreeOpener.origLen + sampleCloser2.origLen) % 3 = 0 ∧
+      (sampleRuleOfThreeOpener.origLen % 3 ≠ 0 ∨ sampleCloser2.origLen % 3 ≠ 0)) ∧
+    ¬ ((sampleStrongOpener.canClose = true ∨ sampleStrongCloser.canOpen = true) ∧
+      (sampleStrongOpener.origLen + sampleStrongCloser.origLen) % 3 = 0 ∧
+      (sampleStrongOpener.origLen % 3 ≠ 0 ∨ sampleStrongCloser.origLen % 3 ≠ 0)) := by
   decide
 
 theorem sat_strong_before_emphasis :
@@ -96,6 +95,7 @@ theorem sat_strong_before_emphasis :
     sampleStrongOpener.ch = .star ∧
     sampleStrongCloser.ch = .star ∧
     sampleStrongOpener.canOpen = true ∧
+    sampleStrongOpener.tail = false ∧
     sampleStrongCloser.canClose = true ∧
     sampleStrongOpener.len ≥ 2 ∧
     sampleStrongCloser.len ≥ 2 ∧
@@ -139,11 +139,6 @@ theorem sat_link_label_scoping :
 
 theorem sat_no_strikethrough :
     scanInlines true exStrikethrough = [] := by
-  decide
-
-theorem sat_incremental_shift :
-    scanInlinesAt true 10 exStarEmph =
-      [{ kind := .emphasis, span := ⟨10, 13⟩, content := ⟨11, 12⟩, marker := some .star }] := by
   decide
 
 theorem sat_commonmark_smoke :
@@ -193,5 +188,56 @@ theorem sat_leading_emphasis_tag_priority :
     scanInlines true exMidwordStarHash = [] ∧
     scanInlines true exMidwordHash = [] := by
   decide
+
+theorem plainWord_a : PlainWord ['a'] := by
+  refine ⟨by decide, ?_⟩
+  intro c hc
+  simp at hc
+  subst hc
+  decide
+
+theorem plainText_nil : PlainText [] := by
+  intro c hc
+  cases hc
+
+theorem plainText_space_a : PlainText [' ', 'a'] := by
+  intro c hc
+  simp at hc
+  rcases hc with rfl | rfl <;> decide
+
+theorem sat_delimiter_fidelity_and_flanking :
+    emSpan .emphasis .star 1 4 1 ∈ scanInlines true exIntrawordStar ∧
+    isEmphasisKind (emSpan .emphasis .star 1 4 1).kind = true ∧
+    (emSpan .emphasis .star 1 4 1).marker = some .star ∧
+    delimByte (emSpan .emphasis .star 1 4 1) 1 ∧
+    delimByte (emSpan .emphasis .star 1 4 1) 3 := by
+  refine ⟨by decide, rfl, rfl, Or.inl ⟨by decide, by decide⟩, Or.inr ⟨by decide, by decide⟩⟩
+
+theorem sat_rule_of_three_on_output_premise :
+    emSpan .emphasis .star 1 4 1 ∈ scanInlines true exIntrawordStar ∧
+    canCloseWith .correct .star
+      (charBefore exIntrawordStar (runStart exIntrawordStar '*' 1))
+      exIntrawordStar[runEnd exIntrawordStar '*' 1]? = true ∧
+    ruleOfThreeHolds exIntrawordStar .star 1 3 = true := by
+  decide
+
+theorem sat_parametric_completeness :
+    (DelimChar.star = .star ∨ DelimChar.star = .underscore) ∧
+    (DelimChar.underscore = .star ∨ DelimChar.underscore = .underscore) ∧
+    PlainWord ['a'] :=
+  ⟨Or.inl rfl, Or.inr rfl, plainWord_a⟩
+
+theorem sat_escapes_both_ways :
+    PlainText [] ∧ PlainText [' ', 'a'] ∧ PlainWord ['a'] ∧
+    scanInlines true (['\\', '\\', '*'] ++ ['a'] ++ ['*']) =
+      [emSpan .emphasis .star 2 5 1] :=
+  ⟨plainText_nil, plainText_space_a, plainWord_a, by decide⟩
+
+theorem sat_link_destination_opaque :
+    { kind := .link, span := ⟨1, 7⟩, content := ⟨2, 3⟩, marker := none } ∈
+      scanInlines true exEmphWrappingLink ∧
+    emSpan .emphasis .star 0 8 1 ∈ scanInlines true exEmphWrappingLink ∧
+    delimByte (emSpan .emphasis .star 0 8 1) 7 := by
+  refine ⟨by decide, by decide, Or.inr ⟨by decide, by decide⟩⟩
 
 end AnthologyParse.Inline.Examples

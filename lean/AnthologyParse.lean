@@ -39,6 +39,7 @@ import AnthologyParse.T2bContainers
 import AnthologyParse.T2bLeaves
 import AnthologyParse.FlatTheorems
 import AnthologyParse.FlatWrong
+import AnthologyParse.InlineUnicode
 import AnthologyParse.Inline
 import AnthologyParse.InlineSpec
 import AnthologyParse.InlineProof

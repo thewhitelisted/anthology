@@ -1,4 +1,5 @@
 import AnthologyParse.Document
+import AnthologyParse.InlineUnicode
 
 namespace AnthologyParse.Inline
 
@@ -28,6 +29,13 @@ structure InlineSpan where
   marker : Option DelimChar := none
   deriving DecidableEq, Repr
 
+inductive TagTrailing where
+  | closesOpen
+  | keep
+  | drop
+  | anyOpener
+  deriving DecidableEq, Repr
+
 structure EmphasisPolicy where
   enforceIntrawordUnderscore : Bool := true
   enforceRuleOfThree : Bool := true
@@ -41,7 +49,15 @@ structure EmphasisPolicy where
   dropInnerDelims : Bool := true
   nonEmptyOnly : Bool := true
   exactCloseStop : Bool := true
-  shiftUsesBase : Bool := true
+  keepEmphasis : Bool := true
+  afterAtRunEnd : Bool := true
+  findChecksRuleOfThree : Bool := true
+  nearestOpener : Bool := true
+  ruleOfThreeOverBlocks : Bool := false
+  escapeByPrevChar : Bool := false
+  resumeAtDestEnd : Bool := true
+  tagTrailing : TagTrailing := .closesOpen
+  boundarySkipsDelims : Bool := true
   deriving DecidableEq, Repr
 
 def EmphasisPolicy.correct : EmphasisPolicy := {}
@@ -51,11 +67,14 @@ def DelimChar.toChar : DelimChar → Char
   | .underscore => '_'
   | .tilde => '~'
 
+def inRanges : List (Nat × Nat) → Nat → Bool
+  | [], _ => false
+  | (lo, hi) :: rs, n => if n < lo then false else if n ≤ hi then true else inRanges rs n
+
 def isInlineWhitespace (c : Char) : Bool :=
   let n := c.toNat
-  n == 9 || n == 10 || n == 11 || n == 12 || n == 13 || n == 32 ||
-  n == 0x00A0 || n == 0x1680 || (0x2000 ≤ n && n ≤ 0x200A) ||
-  n == 0x202F || n == 0x205F || n == 0x3000
+  n == 9 || n == 10 || n == 12 || n == 13 || n == 32 ||
+  (128 ≤ n && inRanges spaceRanges n)
 
 def isAsciiPunct (c : Char) : Bool :=
   let n := c.toNat
@@ -64,12 +83,7 @@ def isAsciiPunct (c : Char) : Bool :=
 
 def isInlinePunct (c : Char) : Bool :=
   let n := c.toNat
-  isAsciiPunct c ||
-  (0x00A1 ≤ n && n ≤ 0x00BF) || n == 0x00D7 || n == 0x00F7 ||
-  (0x2010 ≤ n && n ≤ 0x2027) || (0x2030 ≤ n && n ≤ 0x205E) ||
-  (0x3001 ≤ n && n ≤ 0x303F) ||
-  (0xFF01 ≤ n && n ≤ 0xFF0F) || (0xFF1A ≤ n && n ≤ 0xFF20) ||
-  (0xFF3B ≤ n && n ≤ 0xFF40) || (0xFF5B ≤ n && n ≤ 0xFF65)
+  isAsciiPunct c || (128 ≤ n && inRanges punctRanges n)
 
 def isAsciiAlpha (c : Char) : Bool :=
   let n := c.toNat
@@ -91,11 +105,11 @@ def isAsciiControl (c : Char) : Bool :=
   n < 32 || n == 127
 
 def isLetter (c : Char) : Bool :=
-  isAsciiAlpha c || (128 ≤ c.toNat && !isInlineWhitespace c && !isInlinePunct c)
+  isAsciiAlpha c || (128 ≤ c.toNat && inRanges letterRanges c.toNat)
 
 def isTagChar (c : Char) : Bool :=
   c == '_' || c == '-' || c == '/' || isAsciiAlnum c ||
-  (128 ≤ c.toNat && !isInlineWhitespace c && !isInlinePunct c)
+  (128 ≤ c.toNat && (inRanges letterRanges c.toNat || inRanges markDigitRanges c.toNat))
 
 def optWhitespace : Option Char → Bool
   | none => true
@@ -142,26 +156,43 @@ structure DelimRun where
   origLen : Nat
   canOpen : Bool
   canClose : Bool
+  tail : Bool := false
   deriving DecidableEq, Repr
 
 def ruleOfThreeAllowsWith (p : EmphasisPolicy) (opener closer : DelimRun) : Bool :=
   if !p.enforceRuleOfThree then true
+  else if p.ruleOfThreeOverBlocks &&
+      ((opener.canOpen && opener.canClose) || (closer.canOpen && closer.canClose)) then false
   else if opener.canClose || closer.canOpen then
     (opener.origLen + closer.origLen) % 3 != 0 ||
     (opener.origLen % 3 == 0 && closer.origLen % 3 == 0)
   else true
 
-def findOpenerIdx (p : EmphasisPolicy) (stack : List DelimRun) (closer : DelimRun) :
+def openerMatches (p : EmphasisPolicy) (d closer : DelimRun) : Bool :=
+  d.canOpen && !d.tail && d.ch == closer.ch && d.len > 0 &&
+    (!p.findChecksRuleOfThree || ruleOfThreeAllowsWith p d closer)
+
+def findNearestOpenerIdx (p : EmphasisPolicy) (stack : List DelimRun) (closer : DelimRun) :
     Nat → Option Nat
   | 0 => none
   | k + 1 =>
     match stack[k]? with
     | some d =>
-      if d.canOpen && d.ch == closer.ch && d.len > 0 && ruleOfThreeAllowsWith p d closer then
-        some k
-      else
-        findOpenerIdx p stack closer k
-    | none => findOpenerIdx p stack closer k
+      if openerMatches p d closer then some k
+      else findNearestOpenerIdx p stack closer k
+    | none => findNearestOpenerIdx p stack closer k
+
+def findLowestOpenerIdx (p : EmphasisPolicy) (stack : List DelimRun) (closer : DelimRun)
+    (k : Nat) : Option Nat :=
+  (List.range k).find? (fun j =>
+    match stack[j]? with
+    | some d => openerMatches p d closer
+    | none => false)
+
+def findOpenerIdx (p : EmphasisPolicy) (stack : List DelimRun) (closer : DelimRun) (k : Nat) :
+    Option Nat :=
+  if p.nearestOpener then findNearestOpenerIdx p stack closer k
+  else findLowestOpenerIdx p stack closer k
 
 def totalDelimChars : List DelimRun → Nat
   | [] => 0
@@ -196,7 +227,7 @@ def processEmphasisFuel (p : EmphasisPolicy) :
             let before := stack.take openIdx
             let middle := if p.dropInnerDelims then [] else (stack.drop (openIdx + 1)).take (closerIdx - (openIdx + 1))
             let openerRest := if opener.len > use then [{ opener with len := opener.len - use }] else []
-            let closerRest := if closer.len > use then [{ closer with start := closer.start + use, len := closer.len - use }] else []
+            let closerRest := if closer.len > use then [{ closer with start := closer.start + use, len := closer.len - use, tail := false }] else []
             let after := stack.drop (closerIdx + 1)
             let newStack := before ++ openerRest ++ middle ++ closerRest ++ after
             let nextCloser := openIdx + openerRest.length + middle.length
@@ -497,14 +528,32 @@ def trimTrailingUnderscoresFuel (chars : List Char) (start : Nat) : Nat → Nat 
       trimTrailingUnderscoresFuel chars start fuel (stop - 1)
     else stop
 
+def trailingUnderscoreStart (chars : List Char) (start stop : Nat) : Nat :=
+  trimTrailingUnderscoresFuel chars start (stop - start) stop
+
 def hasOpenUnderscore (delims : List DelimRun) : Bool :=
   delims.any (fun d => d.ch == .underscore && d.canOpen)
 
-def tagOrPrioEnd (chars : List Char) (delims : List DelimRun) (start : Nat) : Nat :=
-  let rawStop := wordEnd chars start
-  if hasOpenUnderscore delims then
-    trimTrailingUnderscoresFuel chars start (rawStop - start) rawStop
-  else rawStop
+def runNeighbours (p : EmphasisPolicy) (chars : List Char) (i len : Nat) :
+    Option Char × Option Char :=
+  (if i == 0 then none else chars[i - 1]?,
+   if p.afterAtRunEnd then chars[i + len]? else chars[i + 1]?)
+
+def tailCandidate (p : EmphasisPolicy) (chars : List Char) (r stop : Nat) : DelimRun :=
+  let nb := runNeighbours p chars r (stop - r)
+  { ch := .underscore, start := r, len := stop - r, origLen := stop - r,
+    canOpen := canOpenWith p .underscore nb.1 nb.2,
+    canClose := canCloseWith p .underscore nb.1 nb.2,
+    tail := true }
+
+def isEmphasisKind : InlineKind → Bool
+  | .emphasis => true
+  | .strong => true
+  | _ => false
+
+def emphasisClosesAt (r : Nat) (xs : List InlineSpan) : Bool :=
+  xs.any (fun s => isEmphasisKind s.kind && s.content.stop == r)
+
 
 def lowerEndFuel (chars : List Char) : Nat → Nat → Nat
   | 0, i => i
@@ -528,7 +577,7 @@ def findTokenCloseFuel (chars : List Char) : Nat → Nat → Option Nat
 def findTokenClose (chars : List Char) (i : Nat) : Option Nat :=
   findTokenCloseFuel chars (chars.length - i) i
 
-def boundaryBeforeFuel (chars : List Char) : Nat → Nat → Bool
+def boundaryBeforeFuel (skip : Bool) (chars : List Char) : Nat → Nat → Bool
   | _, 0 => true
   | 0, _ => false
   | fuel + 1, k + 1 =>
@@ -536,17 +585,22 @@ def boundaryBeforeFuel (chars : List Char) : Nat → Nat → Bool
     | none => true
     | some c =>
       if isInlineWhitespace c then true
-      else if c == '*' || c == '_' then boundaryBeforeFuel chars fuel k
+      else if skip && (c == '*' || c == '_') then boundaryBeforeFuel skip chars fuel k
       else false
 
-def boundaryBefore (chars : List Char) (i : Nat) : Bool :=
-  boundaryBeforeFuel chars i i
+def boundaryBefore (skip : Bool) (chars : List Char) (i : Nat) : Bool :=
+  boundaryBeforeFuel skip chars i i
 
 def sliceHasLetter (chars : List Char) (start stop : Nat) : Bool :=
   ((chars.drop start).take (stop - start)).any isLetter
 
 def sliceEqWord (chars : List Char) (start stop : Nat) (w : List Char) : Bool :=
   ((chars.drop start).take (stop - start)) == w
+
+def isPriorityWord (chars : List Char) (start stop : Nat) : Bool :=
+  sliceEqWord chars start stop ['h', 'i', 'g', 'h'] ||
+  sliceEqWord chars start stop ['m', 'e', 'd'] ||
+  sliceEqWord chars start stop ['l', 'o', 'w']
 
 structure BracketOpener where
   bracketIdx : Nat
@@ -575,7 +629,7 @@ def sortInlines : List InlineSpan → List InlineSpan
 
 def finishScan (p : EmphasisPolicy) (delims : List DelimRun) (out : List InlineSpan) :
     List InlineSpan :=
-  let emph := (processEmphasisWith p delims).2
+  let emph := if p.keepEmphasis then (processEmphasisWith p delims).2 else []
   let combined := out.reverse ++ emph
   if p.sortOutput then sortInlines combined else combined
 
@@ -682,26 +736,49 @@ def scanLoopFuel (p : EmphasisPolicy) (tokens : Bool) (chars : List Char) :
                   content := ⟨opener.bracketIdx + 1, i⟩
                   marker := none }
               let rest' := if opener.image then rest else deactivateLinks rest
+              let next := if p.resumeAtDestEnd then destEnd else i + 1
               if p.scopeLinkLabels then
                 let below := delims.take opener.delimStackLen
                 let above := delims.drop opener.delimStackLen
                 let labelEmph := (processEmphasisWith p above).2
-                scanLoopFuel p tokens chars fuel destEnd rest' below (labelEmph ++ (linkItem :: out))
+                scanLoopFuel p tokens chars fuel next rest' below (labelEmph ++ (linkItem :: out))
               else
-                scanLoopFuel p tokens chars fuel destEnd rest' delims (linkItem :: out)
-      else if c == '!' && tokens && boundaryBefore chars i then
-        let stop := tagOrPrioEnd chars delims (i + 1)
-        if sliceEqWord chars (i + 1) stop ['h', 'i', 'g', 'h'] ||
-           sliceEqWord chars (i + 1) stop ['m', 'e', 'd'] ||
-           sliceEqWord chars (i + 1) stop ['l', 'o', 'w'] then
+                scanLoopFuel p tokens chars fuel next rest' delims (linkItem :: out)
+      else if c == '!' && tokens && boundaryBefore p.boundarySkipsDelims chars i then
+        let rawStop := wordEnd chars (i + 1)
+        let r := trailingUnderscoreStart chars (i + 1) rawStop
+        let cand := tailCandidate p chars r rawStop
+        let closes : Bool :=
+          match p.tagTrailing with
+          | .keep => false
+          | .drop => r < rawStop
+          | .anyOpener => r < rawStop && hasOpenUnderscore delims
+          | .closesOpen =>
+            r < rawStop && cand.canClose && isPriorityWord chars (i + 1) r &&
+              emphasisClosesAt r
+                (scanLoopFuel p tokens chars fuel rawStop brackets (delims ++ [cand]) out)
+        let stop := if closes then r else rawStop
+        if isPriorityWord chars (i + 1) stop then
           let item : InlineSpan :=
             { kind := .priority, span := ⟨i, stop⟩, content := ⟨i, stop⟩, marker := none }
           let next := if p.respectAtomicPrecedence then stop else i + 1
           scanLoopFuel p tokens chars fuel next brackets delims (item :: out)
         else
           scanLoopFuel p tokens chars fuel (i + 1) brackets delims out
-      else if c == '#' && boundaryBefore chars i then
-        let stop := tagOrPrioEnd chars delims (i + 1)
+      else if c == '#' && boundaryBefore p.boundarySkipsDelims chars i then
+        let rawStop := wordEnd chars (i + 1)
+        let r := trailingUnderscoreStart chars (i + 1) rawStop
+        let cand := tailCandidate p chars r rawStop
+        let closes : Bool :=
+          match p.tagTrailing with
+          | .keep => false
+          | .drop => r < rawStop
+          | .anyOpener => r < rawStop && hasOpenUnderscore delims
+          | .closesOpen =>
+            r < rawStop && cand.canClose && sliceHasLetter chars (i + 1) r &&
+              emphasisClosesAt r
+                (scanLoopFuel p tokens chars fuel rawStop brackets (delims ++ [cand]) out)
+        let stop := if closes then r else rawStop
         if sliceHasLetter chars (i + 1) stop then
           let item : InlineSpan :=
             { kind := .tag, span := ⟨i, stop⟩, content := ⟨i + 1, stop⟩, marker := none }
@@ -709,7 +786,7 @@ def scanLoopFuel (p : EmphasisPolicy) (tokens : Bool) (chars : List Char) :
           scanLoopFuel p tokens chars fuel next brackets delims (item :: out)
         else
           scanLoopFuel p tokens chars fuel (i + 1) brackets delims out
-      else if c == '@' && tokens && boundaryBefore chars i then
+      else if c == '@' && tokens && boundaryBefore p.boundarySkipsDelims chars i then
         let nameEnd := lowerEnd chars (i + 1)
         if nameEnd > i + 1 && chars[nameEnd]? == some '(' then
           match findTokenClose chars (nameEnd + 1) with
@@ -728,10 +805,10 @@ def scanLoopFuel (p : EmphasisPolicy) (tokens : Bool) (chars : List Char) :
       else if c == '*' || c == '_' || (p.allowStrikethrough && c == '~') then
         let dch := if c == '*' then DelimChar.star else if c == '_' then DelimChar.underscore else DelimChar.tilde
         let len := runLen chars i c
-        let before := if i == 0 then none else chars[i - 1]?
-        let after := chars[i + len]?
-        let co := canOpenWith p dch before after
-        let cc := canCloseWith p dch before after
+        let nb := runNeighbours p chars i len
+        let escaped := p.escapeByPrevChar && i > 0 && chars[i - 1]? == some '\\'
+        let co := !escaped && canOpenWith p dch nb.1 nb.2
+        let cc := !escaped && canCloseWith p dch nb.1 nb.2
         let extraOut :=
           if !p.nonEmptyOnly && len ≥ 2 then
             [{ kind := .emphasis
@@ -752,19 +829,5 @@ def scanInlinesWith (p : EmphasisPolicy) (tokens : Bool) (chars : List Char) : L
 
 def scanInlines (tokens : Bool) (chars : List Char) : List InlineSpan :=
   scanInlinesWith .correct tokens chars
-
-def shiftSpan (delta : Nat) (s : Span) : Span :=
-  ⟨s.start + delta, s.stop + delta⟩
-
-def shiftInline (delta : Nat) (x : InlineSpan) : InlineSpan :=
-  { x with span := shiftSpan delta x.span, content := shiftSpan delta x.content }
-
-def scanInlinesAtWith (p : EmphasisPolicy) (tokens : Bool) (base : Nat) (chars : List Char) :
-    List InlineSpan :=
-  let raw := scanInlinesWith p tokens chars
-  if p.shiftUsesBase then raw.map (shiftInline base) else raw
-
-def scanInlinesAt (tokens : Bool) (base : Nat) (chars : List Char) : List InlineSpan :=
-  scanInlinesAtWith .correct tokens base chars
 
 end AnthologyParse.Inline

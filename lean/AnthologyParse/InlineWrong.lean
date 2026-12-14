@@ -64,16 +64,14 @@ theorem wrong_no_intraword_underscore_breaks_underscore_rule :
 theorem wrong_no_rule_of_three_breaks_rule_of_three :
     ¬ RuleOfThree { enforceRuleOfThree := false } := by
   intro h
-  have hres := h sampleRuleOfThreeOpener sampleCloser2
-    (Or.inl rfl) (by decide) (Or.inl (by decide))
-  revert hres
-  decide
+  have hres := (h sampleRuleOfThreeOpener sampleCloser2).mp rfl
+  exact hres ⟨Or.inl rfl, by decide, Or.inl (by decide)⟩
 
 theorem wrong_no_prefer_strong_breaks_strong_before_emphasis :
     ¬ StrongBeforeEmphasis { preferStrong := false } := by
   intro h
   rcases h .star sampleStrongOpener sampleStrongCloser
-    (Or.inl rfl) rfl rfl rfl rfl (by decide) (by decide) (by decide) (by decide) with ⟨rest, hEq⟩
+    (Or.inl rfl) rfl rfl rfl rfl rfl (by decide) (by decide) (by decide) (by decide) with ⟨rest, hEq⟩
   have hEval : (processEmphasisWith { preferStrong := false } [sampleStrongOpener, sampleStrongCloser]).2 =
       [{ kind := .emphasis, span := ⟨1, 4⟩, content := ⟨2, 3⟩, marker := some .star },
        { kind := .emphasis, span := ⟨0, 5⟩, content := ⟨1, 4⟩, marker := some .star }] := by
@@ -131,10 +129,115 @@ theorem wrong_allow_strikethrough_breaks_no_strikethrough :
     decide
   exact h true exStrikethrough _ hmem rfl
 
-theorem wrong_no_shift_breaks_incremental_shift :
-    ¬ IncrementalShiftAgreement { shiftUsesBase := false } := by
+theorem wrong_over_blocking_breaks_rule_of_three :
+    ¬ RuleOfThree { ruleOfThreeOverBlocks := true } := by
   intro h
-  have hres := h true 10 exStarEmph
+  have hres := (h sampleRuleOfThreeOpener sampleRuleOfThreeOpener).mpr (by decide)
+  revert hres
+  decide
+
+theorem wrong_drop_emphasis_breaks_parametric_completeness :
+    ¬ ParametricCompleteness { keepEmphasis := false } := by
+  intro h
+  have hres := (h true .star ['a'] ['a'] ['a'] (Or.inl rfl) plainWord_a plainWord_a plainWord_a).1
+  revert hres
+  decide
+
+theorem wrong_after_neighbour_breaks_flanking_soundness :
+    ¬ FlankingSoundness { afterAtRunEnd := false } := by
+  intro h
+  have hmem : emSpan .strong .star 2 8 2 ∈
+      scanInlinesWith { afterAtRunEnd := false } true exWrongAfter := by
+    decide
+  have hres := (h true exWrongAfter _ .star hmem rfl rfl).1
+  revert hres
+  decide
+
+theorem wrong_star_flanking_for_underscore_breaks_parametric_completeness :
+    ¬ ParametricCompleteness { enforceIntrawordUnderscore := false } := by
+  intro h
+  have hres := (h true .star ['a'] ['a'] ['a'] (Or.inl rfl) plainWord_a plainWord_a plainWord_a).2.2.2.2.1
+  revert hres
+  decide
+
+theorem wrong_star_flanking_for_underscore_breaks_flanking_soundness :
+    ¬ FlankingSoundness { enforceIntrawordUnderscore := false } := by
+  intro h
+  have hmem : emSpan .emphasis .underscore 1 4 1 ∈
+      scanInlinesWith { enforceIntrawordUnderscore := false } true ['a', '_', 'a', '_', 'a'] := by
+    decide
+  have hres := (h true ['a', '_', 'a', '_', 'a'] _ .underscore hmem rfl rfl).1
+  revert hres
+  decide
+
+theorem wrong_find_skips_rule_of_three_breaks_rule_of_three_on_output :
+    ¬ RuleOfThreeOnOutput { findChecksRuleOfThree := false } := by
+  intro h
+  have hmem : emSpan .emphasis .star 0 3 1 ∈
+      scanInlinesWith { findChecksRuleOfThree := false } true exRuleOfThreeMid := by
+    decide
+  have hres := h true exRuleOfThreeMid _ .star hmem rfl rfl
+  revert hres
+  decide
+
+theorem wrong_lowest_opener_breaks_parametric_completeness :
+    ¬ ParametricCompleteness { nearestOpener := false } := by
+  intro h
+  have hres := (h true .star ['a'] ['a'] ['a'] (Or.inl rfl) plainWord_a plainWord_a plainWord_a).2.2.2.1
+  revert hres
+  decide
+
+theorem wrong_over_blocking_breaks_parametric_completeness :
+    ¬ ParametricCompleteness { ruleOfThreeOverBlocks := true } := by
+  intro h
+  have hres := (h true .star ['a'] ['a'] ['a'] (Or.inl rfl) plainWord_a plainWord_a plainWord_a).2.2.2.2.2
+  revert hres
+  decide
+
+theorem wrong_prev_char_escape_breaks_escapes_both_ways :
+    ¬ EscapesBothWays { escapeByPrevChar := true } := by
+  intro h
+  have hres := (h true .star [] ['a'] (Or.inl rfl) plainText_nil plainWord_a).2
+  revert hres
+  decide
+
+theorem wrong_resume_inside_destination_breaks_link_destination_opaque :
+    ¬ LinkDestinationOpaque { resumeAtDestEnd := false } := by
+  intro h
+  have hl : { kind := .link, span := ⟨0, 8⟩, content := ⟨1, 2⟩, marker := none } ∈
+      scanInlinesWith { resumeAtDestEnd := false } true exLinkDestEmph := by
+    decide
+  have he : emSpan .emphasis .star 4 7 1 ∈
+      scanInlinesWith { resumeAtDestEnd := false } true exLinkDestEmph := by
+    decide
+  exact h true exLinkDestEmph _ _ hl he rfl rfl 4 (Or.inl ⟨by decide, by decide⟩)
+    ⟨by decide, by decide⟩
+
+theorem wrong_keep_trailing_underscore_breaks_tag_trailing :
+    ¬ TagTrailingUnderscore { tagTrailing := .keep } := by
+  intro h
+  have hres := h.1
+  revert hres
+  decide
+
+theorem wrong_drop_trailing_underscore_breaks_tag_trailing :
+    ¬ TagTrailingUnderscore { tagTrailing := .drop } := by
+  intro h
+  have hres := h.2.1
+  revert hres
+  decide
+
+theorem wrong_any_opener_breaks_tag_trailing :
+    ¬ TagTrailingUnderscore { tagTrailing := .anyOpener } := by
+  intro h
+  have hres := h.2.2.2.1
+  revert hres
+  decide
+
+theorem wrong_no_boundary_skip_breaks_tokens_inside_emphasis :
+    ¬ TokensInsideEmphasis { boundarySkipsDelims := false } := by
+  intro h
+  have hres := h.1
   revert hres
   decide
 

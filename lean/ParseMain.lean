@@ -96,6 +96,15 @@ def runInline (args : List Nat) : Option String := do
   let res := Inline.scanInlines (tok != 0) chars
   pure (if res.isEmpty then "inlines" else "inlines " ++ showInlines res)
 
+def classBit (b : Bool) : Char := if b then '1' else '0'
+
+def classBits (c : Char) : String :=
+  String.ofList [classBit (Inline.isInlineWhitespace c), classBit (Inline.isInlinePunct c),
+    classBit (Inline.isLetter c), classBit (Inline.isTagChar c)]
+
+def runClasses (args : List Nat) : Option String :=
+  some (String.intercalate " " ("classes" :: args.map fun n => classBits (Char.ofNat n)))
+
 def answer (line : String) : String :=
   match line.trimAscii.toString.splitOn " " |>.filter (· ≠ "") with
   | "D" :: rest => ((nums rest).bind runDocument).getD "ERR"
@@ -106,6 +115,7 @@ def answer (line : String) : String :=
   | "N" :: rest => ((nums rest).bind runLines).getD "ERR"
   | "G" :: rest => ((nums rest).bind runEdit).getD "ERR"
   | "I" :: rest => ((nums rest).bind runInline).getD "ERR"
+  | "C" :: rest => ((nums rest).bind runClasses).getD "ERR"
   | _ => "ERR"
 
 partial def loop (stdin : IO.FS.Stream) (stdout : IO.FS.Stream) : IO Unit := do

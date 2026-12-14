@@ -12,20 +12,16 @@ theorem underscore_intraword_rule : UnderscoreIntrawordRule .correct := by
   simp [canOpenWith, canCloseWith, EmphasisPolicy.correct]
 
 theorem rule_of_three : RuleOfThree .correct := by
-  intro opener closer hcc hsum hmod
+  intro opener closer
   unfold ruleOfThreeAllowsWith
-  simp only [EmphasisPolicy.correct, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-  have hor : (opener.canClose || closer.canOpen) = true := by
-    rcases hcc with h | h <;> simp [h]
-  simp only [hor, ↓reduceIte]
-  have h1 : ((opener.origLen + closer.origLen) % 3 != 0) = false := by
-    simp [hsum]
-  have h2 : (opener.origLen % 3 == 0 && closer.origLen % 3 == 0) = false := by
-    rcases hmod with h | h <;> simp [h]
-  simp [h1, h2]
+  simp only [EmphasisPolicy.correct, Bool.not_true, Bool.false_eq_true, Bool.false_and, ↓reduceIte]
+  cases hc : opener.canClose <;> cases ho : closer.canOpen <;>
+    by_cases h1 : opener.origLen % 3 = 0 <;> by_cases h2 : closer.origLen % 3 = 0 <;>
+    by_cases h3 : (opener.origLen + closer.origLen) % 3 = 0 <;>
+    simp [h1, h2, h3]
 
 theorem strong_before_emphasis : StrongBeforeEmphasis .correct := by
-  intro dch opener closer _ hopCh hclCh hopOpen hclClose hopLen hclLen _ hro3
+  intro dch opener closer _ hopCh hclCh hopOpen hopTail hclClose hopLen hclLen _ hro3
   unfold processEmphasisWith
   have hfuel : ∃ k, (totalDelimChars [opener, closer] + 1) * ([opener, closer].length + 1) = k + 2 := by
     simp only [totalDelimChars, List.length_cons, List.length_nil]
@@ -38,13 +34,13 @@ theorem strong_before_emphasis : StrongBeforeEmphasis .correct := by
       processEmphasisFuel .correct (k + 1) [opener, closer] 1 [] := by
     conv => lhs; unfold processEmphasisFuel
     simp only [List.getElem?_cons_zero]
-    split <;> simp [findOpenerIdx]
+    split <;> simp [findOpenerIdx, findNearestOpenerIdx, EmphasisPolicy.correct]
   rw [hstep0]
   have hstep1 :
       processEmphasisFuel .correct (k + 1) [opener, closer] 1 [] =
       processEmphasisFuel .correct k
         ([] ++ (if opener.len > 2 then [{ opener with len := opener.len - 2 }] else []) ++ [] ++
-          (if closer.len > 2 then [{ closer with start := closer.start + 2, len := closer.len - 2 }] else []) ++ [])
+          (if closer.len > 2 then [{ closer with start := closer.start + 2, len := closer.len - 2, tail := false }] else []) ++ [])
         (0 + (if opener.len > 2 then [{ opener with len := opener.len - 2 }] else []).length + 0)
         [{ kind := .strong
            span := ⟨opener.start + opener.len - 2, closer.start + 2⟩
@@ -57,12 +53,11 @@ theorem strong_before_emphasis : StrongBeforeEmphasis .correct := by
       omega
     simp only [hclCond, ↓reduceIte]
     have hfind : findOpenerIdx .correct [opener, closer] closer 1 = some 0 := by
-      simp only [findOpenerIdx, List.getElem?_cons_zero]
-      have hcond : (opener.canOpen && (opener.ch == closer.ch) && decide (opener.len > 0) &&
-          ruleOfThreeAllowsWith .correct opener closer) = true := by
-        simp [hopOpen, hopCh, hclCh, hro3]
-        omega
-      simp [hcond]
+      have hcond : openerMatches .correct opener closer = true := by
+        simp [openerMatches, hopOpen, hopTail, hopCh, hclCh, hro3] <;> omega
+      have hunf : findOpenerIdx .correct [opener, closer] closer 1 =
+          if openerMatches .correct opener closer = true then some 0 else none := rfl
+      rw [hunf]; simp [hcond]
     rw [hfind]
     simp only [List.getElem?_cons_zero, EmphasisPolicy.correct]
     have huse : (true && decide (opener.len ≥ 2) && decide (closer.len ≥ 2)) = true := by
@@ -100,10 +95,6 @@ theorem strong_before_emphasis : StrongBeforeEmphasis .correct := by
             dsimp only
             exact ih _ _ ( _ :: acc)
       · exact ih stack (idx + 1) acc
-
-theorem incremental_shift_agreement : IncrementalShiftAgreement .correct := by
-  intro tokens base chars
-  rfl
 
 private theorem inlineLt_imp_le {a b : InlineSpan} (h : inlineLt a b = true) :
     inlineLe a b = true := by
@@ -342,5 +333,13 @@ theorem escape_precedence : EscapePrecedence .correct :=
 
 theorem link_label_scoping : LinkLabelScoping .correct :=
   link_label_scoping_proof
+
+theorem tag_trailing_underscore : TagTrailingUnderscore .correct := by
+  unfold TagTrailingUnderscore
+  decide
+
+theorem tokens_inside_emphasis : TokensInsideEmphasis .correct := by
+  unfold TokensInsideEmphasis
+  decide
 
 end AnthologyParse.Inline
