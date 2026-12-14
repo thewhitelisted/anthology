@@ -10,7 +10,7 @@ use std::path::{Component, Path, PathBuf};
 
 use thiserror::Error;
 
-use crate::index::Wrote;
+use crate::index::{Content, Edit, Wrote};
 
 pub use normalise::{Fail, FsView, Observed, Touched, normalise, settle, walk_roots};
 pub use run::{OwnWrites, Recorder, Watcher, settle_under_root};
@@ -155,6 +155,36 @@ impl WatchBatch {
             map.insert(item.path.clone(), fresh(item));
         }
         Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Landed {
+    Saved(Content),
+    Edited {
+        id: u64,
+        base: Content,
+        content: Content,
+        edit: Edit,
+    },
+}
+
+impl From<Landed> for Wrote {
+    fn from(landed: Landed) -> Wrote {
+        match landed {
+            Landed::Saved(content) => Wrote::Saved(content),
+            Landed::Edited {
+                id,
+                base,
+                content,
+                edit,
+            } => Wrote::Edited {
+                id,
+                base,
+                content,
+                edit,
+            },
+        }
     }
 }
 

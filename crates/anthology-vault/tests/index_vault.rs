@@ -24,7 +24,7 @@ use anthology_vault::tasks::{TaskLine, task_line_tokens};
 use anthology_vault::watcher::disk::{DiskView, Host, RootId, Volume as WatchVolume};
 use anthology_vault::watcher::run::{Raw, Shared, open};
 use anthology_vault::watcher::{
-    Fail, Item, OwnWrite, Shadow, Touched, WatchBatch, WatchEvent, WatchMessage, Watcher,
+    Fail, Item, Landed, OwnWrite, Shadow, Touched, WatchBatch, WatchEvent, WatchMessage, Watcher,
     settle_under_root,
 };
 use proptest::prelude::*;
@@ -1053,22 +1053,19 @@ fn own_writes_are_announced_on_the_watchers_channel_with_the_shadows_meta() {
     let before = watcher.shadow_snapshot().expect("shadow");
     {
         let mut own = watcher.own_writes().expect("own writes");
-        own.wrote(FsPath::new("a.md"), written).expect("recorded");
-        own.announce(
+        own.announce_write(
             FsPath::new("a.md"),
-            Wrote::Saved(Content::from(&b"two"[..])),
+            written,
+            Landed::Saved(Content::from(&b"two"[..])),
             30,
-            None,
         )
         .expect("announced");
-        own.announce(
+        own.announce_stopped(
             FsPath::new("a.md"),
-            Wrote::Stopped {
-                id: 1,
-                base: Content::from(&b"one"[..]),
-            },
+            1,
+            Content::from(&b"one"[..]),
+            *before.get(FsPath::new("a.md")).expect("a.md"),
             31,
-            before.get(FsPath::new("a.md")).copied(),
         )
         .expect("announced");
     }
@@ -1103,14 +1100,12 @@ fn a_stopped_write_whose_base_is_still_on_disk_reports_every_path_with_the_base_
     watcher
         .own_writes()
         .expect("own writes")
-        .announce(
+        .announce_stopped(
             FsPath::new("A.md"),
-            Wrote::Stopped {
-                id: 7,
-                base: Content::from(&b"one"[..]),
-            },
+            7,
+            Content::from(&b"one"[..]),
+            base,
             31,
-            Some(base),
         )
         .expect("announced");
     let own = loop {
@@ -1151,22 +1146,19 @@ fn own_writes_are_announced_under_the_shadows_spelling() {
     let written = lstat(&root.join("a.md"));
     {
         let mut own = watcher.own_writes().expect("own writes");
-        own.wrote(FsPath::new("A.md"), written).expect("recorded");
-        own.announce(
+        own.announce_write(
             FsPath::new("A.md"),
-            Wrote::Saved(Content::from(&b"two"[..])),
+            written,
+            Landed::Saved(Content::from(&b"two"[..])),
             30,
-            None,
         )
         .expect("announced");
-        own.announce(
+        own.announce_stopped(
             FsPath::new("A.MD"),
-            Wrote::Stopped {
-                id: 1,
-                base: Content::from(&b"one"[..]),
-            },
+            1,
+            Content::from(&b"one"[..]),
+            before,
             31,
-            Some(before),
         )
         .expect("announced");
     }
@@ -1391,12 +1383,11 @@ fn own_save(
     since: i128,
 ) -> Result<(), anthology_vault::watcher::WatchError> {
     let mut own = shared.own_writes()?;
-    own.wrote(FsPath::new(rel), written)?;
-    own.announce(
+    own.announce_write(
         FsPath::new(rel),
-        Wrote::Saved(Content::from(text.as_bytes())),
+        written,
+        Landed::Saved(Content::from(text.as_bytes())),
         since,
-        None,
     )
 }
 
@@ -1492,12 +1483,11 @@ fn a_batch_that_settles_while_an_own_write_holds_the_shadow_reaches_the_index_af
         run.out.try_recv().is_err(),
         "nothing is sent while it waits"
     );
-    own.wrote(FsPath::new("a.md"), written).expect("recorded");
-    own.announce(
+    own.announce_write(
         FsPath::new("a.md"),
-        Wrote::Saved(Content::from(&b"- [ ] four\n"[..])),
+        written,
+        Landed::Saved(Content::from(&b"- [ ] four\n"[..])),
         since,
-        None,
     )
     .expect("announced");
     drop(own);

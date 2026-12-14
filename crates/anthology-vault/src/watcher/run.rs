@@ -11,10 +11,10 @@ use notify::{Config, Event, FsEventWatcher, RecursiveMode, Watcher as _};
 use super::disk::{DiskView, Host, RootId, Spelled, Volume};
 use super::normalise::{Fail, FsView, Observed, Touched, folded_under, settle};
 use super::{
-    Item, Kind, Meta, OwnWrite, Shadow, WatchBatch, WatchError, WatchEvent, WatchMessage,
+    Item, Kind, Landed, Meta, OwnWrite, Shadow, WatchBatch, WatchError, WatchEvent, WatchMessage,
     is_ignored, is_vault_relative,
 };
-use crate::index::Wrote;
+use crate::index::{Content, Wrote};
 
 pub const QUIET: Duration = Duration::from_millis(20);
 pub const MAX_WAIT: Duration = Duration::from_millis(250);
@@ -106,20 +106,35 @@ impl<V: Volume> OwnWrites<'_, V> {
         Recorder::new(&mut self.shadow, &fs).removed(rel)
     }
 
-    pub fn announce(
+    pub fn announce_write(
         &mut self,
         rel: &Path,
-        what: Wrote,
+        written: Meta,
+        what: Landed,
         since: i128,
-        base: Option<Meta>,
     ) -> Result<(), WatchError> {
         let fs = under_root(self.volume, self.root)?;
-        let message = announcement(&self.shadow, &fs, rel, what, since, base)?;
+        Recorder::new(&mut self.shadow, &fs).wrote(rel, written)?;
+        let message = announcement(&self.shadow, &fs, rel, what.into(), since, None)?;
+        send(self.out, WatchMessage::Own(message))
+    }
+
+    pub fn announce_stopped(
+        &mut self,
+        rel: &Path,
+        id: u64,
+        base: Content,
+        base_meta: Meta,
+        since: i128,
+    ) -> Result<(), WatchError> {
+        let fs = under_root(self.volume, self.root)?;
+        let what = Wrote::Stopped { id, base };
+        let message = announcement(&self.shadow, &fs, rel, what, since, Some(base_meta))?;
         send(self.out, WatchMessage::Own(message))
     }
 }
 
-pub fn announcement<F: FsView>(
+fn announcement<F: FsView>(
     shadow: &Shadow,
     fs: &F,
     rel: &Path,
