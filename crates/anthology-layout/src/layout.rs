@@ -480,6 +480,7 @@ struct WrapUnit {
     kind: RunKind,
     lead: f32,
     width: f32,
+    trail: f32,
     ink: Option<(f32, f32)>,
     height: f32,
     is_whitespace: bool,
@@ -538,6 +539,7 @@ fn build_wrap_units<S: TextShaper>(
                         kind: RunKind::Hidden,
                         lead: 0.0,
                         width: 0.0,
+                        trail: 0.0,
                         ink: None,
                         height: base_height,
                         is_whitespace: false,
@@ -567,6 +569,7 @@ fn build_wrap_units<S: TextShaper>(
                     kind: RunKind::InlineBox(box_kind.clone()),
                     lead: 0.0,
                     width,
+                    trail: 0.0,
                     ink,
                     height,
                     is_whitespace: false,
@@ -610,11 +613,8 @@ fn build_wrap_units<S: TextShaper>(
                         range: pair[0]..pair[1],
                         kind: RunKind::Text(*style),
                         lead: unit_lead,
-                        width: if idx == last_idx {
-                            glyph + trail
-                        } else {
-                            glyph
-                        },
+                        width: glyph,
+                        trail: if idx == last_idx { trail } else { 0.0 },
                         ink: (!is_whitespace).then_some((unit_lead, unit_lead + glyph)),
                         height: line_h,
                         is_whitespace,
@@ -693,7 +693,7 @@ fn wrap_units_into_lines(
     for i in 0..units.len() {
         let unit = &units[i];
         if let Some(max_w) = ctx.max_width {
-            while cur_x > ctx.start_x && cur_x + unit.lead + unit.width > max_w {
+            while cur_x > ctx.start_x && cur_x + unit.lead + unit.width + unit.trail > max_w {
                 let split_at = match last_break_unit {
                     Some(brk) if brk > line_start_unit && brk <= i => brk,
                     _ => i,
@@ -710,27 +710,25 @@ fn wrap_units_into_lines(
                 cur_x = ctx.start_x;
                 last_break_unit = None;
                 for (offset_idx, carried) in units[line_start_unit..i].iter().enumerate() {
-                    cur_x += carried.lead + carried.width;
+                    cur_x += carried.lead + carried.width + carried.trail;
                     if carried.is_whitespace {
                         last_break_unit = Some(line_start_unit + offset_idx + 1);
                     }
                 }
             }
         }
-        cur_x += unit.lead + unit.width;
+        cur_x += unit.lead + unit.width + unit.trail;
         if unit.is_whitespace {
             last_break_unit = Some(i + 1);
         }
     }
 
-    let trailing_break =
-        (ctx.content_range.end < ctx.line_range.end).then_some(ctx.content_range.end);
     emit_visual_line(
         &units[line_start_unit..],
         &ctx,
         units[line_start_unit].range.start,
         ctx.line_range.end,
-        trailing_break,
+        Some(ctx.content_range.end),
         out,
     );
 }
@@ -740,12 +738,14 @@ fn emit_visual_line(
     ctx: &LineWrapContext,
     start: usize,
     end: usize,
-    trailing_break_offset: Option<usize>,
+    end_stop_offset: Option<usize>,
     out: &mut Vec<VisualLineLayout>,
 ) {
     let mut runs: Vec<InlineRun> = Vec::new();
     let mut stops: Vec<CaretStop> = Vec::with_capacity(slice.len() + 1);
     let mut x = ctx.start_x;
+    let mut boundary_x = x;
+    let mut prev_trail = 0.0_f32;
     let mut height = ctx.base_height;
 
     let struck = ctx.block_style.is_done_task || ctx.block_style.is_cancelled_task;
@@ -762,12 +762,18 @@ fn emit_visual_line(
             strike = Some(strike.map_or(span, |(s, e)| (s.min(span.0), e.max(span.1))));
         }
         x += unit.lead;
-        for &offset in &unit.grapheme_starts {
-            stops.push(CaretStop { offset, x });
+        for (idx, &offset) in unit.grapheme_starts.iter().enumerate() {
+            let stop_x = if idx == 0 && unit.lead <= 0.0 {
+                boundary_x
+            } else {
+                x
+            };
+            stops.push(CaretStop { offset, x: stop_x });
         }
 
         let can_merge = !matches!(unit.kind, RunKind::InlineBox(_))
             && unit.lead <= 0.0
+            && prev_trail <= 0.0
             && runs
                 .last()
                 .is_some_and(|prev| prev.kind == unit.kind && prev.range.end == unit.range.start);
@@ -787,12 +793,15 @@ fn emit_visual_line(
         }
 
         x += unit.width;
+        boundary_x = x;
+        x += unit.trail;
+        prev_trail = unit.trail;
     }
 
-    if let Some(break_offset) = trailing_break_offset {
+    if let Some(offset) = end_stop_offset {
         stops.push(CaretStop {
-            offset: break_offset,
-            x,
+            offset,
+            x: boundary_x,
         });
     }
 

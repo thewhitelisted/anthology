@@ -969,6 +969,41 @@ fn inactive_pill_slot_is_its_raw_pill_font_width_plus_two_insets() {
     }
 }
 
+fn token_ranges_on(line: usize) -> Vec<Range<usize>> {
+    SLOT_TOKENS
+        .iter()
+        .filter(|(l, _)| *l == line)
+        .map(|(l, t)| {
+            let start = token_start(*l, t);
+            start..start + t.len()
+        })
+        .collect()
+}
+
+fn plain_stops(layout: &Layout, line: usize) -> Vec<(usize, f32)> {
+    let tokens = token_ranges_on(line);
+    layout.lines()[line]
+        .stops
+        .iter()
+        .filter(|s| !tokens.iter().any(|t| (t.start..=t.end).contains(&s.offset)))
+        .map(|s| (s.offset, s.x))
+        .collect()
+}
+
+fn plain_run_xs(layout: &Layout, line: usize) -> Vec<(usize, f32)> {
+    let tokens = token_ranges_on(line);
+    layout.lines()[line]
+        .runs
+        .iter()
+        .filter(|r| {
+            !tokens
+                .iter()
+                .any(|t| t.start <= r.range.start && r.range.end <= t.end)
+        })
+        .map(|r| (r.range.start, r.x))
+        .collect()
+}
+
 #[test]
 fn revealed_token_sits_where_the_label_was_with_equal_insets_and_never_moves_later_text() {
     let inactive = slot_layout(CursorState::bar(SLOT_TEXT.len()));
@@ -993,16 +1028,27 @@ fn revealed_token_sits_where_the_label_was_with_equal_insets_and_never_moves_lat
             assert_eq!(raw_run.x - slot_x, SLOT_PILL_INSET, "{token} leading inset");
             let glyph_end = raw_run.x + token.chars().count() as f32 * SLOT_PILL_CHAR_W;
             assert_eq!(
+                raw_run.x + raw_run.width,
+                glyph_end,
+                "{token} run ends at its glyphs"
+            );
+            assert_eq!(
                 slot_x + slot_w - glyph_end,
                 SLOT_PILL_INSET,
                 "{token} trailing inset"
             );
-            assert_eq!(raw_run.x + raw_run.width, slot_x + slot_w);
             assert_eq!(
-                stops_from(&active, line, end),
-                stops_from(&inactive, line, end),
-                "{token}: text after the token keeps its x"
+                active.x_of(start),
+                slot_x + SLOT_PILL_INSET,
+                "{token} start stop"
             );
+            assert_eq!(active.x_of(end), glyph_end, "{token} end stop is flush");
+            assert_eq!(
+                plain_stops(&active, line),
+                plain_stops(&inactive, line),
+                "{token}: text outside the tokens keeps its x"
+            );
+            assert_eq!(plain_run_xs(&active, line), plain_run_xs(&inactive, line));
             assert_eq!(active.lines()[line].width, inactive.lines()[line].width);
         }
     }
@@ -1027,13 +1073,30 @@ fn revealing_every_pill_on_a_task_line_at_once_never_moves_later_text() {
             continue;
         }
         first_line_tokens += 1;
+        let (slot_x, slot_w) = inactive_slot(*line, token);
+        assert_eq!(
+            active.x_of(start),
+            slot_x + SLOT_PILL_INSET,
+            "{token} start"
+        );
         assert_eq!(
             active.x_of(end),
-            inactive.x_of(end),
-            "{token}: offset after the token keeps its x"
+            slot_x + slot_w - SLOT_PILL_INSET,
+            "{token} end"
         );
     }
     assert_eq!(first_line_tokens, 6, "revealed: {revealed:?}");
+    let after_checkbox = |v: Vec<(usize, f32)>| -> Vec<(usize, f32)> {
+        v.into_iter().filter(|(o, _)| *o >= ship).collect()
+    };
+    assert_eq!(
+        after_checkbox(plain_stops(&active, 0)),
+        after_checkbox(plain_stops(&inactive, 0))
+    );
+    assert_eq!(
+        after_checkbox(plain_run_xs(&active, 0)),
+        after_checkbox(plain_run_xs(&inactive, 0))
+    );
     let done = SLOT_TEXT.find("done").expect("done");
     assert_eq!(stops_from(&active, 0, done), stops_from(&inactive, 0, done));
 }
@@ -1065,7 +1128,54 @@ fn caret_and_clicks_inside_a_revealed_raw_token_map_to_its_bytes() {
             assert_eq!(active.offset_at_point(x + 1.0, y), offset);
             assert_eq!(active.click_offset_at_point(&buf, &doc, x + 1.0, y), offset);
         }
-        assert_eq!(active.x_of(end), slot_x + slot_w);
+        let glyph_end = x0 + token.chars().count() as f32 * SLOT_PILL_CHAR_W;
+        assert_eq!(active.x_of(end), glyph_end, "{token} end stop");
+        assert_eq!(slot_x + slot_w - glyph_end, SLOT_PILL_INSET);
+        assert!(
+            visual
+                .stops
+                .iter()
+                .all(|s| s.x <= glyph_end || s.x >= slot_x + slot_w),
+            "{token}: no caret stop inside the trailing inset"
+        );
+        let selection_x = (active.x_of(start), active.x_of(end));
+        assert_eq!(
+            selection_x,
+            (slot_x + SLOT_PILL_INSET, slot_x + slot_w - SLOT_PILL_INSET),
+            "{token}: selecting the token covers just its glyphs"
+        );
+    }
+}
+
+#[test]
+fn a_revealed_token_at_the_end_of_the_buffer_ends_its_caret_flush_with_the_glyphs() {
+    let text = "Before\n- [ ] Ship #m3";
+    let m3 = text.find("#m3").expect("m3");
+    let buf = buffer(text);
+    let doc = parse(text);
+    let build = |cursor: CursorState| {
+        Layout::build(&buf, &doc, cursor, &SlotShaper, LayoutConfig::default())
+    };
+    let inactive = build(CursorState::bar(0));
+    let pill = inactive.lines()[1]
+        .runs
+        .iter()
+        .find(|r| r.range.start == m3)
+        .expect("pill");
+    assert!(matches!(
+        &pill.kind,
+        RunKind::InlineBox(BoxKind::TaskPill { text }) if text == "#m3"
+    ));
+    let slot = (pill.x, pill.width);
+    for cursor in [CursorState::bar(m3 + 1), CursorState::block(m3)] {
+        let active = build(cursor);
+        assert_eq!(active.x_of(m3), slot.0 + SLOT_PILL_INSET);
+        assert_eq!(active.x_of(text.len()), slot.0 + slot.1 - SLOT_PILL_INSET);
+        assert_eq!(active.lines()[1].width, inactive.lines()[1].width);
+        assert_eq!(
+            active.lines()[1].stops.last().map(|s| s.offset),
+            Some(text.len())
+        );
     }
 }
 

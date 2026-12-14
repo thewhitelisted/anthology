@@ -1372,9 +1372,24 @@ fn adjacent_short_and_long_pills_have_uniform_padding_and_equal_gaps_in_both_sta
             "{name} raw text starts at the label"
         );
         assert_eq!(
-            active.x_of(tail),
-            inactive.x_of(tail),
+            active.x_of(tail + 1),
+            inactive.x_of(tail + 1),
             "{name} keeps later text in place"
         );
+        let tail_run = |layout: &anthology_layout::Layout| {
+            layout.lines()[0]
+                .runs
+                .iter()
+                .find(|r| r.range.start == tail)
+                .map(|r| r.x)
+        };
+        assert_eq!(tail_run(&active), tail_run(&inactive), "{name} tail run x");
     }
+    let last = &pills[3];
+    editor.set_caret(last.3.start + 1);
+    let active = editor
+        .build_layout(&PillTestShaper, LayoutConfig::default())
+        .expect("layout");
+    let label_w = last.0.chars().count() as f32 * PILL_TEST_LABEL_W;
+    assert_eq!(active.x_of(last.3.end), boxes[3].2 + label_w);
 }
