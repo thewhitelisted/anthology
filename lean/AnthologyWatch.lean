@@ -5,3 +5,5 @@ import AnthologyWatch.Examples
 import AnthologyWatch.Witnesses
 import AnthologyWatch.WrongModels
 import AnthologyWatch.Instances
+import AnthologyWatch.RunTheorems
+import AnthologyWatch.RunWrong

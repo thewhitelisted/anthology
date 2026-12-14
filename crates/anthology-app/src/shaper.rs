@@ -1,0 +1,204 @@
+use std::sync::Arc;
+
+use anthology_layout::{BoxKind, BoxSize, InlineBoxKind, LineMetrics, RunStyle, TextShaper};
+use anthology_parse::TaskState;
+use gpui::{Pixels, ShapedLine, SharedString, TextRun, UnderlineStyle, WindowTextSystem, px};
+
+use crate::theme::EditorTheme;
+
+const TAB_SPACES: &str = "    ";
+const BOX_PADDING_X: f32 = 12.0;
+
+pub struct GpuiTextShaper {
+    text_system: Arc<WindowTextSystem>,
+    theme: EditorTheme,
+}
+
+impl GpuiTextShaper {
+    pub fn new(text_system: Arc<WindowTextSystem>, theme: EditorTheme) -> Self {
+        Self { text_system, theme }
+    }
+
+    pub fn theme(&self) -> &EditorTheme {
+        &self.theme
+    }
+
+    pub fn shape_styled_text(&self, text: &str, style: RunStyle) -> ShapedLine {
+        let safe_text = sanitize_single_line(text);
+        let font_size = self.theme.font_size_for_style(style);
+        let color = self.theme.color_for_style(style);
+        let background_color = matches!(style, RunStyle::Code).then_some(self.theme.code_bg);
+        let underline = matches!(style, RunStyle::LinkLabel).then_some(UnderlineStyle {
+            color: Some(color),
+            thickness: px(1.0),
+            wavy: false,
+        });
+        let run = TextRun {
+            len: safe_text.len(),
+            font: self.theme.font_for_style(style),
+            color,
+            background_color,
+            underline,
+            strikethrough: None,
+        };
+        let runs = if safe_text.is_empty() {
+            Vec::new()
+        } else {
+            vec![run]
+        };
+        self.text_system
+            .shape_line(SharedString::from(safe_text), font_size, &runs, None)
+    }
+
+    pub fn shape_box_label(&self, kind: &BoxKind) -> ShapedLine {
+        let label = box_label_text(kind.as_shaper_kind());
+        let style = box_label_style(kind.as_shaper_kind());
+        self.shape_styled_text(&label, style)
+    }
+
+    fn measure_single_line(&self, text: &str, style: RunStyle) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        let shaped = self.shape_styled_text(text, style);
+        sanitize_non_negative(f32::from(shaped.width))
+    }
+}
+
+impl TextShaper for GpuiTextShaper {
+    fn measure_grapheme(&self, cluster: &str, style: RunStyle) -> f32 {
+        match cluster {
+            "" | "\n" | "\r\n" => 0.0,
+            "\t" => self.measure_single_line(TAB_SPACES, style),
+            _ => self.measure_single_line(cluster, style),
+        }
+    }
+
+    fn line_metrics(&self, style: RunStyle) -> LineMetrics {
+        let height = self.theme.line_height_for_style(style);
+        LineMetrics::new(height, height * 0.8, height * 0.2)
+    }
+
+    fn measure_box(&self, kind: InlineBoxKind<'_>) -> BoxSize {
+        let label = box_label_text(kind);
+        let style = box_label_style(kind);
+        let text_w = self.measure_single_line(&label, style);
+        let base_h = self.theme.body_line_height;
+        match kind {
+            InlineBoxKind::InlineMath { .. } => {
+                BoxSize::new((text_w + BOX_PADDING_X).max(24.0), base_h)
+            }
+            InlineBoxKind::DisplayMath { .. } => {
+                BoxSize::new((text_w + BOX_PADDING_X * 2.0).max(80.0), base_h * 1.9)
+            }
+            InlineBoxKind::Frontmatter { .. } => {
+                BoxSize::new((text_w + BOX_PADDING_X * 1.5).max(120.0), base_h)
+            }
+            InlineBoxKind::Checkbox { .. } => BoxSize::new(22.0, base_h),
+            InlineBoxKind::TaskPill { .. } => {
+                BoxSize::new((text_w + BOX_PADDING_X).max(28.0), base_h)
+            }
+        }
+    }
+
+    fn shape_run(&self, text: &str, style: RunStyle, grapheme_offsets: &[usize]) -> Vec<f32> {
+        if grapheme_offsets.is_empty() {
+            return Vec::new();
+        }
+        if text.is_empty() {
+            return vec![0.0; grapheme_offsets.len()];
+        }
+        if text.contains('\t') || text.contains('\n') || text.contains('\r') {
+            let mut xs = Vec::with_capacity(grapheme_offsets.len());
+            let mut cur = 0.0_f32;
+            xs.push(cur);
+            for pair in grapheme_offsets.windows(2) {
+                let cluster = text.get(pair[0]..pair[1]).unwrap_or("");
+                cur += sanitize_non_negative(self.measure_grapheme(cluster, style));
+                xs.push(cur);
+            }
+            return xs;
+        }
+
+        let shaped = self.shape_styled_text(text, style);
+        let mut xs = Vec::with_capacity(grapheme_offsets.len());
+        let mut cur = 0.0_f32;
+        for &offset in grapheme_offsets {
+            let clamped = offset.min(text.len());
+            let raw = f32::from(shaped.x_for_index(clamped));
+            let next = if raw.is_finite() && raw >= cur {
+                raw
+            } else {
+                cur
+            };
+            cur = next;
+            xs.push(cur);
+        }
+        xs
+    }
+}
+
+pub fn box_label_text(kind: InlineBoxKind<'_>) -> String {
+    match kind {
+        InlineBoxKind::InlineMath { tex } => {
+            let trimmed = tex.trim();
+            if trimmed.is_empty() {
+                "math".to_owned()
+            } else {
+                trimmed.replace(['\n', '\r'], " ")
+            }
+        }
+        InlineBoxKind::DisplayMath { tex } => {
+            let trimmed = tex.trim();
+            if trimmed.is_empty() {
+                "display math".to_owned()
+            } else {
+                trimmed.replace(['\n', '\r'], " ")
+            }
+        }
+        InlineBoxKind::Frontmatter { tags, aliases } => {
+            format!("Properties · {tags} tags · {aliases} aliases")
+        }
+        InlineBoxKind::Checkbox { state } => match state {
+            TaskState::Open => "[ ]".to_owned(),
+            TaskState::Done => "[x]".to_owned(),
+            TaskState::Cancelled => "[-]".to_owned(),
+        },
+        InlineBoxKind::TaskPill { text } => text.to_owned(),
+    }
+}
+
+fn box_label_style(kind: InlineBoxKind<'_>) -> RunStyle {
+    match kind {
+        InlineBoxKind::InlineMath { .. } | InlineBoxKind::DisplayMath { .. } => {
+            RunStyle::MathSource
+        }
+        InlineBoxKind::Frontmatter { .. }
+        | InlineBoxKind::Checkbox { .. }
+        | InlineBoxKind::TaskPill { .. } => RunStyle::CollapsedSummary,
+    }
+}
+
+fn sanitize_single_line(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\t' => out.push_str(TAB_SPACES),
+            '\n' | '\r' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn sanitize_non_negative(value: f32) -> f32 {
+    if value.is_finite() && value >= 0.0 {
+        value
+    } else {
+        0.0
+    }
+}
+
+pub fn pixels_to_f32(value: Pixels) -> f32 {
+    f32::from(value)
+}
