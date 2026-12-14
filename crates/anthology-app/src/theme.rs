@@ -1,4 +1,6 @@
 use anthology_layout::{LineBlockStyle, RunStyle};
+
+use crate::shaper::{PILL_FONT_SIZE, PillPart};
 use gpui::{Font, FontWeight, Hsla, Pixels, font, px, rgb, rgba};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +46,7 @@ pub struct EditorTheme {
     pub code_bg: Hsla,
     pub danger: Hsla,
     pub danger_soft: Hsla,
+    pub warning: Hsla,
     pub pill_border: Hsla,
     pub body_font_family: &'static str,
     pub mono_font_family: &'static str,
@@ -69,6 +72,14 @@ impl EditorTheme {
             self.danger
         } else {
             self.text_muted
+        }
+    }
+
+    pub fn pill_part_color(&self, part: PillPart) -> Hsla {
+        match part {
+            PillPart::Syntax => self.syntax,
+            PillPart::Value | PillPart::Tag => self.text_secondary,
+            PillPart::HighPriority => self.warning,
         }
     }
 
@@ -102,6 +113,7 @@ impl Default for EditorTheme {
             code_bg: rgb(0xF6F5F2).into(),
             danger: rgb(0xB3322A).into(),
             danger_soft: rgb(0xFBEAE7).into(),
+            warning: rgb(0xA8650F).into(),
             pill_border: rgb(0xDBD8D2).into(),
             body_font_family: "Iowan Old Style",
             mono_font_family: "Menlo",
@@ -128,7 +140,7 @@ impl EditorTheme {
             RunStyle::Body | RunStyle::LinkLabel | RunStyle::BlockQuote => {
                 font(self.body_font_family)
             }
-            RunStyle::CollapsedSummary => Font {
+            RunStyle::CollapsedSummary | RunStyle::PillToken => Font {
                 weight: FontWeight::MEDIUM,
                 ..font(self.ui_font_family)
             },
@@ -144,6 +156,7 @@ impl EditorTheme {
             RunStyle::Code => self.body_font_size * 0.84,
             RunStyle::SyntaxRevealed | RunStyle::ListMarker => self.body_font_size * 0.82,
             RunStyle::MathSource | RunStyle::Frontmatter | RunStyle::CollapsedSummary => 13.0,
+            RunStyle::PillToken => PILL_FONT_SIZE,
             RunStyle::Body | RunStyle::LinkLabel | RunStyle::BlockQuote => self.body_font_size,
         };
         px(size)
@@ -168,7 +181,7 @@ impl EditorTheme {
         match style {
             RunStyle::Body | RunStyle::Heading(_) => self.text,
             RunStyle::Code => self.text_secondary,
-            RunStyle::SyntaxRevealed | RunStyle::Frontmatter => self.syntax,
+            RunStyle::SyntaxRevealed | RunStyle::Frontmatter | RunStyle::PillToken => self.syntax,
             RunStyle::LinkLabel => self.link,
             RunStyle::MathSource => self.accent,
             RunStyle::BlockQuote | RunStyle::CollapsedSummary | RunStyle::ListMarker => {

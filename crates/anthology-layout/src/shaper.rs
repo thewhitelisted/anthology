@@ -12,6 +12,7 @@ pub enum RunStyle {
     BlockQuote,
     CollapsedSummary,
     ListMarker,
+    PillToken,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

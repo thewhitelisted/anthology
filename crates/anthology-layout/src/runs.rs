@@ -70,6 +70,7 @@ pub struct LineBlockStyle {
     pub is_setext_underline: bool,
     pub is_cancelled_task: bool,
     pub is_done_task: bool,
+    pub task_text_start: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -376,9 +377,11 @@ fn record_line_block_style(
             if let Some(task) = item.task
                 && let Some(line) = line_of_offset(text, item.marker.start)
             {
+                let entry = out.entry(line).or_default();
+                entry.task_text_start = Some(task.checkbox.end);
                 match task.state {
-                    TaskState::Cancelled => out.entry(line).or_default().is_cancelled_task = true,
-                    TaskState::Done => out.entry(line).or_default().is_done_task = true,
+                    TaskState::Cancelled => entry.is_cancelled_task = true,
+                    TaskState::Done => entry.is_done_task = true,
                     TaskState::Open => {}
                 }
             }
@@ -723,7 +726,7 @@ fn push_pill_slot(
 ) {
     let raw = text.slice(span.start..span.end).unwrap_or_default();
     let kind = if revealed {
-        RunKind::Text(RunStyle::SyntaxRevealed)
+        RunKind::Text(RunStyle::PillToken)
     } else {
         RunKind::InlineBox(BoxKind::TaskPill { text: raw })
     };

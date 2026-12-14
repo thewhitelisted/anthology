@@ -56,6 +56,7 @@ pub struct VisualLineLayout {
     pub height: f32,
     pub is_collapsed: bool,
     pub block_style: LineBlockStyle,
+    pub strike: Option<(f32, f32)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -133,6 +134,7 @@ impl Layout {
                     height,
                     is_collapsed: true,
                     block_style: decorations.block_style(logical_line),
+                    strike: None,
                 });
 
                 while logical_line < line_count
@@ -173,6 +175,7 @@ impl Layout {
                     height: base_height,
                     is_collapsed: false,
                     block_style,
+                    strike: None,
                 });
             } else {
                 let logical_runs =
@@ -209,6 +212,7 @@ impl Layout {
                 height: base_height,
                 is_collapsed: false,
                 block_style: LineBlockStyle::default(),
+                strike: None,
             });
         }
 
@@ -474,7 +478,9 @@ impl Layout {
 struct WrapUnit {
     range: Range<usize>,
     kind: RunKind,
+    lead: f32,
     width: f32,
+    ink: Option<(f32, f32)>,
     height: f32,
     is_whitespace: bool,
     grapheme_starts: Vec<usize>,
@@ -530,7 +536,9 @@ fn build_wrap_units<S: TextShaper>(
                     units.push(WrapUnit {
                         range: pair[0]..pair[1],
                         kind: RunKind::Hidden,
+                        lead: 0.0,
                         width: 0.0,
+                        ink: None,
                         height: base_height,
                         is_whitespace: false,
                         grapheme_starts: vec![pair[0]],
@@ -539,21 +547,27 @@ fn build_wrap_units<S: TextShaper>(
             }
             RunKind::InlineBox(box_kind) => {
                 let size = shaper.measure_box(box_kind.as_shaper_kind());
-                let box_width = sanitize_non_negative(size.width);
-                let width = if run.pill_slot {
-                    let raw_width = grapheme_widths(text, run.range.clone(), &boundaries, shaper)
-                        .iter()
-                        .sum::<f32>();
-                    box_width.max(raw_width)
-                } else {
-                    box_width
+                let width = sanitize_non_negative(size.width);
+                let ink = match box_kind {
+                    BoxKind::Checkbox { .. } => None,
+                    BoxKind::TaskPill { .. } => {
+                        let raw_width =
+                            grapheme_widths(text, run.range.clone(), &boundaries, shaper)
+                                .iter()
+                                .sum::<f32>();
+                        let inset = ((width - raw_width) * 0.5).max(0.0);
+                        Some((inset, inset + raw_width))
+                    }
+                    _ => Some((0.0, width)),
                 };
                 let height = sanitize_positive(size.height, base_height).max(base_height);
                 let grapheme_starts = boundaries[..boundaries.len() - 1].to_vec();
                 units.push(WrapUnit {
                     range: run.range.clone(),
                     kind: RunKind::InlineBox(box_kind.clone()),
+                    lead: 0.0,
                     width,
+                    ink,
                     height,
                     is_whitespace: false,
                     grapheme_starts,
@@ -569,29 +583,39 @@ fn build_wrap_units<S: TextShaper>(
                 let line_h =
                     sanitize_positive(shaper.line_metrics(*style).line_height, base_height)
                         .max(base_height);
-                let mut widths = monotone_widths(&raw_xs, boundaries.len() - 1);
-                if run.pill_slot {
-                    let raw_width = widths.iter().sum::<f32>();
-                    let pill_width = sanitize_non_negative(
+                let glyph_widths = monotone_widths(&raw_xs, boundaries.len() - 1);
+                let (lead, trail) = if run.pill_slot {
+                    let raw_width = glyph_widths.iter().sum::<f32>();
+                    let slot_width = sanitize_non_negative(
                         shaper
                             .measure_box(InlineBoxKind::TaskPill { text: &slice })
                             .width,
                     );
-                    if let Some(last) = widths.last_mut() {
-                        *last += (pill_width - raw_width).max(0.0);
-                    }
-                }
+                    let lead = ((slot_width - raw_width) * 0.5).max(0.0);
+                    (lead, (slot_width - raw_width - lead).max(0.0))
+                } else {
+                    (0.0, 0.0)
+                };
+                let last_idx = glyph_widths.len() - 1;
 
                 for (idx, pair) in boundaries.windows(2).enumerate() {
                     let cluster = slice
                         .get(rel_offsets[idx]..rel_offsets[idx + 1])
                         .unwrap_or("");
                     let is_whitespace = cluster == " " || cluster == "\t";
+                    let unit_lead = if idx == 0 { lead } else { 0.0 };
+                    let glyph = glyph_widths[idx];
 
                     units.push(WrapUnit {
                         range: pair[0]..pair[1],
                         kind: RunKind::Text(*style),
-                        width: widths[idx],
+                        lead: unit_lead,
+                        width: if idx == last_idx {
+                            glyph + trail
+                        } else {
+                            glyph
+                        },
+                        ink: (!is_whitespace).then_some((unit_lead, unit_lead + glyph)),
                         height: line_h,
                         is_whitespace,
                         grapheme_starts: vec![pair[0]],
@@ -624,7 +648,7 @@ fn grapheme_widths<S: TextShaper>(
 ) -> Vec<f32> {
     let slice = text.slice(range.clone()).unwrap_or_default();
     let rel_offsets: Vec<usize> = boundaries.iter().map(|&abs| abs - range.start).collect();
-    let raw_xs = shaper.shape_run(&slice, RunStyle::SyntaxRevealed, &rel_offsets);
+    let raw_xs = shaper.shape_run(&slice, RunStyle::PillToken, &rel_offsets);
     monotone_widths(&raw_xs, boundaries.len() - 1)
 }
 
@@ -657,6 +681,7 @@ fn wrap_units_into_lines(
             height: ctx.base_height,
             is_collapsed: false,
             block_style: ctx.block_style,
+            strike: None,
         });
         return;
     }
@@ -668,7 +693,7 @@ fn wrap_units_into_lines(
     for i in 0..units.len() {
         let unit = &units[i];
         if let Some(max_w) = ctx.max_width {
-            while cur_x > ctx.start_x && cur_x + unit.width > max_w {
+            while cur_x > ctx.start_x && cur_x + unit.lead + unit.width > max_w {
                 let split_at = match last_break_unit {
                     Some(brk) if brk > line_start_unit && brk <= i => brk,
                     _ => i,
@@ -685,14 +710,14 @@ fn wrap_units_into_lines(
                 cur_x = ctx.start_x;
                 last_break_unit = None;
                 for (offset_idx, carried) in units[line_start_unit..i].iter().enumerate() {
-                    cur_x += carried.width;
+                    cur_x += carried.lead + carried.width;
                     if carried.is_whitespace {
                         last_break_unit = Some(line_start_unit + offset_idx + 1);
                     }
                 }
             }
         }
-        cur_x += unit.width;
+        cur_x += unit.lead + unit.width;
         if unit.is_whitespace {
             last_break_unit = Some(i + 1);
         }
@@ -723,13 +748,26 @@ fn emit_visual_line(
     let mut x = ctx.start_x;
     let mut height = ctx.base_height;
 
+    let struck = ctx.block_style.is_done_task || ctx.block_style.is_cancelled_task;
+    let strike_from = ctx.block_style.task_text_start.unwrap_or(0);
+    let mut strike: Option<(f32, f32)> = None;
+
     for unit in slice {
         height = height.max(unit.height);
+        if struck
+            && unit.range.start >= strike_from
+            && let Some((ink_start, ink_end)) = unit.ink
+        {
+            let span = (x + ink_start, x + ink_end);
+            strike = Some(strike.map_or(span, |(s, e)| (s.min(span.0), e.max(span.1))));
+        }
+        x += unit.lead;
         for &offset in &unit.grapheme_starts {
             stops.push(CaretStop { offset, x });
         }
 
         let can_merge = !matches!(unit.kind, RunKind::InlineBox(_))
+            && unit.lead <= 0.0
             && runs
                 .last()
                 .is_some_and(|prev| prev.kind == unit.kind && prev.range.end == unit.range.start);
@@ -768,6 +806,7 @@ fn emit_visual_line(
         height,
         is_collapsed: false,
         block_style: ctx.block_style,
+        strike,
     });
 }
 

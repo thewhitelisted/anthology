@@ -1187,9 +1187,10 @@ const PILL_TEST_RAW_W: f32 = 10.0;
 const PILL_TEST_LABEL_W: f32 = 7.0;
 
 impl anthology_layout::TextShaper for PillTestShaper {
-    fn measure_grapheme(&self, cluster: &str, _style: RunStyle) -> f32 {
-        match cluster {
-            "" | "\n" | "\r\n" => 0.0,
+    fn measure_grapheme(&self, cluster: &str, style: RunStyle) -> f32 {
+        match (cluster, style) {
+            ("" | "\n" | "\r\n", _) => 0.0,
+            (_, RunStyle::PillToken) => PILL_TEST_LABEL_W,
             _ => PILL_TEST_RAW_W,
         }
     }
@@ -1213,55 +1214,68 @@ impl anthology_layout::TextShaper for PillTestShaper {
 }
 
 #[test]
-fn adjacent_pills_short_and_long_are_drawn_across_their_slots_with_equal_gaps() {
+fn adjacent_short_and_long_pills_have_uniform_padding_and_equal_gaps_in_both_states() {
     use anthology_app::shaper::{
         PILL_MARGIN_X, PILL_PADDING_X, pill_footprint_width, pill_geometry,
     };
 
     let text = "- [ ] x !med #a @due(2026-12-05) @every(2w) tail\nAfter\n";
+    let tokens = ["!med", "#a", "@due(2026-12-05)", "@every(2w)"];
     let mut editor = EditorState::from_text(text);
     editor.set_caret(text.len());
-    let layout = editor
+    let inactive = editor
         .build_layout(&PillTestShaper, LayoutConfig::default())
         .expect("layout");
-    let pills: Vec<_> = layout.lines()[0]
+    let pills: Vec<_> = inactive.lines()[0]
         .runs
         .iter()
         .filter_map(|run| match &run.kind {
             RunKind::InlineBox(BoxKind::TaskPill { text }) => {
-                let label_w = text.chars().count() as f32 * PILL_TEST_LABEL_W;
-                let raw_w = text.chars().count() as f32 * PILL_TEST_RAW_W;
-                Some((text.clone(), run.x, run.width, label_w, raw_w))
+                Some((text.clone(), run.x, run.width, run.range.clone()))
             }
             _ => None,
         })
         .collect();
     let names: Vec<&str> = pills.iter().map(|p| p.0.as_str()).collect();
-    assert_eq!(names, ["!med", "#a", "@due(2026-12-05)", "@every(2w)"]);
-    assert!(pills.iter().any(|p| pill_footprint_width(p.3) > p.4));
-    assert!(pills.iter().any(|p| pill_footprint_width(p.3) < p.4));
+    assert_eq!(names, tokens);
 
     let boxes: Vec<_> = pills
         .iter()
-        .map(|(name, x, w, label_w, raw_w)| {
-            assert_eq!(
-                *w,
-                pill_footprint_width(*label_w).max(*raw_w),
-                "{name} slot"
-            );
-            let g = pill_geometry(*x, *w, *label_w);
+        .map(|(name, x, w, _)| {
+            let label_w = name.chars().count() as f32 * PILL_TEST_LABEL_W;
+            assert_eq!(*w, pill_footprint_width(label_w), "{name} slot");
+            let g = pill_geometry(*x, *w);
             assert_eq!(g.box_x, x + PILL_MARGIN_X, "{name} box start");
             assert_eq!(g.box_x + g.box_w, x + w - PILL_MARGIN_X, "{name} box end");
-            let left = g.label_x - g.box_x;
-            let right = g.box_x + g.box_w - (g.label_x + label_w);
-            assert_eq!(left, right, "{name} label centred");
-            assert!(left >= PILL_PADDING_X, "{name} padding");
-            (g.box_x, g.box_x + g.box_w)
+            assert_eq!(g.label_x - g.box_x, PILL_PADDING_X, "{name} left padding");
+            assert_eq!(
+                g.box_x + g.box_w - (g.label_x + label_w),
+                PILL_PADDING_X,
+                "{name} right padding"
+            );
+            (g.box_x, g.box_x + g.box_w, g.label_x)
         })
         .collect();
     for pair in boxes.windows(2) {
         assert_eq!(pair[1].0 - pair[0].1, 2.0 * PILL_MARGIN_X + PILL_TEST_RAW_W);
     }
-    let x_after = layout.x_of(text.find(" tail").expect("tail"));
-    assert_eq!(x_after - boxes[3].1, PILL_MARGIN_X);
+    let tail = text.find(" tail").expect("tail");
+    assert_eq!(inactive.x_of(tail) - boxes[3].1, PILL_MARGIN_X);
+
+    for ((name, _, _, range), (_, _, label_x)) in pills.iter().zip(&boxes) {
+        editor.set_caret(range.start + 1);
+        let active = editor
+            .build_layout(&PillTestShaper, LayoutConfig::default())
+            .expect("layout");
+        assert_eq!(
+            active.x_of(range.start),
+            *label_x,
+            "{name} raw text starts at the label"
+        );
+        assert_eq!(
+            active.x_of(tail),
+            inactive.x_of(tail),
+            "{name} keeps later text in place"
+        );
+    }
 }

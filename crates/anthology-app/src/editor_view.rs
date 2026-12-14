@@ -867,6 +867,7 @@ struct EditorPrepaintState {
     inline_boxes: Vec<PaintedInlineBox>,
     checkbox_quads: Vec<PaintQuad>,
     checkbox_paths: Vec<PaintedPath>,
+    strike_quads: Vec<PaintQuad>,
     caret_quad: Option<PaintQuad>,
 }
 
@@ -992,6 +993,7 @@ impl Element for EditorCanvasElement {
                 inline_boxes: Vec::new(),
                 checkbox_quads: Vec::new(),
                 checkbox_paths: Vec::new(),
+                strike_quads: Vec::new(),
                 caret_quad: None,
             };
         };
@@ -1007,6 +1009,7 @@ impl Element for EditorCanvasElement {
                 inline_boxes: Vec::new(),
                 checkbox_quads: Vec::new(),
                 checkbox_paths: Vec::new(),
+                strike_quads: Vec::new(),
                 caret_quad: None,
             };
         };
@@ -1035,6 +1038,8 @@ impl Element for EditorCanvasElement {
         let mut inline_boxes = Vec::new();
         let mut checkbox_quads = Vec::new();
         let mut checkbox_paths = Vec::new();
+        let mut strike_quads = Vec::new();
+        let body_sample = shaper.shape_styled_text("x", RunStyle::Body);
 
         for line in layout.lines() {
             let line_top = line.y - scroll_y;
@@ -1115,6 +1120,20 @@ impl Element for EditorCanvasElement {
             }
 
             let tone = TaskTone::of(&line.block_style);
+            let body_strike_y = run_baseline_offset(&body_sample, line.height)
+                - pixels_to_f32(body_sample.ascent) * 0.3;
+            if let (Some((x0, x1)), Some(color)) = (line.strike, theme.struck_text_color(tone)) {
+                strike_quads.push(fill(
+                    Bounds::new(
+                        point(
+                            bounds.left() + px(x0 - hang),
+                            bounds.top() + px(line_top + body_strike_y),
+                        ),
+                        size(px((x1 - x0).max(0.0)), px(1.0)),
+                    ),
+                    color,
+                ));
+            }
             let line_runs_start = text_runs.len();
             for run in &line.runs {
                 let run_x = run.x - hang;
@@ -1124,7 +1143,11 @@ impl Element for EditorCanvasElement {
                         if let Ok(slice) = content.slice(run.range.clone())
                             && !slice.is_empty()
                         {
-                            let shaped = shaper.shape_styled_text_with_tone(&slice, *style, tone);
+                            let shaped = if *style == RunStyle::PillToken {
+                                shaper.shape_pill_token(&slice, tone)
+                            } else {
+                                shaper.shape_styled_text_with_tone(&slice, *style, tone)
+                            };
                             text_runs.push(PaintedTextRun {
                                 origin: point(
                                     bounds.left() + px(run_x),
@@ -1208,7 +1231,7 @@ impl Element for EditorCanvasElement {
                             theme.pill_fill(text)
                         };
                         let inset_y = 3.5_f32;
-                        let geometry = pill_geometry(run_x, run.width, pixels_to_f32(label.width));
+                        let geometry = pill_geometry(run_x, run.width);
                         let box_h = (line.height - inset_y * 2.0).max(16.0);
                         let box_bounds = Bounds::new(
                             point(
@@ -1328,6 +1351,7 @@ impl Element for EditorCanvasElement {
             inline_boxes,
             checkbox_quads,
             checkbox_paths,
+            strike_quads,
             caret_quad,
         }
     }
@@ -1378,6 +1402,10 @@ impl Element for EditorCanvasElement {
 
         for run in prepaint.text_runs.drain(..) {
             let _ = run.shaped.paint(run.origin, run.line_height, window, cx);
+        }
+
+        for strike in prepaint.strike_quads.drain(..) {
+            window.paint_quad(strike);
         }
 
         if focus_handle.is_focused(window)
