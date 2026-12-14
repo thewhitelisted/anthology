@@ -85,7 +85,10 @@ impl MouseSelection {
                 state.edit_stamp(),
             ));
             self.gesture = None;
-            state.set_caret(state.hit_test_point(layout, press.x, press.y));
+            let at = state.hit_test_point(layout, press.x, press.y);
+            if !vim.leave_visual(at, state) {
+                state.set_caret(at);
+            }
             return PressOutcome::Selected;
         };
         let target = match &self.first {
@@ -150,7 +153,15 @@ impl MouseSelection {
         if !self.gesture_is_current(state) {
             self.gesture = None;
             let Some(unit) = unit else {
-                state.extend_selection_to(state.hit_test_point(layout, press.x, press.y));
+                let at = state.hit_test_point(layout, press.x, press.y);
+                match vim.mode() {
+                    Mode::Visual(kind) if vim.is_enabled() => state.set_vim_selection(Selection {
+                        anchor: state.selection().anchor,
+                        head: at,
+                        kind: SelectionKind::Visual(kind),
+                    }),
+                    _ => state.extend_selection_to(at),
+                }
                 return;
             };
             let anchor = state.selection().anchor;

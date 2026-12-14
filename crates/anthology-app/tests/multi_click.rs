@@ -81,8 +81,12 @@ impl Harness {
             .build_layout(&FormattingShaper, self.config)
             .expect("editable text has a layout");
         if let Some(content) = self.state.content() {
-            check_layout(&VimLayoutAdapter::new(&layout), content)
-                .expect("layout laws hold after every mouse step");
+            check_layout(
+                &VimLayoutAdapter::new(&layout),
+                content,
+                self.state.document(),
+            )
+            .expect("layout laws hold after every mouse step");
         }
         layout
     }
@@ -666,6 +670,105 @@ fn vim_insert_typing_replaces_the_selection_as_one_undo_step() {
 }
 
 #[test]
+fn vim_single_click_in_visual_returns_to_normal_with_the_caret_at_the_click() {
+    let text = "one two three\n";
+    let mut h = Harness::vim(text);
+    h.clicks(h.at(find(text, "two"), 0.5), 2);
+    assert_eq!(h.vim.mode(), Mode::Visual(VisualKind::Char));
+    let three = find(text, "three") + 2;
+    h.clicks(h.at(three, 0.5), 1);
+    assert_eq!(h.vim.mode(), Mode::Normal);
+    assert_eq!(h.vim.mode_label(), "NORMAL");
+    assert_eq!(h.state.selection(), Selection::caret(three));
+    h.key('x');
+    assert_eq!(h.state.text(), "one two thee\n");
+
+    let mut h = Harness::vim(text);
+    h.key('V');
+    assert_eq!(h.vim.mode(), Mode::Visual(VisualKind::Line));
+    h.clicks(h.at(1, 0.5), 1);
+    assert_eq!(h.vim.mode(), Mode::Normal);
+    assert_eq!(h.state.selection(), Selection::caret(1));
+
+    let mut h = Harness::vim(text);
+    h.key('i');
+    h.clicks(h.at(5, 0.5), 1);
+    assert_eq!(h.vim.mode(), Mode::Insert);
+    assert_eq!(h.state.selection(), Selection::caret(5));
+}
+
+#[test]
+fn vim_shift_click_in_visual_extends_the_visual_selection() {
+    let text = "one two three\n";
+    let mut h = Harness::vim(text);
+    h.key('v');
+    h.key('l');
+    h.press(h.at(find(text, "three") + 1, 0.5), 1, true);
+    assert_eq!(h.vim.mode(), Mode::Visual(VisualKind::Char));
+    assert_eq!(
+        h.state.selection().kind,
+        SelectionKind::Visual(VisualKind::Char)
+    );
+    assert_eq!(h.selected(), "one two th");
+    h.key('d');
+    assert_eq!(h.state.text(), "ree\n");
+}
+
+#[test]
+fn vim_replace_typing_replaces_a_mouse_selection_then_keeps_overwriting() {
+    let text = "keep word here\n";
+    let mut h = Harness::vim(text);
+    h.key('R');
+    h.clicks(h.at(find(text, "word"), 0.5), 2);
+    assert_eq!(vim_selection(&h), (Mode::Replace, SelectionKind::Exclusive));
+    assert_eq!(h.selected(), "word");
+    h.key('x');
+    assert_eq!(h.state.text(), "keep x here\n");
+    assert_eq!(h.vim.mode(), Mode::Replace);
+    assert_eq!(h.state.selection(), exclusive(6, 6));
+    h.key('y');
+    assert_eq!(h.state.text(), "keep xyhere\n");
+    h.named(KeyCode::Esc);
+    assert_eq!(h.vim.mode(), Mode::Normal);
+    h.key('u');
+    assert_eq!(h.state.text(), text);
+
+    let mut h = Harness::vim(text);
+    h.key('R');
+    h.clicks(h.at(find(text, "word"), 0.5), 2);
+    h.text("ab");
+    assert_eq!(h.state.text(), "keep ab here\n");
+
+    let mut h = Harness::vim(text);
+    h.key('R');
+    h.clicks(h.at(find(text, "word"), 0.5), 2);
+    h.named(KeyCode::Backspace);
+    assert_eq!(h.state.text(), "keep  here\n");
+    assert_eq!(h.vim.mode(), Mode::Replace);
+}
+
+#[test]
+fn double_click_on_emoji_selects_the_emoji_run_whole() {
+    let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+    let thumbs = "\u{1f44d}\u{1f3fd}";
+    let keycap = "1\u{fe0f}\u{20e3}";
+    let flag = "\u{1f1eb}\u{1f1f7}";
+    let text = format!("hi{family}{thumbs}! a{keycap}b {flag}.\n");
+    let mut h = Harness::new(&text);
+    h.clicks(h.at(find(&text, thumbs), 0.5), 2);
+    assert_eq!(h.selected(), format!("{family}{thumbs}"));
+    let mut h = Harness::new(&text);
+    h.clicks(h.at(find(&text, keycap), 0.5), 2);
+    assert_eq!(h.selected(), keycap);
+    let mut h = Harness::new(&text);
+    h.clicks(h.at(find(&text, flag), 0.5), 2);
+    assert_eq!(h.selected(), flag);
+    let mut h = Harness::new(&text);
+    h.clicks(h.at(0, 0.5), 2);
+    assert_eq!(h.selected(), "hi");
+}
+
+#[test]
 fn mouse_selections_leave_the_layout_laws_intact() {
     let text = "# Head **bold** [link](<a.md>) $x^2$\n- [ ] task @due(2026-12-05) #t\n\nplain\n";
     for count in 1..=3 {
@@ -684,11 +787,14 @@ fn mouse_selections_leave_the_layout_laws_intact() {
 fn a_selection_range_never_splits_a_grapheme() {
     let text = "go e\u{301}te \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}! na\u{ef}ve\n";
     let boundaries: Vec<usize> = {
-        use unicode_segmentation::UnicodeSegmentation;
-        text.grapheme_indices(true)
-            .map(|(i, _)| i)
-            .chain([text.len()])
-            .collect()
+        let h = Harness::new(text);
+        let content = h.state.content().expect("editable text has content");
+        std::iter::successors(Some(0), |&at| {
+            content
+                .next_grapheme_boundary(at)
+                .expect("a boundary has a next boundary query")
+        })
+        .collect()
     };
     for start in boundaries.iter().copied().filter(|&b| b < text.len() - 1) {
         let mut h = Harness::new(text);
