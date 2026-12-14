@@ -290,6 +290,9 @@ theorem eligible_is_a_visible_note : IsAVisibleNote eligible := by
   · rintro ⟨h, d, n, rfl, hn⟩
     exact ⟨h, n, ⟨d, rfl⟩, hn⟩
 
+theorem eligibleWith_is_a_visible_note : IsAVisibleNote (eligibleWith correct) :=
+  eligible_is_a_visible_note
+
 def ListsVisibleFiles (list : Env → Table → List Path) : Prop :=
   ∀ env : Env, list env [] = [] ∧ ∀ p m rest,
     (visible env p = true → list env ((p, m) :: rest) = p :: list env rest) ∧
@@ -298,6 +301,9 @@ def ListsVisibleFiles (list : Env → Table → List Path) : Prop :=
 theorem visibleFiles_lists_visible_files : ListsVisibleFiles visibleFiles :=
   fun _ => ⟨rfl, fun _ _ _ => ⟨fun h => List.filter_cons_of_pos h,
     fun h => List.filter_cons_of_neg (Bool.eq_false_iff.1 h)⟩⟩
+
+theorem visibleFilesWith_lists_visible_files : ListsVisibleFiles (visibleFilesWith correct) :=
+  visibleFiles_lists_visible_files
 
 def LinksToIndexedNotes (target : Env → Targets → Path → Link → Option Path) : Prop :=
   ∀ (env : Env) (ts : Targets) (src : Path) (l : Link) (q : Path), target env ts src l = some q ↔

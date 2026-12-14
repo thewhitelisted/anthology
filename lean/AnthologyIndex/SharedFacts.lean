@@ -58,6 +58,7 @@ theorem rebuild_lists_the_vault : ListsTheVaultFromScratch rebuild := by
   dsimp only
   unfold rebuild rebuildWith
   dsimp only
+  simp only [eligibleWith, visibleFilesWith, correct, ↓reduceIte]
   have paths : ∀ (f : Path × Meta → FileRow), (∀ e, (f e).path = e.1) →
       (((files (stats d)).filter (fun e => eligible env e.1)).map f).map (·.path) =
         (keys (files (stats d))).filter (eligible env) := by
@@ -120,11 +121,12 @@ theorem ListsTheVaultFromScratch.only {f : Rebuilder} (h : ListsTheVaultFromScra
 
 def SetsTheSharedParts (cfg : Config) : Prop :=
   IsARegularFile (isFile cfg) ∧ KeepsRegularFiles (filesWith cfg) ∧
-  NamesWhatWasReported (namesWith cfg) ∧ LinksToIndexedNotes (targetWith cfg) ∧
+  NamesWhatWasReported (namesWith cfg) ∧ ListsVisibleFiles (visibleFilesWith cfg) ∧ IsAVisibleNote (eligibleWith cfg) ∧ LinksToIndexedNotes (targetWith cfg) ∧
   ChangesOnlyTheLinks (linked cfg) ∧ ReportsAgendaWrites (writeBackWith cfg) ∧ ListsTheVaultFromScratch (rebuildWith cfg)
 
 theorem correct_sets_the_shared_parts : SetsTheSharedParts correct :=
   ⟨isFile_is_a_regular_file, filesWith_keeps_regular_files, names_what_was_reported,
+    visibleFilesWith_lists_visible_files, eligibleWith_is_a_visible_note,
     target_is_an_indexed_note, linked_changes_only_the_links, writeBack_reports_agenda_writes,
     rebuildWith_lists_the_vault⟩
 

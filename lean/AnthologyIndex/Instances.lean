@@ -237,6 +237,18 @@ theorem gitignore_is_an_ordinary_hidden_file :
       (stepWith correct toy (run correct toy [scan withGitignore 10])
         (event (.changed [gi] .file) withGitignoreOnline 20)).writes = [] := by decide +kernel
 
+theorem gitignored_note_is_indexed_read_and_linked :
+    (run correct toy [scan draftsBeside 10]).paths = [[d, sharp], [d, s], [d, ss]] ∧
+      (stepWith correct toy .empty (scan draftsBeside 10)).reads = [[d, sharp], [d, s], [d, ss]] ∧
+      ((run correct toy [scan draftsBeside 10]).rowAt [d, s]).map (·.links) = some [([sharp], some [d, sharp])] ∧
+      (run gitignoreHonoured toy [scan draftsBeside 10]).paths = [[d, s], [d, ss]] := by
+  decide +kernel
+
+theorem hidden_file_takes_no_link :
+    linksOfS [scan toHiddenNote 10] = [none] ∧
+      (run { skipsHidden := false } toy [scan toHiddenNote 10]).paths = [[h, a], [s]] := by
+  decide +kernel
+
 def staleAt (p : Path) : FileRow := ⟨p, some oneTask, true, []⟩
 
 def moveSeen (rescanned : List Path) (now : Nat) : Step :=

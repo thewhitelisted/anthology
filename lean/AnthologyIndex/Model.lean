@@ -18,6 +18,8 @@ structure Env where
   fold : Name → Name
   hidden : Name → Bool
   note : Name → Bool
+  ignoreName : Name
+  ignores : Content → Path → Bool
   mtime : Meta → Nat
   onlineOnly : Meta → Bool
   parse : Content → Parsed
@@ -196,6 +198,8 @@ structure Config where
   skip : Skip := .sameStat
   trustsView : Bool := false
   readsOnlineOnly : Bool := false
+  skipsHidden : Bool := true
+  honoursGitignore : Bool := false
   nameOnlyAsEmpty : Bool := false
   linkChoice : LinkChoice := .resolver
   among : Among := .visible
@@ -391,6 +395,22 @@ def eligible (env : Env) (p : Path) : Bool := visible env p && p.getLast?.any en
 
 def visibleFiles (env : Env) (t : Table) : List Path := (keys t).filter (visible env)
 
+def eligibleWith (cfg : Config) (env : Env) (p : Path) : Bool :=
+  if cfg.skipsHidden then eligible env p else wanted p && p.getLast?.any env.note
+
+def visibleFilesWith (cfg : Config) (env : Env) (t : Table) : List Path :=
+  if cfg.skipsHidden then visibleFiles env t else (keys t).filter wanted
+
+def gitignored (cfg : Config) (env : Env) (view : Disk) (p : Path) : Bool :=
+  cfg.honoursGitignore && (List.range p.length).any (fun k =>
+    (lookup view (p.take k ++ [env.ignoreName])).any (fun e => env.ignores e.content (p.drop k)))
+
+def listedWith (cfg : Config) (env : Env) (view : Disk) (p : Path) : Bool :=
+  eligibleWith cfg env p && !gitignored cfg env view p
+
+def shownFilesWith (cfg : Config) (env : Env) (view : Disk) (t : Table) : List Path :=
+  (visibleFilesWith cfg env t).filter (fun p => !gitignored cfg env view p)
+
 def restoreDoubted (cfg : Config) (before after : Memory) : Memory :=
   if cfg.doubtSticks then after
   else after.map (fun e =>
@@ -407,10 +427,10 @@ def gather (cfg : Config) (env : Env) (i : Index) (table : Table) (unreadable : 
     (s : Step) : Gathered :=
   let carried := carryAll cfg env i.table table i.memory
   let start := recordWritten cfg env table (doubtNamed cfg env s.msg table carried) s.msg
-  let last := (table.filter (fun e => eligible env e.1)).foldl (look cfg env unreadable s) ⟨start, []⟩
+  let last := (table.filter (fun e => listedWith cfg env s.view e.1)).foldl (look cfg env unreadable s) ⟨start, []⟩
   let memory := restoreDoubted cfg carried last.memory
   { memory := if cfg.forgetsUnindexed then memory.filter (fun k => table.any (fun e =>
-        e.2.ino == k.1 && eligible env e.1))
+        e.2.ino == k.1 && listedWith cfg env s.view e.1))
       else memory
     reads := last.reads }
 
@@ -428,11 +448,11 @@ def touched (before after : State) (p : Path) : Bool :=
   find before.table p != find after.table p || knownAt before p != knownAt after p ||
     blocked before.unreadable p != blocked after.unreadable p
 
-def settle (cfg : Config) (env : Env) (st : State) (p : Path) : Option FileRow :=
+def settle (cfg : Config) (env : Env) (view : Disk) (st : State) (p : Path) : Option FileRow :=
   match find st.table p with
   | none => none
   | some m =>
-    if !eligible env p then none
+    if !listedWith cfg env view p then none
     else some {
       path := p
       content := ((knownOf st.memory m.ino).map (·.content)).or
@@ -615,11 +635,11 @@ def refresh (cfg : Config) (env : Env) (i : Index) (s : Step) : Out :=
   let after : State := ⟨table, unreadable, got.memory⟩
   let scope := (AnthologyWatch.dedup (keys table ++ i.paths)).filter (fun p =>
     touched before after p || (cfg.rewritesTouched && namesWith cfg env s.msg p))
-  let settled := scope.map (fun p => (p, settle cfg env after p))
+  let settled := scope.map (fun p => (p, settle cfg env s.view after p))
   let indexed := i.paths.filter (fun p => !scope.contains p) ++
     (settled.filter (·.2.isSome)).map (·.1)
-  let was : Targets := ⟨visibleFiles env i.table, i.paths⟩
-  let now : Targets := ⟨visibleFiles env table, indexed⟩
+  let was : Targets := ⟨shownFilesWith cfg env s.view i.table, i.paths⟩
+  let now : Targets := ⟨shownFilesWith cfg env s.view table, indexed⟩
   let rowPart := settled.flatMap (fun x => rowWrites cfg env now x.1 (i.rowAt x.1) x.2)
   let moved := shifted cfg was now
   let linkPart := (i.rows.filter (fun r => !(rowsWritten rowPart).contains r.path)).flatMap
@@ -647,8 +667,8 @@ def rebuildWith (cfg : Config) (env : Env) (last : Nat → Option Content) (d : 
   let t := files (stats d)
   let contentOf (e : Path × Meta) : Option Content :=
     if env.onlineOnly e.2 then last e.2.ino else (lookup d e.1).map (·.content)
-  let listed := t.filter (fun e => eligible env e.1)
-  let ts : Targets := ⟨visibleFiles env t, keys listed⟩
+  let listed := t.filter (fun e => eligibleWith cfg env e.1)
+  let ts : Targets := ⟨visibleFilesWith cfg env t, keys listed⟩
   listed.map (fun e => linked cfg env ts ⟨e.1, contentOf e, env.onlineOnly e.2, []⟩)
 
 def rebuild : Env → (Nat → Option Content) → Disk → List FileRow := rebuildWith correct

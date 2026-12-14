@@ -35,13 +35,14 @@ def toB : Content := 105
 def toSharp : Content := 106
 def toX : Content := 107
 def toLookalike : Content := 108
+def toHidden : Content := 109
 def twinsAndC : Content := 110
 def shifted : Content := 111
 def shiftedCDone : Content := 112
 def twinsLater : Content := 113
 def notText : Content := 114
 
-def toyParse (n : Content) : Parsed :=
+def toyParseText (n : Content) : Parsed :=
   if n = oneTask then ⟨[], [taskAt 0 1]⟩
   else if n = twoTasks then ⟨[], [taskAt 0 1, taskAt 20 2]⟩
   else if n = toA then ⟨[[A]], []⟩
@@ -55,6 +56,8 @@ def toyParse (n : Content) : Parsed :=
     ⟨[], [taskAt 0 9, taskAt 20 1, taskAt 40 1, taskAt 80 3 .done]⟩
   else if n = twinsLater then ⟨[], [taskAt 0 1, taskAt 35 1, taskAt 75 3]⟩
   else ⟨[], []⟩
+
+def toyParse (n : Content) : Parsed := if n = toHidden then ⟨[[h, a]], []⟩ else toyParseText n
 
 def toyTarget (src : Path) (l : Link) : Path :=
   l.foldl (fun acc n => if n = upName then acc.dropLast else acc ++ [n]) src.dropLast
@@ -76,6 +79,8 @@ def toy : Env where
   fold := toyFold
   hidden n := 60 ≤ n && n < 70
   note n := 10 ≤ n && n < 30
+  ignoreName := gi
+  ignores c q := q.contains c
   mtime m := m.stamp
   onlineOnly m := m.cstamp % 2 == 1
   parse := toyParse
@@ -170,10 +175,18 @@ theorem toyResolve_has_key (ps : List Path) (src : Path) (l : Link) (p : Path)
     rfl
   · exact eq_of_beq (List.mem_filter.1 (leastPath_spec hr).1).2
 
-theorem toyParse_offsets (n : Content) : ((toyParse n).tasks.map (·.loc.offset)).Nodup := by
-  unfold toyParse
+theorem toyParse_toHidden : toyParse toHidden = ⟨[[h, a]], []⟩ := by decide
+
+theorem toyParseText_offsets (n : Content) : ((toyParseText n).tasks.map (·.loc.offset)).Nodup := by
+  unfold toyParseText
   repeat' split
   all_goals simp [taskAt]
+
+theorem toyParse_offsets (n : Content) : ((toyParse n).tasks.map (·.loc.offset)).Nodup := by
+  unfold toyParse
+  split
+  · simp
+  · exact toyParseText_offsets n
 
 theorem pow_odd_inj : ∀ (m n i j : Nat), 2 ^ m * (2 * i + 1) = 2 ^ n * (2 * j + 1) → m = n ∧ i = j
   | 0, 0, i, j, hm => by simp at hm; omega
@@ -317,6 +330,10 @@ def lookalikeAbsent : Disk := [([ss], file 1 1 plain), ([s], file 3 1 toLookalik
 def lookalikeBeside : Disk := lookalikeAbsent ++ [([lookalike], file 2 11 plain)]
 
 def toAttachment : Disk := [([x], file 1 1 plain), ([s], file 3 1 toX)]
+def draftsIgnored : Disk :=
+  [([gi], file 8 1 sharp), ([d], folder 3), ([d, sharp], file 4 1 oneTask), ([d, s], file 5 1 toSharp)]
+def draftsBeside : Disk := draftsIgnored ++ [([d, ss], file 6 1 plain)]
+def toHiddenNote : Disk := [([h], folder 6), ([h, a], file 21 1 plain), ([s], file 3 1 toHidden)]
 
 def linkedPair : Disk := [([a], file 1 1 plain), ([b], symlink 2 twoTasks)]
 def turnedSymlink : Disk := [([a], symlink 9 plain)]

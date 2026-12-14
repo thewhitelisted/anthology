@@ -286,6 +286,12 @@ theorem wrong_git_is_visible : ¬ IsVisible (fun env p => inTheOpen env p) := fu
 theorem wrong_note_by_its_folder : ¬ IsAVisibleNote (fun env p => visible env p && p.any env.note) :=
   fun h => absurd (agree_at (fun f => f toy [a, x]) h.only) (by decide +kernel)
 
+theorem wrong_hidden_note_is_eligible : ¬ IsAVisibleNote (eligibleWith { skipsHidden := false }) :=
+  fun wrong => absurd (agree_at (fun f => f toy [d, h, c]) wrong.only) (by decide +kernel)
+
+theorem wrong_hidden_files_are_listed : ¬ ListsVisibleFiles (visibleFilesWith { skipsHidden := false }) :=
+  fun wrong => absurd (agree_at (fun f => f toy [([h, x], ⟨1, .file, 1, 2⟩)]) wrong.only) (by decide +kernel)
+
 theorem wrong_only_notes_are_visible :
     ¬ ListsVisibleFiles (fun env t => (visibleFiles env t).filter (eligible env)) := fun h =>
   absurd (agree_at (fun f => f toy [([a], ⟨1, .file, 1, 2⟩), ([d, x], ⟨2, .file, 1, 2⟩)]) h.only)

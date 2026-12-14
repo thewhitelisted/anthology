@@ -109,6 +109,18 @@ theorem wrong_indexing_symlinks_breaks_rows_are_eligible_files :
   revert this
   decide +kernel
 
+theorem wrong_indexing_hidden_notes_breaks_rows_are_eligible_files :
+    ¬ RowsAreEligibleFiles { skipsHidden := false } := by
+  intro wrong
+  have := wrong toy [scan hiddenNote 10] [h, a] toyLaws
+  have shown : ((run { skipsHidden := false } toy [scan hiddenNote 10]).rowAt [h, a]).isSome = true := by
+    decide +kernel
+  have file : (AnthologyWatch.find (run { skipsHidden := false } toy [scan hiddenNote 10]).table [h, a]).any
+      (fun m => decide (m.kind = .file)) = true := by decide +kernel
+  have hidden : eligible toy [h, a] = false := by decide +kernel
+  rw [shown, file, hidden] at this
+  cases this
+
 theorem wrong_name_only_as_empty_note_breaks_rows_show_last_known :
     ¬ RowsShowLastKnown { nameOnlyAsEmpty := true } := by
   intro h
@@ -136,6 +148,18 @@ theorem wrong_relinking_only_on_indexed_files_breaks_links_match_vault :
     ⟨[s], some toLookalike, false, [([lookalike], some [ss])]⟩ toyLaws (by decide +kernel)
   revert this
   decide +kernel
+
+theorem wrong_linking_to_hidden_files_breaks_links_match_vault :
+    ¬ LinksMatchVault { skipsHidden := false } := by
+  intro wrong
+  have := wrong toy [scan toHiddenNote 10] [s] ⟨[s], some toHidden, false, [([h, a], some [h, a])]⟩ toyLaws
+    (by decide +kernel)
+  have hidden : toy.resolve (visibleFiles toy (run { skipsHidden := false } toy [scan toHiddenNote 10]).table)
+      [s] [h, a] = none := by decide +kernel
+  have parsed : parsedLinks toy (some toHidden) = [[h, a]] := by decide +kernel
+  dsimp only at this
+  rw [parsed] at this
+  simp [hidden] at this
 
 theorem wrong_linking_to_attachments_breaks_links_match_vault :
     ¬ LinksMatchVault { keepsUnindexedTargets := true } := by
@@ -273,6 +297,18 @@ theorem wrong_rereading_everything_breaks_reads_only_needed : ¬ ReadsOnlyNeeded
   cases hm
   revert hu
   decide +kernel
+
+theorem wrong_reading_hidden_notes_breaks_reads_only_needed :
+    ¬ ReadsOnlyNeeded { skipsHidden := false } := by
+  intro wrong
+  obtain ⟨m, hm, hk, _⟩ := (wrong toy [] (scan hiddenNote 10) toyLaws).2.2.1 [h, a] (by decide +kernel)
+  have hs : AnthologyWatch.find (stepWith { skipsHidden := false } toy
+      (run { skipsHidden := false } toy []) (scan hiddenNote 10)).index.table [h, a] =
+      some (file 21 1 oneTask).stat := by decide +kernel
+  rw [hs] at hm
+  cases hm
+  have hidden : eligible toy [h, a] = false := by decide +kernel
+  simp [mustKnow, hidden] at hk
 
 theorem wrong_reading_evicted_files_breaks_never_reads_online_only :
     ¬ NeverReadsOnlineOnly { readsOnlineOnly := true } := by
@@ -452,6 +488,50 @@ theorem wrong_no_racy_rule_breaks_named_note_is_current :
   rw [hn] at hr
   cases hr
   revert hc
+  decide +kernel
+
+def gitignoreHonoured : Config := { honoursGitignore := true }
+
+theorem wrong_honouring_gitignore_breaks_tracks_vault : ¬ TracksVault gitignoreHonoured := by
+  intro wrong
+  have := wrong toy [] (scan draftsIgnored 10) toyLaws (caught (by decide +kernel)) [d, sharp]
+  have missing : (run gitignoreHonoured toy ([] ++ [scan draftsIgnored 10])).rowAt [d, sharp] = none := by
+    decide +kernel
+  have listed : (rowIn (rebuild toy (lastKnown gitignoreHonoured toy ([] ++ [scan draftsIgnored 10]))
+      (scan draftsIgnored 10).view) [d, sharp]).isSome = true := by decide +kernel
+  rw [missing] at this
+  rw [← this] at listed
+  cases listed
+
+theorem wrong_honouring_gitignore_breaks_rows_are_eligible_files :
+    ¬ RowsAreEligibleFiles gitignoreHonoured := by
+  intro wrong
+  have := wrong toy [scan draftsIgnored 10] [d, sharp] toyLaws
+  have missing : (run gitignoreHonoured toy [scan draftsIgnored 10]).rowAt [d, sharp] = none := by
+    decide +kernel
+  have file : (AnthologyWatch.find (run gitignoreHonoured toy [scan draftsIgnored 10]).table [d, sharp]).any
+      (fun m => decide (m.kind = .file)) = true := by decide +kernel
+  have note : eligible toy [d, sharp] = true := by decide +kernel
+  rw [missing, file, note] at this
+  cases this
+
+theorem wrong_honouring_gitignore_breaks_reads_only_needed : ¬ ReadsOnlyNeeded gitignoreHonoured := by
+  intro wrong
+  have read := (wrong toy [] (scan draftsIgnored 10) toyLaws).2.2.2 (by decide +kernel)
+    ([d, sharp], (file 4 1 oneTask).stat) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
+  have unread : learns (scan draftsIgnored 10)
+      (stepWith gitignoreHonoured toy (run gitignoreHonoured toy []) (scan draftsIgnored 10))
+      ([d, sharp], (file 4 1 oneTask).stat).snd.ino = false := by
+    decide +kernel
+  rw [unread] at read
+  cases read
+
+theorem wrong_honouring_gitignore_breaks_links_match_vault : ¬ LinksMatchVault gitignoreHonoured := by
+  intro wrong
+  have := wrong toy [scan draftsBeside 10] [d, s] ⟨[d, s], some toSharp, false, [([sharp], some [d, ss])]⟩
+    toyLaws (by decide +kernel)
+  revert this
   decide +kernel
 
 theorem skipping_needs_edits_to_show :
