@@ -6,7 +6,7 @@ pub mod shaper;
 pub mod theme;
 pub mod vim_host;
 
-pub use command_registry::{CommandAction, CommandRegistry, CommandResult};
+pub use command_registry::{CommandAction, CommandRegistry, CommandResult, TaskCommand};
 pub use editor_state::{
     BufferState, DocumentSource, EditorSaveError, EditorState, MOUSE_DRAG_THRESHOLD_PX,
     MouseDragTracker,

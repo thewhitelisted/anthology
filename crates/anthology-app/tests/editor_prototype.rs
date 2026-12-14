@@ -1,12 +1,14 @@
 use std::fs;
 
+use std::ops::Range;
+
 use anthology_app::{
-    DocumentSource, EditorSaveError, EditorState, EditorTheme, MOUSE_DRAG_THRESHOLD_PX,
-    MouseDragTracker, VimLayoutAdapter, heading_hang_offset, resolve_ime_selection,
-    utf8_offset_to_utf16, utf16_offset_to_utf8,
+    CommandRegistry, CommandResult, DocumentSource, EditorSaveError, EditorState, EditorTheme,
+    MOUSE_DRAG_THRESHOLD_PX, MouseDragTracker, TaskCommand, VimLayoutAdapter, heading_hang_offset,
+    resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
 };
 use anthology_layout::{BoxKind, CaretShape, LayoutConfig, MonospaceShaper, RunKind, RunStyle};
-use anthology_vim::check_layout;
+use anthology_vim::{CommandName, Invocation, check_layout};
 
 #[test]
 fn file_load_edit_save_preserves_bom_and_crlf() {
@@ -283,110 +285,6 @@ fn ime_utf16_conversion_and_relative_selection_handle_emoji_and_cjk() {
 }
 
 #[test]
-fn clicking_checkbox_toggles_state_as_one_undo_step_without_moving_caret() {
-    let text = "Intro line\n- [ ] Open task\n- [x] Done task\n- [-] Cancelled task\n";
-    let mut editor = EditorState::from_text(text);
-    let shaper = MonospaceShaper::new(10.0, 20.0);
-    editor.set_caret(0);
-
-    let layout = editor
-        .build_layout(&shaper, LayoutConfig::default())
-        .expect("layout");
-
-    let open_line = &layout.lines()[1];
-    let open_cb = open_line
-        .runs
-        .iter()
-        .find(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::Checkbox { .. })))
-        .expect("open checkbox run");
-    let hit = editor
-        .checkbox_range_at_point(&layout, open_cb.x + open_cb.width * 0.5, open_line.y + 10.0)
-        .expect("hit open checkbox");
-    assert!(editor.toggle_checkbox_at_range(hit));
-    assert_eq!(editor.selection().head, 0);
-    assert!(editor.text().contains("- [x] Open task"));
-
-    let layout = editor
-        .build_layout(&shaper, LayoutConfig::default())
-        .expect("layout");
-    assert!(
-        layout.lines()[1]
-            .runs
-            .iter()
-            .any(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::Checkbox { .. }))),
-        "toggling checkbox by click must keep task line rendered without jumping into raw syntax"
-    );
-
-    let cancel_line = &layout.lines()[3];
-    let cancel_cb = cancel_line
-        .runs
-        .iter()
-        .find(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::Checkbox { .. })))
-        .expect("cancelled checkbox run");
-    let hit_cancel = editor
-        .checkbox_range_at_point(
-            &layout,
-            cancel_cb.x + cancel_cb.width * 0.5,
-            cancel_line.y + 10.0,
-        )
-        .expect("hit cancelled checkbox");
-    assert!(editor.toggle_checkbox_at_range(hit_cancel));
-    assert!(editor.text().contains("- [ ] Cancelled task"));
-    assert_eq!(editor.selection().head, 0);
-
-    assert!(editor.undo());
-    assert!(editor.text().contains("- [-] Cancelled task"));
-    assert!(editor.undo());
-    assert_eq!(editor.text(), text);
-}
-
-#[test]
-fn cmd_enter_task_toggle_handles_selection_and_ignores_code_and_frontmatter() {
-    let text = "\
----
-note: - [ ] not a task
----
-Plain paragraph
-- [ ] First task
-- [x] Second task
-- [-] Third task
-```markdown
-- [ ] Code fence fake task
-```
-";
-    let mut editor = EditorState::from_text(text);
-
-    let plain_off = text.find("Plain").expect("plain");
-    editor.set_caret(plain_off);
-    assert!(!editor.toggle_tasks_in_selection());
-    assert!(!editor.can_undo());
-
-    let fence_off = text.find("Code fence").expect("fence");
-    editor.set_caret(fence_off);
-    assert!(!editor.toggle_tasks_in_selection());
-    assert!(!editor.can_undo());
-
-    let fm_off = text.find("note:").expect("fm");
-    editor.set_caret(fm_off);
-    assert!(!editor.toggle_tasks_in_selection());
-    assert!(!editor.can_undo());
-
-    let first_off = text.find("First").expect("first");
-    let third_off = text.find("Third").expect("third");
-    editor.set_selection(first_off, third_off + 5);
-    assert!(editor.toggle_tasks_in_selection());
-    assert!(editor.text().contains("- [x] First task"));
-    assert!(editor.text().contains("- [ ] Second task"));
-    assert!(editor.text().contains("- [ ] Third task"));
-    assert!(editor.text().contains("- [ ] Code fence fake task"));
-    assert!(editor.text().contains("note: - [ ] not a task"));
-
-    assert!(editor.undo());
-    assert_eq!(editor.text(), text);
-    assert!(!editor.can_undo());
-}
-
-#[test]
 fn click_inside_inactive_math_places_caret_inside_tex_and_reveals() {
     let text = "Intro $x^2 + y^2 = z^2$ outro\n\n$$\na + b\nc + d\n$$\n\nEnd";
     let mut editor = EditorState::from_text(text);
@@ -637,57 +535,199 @@ Body
     }
 }
 
-#[test]
-fn alt_clicking_checkbox_toggles_cancelled_state_and_marks_cancelled_line_style() {
-    let text = "Top\n- [ ] Open item\n- [x] Done item\n";
-    let mut editor = EditorState::from_text(text);
+fn task_registry() -> CommandRegistry {
+    let mut registry = CommandRegistry::new();
+    registry.set_today_override(Some("2026-12-13".to_owned()));
+    registry
+}
+
+fn run_command(registry: &CommandRegistry, name: &str, editor: &mut EditorState) -> CommandResult {
+    let invocation = Invocation {
+        name: CommandName::new(name).expect("command name"),
+        count: None,
+    };
+    registry.execute(&invocation, editor)
+}
+
+fn checkbox_hit(editor: &EditorState, line_index: usize) -> Range<usize> {
     let shaper = MonospaceShaper::new(10.0, 20.0);
-    editor.set_caret(0);
-
     let layout = editor
         .build_layout(&shaper, LayoutConfig::default())
         .expect("layout");
-    let open_line = &layout.lines()[1];
-    assert!(!open_line.block_style.is_cancelled_task);
-    let open_cb = open_line
+    let line = &layout.lines()[line_index];
+    let checkbox = line
         .runs
         .iter()
         .find(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::Checkbox { .. })))
-        .expect("open checkbox");
-    let hit = editor
-        .checkbox_range_at_point(&layout, open_cb.x + open_cb.width * 0.5, open_line.y + 10.0)
-        .expect("hit open checkbox");
+        .expect("checkbox run");
+    editor
+        .checkbox_range_at_point(&layout, checkbox.x + checkbox.width * 0.5, line.y + 10.0)
+        .expect("hit checkbox")
+}
 
-    assert!(editor.toggle_checkbox_cancelled_at_range(hit.clone()));
-    assert!(editor.text().contains("- [-] Open item"));
-    assert_eq!(editor.selection().head, 0);
+fn click_checkbox(
+    registry: &CommandRegistry,
+    editor: &mut EditorState,
+    line_index: usize,
+    command: TaskCommand,
+) -> CommandResult {
+    let hit = checkbox_hit(editor, line_index);
+    registry.execute_task_at(command, hit.start, editor)
+}
 
-    let layout = editor
-        .build_layout(&shaper, LayoutConfig::default())
-        .expect("layout");
-    assert!(layout.lines()[1].block_style.is_cancelled_task);
-
-    assert!(editor.toggle_checkbox_cancelled_at_range(hit));
-    assert!(editor.text().contains("- [ ] Open item"));
-
-    let done_line = &layout.lines()[2];
-    let done_cb = done_line
-        .runs
-        .iter()
-        .find(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::Checkbox { .. })))
-        .expect("done checkbox");
-    let hit_done = editor
-        .checkbox_range_at_point(&layout, done_cb.x + done_cb.width * 0.5, done_line.y + 10.0)
-        .expect("hit done checkbox");
-    assert!(editor.toggle_checkbox_cancelled_at_range(hit_done));
-    assert!(editor.text().contains("- [-] Done item"));
-
-    assert!(editor.undo());
-    assert!(editor.text().contains("- [x] Done item"));
+fn selected_text(editor: &EditorState) -> String {
+    let selection = editor.selection();
+    let low = selection.anchor.min(selection.head);
+    let high = selection.anchor.max(selection.head);
+    editor.text()[low..high].to_owned()
 }
 
 #[test]
-fn cmd_alt_enter_cancel_toggle_handles_selection_and_ignores_code_and_frontmatter() {
+fn clicking_checkbox_runs_task_toggle_on_its_line_without_moving_caret_or_selection() {
+    let text = "Intro line\n- [ ] Open task\n- [x] Done task @done(2026-12-12)\n- [-] Cancelled task\nTail line\n";
+    let registry = task_registry();
+    let mut editor = EditorState::from_text(text);
+    let tail = text.find("Tail").expect("tail");
+    editor.set_selection(tail, tail + 4);
+
+    assert!(click_checkbox(&registry, &mut editor, 1, TaskCommand::Toggle).mutated);
+    assert!(editor.text().contains("- [x] Open task\n"));
+    assert_eq!(editor.selection().anchor, tail);
+    assert_eq!(editor.selection().head, tail + 4);
+
+    assert!(click_checkbox(&registry, &mut editor, 2, TaskCommand::Toggle).mutated);
+    assert!(editor.text().contains("- [ ] Done task\n"));
+    assert!(!editor.text().contains("@done"));
+    assert_eq!(selected_text(&editor), "Tail");
+
+    assert!(click_checkbox(&registry, &mut editor, 3, TaskCommand::Toggle).mutated);
+    assert!(editor.text().contains("- [ ] Cancelled task\n"));
+    assert_eq!(selected_text(&editor), "Tail");
+
+    let layout = editor
+        .build_layout(&MonospaceShaper::new(10.0, 20.0), LayoutConfig::default())
+        .expect("layout");
+    assert!(
+        layout.lines()[1]
+            .runs
+            .iter()
+            .any(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::Checkbox { .. }))),
+        "a clicked task line stays rendered instead of revealing raw syntax"
+    );
+
+    assert!(editor.undo());
+    assert!(editor.text().contains("- [-] Cancelled task"));
+    assert!(editor.undo());
+    assert!(editor.text().contains("- [x] Done task @done(2026-12-12)"));
+    assert!(editor.undo());
+    assert_eq!(editor.text(), text);
+    assert!(!editor.can_undo());
+}
+
+#[test]
+fn clicking_repeating_task_checkbox_advances_dates_and_stays_open() {
+    let text = "Intro\n- [ ] Water plants @every(1w) @sched(2026-12-13)\n";
+    let registry = task_registry();
+    let mut editor = EditorState::from_text(text);
+    editor.set_caret(2);
+
+    assert!(click_checkbox(&registry, &mut editor, 1, TaskCommand::Toggle).mutated);
+    assert_eq!(
+        editor.text(),
+        "Intro\n- [ ] Water plants @every(1w) @sched(2026-12-20)\n"
+    );
+    assert_eq!(editor.selection().head, 2);
+
+    assert!(editor.undo());
+    assert_eq!(editor.text(), text);
+    assert!(!editor.can_undo());
+}
+
+#[test]
+fn clicking_repeating_task_past_max_aborts_with_toast_and_no_undo_entry() {
+    let text = "Intro\n- [ ] overflow @sched(9999-12-30) @every(1w)\n";
+    let registry = task_registry();
+    let mut editor = EditorState::from_text(text);
+    editor.set_caret(2);
+
+    let result = click_checkbox(&registry, &mut editor, 1, TaskCommand::Toggle);
+    assert!(!result.mutated);
+    assert!(result.applied.is_empty());
+    assert_eq!(editor.text(), text);
+    assert!(!editor.can_undo());
+    assert_eq!(editor.status_message(), "Repeat goes past 9999-12-31");
+    assert_eq!(editor.selection().head, 2);
+}
+
+#[test]
+fn clicking_non_task_line_through_task_command_is_a_no_op() {
+    let text = "Plain line\n- bullet\n";
+    let registry = task_registry();
+    let mut editor = EditorState::from_text(text);
+    for offset in [0, text.find("bullet").expect("bullet"), text.len()] {
+        let result = registry.execute_task_at(TaskCommand::Toggle, offset, &mut editor);
+        assert!(!result.mutated);
+        let result = registry.execute_task_at(TaskCommand::Cancel, offset, &mut editor);
+        assert!(!result.mutated);
+    }
+    assert_eq!(editor.text(), text);
+    assert!(!editor.can_undo());
+}
+
+#[test]
+fn cmd_enter_task_toggle_handles_selection_and_ignores_code_and_frontmatter() {
+    let text = "\
+---
+note: - [ ] not a task
+---
+Plain paragraph
+- [ ] First task
+- [x] Second task @done(2026-12-12)
+- [-] Third task
+```markdown
+- [ ] Code fence fake task
+```
+";
+    let registry = task_registry();
+    let mut editor = EditorState::from_text(text);
+
+    for needle in ["Plain", "Code fence", "note:"] {
+        editor.set_caret(text.find(needle).expect("needle"));
+        assert!(!run_command(&registry, "task.toggle", &mut editor).mutated);
+        assert!(!editor.can_undo());
+    }
+
+    let first_off = text.find("First").expect("first");
+    let third_off = text.find("Third").expect("third");
+    editor.set_selection(first_off, third_off + 5);
+    assert!(run_command(&registry, "task.toggle", &mut editor).mutated);
+    assert!(editor.text().contains("- [x] First task\n"));
+    assert!(editor.text().contains("- [ ] Second task\n"));
+    assert!(editor.text().contains("- [ ] Third task\n"));
+    assert!(editor.text().contains("- [ ] Code fence fake task"));
+    assert!(editor.text().contains("note: - [ ] not a task"));
+
+    assert!(editor.undo());
+    assert_eq!(editor.text(), text);
+    assert!(!editor.can_undo());
+}
+
+#[test]
+fn cmd_enter_batch_with_task_past_max_aborts_whole_batch_without_undo_entry() {
+    let text = "- [ ] normal task\n- [ ] Water plants @every(1w) @sched(2026-12-13)\n- [ ] overflow @sched(9999-12-30) @every(1w)\n";
+    let registry = task_registry();
+    let mut editor = EditorState::from_text(text);
+    editor.set_selection(0, text.len());
+
+    let result = run_command(&registry, "task.toggle", &mut editor);
+    assert!(!result.mutated);
+    assert_eq!(editor.text(), text);
+    assert!(!editor.can_undo());
+    assert_eq!(editor.status_message(), "Repeat goes past 9999-12-31");
+}
+
+#[test]
+fn cmd_alt_enter_task_cancel_handles_selection_and_ignores_code_and_frontmatter() {
     let text = "\
 ---
 note: - [ ] not a task
@@ -700,29 +740,124 @@ Plain paragraph
 - [ ] Code fence fake task
 ```
 ";
+    let registry = task_registry();
     let mut editor = EditorState::from_text(text);
 
-    let plain_off = text.find("Plain").expect("plain");
-    editor.set_caret(plain_off);
-    assert!(!editor.toggle_tasks_cancelled_in_selection());
-    assert!(!editor.can_undo());
-
-    let fence_off = text.find("Code fence").expect("fence");
-    editor.set_caret(fence_off);
-    assert!(!editor.toggle_tasks_cancelled_in_selection());
-    assert!(!editor.can_undo());
+    for needle in ["Plain", "Code fence", "note:"] {
+        editor.set_caret(text.find(needle).expect("needle"));
+        assert!(!run_command(&registry, "task.cancel", &mut editor).mutated);
+        assert!(!editor.can_undo());
+    }
 
     let first_off = text.find("First").expect("first");
     let third_off = text.find("Third").expect("third");
     editor.set_selection(first_off, third_off + 5);
-    assert!(editor.toggle_tasks_cancelled_in_selection());
-    assert!(editor.text().contains("- [-] First task"));
-    assert!(editor.text().contains("- [-] Second task"));
-    assert!(editor.text().contains("- [ ] Third task"));
+    assert!(run_command(&registry, "task.cancel", &mut editor).mutated);
+    assert!(editor.text().contains("- [-] First task\n"));
+    assert!(editor.text().contains("- [-] Second task\n"));
+    assert!(editor.text().contains("- [ ] Third task\n"));
     assert!(editor.text().contains("- [ ] Code fence fake task"));
     assert!(editor.text().contains("note: - [ ] not a task"));
 
     assert!(editor.undo());
+    assert_eq!(editor.text(), text);
+    assert!(!editor.can_undo());
+}
+
+#[test]
+fn cmd_alt_enter_task_cancel_never_advances_repeats_and_reopen_clears_done() {
+    let text = "\
+- [ ] Water plants @every(1w) @sched(2026-12-13)
+- [x] Filed taxes @done(2026-12-12)
+- [ ] overflow @sched(9999-12-30) @every(1w)
+";
+    let registry = task_registry();
+    let mut editor = EditorState::from_text(text);
+    editor.set_selection(0, text.len());
+
+    assert!(run_command(&registry, "task.cancel", &mut editor).mutated);
+    assert_eq!(
+        editor.text(),
+        "\
+- [-] Water plants @every(1w) @sched(2026-12-13)
+- [-] Filed taxes @done(2026-12-12)
+- [-] overflow @sched(9999-12-30) @every(1w)
+"
+    );
+    assert_eq!(editor.status_message(), "Scratch buffer");
+
+    editor.set_selection(0, editor.text().len());
+    assert!(run_command(&registry, "task.cancel", &mut editor).mutated);
+    assert_eq!(
+        editor.text(),
+        "\
+- [ ] Water plants @every(1w) @sched(2026-12-13)
+- [ ] Filed taxes
+- [ ] overflow @sched(9999-12-30) @every(1w)
+"
+    );
+
+    assert!(editor.undo());
+    assert!(editor.undo());
+    assert_eq!(editor.text(), text);
+    assert!(!editor.can_undo());
+}
+
+#[test]
+fn alt_clicking_checkbox_runs_task_cancel_on_its_line_and_never_advances_repeats() {
+    let text = "\
+Top
+- [ ] Open item
+- [x] Done item @done(2026-12-12)
+- [ ] Water plants @every(1w) @sched(2026-12-13)
+- [ ] overflow @sched(9999-12-30) @every(1w)
+";
+    let registry = task_registry();
+    let mut editor = EditorState::from_text(text);
+    editor.set_caret(1);
+
+    let layout = editor
+        .build_layout(&MonospaceShaper::new(10.0, 20.0), LayoutConfig::default())
+        .expect("layout");
+    assert!(!layout.lines()[1].block_style.is_cancelled_task);
+
+    assert!(click_checkbox(&registry, &mut editor, 1, TaskCommand::Cancel).mutated);
+    assert!(editor.text().contains("- [-] Open item\n"));
+    assert_eq!(editor.selection().head, 1);
+    let layout = editor
+        .build_layout(&MonospaceShaper::new(10.0, 20.0), LayoutConfig::default())
+        .expect("layout");
+    assert!(layout.lines()[1].block_style.is_cancelled_task);
+
+    assert!(click_checkbox(&registry, &mut editor, 1, TaskCommand::Cancel).mutated);
+    assert!(editor.text().contains("- [ ] Open item\n"));
+
+    assert!(click_checkbox(&registry, &mut editor, 2, TaskCommand::Cancel).mutated);
+    assert!(
+        editor
+            .text()
+            .contains("- [-] Done item @done(2026-12-12)\n")
+    );
+
+    assert!(click_checkbox(&registry, &mut editor, 3, TaskCommand::Cancel).mutated);
+    assert!(
+        editor
+            .text()
+            .contains("- [-] Water plants @every(1w) @sched(2026-12-13)\n")
+    );
+
+    assert!(click_checkbox(&registry, &mut editor, 4, TaskCommand::Cancel).mutated);
+    assert!(
+        editor
+            .text()
+            .contains("- [-] overflow @sched(9999-12-30) @every(1w)\n")
+    );
+    assert_eq!(editor.status_message(), "Scratch buffer");
+    assert_eq!(editor.selection().head, 1);
+
+    for _ in 0..5 {
+        assert!(editor.undo());
+    }
     assert_eq!(editor.text(), text);
     assert!(!editor.can_undo());
 }

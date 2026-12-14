@@ -13,7 +13,7 @@ use gpui::{
     UTF16Selection, Window, actions, div, fill, point, prelude::*, px, quad, relative, size,
 };
 
-use crate::command_registry::CommandAction;
+use crate::command_registry::{CommandAction, TaskCommand};
 use crate::editor_state::{EditorState, MouseDragTracker};
 use crate::shaper::{GpuiTextShaper, pixels_to_f32};
 use crate::theme::EditorTheme;
@@ -366,22 +366,30 @@ impl EditorView {
     }
 
     fn on_toggle_task(&mut self, _: &ToggleTask, _: &mut Window, cx: &mut Context<Self>) {
+        self.run_command("task.toggle", cx);
+    }
+
+    fn on_cancel_task(&mut self, _: &CancelTask, _: &mut Window, cx: &mut Context<Self>) {
+        self.run_command("task.cancel", cx);
+    }
+
+    fn run_command(&mut self, name: &str, cx: &mut Context<Self>) {
         self.marked_range = None;
-        if let Ok(name) = CommandName::new("task.toggle") {
+        if let Ok(name) = CommandName::new(name) {
             let invocation = Invocation { name, count: None };
             let result = self.vim.registry().execute(&invocation, &mut self.state);
-            if !result.applied.is_empty() {
-                self.vim.notify_edited(&result.applied);
-            }
+            self.vim.notify_edited(&result.applied);
             cx.notify();
         }
     }
 
-    fn on_cancel_task(&mut self, _: &CancelTask, _: &mut Window, cx: &mut Context<Self>) {
-        self.marked_range = None;
-        if self.state.toggle_tasks_cancelled_in_selection() {
-            cx.notify();
-        }
+    fn run_task_command_at(&mut self, command: TaskCommand, offset: usize, cx: &mut Context<Self>) {
+        let result = self
+            .vim
+            .registry()
+            .execute_task_at(command, offset, &mut self.state);
+        self.vim.notify_edited(&result.applied);
+        cx.notify();
     }
 
     fn local_point_for_mouse(&self, position: Point<Pixels>) -> Option<(f32, f32)> {
@@ -448,14 +456,12 @@ impl EditorView {
             && let Some(cb_range) = self.state.checkbox_range_at_point(layout, local_x, local_y)
         {
             self.drag_tracker.end();
-            let toggled = if event.modifiers.alt {
-                self.state.toggle_checkbox_cancelled_at_range(cb_range)
+            let command = if event.modifiers.alt {
+                TaskCommand::Cancel
             } else {
-                self.state.toggle_checkbox_at_range(cb_range)
+                TaskCommand::Toggle
             };
-            if toggled {
-                cx.notify();
-            }
+            self.run_task_command_at(command, cb_range.start, cx);
             return;
         }
 

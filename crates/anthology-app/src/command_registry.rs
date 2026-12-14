@@ -16,6 +16,18 @@ pub enum CommandAction {
     ForceCloseTab,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskCommand {
+    Toggle,
+    Cancel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TaskTarget {
+    Selection { count: Option<usize> },
+    LineOf(usize),
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct CommandResult {
     pub applied: Vec<AppliedEdit>,
@@ -99,17 +111,19 @@ impl CommandRegistry {
 
     pub fn execute(&self, invocation: &Invocation, state: &mut EditorState) -> CommandResult {
         match invocation.name.as_str() {
-            "task.toggle" => execute_task_command(
+            "task.toggle" => self.execute_task(
+                TaskCommand::Toggle,
+                TaskTarget::Selection {
+                    count: invocation.count.map(|n| n.get()),
+                },
                 state,
-                invocation.count.map(|n| n.get()),
-                false,
-                self.today_override.as_deref(),
             ),
-            "task.cancel" => execute_task_command(
+            "task.cancel" => self.execute_task(
+                TaskCommand::Cancel,
+                TaskTarget::Selection {
+                    count: invocation.count.map(|n| n.get()),
+                },
                 state,
-                invocation.count.map(|n| n.get()),
-                true,
-                self.today_override.as_deref(),
             ),
             "file.save" => {
                 let _ = state.save();
@@ -150,6 +164,26 @@ impl CommandRegistry {
             },
             _ => CommandResult::noop(),
         }
+    }
+}
+
+impl CommandRegistry {
+    pub fn execute_task_at(
+        &self,
+        command: TaskCommand,
+        offset: usize,
+        state: &mut EditorState,
+    ) -> CommandResult {
+        self.execute_task(command, TaskTarget::LineOf(offset), state)
+    }
+
+    fn execute_task(
+        &self,
+        command: TaskCommand,
+        target: TaskTarget,
+        state: &mut EditorState,
+    ) -> CommandResult {
+        execute_task_command(state, target, command, self.today_override.as_deref())
     }
 }
 
@@ -247,8 +281,8 @@ fn collect_task_line_tokens(
 
 fn execute_task_command(
     state: &mut EditorState,
-    count: Option<usize>,
-    cancel: bool,
+    target: TaskTarget,
+    command: TaskCommand,
     today_override: Option<&str>,
 ) -> CommandResult {
     if state.is_read_only() {
@@ -259,7 +293,13 @@ fn execute_task_command(
         return CommandResult::noop();
     };
     let text = content.text();
-    let line_span = spanned_lines(content, state.selection(), count);
+    let line_span = match target {
+        TaskTarget::Selection { count } => spanned_lines(content, state.selection(), count),
+        TaskTarget::LineOf(offset) => match content.line_column(offset) {
+            Ok((line, _)) => line..=line,
+            Err(_) => return CommandResult::noop(),
+        },
+    };
     let today_str = today_override.unwrap_or(DEFAULT_TODAY_ISO);
     let today = parse_date(today_str)
         .unwrap_or_else(|_| parse_date(DEFAULT_TODAY_ISO).expect("valid fallback date"));
@@ -277,19 +317,12 @@ fn execute_task_command(
                 let line_content = content
                     .line_content_range(task_line)
                     .unwrap_or(task.checkbox.start..text.len());
-                if cancel {
-                    match task.state {
-                        TaskState::Open | TaskState::Done => {
-                            edits.push(Edit::new(task.checkbox.start..task.checkbox.end, "[-]"));
-                        }
-                        TaskState::Cancelled => {}
-                    }
-                    continue;
-                }
-
                 let tokens = collect_task_line_tokens(&block, &text, line_content.clone());
-                match task.state {
-                    TaskState::Open => {
+                match (command, task.state) {
+                    (TaskCommand::Cancel, TaskState::Open | TaskState::Done) => {
+                        edits.push(Edit::new(task.checkbox.start..task.checkbox.end, "[-]"));
+                    }
+                    (TaskCommand::Toggle, TaskState::Open) => {
                         if let Some(rule) = tokens.repeat {
                             let dates = TaskDates {
                                 sched: tokens.sched.as_ref().and_then(|(_, s)| parse_date(s).ok()),
@@ -327,7 +360,8 @@ fn execute_task_command(
                             edits.push(Edit::new(task.checkbox.start..task.checkbox.end, "[x]"));
                         }
                     }
-                    TaskState::Done | TaskState::Cancelled => {
+                    (TaskCommand::Toggle, TaskState::Done | TaskState::Cancelled)
+                    | (TaskCommand::Cancel, TaskState::Cancelled) => {
                         edits.push(Edit::new(task.checkbox.start..task.checkbox.end, "[ ]"));
                         for done_span in tokens.done_spans {
                             let remove_start = if done_span.start > line_content.start
@@ -359,7 +393,11 @@ fn execute_task_command(
     edits.sort_by_key(|e| (e.range.start, e.range.end));
     edits.dedup_by(|a, b| a.range == b.range);
 
-    match state.replace_ranges_with_edits(&edits) {
+    let applied = match target {
+        TaskTarget::Selection { .. } => state.replace_ranges_with_edits(&edits),
+        TaskTarget::LineOf(_) => state.replace_ranges_preserving_selection(&edits),
+    };
+    match applied {
         Some(applied) => CommandResult::edited(applied),
         None => CommandResult::noop(),
     }

@@ -1,6 +1,8 @@
 use std::fs;
 
-use anthology_app::{CommandAction, CommandRegistry, EditorState, VimHost, VimLayoutAdapter};
+use anthology_app::{
+    CommandAction, CommandRegistry, EditorState, TaskCommand, VimHost, VimLayoutAdapter,
+};
 use anthology_layout::{CaretShape, LayoutConfig, MonospaceShaper};
 use anthology_text::{SelectionKind, VisualKind};
 use anthology_vim::{
@@ -664,4 +666,62 @@ fn repeating_task_toggle_done_clearing_and_overflow_abort() {
     assert!(!ov.state.can_undo());
     assert_eq!(ov.state.status_message(), "Repeat goes past 9999-12-31");
     assert_eq!(ov.vim.mode(), Mode::Normal);
+}
+
+#[test]
+fn checkbox_click_through_vim_host_matches_space_tt_and_space_tc_and_undoes_with_u() {
+    let doc = "\
+- [ ] Water plants @every(1w) @sched(2026-12-13)
+- [x] filed @done(2026-12-12)
+plain line
+";
+    let mut h = VimHarness::new(doc);
+    h.vim
+        .registry_mut()
+        .set_today_override(Some("2026-12-13".to_owned()));
+    let plain = doc.find("plain").expect("plain");
+    h.state.set_caret(plain);
+
+    let result = h
+        .vim
+        .registry()
+        .execute_task_at(TaskCommand::Toggle, 0, &mut h.state);
+    h.vim.notify_edited(&result.applied);
+    assert!(result.mutated);
+    assert!(
+        h.state
+            .text()
+            .starts_with("- [ ] Water plants @every(1w) @sched(2026-12-20)\n")
+    );
+    assert_eq!(h.state.selection().head, plain);
+
+    let filed = h.state.text().find("filed").expect("filed");
+    let result = h
+        .vim
+        .registry()
+        .execute_task_at(TaskCommand::Toggle, filed, &mut h.state);
+    h.vim.notify_edited(&result.applied);
+    assert!(h.state.text().contains("- [ ] filed\nplain line"));
+    let plain_after = h.state.text().find("plain").expect("plain");
+    assert_eq!(h.state.selection().head, plain_after);
+
+    let result = h
+        .vim
+        .registry()
+        .execute_task_at(TaskCommand::Cancel, filed, &mut h.state);
+    h.vim.notify_edited(&result.applied);
+    assert!(h.state.text().contains("- [-] filed\n"));
+
+    h.state.set_caret(filed);
+    h.keys(" tc");
+    assert!(h.state.text().contains("- [ ] filed\n"));
+
+    h.ch('u');
+    assert!(h.state.text().contains("- [-] filed\n"));
+    h.ch('u');
+    assert!(h.state.text().contains("- [ ] filed\n"));
+    h.ch('u');
+    assert!(h.state.text().contains("- [x] filed @done(2026-12-12)\n"));
+    h.ch('u');
+    assert_eq!(h.state.text(), doc);
 }

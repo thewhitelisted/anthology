@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anthology_layout::{
     BoxKind, CaretShape, CursorState, Layout, LayoutConfig, RunKind, TextShaper,
 };
-use anthology_parse::{BlockKind, Document, Edit as ParseEdit, TaskState, parse, reparse};
+use anthology_parse::{BlockKind, Document, Edit as ParseEdit, parse, reparse};
 use anthology_text::{
     AppliedEdit, Bias, Content, Edit, Loaded, ReadOnlyText, Selection, SelectionKind, TextBuffer,
     map_offset,
@@ -338,100 +338,6 @@ impl EditorState {
         }
     }
 
-    pub fn toggle_checkbox_at_range(&mut self, checkbox_range: Range<usize>) -> bool {
-        let Some(replacement) = find_task_checkbox_toggle(&self.document, &checkbox_range) else {
-            return false;
-        };
-        let BufferState::Editable(buf) = &mut self.buffer else {
-            return false;
-        };
-        let Ok(applied) = buf.replace_ranges(&[Edit::new(checkbox_range, replacement)]) else {
-            return false;
-        };
-        self.after_edit_preserving_selection(&applied);
-        true
-    }
-
-    pub fn toggle_checkbox_cancelled_at_range(&mut self, checkbox_range: Range<usize>) -> bool {
-        let Some(replacement) = find_task_checkbox_cancel_toggle(&self.document, &checkbox_range)
-        else {
-            return false;
-        };
-        let BufferState::Editable(buf) = &mut self.buffer else {
-            return false;
-        };
-        let Ok(applied) = buf.replace_ranges(&[Edit::new(checkbox_range, replacement)]) else {
-            return false;
-        };
-        self.after_edit_preserving_selection(&applied);
-        true
-    }
-
-    pub fn toggle_tasks_in_selection(&mut self) -> bool {
-        self.toggle_tasks_in_selection_with(toggled_checkbox_str)
-    }
-
-    pub fn toggle_tasks_cancelled_in_selection(&mut self) -> bool {
-        self.toggle_tasks_in_selection_with(toggled_cancelled_checkbox_str)
-    }
-
-    fn toggle_tasks_in_selection_with(&mut self, toggle: fn(TaskState) -> &'static str) -> bool {
-        let Some(content) = self.content() else {
-            return false;
-        };
-        let sel_range = self.selected_range();
-        let (first_line, last_line) = if sel_range.is_empty() {
-            let head = snap_grapheme_back(content, self.cursor.selection.head);
-            let line = content.line_column(head).ok().map_or(0, |(line, _)| line);
-            (line, line)
-        } else {
-            let start = snap_grapheme_back(content, sel_range.start);
-            let end_inclusive = content
-                .prev_grapheme_boundary(snap_grapheme_back(content, sel_range.end))
-                .ok()
-                .flatten()
-                .unwrap_or(start)
-                .max(start);
-            let first = content.line_column(start).ok().map_or(0, |(line, _)| line);
-            let last = content
-                .line_column(end_inclusive)
-                .ok()
-                .map_or(first, |(line, _)| line);
-            (first, last)
-        };
-
-        let mut edits: Vec<Edit> = Vec::new();
-        for block in self.document.blocks() {
-            for node in block.nodes() {
-                if let BlockKind::ListItem(item) = &node.kind
-                    && let Some(task) = item.task
-                    && let Ok((line, _)) = content.line_column(task.checkbox.start)
-                    && (first_line..=last_line).contains(&line)
-                {
-                    let replacement = toggle(task.state);
-                    edits.push(Edit::new(
-                        task.checkbox.start..task.checkbox.end,
-                        replacement,
-                    ));
-                }
-            }
-        }
-        if edits.is_empty() {
-            return false;
-        }
-        edits.sort_by_key(|e| e.range.start);
-        edits.dedup_by_key(|e| e.range.start);
-
-        let BufferState::Editable(buf) = &mut self.buffer else {
-            return false;
-        };
-        let Ok(applied) = buf.replace_ranges(&edits) else {
-            return false;
-        };
-        self.after_edit_preserving_selection(&applied);
-        true
-    }
-
     pub fn set_caret(&mut self, offset: usize) {
         let Some(content) = self.content() else {
             return;
@@ -658,6 +564,21 @@ impl EditorState {
         let applied = buf.replace_ranges(edits).ok()?;
         let new_caret = map_offset(&applied, self.cursor.selection.head, Bias::After);
         self.after_edit(&applied, new_caret);
+        Some(applied)
+    }
+
+    pub fn replace_ranges_preserving_selection(
+        &mut self,
+        edits: &[Edit],
+    ) -> Option<Vec<AppliedEdit>> {
+        if self.is_read_only() {
+            return None;
+        }
+        let BufferState::Editable(buf) = &mut self.buffer else {
+            return None;
+        };
+        let applied = buf.replace_ranges(edits).ok()?;
+        self.after_edit_preserving_selection(&applied);
         Some(applied)
     }
 
@@ -971,56 +892,6 @@ fn initial_caret_offset(content: &Content, document: &Document) -> usize {
         return snap_grapheme_back(content, first.span().end);
     }
     0
-}
-
-fn toggled_checkbox_str(state: TaskState) -> &'static str {
-    match state {
-        TaskState::Open => "[x]",
-        TaskState::Done | TaskState::Cancelled => "[ ]",
-    }
-}
-
-fn toggled_cancelled_checkbox_str(state: TaskState) -> &'static str {
-    match state {
-        TaskState::Open | TaskState::Done => "[-]",
-        TaskState::Cancelled => "[ ]",
-    }
-}
-
-fn find_task_checkbox_toggle(
-    document: &Document,
-    checkbox_range: &Range<usize>,
-) -> Option<&'static str> {
-    for block in document.blocks() {
-        for node in block.nodes() {
-            if let BlockKind::ListItem(item) = &node.kind
-                && let Some(task) = item.task
-                && task.checkbox.start == checkbox_range.start
-                && task.checkbox.end == checkbox_range.end
-            {
-                return Some(toggled_checkbox_str(task.state));
-            }
-        }
-    }
-    None
-}
-
-fn find_task_checkbox_cancel_toggle(
-    document: &Document,
-    checkbox_range: &Range<usize>,
-) -> Option<&'static str> {
-    for block in document.blocks() {
-        for node in block.nodes() {
-            if let BlockKind::ListItem(item) = &node.kind
-                && let Some(task) = item.task
-                && task.checkbox.start == checkbox_range.start
-                && task.checkbox.end == checkbox_range.end
-            {
-                return Some(toggled_cancelled_checkbox_str(task.state));
-            }
-        }
-    }
-    None
 }
 
 fn earliest_changed_start(applied: &[AppliedEdit], fallback: usize) -> usize {
