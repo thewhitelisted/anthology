@@ -433,6 +433,12 @@ pub enum Priority {
     Low,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EmphasisMarker {
+    Star,
+    Underscore,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Inline {
     Code {
@@ -456,6 +462,10 @@ pub enum Inline {
         span: Span,
         target: Span,
     },
+    EmailAutolink {
+        span: Span,
+        address: Span,
+    },
     Html {
         span: Span,
     },
@@ -473,6 +483,16 @@ pub enum Inline {
         span: Span,
         level: Priority,
     },
+    Emphasis {
+        span: Span,
+        content: Span,
+        marker: EmphasisMarker,
+    },
+    Strong {
+        span: Span,
+        content: Span,
+        marker: EmphasisMarker,
+    },
 }
 
 impl Inline {
@@ -482,10 +502,13 @@ impl Inline {
             | Self::Math { span, .. }
             | Self::Link { span, .. }
             | Self::Autolink { span, .. }
+            | Self::EmailAutolink { span, .. }
             | Self::Html { span }
             | Self::Tag { span, .. }
             | Self::TaskToken { span, .. }
-            | Self::Priority { span, .. } => *span,
+            | Self::Priority { span, .. }
+            | Self::Emphasis { span, .. }
+            | Self::Strong { span, .. } => *span,
         }
     }
 
@@ -509,7 +532,11 @@ impl Inline {
                     *title = title.shifted(delta);
                 }
             }
-            Self::Autolink { span, target } => {
+            Self::Autolink { span, target }
+            | Self::EmailAutolink {
+                span,
+                address: target,
+            } => {
                 *span = span.shifted(delta);
                 *target = target.shifted(delta);
             }
@@ -522,6 +549,10 @@ impl Inline {
                 *span = span.shifted(delta);
                 *name = name.shifted(delta);
                 *arg = arg.shifted(delta);
+            }
+            Self::Emphasis { span, content, .. } | Self::Strong { span, content, .. } => {
+                *span = span.shifted(delta);
+                *content = content.shifted(delta);
             }
         }
     }
