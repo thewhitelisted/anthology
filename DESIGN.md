@@ -57,8 +57,8 @@ States `[ ]` open, `[x]` done (`accent` fill; struck through, `text-2`), `[-]` c
 In the editor, clicking a checkbox toggles it as ⌘↩ does and ⌥-click cancels it as ⌥⌘↩ does (SPEC "Tasks").
 Completing a repeating task in the editor: the checkbox shows done for about 600 ms and then returns to open, the advanced date pills flash `accent` once, and a toast says "Done · next {date}" (⌘Z undoes it).
 
-### Pills (inactive lines only)
-- Tokens collapse to pills **only on lines the caret is not on.** When the caret enters a task line, all tokens show as raw text and are edited as text (or via `@`): `@key(value)` in the pill font with `syntax` colour and value in `text-2`, `!high` amber, `#tag` in `text-2`, and typing `@…` gets an accent underline.
+### Pills
+- A token shows as raw text only while the caret or a selection is inside it; every other token stays a pill, also on the caret's line. A revealed token is edited as text (or via `@`): `@key(value)` in the pill font with `syntax` colour and value in `text-2`, `!high` amber, `#tag` in `text-2`, and typing `@…` gets an accent underline.
 - Pill kinds: scheduled (calendar icon), due (flag icon), repeat (↻), priority, #tag.
 - At rest: hairline `pill-border`, `pill-text`, no fill. Colour only for: overdue due date (`danger` on `danger-soft`), `!high` (`warning`), today (`accent`). `!low` uses a dashed border. #tags use `tag-bg` fill.
 - **The only pill interaction: click opens the `@` date popover** for that token. Open state: `accent-soft` fill, `accent-line` border. There is no keyboard focus onto pills (⌥→ is word-right).
