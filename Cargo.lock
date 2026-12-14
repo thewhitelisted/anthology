@@ -151,6 +151,7 @@ version = "0.1.0"
 dependencies = [
  "anthology-parse",
  "anthology-text",
+ "lake-build",
  "proptest",
  "test-knobs",
  "thiserror 2.0.21",

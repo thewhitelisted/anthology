@@ -9,7 +9,7 @@ use anthology_text::{
 use anthology_vim::{
     BufferEffect, CommandCatalogue, CommandName, CommandNameError, Context, Continuation, Effect,
     Engine, Input, Invocation, Key, KeyCode, KeyError, LayoutQuery, Location, MapMode, Mode,
-    Modifiers, NoteId, Viewport, VisualLine,
+    Modifiers, NoteId, StepOutcome, Viewport, VisualLine,
 };
 use proptest::prelude::*;
 
@@ -277,10 +277,11 @@ struct Scripted {
 }
 
 impl Engine for Scripted {
-    fn step(mut self, input: Input, context: &Context<'_>) -> (Self, Vec<Effect>) {
+    fn step(mut self, input: Input, context: &Context<'_>) -> StepOutcome<Self> {
         self.caret = context.selection.head;
         let space = Key::char(' ').expect("the scripted engine and host use valid values");
         let t = Key::char('t').expect("the scripted engine and host use valid values");
+        let mut consumed = true;
         let effects = match (self.insert, input) {
             (false, Input::Key(key))
                 if key
@@ -299,6 +300,10 @@ impl Engine for Scripted {
             (true, Input::Key(key)) if key.code() == KeyCode::Esc => {
                 self.insert = false;
                 vec![Effect::Buffer(BufferEffect::CloseUndoSession)]
+            }
+            (false, Input::Key(key)) if key.code() == KeyCode::Esc => {
+                consumed = false;
+                Vec::new()
             }
             (false, Input::Key(key))
                 if key
@@ -351,7 +356,11 @@ impl Engine for Scripted {
             }
             _ => Vec::new(),
         };
-        (self, effects)
+        StepOutcome {
+            engine: self,
+            effects,
+            consumed,
+        }
     }
 
     fn edited(mut self, applied: &[AppliedEdit]) -> Self {
@@ -450,7 +459,11 @@ impl Host {
     }
 
     fn feed(&mut self, engine: Scripted, input: Input) -> Scripted {
-        let (mut engine, effects) = engine.step(input, &self.context());
+        let StepOutcome {
+            mut engine,
+            effects,
+            ..
+        } = engine.step(input, &self.context());
         for effect in effects {
             let applied = match effect {
                 Effect::Buffer(BufferEffect::Replace(edits)) => self
