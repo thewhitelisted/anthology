@@ -199,9 +199,25 @@ impl VimHost {
     }
 
     pub fn enter_visual(&mut self, kind: VisualKind, state: &mut EditorState) -> bool {
-        if !self.enabled || !self.engine.enter_visual(kind) {
+        if !self.enabled {
             return false;
         }
+        let Some(selection) = self.engine.enter_visual(kind, state.selection()) else {
+            return false;
+        };
+        state.set_vim_selection(selection);
+        state.set_caret_shape(Self::caret_shape_for_mode(self.engine.mode()));
+        true
+    }
+
+    pub fn leave_visual(&mut self, at: usize, state: &mut EditorState) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        let Some(selection) = self.engine.leave_visual(at) else {
+            return false;
+        };
+        state.set_vim_selection(selection);
         state.set_caret_shape(Self::caret_shape_for_mode(self.engine.mode()));
         true
     }
@@ -284,20 +300,23 @@ impl VimHost {
         layout: &Layout,
         diagnostics: &[Span],
     ) -> VimStepReport {
-        if let Some(deletes_only) = replaces_selection(&input)
+        if let Some(over) = over_selection(&input, self.engine.mode())
             && self.enabled
-            && self.engine.mode() == Mode::Insert
             && state.selection().kind == SelectionKind::Exclusive
             && !state.selected_range().is_empty()
         {
-            let mutated = match state.replace_range_with_edits(state.selected_range(), "") {
+            let typed = match &over {
+                OverSelection::Type(text) => text.as_str(),
+                OverSelection::Delete | OverSelection::ThenEngine => "",
+            };
+            let mutated = match state.replace_range_with_edits(state.selected_range(), typed) {
                 Some(applied) => {
                     self.notify_edited(&applied);
                     true
                 }
                 None => false,
             };
-            if deletes_only || !mutated {
+            if !matches!(over, OverSelection::ThenEngine) || !mutated {
                 return VimStepReport {
                     consumed: true,
                     mutated,
@@ -528,16 +547,35 @@ impl VimHost {
     }
 }
 
-fn replaces_selection(input: &Input) -> Option<bool> {
-    match input {
-        Input::Text(text) => Some(text.is_empty()),
+enum OverSelection {
+    Delete,
+    ThenEngine,
+    Type(String),
+}
+
+fn over_selection(input: &Input, mode: Mode) -> Option<OverSelection> {
+    let replace = match mode {
+        Mode::Insert => false,
+        Mode::Replace => true,
+        _ => return None,
+    };
+    let typed = match input {
+        Input::Text(text) if text.is_empty() => return Some(OverSelection::Delete),
+        Input::Text(text) => text.clone(),
         Input::Key(key) if key.modifiers() == Modifiers::NONE => match key.code() {
-            KeyCode::Backspace | KeyCode::Delete => Some(true),
-            KeyCode::Enter | KeyCode::Tab | KeyCode::Char(_) => Some(false),
-            _ => None,
+            KeyCode::Backspace | KeyCode::Delete => return Some(OverSelection::Delete),
+            KeyCode::Enter => return Some(OverSelection::ThenEngine),
+            KeyCode::Tab => "\t".to_owned(),
+            KeyCode::Char(c) => c.to_string(),
+            _ => return None,
         },
-        _ => None,
-    }
+        _ => return None,
+    };
+    Some(if replace {
+        OverSelection::Type(typed)
+    } else {
+        OverSelection::ThenEngine
+    })
 }
 
 fn empty_buffer() -> TextBuffer {

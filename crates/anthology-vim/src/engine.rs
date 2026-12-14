@@ -223,18 +223,35 @@ impl VimEngine {
         self.confirm = confirm;
     }
 
-    pub fn enter_visual(&mut self, kind: VisualKind) -> bool {
-        if !matches!(
-            self.mode,
-            Mode::Normal | Mode::Visual(_) | Mode::OperatorPending
-        ) {
-            return false;
+    pub fn enter_visual(&mut self, kind: VisualKind, selection: Selection) -> Option<Selection> {
+        if self.confirm.is_some()
+            || !matches!(
+                self.mode,
+                Mode::Normal | Mode::Visual(_) | Mode::OperatorPending
+            )
+        {
+            return None;
         }
         self.clear_pending();
         self.sticky_col = None;
         self.sticky_x = None;
         self.mode = Mode::Visual(kind);
-        true
+        Some(Selection {
+            anchor: selection.anchor,
+            head: selection.head,
+            kind: SelectionKind::Visual(kind),
+        })
+    }
+
+    pub fn leave_visual(&mut self, at: usize) -> Option<Selection> {
+        if self.confirm.is_some() || !matches!(self.mode, Mode::Visual(_)) {
+            return None;
+        }
+        self.clear_pending();
+        self.sticky_col = None;
+        self.sticky_x = None;
+        self.mode = Mode::Normal;
+        Some(Selection::caret(at))
     }
 
     fn is_pending_active(&self) -> bool {
