@@ -2,7 +2,9 @@ use std::num::NonZeroUsize;
 use std::ops::Range;
 
 use anthology_parse::ObjectKind;
-use anthology_text::{AppliedEdit, Bias, Edit, Selection, SelectionKind, VisualKind, map_offset};
+use anthology_text::{
+    AppliedEdit, Bias, Content, Edit, Selection, SelectionKind, VisualKind, map_offset,
+};
 
 use crate::command::{CommandName, Invocation};
 use crate::config::{MapTarget, VimConfig};
@@ -74,6 +76,14 @@ pub enum RecordedChange {
         name: CommandName,
         count: Option<NonZeroUsize>,
     },
+    ChangeExtent {
+        lines: usize,
+        last_clusters: usize,
+        text: String,
+        overwrite: String,
+        overwrite_steps: usize,
+        overwrites: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -130,6 +140,7 @@ pub struct VimEngine {
     insert_buffer: String,
     insert_mutated: bool,
     pending_change_template: Option<RecordedChange>,
+    replace_steps: usize,
     last_change: Option<RecordedChange>,
 }
 
@@ -167,6 +178,7 @@ impl VimEngine {
             insert_buffer: String::new(),
             insert_mutated: false,
             pending_change_template: None,
+            replace_steps: 0,
             last_change: None,
         }
     }
@@ -241,6 +253,37 @@ impl VimEngine {
             head: selection.head,
             kind: SelectionKind::Visual(kind),
         })
+    }
+
+    pub fn note_typed_over_selection(&mut self, text: &Content, range: Range<usize>, typed: &str) {
+        let overwrites = match self.mode {
+            Mode::Insert => false,
+            Mode::Replace => true,
+            _ => return,
+        };
+        let (Ok(start_col), Ok(end_col)) = (
+            text.grapheme_column(range.start),
+            text.grapheme_column(range.end),
+        ) else {
+            return;
+        };
+        let lines = line_of(text, range.end) - line_of(text, range.start);
+        let last_clusters = if lines == 0 {
+            end_col - start_col
+        } else {
+            end_col
+        };
+        self.insert_buffer.clear();
+        self.insert_mutated = true;
+        self.replace_steps = 0;
+        self.pending_change_template = Some(RecordedChange::ChangeExtent {
+            lines,
+            last_clusters,
+            text: typed.to_owned(),
+            overwrite: String::new(),
+            overwrite_steps: 0,
+            overwrites,
+        });
     }
 
     pub fn leave_visual(&mut self, at: usize) -> Option<Selection> {
@@ -334,6 +377,20 @@ impl VimEngine {
                         RecordedChange::OperatorTextObject { replacement, .. }
                         | RecordedChange::OperatorWord { replacement, .. } => {
                             *replacement = Some(text);
+                        }
+                        RecordedChange::ChangeExtent {
+                            text: typed,
+                            overwrite,
+                            overwrite_steps,
+                            overwrites,
+                            ..
+                        } => {
+                            if *overwrites {
+                                *overwrite = text;
+                                *overwrite_steps = self.replace_steps;
+                            } else {
+                                typed.push_str(&text);
+                            }
                         }
                         _ => {}
                     }
@@ -636,6 +693,7 @@ impl VimEngine {
         };
         self.insert_buffer.push_str(text);
         self.insert_mutated = true;
+        self.replace_steps += 1;
         vec![
             Effect::Buffer(BufferEffect::Replace(vec![Edit::new(
                 at..replace_end,
@@ -2396,6 +2454,25 @@ impl VimEngine {
                     self.apply_operator_on_range(context, *op, cur..target, false, None)
                 }
             }
+            RecordedChange::ChangeExtent {
+                lines,
+                last_clusters,
+                text,
+                overwrite,
+                overwrite_steps,
+                ..
+            } => {
+                let end = extent_end(context.text, cur, *lines, *last_clusters);
+                let reach = overwrite_end(context.text, end, *overwrite_steps);
+                let inserted = format!("{text}{overwrite}");
+                let caret = cur + inserted.len();
+                vec![
+                    Effect::Buffer(BufferEffect::OpenUndoSession),
+                    Effect::Buffer(BufferEffect::Replace(vec![Edit::new(cur..reach, inserted)])),
+                    Effect::Buffer(BufferEffect::CloseUndoSession),
+                    Effect::Select(Selection::caret(caret)),
+                ]
+            }
             RecordedChange::Command { name, count } => {
                 if context.commands.label(name).is_some() {
                     vec![Effect::Run(Invocation {
@@ -2600,6 +2677,32 @@ impl Engine for VimEngine {
         }
         out
     }
+}
+
+fn advance_on_line(text: &Content, line: usize, column: usize) -> usize {
+    text.offset_at_grapheme_column(line, column)
+        .expect("a line index below the line count is in range")
+}
+
+fn extent_end(text: &Content, caret: usize, lines: usize, last_clusters: usize) -> usize {
+    let line = line_of(text, caret);
+    let column = text
+        .grapheme_column(caret)
+        .expect("the dot-repeat caret is snapped to a grapheme boundary");
+    if lines == 0 {
+        advance_on_line(text, line, column + last_clusters)
+    } else if line + lines < text.line_count() {
+        advance_on_line(text, line + lines, last_clusters)
+    } else {
+        text.len_bytes()
+    }
+}
+
+fn overwrite_end(text: &Content, at: usize, clusters: usize) -> usize {
+    let column = text
+        .grapheme_column(at)
+        .expect("an extent end is a grapheme boundary");
+    advance_on_line(text, line_of(text, at), column + clusters)
 }
 
 fn toggle_case_str(s: &str) -> String {
