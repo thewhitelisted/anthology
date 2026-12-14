@@ -189,7 +189,7 @@ Opens the finder shell (§5) in **link mode**. Header line above the input names
 - While indexing: "Indexing history…" in place of the list.
 - While previewing, the status bar's right side reads "Today 13:05 · read-only preview" in place of position, words and mode.
 - Selecting an entry shows a **read-only preview** of that version in the editor with an info banner: "Previewing Today 13:05 · auto-snapshot · read-only" · **Back to current (esc)** (in Vim mode, the editor's last `Esc` level, §9a) · **Restore this version** (primary).
-- **Large files:** files over 10 MiB are skipped in history. Non-blocking notice in the Versions panel footer: "› 2 large files aren't kept in history" (`text-3`). Click or → expands an inline list (file name, size); ↩ on an item reveals it in Finder. Omit the notice when there are none.
+- **Large files:** non-Markdown files over 10 MiB are skipped in history; notes are always kept. Non-blocking notice in the Versions panel footer: "› 2 large files aren't kept in history" (`text-3`). Click or → expands an inline list (file name, size); ↩ on an item reveals it in Finder. Omit the notice when there are none.
 - **Post-MVP, do not build:** diff toggle, side-by-side diff, timeline scrubber.
 
 ### Conflict and deleted-on-disk banners
