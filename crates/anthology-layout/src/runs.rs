@@ -2,7 +2,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use anthology_parse::{BlockKind, BlockNode, Document, Inline, TaskState};
+use anthology_parse::{BlockKind, BlockNode, Document, Inline, Span, TaskState};
 use anthology_text::Content;
 
 use crate::reveal::{
@@ -429,7 +429,11 @@ fn collect_block_decorations(
             };
             let touched = reveal.is_line_touched(line);
             if let Some(task) = item.task {
-                if touched {
+                let prefix_span = Span {
+                    start: item.marker.start,
+                    end: task.checkbox.end,
+                };
+                if reveal.is_inline_revealed(prefix_span) {
                     if item.marker.start < task.checkbox.end {
                         push_dec(
                             out,
@@ -664,20 +668,19 @@ fn collect_inline_decorations(
                 return;
             }
             let raw = text.slice(span.start..span.end).unwrap_or_default();
-            for line in first_line..=last_line {
-                let kind = if reveal.is_line_touched(line) {
-                    RunKind::Text(RunStyle::SyntaxRevealed)
-                } else {
-                    RunKind::InlineBox(BoxKind::TaskPill { text: raw.clone() })
-                };
-                if let Ok(lc) = text.line_content_range(line) {
-                    let s = span.start.max(lc.start);
-                    let e = span.end.min(lc.end);
-                    if s < e {
-                        push_dec(out, line, s..e, kind);
-                    }
-                }
-            }
+            let kind = if revealed {
+                RunKind::Text(RunStyle::SyntaxRevealed)
+            } else {
+                RunKind::InlineBox(BoxKind::TaskPill { text: raw })
+            };
+            push_span_across_lines(
+                text,
+                first_line,
+                last_line,
+                span.start..span.end,
+                &kind,
+                out,
+            );
         }
     }
 }

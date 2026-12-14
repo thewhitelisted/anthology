@@ -399,6 +399,10 @@ impl Layout {
                         return snap_to_grapheme_back(text, span.start);
                     }
                 }
+                RunKind::InlineBox(BoxKind::TaskPill { .. }) => {
+                    let rel_x = ((x - run.x) / run.width.max(1.0)).clamp(0.0, 1.0);
+                    return proportional_interior_grapheme_in_range(text, run.range.clone(), rel_x);
+                }
                 _ => {}
             }
         }
@@ -821,4 +825,23 @@ fn proportional_grapheme_in_range(text: &Content, range: Range<usize>, rel_x: f3
     let last_idx = boundaries.len() - 1;
     let chosen = ((last_idx as f32) * rel_x.clamp(0.0, 1.0)).round() as usize;
     boundaries[chosen.min(last_idx)]
+}
+
+fn proportional_interior_grapheme_in_range(
+    text: &Content,
+    range: Range<usize>,
+    rel_x: f32,
+) -> usize {
+    if range.start >= range.end {
+        return snap_to_grapheme_back(text, range.start);
+    }
+    let boundaries = grapheme_boundaries_in(text, range);
+    if boundaries.len() >= 3 {
+        let interior = &boundaries[1..boundaries.len() - 1];
+        let last_idx = interior.len() - 1;
+        let chosen = ((last_idx as f32) * rel_x.clamp(0.0, 1.0)).round() as usize;
+        interior[chosen.min(last_idx)]
+    } else {
+        boundaries.first().copied().unwrap_or(0)
+    }
 }

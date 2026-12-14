@@ -83,7 +83,11 @@ pub fn compute_reveal(text: &Content, document: &Document, cursor: CursorState) 
             collect_block_reveal(
                 text,
                 node,
+                selection,
+                cursor.shape,
+                &active_ranges,
                 &touched_lines,
+                &mut revealed_inlines,
                 &mut revealed_blocks,
                 &mut raw_ranges,
             );
@@ -107,7 +111,9 @@ pub fn compute_reveal(text: &Content, document: &Document, cursor: CursorState) 
                         }
                     }
                     Inline::TaskToken { .. } | Inline::Priority { .. } | Inline::Tag { .. } => {
-                        if in_task_item && span_touches_lines(text, span, &touched_lines) {
+                        if in_task_item
+                            && inline_is_revealed(span, selection, cursor.shape, &active_ranges)
+                        {
                             if !revealed_inlines.contains(&span) {
                                 revealed_inlines.push(span);
                             }
@@ -128,10 +134,15 @@ pub fn compute_reveal(text: &Content, document: &Document, cursor: CursorState) 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_block_reveal(
     text: &Content,
     node: &BlockNode,
+    selection: Selection,
+    shape: CaretShape,
+    active_ranges: &[Range<usize>],
     touched_lines: &BTreeSet<usize>,
+    revealed_inlines: &mut Vec<Span>,
     revealed_blocks: &mut Vec<Span>,
     raw_ranges: &mut Vec<Range<usize>>,
 ) {
@@ -204,17 +215,24 @@ fn collect_block_reveal(
             }
         }
         BlockKind::ListItem(item) => {
-            if let Some(marker_line) = line_of_offset(text, item.marker.start)
-                && touched_lines.contains(&marker_line)
-            {
-                if item.marker.start < item.marker.end {
-                    raw_ranges.push(item.marker.start..item.marker.end);
-                }
-                if let Some(task) = item.task
-                    && task.checkbox.start < task.checkbox.end
+            if let Some(task) = item.task {
+                let prefix_span = Span {
+                    start: item.marker.start,
+                    end: task.checkbox.end,
+                };
+                if prefix_span.start < prefix_span.end
+                    && inline_is_revealed(prefix_span, selection, shape, active_ranges)
                 {
-                    raw_ranges.push(task.checkbox.start..task.checkbox.end);
+                    if !revealed_inlines.contains(&prefix_span) {
+                        revealed_inlines.push(prefix_span);
+                    }
+                    raw_ranges.push(prefix_span.start..prefix_span.end);
                 }
+            } else if let Some(marker_line) = line_of_offset(text, item.marker.start)
+                && touched_lines.contains(&marker_line)
+                && item.marker.start < item.marker.end
+            {
+                raw_ranges.push(item.marker.start..item.marker.end);
             }
         }
         BlockKind::BlockQuote => {
@@ -372,13 +390,6 @@ pub(crate) fn span_line_bounds(text: &Content, span: Span) -> Option<(usize, usi
         .unwrap_or(span.start);
     let last = line_of_offset(text, last_offset).unwrap_or(first);
     Some((first, last))
-}
-
-fn span_touches_lines(text: &Content, span: Span, touched_lines: &BTreeSet<usize>) -> bool {
-    let Some((first, last)) = span_line_bounds(text, span) else {
-        return false;
-    };
-    touched_lines.range(first..=last).next().is_some()
 }
 
 pub(crate) fn line_of_offset(text: &Content, offset: usize) -> Option<usize> {

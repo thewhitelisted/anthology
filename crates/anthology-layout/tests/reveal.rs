@@ -292,7 +292,7 @@ fn fenced_code_reveals_opening_and_closing_fences_when_cursor_inside() {
 }
 
 #[test]
-fn task_line_renders_checkbox_and_pills_when_inactive_and_raw_when_active() {
+fn task_line_renders_checkbox_and_pills_when_inactive_and_reveals_scoped_spans() {
     let text = "- [ ] Ship layout @due(2026-12-05) !high #m3\nNext";
     let buf = buffer(text);
     let doc = parse(text);
@@ -321,21 +321,80 @@ fn task_line_renders_checkbox_and_pills_when_inactive_and_raw_when_active() {
         .count();
     assert_eq!(pill_count, 3, "expected @due, !high, and #m3 pills");
 
-    let active = Layout::build(
+    let title_off = text.find("Ship").expect("title") + 2;
+    let in_title = Layout::build(
         &buf,
         &doc,
-        CursorState::bar(6),
+        CursorState::bar(title_off),
         &shaper,
         LayoutConfig::default(),
     );
-    let task_line_active = &active.lines()[0];
     assert!(
-        !task_line_active
+        in_title.revealed().is_empty(),
+        "caret in task title must not unrender checkbox or task pills"
+    );
+    assert!(
+        in_title.lines()[0]
             .runs
             .iter()
-            .any(|r| matches!(r.kind, RunKind::InlineBox(_)))
+            .any(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::Checkbox { .. })))
     );
-    assert!(!active.revealed().is_empty());
+    assert_eq!(
+        in_title.lines()[0]
+            .runs
+            .iter()
+            .filter(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::TaskPill { .. })))
+            .count(),
+        3
+    );
+
+    let in_checkbox = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(3),
+        &shaper,
+        LayoutConfig::default(),
+    );
+    assert_eq!(in_checkbox.revealed(), single(0, 5));
+    assert!(
+        !in_checkbox.lines()[0]
+            .runs
+            .iter()
+            .any(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::Checkbox { .. })))
+    );
+    assert_eq!(
+        in_checkbox.lines()[0]
+            .runs
+            .iter()
+            .filter(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::TaskPill { .. })))
+            .count(),
+        3
+    );
+
+    let due_start = text.find("@due").expect("due");
+    let due_end = due_start + "@due(2026-12-05)".len();
+    let in_due = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(due_start + 5),
+        &shaper,
+        LayoutConfig::default(),
+    );
+    assert_eq!(in_due.revealed(), single(due_start, due_end));
+    assert!(
+        in_due.lines()[0]
+            .runs
+            .iter()
+            .any(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::Checkbox { .. })))
+    );
+    assert_eq!(
+        in_due.lines()[0]
+            .runs
+            .iter()
+            .filter(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::TaskPill { .. })))
+            .count(),
+        2
+    );
 }
 
 #[test]
@@ -662,10 +721,11 @@ fn blockquote_checkbox_and_list_text_keep_stable_x_when_toggling_active() {
     assert_eq!(quote_active.lines()[0].block_style.blockquote_depth, 1);
 
     let task_text = text.find("Task").expect("task");
+    let task_checkbox_inside = text.find("[ ]").expect("checkbox") + 1;
     let task_active = Layout::build(
         &buf,
         &doc,
-        CursorState::bar(task_text),
+        CursorState::bar(task_checkbox_inside),
         &shaper,
         LayoutConfig::default(),
     );
@@ -720,5 +780,76 @@ fn thematic_break_and_fenced_code_expose_block_style_metadata() {
             .runs
             .iter()
             .any(|r| r.kind == RunKind::Text(RunStyle::SyntaxRevealed))
+    );
+}
+
+#[test]
+fn click_inside_task_pill_maps_proportionally_into_token_and_reveals_only_that_pill() {
+    let text = "- [ ] Ship @due(2026-12-05) !high #m3\nAfter";
+    let buf = buffer(text);
+    let doc = parse(text);
+    let shaper = MonospaceShaper::new(10.0, 20.0);
+    let after = text.find("After").expect("after");
+
+    let layout = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(after),
+        &shaper,
+        LayoutConfig::default(),
+    );
+    let task_line = &layout.lines()[0];
+    let due_run = task_line
+        .runs
+        .iter()
+        .find(|r| {
+            matches!(
+                &r.kind,
+                RunKind::InlineBox(BoxKind::TaskPill { text }) if text.starts_with("@due")
+            )
+        })
+        .expect("due pill");
+
+    let left_off = layout.click_offset_at_point(&buf, &doc, due_run.x + 1.0, task_line.y + 10.0);
+    let mid_off = layout.click_offset_at_point(
+        &buf,
+        &doc,
+        due_run.x + due_run.width * 0.5,
+        task_line.y + 10.0,
+    );
+    let right_off = layout.click_offset_at_point(
+        &buf,
+        &doc,
+        due_run.x + due_run.width - 1.0,
+        task_line.y + 10.0,
+    );
+
+    assert!(buf.is_grapheme_boundary(left_off));
+    assert!(buf.is_grapheme_boundary(mid_off));
+    assert!(buf.is_grapheme_boundary(right_off));
+    assert!(left_off > due_run.range.start && left_off < mid_off);
+    assert!(mid_off < right_off && right_off < due_run.range.end);
+
+    let revealed = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(mid_off),
+        &shaper,
+        LayoutConfig::default(),
+    );
+    assert_eq!(revealed.revealed(), vec![due_run.range.clone()]);
+    assert!(
+        revealed.lines()[0]
+            .runs
+            .iter()
+            .any(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::Checkbox { .. })))
+    );
+    assert_eq!(
+        revealed.lines()[0]
+            .runs
+            .iter()
+            .filter(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::TaskPill { .. })))
+            .count(),
+        2
     );
 }

@@ -507,3 +507,69 @@ $$
             .any(|l| l.block_style.blockquote_depth > 0)
     );
 }
+
+#[test]
+fn clicking_task_pill_lands_inside_token_and_keeps_checkbox_and_other_pills_rendered() {
+    let text = "- [ ] Draft spec @due(2026-12-05) !high #work\nAfter";
+    let mut editor = EditorState::from_text(text);
+    let shaper = MonospaceShaper::new(10.0, 20.0);
+
+    let title_off = text.find("Draft").expect("title") + 2;
+    editor.set_caret(title_off);
+    let in_title = editor
+        .build_layout(&shaper, LayoutConfig::default())
+        .expect("layout");
+    assert!(in_title.revealed().is_empty());
+    assert!(
+        in_title.lines()[0]
+            .runs
+            .iter()
+            .any(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::Checkbox { .. })))
+    );
+    assert_eq!(
+        in_title.lines()[0]
+            .runs
+            .iter()
+            .filter(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::TaskPill { .. })))
+            .count(),
+        3
+    );
+
+    let task_line = &in_title.lines()[0];
+    let due_run = task_line
+        .runs
+        .iter()
+        .find(|r| {
+            matches!(
+                &r.kind,
+                RunKind::InlineBox(BoxKind::TaskPill { text }) if text.starts_with("@due")
+            )
+        })
+        .expect("due pill");
+    let clicked = editor.hit_test_point(
+        &in_title,
+        due_run.x + due_run.width * 0.5,
+        task_line.y + 10.0,
+    );
+    assert!(clicked > due_run.range.start && clicked < due_run.range.end);
+
+    editor.set_caret(clicked);
+    let revealed = editor
+        .build_layout(&shaper, LayoutConfig::default())
+        .expect("layout");
+    assert_eq!(revealed.revealed(), vec![due_run.range.clone()]);
+    assert!(
+        revealed.lines()[0]
+            .runs
+            .iter()
+            .any(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::Checkbox { .. })))
+    );
+    assert_eq!(
+        revealed.lines()[0]
+            .runs
+            .iter()
+            .filter(|r| matches!(r.kind, RunKind::InlineBox(BoxKind::TaskPill { .. })))
+            .count(),
+        2
+    );
+}

@@ -638,6 +638,10 @@ fn heading_hang_offset(line: &VisualLineLayout) -> f32 {
     0.0
 }
 
+fn run_baseline_offset(shaped: &ShapedLine, line_height: f32) -> f32 {
+    (line_height + pixels_to_f32(shaped.ascent) - pixels_to_f32(shaped.descent)) * 0.5
+}
+
 fn build_checkmark_path(box_origin: Point<Pixels>, box_size: f32) -> Option<Path<Pixels>> {
     let mut builder = PathBuilder::stroke(px(1.8));
     builder.move_to(point(
@@ -827,6 +831,7 @@ impl Element for EditorCanvasElement {
                 ));
             }
 
+            let line_runs_start = text_runs.len();
             for run in &line.runs {
                 let run_x = run.x - hang;
                 match &run.kind {
@@ -931,6 +936,17 @@ impl Element for EditorCanvasElement {
                             label,
                         });
                     }
+                }
+            }
+
+            if text_runs.len() > line_runs_start + 1 {
+                let target_baseline = text_runs[line_runs_start..]
+                    .iter()
+                    .map(|r| run_baseline_offset(&r.shaped, line.height))
+                    .fold(0.0_f32, f32::max);
+                for painted in &mut text_runs[line_runs_start..] {
+                    let dy = target_baseline - run_baseline_offset(&painted.shaped, line.height);
+                    painted.origin.y += px(dy);
                 }
             }
         }
