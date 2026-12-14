@@ -60,9 +60,9 @@ Completing a repeating task in the editor: the checkbox shows done for about 600
 
 ### Pills
 - A token shows as raw text only while the caret or a selection is inside it; every other token stays a pill, also on the caret's line. A revealed token is edited as text (or via `@`): `@key(value)` in the pill font with `syntax` colour and value in `text-2`, `!high` amber, `#tag` in `text-2`, and typing `@…` gets an accent underline.
-- Pill kinds: scheduled (calendar icon), due (flag icon), repeat (↻), priority, #tag.
-- Labels: dates read `Today`, `Tomorrow` or `Dec 5`, with the year only outside the current year (`Dec 5, 2027`); repeats read `↻ every 2w` / `↻ after 1w`.
-- At rest: hairline `pill-border`, `pill-text`, no fill. Colour only for: overdue due date (`danger` on `danger-soft`), `!high` (`warning`), today (`accent`); each of these has a thin outline in its `-line` token. `!low` uses a dashed border. #tags use `tag-bg` fill, no outline.
+- Pill kinds: scheduled (calendar icon), due (flag icon), repeat (↻), done (✓), priority, #tag.
+- Labels: dates read `Today`, `Tomorrow` or `Dec 5`, with the year only outside the current year (`Dec 5, 2027`); repeats read `↻ every 2w` / `↻ after 1w`; the completion date `@done(date)` written on check-off reads `✓ Today` / `✓ Dec 14` / `✓ Dec 14, 2027`.
+- At rest: hairline `pill-border`, `pill-text`, no fill. The done pill is quieter still: no outline, no fill, `text-3` text, on every line. Colour only for: overdue due date (`danger` on `danger-soft`), `!high` (`warning`), today (`accent`); each of these has a thin outline in its `-line` token. `!low` uses a dashed border. #tags use `tag-bg` fill, no outline.
 - **The only pill interaction: click opens the `@` date popover** for that token. Open state: `accent-soft` fill, `accent-line` border. There is no keyboard focus onto pills (⌥→ is word-right).
 - On done and cancelled lines, pills and #tags are struck through and drop their state colours.
 
@@ -78,8 +78,8 @@ Typing `@` on a task line opens it, anchored at the token. Placement follows the
 
 ### Invalid tokens (token-shaped but unreadable)
 Come from hand edits, other editors or sync: e.g. `@due(2026-02-30)`, `@sched(fri)`, `@every(0w)`.
-- Caret on the line: plain raw text, no styling.
-- Caret elsewhere: raw token in `danger`, wavy underline, tooltip = the message (section 8). Shown **in place of a pill** (a pill implies validity).
+- A token is invalid when its name is `sched`, `due`, `every`, `after` or `done` and its argument is not a valid date or interval. Only closed `@name(…)` tokens on task lines are checked, so a token being typed is never flagged.
+- Raw token in the pill font, `danger`, wavy underline under the token's own glyphs, tooltip = the message (section 8). Shown **in place of a pill** (a pill implies validity). It keeps this look with the caret on the line or inside the token, so the flag clears the moment an edit fixes it. On done and cancelled lines it keeps `danger` and the strike runs through it.
 - Click → `@` popover prefilled with the raw argument, kind set from the token. While open the token shows the pill open state (accent), not red.
   Footer: `↩ replace token` · `↑↓ suggestion` · `⌫⌫ remove token` (backspace in the empty field) · `esc leave as is`.
 - Removal is undoable: ⌘Z in the editor; from the Agenda, the standard write-back toast with Undo.

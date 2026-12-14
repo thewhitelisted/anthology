@@ -52,6 +52,12 @@ next line.
 - [ ] After completion @after(2w)
 - [ ] Monthly and yearly @every(1m) @every(1y)
 - [ ] Invalid date @due(2026-02-30) and invalid repeat @every(0w)
+- [ ] More invalid tokens @sched(fri) @due(2026-12-5) @every(02w) @after(1x) @every(1w1d) @due()
+- [ ] Unknown names stay plain text @foo(x) and @schedule(2026-12-20)
+- [ ] Half-typed tokens are never red @due(2026-12-
+- [x] Done with a completion date from last year @done(2025-11-02)
+- [x] Done today with an invalid completion date @done(2026-02-30) @due(2026-12-14)
+- [x] A long done line with an invalid token in the middle @every(0w) so the strikethrough must run through the wavy red token and keep going across the wrap
 - [ ] A long task line that wraps across several visual lines so you can check pill placement, strikethrough and caret movement at the wrap @due(2026-12-20) #wrap
 - [x] A long done task line that wraps across several visual lines so the strikethrough must stay one continuous line per visual line @due(2026-12-01) #done
   - [ ] Indented subtask @due(2026-12-16)
