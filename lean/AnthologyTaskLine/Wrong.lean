@@ -239,7 +239,7 @@ theorem wrong_plain_after_quoted_line_breaks_continue_quote_text :
 theorem wrong_quote_exit_before_prefix_breaks_continue_quote_before_text :
     ¬ ContinueQuoteBeforeText { prefixCaretPlain := false } := by
   intro h
-  have := h (quoted "> " "") 0 (by decide +kernel)
+  have := (h (quoted "> " "") 0 (by decide +kernel)).2 (by decide +kernel)
   revert this
   decide +kernel
 
@@ -279,6 +279,18 @@ theorem wrong_caret_byte_unchanged_breaks_toggle_caret_examples :
 
 theorem wrong_quote_exit_before_prefix_breaks_continue_examples :
     ¬ ContinueExamples { prefixCaretPlain := false } := by
+  unfold ContinueExamples
+  decide +kernel
+
+theorem wrong_empty_above_quoted_text_breaks_continue_quote_before_text :
+    ¬ ContinueQuoteBeforeText { quoteAboveText := false } := by
+  intro h
+  have := (h (quoted "> " "some text") 1 (by decide +kernel)).1 (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_empty_above_quoted_text_breaks_continue_examples :
+    ¬ ContinueExamples { quoteAboveText := false } := by
   unfold ContinueExamples
   decide +kernel
 

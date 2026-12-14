@@ -186,7 +186,10 @@ def ContinueQuoteText (p : Policy) : Prop :=
 
 def ContinueQuoteBeforeText (p : Policy) : Prop :=
   ∀ l c, c < l.quoteLen →
-    continueWith p l c = { lines := [[], l.text], caretLine := 1, caretCol := c }
+    ((classify l.content).isBlank = false →
+      continueWith p l c = { lines := [l.quote, l.text], caretLine := 1, caretCol := c }) ∧
+    ((classify l.content).isBlank = true →
+      continueWith p l c = { lines := [[], l.text], caretLine := 1, caretCol := c })
 
 def ContinuePlainElsewhere (p : Policy) : Prop :=
   ∀ l c, l.quoteLen = 0 → (l.block ≠ .prose ∨ (classify l.content).kind? = none) →
@@ -218,8 +221,16 @@ def ContinueExamples (p : Policy) : Prop :=
     { lines := [bytes "> some text", bytes "> "], caretLine := 1, caretCol := 2 } ∧
   continueWith p (quoted "> " "some text") 6 =
     { lines := [bytes "> some", bytes "> text"], caretLine := 1, caretCol := 2 } ∧
+  continueWith p (quoted "> " "some text") 0 =
+    { lines := [bytes "> ", bytes "> some text"], caretLine := 1, caretCol := 0 } ∧
   continueWith p (quoted "> " "some text") 1 =
-    { lines := [[], bytes "> some text"], caretLine := 1, caretCol := 1 } ∧
+    { lines := [bytes "> ", bytes "> some text"], caretLine := 1, caretCol := 1 } ∧
+  continueWith p (quotedIn "> " "> " "a") 3 =
+    { lines := [bytes "> > ", bytes "> > a"], caretLine := 1, caretCol := 3 } ∧
+  continueWith p { quoted "> " "# foo" with block := .heading } 0 =
+    { lines := [bytes "> ", bytes "> # foo"], caretLine := 1, caretCol := 0 } ∧
+  continueWith p (quotedIn "> " "> " "") 0 =
+    { lines := [[], bytes "> > "], caretLine := 1, caretCol := 0 } ∧
   continueWith p (quoted "> " "") 0 = { lines := [[], bytes "> "], caretLine := 1, caretCol := 0 } ∧
   continueWith p (quoted "> " "- [ ] foo") 2 =
     { lines := [bytes "> ", bytes "> - [ ] foo"], caretLine := 1, caretCol := 2 } ∧

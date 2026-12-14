@@ -144,6 +144,12 @@ theorem sat_continue_quoted_block :
     (quoted "> " "# foo").quoteLen = 2 ∧ 2 ≤ 7 ∧ 0 < (quoted "> " "").quoteLen := by
   decide +kernel
 
+theorem sat_continue_quote_before_text :
+    1 < (quoted "> " "some text").quoteLen ∧
+    (classify (quoted "> " "some text").content).isBlank = false ∧
+    0 < (quoted "> " "").quoteLen ∧ (classify (quoted "> " "").content).isBlank = true := by
+  decide +kernel
+
 theorem sat_toggle_caret :
     [prose (bytes "  - foo")][0]? = some (prose (bytes "  - foo")) ∧
     (toggle .task [prose (bytes "  - foo")] 0 0 (0, 1)).texts ≠ [bytes "  - foo"] ∧
