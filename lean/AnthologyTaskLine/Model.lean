@@ -168,6 +168,9 @@ structure Policy where
   caretFollowsText : Bool := true
   prefixCaretPlain : Bool := true
   quoteAboveText : Bool := true
+  blankAboveProseOnly : Bool := true
+  gapAfterBox : Bool := true
+  beforeTextStrict : Bool := true
   deriving Repr, DecidableEq
 
 def Policy.correct : Policy := {}
@@ -194,14 +197,17 @@ def keptMarker (p : Policy) (m : UInt8) : UInt8 := if p.keepMarker then m else d
 def keptSep (p : Policy) (sep : Bytes) : Bytes :=
   if p.singleSpace || sep.isEmpty then [space] else sep
 
+def boxGap (p : Policy) (b : Bytes) : Bytes :=
+  if p.gapAfterBox || !b.isEmpty then [space] else []
+
 def setKindWith (p : Policy) (k : Kind) (text : Bytes) : Shape → Bytes
   | .plain i b =>
     match k with
-    | .task => keptIndent p i ++ [dash, space] ++ openBox ++ [space] ++ b
+    | .task => keptIndent p i ++ [dash, space] ++ openBox ++ boxGap p b ++ b
     | .bullet => keptIndent p i ++ [dash, space] ++ b
   | .bullet i m sep b =>
     match k with
-    | .task => keptIndent p i ++ [keptMarker p m] ++ keptSep p sep ++ openBox ++ [space] ++ b
+    | .task => keptIndent p i ++ [keptMarker p m] ++ keptSep p sep ++ openBox ++ boxGap p b ++ b
     | .bullet => text
   | .task i m sep _ _ b =>
     match k with
@@ -304,19 +310,21 @@ def continueWith (p : Policy) (l : Line) (caret : Nat) : ReturnResult :=
   let plainSplit : ReturnResult := { lines := [before, after], caretLine := 1, caretCol := 0 }
   let ind (i : Bytes) : Bytes := if p.continueKeepsIndent then i else []
   let listLine (s : Shape) (i pre : Bytes) : ReturnResult :=
-    if p.plainBeforeText && caret < bodyStart l s then
+    if p.plainBeforeText &&
+        (if p.beforeTextStrict then caret < bodyStart l s else caret ≤ bodyStart l s) then
       { lines := [l.quote, l.text], caretLine := 1, caretCol := caret }
     else if p.exitOnMarkerOnly && s.body.isEmpty then endMarkerOnly p l i
     else
       let full := l.quote ++ pre
       { lines := [before, full ++ moved], caretLine := 1, caretCol := full.length }
   if p.prefixCaretPlain && caret < l.quoteLen then
-    let above := if p.quoteAboveText && !(classify l.content).isBlank then l.quote else []
+    let blankProse :=
+      (!p.blankAboveProseOnly || l.block == .prose) && (classify l.content).isBlank
+    let above := if p.quoteAboveText && !blankProse then l.quote else []
     { lines := [above, l.text], caretLine := 1, caretCol := caret }
   else if p.continueRespectsBlock && l.block != .prose then
     if p.quotedBlocksKeepQuote && 0 < l.quoteLen then
-      if caret < l.quoteLen then { lines := [l.quote, l.text], caretLine := 1, caretCol := caret }
-      else { lines := [before, l.quote ++ after], caretLine := 1, caretCol := l.quote.length }
+      { lines := [before, l.quote ++ after], caretLine := 1, caretCol := l.quote.length }
     else plainSplit
   else if 0 < l.quoteLen && (classify l.content).isBlank then
     if p.exitQuoteLine then

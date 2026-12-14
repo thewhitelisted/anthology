@@ -239,7 +239,7 @@ theorem wrong_plain_after_quoted_line_breaks_continue_quote_text :
 theorem wrong_quote_exit_before_prefix_breaks_continue_quote_before_text :
     ¬ ContinueQuoteBeforeText { prefixCaretPlain := false } := by
   intro h
-  have := (h (quoted "> " "") 0 (by decide +kernel)).2 (by decide +kernel)
+  have := (h (quoted "> " "") 0 (by decide +kernel)).2 rfl (by decide +kernel)
   revert this
   decide +kernel
 
@@ -285,12 +285,45 @@ theorem wrong_quote_exit_before_prefix_breaks_continue_examples :
 theorem wrong_empty_above_quoted_text_breaks_continue_quote_before_text :
     ¬ ContinueQuoteBeforeText { quoteAboveText := false } := by
   intro h
-  have := (h (quoted "> " "some text") 1 (by decide +kernel)).1 (by decide +kernel)
+  have := (h (quoted "> " "some text") 1 (by decide +kernel)).1 (Or.inr (by decide +kernel))
   revert this
   decide +kernel
 
 theorem wrong_empty_above_quoted_text_breaks_continue_examples :
     ¬ ContinueExamples { quoteAboveText := false } := by
+  unfold ContinueExamples
+  decide +kernel
+
+theorem wrong_empty_above_quoted_fence_breaks_continue_quote_before_text :
+    ¬ ContinueQuoteBeforeText { blankAboveProseOnly := false } := by
+  intro h
+  have := (h { quoted "> " "" with block := .verbatim } 0 (by decide +kernel)).1
+    (Or.inl (by decide))
+  revert this
+  decide +kernel
+
+theorem wrong_empty_above_quoted_fence_breaks_continue_examples :
+    ¬ ContinueExamples { blankAboveProseOnly := false } := by
+  unfold ContinueExamples
+  decide +kernel
+
+theorem wrong_no_gap_after_box_breaks_set_kind_shape :
+    ¬ SetKindShape { gapAfterBox := false } := by
+  intro h
+  have := h .task (bytes "-") (by decide +kernel) (by decide +kernel) (by intro e; cases e)
+  revert this
+  decide +kernel
+
+theorem wrong_caret_at_text_start_plain_breaks_continue_split :
+    ¬ ContinueSplit { beforeTextStrict := false } := by
+  intro h
+  have := (h (prose (bytes "- [ ] foo")) 6 rfl (by decide) (by decide +kernel)).1 [] dash [space]
+    openBox [space] (bytes "foo") (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_caret_at_text_start_plain_breaks_continue_examples :
+    ¬ ContinueExamples { beforeTextStrict := false } := by
   unfold ContinueExamples
   decide +kernel
 

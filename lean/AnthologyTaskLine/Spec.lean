@@ -186,9 +186,9 @@ def ContinueQuoteText (p : Policy) : Prop :=
 
 def ContinueQuoteBeforeText (p : Policy) : Prop :=
   ∀ l c, c < l.quoteLen →
-    ((classify l.content).isBlank = false →
+    ((l.block ≠ .prose ∨ (classify l.content).isBlank = false) →
       continueWith p l c = { lines := [l.quote, l.text], caretLine := 1, caretCol := c }) ∧
-    ((classify l.content).isBlank = true →
+    (l.block = .prose → (classify l.content).isBlank = true →
       continueWith p l c = { lines := [[], l.text], caretLine := 1, caretCol := c })
 
 def ContinuePlainElsewhere (p : Policy) : Prop :=
@@ -231,6 +231,8 @@ def ContinueExamples (p : Policy) : Prop :=
     { lines := [bytes "> ", bytes "> # foo"], caretLine := 1, caretCol := 0 } ∧
   continueWith p (quotedIn "> " "> " "") 0 =
     { lines := [[], bytes "> > "], caretLine := 1, caretCol := 0 } ∧
+  continueWith p { quoted "> " "" with block := .verbatim } 0 =
+    { lines := [bytes "> ", bytes "> "], caretLine := 1, caretCol := 0 } ∧
   continueWith p (quoted "> " "") 0 = { lines := [[], bytes "> "], caretLine := 1, caretCol := 0 } ∧
   continueWith p (quoted "> " "- [ ] foo") 2 =
     { lines := [bytes "> ", bytes "> - [ ] foo"], caretLine := 1, caretCol := 2 } ∧

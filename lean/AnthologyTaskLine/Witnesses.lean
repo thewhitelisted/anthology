@@ -147,7 +147,8 @@ theorem sat_continue_quoted_block :
 theorem sat_continue_quote_before_text :
     1 < (quoted "> " "some text").quoteLen ∧
     (classify (quoted "> " "some text").content).isBlank = false ∧
-    0 < (quoted "> " "").quoteLen ∧ (classify (quoted "> " "").content).isBlank = true := by
+    0 < (quoted "> " "").quoteLen ∧ (classify (quoted "> " "").content).isBlank = true ∧
+    ({ quoted "> " "" with block := .verbatim } : Line).block ≠ .prose := by
   decide +kernel
 
 theorem sat_toggle_caret :
