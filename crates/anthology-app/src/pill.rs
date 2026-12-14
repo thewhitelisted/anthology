@@ -1,3 +1,4 @@
+use anthology_layout::TokenClass;
 use anthology_parse::Priority;
 use anthology_vault::dates::{MONTHS, RepeatRule, parse_date, parse_interval};
 use jiff::civil::Date;
@@ -9,6 +10,7 @@ pub enum PillFace {
     Scheduled(Date),
     Due(Date),
     Repeat(RepeatRule),
+    Done(Date),
     Priority(Priority),
     Tag,
     Raw,
@@ -41,9 +43,24 @@ impl PillFace {
             "after" => parse_interval(arg)
                 .ok()
                 .map(|interval| Self::Repeat(RepeatRule::After(interval))),
+            "done" => parse_date(arg).ok().map(Self::Done),
             _ => None,
         };
         face.unwrap_or(Self::Raw)
+    }
+}
+
+pub const TASK_TOKEN_NAMES: [&str; 5] = ["sched", "due", "every", "after", "done"];
+
+pub fn token_class(token: &str) -> TokenClass {
+    let known = token
+        .strip_prefix('@')
+        .and_then(|rest| rest.split_once('('))
+        .is_some_and(|(name, _)| TASK_TOKEN_NAMES.contains(&name));
+    match (known, PillFace::of(token)) {
+        (false, _) => TokenClass::Plain,
+        (true, PillFace::Raw) => TokenClass::Invalid,
+        (true, _) => TokenClass::Pill,
     }
 }
 
@@ -139,6 +156,7 @@ pub fn pill_label(token: &str, today: Date) -> PillLabel {
         PillFace::Due(date) => (Some(PillIcon::Flag), date_label(date, today)),
         PillFace::Repeat(RepeatRule::Every(interval)) => (None, format!("↻ every {interval}")),
         PillFace::Repeat(RepeatRule::After(interval)) => (None, format!("↻ after {interval}")),
+        PillFace::Done(date) => (None, format!("✓ {}", date_label(date, today))),
         PillFace::Priority(_) | PillFace::Tag | PillFace::Raw => (None, token.to_owned()),
     };
     PillLabel { icon, text }
@@ -167,12 +185,14 @@ pub enum PillState {
     High,
     Low,
     Tag,
+    Done,
 }
 
 pub fn pill_state(token: &str, today: Date, tone: TaskTone) -> PillState {
     let face = PillFace::of(token);
     match face {
         PillFace::Tag => return PillState::Tag,
+        PillFace::Done(_) => return PillState::Done,
         PillFace::Priority(Priority::Low) => return PillState::Low,
         _ if tone.is_struck() => return PillState::Rest,
         _ => {}
@@ -242,6 +262,9 @@ mod tests {
         assert_eq!(label("@every(2w)"), icon(None, "↻ every 2w"));
         assert_eq!(label("@after(1w)"), icon(None, "↻ after 1w"));
         assert_eq!(label("@every(10d)"), icon(None, "↻ every 10d"));
+        assert_eq!(label("@done(2026-12-13)"), icon(None, "✓ Today"));
+        assert_eq!(label("@done(2026-12-01)"), icon(None, "✓ Dec 1"));
+        assert_eq!(label("@done(2027-12-14)"), icon(None, "✓ Dec 14, 2027"));
         for raw in [
             "!high",
             "!med",
@@ -256,7 +279,8 @@ mod tests {
             "@every(02w)",
             "@after(1x)",
             "@every(1w1d)",
-            "@done(2026-12-01)",
+            "@done(2026-02-30)",
+            "@done()",
             "@foo(x)",
             "@due",
             "@due(2026-12-05",
@@ -264,6 +288,64 @@ mod tests {
             "",
         ] {
             assert_eq!(label(raw), icon(None, raw), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn known_names_with_a_bad_argument_are_invalid_and_unknown_names_are_plain() {
+        for pill in [
+            "@sched(2026-12-03)",
+            "@due(2026-12-05)",
+            "@every(2w)",
+            "@after(1m)",
+            "@every(1y)",
+            "@done(2026-12-13)",
+        ] {
+            assert_eq!(token_class(pill), TokenClass::Pill, "{pill}");
+        }
+        for invalid in [
+            "@due(2026-02-30)",
+            "@due(2026-12-5)",
+            "@due(26-12-05)",
+            "@due(2026-12-05 )",
+            "@due()",
+            "@sched(fri)",
+            "@sched(2026-13-01)",
+            "@every(0w)",
+            "@every(02w)",
+            "@after(1x)",
+            "@every(1w1d)",
+            "@every(w)",
+            "@every(2)",
+            "@every(-1w)",
+            "@after()",
+            "@every(99999999999999999999d)",
+            "@done(2026-02-30)",
+            "@done(today)",
+            "@done()",
+        ] {
+            assert_eq!(token_class(invalid), TokenClass::Invalid, "{invalid}");
+        }
+        for plain in [
+            "@foo(x)",
+            "@foo()",
+            "@schedule(2026-12-03)",
+            "@dues(2026-12-05)",
+        ] {
+            assert_eq!(token_class(plain), TokenClass::Plain, "{plain}");
+        }
+    }
+
+    #[test]
+    fn done_pills_stay_quiet_on_every_line_and_date() {
+        for tone in [TaskTone::Active, TaskTone::Done, TaskTone::Cancelled] {
+            for token in [
+                "@done(2026-12-13)",
+                "@done(2026-12-01)",
+                "@done(2027-01-01)",
+            ] {
+                assert_eq!(pill_state(token, TODAY, tone), PillState::Done, "{token}");
+            }
         }
     }
 
@@ -289,6 +371,10 @@ mod tests {
         assert_eq!(PillFace::of("!med"), PillFace::Priority(Priority::Med));
         assert_eq!(PillFace::of("!low"), PillFace::Priority(Priority::Low));
         assert_eq!(PillFace::of("#ml"), PillFace::Tag);
+        assert_eq!(
+            PillFace::of("@done(2026-12-14)"),
+            PillFace::Done(date(2026, 12, 14))
+        );
         assert_eq!(PillFace::of("@sched(2026-13-01)"), PillFace::Raw);
         assert_eq!(PillFace::of("@Due(2026-12-05)"), PillFace::Raw);
     }

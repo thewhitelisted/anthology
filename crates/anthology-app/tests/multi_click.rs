@@ -23,7 +23,7 @@ impl TextShaper for FormattingShaper {
     fn measure_grapheme(&self, cluster: &str, style: RunStyle) -> f32 {
         match (cluster, style) {
             ("" | "\n" | "\r\n", _) => 0.0,
-            (_, RunStyle::PillToken) => PILL_W,
+            (_, RunStyle::PillToken | RunStyle::InvalidToken) => PILL_W,
             _ => BODY_W,
         }
     }
@@ -130,7 +130,7 @@ impl Harness {
             RunKind::Text(_) => {
                 let left = layout.x_of(offset);
                 let step = match run.kind {
-                    RunKind::Text(RunStyle::PillToken) => PILL_W,
+                    RunKind::Text(RunStyle::PillToken | RunStyle::InvalidToken) => PILL_W,
                     _ => BODY_W,
                 };
                 left + step * fraction
@@ -418,6 +418,51 @@ fn double_click_on_a_pill_reveals_it_and_selects_the_whole_raw_token() {
             pill_runs(&after, line).len(),
             pills_before.len() - 1,
             "{token}: every other pill stays a pill"
+        );
+    }
+}
+
+#[test]
+fn double_click_inside_an_invalid_or_unknown_token_selects_a_word_like_text() {
+    let text = "- [ ] fix @due(2026-02-30) @every(0w) @foo(bar) tail\n";
+    for (token, inner, want) in [
+        ("@due(2026-02-30)", 1, "due"),
+        ("@due(2026-02-30)", 5, "2026"),
+        ("@due(2026-02-30)", 11, "02"),
+        ("@every(0w)", 2, "every"),
+        ("@every(0w)", 7, "0w"),
+        ("@foo(bar)", 2, "foo"),
+        ("@foo(bar)", 6, "bar"),
+    ] {
+        for fraction in [0.2, 0.8] {
+            let mut h = Harness::new(text);
+            h.state.set_caret(text.len());
+            let start = find(text, token);
+            let layout = h.layout();
+            assert!(pill_runs(&layout, 0).is_empty(), "{token}");
+            h.clicks(h.at(start + inner, fraction), 2);
+            assert_eq!(h.selected(), want, "{token}+{inner} at {fraction}");
+            assert_eq!(h.mouse.unit(), Some(SelectUnit::Word));
+        }
+    }
+}
+
+#[test]
+fn single_clicks_inside_an_invalid_token_place_the_caret_by_character() {
+    let text = "- [ ] fix @due(2026-02-30) tail\n";
+    let start = find(text, "@due");
+    for i in 0..16 {
+        let mut h = Harness::new(text);
+        h.state.set_caret(text.len());
+        h.clicks(h.at(start + i, 0.3), 1);
+        assert_eq!(h.state.selection(), exclusive(start + i, start + i), "{i}");
+        let mut h = Harness::new(text);
+        h.state.set_caret(text.len());
+        h.clicks(h.at(start + i, 0.7), 1);
+        assert_eq!(
+            h.state.selection(),
+            exclusive(start + i + 1, start + i + 1),
+            "{i} right half"
         );
     }
 }

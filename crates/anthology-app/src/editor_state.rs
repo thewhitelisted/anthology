@@ -3,6 +3,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::pill::token_class;
 use anthology_layout::{
     BoxKind, CaretShape, CursorState, Layout, LayoutConfig, RunKind, TextShaper,
 };
@@ -340,7 +341,14 @@ impl EditorState {
 
     pub fn build_layout<S: TextShaper>(&self, shaper: &S, config: LayoutConfig) -> Option<Layout> {
         let content = self.content()?;
-        let mut layout = Layout::build(content, &self.document, self.cursor, shaper, config);
+        let mut layout = Layout::build(
+            content,
+            &self.document,
+            self.cursor,
+            shaper,
+            config,
+            token_class,
+        );
         self.apply_scroll(&mut layout);
         Some(layout)
     }
