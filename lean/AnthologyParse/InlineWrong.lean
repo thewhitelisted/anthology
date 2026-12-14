@@ -14,6 +14,19 @@ theorem wrong_off_by_one_stop_breaks_in_bounds :
   revert hle
   decide
 
+theorem wrong_off_by_one_stop_breaks_delimiter_fidelity :
+    ¬ DelimiterFidelity { exactCloseStop := false } := by
+  intro h
+  have hmem :
+      { kind := .emphasis, span := ⟨0, 4⟩, content := ⟨1, 2⟩, marker := some .star } ∈
+        scanInlinesWith { exactCloseStop := false } true exStarEmph := by
+    decide
+  obtain ⟨m, hm, hk⟩ := h true exStarEmph _ hmem rfl
+  have h3 := hk 3 (Or.inr ⟨by decide, by decide⟩)
+  have hnone : exStarEmph[3]? = none := rfl
+  rw [hnone] at h3
+  cases h3
+
 theorem wrong_empty_run_breaks_non_empty :
     ¬ EmphasisNonEmptyAndDelimiterWidth { nonEmptyOnly := false } := by
   intro h

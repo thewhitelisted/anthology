@@ -1592,6 +1592,7 @@ import SharedDefinitions
 #print axioms AnthologyParse.Inline.Examples.wrong_no_link_scoping_breaks_link_label_scoping
 #print axioms AnthologyParse.Inline.Examples.wrong_no_prefer_strong_breaks_strong_before_emphasis
 #print axioms AnthologyParse.Inline.Examples.wrong_no_rule_of_three_breaks_rule_of_three
+#print axioms AnthologyParse.Inline.Examples.wrong_off_by_one_stop_breaks_delimiter_fidelity
 #print axioms AnthologyParse.Inline.Examples.wrong_off_by_one_stop_breaks_in_bounds
 #print axioms AnthologyParse.Inline.Examples.wrong_over_blocking_breaks_parametric_completeness
 #print axioms AnthologyParse.Inline.Examples.wrong_over_blocking_breaks_rule_of_three
