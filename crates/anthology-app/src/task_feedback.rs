@@ -70,6 +70,28 @@ impl Toast {
         }
     }
 
+    pub fn after_completion(
+        shown: Option<Self>,
+        text: String,
+        previous: String,
+        now: Instant,
+    ) -> Option<Self> {
+        match shown {
+            Some(toast) if toast.text == previous => Some(Self::show(text, toast.restore, now)),
+            _ if text != previous => Some(Self::show(text, previous, now)),
+            shown => shown,
+        }
+    }
+
+    pub fn take_expired_restore(
+        slot: &mut Option<Self>,
+        current: &str,
+        now: Instant,
+    ) -> Option<String> {
+        let toast = slot.take_if(|toast| toast.is_expired(now))?;
+        toast.restore_message(current).map(str::to_owned)
+    }
+
     pub fn deadline(&self) -> Instant {
         self.until
     }

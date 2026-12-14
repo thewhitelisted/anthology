@@ -1109,6 +1109,100 @@ fn toast_restores_the_previous_status_only_after_it_expires_and_only_if_still_sh
     assert_eq!(toast.restore_message("Saved"), None);
 }
 
+struct ToastHarness {
+    registry: CommandRegistry,
+    editor: EditorState,
+    toast: Option<Toast>,
+}
+
+impl ToastHarness {
+    fn new(text: &str) -> Self {
+        let mut editor = EditorState::from_text(text);
+        editor.set_status_message("Scratch buffer");
+        Self {
+            registry: task_registry(),
+            editor,
+            toast: None,
+        }
+    }
+
+    fn complete(&mut self, needle: &str, now: Instant) {
+        let previous = self.editor.status_message().to_owned();
+        let at = self.editor.text().find(needle).expect("task");
+        let result = self
+            .registry
+            .execute_task_at(TaskCommand::Toggle, at, &mut self.editor);
+        assert_eq!(result.repeat_completions.len(), 1, "{needle} repeats");
+        let current = self.editor.status_message().to_owned();
+        self.toast = Toast::after_completion(self.toast.take(), current, previous, now);
+    }
+
+    fn tick(&mut self, now: Instant) -> &str {
+        if let Some(restore) =
+            Toast::take_expired_restore(&mut self.toast, self.editor.status_message(), now)
+        {
+            self.editor.set_status_message(restore);
+        }
+        self.editor.status_message()
+    }
+}
+
+#[test]
+fn back_to_back_repeat_completions_keep_the_original_status_and_last_the_full_window_from_the_last()
+{
+    let ms = Duration::from_millis;
+    let cases = [
+        (
+            "- [ ] Water @every(1w) @sched(2026-12-13)\n- [ ] Feed @every(2w) @sched(2026-12-13)\n",
+            "Done · next 2026-12-20",
+            "Done · next 2026-12-27",
+        ),
+        (
+            "- [ ] Water @every(1w) @sched(2026-12-13)\n- [ ] Feed @every(1w) @sched(2026-12-13)\n",
+            "Done · next 2026-12-20",
+            "Done · next 2026-12-20",
+        ),
+    ];
+    for (text, first, second) in cases {
+        for gap in [1, 1000, 2499] {
+            let t0 = Instant::now();
+            let t1 = t0 + ms(gap);
+            let mut h = ToastHarness::new(text);
+            h.complete("Water", t0);
+            assert_eq!(h.tick(t0), first);
+            h.complete("Feed", t1);
+            assert_eq!(h.tick(t1), second);
+            assert_eq!(h.tick(t0 + ms(2500)), second, "{second} after {gap} ms");
+            assert_eq!(h.tick(t1 + ms(2499)), second, "{second} after {gap} ms");
+            assert_eq!(
+                h.tick(t1 + ms(2500)),
+                "Scratch buffer",
+                "{second} after {gap} ms"
+            );
+            assert!(h.toast.is_none());
+        }
+
+        let t0 = Instant::now();
+        let mut h = ToastHarness::new(text);
+        h.complete("Water", t0);
+        h.complete("Feed", t0 + ms(2600));
+        assert_eq!(h.tick(t0 + ms(2600)), second);
+        assert_eq!(h.tick(t0 + ms(5100)), "Scratch buffer");
+
+        let mut h = ToastHarness::new(text);
+        h.complete("Water", t0);
+        assert_eq!(h.tick(t0 + ms(2500)), "Scratch buffer");
+        h.complete("Feed", t0 + ms(2600));
+        assert_eq!(h.tick(t0 + ms(5100)), "Scratch buffer");
+
+        let mut h = ToastHarness::new(text);
+        h.complete("Water", t0);
+        h.editor.set_status_message("Saved");
+        h.complete("Feed", t0 + ms(1000));
+        assert_eq!(h.tick(t0 + ms(3500)), "Saved");
+    }
+}
+
 fn line_tones(editor: &EditorState) -> Vec<TaskTone> {
     editor
         .build_layout(&MonospaceShaper::new(10.0, 20.0), LayoutConfig::default())

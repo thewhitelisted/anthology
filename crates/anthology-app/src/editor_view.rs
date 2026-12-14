@@ -200,9 +200,7 @@ impl EditorView {
         };
         self.feedback = Some(feedback);
         let current = self.state.status_message().to_owned();
-        if current != previous_status {
-            self.toast = Some(Toast::show(current, previous_status, now));
-        }
+        self.toast = Toast::after_completion(self.toast.take(), current, previous_status, now);
     }
 
     fn sync_animation_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -228,10 +226,9 @@ impl EditorView {
             self.blink.input(now);
             self.last_input_key = Some(input_key);
         }
-        if let Some(toast) = self.toast.take_if(|toast| toast.is_expired(now))
-            && let Some(restore) = toast.restore_message(self.state.status_message())
+        if let Some(restore) =
+            Toast::take_expired_restore(&mut self.toast, self.state.status_message(), now)
         {
-            let restore = restore.to_owned();
             self.state.set_status_message(restore);
         }
         let stamp = self.state.edit_stamp();
