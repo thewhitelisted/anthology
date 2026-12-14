@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use anthology_text::{Loaded, PositionError, SelectUnit, Selection, SelectionKind, TextBuffer};
 use proptest::prelude::*;
+use unicode_properties::{EmojiStatus, UnicodeEmoji};
 use unicode_segmentation::UnicodeSegmentation;
 
 fn holding(text: &str) -> TextBuffer {
@@ -60,22 +61,47 @@ fn unicode_letters_and_digits_are_word_characters() {
 }
 
 #[test]
-fn emoji_are_never_split_and_group_with_punctuation() {
+fn emoji_runs_are_their_own_unit_and_are_never_split() {
     let thumbs = "\u{1f44d}\u{1f3fd}";
     let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
     let flag = "\u{1f1eb}\u{1f1f7}";
     let text = format!("ok{thumbs}{family}!go {flag}");
     let after_ok = 2;
-    assert_eq!(word(&text, after_ok), format!("{thumbs}{family}!"));
+    assert_eq!(word(&text, after_ok), format!("{thumbs}{family}"));
     assert_eq!(
         word(&text, after_ok + thumbs.len()),
-        format!("{thumbs}{family}!")
+        format!("{thumbs}{family}")
     );
+    let bang = after_ok + thumbs.len() + family.len();
+    assert_eq!(word(&text, bang), "!");
     assert_eq!(word(&text, 0), "ok");
     let go = text.find("go").expect("go is in the text");
     assert_eq!(word(&text, go), "go");
     let flag_at = text.find(flag).expect("flag is in the text");
     assert_eq!(word(&text, flag_at), flag);
+}
+
+#[test]
+fn keycaps_and_presentation_selectors_make_emoji_and_text_style_stays_punctuation() {
+    let one = "1\u{fe0f}\u{20e3}";
+    let hash = "#\u{fe0f}\u{20e3}";
+    assert_eq!(word(&format!("a{one}b"), 1), one);
+    assert_eq!(word(&format!("a{one}b"), 0), "a");
+    assert_eq!(word(&format!("{one}{hash}x"), 0), format!("{one}{hash}"));
+    assert_eq!(word("12x", 0), "12x");
+    let red_heart = "\u{2764}\u{fe0f}";
+    assert_eq!(word(&format!("{red_heart}..."), 0), red_heart);
+    assert_eq!(word("\u{2764}...", 0), "\u{2764}...");
+    assert_eq!(word("\u{a9}!", 0), "\u{a9}!");
+    assert_eq!(word("\u{a9}\u{fe0f}!", 0), "\u{a9}\u{fe0f}");
+    let pointing = "\u{261d}\u{1f3fd}";
+    assert_eq!(
+        word(&format!("{pointing}\u{1f600}."), 0),
+        format!("{pointing}\u{1f600}")
+    );
+    assert_eq!(word("\u{1f600}\u{fe0e}.", 0), "\u{1f600}\u{fe0e}.");
+    let pirate = "\u{1f3f4}\u{200d}\u{2620}\u{fe0f}";
+    assert_eq!(word(&format!("x {pirate} y"), 2), pirate);
 }
 
 #[test]
@@ -155,12 +181,27 @@ fn spanning_units_keeps_the_origin_and_grows_toward_the_target() {
 enum Class {
     Word,
     Space,
+    Emoji,
     Other,
 }
 
 fn class(cluster: &str) -> Class {
     let c = cluster.chars().next().expect("a cluster is never empty");
-    if c.is_alphabetic() || c.is_numeric() || c == '_' {
+    let later: Vec<char> = cluster.chars().skip(1).collect();
+    let default_emoji = matches!(
+        c.emoji_status(),
+        EmojiStatus::EmojiPresentation
+            | EmojiStatus::EmojiPresentationAndModifierBase
+            | EmojiStatus::EmojiPresentationAndEmojiComponent
+            | EmojiStatus::EmojiPresentationAndModifierAndEmojiComponent
+    );
+    let skin_tone = |m: &char| ('\u{1f3fb}'..='\u{1f3ff}').contains(m);
+    let asks_emoji = later
+        .iter()
+        .any(|m| *m == '\u{fe0f}' || *m == '\u{20e3}' || skin_tone(m));
+    if c.is_emoji_char() && !later.contains(&'\u{fe0e}') && (default_emoji || asks_emoji) {
+        Class::Emoji
+    } else if c.is_alphabetic() || c.is_numeric() || c == '_' {
         Class::Word
     } else if c.is_whitespace() {
         Class::Space
@@ -238,6 +279,7 @@ const PIECES: &[&str] = &[
     "\n",
     "e\u{301}",
     "\u{1f44d}\u{1f3fd}",
+    "1\u{fe0f}\u{20e3}",
     "\r\n",
 ];
 
@@ -279,6 +321,15 @@ fn piece() -> impl Strategy<Value = &'static str> {
         "!",
         "\u{1f44d}\u{1f3fd}",
         "\u{1f1eb}\u{1f1f7}",
+        "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+        "1\u{fe0f}\u{20e3}",
+        "#\u{fe0f}\u{20e3}",
+        "\u{2764}\u{fe0f}",
+        "\u{2764}",
+        "\u{a9}",
+        "\u{1f600}\u{fe0e}",
+        "\u{261d}\u{1f3fd}",
+        "\u{1f600}",
         "\n",
         "\r\n",
         "\r",

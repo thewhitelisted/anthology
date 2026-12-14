@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+use unicode_properties::{EmojiStatus, UnicodeEmoji};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::buffer::Content;
@@ -97,11 +98,31 @@ pub enum SelectUnit {
 enum WordClass {
     Word,
     Space,
+    Emoji,
     Other,
+}
+
+fn shows_as_emoji(first: char, grapheme: &str) -> bool {
+    let status = first.emoji_status();
+    let presentation = matches!(
+        status,
+        EmojiStatus::EmojiPresentation
+            | EmojiStatus::EmojiPresentationAndModifierBase
+            | EmojiStatus::EmojiPresentationAndEmojiComponent
+            | EmojiStatus::EmojiPresentationAndModifierAndEmojiComponent
+    );
+    let mut rest = grapheme.chars().skip(1);
+    let marked = rest.clone().any(|c| {
+        c == '\u{FE0F}'
+            || c == '\u{20E3}'
+            || c.emoji_status() == EmojiStatus::EmojiPresentationAndModifierAndEmojiComponent
+    });
+    first.is_emoji_char() && !rest.any(|c| c == '\u{FE0E}') && (presentation || marked)
 }
 
 fn word_class(grapheme: &str) -> WordClass {
     match grapheme.chars().next() {
+        Some(c) if shows_as_emoji(c, grapheme) => WordClass::Emoji,
         Some(c) if c.is_alphanumeric() || c == '_' => WordClass::Word,
         Some(c) if c.is_whitespace() => WordClass::Space,
         _ => WordClass::Other,
