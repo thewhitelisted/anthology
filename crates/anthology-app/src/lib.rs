@@ -11,6 +11,7 @@ pub mod pill;
 pub mod shaper;
 pub mod task_feedback;
 pub mod theme;
+pub mod vault;
 pub mod vim_host;
 
 pub use caret_blink::CaretBlink;
