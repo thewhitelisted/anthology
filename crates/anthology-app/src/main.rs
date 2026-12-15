@@ -71,6 +71,12 @@ fn main() -> ExitCode {
         bind_editor_keys(cx);
         bind_workspace_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
 
         let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
         let title = window_title(vault.as_ref().map(DiskVault::name));
