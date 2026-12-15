@@ -2654,11 +2654,17 @@ import SharedDefinitions
 #print axioms AnthologyParse.wrong_stop_without_state_check_fails
 #print axioms AnthologyParse.wrong_unshifted_state_comparison_fails
 #print axioms AnthologyParse.wrong_unshifted_suffix_bytes_fail
+#print axioms AnthologyVim.Examples.a_snake_words
+#print axioms AnthologyVim.Examples.accent_italic_words
+#print axioms AnthologyVim.Examples.accent_prefix_words
+#print axioms AnthologyVim.Examples.accent_then_italic_words
 #print axioms AnthologyVim.Examples.across_lines_words
 #print axioms AnthologyVim.Examples.bold_words
 #print axioms AnthologyVim.Examples.both_words
 #print axioms AnthologyVim.Examples.classifier_examples
+#print axioms AnthologyVim.Examples.code_init_words
 #print axioms AnthologyVim.Examples.code_span_words
+#print axioms AnthologyVim.Examples.combining_italic_words
 #print axioms AnthologyVim.Examples.dunder_init_words
 #print axioms AnthologyVim.Examples.eats_content_start_breaks_click_run
 #print axioms AnthologyVim.Examples.emphasis_word_drag_examples
@@ -2671,6 +2677,7 @@ import SharedDefinitions
 #print axioms AnthologyVim.Examples.line_relative_breaks_click_run
 #print axioms AnthologyVim.Examples.link_label_words
 #print axioms AnthologyVim.Examples.masks_as_space_breaks_click_run
+#print axioms AnthologyVim.Examples.masks_by_index_breaks_click_run
 #print axioms AnthologyVim.Examples.outermost_only_breaks_click_run
 #print axioms AnthologyVim.Examples.pairs_underscores_breaks_click_run
 #print axioms AnthologyVim.Examples.pairs_underscores_breaks_without_spans
@@ -2682,6 +2689,7 @@ import SharedDefinitions
 #print axioms AnthologyVim.Examples.sat_dot_repeat_atomic_and_repeatable
 #print axioms AnthologyVim.Examples.sat_emoji_presentation_is_emoji
 #print axioms AnthologyVim.Examples.sat_emphasis_word_is_click_run
+#print axioms AnthologyVim.Examples.sat_emphasis_word_rejects_non_boundary
 #print axioms AnthologyVim.Examples.sat_empty_insert_session_preserves_redo
 #print axioms AnthologyVim.Examples.sat_enter_visual_from_allowed_modes
 #print axioms AnthologyVim.Examples.sat_enter_visual_refuses_other_modes
@@ -2721,6 +2729,8 @@ import SharedDefinitions
 #print axioms AnthologyVim.Examples.sat_word_run_maximal_left
 #print axioms AnthologyVim.Examples.sat_word_run_maximal_right
 #print axioms AnthologyVim.Examples.second_line_words
+#print axioms AnthologyVim.Examples.skips_boundary_breaks_rejects_non_boundary
+#print axioms AnthologyVim.Examples.smiley_italic_words
 #print axioms AnthologyVim.Examples.snake_inside_words
 #print axioms AnthologyVim.Examples.snake_words
 #print axioms AnthologyVim.Examples.splits_underscores_breaks_click_run
@@ -2800,6 +2810,7 @@ import SharedDefinitions
 #print axioms AnthologyVim.dot_repeat_atomic_and_repeatable
 #print axioms AnthologyVim.emoji_presentation_is_emoji
 #print axioms AnthologyVim.emphasis_word_is_click_run
+#print axioms AnthologyVim.emphasis_word_rejects_non_boundary
 #print axioms AnthologyVim.emphasis_word_without_spans_is_word_at
 #print axioms AnthologyVim.empty_insert_session_preserves_redo
 #print axioms AnthologyVim.enter_visual_from_allowed_modes
@@ -2826,11 +2837,14 @@ import SharedDefinitions
 #print axioms AnthologyVim.lineBoundsAux_contentLen_eq
 #print axioms AnthologyVim.lineBoundsAux_end_eq
 #print axioms AnthologyVim.lineBoundsAux_len_eq
+#print axioms AnthologyVim.lineBoundsAux_length
 #print axioms AnthologyVim.lineBoundsAux_mono
 #print axioms AnthologyVim.lineOfAux_mono
 #print axioms AnthologyVim.lineOf_lands
 #print axioms AnthologyVim.line_at_is_containing_line
 #print axioms AnthologyVim.linesAllPos_of_wf
+#print axioms AnthologyVim.maskClusters_widths
+#print axioms AnthologyVim.maskDelimitersWith_toBuffer
 #print axioms AnthologyVim.mem_boundaries_le_len
 #print axioms AnthologyVim.mem_clusterOffsetsFrom_bounds
 #print axioms AnthologyVim.mem_lineBoundariesFrom_bounds
@@ -2872,6 +2886,7 @@ import SharedDefinitions
 #print axioms AnthologyVim.word_run_contains_hit
 #print axioms AnthologyVim.word_run_maximal
 #print axioms AnthologyVim.word_run_uniform
+#print axioms AnthologyVim.zip_mask_toBuffer
 #print axioms AnthologyWatch.Examples.a_run_table_need_not_be_tree_closed
 #print axioms AnthologyWatch.Examples.applyOp_keeps_the_fold
 #print axioms AnthologyWatch.Examples.chainTable_conditions

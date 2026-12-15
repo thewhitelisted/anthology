@@ -1,18 +1,19 @@
 import AnthologyVim.EmphasisWordExamples
 
-set_option synthInstance.maxSize 4096
 
 namespace AnthologyVim.Examples
 
-def keepsDelimiters : EmphasisPolicy := { source := .ignored }
-def splitsUnderscores : EmphasisPolicy := { source := .everyUnderscore }
-def pairsUnderscores : EmphasisPolicy := { source := .pairedUnderscores }
-def outermostOnly : EmphasisPolicy := { nestedSpansCount := false }
-def eatsContentStart : EmphasisPolicy := { contentStartIsDelimiter := true }
-def masksAsSpace : EmphasisPolicy := { maskFacts := { firstSpace := true } }
-def lineRelative : EmphasisPolicy := { absoluteOffsets := false }
+def keepsDelimiters : EmphasisWordPolicy := { source := .ignored }
+def splitsUnderscores : EmphasisWordPolicy := { source := .everyUnderscore }
+def pairsUnderscores : EmphasisWordPolicy := { source := .pairedUnderscores }
+def outermostOnly : EmphasisWordPolicy := { nestedSpansCount := false }
+def eatsContentStart : EmphasisWordPolicy := { contentStartIsDelimiter := true }
+def masksAsSpace : EmphasisWordPolicy := { maskFacts := { firstSpace := true } }
+def lineRelative : EmphasisWordPolicy := { absoluteOffsets := false }
+def masksByIndex : EmphasisWordPolicy := { masksByClusterIndex := true }
+def skipsBoundary : EmphasisWordPolicy := { checksBoundary := false }
 
-theorem refute_emphasis_click_run (p : EmphasisPolicy) (sc : Scenario) (at_ k h : Nat)
+theorem refute_emphasis_click_run (p : EmphasisWordPolicy) (sc : Scenario) (at_ k h : Nat)
     (lb : LineBounds) (cl : ClassedLine) (c : WordClass) (r : ByteRange)
     (hwf : sc.buf.toBuffer.wf = true)
     (hb : sc.buf.toBuffer.isGraphemeBoundary at_ = true)
@@ -45,11 +46,13 @@ theorem refute_emphasis_click_run (p : EmphasisPolicy) (sc : Scenario) (at_ k h 
   · exact Or.inl h0
   · exact Or.inr (hleft (s - 1) (by omega))
 
+set_option synthInstance.maxSize 4096 in
 theorem keeps_delimiters_breaks_click_run : ¬ EmphasisWordIsClickRun keepsDelimiters :=
   refute_emphasis_click_run _ italic 1 0 1 ⟨0, 8, 8⟩ (charLine "_italic_" 0) .word ⟨0, 8⟩
     (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
     (Or.inl (by decide)) (by decide) (by decide)
 
+set_option synthInstance.maxSize 4096 in
 theorem splits_underscores_breaks_click_run : ¬ EmphasisWordIsClickRun splitsUnderscores :=
   refute_emphasis_click_run _ snake 0 0 0 ⟨0, 10, 10⟩ (charLine "snake_case" 0) .word ⟨0, 5⟩
     (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
@@ -62,6 +65,7 @@ theorem splits_underscores_breaks_without_spans :
   revert this
   decide
 
+set_option synthInstance.maxSize 4096 in
 theorem pairs_underscores_breaks_click_run : ¬ EmphasisWordIsClickRun pairsUnderscores :=
   refute_emphasis_click_run _ snakeInside 1 0 1 ⟨0, 12, 12⟩ (charLine "_snake_case_" 0) .word
     ⟨1, 6⟩ (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
@@ -74,25 +78,47 @@ theorem pairs_underscores_breaks_without_spans :
   revert this
   decide
 
+set_option synthInstance.maxSize 4096 in
 theorem outermost_only_breaks_click_run : ¬ EmphasisWordIsClickRun outermostOnly :=
   refute_emphasis_click_run _ both 3 0 3 ⟨0, 10, 10⟩ (charLine "___both___" 0) .word ⟨1, 9⟩
     (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
     (Or.inl (by decide)) (by decide) (by decide)
 
+set_option synthInstance.maxSize 4096 in
 theorem eats_content_start_breaks_click_run : ¬ EmphasisWordIsClickRun eatsContentStart :=
   refute_emphasis_click_run _ italic 3 0 3 ⟨0, 8, 8⟩ (charLine "_italic_" 0) .word ⟨2, 7⟩
     (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
     (Or.inl (by decide)) (by decide) (by decide)
 
+set_option synthInstance.maxSize 4096 in
 theorem masks_as_space_breaks_click_run : ¬ EmphasisWordIsClickRun masksAsSpace :=
   refute_emphasis_click_run _ italicDot 7 0 7 ⟨0, 9, 9⟩ (charLine "_italic_." 0) .other ⟨7, 8⟩
     (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
     (Or.inl (by decide)) (by decide) (by decide)
 
+set_option synthInstance.maxSize 4096 in
 theorem line_relative_breaks_click_run : ¬ EmphasisWordIsClickRun lineRelative :=
   refute_emphasis_click_run _ secondLine 3 1 1 ⟨2, 5, 5⟩ (charLine "_b_" 0) .word ⟨2, 4⟩
     (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
     (Or.inl (by decide)) (by decide) (by decide)
+
+set_option synthInstance.maxSize 4096 in
+theorem masks_by_index_breaks_click_run : ¬ EmphasisWordIsClickRun masksByIndex :=
+  refute_emphasis_click_run _ accentItalic 1 0 1 ⟨0, 4, 4⟩ (charLine "_é_" 0) .word ⟨1, 4⟩
+    (by decide) (by decide) (by decide) (by decide) (by decide) (by decide)
+    (Or.inl (by decide)) (by decide) (by decide)
+
+theorem skips_boundary_breaks_rejects_non_boundary :
+    ¬ EmphasisWordRejectsNonBoundary skipsBoundary := by
+  intro h
+  have := h accentItalic.buf accentItalic.spans (underscoresOf accentItalic.lines) 2 (by decide)
+  revert this
+  decide
+
+theorem sat_emphasis_word_rejects_non_boundary :
+    accentItalic.buf.toBuffer.isGraphemeBoundary 2 = false ∧
+    combiningItalic.buf.toBuffer.isGraphemeBoundary 3 = false := by
+  decide
 
 def emptyLineBuf : Scenario := ⟨["a", ""], []⟩
 
@@ -144,11 +170,12 @@ def Scenario.specWord (sc : Scenario) (at_ : Nat) : Option ByteRange :=
 def allScenarios : List Scenario :=
   [italic, bold, both, twoWords, snake, fooBarBaz, snakeInside, dunderInit, italicDot, parenX,
     linkLabel, heading, quote, taskLine, secondLine, acrossLines, codeSpan, unclosed, starItalic,
-    starOverUnderscore, emptyLineBuf]
+    starOverUnderscore, aSnake, codeInit, accentItalic, smileyItalic, accentPrefix, accentThenItalic,
+    combiningItalic, emptyLineBuf]
 
-def wrongPolicies : List EmphasisPolicy :=
+def wrongPolicies : List EmphasisWordPolicy :=
   [keepsDelimiters, splitsUnderscores, pairsUnderscores, outermostOnly, eatsContentStart,
-    masksAsSpace, lineRelative]
+    masksAsSpace, lineRelative, masksByIndex, skipsBoundary]
 
 #guard allScenarios.all fun sc => sc.offsets.all fun o => sc.word o == sc.specWord o
 
@@ -160,8 +187,37 @@ def wrongPolicies : List EmphasisPolicy :=
 #guard wrongPolicies.all fun p => allScenarios.any fun sc => sc.offsets.any fun o =>
   sc.wordWith p o != sc.specWord o
 
-#eval wrongPolicies.map fun p =>
+def failingScenarios (p : EmphasisWordPolicy) : List (List String) :=
   (allScenarios.filter fun sc => sc.offsets.any fun o => sc.wordWith p o != sc.specWord o).map
     (·.lines)
+
+def linesOf (scs : List Scenario) : List (List String) := scs.map (·.lines)
+
+#guard failingScenarios keepsDelimiters = linesOf [italic, bold, both, twoWords, snakeInside,
+  dunderInit, italicDot, parenX, linkLabel, heading, quote, taskLine, secondLine, acrossLines,
+  starOverUnderscore, aSnake, accentItalic, accentThenItalic, combiningItalic]
+
+#guard failingScenarios splitsUnderscores = linesOf [snake, fooBarBaz, snakeInside, codeSpan,
+  unclosed, aSnake, codeInit, accentPrefix]
+
+#guard failingScenarios pairsUnderscores = linesOf [fooBarBaz, snakeInside, codeSpan, codeInit,
+  accentPrefix]
+
+#guard failingScenarios outermostOnly = linesOf [both, starOverUnderscore]
+
+#guard failingScenarios eatsContentStart = linesOf [italic, bold, both, twoWords, snakeInside,
+  dunderInit, italicDot, parenX, linkLabel, heading, quote, taskLine, secondLine, acrossLines,
+  starItalic, starOverUnderscore, aSnake, accentItalic, smileyItalic, accentThenItalic,
+  combiningItalic]
+
+#guard failingScenarios masksAsSpace = linesOf [italicDot, parenX, linkLabel, heading, quote,
+  taskLine, aSnake, accentThenItalic]
+
+#guard failingScenarios lineRelative = linesOf [secondLine, acrossLines]
+
+#guard failingScenarios masksByIndex = linesOf [accentItalic, accentThenItalic, combiningItalic]
+
+#guard failingScenarios skipsBoundary = linesOf [accentItalic, smileyItalic, accentPrefix,
+  accentThenItalic, combiningItalic]
 
 end AnthologyVim.Examples
