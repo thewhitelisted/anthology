@@ -185,6 +185,9 @@ structure Config where
   missingIsGone : Bool := false
   dropsFolders : Bool := false
   unreadableSticks : Bool := false
+  unreadableListIsWhole : Bool := false
+  rescanForgetsUnreadable : Bool := false
+  removedStaysUnreadable : Bool := false
   unreadableIsFresh : Bool := false
   carry : Carry := .inodeThenPath
   newestWins : Bool := true
@@ -269,10 +272,6 @@ def nextEntries (cfg : Config) (i : Index) (s : Step) : Table :=
   | .own rs w => follow cfg i.saved (ownReports cfg rs w) s.view
   | _ => i.saved
 
-def nextUnreadable (cfg : Config) (i : Index) : Msg → List Path
-  | .startup _ u => u
-  | .batch _ _ u => if cfg.unreadableSticks then i.unreadable ++ u else u
-  | _ => i.unreadable
 
 def prune (cfg : Config) (env : Env) (unreadable : List Path) (view : Disk) (t : Table) : Table :=
   t.filter (fun e => !(cfg.unreadableIsGone && blocked unreadable e.1) &&
@@ -336,6 +335,21 @@ def carryAll (cfg : Config) (env : Env) (old new : Table) (mem : Memory) : Memor
     (carriedWith cfg env old new mem n).map (fun k => (n, k)))
 
 def under (env : Env) (root p : Path) : Bool := (env.foldPath root).isPrefixOf (env.foldPath p)
+
+def coveredBy (cfg : Config) (env : Env) (rs : List Report) (rescanned : List Path) (x : Path) : Bool :=
+  rescanned.any (fun r => under env r x) ||
+    (if cfg.removedStaysUnreadable then rs.filterMap (fun r => AnthologyWatch.postSubject r.event)
+      else subjects rs).any (fun q => q.isPrefixOf x)
+
+def nextUnreadable (cfg : Config) (env : Env) (i : Index) : Msg → List Path
+  | .startup _ u => u
+  | .batch rs rescanned u =>
+    if cfg.unreadableListIsWhole then u
+    else if cfg.unreadableSticks then i.unreadable ++ u
+    else i.unreadable.filter (fun x => !(u.contains x || coveredBy cfg env rs rescanned x)) ++
+      u.filter (fun x => !(cfg.rescanForgetsUnreadable && i.unreadable.contains x &&
+        rescanned.any (fun r => under env r x)))
+  | _ => i.unreadable
 
 def namesWith (cfg : Config) (env : Env) : Msg → Path → Bool
   | .startup _ _, _ => true
@@ -627,7 +641,7 @@ def feedWith (cfg : Config) (env : Env) (msg : Msg) (scope : List Path) (i j : I
         else [])
 
 def refresh (cfg : Config) (env : Env) (i : Index) (s : Step) : Out :=
-  let unreadable := nextUnreadable cfg i s.msg
+  let unreadable := nextUnreadable cfg env i s.msg
   let entries := nextEntries cfg i s
   let table := prune cfg env unreadable s.view (filesWith cfg entries)
   let got := gather cfg env i table unreadable s

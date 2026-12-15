@@ -503,6 +503,11 @@ def told : Msg → Path → Option (Option Meta)
   | .tick, _ => none
   | .rootLost, _ => none
 
+def covers (env : Env) (rs : List Report) (rescanned unreadable : List Path) (x : Path) : Bool :=
+  unreadable.contains x || rescanned.any (fun r => (env.foldPath r).isPrefixOf (env.foldPath x)) ||
+    rs.any (fun r => [AnthologyWatch.preSubject r.event, AnthologyWatch.postSubject r.event].any
+      (fun q => q.any (·.isPrefixOf x)))
+
 def FollowsMessages (cfg : Config) : Prop :=
   ∀ (env : Env) (steps : List Step) (s : Step) (p : Path),
     let i := run cfg env steps
@@ -513,7 +518,7 @@ def FollowsMessages (cfg : Config) : Prop :=
     j.folderInoAt p = (told s.msg p).elim (i.folderInoAt p) (fun m => (m.filter (is .dir)).map (·.ino)) ∧
     (j.unreadable = match s.msg with
       | .startup _ u => u
-      | .batch _ _ u => u
+      | .batch rs rescanned u => i.unreadable.filter (fun x => !covers env rs rescanned u x) ++ u
       | _ => i.unreadable) ∧
     ∀ u ∈ j.unreadable, u <+: p → (j.rowAt p).all (·.stale) = true
 

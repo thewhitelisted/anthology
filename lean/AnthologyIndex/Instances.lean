@@ -286,8 +286,34 @@ theorem unrelated_edit_while_a_folder_is_locked :
     let edit (unreadable : List Path) : Step :=
       late [.changed [a] .file] (editedA ++ inFolder) (editedA ++ emptyFolder) 30 [] unreadable
     (run correct toy (steps ++ [edit [[d]]])).rows = [⟨[a], some twoTasks, false, []⟩, staleAt [d, c]] ∧
-      (run correct toy (steps ++ [edit []])).rows =
-        [⟨[a], some twoTasks, false, []⟩, ⟨[d, c], some oneTask, false, []⟩] := by
+      (run correct toy (steps ++ [edit []])).rows = [⟨[a], some twoTasks, false, []⟩, staleAt [d, c]] ∧
+      (run correct toy (steps ++ [edit []])).unreadable = [[d]] := by
+  decide +kernel
+
+theorem locked_folder_found_readable_by_a_covering_batch_is_refreshed :
+    let steps := [scan (readA ++ inFolder) 10, lockedBatch]
+    let j := run correct toy (steps ++ [late [] inFolder (readA ++ inFolder) 30 [[D]]])
+    j.unreadable = [] ∧ j.rows = [⟨[a], some oneTask, false, []⟩, ⟨[d, c], some oneTask, false, []⟩] := by
+  decide +kernel
+
+theorem locked_folder_found_removed_by_a_covering_batch_loses_its_rows :
+    let steps := [scan (readA ++ inFolder) 10, lockedBatch]
+    let j := run correct toy (steps ++ [late [.removed [d] .dir, .removed [d, c] .file] inFolder readA 30])
+    j.unreadable = [] ∧ j.rows = [⟨[a], some oneTask, false, []⟩] := by
+  decide +kernel
+
+theorem rescan_clears_a_readable_folder_and_keeps_a_locked_one :
+    let steps := [scan twoFolders 10, ⟨.batch [] [] [[d], [e]], twoFolders, 20⟩]
+    let j := run correct toy (steps ++ [late [] twoFolders twoFolders 30 [[]] [[e]]])
+    (run correct toy steps).unreadable = [[d], [e]] ∧ j.unreadable = [[e]] ∧
+      j.rows = [⟨[d, c], some oneTask, false, []⟩, ⟨[e, c], some twoTasks, true, []⟩] := by
+  decide +kernel
+
+theorem nested_lock_under_a_covered_readable_folder_stays :
+    let steps := [scan nestedFolders 10, ⟨.batch [] [] [[d]], nestedFolders, 20⟩]
+    let j := run correct toy (steps ++ [late [] nestedFolders nestedFolders 30 [[d]] [[d, e]]])
+    j.unreadable = [[d, e]] ∧
+      j.rows = [⟨[d, c], some oneTask, false, []⟩, ⟨[d, e, c], some twoTasks, true, []⟩] := by
   decide +kernel
 
 def movedOut : Disk := [([a], file 4 1 oneTask 12), ([d], folder 3)]

@@ -9,7 +9,7 @@ open AnthologyIndex.Examples
 structure Family where
   name : String
   paths : List Path
-  folder : Option Path
+  folders : List Path
   rescans : List Path
   cycle : List Content
 
@@ -22,7 +22,7 @@ structure World where
   family : Family
   disk : Disk
   seen : Table
-  locked : Bool
+  locked : List Path
   fresh : Nat
 
 def place (w : World) (dk : Disk) (p : Path) (e : Option Entry) : Disk :=
@@ -32,8 +32,7 @@ def isDir (dk : Disk) (p : Path) : Bool := (lookup dk p).any (fun e => decide (e
 
 def parentOk (dk : Disk) (p : Path) : Bool := p.length ≤ 1 || isDir dk p.dropLast
 
-def lockedIn (w : World) (dk : Disk) : Option Path :=
-  if w.locked then w.family.folder.filter (isDir dk) else none
+def lockedIn (w : World) (dk : Disk) : List Path := w.locked.filter (isDir dk)
 
 def inside (root p : Path) : Bool := root.isPrefixOf p && p != root
 
@@ -42,7 +41,10 @@ def observe (w : World) (dk : Disk) : Table :=
     if (lockedIn w dk).any (inside · q) then (find w.seen q).map ((q, ·))
     else (lookup dk q).map ((q, ·.stat)))
 
-def unreadableOf (w : World) : List Path := (lockedIn w w.disk).toList
+def unreadableOf (w : World) : List Path := lockedIn w w.disk
+
+def seenLocked (w : World) (rs : List Report) (rescanned : List Path) : List Path :=
+  (unreadableOf w).filter (coveredBy correct toy rs rescanned)
 
 def fileAt (dk : Disk) (p : Path) : Option Entry :=
   (lookup dk p).filter (fun e => decide (e.stat.kind = .file))
@@ -55,17 +57,17 @@ def between (w : World) (seen : Table) : List Report := reportsBetween w.seen se
 
 def changed (w : World) (dk : Disk) (now : Nat) (reported : Table → List Report)
     (edited : Option Path := none) : List (Step × World) :=
-  let w' : World := { w with disk := dk, locked := (w.locked && (lockedIn w dk).isSome) }
+  let w' : World := { w with disk := dk, locked := lockedIn w dk }
   let seen := observe w' dk
   let reports := reported seen
-  let u := unreadableOf w'
+  let u := seenLocked w' reports []
   [(⟨.batch reports [] u, dk, now⟩, { w' with seen := seen }),
-   (⟨.startup seen u, dk, now⟩, { w' with seen := seen }),
+   (⟨.startup seen (unreadableOf w'), dk, now⟩, { w' with seen := seen }),
    (⟨.tick, dk, now⟩, w')] ++
   edited.toList.flatMap (fun p =>
     (⟨.batch reports [] u, [], now⟩, { w' with seen := seen }) ::
       (w.family.rescans.filter (fun r => under toy r p)).map (fun r =>
-        (⟨.batch [] [r] u, dk, now⟩, { w' with seen := seen })))
+        (⟨.batch [] [r] (seenLocked w' [] [r]), dk, now⟩, { w' with seen := seen })))
 
 def touching (w : World) (p : Path) (seen : Table) : List Report :=
   let rs := between w seen
@@ -116,14 +118,16 @@ def evictions (w : World) (now : Nat) : List (Step × World) :=
     changed w (place w w.disk p (some { e with stat := { e.stat with cstamp := cstamp } })) now (between w))
 
 def locks (w : World) (now : Nat) : List (Step × World) :=
-  match w.family.folder with
-  | some f =>
-    if !isDir w.disk f then []
-    else if w.locked then
-      let seen := stats w.disk
-      [(⟨.batch (between w seen) [f] [], w.disk, now⟩, { w with locked := false, seen := seen })]
-    else [(⟨.batch [] [] [f], w.disk, now⟩, { w with locked := true })]
-  | none => []
+  w.family.folders.flatMap (fun f =>
+    if !isDir w.disk f || (unreadableOf w).any (inside · f) then []
+    else if w.locked.contains f then
+      let w' := { w with locked := w.locked.erase f }
+      let seen := observe w' w.disk
+      let rs := between w seen
+      [(⟨.batch rs [f] (seenLocked w' rs [f]), w.disk, now⟩, { w' with seen := seen }),
+       (⟨.batch rs [[]] (seenLocked w' rs [[]]), w.disk, now⟩, { w' with seen := seen }),
+       (⟨.tick, w.disk, now⟩, w')]
+    else [(⟨.batch [] [] [f], w.disk, now⟩, { w with locked := f :: w.locked })])
 
 def ownWrites (w : World) (now : Nat) : List (Step × World) :=
   (files w).flatMap (fun (p, e) =>
@@ -158,21 +162,24 @@ def quiet (w : World) (now : Nat) : List (Step × World) :=
    (⟨.tick, w.disk, now⟩, w),
    (⟨.rootLost, w.disk, now⟩, w)] ++
   ([] :: w.family.rescans).map (fun r =>
-    (⟨.batch (between w seen) [r] (unreadableOf w), w.disk, now⟩, { w with seen := seen }))
+    (⟨.batch (between w seen) [r] (seenLocked w (between w seen) [r]), w.disk, now⟩, { w with seen := seen }))
 
 def moves' (w : World) (now : Nat) : List (Step × World) :=
   quiet w now ++ edits w now ++ creates w now ++ removes w now ++ moves w now ++ evictions w now ++
     locks w now ++ ownWrites w now
 
-def core : Family := ⟨"core", [[a], [d], [d, c]], some [d], [[D]], [oneTask, twoTasks, toB]⟩
-def spellings : Family := ⟨"spellings", [[a], [A], [s]], none, [], [plain, toA, oneTask]⟩
-def lookalikes : Family := ⟨"lookalikes", [[s], [ss], [sharp], [lookalike]], none, [], [plain, toSharp, toLookalike]⟩
-def outside : Family := ⟨"outside", [[a], [b], [h], [h, a], [s], [x]], some [h], [], [plain, oneTask, toHidden, toX]⟩
-def temps : Family := ⟨"temps", [[a], [b], [x]], none, [], [oneTask, twoTasks, toB]⟩
+def core : Family := ⟨"core", [[a], [d], [d, c]], [[d]], [[D]], [oneTask, twoTasks, toB]⟩
+def spellings : Family := ⟨"spellings", [[a], [A], [s]], [], [], [plain, toA, oneTask]⟩
+def lookalikes : Family := ⟨"lookalikes", [[s], [ss], [sharp], [lookalike]], [], [], [plain, toSharp, toLookalike]⟩
+def outside : Family := ⟨"outside", [[a], [b], [h], [h, a], [s], [x]], [[h]], [], [plain, oneTask, toHidden, toX]⟩
+def temps : Family := ⟨"temps", [[a], [b], [x]], [], [], [oneTask, twoTasks, toB]⟩
 def drafts : Family :=
-  ⟨"drafts", [[gi], [d], [d, s], [d, ss], [d, sharp]], some [d], [[D]], [oneTask, toSharp, plain]⟩
+  ⟨"drafts", [[gi], [d], [d, s], [d, ss], [d, sharp]], [[d]], [[D]], [oneTask, toSharp, plain]⟩
+def nested : Family :=
+  ⟨"nested", [[a], [d], [d, c], [d, e], [d, e, c]], [[d], [d, e]], [[D]], [oneTask, twoTasks, toB]⟩
 
-def start (f : Family) (dk : Disk) (seen : Table := stats dk) : World := ⟨f, dk, seen, false, 30⟩
+def start (f : Family) (dk : Disk) (seen : Table := stats dk) (locked : List Path := []) : World :=
+  ⟨f, dk, seen, locked, 30⟩
 
 def worlds : List World :=
   [start core [], start core [([a], file 1 1 oneTask)], start core [([a], file 1 10 oneTask)],
@@ -186,12 +193,15 @@ def worlds : List World :=
    start lookalikes sharpAbsent, start lookalikes lookalikeAbsent,
    start outside toHiddenNote, start outside hiddenNote, start outside toAttachment, start outside linkedPair,
    start temps readA, start temps readAB, start temps twoNotes, start temps tempBesideA,
-   start drafts draftsIgnored]
+   start drafts draftsIgnored,
+   start nested (readA ++ nestedFolders) (locked := [[d], [d, e]]),
+   start nested (readA ++ nestedFolders) (locked := [[d, e]])]
 
 def scannedFirst : List World :=
   [start core [([a], file 1 1 oneTask)], start core [([a], file 1 10 oneTask)],
    start core [([d], folder 3), ([d, c], file 4 10 oneTask)],
-   start temps readA, start temps twoNotes, start temps tempBesideA]
+   start temps readA, start temps twoNotes, start temps tempBesideA,
+   start nested (readA ++ nestedFolders) (locked := [[d], [d, e]])]
 
 def launch (w : World) : Step × World :=
   let seen := observe w w.disk
@@ -504,7 +514,7 @@ def followsMessages (cfg : Config) (steps : List Step) (s : Step) : List Check :
       j.folderInoAt p = (told s.msg p).elim (i.folderInoAt p) (fun m => (m.filter (is .dir)).map (·.ino)) ∧
       (j.unreadable = match s.msg with
         | .startup _ u => u
-        | .batch _ _ u => u
+        | .batch rs rescanned u => i.unreadable.filter (fun x => !covers toy rs rescanned u x) ++ u
         | _ => i.unreadable) ∧
       ∀ u ∈ j.unreadable, u <+: p → (j.rowAt p).all (·.stale) = true))
 
@@ -633,6 +643,33 @@ def wrongs : List (String × Config) :=
    ("follows_messages", { followsDisk := true }), ("follows_messages", { onlineOnlyIsGone := true }),
    ("follows_messages", { unreadableSticks := true }), ("follows_messages", { dropsFolders := true }),
    ("follows_messages", { ignoresCtime := true }), ("follows_messages", { unreadableIsFresh := true }),
+   ("follows_messages", { unreadableListIsWhole := true }),
+   ("follows_messages", { rescanForgetsUnreadable := true }),
+   ("follows_messages", { removedStaysUnreadable := true }),
    ("named_note_is_current", { rescanFolds := false }), ("named_note_is_current", { racyClean := false })]
+
+structure KnownMiss where
+  name : String
+  cfg : Config
+  statement : Config → Prop
+  refuted : ¬ statement cfg
+  theorem_ : Lean.Name
+
+def knownMisses : List KnownMiss :=
+  [⟨"tracks_disk_alone", { trustsView := true }, TracksDiskAlone,
+      wrong_storing_whatever_is_there_breaks_tracks_disk_alone,
+      ``wrong_storing_whatever_is_there_breaks_tracks_disk_alone⟩,
+   ⟨"remembers_last_read", { newestWins := false }, RemembersLastRead,
+      wrong_smallest_path_wins_breaks_remembers_last_read,
+      ``wrong_smallest_path_wins_breaks_remembers_last_read⟩,
+   ⟨"known_content_follows_file", { forgetsUnindexed := true }, KnownContentFollowsFile,
+      wrong_forgetting_unindexed_files_breaks_known_content_follows_file,
+      ``wrong_forgetting_unindexed_files_breaks_known_content_follows_file⟩,
+   ⟨"never_indexed_is_name_only", { evictedKeepsBorrowed := true }, NeverIndexedIsNameOnly,
+      wrong_keeping_borrowed_content_after_eviction_breaks_never_indexed,
+      ``wrong_keeping_borrowed_content_after_eviction_breaks_never_indexed⟩]
+
+def knownMiss (name : String) (cfg : Config) : Option KnownMiss :=
+  knownMisses.find? (fun k => k.name == name && k.cfg == cfg)
 
 end AnthologyIndex.Bounded

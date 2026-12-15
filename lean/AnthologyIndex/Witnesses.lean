@@ -335,6 +335,17 @@ theorem sat_follows_messages :
       j.rowAt [e, c] = some ⟨[e, c], some oneTask, true, []⟩ := by
   decide +kernel
 
+theorem sat_follows_messages_covers :
+    let rs := [report (stats inFolder) (.removed [d] .dir)]
+    covers toy [] [] [[d]] [d] = true ∧ covers toy [] [[D]] [] [d, c] = true ∧
+      covers toy rs [] [] [d, c] = true ∧ covers toy [] [[]] [] [e] = true ∧
+      covers toy [report (stats editedA) (.changed [a] .file)] [[d, c]] [[e]] [d] = false ∧
+      (run correct toy [scan nestedFolders 10, ⟨.batch [] [] [[d]], nestedFolders, 20⟩,
+        late [] nestedFolders nestedFolders 30 [[d]] [[d, e]]]).unreadable = [[d, e]] ∧
+      (run correct toy [scan twoFolders 10, ⟨.batch [] [] [[d], [e]], twoFolders, 20⟩,
+        late [.changed [a] .file] twoFolders twoFolders 30 [] [[e]]]).unreadable = [[d], [e]] := by
+  decide +kernel
+
 def lockedTick : List Step := [scan (readA ++ folderTick) 10, lockedBatch]
 def reopened : Step := late [] folderSameTick (readA ++ folderSameTick) 30 [[D]] [[l]]
 

@@ -377,10 +377,18 @@ def caughtWrong (name : String) (cfg : Config) : IO (Option (List Step)) := do
 
 def boundedWrong : IO UInt32 := do
   let mut status : UInt32 := 0
+  for k in Bounded.knownMisses do
+    if !Bounded.wrongs.contains (k.name, k.cfg) then
+      status := 1
+      IO.println s!"{k.name} {repr k.cfg} is allowed to escape but is not a wrong model of the bounded check"
   for (name, cfg) in Bounded.wrongs do
-    match ← caughtWrong name cfg with
-    | some f => IO.println s!"{name} caught {repr cfg}: {showHistory f}"
-    | none =>
+    match ← caughtWrong name cfg, Bounded.knownMiss name cfg with
+    | some f, none => IO.println s!"{name} caught {repr cfg}: {showHistory f}"
+    | some f, some k =>
+      status := 1
+      IO.println s!"{name} caught {repr cfg}, which is allowed to escape as {k.theorem_}: remove it from Bounded.knownMisses: {showHistory f}"
+    | none, some k => IO.println s!"{name} missed {repr cfg}, allowed: {k.theorem_} refutes it"
+    | none, none =>
       status := 1
       IO.println s!"{name} missed {repr cfg}"
   return status

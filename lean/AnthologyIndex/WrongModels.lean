@@ -443,6 +443,30 @@ theorem wrong_unreadable_never_clears_breaks_follows_messages :
   revert this
   decide +kernel
 
+theorem wrong_batch_list_is_the_whole_set_breaks_follows_messages :
+    ¬ FollowsMessages { unreadableListIsWhole := true } := by
+  intro h
+  have := (h toy [scan (readA ++ inFolder) 10, lockedBatch]
+    (late [.changed [a] .file] (editedA ++ inFolder) (editedA ++ emptyFolder) 30) [d, c]).2.2.2.2.1
+  revert this
+  decide +kernel
+
+theorem wrong_rescan_clears_still_unreadable_breaks_follows_messages :
+    ¬ FollowsMessages { rescanForgetsUnreadable := true } := by
+  intro h
+  have := (h toy [scan twoFolders 10, ⟨.batch [] [] [[d], [e]], twoFolders, 20⟩]
+    (late [] twoFolders twoFolders 30 [[]] [[e]]) [e, c]).2.2.2.2.1
+  revert this
+  decide +kernel
+
+theorem wrong_removed_covered_path_stays_breaks_follows_messages :
+    ¬ FollowsMessages { removedStaysUnreadable := true } := by
+  intro h
+  have := (h toy [scan (readA ++ inFolder) 10, lockedBatch]
+    (late [.removed [d] .dir, .removed [d, c] .file] inFolder readA 30) [d]).2.2.2.2.1
+  revert this
+  decide +kernel
+
 theorem wrong_forgetting_folders_breaks_follows_messages : ¬ FollowsMessages { dropsFolders := true } := by
   intro h
   have := (h toy [] (scan inFolder 10) [d]).2.2.2.1

@@ -353,6 +353,8 @@ def inFolder : Disk := [([d], folder 3), ([d, c], file 4 1 oneTask)]
 def folderTick : Disk := [([d], folder 3), ([d, c], file 4 10 oneTask)]
 def folderSameTick : Disk := [([d], folder 3), ([d, c], file 4 10 twoTasks)]
 def emptyFolder : Disk := [([d], folder 3)]
+def twoFolders : Disk := inFolder ++ [([e], folder 6), ([e, c], file 7 1 twoTasks)]
+def nestedFolders : Disk := inFolder ++ [([d, e], folder 6), ([d, e, c], file 7 1 twoTasks)]
 
 def onlyE : Disk := [([e], folder 3)]
 def folderE : Disk := [([e], folder 3), ([e, c], file 4 1 oneTask)]
