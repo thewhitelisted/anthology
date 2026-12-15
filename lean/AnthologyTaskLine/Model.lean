@@ -179,6 +179,7 @@ structure Policy where
   parserGatesToggle : Bool := true
   parserGatesContinue : Bool := true
   parserGatesConversion : Bool := true
+  guardKeepsProse : Bool := true
   parserGatesQuotedContinue : Bool := true
   unparsedKeepsQuote : Bool := true
   parentByColumn : Bool := true
@@ -263,6 +264,12 @@ def staticParser (lines : List Line) : Parser := fun doc i =>
   let l := lines.getD i { text := [] }
   if doc.getD i [] == l.text then l else { l with parsedItem := l.convertsToItem }
 
+def keepsReading (before after : Line) : Bool :=
+  after.block == .prose && after.quoteLen == before.quoteLen
+
+def accepts (p : Policy) (before after : Line) : Bool :=
+  !p.parserGatesConversion || (after.parsedItem && (!p.guardKeepsProse || keepsReading before after))
+
 def inSpan (p : Policy) (lo hi i : Nat) : Bool := lo ≤ i && i ≤ hi + p.extraLines
 
 def convertAt (p : Policy) (P : Parser) (k : Kind) (doc : List Bytes) (i : Nat) : Option Bytes :=
@@ -271,7 +278,7 @@ def convertAt (p : Policy) (P : Parser) (k : Kind) (doc : List Bytes) (i : Nat) 
   | some s =>
     if lacks k s then
       let c := quoteWith p l ++ setKindWith p k (contentWith p l) s
-      if !p.parserGatesConversion || (lineAt P (doc.set i c) i).parsedItem then some c else none
+      if accepts p l (lineAt P (doc.set i c) i) then some c else none
     else none
   | none => none
 

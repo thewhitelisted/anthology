@@ -30,6 +30,10 @@ theorem sequential_examples : SequentialExamples .correct := by
   unfold SequentialExamples
   decide +kernel
 
+theorem guard_examples : GuardExamples .correct := by
+  unfold GuardExamples
+  decide +kernel
+
 theorem classifyRest_body_suffix (i r : Bytes) : (classifyRest i r).body <:+ r := by
   cases r with
   | nil => simp [classifyRest, Shape.body]

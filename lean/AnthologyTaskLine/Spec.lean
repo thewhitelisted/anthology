@@ -41,6 +41,10 @@ def turnDoc (done rest : List Bytes) (i : Nat) : List Bytes := done.take i ++ re
 
 def boxSafe (k : Kind) (s : Shape) : Prop := k = .bullet → startsWithBox s.body = false
 
+instance (k : Kind) (s : Shape) : Decidable (boxSafe k s) := by
+  unfold boxSafe
+  infer_instance
+
 def PlainRoundTrip (p : Policy) : Prop :=
   ∀ k t i b, classify t = .plain i b → boxSafe k (classify t) →
     pressOnceWith p k (pressOnceWith p k t) = t
@@ -142,8 +146,7 @@ def ItemVerdictLooksUp (P : Parser) : Prop :=
 def AcceptedConversionKeepsAbove (P : Parser) : Prop :=
   ∀ k d j c, convertAt .correct P k d j = some c → ∀ i, i < j → lineAt P (d.set j c) i = lineAt P d i
 
-def KeepsReading (before after : Line) : Prop :=
-  after.block = .prose ∧ after.quoteLen = before.quoteLen
+def KeepsReading (before after : Line) : Prop := keepsReading before after = true
 
 instance (before after : Line) : Decidable (KeepsReading before after) := by
   unfold KeepsReading
@@ -155,8 +158,8 @@ def SecondPressStrips (p : Policy) : Prop :=
     let r := (toggle P k doc lo hi).texts
     (∀ i (h : i < doc.length), lo ≤ i → i ≤ hi →
       boxSafe k (classify (lineAt P (turnDoc r doc i) i).content)) →
-    (∀ i (h : i < doc.length), r[i]? ≠ some doc[i] →
-      KeepsReading (lineAt P (turnDoc r doc i) i) (lineAt P r i)) →
+    (∀ i (h : i < doc.length), lo ≤ i → i ≤ hi → r[i]? = some doc[i] →
+      convertAt .correct P k r i = convertAt .correct P k (turnDoc r doc i) i) →
     ¬ SpannedLacking P k r lo hi ∧
     ∀ i (h : i < doc.length),
       (toggleWith p P k (toggleWith p P k doc lo hi).texts lo hi).texts[i]? = some
@@ -184,15 +187,18 @@ def StripThenSetRestores (p : Policy) : Prop :=
   ∀ k doc lo hi, ¬ SpannedLacking P k doc lo hi →
     let stripped := (toggle P k doc lo hi).texts
     (∀ i, i < doc.length → lo ≤ i → i ≤ hi →
-      if hasKindAt P k doc i then Restores k (lineAt P doc i) (lineAt P (turnDoc doc stripped i) i)
+      if hasKindAt P k doc i then
+        Restores k (lineAt P doc i) (lineAt P (turnDoc doc stripped i) i) ∧
+        KeepsReading (lineAt P (turnDoc doc stripped i) i) (lineAt P (turnDoc doc stripped (i + 1)) i)
       else lineAt P (turnDoc doc stripped i) i = lineAt P doc i) →
     (toggleWith p P k (toggleWith p P k doc lo hi).texts lo hi).texts = doc
 
-def ConvertedLinesAreItems (p : Policy) : Prop :=
+def ConvertedLinesAreProseItems (p : Policy) : Prop :=
   ∀ P, AcceptedConversionKeepsAbove P →
   ∀ k doc lo hi, SpannedLacking P k doc lo hi →
-    ∀ i (h : i < doc.length), (toggleWith p P k doc lo hi).texts[i]? ≠ some doc[i] →
-      (lineAt P (toggleWith p P k doc lo hi).texts i).parsedItem = true
+    let r := (toggleWith p P k doc lo hi).texts
+    ∀ i (h : i < doc.length), r[i]? ≠ some doc[i] →
+      (lineAt P r i).parsedItem = true ∧ KeepsReading (lineAt P (turnDoc r doc i) i) (lineAt P r i)
 
 def NoOpIffNothingEligible (p : Policy) : Prop :=
   ∀ P k doc lo hi,
@@ -371,6 +377,28 @@ def SequentialExamples (p : Policy) : Prop :=
   pressDoc p .bullet ["--", "a"] 0 1 = docOf ["--", "- a"] ∧
   toggleWith p recordedParser .bullet (docOf ["--"]) 0 0 =
     { texts := docOf ["--"], undoSteps := 0, caret := (0, 0) } ∧
+  toggleWith p recordedParser .bullet (docOf ["foo", "- [ ] "]) 1 1 =
+    { texts := docOf ["foo", "- [ ] "], undoSteps := 0, caret := (0, 0) } ∧
+  pressDoc p .bullet ["foo", "- [ ] "] 0 1 = docOf ["- foo", "- "]
+
+def GuardExamples (p : Policy) : Prop :=
+  toggleWith p recordedParser .bullet (docOf ["foo", "<span x>"]) 1 1 =
+    { texts := docOf ["foo", "<span x>"], undoSteps := 0, caret := (0, 0) } ∧
+  pressDoc p .task ["foo", "<span x>"] 1 1 = docOf ["foo", "- [ ] <span x>"] ∧
+  pressDoc p .bullet ["foo", "<span x>"] 0 1 = docOf ["- foo", "<span x>"] ∧
+  pressDoc p .bullet ["- foo", "<span x>"] 0 1 = docOf ["foo", "<span x>"] ∧
+  toggleWith p recordedParser .task (docOf ["<div>"]) 0 0 =
+    { texts := docOf ["<div>"], undoSteps := 0, caret := (0, 0) } ∧
+  toggleWith p recordedParser .bullet (docOf ["<div>"]) 0 0 =
+    { texts := docOf ["<div>"], undoSteps := 0, caret := (0, 0) } ∧
+  toggleWith p recordedParser .bullet (docOf ["- [ ] <div>"]) 0 0 =
+    { texts := docOf ["- [ ] <div>"], undoSteps := 0, caret := (0, 0) } ∧
+  pressDoc p .task ["- [ ] <div>"] 0 0 = docOf ["<div>"] ∧
+  pressDoc p .task ["foo", "", "      bar"] 0 2 = docOf ["- [ ] foo", "", "      bar"] ∧
+  pressDoc p .bullet ["foo", "", "      bar"] 0 2 = docOf ["- foo", "", "      bar"] ∧
+  toggleWith p recordedParser .task (docOf ["- ", "  ==="]) 0 0 =
+    { texts := docOf ["- ", "  ==="], undoSteps := 0, caret := (0, 0) } ∧
+  pressDoc p .task ["- ", "  ==="] 0 1 = docOf ["- ", "  - [ ] ==="] ∧
   toggleWith p recordedParser .bullet (docOf ["foo", "- [ ] "]) 1 1 =
     { texts := docOf ["foo", "- [ ] "], undoSteps := 0, caret := (0, 0) } ∧
   pressDoc p .bullet ["foo", "- [ ] "] 0 1 = docOf ["- foo", "- "]

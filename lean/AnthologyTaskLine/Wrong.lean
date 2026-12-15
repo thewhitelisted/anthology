@@ -68,17 +68,17 @@ theorem wrong_quote_prefix_lost_breaks_quote_prefix_kept :
   revert this
   decide +kernel
 
-theorem wrong_code_lines_convert_breaks_ineligible_untouched :
+theorem wrong_code_lines_toggle_breaks_ineligible_untouched :
     ¬ IneligibleUntouched { respectCode := false } := by
   intro h
-  have := h (staticParser [code (bytes "x = 1")]) .task ([code (bytes "x = 1")].map Line.text) 0 0 0 (by decide) (by decide +kernel)
+  have := h (staticParser [fencedTask]) .task [fencedTask.text] 0 0 0 (by decide) (by decide +kernel)
   revert this
   decide +kernel
 
-theorem wrong_headings_convert_breaks_ineligible_untouched :
+theorem wrong_headings_toggle_breaks_ineligible_untouched :
     ¬ IneligibleUntouched { respectBlocks := false } := by
   intro h
-  have := h (staticParser mixed) .task (mixed.map Line.text) 1 7 6 (by decide) (by decide +kernel)
+  have := h (staticParser [itemHeading]) .bullet [itemHeading.text] 0 0 0 (by decide) (by decide +kernel)
   revert this
   decide +kernel
 
@@ -477,8 +477,8 @@ theorem wrong_fixed_width_outdent_breaks_tab_outdent_examples :
   unfold TabOutdentExamples
   decide +kernel
 
-theorem wrong_convert_unconvertible_breaks_converted_lines_are_items :
-    ¬ ConvertedLinesAreItems { parserGatesConversion := false } := by
+theorem wrong_convert_unconvertible_breaks_converted_lines_are_prose_items :
+    ¬ ConvertedLinesAreProseItems { parserGatesConversion := false } := by
   intro h
   have := h (staticParser lazyPlain) (sat_static_parser_keeps_above _) .task (lazyPlain.map Line.text)
     0 1 (by decide +kernel) 1 (by decide) (by decide +kernel)
@@ -623,8 +623,8 @@ theorem wrong_convert_unparseable_breaks_strip_then_set_restores :
   revert this
   decide +kernel
 
-theorem wrong_convert_unparseable_breaks_converted_lines_are_items :
-    ¬ ConvertedLinesAreItems { parserGatesConversion := false } := by
+theorem wrong_convert_unparseable_breaks_converted_lines_are_prose_items :
+    ¬ ConvertedLinesAreProseItems { parserGatesConversion := false } := by
   intro h
   have := h recordedPrefixParser (sat_prefix_parser_keeps_above _) .bullet (docOf ["--", "a"]) 0 1
     (by decide +kernel) 0 (by decide) (by decide +kernel)
@@ -671,6 +671,60 @@ theorem wrong_keep_moved_spaces_breaks_continue_quoted_unparsed_marker :
   have := h (unparsedIn "> " "* a  b") 5 rfl (by decide +kernel) (by decide +kernel) rfl
     (by decide +kernel)
   revert this
+  decide +kernel
+
+theorem wrong_item_only_guard_breaks_second_press_strips :
+    ¬ SecondPressStrips { guardKeepsProse := false } := by
+  intro h
+  have := (h recordedPrefixParser (sat_prefix_parser_looks_up _) (sat_prefix_parser_keeps_above _)
+    .bullet spanHtml 0 1 (by decide +kernel) (by decide +kernel) (by decide +kernel)).2 1
+    (by decide)
+  revert this
+  decide +kernel
+
+theorem wrong_item_only_guard_breaks_converted_lines_are_prose_items :
+    ¬ ConvertedLinesAreProseItems { guardKeepsProse := false } := by
+  intro h
+  have := h recordedPrefixParser (sat_prefix_parser_keeps_above _) .bullet spanHtml 0 1
+    (by decide +kernel) 1 (by decide) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_item_only_guard_breaks_selection_alignment :
+    ¬ SelectionAlignment { guardKeepsProse := false } := by
+  intro h
+  have := (h recordedParser .bullet spanHtml 0 1).1 (by decide +kernel) 1 (by decide) (by decide)
+    (by decide)
+  revert this
+  decide +kernel
+
+theorem wrong_item_only_guard_breaks_ineligible_untouched :
+    ¬ IneligibleUntouched { guardKeepsProse := false } := by
+  intro h
+  have := h recordedParser .bullet spanHtml 1 1 1 (by decide) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_item_only_guard_breaks_no_op :
+    ¬ NoOpIffNothingEligible { guardKeepsProse := false } := by
+  intro h
+  have := (h recordedParser .bullet (docOf ["- [ ] <div>"]) 0 0).2 (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_item_only_guard_breaks_guard_examples :
+    ¬ GuardExamples { guardKeepsProse := false } := by
+  unfold GuardExamples
+  decide +kernel
+
+theorem wrong_convert_unparseable_breaks_guard_examples :
+    ¬ GuardExamples { parserGatesConversion := false } := by
+  unfold GuardExamples
+  decide +kernel
+
+theorem wrong_pre_edit_judgement_breaks_guard_examples :
+    ¬ GuardExamples { sequential := false } := by
+  unfold GuardExamples
   decide +kernel
 
 end AnthologyTaskLine.Examples

@@ -24,6 +24,10 @@ def accented : Line := quoted "> " "- é"
 
 def outdented : Line := nested "    - [ ] " "  "
 
+def fencedTask : Line := { code (bytes "- [ ] x") with parsedItem := true }
+
+def itemHeading : Line := { heading (bytes "- # foo") with parsedItem := true }
+
 theorem sat_second_press_unparsed :
     (toggle (staticParser lazyStar) .task (toggleLines .task lazyStar 0 1).texts 0 1).texts =
       [bytes "foo", bytes "* "] ∧
@@ -41,7 +45,7 @@ theorem sat_second_press_unconverted :
   refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
     by decide +kernel⟩
 
-theorem sat_converted_lines_are_items :
+theorem sat_converted_lines_are_prose_items :
     SpannedLacking (staticParser lazyPlain) .task (lazyPlain.map Line.text) 0 1 ∧ SpannedLacking (staticParser mixed) .bullet (mixed.map Line.text) 1 7 ∧
     (toggleLines .task lazyPlain 0 1).texts[0]? ≠ some lazyPlain[0].text ∧
     (toggleLines .task lazyPlain 0 1).texts[1]? = some lazyPlain[1].text ∧
@@ -131,6 +135,14 @@ theorem sat_quote_prefix_kept :
     eligible .task (quoted "> > " "- [x] a") = true := by
   decide +kernel
 
+theorem sat_block_flags_only_gate_strip :
+    eligible .task fencedTask = false ∧ eligible .bullet itemHeading = false ∧
+    pressLineWith { respectCode := false } .task fencedTask = bytes "x" ∧
+    pressLineWith { respectBlocks := false } .bullet itemHeading = bytes "# foo" ∧
+    pressLineWith { respectCode := false } .task (code (bytes "x = 1")) = bytes "x = 1" ∧
+    pressLineWith { respectBlocks := false } .task (heading (bytes "# head")) = bytes "# head" := by
+  decide +kernel
+
 theorem sat_ineligible_untouched :
     mixed.length = 9 ∧ eligible .task (code (bytes "- baz")) = false ∧
     eligible .task (prose (bytes "")) = false ∧ eligible .task (prose (bytes "2. qux")) = false ∧
@@ -201,38 +213,66 @@ theorem sat_second_press_strips :
     ItemVerdictLooksUp recordedPrefixParser ∧ AcceptedConversionKeepsAbove recordedPrefixParser ∧
     SpannedLacking recordedPrefixParser .task groceries 0 2 ∧
     (let r := (toggle recordedPrefixParser .task groceries 0 2).texts
-     (∀ i, i < 3 → r[i]? ≠ groceries[i]? ∧
-        KeepsReading (lineAt recordedPrefixParser (turnDoc r groceries i) i) (lineAt recordedPrefixParser r i)) ∧
+     (∀ i, i < 3 → r[i]? ≠ groceries[i]?) ∧
      (toggle recordedPrefixParser .task r 0 2).texts = groceries) ∧
+    SpannedLacking recordedPrefixParser .bullet spanHtml 0 1 ∧
+    (let r := (toggle recordedPrefixParser .bullet spanHtml 0 1).texts
+     r = docOf ["- foo", "<span x>"] ∧ r[1]? = spanHtml[1]? ∧
+     convertAt .correct recordedPrefixParser .bullet r 1 =
+       convertAt .correct recordedPrefixParser .bullet (turnDoc r spanHtml 1) 1 ∧
+     (toggle recordedPrefixParser .bullet r 0 1).texts = spanHtml) ∧
     SpannedLacking recordedPrefixParser .bullet (docOf ["foo", "    - bar"]) 0 1 ∧
     startsWithBox (classify (bytes "foo")).body = false ∧
     startsWithBox (classify (bytes "    - bar")).body = false := by
   refine ⟨sat_prefix_parser_looks_up _, sat_prefix_parser_keeps_above _, ?_⟩
   decide +kernel
 
-theorem sat_converted_form_changes_block :
-    SpannedLacking recordedParser .bullet spanHtml 1 1 ∧
-    (toggle recordedParser .bullet spanHtml 1 1).texts = docOf ["foo", "- <span x>"] ∧
-    ¬ KeepsReading (lineAt recordedParser (turnDoc (docOf ["foo", "- <span x>"]) spanHtml 1) 1)
-      (lineAt recordedParser (docOf ["foo", "- <span x>"]) 1) ∧
-    (toggle recordedParser .bullet (docOf ["foo", "- <span x>"]) 1 1).texts =
-      docOf ["foo", "- <span x>"] := by
+theorem sat_guard_rejects_block_change :
+    (lineAt recordedParser (docOf ["foo", "- <span x>"]) 1).parsedItem = true ∧
+    ¬ KeepsReading (lineAt recordedParser spanHtml 1) (lineAt recordedParser (docOf ["foo", "- <span x>"]) 1) ∧
+    accepts { guardKeepsProse := false } (lineAt recordedParser spanHtml 1)
+      (lineAt recordedParser (docOf ["foo", "- <span x>"]) 1) = true ∧
+    ¬ SpannedLacking recordedParser .bullet spanHtml 1 1 ∧
+    (lineAt recordedParser (docOf ["- <div>"]) 0).parsedItem = true ∧
+    ¬ KeepsReading (lineAt recordedParser (docOf ["- [ ] <div>"]) 0)
+      (lineAt recordedParser (docOf ["- <div>"]) 0) ∧
+    (lineAt recordedParser (docOf ["- [ ] ", "  ==="]) 0).parsedItem = true ∧
+    ¬ KeepsReading (lineAt recordedParser (docOf ["- ", "  ==="]) 0)
+      (lineAt recordedParser (docOf ["- [ ] ", "  ==="]) 0) ∧
+    (lineAt recordedParser (docOf ["foo", "", "      bar"]) 2).block = .verbatim ∧
+    (lineAt recordedParser (docOf ["- [ ] foo", "", "      bar"]) 2).block = .verbatim := by
+  decide +kernel
+
+theorem sat_candidate_rejection_lifts :
+    let doc := docOf ["- ", "  ==="]
+    let r := (toggle recordedParser .task doc 0 1).texts
+    r = docOf ["- ", "  - [ ] ==="] ∧ r[0]? = doc[0]? ∧
+    convertAt .correct recordedParser .task (turnDoc r doc 0) 0 = none ∧
+    convertAt .correct recordedParser .task r 0 = some (bytes "- [ ] ") ∧
+    SpannedLacking recordedParser .task r 0 1 ∧
+    (toggle recordedParser .task r 0 1).texts = docOf ["- [ ] ", "  - [ ] ==="] := by
   decide +kernel
 
 theorem sat_strip_then_set_restores :
     ¬ SpannedLacking recordedPrefixParser .task tabTasks 0 2 ∧
     (let r := (toggle recordedPrefixParser .task tabTasks 0 2).texts
      ∀ i, i < 3 → hasKindAt recordedPrefixParser .task tabTasks i = true ∧
-       Restores .task (lineAt recordedPrefixParser tabTasks i) (lineAt recordedPrefixParser (turnDoc tabTasks r i) i)) ∧
+       Restores .task (lineAt recordedPrefixParser tabTasks i) (lineAt recordedPrefixParser (turnDoc tabTasks r i) i) ∧
+       KeepsReading (lineAt recordedPrefixParser (turnDoc tabTasks r i) i)
+         (lineAt recordedPrefixParser (turnDoc tabTasks r (i + 1)) i)) ∧
     ¬ SpannedLacking recordedPrefixParser .task spaceTasks 0 2 ∧
     (let r := (toggle recordedPrefixParser .task spaceTasks 0 2).texts
      ∀ i, i < 3 → hasKindAt recordedPrefixParser .task spaceTasks i = true ∧
        Restores .task (lineAt recordedPrefixParser spaceTasks i)
-         (lineAt recordedPrefixParser (turnDoc spaceTasks r i) i)) ∧
+         (lineAt recordedPrefixParser (turnDoc spaceTasks r i) i) ∧
+       KeepsReading (lineAt recordedPrefixParser (turnDoc spaceTasks r i) i)
+         (lineAt recordedPrefixParser (turnDoc spaceTasks r (i + 1)) i)) ∧
     ¬ SpannedLacking recordedPrefixParser .task orphan 0 1 ∧
     (let r := (toggle recordedPrefixParser .task orphan 0 1).texts
      hasKindAt recordedPrefixParser .task orphan 0 = true ∧
      Restores .task (lineAt recordedPrefixParser orphan 0) (lineAt recordedPrefixParser (turnDoc orphan r 0) 0) ∧
+     KeepsReading (lineAt recordedPrefixParser (turnDoc orphan r 0) 0)
+       (lineAt recordedPrefixParser (turnDoc orphan r 1) 0) ∧
      hasKindAt recordedPrefixParser .task orphan 1 = false ∧
      lineAt recordedPrefixParser (turnDoc orphan r 1) 1 = lineAt recordedPrefixParser orphan 1) := by
   decide +kernel

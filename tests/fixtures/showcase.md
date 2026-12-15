@@ -108,6 +108,11 @@ Groceries
 	Milk
 	Eggs
 
+Press the bullet toggle on the second line; nothing changes:
+
+foo
+<span x>
+
 ## Code
 
 ```rust

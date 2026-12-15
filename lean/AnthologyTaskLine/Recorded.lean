@@ -182,7 +182,25 @@ def recordedReadings : List (List String × List Line) := [
     (["- # foo", "\tb"], [reading .heading 0 0 none true, reading .prose 0 0 none false]),
     (["# foo", "\t- [ ] b"], [reading .heading 0 0 none false, reading .verbatim 0 0 none false]),
     (["# foo", "\t- b"], [reading .heading 0 0 none false, reading .verbatim 0 0 none false]),
-    (["# foo", "\tb"], [reading .heading 0 0 none false, reading .verbatim 0 0 none false])
+    (["# foo", "\tb"], [reading .heading 0 0 none false, reading .verbatim 0 0 none false]),
+    (["<div>"], [reading .verbatim 0 0 none false]),
+    (["- [ ] <div>"], [reading .prose 0 0 none true]),
+    (["- <div>"], [reading .verbatim 0 0 none true]),
+    (["foo", "", "      bar"], [reading .prose 0 0 none false, reading .prose 0 0 none false, reading .verbatim 0 0 none false]),
+    (["foo", "", "      - [ ] bar"], [reading .prose 0 0 none false, reading .prose 0 0 none false, reading .verbatim 0 0 none false]),
+    (["foo", "", "      - bar"], [reading .prose 0 0 none false, reading .prose 0 0 none false, reading .verbatim 0 0 none false]),
+    (["- [ ] foo", "", "      bar"], [reading .prose 0 0 none true, reading .prose 0 0 none false, reading .verbatim 0 0 none false]),
+    (["- [ ] foo", "", "      - [ ] bar"], [reading .prose 0 0 none true, reading .prose 0 0 none false, reading .verbatim 0 0 none false]),
+    (["- [ ] foo", "", "      - bar"], [reading .prose 0 0 none true, reading .prose 0 0 none false, reading .verbatim 0 0 none false]),
+    (["- foo", "", "      bar"], [reading .prose 0 0 none true, reading .prose 0 0 none false, reading .verbatim 0 0 none false]),
+    (["- foo", "", "      - [ ] bar"], [reading .prose 0 0 none true, reading .prose 0 0 none false, reading .verbatim 0 0 none false]),
+    (["- foo", "", "      - bar"], [reading .prose 0 0 none true, reading .prose 0 0 none false, reading .verbatim 0 0 none false]),
+    (["- ", "  ==="], [reading .prose 0 0 none true, reading .prose 0 0 none false]),
+    (["- ", "  - [ ] ==="], [reading .prose 0 0 none true, reading .prose 0 0 (some "") true]),
+    (["- ", "  - ==="], [reading .prose 0 0 none true, reading .prose 0 0 (some "") true]),
+    (["- [ ] ", "  ==="], [reading .heading 0 0 none true, reading .heading 0 0 none false]),
+    (["- [ ] ", "  - [ ] ==="], [reading .prose 0 0 none true, reading .prose 0 0 (some "") true]),
+    (["- [ ] ", "  - ==="], [reading .prose 0 0 none true, reading .prose 0 0 (some "") true])
   ]
 
 def prefixParser (records : List (List Bytes × List Line)) : Parser := fun doc i =>
