@@ -87,6 +87,7 @@ def smileyItalic : Scenario := ⟨["_🙂_"], [emph 0 6 1 5]⟩
 def accentPrefix : Scenario := ⟨["é_x_"], []⟩
 def accentThenItalic : Scenario := ⟨["é _xy_"], [emph 3 7 4 6]⟩
 def combiningItalic : Scenario := ⟨["_e\u0301_"], [emph 0 5 1 4]⟩
+def combiningUnderscore : Scenario := ⟨["_\u0301x_"], [emph 0 5 1 4]⟩
 
 #guard parserSpans 0 "_italic_" = italic.spans
 #guard parserSpans 0 "__bold__" = bold.spans
@@ -115,9 +116,11 @@ def combiningItalic : Scenario := ⟨["_e\u0301_"], [emph 0 5 1 4]⟩
 #guard parserSpans 0 "é_x_" = accentPrefix.spans
 #guard parserSpans 0 "é _xy_" = accentThenItalic.spans
 #guard parserSpans 0 "_e\u0301_" = combiningItalic.spans
+#guard parserSpans 0 "_\u0301x_" = combiningUnderscore.spans
 #guard (charLine "_e\u0301_" 0).clusters.map (·.1) = [1, 3, 1]
 #guard (charLine "_🙂_" 0).clusters.map (·.2.wordClass) = [.word, .emoji, .word]
 #guard (charLine "é_x_" 0).clusters.map (·.1) = [2, 1, 1, 1]
+#guard (charLine "_\u0301x_" 0).clusters.map (·.1) = [3, 1, 1]
 
 theorem italic_words :
     italic.word 1 = some ⟨1, 7⟩ ∧
@@ -281,6 +284,14 @@ theorem combining_italic_words :
     combiningItalic.word 4 = some ⟨4, 5⟩ ∧
     combiningItalic.word 2 = none ∧
     combiningItalic.word 3 = none := by
+  decide
+
+theorem combining_underscore_words :
+    combiningUnderscore.word 0 = some ⟨0, 3⟩ ∧
+    combiningUnderscore.word 3 = some ⟨3, 4⟩ ∧
+    combiningUnderscore.word 4 = some ⟨4, 5⟩ ∧
+    combiningUnderscore.word 1 = none ∧
+    combiningUnderscore.word 2 = none := by
   decide
 
 theorem emphasis_word_drag_examples :

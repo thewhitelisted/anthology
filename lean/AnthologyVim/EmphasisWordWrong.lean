@@ -171,7 +171,7 @@ def allScenarios : List Scenario :=
   [italic, bold, both, twoWords, snake, fooBarBaz, snakeInside, dunderInit, italicDot, parenX,
     linkLabel, heading, quote, taskLine, secondLine, acrossLines, codeSpan, unclosed, starItalic,
     starOverUnderscore, aSnake, codeInit, accentItalic, smileyItalic, accentPrefix, accentThenItalic,
-    combiningItalic, emptyLineBuf]
+    combiningItalic, combiningUnderscore, emptyLineBuf]
 
 def wrongPolicies : List EmphasisWordPolicy :=
   [keepsDelimiters, splitsUnderscores, pairsUnderscores, outermostOnly, eatsContentStart,
@@ -195,7 +195,7 @@ def linesOf (scs : List Scenario) : List (List String) := scs.map (·.lines)
 
 #guard failingScenarios keepsDelimiters = linesOf [italic, bold, both, twoWords, snakeInside,
   dunderInit, italicDot, parenX, linkLabel, heading, quote, taskLine, secondLine, acrossLines,
-  starOverUnderscore, aSnake, accentItalic, accentThenItalic, combiningItalic]
+  starOverUnderscore, aSnake, accentItalic, accentThenItalic, combiningItalic, combiningUnderscore]
 
 #guard failingScenarios splitsUnderscores = linesOf [snake, fooBarBaz, snakeInside, codeSpan,
   unclosed, aSnake, codeInit, accentPrefix]
@@ -215,9 +215,10 @@ def linesOf (scs : List Scenario) : List (List String) := scs.map (·.lines)
 
 #guard failingScenarios lineRelative = linesOf [secondLine, acrossLines]
 
-#guard failingScenarios masksByIndex = linesOf [accentItalic, accentThenItalic, combiningItalic]
+#guard failingScenarios masksByIndex = linesOf [accentItalic, accentThenItalic, combiningItalic,
+  combiningUnderscore]
 
 #guard failingScenarios skipsBoundary = linesOf [accentItalic, smileyItalic, accentPrefix,
-  accentThenItalic, combiningItalic]
+  accentThenItalic, combiningItalic, combiningUnderscore]
 
 end AnthologyVim.Examples
