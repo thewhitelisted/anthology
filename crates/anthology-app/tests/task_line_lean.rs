@@ -199,17 +199,19 @@ fn check_toggle(
             words.join(" ")
         })
         .collect();
-    for fallback in ["v", "i"] {
-        let query = format!(
-            "TOGGLE {fallback} {} {lo} {hi} {} {} {} {}",
-            kind_name(kind),
-            caret.0,
-            caret.1,
-            records.len(),
-            records.join(" ")
-        );
-        assert_eq!(expected, oracle.ask(&query), "{query}");
+    let query = format!(
+        "TOGGLE {} {lo} {hi} {} {} {} {}",
+        kind_name(kind),
+        caret.0,
+        caret.1,
+        records.len(),
+        records.join(" ")
+    );
+    let answer = oracle.ask(&query);
+    if let Some(missed) = answer.strip_prefix("MISS ") {
+        panic!("lean read a document rust never sent: {missed}\n{query}");
     }
+    assert_eq!(expected, answer, "{query}");
     r.texts.as_slice() != doc
 }
 
@@ -446,6 +448,9 @@ const DOC_ATOMS: &[&str] = &[
     "    > a",
     "    - > a",
     "  > b",
+    "> a\tb",
+    "> \tfoo",
+    ">\tfoo",
 ];
 
 fn random_doc_line(rng: &mut Rng) -> Vec<u8> {

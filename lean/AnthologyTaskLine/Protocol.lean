@@ -51,11 +51,6 @@ def showLine (l : Line) : String :=
     | some p => showBytes p
   s!"{showBlock l.block}:{l.quoteLen}:{l.quoteOuterLen}:{parent}:{if l.parsedItem then 1 else 0}:{showBytes l.text}"
 
-def parseFallback : String → Option Line
-  | "v" => some unread
-  | "i" => some { text := [], parsedItem := true }
-  | _ => none
-
 def parseRecords : Nat → List String → Option (List (List Bytes × List Line))
   | 0, [] => some []
   | 0, _ :: _ => none
@@ -67,10 +62,24 @@ def parseRecords : Nat → List String → Option (List (List Bytes × List Line
     let more ← parseRecords n (rest.drop count)
     pure ((lines.map Line.text, lines) :: more)
 
-def recordParser (fallback : Line) (records : List (List Bytes × List Line)) : Parser := fun doc i =>
+abbrev Misses := IO.Ref (Option (List Bytes))
+
+@[never_extract]
+unsafe def noteMissImpl (misses : Misses) (doc : List Bytes) : Line :=
+  unsafeBaseIO do
+    misses.modify (·.orElse fun _ => some doc)
+    pure unread
+
+@[implemented_by noteMissImpl]
+def noteMiss (_misses : Misses) (_doc : List Bytes) : Line := unread
+
+def recordParser (misses : Misses) (records : List (List Bytes × List Line)) : Parser := fun doc i =>
   match records.find? (fun e => e.1 == doc) with
-  | some e => e.2.getD i fallback
-  | none => fallback
+  | some e =>
+    match e.2[i]? with
+    | some l => l
+    | none => noteMiss misses doc
+  | none => noteMiss misses doc
 
 def showRecord (e : List Bytes × List Line) : String :=
   String.intercalate " " (toString e.1.length ::
@@ -81,11 +90,18 @@ def parseKind : String → Option Kind
   | "bullet" => some .bullet
   | _ => none
 
-def runLine (line : String) : String :=
+@[noinline]
+def unlessMissed (misses : Misses) (answer : String) : IO String := do
+  match ← misses.get with
+  | some doc => pure ("MISS " ++ String.intercalate " " (doc.map showBytes))
+  | none => pure answer
+
+def runLine (line : String) : IO String := do
   let words := (line.splitOn " ").filter (· ≠ "")
-  let result : Option String := match words with
-    | "TOGGLE" :: fallbackS :: kindS :: loS :: hiS :: caretLineS :: caretColS :: countS :: recordSs => do
-      let fallback ← parseFallback fallbackS
+  match words with
+  | "TOGGLE" :: kindS :: loS :: hiS :: caretLineS :: caretColS :: countS :: recordSs =>
+    let misses ← IO.mkRef none
+    let answer : Option String := do
       let k ← parseKind kindS
       let lo ← loS.toNat?
       let hi ← hiS.toNat?
@@ -94,19 +110,21 @@ def runLine (line : String) : String :=
       let count ← countS.toNat?
       let records ← parseRecords count recordSs
       let doc ← records.head?.map (·.1)
-      let r := toggle (recordParser fallback records) k doc lo hi (caretLine, caretCol)
+      let r := toggle (recordParser misses records) k doc lo hi (caretLine, caretCol)
       pure (String.intercalate " "
         (toString r.undoSteps :: toString r.caret.1 :: toString r.caret.2 :: r.texts.map showBytes))
-    | ["RETURN", lineS, caretS] => do
+    unlessMissed misses (answer.getD ("BAD " ++ line))
+  | ["RETURN", lineS, caretS] =>
+    pure ((do
       let l ← parseLine lineS
       let c ← caretS.toNat?
       let r := continueLine l c
       pure (String.intercalate " "
-        (toString r.caretLine :: toString r.caretCol :: r.lines.map showBytes))
-    | ["RECORDED", indexS] => do
+        (toString r.caretLine :: toString r.caretCol :: r.lines.map showBytes))).getD ("BAD " ++ line))
+  | ["RECORDED", indexS] =>
+    pure ((do
       let i ← indexS.toNat?
-      pure ((recordedDocs[i]?.map showRecord).getD "END")
-    | _ => none
-  result.getD ("BAD " ++ line)
+      pure ((recordedDocs[i]?.map showRecord).getD "END")).getD ("BAD " ++ line))
+  | _ => pure ("BAD " ++ line)
 
 end AnthologyTaskLine
