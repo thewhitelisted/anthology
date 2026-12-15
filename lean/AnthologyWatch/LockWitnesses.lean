@@ -100,14 +100,14 @@ theorem correct_set_learns_a_locked_file :
   decide
 
 theorem sat_recheck_frees :
-    WatchOK mixed ∧ VaultOK mixedVault ∧ FreedApart mixed mixedVault ∧
+    WatchOK mixed ∧ VaultOK mixedVault ∧ FreedApart mixed mixedVault ∧ NoLockedMove mixed mixedVault ∧
       agreesOutside (mixed.unreadable ++ mixedVault.locked) mixed.state.table mixedVault.entries = true :=
-  ⟨mixed_ok, mixed_vault_ok, by unfold FreedApart; decide, by decide⟩
+  ⟨mixed_ok, mixed_vault_ok, by unfold FreedApart; decide, by unfold NoLockedMove; decide, by decide⟩
 
 theorem sat_recheck_frees_a_nested_set :
-    WatchOK nested ∧ VaultOK mixedVault ∧ FreedApart nested mixedVault ∧
+    WatchOK nested ∧ VaultOK mixedVault ∧ FreedApart nested mixedVault ∧ NoLockedMove nested mixedVault ∧
       agreesOutside (nested.unreadable ++ mixedVault.locked) nested.state.table mixedVault.entries = true :=
-  ⟨nested_ok, mixed_vault_ok, by unfold FreedApart; decide, by decide⟩
+  ⟨nested_ok, mixed_vault_ok, by unfold FreedApart; decide, by unfold NoLockedMove; decide, by decide⟩
 
 theorem correct_recheck_keeps_a_nested_path_once :
     (recheckWith locking nested mixedVault).1.unreadable = [[z], [d, e]] ∧
@@ -116,15 +116,17 @@ theorem correct_recheck_keeps_a_nested_path_once :
 
 theorem sat_recheck_frees_an_unlocked_file :
     WatchOK holdingFile ∧ VaultOK fileUnlockedVault ∧ FreedApart holdingFile fileUnlockedVault ∧
+      NoLockedMove holdingFile fileUnlockedVault ∧
       agreesOutside (holdingFile.unreadable ++ fileUnlockedVault.locked) holdingFile.state.table
         fileUnlockedVault.entries = true :=
-  ⟨holding_file_ok, file_unlocked_vault_ok, by unfold FreedApart; decide, by decide⟩
+  ⟨holding_file_ok, file_unlocked_vault_ok, by unfold FreedApart; decide, by unfold NoLockedMove; decide, by decide⟩
 
 theorem sat_recheck_frees_a_deleted_file :
     WatchOK holdingFile ∧ VaultOK fileGoneVault ∧ FreedApart holdingFile fileGoneVault ∧
+      NoLockedMove holdingFile fileGoneVault ∧
       agreesOutside (holdingFile.unreadable ++ fileGoneVault.locked) holdingFile.state.table
         fileGoneVault.entries = true :=
-  ⟨holding_file_ok, file_gone_vault_ok, by unfold FreedApart; decide, by decide⟩
+  ⟨holding_file_ok, file_gone_vault_ok, by unfold FreedApart; decide, by unfold NoLockedMove; decide, by decide⟩
 
 theorem correct_recheck_frees_the_mixed_set :
     (recheckWith locking mixed mixedVault).1.unreadable = [[z], [d, e]] ∧
@@ -155,25 +157,28 @@ theorem correct_recheck_drops_a_deleted_file :
   decide
 
 theorem sat_recheck_events :
-    WatchOK mixed ∧ VaultOK mixedVault ∧ FreedApart mixed mixedVault ∧
-      agreesOutside (mixed.unreadable ++ mixedVault.locked) mixed.state.table mixedVault.entries = true ∧
-      (∀ e ∈ mixed.state.table,
-        within ((freedOf mixed mixedVault).filter (fun u => !present mixedVault u)) e.1 = true →
-        ∀ f ∈ mixedVault.entries, within ((freedOf mixed mixedVault).filter (present mixedVault)) f.1 = true →
-          f.2.ino ≠ e.2.ino) :=
-  ⟨mixed_ok, mixed_vault_ok, by unfold FreedApart; decide, by decide, by decide⟩
+    WatchOK mixed ∧ VaultOK mixedVault ∧ FreedApart mixed mixedVault ∧ NoLockedMove mixed mixedVault ∧
+      agreesOutside (mixed.unreadable ++ mixedVault.locked) mixed.state.table mixedVault.entries = true :=
+  sat_recheck_frees
 
-theorem sat_recheck_events_of_files :
-    (∀ e ∈ holdingFile.state.table,
-        within ((freedOf holdingFile fileUnlockedVault).filter (fun u => !present fileUnlockedVault u)) e.1 = true →
-        ∀ f ∈ fileUnlockedVault.entries,
-          within ((freedOf holdingFile fileUnlockedVault).filter (present fileUnlockedVault)) f.1 = true →
-          f.2.ino ≠ e.2.ino) ∧
-      (∀ e ∈ holdingFile.state.table,
-        within ((freedOf holdingFile fileGoneVault).filter (fun u => !present fileGoneVault u)) e.1 = true →
-        ∀ f ∈ fileGoneVault.entries,
-          within ((freedOf holdingFile fileGoneVault).filter (present fileGoneVault)) f.1 = true →
-          f.2.ino ≠ e.2.ino) := by
+def nestedUnlocked : Vault := ⟨world mixedDisk, [[z]]⟩
+
+theorem nested_unlocked_ok : VaultOK nestedUnlocked := vault_ok _ (by decide) rfl (by decide) (by decide)
+
+theorem sat_recheck_frees_nested_unlocks :
+    WatchOK nested ∧ VaultOK nestedUnlocked ∧ FreedApart nested nestedUnlocked ∧
+      NoLockedMove nested nestedUnlocked ∧
+      agreesOutside (nested.unreadable ++ nestedUnlocked.locked) nested.state.table nestedUnlocked.entries = true :=
+  ⟨nested_ok, nested_unlocked_ok, by unfold FreedApart; decide, by unfold NoLockedMove; decide, by decide⟩
+
+theorem correct_recheck_frees_nested_unlocks :
+    (recheckWith locking nested nestedUnlocked).1.unreadable = [[z]] ∧
+      (recheckWith locking nested nestedUnlocked).2.rescanned = [[d, e], [d]] ∧
+      find (recheckWith locking nested nestedUnlocked).1.state.table [d, e, x] = some (file 14 1) ∧
+      find (recheckWith locking nested nestedUnlocked).1.state.table [d, e, c] = some (file 12 7) ∧
+      (recheckWith locking nested nestedUnlocked).2.events.Perm
+        [.created [d, b] .file, .created [d, e, x] .file, .changed [d, a] .file, .changed [d, e, c] .file,
+          .removed [b] .file] := by
   decide
 
 theorem sat_batch_frees_like_recheck :
@@ -190,6 +195,127 @@ theorem correct_batch_frees_like_recheck :
         [.created [d, b] .file, .changed [d, a] .file, .removed [b] .file] ∧
       find (handleWith locking mixed mixedVault editFreed).1.state.table [d, a] = some (file 10 2) ∧
       find (handleWith locking mixed mixedVault editFreed).1.state.table [b] = none := by
+  decide
+
+def mixedOutside : Vault :=
+  ⟨world ((mixedDisk.filter (·.1 != [x])) ++ [([x], file 13 2)]), [[z], [d, e]]⟩
+def editBoth : Batch := ⟨[[d, a], [b], [x]], []⟩
+
+theorem mixed_outside_ok : VaultOK mixedOutside := vault_ok _ (by decide) rfl (by decide) (by decide)
+
+theorem sat_mixed_batch_composes :
+    WatchOK mixed ∧ VaultOK mixedOutside ∧ FreedApart mixed mixedOutside ∧ NoLockedMove mixed mixedOutside ∧
+      (∀ u ∈ freedOf mixed mixedOutside, reaches editBoth u = true) ∧
+      (∀ t ∈ (outsideOf (freedOf mixed mixedOutside) editBoth).touched ++
+          (outsideOf (freedOf mixed mixedOutside) editBoth).rescan,
+        ∀ y ∈ mixed.unreadable ++ mixedOutside.locked, related t y = false) ∧
+      agreesOutside (mixed.unreadable ++ mixedOutside.locked ++
+        (outsideOf (freedOf mixed mixedOutside) editBoth).touched ++
+        (outsideOf (freedOf mixed mixedOutside) editBoth).rescan) mixed.state.table mixedOutside.entries = true ∧
+      (∀ f ∈ mixed.state.table ++ mixedOutside.entries, ∀ g ∈ mixed.state.table ++ mixedOutside.entries,
+        within (freedOf mixed mixedOutside) f.1 = true →
+        within ((outsideOf (freedOf mixed mixedOutside) editBoth).touched ++
+          (outsideOf (freedOf mixed mixedOutside) editBoth).rescan) g.1 = true → f.2.ino ≠ g.2.ino) :=
+  ⟨mixed_ok, mixed_outside_ok, by unfold FreedApart; decide, by unfold NoLockedMove; decide, by decide, by decide,
+    by decide, by decide⟩
+
+theorem correct_mixed_batch_keeps_the_outside_edit :
+    (handleWith locking mixed mixedOutside editBoth).2.events.Perm
+      [.changed [x] .file, .created [d, b] .file, .changed [d, a] .file, .removed [b] .file] ∧
+      find (handleWith locking mixed mixedOutside editBoth).1.state.table [x] = some (file 13 2) := by
+  decide
+
+def openEdited : Vault := ⟨world editedOutside, []⟩
+def insideEdited : Vault := ⟨world editedInside, [[d]]⟩
+
+theorem open_edited_ok : VaultOK openEdited := vault_ok _ (by decide) rfl (by decide) (by decide)
+theorem inside_edited_ok : VaultOK insideEdited := vault_ok _ (by decide) rfl (by decide) (by decide)
+
+theorem sat_plain_when_nothing_locked : idle.unreadable = [] ∧ openEdited.locked = [] := ⟨rfl, rfl⟩
+
+theorem correct_plain_batch_reports_the_edit :
+    (handleWith locking idle openEdited editB).2.events = [.changed [b] .file] := by
+  decide
+
+theorem sat_batch_hides_the_set : WatchOK holding ∧ VaultOK insideEdited := ⟨holding_ok, inside_edited_ok⟩
+
+theorem correct_locked_edit_is_silent : (handleWith locking holding insideEdited editInside).2.events = [] := by
+  decide
+
+def preMove : Table := [([d], dir 20), ([d, a], file 10 1), ([d, e], file 12 1), ([b], file 11 1)]
+def postMove : Table := [([z], dir 20), ([z, a], file 10 2), ([z, e], file 12 1), ([b], file 11 1)]
+def heldBeforeMove : Watching := ⟨⟨preMove, []⟩, [[d]], true⟩
+def movedVault : Vault := ⟨world postMove, [[z]]⟩
+def movedUnlocked : Vault := ⟨world postMove, []⟩
+def moveReport : Batch := ⟨[[d], [z]], []⟩
+def reusedVault : Vault := ⟨world (postMove ++ [([d], dir 40), ([d, x], file 41 1)]), [[z]]⟩
+
+def heldFileBeforeMove : Watching := ⟨⟨fileShadow, []⟩, [[b]], true⟩
+def fileMovedVault : Vault := ⟨world [([x], file 13 1), ([c], file 11 2)], [[c]]⟩
+def fileMoveReport : Batch := ⟨[[b], [c]], []⟩
+
+theorem held_before_move_ok : WatchOK heldBeforeMove := ⟨by decide, by decide, by decide⟩
+theorem moved_vault_ok : VaultOK movedVault := vault_ok _ (by decide) rfl (by decide) (by decide)
+theorem reused_vault_ok : VaultOK reusedVault := vault_ok _ (by decide) rfl (by decide) (by decide)
+theorem file_moved_vault_ok : VaultOK fileMovedVault := vault_ok _ (by decide) rfl (by decide) (by decide)
+
+theorem sat_locked_rename : LockedRename heldBeforeMove movedVault moveReport [d] [z] :=
+  ⟨held_before_move_ok, moved_vault_ok, by decide, by decide, by decide, by decide, by decide, by decide, by decide,
+    by decide, by decide, by decide, by decide, by decide⟩
+
+theorem sat_locked_file_rename : LockedRename heldFileBeforeMove fileMovedVault fileMoveReport [b] [c] :=
+  ⟨holding_file_ok, file_moved_vault_ok, by decide, by decide, by decide, by decide, by decide, by decide, by decide,
+    by decide, by decide, by decide, by decide, by decide⟩
+
+theorem sat_moved_refreshes_on_unlock :
+    LockedRename heldBeforeMove movedVault moveReport [d] [z] ∧
+      (∀ y ∈ heldBeforeMove.unreadable, y ≠ [d] → y ∈ movedVault.locked) ∧
+      movedUnlocked.world = movedVault.world ∧ movedUnlocked.locked = movedVault.locked.erase [z] ∧
+      (∀ p ∈ keys movedVault.entries ++ (keys heldBeforeMove.state.table).map (moveUnder [d] [z]),
+        [z].isPrefixOf p = true → (find movedVault.entries p).map (fun n => (n.ino, n.kind)) =
+          (find heldBeforeMove.state.table (moveUnder [z] [d] p)).map (fun n => (n.ino, n.kind))) :=
+  ⟨sat_locked_rename, by decide, rfl, by decide, by decide⟩
+
+theorem sat_old_path_is_free :
+    LockedRename heldBeforeMove movedVault moveReport [d] [z] ∧ VaultOK reusedVault ∧
+      reusedVault.locked = movedVault.locked ∧
+      (∀ p ∈ keys movedVault.entries ++ keys reusedVault.entries, [d].isPrefixOf p = false →
+        find reusedVault.entries p = find movedVault.entries p) ∧
+      (∀ f ∈ reusedVault.entries, [d].isPrefixOf f.1 = true →
+        ∀ g ∈ heldBeforeMove.state.table, g.2.ino ≠ f.2.ino) :=
+  ⟨sat_locked_rename, reused_vault_ok, rfl, by decide, by decide⟩
+
+theorem correct_locked_rename_moves_the_notes :
+    (handleWith locking heldBeforeMove movedVault moveReport).1.unreadable = [[z]] ∧
+      (handleWith locking heldBeforeMove movedVault moveReport).2.events =
+        [.renamed [d] [z] .dir false, .renamed [d, a] [z, a] .file false, .renamed [d, e] [z, e] .file false] ∧
+      find (handleWith locking heldBeforeMove movedVault moveReport).1.state.table [z, a] = some (file 10 1) ∧
+      find (handleWith locking heldBeforeMove movedVault moveReport).1.state.table [d, a] = none := by
+  decide
+
+theorem correct_locked_file_rename_moves_the_note :
+    (handleWith locking heldFileBeforeMove fileMovedVault fileMoveReport).1.unreadable = [[c]] ∧
+      (handleWith locking heldFileBeforeMove fileMovedVault fileMoveReport).2.events =
+        [.renamed [b] [c] .file false] ∧
+      find (handleWith locking heldFileBeforeMove fileMovedVault fileMoveReport).1.state.table [c] =
+        some (file 11 1) := by
+  decide
+
+theorem correct_moved_notes_refresh_as_changed :
+    (recheckWith locking (handleWith locking heldBeforeMove movedVault moveReport).1 movedUnlocked).2.events =
+      [.changed [z, a] .file] ∧
+      (recheckWith locking (handleWith locking heldBeforeMove movedVault moveReport).1 movedUnlocked).1.unreadable =
+        [] := by
+  decide
+
+theorem correct_new_folder_at_the_old_path :
+    (handleWith locking (handleWith locking heldBeforeMove movedVault moveReport).1 reusedVault
+      ⟨[[d]], []⟩).2.events =
+      [.created [d] .dir, .created [d, x] .file] ∧
+      (handleWith locking (handleWith locking heldBeforeMove movedVault moveReport).1 reusedVault
+        ⟨[[d]], []⟩).1.unreadable = [[z]] ∧
+      find (handleWith locking (handleWith locking heldBeforeMove movedVault moveReport).1 reusedVault
+        ⟨[[d]], []⟩).1.state.table [z, a] = some (file 10 1) := by
   decide
 
 theorem sat_timer_follows_set : holding.timer = !holding.unreadable.isEmpty ∧ idle.timer = !idle.unreadable.isEmpty :=

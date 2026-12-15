@@ -23,17 +23,30 @@ def within (us : List Path) (p : Path) : Bool := us.any (fun u => u.isPrefixOf p
 def reaches (b : Batch) (u : Path) : Bool :=
   (b.touched ++ b.rescan).any (fun t => t.isPrefixOf u || u.isPrefixOf t)
 
+def eventPaths (e : Event) : List Path := [preSubject e, postSubject e].filterMap id
+
 def present (v : Vault) (u : Path) : Bool := (find v.entries u).isSome
 
-def frozen (keep : Bool) (hidden erased : List Path) (sh d : Table) : Table :=
-  d.filter (fun e => !within hidden e.1 && !within erased e.1) ++
-    (if keep then sh.filter (fun e => within hidden e.1) else [])
+def movedEntries (mv : List (Path × Path)) (sh : Table) : Table :=
+  mv.flatMap (fun m => (sh.filter (fun e => m.1.isPrefixOf e.1)).map (fun e => (moveUnder m.1 m.2 e.1, e.2)))
 
-def seenFrom (keep : Bool) (hidden erased : List Path) (sh : Table) (w : World) : World :=
+def frozen (keep : Bool) (hidden erased : List Path) (mv : List (Path × Path)) (sh d : Table) : Table :=
+  d.filter (fun e => !within hidden e.1 && !within erased e.1) ++
+    (if keep then sh.filter (fun e => within hidden e.1 && !within (mv.map (·.2)) e.1) ++ movedEntries mv sh
+      else [])
+
+def seenFrom (keep : Bool) (hidden erased : List Path) (mv : List (Path × Path)) (sh : Table) (w : World) : World :=
   ⟨{ w.fs with
-      entries := frozen keep hidden erased sh w.fs.entries
+      entries := frozen keep hidden erased mv sh w.fs.entries
       locate := w.fs.locate.map (fun f i => (f i).filter (fun p => !within hidden p && !within erased p)) },
     w.outside⟩
+
+def movesOf (sh : Table) (v : Vault) (srcs found : List Path) : List (Path × Path) :=
+  let pairs := srcs.filterMap (fun u =>
+    match found.filter (fun l => sameObject correct (find sh u) (find v.entries l)) with
+    | [l] => some (u, l)
+    | _ => none)
+  pairs.filter (fun p => !pairs.any (fun q => strictUnder q.1 p.1) && (pairs.filter (·.2 == p.2)).length == 1)
 
 structure Locking where
   keepsSet : Bool := true
@@ -52,24 +65,53 @@ structure Locking where
   idleTicksQuiet : Bool := true
   ticksRecheck : Bool := true
   recordsOwn : Bool := true
+  plainWhenNothingFreed : Bool := true
+  eventsSeen : Bool := true
+  reportsReread : Bool := true
+  quietUnchanged : Bool := true
+  keepsIdentity : Bool := true
+  keepsOutsideEdits : Bool := true
+  movesLocked : Bool := true
+  dropsMovedSource : Bool := true
+  keepsRevivedShadow : Bool := true
 
 def locking : Locking := {}
+
+def reshaped (k : Locking) (back : List Path) (seen : Table) (evs : List Event) : List Event :=
+  let evs := if k.reportsReread then evs else evs.filter (fun
+    | .changed p _ => !within back p
+    | _ => true)
+  let evs := if k.quietUnchanged then evs else evs ++ (seen.filter (fun e =>
+    within back e.1 && isKind .file (some e.2) && !evs.any (fun x => eventPaths x |>.contains e.1))).map
+      (fun e => Event.changed e.1 e.2.kind)
+  if k.keepsIdentity then evs else evs.flatMap (fun
+    | .changed p kd => [.removed p kd, .created p kd]
+    | .renamed p q kd _ => [.removed p kd, .created q kd]
+    | x => [x])
 
 def passWith (k : Locking) (w : Watching) (v : Vault) (b : Batch) (probe : List Path) : Watching × Sent :=
   let freed := probe.filter (fun u => !v.locked.contains u)
   let back := freed.filter (fun u => present v u && k.revives)
   let gone := freed.filter (fun u => !(present v u && k.revives))
   let rescans := back ++ (if k.dropsGone then [] else gone)
-  let b' : Batch := ⟨b.touched ++ (if k.touchesGone then gone else []), b.rescan ++ rescans⟩
+  let b0 : Batch := if k.keepsOutsideEdits || freed.isEmpty then b
+    else ⟨b.touched.filter (within freed), b.rescan.filter (within freed)⟩
+  let b' : Batch := ⟨b0.touched ++ (if k.touchesGone then gone else []), b0.rescan ++ rescans⟩
   let found := if k.learns then v.locked.filter (reaches (if k.learnsWidened then b' else b)) else []
-  let kept := w.unreadable.filter (fun u => !freed.contains u)
+  let mv := if k.movesLocked then movesOf w.state.table v (gone.filter (fun u => !present v u)) found else []
+  let kept := w.unreadable.filter (fun u => !freed.contains u || (!k.dropsMovedSource && mv.any (·.1 == u)))
   let set := (if k.dedups then dedup else id) ((if k.keepsSet then kept else []) ++ found)
   let hidden := kept ++ found ++ v.locked
-  let seen := seenFrom k.freezesLocked hidden (gone.filter (present v)) w.state.table v.world
-  let out := normalise w.state.table seen.fs (widen fixed w.state seen b')
-  (⟨settleWith fixed w.state (if k.settlesSeen then seen else v.world) b', set,
+  let seen := seenFrom k.freezesLocked hidden (gone.filter (present v)) mv w.state.table v.world
+  let b'' : Batch := ⟨b'.touched ++ mv.map (·.2), b'.rescan⟩
+  let sh := if k.keepsRevivedShadow then w.state.table else w.state.table.filter (fun e => !within back e.1)
+  let shown := if k.eventsSeen then seen else v.world
+  let out := normalise sh shown.fs (widen fixed w.state shown b'')
+  let evs := reshaped k back seen.fs.entries out.events
+  (⟨settleWith fixed w.state (if k.settlesSeen then seen else v.world) b'', set,
       if k.disarms then !set.isEmpty else w.timer || !set.isEmpty⟩,
-    ⟨out.events, out.rescanned, if k.reportsWhole then set else found⟩)
+    ⟨if !k.plainWhenNothingFreed && freed.isEmpty then [] else evs, out.rescanned,
+      if k.reportsWhole then set else found⟩)
 
 def handleWith (k : Locking) (w : Watching) (v : Vault) (b : Batch) : Watching × Sent :=
   passWith k w v b (if k.batchesProbe then w.unreadable.filter (reaches b) else [])
