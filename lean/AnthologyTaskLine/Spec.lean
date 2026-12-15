@@ -4,15 +4,34 @@ namespace AnthologyTaskLine
 
 def bytes (s : String) : Bytes := s.toList.flatMap String.utf8EncodeChar
 
-def prose (t : Bytes) : Line := { text := t }
+def looksListed (t : Bytes) : Bool := (classify t).kind?.isSome
 
-def quoted (q t : String) : Line := { text := bytes (q ++ t), quoteLen := (bytes q).length }
+def prose (t : Bytes) : Line := { text := t, parsedItem := looksListed t }
+
+def unparsed (t : String) : Line := { text := bytes t }
+
+def quoted (q t : String) : Line :=
+  { text := bytes (q ++ t), quoteLen := (bytes q).length, parsedItem := looksListed (bytes t) }
 
 def quotedIn (outer inner t : String) : Line :=
   { text := bytes (outer ++ inner ++ t), quoteLen := (bytes (outer ++ inner)).length
-    quoteOuterLen := (bytes outer).length }
+    quoteOuterLen := (bytes outer).length, parsedItem := looksListed (bytes t) }
 
-def nested (t parent : String) : Line := { text := bytes t, parentIndent := some (bytes parent) }
+def nested (t parent : String) : Line :=
+  { text := bytes t, parentIndent := some (bytes parent), parsedItem := looksListed (bytes t) }
+
+def nestedIn (q t parent : String) : Line := { quoted q t with parentIndent := some (bytes parent) }
+
+def expandTabs : Nat → Bytes → Bytes
+  | _, [] => []
+  | col, b :: rest =>
+    if b == tab then List.replicate (4 - col % 4) space ++ expandTabs (col + (4 - col % 4)) rest
+    else b :: expandTabs (col + 1) rest
+
+def width (bs : Bytes) : Nat := (expandTabs 0 bs).length
+
+def reparsed (lines : List Line) (texts : List Bytes) (items : List Bool) : List Line :=
+  ((lines.zip texts).zip items).map fun ((l, t), b) => { l with text := t, parsedItem := b }
 
 def pressLineWith (p : Policy) (k : Kind) (l : Line) : Bytes :=
   (toggleWith p k [l] 0 0).texts.headD []
@@ -113,12 +132,15 @@ def SelectionAlignment (p : Policy) : Prop :=
         (toggleWith p k lines lo hi).texts[i]? = some (strippedLine lines[i]))
 
 def SecondPressStrips (p : Policy) : Prop :=
-  ∀ k lines lo hi,
+  ∀ k lines lo hi items,
     (∀ i (h : i < lines.length), eligible lines[i] = true →
       wellFormed lines[i] = true ∧ boxSafe k (classify lines[i].content)) →
+    items.length = lines.length →
+    (∀ i (h : i < lines.length), lo ≤ i → i ≤ hi →
+      items[i]? = some (eligible lines[i] || lines[i].parsedItem)) →
     SpannedLacking k lines lo hi →
     let first := toggleWith p k lines lo hi
-    let second := toggleWith p k (withTexts lines first.texts) lo hi
+    let second := toggleWith p k (reparsed lines first.texts items) lo hi
     ∀ i (h : i < lines.length), lo ≤ i → i ≤ hi → eligible lines[i] = true →
       second.texts[i]? = some (strippedLine lines[i])
 
@@ -133,7 +155,7 @@ def UndoSteps (p : Policy) : Prop :=
     r.undoSteps = if r.texts = lines.map Line.text then 0 else 1
 
 def ContinueSplit (p : Policy) : Prop :=
-  ∀ l c, l.block = .prose → l.quoteLen ≤ c → c ≤ l.text.length →
+  ∀ l c, l.block = .prose → l.parsedItem = true → l.quoteLen ≤ c → c ≤ l.text.length →
     (∀ i m sep box gap body, classify l.content = .task i m sep box gap body → body ≠ [] →
       l.text.length - body.length ≤ c →
       continueWith p l c =
@@ -148,18 +170,18 @@ def ContinueSplit (p : Policy) : Prop :=
           caretCol := (l.quote ++ bulletPrefix i m).length })
 
 def ContinueBeforeText (p : Policy) : Prop :=
-  ∀ l c, l.block = .prose → l.quoteLen ≤ c → (classify l.content).kind?.isSome = true →
+  ∀ l c, l.block = .prose → l.parsedItem = true → l.quoteLen ≤ c → (classify l.content).kind?.isSome = true →
     c < l.text.length - (classify l.content).body.length →
     continueWith p l c = { lines := [l.quote, l.text], caretLine := 1, caretCol := c }
 
 def ContinueOutdent (p : Policy) : Prop :=
-  ∀ l c parent, l.block = .prose → (classify l.content).kind?.isSome = true →
+  ∀ l c parent, l.block = .prose → l.parsedItem = true → (classify l.content).kind?.isSome = true →
     (classify l.content).body = [] → l.text.length ≤ c → l.parentIndent = some parent →
     let line := l.quote ++ parent ++ l.content.drop (classify l.content).indent.length
     continueWith p l c = { lines := [line], caretLine := 0, caretCol := line.length }
 
 def ContinueExit (p : Policy) : Prop :=
-  ∀ l c, l.block = .prose → (classify l.content).kind?.isSome = true →
+  ∀ l c, l.block = .prose → l.parsedItem = true → (classify l.content).kind?.isSome = true →
     (classify l.content).body = [] → l.text.length ≤ c → l.parentIndent = none →
     continueWith p l c = { lines := [l.quote], caretLine := 0, caretCol := l.quote.length }
 
@@ -194,6 +216,69 @@ def ContinueQuoteBeforeText (p : Policy) : Prop :=
 def ContinuePlainElsewhere (p : Policy) : Prop :=
   ∀ l c, l.quoteLen = 0 → (l.block ≠ .prose ∨ (classify l.content).kind? = none) →
     continueWith p l c = { lines := [l.text.take c, l.text.drop c], caretLine := 1, caretCol := 0 }
+
+def ContinueUnparsedMarker (p : Policy) : Prop :=
+  ∀ l c, l.block = .prose → l.quoteLen = 0 → (classify l.content).kind?.isSome = true →
+    l.parsedItem = false →
+    continueWith p l c = { lines := [l.text.take c, l.text.drop c], caretLine := 1, caretCol := 0 }
+
+def lazyStar : List Line := [unparsed "foo", unparsed "* "]
+
+def lazyDash : List Line := [unparsed "foo", unparsed "    - bar"]
+
+def splitTask : List Line := [unparsed "+ ", unparsed "  [x] a"]
+
+def DisagreementExamples (p : Policy) : Prop :=
+  toggleWith p .task lazyStar 1 1 = { texts := [bytes "foo", bytes "* "], undoSteps := 0, caret := (0, 0) } ∧
+  toggleWith p .bullet lazyStar 1 1 = { texts := [bytes "foo", bytes "* "], undoSteps := 0, caret := (0, 0) } ∧
+  (toggleWith p .task lazyStar 0 1).texts = [bytes "- [ ] foo", bytes "* "] ∧
+  toggleWith p .task lazyDash 1 1 =
+    { texts := [bytes "foo", bytes "    - bar"], undoSteps := 0, caret := (0, 0) } ∧
+  toggleWith p .bullet lazyDash 1 1 =
+    { texts := [bytes "foo", bytes "    - bar"], undoSteps := 0, caret := (0, 0) } ∧
+  toggleWith p .task splitTask 0 0 = { texts := [bytes "+ ", bytes "  [x] a"], undoSteps := 0, caret := (0, 0) } ∧
+  toggleWith p .bullet splitTask 0 0 =
+    { texts := [bytes "+ ", bytes "  [x] a"], undoSteps := 0, caret := (0, 0) } ∧
+  continueWith p (unparsed "* ") 2 = { lines := [bytes "* ", []], caretLine := 1, caretCol := 0 } ∧
+  continueWith p (unparsed "* ") 0 = { lines := [[], bytes "* "], caretLine := 1, caretCol := 0 } ∧
+  continueWith p (unparsed "    - bar") 9 =
+    { lines := [bytes "    - bar", []], caretLine := 1, caretCol := 0 } ∧
+  continueWith p (unparsed "    - bar") 7 =
+    { lines := [bytes "    - b", bytes "ar"], caretLine := 1, caretCol := 0 } ∧
+  continueWith p (unparsed "    - bar") 5 =
+    { lines := [bytes "    -", bytes " bar"], caretLine := 1, caretCol := 0 } ∧
+  continueWith p (unparsed "+ ") 2 = { lines := [bytes "+ ", []], caretLine := 1, caretCol := 0 } ∧
+  continueWith p { unparsed "* " with parsedItem := true } 2 =
+    { lines := [[]], caretLine := 0, caretCol := 0 } ∧
+  continueWith p { unparsed "    - bar" with parsedItem := true } 9 =
+    { lines := [bytes "    - bar", bytes "    - "], caretLine := 1, caretCol := 6 } ∧
+  (toggleWith p .task [{ unparsed "* " with parsedItem := true }] 0 0).texts = [bytes "* [ ] "]
+
+def WellFormedParent (p : Policy) : Prop :=
+  ∀ l parent, l.parentIndent = some parent →
+    wellFormedWith p l =
+      (quoteWellFormed l &&
+        decide (width (l.quote ++ parent) < width (l.quote ++ (classify l.content).indent)))
+
+def WellFormedExamples (p : Policy) : Prop :=
+  wellFormedWith p (nested "\t- " "  ") = true ∧
+  wellFormedWith p (nested " \t- " "  ") = true ∧
+  wellFormedWith p (nested "\t\t- " "\t") = true ∧
+  wellFormedWith p (nested "        - " "\t") = true ∧
+  wellFormedWith p (nested "  - " "\t") = false ∧
+  wellFormedWith p (nested "    - " "\t") = false ∧
+  wellFormedWith p (nested "\t- " "     ") = false ∧
+  wellFormedWith p (nested "\t- " "    ") = false ∧
+  wellFormedWith p (nestedIn "> " "\t- " "") = true ∧
+  wellFormedWith p (nestedIn "> " "  \t- " "     ") = true ∧
+  wellFormedWith p (nestedIn "> " "\t- " "   ") = false
+
+def TabOutdentExamples (p : Policy) : Prop :=
+  continueWith p (nested "\t- " "  ") 3 = { lines := [bytes "  - "], caretLine := 0, caretCol := 4 } ∧
+  continueWith p (nested "\t- [ ] " "  ") 7 =
+    { lines := [bytes "  - [ ] "], caretLine := 0, caretCol := 8 } ∧
+  continueWith p (nested "\t\t* " "\t") 4 = { lines := [bytes "\t* "], caretLine := 0, caretCol := 3 } ∧
+  continueWith p (nestedIn "> " "\t- " "") 5 = { lines := [bytes "> - "], caretLine := 0, caretCol := 4 }
 
 def ContinueUtf8 (p : Policy) : Prop :=
   ∀ l c, isUtf8 (l.text.take c) = true → isUtf8 (l.text.drop c) = true →

@@ -14,6 +14,18 @@ theorem toggle_caret_examples : ToggleCaretExamples .correct := by
   unfold ToggleCaretExamples
   decide +kernel
 
+theorem disagreement_examples : DisagreementExamples .correct := by
+  unfold DisagreementExamples
+  decide +kernel
+
+theorem well_formed_examples : WellFormedExamples .correct := by
+  unfold WellFormedExamples
+  decide +kernel
+
+theorem tab_outdent_examples : TabOutdentExamples .correct := by
+  unfold TabOutdentExamples
+  decide +kernel
+
 theorem classifyRest_body_suffix (i r : Bytes) : (classifyRest i r).body <:+ r := by
   cases r with
   | nil => simp [classifyRest, Shape.body]
@@ -42,7 +54,9 @@ theorem effectiveShape_correct {l : Line} {s : Shape} (h : effectiveShape .corre
   · simp at h
   · split at h
     · simp at h
-    · split at h <;> simp_all
+    · split at h
+      · simp at h
+      · split at h <;> simp_all
 
 theorem body_suffix_rewrite (k : Kind) (setAll : Bool) (l : Line) :
     (classify l.content).body <:+ rewriteLine .correct k setAll l := by
@@ -161,12 +175,12 @@ theorem strip_exact : StripExact .correct := by
     List.mapIdx_nil, inSpan, rewriteLine, effectiveShape, contentWith, quoteWith, Line.quote,
     Line.content, Policy.correct]
   cases hc : classify t <;> cases k <;> simp_all [Shape.kind?, lacks, stripWith, keptIndent, stripped,
-    Shape.indent, Shape.body]
+    Shape.indent, Shape.body, unparsedMarker, looksListed, Line.content]
 
 theorem continue_split : ContinueSplit .correct := by
-  intro l c hb hq _
+  intro l c hb hi hq _
   refine ⟨fun i m sep box gap body hc hne hc' => ?_, fun i m sep body hc hne hc' => ?_⟩ <;>
-    simp [continueWith, Policy.correct, hb, hc, hne, bodyStart, Shape.body, taskPrefix,
+    simp [continueWith, Policy.correct, hb, hi, hc, hne, bodyStart, Shape.body, taskPrefix,
       bulletPrefix, Nat.not_lt.2 hc', Nat.not_lt.2 hq, Shape.isBlank]
 
 theorem quoteLen_lt_of_kind {l : Line} (hk : (classify l.content).kind?.isSome = true) :
@@ -178,28 +192,28 @@ theorem quoteLen_lt_of_kind {l : Line} (hk : (classify l.content).kind?.isSome =
   exact absurd hk (by decide)
 
 theorem continue_before_text : ContinueBeforeText .correct := by
-  intro l c hb hq hk hc
-  simp only [continueWith, Policy.correct, hb, Nat.not_lt.2 hq]
+  intro l c hb hi hq hk hc
+  simp only [continueWith, Policy.correct, hb, hi, Nat.not_lt.2 hq]
   cases hs : classify l.content <;> simp_all [Shape.kind?, Shape.body, bodyStart, Shape.isBlank]
 
 theorem continue_outdent : ContinueOutdent .correct := by
-  intro l c parent hb hk he hc hp
+  intro l c parent hb hi hk he hc hp
   have hq := Nat.not_lt.2 (Nat.le_trans (Nat.le_of_lt (quoteLen_lt_of_kind hk)) hc)
-  simp only [continueWith, Policy.correct, hb, hq]
+  simp only [continueWith, Policy.correct, hb, hi, hq]
   cases hs : classify l.content <;>
     simp_all [Shape.kind?, Shape.body, Shape.indent, bodyStart, endMarkerOnly, Shape.isBlank]
 
 theorem continue_exit : ContinueExit .correct := by
-  intro l c hb hk he hc hp
+  intro l c hb hi hk he hc hp
   have hq := Nat.not_lt.2 (Nat.le_trans (Nat.le_of_lt (quoteLen_lt_of_kind hk)) hc)
-  simp only [continueWith, Policy.correct, hb, hq]
+  simp only [continueWith, Policy.correct, hb, hi, hq]
   cases hs : classify l.content <;>
     simp_all [Shape.kind?, Shape.body, bodyStart, endMarkerOnly, Shape.isBlank]
 
 theorem continue_quote_exit : ContinueQuoteExit .correct := by
   intro l c hw hb hq hs hc
   refine ⟨?_, by simp [continueWith, Policy.correct, hb, hq, hs, Nat.not_lt.2 hc]⟩
-  simp [wellFormed, Nat.ne_of_gt hq] at hw
+  simp [wellFormed, wellFormedWith, quoteWellFormed, Nat.ne_of_gt hq] at hw
   simp only [Line.quote, List.length_take]
   omega
 
@@ -236,10 +250,11 @@ theorem quote_prefix_kept : QuotePrefixKept .correct := by
   intro k l he
   unfold eligible at he
   simp only [Bool.and_eq_true, beq_iff_eq] at he
-  obtain ⟨hb, hs⟩ := he
+  obtain ⟨⟨hb, hs⟩, hu⟩ := he
   simp only [pressOnceWith, pressLineWith, toggleWith, spannedLacking, prose, List.mapIdx_cons,
     List.mapIdx_nil, inSpan, rewriteLine, effectiveShape, contentWith, quoteWith, Line.quote,
     Line.content, Policy.correct, hb]
-  cases h : classify (List.drop l.quoteLen l.text) <;> simp_all [Shape.isEligible, Line.content]
+  cases h : classify (List.drop l.quoteLen l.text) <;>
+    simp_all [Shape.isEligible, Line.content, unparsedMarker, looksListed, Shape.kind?]
 
 end AnthologyTaskLine

@@ -71,7 +71,7 @@ theorem wrong_quote_prefix_lost_breaks_quote_prefix_kept :
 theorem wrong_code_lines_convert_breaks_ineligible_untouched :
     ¬ IneligibleUntouched { respectCode := false } := by
   intro h
-  have := h .task mixed 1 7 3 (by decide) (by decide +kernel)
+  have := h .task [code (bytes "x = 1")] 0 0 0 (by decide) (by decide +kernel)
   revert this
   decide +kernel
 
@@ -135,8 +135,10 @@ theorem wrong_per_line_toggle_breaks_selection_alignment :
 theorem wrong_per_line_toggle_breaks_second_press_strips :
     ¬ SecondPressStrips { alignSelection := false } := by
   intro h
-  have := h .task mixed 1 7 (fun i hi he => ⟨(sat_second_press_premise i hi he).1, by intro e; cases e⟩)
-    sat_spanned_lacking.1 2 (by decide) (by decide) (by decide) (by decide +kernel)
+  have := h .task mixed 1 7 mixedReparsed
+    (fun i hi he => ⟨(sat_second_press_premise i hi he).1, by intro e; cases e⟩)
+    sat_mixed_reparsed.1 sat_mixed_reparsed.2 sat_spanned_lacking.1 2 (by decide) (by decide) (by decide)
+    (by decide +kernel)
   revert this
   decide +kernel
 
@@ -150,7 +152,7 @@ theorem wrong_undo_on_no_op_breaks_undo_steps :
 theorem wrong_copy_box_breaks_continue_split :
     ¬ ContinueSplit { continueOpenBox := false } := by
   intro h
-  have := (h (prose (bytes "- [x] foo")) 9 rfl (by decide) (by decide +kernel)).1 [] dash [space]
+  have := (h (prose (bytes "- [x] foo")) 9 rfl (by decide +kernel) (by decide) (by decide +kernel)).1 [] dash [space]
     [91, 120, 93] [space] (bytes "foo") (by decide +kernel) (by decide +kernel) (by decide +kernel)
   revert this
   decide +kernel
@@ -163,7 +165,7 @@ theorem wrong_copy_box_breaks_continue_examples :
 theorem wrong_continue_drops_indent_breaks_continue_split :
     ¬ ContinueSplit { continueKeepsIndent := false } := by
   intro h
-  have := (h (prose (bytes "\t+ foo")) 4 rfl (by decide) (by decide +kernel)).2 [tab] 43 [space] (bytes "foo")
+  have := (h (prose (bytes "\t+ foo")) 4 rfl (by decide +kernel) (by decide) (by decide +kernel)).2 [tab] 43 [space] (bytes "foo")
     (by decide +kernel) (by decide +kernel) (by decide +kernel)
   revert this
   decide +kernel
@@ -171,7 +173,7 @@ theorem wrong_continue_drops_indent_breaks_continue_split :
 theorem wrong_leading_spaces_moved_breaks_continue_split :
     ¬ ContinueSplit { dropMovedSpaces := false } := by
   intro h
-  have := (h (prose (bytes "- [ ] buy  milk")) 9 rfl (by decide) (by decide +kernel)).1 [] dash [space]
+  have := (h (prose (bytes "- [ ] buy  milk")) 9 rfl (by decide +kernel) (by decide) (by decide +kernel)).1 [] dash [space]
     openBox [space] (bytes "buy  milk") (by decide +kernel) (by decide +kernel) (by decide +kernel)
   revert this
   decide +kernel
@@ -179,14 +181,15 @@ theorem wrong_leading_spaces_moved_breaks_continue_split :
 theorem wrong_marker_before_text_breaks_continue_before_text :
     ¬ ContinueBeforeText { plainBeforeText := false } := by
   intro h
-  have := h (prose (bytes "- [ ] foo")) 0 rfl (by decide) (by decide +kernel) (by decide +kernel)
+  have := h (prose (bytes "- [ ] foo")) 0 rfl (by decide +kernel) (by decide) (by decide +kernel)
+    (by decide +kernel)
   revert this
   decide +kernel
 
 theorem wrong_clear_nested_breaks_continue_outdent :
     ¬ ContinueOutdent { outdentNested := false } := by
   intro h
-  have := h outdented 10 (bytes "  ") rfl (by decide +kernel) (by decide +kernel)
+  have := h outdented 10 (bytes "  ") rfl (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) rfl
   revert this
   decide +kernel
@@ -194,7 +197,7 @@ theorem wrong_clear_nested_breaks_continue_outdent :
 theorem wrong_fixed_width_outdent_breaks_continue_outdent :
     ¬ ContinueOutdent { outdentToParent := false } := by
   intro h
-  have := h (nested "   - " "") 5 [] rfl (by decide +kernel) (by decide +kernel)
+  have := h (nested "   - " "") 5 [] rfl (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) rfl
   revert this
   decide +kernel
@@ -202,7 +205,7 @@ theorem wrong_fixed_width_outdent_breaks_continue_outdent :
 theorem wrong_no_exit_breaks_continue_exit :
     ¬ ContinueExit { exitOnMarkerOnly := false } := by
   intro h
-  have := h (prose (bytes "- [ ] ")) 6 rfl (by decide +kernel) (by decide +kernel)
+  have := h (prose (bytes "- [ ] ")) 6 rfl (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) rfl
   revert this
   decide +kernel
@@ -356,7 +359,7 @@ theorem wrong_no_gap_after_box_breaks_set_kind_shape :
 theorem wrong_caret_at_text_start_plain_breaks_continue_split :
     ¬ ContinueSplit { beforeTextStrict := false } := by
   intro h
-  have := (h (prose (bytes "- [ ] foo")) 6 rfl (by decide) (by decide +kernel)).1 [] dash [space]
+  have := (h (prose (bytes "- [ ] foo")) 6 rfl (by decide +kernel) (by decide) (by decide +kernel)).1 [] dash [space]
     openBox [space] (bytes "foo") (by decide +kernel) (by decide +kernel) (by decide +kernel)
   revert this
   decide +kernel
@@ -369,7 +372,7 @@ theorem wrong_caret_at_text_start_plain_breaks_continue_examples :
 theorem wrong_continue_in_code_breaks_continue_plain_elsewhere :
     ¬ ContinuePlainElsewhere { continueRespectsBlock := false } := by
   intro h
-  have := h (code (bytes "- [ ] foo")) 9 rfl (Or.inl (by decide))
+  have := h { code (bytes "- [ ] foo") with parsedItem := true } 9 rfl (Or.inl (by decide))
   revert this
   decide +kernel
 
@@ -379,6 +382,107 @@ theorem wrong_split_after_caret_breaks_continue_utf8 :
   have := h accented 4 (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by intro _ e; cases e) (accented.text.take 5) (by decide +kernel)
   revert this
+  decide +kernel
+
+theorem wrong_continue_in_code_breaks_continue_quoted_block :
+    ¬ ContinueQuotedBlock { continueRespectsBlock := false } := by
+  intro h
+  have := h { quoted "> " "  x = 1" with block := .verbatim } 3 (by decide) (by decide +kernel)
+    (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_toggle_trusts_shape_breaks_ineligible_untouched_on_lazy_star :
+    ¬ IneligibleUntouched { parserGatesToggle := false } := by
+  intro h
+  have := h .task lazyStar 1 1 1 (by decide) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_toggle_trusts_shape_breaks_ineligible_untouched_on_lazy_dash :
+    ¬ IneligibleUntouched { parserGatesToggle := false } := by
+  intro h
+  have := h .bullet lazyDash 1 1 1 (by decide) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_toggle_trusts_shape_breaks_ineligible_untouched_on_split_task :
+    ¬ IneligibleUntouched { parserGatesToggle := false } := by
+  intro h
+  have := h .task splitTask 0 0 0 (by decide) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_toggle_trusts_shape_breaks_disagreement_examples :
+    ¬ DisagreementExamples { parserGatesToggle := false } := by
+  unfold DisagreementExamples
+  decide +kernel
+
+theorem wrong_continue_trusts_shape_breaks_continue_unparsed_marker_on_lazy_star :
+    ¬ ContinueUnparsedMarker { parserGatesContinue := false } := by
+  intro h
+  have := h (unparsed "* ") 2 rfl rfl (by decide +kernel) rfl
+  revert this
+  decide +kernel
+
+theorem wrong_continue_trusts_shape_breaks_continue_unparsed_marker_on_lazy_dash :
+    ¬ ContinueUnparsedMarker { parserGatesContinue := false } := by
+  intro h
+  have := h (unparsed "    - bar") 9 rfl rfl (by decide +kernel) rfl
+  revert this
+  decide +kernel
+
+theorem wrong_continue_trusts_shape_breaks_continue_unparsed_marker_on_split_task :
+    ¬ ContinueUnparsedMarker { parserGatesContinue := false } := by
+  intro h
+  have := h (unparsed "+ ") 2 rfl rfl (by decide +kernel) rfl
+  revert this
+  decide +kernel
+
+theorem wrong_continue_trusts_shape_breaks_disagreement_examples :
+    ¬ DisagreementExamples { parserGatesContinue := false } := by
+  unfold DisagreementExamples
+  decide +kernel
+
+theorem wrong_byte_indent_breaks_well_formed_parent :
+    ¬ WellFormedParent { parentByColumn := false } := by
+  intro h
+  have := h (nested "\t- " "  ") (bytes "  ") rfl
+  revert this
+  decide +kernel
+
+theorem wrong_byte_indent_breaks_well_formed_examples :
+    ¬ WellFormedExamples { parentByColumn := false } := by
+  unfold WellFormedExamples
+  decide +kernel
+
+theorem wrong_eight_column_tabs_breaks_well_formed_parent :
+    ¬ WellFormedParent { tabStop := 8 } := by
+  intro h
+  have := h (nested "\t- " "     ") (bytes "     ") rfl
+  revert this
+  decide +kernel
+
+theorem wrong_eight_column_tabs_breaks_well_formed_examples :
+    ¬ WellFormedExamples { tabStop := 8 } := by
+  unfold WellFormedExamples
+  decide +kernel
+
+theorem wrong_tabs_from_content_breaks_well_formed_parent :
+    ¬ WellFormedParent { tabsFromLineStart := false } := by
+  intro h
+  have := h (nestedIn "> " "  \t- " "     ") (bytes "     ") rfl
+  revert this
+  decide +kernel
+
+theorem wrong_tabs_from_content_breaks_well_formed_examples :
+    ¬ WellFormedExamples { tabsFromLineStart := false } := by
+  unfold WellFormedExamples
+  decide +kernel
+
+theorem wrong_fixed_width_outdent_breaks_tab_outdent_examples :
+    ¬ TabOutdentExamples { outdentToParent := false } := by
+  unfold TabOutdentExamples
   decide +kernel
 
 end AnthologyTaskLine.Examples

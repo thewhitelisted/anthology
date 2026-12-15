@@ -30,7 +30,7 @@ def parseLine (s : String) : Option Line :=
     let quoteOuterLen ← outerS.toNat?
     let parentIndent ← parseParent parentS
     let text ← parseBytes textS
-    pure { text, block, quoteLen, quoteOuterLen, parentIndent }
+    pure { text, block, quoteLen, quoteOuterLen, parentIndent, parsedItem := true }
   | _ => none
 
 def parseKind : String → Option Kind

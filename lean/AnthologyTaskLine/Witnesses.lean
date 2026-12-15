@@ -24,6 +24,52 @@ def accented : Line := quoted "> " "- é"
 
 def outdented : Line := nested "    - [ ] " "  "
 
+def mixedReparsed : List Bool := mixed.map fun l => eligible l || l.parsedItem
+
+theorem sat_mixed_reparsed :
+    mixedReparsed.length = mixed.length ∧
+    ∀ i (h : i < mixed.length), 1 ≤ i → i ≤ 7 →
+      mixedReparsed[i]? = some (eligible mixed[i] || mixed[i].parsedItem) := by
+  refine ⟨by simp [mixedReparsed], fun i h _ _ => ?_⟩
+  simp [mixedReparsed, List.getElem?_map, List.getElem?_eq_getElem h]
+
+theorem sat_second_press_unparsed :
+    (toggle .task (reparsed lazyStar (toggle .task lazyStar 0 1).texts [true, false]) 0 1).texts =
+      [bytes "foo", bytes "* "] ∧
+    eligible lazyStar[0] = true ∧ eligible lazyStar[1] = false ∧ lazyStar[1].parsedItem = false ∧
+    SpannedLacking .task lazyStar 0 1 := by
+  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl,
+    ⟨0, by decide, by decide, by decide, by decide +kernel, by decide +kernel⟩⟩
+
+theorem sat_continue_unparsed_marker :
+    (unparsed "* ").quoteLen = 0 ∧ (classify (unparsed "* ").content).kind?.isSome = true ∧
+    (unparsed "* ").parsedItem = false ∧ eligible (unparsed "* ") = false ∧
+    (unparsed "    - bar").quoteLen = 0 ∧
+    (classify (unparsed "    - bar").content).kind?.isSome = true ∧
+    (unparsed "    - bar").parsedItem = false ∧ eligible (unparsed "    - bar") = false ∧
+    (unparsed "+ ").quoteLen = 0 ∧ (classify (unparsed "+ ").content).kind?.isSome = true ∧
+    (unparsed "+ ").parsedItem = false ∧ eligible (unparsed "+ ") = false ∧
+    eligible { unparsed "* " with parsedItem := true } = true ∧
+    eligible (unparsed "foo") = true ∧ eligible (unparsed "  [x] a") = true := by
+  decide +kernel
+
+theorem sat_ineligible_unparsed :
+    lazyStar[1]? = some (unparsed "* ") ∧ lazyDash[1]? = some (unparsed "    - bar") ∧
+    splitTask[0]? = some (unparsed "+ ") := by
+  decide +kernel
+
+theorem sat_well_formed_parent :
+    (nested "\t- " "  ").parentIndent = some (bytes "  ") ∧
+    quoteWellFormed (nested "\t- " "  ") = true ∧
+    width (bytes "  ") < width (bytes "\t") ∧
+    (nested "  - " "\t").parentIndent = some (bytes "\t") ∧
+    ¬ width (bytes "\t") < width (bytes "  ") ∧
+    (nestedIn "> " "  \t- " "     ").parentIndent = some (bytes "     ") ∧
+    quoteWellFormed (nestedIn "> " "  \t- " "     ") = true ∧
+    width (bytes ">      ") < width (bytes ">   \t") ∧
+    quoteWellFormed { text := bytes "a" ++ [13], parentIndent := some [] } = false := by
+  decide +kernel
+
 theorem sat_plain_round_trip :
     classify (bytes "foo") = .plain [] (bytes "foo") ∧
     startsWithBox (classify (bytes "foo")).body = false := by
@@ -93,6 +139,7 @@ theorem sat_no_op_both_sides :
   decide +kernel
 
 theorem sat_continue_split :
+    (prose (bytes "- [x] foo")).parsedItem = true ∧ (prose (bytes "\t+ foo")).parsedItem = true ∧
     classify (bytes "- [x] foo") = .task [] dash [space] [91, 120, 93] [space] (bytes "foo") ∧
     classify (bytes "\t+ foo") = .bullet [tab] 43 [space] (bytes "foo") ∧
     (bytes "- [x] foo").length - (bytes "foo").length ≤ 9 ∧
@@ -100,6 +147,7 @@ theorem sat_continue_split :
   decide +kernel
 
 theorem sat_continue_before_text :
+    (prose (bytes "- [ ] foo")).parsedItem = true ∧ (prose (bytes "  - ")).parsedItem = true ∧
     (classify (bytes "- [ ] foo")).kind?.isSome = true ∧
     0 < (bytes "- [ ] foo").length - (classify (bytes "- [ ] foo")).body.length ∧
     (classify (bytes "  - ")).kind?.isSome = true ∧
@@ -107,11 +155,13 @@ theorem sat_continue_before_text :
   decide +kernel
 
 theorem sat_continue_outdent :
+    outdented.parsedItem = true ∧ (nested "\t- " "  ").parsedItem = true ∧
     (classify outdented.content).kind?.isSome = true ∧ (classify outdented.content).body = [] ∧
     outdented.text.length ≤ 10 ∧ outdented.parentIndent = some (bytes "  ") := by
   decide +kernel
 
 theorem sat_continue_exit :
+    (prose (bytes "- [ ] ")).parsedItem = true ∧ (quoted "> " "  - ").parsedItem = true ∧
     (classify (bytes "- [ ] ")).kind?.isSome = true ∧ (classify (bytes "- [ ] ")).body = [] ∧
     (classify (quoted "> " "  - ").content).kind?.isSome = true ∧
     (classify (quoted "> " "  - ").content).body = [] := by
@@ -136,7 +186,8 @@ theorem sat_well_formed :
     wellFormed (quotedIn "> " "> " "") = true ∧
     wellFormed { text := bytes "a" ++ [13] } = false ∧
     wellFormed { text := bytes "> a", quoteLen := 2, quoteOuterLen := 2 } = false ∧
-    wellFormed (nested "  - a" "  ") = false := by
+    wellFormed (nested "  - a" "  ") = false ∧
+    wellFormed (nested "\t- a" "  ") = true ∧ wellFormed (nested "  - a" "\t") = false := by
   decide +kernel
 
 theorem sat_continue_quoted_block :
