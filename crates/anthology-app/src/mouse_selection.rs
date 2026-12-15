@@ -6,6 +6,7 @@ use anthology_vim::Mode;
 
 use crate::command_registry::TaskCommand;
 use crate::editor_state::{EditStamp, EditorState, snap_grapheme_back};
+use crate::emphasis_word::emphasis_word_at;
 use crate::vim_host::VimHost;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -247,11 +248,11 @@ fn unit_range(state: &EditorState, target: &Target, unit: SelectUnit) -> Option<
         (Target::Grapheme(at), _) => *at,
     };
     let at = snap_grapheme_back(content, at);
-    Some(
-        content
-            .unit_at(at, unit)
-            .expect("an offset snapped back onto a grapheme boundary is always accepted"),
-    )
+    let range = match unit {
+        SelectUnit::Word => emphasis_word_at(content, state.document(), at),
+        SelectUnit::Line => content.unit_at(at, unit),
+    };
+    Some(range.expect("an offset snapped back onto a grapheme boundary is always accepted"))
 }
 
 fn target_at(state: &EditorState, layout: &Layout, x: f32, y: f32) -> Target {

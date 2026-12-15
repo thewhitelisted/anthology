@@ -43,6 +43,7 @@ pub const COMPARISONS: &[(&str, &str)] = &[
         "anthology-taskline-model",
         "lean_task_line_model_matches_rust",
     ),
+    ("anthology-vim-model", "emphasis_word_matches_lean_model"),
 ];
 
 pub struct LeanTree<'a> {

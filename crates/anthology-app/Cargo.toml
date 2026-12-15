@@ -13,6 +13,10 @@ path = "src/lib.rs"
 name = "anthology-app"
 path = "src/main.rs"
 
+[[test]]
+name = "body_font_faces"
+harness = false
+
 [dependencies]
 anthology-layout = { path = "../anthology-layout" }
 anthology-parse = { path = "../anthology-parse" }
@@ -27,6 +31,7 @@ lake-build = { path = "../../tools/lake-build" }
 test-knobs = { path = "../../tools/test-knobs" }
 serde_json = "1"
 tempfile = "3.27.0"
+unicode-properties = { version = "0.1.5", default-features = false, features = ["emoji"] }
 
 [lints]
 workspace = true

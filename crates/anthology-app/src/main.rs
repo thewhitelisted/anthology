@@ -2,7 +2,7 @@ use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use anthology_app::{EditorState, EditorView, Quit, bind_editor_keys};
+use anthology_app::{EditorState, EditorView, Quit, bind_editor_keys, load_bundled_fonts};
 use gpui::{
     App, Application, Bounds, Focusable, WindowBounds, WindowOptions, prelude::*, px, size,
 };
@@ -46,6 +46,7 @@ fn main() -> ExitCode {
     };
 
     Application::new().run(move |cx: &mut App| {
+        load_bundled_fonts(cx.text_system());
         bind_editor_keys(cx);
         cx.on_action(|_: &Quit, cx| cx.quit());
 

@@ -116,7 +116,7 @@ impl Layout {
                 let box_size = shaper.measure_box(collapsed.box_kind.as_shaper_kind());
                 let width = sanitize_non_negative(box_size.width);
                 let default_h =
-                    sanitize_positive(shaper.line_metrics(RunStyle::Body).line_height, 1.0);
+                    sanitize_positive(shaper.line_metrics(RunStyle::BODY).line_height, 1.0);
                 let height = sanitize_positive(box_size.height, default_h);
                 let range = VisualLine::new(collapsed.range.start, collapsed.range.end);
                 lines.push(VisualLineLayout {
@@ -204,7 +204,7 @@ impl Layout {
 
         if lines.is_empty() {
             let base_height =
-                sanitize_positive(shaper.line_metrics(RunStyle::Body).line_height, 1.0);
+                sanitize_positive(shaper.line_metrics(RunStyle::BODY).line_height, 1.0);
             lines.push(VisualLineLayout {
                 range: VisualLine::new(0, 0),
                 logical_line: 0,

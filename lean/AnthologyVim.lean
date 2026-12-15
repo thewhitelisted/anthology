@@ -18,3 +18,7 @@ import AnthologyVim.UnitWordProof
 import AnthologyVim.Extent
 import AnthologyVim.ExtentProof
 import AnthologyVim.ExtentExamples
+import AnthologyVim.EmphasisWord
+import AnthologyVim.EmphasisWordTheorems
+import AnthologyVim.EmphasisWordExamples
+import AnthologyVim.EmphasisWordWrong

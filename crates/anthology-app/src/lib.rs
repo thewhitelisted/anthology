@@ -3,6 +3,8 @@ pub mod clock;
 pub mod command_registry;
 pub mod editor_state;
 pub mod editor_view;
+pub mod emphasis_word;
+pub mod fonts;
 pub mod layout_adapter;
 pub mod list_editing;
 pub mod mouse_selection;
@@ -27,6 +29,8 @@ pub use editor_view::{
     editor_key_bindings, heading_hang_offset, resolve_ime_selection, utf8_offset_to_utf16,
     utf16_offset_to_utf8,
 };
+pub use emphasis_word::{emphasis_delimiters, emphasis_word_at};
+pub use fonts::{BUNDLED_BODY_FAMILY, load_bundled_fonts};
 pub use layout_adapter::VimLayoutAdapter;
 pub use mouse_selection::{MouseSelection, Press, PressOutcome};
 pub use shaper::GpuiTextShaper;

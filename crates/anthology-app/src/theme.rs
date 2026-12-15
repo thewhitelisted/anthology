@@ -1,8 +1,8 @@
-use anthology_layout::{LineBlockStyle, RunStyle};
+use anthology_layout::{Emphasis, LineBlockStyle, RunStyle};
 
 use crate::pill::PillState;
 use crate::shaper::{PILL_FONT_SIZE, PillPart};
-use gpui::{Font, FontWeight, Hsla, Pixels, font, px, rgb, rgba};
+use gpui::{Font, FontStyle, FontWeight, Hsla, Pixels, font, px, rgb, rgba};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskTone {
@@ -80,7 +80,7 @@ impl EditorTheme {
 
     pub fn text_underline(&self, style: RunStyle, tone: TaskTone) -> Option<TextUnderline> {
         match style {
-            RunStyle::LinkLabel => Some(TextUnderline {
+            RunStyle::LinkLabel(_) => Some(TextUnderline {
                 color: self.text_color(style, tone),
                 wavy: false,
             }),
@@ -163,7 +163,7 @@ impl Default for EditorTheme {
             pill_border: rgb(0xDBD8D2).into(),
             pill_text: rgb(0x5A5752).into(),
             tag_bg: rgb(0xEFEEEA).into(),
-            body_font_family: "Iowan Old Style",
+            body_font_family: crate::fonts::BUNDLED_BODY_FAMILY,
             mono_font_family: "Menlo",
             ui_font_family: ".SystemUIFont",
             body_font_size: 17.0,
@@ -174,20 +174,33 @@ impl Default for EditorTheme {
 }
 
 impl EditorTheme {
+    fn body_font(&self, weight: FontWeight, emphasis: Emphasis) -> Font {
+        Font {
+            weight: if emphasis.bold {
+                FontWeight::BOLD
+            } else {
+                weight
+            },
+            style: if emphasis.italic {
+                FontStyle::Italic
+            } else {
+                FontStyle::Normal
+            },
+            ..font(self.body_font_family)
+        }
+    }
+
     pub fn font_for_style(&self, style: RunStyle) -> Font {
         match style {
-            RunStyle::Heading(_) => Font {
-                weight: FontWeight::SEMIBOLD,
-                ..font(self.body_font_family)
-            },
+            RunStyle::Heading(_, emphasis) => self.body_font(FontWeight::SEMIBOLD, emphasis),
             RunStyle::Code
             | RunStyle::SyntaxRevealed
             | RunStyle::ListMarker
             | RunStyle::MathSource
             | RunStyle::Frontmatter => font(self.mono_font_family),
-            RunStyle::Body | RunStyle::LinkLabel | RunStyle::BlockQuote => {
-                font(self.body_font_family)
-            }
+            RunStyle::Body(emphasis)
+            | RunStyle::LinkLabel(emphasis)
+            | RunStyle::BlockQuote(emphasis) => self.body_font(FontWeight::NORMAL, emphasis),
             RunStyle::CollapsedSummary | RunStyle::PillToken | RunStyle::InvalidToken => Font {
                 weight: FontWeight::MEDIUM,
                 ..font(self.ui_font_family)
@@ -197,25 +210,27 @@ impl EditorTheme {
 
     pub fn font_size_for_style(&self, style: RunStyle) -> Pixels {
         let size = match style {
-            RunStyle::Heading(1) => 31.0,
-            RunStyle::Heading(2) => 22.0,
-            RunStyle::Heading(3) => 18.5,
-            RunStyle::Heading(_) => 17.0,
+            RunStyle::Heading(1, _) => 31.0,
+            RunStyle::Heading(2, _) => 22.0,
+            RunStyle::Heading(3, _) => 18.5,
+            RunStyle::Heading(..) => 17.0,
             RunStyle::Code => self.body_font_size * 0.84,
             RunStyle::SyntaxRevealed | RunStyle::ListMarker => self.body_font_size * 0.82,
             RunStyle::MathSource | RunStyle::Frontmatter | RunStyle::CollapsedSummary => 13.0,
             RunStyle::PillToken | RunStyle::InvalidToken => PILL_FONT_SIZE,
-            RunStyle::Body | RunStyle::LinkLabel | RunStyle::BlockQuote => self.body_font_size,
+            RunStyle::Body(_) | RunStyle::LinkLabel(_) | RunStyle::BlockQuote(_) => {
+                self.body_font_size
+            }
         };
         px(size)
     }
 
     pub fn line_height_for_style(&self, style: RunStyle) -> f32 {
         match style {
-            RunStyle::Heading(1) => 39.0,
-            RunStyle::Heading(2) => 29.0,
-            RunStyle::Heading(3) => 25.0,
-            RunStyle::Heading(_) => 26.0,
+            RunStyle::Heading(1, _) => 39.0,
+            RunStyle::Heading(2, _) => 29.0,
+            RunStyle::Heading(3, _) => 25.0,
+            RunStyle::Heading(..) => 26.0,
             RunStyle::Code
             | RunStyle::SyntaxRevealed
             | RunStyle::ListMarker
@@ -227,13 +242,13 @@ impl EditorTheme {
 
     pub fn color_for_style(&self, style: RunStyle) -> Hsla {
         match style {
-            RunStyle::Body | RunStyle::Heading(_) => self.text,
+            RunStyle::Body(_) | RunStyle::Heading(..) => self.text,
             RunStyle::Code => self.text_secondary,
             RunStyle::SyntaxRevealed | RunStyle::Frontmatter | RunStyle::PillToken => self.syntax,
-            RunStyle::LinkLabel => self.link,
+            RunStyle::LinkLabel(_) => self.link,
             RunStyle::MathSource => self.accent,
             RunStyle::InvalidToken => self.danger,
-            RunStyle::BlockQuote | RunStyle::CollapsedSummary | RunStyle::ListMarker => {
+            RunStyle::BlockQuote(_) | RunStyle::CollapsedSummary | RunStyle::ListMarker => {
                 self.text_muted
             }
         }
