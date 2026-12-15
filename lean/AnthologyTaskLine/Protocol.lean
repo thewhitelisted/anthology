@@ -48,13 +48,13 @@ def runLine (line : String) : String :=
       let caretLine ← caretLineS.toNat?
       let caretCol ← caretColS.toNat?
       let lines ← lineSs.mapM parseLine
-      let r := toggle k lines lo hi (caretLine, caretCol)
+      let r := toggleLines k lines lo hi (caretLine, caretCol)
       pure (String.intercalate " "
         (toString r.undoSteps :: toString r.caret.1 :: toString r.caret.2 :: r.texts.map showBytes))
     | ["RETURN", lineS, caretS] => do
       let l ← parseLine lineS
       let c ← caretS.toNat?
-      let r := continueLine l c
+      let r := continueWith { quoteSpacesAbove := false } l c
       pure (String.intercalate " "
         (toString r.caretLine :: toString r.caretCol :: r.lines.map showBytes))
     | _ => none

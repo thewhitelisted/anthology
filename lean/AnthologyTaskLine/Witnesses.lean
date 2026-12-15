@@ -25,31 +25,31 @@ def accented : Line := quoted "> " "- é"
 def outdented : Line := nested "    - [ ] " "  "
 
 theorem sat_second_press_unparsed :
-    (toggle .task (converted lazyStar (toggle .task lazyStar 0 1).texts) 0 1).texts =
+    (toggle (staticParser lazyStar) .task (toggleLines .task lazyStar 0 1).texts 0 1).texts =
       [bytes "foo", bytes "* "] ∧
     eligible .task lazyStar[0] = true ∧ eligible .task lazyStar[1] = false ∧
-    lazyStar[1].parsedItem = false ∧ SpannedLacking .task lazyStar 0 1 := by
+    lazyStar[1].parsedItem = false ∧ SpannedLacking (staticParser lazyStar) .task (lazyStar.map Line.text) 0 1 := by
   refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl,
-    ⟨0, by decide, by decide, by decide, by decide +kernel, by decide +kernel⟩⟩
+    by decide +kernel⟩
 
 theorem sat_second_press_unconverted :
-    (toggle .task (converted lazyPlain (toggle .task lazyPlain 0 1).texts) 0 1).texts =
+    (toggle (staticParser lazyPlain) .task (toggleLines .task lazyPlain 0 1).texts 0 1).texts =
       [bytes "foo", bytes "    bar"] ∧
-    (converted lazyPlain (toggle .task lazyPlain 0 1).texts)[0]?.map Line.parsedItem = some true ∧
+    (lineAt (staticParser lazyPlain) (toggleLines .task lazyPlain 0 1).texts 0).parsedItem = true ∧
     eligible .task lazyPlain[0] = true ∧ eligible .task lazyPlain[1] = false ∧
-    SpannedLacking .task lazyPlain 0 1 := by
+    SpannedLacking (staticParser lazyPlain) .task (lazyPlain.map Line.text) 0 1 := by
   refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-    ⟨0, by decide, by decide, by decide, by decide +kernel, by decide +kernel⟩⟩
+    by decide +kernel⟩
 
 theorem sat_converted_lines_are_items :
-    SpannedLacking .task lazyPlain 0 1 ∧ SpannedLacking .bullet mixed 1 7 ∧
-    (toggle .task lazyPlain 0 1).texts[0]? ≠ some lazyPlain[0].text ∧
-    (toggle .task lazyPlain 0 1).texts[1]? = some lazyPlain[1].text ∧
+    SpannedLacking (staticParser lazyPlain) .task (lazyPlain.map Line.text) 0 1 ∧ SpannedLacking (staticParser mixed) .bullet (mixed.map Line.text) 1 7 ∧
+    (toggleLines .task lazyPlain 0 1).texts[0]? ≠ some lazyPlain[0].text ∧
+    (toggleLines .task lazyPlain 0 1).texts[1]? = some lazyPlain[1].text ∧
     lacks .task (classify lazyPlain[1].content) = true ∧ lazyPlain[1].convertsToItem = false ∧
     (classify lazyPlain[1].content).isEligible = true ∧ lazyPlain[1].parsedItem = false ∧
     unparsedMarker lazyPlain[1] = false := by
-  refine ⟨⟨0, by decide, by decide, by decide, by decide +kernel, by decide +kernel⟩,
-    ⟨1, by decide, by decide, by decide, by decide +kernel, by decide +kernel⟩, ?_⟩
+  refine ⟨by decide +kernel,
+    by decide +kernel, ?_⟩
   decide +kernel
 
 theorem sat_unconverted_strips :
@@ -144,31 +144,118 @@ theorem sat_only_spanned_change :
   decide +kernel
 
 theorem sat_spanned_lacking :
-    SpannedLacking .task mixed 1 7 ∧ SpannedLacking .bullet mixed 1 7 ∧
-    ¬ SpannedLacking .task allTasks 0 2 ∧ eligible .task (prose (bytes "- [ ] foo")) = true := by
-  refine ⟨⟨1, by decide, by decide, by decide, by decide +kernel, by decide +kernel⟩,
-    ⟨1, by decide, by decide, by decide, by decide +kernel, by decide +kernel⟩, ?_, by decide +kernel⟩
-  rintro ⟨i, h, _, _, he, hl⟩
-  have : i < 3 := h
-  match i, this with
-  | 0, _ => revert hl; decide +kernel +revert
-  | 1, _ => revert hl; decide +kernel +revert
-  | 2, _ => revert he; decide +kernel +revert
+    SpannedLacking (staticParser mixed) .task (mixed.map Line.text) 1 7 ∧
+    SpannedLacking (staticParser mixed) .bullet (mixed.map Line.text) 1 7 ∧
+    ¬ SpannedLacking (staticParser allTasks) .task (allTasks.map Line.text) 0 2 ∧
+    eligible .task (prose (bytes "- [ ] foo")) = true := by
+  decide +kernel
 
-theorem sat_second_press_premise :
-    ∀ k i (h : i < mixed.length), eligible k mixed[i] = true →
-      wellFormed mixed[i] = true ∧ boxSafe k (classify mixed[i].content) := by
-  intro k i h he
-  have : i < 9 := h
-  refine ⟨?_, fun _ => ?_⟩ <;> cases k <;>
-  match i, this with
-  | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ | 8, _ => revert he; decide +kernel +revert
+theorem take_set_succ_of_lt {d : List Bytes} {i j : Nat} (c : Bytes) (h : i < j) :
+    (d.set j c).take (i + 1) = d.take (i + 1) := by
+  apply List.ext_getElem?
+  intro n
+  simp only [List.getElem?_take]
+  split
+  · rw [List.getElem?_set]
+    split <;> first | rfl | omega
+  · rfl
+
+theorem getD_of_take_eq {d e : List Bytes} {i : Nat} (h : d.take (i + 1) = e.take (i + 1)) :
+    d.getD i [] = e.getD i [] := by
+  have hd : d[i]? = (d.take (i + 1))[i]? := by simp
+  have he : e[i]? = (e.take (i + 1))[i]? := by simp
+  simp only [List.getD_eq_getElem?_getD, hd, he, h]
+
+theorem sat_prefix_parser_looks_up (records : List (List Bytes × List Line)) :
+    ItemVerdictLooksUp (prefixParser records) := by
+  intro d e i h
+  simp only [lineAt, prefixParser, h]
+
+theorem sat_prefix_parser_keeps_above (records : List (List Bytes × List Line)) :
+    AcceptedConversionKeepsAbove (prefixParser records) := by
+  intro k d j c _ i hij
+  have ht := take_set_succ_of_lt (d := d) c hij
+  have hg : (d.set j c).getD i [] = d.getD i [] := getD_of_take_eq ht
+  simp only [lineAt, prefixParser, ht, hg]
+
+theorem sat_static_parser_looks_up (lines : List Line) : ItemVerdictLooksUp (staticParser lines) := by
+  intro d e i h
+  simp only [lineAt, staticParser, getD_of_take_eq h]
+
+theorem sat_static_parser_keeps_above (lines : List Line) :
+    AcceptedConversionKeepsAbove (staticParser lines) := by
+  intro k d j c _ i hij
+  simp only [lineAt, staticParser, getD_of_take_eq (take_set_succ_of_lt (d := d) c hij)]
+
+def groceries : List Bytes := docOf ["Groceries", "\tMilk", "\tEggs"]
+
+def tabTasks : List Bytes := docOf ["- [ ] a", "\t- [ ] b", "\t\t- [ ] c"]
+
+def spaceTasks : List Bytes := docOf ["- [ ] a", "  - [ ] b", "    - [ ] c"]
+
+def orphan : List Bytes := docOf ["- [ ] foo", "        bar"]
+
+def spanHtml : List Bytes := docOf ["foo", "<span x>"]
+
+theorem sat_second_press_strips :
+    ItemVerdictLooksUp recordedPrefixParser ∧ AcceptedConversionKeepsAbove recordedPrefixParser ∧
+    SpannedLacking recordedPrefixParser .task groceries 0 2 ∧
+    (let r := (toggle recordedPrefixParser .task groceries 0 2).texts
+     (∀ i, i < 3 → r[i]? ≠ groceries[i]? ∧
+        KeepsReading (lineAt recordedPrefixParser (turnDoc r groceries i) i) (lineAt recordedPrefixParser r i)) ∧
+     (toggle recordedPrefixParser .task r 0 2).texts = groceries) ∧
+    SpannedLacking recordedPrefixParser .bullet (docOf ["foo", "    - bar"]) 0 1 ∧
+    startsWithBox (classify (bytes "foo")).body = false ∧
+    startsWithBox (classify (bytes "    - bar")).body = false := by
+  refine ⟨sat_prefix_parser_looks_up _, sat_prefix_parser_keeps_above _, ?_⟩
+  decide +kernel
+
+theorem sat_converted_form_changes_block :
+    SpannedLacking recordedParser .bullet spanHtml 1 1 ∧
+    (toggle recordedParser .bullet spanHtml 1 1).texts = docOf ["foo", "- <span x>"] ∧
+    ¬ KeepsReading (lineAt recordedParser (turnDoc (docOf ["foo", "- <span x>"]) spanHtml 1) 1)
+      (lineAt recordedParser (docOf ["foo", "- <span x>"]) 1) ∧
+    (toggle recordedParser .bullet (docOf ["foo", "- <span x>"]) 1 1).texts =
+      docOf ["foo", "- <span x>"] := by
+  decide +kernel
+
+theorem sat_strip_then_set_restores :
+    ¬ SpannedLacking recordedPrefixParser .task tabTasks 0 2 ∧
+    (let r := (toggle recordedPrefixParser .task tabTasks 0 2).texts
+     ∀ i, i < 3 → hasKindAt recordedPrefixParser .task tabTasks i = true ∧
+       Restores .task (lineAt recordedPrefixParser tabTasks i) (lineAt recordedPrefixParser (turnDoc tabTasks r i) i)) ∧
+    ¬ SpannedLacking recordedPrefixParser .task spaceTasks 0 2 ∧
+    (let r := (toggle recordedPrefixParser .task spaceTasks 0 2).texts
+     ∀ i, i < 3 → hasKindAt recordedPrefixParser .task spaceTasks i = true ∧
+       Restores .task (lineAt recordedPrefixParser spaceTasks i)
+         (lineAt recordedPrefixParser (turnDoc spaceTasks r i) i)) ∧
+    ¬ SpannedLacking recordedPrefixParser .task orphan 0 1 ∧
+    (let r := (toggle recordedPrefixParser .task orphan 0 1).texts
+     hasKindAt recordedPrefixParser .task orphan 0 = true ∧
+     Restores .task (lineAt recordedPrefixParser orphan 0) (lineAt recordedPrefixParser (turnDoc orphan r 0) 0) ∧
+     hasKindAt recordedPrefixParser .task orphan 1 = false ∧
+     lineAt recordedPrefixParser (turnDoc orphan r 1) 1 = lineAt recordedPrefixParser orphan 1) := by
+  decide +kernel
+
+theorem sat_restores_excludes :
+    hasKindAt recordedParser .task (docOf ["- [ ] a", "- [ ] ---"]) 0 = true ∧
+    hasKindAt recordedParser .task (docOf ["- [ ] a", "- [ ] ---"]) 1 = true ∧
+    (toggle recordedParser .task (docOf ["- [ ] a", "- [ ] ---"]) 0 1).texts = docOf ["a", "---"] ∧
+    ¬ Restores .task (lineAt recordedParser (docOf ["- [ ] a", "- [ ] ---"]) 0)
+      (lineAt recordedParser (docOf ["a", "---"]) 0) ∧
+    (toggle recordedParser .task (docOf ["a", "---"]) 0 1).texts = docOf ["a", "---"] ∧
+    (toggle recordedParser .task (docOf ["- [ ] # foo", "\t- [ ] b"]) 0 1).texts =
+      docOf ["# foo", "\tb"] ∧
+    ¬ Restores .task (lineAt recordedParser (docOf ["- [ ] # foo", "\t- [ ] b"]) 0)
+      (lineAt recordedParser (docOf ["# foo", "\tb"]) 0) ∧
+    (toggle recordedParser .task (docOf ["# foo", "\tb"]) 0 1).texts = docOf ["# foo", "\tb"] := by
+  decide +kernel
 
 theorem sat_no_op_both_sides :
-    (toggle .task nothingEligible 1 4).texts = nothingEligible.map Line.text ∧
-    (toggle .task mixed 1 7).texts ≠ mixed.map Line.text ∧
-    (toggle .task lazyPlain 1 1).texts = lazyPlain.map Line.text ∧
-    (toggle .bullet splitTask 0 1).texts = splitTask.map Line.text := by
+    (toggleLines .task nothingEligible 1 4).texts = nothingEligible.map Line.text ∧
+    (toggleLines .task mixed 1 7).texts ≠ mixed.map Line.text ∧
+    (toggleLines .task lazyPlain 1 1).texts = lazyPlain.map Line.text ∧
+    (toggleLines .bullet splitTask 0 1).texts = splitTask.map Line.text := by
   decide +kernel
 
 theorem sat_continue_split :
@@ -241,18 +328,18 @@ theorem sat_continue_quote_before_text :
 
 theorem sat_toggle_caret :
     [prose (bytes "  - foo")][0]? = some (prose (bytes "  - foo")) ∧
-    (toggle .task [prose (bytes "  - foo")] 0 0 (0, 1)).texts ≠ [bytes "  - foo"] ∧
+    (toggleLines .task [prose (bytes "  - foo")] 0 0 (0, 1)).texts ≠ [bytes "  - foo"] ∧
     1 < (bytes "  - foo").length - (classify (bytes "  - foo")).body.length ∧
     [prose (bytes "foo")][0]? = some (prose (bytes "foo")) ∧
-    (toggle .task [prose (bytes "foo")] 0 0 (0, 1)).texts ≠ [bytes "foo"] ∧
-    (toggle .task [quoted "> " "foo"] 0 0 (0, 0)).texts ≠ [bytes "> foo"] ∧
+    (toggleLines .task [prose (bytes "foo")] 0 0 (0, 1)).texts ≠ [bytes "foo"] ∧
+    (toggleLines .task [quoted "> " "foo"] 0 0 (0, 0)).texts ≠ [bytes "> foo"] ∧
     0 < (bytes "> foo").length - (classify (quoted "> " "foo").content).body.length ∧
-    (toggle .task [prose (bytes "- [ ] foo")] 0 0 (0, 2)).texts ≠ [bytes "- [ ] foo"] ∧
+    (toggleLines .task [prose (bytes "- [ ] foo")] 0 0 (0, 2)).texts ≠ [bytes "- [ ] foo"] ∧
     2 < (bytes "- [ ] foo").length - (classify (bytes "- [ ] foo")).body.length ∧
     (bytes "- [ ] foo").length - (classify (bytes "- [ ] foo")).body.length ≤ 7 ∧
-    (toggle .task [prose (bytes "- [ ] ")] 0 0 (0, 6)).texts ≠ [bytes "- [ ] "] ∧
+    (toggleLines .task [prose (bytes "- [ ] ")] 0 0 (0, 6)).texts ≠ [bytes "- [ ] "] ∧
     (bytes "- [ ] ").length - (classify (bytes "- [ ] ")).body.length ≤ 6 ∧
-    (toggle .task [prose []] 0 0 (0, 0)).texts = [[]] := by
+    (toggleLines .task [prose []] 0 0 (0, 0)).texts = [[]] := by
   decide +kernel
 
 theorem sat_continue_plain_elsewhere :

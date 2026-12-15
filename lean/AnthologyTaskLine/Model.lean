@@ -4,6 +4,8 @@ abbrev Bytes := List UInt8
 
 def isUtf8 (text : Bytes) : Bool := text.toByteArray.validateUTF8
 
+def bytes (s : String) : Bytes := s.toList.flatMap String.utf8EncodeChar
+
 inductive Block where
   | prose
   | verbatim
@@ -131,11 +133,6 @@ def lacks (k : Kind) (s : Shape) : Bool := s.kind? != some k
 
 def unparsedMarker (l : Line) : Bool := (classify l.content).kind?.isSome && !l.parsedItem
 
-def unconvertible (k : Kind) (l : Line) : Bool := lacks k (classify l.content) && !l.convertsToItem
-
-def eligible (k : Kind) (l : Line) : Bool :=
-  l.block == .prose && (classify l.content).isEligible && !unparsedMarker l && !unconvertible k l
-
 def quoteWellFormed (l : Line) : Bool :=
   !l.text.contains 13 && l.quoteLen ≤ l.text.length &&
   (if l.quoteLen = 0 then l.quoteOuterLen == 0 else l.quoteOuterLen < l.quoteLen)
@@ -187,6 +184,9 @@ structure Policy where
   parentByColumn : Bool := true
   tabStop : Nat := 4
   tabsFromLineStart : Bool := true
+  sequential : Bool := true
+  topDown : Bool := true
+  quoteSpacesAbove : Bool := true
   deriving Repr, DecidableEq
 
 def Policy.correct : Policy := {}
@@ -214,11 +214,10 @@ def quoteWith (p : Policy) (l : Line) : Bytes := if p.keepQuote then l.quote els
 
 def contentWith (p : Policy) (l : Line) : Bytes := if p.keepQuote then l.content else l.text
 
-def effectiveShape (p : Policy) (k : Kind) (l : Line) : Option Shape :=
+def effectiveShape (p : Policy) (l : Line) : Option Shape :=
   if p.respectCode && l.block == .verbatim then none
   else if p.respectBlocks && (l.block == .heading || l.block == .rule) then none
   else if p.parserGatesToggle && unparsedMarker l then none
-  else if p.parserGatesConversion && unconvertible k l then none
   else
     match classify (contentWith p l) with
     | .blank ws => if p.skipBlank then none else some (.plain ws [])
@@ -256,28 +255,57 @@ def stripWith (p : Policy) (text : Bytes) : Shape → Bytes
     if p.stripToPlain then keptIndent p i ++ b else keptIndent p i ++ [keptMarker p m] ++ sep ++ b
   | _ => text
 
-def toggleLineWith (p : Policy) (k : Kind) (text : Bytes) (s : Shape) : Bytes :=
-  if lacks k s then setKindWith p k text s else stripWith p text s
+abbrev Parser := List Bytes → Nat → Line
+
+def lineAt (P : Parser) (doc : List Bytes) (i : Nat) : Line := { P doc i with text := doc.getD i [] }
+
+def staticParser (lines : List Line) : Parser := fun doc i =>
+  let l := lines.getD i { text := [] }
+  if doc.getD i [] == l.text then l else { l with parsedItem := l.convertsToItem }
 
 def inSpan (p : Policy) (lo hi i : Nat) : Bool := lo ≤ i && i ≤ hi + p.extraLines
 
-def spannedLacking (p : Policy) (k : Kind) (lo hi : Nat) (lines : List Line) : Bool :=
-  (lines.mapIdx fun i l =>
-    inSpan p lo hi i && match effectiveShape p k l with
-      | some s => lacks k s
-      | none => false).any id
-
-def rewriteLine (p : Policy) (k : Kind) (setAll : Bool) (l : Line) : Bytes :=
-  match effectiveShape p k l with
-  | none => l.text
+def convertAt (p : Policy) (P : Parser) (k : Kind) (doc : List Bytes) (i : Nat) : Option Bytes :=
+  let l := lineAt P doc i
+  match effectiveShape p l with
   | some s =>
-    let c := contentWith p l
-    let out :=
-      if p.alignSelection then
-        if setAll then (if lacks k s then setKindWith p k c s else c)
-        else stripWith p c s
-      else toggleLineWith p k c s
-    quoteWith p l ++ out
+    if lacks k s then
+      let c := quoteWith p l ++ setKindWith p k (contentWith p l) s
+      if !p.parserGatesConversion || (lineAt P (doc.set i c) i).parsedItem then some c else none
+    else none
+  | none => none
+
+def stripAt (p : Policy) (P : Parser) (k : Kind) (doc : List Bytes) (i : Nat) : Bytes :=
+  let l := lineAt P doc i
+  match effectiveShape p l with
+  | some s => if lacks k s then l.text else quoteWith p l ++ stripWith p (contentWith p l) s
+  | none => l.text
+
+def hasKindAt (P : Parser) (k : Kind) (doc : List Bytes) (i : Nat) : Bool :=
+  match effectiveShape .correct (lineAt P doc i) with
+  | some s => !lacks k s
+  | none => false
+
+def eligibleAt (P : Parser) (k : Kind) (doc : List Bytes) (i : Nat) : Bool :=
+  (convertAt .correct P k doc i).isSome || hasKindAt P k doc i
+
+def spannedLacking (p : Policy) (P : Parser) (k : Kind) (lo hi : Nat) (doc : List Bytes) : Bool :=
+  (List.range doc.length).any fun i => inSpan p lo hi i && (convertAt p P k doc i).isSome
+
+def setStep (p : Policy) (P : Parser) (k : Kind) (lo hi : Nat) (doc W : List Bytes) (i : Nat) :
+    List Bytes :=
+  if inSpan p lo hi i then
+    match convertAt p P k (if p.sequential then W else doc) i with
+    | some c => W.set i c
+    | none => W
+  else W
+
+def setLines (p : Policy) (P : Parser) (k : Kind) (lo hi : Nat) (doc : List Bytes) : List Bytes :=
+  let order := if p.topDown then List.range doc.length else (List.range doc.length).reverse
+  order.foldl (setStep p P k lo hi doc) doc
+
+def toggleLineAt (p : Policy) (P : Parser) (k : Kind) (doc : List Bytes) (i : Nat) : Bytes :=
+  (convertAt p P k doc i).getD (stripAt p P k doc i)
 
 structure ToggleResult where
   texts : List Bytes
@@ -296,21 +324,34 @@ def caretAfter (p : Policy) (l : Line) (t : Bytes) (col : Nat) : Nat :=
     else if !p.indentCaretToText && col < l.quoteLen + (classify l.content).indent.length then col
     else newStart
 
-def toggleWith (p : Policy) (k : Kind) (lines : List Line) (lo hi : Nat)
+def toggleWith (p : Policy) (P : Parser) (k : Kind) (doc : List Bytes) (lo hi : Nat)
     (caret : Nat × Nat := (0, 0)) : ToggleResult :=
-  let setAll := spannedLacking p k lo hi lines
-  let texts := lines.mapIdx fun i l =>
-    if inSpan p lo hi i then rewriteLine p k setAll l else l.text
-  let col := match lines[caret.1]?, texts[caret.1]? with
-    | some l, some t => caretAfter p l t caret.2
+  let setAll := spannedLacking p P k lo hi doc
+  let texts :=
+    if !p.alignSelection then
+      doc.mapIdx fun i t => if inSpan p lo hi i then toggleLineAt p P k doc i else t
+    else if setAll then setLines p P k lo hi doc
+    else doc.mapIdx fun i t => if inSpan p lo hi i then stripAt p P k doc i else t
+  let judged := if p.alignSelection && setAll && p.sequential then
+    texts.take caret.1 ++ doc.drop caret.1 else doc
+  let col := match doc[caret.1]?, texts[caret.1]? with
+    | some _, some t => caretAfter p (lineAt P judged caret.1) t caret.2
     | _, _ => caret.2
   { texts := texts
-    undoSteps := if p.noUndoOnNoop && texts == lines.map Line.text then 0 else 1
+    undoSteps := if p.noUndoOnNoop && texts == doc then 0 else 1
     caret := (caret.1, col) }
 
-def toggle (k : Kind) (lines : List Line) (lo hi : Nat) (caret : Nat × Nat := (0, 0)) :
+def toggle (P : Parser) (k : Kind) (doc : List Bytes) (lo hi : Nat) (caret : Nat × Nat := (0, 0)) :
     ToggleResult :=
-  toggleWith .correct k lines lo hi caret
+  toggleWith .correct P k doc lo hi caret
+
+def toggleLinesWith (p : Policy) (k : Kind) (lines : List Line) (lo hi : Nat)
+    (caret : Nat × Nat := (0, 0)) : ToggleResult :=
+  toggleWith p (staticParser lines) k (lines.map Line.text) lo hi caret
+
+def toggleLines (k : Kind) (lines : List Line) (lo hi : Nat) (caret : Nat × Nat := (0, 0)) :
+    ToggleResult :=
+  toggleLinesWith .correct k lines lo hi caret
 
 def withTexts (lines : List Line) (texts : List Bytes) : List Line :=
   (lines.zip texts).map fun (l, t) => { l with text := t }
@@ -379,7 +420,9 @@ def continueWith (p : Policy) (l : Line) (caret : Nat) : ReturnResult :=
       (!p.parserGatesQuotedContinue && 0 < l.quoteLen)
     let textLine (s : Shape) : ReturnResult :=
       if p.continueQuote && 0 < l.quoteLen && !s.isBlank then
-        if caret < l.quoteLen then { lines := [l.quote, l.text], caretLine := 1, caretCol := caret }
+        if caret < l.quoteLen ||
+            (p.quoteSpacesAbove && ((l.text.take caret).drop l.quoteLen).all isWs) then
+          { lines := [l.quote, l.text], caretLine := 1, caretCol := caret }
         else
           let q := if p.quoteKeepsNested then l.quote else l.text.take l.quoteOuterLen
           { lines := [before, q ++ moved], caretLine := 1, caretCol := q.length }

@@ -96,6 +96,18 @@ Lazy continuation:
 > first quoted line
 continued lazily without a marker
 
+Quoted indented marker, press enter right after the prefix:
+
+>     - bar
+
+## Line toggles
+
+Select the outline and press the task toggle:
+
+Groceries
+	Milk
+	Eggs
+
 ## Code
 
 ```rust

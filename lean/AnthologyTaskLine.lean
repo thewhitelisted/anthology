@@ -1,4 +1,5 @@
 import AnthologyTaskLine.Model
+import AnthologyTaskLine.Recorded
 import AnthologyTaskLine.Spec
 import AnthologyTaskLine.Theorems
 import AnthologyTaskLine.Witnesses

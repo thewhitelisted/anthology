@@ -71,79 +71,73 @@ theorem wrong_quote_prefix_lost_breaks_quote_prefix_kept :
 theorem wrong_code_lines_convert_breaks_ineligible_untouched :
     ¬ IneligibleUntouched { respectCode := false } := by
   intro h
-  have := h .task [code (bytes "x = 1")] 0 0 0 (by decide) (by decide +kernel)
+  have := h (staticParser [code (bytes "x = 1")]) .task ([code (bytes "x = 1")].map Line.text) 0 0 0 (by decide) (by decide +kernel)
   revert this
   decide +kernel
 
 theorem wrong_headings_convert_breaks_ineligible_untouched :
     ¬ IneligibleUntouched { respectBlocks := false } := by
   intro h
-  have := h .task mixed 1 7 6 (by decide) (by decide +kernel)
+  have := h (staticParser mixed) .task (mixed.map Line.text) 1 7 6 (by decide) (by decide +kernel)
   revert this
   decide +kernel
 
 theorem wrong_numbered_convert_breaks_ineligible_untouched :
     ¬ IneligibleUntouched { skipNumbered := false } := by
   intro h
-  have := h .task mixed 1 7 5 (by decide) (by decide +kernel)
+  have := h (staticParser mixed) .task (mixed.map Line.text) 1 7 5 (by decide) (by decide +kernel)
   revert this
   decide +kernel
 
 theorem wrong_blank_convert_breaks_ineligible_untouched :
     ¬ IneligibleUntouched { skipBlank := false } := by
   intro h
-  have := h .task mixed 1 7 4 (by decide) (by decide +kernel)
+  have := h (staticParser mixed) .task (mixed.map Line.text) 1 7 4 (by decide) (by decide +kernel)
   revert this
   decide +kernel
 
 theorem wrong_blank_convert_breaks_no_op :
     ¬ NoOpIffNothingEligible { skipBlank := false } := by
   intro h
-  have := (h .task nothingEligible 2 2).2 (by
-    intro i hi lo up
-    have : i = 2 := by omega
-    subst this
-    decide +kernel +revert)
+  have := (h (staticParser nothingEligible) .task (nothingEligible.map Line.text) 2 2).2 (by decide +kernel)
   revert this
   decide +kernel
 
 theorem wrong_span_past_end_breaks_only_spanned_change :
     ¬ OnlySpannedChange { extraLines := 1 } := by
   intro h
-  have := (h .task mixed 1 7).2 8 (by decide) (Or.inr (by decide))
+  have := (h (staticParser mixed) .task (mixed.map Line.text) 1 7).2 8 (by decide) (Or.inr (by decide))
   revert this
   decide +kernel
 
 theorem wrong_span_past_end_breaks_no_op :
     ¬ NoOpIffNothingEligible { extraLines := 1 } := by
   intro h
-  have := (h .task nothingEligible 1 4).2 (by
-    intro i hi lo up
-    match i, lo, up with
-    | 1, _, _ | 2, _, _ | 3, _, _ | 4, _, _ => decide +kernel +revert)
+  have := (h (staticParser nothingEligible) .task (nothingEligible.map Line.text) 1 4).2 (by decide +kernel)
   revert this
   decide +kernel
 
 theorem wrong_per_line_toggle_breaks_selection_alignment :
     ¬ SelectionAlignment { alignSelection := false } := by
   intro h
-  have := (h .task mixed 1 7).1 sat_spanned_lacking.1 2 (by decide) (by decide) (by decide)
-    (by decide +kernel)
+  have := (h (staticParser mixed) .task (mixed.map Line.text) 1 7).1 sat_spanned_lacking.1 2
+    (by decide) (by decide) (by decide)
   revert this
   decide +kernel
 
 theorem wrong_per_line_toggle_breaks_second_press_strips :
     ¬ SecondPressStrips { alignSelection := false } := by
   intro h
-  have := h .task mixed 1 7 (sat_second_press_premise .task) sat_spanned_lacking.1 2 (by decide)
-    (by decide) (by decide) (by decide +kernel)
+  have := (h (staticParser mixed) (sat_static_parser_looks_up _) (sat_static_parser_keeps_above _)
+    .task (mixed.map Line.text) 1 7 sat_spanned_lacking.1 (fun _ _ _ _ e => by cases e)
+    (by decide +kernel)).2 2 (by decide)
   revert this
   decide +kernel
 
 theorem wrong_undo_on_no_op_breaks_undo_steps :
     ¬ UndoSteps { noUndoOnNoop := false } := by
   intro h
-  have := h .task nothingEligible 1 4
+  have := h (staticParser nothingEligible) .task (nothingEligible.map Line.text) 1 4
   revert this
   decide +kernel
 
@@ -268,7 +262,7 @@ theorem wrong_quoted_block_drops_quote_breaks_continue_examples :
 theorem wrong_caret_byte_unchanged_breaks_toggle_caret :
     ¬ ToggleCaret { caretFollowsText := false } := by
   intro h
-  have := (h .task [prose (bytes "foo")] 0 0 0 1 (prose (bytes "foo")) rfl).2.2.1
+  have := (h (staticParser [prose (bytes "foo")]) .task [(prose (bytes "foo")).text] 0 0 0 1 (prose (bytes "foo")).text rfl).2.2.1
     (by decide +kernel) (by decide +kernel) (by decide +kernel)
   revert this
   decide +kernel
@@ -281,7 +275,7 @@ theorem wrong_caret_byte_unchanged_breaks_toggle_caret_examples :
 theorem wrong_caret_kept_in_quote_breaks_toggle_caret :
     ¬ ToggleCaret { quoteCaretToText := false } := by
   intro h
-  have := (h .task [quoted "> " "foo"] 0 0 0 0 (quoted "> " "foo") rfl).2.2.2
+  have := (h (staticParser [quoted "> " "foo"]) .task [(quoted "> " "foo").text] 0 0 0 0 (quoted "> " "foo").text rfl).2.2.2
     (by decide +kernel) (by decide +kernel)
   revert this
   decide +kernel
@@ -294,7 +288,7 @@ theorem wrong_caret_kept_in_quote_breaks_toggle_caret_examples :
 theorem wrong_caret_kept_in_indent_breaks_toggle_caret :
     ¬ ToggleCaret { indentCaretToText := false } := by
   intro h
-  have := (h .task [prose (bytes "  - foo")] 0 0 0 1 (prose (bytes "  - foo")) rfl).2.2.2
+  have := (h (staticParser [prose (bytes "  - foo")]) .task [(prose (bytes "  - foo")).text] 0 0 0 1 (prose (bytes "  - foo")).text rfl).2.2.2
     (by decide +kernel) (by decide +kernel)
   revert this
   decide +kernel
@@ -393,21 +387,21 @@ theorem wrong_continue_in_code_breaks_continue_quoted_block :
 theorem wrong_toggle_trusts_shape_breaks_ineligible_untouched_on_lazy_star :
     ¬ IneligibleUntouched { parserGatesToggle := false } := by
   intro h
-  have := h .task lazyStar 1 1 1 (by decide) (by decide +kernel)
+  have := h (staticParser lazyStar) .task (lazyStar.map Line.text) 1 1 1 (by decide) (by decide +kernel)
   revert this
   decide +kernel
 
 theorem wrong_toggle_trusts_shape_breaks_ineligible_untouched_on_lazy_dash :
     ¬ IneligibleUntouched { parserGatesToggle := false } := by
   intro h
-  have := h .bullet lazyDash 1 1 1 (by decide) (by decide +kernel)
+  have := h (staticParser lazyDash) .bullet (lazyDash.map Line.text) 1 1 1 (by decide) (by decide +kernel)
   revert this
   decide +kernel
 
 theorem wrong_toggle_trusts_shape_breaks_ineligible_untouched_on_split_task :
     ¬ IneligibleUntouched { parserGatesToggle := false } := by
   intro h
-  have := h .task splitTask 0 0 0 (by decide) (by decide +kernel)
+  have := h (staticParser splitTask) .task (splitTask.map Line.text) 0 0 0 (by decide) (by decide +kernel)
   revert this
   decide +kernel
 
@@ -486,33 +480,29 @@ theorem wrong_fixed_width_outdent_breaks_tab_outdent_examples :
 theorem wrong_convert_unconvertible_breaks_converted_lines_are_items :
     ¬ ConvertedLinesAreItems { parserGatesConversion := false } := by
   intro h
-  have := (h .task lazyPlain 0 1 ⟨0, by decide, by decide, by decide, by decide +kernel,
-    by decide +kernel⟩ 1 (by decide)).1 (by decide +kernel)
+  have := h (staticParser lazyPlain) (sat_static_parser_keeps_above _) .task (lazyPlain.map Line.text)
+    0 1 (by decide +kernel) 1 (by decide) (by decide +kernel)
   revert this
   decide +kernel
 
 theorem wrong_convert_unconvertible_breaks_ineligible_untouched_on_lazy_plain :
     ¬ IneligibleUntouched { parserGatesConversion := false } := by
   intro h
-  have := h .task lazyPlain 1 1 1 (by decide) (by decide +kernel)
+  have := h (staticParser lazyPlain) .task (lazyPlain.map Line.text) 1 1 1 (by decide) (by decide +kernel)
   revert this
   decide +kernel
 
 theorem wrong_convert_unconvertible_breaks_ineligible_untouched_on_split_task :
     ¬ IneligibleUntouched { parserGatesConversion := false } := by
   intro h
-  have := h .bullet splitTask 1 1 1 (by decide) (by decide +kernel)
+  have := h (staticParser splitTask) .bullet (splitTask.map Line.text) 1 1 1 (by decide) (by decide +kernel)
   revert this
   decide +kernel
 
 theorem wrong_convert_unconvertible_breaks_no_op :
     ¬ NoOpIffNothingEligible { parserGatesConversion := false } := by
   intro h
-  have := (h .task lazyPlain 1 1).2 (by
-    intro i hi h1 h2
-    have : i = 1 := by omega
-    subst this
-    decide +kernel +revert)
+  have := (h (staticParser lazyPlain) .task (lazyPlain.map Line.text) 1 1).2 (by decide +kernel)
   revert this
   decide +kernel
 
@@ -550,6 +540,136 @@ theorem wrong_continue_trusts_shape_breaks_continue_quoted_unparsed_marker :
     ¬ ContinueQuotedUnparsedMarker { parserGatesContinue := false } := by
   intro h
   have := h (unparsedIn "> " "* ") 4 rfl (by decide +kernel) (by decide +kernel) rfl (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_pre_edit_judgement_breaks_selection_alignment :
+    ¬ SelectionAlignment { sequential := false } := by
+  intro h
+  have := (h recordedParser .task groceries 0 2).1 (by decide +kernel) 1 (by decide) (by decide)
+    (by decide)
+  revert this
+  decide +kernel
+
+theorem wrong_pre_edit_judgement_breaks_sequential_examples :
+    ¬ SequentialExamples { sequential := false } := by
+  unfold SequentialExamples
+  decide +kernel
+
+theorem wrong_pre_edit_judgement_breaks_strip_then_set_restores :
+    ¬ StripThenSetRestores { sequential := false } := by
+  intro h
+  have := h recordedPrefixParser (sat_prefix_parser_looks_up _) .task tabTasks 0 2 (by decide +kernel)
+    (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_pre_edit_judgement_breaks_strip_then_set_restores_on_spaces :
+    ¬ StripThenSetRestores { sequential := false } := by
+  intro h
+  have := h recordedPrefixParser (sat_prefix_parser_looks_up _) .task spaceTasks 0 2 (by decide +kernel)
+    (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_pre_edit_judgement_breaks_second_press_strips :
+    ¬ SecondPressStrips { sequential := false } := by
+  intro h
+  have := (h recordedPrefixParser (sat_prefix_parser_looks_up _) (sat_prefix_parser_keeps_above _)
+    .task groceries 0 2 (by decide +kernel) (fun _ _ _ _ e => by cases e) (by decide +kernel)).2 1
+    (by decide)
+  revert this
+  decide +kernel
+
+theorem wrong_bottom_up_breaks_selection_alignment :
+    ¬ SelectionAlignment { topDown := false } := by
+  intro h
+  have := (h recordedParser .task groceries 0 2).1 (by decide +kernel) 1 (by decide) (by decide)
+    (by decide)
+  revert this
+  decide +kernel
+
+theorem wrong_bottom_up_breaks_sequential_examples :
+    ¬ SequentialExamples { topDown := false } := by
+  unfold SequentialExamples
+  decide +kernel
+
+theorem wrong_bottom_up_breaks_strip_then_set_restores :
+    ¬ StripThenSetRestores { topDown := false } := by
+  intro h
+  have := h recordedPrefixParser (sat_prefix_parser_looks_up _) .task tabTasks 0 2 (by decide +kernel)
+    (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_convert_unparseable_breaks_selection_alignment :
+    ¬ SelectionAlignment { parserGatesConversion := false } := by
+  intro h
+  have := (h recordedParser .bullet (docOf ["--", "a"]) 0 1).1 (by decide +kernel) 0 (by decide)
+    (by decide) (by decide)
+  revert this
+  decide +kernel
+
+theorem wrong_convert_unparseable_breaks_sequential_examples :
+    ¬ SequentialExamples { parserGatesConversion := false } := by
+  unfold SequentialExamples
+  decide +kernel
+
+theorem wrong_convert_unparseable_breaks_strip_then_set_restores :
+    ¬ StripThenSetRestores { parserGatesConversion := false } := by
+  intro h
+  have := h recordedPrefixParser (sat_prefix_parser_looks_up _) .task orphan 0 1 (by decide +kernel)
+    (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_convert_unparseable_breaks_converted_lines_are_items :
+    ¬ ConvertedLinesAreItems { parserGatesConversion := false } := by
+  intro h
+  have := h recordedPrefixParser (sat_prefix_parser_keeps_above _) .bullet (docOf ["--", "a"]) 0 1
+    (by decide +kernel) 0 (by decide) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_strip_spaces_before_text_breaks_continue_quoted_unparsed_marker :
+    ¬ ContinueQuotedUnparsedMarker { quoteSpacesAbove := false } := by
+  intro h
+  have := h (unparsedIn "> " "    - bar") 2 rfl (by decide +kernel) (by decide +kernel) rfl
+    (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_strip_spaces_before_text_breaks_continue_quote_text :
+    ¬ ContinueQuoteText { quoteSpacesAbove := false } := by
+  intro h
+  have := h (quoted "> " "  foo") 3 rfl (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_strip_spaces_before_text_breaks_disagreement_examples :
+    ¬ DisagreementExamples { quoteSpacesAbove := false } := by
+  unfold DisagreementExamples
+  decide +kernel
+
+theorem wrong_strip_spaces_before_text_breaks_continue_examples :
+    ¬ ContinueExamples { quoteSpacesAbove := false } := by
+  unfold ContinueExamples
+  decide +kernel
+
+theorem wrong_keep_moved_spaces_breaks_continue_quote_text :
+    ¬ ContinueQuoteText { dropMovedSpaces := false } := by
+  intro h
+  have := h (quoted "> " "hello  world") 7 rfl (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_keep_moved_spaces_breaks_continue_quoted_unparsed_marker :
+    ¬ ContinueQuotedUnparsedMarker { dropMovedSpaces := false } := by
+  intro h
+  have := h (unparsedIn "> " "* a  b") 5 rfl (by decide +kernel) (by decide +kernel) rfl
+    (by decide +kernel)
   revert this
   decide +kernel
 
