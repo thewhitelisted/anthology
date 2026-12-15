@@ -188,6 +188,9 @@ structure Policy where
   sequential : Bool := true
   topDown : Bool := true
   quoteSpacesAbove : Bool := true
+  stripParallel : Bool := true
+  caretOnTurn : Bool := true
+  guardKeepsQuote : Bool := true
   deriving Repr, DecidableEq
 
 def Policy.correct : Policy := {}
@@ -268,7 +271,8 @@ def keepsReading (before after : Line) : Bool :=
   after.block == .prose && after.quoteLen == before.quoteLen
 
 def accepts (p : Policy) (before after : Line) : Bool :=
-  !p.parserGatesConversion || (after.parsedItem && (!p.guardKeepsProse || keepsReading before after))
+  !p.parserGatesConversion || (after.parsedItem && (!p.guardKeepsProse ||
+    (after.block == .prose && (!p.guardKeepsQuote || after.quoteLen == before.quoteLen))))
 
 def inSpan (p : Policy) (lo hi i : Nat) : Bool := lo ≤ i && i ≤ hi + p.extraLines
 
@@ -338,8 +342,11 @@ def toggleWith (p : Policy) (P : Parser) (k : Kind) (doc : List Bytes) (lo hi : 
     if !p.alignSelection then
       doc.mapIdx fun i t => if inSpan p lo hi i then toggleLineAt p P k doc i else t
     else if setAll then setLines p P k lo hi doc
+    else if !p.stripParallel then
+      (List.range doc.length).foldl
+        (fun W i => if inSpan p lo hi i then W.set i (stripAt p P k W i) else W) doc
     else doc.mapIdx fun i t => if inSpan p lo hi i then stripAt p P k doc i else t
-  let judged := if p.alignSelection && setAll && p.sequential then
+  let judged := if p.caretOnTurn && p.alignSelection && setAll && p.sequential then
     texts.take caret.1 ++ doc.drop caret.1 else doc
   let col := match doc[caret.1]?, texts[caret.1]? with
     | some _, some t => caretAfter p (lineAt P judged caret.1) t caret.2

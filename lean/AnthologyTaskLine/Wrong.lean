@@ -129,8 +129,9 @@ theorem wrong_per_line_toggle_breaks_second_press_strips :
     ¬ SecondPressStrips { alignSelection := false } := by
   intro h
   have := (h (staticParser mixed) (sat_static_parser_looks_up _) (sat_static_parser_keeps_above _)
+    (sat_static_parser_sets_again_only_below_setext _)
     .task (mixed.map Line.text) 1 7 sat_spanned_lacking.1 (fun _ _ _ _ e => by cases e)
-    (by decide +kernel)).2 2 (by decide)
+    (no_setext_skip_of_reads_prefix (sat_static_parser_reads_prefix _) _ _ _ _)).2 2 (by decide)
   revert this
   decide +kernel
 
@@ -275,7 +276,7 @@ theorem wrong_caret_byte_unchanged_breaks_toggle_caret_examples :
 theorem wrong_caret_kept_in_quote_breaks_toggle_caret :
     ¬ ToggleCaret { quoteCaretToText := false } := by
   intro h
-  have := (h (staticParser [quoted "> " "foo"]) .task [(quoted "> " "foo").text] 0 0 0 0 (quoted "> " "foo").text rfl).2.2.2
+  have := (h (staticParser [quoted "> " "foo"]) .task [(quoted "> " "foo").text] 0 0 0 0 (quoted "> " "foo").text rfl).2.2.2.1
     (by decide +kernel) (by decide +kernel)
   revert this
   decide +kernel
@@ -288,7 +289,7 @@ theorem wrong_caret_kept_in_quote_breaks_toggle_caret_examples :
 theorem wrong_caret_kept_in_indent_breaks_toggle_caret :
     ¬ ToggleCaret { indentCaretToText := false } := by
   intro h
-  have := (h (staticParser [prose (bytes "  - foo")]) .task [(prose (bytes "  - foo")).text] 0 0 0 1 (prose (bytes "  - foo")).text rfl).2.2.2
+  have := (h (staticParser [prose (bytes "  - foo")]) .task [(prose (bytes "  - foo")).text] 0 0 0 1 (prose (bytes "  - foo")).text rfl).2.2.2.1
     (by decide +kernel) (by decide +kernel)
   revert this
   decide +kernel
@@ -576,8 +577,9 @@ theorem wrong_pre_edit_judgement_breaks_second_press_strips :
     ¬ SecondPressStrips { sequential := false } := by
   intro h
   have := (h recordedPrefixParser (sat_prefix_parser_looks_up _) (sat_prefix_parser_keeps_above _)
-    .task groceries 0 2 (by decide +kernel) (fun _ _ _ _ e => by cases e) (by decide +kernel)).2 1
-    (by decide)
+    (sat_prefix_parser_sets_again_only_below_setext _)
+    .task groceries 0 2 (by decide +kernel) (fun _ _ _ _ e => by cases e)
+    (no_setext_skip_of_reads_prefix (sat_prefix_parser_reads_prefix _) _ _ _ _)).2 1 (by decide)
   revert this
   decide +kernel
 
@@ -677,8 +679,9 @@ theorem wrong_item_only_guard_breaks_second_press_strips :
     ¬ SecondPressStrips { guardKeepsProse := false } := by
   intro h
   have := (h recordedPrefixParser (sat_prefix_parser_looks_up _) (sat_prefix_parser_keeps_above _)
-    .bullet spanHtml 0 1 (by decide +kernel) (by decide +kernel) (by decide +kernel)).2 1
-    (by decide)
+    (sat_prefix_parser_sets_again_only_below_setext _)
+    .bullet spanHtml 0 1 (by decide +kernel) (by decide +kernel)
+    (no_setext_skip_of_reads_prefix (sat_prefix_parser_reads_prefix _) _ _ _ _)).2 1 (by decide)
   revert this
   decide +kernel
 
@@ -725,6 +728,50 @@ theorem wrong_convert_unparseable_breaks_guard_examples :
 theorem wrong_pre_edit_judgement_breaks_guard_examples :
     ¬ GuardExamples { sequential := false } := by
   unfold GuardExamples
+  decide +kernel
+
+theorem wrong_strip_top_down_breaks_selection_alignment :
+    ¬ SelectionAlignment { stripParallel := false } := by
+  intro h
+  have := (h recordedParser .bullet (docOf ["- a", "- "]) 0 1).2 (by decide +kernel) 1 (by decide)
+    (by decide) (by decide) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_strip_top_down_breaks_strip_examples :
+    ¬ StripExamples { stripParallel := false } := by
+  unfold StripExamples
+  decide +kernel
+
+theorem wrong_caret_on_pre_edit_breaks_toggle_caret :
+    ¬ ToggleCaret { caretOnTurn := false } := by
+  intro h
+  have := (h recordedParser .task (docOf ["foo", "    > a"]) 0 1 1 0 (bytes "    > a") rfl).2.2.2.1
+    (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_caret_on_pre_edit_breaks_toggle_caret_examples :
+    ¬ ToggleCaretExamples { caretOnTurn := false } := by
+  unfold ToggleCaretExamples
+  decide +kernel
+
+theorem wrong_quote_guard_dropped_breaks_converted_lines_are_prose_items :
+    ¬ ConvertedLinesAreProseItems { guardKeepsQuote := false } := by
+  intro h
+  have := h staticQuoteShiftParser (keeps_above_of_reads_prefix sat_static_quote_shift_parser_reads_prefix)
+    .task (docOf ["b", "a"]) 0 1 (by decide +kernel) 1 (by decide) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_pre_edit_judgement_breaks_second_press_examples :
+    ¬ SecondPressExamples { sequential := false } := by
+  unfold SecondPressExamples
+  decide +kernel
+
+theorem wrong_bottom_up_breaks_second_press_examples :
+    ¬ SecondPressExamples { topDown := false } := by
+  unfold SecondPressExamples
   decide +kernel
 
 end AnthologyTaskLine.Examples

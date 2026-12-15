@@ -34,6 +34,14 @@ theorem guard_examples : GuardExamples .correct := by
   unfold GuardExamples
   decide +kernel
 
+theorem second_press_examples : SecondPressExamples .correct := by
+  unfold SecondPressExamples
+  decide +kernel
+
+theorem strip_examples : StripExamples .correct := by
+  unfold StripExamples
+  decide +kernel
+
 theorem classifyRest_body_suffix (i r : Bytes) : (classifyRest i r).body <:+ r := by
   cases r with
   | nil => simp [classifyRest, Shape.body]
@@ -203,5 +211,17 @@ theorem continue_plain_elsewhere : ContinuePlainElsewhere .correct := by
   rcases h with hb | hk
   · simp [hb, hq]
   · cases hs : classify l.content <;> simp_all [Shape.kind?, Shape.isBlank]
+
+theorem setext_skip_free_keeps_old_premise {P : Parser} {k : Kind} {doc : List Bytes} {lo hi : Nat}
+    (hP : SetsAgainOnlyBelowSetext P) (hs : SpannedLacking P k doc lo hi)
+    (hn : ∀ i, ¬ SetextSkip P k doc lo hi i) :
+    let r := (toggle P k doc lo hi).texts
+    ∀ i (h : i < doc.length), lo ≤ i → i ≤ hi → r[i]? = some doc[i] →
+      convertAt .correct P k r i = convertAt .correct P k (turnDoc r doc i) i := by
+  intro r i h hlo hhi hr
+  have hr' : r[i]? = doc[i]? := by rw [hr, List.getElem?_eq_getElem h]
+  apply Classical.byContradiction
+  intro hne
+  exact hn i ⟨hlo, hhi, h, hr', hne, hP k doc lo hi i hs hlo hhi h hr' hne⟩
 
 end AnthologyTaskLine

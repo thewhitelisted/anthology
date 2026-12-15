@@ -141,7 +141,8 @@ def SelectionAlignment (p : Policy) : Prop :=
         r[i]? = some (strippedLine (lineAt P doc i)))
 
 def ItemVerdictLooksUp (P : Parser) : Prop :=
-  ∀ d e i, d.take (i + 1) = e.take (i + 1) → (lineAt P d i).parsedItem = (lineAt P e i).parsedItem
+  ∀ d e i, d.take (i + 1) = e.take (i + 1) → (lineAt P d i).block = .prose →
+    (lineAt P e i).block = .prose → (lineAt P d i).parsedItem = (lineAt P e i).parsedItem
 
 def AcceptedConversionKeepsAbove (P : Parser) : Prop :=
   ∀ k d j c, convertAt .correct P k d j = some c → ∀ i, i < j → lineAt P (d.set j c) i = lineAt P d i
@@ -152,14 +153,44 @@ instance (before after : Line) : Decidable (KeepsReading before after) := by
   unfold KeepsReading
   infer_instance
 
+def quoteOrWs (b : UInt8) : Bool := isWs b || b == quoteMark
+
+def setextLike (t : Bytes) : Bool :=
+  match t.dropWhile quoteOrWs with
+  | [] => false
+  | h :: rest => (h == 61 || h == dash) && (rest.dropWhile (· == h)).all isWs
+
+def blankAfterQuote (t : Bytes) : Bool := t.all quoteOrWs
+
+def belowSetext (doc r : List Bytes) (i : Nat) : Bool :=
+  (List.range doc.length).any fun j => decide (i < j) && setextLike (doc.getD j []) &&
+    ((List.range (j + 1)).all fun m => decide (m < i) || !blankAfterQuote (doc.getD m [])) &&
+    ((List.range (j + 1)).any fun m => decide (i < m) && r.getD m [] != doc.getD m [])
+
+def SetextSkip (P : Parser) (k : Kind) (doc : List Bytes) (lo hi i : Nat) : Prop :=
+  let r := (toggle P k doc lo hi).texts
+  lo ≤ i ∧ i ≤ hi ∧ i < doc.length ∧ r[i]? = doc[i]? ∧
+    convertAt .correct P k r i ≠ convertAt .correct P k (turnDoc r doc i) i ∧
+    belowSetext doc r i = true
+
+instance (P : Parser) (k : Kind) (doc : List Bytes) (lo hi i : Nat) :
+    Decidable (SetextSkip P k doc lo hi i) := by
+  unfold SetextSkip
+  infer_instance
+
+def SetsAgainOnlyBelowSetext (P : Parser) : Prop :=
+  ∀ k doc lo hi i, SpannedLacking P k doc lo hi → lo ≤ i → i ≤ hi → i < doc.length →
+    let r := (toggle P k doc lo hi).texts
+    r[i]? = doc[i]? → convertAt .correct P k r i ≠ convertAt .correct P k (turnDoc r doc i) i →
+    belowSetext doc r i = true
+
 def SecondPressStrips (p : Policy) : Prop :=
-  ∀ P, ItemVerdictLooksUp P → AcceptedConversionKeepsAbove P →
+  ∀ P, ItemVerdictLooksUp P → AcceptedConversionKeepsAbove P → SetsAgainOnlyBelowSetext P →
   ∀ k doc lo hi, SpannedLacking P k doc lo hi →
     let r := (toggle P k doc lo hi).texts
     (∀ i (h : i < doc.length), lo ≤ i → i ≤ hi →
       boxSafe k (classify (lineAt P (turnDoc r doc i) i).content)) →
-    (∀ i (h : i < doc.length), lo ≤ i → i ≤ hi → r[i]? = some doc[i] →
-      convertAt .correct P k r i = convertAt .correct P k (turnDoc r doc i) i) →
+    (∀ i, ¬ SetextSkip P k doc lo hi i) →
     ¬ SpannedLacking P k r lo hi ∧
     ∀ i (h : i < doc.length),
       (toggleWith p P k (toggleWith p P k doc lo hi).texts lo hi).texts[i]? = some
@@ -190,7 +221,7 @@ def StripThenSetRestores (p : Policy) : Prop :=
       if hasKindAt P k doc i then
         Restores k (lineAt P doc i) (lineAt P (turnDoc doc stripped i) i) ∧
         KeepsReading (lineAt P (turnDoc doc stripped i) i) (lineAt P (turnDoc doc stripped (i + 1)) i)
-      else lineAt P (turnDoc doc stripped i) i = lineAt P doc i) →
+      else convertAt .correct P k (turnDoc doc stripped i) i = none) →
     (toggleWith p P k (toggleWith p P k doc lo hi).texts lo hi).texts = doc
 
 def ConvertedLinesAreProseItems (p : Policy) : Prop :=
@@ -381,6 +412,50 @@ def SequentialExamples (p : Policy) : Prop :=
     { texts := docOf ["foo", "- [ ] "], undoSteps := 0, caret := (0, 0) } ∧
   pressDoc p .bullet ["foo", "- [ ] "] 0 1 = docOf ["- foo", "- "]
 
+def pressTwice (p : Policy) (k : Kind) (ls : List String) (lo hi : Nat) : List Bytes :=
+  (toggleWith p recordedParser k (pressDoc p k ls lo hi) lo hi).texts
+
+def SecondPressExamples (p : Policy) : Prop :=
+  pressDoc p .bullet ["  - [ ] ", "a", "  ==="] 1 2 = docOf ["  - [ ] ", "a", "  - ==="] ∧
+  pressTwice p .bullet ["  - [ ] ", "a", "  ==="] 1 2 = docOf ["  - [ ] ", "- a", "  - ==="] ∧
+  pressDoc p .task ["  - ", "a", "  - "] 0 2 = docOf ["  - [ ] ", "a", "  - [ ] "] ∧
+  pressTwice p .task ["  - ", "a", "  - "] 0 2 = docOf ["  - [ ] ", "- [ ] a", "  - [ ] "] ∧
+  pressDoc p .task ["  - ", "<span x>", "  - "] 0 2 = docOf ["  - [ ] ", "<span x>", "  - [ ] "] ∧
+  pressTwice p .task ["  - ", "<span x>", "  - "] 0 2 =
+    docOf ["  - [ ] ", "- [ ] <span x>", "  - [ ] "] ∧
+  pressDoc p .task ["- ", "  - "] 0 1 = docOf ["- ", "  - [ ] "] ∧
+  pressTwice p .task ["- ", "  - "] 0 1 = docOf ["- [ ] ", "  - [ ] "] ∧
+  pressDoc p .task ["- ", "  ==="] 0 1 = docOf ["- ", "  - [ ] ==="] ∧
+  pressTwice p .task ["- ", "  ==="] 0 1 = docOf ["- [ ] ", "  - [ ] ==="] ∧
+  pressDoc p .task ["- ", "  *", "  - "] 0 1 = docOf ["- ", "  * [ ] ", "  - "] ∧
+  pressTwice p .task ["- ", "  *", "  - "] 0 1 = docOf ["- [ ] ", "  * [ ] ", "  - "] ∧
+  pressDoc p .task ["> - ", "a", ">   - "] 0 1 = docOf ["> - ", "- [ ] a", ">   - "] ∧
+  pressTwice p .task ["> - ", "a", ">   - "] 0 1 = docOf ["> - [ ] ", "- [ ] a", ">   - "] ∧
+  pressDoc p .task ["> - ", "\ta", ">   - "] 0 2 = docOf ["> - ", "\ta", ">   - [ ] "] ∧
+  pressTwice p .task ["> - ", "\ta", ">   - "] 0 2 = docOf ["> - [ ] ", "\ta", ">   - [ ] "] ∧
+  pressDoc p .task ["> - ", "a", "  ===", ">   - "] 0 3 = docOf ["> - ", "a", "  ===", ">   - [ ] "] ∧
+  pressTwice p .task ["> - ", "a", "  ===", ">   - "] 0 3 =
+    docOf ["> - [ ] ", "a", "  - [ ] ===", ">   - [ ] "] ∧
+  pressDoc p .task ["> - ", "a", "b", ">   - "] 0 2 = docOf ["> - ", "- [ ] a", "- [ ] b", ">   - "] ∧
+  pressTwice p .task ["> - ", "a", "b", ">   - "] 0 2 =
+    docOf ["> - [ ] ", "- [ ] a", "- [ ] b", ">   - "] ∧
+  pressDoc p .task ["  - ", "> a", "  - "] 0 2 = docOf ["  - [ ] ", "> - [ ] a", "  - [ ] "] ∧
+  pressTwice p .task ["  - ", "> a", "  - "] 0 2 = docOf ["  ", "> a", "  "]
+
+def StripExamples (p : Policy) : Prop :=
+  toggleWith p recordedParser .task (docOf ["- [ ] a", "- "]) 0 0 =
+    { texts := docOf ["a", "- "], undoSteps := 1, caret := (0, 0) } ∧
+  toggleWith p recordedParser .task (docOf ["a", "- "]) 0 0 =
+    { texts := docOf ["a", "- "], undoSteps := 0, caret := (0, 0) } ∧
+  pressDoc p .task ["- [ ] > a", "- "] 0 0 = docOf ["> a", "- "] ∧
+  pressTwice p .task ["- [ ] > a", "- "] 0 0 = docOf ["> - [ ] a", "- "] ∧
+  pressDoc p .task ["- [ ] ```", "- "] 0 0 = docOf ["```", "- "] ∧
+  pressTwice p .task ["- [ ] ```", "- "] 0 0 = docOf ["```", "- "] ∧
+  pressDoc p .task ["- [ ] [x] a", "- "] 0 0 = docOf ["[x] a", "- "] ∧
+  pressTwice p .task ["- [ ] [x] a", "- "] 0 0 = docOf ["[x] a", "- "] ∧
+  pressDoc p .bullet ["- a", "- "] 0 1 = docOf ["a", ""] ∧
+  pressTwice p .bullet ["- a", "- "] 0 1 = docOf ["- a", ""]
+
 def GuardExamples (p : Policy) : Prop :=
   toggleWith p recordedParser .bullet (docOf ["foo", "<span x>"]) 1 1 =
     { texts := docOf ["foo", "<span x>"], undoSteps := 0, caret := (0, 0) } ∧
@@ -542,7 +617,8 @@ def ToggleCaret (p : Policy) : Prop :=
       r.caret.2 + (l.text.length - col) = t.length ∧ t.drop r.caret.2 = l.text.drop col) ∧
     (t ≠ l.text → col < start →
       r.caret.2 = t.length - (classify l.content).body.length ∧
-      t.drop r.caret.2 = (classify l.content).body)
+      t.drop r.caret.2 = (classify l.content).body) ∧
+    (t ≠ l.text → l.text.length < col → r.caret.2 = col - l.text.length + t.length)
 
 def ToggleCaretExamples (p : Policy) : Prop :=
   (toggleLinesWith p .task [prose (bytes "foo")] 0 0 (0, 1)).caret = (0, 7) ∧
@@ -562,6 +638,10 @@ def ToggleCaretExamples (p : Policy) : Prop :=
   (toggleLinesWith p .bullet [quoted "> " "  foo"] 0 0 (0, 3)).caret = (0, 6) ∧
   (toggleLinesWith p .task [prose (bytes "  foo")] 0 0 (0, 0)).caret = (0, 8) ∧
   (toggleLinesWith p .task [prose (bytes "  - [x] foo")] 0 0 (0, 1)).caret = (0, 2) ∧
-  (toggleLinesWith p .bullet [prose (bytes "  - [x] foo")] 0 0 (0, 5)).caret = (0, 4)
+  (toggleLinesWith p .bullet [prose (bytes "  - [x] foo")] 0 0 (0, 5)).caret = (0, 4) ∧
+  (toggleLinesWith p .task [prose (bytes "foo")] 0 0 (0, 5)).caret = (0, 11) ∧
+  (toggleLinesWith p .task [prose (bytes "- [ ] foo")] 0 0 (0, 12)).caret = (0, 6) ∧
+  (toggleWith p recordedParser .task (docOf ["foo", "    > a"]) 0 1 (1, 0)).caret = (1, 12) ∧
+  (toggleWith p recordedParser .task (docOf ["foo", "    > a"]) 0 1 (1, 5)).caret = (1, 12)
 
 end AnthologyTaskLine

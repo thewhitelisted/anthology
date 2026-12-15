@@ -113,6 +113,11 @@ Press the bullet toggle on the second line; nothing changes:
 foo
 <span x>
 
+Press the task toggle on the first line; it becomes the heading a, and pressing again changes nothing:
+
+- [ ] a
+- 
+
 ## Code
 
 ```rust

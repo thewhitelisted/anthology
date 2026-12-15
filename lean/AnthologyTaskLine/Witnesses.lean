@@ -1,4 +1,4 @@
-import AnthologyTaskLine.Spec
+import AnthologyTaskLine.Theorems
 
 namespace AnthologyTaskLine.Examples
 
@@ -178,26 +178,87 @@ theorem getD_of_take_eq {d e : List Bytes} {i : Nat} (h : d.take (i + 1) = e.tak
   have he : e[i]? = (e.take (i + 1))[i]? := by simp
   simp only [List.getD_eq_getElem?_getD, hd, he, h]
 
-theorem sat_prefix_parser_looks_up (records : List (List Bytes × List Line)) :
-    ItemVerdictLooksUp (prefixParser records) := by
-  intro d e i h
-  simp only [lineAt, prefixParser, h]
+def ReadsPrefix (P : Parser) : Prop :=
+  ∀ d e i, d.take (i + 1) = e.take (i + 1) → lineAt P d i = lineAt P e i
 
-theorem sat_prefix_parser_keeps_above (records : List (List Bytes × List Line)) :
-    AcceptedConversionKeepsAbove (prefixParser records) := by
+theorem looks_up_of_reads_prefix {P : Parser} (hP : ReadsPrefix P) : ItemVerdictLooksUp P := by
+  intro d e i h _ _
+  rw [hP d e i h]
+
+theorem keeps_above_of_reads_prefix {P : Parser} (hP : ReadsPrefix P) :
+    AcceptedConversionKeepsAbove P := by
   intro k d j c _ i hij
-  have ht := take_set_succ_of_lt (d := d) c hij
-  have hg : (d.set j c).getD i [] = d.getD i [] := getD_of_take_eq ht
-  simp only [lineAt, prefixParser, ht, hg]
+  exact hP _ _ _ (take_set_succ_of_lt c hij)
 
-theorem sat_static_parser_looks_up (lines : List Line) : ItemVerdictLooksUp (staticParser lines) := by
+theorem convertAt_of_reads_prefix {P : Parser} (hP : ReadsPrefix P) (p : Policy) (k : Kind)
+    {d e : List Bytes} {i : Nat} (h : d.take (i + 1) = e.take (i + 1)) :
+    convertAt p P k d i = convertAt p P k e i := by
+  have h1 := hP d e i h
+  have h2 : ∀ c, lineAt P (d.set i c) i = lineAt P (e.set i c) i := fun c =>
+    hP _ _ _ (by rw [List.take_set, List.take_set, h])
+  simp only [convertAt, h1, h2]
+
+theorem turnDoc_take {r doc : List Bytes} {i : Nat} (hlen : r.length = doc.length)
+    (hi : i < doc.length) (hr : r[i]? = doc[i]?) : (turnDoc r doc i).take (i + 1) = r.take (i + 1) := by
+  apply List.ext_getElem?
+  intro n
+  simp only [turnDoc, List.getElem?_take]
+  split
+  · by_cases hn : n < i
+    · rw [List.getElem?_append_left (by simp; omega), List.getElem?_take]
+      simp [hn]
+    · rw [List.getElem?_append_right (by simp; omega)]
+      have hn' : n = i := by omega
+      subst hn'
+      have hm : min n r.length = n := by omega
+      simp [List.length_take, hm, hr]
+  · rfl
+
+theorem sets_again_of_reads_prefix {P : Parser} (hP : ReadsPrefix P) : SetsAgainOnlyBelowSetext P := by
+  intro k doc lo hi i _ _ _ hi' _ hr hne
+  exact absurd (convertAt_of_reads_prefix hP .correct k
+    (turnDoc_take ((only_spanned_change P k doc lo hi).1) hi' hr).symm) hne
+
+theorem no_setext_skip_of_reads_prefix {P : Parser} (hP : ReadsPrefix P) (k : Kind)
+    (doc : List Bytes) (lo hi i : Nat) : ¬ SetextSkip P k doc lo hi i := by
+  intro ⟨_, _, hi', hr, hne, _⟩
+  exact hne (convertAt_of_reads_prefix hP .correct k
+    (turnDoc_take ((only_spanned_change P k doc lo hi).1) hi' hr).symm)
+
+theorem setextSkip_lt {P : Parser} {k : Kind} {doc : List Bytes} {lo hi i : Nat}
+    (h : SetextSkip P k doc lo hi i) : i < doc.length := h.2.2.1
+
+theorem sat_prefix_parser_reads_prefix (records : List (List Bytes × List Line)) :
+    ReadsPrefix (prefixParser records) := by
+  intro d e i h
+  simp only [lineAt, prefixParser, h, getD_of_take_eq h]
+
+theorem sat_static_parser_reads_prefix (lines : List Line) : ReadsPrefix (staticParser lines) := by
   intro d e i h
   simp only [lineAt, staticParser, getD_of_take_eq h]
 
+theorem sat_prefix_parser_looks_up (records : List (List Bytes × List Line)) :
+    ItemVerdictLooksUp (prefixParser records) :=
+  looks_up_of_reads_prefix (sat_prefix_parser_reads_prefix records)
+
+theorem sat_prefix_parser_keeps_above (records : List (List Bytes × List Line)) :
+    AcceptedConversionKeepsAbove (prefixParser records) :=
+  keeps_above_of_reads_prefix (sat_prefix_parser_reads_prefix records)
+
+theorem sat_prefix_parser_sets_again_only_below_setext (records : List (List Bytes × List Line)) :
+    SetsAgainOnlyBelowSetext (prefixParser records) :=
+  sets_again_of_reads_prefix (sat_prefix_parser_reads_prefix records)
+
+theorem sat_static_parser_looks_up (lines : List Line) : ItemVerdictLooksUp (staticParser lines) :=
+  looks_up_of_reads_prefix (sat_static_parser_reads_prefix lines)
+
 theorem sat_static_parser_keeps_above (lines : List Line) :
-    AcceptedConversionKeepsAbove (staticParser lines) := by
-  intro k d j c _ i hij
-  simp only [lineAt, staticParser, getD_of_take_eq (take_set_succ_of_lt (d := d) c hij)]
+    AcceptedConversionKeepsAbove (staticParser lines) :=
+  keeps_above_of_reads_prefix (sat_static_parser_reads_prefix lines)
+
+theorem sat_static_parser_sets_again_only_below_setext (lines : List Line) :
+    SetsAgainOnlyBelowSetext (staticParser lines) :=
+  sets_again_of_reads_prefix (sat_static_parser_reads_prefix lines)
 
 def groceries : List Bytes := docOf ["Groceries", "\tMilk", "\tEggs"]
 
@@ -211,6 +272,9 @@ def spanHtml : List Bytes := docOf ["foo", "<span x>"]
 
 theorem sat_second_press_strips :
     ItemVerdictLooksUp recordedPrefixParser ∧ AcceptedConversionKeepsAbove recordedPrefixParser ∧
+    SetsAgainOnlyBelowSetext recordedPrefixParser ∧
+    (∀ i, ¬ SetextSkip recordedPrefixParser .task groceries 0 2 i) ∧
+    (∀ i, ¬ SetextSkip recordedPrefixParser .bullet spanHtml 0 1 i) ∧
     SpannedLacking recordedPrefixParser .task groceries 0 2 ∧
     (let r := (toggle recordedPrefixParser .task groceries 0 2).texts
      (∀ i, i < 3 → r[i]? ≠ groceries[i]?) ∧
@@ -224,7 +288,10 @@ theorem sat_second_press_strips :
     SpannedLacking recordedPrefixParser .bullet (docOf ["foo", "    - bar"]) 0 1 ∧
     startsWithBox (classify (bytes "foo")).body = false ∧
     startsWithBox (classify (bytes "    - bar")).body = false := by
-  refine ⟨sat_prefix_parser_looks_up _, sat_prefix_parser_keeps_above _, ?_⟩
+  refine ⟨sat_prefix_parser_looks_up _, sat_prefix_parser_keeps_above _,
+    sat_prefix_parser_sets_again_only_below_setext _,
+    no_setext_skip_of_reads_prefix (sat_prefix_parser_reads_prefix _) _ _ _ _,
+    no_setext_skip_of_reads_prefix (sat_prefix_parser_reads_prefix _) _ _ _ _, ?_⟩
   decide +kernel
 
 theorem sat_guard_rejects_block_change :
@@ -274,7 +341,129 @@ theorem sat_strip_then_set_restores :
      KeepsReading (lineAt recordedPrefixParser (turnDoc orphan r 0) 0)
        (lineAt recordedPrefixParser (turnDoc orphan r 1) 0) ∧
      hasKindAt recordedPrefixParser .task orphan 1 = false ∧
-     lineAt recordedPrefixParser (turnDoc orphan r 1) 1 = lineAt recordedPrefixParser orphan 1) := by
+     convertAt .correct recordedPrefixParser .task (turnDoc orphan r 1) 1 = none) ∧
+    (toggle recordedPrefixParser .task (toggle recordedPrefixParser .task tabTasks 0 2).texts 0 2).texts =
+      tabTasks ∧
+    (toggle recordedPrefixParser .task (toggle recordedPrefixParser .task spaceTasks 0 2).texts 0 2).texts =
+      spaceTasks ∧
+    (toggle recordedPrefixParser .task (toggle recordedPrefixParser .task orphan 0 1).texts 0 1).texts =
+      orphan := by
+  decide +kernel
+
+def flipParser : Parser := fun doc i =>
+  { text := [], parsedItem := looksListed (doc.getD i [])
+    block := if i = 0 && doc == docOf ["- [ ] a", "- [ ] b"] then .heading else .prose }
+
+theorem sat_flip_parser_looks_up : ItemVerdictLooksUp flipParser := by
+  intro d e i h _ _
+  simp only [lineAt, flipParser, getD_of_take_eq h]
+
+theorem sat_strip_then_set_needs_unconverted_lines :
+    let d := docOf ["a", "- [ ] b"]
+    let r := (toggle flipParser .task d 0 1).texts
+    ¬ SpannedLacking flipParser .task d 0 1 ∧ r = docOf ["a", "b"] ∧
+    (toggle flipParser .task r 0 1).texts = docOf ["- [ ] a", "- [ ] b"] ∧
+    hasKindAt flipParser .task d 0 = false ∧
+    convertAt .correct flipParser .task (turnDoc d r 0) 0 = some (bytes "- [ ] a") := by
+  decide +kernel
+
+theorem sat_looks_up_needs_prose :
+    (lineAt recordedParser (docOf ["---", "- a"]) 1).parsedItem = true ∧
+    (lineAt recordedParser (docOf ["---", "- a", "---"]) 1).parsedItem = false ∧
+    (lineAt recordedParser (docOf ["---", "- a"]) 1).block = .prose ∧
+    (lineAt recordedParser (docOf ["---", "- a", "---"]) 1).block = .verbatim ∧
+    (docOf ["---", "- a"]).take 2 = (docOf ["---", "- a", "---"]).take 2 := by
+  decide +kernel
+
+theorem sat_setext_like :
+    setextLike (bytes "===") = true ∧ setextLike (bytes "  ===") = true ∧
+    setextLike (bytes "-") = true ∧ setextLike (bytes "  - ") = true ∧
+    setextLike (bytes ">   - ") = true ∧ setextLike (bytes "> > ---\t") = true ∧
+    setextLike (bytes "  *") = false ∧ setextLike (bytes "- a") = false ∧
+    setextLike (bytes "=-") = false ∧ setextLike (bytes "> ") = false ∧ setextLike [] = false ∧
+    blankAfterQuote (bytes "> ") = true ∧ blankAfterQuote (bytes "\ta") = false := by
+  decide +kernel
+
+theorem sat_setext_skip :
+    SetextSkip recordedParser .bullet (docOf ["  - [ ] ", "a", "  ==="]) 1 2 1 ∧
+    SetextSkip recordedParser .task (docOf ["  - ", "a", "  - "]) 0 2 1 ∧
+    SetextSkip recordedParser .task (docOf ["  - ", "<span x>", "  - "]) 0 2 1 ∧
+    SetextSkip recordedParser .task (docOf ["- ", "  - "]) 0 1 0 ∧
+    SetextSkip recordedParser .task (docOf ["- ", "  ==="]) 0 1 0 ∧
+    SetextSkip recordedParser .task (docOf ["- ", "  *", "  - "]) 0 1 0 ∧
+    SetextSkip recordedParser .task (docOf ["> - ", "a", ">   - "]) 0 1 0 ∧
+    SetextSkip recordedParser .task (docOf ["> - ", "\ta", ">   - "]) 0 2 0 ∧
+    SetextSkip recordedParser .task (docOf ["> - ", "a", "  ===", ">   - "]) 0 3 0 ∧
+    ¬ SetextSkip recordedParser .task (docOf ["> - ", "a", "  ===", ">   - "]) 0 3 2 ∧
+    ¬ SetextSkip recordedParser .task (docOf ["> - ", "a", "  ===", ">   - "]) 0 3 1 ∧
+    SetextSkip recordedParser .task (docOf ["> - ", "a", "b", ">   - "]) 0 2 0 ∧
+    (∀ i, i < 3 → ¬ SetextSkip recordedParser .task (docOf ["  - ", "> a", "  - "]) 0 2 i) ∧
+    convertAt .correct recordedParser .task (docOf ["- ", "  ==="]) 0 = none ∧
+    convertAt .correct recordedParser .task (docOf ["- ", "  - [ ] ==="]) 0 = some (bytes "- [ ] ") := by
+  decide +kernel
+
+def setsAgainOnlyBelowSetextOn (P : Parser) (k : Kind) (doc : List Bytes) (lo hi : Nat) : Bool :=
+  let r := (toggle P k doc lo hi).texts
+  !decide (SpannedLacking P k doc lo hi) || (List.range doc.length).all fun i =>
+    !decide (lo ≤ i ∧ i ≤ hi ∧ r[i]? = doc[i]? ∧
+      convertAt .correct P k r i ≠ convertAt .correct P k (turnDoc r doc i) i) || belowSetext doc r i
+
+def pinnedSecondPresses : List (Kind × List String × Nat × Nat) :=
+  [(.bullet, ["  - [ ] ", "a", "  ==="], 1, 2), (.task, ["  - ", "a", "  - "], 0, 2),
+    (.task, ["  - ", "<span x>", "  - "], 0, 2), (.task, ["- ", "  - "], 0, 1),
+    (.task, ["- ", "  ==="], 0, 1), (.task, ["- ", "  *", "  - "], 0, 1),
+    (.task, ["> - ", "a", ">   - "], 0, 1), (.task, ["> - ", "\ta", ">   - "], 0, 2),
+    (.task, ["> - ", "a", "  ===", ">   - "], 0, 3), (.task, ["> - ", "a", "b", ">   - "], 0, 2),
+    (.task, ["  - ", "> a", "  - "], 0, 2), (.task, ["foo", "    > a"], 0, 1)]
+
+theorem bounded_sets_again_only_below_setext_on_pinned :
+    pinnedSecondPresses.all (fun (k, ls, lo, hi) =>
+      setsAgainOnlyBelowSetextOn recordedParser k (docOf ls) lo hi) = true := by
+  decide +kernel
+
+theorem sat_second_press_in_scope :
+    let P := recordedParser
+    let doc := docOf ["  - ", "> a", "  - "]
+    let r := (toggle P .task doc 0 2).texts
+    SpannedLacking P .task doc 0 2 ∧ ¬ SpannedLacking P .task r 0 2 ∧
+    (∀ i (h : i < doc.length),
+      (toggle P .task r 0 2).texts[i]? = some
+        (if 0 ≤ i ∧ i ≤ 2 then
+          (if r[i]? = some doc[i] then stripAt .correct P .task r i
+          else strippedLine (lineAt P (turnDoc r doc i) i))
+        else doc[i])) := by
+  decide +kernel
+
+theorem sat_strip_changes_block :
+    let P := recordedParser
+    (lineAt P (docOf ["a", "- "]) 0).block = .heading ∧
+    ¬ Restores .task (lineAt P (docOf ["- [ ] a", "- "]) 0) (lineAt P (docOf ["a", "- "]) 0) ∧
+    (lineAt P (docOf ["> a", "- "]) 0).quoteLen = 2 ∧
+    ¬ Restores .task (lineAt P (docOf ["- [ ] > a", "- "]) 0) (lineAt P (docOf ["> a", "- "]) 0) ∧
+    (lineAt P (docOf ["```", "- "]) 0).block = .verbatim ∧
+    ¬ Restores .task (lineAt P (docOf ["- [ ] ```", "- "]) 0) (lineAt P (docOf ["```", "- "]) 0) ∧
+    (lineAt P (docOf ["[x] a", "- "]) 0).block = .heading ∧
+    ¬ Restores .task (lineAt P (docOf ["- [ ] [x] a", "- "]) 0) (lineAt P (docOf ["[x] a", "- "]) 0) ∧
+    ¬ SpannedLacking P .task (docOf ["- [ ] a", "- "]) 0 0 ∧
+    hasKindAt P .task (docOf ["- [ ] a", "- "]) 0 = true := by
+  decide +kernel
+
+def staticQuoteShiftParser : Parser := fun doc i =>
+  let t := doc.getD i []
+  { text := t, parsedItem := looksListed t, quoteLen := if t == bytes "- [ ] a" then 1 else 0 }
+
+theorem sat_static_quote_shift_parser_reads_prefix : ReadsPrefix staticQuoteShiftParser := by
+  intro d e i h
+  simp only [lineAt, staticQuoteShiftParser, getD_of_take_eq h]
+
+theorem sat_quote_guard_static_witness :
+    let P := staticQuoteShiftParser
+    let doc := docOf ["b", "a"]
+    SpannedLacking P .task doc 0 1 ∧ (toggle P .task doc 0 1).texts = docOf ["- [ ] b", "a"] ∧
+    (lineAt P (docOf ["- [ ] b", "- [ ] a"]) 1).block = .prose ∧
+    (lineAt P (docOf ["- [ ] b", "- [ ] a"]) 1).parsedItem = true ∧
+    ¬ KeepsReading (lineAt P (docOf ["- [ ] b", "a"]) 1) (lineAt P (docOf ["- [ ] b", "- [ ] a"]) 1) ∧
+    (toggleWith { guardKeepsQuote := false } P .task doc 0 1).texts = docOf ["- [ ] b", "- [ ] a"] := by
   decide +kernel
 
 theorem sat_restores_excludes :
