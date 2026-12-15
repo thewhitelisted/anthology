@@ -14,6 +14,8 @@ pub mod task_feedback;
 pub mod theme;
 pub mod vault;
 pub mod vim_host;
+pub mod workspace;
+pub mod workspace_view;
 
 pub use caret_blink::CaretBlink;
 pub use command_registry::{
@@ -25,8 +27,9 @@ pub use editor_state::{
     MOUSE_DRAG_THRESHOLD_PX, MouseDragTracker, ViewPosition,
 };
 pub use editor_view::{
-    CancelTask, EditorView, Quit, ToggleTask, bind_editor_keys, editor_key_bindings,
-    heading_hang_offset, resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
+    CancelTask, EditorEvent, EditorStatus, EditorView, Quit, ToggleTask, bind_editor_keys,
+    editor_key_bindings, heading_hang_offset, resolve_ime_selection, utf8_offset_to_utf16,
+    utf16_offset_to_utf8,
 };
 pub use emphasis_word::{emphasis_delimiters, emphasis_word_at};
 pub use fonts::{BUNDLED_BODY_FAMILY, load_bundled_fonts};
@@ -37,3 +40,5 @@ pub use shaper::GpuiTextShaper;
 pub use task_feedback::{CompletionFeedback, Toast};
 pub use theme::{EditorTheme, TaskTone};
 pub use vim_host::{VimHost, VimStepReport};
+pub use workspace::{Pane, Workspace};
+pub use workspace_view::{SplitRight, WorkspaceView, bind_workspace_keys};

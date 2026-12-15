@@ -1,0 +1,132 @@
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pane<T> {
+    tabs: Vec<T>,
+    active: usize,
+}
+
+impl<T> Pane<T> {
+    fn empty() -> Self {
+        Self {
+            tabs: Vec::new(),
+            active: 0,
+        }
+    }
+
+    fn with(tab: T) -> Self {
+        Self {
+            tabs: vec![tab],
+            active: 0,
+        }
+    }
+
+    pub fn tabs(&self) -> &[T] {
+        &self.tabs
+    }
+
+    pub fn active_index(&self) -> Option<usize> {
+        (!self.tabs.is_empty()).then_some(self.active)
+    }
+
+    pub fn active_tab(&self) -> Option<&T> {
+        self.tabs.get(self.active)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Workspace<T> {
+    panes: Vec<Pane<T>>,
+    focused: usize,
+}
+
+impl<T> Default for Workspace<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> Workspace<T> {
+    pub fn new() -> Self {
+        Self {
+            panes: vec![Pane::empty()],
+            focused: 0,
+        }
+    }
+
+    pub fn panes(&self) -> &[Pane<T>] {
+        &self.panes
+    }
+
+    pub fn focused_pane(&self) -> usize {
+        self.focused
+    }
+
+    pub fn focused_tab(&self) -> Option<&T> {
+        self.panes[self.focused].active_tab()
+    }
+
+    pub fn open_tab(&mut self, tab: T) {
+        let pane = &mut self.panes[self.focused];
+        let at = if pane.tabs.is_empty() {
+            0
+        } else {
+            pane.active + 1
+        };
+        pane.tabs.insert(at, tab);
+        pane.active = at;
+    }
+
+    pub fn split_right(&mut self, duplicate: impl FnOnce(&T) -> T) -> bool {
+        let Some(tab) = self.focused_tab() else {
+            return false;
+        };
+        let copy = duplicate(tab);
+        self.panes.insert(self.focused + 1, Pane::with(copy));
+        self.focused += 1;
+        true
+    }
+
+    pub fn focus_pane(&mut self, pane: usize) -> bool {
+        if pane >= self.panes.len() {
+            return false;
+        }
+        self.focused = pane;
+        true
+    }
+
+    pub fn activate_tab(&mut self, pane: usize, index: usize) -> bool {
+        let Some(target) = self.panes.get_mut(pane) else {
+            return false;
+        };
+        if index >= target.tabs.len() {
+            return false;
+        }
+        target.active = index;
+        self.focused = pane;
+        true
+    }
+
+    pub fn close_tab(&mut self, pane: usize, index: usize) -> Option<T> {
+        let target = self.panes.get_mut(pane)?;
+        if index >= target.tabs.len() {
+            return None;
+        }
+        let closed = target.tabs.remove(index);
+        if index < target.active || target.active >= target.tabs.len() {
+            target.active = target.active.saturating_sub(1);
+        }
+        if target.tabs.is_empty() && self.panes.len() > 1 {
+            self.panes.remove(pane);
+            if pane < self.focused || self.focused >= self.panes.len() {
+                self.focused = self.focused.saturating_sub(1);
+            }
+        }
+        Some(closed)
+    }
+
+    pub fn position_of(&self, matches: impl Fn(&T) -> bool) -> Option<(usize, usize)> {
+        self.panes
+            .iter()
+            .enumerate()
+            .find_map(|(p, pane)| pane.tabs.iter().position(&matches).map(|index| (p, index)))
+    }
+}
