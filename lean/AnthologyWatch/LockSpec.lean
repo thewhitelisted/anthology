@@ -27,8 +27,12 @@ def NoLockedMove (w : Watching) (v : Vault) : Prop :=
   ∀ u ∈ freedOf w v, present v u = false → ∀ l ∈ v.locked,
     sameObject correct (find w.state.table u) (find v.entries l) = false
 
+def NoReadableMove (w : Watching) (v : Vault) : Prop :=
+  ∀ u ∈ keys w.state.table, present v u = false → within (w.unreadable ++ v.locked) u = false →
+    ∀ l ∈ v.locked, sameObject correct (find w.state.table u) (find v.entries l) = false
+
 def movedInto (w : Watching) (v : Vault) (l : Path) : Bool :=
-  w.unreadable.any (fun u => !present v u && sameObject correct (find w.state.table u) (find v.entries l))
+  (keys w.state.table).any (fun u => !present v u && sameObject correct (find w.state.table u) (find v.entries l))
 
 def shownDisk (hidden : List Path) (sh : Table) (w : World) : World := seenFrom true hidden [] [] sh w
 
@@ -38,14 +42,14 @@ def outsideOf (us : List Path) (b : Batch) : Batch :=
   ⟨b.touched.filter (fun t => !within us t), b.rescan.filter (fun t => !within us t)⟩
 
 def LockedRename (w : Watching) (v : Vault) (b : Batch) (u l : Path) : Prop :=
-  WatchOK w ∧ VaultOK v ∧ u ∈ w.unreadable ∧ present v u = false ∧ l ∈ v.locked ∧
+  WatchOK w ∧ VaultOK v ∧ present v u = false ∧ l ∈ v.locked ∧
     sameObject correct (find w.state.table u) (find v.entries l) = true ∧
     (∀ t ∈ b.touched ++ b.rescan, t = u ∨ t = l) ∧ u ∈ b.touched ∧ l ∈ b.touched ∧
     (∀ x ∈ w.unreadable, x ≠ u → related x u = false ∧ related x l = false) ∧
     (∀ x ∈ v.locked, x ≠ l → related x u = false ∧ related x l = false) ∧
     (∀ e ∈ w.state.table, l.isPrefixOf e.1 = false) ∧
     ((w.state.table.filter (fun e => u.isPrefixOf e.1)).map (·.2.ino)).Nodup ∧
-    agreesOutside (w.unreadable ++ v.locked) w.state.table v.entries = true
+    agreesOutside (u :: w.unreadable ++ v.locked) w.state.table v.entries = true
 
 def renamesOf (sh : Table) (u l : Path) : List Event :=
   (sh.filter (fun e => u.isPrefixOf e.1)).map (fun e => .renamed e.1 (moveUnder u l e.1) e.2.kind false)
@@ -71,7 +75,7 @@ def SetSurvivesUnrelatedBatches (k : Locking) : Prop :=
       ∀ p, within w.unreadable p = true → find (handleBatches k w bs).state.table p = find w.state.table p
 
 def SetLearnsReached (k : Locking) : Prop :=
-  ∀ (w : Watching) (v : Vault) (b : Batch), WatchOK w → VaultOK v →
+  ∀ (w : Watching) (v : Vault) (b : Batch), WatchOK w → VaultOK v → NoReadableMove w v →
     (∀ u ∈ w.unreadable, reaches b u = true → u ∈ v.locked) →
     (handleWith k w v b).1.unreadable.Nodup ∧
       (∀ u, u ∈ (handleWith k w v b).1.unreadable ↔ u ∈ w.unreadable ∨ (u ∈ v.locked ∧ reaches b u = true)) ∧

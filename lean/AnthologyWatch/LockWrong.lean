@@ -27,6 +27,7 @@ def dropsOutsideEdits : Locking := { keepsOutsideEdits := false }
 def removesOnRename : Locking := { movesLocked := false }
 def keepsMovedSource : Locking := { dropsMovedSource := false }
 def recreatesOnUnlock : Locking := { keepsRevivedShadow := false }
+def movesOnlyTheSet : Locking := { movesReadable := false }
 
 theorem wrong_clearing_each_pass_breaks_set_survives : ¬ SetSurvivesUnrelatedBatches clearsEachPass := by
   intro h
@@ -37,8 +38,8 @@ theorem wrong_clearing_each_pass_breaks_set_survives : ¬ SetSurvivesUnrelatedBa
 
 theorem wrong_never_learning_breaks_set_learns : ¬ SetLearnsReached neverLearns := by
   intro h
-  obtain ⟨hw, hv, hu⟩ := sat_set_learns_reached
-  have := ((h idle lockedVault editInside hw hv hu).2.1 [d]).2 (Or.inr ⟨by decide, by decide⟩)
+  obtain ⟨hw, hv, hn, hu⟩ := sat_set_learns_reached
+  have := ((h idle lockedVault editInside hw hv hn hu).2.1 [d]).2 (Or.inr ⟨by decide, by decide⟩)
   revert this
   decide
 
@@ -155,6 +156,28 @@ theorem wrong_removing_on_rename_breaks_locked_rename_moves : ¬ LockedRenameMov
 theorem wrong_keeping_the_moved_source_breaks_locked_rename_moves : ¬ LockedRenameMoves keepsMovedSource := by
   intro h
   have := ((h heldBeforeMove movedVault moveReport [d] [z] sat_locked_rename).2.1 [d]).1 (by decide)
+  revert this
+  decide
+
+theorem wrong_moving_only_the_set_breaks_locked_rename_moves : ¬ LockedRenameMoves movesOnlyTheSet := by
+  intro h
+  have := (h readBeforeMove movedVault moveReport [d] [z] sat_lock_then_rename).2.2.2
+  revert this
+  decide
+
+theorem wrong_moving_only_the_set_breaks_locked_file_rename : ¬ LockedRenameMoves movesOnlyTheSet := by
+  intro h
+  have := (h readFileBeforeMove fileMovedVault fileMoveReport [b] [c] sat_lock_then_rename_a_file).2.2.2
+  revert this
+  decide
+
+theorem wrong_moving_only_the_set_breaks_moved_refreshes_on_unlock :
+    ¬ MovedRefreshesOnUnlock movesOnlyTheSet := by
+  intro h
+  obtain ⟨hs, ho, hw, hl, hk⟩ := sat_lock_then_rename_refreshes_on_unlock
+  have := ((h readBeforeMove movedVault movedUnlocked moveReport [d] [z] hs ho hw hl hk).2.2.2
+    (.changed [z, a] .file)).2 ⟨[z, a], file 10 2, file 10 1, by decide, by decide, by decide, by decide,
+      by decide, rfl⟩
   revert this
   decide
 

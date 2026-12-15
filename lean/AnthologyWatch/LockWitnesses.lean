@@ -51,9 +51,9 @@ theorem correct_set_survives_an_unrelated_batch :
   decide
 
 theorem sat_set_learns_reached :
-    WatchOK idle ∧ VaultOK lockedVault ∧
+    WatchOK idle ∧ VaultOK lockedVault ∧ NoReadableMove idle lockedVault ∧
       (∀ u ∈ idle.unreadable, reaches editInside u = true → u ∈ lockedVault.locked) :=
-  ⟨idle_ok, locked_vault_ok, by decide⟩
+  ⟨idle_ok, locked_vault_ok, by unfold NoReadableMove; decide, by decide⟩
 
 theorem correct_set_learns_a_reached_folder :
     (handleWith locking idle lockedVault editInside).1.unreadable = [[d]] ∧
@@ -89,9 +89,9 @@ theorem file_unlocked_vault_ok : VaultOK fileUnlockedVault := vault_ok _ (by dec
 theorem file_gone_vault_ok : VaultOK fileGoneVault := vault_ok _ (by decide) rfl (by decide) (by decide)
 
 theorem sat_set_learns_a_locked_file :
-    WatchOK idleFile ∧ VaultOK fileLockedVault ∧
+    WatchOK idleFile ∧ VaultOK fileLockedVault ∧ NoReadableMove idleFile fileLockedVault ∧
       (∀ u ∈ idleFile.unreadable, reaches editB u = true → u ∈ fileLockedVault.locked) :=
-  ⟨idle_file_ok, file_locked_vault_ok, by decide⟩
+  ⟨idle_file_ok, file_locked_vault_ok, by unfold NoReadableMove; decide, by decide⟩
 
 theorem correct_set_learns_a_locked_file :
     (handleWith locking idleFile fileLockedVault editB).1.unreadable = [[b]] ∧
@@ -259,13 +259,74 @@ theorem moved_vault_ok : VaultOK movedVault := vault_ok _ (by decide) rfl (by de
 theorem reused_vault_ok : VaultOK reusedVault := vault_ok _ (by decide) rfl (by decide) (by decide)
 theorem file_moved_vault_ok : VaultOK fileMovedVault := vault_ok _ (by decide) rfl (by decide) (by decide)
 
+def readBeforeMove : Watching := ⟨⟨preMove, []⟩, [], false⟩
+def readFileBeforeMove : Watching := ⟨⟨fileShadow, []⟩, [], false⟩
+
+theorem read_before_move_ok : WatchOK readBeforeMove := ⟨by decide, by decide, by decide⟩
+
 theorem sat_locked_rename : LockedRename heldBeforeMove movedVault moveReport [d] [z] :=
-  ⟨held_before_move_ok, moved_vault_ok, by decide, by decide, by decide, by decide, by decide, by decide, by decide,
+  ⟨held_before_move_ok, moved_vault_ok, by decide, by decide, by decide, by decide, by decide, by decide,
     by decide, by decide, by decide, by decide, by decide⟩
 
 theorem sat_locked_file_rename : LockedRename heldFileBeforeMove fileMovedVault fileMoveReport [b] [c] :=
-  ⟨holding_file_ok, file_moved_vault_ok, by decide, by decide, by decide, by decide, by decide, by decide, by decide,
+  ⟨holding_file_ok, file_moved_vault_ok, by decide, by decide, by decide, by decide, by decide, by decide,
     by decide, by decide, by decide, by decide, by decide⟩
+
+theorem sat_lock_then_rename : LockedRename readBeforeMove movedVault moveReport [d] [z] :=
+  ⟨read_before_move_ok, moved_vault_ok, by decide, by decide, by decide, by decide, by decide, by decide,
+    by decide, by decide, by decide, by decide, by decide⟩
+
+theorem sat_lock_then_rename_a_file : LockedRename readFileBeforeMove fileMovedVault fileMoveReport [b] [c] :=
+  ⟨idle_file_ok, file_moved_vault_ok, by decide, by decide, by decide, by decide, by decide, by decide,
+    by decide, by decide, by decide, by decide, by decide⟩
+
+theorem sat_lock_then_rename_refreshes_on_unlock :
+    LockedRename readBeforeMove movedVault moveReport [d] [z] ∧
+      (∀ y ∈ readBeforeMove.unreadable, y ≠ [d] → y ∈ movedVault.locked) ∧
+      movedUnlocked.world = movedVault.world ∧ movedUnlocked.locked = movedVault.locked.erase [z] ∧
+      (∀ p ∈ keys movedVault.entries ++ (keys readBeforeMove.state.table).map (moveUnder [d] [z]),
+        [z].isPrefixOf p = true → (find movedVault.entries p).map (fun n => (n.ino, n.kind)) =
+          (find readBeforeMove.state.table (moveUnder [z] [d] p)).map (fun n => (n.ino, n.kind))) :=
+  ⟨sat_lock_then_rename, by decide, rfl, by decide, by decide⟩
+
+theorem correct_lock_then_rename_moves_the_notes :
+    (handleWith locking readBeforeMove movedVault moveReport).1.unreadable = [[z]] ∧
+      (handleWith locking readBeforeMove movedVault moveReport).1.timer = true ∧
+      (handleWith locking readBeforeMove movedVault moveReport).2.events =
+        [.renamed [d] [z] .dir false, .renamed [d, a] [z, a] .file false, .renamed [d, e] [z, e] .file false] ∧
+      find (handleWith locking readBeforeMove movedVault moveReport).1.state.table [z, a] = some (file 10 1) ∧
+      find (handleWith locking readBeforeMove movedVault moveReport).1.state.table [d, a] = none ∧
+      (recheckWith locking (handleWith locking readBeforeMove movedVault moveReport).1 movedUnlocked).2.events =
+        [.changed [z, a] .file] := by
+  decide
+
+theorem correct_lock_then_rename_moves_a_file :
+    (handleWith locking readFileBeforeMove fileMovedVault fileMoveReport).1.unreadable = [[c]] ∧
+      (handleWith locking readFileBeforeMove fileMovedVault fileMoveReport).2.events =
+        [.renamed [b] [c] .file false] ∧
+      find (handleWith locking readFileBeforeMove fileMovedVault fileMoveReport).1.state.table [c] =
+        some (file 11 1) ∧
+      find (handleWith locking readFileBeforeMove fileMovedVault fileMoveReport).1.state.table [b] = none := by
+  decide
+
+def linkedPreMove : Table := [([d], dir 20), ([d, a], file 10 1), ([d, e], file 10 1), ([b], file 11 1)]
+def linkedPostMove : Table := [([z], dir 20), ([z, a], file 10 1), ([z, e], file 10 1), ([b], file 11 1)]
+def heldLinkedBeforeMove : Watching := ⟨⟨linkedPreMove, []⟩, [[d]], true⟩
+def idleLinkedBeforeMove : Watching := ⟨⟨linkedPreMove, []⟩, [], false⟩
+def linkedMovedVault : Vault := ⟨world linkedPostMove, [[z]]⟩
+def linkedMovedOpen : Vault := ⟨world linkedPostMove, []⟩
+
+theorem correct_linked_notes_in_a_locked_move_are_removed_and_created :
+    (handleWith locking heldLinkedBeforeMove linkedMovedVault moveReport).2.events =
+      [.renamed [d] [z] .dir false, .created [z, a] .file, .created [z, e] .file, .removed [d, a] .file,
+        .removed [d, e] .file] ∧
+      (handleWith locking idleLinkedBeforeMove linkedMovedVault moveReport).2.events =
+        (handleWith locking heldLinkedBeforeMove linkedMovedVault moveReport).2.events ∧
+      (handleWith locking idleLinkedBeforeMove linkedMovedOpen moveReport).2.events =
+        (handleWith locking heldLinkedBeforeMove linkedMovedVault moveReport).2.events ∧
+      (handleWith locking heldLinkedBeforeMove linkedMovedVault moveReport).1.unreadable = [[z]] ∧
+      (handleWith locking idleLinkedBeforeMove linkedMovedVault moveReport).1.unreadable = [[z]] := by
+  decide
 
 theorem sat_moved_refreshes_on_unlock :
     LockedRename heldBeforeMove movedVault moveReport [d] [z] ∧

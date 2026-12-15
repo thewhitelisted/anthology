@@ -41,10 +41,10 @@ def seenFrom (keep : Bool) (hidden erased : List Path) (mv : List (Path × Path)
       locate := w.fs.locate.map (fun f i => (f i).filter (fun p => !within hidden p && !within erased p)) },
     w.outside⟩
 
-def movesOf (sh : Table) (v : Vault) (srcs found : List Path) : List (Path × Path) :=
-  let pairs := srcs.filterMap (fun u =>
-    match found.filter (fun l => sameObject correct (find sh u) (find v.entries l)) with
-    | [l] => some (u, l)
+def movesOf (sh : Table) (v : Vault) (srcs : List (Path × List Path)) : List (Path × Path) :=
+  let pairs := srcs.filterMap (fun s =>
+    match s.2.filter (fun l => sameObject correct (find sh s.1) (find v.entries l)) with
+    | [l] => some (s.1, l)
     | _ => none)
   pairs.filter (fun p => !pairs.any (fun q => strictUnder q.1 p.1) && (pairs.filter (·.2 == p.2)).length == 1)
 
@@ -72,6 +72,7 @@ structure Locking where
   keepsIdentity : Bool := true
   keepsOutsideEdits : Bool := true
   movesLocked : Bool := true
+  movesReadable : Bool := true
   dropsMovedSource : Bool := true
   keepsRevivedShadow : Bool := true
 
@@ -98,7 +99,11 @@ def passWith (k : Locking) (w : Watching) (v : Vault) (b : Batch) (probe : List 
     else ⟨b.touched.filter (within freed), b.rescan.filter (within freed)⟩
   let b' : Batch := ⟨b0.touched ++ (if k.touchesGone then gone else []), b0.rescan ++ rescans⟩
   let found := if k.learns then v.locked.filter (reaches (if k.learnsWidened then b' else b)) else []
-  let mv := if k.movesLocked then movesOf w.state.table v (gone.filter (fun u => !present v u)) found else []
+  let lost := if k.movesReadable then (keys w.state.table).filter (fun x =>
+      !present v x && !within (w.unreadable ++ v.locked) x && reaches b' x) else []
+  let fresh := found.filter (fun l => !w.unreadable.contains l)
+  let mv := if k.movesLocked then movesOf w.state.table v
+      ((gone.filter (fun u => !present v u)).map (·, found) ++ lost.map (·, fresh)) else []
   let kept := w.unreadable.filter (fun u => !freed.contains u || (!k.dropsMovedSource && mv.any (·.1 == u)))
   let set := (if k.dedups then dedup else id) ((if k.keepsSet then kept else []) ++ found)
   let hidden := kept ++ found ++ v.locked

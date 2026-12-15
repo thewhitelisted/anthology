@@ -3201,6 +3201,9 @@ import SharedDefinitions
 #print axioms AnthologyWatch.Examples.correct_batch_frees_like_recheck
 #print axioms AnthologyWatch.Examples.correct_drops_the_old_spelling_of_a_located_target
 #print axioms AnthologyWatch.Examples.correct_idle_tick_sends_nothing
+#print axioms AnthologyWatch.Examples.correct_linked_notes_in_a_locked_move_are_removed_and_created
+#print axioms AnthologyWatch.Examples.correct_lock_then_rename_moves_a_file
+#print axioms AnthologyWatch.Examples.correct_lock_then_rename_moves_the_notes
 #print axioms AnthologyWatch.Examples.correct_locked_edit_is_silent
 #print axioms AnthologyWatch.Examples.correct_locked_file_rename_moves_the_note
 #print axioms AnthologyWatch.Examples.correct_locked_rename_moves_the_notes
@@ -3282,6 +3285,7 @@ import SharedDefinitions
 #print axioms AnthologyWatch.Examples.no_settler_follows_an_unseen_change
 #print axioms AnthologyWatch.Examples.open_edited_ok
 #print axioms AnthologyWatch.Examples.open_vault_ok
+#print axioms AnthologyWatch.Examples.read_before_move_ok
 #print axioms AnthologyWatch.Examples.renameDisk_only_b
 #print axioms AnthologyWatch.Examples.renameLocate_complete
 #print axioms AnthologyWatch.Examples.renameLocate_sound
@@ -3313,6 +3317,9 @@ import SharedDefinitions
 #print axioms AnthologyWatch.Examples.sat_folder_expansion
 #print axioms AnthologyWatch.Examples.sat_hard_link_is_created
 #print axioms AnthologyWatch.Examples.sat_idle_tick_is_silent
+#print axioms AnthologyWatch.Examples.sat_lock_then_rename
+#print axioms AnthologyWatch.Examples.sat_lock_then_rename_a_file
+#print axioms AnthologyWatch.Examples.sat_lock_then_rename_refreshes_on_unlock
 #print axioms AnthologyWatch.Examples.sat_locked_file_rename
 #print axioms AnthologyWatch.Examples.sat_locked_rename
 #print axioms AnthologyWatch.Examples.sat_mixed_batch_composes
@@ -3443,6 +3450,9 @@ import SharedDefinitions
 #print axioms AnthologyWatch.Examples.wrong_moment_world_stays
 #print axioms AnthologyWatch.Examples.wrong_move_in_of_a_broken_tree_breaks_the_disk
 #print axioms AnthologyWatch.Examples.wrong_move_under_keeps_the_prefix
+#print axioms AnthologyWatch.Examples.wrong_moving_only_the_set_breaks_locked_file_rename
+#print axioms AnthologyWatch.Examples.wrong_moving_only_the_set_breaks_locked_rename_moves
+#print axioms AnthologyWatch.Examples.wrong_moving_only_the_set_breaks_moved_refreshes_on_unlock
 #print axioms AnthologyWatch.Examples.wrong_nested_touched_paths_are_walked_too
 #print axioms AnthologyWatch.Examples.wrong_never_learning_breaks_set_learns
 #print axioms AnthologyWatch.Examples.wrong_nlink_without_outside_links
