@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use anthology_layout::{
-    BoxKind, BoxSize, CaretShape, CursorState, InlineBoxKind, Layout, LayoutConfig, LineMetrics,
-    MonospaceShaper, RunKind, RunStyle, TextShaper, TokenClass, compute_reveal,
+    BoxKind, BoxSize, CaretShape, CursorState, Emphasis, InlineBoxKind, Layout, LayoutConfig,
+    LineMetrics, MonospaceShaper, RunKind, RunStyle, TextShaper, TokenClass, compute_reveal,
 };
 use anthology_parse::parse;
 use anthology_text::{Loaded, Selection, SelectionKind, TextBuffer, VisualKind};
@@ -176,7 +176,10 @@ fn heading_prefix_hides_when_inactive_and_reveals_when_active() {
     assert_eq!(h_line.runs[0].kind, RunKind::Hidden);
     assert_eq!(h_line.runs[0].range, 0..3);
     assert_eq!(h_line.runs[0].width, 0.0);
-    assert_eq!(h_line.runs[1].kind, RunKind::Text(RunStyle::Heading(2)));
+    assert_eq!(
+        h_line.runs[1].kind,
+        RunKind::Text(RunStyle::Heading(2, Emphasis::NONE))
+    );
     assert_eq!(h_line.runs[1].range, 3..8);
     assert_eq!(inactive.x_of(0), 0.0);
     assert_eq!(inactive.x_of(3), 0.0);
@@ -448,7 +451,10 @@ fn blockquote_heading_hides_full_prefix_when_inactive() {
     assert_eq!(line0.runs[0].kind, RunKind::Hidden);
     assert_eq!(line0.runs[0].range, 0..4);
     assert_eq!(line0.runs[0].width, 0.0);
-    assert_eq!(line0.runs[1].kind, RunKind::Text(RunStyle::Heading(1)));
+    assert_eq!(
+        line0.runs[1].kind,
+        RunKind::Text(RunStyle::Heading(1, Emphasis::NONE))
+    );
     assert_eq!(line0.runs[1].range, 4..9);
 
     let active = Layout::build(
@@ -551,7 +557,7 @@ fn nested_inline_code_inside_link_label_preserves_both_styles() {
         runs,
         vec![
             (0..1, RunKind::Hidden),
-            (1..3, RunKind::Text(RunStyle::LinkLabel)),
+            (1..3, RunKind::Text(RunStyle::LinkLabel(Emphasis::NONE))),
             (3..4, RunKind::Hidden),
             (4..8, RunKind::Text(RunStyle::Code)),
             (8..15, RunKind::Hidden),
@@ -1589,7 +1595,7 @@ fn an_email_autolink_lays_out_like_a_uri_autolink() {
         }
     }
     let (inactive, _) = kinds(email, CursorState::bar(0));
-    assert!(inactive.contains(&(RunKind::Text(RunStyle::LinkLabel), 5..11)));
+    assert!(inactive.contains(&(RunKind::Text(RunStyle::LinkLabel(Emphasis::NONE)), 5..11)));
     assert!(inactive.contains(&(RunKind::Hidden, 4..5)));
 }
 
@@ -1626,18 +1632,34 @@ fn emphasis_delimiters_reveal_only_for_the_span_holding_the_caret() {
         (emphasis.clone(), vec![15, 18]),
         (nested.clone(), vec![20, 21, 22, 24, 25, 26]),
     ];
-    let body = RunKind::Text(RunStyle::Body);
+    let styled = |emphasis| RunKind::Text(RunStyle::Body(emphasis));
     let shown = RunKind::Text(RunStyle::SyntaxRevealed);
-    for cursor in [CursorState::bar(0), CursorState::bar(text.len())] {
+    let content = [
+        (vec![4, 5, 6, 7], styled(Emphasis::BOLD)),
+        (vec![16, 17], styled(Emphasis::ITALIC)),
+        (vec![23], styled(Emphasis::BOLD_ITALIC)),
+        (vec![0, 1, 10, 14, 19, 27, 28], styled(Emphasis::NONE)),
+    ];
+    for cursor in [
+        CursorState::bar(0),
+        CursorState::bar(text.len()),
+        CursorState::bar(5),
+        CursorState::bar(17),
+        CursorState::bar(23),
+    ] {
         let (kinds, revealed) = kinds(cursor);
-        assert!(revealed.is_empty(), "{cursor:?}: {revealed:?}");
-        for (_, bytes) in &delimiters {
-            for &byte in bytes {
-                assert_eq!(kinds[byte], RunKind::Hidden, "{cursor:?} byte {byte}");
+        if cursor.selection.head == 0 || cursor.selection.head == text.len() {
+            assert!(revealed.is_empty(), "{cursor:?}: {revealed:?}");
+            for (_, bytes) in &delimiters {
+                for &byte in bytes {
+                    assert_eq!(kinds[byte], RunKind::Hidden, "{cursor:?} byte {byte}");
+                }
             }
         }
-        for byte in [4, 5, 6, 7, 16, 17, 23] {
-            assert_eq!(kinds[byte], body, "{cursor:?} byte {byte}");
+        for (bytes, want) in &content {
+            for &byte in bytes {
+                assert_eq!(&kinds[byte], want, "{cursor:?} byte {byte}");
+            }
         }
     }
     for (inside, span) in [(5, &strong), (17, &emphasis), (23, &nested)] {

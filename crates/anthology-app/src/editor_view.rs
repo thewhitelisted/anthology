@@ -1151,7 +1151,7 @@ impl Element for EditorCanvasElement {
         let mut pill_icon_quads = Vec::new();
         let mut pill_icon_paths = Vec::new();
         let mut strike_quads = Vec::new();
-        let body_sample = shaper.shape_styled_text("x", RunStyle::Body);
+        let body_sample = shaper.shape_styled_text("x", RunStyle::BODY);
 
         for line in layout.lines() {
             let line_top = line.y - scroll_y;

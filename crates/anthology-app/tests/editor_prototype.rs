@@ -11,7 +11,9 @@ use anthology_app::{
     TaskCommand, TaskTone, Toast, VimLayoutAdapter, heading_hang_offset, repeat_completion_toast,
     resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
 };
-use anthology_layout::{BoxKind, CaretShape, LayoutConfig, MonospaceShaper, RunKind, RunStyle};
+use anthology_layout::{
+    BoxKind, CaretShape, Emphasis, LayoutConfig, MonospaceShaper, RunKind, RunStyle,
+};
 use anthology_vim::{CommandName, Invocation, check_layout};
 
 #[test]
@@ -483,7 +485,7 @@ fn headers_h1_through_h6_and_code_heading_have_zero_displacement_when_clicked() 
     let syntax_lh = theme.line_height_for_style(RunStyle::SyntaxRevealed);
     for level in 1..=6 {
         assert!(
-            syntax_lh <= theme.line_height_for_style(RunStyle::Heading(level)),
+            syntax_lh <= theme.line_height_for_style(RunStyle::Heading(level, Emphasis::NONE)),
             "revealed syntax height must never exceed H{level} line height"
         );
     }

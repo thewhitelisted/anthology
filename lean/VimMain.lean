@@ -232,6 +232,17 @@ private def runUnit (word : Bool) (args : List String) : Option String := do
   let at_ ← atS.toNat?
   pure (showOptRange (if word then b.wordAt at_ else b.lineAt at_))
 
+private def parseEmphasisSpan (s : String) : Option EmphasisSpan := do
+  let [a, b, c, d] := s.splitOn ":" | none
+  pure { span := ⟨← a.toNat?, ← b.toNat?⟩, content := ⟨← c.toNat?, ← d.toNat?⟩ }
+
+private def runEmphasisWord (args : List String) : Option String := do
+  let [linesS, spansS, atS] := args | none
+  let lines ← (linesS.splitOn ",").mapM parseClassedLine
+  let spans ← parseOptList parseEmphasisSpan spansS
+  let b : ClassedBuffer := { lines := lines }
+  pure (showOptRange (b.emphasisWordAt spans (← atS.toNat?)))
+
 private def runSpan (args : List String) : Option String := do
   let [os, oe, ts, te] := args | none
   let s := spanningUnits ⟨← os.toNat?, ← oe.toNat?⟩ ⟨← ts.toNat?, ← te.toNat?⟩
@@ -309,6 +320,7 @@ def runLine (line : String) : String :=
     | "EDIT" :: args => runEdit args
     | "WORD" :: args => runUnit true args
     | "LINEU" :: args => runUnit false args
+    | "EMPHWORD" :: args => runEmphasisWord args
     | "SPAN" :: args => runSpan args
     | "ENTERV" :: args => runEnterVisual args
     | "LEAVEV" :: args => runLeaveVisual args

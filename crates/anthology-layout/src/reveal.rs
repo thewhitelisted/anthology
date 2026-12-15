@@ -92,7 +92,7 @@ pub fn compute_reveal(text: &Content, document: &Document, cursor: CursorState) 
                 &mut raw_ranges,
             );
 
-            let in_task_item = is_in_task_item(&block, idx);
+            let own_line = task_line(text, &block, idx);
 
             for inline in &node.inlines {
                 let span = inline.span();
@@ -114,7 +114,7 @@ pub fn compute_reveal(text: &Content, document: &Document, cursor: CursorState) 
                         }
                     }
                     Inline::TaskToken { .. } | Inline::Priority { .. } => {
-                        if in_task_item
+                        if on_task_line(span, own_line.as_ref())
                             && inline_is_revealed(span, selection, cursor.shape, &active_ranges)
                         {
                             if !revealed_inlines.contains(&span) {
@@ -276,14 +276,19 @@ fn collect_block_reveal(
     }
 }
 
-pub(crate) fn is_in_task_item(block: &Block, node_idx: usize) -> bool {
-    std::iter::once(node_idx)
+pub(crate) fn task_line(text: &Content, block: &Block, node_idx: usize) -> Option<Range<usize>> {
+    let task = std::iter::once(node_idx)
         .chain(block.ancestors(node_idx))
         .find_map(|idx| match &block.node(idx)?.kind {
-            BlockKind::ListItem(item) => Some(item.task.is_some()),
+            BlockKind::ListItem(item) => Some(item.task),
             _ => None,
-        })
-        .unwrap_or(false)
+        })??;
+    text.line_content_range(line_of_offset(text, task.checkbox.start)?)
+        .ok()
+}
+
+pub(crate) fn on_task_line(span: Span, task_line: Option<&Range<usize>>) -> bool {
+    task_line.is_some_and(|line| line.start <= span.start && span.end <= line.end)
 }
 
 pub(crate) fn blockquote_prefix_range(text: &Content, line: usize) -> Option<Range<usize>> {

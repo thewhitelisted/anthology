@@ -39,6 +39,7 @@ pub const COMPARISONS: &[(&str, &str)] = &[
         "lean_diff::t2b_checker_accepts_the_spec_examples_and_enumerated_documents_and_catches_every_wrong_builder",
     ),
     ("anthology-vim-model", "lean_vim_model_matches_rust"),
+    ("anthology-vim-model", "emphasis_word_matches_lean_model"),
     ("anthology-index-model", "lean_index_model_matches_rust"),
 ];
 

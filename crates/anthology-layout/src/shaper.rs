@@ -1,19 +1,65 @@
 use anthology_parse::TaskState;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Emphasis {
+    pub bold: bool,
+    pub italic: bool,
+}
+
+impl Emphasis {
+    pub const NONE: Self = Self {
+        bold: false,
+        italic: false,
+    };
+    pub const ITALIC: Self = Self {
+        bold: false,
+        italic: true,
+    };
+    pub const BOLD: Self = Self {
+        bold: true,
+        italic: false,
+    };
+    pub const BOLD_ITALIC: Self = Self {
+        bold: true,
+        italic: true,
+    };
+
+    pub const fn union(self, other: Self) -> Self {
+        Self {
+            bold: self.bold || other.bold,
+            italic: self.italic || other.italic,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RunStyle {
-    Body,
-    Heading(u8),
+    Body(Emphasis),
+    Heading(u8, Emphasis),
     Code,
     SyntaxRevealed,
-    LinkLabel,
+    LinkLabel(Emphasis),
     MathSource,
     Frontmatter,
-    BlockQuote,
+    BlockQuote(Emphasis),
     CollapsedSummary,
     ListMarker,
     PillToken,
     InvalidToken,
+}
+
+impl RunStyle {
+    pub const BODY: Self = Self::Body(Emphasis::NONE);
+
+    pub const fn with_emphasis(self, added: Emphasis) -> Self {
+        match self {
+            Self::Body(e) => Self::Body(e.union(added)),
+            Self::Heading(level, e) => Self::Heading(level, e.union(added)),
+            Self::LinkLabel(e) => Self::LinkLabel(e.union(added)),
+            Self::BlockQuote(e) => Self::BlockQuote(e.union(added)),
+            other => other,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -125,9 +171,9 @@ impl TextShaper for MonospaceShaper {
 
     fn line_metrics(&self, style: RunStyle) -> LineMetrics {
         let scale = match style {
-            RunStyle::Heading(1) => 1.6,
-            RunStyle::Heading(2) => 1.35,
-            RunStyle::Heading(3) => 1.15,
+            RunStyle::Heading(1, _) => 1.6,
+            RunStyle::Heading(2, _) => 1.35,
+            RunStyle::Heading(3, _) => 1.15,
             _ => 1.0,
         };
         let height = self.line_height * scale;

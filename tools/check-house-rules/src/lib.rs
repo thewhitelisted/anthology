@@ -116,6 +116,11 @@ pub fn kind(path: &str) -> Kind {
     {
         return Kind::NoComments;
     }
+    if path.starts_with("crates/anthology-app/assets/fonts/")
+        && (name == "LICENSE-OFL" || extension == Some("otf"))
+    {
+        return Kind::NoComments;
+    }
     match name {
         ".gitignore" => return Kind::IgnoreFile,
         "Cargo.lock" | "LICENSE-APACHE" | "LICENSE-MIT" | "lean-toolchain" | ".gitkeep" => {
