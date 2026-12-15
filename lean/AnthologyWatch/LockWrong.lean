@@ -28,6 +28,12 @@ def removesOnRename : Locking := { movesLocked := false }
 def keepsMovedSource : Locking := { dropsMovedSource := false }
 def recreatesOnUnlock : Locking := { keepsRevivedShadow := false }
 def movesOnlyTheSet : Locking := { movesReadable := false }
+def movesOnlyQuietBatches : Locking := { movesInBusyBatches := false }
+def showsUnreachedMoves : Locking := { hidesUnreached := false }
+def removesAtFirstRecheck : Locking := { defersGone := false }
+def neverRemovesGone : Locking := { removesPending := false }
+def removesDespiteAMove : Locking := { movesPending := false }
+def dropsPendingFromTheSet : Locking := { holdsInSet := false }
 
 theorem wrong_clearing_each_pass_breaks_set_survives : ¬ SetSurvivesUnrelatedBatches clearsEachPass := by
   intro h
@@ -66,28 +72,29 @@ theorem wrong_rechecking_only_the_head_breaks_recheck_frees : ¬ RecheckFrees re
 theorem wrong_finding_from_the_raw_batch_breaks_recheck_frees : ¬ RecheckFrees findsFromRawBatch := by
   intro h
   obtain ⟨hw, hv, ha, hn, ho⟩ := sat_recheck_frees
-  have := ((h mixed mixedVault hw hv ha hn ho).2.1 [d, e]).2 (Or.inr ⟨by decide, [d], by decide, by decide⟩)
+  have := ((h mixed mixedVault hw hv ha hn ho).2.1 [d, e]).2
+    (Or.inr ⟨by decide, [d], by decide, by decide⟩)
   revert this
   decide
 
 theorem wrong_refreshing_on_delete_breaks_recheck_frees : ¬ RecheckFrees refreshesOnDelete := by
   intro h
-  obtain ⟨hw, hv, ha, hn, ho⟩ := sat_recheck_frees
-  have := (h mixed mixedVault hw hv ha hn ho).2.2.1
+  obtain ⟨hw, hv, ha, hn, ho⟩ := sat_recheck_frees_a_seen_gone_path
+  have := (h mixedSeen mixedVault hw hv ha hn ho).2.2.2.1
   revert this
   decide
 
 theorem wrong_settling_the_raw_disk_breaks_recheck_frees : ¬ RecheckFrees settlesRawDisk := by
   intro h
   obtain ⟨hw, hv, ha, hn, ho⟩ := sat_recheck_frees
-  have := (h mixed mixedVault hw hv ha hn ho).2.2.2.1 [d, e, x]
+  have := (h mixed mixedVault hw hv ha hn ho).2.2.2.2.1 [d, e, x]
   revert this
   decide
 
 theorem wrong_deleting_on_unlock_breaks_recheck_frees : ¬ RecheckFrees deletesOnUnlock := by
   intro h
   obtain ⟨hw, hv, ha, hn, ho⟩ := sat_recheck_frees
-  have := ((h mixed mixedVault hw hv ha hn ho).2.2.2.2 [d, a]).2 (by decide)
+  have := ((h mixed mixedVault hw hv ha hn ho).2.2.2.2.2 [d, a]).2 (by decide)
   revert this
   decide
 
@@ -100,8 +107,8 @@ theorem wrong_forgetting_locked_paths_breaks_recheck_events : ¬ RecheckEvents f
 
 theorem wrong_keeping_gone_notes_breaks_recheck_events : ¬ RecheckEvents keepsGoneNotes := by
   intro h
-  obtain ⟨hw, hv, ha, hn, ho⟩ := sat_recheck_events
-  have := (h mixed mixedVault hw hv ha hn ho).1
+  obtain ⟨hw, hv, ha, hn, ho⟩ := sat_recheck_frees_a_seen_gone_path
+  have := (h mixedSeen mixedVault hw hv ha hn ho).1
   revert this
   decide
 
@@ -129,7 +136,7 @@ theorem wrong_splitting_identity_breaks_recheck_events : ¬ RecheckEvents splits
 theorem wrong_silence_when_nothing_is_freed_breaks_plain_when_nothing_locked :
     ¬ PlainWhenNothingLocked silentWhenNothingFreed := by
   intro h
-  have := congrArg (·.events) (h idle openEdited editB rfl rfl).2.2.2
+  have := congrArg (·.events) (h idle openEdited editB rfl rfl).2.2.2.2
   revert this
   decide
 
@@ -143,13 +150,13 @@ theorem wrong_reporting_the_raw_disk_breaks_batch_hides_the_set : ¬ BatchHidesT
 theorem wrong_dropping_outside_edits_breaks_mixed_batch_composes : ¬ MixedBatchComposes dropsOutsideEdits := by
   intro h
   obtain ⟨hw, hv, ha, hn, hr, hu, ho, hi⟩ := sat_mixed_batch_composes
-  have := (h mixed mixedOutside editBoth hw hv ha hn hr hu ho hi).2.2.2.1
+  have := (h mixed mixedOutside editBoth hw hv ha hn hr hu ho hi).2.2.2.2.1
   revert this
   decide
 
 theorem wrong_removing_on_rename_breaks_locked_rename_moves : ¬ LockedRenameMoves removesOnRename := by
   intro h
-  have := (h heldBeforeMove movedVault moveReport [d] [z] sat_locked_rename).2.2.2
+  have := (h heldBeforeMove movedVault moveReport [d] [z] sat_locked_rename).2.2.2.2
   revert this
   decide
 
@@ -161,13 +168,13 @@ theorem wrong_keeping_the_moved_source_breaks_locked_rename_moves : ¬ LockedRen
 
 theorem wrong_moving_only_the_set_breaks_locked_rename_moves : ¬ LockedRenameMoves movesOnlyTheSet := by
   intro h
-  have := (h readBeforeMove movedVault moveReport [d] [z] sat_lock_then_rename).2.2.2
+  have := (h readBeforeMove movedVault moveReport [d] [z] sat_lock_then_rename).2.2.2.2
   revert this
   decide
 
 theorem wrong_moving_only_the_set_breaks_locked_file_rename : ¬ LockedRenameMoves movesOnlyTheSet := by
   intro h
-  have := (h readFileBeforeMove fileMovedVault fileMoveReport [b] [c] sat_lock_then_rename_a_file).2.2.2
+  have := (h readFileBeforeMove fileMovedVault fileMoveReport [b] [c] sat_lock_then_rename_a_file).2.2.2.2
   revert this
   decide
 
@@ -200,7 +207,7 @@ theorem wrong_batches_never_probing_breaks_batch_frees_like_recheck :
 
 theorem wrong_sticky_timer_breaks_timer_follows_set : ¬ TimerFollowsSet stickyTimer := by
   intro h
-  have := h holding unlockedVault .tick sat_timer_follows_set.1
+  have := (h holding unlockedVault .tick sat_timer_follows_set.1 sat_timer_follows_set.2.1).1
   revert this
   decide
 
@@ -219,8 +226,92 @@ theorem wrong_ignoring_an_armed_tick_breaks_armed_tick_rechecks : ¬ ArmedTickRe
 theorem wrong_recording_own_writes_late_breaks_own_then_recheck : ¬ OwnThenRecheck recordsOwnLate := by
   intro h
   obtain ⟨hw, hv, hd, ha, hf, hs, ho, ht⟩ := sat_own_then_recheck
-  have := ((h holding lockedVault overwriteB overwriteStamp overwritten hw hv hd ha hf hs ho ht).2.2.2.2.2
-    (.changed [b] .file)).1
+  have := (h holding lockedVault overwriteB overwriteStamp overwritten hw hv hd ha hf hs ho ht).2.2.2.2.2.2.2
+  revert this
+  decide
+
+theorem wrong_keeping_the_moved_source_breaks_old_path_is_free : ¬ OldPathIsFree keepsMovedSource := by
+  intro h
+  obtain ⟨hs, hv, hl, ha, hi⟩ := sat_old_path_is_free
+  have := (h heldBeforeMove movedVault reusedVault moveReport [d] [z] hs hv hl ha hi).1
+  revert this
+  decide
+
+theorem wrong_moving_only_in_quiet_batches_breaks_locked_rename_composes :
+    ¬ LockedRenameComposes movesOnlyQuietBatches := by
+  intro h
+  obtain ⟨ho, hi, -⟩ := sat_locked_rename_composes
+  have := (h heldBeforeMove busyVault moveReport editOutsideB [d] [z] sat_locked_rename_beside_an_edit ho
+    hi).2.2.2.2.1
+  revert this
+  decide
+
+theorem wrong_moving_only_in_quiet_batches_breaks_lock_then_rename_composes :
+    ¬ LockedRenameComposes movesOnlyQuietBatches := by
+  intro h
+  obtain ⟨-, hi, ho⟩ := sat_locked_rename_composes
+  have := (h readBeforeMove busyVault moveReport editOutsideB [d] [z] sat_lock_then_rename_beside_an_edit ho
+    hi).2.2.2.2.1
+  revert this
+  decide
+
+theorem wrong_removing_on_rename_breaks_root_rescan_moves : ¬ RootRescanMoves removesOnRename := by
+  intro h
+  obtain ⟨hc, hs, hl, hx, ha, -, -⟩ := sat_root_rescan_moves
+  have := (h heldBeforeMove movedVault [d] [z] hc hs hl hx ha).2.2.2.2.2
+  revert this
+  decide
+
+theorem wrong_showing_unreached_moves_breaks_batch_hides_the_set : ¬ BatchHidesTheSet showsUnreachedMoves := by
+  intro h
+  obtain ⟨hw, hv⟩ := sat_batch_hides_an_unreached_move
+  have := h readBeforeMove lookedVault oldPathOnly hw hv (.renamed [d] [z] .dir false) (by decide) [z] (by decide)
+    (by decide)
+  revert this
+  decide
+
+theorem wrong_removing_at_the_first_recheck_breaks_recheck_then_rename :
+    ¬ RecheckThenRenameMoves removesAtFirstRecheck := by
+  intro h
+  obtain ⟨hc, hb, -, hu, hp, hl⟩ := sat_recheck_then_rename
+  have := (h heldBeforeMove movedVault moveReport [d] [z] hc hb hu hp hl).2.2.2.2.2.2.2.2.2.2
+  revert this
+  decide
+
+theorem wrong_removing_at_the_first_recheck_breaks_recheck_frees : ¬ RecheckFrees removesAtFirstRecheck := by
+  intro h
+  obtain ⟨hw, hv, ha, hn, ho⟩ := sat_recheck_frees
+  have := (h mixed mixedVault hw hv ha hn ho).2.2.1
+  revert this
+  decide
+
+theorem wrong_never_removing_breaks_recheck_frees : ¬ RecheckFrees neverRemovesGone := by
+  intro h
+  obtain ⟨hw, hv, ha, hn, ho⟩ := sat_recheck_frees_a_seen_gone_path
+  have := (h mixedSeen mixedVault hw hv ha hn ho).2.2.1
+  revert this
+  decide
+
+theorem wrong_removing_despite_a_move_breaks_recheck_then_rename :
+    ¬ RecheckThenRenameMoves removesDespiteAMove := by
+  intro h
+  obtain ⟨hc, hb, -, hu, hp, hl⟩ := sat_recheck_then_rename
+  have := (h heldBeforeMove movedVault moveReport [d] [z] hc hb hu hp hl).2.2.2.2.2.2.2.2.2.2
+  revert this
+  decide
+
+theorem wrong_removing_despite_a_move_breaks_recheck_then_rename_by_new_path :
+    ¬ RecheckThenRenameMoves removesDespiteAMove := by
+  intro h
+  obtain ⟨hc, -, hb, hu, hp, hl⟩ := sat_recheck_then_rename
+  have := (h heldBeforeMove movedVault zOnly [d] [z] hc hb hu hp hl).2.2.2.2.2.2.2.2.2.2
+  revert this
+  decide
+
+theorem wrong_dropping_pending_from_the_set_breaks_timer_follows_set :
+    ¬ TimerFollowsSet dropsPendingFromTheSet := by
+  intro h
+  have := (h holdingFile fileGoneVault .tick sat_timer_follows_set.2.2.1 sat_timer_follows_set.2.2.2).2 [b]
   revert this
   decide
 
