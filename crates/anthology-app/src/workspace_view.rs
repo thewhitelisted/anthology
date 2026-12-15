@@ -10,9 +10,9 @@ use crate::editor_view::{EditorEvent, EditorView};
 use crate::note_views::NoteView;
 use crate::theme::EditorTheme;
 use crate::vault::VaultSource;
-use crate::workspace::Workspace;
+use crate::workspace::{Closing, Workspace};
 
-actions!(anthology_workspace, [SplitRight]);
+actions!(anthology_workspace, [SplitRight, CloseActiveTab]);
 
 pub const TITLEBAR_H: f32 = 40.0;
 pub const PANE_TAB_H: f32 = 24.0;
@@ -21,9 +21,15 @@ pub const TRAFFIC_LIGHTS_W: f32 = 78.0;
 pub const INACTIVE_PANE_OPACITY: f32 = 0.92;
 pub const NO_SNAPSHOTS: &str = "No snapshots yet";
 pub const LIVE_PREVIEW: &str = "Live preview";
+pub const UNSAVED_DOT: &str = "\u{25CF}";
+pub const CLOSE_CROSS: &str = "\u{00D7}";
+pub const UNSAVED_CLOSE: &str = "Unsaved changes (use :w to save or :q! to discard)";
 
 pub fn bind_workspace_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("cmd-\\", SplitRight, None)]);
+    cx.bind_keys([
+        KeyBinding::new("cmd-\\", SplitRight, None),
+        KeyBinding::new("cmd-w", CloseActiveTab, None),
+    ]);
 }
 
 pub fn tab_title(file: Option<&Path>) -> String {
@@ -52,14 +58,41 @@ pub fn status_fields(
     fields
 }
 
+pub fn empty_status_fields(vault_name: Option<&str>, notice: Option<&str>) -> Vec<String> {
+    vault_name
+        .into_iter()
+        .chain([NO_SNAPSHOTS])
+        .chain(notice)
+        .map(str::to_owned)
+        .collect()
+}
+
+pub fn tab_marker(dirty: bool) -> &'static str {
+    if dirty { UNSAVED_DOT } else { CLOSE_CROSS }
+}
+
 struct Tab {
     editor: Entity<EditorView>,
     _subscriptions: [Subscription; 2],
 }
 
+impl Tab {
+    fn is_unsaved(&self, cx: &App) -> bool {
+        self.editor.read(cx).note().text().is_dirty()
+    }
+
+    fn shows_same_note(&self, other: &Tab, cx: &App) -> bool {
+        self.editor
+            .read(cx)
+            .note()
+            .shows_same_note(other.editor.read(cx).note())
+    }
+}
+
 pub struct WorkspaceView {
     vault: Option<Box<dyn VaultSource>>,
     workspace: Workspace<Tab>,
+    notice: Option<String>,
     theme: EditorTheme,
     focus_handle: FocusHandle,
 }
@@ -68,12 +101,14 @@ impl WorkspaceView {
     pub fn new(
         vault: Option<Box<dyn VaultSource>>,
         initial: Option<EditorState>,
+        notice: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut view = Self {
             vault,
             workspace: Workspace::new(),
+            notice,
             theme: EditorTheme::default(),
             focus_handle: cx.focus_handle(),
         };
@@ -120,12 +155,53 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         match event {
-            EditorEvent::CloseRequested { .. } => {
-                if let Some((pane, index)) = self.workspace.position_of(|tab| tab.editor == *editor)
-                {
+            EditorEvent::CloseRequested { force } => {
+                let Some((pane, index)) = self.workspace.position_of(|tab| tab.editor == *editor)
+                else {
+                    return;
+                };
+                if *force {
                     self.close_tab(pane, index, window, cx);
+                } else if let Some(closing) = self.closing_tab(pane, index, cx) {
+                    self.close(closing, window, cx);
                 }
             }
+        }
+    }
+
+    fn closing_tab(&self, pane: usize, index: usize, cx: &App) -> Option<Closing> {
+        self.workspace.closing_tab(
+            pane,
+            index,
+            |tab| tab.is_unsaved(cx),
+            |a, b| a.shows_same_note(b, cx),
+        )
+    }
+
+    fn on_close_active_tab(
+        &mut self,
+        _: &CloseActiveTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let closing = self
+            .workspace
+            .closing_focused(|tab| tab.is_unsaved(cx), |a, b| a.shows_same_note(b, cx));
+        self.close(closing, window, cx);
+    }
+
+    fn close(&mut self, closing: Closing, window: &mut Window, cx: &mut Context<Self>) {
+        match closing {
+            Closing::Tab { pane, index } => self.close_tab(pane, index, window, cx),
+            Closing::KeepUnsaved { pane, index } => {
+                let editor = self.workspace.panes()[pane].tabs()[index].editor.clone();
+                editor.update(cx, |editor, cx| {
+                    editor.state().set_status_message(UNSAVED_CLOSE);
+                    cx.notify();
+                });
+                cx.notify();
+            }
+            Closing::Window => window.remove_window(),
         }
     }
 
@@ -195,12 +271,12 @@ impl WorkspaceView {
                 div()
                     .id(("tab-dirty", index))
                     .text_color(theme.text_muted)
-                    .child("\u{25CF}")
+                    .child(tab_marker(dirty))
             } else {
                 div()
                     .id(("tab-close", index))
                     .text_color(theme.text_muted)
-                    .child("\u{00D7}")
+                    .child(tab_marker(dirty))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
@@ -263,11 +339,7 @@ impl WorkspaceView {
             .whitespace_nowrap();
         let vault_name = self.vault.as_ref().map(|vault| vault.name());
         let Some(tab) = self.workspace.focused_tab() else {
-            let fields: Vec<String> = vault_name
-                .map(str::to_owned)
-                .into_iter()
-                .chain([NO_SNAPSHOTS.to_owned()])
-                .collect();
+            let fields = empty_status_fields(vault_name, self.notice.as_deref());
             return bar.child(fields.join(" \u{00B7} "));
         };
         let status = tab.editor.update(cx, |editor, _| editor.status());
@@ -339,6 +411,7 @@ impl Render for WorkspaceView {
             .key_context("AnthologyWorkspace")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::on_split_right))
+            .on_action(cx.listener(Self::on_close_active_tab))
             .child(panes)
             .child(self.render_status_bar(cx))
     }

@@ -156,9 +156,6 @@ impl CommandRegistry {
                 if state.conflict().is_some() {
                     state.set_status_message("Cannot close: unresolved conflict banner");
                     CommandResult::noop()
-                } else if state.is_dirty() {
-                    state.set_status_message("Unsaved changes (use :w to save or :q! to discard)");
-                    CommandResult::noop()
                 } else {
                     CommandResult::action(CommandAction::CloseTab)
                 }

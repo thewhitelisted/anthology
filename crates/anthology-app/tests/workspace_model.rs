@@ -1,4 +1,4 @@
-use anthology_app::Workspace;
+use anthology_app::{Closing, Workspace};
 
 fn layout(workspace: &Workspace<&'static str>) -> Vec<(Vec<&'static str>, Option<usize>)> {
     workspace
@@ -159,4 +159,120 @@ fn position_of_finds_the_first_matching_tab() {
     assert_eq!(workspace.position_of(|tab| *tab == "b"), Some((0, 1)));
     assert_eq!(workspace.position_of(|tab| *tab == "c"), Some((1, 0)));
     assert_eq!(workspace.position_of(|tab| *tab == "z"), None);
+}
+
+fn note_of<'a>(tab: &&'a str) -> &'a str {
+    tab.split(':').next().unwrap_or(tab)
+}
+
+fn closing(
+    workspace: &Workspace<&'static str>,
+    pane: usize,
+    index: usize,
+    unsaved: &[&str],
+) -> Option<Closing> {
+    workspace.closing_tab(
+        pane,
+        index,
+        |tab| unsaved.contains(&note_of(tab)),
+        |a, b| note_of(a) == note_of(b),
+    )
+}
+
+#[test]
+fn closing_the_last_open_tab_of_an_unsaved_note_is_refused() {
+    let workspace = opened(&["a:1", "b:1"]);
+    assert_eq!(
+        closing(&workspace, 0, 0, &["a"]),
+        Some(Closing::KeepUnsaved { pane: 0, index: 0 })
+    );
+    assert_eq!(
+        closing(&workspace, 0, 1, &["a", "b"]),
+        Some(Closing::KeepUnsaved { pane: 0, index: 1 })
+    );
+}
+
+#[test]
+fn closing_an_unsaved_tab_is_allowed_when_the_same_pane_holds_the_note_again() {
+    let workspace = opened(&["a:1", "b:1", "a:2"]);
+    assert_eq!(
+        closing(&workspace, 0, 0, &["a"]),
+        Some(Closing::Tab { pane: 0, index: 0 })
+    );
+    assert_eq!(
+        closing(&workspace, 0, 2, &["a"]),
+        Some(Closing::Tab { pane: 0, index: 2 })
+    );
+}
+
+#[test]
+fn closing_an_unsaved_tab_is_allowed_when_another_pane_holds_the_note() {
+    let mut workspace = opened(&["b:1", "a:1"]);
+    workspace.split_right(|_| "a:2");
+    assert_eq!(
+        closing(&workspace, 0, 1, &["a"]),
+        Some(Closing::Tab { pane: 0, index: 1 })
+    );
+    assert_eq!(
+        closing(&workspace, 1, 0, &["a"]),
+        Some(Closing::Tab { pane: 1, index: 0 })
+    );
+    assert_eq!(
+        closing(&workspace, 0, 0, &["a", "b"]),
+        Some(Closing::KeepUnsaved { pane: 0, index: 0 })
+    );
+}
+
+#[test]
+fn closing_a_clean_tab_is_always_allowed() {
+    let mut workspace = opened(&["a:1"]);
+    assert_eq!(
+        closing(&workspace, 0, 0, &["b"]),
+        Some(Closing::Tab { pane: 0, index: 0 })
+    );
+    workspace.split_right(|_| "a:2");
+    assert_eq!(
+        closing(&workspace, 1, 0, &[]),
+        Some(Closing::Tab { pane: 1, index: 0 })
+    );
+}
+
+#[test]
+fn closing_a_tab_that_does_not_exist_is_no_decision() {
+    let workspace = opened(&["a:1"]);
+    assert_eq!(closing(&workspace, 0, 1, &["a"]), None);
+    assert_eq!(closing(&workspace, 1, 0, &["a"]), None);
+}
+
+#[test]
+fn closing_the_focused_tab_decides_for_the_active_tab_of_the_focused_pane() {
+    let mut workspace = opened(&["a:1", "b:1"]);
+    workspace.split_right(|_| "b:2");
+    workspace.activate_tab(0, 0);
+    let unsaved = |tab: &&str| note_of(tab) != "c";
+    let same = |a: &&str, b: &&str| note_of(a) == note_of(b);
+    assert_eq!(
+        workspace.closing_focused(unsaved, same),
+        Closing::KeepUnsaved { pane: 0, index: 0 }
+    );
+    workspace.activate_tab(1, 0);
+    assert_eq!(
+        workspace.closing_focused(unsaved, same),
+        Closing::Tab { pane: 1, index: 0 }
+    );
+}
+
+#[test]
+fn closing_the_focused_tab_of_an_empty_window_closes_the_window() {
+    let workspace: Workspace<&str> = Workspace::new();
+    assert_eq!(
+        workspace.closing_focused(|_| true, |_, _| true),
+        Closing::Window
+    );
+    let mut emptied = opened(&["a:1"]);
+    emptied.close_tab(0, 0);
+    assert_eq!(
+        emptied.closing_focused(|_| true, |_, _| true),
+        Closing::Window
+    );
 }

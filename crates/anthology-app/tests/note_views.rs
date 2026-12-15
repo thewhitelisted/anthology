@@ -331,3 +331,15 @@ fn every_editor_view_path_that_tells_vim_of_an_edit_catches_up_with_other_views_
     assert_eq!(checked.len(), 14);
 }
 
+#[test]
+fn views_know_whether_they_show_the_same_note() {
+    let a = NoteView::open(EditorState::from_text("same"));
+    let b = a.another_view();
+    let c = b.another_view();
+    let other = NoteView::open(EditorState::from_text("same"));
+    assert!(a.shows_same_note(&b));
+    assert!(c.shows_same_note(&a));
+    assert!(a.shows_same_note(&a));
+    assert!(!a.shows_same_note(&other));
+    assert!(!other.shows_same_note(&c));
+}

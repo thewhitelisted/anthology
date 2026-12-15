@@ -137,6 +137,10 @@ impl NoteView {
             .unwrap_or_default()
     }
 
+    pub fn shows_same_note(&self, other: &NoteView) -> bool {
+        Rc::ptr_eq(&self.note, &other.note)
+    }
+
     pub fn view_count(&self) -> usize {
         self.note.borrow().unseen_by_vim.len()
     }

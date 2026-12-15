@@ -381,6 +381,14 @@ impl EditorState {
         Some(layout)
     }
 
+    pub fn caret_line_column(&self) -> Option<(usize, usize)> {
+        let content = self.content()?;
+        let head = self.cursor.selection.head;
+        let (line, _) = content.line_column(head).ok()?;
+        let column = content.grapheme_column(head).ok()?;
+        Some((line + 1, column + 1))
+    }
+
     pub fn apply_scroll(&self, layout: &mut Layout) {
         layout.scroll_to_y(self.scroll_y);
     }

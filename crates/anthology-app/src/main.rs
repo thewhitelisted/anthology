@@ -1,8 +1,9 @@
 use std::env;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
-use anthology_app::vault::{DiskVault, VaultSource, resolve_launch};
+use anthology_app::launch::{start_from, window_title};
+use anthology_app::vault::{DiskVault, VaultSource};
 use anthology_app::{
     EditorState, Quit, WorkspaceView, bind_editor_keys, bind_workspace_keys, load_bundled_fonts,
 };
@@ -33,6 +34,7 @@ $$
 struct Startup {
     vault: Option<DiskVault>,
     note: Option<EditorState>,
+    notice: Option<String>,
 }
 
 fn startup(arg: Option<PathBuf>) -> Result<Startup, String> {
@@ -40,29 +42,23 @@ fn startup(arg: Option<PathBuf>) -> Result<Startup, String> {
         return Ok(Startup {
             vault: None,
             note: Some(EditorState::from_text(SAMPLE_NOTE)),
+            notice: None,
         });
     };
-    let launch = resolve_launch(&arg).map_err(|err| err.to_string())?;
-    let vault = DiskVault::open(&launch.vault).map_err(|err| err.to_string())?;
-    let note = match launch.open {
-        Some(rel) => {
-            let path = vault.root().join(&rel);
-            Some(open_note(&path)?)
-        }
-        None => None,
-    };
+    let started = start_from(&arg)?;
     Ok(Startup {
-        vault: Some(vault),
-        note,
+        vault: Some(started.vault),
+        note: started.note,
+        notice: started.notice,
     })
 }
 
-fn open_note(path: &Path) -> Result<EditorState, String> {
-    EditorState::open_file(path).map_err(|err| format!("failed to open {}: {err}", path.display()))
-}
-
 fn main() -> ExitCode {
-    let Startup { vault, note } = match startup(env::args_os().nth(1).map(PathBuf::from)) {
+    let Startup {
+        vault,
+        note,
+        notice,
+    } = match startup(env::args_os().nth(1).map(PathBuf::from)) {
         Ok(startup) => startup,
         Err(err) => {
             eprintln!("anthology-app: {err}");
@@ -77,22 +73,22 @@ fn main() -> ExitCode {
         cx.on_action(|_: &Quit, cx| cx.quit());
 
         let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
-        let title = vault.as_ref().map(|vault| vault.name().to_owned());
-        let mut startup = Some((vault, note));
+        let title = window_title(vault.as_ref().map(DiskVault::name));
+        let mut startup = Some((vault, note, notice));
         let window = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
-                    title: title.map(Into::into),
+                    title: Some(title.into()),
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(14.0), px(13.0))),
                 }),
                 ..Default::default()
             },
             |window, cx| {
-                let (vault, note) = startup.take().unwrap_or((None, None));
+                let (vault, note, notice) = startup.take().unwrap_or((None, None, None));
                 let vault = vault.map(|vault| Box::new(vault) as Box<dyn VaultSource>);
-                cx.new(|cx| WorkspaceView::new(vault, note, window, cx))
+                cx.new(|cx| WorkspaceView::new(vault, note, notice, window, cx))
             },
         );
 

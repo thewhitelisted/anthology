@@ -741,11 +741,7 @@ impl EditorView {
 
     pub fn status(&mut self) -> EditorStatus {
         let state = self.note.state();
-        let head = state.selection().head;
-        let (line, column) = state
-            .content()
-            .and_then(|c| c.line_column(head).ok())
-            .map_or((1, 1), |(l, c)| (l + 1, c + 1));
+        let (line, column) = state.caret_line_column().unwrap_or((1, 1));
         let enabled = self.vim.is_enabled();
         EditorStatus {
             line,

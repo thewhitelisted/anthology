@@ -32,6 +32,13 @@ impl<T> Pane<T> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Closing {
+    Tab { pane: usize, index: usize },
+    KeepUnsaved { pane: usize, index: usize },
+    Window,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Workspace<T> {
     panes: Vec<Pane<T>>,
@@ -128,5 +135,44 @@ impl<T> Workspace<T> {
             .iter()
             .enumerate()
             .find_map(|(p, pane)| pane.tabs.iter().position(&matches).map(|index| (p, index)))
+    }
+
+    pub fn closing_tab(
+        &self,
+        pane: usize,
+        index: usize,
+        unsaved: impl Fn(&T) -> bool,
+        same_note: impl Fn(&T, &T) -> bool,
+    ) -> Option<Closing> {
+        let tab = self.panes.get(pane)?.tabs.get(index)?;
+        if !unsaved(tab) {
+            return Some(Closing::Tab { pane, index });
+        }
+        let held_elsewhere = self.panes.iter().enumerate().any(|(p, other_pane)| {
+            other_pane
+                .tabs
+                .iter()
+                .enumerate()
+                .any(|(i, other)| (p, i) != (pane, index) && same_note(tab, other))
+        });
+        Some(if held_elsewhere {
+            Closing::Tab { pane, index }
+        } else {
+            Closing::KeepUnsaved { pane, index }
+        })
+    }
+
+    pub fn closing_focused(
+        &self,
+        unsaved: impl Fn(&T) -> bool,
+        same_note: impl Fn(&T, &T) -> bool,
+    ) -> Closing {
+        let pane = self.focused;
+        match self.panes[pane].active_index() {
+            Some(index) => self
+                .closing_tab(pane, index, unsaved, same_note)
+                .expect("the active index of a pane with tabs names one of its tabs"),
+            None => Closing::Window,
+        }
     }
 }
