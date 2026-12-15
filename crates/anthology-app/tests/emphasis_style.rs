@@ -736,7 +736,7 @@ fn double_and_triple_click_select_words_and_lines_across_styled_runs() {
         ("bold", 1, "bold"),
         ("both", 2, "both"),
         ("tail", 3, "tail"),
-        ("ital", 0, "_ital_"),
+        ("ital", 0, "ital"),
         ("end", 1, "end"),
         ("plain", 4, "plain"),
     ] {

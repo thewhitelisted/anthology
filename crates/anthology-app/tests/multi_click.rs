@@ -1118,3 +1118,106 @@ fn a_selection_range_never_splits_a_grapheme() {
         assert!(s <= start && start < e, "{start}: {s}..{e}");
     }
 }
+
+const EMPHASIS_WORDS: &[(&str, &str, &str)] = &[
+    ("x _italic_ y\n", "italic", "italic"),
+    ("x __bold__ y\n", "bold", "bold"),
+    ("x *star* y\n", "star", "star"),
+    ("x _snake_case_ y\n", "case", "snake_case"),
+    ("x snake_case y\n", "case", "snake_case"),
+    ("x `_code_` y\n", "code", "_code_"),
+    ("x ___both___ y\n", "both", "both"),
+    ("> _two\n> words_ y\n", "words", "words"),
+    ("- **two\n  words** y\n", "words", "words"),
+];
+
+#[test]
+fn insert_double_click_inside_emphasis_selects_the_word_without_its_delimiters() {
+    for &(text, needle, want) in EMPHASIS_WORDS {
+        let mut h = Harness::new(text);
+        h.clicks(h.at(find(text, needle) + 1, 0.5), 2);
+        assert_eq!(h.selected(), want, "{text:?}");
+        assert_eq!(h.state.selection().kind, SelectionKind::Exclusive);
+    }
+}
+
+#[test]
+fn vim_double_click_inside_emphasis_selects_the_same_word_as_insert() {
+    for &(text, needle, want) in EMPHASIS_WORDS {
+        let at = find(text, needle) + 1;
+        let mut insert = Harness::new(text);
+        insert.clicks(insert.at(at, 0.5), 2);
+        let mut normal = Harness::vim(text);
+        normal.clicks(normal.at(at, 0.5), 2);
+        assert_eq!(
+            vim_selection(&normal),
+            (
+                Mode::Visual(VisualKind::Char),
+                SelectionKind::Visual(VisualKind::Char)
+            ),
+            "{text:?}"
+        );
+        assert_eq!(normal.selected(), want, "{text:?}");
+        assert_eq!(normal.selected(), insert.selected(), "{text:?}");
+        let mut vim_insert = Harness::vim(text);
+        vim_insert.key('i');
+        vim_insert.clicks(vim_insert.at(at, 0.5), 2);
+        assert_eq!(vim_insert.selected(), want, "{text:?}");
+    }
+}
+
+#[test]
+fn double_click_drag_and_shift_click_inside_emphasis_extend_by_emphasis_words() {
+    let text = "x _two words_ y\n";
+    let mut h = Harness::new(text);
+    h.clicks(h.at(find(text, "two") + 1, 0.5), 2);
+    assert_eq!(h.selected(), "two");
+    assert!(h.drag(h.at(find(text, "words") + 2, 0.5)));
+    assert_eq!(h.state.selection(), exclusive(3, 12));
+    assert_eq!(h.selected(), "two words");
+
+    let mut h = Harness::new(text);
+    h.clicks(h.at(find(text, "words") + 2, 0.5), 2);
+    assert_eq!(
+        h.press(h.at(find(text, "two"), 0.5), 1, true),
+        PressOutcome::Selected
+    );
+    assert_eq!(h.state.selection(), exclusive(12, 3));
+
+    let mut h = Harness::vim(text);
+    h.clicks(h.at(find(text, "two") + 1, 0.5), 2);
+    assert!(h.drag(h.at(find(text, "words") + 2, 0.5)));
+    assert_eq!(h.selected(), "two words");
+}
+
+#[test]
+fn vim_iw_inside_emphasis_still_takes_the_delimiters_with_the_word() {
+    let text = "x _italic_ y\n";
+    let mut h = Harness::vim(text);
+    h.clicks(h.at(find(text, "italic") + 2, 0.5), 1);
+    h.key('v');
+    h.key('i');
+    h.key('w');
+    assert_eq!(h.selected(), "_italic_");
+
+    let mut h = Harness::vim(text);
+    h.clicks(h.at(find(text, "italic") + 2, 0.5), 1);
+    h.key('w');
+    assert_eq!(h.state.selection().head, find(text, "y"));
+}
+
+#[test]
+fn double_click_on_the_showcase_word_selection_line_drops_only_emphasis_underscores() {
+    let text = include_str!("../../../tests/fixtures/showcase.md");
+    let line = find(text, "Word selection: ");
+    for (needle, want) in [
+        ("italic_,", "italic"),
+        ("snake_case_ and", "snake_case"),
+        ("snake_case.", "snake_case"),
+    ] {
+        let mut h = Harness::new(text);
+        let at = line + find(&text[line..], needle) + 2;
+        h.clicks(h.at(at, 0.5), 2);
+        assert_eq!(h.selected(), want, "{needle}");
+    }
+}
