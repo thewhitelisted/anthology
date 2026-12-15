@@ -13,6 +13,7 @@ pub struct Line {
     pub quote_len: usize,
     pub quote_outer_len: usize,
     pub parent_indent: Option<Vec<u8>>,
+    pub parsed_item: bool,
 }
 
 impl Line {
@@ -23,6 +24,10 @@ impl Line {
     fn content(&self) -> &[u8] {
         &self.text[self.quote_len.min(self.text.len())..]
     }
+}
+
+pub trait Reader {
+    fn read(&mut self, doc: &[Vec<u8>], line: usize) -> Line;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,6 +176,9 @@ fn effective_shape(line: &Line) -> Option<Shape<'_>> {
         return None;
     }
     let shape = classify(line.content()).shape;
+    if shape.kind().is_some() && !line.parsed_item {
+        return None;
+    }
     shape.is_eligible().then_some(shape)
 }
 
@@ -217,19 +225,42 @@ fn strip(text: &[u8], shape: Shape<'_>) -> Vec<u8> {
     }
 }
 
-fn rewrite(kind: Kind, set_all: bool, line: &Line) -> Vec<u8> {
-    let Some(shape) = effective_shape(line) else {
-        return line.text.clone();
-    };
-    let content = line.content();
-    let out = if !set_all {
-        strip(content, shape)
-    } else if shape.lacks(kind) {
-        set_kind(kind, content, shape)
-    } else {
-        content.to_vec()
-    };
-    concat(&[line.quote(), &out])
+pub fn line_at(reader: &mut impl Reader, doc: &[Vec<u8>], i: usize) -> Line {
+    let mut line = reader.read(doc, i);
+    line.text = doc.get(i).cloned().unwrap_or_default();
+    line
+}
+
+fn with_line(doc: &[Vec<u8>], i: usize, text: Vec<u8>) -> Vec<Vec<u8>> {
+    let mut out = doc.to_vec();
+    out[i] = text;
+    out
+}
+
+pub fn convert_at(
+    reader: &mut impl Reader,
+    kind: Kind,
+    doc: &[Vec<u8>],
+    i: usize,
+) -> Option<Vec<u8>> {
+    if i >= doc.len() {
+        return None;
+    }
+    let line = line_at(reader, doc, i);
+    let shape = effective_shape(&line).filter(|shape| shape.lacks(kind))?;
+    let candidate = concat(&[line.quote(), &set_kind(kind, line.content(), shape)]);
+    let after = line_at(reader, &with_line(doc, i, candidate.clone()), i);
+    let accepted =
+        after.parsed_item && after.block == Block::Prose && after.quote_len == line.quote_len;
+    accepted.then_some(candidate)
+}
+
+fn strip_at(reader: &mut impl Reader, kind: Kind, doc: &[Vec<u8>], i: usize) -> Vec<u8> {
+    let line = line_at(reader, doc, i);
+    match effective_shape(&line) {
+        Some(shape) if !shape.lacks(kind) => concat(&[line.quote(), &strip(line.content(), shape)]),
+        _ => line.text,
+    }
 }
 
 fn caret_after(line: &Line, new: &[u8], col: usize) -> usize {
@@ -246,29 +277,48 @@ fn caret_after(line: &Line, new: &[u8], col: usize) -> usize {
     }
 }
 
-pub fn toggle(kind: Kind, lines: &[Line], lo: usize, hi: usize, caret: (usize, usize)) -> Toggled {
+pub fn toggle(
+    reader: &mut impl Reader,
+    kind: Kind,
+    doc: &[Vec<u8>],
+    lo: usize,
+    hi: usize,
+    caret: (usize, usize),
+) -> Toggled {
     let in_span = |i: usize| lo <= i && i <= hi;
-    let set_all = lines.iter().enumerate().any(|(i, line)| {
-        in_span(i) && effective_shape(line).is_some_and(|shape| shape.lacks(kind))
-    });
-    let texts: Vec<Vec<u8>> = lines
-        .iter()
-        .enumerate()
-        .map(|(i, line)| {
-            if in_span(i) {
-                rewrite(kind, set_all, line)
-            } else {
-                line.text.clone()
+    let set_all = (0..doc.len()).any(|i| in_span(i) && convert_at(reader, kind, doc, i).is_some());
+    let texts: Vec<Vec<u8>> = if set_all {
+        let mut working = doc.to_vec();
+        for i in (0..doc.len()).filter(|&i| in_span(i)) {
+            if let Some(converted) = convert_at(reader, kind, &working, i) {
+                working[i] = converted;
             }
-        })
-        .collect();
-    let col = match (lines.get(caret.0), texts.get(caret.0)) {
-        (Some(line), Some(new)) => caret_after(line, new, caret.1),
+        }
+        working
+    } else {
+        (0..doc.len())
+            .map(|i| {
+                if in_span(i) {
+                    strip_at(reader, kind, doc, i)
+                } else {
+                    doc[i].clone()
+                }
+            })
+            .collect()
+    };
+    let col = match texts.get(caret.0) {
+        Some(new) if caret.0 < doc.len() => {
+            let judged = if set_all {
+                [&texts[..caret.0], &doc[caret.0..]].concat()
+            } else {
+                doc.to_vec()
+            };
+            caret_after(&line_at(reader, &judged, caret.0), new, caret.1)
+        }
         _ => caret.1,
     };
-    let unchanged = texts.iter().zip(lines).all(|(t, l)| *t == l.text);
     Toggled {
-        undo_steps: usize::from(!unchanged),
+        undo_steps: usize::from(texts.as_slice() != doc),
         texts,
         caret: (caret.0, col),
     }
@@ -291,11 +341,28 @@ fn joined(line: Vec<u8>) -> Continued {
     }
 }
 
+fn text_line(line: &Line, caret: usize, is_blank: bool) -> Continued {
+    let text = line.text.as_slice();
+    let cut = caret.min(text.len());
+    let (before, after) = text.split_at(cut);
+    if line.quote_len > 0 && !is_blank {
+        let typed = &before[line.quote_len.min(cut)..];
+        if typed.iter().all(|&b| is_ws(b)) {
+            return split(vec![line.quote().to_vec(), text.to_vec()], caret);
+        }
+        let moved = &after[ws_len(after)..];
+        return split(
+            vec![before.to_vec(), concat(&[line.quote(), moved])],
+            line.quote().len(),
+        );
+    }
+    split(vec![before.to_vec(), after.to_vec()], 0)
+}
+
 pub fn continue_line(line: &Line, caret: usize) -> Continued {
     let text = line.text.as_slice();
     let cut = caret.min(text.len());
     let (before, after) = text.split_at(cut);
-    let moved = &after[ws_len(after)..];
     let quote = line.quote();
     let content = line.content();
     let classified = classify(content);
@@ -321,15 +388,14 @@ pub fn continue_line(line: &Line, caret: usize) -> Continued {
         return joined(text[..line.quote_outer_len.min(text.len())].to_vec());
     }
     let (indent, prefix) = match classified.shape {
-        Shape::Task { indent, marker, .. } => (
+        Shape::Task { indent, marker, .. } if line.parsed_item => (
             indent,
             concat(&[indent, &[marker, SPACE], OPEN_BOX, &[SPACE]]),
         ),
-        Shape::Bullet { indent, marker, .. } => (indent, concat(&[indent, &[marker, SPACE]])),
-        _ if line.quote_len > 0 && !is_blank => {
-            return split(vec![before.to_vec(), concat(&[quote, moved])], quote.len());
+        Shape::Bullet { indent, marker, .. } if line.parsed_item => {
+            (indent, concat(&[indent, &[marker, SPACE]]))
         }
-        _ => return split(vec![before.to_vec(), after.to_vec()], 0),
+        _ => return text_line(line, caret, is_blank),
     };
     let body_start = text.len() - classified.body_len;
     if caret < body_start {
@@ -341,6 +407,7 @@ pub fn continue_line(line: &Line, caret: usize) -> Continued {
             Some(parent) => joined(concat(&[quote, parent, &content[indent.len()..]])),
         };
     }
+    let moved = &after[ws_len(after)..];
     let full = concat(&[quote, &prefix]);
     let full_len = full.len();
     split(vec![before.to_vec(), concat(&[&full, moved])], full_len)

@@ -1,4 +1,4 @@
-use anthology_app::list_editing::{enter, line_models};
+use anthology_app::list_editing::{Lines, enter, line_models};
 use anthology_app::task_line::{Block, Kind, Line, list_kind};
 use anthology_app::{CommandRegistry, EditorState, VimHost, editor_key_bindings};
 use anthology_layout::{LayoutConfig, MonospaceShaper};
@@ -390,8 +390,10 @@ fn enter_on_an_empty_nested_item_outdents_to_its_parent_marker() {
 }
 
 #[test]
-fn enter_splits_a_quoted_plain_line_in_its_indentation_and_continues_a_quoted_code_block() {
-    assert_eq!(press_enter(">   foo", 3), (">  \n> foo".to_owned(), 6));
+fn enter_in_a_quoted_lines_indentation_opens_a_quote_line_above_and_continues_a_quoted_code_block()
+{
+    assert_eq!(press_enter(">   foo", 3), ("> \n>   foo".to_owned(), 6));
+    assert_eq!(press_enter(">   foo", 5), (">   f\n> oo".to_owned(), 8));
     assert_eq!(
         press_enter("> ```\n> \n> ```\n", 8),
         ("> ```\n> \n> \n> ```\n".to_owned(), 11)
@@ -460,13 +462,8 @@ fn the_line_shape_agrees_with_the_parser_on_every_prose_list_line() {
                         for body in ["", "foo", "[ ] a"] {
                             let text = format!("{indent}{marker}{sep}{boxed}{gap}{body}");
                             let (parsed, verbatim) = parsed_kind(&text, indent.len());
-                            let line = Line {
-                                text: text.clone().into_bytes(),
-                                block: Block::Prose,
-                                quote_len: 0,
-                                quote_outer_len: 0,
-                                parent_indent: None,
-                            };
+                            let doc = vec![text.clone().into_bytes()];
+                            let line = Lines::joined_by(doc.clone(), b"\n").read(&doc).remove(0);
                             if verbatim {
                                 let mut state = at(&text, 0);
                                 assert!(!command("task.toggle_line", &mut state), "{text:?}");

@@ -1,10 +1,11 @@
+use std::collections::HashMap;
 use std::ops::{Range, RangeInclusive};
 
-use anthology_parse::{Block as ParsedBlock, BlockKind, Document};
+use anthology_parse::{Block as ParsedBlock, BlockKind, Document, parse};
 use anthology_text::{AppliedEdit, Bias, Content, Edit, map_offset};
 
 use crate::editor_state::EditorState;
-use crate::task_line::{Block, Kind, Line, continue_line, toggle};
+use crate::task_line::{Block, Kind, Line, Reader, continue_line, toggle};
 
 struct Blocks(Vec<ParsedBlock>);
 
@@ -49,6 +50,14 @@ impl Blocks {
         self.covering(line)
             .filter(|(block, idx)| block[*idx].kind == BlockKind::BlockQuote)
             .count()
+    }
+
+    fn is_item(&self, marker_start: usize) -> bool {
+        self.0.iter().any(|block| {
+            block.preorder().any(|idx| {
+                matches!(&block[idx].kind, BlockKind::ListItem(item) if item.marker.start == marker_start)
+            })
+        })
     }
 
     fn parent_item_marker(&self, marker_start: usize) -> Option<usize> {
@@ -96,44 +105,129 @@ fn leading_ws(text: &[u8]) -> usize {
         .count()
 }
 
-fn line_text(content: &Content, line: usize) -> Option<(Range<usize>, Vec<u8>)> {
-    let range = content.line_content_range(line).ok()?;
-    let text = content.slice(range.clone()).ok()?.into_bytes();
-    Some((range, text))
+pub struct Lines {
+    pub texts: Vec<Vec<u8>>,
+    pub breaks: Vec<Vec<u8>>,
 }
 
-fn line_model(blocks: &Blocks, content: &Content, line: usize) -> Option<(Range<usize>, Line)> {
-    let (range, text) = line_text(content, line)?;
-    let (quote_len, quote_outer_len) = quote_prefix(&text, blocks.quote_depth(range.clone()));
-    let marker_start = range.start + quote_len + leading_ws(&text[quote_len..]);
-    let parent_indent = blocks.parent_item_marker(marker_start).and_then(|parent| {
-        let (parent_line, parent_col) = content.line_column(parent).ok()?;
-        let (parent_range, parent_text) = line_text(content, parent_line)?;
-        let (parent_quote, _) = quote_prefix(&parent_text, blocks.quote_depth(parent_range));
-        let before_marker = parent_text.get(parent_quote..parent_col)?;
-        Some(
-            before_marker
-                .iter()
-                .map(|&b| if b == b'\t' { b } else { b' ' })
-                .collect(),
-        )
-    });
-    let model = Line {
-        block: blocks.line_block(range.clone()),
-        text,
-        quote_len,
-        quote_outer_len,
-        parent_indent,
-    };
-    Some((range, model))
+impl Lines {
+    pub fn joined_by(texts: Vec<Vec<u8>>, ending: &[u8]) -> Self {
+        let mut breaks = vec![ending.to_vec(); texts.len()];
+        if let Some(last) = breaks.last_mut() {
+            last.clear();
+        }
+        Self { texts, breaks }
+    }
+
+    fn of(content: &Content) -> Option<Self> {
+        let mut texts = Vec::new();
+        let mut breaks = Vec::new();
+        for line in 0..content.line_count() {
+            let whole = content.line_range(line).ok()?;
+            let text = content.line_content_range(line).ok()?;
+            breaks.push(content.slice(text.end..whole.end).ok()?.into_bytes());
+            texts.push(content.slice(text).ok()?.into_bytes());
+        }
+        Some(Self { texts, breaks })
+    }
+
+    fn text_of(&self, texts: &[Vec<u8>]) -> Vec<u8> {
+        texts
+            .iter()
+            .zip(&self.breaks)
+            .flat_map(|(text, ending)| text.iter().chain(ending))
+            .copied()
+            .collect()
+    }
+
+    fn starts(&self, texts: &[Vec<u8>]) -> Vec<usize> {
+        texts
+            .iter()
+            .zip(&self.breaks)
+            .scan(0, |at, (text, ending)| {
+                let start = *at;
+                *at += text.len() + ending.len();
+                Some(start)
+            })
+            .collect()
+    }
+
+    fn readings(&self, document: &Document, texts: &[Vec<u8>]) -> Vec<Line> {
+        let blocks = Blocks::of(document);
+        let starts = self.starts(texts);
+        let quote_of = |n: usize| {
+            let range = starts[n]..starts[n] + texts[n].len();
+            quote_prefix(&texts[n], blocks.quote_depth(range))
+        };
+        (0..texts.len())
+            .map(|n| {
+                let text = &texts[n];
+                let range = starts[n]..starts[n] + text.len();
+                let (quote_len, quote_outer_len) = quote_of(n);
+                let marker_start = range.start + quote_len + leading_ws(&text[quote_len..]);
+                let parent_indent = blocks.parent_item_marker(marker_start).map(|parent| {
+                    let parent_line = starts.partition_point(|&start| start <= parent) - 1;
+                    let (parent_quote, _) = quote_of(parent_line);
+                    let parent_col = parent - starts[parent_line];
+                    texts[parent_line][parent_quote..parent_col]
+                        .iter()
+                        .map(|&b| if b == b'\t' { b } else { b' ' })
+                        .collect()
+                });
+                Line {
+                    text: text.clone(),
+                    block: blocks.line_block(range),
+                    quote_len,
+                    quote_outer_len,
+                    parent_indent,
+                    parsed_item: blocks.is_item(marker_start),
+                }
+            })
+            .collect()
+    }
+
+    pub fn read(&self, texts: &[Vec<u8>]) -> Vec<Line> {
+        assert_eq!(
+            texts.len(),
+            self.breaks.len(),
+            "a document is read with one line break after each of its lines"
+        );
+        let text = String::from_utf8(self.text_of(texts)).expect(
+            "documents read for list editing are UTF-8: buffers are UTF-8 and the toggles add and remove only ASCII bytes next to ASCII bytes",
+        );
+        self.readings(&parse(&text), texts)
+    }
+}
+
+pub struct ParsedReader {
+    lines: Lines,
+    cache: HashMap<Vec<Vec<u8>>, Vec<Line>>,
+}
+
+impl ParsedReader {
+    pub fn new(lines: Lines) -> Self {
+        Self {
+            lines,
+            cache: HashMap::new(),
+        }
+    }
+}
+
+impl Reader for ParsedReader {
+    fn read(&mut self, doc: &[Vec<u8>], line: usize) -> Line {
+        if let Some(lines) = self.cache.get(doc) {
+            return lines[line].clone();
+        }
+        let lines = self.lines.read(doc);
+        let read = lines[line].clone();
+        self.cache.insert(doc.to_vec(), lines);
+        read
+    }
 }
 
 pub fn line_models(state: &EditorState) -> Option<Vec<Line>> {
-    let content = state.content()?;
-    let blocks = Blocks::of(state.document());
-    (0..content.line_count())
-        .map(|line| line_model(&blocks, content, line).map(|(_, model)| model))
-        .collect()
+    let lines = Lines::of(state.content()?)?;
+    Some(lines.readings(state.document(), &lines.texts))
 }
 
 fn line_edit(range: Range<usize>, old: &[u8], new: &[u8]) -> Option<Edit> {
@@ -164,36 +258,28 @@ pub fn toggle_lines(
     }
     let content = state.content()?;
     let (caret_line, caret_col) = content.line_column(state.selection().head).ok()?;
-    let blocks = Blocks::of(state.document());
-    let first = (*lines.start()).min(caret_line);
-    let last = (*lines.end())
-        .max(caret_line)
-        .min(content.line_count().saturating_sub(1));
-    let mut ranges = Vec::new();
-    let mut models = Vec::new();
-    for line in first..=last {
-        let (range, model) = line_model(&blocks, content, line)?;
-        ranges.push(range);
-        models.push(model);
-    }
+    let lines_read = Lines::of(content)?;
+    let doc = lines_read.texts.clone();
+    let mut reader = ParsedReader::new(lines_read);
     let result = toggle(
+        &mut reader,
         kind,
-        &models,
-        lines.start() - first,
-        lines.end() - first,
-        (caret_line - first, caret_col),
+        &doc,
+        *lines.start(),
+        *lines.end(),
+        (caret_line, caret_col),
     );
     if result.undo_steps == 0 {
         return None;
     }
-    let edits: Vec<Edit> = ranges
+    let edits: Vec<Edit> = doc
         .iter()
-        .zip(&models)
         .zip(&result.texts)
-        .filter(|((_, model), new)| model.text != **new)
-        .map(|((range, model), new)| line_edit(range.clone(), &model.text, new))
+        .enumerate()
+        .filter(|(_, (old, new))| old != new)
+        .map(|(n, (old, new))| line_edit(content.line_content_range(n).ok()?, old, new))
         .collect::<Option<_>>()?;
-    let caret_start = ranges[caret_line - first].start;
+    let caret_start = content.line_content_range(caret_line).ok()?.start;
     let applied = state.replace_ranges_with_edits(&edits)?;
     let caret = map_offset(&applied, caret_start, Bias::Before) + result.caret.1;
     state.set_caret(caret);
@@ -208,8 +294,8 @@ pub fn continue_at_caret(state: &mut EditorState) -> Option<Vec<AppliedEdit>> {
     let head = state.selection().head;
     let (line, col) = content.line_column(head).ok()?;
     let line_ending = content.line_ending().as_str();
-    let blocks = Blocks::of(state.document());
-    let (range, model) = line_model(&blocks, content, line)?;
+    let range = content.line_content_range(line).ok()?;
+    let model = line_models(state)?.swap_remove(line);
     let result = continue_line(&model, col);
     let new = result.lines.join(line_ending.as_bytes());
     let caret_offset = result.lines[..result.caret_line]
