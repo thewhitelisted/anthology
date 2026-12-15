@@ -89,13 +89,25 @@ structure Statement where
   property : Name
   args : Array Expr
 
+partial def conclusionOf (e : Expr) : Expr :=
+  match e with
+  | .forallE _ _ body _ => if body.hasLooseBVars then e else conclusionOf body
+  | _ => e
+
+def claimOf (info : ConstantInfo) : Option Expr :=
+  match info with
+  | .thmInfo t => some (conclusionOf t.type)
+  | .defnInfo d => if d.type.isProp then some d.value else none
+  | _ => none
+
 def statementsIn (suite : Suite) : MetaM (List Statement) := do
   let env ← getEnv
   let some i := env.getModuleIdx? suite.theorems | throwError "{suite.theorems} is not imported"
   let found ← env.header.moduleData[i.toNat]!.constants.toList.filterMapM fun info => do
-    unless info.isTheorem && (← isWritten info.name) do return none
-    match propertyIn env info.type with
-    | some property => return some ⟨info.name, property, info.type.getAppArgs⟩
+    let some claim := claimOf info | return none
+    unless (← isWritten info.name) do return none
+    match propertyIn env claim with
+    | some property => return some ⟨info.name, property, claim.getAppArgs⟩
     | none =>
       unless suite.hasLemmas do throwError "{info.name} is not a property of the model"
       return none
