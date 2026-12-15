@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use anthology_app::{emphasis_delimiters, emphasis_word_at};
 use anthology_parse::parse;
@@ -253,4 +254,17 @@ fn dragging_across_emphasis_words_spans_whole_words_without_the_outer_delimiters
     assert_eq!(span("_two words_", 6, 2), exclusive(10, 1));
     assert_eq!(span("_two\nwords_", 2, 7), exclusive(1, 10));
     assert_eq!(span("_snake_case_", 3, 3), exclusive(1, 11));
+}
+
+#[test]
+#[ignore = "a timing check on a 1 MB line; run with --ignored"]
+fn a_double_click_on_a_one_megabyte_emphasis_line_takes_well_under_ten_seconds() {
+    let text = "_ab_ cd ".repeat(1 << 17);
+    let buffer = loaded(&text);
+    let document = parse(&text);
+    let at = text.len() / 2 + 1;
+    let started = Instant::now();
+    assert_eq!(emphasis_word_at(&buffer, &document, at), Ok(at..at + 2));
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
 }

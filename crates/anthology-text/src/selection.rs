@@ -120,6 +120,16 @@ fn shows_as_emoji(first: char, grapheme: &str) -> bool {
     first.is_emoji_char() && !rest.any(|c| c == '\u{FE0E}') && (presentation || marked)
 }
 
+#[cfg(test)]
+thread_local! {
+    static PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn probe() {
+    #[cfg(test)]
+    PROBES.with(|probes| probes.set(probes.get() + 1));
+}
+
 fn word_class(grapheme: &str) -> WordClass {
     match grapheme.chars().next() {
         Some(c) if shows_as_emoji(c, grapheme) => WordClass::Emoji,
@@ -159,11 +169,27 @@ impl Content {
         let text = self
             .slice(line.clone())
             .expect("a line's content range lies inside the text on char boundaries");
+        let mut on_line: Vec<&Range<usize>> = delimiters
+            .iter()
+            .filter(|d| {
+                probe();
+                d.start < line.end && line.start < d.end
+            })
+            .collect();
+        on_line.sort_unstable_by_key(|d| d.start);
+        let mut pending = on_line.into_iter().peekable();
+        let mut masked_until = 0;
         let classes: Vec<(usize, WordClass)> = text
             .grapheme_indices(true)
             .map(|(start, grapheme)| {
                 let absolute = line.start + start;
-                let class = if delimiters.iter().any(|d| d.contains(&absolute)) {
+                while let Some(d) = pending.next_if(|d| {
+                    probe();
+                    d.start <= absolute
+                }) {
+                    masked_until = masked_until.max(d.end);
+                }
+                let class = if absolute < masked_until {
                     WordClass::Other
                 } else {
                     word_class(grapheme)
@@ -196,5 +222,40 @@ impl Content {
                 self.line_range(self.line_of(at))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PROBES;
+    use crate::{Loaded, TextBuffer};
+
+    #[test]
+    fn delimiter_probes_grow_with_line_and_delimiter_count_not_their_product() {
+        let units = 2000;
+        let line = "_a_ ".repeat(units);
+        let text = format!("{line}\n{line}\n{line}");
+        let Loaded::Editable(buffer) = TextBuffer::load(text.as_bytes().to_vec()) else {
+            panic!("ASCII text loads as editable");
+        };
+        let delimiters: Vec<_> = (0..3 * units)
+            .flat_map(|unit| {
+                let start = unit * 4 + unit / units;
+                [start..start + 1, start + 2..start + 3]
+            })
+            .collect();
+        let clicked = line.len() + 1;
+        let clusters = line.len();
+        PROBES.with(|probes| probes.set(0));
+        assert_eq!(
+            buffer.word_at_with_delimiters(clicked + 1, &delimiters),
+            Ok(clicked + 1..clicked + 2)
+        );
+        let probes = PROBES.with(std::cell::Cell::get);
+        assert!(
+            probes <= delimiters.len() + 2 * clusters,
+            "{probes} probes for {clusters} clusters and {} delimiters",
+            delimiters.len()
+        );
     }
 }
