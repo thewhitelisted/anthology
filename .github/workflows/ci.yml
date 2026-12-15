@@ -178,6 +178,9 @@ jobs:
         working-directory: lean
         run: lake build
 
+      - name: Check the index statements on every small history
+        run: lean/.lake/build/bin/anthology-index-model bounded
+
       - name: Audit Lean axioms
         run: tools/lean-audit.sh
 
