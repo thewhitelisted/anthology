@@ -90,3 +90,48 @@ fn an_unsaved_tab_shows_a_dot_in_place_of_the_close_cross() {
     assert_eq!(tab_marker(false), "\u{00D7}");
     assert_eq!((UNSAVED_DOT, CLOSE_CROSS), ("\u{25CF}", "\u{00D7}"));
 }
+
+fn launch_bytes(bytes: &[u8]) -> (anthology_app::launch::Startup, Vec<u8>) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("note.md");
+    fs::write(&path, bytes).expect("write");
+    let started = start_from(&path).expect("start");
+    let on_disk = fs::read(&path).expect("read");
+    (started, on_disk)
+}
+
+fn nul_at(len: usize, at: usize) -> Vec<u8> {
+    let mut bytes = vec![b'a'; len];
+    bytes[at] = 0;
+    bytes
+}
+
+#[test]
+fn a_nul_in_the_first_8000_bytes_at_launch_is_refused_and_left_on_disk() {
+    for bytes in [nul_at(1, 0), nul_at(9000, 0), nul_at(9000, 7999)] {
+        let (started, on_disk) = launch_bytes(&bytes);
+        assert!(started.note.is_none());
+        assert_eq!(started.notice, Some(not_text_notice("note.md")));
+        assert_eq!(on_disk, bytes);
+    }
+}
+
+#[test]
+fn a_nul_from_byte_8000_on_at_launch_opens_an_editable_tab() {
+    for bytes in [nul_at(8001, 8000), nul_at(9000, 8999)] {
+        let (started, _) = launch_bytes(&bytes);
+        let note = started.note.expect("opens");
+        assert!(!note.is_read_only());
+        assert_eq!(note.text().as_bytes(), bytes.as_slice());
+        assert_eq!(started.notice, None);
+    }
+}
+
+#[test]
+fn an_empty_file_at_launch_opens_an_editable_tab() {
+    let (started, _) = launch_bytes(b"");
+    let note = started.note.expect("opens");
+    assert!(!note.is_read_only());
+    assert_eq!(note.text(), "");
+    assert_eq!(started.notice, None);
+}

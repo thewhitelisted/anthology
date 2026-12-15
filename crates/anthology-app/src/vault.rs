@@ -53,6 +53,12 @@ pub trait VaultSource {
     fn list(&self, folder: &Path) -> Result<Vec<Entry>, VaultError>;
 }
 
+pub const TEXT_SNIFF_LEN: usize = 8000;
+
+pub fn is_text_file(bytes: &[u8]) -> bool {
+    !bytes[..bytes.len().min(TEXT_SNIFF_LEN)].contains(&0) && std::str::from_utf8(bytes).is_ok()
+}
+
 pub fn is_listed(rel: &Path, is_symlink: bool) -> bool {
     !is_symlink && is_vault_relative(rel) && !is_hidden(rel)
 }

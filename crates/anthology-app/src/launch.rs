@@ -1,7 +1,8 @@
 use std::path::Path;
 
 use crate::editor_state::EditorState;
-use crate::vault::{DiskVault, VaultSource, resolve_launch};
+use crate::vault::{DiskVault, VaultSource, is_text_file, resolve_launch};
+use anthology_vault::disk_guard::read_guarded;
 
 pub const APP_NAME: &str = "Anthology";
 
@@ -30,9 +31,9 @@ pub fn start_from(arg: &Path) -> Result<Startup, String> {
         });
     };
     let path = vault.root().join(&rel);
-    let state = EditorState::open_file(&path)
-        .map_err(|err| format!("failed to open {}: {err}", path.display()))?;
-    if state.is_read_only() {
+    let read =
+        read_guarded(&path).map_err(|err| format!("failed to open {}: {err}", path.display()))?;
+    if !is_text_file(&read.bytes) {
         return Ok(Startup {
             vault,
             note: None,
@@ -41,7 +42,7 @@ pub fn start_from(arg: &Path) -> Result<Startup, String> {
     }
     Ok(Startup {
         vault,
-        note: Some(state),
+        note: Some(EditorState::from_read(&path, read)),
         notice: None,
     })
 }

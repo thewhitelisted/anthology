@@ -14,7 +14,7 @@ use anthology_text::{
     map_offset,
 };
 use anthology_vault::disk_guard::{
-    self, DiskHash, ReadError, SaveConflict, SaveError, SaveOutcome,
+    self, DiskHash, GuardedRead, ReadError, SaveConflict, SaveError, SaveOutcome,
 };
 
 pub const MOUSE_DRAG_THRESHOLD_PX: f32 = 5.0;
@@ -157,12 +157,15 @@ impl EditorState {
     }
 
     pub fn open_file(path: &Path) -> Result<Self, ReadError> {
-        let read = disk_guard::read_guarded(path)?;
+        Ok(Self::from_read(path, disk_guard::read_guarded(path)?))
+    }
+
+    pub fn from_read(path: &Path, read: GuardedRead) -> Self {
         let source = DocumentSource::File {
             path: path.to_path_buf(),
             disk_hash: Some(read.disk_hash),
         };
-        Ok(Self::from_loaded(TextBuffer::load(read.bytes), source))
+        Self::from_loaded(TextBuffer::load(read.bytes), source)
     }
 
     fn from_loaded(loaded: Loaded, source: DocumentSource) -> Self {

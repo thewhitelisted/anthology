@@ -5,7 +5,8 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 
 use anthology_app::vault::{
-    DiskVault, Entry, EntryKind, LaunchError, VaultError, VaultSource, is_listed, resolve_launch,
+    DiskVault, Entry, EntryKind, LaunchError, TEXT_SNIFF_LEN, VaultError, VaultSource, is_listed,
+    is_text_file, resolve_launch,
 };
 
 fn fixture_vault() -> PathBuf {
@@ -211,4 +212,36 @@ fn opening_a_file_as_a_vault_fails() {
         DiskVault::open(&fixture_vault().join("Welcome.md")),
         Err(VaultError::NotAFolder(_))
     ));
+}
+
+fn with_nul_at(len: usize, at: usize) -> Vec<u8> {
+    let mut bytes = vec![b'a'; len];
+    bytes[at] = 0;
+    bytes
+}
+
+#[test]
+fn the_text_check_refuses_a_nul_in_the_first_8000_bytes_only() {
+    assert_eq!(TEXT_SNIFF_LEN, 8000);
+    assert!(!is_text_file(&with_nul_at(1, 0)));
+    assert!(!is_text_file(&with_nul_at(9000, 0)));
+    assert!(!is_text_file(&with_nul_at(9000, 7999)));
+    assert!(!is_text_file(&with_nul_at(7999, 7998)));
+    assert!(!is_text_file(&with_nul_at(8000, 7999)));
+    assert!(is_text_file(&with_nul_at(8001, 8000)));
+    assert!(is_text_file(&with_nul_at(9000, 8000)));
+    assert!(is_text_file(&with_nul_at(9000, 8999)));
+}
+
+#[test]
+fn the_text_check_opens_valid_utf8_and_empty_and_refuses_invalid_anywhere() {
+    assert!(is_text_file(b""));
+    assert!(is_text_file("caf\u{e9} \u{65e5}\n".as_bytes()));
+    assert!(is_text_file(b"\xEF\xBB\xBFbom\n"));
+    assert!(is_text_file(&[b'a'; 8000]));
+    assert!(!is_text_file(b"bad \xFF bytes"));
+    assert!(!is_text_file(b"\xC3"));
+    let mut late = vec![b'a'; 9000];
+    late[8999] = 0xFF;
+    assert!(!is_text_file(&late));
 }
