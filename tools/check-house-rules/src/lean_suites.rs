@@ -43,6 +43,10 @@ pub const COMPARISONS: &[(&str, &str)] = &[
         "anthology-taskline-model",
         "lean_task_line_model_matches_rust",
     ),
+    (
+        "anthology-taskline-model",
+        "recorded_readings_match_the_production_reader",
+    ),
     ("anthology-vim-model", "emphasis_word_matches_lean_model"),
 ];
 
