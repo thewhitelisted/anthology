@@ -335,7 +335,8 @@ def Tally.merge (t u : Tally) : Tally :=
 def bounded : IO UInt32 := do
   let statements := (Bounded.statements correct).toArray
   let empty : Found := ⟨0, statements.map (fun _ => {}), #[]⟩
-  let short := Bounded.worlds.map (fun w => Task.spawn (fun _ => explore 2 1 statements ⟨[], w⟩ empty))
+  let short := Bounded.worlds.flatMap (fun w => (Bounded.moves' w (Bounded.nowAt 0)).map (fun (s, w') =>
+    Task.spawn (fun _ => explore 2 1 statements ⟨[s], w'⟩ empty)))
   let long := Bounded.scannedFirst.flatMap (fun w =>
     let (s, w') := Bounded.launch w
     (Bounded.moves' w' (Bounded.nowAt 1)).map (fun (s2, w2) =>
