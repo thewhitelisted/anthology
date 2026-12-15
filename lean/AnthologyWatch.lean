@@ -7,4 +7,3 @@ import AnthologyWatch.WrongModels
 import AnthologyWatch.Instances
 import AnthologyWatch.RunTheorems
 import AnthologyWatch.RunWrong
-import AnthologyWatch.LockWrong
