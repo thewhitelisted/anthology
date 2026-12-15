@@ -139,6 +139,7 @@ impl<R: Reader> Reader for Recorder<R> {
 struct StaticReader {
     lines: Vec<Line>,
     converts: Vec<bool>,
+    shifts: Vec<usize>,
 }
 
 impl Reader for StaticReader {
@@ -153,6 +154,7 @@ impl Reader for StaticReader {
         });
         if doc.get(line) != Some(&read.text) {
             read.parsed_item = self.converts.get(line).copied().unwrap_or(true);
+            read.quote_len += self.shifts.get(line).copied().unwrap_or(0);
         }
         read
     }
@@ -355,10 +357,11 @@ fn random_line(rng: &mut Rng) -> Line {
     }
 }
 
-fn static_reader(lines: &[Line], converts: Vec<bool>) -> StaticReader {
+fn static_reader(lines: &[Line], converts: Vec<bool>, shifts: Vec<usize>) -> StaticReader {
     StaticReader {
         lines: lines.to_vec(),
         converts,
+        shifts,
     }
 }
 
@@ -372,9 +375,9 @@ fn verify_enumerated(oracle: &mut LeanOracle) {
             check_return(oracle, &line, caret);
             if line.parent_indent.is_none() {
                 for kind in [Kind::Task, Kind::Bullet] {
-                    for converts in [true, false] {
+                    for (converts, shift) in [(true, 0), (false, 0), (true, 2)] {
                         let lines = std::slice::from_ref(&line);
-                        let reader = static_reader(lines, vec![converts]);
+                        let reader = static_reader(lines, vec![converts], vec![shift]);
                         check_toggle(oracle, reader, kind, &texts(lines), 0, 0, (0, caret));
                     }
                 }
@@ -392,6 +395,7 @@ fn verify_random(oracle: &mut LeanOracle) {
         let count = 1 + rng.below(4);
         let lines: Vec<Line> = (0..count).map(|_| random_line(&mut rng)).collect();
         let converts = (0..count).map(|_| rng.below(4) != 0).collect();
+        let shifts = (0..count).map(|_| rng.below(6) / 4).collect();
         let lo = rng.below(count + 1);
         let hi = lo + rng.below(count + 1 - lo);
         let caret_line = rng.below(count + 1);
@@ -399,7 +403,7 @@ fn verify_random(oracle: &mut LeanOracle) {
             .get(caret_line)
             .map_or(0, |l| rng.below(l.text.len() + 2));
         let kind = *rng.pick(&[Kind::Task, Kind::Bullet]);
-        let reader = static_reader(&lines, converts);
+        let reader = static_reader(&lines, converts, shifts);
         check_toggle(
             oracle,
             reader,
@@ -439,6 +443,9 @@ const DOC_ATOMS: &[&str] = &[
     "- [ ] ",
     "<!-- x -->",
     "</div>",
+    "    > a",
+    "    - > a",
+    "  > b",
 ];
 
 fn random_doc_line(rng: &mut Rng) -> Vec<u8> {
@@ -500,6 +507,13 @@ fn verify_documents(oracle: &mut LeanOracle) {
             let (c, i) = check_document(oracle, &mut rng, &doc);
             changed += c;
             items += i;
+            for kind in [Kind::Task, Kind::Bullet] {
+                for (line, text) in doc.iter().enumerate() {
+                    for col in [0, text.len() / 2, text.len()] {
+                        check_toggle(oracle, parsed_reader(&doc), kind, &doc, 0, 1, (line, col));
+                    }
+                }
+            }
         }
     }
     for _ in 0..test_knobs::scaled(6_000) {
