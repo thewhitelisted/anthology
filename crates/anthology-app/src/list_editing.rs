@@ -165,14 +165,18 @@ impl Lines {
                 let range = starts[n]..starts[n] + text.len();
                 let (quote_len, quote_outer_len) = quote_of(n);
                 let marker_start = range.start + quote_len + leading_ws(&text[quote_len..]);
-                let parent_indent = blocks.parent_item_marker(marker_start).map(|parent| {
+                let parent_indent = blocks.parent_item_marker(marker_start).and_then(|parent| {
                     let parent_line = starts.partition_point(|&start| start <= parent) - 1;
                     let (parent_quote, _) = quote_of(parent_line);
                     let parent_col = parent - starts[parent_line];
-                    texts[parent_line][parent_quote..parent_col]
-                        .iter()
-                        .map(|&b| if b == b'\t' { b } else { b' ' })
-                        .collect()
+                    texts[parent_line]
+                        .get(parent_quote..parent_col)
+                        .map(|indent| {
+                            indent
+                                .iter()
+                                .map(|&b| if b == b'\t' { b } else { b' ' })
+                                .collect()
+                        })
                 });
                 Line {
                     text: text.clone(),
