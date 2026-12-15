@@ -3,6 +3,7 @@ pub mod clock;
 pub mod command_registry;
 pub mod editor_state;
 pub mod editor_view;
+pub mod fonts;
 pub mod layout_adapter;
 pub mod mouse_selection;
 pub mod pill;
@@ -24,6 +25,7 @@ pub use editor_view::{
     CancelTask, EditorView, Quit, ToggleTask, bind_editor_keys, editor_key_bindings,
     heading_hang_offset, resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
 };
+pub use fonts::{BUNDLED_BODY_FAMILY, load_bundled_fonts};
 pub use layout_adapter::VimLayoutAdapter;
 pub use mouse_selection::{MouseSelection, Press, PressOutcome};
 pub use shaper::GpuiTextShaper;

@@ -372,6 +372,31 @@ fn app_brand_assets_are_allowed_without_comment_scanning() {
 }
 
 #[test]
+fn bundled_fonts_and_their_licence_are_allowed_only_in_the_app_fonts_folder() {
+    for path in [
+        "crates/anthology-app/assets/fonts/SourceSerif4-Regular.otf",
+        "crates/anthology-app/assets/fonts/LICENSE-OFL",
+    ] {
+        assert_eq!(kind(path), Kind::NoComments, "{path}");
+        assert_eq!(file_violation(path), None, "{path}");
+    }
+    for path in [
+        "crates/anthology-app/assets/brand/SourceSerif4-Regular.otf",
+        "crates/anthology-app/assets/fonts/SourceSerif4-Regular.ttf",
+        "crates/anthology-app/assets/fonts/OFL",
+        "crates/anthology-app/LICENSE-OFL",
+    ] {
+        assert_eq!(kind(path), Kind::Unknown, "{path}");
+        assert!(file_violation(path).is_some(), "{path}");
+    }
+    assert_eq!(
+        kind("crates/anthology-app/assets/fonts/OFL.txt"),
+        Kind::Prose
+    );
+    assert!(file_violation("crates/anthology-app/assets/fonts/OFL.txt").is_some());
+}
+
+#[test]
 fn a_crate_without_the_workspace_lints_is_reported() {
     let path = "crates/a/Cargo.toml";
     let good = "[package]\nname = \"a\"\n\n[lints]\nworkspace = true\n";

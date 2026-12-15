@@ -163,7 +163,7 @@ impl Default for EditorTheme {
             pill_border: rgb(0xDBD8D2).into(),
             pill_text: rgb(0x5A5752).into(),
             tag_bg: rgb(0xEFEEEA).into(),
-            body_font_family: "Iowan Old Style",
+            body_font_family: crate::fonts::BUNDLED_BODY_FAMILY,
             mono_font_family: "Menlo",
             ui_font_family: ".SystemUIFont",
             body_font_size: 17.0,
