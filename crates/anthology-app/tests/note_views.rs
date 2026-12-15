@@ -1,6 +1,7 @@
 use std::fs;
 
 use anthology_app::{BufferChange, EditorState, NoteView};
+use anthology_layout::{LayoutConfig, MonospaceShaper};
 use anthology_text::{AppliedEdit, Selection, SelectionKind, VisualKind};
 
 fn caret(view: &mut NoteView) -> usize {
@@ -188,3 +189,116 @@ fn dropping_the_active_view_keeps_the_others_positions() {
     drop(a);
     assert_eq!(caret(&mut b), 4);
 }
+
+const GOAL_TEXT: &str = "01234567890123456789\nab\n01234567890123456789";
+
+fn shaper() -> MonospaceShaper {
+    MonospaceShaper::new(10.0, 20.0)
+}
+
+fn config(viewport_height: f32) -> LayoutConfig {
+    LayoutConfig {
+        max_width: Some(1200.0),
+        viewport_height,
+    }
+}
+
+fn sixty_lines() -> String {
+    (0..60).map(|i| format!("line {i}\n")).collect()
+}
+
+#[test]
+fn a_view_keeps_its_goal_column_while_another_view_reads_the_note() {
+    let mut a = NoteView::open(EditorState::from_text(GOAL_TEXT));
+    let mut b = a.another_view();
+    a.state().set_caret(5);
+    let layout = a
+        .state()
+        .build_layout(&shaper(), config(200.0))
+        .expect("layout");
+    a.state().move_down_in_layout(&layout, false);
+    let _ = b.state().selection();
+    assert_eq!(a.state().goal_x(), Some(50.0));
+}
+
+#[test]
+fn moving_down_twice_with_another_view_read_between_lands_where_one_view_would() {
+    let mut solo = EditorState::from_text(GOAL_TEXT);
+    solo.set_caret(5);
+    let layout = solo.build_layout(&shaper(), config(200.0)).expect("layout");
+    solo.move_down_in_layout(&layout, false);
+    solo.move_down_in_layout(&layout, false);
+    assert_eq!(solo.selection().head, 29);
+
+    let mut a = NoteView::open(EditorState::from_text(GOAL_TEXT));
+    let mut b = a.another_view();
+    a.state().set_caret(5);
+    let layout = a
+        .state()
+        .build_layout(&shaper(), config(200.0))
+        .expect("layout");
+    a.state().move_down_in_layout(&layout, false);
+    let _ = b.state().selection();
+    a.state().move_down_in_layout(&layout, false);
+    assert_eq!(caret(&mut a), 29);
+}
+
+#[test]
+fn an_edit_at_an_offscreen_caret_still_scrolls_back_after_another_view_reads() {
+    let mut a = NoteView::open(EditorState::from_text(sixty_lines()));
+    let mut b = a.another_view();
+    a.state().set_caret(2);
+    let mut layout = a
+        .state()
+        .build_layout(&shaper(), config(100.0))
+        .expect("layout");
+    a.state().follow_caret(&mut layout);
+    a.state().set_scroll_y(600.0);
+    assert!(a.state().delete_forward());
+    let _ = b.state().selection();
+    let mut layout = a
+        .state()
+        .build_layout(&shaper(), config(100.0))
+        .expect("layout");
+    a.state().follow_caret(&mut layout);
+    assert_eq!(a.state().scroll_y(), 0.0);
+}
+
+#[test]
+fn another_views_edit_does_not_scroll_a_view_scrolled_away_from_its_caret() {
+    let mut a = NoteView::open(EditorState::from_text(sixty_lines()));
+    let mut b = a.another_view();
+    a.state().set_caret(2);
+    let mut layout = a
+        .state()
+        .build_layout(&shaper(), config(100.0))
+        .expect("layout");
+    a.state().follow_caret(&mut layout);
+    a.state().set_scroll_y(600.0);
+    b.state().set_caret(0);
+    b.state().insert_text("x");
+    assert_eq!(caret(&mut a), 3);
+    let mut layout = a
+        .state()
+        .build_layout(&shaper(), config(100.0))
+        .expect("layout");
+    a.state().follow_caret(&mut layout);
+    assert_eq!(a.state().scroll_y(), 600.0);
+}
+
+#[test]
+fn another_views_edit_leaves_an_unfollowed_caret_for_the_next_follow() {
+    let mut a = NoteView::open(EditorState::from_text(sixty_lines()));
+    let mut b = a.another_view();
+    a.state().set_scroll_y(600.0);
+    a.state().set_caret(2);
+    b.state().set_caret(0);
+    b.state().insert_text("x");
+    let mut layout = a
+        .state()
+        .build_layout(&shaper(), config(100.0))
+        .expect("layout");
+    a.state().follow_caret(&mut layout);
+    assert_eq!(a.state().scroll_y(), 0.0);
+}
+

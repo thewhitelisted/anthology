@@ -945,6 +945,9 @@ impl EditorState {
     }
 
     pub fn carry_position(&self, position: ViewPosition, changes: &[BufferChange]) -> ViewPosition {
+        if changes.is_empty() {
+            return position;
+        }
         let shape = position.cursor.shape;
         let Some(content) = self.content() else {
             return ViewPosition {
