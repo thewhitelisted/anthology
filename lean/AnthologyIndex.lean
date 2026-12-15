@@ -11,3 +11,5 @@ import AnthologyIndex.WrongModels
 import AnthologyIndex.WrongFacts
 import AnthologyIndex.Instances
 import AnthologyIndex.Shared
+import AnthologyIndex.Bounded
+import AnthologyIndex.BoundedSound

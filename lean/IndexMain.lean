@@ -278,7 +278,119 @@ partial def loop (stdin : IO.FS.Stream) (stdout : IO.FS.Stream) : IO Unit := do
   stdout.flush
   loop stdin stdout
 
-def main (args : List String) : IO Unit := do
+structure Tally where
+  instances : Nat := 0
+  held : Nat := 0
+  failed : Nat := 0
+  first : Option (List Step) := none
+
+def Tally.add (t : Tally) (steps : List Step) (cs : List Bounded.Check) : Tally :=
+  let bad := cs.filter (fun x => !x.holds)
+  { instances := t.instances + cs.length
+    held := t.held + (cs.filter (·.hyp)).length
+    failed := t.failed + bad.length
+    first := if bad.isEmpty then t.first
+      else match t.first with
+        | some f => if steps.length < f.length then some steps else some f
+        | none => some steps }
+
+partial def visit (depth : Nat) (x : Bounded.Case) (f : Bounded.Case → IO Bool) : IO Bool := do
+  if !x.steps.isEmpty then
+    if ← f x then return true
+  if x.steps.length < depth then
+    for y in Bounded.moves' x.world (Bounded.nowAt x.steps.length) do
+      if ← visit depth ⟨x.steps ++ [y.1], y.2⟩ f then return true
+  return false
+
+def visitAll (f : Bounded.Case → IO Bool) : IO Bool := do
+  if ← Bounded.worlds.anyM (fun w => visit 2 ⟨[], w⟩ f) then return true
+  Bounded.scannedFirst.anyM (fun w =>
+    let (s, w') := Bounded.launch w
+    visit 3 ⟨[s], w'⟩ f)
+
+structure Found where
+  count : Nat
+  tallies : Array Tally
+  caught : Array Bounded.Caught
+
+instance : Inhabited Found := ⟨⟨0, #[], #[]⟩⟩
+
+partial def explore (depth least : Nat) (statements : Array (String × (Bounded.Case → List Bounded.Check)))
+    (x : Bounded.Case) (acc : Found) : Found :=
+  let acc := if x.steps.length < least then acc
+    else ⟨acc.count + 1, (acc.tallies.zip statements).map (fun (t, st) => t.add x.steps (st.2 x)),
+      acc.caught ++ (Bounded.arrivalCandidates correct [x]).toArray⟩
+  if x.steps.length < depth then
+    (Bounded.moves' x.world (Bounded.nowAt x.steps.length)).foldl
+      (fun acc y => explore depth least statements ⟨x.steps ++ [y.1], y.2⟩ acc) acc
+  else acc
+
+def Tally.merge (t u : Tally) : Tally :=
+  { instances := t.instances + u.instances, held := t.held + u.held, failed := t.failed + u.failed
+    first := match t.first, u.first with
+      | some f, some g => if g.length < f.length then some g else some f
+      | some f, none => some f
+      | none, g => g }
+
+def bounded : IO UInt32 := do
+  let statements := (Bounded.statements correct).toArray
+  let empty : Found := ⟨0, statements.map (fun _ => {}), #[]⟩
+  let short := Bounded.worlds.map (fun w => Task.spawn (fun _ => explore 2 1 statements ⟨[], w⟩ empty))
+  let long := Bounded.scannedFirst.flatMap (fun w =>
+    let (s, w') := Bounded.launch w
+    (Bounded.moves' w' (Bounded.nowAt 1)).map (fun (s2, w2) =>
+      Task.spawn (fun _ => explore 3 3 statements ⟨[s, s2], w2⟩ empty)))
+  let tasks := short ++ long
+  let found := tasks.map Task.get
+  let count := (found.map (·.count)).sum
+  let tallies := found.foldl (fun acc f => (acc.zip f.tallies).map (fun (t, u) => t.merge u)) empty.tallies
+  let mut status : UInt32 := 0
+  IO.println s!"every history of 1 or 2 steps from {Bounded.worlds.length} starting vaults, and of 3 steps after a launch scan of {Bounded.scannedFirst.length} of them: {count}"
+  for (t, st) in tallies.zip statements do
+    IO.println s!"{st.1}: {t.instances} instances, hypotheses held in {t.held}, {t.failed} failed"
+    if let some f := t.first then
+      status := 1
+      IO.println s!"  smallest counterexample: {showHistory f}"
+  let cs := (found.flatMap (·.caught.toList))
+  IO.println s!"arrival_order_free: {cs.length} caught-up histories without online-only files compared pairwise"
+  if let some (x, y) := Bounded.arrivalClash cs then
+    status := 1
+    IO.println s!"  counterexample: {showHistory x.steps}\n  against: {showHistory y.steps}"
+  return status
+
+def caughtWrong (name : String) (cfg : Config) : IO (Option (List Step)) := do
+  if name = "arrival_order_free" then
+    let caught ← IO.mkRef (#[] : Array Bounded.Caught)
+    let _ ← visitAll (fun x => do
+      caught.modify (· ++ (Bounded.arrivalCandidates cfg [x]).toArray)
+      return false)
+    return (Bounded.arrivalClash (← caught.get).toList).map (·.1.steps)
+  let some st := (Bounded.statements cfg).find? (·.1 == name) | return none
+  let found ← IO.mkRef none
+  let _ ← visitAll (fun x => do
+    if (st.2 x).any (fun c => !c.holds) then
+      found.set (some x.steps)
+      return true
+    return false)
+  found.get
+
+def boundedWrong : IO UInt32 := do
+  let mut status : UInt32 := 0
+  for (name, cfg) in Bounded.wrongs do
+    match ← caughtWrong name cfg with
+    | some f => IO.println s!"{name} caught {repr cfg}: {showHistory f}"
+    | none =>
+      status := 1
+      IO.println s!"{name} missed {repr cfg}"
+  return status
+
+def main (args : List String) : IO UInt32 := do
   match args with
-  | ["scenarios"] => for s in scenarios do IO.println (showHistory s)
-  | _ => loop (← IO.getStdin) (← IO.getStdout)
+  | ["scenarios"] => do
+    for s in scenarios do IO.println (showHistory s)
+    return 0
+  | ["bounded"] => bounded
+  | ["bounded-wrong"] => boundedWrong
+  | _ => do
+    loop (← IO.getStdin) (← IO.getStdout)
+    return 0
