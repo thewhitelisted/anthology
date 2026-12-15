@@ -339,6 +339,7 @@ impl EditorView {
     }
 
     fn on_backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
+        self.catch_up_with_other_views();
         self.marked_range = None;
         if let Some(applied) = self.note.state().backspace_with_edits() {
             self.vim.notify_edited(&applied);
@@ -347,6 +348,7 @@ impl EditorView {
     }
 
     fn on_delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
+        self.catch_up_with_other_views();
         self.marked_range = None;
         if let Some(applied) = self.note.state().delete_forward_with_edits() {
             self.vim.notify_edited(&applied);
@@ -355,6 +357,7 @@ impl EditorView {
     }
 
     fn on_enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
+        self.catch_up_with_other_views();
         self.marked_range = None;
         if let Some(applied) = self.note.state().insert_newline_with_edits() {
             self.vim.notify_edited(&applied);
@@ -363,6 +366,7 @@ impl EditorView {
     }
 
     fn on_tab(&mut self, _: &Tab, _: &mut Window, cx: &mut Context<Self>) {
+        self.catch_up_with_other_views();
         self.marked_range = None;
         let range = self.note.state().selected_range();
         if let Some(applied) = self.note.state().replace_range_with_edits(range, "    ") {
@@ -463,6 +467,7 @@ impl EditorView {
     }
 
     fn on_undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        self.catch_up_with_other_views();
         self.marked_range = None;
         if let Some(applied) = self.note.state().undo_with_edits() {
             self.vim.notify_edited(&applied);
@@ -471,6 +476,7 @@ impl EditorView {
     }
 
     fn on_redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        self.catch_up_with_other_views();
         self.marked_range = None;
         if let Some(applied) = self.note.state().redo_with_edits() {
             self.vim.notify_edited(&applied);
@@ -484,6 +490,7 @@ impl EditorView {
     }
 
     fn on_reload(&mut self, _: &Reload, _: &mut Window, cx: &mut Context<Self>) {
+        self.catch_up_with_other_views();
         self.marked_range = None;
         if let Ok(Some(applied)) = self.note.state().reload_from_disk_with_edits() {
             self.vim.notify_edited(&applied);
@@ -498,6 +505,7 @@ impl EditorView {
     }
 
     fn on_cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
+        self.catch_up_with_other_views();
         let selected = self.note.state().selected_text();
         if let Some(text) = selected {
             self.marked_range = None;
@@ -510,6 +518,7 @@ impl EditorView {
     }
 
     fn on_paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        self.catch_up_with_other_views();
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.marked_range = None;
             let range = self.note.state().selected_range();
@@ -539,6 +548,7 @@ impl EditorView {
     }
 
     fn run_command(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.catch_up_with_other_views();
         self.marked_range = None;
         if let Ok(name) = CommandName::new(name) {
             let invocation = Invocation { name, count: None };
@@ -555,6 +565,7 @@ impl EditorView {
     }
 
     fn run_task_command_at(&mut self, command: TaskCommand, offset: usize, cx: &mut Context<Self>) {
+        self.catch_up_with_other_views();
         self.refresh_today();
         let previous_status = self.note.state().status_message().to_owned();
         let result = self
@@ -811,6 +822,7 @@ impl EntityInputHandler for EditorView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.catch_up_with_other_views();
         if self.vim.is_enabled() {
             if matches!(
                 self.vim.mode(),
@@ -877,6 +889,7 @@ impl EntityInputHandler for EditorView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.catch_up_with_other_views();
         if self.vim.is_enabled() && !matches!(self.vim.mode(), Mode::Insert | Mode::Replace) {
             return;
         }

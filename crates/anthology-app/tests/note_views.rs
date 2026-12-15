@@ -302,3 +302,32 @@ fn another_views_edit_leaves_an_unfollowed_caret_for_the_next_follow() {
     assert_eq!(a.state().scroll_y(), 0.0);
 }
 
+#[test]
+fn every_editor_view_path_that_tells_vim_of_an_edit_catches_up_with_other_views_first() {
+    let source = include_str!("../src/editor_view.rs");
+    let mut checked = Vec::new();
+    for body in source.split("\n    fn ").skip(1) {
+        let name = body.split('(').next().unwrap_or_default();
+        let body: String = body.split_whitespace().collect();
+        if name == "catch_up_with_other_views" {
+            continue;
+        }
+        let first_vim_edit = ["self.vim.notify_edited(", "self.vim.step("]
+            .iter()
+            .filter_map(|call| body.find(call))
+            .min();
+        let Some(at) = first_vim_edit else {
+            continue;
+        };
+        let caught_up = body[..at].contains("self.catch_up_with_other_views();");
+        checked.push((name.to_owned(), caught_up));
+    }
+    let late: Vec<&str> = checked
+        .iter()
+        .filter(|(_, caught_up)| !caught_up)
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(late, Vec::<&str>::new());
+    assert_eq!(checked.len(), 14);
+}
+
