@@ -1,4 +1,4 @@
-use anthology_app::{Closing, Workspace};
+use anthology_app::{Closing, TabState, Workspace};
 
 fn layout(workspace: &Workspace<&'static str>) -> Vec<(Vec<&'static str>, Option<usize>)> {
     workspace
@@ -171,10 +171,30 @@ fn closing(
     index: usize,
     unsaved: &[&str],
 ) -> Option<Closing> {
+    conflicted_closing(workspace, pane, index, unsaved, &[])
+}
+
+fn state_of(unsaved: &[&str], conflicted: &[&str], tab: &&str) -> TabState {
+    if conflicted.contains(&note_of(tab)) {
+        TabState::Conflicted
+    } else if unsaved.contains(&note_of(tab)) {
+        TabState::Unsaved
+    } else {
+        TabState::Clean
+    }
+}
+
+fn conflicted_closing(
+    workspace: &Workspace<&'static str>,
+    pane: usize,
+    index: usize,
+    unsaved: &[&str],
+    conflicted: &[&str],
+) -> Option<Closing> {
     workspace.closing_tab(
         pane,
         index,
-        |tab| unsaved.contains(&note_of(tab)),
+        |tab| state_of(unsaved, conflicted, tab),
         |a, b| note_of(a) == note_of(b),
     )
 }
@@ -249,7 +269,7 @@ fn closing_the_focused_tab_decides_for_the_active_tab_of_the_focused_pane() {
     let mut workspace = opened(&["a:1", "b:1"]);
     workspace.split_right(|_| "b:2");
     workspace.activate_tab(0, 0);
-    let unsaved = |tab: &&str| note_of(tab) != "c";
+    let unsaved = |tab: &&str| state_of(&["a", "b"], &[], tab);
     let same = |a: &&str, b: &&str| note_of(a) == note_of(b);
     assert_eq!(
         workspace.closing_focused(unsaved, same),
@@ -266,13 +286,49 @@ fn closing_the_focused_tab_decides_for_the_active_tab_of_the_focused_pane() {
 fn closing_the_focused_tab_of_an_empty_window_closes_the_window() {
     let workspace: Workspace<&str> = Workspace::new();
     assert_eq!(
-        workspace.closing_focused(|_| true, |_, _| true),
+        workspace.closing_focused(|_| TabState::Unsaved, |_, _| true),
         Closing::Window
     );
     let mut emptied = opened(&["a:1"]);
     emptied.close_tab(0, 0);
     assert_eq!(
-        emptied.closing_focused(|_| true, |_, _| true),
+        emptied.closing_focused(|_| TabState::Unsaved, |_, _| true),
         Closing::Window
+    );
+}
+
+#[test]
+fn closing_a_conflicted_tab_is_refused_even_when_another_tab_holds_the_note() {
+    let mut workspace = opened(&["a:1", "b:1", "a:2"]);
+    workspace.split_right(|_| "a:3");
+    assert_eq!(
+        conflicted_closing(&workspace, 0, 0, &["a"], &["a"]),
+        Some(Closing::KeepConflicted { pane: 0, index: 0 })
+    );
+    assert_eq!(
+        conflicted_closing(&workspace, 1, 0, &[], &["a"]),
+        Some(Closing::KeepConflicted { pane: 1, index: 0 })
+    );
+    assert_eq!(
+        conflicted_closing(&workspace, 0, 1, &["b"], &["a"]),
+        Some(Closing::KeepUnsaved { pane: 0, index: 1 })
+    );
+}
+
+#[test]
+fn closing_the_focused_conflicted_tab_is_refused_like_any_other_close() {
+    let mut workspace = opened(&["a:1", "a:2"]);
+    workspace.split_right(|_| "a:3");
+    let conflicted = |tab: &&str| state_of(&[], &["a"], tab);
+    let same = |a: &&str, b: &&str| note_of(a) == note_of(b);
+    assert_eq!(
+        workspace.closing_focused(conflicted, same),
+        Closing::KeepConflicted { pane: 1, index: 0 }
+    );
+    assert_eq!(
+        workspace.closing_focused(conflicted, same),
+        workspace
+            .closing_tab(1, 0, conflicted, same)
+            .expect("tab exists")
     );
 }

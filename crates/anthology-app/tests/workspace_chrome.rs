@@ -1,11 +1,10 @@
 use std::path::Path;
 
-use anthology_app::EditorState;
-
 use anthology_app::workspace_view::{
-    INACTIVE_PANE_OPACITY, LIVE_PREVIEW, NO_SNAPSHOTS, PANE_TAB_H, STATUSBAR_H, TITLEBAR_H,
-    UNSAVED_CLOSE, status_fields, tab_title,
+    CONFLICTED_CLOSE, INACTIVE_PANE_OPACITY, LIVE_PREVIEW, NO_SNAPSHOTS, PANE_TAB_H, STATUSBAR_H,
+    TITLEBAR_H, UNSAVED_CLOSE, UNSAVED_CLOSE_VIM, refused_close_message, status_fields, tab_title,
 };
+use anthology_app::{Closing, EditorState, NoteView, TabState};
 
 fn tokens() -> serde_json::Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tokens.json");
@@ -20,10 +19,65 @@ fn status_bar_lists_vault_snapshot_position_and_mode_in_order() {
     );
     assert_eq!(NO_SNAPSHOTS, "No snapshots yet");
     assert_eq!(LIVE_PREVIEW, "Live preview");
+}
+
+#[test]
+fn a_refused_unsaved_close_names_the_save_of_the_current_mode() {
+    let unsaved = Closing::KeepUnsaved { pane: 0, index: 1 };
     assert_eq!(
-        UNSAVED_CLOSE,
+        refused_close_message(unsaved, false),
+        Some("Unsaved changes. Save with \u{2318}S")
+    );
+    assert_eq!(
+        refused_close_message(unsaved, true),
+        Some("Unsaved changes (use :w to save or :q! to discard)")
+    );
+    assert_eq!(UNSAVED_CLOSE, "Unsaved changes. Save with \u{2318}S");
+    assert_eq!(
+        UNSAVED_CLOSE_VIM,
         "Unsaved changes (use :w to save or :q! to discard)"
     );
+}
+
+#[test]
+fn a_refused_conflicted_close_names_the_banner_in_both_modes() {
+    let conflicted = Closing::KeepConflicted { pane: 1, index: 0 };
+    for vim in [false, true] {
+        assert_eq!(
+            refused_close_message(conflicted, vim),
+            Some("Cannot close: unresolved conflict banner")
+        );
+    }
+    assert_eq!(CONFLICTED_CLOSE, "Cannot close: unresolved conflict banner");
+}
+
+#[test]
+fn an_allowed_close_has_no_refusal_message() {
+    for vim in [false, true] {
+        assert_eq!(
+            refused_close_message(Closing::Tab { pane: 0, index: 0 }, vim),
+            None
+        );
+        assert_eq!(refused_close_message(Closing::Window, vim), None);
+    }
+}
+
+#[test]
+fn every_view_of_a_note_sees_its_close_state_move_clean_unsaved_conflicted_clean() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("note.md");
+    std::fs::write(&path, "first\n").expect("seed");
+    let mut a = NoteView::open(EditorState::open_file(&path).expect("open"));
+    let b = a.another_view();
+    assert_eq!(b.text().close_state(), TabState::Clean);
+    assert!(a.state().insert_text("x"));
+    assert_eq!(b.text().close_state(), TabState::Unsaved);
+    std::fs::write(&path, "changed on disk\n").expect("external write");
+    assert!(a.state().save().is_err());
+    assert_eq!(a.text().close_state(), TabState::Conflicted);
+    assert_eq!(b.text().close_state(), TabState::Conflicted);
+    assert!(a.state().reload_from_disk().expect("reload"));
+    assert_eq!(b.text().close_state(), TabState::Clean);
 }
 
 #[test]

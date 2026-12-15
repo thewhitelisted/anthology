@@ -613,6 +613,9 @@ fn ex_quit_asks_to_close_even_when_dirty_and_write_quit_respects_conflicts() {
     let wq_conflict = h.ex("wq");
     assert!(wq_conflict.actions.is_empty());
     assert!(h.state.conflict().is_some());
+    let q_conflict = h.ex("q");
+    assert_eq!(q_conflict.actions, vec![CommandAction::CloseTab]);
+    assert!(h.state.conflict().is_some());
 
     let mut scratch = VimHarness::new("unsaved scratch\n");
     let wq_scratch = scratch.ex("wq");

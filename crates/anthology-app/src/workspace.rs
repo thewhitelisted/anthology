@@ -33,9 +33,17 @@ impl<T> Pane<T> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabState {
+    Clean,
+    Unsaved,
+    Conflicted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Closing {
     Tab { pane: usize, index: usize },
     KeepUnsaved { pane: usize, index: usize },
+    KeepConflicted { pane: usize, index: usize },
     Window,
 }
 
@@ -141,12 +149,14 @@ impl<T> Workspace<T> {
         &self,
         pane: usize,
         index: usize,
-        unsaved: impl Fn(&T) -> bool,
+        state: impl Fn(&T) -> TabState,
         same_note: impl Fn(&T, &T) -> bool,
     ) -> Option<Closing> {
         let tab = self.panes.get(pane)?.tabs.get(index)?;
-        if !unsaved(tab) {
-            return Some(Closing::Tab { pane, index });
+        match state(tab) {
+            TabState::Clean => return Some(Closing::Tab { pane, index }),
+            TabState::Conflicted => return Some(Closing::KeepConflicted { pane, index }),
+            TabState::Unsaved => {}
         }
         let held_elsewhere = self.panes.iter().enumerate().any(|(p, other_pane)| {
             other_pane
@@ -164,13 +174,13 @@ impl<T> Workspace<T> {
 
     pub fn closing_focused(
         &self,
-        unsaved: impl Fn(&T) -> bool,
+        state: impl Fn(&T) -> TabState,
         same_note: impl Fn(&T, &T) -> bool,
     ) -> Closing {
         let pane = self.focused;
         match self.panes[pane].active_index() {
             Some(index) => self
-                .closing_tab(pane, index, unsaved, same_note)
+                .closing_tab(pane, index, state, same_note)
                 .expect("the active index of a pane with tabs names one of its tabs"),
             None => Closing::Window,
         }

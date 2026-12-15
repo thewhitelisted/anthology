@@ -152,14 +152,7 @@ impl CommandRegistry {
                 Ok(Some(applied)) => CommandResult::edited(applied),
                 _ => CommandResult::noop(),
             },
-            "file.close" => {
-                if state.conflict().is_some() {
-                    state.set_status_message("Cannot close: unresolved conflict banner");
-                    CommandResult::noop()
-                } else {
-                    CommandResult::action(CommandAction::CloseTab)
-                }
-            }
+            "file.close" => CommandResult::action(CommandAction::CloseTab),
             "file.save_and_close" => match state.save() {
                 Ok(_) => CommandResult::action(CommandAction::CloseTab),
                 Err(_) => CommandResult::noop(),

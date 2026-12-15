@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::pill::token_class;
+use crate::workspace::TabState;
 use anthology_layout::{
     BoxKind, CaretShape, CursorState, Layout, LayoutConfig, RunKind, TextShaper,
 };
@@ -346,6 +347,16 @@ impl EditorState {
 
     pub fn conflict(&self) -> Option<&SaveConflict> {
         self.conflict.as_deref()
+    }
+
+    pub fn close_state(&self) -> TabState {
+        if self.conflict.is_some() {
+            TabState::Conflicted
+        } else if self.is_dirty() {
+            TabState::Unsaved
+        } else {
+            TabState::Clean
+        }
     }
 
     pub fn selected_range(&self) -> Range<usize> {

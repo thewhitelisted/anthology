@@ -4,6 +4,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use crate::editor_state::{BufferChange, EditStamp, EditorState, ViewPosition};
+use crate::workspace::TabState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct ViewId(u64);
@@ -165,6 +166,10 @@ impl NoteText<'_> {
 
     pub fn is_dirty(&self) -> bool {
         self.0.state.is_dirty()
+    }
+
+    pub fn close_state(&self) -> TabState {
+        self.0.state.close_state()
     }
 
     pub fn edit_stamp(&self) -> Option<EditStamp> {

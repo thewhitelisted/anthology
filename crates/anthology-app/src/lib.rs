@@ -41,5 +41,5 @@ pub use shaper::GpuiTextShaper;
 pub use task_feedback::{CompletionFeedback, Toast};
 pub use theme::{EditorTheme, TaskTone};
 pub use vim_host::{VimHost, VimStepReport};
-pub use workspace::{Closing, Pane, Workspace};
+pub use workspace::{Closing, Pane, TabState, Workspace};
 pub use workspace_view::{CloseActiveTab, SplitRight, WorkspaceView, bind_workspace_keys};

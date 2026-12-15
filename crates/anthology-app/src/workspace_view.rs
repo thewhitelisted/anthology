@@ -10,7 +10,7 @@ use crate::editor_view::{EditorEvent, EditorView};
 use crate::note_views::NoteView;
 use crate::theme::EditorTheme;
 use crate::vault::VaultSource;
-use crate::workspace::{Closing, Workspace};
+use crate::workspace::{Closing, TabState, Workspace};
 
 actions!(anthology_workspace, [SplitRight, CloseActiveTab]);
 
@@ -23,7 +23,9 @@ pub const NO_SNAPSHOTS: &str = "No snapshots yet";
 pub const LIVE_PREVIEW: &str = "Live preview";
 pub const UNSAVED_DOT: &str = "\u{25CF}";
 pub const CLOSE_CROSS: &str = "\u{00D7}";
-pub const UNSAVED_CLOSE: &str = "Unsaved changes (use :w to save or :q! to discard)";
+pub const UNSAVED_CLOSE_VIM: &str = "Unsaved changes (use :w to save or :q! to discard)";
+pub const UNSAVED_CLOSE: &str = "Unsaved changes. Save with \u{2318}S";
+pub const CONFLICTED_CLOSE: &str = "Cannot close: unresolved conflict banner";
 
 pub fn bind_workspace_keys(cx: &mut App) {
     cx.bind_keys([
@@ -67,6 +69,15 @@ pub fn empty_status_fields(vault_name: Option<&str>, notice: Option<&str>) -> Ve
         .collect()
 }
 
+pub fn refused_close_message(closing: Closing, vim_enabled: bool) -> Option<&'static str> {
+    match closing {
+        Closing::KeepUnsaved { .. } if vim_enabled => Some(UNSAVED_CLOSE_VIM),
+        Closing::KeepUnsaved { .. } => Some(UNSAVED_CLOSE),
+        Closing::KeepConflicted { .. } => Some(CONFLICTED_CLOSE),
+        Closing::Tab { .. } | Closing::Window => None,
+    }
+}
+
 pub fn tab_marker(dirty: bool) -> &'static str {
     if dirty { UNSAVED_DOT } else { CLOSE_CROSS }
 }
@@ -77,8 +88,8 @@ struct Tab {
 }
 
 impl Tab {
-    fn is_unsaved(&self, cx: &App) -> bool {
-        self.editor.read(cx).note().text().is_dirty()
+    fn state(&self, cx: &App) -> TabState {
+        self.editor.read(cx).note().text().close_state()
     }
 
     fn shows_same_note(&self, other: &Tab, cx: &App) -> bool {
@@ -173,7 +184,7 @@ impl WorkspaceView {
         self.workspace.closing_tab(
             pane,
             index,
-            |tab| tab.is_unsaved(cx),
+            |tab| tab.state(cx),
             |a, b| a.shows_same_note(b, cx),
         )
     }
@@ -186,17 +197,20 @@ impl WorkspaceView {
     ) {
         let closing = self
             .workspace
-            .closing_focused(|tab| tab.is_unsaved(cx), |a, b| a.shows_same_note(b, cx));
+            .closing_focused(|tab| tab.state(cx), |a, b| a.shows_same_note(b, cx));
         self.close(closing, window, cx);
     }
 
     fn close(&mut self, closing: Closing, window: &mut Window, cx: &mut Context<Self>) {
         match closing {
             Closing::Tab { pane, index } => self.close_tab(pane, index, window, cx),
-            Closing::KeepUnsaved { pane, index } => {
+            Closing::KeepUnsaved { pane, index } | Closing::KeepConflicted { pane, index } => {
                 let editor = self.workspace.panes()[pane].tabs()[index].editor.clone();
                 editor.update(cx, |editor, cx| {
-                    editor.state().set_status_message(UNSAVED_CLOSE);
+                    if let Some(message) = refused_close_message(closing, editor.vim().is_enabled())
+                    {
+                        editor.state().set_status_message(message);
+                    }
                     cx.notify();
                 });
                 cx.notify();
