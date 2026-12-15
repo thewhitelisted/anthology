@@ -302,33 +302,117 @@ fn another_views_edit_leaves_an_unfollowed_caret_for_the_next_follow() {
     assert_eq!(a.state().scroll_y(), 0.0);
 }
 
-#[test]
-fn every_editor_view_path_that_tells_vim_of_an_edit_catches_up_with_other_views_first() {
-    let source = include_str!("../src/editor_view.rs");
-    let mut checked = Vec::new();
-    for body in source.split("\n    fn ").skip(1) {
-        let name = body.split('(').next().unwrap_or_default();
-        let body: String = body.split_whitespace().collect();
+fn starts_a_fn(line: &str) -> Option<&str> {
+    let mut rest = line.trim_start();
+    if let Some(after) = rest.strip_prefix("pub") {
+        rest = match after.strip_prefix('(') {
+            Some(scoped) => scoped.split_once(')')?.1,
+            None => after,
+        }
+        .trim_start();
+    }
+    for qualifier in ["const ", "async ", "unsafe "] {
+        if let Some(after) = rest.strip_prefix(qualifier) {
+            rest = after.trim_start();
+        }
+    }
+    rest.strip_prefix("fn ")
+}
+
+fn fn_bodies(source: &str) -> Vec<(String, String)> {
+    let mut bodies: Vec<(String, String)> = Vec::new();
+    for line in source.lines() {
+        match starts_a_fn(line) {
+            Some(signature) => {
+                let name = signature.split(['(', '<']).next().unwrap_or_default();
+                bodies.push((name.to_owned(), String::new()));
+            }
+            None => {
+                if let Some((_, body)) = bodies.last_mut() {
+                    body.extend(line.split_whitespace());
+                }
+            }
+        }
+    }
+    bodies
+}
+
+fn paths_that_edit_before_catching_up(source: &str) -> (Vec<String>, usize) {
+    let mut checked = 0;
+    let mut late = Vec::new();
+    for (name, body) in fn_bodies(source) {
         if name == "catch_up_with_other_views" {
             continue;
         }
-        let first_vim_edit = ["self.vim.notify_edited(", "self.vim.step("]
+        let first_edit = ["self.vim.notify_edited(", "self.vim.step(", "_with_edits("]
             .iter()
             .filter_map(|call| body.find(call))
             .min();
-        let Some(at) = first_vim_edit else {
+        let Some(at) = first_edit else {
             continue;
         };
-        let caught_up = body[..at].contains("self.catch_up_with_other_views();");
-        checked.push((name.to_owned(), caught_up));
+        checked += 1;
+        if !body[..at].contains("self.catch_up_with_other_views();") {
+            late.push(name);
+        }
     }
-    let late: Vec<&str> = checked
-        .iter()
-        .filter(|(_, caught_up)| !caught_up)
-        .map(|(name, _)| name.as_str())
-        .collect();
-    assert_eq!(late, Vec::<&str>::new());
-    assert_eq!(checked.len(), 14);
+    (late, checked)
+}
+
+#[test]
+fn every_editor_view_path_that_edits_or_tells_vim_of_an_edit_catches_up_with_other_views_first() {
+    let (late, checked) = paths_that_edit_before_catching_up(include_str!("../src/editor_view.rs"));
+    assert_eq!(late, Vec::<String>::new());
+    assert_eq!(checked, 14);
+}
+
+#[test]
+fn the_catch_up_guard_sees_every_visibility_and_any_edit_call() {
+    let source = "
+impl EditorView {
+    fn catch_up_with_other_views(&mut self) {
+        self.vim.notify_edited(&applied);
+    }
+
+    pub fn public_edit(&mut self) {
+        if let Some(applied) = self.note.state().backspace_with_edits() {
+            self.vim.notify_edited(&applied);
+        }
+    }
+
+    pub(crate) fn crate_edit(&mut self) {
+        self.note.state().undo_with_edits();
+    }
+
+    pub(in crate::editor) async fn scoped_step(&mut self) {
+        self.vim.step(input);
+    }
+
+    fn edit_without_vim(&mut self) {
+        let _ = self.note.state().replace_range_with_edits(range, \"\");
+    }
+
+    pub fn caught_up(&mut self) {
+        self.catch_up_with_other_views();
+        self.note.state().redo_with_edits();
+    }
+
+    fn reads_only(&mut self) {
+        self.note.state().text();
+    }
+}
+";
+    let (late, checked) = paths_that_edit_before_catching_up(source);
+    assert_eq!(
+        late,
+        vec![
+            "public_edit",
+            "crate_edit",
+            "scoped_step",
+            "edit_without_vim"
+        ]
+    );
+    assert_eq!(checked, 5);
 }
 
 #[test]
