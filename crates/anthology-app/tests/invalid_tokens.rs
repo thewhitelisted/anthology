@@ -4,8 +4,8 @@ use anthology_app::pill::{PillState, pill_label, pill_state, token_class};
 use anthology_app::shaper::pill_box_size;
 use anthology_app::{EditorState, EditorTheme, TaskTone, VimLayoutAdapter};
 use anthology_layout::{
-    BoxKind, BoxSize, CursorState, InlineBoxKind, Layout, LayoutConfig, LineMetrics, RunKind,
-    RunStyle, TextShaper,
+    BoxKind, BoxSize, CursorState, Emphasis, InlineBoxKind, Layout, LayoutConfig, LineMetrics,
+    RunKind, RunStyle, TextShaper,
 };
 use anthology_parse::parse;
 use anthology_text::{Loaded, TextBuffer};
@@ -145,7 +145,7 @@ fn every_invalid_form_is_raw_danger_text_over_exactly_its_glyphs_never_a_pill() 
         );
         assert_eq!(
             covering_run(&layout, &(range.end..range.end + 5)),
-            Some(RunKind::Text(RunStyle::Body)),
+            Some(RunKind::Text(RunStyle::BODY)),
             "{token}: the text after it is plain"
         );
     }
@@ -228,7 +228,7 @@ fn unknown_names_are_plain_body_text_wherever_the_caret_is() {
             assert!(!has_pill(&layout), "{token} caret {caret}");
             assert_eq!(
                 runs_over(&layout, &(start..start + token.len())),
-                [RunKind::Text(RunStyle::Body)],
+                [RunKind::Text(RunStyle::BODY)],
                 "{token} caret {caret}"
             );
         }
@@ -430,11 +430,11 @@ fn invalid_tokens_paint_in_danger_with_a_wavy_danger_underline_on_every_line_ton
             .expect("underlined");
         assert_eq!((underline.color, underline.wavy), (theme.danger, true));
         let link = theme
-            .text_underline(RunStyle::LinkLabel, tone)
+            .text_underline(RunStyle::LinkLabel(Emphasis::NONE), tone)
             .expect("links stay underlined");
         assert!(!link.wavy);
         for plain in [
-            RunStyle::Body,
+            RunStyle::BODY,
             RunStyle::PillToken,
             RunStyle::SyntaxRevealed,
         ] {
@@ -442,7 +442,7 @@ fn invalid_tokens_paint_in_danger_with_a_wavy_danger_underline_on_every_line_ton
         }
     }
     assert_eq!(
-        theme.text_color(RunStyle::Body, TaskTone::Done),
+        theme.text_color(RunStyle::BODY, TaskTone::Done),
         theme.text_secondary
     );
     assert_eq!(

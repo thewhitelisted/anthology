@@ -13,6 +13,10 @@ path = "src/lib.rs"
 name = "anthology-app"
 path = "src/main.rs"
 
+[[test]]
+name = "body_font_faces"
+harness = false
+
 [dependencies]
 anthology-layout = { path = "../anthology-layout" }
 anthology-parse = { path = "../anthology-parse" }
