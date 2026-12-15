@@ -37,21 +37,22 @@ theorem sat_second_press_unparsed :
     by decide +kernel⟩
 
 theorem sat_second_press_unconverted :
-    (toggle (staticParser lazyPlain) .task (toggleLines .task lazyPlain 0 1).texts 0 1).texts =
+    (toggle (staticParser synthUnconvertiblePlain) .task (toggleLines .task synthUnconvertiblePlain 0 1).texts 0 1).texts =
       [bytes "foo", bytes "    bar"] ∧
-    (lineAt (staticParser lazyPlain) (toggleLines .task lazyPlain 0 1).texts 0).parsedItem = true ∧
-    eligible .task lazyPlain[0] = true ∧ eligible .task lazyPlain[1] = false ∧
-    SpannedLacking (staticParser lazyPlain) .task (lazyPlain.map Line.text) 0 1 := by
+    (lineAt (staticParser synthUnconvertiblePlain) (toggleLines .task synthUnconvertiblePlain 0 1).texts 0).parsedItem = true ∧
+    eligible .task synthUnconvertiblePlain[0] = true ∧ eligible .task synthUnconvertiblePlain[1] = false ∧
+    SpannedLacking (staticParser synthUnconvertiblePlain) .task (synthUnconvertiblePlain.map Line.text) 0 1 := by
   refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
     by decide +kernel⟩
 
 theorem sat_converted_lines_are_prose_items :
-    SpannedLacking (staticParser lazyPlain) .task (lazyPlain.map Line.text) 0 1 ∧ SpannedLacking (staticParser mixed) .bullet (mixed.map Line.text) 1 7 ∧
-    (toggleLines .task lazyPlain 0 1).texts[0]? ≠ some lazyPlain[0].text ∧
-    (toggleLines .task lazyPlain 0 1).texts[1]? = some lazyPlain[1].text ∧
-    lacks .task (classify lazyPlain[1].content) = true ∧ lazyPlain[1].convertsToItem = false ∧
-    (classify lazyPlain[1].content).isEligible = true ∧ lazyPlain[1].parsedItem = false ∧
-    unparsedMarker lazyPlain[1] = false := by
+    SpannedLacking (staticParser synthUnconvertiblePlain) .task (synthUnconvertiblePlain.map Line.text) 0 1 ∧
+    SpannedLacking (staticParser mixed) .bullet (mixed.map Line.text) 1 7 ∧
+    (toggleLines .task synthUnconvertiblePlain 0 1).texts[0]? ≠ some synthUnconvertiblePlain[0].text ∧
+    (toggleLines .task synthUnconvertiblePlain 0 1).texts[1]? = some synthUnconvertiblePlain[1].text ∧
+    lacks .task (classify synthUnconvertiblePlain[1].content) = true ∧ synthUnconvertiblePlain[1].convertsToItem = false ∧
+    (classify synthUnconvertiblePlain[1].content).isEligible = true ∧ synthUnconvertiblePlain[1].parsedItem = false ∧
+    unparsedMarker synthUnconvertiblePlain[1] = false := by
   refine ⟨by decide +kernel,
     by decide +kernel, ?_⟩
   decide +kernel
@@ -89,8 +90,8 @@ theorem sat_continue_unparsed_marker :
 
 theorem sat_ineligible_unparsed :
     lazyStar[1]? = some (unparsed "* ") ∧ lazyDash[1]? = some (unparsed "    - bar") ∧
-    splitTask[0]? = some (unparsed "+ ") ∧ splitTask[1]? = some (unconverted "  [x] a") ∧
-    lazyPlain[1]? = some (unconverted "    bar") := by
+    synthUnconvertibleSplitTask[0]? = some (unparsed "+ ") ∧ synthUnconvertibleSplitTask[1]? = some (unconverted "  [x] a") ∧
+    synthUnconvertiblePlain[1]? = some (unconverted "    bar") := by
   decide +kernel
 
 theorem sat_well_formed_parent :
@@ -483,8 +484,8 @@ theorem sat_restores_excludes :
 theorem sat_no_op_both_sides :
     (toggleLines .task nothingEligible 1 4).texts = nothingEligible.map Line.text ∧
     (toggleLines .task mixed 1 7).texts ≠ mixed.map Line.text ∧
-    (toggleLines .task lazyPlain 1 1).texts = lazyPlain.map Line.text ∧
-    (toggleLines .bullet splitTask 0 1).texts = splitTask.map Line.text := by
+    (toggleLines .task synthUnconvertiblePlain 1 1).texts = synthUnconvertiblePlain.map Line.text ∧
+    (toggleLines .bullet synthUnconvertibleSplitTask 0 1).texts = synthUnconvertibleSplitTask.map Line.text := by
   decide +kernel
 
 theorem sat_continue_split :

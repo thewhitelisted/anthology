@@ -34,6 +34,10 @@ theorem guard_examples : GuardExamples .correct := by
   unfold GuardExamples
   decide +kernel
 
+theorem outline_examples : OutlineExamples .correct := by
+  unfold OutlineExamples
+  decide +kernel
+
 theorem second_press_examples : SecondPressExamples .correct := by
   unfold SecondPressExamples
   decide +kernel

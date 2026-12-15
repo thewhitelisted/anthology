@@ -327,9 +327,9 @@ def lazyStar : List Line := [unparsed "foo", unparsed "* "]
 
 def lazyDash : List Line := [unparsed "foo", unparsed "    - bar"]
 
-def splitTask : List Line := [unparsed "+ ", unconverted "  [x] a"]
+def synthUnconvertibleSplitTask : List Line := [unparsed "+ ", unconverted "  [x] a"]
 
-def lazyPlain : List Line := [unparsed "foo", unconverted "    bar"]
+def synthUnconvertiblePlain : List Line := [unparsed "foo", unconverted "    bar"]
 
 def DisagreementExamples (p : Policy) : Prop :=
   toggleLinesWith p .task lazyStar 1 1 = { texts := [bytes "foo", bytes "* "], undoSteps := 0, caret := (0, 0) } ∧
@@ -339,8 +339,8 @@ def DisagreementExamples (p : Policy) : Prop :=
     { texts := [bytes "foo", bytes "    - bar"], undoSteps := 0, caret := (0, 0) } ∧
   toggleLinesWith p .bullet lazyDash 1 1 =
     { texts := [bytes "foo", bytes "    - bar"], undoSteps := 0, caret := (0, 0) } ∧
-  toggleLinesWith p .task splitTask 0 0 = { texts := [bytes "+ ", bytes "  [x] a"], undoSteps := 0, caret := (0, 0) } ∧
-  toggleLinesWith p .bullet splitTask 0 0 =
+  toggleLinesWith p .task synthUnconvertibleSplitTask 0 0 = { texts := [bytes "+ ", bytes "  [x] a"], undoSteps := 0, caret := (0, 0) } ∧
+  toggleLinesWith p .bullet synthUnconvertibleSplitTask 0 0 =
     { texts := [bytes "+ ", bytes "  [x] a"], undoSteps := 0, caret := (0, 0) } ∧
   continueWith p (unparsed "* ") 2 = { lines := [bytes "* ", []], caretLine := 1, caretCol := 0 } ∧
   continueWith p (unparsed "* ") 0 = { lines := [[], bytes "* "], caretLine := 1, caretCol := 0 } ∧
@@ -356,13 +356,13 @@ def DisagreementExamples (p : Policy) : Prop :=
   continueWith p { unparsed "    - bar" with parsedItem := true } 9 =
     { lines := [bytes "    - bar", bytes "    - "], caretLine := 1, caretCol := 6 } ∧
   (toggleLinesWith p .task [{ unparsed "* " with parsedItem := true }] 0 0).texts = [bytes "* [ ] "] ∧
-  toggleLinesWith p .task splitTask 1 1 = { texts := [bytes "+ ", bytes "  [x] a"], undoSteps := 0, caret := (0, 0) } ∧
-  toggleLinesWith p .bullet splitTask 1 1 =
+  toggleLinesWith p .task synthUnconvertibleSplitTask 1 1 = { texts := [bytes "+ ", bytes "  [x] a"], undoSteps := 0, caret := (0, 0) } ∧
+  toggleLinesWith p .bullet synthUnconvertibleSplitTask 1 1 =
     { texts := [bytes "+ ", bytes "  [x] a"], undoSteps := 0, caret := (0, 0) } ∧
-  toggleLinesWith p .task lazyPlain 1 1 = { texts := [bytes "foo", bytes "    bar"], undoSteps := 0, caret := (0, 0) } ∧
-  toggleLinesWith p .bullet lazyPlain 1 1 =
+  toggleLinesWith p .task synthUnconvertiblePlain 1 1 = { texts := [bytes "foo", bytes "    bar"], undoSteps := 0, caret := (0, 0) } ∧
+  toggleLinesWith p .bullet synthUnconvertiblePlain 1 1 =
     { texts := [bytes "foo", bytes "    bar"], undoSteps := 0, caret := (0, 0) } ∧
-  (toggleLinesWith p .task lazyPlain 0 1).texts = [bytes "- [ ] foo", bytes "    bar"] ∧
+  (toggleLinesWith p .task synthUnconvertiblePlain 0 1).texts = [bytes "- [ ] foo", bytes "    bar"] ∧
   (toggleLinesWith p .task [{ unconverted "- [ ] foo" with parsedItem := true }] 0 0).texts = [bytes "foo"] ∧
   toggleLinesWith p .task [unparsedIn "> " "* "] 0 0 = { texts := [bytes "> * "], undoSteps := 0, caret := (0, 0) } ∧
   continueWith p (unparsedIn "> " "* ") 4 =
@@ -414,6 +414,19 @@ def SequentialExamples (p : Policy) : Prop :=
 
 def pressTwice (p : Policy) (k : Kind) (ls : List String) (lo hi : Nat) : List Bytes :=
   (toggleWith p recordedParser k (pressDoc p k ls lo hi) lo hi).texts
+
+def OutlineExamples (p : Policy) : Prop :=
+  pressDoc p .task ["Groceries", "    Milk", "    Eggs"] 0 2 =
+    docOf ["- [ ] Groceries", "    - [ ] Milk", "    - [ ] Eggs"] ∧
+  pressTwice p .task ["Groceries", "    Milk", "    Eggs"] 0 2 = docOf ["Groceries", "    Milk", "    Eggs"] ∧
+  pressDoc p .bullet ["Groceries", "    Milk", "    Eggs"] 0 2 =
+    docOf ["- Groceries", "    - Milk", "    - Eggs"] ∧
+  pressTwice p .bullet ["Groceries", "    Milk", "    Eggs"] 0 2 = docOf ["Groceries", "    Milk", "    Eggs"] ∧
+  pressDoc p .task ["Groceries", "  Milk", "  Eggs"] 0 2 =
+    docOf ["- [ ] Groceries", "  - [ ] Milk", "  - [ ] Eggs"] ∧
+  pressTwice p .task ["Groceries", "  Milk", "  Eggs"] 0 2 = docOf ["Groceries", "  Milk", "  Eggs"] ∧
+  pressDoc p .bullet ["Groceries", "  Milk", "  Eggs"] 0 2 = docOf ["- Groceries", "  - Milk", "  - Eggs"] ∧
+  pressTwice p .bullet ["Groceries", "  Milk", "  Eggs"] 0 2 = docOf ["Groceries", "  Milk", "  Eggs"]
 
 def SecondPressExamples (p : Policy) : Prop :=
   pressDoc p .bullet ["  - [ ] ", "a", "  ==="] 1 2 = docOf ["  - [ ] ", "a", "  - ==="] ∧

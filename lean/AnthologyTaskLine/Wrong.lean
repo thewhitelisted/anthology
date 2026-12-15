@@ -399,10 +399,10 @@ theorem wrong_toggle_trusts_shape_breaks_ineligible_untouched_on_lazy_dash :
   revert this
   decide +kernel
 
-theorem wrong_toggle_trusts_shape_breaks_ineligible_untouched_on_split_task :
+theorem wrong_toggle_trusts_shape_breaks_ineligible_untouched_on_synth_unconvertible_split_task :
     ¬ IneligibleUntouched { parserGatesToggle := false } := by
   intro h
-  have := h (staticParser splitTask) .task (splitTask.map Line.text) 0 0 0 (by decide) (by decide +kernel)
+  have := h (staticParser synthUnconvertibleSplitTask) .task (synthUnconvertibleSplitTask.map Line.text) 0 0 0 (by decide) (by decide +kernel)
   revert this
   decide +kernel
 
@@ -425,7 +425,7 @@ theorem wrong_continue_trusts_shape_breaks_continue_unparsed_marker_on_lazy_dash
   revert this
   decide +kernel
 
-theorem wrong_continue_trusts_shape_breaks_continue_unparsed_marker_on_split_task :
+theorem wrong_continue_trusts_shape_breaks_continue_unparsed_marker_on_synth_unconvertible_split_task :
     ¬ ContinueUnparsedMarker { parserGatesContinue := false } := by
   intro h
   have := h (unparsed "+ ") 2 rfl rfl (by decide +kernel) rfl
@@ -481,29 +481,29 @@ theorem wrong_fixed_width_outdent_breaks_tab_outdent_examples :
 theorem wrong_convert_unconvertible_breaks_converted_lines_are_prose_items :
     ¬ ConvertedLinesAreProseItems { parserGatesConversion := false } := by
   intro h
-  have := h (staticParser lazyPlain) (sat_static_parser_keeps_above _) .task (lazyPlain.map Line.text)
+  have := h (staticParser synthUnconvertiblePlain) (sat_static_parser_keeps_above _) .task (synthUnconvertiblePlain.map Line.text)
     0 1 (by decide +kernel) 1 (by decide) (by decide +kernel)
   revert this
   decide +kernel
 
-theorem wrong_convert_unconvertible_breaks_ineligible_untouched_on_lazy_plain :
+theorem wrong_convert_unconvertible_breaks_ineligible_untouched_on_synth_unconvertible_plain :
     ¬ IneligibleUntouched { parserGatesConversion := false } := by
   intro h
-  have := h (staticParser lazyPlain) .task (lazyPlain.map Line.text) 1 1 1 (by decide) (by decide +kernel)
+  have := h (staticParser synthUnconvertiblePlain) .task (synthUnconvertiblePlain.map Line.text) 1 1 1 (by decide) (by decide +kernel)
   revert this
   decide +kernel
 
-theorem wrong_convert_unconvertible_breaks_ineligible_untouched_on_split_task :
+theorem wrong_convert_unconvertible_breaks_ineligible_untouched_on_synth_unconvertible_split_task :
     ¬ IneligibleUntouched { parserGatesConversion := false } := by
   intro h
-  have := h (staticParser splitTask) .bullet (splitTask.map Line.text) 1 1 1 (by decide) (by decide +kernel)
+  have := h (staticParser synthUnconvertibleSplitTask) .bullet (synthUnconvertibleSplitTask.map Line.text) 1 1 1 (by decide) (by decide +kernel)
   revert this
   decide +kernel
 
 theorem wrong_convert_unconvertible_breaks_no_op :
     ¬ NoOpIffNothingEligible { parserGatesConversion := false } := by
   intro h
-  have := (h (staticParser lazyPlain) .task (lazyPlain.map Line.text) 1 1).2 (by decide +kernel)
+  have := (h (staticParser synthUnconvertiblePlain) .task (synthUnconvertiblePlain.map Line.text) 1 1).2 (by decide +kernel)
   revert this
   decide +kernel
 

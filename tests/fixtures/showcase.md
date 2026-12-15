@@ -108,6 +108,12 @@ Groceries
 	Milk
 	Eggs
 
+The same outline indented with four spaces:
+
+Groceries
+    Milk
+    Eggs
+
 Press the bullet toggle on the second line; nothing changes:
 
 foo
