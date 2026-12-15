@@ -222,6 +222,17 @@ fn line_content(text: &str, at: usize) -> Range<usize> {
 }
 
 fn reference_word(text: &str, at: usize) -> Range<usize> {
+    reference_word_with(text, at, &[])
+}
+
+fn reference_word_with(text: &str, at: usize, delimiters: &[Range<usize>]) -> Range<usize> {
+    let class = |cluster: &Range<usize>| {
+        if delimiters.iter().any(|d| d.contains(&cluster.start)) {
+            Class::Other
+        } else {
+            class(&text[cluster.clone()])
+        }
+    };
     let line = line_content(text, at);
     let clusters: Vec<Range<usize>> = text[line.clone()]
         .grapheme_indices(true)
@@ -234,13 +245,13 @@ fn reference_word(text: &str, at: usize) -> Range<usize> {
     }) else {
         return at..at;
     };
-    let wanted = class(&text[clusters[hit].clone()]);
+    let wanted = class(&clusters[hit]);
     let mut first = hit;
-    while first > 0 && class(&text[clusters[first - 1].clone()]) == wanted {
+    while first > 0 && class(&clusters[first - 1]) == wanted {
         first -= 1;
     }
     let mut last = hit;
-    while last + 1 < clusters.len() && class(&text[clusters[last + 1].clone()]) == wanted {
+    while last + 1 < clusters.len() && class(&clusters[last + 1]) == wanted {
         last += 1;
     }
     clusters[first].start..clusters[last].end
@@ -336,11 +347,60 @@ fn piece() -> impl Strategy<Value = &'static str> {
     ])
 }
 
+fn delimited(text: &str, at: usize, delimiters: &[Range<usize>]) -> Range<usize> {
+    holding(text)
+        .word_at_with_delimiters(at, delimiters)
+        .expect("a grapheme boundary")
+}
+
+#[test]
+fn a_delimiter_cluster_is_its_own_punctuation_run() {
+    assert_eq!(delimited("_italic_", 3, &[0..1, 7..8]), 1..7);
+    assert_eq!(delimited("_italic_", 0, &[0..1, 7..8]), 0..1);
+    assert_eq!(delimited("_italic_.", 8, &[0..1, 7..8]), 7..9);
+    assert_eq!(delimited("_italic_", 3, &[]), 0..8);
+    assert_eq!(delimited("a\n_b_", 4, &[3..4, 5..6]), 4..5);
+}
+
+#[test]
+fn only_the_byte_a_cluster_starts_at_decides_whether_it_is_a_delimiter() {
+    let text = "_\u{301}x_";
+    assert_eq!(delimited(text, 0, &[1..3, 4..5]), 0..4);
+    assert_eq!(delimited(text, 0, &[0..1, 4..5]), 0..3);
+    assert_eq!(delimited(text, 3, &[0..1, 4..5]), 3..4);
+    assert_eq!(delimited(text, 0, &[2..4, 4..5]), 0..3);
+    assert_eq!(delimited(text, 3, &[2..4, 4..5]), 3..5);
+    assert_eq!(
+        holding(text).word_at_with_delimiters(1, &[0..1, 4..5]),
+        Err(PositionError::NotGraphemeBoundary { offset: 1 })
+    );
+}
+
+fn delimiter() -> impl Strategy<Value = Range<usize>> {
+    (0usize..40, 0usize..4).prop_map(|(start, len)| start..start + len)
+}
+
 proptest! {
     #![proptest_config(test_knobs::cases(512))]
 
     #[test]
     fn random_texts_match_the_reference(pieces in prop::collection::vec(piece(), 0..24)) {
         check_all_offsets(&pieces.concat());
+    }
+
+    #[test]
+    fn random_delimiters_match_the_reference(
+        pieces in prop::collection::vec(piece(), 0..16),
+        delimiters in prop::collection::vec(delimiter(), 0..6),
+    ) {
+        let text = pieces.concat();
+        let buffer = holding(&text);
+        for at in boundaries(&text) {
+            prop_assert_eq!(
+                buffer.word_at_with_delimiters(at, &delimiters),
+                Ok(reference_word_with(&text, at, &delimiters)),
+                "{:?} at {}", text, at
+            );
+        }
     }
 }

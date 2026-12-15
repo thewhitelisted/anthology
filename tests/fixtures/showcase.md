@@ -21,6 +21,7 @@ Setext subheading
 Plain text with *italic*, _italic_, **bold**, __bold__, ***bold italic***, ~~strikethrough~~ and `inline code`.
 Nested: **bold with *italic* inside** and *italic with **bold** inside*.
 Intraword: snake_case_stays_plain but foo*bar*baz emphasises.
+Word selection: _italic_, _snake_case_ and snake_case.
 Deep nesting: ***bold italic* then bold** and **bold *both _still both_ both* bold** and ___all three___.
 Inside emphasis: **bold around #tag, `code`, $x^2$ and @due(2026-12-15) prose** and *italic around #m3*.
 Link labels: [plain *italic* **bold** label](notes/target.md) and **[bold link](notes/target.md)**.
