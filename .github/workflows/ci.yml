@@ -181,6 +181,9 @@ jobs:
       - name: Check the index statements on every small history
         run: lean/.lake/build/bin/anthology-index-model bounded
 
+      - name: Check the bounded index check catches every wrong model
+        run: lean/.lake/build/bin/anthology-index-model bounded-wrong
+
       - name: Audit Lean axioms
         run: tools/lean-audit.sh
 
