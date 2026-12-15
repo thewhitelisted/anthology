@@ -146,29 +146,46 @@ impl Selection {
 
 impl Content {
     pub fn word_at(&self, at: usize) -> Result<Range<usize>, PositionError> {
+        self.word_at_with_delimiters(at, &[])
+    }
+
+    pub fn word_at_with_delimiters(
+        &self,
+        at: usize,
+        delimiters: &[Range<usize>],
+    ) -> Result<Range<usize>, PositionError> {
         self.check_grapheme_boundary(at)?;
         let line = self.line_content_range(self.line_of(at))?;
         let text = self
             .slice(line.clone())
             .expect("a line's content range lies inside the text on char boundaries");
-        let graphemes: Vec<(usize, &str)> = text.grapheme_indices(true).collect();
-        let Some(last) = graphemes.len().checked_sub(1) else {
+        let classes: Vec<(usize, WordClass)> = text
+            .grapheme_indices(true)
+            .map(|(start, grapheme)| {
+                let absolute = line.start + start;
+                let class = if delimiters.iter().any(|d| d.contains(&absolute)) {
+                    WordClass::Other
+                } else {
+                    word_class(grapheme)
+                };
+                (start, class)
+            })
+            .collect();
+        let Some(last) = classes.len().checked_sub(1) else {
             return Ok(at..at);
         };
         let rel = at - line.start;
-        let hit = graphemes
-            .partition_point(|&(start, _)| start < rel)
-            .min(last);
-        let class = word_class(graphemes[hit].1);
-        let first = graphemes[..hit]
+        let hit = classes.partition_point(|&(start, _)| start < rel).min(last);
+        let class = classes[hit].1;
+        let first = classes[..hit]
             .iter()
-            .rposition(|&(_, g)| word_class(g) != class)
+            .rposition(|&(_, c)| c != class)
             .map_or(0, |i| i + 1);
-        let end = graphemes[hit..]
+        let end = classes[hit..]
             .iter()
-            .position(|&(_, g)| word_class(g) != class)
-            .map_or(text.len(), |i| graphemes[hit + i].0);
-        Ok(line.start + graphemes[first].0..line.start + end)
+            .position(|&(_, c)| c != class)
+            .map_or(text.len(), |i| classes[hit + i].0);
+        Ok(line.start + classes[first].0..line.start + end)
     }
 
     pub fn unit_at(&self, at: usize, unit: SelectUnit) -> Result<Range<usize>, PositionError> {
