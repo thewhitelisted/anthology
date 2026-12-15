@@ -30,8 +30,9 @@ def expandTabs : Nat → Bytes → Bytes
 
 def width (bs : Bytes) : Nat := (expandTabs 0 bs).length
 
-def reparsed (lines : List Line) (texts : List Bytes) (items : List Bool) : List Line :=
-  ((lines.zip texts).zip items).map fun ((l, t), b) => { l with text := t, parsedItem := b }
+def converted (lines : List Line) (texts : List Bytes) : List Line :=
+  (lines.zip texts).map fun (l, t) =>
+    if t == l.text then l else { l with text := t, parsedItem := l.convertsToItem }
 
 def pressLineWith (p : Policy) (k : Kind) (l : Line) : Bytes :=
   (toggleWith p k [l] 0 0).texts.headD []
@@ -103,11 +104,11 @@ def StripExact (p : Policy) : Prop :=
   ∀ k t, (classify t).kind? = some k → pressOnceWith p k t = stripped (classify t)
 
 def QuotePrefixKept (p : Policy) : Prop :=
-  ∀ k l, eligible l = true →
+  ∀ k l, eligible k l = true →
     pressLineWith p k l = l.quote ++ pressOnceWith p k l.content
 
 def IneligibleUntouched (p : Policy) : Prop :=
-  ∀ k lines lo hi i (h : i < lines.length), eligible lines[i] = false →
+  ∀ k lines lo hi i (h : i < lines.length), eligible k lines[i] = false →
     (toggleWith p k lines lo hi).texts[i]? = some lines[i].text
 
 def OnlySpannedChange (p : Policy) : Prop :=
@@ -118,36 +119,40 @@ def OnlySpannedChange (p : Policy) : Prop :=
 
 def SpannedLacking (k : Kind) (lines : List Line) (lo hi : Nat) : Prop :=
   ∃ i, ∃ h : i < lines.length, lo ≤ i ∧ i ≤ hi ∧
-    eligible lines[i] = true ∧ lacks k (classify lines[i].content) = true
+    eligible k lines[i] = true ∧ lacks k (classify lines[i].content) = true
 
 def SelectionAlignment (p : Policy) : Prop :=
   ∀ k lines lo hi,
     (SpannedLacking k lines lo hi →
-      ∀ i (h : i < lines.length), lo ≤ i → i ≤ hi → eligible lines[i] = true →
+      ∀ i (h : i < lines.length), lo ≤ i → i ≤ hi → eligible k lines[i] = true →
         (toggleWith p k lines lo hi).texts[i]? =
           some (if lacks k (classify lines[i].content) then pressLineWith .correct k lines[i]
             else lines[i].text)) ∧
     (¬ SpannedLacking k lines lo hi →
-      ∀ i (h : i < lines.length), lo ≤ i → i ≤ hi → eligible lines[i] = true →
+      ∀ i (h : i < lines.length), lo ≤ i → i ≤ hi → eligible k lines[i] = true →
         (toggleWith p k lines lo hi).texts[i]? = some (strippedLine lines[i]))
 
 def SecondPressStrips (p : Policy) : Prop :=
-  ∀ k lines lo hi items,
-    (∀ i (h : i < lines.length), eligible lines[i] = true →
+  ∀ k lines lo hi,
+    (∀ i (h : i < lines.length), eligible k lines[i] = true →
       wellFormed lines[i] = true ∧ boxSafe k (classify lines[i].content)) →
-    items.length = lines.length →
-    (∀ i (h : i < lines.length), lo ≤ i → i ≤ hi →
-      items[i]? = some (eligible lines[i] || lines[i].parsedItem)) →
     SpannedLacking k lines lo hi →
     let first := toggleWith p k lines lo hi
-    let second := toggleWith p k (reparsed lines first.texts items) lo hi
-    ∀ i (h : i < lines.length), lo ≤ i → i ≤ hi → eligible lines[i] = true →
+    let second := toggleWith p k (converted lines first.texts) lo hi
+    ∀ i (h : i < lines.length), lo ≤ i → i ≤ hi → eligible k lines[i] = true →
       second.texts[i]? = some (strippedLine lines[i])
+
+def ConvertedLinesAreItems (p : Policy) : Prop :=
+  ∀ k lines lo hi, SpannedLacking k lines lo hi →
+    ∀ i (h : i < lines.length),
+      (toggleWith p k lines lo hi).texts[i]? ≠ some lines[i].text ↔
+        lo ≤ i ∧ i ≤ hi ∧ eligible k lines[i] = true ∧ lacks k (classify lines[i].content) = true ∧
+          lines[i].convertsToItem = true
 
 def NoOpIffNothingEligible (p : Policy) : Prop :=
   ∀ k lines lo hi,
     (toggleWith p k lines lo hi).texts = lines.map Line.text ↔
-      ∀ i (h : i < lines.length), lo ≤ i → i ≤ hi → eligible lines[i] = false
+      ∀ i (h : i < lines.length), lo ≤ i → i ≤ hi → eligible k lines[i] = false
 
 def UndoSteps (p : Policy) : Prop :=
   ∀ k lines lo hi,
@@ -222,11 +227,24 @@ def ContinueUnparsedMarker (p : Policy) : Prop :=
     l.parsedItem = false →
     continueWith p l c = { lines := [l.text.take c, l.text.drop c], caretLine := 1, caretCol := 0 }
 
+def ContinueQuotedUnparsedMarker (p : Policy) : Prop :=
+  ∀ l c, l.block = .prose → 0 < l.quoteLen → (classify l.content).kind?.isSome = true →
+    l.parsedItem = false → l.quoteLen ≤ c →
+    continueWith p l c =
+      { lines := [l.text.take c, l.quote ++ (l.text.drop c).dropWhile isWs], caretLine := 1
+        caretCol := l.quote.length }
+
+def unparsedIn (q t : String) : Line := { quoted q t with parsedItem := false }
+
+def unconverted (t : String) : Line := { unparsed t with convertsToItem := false }
+
 def lazyStar : List Line := [unparsed "foo", unparsed "* "]
 
 def lazyDash : List Line := [unparsed "foo", unparsed "    - bar"]
 
-def splitTask : List Line := [unparsed "+ ", unparsed "  [x] a"]
+def splitTask : List Line := [unparsed "+ ", unconverted "  [x] a"]
+
+def lazyPlain : List Line := [unparsed "foo", unconverted "    bar"]
 
 def DisagreementExamples (p : Policy) : Prop :=
   toggleWith p .task lazyStar 1 1 = { texts := [bytes "foo", bytes "* "], undoSteps := 0, caret := (0, 0) } ∧
@@ -252,7 +270,26 @@ def DisagreementExamples (p : Policy) : Prop :=
     { lines := [[]], caretLine := 0, caretCol := 0 } ∧
   continueWith p { unparsed "    - bar" with parsedItem := true } 9 =
     { lines := [bytes "    - bar", bytes "    - "], caretLine := 1, caretCol := 6 } ∧
-  (toggleWith p .task [{ unparsed "* " with parsedItem := true }] 0 0).texts = [bytes "* [ ] "]
+  (toggleWith p .task [{ unparsed "* " with parsedItem := true }] 0 0).texts = [bytes "* [ ] "] ∧
+  toggleWith p .task splitTask 1 1 = { texts := [bytes "+ ", bytes "  [x] a"], undoSteps := 0, caret := (0, 0) } ∧
+  toggleWith p .bullet splitTask 1 1 =
+    { texts := [bytes "+ ", bytes "  [x] a"], undoSteps := 0, caret := (0, 0) } ∧
+  toggleWith p .task lazyPlain 1 1 = { texts := [bytes "foo", bytes "    bar"], undoSteps := 0, caret := (0, 0) } ∧
+  toggleWith p .bullet lazyPlain 1 1 =
+    { texts := [bytes "foo", bytes "    bar"], undoSteps := 0, caret := (0, 0) } ∧
+  (toggleWith p .task lazyPlain 0 1).texts = [bytes "- [ ] foo", bytes "    bar"] ∧
+  (toggleWith p .task [{ unconverted "- [ ] foo" with parsedItem := true }] 0 0).texts = [bytes "foo"] ∧
+  toggleWith p .task [unparsedIn "> " "* "] 0 0 = { texts := [bytes "> * "], undoSteps := 0, caret := (0, 0) } ∧
+  continueWith p (unparsedIn "> " "* ") 4 =
+    { lines := [bytes "> * ", bytes "> "], caretLine := 1, caretCol := 2 } ∧
+  continueWith p (unparsedIn "> " "    - bar") 11 =
+    { lines := [bytes ">     - bar", bytes "> "], caretLine := 1, caretCol := 2 } ∧
+  continueWith p (unparsedIn "> " "    - bar") 9 =
+    { lines := [bytes ">     - b", bytes "> ar"], caretLine := 1, caretCol := 2 } ∧
+  continueWith p (unparsedIn "> " "    - bar") 0 =
+    { lines := [[], bytes ">     - bar"], caretLine := 1, caretCol := 0 } ∧
+  continueWith p { quotedIn "> " "> " "+ " with parsedItem := false } 6 =
+    { lines := [bytes "> > + ", bytes "> > "], caretLine := 1, caretCol := 4 }
 
 def WellFormedParent (p : Policy) : Prop :=
   ∀ l parent, l.parentIndent = some parent →

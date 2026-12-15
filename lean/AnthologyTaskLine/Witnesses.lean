@@ -24,38 +24,69 @@ def accented : Line := quoted "> " "- é"
 
 def outdented : Line := nested "    - [ ] " "  "
 
-def mixedReparsed : List Bool := mixed.map fun l => eligible l || l.parsedItem
-
-theorem sat_mixed_reparsed :
-    mixedReparsed.length = mixed.length ∧
-    ∀ i (h : i < mixed.length), 1 ≤ i → i ≤ 7 →
-      mixedReparsed[i]? = some (eligible mixed[i] || mixed[i].parsedItem) := by
-  refine ⟨by simp [mixedReparsed], fun i h _ _ => ?_⟩
-  simp [mixedReparsed, List.getElem?_map, List.getElem?_eq_getElem h]
-
 theorem sat_second_press_unparsed :
-    (toggle .task (reparsed lazyStar (toggle .task lazyStar 0 1).texts [true, false]) 0 1).texts =
+    (toggle .task (converted lazyStar (toggle .task lazyStar 0 1).texts) 0 1).texts =
       [bytes "foo", bytes "* "] ∧
-    eligible lazyStar[0] = true ∧ eligible lazyStar[1] = false ∧ lazyStar[1].parsedItem = false ∧
-    SpannedLacking .task lazyStar 0 1 := by
+    eligible .task lazyStar[0] = true ∧ eligible .task lazyStar[1] = false ∧
+    lazyStar[1].parsedItem = false ∧ SpannedLacking .task lazyStar 0 1 := by
   refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, rfl,
     ⟨0, by decide, by decide, by decide, by decide +kernel, by decide +kernel⟩⟩
 
+theorem sat_second_press_unconverted :
+    (toggle .task (converted lazyPlain (toggle .task lazyPlain 0 1).texts) 0 1).texts =
+      [bytes "foo", bytes "    bar"] ∧
+    (converted lazyPlain (toggle .task lazyPlain 0 1).texts)[0]?.map Line.parsedItem = some true ∧
+    eligible .task lazyPlain[0] = true ∧ eligible .task lazyPlain[1] = false ∧
+    SpannedLacking .task lazyPlain 0 1 := by
+  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    ⟨0, by decide, by decide, by decide, by decide +kernel, by decide +kernel⟩⟩
+
+theorem sat_converted_lines_are_items :
+    SpannedLacking .task lazyPlain 0 1 ∧ SpannedLacking .bullet mixed 1 7 ∧
+    (toggle .task lazyPlain 0 1).texts[0]? ≠ some lazyPlain[0].text ∧
+    (toggle .task lazyPlain 0 1).texts[1]? = some lazyPlain[1].text ∧
+    lacks .task (classify lazyPlain[1].content) = true ∧ lazyPlain[1].convertsToItem = false ∧
+    (classify lazyPlain[1].content).isEligible = true ∧ lazyPlain[1].parsedItem = false ∧
+    unparsedMarker lazyPlain[1] = false := by
+  refine ⟨⟨0, by decide, by decide, by decide, by decide +kernel, by decide +kernel⟩,
+    ⟨1, by decide, by decide, by decide, by decide +kernel, by decide +kernel⟩, ?_⟩
+  decide +kernel
+
+theorem sat_unconverted_strips :
+    eligible .task { unconverted "- [ ] foo" with parsedItem := true } = true ∧
+    eligible .bullet { unconverted "- [ ] foo" with parsedItem := true } = false ∧
+    eligible .bullet { unconverted "- foo" with parsedItem := true } = true ∧
+    eligible .task (unconverted "foo") = false ∧ eligible .bullet (unconverted "foo") = false := by
+  decide +kernel
+
+theorem sat_continue_quoted_unparsed_marker :
+    (unparsedIn "> " "* ").block = .prose ∧ 0 < (unparsedIn "> " "* ").quoteLen ∧
+    (classify (unparsedIn "> " "* ").content).kind?.isSome = true ∧
+    (unparsedIn "> " "* ").parsedItem = false ∧ (unparsedIn "> " "* ").quoteLen ≤ 4 ∧
+    0 < (unparsedIn "> " "    - bar").quoteLen ∧
+    (classify (unparsedIn "> " "    - bar").content).kind?.isSome = true ∧
+    (unparsedIn "> " "    - bar").parsedItem = false ∧ (unparsedIn "> " "    - bar").quoteLen ≤ 9 ∧
+    eligible .task (unparsedIn "> " "* ") = false ∧
+    wellFormed (unparsedIn "> " "* ") = true := by
+  decide +kernel
+
 theorem sat_continue_unparsed_marker :
     (unparsed "* ").quoteLen = 0 ∧ (classify (unparsed "* ").content).kind?.isSome = true ∧
-    (unparsed "* ").parsedItem = false ∧ eligible (unparsed "* ") = false ∧
+    (unparsed "* ").parsedItem = false ∧ eligible .task (unparsed "* ") = false ∧
     (unparsed "    - bar").quoteLen = 0 ∧
     (classify (unparsed "    - bar").content).kind?.isSome = true ∧
-    (unparsed "    - bar").parsedItem = false ∧ eligible (unparsed "    - bar") = false ∧
+    (unparsed "    - bar").parsedItem = false ∧ eligible .task (unparsed "    - bar") = false ∧
     (unparsed "+ ").quoteLen = 0 ∧ (classify (unparsed "+ ").content).kind?.isSome = true ∧
-    (unparsed "+ ").parsedItem = false ∧ eligible (unparsed "+ ") = false ∧
-    eligible { unparsed "* " with parsedItem := true } = true ∧
-    eligible (unparsed "foo") = true ∧ eligible (unparsed "  [x] a") = true := by
+    (unparsed "+ ").parsedItem = false ∧ eligible .task (unparsed "+ ") = false ∧
+    eligible .task { unparsed "* " with parsedItem := true } = true ∧
+    eligible .task (unparsed "foo") = true ∧ eligible .task (unparsed "  [x] a") = true ∧
+    eligible .task (unconverted "  [x] a") = false := by
   decide +kernel
 
 theorem sat_ineligible_unparsed :
     lazyStar[1]? = some (unparsed "* ") ∧ lazyDash[1]? = some (unparsed "    - bar") ∧
-    splitTask[0]? = some (unparsed "+ ") := by
+    splitTask[0]? = some (unparsed "+ ") ∧ splitTask[1]? = some (unconverted "  [x] a") ∧
+    lazyPlain[1]? = some (unconverted "    bar") := by
   decide +kernel
 
 theorem sat_well_formed_parent :
@@ -96,25 +127,25 @@ theorem sat_strip_exact :
   decide +kernel
 
 theorem sat_quote_prefix_kept :
-    eligible (quoted "> " "foo") = true ∧ (quoted "> " "foo").quote = bytes "> " ∧
-    eligible (quoted "> > " "- [x] a") = true := by
+    eligible .task (quoted "> " "foo") = true ∧ (quoted "> " "foo").quote = bytes "> " ∧
+    eligible .task (quoted "> > " "- [x] a") = true := by
   decide +kernel
 
 theorem sat_ineligible_untouched :
-    mixed.length = 9 ∧ eligible (code (bytes "- baz")) = false ∧
-    eligible (prose (bytes "")) = false ∧ eligible (prose (bytes "2. qux")) = false ∧
-    eligible (heading (bytes "# head")) = false ∧
+    mixed.length = 9 ∧ eligible .task (code (bytes "- baz")) = false ∧
+    eligible .task (prose (bytes "")) = false ∧ eligible .task (prose (bytes "2. qux")) = false ∧
+    eligible .task (heading (bytes "# head")) = false ∧
     mixed[3]? = some (code (bytes "- baz")) ∧ mixed[4]? = some (prose (bytes "")) ∧
     mixed[5]? = some (prose (bytes "2. qux")) ∧ mixed[6]? = some (heading (bytes "# head")) := by
   decide +kernel
 
 theorem sat_only_spanned_change :
-    eligible (prose (bytes "before")) = true ∧ eligible (prose (bytes "after")) = true := by
+    eligible .task (prose (bytes "before")) = true ∧ eligible .task (prose (bytes "after")) = true := by
   decide +kernel
 
 theorem sat_spanned_lacking :
     SpannedLacking .task mixed 1 7 ∧ SpannedLacking .bullet mixed 1 7 ∧
-    ¬ SpannedLacking .task allTasks 0 2 ∧ eligible (prose (bytes "- [ ] foo")) = true := by
+    ¬ SpannedLacking .task allTasks 0 2 ∧ eligible .task (prose (bytes "- [ ] foo")) = true := by
   refine ⟨⟨1, by decide, by decide, by decide, by decide +kernel, by decide +kernel⟩,
     ⟨1, by decide, by decide, by decide, by decide +kernel, by decide +kernel⟩, ?_, by decide +kernel⟩
   rintro ⟨i, h, _, _, he, hl⟩
@@ -125,17 +156,19 @@ theorem sat_spanned_lacking :
   | 2, _ => revert he; decide +kernel +revert
 
 theorem sat_second_press_premise :
-    ∀ i (h : i < mixed.length), eligible mixed[i] = true →
-      wellFormed mixed[i] = true ∧ boxSafe .bullet (classify mixed[i].content) := by
-  intro i h he
+    ∀ k i (h : i < mixed.length), eligible k mixed[i] = true →
+      wellFormed mixed[i] = true ∧ boxSafe k (classify mixed[i].content) := by
+  intro k i h he
   have : i < 9 := h
-  refine ⟨?_, fun _ => ?_⟩ <;>
+  refine ⟨?_, fun _ => ?_⟩ <;> cases k <;>
   match i, this with
   | 0, _ | 1, _ | 2, _ | 3, _ | 4, _ | 5, _ | 6, _ | 7, _ | 8, _ => revert he; decide +kernel +revert
 
 theorem sat_no_op_both_sides :
     (toggle .task nothingEligible 1 4).texts = nothingEligible.map Line.text ∧
-    (toggle .task mixed 1 7).texts ≠ mixed.map Line.text := by
+    (toggle .task mixed 1 7).texts ≠ mixed.map Line.text ∧
+    (toggle .task lazyPlain 1 1).texts = lazyPlain.map Line.text ∧
+    (toggle .bullet splitTask 0 1).texts = splitTask.map Line.text := by
   decide +kernel
 
 theorem sat_continue_split :

@@ -135,10 +135,8 @@ theorem wrong_per_line_toggle_breaks_selection_alignment :
 theorem wrong_per_line_toggle_breaks_second_press_strips :
     ¬ SecondPressStrips { alignSelection := false } := by
   intro h
-  have := h .task mixed 1 7 mixedReparsed
-    (fun i hi he => ⟨(sat_second_press_premise i hi he).1, by intro e; cases e⟩)
-    sat_mixed_reparsed.1 sat_mixed_reparsed.2 sat_spanned_lacking.1 2 (by decide) (by decide) (by decide)
-    (by decide +kernel)
+  have := h .task mixed 1 7 (sat_second_press_premise .task) sat_spanned_lacking.1 2 (by decide)
+    (by decide) (by decide) (by decide +kernel)
   revert this
   decide +kernel
 
@@ -483,6 +481,76 @@ theorem wrong_tabs_from_content_breaks_well_formed_examples :
 theorem wrong_fixed_width_outdent_breaks_tab_outdent_examples :
     ¬ TabOutdentExamples { outdentToParent := false } := by
   unfold TabOutdentExamples
+  decide +kernel
+
+theorem wrong_convert_unconvertible_breaks_converted_lines_are_items :
+    ¬ ConvertedLinesAreItems { parserGatesConversion := false } := by
+  intro h
+  have := (h .task lazyPlain 0 1 ⟨0, by decide, by decide, by decide, by decide +kernel,
+    by decide +kernel⟩ 1 (by decide)).1 (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_convert_unconvertible_breaks_ineligible_untouched_on_lazy_plain :
+    ¬ IneligibleUntouched { parserGatesConversion := false } := by
+  intro h
+  have := h .task lazyPlain 1 1 1 (by decide) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_convert_unconvertible_breaks_ineligible_untouched_on_split_task :
+    ¬ IneligibleUntouched { parserGatesConversion := false } := by
+  intro h
+  have := h .bullet splitTask 1 1 1 (by decide) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_convert_unconvertible_breaks_no_op :
+    ¬ NoOpIffNothingEligible { parserGatesConversion := false } := by
+  intro h
+  have := (h .task lazyPlain 1 1).2 (by
+    intro i hi h1 h2
+    have : i = 1 := by omega
+    subst this
+    decide +kernel +revert)
+  revert this
+  decide +kernel
+
+theorem wrong_convert_unconvertible_breaks_disagreement_examples :
+    ¬ DisagreementExamples { parserGatesConversion := false } := by
+  unfold DisagreementExamples
+  decide +kernel
+
+theorem wrong_unparsed_quote_dropped_breaks_continue_quoted_unparsed_marker :
+    ¬ ContinueQuotedUnparsedMarker { unparsedKeepsQuote := false } := by
+  intro h
+  have := h (unparsedIn "> " "* ") 4 rfl (by decide +kernel) (by decide +kernel) rfl (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_unparsed_quote_dropped_breaks_disagreement_examples :
+    ¬ DisagreementExamples { unparsedKeepsQuote := false } := by
+  unfold DisagreementExamples
+  decide +kernel
+
+theorem wrong_quoted_unparsed_listed_breaks_continue_quoted_unparsed_marker :
+    ¬ ContinueQuotedUnparsedMarker { parserGatesQuotedContinue := false } := by
+  intro h
+  have := h (unparsedIn "> " "    - bar") 11 rfl (by decide +kernel) (by decide +kernel) rfl
+    (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_quoted_unparsed_listed_breaks_disagreement_examples :
+    ¬ DisagreementExamples { parserGatesQuotedContinue := false } := by
+  unfold DisagreementExamples
+  decide +kernel
+
+theorem wrong_continue_trusts_shape_breaks_continue_quoted_unparsed_marker :
+    ¬ ContinueQuotedUnparsedMarker { parserGatesContinue := false } := by
+  intro h
+  have := h (unparsedIn "> " "* ") 4 rfl (by decide +kernel) (by decide +kernel) rfl (by decide +kernel)
+  revert this
   decide +kernel
 
 end AnthologyTaskLine.Examples

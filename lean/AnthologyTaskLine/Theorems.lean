@@ -44,7 +44,8 @@ theorem classify_body_suffix (t : Bytes) : (classify t).body <:+ t :=
 theorem body_suffix_text (l : Line) : (classify l.content).body <:+ l.text :=
   (classify_body_suffix _).trans (List.drop_suffix _ _)
 
-theorem effectiveShape_correct {l : Line} {s : Shape} (h : effectiveShape .correct l = some s) :
+theorem effectiveShape_correct {k : Kind} {l : Line} {s : Shape}
+    (h : effectiveShape .correct k l = some s) :
     s = classify l.content := by
   unfold effectiveShape at h
   have hc : contentWith .correct l = l.content := rfl
@@ -56,7 +57,9 @@ theorem effectiveShape_correct {l : Line} {s : Shape} (h : effectiveShape .corre
     · simp at h
     · split at h
       · simp at h
-      · split at h <;> simp_all
+      · split at h
+        · simp at h
+        · split at h <;> simp_all
 
 theorem body_suffix_rewrite (k : Kind) (setAll : Bool) (l : Line) :
     (classify l.content).body <:+ rewriteLine .correct k setAll l := by
@@ -155,8 +158,8 @@ theorem only_spanned_change : OnlySpannedChange .correct := by
     omega
   simp [toggleWith, List.getElem?_mapIdx, List.getElem?_eq_getElem h, hspan]
 
-theorem effectiveShape_of_ineligible {l : Line} (h : eligible l = false) :
-    effectiveShape .correct l = none := by
+theorem effectiveShape_of_ineligible {k : Kind} {l : Line} (h : eligible k l = false) :
+    effectiveShape .correct k l = none := by
   unfold eligible at h
   unfold effectiveShape
   have hc : contentWith .correct l = l.content := rfl
@@ -175,7 +178,7 @@ theorem strip_exact : StripExact .correct := by
     List.mapIdx_nil, inSpan, rewriteLine, effectiveShape, contentWith, quoteWith, Line.quote,
     Line.content, Policy.correct]
   cases hc : classify t <;> cases k <;> simp_all [Shape.kind?, lacks, stripWith, keptIndent, stripped,
-    Shape.indent, Shape.body, unparsedMarker, looksListed, Line.content]
+    Shape.indent, Shape.body, unparsedMarker, unconvertible, looksListed, Line.content]
 
 theorem continue_split : ContinueSplit .correct := by
   intro l c hb hi hq _
@@ -250,11 +253,12 @@ theorem quote_prefix_kept : QuotePrefixKept .correct := by
   intro k l he
   unfold eligible at he
   simp only [Bool.and_eq_true, beq_iff_eq] at he
-  obtain ⟨⟨hb, hs⟩, hu⟩ := he
+  obtain ⟨⟨⟨hb, hs⟩, hu⟩, hv⟩ := he
   simp only [pressOnceWith, pressLineWith, toggleWith, spannedLacking, prose, List.mapIdx_cons,
     List.mapIdx_nil, inSpan, rewriteLine, effectiveShape, contentWith, quoteWith, Line.quote,
     Line.content, Policy.correct, hb]
-  cases h : classify (List.drop l.quoteLen l.text) <;>
-    simp_all [Shape.isEligible, Line.content, unparsedMarker, looksListed, Shape.kind?]
+  cases k <;> cases h : classify (List.drop l.quoteLen l.text) <;>
+    simp_all [Shape.isEligible, Line.content, unparsedMarker, unconvertible, looksListed, Shape.kind?,
+      lacks]
 
 end AnthologyTaskLine

@@ -18,6 +18,7 @@ structure Line where
   quoteOuterLen : Nat := 0
   parentIndent : Option Bytes := none
   parsedItem : Bool := false
+  convertsToItem : Bool := true
   deriving Repr, DecidableEq
 
 def Line.quote (l : Line) : Bytes := l.text.take l.quoteLen
@@ -126,10 +127,14 @@ def Shape.isEligible : Shape → Bool
   | .plain .. | .bullet .. | .task .. => true
   | _ => false
 
+def lacks (k : Kind) (s : Shape) : Bool := s.kind? != some k
+
 def unparsedMarker (l : Line) : Bool := (classify l.content).kind?.isSome && !l.parsedItem
 
-def eligible (l : Line) : Bool :=
-  l.block == .prose && (classify l.content).isEligible && !unparsedMarker l
+def unconvertible (k : Kind) (l : Line) : Bool := lacks k (classify l.content) && !l.convertsToItem
+
+def eligible (k : Kind) (l : Line) : Bool :=
+  l.block == .prose && (classify l.content).isEligible && !unparsedMarker l && !unconvertible k l
 
 def quoteWellFormed (l : Line) : Bool :=
   !l.text.contains 13 && l.quoteLen ≤ l.text.length &&
@@ -176,6 +181,9 @@ structure Policy where
   emptyBeforeQuote : Bool := true
   parserGatesToggle : Bool := true
   parserGatesContinue : Bool := true
+  parserGatesConversion : Bool := true
+  parserGatesQuotedContinue : Bool := true
+  unparsedKeepsQuote : Bool := true
   parentByColumn : Bool := true
   tabStop : Nat := 4
   tabsFromLineStart : Bool := true
@@ -206,17 +214,16 @@ def quoteWith (p : Policy) (l : Line) : Bytes := if p.keepQuote then l.quote els
 
 def contentWith (p : Policy) (l : Line) : Bytes := if p.keepQuote then l.content else l.text
 
-def effectiveShape (p : Policy) (l : Line) : Option Shape :=
+def effectiveShape (p : Policy) (k : Kind) (l : Line) : Option Shape :=
   if p.respectCode && l.block == .verbatim then none
   else if p.respectBlocks && (l.block == .heading || l.block == .rule) then none
   else if p.parserGatesToggle && unparsedMarker l then none
+  else if p.parserGatesConversion && unconvertible k l then none
   else
     match classify (contentWith p l) with
     | .blank ws => if p.skipBlank then none else some (.plain ws [])
     | .numbered i r => if p.skipNumbered then none else some (.plain i r)
     | s => some s
-
-def lacks (k : Kind) (s : Shape) : Bool := s.kind? != some k
 
 def keptIndent (p : Policy) (i : Bytes) : Bytes := if p.keepIndent then i else []
 
@@ -256,12 +263,12 @@ def inSpan (p : Policy) (lo hi i : Nat) : Bool := lo ≤ i && i ≤ hi + p.extra
 
 def spannedLacking (p : Policy) (k : Kind) (lo hi : Nat) (lines : List Line) : Bool :=
   (lines.mapIdx fun i l =>
-    inSpan p lo hi i && match effectiveShape p l with
+    inSpan p lo hi i && match effectiveShape p k l with
       | some s => lacks k s
       | none => false).any id
 
 def rewriteLine (p : Policy) (k : Kind) (setAll : Bool) (l : Line) : Bytes :=
-  match effectiveShape p l with
+  match effectiveShape p k l with
   | none => l.text
   | some s =>
     let c := contentWith p l
@@ -368,7 +375,8 @@ def continueWith (p : Policy) (l : Line) (caret : Nat) : ReturnResult :=
       { lines := [outer], caretLine := 0, caretCol := outer.length }
     else { lines := [l.text, l.quote], caretLine := 1, caretCol := l.quote.length }
   else
-    let listed := !p.parserGatesContinue || l.parsedItem
+    let listed := !p.parserGatesContinue || l.parsedItem ||
+      (!p.parserGatesQuotedContinue && 0 < l.quoteLen)
     let textLine (s : Shape) : ReturnResult :=
       if p.continueQuote && 0 < l.quoteLen && !s.isBlank then
         if caret < l.quoteLen then { lines := [l.quote, l.text], caretLine := 1, caretCol := caret }
@@ -376,12 +384,13 @@ def continueWith (p : Policy) (l : Line) (caret : Nat) : ReturnResult :=
           let q := if p.quoteKeepsNested then l.quote else l.text.take l.quoteOuterLen
           { lines := [before, q ++ moved], caretLine := 1, caretCol := q.length }
       else plainSplit
+    let unlisted (s : Shape) : ReturnResult := if p.unparsedKeepsQuote then textLine s else plainSplit
     match classify l.content with
     | s@(.task i m _ box _ _) =>
       if listed then
         listLine s i (ind i ++ [m, space] ++ (if p.continueOpenBox then openBox else box) ++ [space])
-      else textLine s
-    | s@(.bullet i m _ _) => if listed then listLine s i (ind i ++ [m, space]) else textLine s
+      else unlisted s
+    | s@(.bullet i m _ _) => if listed then listLine s i (ind i ++ [m, space]) else unlisted s
     | s => textLine s
 
 def continueLine (l : Line) (caret : Nat) : ReturnResult :=
