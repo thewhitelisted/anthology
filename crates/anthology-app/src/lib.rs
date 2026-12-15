@@ -7,6 +7,7 @@ pub mod emphasis_word;
 pub mod fonts;
 pub mod layout_adapter;
 pub mod mouse_selection;
+pub mod note_views;
 pub mod pill;
 pub mod shaper;
 pub mod task_feedback;
@@ -20,8 +21,8 @@ pub use command_registry::{
     repeat_completion_toast,
 };
 pub use editor_state::{
-    BufferState, DocumentSource, EditStamp, EditorSaveError, EditorState, MOUSE_DRAG_THRESHOLD_PX,
-    MouseDragTracker,
+    BufferChange, BufferState, DocumentSource, EditStamp, EditorSaveError, EditorState,
+    MOUSE_DRAG_THRESHOLD_PX, MouseDragTracker, ViewPosition,
 };
 pub use editor_view::{
     CancelTask, EditorView, Quit, ToggleTask, bind_editor_keys, editor_key_bindings,
@@ -31,6 +32,7 @@ pub use emphasis_word::{emphasis_delimiters, emphasis_word_at};
 pub use fonts::{BUNDLED_BODY_FAMILY, load_bundled_fonts};
 pub use layout_adapter::VimLayoutAdapter;
 pub use mouse_selection::{MouseSelection, Press, PressOutcome};
+pub use note_views::{NoteText, NoteView};
 pub use shaper::GpuiTextShaper;
 pub use task_feedback::{CompletionFeedback, Toast};
 pub use theme::{EditorTheme, TaskTone};
