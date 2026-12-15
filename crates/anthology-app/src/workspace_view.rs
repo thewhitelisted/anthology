@@ -134,6 +134,10 @@ impl WorkspaceView {
         self.vault.as_deref()
     }
 
+    pub fn focused_editor(&self) -> Option<&Entity<EditorView>> {
+        self.workspace.focused_tab().map(|tab| &tab.editor)
+    }
+
     pub fn focus_current(&self, window: &mut Window, cx: &mut App) {
         match self.workspace.focused_tab() {
             Some(tab) => window.focus(&tab.editor.focus_handle(cx)),
