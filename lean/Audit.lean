@@ -2665,6 +2665,7 @@ import SharedDefinitions
 #print axioms AnthologyVim.Examples.code_init_words
 #print axioms AnthologyVim.Examples.code_span_words
 #print axioms AnthologyVim.Examples.combining_italic_words
+#print axioms AnthologyVim.Examples.combining_underscore_words
 #print axioms AnthologyVim.Examples.dunder_init_words
 #print axioms AnthologyVim.Examples.eats_content_start_breaks_click_run
 #print axioms AnthologyVim.Examples.emphasis_word_drag_examples
@@ -2809,6 +2810,7 @@ import SharedDefinitions
 #print axioms AnthologyVim.crlf_never_split_proof
 #print axioms AnthologyVim.dot_repeat_atomic_and_repeatable
 #print axioms AnthologyVim.emoji_presentation_is_emoji
+#print axioms AnthologyVim.emphasisClasses_eq
 #print axioms AnthologyVim.emphasis_word_is_click_run
 #print axioms AnthologyVim.emphasis_word_rejects_non_boundary
 #print axioms AnthologyVim.emphasis_word_without_spans_is_word_at
@@ -2830,6 +2832,7 @@ import SharedDefinitions
 #print axioms AnthologyVim.in_line_offsets
 #print axioms AnthologyVim.inline_seek_stays_on_current_line
 #print axioms AnthologyVim.insert_session_single_undo_step
+#print axioms AnthologyVim.isDelimiter_correct
 #print axioms AnthologyVim.last_break_zero
 #print axioms AnthologyVim.leave_visual_refuses_outside_visual
 #print axioms AnthologyVim.leave_visual_returns_to_normal
@@ -2843,8 +2846,12 @@ import SharedDefinitions
 #print axioms AnthologyVim.lineOf_lands
 #print axioms AnthologyVim.line_at_is_containing_line
 #print axioms AnthologyVim.linesAllPos_of_wf
+#print axioms AnthologyVim.maskClusters_classes
+#print axioms AnthologyVim.maskClusters_unmasked
 #print axioms AnthologyVim.maskClusters_widths
 #print axioms AnthologyVim.maskDelimitersWith_toBuffer
+#print axioms AnthologyVim.mask_line
+#print axioms AnthologyVim.mask_without_spans
 #print axioms AnthologyVim.mem_boundaries_le_len
 #print axioms AnthologyVim.mem_clusterOffsetsFrom_bounds
 #print axioms AnthologyVim.mem_lineBoundariesFrom_bounds
