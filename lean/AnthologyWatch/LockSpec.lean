@@ -5,7 +5,8 @@ namespace AnthologyWatch
 
 def VaultOK (v : Vault) : Prop :=
   diskWF v.entries = true ∧ LocateSound v.world.fs ∧ v.locked.Nodup ∧
-    ∀ u ∈ v.locked, wanted u = true ∧ present v u = true
+    ∀ u ∈ v.locked, wanted u = true ∧
+      (isKind .dir (find v.entries u) || isKind .file (find v.entries u)) = true
 
 def WatchOK (w : Watching) : Prop :=
   shadowWF w.state.table = true ∧ w.unreadable.Nodup ∧ ∀ u ∈ w.unreadable, wanted u = true
@@ -15,7 +16,15 @@ def agreesOutside (hidden : List Path) (sh d : Table) : Bool := (diffPaths sh d)
 def related (a b : Path) : Bool := a.isPrefixOf b || b.isPrefixOf a
 
 def refreshes (s : Sent) (t : Table) (p : Path) : Bool :=
-  s.rescanned.any (·.isPrefixOf p) && isKind .file (find t p)
+  s.rescanned.any (·.isPrefixOf p) && !within s.unreadable p && isKind .file (find t p)
+
+def freedOf (w : Watching) (v : Vault) : List Path := w.unreadable.filter (fun u => !v.locked.contains u)
+
+def eventPaths (e : Event) : List Path := [preSubject e, postSubject e].filterMap id
+
+def FreedApart (w : Watching) (v : Vault) : Prop :=
+  (freedOf w v).Pairwise (fun a b => related a b = false) ∧
+    ∀ l ∈ v.locked, ∀ u ∈ freedOf w v, related u l = true → strictUnder u l = true
 
 def SetSurvivesUnrelatedBatches (k : Locking) : Prop :=
   ∀ (w : Watching) (bs : List (Vault × Batch)), WatchOK w → (∀ vb ∈ bs, VaultOK vb.1) →
@@ -37,27 +46,46 @@ def EveryBatchSendsTheSet (k : Locking) : Prop :=
     (handleWith k w v b).2.unreadable = (handleWith k w v b).1.unreadable ∧
       (recheckWith k w v).2.unreadable = (recheckWith k w v).1.unreadable
 
-def RecheckRevives (k : Locking) : Prop :=
-  ∀ (w : Watching) (v : Vault) (u : Path) (rest : List Path), WatchOK w → VaultOK v →
-    w.unreadable = u :: rest → u ∉ v.locked → present v u = true → (∀ r ∈ rest, r ∈ v.locked) →
-    (∀ l ∈ v.locked, related u l = false) →
+def RecheckFrees (k : Locking) : Prop :=
+  ∀ (w : Watching) (v : Vault), WatchOK w → VaultOK v → FreedApart w v →
     agreesOutside (w.unreadable ++ v.locked) w.state.table v.entries = true →
-    (recheckWith k w v).1.unreadable = rest ∧ (recheckWith k w v).2.rescanned = [u] ∧
-      (∀ p, find (recheckWith k w v).1.state.table p =
-        if u.isPrefixOf p && wanted p then find v.entries p else find w.state.table p) ∧
-      ∀ p, refreshes (recheckWith k w v).2 (recheckWith k w v).1.state.table p = true ↔
-        (u.isPrefixOf p && wanted p && isKind .file (find v.entries p)) = true
+    let r := recheckWith k w v
+    r.1.unreadable.Nodup ∧
+      (∀ x, x ∈ r.1.unreadable ↔
+        (x ∈ w.unreadable ∧ x ∈ v.locked) ∨
+          (x ∈ v.locked ∧ ∃ u ∈ freedOf w v, strictUnder u x = true)) ∧
+      r.2.rescanned = (freedOf w v).filter (present v) ∧
+      (∀ p, find r.1.state.table p =
+        if within (freedOf w v) p && !within v.locked p && wanted p then find v.entries p
+        else find w.state.table p) ∧
+      ∀ p, refreshes r.2 r.1.state.table p = true ↔
+        (within ((freedOf w v).filter (present v)) p && !within v.locked p && wanted p &&
+          isKind .file (find v.entries p)) = true
 
-def RecheckDropsGone (k : Locking) : Prop :=
-  ∀ (w : Watching) (v : Vault) (u : Path) (rest : List Path), WatchOK w → VaultOK v →
-    w.unreadable = u :: rest → find v.entries u = none → (∀ r ∈ rest, r ∈ v.locked) →
-    (∀ l ∈ v.locked, related u l = false) →
+def RecheckEvents (k : Locking) : Prop :=
+  ∀ (w : Watching) (v : Vault), WatchOK w → VaultOK v → FreedApart w v →
     agreesOutside (w.unreadable ++ v.locked) w.state.table v.entries = true →
-    (recheckWith k w v).1.unreadable = rest ∧ (recheckWith k w v).2.rescanned = [] ∧
-      (∀ p, find (recheckWith k w v).1.state.table p =
-        if u.isPrefixOf p then none else find w.state.table p) ∧
-      ∀ e, e ∈ (recheckWith k w v).2.events ↔
-        ∃ p m, find w.state.table p = some m ∧ u.isPrefixOf p = true ∧ e = .removed p m.kind
+    (∀ e ∈ w.state.table, within ((freedOf w v).filter (fun u => !present v u)) e.1 = true →
+      ∀ f ∈ v.entries, within ((freedOf w v).filter (present v)) f.1 = true → f.2.ino ≠ e.2.ino) →
+    let r := recheckWith k w v
+    (∀ e ∈ r.2.events, ∀ p ∈ eventPaths e, within (freedOf w v) p = true ∧ within v.locked p = false) ∧
+      (∃ t, replay (kinds w.state.table) r.2.events = some t ∧
+        ∀ p, findK t p = (find r.1.state.table p).map (·.kind)) ∧
+      ∀ e, (e ∈ r.2.events ∧
+          (eventPaths e).any (within ((freedOf w v).filter (fun u => !present v u))) = true) ↔
+        ∃ p m, find w.state.table p = some m ∧
+          within ((freedOf w v).filter (fun u => !present v u)) p = true ∧ e = .removed p m.kind
+
+def BatchFreesLikeRecheck (k : Locking) : Prop :=
+  ∀ (w : Watching) (v : Vault) (b : Batch), WatchOK w → VaultOK v → FreedApart w v →
+    agreesOutside (w.unreadable ++ v.locked) w.state.table v.entries = true →
+    (∀ u ∈ freedOf w v, reaches b u = true) → (∀ t ∈ b.touched ++ b.rescan, within (freedOf w v) t = true) →
+    let h := handleWith k w v b
+    let r := recheckWith k w v
+    h.1.unreadable = r.1.unreadable ∧ h.1.timer = r.1.timer ∧ h.2.unreadable = r.2.unreadable ∧
+      h.2.rescanned = b.rescan ++ r.2.rescanned ∧
+      (∀ p, find h.1.state.table p = find r.1.state.table p) ∧
+      ∀ e, e ∈ h.2.events ↔ e ∈ r.2.events
 
 def TimerFollowsSet (k : Locking) : Prop :=
   ∀ (w : Watching) (v : Vault) (beat : Beat), w.timer = !w.unreadable.isEmpty →
