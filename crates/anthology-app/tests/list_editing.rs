@@ -56,6 +56,15 @@ fn toggles_apply_after_the_quote_prefix_and_move_a_prefix_caret_to_the_text() {
 }
 
 #[test]
+fn a_quoted_line_with_a_tab_in_its_text_converts_after_the_quote() {
+    let mut state = at("> a\tb\n", 3);
+    assert!(command("task.toggle_line", &mut state));
+    assert_eq!(shown(&state), ("> - [ ] a\tb\n".to_owned(), 9));
+    assert!(command("task.toggle_line", &mut state));
+    assert_eq!(shown(&state), ("> a\tb\n".to_owned(), 3));
+}
+
+#[test]
 fn toggles_leave_blocks_the_parser_marks_as_code_or_structure() {
     for text in [
         "```\nfoo\n```\n",
