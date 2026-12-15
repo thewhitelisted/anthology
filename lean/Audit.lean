@@ -3176,7 +3176,9 @@ import SharedDefinitions
 #print axioms AnthologyWatch.Examples.applyOp_keeps_the_fold
 #print axioms AnthologyWatch.Examples.busy_vault_ok
 #print axioms AnthologyWatch.Examples.chainTable_conditions
-#print axioms AnthologyWatch.Examples.correct_batch_frees_like_recheck
+#print axioms AnthologyWatch.Examples.correct_a_pending_folder_moves_onto_a_locked_path_already_in_the_set
+#print axioms AnthologyWatch.Examples.correct_batch_holds_a_gone_file_like_recheck
+#print axioms AnthologyWatch.Examples.correct_batch_removes_a_pending_gone_file_like_recheck
 #print axioms AnthologyWatch.Examples.correct_drops_the_old_spelling_of_a_located_target
 #print axioms AnthologyWatch.Examples.correct_first_recheck_holds_a_deleted_file
 #print axioms AnthologyWatch.Examples.correct_first_recheck_holds_a_gone_file
@@ -3190,6 +3192,7 @@ import SharedDefinitions
 #print axioms AnthologyWatch.Examples.correct_locked_rename_moves_the_notes
 #print axioms AnthologyWatch.Examples.correct_mixed_batch_keeps_the_outside_edit
 #print axioms AnthologyWatch.Examples.correct_moved_notes_refresh_as_changed
+#print axioms AnthologyWatch.Examples.correct_nested_set_moves_with_its_folder
 #print axioms AnthologyWatch.Examples.correct_new_folder_at_the_old_path
 #print axioms AnthologyWatch.Examples.correct_on_ancestor_closure
 #print axioms AnthologyWatch.Examples.correct_on_destination_first_folder
@@ -3214,6 +3217,7 @@ import SharedDefinitions
 #print axioms AnthologyWatch.Examples.correct_on_swap
 #print axioms AnthologyWatch.Examples.correct_on_vanished
 #print axioms AnthologyWatch.Examples.correct_own_write_stays_out_of_the_recheck
+#print axioms AnthologyWatch.Examples.correct_pending_move_beside_an_edit
 #print axioms AnthologyWatch.Examples.correct_plain_batch_reports_the_edit
 #print axioms AnthologyWatch.Examples.correct_recheck_frees_nested_unlocks
 #print axioms AnthologyWatch.Examples.correct_recheck_frees_the_mixed_set
@@ -3222,10 +3226,12 @@ import SharedDefinitions
 #print axioms AnthologyWatch.Examples.correct_recheck_then_rename_moves_the_notes
 #print axioms AnthologyWatch.Examples.correct_root_rescan_moves_the_notes
 #print axioms AnthologyWatch.Examples.correct_second_recheck_drops_a_deleted_file
+#print axioms AnthologyWatch.Examples.correct_second_recheck_removes_an_unseen_move
 #print axioms AnthologyWatch.Examples.correct_second_recheck_removes_the_gone_file
 #print axioms AnthologyWatch.Examples.correct_set_learns_a_locked_file
 #print axioms AnthologyWatch.Examples.correct_set_learns_a_reached_folder
 #print axioms AnthologyWatch.Examples.correct_set_survives_an_unrelated_batch
+#print axioms AnthologyWatch.Examples.correct_split_rename_moves_the_notes
 #print axioms AnthologyWatch.Examples.correct_timer_stays_armed_while_a_path_is_pending
 #print axioms AnthologyWatch.Examples.correct_timer_stops_after_the_last_folder_reads
 #print axioms AnthologyWatch.Examples.correct_unreached_lock_stays_hidden
@@ -3252,6 +3258,7 @@ import SharedDefinitions
 #print axioms AnthologyWatch.Examples.foldUnique_respell
 #print axioms AnthologyWatch.Examples.gone_vault_ok
 #print axioms AnthologyWatch.Examples.held_before_move_ok
+#print axioms AnthologyWatch.Examples.held_nested_before_move_ok
 #print axioms AnthologyWatch.Examples.holding_file_ok
 #print axioms AnthologyWatch.Examples.holding_ok
 #print axioms AnthologyWatch.Examples.idle_file_ok
@@ -3266,6 +3273,7 @@ import SharedDefinitions
 #print axioms AnthologyWatch.Examples.mixed_vault_ok
 #print axioms AnthologyWatch.Examples.moment_keeps_the_fold
 #print axioms AnthologyWatch.Examples.moved_vault_ok
+#print axioms AnthologyWatch.Examples.nested_moved_vault_ok
 #print axioms AnthologyWatch.Examples.nested_ok
 #print axioms AnthologyWatch.Examples.nested_seen_ok
 #print axioms AnthologyWatch.Examples.nested_unlocked_ok
@@ -3274,6 +3282,7 @@ import SharedDefinitions
 #print axioms AnthologyWatch.Examples.no_settler_follows_an_unseen_change
 #print axioms AnthologyWatch.Examples.open_edited_ok
 #print axioms AnthologyWatch.Examples.open_vault_ok
+#print axioms AnthologyWatch.Examples.pending_before_move_ok
 #print axioms AnthologyWatch.Examples.read_before_move_ok
 #print axioms AnthologyWatch.Examples.renameDisk_only_b
 #print axioms AnthologyWatch.Examples.renameLocate_complete
@@ -3318,6 +3327,9 @@ import SharedDefinitions
 #print axioms AnthologyWatch.Examples.sat_mixed_batch_composes
 #print axioms AnthologyWatch.Examples.sat_moved_refreshes_on_unlock
 #print axioms AnthologyWatch.Examples.sat_moved_tree_settled
+#print axioms AnthologyWatch.Examples.sat_nested_locked_rename
+#print axioms AnthologyWatch.Examples.sat_nested_recheck_then_rename
+#print axioms AnthologyWatch.Examples.sat_nested_rename_core
 #print axioms AnthologyWatch.Examples.sat_no_rename_from_live_link
 #print axioms AnthologyWatch.Examples.sat_old_path_is_free
 #print axioms AnthologyWatch.Examples.sat_own_alone_is_quiet
@@ -3342,6 +3354,7 @@ import SharedDefinitions
 #print axioms AnthologyWatch.Examples.sat_recheck_frees_an_unlocked_file
 #print axioms AnthologyWatch.Examples.sat_recheck_frees_nested_unlocks
 #print axioms AnthologyWatch.Examples.sat_recheck_then_rename
+#print axioms AnthologyWatch.Examples.sat_recheck_then_rename_composes
 #print axioms AnthologyWatch.Examples.sat_rename_emitted
 #print axioms AnthologyWatch.Examples.sat_rename_emitted_by_rescan
 #print axioms AnthologyWatch.Examples.sat_rename_emitted_by_spelling
@@ -3362,6 +3375,7 @@ import SharedDefinitions
 #print axioms AnthologyWatch.Examples.sat_spellings_settled_respelled
 #print axioms AnthologyWatch.Examples.sat_spellings_settled_walked_respelled_root
 #print axioms AnthologyWatch.Examples.sat_spellings_unique_respelled
+#print axioms AnthologyWatch.Examples.sat_split_rename
 #print axioms AnthologyWatch.Examples.sat_split_rename_located
 #print axioms AnthologyWatch.Examples.sat_swap_emitted
 #print axioms AnthologyWatch.Examples.sat_table_sound_reported
@@ -3370,6 +3384,7 @@ import SharedDefinitions
 #print axioms AnthologyWatch.Examples.sat_table_sound_touched
 #print axioms AnthologyWatch.Examples.sat_timer_follows_set
 #print axioms AnthologyWatch.Examples.sat_unseen_change_but_for_the_exclusion
+#print axioms AnthologyWatch.Examples.sat_unseen_move_is_removed
 #print axioms AnthologyWatch.Examples.sat_vanished_without_locate
 #print axioms AnthologyWatch.Examples.sat_walk_collapse
 #print axioms AnthologyWatch.Examples.scope_conditions_hold_where_the_normaliser_is_specified
@@ -3432,6 +3447,7 @@ import SharedDefinitions
 #print axioms AnthologyWatch.Examples.wrong_fuel_counts_only_the_seeds
 #print axioms AnthologyWatch.Examples.wrong_grow_without_siblings
 #print axioms AnthologyWatch.Examples.wrong_holders_only_the_first
+#print axioms AnthologyWatch.Examples.wrong_holding_each_nested_path_breaks_recheck_then_rename
 #print axioms AnthologyWatch.Examples.wrong_ignoring_an_armed_tick_breaks_armed_tick_rechecks
 #print axioms AnthologyWatch.Examples.wrong_in_place_write_is_refused
 #print axioms AnthologyWatch.Examples.wrong_ino_identity_breaks_well_formed
@@ -3443,6 +3459,8 @@ import SharedDefinitions
 #print axioms AnthologyWatch.Examples.wrong_keeping_the_moved_source_breaks_locked_rename_moves
 #print axioms AnthologyWatch.Examples.wrong_keeping_the_moved_source_breaks_old_path_is_free
 #print axioms AnthologyWatch.Examples.wrong_last_write_wins_breaks_one_after_another
+#print axioms AnthologyWatch.Examples.wrong_leaving_nested_paths_behind_breaks_locked_rename_moves
+#print axioms AnthologyWatch.Examples.wrong_leaving_nested_paths_behind_breaks_recheck_then_rename
 #print axioms AnthologyWatch.Examples.wrong_live_link_gone_breaks_hard_link_is_created
 #print axioms AnthologyWatch.Examples.wrong_live_link_gone_breaks_no_rename_from_live_link
 #print axioms AnthologyWatch.Examples.wrong_metaOf_ignores_the_vault
@@ -3454,6 +3472,7 @@ import SharedDefinitions
 #print axioms AnthologyWatch.Examples.wrong_moving_only_the_set_breaks_locked_file_rename
 #print axioms AnthologyWatch.Examples.wrong_moving_only_the_set_breaks_locked_rename_moves
 #print axioms AnthologyWatch.Examples.wrong_moving_only_the_set_breaks_moved_refreshes_on_unlock
+#print axioms AnthologyWatch.Examples.wrong_moving_pending_only_in_quiet_batches_breaks_recheck_then_rename_composes
 #print axioms AnthologyWatch.Examples.wrong_nested_touched_paths_are_walked_too
 #print axioms AnthologyWatch.Examples.wrong_never_learning_breaks_set_learns
 #print axioms AnthologyWatch.Examples.wrong_never_removing_breaks_recheck_frees
@@ -3498,6 +3517,8 @@ import SharedDefinitions
 #print axioms AnthologyWatch.Examples.wrong_recreating_on_unlock_breaks_moved_refreshes_on_unlock
 #print axioms AnthologyWatch.Examples.wrong_refreshing_on_delete_breaks_recheck_frees
 #print axioms AnthologyWatch.Examples.wrong_removeOn_leaves_other_links
+#print axioms AnthologyWatch.Examples.wrong_removing_at_once_in_a_batch_breaks_batch_frees_like_recheck
+#print axioms AnthologyWatch.Examples.wrong_removing_at_once_in_a_batch_breaks_split_rename_moves
 #print axioms AnthologyWatch.Examples.wrong_removing_at_the_first_recheck_breaks_recheck_frees
 #print axioms AnthologyWatch.Examples.wrong_removing_at_the_first_recheck_breaks_recheck_then_rename
 #print axioms AnthologyWatch.Examples.wrong_removing_despite_a_move_breaks_recheck_then_rename
@@ -3528,6 +3549,7 @@ import SharedDefinitions
 #print axioms AnthologyWatch.Examples.wrong_unchecked_disk_breaks_converges
 #print axioms AnthologyWatch.Examples.wrong_unchecked_disk_breaks_fails_like_the_disk
 #print axioms AnthologyWatch.Examples.wrong_vacant_only_breaks_swap
+#print axioms AnthologyWatch.Examples.wrong_waiting_for_unseen_moves_breaks_unseen_move_is_removed
 #print axioms AnthologyWatch.Examples.wrong_walk_only_on_inode_change_breaks_table_sound_reported
 #print axioms AnthologyWatch.Examples.wrong_walk_roots_ignore_the_setting
 #print axioms AnthologyWatch.Examples.wrong_walks_fold_whatever_the_setting
@@ -3535,6 +3557,7 @@ import SharedDefinitions
 #print axioms AnthologyWatch.Examples.wrong_writeOn_updates_one_link_only
 #print axioms AnthologyWatch.Examples.wrong_write_over_a_folder_works
 #print axioms AnthologyWatch.Examples.wrong_written_folders_only_breaks_one_after_another
+#print axioms AnthologyWatch.Examples.z_busy_is_the_rename_and_the_edit
 #print axioms AnthologyWatch.F_chg
 #print axioms AnthologyWatch.F_cre
 #print axioms AnthologyWatch.F_from

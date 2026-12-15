@@ -244,13 +244,22 @@ theorem sat_batch_frees_like_recheck :
       (∀ t ∈ editFreed.touched ++ editFreed.rescan, within (freedOf mixed mixedVault) t = true) :=
   ⟨mixed_ok, mixed_vault_ok, by unfold FreedApart; decide, by decide, by decide, by decide⟩
 
-theorem correct_batch_frees_like_recheck :
-    (handleWith locking mixed mixedVault editFreed).1.unreadable = [[z], [d, e]] ∧
+theorem correct_batch_holds_a_gone_file_like_recheck :
+    (handleWith locking mixed mixedVault editFreed).1.unreadable = [[z], [b], [d, e]] ∧
+      (handleWith locking mixed mixedVault editFreed).1.pending = [[b]] ∧
+      (handleWith locking mixed mixedVault editFreed).1.timer = true ∧
       (handleWith locking mixed mixedVault editFreed).2.rescanned = [[d]] ∧
-      (handleWith locking mixed mixedVault editFreed).2.events =
-        [.created [d, b] .file, .changed [d, a] .file, .removed [b] .file] ∧
+      (handleWith locking mixed mixedVault editFreed).2.events = [.created [d, b] .file, .changed [d, a] .file] ∧
       find (handleWith locking mixed mixedVault editFreed).1.state.table [d, a] = some (file 10 2) ∧
-      find (handleWith locking mixed mixedVault editFreed).1.state.table [b] = none := by
+      find (handleWith locking mixed mixedVault editFreed).1.state.table [b] = some (file 11 1) := by
+  decide
+
+theorem correct_batch_removes_a_pending_gone_file_like_recheck :
+    (handleWith locking mixedSeen mixedVault editFreed).1.unreadable = [[z], [d, e]] ∧
+      (handleWith locking mixedSeen mixedVault editFreed).1.pending = [] ∧
+      (handleWith locking mixedSeen mixedVault editFreed).2.events =
+        [.created [d, b] .file, .changed [d, a] .file, .removed [b] .file] ∧
+      find (handleWith locking mixedSeen mixedVault editFreed).1.state.table [b] = none := by
   decide
 
 def mixedOutside : Vault :=
@@ -277,7 +286,7 @@ theorem sat_mixed_batch_composes :
 
 theorem correct_mixed_batch_keeps_the_outside_edit :
     (handleWith locking mixed mixedOutside editBoth).2.events.Perm
-      [.changed [x] .file, .created [d, b] .file, .changed [d, a] .file, .removed [b] .file] ∧
+      [.changed [x] .file, .created [d, b] .file, .changed [d, a] .file] ∧
       find (handleWith locking mixed mixedOutside editBoth).1.state.table [x] = some (file 13 2) := by
   decide
 
@@ -342,7 +351,7 @@ theorem sat_lock_then_rename_a_file : LockedRename readFileBeforeMove fileMovedV
 
 theorem sat_lock_then_rename_refreshes_on_unlock :
     LockedRename readBeforeMove movedVault moveReport [d] [z] ∧
-      (∀ y ∈ readBeforeMove.unreadable, y ≠ [d] → y ∈ movedVault.locked) ∧
+      (∀ y ∈ readBeforeMove.unreadable, [d].isPrefixOf y = false → y ∈ movedVault.locked) ∧
       movedUnlocked.world = movedVault.world ∧ movedUnlocked.locked = movedVault.locked.erase [z] ∧
       (∀ p ∈ keys movedVault.entries ++ (keys readBeforeMove.state.table).map (moveUnder [d] [z]),
         [z].isPrefixOf p = true → (find movedVault.entries p).map (fun n => (n.ino, n.kind)) =
@@ -390,7 +399,7 @@ theorem correct_linked_notes_in_a_locked_move_are_removed_and_created :
 
 theorem sat_moved_refreshes_on_unlock :
     LockedRename heldBeforeMove movedVault moveReport [d] [z] ∧
-      (∀ y ∈ heldBeforeMove.unreadable, y ≠ [d] → y ∈ movedVault.locked) ∧
+      (∀ y ∈ heldBeforeMove.unreadable, [d].isPrefixOf y = false → y ∈ movedVault.locked) ∧
       movedUnlocked.world = movedVault.world ∧ movedUnlocked.locked = movedVault.locked.erase [z] ∧
       (∀ p ∈ keys movedVault.entries ++ (keys heldBeforeMove.state.table).map (moveUnder [d] [z]),
         [z].isPrefixOf p = true → (find movedVault.entries p).map (fun n => (n.ino, n.kind)) =
@@ -482,10 +491,8 @@ theorem correct_own_write_stays_out_of_the_recheck :
 def zOnly : Batch := ⟨[[z]], []⟩
 
 theorem sat_recheck_then_rename :
-    RenameCore heldBeforeMove movedVault [d] [z] ∧ RenameBatch moveReport [d] [z] ∧ RenameBatch zOnly [d] [z] ∧
-      [d] ∈ heldBeforeMove.unreadable ∧ [d] ∉ heldBeforeMove.pending ∧
-      (∀ y ∈ heldBeforeMove.unreadable, y ≠ [d] → y ∈ movedVault.locked) :=
-  ⟨sat_locked_rename.1, sat_locked_rename.2.1, ⟨by decide, by decide⟩, by decide, by decide, by decide⟩
+    HeldRename heldBeforeMove movedVault [d] [z] ∧ RenameBatch moveReport [d] [z] ∧ RenameBatch zOnly [d] [z] :=
+  ⟨⟨sat_locked_rename.1, by decide, by decide, by decide⟩, sat_locked_rename.2.1, ⟨by decide, by decide⟩⟩
 
 theorem correct_recheck_then_rename_moves_the_notes :
     (recheckWith locking heldBeforeMove movedVault).1.unreadable = [[d]] ∧
@@ -522,14 +529,8 @@ theorem sat_lock_then_rename_beside_an_edit : LockedRename readBeforeMove busyVa
     by decide, by decide⟩, ⟨by decide, by decide⟩, by decide⟩
 
 theorem sat_locked_rename_composes :
-    (∀ t ∈ editOutsideB.touched ++ editOutsideB.rescan, ∀ y ∈ [d] :: [z] :: heldBeforeMove.unreadable ++
-        busyVault.locked, related t y = false) ∧
-      (∀ f ∈ heldBeforeMove.state.table ++ busyVault.entries, ∀ g ∈ heldBeforeMove.state.table ++ busyVault.entries,
-        (related f.1 [d] || related f.1 [z]) = true → within (editOutsideB.touched ++ editOutsideB.rescan) g.1 = true →
-          f.2.ino ≠ g.2.ino) ∧
-      (∀ t ∈ editOutsideB.touched ++ editOutsideB.rescan, ∀ y ∈ [d] :: [z] :: readBeforeMove.unreadable ++
-        busyVault.locked, related t y = false) :=
-  ⟨by decide, by decide, by decide⟩
+    OutsideOf heldBeforeMove busyVault editOutsideB [d] [z] ∧ OutsideOf readBeforeMove busyVault editOutsideB [d] [z] :=
+  ⟨⟨by decide, by decide⟩, ⟨by decide, by decide⟩⟩
 
 theorem correct_locked_rename_beside_an_edit :
     (handleWith locking heldBeforeMove busyVault busyReport).2.events =
@@ -545,7 +546,7 @@ theorem correct_locked_rename_beside_an_edit :
 
 theorem sat_root_rescan_moves :
     RenameCore heldBeforeMove movedVault [d] [z] ∧
-      (∀ y ∈ heldBeforeMove.unreadable, y ≠ [d] → y ∈ movedVault.locked) ∧
+      (∀ y ∈ heldBeforeMove.unreadable, [d].isPrefixOf y = false → y ∈ movedVault.locked) ∧
       (∀ y ∈ movedVault.locked, y ≠ [z] → y ∈ heldBeforeMove.unreadable) ∧
       (∀ y ∈ movedVault.locked, y ≠ [z] →
         sameObject correct (find heldBeforeMove.state.table [d]) (find movedVault.entries y) = false) ∧
@@ -595,6 +596,116 @@ theorem correct_unreached_lock_stays_hidden :
     (handleWith locking readBeforeMove lookedVault oldPathOnly).2.events =
       [.removed [d] .dir, .removed [d, a] .file, .removed [d, e] .file] ∧
       (handleWith locking readBeforeMove lookedVault oldPathOnly).1.unreadable = [] := by
+  decide
+
+def nestedPreMove : Table := [([d], dir 20), ([d, e], dir 21), ([d, e, a], file 10 1), ([b], file 11 1)]
+def nestedPostMove : Table := [([z], dir 20), ([z, e], dir 21), ([z, e, a], file 10 1), ([b], file 11 1)]
+def heldNestedBeforeMove : Watching := ⟨⟨nestedPreMove, []⟩, [[d], [d, e]], true, []⟩
+def nestedMovedVault : Vault := ⟨world nestedPostMove, [[z]]⟩
+
+theorem held_nested_before_move_ok : WatchOK heldNestedBeforeMove :=
+  ⟨by decide, by decide, by decide, by decide, by decide⟩
+theorem nested_moved_vault_ok : VaultOK nestedMovedVault := vault_ok _ (by decide) rfl (by decide) (by decide)
+
+theorem sat_nested_rename_core : RenameCore heldNestedBeforeMove nestedMovedVault [d] [z] :=
+  ⟨held_nested_before_move_ok, nested_moved_vault_ok, by decide, by decide, by decide, by decide, by decide,
+    by decide, by decide, by decide, by decide⟩
+
+theorem sat_nested_locked_rename : LockedRename heldNestedBeforeMove nestedMovedVault moveReport [d] [z] :=
+  ⟨sat_nested_rename_core, ⟨by decide, by decide⟩, by decide⟩
+
+theorem sat_nested_recheck_then_rename :
+    HeldRename heldNestedBeforeMove nestedMovedVault [d] [z] ∧ RenameBatch zOnly [d] [z] :=
+  ⟨⟨sat_nested_rename_core, by decide, by decide, by decide⟩, ⟨by decide, by decide⟩⟩
+
+theorem correct_nested_set_moves_with_its_folder :
+    (recheckWith locking heldNestedBeforeMove nestedMovedVault).1.pending = [[d]] ∧
+      (recheckWith locking heldNestedBeforeMove nestedMovedVault).1.unreadable = [[d], [d, e]] ∧
+      (handleWith locking (recheckWith locking heldNestedBeforeMove nestedMovedVault).1 nestedMovedVault
+        zOnly).1.unreadable = [[z]] ∧
+      (handleWith locking (recheckWith locking heldNestedBeforeMove nestedMovedVault).1 nestedMovedVault
+        zOnly).1.pending = [] ∧
+      (handleWith locking (recheckWith locking heldNestedBeforeMove nestedMovedVault).1 nestedMovedVault
+        zOnly).2.events =
+        [.renamed [d] [z] .dir false, .renamed [d, e] [z, e] .dir false, .renamed [d, e, a] [z, e, a] .file false] ∧
+      (handleWith locking heldNestedBeforeMove nestedMovedVault moveReport).1.unreadable = [[z]] ∧
+      (handleWith locking heldNestedBeforeMove nestedMovedVault moveReport).2.events =
+        [.renamed [d] [z] .dir false, .renamed [d, e] [z, e] .dir false, .renamed [d, e, a] [z, e, a] .file false] := by
+  decide
+
+def zBusy : Batch := ⟨[[z], [b]], []⟩
+
+theorem z_busy_is_the_rename_and_the_edit :
+    zBusy = ⟨zOnly.touched ++ editOutsideB.touched, zOnly.rescan ++ editOutsideB.rescan⟩ := rfl
+
+theorem sat_recheck_then_rename_composes :
+    HeldRename heldBeforeMove busyVault [d] [z] ∧ RenameBatch zOnly [d] [z] ∧
+      OutsideOf heldBeforeMove busyVault editOutsideB [d] [z] :=
+  ⟨⟨sat_locked_rename_beside_an_edit.1, by decide, by decide, by decide⟩, ⟨by decide, by decide⟩,
+    sat_locked_rename_composes.1⟩
+
+theorem correct_pending_move_beside_an_edit :
+    (handleWith locking (recheckWith locking heldBeforeMove busyVault).1 busyVault zBusy).2.events =
+        [.renamed [d] [z] .dir false, .renamed [d, a] [z, a] .file false, .renamed [d, e] [z, e] .file false,
+          .changed [b] .file] ∧
+      (handleWith locking (recheckWith locking heldBeforeMove busyVault).1 busyVault zBusy).1.unreadable = [[z]] ∧
+      (handleWith locking (recheckWith locking heldBeforeMove busyVault).1 busyVault zBusy).1.pending = [] ∧
+      find (handleWith locking (recheckWith locking heldBeforeMove busyVault).1 busyVault zBusy).1.state.table
+        [z, a] = some (file 10 1) ∧
+      find (handleWith locking (recheckWith locking heldBeforeMove busyVault).1 busyVault zBusy).1.state.table
+        [b] = some (file 11 2) := by
+  decide
+
+theorem sat_split_rename :
+    HeldRename heldBeforeMove movedVault [d] [z] ∧ OldPathBatch oldPathOnly [d] ∧ RenameBatch zOnly [d] [z] ∧
+      [d] ∉ zOnly.touched :=
+  ⟨sat_recheck_then_rename.1, ⟨by decide, by decide⟩, sat_recheck_then_rename.2.2, by decide⟩
+
+theorem correct_split_rename_moves_the_notes :
+    (handleWith locking heldBeforeMove movedVault oldPathOnly).1.unreadable = [[d]] ∧
+      (handleWith locking heldBeforeMove movedVault oldPathOnly).1.pending = [[d]] ∧
+      (handleWith locking heldBeforeMove movedVault oldPathOnly).1.timer = true ∧
+      (handleWith locking heldBeforeMove movedVault oldPathOnly).2.events = [] ∧
+      (handleWith locking (handleWith locking heldBeforeMove movedVault oldPathOnly).1 movedVault zOnly).2.events =
+        [.renamed [d] [z] .dir false, .renamed [d, a] [z, a] .file false, .renamed [d, e] [z, e] .file false] ∧
+      (handleWith locking (handleWith locking heldBeforeMove movedVault oldPathOnly).1 movedVault
+        zOnly).1.unreadable = [[z]] ∧
+      find (handleWith locking (handleWith locking heldBeforeMove movedVault oldPathOnly).1 movedVault
+        zOnly).1.state.table [z, a] = some (file 10 1) := by
+  decide
+
+def pendingBeforeMove : Watching := ⟨⟨preMove, []⟩, [[d]], true, [[d]]⟩
+
+theorem pending_before_move_ok : WatchOK pendingBeforeMove := ⟨by decide, by decide, by decide, by decide, by decide⟩
+
+theorem sat_unseen_move_is_removed :
+    RenameCore pendingBeforeMove movedVault [d] [z] ∧ [d] ∈ pendingBeforeMove.pending ∧
+      (∀ y ∈ pendingBeforeMove.unreadable, [d].isPrefixOf y = false → y ∈ movedVault.locked) :=
+  ⟨⟨pending_before_move_ok, moved_vault_ok, by decide, by decide, by decide, by decide, by decide, by decide,
+    by decide, by decide, by decide⟩, by decide, by decide⟩
+
+theorem correct_second_recheck_removes_an_unseen_move :
+    (recheckWith locking heldBeforeMove movedVault).1.pending = [[d]] ∧
+      (recheckWith locking (recheckWith locking heldBeforeMove movedVault).1 movedVault).1.unreadable = [] ∧
+      (recheckWith locking (recheckWith locking heldBeforeMove movedVault).1 movedVault).1.pending = [] ∧
+      (recheckWith locking (recheckWith locking heldBeforeMove movedVault).1 movedVault).1.timer = false ∧
+      (recheckWith locking (recheckWith locking heldBeforeMove movedVault).1 movedVault).2.events =
+        [.removed [d] .dir, .removed [d, a] .file, .removed [d, e] .file] ∧
+      find (recheckWith locking (recheckWith locking heldBeforeMove movedVault).1 movedVault).1.state.table [z, a] =
+        none := by
+  decide
+
+def shownBeforeMove : Watching := ⟨⟨preMove, []⟩, [[d], [z]], true, []⟩
+
+theorem correct_a_pending_folder_moves_onto_a_locked_path_already_in_the_set :
+    (recheckWith locking shownBeforeMove movedVault).1.pending = [[d]] ∧
+      (handleWith locking (recheckWith locking shownBeforeMove movedVault).1 movedVault zOnly).2.events =
+        [.renamed [d] [z] .dir false, .renamed [d, a] [z, a] .file false, .renamed [d, e] [z, e] .file false] ∧
+      (handleWith locking (recheckWith locking shownBeforeMove movedVault).1 movedVault zOnly).1.unreadable =
+        [[z]] ∧
+      (handleWith locking shownBeforeMove movedVault moveReport).2.events =
+        [.renamed [d] [z] .dir false, .renamed [d, a] [z, a] .file false, .renamed [d, e] [z, e] .file false] ∧
+      (handleWith locking shownBeforeMove movedVault moveReport).1.unreadable = [[z]] := by
   decide
 
 end AnthologyWatch.Examples

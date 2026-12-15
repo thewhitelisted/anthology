@@ -34,6 +34,11 @@ def removesAtFirstRecheck : Locking := { defersGone := false }
 def neverRemovesGone : Locking := { removesPending := false }
 def removesDespiteAMove : Locking := { movesPending := false }
 def dropsPendingFromTheSet : Locking := { holdsInSet := false }
+def holdsEachNestedPath : Locking := { holdsTopmost := false }
+def leavesNestedPathsBehind : Locking := { dropsNestedMoved := false }
+def batchRemovesAtOnce : Locking := { defersGoneInBatches := false }
+def movesPendingOnlyInQuietBatches : Locking := { movesPendingInBusyBatches := false }
+def waitsForUnseenMoves : Locking := { removesUnseenMatch := false }
 
 theorem wrong_clearing_each_pass_breaks_set_survives : ¬ SetSurvivesUnrelatedBatches clearsEachPass := by
   intro h
@@ -240,18 +245,16 @@ theorem wrong_keeping_the_moved_source_breaks_old_path_is_free : ¬ OldPathIsFre
 theorem wrong_moving_only_in_quiet_batches_breaks_locked_rename_composes :
     ¬ LockedRenameComposes movesOnlyQuietBatches := by
   intro h
-  obtain ⟨ho, hi, -⟩ := sat_locked_rename_composes
-  have := (h heldBeforeMove busyVault moveReport editOutsideB [d] [z] sat_locked_rename_beside_an_edit ho
-    hi).2.2.2.2.1
+  have := (h heldBeforeMove busyVault moveReport editOutsideB [d] [z] sat_locked_rename_beside_an_edit
+    sat_locked_rename_composes.1).2.2.2.2.1
   revert this
   decide
 
 theorem wrong_moving_only_in_quiet_batches_breaks_lock_then_rename_composes :
     ¬ LockedRenameComposes movesOnlyQuietBatches := by
   intro h
-  obtain ⟨-, hi, ho⟩ := sat_locked_rename_composes
-  have := (h readBeforeMove busyVault moveReport editOutsideB [d] [z] sat_lock_then_rename_beside_an_edit ho
-    hi).2.2.2.2.1
+  have := (h readBeforeMove busyVault moveReport editOutsideB [d] [z] sat_lock_then_rename_beside_an_edit
+    sat_locked_rename_composes.2).2.2.2.2.1
   revert this
   decide
 
@@ -273,8 +276,8 @@ theorem wrong_showing_unreached_moves_breaks_batch_hides_the_set : ¬ BatchHides
 theorem wrong_removing_at_the_first_recheck_breaks_recheck_then_rename :
     ¬ RecheckThenRenameMoves removesAtFirstRecheck := by
   intro h
-  obtain ⟨hc, hb, -, hu, hp, hl⟩ := sat_recheck_then_rename
-  have := (h heldBeforeMove movedVault moveReport [d] [z] hc hb hu hp hl).2.2.2.2.2.2.2.2.2.2
+  have := (h heldBeforeMove movedVault moveReport [d] [z] sat_recheck_then_rename.1
+    sat_recheck_then_rename.2.1).2.2.2.2.2.2.2.2.2.2
   revert this
   decide
 
@@ -295,16 +298,16 @@ theorem wrong_never_removing_breaks_recheck_frees : ¬ RecheckFrees neverRemoves
 theorem wrong_removing_despite_a_move_breaks_recheck_then_rename :
     ¬ RecheckThenRenameMoves removesDespiteAMove := by
   intro h
-  obtain ⟨hc, hb, -, hu, hp, hl⟩ := sat_recheck_then_rename
-  have := (h heldBeforeMove movedVault moveReport [d] [z] hc hb hu hp hl).2.2.2.2.2.2.2.2.2.2
+  have := (h heldBeforeMove movedVault moveReport [d] [z] sat_recheck_then_rename.1
+    sat_recheck_then_rename.2.1).2.2.2.2.2.2.2.2.2.2
   revert this
   decide
 
 theorem wrong_removing_despite_a_move_breaks_recheck_then_rename_by_new_path :
     ¬ RecheckThenRenameMoves removesDespiteAMove := by
   intro h
-  obtain ⟨hc, -, hb, hu, hp, hl⟩ := sat_recheck_then_rename
-  have := (h heldBeforeMove movedVault zOnly [d] [z] hc hb hu hp hl).2.2.2.2.2.2.2.2.2.2
+  have := (h heldBeforeMove movedVault zOnly [d] [z] sat_recheck_then_rename.1
+    sat_recheck_then_rename.2.2).2.2.2.2.2.2.2.2.2.2
   revert this
   decide
 
@@ -312,6 +315,60 @@ theorem wrong_dropping_pending_from_the_set_breaks_timer_follows_set :
     ¬ TimerFollowsSet dropsPendingFromTheSet := by
   intro h
   have := (h holdingFile fileGoneVault .tick sat_timer_follows_set.2.2.1 sat_timer_follows_set.2.2.2).2 [b]
+  revert this
+  decide
+
+theorem wrong_holding_each_nested_path_breaks_recheck_then_rename :
+    ¬ RecheckThenRenameMoves holdsEachNestedPath := by
+  intro h
+  have := (h heldNestedBeforeMove nestedMovedVault zOnly [d] [z] sat_nested_recheck_then_rename.1
+    sat_nested_recheck_then_rename.2).2.1
+  revert this
+  decide
+
+theorem wrong_leaving_nested_paths_behind_breaks_recheck_then_rename :
+    ¬ RecheckThenRenameMoves leavesNestedPathsBehind := by
+  intro h
+  have := (h heldNestedBeforeMove nestedMovedVault zOnly [d] [z] sat_nested_recheck_then_rename.1
+    sat_nested_recheck_then_rename.2).2.2.2.2.2.2.2.2.2.2
+  revert this
+  decide
+
+theorem wrong_leaving_nested_paths_behind_breaks_locked_rename_moves :
+    ¬ LockedRenameMoves leavesNestedPathsBehind := by
+  intro h
+  have := (h heldNestedBeforeMove nestedMovedVault moveReport [d] [z] sat_nested_locked_rename).2.2.2.2
+  revert this
+  decide
+
+theorem wrong_removing_at_once_in_a_batch_breaks_split_rename_moves : ¬ SplitRenameMoves batchRemovesAtOnce := by
+  intro h
+  obtain ⟨hh, ho, hr, hn⟩ := sat_split_rename
+  have := (h heldBeforeMove movedVault oldPathOnly zOnly [d] [z] hh ho hr hn).2.2.2.2.2.2.2.2.2
+  revert this
+  decide
+
+theorem wrong_removing_at_once_in_a_batch_breaks_batch_frees_like_recheck :
+    ¬ BatchFreesLikeRecheck batchRemovesAtOnce := by
+  intro h
+  obtain ⟨hw, hv, ha, ho, hr, ht⟩ := sat_batch_frees_like_recheck
+  have := (h mixed mixedVault editFreed hw hv ha ho hr ht).1
+  revert this
+  decide
+
+theorem wrong_moving_pending_only_in_quiet_batches_breaks_recheck_then_rename_composes :
+    ¬ RecheckThenRenameComposes movesPendingOnlyInQuietBatches := by
+  intro h
+  obtain ⟨hh, hr, ho⟩ := sat_recheck_then_rename_composes
+  have := (h heldBeforeMove busyVault zOnly editOutsideB [d] [z] hh hr ho).2.2.2.2.1
+  revert this
+  decide
+
+theorem wrong_waiting_for_unseen_moves_breaks_unseen_move_is_removed :
+    ¬ UnseenMoveIsRemoved waitsForUnseenMoves := by
+  intro h
+  obtain ⟨hc, hp, hl⟩ := sat_unseen_move_is_removed
+  have := (h pendingBeforeMove movedVault [d] [z] hc hp hl).2.1
   revert this
   decide
 

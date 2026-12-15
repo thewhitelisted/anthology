@@ -22,8 +22,7 @@ def refreshes (s : Sent) (t : Table) (p : Path) : Bool :=
 def freedOf (w : Watching) (v : Vault) : List Path := w.unreadable.filter (fun u => !v.locked.contains u)
 
 def heldPaths (w : Watching) (v : Vault) : List Path :=
-  (freedOf w v).filter (fun u => !present v u && !w.pending.contains u &&
-    !(freedOf w v).any (fun x => (present v x || w.pending.contains x) && strictUnder x u))
+  (freedOf w v).filter (fun u => !present v u && !w.pending.contains u && !(freedOf w v).any (strictUnder · u))
 
 def releasedOf (w : Watching) (v : Vault) : List Path :=
   (freedOf w v).filter (fun u => !within (heldPaths w v) u)
@@ -53,7 +52,7 @@ def outsideOf (us : List Path) (b : Batch) : Batch :=
 def RenameCore (w : Watching) (v : Vault) (u l : Path) : Prop :=
   WatchOK w ∧ VaultOK v ∧ present v u = false ∧ l ∈ v.locked ∧
     sameObject correct (find w.state.table u) (find v.entries l) = true ∧
-    (∀ x ∈ w.unreadable, x ≠ u → related x u = false ∧ related x l = false) ∧
+    (∀ x ∈ w.unreadable, u.isPrefixOf x = false → related x u = false ∧ related x l = false) ∧
     (∀ x ∈ v.locked, x ≠ l → related x u = false ∧ related x l = false) ∧
     (∀ e ∈ w.state.table, l.isPrefixOf e.1 = false) ∧
     ((w.state.table.filter (fun e => u.isPrefixOf e.1)).map (·.2.ino)).Nodup ∧
@@ -138,9 +137,10 @@ def BatchFreesLikeRecheck (k : Locking) : Prop :=
     agreesOutside (w.unreadable ++ v.locked) w.state.table v.entries = true →
     (∀ u ∈ freedOf w v, reaches b u = true) → (∀ t ∈ b.touched ++ b.rescan, within (freedOf w v) t = true) →
     let h := handleWith k w v b
-    let r := recheckWith k { w with pending := w.unreadable } v
+    let r := recheckWith k w v
     h.1.unreadable = r.1.unreadable ∧ h.1.timer = r.1.timer ∧ h.2.unreadable = r.2.unreadable ∧
-      h.1.pending = w.pending.filter (fun u => reaches b u = false) ∧
+      h.1.pending = heldPaths w v ++ w.pending.filter (fun u =>
+        (within (heldPaths w v) u || !reaches b u) && !(heldPaths w v).contains u) ∧
       h.2.rescanned = b.rescan ++ r.2.rescanned ∧
       (∀ p, find h.1.state.table p = find r.1.state.table p) ∧ h.2.events.Perm r.2.events
 
@@ -165,16 +165,18 @@ def movedTable (sh : Table) (u l p : Path) : Option Meta :=
 def LockedRenameMoves (k : Locking) : Prop :=
   ∀ (w : Watching) (v : Vault) (b : Batch) (u l : Path), LockedRename w v b u l →
     let h := handleWith k w v b
-    h.1.unreadable.Nodup ∧ (∀ x, x ∈ h.1.unreadable ↔ (x ∈ w.unreadable ∧ x ≠ u) ∨ x = l) ∧
-      h.1.pending = w.pending.filter (· ≠ u) ∧
+    h.1.unreadable.Nodup ∧ (∀ x, x ∈ h.1.unreadable ↔ (x ∈ w.unreadable ∧ u.isPrefixOf x = false) ∨ x = l) ∧
+      h.1.pending = w.pending.filter (fun x => !u.isPrefixOf x) ∧
       (∀ p, find h.1.state.table p = movedTable w.state.table u l p) ∧
       h.2.events.Perm (renamesOf w.state.table u l)
 
+def OutsideOf (w : Watching) (v : Vault) (o : Batch) (u l : Path) : Prop :=
+  (∀ t ∈ o.touched ++ o.rescan, ∀ x ∈ u :: l :: w.unreadable ++ v.locked, related t x = false) ∧
+    ∀ e ∈ w.state.table ++ v.entries, ∀ f ∈ w.state.table ++ v.entries, (related e.1 u || related e.1 l) = true →
+      within (o.touched ++ o.rescan) f.1 = true → e.2.ino ≠ f.2.ino
+
 def LockedRenameComposes (k : Locking) : Prop :=
-  ∀ (w : Watching) (v : Vault) (b o : Batch) (u l : Path), LockedRename w v b u l →
-    (∀ t ∈ o.touched ++ o.rescan, ∀ x ∈ u :: l :: w.unreadable ++ v.locked, related t x = false) →
-    (∀ e ∈ w.state.table ++ v.entries, ∀ f ∈ w.state.table ++ v.entries, (related e.1 u || related e.1 l) = true →
-      within (o.touched ++ o.rescan) f.1 = true → e.2.ino ≠ f.2.ino) →
+  ∀ (w : Watching) (v : Vault) (b o : Batch) (u l : Path), LockedRename w v b u l → OutsideOf w v o u l →
     let h := handleWith k w v ⟨b.touched ++ o.touched, b.rescan ++ o.rescan⟩
     let h1 := handleWith k w v b
     let h2 := handleWith k h1.1 v o
@@ -184,34 +186,72 @@ def LockedRenameComposes (k : Locking) : Prop :=
 
 def RootRescanMoves (k : Locking) : Prop :=
   ∀ (w : Watching) (v : Vault) (u l : Path), RenameCore w v u l →
-    (∀ x ∈ w.unreadable, x ≠ u → x ∈ v.locked) → (∀ x ∈ v.locked, x ≠ l → x ∈ w.unreadable) →
+    (∀ x ∈ w.unreadable, u.isPrefixOf x = false → x ∈ v.locked) → (∀ x ∈ v.locked, x ≠ l → x ∈ w.unreadable) →
     (∀ x ∈ v.locked, x ≠ l → sameObject correct (find w.state.table u) (find v.entries x) = false) →
     agreesOutside (u :: w.unreadable ++ v.locked) w.state.table v.entries = true →
     let h := handleWith k w v wholeVault
-    h.1.unreadable.Nodup ∧ (∀ x, x ∈ h.1.unreadable ↔ (x ∈ w.unreadable ∧ x ≠ u) ∨ x = l) ∧
+    h.1.unreadable.Nodup ∧ (∀ x, x ∈ h.1.unreadable ↔ (x ∈ w.unreadable ∧ u.isPrefixOf x = false) ∨ x = l) ∧
       h.1.pending = [] ∧ h.2.rescanned = [[]] ∧
       (∀ p, find h.1.state.table p = movedTable w.state.table u l p) ∧
       h.2.events.Perm (renamesOf w.state.table u l)
 
+def HeldRename (w : Watching) (v : Vault) (u l : Path) : Prop :=
+  RenameCore w v u l ∧ u ∈ w.unreadable ∧ u ∉ w.pending ∧ ∀ x ∈ w.unreadable, u.isPrefixOf x = false → x ∈ v.locked
+
 def RecheckThenRenameMoves (k : Locking) : Prop :=
-  ∀ (w : Watching) (v : Vault) (b : Batch) (u l : Path), RenameCore w v u l → RenameBatch b u l →
-    u ∈ w.unreadable → u ∉ w.pending → (∀ x ∈ w.unreadable, x ≠ u → x ∈ v.locked) →
+  ∀ (w : Watching) (v : Vault) (b : Batch) (u l : Path), HeldRename w v u l → RenameBatch b u l →
     let r := recheckWith k w v
     let h := handleWith k r.1 v b
-    r.1.unreadable = w.unreadable ∧ r.1.pending = [u] ∧ r.1.timer = true ∧
+    r.1.unreadable = w.unreadable ∧ r.1.pending = u :: w.pending.filter (u.isPrefixOf ·) ∧ r.1.timer = true ∧
       (∀ p, find r.1.state.table p = find w.state.table p) ∧ r.2.events = [] ∧ r.2.rescanned = [] ∧
-      h.1.unreadable.Nodup ∧ (∀ x, x ∈ h.1.unreadable ↔ (x ∈ w.unreadable ∧ x ≠ u) ∨ x = l) ∧
+      h.1.unreadable.Nodup ∧ (∀ x, x ∈ h.1.unreadable ↔ (x ∈ w.unreadable ∧ u.isPrefixOf x = false) ∨ x = l) ∧
       h.1.pending = [] ∧ (∀ p, find h.1.state.table p = movedTable w.state.table u l p) ∧
       h.2.events.Perm (renamesOf w.state.table u l)
 
+def RecheckThenRenameComposes (k : Locking) : Prop :=
+  ∀ (w : Watching) (v : Vault) (b o : Batch) (u l : Path), HeldRename w v u l → RenameBatch b u l →
+    OutsideOf w v o u l →
+    let r := recheckWith k w v
+    let h := handleWith k r.1 v ⟨b.touched ++ o.touched, b.rescan ++ o.rescan⟩
+    let h1 := handleWith k r.1 v b
+    let h2 := handleWith k h1.1 v o
+    h.1.unreadable = h2.1.unreadable ∧ h.1.pending = h2.1.pending ∧ h.1.timer = h2.1.timer ∧
+      (∀ p, find h.1.state.table p = find h2.1.state.table p) ∧
+      h.2.events.Perm (h1.2.events ++ h2.2.events) ∧ h.2.rescanned.Perm (h1.2.rescanned ++ h2.2.rescanned)
+
+def OldPathBatch (b : Batch) (u : Path) : Prop := (∀ t ∈ b.touched ++ b.rescan, u.isPrefixOf t = true) ∧ u ∈ b.touched
+
+def SplitRenameMoves (k : Locking) : Prop :=
+  ∀ (w : Watching) (v : Vault) (b b' : Batch) (u l : Path), HeldRename w v u l → OldPathBatch b u →
+    RenameBatch b' u l → u ∉ b'.touched →
+    let h := handleWith k w v b
+    let h' := handleWith k h.1 v b'
+    h.1.unreadable = w.unreadable ∧ h.1.pending = u :: w.pending ∧ h.1.timer = true ∧
+      (∀ p, find h.1.state.table p = find w.state.table p) ∧ h.2.events = [] ∧
+      h'.1.unreadable.Nodup ∧ (∀ x, x ∈ h'.1.unreadable ↔ (x ∈ w.unreadable ∧ u.isPrefixOf x = false) ∨ x = l) ∧
+      h'.1.pending = w.pending.filter (fun x => !u.isPrefixOf x) ∧
+      (∀ p, find h'.1.state.table p = movedTable w.state.table u l p) ∧
+      h'.2.events.Perm (renamesOf w.state.table u l)
+
+def removalsOf (sh : Table) (u : Path) : List Event :=
+  (sh.filter (fun e => u.isPrefixOf e.1)).map (fun e => .removed e.1 e.2.kind)
+
+def UnseenMoveIsRemoved (k : Locking) : Prop :=
+  ∀ (w : Watching) (v : Vault) (u l : Path), RenameCore w v u l → u ∈ w.pending →
+    (∀ x ∈ w.unreadable, u.isPrefixOf x = false → x ∈ v.locked) →
+    let r := recheckWith k w v
+    (∀ x, x ∈ r.1.unreadable ↔ x ∈ w.unreadable ∧ u.isPrefixOf x = false) ∧ r.1.pending = [] ∧
+      (∀ p, find r.1.state.table p = if u.isPrefixOf p then none else find w.state.table p) ∧
+      r.2.events.Perm (removalsOf w.state.table u)
+
 def MovedRefreshesOnUnlock (k : Locking) : Prop :=
   ∀ (w : Watching) (v v' : Vault) (b : Batch) (u l : Path), LockedRename w v b u l →
-    (∀ x ∈ w.unreadable, x ≠ u → x ∈ v.locked) → v'.world = v.world → v'.locked = v.locked.erase l →
+    (∀ x ∈ w.unreadable, u.isPrefixOf x = false → x ∈ v.locked) → v'.world = v.world → v'.locked = v.locked.erase l →
     (∀ p ∈ keys v.entries ++ (keys w.state.table).map (moveUnder u l), l.isPrefixOf p = true →
       (find v.entries p).map (fun n => (n.ino, n.kind)) =
         (find w.state.table (moveUnder l u p)).map (fun n => (n.ino, n.kind))) →
     let r := recheckWith k (handleWith k w v b).1 v'
-    (∀ x, x ∈ r.1.unreadable ↔ x ∈ w.unreadable ∧ x ≠ u) ∧
+    (∀ x, x ∈ r.1.unreadable ↔ x ∈ w.unreadable ∧ u.isPrefixOf x = false) ∧
       (∀ p, l.isPrefixOf p = true → find r.1.state.table p = find v.entries p) ∧
       r.2.events.Nodup ∧
       ∀ ev, ev ∈ r.2.events ↔ ∃ p n o, l.isPrefixOf p = true ∧ find v.entries p = some n ∧
