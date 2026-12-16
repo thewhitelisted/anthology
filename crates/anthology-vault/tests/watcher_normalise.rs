@@ -6166,3 +6166,135 @@ mod lean_mirror {
         }
     }
 }
+
+mod tables {
+    use super::*;
+
+    fn file(ino: u64, size: u64) -> Meta {
+        Meta {
+            ino,
+            kind: Kind::File,
+            size,
+            mtime_ns: 1,
+            ctime_ns: 1,
+            online_only: false,
+        }
+    }
+
+    fn dir(ino: u64) -> Meta {
+        Meta {
+            ino,
+            kind: Kind::Dir,
+            size: 0,
+            mtime_ns: 0,
+            ctime_ns: 0,
+            online_only: false,
+        }
+    }
+
+    fn entries(list: &[(&str, Meta)]) -> BTreeMap<PathBuf, Meta> {
+        list.iter().map(|(p, m)| (PathBuf::from(p), *m)).collect()
+    }
+
+    fn fs_of(list: &[(&str, Meta)]) -> ModelFs {
+        ModelFs {
+            entries: entries(list),
+            ..ModelFs::default()
+        }
+    }
+
+    fn shadow_of(list: &[(&str, Meta)]) -> Shadow {
+        entries(list).into_iter().collect()
+    }
+
+    fn settled(shadow: &mut Shadow, paths: &[&str], disk: &impl Volume) -> WatchBatch {
+        settle_under_root(
+            shadow,
+            &Touched {
+                paths: paths.iter().map(PathBuf::from).collect(),
+                rescan: BTreeSet::new(),
+            },
+            &Spelled::new(disk),
+            disk.root_id().expect("a root"),
+        )
+        .expect("settled")
+    }
+
+    fn of_ino(shadow: &Shadow, ino: u64) -> Vec<(PathBuf, Meta)> {
+        shadow
+            .iter()
+            .filter(|(_, m)| m.ino == ino)
+            .map(|(p, m)| (p.clone(), *m))
+            .collect()
+    }
+
+    #[test]
+    fn a_change_lists_every_path_of_its_file_with_the_shadows_meta() {
+        let before = [
+            ("a.md", file(1, 1)),
+            ("d", dir(5)),
+            ("d/b.md", file(1, 1)),
+            ("c.md", file(2, 1)),
+        ];
+        let mut shadow = shadow_of(&before);
+        let disk = fs_of(&[
+            ("a.md", file(1, 2)),
+            ("d", dir(5)),
+            ("d/b.md", file(1, 2)),
+            ("c.md", file(2, 1)),
+        ]);
+        let batch = settled(&mut shadow, &["a.md"], &disk);
+        let linked = of_ino(&shadow, 1);
+        assert_eq!(linked.len(), 2);
+        assert_eq!(batch.table, linked);
+    }
+
+    #[test]
+    fn a_removed_path_lists_the_paths_that_still_hold_its_file() {
+        let mut shadow = shadow_of(&[
+            ("a.md", file(1, 1)),
+            ("b.md", file(1, 1)),
+            ("c.md", file(2, 1)),
+        ]);
+        let disk = fs_of(&[("b.md", file(1, 1)), ("c.md", file(2, 1))]);
+        let batch = settled(&mut shadow, &["a.md"], &disk);
+        assert_eq!(
+            batch.events,
+            vec![WatchEvent::Removed {
+                was: Item::new(Path::new("a.md"), Kind::File)
+            }]
+        );
+        assert_eq!(batch.table, of_ino(&shadow, 1));
+        assert_eq!(batch.table.len(), 1);
+    }
+
+    #[test]
+    fn an_unreadable_folder_is_listed_under_its_own_spelling_only() {
+        let list = [
+            ("locked", dir(5)),
+            ("locked/x.md", file(1, 1)),
+            ("Locked", dir(6)),
+            ("Locked/x.md", file(2, 1)),
+        ];
+        let mut fs = fs_of(&list);
+        fs.case_sensitive = true;
+        let disk = faults::Closed {
+            fs,
+            closed: [PathBuf::from("locked")].into(),
+            vanishing: BTreeSet::new(),
+        };
+        let mut shadow = shadow_of(&list);
+        let batch = settled(&mut shadow, &["locked/x.md"], &disk);
+        assert_eq!(
+            batch.unreadable,
+            vec![(
+                PathBuf::from("locked/x.md"),
+                io::ErrorKind::PermissionDenied
+            )]
+        );
+        assert_eq!(
+            batch.table,
+            vec![(PathBuf::from("locked/x.md"), file(1, 1))]
+        );
+    }
+}

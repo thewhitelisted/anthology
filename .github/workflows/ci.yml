@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
   push:
     branches:
@@ -177,5 +178,15 @@ jobs:
         working-directory: lean
         run: lake build
 
+      - name: Check the index statements on every small history
+        run: lean/.lake/build/bin/anthology-index-model bounded
+
+      - name: Check the bounded index check catches every wrong model
+        run: lean/.lake/build/bin/anthology-index-model bounded-wrong
+
       - name: Audit Lean axioms
         run: tools/lean-audit.sh
+
+      - name: Refuse unproved index statements outside a draft
+        if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+        run: tools/lean-audit.sh --merge-gate

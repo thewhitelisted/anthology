@@ -106,6 +106,10 @@ impl VaultDb {
         &self.conn
     }
 
+    pub(crate) fn connection_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
     pub fn upsert_file(&mut self, record: &FileRecord) -> Result<i64, DbError> {
         validate_file_record(record)?;
         let size = usize_or_u64_to_i64(record.size, "files.size")?;
@@ -680,7 +684,9 @@ fn configure_connection(conn: &Connection) -> Result<(), rusqlite::Error> {
         "PRAGMA busy_timeout = 5000;
          PRAGMA journal_mode = WAL;
          PRAGMA foreign_keys = ON;
-         PRAGMA synchronous = NORMAL;",
+         PRAGMA synchronous = NORMAL;
+         PRAGMA wal_autocheckpoint = 100;
+         PRAGMA journal_size_limit = 1048576;",
     )
 }
 

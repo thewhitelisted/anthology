@@ -12,10 +12,11 @@ use std::time::Duration;
 use anthology_vault::agenda::{Priority, TaskState};
 use anthology_vault::dates::{Interval, RepeatRule, Unit};
 use anthology_vault::db::{
-    DbError, FileRecord, FileVersion, LinkRecord, OpenState, TagRecord, TagSource, TaskRecord,
-    VaultDb,
+    DbError, FileRecord, FileVersion, LinkRecord, OpenState, SCHEMA_VERSION, TagRecord, TagSource,
+    TaskRecord, VaultDb,
 };
 use anthology_vault::disk_guard::DiskHash;
+use anthology_vault::index::{self, Content, Env, Kind, Meta, Msg, Name, Parsed, View, store};
 use anthology_vault::repeat::TaskDates;
 use jiff::civil::date;
 use proptest::prelude::*;
@@ -117,6 +118,118 @@ fn version(i: usize) -> FileVersion {
     }
 }
 
+struct Lines;
+
+fn split(text: &[u8]) -> index::Path {
+    text.split(|&b| b == b'/').map(Name::from).collect()
+}
+
+impl Env for Lines {
+    type Task = ();
+
+    fn fold(&self, name: &[u8]) -> Name {
+        Name::from(name.to_ascii_lowercase())
+    }
+
+    fn hidden(&self, name: &[u8]) -> bool {
+        name.first() == Some(&b'.')
+    }
+
+    fn note(&self, name: &[u8]) -> bool {
+        name.ends_with(b".md")
+    }
+
+    fn parse(&self, content: &[u8]) -> Parsed<()> {
+        Parsed {
+            links: content
+                .split(|&b| b == b'\n')
+                .filter_map(|line| line.strip_prefix(b"->"))
+                .map(index::Link::from)
+                .collect(),
+            tasks: Vec::new(),
+        }
+    }
+
+    fn link_key(&self, _: &index::Path, link: &[u8]) -> index::Path {
+        split(&link.to_ascii_lowercase())
+    }
+
+    fn resolve(
+        &self,
+        _: &index::Path,
+        link: &[u8],
+        candidates: &[index::Path],
+    ) -> Option<index::Path> {
+        let exact = split(link);
+        if candidates.contains(&exact) {
+            Some(exact)
+        } else {
+            candidates.iter().min().cloned()
+        }
+    }
+}
+
+struct Files(Vec<(index::Path, Meta, Content)>);
+
+impl View for Files {
+    fn read(&self, p: &index::Path, expected: &Meta) -> Option<Content> {
+        self.0
+            .iter()
+            .find(|f| &f.0 == p)
+            .filter(|f| &f.1 == expected)
+            .map(|f| f.2.clone())
+    }
+}
+
+fn save_an_index(db: &mut VaultDb) {
+    let meta = |ino: u64, kind: Kind| Meta {
+        ino,
+        kind,
+        size: 9,
+        mtime_ns: 1_700_000_000_000_000_000,
+        ctime_ns: 1_700_000_000_000_000_001,
+        online_only: false,
+    };
+    let files = Files(vec![
+        (
+            split(b"a.md"),
+            meta(1, Kind::File),
+            Content::from(&b"->b.md\n->d/c.md\n"[..]),
+        ),
+        (
+            split(b"b.md"),
+            meta(2, Kind::File),
+            Content::from(&b"->A.md\n"[..]),
+        ),
+        (split(b"d"), meta(3, Kind::Dir), Content::from(&b""[..])),
+        (
+            split(b"d/c.md"),
+            meta(4, Kind::File),
+            Content::from(&b"->x.md\n"[..]),
+        ),
+    ]);
+    let msg = Msg::Startup {
+        table: files.0.iter().map(|f| (f.0.clone(), f.1)).collect(),
+        unreadable: vec![split(b"e"), split(b"f")],
+    };
+    let mut index = index::Index::new();
+    let out = index.step(&Lines, &files, &msg, 1_800_000_000_000_000_000);
+    store::save(db, &mut index, &out.writes).expect("save the index");
+}
+
+fn index_state(db: &VaultDb) -> Result<String, DbError> {
+    store::load(db, &Lines).map(|i| {
+        format!(
+            "{:?} {:?} {:?} {:?} {:?}",
+            i.files().collect::<Vec<_>>(),
+            i.folders().collect::<Vec<_>>(),
+            i.unreadable(),
+            i.ordered_memory(),
+            i.rows().collect::<Vec<_>>()
+        )
+    })
+}
+
 type Answers = Vec<(String, Result<String, DbError>)>;
 
 fn answer<T: Debug>(answers: &mut Answers, call: &str, result: Result<T, DbError>) {
@@ -128,6 +241,7 @@ fn ask_every_read(db: &VaultDb) -> Answers {
     answer(&mut all, "schema_version", db.schema_version());
     answer(&mut all, "all_file_metas", db.all_file_metas());
     answer(&mut all, "load_open_tasks", db.load_open_tasks());
+    answer(&mut all, "index_load", index_state(db));
     for query in ["payload", "lorem ipsum", "shared", "word2 revision0"] {
         answer(&mut all, "search_fts", db.search_fts(query, 20));
     }
@@ -197,6 +311,7 @@ fn sound() -> &'static Sound {
         gone.body = "freed ".repeat(4000);
         db.upsert_file(&gone).expect("upsert");
         db.delete_file(&gone.path).expect("delete");
+        save_an_index(&mut db);
         db.connection()
             .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
             .expect("checkpoint");
@@ -715,13 +830,18 @@ fn an_index_of_another_version_is_replaced_and_never_called_damaged() {
         (edit_schema("sql, type = 'future' WHERE name = 'tags'"), 4),
         ("".to_owned(), 5),
     ] {
-        let file = changed_by(&format!("{change} PRAGMA user_version = 2;"));
+        let other = SCHEMA_VERSION + 1;
+        let file = changed_by(&format!("{change} PRAGMA user_version = {other};"));
         let mut bytes = fs::read(&file.path).expect("read db");
         bytes[47] = format;
         fs::write(&file.path, bytes).expect("write db");
         let (mut db, state) = VaultDb::open(&file.path).expect(&change);
-        let previous_version = 2;
-        assert_eq!(state, OpenState::Recreated { previous_version });
+        assert_eq!(
+            state,
+            OpenState::Recreated {
+                previous_version: other
+            }
+        );
         assert_empty_and_working(&mut db);
     }
 }
@@ -729,7 +849,7 @@ fn an_index_of_another_version_is_replaced_and_never_called_damaged() {
 #[test]
 fn an_index_that_another_program_builds_at_the_same_time_is_kept() {
     let empty = "PRAGMA journal_mode = WAL;";
-    let older = "PRAGMA user_version = 2;";
+    let older = &format!("PRAGMA user_version = {};", SCHEMA_VERSION + 1);
     for (bytes, before) in [(&Vec::new(), empty), (&sound().closed, older)] {
         let file = IndexFile::with(bytes);
         let other = Connection::open(&file.path).expect("open");
@@ -748,7 +868,7 @@ fn an_index_that_another_program_builds_at_the_same_time_is_kept() {
         };
         other
             .execute_batch(&format!(
-                "BEGIN IMMEDIATE; {build}; PRAGMA user_version = 1;
+                "BEGIN IMMEDIATE; {build}; PRAGMA user_version = {SCHEMA_VERSION};
                  INSERT INTO file_versions VALUES ('kept', 'a', 'b', 1);"
             ))
             .expect("build the index");
@@ -795,6 +915,7 @@ fn calls_that_return(table: &str, column: &str) -> &'static [&'static str] {
         ("tasks", _) => &["load_open_tasks", "tasks_for_file"],
         ("file_versions", _) => &["file_versions"],
         ("fts_notes_content", "c0") => &["search_fts"],
+        (index, _) if index.starts_with("index_") => &["index_load"],
         _ => panic!("say which calls return {table}.{column}"),
     }
 }

@@ -425,6 +425,7 @@ fn pass<F: FsView>(shadow: &mut Shadow, touched: &Touched, fs: &F) -> Pass {
             events,
             rescanned: touched.rescan.iter().cloned().collect(),
             unreadable: disk.unreadable.into_iter().collect(),
+            table: Vec::new(),
         },
         seen,
         names: disk.names,

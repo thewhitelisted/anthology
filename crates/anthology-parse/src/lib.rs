@@ -26,7 +26,7 @@ mod seq;
 
 use std::fmt;
 
-use lines::next_line_start;
+use lines::{content_end, line_start, next_line_start};
 use seq::Blocks;
 
 pub use model::{
@@ -90,6 +90,10 @@ fn located_frontmatter(
         }
         None => (Vec::new(), Vec::new(), 0),
     }
+}
+
+pub fn line_content(text: &str, pos: usize) -> std::ops::Range<usize> {
+    line_start(text, pos)..content_end(text, pos)
 }
 
 pub fn parse(text: &str) -> Document {

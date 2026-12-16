@@ -28,7 +28,8 @@ const REQUIRED_JOBS: &[(&str, &[&str])] = &[
     ),
 ];
 
-const TRIGGERS: &str = "pull_request:\npush:\n  branches:\n    - main\n";
+const TRIGGERS: &str = "pull_request:\n  types: [opened, synchronize, reopened, ready_for_review]\n\
+     push:\n  branches:\n    - main\n";
 
 const EXTRA_TRIGGERS: &[&str] = &["workflow_dispatch", "merge_group"];
 
@@ -53,8 +54,9 @@ pub fn violations(workflow: &str) -> Vec<String> {
         entries_except(&workflow["on"], EXTRA_TRIGGERS) != entries_except(&required, &[])
     }) {
         found.push(format!(
-            "{PATH} must have these triggers without any filter, so that every pull request is \
-             checked. Only {EXTRA_TRIGGERS:?} may be added. The rule is TRIGGERS in {RULE}:\n\
+            "{PATH} must have these triggers with no other filter, so that every pull request is \
+             checked and marking a draft ready runs the merge gate. Only {EXTRA_TRIGGERS:?} may be \
+             added. The rule is TRIGGERS in {RULE}:\n\
              {TRIGGERS}"
         ));
     }
@@ -407,7 +409,8 @@ mod tests {
 
     #[test]
     fn only_triggers_that_check_more_may_be_added() {
-        let request = "  pull_request:\n";
+        let request =
+            "  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n";
         let base = ci().replace("  merge_group:\n", "");
         assert_eq!(violations(&base), [""; 0]);
         for harmless in ["workflow_dispatch:", "merge_group:"] {
@@ -419,11 +422,39 @@ mod tests {
         for to in [
             "  workflow_dispatch:\n".to_owned(),
             format!("{request}    branches:\n      - main\n"),
-            format!("{request}    types: [opened]\n"),
             format!("{request}  pull_request_target:\n"),
             format!("{request}  schedule:\n    - cron: \"0 3 * * *\"\n"),
         ] {
             let found = changed(request, &to);
+            assert_eq!(found.len(), 1, "{to}");
+            assert!(found[0].contains(&format!("The rule is TRIGGERS in {RULE}")));
+        }
+    }
+
+    #[test]
+    fn pull_requests_run_on_exactly_the_four_types() {
+        let types = "    types: [opened, synchronize, reopened, ready_for_review]\n";
+        assert_eq!(changed(types, types), [""; 0]);
+        let block = "    types:\n      - opened\n      - synchronize\n      - reopened\n      - \
+                     ready_for_review\n";
+        assert_eq!(changed(types, block), [""; 0]);
+        for to in [
+            "",
+            "    types: [synchronize, reopened, ready_for_review]\n",
+            "    types: [opened, reopened, ready_for_review]\n",
+            "    types: [opened, synchronize, ready_for_review]\n",
+            "    types: [opened, synchronize, reopened]\n",
+            "    types: [opened, synchronize, reopened, ready_for_review, labeled]\n",
+            "    types: [opened, synchronize, reopened, ready_for_review, ready_for_review]\n",
+            "    types: [ready_for_review, opened, synchronize, reopened]\n",
+            "    types: []\n",
+            "    types: opened\n",
+            "    types: [opened, synchronize, reopened, ready_for_review]\n    branches:\n      - main\n",
+            "    types: [opened, synchronize, reopened, ready_for_review]\n    paths:\n      - lean/**\n",
+            "    types: [opened, synchronize, reopened, ready_for_review]\n    branches-ignore:\n      - \
+             draft/**\n",
+        ] {
+            let found = changed(types, to);
             assert_eq!(found.len(), 1, "{to}");
             assert!(found[0].contains(&format!("The rule is TRIGGERS in {RULE}")));
         }
