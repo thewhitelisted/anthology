@@ -108,8 +108,9 @@ def showWritten : Option Written → String
 def parseMsg (s : String) : Option Msg :=
   match s.splitOn " " with
   | ["S", t, u] => do pure (.startup (← parseList parseTableEntry t) (← parseList parsePath u))
-  | ["B", rs, r, u] =>
-    do pure (.batch (← parseList parseReport rs) (← parseList parsePath r) (← parseList parsePath u))
+  | ["B", rs, r, u, l] =>
+    do pure (.batch (← parseList parseReport rs) (← parseList parsePath r) (← parseList parsePath u)
+      (← parseList parsePath l))
   | ["O", rs, w] => do pure (.own (← parseList parseReport rs) (← parseWritten w))
   | ["T"] => some .tick
   | ["L"] => some .rootLost
@@ -117,8 +118,8 @@ def parseMsg (s : String) : Option Msg :=
 
 def showMsg : Msg → String
   | .startup t u => "S " ++ showList showTableEntry t ++ " " ++ showList showPath u
-  | .batch rs r u => "B " ++ showList showReport rs ++ " " ++ showList showPath r ++ " " ++
-      showList showPath u
+  | .batch rs r u l => "B " ++ showList showReport rs ++ " " ++ showList showPath r ++ " " ++
+      showList showPath u ++ " " ++ showList showPath l
   | .own rs w => "O " ++ showList showReport rs ++ " " ++ showWritten w
   | .tick => "T"
   | .rootLost => "L"
@@ -247,7 +248,7 @@ def scenarios : List (List Step) :=
    wroteTwiceInOneTick,
    [⟨.startup (stats readA) [], swappedA, 10⟩, tick readA 20],
    [scan tickA 10, ⟨.startup (stats tickA) [], [], 20⟩, tick sameTickA 30],
-   [scan folderTick 10, ⟨.batch [] [[D]] [], folderSameTick, 20⟩],
+   [scan folderTick 10, ⟨.batch [] [[D]] [] [], folderSameTick, 20⟩],
    [scan readA 10, ⟨.startup (stats keptMtimeA) [], keptMtimeA, 20⟩],
    [scan evictedA 10],
    [scan readA 10, late [.removed [a] .file] [] recreatedA 20],

@@ -303,17 +303,62 @@ theorem locked_folder_found_removed_by_a_covering_batch_loses_its_rows :
   decide +kernel
 
 theorem rescan_clears_a_readable_folder_and_keeps_a_locked_one :
-    let steps := [scan twoFolders 10, ⟨.batch [] [] [[d], [e]], twoFolders, 20⟩]
+    let steps := [scan twoFolders 10, ⟨.batch [] [] [[d], [e]] [], twoFolders, 20⟩]
     let j := run correct toy (steps ++ [late [] twoFolders twoFolders 30 [[]] [[e]]])
     (run correct toy steps).unreadable = [[d], [e]] ∧ j.unreadable = [[e]] ∧
       j.rows = [⟨[d, c], some oneTask, false, []⟩, ⟨[e, c], some twoTasks, true, []⟩] := by
   decide +kernel
 
 theorem nested_lock_under_a_covered_readable_folder_stays :
-    let steps := [scan nestedFolders 10, ⟨.batch [] [] [[d]], nestedFolders, 20⟩]
+    let steps := [scan nestedFolders 10, ⟨.batch [] [] [[d]] [], nestedFolders, 20⟩]
     let j := run correct toy (steps ++ [late [] nestedFolders nestedFolders 30 [[d]] [[d, e]]])
     j.unreadable = [[d, e]] ∧
       j.rows = [⟨[d, c], some oneTask, false, []⟩, ⟨[d, e, c], some twoTasks, true, []⟩] := by
+  decide +kernel
+
+theorem unlocked_folder_listed_by_the_next_pass_is_current :
+    let j := run correct toy (lockedBeside ++ [late [] inFolder (readA ++ inFolder) 30 [] [] [[d]]])
+    (run correct toy lockedBeside).unreadable = [[d]] ∧ j.unreadable = [] ∧
+      j.rows = [⟨[a], some oneTask, false, []⟩, ⟨[d, c], some oneTask, false, []⟩] ∧
+      (stepWith correct toy (run correct toy lockedBeside)
+        (late [] inFolder (readA ++ inFolder) 30 [] [] [[d]])).reads = [] := by
+  decide +kernel
+
+theorem listed_parent_keeps_a_child_the_same_pass_refused :
+    let steps := [scan nestedFolders 10, ⟨.batch [] [] [[d]] [], nestedFolders, 20⟩]
+    let j := run correct toy (steps ++ [late [] nestedFolders nestedFolders 30 [] [[d, e]] [[d]]])
+    j.unreadable = [[d, e]] ∧
+      j.rows = [⟨[d, c], some oneTask, false, []⟩, ⟨[d, e, c], some twoTasks, true, []⟩] := by
+  decide +kernel
+
+def withNewNote : Disk := inFolder ++ [([d, b], file 9 1 oneTask)]
+
+theorem touched_note_inside_a_locked_folder_keeps_the_folder_stale :
+    let touched := lockedBeside ++ [late [] inFolder withNewNote 30 [] [[d, b]]]
+    let opened := touched ++ [late [.created [d, b] .file] withNewNote withNewNote 40 [] [] [[d]]]
+    (run correct toy touched).unreadable = [[d], [d, b]] ∧
+      (run correct toy touched).rows = [⟨[a], some oneTask, false, []⟩, staleAt [d, c]] ∧
+      (run correct toy (touched ++ [late [] inFolder withNewNote 40 [] [[d, c]]])).unreadable =
+        [[d], [d, b], [d, c]] ∧
+      (run correct toy opened).unreadable = [] ∧
+      (run correct toy opened).rows = [⟨[a], some oneTask, false, []⟩, ⟨[d, c], some oneTask, false, []⟩,
+        ⟨[d, b], some oneTask, false, []⟩] := by
+  decide +kernel
+
+theorem report_coverage_folds_letter_case :
+    let steps := [scan (readA ++ inFolder) 10, ⟨.batch [] [] [[D, c]] [], readA ++ inFolder, 20⟩]
+    let gone := late [.removed [d] .dir, .removed [d, c] .file] inFolder readA 30
+    let other := late [.changed [a] .file] (editedA ++ inFolder) (editedA ++ inFolder) 30
+    (run correct toy steps).unreadable = [[D, c]] ∧ (run correct toy (steps ++ [gone])).unreadable = [] ∧
+      (run correct toy (steps ++ [other])).unreadable = [[D, c]] := by
+  decide +kernel
+
+theorem save_beside_a_locked_folder_touches_only_that_note :
+    let i := run correct toy lockedBeside
+    let out := stepWith correct toy i saveBesideLock
+    out.reads = [[a]] ∧ out.writes = [.put ⟨[a], some twoTasks, false, []⟩] ∧
+      out.agenda.all (fun c => c.path == [a]) = true ∧ out.index.unreadable = [[d]] ∧
+      out.index.rows = [⟨[a], some twoTasks, false, []⟩, staleAt [d, c]] := by
   decide +kernel
 
 def movedOut : Disk := [([a], file 4 1 oneTask 12), ([d], folder 3)]

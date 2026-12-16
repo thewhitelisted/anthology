@@ -244,15 +244,15 @@ theorem under_is_under_any_spelling : IsUnderAnySpelling under := by
     exact List.prefix_append _ _
 
 def NamesWhatWasReported (names : Env → Msg → Path → Bool) : Prop :=
-  ∀ (env : Env) (p : Path) (rs : List Report) (rescanned unreadable : List Path),
+  ∀ (env : Env) (p : Path) (rs : List Report) (rescanned unreadable listed : List Path),
     (∀ t, names env (.startup t unreadable) p = true) ∧
-    (names env (.batch rs rescanned unreadable) p = true ↔
+    (names env (.batch rs rescanned unreadable listed) p = true ↔
       (∃ r ∈ rs, Names r.event p) ∨ ∃ root ∈ rescanned, under env root p = true) ∧
     (∀ w, names env (.own rs w) p = true ↔ ∃ r ∈ rs, Names r.event p) ∧
     names env .tick p = false ∧ names env .rootLost p = false
 
 theorem names_what_was_reported : NamesWhatWasReported (namesWith correct) := by
-  intro env p rs rescanned unreadable
+  intro env p rs rescanned unreadable listed
   have each (r : Report) := about_is_about_the_path r p
   simp [namesWith, correct, each]
 

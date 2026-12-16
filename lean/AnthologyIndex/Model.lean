@@ -110,7 +110,7 @@ def Written.content (w : Written) : Content :=
 
 inductive Msg where
   | startup (table : Table) (unreadable : List Path)
-  | batch (reports : List Report) (rescanned unreadable : List Path)
+  | batch (reports : List Report) (rescanned unreadable listed : List Path)
   | own (reports : List Report) (written : Option Written)
   | tick
   | rootLost
@@ -188,6 +188,9 @@ structure Config where
   unreadableListIsWhole : Bool := false
   rescanForgetsUnreadable : Bool := false
   removedStaysUnreadable : Bool := false
+  listedIgnored : Bool := false
+  listedClearsRefused : Bool := false
+  reportsKeepCase : Bool := false
   unreadableIsFresh : Bool := false
   carry : Carry := .inodeThenPath
   newestWins : Bool := true
@@ -268,10 +271,9 @@ def ownReports (cfg : Config) (rs : List Report) : Option Written → List Repor
 def nextEntries (cfg : Config) (i : Index) (s : Step) : Table :=
   match s.msg with
   | .startup t _ => if cfg.followsDisk then stats s.view else t
-  | .batch rs _ _ => follow cfg i.saved rs s.view
+  | .batch rs _ _ _ => follow cfg i.saved rs s.view
   | .own rs w => follow cfg i.saved (ownReports cfg rs w) s.view
   | _ => i.saved
-
 
 def prune (cfg : Config) (env : Env) (unreadable : List Path) (view : Disk) (t : Table) : Table :=
   t.filter (fun e => !(cfg.unreadableIsGone && blocked unreadable e.1) &&
@@ -336,24 +338,26 @@ def carryAll (cfg : Config) (env : Env) (old new : Table) (mem : Memory) : Memor
 
 def under (env : Env) (root p : Path) : Bool := (env.foldPath root).isPrefixOf (env.foldPath p)
 
-def coveredBy (cfg : Config) (env : Env) (rs : List Report) (rescanned : List Path) (x : Path) : Bool :=
-  rescanned.any (fun r => under env r x) ||
+def coveredBy (cfg : Config) (env : Env) (rs : List Report) (rescanned listed : List Path) (x : Path) :
+    Bool :=
+  rescanned.any (fun r => under env r x) || (!cfg.listedIgnored && listed.any (fun l => under env l x)) ||
     (if cfg.removedStaysUnreadable then rs.filterMap (fun r => AnthologyWatch.postSubject r.event)
-      else subjects rs).any (fun q => q.isPrefixOf x)
+      else subjects rs).any (fun q => if cfg.reportsKeepCase then q.isPrefixOf x else under env q x)
 
 def nextUnreadable (cfg : Config) (env : Env) (i : Index) : Msg → List Path
   | .startup _ u => u
-  | .batch rs rescanned u =>
+  | .batch rs rescanned u listed =>
     if cfg.unreadableListIsWhole then u
     else if cfg.unreadableSticks then i.unreadable ++ u
-    else i.unreadable.filter (fun x => !(u.contains x || coveredBy cfg env rs rescanned x)) ++
+    else i.unreadable.filter (fun x => !(u.contains x || coveredBy cfg env rs rescanned listed x)) ++
       u.filter (fun x => !(cfg.rescanForgetsUnreadable && i.unreadable.contains x &&
-        rescanned.any (fun r => under env r x)))
+        rescanned.any (fun r => under env r x)) &&
+        !(cfg.listedClearsRefused && listed.any (fun l => under env l x)))
   | _ => i.unreadable
 
 def namesWith (cfg : Config) (env : Env) : Msg → Path → Bool
   | .startup _ _, _ => true
-  | .batch rs rescanned _, p =>
+  | .batch rs rescanned _ _, p =>
     rs.any (fun r => about r p) ||
       rescanned.any (fun r => if cfg.rescanFolds then under env r p else r.isPrefixOf p)
   | .own rs _, p => rs.any (fun r => about r p)

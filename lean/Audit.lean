@@ -602,6 +602,7 @@ import SharedDefinitions
 #print axioms AnthologyIndex.Examples.leastPath_congr
 #print axioms AnthologyIndex.Examples.leastPath_isSome
 #print axioms AnthologyIndex.Examples.leastPath_spec
+#print axioms AnthologyIndex.Examples.listed_parent_keeps_a_child_the_same_pass_refused
 #print axioms AnthologyIndex.Examples.locked_folder_found_readable_by_a_covering_batch_is_refreshed
 #print axioms AnthologyIndex.Examples.locked_folder_found_removed_by_a_covering_batch_loses_its_rows
 #print axioms AnthologyIndex.Examples.locked_folder_keeps_stale_rows_until_it_opens
@@ -618,6 +619,7 @@ import SharedDefinitions
 #print axioms AnthologyIndex.Examples.pow_odd_inj
 #print axioms AnthologyIndex.Examples.queued_write_after_a_rename_with_a_fresh_ticket
 #print axioms AnthologyIndex.Examples.queued_write_after_a_rename_with_the_old_ticket
+#print axioms AnthologyIndex.Examples.report_coverage_folds_letter_case
 #print axioms AnthologyIndex.Examples.rescan_clears_a_readable_folder_and_keeps_a_locked_one
 #print axioms AnthologyIndex.Examples.same_tick_edit_after_a_write_back
 #print axioms AnthologyIndex.Examples.same_tick_edit_waits_for_a_pass
@@ -634,6 +636,7 @@ import SharedDefinitions
 #print axioms AnthologyIndex.Examples.sat_never_indexed_is_name_only
 #print axioms AnthologyIndex.Examples.sat_never_reads_online_only
 #print axioms AnthologyIndex.Examples.sat_one_file_update
+#print axioms AnthologyIndex.Examples.sat_one_file_update_beside_a_lock
 #print axioms AnthologyIndex.Examples.sat_own_write_reaches_links
 #print axioms AnthologyIndex.Examples.sat_pending_actions_exact
 #print axioms AnthologyIndex.Examples.sat_quiet_startup
@@ -652,7 +655,9 @@ import SharedDefinitions
 #print axioms AnthologyIndex.Examples.sat_walk_order_free
 #print axioms AnthologyIndex.Examples.sat_writes_are_enough
 #print axioms AnthologyIndex.Examples.sat_writes_only_needed
+#print axioms AnthologyIndex.Examples.save_beside_a_locked_folder_touches_only_that_note
 #print axioms AnthologyIndex.Examples.skipping_needs_edits_to_show
+#print axioms AnthologyIndex.Examples.touched_note_inside_a_locked_folder_keeps_the_folder_stale
 #print axioms AnthologyIndex.Examples.toyLaws
 #print axioms AnthologyIndex.Examples.toyParseText_offsets
 #print axioms AnthologyIndex.Examples.toyParse_offsets
@@ -664,6 +669,7 @@ import SharedDefinitions
 #print axioms AnthologyIndex.Examples.tracking_needs_resolve_by_key
 #print axioms AnthologyIndex.Examples.turned_into_a_symlink_leaves
 #print axioms AnthologyIndex.Examples.undo_moves_the_other_actions_back
+#print axioms AnthologyIndex.Examples.unlocked_folder_listed_by_the_next_pass_is_current
 #print axioms AnthologyIndex.Examples.unread_online_file_moved_over_a_note_is_listed_by_name
 #print axioms AnthologyIndex.Examples.unread_readable_file_keeps_the_replaced_content_until_the_retry
 #print axioms AnthologyIndex.Examples.unrelated_edit_while_a_folder_is_locked
@@ -674,6 +680,7 @@ import SharedDefinitions
 #print axioms AnthologyIndex.Examples.wrong_any_online_only_file_counts
 #print axioms AnthologyIndex.Examples.wrong_autosave_is_a_write_back
 #print axioms AnthologyIndex.Examples.wrong_batch_list_is_the_whole_set_breaks_follows_messages
+#print axioms AnthologyIndex.Examples.wrong_batch_list_is_the_whole_set_breaks_one_file_update
 #print axioms AnthologyIndex.Examples.wrong_content_only_if_current
 #print axioms AnthologyIndex.Examples.wrong_created_is_not_named
 #print axioms AnthologyIndex.Examples.wrong_dedup_keeps_first_copies
@@ -727,6 +734,8 @@ import SharedDefinitions
 #print axioms AnthologyIndex.Examples.wrong_links_skip_repeats
 #print axioms AnthologyIndex.Examples.wrong_links_stop_after_five
 #print axioms AnthologyIndex.Examples.wrong_links_to_attachments
+#print axioms AnthologyIndex.Examples.wrong_listed_folders_cover_nothing_breaks_follows_messages
+#print axioms AnthologyIndex.Examples.wrong_listed_parent_clears_a_refused_child_breaks_follows_messages
 #print axioms AnthologyIndex.Examples.wrong_lost_content_is_not_reported
 #print axioms AnthologyIndex.Examples.wrong_memory_changes_a_field
 #print axioms AnthologyIndex.Examples.wrong_memory_takes_the_last_entry
@@ -749,6 +758,7 @@ import SharedDefinitions
 #print axioms AnthologyIndex.Examples.wrong_relinking_only_on_indexed_files_breaks_links_match_vault
 #print axioms AnthologyIndex.Examples.wrong_removed_covered_path_stays_breaks_follows_messages
 #print axioms AnthologyIndex.Examples.wrong_rename_names_only_its_new_path
+#print axioms AnthologyIndex.Examples.wrong_reports_keep_letter_case_breaks_follows_messages
 #print axioms AnthologyIndex.Examples.wrong_rereading_everything_breaks_quiet_startup
 #print axioms AnthologyIndex.Examples.wrong_rereading_everything_breaks_reads_only_needed
 #print axioms AnthologyIndex.Examples.wrong_rescan_clears_still_unreadable_breaks_follows_messages

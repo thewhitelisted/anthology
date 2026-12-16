@@ -241,9 +241,9 @@ def reportsBetween (before after : Table) : List Report :=
       | some o, some m => if o = m then none else some ⟨.changed p m.kind, some m⟩
       | none, none => none)
 
-def late (evs : List Event) (seen view : Disk) (now : Nat) (rescanned unreadable : List Path := []) :
+def late (evs : List Event) (seen view : Disk) (now : Nat) (rescanned unreadable listed : List Path := []) :
     Step :=
-  ⟨.batch (evs.map (report (stats seen))) rescanned unreadable, view, now⟩
+  ⟨.batch (evs.map (report (stats seen))) rescanned unreadable listed, view, now⟩
 
 def event (ev : Event) (v : Disk) (now : Nat) : Step := late [ev] v v now
 
@@ -382,7 +382,7 @@ def afterBusyStep : Disk :=
 def untilBusyStep : List Step := [scan beforeBusyStep 10, event (.changed [ss] .file) ssEvicted 20]
 
 def busyStep : Step :=
-  ⟨.batch (reportsBetween (stats ssEvicted) (stats afterBusyStep)) [] [], afterBusyStep, 30⟩
+  ⟨.batch (reportsBetween (stats ssEvicted) (stats afterBusyStep)) [] [] [], afterBusyStep, 30⟩
 
 def stoppedOn (v : Disk) (base : Content) : Step :=
   ⟨.own (reportsBetween (stats heldA) (stats v)) (some ⟨[a], .stopped 0 base, 16⟩), v, 20⟩

@@ -258,7 +258,7 @@ def NeverIndexedIsNameOnly (cfg : Config) : Prop :=
 def leavesAlone (msg : Msg) (p : Path) (m : Meta) : Bool :=
   match msg with
   | .startup t _ => find (files t) p == some m
-  | .batch rs _ _ => !rs.any (fun r => about r p)
+  | .batch rs _ _ _ => !rs.any (fun r => about r p)
   | .own rs _ => !rs.any (fun r => about r p)
   | .tick => true
   | .rootLost => true
@@ -369,7 +369,7 @@ def WritesAreEnough (cfg : Config) : Prop :=
 def savesOnly (msg : Msg) (p : Path) (u : List Path) : Bool :=
   let onP (rs : List Report) := rs.all (fun r => r.event == .changed p .file)
   match msg with
-  | .batch rs [] u' => onP rs && u' == u
+  | .batch rs [] u' [] => onP rs && u'.all u.contains && !blocked u p
   | .own rs w => onP rs && w.all (fun x => x.path == p)
   | _ => false
 
@@ -498,15 +498,16 @@ def toldBy (rs : List Report) (p : Path) : Option (Option Meta) :=
 
 def told : Msg → Path → Option (Option Meta)
   | .startup t _, p => some (find t p)
-  | .batch rs _ _, p => toldBy rs p
+  | .batch rs _ _ _, p => toldBy rs p
   | .own rs _, p => toldBy rs p
   | .tick, _ => none
   | .rootLost, _ => none
 
-def covers (env : Env) (rs : List Report) (rescanned unreadable : List Path) (x : Path) : Bool :=
+def covers (env : Env) (rs : List Report) (rescanned unreadable listed : List Path) (x : Path) : Bool :=
   unreadable.contains x || rescanned.any (fun r => (env.foldPath r).isPrefixOf (env.foldPath x)) ||
+    listed.any (fun l => (env.foldPath l).isPrefixOf (env.foldPath x)) ||
     rs.any (fun r => [AnthologyWatch.preSubject r.event, AnthologyWatch.postSubject r.event].any
-      (fun q => q.any (·.isPrefixOf x)))
+      (fun q => q.any (fun q => (env.foldPath q).isPrefixOf (env.foldPath x))))
 
 def FollowsMessages (cfg : Config) : Prop :=
   ∀ (env : Env) (steps : List Step) (s : Step) (p : Path),
@@ -518,12 +519,13 @@ def FollowsMessages (cfg : Config) : Prop :=
     j.folderInoAt p = (told s.msg p).elim (i.folderInoAt p) (fun m => (m.filter (is .dir)).map (·.ino)) ∧
     (j.unreadable = match s.msg with
       | .startup _ u => u
-      | .batch rs rescanned u => i.unreadable.filter (fun x => !covers env rs rescanned u x) ++ u
+      | .batch rs rescanned u listed =>
+        i.unreadable.filter (fun x => !covers env rs rescanned u listed x) ++ u
       | _ => i.unreadable) ∧
     ∀ u ∈ j.unreadable, u <+: p → (j.rowAt p).all (·.stale) = true
 
 def rescannedBy : Msg → List Path
-  | .batch _ rescanned _ => rescanned
+  | .batch _ rescanned _ _ => rescanned
   | _ => []
 
 def NamedNoteIsCurrent (cfg : Config) : Prop :=

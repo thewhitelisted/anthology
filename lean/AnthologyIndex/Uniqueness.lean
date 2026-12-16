@@ -232,11 +232,12 @@ theorem NamesWhatWasReported.only {f : Env → Msg → Path → Bool} (h : Names
   have hf := h env p
   have hg := names_what_was_reported env p
   cases msg with
-  | startup t u => rw [(hf [] [] u).1 t, (hg [] [] u).1 t]
-  | batch rs rescanned u => exact same_answer (hf rs rescanned u).2.1 (hg rs rescanned u).2.1
-  | own rs w => exact same_answer ((hf rs [] []).2.2.1 w) ((hg rs [] []).2.2.1 w)
-  | tick => rw [(hf [] [] []).2.2.2.1, (hg [] [] []).2.2.2.1]
-  | rootLost => rw [(hf [] [] []).2.2.2.2, (hg [] [] []).2.2.2.2]
+  | startup t u => rw [(hf [] [] u []).1 t, (hg [] [] u []).1 t]
+  | batch rs rescanned u listed =>
+    exact same_answer (hf rs rescanned u listed).2.1 (hg rs rescanned u listed).2.1
+  | own rs w => exact same_answer ((hf rs [] [] []).2.2.1 w) ((hg rs [] [] []).2.2.1 w)
+  | tick => rw [(hf [] [] [] []).2.2.2.1, (hg [] [] [] []).2.2.2.1]
+  | rootLost => rw [(hf [] [] [] []).2.2.2.2, (hg [] [] [] []).2.2.2.2]
 
 theorem DoubtsUnlessReadLater.only {f : Env → Known → Bool} (h : DoubtsUnlessReadLater f) : f = racy := by
   funext env k

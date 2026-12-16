@@ -159,7 +159,7 @@ theorem sat_never_indexed_is_name_only :
       i.contentAt [a] = some oneTask ∧ j.rowAt [a] = some ⟨[a], none, true, []⟩ :=
   ⟨toyLaws, by decide +kernel⟩
 
-def lockedBatch : Step := ⟨.batch [] [] [[d]], [], 20⟩
+def lockedBatch : Step := ⟨.batch [] [] [[d]] [], [], 20⟩
 
 theorem sat_unreadable_is_kept :
     let i := run correct toy [scan inFolder 10]
@@ -234,7 +234,7 @@ theorem sat_one_file_update :
       out.reads = [[b]] ∧ out.writes.length = 1 ∧ i.rows.length = 4 :=
   ⟨toyLaws, by decide +kernel⟩
 
-def vaultLocked : List Step := [scan vault 10, ⟨.batch [] [] [[d]], [], 12⟩]
+def vaultLocked : List Step := [scan vault 10, ⟨.batch [] [] [[d]] [], [], 12⟩]
 
 theorem sat_quiet_startup :
     let i := run correct toy vaultLocked
@@ -337,14 +337,39 @@ theorem sat_follows_messages :
 
 theorem sat_follows_messages_covers :
     let rs := [report (stats inFolder) (.removed [d] .dir)]
-    covers toy [] [] [[d]] [d] = true ∧ covers toy [] [[D]] [] [d, c] = true ∧
-      covers toy rs [] [] [d, c] = true ∧ covers toy [] [[]] [] [e] = true ∧
-      covers toy [report (stats editedA) (.changed [a] .file)] [[d, c]] [[e]] [d] = false ∧
-      (run correct toy [scan nestedFolders 10, ⟨.batch [] [] [[d]], nestedFolders, 20⟩,
+    covers toy [] [] [[d]] [] [d] = true ∧ covers toy [] [[D]] [] [] [d, c] = true ∧
+      covers toy rs [] [] [] [d, c] = true ∧ covers toy [] [[]] [] [] [e] = true ∧
+      covers toy [] [] [] [[D]] [d, c] = true ∧
+      covers toy [report (stats inFolder) (.removed [D] .dir)] [] [] [] [d, c] = true ∧
+      covers toy [report (stats editedA) (.changed [a] .file)] [[d, c]] [[e]] [[d, e]] [d] = false ∧
+      (run correct toy [scan nestedFolders 10, ⟨.batch [] [] [[d]] [], nestedFolders, 20⟩,
         late [] nestedFolders nestedFolders 30 [[d]] [[d, e]]]).unreadable = [[d, e]] ∧
-      (run correct toy [scan twoFolders 10, ⟨.batch [] [] [[d], [e]], twoFolders, 20⟩,
+      (run correct toy [scan twoFolders 10, ⟨.batch [] [] [[d], [e]] [], twoFolders, 20⟩,
         late [.changed [a] .file] twoFolders twoFolders 30 [] [[e]]]).unreadable = [[d], [e]] := by
   decide +kernel
+
+def lockedBeside : List Step := [scan (readA ++ inFolder) 10, lockedBatch]
+def saveBesideLock : Step := late [.changed [a] .file] (editedA ++ inFolder) (editedA ++ inFolder) 30
+
+theorem sat_one_file_update_beside_a_lock :
+    let i := run correct toy lockedBeside
+    let out := stepWith correct toy i saveBesideLock
+    Laws toy ∧ i.unreadable = [[d]] ∧ savesOnly saveBesideLock.msg [a] i.unreadable = true ∧
+      savesOnly (late [.changed [a] .file] (editedA ++ inFolder) (editedA ++ inFolder) 30 [] [[d]]).msg [a]
+        i.unreadable = true ∧
+      savesOnly (late [.changed [a] .file] (editedA ++ inFolder) (editedA ++ inFolder) 30 [] [[e]]).msg [a]
+        i.unreadable = false ∧
+      savesOnly (late [.changed [d, c] .file] inFolder inFolder 30).msg [d, c] i.unreadable = false ∧
+      savesOnly (late [.changed [a] .file] (editedA ++ inFolder) (editedA ++ inFolder) 30 [] [] [[d]]).msg
+        [a] i.unreadable = false ∧
+      (i.rowAt [a]).isSome = true ∧ (out.index.rowAt [a]).isSome = true ∧
+      (∀ e ∈ i.table ++ out.index.table, e.1 ≠ [a] → some e.2.ino ≠ inoAt i.table [a] ∧
+        some e.2.ino ≠ inoAt out.index.table [a]) ∧
+      (∀ e ∈ i.table, e.1 ≠ [a] → mustKnow toy i e = true →
+        (knownOf i.memory e.2.ino).any (fun k => k.stat == some e.2) = true) ∧
+      out.reads = [[a]] ∧ out.index.unreadable = [[d]] ∧
+      out.index.rowAt [d, c] = some ⟨[d, c], some oneTask, true, []⟩ :=
+  ⟨toyLaws, by decide +kernel⟩
 
 def lockedTick : List Step := [scan (readA ++ folderTick) 10, lockedBatch]
 def reopened : Step := late [] folderSameTick (readA ++ folderSameTick) 30 [[D]] [[l]]

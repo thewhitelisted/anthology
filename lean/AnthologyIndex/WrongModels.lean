@@ -42,7 +42,7 @@ theorem wrong_forgetting_a_failed_recheck_breaks_tracks_vault :
 
 theorem wrong_exact_rescan_root_breaks_tracks_vault : ¬ TracksVault { rescanFolds := false } := by
   intro h
-  have := h toy [scan folderTick 10] ⟨.batch [] [[D]] [], folderSameTick, 20⟩ toyLaws
+  have := h toy [scan folderTick 10] ⟨.batch [] [[D]] [] [], folderSameTick, 20⟩ toyLaws
     (caught (by decide +kernel)) [d, c]
   revert this
   decide +kernel
@@ -454,7 +454,7 @@ theorem wrong_batch_list_is_the_whole_set_breaks_follows_messages :
 theorem wrong_rescan_clears_still_unreadable_breaks_follows_messages :
     ¬ FollowsMessages { rescanForgetsUnreadable := true } := by
   intro h
-  have := (h toy [scan twoFolders 10, ⟨.batch [] [] [[d], [e]], twoFolders, 20⟩]
+  have := (h toy [scan twoFolders 10, ⟨.batch [] [] [[d], [e]] [], twoFolders, 20⟩]
     (late [] twoFolders twoFolders 30 [[]] [[e]]) [e, c]).2.2.2.2.1
   revert this
   decide +kernel
@@ -464,6 +464,37 @@ theorem wrong_removed_covered_path_stays_breaks_follows_messages :
   intro h
   have := (h toy [scan (readA ++ inFolder) 10, lockedBatch]
     (late [.removed [d] .dir, .removed [d, c] .file] inFolder readA 30) [d]).2.2.2.2.1
+  revert this
+  decide +kernel
+
+theorem wrong_listed_folders_cover_nothing_breaks_follows_messages :
+    ¬ FollowsMessages { listedIgnored := true } := by
+  intro h
+  have := (h toy lockedBeside (late [] inFolder (readA ++ inFolder) 30 [] [] [[d]]) [d, c]).2.2.2.2.1
+  revert this
+  decide +kernel
+
+theorem wrong_listed_parent_clears_a_refused_child_breaks_follows_messages :
+    ¬ FollowsMessages { listedClearsRefused := true } := by
+  intro h
+  have := (h toy [scan nestedFolders 10, ⟨.batch [] [] [[d]] [], nestedFolders, 20⟩]
+    (late [] nestedFolders nestedFolders 30 [] [[d, e]] [[d]]) [d, e, c]).2.2.2.2.1
+  revert this
+  decide +kernel
+
+theorem wrong_reports_keep_letter_case_breaks_follows_messages :
+    ¬ FollowsMessages { reportsKeepCase := true } := by
+  intro h
+  have := (h toy [scan (readA ++ inFolder) 10, ⟨.batch [] [] [[D, c]] [], readA ++ inFolder, 20⟩]
+    (late [.removed [d] .dir, .removed [d, c] .file] inFolder readA 30) [d, c]).2.2.2.2.1
+  revert this
+  decide +kernel
+
+theorem wrong_batch_list_is_the_whole_set_breaks_one_file_update :
+    ¬ OneFileUpdate { unreadableListIsWhole := true } := by
+  intro h
+  have := (h toy lockedBeside saveBesideLock [a] toyLaws (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)).2.2.2.1 [d, c] (by decide)
   revert this
   decide +kernel
 

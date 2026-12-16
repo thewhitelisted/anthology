@@ -41,10 +41,31 @@ def observe (w : World) (dk : Disk) : Table :=
     if (lockedIn w dk).any (inside · q) then (find w.seen q).map ((q, ·))
     else (lookup dk q).map ((q, ·.stat)))
 
-def unreadableOf (w : World) : List Path := lockedIn w w.disk
+def blind (w : World) (dk : Disk) (p : Path) : Bool :=
+  (lockedIn w dk).any (fun f => under toy f p && toy.foldPath f != toy.foldPath p)
 
-def seenLocked (w : World) (rs : List Report) (rescanned : List Path) : List Path :=
-  (unreadableOf w).filter (coveredBy correct toy rs rescanned)
+def unreadableOf (w : World) : List Path := (lockedIn w w.disk).filter (fun f => !blind w w.disk f)
+
+def reached (w : World) (dk : Disk) (root : Path) : List Path :=
+  if blind w dk root then []
+  else ([] :: w.family.paths).filter (fun q =>
+    under toy root q && (q == [] || isDir dk q) && !blind w dk q)
+
+structure Pass where
+  unreadable : List Path
+  listed : List Path
+
+def pass (w : World) (dk : Disk) (touched : List Path) : Pass :=
+  let roots := AnthologyWatch.dedup touched
+  let walked := AnthologyWatch.dedup (roots.flatMap (reached w dk))
+  ⟨AnthologyWatch.dedup (roots.filter (blind w dk) ++ walked.filter (lockedIn w dk).contains),
+    walked.filter (fun q => !(lockedIn w dk).contains q)⟩
+
+def batchOf (w : World) (dk : Disk) (reports : List Report) (touched rescanned : List Path)
+    (view : Disk) (now : Nat) : Step :=
+  let rs := reports.filter (fun r => !(subjects [r]).any (blind w dk))
+  let found := pass w dk (touched ++ subjects rs ++ rescanned)
+  ⟨.batch rs rescanned found.unreadable found.listed, view, now⟩
 
 def fileAt (dk : Disk) (p : Path) : Option Entry :=
   (lookup dk p).filter (fun e => decide (e.stat.kind = .file))
@@ -55,19 +76,18 @@ def fileStat (ino stamp : Nat) : Meta := ⟨ino, .file, stamp, 2 * stamp⟩
 
 def between (w : World) (seen : Table) : List Report := reportsBetween w.seen seen
 
-def changed (w : World) (dk : Disk) (now : Nat) (reported : Table → List Report)
+def changed (w : World) (dk : Disk) (now : Nat) (reported : Table → List Report) (touched : List Path)
     (edited : Option Path := none) : List (Step × World) :=
   let w' : World := { w with disk := dk, locked := lockedIn w dk }
   let seen := observe w' dk
   let reports := reported seen
-  let u := seenLocked w' reports []
-  [(⟨.batch reports [] u, dk, now⟩, { w' with seen := seen }),
+  [(batchOf w' dk reports touched [] dk now, { w' with seen := seen }),
    (⟨.startup seen (unreadableOf w'), dk, now⟩, { w' with seen := seen }),
    (⟨.tick, dk, now⟩, w')] ++
   edited.toList.flatMap (fun p =>
-    (⟨.batch reports [] u, [], now⟩, { w' with seen := seen }) ::
+    (batchOf w' dk reports touched [] [] now, { w' with seen := seen }) ::
       (w.family.rescans.filter (fun r => under toy r p)).map (fun r =>
-        (⟨.batch [] [r] (seenLocked w' [] [r]), dk, now⟩, { w' with seen := seen })))
+        (batchOf w' dk [] [] [r] dk now, { w' with seen := seen })))
 
 def touching (w : World) (p : Path) (seen : Table) : List Report :=
   let rs := between w seen
@@ -80,23 +100,23 @@ def files (w : World) : List (Path × Entry) :=
 def edits (w : World) (now : Nat) : List (Step × World) :=
   (files w).flatMap (fun (p, e) =>
     let n := w.family.next e.content
-    let put (m : Meta) := changed w (place w w.disk p (some ⟨m, n⟩)) now (touching w p) (some p)
+    let put (m : Meta) := changed w (place w w.disk p (some ⟨m, n⟩)) now (touching w p) [p] (some p)
     put (fileStat e.stat.ino (now - 5)) ++ put (fileStat e.stat.ino now) ++ put e.stat ++
       put { e.stat with cstamp := 2 * now } ++
       changed { w with fresh := w.fresh + 1 } (place w w.disk p (some ⟨fileStat w.fresh (now - 5), n⟩)) now
-        (between w))
+        (between w) [p])
 
 def creates (w : World) (now : Nat) : List (Step × World) :=
   w.family.paths.flatMap (fun p =>
     if (lookup w.disk p).isNone && parentOk w.disk p && p != [] then
       changed { w with fresh := w.fresh + 1 }
-        (place w w.disk p (some ⟨fileStat w.fresh (now - 5), w.family.cycle.headD 0⟩)) now (between w)
+        (place w w.disk p (some ⟨fileStat w.fresh (now - 5), w.family.cycle.headD 0⟩)) now (between w) [p]
     else [])
 
 def removes (w : World) (now : Nat) : List (Step × World) :=
   w.family.paths.flatMap (fun p =>
     match lookup w.disk p with
-    | some _ => changed w ((place w w.disk p none).filter (fun e => !inside p e.1)) now (between w)
+    | some _ => changed w ((place w w.disk p none).filter (fun e => !inside p e.1)) now (between w) [p]
     | none => [])
 
 def moves (w : World) (now : Nat) : List (Step × World) :=
@@ -104,30 +124,34 @@ def moves (w : World) (now : Nat) : List (Step × World) :=
     if q == p || !parentOk w.disk q || isDir w.disk q || q == [] then []
     else
       changed w (place w (place w w.disk p none) q (some e)) now
-          (fun seen => [report seen (.renamed p q .file false)]) ++
-
+          (fun seen => [report seen (.renamed p q .file false)]) [p, q] ++
         (if (lookup w.disk q).isNone then
-          changed w (place w w.disk q (some e)) now (between w) ++
+          changed w (place w w.disk q (some e)) now (between w) [q] ++
           changed { w with fresh := w.fresh + 1 } (place w (place w w.disk q (some e)) p
             (some ⟨⟨w.fresh, .file, now - 5, 2 * (now - 5) + 1⟩, w.family.next e.content⟩)) now (between w)
+            [p, q]
         else [])))
 
 def evictions (w : World) (now : Nat) : List (Step × World) :=
   (files w).flatMap (fun (p, e) =>
     let cstamp := if e.stat.cstamp % 2 = 1 then 2 * now else 2 * now + 1
-    changed w (place w w.disk p (some { e with stat := { e.stat with cstamp := cstamp } })) now (between w))
+    changed w (place w w.disk p (some { e with stat := { e.stat with cstamp := cstamp } })) now (between w)
+      [p])
 
 def locks (w : World) (now : Nat) : List (Step × World) :=
   w.family.folders.flatMap (fun f =>
-    if !isDir w.disk f || (unreadableOf w).any (inside · f) then []
+    if !isDir w.disk f || blind w w.disk f then []
     else if w.locked.contains f then
       let w' := { w with locked := w.locked.erase f }
       let seen := observe w' w.disk
       let rs := between w seen
-      [(⟨.batch rs [f] (seenLocked w' rs [f]), w.disk, now⟩, { w' with seen := seen }),
-       (⟨.batch rs [[]] (seenLocked w' rs [[]]), w.disk, now⟩, { w' with seen := seen }),
+      [(batchOf w' w.disk rs [f] [] w.disk now, { w' with seen := seen }),
+       (batchOf w' w.disk rs [] [f] w.disk now, { w' with seen := seen }),
+       (batchOf w' w.disk rs [] [[]] w.disk now, { w' with seen := seen }),
        (⟨.tick, w.disk, now⟩, w')]
-    else [(⟨.batch [] [] [f], w.disk, now⟩, { w with locked := f :: w.locked })])
+    else
+      let w' := { w with locked := f :: w.locked }
+      [(batchOf w' w.disk [] [f] [] w.disk now, w')])
 
 def ownWrites (w : World) (now : Nat) : List (Step × World) :=
   (files w).flatMap (fun (p, e) =>
@@ -162,7 +186,7 @@ def quiet (w : World) (now : Nat) : List (Step × World) :=
    (⟨.tick, w.disk, now⟩, w),
    (⟨.rootLost, w.disk, now⟩, w)] ++
   ([] :: w.family.rescans).map (fun r =>
-    (⟨.batch (between w seen) [r] (seenLocked w (between w seen) [r]), w.disk, now⟩, { w with seen := seen }))
+    (batchOf w w.disk (between w seen) [] [r] w.disk now, { w with seen := seen }))
 
 def moves' (w : World) (now : Nat) : List (Step × World) :=
   quiet w now ++ edits w now ++ creates w now ++ removes w now ++ moves w now ++ evictions w now ++
@@ -176,7 +200,8 @@ def temps : Family := ⟨"temps", [[a], [b], [x]], [], [], [oneTask, twoTasks, t
 def drafts : Family :=
   ⟨"drafts", [[gi], [d], [d, s], [d, ss], [d, sharp]], [[d]], [[D]], [oneTask, toSharp, plain]⟩
 def nested : Family :=
-  ⟨"nested", [[a], [d], [d, c], [d, e], [d, e, c]], [[d], [d, e]], [[D]], [oneTask, twoTasks, toB]⟩
+  ⟨"nested", [[a], [d], [d, c], [d, e], [d, e, c]], [[d], [d, e]], [[D], [D, e]],
+    [oneTask, twoTasks, toB]⟩
 
 def start (f : Family) (dk : Disk) (seen : Table := stats dk) (locked : List Path := []) : World :=
   ⟨f, dk, seen, locked, 30⟩
@@ -217,7 +242,7 @@ def stepPaths (s : Step) : List Path :=
   keys (stats s.view) ++
     match s.msg with
     | .startup t u => keys t ++ u
-    | .batch rs r u => subjects rs ++ r ++ u
+    | .batch rs r u l => subjects rs ++ r ++ u ++ l
     | .own rs w => subjects rs ++ (w.map (·.path)).toList
     | _ => []
 
@@ -228,7 +253,7 @@ def inosIn (h : List Step) : List Nat :=
   let found := AnthologyWatch.dedupNat (h.flatMap (fun s => (stats s.view).map (·.2.ino) ++
     match s.msg with
     | .startup t _ => t.map (·.2.ino)
-    | .batch rs _ _ => rs.filterMap (·.stat.map (·.ino))
+    | .batch rs _ _ _ => rs.filterMap (·.stat.map (·.ino))
     | .own rs _ => rs.filterMap (·.stat.map (·.ino))
     | _ => []))
   found ++ [found.foldl max 0 + 1]
@@ -514,7 +539,8 @@ def followsMessages (cfg : Config) (steps : List Step) (s : Step) : List Check :
       j.folderInoAt p = (told s.msg p).elim (i.folderInoAt p) (fun m => (m.filter (is .dir)).map (·.ino)) ∧
       (j.unreadable = match s.msg with
         | .startup _ u => u
-        | .batch rs rescanned u => i.unreadable.filter (fun x => !covers toy rs rescanned u x) ++ u
+        | .batch rs rescanned u listed =>
+          i.unreadable.filter (fun x => !covers toy rs rescanned u listed x) ++ u
         | _ => i.unreadable) ∧
       ∀ u ∈ j.unreadable, u <+: p → (j.rowAt p).all (·.stale) = true))
 
@@ -646,6 +672,8 @@ def wrongs : List (String × Config) :=
    ("follows_messages", { unreadableListIsWhole := true }),
    ("follows_messages", { rescanForgetsUnreadable := true }),
    ("follows_messages", { removedStaysUnreadable := true }),
+   ("follows_messages", { listedIgnored := true }), ("follows_messages", { listedClearsRefused := true }),
+   ("follows_messages", { reportsKeepCase := true }), ("one_file_update", { unreadableListIsWhole := true }),
    ("named_note_is_current", { rescanFolds := false }), ("named_note_is_current", { racyClean := false })]
 
 structure KnownMiss where

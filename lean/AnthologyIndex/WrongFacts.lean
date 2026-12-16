@@ -265,9 +265,9 @@ theorem wrong_names_only_the_first_report : ¬ NamesWhatWasReported (fun env msg
 
 theorem wrong_rescan_names_nothing : ¬ NamesWhatWasReported (fun env msg p =>
     match msg with
-    | .batch rs _ u => names env (.batch rs [] u) p
+    | .batch rs _ u listed => names env (.batch rs [] u listed) p
     | _ => names env msg p) := fun h =>
-  absurd (agree_at (fun f => f toy (.batch [] [[a], [D]] []) deep) h.only) (by decide +kernel)
+  absurd (agree_at (fun f => f toy (.batch [] [[a], [D]] [] []) deep) h.only) (by decide +kernel)
 
 theorem wrong_same_tick_is_safe :
     ¬ DoubtsUnlessReadLater (fun env k => k.stat.any (fun m => decide (k.since < env.mtime m))) := fun h =>
