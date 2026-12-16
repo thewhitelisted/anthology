@@ -76,6 +76,7 @@ dependencies = [
  "lake-build",
  "serde_json",
  "tempfile",
+ "test-knobs",
  "unicode-properties",
 ]
 

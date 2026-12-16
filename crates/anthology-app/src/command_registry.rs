@@ -10,6 +10,8 @@ use anthology_vim::{CommandCatalogue, CommandName, Invocation};
 use jiff::civil::Date;
 
 use crate::editor_state::EditorState;
+use crate::list_editing::toggle_lines;
+use crate::task_line::Kind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandAction {
@@ -99,6 +101,8 @@ impl CommandRegistry {
         let builtins = [
             ("task.toggle", "Toggle task"),
             ("task.cancel", "Cancel task"),
+            ("task.toggle_line", "Line ↔ task"),
+            ("task.toggle_bullet", "Line ↔ bullet"),
             ("file.save", "Save file"),
             ("file.reload", "Reload file"),
             ("file.close", "Close tab"),
@@ -145,6 +149,8 @@ impl CommandRegistry {
                 },
                 state,
             ),
+            "task.toggle_line" => toggle_line_kind(Kind::Task, invocation, state),
+            "task.toggle_bullet" => toggle_line_kind(Kind::Bullet, invocation, state),
             "file.save" => {
                 let _ = state.save();
                 CommandResult::noop()
@@ -210,6 +216,21 @@ impl CommandRegistry {
 impl CommandCatalogue for CommandRegistry {
     fn label(&self, name: &CommandName) -> Option<String> {
         self.labels.get(name).cloned()
+    }
+}
+
+fn toggle_line_kind(kind: Kind, invocation: &Invocation, state: &mut EditorState) -> CommandResult {
+    let Some(content) = state.content() else {
+        return CommandResult::noop();
+    };
+    let lines = spanned_lines(
+        content,
+        state.selection(),
+        invocation.count.map(|n| n.get()),
+    );
+    match toggle_lines(state, kind, lines) {
+        Some(applied) => CommandResult::edited(applied),
+        None => CommandResult::noop(),
     }
 }
 

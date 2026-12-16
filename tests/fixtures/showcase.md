@@ -109,6 +109,34 @@ Lazy continuation:
 > first quoted line
 continued lazily without a marker
 
+Quoted indented marker, press enter right after the prefix:
+
+>     - bar
+
+## Line toggles
+
+Select the outline and press the task toggle:
+
+Groceries
+	Milk
+	Eggs
+
+The same outline indented with four spaces:
+
+Groceries
+    Milk
+    Eggs
+
+Press the bullet toggle on the second line; nothing changes:
+
+foo
+<span x>
+
+Press the task toggle on the first line; it becomes the heading a, and pressing again changes nothing:
+
+- [ ] a
+- 
+
 ## Code
 
 ```rust

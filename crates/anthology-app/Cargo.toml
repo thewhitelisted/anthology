@@ -28,6 +28,7 @@ jiff = { version = "1.0.3", default-features = false, features = ["std", "tz-sys
 
 [dev-dependencies]
 lake-build = { path = "../../tools/lake-build" }
+test-knobs = { path = "../../tools/test-knobs" }
 serde_json = "1"
 tempfile = "3.27.0"
 unicode-properties = { version = "0.1.5", default-features = false, features = ["emoji"] }
