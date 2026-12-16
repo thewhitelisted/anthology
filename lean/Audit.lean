@@ -2985,6 +2985,7 @@ import SharedDefinitions
 #print axioms AnthologyVim.Examples.code_span_words
 #print axioms AnthologyVim.Examples.combining_italic_words
 #print axioms AnthologyVim.Examples.combining_underscore_words
+#print axioms AnthologyVim.Examples.crlf_cases
 #print axioms AnthologyVim.Examples.dunder_init_words
 #print axioms AnthologyVim.Examples.eats_content_start_breaks_click_run
 #print axioms AnthologyVim.Examples.emphasis_word_drag_examples

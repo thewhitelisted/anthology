@@ -233,6 +233,18 @@ theorem visual_count_ignored :
         none).1 := by
   decide +kernel
 
+def crlfDotBuf : BufferModel :=
+  { lines := [{ clusters := [1, 1], breakLen := 2 }, { clusters := [1], breakLen := 0 }] }
+
+theorem crlf_cases :
+    (repeatReplace crlfDotBuf { typed := [1, 1, 1], count := 1 } 1).range = ⟨1, 2⟩ ∧
+    (repeatVisual crlfDotBuf { op := .delete, linewise := false, extent := ⟨0, 5⟩ } 0).range = ⟨0, 2⟩ ∧
+    (repeatVisual crlfDotBuf { op := .delete, linewise := false, extent := ⟨1, 1⟩ } 0).range = ⟨0, 5⟩ ∧
+    (repeatVisual crlfDotBuf { op := .delete, linewise := true, extent := ⟨0, 0⟩ } 1).range = ⟨0, 4⟩ ∧
+    recordVisual crlfDotBuf { anchor := 1, head := 2, kind := .visual .char } .delete .keyboard =
+      some { op := .delete, linewise := false, extent := ⟨1, 0⟩ } := by
+  decide
+
 def dotLetters : List Char := ['a', '日', '\u0301']
 
 def dotWords : Nat → List (List Char)
