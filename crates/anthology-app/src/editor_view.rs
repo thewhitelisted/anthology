@@ -21,6 +21,7 @@ use crate::caret_blink::CaretBlink;
 use crate::clock::{local_now, until_next_date_check};
 use crate::command_registry::{CommandAction, RepeatCompletion, TaskCommand};
 use crate::editor_state::{BufferChange, EditStamp, EditorState, MouseDragTracker};
+use crate::list_editing::enter;
 use crate::mouse_selection::{MouseSelection, Press, PressOutcome};
 use crate::note_views::NoteView;
 use crate::pill::{IconShape, PILL_ICON_GAP, PILL_ICON_SIZE, PillIcon};
@@ -59,6 +60,8 @@ actions!(
         ToggleCaretShape,
         ToggleTask,
         CancelTask,
+        ToggleTaskLine,
+        ToggleBulletLine,
         Quit,
     ]
 );
@@ -136,6 +139,8 @@ pub fn editor_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-shift-b", ToggleCaretShape, None),
         KeyBinding::new("cmd-enter", ToggleTask, None),
         KeyBinding::new("cmd-alt-enter", CancelTask, None),
+        KeyBinding::new("cmd-l", ToggleTaskLine, None),
+        KeyBinding::new("cmd-shift-l", ToggleBulletLine, None),
         KeyBinding::new("cmd-q", Quit, None),
     ]
 }
@@ -364,7 +369,7 @@ impl EditorView {
     fn on_enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
         self.catch_up_with_other_views();
         self.marked_range = None;
-        if let Some(applied) = self.note.state().insert_newline_with_edits() {
+        if let Some(applied) = enter(&mut self.note.state()) {
             self.vim.notify_edited(&applied);
             cx.notify();
         }
@@ -552,6 +557,19 @@ impl EditorView {
         self.run_command("task.cancel", cx);
     }
 
+    fn on_toggle_task_line(&mut self, _: &ToggleTaskLine, _: &mut Window, cx: &mut Context<Self>) {
+        self.run_command("task.toggle_line", cx);
+    }
+
+    fn on_toggle_bullet_line(
+        &mut self,
+        _: &ToggleBulletLine,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_command("task.toggle_bullet", cx);
+    }
+
     fn run_command(&mut self, name: &str, cx: &mut Context<Self>) {
         self.catch_up_with_other_views();
         self.marked_range = None;
@@ -564,6 +582,7 @@ impl EditorView {
                 .registry()
                 .execute(&invocation, &mut self.note.state());
             self.vim.notify_edited(&result.applied);
+            self.vim.settle_normal_caret(&mut self.note.state());
             self.start_completion_feedback(previous_status, result.repeat_completions);
             cx.notify();
         }
@@ -1682,6 +1701,8 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::on_paste))
             .on_action(cx.listener(Self::on_toggle_caret_shape))
             .on_action(cx.listener(Self::on_toggle_task))
+            .on_action(cx.listener(Self::on_toggle_task_line))
+            .on_action(cx.listener(Self::on_toggle_bullet_line))
             .on_action(cx.listener(Self::on_cancel_task))
             .on_key_down(cx.listener(Self::on_key_down));
 
