@@ -12,3 +12,5 @@ pub use error::{
 };
 pub use grapheme::UNICODE_VERSION;
 pub use selection::{SelectUnit, Selection, SelectionKind, VisualKind};
+
+pub const INDENT: &str = "    ";

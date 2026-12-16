@@ -142,10 +142,40 @@ fn insert_mode_tab_types_through_vim_and_is_repeated_by_dot(cx: &mut TestAppCont
     let (workspace, cx) = open_workspace(cx, EditorState::from_text("a\nb\n"), true);
 
     cx.simulate_keystrokes("i tab escape");
-    assert_eq!(text(&workspace, cx), "\ta\nb\n");
+    assert_eq!(text(&workspace, cx), "    a\nb\n");
 
     cx.simulate_keystrokes("j 0 .");
-    assert_eq!(text(&workspace, cx), "\ta\n\tb\n");
+    assert_eq!(text(&workspace, cx), "    a\n    b\n");
+}
+
+#[gpui::test]
+fn insert_mode_tab_over_a_selection_replaces_it_with_the_editor_indent(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx, EditorState::from_text("abc\nxyz\n"), true);
+
+    cx.simulate_keystrokes("i shift-right shift-right tab");
+    assert_eq!(text(&workspace, cx), "    c\nxyz\n");
+    let caret = editor(&workspace, cx).update(cx, |editor, _| editor.state().selection().head);
+    assert_eq!(caret, 4);
+
+    cx.simulate_keystrokes("escape j 0 .");
+    assert_eq!(text(&workspace, cx), "    c\n    z\n");
+}
+
+#[gpui::test]
+fn vim_on_and_off_tab_over_a_selection_type_the_same_text(cx: &mut TestAppContext) {
+    let mut typed = Vec::new();
+    for vim in [false, true] {
+        let mut cx = cx.clone();
+        let (workspace, cx) = open_workspace(&mut cx, EditorState::from_text("abc\n"), vim);
+        if vim {
+            cx.simulate_keystrokes("i");
+        }
+        cx.simulate_keystrokes("shift-right tab");
+        typed.push(text(&workspace, cx));
+        cx.simulate_keystrokes("tab");
+        typed.push(text(&workspace, cx));
+    }
+    assert_eq!(typed[..2], typed[2..]);
 }
 
 #[gpui::test]

@@ -6,6 +6,7 @@ use anthology_layout::{
     BoxKind, CaretShape, CursorState, Layout, LayoutConfig, RunKind, RunStyle, VisualLineLayout,
 };
 use anthology_parse::TaskState;
+use anthology_text::INDENT;
 use anthology_vim::{CommandName, Input, Invocation, Mode};
 use gpui::{
     App, BorderStyle, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
@@ -409,7 +410,7 @@ impl EditorView {
         self.catch_up_with_other_views();
         self.marked_range = None;
         let range = self.note.state().selected_range();
-        if let Some(applied) = self.note.state().replace_range_with_edits(range, "    ") {
+        if let Some(applied) = self.note.state().replace_range_with_edits(range, INDENT) {
             self.vim.notify_edited(&applied);
             cx.notify();
         }
