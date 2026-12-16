@@ -5,7 +5,7 @@ use anthology_app::workspace_view::UNSAVED_CLOSE_VIM;
 use anthology_app::{
     EditorState, EditorView, WorkspaceView, bind_editor_keys, bind_workspace_keys,
 };
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, EntityInputHandler, TestAppContext, VisualTestContext};
 
 fn open_workspace(
     cx: &mut TestAppContext,
@@ -176,6 +176,22 @@ fn vim_on_and_off_tab_over_a_selection_type_the_same_text(cx: &mut TestAppContex
         typed.push(text(&workspace, cx));
     }
     assert_eq!(typed[..2], typed[2..]);
+}
+
+#[gpui::test]
+fn enter_while_an_ime_composition_is_marked_stays_with_the_editor(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx, EditorState::from_text("ab\n"), true);
+    let editor = editor(&workspace, cx);
+
+    cx.simulate_keystrokes("R");
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.replace_and_mark_text_in_range(None, "k", None, window, cx);
+        });
+    });
+    cx.simulate_keystrokes("enter");
+
+    assert_eq!(text(&workspace, cx), "k\nab\n");
 }
 
 #[gpui::test]
