@@ -332,3 +332,100 @@ fn closing_the_focused_conflicted_tab_is_refused_like_any_other_close() {
             .expect("tab exists")
     );
 }
+
+fn window_closing(
+    workspace: &Workspace<&'static str>,
+    unsaved: &[&str],
+    conflicted: &[&str],
+) -> Closing {
+    workspace.closing_window(|tab| state_of(unsaved, conflicted, tab))
+}
+
+#[test]
+fn closing_a_window_of_clean_tabs_closes_it() {
+    let mut workspace = opened(&["a:1", "b:1"]);
+    workspace.split_right(|_| "b:2");
+    assert_eq!(window_closing(&workspace, &["z"], &["y"]), Closing::Window);
+}
+
+#[test]
+fn closing_a_window_with_one_unsaved_tab_is_refused_on_that_tab() {
+    let mut workspace = opened(&["a:1", "b:1"]);
+    workspace.split_right(|_| "c:1");
+    assert_eq!(
+        window_closing(&workspace, &["a"], &[]),
+        Closing::KeepUnsaved { pane: 0, index: 0 }
+    );
+}
+
+#[test]
+fn closing_a_window_is_refused_even_when_another_tab_holds_the_unsaved_note() {
+    let mut workspace = opened(&["a:1", "a:2"]);
+    workspace.split_right(|_| "a:3");
+    assert_eq!(
+        closing(&workspace, 1, 0, &["a"]),
+        Some(Closing::Tab { pane: 1, index: 0 })
+    );
+    assert_eq!(
+        window_closing(&workspace, &["a"], &[]),
+        Closing::KeepUnsaved { pane: 1, index: 0 }
+    );
+}
+
+#[test]
+fn closing_a_window_with_a_conflicted_tab_is_refused_on_that_tab() {
+    let mut workspace = opened(&["a:1", "b:1"]);
+    workspace.split_right(|_| "c:1");
+    assert_eq!(
+        window_closing(&workspace, &[], &["b"]),
+        Closing::KeepConflicted { pane: 0, index: 1 }
+    );
+}
+
+#[test]
+fn closing_a_window_refuses_on_the_first_dirty_tab_in_focus_order() {
+    let mut workspace = opened(&["a:1", "b:1", "c:1"]);
+    workspace.split_right(|_| "d:1");
+    workspace.split_right(|_| "e:1");
+    workspace.activate_tab(1, 0);
+    assert_eq!(
+        window_closing(&workspace, &["a", "e"], &[]),
+        Closing::KeepUnsaved { pane: 0, index: 0 }
+    );
+    assert_eq!(
+        window_closing(&workspace, &["c", "d", "e"], &["b"]),
+        Closing::KeepUnsaved { pane: 1, index: 0 }
+    );
+    assert_eq!(
+        window_closing(&workspace, &["c", "e"], &["b"]),
+        Closing::KeepConflicted { pane: 0, index: 1 }
+    );
+    assert_eq!(
+        window_closing(&workspace, &["c"], &[]),
+        Closing::KeepUnsaved { pane: 0, index: 2 }
+    );
+    workspace.activate_tab(2, 0);
+    assert_eq!(
+        window_closing(&workspace, &["a", "d", "e"], &[]),
+        Closing::KeepUnsaved { pane: 2, index: 0 }
+    );
+    assert_eq!(
+        window_closing(&workspace, &["c", "d"], &[]),
+        Closing::KeepUnsaved { pane: 0, index: 2 }
+    );
+}
+
+#[test]
+fn closing_an_empty_window_closes_it() {
+    let workspace: Workspace<&str> = Workspace::new();
+    assert_eq!(
+        workspace.closing_window(|_| TabState::Unsaved),
+        Closing::Window
+    );
+    let mut emptied = opened(&["a:1"]);
+    emptied.close_tab(0, 0);
+    assert_eq!(
+        emptied.closing_window(|_| TabState::Conflicted),
+        Closing::Window
+    );
+}

@@ -185,4 +185,17 @@ impl<T> Workspace<T> {
             None => Closing::Window,
         }
     }
+
+    pub fn closing_window(&self, state: impl Fn(&T) -> TabState) -> Closing {
+        let others = (0..self.panes.len()).filter(|pane| *pane != self.focused);
+        std::iter::once(self.focused)
+            .chain(others)
+            .flat_map(|pane| (0..self.panes[pane].tabs.len()).map(move |index| (pane, index)))
+            .map(|(pane, index)| {
+                self.closing_tab(pane, index, &state, |_, _| false)
+                    .expect("every pane and index enumerated here names a tab")
+            })
+            .find(|closing| !matches!(closing, Closing::Tab { .. }))
+            .unwrap_or(Closing::Window)
+    }
 }

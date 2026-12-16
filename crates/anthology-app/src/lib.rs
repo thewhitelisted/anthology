@@ -7,11 +7,13 @@ pub mod emphasis_word;
 pub mod fonts;
 pub mod launch;
 pub mod layout_adapter;
+pub mod list_editing;
 pub mod mouse_selection;
 pub mod note_views;
 pub mod pill;
 pub mod shaper;
 pub mod task_feedback;
+pub mod task_line;
 pub mod theme;
 pub mod vault;
 pub mod vim_host;
@@ -28,9 +30,9 @@ pub use editor_state::{
     MOUSE_DRAG_THRESHOLD_PX, MouseDragTracker, ViewPosition,
 };
 pub use editor_view::{
-    CancelTask, EditorEvent, EditorStatus, EditorView, Quit, ToggleTask, bind_editor_keys,
-    editor_key_bindings, heading_hang_offset, resolve_ime_selection, utf8_offset_to_utf16,
-    utf16_offset_to_utf8,
+    CancelTask, EditorEvent, EditorStatus, EditorView, Quit, ToggleBulletLine, ToggleTask,
+    ToggleTaskLine, bind_editor_keys, editor_key_bindings, heading_hang_offset,
+    resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
 };
 pub use emphasis_word::{emphasis_delimiters, emphasis_word_at};
 pub use fonts::{BUNDLED_BODY_FAMILY, load_bundled_fonts};
@@ -42,4 +44,6 @@ pub use task_feedback::{CompletionFeedback, Toast};
 pub use theme::{EditorTheme, TaskTone};
 pub use vim_host::{VimHost, VimStepReport};
 pub use workspace::{Closing, Pane, TabState, Workspace};
-pub use workspace_view::{CloseActiveTab, SplitRight, WorkspaceView, bind_workspace_keys};
+pub use workspace_view::{
+    CloseActiveTab, SplitRight, WorkspaceView, allows_quit, bind_quit, bind_workspace_keys,
+};

@@ -5,7 +5,8 @@ use std::process::ExitCode;
 use anthology_app::launch::{start_from, window_title};
 use anthology_app::vault::{DiskVault, VaultSource};
 use anthology_app::{
-    EditorState, Quit, WorkspaceView, bind_editor_keys, bind_workspace_keys, load_bundled_fonts,
+    EditorState, WorkspaceView, bind_editor_keys, bind_quit, bind_workspace_keys,
+    load_bundled_fonts,
 };
 use gpui::{
     App, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px,
@@ -70,7 +71,7 @@ fn main() -> ExitCode {
         load_bundled_fonts(cx.text_system());
         bind_editor_keys(cx);
         bind_workspace_keys(cx);
-        cx.on_action(|_: &Quit, cx| cx.quit());
+        bind_quit(cx);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit();
