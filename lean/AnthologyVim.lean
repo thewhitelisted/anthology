@@ -22,3 +22,4 @@ import AnthologyVim.EmphasisWord
 import AnthologyVim.EmphasisWordTheorems
 import AnthologyVim.EmphasisWordExamples
 import AnthologyVim.EmphasisWordWrong
+import AnthologyVim.EscCaret
