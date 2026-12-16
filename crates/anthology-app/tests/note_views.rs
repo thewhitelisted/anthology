@@ -337,6 +337,63 @@ fn fn_bodies(source: &str) -> Vec<(String, String)> {
     bodies
 }
 
+const NOTE_STATE: &str = "self.note.state()";
+
+const TEXT_CHANGING_STATE_METHODS: [&str; 8] = [
+    "insert_text",
+    "replace_range",
+    "insert_newline",
+    "backspace",
+    "delete_forward",
+    "undo",
+    "redo",
+    "reload_from_disk",
+];
+
+const CALLEES_THAT_ONLY_MOVE_THE_CARET: [&str; 2] = ["set_enabled", "drag"];
+
+fn callee_of_argument(body: &str, at: usize) -> &str {
+    let mut depth = 0usize;
+    for (open, c) in body[..at].char_indices().rev() {
+        match c {
+            ')' => depth += 1,
+            '(' if depth == 0 => {
+                let before = &body[..open];
+                let start = before
+                    .rfind(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .map_or(0, |i| i + 1);
+                return &before[start..];
+            }
+            '(' => depth -= 1,
+            _ => {}
+        }
+    }
+    ""
+}
+
+fn first_edit_at(body: &str) -> Option<usize> {
+    let vim_edits = ["self.vim.notify_edited(", "self.vim.step("]
+        .iter()
+        .filter_map(|call| body.find(call));
+    let state_edits = body.match_indices(NOTE_STATE).filter_map(|(at, _)| {
+        let after = &body[at + NOTE_STATE.len()..];
+        let method = after
+            .strip_prefix('.')
+            .and_then(|rest| rest.split_once('(').map(|(name, _)| name));
+        let edits = match method {
+            Some(name) => {
+                name.ends_with("_with_edits") || TEXT_CHANGING_STATE_METHODS.contains(&name)
+            }
+            None => {
+                body[..at].ends_with("&mut")
+                    && !CALLEES_THAT_ONLY_MOVE_THE_CARET.contains(&callee_of_argument(body, at))
+            }
+        };
+        edits.then_some(at)
+    });
+    vim_edits.chain(state_edits).min()
+}
+
 fn paths_that_edit_before_catching_up(source: &str) -> (Vec<String>, usize) {
     let mut checked = 0;
     let mut late = Vec::new();
@@ -344,10 +401,7 @@ fn paths_that_edit_before_catching_up(source: &str) -> (Vec<String>, usize) {
         if name == "catch_up_with_other_views" {
             continue;
         }
-        let first_edit = ["self.vim.notify_edited(", "self.vim.step(", "_with_edits("]
-            .iter()
-            .filter_map(|call| body.find(call))
-            .min();
+        let first_edit = first_edit_at(&body);
         let Some(at) = first_edit else {
             continue;
         };
@@ -363,7 +417,7 @@ fn paths_that_edit_before_catching_up(source: &str) -> (Vec<String>, usize) {
 fn every_editor_view_path_that_edits_or_tells_vim_of_an_edit_catches_up_with_other_views_first() {
     let (late, checked) = paths_that_edit_before_catching_up(include_str!("../src/editor_view.rs"));
     assert_eq!(late, Vec::<String>::new());
-    assert_eq!(checked, 14);
+    assert_eq!(checked, 15);
 }
 
 #[test]
@@ -399,6 +453,30 @@ impl EditorView {
 
     fn reads_only(&mut self) {
         self.note.state().text();
+        let _ = self.vim.continuations(&self.note.state(), layout, &[]);
+    }
+
+    fn late_enter(&mut self) {
+        let entered = enter(&mut self.note.state());
+        self.catch_up_with_other_views();
+    }
+
+    fn late_command(&mut self) {
+        let result = self
+            .vim
+            .registry()
+            .execute(&invocation, &mut self.note.state());
+        self.catch_up_with_other_views();
+    }
+
+    fn late_plain_backspace(&mut self) {
+        self.note.state().backspace();
+        self.catch_up_with_other_views();
+    }
+
+    fn moves_caret_only(&mut self) {
+        self.vim.set_enabled(true, &mut self.note.state());
+        self.mouse.drag(x, y, &mut self.note.state(), &self.vim, layout);
     }
 }
 ";
@@ -409,10 +487,13 @@ impl EditorView {
             "public_edit",
             "crate_edit",
             "scoped_step",
-            "edit_without_vim"
+            "edit_without_vim",
+            "late_enter",
+            "late_command",
+            "late_plain_backspace"
         ]
     );
-    assert_eq!(checked, 5);
+    assert_eq!(checked, 8);
 }
 
 #[test]
