@@ -6,7 +6,7 @@ use gpui::{
 };
 
 use crate::editor_state::EditorState;
-use crate::editor_view::{EditorEvent, EditorView};
+use crate::editor_view::{EditorEvent, EditorView, Quit};
 use crate::note_views::NoteView;
 use crate::theme::EditorTheme;
 use crate::vault::VaultSource;
@@ -32,6 +32,40 @@ pub fn bind_workspace_keys(cx: &mut App) {
         KeyBinding::new("cmd-\\", SplitRight, None),
         KeyBinding::new("cmd-w", CloseActiveTab, None),
     ]);
+}
+
+pub fn bind_quit(cx: &mut App) {
+    cx.on_action(|_: &Quit, cx| {
+        cx.defer(|cx| {
+            if allows_quit(cx) {
+                cx.quit();
+            }
+        });
+    });
+}
+
+pub fn allows_quit(cx: &mut App) -> bool {
+    let active = cx.active_window();
+    let mut windows = cx.windows();
+    windows.sort_by_key(|window| Some(*window) != active);
+    for window in windows {
+        let Some(workspace) = window.downcast::<WorkspaceView>() else {
+            continue;
+        };
+        let allowed = workspace
+            .update(cx, |view, window, cx| {
+                let allowed = view.allows_window_close(window, cx);
+                if !allowed {
+                    window.activate_window();
+                }
+                allowed
+            })
+            .expect("a listed window is open and not mid-update outside its own handlers");
+        if !allowed {
+            return false;
+        }
+    }
+    true
 }
 
 pub fn tab_title(file: Option<&Path>) -> String {
@@ -116,6 +150,11 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |view, cx| view.allows_window_close(window, cx))
+                .unwrap_or(true)
+        });
         let mut view = Self {
             vault,
             workspace: Workspace::new(),
@@ -132,6 +171,23 @@ impl WorkspaceView {
 
     pub fn vault(&self) -> Option<&dyn VaultSource> {
         self.vault.as_deref()
+    }
+
+    pub fn focused_editor(&self) -> Option<&Entity<EditorView>> {
+        self.workspace.focused_tab().map(|tab| &tab.editor)
+    }
+
+    pub fn allows_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let closing = self.workspace.closing_window(|tab| tab.state(cx));
+        let (Closing::KeepUnsaved { pane, index } | Closing::KeepConflicted { pane, index }) =
+            closing
+        else {
+            return true;
+        };
+        self.workspace.activate_tab(pane, index);
+        self.focus_current(window, cx);
+        self.refuse(pane, index, closing, cx);
+        false
     }
 
     pub fn focus_current(&self, window: &mut Window, cx: &mut App) {
@@ -205,18 +261,21 @@ impl WorkspaceView {
         match closing {
             Closing::Tab { pane, index } => self.close_tab(pane, index, window, cx),
             Closing::KeepUnsaved { pane, index } | Closing::KeepConflicted { pane, index } => {
-                let editor = self.workspace.panes()[pane].tabs()[index].editor.clone();
-                editor.update(cx, |editor, cx| {
-                    if let Some(message) = refused_close_message(closing, editor.vim().is_enabled())
-                    {
-                        editor.state().set_status_message(message);
-                    }
-                    cx.notify();
-                });
-                cx.notify();
+                self.refuse(pane, index, closing, cx)
             }
             Closing::Window => window.remove_window(),
         }
+    }
+
+    fn refuse(&mut self, pane: usize, index: usize, closing: Closing, cx: &mut Context<Self>) {
+        let editor = self.workspace.panes()[pane].tabs()[index].editor.clone();
+        editor.update(cx, |editor, cx| {
+            if let Some(message) = refused_close_message(closing, editor.vim().is_enabled()) {
+                editor.state().set_status_message(message);
+            }
+            cx.notify();
+        });
+        cx.notify();
     }
 
     fn close_tab(

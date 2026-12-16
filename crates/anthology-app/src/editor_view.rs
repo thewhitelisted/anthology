@@ -338,6 +338,11 @@ impl EditorView {
         &self.vim
     }
 
+    pub fn set_vim_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.vim.set_enabled(enabled, &mut self.note.state());
+        cx.notify();
+    }
+
     fn on_backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
         self.catch_up_with_other_views();
         self.marked_range = None;
