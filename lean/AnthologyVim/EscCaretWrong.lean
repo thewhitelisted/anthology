@@ -55,6 +55,20 @@ theorem wrong_replace_no_step_breaks_repeats_count :
   revert this
   decide
 
+theorem wrong_replace_inserts_breaks_replace_exits_as_insert :
+    ¬ EscReplaceExitsAsInsert { replaceOverwrites := false } := by
+  intro h
+  have := h cfgKeep (typingState .insert) Key.esc countedExit
+  revert this
+  decide
+
+theorem wrong_replace_inserts_breaks_repeats_count :
+    ¬ EscExitRepeatsCount { replaceOverwrites := false } := by
+  intro h
+  have := h cfgKeep (typingState .replace) Key.esc countedExit
+  revert this
+  decide
+
 theorem wrong_lands_before_repeat_breaks_repeats_count :
     ¬ EscExitRepeatsCount { landsAfterRepeat := false } := by
   intro h
@@ -70,6 +84,8 @@ theorem wrong_models_fail_owner_cases :
     (countedWith { aliasesRepeat := false } .insert Key.ctrlC "x|" "x" 3).text = "x" ∧
     (countedWith { aliasesRepeat := false } .insert Key.ctrlC "x|" "x" 3).caret = some 0 ∧
     leaveWith { replaceStepsBack := false } .replace Key.esc "fo|o" = none ∧
+    (countedWith { replaceOverwrites := false } .replace Key.esc "xy|cdefghij" "xy" 3).text =
+      "xyxyxycdefghij" ∧
     (countedWith { landsAfterRepeat := false } .insert Key.esc "x|" "x" 3).caret = some 0 := by
   decide +kernel
 

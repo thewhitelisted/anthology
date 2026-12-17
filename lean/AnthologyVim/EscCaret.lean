@@ -13,6 +13,7 @@ structure InsertRepeat where
   at_ : Nat
   bytes : Nat
   copies : Nat
+  overwrite : Bool := false
   deriving Repr, DecidableEq, BEq
 
 structure EscExit where
@@ -27,6 +28,7 @@ structure EscCaretPolicy where
   staysOnLine : Bool := true
   aliasesRepeat : Bool := true
   replaceStepsBack : Bool := true
+  replaceOverwrites : Bool := true
   landsAfterRepeat : Bool := true
   deriving Repr, DecidableEq, BEq
 
@@ -45,7 +47,13 @@ def escExitWith (p : EscCaretPolicy) (cfg : VimConfig) (s : ModalState) (k : Key
     let copies := if p.aliasesRepeat || k == Key.esc then x.count - 1 else 0
     let inserted := copies * x.typed
     { modal := modal
-      again := if inserted = 0 then none else some { at_ := x.caret, bytes := x.typed, copies := copies }
+      again :=
+        if inserted = 0 then none
+        else some
+          { at_ := x.caret
+            bytes := x.typed
+            copies := copies
+            overwrite := s.mode == .replace && p.replaceOverwrites }
       target := some (if p.landsAfterRepeat then x.caret + inserted else x.caret) }
   else
     { modal := modal, again := none, target := none }

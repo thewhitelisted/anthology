@@ -34,11 +34,23 @@ def leaveWith (p : EscCaretPolicy) (m : Mode) (k : Key) (s : String) : Option Na
   let (buf, o) := caretBuf s
   escCaretWith p {} (typingState m) k { caret := o, typed := 0, count := 1 } buf
 
+def overwriteAt (cs : List Char) (i : Nat) (rep : List Char) (skipClusters : Nat) : List Char :=
+  let rest := cs.drop i
+  let lineRest := rest.takeWhile (· ≠ '\n')
+  let contentRest := if lineRest.getLast? = some '\r' then lineRest.dropLast else lineRest
+  let tail := rest.drop contentRest.length
+  let kept := ((graphemes contentRest).drop skipClusters).flatten
+  cs.take i ++ rep ++ kept ++ tail
+
 def applyRepeat (cs typed : List Char) : Option InsertRepeat → List Char
   | none => cs
   | some r =>
     let i := ((List.range (cs.length + 1)).find? fun i => byteAt cs i = r.at_).getD cs.length
-    cs.take i ++ (List.replicate r.copies typed).flatten ++ cs.drop i
+    let inserted := (List.replicate r.copies typed).flatten
+    if r.overwrite then
+      overwriteAt cs i inserted (r.copies * (graphemes typed).length)
+    else
+      cs.take i ++ inserted ++ cs.drop i
 
 structure CountedRun where
   text : String
@@ -74,7 +86,15 @@ theorem owner_cases :
     counted .insert Key.esc "x|" "x" 3 =
       { text := "xxx", again := some { at_ := 1, bytes := 1, copies := 2 }, caret := some 2 } ∧
     counted .insert Key.ctrlC "x|" "x" 3 = counted .insert Key.esc "x|" "x" 3 ∧
-    counted .insert Key.ctrlLeftBracket "x|" "x" 3 = counted .insert Key.esc "x|" "x" 3 := by
+    counted .insert Key.ctrlLeftBracket "x|" "x" 3 = counted .insert Key.esc "x|" "x" 3 ∧
+    counted .replace Key.esc "xy|cdefghij" "xy" 3 =
+      { text := "xyxyxyghij"
+        again := some { at_ := 2, bytes := 2, copies := 2, overwrite := true }
+        caret := some 5 } ∧
+    counted .replace Key.ctrlC "xy|cdefghij" "xy" 3 =
+      counted .replace Key.esc "xy|cdefghij" "xy" 3 ∧
+    counted .replace Key.ctrlLeftBracket "xy|cdefghij" "xy" 3 =
+      counted .replace Key.esc "xy|cdefghij" "xy" 3 := by
   decide +kernel
 
 theorem alias_cases :
@@ -111,7 +131,22 @@ theorem counted_cases :
     counted .insert Key.esc "x|" "x" 1 = { text := "x", again := none, caret := some 0 } ∧
     counted .insert Key.esc "a|́" "a" 2 =
       { text := "aá", again := some { at_ := 1, bytes := 1, copies := 1 }, caret := some 1 } ∧
-    counted .replace Key.esc "x|" "x" 3 = counted .insert Key.esc "x|" "x" 3 := by
+    counted .replace Key.esc "x|" "x" 3 =
+      { text := "xxx"
+        again := some { at_ := 1, bytes := 1, copies := 2, overwrite := true }
+        caret := some 2 } ∧
+    counted .replace Key.esc "xy|cd" "xy" 3 =
+      { text := "xyxyxy"
+        again := some { at_ := 2, bytes := 2, copies := 2, overwrite := true }
+        caret := some 5 } ∧
+    counted .replace Key.esc "xy|c\ndef" "xy" 3 =
+      { text := "xyxyxy\ndef"
+        again := some { at_ := 2, bytes := 2, copies := 2, overwrite := true }
+        caret := some 5 } ∧
+    counted .replace Key.esc "xy|c\r\ndef" "xy" 3 =
+      { text := "xyxyxy\r\ndef"
+        again := some { at_ := 2, bytes := 2, copies := 2, overwrite := true }
+        caret := some 5 } := by
   decide +kernel
 
 theorem pending_in_insert_keeps_caret :
@@ -225,11 +260,11 @@ def exitHolds (p : EscCaretPolicy) : Bool :=
 #guard exitHolds .correct
 #guard !exitHolds { aliasesRepeat := false }
 #guard !exitHolds { replaceStepsBack := false }
+#guard !exitHolds { replaceOverwrites := false }
 #guard !exitHolds { landsAfterRepeat := false }
 
-def referenceCaret (base : List Char) (c : Nat) (typed : List Char) (count : Nat) : Nat :=
-  let prefix_ := base.take c ++ (List.replicate count typed).flatten
-  let after := prefix_ ++ base.drop c
+def referenceCaretAfter (after : List Char) (prefixLen : Nat) : Nat :=
+  let prefix_ := after.take prefixLen
   let lineStart := match prefix_.reverse.idxOf? '\n' with
     | none => 0
     | some j => prefix_.length - j
@@ -242,8 +277,17 @@ def referenceCaret (base : List Char) (c : Nat) (typed : List Char) (count : Nat
     let start := (starts.1.find? (· ≤ want)).getD 0
     byteAt after (lineStart + start)
 
+def referenceCaret (base : List Char) (c : Nat) (typed : List Char) (count : Nat) : Nat :=
+  let prefix_ := base.take c ++ (List.replicate count typed).flatten
+  let after := prefix_ ++ base.drop c
+  referenceCaretAfter after prefix_.length
+
 def typedWords : List (List Char) :=
   let cs := ['a', '日', '́', '\n']
+  [[]] ++ cs.map ([·]) ++ cs.flatMap fun a => cs.map fun b => [a, b]
+
+def replaceTypedWords : List (List Char) :=
+  let cs := ['a', '日', '́']
   [[]] ++ cs.map ([·]) ++ cs.flatMap fun a => cs.map fun b => [a, b]
 
 def sessionTexts : List (List Char) :=
@@ -256,6 +300,12 @@ def sessionCases : List (List Char × Nat × List Char × Nat) :=
     ((List.range (base.length + 1)).filter fun c => buf.isGraphemeBoundary (byteAt base c)).flatMap fun c =>
       typedWords.flatMap fun typed => [1, 2, 3].map fun n => (base, c, typed, n)
 
+def replaceSessionCases : List (List Char × Nat × List Char × Nat) :=
+  sessionTexts.flatMap fun base =>
+    let buf := bufOfChars base
+    ((List.range (base.length + 1)).filter fun c => buf.isGraphemeBoundary (byteAt base c)).flatMap fun c =>
+      replaceTypedWords.flatMap fun typed => [1, 2, 3].map fun n => (base, c, typed, n)
+
 def sessionAgrees (p : EscCaretPolicy) (m : Mode) (k : Key) : Bool :=
   sessionCases.all fun (base, c, typed, n) =>
     let before := base.take c ++ typed ++ base.drop c
@@ -266,18 +316,33 @@ def sessionAgrees (p : EscCaretPolicy) (m : Mode) (k : Key) : Bool :=
     after = base.take c ++ (List.replicate n typed).flatten ++ base.drop c &&
       escCaretWith p {} (typingState m) k x (bufOfChars after) = some (referenceCaret base c typed n)
 
+def replaceSessionAgrees (p : EscCaretPolicy) (k : Key) : Bool :=
+  replaceSessionCases.all fun (base, c, typed, n) =>
+    let clusters := (graphemes typed).length
+    let before := overwriteAt base c typed clusters
+    let x : InsertExit :=
+      { caret := byteAt before (c + typed.length), typed := (typed.map Char.utf8Size).sum, count := n }
+    let e := escExitWith p {} (typingState .replace) k x
+    let after := applyRepeat before typed e.again
+    let want := overwriteAt base c (List.replicate n typed).flatten (n * clusters)
+    after = want &&
+      escCaretWith p {} (typingState .replace) k x (bufOfChars after) =
+        some (referenceCaretAfter want (c + n * typed.length))
+
 #guard sessionTexts.length = 182
 #guard sessionCases.length = 52731
 #guard sessionAgrees .correct .insert Key.esc
 #guard sessionAgrees .correct .insert Key.ctrlC
 #guard sessionAgrees .correct .insert Key.ctrlLeftBracket
-#guard sessionAgrees .correct .replace Key.esc
-#guard sessionAgrees .correct .replace Key.ctrlC
+#guard replaceSessionAgrees .correct Key.esc
+#guard replaceSessionAgrees .correct Key.ctrlC
+#guard replaceSessionAgrees .correct Key.ctrlLeftBracket
 #guard !sessionAgrees { stepsBack := false } .insert Key.esc
 #guard !sessionAgrees { stepsByCluster := false } .insert Key.esc
 #guard !sessionAgrees { staysOnLine := false } .insert Key.esc
 #guard !sessionAgrees { aliasesRepeat := false } .insert Key.ctrlC
-#guard !sessionAgrees { replaceStepsBack := false } .replace Key.esc
+#guard !replaceSessionAgrees { replaceStepsBack := false } Key.esc
+#guard !replaceSessionAgrees { replaceOverwrites := false } Key.esc
 #guard !sessionAgrees { landsAfterRepeat := false } .insert Key.esc
 
 end AnthologyVim.Examples

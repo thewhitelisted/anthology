@@ -281,7 +281,11 @@ abbrev ExitRepeatsCountCase (p : EscCaretPolicy) (cfg : VimConfig) (s : ModalSta
     e.modal.state.mode = .normal ∧
     e.again =
       (if (x.count - 1) * x.typed = 0 then none
-       else some { at_ := x.caret, bytes := x.typed, copies := x.count - 1 }) ∧
+       else some
+         { at_ := x.caret
+           bytes := x.typed
+           copies := x.count - 1
+           overwrite := s.mode == .replace }) ∧
     e.target = some (x.caret + (x.count - 1) * x.typed)
 
 def EscExitRepeatsCount (p : EscCaretPolicy) : Prop :=
@@ -299,7 +303,7 @@ abbrev ReplaceExitsAsInsertCase (p : EscCaretPolicy) (cfg : VimConfig) (s : Moda
     (x : InsertExit) : Prop :=
   let r := escExitWith p cfg { s with mode := .replace } k x
   let i := escExitWith p cfg { s with mode := .insert } k x
-  r.again = i.again ∧ r.target = i.target
+  r.again = i.again.map (fun a => { a with overwrite := true }) ∧ r.target = i.target
 
 def EscReplaceExitsAsInsert (p : EscCaretPolicy) : Prop :=
   ∀ cfg s k x, ReplaceExitsAsInsertCase p cfg s k x

@@ -311,10 +311,54 @@ private def runTypeOver (args : List String) : Option String := do
   | none => pure "NONE"
   | some (m, ch) => pure s!"{showMode m} {ch.extent.lines} {ch.extent.lastClusters} {ch.insertedLen}"
 
+private def runEscLand (args : List String) : Option String := do
+  let [linesS, tS] := args | none
+  let buf ← parseBufferModel linesS
+  pure (toString (escLand buf (← tS.toNat?)))
+
+private def showOptRepeat : Option InsertRepeat → String
+  | none => "NONE"
+  | some r => s!"REP {r.at_}:{r.bytes}:{r.copies}:{showBool r.overwrite}"
+
+private def runEscExit (args : List String) : Option String := do
+  let [clearS, modeS, confS, pendS, searchS, sessS, keyS, caretS, typedS, countS] := args | none
+  let cfg : VimConfig := { clearSearchOnEsc := ← parseBool clearS }
+  let mode ← parseMode modeS
+  let conf ← parseBool confS
+  let pend ← parseBool pendS
+  let search ← parseBool searchS
+  let sess ← parseBool sessS
+  let key ← parseEscKey keyS
+  let pending : PendingState :=
+    if pend then
+      { prefixKeys := [{ code := .char 'g' }], whichKeyOpen := true }
+    else
+      .empty
+  let st : ModalState :=
+    { mode := mode
+      confirmActive := conf
+      pending := pending
+      searchHighlightActive := search
+      undoSessionOpen := sess }
+  let x : InsertExit :=
+    { caret := ← caretS.toNat?
+      typed := ← typedS.toNat?
+      count := ← countS.toNat? }
+  let res := escExit cfg st key x
+  pure <| String.intercalate " "
+    [ showBool res.modal.consumed
+    , showMode res.modal.state.mode
+    , showBool res.modal.state.pending.isActive
+    , showOptRepeat res.again
+    , showOptPos res.target
+    ]
+
 def runLine (line : String) : String :=
   let words := (line.splitOn " ").filter (· ≠ "")
   let result := match words with
     | "ESC" :: args => runEsc args
+    | "ESCLAND" :: args => runEscLand args
+    | "ESCEXIT" :: args => runEscExit args
     | "SEL" :: args => runSel args
     | "OBJ" :: args => runObj args
     | "EDIT" :: args => runEdit args
