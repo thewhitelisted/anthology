@@ -1,0 +1,5 @@
+Owner note (2026-12-14): Vim bindings in Markdown editors are usually unintuitive because of soft wrapping, and Anthology should do better. This is a design question to settle later (Track B), not a bug report.
+
+Today SPEC.md specifies Vim's own split: `j`/`k` move by logical line and `gj`/`gk` by visual line. In prose, one paragraph is one logical line, so `j` jumps over a whole wrapped paragraph and the caret seems to skip text. Live preview makes this worse, because hidden syntax and pills mean the visual column the caret sits at is not the buffer column Vim counts.
+
+Directions to weigh with the owner before any statement is written: making `j`/`k` (and `0`/`^`/`$`, counts, and the `j`/`k` operators like `dj`) work on visual lines in prose, or in every block type, with the logical versions on `gj`/`gk` or behind a setting; how relative line numbers count wrapped lines; how vertical motion keeps its goal column across hidden syntax, pills and math boxes, which SPEC already requires for the non-Vim caret; and what Visual-line mode (`V`) selects in a wrapped paragraph. This is core logic, so it goes through the Lean model before Rust.

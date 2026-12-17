@@ -1,0 +1,1 @@
+With Vim off, closing an unsaved tab (⌘W) is refused with "Unsaved changes. Save with ⌘S", so the only way to close it is to save. Add a non-Vim discard path, for example a confirm-close prompt offering Save, Don't Save and Cancel, so scratch edits need not be saved to close a tab. Vim keeps `:q!`.

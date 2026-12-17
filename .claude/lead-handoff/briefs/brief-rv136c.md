@@ -1,0 +1,15 @@
+You are an independent reviewer of PR #136 (thewhitelisted/anthology, branch m3/emphasis-word, head 2b8f29d), now ready for review: double-click inside emphasis selects the word without delimiters (issue #131). Never edit the repo. Read CLAUDE.md, `gh issue view 131`, `gh pr view 136`, `gh pr diff 136`. Stage-1 statements at f20b885 were reviewed and owner-signed-off; review `git diff f20b885 2b8f29d` closely (stages 2 and 3) and the earlier Lean only for consistency. Scratch copy via `git archive 2b8f29d` into /private/tmp/claude-501/s/421203994506/scratchpad/rv136c-src; CARGO_TARGET_DIR=/private/tmp/claude-501/s/421203994506/scratchpad/rv136c-target; heavy builds via /Users/christopherlee/Documents/projects/anthology/.claude/lead-handoff/heavy.sh. Note: a git archive copy has no .git, so git-dependent house-rules tests fail locally; rely on CI for those.
+
+Owner decisions: Insert double-click and Vim double-click (entering v) both use the new rule; Vim iw/w/e unchanged; drag and Shift-click extend by the same words; a delimiter next to punctuation joins it (as `*` does); `__init__` in prose selects `init`, in code stays whole; reveal after selection is existing behaviour.
+
+Try to refute correctness and completeness:
+1. Rust: `Content::word_at_with_delimiters` and `emphasis_word.rs::emphasis_delimiters` — do they collect Emphasis/Strong spans at every nesting level and in every block kind (lists, quotes, tables, headings, link labels, footnotes)? Byte offsets absolute and correct for paragraphs continued under `>` or list indentation? Span edges inside a grapheme cluster handled by cluster start byte? Any panic path (the `expect` after snap_grapheme_back) reachable?
+2. Wiring: every mouse word path (double-click, drag by words, Shift-click extension, Vim Visual from double-click) goes through it; keyboard motions untouched. Try a mutation yourself.
+3. Differential test: is it real (Rust vs executable Lean model via EMPHWORD with real parser spans and real #119 facts), are its coverage asserts meaningful, and does it run in CI (Rust-Lean)? Try to break the Rust in a way the diff test misses.
+4. Proofs: the two theorems proved, audit clean (only propext, Classical.choice, Quot.sound), no sorry/native_decide, no signed-off statement changed (diff the statement text against f20b885).
+5. Changed existing test `emphasis_style.rs` expectation (`_ital_` → `ital`): legitimate per the owner rule?
+6. Performance: emphasis_delimiters parses/walks the whole doc per double-click and drag step. Measurable latency on a large note (say 1 MB)? Say whether it is a blocker or fine to defer to M6.
+7. House rules: zero comments, commit format, noreply email, PR body ~20 lines prose with the required sections, showcase.md only gained cases, new dev-deps justified.
+Run cargo test --workspace, clippy -D warnings, fmt check, lake build, tools/lean-audit.sh. Never wait with pgrep -f or while/until loops; stop background jobs before reporting.
+
+Report: verdict (APPROVE / CHANGES), blockers with file:line and evidence, non-blocking notes, owner items, not verified.

@@ -1,0 +1,8 @@
+# #138 review (f9a98df): CHANGES
+
+B1 (blocker): NoteViews::activate runs carry_position on every switch even when the parked view's unseen changes are empty, and carry_position always returns goal_x None and edit_at_caret false. Both EditorViews of one note plus the status bar call note.state() every frame, so the focused view is parked and re-activated between key presses. Symptoms: Down through a short line loses the goal column (caret 26 instead of 29, same sequence as mouse_hit_testing_and_vertical_motion_preserve_goal_x); a delete-forward or Vim x at an off-screen caret no longer scrolls back (scroll_y stays 600.0, single view gives 0.0). Fix: return the parked position unchanged when unseen is empty (reset goal_x and edit_at_caret only when there are unseen changes). Probes to turn into tests: /private/tmp/claude-501/s/421203994506/scratchpad/rv138-zz_probe2.rs (probe_goal_x_survives_other_view_render, probe_goal_x_down_down_with_render_between, probe_split_delete_at_offscreen_caret_follows fail on f9a98df).
+
+N1 (fix): the `followed` rule in carry_position is untested; replacing it with `followed: position.followed` passes the suite. Add a test that fails on that mutant.
+N3 (fix): action handlers (on_backspace, insert_text and friends) call notify_edited without catch_up_with_other_views first; call catch-up at the start of every edit path so a view's Vim engine never sees edits out of order.
+N4 (note only): marked_range is not carried through other views' edits; leave, mention in Decisions & Risks.
+N11: DESIGN §7a "Contents:" line also edited by #106; keep wording equivalent.

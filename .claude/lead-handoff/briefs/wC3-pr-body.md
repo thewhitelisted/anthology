@@ -1,0 +1,11 @@
+## What & Why
+
+Task tokens now render as DESIGN.md section 3 says. A closed `@sched`, `@due`, `@every`, `@after` or `@done` token on a task line whose argument fails the existing `parse_date` or `parse_interval` in `anthology-vault/src/dates.rs` is drawn as raw text in the pill font, in `danger`, with a wavy `danger` underline under its own glyphs, never as a pill. It stays that way with the caret on the line, inside the token or across a selection, and on done and cancelled lines, where the strike runs through it. Unknown names such as `@foo(x)` are plain body text. A valid `@done(date)` is a quiet pill with no outline or fill and `text-3` text, labelled `✓ Today`, `✓ Dec 14` or `✓ Dec 14, 2027`, and it reveals per token like the other pills. Half-typed tokens are never flagged, because the parser only yields closed `@name(...)` tokens.
+
+## Decisions & Risks
+
+`anthology-layout` still has no vault dependency: `Layout::build` takes a `TokenClassifier` (`fn(&str) -> TokenClass`), and the app passes `pill::token_class`, which reuses `PillFace::of` and so the vault validators; layout tests pass an all-pills classifier. No new decision logic was added beyond the five-name table, so there is no Lean work. Invalid tokens keep `danger` on done and cancelled lines, which goes past "drop their state colours" for pills; this follows from the owner's rule that an invalid `@done(...)` is red, and a `@done` token is almost always on a done line. DESIGN.md:81 now states the caret exception, and DESIGN gains the done pill. The tooltip, the `@` popover and `<Space>tf` are out of scope.
+
+## Verified
+
+New `tests/invalid_tokens.rs` and additions to `multi_click.rs`, `formatted_pills.rs` and `pill.rs` cover every invalid form, half-typed input, every caret and selection position, unknown names, tokens outside tasks, valid and invalid `@done`, the strike across invalid tokens including wraps, caret stops, clicks and double-clicks, `check_layout` at every caret and three widths, and colours from `tokens.json`. Each rule was broken on purpose and a test failed. fmt, clippy `-D warnings`, and the app, layout, check-layering and check-house-rules suites pass locally. `showcase.md` gains invalid, unknown, half-typed and done cases, but the rendering has not been checked by eye.
