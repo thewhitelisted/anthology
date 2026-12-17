@@ -56,6 +56,25 @@ pub fn clamp_normal_caret(content: &Content, offset: usize) -> usize {
     }
 }
 
+pub fn esc_land(content: &Content, offset: usize) -> usize {
+    let t = offset.min(content.len_bytes());
+    let line = line_of(content, t);
+    let line_start = content.line_range(line).map(|r| r.start).unwrap_or(0);
+    if t <= line_start {
+        return t;
+    }
+    let prev = if content.is_char_boundary(t) && content.is_grapheme_boundary(t) {
+        content
+            .prev_grapheme_boundary(t)
+            .ok()
+            .flatten()
+            .unwrap_or(t)
+    } else {
+        snap_grapheme(content, t)
+    };
+    clamp_normal_caret(content, prev)
+}
+
 pub fn move_left(
     content: &Content,
     offset: usize,

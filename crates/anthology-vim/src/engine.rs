@@ -3,7 +3,8 @@ use std::ops::Range;
 
 use anthology_parse::ObjectKind;
 use anthology_text::{
-    AppliedEdit, Bias, Content, Edit, INDENT, Selection, SelectionKind, VisualKind, map_offset,
+    AppliedEdit, Bias, Content, Edit, INDENT, Loaded, Selection, SelectionKind, TextBuffer,
+    VisualKind, map_offset,
 };
 
 use crate::command::{CommandName, Invocation};
@@ -15,11 +16,11 @@ use crate::jumplist::JumpList;
 use crate::key::{Key, KeyCode, Modifiers};
 use crate::mode::Mode;
 use crate::motions::{
-    CharFind, JumpDirection, clamp_normal_caret, diagnostic_jump, find_char_on_line, line_of,
-    match_bracket, move_file_end, move_file_start, move_first_non_blank, move_left, move_line_end,
-    move_line_start, move_logical_vertical, move_right, move_visual_vertical, move_word_backward,
-    move_word_end, move_word_forward, scroll_align_caret, scroll_half_page, snap_grapheme,
-    structural_jump, viewport_jump,
+    CharFind, JumpDirection, clamp_normal_caret, diagnostic_jump, esc_land, find_char_on_line,
+    line_of, match_bracket, move_file_end, move_file_start, move_first_non_blank, move_left,
+    move_line_end, move_line_start, move_logical_vertical, move_right, move_visual_vertical,
+    move_word_backward, move_word_end, move_word_forward, scroll_align_caret, scroll_half_page,
+    snap_grapheme, structural_jump, viewport_jump,
 };
 use crate::objects::{ObjectScope, ResolvedObject, resolve_text_object};
 use crate::registers::{RegisterContent, RegisterName, RegisterStore};
@@ -136,6 +137,8 @@ pub struct VimEngine {
     undo_session_open: bool,
     insert_buffer: String,
     insert_mutated: bool,
+    insert_count: usize,
+    insert_open_line: Option<String>,
     pending_change_template: Option<RecordedChange>,
     last_change: Option<RecordedChange>,
 }
@@ -173,6 +176,8 @@ impl VimEngine {
             undo_session_open: false,
             insert_buffer: String::new(),
             insert_mutated: false,
+            insert_count: 1,
+            insert_open_line: None,
             pending_change_template: None,
             last_change: None,
         }
@@ -269,6 +274,8 @@ impl VimEngine {
         self.mode = Mode::Insert;
         self.insert_buffer.clear();
         self.insert_mutated = true;
+        self.insert_count = 1;
+        self.insert_open_line = None;
         self.pending_change_template = Some(RecordedChange::ChangeExtent {
             lines,
             last_clusters,
@@ -356,38 +363,88 @@ impl VimEngine {
             self.mode = Mode::Normal;
             self.input_buffer.clear();
             let mut effects = Vec::new();
-            if self.undo_session_open {
-                self.undo_session_open = false;
-                effects.push(Effect::Buffer(BufferEffect::CloseUndoSession));
-            }
             if matches!(prev_mode, Mode::Insert | Mode::Replace) {
+                let copies = self.insert_count.saturating_sub(1);
+                let open_line_nl = self.insert_open_line.take();
+                self.insert_count = 1;
+                let typed = std::mem::take(&mut self.insert_buffer);
+                let repeat_unit = if let Some(nl) = open_line_nl {
+                    format!("{nl}{typed}")
+                } else {
+                    typed.clone()
+                };
+                let mut after_content: Option<TextBuffer> = None;
+                let mut target = context.selection.head;
+                if !context.read_only && copies > 0 && !repeat_unit.is_empty() {
+                    let at = snap_grapheme(context.text, context.selection.head);
+                    let repeated = repeat_unit.repeat(copies);
+                    let replace_end = if prev_mode == Mode::Replace {
+                        advance_clusters_on_line(
+                            context.text,
+                            at,
+                            copies.saturating_mul(grapheme_count(&repeat_unit)),
+                        )
+                    } else {
+                        at
+                    };
+                    let edit = Edit::new(at..replace_end, repeated.clone());
+                    if let Loaded::Editable(mut next_buf) =
+                        TextBuffer::load(context.text.text().into_bytes())
+                        && next_buf.apply(std::slice::from_ref(&edit)).is_ok()
+                    {
+                        after_content = Some(next_buf);
+                    }
+                    effects.push(Effect::Buffer(BufferEffect::Replace(vec![edit])));
+                    target = at + repeated.len();
+                    self.insert_mutated = true;
+                }
+                if self.undo_session_open {
+                    self.undo_session_open = false;
+                    effects.push(Effect::Buffer(BufferEffect::CloseUndoSession));
+                }
                 if let Some(mut tpl) = self.pending_change_template.take() {
-                    let text = std::mem::take(&mut self.insert_buffer);
+                    let full_text = if copies > 0 && !repeat_unit.is_empty() {
+                        format!("{typed}{}", repeat_unit.repeat(copies))
+                    } else {
+                        typed
+                    };
                     match &mut tpl {
                         RecordedChange::OperatorTextObject { replacement, .. }
                         | RecordedChange::OperatorWord { replacement, .. } => {
-                            *replacement = Some(text);
+                            *replacement = Some(full_text);
                         }
-                        RecordedChange::ChangeExtent { text: typed, .. } => {
-                            typed.push_str(&text);
+                        RecordedChange::ChangeExtent { text: recorded, .. } => {
+                            recorded.push_str(&full_text);
                         }
                         _ => {}
                     }
                     self.last_change = Some(tpl);
                 } else if self.insert_mutated {
-                    let text = std::mem::take(&mut self.insert_buffer);
-                    self.last_change = Some(RecordedChange::Insert { text });
-                } else {
-                    self.insert_buffer.clear();
+                    let full_text = if copies > 0 && !repeat_unit.is_empty() {
+                        format!("{typed}{}", repeat_unit.repeat(copies))
+                    } else {
+                        typed
+                    };
+                    self.last_change = Some(RecordedChange::Insert { text: full_text });
                 }
                 self.insert_mutated = false;
-                let caret = clamp_normal_caret(context.text, context.selection.head);
-                if caret != context.selection.head || context.selection.anchor != caret {
+                let land_buf: &Content = after_content.as_deref().unwrap_or(context.text);
+                let caret = esc_land(land_buf, target);
+                if caret != context.selection.head
+                    || context.selection.anchor != caret
+                    || after_content.is_some()
+                {
                     effects.push(Effect::Select(Selection::caret(caret)));
                 }
-            } else if matches!(prev_mode, Mode::Visual(_)) {
-                let caret = clamp_normal_caret(context.text, context.selection.head);
-                effects.push(Effect::Select(Selection::caret(caret)));
+            } else {
+                if self.undo_session_open {
+                    self.undo_session_open = false;
+                    effects.push(Effect::Buffer(BufferEffect::CloseUndoSession));
+                }
+                if matches!(prev_mode, Mode::Visual(_)) {
+                    let caret = clamp_normal_caret(context.text, context.selection.head);
+                    effects.push(Effect::Select(Selection::caret(caret)));
+                }
             }
             return (effects, true);
         }
@@ -595,6 +652,15 @@ impl VimEngine {
     }
 
     fn enter_insert(&mut self, context: &Context<'_>, at: usize) -> Vec<Effect> {
+        self.enter_insert_with_count(context, at, 1)
+    }
+
+    fn enter_insert_with_count(
+        &mut self,
+        context: &Context<'_>,
+        at: usize,
+        count: usize,
+    ) -> Vec<Effect> {
         if context.read_only {
             return Vec::new();
         }
@@ -604,6 +670,8 @@ impl VimEngine {
         self.mode = Mode::Insert;
         self.insert_buffer.clear();
         self.insert_mutated = false;
+        self.insert_count = count.max(1);
+        self.insert_open_line = None;
         let mut effects = Vec::new();
         if !self.undo_session_open {
             self.undo_session_open = true;
@@ -614,7 +682,7 @@ impl VimEngine {
         effects
     }
 
-    fn enter_replace(&mut self, context: &Context<'_>) -> Vec<Effect> {
+    fn enter_replace_with_count(&mut self, context: &Context<'_>, count: usize) -> Vec<Effect> {
         if context.read_only {
             return Vec::new();
         }
@@ -624,6 +692,8 @@ impl VimEngine {
         self.mode = Mode::Replace;
         self.insert_buffer.clear();
         self.insert_mutated = false;
+        self.insert_count = count.max(1);
+        self.insert_open_line = None;
         let mut effects = Vec::new();
         if !self.undo_session_open {
             self.undo_session_open = true;
@@ -653,23 +723,7 @@ impl VimEngine {
             return Vec::new();
         }
         let at = snap_grapheme(context.text, context.selection.head);
-        let line = line_of(context.text, at);
-        let cr_end = context
-            .text
-            .line_content_range(line)
-            .map(|r| r.end)
-            .unwrap_or(at);
-        let replace_end = if at < cr_end {
-            context
-                .text
-                .next_grapheme_boundary(at)
-                .ok()
-                .flatten()
-                .unwrap_or(at)
-                .min(cr_end)
-        } else {
-            at
-        };
+        let replace_end = advance_clusters_on_line(context.text, at, grapheme_count(text));
         self.insert_buffer.push_str(text);
         self.insert_mutated = true;
         vec![
@@ -696,6 +750,7 @@ impl VimEngine {
                 let Some(prev) = context.text.prev_grapheme_boundary(at).ok().flatten() else {
                     return Vec::new();
                 };
+                pop_last_grapheme(&mut self.insert_buffer);
                 self.insert_mutated = true;
                 vec![
                     Effect::Buffer(BufferEffect::Replace(vec![Edit::new(prev..at, "")])),
@@ -1443,12 +1498,17 @@ impl VimEngine {
                 Vec::new()
             }
 
-            'i' if self.mode == Mode::Normal => self.enter_insert(context, cur),
+            'i' if self.mode == Mode::Normal => {
+                let count = self.effective_count();
+                self.enter_insert_with_count(context, cur, count)
+            }
             'I' if self.mode == Mode::Normal => {
+                let count = self.effective_count();
                 let at = move_first_non_blank(context.text, cur);
-                self.enter_insert(context, at)
+                self.enter_insert_with_count(context, at, count)
             }
             'a' if self.mode == Mode::Normal => {
+                let count = self.effective_count();
                 let line = line_of(context.text, cur);
                 let cr_end = context
                     .text
@@ -1466,22 +1526,24 @@ impl VimEngine {
                 } else {
                     cr_end
                 };
-                self.enter_insert(context, at)
+                self.enter_insert_with_count(context, at, count)
             }
             'A' if self.mode == Mode::Normal => {
+                let count = self.effective_count();
                 let line = line_of(context.text, cur);
                 let cr_end = context
                     .text
                     .line_content_range(line)
                     .map(|r| r.end)
                     .unwrap_or(cur);
-                self.enter_insert(context, cr_end)
+                self.enter_insert_with_count(context, cr_end, count)
             }
             'o' | 'O' if self.mode == Mode::Normal => {
                 if context.read_only {
                     self.clear_pending();
                     return Vec::new();
                 }
+                let count = self.effective_count();
                 let line = line_of(context.text, cur);
                 let nl = context.text.line_ending().as_str().to_owned();
                 let (insert_at, caret_after) = if c == 'o' {
@@ -1499,13 +1561,14 @@ impl VimEngine {
                         .unwrap_or(cur);
                     (start, start)
                 };
-                let mut effects = self.enter_insert(context, insert_at);
+                let mut effects = self.enter_insert_with_count(context, insert_at, count);
                 let _ = effects.pop();
                 effects.push(Effect::Buffer(BufferEffect::Replace(vec![Edit::new(
                     insert_at..insert_at,
-                    nl,
+                    nl.clone(),
                 )])));
                 effects.push(Effect::Select(Selection::caret(caret_after)));
+                self.insert_open_line = Some(nl);
                 self.insert_mutated = true;
                 effects
             }
@@ -1514,7 +1577,10 @@ impl VimEngine {
                 self.pending_keys.push(key);
                 Vec::new()
             }
-            'R' if self.mode == Mode::Normal => self.enter_replace(context),
+            'R' if self.mode == Mode::Normal => {
+                let count = self.effective_count();
+                self.enter_replace_with_count(context, count)
+            }
 
             'x' | 'X' if self.mode == Mode::Normal => {
                 let count = self.effective_count();
@@ -2739,4 +2805,52 @@ fn find_all_matches(haystack: &str, needle: &str, case_insensitive: bool) -> Vec
         }
     }
     out
+}
+
+fn grapheme_count(s: &str) -> usize {
+    let Loaded::Editable(buf) = TextBuffer::load(s.as_bytes().to_vec()) else {
+        return s.chars().count();
+    };
+    let mut count = 0;
+    let mut off = 0;
+    while let Ok(Some(next)) = buf.next_grapheme_boundary(off) {
+        count += 1;
+        off = next;
+    }
+    count
+}
+
+fn pop_last_grapheme(s: &mut String) {
+    if s.is_empty() {
+        return;
+    }
+    let Loaded::Editable(buf) = TextBuffer::load(s.as_bytes().to_vec()) else {
+        let _ = s.pop();
+        return;
+    };
+    if let Ok(Some(prev)) = buf.prev_grapheme_boundary(buf.len_bytes()) {
+        s.truncate(prev);
+    } else {
+        s.clear();
+    }
+}
+
+fn advance_clusters_on_line(content: &Content, start: usize, clusters: usize) -> usize {
+    let line = line_of(content, start);
+    let cr_end = content
+        .line_content_range(line)
+        .map(|r| r.end)
+        .unwrap_or(start);
+    let mut end = start;
+    for _ in 0..clusters {
+        if end >= cr_end {
+            break;
+        }
+        if let Ok(Some(next)) = content.next_grapheme_boundary(end) {
+            end = next.min(cr_end);
+        } else {
+            break;
+        }
+    }
+    end
 }
