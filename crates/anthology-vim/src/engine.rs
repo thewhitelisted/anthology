@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use anthology_parse::ObjectKind;
 use anthology_text::{
-    AppliedEdit, Bias, Content, Edit, Selection, SelectionKind, VisualKind, map_offset,
+    AppliedEdit, Bias, Content, Edit, INDENT, Selection, SelectionKind, VisualKind, map_offset,
 };
 
 use crate::command::{CommandName, Invocation};
@@ -690,7 +690,7 @@ impl VimEngine {
                 let nl = context.text.line_ending().as_str().to_owned();
                 self.step_insert_text(&nl, context)
             }
-            (KeyCode::Tab, Modifiers::NONE) => self.step_insert_text("\t", context),
+            (KeyCode::Tab, Modifiers::NONE) => self.step_insert_text(INDENT, context),
             (KeyCode::Backspace, Modifiers::NONE) => {
                 let at = snap_grapheme(context.text, context.selection.head);
                 let Some(prev) = context.text.prev_grapheme_boundary(at).ok().flatten() else {

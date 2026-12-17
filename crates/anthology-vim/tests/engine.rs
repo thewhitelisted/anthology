@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use anthology_parse::{Document, Span, parse};
-use anthology_text::{Loaded, Selection, TextBuffer, VisualKind};
+use anthology_text::{INDENT, Loaded, Selection, TextBuffer, VisualKind};
 use anthology_vim::{
     BufferEffect, ClipboardMode, CommandCatalogue, CommandName, ConfigError, ConfirmState, Context,
     Effect, Engine, Input, Key, KeyCode, LayoutQuery, Mode, Modifiers, NoteId, StepOutcome,
@@ -618,6 +618,26 @@ jj = "<Esc>"
     assert_eq!(h.buffer.text(), "hijaj\n");
     h.esc();
     assert_eq!(h.engine.mode(), Mode::Normal);
+}
+
+#[test]
+fn insert_tab_types_the_editor_indent_and_dot_repeats_it() {
+    let tab = Input::Key(Key::new(KeyCode::Tab, Modifiers::NONE).expect("tab"));
+    let mut h = Harness::new("a\nb\n");
+    h.key('i');
+    h.feed(tab.clone());
+    h.esc();
+    assert_eq!(h.buffer.text(), format!("{INDENT}a\nb\n"));
+    h.keys("j0.");
+    assert_eq!(h.buffer.text(), format!("{INDENT}a\n{INDENT}b\n"));
+
+    let toml = "[vim.maps.insert]\n\"<Tab>\" = \"<Esc>\"\n";
+    let loaded = VimConfig::parse_toml(toml, None).expect("valid toml");
+    let mut h = Harness::with_config("a\n", loaded.config, &[]);
+    h.key('i');
+    h.feed(tab);
+    assert_eq!(h.engine.mode(), Mode::Normal);
+    assert_eq!(h.buffer.text(), "a\n");
 }
 
 #[test]

@@ -6,14 +6,15 @@ use anthology_layout::{
     BoxKind, CaretShape, CursorState, Layout, LayoutConfig, RunKind, RunStyle, VisualLineLayout,
 };
 use anthology_parse::TaskState;
+use anthology_text::INDENT;
 use anthology_vim::{CommandName, Input, Invocation, Mode};
 use gpui::{
     App, BorderStyle, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    GlobalElementId, Hsla, IntoElement, KeyBinding, KeyDownEvent, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Path, PathBuilder, Pixels, Point,
-    ScrollWheelEvent, ShapedLine, Style, Subscription, Task, UTF16Selection, Window, actions, div,
-    fill, point, prelude::*, px, quad, relative, size,
+    GlobalElementId, Hsla, IntoElement, KeyBinding, KeyDownEvent, Keystroke, LayoutId, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Path, PathBuilder,
+    Pixels, Point, ScrollWheelEvent, ShapedLine, Style, Subscription, Task, UTF16Selection, Window,
+    actions, div, fill, point, prelude::*, px, quad, relative, size,
 };
 use jiff::civil::Date;
 
@@ -102,16 +103,20 @@ pub fn resolve_ime_selection(
     insert_start + rel_start..insert_start + rel_end
 }
 
+const ENTER_KEY: &str = "enter";
+const TAB_KEY: &str = "tab";
+const BACKSPACE_KEY: &str = "backspace";
+
 pub fn bind_editor_keys(cx: &mut App) {
     cx.bind_keys(editor_key_bindings());
 }
 
 pub fn editor_key_bindings() -> Vec<KeyBinding> {
     vec![
-        KeyBinding::new("backspace", Backspace, None),
+        KeyBinding::new(BACKSPACE_KEY, Backspace, None),
         KeyBinding::new("delete", Delete, None),
-        KeyBinding::new("enter", Enter, None),
-        KeyBinding::new("tab", Tab, None),
+        KeyBinding::new(ENTER_KEY, Enter, None),
+        KeyBinding::new(TAB_KEY, Tab, None),
         KeyBinding::new("left", Left, None),
         KeyBinding::new("right", Right, None),
         KeyBinding::new("up", Up, None),
@@ -348,7 +353,27 @@ impl EditorView {
         cx.notify();
     }
 
+    fn routes_to_vim(&self, keystroke: &Keystroke) -> bool {
+        self.marked_range.is_none() && self.vim.should_route_to_vim_key_down(keystroke)
+    }
+
+    fn passed_on_to_vim(&self, key: &str, cx: &mut Context<Self>) -> bool {
+        let keystroke = Keystroke {
+            modifiers: Modifiers::none(),
+            key: key.to_owned(),
+            key_char: None,
+        };
+        let routed = self.routes_to_vim(&keystroke);
+        if routed {
+            cx.propagate();
+        }
+        routed
+    }
+
     fn on_backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
+        if self.passed_on_to_vim(BACKSPACE_KEY, cx) {
+            return;
+        }
         self.catch_up_with_other_views();
         self.marked_range = None;
         if let Some(applied) = self.note.state().backspace_with_edits() {
@@ -367,6 +392,9 @@ impl EditorView {
     }
 
     fn on_enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
+        if self.passed_on_to_vim(ENTER_KEY, cx) {
+            return;
+        }
         self.catch_up_with_other_views();
         self.marked_range = None;
         if let Some(applied) = enter(&mut self.note.state()) {
@@ -376,10 +404,13 @@ impl EditorView {
     }
 
     fn on_tab(&mut self, _: &Tab, _: &mut Window, cx: &mut Context<Self>) {
+        if self.passed_on_to_vim(TAB_KEY, cx) {
+            return;
+        }
         self.catch_up_with_other_views();
         self.marked_range = None;
         let range = self.note.state().selected_range();
-        if let Some(applied) = self.note.state().replace_range_with_edits(range, "    ") {
+        if let Some(applied) = self.note.state().replace_range_with_edits(range, INDENT) {
             self.vim.notify_edited(&applied);
             cx.notify();
         }
@@ -614,7 +645,7 @@ impl EditorView {
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.catch_up_with_other_views();
         self.blink.input(Instant::now());
-        if self.marked_range.is_some() || !self.vim.should_route_to_vim_key_down(&event.keystroke) {
+        if !self.routes_to_vim(&event.keystroke) {
             return;
         }
         let Some(key) = VimHost::translate_keystroke(&event.keystroke) else {
