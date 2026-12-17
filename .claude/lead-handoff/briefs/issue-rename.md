@@ -1,0 +1,5 @@
+Owner ruling 2026-12-14 (grilling #106, scenario 6): a rename made outside Anthology (Finder, another app, or while Anthology was closed) no longer rewrites links automatically. Anthology shows a toast such as `Ideas.md was renamed to Brainstorm.md. Update 4 links? [Update] [Leave]`, and touches nothing if the toast is dismissed or ignored. There is no toast when no link points to the old name. Renames made inside Anthology are unchanged.
+
+This changes SPEC.md "Renames on disk" (the backup-file wait, the while-closed case and Undo wording) and the rename Lean model and statements, so it follows the model-first process: statements are reviewed before Rust. It is queued for Track A after #106.
+
+Confirmed unchanged in the same session: an Agenda write-back lands on the latest disk text when the task line is unambiguous, otherwise it aborts and refreshes; a vault moved in Finder is followed silently via its bookmark, with a banner only when the vault is gone; hard-linked notes are written in place so every name updates.

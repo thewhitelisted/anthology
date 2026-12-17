@@ -1,0 +1,12 @@
+You are an independent light reviewer of three new commits on PR #138 (thewhitelisted/anthology, branch m3/app-shell): b1732f2, 0826ad1 and 2a2c5f9 (head 2a2c5f9b688c74f173ad55fbb52f3899ced6e80c), on top of f9a98df, which a deep review passed except for blocker B1 and notes N1 and N3 (/private/tmp/claude-501/s/421203994506/scratchpad/rv138-report.md). The commits also carry the owner rulings in /private/tmp/claude-501/s/421203994506/scratchpad/brief-138-fix.md, plus five more: keep 1100x720; window title is the vault name, else "Anthology"; empty-pane status bar is "vault · No snapshots yet"; the dirty dot is always on unsaved tabs; a binary or non-UTF-8 file at launch is refused with a notice and never loaded into an editable buffer, while hidden and .txt files open. Never edit the repo, commit or push. Read `git diff f9a98df 2a2c5f9` and `gh pr view 138`.
+Scratch copy: `git archive 2a2c5f9` into /private/tmp/claude-501/s/421203994506/scratchpad/rv138b-src; CARGO_TARGET_DIR=/private/tmp/claude-501/s/421203994506/scratchpad/rv138b-target; heavy builds via /Users/christopherlee/Documents/projects/anthology/.claude/lead-handoff/heavy.sh.
+Check:
+- B1 is fixed exactly. carry_position returns the parked position untouched only when nothing unseen happened, and still resets when there were edits.
+- The N1 tests are real. Review the N3 source-scan guard test: does it catch a new edit path added later without catch-up, and is it robust to formatting?
+- The close guard (workspace.rs closing_tab and closing_focused) matches ruling 12 and ⌘W from ruling 7. Moving the dirty check out of the registry's file.close must not let any path discard unsaved edits without `:q!`: check `:wq`, `:x`, ZZ/ZQ if they exist, and the conflict banner.
+- The column counts grapheme clusters, 1-indexed, via the existing helper.
+- launch::start_from never puts binary bytes into an editable buffer, and ⌘S cannot write such a file.
+- Spot-check two mutations.
+- House rules: zero comments, commit format, noreply email, no attribution, PR body ~20 lines.
+Run cargo fmt --check, clippy --workspace --all-targets -D warnings and cargo test -p anthology-app. check-house-rules failures that come only from a git-archive copy not being a git repo are expected. Never wait with pgrep -f or while/until loops; stop background jobs before reporting.
+Report: verdict (APPROVE / CHANGES), blockers with evidence, notes, not verified.
