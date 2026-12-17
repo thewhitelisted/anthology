@@ -1058,3 +1058,34 @@ fn an_edit_away_from_the_caret_never_scrolls_but_an_edit_at_the_caret_follows_it
     assert_eq!(plain.scroll_y(), 0.0);
     assert_eq!(layout.viewport().first.start, 0);
 }
+
+#[test]
+fn leaving_insert_or_replace_refreshes_syntax_reveal_for_stepped_back_caret() {
+    for exit in [
+        Key::new(KeyCode::Esc, Modifiers::NONE).expect("esc"),
+        Key::new(KeyCode::Char('['), Modifiers::CTRL).expect("ctrl-["),
+        Key::new(KeyCode::Char('c'), Modifiers::CTRL).expect("ctrl-c"),
+    ] {
+        let mut h = VimHarness::new("x *foo* ");
+        h.state.set_caret(7);
+        assert!(h.build_layout().revealed().is_empty());
+        h.ch('i');
+        assert_eq!(h.vim.mode(), Mode::Insert);
+        assert!(h.build_layout().revealed().is_empty());
+        h.key(exit);
+        assert_eq!(h.vim.mode(), Mode::Normal);
+        assert_eq!(h.state.selection().head, 6);
+        assert_eq!(h.build_layout().revealed(), vec![2..7]);
+    }
+
+    let mut hr = VimHarness::new("x *foo* ");
+    hr.state.set_caret(7);
+    assert!(hr.build_layout().revealed().is_empty());
+    hr.ch('R');
+    assert_eq!(hr.vim.mode(), Mode::Replace);
+    assert!(hr.build_layout().revealed().is_empty());
+    hr.esc();
+    assert_eq!(hr.vim.mode(), Mode::Normal);
+    assert_eq!(hr.state.selection().head, 6);
+    assert_eq!(hr.build_layout().revealed(), vec![2..7]);
+}

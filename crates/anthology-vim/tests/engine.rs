@@ -648,8 +648,9 @@ fn pending_change_template_does_not_leak_across_yw_or_read_only_dw() {
     h.text("hi ");
     h.esc();
     assert_eq!(h.buffer.text(), "hi one two three\n");
+    assert_eq!(h.selection.head, 2);
     h.key('.');
-    assert_eq!(h.buffer.text(), "hi hi one two three\n");
+    assert_eq!(h.buffer.text(), "hihi  one two three\n");
 
     let mut h2 = Harness::new("one two three\n");
     h2.read_only = true;
@@ -659,8 +660,9 @@ fn pending_change_template_does_not_leak_across_yw_or_read_only_dw() {
     h2.text("ok ");
     h2.esc();
     assert_eq!(h2.buffer.text(), "ok one two three\n");
+    assert_eq!(h2.selection.head, 2);
     h2.key('.');
-    assert_eq!(h2.buffer.text(), "ok ok one two three\n");
+    assert_eq!(h2.buffer.text(), "okok  one two three\n");
 }
 
 #[test]
@@ -899,4 +901,214 @@ fn leave_visual_returns_to_normal_with_a_caret_only_from_visual() {
         assert_eq!(h.engine.leave_visual(4), None, "{entry}");
         assert_eq!(h.engine.mode(), before, "{entry}");
     }
+}
+
+#[test]
+fn esc_from_insert_and_replace_steps_back_one_cluster_for_all_aliases() {
+    let exit_keys = [
+        Key::new(KeyCode::Esc, Modifiers::NONE).expect("esc"),
+        Key::new(KeyCode::Char('['), Modifiers::CTRL).expect("ctrl-["),
+        Key::new(KeyCode::Char('c'), Modifiers::CTRL).expect("ctrl-c"),
+    ];
+    let cases = [
+        ("foo", 3, 2),
+        ("foo", 2, 1),
+        ("foo", 1, 0),
+        ("foo", 0, 0),
+        ("", 0, 0),
+        ("a\n\nb", 2, 2),
+        ("a\nb", 2, 2),
+        ("日本", 6, 3),
+        ("日本", 3, 0),
+        ("e\u{0301}", 3, 0),
+        ("ae\u{0301}", 4, 1),
+        ("e\u{0301}x", 3, 0),
+        ("ab\r\nc", 4, 4),
+        ("ab\r\nc", 5, 4),
+        ("ab\r\n", 4, 4),
+        ("a\n日", 5, 2),
+    ];
+
+    for (text, start, expected) in cases {
+        for exit in exit_keys {
+            let mut hi = Harness::new(text);
+            hi.selection = Selection::caret(start);
+            hi.key('i');
+            hi.selection = Selection::caret(start);
+            hi.feed(Input::Key(exit));
+            assert_eq!(hi.engine.mode(), Mode::Normal);
+            assert_eq!(
+                hi.selection.head, expected,
+                "insert {text:?}@{start} {exit:?}"
+            );
+
+            let mut hr = Harness::new(text);
+            hr.selection = Selection::caret(start);
+            hr.key('R');
+            hr.selection = Selection::caret(start);
+            hr.feed(Input::Key(exit));
+            assert_eq!(hr.engine.mode(), Mode::Normal);
+            assert_eq!(
+                hr.selection.head, expected,
+                "replace {text:?}@{start} {exit:?}"
+            );
+        }
+    }
+
+    let mut ha = Harness::new("foo");
+    ha.key('a');
+    assert_eq!(ha.selection.head, 1);
+    ha.esc();
+    assert_eq!(ha.selection.head, 0);
+
+    let Loaded::Editable(crlf) = TextBuffer::load(b"ab\r\nc".to_vec()) else {
+        panic!("editable");
+    };
+    assert_eq!(anthology_vim::esc_land(&crlf, 3), 1);
+    let Loaded::Editable(empty_crlf) = TextBuffer::load(b"\r\nc".to_vec()) else {
+        panic!("editable");
+    };
+    assert_eq!(anthology_vim::esc_land(&empty_crlf, 1), 0);
+}
+
+#[test]
+fn counted_insert_and_replace_sessions_repeat_on_all_esc_aliases() {
+    let exit_keys = [
+        Key::new(KeyCode::Esc, Modifiers::NONE).expect("esc"),
+        Key::new(KeyCode::Char('['), Modifiers::CTRL).expect("ctrl-["),
+        Key::new(KeyCode::Char('c'), Modifiers::CTRL).expect("ctrl-c"),
+    ];
+
+    for exit in exit_keys {
+        let mut h = Harness::new("");
+        h.keys("3ix");
+        h.feed(Input::Key(exit));
+        assert_eq!(h.engine.mode(), Mode::Normal);
+        assert_eq!(h.buffer.text(), "xxx", "{exit:?}");
+        assert_eq!(h.selection.head, 2, "{exit:?}");
+        h.key('u');
+        assert_eq!(h.buffer.text(), "", "3i single undo {exit:?}");
+
+        let mut hr = Harness::new("abcdefghij");
+        hr.keys("3Rxy");
+        hr.feed(Input::Key(exit));
+        assert_eq!(hr.engine.mode(), Mode::Normal);
+        assert_eq!(hr.buffer.text(), "xyxyxyghij", "{exit:?}");
+        assert_eq!(hr.selection.head, 5, "{exit:?}");
+        hr.key('u');
+        assert_eq!(hr.buffer.text(), "abcdefghij", "3R single undo {exit:?}");
+    }
+
+    let mut ha = Harness::new("ab");
+    ha.keys("3ax");
+    ha.esc();
+    assert_eq!(ha.buffer.text(), "axxxb");
+    assert_eq!(ha.selection.head, 3);
+
+    let mut h_cap_a = Harness::new("ab");
+    h_cap_a.keys("3Ax");
+    h_cap_a.esc();
+    assert_eq!(h_cap_a.buffer.text(), "abxxx");
+    assert_eq!(h_cap_a.selection.head, 4);
+
+    let mut h_cap_i = Harness::new("  ab");
+    h_cap_i.selection = Selection::caret(3);
+    h_cap_i.keys("3Ix");
+    h_cap_i.esc();
+    assert_eq!(h_cap_i.buffer.text(), "  xxxab");
+    assert_eq!(h_cap_i.selection.head, 4);
+
+    let mut ho = Harness::new("hello");
+    ho.keys("3ofoo");
+    ho.esc();
+    assert_eq!(ho.buffer.text(), "hello\nfoo\nfoo\nfoo");
+    assert_eq!(ho.selection.head, 16);
+
+    let mut h_cap_o = Harness::new("hello");
+    h_cap_o.keys("3Ofoo");
+    h_cap_o.esc();
+    assert_eq!(h_cap_o.buffer.text(), "foo\nfoo\nfoo\nhello");
+    assert_eq!(h_cap_o.selection.head, 10);
+
+    let mut ho_empty = Harness::new("hello");
+    ho_empty.keys("3o");
+    ho_empty.esc();
+    assert_eq!(ho_empty.buffer.text(), "hello\n\n\n");
+    assert_eq!(ho_empty.selection.head, 8);
+
+    let mut h_cap_o_empty = Harness::new("hello");
+    h_cap_o_empty.keys("3O");
+    h_cap_o_empty.esc();
+    assert_eq!(h_cap_o_empty.buffer.text(), "\n\n\nhello");
+    assert_eq!(h_cap_o_empty.selection.head, 2);
+
+    let mut hr_short = Harness::new("abcd");
+    hr_short.keys("3Rxy");
+    hr_short.esc();
+    assert_eq!(hr_short.buffer.text(), "xyxyxy");
+    assert_eq!(hr_short.selection.head, 5);
+
+    let mut hr_lf = Harness::new("abc\ndef");
+    hr_lf.keys("3Rxy");
+    hr_lf.esc();
+    assert_eq!(hr_lf.buffer.text(), "xyxyxy\ndef");
+    assert_eq!(hr_lf.selection.head, 5);
+
+    let mut hr_crlf = Harness::new("abc\r\ndef");
+    hr_crlf.keys("3Rxy");
+    hr_crlf.esc();
+    assert_eq!(hr_crlf.buffer.text(), "xyxyxy\r\ndef");
+    assert_eq!(hr_crlf.selection.head, 5);
+
+    let mut hr_unicode = Harness::new("日本abc");
+    hr_unicode.keys("3R");
+    hr_unicode.text("日");
+    hr_unicode.esc();
+    assert_eq!(hr_unicode.buffer.text(), "日日日bc");
+    assert_eq!(hr_unicode.selection.head, 6);
+
+    let bs = Key::new(KeyCode::Backspace, Modifiers::NONE).expect("bs");
+    let mut hr_bs = Harness::new("abcdefghij");
+    hr_bs.keys("3Rxy");
+    hr_bs.feed(Input::Key(bs));
+    hr_bs.key('z');
+    hr_bs.esc();
+    assert_eq!(hr_bs.buffer.text(), "xzxzxzghij");
+    assert_eq!(hr_bs.selection.head, 5);
+
+    let mut hr_bs_empty = Harness::new("abcdefghij");
+    hr_bs_empty.keys("3Rx");
+    hr_bs_empty.feed(Input::Key(bs));
+    hr_bs_empty.esc();
+    assert_eq!(hr_bs_empty.buffer.text(), "xbcdefghij");
+    assert_eq!(hr_bs_empty.selection.head, 0);
+}
+
+#[test]
+fn pending_key_cancelled_at_level4_in_insert_keeps_caret() {
+    let cfg = VimConfig::parse_toml(
+        r#"
+[vim.maps.insert]
+jk = "<Esc>"
+"#,
+        None,
+    )
+    .expect("valid config")
+    .config;
+    let mut h = Harness::with_config("foo", cfg, &[]);
+    h.key('a');
+    assert_eq!(h.selection.head, 1);
+    h.key('j');
+    assert_eq!(h.engine.mode(), Mode::Insert);
+    assert!(!h.engine.pending().is_empty());
+    assert_eq!(h.selection.head, 1);
+
+    h.esc();
+    assert_eq!(h.engine.mode(), Mode::Insert);
+    assert!(h.engine.pending().is_empty());
+    assert_eq!(h.selection.head, 1);
+
+    h.esc();
+    assert_eq!(h.engine.mode(), Mode::Normal);
+    assert_eq!(h.selection.head, 0);
 }

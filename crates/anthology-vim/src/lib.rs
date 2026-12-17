@@ -23,7 +23,7 @@ pub use key::{Key, KeyCode, KeyError, Modifiers};
 pub use layout::{LayoutQuery, LayoutViolation, Viewport, VisualLine, check_layout};
 pub use mode::{MapMode, Mode};
 pub use motions::{
-    JumpDirection, clamp_normal_caret, diagnostic_jump, snap_grapheme, structural_jump,
+    JumpDirection, clamp_normal_caret, diagnostic_jump, esc_land, snap_grapheme, structural_jump,
 };
 pub use objects::{
     ObjectScope, ResolvedObject, resolve_fenced_code, resolve_inline_object, resolve_section,
