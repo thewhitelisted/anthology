@@ -366,10 +366,12 @@ def WritesAreEnough (cfg : Config) : Prop :=
     let out := stepWith cfg env i s
     out.index.paths.Nodup ∧ ∀ p, out.writes.foldl stored i.rowAt p = out.index.rowAt p
 
-def savesOnly (msg : Msg) (p : Path) (u : List Path) : Bool :=
+def savesOnly (env : Env) (msg : Msg) (p : Path) (u : List Path) : Bool :=
   let onP (rs : List Report) := rs.all (fun r => r.event == .changed p .file)
   match msg with
-  | .batch rs [] u' [] => onP rs && u'.all u.contains && !blocked u p
+  | .batch rs [] u' [] =>
+    onP rs && u'.all u.contains && !blocked u p &&
+      u.all (fun x => !(env.foldPath p).isPrefixOf (env.foldPath x) || u'.contains x)
   | .own rs w => onP rs && w.all (fun x => x.path == p)
   | _ => false
 
@@ -377,7 +379,7 @@ def OneFileUpdate (cfg : Config) : Prop :=
   ∀ (env : Env) (steps : List Step) (s : Step) (p : Path), Laws env →
     let i := run cfg env steps
     let out := stepWith cfg env i s
-    savesOnly s.msg p i.unreadable = true →
+    savesOnly env s.msg p i.unreadable = true →
     (i.rowAt p).isSome = true → (out.index.rowAt p).isSome = true →
     (∀ e ∈ i.table ++ out.index.table, e.1 ≠ p → some e.2.ino ≠ inoAt i.table p ∧
       some e.2.ino ≠ inoAt out.index.table p) →

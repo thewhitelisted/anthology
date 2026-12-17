@@ -455,7 +455,7 @@ def oneFileUpdate (cfg : Config) (steps : List Step) (s : Step) : List Check :=
   let i := run cfg toy steps
   let out := stepWith cfg toy i s
   paths.map (fun p =>
-    check (savesOnly s.msg p i.unreadable = true ∧
+    check (savesOnly toy s.msg p i.unreadable = true ∧
         (i.rowAt p).isSome = true ∧ (out.index.rowAt p).isSome = true ∧
         (∀ e ∈ i.table ++ out.index.table, e.1 ≠ p → some e.2.ino ≠ inoAt i.table p ∧
           some e.2.ino ≠ inoAt out.index.table p) ∧

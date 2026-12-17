@@ -225,7 +225,7 @@ def saveB : Step := event (.changed [b] .file) savedB 20
 theorem sat_one_file_update :
     let i := run correct toy [scan vault 10]
     let out := stepWith correct toy i saveB
-    Laws toy ∧ savesOnly saveB.msg [b] i.unreadable = true ∧ (i.rowAt [b]).isSome = true ∧
+    Laws toy ∧ savesOnly toy saveB.msg [b] i.unreadable = true ∧ (i.rowAt [b]).isSome = true ∧
       (out.index.rowAt [b]).isSome = true ∧
       (∀ e ∈ i.table ++ out.index.table, e.1 ≠ [b] → some e.2.ino ≠ inoAt i.table [b] ∧
         some e.2.ino ≠ inoAt out.index.table [b]) ∧
@@ -354,14 +354,16 @@ def saveBesideLock : Step := late [.changed [a] .file] (editedA ++ inFolder) (ed
 theorem sat_one_file_update_beside_a_lock :
     let i := run correct toy lockedBeside
     let out := stepWith correct toy i saveBesideLock
-    Laws toy ∧ i.unreadable = [[d]] ∧ savesOnly saveBesideLock.msg [a] i.unreadable = true ∧
-      savesOnly (late [.changed [a] .file] (editedA ++ inFolder) (editedA ++ inFolder) 30 [] [[d]]).msg [a]
+    Laws toy ∧ i.unreadable = [[d]] ∧ savesOnly toy saveBesideLock.msg [a] i.unreadable = true ∧
+      savesOnly toy (late [.changed [a] .file] (editedA ++ inFolder) (editedA ++ inFolder) 30 [] [[d]]).msg [a]
         i.unreadable = true ∧
-      savesOnly (late [.changed [a] .file] (editedA ++ inFolder) (editedA ++ inFolder) 30 [] [[e]]).msg [a]
+      savesOnly toy (late [.changed [a] .file] (editedA ++ inFolder) (editedA ++ inFolder) 30 [] [[e]]).msg [a]
         i.unreadable = false ∧
-      savesOnly (late [.changed [d, c] .file] inFolder inFolder 30).msg [d, c] i.unreadable = false ∧
-      savesOnly (late [.changed [a] .file] (editedA ++ inFolder) (editedA ++ inFolder) 30 [] [] [[d]]).msg
+      savesOnly toy (late [.changed [d, c] .file] inFolder inFolder 30).msg [d, c] i.unreadable = false ∧
+      savesOnly toy (late [.changed [a] .file] (editedA ++ inFolder) (editedA ++ inFolder) 30 [] [] [[d]]).msg
         [a] i.unreadable = false ∧
+      savesOnly toy (late [.changed [d, c] .file] inFolder inFolder 30).msg [d, c] [[D, c]] = false ∧
+      savesOnly toy (late [.changed [d, c] .file] inFolder inFolder 30).msg [d, c] [[d, c, a]] = false ∧
       (i.rowAt [a]).isSome = true ∧ (out.index.rowAt [a]).isSome = true ∧
       (∀ e ∈ i.table ++ out.index.table, e.1 ≠ [a] → some e.2.ino ≠ inoAt i.table [a] ∧
         some e.2.ino ≠ inoAt out.index.table [a]) ∧
