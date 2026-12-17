@@ -90,6 +90,25 @@ fn non_utf8_file_opens_read_only_and_refuses_edits_and_saves() {
 }
 
 #[test]
+fn a_nul_byte_stays_editable_outside_launch_in_scratch_open_and_reload() {
+    let scratch = EditorState::from_bytes(b"\0scratch".to_vec());
+    assert!(!scratch.is_read_only());
+    assert_eq!(scratch.text(), "\0scratch");
+
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let path = dir.path().join("nul.md");
+    fs::write(&path, "\0opened").expect("seed file");
+    let mut editor = EditorState::open_file(&path).expect("open file");
+    assert!(!editor.is_read_only());
+    assert_eq!(editor.text(), "\0opened");
+
+    fs::write(&path, "\0reloaded").expect("external write");
+    assert!(editor.reload_from_disk().expect("reload from disk"));
+    assert!(!editor.is_read_only());
+    assert_eq!(editor.text(), "\0reloaded");
+}
+
+#[test]
 fn live_editing_undo_redo_and_parse_sync() {
     let mut editor = EditorState::from_text("Hello world");
     editor.set_caret(5);

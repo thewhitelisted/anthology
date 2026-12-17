@@ -575,7 +575,7 @@ fn keystroke_translation_never_passes_cmd_chords_to_vim() {
 }
 
 #[test]
-fn ex_quit_and_write_quit_respect_dirty_scratch_and_conflict() {
+fn ex_quit_asks_to_close_even_when_dirty_and_write_quit_respects_conflicts() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("quit_test.md");
     fs::write(&path, "initial\n").expect("seed file");
@@ -592,7 +592,8 @@ fn ex_quit_and_write_quit_respect_dirty_scratch_and_conflict() {
     assert!(h.state.is_dirty());
 
     let dirty_q = h.ex("q");
-    assert!(dirty_q.actions.is_empty());
+    assert_eq!(dirty_q.actions, vec![CommandAction::CloseTab]);
+    assert!(h.state.is_dirty());
 
     let force_q = h.ex("q!");
     assert_eq!(force_q.actions, vec![CommandAction::ForceCloseTab]);
@@ -611,6 +612,9 @@ fn ex_quit_and_write_quit_respect_dirty_scratch_and_conflict() {
     h.esc();
     let wq_conflict = h.ex("wq");
     assert!(wq_conflict.actions.is_empty());
+    assert!(h.state.conflict().is_some());
+    let q_conflict = h.ex("q");
+    assert_eq!(q_conflict.actions, vec![CommandAction::CloseTab]);
     assert!(h.state.conflict().is_some());
 
     let mut scratch = VimHarness::new("unsaved scratch\n");
