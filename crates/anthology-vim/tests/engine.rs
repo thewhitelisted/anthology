@@ -1066,6 +1066,22 @@ fn counted_insert_and_replace_sessions_repeat_on_all_esc_aliases() {
     hr_unicode.esc();
     assert_eq!(hr_unicode.buffer.text(), "日日日bc");
     assert_eq!(hr_unicode.selection.head, 6);
+
+    let bs = Key::new(KeyCode::Backspace, Modifiers::NONE).expect("bs");
+    let mut hr_bs = Harness::new("abcdefghij");
+    hr_bs.keys("3Rxy");
+    hr_bs.feed(Input::Key(bs));
+    hr_bs.key('z');
+    hr_bs.esc();
+    assert_eq!(hr_bs.buffer.text(), "xzxzxzghij");
+    assert_eq!(hr_bs.selection.head, 5);
+
+    let mut hr_bs_empty = Harness::new("abcdefghij");
+    hr_bs_empty.keys("3Rx");
+    hr_bs_empty.feed(Input::Key(bs));
+    hr_bs_empty.esc();
+    assert_eq!(hr_bs_empty.buffer.text(), "xbcdefghij");
+    assert_eq!(hr_bs_empty.selection.head, 0);
 }
 
 #[test]

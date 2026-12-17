@@ -792,6 +792,7 @@ impl VimEngine {
             (KeyCode::Backspace, Modifiers::NONE) => {
                 let at = snap_grapheme(context.text, context.selection.head);
                 if let Ok(Some(prev)) = context.text.prev_grapheme_boundary(at) {
+                    pop_last_grapheme(&mut self.insert_buffer);
                     vec![Effect::Select(Selection::caret(prev))]
                 } else {
                     Vec::new()
