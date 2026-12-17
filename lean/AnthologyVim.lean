@@ -22,3 +22,9 @@ import AnthologyVim.EmphasisWord
 import AnthologyVim.EmphasisWordTheorems
 import AnthologyVim.EmphasisWordExamples
 import AnthologyVim.EmphasisWordWrong
+import AnthologyVim.DotRepeat
+import AnthologyVim.DotRepeatExamples
+import AnthologyVim.DotRepeatWrong
+import AnthologyVim.DotRepeatRepeatCheck
+import AnthologyVim.DotRepeatChecks
+
