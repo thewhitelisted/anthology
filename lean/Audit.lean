@@ -620,6 +620,7 @@ import SharedDefinitions
 #print axioms AnthologyIndex.Examples.pow_odd_inj
 #print axioms AnthologyIndex.Examples.queued_write_after_a_rename_with_a_fresh_ticket
 #print axioms AnthologyIndex.Examples.queued_write_after_a_rename_with_the_old_ticket
+#print axioms AnthologyIndex.Examples.readable_note_inside_an_unlistable_folder_stays_stale
 #print axioms AnthologyIndex.Examples.report_coverage_folds_letter_case
 #print axioms AnthologyIndex.Examples.rescan_clears_a_readable_folder_and_keeps_a_locked_one
 #print axioms AnthologyIndex.Examples.same_tick_edit_after_a_write_back

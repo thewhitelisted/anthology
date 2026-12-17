@@ -345,6 +345,18 @@ theorem touched_note_inside_a_locked_folder_keeps_the_folder_stale :
         ⟨[d, b], some oneTask, false, []⟩] := by
   decide +kernel
 
+def editedInFolder : Disk := [([d], folder 3), ([d, c], file 4 12 twoTasks)]
+
+theorem readable_note_inside_an_unlistable_folder_stays_stale :
+    let steps := [scan inFolder 10, lockedBatch]
+    let changed := late [.changed [d, c] .file] editedInFolder editedInFolder 30
+    let out := stepWith correct toy (run correct toy steps) changed
+    let listed := late [] editedInFolder editedInFolder 40 [] [] [[d]]
+    out.reads = [] ∧ out.index.unreadable = [[d]] ∧ out.index.rows = [staleAt [d, c]] ∧
+      (run correct toy (steps ++ [changed, listed])).unreadable = [] ∧
+      (run correct toy (steps ++ [changed, listed])).rows = [⟨[d, c], some twoTasks, false, []⟩] := by
+  decide +kernel
+
 theorem report_coverage_folds_letter_case :
     let steps := [scan (readA ++ inFolder) 10, ⟨.batch [] [] [[D, c]] [], readA ++ inFolder, 20⟩]
     let gone := late [.removed [d] .dir, .removed [d, c] .file] inFolder readA 30
