@@ -13,7 +13,7 @@ def refExtent (d : Doc) (a h : Nat × Nat) (kind : VisualKind) : ChangeExtent :=
     if e.1 = lo.1 then { lines := 0, lastClusters := e.2 - lo.2 }
     else { lines := e.1 - lo.1, lastClusters := e.2 }
 
-def recordOps : List VisualOp := [.delete, .change 3, .indent]
+def recordOps : List VisualOp := [.delete, .change 3, .indent, .dedent]
 
 def recordHolds (p : DotPolicy) (cs : List Char) : Bool :=
   let d := docOf cs

@@ -3008,6 +3008,7 @@ import SharedDefinitions
 #print axioms AnthologyVim.Examples.quote_words
 #print axioms AnthologyVim.Examples.refute_emphasis_click_run
 #print axioms AnthologyVim.Examples.replace_count_kept
+#print axioms AnthologyVim.Examples.replace_empty_keeps_previous
 #print axioms AnthologyVim.Examples.replace_line_and_cluster_cases
 #print axioms AnthologyVim.Examples.sat_backspace_at_start
 #print axioms AnthologyVim.Examples.sat_boundaries_include_endpoints
@@ -3074,6 +3075,7 @@ import SharedDefinitions
 #print axioms AnthologyVim.Examples.two_words_words
 #print axioms AnthologyVim.Examples.unclosed_words
 #print axioms AnthologyVim.Examples.visual_clamp_cases
+#print axioms AnthologyVim.Examples.visual_clamp_vim_differences
 #print axioms AnthologyVim.Examples.visual_cluster_cases
 #print axioms AnthologyVim.Examples.visual_count_ignored
 #print axioms AnthologyVim.Examples.word_at_examples

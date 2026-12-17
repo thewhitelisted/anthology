@@ -19,7 +19,7 @@ def repeatExtents : List ChangeExtent :=
   (List.range 3).flatMap fun l => (List.range 4).map fun m => { lines := l, lastClusters := m }
 
 def repeatOps : List (PlanOp × List Char) :=
-  [(.delete, []), (.change, ['日', 'x']), (.indent, []), (.toggleCase, [])]
+  [(.delete, []), (.change, ['日', 'x']), (.indent, []), (.dedent, []), (.toggleCase, [])]
 
 def repeatHolds (p : DotPolicy) (cs : List Char) : Bool :=
   let d := docOf cs

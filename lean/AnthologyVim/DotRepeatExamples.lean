@@ -167,6 +167,7 @@ theorem owner_visual_cases :
     visualThenDot "abcd\nefgh\nijkl\nmnop" 1 6 .char .delete "" 1 = ("agh\nijkl\nmnop", "akl\nmnop") ∧
     visualThenDot "abc def ghi" 0 2 .char .change "XY" 3 = ("XY def ghi", "XY XY ghi") ∧
     visualThenDot "a\nb\nc\nd" 0 2 .line .indent "" 8 = ("  a\n  b\nc\nd", "  a\n  b\n  c\n  d") ∧
+    visualThenDot "  a\n  b\n  c\n  d" 0 4 .line .dedent "" 4 = ("a\nb\n  c\n  d", "a\nb\nc\nd") ∧
     visualThenDot "abc def ghi" 0 2 .char .delete "" 0 .mouse = visualThenDot "abc def ghi" 0 2 .char .delete "" 0 ∧
     visualThenDot "a\nb\nc\nd\ne" 0 2 .line .delete "" 0 .mouse =
       visualThenDot "a\nb\nc\nd\ne" 0 2 .line .delete "" 0 ∧
@@ -178,12 +179,16 @@ theorem visual_clamp_cases :
     visualThenDot "abcdef" 0 1 .char .delete "" 3 = ("cdef", "cde") ∧
     visualThenDot "a\nb\nc" 0 2 .line .delete "" 0 = ("c", "") ∧
     visualThenDot "a\nb\nc" 0 2 .line .indent "" 8 = ("  a\n  b\nc", "  a\n  b\n  c") ∧
+    visualThenDot "  a\n  b\n  c" 0 4 .line .dedent "" 4 = ("a\nb\n  c", "a\nb\nc") ∧
     visualThenDot "ab\nc" 1 3 .char .delete "" 0 = ("a", "") ∧
     visualThenDot "ab\ncd\nef" 0 3 .char .delete "" 0 = ("d\nef", "f") ∧
-    visualThenDot "abcd\nefgh\nij\nmnop" 1 8 .char .delete "" 0 = ("a\nij\nmnop", "\nmnop") ∧
-    visualThenDot "abcd\nefgh\nijkl\nmnop" 1 6 .char .delete "" 12 = ("agh\nijkl\nmnop", "agh\nijkl\nmno") ∧
     visualThenDot "ab\n\ncd" 1 3 .char .delete "" 0 = ("acd", "") ∧
     visualThenDot "abcd\nefgh" 1 6 .char .change "X" 3 = ("aXgh", "aXgX") := by
+  decide +kernel
+
+theorem visual_clamp_vim_differences :
+    visualThenDot "abcd\nefgh\nij\nmnop" 1 8 .char .delete "" 0 = ("a\nij\nmnop", "\nmnop") ∧
+    visualThenDot "abcd\nefgh\nijkl\nmnop" 1 6 .char .delete "" 12 = ("agh\nijkl\nmnop", "agh\nijkl\nmno") := by
   decide +kernel
 
 theorem visual_cluster_cases :
@@ -221,9 +226,21 @@ theorem replace_count_kept :
     (dot (dotBuf "abcdef".toList) (.replace { typed := [1, 1], count := 1 }) 0 (some 3)).2 =
       .replace { typed := [1, 1], count := 3 } ∧
     (dot (dotBuf "abcdef".toList) (.replace { typed := [1, 1], count := 3 }) 0 none).2 =
-      .replace { typed := [1, 1], count := 3 } ∧
-    (replaceExitWith .correct (dotBuf "ab".toList) (.begin 0) 1 (some (.replace { typed := [1], count := 1 }))) =
-      (none, some (.replace { typed := [1], count := 1 })) := by
+      .replace { typed := [1, 1], count := 3 } := by
+  decide +kernel
+
+theorem replace_empty_keeps_previous :
+    replaceExitWith .correct (dotBuf "ab".toList) (.begin 0) 1
+      (some (.replace { typed := [1], count := 1 })) =
+      (none, some (.replace { typed := [1], count := 1 })) ∧
+    replaceExitWith .correct (dotBuf "ab".toList) (.begin 0) 3
+      (some (.visual { op := .delete, linewise := false, extent := ⟨0, 2⟩ })) =
+      (none, some (.visual { op := .delete, linewise := false, extent := ⟨0, 2⟩ })) ∧
+    let run := runSessionWith .correct "abcd".toList 0 "xy\x08\x08".toList
+    String.ofList run.text = "abcd" ∧
+    replaceExitWith .correct (dotBuf run.text) run.session 1
+      (some (.replace { typed := [1, 1], count := 2 })) =
+      (none, some (.replace { typed := [1, 1], count := 2 })) := by
   decide +kernel
 
 theorem visual_count_ignored :
