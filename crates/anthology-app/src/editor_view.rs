@@ -1564,7 +1564,7 @@ impl Element for EditorCanvasElement {
                 let caret_x = layout.x_of(head) - head_hang;
                 let caret_width = match state.caret_shape() {
                     CaretShape::Bar => 2.0_f32,
-                    CaretShape::Block => {
+                    CaretShape::Block | CaretShape::Underline => {
                         let next_off = content
                             .next_grapheme_boundary(head)
                             .ok()
@@ -1578,17 +1578,27 @@ impl Element for EditorCanvasElement {
                         (next_x - caret_x).max(8.0)
                     }
                 };
-                let color = match state.caret_shape() {
-                    CaretShape::Bar => theme.caret,
-                    CaretShape::Block => theme.caret.alpha(0.35),
+                let (caret_top, caret_height, color) = match state.caret_shape() {
+                    CaretShape::Bar => (
+                        cursor_line_top + 2.0,
+                        (head_line.height - 4.0).max(14.0),
+                        theme.caret,
+                    ),
+                    CaretShape::Block => (
+                        cursor_line_top + 2.0,
+                        (head_line.height - 4.0).max(14.0),
+                        theme.caret.alpha(0.35),
+                    ),
+                    CaretShape::Underline => (
+                        cursor_line_top + (head_line.height - 4.0).max(2.0),
+                        2.0_f32,
+                        theme.caret,
+                    ),
                 };
                 fill(
                     Bounds::new(
-                        point(
-                            bounds.left() + px(caret_x),
-                            bounds.top() + px(cursor_line_top + 2.0),
-                        ),
-                        size(px(caret_width), px((head_line.height - 4.0).max(14.0))),
+                        point(bounds.left() + px(caret_x), bounds.top() + px(caret_top)),
+                        size(px(caret_width), px(caret_height)),
                     ),
                     color,
                 )

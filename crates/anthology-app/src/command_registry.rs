@@ -11,6 +11,7 @@ use jiff::civil::Date;
 use crate::editor_state::EditorState;
 use crate::list_editing::toggle_lines;
 use crate::task_line::Kind;
+use crate::workspace_view::CONFLICTED_CLOSE;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandAction {
@@ -158,7 +159,20 @@ impl CommandRegistry {
                 Ok(Some(applied)) => CommandResult::edited(applied),
                 _ => CommandResult::noop(),
             },
-            "file.close" => CommandResult::action(CommandAction::CloseTab),
+            "file.close" => {
+                if state.conflict().is_some() {
+                    state.set_status_message(CONFLICTED_CLOSE);
+                    return CommandResult::noop();
+                }
+                if state.is_dirty() && state.file_path().is_some() {
+                    match state.save() {
+                        Ok(_) => CommandResult::action(CommandAction::CloseTab),
+                        Err(_) => CommandResult::noop(),
+                    }
+                } else {
+                    CommandResult::action(CommandAction::CloseTab)
+                }
+            }
             "file.save_and_close" => match state.save() {
                 Ok(_) => CommandResult::action(CommandAction::CloseTab),
                 Err(_) => CommandResult::noop(),

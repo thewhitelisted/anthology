@@ -8,6 +8,7 @@ use anthology_text::{Content, Selection, SelectionKind};
 pub enum CaretShape {
     Bar,
     Block,
+    Underline,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +33,13 @@ impl CursorState {
         Self {
             selection: Selection::caret(offset),
             shape: CaretShape::Block,
+        }
+    }
+
+    pub fn underline(offset: usize) -> Self {
+        Self {
+            selection: Selection::caret(offset),
+            shape: CaretShape::Underline,
         }
     }
 }
@@ -325,7 +333,9 @@ fn inline_is_revealed(
             let caret = selection.head;
             match shape {
                 CaretShape::Bar => span.start < caret && caret < span.end,
-                CaretShape::Block => span.start <= caret && caret < span.end,
+                CaretShape::Block | CaretShape::Underline => {
+                    span.start <= caret && caret < span.end
+                }
             }
         }
         SelectionKind::Exclusive | SelectionKind::Visual(_) => active_ranges.iter().any(|range| {

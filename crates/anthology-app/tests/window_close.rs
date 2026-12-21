@@ -176,3 +176,41 @@ fn quit_is_refused_by_an_unsaved_tab_in_another_window(cx: &mut TestAppContext) 
 
     assert_eq!(status(&note, clean_cx), UNSAVED_CLOSE);
 }
+
+#[gpui::test]
+fn vim_ex_quit_flushes_dirty_file_and_closes_tab(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let ok_path = dir.path().join("flush_ok.md");
+    fs::write(&ok_path, "hello\n").expect("write ok note");
+    let (workspace, cx) = open_workspace(cx, EditorState::open_file(&ok_path).expect("open ok"));
+    let note = editor(&workspace, cx);
+    note.update(cx, |editor, cx| editor.set_vim_enabled(true, cx));
+    make_dirty(&note, cx);
+    cx.simulate_keystrokes(": q enter");
+    cx.run_until_parked();
+
+    assert_eq!(
+        fs::read_to_string(&ok_path).expect("read flushed"),
+        "xhello\n"
+    );
+    assert!(workspace.read_with(cx, |ws, _| ws.focused_editor().is_none()));
+}
+
+#[gpui::test]
+fn vim_ex_quit_keeps_tab_open_and_shows_error_when_flush_fails(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let err_path = dir.path().join("flush_err.md");
+    fs::write(&err_path, "hello\n").expect("write err note");
+    let (err_ws, err_cx) = open_workspace(cx, EditorState::open_file(&err_path).expect("open err"));
+    let err_note = editor(&err_ws, err_cx);
+    err_note.update(err_cx, |editor, cx| editor.set_vim_enabled(true, cx));
+    make_dirty(&err_note, err_cx);
+    fs::remove_file(&err_path).expect("remove err note");
+    fs::create_dir(&err_path).expect("block save with dir");
+
+    err_cx.simulate_keystrokes(": q enter");
+    err_cx.run_until_parked();
+
+    assert!(err_ws.read_with(err_cx, |ws, _| ws.focused_editor().is_some()));
+    assert!(status(&err_note, err_cx).contains("Save failed"));
+}

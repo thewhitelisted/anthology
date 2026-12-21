@@ -277,7 +277,7 @@ impl EditorState {
     pub fn toggle_caret_shape(&mut self) {
         self.cursor.shape = match self.cursor.shape {
             CaretShape::Bar => CaretShape::Block,
-            CaretShape::Block => CaretShape::Bar,
+            CaretShape::Block | CaretShape::Underline => CaretShape::Bar,
         };
     }
 
@@ -807,6 +807,13 @@ impl EditorState {
         if self.is_read_only() {
             self.status_message = "Cannot save read-only file".to_owned();
             return Err(EditorSaveError::ReadOnly);
+        }
+        if let Some(conflict) = &self.conflict {
+            self.status_message = format!(
+                "Save blocked: {} modified on disk (Cmd-R to reload)",
+                conflict.path.display()
+            );
+            return Err(EditorSaveError::Conflict(conflict.clone()));
         }
         let bytes = match &self.buffer {
             BufferState::Editable(buf) => buf.to_bytes(),
