@@ -3,6 +3,7 @@ import AnthologyVim.Modal
 import AnthologyVim.Selection
 import AnthologyVim.TextObjects
 import AnthologyVim.UndoRepeat
+import AnthologyVim.EscCaret
 
 namespace AnthologyVim
 
@@ -244,5 +245,77 @@ def DotRepeatAtomicAndRepeatable (p : EditPolicy) : Prop :=
       buf'.text = buf.text ++ bs ∧
       buf'.undoStack = buf.text :: buf.undoStack ∧
       buf'.undo.text = buf.text
+
+abbrev LandsOneClusterBackCase (p : EscCaretPolicy) (buf : BufferModel) (t : Nat) (lb : LineBounds) : Prop :=
+  LandWF buf t lb → lb.start < t → t ≤ lb.contentEnd →
+    let r := escLandWith p buf t
+    buf.prevGraphemeBoundary t = some r ∧
+    buf.isGraphemeBoundary r = true ∧
+    buf.lineOf r = buf.lineOf t ∧
+    buf.graphemeColumn r + (if buf.isGraphemeBoundary t then 1 else 0) = buf.graphemeColumn t
+
+def EscLandsOneClusterBack (p : EscCaretPolicy) : Prop :=
+  ∀ buf t lb, LandsOneClusterBackCase p buf t lb
+
+abbrev StaysAtLineStartCase (p : EscCaretPolicy) (buf : BufferModel) (t : Nat) (lb : LineBounds) : Prop :=
+  LandWF buf t lb → t = lb.start → escLandWith p buf t = t
+
+def EscStaysAtLineStart (p : EscCaretPolicy) : Prop :=
+  ∀ buf t lb, StaysAtLineStartCase p buf t lb
+
+abbrev InLineBreakCase (p : EscCaretPolicy) (buf : BufferModel) (t : Nat) (lb : LineBounds) : Prop :=
+  LandWF buf t lb → lb.contentEnd < t →
+    escLandWith p buf t =
+      if lb.start = lb.contentEnd then lb.start
+      else (buf.prevGraphemeBoundary lb.contentEnd).getD lb.start
+
+def EscInLineBreakLandsOnLastCluster (p : EscCaretPolicy) : Prop :=
+  ∀ buf t lb, InLineBreakCase p buf t lb
+
+abbrev ExitRepeatsCountCase (p : EscCaretPolicy) (cfg : VimConfig) (s : ModalState) (k : Key)
+    (x : InsertExit) : Prop :=
+  s.wf = true → x.wf = true → s.mode.isTyping = true → s.pending.isActive = false →
+    isEscKey .correct k = true →
+    let e := escExitWith p cfg s k x
+    e.modal = stepEsc cfg s k ∧
+    e.modal.state.mode = .normal ∧
+    e.again =
+      (if (x.count - 1) * x.typed = 0 then none
+       else some
+         { at_ := x.caret
+           bytes := x.typed
+           copies := x.count - 1
+           overwrite := s.mode == .replace }) ∧
+    e.target = some (x.caret + (x.count - 1) * x.typed)
+
+def EscExitRepeatsCount (p : EscCaretPolicy) : Prop :=
+  ∀ cfg s k x, ExitRepeatsCountCase p cfg s k x
+
+abbrev ExitAliasesAgreeCase (p : EscCaretPolicy) (cfg : VimConfig) (s : ModalState)
+    (x : InsertExit) : Prop :=
+  escExitWith p cfg s Key.ctrlLeftBracket x = escExitWith p cfg s Key.esc x ∧
+  escExitWith p cfg s Key.ctrlC x = escExitWith p cfg s Key.esc x
+
+def EscExitAliasesAgree (p : EscCaretPolicy) : Prop :=
+  ∀ cfg s x, ExitAliasesAgreeCase p cfg s x
+
+abbrev ReplaceExitsAsInsertCase (p : EscCaretPolicy) (cfg : VimConfig) (s : ModalState) (k : Key)
+    (x : InsertExit) : Prop :=
+  let r := escExitWith p cfg { s with mode := .replace } k x
+  let i := escExitWith p cfg { s with mode := .insert } k x
+  r.again = i.again.map (fun a => { a with overwrite := true }) ∧ r.target = i.target
+
+def EscReplaceExitsAsInsert (p : EscCaretPolicy) : Prop :=
+  ∀ cfg s k x, ReplaceExitsAsInsertCase p cfg s k x
+
+abbrev NoExitNoStepCase (p : EscCaretPolicy) (cfg : VimConfig) (s : ModalState) (k : Key)
+    (x : InsertExit) : Prop :=
+  s.wf = true →
+    (s.mode.isTyping = false ∨ s.pending.isActive = true ∨ isEscKey .correct k = false) →
+    let e := escExitWith p cfg s k x
+    e.modal = stepEsc cfg s k ∧ e.again = none ∧ e.target = none
+
+def EscNoExitNoStep (p : EscCaretPolicy) : Prop :=
+  ∀ cfg s k x, NoExitNoStepCase p cfg s k x
 
 end AnthologyVim
