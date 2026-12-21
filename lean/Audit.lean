@@ -3186,8 +3186,11 @@ import SharedDefinitions
 #print axioms AnthologyVim.boundaries_include_endpoints_proof
 #print axioms AnthologyVim.clusterOffsetsFrom_end_mem
 #print axioms AnthologyVim.count_wb
+#print axioms AnthologyVim.counted_replace_overwrites
 #print axioms AnthologyVim.crlf_never_split
 #print axioms AnthologyVim.crlf_never_split_proof
+#print axioms AnthologyVim.dot_count_ignored_for_visual
+#print axioms AnthologyVim.dot_count_repeats_replace
 #print axioms AnthologyVim.dot_repeat_atomic_and_repeatable
 #print axioms AnthologyVim.emoji_presentation_is_emoji
 #print axioms AnthologyVim.emphasisClasses_eq
@@ -3247,6 +3250,11 @@ import SharedDefinitions
 #print axioms AnthologyVim.offsets_prefix
 #print axioms AnthologyVim.read_only_emits_no_buffer_effects
 #print axioms AnthologyVim.repeat_is_one_edit
+#print axioms AnthologyVim.replace_backspace_stops_at_start
+#print axioms AnthologyVim.replace_backspace_undoes_key
+#print axioms AnthologyVim.replace_records_net_text
+#print axioms AnthologyVim.replace_repeat_overwrites
+#print axioms AnthologyVim.replace_repeat_stops_at_line_end
 #print axioms AnthologyVim.section_inner_subset_around
 #print axioms AnthologyVim.section_inner_trims_trailing_blanks
 #print axioms AnthologyVim.section_preamble_is_none
@@ -3269,6 +3277,13 @@ import SharedDefinitions
 #print axioms AnthologyVim.type_over_selection_is_insert
 #print axioms AnthologyVim.type_over_selection_only_while_typing
 #print axioms AnthologyVim.units_reject_non_boundary
+#print axioms AnthologyVim.visual_change_is_type_over
+#print axioms AnthologyVim.visual_char_records_extent
+#print axioms AnthologyVim.visual_char_repeat_is_keyboard_selection
+#print axioms AnthologyVim.visual_char_repeats_extent
+#print axioms AnthologyVim.visual_line_records_lines
+#print axioms AnthologyVim.visual_line_repeats_lines
+#print axioms AnthologyVim.visual_record_ignores_origin
 #print axioms AnthologyVim.wb_full
 #print axioms AnthologyVim.wb_le_mono
 #print axioms AnthologyVim.wb_lt_mono
