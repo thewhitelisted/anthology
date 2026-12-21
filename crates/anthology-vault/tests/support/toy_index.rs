@@ -308,11 +308,13 @@ fn show_msg(msg: &Msg) -> String {
             reports,
             rescanned,
             unreadable,
+            listed,
         } => format!(
-            "B {} {} {}",
+            "B {} {} {} {}",
             show_list(reports, show_report),
             show_list(rescanned, |p| show_path(p)),
-            show_list(unreadable, |p| show_path(p))
+            show_list(unreadable, |p| show_path(p)),
+            show_list(listed, |p| show_path(p))
         ),
         Msg::Own { reports, written } => format!(
             "O {} {}",
@@ -737,10 +739,24 @@ fn history_with(rng: &mut Rng, steps_in: std::ops::Range<usize>, rarity: usize) 
                     } else {
                         Vec::new()
                     };
+                    let listed = if rng.chance(1, 5) {
+                        (0..1 + rng.below(2))
+                            .map(|_| {
+                                if rng.chance(1, 5) {
+                                    path(&[])
+                                } else {
+                                    path(&[rng.pick(FOLDERS)])
+                                }
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                     Msg::Batch {
                         reports,
                         rescanned,
                         unreadable: unreadable(rng),
+                        listed,
                     }
                 }
             }

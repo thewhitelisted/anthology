@@ -89,6 +89,7 @@ pub struct WatchBatch {
     pub events: Vec<WatchEvent>,
     pub rescanned: Vec<PathBuf>,
     pub unreadable: Vec<(PathBuf, io::ErrorKind)>,
+    pub listed: Vec<PathBuf>,
     pub table: Vec<(PathBuf, Meta)>,
 }
 

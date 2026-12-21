@@ -685,6 +685,156 @@ fn an_unreadable_note_keeps_no_content_and_is_never_read() {
 }
 
 #[test]
+fn watcher_lists_folders_and_leaves_single_file_passes_unlisted() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = fs::canonicalize(dir.path()).expect("root");
+    write(&root, "a.md", "one");
+    write(&root, "d/c.md", "two");
+    write(&root, "d/sub/b.md", "three");
+    let (mut shadow, full) = scanned(&root);
+    assert_eq!(
+        full.listed,
+        vec![PathBuf::new(), PathBuf::from("d"), PathBuf::from("d/sub")]
+    );
+    write(&root, "a.md", "one edited");
+    let view = DiskView::new(&root).expect("view");
+    let single = settle_under_root(
+        &mut shadow,
+        &Touched {
+            paths: [PathBuf::from("a.md")].into(),
+            ..Touched::default()
+        },
+        &view.pass(),
+        view.root_id(),
+    )
+    .expect("settled");
+    assert!(single.listed.is_empty(), "{single:?}");
+    fs::set_permissions(root.join("d/sub"), fs::Permissions::from_mode(0o000)).expect("lock");
+    let partial = settle_under_root(
+        &mut shadow,
+        &Touched {
+            paths: [PathBuf::from("d")].into(),
+            ..Touched::default()
+        },
+        &view.pass(),
+        view.root_id(),
+    )
+    .expect("settled");
+    fs::set_permissions(root.join("d/sub"), fs::Permissions::from_mode(0o755)).expect("unlock");
+    assert_eq!(partial.listed, vec![PathBuf::from("d")]);
+    assert_eq!(
+        partial.unreadable,
+        vec![
+            (PathBuf::from("d/sub"), io::ErrorKind::PermissionDenied),
+            (PathBuf::from("d/sub/b.md"), io::ErrorKind::PermissionDenied),
+        ]
+    );
+    let unlocked = settle_under_root(
+        &mut shadow,
+        &Touched {
+            paths: [PathBuf::from("d")].into(),
+            ..Touched::default()
+        },
+        &view.pass(),
+        view.root_id(),
+    )
+    .expect("settled");
+    assert_eq!(
+        unlocked.listed,
+        vec![PathBuf::from("d"), PathBuf::from("d/sub")]
+    );
+    assert!(unlocked.unreadable.is_empty());
+}
+
+#[test]
+fn unrelated_edit_keeps_locked_folder_stale_until_unlocked_and_listed() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let root = fs::canonicalize(dir.path()).expect("root");
+    write(&root, "a.md", "one");
+    write(&root, "locked/c.md", "two");
+    write(&root, "locked/sub/b.md", "three");
+    let (mut shadow, init) = scanned(&root);
+    let mut feed = Feed::new(CASELESS, 1);
+    let files = Files::new(&root).expect("files");
+    let mut index = Index::new();
+    let startup = feed.startup(&shadow, &init.unreadable);
+    index.step(&CASELESS, &files, &startup, i128::MAX);
+    assert!(index.row(&p("locked/c.md")).is_some_and(|r| !r.stale));
+    assert!(index.row(&p("locked/sub/b.md")).is_some_and(|r| !r.stale));
+    let view = DiskView::new(&root).expect("view");
+    fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o000)).expect("lock");
+    let locked_batch = settle_under_root(
+        &mut shadow,
+        &Touched {
+            paths: [PathBuf::from("locked")].into(),
+            ..Touched::default()
+        },
+        &view.pass(),
+        view.root_id(),
+    )
+    .expect("settled");
+    let msg = feed.batch(&locked_batch);
+    index.step(&CASELESS, &files, &msg, i128::MAX);
+    let locked_unreadable = index.unreadable().to_vec();
+    assert!(locked_unreadable.contains(&p("locked")));
+    assert!(index.row(&p("locked/c.md")).is_some_and(|r| r.stale));
+    assert!(index.row(&p("locked/sub/b.md")).is_some_and(|r| r.stale));
+    write(&root, "a.md", "one updated");
+    let edit_batch = settle_under_root(
+        &mut shadow,
+        &Touched {
+            paths: [PathBuf::from("a.md")].into(),
+            ..Touched::default()
+        },
+        &view.pass(),
+        view.root_id(),
+    )
+    .expect("settled");
+    assert!(edit_batch.listed.is_empty());
+    let msg = feed.batch(&edit_batch);
+    index.step(&CASELESS, &files, &msg, i128::MAX);
+    assert_eq!(index.unreadable(), locked_unreadable.as_slice());
+    assert_eq!(content(&index, "a.md").as_deref(), Some("one updated"));
+    assert!(index.row(&p("a.md")).is_some_and(|r| !r.stale));
+    assert!(index.row(&p("locked/c.md")).is_some_and(|r| r.stale));
+    assert!(index.row(&p("locked/sub/b.md")).is_some_and(|r| r.stale));
+    fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o755)).expect("unlock");
+    fs::set_permissions(root.join("locked/sub"), fs::Permissions::from_mode(0o000))
+        .expect("lock child");
+    let partial_batch = settle_under_root(
+        &mut shadow,
+        &Touched {
+            paths: [PathBuf::from("locked")].into(),
+            ..Touched::default()
+        },
+        &view.pass(),
+        view.root_id(),
+    )
+    .expect("settled");
+    let msg = feed.batch(&partial_batch);
+    index.step(&CASELESS, &files, &msg, i128::MAX);
+    fs::set_permissions(root.join("locked/sub"), fs::Permissions::from_mode(0o755))
+        .expect("unlock child");
+    assert_eq!(index.unreadable(), &[p("locked/sub"), p("locked/sub/b.md")]);
+    assert!(index.row(&p("locked/c.md")).is_some_and(|r| !r.stale));
+    assert!(index.row(&p("locked/sub/b.md")).is_some_and(|r| r.stale));
+    let clear_batch = settle_under_root(
+        &mut shadow,
+        &Touched {
+            paths: [PathBuf::from("locked/sub")].into(),
+            ..Touched::default()
+        },
+        &view.pass(),
+        view.root_id(),
+    )
+    .expect("settled");
+    let msg = feed.batch(&clear_batch);
+    index.step(&CASELESS, &files, &msg, i128::MAX);
+    assert!(index.unreadable().is_empty());
+    assert!(index.row(&p("locked/sub/b.md")).is_some_and(|r| !r.stale));
+}
+
+#[test]
 fn a_note_larger_than_one_stored_part_round_trips_through_the_store() {
     let dir = tempfile::tempdir().expect("temp dir");
     let root = fs::canonicalize(dir.path()).expect("root");
@@ -739,13 +889,17 @@ fn changed(rel: &str) -> WatchEvent {
     }
 }
 
-fn batch_msg(feed: &mut Feed<Vault>, batch: WatchBatch) -> (Vec<Report>, Vec<Path>, Vec<Path>) {
+fn batch_msg(
+    feed: &mut Feed<Vault>,
+    batch: WatchBatch,
+) -> (Vec<Report>, Vec<Path>, Vec<Path>, Vec<Path>) {
     match feed.batch(&batch) {
         Msg::Batch {
             reports,
             rescanned,
             unreadable,
-        } => (reports, rescanned, unreadable),
+            listed,
+        } => (reports, rescanned, unreadable, listed),
         other => panic!("not a batch: {other:?}"),
     }
 }
@@ -769,19 +923,28 @@ fn a_path_that_becomes_readable_is_rescanned() {
         )],
         ..WatchBatch::default()
     };
-    let (_, rescanned, unreadable) = batch_msg(&mut feed, locked);
+    let (_, rescanned, unreadable, _) = batch_msg(&mut feed, locked);
     assert!(rescanned.is_empty());
     assert_eq!(unreadable, vec![p("locked/inner")]);
     let wider = WatchBatch {
         unreadable: vec![(PathBuf::from("locked"), io::ErrorKind::PermissionDenied)],
         ..WatchBatch::default()
     };
-    let (_, rescanned, _) = batch_msg(&mut feed, wider);
+    let (_, rescanned, _, _) = batch_msg(&mut feed, wider);
     assert!(rescanned.is_empty());
-    let (_, rescanned, unreadable) = batch_msg(&mut feed, WatchBatch::default());
+    let (_, rescanned, _, _) = batch_msg(&mut feed, WatchBatch::default());
+    assert!(rescanned.is_empty());
+    let (_, rescanned, unreadable, listed) = batch_msg(
+        &mut feed,
+        WatchBatch {
+            listed: vec![PathBuf::from("locked")],
+            ..WatchBatch::default()
+        },
+    );
     assert!(unreadable.is_empty());
+    assert_eq!(listed, vec![p("locked")]);
     assert_eq!(rescanned, vec![p("locked")]);
-    let (_, rescanned, _) = batch_msg(&mut feed, WatchBatch::default());
+    let (_, rescanned, _, _) = batch_msg(&mut feed, WatchBatch::default());
     assert!(rescanned.is_empty());
 }
 
@@ -795,7 +958,7 @@ fn a_rescan_that_already_covers_a_readable_path_is_not_repeated() {
             ..WatchBatch::default()
         },
     );
-    let (_, rescanned, _) = batch_msg(
+    let (_, rescanned, _, _) = batch_msg(
         &mut feed,
         WatchBatch {
             rescanned: vec![PathBuf::from("A")],
@@ -812,7 +975,7 @@ fn the_first_batch_after_the_root_is_lost_rescans_the_whole_vault() {
         feed.message(&WatchMessage::RootLost),
         Some(Fed::Index(Msg::RootLost))
     );
-    let (_, rescanned, _) = batch_msg(
+    let (_, rescanned, _, _) = batch_msg(
         &mut feed,
         WatchBatch {
             events: vec![changed("a.md")],
@@ -821,14 +984,14 @@ fn the_first_batch_after_the_root_is_lost_rescans_the_whole_vault() {
         },
     );
     assert_eq!(rescanned, vec![p("")]);
-    let (_, rescanned, _) = batch_msg(&mut feed, WatchBatch::default());
+    let (_, rescanned, _, _) = batch_msg(&mut feed, WatchBatch::default());
     assert!(rescanned.is_empty());
 }
 
 #[test]
 fn every_rescanned_folder_is_listed() {
     let mut feed = Feed::new(CASELESS, 1);
-    let (_, rescanned, _) = batch_msg(
+    let (_, rescanned, _, _) = batch_msg(
         &mut feed,
         WatchBatch {
             rescanned: vec![PathBuf::from("x"), PathBuf::new()],
@@ -845,7 +1008,7 @@ fn unreadable_paths_are_spelled_as_in_the_table() {
         kind: Kind::Dir,
         ..file(7, 1)
     };
-    let (_, _, unreadable) = batch_msg(
+    let (_, _, unreadable, _) = batch_msg(
         &mut feed,
         WatchBatch {
             unreadable: vec![
@@ -874,7 +1037,15 @@ fn a_path_unreadable_at_startup_is_rescanned_once_it_is_readable() {
         &Shadow::new(),
         &[(PathBuf::from("locked"), io::ErrorKind::PermissionDenied)],
     );
-    let (_, rescanned, unreadable) = batch_msg(&mut feed, WatchBatch::default());
+    let (_, rescanned, _, _) = batch_msg(&mut feed, WatchBatch::default());
+    assert!(rescanned.is_empty());
+    let (_, rescanned, unreadable, _) = batch_msg(
+        &mut feed,
+        WatchBatch {
+            listed: vec![PathBuf::from("locked")],
+            ..WatchBatch::default()
+        },
+    );
     assert!(unreadable.is_empty());
     assert_eq!(rescanned, vec![p("locked")]);
 }
@@ -884,7 +1055,7 @@ fn a_startup_after_the_root_was_lost_needs_no_second_rescan() {
     let mut feed = Feed::new(CASELESS, 1);
     feed.message(&WatchMessage::RootLost);
     feed.startup(&Shadow::new(), &[]);
-    let (_, rescanned, _) = batch_msg(&mut feed, WatchBatch::default());
+    let (_, rescanned, _, _) = batch_msg(&mut feed, WatchBatch::default());
     assert!(rescanned.is_empty());
 }
 
@@ -895,7 +1066,7 @@ fn an_unreadable_path_reported_in_two_spellings_is_listed_once() {
         kind: Kind::Dir,
         ..file(7, 1)
     };
-    let (_, _, unreadable) = batch_msg(
+    let (_, _, unreadable, _) = batch_msg(
         &mut feed,
         WatchBatch {
             unreadable: vec![
@@ -913,7 +1084,7 @@ fn an_unreadable_path_reported_in_two_spellings_is_listed_once() {
 fn every_path_of_a_hard_linked_file_is_reported_with_one_meta() {
     let mut feed = Feed::new(CASELESS, 1);
     let m = file(3, 9);
-    let (reports, _, _) = batch_msg(
+    let (reports, _, _, _) = batch_msg(
         &mut feed,
         WatchBatch {
             events: vec![changed("a.md")],
@@ -944,7 +1115,7 @@ fn every_path_of_a_hard_linked_file_is_reported_with_one_meta() {
 fn a_rename_reports_its_target_once_with_the_tables_meta() {
     let mut feed = Feed::new(CASELESS, 1);
     let m = file(3, 9);
-    let (reports, _, _) = batch_msg(
+    let (reports, _, _, _) = batch_msg(
         &mut feed,
         WatchBatch {
             events: vec![
@@ -1215,7 +1386,7 @@ fn a_change_reports_a_hard_link_behind_a_folder_that_cannot_be_listed() {
     fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o755))
         .expect("unlock the folder");
     let mut feed = Feed::new(CASELESS, 1);
-    let (reports, _, _) = batch_msg(&mut feed, batch);
+    let (reports, _, _, _) = batch_msg(&mut feed, batch);
     let named: BTreeSet<String> = reports
         .iter()
         .filter_map(|r| r.event.post_subject().map(show))

@@ -66,6 +66,7 @@ struct Disk<'a, F: FsView> {
     fs: &'a F,
     seen: BTreeMap<PathBuf, Option<Meta>>,
     unreadable: BTreeMap<PathBuf, io::ErrorKind>,
+    listed: BTreeSet<PathBuf>,
     opaque: BTreeSet<PathBuf>,
     walked: BTreeSet<PathBuf>,
     spellings: BTreeSet<PathBuf>,
@@ -123,6 +124,7 @@ impl<F: FsView> Disk<'_, F> {
         }
         match self.fs.list(dir) {
             Ok(children) => {
+                self.listed.insert(dir.to_path_buf());
                 for (child, meta, nlink) in children {
                     if !wanted(&child) {
                         continue;
@@ -325,6 +327,7 @@ fn pass<F: FsView>(shadow: &mut Shadow, touched: &Touched, fs: &F) -> Pass {
         fs,
         seen: BTreeMap::new(),
         unreadable: BTreeMap::new(),
+        listed: BTreeSet::new(),
         opaque: BTreeSet::new(),
         walked: BTreeSet::new(),
         spellings: BTreeSet::new(),
@@ -425,6 +428,7 @@ fn pass<F: FsView>(shadow: &mut Shadow, touched: &Touched, fs: &F) -> Pass {
             events,
             rescanned: touched.rescan.iter().cloned().collect(),
             unreadable: disk.unreadable.into_iter().collect(),
+            listed: disk.listed.into_iter().collect(),
             table: Vec::new(),
         },
         seen,

@@ -218,6 +218,7 @@ fn one_changed_note_updates_the_index_and_its_tables_in_under_5_ms_at_p95_and_16
             }],
             rescanned: Vec::new(),
             unreadable: Vec::new(),
+            listed: Vec::new(),
         };
         let started = Instant::now();
         let out = index.step(&Bench, &view, &msg, 1_000 + round as i128);

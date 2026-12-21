@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use super::seq::Seq;
 use super::{
     Change, Content, Edit, Env, Kind, Known, Link, Meta, Msg, Out, Path, Report, Row, Time, View,
-    Write, Wrote, blocked, wanted,
+    Write, Wrote, blocked, next_unreadable, wanted,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -550,10 +550,12 @@ impl Index {
             }
             Msg::Batch {
                 reports,
+                rescanned,
                 unreadable,
-                ..
+                listed,
             } => {
-                self.unreadable = unreadable.clone();
+                self.unreadable =
+                    next_unreadable(env, &old_unreadable, reports, rescanned, unreadable, listed);
                 self.follow(&mut before, reports);
             }
             Msg::Own { reports, .. } => self.follow(&mut before, reports),

@@ -184,6 +184,7 @@ fn the_unreadable_set_survives_a_reopen_in_order() {
             reports: Vec::new(),
             rescanned: Vec::new(),
             unreadable: vec![path(&[50]), path(&[40]), path(&[41, 10])],
+            listed: Vec::new(),
         },
         view: Disk::default(),
         now: 20,
@@ -237,6 +238,7 @@ fn a_borrowed_mark_survives_a_reopen() {
                 }],
                 rescanned: Vec::new(),
                 unreadable: Vec::new(),
+                listed: Vec::new(),
             },
             view: tmp,
             now: 20,
@@ -255,6 +257,7 @@ fn a_borrowed_mark_survives_a_reopen() {
                 ],
                 rescanned: Vec::new(),
                 unreadable: Vec::new(),
+                listed: Vec::new(),
             },
             view: Disk::default(),
             now: 30,
@@ -283,6 +286,7 @@ fn damaged(sql: &str) -> DbError {
         reports: Vec::new(),
         rescanned: Vec::new(),
         unreadable: vec![path(&[50])],
+        listed: Vec::new(),
     };
     let out = index.step(&Toy, &Disk::default(), &locked, 20);
     store::save(&mut db, &mut index, &out.writes).expect("save");
@@ -367,4 +371,164 @@ fn a_fresh_database_loads_as_an_empty_index() {
         state(&store::load(&db, &Toy).expect("load")),
         state(&run(&[]))
     );
+}
+
+#[test]
+fn unrelated_edit_leaves_a_locked_folder_stale() {
+    let mut index = Index::new();
+    let initial = scan(
+        &[
+            (&[10], file(1, 1), 101),
+            (&[40], folder(3), 0),
+            (&[40, 12], file(4, 1), 102),
+        ],
+        10,
+    );
+    index.step(&Toy, &initial.view, &initial.msg, initial.now);
+    let lock = Msg::Batch {
+        reports: Vec::new(),
+        rescanned: Vec::new(),
+        unreadable: vec![path(&[40])],
+        listed: Vec::new(),
+    };
+    index.step(&Toy, &initial.view, &lock, 20);
+    assert_eq!(index.unreadable(), &[path(&[40])]);
+    assert!(index.row(&path(&[40, 12])).is_some_and(|r| r.stale));
+    let edited = file(1, 25);
+    let view = Disk(vec![
+        (path(&[10]), edited, content(102)),
+        (path(&[40]), folder(3), content(0)),
+        (path(&[40, 12]), file(4, 1), content(102)),
+    ]);
+    let edit_a = Msg::Batch {
+        reports: vec![anthology_vault::index::Report {
+            event: anthology_vault::index::Event::Changed(path(&[10]), Kind::File),
+            stat: Some(edited),
+        }],
+        rescanned: Vec::new(),
+        unreadable: Vec::new(),
+        listed: Vec::new(),
+    };
+    let out = index.step(&Toy, &view, &edit_a, 30);
+    assert_eq!(out.reads, vec![path(&[10])]);
+    assert_eq!(index.unreadable(), &[path(&[40])]);
+    assert!(index.row(&path(&[10])).is_some_and(|r| !r.stale));
+    assert!(index.row(&path(&[40, 12])).is_some_and(|r| r.stale));
+}
+
+#[test]
+fn listing_a_folder_clears_its_stale_mark_while_a_refused_child_stays_stale() {
+    let mut index = Index::new();
+    let initial = scan(
+        &[
+            (&[40], folder(3), 0),
+            (&[40, 12], file(4, 1), 101),
+            (&[40, 41], folder(5), 0),
+            (&[40, 41, 11], file(6, 1), 102),
+        ],
+        10,
+    );
+    index.step(&Toy, &initial.view, &initial.msg, initial.now);
+    let lock = Msg::Batch {
+        reports: Vec::new(),
+        rescanned: Vec::new(),
+        unreadable: vec![path(&[40])],
+        listed: Vec::new(),
+    };
+    index.step(&Toy, &initial.view, &lock, 20);
+    assert!(index.row(&path(&[40, 12])).is_some_and(|r| r.stale));
+    assert!(index.row(&path(&[40, 41, 11])).is_some_and(|r| r.stale));
+    let relist = Msg::Batch {
+        reports: Vec::new(),
+        rescanned: Vec::new(),
+        unreadable: vec![path(&[40, 41])],
+        listed: vec![path(&[40])],
+    };
+    index.step(&Toy, &initial.view, &relist, 30);
+    assert_eq!(index.unreadable(), &[path(&[40, 41])]);
+    assert!(index.row(&path(&[40, 12])).is_some_and(|r| !r.stale));
+    assert!(index.row(&path(&[40, 41, 11])).is_some_and(|r| r.stale));
+}
+
+#[test]
+fn covers_matches_paths_with_case_folding() {
+    let mut index = Index::new();
+    let initial = scan(&[(&[40], folder(3), 0), (&[40, 12], file(4, 1), 101)], 10);
+    index.step(&Toy, &initial.view, &initial.msg, initial.now);
+    let lock = Msg::Batch {
+        reports: Vec::new(),
+        rescanned: Vec::new(),
+        unreadable: vec![path(&[40])],
+        listed: Vec::new(),
+    };
+    index.step(&Toy, &initial.view, &lock, 20);
+    assert_eq!(index.unreadable(), &[path(&[40])]);
+    let listed_upper = Msg::Batch {
+        reports: Vec::new(),
+        rescanned: Vec::new(),
+        unreadable: Vec::new(),
+        listed: vec![path(&[50])],
+    };
+    index.step(&Toy, &initial.view, &listed_upper, 30);
+    assert!(index.unreadable().is_empty());
+    assert!(index.row(&path(&[40, 12])).is_some_and(|r| !r.stale));
+    index.step(&Toy, &initial.view, &lock, 40);
+    assert_eq!(index.unreadable(), &[path(&[40])]);
+    let report_upper = Msg::Batch {
+        reports: vec![anthology_vault::index::Report {
+            event: anthology_vault::index::Event::Changed(path(&[50]), Kind::Dir),
+            stat: Some(folder(3)),
+        }],
+        rescanned: Vec::new(),
+        unreadable: Vec::new(),
+        listed: Vec::new(),
+    };
+    index.step(&Toy, &initial.view, &report_upper, 50);
+    assert!(index.unreadable().is_empty());
+}
+
+#[test]
+fn readable_report_under_unreadable_folder_stays_stale_until_listed() {
+    let mut index = Index::new();
+    let initial = scan(&[(&[40], folder(3), 0), (&[40, 12], file(4, 1), 101)], 10);
+    index.step(&Toy, &initial.view, &initial.msg, initial.now);
+    let lock = Msg::Batch {
+        reports: Vec::new(),
+        rescanned: Vec::new(),
+        unreadable: vec![path(&[40])],
+        listed: Vec::new(),
+    };
+    index.step(&Toy, &initial.view, &lock, 20);
+    let updated = file(4, 25);
+    let view = Disk(vec![
+        (path(&[40]), folder(3), content(0)),
+        (path(&[40, 12]), updated, content(102)),
+    ]);
+    let child_report = Msg::Batch {
+        reports: vec![anthology_vault::index::Report {
+            event: anthology_vault::index::Event::Changed(path(&[40, 12]), Kind::File),
+            stat: Some(updated),
+        }],
+        rescanned: Vec::new(),
+        unreadable: Vec::new(),
+        listed: Vec::new(),
+    };
+    let out = index.step(&Toy, &view, &child_report, 30);
+    assert!(out.reads.is_empty());
+    assert_eq!(index.unreadable(), &[path(&[40])]);
+    let row = index.row(&path(&[40, 12])).expect("row");
+    assert!(row.stale);
+    assert_eq!(row.content, Some(content(101)));
+    let list_folder = Msg::Batch {
+        reports: Vec::new(),
+        rescanned: Vec::new(),
+        unreadable: Vec::new(),
+        listed: vec![path(&[40])],
+    };
+    let out = index.step(&Toy, &view, &list_folder, 40);
+    assert_eq!(out.reads, vec![path(&[40, 12])]);
+    assert!(index.unreadable().is_empty());
+    let row = index.row(&path(&[40, 12])).expect("row");
+    assert!(!row.stale);
+    assert_eq!(row.content, Some(content(102)));
 }

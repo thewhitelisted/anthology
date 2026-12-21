@@ -97,6 +97,7 @@ pub enum Msg {
         reports: Vec<Report>,
         rescanned: Vec<Path>,
         unreadable: Vec<Path>,
+        listed: Vec<Path>,
     },
     Own {
         reports: Vec<Report>,
@@ -212,4 +213,41 @@ pub fn wanted(p: &[Name]) -> bool {
 
 pub fn blocked(unreadable: &[Path], p: &[Name]) -> bool {
     unreadable.iter().any(|u| p.starts_with(u))
+}
+
+pub(crate) fn next_unreadable<E: Env>(
+    env: &E,
+    old: &[Path],
+    reports: &[Report],
+    rescanned: &[Path],
+    unreadable: &[Path],
+    listed: &[Path],
+) -> Vec<Path> {
+    if old.is_empty() {
+        return unreadable.to_vec();
+    }
+    let roots: Vec<Path> = rescanned
+        .iter()
+        .chain(listed)
+        .chain(reports.iter().flat_map(|r| {
+            r.event
+                .pre_subject()
+                .into_iter()
+                .chain(r.event.post_subject())
+        }))
+        .map(|p| env.fold_path(p))
+        .collect();
+    let mut next: Vec<Path> = old
+        .iter()
+        .filter(|x| {
+            if unreadable.contains(x) {
+                return false;
+            }
+            let folded = env.fold_path(x);
+            !roots.iter().any(|r| folded.starts_with(r))
+        })
+        .cloned()
+        .collect();
+    next.extend(unreadable.iter().cloned());
+    next
 }

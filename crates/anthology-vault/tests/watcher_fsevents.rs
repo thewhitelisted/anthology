@@ -61,9 +61,7 @@ fn collect_until(
         match rx.recv_timeout(left) {
             Ok(WatchMessage::Batch(batch)) => {
                 assert!(
-                    !(batch.events.is_empty()
-                        && batch.rescanned.is_empty()
-                        && batch.unreadable.is_empty()),
+                    !batch.is_empty() || !batch.listed.is_empty(),
                     "the watcher sent an empty batch after {seen:?}"
                 );
                 seen.extend(batch.events);

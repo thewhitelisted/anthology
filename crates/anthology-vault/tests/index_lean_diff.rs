@@ -119,6 +119,7 @@ fn parse_msg(s: &str) -> Msg {
             reports: parse_list(f[1], parse_report),
             rescanned: parse_list(f[2], parse_path),
             unreadable: parse_list(f[3], parse_path),
+            listed: parse_list(f[4], parse_path),
         },
         "O" => Msg::Own {
             reports: parse_list(f[1], parse_report),

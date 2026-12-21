@@ -620,9 +620,11 @@ pub fn open<V: Volume + Send + Sync + 'static>(
         },
         &mut carried,
     );
+    let mut unreadable: BTreeSet<PathBuf> = BTreeSet::new();
     let message = match initial {
         Settled::RootLost => Some(WatchMessage::RootLost),
         Settled::Batch(batch) => {
+            unreadable.extend(batch.unreadable.iter().map(|(p, _)| p.clone()));
             let report = if report_events {
                 batch
             } else {
@@ -651,7 +653,7 @@ pub fn open<V: Volume + Send + Sync + 'static>(
     let worker = thread::Builder::new()
         .name("anthology-watcher".into())
         .spawn(move || {
-            work(&worker_shared, &raw_rx, carried);
+            work(&worker_shared, &raw_rx, carried, unreadable);
             if let Ok(mut out) = worker_shared.out.lock() {
                 *out = None;
             }
@@ -823,7 +825,36 @@ fn handle<V: Volume>(
     }
 }
 
-fn work<V: Volume>(shared: &Shared<V>, raw_rx: &Receiver<Raw>, mut carried: Touched) {
+fn track_unreadable<F: FsView>(fs: &F, held: &mut BTreeSet<PathBuf>, batch: &WatchBatch) -> bool {
+    let mut cleared = false;
+    if !held.is_empty() {
+        let before = held.len();
+        held.retain(|u| {
+            let covered_by_listed = batch.listed.iter().any(|l| folded_under(fs, l, u));
+            let covered_by_rescan = batch.rescanned.iter().any(|r| folded_under(fs, r, u));
+            let covered_by_event = batch.events.iter().any(|e| match e {
+                WatchEvent::Removed { was } => folded_under(fs, &was.path, u),
+                WatchEvent::Renamed { from, to, .. } => {
+                    folded_under(fs, &from.path, u) || folded_under(fs, &to.path, u)
+                }
+                WatchEvent::Created { now } | WatchEvent::Changed { now } => {
+                    folded_under(fs, &now.path, u)
+                }
+            });
+            !(covered_by_listed || covered_by_rescan || covered_by_event)
+        });
+        cleared = held.len() < before;
+    }
+    held.extend(batch.unreadable.iter().map(|(p, _)| p.clone()));
+    cleared
+}
+
+fn work<V: Volume>(
+    shared: &Shared<V>,
+    raw_rx: &Receiver<Raw>,
+    mut carried: Touched,
+    mut unreadable: BTreeSet<PathBuf>,
+) {
     while let Some(mut pending) = collect(raw_rx) {
         if pending.stop {
             return;
@@ -854,7 +885,9 @@ fn work<V: Volume>(shared: &Shared<V>, raw_rx: &Receiver<Raw>, mut carried: Touc
                 return;
             }
         };
-        if !batch.is_empty() && send(&shared.out, WatchMessage::Batch(batch)).is_err() {
+        let cleared = track_unreadable(&Spelled::new(&shared.volume), &mut unreadable, &batch);
+        if (!batch.is_empty() || cleared) && send(&shared.out, WatchMessage::Batch(batch)).is_err()
+        {
             return;
         }
         drop(shadow);

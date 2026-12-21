@@ -4,7 +4,9 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
-use super::{Env, Event, Meta, Msg, Name, Path, Report, Time, Written, Wrote, blocked};
+use super::{
+    Env, Event, Meta, Msg, Name, Path, Report, Time, Written, Wrote, blocked, next_unreadable,
+};
 use crate::watcher::{OwnWrite, Shadow, WatchBatch, WatchEvent, WatchMessage};
 
 pub fn path_of(rel: &std::path::Path) -> Path {
@@ -152,17 +154,26 @@ impl<E: Env> Feed<E> {
             }
         }
         let unreadable = self.spelled(&batch.unreadable, &table);
+        let listed: Vec<Path> = batch.listed.iter().map(|l| path_of(l)).collect();
         let mut rescanned: Vec<Path> = batch.rescanned.iter().map(|r| path_of(r)).collect();
-        let mut extra: Vec<Path> = Vec::new();
-        if std::mem::take(&mut self.lost) {
-            extra.push(Path::from(Vec::new()));
+        if std::mem::take(&mut self.lost) && !rescanned.iter().any(|r| r.is_empty()) {
+            rescanned.push(Path::from(Vec::new()));
         }
-        extra.extend(
-            self.unreadable
-                .iter()
-                .filter(|u| !blocked(&unreadable, u))
-                .cloned(),
+        let next = next_unreadable(
+            &self.env,
+            &self.unreadable,
+            &reports,
+            &rescanned,
+            &unreadable,
+            &listed,
         );
+        let mut extra: Vec<Path> = self
+            .unreadable
+            .iter()
+            .filter(|u| !blocked(&next, u))
+            .cloned()
+            .collect();
+        extra.sort_by_key(|p| p.len());
         for p in extra {
             let folded = self.env.fold_path(&p);
             if !rescanned
@@ -172,11 +183,12 @@ impl<E: Env> Feed<E> {
                 rescanned.push(p);
             }
         }
-        self.unreadable = unreadable.clone();
+        self.unreadable = next;
         Msg::Batch {
             reports,
             rescanned,
             unreadable,
+            listed,
         }
     }
 
