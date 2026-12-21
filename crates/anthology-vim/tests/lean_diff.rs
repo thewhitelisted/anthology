@@ -1263,6 +1263,527 @@ fn verify_esc_caret(oracle: &mut LeanOracle) {
     assert_eq!(pending_answer, "1 insert 0 NONE NONE");
 }
 
+fn apply_lean_plan(
+    text: &str,
+    op: &str,
+    linewise: bool,
+    start: usize,
+    end: usize,
+    inserted: &str,
+) -> String {
+    match op {
+        "del" | "ovr" => format!("{}{inserted}{}", &text[..start], &text[end..]),
+        "chg" => {
+            let cut = if linewise && end > start {
+                let buf = loaded(text);
+                let last_line = buf
+                    .line_column(end.saturating_sub(1).max(start))
+                    .map(|(l, _)| l)
+                    .unwrap_or(0);
+                buf.line_content_range(last_line)
+                    .map(|r| r.end)
+                    .unwrap_or(end)
+            } else {
+                end
+            };
+            format!("{}{inserted}{}", &text[..start], &text[cut..])
+        }
+        "tog" => {
+            let toggled: String = text[start..end]
+                .chars()
+                .flat_map(|c| {
+                    if c.is_uppercase() {
+                        c.to_lowercase().collect::<Vec<_>>()
+                    } else if c.is_lowercase() {
+                        c.to_uppercase().collect::<Vec<_>>()
+                    } else {
+                        vec![c]
+                    }
+                })
+                .collect();
+            format!("{}{toggled}{}", &text[..start], &text[end..])
+        }
+        "ind" | "ded" => {
+            if start == end {
+                return text.to_owned();
+            }
+            let mut buf = loaded(text);
+            let first = buf.line_column(start).map(|(l, _)| l).unwrap_or(0);
+            let last = buf
+                .line_column(end.saturating_sub(1).max(start))
+                .map(|(l, _)| l)
+                .unwrap_or(first);
+            let mut edits = Vec::new();
+            for line in first..=last {
+                let cr = buf.line_content_range(line).expect("line");
+                if op == "ind" {
+                    edits.push(anthology_text::Edit::new(cr.start..cr.start, "  "));
+                } else {
+                    let s = buf.slice(cr.clone()).expect("slice");
+                    let strip = if s.starts_with("  ") {
+                        2
+                    } else if s.starts_with(' ') || s.starts_with('\t') {
+                        1
+                    } else {
+                        0
+                    };
+                    if strip > 0 {
+                        edits.push(anthology_text::Edit::new(cr.start..cr.start + strip, ""));
+                    }
+                }
+            }
+            if !edits.is_empty() {
+                buf.replace_ranges(&edits).expect("shift");
+            }
+            buf.text()
+        }
+        other => panic!("unknown plan op {other}"),
+    }
+}
+
+fn verify_visual_dot_repeat(oracle: &mut LeanOracle) {
+    let cases: &[(&str, &str, usize, usize, &str, char, &str)] = &[
+        ("abc def ghi", "vchar", 0, 2, "del", 'd', ""),
+        ("abc def ghi", "vchar", 2, 0, "del", 'x', ""),
+        ("abc def ghi", "vchar", 0, 2, "chg", 'c', "XY"),
+        ("abc def ghi", "vchar", 0, 2, "chg", 's', "é"),
+        ("abcd\nefgh\nijkl\nmnop", "vchar", 1, 6, "del", 'd', ""),
+        ("abcd\nefgh\nij\nmnop", "vchar", 1, 8, "del", 'd', ""),
+        ("a\nb\nc\nd\ne", "vline", 0, 2, "del", 'd', ""),
+        ("a\nb\nc\nd", "vline", 0, 2, "ind", '>', ""),
+        ("  a\n  b\n  c\n  d", "vline", 0, 4, "ded", '<', ""),
+        ("a\nb\nc\nd", "vline", 0, 2, "chg", 'c', "ZZ"),
+        ("日本\nab", "vchar", 0, 3, "tog", '~', ""),
+        ("a\u{0301}b\u{0301}cd", "vchar", 0, 3, "del", 'd', ""),
+        ("ab\r\ncd\r\nef", "vchar", 1, 2, "del", 'd', ""),
+        ("ab\r\ncd\r\nef", "vline", 0, 4, "del", 'd', ""),
+    ];
+
+    for &(text, kind_str, anchor, head, op_str, op_key, typed) in cases {
+        let base = loaded(text);
+        let base_spec = plain_lines(&base);
+        let visual_kind = if kind_str == "vline" {
+            VisualKind::Line
+        } else {
+            VisualKind::Char
+        };
+        for &(orig_str, via_mouse) in &[("kbd", false), ("mouse", true)] {
+            let rec_query = format!(
+                "DOTVREC {base_spec} {kind_str} {anchor} {head} {op_str} {} {orig_str}",
+                typed.len()
+            );
+            let rec_answer = oracle.ask(&rec_query);
+            let rec_parts: Vec<&str> = rec_answer.split(' ').collect();
+            assert_eq!(rec_parts[0], "OK", "{rec_query} => {rec_answer}");
+            let lw_str = rec_parts[1];
+            let ext_lines = rec_parts[2];
+            let ext_last = rec_parts[3];
+            let typed_len = rec_parts[4];
+
+            let mut buf = loaded(text);
+            let mut doc = parse(&buf.text());
+            let mut sel = Selection::caret(anchor);
+            let mut eng = VimEngine::new(VimConfig::default());
+            if via_mouse {
+                sel = eng
+                    .enter_visual(
+                        visual_kind,
+                        Selection {
+                            anchor,
+                            head,
+                            kind: SelectionKind::Exclusive,
+                        },
+                    )
+                    .expect("enter_visual");
+            } else {
+                let enter_ch = if visual_kind == VisualKind::Line {
+                    'V'
+                } else {
+                    'v'
+                };
+                (eng, _, _) = drive_engine(
+                    eng,
+                    Input::Key(Key::char(enter_ch).expect("v/V")),
+                    &mut buf,
+                    &mut doc,
+                    &mut sel,
+                    false,
+                );
+                sel = Selection {
+                    anchor,
+                    head,
+                    kind: SelectionKind::Visual(visual_kind),
+                };
+            }
+            (eng, _, _) = drive_engine(
+                eng,
+                Input::Key(Key::char(op_key).expect("op")),
+                &mut buf,
+                &mut doc,
+                &mut sel,
+                false,
+            );
+            if op_str == "chg" {
+                if !typed.is_empty() {
+                    (eng, _, _) = drive_engine(
+                        eng,
+                        Input::Text(typed.to_owned()),
+                        &mut buf,
+                        &mut doc,
+                        &mut sel,
+                        false,
+                    );
+                }
+                (eng, _, _) = drive_engine(
+                    eng,
+                    Input::Key(Key::new(KeyCode::Esc, Modifiers::NONE).expect("esc")),
+                    &mut buf,
+                    &mut doc,
+                    &mut sel,
+                    false,
+                );
+            }
+            let mid_text = buf.text();
+            let mid_buf = loaded(&mid_text);
+            let mid_spec = plain_lines(&mid_buf);
+            let mid_bounds = grapheme_boundaries(&mid_buf);
+
+            for &caret in &mid_bounds {
+                for count_opt in [None, Some(3usize)] {
+                    let count_str = count_opt.map_or("-".to_owned(), |k| k.to_string());
+                    let rep_query = format!(
+                        "DOTVREP {mid_spec} {op_str} {typed_len} {lw_str} {ext_lines} {ext_last} {caret} {count_str}"
+                    );
+                    let rep_answer = oracle.ask(&rep_query);
+                    let rep_parts: Vec<&str> = rep_answer.split(' ').collect();
+                    let plan_op = rep_parts[0];
+                    let plan_lw = rep_parts[1] == "1";
+                    let (ps, pe) = rep_parts[2].split_once(':').expect("start:end");
+                    let p_start: usize = ps.parse().expect("start");
+                    let p_end: usize = pe.parse().expect("end");
+                    let expected =
+                        apply_lean_plan(&mid_text, plan_op, plan_lw, p_start, p_end, typed);
+
+                    let mut rbuf = loaded(&mid_text);
+                    let mut rdoc = parse(&rbuf.text());
+                    let mut rsel = Selection::caret(caret);
+                    let mut reng = eng.clone();
+                    if let Some(k) = count_opt {
+                        let digit = char::from(b'0' + k as u8);
+                        (reng, _, _) = drive_engine(
+                            reng,
+                            Input::Key(Key::char(digit).expect("digit")),
+                            &mut rbuf,
+                            &mut rdoc,
+                            &mut rsel,
+                            false,
+                        );
+                    }
+                    (_, _, _) = drive_engine(
+                        reng,
+                        Input::Key(Key::char('.').expect(".")),
+                        &mut rbuf,
+                        &mut rdoc,
+                        &mut rsel,
+                        false,
+                    );
+                    assert_eq!(
+                        rbuf.text(),
+                        expected,
+                        "visual dot mismatch text={text:?} {kind_str} {anchor}..{head} op={op_key} {orig_str} caret={caret} count={count_opt:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn verify_replace_dot_repeat(oracle: &mut LeanOracle) {
+    let cases: &[(&str, usize, &[Option<&str>], usize)] = &[
+        ("abcdefghij", 0, &[Some("x"), Some("y")], 1),
+        ("abc", 1, &[Some("x"), Some("y"), Some("z")], 1),
+        (
+            "abcdef",
+            0,
+            &[Some("x"), Some("y"), Some("z"), None, None],
+            1,
+        ),
+        ("abcdef", 1, &[Some("x"), None, None, None, Some("q")], 1),
+        ("abcdefghij", 0, &[Some("x"), Some("y")], 3),
+        ("abc", 0, &[Some("x"), Some("y")], 3),
+        ("abcdefgh", 0, &[Some("x"), Some("y"), None], 2),
+        (
+            "ab\ncd",
+            1,
+            &[Some("x"), Some("y"), Some("z"), None, None],
+            1,
+        ),
+        ("ab\r\ncd", 1, &[Some("x"), Some("y"), None], 1),
+        ("日本語", 0, &[Some("x")], 1),
+        ("a\u{0301}b\u{0301}c", 0, &[Some("日")], 1),
+        ("abcd", 1, &[], 1),
+        ("abcd", 1, &[Some("x"), Some("y"), None, None], 3),
+    ];
+
+    for &(text, start, keys, session_count) in cases {
+        let base = loaded(text);
+        let base_spec = plain_lines(&base);
+        let key_tokens: Vec<String> = keys
+            .iter()
+            .map(|k| match k {
+                Some(s) => format!("T:{}", s.len()),
+                None => "B".to_owned(),
+            })
+            .collect();
+        let keys_arg = if key_tokens.is_empty() {
+            "-".to_owned()
+        } else {
+            key_tokens.join(",")
+        };
+
+        let run_query = format!("DOTRRUN {base_spec} {start} {keys_arg}");
+        let run_answer = oracle.ask(&run_query);
+        let run_parts: Vec<&str> = run_answer.split(' ').collect();
+        let lean_caret: usize = run_parts[0].parse().expect("caret");
+        let lean_net_str = run_parts[2];
+        let lean_edits_str = run_parts[3];
+
+        let mut expected_pre_esc = text.to_owned();
+        if lean_edits_str != "-" {
+            let mut key_iter = keys.iter();
+            for tok in lean_edits_str.split(',') {
+                if let Some(rest) = tok.strip_prefix("T:") {
+                    let typed_s = loop {
+                        if let Some(Some(s)) = key_iter.next() {
+                            break *s;
+                        }
+                    };
+                    let ps: Vec<&str> = rest.split(':').collect();
+                    let s: usize = ps[0].parse().expect("s");
+                    let e: usize = ps[1].parse().expect("e");
+                    expected_pre_esc = format!(
+                        "{}{typed_s}{}",
+                        &expected_pre_esc[..s],
+                        &expected_pre_esc[e..]
+                    );
+                } else if let Some(rest) = tok.strip_prefix("R:") {
+                    let ps: Vec<&str> = rest.split(':').collect();
+                    let s: usize = ps[0].parse().expect("s");
+                    let e: usize = ps[1].parse().expect("e");
+                    let orig = if ps[2] == "-" {
+                        ""
+                    } else {
+                        let os: usize = ps[2].parse().expect("os");
+                        let oe: usize = ps[3].parse().expect("oe");
+                        &text[os..oe]
+                    };
+                    expected_pre_esc =
+                        format!("{}{orig}{}", &expected_pre_esc[..s], &expected_pre_esc[e..]);
+                } else {
+                    panic!("unknown edit token {tok}");
+                }
+            }
+        }
+
+        let mut net_clusters: Vec<&str> = Vec::new();
+        for k in keys {
+            match k {
+                Some(s) => net_clusters.push(s),
+                None => {
+                    net_clusters.pop();
+                }
+            }
+        }
+        let net_text: String = net_clusters.concat();
+
+        let mut buf = loaded(text);
+        let mut doc = parse(&buf.text());
+        let mut sel = Selection::caret(0);
+        let mut eng = VimEngine::new(VimConfig::default());
+        (eng, _, _) = drive_engine(
+            eng,
+            Input::Key(Key::char('x').expect("x")),
+            &mut buf,
+            &mut doc,
+            &mut sel,
+            false,
+        );
+        let prev_change = eng.last_change().cloned();
+        buf = loaded(text);
+        doc = parse(&buf.text());
+        sel = Selection::caret(start);
+
+        if session_count > 1 {
+            let digit = char::from(b'0' + session_count as u8);
+            (eng, _, _) = drive_engine(
+                eng,
+                Input::Key(Key::char(digit).expect("digit")),
+                &mut buf,
+                &mut doc,
+                &mut sel,
+                false,
+            );
+        }
+        (eng, _, _) = drive_engine(
+            eng,
+            Input::Key(Key::char('R').expect("R")),
+            &mut buf,
+            &mut doc,
+            &mut sel,
+            false,
+        );
+        let bs = Key::new(KeyCode::Backspace, Modifiers::NONE).expect("bs");
+        for k in keys {
+            let inp = match k {
+                Some(s) => Input::Text((*s).to_owned()),
+                None => Input::Key(bs),
+            };
+            (eng, _, _) = drive_engine(eng, inp, &mut buf, &mut doc, &mut sel, false);
+        }
+
+        assert_eq!(
+            buf.text(),
+            expected_pre_esc,
+            "replace session text mismatch for {text:?} start={start} keys={keys:?}"
+        );
+        assert_eq!(
+            sel.head, lean_caret,
+            "replace session caret mismatch for {text:?} start={start} keys={keys:?}"
+        );
+
+        let pre_esc_text = buf.text();
+        let pre_esc_spec = plain_lines(&loaded(&pre_esc_text));
+        let exit_query =
+            format!("DOTREXIT {pre_esc_spec} {lean_caret} {lean_net_str} {session_count}");
+        let exit_answer = oracle.ask(&exit_query);
+        let exit_parts: Vec<&str> = exit_answer.split(' ').collect();
+
+        (eng, _, _) = drive_engine(
+            eng,
+            Input::Key(Key::new(KeyCode::Esc, Modifiers::NONE).expect("esc")),
+            &mut buf,
+            &mut doc,
+            &mut sel,
+            false,
+        );
+
+        let expected_mid = if exit_parts[0] == "NONE" {
+            pre_esc_text.clone()
+        } else {
+            let ps: Vec<&str> = exit_parts[0].split(':').collect();
+            let s: usize = ps[1].parse().expect("s");
+            let e: usize = ps[2].parse().expect("e");
+            let rep = net_text.repeat(session_count - 1);
+            format!("{}{rep}{}", &pre_esc_text[..s], &pre_esc_text[e..])
+        };
+        assert_eq!(
+            buf.text(),
+            expected_mid,
+            "replace exit text mismatch for {exit_query}"
+        );
+
+        if exit_parts[1] == "PREV" {
+            assert_eq!(
+                eng.last_change(),
+                prev_change.as_ref(),
+                "empty replace must preserve previous last_change"
+            );
+            continue;
+        }
+
+        let stored_count: usize = exit_parts[1]
+            .strip_prefix("NEW:")
+            .expect("NEW:<count>")
+            .parse()
+            .expect("count");
+        let mid_text = buf.text();
+        let mid_buf = loaded(&mid_text);
+        let mid_spec = plain_lines(&mid_buf);
+        let mid_bounds = grapheme_boundaries(&mid_buf);
+
+        for &caret in &mid_bounds {
+            for dot_count in [None, Some(3usize)] {
+                let count_arg = dot_count.map_or("-".to_owned(), |k| k.to_string());
+                let dot_query =
+                    format!("DOTRDOT {mid_spec} {lean_net_str} {stored_count} {caret} {count_arg}");
+                let dot_answer = oracle.ask(&dot_query);
+                let dp: Vec<&str> = dot_answer.split(' ').collect();
+                let (ds, de) = dp[0].split_once(':').expect("start:end");
+                let d_start: usize = ds.parse().expect("start");
+                let d_end: usize = de.parse().expect("end");
+                let new_count: usize = dp[2].parse().expect("new_count");
+                let expected_after = format!(
+                    "{}{}{}",
+                    &mid_text[..d_start],
+                    net_text.repeat(new_count),
+                    &mid_text[d_end..]
+                );
+
+                let mut rbuf = loaded(&mid_text);
+                let mut rdoc = parse(&rbuf.text());
+                let mut rsel = Selection::caret(caret);
+                let mut reng = eng.clone();
+                if let Some(k) = dot_count {
+                    let digit = char::from(b'0' + k as u8);
+                    (reng, _, _) = drive_engine(
+                        reng,
+                        Input::Key(Key::char(digit).expect("digit")),
+                        &mut rbuf,
+                        &mut rdoc,
+                        &mut rsel,
+                        false,
+                    );
+                }
+                (reng, _, _) = drive_engine(
+                    reng,
+                    Input::Key(Key::char('.').expect(".")),
+                    &mut rbuf,
+                    &mut rdoc,
+                    &mut rsel,
+                    false,
+                );
+                assert_eq!(
+                    rbuf.text(),
+                    expected_after,
+                    "replace dot mismatch for {dot_query}"
+                );
+
+                if dot_count.is_some() {
+                    let after_text = rbuf.text();
+                    let after_spec = plain_lines(&loaded(&after_text));
+                    let dot2_query = format!("DOTRDOT {after_spec} {lean_net_str} {new_count} 0 -");
+                    let dot2_answer = oracle.ask(&dot2_query);
+                    let dp2: Vec<&str> = dot2_answer.split(' ').collect();
+                    let (ds2, de2) = dp2[0].split_once(':').expect("start:end");
+                    let d2_start: usize = ds2.parse().expect("start");
+                    let d2_end: usize = de2.parse().expect("end");
+                    let new_count2: usize = dp2[2].parse().expect("new_count2");
+                    let expected_after2 = format!(
+                        "{}{}{}",
+                        &after_text[..d2_start],
+                        net_text.repeat(new_count2),
+                        &after_text[d2_end..]
+                    );
+                    rsel = Selection::caret(0);
+                    (_, _, _) = drive_engine(
+                        reng,
+                        Input::Key(Key::char('.').expect(".")),
+                        &mut rbuf,
+                        &mut rdoc,
+                        &mut rsel,
+                        false,
+                    );
+                    assert_eq!(
+                        rbuf.text(),
+                        expected_after2,
+                        "replace kept count mismatch for {dot2_query}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 #[ignore = "builds and queries the Lean anthology-vim-model"]
 fn lean_vim_model_matches_rust() {
@@ -1275,4 +1796,6 @@ fn lean_vim_model_matches_rust() {
     verify_visual_entry_and_exit(&mut oracle);
     verify_extent_repeat(&mut oracle);
     verify_esc_caret(&mut oracle);
+    verify_visual_dot_repeat(&mut oracle);
+    verify_replace_dot_repeat(&mut oracle);
 }

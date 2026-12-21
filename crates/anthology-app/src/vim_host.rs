@@ -7,8 +7,8 @@ use anthology_parse::Span;
 use anthology_text::{AppliedEdit, Edit, Loaded, Selection, SelectionKind, TextBuffer, VisualKind};
 use anthology_vim::{
     BufferEffect, CommandName, ConfigError, Context, Continuation, Effect, Engine, Input, Key,
-    KeyCode, KeyMapping, Location, MapMode, MapTarget, Mode, Modifiers, NoteId, RecordedChange,
-    VimConfig, VimEngine, clamp_normal_caret, parse_key_sequence, snap_grapheme,
+    KeyCode, KeyMapping, Location, MapMode, MapTarget, Mode, Modifiers, NoteId, Operator,
+    RecordedChange, VimConfig, VimEngine, clamp_normal_caret, parse_key_sequence, snap_grapheme,
 };
 use gpui::Keystroke;
 
@@ -336,9 +336,14 @@ impl VimHost {
             return None;
         }
         match self.engine.last_change()? {
-            RecordedChange::Insert { text } | RecordedChange::ChangeExtent { text, .. } => {
-                Some(text.clone())
+            RecordedChange::Insert { text }
+            | RecordedChange::ChangeExtent { text, .. }
+            | RecordedChange::Visual {
+                op: Operator::Change,
+                text,
+                ..
             }
+            | RecordedChange::Replace { text, .. } => Some(text.clone()),
             RecordedChange::OperatorTextObject {
                 replacement: Some(text),
                 ..

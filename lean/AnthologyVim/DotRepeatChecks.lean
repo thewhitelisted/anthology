@@ -96,15 +96,15 @@ def sessionHolds (p : DotPolicy) (cs : List Char) : Bool :=
       exit.2 = (if refTyped.isEmpty then prev
         else some (.replace { typed := refTyped.map Char.utf8Size, count := k }))
 
-def sessionTexts : List (List Char) := dotTexts 2 2
+def dotSessionTexts : List (List Char) := dotTexts 2 2
 
-#guard sessionTexts.length = 182
+#guard dotSessionTexts.length = 182
 #guard (sessionKeys 4).eraseDups.length = 121
-#guard sessionTexts.all (sessionHolds .correct)
-#guard !sessionTexts.all (sessionHolds { backspaceClamped := false })
-#guard !sessionTexts.all (sessionHolds { backspaceRestores := false })
-#guard !sessionTexts.all (sessionHolds { recordsNetText := false })
-#guard !sessionTexts.all (sessionHolds { countedSessionOverwrites := false })
+#guard dotSessionTexts.all (sessionHolds .correct)
+#guard !dotSessionTexts.all (sessionHolds { backspaceClamped := false })
+#guard !dotSessionTexts.all (sessionHolds { backspaceRestores := false })
+#guard !dotSessionTexts.all (sessionHolds { recordsNetText := false })
+#guard !dotSessionTexts.all (sessionHolds { countedSessionOverwrites := false })
 
 def netWords : List (List Char) :=
   [['x'], ['日'], ['x', 'x'], ['x', '日'], ['日', 'x'], ['日', '日']]
@@ -127,11 +127,11 @@ def replaceDotHolds (p : DotPolicy) (cs : List Char) : Bool :=
         (copies * net.length) &&
       r' = .replace { r with count := copies }
 
-#guard sessionTexts.all (replaceDotHolds .correct)
-#guard !sessionTexts.all (replaceDotHolds { replaceOverwrites := false })
-#guard !sessionTexts.all (replaceDotHolds { overwriteStopsAtLineEnd := false })
-#guard !sessionTexts.all (replaceDotHolds { replaceCountsClusters := false })
-#guard !sessionTexts.all (replaceDotHolds { countRepeatsText := false })
-#guard !sessionTexts.all (replaceDotHolds { countIsKept := false })
+#guard dotSessionTexts.all (replaceDotHolds .correct)
+#guard !dotSessionTexts.all (replaceDotHolds { replaceOverwrites := false })
+#guard !dotSessionTexts.all (replaceDotHolds { overwriteStopsAtLineEnd := false })
+#guard !dotSessionTexts.all (replaceDotHolds { replaceCountsClusters := false })
+#guard !dotSessionTexts.all (replaceDotHolds { countRepeatsText := false })
+#guard !dotSessionTexts.all (replaceDotHolds { countIsKept := false })
 
 end AnthologyVim.Examples
