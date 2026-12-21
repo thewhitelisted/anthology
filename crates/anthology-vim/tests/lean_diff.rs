@@ -9,8 +9,8 @@ use anthology_text::{Loaded, SelectUnit, Selection, SelectionKind, TextBuffer, V
 use anthology_vim::{
     BufferEffect, CommandCatalogue, CommandName, ConfirmState, Context, Effect, Engine, Input,
     JumpDirection, Key, KeyCode, LayoutQuery, Mode, Modifiers, NoteId, ObjectScope, StepOutcome,
-    Viewport, VimConfig, VimEngine, VisualLine, resolve_fenced_code, resolve_inline_object,
-    resolve_section, structural_jump,
+    Viewport, VimConfig, VimEngine, VisualLine, esc_land, resolve_fenced_code,
+    resolve_inline_object, resolve_section, structural_jump,
 };
 use unicode_properties::{EmojiStatus, UnicodeEmoji};
 
@@ -1133,6 +1133,136 @@ fn verify_extent_repeat(oracle: &mut LeanOracle) {
     assert_eq!(eng.mode(), Mode::Normal);
 }
 
+fn verify_esc_caret(oracle: &mut LeanOracle) {
+    let land_texts = [
+        "",
+        "foo",
+        "日本",
+        "e\u{0301}",
+        "ae\u{0301}x",
+        "a\n\nb",
+        "a\nb",
+        "ab\r\nc",
+        "\r\nc",
+        "ab\r\n",
+        "a\n日\r\ne\u{0301}",
+    ];
+    for text in land_texts {
+        let buf = loaded(text);
+        let spec = plain_lines(&buf);
+        for t in 0..=text.len() {
+            let expected: usize = oracle
+                .ask(&format!("ESCLAND {spec} {t}"))
+                .parse()
+                .expect("esc_land offset");
+            assert_eq!(esc_land(&buf, t), expected, "esc_land {text:?} t={t}");
+        }
+    }
+
+    let exit_keys = [
+        ("esc", Key::new(KeyCode::Esc, Modifiers::NONE).expect("esc")),
+        (
+            "ctrl_lb",
+            Key::new(KeyCode::Char('['), Modifiers::CTRL).expect("ctrl-["),
+        ),
+        (
+            "ctrl_c",
+            Key::new(KeyCode::Char('c'), Modifiers::CTRL).expect("ctrl-c"),
+        ),
+    ];
+    let session_texts = ["", "foo", "abcdefghij", "abc\ndef", "abc\r\ndef", "日本x"];
+    let insert_typed = ["", "x", "xy", "日", "a\n"];
+    let replace_typed = ["", "x", "xy", "日"];
+
+    for text in session_texts {
+        let base = loaded(text);
+        let bounds = grapheme_boundaries(&base);
+        for &start in &bounds {
+            for (is_replace, typed_list) in [(false, &insert_typed[..]), (true, &replace_typed[..])]
+            {
+                let mode_str = if is_replace { "replace" } else { "insert" };
+                for &typed in typed_list {
+                    for count in 1..=3usize {
+                        for &(key_str, exit_key) in &exit_keys {
+                            let mut buf = loaded(text);
+                            let mut doc = parse(&buf.text());
+                            let mut sel = Selection::caret(start);
+                            let mut eng = VimEngine::new(VimConfig::default());
+                            if count > 1 {
+                                let digit = char::from(b'0' + count as u8);
+                                (eng, _, _) = drive_engine(
+                                    eng,
+                                    Input::Key(Key::char(digit).expect("digit")),
+                                    &mut buf,
+                                    &mut doc,
+                                    &mut sel,
+                                    false,
+                                );
+                            }
+                            let entry_ch = if is_replace { 'R' } else { 'i' };
+                            (eng, _, _) = drive_engine(
+                                eng,
+                                Input::Key(Key::char(entry_ch).expect("entry")),
+                                &mut buf,
+                                &mut doc,
+                                &mut sel,
+                                false,
+                            );
+                            if !typed.is_empty() {
+                                (eng, _, _) = drive_engine(
+                                    eng,
+                                    Input::Text(typed.to_owned()),
+                                    &mut buf,
+                                    &mut doc,
+                                    &mut sel,
+                                    false,
+                                );
+                            }
+                            let pre_caret = sel.head;
+                            let query = format!(
+                                "ESCEXIT 0 {mode_str} 0 0 0 1 {key_str} {pre_caret} {} {count}",
+                                typed.len()
+                            );
+                            let answer = oracle.ask(&query);
+                            let parts: Vec<&str> = answer.split(' ').collect();
+                            assert_eq!(parts[0], "1", "{query}");
+                            assert_eq!(parts[1], "normal", "{query}");
+                            assert_eq!(parts[2], "0", "{query}");
+
+                            let (eng, _, _) = drive_engine(
+                                eng,
+                                Input::Key(exit_key),
+                                &mut buf,
+                                &mut doc,
+                                &mut sel,
+                                false,
+                            );
+                            assert_eq!(eng.mode(), Mode::Normal, "{query}");
+
+                            let target_idx = if parts[3] == "NONE" { 4 } else { 5 };
+                            assert_eq!(parts[target_idx], "POS", "{query} => {answer}");
+                            let target: usize =
+                                parts[target_idx + 1].parse().expect("target offset");
+                            let after_spec = plain_lines(&buf);
+                            let expected_caret: usize = oracle
+                                .ask(&format!("ESCLAND {after_spec} {target}"))
+                                .parse()
+                                .expect("expected caret");
+                            assert_eq!(
+                                sel.head, expected_caret,
+                                "text={text:?} start={start} mode={mode_str} typed={typed:?} count={count} key={key_str}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let pending_answer = oracle.ask("ESCEXIT 0 insert 0 1 0 1 esc 2 1 3");
+    assert_eq!(pending_answer, "1 insert 0 NONE NONE");
+}
+
 #[test]
 #[ignore = "builds and queries the Lean anthology-vim-model"]
 fn lean_vim_model_matches_rust() {
@@ -1144,4 +1274,5 @@ fn lean_vim_model_matches_rust() {
     verify_units(&mut oracle);
     verify_visual_entry_and_exit(&mut oracle);
     verify_extent_repeat(&mut oracle);
+    verify_esc_caret(&mut oracle);
 }

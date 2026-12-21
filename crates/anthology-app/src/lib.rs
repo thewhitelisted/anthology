@@ -5,15 +5,20 @@ pub mod editor_state;
 pub mod editor_view;
 pub mod emphasis_word;
 pub mod fonts;
+pub mod launch;
 pub mod layout_adapter;
 pub mod list_editing;
 pub mod mouse_selection;
+pub mod note_views;
 pub mod pill;
 pub mod shaper;
 pub mod task_feedback;
 pub mod task_line;
 pub mod theme;
+pub mod vault;
 pub mod vim_host;
+pub mod workspace;
+pub mod workspace_view;
 
 pub use caret_blink::CaretBlink;
 pub use command_registry::{
@@ -21,19 +26,24 @@ pub use command_registry::{
     repeat_completion_toast,
 };
 pub use editor_state::{
-    BufferState, DocumentSource, EditStamp, EditorSaveError, EditorState, MOUSE_DRAG_THRESHOLD_PX,
-    MouseDragTracker,
+    BufferChange, BufferState, DocumentSource, EditStamp, EditorSaveError, EditorState,
+    MOUSE_DRAG_THRESHOLD_PX, MouseDragTracker, ViewPosition,
 };
 pub use editor_view::{
-    CancelTask, EditorView, Quit, ToggleBulletLine, ToggleTask, ToggleTaskLine, bind_editor_keys,
-    editor_key_bindings, heading_hang_offset, resolve_ime_selection, utf8_offset_to_utf16,
-    utf16_offset_to_utf8,
+    CancelTask, EditorEvent, EditorStatus, EditorView, Quit, ToggleBulletLine, ToggleTask,
+    ToggleTaskLine, bind_editor_keys, editor_key_bindings, heading_hang_offset,
+    resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
 };
 pub use emphasis_word::{emphasis_delimiters, emphasis_word_at};
 pub use fonts::{BUNDLED_BODY_FAMILY, load_bundled_fonts};
 pub use layout_adapter::VimLayoutAdapter;
 pub use mouse_selection::{MouseSelection, Press, PressOutcome};
+pub use note_views::{NoteText, NoteView};
 pub use shaper::GpuiTextShaper;
 pub use task_feedback::{CompletionFeedback, Toast};
 pub use theme::{EditorTheme, TaskTone};
 pub use vim_host::{VimHost, VimStepReport};
+pub use workspace::{Closing, Pane, TabState, Workspace};
+pub use workspace_view::{
+    CloseActiveTab, SplitRight, WorkspaceView, allows_quit, bind_quit, bind_workspace_keys,
+};

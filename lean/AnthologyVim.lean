@@ -27,4 +27,6 @@ import AnthologyVim.DotRepeatExamples
 import AnthologyVim.DotRepeatWrong
 import AnthologyVim.DotRepeatRepeatCheck
 import AnthologyVim.DotRepeatChecks
-
+import AnthologyVim.EscCaret
+import AnthologyVim.EscCaretExamples
+import AnthologyVim.EscCaretWrong
