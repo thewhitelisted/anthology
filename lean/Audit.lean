@@ -3161,8 +3161,15 @@ import SharedDefinitions
 #print axioms AnthologyVim.esc_aliases_equivalent
 #print axioms AnthologyVim.esc_clear_search_priority
 #print axioms AnthologyVim.esc_confirm_priority
+#print axioms AnthologyVim.esc_exit_aliases_agree
 #print axioms AnthologyVim.esc_exit_mode_priority
+#print axioms AnthologyVim.esc_exit_repeats_count
+#print axioms AnthologyVim.esc_in_line_break_lands_on_last_cluster
+#print axioms AnthologyVim.esc_lands_one_cluster_back
+#print axioms AnthologyVim.esc_no_exit_no_step
 #print axioms AnthologyVim.esc_pending_priority
+#print axioms AnthologyVim.esc_replace_exits_as_insert
+#print axioms AnthologyVim.esc_stays_at_line_start
 #print axioms AnthologyVim.esc_strictly_decreases_rank
 #print axioms AnthologyVim.esc_unconsumed_for_level7
 #print axioms AnthologyVim.extent_clamps_at_buffer_end
