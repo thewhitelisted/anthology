@@ -27,6 +27,7 @@ gpui = { version = "0.2.2", features = ["runtime_shaders"] }
 jiff = { version = "1.0.3", default-features = false, features = ["std", "tz-system"] }
 
 [dev-dependencies]
+gpui = { version = "0.2.2", features = ["runtime_shaders", "test-support"] }
 lake-build = { path = "../../tools/lake-build" }
 test-knobs = { path = "../../tools/test-knobs" }
 serde_json = "1"

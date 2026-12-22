@@ -655,6 +655,11 @@ fn over_selection(input: &Input, mode: Mode) -> Option<OverSelection> {
                     .expect("an unmodified Enter is a valid key");
                 return Some(OverSelection::ThenEngine(Input::Key(enter)));
             }
+            KeyCode::Tab if mode == Mode::Insert => {
+                let tab = Key::new(KeyCode::Tab, Modifiers::NONE)
+                    .expect("an unmodified Tab is a valid key");
+                return Some(OverSelection::ThenEngine(Input::Key(tab)));
+            }
             KeyCode::Tab => "\t".to_owned(),
             KeyCode::Char(c) => c.to_string(),
             _ => return None,

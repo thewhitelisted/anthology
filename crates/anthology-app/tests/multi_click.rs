@@ -884,7 +884,7 @@ fn shifted_editing_keys_replace_a_mouse_selection_in_insert_and_replace() {
     let text = "keep word here\n";
     let cases = [
         ('i', KeyCode::Enter, "keep \n here\n"),
-        ('i', KeyCode::Tab, "keep \t here\n"),
+        ('i', KeyCode::Tab, "keep      here\n"),
         ('i', KeyCode::Backspace, "keep  here\n"),
         ('i', KeyCode::Delete, "keep  here\n"),
         ('R', KeyCode::Tab, "keep \t here\n"),

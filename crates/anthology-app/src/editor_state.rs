@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::pill::token_class;
+use crate::workspace::TabState;
 use anthology_layout::{
     BoxKind, CaretShape, CursorState, Layout, LayoutConfig, RunKind, TextShaper,
 };
@@ -13,7 +14,7 @@ use anthology_text::{
     map_offset,
 };
 use anthology_vault::disk_guard::{
-    self, DiskHash, ReadError, SaveConflict, SaveError, SaveOutcome,
+    self, DiskHash, GuardedRead, ReadError, SaveConflict, SaveError, SaveOutcome,
 };
 
 pub const MOUSE_DRAG_THRESHOLD_PX: f32 = 5.0;
@@ -104,9 +105,35 @@ pub struct EditStamp {
     revision: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ViewPosition {
+    cursor: CursorState,
+    goal_x: Option<f32>,
+    scroll_y: f32,
+    followed: Option<CursorState>,
+    edit_at_caret: bool,
+}
+
+impl ViewPosition {
+    pub fn cursor(&self) -> CursorState {
+        self.cursor
+    }
+
+    pub fn scroll_y(&self) -> f32 {
+        self.scroll_y
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BufferChange {
+    Edited(Vec<AppliedEdit>),
+    Replaced,
+}
+
 #[derive(Debug)]
 pub struct EditorState {
     generation: u64,
+    changes: Vec<BufferChange>,
     buffer: BufferState,
     document: Document,
     cursor: CursorState,
@@ -130,12 +157,15 @@ impl EditorState {
     }
 
     pub fn open_file(path: &Path) -> Result<Self, ReadError> {
-        let read = disk_guard::read_guarded(path)?;
+        Ok(Self::from_read(path, disk_guard::read_guarded(path)?))
+    }
+
+    pub fn from_read(path: &Path, read: GuardedRead) -> Self {
         let source = DocumentSource::File {
             path: path.to_path_buf(),
             disk_hash: Some(read.disk_hash),
         };
-        Ok(Self::from_loaded(TextBuffer::load(read.bytes), source))
+        Self::from_loaded(TextBuffer::load(read.bytes), source)
     }
 
     fn from_loaded(loaded: Loaded, source: DocumentSource) -> Self {
@@ -149,6 +179,7 @@ impl EditorState {
                 };
                 Self {
                     generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
+                    changes: Vec::new(),
                     buffer: BufferState::Editable(buffer),
                     document,
                     cursor: CursorState::bar(initial_caret),
@@ -166,6 +197,7 @@ impl EditorState {
                 let offset = read_only.error().file_offset;
                 Self {
                     generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
+                    changes: Vec::new(),
                     buffer: BufferState::ReadOnly(read_only),
                     document: parse(""),
                     cursor: CursorState::bar(0),
@@ -320,6 +352,16 @@ impl EditorState {
         self.conflict.as_deref()
     }
 
+    pub fn close_state(&self) -> TabState {
+        if self.conflict.is_some() {
+            TabState::Conflicted
+        } else if self.is_dirty() {
+            TabState::Unsaved
+        } else {
+            TabState::Clean
+        }
+    }
+
     pub fn selected_range(&self) -> Range<usize> {
         let low = self.cursor.selection.anchor.min(self.cursor.selection.head);
         let high = self.cursor.selection.anchor.max(self.cursor.selection.head);
@@ -351,6 +393,14 @@ impl EditorState {
         );
         self.apply_scroll(&mut layout);
         Some(layout)
+    }
+
+    pub fn caret_line_column(&self) -> Option<(usize, usize)> {
+        let content = self.content()?;
+        let head = self.cursor.selection.head;
+        let (line, _) = content.line_column(head).ok()?;
+        let column = content.grapheme_column(head).ok()?;
+        Some((line + 1, column + 1))
     }
 
     pub fn apply_scroll(&self, layout: &mut Layout) {
@@ -870,7 +920,7 @@ impl EditorState {
                         path,
                         disk_hash: Some(read.disk_hash),
                     };
-                    *self = Self::from_loaded(TextBuffer::load(read.bytes), source);
+                    self.replace_with(Self::from_loaded(TextBuffer::load(read.bytes), source));
                     Ok(Some(Vec::new()))
                 }
             },
@@ -879,9 +929,94 @@ impl EditorState {
                     path,
                     disk_hash: Some(read.disk_hash),
                 };
-                *self = Self::from_loaded(TextBuffer::load(read.bytes), source);
+                self.replace_with(Self::from_loaded(TextBuffer::load(read.bytes), source));
                 Ok(Some(Vec::new()))
             }
+        }
+    }
+
+    fn replace_with(&mut self, fresh: Self) {
+        let mut changes = std::mem::take(&mut self.changes);
+        changes.push(BufferChange::Replaced);
+        *self = fresh;
+        self.changes = changes;
+    }
+
+    pub fn take_changes(&mut self) -> Vec<BufferChange> {
+        std::mem::take(&mut self.changes)
+    }
+
+    pub fn position(&self) -> ViewPosition {
+        ViewPosition {
+            cursor: self.cursor,
+            goal_x: self.goal_x,
+            scroll_y: self.scroll_y,
+            followed: self.followed,
+            edit_at_caret: self.edit_at_caret,
+        }
+    }
+
+    pub fn swap_position(&mut self, other: &mut ViewPosition) {
+        let mut current = self.position();
+        std::mem::swap(&mut current, other);
+        self.cursor = current.cursor;
+        self.goal_x = current.goal_x;
+        self.scroll_y = current.scroll_y;
+        self.followed = current.followed;
+        self.edit_at_caret = current.edit_at_caret;
+    }
+
+    pub fn carry_position(&self, position: ViewPosition, changes: &[BufferChange]) -> ViewPosition {
+        if changes.is_empty() {
+            return position;
+        }
+        let shape = position.cursor.shape;
+        let Some(content) = self.content() else {
+            return ViewPosition {
+                cursor: CursorState {
+                    selection: Selection::caret(0),
+                    shape,
+                },
+                goal_x: None,
+                scroll_y: 0.0,
+                followed: None,
+                edit_at_caret: false,
+            };
+        };
+        if changes.contains(&BufferChange::Replaced) {
+            return ViewPosition {
+                cursor: CursorState {
+                    selection: Selection::caret(initial_caret_offset(content, &self.document)),
+                    shape,
+                },
+                goal_x: None,
+                scroll_y: 0.0,
+                followed: None,
+                edit_at_caret: false,
+            };
+        }
+        let mut anchor = position.cursor.selection.anchor;
+        let mut head = position.cursor.selection.head;
+        for change in changes {
+            if let BufferChange::Edited(applied) = change {
+                anchor = map_offset(applied, anchor, Bias::Before);
+                head = map_offset(applied, head, Bias::Before);
+            }
+        }
+        let cursor = CursorState {
+            selection: Selection {
+                anchor: snap_grapheme_back(content, anchor),
+                head: snap_grapheme_back(content, head),
+                kind: position.cursor.selection.kind,
+            },
+            shape,
+        };
+        ViewPosition {
+            cursor,
+            goal_x: None,
+            scroll_y: position.scroll_y,
+            followed: (position.followed == Some(position.cursor)).then_some(cursor),
+            edit_at_caret: false,
         }
     }
 
@@ -946,6 +1081,7 @@ impl EditorState {
         let BufferState::Editable(buf) = &self.buffer else {
             return;
         };
+        self.changes.push(BufferChange::Edited(applied.to_vec()));
         let text = buf.text();
         self.document = if applied.len() == 1 {
             let edit = &applied[0];

@@ -237,7 +237,7 @@ The file tree is the exception: it reads the filesystem, not the index, so it wo
 
 Hidden by default; the finder stays primary.
 - **Toggle:** title-bar icon (left of the tabs, after the traffic lights) and **⌃⌘S** (the macOS "Show Sidebar" convention). Open/closed state and width are remembered **per vault**. Width `size.sidebar_w_default` (min `size.sidebar_w_min`, max `size.sidebar_w_max`), drag the right edge.
-- **Contents:** same filter as the finder: no `.git`, hidden files or symlinks. Folders first, then notes; alphabetical with natural number order ("Lecture 2" before "Lecture 10"). Folders expand lazily.
+- **Contents:** same filter as the index and the finder: no `.git`, hidden files or folders, or symlinks; `.gitignore` is not read. Folders first, then notes; alphabetical with natural number order ("Lecture 2" before "Lecture 10"). Folders expand lazily.
 - **Notes only by default.** A filter toggle in the sidebar header switches to all files (images, PDFs, etc.); non-`.md` files show in `text-2` with a generic file icon and open in Finder's default app.
 - **Row states are distinct:** current note (open in the focused editor) = weight `type.tree_row.current_weight` + `accent` file icon, no fill · selected with tree focused = `accent-soft` fill · selected with tree unfocused = `hover` fill · drag source = opacity 0.45. The ancestors of the current note are expanded on open. Command palette: **Reveal Current Note** (selects and scrolls to it, expanding folders).
 - **Keyboard** (when the tree has focus): ↑↓ move · ← collapse (or go to parent) · → expand (or go to first child) · ↩ open · ⌘↩ open in split · F2 rename inline · ⌘N new note in the selected folder (or the selected note's folder). Esc returns focus to the editor.

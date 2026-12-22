@@ -575,7 +575,7 @@ fn keystroke_translation_never_passes_cmd_chords_to_vim() {
 }
 
 #[test]
-fn ex_quit_and_write_quit_respect_dirty_scratch_and_conflict() {
+fn ex_quit_asks_to_close_even_when_dirty_and_write_quit_respects_conflicts() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("quit_test.md");
     fs::write(&path, "initial\n").expect("seed file");
@@ -592,7 +592,8 @@ fn ex_quit_and_write_quit_respect_dirty_scratch_and_conflict() {
     assert!(h.state.is_dirty());
 
     let dirty_q = h.ex("q");
-    assert!(dirty_q.actions.is_empty());
+    assert_eq!(dirty_q.actions, vec![CommandAction::CloseTab]);
+    assert!(h.state.is_dirty());
 
     let force_q = h.ex("q!");
     assert_eq!(force_q.actions, vec![CommandAction::ForceCloseTab]);
@@ -611,6 +612,9 @@ fn ex_quit_and_write_quit_respect_dirty_scratch_and_conflict() {
     h.esc();
     let wq_conflict = h.ex("wq");
     assert!(wq_conflict.actions.is_empty());
+    assert!(h.state.conflict().is_some());
+    let q_conflict = h.ex("q");
+    assert_eq!(q_conflict.actions, vec![CommandAction::CloseTab]);
     assert!(h.state.conflict().is_some());
 
     let mut scratch = VimHarness::new("unsaved scratch\n");
@@ -1053,4 +1057,35 @@ fn an_edit_away_from_the_caret_never_scrolls_but_an_edit_at_the_caret_follows_it
     let layout = frame(&mut plain);
     assert_eq!(plain.scroll_y(), 0.0);
     assert_eq!(layout.viewport().first.start, 0);
+}
+
+#[test]
+fn leaving_insert_or_replace_refreshes_syntax_reveal_for_stepped_back_caret() {
+    for exit in [
+        Key::new(KeyCode::Esc, Modifiers::NONE).expect("esc"),
+        Key::new(KeyCode::Char('['), Modifiers::CTRL).expect("ctrl-["),
+        Key::new(KeyCode::Char('c'), Modifiers::CTRL).expect("ctrl-c"),
+    ] {
+        let mut h = VimHarness::new("x *foo* ");
+        h.state.set_caret(7);
+        assert!(h.build_layout().revealed().is_empty());
+        h.ch('i');
+        assert_eq!(h.vim.mode(), Mode::Insert);
+        assert!(h.build_layout().revealed().is_empty());
+        h.key(exit);
+        assert_eq!(h.vim.mode(), Mode::Normal);
+        assert_eq!(h.state.selection().head, 6);
+        assert_eq!(h.build_layout().revealed(), vec![2..7]);
+    }
+
+    let mut hr = VimHarness::new("x *foo* ");
+    hr.state.set_caret(7);
+    assert!(hr.build_layout().revealed().is_empty());
+    hr.ch('R');
+    assert_eq!(hr.vim.mode(), Mode::Replace);
+    assert!(hr.build_layout().revealed().is_empty());
+    hr.esc();
+    assert_eq!(hr.vim.mode(), Mode::Normal);
+    assert_eq!(hr.state.selection().head, 6);
+    assert_eq!(hr.build_layout().revealed(), vec![2..7]);
 }
