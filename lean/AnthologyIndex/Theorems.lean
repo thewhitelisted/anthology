@@ -1,30 +1,30 @@
-import AnthologyIndex.Lemmas
+import AnthologyIndex.AgendaProofs
 
 namespace AnthologyIndex
 
 open AnthologyWatch (find)
 
-def tracks_vault : Prop := TracksVault correct
+theorem tracks_vault : TracksVault correct := tracks_vault_proof
 
-def walk_order_free : Prop := WalkOrderFree rebuild
+theorem walk_order_free : WalkOrderFree rebuild := walk_order_free_proof
 
-theorem tracks_disk_alone (hv : tracks_vault) : TracksDiskAlone correct := by
+theorem tracks_disk_alone : TracksDiskAlone correct := by
   intro env steps s hl hc hn p
-  rw [hv env steps s hl hc p,
+  rw [tracks_vault env steps s hl hc p,
     rebuild_ignores_last (f := lastKnown correct env (steps ++ [s])) (g := fun _ => none) hn]
 
-theorem arrival_order_free (hv : tracks_vault) (hw : walk_order_free) : ArrivalOrderFree correct := by
+theorem arrival_order_free : ArrivalOrderFree correct := by
   intro env steps steps' s s' hl hc hc' hp hn p
   have hn' : nothingOnlineOnly env s'.view = true := by
     unfold nothingOnlineOnly at hn ⊢
     rw [List.all_eq_true] at hn ⊢
     exact fun e he => hn e (hp.mem_iff.2 he)
-  rw [tracks_disk_alone hv env steps s hl hc hn p, tracks_disk_alone hv env steps' s' hl hc' hn' p]
-  exact hw env _ _ _ hl hc.disk_ok hp p
+  rw [tracks_disk_alone env steps s hl hc hn p, tracks_disk_alone env steps' s' hl hc' hn' p]
+  exact walk_order_free env _ _ _ hl hc.disk_ok hp p
 
-theorem startup_is_rebuild (hv : tracks_vault) : StartupIsRebuild correct := by
+theorem startup_is_rebuild : StartupIsRebuild correct := by
   intro env steps t d now hl hd ht he
-  refine hv env steps ⟨.startup t [], d, now⟩ hl ⟨by simp, hd, he, ?_, ?_, ?_⟩
+  refine tracks_vault env steps ⟨.startup t [], d, now⟩ hl ⟨by simp, hd, he, ?_, ?_, ?_⟩
   · rw [run_snoc, startup_table]
     rw [sameFiles_iff] at ht ⊢
     intro p
@@ -47,33 +47,33 @@ theorem startup_is_rebuild (hv : tracks_vault) : StartupIsRebuild correct := by
       simp only [noSilentEdit, hre, Bool.true_or, Bool.or_true]
     · simp [hf]
 
-def settled_is_current : Prop := SettledIsCurrent correct
+theorem settled_is_current : SettledIsCurrent correct := settled_is_current_proof
 
-def readable_file_is_current : Prop := ReadableFileIsCurrent correct
+theorem readable_file_is_current : ReadableFileIsCurrent correct := readable_file_is_current_proof
 
-def rows_are_eligible_files : Prop := RowsAreEligibleFiles correct
+theorem rows_are_eligible_files : RowsAreEligibleFiles correct := rows_are_eligible_files_proof
 
-def rows_show_last_known : Prop := RowsShowLastKnown correct
+theorem rows_show_last_known : RowsShowLastKnown correct := rows_show_last_known_proof
 
-def links_match_vault : Prop := LinksMatchVault correct
+theorem links_match_vault : LinksMatchVault correct := links_match_vault_proof
 
-def remembers_last_read : Prop := RemembersLastRead correct
+theorem remembers_last_read : RemembersLastRead correct := remembers_last_read_proof
 
-def known_content_follows_file : Prop := KnownContentFollowsFile correct
+theorem known_content_follows_file : KnownContentFollowsFile correct := known_content_follows_file_proof
 
-def replacement_inherits : Prop := ReplacementInherits correct
+theorem replacement_inherits : ReplacementInherits correct := replacement_inherits_proof
 
-def never_indexed_is_name_only : Prop := NeverIndexedIsNameOnly correct
+theorem never_indexed_is_name_only : NeverIndexedIsNameOnly correct := never_indexed_is_name_only_proof
 
-def unreadable_is_kept : Prop := UnreadableIsKept correct
+theorem unreadable_is_kept : UnreadableIsKept correct := unreadable_is_kept_proof
 
-def own_write_reaches_links : Prop := OwnWriteReachesLinks correct
+theorem own_write_reaches_links : OwnWriteReachesLinks correct := own_write_reaches_links_proof
 
 theorem root_lost_inert : RootLostInert correct := by
   intro env i view now
   rfl
 
-def reads_only_needed : Prop := ReadsOnlyNeeded correct
+theorem reads_only_needed : ReadsOnlyNeeded correct := reads_only_needed_proof
 
 theorem never_reads_online_only : NeverReadsOnlineOnly correct := by
   intro env i s p hp
@@ -82,22 +82,22 @@ theorem never_reads_online_only : NeverReadsOnlineOnly correct := by
   · simp [correct, quiet] at hp
   · exact refresh_reads_sound p hp
 
-def writes_only_needed : Prop := WritesOnlyNeeded correct
+theorem writes_only_needed : WritesOnlyNeeded correct := writes_only_needed_proof
 
-def writes_are_enough : Prop := WritesAreEnough correct
+theorem writes_are_enough : WritesAreEnough correct := writes_are_enough_proof
 
-def one_file_update : Prop := OneFileUpdate correct
+theorem one_file_update : OneFileUpdate correct := one_file_update_proof
 
-def quiet_startup : Prop := QuietStartup correct
+theorem quiet_startup : QuietStartup correct := quiet_startup_proof
 
-def agenda_changes_exact : Prop := AgendaChangesExact correct
+theorem agenda_changes_exact : AgendaChangesExact correct := agenda_changes_exact_proof
 
-def agenda_follows_index : Prop := AgendaFollowsIndex correct
+theorem agenda_follows_index : AgendaFollowsIndex correct := agenda_follows_index_proof
 
-def pending_actions_exact : Prop := PendingActionsExact correct
+theorem pending_actions_exact : PendingActionsExact correct := pending_actions_exact_proof
 
-def follows_messages : Prop := FollowsMessages correct
+theorem follows_messages : FollowsMessages correct := follows_messages_proof
 
-def named_note_is_current : Prop := NamedNoteIsCurrent correct
+theorem named_note_is_current : NamedNoteIsCurrent correct := named_note_is_current_proof
 
 end AnthologyIndex
