@@ -361,10 +361,10 @@ theorem sat_outcome_is_justified :
   decide +kernel
 
 theorem sat_outcome_is_justified_revealed :
-    plan scan insensitive archivesN.reverse (note "archive/n.md" "[a](<a.md>)") = .unchanged ∧
-    InUndoRecord archivesN.reverse (note "archive/n.md" "[a](<a.md>)") ∧
-    ¬ InRenameScope archivesN.reverse (note "archive/n.md" "[a](<a.md>)") ∧
-    needsEdit scan insensitive archivesN.reverse (note "archive/n.md" "[a](<a.md>)") = true := by
+    plan scan insensitive archivesN.reverse (note ".archive/n.md" "[a](<a.md>)") = .unchanged ∧
+    InUndoRecord archivesN.reverse (note ".archive/n.md" "[a](<a.md>)") ∧
+    ¬ InRenameScope archivesN.reverse (note ".archive/n.md" "[a](<a.md>)") ∧
+    needsEdit scan insensitive archivesN.reverse (note ".archive/n.md" "[a](<a.md>)") = true := by
   decide +kernel
 
 def basicNotes : List Note :=
@@ -452,7 +452,7 @@ theorem sat_hidden_note_returns_untouched :
     archivesNote.reverse.move (archivesNote.move (path "p/s/n.md")) = path "p/s/n.md" ∧
     path "p/s/n.md" ∈ archivesNote.before ∧ path "p/s/n.md" ∈ archivesNote.reverse.after ∧
     needsEdit scan insensitive archivesNote (note "p/s/n.md" "[r](<../r.md>)") = true ∧
-    needsEdit scan insensitive archivesNote.reverse (note "archive/n.md" "[r](<../r.md>)") = true := by
+    needsEdit scan insensitive archivesNote.reverse (note ".archive/n.md" "[r](<../r.md>)") = true := by
   decide +kernel
 
 def outAndBack : Change := change ["b/x.md", "b/y.md", "a/gone.md"] [("b/x.md", "a/x.md")]
@@ -636,23 +636,23 @@ theorem sat_no_link_silently_broken_by_undo :
       renameBesideM.before (note "m.md" "[b](<b.md>)") 0 = true := by
   decide +kernel
 
-theorem sat_no_link_silently_broken_by_undo_ignored_again :
-    path "q/n.md" ∈ revealsDrafts.after ∧
-    linkTarget scan insensitive revealsDrafts.after (note "q/n.md" "[d](<drafts/d.md>)") 0 =
+theorem sat_no_link_silently_broken_by_undo_turned_hidden_again :
+    path "q/n.md" ∈ draftsTurnVisible.after ∧
+    linkTarget scan insensitive draftsTurnVisible.after (note "q/n.md" "[d](<drafts/d.md>)") 0 =
       some (path "q/drafts/d.md") ∧
-    undoPath insensitive revealsDrafts (path "q/drafts/d.md") = path "p/drafts/d.md" ∧
-    path "p/drafts/d.md" ∉ revealsDrafts.before := by
+    undoPath insensitive draftsTurnVisible (path "q/drafts/d.md") = path "p/drafts/d.md" ∧
+    path "p/drafts/d.md" ∉ draftsTurnVisible.before := by
   decide +kernel
 
 theorem sat_no_link_silently_broken_by_undo_revealed :
-    InUndoRecord archivesNote.reverse (note "archive/n.md" "[r](<../r.md>)") ∧
-    ¬ InRenameScope archivesNote.reverse (note "archive/n.md" "[r](<../r.md>)") ∧
+    InUndoRecord archivesNote.reverse (note ".archive/n.md" "[r](<../r.md>)") ∧
+    ¬ InRenameScope archivesNote.reverse (note ".archive/n.md" "[r](<../r.md>)") ∧
     linkTarget scan insensitive archivesNote.before (note "p/s/n.md" "[r](<../r.md>)") 0 =
       some (path "p/r.md") ∧
-    linkTarget scan insensitive archivesNote.after (note "archive/n.md" "[r](<../r.md>)") 0 =
+    linkTarget scan insensitive archivesNote.after (note ".archive/n.md" "[r](<../r.md>)") 0 =
       some (path "r.md") ∧
     losesFile scan insensitive archivesNote.reverse archivesNote.before
-      (note "p/s/n.md" "[r](<../r.md>)") archivesNote.after (note "archive/n.md" "[r](<../r.md>)") 0 =
+      (note "p/s/n.md" "[r](<../r.md>)") archivesNote.after (note ".archive/n.md" "[r](<../r.md>)") 0 =
       true := by
   decide +kernel
 
@@ -665,25 +665,25 @@ theorem sat_undo_restores_the_vault :
   decide +kernel
 
 def mixedFiles : List Path :=
-  files ["a.md", "b.md", "n.md", "m.md", "k.md", ".h.md", "archive/c.md"]
+  files ["a.md", "b.md", "n.md", "m.md", "k.md", ".h.md", ".archive/c.md"]
 
 def mixedFiles' : List Path :=
-  files ["archive/a.md", "a.md", "n.md", "m.md", "k.md", ".h.md", "c.md"]
+  files [".archive/a.md", "a.md", "n.md", "m.md", "k.md", ".h.md", "c.md"]
 
 def mixed : Change :=
   ⟨files ["a.md", "b.md", "n.md", "m.md", "k.md"], files ["a.md", "n.md", "m.md", "k.md", "c.md"],
-    [move "a.md" "archive/a.md", move "b.md" "a.md", move "archive/c.md" "c.md"], []⟩
+    [move "a.md" ".archive/a.md", move "b.md" "a.md", move ".archive/c.md" "c.md"], []⟩
 
 def mixedNotes : List Note :=
   [note "a.md" "[n](<../n.md>)", note "n.md" "[a](<a.md>) [c](<c.md>)", note "m.md" "[b](b.md)",
-    edited "k.md" "" "[b](<b.md>)", unlisted "archive/c.md" "[a](<../a.md>)",
+    edited "k.md" "" "[b](<b.md>)", unlisted ".archive/c.md" "[a](<../a.md>)",
     unlisted ".h.md" "[b](<b.md>)"]
 
-theorem sat_undo_restores_the_vault_ignored :
+theorem sat_undo_restores_the_vault_hidden :
     DiskRenameOk insensitive mixed mixedFiles mixedFiles' ∧ (mixedNotes.map (·.path)).Nodup ∧
     (∀ n ∈ mixedNotes, n.path ∈ mixedFiles) ∧
     rewriteVault scan insensitive mixed mixedNotes =
-      ⟨[note "archive/a.md" "[n](<../n.md>)", note "n.md" "[a](<a.md>) [c](<c.md>)",
+      ⟨[note ".archive/a.md" "[n](<../n.md>)", note "n.md" "[a](<a.md>) [c](<c.md>)",
           note "m.md" "[b](<a.md>)", edited "k.md" "" "[b](<b.md>)", unlisted "c.md" "[a](<../a.md>)",
           unlisted ".h.md" "[b](<b.md>)"],
         [(path "k.md", .contentChanged)], [⟨path "m.md", path "m.md", b "[b](b.md)", b "[b](<a.md>)"⟩],
@@ -693,10 +693,10 @@ theorem sat_undo_restores_the_vault_ignored :
   decide +kernel
 
 theorem sat_undo_restores_the_vault_revealed :
-    DiskRenameOk insensitive archivesN.reverse (files ["a.md", "archive/n.md"]) archivesN.before ∧
-    path "archive/n.md" ∈ files ["a.md", "archive/n.md"] ∧
-    path "archive/n.md" ∉ archivesN.reverse.before ∧ path "n.md" ∈ archivesN.reverse.after ∧
-    (rewriteVault scan insensitive archivesN.reverse [note "archive/n.md" "[a](<a.md>)"]).strays ≠
+    DiskRenameOk insensitive archivesN.reverse (files ["a.md", ".archive/n.md"]) archivesN.before ∧
+    path ".archive/n.md" ∈ files ["a.md", ".archive/n.md"] ∧
+    path ".archive/n.md" ∉ archivesN.reverse.before ∧ path "n.md" ∈ archivesN.reverse.after ∧
+    (rewriteVault scan insensitive archivesN.reverse [note ".archive/n.md" "[a](<a.md>)"]).strays ≠
       [] := by
   decide +kernel
 

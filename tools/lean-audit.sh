@@ -137,6 +137,56 @@ EOF
   echo "self-test: native_decide fails, extra axiom fails, sorry fails, calendar dependent is clean"
 }
 
+unproved_index_statements() {
+  local file="$1/AnthologyIndex/Theorems.lean" name status=0
+  [ -f "$file" ] || return 0
+  while IFS= read -r name; do
+    echo "FAIL: $name in lean/AnthologyIndex/Theorems.lean stands in for an unproved statement; prove it as a theorem"
+    status=1
+  done < <(sed -n 's/^def \([A-Za-z_0-9]*\) : Prop :=.*/\1/p' "$file")
+  for name in tracks_disk_alone arrival_order_free startup_is_rebuild; do
+    if ! grep -q "^theorem $name : " "$file"; then
+      echo "FAIL: $name in lean/AnthologyIndex/Theorems.lean must be a theorem without hypotheses"
+      status=1
+    fi
+  done
+  return "$status"
+}
+
+merge_gate_self_test() {
+  local dir status=0
+  dir="$(mktemp -d)"
+  mkdir -p "$dir/AnthologyIndex"
+  printf '%s\n' 'theorem tracks_disk_alone : True := trivial' 'theorem arrival_order_free : True := trivial' \
+    'theorem startup_is_rebuild : True := trivial' > "$dir/AnthologyIndex/Theorems.lean"
+  if ! unproved_index_statements "$dir" > /dev/null; then
+    echo "self-test: proved index statements were flagged" >&2
+    status=1
+  fi
+  printf '%s\n' 'def tracks_vault : Prop := True' >> "$dir/AnthologyIndex/Theorems.lean"
+  if ! { unproved_index_statements "$dir" || true; } | grep -q "FAIL: tracks_vault "; then
+    echo "self-test: a stand-in prop passed" >&2
+    status=1
+  fi
+  printf '%s\n' 'theorem tracks_disk_alone (hv : True) : True := trivial' 'theorem arrival_order_free : True := trivial' \
+    'theorem startup_is_rebuild : True := trivial' > "$dir/AnthologyIndex/Theorems.lean"
+  if ! { unproved_index_statements "$dir" || true; } | grep -q "FAIL: tracks_disk_alone "; then
+    echo "self-test: a theorem with a hypothesis passed" >&2
+    status=1
+  fi
+  rm -rf "$dir"
+  [ "$status" -eq 0 ] && echo "self-test: stand-in props fail, hypotheses fail, proved statements pass"
+  return "$status"
+}
+
+if [ "${1:-}" = "--merge-gate" ]; then
+  status=0
+  merge_gate_self_test || status=1
+  unproved_index_statements "$lean" || status=1
+  [ "$status" -eq 0 ] && echo "no unproved index statement remains"
+  exit "$status"
+fi
+
 skipped=" Audit $(sed -n 's/^root = "\(.*\)"$/\1/p' "$lean/lakefile.toml" | tr '\n' ' ') "
 suites=()
 for path in "$lean"/*/ "$lean"/*.lean; do

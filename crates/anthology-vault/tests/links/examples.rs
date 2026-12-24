@@ -504,13 +504,13 @@ fn folder_links_are_never_edited() {
 }
 
 #[test]
-fn notes_outside_the_index_are_ignored() {
+fn notes_outside_the_index_are_left_alone() {
     let mut world = renames(
         &["a.md", "p/n.md"],
         &[("a.md", "b.md"), ("p/n.md", ".trash/n.md")],
     );
-    let ignored = [unlisted("ignored.md", "[a](<a.md>) [b](<b.md>)")];
-    assert_eq!(renamed(&world, &ignored), Renamed::default());
+    let unlisted_notes = [unlisted("unlisted.md", "[a](<a.md>) [b](<b.md>)")];
+    assert_eq!(renamed(&world, &unlisted_notes), Renamed::default());
     world.after = files(&["b.md"]);
     let hidden = [note("p/n.md", "[a](<../a.md>)")];
     assert_eq!(renamed(&world, &hidden), Renamed::default());
@@ -1081,13 +1081,13 @@ fn undo_tells_apart_folders_that_fold_alike() {
     assert_eq!(change.undo_path(&file("q/new.md")), file("p/new.md"));
 }
 
-fn broken_by_undo_after_rules_return(
+fn broken_by_undo_that_flips_visibility_in_place(
     present: &[&str],
     visible: &[&str],
     visible_next: &[&str],
     text: &str,
 ) -> Vec<FilePath> {
-    let world = renames(present, &[(".gitignore", "old-rules")]);
+    let world = renames(present, &[("switch", "switched")]);
     let change = world.change();
     let notes = [note("n.md", text), note("m.md", "[n](n.md)")];
     let renamed = rewrite_vault(&link_spans, &change, &notes);
@@ -1113,8 +1113,8 @@ fn broken_by_undo_after_rules_return(
 #[test]
 fn undo_that_hides_an_unmoved_file_reports_links_to_it() {
     assert_eq!(
-        broken_by_undo_after_rules_return(
-            &[".gitignore", "draft.md", "n.md", "m.md"],
+        broken_by_undo_that_flips_visibility_in_place(
+            &["switch", "draft.md", "n.md", "m.md"],
             &["draft.md", "n.md", "m.md"],
             &["n.md", "m.md"],
             "[d](<draft.md>)"
@@ -1125,9 +1125,9 @@ fn undo_that_hides_an_unmoved_file_reports_links_to_it() {
 
 #[test]
 fn undo_that_reveals_an_unmoved_file_reports_links_it_takes_over() {
-    let both = [".gitignore", "strasse.md", "stra\u{df}e.md", "n.md", "m.md"];
+    let both = ["switch", "strasse.md", "stra\u{df}e.md", "n.md", "m.md"];
     assert_eq!(
-        broken_by_undo_after_rules_return(
+        broken_by_undo_that_flips_visibility_in_place(
             &both,
             &["stra\u{df}e.md", "n.md", "m.md"],
             &["strasse.md", "stra\u{df}e.md", "n.md", "m.md"],
@@ -1204,7 +1204,7 @@ fn undo_judges_links_by_the_files_visible_after_it() {
 
     let mut world = renames(
         &["a.md", "b.md", "n.md"],
-        &[("a.md", "archive/a.md"), ("b.md", "a.md")],
+        &[("a.md", ".archive/a.md"), ("b.md", "a.md")],
     );
     world.after = files(&["a.md", "n.md"]);
     let notes = [note("n.md", "[a](<a.md>)")];
@@ -1216,7 +1216,7 @@ fn undo_judges_links_by_the_files_visible_after_it() {
         undo_seeing(
             &world,
             &notes,
-            &files(&["archive/a.md", "a.md", "n.md"]),
+            &files(&[".archive/a.md", "a.md", "n.md"]),
             &world.after,
             &world.before,
             None
@@ -1226,14 +1226,14 @@ fn undo_judges_links_by_the_files_visible_after_it() {
 }
 
 #[test]
-fn a_note_that_passes_through_an_ignored_folder_is_untouched() {
+fn a_note_that_passes_through_a_hidden_folder_is_untouched() {
     let mut hides = renames(
         &["p/s/n.md", "p/r.md", "r.md"],
-        &[("p/s/n.md", "archive/n.md")],
+        &[("p/s/n.md", ".archive/n.md")],
     );
     hides.after = files(&["p/r.md", "r.md"]);
     let text = "[r](<../r.md>)";
-    let on_disk = files(&["archive/n.md", "p/r.md", "r.md"]);
+    let on_disk = files(&[".archive/n.md", "p/r.md", "r.md"]);
     assert_eq!(
         undo_seeing(
             &hides,
@@ -1255,7 +1255,7 @@ fn a_note_that_passes_through_an_ignored_folder_is_untouched() {
         Renamed::default()
     );
     let reveals = hides.reversed();
-    let hidden = [note("archive/n.md", text)];
+    let hidden = [note(".archive/n.md", text)];
     assert_eq!(
         renamed(&reveals, &hidden),
         Renamed {
@@ -1273,7 +1273,7 @@ fn a_note_that_passes_through_an_ignored_folder_is_untouched() {
             None
         ),
         undone(
-            &["archive/n.md", "p/r.md", "r.md"],
+            &[".archive/n.md", "p/r.md", "r.md"],
             hidden.to_vec(),
             &[],
             &[]
@@ -1298,10 +1298,10 @@ fn undo_is_refused_when_the_old_path_is_taken() {
 }
 
 #[test]
-fn undo_is_refused_when_an_ignored_file_shares_a_key() {
+fn undo_is_refused_when_a_hidden_file_shares_a_key() {
     let mut world = renames(
         &["strasse.md", "stra\u{df}e.md"],
-        &[("strasse.md", "archive/strasse.md")],
+        &[("strasse.md", ".archive/strasse.md")],
     );
     let on_disk = world.after.clone();
     let undo = |world: &World| undo_seeing(world, &[], &on_disk, &world.after, &world.before, None);

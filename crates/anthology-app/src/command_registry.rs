@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 use std::ops::{Range, RangeInclusive};
 
-use anthology_parse::{Block, BlockKind, Inline, Span, TaskState};
+use anthology_parse::{BlockKind, Span, TaskState};
 use anthology_text::{AppliedEdit, Content, Edit, Selection, SelectionKind};
-use anthology_vault::dates::{RepeatRule, format_date, parse_date, parse_interval};
+use anthology_vault::dates::{format_date, parse_date};
 use anthology_vault::repeat::{TaskDates, advance};
+use anthology_vault::tasks::task_line_tokens;
 use anthology_vim::{CommandCatalogue, CommandName, Invocation};
 use jiff::civil::Date;
 
@@ -263,64 +264,6 @@ fn spanned_lines(
     start_line..=end_line.max(start_line)
 }
 
-struct TaskLineTokens {
-    sched: Option<(Span, String)>,
-    due: Option<(Span, String)>,
-    repeat: Option<RepeatRule>,
-    done_spans: Vec<Span>,
-}
-
-fn collect_task_line_tokens(
-    block: &Block,
-    text: &str,
-    line_range: std::ops::Range<usize>,
-) -> TaskLineTokens {
-    let mut sched = None;
-    let mut due = None;
-    let mut repeat = None;
-    let mut done_spans = Vec::new();
-
-    for idx in block.preorder() {
-        for inline in &block[idx].inlines {
-            if let Inline::TaskToken { span, name, arg } = inline
-                && span.start >= line_range.start
-                && span.end <= line_range.end
-                && let (Some(name_str), Some(arg_str)) = (name.slice(text), arg.slice(text))
-            {
-                match name_str {
-                    "sched" if sched.is_none() && parse_date(arg_str).is_ok() => {
-                        sched = Some((*span, arg_str.to_owned()));
-                    }
-                    "due" if due.is_none() && parse_date(arg_str).is_ok() => {
-                        due = Some((*span, arg_str.to_owned()));
-                    }
-                    "every" if repeat.is_none() => {
-                        if let Ok(interval) = parse_interval(arg_str) {
-                            repeat = Some(RepeatRule::Every(interval));
-                        }
-                    }
-                    "after" if repeat.is_none() => {
-                        if let Ok(interval) = parse_interval(arg_str) {
-                            repeat = Some(RepeatRule::After(interval));
-                        }
-                    }
-                    "done" => {
-                        done_spans.push(*span);
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-
-    TaskLineTokens {
-        sched,
-        due,
-        repeat,
-        done_spans,
-    }
-}
-
 fn push_done_removals(
     edits: &mut Vec<Edit>,
     text: &str,
@@ -383,7 +326,7 @@ fn execute_task_command(
                 let line_content = content
                     .line_content_range(task_line)
                     .unwrap_or(task.checkbox.start..text.len());
-                let tokens = collect_task_line_tokens(&block, &text, line_content.clone());
+                let tokens = task_line_tokens(&block, &text, line_content.clone());
                 match (command, task.state) {
                     (TaskCommand::Cancel, TaskState::Open | TaskState::Done) => {
                         edits.push(Edit::new(task.checkbox.start..task.checkbox.end, "[-]"));

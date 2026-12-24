@@ -1,4 +1,4 @@
-pub const SCHEMA_VERSION: i32 = 1;
+pub const SCHEMA_VERSION: i32 = 2;
 
 pub(crate) const REQUIRED_TABLES: &[&str] = &[
     "files",
@@ -8,6 +8,13 @@ pub(crate) const REQUIRED_TABLES: &[&str] = &[
     "tasks",
     "fts_notes",
     "file_versions",
+    "index_files",
+    "index_folders",
+    "index_unreadable",
+    "index_memory",
+    "index_memory_parts",
+    "index_rows",
+    "index_links",
 ];
 
 pub(crate) const CREATE_SCHEMA_SQL: &str = r#"
@@ -101,4 +108,69 @@ CREATE TABLE file_versions (
 );
 
 CREATE INDEX idx_file_versions_path_ts ON file_versions(path, timestamp DESC);
+
+CREATE TABLE index_files (
+    path BLOB PRIMARY KEY,
+    seq INTEGER NOT NULL,
+    ino INTEGER NOT NULL,
+    kind INTEGER NOT NULL CHECK (kind IN (0, 1, 2)),
+    size INTEGER NOT NULL,
+    mtime BLOB NOT NULL CHECK (length(mtime) = 16),
+    ctime BLOB NOT NULL CHECK (length(ctime) = 16),
+    online_only INTEGER NOT NULL CHECK (online_only IN (0, 1))
+);
+
+CREATE TABLE index_folders (
+    path BLOB PRIMARY KEY,
+    seq INTEGER NOT NULL,
+    ino INTEGER NOT NULL
+);
+
+CREATE TABLE index_unreadable (
+    pos INTEGER NOT NULL UNIQUE,
+    path BLOB NOT NULL
+);
+
+CREATE TABLE index_memory (
+    ino INTEGER NOT NULL UNIQUE,
+    stat_ino INTEGER,
+    stat_kind INTEGER CHECK (stat_kind IS NULL OR stat_kind IN (0, 1, 2)),
+    stat_size INTEGER,
+    stat_mtime BLOB CHECK (stat_mtime IS NULL OR length(stat_mtime) = 16),
+    stat_ctime BLOB CHECK (stat_ctime IS NULL OR length(stat_ctime) = 16),
+    stat_online INTEGER CHECK (stat_online IS NULL OR stat_online IN (0, 1)),
+    parts INTEGER NOT NULL CHECK (parts >= 0),
+    since BLOB NOT NULL CHECK (length(since) = 16),
+    borrowed INTEGER NOT NULL CHECK (borrowed IN (0, 1)),
+    CHECK (
+        (stat_ino IS NULL AND stat_kind IS NULL AND stat_size IS NULL AND stat_mtime IS NULL
+            AND stat_ctime IS NULL AND stat_online IS NULL)
+        OR (stat_ino IS NOT NULL AND stat_kind IS NOT NULL AND stat_size IS NOT NULL
+            AND stat_mtime IS NOT NULL AND stat_ctime IS NOT NULL AND stat_online IS NOT NULL)
+    )
+);
+
+CREATE TABLE index_memory_parts (
+    ino INTEGER NOT NULL REFERENCES index_memory(ino) ON DELETE CASCADE,
+    n INTEGER NOT NULL CHECK (n >= 0),
+    part BLOB NOT NULL,
+    PRIMARY KEY (ino, n)
+);
+
+CREATE TABLE index_rows (
+    path BLOB PRIMARY KEY,
+    seq INTEGER NOT NULL,
+    content_hash BLOB CHECK (content_hash IS NULL OR length(content_hash) = 32),
+    stale INTEGER NOT NULL CHECK (stale IN (0, 1))
+);
+
+CREATE TABLE index_links (
+    path BLOB NOT NULL REFERENCES index_rows(path) ON DELETE CASCADE,
+    n INTEGER NOT NULL CHECK (n >= 0),
+    link BLOB NOT NULL,
+    target BLOB,
+    PRIMARY KEY (path, n)
+);
+
+CREATE INDEX idx_index_links_target ON index_links(target);
 "#;

@@ -48,6 +48,7 @@ pub const COMPARISONS: &[(&str, &str)] = &[
         "recorded_readings_match_the_production_reader",
     ),
     ("anthology-vim-model", "emphasis_word_matches_lean_model"),
+    ("anthology-index-model", "lean_index_model_matches_rust"),
 ];
 
 pub struct LeanTree<'a> {
