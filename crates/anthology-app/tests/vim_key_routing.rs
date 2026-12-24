@@ -82,10 +82,8 @@ fn colon_q_then_enter_closes_a_clean_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn colon_q_then_enter_on_an_unsaved_tab_is_refused_by_the_guard(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (path, state) = note_on_disk(dir.path(), "hello\n");
-    let (workspace, cx) = open_workspace(cx, state, true);
+fn colon_q_then_enter_on_an_unsaved_scratch_tab_is_refused_by_the_guard(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_workspace(cx, EditorState::from_text("hello\n"), true);
 
     cx.simulate_keystrokes("g g x : q enter");
 
@@ -95,7 +93,18 @@ fn colon_q_then_enter_on_an_unsaved_tab_is_refused_by_the_guard(cx: &mut TestApp
     });
     assert_eq!(status, UNSAVED_CLOSE_VIM);
     assert_eq!(text(&workspace, cx), "ello\n");
-    assert_eq!(fs::read_to_string(&path).expect("read"), "hello\n");
+}
+
+#[gpui::test]
+fn colon_q_then_enter_on_a_dirty_file_flushes_and_closes(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (path, state) = note_on_disk(dir.path(), "hello\n");
+    let (workspace, cx) = open_workspace(cx, state, true);
+
+    cx.simulate_keystrokes("g g x : q enter");
+
+    assert!(focused_editor(&workspace, cx).is_none());
+    assert_eq!(fs::read_to_string(&path).expect("read"), "ello\n");
 }
 
 #[gpui::test]

@@ -239,7 +239,8 @@ impl VimHost {
     pub fn caret_shape_for_mode(mode: Mode) -> CaretShape {
         match mode {
             Mode::Normal | Mode::Visual(_) | Mode::OperatorPending => CaretShape::Block,
-            Mode::Insert | Mode::Replace | Mode::Search | Mode::CommandLine => CaretShape::Bar,
+            Mode::Replace => CaretShape::Underline,
+            Mode::Insert | Mode::Search | Mode::CommandLine => CaretShape::Bar,
         }
     }
 

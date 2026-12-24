@@ -162,7 +162,7 @@ fn mode_transitions_and_caret_shapes() {
     h.ch('R');
     assert_eq!(h.vim.mode(), Mode::Replace);
     assert_eq!(h.vim.mode_label(), "REPLACE");
-    assert_eq!(h.state.caret_shape(), CaretShape::Bar);
+    assert_eq!(h.state.caret_shape(), CaretShape::Underline);
     h.esc();
 
     h.ch('/');
@@ -575,7 +575,7 @@ fn keystroke_translation_never_passes_cmd_chords_to_vim() {
 }
 
 #[test]
-fn ex_quit_asks_to_close_even_when_dirty_and_write_quit_respects_conflicts() {
+fn ex_quit_flushes_pending_save_refuses_on_flush_error_or_conflict_and_wq_refuses_cleanly() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("quit_test.md");
     fs::write(&path, "initial\n").expect("seed file");
@@ -593,17 +593,25 @@ fn ex_quit_asks_to_close_even_when_dirty_and_write_quit_respects_conflicts() {
 
     let dirty_q = h.ex("q");
     assert_eq!(dirty_q.actions, vec![CommandAction::CloseTab]);
-    assert!(h.state.is_dirty());
+    assert!(!h.state.is_dirty());
+    assert_eq!(
+        fs::read_to_string(&path).expect("read flushed"),
+        "dirty initial\n"
+    );
 
     let force_q = h.ex("q!");
     assert_eq!(force_q.actions, vec![CommandAction::ForceCloseTab]);
 
+    h.ch('0');
+    h.ch('i');
+    h.text("wq ");
+    h.esc();
     let wq_ok = h.ex("wq");
     assert_eq!(wq_ok.actions, vec![CommandAction::CloseTab]);
     assert!(!h.state.is_dirty());
     assert_eq!(
         fs::read_to_string(&path).expect("read saved"),
-        "dirty initial\n"
+        "wq dirty initial\n"
     );
 
     fs::write(&path, "external conflict\n").expect("external write");
@@ -613,13 +621,53 @@ fn ex_quit_asks_to_close_even_when_dirty_and_write_quit_respects_conflicts() {
     let wq_conflict = h.ex("wq");
     assert!(wq_conflict.actions.is_empty());
     assert!(h.state.conflict().is_some());
+    assert!(h.state.status_message().contains("Save blocked"));
+    assert_eq!(
+        fs::read_to_string(&path).expect("disk untouched on conflict"),
+        "external conflict\n"
+    );
+
     let q_conflict = h.ex("q");
-    assert_eq!(q_conflict.actions, vec![CommandAction::CloseTab]);
+    assert!(q_conflict.actions.is_empty());
     assert!(h.state.conflict().is_some());
+    assert_eq!(
+        h.state.status_message(),
+        anthology_app::workspace_view::CONFLICTED_CLOSE
+    );
+    assert_eq!(
+        fs::read_to_string(&path).expect("disk still untouched"),
+        "external conflict\n"
+    );
+
+    let deleted_dir = tempfile::tempdir().expect("tempdir");
+    let missing_path = deleted_dir.path().join("vanished.md");
+    fs::write(&missing_path, "base\n").expect("seed vanished");
+    let vanished_state = EditorState::open_file(&missing_path).expect("open vanished");
+    let mut vh = VimHarness::with_state(vanished_state, VimHost::new());
+    vh.ch('i');
+    vh.text("edit ");
+    vh.esc();
+    fs::remove_file(&missing_path).expect("delete on disk");
+    fs::create_dir(&missing_path).expect("replace with dir to force flush failure");
+
+    let q_flush_err = vh.ex("q");
+    assert!(q_flush_err.actions.is_empty());
+    assert!(vh.state.is_dirty());
+    assert!(
+        vh.state.status_message().contains("Save failed"),
+        "expected flush error status, got {:?}",
+        vh.state.status_message()
+    );
+
+    let wq_write_err = vh.ex("wq");
+    assert!(wq_write_err.actions.is_empty());
+    assert!(vh.state.is_dirty());
+    assert!(vh.state.status_message().contains("Save failed"));
 
     let mut scratch = VimHarness::new("unsaved scratch\n");
     let wq_scratch = scratch.ex("wq");
     assert!(wq_scratch.actions.is_empty());
+    assert!(scratch.state.status_message().contains("no file path"));
 }
 
 #[test]
@@ -1088,4 +1136,36 @@ fn leaving_insert_or_replace_refreshes_syntax_reveal_for_stepped_back_caret() {
     assert_eq!(hr.vim.mode(), Mode::Normal);
     assert_eq!(hr.state.selection().head, 6);
     assert_eq!(hr.build_layout().revealed(), vec![2..7]);
+}
+
+#[test]
+fn replace_mode_cursor_reveals_spans_on_opening_and_closing_delimiters() {
+    let text = "a *foo* `bar` $x$ [lnk](url) z";
+    for token in ["*foo*", "`bar`", "$x$", "[lnk](url)"] {
+        let start = text.find(token).expect("token start");
+        let end = start + token.len();
+        let closing = end - 1;
+
+        for offset in [start, closing] {
+            let mut h = VimHarness::new(text);
+            h.state.set_caret(offset);
+            h.ch('R');
+            assert_eq!(h.vim.mode(), Mode::Replace);
+            assert_eq!(h.state.caret_shape(), CaretShape::Underline);
+            assert!(
+                h.build_layout().revealed().contains(&(start..end)),
+                "Replace mode at {offset} on {token} must reveal {start}..{end}"
+            );
+            h.esc();
+
+            let mut hr = VimHarness::new(text);
+            hr.state.set_caret(offset);
+            hr.ch('r');
+            assert_eq!(hr.vim.mode(), Mode::Normal);
+            assert!(
+                hr.build_layout().revealed().contains(&(start..end)),
+                "single-char replace r at {offset} on {token} must reveal {start}..{end}"
+            );
+        }
+    }
 }

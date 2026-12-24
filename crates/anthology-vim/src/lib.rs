@@ -9,6 +9,7 @@ mod mode;
 mod motions;
 mod objects;
 mod registers;
+mod vimrc;
 
 pub use command::{CommandCatalogue, CommandName, CommandNameError, Invocation};
 pub use config::{
@@ -30,3 +31,4 @@ pub use objects::{
     resolve_text_object,
 };
 pub use registers::{RegisterContent, RegisterName, RegisterStore};
+pub use vimrc::{VimrcImport, import_vimrc};

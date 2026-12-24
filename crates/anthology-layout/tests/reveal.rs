@@ -1683,3 +1683,42 @@ fn emphasis_delimiters_reveal_only_for_the_span_holding_the_caret() {
         }
     }
 }
+
+#[test]
+fn underline_caret_reveals_inline_spans_on_opening_and_closing_delimiters_like_block_caret() {
+    let text = "a *em* `code` $x$ [lnk](url) z";
+    let buf = buffer(text);
+    let doc = parse(text);
+
+    for token in ["*em*", "`code`", "$x$", "[lnk](url)"] {
+        let start = text.find(token).expect("token start");
+        let end = start + token.len();
+        let closing = end - 1;
+
+        let bar_open = compute_reveal(&buf, &doc, CursorState::bar(start));
+        assert!(
+            !bar_open.ranges().contains(&(start..end)),
+            "bar caret on opening delimiter of {token} must not reveal"
+        );
+
+        for offset in [start, closing] {
+            let block = compute_reveal(&buf, &doc, CursorState::block(offset));
+            let underline = compute_reveal(&buf, &doc, CursorState::underline(offset));
+            assert_eq!(
+                underline.ranges(),
+                block.ranges(),
+                "underline caret at {offset} on {token} must match block caret"
+            );
+            assert!(
+                underline.ranges().contains(&(start..end)),
+                "underline caret at {offset} on {token} must reveal {start}..{end}"
+            );
+        }
+
+        let underline_after = compute_reveal(&buf, &doc, CursorState::underline(end));
+        assert!(
+            !underline_after.ranges().contains(&(start..end)),
+            "underline caret past closing delimiter of {token} must not reveal"
+        );
+    }
+}
