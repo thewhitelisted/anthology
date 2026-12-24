@@ -195,14 +195,14 @@ fn enter_while_an_ime_composition_is_marked_stays_with_the_editor(cx: &mut TestA
 }
 
 #[gpui::test]
-fn replace_mode_backspace_moves_back_without_deleting(cx: &mut TestAppContext) {
+fn replace_mode_backspace_restores_and_stops_at_session_start(cx: &mut TestAppContext) {
     let (workspace, cx) = open_workspace(cx, EditorState::from_text("ab\n"), true);
 
-    cx.simulate_keystrokes("l R backspace");
+    cx.simulate_keystrokes("l R x backspace backspace");
 
     assert_eq!(text(&workspace, cx), "ab\n");
     let caret = editor(&workspace, cx).update(cx, |editor, _| editor.state().selection().head);
-    assert_eq!(caret, 0);
+    assert_eq!(caret, 1);
 }
 
 #[gpui::test]

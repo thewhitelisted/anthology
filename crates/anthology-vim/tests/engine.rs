@@ -1080,7 +1080,7 @@ fn counted_insert_and_replace_sessions_repeat_on_all_esc_aliases() {
     hr_bs_empty.keys("3Rx");
     hr_bs_empty.feed(Input::Key(bs));
     hr_bs_empty.esc();
-    assert_eq!(hr_bs_empty.buffer.text(), "xbcdefghij");
+    assert_eq!(hr_bs_empty.buffer.text(), "abcdefghij");
     assert_eq!(hr_bs_empty.selection.head, 0);
 }
 
@@ -1111,4 +1111,244 @@ jk = "<Esc>"
     h.esc();
     assert_eq!(h.engine.mode(), Mode::Normal);
     assert_eq!(h.selection.head, 0);
+}
+
+#[test]
+fn visual_dot_repeat_owner_cases_and_mouse_origin() {
+    let mut h = Harness::new("abc def ghi");
+    h.keys("ved");
+    assert_eq!(h.buffer.text(), " def ghi");
+    h.key('.');
+    assert_eq!(h.buffer.text(), "f ghi");
+
+    let mut h = Harness::new("abc def ghi");
+    let sel = h
+        .engine
+        .enter_visual(
+            VisualKind::Char,
+            Selection {
+                anchor: 0,
+                head: 2,
+                kind: anthology_text::SelectionKind::Exclusive,
+            },
+        )
+        .expect("enter_visual");
+    h.selection = sel;
+    h.key('d');
+    assert_eq!(h.buffer.text(), " def ghi");
+    h.key('.');
+    assert_eq!(h.buffer.text(), "f ghi");
+
+    let mut h = Harness::new("a\nb\nc\nd\ne");
+    h.keys("Vjd");
+    assert_eq!(h.buffer.text(), "c\nd\ne");
+    h.key('.');
+    assert_eq!(h.buffer.text(), "e");
+
+    let mut h = Harness::new("abcd\nefgh\nijkl\nmnop");
+    h.selection = Selection::caret(1);
+    h.keys("vj");
+    h.key('d');
+    assert_eq!(h.buffer.text(), "agh\nijkl\nmnop");
+    h.selection = Selection::caret(1);
+    h.key('.');
+    assert_eq!(h.buffer.text(), "akl\nmnop");
+
+    let mut h = Harness::new("abc def ghi");
+    h.keys("vecXY");
+    h.esc();
+    assert_eq!(h.buffer.text(), "XY def ghi");
+    h.selection = Selection::caret(3);
+    h.key('.');
+    assert_eq!(h.buffer.text(), "XY XY ghi");
+    h.key('u');
+    assert_eq!(h.buffer.text(), "XY def ghi");
+
+    let mut h = Harness::new("abc def ghi");
+    h.keys("vesXY");
+    h.esc();
+    assert_eq!(h.buffer.text(), "XY def ghi");
+    h.selection = Selection::caret(3);
+    h.key('.');
+    assert_eq!(h.buffer.text(), "XY XY ghi");
+
+    let mut h = Harness::new("a\nb\nc\nd");
+    h.keys("Vj>");
+    assert_eq!(h.buffer.text(), "  a\n  b\nc\nd");
+    h.selection = Selection::caret(8);
+    h.key('.');
+    assert_eq!(h.buffer.text(), "  a\n  b\n  c\n  d");
+
+    let mut h = Harness::new("  a\n  b\n  c\n  d");
+    h.keys("Vj<");
+    assert_eq!(h.buffer.text(), "a\nb\n  c\n  d");
+    h.selection = Selection::caret(4);
+    h.key('.');
+    assert_eq!(h.buffer.text(), "a\nb\nc\nd");
+
+    let mut h = Harness::new("abc def ghi");
+    h.keys("vex");
+    assert_eq!(h.buffer.text(), " def ghi");
+    h.keys("3.");
+    assert_eq!(h.buffer.text(), "f ghi");
+}
+
+#[test]
+fn visual_dot_repeat_clamps_clusters_and_crlf() {
+    let mut h = Harness::new("abcd\nefgh\nij\nmnop");
+    h.selection = Selection::caret(1);
+    h.keys("vj$$");
+    h.key('d');
+    assert_eq!(h.buffer.text(), "a\nij\nmnop");
+    h.selection = Selection::caret(0);
+    h.key('.');
+    assert_eq!(h.buffer.text(), "\nmnop");
+
+    let mut h = Harness::new("abcd\nefgh\nijkl\nmnop");
+    h.selection = Selection::caret(1);
+    h.keys("vj");
+    h.key('d');
+    assert_eq!(h.buffer.text(), "agh\nijkl\nmnop");
+    h.selection = Selection::caret(12);
+    h.key('.');
+    assert_eq!(h.buffer.text(), "agh\nijkl\nmno");
+
+    let mut h = Harness::new("a\nb\nc");
+    h.keys("Vjd");
+    assert_eq!(h.buffer.text(), "c");
+    h.selection = Selection::caret(0);
+    h.key('.');
+    assert_eq!(h.buffer.text(), "");
+
+    let mut h = Harness::new("日本\nab");
+    h.keys("vl~");
+    assert_eq!(h.buffer.text(), "日本\nab");
+    h.selection = Selection::caret(7);
+    h.key('.');
+    assert_eq!(h.buffer.text(), "日本\nAB");
+
+    let mut h = Harness::new("a\u{0301}b\u{0301}cd");
+    h.keys("vld");
+    assert_eq!(h.buffer.text(), "cd");
+    h.selection = Selection::caret(0);
+    h.key('.');
+    assert_eq!(h.buffer.text(), "");
+
+    let mut h = Harness::new("ab\r\ncd\r\nef");
+    h.keys("Vjd");
+    assert_eq!(h.buffer.text(), "ef");
+    h.selection = Selection::caret(0);
+    h.key('.');
+    assert_eq!(h.buffer.text(), "");
+}
+
+#[test]
+fn replace_session_backspace_counts_and_dot_repeat() {
+    let bs = Key::new(KeyCode::Backspace, Modifiers::NONE).expect("bs");
+
+    let mut h = Harness::new("abcdefghij");
+    h.keys("Rxy");
+    h.esc();
+    assert_eq!(h.buffer.text(), "xycdefghij");
+    h.selection = Selection::caret(4);
+    h.key('.');
+    assert_eq!(h.buffer.text(), "xycdxyghij");
+    h.key('u');
+    assert_eq!(h.buffer.text(), "xycdefghij");
+
+    let mut h = Harness::new("abc");
+    h.selection = Selection::caret(1);
+    h.keys("Rxyz");
+    h.esc();
+    assert_eq!(h.buffer.text(), "axyz");
+    h.selection = Selection::caret(0);
+    h.key('.');
+    assert_eq!(h.buffer.text(), "xyzz");
+
+    let mut h = Harness::new("abcdef");
+    h.keys("Rxyz");
+    h.feed(Input::Key(bs));
+    h.feed(Input::Key(bs));
+    h.esc();
+    assert_eq!(h.buffer.text(), "xbcdef");
+    h.selection = Selection::caret(2);
+    h.key('.');
+    assert_eq!(h.buffer.text(), "xbxdef");
+
+    let mut h = Harness::new("abcdef");
+    h.selection = Selection::caret(1);
+    h.keys("Rx");
+    h.feed(Input::Key(bs));
+    h.feed(Input::Key(bs));
+    h.feed(Input::Key(bs));
+    h.key('q');
+    h.esc();
+    assert_eq!(h.buffer.text(), "aqcdef");
+
+    let mut h = Harness::new("ab\ncd");
+    h.selection = Selection::caret(1);
+    h.keys("Rxyz");
+    h.feed(Input::Key(bs));
+    h.feed(Input::Key(bs));
+    h.feed(Input::Key(bs));
+    h.feed(Input::Key(bs));
+    h.esc();
+    assert_eq!(h.buffer.text(), "ab\ncd");
+
+    let mut h = Harness::new("abcdefghij");
+    h.keys("Rxy");
+    h.esc();
+    assert_eq!(h.buffer.text(), "xycdefghij");
+    h.selection = Selection::caret(3);
+    h.keys("3.");
+    assert_eq!(h.buffer.text(), "xycxyxyxyj");
+    h.selection = Selection::caret(0);
+    h.key('.');
+    assert_eq!(h.buffer.text(), "xyxyxyyxyj");
+
+    let mut h = Harness::new("abcdefghij");
+    h.keys("3Rxy");
+    h.esc();
+    assert_eq!(h.buffer.text(), "xyxyxyghij");
+    h.selection = Selection::caret(6);
+    h.key('.');
+    assert_eq!(h.buffer.text(), "xyxyxyxyxyxy");
+
+    let mut h = Harness::new("abcdefgh");
+    h.keys("2Rxy");
+    h.feed(Input::Key(bs));
+    h.esc();
+    assert_eq!(h.buffer.text(), "xxcdefgh");
+
+    let mut h = Harness::new("日本語");
+    h.keys("Rx");
+    h.feed(Input::Key(bs));
+    assert_eq!(h.buffer.text(), "日本語");
+    h.key('x');
+    h.esc();
+    assert_eq!(h.buffer.text(), "x本語");
+    h.selection = Selection::caret(1);
+    h.key('.');
+    assert_eq!(h.buffer.text(), "xx語");
+
+    let mut h = Harness::new("abcd");
+    h.key('x');
+    assert_eq!(h.buffer.text(), "bcd");
+    h.key('R');
+    h.esc();
+    h.selection = Selection::caret(0);
+    h.key('.');
+    assert_eq!(h.buffer.text(), "cd");
+
+    let mut h = Harness::new("abcd");
+    h.key('x');
+    assert_eq!(h.buffer.text(), "bcd");
+    h.keys("Rxy");
+    h.feed(Input::Key(bs));
+    h.feed(Input::Key(bs));
+    h.esc();
+    assert_eq!(h.buffer.text(), "bcd");
+    h.selection = Selection::caret(0);
+    h.key('.');
+    assert_eq!(h.buffer.text(), "cd");
 }

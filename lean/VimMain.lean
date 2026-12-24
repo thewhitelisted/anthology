@@ -353,6 +353,121 @@ private def runEscExit (args : List String) : Option String := do
     , showOptPos res.target
     ]
 
+private def parseDotVisualOp (opS typedS : String) : Option VisualOp := do
+  let n ← typedS.toNat?
+  match opS with
+  | "del" => some .delete
+  | "chg" => some (.change n)
+  | "ind" => some .indent
+  | "ded" => some .dedent
+  | "tog" => some .toggleCase
+  | _ => none
+
+private def showPlanOp : PlanOp → String
+  | .delete => "del"
+  | .change => "chg"
+  | .indent => "ind"
+  | .dedent => "ded"
+  | .toggleCase => "tog"
+  | .overwrite => "ovr"
+
+private def parseOrigin (s : String) : Option SelectionOrigin :=
+  match s with
+  | "kbd" => some .keyboard
+  | "mouse" => some .mouse
+  | _ => none
+
+private def parseNatList (s : String) : Option (List Nat) :=
+  if s == "-" || s.isEmpty then some []
+  else (s.splitOn ",").mapM String.toNat?
+
+private def showNatList (xs : List Nat) : String :=
+  if xs.isEmpty then "-"
+  else String.intercalate "," (xs.map toString)
+
+private def parseOptCount (s : String) : Option (Option Nat) :=
+  if s == "-" then some none else (s.toNat?).map some
+
+private def parseReplaceKey (s : String) : Option ReplaceKey :=
+  if s == "B" then some .backspace
+  else if let some rest := s.dropPrefix? "T:" then
+    (rest.toString.toNat?).map .type
+  else none
+
+private def showSessionEdit : SessionEdit → String
+  | .typeOver r w => s!"T:{r.start}:{r.end_}:{w}"
+  | .restore r none => s!"R:{r.start}:{r.end_}:-"
+  | .restore r (some o) => s!"R:{r.start}:{r.end_}:{o.start}:{o.end_}"
+
+private def runDotVisualRecord (args : List String) : Option String := do
+  let [linesS, kindS, ancS, headS, opS, typedS, origS] := args | none
+  let buf ← parseBufferModel linesS
+  let kind ← parseSelKind kindS
+  let sel : Selection := { anchor := ← ancS.toNat?, head := ← headS.toNat?, kind := kind }
+  let op ← parseDotVisualOp opS typedS
+  let orig ← parseOrigin origS
+  match recordVisual buf sel op orig with
+  | none => pure "NONE"
+  | some d =>
+    pure <| String.intercalate " "
+      [ "OK", showBool d.linewise, toString d.extent.lines, toString d.extent.lastClusters
+      , toString d.op.typed ]
+
+private def runDotVisualRepeat (args : List String) : Option String := do
+  let [linesS, opS, typedS, lwS, extLinesS, extLastS, caretS, countS] := args | none
+  let buf ← parseBufferModel linesS
+  let op ← parseDotVisualOp opS typedS
+  let lw ← parseBool lwS
+  let ext : ChangeExtent := { lines := ← extLinesS.toNat?, lastClusters := ← extLastS.toNat? }
+  let caret ← caretS.toNat?
+  let count ← parseOptCount countS
+  let (pl, _) := dot buf (.visual { op := op, linewise := lw, extent := ext }) caret count
+  pure <| String.intercalate " "
+    [ showPlanOp pl.op, showBool pl.linewise, s!"{pl.range.start}:{pl.range.end_}"
+    , toString pl.inserted ]
+
+private def runDotReplaceRun (args : List String) : Option String := do
+  let [linesS, caretS, keysS] := args | none
+  let buf ← parseBufferModel linesS
+  let caret ← caretS.toNat?
+  let keys ← parseOptList parseReplaceKey keysS
+  let (s, edits) := runReplaceWith .correct buf (.begin caret) keys
+  let editsS := if edits.isEmpty then "-" else String.intercalate "," (edits.map showSessionEdit)
+  pure <| String.intercalate " "
+    [ toString s.caret, toString s.next, showNatList (s.netWith .correct), editsS ]
+
+private def runDotReplaceExit (args : List String) : Option String := do
+  let [linesS, caretS, netS, countS] := args | none
+  let after ← parseBufferModel linesS
+  let caret ← caretS.toNat?
+  let net ← parseNatList netS
+  let count ← countS.toNat?
+  let units : List ReplaceUnit := net.reverse.map fun w => { typed := w, restores := none }
+  let sess : ReplaceSession := { caret := caret, next := caret, units := units, keys := net }
+  let prev : Option DotRecord := some (.replace { typed := [99], count := 7 })
+  let (plan, rec) := replaceExitWith .correct after sess count prev
+  let planS := match plan with
+    | none => "NONE"
+    | some pl => s!"PLAN:{pl.range.start}:{pl.range.end_}:{pl.inserted}"
+  let recS := match rec with
+    | some (.replace r) =>
+      if r.typed == [99] && r.count == 7 then "PREV" else s!"NEW:{r.count}"
+    | _ => "OTHER"
+  pure s!"{planS} {recS}"
+
+private def runDotReplaceDot (args : List String) : Option String := do
+  let [linesS, typedS, storedS, caretS, countS] := args | none
+  let buf ← parseBufferModel linesS
+  let typed ← parseNatList typedS
+  let stored ← storedS.toNat?
+  let caret ← caretS.toNat?
+  let count ← parseOptCount countS
+  let (pl, rec') := dot buf (.replace { typed := typed, count := stored }) caret count
+  let newCount := match rec' with
+    | .replace r => r.count
+    | _ => stored
+  pure s!"{pl.range.start}:{pl.range.end_} {pl.inserted} {newCount}"
+
 def runLine (line : String) : String :=
   let words := (line.splitOn " ").filter (· ≠ "")
   let result := match words with
@@ -371,6 +486,11 @@ def runLine (line : String) : String :=
     | "XREC" :: args => runExtentRecord args
     | "XEND" :: args => runExtentEnd args
     | "XTYPE" :: args => runTypeOver args
+    | "DOTVREC" :: args => runDotVisualRecord args
+    | "DOTVREP" :: args => runDotVisualRepeat args
+    | "DOTRRUN" :: args => runDotReplaceRun args
+    | "DOTREXIT" :: args => runDotReplaceExit args
+    | "DOTRDOT" :: args => runDotReplaceDot args
     | _ => none
   result.getD ("BAD " ++ line)
 
