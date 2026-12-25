@@ -1,15 +1,16 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anthology_vim::CommandName;
 use gpui::{
     Animation, AnimationExt, App, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
-    KeyBinding, KeyDownEvent, MouseButton, SharedString, Subscription, Window, actions, div,
+    KeyBinding, KeyDownEvent, MouseButton, SharedString, Subscription, Task, Window, actions, div,
     ease_out_quint, prelude::*, px, rgba,
 };
 
+use crate::caret_blink::CaretBlink;
 use crate::command_registry::{CommandAction, CommandRegistry};
 use crate::editor_state::EditorState;
 use crate::editor_view::{EditorEvent, EditorView, Quit};
@@ -184,6 +185,8 @@ pub struct WorkspaceView {
     modal_focus: FocusHandle,
     modal: Option<ModalOverlay>,
     modal_open_id: u64,
+    modal_blink: CaretBlink,
+    modal_blink_task: Option<Task<()>>,
     registry: CommandRegistry,
     search_index: Option<VaultSearchIndex>,
     session_path: Option<PathBuf>,
@@ -211,6 +214,8 @@ impl WorkspaceView {
             modal_focus: cx.focus_handle(),
             modal: None,
             modal_open_id: 0,
+            modal_blink: CaretBlink::new(Instant::now()),
+            modal_blink_task: None,
             registry: CommandRegistry::new(),
             search_index: None,
             session_path: None,
@@ -275,6 +280,10 @@ impl WorkspaceView {
             ModalOverlay::QuickOpen(state) => state.result_count(),
             ModalOverlay::FullTextSearch(state) => state.matches().len(),
         })
+    }
+
+    pub fn modal_caret_visible(&self, at: Instant) -> bool {
+        self.modal.is_some() && self.modal_blink.visible(at)
     }
 
     pub fn set_search_index(&mut self, index: VaultSearchIndex) {
@@ -510,6 +519,31 @@ impl WorkspaceView {
         }
     }
 
+    fn reset_modal_blink(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        self.modal_blink.set_focused(true, now);
+        self.modal_blink.input(now);
+        self.schedule_modal_blink(now, window, cx);
+    }
+
+    fn stop_modal_blink(&mut self) {
+        self.modal_blink.set_focused(false, Instant::now());
+        self.modal_blink_task = None;
+    }
+
+    fn schedule_modal_blink(&mut self, now: Instant, window: &mut Window, cx: &mut Context<Self>) {
+        self.modal_blink_task = if self.modal.is_some() {
+            self.modal_blink.next_change(now).map(|delay| {
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(delay).await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                })
+            })
+        } else {
+            None
+        };
+    }
+
     fn open_quick_open(
         &mut self,
         mode: QuickOpenMode,
@@ -525,6 +559,7 @@ impl WorkspaceView {
                 QuickOpenMode::Files => state.set_query(""),
                 QuickOpenMode::Commands => state.set_query(">"),
             }
+            self.reset_modal_blink(window, cx);
             window.focus(&self.modal_focus);
             cx.notify();
             return;
@@ -537,6 +572,7 @@ impl WorkspaceView {
             QuickOpenState::from_workspace(self.vault.as_deref(), &self.registry, initial_query);
         self.modal_open_id = self.modal_open_id.wrapping_add(1);
         self.modal = Some(ModalOverlay::QuickOpen(state));
+        self.reset_modal_blink(window, cx);
         window.focus(&self.modal_focus);
         cx.notify();
     }
@@ -549,12 +585,14 @@ impl WorkspaceView {
         self.ensure_search_index();
         self.modal_open_id = self.modal_open_id.wrapping_add(1);
         self.modal = Some(ModalOverlay::FullTextSearch(FullTextSearchState::new()));
+        self.reset_modal_blink(window, cx);
         window.focus(&self.modal_focus);
         cx.notify();
     }
 
     fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal.take().is_some() {
+            self.stop_modal_blink();
             self.focus_current(window, cx);
             cx.notify();
         }
@@ -621,6 +659,7 @@ impl WorkspaceView {
         let Some(modal) = self.modal.take() else {
             return;
         };
+        self.stop_modal_blink();
         match modal {
             ModalOverlay::QuickOpen(state) => match state.mode() {
                 QuickOpenMode::Files => {
@@ -681,6 +720,8 @@ impl WorkspaceView {
         if mods.platform {
             return;
         }
+
+        self.reset_modal_blink(window, cx);
 
         if key == "up" || (mods.control && key == "p") {
             if let Some(modal) = self.modal.as_mut() {
@@ -1022,9 +1063,17 @@ impl WorkspaceView {
         bar.child(fields.join(" \u{00B7} "))
     }
 
-    fn render_modal(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn render_modal(&self, now: Instant, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let modal = self.modal.as_ref()?;
         let theme = &self.theme;
+        let caret_visible = self.modal_blink.visible(now);
+        let caret_color = theme.caret;
+        let caret_bar = move || {
+            div()
+                .w(px(1.5))
+                .h(px(18.0))
+                .when(caret_visible, |el| el.bg(caret_color))
+        };
         let (width, placeholder, count_label, query, footer) = match modal {
             ModalOverlay::QuickOpen(state) => match state.mode() {
                 QuickOpenMode::Files => (
@@ -1082,12 +1131,13 @@ impl WorkspaceView {
                     .gap(px(2.0))
                     .text_size(px(16.0))
                     .when(query.is_empty(), |el| {
-                        el.text_color(theme.text_muted).child(placeholder)
+                        el.child(caret_bar())
+                            .child(div().text_color(theme.text_muted).child(placeholder))
                     })
                     .when(!query.is_empty(), |el| {
                         el.text_color(theme.text)
                             .child(SharedString::from(query.to_owned()))
-                            .child(div().w(px(1.5)).h(px(18.0)).bg(theme.caret))
+                            .child(caret_bar())
                             .when(is_bare_command_prefix, |el| {
                                 el.child(
                                     div()
@@ -1536,7 +1586,9 @@ impl Focusable for WorkspaceView {
 }
 
 impl Render for WorkspaceView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = Instant::now();
+        self.schedule_modal_blink(now, window, cx);
         let theme = self.theme.clone();
         let focused = self.workspace.focused_pane();
         let mut panes = div().flex().flex_row().flex_1().w_full().min_h_0();
@@ -1583,6 +1635,6 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::on_open_full_text_search))
             .child(panes)
             .child(self.render_status_bar(cx))
-            .children(self.render_modal(cx))
+            .children(self.render_modal(now, cx))
     }
 }

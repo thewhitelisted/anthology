@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
+use anthology_app::caret_blink::{BLINK_OFF, INPUT_HOLD};
 use anthology_app::vault::{DiskVault, VaultSource};
 use anthology_app::workspace_view::{PALETTE_W, SEARCH_W};
 use anthology_app::{
@@ -556,4 +558,40 @@ fn repeated_modal_shortcuts_toggle_close_and_switch_modes(cx: &mut TestAppContex
     );
     cx.simulate_keystrokes("cmd-shift-f");
     assert_eq!(workspace.read_with(cx, |ws, _| ws.active_modal()), None);
+}
+
+#[gpui::test]
+fn modal_caret_is_visible_on_open_blinks_and_resets_on_input(cx: &mut TestAppContext) {
+    let dir = seed_vault();
+    let alpha_path = fs::canonicalize(dir.path().join("projects/alpha.md")).expect("canon alpha");
+    let state = EditorState::open_file(&alpha_path).expect("open alpha");
+    let (workspace, cx) = open_vault_workspace(cx, dir.path(), Some(state));
+
+    assert!(!workspace.read_with(cx, |ws, _| ws.modal_caret_visible(Instant::now())));
+
+    cx.simulate_keystrokes("cmd-p");
+    let opened = Instant::now();
+    assert!(workspace.read_with(cx, |ws, _| ws.modal_caret_visible(opened)));
+    assert!(!workspace.read_with(cx, |ws, _| {
+        ws.modal_caret_visible(opened + INPUT_HOLD + Duration::from_millis(50))
+    }));
+    assert!(workspace.read_with(cx, |ws, _| {
+        ws.modal_caret_visible(opened + INPUT_HOLD + BLINK_OFF + Duration::from_millis(50))
+    }));
+
+    cx.simulate_keystrokes("a");
+    let typed = Instant::now();
+    assert!(workspace.read_with(cx, |ws, _| ws.modal_caret_visible(typed)));
+
+    cx.simulate_keystrokes("escape");
+    assert!(!workspace.read_with(cx, |ws, _| ws.modal_caret_visible(Instant::now())));
+
+    cx.simulate_keystrokes("cmd-shift-f");
+    let search_opened = Instant::now();
+    assert!(workspace.read_with(cx, |ws, _| ws.modal_caret_visible(search_opened)));
+    assert!(!workspace.read_with(cx, |ws, _| {
+        ws.modal_caret_visible(search_opened + INPUT_HOLD + Duration::from_millis(50))
+    }));
+    cx.simulate_keystrokes("escape");
+    assert!(!workspace.read_with(cx, |ws, _| ws.modal_caret_visible(Instant::now())));
 }
