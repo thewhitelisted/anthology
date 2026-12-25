@@ -1,16 +1,20 @@
 pub mod caret_blink;
 pub mod clock;
+pub mod command_palette;
 pub mod command_registry;
 pub mod editor_state;
 pub mod editor_view;
 pub mod emphasis_word;
 pub mod fonts;
+pub mod full_text_search;
+pub mod fuzzy_finder;
 pub mod launch;
 pub mod layout_adapter;
 pub mod list_editing;
 pub mod mouse_selection;
 pub mod note_views;
 pub mod pill;
+pub mod session;
 pub mod shaper;
 pub mod task_feedback;
 pub mod task_line;
@@ -21,8 +25,9 @@ pub mod workspace;
 pub mod workspace_view;
 
 pub use caret_blink::CaretBlink;
+pub use command_palette::{CommandMatch, CommandPaletteState, rank_commands};
 pub use command_registry::{
-    CommandAction, CommandRegistry, CommandResult, RepeatCompletion, TaskCommand,
+    CommandAction, CommandInfo, CommandRegistry, CommandResult, RepeatCompletion, TaskCommand,
     repeat_completion_toast,
 };
 pub use editor_state::{
@@ -36,14 +41,21 @@ pub use editor_view::{
 };
 pub use emphasis_word::{emphasis_delimiters, emphasis_word_at};
 pub use fonts::{BUNDLED_BODY_FAMILY, load_bundled_fonts};
+pub use full_text_search::{FullTextSearchState, SearchMatch, VaultSearchIndex};
+pub use fuzzy_finder::{FileEntry, FileFinderState, FileMatch, collect_vault_notes, rank_files};
 pub use layout_adapter::VimLayoutAdapter;
 pub use mouse_selection::{MouseSelection, Press, PressOutcome};
 pub use note_views::{NoteText, NoteView};
+pub use session::{
+    RestoredPane, RestoredSession, RestoredTab, SESSION_FILE_NAME, SESSION_VERSION, Session,
+    SessionPane, SessionTab, relative_session_path, resolve_session,
+};
 pub use shaper::GpuiTextShaper;
 pub use task_feedback::{CompletionFeedback, Toast};
 pub use theme::{EditorTheme, TaskTone};
 pub use vim_host::{VimHost, VimStepReport};
 pub use workspace::{Closing, Pane, TabState, Workspace};
 pub use workspace_view::{
-    CloseActiveTab, SplitRight, WorkspaceView, allows_quit, bind_quit, bind_workspace_keys,
+    ActiveModal, CloseActiveTab, OpenCommandPalette, OpenFileFinder, OpenFullTextSearch,
+    SplitRight, WorkspaceView, allows_quit, bind_quit, bind_workspace_keys,
 };

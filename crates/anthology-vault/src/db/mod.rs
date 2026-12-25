@@ -555,6 +555,45 @@ impl VaultDb {
         Ok(out)
     }
 
+    pub fn search_fts_with_body(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<(FtsHit, String)>, DbError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let Some(sanitized) = sanitize_fts_query(query) else {
+            return Ok(Vec::new());
+        };
+        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT
+                 rowid,
+                 path,
+                 snippet(fts_notes, 2, '[', ']', '...', 16),
+                 bm25(fts_notes),
+                 body
+             FROM fts_notes
+             WHERE fts_notes MATCH ?1
+             ORDER BY bm25(fts_notes) ASC, rowid ASC
+             LIMIT ?2",
+        )?;
+        let mut rows = stmt.query(params![sanitized, limit_i64])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            let hit = FtsHit {
+                file_id: row.get(0)?,
+                path: row.get(1)?,
+                snippet: row.get(2)?,
+                rank: row.get(3)?,
+            };
+            let body: String = row.get(4)?;
+            out.push((hit, body));
+        }
+        Ok(out)
+    }
+
     pub fn record_file_version(&mut self, entry: &FileVersion) -> Result<(), DbError> {
         self.conn.execute(
             "INSERT INTO file_versions (path, commit_oid, blob_oid, timestamp)

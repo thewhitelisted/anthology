@@ -1,24 +1,48 @@
-use std::path::Path;
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
 
+use anthology_vim::CommandName;
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, KeyBinding, MouseButton,
-    SharedString, Subscription, Window, actions, div, prelude::*, px,
+    App, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, KeyBinding,
+    KeyDownEvent, MouseButton, SharedString, Subscription, Window, actions, div, prelude::*, px,
+    rgba,
 };
 
+use crate::command_palette::CommandPaletteState;
+use crate::command_registry::{CommandAction, CommandRegistry};
 use crate::editor_state::EditorState;
 use crate::editor_view::{EditorEvent, EditorView, Quit};
+use crate::full_text_search::{FullTextSearchState, VaultSearchIndex};
+use crate::fuzzy_finder::FileFinderState;
 use crate::note_views::NoteView;
+use crate::session::{Session, SessionPane, SessionTab, relative_session_path, resolve_session};
 use crate::theme::EditorTheme;
 use crate::vault::VaultSource;
 use crate::workspace::{Closing, TabState, Workspace};
 
-actions!(anthology_workspace, [SplitRight, CloseActiveTab]);
+actions!(
+    anthology_workspace,
+    [
+        SplitRight,
+        CloseActiveTab,
+        OpenFileFinder,
+        OpenCommandPalette,
+        OpenFullTextSearch,
+    ]
+);
 
 pub const TITLEBAR_H: f32 = 40.0;
 pub const PANE_TAB_H: f32 = 24.0;
 pub const STATUSBAR_H: f32 = 26.0;
 pub const TRAFFIC_LIGHTS_W: f32 = 78.0;
 pub const INACTIVE_PANE_OPACITY: f32 = 0.92;
+pub const PALETTE_W: f32 = 640.0;
+pub const SEARCH_W: f32 = 760.0;
+pub const MODAL_TOP: f32 = 68.0;
+pub const MODAL_INPUT_H: f32 = 48.0;
+pub const MODAL_ROW_H: f32 = 34.0;
+pub const MODAL_VISIBLE_ROWS: usize = 10;
 pub const NO_SNAPSHOTS: &str = "No snapshots yet";
 pub const LIVE_PREVIEW: &str = "Live preview";
 pub const UNSAVED_DOT: &str = "\u{25CF}";
@@ -31,6 +55,10 @@ pub fn bind_workspace_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-\\", SplitRight, None),
         KeyBinding::new("cmd-w", CloseActiveTab, None),
+        KeyBinding::new("cmd-p", OpenFileFinder, None),
+        KeyBinding::new("cmd-o", OpenFileFinder, None),
+        KeyBinding::new("cmd-shift-p", OpenCommandPalette, None),
+        KeyBinding::new("cmd-shift-f", OpenFullTextSearch, None),
     ]);
 }
 
@@ -116,6 +144,19 @@ pub fn tab_marker(dirty: bool) -> &'static str {
     if dirty { UNSAVED_DOT } else { CLOSE_CROSS }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveModal {
+    FileFinder,
+    CommandPalette,
+    FullTextSearch,
+}
+
+enum ModalOverlay {
+    FileFinder(FileFinderState),
+    CommandPalette(CommandPaletteState),
+    FullTextSearch(FullTextSearchState),
+}
+
 struct Tab {
     editor: Entity<EditorView>,
     _subscriptions: [Subscription; 2],
@@ -140,6 +181,11 @@ pub struct WorkspaceView {
     notice: Option<String>,
     theme: EditorTheme,
     focus_handle: FocusHandle,
+    modal_focus: FocusHandle,
+    modal: Option<ModalOverlay>,
+    registry: CommandRegistry,
+    search_index: Option<VaultSearchIndex>,
+    session_path: Option<PathBuf>,
 }
 
 impl WorkspaceView {
@@ -161,6 +207,11 @@ impl WorkspaceView {
             notice,
             theme: EditorTheme::default(),
             focus_handle: cx.focus_handle(),
+            modal_focus: cx.focus_handle(),
+            modal: None,
+            registry: CommandRegistry::new(),
+            search_index: None,
+            session_path: None,
         };
         if let Some(state) = initial {
             let tab = view.make_tab(NoteView::open(state), window, cx);
@@ -177,11 +228,255 @@ impl WorkspaceView {
         self.workspace.focused_tab().map(|tab| &tab.editor)
     }
 
+    pub fn tab_count(&self) -> usize {
+        self.workspace
+            .panes()
+            .iter()
+            .map(|pane| pane.tabs().len())
+            .sum()
+    }
+
+    pub fn pane_count(&self) -> usize {
+        self.workspace.panes().len()
+    }
+
+    pub fn active_modal(&self) -> Option<ActiveModal> {
+        self.modal.as_ref().map(|modal| match modal {
+            ModalOverlay::FileFinder(_) => ActiveModal::FileFinder,
+            ModalOverlay::CommandPalette(_) => ActiveModal::CommandPalette,
+            ModalOverlay::FullTextSearch(_) => ActiveModal::FullTextSearch,
+        })
+    }
+
+    pub fn modal_query(&self) -> Option<&str> {
+        self.modal.as_ref().map(|modal| match modal {
+            ModalOverlay::FileFinder(state) => state.query(),
+            ModalOverlay::CommandPalette(state) => state.query(),
+            ModalOverlay::FullTextSearch(state) => state.query(),
+        })
+    }
+
+    pub fn modal_selected_index(&self) -> Option<usize> {
+        self.modal.as_ref().map(|modal| match modal {
+            ModalOverlay::FileFinder(state) => state.selected_index(),
+            ModalOverlay::CommandPalette(state) => state.selected_index(),
+            ModalOverlay::FullTextSearch(state) => state.selected_index(),
+        })
+    }
+
+    pub fn modal_result_count(&self) -> usize {
+        self.modal.as_ref().map_or(0, |modal| match modal {
+            ModalOverlay::FileFinder(state) => state.matches().len(),
+            ModalOverlay::CommandPalette(state) => state.matches().len(),
+            ModalOverlay::FullTextSearch(state) => state.matches().len(),
+        })
+    }
+
+    pub fn set_search_index(&mut self, index: VaultSearchIndex) {
+        self.search_index = Some(index);
+    }
+
+    pub fn set_session_path(&mut self, path: PathBuf) {
+        self.session_path = Some(path);
+    }
+
+    pub fn session_snapshot(&self, cx: &App) -> Option<Session> {
+        let vault_root = self.vault.as_ref()?.root();
+        let mut panes = Vec::new();
+        let mut focused_pane = 0usize;
+
+        for (pane_idx, pane) in self.workspace.panes().iter().enumerate() {
+            let mut tabs = Vec::new();
+            let active_orig = pane.active_index().unwrap_or(0);
+            let mut active_tab = 0usize;
+
+            for (tab_idx, tab) in pane.tabs().iter().enumerate() {
+                let editor = tab.editor.read(cx);
+                let text = editor.note().text();
+                let Some(file_path) = text.file_path() else {
+                    continue;
+                };
+                let Some(rel) = relative_session_path(vault_root, file_path) else {
+                    continue;
+                };
+                if tab_idx == active_orig {
+                    active_tab = tabs.len();
+                }
+                tabs.push(SessionTab {
+                    path: rel,
+                    cursor_offset: text.cursor_offset(),
+                });
+            }
+
+            if tabs.is_empty() {
+                continue;
+            }
+            if active_tab >= tabs.len() {
+                active_tab = tabs.len() - 1;
+            }
+            if pane_idx == self.workspace.focused_pane() {
+                focused_pane = panes.len();
+            }
+            panes.push(SessionPane { active_tab, tabs });
+        }
+
+        if focused_pane >= panes.len() {
+            focused_pane = panes.len().saturating_sub(1);
+        }
+
+        Some(Session {
+            version: crate::session::SESSION_VERSION,
+            focused_pane,
+            panes,
+        })
+    }
+
+    pub fn save_session(&self, cx: &App) {
+        let Some(path) = self.session_path.as_ref() else {
+            return;
+        };
+        let Some(session) = self.session_snapshot(cx) else {
+            return;
+        };
+        let _ = session.save(path);
+    }
+
+    pub fn restore_session(
+        &mut self,
+        session: &Session,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let Some(vault_root) = self.vault.as_ref().map(|vault| vault.root().to_path_buf()) else {
+            return 0;
+        };
+        let restored = resolve_session(session, &vault_root);
+        let mut shared_views: HashMap<PathBuf, Entity<EditorView>> = HashMap::new();
+        let mut built_panes: Vec<(Vec<Tab>, usize)> = Vec::new();
+
+        for pane in restored.panes {
+            let mut tabs = Vec::new();
+            for item in pane.tabs {
+                let note = if let Some(existing) = shared_views.get(&item.canonical_path) {
+                    let mut view = existing.read(cx).note().another_view();
+                    view.state().set_caret(item.cursor_offset);
+                    view
+                } else {
+                    NoteView::open(item.state)
+                };
+                let tab = self.make_tab(note, window, cx);
+                shared_views
+                    .entry(item.canonical_path)
+                    .or_insert_with(|| tab.editor.clone());
+                tabs.push(tab);
+            }
+            if !tabs.is_empty() {
+                built_panes.push((tabs, pane.active_tab));
+            }
+        }
+
+        if !built_panes.is_empty() {
+            self.workspace
+                .replace_panes(built_panes, restored.focused_pane);
+            self.focus_current(window, cx);
+            cx.notify();
+        }
+        restored.skipped
+    }
+
+    pub fn restore_session_file(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let Some(session) = Session::load(path) else {
+            return 0;
+        };
+        self.restore_session(&session, window, cx)
+    }
+
+    pub fn open_note_path(
+        &mut self,
+        rel_or_abs: &Path,
+        split: bool,
+        caret_offset: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let full_path = if rel_or_abs.is_absolute() {
+            rel_or_abs.to_path_buf()
+        } else if let Some(vault) = self.vault.as_ref() {
+            vault.root().join(rel_or_abs)
+        } else {
+            return false;
+        };
+        let canonical = fs::canonicalize(&full_path).unwrap_or(full_path);
+
+        if !split && let Some((pane, index)) = self.find_tab_by_path(&canonical, cx) {
+            self.workspace.activate_tab(pane, index);
+            if let Some(offset) = caret_offset {
+                let editor = self.workspace.panes()[pane].tabs()[index].editor.clone();
+                editor.update(cx, |editor, cx| editor.jump_to_offset(offset, cx));
+            }
+            self.focus_current(window, cx);
+            self.save_session(cx);
+            cx.notify();
+            return true;
+        }
+
+        let note = if let Some((pane, index)) = self.find_tab_by_path(&canonical, cx) {
+            let mut view = self.workspace.panes()[pane].tabs()[index]
+                .editor
+                .read(cx)
+                .note()
+                .another_view();
+            if let Some(offset) = caret_offset {
+                view.state().set_caret(offset);
+            }
+            view
+        } else {
+            let Ok(mut state) = EditorState::open_file(&canonical) else {
+                return false;
+            };
+            if let Some(offset) = caret_offset {
+                state.set_caret(offset);
+            }
+            NoteView::open(state)
+        };
+
+        let tab = self.make_tab(note, window, cx);
+        if split && self.workspace.focused_tab().is_some() {
+            self.workspace.split_right(move |_| tab);
+        } else {
+            self.workspace.open_tab(tab);
+        }
+        self.focus_current(window, cx);
+        self.save_session(cx);
+        cx.notify();
+        true
+    }
+
+    fn find_tab_by_path(&self, canonical: &Path, cx: &App) -> Option<(usize, usize)> {
+        self.workspace.position_of(|tab| {
+            tab.editor
+                .read(cx)
+                .note()
+                .text()
+                .file_path()
+                .is_some_and(|open| {
+                    open == canonical
+                        || fs::canonicalize(open).is_ok_and(|resolved| resolved == canonical)
+                })
+        })
+    }
+
     pub fn allows_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let closing = self.workspace.closing_window(|tab| tab.state(cx));
         let (Closing::KeepUnsaved { pane, index } | Closing::KeepConflicted { pane, index }) =
             closing
         else {
+            self.save_session(cx);
             return true;
         };
         self.workspace.activate_tab(pane, index);
@@ -191,9 +486,269 @@ impl WorkspaceView {
     }
 
     pub fn focus_current(&self, window: &mut Window, cx: &mut App) {
+        if self.modal.is_some() {
+            window.focus(&self.modal_focus);
+            return;
+        }
         match self.workspace.focused_tab() {
             Some(tab) => window.focus(&tab.editor.focus_handle(cx)),
             None => window.focus(&self.focus_handle),
+        }
+    }
+
+    fn ensure_search_index(&mut self) {
+        if self.search_index.is_none()
+            && let Some(vault) = self.vault.as_deref()
+            && let Ok(index) = VaultSearchIndex::build_for_vault(vault)
+        {
+            self.search_index = Some(index);
+        }
+    }
+
+    fn open_file_finder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let finder = match self.vault.as_deref() {
+            Some(vault) => FileFinderState::from_vault(vault),
+            None => FileFinderState::new(Vec::new()),
+        };
+        self.modal = Some(ModalOverlay::FileFinder(finder));
+        window.focus(&self.modal_focus);
+        cx.notify();
+    }
+
+    fn open_command_palette(
+        &mut self,
+        from_file_finder: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let palette = CommandPaletteState::from_registry(&self.registry, from_file_finder);
+        self.modal = Some(ModalOverlay::CommandPalette(palette));
+        window.focus(&self.modal_focus);
+        cx.notify();
+    }
+
+    fn open_full_text_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_search_index();
+        self.modal = Some(ModalOverlay::FullTextSearch(FullTextSearchState::new()));
+        window.focus(&self.modal_focus);
+        cx.notify();
+    }
+
+    fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal.take().is_some() {
+            self.focus_current(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn on_open_file_finder(
+        &mut self,
+        _: &OpenFileFinder,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_file_finder(window, cx);
+    }
+
+    fn on_open_command_palette(
+        &mut self,
+        _: &OpenCommandPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_command_palette(false, window, cx);
+    }
+
+    fn on_open_full_text_search(
+        &mut self,
+        _: &OpenFullTextSearch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_full_text_search(window, cx);
+    }
+
+    fn execute_command_name(
+        &mut self,
+        name: &CommandName,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match name.as_str() {
+            "finder.open" => {
+                self.open_file_finder(window, cx);
+                return;
+            }
+            "palette.open" => {
+                self.open_command_palette(false, window, cx);
+                return;
+            }
+            "search.open" => {
+                self.open_full_text_search(window, cx);
+                return;
+            }
+            "workspace.split_right" => {
+                self.on_split_right(&SplitRight, window, cx);
+                return;
+            }
+            _ => {}
+        }
+        if let Some(editor) = self.workspace.focused_tab().map(|tab| tab.editor.clone()) {
+            editor.update(cx, |editor, cx| editor.execute_command(name, cx));
+        }
+    }
+
+    fn confirm_modal(&mut self, split: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(modal) = self.modal.take() else {
+            return;
+        };
+        match modal {
+            ModalOverlay::FileFinder(state) => {
+                if let Some(entry) = state.selected_entry() {
+                    let path = entry.path.clone();
+                    self.open_note_path(&path, split, None, window, cx);
+                } else {
+                    self.focus_current(window, cx);
+                    cx.notify();
+                }
+            }
+            ModalOverlay::CommandPalette(state) => {
+                self.focus_current(window, cx);
+                if let Some(name) = state.selected_command().cloned() {
+                    self.execute_command_name(&name, window, cx);
+                }
+                cx.notify();
+            }
+            ModalOverlay::FullTextSearch(state) => {
+                if let Some(hit) = state.selected_match() {
+                    let path = hit.path.clone();
+                    let offset = hit.byte_offset;
+                    self.open_note_path(&path, split, Some(offset), window, cx);
+                } else {
+                    self.focus_current(window, cx);
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn on_modal_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.modal.is_none() {
+            return;
+        }
+        let keystroke = &event.keystroke;
+        let key = keystroke.key.as_str();
+        let mods = keystroke.modifiers;
+
+        if key == "escape" {
+            self.close_modal(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+
+        if key == "enter" {
+            self.confirm_modal(mods.platform, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+
+        if mods.platform {
+            return;
+        }
+
+        if key == "up" || (mods.control && key == "p") {
+            if let Some(modal) = self.modal.as_mut() {
+                match modal {
+                    ModalOverlay::FileFinder(state) => state.move_up(),
+                    ModalOverlay::CommandPalette(state) => state.move_up(),
+                    ModalOverlay::FullTextSearch(state) => state.move_up(),
+                }
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        if key == "down" || (mods.control && key == "n") {
+            if let Some(modal) = self.modal.as_mut() {
+                match modal {
+                    ModalOverlay::FileFinder(state) => state.move_down(),
+                    ModalOverlay::CommandPalette(state) => state.move_down(),
+                    ModalOverlay::FullTextSearch(state) => state.move_down(),
+                }
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        if key == "backspace" {
+            let switch_to_finder = matches!(
+                self.modal.as_ref(),
+                Some(ModalOverlay::CommandPalette(state))
+                    if state.query().is_empty() && state.from_file_finder()
+            );
+            if switch_to_finder {
+                self.open_file_finder(window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            let search_index = self.search_index.as_ref();
+            if let Some(modal) = self.modal.as_mut() {
+                match modal {
+                    ModalOverlay::FileFinder(state) => {
+                        state.pop_char();
+                    }
+                    ModalOverlay::CommandPalette(state) => {
+                        state.pop_char();
+                    }
+                    ModalOverlay::FullTextSearch(state) => {
+                        state.pop_char(search_index);
+                    }
+                }
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        if mods.alt && key.eq_ignore_ascii_case("c") {
+            let search_index = self.search_index.as_ref();
+            if let Some(ModalOverlay::FullTextSearch(state)) = self.modal.as_mut() {
+                state.toggle_case_sensitive(search_index);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+        }
+
+        if !mods.control
+            && !mods.alt
+            && let Some(text) = printable_input(keystroke)
+        {
+            if matches!(
+                self.modal.as_ref(),
+                Some(ModalOverlay::FileFinder(state)) if state.query().is_empty() && text == ">"
+            ) {
+                self.open_command_palette(true, window, cx);
+                cx.stop_propagation();
+                return;
+            }
+            let search_index = self.search_index.as_ref();
+            if let Some(modal) = self.modal.as_mut() {
+                match modal {
+                    ModalOverlay::FileFinder(state) => state.push_str(&text),
+                    ModalOverlay::CommandPalette(state) => state.push_str(&text),
+                    ModalOverlay::FullTextSearch(state) => state.push_str(&text, search_index),
+                }
+            }
+            cx.stop_propagation();
+            cx.notify();
         }
     }
 
@@ -233,6 +788,30 @@ impl WorkspaceView {
                     self.close(closing, window, cx);
                 }
             }
+            EditorEvent::Saved => {
+                if let (Some(vault), Some(index)) =
+                    (self.vault.as_deref(), self.search_index.as_mut())
+                    && let Some(path) = editor
+                        .read(cx)
+                        .note()
+                        .text()
+                        .file_path()
+                        .map(Path::to_path_buf)
+                    && let Ok(rel) = path.strip_prefix(vault.root())
+                {
+                    let _ = index.upsert_file(rel, &path);
+                }
+                self.save_session(cx);
+            }
+            EditorEvent::Action(action) => match action {
+                CommandAction::OpenFileFinder => self.open_file_finder(window, cx),
+                CommandAction::OpenCommandPalette => self.open_command_palette(false, window, cx),
+                CommandAction::OpenFullTextSearch => self.open_full_text_search(window, cx),
+                CommandAction::SplitRight => self.on_split_right(&SplitRight, window, cx),
+                CommandAction::ToggleVim
+                | CommandAction::CloseTab
+                | CommandAction::ForceCloseTab => {}
+            },
         }
     }
 
@@ -263,7 +842,10 @@ impl WorkspaceView {
             Closing::KeepUnsaved { pane, index } | Closing::KeepConflicted { pane, index } => {
                 self.refuse(pane, index, closing, cx)
             }
-            Closing::Window => window.remove_window(),
+            Closing::Window => {
+                self.save_session(cx);
+                window.remove_window();
+            }
         }
     }
 
@@ -287,6 +869,7 @@ impl WorkspaceView {
     ) {
         if self.workspace.close_tab(pane, index).is_some() {
             self.focus_current(window, cx);
+            self.save_session(cx);
             cx.notify();
         }
     }
@@ -302,6 +885,7 @@ impl WorkspaceView {
         let tab = self.make_tab(note, window, cx);
         if self.workspace.split_right(move |_| tab) {
             self.focus_current(window, cx);
+            self.save_session(cx);
             cx.notify();
         }
     }
@@ -383,6 +967,7 @@ impl WorkspaceView {
                         {
                             this.workspace.activate_tab(pane, index);
                             this.focus_current(window, cx);
+                            this.save_session(cx);
                             cx.notify();
                         }
                     })),
@@ -435,6 +1020,472 @@ impl WorkspaceView {
         let fields = status_fields(vault_name, status.line, status.column, &status.message);
         bar.child(fields.join(" \u{00B7} "))
     }
+
+    fn render_modal(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let modal = self.modal.as_ref()?;
+        let theme = &self.theme;
+        let (width, placeholder, count_label, query, footer) = match modal {
+            ModalOverlay::FileFinder(state) => (
+                PALETTE_W,
+                "Find a note\u{2026}",
+                format!("{} of {} notes", state.matches().len(), state.total_count()),
+                state.query(),
+                "\u{2191}\u{2193} navigate \u{00B7} \u{21A9} open \u{00B7} \u{2318}\u{21A9} split \u{00B7} > commands \u{00B7} esc close",
+            ),
+            ModalOverlay::CommandPalette(state) => (
+                PALETTE_W,
+                "Type a command\u{2026}",
+                format!("{} commands", state.matches().len()),
+                state.query(),
+                "\u{2191}\u{2193} navigate \u{00B7} \u{21A9} run \u{00B7} esc close",
+            ),
+            ModalOverlay::FullTextSearch(state) => (
+                SEARCH_W,
+                "Search vault notes\u{2026}",
+                format!(
+                    "{} matches in {} notes",
+                    state.matches().len(),
+                    state.note_count()
+                ),
+                state.query(),
+                "\u{2191}\u{2193} navigate \u{00B7} \u{21A9} jump \u{00B7} \u{2325}C case \u{00B7} esc close",
+            ),
+        };
+
+        let mut input_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .h(px(MODAL_INPUT_H))
+            .px(px(16.0))
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(2.0))
+                    .text_size(px(16.0))
+                    .when(query.is_empty(), |el| {
+                        el.text_color(theme.text_muted).child(placeholder)
+                    })
+                    .when(!query.is_empty(), |el| {
+                        el.text_color(theme.text)
+                            .child(SharedString::from(query.to_owned()))
+                            .child(div().w(px(1.5)).h(px(18.0)).bg(theme.caret))
+                    }),
+            );
+
+        let mut right_controls = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .text_size(px(12.0))
+            .text_color(theme.text_muted);
+
+        if let ModalOverlay::FullTextSearch(state) = modal {
+            let case_sensitive = state.case_sensitive();
+            right_controls = right_controls.child(
+                div()
+                    .id("search-case-toggle")
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .when(case_sensitive, |el| {
+                        el.bg(theme.accent_soft)
+                            .border_color(theme.accent_line)
+                            .text_color(theme.accent)
+                    })
+                    .when(!case_sensitive, |el| {
+                        el.border_color(theme.border).text_color(theme.text_muted)
+                    })
+                    .child("Aa")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        let index = this.search_index.as_ref();
+                        if let Some(ModalOverlay::FullTextSearch(state)) = this.modal.as_mut() {
+                            state.toggle_case_sensitive(index);
+                            cx.notify();
+                        }
+                    })),
+            );
+        }
+
+        right_controls = right_controls.child(SharedString::from(count_label));
+        input_row = input_row.child(right_controls);
+
+        let mut list = div().flex().flex_col().py(px(4.0));
+        match modal {
+            ModalOverlay::FileFinder(state) => {
+                let (start, end) = visible_window(state.selected_index(), state.matches().len());
+                if state.matches().is_empty() {
+                    list = list.child(empty_modal_row(theme, "No matching notes"));
+                } else {
+                    for (idx, item) in state.matches()[start..end].iter().enumerate() {
+                        let abs_idx = start + idx;
+                        let selected = abs_idx == state.selected_index();
+                        list = list.child(
+                            div()
+                                .id(("finder-row", abs_idx))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .h(px(MODAL_ROW_H))
+                                .px(px(14.0))
+                                .mx(px(6.0))
+                                .rounded(px(6.0))
+                                .when(selected, |row| row.bg(theme.accent_soft))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .text_size(px(13.5))
+                                        .child(render_highlighted_chars(
+                                            &item.entry.display,
+                                            &item.indices,
+                                            theme,
+                                        )),
+                                )
+                                .when(!item.entry.folder.is_empty(), |row| {
+                                    row.child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(theme.text_muted)
+                                            .child(SharedString::from(item.entry.folder.clone())),
+                                    )
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(ModalOverlay::FileFinder(state)) =
+                                        this.modal.as_mut()
+                                    {
+                                        state.select(abs_idx);
+                                    }
+                                    this.confirm_modal(false, window, cx);
+                                })),
+                        );
+                    }
+                }
+            }
+            ModalOverlay::CommandPalette(state) => {
+                let (start, end) = visible_window(state.selected_index(), state.matches().len());
+                if state.matches().is_empty() {
+                    list = list.child(empty_modal_row(theme, "No matching commands"));
+                } else {
+                    for (idx, item) in state.matches()[start..end].iter().enumerate() {
+                        let abs_idx = start + idx;
+                        let selected = abs_idx == state.selected_index();
+                        list = list.child(
+                            div()
+                                .id(("palette-row", abs_idx))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .h(px(MODAL_ROW_H))
+                                .px(px(14.0))
+                                .mx(px(6.0))
+                                .rounded(px(6.0))
+                                .when(selected, |row| row.bg(theme.accent_soft))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .text_size(px(13.5))
+                                        .child(render_highlighted_chars(
+                                            &item.info.label,
+                                            &item.label_indices,
+                                            theme,
+                                        ))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(theme.text_muted)
+                                                .child(SharedString::from(
+                                                    item.info.name.as_str().to_owned(),
+                                                )),
+                                        ),
+                                )
+                                .when_some(item.info.shortcut.clone(), |row, shortcut| {
+                                    row.child(
+                                        div()
+                                            .px(px(6.0))
+                                            .py(px(1.0))
+                                            .rounded(px(4.0))
+                                            .border_1()
+                                            .border_color(theme.border)
+                                            .text_size(px(11.0))
+                                            .text_color(theme.text_secondary)
+                                            .child(SharedString::from(shortcut)),
+                                    )
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(ModalOverlay::CommandPalette(state)) =
+                                        this.modal.as_mut()
+                                    {
+                                        state.select(abs_idx);
+                                    }
+                                    this.confirm_modal(false, window, cx);
+                                })),
+                        );
+                    }
+                }
+            }
+            ModalOverlay::FullTextSearch(state) => {
+                let (start, end) = visible_window(state.selected_index(), state.matches().len());
+                if state.query().trim().is_empty() {
+                    list = list.child(empty_modal_row(theme, "Type to search notes"));
+                } else if state.matches().is_empty() {
+                    list = list.child(empty_modal_row(theme, "No matching notes"));
+                } else {
+                    for (idx, item) in state.matches()[start..end].iter().enumerate() {
+                        let abs_idx = start + idx;
+                        let selected = abs_idx == state.selected_index();
+                        list = list.child(
+                            div()
+                                .id(("search-row", abs_idx))
+                                .flex()
+                                .flex_col()
+                                .justify_center()
+                                .gap(px(2.0))
+                                .px(px(14.0))
+                                .py(px(6.0))
+                                .mx(px(6.0))
+                                .rounded(px(6.0))
+                                .when(selected, |row| row.bg(theme.accent_soft))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .justify_between()
+                                        .text_size(px(12.5))
+                                        .child(
+                                            div()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.text)
+                                                .child(SharedString::from(
+                                                    item.display_path.clone(),
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(theme.text_muted)
+                                                .child(SharedString::from(format!(
+                                                    "Ln {}",
+                                                    item.line
+                                                ))),
+                                        ),
+                                )
+                                .child(render_highlighted_snippet(
+                                    &item.snippet,
+                                    item.highlight.as_ref(),
+                                    theme,
+                                ))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(ModalOverlay::FullTextSearch(state)) =
+                                        this.modal.as_mut()
+                                    {
+                                        state.select(abs_idx);
+                                    }
+                                    this.confirm_modal(false, window, cx);
+                                })),
+                        );
+                    }
+                }
+            }
+        }
+
+        let card = div()
+            .id("workspace-modal-card")
+            .w(px(width))
+            .bg(theme.surface)
+            .border_1()
+            .border_color(theme.border_strong)
+            .rounded(px(10.0))
+            .shadow_lg()
+            .font_family(theme.ui_font_family)
+            .track_focus(&self.modal_focus)
+            .on_key_down(cx.listener(Self::on_modal_key_down))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(input_row)
+            .child(list)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .h(px(30.0))
+                    .px(px(14.0))
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .text_size(px(11.0))
+                    .text_color(theme.text_muted)
+                    .child(footer),
+            );
+
+        Some(
+            div()
+                .id("workspace-modal-scrim")
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .pt(px(MODAL_TOP))
+                .bg(rgba(0xF0EFEC73))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        this.close_modal(window, cx);
+                    }),
+                )
+                .child(card),
+        )
+    }
+}
+
+fn empty_modal_row(theme: &EditorTheme, message: &'static str) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .h(px(MODAL_ROW_H))
+        .px(px(16.0))
+        .text_size(px(13.0))
+        .text_color(theme.text_muted)
+        .child(message)
+}
+
+fn visible_window(selected: usize, total: usize) -> (usize, usize) {
+    if total <= MODAL_VISIBLE_ROWS {
+        return (0, total);
+    }
+    let half = MODAL_VISIBLE_ROWS / 2;
+    let start = selected
+        .saturating_sub(half)
+        .min(total - MODAL_VISIBLE_ROWS);
+    (start, start + MODAL_VISIBLE_ROWS)
+}
+
+fn render_highlighted_chars(text: &str, indices: &[u32], theme: &EditorTheme) -> impl IntoElement {
+    let mut row = div().flex().flex_row().items_center();
+    let mut current = String::new();
+    let mut in_match = false;
+
+    for (char_idx, ch) in text.chars().enumerate() {
+        let matched = indices.binary_search(&(char_idx as u32)).is_ok();
+        if matched != in_match && !current.is_empty() {
+            row = push_styled_run(row, std::mem::take(&mut current), in_match, theme);
+        }
+        in_match = matched;
+        current.push(ch);
+    }
+    if !current.is_empty() {
+        row = push_styled_run(row, current, in_match, theme);
+    }
+    row
+}
+
+fn push_styled_run(
+    row: gpui::Div,
+    segment: String,
+    highlighted: bool,
+    theme: &EditorTheme,
+) -> gpui::Div {
+    if highlighted {
+        row.child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.accent)
+                .child(SharedString::from(segment)),
+        )
+    } else {
+        row.child(
+            div()
+                .text_color(theme.text)
+                .child(SharedString::from(segment)),
+        )
+    }
+}
+
+fn render_highlighted_snippet(
+    snippet: &str,
+    highlight: Option<&std::ops::Range<usize>>,
+    theme: &EditorTheme,
+) -> impl IntoElement {
+    let base = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .text_size(px(12.0))
+        .text_color(theme.text_secondary)
+        .overflow_hidden()
+        .whitespace_nowrap();
+
+    let Some(range) = highlight else {
+        return base.child(SharedString::from(snippet.to_owned()));
+    };
+    if range.start > range.end
+        || range.end > snippet.len()
+        || !snippet.is_char_boundary(range.start)
+        || !snippet.is_char_boundary(range.end)
+    {
+        return base.child(SharedString::from(snippet.to_owned()));
+    }
+
+    let before = &snippet[..range.start];
+    let matched = &snippet[range.start..range.end];
+    let after = &snippet[range.end..];
+
+    base.when(!before.is_empty(), |el| {
+        el.child(SharedString::from(before.to_owned()))
+    })
+    .child(
+        div()
+            .bg(theme.selection)
+            .text_color(theme.text)
+            .font_weight(FontWeight::SEMIBOLD)
+            .rounded(px(2.0))
+            .child(SharedString::from(matched.to_owned())),
+    )
+    .when(!after.is_empty(), |el| {
+        el.child(SharedString::from(after.to_owned()))
+    })
+}
+
+fn printable_input(keystroke: &gpui::Keystroke) -> Option<String> {
+    if let Some(ch) = keystroke.key_char.as_deref()
+        && !ch.is_empty()
+        && !ch.chars().any(char::is_control)
+    {
+        return Some(ch.to_owned());
+    }
+    if keystroke.key == "space" {
+        return Some(" ".to_owned());
+    }
+    let mut chars = keystroke.key.chars();
+    let first = chars.next()?;
+    if chars.next().is_none() && !first.is_control() {
+        if keystroke.modifiers.shift {
+            Some(first.to_uppercase().collect())
+        } else {
+            Some(first.to_string())
+        }
+    } else {
+        None
+    }
 }
 
 impl Focusable for WorkspaceView {
@@ -476,6 +1527,7 @@ impl Render for WorkspaceView {
             );
         }
         div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -485,7 +1537,11 @@ impl Render for WorkspaceView {
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::on_split_right))
             .on_action(cx.listener(Self::on_close_active_tab))
+            .on_action(cx.listener(Self::on_open_file_finder))
+            .on_action(cx.listener(Self::on_open_command_palette))
+            .on_action(cx.listener(Self::on_open_full_text_search))
             .child(panes)
             .child(self.render_status_bar(cx))
+            .children(self.render_modal(cx))
     }
 }
