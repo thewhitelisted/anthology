@@ -132,7 +132,7 @@ impl Edit {
     }
 }
 
-fn apply_action(row: &Row, action: Action, today: TaskDate) -> Result<Row, Refusal> {
+pub(crate) fn apply_action(row: &Row, action: Action, today: TaskDate) -> Result<Row, Refusal> {
     let mut next = row.clone();
     match action {
         Action::Done => match row.repeat {

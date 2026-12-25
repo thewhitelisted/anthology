@@ -12,3 +12,4 @@ pub mod repeat;
 pub mod save_batch;
 pub mod tasks;
 pub mod watcher;
+pub mod writeback;
