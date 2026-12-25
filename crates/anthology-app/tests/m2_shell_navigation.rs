@@ -5,8 +5,8 @@ use anthology_app::vault::{DiskVault, VaultSource};
 use anthology_app::workspace_view::{PALETTE_W, SEARCH_W};
 use anthology_app::{
     ActiveModal, CommandRegistry, EditorState, FileEntry, FullTextSearchState, OpenCommandPalette,
-    OpenFileFinder, OpenFullTextSearch, Session, SessionPane, SessionTab, SplitRight,
-    VaultSearchIndex, WorkspaceView, bind_editor_keys, bind_quit, bind_workspace_keys,
+    OpenFileFinder, OpenFullTextSearch, QuickOpenMode, Session, SessionPane, SessionTab,
+    SplitRight, VaultSearchIndex, WorkspaceView, bind_editor_keys, bind_quit, bind_workspace_keys,
     collect_vault_notes, rank_commands, rank_files,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
@@ -74,6 +74,10 @@ fn focused_caret(workspace: &Entity<WorkspaceView>, cx: &mut VisualTestContext) 
         ws.focused_editor()
             .map(|ed| ed.read(cx).note().text().cursor_offset())
     })
+}
+
+fn modal_query(workspace: &Entity<WorkspaceView>, cx: &mut VisualTestContext) -> Option<String> {
+    workspace.read_with(cx, |ws, _| ws.modal_query().map(str::to_owned))
 }
 
 #[test]
@@ -211,8 +215,13 @@ fn fuzzy_finder_filters_navigates_opens_focuses_existing_and_splits(cx: &mut Tes
     cx.run_until_parked();
     assert_eq!(
         workspace.read_with(cx, |ws, _| ws.active_modal()),
-        Some(ActiveModal::FileFinder)
+        Some(ActiveModal::QuickOpen)
     );
+    assert_eq!(
+        workspace.read_with(cx, |ws, _| ws.quick_open_mode()),
+        Some(QuickOpenMode::Files)
+    );
+    assert_eq!(modal_query(&workspace, cx).as_deref(), Some(""));
     assert_eq!(workspace.read_with(cx, |ws, _| ws.modal_result_count()), 3);
 
     cx.simulate_keystrokes("ctrl-n");
@@ -273,10 +282,17 @@ fn command_palette_filters_and_executes_registered_commands(cx: &mut TestAppCont
     cx.run_until_parked();
     assert_eq!(
         workspace.read_with(cx, |ws, _| ws.active_modal()),
-        Some(ActiveModal::CommandPalette)
+        Some(ActiveModal::QuickOpen)
     );
+    assert_eq!(
+        workspace.read_with(cx, |ws, _| ws.quick_open_mode()),
+        Some(QuickOpenMode::Commands)
+    );
+    assert_eq!(modal_query(&workspace, cx).as_deref(), Some(">"));
 
-    cx.simulate_keystrokes("v i m enter");
+    cx.simulate_keystrokes("v i m");
+    assert_eq!(modal_query(&workspace, cx).as_deref(), Some(">vim"));
+    cx.simulate_keystrokes("enter");
     cx.run_until_parked();
 
     assert_eq!(workspace.read_with(cx, |ws, _| ws.active_modal()), None);
@@ -290,15 +306,29 @@ fn command_palette_filters_and_executes_registered_commands(cx: &mut TestAppCont
     assert!(vim_after);
 
     cx.dispatch_action(OpenFileFinder);
-    cx.simulate_keystrokes(">");
     assert_eq!(
-        workspace.read_with(cx, |ws, _| ws.active_modal()),
-        Some(ActiveModal::CommandPalette)
+        workspace.read_with(cx, |ws, _| ws.quick_open_mode()),
+        Some(QuickOpenMode::Files)
     );
-    cx.simulate_keystrokes("backspace");
+    cx.simulate_keystrokes("> s p l i t");
     assert_eq!(
         workspace.read_with(cx, |ws, _| ws.active_modal()),
-        Some(ActiveModal::FileFinder)
+        Some(ActiveModal::QuickOpen)
+    );
+    assert_eq!(
+        workspace.read_with(cx, |ws, _| ws.quick_open_mode()),
+        Some(QuickOpenMode::Commands)
+    );
+    assert_eq!(modal_query(&workspace, cx).as_deref(), Some(">split"));
+    cx.simulate_keystrokes("backspace backspace backspace backspace backspace backspace");
+    assert_eq!(modal_query(&workspace, cx).as_deref(), Some(""));
+    assert_eq!(
+        workspace.read_with(cx, |ws, _| ws.active_modal()),
+        Some(ActiveModal::QuickOpen)
+    );
+    assert_eq!(
+        workspace.read_with(cx, |ws, _| ws.quick_open_mode()),
+        Some(QuickOpenMode::Files)
     );
     cx.simulate_keystrokes("escape");
     assert_eq!(workspace.read_with(cx, |ws, _| ws.active_modal()), None);
@@ -383,7 +413,11 @@ fn keybindings_open_modals_and_cmd_enter_opens_in_split(cx: &mut TestAppContext)
     cx.simulate_keystrokes("cmd-o");
     assert_eq!(
         workspace.read_with(cx, |ws, _| ws.active_modal()),
-        Some(ActiveModal::FileFinder)
+        Some(ActiveModal::QuickOpen)
+    );
+    assert_eq!(
+        workspace.read_with(cx, |ws, _| ws.quick_open_mode()),
+        Some(QuickOpenMode::Files)
     );
     cx.simulate_keystrokes("escape");
     assert_eq!(workspace.read_with(cx, |ws, _| ws.active_modal()), None);
@@ -396,8 +430,13 @@ fn keybindings_open_modals_and_cmd_enter_opens_in_split(cx: &mut TestAppContext)
     cx.simulate_keystrokes("cmd-shift-p");
     assert_eq!(
         workspace.read_with(cx, |ws, _| ws.active_modal()),
-        Some(ActiveModal::CommandPalette)
+        Some(ActiveModal::QuickOpen)
     );
+    assert_eq!(
+        workspace.read_with(cx, |ws, _| ws.quick_open_mode()),
+        Some(QuickOpenMode::Commands)
+    );
+    assert_eq!(modal_query(&workspace, cx).as_deref(), Some(">"));
     cx.simulate_keystrokes("cmd-shift-f");
     assert_eq!(
         workspace.read_with(cx, |ws, _| ws.active_modal()),

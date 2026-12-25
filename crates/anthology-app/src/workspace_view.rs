@@ -1,21 +1,21 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anthology_vim::CommandName;
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement, KeyBinding,
-    KeyDownEvent, MouseButton, SharedString, Subscription, Window, actions, div, prelude::*, px,
-    rgba,
+    Animation, AnimationExt, App, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
+    KeyBinding, KeyDownEvent, MouseButton, SharedString, Subscription, Window, actions, div,
+    ease_out_quint, prelude::*, px, rgba,
 };
 
-use crate::command_palette::CommandPaletteState;
 use crate::command_registry::{CommandAction, CommandRegistry};
 use crate::editor_state::EditorState;
 use crate::editor_view::{EditorEvent, EditorView, Quit};
 use crate::full_text_search::{FullTextSearchState, VaultSearchIndex};
-use crate::fuzzy_finder::FileFinderState;
 use crate::note_views::NoteView;
+use crate::quick_open::{QuickOpenMode, QuickOpenState};
 use crate::session::{Session, SessionPane, SessionTab, relative_session_path, resolve_session};
 use crate::theme::EditorTheme;
 use crate::vault::VaultSource;
@@ -43,6 +43,8 @@ pub const MODAL_TOP: f32 = 68.0;
 pub const MODAL_INPUT_H: f32 = 48.0;
 pub const MODAL_ROW_H: f32 = 34.0;
 pub const MODAL_VISIBLE_ROWS: usize = 10;
+pub const MODAL_ANIM_MS: u64 = 140;
+pub const MODAL_ANIM_SLIDE_PX: f32 = -10.0;
 pub const NO_SNAPSHOTS: &str = "No snapshots yet";
 pub const LIVE_PREVIEW: &str = "Live preview";
 pub const UNSAVED_DOT: &str = "\u{25CF}";
@@ -146,14 +148,12 @@ pub fn tab_marker(dirty: bool) -> &'static str {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveModal {
-    FileFinder,
-    CommandPalette,
+    QuickOpen,
     FullTextSearch,
 }
 
 enum ModalOverlay {
-    FileFinder(FileFinderState),
-    CommandPalette(CommandPaletteState),
+    QuickOpen(QuickOpenState),
     FullTextSearch(FullTextSearchState),
 }
 
@@ -183,6 +183,7 @@ pub struct WorkspaceView {
     focus_handle: FocusHandle,
     modal_focus: FocusHandle,
     modal: Option<ModalOverlay>,
+    modal_open_id: u64,
     registry: CommandRegistry,
     search_index: Option<VaultSearchIndex>,
     session_path: Option<PathBuf>,
@@ -209,6 +210,7 @@ impl WorkspaceView {
             focus_handle: cx.focus_handle(),
             modal_focus: cx.focus_handle(),
             modal: None,
+            modal_open_id: 0,
             registry: CommandRegistry::new(),
             search_index: None,
             session_path: None,
@@ -242,32 +244,35 @@ impl WorkspaceView {
 
     pub fn active_modal(&self) -> Option<ActiveModal> {
         self.modal.as_ref().map(|modal| match modal {
-            ModalOverlay::FileFinder(_) => ActiveModal::FileFinder,
-            ModalOverlay::CommandPalette(_) => ActiveModal::CommandPalette,
+            ModalOverlay::QuickOpen(_) => ActiveModal::QuickOpen,
             ModalOverlay::FullTextSearch(_) => ActiveModal::FullTextSearch,
         })
     }
 
+    pub fn quick_open_mode(&self) -> Option<QuickOpenMode> {
+        match self.modal.as_ref() {
+            Some(ModalOverlay::QuickOpen(state)) => Some(state.mode()),
+            _ => None,
+        }
+    }
+
     pub fn modal_query(&self) -> Option<&str> {
         self.modal.as_ref().map(|modal| match modal {
-            ModalOverlay::FileFinder(state) => state.query(),
-            ModalOverlay::CommandPalette(state) => state.query(),
+            ModalOverlay::QuickOpen(state) => state.query(),
             ModalOverlay::FullTextSearch(state) => state.query(),
         })
     }
 
     pub fn modal_selected_index(&self) -> Option<usize> {
         self.modal.as_ref().map(|modal| match modal {
-            ModalOverlay::FileFinder(state) => state.selected_index(),
-            ModalOverlay::CommandPalette(state) => state.selected_index(),
+            ModalOverlay::QuickOpen(state) => state.selected_index(),
             ModalOverlay::FullTextSearch(state) => state.selected_index(),
         })
     }
 
     pub fn modal_result_count(&self) -> usize {
         self.modal.as_ref().map_or(0, |modal| match modal {
-            ModalOverlay::FileFinder(state) => state.matches().len(),
-            ModalOverlay::CommandPalette(state) => state.matches().len(),
+            ModalOverlay::QuickOpen(state) => state.result_count(),
             ModalOverlay::FullTextSearch(state) => state.matches().len(),
         })
     }
@@ -505,30 +510,38 @@ impl WorkspaceView {
         }
     }
 
-    fn open_file_finder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let finder = match self.vault.as_deref() {
-            Some(vault) => FileFinderState::from_vault(vault),
-            None => FileFinderState::new(Vec::new()),
-        };
-        self.modal = Some(ModalOverlay::FileFinder(finder));
-        window.focus(&self.modal_focus);
-        cx.notify();
-    }
-
-    fn open_command_palette(
+    fn open_quick_open(
         &mut self,
-        from_file_finder: bool,
+        mode: QuickOpenMode,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let palette = CommandPaletteState::from_registry(&self.registry, from_file_finder);
-        self.modal = Some(ModalOverlay::CommandPalette(palette));
+        if let Some(ModalOverlay::QuickOpen(state)) = self.modal.as_mut() {
+            state.set_mode(mode);
+            window.focus(&self.modal_focus);
+            cx.notify();
+            return;
+        }
+        let initial_query = match mode {
+            QuickOpenMode::Files => "",
+            QuickOpenMode::Commands => ">",
+        };
+        let state =
+            QuickOpenState::from_workspace(self.vault.as_deref(), &self.registry, initial_query);
+        self.modal_open_id = self.modal_open_id.wrapping_add(1);
+        self.modal = Some(ModalOverlay::QuickOpen(state));
         window.focus(&self.modal_focus);
         cx.notify();
     }
 
     fn open_full_text_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ensure_search_index();
+        if matches!(self.modal, Some(ModalOverlay::FullTextSearch(_))) {
+            window.focus(&self.modal_focus);
+            cx.notify();
+            return;
+        }
+        self.modal_open_id = self.modal_open_id.wrapping_add(1);
         self.modal = Some(ModalOverlay::FullTextSearch(FullTextSearchState::new()));
         window.focus(&self.modal_focus);
         cx.notify();
@@ -547,7 +560,7 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_file_finder(window, cx);
+        self.open_quick_open(QuickOpenMode::Files, window, cx);
     }
 
     fn on_open_command_palette(
@@ -556,7 +569,7 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_command_palette(false, window, cx);
+        self.open_quick_open(QuickOpenMode::Commands, window, cx);
     }
 
     fn on_open_full_text_search(
@@ -576,11 +589,11 @@ impl WorkspaceView {
     ) {
         match name.as_str() {
             "finder.open" => {
-                self.open_file_finder(window, cx);
+                self.open_quick_open(QuickOpenMode::Files, window, cx);
                 return;
             }
             "palette.open" => {
-                self.open_command_palette(false, window, cx);
+                self.open_quick_open(QuickOpenMode::Commands, window, cx);
                 return;
             }
             "search.open" => {
@@ -603,22 +616,24 @@ impl WorkspaceView {
             return;
         };
         match modal {
-            ModalOverlay::FileFinder(state) => {
-                if let Some(entry) = state.selected_entry() {
-                    let path = entry.path.clone();
-                    self.open_note_path(&path, split, None, window, cx);
-                } else {
+            ModalOverlay::QuickOpen(state) => match state.mode() {
+                QuickOpenMode::Files => {
+                    if let Some(entry) = state.selected_file() {
+                        let path = entry.path.clone();
+                        self.open_note_path(&path, split, None, window, cx);
+                    } else {
+                        self.focus_current(window, cx);
+                        cx.notify();
+                    }
+                }
+                QuickOpenMode::Commands => {
                     self.focus_current(window, cx);
+                    if let Some(name) = state.selected_command().cloned() {
+                        self.execute_command_name(&name, window, cx);
+                    }
                     cx.notify();
                 }
-            }
-            ModalOverlay::CommandPalette(state) => {
-                self.focus_current(window, cx);
-                if let Some(name) = state.selected_command().cloned() {
-                    self.execute_command_name(&name, window, cx);
-                }
-                cx.notify();
-            }
+            },
             ModalOverlay::FullTextSearch(state) => {
                 if let Some(hit) = state.selected_match() {
                     let path = hit.path.clone();
@@ -664,8 +679,7 @@ impl WorkspaceView {
         if key == "up" || (mods.control && key == "p") {
             if let Some(modal) = self.modal.as_mut() {
                 match modal {
-                    ModalOverlay::FileFinder(state) => state.move_up(),
-                    ModalOverlay::CommandPalette(state) => state.move_up(),
+                    ModalOverlay::QuickOpen(state) => state.move_up(),
                     ModalOverlay::FullTextSearch(state) => state.move_up(),
                 }
             }
@@ -677,8 +691,7 @@ impl WorkspaceView {
         if key == "down" || (mods.control && key == "n") {
             if let Some(modal) = self.modal.as_mut() {
                 match modal {
-                    ModalOverlay::FileFinder(state) => state.move_down(),
-                    ModalOverlay::CommandPalette(state) => state.move_down(),
+                    ModalOverlay::QuickOpen(state) => state.move_down(),
                     ModalOverlay::FullTextSearch(state) => state.move_down(),
                 }
             }
@@ -688,23 +701,10 @@ impl WorkspaceView {
         }
 
         if key == "backspace" {
-            let switch_to_finder = matches!(
-                self.modal.as_ref(),
-                Some(ModalOverlay::CommandPalette(state))
-                    if state.query().is_empty() && state.from_file_finder()
-            );
-            if switch_to_finder {
-                self.open_file_finder(window, cx);
-                cx.stop_propagation();
-                return;
-            }
             let search_index = self.search_index.as_ref();
             if let Some(modal) = self.modal.as_mut() {
                 match modal {
-                    ModalOverlay::FileFinder(state) => {
-                        state.pop_char();
-                    }
-                    ModalOverlay::CommandPalette(state) => {
+                    ModalOverlay::QuickOpen(state) => {
                         state.pop_char();
                     }
                     ModalOverlay::FullTextSearch(state) => {
@@ -731,19 +731,10 @@ impl WorkspaceView {
             && !mods.alt
             && let Some(text) = printable_input(keystroke)
         {
-            if matches!(
-                self.modal.as_ref(),
-                Some(ModalOverlay::FileFinder(state)) if state.query().is_empty() && text == ">"
-            ) {
-                self.open_command_palette(true, window, cx);
-                cx.stop_propagation();
-                return;
-            }
             let search_index = self.search_index.as_ref();
             if let Some(modal) = self.modal.as_mut() {
                 match modal {
-                    ModalOverlay::FileFinder(state) => state.push_str(&text),
-                    ModalOverlay::CommandPalette(state) => state.push_str(&text),
+                    ModalOverlay::QuickOpen(state) => state.push_str(&text),
                     ModalOverlay::FullTextSearch(state) => state.push_str(&text, search_index),
                 }
             }
@@ -804,8 +795,12 @@ impl WorkspaceView {
                 self.save_session(cx);
             }
             EditorEvent::Action(action) => match action {
-                CommandAction::OpenFileFinder => self.open_file_finder(window, cx),
-                CommandAction::OpenCommandPalette => self.open_command_palette(false, window, cx),
+                CommandAction::OpenFileFinder => {
+                    self.open_quick_open(QuickOpenMode::Files, window, cx);
+                }
+                CommandAction::OpenCommandPalette => {
+                    self.open_quick_open(QuickOpenMode::Commands, window, cx);
+                }
                 CommandAction::OpenFullTextSearch => self.open_full_text_search(window, cx),
                 CommandAction::SplitRight => self.on_split_right(&SplitRight, window, cx),
                 CommandAction::ToggleVim
@@ -1025,20 +1020,30 @@ impl WorkspaceView {
         let modal = self.modal.as_ref()?;
         let theme = &self.theme;
         let (width, placeholder, count_label, query, footer) = match modal {
-            ModalOverlay::FileFinder(state) => (
-                PALETTE_W,
-                "Find a note\u{2026}",
-                format!("{} of {} notes", state.matches().len(), state.total_count()),
-                state.query(),
-                "\u{2191}\u{2193} navigate \u{00B7} \u{21A9} open \u{00B7} \u{2318}\u{21A9} split \u{00B7} > commands \u{00B7} esc close",
-            ),
-            ModalOverlay::CommandPalette(state) => (
-                PALETTE_W,
-                "Type a command\u{2026}",
-                format!("{} commands", state.matches().len()),
-                state.query(),
-                "\u{2191}\u{2193} navigate \u{00B7} \u{21A9} run \u{00B7} esc close",
-            ),
+            ModalOverlay::QuickOpen(state) => match state.mode() {
+                QuickOpenMode::Files => (
+                    PALETTE_W,
+                    "Find a note or type > for commands\u{2026}",
+                    format!(
+                        "{} of {} notes",
+                        state.file_matches().len(),
+                        state.total_files()
+                    ),
+                    state.query(),
+                    "\u{2191}\u{2193} navigate \u{00B7} \u{21A9} open \u{00B7} \u{2318}\u{21A9} split \u{00B7} > commands \u{00B7} esc close",
+                ),
+                QuickOpenMode::Commands => (
+                    PALETTE_W,
+                    "Type a command\u{2026}",
+                    format!(
+                        "{} of {} commands",
+                        state.command_matches().len(),
+                        state.total_commands()
+                    ),
+                    state.query(),
+                    "\u{2191}\u{2193} navigate \u{00B7} \u{21A9} run \u{00B7} \u{232B} files \u{00B7} esc close",
+                ),
+            },
             ModalOverlay::FullTextSearch(state) => (
                 SEARCH_W,
                 "Search vault notes\u{2026}",
@@ -1051,6 +1056,8 @@ impl WorkspaceView {
                 "\u{2191}\u{2193} navigate \u{00B7} \u{21A9} jump \u{00B7} \u{2325}C case \u{00B7} esc close",
             ),
         };
+
+        let is_bare_command_prefix = matches!(modal, ModalOverlay::QuickOpen(_)) && query == ">";
 
         let mut input_row = div()
             .flex()
@@ -1075,6 +1082,14 @@ impl WorkspaceView {
                         el.text_color(theme.text)
                             .child(SharedString::from(query.to_owned()))
                             .child(div().w(px(1.5)).h(px(18.0)).bg(theme.caret))
+                            .when(is_bare_command_prefix, |el| {
+                                el.child(
+                                    div()
+                                        .pl(px(4.0))
+                                        .text_color(theme.text_muted)
+                                        .child(placeholder),
+                                )
+                            })
                     }),
             );
 
@@ -1120,127 +1135,133 @@ impl WorkspaceView {
 
         let mut list = div().flex().flex_col().py(px(4.0));
         match modal {
-            ModalOverlay::FileFinder(state) => {
-                let (start, end) = visible_window(state.selected_index(), state.matches().len());
-                if state.matches().is_empty() {
-                    list = list.child(empty_modal_row(theme, "No matching notes"));
-                } else {
-                    for (idx, item) in state.matches()[start..end].iter().enumerate() {
-                        let abs_idx = start + idx;
-                        let selected = abs_idx == state.selected_index();
-                        list = list.child(
-                            div()
-                                .id(("finder-row", abs_idx))
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .h(px(MODAL_ROW_H))
-                                .px(px(14.0))
-                                .mx(px(6.0))
-                                .rounded(px(6.0))
-                                .when(selected, |row| row.bg(theme.accent_soft))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .text_size(px(13.5))
-                                        .child(render_highlighted_chars(
-                                            &item.entry.display,
-                                            &item.indices,
-                                            theme,
-                                        )),
-                                )
-                                .when(!item.entry.folder.is_empty(), |row| {
-                                    row.child(
+            ModalOverlay::QuickOpen(state) => match state.mode() {
+                QuickOpenMode::Files => {
+                    let matches = state.file_matches();
+                    let (start, end) = visible_window(state.selected_index(), matches.len());
+                    if matches.is_empty() {
+                        list = list.child(empty_modal_row(theme, "No matching notes"));
+                    } else {
+                        for (idx, item) in matches[start..end].iter().enumerate() {
+                            let abs_idx = start + idx;
+                            let selected = abs_idx == state.selected_index();
+                            list = list.child(
+                                div()
+                                    .id(("finder-row", abs_idx))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .h(px(MODAL_ROW_H))
+                                    .px(px(14.0))
+                                    .mx(px(6.0))
+                                    .rounded(px(6.0))
+                                    .when(selected, |row| row.bg(theme.accent_soft))
+                                    .child(
                                         div()
-                                            .text_size(px(12.0))
-                                            .text_color(theme.text_muted)
-                                            .child(SharedString::from(item.entry.folder.clone())),
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .text_size(px(13.5))
+                                            .child(render_highlighted_chars(
+                                                &item.entry.display,
+                                                &item.indices,
+                                                theme,
+                                            )),
                                     )
-                                })
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    if let Some(ModalOverlay::FileFinder(state)) =
-                                        this.modal.as_mut()
-                                    {
-                                        state.select(abs_idx);
-                                    }
-                                    this.confirm_modal(false, window, cx);
-                                })),
-                        );
-                    }
-                }
-            }
-            ModalOverlay::CommandPalette(state) => {
-                let (start, end) = visible_window(state.selected_index(), state.matches().len());
-                if state.matches().is_empty() {
-                    list = list.child(empty_modal_row(theme, "No matching commands"));
-                } else {
-                    for (idx, item) in state.matches()[start..end].iter().enumerate() {
-                        let abs_idx = start + idx;
-                        let selected = abs_idx == state.selected_index();
-                        list = list.child(
-                            div()
-                                .id(("palette-row", abs_idx))
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .h(px(MODAL_ROW_H))
-                                .px(px(14.0))
-                                .mx(px(6.0))
-                                .rounded(px(6.0))
-                                .when(selected, |row| row.bg(theme.accent_soft))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .text_size(px(13.5))
-                                        .child(render_highlighted_chars(
-                                            &item.info.label,
-                                            &item.label_indices,
-                                            theme,
-                                        ))
-                                        .child(
+                                    .when(!item.entry.folder.is_empty(), |row| {
+                                        row.child(
                                             div()
-                                                .text_size(px(11.5))
+                                                .text_size(px(12.0))
                                                 .text_color(theme.text_muted)
                                                 .child(SharedString::from(
-                                                    item.info.name.as_str().to_owned(),
+                                                    item.entry.folder.clone(),
                                                 )),
-                                        ),
-                                )
-                                .when_some(item.info.shortcut.clone(), |row, shortcut| {
-                                    row.child(
-                                        div()
-                                            .px(px(6.0))
-                                            .py(px(1.0))
-                                            .rounded(px(4.0))
-                                            .border_1()
-                                            .border_color(theme.border)
-                                            .text_size(px(11.0))
-                                            .text_color(theme.text_secondary)
-                                            .child(SharedString::from(shortcut)),
-                                    )
-                                })
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    if let Some(ModalOverlay::CommandPalette(state)) =
-                                        this.modal.as_mut()
-                                    {
-                                        state.select(abs_idx);
-                                    }
-                                    this.confirm_modal(false, window, cx);
-                                })),
-                        );
+                                        )
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        if let Some(ModalOverlay::QuickOpen(state)) =
+                                            this.modal.as_mut()
+                                        {
+                                            state.select(abs_idx);
+                                        }
+                                        this.confirm_modal(false, window, cx);
+                                    })),
+                            );
+                        }
                     }
                 }
-            }
+                QuickOpenMode::Commands => {
+                    let matches = state.command_matches();
+                    let (start, end) = visible_window(state.selected_index(), matches.len());
+                    if matches.is_empty() {
+                        list = list.child(empty_modal_row(theme, "No matching commands"));
+                    } else {
+                        for (idx, item) in matches[start..end].iter().enumerate() {
+                            let abs_idx = start + idx;
+                            let selected = abs_idx == state.selected_index();
+                            list = list.child(
+                                div()
+                                    .id(("palette-row", abs_idx))
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .h(px(MODAL_ROW_H))
+                                    .px(px(14.0))
+                                    .mx(px(6.0))
+                                    .rounded(px(6.0))
+                                    .when(selected, |row| row.bg(theme.accent_soft))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .text_size(px(13.5))
+                                            .child(render_highlighted_chars(
+                                                &item.info.label,
+                                                &item.label_indices,
+                                                theme,
+                                            ))
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .text_color(theme.text_muted)
+                                                    .child(SharedString::from(
+                                                        item.info.name.as_str().to_owned(),
+                                                    )),
+                                            ),
+                                    )
+                                    .when_some(item.info.shortcut.clone(), |row, shortcut| {
+                                        row.child(
+                                            div()
+                                                .px(px(6.0))
+                                                .py(px(1.0))
+                                                .rounded(px(4.0))
+                                                .border_1()
+                                                .border_color(theme.border)
+                                                .text_size(px(11.0))
+                                                .text_color(theme.text_secondary)
+                                                .child(SharedString::from(shortcut)),
+                                        )
+                                    })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        if let Some(ModalOverlay::QuickOpen(state)) =
+                                            this.modal.as_mut()
+                                        {
+                                            state.select(abs_idx);
+                                        }
+                                        this.confirm_modal(false, window, cx);
+                                    })),
+                            );
+                        }
+                    }
+                }
+            },
             ModalOverlay::FullTextSearch(state) => {
                 let (start, end) = visible_window(state.selected_index(), state.matches().len());
                 if state.query().trim().is_empty() {
@@ -1334,6 +1355,14 @@ impl WorkspaceView {
                     .text_size(px(11.0))
                     .text_color(theme.text_muted)
                     .child(footer),
+            )
+            .with_animation(
+                ("modal-card-open", self.modal_open_id),
+                Animation::new(Duration::from_millis(MODAL_ANIM_MS)).with_easing(ease_out_quint()),
+                |card, delta| {
+                    let offset_y = MODAL_ANIM_SLIDE_PX * (1.0 - delta);
+                    card.mt(px(offset_y)).opacity(0.25 + 0.75 * delta)
+                },
             );
 
         Some(
@@ -1352,7 +1381,13 @@ impl WorkspaceView {
                         this.close_modal(window, cx);
                     }),
                 )
-                .child(card),
+                .child(card)
+                .with_animation(
+                    ("modal-scrim-open", self.modal_open_id),
+                    Animation::new(Duration::from_millis(MODAL_ANIM_MS))
+                        .with_easing(ease_out_quint()),
+                    |scrim, delta| scrim.opacity(delta),
+                ),
         )
     }
 }

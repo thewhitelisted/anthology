@@ -14,6 +14,7 @@ pub mod list_editing;
 pub mod mouse_selection;
 pub mod note_views;
 pub mod pill;
+pub mod quick_open;
 pub mod session;
 pub mod shaper;
 pub mod task_feedback;
@@ -46,6 +47,7 @@ pub use fuzzy_finder::{FileEntry, FileFinderState, FileMatch, collect_vault_note
 pub use layout_adapter::VimLayoutAdapter;
 pub use mouse_selection::{MouseSelection, Press, PressOutcome};
 pub use note_views::{NoteText, NoteView};
+pub use quick_open::{QuickOpenMode, QuickOpenState};
 pub use session::{
     RestoredPane, RestoredSession, RestoredTab, SESSION_FILE_NAME, SESSION_VERSION, Session,
     SessionPane, SessionTab, relative_session_path, resolve_session,
