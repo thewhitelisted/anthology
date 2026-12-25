@@ -108,6 +108,29 @@ impl<T> Workspace<T> {
         true
     }
 
+    pub fn replace_panes(&mut self, panes: Vec<(Vec<T>, usize)>, focused: usize) {
+        if panes.is_empty() {
+            self.panes = vec![Pane::empty()];
+            self.focused = 0;
+            return;
+        }
+        self.panes = panes
+            .into_iter()
+            .map(|(tabs, active)| {
+                let clamped = if tabs.is_empty() {
+                    0
+                } else {
+                    active.min(tabs.len() - 1)
+                };
+                Pane {
+                    tabs,
+                    active: clamped,
+                }
+            })
+            .collect();
+        self.focused = focused.min(self.panes.len() - 1);
+    }
+
     pub fn activate_tab(&mut self, pane: usize, index: usize) -> bool {
         let Some(target) = self.panes.get_mut(pane) else {
             return false;

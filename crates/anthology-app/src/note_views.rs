@@ -179,4 +179,8 @@ impl NoteText<'_> {
     pub fn status_message(&self) -> &str {
         self.0.state.status_message()
     }
+
+    pub fn cursor_offset(&self) -> usize {
+        self.0.state.selection().head
+    }
 }

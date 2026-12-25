@@ -1,17 +1,35 @@
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anthology_app::launch::{start_from, window_title};
+use anthology_app::session::SESSION_FILE_NAME;
 use anthology_app::vault::{DiskVault, VaultSource};
 use anthology_app::{
     EditorState, WorkspaceView, bind_editor_keys, bind_quit, bind_workspace_keys,
     load_bundled_fonts,
 };
+use anthology_vault::registry::Dirs;
 use gpui::{
     App, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px,
     size,
 };
+
+fn default_session_path(vault_root: &Path) -> Option<PathBuf> {
+    let home = env::var_os("HOME")?;
+    let dirs = Dirs::for_home(Path::new(&home));
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in vault_root.as_os_str().as_encoded_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    Some(
+        dirs.app_support
+            .join("vaults")
+            .join(format!("{hash:016x}"))
+            .join(SESSION_FILE_NAME),
+    )
+}
 
 const SAMPLE_NOTE: &str = "\
 ---
@@ -94,8 +112,19 @@ fn main() -> ExitCode {
             },
             |window, cx| {
                 let (vault, note, notice) = startup.take().unwrap_or((None, None, None));
+                let had_explicit_note = note.is_some();
+                let session_path = vault.as_ref().and_then(|v| default_session_path(v.root()));
                 let vault = vault.map(|vault| Box::new(vault) as Box<dyn VaultSource>);
-                cx.new(|cx| WorkspaceView::new(vault, note, notice, window, cx))
+                cx.new(|cx| {
+                    let mut view = WorkspaceView::new(vault, note, notice, window, cx);
+                    if let Some(path) = session_path {
+                        if !had_explicit_note {
+                            view.restore_session_file(&path, window, cx);
+                        }
+                        view.set_session_path(path);
+                    }
+                    view
+                })
             },
         );
 

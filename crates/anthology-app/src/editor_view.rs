@@ -153,6 +153,8 @@ pub fn editor_key_bindings() -> Vec<KeyBinding> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditorEvent {
     CloseRequested { force: bool },
+    Saved,
+    Action(CommandAction),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -526,7 +528,9 @@ impl EditorView {
     }
 
     fn on_save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
-        let _ = self.note.state().save();
+        if self.note.state().save().is_ok() {
+            cx.emit(EditorEvent::Saved);
+        }
         cx.notify();
     }
 
@@ -601,21 +605,57 @@ impl EditorView {
         self.run_command("task.toggle_bullet", cx);
     }
 
-    fn run_command(&mut self, name: &str, cx: &mut Context<Self>) {
+    pub fn jump_to_offset(&mut self, offset: usize, cx: &mut Context<Self>) {
         self.catch_up_with_other_views();
         self.marked_range = None;
+        self.note.state().set_caret(offset);
+        self.vim.settle_normal_caret(&mut self.note.state());
+        cx.notify();
+    }
+
+    pub fn execute_command(&mut self, name: &CommandName, cx: &mut Context<Self>) {
+        self.catch_up_with_other_views();
+        self.marked_range = None;
+        let invocation = Invocation {
+            name: name.clone(),
+            count: None,
+        };
+        self.refresh_today();
+        let previous_status = self.note.state().status_message().to_owned();
+        let was_dirty = self.note.state().is_dirty();
+        let result = self
+            .vim
+            .registry()
+            .execute(&invocation, &mut self.note.state());
+        self.vim.notify_edited(&result.applied);
+        self.vim.settle_normal_caret(&mut self.note.state());
+        self.start_completion_feedback(previous_status, result.repeat_completions);
+        if name.as_str() == "file.save" && was_dirty && !self.note.state().is_dirty() {
+            cx.emit(EditorEvent::Saved);
+        }
+        if let Some(action) = result.action {
+            self.apply_command_action(action, cx);
+        }
+        cx.notify();
+    }
+
+    fn apply_command_action(&mut self, action: CommandAction, cx: &mut Context<Self>) {
+        self.catch_up_with_other_views();
+        match action {
+            CommandAction::ToggleVim => {
+                self.vim.toggle_enabled(&mut self.note.state());
+            }
+            CommandAction::CloseTab => cx.emit(EditorEvent::CloseRequested { force: false }),
+            CommandAction::ForceCloseTab => {
+                cx.emit(EditorEvent::CloseRequested { force: true });
+            }
+            other => cx.emit(EditorEvent::Action(other)),
+        }
+    }
+
+    fn run_command(&mut self, name: &str, cx: &mut Context<Self>) {
         if let Ok(name) = CommandName::new(name) {
-            let invocation = Invocation { name, count: None };
-            self.refresh_today();
-            let previous_status = self.note.state().status_message().to_owned();
-            let result = self
-                .vim
-                .registry()
-                .execute(&invocation, &mut self.note.state());
-            self.vim.notify_edited(&result.applied);
-            self.vim.settle_normal_caret(&mut self.note.state());
-            self.start_completion_feedback(previous_status, result.repeat_completions);
-            cx.notify();
+            self.execute_command(&name, cx);
         }
     }
 
@@ -662,15 +702,7 @@ impl EditorView {
             .step(Input::Key(key), &mut self.note.state(), layout, &[]);
         self.start_completion_feedback(previous_status, report.repeat_completions);
         for action in report.actions {
-            match action {
-                CommandAction::ToggleVim => {
-                    self.vim.toggle_enabled(&mut self.note.state());
-                }
-                CommandAction::CloseTab => cx.emit(EditorEvent::CloseRequested { force: false }),
-                CommandAction::ForceCloseTab => {
-                    cx.emit(EditorEvent::CloseRequested { force: true });
-                }
-            }
+            self.apply_command_action(action, cx);
         }
         if report.consumed {
             cx.stop_propagation();

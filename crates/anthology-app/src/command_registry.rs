@@ -19,6 +19,17 @@ pub enum CommandAction {
     ToggleVim,
     CloseTab,
     ForceCloseTab,
+    OpenFileFinder,
+    OpenCommandPalette,
+    OpenFullTextSearch,
+    SplitRight,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandInfo {
+    pub name: CommandName,
+    pub label: String,
+    pub shortcut: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +95,7 @@ impl CommandResult {
 #[derive(Debug, Clone)]
 pub struct CommandRegistry {
     labels: BTreeMap<CommandName, String>,
+    shortcuts: BTreeMap<CommandName, String>,
     today: Option<Date>,
 }
 
@@ -97,26 +109,46 @@ impl CommandRegistry {
     pub fn new() -> Self {
         let mut registry = Self {
             labels: BTreeMap::new(),
+            shortcuts: BTreeMap::new(),
             today: None,
         };
-        let builtins = [
-            ("task.toggle", "Toggle task"),
-            ("task.cancel", "Cancel task"),
-            ("task.toggle_line", "Line ↔ task"),
-            ("task.toggle_bullet", "Line ↔ bullet"),
-            ("file.save", "Save file"),
-            ("file.reload", "Reload file"),
-            ("file.close", "Close tab"),
-            ("file.save_and_close", "Save and close tab"),
-            ("file.force_close", "Force close tab"),
-            ("view.toggle_vim", "Toggle Vim mode"),
-            ("view.toggle_caret_shape", "Toggle caret shape"),
-            ("edit.undo", "Undo"),
-            ("edit.redo", "Redo"),
+        let builtins: &[(&str, &str, Option<&str>)] = &[
+            ("task.toggle", "Toggle task", Some("\u{2318}\u{21A9}")),
+            (
+                "task.cancel",
+                "Cancel task",
+                Some("\u{2325}\u{2318}\u{21A9}"),
+            ),
+            ("task.toggle_line", "Line \u{2194} task", Some("\u{2318}L")),
+            (
+                "task.toggle_bullet",
+                "Line \u{2194} bullet",
+                Some("\u{21E7}\u{2318}L"),
+            ),
+            ("file.save", "Save file", Some("\u{2318}S")),
+            ("file.reload", "Reload file", Some("\u{2318}R")),
+            ("file.close", "Close tab", Some("\u{2318}W")),
+            ("file.save_and_close", "Save and close tab", None),
+            ("file.force_close", "Force close tab", None),
+            ("finder.open", "Find file", Some("\u{2318}P")),
+            ("palette.open", "Command palette", Some("\u{21E7}\u{2318}P")),
+            ("search.open", "Full-text search", Some("\u{21E7}\u{2318}F")),
+            ("workspace.split_right", "Split right", Some("\u{2318}\\")),
+            ("view.toggle_vim", "Toggle Vim mode", None),
+            (
+                "view.toggle_caret_shape",
+                "Toggle caret shape",
+                Some("\u{21E7}\u{2318}B"),
+            ),
+            ("edit.undo", "Undo", Some("\u{2318}Z")),
+            ("edit.redo", "Redo", Some("\u{21E7}\u{2318}Z")),
         ];
-        for (name, label) in builtins {
+        for &(name, label, shortcut) in builtins {
             if let Ok(cmd) = CommandName::new(name) {
-                registry.labels.insert(cmd, label.to_owned());
+                registry.labels.insert(cmd.clone(), label.to_owned());
+                if let Some(shortcut) = shortcut {
+                    registry.shortcuts.insert(cmd, shortcut.to_owned());
+                }
             }
         }
         registry
@@ -128,6 +160,31 @@ impl CommandRegistry {
 
     pub fn register(&mut self, name: CommandName, label: impl Into<String>) {
         self.labels.insert(name, label.into());
+    }
+
+    pub fn register_with_shortcut(
+        &mut self,
+        name: CommandName,
+        label: impl Into<String>,
+        shortcut: impl Into<String>,
+    ) {
+        self.labels.insert(name.clone(), label.into());
+        self.shortcuts.insert(name, shortcut.into());
+    }
+
+    pub fn shortcut(&self, name: &CommandName) -> Option<&str> {
+        self.shortcuts.get(name).map(String::as_str)
+    }
+
+    pub fn entries(&self) -> Vec<CommandInfo> {
+        self.labels
+            .iter()
+            .map(|(name, label)| CommandInfo {
+                name: name.clone(),
+                label: label.clone(),
+                shortcut: self.shortcuts.get(name).cloned(),
+            })
+            .collect()
     }
 
     pub fn names(&self) -> impl Iterator<Item = &CommandName> {
@@ -179,6 +236,10 @@ impl CommandRegistry {
                 Err(_) => CommandResult::noop(),
             },
             "file.force_close" => CommandResult::action(CommandAction::ForceCloseTab),
+            "finder.open" => CommandResult::action(CommandAction::OpenFileFinder),
+            "palette.open" => CommandResult::action(CommandAction::OpenCommandPalette),
+            "search.open" => CommandResult::action(CommandAction::OpenFullTextSearch),
+            "workspace.split_right" => CommandResult::action(CommandAction::SplitRight),
             "view.toggle_vim" => CommandResult::action(CommandAction::ToggleVim),
             "view.toggle_caret_shape" => {
                 state.toggle_caret_shape();
