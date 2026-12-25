@@ -10,3 +10,6 @@ import AnthologyWriteback.WriteFacts
 import AnthologyWriteback.RunFacts
 import AnthologyWriteback.WrongFacts
 import AnthologyWriteback.Shared
+import AnthologyWriteback.IndexComposition
+import AnthologyWriteback.IndexCompositionChecks
+import AnthologyWriteback.Bounded

@@ -1,4 +1,5 @@
 import AnthologyAgenda.Shared
+import AnthologyIndex.Shared
 import AnthologyWriteback.WrongFacts
 import AnthologyWriteback.Theorems
 
@@ -122,7 +123,8 @@ def sharedDefinitions : List SharedDefinitions.Row := [
 
 def suite : SharedDefinitions.Suite where
   theorems := `AnthologyWriteback.Theorems
-  buildsOn := AnthologyAgenda.sharedDefinitions
+  model := [`AnthologyIndex.stepWith]
+  buildsOn := AnthologyAgenda.sharedDefinitions ++ AnthologyIndex.sharedDefinitions
 
 run_cmd SharedDefinitions.check suite sharedDefinitions
 
@@ -148,7 +150,7 @@ run_cmd
   refuses (describedBy `AnthologyWriteback.isBlank `AnthologyWriteback.isEol_is_a_line_ending)
     "AnthologyWriteback.isEol_is_a_line_ending does not describe AnthologyWriteback.isBlank"
   refuses (describedBy `AnthologyWriteback.locate `AnthologyWriteback.follows_locate_rule)
-    "AnthologyWriteback.follows_locate_rule is not proved: it uses [sorryAx]"
+    "AnthologyWriteback.follows_locate_rule is not a theorem"
   refuses [⟨[`AnthologyWriteback.bodyOf], `AnthologyWriteback.splits_off_the_bom,
       [`AnthologyWriteback.Examples.wrong_keeps_the_bom_fails_splits], [`AnthologyWriteback.isEol]⟩]
     "AnthologyWriteback.isEol is not used by [AnthologyWriteback.bodyOf], so AnthologyWriteback.splits_off_the_bom cannot cover it"
