@@ -7,10 +7,12 @@ use crate::reveal::{
     CursorState, RevealState, blockquote_prefix_range, compute_reveal, snap_to_grapheme_back,
 };
 use crate::runs::{
-    BoxKind, DocumentDecorations, InlineRun, LineBlockStyle, LogicalRun, RunKind, TokenClassifier,
+    BoxKind, DocumentDecorations, InlineRun, LineBlockStyle, LogicalRun, MathErrorSpan, RunKind,
+    TokenClassifier,
 };
 use crate::shaper::{
-    InlineBoxKind, RunStyle, TextShaper, sanitize_non_negative, sanitize_positive,
+    BoxSize, InlineBoxKind, MathMeasure, RunStyle, TextShaper, sanitize_non_negative,
+    sanitize_positive,
 };
 
 const BLOCKQUOTE_BAR_GUTTER: f32 = 12.0;
@@ -80,6 +82,7 @@ impl Default for LayoutConfig {
 pub struct Layout {
     lines: Vec<VisualLineLayout>,
     reveal: RevealState,
+    math_errors: Vec<MathErrorSpan>,
     viewport_height: f32,
     first_visible_index: usize,
     total_height: f32,
@@ -95,7 +98,7 @@ impl Layout {
         classify: TokenClassifier,
     ) -> Self {
         let reveal = compute_reveal(text, document, cursor);
-        let decorations = DocumentDecorations::build(text, document, &reveal, classify);
+        let decorations = DocumentDecorations::build(text, document, &reveal, shaper, classify);
         let max_width = config.max_width.filter(|w| w.is_finite() && *w > 0.0);
         let viewport_height = sanitize_non_negative(config.viewport_height);
 
@@ -113,7 +116,7 @@ impl Layout {
                 && collapsed.range.start == line_range.start
                 && collapsed_ends_on_line_boundary(text, collapsed.range.end, text_len)
             {
-                let box_size = shaper.measure_box(collapsed.box_kind.as_shaper_kind());
+                let box_size = measure_box_kind(shaper, &collapsed.box_kind);
                 let width = sanitize_non_negative(box_size.width);
                 let default_h =
                     sanitize_positive(shaper.line_metrics(RunStyle::BODY).line_height, 1.0);
@@ -238,10 +241,21 @@ impl Layout {
         Self {
             lines,
             reveal,
+            math_errors: decorations.math_errors,
             viewport_height,
             first_visible_index: 0,
             total_height: y,
         }
+    }
+
+    pub fn math_errors(&self) -> &[MathErrorSpan] {
+        &self.math_errors
+    }
+
+    pub fn math_error_at(&self, offset: usize) -> Option<&MathErrorSpan> {
+        self.math_errors
+            .iter()
+            .find(|err| err.span.start <= offset && offset < err.span.end)
     }
 
     pub fn lines(&self) -> &[VisualLineLayout] {
@@ -494,6 +508,20 @@ struct WrapUnit {
     grapheme_starts: Vec<usize>,
 }
 
+fn measure_box_kind<S: TextShaper>(shaper: &S, box_kind: &BoxKind) -> BoxSize {
+    match box_kind {
+        BoxKind::InlineMath { tex } => match shaper.measure_math(tex, false) {
+            MathMeasure::Box(size) => size,
+            MathMeasure::Error(_) => shaper.measure_box(box_kind.as_shaper_kind()),
+        },
+        BoxKind::DisplayMath { tex } => match shaper.measure_math(tex, true) {
+            MathMeasure::Box(size) => size,
+            MathMeasure::Error(_) => shaper.measure_box(box_kind.as_shaper_kind()),
+        },
+        _ => shaper.measure_box(box_kind.as_shaper_kind()),
+    }
+}
+
 fn collapsed_ends_on_line_boundary(text: &Content, end: usize, text_len: usize) -> bool {
     if end == text_len {
         return true;
@@ -555,7 +583,7 @@ fn build_wrap_units<S: TextShaper>(
                 }
             }
             RunKind::InlineBox(box_kind) => {
-                let size = shaper.measure_box(box_kind.as_shaper_kind());
+                let size = measure_box_kind(shaper, box_kind);
                 let width = sanitize_non_negative(size.width);
                 let ink = match box_kind {
                     BoxKind::Checkbox { .. } => None,

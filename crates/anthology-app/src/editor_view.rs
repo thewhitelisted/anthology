@@ -1,11 +1,13 @@
 use std::cell::RefMut;
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::Instant;
 
 use anthology_layout::{
     BoxKind, CaretShape, CursorState, Layout, LayoutConfig, RunKind, RunStyle, VisualLineLayout,
 };
-use anthology_parse::TaskState;
+use anthology_math::MathPrimitive;
+use anthology_parse::{Span, TaskState};
 use anthology_text::INDENT;
 use anthology_vim::{CommandName, Input, Invocation, Mode};
 use gpui::{
@@ -23,6 +25,8 @@ use crate::clock::{local_now, until_next_date_check};
 use crate::command_registry::{CommandAction, RepeatCompletion, TaskCommand};
 use crate::editor_state::{BufferChange, EditStamp, EditorState, MouseDragTracker};
 use crate::list_editing::enter;
+use crate::math_cache::{DISPLAY_MATH_SPACE_ABOVE, INLINE_MATH_PAD_X, MathRenderCache};
+use crate::math_snippets::{SnippetStack, SnippetTabOutcome};
 use crate::mouse_selection::{MouseSelection, Press, PressOutcome};
 use crate::note_views::NoteView;
 use crate::pill::{IconShape, PILL_ICON_GAP, PILL_ICON_SIZE, PillIcon};
@@ -38,6 +42,8 @@ actions!(
         Delete,
         Enter,
         Tab,
+        ShiftTab,
+        Escape,
         Left,
         Right,
         Up,
@@ -106,6 +112,7 @@ pub fn resolve_ime_selection(
 const ENTER_KEY: &str = "enter";
 const TAB_KEY: &str = "tab";
 const BACKSPACE_KEY: &str = "backspace";
+const ESCAPE_KEY: &str = "escape";
 
 pub fn bind_editor_keys(cx: &mut App) {
     cx.bind_keys(editor_key_bindings());
@@ -117,6 +124,8 @@ pub fn editor_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("delete", Delete, None),
         KeyBinding::new(ENTER_KEY, Enter, None),
         KeyBinding::new(TAB_KEY, Tab, None),
+        KeyBinding::new("shift-tab", ShiftTab, None),
+        KeyBinding::new(ESCAPE_KEY, Escape, None),
         KeyBinding::new("left", Left, None),
         KeyBinding::new("right", Right, None),
         KeyBinding::new("up", Up, None),
@@ -186,6 +195,8 @@ pub struct EditorView {
     subscriptions: Vec<Subscription>,
     date_watch: Option<Task<()>>,
     today: Date,
+    math_cache: Arc<MathRenderCache>,
+    snippets: SnippetStack,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -230,7 +241,17 @@ impl EditorView {
             subscriptions: Vec::new(),
             date_watch: None,
             today,
+            math_cache: Arc::new(MathRenderCache::new()),
+            snippets: SnippetStack::new(),
         }
+    }
+
+    pub fn math_cache(&self) -> &Arc<MathRenderCache> {
+        &self.math_cache
+    }
+
+    pub fn snippet_session_active(&self) -> bool {
+        self.snippets.is_active() || self.vim.snippet_session_active()
     }
 
     fn refresh_today(&mut self) -> bool {
@@ -378,7 +399,11 @@ impl EditorView {
         }
         self.catch_up_with_other_views();
         self.marked_range = None;
-        if let Some(applied) = self.note.state().backspace_with_edits() {
+        let applied = self.note.state().backspace_with_edits();
+        if let Some(applied) = applied {
+            self.snippets.on_edited(&applied);
+            self.snippets
+                .on_cursor_moved(self.note.state().selection().head);
             self.vim.notify_edited(&applied);
             cx.notify();
         }
@@ -387,7 +412,11 @@ impl EditorView {
     fn on_delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
         self.catch_up_with_other_views();
         self.marked_range = None;
-        if let Some(applied) = self.note.state().delete_forward_with_edits() {
+        let applied = self.note.state().delete_forward_with_edits();
+        if let Some(applied) = applied {
+            self.snippets.on_edited(&applied);
+            self.snippets
+                .on_cursor_moved(self.note.state().selection().head);
             self.vim.notify_edited(&applied);
             cx.notify();
         }
@@ -399,7 +428,11 @@ impl EditorView {
         }
         self.catch_up_with_other_views();
         self.marked_range = None;
-        if let Some(applied) = enter(&mut self.note.state()) {
+        let applied = enter(&mut self.note.state());
+        if let Some(applied) = applied {
+            self.snippets.on_edited(&applied);
+            self.snippets
+                .on_cursor_moved(self.note.state().selection().head);
             self.vim.notify_edited(&applied);
             cx.notify();
         }
@@ -411,9 +444,59 @@ impl EditorView {
         }
         self.catch_up_with_other_views();
         self.marked_range = None;
+        match self.snippets.try_tab(&mut self.note.state()) {
+            SnippetTabOutcome::Expanded { applied, .. } => {
+                self.vim.notify_edited(&applied);
+                cx.notify();
+                return;
+            }
+            SnippetTabOutcome::Jumped { .. } => {
+                cx.notify();
+                return;
+            }
+            SnippetTabOutcome::NotHandled => {}
+        }
         let range = self.note.state().selected_range();
-        if let Some(applied) = self.note.state().replace_range_with_edits(range, INDENT) {
+        let applied = self.note.state().replace_range_with_edits(range, INDENT);
+        if let Some(applied) = applied {
+            self.snippets.on_edited(&applied);
+            self.snippets
+                .on_cursor_moved(self.note.state().selection().head);
             self.vim.notify_edited(&applied);
+            cx.notify();
+        }
+    }
+
+    fn on_shift_tab(&mut self, _: &ShiftTab, _: &mut Window, cx: &mut Context<Self>) {
+        let shift_tab = Keystroke {
+            modifiers: Modifiers {
+                shift: true,
+                ..Modifiers::none()
+            },
+            key: TAB_KEY.to_owned(),
+            key_char: None,
+        };
+        if self.routes_to_vim(&shift_tab) {
+            cx.propagate();
+            return;
+        }
+        self.catch_up_with_other_views();
+        self.marked_range = None;
+        if self
+            .snippets
+            .try_shift_tab(&mut self.note.state())
+            .is_some()
+        {
+            cx.notify();
+        }
+    }
+
+    fn on_escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
+        if self.passed_on_to_vim(ESCAPE_KEY, cx) {
+            return;
+        }
+        if self.snippets.is_active() {
+            self.snippets.clear();
             cx.notify();
         }
     }
@@ -421,12 +504,16 @@ impl EditorView {
     fn on_left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
         self.marked_range = None;
         self.note.state().move_left(false);
+        self.snippets
+            .on_cursor_moved(self.note.state().selection().head);
         cx.notify();
     }
 
     fn on_right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
         self.marked_range = None;
         self.note.state().move_right(false);
+        self.snippets
+            .on_cursor_moved(self.note.state().selection().head);
         cx.notify();
     }
 
@@ -512,6 +599,7 @@ impl EditorView {
     fn on_undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
         self.catch_up_with_other_views();
         self.marked_range = None;
+        self.snippets.clear();
         if let Some(applied) = self.note.state().undo_with_edits() {
             self.vim.notify_edited(&applied);
             cx.notify();
@@ -521,6 +609,7 @@ impl EditorView {
     fn on_redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
         self.catch_up_with_other_views();
         self.marked_range = None;
+        self.snippets.clear();
         if let Some(applied) = self.note.state().redo_with_edits() {
             self.vim.notify_edited(&applied);
             cx.notify();
@@ -537,6 +626,7 @@ impl EditorView {
     fn on_reload(&mut self, _: &Reload, _: &mut Window, cx: &mut Context<Self>) {
         self.catch_up_with_other_views();
         self.marked_range = None;
+        self.snippets.clear();
         if let Ok(Some(applied)) = self.note.state().reload_from_disk_with_edits() {
             self.vim.notify_edited(&applied);
         }
@@ -555,7 +645,11 @@ impl EditorView {
         if let Some(text) = selected {
             self.marked_range = None;
             cx.write_to_clipboard(ClipboardItem::new_string(text));
-            if let Some(applied) = self.note.state().backspace_with_edits() {
+            let applied = self.note.state().backspace_with_edits();
+            if let Some(applied) = applied {
+                self.snippets.on_edited(&applied);
+                self.snippets
+                    .on_cursor_moved(self.note.state().selection().head);
                 self.vim.notify_edited(&applied);
             }
             cx.notify();
@@ -567,7 +661,11 @@ impl EditorView {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.marked_range = None;
             let range = self.note.state().selected_range();
-            if let Some(applied) = self.note.state().replace_range_with_edits(range, &text) {
+            let applied = self.note.state().replace_range_with_edits(range, &text);
+            if let Some(applied) = applied {
+                self.snippets.on_edited(&applied);
+                self.snippets
+                    .on_cursor_moved(self.note.state().selection().head);
                 self.vim.notify_edited(&applied);
                 cx.notify();
             }
@@ -696,10 +794,18 @@ impl EditorView {
             return;
         };
         self.note.state().apply_scroll(layout);
+        let diagnostics: Vec<Span> = layout
+            .math_errors()
+            .iter()
+            .map(|err| Span::new(err.error_range.start, err.error_range.end))
+            .collect();
         let previous_status = self.note.state().status_message().to_owned();
-        let report = self
-            .vim
-            .step(Input::Key(key), &mut self.note.state(), layout, &[]);
+        let report = self.vim.step(
+            Input::Key(key),
+            &mut self.note.state(),
+            layout,
+            &diagnostics,
+        );
         self.start_completion_feedback(previous_status, report.repeat_completions);
         for action in report.actions {
             self.apply_command_action(action, cx);
@@ -752,6 +858,8 @@ impl EditorView {
                 self.run_task_command_at(command, offset, cx);
             }
             PressOutcome::Selected => {
+                self.snippets
+                    .on_cursor_moved(self.note.state().selection().head);
                 self.drag_tracker.begin(
                     pixels_to_f32(event.position.x),
                     pixels_to_f32(event.position.y),
@@ -958,7 +1066,11 @@ impl EntityInputHandler for EditorView {
             .or_else(|| self.marked_range.take())
             .unwrap_or_else(|| self.note.state().selected_range());
         self.marked_range = None;
-        if let Some(applied) = self.note.state().replace_range_with_edits(range, new_text) {
+        let applied = self.note.state().replace_range_with_edits(range, new_text);
+        if let Some(applied) = applied {
+            self.snippets.on_edited(&applied);
+            self.snippets
+                .on_cursor_moved(self.note.state().selection().head);
             self.vim.notify_edited(&applied);
             cx.notify();
         }
@@ -1060,6 +1172,9 @@ struct EditorPrepaintState {
     selection_quads: Vec<PaintQuad>,
     text_runs: Vec<PaintedTextRun>,
     inline_boxes: Vec<PaintedInlineBox>,
+    math_quads: Vec<PaintQuad>,
+    math_paths: Vec<PaintedPath>,
+    math_glyphs: Vec<PaintedTextRun>,
     checkbox_quads: Vec<PaintQuad>,
     checkbox_paths: Vec<PaintedPath>,
     pill_icon_quads: Vec<PaintQuad>,
@@ -1202,11 +1317,16 @@ impl Element for EditorCanvasElement {
             max_width: Some(width),
             viewport_height: height,
         };
-        let (theme, today) = {
+        let (theme, today, math_cache) = {
             let view = self.editor.read(cx);
-            (view.theme.clone(), view.today)
+            (view.theme.clone(), view.today, view.math_cache.clone())
         };
-        let shaper = GpuiTextShaper::new(window.text_system().clone(), theme.clone(), today);
+        let shaper = GpuiTextShaper::with_math_cache(
+            window.text_system().clone(),
+            theme.clone(),
+            today,
+            math_cache.clone(),
+        );
         let (layout_key, layout) = self.editor.update(cx, |view, _| {
             let (stamp, cursor) = {
                 let state = view.note.state();
@@ -1248,6 +1368,9 @@ impl Element for EditorCanvasElement {
                 selection_quads: Vec::new(),
                 text_runs: Vec::new(),
                 inline_boxes: Vec::new(),
+                math_quads: Vec::new(),
+                math_paths: Vec::new(),
+                math_glyphs: Vec::new(),
                 checkbox_quads: Vec::new(),
                 checkbox_paths: Vec::new(),
                 pill_icon_quads: Vec::new(),
@@ -1266,6 +1389,9 @@ impl Element for EditorCanvasElement {
                 selection_quads: Vec::new(),
                 text_runs: Vec::new(),
                 inline_boxes: Vec::new(),
+                math_quads: Vec::new(),
+                math_paths: Vec::new(),
+                math_glyphs: Vec::new(),
                 checkbox_quads: Vec::new(),
                 checkbox_paths: Vec::new(),
                 pill_icon_quads: Vec::new(),
@@ -1297,6 +1423,9 @@ impl Element for EditorCanvasElement {
         let mut selection_quads = Vec::new();
         let mut text_runs = Vec::new();
         let mut inline_boxes = Vec::new();
+        let mut math_quads = Vec::new();
+        let mut math_paths = Vec::new();
+        let mut math_glyphs = Vec::new();
         let mut checkbox_quads = Vec::new();
         let mut checkbox_paths = Vec::new();
         let mut pill_icon_quads = Vec::new();
@@ -1537,6 +1666,100 @@ impl Element for EditorCanvasElement {
                             label: pill.text,
                         });
                     }
+                    RunKind::InlineBox(BoxKind::InlineMath { tex })
+                    | RunKind::InlineBox(BoxKind::DisplayMath { tex }) => {
+                        let is_display =
+                            matches!(run.kind, RunKind::InlineBox(BoxKind::DisplayMath { .. }));
+                        let math_color = theme.struck_text_color(tone).unwrap_or(theme.text);
+                        let font_size = shaper.math_font_size(is_display);
+                        if let Ok(rendered) =
+                            math_cache.render(tex, is_display, font_size, math_color)
+                        {
+                            let (box_x, box_y) = if is_display && line.is_collapsed {
+                                let col_w = pixels_to_f32(bounds.size.width);
+                                (
+                                    ((col_w - rendered.width) * 0.5).max(0.0),
+                                    line_top + DISPLAY_MATH_SPACE_ABOVE,
+                                )
+                            } else if is_display {
+                                (
+                                    run_x + INLINE_MATH_PAD_X,
+                                    line_top + ((line.height - rendered.height) * 0.5).max(0.0),
+                                )
+                            } else {
+                                let target_base = run_baseline_offset(&body_sample, line.height);
+                                (
+                                    run_x + INLINE_MATH_PAD_X,
+                                    line_top + (target_base - rendered.baseline).max(0.0),
+                                )
+                            };
+                            for prim in &rendered.primitives {
+                                match prim {
+                                    MathPrimitive::GlyphRun {
+                                        x,
+                                        y,
+                                        text,
+                                        font_size,
+                                        style,
+                                    } => {
+                                        let shaped = shaper
+                                            .shape_math_glyph(text, *font_size, *style, math_color);
+                                        let lh = (*font_size * 1.2).max(12.0);
+                                        let base = run_baseline_offset(&shaped, lh);
+                                        math_glyphs.push(PaintedTextRun {
+                                            origin: point(
+                                                bounds.left() + px(box_x + *x),
+                                                bounds.top() + px(box_y + *y - base),
+                                            ),
+                                            line_height: px(lh),
+                                            shaped,
+                                        });
+                                    }
+                                    MathPrimitive::Rule {
+                                        x,
+                                        y,
+                                        width,
+                                        height,
+                                    } => {
+                                        math_quads.push(fill(
+                                            Bounds::new(
+                                                point(
+                                                    bounds.left() + px(box_x + *x),
+                                                    bounds.top() + px(box_y + *y),
+                                                ),
+                                                size(px(*width), px(*height)),
+                                            ),
+                                            math_color,
+                                        ));
+                                    }
+                                    MathPrimitive::StrokePath {
+                                        points,
+                                        stroke_width,
+                                    } => {
+                                        let mut builder = PathBuilder::stroke(px(*stroke_width));
+                                        let mut pts = points.iter().map(|&(px_x, px_y)| {
+                                            point(
+                                                bounds.left() + px(box_x + px_x),
+                                                bounds.top() + px(box_y + px_y),
+                                            )
+                                        });
+                                        if let Some(first) = pts.next() {
+                                            builder.move_to(first);
+                                            for pt in pts {
+                                                builder.line_to(pt);
+                                            }
+                                            if let Ok(path) = builder.build() {
+                                                math_paths.push(PaintedPath {
+                                                    path,
+                                                    color: math_color,
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     RunKind::InlineBox(box_kind) => {
                         let label = shaper.shape_box_label(box_kind);
                         let (bg, border, inset_x, inset_y) = match box_kind {
@@ -1644,6 +1867,9 @@ impl Element for EditorCanvasElement {
             selection_quads,
             text_runs,
             inline_boxes,
+            math_quads,
+            math_paths,
+            math_glyphs,
             checkbox_quads,
             checkbox_paths,
             pill_icon_quads,
@@ -1687,6 +1913,18 @@ impl Element for EditorCanvasElement {
             let _ = item
                 .label
                 .paint(item.label_origin, item.label_height, window, cx);
+        }
+
+        for mq in prepaint.math_quads.drain(..) {
+            window.paint_quad(mq);
+        }
+
+        for mp in prepaint.math_paths.drain(..) {
+            window.paint_path(mp.path, mp.color);
+        }
+
+        for mg in prepaint.math_glyphs.drain(..) {
+            let _ = mg.shaped.paint(mg.origin, mg.line_height, window, cx);
         }
 
         for icon_quad in prepaint.pill_icon_quads.drain(..) {
@@ -1752,6 +1990,8 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::on_delete))
             .on_action(cx.listener(Self::on_enter))
             .on_action(cx.listener(Self::on_tab))
+            .on_action(cx.listener(Self::on_shift_tab))
+            .on_action(cx.listener(Self::on_escape))
             .on_action(cx.listener(Self::on_left))
             .on_action(cx.listener(Self::on_right))
             .on_action(cx.listener(Self::on_up))

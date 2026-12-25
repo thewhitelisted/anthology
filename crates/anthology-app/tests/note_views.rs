@@ -350,7 +350,7 @@ const TEXT_CHANGING_STATE_METHODS: [&str; 8] = [
     "reload_from_disk",
 ];
 
-const CALLEES_THAT_ONLY_MOVE_THE_CARET: [&str; 2] = ["set_enabled", "drag"];
+const CALLEES_THAT_ONLY_MOVE_THE_CARET: [&str; 3] = ["set_enabled", "drag", "try_shift_tab"];
 
 fn callee_of_argument(body: &str, at: usize) -> &str {
     let mut depth = 0usize;

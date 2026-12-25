@@ -9,7 +9,7 @@ use crate::reveal::{
     RevealState, blockquote_prefix_range, line_of_offset, on_task_line, snap_to_grapheme_back,
     snap_to_grapheme_forward, span_line_bounds, task_line,
 };
-use crate::shaper::{Emphasis, InlineBoxKind, RunStyle};
+use crate::shaper::{Emphasis, InlineBoxKind, MathErrorInfo, MathMeasure, RunStyle, TextShaper};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BoxKind {
@@ -44,6 +44,14 @@ impl BoxKind {
             Self::TaskPill { text } => InlineBoxKind::TaskPill { text },
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MathErrorSpan {
+    pub span: Range<usize>,
+    pub error_range: Range<usize>,
+    pub message: String,
+    pub display: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +107,7 @@ type LineMarks<T> = BTreeMap<usize, Vec<(Range<usize>, T)>>;
 
 pub(crate) struct DocumentDecorations {
     pub collapsed: BTreeMap<usize, CollapsedBlock>,
+    pub math_errors: Vec<MathErrorSpan>,
     line_styles: BTreeMap<usize, RunStyle>,
     line_block_styles: BTreeMap<usize, LineBlockStyle>,
     line_decorations: BTreeMap<usize, Vec<LogicalRun>>,
@@ -106,13 +115,15 @@ pub(crate) struct DocumentDecorations {
 }
 
 impl DocumentDecorations {
-    pub(crate) fn build(
+    pub(crate) fn build<S: TextShaper>(
         text: &Content,
         document: &Document,
         reveal: &RevealState,
+        shaper: &S,
         classify: TokenClassifier,
     ) -> Self {
         let mut collapsed = BTreeMap::new();
+        let mut math_errors = Vec::new();
         let mut line_styles = BTreeMap::new();
         let mut line_block_styles: BTreeMap<usize, LineBlockStyle> = BTreeMap::new();
         let mut line_decorations: BTreeMap<usize, Vec<LogicalRun>> = BTreeMap::new();
@@ -167,13 +178,30 @@ impl DocumentDecorations {
                             let tex = text
                                 .slice(content.span.start..content.span.end)
                                 .unwrap_or_default();
-                            collapsed.insert(
-                                first_line,
-                                CollapsedBlock {
-                                    range: start..end,
-                                    box_kind: BoxKind::DisplayMath { tex },
-                                },
-                            );
+                            match shaper.measure_math(&tex, true) {
+                                MathMeasure::Box(_) => {
+                                    collapsed.insert(
+                                        first_line,
+                                        CollapsedBlock {
+                                            range: start..end,
+                                            box_kind: BoxKind::DisplayMath { tex },
+                                        },
+                                    );
+                                    continue;
+                                }
+                                MathMeasure::Error(err) => {
+                                    for line in first_line..=last_line {
+                                        line_styles.insert(line, RunStyle::MathError);
+                                    }
+                                    math_errors.push(build_math_error_span(
+                                        node.span,
+                                        content.span,
+                                        err,
+                                        true,
+                                    ));
+                                    continue;
+                                }
+                            }
                         }
                         continue;
                     }
@@ -203,9 +231,11 @@ impl DocumentDecorations {
                         inline,
                         own_line.as_ref(),
                         reveal,
+                        shaper,
                         classify,
                         &mut line_decorations,
                         &mut line_emphasis,
+                        &mut math_errors,
                     );
                 }
             }
@@ -224,8 +254,11 @@ impl DocumentDecorations {
             });
         }
 
+        math_errors.sort_by_key(|err| (err.span.start, err.span.end));
+
         Self {
             collapsed,
+            math_errors,
             line_styles,
             line_block_styles,
             line_decorations,
@@ -622,14 +655,17 @@ fn collect_block_decorations(
     }
 }
 
-fn collect_inline_decorations(
+#[allow(clippy::too_many_arguments)]
+fn collect_inline_decorations<S: TextShaper>(
     text: &Content,
     inline: &Inline,
     task_line: Option<&Range<usize>>,
     reveal: &RevealState,
+    shaper: &S,
     classify: TokenClassifier,
     out: &mut BTreeMap<usize, Vec<LogicalRun>>,
     emphasis_out: &mut LineMarks<Emphasis>,
+    math_errors: &mut Vec<MathErrorSpan>,
 ) {
     let span = inline.span();
     if span.start >= span.end || span.end > text.len_bytes() {
@@ -672,7 +708,9 @@ fn collect_inline_decorations(
                 out,
             );
         }
-        Inline::Math { content, .. } => {
+        Inline::Math {
+            content, display, ..
+        } => {
             if revealed {
                 let delim = RunKind::Text(RunStyle::SyntaxRevealed);
                 push_span_across_lines(
@@ -703,15 +741,35 @@ fn collect_inline_decorations(
                 let tex = text
                     .slice(content.span.start..content.span.end)
                     .unwrap_or_default();
-                let kind = RunKind::InlineBox(BoxKind::InlineMath { tex });
-                push_span_across_lines(
-                    text,
-                    first_line,
-                    last_line,
-                    span.start..span.end,
-                    &kind,
-                    out,
-                );
+                match shaper.measure_math(&tex, *display) {
+                    MathMeasure::Box(_) => {
+                        let box_kind = if *display {
+                            BoxKind::DisplayMath { tex }
+                        } else {
+                            BoxKind::InlineMath { tex }
+                        };
+                        let kind = RunKind::InlineBox(box_kind);
+                        push_span_across_lines(
+                            text,
+                            first_line,
+                            last_line,
+                            span.start..span.end,
+                            &kind,
+                            out,
+                        );
+                    }
+                    MathMeasure::Error(err) => {
+                        push_span_across_lines(
+                            text,
+                            first_line,
+                            last_line,
+                            span.start..span.end,
+                            &RunKind::Text(RunStyle::MathError),
+                            out,
+                        );
+                        math_errors.push(build_math_error_span(span, content.span, err, *display));
+                    }
+                }
             }
         }
         Inline::Link { label, .. } => {
@@ -858,6 +916,33 @@ fn collect_inline_decorations(
         Inline::Tag { .. } => {
             push_pill_slot(text, first_line, last_line, span, revealed, out);
         }
+    }
+}
+
+fn build_math_error_span(
+    span: Span,
+    content_span: Span,
+    err: MathErrorInfo,
+    display: bool,
+) -> MathErrorSpan {
+    let err_start = content_span
+        .start
+        .saturating_add(err.tex_range.start)
+        .clamp(span.start, span.end);
+    let err_end = content_span
+        .start
+        .saturating_add(err.tex_range.end)
+        .clamp(err_start, span.end);
+    let error_range = if err_start < err_end {
+        err_start..err_end
+    } else {
+        span.start..span.end
+    };
+    MathErrorSpan {
+        span: span.start..span.end,
+        error_range,
+        message: err.message,
+        display,
     }
 }
 

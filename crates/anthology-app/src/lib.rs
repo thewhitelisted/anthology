@@ -11,6 +11,8 @@ pub mod fuzzy_finder;
 pub mod launch;
 pub mod layout_adapter;
 pub mod list_editing;
+pub mod math_cache;
+pub mod math_snippets;
 pub mod mouse_selection;
 pub mod note_views;
 pub mod pill;
@@ -36,8 +38,8 @@ pub use editor_state::{
     MOUSE_DRAG_THRESHOLD_PX, MouseDragTracker, ViewPosition,
 };
 pub use editor_view::{
-    CancelTask, EditorEvent, EditorStatus, EditorView, Quit, ToggleBulletLine, ToggleTask,
-    ToggleTaskLine, bind_editor_keys, editor_key_bindings, heading_hang_offset,
+    CancelTask, EditorEvent, EditorStatus, EditorView, Quit, ShiftTab, ToggleBulletLine,
+    ToggleTask, ToggleTaskLine, bind_editor_keys, editor_key_bindings, heading_hang_offset,
     resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
 };
 pub use emphasis_word::{emphasis_delimiters, emphasis_word_at};
@@ -45,6 +47,10 @@ pub use fonts::{BUNDLED_BODY_FAMILY, load_bundled_fonts};
 pub use full_text_search::{FullTextSearchState, SearchMatch, VaultSearchIndex};
 pub use fuzzy_finder::{FileEntry, FileFinderState, FileMatch, collect_vault_notes, rank_files};
 pub use layout_adapter::VimLayoutAdapter;
+pub use math_cache::{MathCacheStats, MathRenderCache};
+pub use math_snippets::{
+    MATH_SNIPPETS, MathSnippet, SnippetSession, SnippetStack, SnippetTabOutcome,
+};
 pub use mouse_selection::{MouseSelection, Press, PressOutcome};
 pub use note_views::{NoteText, NoteView};
 pub use quick_open::{QuickOpenMode, QuickOpenState};
