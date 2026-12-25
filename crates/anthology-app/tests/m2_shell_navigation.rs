@@ -501,3 +501,59 @@ fn session_restore_clamps_stale_cursor_offsets_on_shrunk_utf8_files(cx: &mut Tes
     assert_eq!(skipped, 0);
     assert_eq!(focused_caret(&workspace, cx), Some("caf\u{e9}\n".len()));
 }
+
+#[gpui::test]
+fn repeated_modal_shortcuts_toggle_close_and_switch_modes(cx: &mut TestAppContext) {
+    let dir = seed_vault();
+    let alpha_path = fs::canonicalize(dir.path().join("projects/alpha.md")).expect("canon alpha");
+    let state = EditorState::open_file(&alpha_path).expect("open alpha");
+    let (workspace, cx) = open_vault_workspace(cx, dir.path(), Some(state));
+
+    cx.simulate_keystrokes("cmd-p");
+    assert_eq!(
+        workspace.read_with(cx, |ws, _| ws.active_modal()),
+        Some(ActiveModal::QuickOpen)
+    );
+    assert_eq!(
+        workspace.read_with(cx, |ws, _| ws.quick_open_mode()),
+        Some(QuickOpenMode::Files)
+    );
+    cx.simulate_keystrokes("cmd-p");
+    assert_eq!(workspace.read_with(cx, |ws, _| ws.active_modal()), None);
+
+    cx.simulate_keystrokes("cmd-o");
+    assert_eq!(
+        workspace.read_with(cx, |ws, _| ws.quick_open_mode()),
+        Some(QuickOpenMode::Files)
+    );
+    cx.simulate_keystrokes("cmd-o");
+    assert_eq!(workspace.read_with(cx, |ws, _| ws.active_modal()), None);
+
+    cx.simulate_keystrokes("cmd-p");
+    cx.simulate_keystrokes("cmd-shift-p");
+    assert_eq!(
+        workspace.read_with(cx, |ws, _| ws.quick_open_mode()),
+        Some(QuickOpenMode::Commands)
+    );
+    assert_eq!(modal_query(&workspace, cx).as_deref(), Some(">"));
+    cx.simulate_keystrokes("cmd-shift-p");
+    assert_eq!(workspace.read_with(cx, |ws, _| ws.active_modal()), None);
+
+    cx.simulate_keystrokes("cmd-shift-p");
+    cx.simulate_keystrokes("cmd-p");
+    assert_eq!(
+        workspace.read_with(cx, |ws, _| ws.quick_open_mode()),
+        Some(QuickOpenMode::Files)
+    );
+    assert_eq!(modal_query(&workspace, cx).as_deref(), Some(""));
+    cx.simulate_keystrokes("cmd-p");
+    assert_eq!(workspace.read_with(cx, |ws, _| ws.active_modal()), None);
+
+    cx.simulate_keystrokes("cmd-shift-f");
+    assert_eq!(
+        workspace.read_with(cx, |ws, _| ws.active_modal()),
+        Some(ActiveModal::FullTextSearch)
+    );
+    cx.simulate_keystrokes("cmd-shift-f");
+    assert_eq!(workspace.read_with(cx, |ws, _| ws.active_modal()), None);
+}

@@ -517,7 +517,14 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         if let Some(ModalOverlay::QuickOpen(state)) = self.modal.as_mut() {
-            state.set_mode(mode);
+            if state.mode() == mode {
+                self.close_modal(window, cx);
+                return;
+            }
+            match mode {
+                QuickOpenMode::Files => state.set_query(""),
+                QuickOpenMode::Commands => state.set_query(">"),
+            }
             window.focus(&self.modal_focus);
             cx.notify();
             return;
@@ -535,12 +542,11 @@ impl WorkspaceView {
     }
 
     fn open_full_text_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ensure_search_index();
         if matches!(self.modal, Some(ModalOverlay::FullTextSearch(_))) {
-            window.focus(&self.modal_focus);
-            cx.notify();
+            self.close_modal(window, cx);
             return;
         }
+        self.ensure_search_index();
         self.modal_open_id = self.modal_open_id.wrapping_add(1);
         self.modal = Some(ModalOverlay::FullTextSearch(FullTextSearchState::new()));
         window.focus(&self.modal_focus);
