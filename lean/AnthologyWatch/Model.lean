@@ -166,7 +166,8 @@ def fixpoint (f : List Path → List Path) : Nat → List Path → List Path
     if s'.length == s.length then s else fixpoint f n s'
 
 def fuel (sh : Table) (fs : Fs) (s : List Path) : Nat :=
-  s.length + (s.flatMap properAncestors).length + fs.entries.length + sh.length + 1
+  s.length + (s.flatMap properAncestors).length + fs.entries.length + sh.length +
+    ((keys sh).flatMap properAncestors).length + 1
 
 def scope (v : Variant) (sh : Table) (fs : Fs) (b : Batch) : List Path :=
   let s := seeds v sh fs b

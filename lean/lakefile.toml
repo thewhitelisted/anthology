@@ -1,11 +1,14 @@
 name = "anthology_model"
-defaultTargets = ["SharedDefinitions", "AnthologyModel", "anthology-model", "AnthologyWatch", "anthology-watch-model", "AnthologyAgenda", "anthology-agenda-model", "AnthologyLinks", "anthology-links-model", "AnthologyWriteback", "AnthologyParse", "anthology-parse-model", "anthology-parse-check"]
+defaultTargets = ["SharedDefinitions", "AnthologyModel", "anthology-model", "AnthologyWatch", "anthology-watch-model", "anthology-watch-runs", "anthology-watch-run-model", "AnthologyAgenda", "anthology-agenda-model", "AnthologyLinks", "anthology-links-model", "AnthologyIndex", "anthology-index-model", "AnthologyWriteback", "AnthologyParse", "anthology-parse-model", "anthology-parse-check", "AnthologyVim", "anthology-vim-model", "AnthologyTaskLine", "anthology-taskline-model"]
 
 [leanOptions]
 warningAsError = true
 
 [[lean_lib]]
 name = "SharedDefinitions"
+
+[[lean_lib]]
+name = "AnthologyVim"
 
 [[lean_lib]]
 name = "AnthologyModel"
@@ -20,7 +23,13 @@ name = "AnthologyAgenda"
 name = "AnthologyLinks"
 
 [[lean_lib]]
+name = "AnthologyIndex"
+
+[[lean_lib]]
 name = "AnthologyWriteback"
+
+[[lean_lib]]
+name = "AnthologyTaskLine"
 
 [[lean_exe]]
 name = "anthology-model"
@@ -29,6 +38,14 @@ root = "Main"
 [[lean_exe]]
 name = "anthology-watch-model"
 root = "WatchMain"
+
+[[lean_exe]]
+name = "anthology-watch-runs"
+root = "WatchRuns"
+
+[[lean_exe]]
+name = "anthology-watch-run-model"
+root = "WatchRunMain"
 
 [[lean_exe]]
 name = "anthology-agenda-model"
@@ -48,3 +65,15 @@ root = "CheckMain"
 [[lean_exe]]
 name = "anthology-links-model"
 root = "LinksMain"
+
+[[lean_exe]]
+name = "anthology-index-model"
+root = "IndexMain"
+
+[[lean_exe]]
+name = "anthology-vim-model"
+root = "VimMain"
+
+[[lean_exe]]
+name = "anthology-taskline-model"
+root = "TaskLineMain"

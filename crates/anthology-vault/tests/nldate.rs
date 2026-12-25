@@ -3,9 +3,6 @@ use anthology_vault::nldate::{NlError, NlOutcome, parse_nl_date};
 use jiff::civil::Date;
 use proptest::prelude::*;
 
-#[path = "../../../tests/support/fixed_seed.rs"]
-mod fixed_seed;
-
 const INPUT_SPACE: &[(&str, &str)] = &[
     ("today, tomorrow, tomorrow across a year end", "fixed_words"),
     (
@@ -412,6 +409,8 @@ fn out_of_range() {
 }
 
 proptest! {
+    #![proptest_config(test_knobs::cases_replaying_failures(256))]
+
     #[test]
     fn never_panics(input in "\\PC{0,24}") {
         let _ = parse_nl_date(&input, d(TUE), None);
@@ -472,7 +471,7 @@ fn day_around(year: i16) -> impl Strategy<Value = Date> {
 }
 
 proptest! {
-    #![proptest_config(fixed_seed::cases(500))]
+    #![proptest_config(test_knobs::cases(500))]
 
     #[test]
     fn a_month_and_day_name_the_next_such_day_however_they_are_spelled(

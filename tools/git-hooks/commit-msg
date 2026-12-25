@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -ne 1 ]; then
+    echo "usage: $0 <commit-msg-file>" >&2
+    exit 2
+fi
+
+ROOT="$(git rev-parse --show-toplevel)"
+exec cargo run --manifest-path "$ROOT/Cargo.toml" --quiet --locked -p check-house-rules -- --commit-msg "$1"

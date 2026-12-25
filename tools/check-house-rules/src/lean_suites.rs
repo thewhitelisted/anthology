@@ -13,6 +13,18 @@ const LINKS_SIZES: &[&str] = &["small", "large"];
 pub const COMPARISONS: &[(&str, &str)] = &[
     ("anthology-model", "lean_model_matches_rust"),
     ("anthology-watch-model", "lean_watch_model_matches_rust"),
+    (
+        "anthology-watch-runs",
+        "lean_watch_runs_work_through_the_wrapper_at_a_shallow_depth",
+    ),
+    (
+        "anthology-watch-runs",
+        "lean_mirror::the_bounded_check_of_watcher_runs_holds_for_the_rust_watcher_and_recorder",
+    ),
+    (
+        "anthology-watch-run-model",
+        "lean_runs::lean_watch_run_model_matches_the_watcher_and_the_recorder",
+    ),
     ("anthology-agenda-model", "agenda_index_matches_lean_model"),
     (
         "anthology-links-model",
@@ -26,6 +38,17 @@ pub const COMPARISONS: &[(&str, &str)] = &[
         "anthology-parse-check",
         "lean_diff::t2b_checker_accepts_the_spec_examples_and_enumerated_documents_and_catches_every_wrong_builder",
     ),
+    ("anthology-vim-model", "lean_vim_model_matches_rust"),
+    (
+        "anthology-taskline-model",
+        "lean_task_line_model_matches_rust",
+    ),
+    (
+        "anthology-taskline-model",
+        "recorded_readings_match_the_production_reader",
+    ),
+    ("anthology-vim-model", "emphasis_word_matches_lean_model"),
+    ("anthology-index-model", "lean_index_model_matches_rust"),
 ];
 
 pub struct LeanTree<'a> {

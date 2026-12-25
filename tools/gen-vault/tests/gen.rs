@@ -17,9 +17,6 @@ use gen_vault::{
 use jiff::civil::{Date, date};
 use proptest::prelude::*;
 
-#[path = "../../../tests/support/fixed_seed.rs"]
-mod fixed_seed;
-
 const INPUT_SPACE: &[(&str, &str)] = &[
     ("one note, no links possible", "single_note_vault"),
     ("zero tasks", "zero_tasks_and_zero_links"),
@@ -363,7 +360,7 @@ fn zero_tasks_and_zero_links() {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(48))]
+    #![proptest_config(test_knobs::cases_replaying_failures(48))]
     #[test]
     fn invariants_hold_for_random_configs(
         notes in 1usize..80,
@@ -388,7 +385,7 @@ proptest! {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(6))]
+    #![proptest_config(test_knobs::cases_replaying_failures(6))]
     #[test]
     fn hub_has_200_inbound_for_1000_notes(notes in 1000usize..1300, seed: u64) {
         let vault = generate(&config(notes, 0, seed)).unwrap();
@@ -1353,7 +1350,7 @@ fn around_the_link_limit() -> impl Strategy<Value = (usize, usize)> {
 }
 
 proptest! {
-    #![proptest_config(fixed_seed::cases(2000))]
+    #![proptest_config(test_knobs::cases(2000))]
 
     #[test]
     fn a_config_is_accepted_exactly_when_every_count_and_the_total_links_are_within_their_limits(

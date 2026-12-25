@@ -684,9 +684,11 @@ fn agenda_index_matches_lean_model() {
         .join("../../lean");
     lake_build::lake_build(&lean_dir, &["anthology-agenda-model"]).expect("lake builds the models");
     let paths = Paths::new();
-    let mut rng = Rng(0x5eed_a6e1_da00_0001);
-    let mut cases: Vec<Case> = (0..30_000).map(|_| agenda_case(&mut rng, &paths)).collect();
-    cases.extend((0..20_000).map(|_| index_case(&mut rng, &paths)));
+    let mut rng = Rng(test_knobs::generator_seed(0x5eed_a6e1_da00_0001));
+    let mut cases: Vec<Case> = (0..test_knobs::scaled(30_000))
+        .map(|_| agenda_case(&mut rng, &paths))
+        .collect();
+    cases.extend((0..test_knobs::scaled(20_000)).map(|_| index_case(&mut rng, &paths)));
     let mut child = Command::new(lean_dir.join(".lake/build/bin/anthology-agenda-model"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

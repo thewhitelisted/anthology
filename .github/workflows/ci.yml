@@ -2,6 +2,8 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
   push:
     branches:
       - main
@@ -14,6 +16,44 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  fast:
+    name: Fast checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Fetch dependencies
+        run: |
+          cargo fetch --locked
+          echo "CARGO_NET_OFFLINE=true" >> "$GITHUB_ENV"
+
+      - name: Check pull request metadata
+        run: cargo run --locked -p check-house-rules -- --pr-check
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Run house rules tests
+        run: cargo test -p check-house-rules --locked
+
+      - name: Run layering tests
+        run: cargo test -p check-layering --locked
+
+      - name: Run Linux-compatible clippy
+        run: cargo clippy -p check-house-rules -p check-layering --all-targets --locked -- -D warnings
+
   rust:
     name: Rust
     runs-on: macos-latest
@@ -37,6 +77,9 @@ jobs:
           cargo fetch --locked
           echo "CARGO_NET_OFFLINE=true" >> "$GITHUB_ENV"
 
+      - name: Check pull request metadata
+        run: cargo run --locked -p check-house-rules -- --pr-check
+
       - name: Check formatting
         run: cargo fmt --all --check
 
@@ -48,6 +91,27 @@ jobs:
 
       - name: Check crate layering
         run: cargo test -p check-layering --locked
+
+  rust-lean:
+    name: Rust-Lean
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Fetch dependencies
+        run: |
+          cargo fetch --locked
+          echo "CARGO_NET_OFFLINE=true" >> "$GITHUB_ENV"
 
       - name: Install elan
         shell: bash
@@ -114,5 +178,15 @@ jobs:
         working-directory: lean
         run: lake build
 
+      - name: Check the index statements on every small history
+        run: lean/.lake/build/bin/anthology-index-model bounded
+
+      - name: Check the bounded index check catches every wrong model
+        run: lean/.lake/build/bin/anthology-index-model bounded-wrong
+
       - name: Audit Lean axioms
         run: tools/lean-audit.sh
+
+      - name: Refuse unproved index statements outside a draft
+        if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+        run: tools/lean-audit.sh --merge-gate

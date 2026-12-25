@@ -172,6 +172,7 @@ fn compare(binary: &Path, name: &str, session: &Session) -> Vec<String> {
 }
 
 fn size_to_compare() -> Size {
+    test_knobs::check();
     match std::env::var("ANTHOLOGY_LINKS_SIZE").as_deref() {
         Err(VarError::NotPresent) | Ok("large") => Size::Large,
         Ok("small") => Size::Small,
@@ -179,38 +180,46 @@ fn size_to_compare() -> Size {
     }
 }
 
-fn case_count(var: Result<String, VarError>) -> usize {
+fn case_count(var: Result<String, VarError>, unset: usize) -> usize {
     match var {
-        Err(VarError::NotPresent) => 20_000,
-        Ok(v) => v
-            .parse()
-            .unwrap_or_else(|e| panic!("ANTHOLOGY_LINKS_CASES={v:?} is not a case count: {e}")),
+        Err(VarError::NotPresent) => unset,
+        Ok(v) => test_knobs::some_cases(
+            "ANTHOLOGY_LINKS_CASES",
+            v.parse()
+                .unwrap_or_else(|e| panic!("ANTHOLOGY_LINKS_CASES={v:?} is not a case count: {e}")),
+        ),
         Err(e) => panic!("ANTHOLOGY_LINKS_CASES is not a case count: {e}"),
     }
 }
 
 #[test]
 fn the_case_count_is_anthology_links_cases_or_20000_when_unset() {
-    assert_eq!(case_count(Err(VarError::NotPresent)), 20_000);
-    assert_eq!(case_count(Ok("300000".to_owned())), 300_000);
+    assert_eq!(case_count(Err(VarError::NotPresent), 20_000), 20_000);
+    assert_eq!(case_count(Ok("300000".to_owned()), 20_000), 300_000);
 }
 
 #[test]
 #[should_panic(expected = "ANTHOLOGY_LINKS_CASES=\"300k\" is not a case count")]
 fn a_mistyped_case_count_fails_loudly() {
-    case_count(Ok("300k".to_owned()));
+    case_count(Ok("300k".to_owned()), 20_000);
+}
+
+#[test]
+#[should_panic(expected = "ANTHOLOGY_LINKS_CASES=0 would run no cases; it is 1 or more")]
+fn a_case_count_of_zero_fails_loudly() {
+    case_count(Ok("0".to_owned()), 20_000);
 }
 
 #[test]
 #[should_panic(expected = "ANTHOLOGY_LINKS_CASES=\"\" is not a case count")]
 fn an_empty_case_count_fails_loudly() {
-    case_count(Ok(String::new()));
+    case_count(Ok(String::new()), 20_000);
 }
 
 #[test]
 #[should_panic(expected = "ANTHOLOGY_LINKS_CASES is not a case count")]
 fn a_non_unicode_case_count_fails_loudly() {
-    case_count(Err(VarError::NotUnicode("x".into())));
+    case_count(Err(VarError::NotUnicode("x".into())), 20_000);
 }
 
 fn assert_reached(session: &Session, branches: &[&str]) {
@@ -225,7 +234,10 @@ fn assert_reached(session: &Session, branches: &[&str]) {
 #[ignore = "needs the Lean toolchain; run with --ignored"]
 fn lean_links_model_matches_rust() {
     let size = size_to_compare();
-    let worlds = case_count(std::env::var("ANTHOLOGY_LINKS_CASES"));
+    let worlds = case_count(
+        std::env::var("ANTHOLOGY_LINKS_CASES"),
+        test_knobs::scaled(20_000),
+    );
     let binary = model_binary();
     let mut small = Session::new();
     exhaustive(&mut small, Size::Small);
@@ -248,7 +260,7 @@ fn lean_links_model_matches_rust() {
     }
 
     let mut random_session = Session::new();
-    let mut rng = Rng(0x5eed_0f0a_7c4e_6001);
+    let mut rng = Rng(test_knobs::generator_seed(0x5eed_0f0a_7c4e_6001));
     for _ in 0..worlds {
         random(&mut random_session, &mut rng);
     }

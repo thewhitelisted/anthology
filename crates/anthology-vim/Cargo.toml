@@ -1,0 +1,20 @@
+[package]
+name = "anthology-vim"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+anthology-parse = { path = "../anthology-parse" }
+anthology-text = { path = "../anthology-text" }
+thiserror = "2"
+
+[dev-dependencies]
+lake-build = { path = "../../tools/lake-build" }
+test-knobs = { path = "../../tools/test-knobs" }
+proptest = "1"
+unicode-properties = { version = "0.1.5", default-features = false, features = ["emoji"] }
+
+[lints]
+workspace = true

@@ -11,8 +11,8 @@ use rustix::fs::{FileType, fstat};
 use thiserror::Error;
 
 use crate::save_batch::{Disk, HostDisk, SaveBatch};
-use crate::watcher::disk::Volume;
-use crate::watcher::{OwnWrites, WatchError, Watcher, is_ignored, is_vault_relative};
+use crate::watcher::disk::{Volume, meta_of};
+use crate::watcher::{Meta, OwnWrites, WatchError, Watcher, is_ignored, is_vault_relative};
 
 const READ_OPEN_FLAGS: i32 = libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
 const CREATE_OPEN_FLAGS: i32 = libc::O_NOFOLLOW | libc::O_CLOEXEC;
@@ -114,6 +114,7 @@ pub struct SaveOutcome {
     pub disk_hash: DiskHash,
     pub strategy: SaveStrategy,
     pub warnings: Vec<MetadataWarning>,
+    pub written: Option<Meta>,
 }
 
 #[derive(Debug, Error)]
@@ -458,12 +459,16 @@ pub fn save_new(path: &Path, bytes: &[u8]) -> Result<SaveOutcome, SaveError> {
     let mut guard = TempGuard::new(path.to_path_buf());
     file.write_all(bytes).map_err(|e| io_save_err(path, e))?;
     file.sync_all().map_err(|e| io_save_err(path, e))?;
+    let stat = fstat(&file).map_err(|e| io_save_err(path, e.into()))?;
+    let written =
+        meta_of(&stat).ok_or_else(|| io_save_err(path, io::ErrorKind::InvalidData.into()))?;
     drop(file);
     guard.defuse();
     Ok(SaveOutcome {
         disk_hash: DiskHash::of_bytes(bytes),
         strategy: SaveStrategy::CreateNew,
         warnings: Vec::new(),
+        written: Some(written),
     })
 }
 
@@ -487,10 +492,7 @@ pub fn save_guarded_with_watcher<V: Volume>(
 ) -> Result<SaveOutcome, SaveError> {
     validate_vault_rel(rel)?;
     let outcome = save_guarded(&root.join(rel), expected, bytes)?;
-    own.wrote(rel).map_err(|source| SaveError::Watcher {
-        path: rel.to_path_buf(),
-        source: Box::new(source),
-    })?;
+    record_save(rel, &outcome, own)?;
     Ok(outcome)
 }
 
@@ -502,11 +504,26 @@ pub fn save_new_with_watcher<V: Volume>(
 ) -> Result<SaveOutcome, SaveError> {
     validate_vault_rel(rel)?;
     let outcome = save_new(&root.join(rel), bytes)?;
-    own.wrote(rel).map_err(|source| SaveError::Watcher {
+    record_save(rel, &outcome, own)?;
+    Ok(outcome)
+}
+
+fn record_save<V: Volume>(
+    rel: &Path,
+    outcome: &SaveOutcome,
+    own: &mut OwnWrites<'_, V>,
+) -> Result<(), SaveError> {
+    let recorded = match outcome.written {
+        Some(written) => own.wrote(rel, written),
+        None => Err(WatchError::Io {
+            path: rel.to_path_buf(),
+            source: io::Error::other("the metadata of the saved note could not be read"),
+        }),
+    };
+    recorded.map_err(|source| SaveError::Watcher {
         path: rel.to_path_buf(),
         source: Box::new(source),
-    })?;
-    Ok(outcome)
+    })
 }
 
 pub fn save_guarded_in_vault(

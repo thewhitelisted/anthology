@@ -50,6 +50,20 @@ fn rust_comments_are_found() {
 }
 
 #[test]
+fn comment_violation_includes_pr_escalation_hint() {
+    let found = source_violations(OTHER_FILE, "// workaround\nlet x = 1;\n");
+    assert_eq!(found.len(), 1);
+    assert!(
+        found[0].contains(
+            "If a non-obvious OS/UI workaround genuinely cannot be expressed in a name, type, or \
+             test, surface it in `## Decisions & Risks` on the PR to ask the owner."
+        ),
+        "{}",
+        found[0]
+    );
+}
+
+#[test]
 fn rust_text_that_only_looks_like_a_comment_passes() {
     for source in [
         "let s = \"// not /* a comment\";",
@@ -328,10 +342,58 @@ fn files_of_an_unknown_kind_are_refused() {
         ".cursorrules",
         "tools/a.py",
         "Makefile",
+        "docs/logo.svg",
+        "crates/anthology-app/logo.png",
     ] {
         assert_eq!(kind(path), Kind::Unknown, "{path}");
         assert!(file_violation(path).is_some(), "{path}");
     }
+}
+
+#[test]
+fn app_brand_assets_are_allowed_without_comment_scanning() {
+    for path in [
+        "crates/anthology-app/assets/brand/macos/Anthology.icns",
+        "crates/anthology-app/assets/brand/macos/AppIcon.iconset/icon_128x128.png",
+        "crates/anthology-app/assets/brand/svg/Anthology symbol.svg",
+        "crates/anthology-app/assets/brand/web/favicon.ico",
+    ] {
+        assert_eq!(kind(path), Kind::NoComments, "{path}");
+        assert_eq!(file_violation(path), None, "{path}");
+        assert_eq!(
+            source_violations(path, "<!-- comment -->"),
+            Vec::<String>::new()
+        );
+    }
+    assert_eq!(
+        kind("crates/anthology-app/assets/brand/script.rs"),
+        Kind::Rust
+    );
+}
+
+#[test]
+fn bundled_fonts_and_their_licence_are_allowed_only_in_the_app_fonts_folder() {
+    for path in [
+        "crates/anthology-app/assets/fonts/SourceSerif4-Regular.otf",
+        "crates/anthology-app/assets/fonts/LICENSE-OFL",
+    ] {
+        assert_eq!(kind(path), Kind::NoComments, "{path}");
+        assert_eq!(file_violation(path), None, "{path}");
+    }
+    for path in [
+        "crates/anthology-app/assets/brand/SourceSerif4-Regular.otf",
+        "crates/anthology-app/assets/fonts/SourceSerif4-Regular.ttf",
+        "crates/anthology-app/assets/fonts/OFL",
+        "crates/anthology-app/LICENSE-OFL",
+    ] {
+        assert_eq!(kind(path), Kind::Unknown, "{path}");
+        assert!(file_violation(path).is_some(), "{path}");
+    }
+    assert_eq!(
+        kind("crates/anthology-app/assets/fonts/OFL.txt"),
+        Kind::Prose
+    );
+    assert!(file_violation("crates/anthology-app/assets/fonts/OFL.txt").is_some());
 }
 
 #[test]

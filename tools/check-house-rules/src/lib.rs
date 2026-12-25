@@ -1,17 +1,20 @@
 pub mod commits;
 pub mod lean_suites;
+pub mod pr;
 pub mod scan;
 pub mod tokens;
 pub mod workflow;
 
 use std::env;
 use std::path::PathBuf;
+use std::process::Command;
 
 use scan::{Comment, Scan, has_word};
 
 pub const PROSE_FILES: &[&str] = &["BUILD_PLAN.md", "CLAUDE.md", "DESIGN.md", "SPEC.md"];
 
 pub const LINT_EXCEPTIONS: &[(&str, &str)] = &[
+    ("crates/anthology-app/src/clock.rs", "disallowed_methods"),
     ("crates/anthology-vault/src/disk_guard.rs", "unsafe_code"),
     (
         "crates/anthology-vault/src/save_batch.rs",
@@ -73,7 +76,32 @@ pub fn repository_root() -> PathBuf {
     PathBuf::from(package).join("../..")
 }
 
+pub fn resolve_repository_root() -> Result<PathBuf, String> {
+    if let Ok(output) = Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .output()
+        && output.status.success()
+    {
+        let path = String::from_utf8(output.stdout)
+            .map_err(|error| format!("git rev-parse output is not UTF-8: {error}"))?;
+        let trimmed = path.trim_end_matches(['\r', '\n']);
+        if !trimmed.is_empty() {
+            return Ok(PathBuf::from(trimmed));
+        }
+    }
+    env::var_os("CARGO_MANIFEST_DIR")
+        .map(|package| PathBuf::from(package).join("../.."))
+        .ok_or_else(|| {
+            "could not locate repository root via git rev-parse --show-toplevel or \
+             CARGO_MANIFEST_DIR"
+                .to_owned()
+        })
+}
+
 pub fn kind(path: &str) -> Kind {
+    if path == "tools/git-hooks/commit-msg" {
+        return Kind::Shell;
+    }
     let name = path.rsplit('/').next().unwrap_or(path);
     let parts: Vec<&str> = path.split('/').collect();
     let is_test_data = parts
@@ -81,6 +109,16 @@ pub fn kind(path: &str) -> Kind {
         .any(|pair| matches!(pair, ["tests", "data" | "fixtures"]));
     let extension = name.rsplit_once('.').map(|(_, extension)| extension);
     if is_test_data && !matches!(extension, Some("rs" | "lean" | "sh")) {
+        return Kind::NoComments;
+    }
+    if path.starts_with("crates/anthology-app/assets/")
+        && matches!(extension, Some("svg" | "png" | "icns" | "ico"))
+    {
+        return Kind::NoComments;
+    }
+    if path.starts_with("crates/anthology-app/assets/fonts/")
+        && (name == "LICENSE-OFL" || extension == Some("otf"))
+    {
         return Kind::NoComments;
     }
     match name {
@@ -155,7 +193,9 @@ fn comment_violations<'a>(path: &str, comments: impl Iterator<Item = &'a Comment
             let shown = comment.text.lines().next().unwrap_or_default();
             format!(
                 "{path}:{}: comment {shown:?}. Say it in a name, a type or a test (only \
-                 `// SAFETY:` above approved unsafe code is allowed).",
+                 `// SAFETY:` above approved unsafe code is allowed). If a non-obvious OS/UI \
+                 workaround genuinely cannot be expressed in a name, type, or test, surface it in \
+                 `## Decisions & Risks` on the PR to ask the owner.",
                 comment.line
             )
         })

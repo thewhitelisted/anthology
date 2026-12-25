@@ -67,6 +67,52 @@ def runEdit (args : List Nat) : Option String := do
   let le := Model.edit o ⟨s, oe, ins.map Char.ofNat⟩
   pure ("edit " ++ showPairs (Model.spansOf 0 le.old) ++ " | " ++ showPairs (Model.spansOf 0 le.new))
 
+def showInlineKind : Inline.InlineKind → String
+  | .code => "code"
+  | .math => "math"
+  | .link => "link"
+  | .autolink => "autolink"
+  | .emailAutolink => "email"
+  | .html => "html"
+  | .tag => "tag"
+  | .taskToken => "token"
+  | .priority => "prio"
+  | .emphasis => "em"
+  | .strong => "strong"
+
+def showInlineMarker : Option Inline.DelimChar → String
+  | some .star => "*"
+  | some .underscore => "_"
+  | some .tilde => "~"
+  | none => "-"
+
+def showTarget (chars : List Char) (x : Inline.InlineSpan) : String :=
+  if x.kind = .link then
+    match Inline.linkTarget .correct chars (x.content.stop + 1) with
+    | some (t, _) => s!" {t.start} {t.stop}"
+    | none => " ERR"
+  else ""
+
+def showInlines (chars : List Char) (xs : List Inline.InlineSpan) : String :=
+  String.intercalate " " (xs.map fun x =>
+    s!"{showInlineKind x.kind} {x.span.start} {x.span.stop} {x.content.start} {x.content.stop} {showInlineMarker x.marker}{showTarget chars x}")
+
+def runInline (args : List Nat) : Option String := do
+  let tok :: n :: rest := args | none
+  if rest.length != n then none
+  let chars := rest.map Char.ofNat
+  let res := Inline.scanInlines (tok != 0) chars
+  pure (if res.isEmpty then "inlines" else "inlines " ++ showInlines chars res)
+
+def classBit (b : Bool) : Char := if b then '1' else '0'
+
+def classBits (c : Char) : String :=
+  String.ofList [classBit (Inline.isInlineWhitespace c), classBit (Inline.isInlinePunct c),
+    classBit (Inline.isLetter c), classBit (Inline.isTagChar c)]
+
+def runClasses (args : List Nat) : Option String :=
+  some (String.intercalate " " ("classes" :: args.map fun n => classBits (Char.ofNat n)))
+
 def answer (line : String) : String :=
   match line.trimAscii.toString.splitOn " " |>.filter (· ≠ "") with
   | "D" :: rest => ((nums rest).bind runDocument).getD "ERR"
@@ -76,6 +122,8 @@ def answer (line : String) : String :=
   | "B" :: rest => ((nums rest).bind runBuild).getD "ERR"
   | "N" :: rest => ((nums rest).bind runLines).getD "ERR"
   | "G" :: rest => ((nums rest).bind runEdit).getD "ERR"
+  | "I" :: rest => ((nums rest).bind runInline).getD "ERR"
+  | "C" :: rest => ((nums rest).bind runClasses).getD "ERR"
   | _ => "ERR"
 
 partial def loop (stdin : IO.FS.Stream) (stdout : IO.FS.Stream) : IO Unit := do

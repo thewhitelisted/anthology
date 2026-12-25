@@ -154,7 +154,7 @@ fn edit_case() -> impl Strategy<Value = (String, usize, usize, String)> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 3000, failure_persistence: None, ..ProptestConfig::default() })]
+    #![proptest_config(test_knobs::cases(3000))]
 
     #[test]
     fn parse_never_panics_on_arbitrary_strings(text in any::<String>()) {

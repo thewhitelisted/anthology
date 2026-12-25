@@ -16,6 +16,7 @@ mod inline;
 mod lean_diff;
 mod lines;
 mod model;
+mod objects;
 #[cfg(test)]
 mod oracle;
 #[cfg(test)]
@@ -25,13 +26,15 @@ mod seq;
 
 use std::fmt;
 
-use lines::next_line_start;
+use lines::{content_end, line_start, next_line_start};
 use seq::Blocks;
 
 pub use model::{
-    Ancestors, Block, BlockKind, BlockNode, Children, Content, Diagnostic, Document, Frontmatter,
-    Inline, LineSpan, ListItem, Preorder, Priority, Span, Task, TaskState,
+    Ancestors, Block, BlockKind, BlockNode, Children, Content, Diagnostic, Document,
+    EmphasisMarker, Frontmatter, Inline, LineSpan, ListItem, Preorder, Priority, Span, Task,
+    TaskState,
 };
+pub use objects::{ObjectKind, TextObject};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Edit {
@@ -87,6 +90,10 @@ fn located_frontmatter(
         }
         None => (Vec::new(), Vec::new(), 0),
     }
+}
+
+pub fn line_content(text: &str, pos: usize) -> std::ops::Range<usize> {
+    line_start(text, pos)..content_end(text, pos)
 }
 
 pub fn parse(text: &str) -> Document {

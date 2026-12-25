@@ -8,8 +8,11 @@ license.workspace = true
 [dependencies]
 ropey = { version = "1.6", default-features = false, features = ["simd"] }
 thiserror = "2"
+unicode-segmentation = "=1.14.0"
+unicode-properties = { version = "0.1.5", default-features = false, features = ["emoji"] }
 
 [dev-dependencies]
+test-knobs = { path = "../../tools/test-knobs" }
 proptest = "1"
 
 [lints]

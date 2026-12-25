@@ -16,7 +16,6 @@ use super::cases::{
     Rng, Size, exhaustive, random_notes, random_path, random_text, random_world, strings,
     with_invalid_bytes,
 };
-use super::fixed_seed;
 use super::session::{
     INSENSITIVE, SENSITIVE, Session, Undo, UndoneVault, World, file, files, mv, note, on_disk,
     renamed_notes, undo,
@@ -321,7 +320,7 @@ fn every_way_to_write_a_name_reaches_it() {
 }
 
 proptest! {
-    #![proptest_config(fixed_seed::cases(1024))]
+    #![proptest_config(test_knobs::cases(1024))]
 
     #[test]
     fn resolving_finds_what_a_search_through_all_files_finds(seed in 1..u64::MAX) {

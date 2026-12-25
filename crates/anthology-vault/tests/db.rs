@@ -15,9 +15,6 @@ use anthology_vault::repeat::TaskDates;
 use jiff::civil::Date;
 use proptest::prelude::*;
 
-#[path = "../../../tests/support/fixed_seed.rs"]
-mod fixed_seed;
-
 fn hash_of(seed: &str) -> DiskHash {
     DiskHash::of_bytes(seed.as_bytes())
 }
@@ -51,7 +48,7 @@ fn minimal_file(path: &str, body: &str) -> FileRecord {
 }
 
 #[test]
-fn open_file_configures_wal_foreign_keys_synchronous_busy_timeout() {
+fn open_file_configures_wal_checkpoints_foreign_keys_synchronous_busy_timeout() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db_path = dir.path().join("nested").join("index.sqlite");
 
@@ -80,6 +77,31 @@ fn open_file_configures_wal_foreign_keys_synchronous_busy_timeout() {
         .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
         .expect("busy_timeout");
     assert_eq!(busy, 5000);
+
+    let checkpoint: i64 = conn
+        .query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))
+        .expect("wal_autocheckpoint");
+    assert_eq!(checkpoint, 100);
+
+    let limit: i64 = conn
+        .query_row("PRAGMA journal_size_limit", [], |r| r.get(0))
+        .expect("journal_size_limit");
+    assert_eq!(limit, 1 << 20);
+}
+
+#[test]
+fn the_wal_shrinks_back_to_one_mib_after_a_large_write_is_checkpointed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("index.sqlite");
+    let wal = dir.path().join("index.sqlite-wal");
+    let (mut db, _) = VaultDb::open(&db_path).expect("open fresh");
+    let words: String = (0..400_000).map(|n| format!("w{n} ")).collect();
+    db.upsert_file(&minimal_file("Big.md", &words))
+        .expect("a large note");
+    assert!(fs::metadata(&wal).expect("wal").len() > 1 << 21);
+    db.upsert_file(&minimal_file("Small.md", "small"))
+        .expect("a small note");
+    assert!(fs::metadata(&wal).expect("wal").len() <= 1 << 20);
 }
 
 #[test]
@@ -169,6 +191,70 @@ fn open_lifecycle_fresh_ready_version_mismatch_and_missing_tables_recreate() {
         );
         assert_eq!(db.schema_version().expect("version"), SCHEMA_VERSION);
         db.check_integrity().expect("integrity ok");
+    }
+}
+
+const INDEX_TABLES: [&str; 7] = [
+    "index_links",
+    "index_rows",
+    "index_memory_parts",
+    "index_memory",
+    "index_unreadable",
+    "index_folders",
+    "index_files",
+];
+
+fn version_one_database(db_path: &std::path::Path, drop_index_tables: bool) {
+    let (mut db, _) = VaultDb::open(db_path).expect("fresh open");
+    db.upsert_file(&minimal_file("Notes/A.md", "alpha body"))
+        .expect("insert A");
+    db.record_file_version(&FileVersion {
+        path: "Notes/A.md".to_owned(),
+        commit_oid: "c".repeat(40),
+        blob_oid: "b".repeat(40),
+        timestamp: 1,
+    })
+    .expect("record a version");
+    if drop_index_tables {
+        for table in INDEX_TABLES {
+            db.connection()
+                .execute_batch(&format!("DROP TABLE {table};"))
+                .expect("drop an index table");
+        }
+    }
+    db.connection()
+        .execute_batch("PRAGMA user_version = 1;")
+        .expect("set version 1");
+}
+
+#[test]
+fn a_version_one_database_is_rebuilt_with_or_without_the_index_tables() {
+    for drop_index_tables in [true, false] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("cache.sqlite");
+        version_one_database(&db_path, drop_index_tables);
+        let (db, state) = VaultDb::open(&db_path).expect("reopen");
+        assert_eq!(
+            state,
+            OpenState::Recreated {
+                previous_version: 1
+            },
+            "index tables dropped: {drop_index_tables}"
+        );
+        assert_eq!(db.schema_version().expect("version"), SCHEMA_VERSION);
+        assert!(db.all_file_metas().expect("metas").is_empty());
+        assert!(
+            db.list_file_versions("Notes/A.md")
+                .expect("versions")
+                .is_empty()
+        );
+        for table in INDEX_TABLES {
+            let rows: i64 = db
+                .connection()
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .expect("an index table exists");
+            assert_eq!(rows, 0, "{table}");
+        }
     }
 }
 
@@ -1010,7 +1096,7 @@ fn priority_for(code: u8) -> Option<Priority> {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(48))]
+    #![proptest_config(test_knobs::cases_replaying_failures(48))]
 
     #[test]
     fn proptest_arbitrary_file_operations_match_reference_model(
@@ -1220,29 +1306,55 @@ fn term_strategy() -> impl Strategy<Value = Term> {
         })
 }
 
+fn assert_opened_as_its_version_says(version: i32) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("index.sqlite");
+    fs::write(&db_path, closed_database()).expect("write db");
+    rusqlite::Connection::open(&db_path)
+        .and_then(|conn| conn.execute_batch(&format!("PRAGMA user_version = {version};")))
+        .expect("any i32 is a valid user_version");
+
+    let (db, state) = VaultDb::open(&db_path).expect("a whole database opens");
+    let (expected, files) = if version == SCHEMA_VERSION {
+        (OpenState::Ready, NOTES)
+    } else {
+        (
+            OpenState::Recreated {
+                previous_version: version,
+            },
+            0,
+        )
+    };
+    assert_eq!(state, expected, "version {version}");
+    assert_eq!(
+        db.schema_version().expect("version"),
+        SCHEMA_VERSION,
+        "version {version}"
+    );
+    assert_eq!(
+        db.all_file_metas().expect("metas").len(),
+        files,
+        "version {version}"
+    );
+}
+
+#[test]
+fn every_version_near_zero_and_near_the_schema_version_opens_as_it_says() {
+    let near = (-2..=0).chain(SCHEMA_VERSION - 2..=SCHEMA_VERSION + 2);
+    let versions: BTreeSet<i32> = near.chain([i32::MIN, i32::MAX]).collect();
+    for version in versions {
+        assert_opened_as_its_version_says(version);
+    }
+}
+
 proptest! {
-    #![proptest_config(fixed_seed::cases(96))]
+    #![proptest_config(test_knobs::cases(96))]
 
     #[test]
     fn a_database_of_any_other_version_is_rebuilt_and_reported_with_that_version(
         version in prop_oneof![any::<i32>(), -2i32..=0, SCHEMA_VERSION - 2..=SCHEMA_VERSION + 2],
     ) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let db_path = dir.path().join("index.sqlite");
-        fs::write(&db_path, closed_database()).expect("write db");
-        rusqlite::Connection::open(&db_path)
-            .and_then(|conn| conn.execute_batch(&format!("PRAGMA user_version = {version};")))
-            .expect("any i32 is a valid user_version");
-
-        let (db, state) = VaultDb::open(&db_path).expect("a whole database opens");
-        let (expected, files) = if version == SCHEMA_VERSION {
-            (OpenState::Ready, NOTES)
-        } else {
-            (OpenState::Recreated { previous_version: version }, 0)
-        };
-        prop_assert_eq!(state, expected);
-        prop_assert_eq!(db.schema_version().expect("version"), SCHEMA_VERSION);
-        prop_assert_eq!(db.all_file_metas().expect("metas").len(), files);
+        assert_opened_as_its_version_says(version);
     }
 
     #[test]

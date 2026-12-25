@@ -1,0 +1,453 @@
+use std::collections::BTreeMap;
+use std::ops::{Range, RangeInclusive};
+
+use anthology_parse::{BlockKind, Span, TaskState};
+use anthology_text::{AppliedEdit, Content, Edit, Selection, SelectionKind};
+use anthology_vault::dates::{format_date, parse_date};
+use anthology_vault::repeat::{TaskDates, advance};
+use anthology_vault::tasks::task_line_tokens;
+use anthology_vim::{CommandCatalogue, CommandName, Invocation};
+use jiff::civil::Date;
+
+use crate::editor_state::EditorState;
+use crate::list_editing::toggle_lines;
+use crate::task_line::Kind;
+use crate::workspace_view::CONFLICTED_CLOSE;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandAction {
+    ToggleVim,
+    CloseTab,
+    ForceCloseTab,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskCommand {
+    Toggle,
+    Cancel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TaskTarget {
+    Selection { count: Option<usize> },
+    LineOf(usize),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepeatCompletion {
+    pub checkbox: Range<usize>,
+    pub advanced: Vec<Range<usize>>,
+    pub next: String,
+}
+
+pub fn repeat_completion_toast(completions: &[RepeatCompletion]) -> Option<String> {
+    match completions {
+        [] => None,
+        [one] => Some(format!("Done · next {}", one.next)),
+        many => Some(format!("Done · {} tasks advanced", many.len())),
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CommandResult {
+    pub applied: Vec<AppliedEdit>,
+    pub action: Option<CommandAction>,
+    pub mutated: bool,
+    pub repeat_completions: Vec<RepeatCompletion>,
+}
+
+impl CommandResult {
+    pub fn noop() -> Self {
+        Self::default()
+    }
+
+    pub fn action(action: CommandAction) -> Self {
+        Self {
+            applied: Vec::new(),
+            action: Some(action),
+            mutated: false,
+            repeat_completions: Vec::new(),
+        }
+    }
+
+    pub fn edited(applied: Vec<AppliedEdit>) -> Self {
+        let mutated = !applied.is_empty();
+        Self {
+            applied,
+            action: None,
+            mutated,
+            repeat_completions: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CommandRegistry {
+    labels: BTreeMap<CommandName, String>,
+    today: Option<Date>,
+}
+
+impl Default for CommandRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CommandRegistry {
+    pub fn new() -> Self {
+        let mut registry = Self {
+            labels: BTreeMap::new(),
+            today: None,
+        };
+        let builtins = [
+            ("task.toggle", "Toggle task"),
+            ("task.cancel", "Cancel task"),
+            ("task.toggle_line", "Line ↔ task"),
+            ("task.toggle_bullet", "Line ↔ bullet"),
+            ("file.save", "Save file"),
+            ("file.reload", "Reload file"),
+            ("file.close", "Close tab"),
+            ("file.save_and_close", "Save and close tab"),
+            ("file.force_close", "Force close tab"),
+            ("view.toggle_vim", "Toggle Vim mode"),
+            ("view.toggle_caret_shape", "Toggle caret shape"),
+            ("edit.undo", "Undo"),
+            ("edit.redo", "Redo"),
+        ];
+        for (name, label) in builtins {
+            if let Ok(cmd) = CommandName::new(name) {
+                registry.labels.insert(cmd, label.to_owned());
+            }
+        }
+        registry
+    }
+
+    pub fn set_today(&mut self, today: Date) {
+        self.today = Some(today);
+    }
+
+    pub fn register(&mut self, name: CommandName, label: impl Into<String>) {
+        self.labels.insert(name, label.into());
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &CommandName> {
+        self.labels.keys()
+    }
+
+    pub fn execute(&self, invocation: &Invocation, state: &mut EditorState) -> CommandResult {
+        match invocation.name.as_str() {
+            "task.toggle" => self.execute_task(
+                TaskCommand::Toggle,
+                TaskTarget::Selection {
+                    count: invocation.count.map(|n| n.get()),
+                },
+                state,
+            ),
+            "task.cancel" => self.execute_task(
+                TaskCommand::Cancel,
+                TaskTarget::Selection {
+                    count: invocation.count.map(|n| n.get()),
+                },
+                state,
+            ),
+            "task.toggle_line" => toggle_line_kind(Kind::Task, invocation, state),
+            "task.toggle_bullet" => toggle_line_kind(Kind::Bullet, invocation, state),
+            "file.save" => {
+                let _ = state.save();
+                CommandResult::noop()
+            }
+            "file.reload" => match state.reload_from_disk_with_edits() {
+                Ok(Some(applied)) => CommandResult::edited(applied),
+                _ => CommandResult::noop(),
+            },
+            "file.close" => {
+                if state.conflict().is_some() {
+                    state.set_status_message(CONFLICTED_CLOSE);
+                    return CommandResult::noop();
+                }
+                if state.is_dirty() && state.file_path().is_some() {
+                    match state.save() {
+                        Ok(_) => CommandResult::action(CommandAction::CloseTab),
+                        Err(_) => CommandResult::noop(),
+                    }
+                } else {
+                    CommandResult::action(CommandAction::CloseTab)
+                }
+            }
+            "file.save_and_close" => match state.save() {
+                Ok(_) => CommandResult::action(CommandAction::CloseTab),
+                Err(_) => CommandResult::noop(),
+            },
+            "file.force_close" => CommandResult::action(CommandAction::ForceCloseTab),
+            "view.toggle_vim" => CommandResult::action(CommandAction::ToggleVim),
+            "view.toggle_caret_shape" => {
+                state.toggle_caret_shape();
+                CommandResult::noop()
+            }
+            "edit.undo" => match state.undo_with_edits() {
+                Some(applied) => CommandResult::edited(applied),
+                None => CommandResult::noop(),
+            },
+            "edit.redo" => match state.redo_with_edits() {
+                Some(applied) => CommandResult::edited(applied),
+                None => CommandResult::noop(),
+            },
+            _ => CommandResult::noop(),
+        }
+    }
+}
+
+impl CommandRegistry {
+    pub fn execute_task_at(
+        &self,
+        command: TaskCommand,
+        offset: usize,
+        state: &mut EditorState,
+    ) -> CommandResult {
+        self.execute_task(command, TaskTarget::LineOf(offset), state)
+    }
+
+    fn execute_task(
+        &self,
+        command: TaskCommand,
+        target: TaskTarget,
+        state: &mut EditorState,
+    ) -> CommandResult {
+        execute_task_command(state, target, command, self.today)
+    }
+}
+
+impl CommandCatalogue for CommandRegistry {
+    fn label(&self, name: &CommandName) -> Option<String> {
+        self.labels.get(name).cloned()
+    }
+}
+
+fn toggle_line_kind(kind: Kind, invocation: &Invocation, state: &mut EditorState) -> CommandResult {
+    let Some(content) = state.content() else {
+        return CommandResult::noop();
+    };
+    let lines = spanned_lines(
+        content,
+        state.selection(),
+        invocation.count.map(|n| n.get()),
+    );
+    match toggle_lines(state, kind, lines) {
+        Some(applied) => CommandResult::edited(applied),
+        None => CommandResult::noop(),
+    }
+}
+
+fn spanned_lines(
+    content: &Content,
+    selection: Selection,
+    count: Option<usize>,
+) -> RangeInclusive<usize> {
+    let low = selection.anchor.min(selection.head);
+    let high = selection.anchor.max(selection.head);
+    let start_line = content.line_column(low).map(|(l, _)| l).unwrap_or(0);
+    if low == high {
+        let extra = count.unwrap_or(1).saturating_sub(1);
+        return start_line..=start_line.saturating_add(extra);
+    }
+    let end_line = match selection.kind {
+        SelectionKind::Exclusive => match content.line_column(high) {
+            Ok((line, 0)) if line > start_line => line - 1,
+            Ok((line, _)) => line,
+            Err(_) => start_line,
+        },
+        SelectionKind::Visual(_) => content
+            .line_column(high)
+            .map(|(l, _)| l)
+            .unwrap_or(start_line),
+    };
+    start_line..=end_line.max(start_line)
+}
+
+fn push_done_removals(
+    edits: &mut Vec<Edit>,
+    text: &str,
+    line_content: &std::ops::Range<usize>,
+    done_spans: &[Span],
+) {
+    for done_span in done_spans {
+        let remove_start = if done_span.start > line_content.start
+            && text.as_bytes().get(done_span.start - 1) == Some(&b' ')
+        {
+            done_span.start - 1
+        } else {
+            done_span.start
+        };
+        let remove_end = if remove_start == done_span.start
+            && done_span.end < line_content.end
+            && text.as_bytes().get(done_span.end) == Some(&b' ')
+        {
+            done_span.end + 1
+        } else {
+            done_span.end
+        };
+        edits.push(Edit::new(remove_start..remove_end, ""));
+    }
+}
+
+fn execute_task_command(
+    state: &mut EditorState,
+    target: TaskTarget,
+    command: TaskCommand,
+    today: Option<Date>,
+) -> CommandResult {
+    if state.is_read_only() {
+        state.set_status_message("Buffer is read-only");
+        return CommandResult::noop();
+    }
+    let Some(content) = state.content() else {
+        return CommandResult::noop();
+    };
+    let text = content.text();
+    let line_span = match target {
+        TaskTarget::Selection { count } => spanned_lines(content, state.selection(), count),
+        TaskTarget::LineOf(offset) => match content.line_column(offset) {
+            Ok((line, _)) => line..=line,
+            Err(_) => return CommandResult::noop(),
+        },
+    };
+
+    let mut edits: Vec<Edit> = Vec::new();
+    let mut completions: Vec<PendingCompletion> = Vec::new();
+
+    for block in state.document().blocks() {
+        for idx in block.preorder() {
+            let node = &block[idx];
+            if let BlockKind::ListItem(item) = &node.kind
+                && let Some(task) = item.task
+                && let Ok((task_line, _)) = content.line_column(task.checkbox.start)
+                && line_span.contains(&task_line)
+            {
+                let line_content = content
+                    .line_content_range(task_line)
+                    .unwrap_or(task.checkbox.start..text.len());
+                let tokens = task_line_tokens(&block, &text, line_content.clone());
+                match (command, task.state) {
+                    (TaskCommand::Cancel, TaskState::Open | TaskState::Done) => {
+                        edits.push(Edit::new(task.checkbox.start..task.checkbox.end, "[-]"));
+                        push_done_removals(&mut edits, &text, &line_content, &tokens.done_spans);
+                    }
+                    (TaskCommand::Toggle, TaskState::Open) => {
+                        if let Some(rule) = tokens.repeat {
+                            let dates = TaskDates {
+                                sched: tokens.sched.as_ref().and_then(|(_, s)| parse_date(s).ok()),
+                                due: tokens.due.as_ref().and_then(|(_, s)| parse_date(s).ok()),
+                            };
+                            let Some(today) = today else {
+                                state.set_status_message(
+                                    "Cannot complete a repeat: today's date is unknown",
+                                );
+                                return CommandResult::noop();
+                            };
+                            let next = match advance(dates, rule, today) {
+                                Ok(next) => next,
+                                Err(err) => {
+                                    state.set_status_message(err.to_string());
+                                    return CommandResult::noop();
+                                }
+                            };
+                            let mut advanced = Vec::new();
+                            match (tokens.sched, next.sched) {
+                                (Some((span, _)), Some(new_sched)) => {
+                                    advanced.push((span.start, 0));
+                                    edits.push(Edit::new(
+                                        span.start..span.end,
+                                        format!("@sched({})", format_date(new_sched)),
+                                    ));
+                                }
+                                (None, Some(new_sched)) => {
+                                    advanced.push((line_content.end, 1));
+                                    edits.push(Edit::new(
+                                        line_content.end..line_content.end,
+                                        format!(" @sched({})", format_date(new_sched)),
+                                    ));
+                                }
+                                _ => {}
+                            }
+                            if let (Some((span, _)), Some(new_due)) = (tokens.due, next.due) {
+                                advanced.push((span.start, 0));
+                                edits.push(Edit::new(
+                                    span.start..span.end,
+                                    format!("@due({})", format_date(new_due)),
+                                ));
+                            }
+                            if let Some(placement) = next.placement() {
+                                completions.push(PendingCompletion {
+                                    checkbox: task.checkbox.start..task.checkbox.end,
+                                    advanced,
+                                    next: format_date(placement),
+                                });
+                            }
+                        } else {
+                            edits.push(Edit::new(task.checkbox.start..task.checkbox.end, "[x]"));
+                        }
+                    }
+                    (TaskCommand::Toggle, TaskState::Done | TaskState::Cancelled)
+                    | (TaskCommand::Cancel, TaskState::Cancelled) => {
+                        edits.push(Edit::new(task.checkbox.start..task.checkbox.end, "[ ]"));
+                        push_done_removals(&mut edits, &text, &line_content, &tokens.done_spans);
+                    }
+                }
+            }
+        }
+    }
+
+    if edits.is_empty() {
+        return CommandResult::noop();
+    }
+    edits.sort_by_key(|e| (e.range.start, e.range.end));
+    edits.dedup_by(|a, b| a.range == b.range);
+
+    let applied = match target {
+        TaskTarget::Selection { .. } => state.replace_ranges_with_edits(&edits),
+        TaskTarget::LineOf(_) => state.replace_ranges_preserving_selection(&edits),
+    };
+    let Some(applied) = applied else {
+        return CommandResult::noop();
+    };
+    let mut result = CommandResult::edited(applied);
+    result.repeat_completions = completions
+        .into_iter()
+        .map(|pending| pending.resolve(&edits))
+        .collect();
+    if let Some(toast) = repeat_completion_toast(&result.repeat_completions) {
+        state.set_status_message(toast);
+    }
+    result
+}
+
+struct PendingCompletion {
+    checkbox: Range<usize>,
+    advanced: Vec<(usize, usize)>,
+    next: String,
+}
+
+impl PendingCompletion {
+    fn resolve(self, edits: &[Edit]) -> RepeatCompletion {
+        let shift = |offset: usize| -> usize {
+            edits
+                .iter()
+                .filter(|e| e.range.start < offset && e.range.end <= offset)
+                .fold(offset, |at, e| at + e.text.len() - e.range.len())
+        };
+        let advanced = self
+            .advanced
+            .iter()
+            .filter_map(|&(start, lead)| {
+                let edit = edits.iter().find(|e| e.range.start == start)?;
+                let new_start = shift(start) + lead;
+                Some(new_start..new_start + edit.text.len() - lead)
+            })
+            .collect();
+        RepeatCompletion {
+            checkbox: shift(self.checkbox.start)..shift(self.checkbox.end),
+            advanced,
+            next: self.next,
+        }
+    }
+}

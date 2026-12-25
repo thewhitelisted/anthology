@@ -169,7 +169,7 @@ fn rule(rng: &mut Rng) -> RepeatRule {
 
 fn cases() -> Vec<Case> {
     let grid = grid();
-    let mut rng = Rng(0x5eed_1234_abcd_0001);
+    let mut rng = Rng(test_knobs::generator_seed(0x5eed_1234_abcd_0001));
     let mut cases = Vec::new();
     for &p in &grid {
         for &count in &[1u32, 2, 12, 13] {
@@ -215,7 +215,7 @@ fn cases() -> Vec<Case> {
             }
         }
     }
-    for _ in 0..150_000 {
+    for _ in 0..test_knobs::scaled(150_000) {
         let date = |rng: &mut Rng| match rng.below(3) {
             0 => rng.pick(&grid),
             _ => random_date(rng),

@@ -1,0 +1,182 @@
+use std::cell::{Ref, RefCell, RefMut};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::rc::Rc;
+
+use crate::editor_state::{BufferChange, EditStamp, EditorState, ViewPosition};
+use crate::workspace::TabState;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct ViewId(u64);
+
+#[derive(Debug)]
+struct Parked {
+    position: ViewPosition,
+    unseen: Vec<BufferChange>,
+}
+
+#[derive(Debug)]
+struct NoteViews {
+    state: EditorState,
+    next_id: u64,
+    active: Option<ViewId>,
+    parked: BTreeMap<ViewId, Parked>,
+    unseen_by_vim: BTreeMap<ViewId, Vec<BufferChange>>,
+}
+
+const ATTACHED: &str = "a NoteView keeps its id attached to the note until it drops";
+
+impl NoteViews {
+    fn attach(&mut self, position: ViewPosition) -> ViewId {
+        let id = ViewId(self.next_id);
+        self.next_id += 1;
+        self.parked.insert(
+            id,
+            Parked {
+                position,
+                unseen: Vec::new(),
+            },
+        );
+        self.unseen_by_vim.insert(id, Vec::new());
+        id
+    }
+
+    fn record_changes(&mut self) {
+        let changes = self.state.take_changes();
+        if changes.is_empty() {
+            return;
+        }
+        for parked in self.parked.values_mut() {
+            parked.unseen.extend(changes.iter().cloned());
+        }
+        for (id, unseen) in &mut self.unseen_by_vim {
+            if Some(*id) != self.active {
+                unseen.extend(changes.iter().cloned());
+            }
+        }
+    }
+
+    fn activate(&mut self, id: ViewId) -> &mut EditorState {
+        self.record_changes();
+        if self.active != Some(id) {
+            let parked = self.parked.remove(&id).expect(ATTACHED);
+            let mut position = self.state.carry_position(parked.position, &parked.unseen);
+            self.state.swap_position(&mut position);
+            if let Some(previous) = self.active {
+                self.parked.insert(
+                    previous,
+                    Parked {
+                        position,
+                        unseen: Vec::new(),
+                    },
+                );
+            }
+            self.active = Some(id);
+        }
+        &mut self.state
+    }
+
+    fn detach(&mut self, id: ViewId) {
+        self.record_changes();
+        self.unseen_by_vim.remove(&id);
+        if self.active == Some(id) {
+            self.active = None;
+        } else {
+            self.parked.remove(&id);
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct NoteView {
+    note: Rc<RefCell<NoteViews>>,
+    id: ViewId,
+}
+
+impl NoteView {
+    pub fn open(state: EditorState) -> Self {
+        let id = ViewId(0);
+        let mut unseen_by_vim = BTreeMap::new();
+        unseen_by_vim.insert(id, Vec::new());
+        Self {
+            note: Rc::new(RefCell::new(NoteViews {
+                state,
+                next_id: 1,
+                active: Some(id),
+                parked: BTreeMap::new(),
+                unseen_by_vim,
+            })),
+            id,
+        }
+    }
+
+    pub fn another_view(&self) -> Self {
+        let mut note = self.note.borrow_mut();
+        let position = note.activate(self.id).position();
+        let id = note.attach(position);
+        Self {
+            note: Rc::clone(&self.note),
+            id,
+        }
+    }
+
+    pub fn state(&mut self) -> RefMut<'_, EditorState> {
+        let id = self.id;
+        RefMut::map(self.note.borrow_mut(), |note| note.activate(id))
+    }
+
+    pub fn text(&self) -> NoteText<'_> {
+        NoteText(self.note.borrow())
+    }
+
+    pub fn take_unseen_changes(&self) -> Vec<BufferChange> {
+        let mut note = self.note.borrow_mut();
+        note.record_changes();
+        note.unseen_by_vim
+            .get_mut(&self.id)
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    pub fn shows_same_note(&self, other: &NoteView) -> bool {
+        Rc::ptr_eq(&self.note, &other.note)
+    }
+
+    pub fn view_count(&self) -> usize {
+        self.note.borrow().unseen_by_vim.len()
+    }
+}
+
+impl Drop for NoteView {
+    fn drop(&mut self) {
+        self.note.borrow_mut().detach(self.id);
+    }
+}
+
+pub struct NoteText<'a>(Ref<'a, NoteViews>);
+
+impl NoteText<'_> {
+    pub fn text(&self) -> String {
+        self.0.state.text()
+    }
+
+    pub fn file_path(&self) -> Option<&Path> {
+        self.0.state.file_path()
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.0.state.is_dirty()
+    }
+
+    pub fn close_state(&self) -> TabState {
+        self.0.state.close_state()
+    }
+
+    pub fn edit_stamp(&self) -> Option<EditStamp> {
+        self.0.state.edit_stamp()
+    }
+
+    pub fn status_message(&self) -> &str {
+        self.0.state.status_message()
+    }
+}

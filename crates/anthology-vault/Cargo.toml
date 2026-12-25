@@ -24,6 +24,7 @@ thiserror = "2"
 unicode-normalization = "0.1.26"
 
 [dev-dependencies]
+test-knobs = { path = "../../tools/test-knobs" }
 lake-build = { path = "../../tools/lake-build" }
 proptest = "1.12.0"
 tempfile = "3"

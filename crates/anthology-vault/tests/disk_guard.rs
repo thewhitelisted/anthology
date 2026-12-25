@@ -21,8 +21,7 @@ const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 const HUNG: Duration = Duration::from_secs(300);
 
 fn scratch() -> tempfile::TempDir {
-    let base =
-        std::env::var_os("ANTHOLOGY_TEST_TMP").map_or_else(std::env::temp_dir, PathBuf::from);
+    let base = test_knobs::os("ANTHOLOGY_TEST_TMP").map_or_else(std::env::temp_dir, PathBuf::from);
     fs::create_dir_all(&base).expect("scratch base");
     tempfile::Builder::new()
         .prefix("anthology-disk-guard-")
@@ -622,6 +621,8 @@ fn watcher_echo_suppression_silences_own_guarded_saves() {
 }
 
 proptest! {
+    #![proptest_config(test_knobs::cases_replaying_failures(256))]
+
     #[test]
     fn prop_atomic_roundtrip_and_conflict_detection(
         initial in proptest::collection::vec(any::<u8>(), 0..2048),

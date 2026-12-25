@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -9,8 +9,12 @@ use std::time::{Duration, Instant};
 use notify::{Config, Event, FsEventWatcher, RecursiveMode, Watcher as _};
 
 use super::disk::{DiskView, Host, RootId, Spelled, Volume};
-use super::normalise::{Fail, FsView, Observed, Touched, folded_under, normalise};
-use super::{Meta, Shadow, WatchBatch, WatchError, WatchMessage, is_ignored, is_vault_relative};
+use super::normalise::{Fail, FsView, Observed, Touched, folded_under, settle};
+use super::{
+    Item, Kind, Landed, Meta, OwnWrite, Shadow, WatchBatch, WatchError, WatchEvent, WatchMessage,
+    is_ignored, is_vault_relative,
+};
+use crate::index::{Content, Wrote};
 
 pub const QUIET: Duration = Duration::from_millis(20);
 pub const MAX_WAIT: Duration = Duration::from_millis(250);
@@ -47,7 +51,6 @@ pub fn classify(root: &Path, event: notify::Result<Event>) -> Vec<Raw> {
         .paths
         .iter()
         .filter_map(relative)
-        .filter(|rel| !rel.as_os_str().is_empty())
         .map(Raw::Touched)
         .collect()
 }
@@ -56,6 +59,7 @@ pub struct Shared<V> {
     volume: V,
     root: RootId,
     shadow: Mutex<Shadow>,
+    out: Mutex<Option<Sender<WatchMessage>>>,
 }
 
 pub struct Watcher {
@@ -70,6 +74,7 @@ pub struct OwnWrites<'a, V = Host> {
     shadow: MutexGuard<'a, Shadow>,
     volume: &'a V,
     root: RootId,
+    out: &'a Mutex<Option<Sender<WatchMessage>>>,
 }
 
 fn checked(rel: &Path) -> Result<&Path, WatchError> {
@@ -81,9 +86,14 @@ fn checked(rel: &Path) -> Result<&Path, WatchError> {
 }
 
 impl<V: Volume> OwnWrites<'_, V> {
-    pub fn wrote(&mut self, rel: &Path) -> Result<(), WatchError> {
+    pub fn wrote(&mut self, rel: &Path, written: Meta) -> Result<(), WatchError> {
         let fs = under_root(self.volume, self.root)?;
-        Recorder::new(&mut self.shadow, &fs).wrote(rel)
+        Recorder::new(&mut self.shadow, &fs).wrote(rel, written)
+    }
+
+    pub fn wrote_all(&mut self, writes: &[(PathBuf, Meta)]) -> Result<(), WatchError> {
+        let fs = under_root(self.volume, self.root)?;
+        Recorder::new(&mut self.shadow, &fs).wrote_all(writes)
     }
 
     pub fn renamed(&mut self, from: &Path, to: &Path) -> Result<(), WatchError> {
@@ -94,6 +104,76 @@ impl<V: Volume> OwnWrites<'_, V> {
     pub fn removed(&mut self, rel: &Path) -> Result<(), WatchError> {
         let fs = under_root(self.volume, self.root)?;
         Recorder::new(&mut self.shadow, &fs).removed(rel)
+    }
+
+    pub fn announce_write(
+        &mut self,
+        rel: &Path,
+        written: Meta,
+        what: Landed,
+        since: i128,
+    ) -> Result<(), WatchError> {
+        let fs = under_root(self.volume, self.root)?;
+        Recorder::new(&mut self.shadow, &fs).wrote(rel, written)?;
+        let message = announcement(&self.shadow, &fs, rel, what.into(), since, None)?;
+        send(self.out, WatchMessage::Own(message))
+    }
+
+    pub fn announce_stopped(
+        &mut self,
+        rel: &Path,
+        id: u64,
+        base: Content,
+        base_meta: Meta,
+        since: i128,
+    ) -> Result<(), WatchError> {
+        let fs = under_root(self.volume, self.root)?;
+        let what = Wrote::Stopped { id, base };
+        let message = announcement(&self.shadow, &fs, rel, what, since, Some(base_meta))?;
+        send(self.out, WatchMessage::Own(message))
+    }
+}
+
+fn announcement<F: FsView>(
+    shadow: &Shadow,
+    fs: &F,
+    rel: &Path,
+    what: Wrote,
+    since: i128,
+    base: Option<Meta>,
+) -> Result<OwnWrite, WatchError> {
+    let rel = checked(rel)?;
+    let key = stored(shadow, fs, rel, None)?;
+    let held = key
+        .as_ref()
+        .and_then(|k| shadow.get(k).map(|m| (k.clone(), *m)));
+    let (path, table) = match held {
+        Some((key, meta)) if base.is_none_or(|b| b == meta) => {
+            let table = shadow
+                .paths_with(meta.ino)
+                .filter_map(|p| shadow.get(p).map(|m| (p.clone(), *m)))
+                .collect();
+            (key, table)
+        }
+        Some((key, _)) => (key, Vec::new()),
+        None => (rel.to_path_buf(), Vec::new()),
+    };
+    Ok(OwnWrite {
+        path,
+        table,
+        what,
+        since,
+    })
+}
+
+fn send(
+    out: &Mutex<Option<Sender<WatchMessage>>>,
+    message: WatchMessage,
+) -> Result<(), WatchError> {
+    let out = out.lock().map_err(|_| WatchError::Poisoned)?;
+    match out.as_ref() {
+        Some(tx) => tx.send(message).map_err(|_| WatchError::Disconnected),
+        None => Err(WatchError::Disconnected),
     }
 }
 
@@ -116,114 +196,307 @@ impl<'a, F: FsView> Recorder<'a, F> {
         Recorder { shadow, fs }
     }
 
-    pub fn wrote(&mut self, rel: &Path) -> Result<(), WatchError> {
-        let (listed, meta) = self.current(rel)?;
-        let key = self.stored(&listed, None)?.unwrap_or(listed);
-        let before = self.shadow.get(&key).map(|m| m.ino);
-        self.shadow.insert(key, meta);
-        self.refresh_links(before.into_iter().chain([meta.ino]));
+    pub fn wrote(&mut self, rel: &Path, written: Meta) -> Result<(), WatchError> {
+        let rel = checked(rel)?;
+        let held = held_ino(self.shadow, self.fs, rel)?;
+        self.shadow.doubt(held.into_iter().chain([written.ino]));
+        record_write(self.shadow, self.fs, rel, written)
+    }
+
+    pub fn wrote_all(&mut self, writes: &[(PathBuf, Meta)]) -> Result<(), WatchError> {
+        let mut inos = BTreeSet::new();
+        for (rel, written) in writes {
+            inos.extend(held_ino(self.shadow, self.fs, checked(rel)?)?);
+            inos.insert(written.ino);
+        }
+        self.shadow.doubt(inos.iter().copied());
+        let mut folders: Vec<(PathBuf, bool)> = writes
+            .iter()
+            .map(|(rel, _)| (folder_of(rel), true))
+            .collect();
+        for &ino in &inos {
+            folders.extend(self.shadow.paths_with(ino).map(|p| (folder_of(p), false)));
+        }
+        let listed = Listed::read(self.fs, folders)?;
+        for (rel, _) in writes {
+            current(&listed, rel)?;
+        }
+        for (rel, written) in writes {
+            record_write(self.shadow, &listed, rel, *written)?;
+        }
         Ok(())
     }
 
     pub fn renamed(&mut self, from: &Path, to: &Path) -> Result<(), WatchError> {
         let from = checked(from)?;
-        self.stored(from, None)?;
-        let (listed, meta) = self.current(to)?;
-        let to = self.stored(&listed, Some(from))?.unwrap_or(listed);
-        let moving: BTreeSet<PathBuf> = self.under(from).into_iter().collect();
-        let displaced: Vec<PathBuf> = self
-            .under(&to)
+        let source = stored(self.shadow, self.fs, from, None)?;
+        stored(self.shadow, self.fs, checked(to)?, Some(from))?;
+        let touched: BTreeSet<u64> = under(self.shadow, self.fs, from)
+            .iter()
+            .chain(&under(self.shadow, self.fs, to))
+            .filter_map(|p| self.shadow.get(p).map(|m| m.ino))
+            .collect();
+        self.shadow.doubt(touched);
+        let (listed, disk) = current(self.fs, to)?;
+        match self.fs.observe(from) {
+            Observed::Present { exact, .. } if exact != listed || from == to => {
+                return Err(WatchError::SourceStillListed(from.to_path_buf()));
+            }
+            Observed::Unreadable(kind) => {
+                return Err(WatchError::Io {
+                    path: from.to_path_buf(),
+                    source: kind.into(),
+                });
+            }
+            Observed::Present { .. } | Observed::Absent => {}
+        }
+        let to = stored(self.shadow, self.fs, &listed, Some(from))?.unwrap_or(listed);
+        let moving: BTreeSet<PathBuf> = under(self.shadow, self.fs, from).into_iter().collect();
+        let displaced: Vec<PathBuf> = under(self.shadow, self.fs, &to)
             .into_iter()
             .filter(|p| !moving.contains(p))
             .collect();
+        let known = source.as_ref().and_then(|p| self.shadow.get(p).copied());
         let depth = from.components().count();
         let moved: Vec<(PathBuf, Meta)> = moving
             .iter()
             .filter_map(|p| {
+                let meta = *self.shadow.get(p)?;
+                if Some(p) == source.as_ref() {
+                    return Some((to.clone(), restamped_by(&disk, meta)));
+                }
                 let mut target = to.clone();
                 target.extend(p.components().skip(depth));
-                Some((target, *self.shadow.get(p)?))
+                Some((target, meta))
             })
             .collect();
-        let gone = self.inos(&displaced);
+        let relinked: BTreeSet<u64> = known
+            .map(|m| m.ino)
+            .into_iter()
+            .chain(
+                displaced
+                    .iter()
+                    .filter_map(|p| self.shadow.get(p).map(|m| m.ino)),
+            )
+            .collect();
         for p in moving.iter().chain(&displaced) {
             self.shadow.remove(p);
         }
+        if known.is_none() {
+            return Ok(());
+        }
+        relink(self.shadow, self.fs, &relinked);
         for (p, m) in moved {
             self.shadow.insert(p, m);
         }
-        self.shadow.insert(to, meta);
-        self.refresh_links(gone.into_iter().chain([meta.ino]));
         Ok(())
     }
 
     pub fn removed(&mut self, rel: &Path) -> Result<(), WatchError> {
         let rel = checked(rel)?;
-        self.stored(rel, None)?;
-        let gone = self.under(rel);
-        let inos = self.inos(&gone);
+        stored(self.shadow, self.fs, rel, None)?;
+        let gone = under(self.shadow, self.fs, rel);
+        let inos: BTreeSet<u64> = gone
+            .iter()
+            .filter_map(|p| self.shadow.get(p).map(|m| m.ino))
+            .collect();
+        self.shadow.doubt(inos.iter().copied());
         for p in &gone {
             self.shadow.remove(p);
         }
-        self.refresh_links(inos);
+        relink(self.shadow, self.fs, &inos);
         Ok(())
     }
+}
 
-    fn stored(&self, rel: &Path, moving: Option<&Path>) -> Result<Option<PathBuf>, WatchError> {
-        let spellings: Vec<&PathBuf> = self
-            .shadow
-            .caseless_spellings(rel)
-            .filter(|s| self.fs.same_name(s, rel))
-            .filter(|s| !moving.is_some_and(|from| folded_under(self.fs, from, s)))
+fn folder_of(rel: &Path) -> PathBuf {
+    rel.parent().map(Path::to_path_buf).unwrap_or_default()
+}
+
+fn held_ino<F: FsView>(shadow: &Shadow, fs: &F, rel: &Path) -> Result<Option<u64>, WatchError> {
+    Ok(stored(shadow, fs, rel, None)?.and_then(|p| shadow.get(&p).map(|m| m.ino)))
+}
+
+fn stored<F: FsView>(
+    shadow: &Shadow,
+    fs: &F,
+    rel: &Path,
+    moving: Option<&Path>,
+) -> Result<Option<PathBuf>, WatchError> {
+    let spellings: Vec<&PathBuf> = shadow
+        .caseless_spellings(rel)
+        .filter(|s| fs.same_name(s, rel))
+        .filter(|s| !moving.is_some_and(|from| folded_under(fs, from, s)))
+        .collect();
+    match spellings.as_slice() {
+        [] => Ok(None),
+        [only] => Ok(Some((*only).clone())),
+        _ => Err(WatchError::AmbiguousSpelling(rel.to_path_buf())),
+    }
+}
+
+fn under<F: FsView>(shadow: &Shadow, fs: &F, rel: &Path) -> Vec<PathBuf> {
+    shadow
+        .caseless_under(rel)
+        .filter(|p| folded_under(fs, rel, p))
+        .cloned()
+        .collect()
+}
+
+fn current<F: FsView>(fs: &F, rel: &Path) -> Result<(PathBuf, Meta), WatchError> {
+    let source = match fs.observe(checked(rel)?) {
+        Observed::Present { exact, meta, .. } => {
+            checked(&exact)?;
+            return Ok((exact, meta));
+        }
+        Observed::Absent => io::ErrorKind::NotFound.into(),
+        Observed::Unreadable(kind) => kind.into(),
+    };
+    Err(WatchError::Io {
+        path: rel.to_path_buf(),
+        source,
+    })
+}
+
+fn restamped_by(disk: &Meta, known: Meta) -> Meta {
+    if disk.same_object(&known) {
+        Meta {
+            ctime_ns: disk.ctime_ns,
+            ..known
+        }
+    } else {
+        known
+    }
+}
+
+fn relink<F: FsView>(shadow: &mut Shadow, fs: &F, inos: &BTreeSet<u64>) {
+    for &ino in inos {
+        let links: Vec<(PathBuf, Meta)> = shadow
+            .paths_with(ino)
+            .filter_map(|p| Some((p.clone(), *shadow.get(p)?)))
             .collect();
-        match spellings.as_slice() {
-            [] => Ok(None),
-            [only] => Ok(Some((*only).clone())),
-            _ => Err(WatchError::AmbiguousSpelling(rel.to_path_buf())),
+        for (link, known) in links {
+            if let Observed::Present { exact, meta, .. } = fs.observe(&link)
+                && exact == link
+            {
+                shadow.insert(link, restamped_by(&meta, known));
+            }
         }
     }
+}
 
-    fn under(&self, rel: &Path) -> Vec<PathBuf> {
-        self.shadow
-            .caseless_under(rel)
-            .filter(|p| folded_under(self.fs, rel, p))
-            .cloned()
-            .collect()
+fn record_write<F: FsView>(
+    shadow: &mut Shadow,
+    fs: &F,
+    rel: &Path,
+    written: Meta,
+) -> Result<(), WatchError> {
+    let (listed, disk) = current(fs, rel)?;
+    let key = stored(shadow, fs, &listed, None)?.unwrap_or(listed);
+    let replaced: BTreeSet<u64> = shadow
+        .remove(&key)
+        .map(|m| m.ino)
+        .filter(|&ino| ino != written.ino)
+        .into_iter()
+        .collect();
+    let now = restamped_by(&disk, written);
+    let links: Vec<PathBuf> = shadow.paths_with(written.ino).cloned().collect();
+    for link in links {
+        shadow.insert(link, now);
     }
+    relink(shadow, fs, &replaced);
+    shadow.insert(key, now);
+    Ok(())
+}
 
-    fn inos(&self, paths: &[PathBuf]) -> Vec<u64> {
-        paths
-            .iter()
-            .filter_map(|p| self.shadow.get(p).map(|m| m.ino))
-            .collect()
-    }
+struct Listed<'a, F> {
+    fs: &'a F,
+    entries: BTreeMap<PathBuf, (Meta, u64)>,
+    folded: HashMap<String, Vec<PathBuf>>,
+}
 
-    fn current(&self, rel: &Path) -> Result<(PathBuf, Meta), WatchError> {
-        let source = match self.fs.observe(checked(rel)?) {
-            Observed::Present { exact, meta } => {
-                checked(&exact)?;
-                return Ok((exact, meta));
-            }
-            Observed::Absent => io::ErrorKind::NotFound.into(),
-            Observed::Unreadable(kind) => kind.into(),
+impl<'a, F: FsView> Listed<'a, F> {
+    fn read(fs: &'a F, folders: Vec<(PathBuf, bool)>) -> Result<Listed<'a, F>, WatchError> {
+        let mut listed = Listed {
+            fs,
+            entries: BTreeMap::new(),
+            folded: HashMap::new(),
         };
-        Err(WatchError::Io {
-            path: rel.to_path_buf(),
-            source,
-        })
-    }
-
-    fn refresh_links(&mut self, inos: impl IntoIterator<Item = u64>) {
-        for ino in inos {
-            let links: Vec<PathBuf> = self.shadow.paths_with(ino).cloned().collect();
-            for link in links {
-                if let Observed::Present { meta, .. } = self.fs.observe(&link)
-                    && meta.ino == ino
-                {
-                    self.shadow.insert(link, meta);
+        let mut done = BTreeSet::new();
+        for (folder, required) in folders {
+            let exact = if folder.as_os_str().is_empty() {
+                folder
+            } else {
+                match fs.observe(&folder) {
+                    Observed::Present { exact, meta, .. } if meta.kind == Kind::Dir => exact,
+                    Observed::Present { .. } | Observed::Absent => continue,
+                    Observed::Unreadable(kind) if required => {
+                        return Err(WatchError::Io {
+                            path: folder,
+                            source: kind.into(),
+                        });
+                    }
+                    Observed::Unreadable(_) => continue,
                 }
+            };
+            if !done.insert(exact.clone()) {
+                continue;
+            }
+            let children = match fs.list(&exact) {
+                Ok(children) => children,
+                Err(Fail::Absent) => continue,
+                Err(Fail::Unreadable(kind)) if required => {
+                    return Err(WatchError::Io {
+                        path: exact,
+                        source: kind.into(),
+                    });
+                }
+                Err(Fail::Unreadable(_)) => continue,
+            };
+            for (path, meta, nlink) in children {
+                listed
+                    .folded
+                    .entry(fs.fold(&path))
+                    .or_default()
+                    .push(path.clone());
+                listed.entries.insert(path, (meta, nlink));
             }
         }
+        Ok(listed)
+    }
+}
+
+impl<F: FsView> FsView for Listed<'_, F> {
+    fn observe(&self, rel: &Path) -> Observed {
+        let exact = if self.entries.contains_key(rel) {
+            rel.to_path_buf()
+        } else {
+            match self.folded.get(&self.fs.fold(rel)).map(Vec::as_slice) {
+                Some([only]) => only.clone(),
+                _ => return Observed::Absent,
+            }
+        };
+        match self.entries.get(&exact) {
+            Some(&(meta, nlink)) => Observed::Present { exact, meta, nlink },
+            None => Observed::Absent,
+        }
+    }
+
+    fn list(&self, dir: &Path) -> Result<Vec<(PathBuf, Meta, u64)>, Fail> {
+        Ok(self
+            .entries
+            .iter()
+            .filter(|(p, _)| p.parent() == Some(dir))
+            .map(|(p, &(meta, nlink))| (p.clone(), meta, nlink))
+            .collect())
+    }
+
+    fn locate(&self, _ino: u64) -> Option<PathBuf> {
+        None
+    }
+
+    fn fold(&self, rel: &Path) -> String {
+        self.fs.fold(rel)
     }
 }
 
@@ -315,6 +588,7 @@ impl<V> Shared<V> {
             shadow,
             volume: &self.volume,
             root: self.root,
+            out: &self.out,
         })
     }
 
@@ -336,7 +610,7 @@ pub fn open<V: Volume + Send + Sync + 'static>(
     out_tx: Sender<WatchMessage>,
 ) -> Result<Opened<V>, WatchError> {
     let mut carried = Touched::default();
-    let initial = settle(
+    let initial = handle(
         &volume,
         root,
         &mut shadow,
@@ -346,9 +620,11 @@ pub fn open<V: Volume + Send + Sync + 'static>(
         },
         &mut carried,
     );
+    let mut unreadable: BTreeSet<PathBuf> = BTreeSet::new();
     let message = match initial {
         Settled::RootLost => Some(WatchMessage::RootLost),
         Settled::Batch(batch) => {
+            unreadable.extend(batch.unreadable.iter().map(|(p, _)| p.clone()));
             let report = if report_events {
                 batch
             } else {
@@ -368,6 +644,7 @@ pub fn open<V: Volume + Send + Sync + 'static>(
         volume,
         root,
         shadow: Mutex::new(shadow),
+        out: Mutex::new((!lost).then_some(out_tx)),
     });
     if lost {
         return Ok((shared, None));
@@ -375,7 +652,12 @@ pub fn open<V: Volume + Send + Sync + 'static>(
     let worker_shared = Arc::clone(&shared);
     let worker = thread::Builder::new()
         .name("anthology-watcher".into())
-        .spawn(move || work(&worker_shared, &raw_rx, &out_tx, carried))
+        .spawn(move || {
+            work(&worker_shared, &raw_rx, carried, unreadable);
+            if let Ok(mut out) = worker_shared.out.lock() {
+                *out = None;
+            }
+        })
         .map_err(WatchError::Spawn)?;
     Ok((shared, Some(worker)))
 }
@@ -456,7 +738,7 @@ fn collect(inbox: &impl Inbox) -> Option<Pending> {
     Some(pending)
 }
 
-pub fn normalise_under_root<V: Volume>(
+pub fn settle_under_root<V: Volume>(
     shadow: &mut Shadow,
     touched: &Touched,
     fs: &Spelled<'_, V>,
@@ -465,10 +747,49 @@ pub fn normalise_under_root<V: Volume>(
     same_root(fs, root)?;
     fs.list_root()?;
     let mut next = shadow.clone();
-    let batch = normalise(&mut next, touched, fs);
+    let mut batch = settle(&mut next, touched, fs);
     same_root(fs, root)?;
+    batch.table = table_of(shadow, &next, &batch, fs);
     *shadow = next;
     Ok(batch)
+}
+
+fn table_of<F: FsView>(
+    before: &Shadow,
+    after: &Shadow,
+    batch: &WatchBatch,
+    fs: &F,
+) -> Vec<(PathBuf, Meta)> {
+    let mut paths: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut inos: BTreeSet<u64> = BTreeSet::new();
+    for event in &batch.events {
+        let subjects: &[&Item] = match event {
+            WatchEvent::Removed { was } => &[was],
+            WatchEvent::Renamed { from, to, .. } => &[from, to],
+            WatchEvent::Created { now } | WatchEvent::Changed { now } => &[now],
+        };
+        for item in subjects {
+            paths.insert(item.path.clone());
+            for shadow in [before, after] {
+                inos.extend(shadow.get(&item.path).map(|m| m.ino));
+            }
+        }
+    }
+    for ino in inos {
+        paths.extend(after.paths_with(ino).cloned());
+    }
+    for (rel, _) in &batch.unreadable {
+        paths.extend(
+            after
+                .caseless_spellings(rel)
+                .filter(|s| fs.same_name(s, rel))
+                .cloned(),
+        );
+    }
+    paths
+        .into_iter()
+        .filter_map(|p| after.get(&p).map(|m| (p, *m)))
+        .collect()
 }
 
 fn same_root<V: Volume>(fs: &Spelled<'_, V>, root: RootId) -> Result<(), Fail> {
@@ -484,14 +805,14 @@ enum Settled {
     RootLost,
 }
 
-fn settle<V: Volume>(
+fn handle<V: Volume>(
     volume: &V,
     root: RootId,
     shadow: &mut Shadow,
     touched: Touched,
     carried: &mut Touched,
 ) -> Settled {
-    match normalise_under_root(shadow, &touched, &Spelled::new(volume), root) {
+    match settle_under_root(shadow, &touched, &Spelled::new(volume), root) {
         Ok(batch) => Settled::Batch(batch),
         Err(Fail::Absent) => Settled::RootLost,
         Err(Fail::Unreadable(kind)) => {
@@ -504,44 +825,72 @@ fn settle<V: Volume>(
     }
 }
 
+fn track_unreadable<F: FsView>(fs: &F, held: &mut BTreeSet<PathBuf>, batch: &WatchBatch) -> bool {
+    let mut cleared = false;
+    if !held.is_empty() {
+        let before = held.len();
+        held.retain(|u| {
+            let covered_by_listed = batch.listed.iter().any(|l| folded_under(fs, l, u));
+            let covered_by_rescan = batch.rescanned.iter().any(|r| folded_under(fs, r, u));
+            let covered_by_event = batch.events.iter().any(|e| match e {
+                WatchEvent::Removed { was } => folded_under(fs, &was.path, u),
+                WatchEvent::Renamed { from, to, .. } => {
+                    folded_under(fs, &from.path, u) || folded_under(fs, &to.path, u)
+                }
+                WatchEvent::Created { now } | WatchEvent::Changed { now } => {
+                    folded_under(fs, &now.path, u)
+                }
+            });
+            !(covered_by_listed || covered_by_rescan || covered_by_event)
+        });
+        cleared = held.len() < before;
+    }
+    held.extend(batch.unreadable.iter().map(|(p, _)| p.clone()));
+    cleared
+}
+
 fn work<V: Volume>(
     shared: &Shared<V>,
     raw_rx: &Receiver<Raw>,
-    out_tx: &Sender<WatchMessage>,
     mut carried: Touched,
+    mut unreadable: BTreeSet<PathBuf>,
 ) {
     while let Some(mut pending) = collect(raw_rx) {
         if pending.stop {
             return;
         }
         if pending.root_lost {
-            let _receiver_gone = out_tx.send(WatchMessage::RootLost);
+            let _receiver_gone = send(&shared.out, WatchMessage::RootLost);
             return;
         }
         pending.carry(std::mem::take(&mut carried));
-        let settled = match shared.shadow.lock() {
-            Ok(mut shadow) => settle(
-                &shared.volume,
-                shared.root,
-                &mut shadow,
-                pending.touched,
-                &mut carried,
-            ),
+        let mut shadow = match shared.shadow.lock() {
+            Ok(shadow) => shadow,
             Err(_) => {
-                let _receiver_gone = out_tx.send(WatchMessage::Stopped(WatchError::Poisoned));
+                let _receiver_gone = send(&shared.out, WatchMessage::Stopped(WatchError::Poisoned));
                 return;
             }
         };
+        let settled = handle(
+            &shared.volume,
+            shared.root,
+            &mut shadow,
+            pending.touched,
+            &mut carried,
+        );
         let batch = match settled {
             Settled::Batch(batch) => batch,
             Settled::RootLost => {
-                let _receiver_gone = out_tx.send(WatchMessage::RootLost);
+                let _receiver_gone = send(&shared.out, WatchMessage::RootLost);
                 return;
             }
         };
-        if !batch.is_empty() && out_tx.send(WatchMessage::Batch(batch)).is_err() {
+        let cleared = track_unreadable(&Spelled::new(&shared.volume), &mut unreadable, &batch);
+        if (!batch.is_empty() || cleared) && send(&shared.out, WatchMessage::Batch(batch)).is_err()
+        {
             return;
         }
+        drop(shadow);
     }
 }
 

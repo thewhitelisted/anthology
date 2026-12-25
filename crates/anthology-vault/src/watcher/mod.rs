@@ -10,8 +10,10 @@ use std::path::{Component, Path, PathBuf};
 
 use thiserror::Error;
 
-pub use normalise::{Fail, FsView, Observed, Touched, normalise, walk_roots};
-pub use run::{OwnWrites, Recorder, Watcher, normalise_under_root};
+use crate::index::{Content, Edit, Wrote};
+
+pub use normalise::{Fail, FsView, Observed, Touched, normalise, settle, walk_roots};
+pub use run::{OwnWrites, Recorder, Watcher, settle_under_root};
 pub use shadow::Shadow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -87,6 +89,8 @@ pub struct WatchBatch {
     pub events: Vec<WatchEvent>,
     pub rescanned: Vec<PathBuf>,
     pub unreadable: Vec<(PathBuf, io::ErrorKind)>,
+    pub listed: Vec<PathBuf>,
+    pub table: Vec<(PathBuf, Meta)>,
 }
 
 impl WatchBatch {
@@ -155,9 +159,48 @@ impl WatchBatch {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Landed {
+    Saved(Content),
+    Edited {
+        id: u64,
+        base: Content,
+        content: Content,
+        edit: Edit,
+    },
+}
+
+impl From<Landed> for Wrote {
+    fn from(landed: Landed) -> Wrote {
+        match landed {
+            Landed::Saved(content) => Wrote::Saved(content),
+            Landed::Edited {
+                id,
+                base,
+                content,
+                edit,
+            } => Wrote::Edited {
+                id,
+                base,
+                content,
+                edit,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnWrite {
+    pub path: PathBuf,
+    pub table: Vec<(PathBuf, Meta)>,
+    pub what: Wrote,
+    pub since: i128,
+}
+
 #[derive(Debug)]
 pub enum WatchMessage {
     Batch(WatchBatch),
+    Own(OwnWrite),
     RootLost,
     Stopped(WatchError),
 }
@@ -189,6 +232,8 @@ pub enum WatchError {
     AmbiguousSpelling(PathBuf),
     #[error("{0} does not fit the map this batch was applied to")]
     NotApplicable(PathBuf),
+    #[error("{0} is still listed after the rename, so the rename is not recorded")]
+    SourceStillListed(PathBuf),
 }
 
 pub fn is_ignored(rel: &Path) -> bool {

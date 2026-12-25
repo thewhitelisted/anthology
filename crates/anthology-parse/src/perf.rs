@@ -1,9 +1,6 @@
 #[path = "../tests/support/note.rs"]
 mod note;
 
-#[path = "../../../tests/support/fixed_seed.rs"]
-mod fixed_seed;
-
 use proptest::prelude::*;
 
 use crate::{Edit, build, counted, parse, reparse, seq};
@@ -137,7 +134,7 @@ const WORK_PER_LETTER_TYPED: usize = 40;
 const NODES_PER_LEVEL: usize = 12;
 
 proptest! {
-    #![proptest_config(fixed_seed::cases(300))]
+    #![proptest_config(test_knobs::cases(300))]
 
     #[test]
     fn open_containers_and_failed_rules_cost_linear_work(

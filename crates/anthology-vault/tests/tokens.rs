@@ -252,6 +252,8 @@ fn unit() -> impl Strategy<Value = Unit> {
 }
 
 proptest! {
+    #![proptest_config(test_knobs::cases_replaying_failures(256))]
+
     #[test]
     fn date_print_parse_identity(d in canonical_date()) {
         let text = format_date(d);

@@ -1128,21 +1128,15 @@ fn lean_watch_model_matches_rust() {
     let mut names = Names::fixed();
     let mut cases = fixture_cases(&mut names);
     let fixtures = cases.len();
-    let mut rng = Rng(0x5eed_0f0a_7c4e_5001);
+    let mut rng = Rng(test_knobs::generator_seed(0x5eed_0f0a_7c4e_5001));
     let mut tags = BTreeSet::new();
-    let random: usize = std::env::var("ANTHOLOGY_WATCH_CASES")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(20_000);
+    let random = test_knobs::count("ANTHOLOGY_WATCH_CASES", 20_000);
     let mut names = Names::fixed();
     for _ in 0..random {
         cases.push(random_case(&mut rng, &mut names, &mut tags));
     }
-    let respelling: usize = std::env::var("ANTHOLOGY_WATCH_RESPELL_CASES")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(10_000);
-    let mut rng = Rng(0x5eed_0f0a_7c4e_5002);
+    let respelling = test_knobs::count("ANTHOLOGY_WATCH_RESPELL_CASES", 10_000);
+    let mut rng = Rng(test_knobs::generator_seed(0x5eed_0f0a_7c4e_5002));
     for _ in 0..respelling {
         cases.push(respelling_case(&mut rng, &mut names, &mut tags));
     }
@@ -1287,4 +1281,43 @@ fn lean_watch_model_matches_rust() {
     ] {
         assert!(tags.contains(tag), "generator never produced {tag}");
     }
+}
+
+#[test]
+#[ignore = "a shallow check of the wrapper around the bounded check, not the bounded check itself (that runs nightly at depth 3); needs the Lean toolchain; run with --ignored"]
+fn lean_watch_runs_work_through_the_wrapper_at_a_shallow_depth() {
+    let lean_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"))
+        .join("../../lean");
+    lake_build::lake_build(&lean_dir, &["anthology-watch-runs"]).expect("lake builds the check");
+    let program = lean_dir.join(".lake/build/bin/anthology-watch-runs");
+    let refused = Command::new(&program)
+        .arg("2")
+        .output()
+        .expect("the check starts");
+    assert_eq!(
+        refused.status.code(),
+        Some(2),
+        "the bounded check must refuse a depth below 3 unless it is asked for a shallow wrapper check"
+    );
+    let out = Command::new(&program)
+        .args(["shallow", "1"])
+        .output()
+        .expect("the check starts");
+    let text = String::from_utf8(out.stdout).expect("utf-8 output");
+    assert!(out.status.success(), "{text}");
+    assert!(
+        text.contains("shallow wrapper check at depth 1: not the bounded check"),
+        "{text}"
+    );
+    assert!(
+        text.contains("own operation checks on 196 disks fails 0"),
+        "{text}"
+    );
+    let clean = text
+        .lines()
+        .filter(|l| l.starts_with("bounded check"))
+        .filter(|l| l.ends_with(" bad 0 unreported 0 invalid 0 unbounded 0"))
+        .count();
+    assert_eq!(clean, 12, "{text}");
+    println!("{text}");
 }

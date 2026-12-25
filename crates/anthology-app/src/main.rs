@@ -1,6 +1,111 @@
+use std::env;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
+use anthology_app::launch::{start_from, window_title};
+use anthology_app::vault::{DiskVault, VaultSource};
+use anthology_app::{
+    EditorState, WorkspaceView, bind_editor_keys, bind_quit, bind_workspace_keys,
+    load_bundled_fonts,
+};
+use gpui::{
+    App, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px,
+    size,
+};
+
+const SAMPLE_NOTE: &str = "\
+---
+tags: [anthology, prototype]
+aliases: [GPUI Prototype]
+---
+# Anthology Live Preview Prototype
+
+Move the cursor into `inline code`, [a markdown link](notes/target.md), or $E = mc^2$ to reveal raw syntax.
+
+- [ ] Review soft-wrapped text shaping and mouse hit-testing @due(2026-12-15) !high #m3
+- [x] Verify LayoutQuery adapter with anthology-vim check_layout
+
+$$
+\\int_0^1 x^2 \\, dx = \\frac{1}{3}
+$$
+
+> Press Cmd-Shift-B to toggle Bar vs Block caret reveal, Cmd-Z / Cmd-Shift-Z to undo/redo, and Cmd-S to save.
+";
+
+struct Startup {
+    vault: Option<DiskVault>,
+    note: Option<EditorState>,
+    notice: Option<String>,
+}
+
+fn startup(arg: Option<PathBuf>) -> Result<Startup, String> {
+    let Some(arg) = arg else {
+        return Ok(Startup {
+            vault: None,
+            note: Some(EditorState::from_text(SAMPLE_NOTE)),
+            notice: None,
+        });
+    };
+    let started = start_from(&arg)?;
+    Ok(Startup {
+        vault: Some(started.vault),
+        note: started.note,
+        notice: started.notice,
+    })
+}
+
 fn main() -> ExitCode {
-    eprintln!("anthology-app: not implemented yet (BUILD_PLAN.md, M2)");
-    ExitCode::FAILURE
+    let Startup {
+        vault,
+        note,
+        notice,
+    } = match startup(env::args_os().nth(1).map(PathBuf::from)) {
+        Ok(startup) => startup,
+        Err(err) => {
+            eprintln!("anthology-app: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    Application::new().run(move |cx: &mut App| {
+        load_bundled_fonts(cx.text_system());
+        bind_editor_keys(cx);
+        bind_workspace_keys(cx);
+        bind_quit(cx);
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+
+        let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
+        let title = window_title(vault.as_ref().map(DiskVault::name));
+        let mut startup = Some((vault, note, notice));
+        let window = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(title.into()),
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(14.0), px(13.0))),
+                }),
+                ..Default::default()
+            },
+            |window, cx| {
+                let (vault, note, notice) = startup.take().unwrap_or((None, None, None));
+                let vault = vault.map(|vault| Box::new(vault) as Box<dyn VaultSource>);
+                cx.new(|cx| WorkspaceView::new(vault, note, notice, window, cx))
+            },
+        );
+
+        if let Ok(window) = window {
+            let _ = window.update(cx, |view, window, cx| {
+                view.focus_current(window, cx);
+                cx.activate(true);
+            });
+        }
+    });
+
+    ExitCode::SUCCESS
 }

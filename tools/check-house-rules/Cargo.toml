@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 lake-build = { path = "../lake-build" }
 serde_json = "1"
+test-knobs = { path = "../test-knobs" }
 yaml-rust2 = { version = "0.13.2", default-features = false }
 
 [lints]

@@ -24,7 +24,7 @@ pub enum AdvanceError {
 
 impl fmt::Display for AdvanceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "date outside 0000-01-01..=9999-12-31")
+        write!(f, "Repeat goes past 9999-12-31")
     }
 }
 
