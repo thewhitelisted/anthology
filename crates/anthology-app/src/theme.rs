@@ -1,4 +1,5 @@
 use anthology_layout::{Emphasis, LineBlockStyle, RunStyle};
+use anthology_math::MathFontStyle;
 
 use crate::pill::PillState;
 use crate::shaper::{PILL_FONT_SIZE, PillPart};
@@ -71,7 +72,7 @@ pub struct TextUnderline {
 impl EditorTheme {
     pub fn text_color(&self, style: RunStyle, tone: TaskTone) -> Hsla {
         match style {
-            RunStyle::InvalidToken => self.danger,
+            RunStyle::InvalidToken | RunStyle::MathError => self.danger,
             _ => self
                 .struck_text_color(tone)
                 .unwrap_or_else(|| self.color_for_style(style)),
@@ -86,6 +87,10 @@ impl EditorTheme {
             }),
             RunStyle::InvalidToken => Some(TextUnderline {
                 color: self.danger,
+                wavy: true,
+            }),
+            RunStyle::MathError => Some(TextUnderline {
+                color: self.danger_line,
                 wavy: true,
             }),
             _ => None,
@@ -190,6 +195,16 @@ impl EditorTheme {
         }
     }
 
+    pub fn math_font(&self, style: MathFontStyle) -> Font {
+        match style {
+            MathFontStyle::MathItalic => self.body_font(FontWeight::NORMAL, Emphasis::ITALIC),
+            MathFontStyle::MathRoman | MathFontStyle::TextRoman => {
+                self.body_font(FontWeight::NORMAL, Emphasis::NONE)
+            }
+            MathFontStyle::MathBold => self.body_font(FontWeight::BOLD, Emphasis::NONE),
+        }
+    }
+
     pub fn font_for_style(&self, style: RunStyle) -> Font {
         match style {
             RunStyle::Heading(_, emphasis) => self.body_font(FontWeight::SEMIBOLD, emphasis),
@@ -197,6 +212,7 @@ impl EditorTheme {
             | RunStyle::SyntaxRevealed
             | RunStyle::ListMarker
             | RunStyle::MathSource
+            | RunStyle::MathError
             | RunStyle::Frontmatter => font(self.mono_font_family),
             RunStyle::Body(emphasis)
             | RunStyle::LinkLabel(emphasis)
@@ -216,7 +232,10 @@ impl EditorTheme {
             RunStyle::Heading(..) => 17.0,
             RunStyle::Code => self.body_font_size * 0.84,
             RunStyle::SyntaxRevealed | RunStyle::ListMarker => self.body_font_size * 0.82,
-            RunStyle::MathSource | RunStyle::Frontmatter | RunStyle::CollapsedSummary => 13.0,
+            RunStyle::MathSource
+            | RunStyle::MathError
+            | RunStyle::Frontmatter
+            | RunStyle::CollapsedSummary => 13.0,
             RunStyle::PillToken | RunStyle::InvalidToken => PILL_FONT_SIZE,
             RunStyle::Body(_) | RunStyle::LinkLabel(_) | RunStyle::BlockQuote(_) => {
                 self.body_font_size
@@ -235,6 +254,7 @@ impl EditorTheme {
             | RunStyle::SyntaxRevealed
             | RunStyle::ListMarker
             | RunStyle::MathSource
+            | RunStyle::MathError
             | RunStyle::Frontmatter => 21.5,
             _ => self.body_line_height,
         }
@@ -247,7 +267,7 @@ impl EditorTheme {
             RunStyle::SyntaxRevealed | RunStyle::Frontmatter | RunStyle::PillToken => self.syntax,
             RunStyle::LinkLabel(_) => self.link,
             RunStyle::MathSource => self.accent,
-            RunStyle::InvalidToken => self.danger,
+            RunStyle::InvalidToken | RunStyle::MathError => self.danger,
             RunStyle::BlockQuote(_) | RunStyle::CollapsedSummary | RunStyle::ListMarker => {
                 self.text_muted
             }

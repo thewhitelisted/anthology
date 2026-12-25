@@ -76,6 +76,7 @@ name = "anthology-app"
 version = "0.1.0"
 dependencies = [
  "anthology-layout",
+ "anthology-math",
  "anthology-parse",
  "anthology-text",
  "anthology-vault",

@@ -41,7 +41,7 @@ fn style_w(style: RunStyle) -> f32 {
         RunStyle::Heading(_, e) => emphasis_w(e) * 2.0,
         RunStyle::SyntaxRevealed | RunStyle::ListMarker => SYNTAX_W,
         RunStyle::PillToken | RunStyle::InvalidToken => PILL_W,
-        RunStyle::Code | RunStyle::MathSource => CODE_W,
+        RunStyle::Code | RunStyle::MathSource | RunStyle::MathError => CODE_W,
         RunStyle::Frontmatter | RunStyle::CollapsedSummary => CODE_W,
     }
 }

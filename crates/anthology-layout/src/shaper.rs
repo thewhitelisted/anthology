@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use anthology_parse::TaskState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -40,6 +42,7 @@ pub enum RunStyle {
     SyntaxRevealed,
     LinkLabel(Emphasis),
     MathSource,
+    MathError,
     Frontmatter,
     BlockQuote(Emphasis),
     CollapsedSummary,
@@ -109,12 +112,33 @@ pub enum InlineBoxKind<'a> {
     TaskPill { text: &'a str },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MathErrorInfo {
+    pub message: String,
+    pub tex_range: Range<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum MathMeasure {
+    Box(BoxSize),
+    Error(MathErrorInfo),
+}
+
 pub trait TextShaper {
     fn measure_grapheme(&self, cluster: &str, style: RunStyle) -> f32;
 
     fn line_metrics(&self, style: RunStyle) -> LineMetrics;
 
     fn measure_box(&self, kind: InlineBoxKind<'_>) -> BoxSize;
+
+    fn measure_math(&self, tex: &str, display: bool) -> MathMeasure {
+        let kind = if display {
+            InlineBoxKind::DisplayMath { tex }
+        } else {
+            InlineBoxKind::InlineMath { tex }
+        };
+        MathMeasure::Box(self.measure_box(kind))
+    }
 
     fn shape_run(&self, text: &str, style: RunStyle, grapheme_offsets: &[usize]) -> Vec<f32> {
         let mut xs = Vec::with_capacity(grapheme_offsets.len());

@@ -19,6 +19,7 @@ harness = false
 
 [dependencies]
 anthology-layout = { path = "../anthology-layout" }
+anthology-math = { path = "../anthology-math" }
 anthology-parse = { path = "../anthology-parse" }
 anthology-text = { path = "../anthology-text" }
 anthology-vault = { path = "../anthology-vault" }

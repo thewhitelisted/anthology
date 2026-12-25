@@ -1,10 +1,13 @@
 use std::env;
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use anthology_layout::{CaretShape, Layout};
 use anthology_parse::Span;
-use anthology_text::{AppliedEdit, Edit, Loaded, Selection, SelectionKind, TextBuffer, VisualKind};
+use anthology_text::{
+    AppliedEdit, Bias, Edit, Loaded, Selection, SelectionKind, TextBuffer, VisualKind, map_offset,
+};
 use anthology_vim::{
     BufferEffect, CommandName, ConfigError, Context, Continuation, Effect, Engine, Input, Key,
     KeyCode, KeyMapping, Location, MapMode, MapTarget, Mode, Modifiers, NoteId, Operator,
@@ -16,6 +19,7 @@ use crate::command_registry::{CommandAction, CommandRegistry, RepeatCompletion};
 use crate::editor_state::EditorState;
 use crate::layout_adapter::VimLayoutAdapter;
 use crate::list_editing::{continue_at_caret, replay_typed};
+use crate::math_snippets::{SnippetStack, SnippetTabOutcome};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct VimStepReport {
@@ -34,6 +38,10 @@ pub struct VimHost {
     config_warnings: Vec<String>,
     last_config_error: Option<String>,
     empty_fallback: TextBuffer,
+    snippets: SnippetStack,
+    insert_session_range: Option<Range<usize>>,
+    insert_session_used_snippet: bool,
+    last_snippet_replay: Option<String>,
 }
 
 impl Default for VimHost {
@@ -60,6 +68,10 @@ impl VimHost {
             config_warnings: Vec::new(),
             last_config_error: None,
             empty_fallback: empty_buffer(),
+            snippets: SnippetStack::new(),
+            insert_session_range: None,
+            insert_session_used_snippet: false,
+            last_snippet_replay: None,
         }
     }
 
@@ -78,6 +90,10 @@ impl VimHost {
             config_warnings: loaded.warnings,
             last_config_error: None,
             empty_fallback: empty_buffer(),
+            snippets: SnippetStack::new(),
+            insert_session_range: None,
+            insert_session_used_snippet: false,
+            last_snippet_replay: None,
         })
     }
 
@@ -291,8 +307,25 @@ impl VimHost {
         if applied.is_empty() {
             return;
         }
+        self.snippets.on_edited(applied);
+        self.notify_engine_edited(applied);
+    }
+
+    fn notify_engine_edited(&mut self, applied: &[AppliedEdit]) {
+        if applied.is_empty() {
+            return;
+        }
+        if let Some(range) = &mut self.insert_session_range {
+            let start = map_offset(applied, range.start, Bias::Before);
+            let end = map_offset(applied, range.end, Bias::After);
+            *range = start..end.max(start);
+        }
         let engine = std::mem::take(&mut self.engine);
         self.engine = engine.edited(applied);
+    }
+
+    pub fn snippet_session_active(&self) -> bool {
+        self.snippets.is_active()
     }
 
     pub fn settle_normal_caret(&self, state: &mut EditorState) {
@@ -365,7 +398,87 @@ impl VimHost {
         layout: &Layout,
         diagnostics: &[Span],
     ) -> VimStepReport {
+        let was_insert = self.engine.mode() == Mode::Insert;
         let mut input = input;
+
+        if self.enabled
+            && was_insert
+            && state.selected_range().is_empty()
+            && let Input::Key(key) = &input
+            && key.code() == KeyCode::Tab
+        {
+            if key.modifiers() == Modifiers::NONE {
+                match self.snippets.try_tab(state) {
+                    SnippetTabOutcome::Expanded { applied, .. } => {
+                        self.notify_engine_edited(&applied);
+                        self.insert_session_used_snippet = true;
+                        state.set_caret_shape(Self::caret_shape_for_mode(self.engine.mode()));
+                        return VimStepReport {
+                            consumed: true,
+                            mutated: true,
+                            ..VimStepReport::default()
+                        };
+                    }
+                    SnippetTabOutcome::Jumped { .. } => {
+                        self.insert_session_used_snippet = true;
+                        state.set_caret_shape(Self::caret_shape_for_mode(self.engine.mode()));
+                        return VimStepReport {
+                            consumed: true,
+                            ..VimStepReport::default()
+                        };
+                    }
+                    SnippetTabOutcome::NotHandled => {}
+                }
+            } else if key.modifiers()
+                == (Modifiers {
+                    ctrl: false,
+                    alt: false,
+                    shift: true,
+                })
+                && self.snippets.try_shift_tab(state).is_some()
+            {
+                state.set_caret_shape(Self::caret_shape_for_mode(self.engine.mode()));
+                return VimStepReport {
+                    consumed: true,
+                    ..VimStepReport::default()
+                };
+            }
+        }
+
+        if self.enabled
+            && self.engine.mode() == Mode::Normal
+            && let Input::Key(key) = &input
+            && key.code() == KeyCode::Char('.')
+            && key.modifiers() == Modifiers::NONE
+            && let Some(replay) = self.last_snippet_replay.clone()
+        {
+            if !state.is_read_only() {
+                let at = state
+                    .content()
+                    .map_or(0, |c| snap_grapheme(c, state.selection().head));
+                if let Some(applied) = state.replace_range_with_edits(at..at, &replay) {
+                    let end = at + replay.len();
+                    let final_caret = state
+                        .content()
+                        .and_then(|c| c.prev_grapheme_boundary(end).ok().flatten())
+                        .filter(|&prev| prev >= at)
+                        .unwrap_or(at);
+                    state.set_caret(final_caret);
+                    self.notify_edited(&applied);
+                    state.set_caret_shape(Self::caret_shape_for_mode(self.engine.mode()));
+                    return VimStepReport {
+                        consumed: true,
+                        mutated: true,
+                        ..VimStepReport::default()
+                    };
+                }
+            }
+            return VimStepReport {
+                consumed: true,
+                ..VimStepReport::default()
+            };
+        }
+
         if let Some(over) = over_selection(&input, self.engine.mode())
             && self.enabled
             && state.selection().kind == SelectionKind::Exclusive
@@ -501,6 +614,30 @@ impl VimHost {
                     report.repeat_completions.extend(result.repeat_completions);
                 }
             }
+        }
+
+        let now_insert = self.engine.mode() == Mode::Insert;
+        if !was_insert && now_insert {
+            let at = state.selection().head;
+            self.insert_session_range = Some(at..at);
+            self.insert_session_used_snippet = false;
+        } else if was_insert && !now_insert {
+            if self.insert_session_used_snippet {
+                self.last_snippet_replay = self
+                    .insert_session_range
+                    .clone()
+                    .and_then(|range| state.content()?.slice(range).ok())
+                    .filter(|s| !s.is_empty());
+            } else if report.mutated {
+                self.last_snippet_replay = None;
+            }
+            self.insert_session_range = None;
+            self.insert_session_used_snippet = false;
+            self.snippets.clear();
+        } else if now_insert {
+            self.snippets.on_cursor_moved(state.selection().head);
+        } else if report.mutated {
+            self.last_snippet_replay = None;
         }
 
         state.set_caret_shape(Self::caret_shape_for_mode(self.engine.mode()));

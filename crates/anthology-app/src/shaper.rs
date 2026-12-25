@@ -1,11 +1,18 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use anthology_layout::{BoxKind, BoxSize, InlineBoxKind, LineMetrics, RunStyle, TextShaper};
+use anthology_layout::{
+    BoxKind, BoxSize, InlineBoxKind, LineMetrics, MathErrorInfo, MathMeasure, RunStyle, TextShaper,
+};
+use anthology_math::MathFontStyle;
 use anthology_parse::TaskState;
 use gpui::{Hsla, Pixels, ShapedLine, SharedString, TextRun, UnderlineStyle, WindowTextSystem, px};
 use jiff::civil::Date;
 
+use crate::math_cache::{
+    DISPLAY_MATH_SPACE_ABOVE, DISPLAY_MATH_SPACE_BELOW, INLINE_MATH_PAD_X, MATH_DISPLAY_SCALE,
+    MATH_INLINE_SCALE, MathRenderCache,
+};
 use crate::pill::{PILL_ICON_GAP, PILL_ICON_SIZE, PillLabel, pill_label, pill_state};
 use crate::theme::{EditorTheme, PillLook, TaskTone};
 
@@ -20,6 +27,7 @@ pub struct GpuiTextShaper {
     text_system: Arc<WindowTextSystem>,
     theme: EditorTheme,
     today: Date,
+    math_cache: Arc<MathRenderCache>,
 }
 
 pub struct ShapedPill {
@@ -30,11 +38,59 @@ pub struct ShapedPill {
 
 impl GpuiTextShaper {
     pub fn new(text_system: Arc<WindowTextSystem>, theme: EditorTheme, today: Date) -> Self {
+        Self::with_math_cache(text_system, theme, today, Arc::new(MathRenderCache::new()))
+    }
+
+    pub fn with_math_cache(
+        text_system: Arc<WindowTextSystem>,
+        theme: EditorTheme,
+        today: Date,
+        math_cache: Arc<MathRenderCache>,
+    ) -> Self {
         Self {
             text_system,
             theme,
             today,
+            math_cache,
         }
+    }
+
+    pub fn math_cache(&self) -> &Arc<MathRenderCache> {
+        &self.math_cache
+    }
+
+    pub fn math_font_size(&self, display: bool) -> f32 {
+        let scale = if display {
+            MATH_DISPLAY_SCALE
+        } else {
+            MATH_INLINE_SCALE
+        };
+        self.theme.body_font_size * scale
+    }
+
+    pub fn shape_math_glyph(
+        &self,
+        text: &str,
+        font_size: f32,
+        style: MathFontStyle,
+        color: Hsla,
+    ) -> ShapedLine {
+        let safe_text = sanitize_single_line(text);
+        let run = TextRun {
+            len: safe_text.len(),
+            font: self.theme.math_font(style),
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let runs = if safe_text.is_empty() {
+            Vec::new()
+        } else {
+            vec![run]
+        };
+        self.text_system
+            .shape_line(SharedString::from(safe_text), px(font_size), &runs, None)
     }
 
     pub fn theme(&self) -> &EditorTheme {
@@ -155,6 +211,33 @@ impl TextShaper for GpuiTextShaper {
     fn line_metrics(&self, style: RunStyle) -> LineMetrics {
         let height = self.theme.line_height_for_style(style);
         LineMetrics::new(height, height * 0.8, height * 0.2)
+    }
+
+    fn measure_math(&self, tex: &str, display: bool) -> MathMeasure {
+        let font_size = self.math_font_size(display);
+        match self
+            .math_cache
+            .render(tex, display, font_size, self.theme.text)
+        {
+            Ok(rendered) => {
+                if display {
+                    let h = rendered.height + DISPLAY_MATH_SPACE_ABOVE + DISPLAY_MATH_SPACE_BELOW;
+                    MathMeasure::Box(BoxSize::new(
+                        rendered.width + INLINE_MATH_PAD_X * 2.0,
+                        h.max(self.theme.body_line_height * 1.6),
+                    ))
+                } else {
+                    MathMeasure::Box(BoxSize::new(
+                        rendered.width + INLINE_MATH_PAD_X * 2.0,
+                        rendered.height.max(self.theme.body_line_height),
+                    ))
+                }
+            }
+            Err(err) => MathMeasure::Error(MathErrorInfo {
+                message: err.message,
+                tex_range: err.span,
+            }),
+        }
     }
 
     fn measure_box(&self, kind: InlineBoxKind<'_>) -> BoxSize {
