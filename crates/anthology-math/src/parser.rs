@@ -108,17 +108,29 @@ struct Parser<'a> {
 }
 
 pub fn parse_tex(src: &str, style: MathStyle) -> Result<MathNode, MathError> {
+    parse_tex_with_depth(src, style, 0)
+}
+
+fn parse_tex_with_depth(
+    src: &str,
+    style: MathStyle,
+    initial_depth: usize,
+) -> Result<MathNode, MathError> {
     if src.len() > MAX_TEX_BYTES {
+        let mut end = MAX_TEX_BYTES.min(src.len());
+        while end > 0 && !src.is_char_boundary(end) {
+            end -= 1;
+        }
         return Err(MathError {
             message: format!("TeX input exceeds {MAX_TEX_BYTES} byte limit"),
-            span: 0..src.len().min(MAX_TEX_BYTES),
+            span: 0..end,
         });
     }
     let mut parser = Parser {
         src,
         bytes: src.as_bytes(),
         pos: 0,
-        depth: 0,
+        depth: initial_depth,
         display: style == MathStyle::Display,
     };
     let nodes = parser.parse_sequence(StopCondition::Eof)?;
@@ -170,24 +182,33 @@ impl<'a> Parser<'a> {
         self.depth = self.depth.saturating_sub(1);
     }
 
+    fn eof_span(&self) -> Range<usize> {
+        let start = self.src[..self.pos]
+            .char_indices()
+            .next_back()
+            .map_or(self.pos, |(idx, _)| idx);
+        start..self.pos
+    }
+
     fn parse_sequence(&mut self, stop: StopCondition<'_>) -> Result<Vec<MathNode>, MathError> {
         let mut items = Vec::new();
         loop {
             self.skip_ws();
             let Some(b) = self.peek() else {
+                let span = self.eof_span();
                 return match stop {
                     StopCondition::Eof => Ok(items),
                     StopCondition::CloseBrace => Err(MathError {
                         message: "unclosed '{'".to_owned(),
-                        span: self.pos.saturating_sub(1)..self.pos,
+                        span,
                     }),
                     StopCondition::RightDelim => Err(MathError {
                         message: "missing \\right delimiter".to_owned(),
-                        span: self.pos.saturating_sub(1)..self.pos,
+                        span,
                     }),
                     StopCondition::EndEnv(env) => Err(MathError {
                         message: format!("unclosed environment '\\begin{{{env}}}'"),
-                        span: self.pos.saturating_sub(1)..self.pos,
+                        span,
                     }),
                 };
             };
@@ -425,20 +446,24 @@ impl<'a> Parser<'a> {
         };
 
         if !next.is_ascii_alphabetic() {
-            self.pos += 1;
-            return match next {
-                b',' => Ok(MathNode::Space(SpaceKind::Thin)),
-                b':' => Ok(MathNode::Space(SpaceKind::Medium)),
-                b';' => Ok(MathNode::Space(SpaceKind::Thick)),
-                b'!' => Ok(MathNode::Space(SpaceKind::NegThin)),
-                b' ' => Ok(MathNode::Space(SpaceKind::Medium)),
-                b'{' | b'}' | b'%' | b'$' | b'&' | b'#' | b'_' => {
-                    Ok(MathNode::Symbol((next as char).to_string()))
-                }
-                b'|' => Ok(MathNode::Symbol("\u{2016}".to_owned())),
-                b'\\' => Ok(MathNode::Space(SpaceKind::Quad)),
+            let Some(ch) = self.src[self.pos..].chars().next() else {
+                return Err(MathError {
+                    message: "dangling backslash".to_owned(),
+                    span: start..self.pos,
+                });
+            };
+            self.pos += ch.len_utf8();
+            return match ch {
+                ',' => Ok(MathNode::Space(SpaceKind::Thin)),
+                ':' => Ok(MathNode::Space(SpaceKind::Medium)),
+                ';' => Ok(MathNode::Space(SpaceKind::Thick)),
+                '!' => Ok(MathNode::Space(SpaceKind::NegThin)),
+                ' ' => Ok(MathNode::Space(SpaceKind::Medium)),
+                '{' | '}' | '%' | '$' | '&' | '#' | '_' => Ok(MathNode::Symbol(ch.to_string())),
+                '|' => Ok(MathNode::Symbol("\u{2016}".to_owned())),
+                '\\' => Ok(MathNode::Space(SpaceKind::Quad)),
                 _ => Err(MathError {
-                    message: format!("unknown command: \\{}", next as char),
+                    message: format!("unknown command: \\{ch}"),
                     span: start..self.pos,
                 }),
             };
@@ -475,30 +500,45 @@ impl<'a> Parser<'a> {
                 self.enter_depth(cmd_span.clone())?;
                 self.skip_ws();
                 let index = if self.peek() == Some(b'[') {
+                    let open_bracket = self.pos;
                     self.pos += 1;
                     let idx_start = self.pos;
-                    let mut depth = 0usize;
+                    let mut brace_depth = 0usize;
+                    let mut bracket_depth = 0usize;
                     let mut found_end = None;
                     while self.pos < self.bytes.len() {
                         match self.bytes[self.pos] {
-                            b'{' => depth += 1,
-                            b'}' => depth = depth.saturating_sub(1),
-                            b']' if depth == 0 => {
-                                found_end = Some(self.pos);
-                                self.pos += 1;
-                                break;
+                            b'{' => brace_depth += 1,
+                            b'}' => brace_depth = brace_depth.saturating_sub(1),
+                            b'[' if brace_depth == 0 => bracket_depth += 1,
+                            b']' if brace_depth == 0 => {
+                                if bracket_depth == 0 {
+                                    found_end = Some(self.pos);
+                                    self.pos += 1;
+                                    break;
+                                }
+                                bracket_depth -= 1;
                             }
                             _ => {}
                         }
                         self.pos += 1;
                     }
                     let Some(idx_end) = found_end else {
+                        self.exit_depth();
                         return Err(MathError {
                             message: "unclosed '[' in \\sqrt".to_owned(),
-                            span: idx_start.saturating_sub(1)..self.pos,
+                            span: open_bracket..self.pos,
                         });
                     };
-                    let sub = parse_tex(&self.src[idx_start..idx_end], MathStyle::Inline)?;
+                    let sub = parse_tex_with_depth(
+                        &self.src[idx_start..idx_end],
+                        MathStyle::Inline,
+                        self.depth,
+                    )
+                    .map_err(|err| MathError {
+                        message: err.message,
+                        span: err.span.start + idx_start..err.span.end + idx_start,
+                    })?;
                     Some(Box::new(sub))
                 } else {
                     None
@@ -518,42 +558,54 @@ impl<'a> Parser<'a> {
                 })
             }
             "mathrm" | "mathsf" | "mathtt" => {
+                self.enter_depth(cmd_span.clone())?;
                 let body = self.parse_required_arg(cmd_span)?;
+                self.exit_depth();
                 Ok(MathNode::Styled {
                     style: StyleKind::Roman,
                     body: Box::new(body),
                 })
             }
             "mathbf" | "boldsymbol" => {
+                self.enter_depth(cmd_span.clone())?;
                 let body = self.parse_required_arg(cmd_span)?;
+                self.exit_depth();
                 Ok(MathNode::Styled {
                     style: StyleKind::Bold,
                     body: Box::new(body),
                 })
             }
             "mathit" => {
+                self.enter_depth(cmd_span.clone())?;
                 let body = self.parse_required_arg(cmd_span)?;
+                self.exit_depth();
                 Ok(MathNode::Styled {
                     style: StyleKind::Italic,
                     body: Box::new(body),
                 })
             }
             "mathbb" => {
+                self.enter_depth(cmd_span.clone())?;
                 let body = self.parse_required_arg(cmd_span)?;
+                self.exit_depth();
                 Ok(MathNode::Styled {
                     style: StyleKind::Blackboard,
                     body: Box::new(body),
                 })
             }
             "mathcal" | "mathscr" => {
+                self.enter_depth(cmd_span.clone())?;
                 let body = self.parse_required_arg(cmd_span)?;
+                self.exit_depth();
                 Ok(MathNode::Styled {
                     style: StyleKind::Calligraphic,
                     body: Box::new(body),
                 })
             }
             "boxed" => {
+                self.enter_depth(cmd_span.clone())?;
                 let body = self.parse_required_arg(cmd_span)?;
+                self.exit_depth();
                 Ok(MathNode::Boxed(Box::new(body)))
             }
             "hat" | "widehat" => self.parse_accent(AccentKind::Hat, cmd_span),
@@ -622,7 +674,9 @@ impl<'a> Parser<'a> {
         accent: AccentKind,
         cmd_span: Range<usize>,
     ) -> Result<MathNode, MathError> {
+        self.enter_depth(cmd_span.clone())?;
         let body = self.parse_required_arg(cmd_span)?;
+        self.exit_depth();
         Ok(MathNode::Accent {
             accent,
             body: Box::new(body),
@@ -736,10 +790,15 @@ impl<'a> Parser<'a> {
                     }),
                 }
             }
-            _ => Err(MathError {
-                message: format!("invalid delimiter: '{}'", b as char),
-                span: self.pos..self.pos + 1,
-            }),
+            _ => {
+                let start = self.pos;
+                let ch = self.src[start..].chars().next().unwrap_or('\u{FFFD}');
+                let end = start + ch.len_utf8();
+                Err(MathError {
+                    message: format!("invalid delimiter: '{ch}'"),
+                    span: start..end,
+                })
+            }
         }
     }
 

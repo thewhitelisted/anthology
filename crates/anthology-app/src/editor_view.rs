@@ -43,6 +43,7 @@ actions!(
         Enter,
         Tab,
         ShiftTab,
+        Escape,
         Left,
         Right,
         Up,
@@ -111,6 +112,7 @@ pub fn resolve_ime_selection(
 const ENTER_KEY: &str = "enter";
 const TAB_KEY: &str = "tab";
 const BACKSPACE_KEY: &str = "backspace";
+const ESCAPE_KEY: &str = "escape";
 
 pub fn bind_editor_keys(cx: &mut App) {
     cx.bind_keys(editor_key_bindings());
@@ -123,6 +125,7 @@ pub fn editor_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(ENTER_KEY, Enter, None),
         KeyBinding::new(TAB_KEY, Tab, None),
         KeyBinding::new("shift-tab", ShiftTab, None),
+        KeyBinding::new(ESCAPE_KEY, Escape, None),
         KeyBinding::new("left", Left, None),
         KeyBinding::new("right", Right, None),
         KeyBinding::new("up", Up, None),
@@ -486,6 +489,16 @@ impl EditorView {
         }
     }
 
+    fn on_escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
+        if self.passed_on_to_vim(ESCAPE_KEY, cx) {
+            return;
+        }
+        if self.snippets.is_active() {
+            self.snippets.clear();
+            cx.notify();
+        }
+    }
+
     fn on_left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
         self.marked_range = None;
         self.note.state().move_left(false);
@@ -609,6 +622,7 @@ impl EditorView {
     fn on_reload(&mut self, _: &Reload, _: &mut Window, cx: &mut Context<Self>) {
         self.catch_up_with_other_views();
         self.marked_range = None;
+        self.snippets.clear();
         if let Ok(Some(applied)) = self.note.state().reload_from_disk_with_edits() {
             self.vim.notify_edited(&applied);
         }
@@ -627,7 +641,11 @@ impl EditorView {
         if let Some(text) = selected {
             self.marked_range = None;
             cx.write_to_clipboard(ClipboardItem::new_string(text));
-            if let Some(applied) = self.note.state().backspace_with_edits() {
+            let applied = self.note.state().backspace_with_edits();
+            if let Some(applied) = applied {
+                self.snippets.on_edited(&applied);
+                self.snippets
+                    .on_cursor_moved(self.note.state().selection().head);
                 self.vim.notify_edited(&applied);
             }
             cx.notify();
@@ -639,7 +657,11 @@ impl EditorView {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.marked_range = None;
             let range = self.note.state().selected_range();
-            if let Some(applied) = self.note.state().replace_range_with_edits(range, &text) {
+            let applied = self.note.state().replace_range_with_edits(range, &text);
+            if let Some(applied) = applied {
+                self.snippets.on_edited(&applied);
+                self.snippets
+                    .on_cursor_moved(self.note.state().selection().head);
                 self.vim.notify_edited(&applied);
                 cx.notify();
             }
@@ -1937,6 +1959,7 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::on_enter))
             .on_action(cx.listener(Self::on_tab))
             .on_action(cx.listener(Self::on_shift_tab))
+            .on_action(cx.listener(Self::on_escape))
             .on_action(cx.listener(Self::on_left))
             .on_action(cx.listener(Self::on_right))
             .on_action(cx.listener(Self::on_up))

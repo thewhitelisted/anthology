@@ -447,6 +447,7 @@ impl VimHost {
 
         if self.enabled
             && self.engine.mode() == Mode::Normal
+            && self.engine.pending().is_empty()
             && let Input::Key(key) = &input
             && key.code() == KeyCode::Char('.')
             && key.modifiers() == Modifiers::NONE

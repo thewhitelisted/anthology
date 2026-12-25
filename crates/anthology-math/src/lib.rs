@@ -159,5 +159,39 @@ mod tests {
             "}".repeat(MAX_NESTING_DEPTH + 2)
         );
         assert!(validate_math(&deep, MathStyle::Inline).is_err());
+
+        let deep_sqrt_idx = format!(
+            "{}x{}",
+            "\\sqrt[".repeat(MAX_NESTING_DEPTH + 2),
+            "]{2}".repeat(MAX_NESTING_DEPTH + 2)
+        );
+        let err = validate_math(&deep_sqrt_idx, MathStyle::Inline).expect_err("deep sqrt index");
+        assert!(err.message.contains("nesting depth"));
+
+        let deep_boxed = format!(
+            "{}x{}",
+            "\\boxed{".repeat(MAX_NESTING_DEPTH + 2),
+            "}".repeat(MAX_NESTING_DEPTH + 2)
+        );
+        let err = validate_math(&deep_boxed, MathStyle::Inline).expect_err("deep boxed");
+        assert!(err.message.contains("nesting depth"));
+
+        let deep_hat = format!("{}x", "\\hat ".repeat(MAX_NESTING_DEPTH + 2));
+        let err = validate_math(&deep_hat, MathStyle::Inline).expect_err("deep hat");
+        assert!(err.message.contains("nesting depth"));
+    }
+
+    #[test]
+    fn sqrt_index_and_non_ascii_errors_report_exact_char_boundary_spans() {
+        let err = render_math(r"\sqrt[\bad]{x}", MathStyle::Inline, 17.0).expect_err("bad idx");
+        assert!(err.message.contains("unknown command"));
+        assert_eq!(err.span, 6..10);
+
+        for bad in ["{é", "\\é", "\\lefté"] {
+            let err = render_math(bad, MathStyle::Inline, 17.0).expect_err("non-ascii err");
+            assert!(bad.is_char_boundary(err.span.start));
+            assert!(bad.is_char_boundary(err.span.end));
+            assert!(err.span.start <= err.span.end);
+        }
     }
 }

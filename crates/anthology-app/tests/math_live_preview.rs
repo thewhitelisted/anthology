@@ -335,3 +335,102 @@ fn gpui_editor_renders_math_with_cache_hits_and_post_exit_errors(cx: &mut TestAp
     assert!(outside_has_box);
     assert!(inside_revealed);
 }
+
+#[test]
+fn vim_pending_find_and_replace_dot_are_not_hijacked_after_snippet_insert() {
+    let mut state = EditorState::from_text(" a.b");
+    state.set_caret(0);
+    let mut vim = VimHost::new();
+    vim.set_enabled(true, &mut state);
+    let shaper = MonospaceShaper::default();
+    let cfg = LayoutConfig::default();
+
+    let step = |vim: &mut VimHost, state: &mut EditorState, input: Input| {
+        let layout = state.build_layout(&shaper, cfg).expect("layout");
+        vim.step(input, state, &layout, &[])
+    };
+
+    step(&mut vim, &mut state, key(KeyCode::Char('i')));
+    step(&mut vim, &mut state, Input::Text("mk".to_owned()));
+    step(&mut vim, &mut state, key(KeyCode::Tab));
+    step(&mut vim, &mut state, Input::Text("x".to_owned()));
+    step(&mut vim, &mut state, key(KeyCode::Tab));
+    step(&mut vim, &mut state, key(KeyCode::Esc));
+    assert_eq!(state.text(), "$x$ a.b");
+
+    step(&mut vim, &mut state, key(KeyCode::Char('f')));
+    step(&mut vim, &mut state, key(KeyCode::Char('.')));
+    let dot_pos = state.text().find('.').expect("dot");
+    assert_eq!(state.selection().head, dot_pos);
+    assert_eq!(state.text(), "$x$ a.b");
+
+    step(&mut vim, &mut state, key(KeyCode::Char('l')));
+    step(&mut vim, &mut state, key(KeyCode::Char('r')));
+    step(&mut vim, &mut state, key(KeyCode::Char('.')));
+    assert_eq!(state.text(), "$x$ a..");
+}
+
+#[gpui::test]
+fn gpui_non_vim_escape_dismisses_snippet_and_paste_cut_keep_stops_aligned(cx: &mut TestAppContext) {
+    cx.update(bind_editor_keys);
+    let (editor, cx): (gpui::Entity<EditorView>, &mut VisualTestContext) = cx
+        .add_window_view(|_, cx| EditorView::new(NoteView::open(EditorState::from_text("mk")), cx));
+    let handle = cx.window_handle();
+    cx.simulate_window_resize(handle, size(px(720.0), px(480.0)));
+    cx.update_window(handle, |_, window, cx| {
+        editor.update(cx, |view, cx| {
+            view.set_vim_enabled(false, cx);
+            view.state().set_caret(2);
+            window.focus(&gpui::Focusable::focus_handle(view, cx));
+        });
+    })
+    .expect("setup");
+    cx.run_until_parked();
+
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert!(editor.read_with(cx, |view, _| view.snippet_session_active()));
+    assert_eq!(editor.update(cx, |view, _| view.state().text()), "$$");
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(!editor.read_with(cx, |view, _| view.snippet_session_active()));
+
+    editor.update(cx, |view, cx| {
+        let len = view.state().text().len();
+        view.state().replace_range_with_edits(0..len, "mk");
+        view.state().set_caret(2);
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert!(editor.read_with(cx, |view, _| view.snippet_session_active()));
+
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string("alpha+beta".to_owned()));
+    cx.simulate_keystrokes("cmd-v");
+    cx.run_until_parked();
+    assert_eq!(
+        editor.update(cx, |view, _| view.state().text()),
+        "$alpha+beta$"
+    );
+    assert!(editor.read_with(cx, |view, _| view.snippet_session_active()));
+
+    editor.update(cx, |view, cx| {
+        view.state().set_selection(6, 11);
+        cx.notify();
+    });
+    cx.simulate_keystrokes("cmd-x");
+    cx.run_until_parked();
+    assert_eq!(editor.update(cx, |view, _| view.state().text()), "$alpha$");
+    assert!(editor.read_with(cx, |view, _| view.snippet_session_active()));
+
+    cx.simulate_keystrokes("tab");
+    cx.run_until_parked();
+    assert!(!editor.read_with(cx, |view, _| view.snippet_session_active()));
+    assert_eq!(
+        editor.update(cx, |view, _| view.state().selection().head),
+        7
+    );
+}
