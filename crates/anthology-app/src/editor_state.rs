@@ -658,6 +658,16 @@ impl EditorState {
         Some(applied)
     }
 
+    pub fn replace_all_as_transaction(&mut self, text: &str) -> Option<Vec<AppliedEdit>> {
+        if self.is_read_only() {
+            return None;
+        }
+        let len = self.content()?.len_bytes();
+        let applied = self.replace_range_with_edits(0..len, text)?;
+        self.set_caret(0);
+        Some(applied)
+    }
+
     pub fn replace_ranges_with_edits(&mut self, edits: &[Edit]) -> Option<Vec<AppliedEdit>> {
         if self.is_read_only() {
             return None;

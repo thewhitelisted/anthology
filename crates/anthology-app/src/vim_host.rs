@@ -27,6 +27,7 @@ pub struct VimStepReport {
     pub actions: Vec<CommandAction>,
     pub jump: Option<Location>,
     pub mutated: bool,
+    pub saved: bool,
     pub repeat_completions: Vec<RepeatCompletion>,
 }
 
@@ -537,6 +538,7 @@ impl VimHost {
             actions: Vec::new(),
             jump: None,
             mutated: false,
+            saved: false,
             repeat_completions: Vec::new(),
         };
 
@@ -608,6 +610,9 @@ impl VimHost {
                     }
                     if result.mutated {
                         report.mutated = true;
+                    }
+                    if result.saved {
+                        report.saved = true;
                     }
                     if let Some(action) = result.action {
                         report.actions.push(action);

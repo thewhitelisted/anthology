@@ -18,6 +18,7 @@ name = "body_font_faces"
 harness = false
 
 [dependencies]
+anthology-git = { path = "../anthology-git" }
 anthology-layout = { path = "../anthology-layout" }
 anthology-math = { path = "../anthology-math" }
 anthology-parse = { path = "../anthology-parse" }

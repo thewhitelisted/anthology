@@ -962,6 +962,9 @@ impl VimEngine {
         if cmd == "wq" {
             return Self::run_command_if_known("file.save_and_close", context);
         }
+        if cmd == "Versions" {
+            return Self::run_command_if_known("versions.toggle", context);
+        }
         if let Some(opt) = cmd.strip_prefix("set ") {
             match opt.trim() {
                 "number" => self.config.number = true,

@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use anthology_git::{DEFAULT_HEAD_HISTORY_LIMIT, VersionSource};
 use anthology_vim::CommandName;
 use gpui::{
     Animation, AnimationExt, App, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
@@ -20,6 +21,11 @@ use crate::quick_open::{QuickOpenMode, QuickOpenState};
 use crate::session::{Session, SessionPane, SessionTab, relative_session_path, resolve_session};
 use crate::theme::EditorTheme;
 use crate::vault::VaultSource;
+use crate::versions::{
+    IDLE_SNAPSHOT_DELAY, PANEL_HEADER_H, QUIT_SNAPSHOT_TIMEOUT, SIDE_PANEL_W, SnapshotService,
+    VERSION_ROW_H, VersionListItem, VersionsPanelState, format_byte_size, format_version_timestamp,
+    now_epoch_secs,
+};
 use crate::workspace::{Closing, TabState, Workspace};
 
 actions!(
@@ -30,6 +36,7 @@ actions!(
         OpenFileFinder,
         OpenCommandPalette,
         OpenFullTextSearch,
+        ToggleVersionsPanel,
     ]
 );
 
@@ -62,6 +69,7 @@ pub fn bind_workspace_keys(cx: &mut App) {
         KeyBinding::new("cmd-o", OpenFileFinder, None),
         KeyBinding::new("cmd-shift-p", OpenCommandPalette, None),
         KeyBinding::new("cmd-shift-f", OpenFullTextSearch, None),
+        KeyBinding::new("cmd-alt-h", ToggleVersionsPanel, None),
     ]);
 }
 
@@ -115,8 +123,18 @@ pub fn status_fields(
     column: usize,
     message: &str,
 ) -> Vec<String> {
+    status_fields_with_snapshot(vault_name, NO_SNAPSHOTS, line, column, message)
+}
+
+pub fn status_fields_with_snapshot(
+    vault_name: Option<&str>,
+    snapshot_label: &str,
+    line: usize,
+    column: usize,
+    message: &str,
+) -> Vec<String> {
     let mut fields: Vec<String> = vault_name.map(str::to_owned).into_iter().collect();
-    fields.push(NO_SNAPSHOTS.to_owned());
+    fields.push(snapshot_label.to_owned());
     fields.push(format!("Ln {line}, Col {column}"));
     fields.push(LIVE_PREVIEW.to_owned());
     if !message.is_empty() {
@@ -126,9 +144,17 @@ pub fn status_fields(
 }
 
 pub fn empty_status_fields(vault_name: Option<&str>, notice: Option<&str>) -> Vec<String> {
+    empty_status_fields_with_snapshot(vault_name, NO_SNAPSHOTS, notice)
+}
+
+pub fn empty_status_fields_with_snapshot(
+    vault_name: Option<&str>,
+    snapshot_label: &str,
+    notice: Option<&str>,
+) -> Vec<String> {
     vault_name
         .into_iter()
-        .chain([NO_SNAPSHOTS])
+        .chain([snapshot_label])
         .chain(notice)
         .map(str::to_owned)
         .collect()
@@ -176,6 +202,14 @@ impl Tab {
     }
 }
 
+struct VersionPreview {
+    rel_path: String,
+    target_editor: Entity<EditorView>,
+    preview_editor: Entity<EditorView>,
+    _subscription: Subscription,
+    entry: VersionListItem,
+}
+
 pub struct WorkspaceView {
     vault: Option<Box<dyn VaultSource>>,
     workspace: Workspace<Tab>,
@@ -190,6 +224,14 @@ pub struct WorkspaceView {
     registry: CommandRegistry,
     search_index: Option<VaultSearchIndex>,
     session_path: Option<PathBuf>,
+    snapshots: Option<SnapshotService>,
+    versions_panel_open: bool,
+    versions_panel: VersionsPanelState,
+    versions_panel_focus: FocusHandle,
+    version_preview: Option<VersionPreview>,
+    idle_snapshot_delay: Duration,
+    idle_snapshot_task: Option<Task<()>>,
+    _window_activation_sub: Subscription,
 }
 
 impl WorkspaceView {
@@ -205,6 +247,11 @@ impl WorkspaceView {
             this.update(cx, |view, cx| view.allows_window_close(window, cx))
                 .unwrap_or(true)
         });
+        let window_activation_sub = cx.observe_window_activation(window, |view, window, cx| {
+            if !window.is_window_active() {
+                view.trigger_snapshot_if_dirty(None, cx);
+            }
+        });
         let mut view = Self {
             vault,
             workspace: Workspace::new(),
@@ -219,6 +266,14 @@ impl WorkspaceView {
             registry: CommandRegistry::new(),
             search_index: None,
             session_path: None,
+            snapshots: None,
+            versions_panel_open: false,
+            versions_panel: VersionsPanelState::new(),
+            versions_panel_focus: cx.focus_handle(),
+            version_preview: None,
+            idle_snapshot_delay: IDLE_SNAPSHOT_DELAY,
+            idle_snapshot_task: None,
+            _window_activation_sub: window_activation_sub,
         };
         if let Some(state) = initial {
             let tab = view.make_tab(NoteView::open(state), window, cx);
@@ -292,6 +347,372 @@ impl WorkspaceView {
 
     pub fn set_session_path(&mut self, path: PathBuf) {
         self.session_path = Some(path);
+    }
+
+    pub fn init_snapshots(
+        &mut self,
+        external_repo_dir: &Path,
+        db_path: &Path,
+        stat_cache_path: Option<PathBuf>,
+    ) -> Result<(), String> {
+        let vault_root = self
+            .vault
+            .as_ref()
+            .ok_or_else(|| "no active vault".to_owned())?
+            .root()
+            .to_path_buf();
+        let service = SnapshotService::open_for_vault(
+            &vault_root,
+            external_repo_dir,
+            db_path,
+            stat_cache_path,
+        )?;
+        self.snapshots = Some(service);
+        Ok(())
+    }
+
+    pub fn init_snapshots_in_memory(&mut self, external_repo_dir: &Path) -> Result<(), String> {
+        let vault_root = self
+            .vault
+            .as_ref()
+            .ok_or_else(|| "no active vault".to_owned())?
+            .root()
+            .to_path_buf();
+        let service = SnapshotService::open_in_memory_db(&vault_root, external_repo_dir)?;
+        self.snapshots = Some(service);
+        Ok(())
+    }
+
+    pub fn set_snapshot_service(&mut self, service: SnapshotService) {
+        self.snapshots = Some(service);
+    }
+
+    pub fn snapshot_service(&self) -> Option<&SnapshotService> {
+        self.snapshots.as_ref()
+    }
+
+    pub fn snapshot_service_mut(&mut self) -> Option<&mut SnapshotService> {
+        self.snapshots.as_mut()
+    }
+
+    pub fn set_idle_snapshot_delay(&mut self, delay: Duration) {
+        self.idle_snapshot_delay = delay;
+    }
+
+    pub fn versions_panel_open(&self) -> bool {
+        self.versions_panel_open
+    }
+
+    pub fn versions_panel(&self) -> &VersionsPanelState {
+        &self.versions_panel
+    }
+
+    pub fn is_previewing_version(&self) -> bool {
+        self.version_preview.is_some()
+    }
+
+    pub fn preview_editor(&self) -> Option<&Entity<EditorView>> {
+        self.version_preview
+            .as_ref()
+            .map(|preview| &preview.preview_editor)
+    }
+
+    pub fn previewed_version(&self) -> Option<&VersionListItem> {
+        self.version_preview.as_ref().map(|preview| &preview.entry)
+    }
+
+    pub fn mark_path_dirty(
+        &mut self,
+        rel_path: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(service) = self.snapshots.as_mut() {
+            service.mark_dirty_file(rel_path);
+            self.schedule_idle_snapshot(window, cx);
+        }
+    }
+
+    fn schedule_idle_snapshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let delay = self.idle_snapshot_delay;
+        self.idle_snapshot_task = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |view, cx| {
+                view.trigger_snapshot_if_dirty(None, cx);
+            });
+        }));
+    }
+
+    pub fn trigger_snapshot_if_dirty(
+        &mut self,
+        timeout: Option<Duration>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(service) = self.snapshots.as_mut() else {
+            return false;
+        };
+        if !service.has_dirty_paths() {
+            return false;
+        }
+        let Ok(Some(outcome)) = service.snapshot_dirty_now(timeout) else {
+            return false;
+        };
+        self.idle_snapshot_task = None;
+        if self.versions_panel_open {
+            self.refresh_versions_panel(cx);
+        }
+        cx.notify();
+        outcome.commit_oid.is_some()
+    }
+
+    fn vault_rel_path(vault_root: &Path, file_path: &Path) -> Option<String> {
+        relative_session_path(vault_root, file_path).or_else(|| {
+            fs::canonicalize(file_path)
+                .ok()
+                .and_then(|canon| relative_session_path(vault_root, &canon))
+        })
+    }
+
+    fn focused_rel_path(&self, cx: &App) -> Option<String> {
+        let vault_root = self.vault.as_ref()?.root();
+        let editor = self.workspace.focused_tab()?.editor.read(cx);
+        let text = editor.note().text();
+        let file_path = text.file_path()?;
+        Self::vault_rel_path(vault_root, file_path)
+    }
+
+    pub fn refresh_versions_panel(&mut self, cx: &App) {
+        let rel_path = self.focused_rel_path(cx);
+        let Some(rel) = rel_path else {
+            self.versions_panel
+                .set_entries(None, Vec::new(), Vec::new(), Vec::new());
+            return;
+        };
+        let Some(service) = self.snapshots.as_mut() else {
+            self.versions_panel
+                .set_entries(Some(rel), Vec::new(), Vec::new(), Vec::new());
+            return;
+        };
+        let large = service.large_skipped_files().to_vec();
+        match service.load_versions_for_path(&rel, DEFAULT_HEAD_HISTORY_LIMIT) {
+            Ok((snapshots, git_commits)) => {
+                self.versions_panel.set_indexing(false);
+                self.versions_panel
+                    .set_entries(Some(rel), snapshots, git_commits, large);
+            }
+            Err(_) => {
+                self.versions_panel.set_indexing(false);
+                self.versions_panel
+                    .set_entries(Some(rel), Vec::new(), Vec::new(), large);
+            }
+        }
+    }
+
+    pub fn toggle_versions_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.versions_panel_open = !self.versions_panel_open;
+        if self.versions_panel_open {
+            self.refresh_versions_panel(cx);
+            window.focus(&self.versions_panel_focus);
+        } else {
+            self.focus_current(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn on_toggle_versions_panel(
+        &mut self,
+        _: &ToggleVersionsPanel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_versions_panel(window, cx);
+    }
+
+    pub fn preview_selected_version(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(entry) = self.versions_panel.selected_item().cloned() else {
+            return false;
+        };
+        self.open_version_preview(entry, window, cx)
+    }
+
+    pub fn open_version_preview(
+        &mut self,
+        entry: VersionListItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(target_editor) = self.workspace.focused_tab().map(|tab| tab.editor.clone()) else {
+            return false;
+        };
+        let Some(service) = self.snapshots.as_ref() else {
+            return false;
+        };
+        let Ok(bytes) = service.read_version_bytes(&entry.blob_oid) else {
+            return false;
+        };
+        let vim_enabled = target_editor.read(cx).vim().is_enabled();
+        let mut state = EditorState::from_bytes(bytes);
+        state.set_read_only(true);
+        state.set_status_message("Read-only preview");
+        let preview_editor = cx.new(|cx| {
+            let mut view = EditorView::new(NoteView::open(state), cx);
+            view.set_vim_enabled(vim_enabled, cx);
+            view
+        });
+        let subscription = cx.subscribe_in(
+            &preview_editor,
+            window,
+            |this, _, event: &EditorEvent, window, cx| match event {
+                EditorEvent::EscapeUnhandled => {
+                    this.exit_version_preview(window, cx);
+                }
+                EditorEvent::Action(CommandAction::ToggleVersions) => {
+                    this.toggle_versions_panel(window, cx);
+                }
+                _ => {}
+            },
+        );
+        let rel_path = entry.path.clone();
+        self.version_preview = Some(VersionPreview {
+            rel_path,
+            target_editor,
+            preview_editor: preview_editor.clone(),
+            _subscription: subscription,
+            entry,
+        });
+        window.focus(&preview_editor.focus_handle(cx));
+        cx.notify();
+        true
+    }
+
+    pub fn exit_version_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.version_preview.take().is_some() {
+            self.focus_current(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub fn restore_previewed_version(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(preview) = self.version_preview.take() else {
+            return false;
+        };
+        let restored_text = match self
+            .snapshots
+            .as_ref()
+            .map(|service| service.read_version_utf8(&preview.entry.blob_oid))
+        {
+            Some(Ok(text)) => text,
+            _ => {
+                self.focus_current(window, cx);
+                cx.notify();
+                return false;
+            }
+        };
+
+        let should_save_before_snapshot = preview.target_editor.read_with(cx, |editor, _| {
+            let text = editor.note().text();
+            text.close_state() == TabState::Unsaved && text.file_path().is_some()
+        });
+        if should_save_before_snapshot {
+            let _ = preview
+                .target_editor
+                .update(cx, |editor, _| editor.state().save());
+        }
+
+        if let Some(service) = self.snapshots.as_mut() {
+            service.mark_dirty_file(preview.rel_path.clone());
+            let _ = service.snapshot_dirty_now(None);
+        }
+
+        let applied = preview.target_editor.update(cx, |editor, cx| {
+            editor.apply_restored_text(&restored_text, cx)
+        });
+        if self.versions_panel_open {
+            self.refresh_versions_panel(cx);
+        }
+        window.focus(&preview.target_editor.focus_handle(cx));
+        cx.notify();
+        applied
+    }
+
+    fn on_versions_panel_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.versions_panel_open {
+            return;
+        }
+        let keystroke = &event.keystroke;
+        let key = keystroke.key.as_str();
+        let mods = keystroke.modifiers;
+
+        if mods.platform {
+            return;
+        }
+
+        if key == "escape" {
+            self.focus_current(window, cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        if key == "enter" {
+            self.preview_selected_version(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+
+        if key == "down" || (!mods.shift && !mods.control && !mods.alt && key == "j") {
+            self.versions_panel.move_down();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        if key == "up" || (!mods.shift && !mods.control && !mods.alt && key == "k") {
+            self.versions_panel.move_up();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        if key == "home" || (!mods.shift && !mods.control && !mods.alt && key == "g") {
+            self.versions_panel.select_first();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        if key == "end" || (mods.shift && !mods.control && !mods.alt && key == "g") {
+            self.versions_panel.select_last();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        if key == "left" || (!mods.shift && !mods.control && !mods.alt && key == "h") {
+            self.versions_panel.collapse_large_files();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        if key == "right" || (!mods.shift && !mods.control && !mods.alt && key == "l") {
+            self.versions_panel.expand_large_files();
+            cx.stop_propagation();
+            cx.notify();
+        }
     }
 
     pub fn session_snapshot(&self, cx: &App) -> Option<Session> {
@@ -428,10 +849,15 @@ impl WorkspaceView {
         let canonical = fs::canonicalize(&full_path).unwrap_or(full_path);
 
         if !split && let Some((pane, index)) = self.find_tab_by_path(&canonical, cx) {
+            self.trigger_snapshot_if_dirty(None, cx);
+            self.version_preview = None;
             self.workspace.activate_tab(pane, index);
             if let Some(offset) = caret_offset {
                 let editor = self.workspace.panes()[pane].tabs()[index].editor.clone();
                 editor.update(cx, |editor, cx| editor.jump_to_offset(offset, cx));
+            }
+            if self.versions_panel_open {
+                self.refresh_versions_panel(cx);
             }
             self.focus_current(window, cx);
             self.save_session(cx);
@@ -460,10 +886,15 @@ impl WorkspaceView {
         };
 
         let tab = self.make_tab(note, window, cx);
+        self.trigger_snapshot_if_dirty(None, cx);
+        self.version_preview = None;
         if split && self.workspace.focused_tab().is_some() {
             self.workspace.split_right(move |_| tab);
         } else {
             self.workspace.open_tab(tab);
+        }
+        if self.versions_panel_open {
+            self.refresh_versions_panel(cx);
         }
         self.focus_current(window, cx);
         self.save_session(cx);
@@ -490,6 +921,7 @@ impl WorkspaceView {
         let (Closing::KeepUnsaved { pane, index } | Closing::KeepConflicted { pane, index }) =
             closing
         else {
+            self.trigger_snapshot_if_dirty(Some(QUIT_SNAPSHOT_TIMEOUT), cx);
             self.save_session(cx);
             return true;
         };
@@ -502,6 +934,10 @@ impl WorkspaceView {
     pub fn focus_current(&self, window: &mut Window, cx: &mut App) {
         if self.modal.is_some() {
             window.focus(&self.modal_focus);
+            return;
+        }
+        if let Some(preview) = self.version_preview.as_ref() {
+            window.focus(&preview.preview_editor.focus_handle(cx));
             return;
         }
         match self.workspace.focused_tab() {
@@ -646,6 +1082,10 @@ impl WorkspaceView {
             }
             "workspace.split_right" => {
                 self.on_split_right(&SplitRight, window, cx);
+                return;
+            }
+            "versions.toggle" => {
+                self.toggle_versions_panel(window, cx);
                 return;
             }
             _ => {}
@@ -827,19 +1267,31 @@ impl WorkspaceView {
                 }
             }
             EditorEvent::Saved => {
-                if let (Some(vault), Some(index)) =
-                    (self.vault.as_deref(), self.search_index.as_mut())
-                    && let Some(path) = editor
-                        .read(cx)
-                        .note()
-                        .text()
-                        .file_path()
-                        .map(Path::to_path_buf)
-                    && let Ok(rel) = path.strip_prefix(vault.root())
-                {
-                    let _ = index.upsert_file(rel, &path);
+                let saved_path = editor
+                    .read(cx)
+                    .note()
+                    .text()
+                    .file_path()
+                    .map(Path::to_path_buf);
+                if let (Some(vault), Some(path)) = (self.vault.as_deref(), saved_path.as_deref()) {
+                    if let (Some(index), Ok(rel)) =
+                        (self.search_index.as_mut(), path.strip_prefix(vault.root()))
+                    {
+                        let _ = index.upsert_file(rel, path);
+                    }
+                    if let Some(rel) = Self::vault_rel_path(vault.root(), path)
+                        && let Some(service) = self.snapshots.as_mut()
+                    {
+                        service.mark_dirty_file(rel);
+                        let _ = service.snapshot_dirty_now(None);
+                        self.idle_snapshot_task = None;
+                        if self.versions_panel_open {
+                            self.refresh_versions_panel(cx);
+                        }
+                    }
                 }
                 self.save_session(cx);
+                cx.notify();
             }
             EditorEvent::Action(action) => match action {
                 CommandAction::OpenFileFinder => {
@@ -850,10 +1302,14 @@ impl WorkspaceView {
                 }
                 CommandAction::OpenFullTextSearch => self.open_full_text_search(window, cx),
                 CommandAction::SplitRight => self.on_split_right(&SplitRight, window, cx),
+                CommandAction::ToggleVersions => self.toggle_versions_panel(window, cx),
                 CommandAction::ToggleVim
                 | CommandAction::CloseTab
                 | CommandAction::ForceCloseTab => {}
             },
+            EditorEvent::EscapeUnhandled => {
+                self.exit_version_preview(window, cx);
+            }
         }
     }
 
@@ -885,6 +1341,7 @@ impl WorkspaceView {
                 self.refuse(pane, index, closing, cx)
             }
             Closing::Window => {
+                self.trigger_snapshot_if_dirty(Some(QUIT_SNAPSHOT_TIMEOUT), cx);
                 self.save_session(cx);
                 window.remove_window();
             }
@@ -909,7 +1366,12 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.trigger_snapshot_if_dirty(None, cx);
+        self.version_preview = None;
         if self.workspace.close_tab(pane, index).is_some() {
+            if self.versions_panel_open {
+                self.refresh_versions_panel(cx);
+            }
             self.focus_current(window, cx);
             self.save_session(cx);
             cx.notify();
@@ -932,7 +1394,7 @@ impl WorkspaceView {
         }
     }
 
-    fn render_tab_strip(&self, pane: usize, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_tab_strip(&self, pane: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = &self.theme;
         let mut strip = div()
             .id(("tab-strip", pane))
@@ -1007,11 +1469,40 @@ impl WorkspaceView {
                         if let Some((pane, index)) =
                             this.workspace.position_of(|tab| tab.editor == target)
                         {
+                            this.trigger_snapshot_if_dirty(None, cx);
+                            this.version_preview = None;
                             this.workspace.activate_tab(pane, index);
+                            if this.versions_panel_open {
+                                this.refresh_versions_panel(cx);
+                            }
                             this.focus_current(window, cx);
                             this.save_session(cx);
                             cx.notify();
                         }
+                    })),
+            );
+        }
+        if pane + 1 == self.workspace.panes().len() {
+            let panel_open = self.versions_panel_open;
+            strip = strip.child(div().flex_1()).child(
+                div()
+                    .id("toggle-versions-button")
+                    .flex()
+                    .items_center()
+                    .h(px(PANE_TAB_H))
+                    .px(px(8.0))
+                    .rounded(px(5.0))
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .when(panel_open, |btn| {
+                        btn.bg(theme.accent_soft).text_color(theme.accent)
+                    })
+                    .when(!panel_open, |btn| btn.text_color(theme.text_muted))
+                    .child("Versions")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_versions_panel(window, cx);
                     })),
             );
         }
@@ -1038,8 +1529,26 @@ impl WorkspaceView {
             .overflow_hidden()
             .whitespace_nowrap();
         let vault_name = self.vault.as_ref().map(|vault| vault.name());
+        let now_secs = now_epoch_secs();
+        let snapshot_label = self
+            .snapshots
+            .as_ref()
+            .map(|service| service.status_label(now_secs))
+            .unwrap_or_else(|| NO_SNAPSHOTS.to_owned());
+
+        if let Some(preview) = self.version_preview.as_ref() {
+            let formatted = format_version_timestamp(preview.entry.timestamp, now_secs);
+            let mut fields: Vec<String> = vault_name.map(str::to_owned).into_iter().collect();
+            fields.push(format!("{formatted} \u{00B7} read-only preview"));
+            return bar.child(fields.join(" \u{00B7} "));
+        }
+
         let Some(tab) = self.workspace.focused_tab() else {
-            let fields = empty_status_fields(vault_name, self.notice.as_deref());
+            let fields = empty_status_fields_with_snapshot(
+                vault_name,
+                &snapshot_label,
+                self.notice.as_deref(),
+            );
             return bar.child(fields.join(" \u{00B7} "));
         };
         let status = tab.editor.update(cx, |editor, _| editor.status());
@@ -1059,8 +1568,362 @@ impl WorkspaceView {
         if !status.vim_pending.is_empty() {
             bar = bar.child(div().text_color(theme.accent).child(status.vim_pending));
         }
-        let fields = status_fields(vault_name, status.line, status.column, &status.message);
+        let fields = status_fields_with_snapshot(
+            vault_name,
+            &snapshot_label,
+            status.line,
+            status.column,
+            &status.message,
+        );
         bar.child(fields.join(" \u{00B7} "))
+    }
+
+    fn render_preview_banner(
+        &self,
+        preview: &VersionPreview,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = &self.theme;
+        let formatted = format_version_timestamp(preview.entry.timestamp, now_epoch_secs());
+        let label = format!(
+            "Previewing {} \u{00B7} {} \u{00B7} read-only",
+            formatted,
+            preview.entry.source_label()
+        );
+        div()
+            .id("version-preview-banner")
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .w_full()
+            .h(px(36.0))
+            .px(px(16.0))
+            .bg(theme.accent_soft)
+            .border_b_1()
+            .border_color(theme.accent_line)
+            .font_family(theme.ui_font_family)
+            .text_size(px(12.5))
+            .child(
+                div()
+                    .text_color(theme.text)
+                    .child(SharedString::from(label)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .id("preview-back-to-current")
+                            .flex()
+                            .items_center()
+                            .h(px(24.0))
+                            .px(px(10.0))
+                            .rounded(px(5.0))
+                            .bg(theme.surface)
+                            .border_1()
+                            .border_color(theme.border_strong)
+                            .text_size(px(12.0))
+                            .text_color(theme.text)
+                            .child("Back to current (esc)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.exit_version_preview(window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("preview-restore-version")
+                            .flex()
+                            .items_center()
+                            .h(px(24.0))
+                            .px(px(10.0))
+                            .rounded(px(5.0))
+                            .bg(theme.accent)
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.accent_ink)
+                            .child("Restore this version")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.restore_previewed_version(window, cx);
+                            })),
+                    ),
+            )
+    }
+
+    fn render_versions_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = &self.theme;
+        let now_secs = now_epoch_secs();
+        let panel = &self.versions_panel;
+        let selected = panel.selected_index();
+
+        let header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .h(px(PANEL_HEADER_H))
+            .px(px(12.0))
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text)
+                    .child("Previous versions"),
+            )
+            .child(
+                div()
+                    .id("versions-panel-close")
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .text_size(px(13.0))
+                    .text_color(theme.text_muted)
+                    .child(CLOSE_CROSS)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_versions_panel(window, cx);
+                    })),
+            );
+
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .py(px(6.0));
+
+        if panel.is_indexing() {
+            body = body.child(
+                div()
+                    .px(px(12.0))
+                    .py(px(12.0))
+                    .text_size(px(12.5))
+                    .text_color(theme.text_muted)
+                    .child("Indexing history\u{2026}"),
+            );
+        } else if panel.total_items() == 0 {
+            body = body.child(
+                div()
+                    .px(px(12.0))
+                    .py(px(12.0))
+                    .text_size(px(12.5))
+                    .text_color(theme.text_muted)
+                    .child("No previous versions yet"),
+            );
+        } else {
+            let mut global_idx = 0usize;
+            if !panel.snapshots().is_empty() {
+                body = body.child(
+                    div()
+                        .px(px(12.0))
+                        .py(px(4.0))
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text_secondary)
+                        .child(SharedString::from(format!(
+                            "Auto-snapshots ({})",
+                            panel.snapshots().len()
+                        ))),
+                );
+                for item in panel.snapshots() {
+                    let row_idx = global_idx;
+                    global_idx += 1;
+                    body = body.child(self.render_version_row(
+                        row_idx,
+                        item,
+                        row_idx == selected,
+                        now_secs,
+                        cx,
+                    ));
+                }
+            }
+            if !panel.git_commits().is_empty() {
+                body = body.child(
+                    div()
+                        .px(px(12.0))
+                        .pt(px(10.0))
+                        .pb(px(4.0))
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text_secondary)
+                        .child(SharedString::from(format!(
+                            "Git commits ({})",
+                            panel.git_commits().len()
+                        ))),
+                );
+                for item in panel.git_commits() {
+                    let row_idx = global_idx;
+                    global_idx += 1;
+                    body = body.child(self.render_version_row(
+                        row_idx,
+                        item,
+                        row_idx == selected,
+                        now_secs,
+                        cx,
+                    ));
+                }
+            }
+        }
+
+        let mut footer = div()
+            .flex()
+            .flex_col()
+            .border_t_1()
+            .border_color(theme.border)
+            .px(px(12.0))
+            .py(px(6.0))
+            .gap(px(4.0));
+
+        if !panel.large_files().is_empty() {
+            let count = panel.large_files().len();
+            let arrow = if panel.large_files_expanded() {
+                "\u{25BE}"
+            } else {
+                "\u{203A}"
+            };
+            let notice = if count == 1 {
+                format!("{arrow} 1 large file isn't kept in history")
+            } else {
+                format!("{arrow} {count} large files aren't kept in history")
+            };
+            footer = footer.child(
+                div()
+                    .id("versions-large-files-toggle")
+                    .text_size(px(11.0))
+                    .text_color(theme.text_muted)
+                    .child(SharedString::from(notice))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.versions_panel.toggle_large_files();
+                        cx.notify();
+                    })),
+            );
+            if panel.large_files_expanded() {
+                for skipped in panel.large_files() {
+                    let size_label = skipped
+                        .size
+                        .map(format_byte_size)
+                        .unwrap_or_else(|| ">10 MiB".to_owned());
+                    footer = footer.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_between()
+                            .pl(px(10.0))
+                            .text_size(px(11.0))
+                            .text_color(theme.text_muted)
+                            .child(SharedString::from(skipped.path.clone()))
+                            .child(SharedString::from(size_label)),
+                    );
+                }
+            }
+        }
+
+        footer = footer.child(
+            div()
+                .text_size(px(11.0))
+                .text_color(theme.text_muted)
+                .child("j/k move \u{00B7} \u{21A9} preview \u{00B7} esc editor"),
+        );
+
+        div()
+            .id("previous-versions-panel")
+            .flex()
+            .flex_col()
+            .w(px(SIDE_PANEL_W))
+            .h_full()
+            .flex_none()
+            .bg(theme.surface_2)
+            .border_l_1()
+            .border_color(theme.border)
+            .font_family(theme.ui_font_family)
+            .track_focus(&self.versions_panel_focus)
+            .on_key_down(cx.listener(Self::on_versions_panel_key_down))
+            .child(header)
+            .child(body)
+            .child(footer)
+    }
+
+    fn render_version_row(
+        &self,
+        index: usize,
+        item: &VersionListItem,
+        selected: bool,
+        now_secs: i64,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = &self.theme;
+        let timestamp_label = format_version_timestamp(item.timestamp, now_secs);
+        let subtitle = match item.source {
+            VersionSource::Snapshot => "Auto-snapshot".to_owned(),
+            VersionSource::GitCommit => format!("{} \u{00B7} {}", item.short_oid(), item.summary),
+        };
+        let stats_el = item.stats.map(|stats| {
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .font_family(theme.mono_font_family)
+                .text_size(px(11.0))
+                .child(
+                    div()
+                        .text_color(theme.diff_add_text)
+                        .child(SharedString::from(format!("+{}", stats.added))),
+                )
+                .child(
+                    div()
+                        .text_color(theme.diff_del_text)
+                        .child(SharedString::from(format!("-{}", stats.removed))),
+                )
+        });
+        let entry = item.clone();
+        div()
+            .id(("version-row", index))
+            .flex()
+            .flex_col()
+            .justify_center()
+            .h(px(VERSION_ROW_H))
+            .px(px(10.0))
+            .mx(px(6.0))
+            .rounded(px(6.0))
+            .when(selected, |row| row.bg(theme.accent_soft))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .child(SharedString::from(timestamp_label)),
+                    )
+                    .children(stats_el),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(theme.text_muted)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(SharedString::from(subtitle)),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.versions_panel.select(index);
+                this.open_version_preview(entry.clone(), window, cx);
+            }))
     }
 
     fn render_modal(&self, now: Instant, cx: &mut Context<Self>) -> Option<impl IntoElement> {
@@ -1594,17 +2457,39 @@ impl Render for WorkspaceView {
         let mut panes = div().flex().flex_row().flex_1().w_full().min_h_0();
         for pane in 0..self.workspace.panes().len() {
             let strip = self.render_tab_strip(pane, cx);
-            let content = div()
+            let preview_banner_and_editor = self
+                .version_preview
+                .as_ref()
+                .filter(|preview| {
+                    pane == focused
+                        && self.workspace.panes()[pane]
+                            .active_tab()
+                            .is_some_and(|tab| tab.editor == preview.target_editor)
+                })
+                .map(|preview| {
+                    (
+                        self.render_preview_banner(preview, cx),
+                        preview.preview_editor.clone(),
+                    )
+                });
+            let mut content = div()
+                .flex()
+                .flex_col()
                 .flex_1()
                 .min_h_0()
                 .w_full()
                 .bg(theme.bg)
                 .when(pane != focused, |content| {
                     content.opacity(INACTIVE_PANE_OPACITY)
-                })
-                .when_some(self.workspace.panes()[pane].active_tab(), |content, tab| {
-                    content.child(tab.editor.clone())
                 });
+            if let Some((banner, preview_editor)) = preview_banner_and_editor {
+                content = content
+                    .child(banner)
+                    .child(div().flex_1().min_h_0().w_full().child(preview_editor));
+            } else if let Some(tab) = self.workspace.panes()[pane].active_tab() {
+                content =
+                    content.child(div().flex_1().min_h_0().w_full().child(tab.editor.clone()));
+            }
             panes = panes.child(
                 div()
                     .flex()
@@ -1618,6 +2503,9 @@ impl Render for WorkspaceView {
                     .child(strip)
                     .child(content),
             );
+        }
+        if self.versions_panel_open {
+            panes = panes.child(self.render_versions_panel(cx));
         }
         div()
             .relative()
@@ -1633,6 +2521,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::on_open_file_finder))
             .on_action(cx.listener(Self::on_open_command_palette))
             .on_action(cx.listener(Self::on_open_full_text_search))
+            .on_action(cx.listener(Self::on_toggle_versions_panel))
             .child(panes)
             .child(self.render_status_bar(cx))
             .children(self.render_modal(now, cx))
