@@ -773,6 +773,7 @@ fn unicode_precomposition_path_validation_and_timeout() {
     assert!(anthology_git::is_git_metadata_path(".git"));
     assert!(anthology_git::is_git_metadata_path(".git/HEAD"));
     assert!(anthology_git::is_git_metadata_path("sub/.git/config"));
+    assert!(anthology_git::is_git_metadata_path(".GIT/HEAD"));
     assert!(!anthology_git::is_git_metadata_path(".gitignore"));
 
     let tmp = TempDir::new().expect("tempdir");
@@ -788,6 +789,129 @@ fn unicode_precomposition_path_validation_and_timeout() {
     opts.timeout = Some(Duration::ZERO);
     let err = engine.snapshot_dirty(&[DirtyPath::file("note.md")], &opts, &mut sink);
     assert!(matches!(err, Err(GitError::Timeout)));
+    assert!(
+        engine
+            .snapshot_repo()
+            .snapshot_tip()
+            .expect("tip")
+            .is_none()
+    );
+}
+
+#[test]
+fn replacing_directory_with_same_named_file_preserves_new_file_blob() {
+    let tmp = TempDir::new().expect("tempdir");
+    let vault = tmp.path().join("vault");
+    let external = external_repo_path(&tmp.path().join("app_support"), "dir-to-file-vault");
+    fs::create_dir_all(&vault).expect("create vault");
+
+    write_file(&vault, "foo/bar.md", b"nested content\n");
+    let mut engine =
+        SnapshotEngine::open_or_init(&vault, &external, StatCache::new()).expect("open");
+    let mut sink = NoopVersionSink;
+
+    let s1 = engine
+        .snapshot_full(&SnapshotOptions::at_seconds(BASE_TIME_SECS), &mut sink)
+        .expect("s1");
+    assert!(s1.commit_oid.is_some());
+
+    fs::remove_dir_all(vault.join("foo")).expect("remove dir foo");
+    write_file(&vault, "foo", b"replacement file content\n");
+
+    let s2 = engine
+        .snapshot_dirty(
+            &[DirtyPath::deleted("foo/bar.md"), DirtyPath::file("foo")],
+            &SnapshotOptions::at_seconds(BASE_TIME_SECS + 10),
+            &mut sink,
+        )
+        .expect("s2");
+    assert!(s2.commit_oid.is_some());
+
+    let tree2 = engine
+        .snapshot_repo()
+        .snapshot_tree_oid()
+        .expect("tree2")
+        .expect("some tree2");
+    let (blob_oid, _) = lookup_blob_in_tree(engine.snapshot_repo().repo(), tree2, "foo")
+        .expect("lookup foo")
+        .expect("foo blob must exist after dir->file replacement");
+    assert_eq!(
+        read_blob_utf8(engine.snapshot_repo(), &blob_oid.to_string()).expect("read foo"),
+        "replacement file content\n"
+    );
+    assert!(
+        lookup_blob_in_tree(engine.snapshot_repo().repo(), tree2, "foo/bar.md")
+            .expect("lookup old nested")
+            .is_none()
+    );
+}
+
+#[test]
+fn intermediate_directory_symlink_is_skipped_and_never_followed() {
+    let tmp = TempDir::new().expect("tempdir");
+    let vault = tmp.path().join("vault");
+    let outside = tmp.path().join("outside");
+    let external = external_repo_path(&tmp.path().join("app_support"), "symlink-dir-vault");
+    fs::create_dir_all(&vault).expect("create vault");
+    fs::create_dir_all(&outside).expect("create outside");
+
+    write_file(&outside, "secret.txt", b"outside secret\n");
+    write_file(&vault, "notes/ok.md", b"ok\n");
+    symlink(&outside, vault.join("link_dir")).expect("symlink outside dir");
+
+    let mut engine =
+        SnapshotEngine::open_or_init(&vault, &external, StatCache::new()).expect("open");
+    let mut sink = NoopVersionSink;
+
+    let outcome = engine
+        .snapshot_dirty(
+            &[
+                DirtyPath::file("link_dir/secret.txt"),
+                DirtyPath::file("notes/ok.md"),
+            ],
+            &SnapshotOptions::at_seconds(BASE_TIME_SECS),
+            &mut sink,
+        )
+        .expect("snapshot dirty");
+    assert!(outcome.commit_oid.is_some());
+    assert!(
+        outcome
+            .skipped
+            .iter()
+            .any(|s| s.path == "link_dir/secret.txt" && s.reason == SkipReason::Symlink)
+    );
+
+    let tree = engine
+        .snapshot_repo()
+        .snapshot_tree_oid()
+        .expect("tree")
+        .expect("some tree");
+    assert!(
+        lookup_blob_in_tree(engine.snapshot_repo().repo(), tree, "link_dir/secret.txt")
+            .expect("lookup escaped path")
+            .is_none()
+    );
+}
+
+#[test]
+fn delete_only_dirty_snapshot_with_no_prior_snapshot_is_noop() {
+    let tmp = TempDir::new().expect("tempdir");
+    let vault = tmp.path().join("vault");
+    let external = external_repo_path(&tmp.path().join("app_support"), "delete-init-vault");
+    fs::create_dir_all(&vault).expect("create vault");
+
+    let mut engine =
+        SnapshotEngine::open_or_init(&vault, &external, StatCache::new()).expect("open");
+    let mut sink = NoopVersionSink;
+
+    let noop = engine
+        .snapshot_dirty(
+            &[DirtyPath::deleted("nonexistent.md")],
+            &SnapshotOptions::at_seconds(BASE_TIME_SECS),
+            &mut sink,
+        )
+        .expect("delete-only initial");
+    assert!(noop.commit_oid.is_none());
     assert!(
         engine
             .snapshot_repo()

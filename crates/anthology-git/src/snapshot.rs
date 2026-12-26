@@ -74,7 +74,9 @@ pub fn is_markdown_path(rel_path: &str) -> bool {
 }
 
 pub fn is_git_metadata_path(rel_path: &str) -> bool {
-    rel_path.split('/').any(|component| component == ".git")
+    rel_path
+        .split('/')
+        .any(|component| component.eq_ignore_ascii_case(".git"))
 }
 
 pub fn update_snapshot_ref_cas(
@@ -430,6 +432,14 @@ impl SnapshotEngine {
         files_hashed: &mut usize,
         cache_hits: &mut usize,
     ) -> Result<(), GitError> {
+        if has_symlink_component(self.repo.vault_root(), rel_path)? {
+            skipped.push(SkippedFile {
+                path: rel_path.to_owned(),
+                size: None,
+                reason: SkipReason::Symlink,
+            });
+            return Ok(());
+        }
         let abs_path = self.repo.vault_root().join(rel_path);
         let Some(stat) = lstat_path(&abs_path)? else {
             self.stat_cache.remove(repo_path);
@@ -575,9 +585,11 @@ impl SnapshotEngine {
 
             let new_tree_oid = apply_tree_changes(self.repo.repo(), prev_tree_oid, changes)?;
 
-            if prev_tree_oid == Some(new_tree_oid)
-                || (prev_tree_oid.is_none() && changes.is_empty())
-            {
+            let no_initial_content = prev_tree_oid.is_none()
+                && changes
+                    .values()
+                    .all(|change| matches!(change, TreeChange::Remove));
+            if prev_tree_oid == Some(new_tree_oid) || no_initial_content {
                 return Ok(SnapshotOutcome {
                     commit_oid: None,
                     tree_oid: new_tree_oid.to_string(),
@@ -630,6 +642,19 @@ impl SnapshotEngine {
             }
         }
     }
+}
+
+fn has_symlink_component(vault_root: &Path, rel_path: &str) -> Result<bool, GitError> {
+    let mut current = vault_root.to_path_buf();
+    for component in rel_path.split('/') {
+        current.push(component);
+        match lstat_path(&current)? {
+            Some(stat) if stat.is_symlink => return Ok(true),
+            Some(_) => {}
+            None => return Ok(false),
+        }
+    }
+    Ok(false)
 }
 
 fn check_deadline(deadline: Option<Instant>) -> Result<(), GitError> {

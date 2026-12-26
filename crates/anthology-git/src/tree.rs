@@ -78,7 +78,7 @@ fn apply_tree_changes_inner(
                 builder.insert(dir_name, sub_oid, 0o040000)?;
             }
             None => {
-                if builder.get(dir_name)?.is_some() {
+                if existing_sub.is_some() {
                     builder.remove(dir_name)?;
                 }
             }
