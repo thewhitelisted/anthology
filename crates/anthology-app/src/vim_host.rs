@@ -328,6 +328,12 @@ impl VimHost {
         self.snippets.is_active()
     }
 
+    pub fn mark_insert_session_external_edit(&mut self) {
+        if self.enabled && self.engine.mode() == Mode::Insert {
+            self.insert_session_used_snippet = true;
+        }
+    }
+
     pub fn settle_normal_caret(&self, state: &mut EditorState) {
         if !self.enabled || self.engine.mode() != Mode::Normal {
             return;
@@ -827,6 +833,10 @@ fn apply_default_bindings(config: &mut VimConfig) {
         ("<leader>tc", "task.cancel"),
         ("<leader>tl", "task.toggle_line"),
         ("<leader>tb", "task.toggle_bullet"),
+        ("<leader>tD", "task.date_popover"),
+        ("<leader>ll", "link.insert"),
+        ("<leader>r", "file.rename"),
+        ("gl", "link.insert"),
     ];
     for mode in [MapMode::Normal, MapMode::Visual] {
         let list = config.maps.entry(mode).or_default();
