@@ -417,7 +417,7 @@ fn paths_that_edit_before_catching_up(source: &str) -> (Vec<String>, usize) {
 fn every_editor_view_path_that_edits_or_tells_vim_of_an_edit_catches_up_with_other_views_first() {
     let (late, checked) = paths_that_edit_before_catching_up(include_str!("../src/editor_view.rs"));
     assert_eq!(late, Vec::<String>::new());
-    assert_eq!(checked, 18);
+    assert_eq!(checked, 22);
 }
 
 #[test]

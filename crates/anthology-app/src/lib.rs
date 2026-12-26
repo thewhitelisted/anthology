@@ -4,6 +4,7 @@ pub mod caret_blink;
 pub mod clock;
 pub mod command_palette;
 pub mod command_registry;
+pub mod date_popover;
 pub mod editor_state;
 pub mod editor_view;
 pub mod emphasis_word;
@@ -12,6 +13,7 @@ pub mod full_text_search;
 pub mod fuzzy_finder;
 pub mod launch;
 pub mod layout_adapter;
+pub mod links_ui;
 pub mod list_editing;
 pub mod math_cache;
 pub mod math_snippets;
@@ -40,6 +42,10 @@ pub use command_registry::{
     CommandAction, CommandInfo, CommandRegistry, CommandResult, RepeatCompletion, TaskCommand,
     repeat_completion_toast,
 };
+pub use date_popover::{
+    DATE_POPOVER_W, DatePopoverKind, DatePopoverPreview, DatePopoverState, DatePopoverTrigger,
+    existing_sched_on_line, is_editable_date_pill, is_task_line_at,
+};
 pub use editor_state::{
     BufferChange, BufferState, DocumentSource, EditStamp, EditorSaveError, EditorState,
     MOUSE_DRAG_THRESHOLD_PX, MouseDragTracker, ViewPosition,
@@ -54,6 +60,13 @@ pub use fonts::{BUNDLED_BODY_FAMILY, load_bundled_fonts};
 pub use full_text_search::{FullTextSearchState, SearchMatch, VaultSearchIndex};
 pub use fuzzy_finder::{FileEntry, FileFinderState, FileMatch, collect_vault_notes, rank_files};
 pub use layout_adapter::VimLayoutAdapter;
+pub use links_ui::{
+    CreatedNote, ExistingLink, LINK_PICKER_MAX_ROWS, LINK_PICKER_ROW_H, LINK_PICKER_W,
+    LinkPickerContext, LinkPickerItem, LinkPickerState, RenameError, RenameModalState,
+    RenameOutcome, create_note_in_folder, detect_url, detect_wikilink_trigger, escape_link_label,
+    find_link_at_caret, format_note_link, format_url_link, preview_new_note_rel_path,
+    rename_note_in_vault, sanitize_note_stem,
+};
 pub use math_cache::{MathCacheStats, MathRenderCache};
 pub use math_snippets::{
     MATH_SNIPPETS, MathSnippet, SnippetSession, SnippetStack, SnippetTabOutcome,
@@ -72,6 +85,6 @@ pub use vim_host::{VimHost, VimStepReport};
 pub use workspace::{Closing, Pane, TabState, Workspace};
 pub use workspace_view::{
     AGENDA_MAX_W, AGENDA_ROW_H, AGENDA_SECTION_H, ActiveModal, CloseActiveTab, OpenCommandPalette,
-    OpenFileFinder, OpenFullTextSearch, SIDE_PANEL_W, SplitRight, ToggleAgenda, ToggleBacklinks,
-    WorkspaceView, allows_quit, bind_quit, bind_workspace_keys,
+    OpenFileFinder, OpenFullTextSearch, OpenLinkPicker, RenameNote, SIDE_PANEL_W, SplitRight,
+    ToggleAgenda, ToggleBacklinks, WorkspaceView, allows_quit, bind_quit, bind_workspace_keys,
 };

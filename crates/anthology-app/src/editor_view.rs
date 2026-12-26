@@ -1,5 +1,6 @@
 use std::cell::RefMut;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -13,26 +14,37 @@ use anthology_vim::{CommandName, Input, Invocation, Mode};
 use gpui::{
     App, BorderStyle, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    GlobalElementId, Hsla, IntoElement, KeyBinding, KeyDownEvent, Keystroke, LayoutId, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Path, PathBuilder,
-    Pixels, Point, ScrollWheelEvent, ShapedLine, Style, Subscription, Task, UTF16Selection, Window,
-    actions, div, fill, point, prelude::*, px, quad, relative, size,
+    FontWeight, GlobalElementId, Hsla, IntoElement, KeyBinding, KeyDownEvent, Keystroke, LayoutId,
+    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, PathBuilder,
+    Pixels, Point, ScrollWheelEvent, ShapedLine, SharedString, Style, Subscription, Task,
+    UTF16Selection, Window, actions, div, fill, point, prelude::*, px, quad, relative, size,
 };
 use jiff::civil::Date;
 
 use crate::caret_blink::CaretBlink;
 use crate::clock::{local_now, until_next_date_check};
 use crate::command_registry::{CommandAction, RepeatCompletion, TaskCommand};
+use crate::date_popover::{
+    DATE_POPOVER_W, DatePopoverKind, DatePopoverPreview, DatePopoverState, DatePopoverTrigger,
+    existing_sched_on_line, is_task_line_at,
+};
 use crate::editor_state::{BufferChange, EditStamp, EditorState, MouseDragTracker};
+use crate::links_ui::{
+    LINK_PICKER_MAX_ROWS, LINK_PICKER_ROW_H, LINK_PICKER_W, LinkPickerContext, LinkPickerItem,
+    LinkPickerState, create_note_in_folder, detect_wikilink_trigger, format_note_link,
+    format_url_link,
+};
 use crate::list_editing::enter;
 use crate::math_cache::{DISPLAY_MATH_SPACE_ABOVE, INLINE_MATH_PAD_X, MathRenderCache};
 use crate::math_snippets::{SnippetStack, SnippetTabOutcome};
 use crate::mouse_selection::{MouseSelection, Press, PressOutcome};
 use crate::note_views::NoteView;
 use crate::pill::{IconShape, PILL_ICON_GAP, PILL_ICON_SIZE, PillIcon};
+use crate::session::relative_session_path;
 use crate::shaper::{GpuiTextShaper, pill_geometry, pixels_to_f32};
 use crate::task_feedback::{CompletionFeedback, Toast};
 use crate::theme::{EditorTheme, TaskTone};
+use crate::vault::DiskVault;
 use crate::vim_host::{VimHost, selection_ranges_for_paint};
 
 actions!(
@@ -159,11 +171,17 @@ pub fn editor_key_bindings() -> Vec<KeyBinding> {
     ]
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditorEvent {
     CloseRequested { force: bool },
     Saved,
+    NoteCreated(PathBuf),
     Action(CommandAction),
+}
+
+enum InlinePopover {
+    Link(LinkPickerState),
+    Date(DatePopoverState),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,6 +213,9 @@ pub struct EditorView {
     subscriptions: Vec<Subscription>,
     date_watch: Option<Task<()>>,
     today: Date,
+    today_override: Option<Date>,
+    vault_root: Option<PathBuf>,
+    inline_popover: Option<InlinePopover>,
     math_cache: Arc<MathRenderCache>,
     snippets: SnippetStack,
 }
@@ -241,9 +262,431 @@ impl EditorView {
             subscriptions: Vec::new(),
             date_watch: None,
             today,
+            today_override: None,
+            vault_root: None,
+            inline_popover: None,
             math_cache: Arc::new(MathRenderCache::new()),
             snippets: SnippetStack::new(),
         }
+    }
+
+    pub fn set_vault_root(&mut self, root: PathBuf) {
+        self.vault_root = Some(root);
+    }
+
+    pub fn set_today_override(&mut self, today: Date) {
+        self.today_override = Some(today);
+        self.today = today;
+        self.vim.registry_mut().set_today(today);
+    }
+
+    pub fn has_inline_popover(&self) -> bool {
+        self.inline_popover.is_some()
+    }
+
+    pub fn inline_link_popover(&self) -> Option<&LinkPickerState> {
+        match self.inline_popover.as_ref() {
+            Some(InlinePopover::Link(state)) => Some(state),
+            _ => None,
+        }
+    }
+
+    pub fn inline_date_popover(&self) -> Option<&DatePopoverState> {
+        match self.inline_popover.as_ref() {
+            Some(InlinePopover::Date(state)) => Some(state),
+            _ => None,
+        }
+    }
+
+    pub fn open_date_popover(&mut self, cx: &mut Context<Self>) {
+        self.catch_up_with_other_views();
+        self.refresh_today();
+        let caret = self.note.state().selection().head;
+        let existing_sched = {
+            let state = self.note.state();
+            state
+                .content()
+                .and_then(|c| existing_sched_on_line(c, state.document(), caret))
+        };
+        let state = DatePopoverState::for_insert(caret, self.today, existing_sched);
+        self.inline_popover = Some(InlinePopover::Date(state));
+        cx.notify();
+    }
+
+    pub fn apply_link_replacement(
+        &mut self,
+        range: Range<usize>,
+        link_text: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.catch_up_with_other_views();
+        self.marked_range = None;
+        let end = range.start + link_text.len();
+        let applied = self.note.state().replace_range_with_edits(range, link_text);
+        if let Some(applied) = applied {
+            self.note.state().set_caret(end);
+            self.vim.mark_insert_session_external_edit();
+            self.vim.notify_edited(&applied);
+            self.vim.settle_normal_caret(&mut self.note.state());
+            self.snippets.on_edited(&applied);
+            let head = self.note.state().selection().head;
+            self.snippets.on_cursor_moved(head);
+            cx.notify();
+        }
+    }
+
+    pub fn rebind_and_reload(&mut self, new_path: PathBuf, cx: &mut Context<Self>) {
+        self.catch_up_with_other_views();
+        self.note.state().rebind_file_path(new_path);
+        if let Ok(Some(applied)) = self.note.state().reload_from_disk_with_edits() {
+            self.vim.notify_edited(&applied);
+        }
+        cx.notify();
+    }
+
+    pub fn reload_after_external_rewrite(&mut self, cx: &mut Context<Self>) {
+        self.catch_up_with_other_views();
+        if let Ok(Some(applied)) = self.note.state().reload_from_disk_with_edits() {
+            self.vim.notify_edited(&applied);
+        }
+        cx.notify();
+    }
+
+    fn active_note_rel(&self) -> Option<PathBuf> {
+        let root = self.vault_root.as_deref()?;
+        let note_text = self.note.text();
+        let path = note_text.file_path()?;
+        relative_session_path(root, path)
+            .or_else(|| {
+                let canon_file = std::fs::canonicalize(path).ok()?;
+                let canon_root = std::fs::canonicalize(root).ok()?;
+                relative_session_path(&canon_root, &canon_file)
+            })
+            .map(PathBuf::from)
+    }
+
+    fn current_folder_rel(&self) -> PathBuf {
+        self.active_note_rel()
+            .and_then(|rel| rel.parent().map(Path::to_path_buf))
+            .unwrap_or_default()
+    }
+
+    fn try_open_inline_link_popover(&mut self, trigger_start: usize) {
+        let Some(root) = self.vault_root.as_deref() else {
+            return;
+        };
+        let Ok(vault) = DiskVault::open(root) else {
+            return;
+        };
+        let folder = self.current_folder_rel();
+        let picker = LinkPickerState::from_vault(
+            LinkPickerContext::InlineTrigger { trigger_start },
+            &vault,
+            folder,
+            "",
+        );
+        self.inline_popover = Some(InlinePopover::Link(picker));
+    }
+
+    fn sync_inline_popover_after_edit(&mut self) {
+        let Some(popover) = self.inline_popover.as_mut() else {
+            return;
+        };
+        let caret = self.note.state().selection().head;
+        let text = self.note.state().text();
+        let keep = match popover {
+            InlinePopover::Link(picker) => {
+                if let LinkPickerContext::InlineTrigger { trigger_start } = *picker.context() {
+                    let query_start = trigger_start + 2;
+                    if caret < query_start
+                        || caret > text.len()
+                        || !text.is_char_boundary(trigger_start)
+                        || !text.is_char_boundary(caret)
+                        || text.get(trigger_start..query_start) != Some("[[")
+                    {
+                        false
+                    } else {
+                        let query = &text[query_start..caret];
+                        if query.contains('\n') || query.contains("]]") {
+                            false
+                        } else {
+                            picker.set_query(query);
+                            true
+                        }
+                    }
+                } else {
+                    false
+                }
+            }
+            InlinePopover::Date(date_pop) => match *date_pop.trigger() {
+                DatePopoverTrigger::InlineAt { trigger_start } => {
+                    let query_start = trigger_start + 1;
+                    if caret < query_start
+                        || caret > text.len()
+                        || !text.is_char_boundary(trigger_start)
+                        || !text.is_char_boundary(caret)
+                        || text.get(trigger_start..query_start) != Some("@")
+                    {
+                        false
+                    } else {
+                        let query = &text[query_start..caret];
+                        if query.contains('\n') {
+                            false
+                        } else {
+                            date_pop.set_query(query);
+                            true
+                        }
+                    }
+                }
+                DatePopoverTrigger::ReplaceToken { .. } | DatePopoverTrigger::InsertAt { .. } => {
+                    true
+                }
+            },
+        };
+        if !keep {
+            self.inline_popover = None;
+        }
+    }
+
+    fn handle_text_inserted_for_popovers(&mut self, new_text: &str) {
+        if self.inline_popover.is_some() {
+            self.sync_inline_popover_after_edit();
+            return;
+        }
+        let caret = self.note.state().selection().head;
+        let text = self.note.state().text();
+        if new_text.ends_with('[') {
+            let trigger = {
+                let state = self.note.state();
+                detect_wikilink_trigger(&text, state.document(), caret)
+            };
+            if let Some(trigger_start) = trigger
+                && trigger_start + 2 == caret
+            {
+                self.try_open_inline_link_popover(trigger_start);
+                return;
+            }
+        }
+        if new_text == "@" && caret >= 1 {
+            let on_task = {
+                let state = self.note.state();
+                state
+                    .content()
+                    .is_some_and(|c| is_task_line_at(c, state.document(), caret))
+            };
+            if on_task {
+                self.refresh_today();
+                let existing_sched = {
+                    let state = self.note.state();
+                    state
+                        .content()
+                        .and_then(|c| existing_sched_on_line(c, state.document(), caret))
+                };
+                self.inline_popover = Some(InlinePopover::Date(DatePopoverState::for_inline_at(
+                    caret - 1,
+                    self.today,
+                    existing_sched,
+                )));
+            }
+        }
+    }
+
+    fn confirm_inline_popover(&mut self, cx: &mut Context<Self>) -> bool {
+        self.catch_up_with_other_views();
+        let Some(popover) = self.inline_popover.take() else {
+            return false;
+        };
+        match popover {
+            InlinePopover::Link(picker) => {
+                let LinkPickerContext::InlineTrigger { trigger_start } = *picker.context() else {
+                    return false;
+                };
+                let caret = self.note.state().selection().head;
+                let range = trigger_start..caret.max(trigger_start);
+                let current_rel = self.active_note_rel();
+                let replacement = match picker.selected_item() {
+                    Some(LinkPickerItem::Note(m)) => Some(format_note_link(
+                        current_rel.as_deref(),
+                        &m.entry.path,
+                        &m.entry.title,
+                    )),
+                    Some(LinkPickerItem::Url(url)) => Some(format_url_link(url, None)),
+                    Some(LinkPickerItem::Create { raw_title, .. }) => {
+                        if let Some(root) = self.vault_root.as_deref() {
+                            match create_note_in_folder(root, picker.target_folder_rel(), raw_title)
+                            {
+                                Ok(created) => {
+                                    let link = format_note_link(
+                                        current_rel.as_deref(),
+                                        &created.rel_path,
+                                        &created.title,
+                                    );
+                                    cx.emit(EditorEvent::NoteCreated(created.rel_path));
+                                    Some(link)
+                                }
+                                Err(_) => None,
+                            }
+                        } else {
+                            None
+                        }
+                    }
+                    None => None,
+                };
+                if let Some(link_text) = replacement {
+                    let end = range.start + link_text.len();
+                    let applied = self
+                        .note
+                        .state()
+                        .replace_range_with_edits(range, &link_text);
+                    if let Some(applied) = applied {
+                        self.note.state().set_caret(end);
+                        self.vim.mark_insert_session_external_edit();
+                        self.vim.notify_edited(&applied);
+                        self.snippets.on_edited(&applied);
+                        let head = self.note.state().selection().head;
+                        self.snippets.on_cursor_moved(head);
+                    }
+                }
+                cx.notify();
+                true
+            }
+            InlinePopover::Date(date_pop) => {
+                let Some(token) = date_pop.canonical_token() else {
+                    self.inline_popover = Some(InlinePopover::Date(date_pop));
+                    cx.notify();
+                    return true;
+                };
+                let range = match *date_pop.trigger() {
+                    DatePopoverTrigger::InlineAt { trigger_start } => {
+                        let caret = self.note.state().selection().head;
+                        trigger_start..caret.max(trigger_start)
+                    }
+                    DatePopoverTrigger::ReplaceToken { ref range } => range.clone(),
+                    DatePopoverTrigger::InsertAt { offset } => offset..offset,
+                };
+                let end = range.start + token.len();
+                let applied = self.note.state().replace_range_with_edits(range, &token);
+                if let Some(applied) = applied {
+                    self.note.state().set_caret(end);
+                    self.vim.mark_insert_session_external_edit();
+                    self.vim.notify_edited(&applied);
+                    self.snippets.on_edited(&applied);
+                    let head = self.note.state().selection().head;
+                    self.snippets.on_cursor_moved(head);
+                }
+                cx.notify();
+                true
+            }
+        }
+    }
+
+    fn handle_popover_key_down(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) -> bool {
+        if self.inline_popover.is_none()
+            || self.marked_range.is_some()
+            || self.vim.engine().confirm_active()
+        {
+            return false;
+        }
+        let key = keystroke.key.as_str();
+        let mods = keystroke.modifiers;
+        if mods.platform {
+            return false;
+        }
+
+        if key == "escape" || (mods.control && matches!(key, "[" | "c")) {
+            self.inline_popover = None;
+            cx.stop_propagation();
+            cx.notify();
+            return true;
+        }
+
+        if key == "enter" {
+            self.confirm_inline_popover(cx);
+            cx.stop_propagation();
+            return true;
+        }
+
+        if key == "tab" && !mods.control && !mods.alt {
+            match self.inline_popover.as_mut() {
+                Some(InlinePopover::Link(_)) => {
+                    self.confirm_inline_popover(cx);
+                }
+                Some(InlinePopover::Date(date_pop)) => {
+                    date_pop.cycle_kind();
+                    cx.notify();
+                }
+                None => {}
+            }
+            cx.stop_propagation();
+            return true;
+        }
+
+        if (key == "up" || (mods.control && matches!(key, "p" | "k")))
+            && let Some(InlinePopover::Link(picker)) = self.inline_popover.as_mut()
+        {
+            picker.move_up();
+            cx.stop_propagation();
+            cx.notify();
+            return true;
+        }
+
+        if (key == "down" || (mods.control && matches!(key, "n" | "j")))
+            && let Some(InlinePopover::Link(picker)) = self.inline_popover.as_mut()
+        {
+            picker.move_down();
+            cx.stop_propagation();
+            cx.notify();
+            return true;
+        }
+
+        let is_non_inline_date = matches!(
+            self.inline_popover.as_ref(),
+            Some(InlinePopover::Date(d)) if !d.is_inline()
+        );
+        if is_non_inline_date {
+            if key == "backspace" {
+                if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut() {
+                    date_pop.pop_char();
+                }
+                cx.stop_propagation();
+                cx.notify();
+                return true;
+            }
+            if !mods.control && !mods.alt {
+                let text = keystroke
+                    .key_char
+                    .as_deref()
+                    .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        if key == "space" {
+                            Some(" ".to_owned())
+                        } else {
+                            let mut chars = key.chars();
+                            let ch = chars.next()?;
+                            if chars.next().is_none() && !ch.is_control() {
+                                Some(if mods.shift {
+                                    ch.to_uppercase().collect()
+                                } else {
+                                    ch.to_string()
+                                })
+                            } else {
+                                None
+                            }
+                        }
+                    });
+                if let Some(text) = text {
+                    if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut() {
+                        date_pop.push_str(&text);
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                    return true;
+                }
+            }
+        }
+
+        false
     }
 
     pub fn math_cache(&self) -> &Arc<MathRenderCache> {
@@ -255,7 +698,7 @@ impl EditorView {
     }
 
     fn refresh_today(&mut self) -> bool {
-        let today = local_now().date();
+        let today = self.today_override.unwrap_or_else(|| local_now().date());
         self.vim.registry_mut().set_today(today);
         let changed = today != self.today;
         self.today = today;
@@ -394,6 +837,13 @@ impl EditorView {
     }
 
     fn on_backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
+            && !date_pop.is_inline()
+        {
+            date_pop.pop_char();
+            cx.notify();
+            return;
+        }
         if self.passed_on_to_vim(BACKSPACE_KEY, cx) {
             return;
         }
@@ -405,6 +855,7 @@ impl EditorView {
             self.snippets
                 .on_cursor_moved(self.note.state().selection().head);
             self.vim.notify_edited(&applied);
+            self.sync_inline_popover_after_edit();
             cx.notify();
         }
     }
@@ -423,6 +874,10 @@ impl EditorView {
     }
 
     fn on_enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
+        if self.inline_popover.is_some() {
+            self.confirm_inline_popover(cx);
+            return;
+        }
         if self.passed_on_to_vim(ENTER_KEY, cx) {
             return;
         }
@@ -439,6 +894,18 @@ impl EditorView {
     }
 
     fn on_tab(&mut self, _: &Tab, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(popover) = self.inline_popover.as_mut() {
+            match popover {
+                InlinePopover::Link(_) => {
+                    self.confirm_inline_popover(cx);
+                }
+                InlinePopover::Date(date_pop) => {
+                    date_pop.cycle_kind();
+                    cx.notify();
+                }
+            }
+            return;
+        }
         if self.passed_on_to_vim(TAB_KEY, cx) {
             return;
         }
@@ -492,6 +959,13 @@ impl EditorView {
     }
 
     fn on_escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
+        if self.marked_range.is_none()
+            && !self.vim.engine().confirm_active()
+            && self.inline_popover.take().is_some()
+        {
+            cx.notify();
+            return;
+        }
         if self.passed_on_to_vim(ESCAPE_KEY, cx) {
             return;
         }
@@ -530,17 +1004,29 @@ impl EditorView {
     }
 
     fn on_up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(InlinePopover::Link(picker)) = self.inline_popover.as_mut() {
+            picker.move_up();
+            cx.notify();
+            return;
+        }
         self.marked_range = None;
         if let Some(layout) = self.last_layout.as_ref() {
             self.note.state().move_up_in_layout(layout, false);
+            self.sync_inline_popover_after_edit();
             cx.notify();
         }
     }
 
     fn on_down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(InlinePopover::Link(picker)) = self.inline_popover.as_mut() {
+            picker.move_down();
+            cx.notify();
+            return;
+        }
         self.marked_range = None;
         if let Some(layout) = self.last_layout.as_ref() {
             self.note.state().move_down_in_layout(layout, false);
+            self.sync_inline_popover_after_edit();
             cx.notify();
         }
     }
@@ -743,6 +1229,9 @@ impl EditorView {
             CommandAction::ToggleVim => {
                 self.vim.toggle_enabled(&mut self.note.state());
             }
+            CommandAction::OpenDatePopover => {
+                self.open_date_popover(cx);
+            }
             CommandAction::CloseTab => cx.emit(EditorEvent::CloseRequested { force: false }),
             CommandAction::ForceCloseTab => {
                 cx.emit(EditorEvent::CloseRequested { force: true });
@@ -816,6 +1305,9 @@ impl EditorView {
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.catch_up_with_other_views();
         self.blink.input(Instant::now());
+        if self.handle_popover_key_down(&event.keystroke, cx) {
+            return;
+        }
         if !self.routes_to_vim(&event.keystroke) {
             return;
         }
@@ -839,6 +1331,7 @@ impl EditorView {
             layout,
             &diagnostics,
         );
+        self.sync_inline_popover_after_edit();
         self.start_completion_feedback(previous_status, report.repeat_completions);
         for action in report.actions {
             self.apply_command_action(action, cx);
@@ -882,15 +1375,40 @@ impl EditorView {
             shift: event.modifiers.shift,
             alt: event.modifiers.alt,
         };
+        let clicked_date_pill = if event.click_count == 1 && !event.modifiers.shift {
+            self.note.state().date_pill_at_point(layout, x, y)
+        } else {
+            None
+        };
         let outcome = self
             .mouse
             .press(press, &mut self.note.state(), &mut self.vim, layout);
         match outcome {
             PressOutcome::Task { command, offset } => {
+                self.inline_popover = None;
                 self.drag_tracker.end();
                 self.run_task_command_at(command, offset, cx);
             }
             PressOutcome::Selected => {
+                if let Some((pill_range, raw_token)) = clicked_date_pill {
+                    self.refresh_today();
+                    let existing_sched = {
+                        let state = self.note.state();
+                        state.content().and_then(|c| {
+                            existing_sched_on_line(c, state.document(), pill_range.start)
+                        })
+                    };
+                    self.inline_popover = Some(InlinePopover::Date(DatePopoverState::for_token(
+                        pill_range,
+                        &raw_token,
+                        self.today,
+                        existing_sched,
+                    )));
+                    self.drag_tracker.end();
+                    cx.notify();
+                    return;
+                }
+                self.inline_popover = None;
                 self.snippets
                     .on_cursor_moved(self.note.state().selection().head);
                 self.drag_tracker.begin(
@@ -1047,6 +1565,14 @@ impl EntityInputHandler for EditorView {
         cx: &mut Context<Self>,
     ) {
         self.catch_up_with_other_views();
+        if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
+            && !date_pop.is_inline()
+        {
+            self.marked_range = None;
+            date_pop.push_str(new_text);
+            cx.notify();
+            return;
+        }
         if self.vim.is_enabled() {
             if matches!(
                 self.vim.mode(),
@@ -1088,6 +1614,9 @@ impl EntityInputHandler for EditorView {
                         layout,
                         &[],
                     );
+                    if self.vim.mode() == Mode::Insert {
+                        self.handle_text_inserted_for_popovers(new_text);
+                    }
                     cx.notify();
                 }
                 return;
@@ -1105,6 +1634,7 @@ impl EntityInputHandler for EditorView {
             self.snippets
                 .on_cursor_moved(self.note.state().selection().head);
             self.vim.notify_edited(&applied);
+            self.handle_text_inserted_for_popovers(new_text);
             cx.notify();
         }
     }
@@ -1193,7 +1723,7 @@ struct PaintedInlineBox {
 }
 
 struct PaintedPath {
-    path: Path<Pixels>,
+    path: gpui::Path<Pixels>,
     color: Hsla,
 }
 
@@ -1235,7 +1765,7 @@ fn run_baseline_offset(shaped: &ShapedLine, line_height: f32) -> f32 {
     (line_height + pixels_to_f32(shaped.ascent) - pixels_to_f32(shaped.descent)) * 0.5
 }
 
-fn build_checkmark_path(box_origin: Point<Pixels>, box_size: f32) -> Option<Path<Pixels>> {
+fn build_checkmark_path(box_origin: Point<Pixels>, box_size: f32) -> Option<gpui::Path<Pixels>> {
     let mut builder = PathBuilder::stroke(px(1.8));
     builder.move_to(point(
         box_origin.x + px(box_size * 0.22),
@@ -2000,6 +2530,304 @@ impl Element for EditorCanvasElement {
     }
 }
 
+impl EditorView {
+    fn render_inline_popover(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let popover = self.inline_popover.as_ref()?;
+        let theme = &self.theme;
+        let caret = self.note.text().cursor_offset();
+        let (anchor_x, anchor_y_below, anchor_y_above, viewport_h) =
+            match (self.last_layout.as_ref(), self.last_bounds.as_ref()) {
+                (Some(layout), Some(bounds)) => {
+                    let line = layout.visual_line_layout_at(caret);
+                    let scroll_y = self.note.text().scroll_y();
+                    let x = layout.x_of(caret) - heading_hang_offset(line);
+                    let top = line.y - scroll_y;
+                    let bottom = top + line.height;
+                    (
+                        76.0 + x.max(0.0),
+                        28.0 + bottom + 4.0,
+                        (28.0 + top - 4.0).max(8.0),
+                        pixels_to_f32(bounds.size.height),
+                    )
+                }
+                _ => (84.0, 64.0, 24.0, 600.0),
+            };
+
+        match popover {
+            InlinePopover::Link(picker) => {
+                let items = picker.items();
+                let visible_count = items.len().clamp(1, LINK_PICKER_MAX_ROWS);
+                let est_h = 26.0 + (visible_count as f32) * LINK_PICKER_ROW_H + 26.0;
+                let top = if anchor_y_below + est_h > viewport_h && anchor_y_above > est_h {
+                    anchor_y_above - est_h
+                } else {
+                    anchor_y_below
+                };
+
+                let mut list = div().flex().flex_col().py(px(4.0));
+                if items.is_empty() {
+                    list = list.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .h(px(LINK_PICKER_ROW_H))
+                            .px(px(10.0))
+                            .text_size(px(12.5))
+                            .text_color(theme.text_muted)
+                            .child("No matching notes"),
+                    );
+                } else {
+                    let selected = picker.selected_index();
+                    let start = selected
+                        .saturating_sub(LINK_PICKER_MAX_ROWS / 2)
+                        .min(items.len().saturating_sub(LINK_PICKER_MAX_ROWS));
+                    let end = (start + LINK_PICKER_MAX_ROWS).min(items.len());
+                    for (idx, item) in items[start..end].iter().enumerate() {
+                        let abs_idx = start + idx;
+                        let is_selected = abs_idx == selected;
+                        let row = match item {
+                            LinkPickerItem::Note(m) => div()
+                                .id(("inline-link-row", abs_idx))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .h(px(LINK_PICKER_ROW_H))
+                                .px(px(10.0))
+                                .gap(px(8.0))
+                                .when(is_selected, |el| el.bg(theme.accent_soft))
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .text_color(theme.text)
+                                        .child(SharedString::from(m.entry.title.clone())),
+                                )
+                                .when(!m.entry.folder.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(theme.text_muted)
+                                            .child(SharedString::from(m.entry.folder.clone())),
+                                    )
+                                }),
+                            LinkPickerItem::Create {
+                                raw_title,
+                                rel_path,
+                            } => div()
+                                .id(("inline-link-create", abs_idx))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .h(px(LINK_PICKER_ROW_H))
+                                .px(px(10.0))
+                                .gap(px(8.0))
+                                .when(is_selected, |el| el.bg(theme.accent_soft))
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.accent)
+                                        .child(SharedString::from(format!(
+                                            "Create note \"{raw_title}\""
+                                        ))),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(theme.text_muted)
+                                        .child(SharedString::from(
+                                            rel_path.to_string_lossy().into_owned(),
+                                        )),
+                                ),
+                            LinkPickerItem::Url(url) => div()
+                                .id(("inline-link-url", abs_idx))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .h(px(LINK_PICKER_ROW_H))
+                                .px(px(10.0))
+                                .when(is_selected, |el| el.bg(theme.accent_soft))
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .text_color(theme.accent)
+                                        .child(SharedString::from(format!("Link to {url}"))),
+                                ),
+                        };
+                        list = list.child(row.on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(InlinePopover::Link(p)) = this.inline_popover.as_mut() {
+                                p.select(abs_idx);
+                            }
+                            this.confirm_inline_popover(cx);
+                        })));
+                    }
+                }
+
+                Some(
+                    div()
+                        .id("inline-link-popover")
+                        .absolute()
+                        .left(px(anchor_x.min(380.0)))
+                        .top(px(top))
+                        .w(px(LINK_PICKER_W))
+                        .bg(theme.surface)
+                        .border_1()
+                        .border_color(theme.border_strong)
+                        .rounded(px(8.0))
+                        .shadow_lg()
+                        .font_family(theme.ui_font_family)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .px(px(10.0))
+                                .py(px(5.0))
+                                .border_b_1()
+                                .border_color(theme.border)
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text_muted)
+                                .child(SharedString::from(picker.header())),
+                        )
+                        .child(list)
+                        .child(
+                            div()
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .border_t_1()
+                                .border_color(theme.border)
+                                .text_size(px(11.0))
+                                .text_color(theme.text_muted)
+                                .child("\u{21A9} insert \u{00B7} esc keep text"),
+                        )
+                        .into_any_element(),
+                )
+            }
+            InlinePopover::Date(date_pop) => {
+                let est_h = 136.0;
+                let top = if anchor_y_below + est_h > viewport_h && anchor_y_above > est_h {
+                    anchor_y_above - est_h
+                } else {
+                    anchor_y_below
+                };
+                let effective = date_pop.effective_kind();
+                let mut kind_tabs = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(4.0))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .border_b_1()
+                    .border_color(theme.border);
+                for kind in [
+                    DatePopoverKind::Scheduled,
+                    DatePopoverKind::Due,
+                    DatePopoverKind::Repeat,
+                ] {
+                    let active = kind == effective;
+                    kind_tabs = kind_tabs.child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .when(active, |el| {
+                                el.bg(theme.accent_soft).text_color(theme.accent)
+                            })
+                            .when(!active, |el| el.text_color(theme.text_muted))
+                            .child(kind.label()),
+                    );
+                }
+
+                let (headline, token_line) = match date_pop.preview() {
+                    DatePopoverPreview::Empty => (
+                        "Type a date (tomorrow, +3d, every 2w)".to_owned(),
+                        "writes nothing".to_owned(),
+                    ),
+                    DatePopoverPreview::Valid {
+                        header,
+                        canonical_token,
+                    } => (header, format!("writes {canonical_token}")),
+                    DatePopoverPreview::Invalid { message } => (
+                        format!("Not a date yet \u{00B7} {message}"),
+                        "writes nothing \u{00B7} \u{21A9} does nothing".to_owned(),
+                    ),
+                };
+
+                Some(
+                    div()
+                        .id("inline-date-popover")
+                        .absolute()
+                        .left(px(anchor_x.min(420.0)))
+                        .top(px(top))
+                        .w(px(DATE_POPOVER_W))
+                        .bg(theme.surface)
+                        .border_1()
+                        .border_color(theme.border_strong)
+                        .rounded(px(8.0))
+                        .shadow_lg()
+                        .font_family(theme.ui_font_family)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(kind_tabs)
+                        .when(!date_pop.is_inline(), |el| {
+                            el.child(
+                                div()
+                                    .px(px(10.0))
+                                    .py(px(6.0))
+                                    .border_b_1()
+                                    .border_color(theme.border)
+                                    .text_size(px(13.0))
+                                    .text_color(theme.text)
+                                    .child(SharedString::from(if date_pop.query().is_empty() {
+                                        "tomorrow, +3d, every 2w...".to_owned()
+                                    } else {
+                                        date_pop.query().to_owned()
+                                    })),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .px(px(10.0))
+                                .py(px(8.0))
+                                .child(
+                                    div()
+                                        .text_size(px(14.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.text)
+                                        .child(SharedString::from(headline)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(theme.accent)
+                                        .child(SharedString::from(token_line)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .border_t_1()
+                                .border_color(theme.border)
+                                .text_size(px(11.0))
+                                .text_color(theme.text_muted)
+                                .child(
+                                    "\u{21A9} insert \u{00B7} \u{21E5} kind \u{00B7} esc keep text",
+                                ),
+                        )
+                        .into_any_element(),
+                )
+            }
+        }
+    }
+}
+
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_animation_state(window, cx);
@@ -2012,6 +2840,7 @@ impl Render for EditorView {
         };
 
         let mut root = div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -2128,6 +2957,10 @@ impl Render for EditorView {
                 }
                 root = root.child(strip);
             }
+        }
+
+        if let Some(popover) = self.render_inline_popover(cx) {
+            root = root.child(popover);
         }
 
         root
