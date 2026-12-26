@@ -96,6 +96,14 @@ version = "0.1.0"
 [[package]]
 name = "anthology-git"
 version = "0.1.0"
+dependencies = [
+ "git2",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "unicode-normalization",
+]
 
 [[package]]
 name = "anthology-layout"
