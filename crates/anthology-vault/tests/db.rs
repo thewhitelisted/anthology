@@ -1452,3 +1452,76 @@ fn a_tag_is_stored_exactly_when_it_has_no_span_or_a_whole_one_in_order() {
         }
     }
 }
+
+#[test]
+fn file_versions_batch_insert_limit_count_and_clear() {
+    let (mut db, _) = VaultDb::open_in_memory().expect("in-memory");
+    assert_eq!(db.count_file_versions().expect("empty count"), 0);
+
+    let batch = vec![
+        FileVersion {
+            path: "notes/a.md".to_owned(),
+            commit_oid: "commit1".to_owned(),
+            blob_oid: "blob1".to_owned(),
+            timestamp: 1_700_000_100,
+        },
+        FileVersion {
+            path: "notes/a.md".to_owned(),
+            commit_oid: "commit2".to_owned(),
+            blob_oid: "blob2".to_owned(),
+            timestamp: 1_700_000_300,
+        },
+        FileVersion {
+            path: "notes/a.md".to_owned(),
+            commit_oid: "commit3".to_owned(),
+            blob_oid: "blob3".to_owned(),
+            timestamp: 1_700_000_200,
+        },
+        FileVersion {
+            path: "notes/b.md".to_owned(),
+            commit_oid: "commit2".to_owned(),
+            blob_oid: "blob_b".to_owned(),
+            timestamp: 1_700_000_300,
+        },
+    ];
+    db.record_file_versions(&batch).expect("batch insert");
+    assert_eq!(db.count_file_versions().expect("count"), 4);
+
+    let all_a = db.list_file_versions("notes/a.md").expect("list a");
+    assert_eq!(all_a.len(), 3);
+    assert_eq!(all_a[0].commit_oid, "commit2");
+    assert_eq!(all_a[1].commit_oid, "commit3");
+    assert_eq!(all_a[2].commit_oid, "commit1");
+
+    let limited = db
+        .list_file_versions_limited("notes/a.md", 2)
+        .expect("list limited");
+    assert_eq!(limited.len(), 2);
+    assert_eq!(limited[0].commit_oid, "commit2");
+    assert_eq!(limited[1].commit_oid, "commit3");
+    assert!(
+        db.list_file_versions_limited("notes/a.md", 0)
+            .expect("zero limit")
+            .is_empty()
+    );
+
+    db.record_file_version(&FileVersion {
+        path: "notes/a.md".to_owned(),
+        commit_oid: "commit2".to_owned(),
+        blob_oid: "blob2_updated".to_owned(),
+        timestamp: 1_700_000_400,
+    })
+    .expect("upsert");
+    let updated = db.list_file_versions("notes/a.md").expect("after upsert");
+    assert_eq!(updated.len(), 3);
+    assert_eq!(updated[0].blob_oid, "blob2_updated");
+    assert_eq!(updated[0].timestamp, 1_700_000_400);
+
+    db.clear_file_versions().expect("clear");
+    assert_eq!(db.count_file_versions().expect("after clear"), 0);
+    assert!(
+        db.list_file_versions("notes/a.md")
+            .expect("empty")
+            .is_empty()
+    );
+}

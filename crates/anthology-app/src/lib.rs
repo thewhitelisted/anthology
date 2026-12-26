@@ -25,6 +25,7 @@ pub mod task_feedback;
 pub mod task_line;
 pub mod theme;
 pub mod vault;
+pub mod versions;
 pub mod vim_host;
 pub mod workspace;
 pub mod workspace_view;
@@ -68,10 +69,15 @@ pub use session::{
 pub use shaper::GpuiTextShaper;
 pub use task_feedback::{CompletionFeedback, Toast};
 pub use theme::{EditorTheme, TaskTone};
+pub use versions::{
+    IDLE_SNAPSHOT_DELAY, PANEL_HEADER_H, QUIT_SNAPSHOT_TIMEOUT, SnapshotService, VERSION_ROW_H,
+    VaultDbVersionSink, VersionListItem, VersionsPanelState, format_relative_snapshot_age,
+    format_version_timestamp,
+};
 pub use vim_host::{VimHost, VimStepReport};
 pub use workspace::{Closing, Pane, TabState, Workspace};
 pub use workspace_view::{
     AGENDA_MAX_W, AGENDA_ROW_H, AGENDA_SECTION_H, ActiveModal, CloseActiveTab, OpenCommandPalette,
     OpenFileFinder, OpenFullTextSearch, SIDE_PANEL_W, SplitRight, ToggleAgenda, ToggleBacklinks,
-    WorkspaceView, allows_quit, bind_quit, bind_workspace_keys,
+    ToggleVersionsPanel, WorkspaceView, allows_quit, bind_quit, bind_workspace_keys,
 };
