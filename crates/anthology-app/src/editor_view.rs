@@ -777,6 +777,39 @@ impl EditorView {
         }
     }
 
+    pub fn toggle_task_at(
+        &mut self,
+        offset: usize,
+        today: Option<Date>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.catch_up_with_other_views();
+        if let Some(today) = today {
+            self.today = today;
+            self.vim.registry_mut().set_today(today);
+        } else {
+            self.refresh_today();
+        }
+        let was_dirty = self.note.state().is_dirty();
+        let previous_status = self.note.state().status_message().to_owned();
+        let result = self.vim.registry().execute_task_at(
+            TaskCommand::Toggle,
+            offset,
+            &mut self.note.state(),
+        );
+        if !result.mutated {
+            return false;
+        }
+        self.vim.notify_edited(&result.applied);
+        self.start_completion_feedback(previous_status, result.repeat_completions);
+        if !was_dirty && self.note.state().file_path().is_some() && self.note.state().save().is_ok()
+        {
+            cx.emit(EditorEvent::Saved);
+        }
+        cx.notify();
+        true
+    }
+
     fn run_task_command_at(&mut self, command: TaskCommand, offset: usize, cx: &mut Context<Self>) {
         self.catch_up_with_other_views();
         self.refresh_today();

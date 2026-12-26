@@ -4,26 +4,33 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anthology_git::{DEFAULT_HEAD_HISTORY_LIMIT, VersionSource};
+use anthology_vault::agenda::{Priority, SectionKind};
+use anthology_vault::dates::MONTHS;
 use anthology_vim::CommandName;
 use gpui::{
     Animation, AnimationExt, App, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
     KeyBinding, KeyDownEvent, MouseButton, SharedString, Subscription, Task, Window, actions, div,
     ease_out_quint, prelude::*, px, rgba,
 };
+use jiff::civil::Date;
 
+use crate::agenda_view::{AgendaNavItem, AgendaState, section_title};
+use crate::backlinks::{BacklinksPanelState, VaultBacklinksIndex};
 use crate::caret_blink::CaretBlink;
-use crate::command_registry::{CommandAction, CommandRegistry};
+use crate::clock::local_now;
+use crate::command_registry::{CommandAction, CommandRegistry, TaskCommand};
 use crate::editor_state::EditorState;
 use crate::editor_view::{EditorEvent, EditorView, Quit};
 use crate::full_text_search::{FullTextSearchState, VaultSearchIndex};
 use crate::note_views::NoteView;
+use crate::pill::PillState;
 use crate::quick_open::{QuickOpenMode, QuickOpenState};
 use crate::session::{Session, SessionPane, SessionTab, relative_session_path, resolve_session};
 use crate::theme::EditorTheme;
 use crate::vault::VaultSource;
 use crate::versions::{
-    IDLE_SNAPSHOT_DELAY, PANEL_HEADER_H, QUIT_SNAPSHOT_TIMEOUT, SIDE_PANEL_W, SnapshotService,
-    VERSION_ROW_H, VersionListItem, VersionsPanelState, format_byte_size, format_version_timestamp,
+    IDLE_SNAPSHOT_DELAY, PANEL_HEADER_H, QUIT_SNAPSHOT_TIMEOUT, SnapshotService, VERSION_ROW_H,
+    VersionListItem, VersionsPanelState, format_byte_size, format_version_timestamp,
     now_epoch_secs,
 };
 use crate::workspace::{Closing, TabState, Workspace};
@@ -37,6 +44,8 @@ actions!(
         OpenCommandPalette,
         OpenFullTextSearch,
         ToggleVersionsPanel,
+        ToggleAgenda,
+        ToggleBacklinks,
     ]
 );
 
@@ -47,6 +56,11 @@ pub const TRAFFIC_LIGHTS_W: f32 = 78.0;
 pub const INACTIVE_PANE_OPACITY: f32 = 0.92;
 pub const PALETTE_W: f32 = 640.0;
 pub const SEARCH_W: f32 = 760.0;
+pub const SIDE_PANEL_W: f32 = 300.0;
+pub const AGENDA_MAX_W: f32 = 860.0;
+pub const AGENDA_ROW_H: f32 = 34.0;
+pub const AGENDA_SECTION_H: f32 = 30.0;
+pub const AGENDA_CHECKBOX_SIZE: f32 = 14.0;
 pub const MODAL_TOP: f32 = 68.0;
 pub const MODAL_INPUT_H: f32 = 48.0;
 pub const MODAL_ROW_H: f32 = 34.0;
@@ -70,6 +84,9 @@ pub fn bind_workspace_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-p", OpenCommandPalette, None),
         KeyBinding::new("cmd-shift-f", OpenFullTextSearch, None),
         KeyBinding::new("cmd-alt-h", ToggleVersionsPanel, None),
+        KeyBinding::new("cmd-j", ToggleAgenda, None),
+        KeyBinding::new("cmd-shift-a", ToggleAgenda, None),
+        KeyBinding::new("cmd-alt-b", ToggleBacklinks, None),
     ]);
 }
 
@@ -232,6 +249,14 @@ pub struct WorkspaceView {
     idle_snapshot_delay: Duration,
     idle_snapshot_task: Option<Task<()>>,
     _window_activation_sub: Subscription,
+    today_override: Option<Date>,
+    agenda_open: bool,
+    agenda_focus: FocusHandle,
+    agenda_state: Option<AgendaState>,
+    backlinks_open: bool,
+    backlinks_focus: FocusHandle,
+    backlinks_index: Option<VaultBacklinksIndex>,
+    backlinks_state: BacklinksPanelState,
 }
 
 impl WorkspaceView {
@@ -274,11 +299,20 @@ impl WorkspaceView {
             idle_snapshot_delay: IDLE_SNAPSHOT_DELAY,
             idle_snapshot_task: None,
             _window_activation_sub: window_activation_sub,
+            today_override: None,
+            agenda_open: false,
+            agenda_focus: cx.focus_handle(),
+            agenda_state: None,
+            backlinks_open: false,
+            backlinks_focus: cx.focus_handle(),
+            backlinks_index: None,
+            backlinks_state: BacklinksPanelState::new(),
         };
         if let Some(state) = initial {
             let tab = view.make_tab(NoteView::open(state), window, cx);
             view.workspace.open_tab(tab);
         }
+        view.refresh_backlinks_for_active(cx);
         view
     }
 
@@ -481,6 +515,75 @@ impl WorkspaceView {
         Self::vault_rel_path(vault_root, file_path)
     }
 
+    pub fn set_today(&mut self, today: Date) {
+        self.today_override = Some(today);
+        self.registry.set_today(today);
+        if let Some(agenda) = self.agenda_state.as_mut() {
+            agenda.set_today(today);
+        }
+    }
+
+    fn current_today(&self) -> Date {
+        self.today_override.unwrap_or_else(|| local_now().date())
+    }
+
+    pub fn is_agenda_open(&self) -> bool {
+        self.agenda_open
+    }
+
+    pub fn is_backlinks_open(&self) -> bool {
+        self.backlinks_open
+    }
+
+    pub fn agenda_state(&self) -> Option<&AgendaState> {
+        self.agenda_state.as_ref()
+    }
+
+    pub fn agenda_state_mut(&mut self) -> Option<&mut AgendaState> {
+        self.agenda_state.as_mut()
+    }
+
+    pub fn backlinks_state(&self) -> &BacklinksPanelState {
+        &self.backlinks_state
+    }
+
+    pub fn focus_backlinks(&self, window: &mut Window) {
+        if self.backlinks_open {
+            window.focus(&self.backlinks_focus);
+        }
+    }
+
+    fn ensure_agenda_state(&mut self) {
+        let today = self.current_today();
+        if let Some(agenda) = self.agenda_state.as_mut() {
+            if agenda.today() != today {
+                agenda.set_today(today);
+            }
+            return;
+        }
+        let state = match self.vault.as_deref() {
+            Some(vault) => AgendaState::build_for_vault(vault, today),
+            None => AgendaState::empty(today),
+        };
+        self.agenda_state = Some(state);
+    }
+
+    fn ensure_backlinks_index(&mut self) {
+        if self.backlinks_index.is_none()
+            && let Some(vault) = self.vault.as_deref()
+        {
+            self.backlinks_index = Some(VaultBacklinksIndex::build_for_vault(vault));
+        }
+    }
+
+    fn active_note_rel_path(&self, cx: &App) -> Option<PathBuf> {
+        let vault_root = self.vault.as_ref()?.root();
+        let editor = self.workspace.focused_tab()?.editor.read(cx);
+        let text = editor.note().text();
+        let file_path = text.file_path()?;
+        vault_relative_path(vault_root, file_path)
+    }
+
     pub fn refresh_versions_panel(&mut self, cx: &App) {
         let rel_path = self.focused_rel_path(cx);
         let Some(rel) = rel_path else {
@@ -508,11 +611,90 @@ impl WorkspaceView {
         }
     }
 
+    fn refresh_backlinks_for_active(&mut self, cx: &App) {
+        self.ensure_backlinks_index();
+        let active = self.active_note_rel_path(cx);
+        self.backlinks_state
+            .refresh(active.as_deref(), self.backlinks_index.as_ref());
+    }
+
+    pub fn refresh_vault_file(&mut self, rel_path: &Path, cx: &mut Context<Self>) {
+        if let Some(vault) = self.vault.as_deref() {
+            let root = vault.root().to_path_buf();
+            let full = root.join(rel_path);
+            if let Some(agenda) = self.agenda_state.as_mut() {
+                agenda.refresh_file_from_disk(&root, rel_path);
+            }
+            if let Some(index) = self.backlinks_index.as_mut() {
+                index.upsert_file_from_disk(rel_path, &full);
+            }
+            if let Some(search) = self.search_index.as_mut() {
+                let _ = search.upsert_file(rel_path, &full);
+            }
+        }
+        self.refresh_backlinks_for_active(cx);
+        cx.notify();
+    }
+
+    fn sync_open_tabs_into_agenda(&mut self, cx: &App) {
+        let Some(vault_root) = self.vault.as_ref().map(|v| v.root().to_path_buf()) else {
+            return;
+        };
+        let Some(agenda) = self.agenda_state.as_mut() else {
+            return;
+        };
+        for pane in self.workspace.panes() {
+            for tab in pane.tabs() {
+                let editor = tab.editor.read(cx);
+                let text = editor.note().text();
+                let Some(file_path) = text.file_path() else {
+                    continue;
+                };
+                if let Some(rel) = vault_relative_path(&vault_root, file_path) {
+                    let body = text.text();
+                    agenda.refresh_file_from_text(&rel, &body);
+                }
+            }
+        }
+    }
+
     pub fn toggle_versions_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.versions_panel_open = !self.versions_panel_open;
         if self.versions_panel_open {
             self.refresh_versions_panel(cx);
             window.focus(&self.versions_panel_focus);
+        } else {
+            self.focus_current(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_agenda(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agenda_open {
+            self.agenda_open = false;
+            self.focus_current(window, cx);
+            cx.notify();
+            return;
+        }
+        self.modal = None;
+        self.stop_modal_blink();
+        self.ensure_agenda_state();
+        self.sync_open_tabs_into_agenda(cx);
+        if let Some(agenda) = self.agenda_state.as_mut() {
+            agenda.select_first_task_or_header();
+        }
+        self.agenda_open = true;
+        window.focus(&self.agenda_focus);
+        cx.notify();
+    }
+
+    pub fn toggle_backlinks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.backlinks_open = !self.backlinks_open;
+        if self.backlinks_open {
+            self.refresh_backlinks_for_active(cx);
+            if self.modal.is_none() && !self.agenda_open {
+                window.focus(&self.backlinks_focus);
+            }
         } else {
             self.focus_current(window, cx);
         }
@@ -715,6 +897,63 @@ impl WorkspaceView {
         }
     }
 
+    pub fn toggle_agenda_task(
+        &mut self,
+        rel_path: &Path,
+        byte_offset: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(vault_root) = self.vault.as_ref().map(|v| v.root().to_path_buf()) else {
+            return false;
+        };
+        let full_path = vault_root.join(rel_path);
+        let canonical = fs::canonicalize(&full_path).unwrap_or(full_path.clone());
+        let today = self.current_today();
+        self.registry.set_today(today);
+
+        let updated_text = if let Some((pane, index)) = self.find_tab_by_path(&canonical, cx) {
+            let editor = self.workspace.panes()[pane].tabs()[index].editor.clone();
+            let mutated = editor.update(cx, |editor, cx| {
+                editor.toggle_task_at(byte_offset, Some(today), cx)
+            });
+            if !mutated {
+                return false;
+            }
+            Some(editor.read(cx).note().text().text())
+        } else {
+            let Ok(mut state) = EditorState::open_file(&canonical) else {
+                return false;
+            };
+            let result =
+                self.registry
+                    .execute_task_at(TaskCommand::Toggle, byte_offset, &mut state);
+            if !result.mutated {
+                return false;
+            }
+            if state.save().is_err() {
+                return false;
+            }
+            Some(state.text())
+        };
+
+        if let Some(body) = updated_text {
+            if let Some(agenda) = self.agenda_state.as_mut() {
+                agenda.refresh_file_from_text(rel_path, &body);
+            }
+            if let Some(index) = self.backlinks_index.as_mut() {
+                index.upsert_file_text(rel_path, &body);
+            }
+            if let Some(search) = self.search_index.as_mut() {
+                let _ = search.upsert_file(rel_path, &canonical);
+            }
+            self.refresh_backlinks_for_active(cx);
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn session_snapshot(&self, cx: &App) -> Option<Session> {
         let vault_root = self.vault.as_ref()?.root();
         let mut panes = Vec::new();
@@ -813,6 +1052,7 @@ impl WorkspaceView {
         if !built_panes.is_empty() {
             self.workspace
                 .replace_panes(built_panes, restored.focused_pane);
+            self.refresh_backlinks_for_active(cx);
             self.focus_current(window, cx);
             cx.notify();
         }
@@ -851,6 +1091,7 @@ impl WorkspaceView {
         if !split && let Some((pane, index)) = self.find_tab_by_path(&canonical, cx) {
             self.trigger_snapshot_if_dirty(None, cx);
             self.version_preview = None;
+            self.agenda_open = false;
             self.workspace.activate_tab(pane, index);
             if let Some(offset) = caret_offset {
                 let editor = self.workspace.panes()[pane].tabs()[index].editor.clone();
@@ -859,6 +1100,7 @@ impl WorkspaceView {
             if self.versions_panel_open {
                 self.refresh_versions_panel(cx);
             }
+            self.refresh_backlinks_for_active(cx);
             self.focus_current(window, cx);
             self.save_session(cx);
             cx.notify();
@@ -888,6 +1130,7 @@ impl WorkspaceView {
         let tab = self.make_tab(note, window, cx);
         self.trigger_snapshot_if_dirty(None, cx);
         self.version_preview = None;
+        self.agenda_open = false;
         if split && self.workspace.focused_tab().is_some() {
             self.workspace.split_right(move |_| tab);
         } else {
@@ -896,6 +1139,7 @@ impl WorkspaceView {
         if self.versions_panel_open {
             self.refresh_versions_panel(cx);
         }
+        self.refresh_backlinks_for_active(cx);
         self.focus_current(window, cx);
         self.save_session(cx);
         cx.notify();
@@ -934,6 +1178,10 @@ impl WorkspaceView {
     pub fn focus_current(&self, window: &mut Window, cx: &mut App) {
         if self.modal.is_some() {
             window.focus(&self.modal_focus);
+            return;
+        }
+        if self.agenda_open {
+            window.focus(&self.agenda_focus);
             return;
         }
         if let Some(preview) = self.version_preview.as_ref() {
@@ -1061,6 +1309,202 @@ impl WorkspaceView {
         self.open_full_text_search(window, cx);
     }
 
+    fn on_toggle_agenda(&mut self, _: &ToggleAgenda, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_agenda(window, cx);
+    }
+
+    fn on_toggle_backlinks(
+        &mut self,
+        _: &ToggleBacklinks,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_backlinks(window, cx);
+    }
+
+    fn on_agenda_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.agenda_open || self.modal.is_some() {
+            return;
+        }
+        let keystroke = &event.keystroke;
+        let key = keystroke.key.as_str();
+        let mods = keystroke.modifiers;
+
+        if key == "escape" {
+            self.agenda_open = false;
+            self.focus_current(window, cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        if mods.platform {
+            if key == "enter"
+                && let Some(task) = self
+                    .agenda_state
+                    .as_ref()
+                    .and_then(AgendaState::selected_task)
+            {
+                let rel_path = task.rel_path;
+                let offset = task.byte_offset;
+                self.agenda_open = false;
+                self.open_note_path(&rel_path, true, Some(offset), window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+
+        if key == "up" || (!mods.control && !mods.alt && key == "k") {
+            if let Some(agenda) = self.agenda_state.as_mut() {
+                agenda.move_up();
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
+
+        if key == "down" || (!mods.control && !mods.alt && key == "j") {
+            if let Some(agenda) = self.agenda_state.as_mut() {
+                agenda.move_down();
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
+
+        if !mods.control && !mods.alt && key.eq_ignore_ascii_case("g") {
+            if let Some(agenda) = self.agenda_state.as_mut() {
+                if mods.shift {
+                    agenda.select_last();
+                } else {
+                    agenda.select_first();
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
+
+        if key == "left" || (!mods.control && !mods.alt && key == "h") {
+            if let Some(agenda) = self.agenda_state.as_mut() {
+                agenda.collapse_selected();
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
+
+        if key == "right" || (!mods.control && !mods.alt && key == "l") {
+            if let Some(agenda) = self.agenda_state.as_mut() {
+                agenda.expand_selected();
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
+
+        if key == "enter" {
+            let selected = self
+                .agenda_state
+                .as_ref()
+                .and_then(AgendaState::selected_item);
+            match selected {
+                Some(AgendaNavItem::Task(task)) => {
+                    self.agenda_open = false;
+                    self.open_note_path(&task.rel_path, false, Some(task.byte_offset), window, cx);
+                }
+                Some(AgendaNavItem::Section { kind, .. }) => {
+                    if let Some(agenda) = self.agenda_state.as_mut() {
+                        agenda.toggle_section(kind);
+                    }
+                    cx.notify();
+                }
+                None => {}
+            }
+            cx.stop_propagation();
+            return;
+        }
+
+        if (key == "space" || (!mods.control && !mods.alt && !mods.shift && key == "x"))
+            && let Some(task) = self
+                .agenda_state
+                .as_ref()
+                .and_then(AgendaState::selected_task)
+        {
+            self.toggle_agenda_task(&task.rel_path, task.byte_offset, cx);
+            cx.stop_propagation();
+        }
+    }
+
+    fn on_backlinks_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.backlinks_open || self.modal.is_some() {
+            return;
+        }
+        let keystroke = &event.keystroke;
+        let key = keystroke.key.as_str();
+        let mods = keystroke.modifiers;
+
+        if key == "escape" {
+            self.focus_current(window, cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        if key == "enter" {
+            if let Some(entry) = self.backlinks_state.selected_entry().cloned() {
+                self.agenda_open = false;
+                self.open_note_path(
+                    &entry.source_path,
+                    mods.platform,
+                    Some(entry.byte_offset),
+                    window,
+                    cx,
+                );
+                cx.stop_propagation();
+            }
+            return;
+        }
+
+        if mods.platform {
+            return;
+        }
+
+        if key == "up" || (!mods.control && !mods.alt && key == "k") {
+            self.backlinks_state.move_up();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        if key == "down" || (!mods.control && !mods.alt && key == "j") {
+            self.backlinks_state.move_down();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        if !mods.control && !mods.alt && key.eq_ignore_ascii_case("g") {
+            if mods.shift {
+                self.backlinks_state.select_last();
+            } else {
+                self.backlinks_state.select_first();
+            }
+            cx.stop_propagation();
+            cx.notify();
+        }
+    }
+
     fn execute_command_name(
         &mut self,
         name: &CommandName,
@@ -1078,6 +1522,14 @@ impl WorkspaceView {
             }
             "search.open" => {
                 self.open_full_text_search(window, cx);
+                return;
+            }
+            "agenda.toggle" => {
+                self.toggle_agenda(window, cx);
+                return;
+            }
+            "backlinks.toggle" => {
+                self.toggle_backlinks(window, cx);
                 return;
             }
             "workspace.split_right" => {
@@ -1238,6 +1690,7 @@ impl WorkspaceView {
         let focusing = cx.on_focus_in(&focus, window, move |this, _, cx| {
             if let Some((pane, _)) = this.workspace.position_of(|tab| tab.editor == watched) {
                 this.workspace.focus_pane(pane);
+                this.refresh_backlinks_for_active(cx);
                 cx.notify();
             }
         });
@@ -1267,19 +1720,27 @@ impl WorkspaceView {
                 }
             }
             EditorEvent::Saved => {
-                let saved_path = editor
-                    .read(cx)
-                    .note()
-                    .text()
-                    .file_path()
-                    .map(Path::to_path_buf);
-                if let (Some(vault), Some(path)) = (self.vault.as_deref(), saved_path.as_deref()) {
-                    if let (Some(index), Ok(rel)) =
-                        (self.search_index.as_mut(), path.strip_prefix(vault.root()))
-                    {
-                        let _ = index.upsert_file(rel, path);
+                if let Some(vault_root) = self.vault.as_ref().map(|v| v.root().to_path_buf())
+                    && let Some(path) = editor
+                        .read(cx)
+                        .note()
+                        .text()
+                        .file_path()
+                        .map(Path::to_path_buf)
+                {
+                    if let Some(rel) = vault_relative_path(&vault_root, &path) {
+                        let body = editor.read(cx).note().text().text();
+                        if let Some(index) = self.search_index.as_mut() {
+                            let _ = index.upsert_file(&rel, &path);
+                        }
+                        if let Some(agenda) = self.agenda_state.as_mut() {
+                            agenda.refresh_file_from_text(&rel, &body);
+                        }
+                        if let Some(backlinks) = self.backlinks_index.as_mut() {
+                            backlinks.upsert_file_text(&rel, &body);
+                        }
                     }
-                    if let Some(rel) = Self::vault_rel_path(vault.root(), path)
+                    if let Some(rel) = Self::vault_rel_path(&vault_root, &path)
                         && let Some(service) = self.snapshots.as_mut()
                     {
                         service.mark_dirty_file(rel);
@@ -1290,6 +1751,7 @@ impl WorkspaceView {
                         }
                     }
                 }
+                self.refresh_backlinks_for_active(cx);
                 self.save_session(cx);
                 cx.notify();
             }
@@ -1301,6 +1763,8 @@ impl WorkspaceView {
                     self.open_quick_open(QuickOpenMode::Commands, window, cx);
                 }
                 CommandAction::OpenFullTextSearch => self.open_full_text_search(window, cx),
+                CommandAction::ToggleAgenda => self.toggle_agenda(window, cx),
+                CommandAction::ToggleBacklinks => self.toggle_backlinks(window, cx),
                 CommandAction::SplitRight => self.on_split_right(&SplitRight, window, cx),
                 CommandAction::ToggleVersions => self.toggle_versions_panel(window, cx),
                 CommandAction::ToggleVim
@@ -1372,6 +1836,7 @@ impl WorkspaceView {
             if self.versions_panel_open {
                 self.refresh_versions_panel(cx);
             }
+            self.refresh_backlinks_for_active(cx);
             self.focus_current(window, cx);
             self.save_session(cx);
             cx.notify();
@@ -1394,7 +1859,12 @@ impl WorkspaceView {
         }
     }
 
-    fn render_tab_strip(&self, pane: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_tab_strip(
+        &self,
+        pane: usize,
+        show_panel_toggles: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let theme = &self.theme;
         let mut strip = div()
             .id(("tab-strip", pane))
@@ -1471,10 +1941,12 @@ impl WorkspaceView {
                         {
                             this.trigger_snapshot_if_dirty(None, cx);
                             this.version_preview = None;
+                            this.agenda_open = false;
                             this.workspace.activate_tab(pane, index);
                             if this.versions_panel_open {
                                 this.refresh_versions_panel(cx);
                             }
+                            this.refresh_backlinks_for_active(cx);
                             this.focus_current(window, cx);
                             this.save_session(cx);
                             cx.notify();
@@ -1482,31 +1954,614 @@ impl WorkspaceView {
                     })),
             );
         }
-        if pane + 1 == self.workspace.panes().len() {
-            let panel_open = self.versions_panel_open;
+        if show_panel_toggles {
+            let agenda_active = self.agenda_open;
+            let backlinks_active = self.backlinks_open;
+            let versions_active = self.versions_panel_open;
+            let backlinks_count = self.backlinks_state.entries().len();
+            let backlinks_label = if backlinks_count > 0 {
+                format!("Backlinks {backlinks_count}")
+            } else {
+                "Backlinks".to_owned()
+            };
             strip = strip.child(div().flex_1()).child(
                 div()
-                    .id("toggle-versions-button")
                     .flex()
+                    .flex_row()
                     .items_center()
-                    .h(px(PANE_TAB_H))
-                    .px(px(8.0))
-                    .rounded(px(5.0))
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .when(panel_open, |btn| {
-                        btn.bg(theme.accent_soft).text_color(theme.accent)
-                    })
-                    .when(!panel_open, |btn| btn.text_color(theme.text_muted))
-                    .child("Versions")
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.toggle_versions_panel(window, cx);
-                    })),
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .id("titlebar-agenda-toggle")
+                            .flex()
+                            .items_center()
+                            .h(px(PANE_TAB_H))
+                            .px(px(8.0))
+                            .rounded(px(5.0))
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .when(agenda_active, |btn| {
+                                btn.bg(theme.accent_soft).text_color(theme.accent)
+                            })
+                            .when(!agenda_active, |btn| btn.text_color(theme.text_muted))
+                            .child("Agenda")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.toggle_agenda(window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("titlebar-backlinks-toggle")
+                            .flex()
+                            .items_center()
+                            .h(px(PANE_TAB_H))
+                            .px(px(8.0))
+                            .rounded(px(5.0))
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .when(backlinks_active, |btn| {
+                                btn.bg(theme.accent_soft).text_color(theme.accent)
+                            })
+                            .when(!backlinks_active, |btn| btn.text_color(theme.text_muted))
+                            .child(SharedString::from(backlinks_label))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.toggle_backlinks(window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("toggle-versions-button")
+                            .flex()
+                            .items_center()
+                            .h(px(PANE_TAB_H))
+                            .px(px(8.0))
+                            .rounded(px(5.0))
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .when(versions_active, |btn| {
+                                btn.bg(theme.accent_soft).text_color(theme.accent)
+                            })
+                            .when(!versions_active, |btn| btn.text_color(theme.text_muted))
+                            .child("Versions")
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.toggle_versions_panel(window, cx);
+                            })),
+                    ),
             );
         }
         strip
+    }
+
+    fn render_agenda_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = &self.theme;
+        let today = self.current_today();
+        let month = MONTHS[usize::from(today.month().unsigned_abs()) - 1];
+        let date_str = format!("{month} {}, {}", today.day(), today.year());
+
+        let (open_tasks, note_count, items, selected_index) = match self.agenda_state.as_ref() {
+            Some(agenda) => (
+                agenda.total_open_tasks(),
+                agenda.open_task_note_count(),
+                agenda.visible_items(),
+                agenda.selected_index(),
+            ),
+            None => (0, 0, Vec::new(), 0),
+        };
+        let summary = format!(
+            "{open_tasks} open {} in {note_count} {}",
+            if open_tasks == 1 { "task" } else { "tasks" },
+            if note_count == 1 { "note" } else { "notes" }
+        );
+
+        let tag_look = theme.pill_look(PillState::Tag);
+        let mut list = div()
+            .id("agenda-list")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .max_w(px(AGENDA_MAX_W))
+            .px(px(28.0))
+            .py(px(12.0))
+            .gap(px(2.0))
+            .overflow_y_scroll();
+
+        if items.is_empty() {
+            list = list.child(
+                div()
+                    .py(px(24.0))
+                    .text_size(px(14.0))
+                    .text_color(theme.text_muted)
+                    .child("No open tasks in this vault."),
+            );
+        } else {
+            for (idx, item) in items.into_iter().enumerate() {
+                let is_selected = idx == selected_index;
+                match item {
+                    AgendaNavItem::Section {
+                        kind,
+                        count,
+                        flagged,
+                        collapsed,
+                    } => {
+                        let is_overdue = kind == SectionKind::Overdue;
+                        let chevron = if collapsed { "\u{25B8}" } else { "\u{25BE}" };
+                        let header_color = if is_overdue {
+                            theme.danger
+                        } else {
+                            theme.text_secondary
+                        };
+                        let rule_color = if is_overdue {
+                            theme.danger_line
+                        } else {
+                            theme.border
+                        };
+                        list = list.child(
+                            div()
+                                .id(("agenda-section", idx))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .h(px(AGENDA_SECTION_H))
+                                .mt(px(if idx == 0 { 0.0 } else { 10.0 }))
+                                .px(px(8.0))
+                                .rounded(px(5.0))
+                                .border_b_1()
+                                .border_color(rule_color)
+                                .when(is_selected, |el| el.bg(theme.accent_soft))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(header_color)
+                                        .child(chevron)
+                                        .child(section_title(kind))
+                                        .child(
+                                            div()
+                                                .text_color(if is_overdue {
+                                                    theme.danger
+                                                } else {
+                                                    theme.text_muted
+                                                })
+                                                .font_weight(FontWeight::NORMAL)
+                                                .child(SharedString::from(count.to_string())),
+                                        )
+                                        .when(flagged > 0, |el| {
+                                            el.child(div().text_color(theme.danger).child(
+                                                SharedString::from(format!(
+                                                    "\u{00B7} \u{26A0} {flagged}"
+                                                )),
+                                            ))
+                                        }),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(agenda) = this.agenda_state.as_mut() {
+                                        agenda.select(idx);
+                                        agenda.toggle_section(kind);
+                                    }
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    AgendaNavItem::Task(task) => {
+                        let jump_path = task.rel_path.clone();
+                        let jump_offset = task.byte_offset;
+                        let toggle_path = task.rel_path.clone();
+                        let toggle_offset = task.byte_offset;
+                        let is_overdue = task.section == SectionKind::Overdue;
+
+                        let priority_badge = match task.priority {
+                            Some(Priority::High) => Some(("!", theme.warning)),
+                            Some(Priority::Med) => Some(("!med", theme.text_secondary)),
+                            Some(Priority::Low) => Some(("\u{2193}", theme.text_muted)),
+                            None => None,
+                        };
+
+                        let mut left = div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .min_w_0()
+                            .flex_1();
+
+                        left = left.child(
+                            div()
+                                .id(("agenda-checkbox", idx))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .w(px(AGENDA_CHECKBOX_SIZE))
+                                .h(px(AGENDA_CHECKBOX_SIZE))
+                                .flex_none()
+                                .rounded(px(3.5))
+                                .border_1()
+                                .border_color(theme.border_strong)
+                                .bg(theme.surface)
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_agenda_task(&toggle_path, toggle_offset, cx);
+                                })),
+                        );
+
+                        if let Some((mark, color)) = priority_badge {
+                            left = left.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(color)
+                                    .child(mark),
+                            );
+                        }
+
+                        left = left.child(
+                            div()
+                                .text_size(px(13.5))
+                                .text_color(theme.text)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(SharedString::from(task.title)),
+                        );
+
+                        if task.repeat.is_some() {
+                            left = left.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(12.0))
+                                    .text_color(theme.text_muted)
+                                    .child("\u{21BB}"),
+                            );
+                        }
+
+                        if task.flagged {
+                            left = left.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(12.0))
+                                    .text_color(theme.danger)
+                                    .child("\u{26A0}"),
+                            );
+                        }
+
+                        for tag in task.inline_tags {
+                            left = left.child(
+                                div()
+                                    .flex_none()
+                                    .px(px(6.0))
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .bg(tag_look.fill)
+                                    .text_size(px(11.0))
+                                    .text_color(tag_look.text)
+                                    .child(SharedString::from(tag)),
+                            );
+                        }
+
+                        let mut right = div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .flex_none()
+                            .pl(px(12.0));
+
+                        if let Some(when_label) = task.when_label {
+                            right = right.child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .when(is_overdue, |el| {
+                                        el.font_weight(FontWeight::MEDIUM).text_color(theme.danger)
+                                    })
+                                    .when(!is_overdue, |el| el.text_color(theme.text_muted))
+                                    .child(SharedString::from(when_label)),
+                            );
+                        }
+
+                        if let Some(due_badge) = task.due_badge {
+                            right = right.child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .border_1()
+                                    .border_color(theme.pill_border)
+                                    .text_size(px(11.0))
+                                    .text_color(theme.pill_text)
+                                    .child(SharedString::from(due_badge)),
+                            );
+                        }
+
+                        right = right.child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(theme.text_muted)
+                                .child(SharedString::from(task.note_name)),
+                        );
+
+                        list = list.child(
+                            div()
+                                .id(("agenda-task", idx))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .h(px(AGENDA_ROW_H))
+                                .px(px(10.0))
+                                .rounded(px(6.0))
+                                .when(is_selected, |row| row.bg(theme.accent_soft))
+                                .child(left)
+                                .child(right)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.agenda_open = false;
+                                    this.open_note_path(
+                                        &jump_path,
+                                        false,
+                                        Some(jump_offset),
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        );
+                    }
+                }
+            }
+        }
+
+        div()
+            .id("agenda-view")
+            .flex()
+            .flex_col()
+            .items_center()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .bg(theme.bg)
+            .font_family(theme.ui_font_family)
+            .track_focus(&self.agenda_focus)
+            .on_key_down(cx.listener(Self::on_agenda_key_down))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_baseline()
+                    .justify_between()
+                    .w_full()
+                    .max_w(px(AGENDA_MAX_W))
+                    .px(px(28.0))
+                    .pt(px(20.0))
+                    .pb(px(10.0))
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_baseline()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .text_size(px(20.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text)
+                                    .child("Agenda"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .text_color(theme.text_muted)
+                                    .child(SharedString::from(date_str)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(theme.text_muted)
+                            .child(SharedString::from(summary)),
+                    ),
+            )
+            .child(list)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .w_full()
+                    .h(px(30.0))
+                    .px(px(16.0))
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .bg(theme.chrome)
+                    .text_size(px(11.0))
+                    .text_color(theme.text_muted)
+                    .child("\u{2191}\u{2193}/jk move \u{00B7} \u{2190}\u{2192}/hl fold \u{00B7} \u{2423}/x done \u{00B7} \u{21A9} open \u{00B7} \u{2318}J close"),
+            )
+    }
+
+    fn render_backlinks_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = &self.theme;
+        let entries = self.backlinks_state.entries();
+        let selected_index = self.backlinks_state.selected_index();
+        let target_label = self
+            .backlinks_state
+            .target_path()
+            .map(|p| tab_title(Some(p)))
+            .unwrap_or_else(|| "No active note".to_owned());
+
+        let mut list = div()
+            .id("backlinks-list")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .p(px(8.0))
+            .gap(px(4.0))
+            .overflow_y_scroll();
+
+        if self.backlinks_state.target_path().is_none() {
+            list = list.child(
+                div()
+                    .px(px(8.0))
+                    .py(px(12.0))
+                    .text_size(px(12.5))
+                    .text_color(theme.text_muted)
+                    .child("Open a vault note to inspect backlinks."),
+            );
+        } else if entries.is_empty() {
+            list = list.child(
+                div()
+                    .px(px(8.0))
+                    .py(px(12.0))
+                    .text_size(px(12.5))
+                    .text_color(theme.text_muted)
+                    .child("No linked mentions."),
+            );
+        } else {
+            for (idx, entry) in entries.iter().enumerate() {
+                let is_selected = idx == selected_index;
+                let source_path = entry.source_path.clone();
+                let offset = entry.byte_offset;
+                list = list.child(
+                    div()
+                        .id(("backlink-row", idx))
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .rounded(px(6.0))
+                        .when(is_selected, |el| el.bg(theme.accent_soft))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.text)
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .child(SharedString::from(entry.source_title.clone())),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(11.0))
+                                        .text_color(theme.text_muted)
+                                        .child(SharedString::from(format!("Ln {}", entry.line))),
+                                ),
+                        )
+                        .when(!entry.source_folder.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(theme.text_muted)
+                                    .child(SharedString::from(entry.source_folder.clone())),
+                            )
+                        })
+                        .child(render_highlighted_snippet(
+                            &entry.snippet,
+                            Some(&entry.highlight),
+                            theme,
+                        ))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.backlinks_state.select(idx);
+                            this.agenda_open = false;
+                            this.open_note_path(&source_path, false, Some(offset), window, cx);
+                        })),
+                );
+            }
+        }
+
+        div()
+            .id("backlinks-panel")
+            .flex()
+            .flex_col()
+            .w(px(SIDE_PANEL_W))
+            .flex_none()
+            .h_full()
+            .bg(theme.chrome)
+            .border_l_1()
+            .border_color(theme.border)
+            .font_family(theme.ui_font_family)
+            .track_focus(&self.backlinks_focus)
+            .on_key_down(cx.listener(Self::on_backlinks_key_down))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .h(px(38.0))
+                    .px(px(12.0))
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.text)
+                                    .child("Backlinks"),
+                            )
+                            .child(
+                                div()
+                                    .px(px(5.0))
+                                    .rounded(px(4.0))
+                                    .bg(theme.tag_bg)
+                                    .text_size(px(11.0))
+                                    .text_color(theme.text_muted)
+                                    .child(SharedString::from(entries.len().to_string())),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(theme.text_muted)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(SharedString::from(target_label)),
+                    ),
+            )
+            .child(list)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .h(px(30.0))
+                    .px(px(12.0))
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .text_size(px(11.0))
+                    .text_color(theme.text_muted)
+                    .child("\u{2191}\u{2193}/jk move \u{00B7} \u{21A9} open \u{00B7} \u{2318}\u{21A9} split"),
+            )
     }
 
     fn render_status_bar(&self, cx: &mut App) -> impl IntoElement {
@@ -2311,6 +3366,18 @@ impl WorkspaceView {
     }
 }
 
+fn vault_relative_path(vault_root: &Path, file_path: &Path) -> Option<PathBuf> {
+    if let Some(rel) = relative_session_path(vault_root, file_path) {
+        return Some(PathBuf::from(rel));
+    }
+    let canonical_file = fs::canonicalize(file_path).ok()?;
+    if let Some(rel) = relative_session_path(vault_root, &canonical_file) {
+        return Some(PathBuf::from(rel));
+    }
+    let canonical_root = fs::canonicalize(vault_root).ok()?;
+    relative_session_path(&canonical_root, &canonical_file).map(PathBuf::from)
+}
+
 fn empty_modal_row(theme: &EditorTheme, message: &'static str) -> impl IntoElement {
     div()
         .flex()
@@ -2454,58 +3521,82 @@ impl Render for WorkspaceView {
         self.schedule_modal_blink(now, window, cx);
         let theme = self.theme.clone();
         let focused = self.workspace.focused_pane();
-        let mut panes = div().flex().flex_row().flex_1().w_full().min_h_0();
-        for pane in 0..self.workspace.panes().len() {
-            let strip = self.render_tab_strip(pane, cx);
-            let preview_banner_and_editor = self
-                .version_preview
-                .as_ref()
-                .filter(|preview| {
-                    pane == focused
-                        && self.workspace.panes()[pane]
-                            .active_tab()
-                            .is_some_and(|tab| tab.editor == preview.target_editor)
-                })
-                .map(|preview| {
-                    (
-                        self.render_preview_banner(preview, cx),
-                        preview.preview_editor.clone(),
-                    )
-                });
-            let mut content = div()
+        let main_area = if self.agenda_open {
+            let strip = self.render_tab_strip(0, true, cx);
+            div()
                 .flex()
                 .flex_col()
                 .flex_1()
-                .min_h_0()
-                .w_full()
-                .bg(theme.bg)
-                .when(pane != focused, |content| {
-                    content.opacity(INACTIVE_PANE_OPACITY)
-                });
-            if let Some((banner, preview_editor)) = preview_banner_and_editor {
-                content = content
-                    .child(banner)
-                    .child(div().flex_1().min_h_0().w_full().child(preview_editor));
-            } else if let Some(tab) = self.workspace.panes()[pane].active_tab() {
-                content =
-                    content.child(div().flex_1().min_h_0().w_full().child(tab.editor.clone()));
-            }
-            panes = panes.child(
-                div()
+                .min_w_0()
+                .h_full()
+                .child(strip)
+                .child(self.render_agenda_view(cx))
+        } else {
+            let pane_count = self.workspace.panes().len();
+            let mut panes = div().flex().flex_row().flex_1().min_w_0().h_full();
+            for pane in 0..pane_count {
+                let strip = self.render_tab_strip(pane, pane + 1 == pane_count, cx);
+                let preview_banner_and_editor = self
+                    .version_preview
+                    .as_ref()
+                    .filter(|preview| {
+                        pane == focused
+                            && self.workspace.panes()[pane]
+                                .active_tab()
+                                .is_some_and(|tab| tab.editor == preview.target_editor)
+                    })
+                    .map(|preview| {
+                        (
+                            self.render_preview_banner(preview, cx),
+                            preview.preview_editor.clone(),
+                        )
+                    });
+                let mut content = div()
                     .flex()
                     .flex_col()
                     .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .when(pane > 0, |column| {
-                        column.border_l_1().border_color(theme.border)
-                    })
-                    .child(strip)
-                    .child(content),
-            );
+                    .min_h_0()
+                    .w_full()
+                    .bg(theme.bg)
+                    .when(pane != focused, |content| {
+                        content.opacity(INACTIVE_PANE_OPACITY)
+                    });
+                if let Some((banner, preview_editor)) = preview_banner_and_editor {
+                    content = content
+                        .child(banner)
+                        .child(div().flex_1().min_h_0().w_full().child(preview_editor));
+                } else if let Some(tab) = self.workspace.panes()[pane].active_tab() {
+                    content =
+                        content.child(div().flex_1().min_h_0().w_full().child(tab.editor.clone()));
+                }
+                panes = panes.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .when(pane > 0, |column| {
+                            column.border_l_1().border_color(theme.border)
+                        })
+                        .child(strip)
+                        .child(content),
+                );
+            }
+            panes
+        };
+        let mut body = div()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .w_full()
+            .min_h_0()
+            .child(main_area);
+        if self.backlinks_open {
+            body = body.child(self.render_backlinks_panel(cx));
         }
         if self.versions_panel_open {
-            panes = panes.child(self.render_versions_panel(cx));
+            body = body.child(self.render_versions_panel(cx));
         }
         div()
             .relative()
@@ -2522,7 +3613,9 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::on_open_command_palette))
             .on_action(cx.listener(Self::on_open_full_text_search))
             .on_action(cx.listener(Self::on_toggle_versions_panel))
-            .child(panes)
+            .on_action(cx.listener(Self::on_toggle_agenda))
+            .on_action(cx.listener(Self::on_toggle_backlinks))
+            .child(body)
             .child(self.render_status_bar(cx))
             .children(self.render_modal(now, cx))
     }

@@ -1,3 +1,5 @@
+pub mod agenda_view;
+pub mod backlinks;
 pub mod caret_blink;
 pub mod clock;
 pub mod command_palette;
@@ -28,6 +30,11 @@ pub mod vim_host;
 pub mod workspace;
 pub mod workspace_view;
 
+pub use agenda_view::{
+    AgendaNavItem, AgendaState, AgendaTaskItem, SECTION_ORDER, section_title,
+    split_title_and_inline_tags,
+};
+pub use backlinks::{BacklinkEntry, BacklinksPanelState, VaultBacklinksIndex};
 pub use caret_blink::CaretBlink;
 pub use command_palette::{CommandMatch, CommandPaletteState, rank_commands};
 pub use command_registry::{
@@ -63,13 +70,14 @@ pub use shaper::GpuiTextShaper;
 pub use task_feedback::{CompletionFeedback, Toast};
 pub use theme::{EditorTheme, TaskTone};
 pub use versions::{
-    IDLE_SNAPSHOT_DELAY, PANEL_HEADER_H, QUIT_SNAPSHOT_TIMEOUT, SIDE_PANEL_W, SnapshotService,
-    VERSION_ROW_H, VaultDbVersionSink, VersionListItem, VersionsPanelState,
-    format_relative_snapshot_age, format_version_timestamp,
+    IDLE_SNAPSHOT_DELAY, PANEL_HEADER_H, QUIT_SNAPSHOT_TIMEOUT, SnapshotService, VERSION_ROW_H,
+    VaultDbVersionSink, VersionListItem, VersionsPanelState, format_relative_snapshot_age,
+    format_version_timestamp,
 };
 pub use vim_host::{VimHost, VimStepReport};
 pub use workspace::{Closing, Pane, TabState, Workspace};
 pub use workspace_view::{
-    ActiveModal, CloseActiveTab, OpenCommandPalette, OpenFileFinder, OpenFullTextSearch,
-    SplitRight, ToggleVersionsPanel, WorkspaceView, allows_quit, bind_quit, bind_workspace_keys,
+    AGENDA_MAX_W, AGENDA_ROW_H, AGENDA_SECTION_H, ActiveModal, CloseActiveTab, OpenCommandPalette,
+    OpenFileFinder, OpenFullTextSearch, SIDE_PANEL_W, SplitRight, ToggleAgenda, ToggleBacklinks,
+    ToggleVersionsPanel, WorkspaceView, allows_quit, bind_quit, bind_workspace_keys,
 };

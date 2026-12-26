@@ -18,6 +18,8 @@ use crate::workspace_view::CONFLICTED_CLOSE;
 pub enum CommandAction {
     ToggleVim,
     ToggleVersions,
+    ToggleAgenda,
+    ToggleBacklinks,
     CloseTab,
     ForceCloseTab,
     OpenFileFinder,
@@ -137,6 +139,12 @@ impl CommandRegistry {
             ("finder.open", "Find file", Some("\u{2318}P")),
             ("palette.open", "Command palette", Some("\u{21E7}\u{2318}P")),
             ("search.open", "Full-text search", Some("\u{21E7}\u{2318}F")),
+            ("agenda.toggle", "Toggle Agenda", Some("\u{2318}J")),
+            (
+                "backlinks.toggle",
+                "Toggle Backlinks",
+                Some("\u{2325}\u{2318}B"),
+            ),
             ("workspace.split_right", "Split right", Some("\u{2318}\\")),
             (
                 "versions.toggle",
@@ -251,6 +259,8 @@ impl CommandRegistry {
             "finder.open" => CommandResult::action(CommandAction::OpenFileFinder),
             "palette.open" => CommandResult::action(CommandAction::OpenCommandPalette),
             "search.open" => CommandResult::action(CommandAction::OpenFullTextSearch),
+            "agenda.toggle" => CommandResult::action(CommandAction::ToggleAgenda),
+            "backlinks.toggle" => CommandResult::action(CommandAction::ToggleBacklinks),
             "workspace.split_right" => CommandResult::action(CommandAction::SplitRight),
             "versions.toggle" => CommandResult::action(CommandAction::ToggleVersions),
             "view.toggle_vim" => CommandResult::action(CommandAction::ToggleVim),
