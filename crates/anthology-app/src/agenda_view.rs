@@ -1,0 +1,453 @@
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use anthology_parse::{Inline, parse};
+use anthology_vault::agenda::{Priority, SectionKind, TaskState};
+use anthology_vault::agenda_index::{AgendaIndex, Row, TaskDate, VaultPath};
+use anthology_vault::dates::RepeatRule;
+use anthology_vault::disk_guard::read_guarded;
+use anthology_vault::repeat::TaskDates;
+use anthology_vault::tasks::task_lines;
+use jiff::civil::Date;
+
+use crate::fuzzy_finder::collect_vault_notes;
+use crate::pill::date_label;
+use crate::vault::VaultSource;
+
+pub const SECTION_ORDER: [SectionKind; 4] = [
+    SectionKind::Overdue,
+    SectionKind::Today,
+    SectionKind::Upcoming,
+    SectionKind::Inbox,
+];
+
+pub fn section_title(kind: SectionKind) -> &'static str {
+    match kind {
+        SectionKind::Overdue => "Overdue",
+        SectionKind::Today => "Today",
+        SectionKind::Upcoming => "Upcoming",
+        SectionKind::Inbox => "Inbox",
+    }
+}
+
+fn section_slot(kind: SectionKind) -> usize {
+    match kind {
+        SectionKind::Overdue => 0,
+        SectionKind::Today => 1,
+        SectionKind::Upcoming => 2,
+        SectionKind::Inbox => 3,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgendaTaskItem {
+    pub section: SectionKind,
+    pub rel_path: PathBuf,
+    pub note_name: String,
+    pub byte_offset: usize,
+    pub state: TaskState,
+    pub priority: Option<Priority>,
+    pub title: String,
+    pub inline_tags: Vec<String>,
+    pub dates: TaskDates,
+    pub repeat: Option<RepeatRule>,
+    pub scheduled_days_ago: Option<u32>,
+    pub when_label: Option<String>,
+    pub due_badge: Option<String>,
+    pub flagged: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgendaNavItem {
+    Section {
+        kind: SectionKind,
+        count: usize,
+        flagged: usize,
+        collapsed: bool,
+    },
+    Task(AgendaTaskItem),
+}
+
+pub fn split_title_and_inline_tags(raw: &str) -> (String, Vec<String>) {
+    let document = parse(raw);
+    let mut tag_spans = Vec::new();
+    let mut tags = Vec::new();
+    for block in document.blocks() {
+        for node in block.nodes() {
+            for inline in &node.inlines {
+                if let Inline::Tag { span, .. } = inline
+                    && let Some(slice) = span.slice(raw)
+                {
+                    tag_spans.push(*span);
+                    tags.push(slice.to_owned());
+                }
+            }
+        }
+    }
+    if tag_spans.is_empty() {
+        return (raw.to_owned(), Vec::new());
+    }
+    tag_spans.sort_by_key(|span| (span.start, span.end));
+    let mut title = String::new();
+    let mut cursor = 0usize;
+    for span in tag_spans {
+        if span.start >= cursor && span.end <= raw.len() {
+            title.push_str(&raw[cursor..span.start]);
+            title.push(' ');
+            cursor = span.end;
+        }
+    }
+    if cursor < raw.len() {
+        title.push_str(&raw[cursor..]);
+    }
+    let clean = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    (clean, tags)
+}
+
+fn days_between(from: Date, to: Date) -> i64 {
+    i64::from(
+        from.until(to)
+            .expect("the day difference of two civil dates always fits a jiff Span")
+            .get_days(),
+    )
+}
+
+fn note_display_name(path: &Path) -> String {
+    match path.file_name() {
+        Some(name) => {
+            let name = name.to_string_lossy();
+            name.strip_suffix(".md").unwrap_or(&name).to_owned()
+        }
+        None => path.to_string_lossy().into_owned(),
+    }
+}
+
+fn format_task_item(row: &Row, section: SectionKind, today: Date) -> AgendaTaskItem {
+    let (title, inline_tags) = split_title_and_inline_tags(&row.text);
+    let rel_path = row.loc.path.path().to_path_buf();
+    let note_name = note_display_name(&rel_path);
+    let placement = row.dates.placement();
+
+    let scheduled_days_ago = match section {
+        SectionKind::Today => placement.filter(|&p| p < today).and_then(|p| {
+            let days = days_between(p, today);
+            u32::try_from(days).ok().filter(|&d| d > 0)
+        }),
+        _ => None,
+    };
+
+    let (when_label, due_badge) = match section {
+        SectionKind::Overdue => {
+            let label = row.dates.due.map(|due| {
+                let days = days_between(due, today);
+                format!("Due {} \u{00B7} {}d", date_label(due, today), days)
+            });
+            (label, None)
+        }
+        SectionKind::Today => {
+            let roll = scheduled_days_ago.map(|days| format!("Scheduled {days}d ago"));
+            let due = row.dates.due.and_then(|due| {
+                if due > today {
+                    Some(format!("Due {}", date_label(due, today)))
+                } else if roll.is_none() && due == today {
+                    Some("Due Today".to_owned())
+                } else {
+                    None
+                }
+            });
+            (roll, due)
+        }
+        SectionKind::Upcoming => {
+            let placed = placement.map(|p| date_label(p, today));
+            let due = match (row.dates.sched, row.dates.due) {
+                (Some(sched), Some(due)) if due > sched => {
+                    Some(format!("Due {}", date_label(due, today)))
+                }
+                _ => None,
+            };
+            (placed, due)
+        }
+        SectionKind::Inbox => (None, None),
+    };
+
+    AgendaTaskItem {
+        section,
+        rel_path,
+        note_name,
+        byte_offset: row.loc.byte_offset,
+        state: row.state,
+        priority: row.priority,
+        title,
+        inline_tags,
+        dates: row.dates,
+        repeat: row.repeat,
+        scheduled_days_ago,
+        when_label,
+        due_badge,
+        flagged: row.flagged(),
+    }
+}
+
+fn rows_from_text(rel_path: &Path, body: &str) -> Vec<Row> {
+    let vault_path = VaultPath::new(rel_path);
+    task_lines(body)
+        .into_iter()
+        .map(|task| task.at(vault_path.clone()))
+        .collect()
+}
+
+fn read_note_text(full_path: &Path) -> Option<String> {
+    let read = read_guarded(full_path).ok()?;
+    let raw = read
+        .bytes
+        .strip_prefix(&[0xEF, 0xBB, 0xBF])
+        .unwrap_or(read.bytes.as_slice());
+    std::str::from_utf8(raw).ok().map(str::to_owned)
+}
+
+#[derive(Debug, Clone)]
+pub struct AgendaState {
+    index: AgendaIndex,
+    collapsed: [bool; 4],
+    selected: usize,
+}
+
+impl AgendaState {
+    pub fn empty(today: Date) -> Self {
+        let task_date = TaskDate::new(today).expect("today is within canonical civil date range");
+        Self {
+            index: AgendaIndex::new(task_date),
+            collapsed: [false, false, false, true],
+            selected: 0,
+        }
+    }
+
+    pub fn build_for_vault(vault: &dyn VaultSource, today: Date) -> Self {
+        let mut state = Self::empty(today);
+        for entry in collect_vault_notes(vault) {
+            let full_path = vault.root().join(&entry.path);
+            if let Some(body) = read_note_text(&full_path) {
+                state.refresh_file_from_text(&entry.path, &body);
+            }
+        }
+        state.select_first_task_or_header();
+        state
+    }
+
+    pub fn today(&self) -> Date {
+        self.index.today()
+    }
+
+    pub fn set_today(&mut self, today: Date) {
+        if let Ok(task_date) = TaskDate::new(today) {
+            self.index.set_today(task_date);
+            self.clamp_selection();
+        }
+    }
+
+    pub fn refresh_file_from_text(&mut self, rel_path: &Path, body: &str) {
+        let vault_path = VaultPath::new(rel_path);
+        let rows = rows_from_text(rel_path, body);
+        let _ = self.index.apply_file(&vault_path, rows);
+        self.clamp_selection();
+    }
+
+    pub fn refresh_file_from_disk(&mut self, vault_root: &Path, rel_path: &Path) {
+        let full_path = vault_root.join(rel_path);
+        let vault_path = VaultPath::new(rel_path);
+        let rows = read_note_text(&full_path)
+            .map(|body| rows_from_text(rel_path, &body))
+            .unwrap_or_default();
+        let _ = self.index.apply_file(&vault_path, rows);
+        self.clamp_selection();
+    }
+
+    pub fn count(&self, kind: SectionKind) -> usize {
+        self.index.count(kind)
+    }
+
+    pub fn flagged(&self, kind: SectionKind) -> usize {
+        self.index.flagged(kind)
+    }
+
+    pub fn total_open_tasks(&self) -> usize {
+        SECTION_ORDER
+            .iter()
+            .map(|&kind| self.index.count(kind))
+            .sum()
+    }
+
+    pub fn open_task_note_count(&self) -> usize {
+        self.index
+            .rows()
+            .filter(|row| row.state == TaskState::Open)
+            .map(|row| row.loc.path.path())
+            .collect::<BTreeSet<_>>()
+            .len()
+    }
+
+    pub fn is_section_collapsed(&self, kind: SectionKind) -> bool {
+        self.collapsed[section_slot(kind)]
+    }
+
+    pub fn set_section_collapsed(&mut self, kind: SectionKind, collapsed: bool) {
+        self.collapsed[section_slot(kind)] = collapsed;
+        self.clamp_selection();
+    }
+
+    pub fn toggle_section(&mut self, kind: SectionKind) {
+        let slot = section_slot(kind);
+        self.collapsed[slot] = !self.collapsed[slot];
+        self.clamp_selection();
+    }
+
+    pub fn section_items(&self, kind: SectionKind) -> Vec<AgendaTaskItem> {
+        let today = self.index.today();
+        match kind {
+            SectionKind::Overdue => self
+                .index
+                .overdue()
+                .map(|row| format_task_item(row, kind, today))
+                .collect(),
+            SectionKind::Today => self
+                .index
+                .today_rows()
+                .map(|row| format_task_item(row, kind, today))
+                .collect(),
+            SectionKind::Upcoming => self
+                .index
+                .upcoming()
+                .map(|row| format_task_item(row, kind, today))
+                .collect(),
+            SectionKind::Inbox => self
+                .index
+                .inbox()
+                .map(|row| format_task_item(row, kind, today))
+                .collect(),
+        }
+    }
+
+    pub fn visible_items(&self) -> Vec<AgendaNavItem> {
+        let mut items = Vec::new();
+        for kind in SECTION_ORDER {
+            let count = self.index.count(kind);
+            if count == 0 {
+                continue;
+            }
+            let collapsed = self.is_section_collapsed(kind);
+            items.push(AgendaNavItem::Section {
+                kind,
+                count,
+                flagged: self.index.flagged(kind),
+                collapsed,
+            });
+            if !collapsed {
+                for task in self.section_items(kind) {
+                    items.push(AgendaNavItem::Task(task));
+                }
+            }
+        }
+        items
+    }
+
+    pub fn selected_index(&self) -> usize {
+        self.selected
+    }
+
+    pub fn selected_item(&self) -> Option<AgendaNavItem> {
+        self.visible_items().into_iter().nth(self.selected)
+    }
+
+    pub fn selected_task(&self) -> Option<AgendaTaskItem> {
+        match self.selected_item()? {
+            AgendaNavItem::Task(task) => Some(task),
+            AgendaNavItem::Section { .. } => None,
+        }
+    }
+
+    pub fn select(&mut self, index: usize) -> bool {
+        let len = self.visible_items().len();
+        if index < len {
+            self.selected = index;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn select_first_task_or_header(&mut self) {
+        let items = self.visible_items();
+        if let Some(pos) = items
+            .iter()
+            .position(|item| matches!(item, AgendaNavItem::Task(_)))
+        {
+            self.selected = pos;
+        } else {
+            self.selected = 0;
+        }
+    }
+
+    pub fn move_up(&mut self) {
+        let len = self.visible_items().len();
+        if len == 0 {
+            self.selected = 0;
+            return;
+        }
+        self.selected = self.selected.saturating_sub(1);
+    }
+
+    pub fn move_down(&mut self) {
+        let len = self.visible_items().len();
+        if len == 0 {
+            self.selected = 0;
+            return;
+        }
+        if self.selected + 1 < len {
+            self.selected += 1;
+        }
+    }
+
+    pub fn select_first(&mut self) {
+        self.selected = 0;
+    }
+
+    pub fn select_last(&mut self) {
+        let len = self.visible_items().len();
+        self.selected = len.saturating_sub(1);
+    }
+
+    pub fn collapse_selected(&mut self) -> bool {
+        if let Some(AgendaNavItem::Section {
+            kind,
+            collapsed: false,
+            ..
+        }) = self.selected_item()
+        {
+            self.set_section_collapsed(kind, true);
+            return true;
+        }
+        false
+    }
+
+    pub fn expand_selected(&mut self) -> bool {
+        if let Some(AgendaNavItem::Section {
+            kind,
+            collapsed: true,
+            ..
+        }) = self.selected_item()
+        {
+            self.set_section_collapsed(kind, false);
+            return true;
+        }
+        false
+    }
+
+    fn clamp_selection(&mut self) {
+        let len = self.visible_items().len();
+        if len == 0 {
+            self.selected = 0;
+        } else if self.selected >= len {
+            self.selected = len - 1;
+        }
+    }
+}

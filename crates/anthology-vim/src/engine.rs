@@ -962,6 +962,12 @@ impl VimEngine {
         if cmd == "wq" {
             return Self::run_command_if_known("file.save_and_close", context);
         }
+        if cmd == "Agenda" {
+            return Self::run_command_if_known("agenda.toggle", context);
+        }
+        if cmd == "Backlinks" {
+            return Self::run_command_if_known("backlinks.toggle", context);
+        }
         if let Some(opt) = cmd.strip_prefix("set ") {
             match opt.trim() {
                 "number" => self.config.number = true,
