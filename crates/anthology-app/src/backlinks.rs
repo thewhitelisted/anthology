@@ -188,9 +188,11 @@ impl VaultBacklinksIndex {
         let Some(path) = normalized_file_path(rel_path) else {
             return;
         };
-        let is_new = !self.files.contains_key(&path);
-        self.files.insert(path, parse_note_links(body));
-        if is_new {
+        let links = parse_note_links(body);
+        if let Some(existing) = self.canonical_key(&path) {
+            self.files.insert(existing, links);
+        } else {
+            self.files.insert(path, links);
             self.rebuild_file_set();
         }
     }
@@ -205,19 +207,20 @@ impl VaultBacklinksIndex {
 
     pub fn remove_file(&mut self, rel_path: &Path) {
         if let Some(path) = normalized_file_path(rel_path)
-            && self.files.remove(&path).is_some()
+            && let Some(existing) = self.canonical_key(&path)
+            && self.files.remove(&existing).is_some()
         {
             self.rebuild_file_set();
         }
     }
 
     pub fn backlinks_for(&self, target_rel_path: &Path) -> Vec<BacklinkEntry> {
-        let Some(target) = normalized_file_path(target_rel_path) else {
+        let Some(raw_target) = normalized_file_path(target_rel_path) else {
             return Vec::new();
         };
-        if !self.files.contains_key(&target) {
+        let Some(target) = self.canonical_key(&raw_target) else {
             return Vec::new();
-        }
+        };
         let mut entries = Vec::new();
         for (source_path, links) in &self.files {
             for link in links {
@@ -244,6 +247,17 @@ impl VaultBacklinksIndex {
             }
         }
         entries
+    }
+
+    fn canonical_key(&self, path: &FilePath) -> Option<FilePath> {
+        if self.files.contains_key(path) {
+            return Some(path.clone());
+        }
+        let wanted = self.volume.key(path.as_str());
+        self.files
+            .keys()
+            .find(|existing| self.volume.key(existing.as_str()) == wanted)
+            .cloned()
     }
 
     fn rebuild_file_set(&mut self) {

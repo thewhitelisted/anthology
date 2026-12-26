@@ -422,6 +422,28 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    fn sync_open_tabs_into_agenda(&mut self, cx: &App) {
+        let Some(vault_root) = self.vault.as_ref().map(|v| v.root().to_path_buf()) else {
+            return;
+        };
+        let Some(agenda) = self.agenda_state.as_mut() else {
+            return;
+        };
+        for pane in self.workspace.panes() {
+            for tab in pane.tabs() {
+                let editor = tab.editor.read(cx);
+                let text = editor.note().text();
+                let Some(file_path) = text.file_path() else {
+                    continue;
+                };
+                if let Some(rel) = vault_relative_path(&vault_root, file_path) {
+                    let body = text.text();
+                    agenda.refresh_file_from_text(&rel, &body);
+                }
+            }
+        }
+    }
+
     pub fn toggle_agenda(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.agenda_open {
             self.agenda_open = false;
@@ -432,6 +454,7 @@ impl WorkspaceView {
         self.modal = None;
         self.stop_modal_blink();
         self.ensure_agenda_state();
+        self.sync_open_tabs_into_agenda(cx);
         if let Some(agenda) = self.agenda_state.as_mut() {
             agenda.select_first_task_or_header();
         }

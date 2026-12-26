@@ -451,3 +451,84 @@ fn vim_ex_commands_toggle_agenda_and_backlinks(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(workspace.read_with(cx, |ws, _| ws.is_agenda_open()));
 }
+
+#[gpui::test]
+fn agenda_overlays_unsaved_open_tab_offsets_for_jump_and_toggle(cx: &mut TestAppContext) {
+    let dir = seed_m4_vault();
+    let (workspace, cx) = open_workspace(cx, dir.path(), Some("projects/core.md"));
+
+    let prefix = "Unsaved preamble line 1\nUnsaved preamble line 2\n\n";
+    let editor = workspace
+        .read_with(cx, |ws, _| ws.focused_editor().cloned())
+        .expect("core editor");
+    let shifted_offset = editor.update(cx, |editor, cx| {
+        editor.jump_to_offset(0, cx);
+        editor.state().insert_text(prefix);
+        assert!(editor.note().text().is_dirty());
+        let body = editor.note().text().text();
+        body.find("- [ ] Ship storage engine")
+            .expect("shifted task line in dirty buffer")
+    });
+    cx.run_until_parked();
+
+    cx.dispatch_action(ToggleAgenda);
+    cx.run_until_parked();
+    let selected = workspace
+        .read_with(cx, |ws, _| {
+            ws.agenda_state().and_then(AgendaState::selected_task)
+        })
+        .expect("selected overdue task");
+    assert_eq!(selected.title, "Ship storage engine");
+    assert_eq!(selected.byte_offset, shifted_offset);
+
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(!workspace.read_with(cx, |ws, _| ws.is_agenda_open()));
+    assert_eq!(focused_caret(&workspace, cx), Some(shifted_offset));
+
+    cx.dispatch_action(ToggleAgenda);
+    cx.run_until_parked();
+    cx.simulate_keystrokes("x");
+    cx.run_until_parked();
+
+    let updated_buffer = editor.read_with(cx, |editor, _| editor.note().text().text());
+    assert!(updated_buffer[shifted_offset..].starts_with("- [x] Ship storage engine"));
+    assert_eq!(
+        workspace.read_with(cx, |ws, _| {
+            ws.agenda_state()
+                .map(|a| a.count(SectionKind::Overdue))
+                .unwrap_or(99)
+        }),
+        0
+    );
+}
+
+#[test]
+fn backlinks_index_matches_and_upserts_case_insensitively() {
+    let mut index = VaultBacklinksIndex::empty();
+    index.upsert_file_text(Path::new("projects/Core.md"), "# Core\n\nInitial body.\n");
+    index.upsert_file_text(
+        Path::new("projects/Target.md"),
+        "# Target\n\nTarget body.\n",
+    );
+    index.upsert_file_text(
+        Path::new("journal/daily.md"),
+        "# Daily\n\nSee [Core](<../projects/Core.md>).\n",
+    );
+
+    let hits = index.backlinks_for(Path::new("projects/core.md"));
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].source_display, "journal/daily.md");
+
+    index.upsert_file_text(
+        Path::new("projects/core.md"),
+        "# Core\n\nNow points to [Target](<Target.md>).\n",
+    );
+    let hits_after_upsert = index.backlinks_for(Path::new("projects/core.md"));
+    assert_eq!(hits_after_upsert.len(), 1);
+    assert_eq!(hits_after_upsert[0].source_display, "journal/daily.md");
+
+    let target_hits = index.backlinks_for(Path::new("projects/target.md"));
+    assert_eq!(target_hits.len(), 1);
+    assert_eq!(target_hits[0].source_display, "projects/Core.md");
+}
