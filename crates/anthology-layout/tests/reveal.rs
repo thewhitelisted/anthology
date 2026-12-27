@@ -1722,3 +1722,165 @@ fn underline_caret_reveals_inline_spans_on_opening_and_closing_delimiters_like_b
         );
     }
 }
+
+#[test]
+fn blockquote_prefix_hiding_does_not_swallow_continuation_gt() {
+    let text = "> - *a\n>       > b*\n\noutside";
+    let buf = buffer(text);
+    let doc = parse(text);
+    let shaper = MonospaceShaper::default();
+    let outside = text.find("outside").expect("outside");
+    let line1_start = text.find(">       > b*").expect("line 1");
+    let inner_gt = line1_start + ">       ".len();
+    assert_eq!(&text[inner_gt..inner_gt + 1], ">");
+
+    let inactive = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(outside),
+        &shaper,
+        LayoutConfig::default(),
+        |_| TokenClass::Plain,
+    );
+    let line1 = inactive.visual_line_layout_at(line1_start);
+    let outer_run = line1
+        .runs
+        .iter()
+        .find(|r| r.range.start <= line1_start && line1_start < r.range.end)
+        .expect("outer > run");
+    assert_eq!(outer_run.kind, RunKind::Hidden);
+    let inner_run = line1
+        .runs
+        .iter()
+        .find(|r| r.range.start <= inner_gt && inner_gt < r.range.end)
+        .expect("inner > run");
+    assert!(
+        matches!(inner_run.kind, RunKind::Text(_)),
+        "continuation '>' must not be hidden, got {:?}",
+        inner_run.kind
+    );
+
+    let active = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(inner_gt),
+        &shaper,
+        LayoutConfig::default(),
+        |_| TokenClass::Plain,
+    );
+    let active_line1 = active.visual_line_layout_at(line1_start);
+    let active_inner_run = active_line1
+        .runs
+        .iter()
+        .find(|r| r.range.start <= inner_gt && inner_gt < r.range.end)
+        .expect("active inner > run");
+    assert_ne!(
+        active_inner_run.kind,
+        RunKind::Text(RunStyle::SyntaxRevealed),
+        "continuation '>' must not be styled as revealed quote prefix"
+    );
+
+    let plain_quote = "> - a\n>       > b\n\noutside";
+    let plain_buf = buffer(plain_quote);
+    let plain_doc = parse(plain_quote);
+    let plain_line1 = plain_quote.find(">       > b").expect("plain line 1");
+    let plain_inner_gt = plain_line1 + ">       ".len();
+    let plain_active = Layout::build(
+        &plain_buf,
+        &plain_doc,
+        CursorState::bar(plain_inner_gt),
+        &shaper,
+        LayoutConfig::default(),
+        |_| TokenClass::Plain,
+    );
+    assert_eq!(plain_active.revealed(), vec![plain_line1..plain_line1 + 2]);
+
+    let nested = "> > inner\n\noutside";
+    let nested_buf = buffer(nested);
+    let nested_doc = parse(nested);
+    let nested_inactive = Layout::build(
+        &nested_buf,
+        &nested_doc,
+        CursorState::bar(nested.len()),
+        &shaper,
+        LayoutConfig::default(),
+        |_| TokenClass::Plain,
+    );
+    let nested_line = nested_inactive.visual_line_layout_at(0);
+    let hidden_end = nested_line
+        .runs
+        .iter()
+        .find(|r| r.kind == RunKind::Hidden)
+        .map(|r| r.range.end);
+    assert_eq!(hidden_end, Some(4));
+}
+
+#[test]
+fn transient_empty_nested_list_item_suppresses_setext_heading_while_caret_on_line() {
+    let text = "- a\n  - ";
+    let buf = buffer(text);
+    let doc = parse(text);
+    let shaper = MonospaceShaper::default();
+    let dash_off = text.rfind('-').expect("nested dash");
+
+    let active = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(text.len()),
+        &shaper,
+        LayoutConfig::default(),
+        |_| TokenClass::Plain,
+    );
+    let line0 = active.visual_line_layout_at(0);
+    let line1 = active.visual_line_layout_at(dash_off);
+    assert!(!line0.block_style.is_heading);
+    assert!(!line1.block_style.is_heading);
+    assert!(!line1.block_style.is_setext_underline);
+    let a_off = text.find('a').expect("a");
+    let a_run = line0
+        .runs
+        .iter()
+        .find(|r| r.range.start <= a_off && a_off < r.range.end)
+        .expect("a run");
+    assert_eq!(a_run.kind, RunKind::Text(RunStyle::BODY));
+    let dash_run = line1
+        .runs
+        .iter()
+        .find(|r| r.range.start <= dash_off && dash_off < r.range.end)
+        .expect("dash run");
+    assert_eq!(dash_run.kind, RunKind::Text(RunStyle::SyntaxRevealed));
+
+    let away = Layout::build(
+        &buf,
+        &doc,
+        CursorState::bar(a_off),
+        &shaper,
+        LayoutConfig::default(),
+        |_| TokenClass::Plain,
+    );
+    assert!(away.visual_line_layout_at(0).block_style.is_heading);
+    assert!(
+        away.visual_line_layout_at(dash_off)
+            .block_style
+            .is_setext_underline
+    );
+
+    let real_setext = "- a\n  ---";
+    let real_buf = buffer(real_setext);
+    let real_doc = parse(real_setext);
+    let real_active = Layout::build(
+        &real_buf,
+        &real_doc,
+        CursorState::bar(real_setext.len()),
+        &shaper,
+        LayoutConfig::default(),
+        |_| TokenClass::Plain,
+    );
+    assert!(real_active.visual_line_layout_at(0).block_style.is_heading);
+    assert!(
+        real_active
+            .visual_line_layout_at(real_setext.len() - 1)
+            .block_style
+            .is_setext_underline
+    );
+}

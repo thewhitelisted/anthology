@@ -299,6 +299,46 @@ impl Blocks {
         found
     }
 
+    pub(crate) fn visit_range(
+        &self,
+        range: std::ops::Range<usize>,
+        f: &mut impl FnMut(Located<'_>),
+    ) {
+        if range.start >= range.end {
+            return;
+        }
+        fn walk<'a>(
+            t: &'a Tree,
+            offset: usize,
+            range: &std::ops::Range<usize>,
+            f: &mut impl FnMut(Located<'a>),
+        ) {
+            let Some(n) = t else {
+                return;
+            };
+            if offset + n.bytes <= range.start || offset >= range.end {
+                return;
+            }
+            let left_bytes = bytes(&n.left);
+            if offset + left_bytes > range.start {
+                walk(&n.left, offset, range, f);
+            }
+            let start = offset + left_bytes + n.entry.lead;
+            let end = start + n.entry.block.span().end;
+            if start < range.end && range.start < end {
+                f(Located {
+                    start,
+                    block: &n.entry.block,
+                    resume: n.entry.resume,
+                });
+            }
+            if end < range.end {
+                walk(&n.right, end, range, f);
+            }
+        }
+        walk(&self.root, 0, &range, f);
+    }
+
     pub(crate) fn iter(&self) -> impl Iterator<Item = Located<'_>> + '_ {
         let mut stack: Vec<(&Arc<Node>, usize)> = Vec::new();
         let mut current = (&self.root, 0usize);
