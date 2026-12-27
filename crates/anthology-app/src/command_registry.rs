@@ -20,11 +20,13 @@ pub enum CommandAction {
     ToggleVersions,
     ToggleAgenda,
     ToggleBacklinks,
+    NewNote,
     CloseTab,
     ForceCloseTab,
     OpenFileFinder,
     OpenCommandPalette,
     OpenFullTextSearch,
+    OpenVaultPicker,
     SplitRight,
 }
 
@@ -131,6 +133,7 @@ impl CommandRegistry {
                 "Line \u{2194} bullet",
                 Some("\u{21E7}\u{2318}L"),
             ),
+            ("file.new", "New note", Some("\u{2318}N")),
             ("file.save", "Save file", Some("\u{2318}S")),
             ("file.reload", "Reload file", Some("\u{2318}R")),
             ("file.close", "Close tab", Some("\u{2318}W")),
@@ -139,6 +142,11 @@ impl CommandRegistry {
             ("finder.open", "Find file", Some("\u{2318}P")),
             ("palette.open", "Command palette", Some("\u{21E7}\u{2318}P")),
             ("search.open", "Full-text search", Some("\u{21E7}\u{2318}F")),
+            (
+                "vault.picker",
+                "Open vault\u{2026}",
+                Some("\u{21E7}\u{2318}O"),
+            ),
             ("agenda.toggle", "Toggle Agenda", Some("\u{2318}J")),
             (
                 "backlinks.toggle",
@@ -226,6 +234,7 @@ impl CommandRegistry {
             ),
             "task.toggle_line" => toggle_line_kind(Kind::Task, invocation, state),
             "task.toggle_bullet" => toggle_line_kind(Kind::Bullet, invocation, state),
+            "file.new" => CommandResult::action(CommandAction::NewNote),
             "file.save" => {
                 let mut result = CommandResult::noop();
                 if state.save().is_ok() {
@@ -259,6 +268,7 @@ impl CommandRegistry {
             "finder.open" => CommandResult::action(CommandAction::OpenFileFinder),
             "palette.open" => CommandResult::action(CommandAction::OpenCommandPalette),
             "search.open" => CommandResult::action(CommandAction::OpenFullTextSearch),
+            "vault.picker" => CommandResult::action(CommandAction::OpenVaultPicker),
             "agenda.toggle" => CommandResult::action(CommandAction::ToggleAgenda),
             "backlinks.toggle" => CommandResult::action(CommandAction::ToggleBacklinks),
             "workspace.split_right" => CommandResult::action(CommandAction::SplitRight),

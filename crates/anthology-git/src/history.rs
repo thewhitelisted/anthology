@@ -1,9 +1,11 @@
-use git2::{Delta, ErrorCode, Oid, Patch, Sort, Tree};
+use std::path::Path;
+
+use git2::{Delta, ErrorCode, Oid, Patch, Repository, Sort, Tree};
 
 use crate::error::GitError;
-use crate::repo::SnapshotRepo;
+use crate::repo::{SNAPSHOT_REF, SnapshotRepo};
 use crate::traits::{FileVersionRecord, VersionSink};
-use crate::tree::lookup_blob_in_tree;
+use crate::tree::{collect_tree_blob_paths, lookup_blob_in_tree};
 
 pub const DEFAULT_HEAD_HISTORY_LIMIT: usize = 50;
 
@@ -249,4 +251,78 @@ pub(crate) fn diff_tree_versions(
         });
     }
     Ok(records)
+}
+
+fn open_existing_snapshot_repo(
+    external_repo_dir: &Path,
+    vault_root: Option<&Path>,
+) -> Option<(Repository, Option<String>)> {
+    if let Some(root) = vault_root
+        && let Ok(canonical_vault) = std::fs::canonicalize(root)
+        && let Ok(repo) = Repository::discover(&canonical_vault)
+        && !repo.is_worktree()
+        && let Some(workdir) = repo.workdir()
+        && let Ok(canonical_workdir) = std::fs::canonicalize(workdir)
+        && let Ok(rel) = canonical_vault.strip_prefix(&canonical_workdir)
+    {
+        let prefix = if rel.as_os_str().is_empty() {
+            None
+        } else {
+            Some(rel.to_string_lossy().replace('\\', "/"))
+        };
+        return Some((repo, prefix));
+    }
+    if external_repo_dir.exists()
+        && let Ok(repo) = Repository::open_bare(external_repo_dir)
+    {
+        return Some((repo, None));
+    }
+    None
+}
+
+pub fn snapshot_count_at(external_repo_dir: &Path, vault_root: Option<&Path>) -> usize {
+    let Some((repo, _)) = open_existing_snapshot_repo(external_repo_dir, vault_root) else {
+        return 0;
+    };
+    let Ok(reference) = repo.find_reference(SNAPSHOT_REF) else {
+        return 0;
+    };
+    let Some(tip) = reference.target() else {
+        return 0;
+    };
+    let Ok(mut revwalk) = repo.revwalk() else {
+        return 0;
+    };
+    if revwalk.push(tip).is_err() {
+        return 0;
+    }
+    revwalk.filter_map(Result::ok).count()
+}
+
+pub fn last_snapshot_paths_at(external_repo_dir: &Path, vault_root: Option<&Path>) -> Vec<String> {
+    let Some((repo, prefix)) = open_existing_snapshot_repo(external_repo_dir, vault_root) else {
+        return Vec::new();
+    };
+    let Ok(reference) = repo.find_reference(SNAPSHOT_REF) else {
+        return Vec::new();
+    };
+    let Some(tip) = reference.target() else {
+        return Vec::new();
+    };
+    let Ok(commit) = repo.find_commit(tip) else {
+        return Vec::new();
+    };
+    let Ok(blobs) = collect_tree_blob_paths(&repo, commit.tree_id()) else {
+        return Vec::new();
+    };
+    match prefix {
+        None => blobs.into_keys().collect(),
+        Some(prefix) => {
+            let lead = format!("{prefix}/");
+            blobs
+                .into_keys()
+                .filter_map(|p| p.strip_prefix(&lead).map(str::to_owned))
+                .collect()
+        }
+    }
 }
