@@ -5,9 +5,9 @@ use anthology_app::vault::{DiskVault, VaultSource};
 use anthology_app::{
     ActiveModal, CommandAction, CommandRegistry, DATE_POPOVER_W, DatePopoverKind,
     DatePopoverPreview, DatePopoverState, EditorState, LINK_PICKER_MAX_ROWS, LINK_PICKER_ROW_H,
-    LINK_PICKER_W, OpenCommandPalette, OpenLinkPicker, RenameNote, WorkspaceView, bind_editor_keys,
-    bind_quit, bind_workspace_keys, create_note_in_folder, detect_wikilink_trigger, rank_commands,
-    sanitize_note_stem,
+    LINK_PICKER_W, OpenCommandPalette, OpenLinkPicker, RenameError, RenameNote, WorkspaceView,
+    bind_editor_keys, bind_quit, bind_workspace_keys, create_note_in_folder, detect_url,
+    detect_wikilink_trigger, rank_commands, rename_note_in_vault, sanitize_note_stem,
 };
 use anthology_parse::parse;
 use anthology_vim::{CommandName, Invocation, Mode};
@@ -568,5 +568,104 @@ fn file_rename_rewrites_inbound_outbound_links_updates_tab_and_emits_toast(
         overview_body.contains("[Core](<../archive/deep/engine.md>)")
             && overview_body.contains("[Core again](<../archive/deep/engine.md>)"),
         "inbound links in overview.md should be rewritten: {overview_body:?}"
+    );
+}
+
+#[test]
+fn multibyte_unicode_does_not_panic_in_sanitize_or_detect_url() {
+    assert_eq!(sanitize_note_stem("😀", 0), "😀");
+    assert_eq!(sanitize_note_stem("a😀", 0), "a😀");
+    assert_eq!(sanitize_note_stem("éé", 0), "éé");
+    assert_eq!(sanitize_note_stem("日本", 0), "日本");
+    assert_eq!(sanitize_note_stem("日本.MD", 0), "日本");
+
+    assert_eq!(detect_url("日本"), None);
+    assert_eq!(detect_url("a😀"), None);
+    assert_eq!(detect_url("😀"), None);
+    assert_eq!(detect_url("éé"), None);
+    assert_eq!(
+        detect_url("www.example.com"),
+        Some("https://www.example.com".to_owned())
+    );
+    assert_eq!(
+        detect_url("https://example.com/日本"),
+        Some("https://example.com/日本".to_owned())
+    );
+}
+
+#[test]
+fn path_traversal_and_absolute_paths_are_rejected_for_rename_and_create() {
+    let dir = seed_vault();
+    for bad in [
+        "/etc/passwd",
+        "..",
+        ".",
+        "projects/..",
+        "projects/.",
+        ".git/config",
+        "projects/.hidden",
+        "projects/",
+    ] {
+        let res = rename_note_in_vault(dir.path(), Path::new("projects/core.md"), bad);
+        assert!(
+            matches!(res, Err(RenameError::InvalidPath(_))),
+            "expected InvalidPath for {bad:?}, got {res:?}"
+        );
+    }
+
+    for bad_folder in ["..", "/abs", ".git", ".hidden", "projects/.."] {
+        let res = create_note_in_folder(dir.path(), Path::new(bad_folder), "Note");
+        assert!(
+            res.is_err(),
+            "expected error for folder {bad_folder:?}, got {res:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn file_rename_aborts_without_data_loss_when_dirty_tab_has_disk_conflict(cx: &mut TestAppContext) {
+    let dir = seed_vault();
+    let (workspace, cx) = open_workspace(cx, dir.path(), Some("projects/core.md"));
+    let editor = workspace
+        .read_with(cx, |ws, _| ws.focused_editor().cloned())
+        .expect("editor");
+
+    editor.update(cx, |ed, cx| {
+        let end = ed.state().text().len();
+        ed.state()
+            .replace_range_with_edits(end..end, "\nUNSAVED USER EDIT\n");
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    fs::write(
+        dir.path().join("projects/core.md"),
+        "# Core\n\nEXTERNAL CONCURRENT WRITE\n",
+    )
+    .expect("external write");
+
+    let res = cx
+        .update_window(cx.window_handle(), |_, window, app| {
+            workspace.update(app, |ws, cx| {
+                ws.rename_active_note("archive/conflict.md", window, cx)
+            })
+        })
+        .expect("update window");
+
+    assert!(
+        matches!(res, Err(RenameError::SaveFailed(_))),
+        "rename must abort on save conflict, got {res:?}"
+    );
+    assert!(
+        dir.path().join("projects/core.md").exists(),
+        "original file must remain on disk"
+    );
+    assert!(
+        !dir.path().join("archive/conflict.md").exists(),
+        "destination file must not be created"
+    );
+    assert!(
+        focused_text(&workspace, cx).contains("UNSAVED USER EDIT"),
+        "in-memory unsaved edits must not be overwritten"
     );
 }

@@ -57,12 +57,17 @@ pub fn sanitize_note_stem(raw: &str, suffix_bytes: usize) -> String {
         .filter(|&c| c != '/' && c != ':' && !c.is_control())
         .collect();
     let trimmed = trim_dots_and_spaces(&cleaned);
-    let without_ext =
-        if trimmed.len() >= 3 && trimmed[trimmed.len() - 3..].eq_ignore_ascii_case(".md") {
-            trim_end_dots_and_spaces(&trimmed[..trimmed.len() - 3])
-        } else {
-            trimmed
-        };
+    let trimmed_bytes = trimmed.as_bytes();
+    let without_ext = if trimmed_bytes
+        .len()
+        .checked_sub(3)
+        .and_then(|start| trimmed_bytes.get(start..))
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(b".md"))
+    {
+        trim_end_dots_and_spaces(&trimmed[..trimmed.len() - 3])
+    } else {
+        trimmed
+    };
     let budget = MAX_FILENAME_BYTES.saturating_sub(3 + suffix_bytes);
     let truncated = truncate_grapheme_safe(without_ext, budget);
     let final_stem = trim_end_dots_and_spaces(truncated);
@@ -122,6 +127,14 @@ pub fn create_note_in_folder(
     folder_rel: &Path,
     raw_title: &str,
 ) -> io::Result<CreatedNote> {
+    if !folder_rel.as_os_str().is_empty()
+        && (!is_vault_relative(folder_rel) || is_hidden(folder_rel))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "folder must be a visible vault-relative path",
+        ));
+    }
     let folder_abs = if folder_rel.as_os_str().is_empty() {
         vault_root.to_path_buf()
     } else {
@@ -198,10 +211,13 @@ pub fn detect_url(input: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    if trimmed.len() >= 4 && trimmed[..4].eq_ignore_ascii_case("www.") {
+    let bytes = trimmed.as_bytes();
+    if bytes
+        .get(..4)
+        .is_some_and(|head| head.eq_ignore_ascii_case(b"www."))
+    {
         return Some(format!("https://{trimmed}"));
     }
-    let bytes = trimmed.as_bytes();
     if bytes.first().is_some_and(u8::is_ascii_alphabetic) {
         let colon = bytes
             .iter()
@@ -584,6 +600,7 @@ pub enum RenameError {
     EmptyName,
     InvalidPath(String),
     Unchanged,
+    SaveFailed(String),
     Move(MoveError),
     Io(io::Error),
 }
@@ -594,6 +611,9 @@ impl fmt::Display for RenameError {
             Self::EmptyName => write!(f, "note name cannot be empty"),
             Self::InvalidPath(path) => write!(f, "invalid destination path: {path}"),
             Self::Unchanged => write!(f, "destination is the same as the current path"),
+            Self::SaveFailed(reason) => {
+                write!(f, "cannot rename before saving open notes: {reason}")
+            }
             Self::Move(err) => write!(f, "{err}"),
             Self::Io(err) => write!(f, "{err}"),
         }
@@ -607,25 +627,28 @@ fn resolve_rename_destination(old_rel: &Path, input: &str) -> Result<PathBuf, Re
     if trimmed.is_empty() {
         return Err(RenameError::EmptyName);
     }
-    let has_slash = trimmed.contains('/');
+    if trimmed.starts_with('/') || trimmed.ends_with('/') {
+        return Err(RenameError::InvalidPath(trimmed));
+    }
+    let raw_segments: Vec<&str> = trimmed.split('/').collect();
+    if raw_segments
+        .iter()
+        .any(|seg| seg.is_empty() || matches!(*seg, "." | "..") || seg.starts_with('.'))
+    {
+        return Err(RenameError::InvalidPath(trimmed));
+    }
+    let has_slash = raw_segments.len() > 1;
     let raw_rel = if has_slash {
-        let mut parts: Vec<String> = Vec::new();
-        let segments: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
-        if segments.is_empty() {
-            return Err(RenameError::EmptyName);
-        }
-        let (folders, last) = segments.split_at(segments.len() - 1);
+        let mut parts: Vec<String> = Vec::with_capacity(raw_segments.len());
+        let (folders, last) = raw_segments.split_at(raw_segments.len() - 1);
         for folder in folders {
-            if matches!(*folder, "." | "..") || folder.starts_with('.') {
-                return Err(RenameError::InvalidPath(trimmed));
-            }
             parts.push((*folder).to_owned());
         }
         let stem = sanitize_note_stem(last[0], 0);
         parts.push(format!("{stem}.md"));
         PathBuf::from(parts.join("/"))
     } else {
-        let stem = sanitize_note_stem(&trimmed, 0);
+        let stem = sanitize_note_stem(raw_segments[0], 0);
         let file_name = format!("{stem}.md");
         match old_rel.parent().filter(|p| !p.as_os_str().is_empty()) {
             Some(parent) => parent.join(file_name),

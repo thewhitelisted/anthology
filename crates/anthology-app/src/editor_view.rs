@@ -570,6 +570,7 @@ impl EditorView {
                     self.note.state().set_caret(end);
                     self.vim.mark_insert_session_external_edit();
                     self.vim.notify_edited(&applied);
+                    self.vim.settle_normal_caret(&mut self.note.state());
                     self.snippets.on_edited(&applied);
                     let head = self.note.state().selection().head;
                     self.snippets.on_cursor_moved(head);

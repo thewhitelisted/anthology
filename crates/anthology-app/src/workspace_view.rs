@@ -988,11 +988,22 @@ impl WorkspaceView {
         let mut tab_rels: Vec<(Entity<EditorView>, PathBuf)> = Vec::new();
         for pane in self.workspace.panes() {
             for tab in pane.tabs() {
+                let close_state = tab.editor.read(cx).note().text().close_state();
+                if close_state == TabState::Conflicted {
+                    return Err(RenameError::SaveFailed(
+                        "unresolved conflict banner".to_owned(),
+                    ));
+                }
                 let is_dirty = tab.editor.read(cx).note().text().is_dirty();
                 if is_dirty {
-                    tab.editor.update(cx, |ed, _| {
-                        let _ = ed.state().save();
+                    let save_res = tab.editor.update(cx, |ed, cx| {
+                        let res = ed.state().save();
+                        cx.notify();
+                        res
                     });
+                    if let Err(err) = save_res {
+                        return Err(RenameError::SaveFailed(err.to_string()));
+                    }
                 }
                 if let Some(open_path) = tab
                     .editor
