@@ -440,3 +440,61 @@ fn external_url_finder_detects_links_and_autolinks() {
         Some("https://rust-lang.org".to_owned())
     );
 }
+
+#[gpui::test]
+fn agenda_writeback_relocates_stale_offset_and_aborts_with_toast_on_ambiguity(
+    cx: &mut TestAppContext,
+) {
+    let dir = seed_vault();
+    let (workspace, cx) = open_workspace(cx, dir.path(), Some("projects/alpha.md"));
+
+    workspace.update_in(cx, |ws, window, cx| {
+        ws.toggle_agenda(window, cx);
+    });
+    cx.run_until_parked();
+
+    let daily_path = dir.path().join("journal/daily.md");
+    let original = fs::read_to_string(&daily_path).expect("read daily");
+    let stale_done_off = original.find("- [ ] Closed task").expect("closed task");
+
+    let prepended = format!("Inserted heading line 1\nInserted line 2\n{original}");
+    fs::write(&daily_path, &prepended).expect("prepend lines externally");
+
+    let ticked = workspace.update(cx, |ws, cx| {
+        ws.toggle_agenda_task(Path::new("journal/daily.md"), stale_done_off, cx)
+    });
+    assert!(ticked);
+
+    let after_tick = fs::read_to_string(&daily_path).expect("read daily after relocated tick");
+    assert!(after_tick.starts_with("Inserted heading line 1\nInserted line 2\n"));
+    assert!(after_tick.contains("- [x] Closed task @sched(2026-12-15)"));
+
+    let defer_off = after_tick
+        .find("- [ ] Closed defer @sched(2026-12-15)")
+        .expect("closed defer");
+    let duplicated = format!("{after_tick}- [ ] Closed defer @sched(2026-12-15)\n");
+    fs::write(&daily_path, &duplicated).expect("add duplicate task externally");
+
+    let deferred = workspace.update(cx, |ws, cx| {
+        ws.defer_agenda_task_one_day(Path::new("journal/daily.md"), defer_off, cx)
+    });
+    assert!(!deferred);
+    assert_eq!(
+        fs::read_to_string(&daily_path).expect("unchanged on abort"),
+        duplicated
+    );
+    let toast = workspace.read_with(cx, |ws, _| ws.toast_message().map(str::to_owned));
+    assert!(toast.is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn ex_edit_rejects_dangling_symlink_outside_vault() {
+    use std::os::unix::fs::symlink;
+
+    let dir = seed_vault();
+    let link_path = dir.path().join("projects/escape.md");
+    symlink("/nonexistent-outside-vault/secret.md", &link_path).expect("create symlink");
+    let err = resolve_ex_edit_path(dir.path(), None, "projects/escape.md");
+    assert!(err.is_err());
+}

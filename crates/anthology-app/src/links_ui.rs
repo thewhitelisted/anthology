@@ -405,6 +405,14 @@ pub fn resolve_ex_edit_path(
         return Err("only .md notes are supported".to_owned());
     }
     let full = canon_root.join(&rel);
+    if let Ok(meta) = fs::symlink_metadata(&full)
+        && meta.file_type().is_symlink()
+    {
+        let target = fs::canonicalize(&full).map_err(|_| "path escapes vault".to_owned())?;
+        if !target.starts_with(&canon_root) {
+            return Err("path escapes vault".to_owned());
+        }
+    }
     let mut ancestor = full.as_path();
     while !ancestor.exists() {
         let Some(parent) = ancestor.parent() else {

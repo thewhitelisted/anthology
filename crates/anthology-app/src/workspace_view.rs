@@ -1102,6 +1102,7 @@ impl WorkspaceView {
         };
         let vault_path = VaultPath::new(rel_path);
 
+        let mut agenda_refreshed = false;
         let updated_text = if let Some((pane, index)) = self.find_tab_by_path(&canonical, cx) {
             let editor = self.workspace.panes()[pane].tabs()[index].editor.clone();
             match action {
@@ -1151,26 +1152,69 @@ impl WorkspaceView {
                 }
             }
         } else {
-            let Ok(guarded) = read_guarded(&canonical) else {
-                return false;
+            let indexed_bytes = match self
+                .agenda_state
+                .as_ref()
+                .and_then(|agenda| agenda.indexed_bytes(rel_path))
+                .map(<[u8]>::to_vec)
+            {
+                Some(bytes) => bytes,
+                None => match read_guarded(&canonical) {
+                    Ok(guarded) => guarded.bytes,
+                    Err(err) => {
+                        self.pending_rename_undo = None;
+                        self.toast_message = Some(err.to_string());
+                        cx.notify();
+                        return false;
+                    }
+                },
             };
-            let stored = stored_at(&guarded.bytes, byte_offset);
+            let stored = stored_at(&indexed_bytes, byte_offset);
             let request = WriteBackRequest::Act {
                 stored,
                 today: task_date,
                 action,
             };
-            let Ok(disk) = apply_to_disk(&canonical, &vault_path, &request) else {
-                return false;
-            };
-            match disk.outcome.verdict {
-                Verdict::Written(_) => std::str::from_utf8(body_of(&disk.outcome.file))
-                    .ok()
-                    .map(str::to_owned),
-                Verdict::Refused(_) | Verdict::Aborted(_) => {
+            let disk = match apply_to_disk(&canonical, &vault_path, &request) {
+                Ok(disk) => disk,
+                Err(err) => {
                     if let Some(agenda) = self.agenda_state.as_mut() {
                         agenda.refresh_file_from_disk(&vault_root, rel_path);
                     }
+                    self.pending_rename_undo = None;
+                    self.toast_message = Some(err.to_string());
+                    cx.notify();
+                    return false;
+                }
+            };
+            match disk.outcome.verdict {
+                Verdict::Written(_) => {
+                    let body = std::str::from_utf8(body_of(&disk.outcome.file))
+                        .ok()
+                        .map(str::to_owned);
+                    if let (Some(agenda), Some(text)) =
+                        (self.agenda_state.as_mut(), body.as_deref())
+                    {
+                        agenda.refresh_file_from_bytes(rel_path, disk.outcome.file.clone(), text);
+                        agenda_refreshed = true;
+                    }
+                    body
+                }
+                Verdict::Refused(refusal) => {
+                    if let Some(agenda) = self.agenda_state.as_mut() {
+                        agenda.refresh_file_from_disk(&vault_root, rel_path);
+                    }
+                    self.pending_rename_undo = None;
+                    self.toast_message = Some(refusal.to_string());
+                    cx.notify();
+                    None
+                }
+                Verdict::Aborted(abort) => {
+                    if let Some(agenda) = self.agenda_state.as_mut() {
+                        agenda.refresh_file_from_disk(&vault_root, rel_path);
+                    }
+                    self.pending_rename_undo = None;
+                    self.toast_message = Some(abort.to_string());
                     cx.notify();
                     None
                 }
@@ -1178,7 +1222,7 @@ impl WorkspaceView {
         };
 
         if let Some(body) = updated_text {
-            if let Some(agenda) = self.agenda_state.as_mut() {
+            if !agenda_refreshed && let Some(agenda) = self.agenda_state.as_mut() {
                 agenda.refresh_file_from_text(rel_path, &body);
             }
             if let Some(index) = self.backlinks_index.as_mut() {

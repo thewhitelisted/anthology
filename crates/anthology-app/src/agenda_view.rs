@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use anthology_parse::{Inline, parse};
@@ -196,18 +196,20 @@ fn rows_from_text(rel_path: &Path, body: &str) -> Vec<Row> {
         .collect()
 }
 
-fn read_note_text(full_path: &Path) -> Option<String> {
+fn read_note_bytes_and_text(full_path: &Path) -> Option<(Vec<u8>, String)> {
     let read = read_guarded(full_path).ok()?;
     let raw = read
         .bytes
         .strip_prefix(&[0xEF, 0xBB, 0xBF])
         .unwrap_or(read.bytes.as_slice());
-    std::str::from_utf8(raw).ok().map(str::to_owned)
+    let body = std::str::from_utf8(raw).ok()?.to_owned();
+    Some((read.bytes, body))
 }
 
 #[derive(Debug, Clone)]
 pub struct AgendaState {
     index: AgendaIndex,
+    indexed_files: HashMap<PathBuf, Vec<u8>>,
     collapsed: [bool; 4],
     selected: usize,
 }
@@ -217,6 +219,7 @@ impl AgendaState {
         let task_date = TaskDate::new(today).expect("today is within canonical civil date range");
         Self {
             index: AgendaIndex::new(task_date),
+            indexed_files: HashMap::new(),
             collapsed: [false, false, false, true],
             selected: 0,
         }
@@ -226,12 +229,16 @@ impl AgendaState {
         let mut state = Self::empty(today);
         for entry in collect_vault_notes(vault) {
             let full_path = vault.root().join(&entry.path);
-            if let Some(body) = read_note_text(&full_path) {
-                state.refresh_file_from_text(&entry.path, &body);
+            if let Some((bytes, body)) = read_note_bytes_and_text(&full_path) {
+                state.refresh_file_from_bytes(&entry.path, bytes, &body);
             }
         }
         state.select_first_task_or_header();
         state
+    }
+
+    pub fn indexed_bytes(&self, rel_path: &Path) -> Option<&[u8]> {
+        self.indexed_files.get(rel_path).map(Vec::as_slice)
     }
 
     pub fn today(&self) -> Date {
@@ -245,19 +252,31 @@ impl AgendaState {
         }
     }
 
-    pub fn refresh_file_from_text(&mut self, rel_path: &Path, body: &str) {
+    pub fn refresh_file_from_bytes(&mut self, rel_path: &Path, bytes: Vec<u8>, body: &str) {
+        self.indexed_files.insert(rel_path.to_path_buf(), bytes);
         let vault_path = VaultPath::new(rel_path);
         let rows = rows_from_text(rel_path, body);
         let _ = self.index.apply_file(&vault_path, rows);
         self.clamp_selection();
     }
 
+    pub fn refresh_file_from_text(&mut self, rel_path: &Path, body: &str) {
+        self.refresh_file_from_bytes(rel_path, body.as_bytes().to_vec(), body);
+    }
+
     pub fn refresh_file_from_disk(&mut self, vault_root: &Path, rel_path: &Path) {
         let full_path = vault_root.join(rel_path);
         let vault_path = VaultPath::new(rel_path);
-        let rows = read_note_text(&full_path)
-            .map(|body| rows_from_text(rel_path, &body))
-            .unwrap_or_default();
+        let rows = match read_note_bytes_and_text(&full_path) {
+            Some((bytes, body)) => {
+                self.indexed_files.insert(rel_path.to_path_buf(), bytes);
+                rows_from_text(rel_path, &body)
+            }
+            None => {
+                self.indexed_files.remove(rel_path);
+                Vec::new()
+            }
+        };
         let _ = self.index.apply_file(&vault_path, rows);
         self.clamp_selection();
     }

@@ -1980,8 +1980,8 @@ impl EntityInputHandler for EditorView {
         let line = layout.visual_line_layout_at(range.start);
         let hang = heading_hang_offset(line);
         let scroll_y = self.note.state().scroll_y();
-        let x0 = layout.x_of(range.start) - hang;
-        let x1 = (layout.x_of(range.end) - hang).max(x0 + 2.0);
+        let x0 = layout.x_of(range.start) - hang + self.gutter_width();
+        let x1 = (layout.x_of(range.end) - hang + self.gutter_width()).max(x0 + 2.0);
         let top = line.y - scroll_y;
         Some(Bounds::from_corners(
             point(bounds.left() + px(x0), bounds.top() + px(top)),
@@ -2612,9 +2612,8 @@ impl Element for EditorCanvasElement {
                             math_cache.render(tex, is_display, font_size, math_color)
                         {
                             let (box_x, box_y) = if is_display && line.is_collapsed {
-                                let col_w = pixels_to_f32(bounds.size.width);
                                 (
-                                    ((col_w - rendered.width) * 0.5).max(0.0),
+                                    ((width - rendered.width) * 0.5).max(0.0),
                                     line_top + DISPLAY_MATH_SPACE_ABOVE,
                                 )
                             } else if is_display {
@@ -2644,7 +2643,7 @@ impl Element for EditorCanvasElement {
                                         let base = run_baseline_offset(&shaped, lh);
                                         math_glyphs.push(PaintedTextRun {
                                             origin: point(
-                                                bounds.left() + px(box_x + *x),
+                                                content_left + px(box_x + *x),
                                                 bounds.top() + px(box_y + *y - base),
                                             ),
                                             line_height: px(lh),
@@ -2660,7 +2659,7 @@ impl Element for EditorCanvasElement {
                                         math_quads.push(fill(
                                             Bounds::new(
                                                 point(
-                                                    bounds.left() + px(box_x + *x),
+                                                    content_left + px(box_x + *x),
                                                     bounds.top() + px(box_y + *y),
                                                 ),
                                                 size(px(*width), px(*height)),
@@ -2675,7 +2674,7 @@ impl Element for EditorCanvasElement {
                                         let mut builder = PathBuilder::stroke(px(*stroke_width));
                                         let mut pts = points.iter().map(|&(px_x, px_y)| {
                                             point(
-                                                bounds.left() + px(box_x + px_x),
+                                                content_left + px(box_x + px_x),
                                                 bounds.top() + px(box_y + px_y),
                                             )
                                         });
@@ -2714,7 +2713,7 @@ impl Element for EditorCanvasElement {
                         let box_x = run_x + inset_x;
                         let box_bounds = Bounds::new(
                             point(
-                                bounds.left() + px(box_x),
+                                content_left + px(box_x),
                                 bounds.top() + px(line_top + inset_y),
                             ),
                             size(px(box_w), px(box_h)),
@@ -2725,7 +2724,7 @@ impl Element for EditorCanvasElement {
                         inline_boxes.push(PaintedInlineBox {
                             background,
                             label_origin: point(
-                                bounds.left() + px(label_x),
+                                content_left + px(label_x),
                                 bounds.top() + px(line_top),
                             ),
                             label_height: px(line.height),
