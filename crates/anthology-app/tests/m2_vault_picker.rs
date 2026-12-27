@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 
 use anthology_app::vault::{DiskVault, VaultSource};
 use anthology_app::{
-    CloseActiveTab, CommandAction, CommandRegistry, DiskSnapshotInspector, EditorState, NewNote,
-    OpenVaultPicker, PICKER_HEADER, RefusalKind, SHEET_W, SnapshotInspector, VaultPickerWindow,
-    VaultRegistryController, VaultSheet, WorkspaceView, bind_editor_keys, bind_quit,
-    bind_workspace_keys, shorten_path_with_home,
+    CloseActiveTab, CommandAction, CommandRegistry, DiskSnapshotInspector, EditorState,
+    FolderPickOrigin, NewNote, OpenVaultPicker, PICKER_HEADER, RefusalKind, SHEET_W,
+    SnapshotInspector, VaultPickerWindow, VaultRegistryController, VaultSheet, WorkspaceView,
+    bind_editor_keys, bind_quit, bind_workspace_keys, shorten_path_with_home,
 };
 use anthology_vault::registry::Dirs;
 use anthology_vault::registry::store::VaultId;
@@ -358,6 +358,62 @@ fn new_vault_creates_missing_directory_and_opens_workspace_window(cx: &mut TestA
         assert_eq!(
             ws.vault().map(|v| v.root().to_path_buf()),
             Some(fs::canonicalize(&new_vault_dir).expect("canon"))
+        );
+    });
+}
+
+#[gpui::test]
+fn prompt_for_new_vault_creates_directory_and_opens_workspace_window(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dirs = temp_dirs(tmp.path());
+    let chosen_vault_dir = tmp.path().join("PromptedVault");
+    assert!(!chosen_vault_dir.exists());
+
+    let ctrl = make_controller(dirs);
+    let (picker, vcx) = open_picker_window(cx, ctrl, false);
+
+    picker.update_in(vcx, |win, window, cx| {
+        win.prompt_for_vault_folder(FolderPickOrigin::NewVault, window, cx);
+    });
+    vcx.run_until_parked();
+
+    assert!(cx.did_prompt_for_new_path());
+    let chosen_clone = chosen_vault_dir.clone();
+    cx.simulate_new_path_selection(move |_| Some(chosen_clone));
+    cx.run_until_parked();
+
+    assert!(chosen_vault_dir.is_dir());
+    assert_eq!(picker_windows(cx).len(), 0);
+    let workspaces = workspace_windows(cx);
+    assert_eq!(workspaces.len(), 1);
+    cx.update(|cx| {
+        let ws = workspaces[0].read(cx).expect("ws");
+        assert_eq!(
+            ws.vault().map(|v| v.root().to_path_buf()),
+            Some(fs::canonicalize(&chosen_vault_dir).expect("canon"))
+        );
+    });
+}
+
+#[gpui::test]
+fn new_vault_without_registry_surfaces_error_and_cleans_up_dir(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let missing_dir = tmp.path().join("OrphanVault");
+    bind_keys(cx);
+    let (picker, vcx) =
+        cx.add_window_view(|window, cx| VaultPickerWindow::new(None, false, window, cx));
+    vcx.run_until_parked();
+
+    picker.update_in(vcx, |win, window, cx| {
+        win.submit_new_vault_folder(&missing_dir, window, cx);
+    });
+    vcx.run_until_parked();
+
+    assert!(!missing_dir.exists());
+    picker.read_with(vcx, |win, _| {
+        assert_eq!(
+            win.state().error.as_deref(),
+            Some("Vault registry is unavailable.")
         );
     });
 }

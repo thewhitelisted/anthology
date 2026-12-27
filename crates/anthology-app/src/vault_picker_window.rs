@@ -329,16 +329,23 @@ impl VaultPickerWindow {
     ) {
         let now = now_epoch_secs();
         let Some(controller) = self.controller.as_mut() else {
+            if cleanup_on_failure {
+                let _ = fs::remove_dir(folder);
+            }
+            self.state.error = Some("Vault registry is unavailable.".to_owned());
+            cx.notify();
             return;
         };
         match controller.open_folder(folder, now) {
             Ok(Ok((id, path, _))) => {
+                self.state.error = None;
                 self.open_workspace_window_for_vault(id, &path, window, cx);
             }
             Ok(Err(kind)) => {
                 if cleanup_on_failure {
                     let _ = fs::remove_dir(folder);
                 }
+                self.state.error = None;
                 self.state.sheet = Some(VaultSheet::Refusal {
                     kind,
                     folder_path: folder.to_path_buf(),
@@ -384,6 +391,8 @@ impl VaultPickerWindow {
             })
             .collect();
         let Some(controller) = self.controller.as_mut() else {
+            self.state.error = Some("Vault registry is unavailable.".to_owned());
+            cx.notify();
             return;
         };
         let result =
@@ -516,7 +525,7 @@ impl VaultPickerWindow {
         PathBuf::from("/")
     }
 
-    fn prompt_for_vault_folder(
+    pub fn prompt_for_vault_folder(
         &mut self,
         origin: FolderPickOrigin,
         window: &mut Window,
@@ -525,21 +534,15 @@ impl VaultPickerWindow {
         if origin == FolderPickOrigin::NewVault {
             let parent = Self::default_new_vault_parent();
             let receiver = cx.prompt_for_new_path(&parent, Some("My Vault"));
-            window
-                .spawn(cx, async move |cx| {
-                    let Ok(Ok(Some(folder))) = receiver.await else {
-                        return;
-                    };
-                    let _ = cx.update(|window, cx| {
-                        let Some(handle) = window.window_handle().downcast::<Self>() else {
-                            return;
-                        };
-                        let _ = handle.update(cx, |view, window, cx| {
-                            view.submit_new_vault_folder(&folder, window, cx);
-                        });
-                    });
-                })
-                .detach();
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Ok(Some(folder))) = receiver.await else {
+                    return;
+                };
+                let _ = this.update_in(cx, |view, window, cx| {
+                    view.submit_new_vault_folder(&folder, window, cx);
+                });
+            })
+            .detach();
             return;
         }
 
@@ -554,32 +557,26 @@ impl VaultPickerWindow {
             multiple: false,
             prompt: Some(prompt.into()),
         });
-        window
-            .spawn(cx, async move |cx| {
-                let Ok(Ok(Some(paths))) = receiver.await else {
-                    return;
-                };
-                let Some(folder) = paths.into_iter().next() else {
-                    return;
-                };
-                let _ = cx.update(|window, cx| {
-                    let Some(handle) = window.window_handle().downcast::<Self>() else {
-                        return;
-                    };
-                    let _ = handle.update(cx, |view, window, cx| match origin {
-                        FolderPickOrigin::OpenFolder => {
-                            view.submit_open_folder(&folder, window, cx);
-                        }
-                        FolderPickOrigin::Locate(missing_id) => {
-                            view.submit_locate_folder(missing_id, &folder, window, cx);
-                        }
-                        FolderPickOrigin::NewVault => {
-                            view.submit_new_vault_folder(&folder, window, cx);
-                        }
-                    });
-                });
-            })
-            .detach();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = receiver.await else {
+                return;
+            };
+            let Some(folder) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = this.update_in(cx, |view, window, cx| match origin {
+                FolderPickOrigin::OpenFolder => {
+                    view.submit_open_folder(&folder, window, cx);
+                }
+                FolderPickOrigin::Locate(missing_id) => {
+                    view.submit_locate_folder(missing_id, &folder, window, cx);
+                }
+                FolderPickOrigin::NewVault => {
+                    view.submit_new_vault_folder(&folder, window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn on_close_window(
