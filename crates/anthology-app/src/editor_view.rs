@@ -275,6 +275,15 @@ impl EditorView {
         self.vault_root = Some(root);
     }
 
+    pub fn set_theme(&mut self, theme: EditorTheme, cx: &mut Context<Self>) {
+        self.theme = theme;
+        cx.notify();
+    }
+
+    pub fn theme(&self) -> &EditorTheme {
+        &self.theme
+    }
+
     pub fn set_today_override(&mut self, today: Date) {
         self.today_override = Some(today);
         self.today = today;

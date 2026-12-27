@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use anthology_git::{DEFAULT_HEAD_HISTORY_LIMIT, VersionSource};
@@ -9,8 +10,9 @@ use anthology_vault::dates::MONTHS;
 use anthology_vim::CommandName;
 use gpui::{
     Animation, AnimationExt, App, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
-    KeyBinding, KeyDownEvent, MouseButton, SharedString, Subscription, Task, Window, actions, div,
-    ease_out_quint, prelude::*, px, rgba,
+    KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, MouseMoveEvent, MouseUpEvent, OsAction,
+    SharedString, Subscription, Task, Window, WindowControlArea, actions, div, ease_out_quint,
+    prelude::*, px,
 };
 use jiff::civil::Date;
 
@@ -20,7 +22,13 @@ use crate::caret_blink::CaretBlink;
 use crate::clock::local_now;
 use crate::command_registry::{CommandAction, CommandRegistry, TaskCommand};
 use crate::editor_state::EditorState;
-use crate::editor_view::{EditorEvent, EditorView, Quit};
+use crate::editor_view::{
+    Copy, Cut, EditorEvent, EditorView, Paste, Quit, Redo, Save, SelectAll, Undo,
+};
+use crate::file_tree::{
+    FileTreeRow, FileTreeState, SIDEBAR_W_DEFAULT, TREE_HOVER_EXPAND_MS, TREE_ICON, TREE_INDENT,
+    TREE_ROW_H, clamp_sidebar_width,
+};
 use crate::full_text_search::{FullTextSearchState, VaultSearchIndex};
 use crate::links_ui::{
     LinkPickerContext, LinkPickerItem, LinkPickerState, RenameError, RenameModalState,
@@ -50,6 +58,10 @@ actions!(
         OpenFullTextSearch,
         OpenLinkPicker,
         RenameNote,
+        NewNote,
+        ToggleSidebar,
+        RevealCurrentNote,
+        ToggleTheme,
         ToggleVersionsPanel,
         ToggleAgenda,
         ToggleBacklinks,
@@ -88,6 +100,8 @@ pub fn bind_workspace_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-\\", SplitRight, None),
         KeyBinding::new("cmd-w", CloseActiveTab, None),
+        KeyBinding::new("cmd-n", NewNote, None),
+        KeyBinding::new("ctrl-cmd-s", ToggleSidebar, None),
         KeyBinding::new("cmd-p", OpenFileFinder, None),
         KeyBinding::new("cmd-o", OpenFileFinder, None),
         KeyBinding::new("cmd-shift-p", OpenCommandPalette, None),
@@ -101,6 +115,57 @@ pub fn bind_workspace_keys(cx: &mut App) {
     ]);
 }
 
+pub fn register_app_menus(cx: &mut App) {
+    cx.set_menus(vec![
+        Menu {
+            name: "Anthology".into(),
+            items: vec![MenuItem::action("Quit Anthology", Quit)],
+        },
+        Menu {
+            name: "File".into(),
+            items: vec![
+                MenuItem::action("New Note", NewNote),
+                MenuItem::action("Find File\u{2026}", OpenFileFinder),
+                MenuItem::separator(),
+                MenuItem::action("Save", Save),
+                MenuItem::action("Rename Note", RenameNote),
+                MenuItem::separator(),
+                MenuItem::action("Close Tab", CloseActiveTab),
+            ],
+        },
+        Menu {
+            name: "Edit".into(),
+            items: vec![
+                MenuItem::os_action("Undo", Undo, OsAction::Undo),
+                MenuItem::os_action("Redo", Redo, OsAction::Redo),
+                MenuItem::separator(),
+                MenuItem::os_action("Cut", Cut, OsAction::Cut),
+                MenuItem::os_action("Copy", Copy, OsAction::Copy),
+                MenuItem::os_action("Paste", Paste, OsAction::Paste),
+                MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+            ],
+        },
+        Menu {
+            name: "View".into(),
+            items: vec![
+                MenuItem::action("Toggle File Tree", ToggleSidebar),
+                MenuItem::action("Reveal Current Note", RevealCurrentNote),
+                MenuItem::separator(),
+                MenuItem::action("Toggle Agenda", ToggleAgenda),
+                MenuItem::action("Toggle Backlinks", ToggleBacklinks),
+                MenuItem::action("Toggle Previous Versions", ToggleVersionsPanel),
+                MenuItem::separator(),
+                MenuItem::action("Split Right", SplitRight),
+                MenuItem::action("Toggle Dark Mode", ToggleTheme),
+            ],
+        },
+        Menu {
+            name: "Window".into(),
+            items: vec![MenuItem::action("Close Tab", CloseActiveTab)],
+        },
+    ]);
+}
+
 pub fn bind_quit(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| {
         cx.defer(|cx| {
@@ -109,6 +174,30 @@ pub fn bind_quit(cx: &mut App) {
             }
         });
     });
+    cx.on_app_quit(|cx| {
+        prepare_app_quit(cx);
+        async {}
+    })
+    .detach();
+}
+
+pub fn prepare_app_quit(cx: &mut App) -> bool {
+    let active = cx.active_window();
+    let mut windows = cx.windows();
+    windows.sort_by_key(|window| Some(*window) != active);
+    let mut all_clean = true;
+    for window in windows {
+        let Some(workspace) = window.downcast::<WorkspaceView>() else {
+            continue;
+        };
+        if let Ok(clean) =
+            workspace.update(cx, |view, window, cx| view.prepare_for_app_quit(window, cx))
+            && !clean
+        {
+            all_clean = false;
+        }
+    }
+    all_clean
 }
 
 pub fn allows_quit(cx: &mut App) -> bool {
@@ -207,6 +296,45 @@ pub enum ActiveModal {
     FullTextSearch,
     LinkPicker,
     RenameNote,
+    ConfirmCloseTab,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfirmCloseState {
+    pub pane: usize,
+    pub index: usize,
+    pub title: String,
+}
+
+#[derive(Debug, Clone)]
+struct DraggedNote {
+    rel_path: PathBuf,
+    label: String,
+}
+
+struct DraggedNoteGhost {
+    label: String,
+    bg: gpui::Hsla,
+    border: gpui::Hsla,
+    text: gpui::Hsla,
+    font: &'static str,
+}
+
+impl Render for DraggedNoteGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(10.0))
+            .py(px(4.0))
+            .rounded(px(6.0))
+            .bg(self.bg)
+            .border_1()
+            .border_color(self.border)
+            .shadow_md()
+            .font_family(self.font)
+            .text_size(px(12.5))
+            .text_color(self.text)
+            .child(SharedString::from(self.label.clone()))
+    }
 }
 
 enum ModalOverlay {
@@ -214,6 +342,7 @@ enum ModalOverlay {
     FullTextSearch(FullTextSearchState),
     LinkPicker(LinkPickerState),
     RenameNote(RenameModalState),
+    ConfirmCloseTab(ConfirmCloseState),
 }
 
 struct Tab {
@@ -247,6 +376,8 @@ pub struct WorkspaceView {
     workspace: Workspace<Tab>,
     notice: Option<String>,
     theme: EditorTheme,
+    theme_override: Option<bool>,
+    _appearance_sub: Subscription,
     focus_handle: FocusHandle,
     modal_focus: FocusHandle,
     modal: Option<ModalOverlay>,
@@ -257,6 +388,14 @@ pub struct WorkspaceView {
     search_index: Option<VaultSearchIndex>,
     session_path: Option<PathBuf>,
     snapshots: Option<SnapshotService>,
+    sidebar_open: bool,
+    sidebar_width: f32,
+    sidebar_resizing: bool,
+    file_tree: FileTreeState,
+    file_tree_focus: FocusHandle,
+    tree_drag_source: Option<PathBuf>,
+    tree_hover_expand_folder: Option<PathBuf>,
+    tree_hover_expand_task: Option<Task<()>>,
     versions_panel_open: bool,
     versions_panel: VersionsPanelState,
     versions_panel_focus: FocusHandle,
@@ -294,11 +433,17 @@ impl WorkspaceView {
                 view.trigger_snapshot_if_dirty(None, cx);
             }
         });
+        let appearance_sub = cx.observe_window_appearance(window, |view, window, cx| {
+            view.sync_system_appearance(window, cx);
+        });
+        let initial_theme = EditorTheme::for_appearance(window.appearance());
         let mut view = Self {
             vault,
             workspace: Workspace::new(),
             notice,
-            theme: EditorTheme::default(),
+            theme: initial_theme,
+            theme_override: None,
+            _appearance_sub: appearance_sub,
             focus_handle: cx.focus_handle(),
             modal_focus: cx.focus_handle(),
             modal: None,
@@ -309,6 +454,14 @@ impl WorkspaceView {
             search_index: None,
             session_path: None,
             snapshots: None,
+            sidebar_open: false,
+            sidebar_width: SIDEBAR_W_DEFAULT,
+            sidebar_resizing: false,
+            file_tree: FileTreeState::new(),
+            file_tree_focus: cx.focus_handle(),
+            tree_drag_source: None,
+            tree_hover_expand_folder: None,
+            tree_hover_expand_task: None,
             versions_panel_open: false,
             versions_panel: VersionsPanelState::new(),
             versions_panel_focus: cx.focus_handle(),
@@ -333,6 +486,192 @@ impl WorkspaceView {
         }
         view.refresh_backlinks_for_active(cx);
         view
+    }
+
+    pub fn theme(&self) -> &EditorTheme {
+        &self.theme
+    }
+
+    pub fn toggle_theme(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let next_dark = !self.theme.is_dark;
+        self.theme_override = Some(next_dark);
+        let theme = if next_dark {
+            EditorTheme::dark()
+        } else {
+            EditorTheme::light()
+        };
+        self.apply_theme(theme, cx);
+    }
+
+    fn sync_system_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.theme_override.is_some() {
+            return;
+        }
+        let theme = EditorTheme::for_appearance(window.appearance());
+        self.apply_theme(theme, cx);
+    }
+
+    fn apply_theme(&mut self, theme: EditorTheme, cx: &mut Context<Self>) {
+        self.theme = theme.clone();
+        for pane in self.workspace.panes() {
+            for tab in pane.tabs() {
+                let t = theme.clone();
+                tab.editor.update(cx, |ed, cx| ed.set_theme(t, cx));
+            }
+        }
+        if let Some(preview) = self.version_preview.as_ref() {
+            let t = theme.clone();
+            preview
+                .preview_editor
+                .update(cx, |ed, cx| ed.set_theme(t, cx));
+        }
+        cx.notify();
+    }
+
+    pub fn is_sidebar_open(&self) -> bool {
+        self.sidebar_open
+    }
+
+    pub fn sidebar_width(&self) -> f32 {
+        self.sidebar_width
+    }
+
+    pub fn set_sidebar_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        self.sidebar_width = clamp_sidebar_width(width);
+        self.save_session(cx);
+        cx.notify();
+    }
+
+    pub fn file_tree(&self) -> &FileTreeState {
+        &self.file_tree
+    }
+
+    pub fn file_tree_mut(&mut self) -> &mut FileTreeState {
+        &mut self.file_tree
+    }
+
+    pub fn focus_file_tree(&self, window: &mut Window) {
+        if self.sidebar_open {
+            window.focus(&self.file_tree_focus);
+        }
+    }
+
+    pub fn is_file_tree_focused(&self, window: &Window) -> bool {
+        self.file_tree_focus.is_focused(window)
+    }
+
+    pub fn toggle_sidebar_all_files(&mut self, cx: &mut Context<Self>) {
+        self.file_tree.toggle_show_all_files(self.vault.as_deref());
+        cx.notify();
+    }
+
+    pub fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_open = !self.sidebar_open;
+        if self.sidebar_open {
+            self.file_tree.refresh(self.vault.as_deref());
+            if let Some(rel) = self.active_note_rel_path(cx) {
+                self.file_tree.expand_ancestors(&rel, self.vault.as_deref());
+            }
+        } else if self.file_tree_focus.is_focused(window) {
+            self.focus_current(window, cx);
+        }
+        self.save_session(cx);
+        cx.notify();
+    }
+
+    pub fn reveal_current_note(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(rel) = self.active_note_rel_path(cx) else {
+            return false;
+        };
+        if !self.sidebar_open {
+            self.sidebar_open = true;
+        }
+        self.file_tree.refresh(self.vault.as_deref());
+        let found = self.file_tree.reveal_path(&rel, self.vault.as_deref());
+        window.focus(&self.file_tree_focus);
+        self.save_session(cx);
+        cx.notify();
+        found
+    }
+
+    pub fn new_note_in_folder(
+        &mut self,
+        folder_rel: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<PathBuf> {
+        let vault_root = self.vault.as_ref()?.root().to_path_buf();
+        let created = create_note_in_folder(&vault_root, folder_rel, "Untitled").ok()?;
+        self.refresh_vault_file(&created.rel_path, cx);
+        self.open_note_path(&created.rel_path, false, None, window, cx);
+        if self.sidebar_open {
+            self.file_tree.refresh(self.vault.as_deref());
+            self.file_tree
+                .reveal_path(&created.rel_path, self.vault.as_deref());
+        }
+        Some(created.rel_path)
+    }
+
+    pub fn confirm_close_state(&self) -> Option<&ConfirmCloseState> {
+        match self.modal.as_ref() {
+            Some(ModalOverlay::ConfirmCloseTab(state)) => Some(state),
+            _ => None,
+        }
+    }
+
+    pub fn confirm_close_save(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(ModalOverlay::ConfirmCloseTab(state)) = self.modal.take() else {
+            return false;
+        };
+        self.stop_modal_blink();
+        let Some(tab) = self
+            .workspace
+            .panes()
+            .get(state.pane)
+            .and_then(|pane| pane.tabs().get(state.index))
+        else {
+            self.focus_current(window, cx);
+            cx.notify();
+            return false;
+        };
+        let editor = tab.editor.clone();
+        let save_res = editor.update(cx, |ed, cx| {
+            let res = ed.state().save();
+            cx.notify();
+            res
+        });
+        match save_res {
+            Ok(_) => {
+                self.close_tab(state.pane, state.index, window, cx);
+                true
+            }
+            Err(_) => {
+                self.focus_current(window, cx);
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    pub fn confirm_close_discard(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(ModalOverlay::ConfirmCloseTab(state)) = self.modal.take() else {
+            return false;
+        };
+        self.stop_modal_blink();
+        self.close_tab(state.pane, state.index, window, cx);
+        true
+    }
+
+    pub fn confirm_close_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if matches!(self.modal, Some(ModalOverlay::ConfirmCloseTab(_))) {
+            self.modal = None;
+            self.stop_modal_blink();
+            self.focus_current(window, cx);
+            cx.notify();
+            true
+        } else {
+            false
+        }
     }
 
     pub fn vault(&self) -> Option<&dyn VaultSource> {
@@ -361,6 +700,7 @@ impl WorkspaceView {
             ModalOverlay::FullTextSearch(_) => ActiveModal::FullTextSearch,
             ModalOverlay::LinkPicker(_) => ActiveModal::LinkPicker,
             ModalOverlay::RenameNote(_) => ActiveModal::RenameNote,
+            ModalOverlay::ConfirmCloseTab(_) => ActiveModal::ConfirmCloseTab,
         })
     }
 
@@ -401,6 +741,7 @@ impl WorkspaceView {
             ModalOverlay::FullTextSearch(state) => state.query(),
             ModalOverlay::LinkPicker(state) => state.query(),
             ModalOverlay::RenameNote(state) => state.query.as_str(),
+            ModalOverlay::ConfirmCloseTab(_) => "",
         })
     }
 
@@ -409,7 +750,7 @@ impl WorkspaceView {
             ModalOverlay::QuickOpen(state) => state.selected_index(),
             ModalOverlay::FullTextSearch(state) => state.selected_index(),
             ModalOverlay::LinkPicker(state) => state.selected_index(),
-            ModalOverlay::RenameNote(_) => 0,
+            ModalOverlay::RenameNote(_) | ModalOverlay::ConfirmCloseTab(_) => 0,
         })
     }
 
@@ -419,6 +760,7 @@ impl WorkspaceView {
             ModalOverlay::FullTextSearch(state) => state.matches().len(),
             ModalOverlay::LinkPicker(state) => state.items().len(),
             ModalOverlay::RenameNote(_) => 1,
+            ModalOverlay::ConfirmCloseTab(_) => 0,
         })
     }
 
@@ -799,8 +1141,10 @@ impl WorkspaceView {
         let mut state = EditorState::from_bytes(bytes);
         state.set_read_only(true);
         state.set_status_message("Read-only preview");
+        let preview_theme = self.theme.clone();
         let preview_editor = cx.new(|cx| {
             let mut view = EditorView::new(NoteView::open(state), cx);
+            view.set_theme(preview_theme, cx);
             view.set_vim_enabled(vim_enabled, cx);
             view
         });
@@ -1061,6 +1405,8 @@ impl WorkspaceView {
             version: crate::session::SESSION_VERSION,
             focused_pane,
             panes,
+            sidebar_open: self.sidebar_open,
+            sidebar_width: Some(self.sidebar_width.round() as u32),
         })
     }
 
@@ -1108,13 +1454,23 @@ impl WorkspaceView {
             }
         }
 
+        if let Some(width) = session.sidebar_width {
+            self.sidebar_width = clamp_sidebar_width(width as f32);
+        }
+        self.sidebar_open = session.sidebar_open;
         if !built_panes.is_empty() {
             self.workspace
                 .replace_panes(built_panes, restored.focused_pane);
             self.refresh_backlinks_for_active(cx);
             self.focus_current(window, cx);
-            cx.notify();
         }
+        if self.sidebar_open {
+            self.file_tree.refresh(self.vault.as_deref());
+            if let Some(rel) = self.active_note_rel_path(cx) {
+                self.file_tree.expand_ancestors(&rel, self.vault.as_deref());
+            }
+        }
+        cx.notify();
         restored.skipped
     }
 
@@ -1233,6 +1589,29 @@ impl WorkspaceView {
         self.focus_current(window, cx);
         self.refuse(pane, index, closing, cx);
         false
+    }
+
+    pub fn prepare_for_app_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        for pane in self.workspace.panes() {
+            for tab in pane.tabs() {
+                let state = tab.editor.read(cx).note().text().close_state();
+                let has_file = tab.editor.read(cx).note().text().file_path().is_some();
+                if state == TabState::Unsaved && has_file {
+                    let _ = tab.editor.update(cx, |ed, cx| {
+                        let res = ed.state().save();
+                        cx.notify();
+                        res
+                    });
+                }
+            }
+        }
+        let allowed = self.allows_window_close(window, cx);
+        if !allowed {
+            window.activate_window();
+            self.trigger_snapshot_if_dirty(Some(QUIT_SNAPSHOT_TIMEOUT), cx);
+            self.save_session(cx);
+        }
+        allowed
     }
 
     pub fn focus_current(&self, window: &mut Window, cx: &mut App) {
@@ -1413,11 +1792,21 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<RenameOutcome, RenameError> {
-        let Some(vault_root) = self.vault.as_ref().map(|v| v.root().to_path_buf()) else {
-            return Err(RenameError::InvalidPath("no vault open".to_owned()));
-        };
         let Some(old_rel) = self.active_note_rel_path(cx) else {
             return Err(RenameError::InvalidPath("no active note".to_owned()));
+        };
+        self.rename_note_path(&old_rel, new_name_or_rel, window, cx)
+    }
+
+    pub fn rename_note_path(
+        &mut self,
+        old_rel: &Path,
+        new_name_or_rel: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<RenameOutcome, RenameError> {
+        let Some(vault_root) = self.vault.as_ref().map(|v| v.root().to_path_buf()) else {
+            return Err(RenameError::InvalidPath("no vault open".to_owned()));
         };
         let mut tab_rels: Vec<(Entity<EditorView>, PathBuf)> = Vec::new();
         for pane in self.workspace.panes() {
@@ -1452,7 +1841,7 @@ impl WorkspaceView {
                 }
             }
         }
-        let outcome = rename_note_in_vault(&vault_root, &old_rel, new_name_or_rel)?;
+        let outcome = rename_note_in_vault(&vault_root, old_rel, new_name_or_rel)?;
         let new_canon =
             fs::canonicalize(&outcome.new_abs).unwrap_or_else(|_| outcome.new_abs.clone());
 
@@ -1482,11 +1871,41 @@ impl WorkspaceView {
                 self.search_index = Some(index);
             }
         }
+        if self.sidebar_open {
+            self.file_tree.refresh(self.vault.as_deref());
+            self.file_tree
+                .reveal_path(&outcome.new_rel, self.vault.as_deref());
+        }
         self.refresh_backlinks_for_active(cx);
         self.save_session(cx);
         let toast = outcome.toast_message();
         self.show_toast(toast, window, cx);
         Ok(outcome)
+    }
+
+    pub fn move_note_to_folder(
+        &mut self,
+        source_rel: &Path,
+        target_folder_rel: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<RenameOutcome>, RenameError> {
+        if !FileTreeState::can_drop_note_on_folder(source_rel, target_folder_rel) {
+            return Ok(None);
+        }
+        let Some(file_name) = source_rel.file_name() else {
+            return Err(RenameError::InvalidPath(
+                source_rel.to_string_lossy().into_owned(),
+            ));
+        };
+        let dest = if target_folder_rel.as_os_str().is_empty() {
+            PathBuf::from(file_name)
+        } else {
+            target_folder_rel.join(file_name)
+        };
+        let dest_str = dest.to_string_lossy().replace('\\', "/");
+        let outcome = self.rename_note_path(source_rel, &dest_str, window, cx)?;
+        Ok(Some(outcome))
     }
 
     fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1534,6 +1953,14 @@ impl WorkspaceView {
     }
 
     fn on_rename_note(&mut self, _: &RenameNote, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_open
+            && self.file_tree_focus.is_focused(window)
+            && self.modal.is_none()
+            && self.file_tree.start_inline_rename()
+        {
+            cx.notify();
+            return;
+        }
         self.open_rename_modal(window, cx);
     }
 
@@ -1756,8 +2183,25 @@ impl WorkspaceView {
                 self.open_link_picker(window, cx);
                 return;
             }
+            "file.new" => {
+                let folder = self.default_new_note_folder(cx);
+                self.new_note_in_folder(&folder, window, cx);
+                return;
+            }
             "file.rename" => {
                 self.open_rename_modal(window, cx);
+                return;
+            }
+            "sidebar.toggle" => {
+                self.toggle_sidebar(window, cx);
+                return;
+            }
+            "sidebar.reveal" => {
+                self.reveal_current_note(window, cx);
+                return;
+            }
+            "theme.toggle" => {
+                self.toggle_theme(window, cx);
                 return;
             }
             "agenda.toggle" => {
@@ -1899,6 +2343,10 @@ impl WorkspaceView {
                     }
                 }
             }
+            ModalOverlay::ConfirmCloseTab(state) => {
+                self.modal = Some(ModalOverlay::ConfirmCloseTab(state));
+                self.confirm_close_save(window, cx);
+            }
         }
     }
 
@@ -1914,6 +2362,17 @@ impl WorkspaceView {
         let keystroke = &event.keystroke;
         let key = keystroke.key.as_str();
         let mods = keystroke.modifiers;
+
+        if matches!(self.modal, Some(ModalOverlay::ConfirmCloseTab(_))) {
+            if key == "escape" {
+                self.confirm_close_cancel(window, cx);
+                cx.stop_propagation();
+            } else if key == "enter" {
+                self.confirm_close_save(window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
 
         if key == "escape" {
             self.close_modal(window, cx);
@@ -1939,7 +2398,7 @@ impl WorkspaceView {
                     ModalOverlay::QuickOpen(state) => state.move_up(),
                     ModalOverlay::FullTextSearch(state) => state.move_up(),
                     ModalOverlay::LinkPicker(state) => state.move_up(),
-                    ModalOverlay::RenameNote(_) => {}
+                    ModalOverlay::RenameNote(_) | ModalOverlay::ConfirmCloseTab(_) => {}
                 }
             }
             cx.stop_propagation();
@@ -1953,7 +2412,7 @@ impl WorkspaceView {
                     ModalOverlay::QuickOpen(state) => state.move_down(),
                     ModalOverlay::FullTextSearch(state) => state.move_down(),
                     ModalOverlay::LinkPicker(state) => state.move_down(),
-                    ModalOverlay::RenameNote(_) => {}
+                    ModalOverlay::RenameNote(_) | ModalOverlay::ConfirmCloseTab(_) => {}
                 }
             }
             cx.stop_propagation();
@@ -1977,6 +2436,7 @@ impl WorkspaceView {
                     ModalOverlay::RenameNote(state) => {
                         state.pop_char();
                     }
+                    ModalOverlay::ConfirmCloseTab(_) => {}
                 }
             }
             cx.stop_propagation();
@@ -2005,6 +2465,7 @@ impl WorkspaceView {
                     ModalOverlay::FullTextSearch(state) => state.push_str(&text, search_index),
                     ModalOverlay::LinkPicker(state) => state.push_str(&text),
                     ModalOverlay::RenameNote(state) => state.push_str(&text),
+                    ModalOverlay::ConfirmCloseTab(_) => {}
                 }
             }
             cx.stop_propagation();
@@ -2015,8 +2476,10 @@ impl WorkspaceView {
     fn make_tab(&mut self, note: NoteView, window: &mut Window, cx: &mut Context<Self>) -> Tab {
         let vault_root = self.vault.as_ref().map(|v| v.root().to_path_buf());
         let today_override = self.today_override;
+        let theme = self.theme.clone();
         let editor = cx.new(|cx| {
             let mut view = EditorView::new(note, cx);
+            view.set_theme(theme, cx);
             if let Some(root) = vault_root {
                 view.set_vault_root(root);
             }
@@ -2115,6 +2578,9 @@ impl WorkspaceView {
             }
             EditorEvent::NoteCreated(rel_path) => {
                 self.refresh_vault_file(rel_path, cx);
+                if self.sidebar_open {
+                    self.file_tree.refresh(self.vault.as_deref());
+                }
             }
             EditorEvent::Action(action) => match action {
                 CommandAction::OpenFileFinder => {
@@ -2126,6 +2592,15 @@ impl WorkspaceView {
                 CommandAction::OpenFullTextSearch => self.open_full_text_search(window, cx),
                 CommandAction::OpenLinkPicker => self.open_link_picker(window, cx),
                 CommandAction::RenameNote => self.open_rename_modal(window, cx),
+                CommandAction::NewNote => {
+                    let folder = self.default_new_note_folder(cx);
+                    self.new_note_in_folder(&folder, window, cx);
+                }
+                CommandAction::ToggleSidebar => self.toggle_sidebar(window, cx),
+                CommandAction::RevealCurrentNote => {
+                    self.reveal_current_note(window, cx);
+                }
+                CommandAction::ToggleTheme => self.toggle_theme(window, cx),
                 CommandAction::ToggleAgenda => self.toggle_agenda(window, cx),
                 CommandAction::ToggleBacklinks => self.toggle_backlinks(window, cx),
                 CommandAction::SplitRight => self.on_split_right(&SplitRight, window, cx),
@@ -2165,14 +2640,239 @@ impl WorkspaceView {
     fn close(&mut self, closing: Closing, window: &mut Window, cx: &mut Context<Self>) {
         match closing {
             Closing::Tab { pane, index } => self.close_tab(pane, index, window, cx),
-            Closing::KeepUnsaved { pane, index } | Closing::KeepConflicted { pane, index } => {
-                self.refuse(pane, index, closing, cx)
+            Closing::KeepUnsaved { pane, index } => {
+                let editor = self.workspace.panes()[pane].tabs()[index].editor.clone();
+                let vim_enabled = editor.read(cx).vim().is_enabled();
+                if vim_enabled {
+                    self.refuse(pane, index, closing, cx);
+                } else {
+                    let title = tab_title(editor.read(cx).note().text().file_path());
+                    self.modal_open_id = self.modal_open_id.wrapping_add(1);
+                    self.modal = Some(ModalOverlay::ConfirmCloseTab(ConfirmCloseState {
+                        pane,
+                        index,
+                        title,
+                    }));
+                    self.stop_modal_blink();
+                    window.focus(&self.modal_focus);
+                    cx.notify();
+                }
             }
+            Closing::KeepConflicted { pane, index } => self.refuse(pane, index, closing, cx),
             Closing::Window => {
                 self.trigger_snapshot_if_dirty(Some(QUIT_SNAPSHOT_TIMEOUT), cx);
                 self.save_session(cx);
                 window.remove_window();
             }
+        }
+    }
+
+    fn default_new_note_folder(&self, cx: &App) -> PathBuf {
+        self.active_note_rel_path(cx)
+            .and_then(|rel| rel.parent().map(Path::to_path_buf))
+            .unwrap_or_default()
+    }
+
+    fn on_new_note(&mut self, _: &NewNote, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = if self.sidebar_open && self.file_tree_focus.is_focused(window) {
+            self.file_tree.target_folder_for_new_note()
+        } else {
+            self.default_new_note_folder(cx)
+        };
+        self.new_note_in_folder(&folder, window, cx);
+    }
+
+    fn on_toggle_sidebar(
+        &mut self,
+        _: &ToggleSidebar,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_sidebar(window, cx);
+    }
+
+    fn on_reveal_current_note(
+        &mut self,
+        _: &RevealCurrentNote,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reveal_current_note(window, cx);
+    }
+
+    fn on_toggle_theme(&mut self, _: &ToggleTheme, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_theme(window, cx);
+    }
+
+    fn open_non_markdown_file(&self, rel_path: &Path) {
+        let Some(vault) = self.vault.as_ref() else {
+            return;
+        };
+        let abs = vault.root().join(rel_path);
+        let _ = Command::new("open").arg(abs).spawn();
+    }
+
+    fn schedule_tree_hover_expand(
+        &mut self,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.file_tree.is_expanded(&folder) {
+            return;
+        }
+        if self.tree_hover_expand_folder.as_ref() == Some(&folder) {
+            return;
+        }
+        self.tree_hover_expand_folder = Some(folder.clone());
+        self.tree_hover_expand_task = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(TREE_HOVER_EXPAND_MS))
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if view.tree_hover_expand_folder.as_ref() == Some(&folder) {
+                    view.file_tree.expand_folder(&folder, view.vault.as_deref());
+                    view.tree_hover_expand_folder = None;
+                    view.tree_hover_expand_task = None;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn on_file_tree_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.sidebar_open || self.modal.is_some() {
+            return;
+        }
+        let keystroke = &event.keystroke;
+        let key = keystroke.key.as_str();
+        let mods = keystroke.modifiers;
+
+        if self.file_tree.inline_rename().is_some() {
+            if key == "escape" {
+                self.file_tree.cancel_inline_rename();
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if key == "enter" {
+                if let Some(rename) = self.file_tree.take_inline_rename() {
+                    let _ = self.rename_note_path(&rename.rel_path, &rename.text, window, cx);
+                }
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if key == "backspace" {
+                if let Some(rename) = self.file_tree.inline_rename_mut() {
+                    rename.backspace();
+                }
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if !mods.control
+                && !mods.alt
+                && !mods.platform
+                && let Some(text) = printable_input(keystroke)
+            {
+                if let Some(rename) = self.file_tree.inline_rename_mut() {
+                    rename.push_str(&text);
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
+
+        if key == "escape" {
+            self.focus_current(window, cx);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        if mods.platform && key.eq_ignore_ascii_case("n") {
+            let folder = self.file_tree.target_folder_for_new_note();
+            self.new_note_in_folder(&folder, window, cx);
+            cx.stop_propagation();
+            return;
+        }
+
+        if key == "f2" {
+            if self.file_tree.start_inline_rename() {
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
+
+        if key == "enter" {
+            let split = mods.platform;
+            let selected = self.file_tree.selected_row().cloned();
+            match selected {
+                Some(FileTreeRow::Folder { rel_path, .. }) => {
+                    self.file_tree
+                        .toggle_folder(&rel_path, self.vault.as_deref());
+                    cx.notify();
+                }
+                Some(FileTreeRow::File {
+                    rel_path,
+                    is_markdown: true,
+                    ..
+                }) => {
+                    self.open_note_path(&rel_path, split, None, window, cx);
+                }
+                Some(FileTreeRow::File {
+                    rel_path,
+                    is_markdown: false,
+                    ..
+                }) => {
+                    self.open_non_markdown_file(&rel_path);
+                }
+                Some(FileTreeRow::EmptyVaultNewNote) => {
+                    self.new_note_in_folder(Path::new(""), window, cx);
+                }
+                _ => {}
+            }
+            cx.stop_propagation();
+            return;
+        }
+
+        if mods.platform {
+            return;
+        }
+
+        if key == "up" {
+            self.file_tree.move_up();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        if key == "down" {
+            self.file_tree.move_down();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        if key == "left" {
+            self.file_tree.handle_left(self.vault.as_deref());
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
+
+        if key == "right" {
+            self.file_tree.handle_right(self.vault.as_deref());
+            cx.stop_propagation();
+            cx.notify();
         }
     }
 
@@ -2247,13 +2947,33 @@ impl WorkspaceView {
             .border_b_1()
             .border_color(theme.border)
             .font_family(theme.ui_font_family)
+            .window_control_area(WindowControlArea::Drag)
             .on_click(|event, window, _| {
                 if event.click_count() == 2 {
                     window.titlebar_double_click();
                 }
             });
-        if pane == 0 {
-            strip = strip.pl(px(TRAFFIC_LIGHTS_W));
+        if pane == 0 && !self.sidebar_open {
+            strip = strip.pl(px(TRAFFIC_LIGHTS_W)).child(
+                div()
+                    .id("titlebar-sidebar-toggle")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(26.0))
+                    .h(px(PANE_TAB_H))
+                    .mr(px(4.0))
+                    .rounded(px(5.0))
+                    .text_size(px(13.0))
+                    .text_color(theme.text_muted)
+                    .hover(|s| s.bg(theme.hover))
+                    .child("\u{25EB}")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_sidebar(window, cx);
+                    })),
+            );
         }
         let pane_ref = &self.workspace.panes()[pane];
         let active = pane_ref.active_index();
@@ -2271,6 +2991,16 @@ impl WorkspaceView {
                     .id(("tab-dirty", index))
                     .text_color(theme.text_muted)
                     .child(tab_marker(dirty))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        if let Some((pane, index)) =
+                            this.workspace.position_of(|tab| tab.editor == close_target)
+                            && let Some(closing) = this.closing_tab(pane, index, cx)
+                        {
+                            this.close(closing, window, cx);
+                        }
+                    }))
             } else {
                 div()
                     .id(("tab-close", index))
@@ -2302,6 +3032,7 @@ impl WorkspaceView {
                     .when(!is_active, |tab| tab.text_color(theme.text_muted))
                     .child(SharedString::from(title))
                     .child(marker)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         if let Some((pane, index)) =
@@ -2322,6 +3053,12 @@ impl WorkspaceView {
                     })),
             );
         }
+        strip = strip.child(
+            div()
+                .flex_1()
+                .h_full()
+                .window_control_area(WindowControlArea::Drag),
+        );
         if show_panel_toggles {
             let agenda_active = self.agenda_open;
             let backlinks_active = self.backlinks_open;
@@ -2332,7 +3069,7 @@ impl WorkspaceView {
             } else {
                 "Backlinks".to_owned()
             };
-            strip = strip.child(div().flex_1()).child(
+            strip = strip.child(
                 div()
                     .flex()
                     .flex_row()
@@ -2353,6 +3090,7 @@ impl WorkspaceView {
                             })
                             .when(!agenda_active, |btn| btn.text_color(theme.text_muted))
                             .child("Agenda")
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.toggle_agenda(window, cx);
@@ -2373,6 +3111,7 @@ impl WorkspaceView {
                             })
                             .when(!backlinks_active, |btn| btn.text_color(theme.text_muted))
                             .child(SharedString::from(backlinks_label))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.toggle_backlinks(window, cx);
@@ -2402,6 +3141,388 @@ impl WorkspaceView {
             );
         }
         strip
+    }
+
+    fn render_file_tree_sidebar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let theme = &self.theme;
+        let tree_focused = self.file_tree_focus.is_focused(window);
+        let active_rel = self.active_note_rel_path(cx);
+        let selected_idx = self.file_tree.selected_index();
+        let show_all = self.file_tree.show_all_files();
+        let inline_rename = self.file_tree.inline_rename().cloned();
+        let drag_source = self.tree_drag_source.clone();
+
+        let header = div()
+            .id("file-tree-header")
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .h(px(TITLEBAR_H))
+            .pl(px(TRAFFIC_LIGHTS_W))
+            .pr(px(8.0))
+            .bg(theme.chrome)
+            .border_b_1()
+            .border_color(theme.border)
+            .window_control_area(WindowControlArea::Drag)
+            .child(
+                div()
+                    .id("sidebar-collapse-toggle")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(26.0))
+                    .h(px(PANE_TAB_H))
+                    .rounded(px(5.0))
+                    .text_size(px(13.0))
+                    .bg(theme.accent_soft)
+                    .text_color(theme.accent)
+                    .child("\u{25EB}")
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_sidebar(window, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .window_control_area(WindowControlArea::Drag),
+            )
+            .child(
+                div()
+                    .id("sidebar-all-files-toggle")
+                    .flex()
+                    .items_center()
+                    .h(px(22.0))
+                    .px(px(7.0))
+                    .rounded(px(4.0))
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .when(show_all, |btn| {
+                        btn.bg(theme.accent_soft).text_color(theme.accent)
+                    })
+                    .when(!show_all, |btn| btn.text_color(theme.text_muted))
+                    .child(if show_all { "All" } else { "Notes" })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_sidebar_all_files(cx);
+                    })),
+            );
+
+        let mut list = div()
+            .id("file-tree-list")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .py(px(6.0))
+            .px(px(6.0))
+            .gap(px(1.0))
+            .overflow_y_scroll()
+            .can_drop(|dragged, _, _| {
+                dragged.downcast_ref::<DraggedNote>().is_some_and(|note| {
+                    FileTreeState::can_drop_note_on_folder(&note.rel_path, Path::new(""))
+                })
+            })
+            .on_drop(cx.listener(|this, dragged: &DraggedNote, window, cx| {
+                this.tree_drag_source = None;
+                this.tree_hover_expand_folder = None;
+                this.tree_hover_expand_task = None;
+                let _ = this.move_note_to_folder(&dragged.rel_path, Path::new(""), window, cx);
+            }));
+
+        for (idx, row) in self.file_tree.rows().iter().enumerate() {
+            let is_selected = selected_idx == Some(idx);
+            match row {
+                FileTreeRow::Folder {
+                    rel_path,
+                    name,
+                    depth,
+                    expanded,
+                } => {
+                    let folder_path = rel_path.clone();
+                    let click_path = rel_path.clone();
+                    let drop_path = rel_path.clone();
+                    let can_drop_path = rel_path.clone();
+                    let hover_path = rel_path.clone();
+                    let chevron = if *expanded { "\u{25BE}" } else { "\u{25B8}" };
+                    let indent = 8.0 + (*depth as f32) * TREE_INDENT;
+                    let accent_soft = theme.accent_soft;
+                    let accent_line = theme.accent_line;
+                    list = list.child(
+                        div()
+                            .id(("file-tree-folder", idx))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(5.0))
+                            .h(px(TREE_ROW_H))
+                            .pl(px(indent))
+                            .pr(px(8.0))
+                            .rounded(px(5.0))
+                            .text_size(px(13.0))
+                            .text_color(theme.text)
+                            .when(is_selected && tree_focused, |el| el.bg(theme.accent_soft))
+                            .when(is_selected && !tree_focused, |el| el.bg(theme.hover))
+                            .can_drop(move |dragged, _, _| {
+                                dragged.downcast_ref::<DraggedNote>().is_some_and(|note| {
+                                    FileTreeState::can_drop_note_on_folder(
+                                        &note.rel_path,
+                                        &can_drop_path,
+                                    )
+                                })
+                            })
+                            .drag_over::<DraggedNote>(move |style, _, _, _| {
+                                style.bg(accent_soft).border_1().border_color(accent_line)
+                            })
+                            .on_drag_move::<DraggedNote>(cx.listener(move |this, _, window, cx| {
+                                this.schedule_tree_hover_expand(hover_path.clone(), window, cx);
+                            }))
+                            .on_drop(cx.listener(move |this, dragged: &DraggedNote, window, cx| {
+                                this.tree_drag_source = None;
+                                this.tree_hover_expand_folder = None;
+                                this.tree_hover_expand_task = None;
+                                let _ = this.move_note_to_folder(
+                                    &dragged.rel_path,
+                                    &drop_path,
+                                    window,
+                                    cx,
+                                );
+                            }))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.file_tree.select_path(&click_path);
+                                this.file_tree
+                                    .toggle_folder(&folder_path, this.vault.as_deref());
+                                window.focus(&this.file_tree_focus);
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .w(px(TREE_ICON))
+                                    .text_size(px(10.0))
+                                    .text_color(theme.text_muted)
+                                    .child(chevron),
+                            )
+                            .child(
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .child(SharedString::from(name.clone())),
+                            ),
+                    );
+                }
+                FileTreeRow::File {
+                    rel_path,
+                    display_name,
+                    depth,
+                    is_markdown,
+                    ..
+                } => {
+                    let is_current = active_rel.as_deref() == Some(rel_path.as_path());
+                    let is_dragging = drag_source.as_deref() == Some(rel_path.as_path());
+                    let is_renaming = inline_rename
+                        .as_ref()
+                        .is_some_and(|r| r.rel_path == *rel_path);
+                    let indent = 8.0 + (*depth as f32) * TREE_INDENT;
+                    let click_path = rel_path.clone();
+                    let is_md = *is_markdown;
+                    let icon_color = if is_current {
+                        theme.accent
+                    } else {
+                        theme.text_muted
+                    };
+                    let label_color = if is_md {
+                        theme.text
+                    } else {
+                        theme.text_secondary
+                    };
+                    let mut row_el = div()
+                        .id(("file-tree-file", idx))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(5.0))
+                        .h(px(TREE_ROW_H))
+                        .pl(px(indent))
+                        .pr(px(8.0))
+                        .rounded(px(5.0))
+                        .text_size(px(13.0))
+                        .text_color(label_color)
+                        .when(is_current, |el| el.font_weight(FontWeight::MEDIUM))
+                        .when(is_selected && tree_focused, |el| el.bg(theme.accent_soft))
+                        .when(is_selected && !tree_focused, |el| el.bg(theme.hover))
+                        .when(is_dragging, |el| el.opacity(0.45))
+                        .child(
+                            div()
+                                .w(px(TREE_ICON))
+                                .text_size(px(11.0))
+                                .text_color(icon_color)
+                                .child(if is_md { "\u{25A1}" } else { "\u{25CB}" }),
+                        );
+
+                    if is_renaming {
+                        let rename_text = inline_rename
+                            .as_ref()
+                            .map(|r| r.text.clone())
+                            .unwrap_or_default();
+                        row_el = row_el.child(
+                            div()
+                                .flex_1()
+                                .px(px(4.0))
+                                .py(px(1.0))
+                                .rounded(px(3.0))
+                                .bg(theme.surface)
+                                .border_1()
+                                .border_color(theme.accent)
+                                .text_color(theme.text)
+                                .child(SharedString::from(rename_text)),
+                        );
+                    } else {
+                        row_el = row_el.child(
+                            div()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(SharedString::from(display_name.clone())),
+                        );
+                    }
+
+                    if is_md && !is_renaming {
+                        let drag_payload = DraggedNote {
+                            rel_path: rel_path.clone(),
+                            label: display_name.clone(),
+                        };
+                        let ghost_bg = theme.surface;
+                        let ghost_border = theme.border_strong;
+                        let ghost_text = theme.text;
+                        let ghost_font = theme.ui_font_family;
+                        row_el = row_el.on_drag(drag_payload, move |dragged, _, _, cx| {
+                            let label = dragged.label.clone();
+                            cx.new(|_| DraggedNoteGhost {
+                                label,
+                                bg: ghost_bg,
+                                border: ghost_border,
+                                text: ghost_text,
+                                font: ghost_font,
+                            })
+                        });
+                    }
+
+                    list = list.child(row_el.on_click(cx.listener(
+                        move |this, event: &gpui::ClickEvent, window, cx| {
+                            this.file_tree.select_path(&click_path);
+                            if is_md {
+                                this.open_note_path(
+                                    &click_path,
+                                    event.modifiers().platform,
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                            } else {
+                                this.open_non_markdown_file(&click_path);
+                                window.focus(&this.file_tree_focus);
+                                cx.notify();
+                            }
+                        },
+                    )));
+                }
+                FileTreeRow::EmptyFolder { depth, label, .. } => {
+                    let indent = 8.0 + (*depth as f32) * TREE_INDENT + TREE_ICON + 5.0;
+                    list = list.child(
+                        div()
+                            .id(("file-tree-empty-folder", idx))
+                            .flex()
+                            .items_center()
+                            .h(px(TREE_ROW_H))
+                            .pl(px(indent))
+                            .pr(px(8.0))
+                            .text_size(px(12.0))
+                            .text_color(theme.text_muted)
+                            .child(SharedString::from(label.clone())),
+                    );
+                }
+                FileTreeRow::EmptyVaultMessage => {
+                    list = list.child(
+                        div()
+                            .id("file-tree-empty-vault")
+                            .flex()
+                            .items_center()
+                            .h(px(TREE_ROW_H))
+                            .px(px(10.0))
+                            .text_size(px(12.5))
+                            .text_color(theme.text_muted)
+                            .child("No notes yet"),
+                    );
+                }
+                FileTreeRow::EmptyVaultNewNote => {
+                    list = list.child(
+                        div()
+                            .id("file-tree-empty-new-note")
+                            .flex()
+                            .items_center()
+                            .h(px(TREE_ROW_H))
+                            .px(px(10.0))
+                            .rounded(px(5.0))
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.accent)
+                            .when(is_selected && tree_focused, |el| el.bg(theme.accent_soft))
+                            .when(is_selected && !tree_focused, |el| el.bg(theme.hover))
+                            .child("New note \u{2318}N")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.new_note_in_folder(Path::new(""), window, cx);
+                            })),
+                    );
+                }
+            }
+        }
+
+        let resize_handle = div()
+            .id("file-tree-resize-handle")
+            .w(px(4.0))
+            .h_full()
+            .flex_none()
+            .cursor_col_resize()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.sidebar_resizing = true;
+                    cx.stop_propagation();
+                }),
+            );
+
+        div()
+            .id("file-tree-sidebar")
+            .flex()
+            .flex_row()
+            .flex_none()
+            .w(px(self.sidebar_width))
+            .h_full()
+            .bg(theme.chrome)
+            .border_r_1()
+            .border_color(theme.border)
+            .font_family(theme.ui_font_family)
+            .key_context("AnthologyFileTree")
+            .track_focus(&self.file_tree_focus)
+            .on_key_down(cx.listener(Self::on_file_tree_key_down))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(header)
+                    .child(list),
+            )
+            .child(resize_handle)
     }
 
     fn render_agenda_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3349,9 +4470,134 @@ impl WorkspaceView {
             }))
     }
 
-    fn render_modal(&self, now: Instant, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn render_modal(&self, now: Instant, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let modal = self.modal.as_ref()?;
         let theme = &self.theme;
+        if let ModalOverlay::ConfirmCloseTab(state) = modal {
+            let sheet = div()
+                .id("confirm-close-sheet")
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .w(px(420.0))
+                .p(px(20.0))
+                .bg(theme.surface)
+                .border_1()
+                .border_color(theme.border_strong)
+                .rounded(px(10.0))
+                .shadow_lg()
+                .font_family(theme.ui_font_family)
+                .track_focus(&self.modal_focus)
+                .on_key_down(cx.listener(Self::on_modal_key_down))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .text_size(px(15.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text)
+                        .child(SharedString::from(format!(
+                            "Save changes to '{}'?",
+                            state.title
+                        ))),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(theme.text_secondary)
+                        .child("Your unsaved changes will be lost if you don't save them."),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .pt(px(6.0))
+                        .child(
+                            div()
+                                .id("confirm-close-discard")
+                                .flex()
+                                .items_center()
+                                .h(px(30.0))
+                                .px(px(12.0))
+                                .rounded(px(6.0))
+                                .border_1()
+                                .border_color(theme.danger_line)
+                                .bg(theme.danger_soft)
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.danger)
+                                .child("Don't Save")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.confirm_close_discard(window, cx);
+                                })),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .id("confirm-close-cancel")
+                                        .flex()
+                                        .items_center()
+                                        .h(px(30.0))
+                                        .px(px(12.0))
+                                        .rounded(px(6.0))
+                                        .border_1()
+                                        .border_color(theme.border_strong)
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.text)
+                                        .child("Cancel")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.confirm_close_cancel(window, cx);
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .id("confirm-close-save")
+                                        .flex()
+                                        .items_center()
+                                        .h(px(30.0))
+                                        .px(px(14.0))
+                                        .rounded(px(6.0))
+                                        .bg(theme.accent)
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.accent_ink)
+                                        .child("Save")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.confirm_close_save(window, cx);
+                                        })),
+                                ),
+                        ),
+                );
+            return Some(
+                div()
+                    .id("confirm-close-scrim")
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .pt(px(MODAL_TOP))
+                    .bg(theme.scrim)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.confirm_close_cancel(window, cx);
+                        }),
+                    )
+                    .child(sheet)
+                    .into_any_element(),
+            );
+        }
         let caret_visible = self.modal_blink.visible(now);
         let caret_color = theme.caret;
         let caret_bar = move || {
@@ -3413,6 +4659,7 @@ impl WorkspaceView {
                 state.query.as_str(),
                 "\u{21A9} rename \u{00B7} esc cancel",
             ),
+            ModalOverlay::ConfirmCloseTab(_) => unreachable!(),
         };
 
         let is_bare_command_prefix = matches!(modal, ModalOverlay::QuickOpen(_)) && query == ">";
@@ -3798,6 +5045,7 @@ impl WorkspaceView {
                     ));
                 }
             }
+            ModalOverlay::ConfirmCloseTab(_) => unreachable!(),
         }
 
         let card = div()
@@ -3845,7 +5093,7 @@ impl WorkspaceView {
                 .flex_col()
                 .items_center()
                 .pt(px(MODAL_TOP))
-                .bg(rgba(0xF0EFEC73))
+                .bg(theme.scrim)
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
@@ -3858,7 +5106,8 @@ impl WorkspaceView {
                     Animation::new(Duration::from_millis(MODAL_ANIM_MS))
                         .with_easing(ease_out_quint()),
                     |scrim, delta| scrim.opacity(delta),
-                ),
+                )
+                .into_any_element(),
         )
     }
 }
@@ -4082,13 +5331,11 @@ impl Render for WorkspaceView {
             }
             panes
         };
-        let mut body = div()
-            .flex()
-            .flex_row()
-            .flex_1()
-            .w_full()
-            .min_h_0()
-            .child(main_area);
+        let mut body = div().flex().flex_row().flex_1().w_full().min_h_0();
+        if self.sidebar_open {
+            body = body.child(self.render_file_tree_sidebar(window, cx));
+        }
+        body = body.child(main_area);
         if self.backlinks_open {
             body = body.child(self.render_backlinks_panel(cx));
         }
@@ -4104,8 +5351,28 @@ impl Render for WorkspaceView {
             .text_color(theme.text)
             .key_context("AnthologyWorkspace")
             .track_focus(&self.focus_handle)
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if this.sidebar_resizing {
+                    this.sidebar_width = clamp_sidebar_width(f32::from(event.position.x));
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if this.sidebar_resizing {
+                        this.sidebar_resizing = false;
+                        this.save_session(cx);
+                        cx.notify();
+                    }
+                }),
+            )
             .on_action(cx.listener(Self::on_split_right))
             .on_action(cx.listener(Self::on_close_active_tab))
+            .on_action(cx.listener(Self::on_new_note))
+            .on_action(cx.listener(Self::on_toggle_sidebar))
+            .on_action(cx.listener(Self::on_reveal_current_note))
+            .on_action(cx.listener(Self::on_toggle_theme))
             .on_action(cx.listener(Self::on_open_file_finder))
             .on_action(cx.listener(Self::on_open_command_palette))
             .on_action(cx.listener(Self::on_open_full_text_search))

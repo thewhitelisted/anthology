@@ -7,7 +7,7 @@ use anthology_app::session::SESSION_FILE_NAME;
 use anthology_app::vault::{DiskVault, VaultSource};
 use anthology_app::{
     EditorState, WorkspaceView, bind_editor_keys, bind_quit, bind_workspace_keys,
-    load_bundled_fonts,
+    load_bundled_fonts, register_app_menus,
 };
 use anthology_vault::registry::Dirs;
 use gpui::{
@@ -100,6 +100,7 @@ fn main() -> ExitCode {
         bind_editor_keys(cx);
         bind_workspace_keys(cx);
         bind_quit(cx);
+        register_app_menus(cx);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit();

@@ -20,6 +20,10 @@ pub enum CommandAction {
     ToggleVersions,
     ToggleAgenda,
     ToggleBacklinks,
+    ToggleSidebar,
+    RevealCurrentNote,
+    ToggleTheme,
+    NewNote,
     CloseTab,
     ForceCloseTab,
     OpenFileFinder,
@@ -136,6 +140,7 @@ impl CommandRegistry {
             ),
             ("task.date_popover", "Set task date", None),
             ("link.insert", "Insert link", Some("\u{2318}K")),
+            ("file.new", "New note", Some("\u{2318}N")),
             ("file.rename", "Rename Note", Some("F2")),
             ("file.save", "Save file", Some("\u{2318}S")),
             ("file.reload", "Reload file", Some("\u{2318}R")),
@@ -145,6 +150,12 @@ impl CommandRegistry {
             ("finder.open", "Find file", Some("\u{2318}P")),
             ("palette.open", "Command palette", Some("\u{21E7}\u{2318}P")),
             ("search.open", "Full-text search", Some("\u{21E7}\u{2318}F")),
+            (
+                "sidebar.toggle",
+                "Toggle File Tree",
+                Some("\u{2303}\u{2318}S"),
+            ),
+            ("sidebar.reveal", "Reveal Current Note", None),
             ("agenda.toggle", "Toggle Agenda", Some("\u{2318}J")),
             (
                 "backlinks.toggle",
@@ -157,6 +168,7 @@ impl CommandRegistry {
                 "Toggle Previous Versions",
                 Some("\u{2325}\u{2318}H"),
             ),
+            ("theme.toggle", "Toggle Dark Mode", None),
             ("view.toggle_vim", "Toggle Vim mode", None),
             (
                 "view.toggle_caret_shape",
@@ -234,6 +246,7 @@ impl CommandRegistry {
             "task.toggle_bullet" => toggle_line_kind(Kind::Bullet, invocation, state),
             "task.date_popover" => CommandResult::action(CommandAction::OpenDatePopover),
             "link.insert" => CommandResult::action(CommandAction::OpenLinkPicker),
+            "file.new" => CommandResult::action(CommandAction::NewNote),
             "file.rename" => CommandResult::action(CommandAction::RenameNote),
             "file.save" => {
                 let mut result = CommandResult::noop();
@@ -268,10 +281,13 @@ impl CommandRegistry {
             "finder.open" => CommandResult::action(CommandAction::OpenFileFinder),
             "palette.open" => CommandResult::action(CommandAction::OpenCommandPalette),
             "search.open" => CommandResult::action(CommandAction::OpenFullTextSearch),
+            "sidebar.toggle" => CommandResult::action(CommandAction::ToggleSidebar),
+            "sidebar.reveal" => CommandResult::action(CommandAction::RevealCurrentNote),
             "agenda.toggle" => CommandResult::action(CommandAction::ToggleAgenda),
             "backlinks.toggle" => CommandResult::action(CommandAction::ToggleBacklinks),
             "workspace.split_right" => CommandResult::action(CommandAction::SplitRight),
             "versions.toggle" => CommandResult::action(CommandAction::ToggleVersions),
+            "theme.toggle" => CommandResult::action(CommandAction::ToggleTheme),
             "view.toggle_vim" => CommandResult::action(CommandAction::ToggleVim),
             "view.toggle_caret_shape" => {
                 state.toggle_caret_shape();
