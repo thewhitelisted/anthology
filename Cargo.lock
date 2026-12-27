@@ -75,6 +75,7 @@ dependencies = [
 name = "anthology-app"
 version = "0.1.0"
 dependencies = [
+ "anthology-git",
  "anthology-layout",
  "anthology-math",
  "anthology-parse",

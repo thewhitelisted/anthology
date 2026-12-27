@@ -611,6 +611,44 @@ impl VaultDb {
         Ok(())
     }
 
+    pub fn record_file_versions(&mut self, entries: &[FileVersion]) -> Result<(), DbError> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO file_versions (path, commit_oid, blob_oid, timestamp)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(path, commit_oid) DO UPDATE SET
+                     blob_oid = excluded.blob_oid,
+                     timestamp = excluded.timestamp",
+            )?;
+            for entry in entries {
+                stmt.execute(params![
+                    &entry.path,
+                    &entry.commit_oid,
+                    &entry.blob_oid,
+                    entry.timestamp,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn clear_file_versions(&mut self) -> Result<(), DbError> {
+        self.conn.execute("DELETE FROM file_versions", [])?;
+        Ok(())
+    }
+
+    pub fn count_file_versions(&self) -> Result<usize, DbError> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM file_versions", [], |row| row.get(0))?;
+        Ok(usize::try_from(count).unwrap_or(0))
+    }
+
     pub fn list_file_versions(&self, path: &str) -> Result<Vec<FileVersion>, DbError> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT path, commit_oid, blob_oid, timestamp
@@ -619,6 +657,35 @@ impl VaultDb {
              ORDER BY timestamp DESC, commit_oid ASC",
         )?;
         let mut rows = stmt.query(params![path])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            out.push(FileVersion {
+                path: row.get(0)?,
+                commit_oid: row.get(1)?,
+                blob_oid: row.get(2)?,
+                timestamp: row.get(3)?,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn list_file_versions_limited(
+        &self,
+        path: &str,
+        limit: usize,
+    ) -> Result<Vec<FileVersion>, DbError> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT path, commit_oid, blob_oid, timestamp
+             FROM file_versions
+             WHERE path = ?1
+             ORDER BY timestamp DESC, commit_oid ASC
+             LIMIT ?2",
+        )?;
+        let mut rows = stmt.query(params![path, limit_i64])?;
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
             out.push(FileVersion {
