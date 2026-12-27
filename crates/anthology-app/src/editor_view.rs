@@ -177,6 +177,7 @@ pub enum EditorEvent {
     Saved,
     NoteCreated(PathBuf),
     Action(CommandAction),
+    EscapeUnhandled,
 }
 
 enum InlinePopover {
@@ -970,10 +971,17 @@ impl EditorView {
         if self.passed_on_to_vim(ESCAPE_KEY, cx) {
             return;
         }
+        if self.marked_range.is_some() {
+            self.marked_range = None;
+            cx.notify();
+            return;
+        }
         if self.snippets.is_active() {
             self.snippets.clear();
             cx.notify();
+            return;
         }
+        cx.emit(EditorEvent::EscapeUnhandled);
     }
 
     fn on_left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
@@ -1198,6 +1206,18 @@ impl EditorView {
         cx.notify();
     }
 
+    pub fn apply_restored_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        self.catch_up_with_other_views();
+        self.marked_range = None;
+        let Some(applied) = self.note.state().replace_all_as_transaction(text) else {
+            return false;
+        };
+        self.vim.notify_edited(&applied);
+        self.vim.settle_normal_caret(&mut self.note.state());
+        cx.notify();
+        true
+    }
+
     pub fn execute_command(&mut self, name: &CommandName, cx: &mut Context<Self>) {
         self.catch_up_with_other_views();
         self.marked_range = None;
@@ -1334,11 +1354,19 @@ impl EditorView {
         );
         self.sync_inline_popover_after_edit();
         self.start_completion_feedback(previous_status, report.repeat_completions);
+        if report.saved {
+            cx.emit(EditorEvent::Saved);
+        }
         for action in report.actions {
             self.apply_command_action(action, cx);
         }
+        let is_escape = key.code() == anthology_vim::KeyCode::Esc
+            || (key.modifiers() == anthology_vim::Modifiers::CTRL
+                && matches!(key.code(), anthology_vim::KeyCode::Char('c' | '[')));
         if report.consumed {
             cx.stop_propagation();
+        } else if is_escape {
+            cx.emit(EditorEvent::EscapeUnhandled);
         }
         cx.notify();
     }

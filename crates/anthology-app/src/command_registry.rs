@@ -17,6 +17,7 @@ use crate::workspace_view::CONFLICTED_CLOSE;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandAction {
     ToggleVim,
+    ToggleVersions,
     ToggleAgenda,
     ToggleBacklinks,
     CloseTab,
@@ -69,6 +70,7 @@ pub struct CommandResult {
     pub applied: Vec<AppliedEdit>,
     pub action: Option<CommandAction>,
     pub mutated: bool,
+    pub saved: bool,
     pub repeat_completions: Vec<RepeatCompletion>,
 }
 
@@ -82,6 +84,7 @@ impl CommandResult {
             applied: Vec::new(),
             action: Some(action),
             mutated: false,
+            saved: false,
             repeat_completions: Vec::new(),
         }
     }
@@ -92,6 +95,7 @@ impl CommandResult {
             applied,
             action: None,
             mutated,
+            saved: false,
             repeat_completions: Vec::new(),
         }
     }
@@ -148,6 +152,11 @@ impl CommandRegistry {
                 Some("\u{2325}\u{2318}B"),
             ),
             ("workspace.split_right", "Split right", Some("\u{2318}\\")),
+            (
+                "versions.toggle",
+                "Toggle Previous Versions",
+                Some("\u{2325}\u{2318}H"),
+            ),
             ("view.toggle_vim", "Toggle Vim mode", None),
             (
                 "view.toggle_caret_shape",
@@ -227,8 +236,11 @@ impl CommandRegistry {
             "link.insert" => CommandResult::action(CommandAction::OpenLinkPicker),
             "file.rename" => CommandResult::action(CommandAction::RenameNote),
             "file.save" => {
-                let _ = state.save();
-                CommandResult::noop()
+                let mut result = CommandResult::noop();
+                if state.save().is_ok() {
+                    result.saved = true;
+                }
+                result
             }
             "file.reload" => match state.reload_from_disk_with_edits() {
                 Ok(Some(applied)) => CommandResult::edited(applied),
@@ -259,6 +271,7 @@ impl CommandRegistry {
             "agenda.toggle" => CommandResult::action(CommandAction::ToggleAgenda),
             "backlinks.toggle" => CommandResult::action(CommandAction::ToggleBacklinks),
             "workspace.split_right" => CommandResult::action(CommandAction::SplitRight),
+            "versions.toggle" => CommandResult::action(CommandAction::ToggleVersions),
             "view.toggle_vim" => CommandResult::action(CommandAction::ToggleVim),
             "view.toggle_caret_shape" => {
                 state.toggle_caret_shape();

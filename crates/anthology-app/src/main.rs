@@ -15,7 +15,14 @@ use gpui::{
     size,
 };
 
-fn default_session_path(vault_root: &Path) -> Option<PathBuf> {
+struct VaultPaths {
+    session_path: PathBuf,
+    external_repo_dir: PathBuf,
+    db_path: PathBuf,
+    stat_cache_path: PathBuf,
+}
+
+fn default_vault_paths(vault_root: &Path) -> Option<VaultPaths> {
     let home = env::var_os("HOME")?;
     let dirs = Dirs::for_home(Path::new(&home));
     let mut hash: u64 = 0xcbf29ce484222325;
@@ -23,12 +30,15 @@ fn default_session_path(vault_root: &Path) -> Option<PathBuf> {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x100000001b3);
     }
-    Some(
-        dirs.app_support
-            .join("vaults")
-            .join(format!("{hash:016x}"))
-            .join(SESSION_FILE_NAME),
-    )
+    let id = format!("{hash:016x}");
+    let support_dir = dirs.app_support.join("vaults").join(&id);
+    let cache_dir = dirs.caches.join(&id);
+    Some(VaultPaths {
+        session_path: support_dir.join(SESSION_FILE_NAME),
+        external_repo_dir: support_dir.join("repo.git"),
+        db_path: cache_dir.join("index.db"),
+        stat_cache_path: cache_dir.join("stat_cache.json"),
+    })
 }
 
 const SAMPLE_NOTE: &str = "\
@@ -113,15 +123,20 @@ fn main() -> ExitCode {
             |window, cx| {
                 let (vault, note, notice) = startup.take().unwrap_or((None, None, None));
                 let had_explicit_note = note.is_some();
-                let session_path = vault.as_ref().and_then(|v| default_session_path(v.root()));
+                let vault_paths = vault.as_ref().and_then(|v| default_vault_paths(v.root()));
                 let vault = vault.map(|vault| Box::new(vault) as Box<dyn VaultSource>);
                 cx.new(|cx| {
                     let mut view = WorkspaceView::new(vault, note, notice, window, cx);
-                    if let Some(path) = session_path {
+                    if let Some(paths) = vault_paths {
                         if !had_explicit_note {
-                            view.restore_session_file(&path, window, cx);
+                            view.restore_session_file(&paths.session_path, window, cx);
                         }
-                        view.set_session_path(path);
+                        view.set_session_path(paths.session_path);
+                        let _ = view.init_snapshots(
+                            &paths.external_repo_dir,
+                            &paths.db_path,
+                            Some(paths.stat_cache_path),
+                        );
                     }
                     view
                 })
