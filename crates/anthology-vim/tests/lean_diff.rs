@@ -173,7 +173,9 @@ fn drive_engine(
                 *sel = *s;
                 Vec::new()
             }
-            Effect::Scroll { .. } | Effect::Jump(_) | Effect::Run(_) => Vec::new(),
+            Effect::Scroll { .. } | Effect::Jump(_) | Effect::Run(_) | Effect::OpenFile { .. } => {
+                Vec::new()
+            }
         };
         if !applied.is_empty() {
             *doc = parse(&buf.text());

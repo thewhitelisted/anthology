@@ -299,6 +299,137 @@ pub fn find_link_at_caret(text: &str, doc: &Document, caret: usize) -> Option<Ex
     None
 }
 
+pub fn is_external_url(target: &str) -> bool {
+    let trimmed = target.trim();
+    trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("mailto:")
+}
+
+pub fn find_external_url_at_caret(text: &str, doc: &Document, caret: usize) -> Option<String> {
+    for block in doc.blocks() {
+        for node in block.nodes() {
+            for inline in &node.inlines {
+                match inline {
+                    Inline::Link {
+                        span,
+                        image: false,
+                        target,
+                        ..
+                    } if span.start <= caret && caret <= span.end => {
+                        let raw = text.get(target.start..target.end)?.trim();
+                        if is_external_url(raw) {
+                            return Some(raw.to_owned());
+                        }
+                    }
+                    Inline::Autolink { span, target }
+                        if span.start <= caret && caret <= span.end =>
+                    {
+                        let raw = text.get(target.start..target.end)?.trim();
+                        if is_external_url(raw) {
+                            return Some(raw.to_owned());
+                        }
+                    }
+                    Inline::EmailAutolink { span, address }
+                        if span.start <= caret && caret <= span.end =>
+                    {
+                        let raw = text.get(address.start..address.end)?.trim();
+                        if !raw.is_empty() {
+                            return Some(format!("mailto:{raw}"));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn resolve_ex_edit_path(
+    vault_root: &Path,
+    current_note: Option<&Path>,
+    raw: &str,
+) -> Result<PathBuf, String> {
+    let trimmed = raw.trim().replace('\\', "/");
+    if trimmed.is_empty() {
+        return Err("path cannot be empty".to_owned());
+    }
+    if trimmed.starts_with('/') {
+        return Err("path must be vault-relative".to_owned());
+    }
+    let canon_root = fs::canonicalize(vault_root).unwrap_or_else(|_| vault_root.to_path_buf());
+    let base_rel = if trimmed.starts_with("./") || trimmed.starts_with("../") {
+        current_note
+            .and_then(|note| {
+                let canon_note = fs::canonicalize(note).unwrap_or_else(|_| note.to_path_buf());
+                canon_note
+                    .strip_prefix(&canon_root)
+                    .ok()
+                    .and_then(Path::parent)
+                    .map(Path::to_path_buf)
+            })
+            .unwrap_or_default()
+    } else {
+        PathBuf::new()
+    };
+
+    let mut stack: Vec<String> = base_rel
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    for seg in trimmed.split('/') {
+        match seg {
+            "" | "." => continue,
+            ".." => {
+                if stack.pop().is_none() {
+                    return Err("path escapes vault".to_owned());
+                }
+            }
+            part => {
+                if part.starts_with('.') {
+                    return Err("hidden or internal paths are not allowed".to_owned());
+                }
+                stack.push(part.to_owned());
+            }
+        }
+    }
+    if stack.is_empty() {
+        return Err("path cannot be empty".to_owned());
+    }
+    let rel: PathBuf = stack.iter().collect();
+    if !is_markdown_path(&rel) {
+        return Err("only .md notes are supported".to_owned());
+    }
+    let full = canon_root.join(&rel);
+    let mut ancestor = full.as_path();
+    while !ancestor.exists() {
+        let Some(parent) = ancestor.parent() else {
+            return Err("path escapes vault".to_owned());
+        };
+        ancestor = parent;
+    }
+    let canon_ancestor = fs::canonicalize(ancestor).map_err(|err| err.to_string())?;
+    if !canon_ancestor.starts_with(&canon_root) {
+        return Err("path escapes vault".to_owned());
+    }
+    let Some(parent) = full.parent() else {
+        return Err("parent directory does not exist".to_owned());
+    };
+    if !parent.is_dir() {
+        return Err(format!(
+            "parent directory does not exist: {}",
+            rel.parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        ));
+    }
+    Ok(rel)
+}
+
 pub fn detect_wikilink_trigger(text: &str, doc: &Document, caret: usize) -> Option<usize> {
     if caret < 2 || caret > text.len() || !text.is_char_boundary(caret) {
         return None;
@@ -576,6 +707,13 @@ impl RenameModalState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenameFileEdit {
+    pub rel_path: PathBuf,
+    pub before: String,
+    pub after: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenameOutcome {
     pub old_rel: PathBuf,
     pub new_rel: PathBuf,
@@ -584,7 +722,50 @@ pub struct RenameOutcome {
     pub links_updated: usize,
     pub files_updated: usize,
     pub rewritten_rel_paths: Vec<PathBuf>,
+    pub rewritten_files: Vec<RenameFileEdit>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndoRenameOutcome {
+    pub restored_rel: PathBuf,
+    pub restored_abs: PathBuf,
+    pub files_reverted: usize,
+    pub files_skipped: usize,
+    pub reverted_rel_paths: Vec<PathBuf>,
+}
+
+#[derive(Debug)]
+pub enum RenameUndoError {
+    DestinationExists(PathBuf),
+    SourceMissing(PathBuf),
+    Move(MoveError),
+    Io(io::Error),
+}
+
+impl fmt::Display for RenameUndoError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DestinationExists(path) => {
+                write!(
+                    f,
+                    "cannot undo rename: {} already exists",
+                    path.to_string_lossy()
+                )
+            }
+            Self::SourceMissing(path) => {
+                write!(
+                    f,
+                    "cannot undo rename: {} no longer exists",
+                    path.to_string_lossy()
+                )
+            }
+            Self::Move(err) => write!(f, "{err}"),
+            Self::Io(err) => write!(f, "{err}"),
+        }
+    }
+}
+
+impl std::error::Error for RenameUndoError {}
 
 impl RenameOutcome {
     pub fn toast_message(&self) -> String {
@@ -782,12 +963,18 @@ pub fn rename_note_in_vault(
 
     let mut links_updated = 0usize;
     let mut rewritten_rel_paths = Vec::with_capacity(renamed.edits.len());
+    let mut rewritten_files = Vec::with_capacity(renamed.edits.len());
     for edit in &renamed.edits {
         let target_rel = PathBuf::from(edit.new.as_str());
         let target_abs = vault_root.join(&target_rel);
         fs::write(&target_abs, edit.wrote.as_bytes()).map_err(RenameError::Io)?;
         links_updated += count_changed_links(&edit.was, &edit.wrote);
-        rewritten_rel_paths.push(target_rel);
+        rewritten_rel_paths.push(target_rel.clone());
+        rewritten_files.push(RenameFileEdit {
+            rel_path: target_rel,
+            before: edit.was.clone(),
+            after: edit.wrote.clone(),
+        });
     }
 
     let files_updated = renamed.edits.len();
@@ -799,5 +986,55 @@ pub fn rename_note_in_vault(
         links_updated,
         files_updated,
         rewritten_rel_paths,
+        rewritten_files,
+    })
+}
+
+pub fn undo_rename_in_vault(
+    vault_root: &Path,
+    outcome: &RenameOutcome,
+) -> Result<UndoRenameOutcome, RenameUndoError> {
+    let old_abs = vault_root.join(&outcome.old_rel);
+    let new_abs = vault_root.join(&outcome.new_rel);
+    if old_abs.exists() {
+        return Err(RenameUndoError::DestinationExists(outcome.old_rel.clone()));
+    }
+    if !new_abs.exists() {
+        return Err(RenameUndoError::SourceMissing(outcome.new_rel.clone()));
+    }
+    if let Some(parent) = old_abs.parent() {
+        fs::create_dir_all(parent).map_err(RenameUndoError::Io)?;
+    }
+    move_without_overwriting(&new_abs, &old_abs).map_err(RenameUndoError::Move)?;
+
+    let mut files_reverted = 0usize;
+    let mut files_skipped = 0usize;
+    let mut reverted_rel_paths = Vec::new();
+    for file_edit in &outcome.rewritten_files {
+        let current_rel = if file_edit.rel_path == outcome.new_rel {
+            outcome.old_rel.clone()
+        } else {
+            file_edit.rel_path.clone()
+        };
+        let current_abs = vault_root.join(&current_rel);
+        match fs::read_to_string(&current_abs) {
+            Ok(current_text) if current_text == file_edit.after => {
+                fs::write(&current_abs, file_edit.before.as_bytes())
+                    .map_err(RenameUndoError::Io)?;
+                files_reverted += 1;
+                reverted_rel_paths.push(current_rel);
+            }
+            _ => {
+                files_skipped += 1;
+            }
+        }
+    }
+
+    Ok(UndoRenameOutcome {
+        restored_rel: outcome.old_rel.clone(),
+        restored_abs: old_abs,
+        files_reverted,
+        files_skipped,
+        reverted_rel_paths,
     })
 }

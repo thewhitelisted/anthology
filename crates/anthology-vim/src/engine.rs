@@ -114,6 +114,7 @@ enum PrefixState {
     None,
     G,
     Z,
+    CtrlW,
     CloseBracket,
     OpenBracket,
     TextObject(ObjectScope),
@@ -222,6 +223,10 @@ impl VimEngine {
         &self.jumplist
     }
 
+    pub fn jumplist_mut(&mut self) -> &mut JumpList {
+        &mut self.jumplist
+    }
+
     pub fn search_highlight_active(&self) -> bool {
         self.search_highlight_active
     }
@@ -232,6 +237,42 @@ impl VimEngine {
 
     pub fn search_pattern(&self) -> Option<&str> {
         self.search_pattern.as_deref()
+    }
+
+    pub fn search_matches(&self, text: &str) -> Vec<Range<usize>> {
+        if !self.search_highlight_active {
+            return Vec::new();
+        }
+        let Some(pat) = self.search_pattern.as_deref() else {
+            return Vec::new();
+        };
+        if pat.is_empty() {
+            return Vec::new();
+        }
+        let case_insensitive = self.config.ignorecase
+            && (!self.config.smartcase || !pat.chars().any(char::is_uppercase));
+        find_all_matches(text, pat, case_insensitive)
+    }
+
+    pub fn search_match_status(&self, text: &str, caret: usize) -> Option<(usize, usize)> {
+        if !self.search_highlight_active {
+            return None;
+        }
+        let pat = self.search_pattern.as_deref()?;
+        if pat.is_empty() {
+            return None;
+        }
+        let matches = self.search_matches(text);
+        let total = matches.len();
+        if total == 0 {
+            return Some((0, 0));
+        }
+        let idx = matches
+            .iter()
+            .position(|r| caret >= r.start && caret < r.end)
+            .or_else(|| matches.iter().position(|r| r.start >= caret))
+            .unwrap_or(0);
+        Some((idx + 1, total))
     }
 
     pub fn command_line(&self) -> &str {
@@ -971,6 +1012,40 @@ impl VimEngine {
         if cmd == "Backlinks" {
             return Self::run_command_if_known("backlinks.toggle", context);
         }
+        if cmd == "Source" {
+            return Self::run_command_if_known("view.source_mode", context);
+        }
+        if cmd == "ImportVimConfig" {
+            return Self::run_command_if_known("vim.import_config", context);
+        }
+        if matches!(cmd, "sp" | "split" | "vsp" | "vsplit") {
+            return Self::run_command_if_known("workspace.split_right", context);
+        }
+        if let Some(arg) = cmd
+            .strip_prefix("sp ")
+            .or_else(|| cmd.strip_prefix("split "))
+            .or_else(|| cmd.strip_prefix("vsp "))
+            .or_else(|| cmd.strip_prefix("vsplit "))
+        {
+            let path = arg.trim();
+            if !path.is_empty() {
+                return vec![Effect::OpenFile {
+                    path: path.to_owned(),
+                    split: true,
+                }];
+            }
+            return Self::run_command_if_known("workspace.split_right", context);
+        }
+        if let Some(arg) = cmd.strip_prefix("e ").or_else(|| cmd.strip_prefix("edit ")) {
+            let path = arg.trim();
+            if !path.is_empty() {
+                return vec![Effect::OpenFile {
+                    path: path.to_owned(),
+                    split: false,
+                }];
+            }
+            return Vec::new();
+        }
         if let Some(opt) = cmd.strip_prefix("set ") {
             match opt.trim() {
                 "number" => self.config.number = true,
@@ -1157,6 +1232,12 @@ impl VimEngine {
                 self.clear_pending();
                 return Vec::new();
             }
+            PrefixState::CtrlW => {
+                self.prefix = PrefixState::None;
+                self.pending_keys.clear();
+                self.which_key_open = false;
+                return self.handle_ctrl_w_prefix(key, context);
+            }
             PrefixState::CloseBracket => {
                 self.prefix = PrefixState::None;
                 self.pending_keys.clear();
@@ -1239,6 +1320,11 @@ impl VimEngine {
                     } else {
                         Vec::new()
                     }
+                }
+                KeyCode::Char('w') => {
+                    self.prefix = PrefixState::CtrlW;
+                    self.pending_keys.push(key);
+                    Vec::new()
                 }
                 _ => {
                     self.clear_pending();
@@ -1859,11 +1945,47 @@ impl VimEngine {
                 self.pending_keys.push(key);
                 Vec::new()
             }
+            'f' if self.mode == Mode::Normal => {
+                self.clear_pending();
+                Self::run_command_if_known("link.follow", context)
+            }
+            'F' if self.mode == Mode::Normal => {
+                self.clear_pending();
+                Self::run_command_if_known("link.follow_file", context)
+            }
+            'x' if self.mode == Mode::Normal => {
+                self.clear_pending();
+                Self::run_command_if_known("link.open_external", context)
+            }
             _ => {
                 self.clear_pending();
                 Vec::new()
             }
         }
+    }
+
+    fn handle_ctrl_w_prefix(&mut self, key: Key, context: &Context<'_>) -> Vec<Effect> {
+        let ch = match (key.code(), key.modifiers()) {
+            (KeyCode::Char(c), Modifiers::NONE) => c,
+            (KeyCode::Char(c), m) if m == Modifiers::CTRL => c,
+            _ => {
+                self.clear_pending();
+                return Vec::new();
+            }
+        };
+        self.clear_pending();
+        let cmd = match ch {
+            'h' => "window.focus_left",
+            'j' => "window.focus_down",
+            'k' => "window.focus_up",
+            'l' => "window.focus_right",
+            'w' => "window.focus_next",
+            'q' | 'c' => "file.close",
+            'v' | 's' => "workspace.split_right",
+            'f' => "link.follow_split",
+            _ => return Vec::new(),
+        };
+        Self::run_command_if_known(cmd, context)
     }
 
     fn handle_bracket_jump(
@@ -2881,6 +3003,9 @@ impl Engine for VimEngine {
                 ("first line", 'g'),
                 ("visual down", 'j'),
                 ("visual up", 'k'),
+                ("follow link", 'f'),
+                ("follow link", 'F'),
+                ("open url", 'x'),
                 ("lowercase", 'u'),
                 ("uppercase", 'U'),
                 ("toggle case", '~'),
@@ -2889,6 +3014,16 @@ impl Engine for VimEngine {
                 ("center line", 'z'),
                 ("top line", 't'),
                 ("bottom line", 'b'),
+            ],
+            PrefixState::CtrlW => &[
+                ("focus left", 'h'),
+                ("focus down", 'j'),
+                ("focus up", 'k'),
+                ("focus right", 'l'),
+                ("cycle pane", 'w'),
+                ("split right", 'v'),
+                ("close pane", 'q'),
+                ("follow in split", 'f'),
             ],
             PrefixState::CloseBracket => &[
                 ("next heading", ']'),

@@ -64,6 +64,18 @@ pub fn token_class(token: &str) -> TokenClass {
     }
 }
 
+pub fn invalid_token_error_message(token: &str) -> Option<String> {
+    let (name, arg) = token
+        .strip_prefix('@')
+        .and_then(|rest| rest.strip_suffix(')'))
+        .and_then(|rest| rest.split_once('('))?;
+    match name {
+        "sched" | "due" | "done" => parse_date(arg).err().map(|err| err.to_string()),
+        "every" | "after" => parse_interval(arg).err().map(|err| err.to_string()),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PillIcon {
     Calendar,

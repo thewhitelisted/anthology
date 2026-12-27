@@ -278,7 +278,7 @@ fn agenda_navigation_jump_to_offset_checkbox_toggle_and_live_refresh(cx: &mut Te
 
     cx.dispatch_action(ToggleAgenda);
     cx.run_until_parked();
-    cx.simulate_keystrokes("x");
+    cx.simulate_keystrokes("space");
     cx.run_until_parked();
 
     let overdue_after = workspace.read_with(cx, |ws, _| {
@@ -488,7 +488,7 @@ fn agenda_overlays_unsaved_open_tab_offsets_for_jump_and_toggle(cx: &mut TestApp
 
     cx.dispatch_action(ToggleAgenda);
     cx.run_until_parked();
-    cx.simulate_keystrokes("x");
+    cx.simulate_keystrokes("space");
     cx.run_until_parked();
 
     let updated_buffer = editor.read_with(cx, |editor, _| editor.note().text().text());
