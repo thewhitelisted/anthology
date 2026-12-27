@@ -2,12 +2,13 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
-use anthology_parse::{BlockKind, BlockNode, Document, Inline, Span, TaskState};
+use anthology_parse::{Block, BlockKind, BlockNode, Document, Inline, Span, TaskState};
 use anthology_text::Content;
 
 use crate::reveal::{
-    RevealState, blockquote_prefix_range, line_of_offset, on_task_line, snap_to_grapheme_back,
-    snap_to_grapheme_forward, span_line_bounds, task_line,
+    RevealState, blockquote_depth, blockquote_prefix_range, line_of_offset, on_task_line,
+    snap_to_grapheme_back, snap_to_grapheme_forward, span_line_bounds, task_line,
+    transient_nested_list_item_marker,
 };
 use crate::shaper::{Emphasis, InlineBoxKind, MathErrorInfo, MathMeasure, RunStyle, TextShaper};
 
@@ -122,6 +123,16 @@ impl DocumentDecorations {
         shaper: &S,
         classify: TokenClassifier,
     ) -> Self {
+        Self::build_for_blocks(text, document.blocks(), reveal, shaper, classify)
+    }
+
+    pub(crate) fn build_for_blocks<S: TextShaper>(
+        text: &Content,
+        blocks: impl IntoIterator<Item = Block>,
+        reveal: &RevealState,
+        shaper: &S,
+        classify: TokenClassifier,
+    ) -> Self {
         let mut collapsed = BTreeMap::new();
         let mut math_errors = Vec::new();
         let mut line_styles = BTreeMap::new();
@@ -130,7 +141,7 @@ impl DocumentDecorations {
         let mut line_emphasis: LineMarks<Emphasis> = BTreeMap::new();
         let len = text.len_bytes();
 
-        for block in document.blocks() {
+        for block in blocks {
             for (idx, node) in block.nodes().iter().enumerate() {
                 if node.span.start >= node.span.end || node.span.end > len {
                     continue;
@@ -139,89 +150,103 @@ impl DocumentDecorations {
                     continue;
                 };
 
-                record_line_block_style(
-                    text,
-                    &node.kind,
-                    first_line,
-                    last_line,
-                    &mut line_block_styles,
-                );
+                if let Some((marker_line, marker_range)) =
+                    transient_nested_list_item_marker(text, &block, idx, |l| {
+                        reveal.is_line_touched(l)
+                    })
+                {
+                    push_dec(
+                        &mut line_decorations,
+                        marker_line,
+                        marker_range,
+                        RunKind::Text(RunStyle::SyntaxRevealed),
+                    );
+                } else {
+                    record_line_block_style(
+                        text,
+                        &node.kind,
+                        first_line,
+                        last_line,
+                        &mut line_block_styles,
+                    );
 
-                match &node.kind {
-                    BlockKind::Frontmatter(fm) if !reveal.is_block_revealed(node.span) => {
-                        let start = text
-                            .line_range(first_line)
-                            .map_or(node.span.start, |r| r.start);
-                        let end = snap_to_grapheme_forward(text, node.span.end);
-                        if start < end {
-                            collapsed.insert(
-                                first_line,
-                                CollapsedBlock {
-                                    range: start..end,
-                                    box_kind: BoxKind::Frontmatter {
-                                        tags: fm.tags.clone(),
-                                        aliases: fm.aliases.clone(),
-                                    },
-                                },
-                            );
-                        }
-                        continue;
-                    }
-                    BlockKind::DisplayMath { content, .. }
-                        if !reveal.is_block_revealed(node.span) =>
-                    {
-                        let start = text
-                            .line_range(first_line)
-                            .map_or(node.span.start, |r| r.start);
-                        let end = snap_to_grapheme_forward(text, node.span.end);
-                        if start < end {
-                            let tex = text
-                                .slice(content.span.start..content.span.end)
-                                .unwrap_or_default();
-                            match shaper.measure_math(&tex, true) {
-                                MathMeasure::Box(_) => {
-                                    collapsed.insert(
-                                        first_line,
-                                        CollapsedBlock {
-                                            range: start..end,
-                                            box_kind: BoxKind::DisplayMath { tex },
+                    match &node.kind {
+                        BlockKind::Frontmatter(fm) if !reveal.is_block_revealed(node.span) => {
+                            let start = text
+                                .line_range(first_line)
+                                .map_or(node.span.start, |r| r.start);
+                            let end = snap_to_grapheme_forward(text, node.span.end);
+                            if start < end {
+                                collapsed.insert(
+                                    first_line,
+                                    CollapsedBlock {
+                                        range: start..end,
+                                        box_kind: BoxKind::Frontmatter {
+                                            tags: fm.tags.clone(),
+                                            aliases: fm.aliases.clone(),
                                         },
-                                    );
-                                    continue;
-                                }
-                                MathMeasure::Error(err) => {
-                                    for line in first_line..=last_line {
-                                        line_styles.insert(line, RunStyle::MathError);
+                                    },
+                                );
+                            }
+                            continue;
+                        }
+                        BlockKind::DisplayMath { content, .. }
+                            if !reveal.is_block_revealed(node.span) =>
+                        {
+                            let start = text
+                                .line_range(first_line)
+                                .map_or(node.span.start, |r| r.start);
+                            let end = snap_to_grapheme_forward(text, node.span.end);
+                            if start < end {
+                                let tex = text
+                                    .slice(content.span.start..content.span.end)
+                                    .unwrap_or_default();
+                                match shaper.measure_math(&tex, true) {
+                                    MathMeasure::Box(_) => {
+                                        collapsed.insert(
+                                            first_line,
+                                            CollapsedBlock {
+                                                range: start..end,
+                                                box_kind: BoxKind::DisplayMath { tex },
+                                            },
+                                        );
+                                        continue;
                                     }
-                                    math_errors.push(build_math_error_span(
-                                        node.span,
-                                        content.span,
-                                        err,
-                                        true,
-                                    ));
-                                    continue;
+                                    MathMeasure::Error(err) => {
+                                        for line in first_line..=last_line {
+                                            line_styles.insert(line, RunStyle::MathError);
+                                        }
+                                        math_errors.push(build_math_error_span(
+                                            node.span,
+                                            content.span,
+                                            err,
+                                            true,
+                                        ));
+                                        continue;
+                                    }
                                 }
                             }
+                            continue;
                         }
-                        continue;
+                        _ => {}
                     }
-                    _ => {}
-                }
 
-                if let Some(style) = base_style_for_node(node) {
-                    for line in first_line..=last_line {
-                        line_styles.insert(line, style);
+                    if let Some(style) = base_style_for_node(node) {
+                        for line in first_line..=last_line {
+                            line_styles.insert(line, style);
+                        }
                     }
-                }
 
-                collect_block_decorations(
-                    text,
-                    node,
-                    first_line,
-                    last_line,
-                    reveal,
-                    &mut line_decorations,
-                );
+                    collect_block_decorations(
+                        text,
+                        node,
+                        first_line,
+                        last_line,
+                        blockquote_depth(&block, idx),
+                        reveal,
+                        &mut line_decorations,
+                    );
+                }
 
                 let own_line = task_line(text, &block, idx);
 
@@ -526,6 +551,7 @@ fn collect_block_decorations(
     node: &BlockNode,
     first_line: usize,
     last_line: usize,
+    bq_depth: u8,
     reveal: &RevealState,
     out: &mut BTreeMap<usize, Vec<LogicalRun>>,
 ) {
@@ -627,7 +653,7 @@ fn collect_block_decorations(
         }
         BlockKind::BlockQuote => {
             for line in first_line..=last_line {
-                if let Some(prefix) = blockquote_prefix_range(text, line) {
+                if let Some(prefix) = blockquote_prefix_range(text, line, bq_depth) {
                     let kind = if reveal.is_line_touched(line) {
                         RunKind::Text(RunStyle::SyntaxRevealed)
                     } else {
