@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 
 use anthology_app::vault::{DiskVault, VaultSource};
 use anthology_app::{
-    CommandAction, CommandRegistry, DiskSnapshotInspector, EditorState, NewNote, OpenVaultPicker,
-    PICKER_HEADER, RefusalKind, SHEET_W, SnapshotInspector, VaultRegistryController, VaultSheet,
-    WorkspaceView, bind_editor_keys, bind_quit, bind_workspace_keys,
+    CommandAction, CommandRegistry, DiskSnapshotInspector, EditorState, NewNote, OpenFileFinder,
+    OpenVaultPicker, PICKER_HEADER, RefusalKind, SHEET_W, SnapshotInspector,
+    VaultRegistryController, VaultSheet, WorkspaceView, bind_editor_keys, bind_quit,
+    bind_workspace_keys,
 };
 use anthology_vault::registry::Dirs;
 use anthology_vault::registry::store::VaultId;
@@ -246,7 +247,7 @@ fn vault_picker_lists_recent_and_missing_vaults_and_opens_via_keyboard(cx: &mut 
     cx.dispatch_action(OpenVaultPicker);
     cx.run_until_parked();
     let windows_before = cx.update(|_, cx| cx.windows().len());
-    cx.simulate_keystrokes("cmd-enter");
+    cx.simulate_keystrokes("down cmd-enter");
     cx.run_until_parked();
     let windows_after = cx.update(|_, cx| cx.windows().len());
     assert_eq!(windows_after, windows_before + 1);
@@ -751,4 +752,175 @@ fn empty_vault_screen_shows_heading_and_creates_notes_via_cmd_n(cx: &mut TestApp
             Some("Untitled 2.md")
         );
     });
+}
+
+#[gpui::test]
+fn switching_vaults_is_refused_with_dirty_tab_without_losing_edits(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dirs = temp_dirs(tmp.path());
+
+    let vault_a = tmp.path().join("VaultA");
+    let vault_b = tmp.path().join("VaultB");
+    fs::create_dir_all(&vault_a).expect("mkdir a");
+    fs::create_dir_all(&vault_b).expect("mkdir b");
+    let note_a = vault_a.join("draft.md");
+    fs::write(&note_a, "initial\n").expect("write draft");
+
+    let mut ctrl = make_controller(dirs);
+    let (id_a, _, _) = ctrl
+        .open_folder(&vault_a, 100)
+        .expect("open a")
+        .expect("ok");
+    let (id_b, _, _) = ctrl
+        .open_folder(&vault_b, 200)
+        .expect("open b")
+        .expect("ok");
+
+    let (workspace, cx) = open_workspace_with_registry(cx, Some((id_a, vault_a)), ctrl, false);
+
+    workspace.update_in(cx, |ws, window, cx| {
+        assert!(ws.open_note_path(Path::new("draft.md"), false, None, window, cx));
+        let editor = ws.focused_editor().expect("editor").clone();
+        editor.update(cx, |ed, cx| {
+            ed.state().insert_text("unsaved edit ");
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+
+    cx.dispatch_action(OpenVaultPicker);
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |ws, _| ws.is_vault_picker_open()));
+
+    cx.dispatch_action(OpenFileFinder);
+    cx.dispatch_action(NewNote);
+    cx.run_until_parked();
+    workspace.read_with(cx, |ws, _| {
+        assert!(ws.is_vault_picker_open());
+        assert_eq!(ws.active_modal(), None);
+        assert_eq!(ws.tab_count(), 1);
+    });
+
+    workspace.update_in(cx, |ws, window, cx| {
+        assert!(!ws.open_vault_by_id(id_b, &vault_b, window, cx));
+    });
+    cx.run_until_parked();
+
+    workspace.read_with(cx, |ws, cx| {
+        assert!(!ws.is_vault_picker_open());
+        assert_eq!(ws.vault_id(), Some(id_a));
+        assert_eq!(ws.tab_count(), 1);
+        let editor = ws.focused_editor().expect("editor").read(cx);
+        assert!(editor.note().text().is_dirty());
+        assert!(editor.note().text().text().contains("unsaved edit "));
+        assert!(!editor.note().text().status_message().is_empty());
+    });
+}
+
+#[gpui::test]
+fn opening_currently_open_vault_via_enter_cmd_enter_or_switch_does_not_duplicate_or_reload(
+    cx: &mut TestAppContext,
+) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let dirs = temp_dirs(tmp.path());
+
+    let notes_dir = tmp.path().join("Notes");
+    let archive_dir = tmp.path().join("Archive");
+    fs::create_dir_all(&notes_dir).expect("mkdir notes");
+    fs::create_dir_all(&archive_dir).expect("mkdir archive");
+    fs::write(notes_dir.join("keep.md"), "hello\n").expect("write keep");
+
+    let mut ctrl = make_controller(dirs);
+    let (archive_id, _, _) = ctrl
+        .open_folder(&archive_dir, 100)
+        .expect("open archive")
+        .expect("ok");
+    let (notes_id, _, _) = ctrl
+        .open_folder(&notes_dir, 200)
+        .expect("open notes")
+        .expect("ok");
+    fs::remove_dir_all(&archive_dir).expect("remove archive");
+
+    let (workspace, cx) =
+        open_workspace_with_registry(cx, Some((notes_id, notes_dir.clone())), ctrl, false);
+
+    workspace.update_in(cx, |ws, window, cx| {
+        assert!(ws.open_note_path(Path::new("keep.md"), false, None, window, cx));
+        let editor = ws.focused_editor().expect("editor").clone();
+        editor.update(cx, |ed, cx| {
+            ed.state().insert_text("in-memory ");
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+
+    let windows_before = cx.update(|_, cx| cx.windows().len());
+
+    cx.dispatch_action(OpenVaultPicker);
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    workspace.read_with(cx, |ws, cx| {
+        assert!(!ws.is_vault_picker_open());
+        assert_eq!(ws.vault_id(), Some(notes_id));
+        let text = ws
+            .focused_editor()
+            .expect("ed")
+            .read(cx)
+            .note()
+            .text()
+            .text();
+        assert!(text.contains("in-memory "));
+    });
+    assert_eq!(cx.update(|_, cx| cx.windows().len()), windows_before);
+
+    cx.dispatch_action(OpenVaultPicker);
+    cx.run_until_parked();
+    cx.simulate_keystrokes("cmd-enter");
+    cx.run_until_parked();
+    workspace.read_with(cx, |ws, cx| {
+        assert!(!ws.is_vault_picker_open());
+        assert_eq!(ws.vault_id(), Some(notes_id));
+        let text = ws
+            .focused_editor()
+            .expect("ed")
+            .read(cx)
+            .note()
+            .text()
+            .text();
+        assert!(text.contains("in-memory "));
+    });
+    assert_eq!(cx.update(|_, cx| cx.windows().len()), windows_before);
+
+    cx.dispatch_action(OpenVaultPicker);
+    cx.run_until_parked();
+    workspace.update_in(cx, |ws, window, cx| {
+        ws.submit_locate_folder(archive_id, &notes_dir, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(matches!(
+        workspace.read_with(cx, |ws, _| ws.active_vault_sheet().cloned()),
+        Some(VaultSheet::AlreadyRegistered {
+            other_is_open: true,
+            ..
+        })
+    ));
+    workspace.update_in(cx, |ws, window, cx| {
+        ws.resolve_already_registered_open(window, cx);
+    });
+    cx.run_until_parked();
+    workspace.read_with(cx, |ws, cx| {
+        assert!(!ws.is_vault_picker_open());
+        assert_eq!(ws.active_vault_sheet(), None);
+        assert_eq!(ws.vault_id(), Some(notes_id));
+        let text = ws
+            .focused_editor()
+            .expect("ed")
+            .read(cx)
+            .note()
+            .text()
+            .text();
+        assert!(text.contains("in-memory "));
+    });
+    assert_eq!(cx.update(|_, cx| cx.windows().len()), windows_before);
 }

@@ -488,6 +488,20 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.vault_id == Some(id) {
+            self.vault_picker = None;
+            self.focus_current(window, cx);
+            cx.notify();
+            return true;
+        }
+        if self.focus_window_with_vault(id, cx) {
+            if self.vault.is_some() {
+                self.vault_picker = None;
+                self.focus_current(window, cx);
+            }
+            cx.notify();
+            return true;
+        }
         let now = now_epoch_secs();
         if let Some(controller) = self.vault_registry.as_mut() {
             match controller.open_folder(path, now) {
@@ -524,6 +538,27 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.vault_id == Some(id) {
+            self.vault_picker = None;
+            self.focus_current(window, cx);
+            cx.notify();
+            return true;
+        }
+        if self.focus_window_with_vault(id, cx) {
+            if self.vault.is_some() {
+                self.vault_picker = None;
+                self.focus_current(window, cx);
+            }
+            cx.notify();
+            return true;
+        }
+        if self.vault.is_some() && !self.allows_window_close(window, cx) {
+            self.vault_picker = None;
+            self.agenda_open = false;
+            self.focus_current(window, cx);
+            cx.notify();
+            return false;
+        }
         let Ok(disk_vault) = DiskVault::open(path) else {
             if let Some(picker) = self.vault_picker.as_mut() {
                 picker.error = Some(format!("Failed to open {}", path.display()));
@@ -567,8 +602,25 @@ impl WorkspaceView {
         true
     }
 
-    pub fn open_vault_in_new_window(&mut self, id: VaultId, path: &Path, cx: &mut Context<Self>) {
+    pub fn open_vault_in_new_window(
+        &mut self,
+        id: VaultId,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.vault_id == Some(id) {
+            self.vault_picker = None;
+            self.focus_current(window, cx);
+            cx.notify();
+            return;
+        }
         if self.focus_window_with_vault(id, cx) {
+            if self.vault.is_some() {
+                self.vault_picker = None;
+                self.focus_current(window, cx);
+            }
+            cx.notify();
             return;
         }
         let Ok(disk_vault) = DiskVault::open(path) else {
@@ -818,8 +870,15 @@ impl WorkspaceView {
         if let Some(picker) = self.vault_picker.as_mut() {
             picker.sheet = None;
         }
-        if other_is_open {
-            self.focus_window_with_vault(other_id, cx);
+        if self.vault_id == Some(other_id) {
+            self.vault_picker = None;
+            self.focus_current(window, cx);
+            cx.notify();
+        } else if other_is_open || self.focus_window_with_vault(other_id, cx) {
+            if self.vault.is_some() {
+                self.vault_picker = None;
+                self.focus_current(window, cx);
+            }
             cx.notify();
         } else {
             self.open_vault_by_id(other_id, &other_path, window, cx);
@@ -940,6 +999,9 @@ impl WorkspaceView {
     }
 
     fn on_new_note(&mut self, _: &NewNote, window: &mut Window, cx: &mut Context<Self>) {
+        if self.vault_picker.is_some() {
+            return;
+        }
         self.create_new_note(window, cx);
     }
 
@@ -949,6 +1011,9 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.vault_picker.is_some() {
+            return;
+        }
         self.open_vault_picker(window, cx);
     }
 
@@ -998,7 +1063,7 @@ impl WorkspaceView {
         if key == "enter" {
             if let Some(selected) = picker.selected_vault().cloned() {
                 if mods.platform {
-                    self.open_vault_in_new_window(selected.id, &selected.path, cx);
+                    self.open_vault_in_new_window(selected.id, &selected.path, window, cx);
                 } else {
                     self.open_vault_by_id(selected.id, &selected.path, window, cx);
                 }
@@ -1391,6 +1456,9 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.vault_picker.is_some() {
+            return;
+        }
         self.toggle_versions_panel(window, cx);
     }
 
@@ -1977,6 +2045,9 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.vault_picker.is_some() {
+            return;
+        }
         self.open_quick_open(QuickOpenMode::Files, window, cx);
     }
 
@@ -1986,6 +2057,9 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.vault_picker.is_some() {
+            return;
+        }
         self.open_quick_open(QuickOpenMode::Commands, window, cx);
     }
 
@@ -1995,10 +2069,16 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.vault_picker.is_some() {
+            return;
+        }
         self.open_full_text_search(window, cx);
     }
 
     fn on_toggle_agenda(&mut self, _: &ToggleAgenda, window: &mut Window, cx: &mut Context<Self>) {
+        if self.vault_picker.is_some() {
+            return;
+        }
         self.toggle_agenda(window, cx);
     }
 
@@ -2008,6 +2088,9 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.vault_picker.is_some() {
+            return;
+        }
         self.toggle_backlinks(window, cx);
     }
 
@@ -2510,6 +2593,9 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.vault_picker.is_some() {
+            return;
+        }
         let closing = self
             .workspace
             .closing_focused(|tab| tab.state(cx), |a, b| a.shows_same_note(b, cx));
@@ -2562,6 +2648,9 @@ impl WorkspaceView {
     }
 
     fn on_split_right(&mut self, _: &SplitRight, window: &mut Window, cx: &mut Context<Self>) {
+        if self.vault_picker.is_some() {
+            return;
+        }
         let Some(note) = self
             .workspace
             .focused_tab()
