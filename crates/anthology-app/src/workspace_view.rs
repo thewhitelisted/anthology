@@ -2457,6 +2457,18 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    pub fn request_close_tab(
+        &mut self,
+        pane: usize,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(closing) = self.closing_tab(pane, index, cx) {
+            self.close(closing, window, cx);
+        }
+    }
+
     fn close_tab(
         &mut self,
         pane: usize,
@@ -2568,7 +2580,7 @@ impl WorkspaceView {
                         if let Some((pane, index)) =
                             this.workspace.position_of(|tab| tab.editor == close_target)
                         {
-                            this.close_tab(pane, index, window, cx);
+                            this.request_close_tab(pane, index, window, cx);
                         }
                     }))
             };
@@ -4122,12 +4134,7 @@ impl WorkspaceView {
             ModalOverlay::LinkPicker(state) => {
                 let items = state.items();
                 let (start, end) = visible_window(state.selected_index(), items.len());
-                if let Some(progress) = self.indexing_progress {
-                    list = list.child(self.render_indexing_progress(
-                        progress,
-                        "Scanning vault notes to build the Agenda.",
-                    ));
-                } else if items.is_empty() {
+                if items.is_empty() {
                     list = list.child(empty_modal_row(theme, "No matching notes"));
                 } else {
                     for (idx, item) in items[start..end].iter().enumerate() {

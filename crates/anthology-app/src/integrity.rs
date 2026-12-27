@@ -341,7 +341,7 @@ fn diff_line_slices<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<LineOp<'a>> {
     let old_mid = &old[prefix..old.len() - suffix];
     let new_mid = &new[prefix..new.len() - suffix];
 
-    if old_mid.len() * new_mid.len() <= 250_000 {
+    if old_mid.len().saturating_mul(new_mid.len()) <= 250_000 {
         let m = old_mid.len();
         let n = new_mid.len();
         let stride = n + 1;
@@ -396,7 +396,7 @@ fn diff_line_slices<'a>(old: &[&'a str], new: &[&'a str]) -> Vec<LineOp<'a>> {
 fn word_diff_segments(old_line: &str, new_line: &str) -> (Vec<DiffSegment>, Vec<DiffSegment>) {
     let old_tokens = tokenize_words(old_line);
     let new_tokens = tokenize_words(new_line);
-    if old_tokens.len() * new_tokens.len() > 25_000 {
+    if old_tokens.len().saturating_mul(new_tokens.len()) > 25_000 {
         return (
             vec![DiffSegment {
                 text: old_line.to_owned(),

@@ -315,7 +315,7 @@ impl EditorView {
             self.last_autosave_stamp = stamp;
             return;
         }
-        if stamp == self.last_autosave_stamp && self.autosave_task.is_some() {
+        if stamp == self.last_autosave_stamp {
             return;
         }
         self.last_autosave_stamp = stamp;

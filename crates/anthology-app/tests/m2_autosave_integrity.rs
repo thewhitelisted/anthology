@@ -602,3 +602,110 @@ fn keep_mine_rewarns_when_disk_changes_again_and_recreate_transitions_on_eexist(
     assert!(!state.is_deleted_on_disk());
     assert!(state.conflict().is_some());
 }
+
+#[gpui::test]
+fn tab_close_button_refuses_clean_deleted_on_disk_tab(cx: &mut TestAppContext) {
+    let dir = seed_vault();
+    let note_path = dir.path().join("note.md");
+    let (workspace, cx) = open_workspace(cx, dir.path(), &note_path);
+    let editor = focused_editor(&workspace, cx);
+
+    assert!(!editor.update(cx, |ed, _| ed.state().is_dirty()));
+    fs::remove_file(&note_path).expect("remove note");
+    workspace.update(cx, |ws, cx| {
+        ws.handle_watch_batch(
+            WatchBatch {
+                events: vec![WatchEvent::Removed {
+                    was: Item::new(Path::new("note.md"), Kind::File),
+                }],
+                ..Default::default()
+            },
+            cx,
+        );
+    });
+    cx.run_until_parked();
+
+    workspace.update_in(cx, |ws, window, cx| {
+        ws.request_close_tab(0, 0, window, cx);
+    });
+    cx.run_until_parked();
+
+    assert_eq!(workspace.read_with(cx, |ws, _| ws.tab_count()), 1);
+    editor.update(cx, |ed, _| {
+        assert!(ed.state().is_deleted_on_disk());
+        assert_eq!(ed.state().status_message(), DELETED_CLOSE);
+    });
+}
+
+#[gpui::test]
+fn failed_io_autosave_does_not_rearm_until_next_edit(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = seed_vault();
+    let locked_dir = dir.path().join("locked");
+    fs::create_dir(&locked_dir).expect("create locked dir");
+    let note_path = locked_dir.join("locked.md");
+    fs::write(&note_path, "# Locked\n\nInitial.\n").expect("write locked note");
+
+    let (workspace, cx) = open_workspace(cx, dir.path(), &note_path);
+    let editor = focused_editor(&workspace, cx);
+
+    fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o555)).expect("lock dir");
+
+    editor.update(cx, |ed, cx| {
+        ed.state().set_caret(0);
+        ed.state().insert_text("Edit 1 ");
+        ed.schedule_autosave_if_needed(cx);
+        assert!(ed.has_pending_autosave());
+    });
+
+    cx.background_executor
+        .advance_clock(Duration::from_millis(350));
+    cx.run_until_parked();
+
+    editor.update(cx, |ed, cx| {
+        assert!(ed.state().is_dirty());
+        assert!(ed.state().should_autosave());
+        assert!(
+            !ed.has_pending_autosave(),
+            "failed I/O save must not immediately re-arm autosave"
+        );
+        ed.schedule_autosave_if_needed(cx);
+        assert!(
+            !ed.has_pending_autosave(),
+            "repeated scheduling on same edit stamp must not re-arm"
+        );
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    editor.update(cx, |ed, _| {
+        assert!(
+            !ed.has_pending_autosave(),
+            "render pass must not re-arm autosave for failed stamp"
+        );
+    });
+
+    fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o755)).expect("unlock dir");
+
+    editor.update(cx, |ed, cx| {
+        ed.state().insert_text("Edit 2 ");
+        ed.schedule_autosave_if_needed(cx);
+        assert!(
+            ed.has_pending_autosave(),
+            "new edit must re-arm autosave cleanly"
+        );
+    });
+    cx.background_executor
+        .advance_clock(Duration::from_millis(350));
+    cx.run_until_parked();
+
+    editor.update(cx, |ed, _| {
+        assert!(!ed.state().is_dirty());
+    });
+    assert!(
+        fs::read_to_string(&note_path)
+            .expect("read saved note")
+            .contains("Edit 2 ")
+    );
+}
