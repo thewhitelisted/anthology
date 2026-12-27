@@ -137,6 +137,7 @@ fn main() -> ExitCode {
                             &paths.db_path,
                             Some(paths.stat_cache_path),
                         );
+                        let _ = view.start_watcher(cx);
                     }
                     view
                 })

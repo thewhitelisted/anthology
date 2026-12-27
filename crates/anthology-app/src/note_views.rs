@@ -187,4 +187,28 @@ impl NoteText<'_> {
     pub fn scroll_y(&self) -> f32 {
         self.0.state.scroll_y()
     }
+
+    pub fn is_non_utf8(&self) -> bool {
+        self.0.state.is_non_utf8()
+    }
+
+    pub fn is_deleted_on_disk(&self) -> bool {
+        self.0.state.is_deleted_on_disk()
+    }
+
+    pub fn has_conflict(&self) -> bool {
+        self.0.state.conflict().is_some()
+    }
+
+    pub fn conflict_diff(&self) -> Option<crate::integrity::ConflictDiff> {
+        self.0.state.conflict_diff()
+    }
+
+    pub fn non_utf8_invalid_count(&self) -> Option<usize> {
+        self.0.state.non_utf8_view().map(|v| v.invalid_count)
+    }
+
+    pub fn download_state(&self) -> Option<&crate::integrity::DownloadState> {
+        self.0.state.download_state()
+    }
 }
