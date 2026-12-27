@@ -96,6 +96,16 @@ dependencies = [
 [[package]]
 name = "anthology-cli"
 version = "0.1.0"
+dependencies = [
+ "anthology-parse",
+ "anthology-text",
+ "anthology-vault",
+ "jiff",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "anthology-git"
