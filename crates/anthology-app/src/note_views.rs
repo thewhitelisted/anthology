@@ -183,4 +183,8 @@ impl NoteText<'_> {
     pub fn cursor_offset(&self) -> usize {
         self.0.state.selection().head
     }
+
+    pub fn scroll_y(&self) -> f32 {
+        self.0.state.scroll_y()
+    }
 }

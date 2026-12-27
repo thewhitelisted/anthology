@@ -442,6 +442,29 @@ impl EditorState {
         }
     }
 
+    pub fn date_pill_at_point(
+        &self,
+        layout: &Layout,
+        x: f32,
+        y: f32,
+    ) -> Option<(Range<usize>, String)> {
+        let (_, run) = layout.run_at_point(x, y)?;
+        match &run.kind {
+            RunKind::InlineBox(BoxKind::TaskPill { text })
+                if crate::date_popover::is_editable_date_pill(text) =>
+            {
+                Some((run.range.clone(), text.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn rebind_file_path(&mut self, new_path: PathBuf) {
+        if let DocumentSource::File { path, .. } = &mut self.source {
+            *path = new_path;
+        }
+    }
+
     pub fn set_caret(&mut self, offset: usize) {
         let Some(content) = self.content() else {
             return;
