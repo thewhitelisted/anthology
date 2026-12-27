@@ -75,6 +75,18 @@ impl RevealState {
     pub fn is_block_revealed(&self, span: Span) -> bool {
         self.revealed_blocks.contains(&span)
     }
+
+    pub(crate) fn touched_lines_in(&self, lines: Range<usize>) -> impl Iterator<Item = usize> + '_ {
+        self.touched_lines.range(lines).copied()
+    }
+
+    pub(crate) fn revealed_inlines(&self) -> &[Span] {
+        &self.revealed_inlines
+    }
+
+    pub(crate) fn revealed_blocks(&self) -> &[Span] {
+        &self.revealed_blocks
+    }
 }
 
 pub fn compute_reveal(text: &Content, document: &Document, cursor: CursorState) -> RevealState {
@@ -90,6 +102,8 @@ pub fn compute_reveal(text: &Content, document: &Document, cursor: CursorState) 
         for (idx, node) in block.nodes().iter().enumerate() {
             collect_block_reveal(
                 text,
+                &block,
+                idx,
                 node,
                 selection,
                 cursor.shape,
@@ -156,6 +170,8 @@ pub fn compute_reveal(text: &Content, document: &Document, cursor: CursorState) 
 #[allow(clippy::too_many_arguments)]
 fn collect_block_reveal(
     text: &Content,
+    block: &Block,
+    node_idx: usize,
     node: &BlockNode,
     selection: Selection,
     shape: CaretShape,
@@ -209,6 +225,14 @@ fn collect_block_reveal(
             }
         }
         BlockKind::Heading { content, .. } => {
+            if let Some((_, marker_range)) =
+                transient_nested_list_item_marker(text, block, node_idx, |l| {
+                    touched_lines.contains(&l)
+                })
+            {
+                raw_ranges.push(marker_range);
+                return;
+            }
             revealed_blocks.push(node.span);
             for line in first_line..=last_line {
                 if !touched_lines.contains(&line) {
@@ -255,11 +279,12 @@ fn collect_block_reveal(
             }
         }
         BlockKind::BlockQuote => {
+            let depth = blockquote_depth(block, node_idx);
             for line in first_line..=last_line {
                 if !touched_lines.contains(&line) {
                     continue;
                 }
-                if let Some(prefix) = blockquote_prefix_range(text, line) {
+                if let Some(prefix) = blockquote_prefix_range(text, line, depth) {
                     raw_ranges.push(prefix);
                 }
             }
@@ -299,13 +324,90 @@ pub(crate) fn on_task_line(span: Span, task_line: Option<&Range<usize>>) -> bool
     task_line.is_some_and(|line| line.start <= span.start && span.end <= line.end)
 }
 
-pub(crate) fn blockquote_prefix_range(text: &Content, line: usize) -> Option<Range<usize>> {
+pub(crate) fn blockquote_depth(block: &Block, node_idx: usize) -> u8 {
+    let count = std::iter::once(node_idx)
+        .chain(block.ancestors(node_idx))
+        .filter(|&idx| {
+            matches!(
+                block.node(idx).map(|n| &n.kind),
+                Some(BlockKind::BlockQuote)
+            )
+        })
+        .count();
+    u8::try_from(count).unwrap_or(u8::MAX)
+}
+
+pub(crate) fn transient_nested_list_item_marker(
+    text: &Content,
+    block: &Block,
+    node_idx: usize,
+    is_line_touched: impl Fn(usize) -> bool,
+) -> Option<(usize, Range<usize>)> {
+    let node = block.node(node_idx)?;
+    let BlockKind::Heading { level: 2, content } = &node.kind else {
+        return None;
+    };
+    let parent_idx = node.parent?;
+    if !matches!(
+        block.node(parent_idx).map(|p| &p.kind),
+        Some(BlockKind::ListItem(_))
+    ) {
+        return None;
+    }
+    let (first_line, last_line) = span_line_bounds(text, node.span)?;
+    if last_line <= first_line || !is_line_touched(last_line) {
+        return None;
+    }
+    let lc = text.line_content_range(last_line).ok()?;
+    if content
+        .lines
+        .iter()
+        .any(|l| l.start >= lc.start && l.end <= lc.end)
+    {
+        return None;
+    }
+    let bq_depth = blockquote_depth(block, node_idx);
+    let slice = text.slice(lc.clone()).ok()?;
+    let bytes = slice.as_bytes();
+    let mut i = 0;
+    for _ in 0..bq_depth {
+        while matches!(bytes.get(i), Some(b' ' | b'\t')) {
+            i += 1;
+        }
+        if bytes.get(i) != Some(&b'>') {
+            break;
+        }
+        i += 1;
+        if bytes.get(i) == Some(&b' ') {
+            i += 1;
+        }
+    }
+    while matches!(bytes.get(i), Some(b' ' | b'\t')) {
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b'-') {
+        return None;
+    }
+    if !bytes[i + 1..].iter().all(|b| *b == b' ' || *b == b'\t') {
+        return None;
+    }
+    Some((last_line, lc.start + i..lc.start + i + 1))
+}
+
+pub(crate) fn blockquote_prefix_range(
+    text: &Content,
+    line: usize,
+    max_depth: u8,
+) -> Option<Range<usize>> {
+    if max_depth == 0 {
+        return None;
+    }
     let range = text.line_content_range(line).ok()?;
     let slice = text.slice(range.clone()).ok()?;
     let bytes = slice.as_bytes();
     let mut i = 0;
-    let mut matched = false;
-    loop {
+    let mut matched = 0u8;
+    while matched < max_depth {
         let mut j = i;
         while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b'\t') {
             j += 1;
@@ -313,13 +415,13 @@ pub(crate) fn blockquote_prefix_range(text: &Content, line: usize) -> Option<Ran
         if bytes.get(j) != Some(&b'>') {
             break;
         }
-        matched = true;
+        matched += 1;
         i = j + 1;
         if bytes.get(i) == Some(&b' ') {
             i += 1;
         }
     }
-    matched.then_some(range.start..range.start + i)
+    (matched > 0).then_some(range.start..range.start + i)
 }
 
 fn inline_is_revealed(

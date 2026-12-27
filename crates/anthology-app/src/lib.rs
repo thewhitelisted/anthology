@@ -28,6 +28,7 @@ pub mod task_feedback;
 pub mod task_line;
 pub mod theme;
 pub mod vault;
+pub mod vault_picker;
 pub mod versions;
 pub mod vim_host;
 pub mod workspace;
@@ -89,6 +90,12 @@ pub use session::{
 pub use shaper::GpuiTextShaper;
 pub use task_feedback::{CompletionFeedback, Toast};
 pub use theme::{EditorTheme, TaskTone};
+pub use vault_picker::{
+    DiskSnapshotInspector, DynBookmarks, DynVolume, EMPTY_VAULT_HELPER, FolderPickOrigin,
+    LocateAction, MISSING_LABEL, MissingVaultItem, PICKER_HEADER, PICKER_W, RecentVaultItem,
+    RefusalKind, SHEET_W, SnapshotInspector, VaultPaths, VaultPickerState, VaultRegistryController,
+    VaultSheet, create_new_note_in_dir, format_last_opened, vault_display_name, vault_paths_for_id,
+};
 pub use versions::{
     IDLE_SNAPSHOT_DELAY, PANEL_HEADER_H, QUIT_SNAPSHOT_TIMEOUT, SnapshotService, VERSION_ROW_H,
     VaultDbVersionSink, VersionListItem, VersionsPanelState, format_relative_snapshot_age,
@@ -97,8 +104,8 @@ pub use versions::{
 pub use vim_host::{VimHost, VimStepReport};
 pub use workspace::{Closing, Pane, TabState, Workspace};
 pub use workspace_view::{
-    AGENDA_MAX_W, AGENDA_ROW_H, AGENDA_SECTION_H, ActiveModal, CloseActiveTab, OpenCommandPalette,
-    OpenFileFinder, OpenFullTextSearch, OpenLinkPicker, RenameNote, SIDE_PANEL_W, SplitRight,
-    ToggleAgenda, ToggleBacklinks, ToggleVersionsPanel, WorkspaceView, allows_quit, bind_quit,
-    bind_workspace_keys,
+    AGENDA_MAX_W, AGENDA_ROW_H, AGENDA_SECTION_H, ActiveModal, CloseActiveTab, NewNote,
+    OpenCommandPalette, OpenFileFinder, OpenFullTextSearch, OpenLinkPicker, OpenVaultPicker,
+    RenameNote, SIDE_PANEL_W, SplitRight, ToggleAgenda, ToggleBacklinks, ToggleVersionsPanel,
+    WorkspaceView, allows_quit, bind_quit, bind_workspace_keys,
 };
