@@ -500,11 +500,8 @@ impl WorkspaceView {
     }
 
     fn vault_rel_path(vault_root: &Path, file_path: &Path) -> Option<String> {
-        relative_session_path(vault_root, file_path).or_else(|| {
-            fs::canonicalize(file_path)
-                .ok()
-                .and_then(|canon| relative_session_path(vault_root, &canon))
-        })
+        vault_relative_path(vault_root, file_path)
+            .map(|rel| rel.to_string_lossy().replace('\\', "/"))
     }
 
     fn focused_rel_path(&self, cx: &App) -> Option<String> {
@@ -1169,6 +1166,7 @@ impl WorkspaceView {
             self.save_session(cx);
             return true;
         };
+        self.version_preview = None;
         self.workspace.activate_tab(pane, index);
         self.focus_current(window, cx);
         self.refuse(pane, index, closing, cx);
@@ -1689,7 +1687,24 @@ impl WorkspaceView {
         let watched = editor.clone();
         let focusing = cx.on_focus_in(&focus, window, move |this, _, cx| {
             if let Some((pane, _)) = this.workspace.position_of(|tab| tab.editor == watched) {
+                let pane_changed = this.workspace.focused_pane() != pane;
                 this.workspace.focus_pane(pane);
+                if pane_changed {
+                    this.version_preview = None;
+                    this.trigger_snapshot_if_dirty(None, cx);
+                    if this.versions_panel_open {
+                        this.refresh_versions_panel(cx);
+                    }
+                } else if this
+                    .version_preview
+                    .as_ref()
+                    .is_some_and(|preview| preview.target_editor != watched)
+                {
+                    this.version_preview = None;
+                    if this.versions_panel_open {
+                        this.refresh_versions_panel(cx);
+                    }
+                }
                 this.refresh_backlinks_for_active(cx);
                 cx.notify();
             }
@@ -1853,6 +1868,10 @@ impl WorkspaceView {
         };
         let tab = self.make_tab(note, window, cx);
         if self.workspace.split_right(move |_| tab) {
+            self.version_preview = None;
+            if self.versions_panel_open {
+                self.refresh_versions_panel(cx);
+            }
             self.focus_current(window, cx);
             self.save_session(cx);
             cx.notify();

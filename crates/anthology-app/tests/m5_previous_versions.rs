@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anthology_app::vault::{DiskVault, VaultSource};
 use anthology_app::{
-    CommandRegistry, EditorState, PANEL_HEADER_H, SIDE_PANEL_W, SnapshotService,
+    CommandRegistry, EditorState, PANEL_HEADER_H, SIDE_PANEL_W, SnapshotService, SplitRight,
     ToggleVersionsPanel, VERSION_ROW_H, VaultDbVersionSink, WorkspaceView, bind_editor_keys,
     bind_quit, bind_workspace_keys,
 };
@@ -14,7 +14,7 @@ use anthology_git::{
 };
 use anthology_vault::db::VaultDb;
 use anthology_vim::CommandName;
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, Focusable, TestAppContext, VisualTestContext};
 
 fn seed_vault() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -494,5 +494,114 @@ fn restore_takes_pre_snapshot_and_is_undoable_as_one_transaction(cx: &mut TestAp
     assert_eq!(
         focused_text(&workspace, cx),
         "# Note\n\nCurrent unsaved edits.\n"
+    );
+}
+
+#[gpui::test]
+fn preview_clears_on_split_right_pane_focus_switch_and_refused_window_close(
+    cx: &mut TestAppContext,
+) {
+    let vault_dir = seed_vault();
+    let repo_dir = tempfile::tempdir().expect("repo dir");
+    let note_path = vault_dir.path().join("note.md");
+    let other_path = vault_dir.path().join("other.md");
+    let (workspace, cx) = open_vault_with_snapshots(
+        cx,
+        vault_dir.path(),
+        &repo_dir.path().join("repo.git"),
+        &note_path,
+    );
+
+    workspace.update_in(cx, |ws, _, cx| {
+        if let Some(service) = ws.snapshot_service_mut() {
+            service.mark_dirty_file("note.md");
+            service.mark_dirty_file("other.md");
+        }
+        ws.trigger_snapshot_if_dirty(None, cx);
+    });
+
+    workspace.update_in(cx, |ws, window, cx| {
+        ws.toggle_versions_panel(window, cx);
+        assert!(ws.preview_selected_version(window, cx));
+    });
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |ws, _| ws.is_previewing_version()));
+
+    let first_pane_editor = workspace.read_with(cx, |ws, _| {
+        ws.focused_editor().expect("focused editor").clone()
+    });
+    cx.dispatch_action(SplitRight);
+    cx.run_until_parked();
+    let (is_previewing, split_focused) = workspace.update_in(cx, |ws, window, cx| {
+        let focused = ws
+            .focused_editor()
+            .is_some_and(|ed| ed.focus_handle(cx).is_focused(window));
+        (ws.is_previewing_version(), focused)
+    });
+    assert!(
+        !is_previewing,
+        "split right must clear active version preview"
+    );
+    assert!(split_focused, "split right must focus the new pane editor");
+
+    workspace.update_in(cx, |ws, window, cx| {
+        ws.open_note_path(&other_path, false, None, window, cx);
+        ws.refresh_versions_panel(cx);
+        assert!(ws.preview_selected_version(window, cx));
+    });
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |ws, _| ws.is_previewing_version()));
+
+    fs::write(&other_path, "# Other\n\nSecond pane switch edit.\n").expect("write other 2");
+    workspace.update_in(cx, |ws, window, cx| {
+        ws.mark_path_dirty("other.md", window, cx);
+    });
+    let first_focus = first_pane_editor.read_with(cx, |ed, cx| ed.focus_handle(cx));
+    assert_eq!(workspace.read_with(cx, |ws, _| ws.pane_count()), 2);
+    cx.update(|window, cx| {
+        window.activate_window();
+        window.focus(&first_focus);
+        let _ = window.draw(cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.update(|window, _| first_focus.is_focused(window)));
+    workspace.read_with(cx, |ws, _| {
+        assert!(
+            !ws.is_previewing_version(),
+            "focusing another pane must clear active version preview"
+        );
+        assert!(
+            !ws.snapshot_service().expect("service").has_dirty_paths(),
+            "focusing another pane must trigger snapshot for dirty paths"
+        );
+        assert_eq!(ws.versions_panel().rel_path(), Some("note.md"));
+    });
+
+    workspace.update_in(cx, |ws, window, cx| {
+        let editor = ws.focused_editor().expect("editor").clone();
+        editor.update(cx, |ed, _| {
+            ed.state().insert_text("dirty ");
+        });
+        ws.refresh_versions_panel(cx);
+        assert!(ws.preview_selected_version(window, cx));
+    });
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |ws, _| ws.is_previewing_version()));
+
+    assert!(!cx.simulate_close());
+    cx.run_until_parked();
+    let (still_previewing, unsaved_focused) = workspace.update_in(cx, |ws, window, cx| {
+        let focused = ws
+            .focused_editor()
+            .is_some_and(|ed| ed.focus_handle(cx).is_focused(window));
+        (ws.is_previewing_version(), focused)
+    });
+    assert!(
+        !still_previewing,
+        "refused window close must clear active version preview"
+    );
+    assert!(
+        unsaved_focused,
+        "refused window close must focus the unsaved editor"
     );
 }

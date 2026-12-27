@@ -866,9 +866,12 @@ impl EditorView {
         for action in report.actions {
             self.apply_command_action(action, cx);
         }
+        let is_escape = key.code() == anthology_vim::KeyCode::Esc
+            || (key.modifiers() == anthology_vim::Modifiers::CTRL
+                && matches!(key.code(), anthology_vim::KeyCode::Char('c' | '[')));
         if report.consumed {
             cx.stop_propagation();
-        } else {
+        } else if is_escape {
             cx.emit(EditorEvent::EscapeUnhandled);
         }
         cx.notify();
