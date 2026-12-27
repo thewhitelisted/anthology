@@ -16,4 +16,9 @@ thiserror = "2"
 unicode-normalization = "0.1.26"
 
 [dev-dependencies]
+criterion = { workspace = true }
 tempfile = "3"
+
+[[bench]]
+name = "git_bench"
+harness = false
