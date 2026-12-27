@@ -435,6 +435,31 @@ fn sidebar_reveal_keyboard_navigation_inline_rename_and_drag_move(cx: &mut TestA
         Some("Updated 1 links in 1 files".to_owned())
     );
 
+    let moved_root = workspace
+        .update_in(cx, |ws, window, cx| {
+            ws.move_note_to_folder(Path::new("archive/Lecture 3.md"), Path::new(""), window, cx)
+        })
+        .expect("move to vault root")
+        .expect("root move outcome");
+    assert_eq!(moved_root.new_rel, PathBuf::from("Lecture 3.md"));
+    assert!(dir.path().join("Lecture 3.md").exists());
+    assert!(!dir.path().join("archive/Lecture 3.md").exists());
+    let l10_after_root_move =
+        fs::read_to_string(dir.path().join("courses/math/Lecture 10.md")).expect("read");
+    assert!(l10_after_root_move.contains("../../Lecture 3.md"));
+    assert_eq!(
+        workspace.read_with(cx, |ws, _| ws.toast_message().map(str::to_owned)),
+        Some("Updated 1 links in 1 files".to_owned())
+    );
+
+    let moved_back = workspace
+        .update_in(cx, |ws, window, cx| {
+            ws.move_note_to_folder(Path::new("Lecture 3.md"), Path::new("archive"), window, cx)
+        })
+        .expect("move back to archive")
+        .expect("move back outcome");
+    assert_eq!(moved_back.new_rel, PathBuf::from("archive/Lecture 3.md"));
+
     workspace.update_in(cx, |ws, window, _| ws.focus_file_tree(window));
     cx.simulate_keystrokes("left");
     cx.run_until_parked();

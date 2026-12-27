@@ -33,7 +33,7 @@ use crate::full_text_search::{FullTextSearchState, VaultSearchIndex};
 use crate::links_ui::{
     LinkPickerContext, LinkPickerItem, LinkPickerState, RenameError, RenameModalState,
     RenameOutcome, create_note_in_folder, find_link_at_caret, format_note_link, format_url_link,
-    rename_note_in_vault,
+    rename_note_in_vault, rename_note_in_vault_to_rel,
 };
 use crate::note_views::NoteView;
 use crate::pill::PillState;
@@ -1805,6 +1805,19 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<RenameOutcome, RenameError> {
+        self.apply_vault_rename(
+            |vault_root| rename_note_in_vault(vault_root, old_rel, new_name_or_rel),
+            window,
+            cx,
+        )
+    }
+
+    fn apply_vault_rename(
+        &mut self,
+        perform: impl FnOnce(&Path) -> Result<RenameOutcome, RenameError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<RenameOutcome, RenameError> {
         let Some(vault_root) = self.vault.as_ref().map(|v| v.root().to_path_buf()) else {
             return Err(RenameError::InvalidPath("no vault open".to_owned()));
         };
@@ -1841,7 +1854,7 @@ impl WorkspaceView {
                 }
             }
         }
-        let outcome = rename_note_in_vault(&vault_root, old_rel, new_name_or_rel)?;
+        let outcome = perform(&vault_root)?;
         let new_canon =
             fs::canonicalize(&outcome.new_abs).unwrap_or_else(|_| outcome.new_abs.clone());
 
@@ -1903,8 +1916,11 @@ impl WorkspaceView {
         } else {
             target_folder_rel.join(file_name)
         };
-        let dest_str = dest.to_string_lossy().replace('\\', "/");
-        let outcome = self.rename_note_path(source_rel, &dest_str, window, cx)?;
+        let outcome = self.apply_vault_rename(
+            |vault_root| rename_note_in_vault_to_rel(vault_root, source_rel, &dest),
+            window,
+            cx,
+        )?;
         Ok(Some(outcome))
     }
 
@@ -2761,8 +2777,11 @@ impl WorkspaceView {
                 return;
             }
             if key == "enter" {
-                if let Some(rename) = self.file_tree.take_inline_rename() {
-                    let _ = self.rename_note_path(&rename.rel_path, &rename.text, window, cx);
+                if let Some(rename) = self.file_tree.take_inline_rename()
+                    && let Err(err) =
+                        self.rename_note_path(&rename.rel_path, &rename.text, window, cx)
+                {
+                    self.show_toast(err.to_string(), window, cx);
                 }
                 cx.stop_propagation();
                 cx.notify();

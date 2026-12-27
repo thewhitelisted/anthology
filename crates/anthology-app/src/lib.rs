@@ -73,7 +73,7 @@ pub use links_ui::{
     LinkPickerContext, LinkPickerItem, LinkPickerState, RenameError, RenameModalState,
     RenameOutcome, create_note_in_folder, detect_url, detect_wikilink_trigger, escape_link_label,
     find_link_at_caret, format_note_link, format_url_link, preview_new_note_rel_path,
-    rename_note_in_vault, sanitize_note_stem,
+    rename_note_in_vault, rename_note_in_vault_to_rel, sanitize_note_stem,
 };
 pub use math_cache::{MathCacheStats, MathRenderCache};
 pub use math_snippets::{
