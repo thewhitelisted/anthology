@@ -854,7 +854,7 @@ impl WorkspaceView {
     }
 
     pub fn resolve_already_registered_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (other_id, other_path, other_is_open) = match self
+        let (other_id, other_path) = match self
             .vault_picker
             .as_ref()
             .and_then(|picker| picker.sheet.as_ref())
@@ -862,9 +862,8 @@ impl WorkspaceView {
             Some(VaultSheet::AlreadyRegistered {
                 other_id,
                 other_path,
-                other_is_open,
                 ..
-            }) => (*other_id, other_path.clone(), *other_is_open),
+            }) => (*other_id, other_path.clone()),
             _ => return,
         };
         if let Some(picker) = self.vault_picker.as_mut() {
@@ -874,7 +873,7 @@ impl WorkspaceView {
             self.vault_picker = None;
             self.focus_current(window, cx);
             cx.notify();
-        } else if other_is_open || self.focus_window_with_vault(other_id, cx) {
+        } else if self.focus_window_with_vault(other_id, cx) {
             if self.vault.is_some() {
                 self.vault_picker = None;
                 self.focus_current(window, cx);
