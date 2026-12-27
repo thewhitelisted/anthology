@@ -26,6 +26,11 @@ use crate::editor_view::{EditorEvent, EditorView, Quit};
 use crate::full_text_search::{FullTextSearchState, VaultSearchIndex};
 use crate::fuzzy_finder::collect_vault_notes;
 use crate::launch::window_title;
+use crate::links_ui::{
+    LinkPickerContext, LinkPickerItem, LinkPickerState, RenameError, RenameModalState,
+    RenameOutcome, create_note_in_folder, find_link_at_caret, format_note_link, format_url_link,
+    rename_note_in_vault,
+};
 use crate::note_views::NoteView;
 use crate::pill::PillState;
 use crate::quick_open::{QuickOpenMode, QuickOpenState};
@@ -54,6 +59,8 @@ actions!(
         OpenCommandPalette,
         OpenFullTextSearch,
         OpenVaultPicker,
+        OpenLinkPicker,
+        RenameNote,
         ToggleVersionsPanel,
         ToggleAgenda,
         ToggleBacklinks,
@@ -78,6 +85,8 @@ pub const MODAL_ROW_H: f32 = 34.0;
 pub const MODAL_VISIBLE_ROWS: usize = 10;
 pub const MODAL_ANIM_MS: u64 = 140;
 pub const MODAL_ANIM_SLIDE_PX: f32 = -10.0;
+pub const TOAST_H: f32 = 38.0;
+pub const WORKSPACE_TOAST_MS: u64 = 4000;
 pub const NO_SNAPSHOTS: &str = "No snapshots yet";
 pub const LIVE_PREVIEW: &str = "Live preview";
 pub const UNSAVED_DOT: &str = "\u{25CF}";
@@ -96,6 +105,8 @@ pub fn bind_workspace_keys(cx: &mut App) {
         KeyBinding::new("cmd-shift-p", OpenCommandPalette, None),
         KeyBinding::new("cmd-shift-f", OpenFullTextSearch, None),
         KeyBinding::new("cmd-shift-o", OpenVaultPicker, None),
+        KeyBinding::new("cmd-k", OpenLinkPicker, None),
+        KeyBinding::new("f2", RenameNote, None),
         KeyBinding::new("cmd-alt-h", ToggleVersionsPanel, None),
         KeyBinding::new("cmd-j", ToggleAgenda, None),
         KeyBinding::new("cmd-shift-a", ToggleAgenda, None),
@@ -207,11 +218,15 @@ pub fn tab_marker(dirty: bool) -> &'static str {
 pub enum ActiveModal {
     QuickOpen,
     FullTextSearch,
+    LinkPicker,
+    RenameNote,
 }
 
 enum ModalOverlay {
     QuickOpen(QuickOpenState),
     FullTextSearch(FullTextSearchState),
+    LinkPicker(LinkPickerState),
+    RenameNote(RenameModalState),
 }
 
 struct Tab {
@@ -275,6 +290,8 @@ pub struct WorkspaceView {
     backlinks_focus: FocusHandle,
     backlinks_index: Option<VaultBacklinksIndex>,
     backlinks_state: BacklinksPanelState,
+    toast_message: Option<String>,
+    toast_task: Option<Task<()>>,
 }
 
 impl WorkspaceView {
@@ -331,6 +348,8 @@ impl WorkspaceView {
             backlinks_focus: cx.focus_handle(),
             backlinks_index: None,
             backlinks_state: BacklinksPanelState::new(),
+            toast_message: None,
+            toast_task: None,
         };
         if let Some(state) = initial {
             let tab = view.make_tab(NoteView::open(state), window, cx);
@@ -1091,7 +1110,33 @@ impl WorkspaceView {
         self.modal.as_ref().map(|modal| match modal {
             ModalOverlay::QuickOpen(_) => ActiveModal::QuickOpen,
             ModalOverlay::FullTextSearch(_) => ActiveModal::FullTextSearch,
+            ModalOverlay::LinkPicker(_) => ActiveModal::LinkPicker,
+            ModalOverlay::RenameNote(_) => ActiveModal::RenameNote,
         })
+    }
+
+    pub fn toast_message(&self) -> Option<&str> {
+        self.toast_message.as_deref()
+    }
+
+    pub fn show_toast(
+        &mut self,
+        message: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toast_message = Some(message.into());
+        self.toast_task = Some(cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(WORKSPACE_TOAST_MS))
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.toast_message = None;
+                view.toast_task = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     pub fn quick_open_mode(&self) -> Option<QuickOpenMode> {
@@ -1105,6 +1150,8 @@ impl WorkspaceView {
         self.modal.as_ref().map(|modal| match modal {
             ModalOverlay::QuickOpen(state) => state.query(),
             ModalOverlay::FullTextSearch(state) => state.query(),
+            ModalOverlay::LinkPicker(state) => state.query(),
+            ModalOverlay::RenameNote(state) => state.query.as_str(),
         })
     }
 
@@ -1112,6 +1159,8 @@ impl WorkspaceView {
         self.modal.as_ref().map(|modal| match modal {
             ModalOverlay::QuickOpen(state) => state.selected_index(),
             ModalOverlay::FullTextSearch(state) => state.selected_index(),
+            ModalOverlay::LinkPicker(state) => state.selected_index(),
+            ModalOverlay::RenameNote(_) => 0,
         })
     }
 
@@ -1119,6 +1168,8 @@ impl WorkspaceView {
         self.modal.as_ref().map_or(0, |modal| match modal {
             ModalOverlay::QuickOpen(state) => state.result_count(),
             ModalOverlay::FullTextSearch(state) => state.matches().len(),
+            ModalOverlay::LinkPicker(state) => state.items().len(),
+            ModalOverlay::RenameNote(_) => 1,
         })
     }
 
@@ -1268,6 +1319,17 @@ impl WorkspaceView {
         self.registry.set_today(today);
         if let Some(agenda) = self.agenda_state.as_mut() {
             agenda.set_today(today);
+        }
+    }
+
+    pub fn sync_today_to_editors(&mut self, cx: &mut Context<Self>) {
+        if let Some(today) = self.today_override {
+            for pane in self.workspace.panes() {
+                for tab in pane.tabs() {
+                    tab.editor
+                        .update(cx, |editor, _| editor.set_today_override(today));
+                }
+            }
         }
     }
 
@@ -2030,6 +2092,161 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    pub fn open_link_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.modal, Some(ModalOverlay::LinkPicker(_))) {
+            self.close_modal(window, cx);
+            return;
+        }
+        let Some(vault) = self.vault.as_deref() else {
+            return;
+        };
+        let Some(editor) = self.workspace.focused_tab().map(|tab| tab.editor.clone()) else {
+            return;
+        };
+        let Some((context, initial_query)) = editor.update(cx, |ed, _| {
+            let state = ed.state();
+            let sel_range = state.selected_range();
+            if !sel_range.is_empty() {
+                let text = state.selected_text().unwrap_or_default();
+                if text.contains('\n') {
+                    return None;
+                }
+                return Some((
+                    LinkPickerContext::WrapSelection {
+                        range: sel_range,
+                        label: text,
+                    },
+                    String::new(),
+                ));
+            }
+            let caret = state.selection().head;
+            let full_text = state.text();
+            if let Some(existing) = find_link_at_caret(&full_text, state.document(), caret) {
+                return Some((
+                    LinkPickerContext::EditLink {
+                        outer: existing.outer,
+                        label: existing.label,
+                    },
+                    existing.target,
+                ));
+            }
+            Some((
+                LinkPickerContext::InsertAtCaret { offset: caret },
+                String::new(),
+            ))
+        }) else {
+            return;
+        };
+        let target_folder_rel = self
+            .active_note_rel_path(cx)
+            .and_then(|rel| rel.parent().map(Path::to_path_buf))
+            .unwrap_or_default();
+        let state = LinkPickerState::from_vault(context, vault, target_folder_rel, initial_query);
+        self.modal_open_id = self.modal_open_id.wrapping_add(1);
+        self.modal = Some(ModalOverlay::LinkPicker(state));
+        self.reset_modal_blink(window, cx);
+        window.focus(&self.modal_focus);
+        cx.notify();
+    }
+
+    pub fn open_rename_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.modal, Some(ModalOverlay::RenameNote(_))) {
+            self.close_modal(window, cx);
+            return;
+        }
+        let Some(old_rel) = self.active_note_rel_path(cx) else {
+            return;
+        };
+        let state = RenameModalState::new(old_rel);
+        self.modal_open_id = self.modal_open_id.wrapping_add(1);
+        self.modal = Some(ModalOverlay::RenameNote(state));
+        self.reset_modal_blink(window, cx);
+        window.focus(&self.modal_focus);
+        cx.notify();
+    }
+
+    pub fn rename_active_note(
+        &mut self,
+        new_name_or_rel: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<RenameOutcome, RenameError> {
+        let Some(vault_root) = self.vault.as_ref().map(|v| v.root().to_path_buf()) else {
+            return Err(RenameError::InvalidPath("no vault open".to_owned()));
+        };
+        let Some(old_rel) = self.active_note_rel_path(cx) else {
+            return Err(RenameError::InvalidPath("no active note".to_owned()));
+        };
+        let mut tab_rels: Vec<(Entity<EditorView>, PathBuf)> = Vec::new();
+        for pane in self.workspace.panes() {
+            for tab in pane.tabs() {
+                let close_state = tab.editor.read(cx).note().text().close_state();
+                if close_state == TabState::Conflicted {
+                    return Err(RenameError::SaveFailed(
+                        "unresolved conflict banner".to_owned(),
+                    ));
+                }
+                let is_dirty = tab.editor.read(cx).note().text().is_dirty();
+                if is_dirty {
+                    let save_res = tab.editor.update(cx, |ed, cx| {
+                        let res = ed.state().save();
+                        cx.notify();
+                        res
+                    });
+                    if let Err(err) = save_res {
+                        return Err(RenameError::SaveFailed(err.to_string()));
+                    }
+                }
+                if let Some(open_path) = tab
+                    .editor
+                    .read(cx)
+                    .note()
+                    .text()
+                    .file_path()
+                    .map(Path::to_path_buf)
+                    && let Some(rel) = vault_relative_path(&vault_root, &open_path)
+                {
+                    tab_rels.push((tab.editor.clone(), rel));
+                }
+            }
+        }
+        let outcome = rename_note_in_vault(&vault_root, &old_rel, new_name_or_rel)?;
+        let new_canon =
+            fs::canonicalize(&outcome.new_abs).unwrap_or_else(|_| outcome.new_abs.clone());
+
+        for (editor, rel) in tab_rels {
+            if rel == outcome.old_rel {
+                editor.update(cx, |ed, cx| {
+                    ed.rebind_and_reload(new_canon.clone(), cx);
+                });
+            } else if outcome.rewritten_rel_paths.contains(&rel) {
+                editor.update(cx, |ed, cx| {
+                    ed.reload_after_external_rewrite(cx);
+                });
+            }
+        }
+
+        if let Some(vault) = self.vault.as_deref() {
+            let today = self.current_today();
+            if self.agenda_state.is_some() {
+                self.agenda_state = Some(AgendaState::build_for_vault(vault, today));
+            }
+            if self.backlinks_index.is_some() {
+                self.backlinks_index = Some(VaultBacklinksIndex::build_for_vault(vault));
+            }
+            if self.search_index.is_some()
+                && let Ok(index) = VaultSearchIndex::build_for_vault(vault)
+            {
+                self.search_index = Some(index);
+            }
+        }
+        self.refresh_backlinks_for_active(cx);
+        self.save_session(cx);
+        let toast = outcome.toast_message();
+        self.show_toast(toast, window, cx);
+        Ok(outcome)
+    }
+
     fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal.take().is_some() {
             self.stop_modal_blink();
@@ -2072,6 +2289,25 @@ impl WorkspaceView {
             return;
         }
         self.open_full_text_search(window, cx);
+    }
+
+    fn on_open_link_picker(
+        &mut self,
+        _: &OpenLinkPicker,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.vault_picker.is_some() {
+            return;
+        }
+        self.open_link_picker(window, cx);
+    }
+
+    fn on_rename_note(&mut self, _: &RenameNote, window: &mut Window, cx: &mut Context<Self>) {
+        if self.vault_picker.is_some() {
+            return;
+        }
+        self.open_rename_modal(window, cx);
     }
 
     fn on_toggle_agenda(&mut self, _: &ToggleAgenda, window: &mut Window, cx: &mut Context<Self>) {
@@ -2303,6 +2539,14 @@ impl WorkspaceView {
                 self.open_vault_picker(window, cx);
                 return;
             }
+            "link.insert" => {
+                self.open_link_picker(window, cx);
+                return;
+            }
+            "file.rename" => {
+                self.open_rename_modal(window, cx);
+                return;
+            }
             "agenda.toggle" => {
                 self.toggle_agenda(window, cx);
                 return;
@@ -2360,6 +2604,88 @@ impl WorkspaceView {
                     cx.notify();
                 }
             }
+            ModalOverlay::LinkPicker(state) => {
+                let current_rel = self.active_note_rel_path(cx);
+                let (range, explicit_label) = match state.context() {
+                    LinkPickerContext::WrapSelection { range, label } => {
+                        (range.clone(), Some(label.clone()))
+                    }
+                    LinkPickerContext::EditLink { outer, label } => {
+                        (outer.clone(), Some(label.clone()))
+                    }
+                    LinkPickerContext::InsertAtCaret { offset } => (*offset..*offset, None),
+                    LinkPickerContext::InlineTrigger { trigger_start } => {
+                        (*trigger_start..*trigger_start, None)
+                    }
+                };
+                let replacement = match state.selected_item() {
+                    Some(LinkPickerItem::Note(m)) => {
+                        let label = explicit_label.as_deref().unwrap_or(&m.entry.title);
+                        Some(format_note_link(
+                            current_rel.as_deref(),
+                            &m.entry.path,
+                            label,
+                        ))
+                    }
+                    Some(LinkPickerItem::Url(url)) => {
+                        Some(format_url_link(url, explicit_label.as_deref()))
+                    }
+                    Some(LinkPickerItem::Create { raw_title, .. }) => {
+                        if let Some(root) = self.vault.as_ref().map(|v| v.root().to_path_buf()) {
+                            match create_note_in_folder(&root, state.target_folder_rel(), raw_title)
+                            {
+                                Ok(created) => {
+                                    let label = explicit_label.as_deref().unwrap_or(&created.title);
+                                    let link = format_note_link(
+                                        current_rel.as_deref(),
+                                        &created.rel_path,
+                                        label,
+                                    );
+                                    self.refresh_vault_file(&created.rel_path, cx);
+                                    Some(link)
+                                }
+                                Err(_) => None,
+                            }
+                        } else {
+                            None
+                        }
+                    }
+                    None => None,
+                };
+                if let (Some(link_text), Some(editor)) = (
+                    replacement,
+                    self.workspace.focused_tab().map(|tab| tab.editor.clone()),
+                ) {
+                    editor.update(cx, |ed, cx| {
+                        ed.apply_link_replacement(range, &link_text, cx);
+                    });
+                    if let Some(rel) = current_rel {
+                        let body = editor.read(cx).note().text().text();
+                        if let Some(index) = self.backlinks_index.as_mut() {
+                            index.upsert_file_text(&rel, &body);
+                        }
+                        self.refresh_backlinks_for_active(cx);
+                    }
+                }
+                self.focus_current(window, cx);
+                cx.notify();
+            }
+            ModalOverlay::RenameNote(mut state) => {
+                let query = state.query.clone();
+                match self.rename_active_note(&query, window, cx) {
+                    Ok(_) => {
+                        self.focus_current(window, cx);
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        state.error = Some(err.to_string());
+                        self.modal = Some(ModalOverlay::RenameNote(state));
+                        self.reset_modal_blink(window, cx);
+                        window.focus(&self.modal_focus);
+                        cx.notify();
+                    }
+                }
+            }
         }
     }
 
@@ -2394,11 +2720,13 @@ impl WorkspaceView {
 
         self.reset_modal_blink(window, cx);
 
-        if key == "up" || (mods.control && key == "p") {
+        if key == "up" || (mods.control && matches!(key, "p" | "k")) {
             if let Some(modal) = self.modal.as_mut() {
                 match modal {
                     ModalOverlay::QuickOpen(state) => state.move_up(),
                     ModalOverlay::FullTextSearch(state) => state.move_up(),
+                    ModalOverlay::LinkPicker(state) => state.move_up(),
+                    ModalOverlay::RenameNote(_) => {}
                 }
             }
             cx.stop_propagation();
@@ -2406,11 +2734,13 @@ impl WorkspaceView {
             return;
         }
 
-        if key == "down" || (mods.control && key == "n") {
+        if key == "down" || (mods.control && matches!(key, "n" | "j")) {
             if let Some(modal) = self.modal.as_mut() {
                 match modal {
                     ModalOverlay::QuickOpen(state) => state.move_down(),
                     ModalOverlay::FullTextSearch(state) => state.move_down(),
+                    ModalOverlay::LinkPicker(state) => state.move_down(),
+                    ModalOverlay::RenameNote(_) => {}
                 }
             }
             cx.stop_propagation();
@@ -2427,6 +2757,12 @@ impl WorkspaceView {
                     }
                     ModalOverlay::FullTextSearch(state) => {
                         state.pop_char(search_index);
+                    }
+                    ModalOverlay::LinkPicker(state) => {
+                        state.pop_char();
+                    }
+                    ModalOverlay::RenameNote(state) => {
+                        state.pop_char();
                     }
                 }
             }
@@ -2454,6 +2790,8 @@ impl WorkspaceView {
                 match modal {
                     ModalOverlay::QuickOpen(state) => state.push_str(&text),
                     ModalOverlay::FullTextSearch(state) => state.push_str(&text, search_index),
+                    ModalOverlay::LinkPicker(state) => state.push_str(&text),
+                    ModalOverlay::RenameNote(state) => state.push_str(&text),
                 }
             }
             cx.stop_propagation();
@@ -2462,7 +2800,18 @@ impl WorkspaceView {
     }
 
     fn make_tab(&mut self, note: NoteView, window: &mut Window, cx: &mut Context<Self>) -> Tab {
-        let editor = cx.new(|cx| EditorView::new(note, cx));
+        let vault_root = self.vault.as_ref().map(|v| v.root().to_path_buf());
+        let today_override = self.today_override;
+        let editor = cx.new(|cx| {
+            let mut view = EditorView::new(note, cx);
+            if let Some(root) = vault_root {
+                view.set_vault_root(root);
+            }
+            if let Some(today) = today_override {
+                view.set_today_override(today);
+            }
+            view
+        });
         let closing = cx.subscribe_in(&editor, window, Self::on_editor_event);
         let focus = editor.focus_handle(cx);
         let watched = editor.clone();
@@ -2551,6 +2900,9 @@ impl WorkspaceView {
                 self.save_session(cx);
                 cx.notify();
             }
+            EditorEvent::NoteCreated(rel_path) => {
+                self.refresh_vault_file(rel_path, cx);
+            }
             EditorEvent::Action(action) => match action {
                 CommandAction::NewNote => {
                     self.create_new_note(window, cx);
@@ -2563,11 +2915,14 @@ impl WorkspaceView {
                 }
                 CommandAction::OpenFullTextSearch => self.open_full_text_search(window, cx),
                 CommandAction::OpenVaultPicker => self.open_vault_picker(window, cx),
+                CommandAction::OpenLinkPicker => self.open_link_picker(window, cx),
+                CommandAction::RenameNote => self.open_rename_modal(window, cx),
                 CommandAction::ToggleAgenda => self.toggle_agenda(window, cx),
                 CommandAction::ToggleBacklinks => self.toggle_backlinks(window, cx),
                 CommandAction::SplitRight => self.on_split_right(&SplitRight, window, cx),
                 CommandAction::ToggleVersions => self.toggle_versions_panel(window, cx),
-                CommandAction::ToggleVim
+                CommandAction::OpenDatePopover
+                | CommandAction::ToggleVim
                 | CommandAction::CloseTab
                 | CommandAction::ForceCloseTab => {}
             },
@@ -3838,6 +4193,23 @@ impl WorkspaceView {
                 state.query(),
                 "\u{2191}\u{2193} navigate \u{00B7} \u{21A9} jump \u{00B7} \u{2325}C case \u{00B7} esc close",
             ),
+            ModalOverlay::LinkPicker(state) => (
+                PALETTE_W,
+                "Link to note or paste URL\u{2026}",
+                state.header(),
+                state.query(),
+                "\u{2191}\u{2193} navigate \u{00B7} \u{21A9} link \u{00B7} esc cancel",
+            ),
+            ModalOverlay::RenameNote(state) => (
+                PALETTE_W,
+                "New note name or path\u{2026}",
+                format!(
+                    "Rename {}",
+                    state.old_rel.to_string_lossy().replace('\\', "/")
+                ),
+                state.query.as_str(),
+                "\u{21A9} rename \u{00B7} esc cancel",
+            ),
         };
 
         let is_bare_command_prefix = matches!(modal, ModalOverlay::QuickOpen(_)) && query == ">";
@@ -4109,6 +4481,118 @@ impl WorkspaceView {
                                 })),
                         );
                     }
+                }
+            }
+            ModalOverlay::LinkPicker(state) => {
+                let items = state.items();
+                let (start, end) = visible_window(state.selected_index(), items.len());
+                if items.is_empty() {
+                    list = list.child(empty_modal_row(theme, "No matching notes"));
+                } else {
+                    for (idx, item) in items[start..end].iter().enumerate() {
+                        let abs_idx = start + idx;
+                        let selected = abs_idx == state.selected_index();
+                        let row = match item {
+                            LinkPickerItem::Url(url) => div()
+                                .id(("link-picker-url", abs_idx))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .h(px(MODAL_ROW_H))
+                                .px(px(14.0))
+                                .mx(px(6.0))
+                                .rounded(px(6.0))
+                                .when(selected, |r| r.bg(theme.accent_soft))
+                                .child(
+                                    div()
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.accent)
+                                        .child(SharedString::from(format!("Link to {url}"))),
+                                ),
+                            LinkPickerItem::Note(m) => div()
+                                .id(("link-picker-note", abs_idx))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .h(px(MODAL_ROW_H))
+                                .px(px(14.0))
+                                .mx(px(6.0))
+                                .rounded(px(6.0))
+                                .when(selected, |r| r.bg(theme.accent_soft))
+                                .child(div().text_size(px(13.5)).child(render_highlighted_chars(
+                                    &m.entry.display,
+                                    &m.indices,
+                                    theme,
+                                )))
+                                .when(!m.entry.folder.is_empty(), |r| {
+                                    r.child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(theme.text_muted)
+                                            .child(SharedString::from(m.entry.folder.clone())),
+                                    )
+                                }),
+                            LinkPickerItem::Create {
+                                raw_title,
+                                rel_path,
+                            } => div()
+                                .id(("link-picker-create", abs_idx))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .h(px(MODAL_ROW_H))
+                                .px(px(14.0))
+                                .mx(px(6.0))
+                                .rounded(px(6.0))
+                                .when(selected, |r| r.bg(theme.accent_soft))
+                                .child(
+                                    div()
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.accent)
+                                        .child(SharedString::from(format!(
+                                            "Create note \"{raw_title}\""
+                                        ))),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(theme.text_muted)
+                                        .child(SharedString::from(
+                                            rel_path.to_string_lossy().into_owned(),
+                                        )),
+                                ),
+                        };
+                        list = list.child(row.on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            if let Some(ModalOverlay::LinkPicker(state)) = this.modal.as_mut() {
+                                state.select(abs_idx);
+                            }
+                            this.confirm_modal(false, window, cx);
+                        })));
+                    }
+                }
+            }
+            ModalOverlay::RenameNote(state) => {
+                if let Some(err) = &state.error {
+                    list = list.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .h(px(MODAL_ROW_H))
+                            .px(px(16.0))
+                            .text_size(px(12.5))
+                            .text_color(theme.danger)
+                            .child(SharedString::from(err.clone())),
+                    );
+                } else {
+                    list = list.child(empty_modal_row(
+                        theme,
+                        "Enter a new filename or vault-relative path (.md)",
+                    ));
                 }
             }
         }
@@ -4426,11 +4910,41 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::on_open_command_palette))
             .on_action(cx.listener(Self::on_open_full_text_search))
             .on_action(cx.listener(Self::on_open_vault_picker))
+            .on_action(cx.listener(Self::on_open_link_picker))
+            .on_action(cx.listener(Self::on_rename_note))
             .on_action(cx.listener(Self::on_toggle_versions_panel))
             .on_action(cx.listener(Self::on_toggle_agenda))
             .on_action(cx.listener(Self::on_toggle_backlinks))
             .child(body)
             .child(self.render_status_bar(cx))
+            .when_some(self.toast_message.clone(), |root, toast| {
+                root.child(
+                    div()
+                        .id("workspace-toast")
+                        .absolute()
+                        .bottom(px(STATUSBAR_H + 12.0))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .h(px(TOAST_H))
+                                .px(px(16.0))
+                                .rounded(px(8.0))
+                                .bg(theme.surface)
+                                .border_1()
+                                .border_color(theme.border_strong)
+                                .shadow_lg()
+                                .font_family(theme.ui_font_family)
+                                .text_size(px(13.0))
+                                .text_color(theme.text)
+                                .child(SharedString::from(toast)),
+                        ),
+                )
+            })
             .children(self.render_modal(now, cx))
             .children(self.render_vault_picker(cx))
     }

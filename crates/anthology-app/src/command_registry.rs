@@ -27,6 +27,9 @@ pub enum CommandAction {
     OpenCommandPalette,
     OpenFullTextSearch,
     OpenVaultPicker,
+    OpenLinkPicker,
+    OpenDatePopover,
+    RenameNote,
     SplitRight,
 }
 
@@ -134,6 +137,9 @@ impl CommandRegistry {
                 Some("\u{21E7}\u{2318}L"),
             ),
             ("file.new", "New note", Some("\u{2318}N")),
+            ("task.date_popover", "Set task date", None),
+            ("link.insert", "Insert link", Some("\u{2318}K")),
+            ("file.rename", "Rename Note", Some("F2")),
             ("file.save", "Save file", Some("\u{2318}S")),
             ("file.reload", "Reload file", Some("\u{2318}R")),
             ("file.close", "Close tab", Some("\u{2318}W")),
@@ -235,6 +241,9 @@ impl CommandRegistry {
             "task.toggle_line" => toggle_line_kind(Kind::Task, invocation, state),
             "task.toggle_bullet" => toggle_line_kind(Kind::Bullet, invocation, state),
             "file.new" => CommandResult::action(CommandAction::NewNote),
+            "task.date_popover" => CommandResult::action(CommandAction::OpenDatePopover),
+            "link.insert" => CommandResult::action(CommandAction::OpenLinkPicker),
+            "file.rename" => CommandResult::action(CommandAction::RenameNote),
             "file.save" => {
                 let mut result = CommandResult::noop();
                 if state.save().is_ok() {
