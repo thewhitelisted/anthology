@@ -174,6 +174,10 @@ impl EditorState {
         Self::from_loaded(TextBuffer::load(Vec::new()), source)
     }
 
+    pub fn new_uncreated_file(path: PathBuf) -> Self {
+        Self::open_uncreated(path)
+    }
+
     pub fn from_read(path: &Path, read: GuardedRead) -> Self {
         let source = DocumentSource::File {
             path: path.to_path_buf(),
@@ -579,6 +583,17 @@ impl EditorState {
             config,
             token_class,
         );
+        self.apply_scroll(&mut layout);
+        Some(layout)
+    }
+
+    pub fn build_source_layout<S: TextShaper>(
+        &self,
+        shaper: &S,
+        config: LayoutConfig,
+    ) -> Option<Layout> {
+        let content = self.content()?;
+        let mut layout = Layout::build_source(content, &self.document, self.cursor, shaper, config);
         self.apply_scroll(&mut layout);
         Some(layout)
     }

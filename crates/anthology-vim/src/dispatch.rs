@@ -38,6 +38,7 @@ pub enum Effect {
     Scroll { first: VisualLine },
     Jump(Location),
     Run(Invocation),
+    OpenFile { path: String, split: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

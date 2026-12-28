@@ -21,6 +21,8 @@ pub enum CommandAction {
     ToggleVersions,
     ToggleAgenda,
     ToggleBacklinks,
+    ToggleSourceMode,
+    ImportVimConfig,
     ToggleSidebar,
     RevealCurrentNote,
     ToggleTheme,
@@ -35,6 +37,13 @@ pub enum CommandAction {
     OpenDatePopover,
     RenameNote,
     SplitRight,
+    FollowLink { split: bool },
+    OpenExternalUrl,
+    WindowFocusLeft,
+    WindowFocusRight,
+    WindowFocusUp,
+    WindowFocusDown,
+    WindowFocusNext,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,6 +152,10 @@ impl CommandRegistry {
             ("file.new", "New note", Some("\u{2318}N")),
             ("task.date_popover", "Set task date", None),
             ("link.insert", "Insert link", Some("\u{2318}K")),
+            ("link.follow", "Follow link", None),
+            ("link.follow_file", "Follow link", None),
+            ("link.follow_split", "Follow link in split", None),
+            ("link.open_external", "Open URL under cursor", None),
             ("file.rename", "Rename Note", Some("F2")),
             ("file.save", "Save file", Some("\u{2318}S")),
             ("file.reload", "Reload file", Some("\u{2318}R")),
@@ -170,6 +183,11 @@ impl CommandRegistry {
                 Some("\u{2325}\u{2318}B"),
             ),
             ("workspace.split_right", "Split right", Some("\u{2318}\\")),
+            ("window.focus_left", "Focus pane left", None),
+            ("window.focus_right", "Focus pane right", None),
+            ("window.focus_up", "Focus pane up", None),
+            ("window.focus_down", "Focus pane down", None),
+            ("window.focus_next", "Cycle pane focus", None),
             (
                 "versions.toggle",
                 "Toggle Previous Versions",
@@ -177,6 +195,12 @@ impl CommandRegistry {
             ),
             ("theme.toggle", "Toggle Dark Mode", None),
             ("view.toggle_vim", "Toggle Vim mode", None),
+            ("vim.import_config", "Import .vimrc config", None),
+            (
+                "view.source_mode",
+                "Toggle Source Mode",
+                Some("\u{2325}\u{2318}U"),
+            ),
             (
                 "view.toggle_caret_shape",
                 "Toggle caret shape",
@@ -254,6 +278,11 @@ impl CommandRegistry {
             "file.new" => CommandResult::action(CommandAction::NewNote),
             "task.date_popover" => CommandResult::action(CommandAction::OpenDatePopover),
             "link.insert" => CommandResult::action(CommandAction::OpenLinkPicker),
+            "link.follow" | "link.follow_file" => {
+                CommandResult::action(CommandAction::FollowLink { split: false })
+            }
+            "link.follow_split" => CommandResult::action(CommandAction::FollowLink { split: true }),
+            "link.open_external" => CommandResult::action(CommandAction::OpenExternalUrl),
             "file.rename" => CommandResult::action(CommandAction::RenameNote),
             "file.save" => {
                 let mut result = CommandResult::noop();
@@ -298,9 +327,16 @@ impl CommandRegistry {
             "agenda.toggle" => CommandResult::action(CommandAction::ToggleAgenda),
             "backlinks.toggle" => CommandResult::action(CommandAction::ToggleBacklinks),
             "workspace.split_right" => CommandResult::action(CommandAction::SplitRight),
+            "window.focus_left" => CommandResult::action(CommandAction::WindowFocusLeft),
+            "window.focus_right" => CommandResult::action(CommandAction::WindowFocusRight),
+            "window.focus_up" => CommandResult::action(CommandAction::WindowFocusUp),
+            "window.focus_down" => CommandResult::action(CommandAction::WindowFocusDown),
+            "window.focus_next" => CommandResult::action(CommandAction::WindowFocusNext),
             "versions.toggle" => CommandResult::action(CommandAction::ToggleVersions),
             "theme.toggle" => CommandResult::action(CommandAction::ToggleTheme),
             "view.toggle_vim" => CommandResult::action(CommandAction::ToggleVim),
+            "vim.import_config" => CommandResult::action(CommandAction::ImportVimConfig),
+            "view.source_mode" => CommandResult::action(CommandAction::ToggleSourceMode),
             "view.toggle_caret_shape" => {
                 state.toggle_caret_shape();
                 CommandResult::noop()

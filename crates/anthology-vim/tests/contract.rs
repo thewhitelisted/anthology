@@ -504,6 +504,7 @@ impl Host {
                     self.ran.push(invocation);
                     Vec::new()
                 }
+                Effect::OpenFile { .. } => Vec::new(),
             };
             if !applied.is_empty() {
                 self.document = parse(&self.buffer.text());

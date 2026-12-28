@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -6,11 +7,15 @@ use std::time::{Duration, Instant};
 
 use anthology_git::{DEFAULT_HEAD_HISTORY_LIMIT, VersionSource};
 use anthology_vault::agenda::{Priority, SectionKind};
+use anthology_vault::agenda_index::{Action as AgendaAction, TaskDate, VaultPath};
 use anthology_vault::dates::MONTHS;
-use anthology_vault::disk_guard;
+use anthology_vault::disk_guard::{self, read_guarded};
 use anthology_vault::registry::store::VaultId;
 use anthology_vault::watcher::{Kind, WatchBatch, WatchEvent, WatchMessage, Watcher};
-use anthology_vim::CommandName;
+use anthology_vault::writeback::{
+    Request as WriteBackRequest, Verdict, apply_to_disk, body_of, run as run_writeback, stored_at,
+};
+use anthology_vim::{CommandName, Location, NoteId, import_vimrc};
 use gpui::{
     Animation, AnimationExt, App, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight,
     IntoElement, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, MouseMoveEvent,
@@ -24,7 +29,7 @@ use crate::agenda_view::{AgendaNavItem, AgendaState, section_title};
 use crate::backlinks::{BacklinksPanelState, VaultBacklinksIndex};
 use crate::caret_blink::CaretBlink;
 use crate::clock::local_now;
-use crate::command_registry::{CommandAction, CommandRegistry, TaskCommand};
+use crate::command_registry::{CommandAction, CommandRegistry};
 use crate::editor_state::EditorState;
 use crate::editor_view::{
     Copy, Cut, EditorEvent, EditorView, Paste, Quit, Redo, Save, SelectAll, Undo,
@@ -42,8 +47,9 @@ use crate::integrity::{
 use crate::launch::window_title;
 use crate::links_ui::{
     LinkPickerContext, LinkPickerItem, LinkPickerState, RenameError, RenameModalState,
-    RenameOutcome, create_note_in_folder, find_link_at_caret, format_note_link, format_url_link,
-    rename_note_in_vault, rename_note_in_vault_to_rel,
+    RenameOutcome, create_note_in_folder, find_external_url_at_caret, find_link_at_caret,
+    format_note_link, format_url_link, is_external_url, rename_note_in_vault,
+    rename_note_in_vault_to_rel, resolve_ex_edit_path, undo_rename_in_vault,
 };
 use crate::note_views::NoteView;
 use crate::pill::PillState;
@@ -106,6 +112,7 @@ pub const TOAST_H: f32 = 38.0;
 pub const WORKSPACE_TOAST_MS: u64 = 4000;
 pub const NO_SNAPSHOTS: &str = "No snapshots yet";
 pub const LIVE_PREVIEW: &str = "Live preview";
+pub const SOURCE_MODE: &str = "Source";
 pub const UNSAVED_DOT: &str = "\u{25CF}";
 pub const CLOSE_CROSS: &str = "\u{00D7}";
 pub const UNSAVED_CLOSE_VIM: &str = "Unsaved changes (use :w to save or :q! to discard)";
@@ -261,6 +268,14 @@ pub fn status_fields(
     status_fields_with_snapshot(vault_name, NO_SNAPSHOTS, line, column, message)
 }
 
+pub fn format_word_count(words: usize) -> String {
+    if words == 1 {
+        "1 word".to_owned()
+    } else {
+        format!("{words} words")
+    }
+}
+
 pub fn status_fields_with_snapshot(
     vault_name: Option<&str>,
     snapshot_label: &str,
@@ -272,6 +287,35 @@ pub fn status_fields_with_snapshot(
     fields.push(snapshot_label.to_owned());
     fields.push(format!("Ln {line}, Col {column}"));
     fields.push(LIVE_PREVIEW.to_owned());
+    if !message.is_empty() {
+        fields.push(message.to_owned());
+    }
+    fields
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn status_fields_full(
+    vault_name: Option<&str>,
+    snapshot_label: &str,
+    line: usize,
+    column: usize,
+    word_count: usize,
+    source_mode: bool,
+    search_match_count: Option<(usize, usize)>,
+    message: &str,
+) -> Vec<String> {
+    let mut fields: Vec<String> = vault_name.map(str::to_owned).into_iter().collect();
+    fields.push(snapshot_label.to_owned());
+    fields.push(format!("Ln {line}, Col {column}"));
+    fields.push(format_word_count(word_count));
+    if let Some((cur, total)) = search_match_count {
+        fields.push(format!("{cur}/{total}"));
+    }
+    fields.push(if source_mode {
+        SOURCE_MODE.to_owned()
+    } else {
+        LIVE_PREVIEW.to_owned()
+    });
     if !message.is_empty() {
         fields.push(message.to_owned());
     }
@@ -436,6 +480,13 @@ pub struct WorkspaceView {
     backlinks_state: BacklinksPanelState,
     toast_message: Option<String>,
     toast_task: Option<Task<()>>,
+    pending_rename_undo: Option<RenameOutcome>,
+    note_ids: HashMap<PathBuf, NoteId>,
+    note_paths: HashMap<NoteId, PathBuf>,
+    next_note_id: u64,
+    panel_ctrl_w_pending: bool,
+    last_external_url: Option<String>,
+    suppress_external_open: bool,
     autosave_delay: Duration,
     watcher: Option<Watcher>,
     watcher_task: Option<Task<()>>,
@@ -514,6 +565,13 @@ impl WorkspaceView {
             backlinks_state: BacklinksPanelState::new(),
             toast_message: None,
             toast_task: None,
+            pending_rename_undo: None,
+            note_ids: HashMap::new(),
+            note_paths: HashMap::new(),
+            next_note_id: 1,
+            panel_ctrl_w_pending: false,
+            last_external_url: None,
+            suppress_external_open: false,
             autosave_delay: DEFAULT_AUTOSAVE_DELAY,
             watcher: None,
             watcher_task: None,
@@ -1469,6 +1527,10 @@ impl WorkspaceView {
         self.workspace.panes().len()
     }
 
+    pub fn focused_pane(&self) -> usize {
+        self.workspace.focused_pane()
+    }
+
     pub fn active_modal(&self) -> Option<ActiveModal> {
         self.modal.as_ref().map(|modal| match modal {
             ModalOverlay::QuickOpen(_) => ActiveModal::QuickOpen,
@@ -1483,7 +1545,29 @@ impl WorkspaceView {
         self.toast_message.as_deref()
     }
 
+    pub fn has_pending_rename_undo(&self) -> bool {
+        self.pending_rename_undo.is_some()
+    }
+
+    pub fn set_suppress_external_open(&mut self, suppress: bool) {
+        self.suppress_external_open = suppress;
+    }
+
+    pub fn last_external_url(&self) -> Option<&str> {
+        self.last_external_url.as_deref()
+    }
+
     pub fn show_toast(
+        &mut self,
+        message: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_rename_undo = None;
+        self.show_toast_inner(message, window, cx);
+    }
+
+    fn show_toast_inner(
         &mut self,
         message: impl Into<String>,
         window: &mut Window,
@@ -1496,6 +1580,7 @@ impl WorkspaceView {
                 .await;
             let _ = this.update(cx, |view, cx| {
                 view.toast_message = None;
+                view.pending_rename_undo = None;
                 view.toast_task = None;
                 cx.notify();
             });
@@ -2330,6 +2415,47 @@ impl WorkspaceView {
         byte_offset: usize,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.apply_agenda_action(rel_path, byte_offset, AgendaAction::Done, cx)
+    }
+
+    pub fn defer_agenda_task_one_day(
+        &mut self,
+        rel_path: &Path,
+        byte_offset: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.apply_agenda_action(rel_path, byte_offset, AgendaAction::DeferOneDay, cx)
+    }
+
+    pub fn defer_agenda_task_to(
+        &mut self,
+        rel_path: &Path,
+        byte_offset: usize,
+        date: Date,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Ok(task_date) = TaskDate::new(date) else {
+            return false;
+        };
+        self.apply_agenda_action(rel_path, byte_offset, AgendaAction::Defer(task_date), cx)
+    }
+
+    pub fn cancel_agenda_task(
+        &mut self,
+        rel_path: &Path,
+        byte_offset: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.apply_agenda_action(rel_path, byte_offset, AgendaAction::Cancel, cx)
+    }
+
+    pub fn apply_agenda_action(
+        &mut self,
+        rel_path: &Path,
+        byte_offset: usize,
+        action: AgendaAction,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(vault_root) = self.vault.as_ref().map(|v| v.root().to_path_buf()) else {
             return false;
         };
@@ -2337,34 +2463,132 @@ impl WorkspaceView {
         let canonical = fs::canonicalize(&full_path).unwrap_or(full_path.clone());
         let today = self.current_today();
         self.registry.set_today(today);
+        let Ok(task_date) = TaskDate::new(today) else {
+            return false;
+        };
+        let vault_path = VaultPath::new(rel_path);
 
+        let mut agenda_refreshed = false;
         let updated_text = if let Some((pane, index)) = self.find_tab_by_path(&canonical, cx) {
             let editor = self.workspace.panes()[pane].tabs()[index].editor.clone();
-            let mutated = editor.update(cx, |editor, cx| {
-                editor.toggle_task_at(byte_offset, Some(today), cx)
-            });
-            if !mutated {
-                return false;
+            match action {
+                AgendaAction::Done => {
+                    let mutated = editor.update(cx, |editor, cx| {
+                        editor.toggle_task_at(byte_offset, Some(today), cx)
+                    });
+                    if !mutated {
+                        return false;
+                    }
+                    Some(editor.read(cx).note().text().text())
+                }
+                AgendaAction::Cancel => {
+                    let mutated = editor.update(cx, |editor, cx| {
+                        editor.cancel_task_at(byte_offset, Some(today), cx)
+                    });
+                    if !mutated {
+                        return false;
+                    }
+                    Some(editor.read(cx).note().text().text())
+                }
+                other => {
+                    let current_text = editor.read(cx).note().text().text();
+                    let bytes = current_text.as_bytes();
+                    let stored = stored_at(bytes, byte_offset);
+                    let request = WriteBackRequest::Act {
+                        stored,
+                        today: task_date,
+                        action: other,
+                    };
+                    let outcome = run_writeback(&vault_path, bytes, &request);
+                    match outcome.verdict {
+                        Verdict::Written(_) => {
+                            let Ok(next_text) = std::str::from_utf8(body_of(&outcome.file)) else {
+                                return false;
+                            };
+                            let replaced = editor.update(cx, |editor, cx| {
+                                editor.replace_buffer_text_preserving_save(next_text, cx)
+                            });
+                            if !replaced {
+                                return false;
+                            }
+                            Some(next_text.to_owned())
+                        }
+                        Verdict::Refused(_) | Verdict::Aborted(_) => None,
+                    }
+                }
             }
-            Some(editor.read(cx).note().text().text())
         } else {
-            let Ok(mut state) = EditorState::open_file(&canonical) else {
-                return false;
+            let indexed_bytes = match self
+                .agenda_state
+                .as_ref()
+                .and_then(|agenda| agenda.indexed_bytes(rel_path))
+                .map(<[u8]>::to_vec)
+            {
+                Some(bytes) => bytes,
+                None => match read_guarded(&canonical) {
+                    Ok(guarded) => guarded.bytes,
+                    Err(err) => {
+                        self.pending_rename_undo = None;
+                        self.toast_message = Some(err.to_string());
+                        cx.notify();
+                        return false;
+                    }
+                },
             };
-            let result =
-                self.registry
-                    .execute_task_at(TaskCommand::Toggle, byte_offset, &mut state);
-            if !result.mutated {
-                return false;
+            let stored = stored_at(&indexed_bytes, byte_offset);
+            let request = WriteBackRequest::Act {
+                stored,
+                today: task_date,
+                action,
+            };
+            let disk = match apply_to_disk(&canonical, &vault_path, &request) {
+                Ok(disk) => disk,
+                Err(err) => {
+                    if let Some(agenda) = self.agenda_state.as_mut() {
+                        agenda.refresh_file_from_disk(&vault_root, rel_path);
+                    }
+                    self.pending_rename_undo = None;
+                    self.toast_message = Some(err.to_string());
+                    cx.notify();
+                    return false;
+                }
+            };
+            match disk.outcome.verdict {
+                Verdict::Written(_) => {
+                    let body = std::str::from_utf8(body_of(&disk.outcome.file))
+                        .ok()
+                        .map(str::to_owned);
+                    if let (Some(agenda), Some(text)) =
+                        (self.agenda_state.as_mut(), body.as_deref())
+                    {
+                        agenda.refresh_file_from_bytes(rel_path, disk.outcome.file.clone(), text);
+                        agenda_refreshed = true;
+                    }
+                    body
+                }
+                Verdict::Refused(refusal) => {
+                    if let Some(agenda) = self.agenda_state.as_mut() {
+                        agenda.refresh_file_from_disk(&vault_root, rel_path);
+                    }
+                    self.pending_rename_undo = None;
+                    self.toast_message = Some(refusal.to_string());
+                    cx.notify();
+                    None
+                }
+                Verdict::Aborted(abort) => {
+                    if let Some(agenda) = self.agenda_state.as_mut() {
+                        agenda.refresh_file_from_disk(&vault_root, rel_path);
+                    }
+                    self.pending_rename_undo = None;
+                    self.toast_message = Some(abort.to_string());
+                    cx.notify();
+                    None
+                }
             }
-            if state.save().is_err() {
-                return false;
-            }
-            Some(state.text())
         };
 
         if let Some(body) = updated_text {
-            if let Some(agenda) = self.agenda_state.as_mut() {
+            if !agenda_refreshed && let Some(agenda) = self.agenda_state.as_mut() {
                 agenda.refresh_file_from_text(rel_path, &body);
             }
             if let Some(index) = self.backlinks_index.as_mut() {
@@ -2920,8 +3144,103 @@ impl WorkspaceView {
         self.refresh_backlinks_for_active(cx);
         self.save_session(cx);
         let toast = outcome.toast_message();
-        self.show_toast(toast, window, cx);
+        self.pending_rename_undo = Some(outcome.clone());
+        self.show_toast_inner(toast, window, cx);
         Ok(outcome)
+    }
+
+    pub fn undo_last_rename(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(vault_root) = self.vault.as_ref().map(|v| v.root().to_path_buf()) else {
+            return Err("no vault open".to_owned());
+        };
+        let Some(outcome) = self.pending_rename_undo.clone() else {
+            return Err("no rename to undo".to_owned());
+        };
+
+        let mut tab_rels: Vec<(Entity<EditorView>, PathBuf)> = Vec::new();
+        for pane in self.workspace.panes() {
+            for tab in pane.tabs() {
+                let is_dirty = tab.editor.read(cx).note().text().is_dirty();
+                if is_dirty {
+                    let save_res = tab.editor.update(cx, |ed, cx| {
+                        let res = ed.state().save();
+                        cx.notify();
+                        res
+                    });
+                    if let Err(err) = save_res {
+                        return Err(format!("cannot undo rename before saving: {err}"));
+                    }
+                }
+                if let Some(open_path) = tab
+                    .editor
+                    .read(cx)
+                    .note()
+                    .text()
+                    .file_path()
+                    .map(Path::to_path_buf)
+                    && let Some(rel) = vault_relative_path(&vault_root, &open_path)
+                {
+                    tab_rels.push((tab.editor.clone(), rel));
+                }
+            }
+        }
+
+        let undone = match undo_rename_in_vault(&vault_root, &outcome) {
+            Ok(res) => res,
+            Err(err) => {
+                let msg = err.to_string();
+                self.pending_rename_undo = None;
+                self.show_toast(msg.clone(), window, cx);
+                return Err(msg);
+            }
+        };
+
+        let restored_canon =
+            fs::canonicalize(&undone.restored_abs).unwrap_or_else(|_| undone.restored_abs.clone());
+        for (editor, rel) in tab_rels {
+            if rel == outcome.new_rel {
+                editor.update(cx, |ed, cx| {
+                    ed.rebind_and_reload(restored_canon.clone(), cx);
+                });
+            } else if undone.reverted_rel_paths.contains(&rel) {
+                editor.update(cx, |ed, cx| {
+                    ed.reload_after_external_rewrite(cx);
+                });
+            }
+        }
+
+        if let Some(vault) = self.vault.as_deref() {
+            let today = self.current_today();
+            if self.agenda_state.is_some() {
+                self.agenda_state = Some(AgendaState::build_for_vault(vault, today));
+            }
+            if self.backlinks_index.is_some() {
+                self.backlinks_index = Some(VaultBacklinksIndex::build_for_vault(vault));
+            }
+            if self.search_index.is_some()
+                && let Ok(index) = VaultSearchIndex::build_for_vault(vault)
+            {
+                self.search_index = Some(index);
+            }
+        }
+        if self.sidebar_open {
+            self.file_tree.refresh(self.vault.as_deref());
+            self.file_tree
+                .reveal_path(&outcome.old_rel, self.vault.as_deref());
+        }
+        self.refresh_backlinks_for_active(cx);
+        self.save_session(cx);
+        self.pending_rename_undo = None;
+        self.show_toast(
+            format!("Undid rename of {}", outcome.old_rel.display()),
+            window,
+            cx,
+        );
+        Ok(())
     }
 
     pub fn move_note_to_folder(
@@ -3055,6 +3374,23 @@ impl WorkspaceView {
         let key = keystroke.key.as_str();
         let mods = keystroke.modifiers;
 
+        if self.panel_ctrl_w_pending {
+            self.panel_ctrl_w_pending = false;
+            if matches!(key, "q" | "c") && !mods.alt && !mods.platform {
+                self.agenda_open = false;
+                self.focus_current(window, cx);
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
+
+        if mods.control && !mods.alt && !mods.platform && key.eq_ignore_ascii_case("w") {
+            self.panel_ctrl_w_pending = true;
+            cx.stop_propagation();
+            return;
+        }
+
         if key == "escape" {
             self.agenda_open = false;
             self.focus_current(window, cx);
@@ -3135,8 +3471,18 @@ impl WorkspaceView {
                 .and_then(AgendaState::selected_item);
             match selected {
                 Some(AgendaNavItem::Task(task)) => {
+                    let origin = self.current_jump_origin(cx);
                     self.agenda_open = false;
-                    self.open_note_path(&task.rel_path, false, Some(task.byte_offset), window, cx);
+                    if self.open_note_path(
+                        &task.rel_path,
+                        false,
+                        Some(task.byte_offset),
+                        window,
+                        cx,
+                    ) && let Some((loc, list)) = origin
+                    {
+                        self.push_jump_into_focused(loc, list, cx);
+                    }
                 }
                 Some(AgendaNavItem::Section { kind, .. }) => {
                     if let Some(agenda) = self.agenda_state.as_mut() {
@@ -3150,13 +3496,64 @@ impl WorkspaceView {
             return;
         }
 
-        if (key == "space" || (!mods.control && !mods.alt && !mods.shift && key == "x"))
+        if key == "space"
+            && !mods.control
+            && !mods.alt
+            && !mods.shift
             && let Some(task) = self
                 .agenda_state
                 .as_ref()
                 .and_then(AgendaState::selected_task)
         {
             self.toggle_agenda_task(&task.rel_path, task.byte_offset, cx);
+            cx.stop_propagation();
+            return;
+        }
+
+        if !mods.control
+            && !mods.alt
+            && !mods.shift
+            && key == "x"
+            && let Some(task) = self
+                .agenda_state
+                .as_ref()
+                .and_then(AgendaState::selected_task)
+        {
+            self.cancel_agenda_task(&task.rel_path, task.byte_offset, cx);
+            cx.stop_propagation();
+            return;
+        }
+
+        if !mods.control
+            && !mods.alt
+            && (key == "D" || (mods.shift && key.eq_ignore_ascii_case("d")))
+            && let Some(task) = self
+                .agenda_state
+                .as_ref()
+                .and_then(AgendaState::selected_task)
+        {
+            self.defer_agenda_task_one_day(&task.rel_path, task.byte_offset, cx);
+            cx.stop_propagation();
+            return;
+        }
+
+        if !mods.control
+            && !mods.alt
+            && !mods.shift
+            && key == "d"
+            && let Some(task) = self
+                .agenda_state
+                .as_ref()
+                .and_then(AgendaState::selected_task)
+        {
+            let rel_path = task.rel_path;
+            let offset = task.byte_offset;
+            self.agenda_open = false;
+            if self.open_note_path(&rel_path, false, Some(offset), window, cx)
+                && let Some(editor) = self.focused_editor().cloned()
+            {
+                editor.update(cx, |ed, cx| ed.open_date_popover(cx));
+            }
             cx.stop_propagation();
         }
     }
@@ -3173,6 +3570,36 @@ impl WorkspaceView {
         let keystroke = &event.keystroke;
         let key = keystroke.key.as_str();
         let mods = keystroke.modifiers;
+
+        if self.panel_ctrl_w_pending {
+            self.panel_ctrl_w_pending = false;
+            if !mods.alt && !mods.platform {
+                match key {
+                    "h" => {
+                        self.focus_current(window, cx);
+                        cx.stop_propagation();
+                    }
+                    "l" if self.versions_panel_open => {
+                        window.focus(&self.versions_panel_focus);
+                        cx.stop_propagation();
+                    }
+                    "q" | "c" => {
+                        self.backlinks_open = false;
+                        self.focus_current(window, cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
+
+        if mods.control && !mods.alt && !mods.platform && key.eq_ignore_ascii_case("w") {
+            self.panel_ctrl_w_pending = true;
+            cx.stop_propagation();
+            return;
+        }
 
         if key == "escape" {
             self.focus_current(window, cx);
@@ -3541,15 +3968,76 @@ impl WorkspaceView {
         }
     }
 
+    fn note_id_for_path(&mut self, path: &Path) -> NoteId {
+        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if let Some(&id) = self.note_ids.get(&canonical) {
+            return id;
+        }
+        let id = NoteId(self.next_note_id);
+        self.next_note_id += 1;
+        self.note_ids.insert(canonical.clone(), id);
+        self.note_paths.insert(id, canonical);
+        id
+    }
+
+    fn current_jump_origin(&self, cx: &App) -> Option<(Location, anthology_vim::JumpList)> {
+        let editor = self.focused_editor()?;
+        let ed = editor.read(cx);
+        let loc = Location {
+            note: ed.note_id(),
+            offset: ed.note().text().cursor_offset(),
+        };
+        let list = ed.vim().engine().jumplist().clone();
+        Some((loc, list))
+    }
+
+    fn push_jump_into_focused(
+        &self,
+        origin: Location,
+        mut list: anthology_vim::JumpList,
+        cx: &mut Context<Self>,
+    ) {
+        list.push(origin);
+        if let Some(editor) = self.focused_editor().cloned() {
+            editor.update(cx, |ed, _| {
+                *ed.vim_mut().engine_mut().jumplist_mut() = list;
+            });
+        }
+    }
+
+    fn sync_jumplist_into_focused(&self, list: anthology_vim::JumpList, cx: &mut Context<Self>) {
+        if let Some(editor) = self.focused_editor().cloned() {
+            editor.update(cx, |ed, _| {
+                *ed.vim_mut().engine_mut().jumplist_mut() = list;
+            });
+        }
+    }
+
     fn make_tab(&mut self, note: NoteView, window: &mut Window, cx: &mut Context<Self>) -> Tab {
         let vault_root = self.vault.as_ref().map(|v| v.root().to_path_buf());
         let today_override = self.today_override;
         let theme = self.theme.clone();
         let autosave_delay = self.autosave_delay;
+        let inherit_vim = self
+            .focused_editor()
+            .is_some_and(|ed| ed.read(cx).vim().is_enabled());
+        let assigned_id = note
+            .text()
+            .file_path()
+            .map(|p| self.note_id_for_path(p))
+            .unwrap_or_else(|| {
+                let id = NoteId(self.next_note_id);
+                self.next_note_id += 1;
+                id
+            });
         let editor = cx.new(|cx| {
             let mut view = EditorView::new(note, cx);
             view.set_theme(theme, cx);
             view.set_autosave_delay(autosave_delay);
+            view.set_note_id(assigned_id);
+            if inherit_vim {
+                view.set_vim_enabled(true, cx);
+            }
             if let Some(root) = vault_root {
                 view.set_vault_root(root);
             }
@@ -3652,6 +4140,17 @@ impl WorkspaceView {
                     self.file_tree.refresh(self.vault.as_deref());
                 }
             }
+            EditorEvent::JumpRequested(loc) => {
+                let source_list = editor.read(cx).vim().engine().jumplist().clone();
+                if let Some(path) = self.note_paths.get(&loc.note).cloned()
+                    && self.open_note_path(&path, false, Some(loc.offset), window, cx)
+                {
+                    self.sync_jumplist_into_focused(source_list, cx);
+                }
+            }
+            EditorEvent::OpenFileRequested { path, split } => {
+                self.execute_ex_open_file(path, *split, window, cx);
+            }
             EditorEvent::Action(action) => match action {
                 CommandAction::NewNote => {
                     self.create_new_note(window, cx);
@@ -3675,8 +4174,23 @@ impl WorkspaceView {
                 CommandAction::ToggleBacklinks => self.toggle_backlinks(window, cx),
                 CommandAction::SplitRight => self.on_split_right(&SplitRight, window, cx),
                 CommandAction::ToggleVersions => self.toggle_versions_panel(window, cx),
+                CommandAction::ImportVimConfig => {
+                    let _ = self.import_vim_config_from(None, None, window, cx);
+                }
+                CommandAction::FollowLink { split } => {
+                    self.follow_link_under_cursor(*split, window, cx);
+                }
+                CommandAction::OpenExternalUrl => {
+                    self.open_external_url_under_cursor(window, cx);
+                }
+                CommandAction::WindowFocusLeft => self.focus_pane_direction(-1, window, cx),
+                CommandAction::WindowFocusRight => self.focus_pane_direction(1, window, cx),
+                CommandAction::WindowFocusUp => self.focus_pane_direction(-1, window, cx),
+                CommandAction::WindowFocusDown => self.focus_pane_direction(1, window, cx),
+                CommandAction::WindowFocusNext => self.cycle_pane_focus(window, cx),
                 CommandAction::OpenDatePopover
                 | CommandAction::ToggleVim
+                | CommandAction::ToggleSourceMode
                 | CommandAction::CloseTab
                 | CommandAction::ForceCloseTab => {}
             },
@@ -3684,6 +4198,273 @@ impl WorkspaceView {
                 self.exit_version_preview(window, cx);
             }
         }
+    }
+
+    pub fn execute_ex_open_file(
+        &mut self,
+        raw_path: &str,
+        split: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(vault_root) = self.vault.as_ref().map(|v| v.root().to_path_buf()) else {
+            self.show_toast("No vault open", window, cx);
+            return false;
+        };
+        let current_note = self
+            .focused_editor()
+            .and_then(|ed| ed.read(cx).note().text().file_path().map(Path::to_path_buf));
+        let rel = match resolve_ex_edit_path(&vault_root, current_note.as_deref(), raw_path) {
+            Ok(rel) => rel,
+            Err(err) => {
+                self.show_toast(format!("Cannot open {raw_path}: {err}"), window, cx);
+                return false;
+            }
+        };
+        let origin = self.current_jump_origin(cx);
+        let full = vault_root.join(&rel);
+        let opened = if full.exists() {
+            self.open_note_path(&rel, split, None, window, cx)
+        } else {
+            let state = EditorState::new_uncreated_file(full);
+            let tab = self.make_tab(NoteView::open(state), window, cx);
+            self.trigger_snapshot_if_dirty(None, cx);
+            self.version_preview = None;
+            self.agenda_open = false;
+            if split && self.workspace.focused_tab().is_some() {
+                self.workspace.split_right(move |_| tab);
+            } else {
+                self.workspace.open_tab(tab);
+            }
+            self.refresh_backlinks_for_active(cx);
+            self.focus_current(window, cx);
+            self.save_session(cx);
+            cx.notify();
+            true
+        };
+        if opened && let Some((loc, list)) = origin {
+            self.push_jump_into_focused(loc, list, cx);
+        }
+        opened
+    }
+
+    pub fn import_vim_config_from(
+        &mut self,
+        source: Option<&Path>,
+        config_path: Option<&Path>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Vec<String>, String> {
+        let candidates: Vec<PathBuf> = if let Some(path) = source {
+            vec![path.to_path_buf()]
+        } else if let Some(home) = env::var_os("HOME") {
+            let h = PathBuf::from(home);
+            vec![h.join(".vimrc"), h.join(".ideavimrc")]
+        } else {
+            Vec::new()
+        };
+        let Some(found) = candidates.into_iter().find(|p| p.is_file()) else {
+            let msg = "No ~/.vimrc or ~/.ideavimrc found".to_owned();
+            self.show_toast(msg.clone(), window, cx);
+            return Err(msg);
+        };
+        let src = fs::read_to_string(&found).map_err(|err| {
+            let msg = format!("Failed to read {}: {err}", found.display());
+            self.show_toast(msg.clone(), window, cx);
+            msg
+        })?;
+        let imported = import_vimrc(&src);
+        let target_config = config_path
+            .map(Path::to_path_buf)
+            .or_else(crate::vim_host::VimHost::default_config_path);
+        if let Some(cfg_path) = target_config {
+            if let Some(parent) = cfg_path.parent() {
+                fs::create_dir_all(parent).map_err(|err| {
+                    let msg = format!("Failed to create {}: {err}", parent.display());
+                    self.show_toast(msg.clone(), window, cx);
+                    msg
+                })?;
+            }
+            fs::write(&cfg_path, imported.toml.as_bytes()).map_err(|err| {
+                let msg = format!("Failed to write {}: {err}", cfg_path.display());
+                self.show_toast(msg.clone(), window, cx);
+                msg
+            })?;
+        }
+        for pane in self.workspace.panes() {
+            for tab in pane.tabs() {
+                tab.editor.update(cx, |ed, cx| {
+                    let was_enabled = ed.vim().is_enabled();
+                    let _ = ed.vim_mut().reload_toml(&imported.toml);
+                    if was_enabled && !ed.vim().is_enabled() {
+                        ed.set_vim_enabled(true, cx);
+                    }
+                    cx.notify();
+                });
+            }
+        }
+        let name = found
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "vimrc".to_owned());
+        let summary = if imported.warnings.is_empty() {
+            format!("Imported {name}")
+        } else {
+            format!("Imported {name} ({} warnings)", imported.warnings.len())
+        };
+        self.show_toast(summary, window, cx);
+        Ok(imported.warnings)
+    }
+
+    pub fn follow_link_under_cursor(
+        &mut self,
+        split: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(editor) = self.focused_editor().cloned() else {
+            return false;
+        };
+        let (text, doc, caret, current_path) = {
+            let ed = editor.read(cx);
+            let note = ed.note().text();
+            let text = note.text();
+            let doc = anthology_parse::parse(&text);
+            (
+                text,
+                doc,
+                note.cursor_offset(),
+                note.file_path().map(Path::to_path_buf),
+            )
+        };
+        let Some(link) = find_link_at_caret(&text, &doc, caret) else {
+            self.show_toast("No link under cursor", window, cx);
+            return false;
+        };
+        if is_external_url(&link.target) {
+            self.show_toast("Use gx to open external URLs", window, cx);
+            return false;
+        }
+        let target_no_frag = link
+            .target
+            .split('#')
+            .next()
+            .unwrap_or("")
+            .replace("%20", " ");
+        let trimmed = target_no_frag.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let candidate_raw = if trimmed.ends_with(".md") {
+            trimmed.to_owned()
+        } else {
+            format!("{trimmed}.md")
+        };
+        let Some(vault_root) = self.vault.as_ref().map(|v| v.root().to_path_buf()) else {
+            return false;
+        };
+        let rel_candidate = if candidate_raw.starts_with("./") || candidate_raw.starts_with("../") {
+            resolve_ex_edit_path(&vault_root, current_path.as_deref(), &candidate_raw)
+        } else {
+            let by_sibling = current_path
+                .as_deref()
+                .and_then(|p| vault_relative_path(&vault_root, p))
+                .and_then(|rel| rel.parent().map(|dir| dir.join(&candidate_raw)))
+                .filter(|rel| vault_root.join(rel).is_file());
+            if let Some(rel) = by_sibling {
+                Ok(rel)
+            } else {
+                resolve_ex_edit_path(&vault_root, current_path.as_deref(), &candidate_raw)
+            }
+        };
+        let rel = match rel_candidate {
+            Ok(rel) => rel,
+            Err(_) => {
+                self.show_toast(format!("Missing note: {candidate_raw}"), window, cx);
+                return false;
+            }
+        };
+        if !vault_root.join(&rel).is_file() {
+            self.show_toast(format!("Missing note: {}", rel.display()), window, cx);
+            return false;
+        }
+        let origin = self.current_jump_origin(cx);
+        let opened = self.open_note_path(&rel, split, None, window, cx);
+        if opened && let Some((loc, list)) = origin {
+            self.push_jump_into_focused(loc, list, cx);
+        }
+        opened
+    }
+
+    pub fn open_external_url_under_cursor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let editor = self.focused_editor()?.clone();
+        let (text, doc, caret) = {
+            let ed = editor.read(cx);
+            let note = ed.note().text();
+            let text = note.text();
+            let doc = anthology_parse::parse(&text);
+            (text, doc, note.cursor_offset())
+        };
+        let Some(url) = find_external_url_at_caret(&text, &doc, caret) else {
+            self.show_toast("No external URL under cursor", window, cx);
+            return None;
+        };
+        self.last_external_url = Some(url.clone());
+        if !self.suppress_external_open
+            && let Err(err) = Command::new("open").arg(&url).spawn()
+        {
+            self.show_toast(format!("Failed to open {url}: {err}"), window, cx);
+            return None;
+        }
+        self.show_toast(format!("Opened {url}"), window, cx);
+        Some(url)
+    }
+
+    pub fn focus_pane_direction(
+        &mut self,
+        delta: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane_count = self.workspace.panes().len();
+        let current = self.workspace.focused_pane();
+        if delta < 0 {
+            if current > 0 {
+                self.workspace.focus_pane(current - 1);
+                self.focus_current(window, cx);
+                cx.notify();
+            } else if self.sidebar_open {
+                window.focus(&self.file_tree_focus);
+                cx.notify();
+            }
+        } else if delta > 0 {
+            if current + 1 < pane_count {
+                self.workspace.focus_pane(current + 1);
+                self.focus_current(window, cx);
+                cx.notify();
+            } else if self.backlinks_open {
+                window.focus(&self.backlinks_focus);
+                cx.notify();
+            } else if self.versions_panel_open {
+                window.focus(&self.versions_panel_focus);
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn cycle_pane_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let pane_count = self.workspace.panes().len();
+        if pane_count == 0 {
+            return;
+        }
+        let next = (self.workspace.focused_pane() + 1) % pane_count;
+        self.workspace.focus_pane(next);
+        self.focus_current(window, cx);
+        cx.notify();
     }
 
     fn closing_tab(&self, pane: usize, index: usize, cx: &App) -> Option<Closing> {
@@ -5369,11 +6150,14 @@ impl WorkspaceView {
         if !status.vim_pending.is_empty() {
             bar = bar.child(div().text_color(theme.accent).child(status.vim_pending));
         }
-        let fields = status_fields_with_snapshot(
+        let fields = status_fields_full(
             vault_name,
             &snapshot_label,
             status.line,
             status.column,
+            status.word_count,
+            status.source_mode,
+            status.search_match_count,
             &status.message,
         );
         bar.child(fields.join(" \u{00B7} "))
@@ -6662,6 +7446,7 @@ impl Render for WorkspaceView {
             .child(body)
             .child(self.render_status_bar(cx))
             .when_some(self.toast_message.clone(), |root, toast| {
+                let has_undo = self.pending_rename_undo.is_some();
                 root.child(
                     div()
                         .id("workspace-toast")
@@ -6674,7 +7459,9 @@ impl Render for WorkspaceView {
                         .child(
                             div()
                                 .flex()
+                                .flex_row()
                                 .items_center()
+                                .gap(px(12.0))
                                 .h(px(TOAST_H))
                                 .px(px(16.0))
                                 .rounded(px(8.0))
@@ -6685,7 +7472,27 @@ impl Render for WorkspaceView {
                                 .font_family(theme.ui_font_family)
                                 .text_size(px(13.0))
                                 .text_color(theme.text)
-                                .child(SharedString::from(toast)),
+                                .child(SharedString::from(toast))
+                                .when(has_undo, |box_el| {
+                                    box_el.child(
+                                        div()
+                                            .id("workspace-toast-undo")
+                                            .px(px(8.0))
+                                            .py(px(3.0))
+                                            .rounded(px(5.0))
+                                            .bg(theme.accent_soft)
+                                            .border_1()
+                                            .border_color(theme.accent_line)
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.accent)
+                                            .child("Undo")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                let _ = this.undo_last_rename(window, cx);
+                                            })),
+                                    )
+                                }),
                         ),
                 )
             })

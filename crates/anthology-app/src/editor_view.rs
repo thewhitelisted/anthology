@@ -5,12 +5,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anthology_layout::{
-    BoxKind, CaretShape, CursorState, Layout, LayoutConfig, RunKind, RunStyle, VisualLineLayout,
+    BoxKind, CaretShape, CursorState, Layout, LayoutConfig, RunKind, RunStyle, TokenClass,
+    VisualLineLayout,
 };
 use anthology_math::MathPrimitive;
-use anthology_parse::{Span, TaskState};
+use anthology_parse::{BlockKind, Inline, Span, TaskState};
 use anthology_text::INDENT;
-use anthology_vim::{CommandName, Input, Invocation, Mode};
+use anthology_vim::{CommandName, Input, Invocation, Location, Mode, NoteId};
 use gpui::{
     App, BorderStyle, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
@@ -44,7 +45,9 @@ use crate::math_cache::{DISPLAY_MATH_SPACE_ABOVE, INLINE_MATH_PAD_X, MathRenderC
 use crate::math_snippets::{SnippetStack, SnippetTabOutcome};
 use crate::mouse_selection::{MouseSelection, Press, PressOutcome};
 use crate::note_views::NoteView;
-use crate::pill::{IconShape, PILL_ICON_GAP, PILL_ICON_SIZE, PillIcon};
+use crate::pill::{
+    IconShape, PILL_ICON_GAP, PILL_ICON_SIZE, PillIcon, invalid_token_error_message, token_class,
+};
 use crate::session::relative_session_path;
 use crate::shaper::{GpuiTextShaper, pill_geometry, pixels_to_f32};
 use crate::task_feedback::{CompletionFeedback, Toast};
@@ -82,6 +85,7 @@ actions!(
         Cut,
         Paste,
         ToggleCaretShape,
+        ToggleSourceMode,
         ToggleTask,
         CancelTask,
         ToggleTaskLine,
@@ -170,6 +174,7 @@ pub fn editor_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-x", Cut, None),
         KeyBinding::new("cmd-v", Paste, None),
         KeyBinding::new("cmd-shift-b", ToggleCaretShape, None),
+        KeyBinding::new("cmd-alt-u", ToggleSourceMode, None),
         KeyBinding::new("cmd-enter", ToggleTask, None),
         KeyBinding::new("cmd-alt-enter", CancelTask, None),
         KeyBinding::new("cmd-l", ToggleTaskLine, None),
@@ -186,6 +191,8 @@ pub enum EditorEvent {
     Saved,
     NoteCreated(PathBuf),
     Action(CommandAction),
+    JumpRequested(Location),
+    OpenFileRequested { path: String, split: bool },
     EscapeUnhandled,
 }
 
@@ -194,10 +201,41 @@ enum InlinePopover {
     Date(DatePopoverState),
 }
 
+pub const LINE_NUMBER_GUTTER_W: f32 = 42.0;
+
+pub fn count_words(text: &str) -> usize {
+    text.split_whitespace().count()
+}
+
+pub fn line_number_label(
+    logical_line: usize,
+    caret_line: usize,
+    number: bool,
+    relativenumber: bool,
+) -> Option<String> {
+    if !number && !relativenumber {
+        return None;
+    }
+    if logical_line == caret_line {
+        if number {
+            Some((logical_line + 1).to_string())
+        } else {
+            Some("0".to_owned())
+        }
+    } else if relativenumber {
+        Some(logical_line.abs_diff(caret_line).to_string())
+    } else {
+        Some((logical_line + 1).to_string())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditorStatus {
     pub line: usize,
     pub column: usize,
+    pub word_count: usize,
+    pub source_mode: bool,
+    pub search_match_count: Option<(usize, usize)>,
     pub vim_mode: Option<&'static str>,
     pub vim_pending: String,
     pub vim_command_line: Option<String>,
@@ -228,6 +266,7 @@ pub struct EditorView {
     inline_popover: Option<InlinePopover>,
     math_cache: Arc<MathRenderCache>,
     snippets: SnippetStack,
+    source_mode: bool,
     autosave_delay: Duration,
     autosave_task: Option<Task<()>>,
     last_autosave_stamp: Option<EditStamp>,
@@ -241,6 +280,8 @@ struct LayoutKey {
     width_bits: u32,
     height_bits: u32,
     today: Date,
+    source_mode: bool,
+    gutter_active: bool,
 }
 
 type InputKey = (Option<EditStamp>, CursorState, Option<Range<usize>>);
@@ -282,11 +323,134 @@ impl EditorView {
             inline_popover: None,
             math_cache: Arc::new(MathRenderCache::new()),
             snippets: SnippetStack::new(),
+            source_mode: false,
             autosave_delay: DEFAULT_AUTOSAVE_DELAY,
             autosave_task: None,
             last_autosave_stamp: initial_stamp,
             conflict_diff_expanded: true,
         }
+    }
+
+    pub fn is_source_mode(&self) -> bool {
+        self.source_mode
+    }
+
+    pub fn set_source_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.source_mode != enabled {
+            self.source_mode = enabled;
+            self.layout_key = None;
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_source_mode(&mut self, cx: &mut Context<Self>) -> bool {
+        let next = !self.source_mode;
+        self.set_source_mode(next, cx);
+        next
+    }
+
+    pub fn note_id(&self) -> NoteId {
+        self.vim.note_id()
+    }
+
+    pub fn set_note_id(&mut self, note_id: NoteId) {
+        self.vim.set_note_id(note_id);
+    }
+
+    pub fn vim_mut(&mut self) -> &mut VimHost {
+        &mut self.vim
+    }
+
+    pub fn line_number_mode(&self) -> (bool, bool) {
+        let cfg = self.vim.engine().config();
+        (cfg.number, cfg.relativenumber)
+    }
+
+    pub fn gutter_width(&self) -> f32 {
+        let (num, rel) = self.line_number_mode();
+        if num || rel {
+            LINE_NUMBER_GUTTER_W
+        } else {
+            0.0
+        }
+    }
+
+    pub fn search_match_ranges(&self) -> Vec<Range<usize>> {
+        if !self.vim.is_enabled() {
+            return Vec::new();
+        }
+        let text = self.note.text().text();
+        self.vim.engine().search_matches(&text)
+    }
+
+    pub fn active_error_tooltip(&self) -> Option<String> {
+        let note = self.note.text();
+        let text = note.text();
+        let caret = note.cursor_offset();
+        let doc = anthology_parse::parse(&text);
+
+        for block in doc.blocks() {
+            for node in block.nodes() {
+                for inline in &node.inlines {
+                    if let Inline::TaskToken { span, .. } = inline
+                        && span.start <= caret
+                        && caret <= span.end
+                        && let Some(raw) = text.get(span.start..span.end)
+                        && token_class(raw) == TokenClass::Invalid
+                        && let Some(msg) = invalid_token_error_message(raw)
+                    {
+                        return Some(msg);
+                    }
+                }
+            }
+        }
+
+        if let Some(layout) = self.last_layout.as_ref() {
+            for err in layout.math_errors() {
+                if err.span.start <= caret && caret <= err.span.end {
+                    return Some(err.message.clone());
+                }
+            }
+        }
+
+        for block in doc.blocks() {
+            let block_span = block.span();
+            if let BlockKind::DisplayMath {
+                content: tex_content,
+                ..
+            } = block.kind()
+                && block_span.start <= caret
+                && caret <= block_span.end
+                && let Some(tex) = text.get(tex_content.span.start..tex_content.span.end)
+                && let Err(err) =
+                    self.math_cache
+                        .render(tex, true, self.theme.body_font_size, self.theme.text)
+            {
+                return Some(err.message);
+            }
+            for node in block.nodes() {
+                for inline in &node.inlines {
+                    if let Inline::Math {
+                        span,
+                        content: tex_content,
+                        display,
+                    } = inline
+                        && span.start <= caret
+                        && caret <= span.end
+                        && let Some(tex) = text.get(tex_content.span.start..tex_content.span.end)
+                        && let Err(err) = self.math_cache.render(
+                            tex,
+                            *display,
+                            self.theme.body_font_size,
+                            self.theme.text,
+                        )
+                    {
+                        return Some(err.message);
+                    }
+                }
+            }
+        }
+        None
     }
 
     pub fn set_autosave_delay(&mut self, delay: Duration) {
@@ -1439,6 +1603,9 @@ impl EditorView {
             CommandAction::ToggleVim => {
                 self.vim.toggle_enabled(&mut self.note.state());
             }
+            CommandAction::ToggleSourceMode => {
+                self.toggle_source_mode(cx);
+            }
             CommandAction::OpenDatePopover => {
                 self.open_date_popover(cx);
             }
@@ -1502,10 +1669,82 @@ impl EditorView {
         cx.notify();
     }
 
+    pub fn cancel_task_at(
+        &mut self,
+        offset: usize,
+        today: Option<Date>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.catch_up_with_other_views();
+        if let Some(today) = today {
+            self.today = today;
+            self.vim.registry_mut().set_today(today);
+        } else {
+            self.refresh_today();
+        }
+        let was_dirty = self.note.state().is_dirty();
+        let previous_status = self.note.state().status_message().to_owned();
+        let result = self.vim.registry().execute_task_at(
+            TaskCommand::Cancel,
+            offset,
+            &mut self.note.state(),
+        );
+        if !result.mutated {
+            return false;
+        }
+        self.vim.notify_edited(&result.applied);
+        self.start_completion_feedback(previous_status, result.repeat_completions);
+        if !was_dirty && self.note.state().file_path().is_some() && self.note.state().save().is_ok()
+        {
+            cx.emit(EditorEvent::Saved);
+        }
+        cx.notify();
+        true
+    }
+
+    pub fn replace_buffer_text_preserving_save(
+        &mut self,
+        new_text: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.catch_up_with_other_views();
+        let was_dirty = self.note.state().is_dirty();
+        let old_len = self
+            .note
+            .state()
+            .content()
+            .map(anthology_text::Content::len_bytes)
+            .unwrap_or(0);
+        let Some(applied) = self
+            .note
+            .state()
+            .replace_range_with_edits(0..old_len, new_text)
+        else {
+            return false;
+        };
+        self.vim.notify_edited(&applied);
+        if !was_dirty && self.note.state().file_path().is_some() && self.note.state().save().is_ok()
+        {
+            cx.emit(EditorEvent::Saved);
+        }
+        cx.notify();
+        true
+    }
+
+    fn on_toggle_source_mode(
+        &mut self,
+        _: &ToggleSourceMode,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_source_mode(cx);
+    }
+
     fn local_point_for_mouse(&mut self, position: Point<Pixels>) -> Option<(f32, f32)> {
         let bounds = self.last_bounds.as_ref()?;
         let layout = self.last_layout.as_ref()?;
-        let raw_x = pixels_to_f32(position.x - bounds.left());
+        let gutter_w = self.gutter_width();
+        let raw_x = pixels_to_f32(position.x - bounds.left()) - gutter_w;
         let local_y = pixels_to_f32(position.y - bounds.top()) + self.note.state().scroll_y();
         let line = layout.line_at_y(local_y);
         let hang = heading_hang_offset(line);
@@ -1543,6 +1782,18 @@ impl EditorView {
         );
         self.sync_inline_popover_after_edit();
         self.start_completion_feedback(previous_status, report.repeat_completions);
+        if let Some(loc) = report.jump {
+            if loc.note == self.vim.note_id() {
+                if let Some(layout) = self.last_layout.as_mut() {
+                    self.note.state().follow_caret(layout);
+                }
+            } else {
+                cx.emit(EditorEvent::JumpRequested(loc));
+            }
+        }
+        if let Some((path, split)) = report.open_file {
+            cx.emit(EditorEvent::OpenFileRequested { path, split });
+        }
         if report.saved {
             cx.emit(EditorEvent::Saved);
         }
@@ -1706,10 +1957,21 @@ impl EditorView {
     pub fn status(&mut self) -> EditorStatus {
         let state = self.note.state();
         let (line, column) = state.caret_line_column().unwrap_or((1, 1));
+        let text = state.text();
+        let word_count = count_words(&text);
+        let head = state.selection().head;
         let enabled = self.vim.is_enabled();
+        let search_match_count = if enabled {
+            self.vim.engine().search_match_status(&text, head)
+        } else {
+            None
+        };
         EditorStatus {
             line,
             column,
+            word_count,
+            source_mode: self.source_mode,
+            search_match_count,
             vim_mode: enabled.then(|| self.vim.mode_label()),
             vim_pending: if enabled {
                 self.vim.pending_display()
@@ -1907,8 +2169,8 @@ impl EntityInputHandler for EditorView {
         let line = layout.visual_line_layout_at(range.start);
         let hang = heading_hang_offset(line);
         let scroll_y = self.note.state().scroll_y();
-        let x0 = layout.x_of(range.start) - hang;
-        let x1 = (layout.x_of(range.end) - hang).max(x0 + 2.0);
+        let x0 = layout.x_of(range.start) - hang + self.gutter_width();
+        let x1 = (layout.x_of(range.end) - hang + self.gutter_width()).max(x0 + 2.0);
         let top = line.y - scroll_y;
         Some(Bounds::from_corners(
             point(bounds.left() + px(x0), bounds.top() + px(top)),
@@ -2092,15 +2354,30 @@ impl Element for EditorCanvasElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        let width = pixels_to_f32(bounds.size.width).max(120.0);
+        let total_width = pixels_to_f32(bounds.size.width).max(120.0);
         let height = pixels_to_f32(bounds.size.height).max(120.0);
+        let (theme, today, math_cache, source_mode, num_opt, rel_opt) = {
+            let view = self.editor.read(cx);
+            let (num, rel) = view.line_number_mode();
+            (
+                view.theme.clone(),
+                view.today,
+                view.math_cache.clone(),
+                view.source_mode,
+                num,
+                rel,
+            )
+        };
+        let gutter_active = num_opt || rel_opt;
+        let gutter_w = if gutter_active {
+            LINE_NUMBER_GUTTER_W
+        } else {
+            0.0
+        };
+        let width = (total_width - gutter_w).max(120.0);
         let config = LayoutConfig {
             max_width: Some(width),
             viewport_height: height,
-        };
-        let (theme, today, math_cache) = {
-            let view = self.editor.read(cx);
-            (view.theme.clone(), view.today, view.math_cache.clone())
         };
         let shaper = GpuiTextShaper::with_math_cache(
             window.text_system().clone(),
@@ -2119,6 +2396,8 @@ impl Element for EditorCanvasElement {
                 width_bits: width.to_bits(),
                 height_bits: height.to_bits(),
                 today,
+                source_mode,
+                gutter_active,
             };
             let cached = if view.layout_key == Some(key) {
                 view.last_layout.take()
@@ -2126,7 +2405,13 @@ impl Element for EditorCanvasElement {
                 None
             };
             let layout = cached
-                .or_else(|| view.note.state().build_layout(&shaper, config))
+                .or_else(|| {
+                    if source_mode {
+                        view.note.state().build_source_layout(&shaper, config)
+                    } else {
+                        view.note.state().build_layout(&shaper, config)
+                    }
+                })
                 .map(|mut layout| {
                     view.note.state().follow_caret(&mut layout);
                     layout
@@ -2187,6 +2472,15 @@ impl Element for EditorCanvasElement {
         let head = state.selection().head;
         let head_line = layout.visual_line_layout_at(head);
         let head_hang = heading_hang_offset(head_line);
+        let caret_logical_line = head_line.logical_line;
+        let content_left = bounds.left() + px(gutter_w);
+        let content_w = px(width);
+        let search_matches = if view.vim.is_enabled() && view.vim.engine().search_highlight_active()
+        {
+            view.vim.engine().search_matches(&content.text())
+        } else {
+            Vec::new()
+        };
 
         let cursor_line_top = head_line.y - scroll_y;
         let cursor_line_quad =
@@ -2222,11 +2516,32 @@ impl Element for EditorCanvasElement {
 
             let hang = heading_hang_offset(line);
 
+            if gutter_active
+                && content
+                    .line_range(line.logical_line)
+                    .is_ok_and(|lr| lr.start == line.range.start)
+                && let Some(label) =
+                    line_number_label(line.logical_line, caret_logical_line, num_opt, rel_opt)
+            {
+                let style = if line.logical_line == caret_logical_line {
+                    RunStyle::BODY
+                } else {
+                    RunStyle::SyntaxRevealed
+                };
+                let shaped = shaper.shape_styled_text(&label, style);
+                let num_x = (gutter_w - 10.0 - pixels_to_f32(shaped.width)).max(0.0);
+                text_runs.push(PaintedTextRun {
+                    origin: point(bounds.left() + px(num_x), bounds.top() + px(line_top)),
+                    line_height: px(line.height),
+                    shaped,
+                });
+            }
+
             if line.block_style.in_fenced_code {
                 block_decorations.push(fill(
                     Bounds::new(
-                        point(bounds.left() - px(8.0), bounds.top() + px(line_top)),
-                        size(bounds.size.width + px(16.0), px(line.height)),
+                        point(content_left - px(8.0), bounds.top() + px(line_top)),
+                        size(content_w + px(16.0), px(line.height)),
                     ),
                     theme.code_bg,
                 ));
@@ -2235,7 +2550,7 @@ impl Element for EditorCanvasElement {
             if line.block_style.blockquote_depth > 0 {
                 block_decorations.push(fill(
                     Bounds::new(
-                        point(bounds.left() + px(2.0), bounds.top() + px(line_top)),
+                        point(content_left + px(2.0), bounds.top() + px(line_top)),
                         size(px(3.0), px(line.height)),
                     ),
                     theme.accent.alpha(0.55),
@@ -2249,8 +2564,8 @@ impl Element for EditorCanvasElement {
                 let rule_y = line_top + line.height * 0.5;
                 block_decorations.push(fill(
                     Bounds::new(
-                        point(bounds.left(), bounds.top() + px(rule_y)),
-                        size(bounds.size.width, px(1.5)),
+                        point(content_left, bounds.top() + px(rule_y)),
+                        size(content_w, px(1.5)),
                     ),
                     theme.text_muted.alpha(0.45),
                 ));
@@ -2262,11 +2577,40 @@ impl Element for EditorCanvasElement {
             {
                 block_decorations.push(fill(
                     Bounds::new(
-                        point(bounds.left(), bounds.top() + px(line_top + 4.0)),
-                        size(bounds.size.width, px(1.0)),
+                        point(content_left, bounds.top() + px(line_top + 4.0)),
+                        size(content_w, px(1.0)),
                     ),
                     theme.border_strong,
                 ));
+            }
+
+            for match_range in &search_matches {
+                if !match_range.is_empty()
+                    && match_range.start < line.range.end
+                    && match_range.end > line.range.start
+                {
+                    let start_off = match_range.start.max(line.range.start);
+                    let end_off = match_range.end.min(line.range.end);
+                    let x0 = layout.x_of(start_off) - hang;
+                    let x1 = if end_off >= line.range.end {
+                        (line.width - hang).max(x0 + 6.0)
+                    } else {
+                        (layout.x_of(end_off) - hang).max(x0 + 2.0)
+                    };
+                    let is_current = head >= match_range.start && head < match_range.end;
+                    let color = if is_current {
+                        theme.accent.alpha(0.45)
+                    } else {
+                        theme.accent.alpha(0.22)
+                    };
+                    selection_quads.push(fill(
+                        Bounds::new(
+                            point(content_left + px(x0), bounds.top() + px(line_top)),
+                            size(px((x1 - x0).max(2.0)), px(line.height)),
+                        ),
+                        color,
+                    ));
+                }
             }
 
             for sel_range in &sel_ranges {
@@ -2284,7 +2628,7 @@ impl Element for EditorCanvasElement {
                     };
                     selection_quads.push(fill(
                         Bounds::new(
-                            point(bounds.left() + px(x0), bounds.top() + px(line_top)),
+                            point(content_left + px(x0), bounds.top() + px(line_top)),
                             size(px((x1 - x0).max(2.0)), px(line.height)),
                         ),
                         theme.selection,
@@ -2299,7 +2643,7 @@ impl Element for EditorCanvasElement {
                 strike_quads.push(fill(
                     Bounds::new(
                         point(
-                            bounds.left() + px(x0 - hang),
+                            content_left + px(x0 - hang),
                             bounds.top() + px(line_top + body_strike_y),
                         ),
                         size(px((x1 - x0).max(0.0)), px(1.0)),
@@ -2323,7 +2667,7 @@ impl Element for EditorCanvasElement {
                             };
                             text_runs.push(PaintedTextRun {
                                 origin: point(
-                                    bounds.left() + px(run_x),
+                                    content_left + px(run_x),
                                     bounds.top() + px(line_top),
                                 ),
                                 line_height: px(line.height),
@@ -2341,7 +2685,7 @@ impl Element for EditorCanvasElement {
                         let cb_size = 15.0_f32;
                         let cb_x = run_x + ((run.width - cb_size) * 0.42).max(2.0);
                         let cb_y = line_top + ((line.height - cb_size) * 0.5 + 0.5).max(0.0);
-                        let cb_origin = point(bounds.left() + px(cb_x), bounds.top() + px(cb_y));
+                        let cb_origin = point(content_left + px(cb_x), bounds.top() + px(cb_y));
                         let cb_bounds = Bounds::new(cb_origin, size(px(cb_size), px(cb_size)));
                         match state {
                             TaskState::Open => {
@@ -2414,7 +2758,7 @@ impl Element for EditorCanvasElement {
                         let box_top = line_top + inset_y;
                         let box_bounds = Bounds::new(
                             point(
-                                bounds.left() + px(geometry.box_x),
+                                content_left + px(geometry.box_x),
                                 bounds.top() + px(box_top),
                             ),
                             size(px(geometry.box_w), px(box_h)),
@@ -2424,7 +2768,7 @@ impl Element for EditorCanvasElement {
                         let mut text_x = geometry.label_x;
                         if let Some(icon) = pill.label.icon {
                             let icon_origin = point(
-                                (bounds.left() + px(geometry.label_x)).round(),
+                                (content_left + px(geometry.label_x)).round(),
                                 (bounds.top() + px(box_top + (box_h - PILL_ICON_SIZE) * 0.5))
                                     .round(),
                             );
@@ -2440,7 +2784,7 @@ impl Element for EditorCanvasElement {
                         inline_boxes.push(PaintedInlineBox {
                             background,
                             label_origin: point(
-                                bounds.left() + px(text_x),
+                                content_left + px(text_x),
                                 bounds.top() + px(line_top),
                             ),
                             label_height: px(line.height),
@@ -2457,9 +2801,8 @@ impl Element for EditorCanvasElement {
                             math_cache.render(tex, is_display, font_size, math_color)
                         {
                             let (box_x, box_y) = if is_display && line.is_collapsed {
-                                let col_w = pixels_to_f32(bounds.size.width);
                                 (
-                                    ((col_w - rendered.width) * 0.5).max(0.0),
+                                    ((width - rendered.width) * 0.5).max(0.0),
                                     line_top + DISPLAY_MATH_SPACE_ABOVE,
                                 )
                             } else if is_display {
@@ -2489,7 +2832,7 @@ impl Element for EditorCanvasElement {
                                         let base = run_baseline_offset(&shaped, lh);
                                         math_glyphs.push(PaintedTextRun {
                                             origin: point(
-                                                bounds.left() + px(box_x + *x),
+                                                content_left + px(box_x + *x),
                                                 bounds.top() + px(box_y + *y - base),
                                             ),
                                             line_height: px(lh),
@@ -2505,7 +2848,7 @@ impl Element for EditorCanvasElement {
                                         math_quads.push(fill(
                                             Bounds::new(
                                                 point(
-                                                    bounds.left() + px(box_x + *x),
+                                                    content_left + px(box_x + *x),
                                                     bounds.top() + px(box_y + *y),
                                                 ),
                                                 size(px(*width), px(*height)),
@@ -2520,7 +2863,7 @@ impl Element for EditorCanvasElement {
                                         let mut builder = PathBuilder::stroke(px(*stroke_width));
                                         let mut pts = points.iter().map(|&(px_x, px_y)| {
                                             point(
-                                                bounds.left() + px(box_x + px_x),
+                                                content_left + px(box_x + px_x),
                                                 bounds.top() + px(box_y + px_y),
                                             )
                                         });
@@ -2559,7 +2902,7 @@ impl Element for EditorCanvasElement {
                         let box_x = run_x + inset_x;
                         let box_bounds = Bounds::new(
                             point(
-                                bounds.left() + px(box_x),
+                                content_left + px(box_x),
                                 bounds.top() + px(line_top + inset_y),
                             ),
                             size(px(box_w), px(box_h)),
@@ -2570,7 +2913,7 @@ impl Element for EditorCanvasElement {
                         inline_boxes.push(PaintedInlineBox {
                             background,
                             label_origin: point(
-                                bounds.left() + px(label_x),
+                                content_left + px(label_x),
                                 bounds.top() + px(line_top),
                             ),
                             label_height: px(line.height),
@@ -2633,7 +2976,7 @@ impl Element for EditorCanvasElement {
                 };
                 fill(
                     Bounds::new(
-                        point(bounds.left() + px(caret_x), bounds.top() + px(caret_top)),
+                        point(content_left + px(caret_x), bounds.top() + px(caret_top)),
                         size(px(caret_width), px(caret_height)),
                     ),
                     color,
@@ -3551,6 +3894,7 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::on_cut))
             .on_action(cx.listener(Self::on_paste))
             .on_action(cx.listener(Self::on_toggle_caret_shape))
+            .on_action(cx.listener(Self::on_toggle_source_mode))
             .on_action(cx.listener(Self::on_toggle_task))
             .on_action(cx.listener(Self::on_toggle_task_line))
             .on_action(cx.listener(Self::on_toggle_bullet_line))
@@ -3654,6 +3998,39 @@ impl Render for EditorView {
 
         if let Some(popover) = self.render_inline_popover(cx) {
             root = root.child(popover);
+        } else if let Some(err_msg) = self.active_error_tooltip() {
+            let caret = self.note.text().cursor_offset();
+            let (tip_x, tip_y) = match self.last_layout.as_ref() {
+                Some(layout) => {
+                    let line = layout.visual_line_layout_at(caret);
+                    let scroll_y = self.note.text().scroll_y();
+                    let x = layout.x_of(caret) - heading_hang_offset(line) + self.gutter_width();
+                    (
+                        76.0 + x.max(0.0),
+                        28.0 + (line.y - scroll_y) + line.height + 4.0,
+                    )
+                }
+                None => (84.0, 56.0),
+            };
+            root = root.child(
+                div()
+                    .id("editor-error-tooltip")
+                    .absolute()
+                    .left(px(tip_x.min(420.0)))
+                    .top(px(tip_y.max(8.0)))
+                    .max_w(px(360.0))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .bg(self.theme.danger_soft)
+                    .border_1()
+                    .border_color(self.theme.danger)
+                    .shadow_md()
+                    .font_family(self.theme.ui_font_family)
+                    .text_size(px(11.5))
+                    .text_color(self.theme.danger)
+                    .child(SharedString::from(err_msg)),
+            );
         }
 
         root
