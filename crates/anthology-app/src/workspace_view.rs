@@ -17,20 +17,19 @@ use anthology_vault::writeback::{
 };
 use anthology_vim::{CommandName, Location, NoteId, import_vimrc};
 use gpui::{
-    Animation, AnimationExt, App, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight,
-    IntoElement, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, MouseMoveEvent,
-    MouseUpEvent, OsAction, PathPromptOptions, SharedString, Subscription, Task, TitlebarOptions,
-    Window, WindowBounds, WindowControlArea, WindowOptions, actions, div, ease_out_quint, point,
-    prelude::*, px, rgba, size,
+    Animation, AnimationExt, App, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
+    KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, MouseMoveEvent, MouseUpEvent, OsAction,
+    SharedString, Subscription, Task, Window, WindowControlArea, actions, div, ease_out_quint,
+    prelude::*, px,
 };
 use jiff::civil::Date;
 
 use crate::a11y::{
     LABEL_AGENDA_CHECKBOX, LABEL_AGENDA_REPEAT, LABEL_CLOSE_DIRTY_TAB, LABEL_CLOSE_TAB,
     LABEL_CLOSE_VERSIONS_PANEL, LABEL_DISMISS_NOTICE, LABEL_HIDE_SIDEBAR, LABEL_READ_ONLY_NON_UTF8,
-    LABEL_REMOVE_MISSING_VAULT, LABEL_SHOW_SIDEBAR, LABEL_TAB_DOWNLOADING, LABEL_TOGGLE_AGENDA,
-    LABEL_TOGGLE_BACKLINKS, LABEL_TOGGLE_VERSIONS, a11y_tooltip, agenda_ignored_token_label,
-    agenda_section_flagged_label, prefers_reduced_motion,
+    LABEL_SHOW_SIDEBAR, LABEL_TAB_DOWNLOADING, LABEL_TOGGLE_AGENDA, LABEL_TOGGLE_BACKLINKS,
+    LABEL_TOGGLE_VERSIONS, a11y_tooltip, agenda_ignored_token_label, agenda_section_flagged_label,
+    prefers_reduced_motion,
 };
 use crate::agenda_view::{AgendaNavItem, AgendaState, section_title};
 use crate::backlinks::{BacklinksPanelState, VaultBacklinksIndex};
@@ -51,7 +50,6 @@ use crate::integrity::{
     BANNER_H, DEFAULT_AUTOSAVE_DELAY, DELETED_CLOSE, DownloadState, IndexingProgress,
     TAB_DOWNLOAD_RING, evicted_banner_text, reveal_in_finder,
 };
-use crate::launch::window_title;
 use crate::links_ui::{
     LinkPickerContext, LinkPickerItem, LinkPickerState, RenameError, RenameModalState,
     RenameOutcome, create_note_in_folder, find_external_url_at_caret, find_link_at_caret,
@@ -63,12 +61,9 @@ use crate::pill::PillState;
 use crate::quick_open::{QuickOpenMode, QuickOpenState};
 use crate::session::{Session, SessionPane, SessionTab, relative_session_path, resolve_session};
 use crate::theme::EditorTheme;
-use crate::vault::{DiskVault, VaultSource};
-use crate::vault_picker::{
-    EMPTY_VAULT_HELPER, FolderPickOrigin, LocateAction, MISSING_LABEL, PICKER_HEADER, PICKER_W,
-    SHEET_W, VaultPickerState, VaultRegistryController, VaultSheet, create_new_note_in_dir,
-    format_last_opened,
-};
+use crate::vault::VaultSource;
+use crate::vault_picker::{EMPTY_VAULT_HELPER, VaultRegistryController, create_new_note_in_dir};
+use crate::vault_picker_window::{VaultPickerWindow, default_registry_controller};
 use crate::versions::{
     IDLE_SNAPSHOT_DELAY, PANEL_HEADER_H, QUIT_SNAPSHOT_TIMEOUT, SnapshotService, VERSION_ROW_H,
     VersionListItem, VersionsPanelState, format_byte_size, format_version_timestamp,
@@ -445,8 +440,6 @@ pub struct WorkspaceView {
     vault_id: Option<VaultId>,
     vault_note_count: usize,
     vault_registry: Option<VaultRegistryController>,
-    vault_picker: Option<VaultPickerState>,
-    vault_picker_focus: FocusHandle,
     workspace: Workspace<Tab>,
     notice: Option<String>,
     theme: EditorTheme,
@@ -535,8 +528,6 @@ impl WorkspaceView {
             vault_id: None,
             vault_note_count,
             vault_registry: None,
-            vault_picker: None,
-            vault_picker_focus: cx.focus_handle(),
             workspace: Workspace::new(),
             notice,
             theme: initial_theme,
@@ -804,25 +795,8 @@ impl WorkspaceView {
         self.vault_registry = Some(controller);
     }
 
-    pub fn is_vault_picker_open(&self) -> bool {
-        self.vault_picker.is_some()
-    }
-
-    pub fn vault_picker_state(&self) -> Option<&VaultPickerState> {
-        self.vault_picker.as_ref()
-    }
-
-    pub fn active_vault_sheet(&self) -> Option<&VaultSheet> {
-        self.vault_picker
-            .as_ref()
-            .and_then(|picker| picker.sheet.as_ref())
-    }
-
     pub fn is_empty_vault_screen_visible(&self) -> bool {
-        self.vault.is_some()
-            && self.vault_picker.is_none()
-            && !self.agenda_open
-            && self.tab_count() == 0
+        self.vault.is_some() && !self.agenda_open && self.tab_count() == 0
     }
 
     pub fn empty_vault_heading(&self) -> Option<String> {
@@ -844,576 +818,21 @@ impl WorkspaceView {
             .map_or(0, |v| collect_vault_notes(v).len());
     }
 
-    fn is_vault_open_in_other_window(&self, target_id: VaultId, cx: &App) -> bool {
-        if self.vault_id == Some(target_id) {
-            return true;
-        }
-        cx.windows().into_iter().any(|window| {
-            window
-                .downcast::<WorkspaceView>()
-                .and_then(|handle| {
-                    handle
-                        .read(cx)
-                        .ok()
-                        .map(|view| view.vault_id == Some(target_id))
-                })
-                .unwrap_or(false)
-        })
-    }
-
-    fn focus_window_with_vault(&self, target_id: VaultId, cx: &mut App) -> bool {
-        for window in cx.windows() {
-            let Some(handle) = window.downcast::<WorkspaceView>() else {
-                continue;
-            };
-            let matches = handle
-                .read(cx)
-                .ok()
-                .is_some_and(|view| view.vault_id == Some(target_id));
-            if matches {
-                let _ = handle.update(cx, |_, window, _| {
-                    window.activate_window();
-                });
-                return true;
-            }
-        }
-        false
-    }
-
-    pub fn open_vault_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_vault_picker(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         self.modal = None;
         self.stop_modal_blink();
-        let can_dismiss = self.vault.is_some();
-        let (recent, missing, error) = match self.vault_registry.as_mut() {
-            Some(controller) => match controller.list_vaults() {
-                Ok((recent, missing)) => (recent, missing, None),
-                Err(err) => (Vec::new(), Vec::new(), Some(err.to_string())),
-            },
-            None => (Vec::new(), Vec::new(), None),
-        };
-        let mut state = VaultPickerState::new(recent, missing, can_dismiss);
-        state.error = error;
-        self.vault_picker = Some(state);
-        window.focus(&self.vault_picker_focus);
-        cx.notify();
-    }
-
-    pub fn close_vault_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let can_dismiss = self
-            .vault_picker
-            .as_ref()
-            .is_some_and(|picker| picker.can_dismiss);
-        if !can_dismiss {
-            return;
-        }
-        self.vault_picker = None;
-        self.focus_current(window, cx);
-        cx.notify();
-    }
-
-    fn refresh_vault_picker_lists(&mut self) {
-        let Some(controller) = self.vault_registry.as_mut() else {
-            return;
-        };
-        let result = controller.list_vaults();
-        if let Some(picker) = self.vault_picker.as_mut() {
-            match result {
-                Ok((recent, missing)) => {
-                    picker.refresh(recent, missing);
-                    picker.error = None;
-                }
-                Err(err) => {
-                    picker.error = Some(err.to_string());
-                }
-            }
-        }
-    }
-
-    pub fn open_vault_by_id(
-        &mut self,
-        id: VaultId,
-        path: &Path,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.vault_id == Some(id) {
-            self.vault_picker = None;
-            self.focus_current(window, cx);
-            cx.notify();
-            return true;
-        }
-        if self.focus_window_with_vault(id, cx) {
-            if self.vault.is_some() {
-                self.vault_picker = None;
-                self.focus_current(window, cx);
-            }
-            cx.notify();
-            return true;
-        }
-        let now = now_epoch_secs();
-        if let Some(controller) = self.vault_registry.as_mut() {
-            match controller.open_folder(path, now) {
-                Ok(Ok((opened_id, opened_path, _))) => {
-                    return self.load_vault_into_window(opened_id, &opened_path, window, cx);
-                }
-                Ok(Err(kind)) => {
-                    if let Some(picker) = self.vault_picker.as_mut() {
-                        picker.sheet = Some(VaultSheet::Refusal {
-                            kind,
-                            folder_path: path.to_path_buf(),
-                            origin: FolderPickOrigin::OpenFolder,
-                        });
-                    }
-                    cx.notify();
-                    return false;
-                }
-                Err(err) => {
-                    if let Some(picker) = self.vault_picker.as_mut() {
-                        picker.error = Some(err.to_string());
-                    }
-                    cx.notify();
-                    return false;
-                }
-            }
-        }
-        self.load_vault_into_window(id, path, window, cx)
-    }
-
-    fn load_vault_into_window(
-        &mut self,
-        id: VaultId,
-        path: &Path,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.vault_id == Some(id) {
-            self.vault_picker = None;
-            self.focus_current(window, cx);
-            cx.notify();
-            return true;
-        }
-        if self.focus_window_with_vault(id, cx) {
-            if self.vault.is_some() {
-                self.vault_picker = None;
-                self.focus_current(window, cx);
-            }
-            cx.notify();
-            return true;
-        }
-        if self.vault.is_some() && !self.allows_window_close(window, cx) {
-            self.vault_picker = None;
-            self.agenda_open = false;
-            self.focus_current(window, cx);
-            cx.notify();
-            return false;
-        }
-        let Ok(disk_vault) = DiskVault::open(path) else {
-            if let Some(picker) = self.vault_picker.as_mut() {
-                picker.error = Some(format!("Failed to open {}", path.display()));
-            }
-            cx.notify();
-            return false;
-        };
-        let title = window_title(Some(disk_vault.name()));
-        let paths = self
-            .vault_registry
-            .as_ref()
-            .map(|controller| controller.vault_paths(id));
-        self.vault = Some(Box::new(disk_vault));
-        self.vault_id = Some(id);
-        self.workspace = Workspace::new();
-        self.notice = None;
-        self.modal = None;
-        self.vault_picker = None;
-        self.agenda_open = false;
-        self.agenda_state = None;
-        self.backlinks_open = false;
-        self.backlinks_index = None;
-        self.search_index = None;
-        self.versions_panel_open = false;
-        self.version_preview = None;
-        self.snapshots = None;
-        self.session_path = None;
-        self.refresh_vault_note_count();
-        if let Some(paths) = paths {
-            self.restore_session_file(&paths.session_path, window, cx);
-            self.set_session_path(paths.session_path);
-            let _ = self.init_snapshots(
-                &paths.external_repo_dir,
-                &paths.db_path,
-                Some(paths.stat_cache_path),
-            );
-        }
-        window.set_window_title(&title);
-        self.focus_current(window, cx);
-        cx.notify();
-        true
-    }
-
-    pub fn open_vault_in_new_window(
-        &mut self,
-        id: VaultId,
-        path: &Path,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.vault_id == Some(id) {
-            self.vault_picker = None;
-            self.focus_current(window, cx);
-            cx.notify();
-            return;
-        }
-        if self.focus_window_with_vault(id, cx) {
-            if self.vault.is_some() {
-                self.vault_picker = None;
-                self.focus_current(window, cx);
-            }
-            cx.notify();
-            return;
-        }
-        let Ok(disk_vault) = DiskVault::open(path) else {
-            if let Some(picker) = self.vault_picker.as_mut() {
-                picker.error = Some(format!("Failed to open {}", path.display()));
-            }
-            cx.notify();
-            return;
-        };
         let dirs = self
             .vault_registry
             .as_ref()
             .map(|controller| controller.dirs().clone());
-        let paths = self
-            .vault_registry
-            .as_ref()
-            .map(|controller| controller.vault_paths(id));
-        let title = window_title(Some(disk_vault.name()));
-        let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
-        let mut vault_opt = Some(disk_vault);
-        let window = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(title.into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(14.0), px(13.0))),
-                }),
-                ..Default::default()
-            },
-            |window, cx| {
-                let vault = vault_opt
-                    .take()
-                    .map(|v| Box::new(v) as Box<dyn VaultSource>);
-                cx.new(|cx| {
-                    let mut view = WorkspaceView::new(vault, None, None, window, cx);
-                    view.set_vault_id(id);
-                    if let Some(dirs) = dirs.clone()
-                        && let Ok(controller) = VaultRegistryController::load_default(dirs)
-                    {
-                        view.set_vault_registry(controller);
-                    }
-                    if let Some(paths) = paths.clone() {
-                        view.restore_session_file(&paths.session_path, window, cx);
-                        view.set_session_path(paths.session_path);
-                        let _ = view.init_snapshots(
-                            &paths.external_repo_dir,
-                            &paths.db_path,
-                            Some(paths.stat_cache_path),
-                        );
-                    }
-                    view
-                })
-            },
+        let controller = default_registry_controller(dirs);
+        let _ = VaultPickerWindow::open_window_with_watcher(
+            controller,
+            true,
+            self.has_live_watcher(),
+            cx,
         );
-        if let Ok(window) = window {
-            let _ = window.update(cx, |view, window, cx| {
-                view.focus_current(window, cx);
-                cx.activate(true);
-            });
-        }
-    }
-
-    fn ensure_vault_picker_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.vault_picker.is_none() {
-            self.open_vault_picker(window, cx);
-        }
-    }
-
-    pub fn submit_open_folder(
-        &mut self,
-        folder: &Path,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.submit_folder_with_origin(folder, FolderPickOrigin::OpenFolder, window, cx);
-    }
-
-    pub fn submit_new_vault_folder(
-        &mut self,
-        folder: &Path,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.submit_folder_with_origin(folder, FolderPickOrigin::NewVault, window, cx);
-    }
-
-    fn submit_folder_with_origin(
-        &mut self,
-        folder: &Path,
-        origin: FolderPickOrigin,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.ensure_vault_picker_open(window, cx);
-        let now = now_epoch_secs();
-        let Some(controller) = self.vault_registry.as_mut() else {
-            return;
-        };
-        match controller.open_folder(folder, now) {
-            Ok(Ok((id, path, _))) => {
-                self.load_vault_into_window(id, &path, window, cx);
-            }
-            Ok(Err(kind)) => {
-                if let Some(picker) = self.vault_picker.as_mut() {
-                    picker.sheet = Some(VaultSheet::Refusal {
-                        kind,
-                        folder_path: folder.to_path_buf(),
-                        origin,
-                    });
-                }
-                cx.notify();
-            }
-            Err(err) => {
-                if let Some(picker) = self.vault_picker.as_mut() {
-                    picker.error = Some(err.to_string());
-                }
-                cx.notify();
-            }
-        }
-    }
-
-    pub fn submit_locate_folder(
-        &mut self,
-        missing_id: VaultId,
-        folder: &Path,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.run_locate(missing_id, folder, false, window, cx);
-    }
-
-    fn run_locate(
-        &mut self,
-        missing_id: VaultId,
-        folder: &Path,
-        confirm_low_overlap: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.ensure_vault_picker_open(window, cx);
-        let now = now_epoch_secs();
-        let open_ids: Vec<VaultId> = cx
-            .windows()
-            .into_iter()
-            .filter_map(|w| {
-                w.downcast::<WorkspaceView>()
-                    .and_then(|h| h.read(cx).ok().and_then(|v| v.vault_id))
-            })
-            .collect();
-        let self_vault_id = self.vault_id;
-        let Some(controller) = self.vault_registry.as_mut() else {
-            return;
-        };
-        let result =
-            controller.locate_folder(missing_id, folder, confirm_low_overlap, now, |other| {
-                self_vault_id == Some(other) || open_ids.contains(&other)
-            });
-        match result {
-            Ok(LocateAction::ShowSheet(sheet)) => {
-                if let Some(picker) = self.vault_picker.as_mut() {
-                    picker.sheet = Some(sheet);
-                    picker.error = None;
-                }
-                cx.notify();
-            }
-            Ok(LocateAction::Assigned { id, path }) => {
-                self.load_vault_into_window(id, &path, window, cx);
-            }
-            Err(err) => {
-                if let Some(picker) = self.vault_picker.as_mut() {
-                    picker.error = Some(err.to_string());
-                }
-                cx.notify();
-            }
-        }
-    }
-
-    pub fn request_remove_missing_vault(&mut self, id: VaultId, cx: &mut Context<Self>) {
-        let Some(picker) = self.vault_picker.as_mut() else {
-            return;
-        };
-        let Some(item) = picker.missing.iter().find(|item| item.id == id).cloned() else {
-            return;
-        };
-        picker.sheet = Some(VaultSheet::ConfirmRemoveMissing {
-            vault_id: item.id,
-            vault_name: item.name,
-            folder_path: item.last_path,
-        });
         cx.notify();
-    }
-
-    pub fn confirm_remove_missing_vault(&mut self, cx: &mut Context<Self>) {
-        let vault_id = match self
-            .vault_picker
-            .as_ref()
-            .and_then(|picker| picker.sheet.as_ref())
-        {
-            Some(VaultSheet::ConfirmRemoveMissing { vault_id, .. }) => *vault_id,
-            _ => return,
-        };
-        let result = self
-            .vault_registry
-            .as_mut()
-            .map(|controller| controller.remove_vault(vault_id));
-        if let Some(picker) = self.vault_picker.as_mut() {
-            picker.sheet = None;
-            if let Some(Err(err)) = result {
-                picker.error = Some(err.to_string());
-            }
-        }
-        self.refresh_vault_picker_lists();
-        cx.notify();
-    }
-
-    pub fn confirm_low_overlap_locate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (missing_id, folder_path) = match self
-            .vault_picker
-            .as_ref()
-            .and_then(|picker| picker.sheet.as_ref())
-        {
-            Some(VaultSheet::LowOverlap {
-                missing_id,
-                folder_path,
-                ..
-            }) => (*missing_id, folder_path.clone()),
-            _ => return,
-        };
-        self.run_locate(missing_id, &folder_path, true, window, cx);
-    }
-
-    pub fn resolve_already_registered_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (other_id, other_path) = match self
-            .vault_picker
-            .as_ref()
-            .and_then(|picker| picker.sheet.as_ref())
-        {
-            Some(VaultSheet::AlreadyRegistered {
-                other_id,
-                other_path,
-                ..
-            }) => (*other_id, other_path.clone()),
-            _ => return,
-        };
-        if let Some(picker) = self.vault_picker.as_mut() {
-            picker.sheet = None;
-        }
-        if self.vault_id == Some(other_id) {
-            self.vault_picker = None;
-            self.focus_current(window, cx);
-            cx.notify();
-        } else if self.focus_window_with_vault(other_id, cx) {
-            if self.vault.is_some() {
-                self.vault_picker = None;
-                self.focus_current(window, cx);
-            }
-            cx.notify();
-        } else {
-            self.open_vault_by_id(other_id, &other_path, window, cx);
-        }
-    }
-
-    pub fn resolve_already_registered_remove(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let (missing_id, other_id, folder_path, other_is_open) = match self
-            .vault_picker
-            .as_ref()
-            .and_then(|picker| picker.sheet.as_ref())
-        {
-            Some(VaultSheet::AlreadyRegistered {
-                missing_id,
-                other_id,
-                folder_path,
-                other_is_open,
-                ..
-            }) => (*missing_id, *other_id, folder_path.clone(), *other_is_open),
-            _ => return,
-        };
-        if other_is_open || self.is_vault_open_in_other_window(other_id, cx) {
-            return;
-        }
-        if let Some(controller) = self.vault_registry.as_mut()
-            && let Err(err) = controller.remove_vault(other_id)
-        {
-            if let Some(picker) = self.vault_picker.as_mut() {
-                picker.error = Some(err.to_string());
-                picker.sheet = None;
-            }
-            cx.notify();
-            return;
-        }
-        if let Some(picker) = self.vault_picker.as_mut() {
-            picker.sheet = None;
-        }
-        self.run_locate(missing_id, &folder_path, false, window, cx);
-    }
-
-    pub fn dismiss_vault_sheet(&mut self, cx: &mut Context<Self>) {
-        if let Some(picker) = self.vault_picker.as_mut() {
-            picker.sheet = None;
-        }
-        cx.notify();
-    }
-
-    fn prompt_for_vault_folder(
-        &mut self,
-        origin: FolderPickOrigin,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let prompt = match origin {
-            FolderPickOrigin::OpenFolder => "Open Vault Folder",
-            FolderPickOrigin::NewVault => "Choose Folder for New Vault",
-            FolderPickOrigin::Locate(_) => "Locate Vault Folder",
-        };
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(prompt.into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = receiver.await else {
-                return;
-            };
-            let Some(folder) = paths.into_iter().next() else {
-                return;
-            };
-            let _ = this.update_in(cx, |view, window, cx| match origin {
-                FolderPickOrigin::OpenFolder => {
-                    view.submit_open_folder(&folder, window, cx);
-                }
-                FolderPickOrigin::NewVault => {
-                    view.submit_new_vault_folder(&folder, window, cx);
-                }
-                FolderPickOrigin::Locate(missing_id) => {
-                    view.submit_locate_folder(missing_id, &folder, window, cx);
-                }
-            });
-        })
-        .detach();
     }
 
     pub fn create_new_note(
@@ -1446,9 +865,6 @@ impl WorkspaceView {
     }
 
     fn on_new_note(&mut self, _: &NewNote, window: &mut Window, cx: &mut Context<Self>) {
-        if self.vault_picker.is_some() {
-            return;
-        }
         if self.sidebar_open && self.file_tree_focus.is_focused(window) {
             let folder = self.file_tree.target_folder_for_new_note();
             self.new_note_in_folder(&folder, window, cx);
@@ -1463,65 +879,7 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.vault_picker.is_some() {
-            return;
-        }
         self.open_vault_picker(window, cx);
-    }
-
-    fn on_vault_picker_key_down(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(picker) = self.vault_picker.as_mut() else {
-            return;
-        };
-        let key = event.keystroke.key.as_str();
-        let mods = event.keystroke.modifiers;
-
-        if picker.sheet.is_some() {
-            if key == "escape" {
-                picker.sheet = None;
-                cx.stop_propagation();
-                cx.notify();
-            }
-            return;
-        }
-
-        if key == "escape" {
-            if picker.can_dismiss {
-                self.close_vault_picker(window, cx);
-            }
-            cx.stop_propagation();
-            return;
-        }
-
-        if key == "up" {
-            picker.move_up();
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
-
-        if key == "down" {
-            picker.move_down();
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
-
-        if key == "enter" {
-            if let Some(selected) = picker.selected_vault().cloned() {
-                if mods.platform {
-                    self.open_vault_in_new_window(selected.id, &selected.path, window, cx);
-                } else {
-                    self.open_vault_by_id(selected.id, &selected.path, window, cx);
-                }
-            }
-            cx.stop_propagation();
-        }
     }
 
     pub fn focused_editor(&self) -> Option<&Entity<EditorView>> {
@@ -2247,9 +1605,6 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.vault_picker.is_some() {
-            return;
-        }
         self.toggle_versions_panel(window, cx);
     }
 
@@ -2896,10 +2251,6 @@ impl WorkspaceView {
     }
 
     pub fn focus_current(&self, window: &mut Window, cx: &mut App) {
-        if self.vault_picker.is_some() {
-            window.focus(&self.vault_picker_focus);
-            return;
-        }
         if self.modal.is_some() {
             window.focus(&self.modal_focus);
             return;
@@ -3318,9 +2669,6 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.vault_picker.is_some() {
-            return;
-        }
         self.open_quick_open(QuickOpenMode::Files, window, cx);
     }
 
@@ -3330,9 +2678,6 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.vault_picker.is_some() {
-            return;
-        }
         self.open_quick_open(QuickOpenMode::Commands, window, cx);
     }
 
@@ -3342,9 +2687,6 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.vault_picker.is_some() {
-            return;
-        }
         self.open_full_text_search(window, cx);
     }
 
@@ -3354,16 +2696,10 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.vault_picker.is_some() {
-            return;
-        }
         self.open_link_picker(window, cx);
     }
 
     fn on_rename_note(&mut self, _: &RenameNote, window: &mut Window, cx: &mut Context<Self>) {
-        if self.vault_picker.is_some() {
-            return;
-        }
         if self.sidebar_open
             && self.file_tree_focus.is_focused(window)
             && self.modal.is_none()
@@ -3376,9 +2712,6 @@ impl WorkspaceView {
     }
 
     fn on_toggle_agenda(&mut self, _: &ToggleAgenda, window: &mut Window, cx: &mut Context<Self>) {
-        if self.vault_picker.is_some() {
-            return;
-        }
         self.toggle_agenda(window, cx);
     }
 
@@ -3388,9 +2721,6 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.vault_picker.is_some() {
-            return;
-        }
         self.toggle_backlinks(window, cx);
     }
 
@@ -4515,9 +3845,6 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.vault_picker.is_some() {
-            return;
-        }
         let closing = self
             .workspace
             .closing_focused(|tab| tab.state(cx), |a, b| a.shows_same_note(b, cx));
@@ -4560,9 +3887,6 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.vault_picker.is_some() {
-            return;
-        }
         self.toggle_sidebar(window, cx);
     }
 
@@ -4572,9 +3896,6 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.vault_picker.is_some() {
-            return;
-        }
         self.reveal_current_note(window, cx);
     }
 
@@ -4812,9 +4133,6 @@ impl WorkspaceView {
     }
 
     fn on_split_right(&mut self, _: &SplitRight, window: &mut Window, cx: &mut Context<Self>) {
-        if self.vault_picker.is_some() {
-            return;
-        }
         let Some(note) = self
             .workspace
             .focused_tab()
@@ -7573,7 +6891,6 @@ impl Render for WorkspaceView {
                 )
             })
             .children(self.render_modal(now, cx))
-            .children(self.render_vault_picker(cx))
     }
 }
 
@@ -7679,783 +6996,6 @@ impl WorkspaceView {
                     .text_size(px(12.0))
                     .text_color(theme.text_muted)
                     .child(EMPTY_VAULT_HELPER),
-            )
-    }
-
-    fn render_vault_picker(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let picker = self.vault_picker.as_ref()?;
-        let theme = self.theme.clone();
-        let now = now_epoch_secs();
-
-        let mut recent_list = div().flex().flex_col().gap(px(2.0)).w_full();
-        if picker.recent.is_empty() {
-            recent_list = recent_list.child(
-                div()
-                    .px(px(12.0))
-                    .py(px(10.0))
-                    .text_size(px(12.5))
-                    .text_color(theme.text_muted)
-                    .child("No vaults yet. Create a new vault or open an existing folder."),
-            );
-        } else {
-            for (index, item) in picker.recent.iter().enumerate() {
-                let selected = index == picker.selected_recent;
-                let vault_id = item.id;
-                let vault_path = item.path.clone();
-                let notes_label = if item.note_count == 1 {
-                    "1 note".to_owned()
-                } else {
-                    format!("{} notes", item.note_count)
-                };
-                let opened_label = format_last_opened(item.last_opened, now);
-                let meta_line = format!("{notes_label} \u{00B7} {opened_label}");
-                let row = div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .w_full()
-                    .min_h(px(46.0))
-                    .px(px(12.0))
-                    .py(px(6.0))
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .when(selected, |el| {
-                        el.bg(theme.accent_soft)
-                            .border_1()
-                            .border_color(theme.accent_line)
-                    })
-                    .when(!selected, |el| el.border_1().border_color(theme.surface))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                            if let Some(picker) = this.vault_picker.as_mut() {
-                                picker.select_recent(index);
-                            }
-                            if event.click_count >= 2 {
-                                this.open_vault_by_id(vault_id, &vault_path, window, cx);
-                            } else {
-                                cx.notify();
-                            }
-                        }),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .min_w_0()
-                            .flex_1()
-                            .child(
-                                div()
-                                    .text_size(px(13.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text)
-                                    .child(SharedString::from(item.name.clone())),
-                            )
-                            .child(
-                                div()
-                                    .font_family(theme.mono_font_family)
-                                    .text_size(px(11.5))
-                                    .text_color(theme.text_muted)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .child(SharedString::from(item.path.display().to_string())),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .pl(px(12.0))
-                            .text_size(px(12.0))
-                            .text_color(theme.text_muted)
-                            .whitespace_nowrap()
-                            .child(SharedString::from(meta_line)),
-                    );
-                recent_list = recent_list.child(row);
-            }
-        }
-
-        let missing_section = if picker.missing.is_empty() {
-            None
-        } else {
-            let mut list = div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .w_full()
-                .pt(px(12.0))
-                .border_t_1()
-                .border_color(theme.border)
-                .child(
-                    div()
-                        .px(px(4.0))
-                        .pb(px(4.0))
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.warning)
-                        .child("Missing vaults"),
-                );
-            for (missing_idx, item) in picker.missing.iter().enumerate() {
-                let missing_id = item.id;
-                let row = div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .w_full()
-                    .min_h(px(46.0))
-                    .px(px(12.0))
-                    .py(px(6.0))
-                    .rounded(px(6.0))
-                    .bg(theme.warning_soft)
-                    .border_1()
-                    .border_color(theme.warning_line)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .min_w_0()
-                            .flex_1()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(13.0))
-                                            .text_color(theme.warning)
-                                            .child("\u{26A0}"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(13.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.text)
-                                            .child(SharedString::from(item.name.clone())),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .text_color(theme.warning)
-                                            .child(MISSING_LABEL),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .font_family(theme.mono_font_family)
-                                    .text_size(px(11.5))
-                                    .text_color(theme.text_muted)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .child(SharedString::from(
-                                        item.last_path.display().to_string(),
-                                    )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0))
-                            .pl(px(10.0))
-                            .child(
-                                div()
-                                    .px(px(8.0))
-                                    .h(px(24.0))
-                                    .flex()
-                                    .items_center()
-                                    .rounded(px(5.0))
-                                    .bg(theme.surface)
-                                    .border_1()
-                                    .border_color(theme.border_strong)
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text)
-                                    .cursor_pointer()
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, window, cx| {
-                                            this.prompt_for_vault_folder(
-                                                FolderPickOrigin::Locate(missing_id),
-                                                window,
-                                                cx,
-                                            );
-                                        }),
-                                    )
-                                    .child("Locate folder\u{2026}"),
-                            )
-                            .child(
-                                div()
-                                    .id(("missing-vault-remove", missing_idx))
-                                    .w(px(24.0))
-                                    .h(px(24.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(5.0))
-                                    .bg(theme.surface)
-                                    .border_1()
-                                    .border_color(theme.border_strong)
-                                    .text_size(px(13.0))
-                                    .text_color(theme.text_secondary)
-                                    .cursor_pointer()
-                                    .tooltip(a11y_tooltip(
-                                        LABEL_REMOVE_MISSING_VAULT,
-                                        theme.clone(),
-                                    ))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.request_remove_missing_vault(missing_id, cx);
-                                        }),
-                                    )
-                                    .child(CLOSE_CROSS),
-                            ),
-                    );
-                list = list.child(row);
-            }
-            Some(list)
-        };
-
-        let selected_open = picker
-            .selected_vault()
-            .map(|item| (item.id, item.path.clone()));
-        let primary_label = picker.primary_open_label();
-
-        let footer = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .w_full()
-            .pt(px(12.0))
-            .border_t_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .px(px(10.0))
-                            .h(px(28.0))
-                            .flex()
-                            .items_center()
-                            .rounded(px(6.0))
-                            .bg(theme.surface)
-                            .border_1()
-                            .border_color(theme.border_strong)
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text)
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    this.prompt_for_vault_folder(
-                                        FolderPickOrigin::NewVault,
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                            )
-                            .child("New vault\u{2026}"),
-                    )
-                    .child(
-                        div()
-                            .px(px(10.0))
-                            .h(px(28.0))
-                            .flex()
-                            .items_center()
-                            .rounded(px(6.0))
-                            .bg(theme.surface)
-                            .border_1()
-                            .border_color(theme.border_strong)
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text)
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    this.prompt_for_vault_folder(
-                                        FolderPickOrigin::OpenFolder,
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                            )
-                            .child("Open folder\u{2026}"),
-                    ),
-            )
-            .child(
-                div()
-                    .px(px(12.0))
-                    .h(px(28.0))
-                    .flex()
-                    .items_center()
-                    .rounded(px(6.0))
-                    .when(selected_open.is_some(), |el| {
-                        el.bg(theme.accent)
-                            .text_color(theme.accent_ink)
-                            .cursor_pointer()
-                    })
-                    .when(selected_open.is_none(), |el| {
-                        el.bg(theme.surface_2)
-                            .text_color(theme.text_muted)
-                            .border_1()
-                            .border_color(theme.border)
-                    })
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            if let Some((id, path)) = selected_open.as_ref() {
-                                this.open_vault_by_id(*id, path, window, cx);
-                            }
-                        }),
-                    )
-                    .child(SharedString::from(primary_label)),
-            );
-
-        let card = div()
-            .flex()
-            .flex_col()
-            .w(px(PICKER_W))
-            .max_h(px(560.0))
-            .p(px(20.0))
-            .gap(px(12.0))
-            .rounded(px(10.0))
-            .bg(theme.surface)
-            .border_1()
-            .border_color(theme.border_strong)
-            .font_family(theme.ui_font_family)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(15.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text)
-                            .child(PICKER_HEADER),
-                    )
-                    .when(picker.can_dismiss, |el| {
-                        el.child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(theme.text_muted)
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|this, _, window, cx| {
-                                        this.close_vault_picker(window, cx);
-                                    }),
-                                )
-                                .child("Esc"),
-                        )
-                    }),
-            )
-            .when_some(picker.error.clone(), |el, error| {
-                el.child(
-                    div()
-                        .px(px(10.0))
-                        .py(px(6.0))
-                        .rounded(px(6.0))
-                        .bg(theme.danger_soft)
-                        .border_1()
-                        .border_color(theme.danger_line)
-                        .text_size(px(12.0))
-                        .text_color(theme.danger)
-                        .child(SharedString::from(error)),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .px(px(4.0))
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text_secondary)
-                            .child("Recent vaults"),
-                    )
-                    .child(recent_list),
-            )
-            .children(missing_section)
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(theme.text_muted)
-                    .child(
-                        "\u{2191}\u{2193} select \u{00B7} \u{21A9} open \u{00B7} \u{2318}\u{21A9} open in new window",
-                    ),
-            )
-            .child(footer);
-
-        let on_key_down = cx.listener(Self::on_vault_picker_key_down);
-        let sheet = picker
-            .sheet
-            .as_ref()
-            .map(|sheet| self.render_vault_sheet(sheet, cx));
-
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(if picker.can_dismiss {
-                    rgba(0xF0EFEC73)
-                } else {
-                    theme.bg.into()
-                })
-                .track_focus(&self.vault_picker_focus)
-                .on_key_down(on_key_down)
-                .child(card)
-                .children(sheet),
-        )
-    }
-
-    fn render_vault_sheet(&self, sheet: &VaultSheet, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme.clone();
-        let title = sheet.title();
-        let body = sheet.body();
-        let path_line = sheet.folder_path().display().to_string();
-
-        let is_warning = matches!(
-            sheet,
-            VaultSheet::ConfirmRemoveMissing { .. } | VaultSheet::LowOverlap { .. }
-        );
-
-        let buttons = match sheet {
-            VaultSheet::ConfirmRemoveMissing { .. } => div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_end()
-                .gap(px(8.0))
-                .w_full()
-                .child(
-                    div()
-                        .px(px(12.0))
-                        .h(px(28.0))
-                        .flex()
-                        .items_center()
-                        .rounded(px(6.0))
-                        .bg(theme.surface)
-                        .border_1()
-                        .border_color(theme.danger)
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.danger)
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.confirm_remove_missing_vault(cx);
-                            }),
-                        )
-                        .child("Delete History and Remove"),
-                )
-                .child(
-                    div()
-                        .px(px(12.0))
-                        .h(px(28.0))
-                        .flex()
-                        .items_center()
-                        .rounded(px(6.0))
-                        .bg(theme.accent)
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.accent_ink)
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.dismiss_vault_sheet(cx);
-                            }),
-                        )
-                        .child("Cancel"),
-                ),
-            VaultSheet::Refusal { origin, .. } => {
-                let origin = *origin;
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .w_full()
-                    .child(
-                        div()
-                            .px(px(12.0))
-                            .h(px(28.0))
-                            .flex()
-                            .items_center()
-                            .rounded(px(6.0))
-                            .bg(theme.surface)
-                            .border_1()
-                            .border_color(theme.border_strong)
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text)
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.dismiss_vault_sheet(cx);
-                                }),
-                            )
-                            .child("Cancel"),
-                    )
-                    .child(
-                        div()
-                            .px(px(12.0))
-                            .h(px(28.0))
-                            .flex()
-                            .items_center()
-                            .rounded(px(6.0))
-                            .bg(theme.accent)
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.accent_ink)
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, window, cx| {
-                                    this.dismiss_vault_sheet(cx);
-                                    this.prompt_for_vault_folder(origin, window, cx);
-                                }),
-                            )
-                            .child("Choose Another Folder\u{2026}"),
-                    )
-            }
-            VaultSheet::AlreadyRegistered { .. } => {
-                let primary_label = sheet.already_registered_primary_label().unwrap_or_default();
-                let remove_label = sheet.already_registered_remove_label().unwrap_or_default();
-                let remove_enabled = sheet.already_registered_remove_enabled();
-                let disabled_hint = sheet.already_registered_disabled_hint();
-
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .w_full()
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(30.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(6.0))
-                            .bg(theme.accent)
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.accent_ink)
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, window, cx| {
-                                    this.resolve_already_registered_open(window, cx);
-                                }),
-                            )
-                            .child(SharedString::from(primary_label)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .w_full()
-                            .child(
-                                div()
-                                    .w_full()
-                                    .h(px(30.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(6.0))
-                                    .bg(theme.surface)
-                                    .border_1()
-                                    .when(remove_enabled, |el| {
-                                        el.border_color(theme.danger)
-                                            .text_color(theme.danger)
-                                            .cursor_pointer()
-                                    })
-                                    .when(!remove_enabled, |el| {
-                                        el.border_color(theme.border)
-                                            .text_color(theme.text_muted)
-                                            .opacity(0.6)
-                                    })
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, window, cx| {
-                                            if remove_enabled {
-                                                this.resolve_already_registered_remove(window, cx);
-                                            }
-                                        }),
-                                    )
-                                    .child(SharedString::from(remove_label)),
-                            )
-                            .when_some(disabled_hint, |el, hint| {
-                                el.child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(theme.text_muted)
-                                        .child(SharedString::from(hint)),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .h(px(30.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(6.0))
-                            .bg(theme.surface)
-                            .border_1()
-                            .border_color(theme.border_strong)
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text)
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.dismiss_vault_sheet(cx);
-                                }),
-                            )
-                            .child("Cancel"),
-                    )
-            }
-            VaultSheet::LowOverlap { .. } => div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_end()
-                .gap(px(8.0))
-                .w_full()
-                .child(
-                    div()
-                        .px(px(12.0))
-                        .h(px(28.0))
-                        .flex()
-                        .items_center()
-                        .rounded(px(6.0))
-                        .bg(theme.surface)
-                        .border_1()
-                        .border_color(theme.border_strong)
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.text)
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, window, cx| {
-                                this.confirm_low_overlap_locate(window, cx);
-                            }),
-                        )
-                        .child("Use This Folder"),
-                )
-                .child(
-                    div()
-                        .px(px(12.0))
-                        .h(px(28.0))
-                        .flex()
-                        .items_center()
-                        .rounded(px(6.0))
-                        .bg(theme.accent)
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.accent_ink)
-                        .cursor_pointer()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.dismiss_vault_sheet(cx);
-                            }),
-                        )
-                        .child("Cancel"),
-                ),
-        };
-
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(rgba(0x00000040))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .w(px(SHEET_W))
-                    .p(px(20.0))
-                    .gap(px(12.0))
-                    .rounded(px(10.0))
-                    .bg(theme.surface)
-                    .border_1()
-                    .border_color(theme.border_strong)
-                    .font_family(theme.ui_font_family)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .when(is_warning, |el| {
-                                el.child(
-                                    div()
-                                        .text_size(px(15.0))
-                                        .text_color(theme.warning)
-                                        .child("\u{26A0}"),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .text_size(px(14.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text)
-                                    .child(SharedString::from(title)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(theme.text_secondary)
-                            .child(SharedString::from(body)),
-                    )
-                    .child(
-                        div()
-                            .px(px(8.0))
-                            .py(px(6.0))
-                            .rounded(px(5.0))
-                            .bg(theme.surface_2)
-                            .font_family(theme.mono_font_family)
-                            .text_size(px(11.5))
-                            .text_color(theme.text_muted)
-                            .child(SharedString::from(path_line)),
-                    )
-                    .child(div().pt(px(4.0)).child(buttons)),
             )
     }
 }

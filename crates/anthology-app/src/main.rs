@@ -7,8 +7,8 @@ use anthology_app::vault::{DiskVault, VaultSource};
 use anthology_app::vault_picker::{VaultPaths, VaultRegistryController, vault_paths_for_id};
 use anthology_app::versions::now_epoch_secs;
 use anthology_app::{
-    EditorState, WorkspaceView, bind_editor_keys, bind_quit, bind_workspace_keys,
-    load_bundled_fonts, register_app_menus,
+    EditorState, VaultPickerWindow, WorkspaceView, bind_editor_keys, bind_quit,
+    bind_workspace_keys, load_bundled_fonts, register_app_menus,
 };
 use anthology_vault::registry::Dirs;
 use anthology_vault::registry::store::VaultId;
@@ -111,12 +111,23 @@ fn main() -> ExitCode {
         })
         .detach();
 
+        if startup_state.open_picker {
+            let _ = VaultPickerWindow::open_window_with_watcher(
+                startup_state.registry,
+                false,
+                true,
+                cx,
+            );
+            return;
+        }
+
         let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
         let title = window_title(startup_state.vault.as_ref().map(DiskVault::name));
         let mut startup = Some(startup_state);
         let window = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                is_movable: true,
                 titlebar: Some(TitlebarOptions {
                     title: Some(title.into()),
                     appears_transparent: true,
@@ -149,9 +160,6 @@ fn main() -> ExitCode {
                             Some(paths.stat_cache_path),
                         );
                         let _ = view.start_watcher(cx);
-                    }
-                    if state.open_picker {
-                        view.open_vault_picker(window, cx);
                     }
                     view
                 })
