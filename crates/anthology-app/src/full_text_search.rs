@@ -6,7 +6,7 @@ use anthology_vault::db::{FileRecord, VaultDb};
 use anthology_vault::disk_guard::{DiskHash, read_guarded};
 
 use crate::fuzzy_finder::collect_vault_notes;
-use crate::vault::VaultSource;
+use crate::vault::{DiskVault, VaultSource};
 
 pub const DEFAULT_SEARCH_LIMIT: usize = 50;
 const MAX_MATCHES_PER_NOTE: usize = 8;
@@ -39,6 +39,11 @@ impl VaultSearchIndex {
             let _ = index.upsert_file(&entry.path, &full_path);
         }
         Ok(index)
+    }
+
+    pub fn build_for_vault_root(root: &Path) -> Result<Self, String> {
+        let vault = DiskVault::open(root).map_err(|err| err.to_string())?;
+        Self::build_for_vault(&vault)
     }
 
     pub fn db(&self) -> &VaultDb {

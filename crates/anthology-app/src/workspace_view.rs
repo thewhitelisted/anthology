@@ -441,6 +441,12 @@ struct SessionSaveQueue {
     running: bool,
 }
 
+#[derive(Default)]
+struct SessionSaveCoordinator {
+    write_lock: std::sync::Mutex<()>,
+    queue: std::sync::Mutex<SessionSaveQueue>,
+}
+
 enum SearchIndexOp {
     Upsert {
         rel: PathBuf,
@@ -449,6 +455,9 @@ enum SearchIndexOp {
     },
     Remove {
         rel: PathBuf,
+    },
+    Rebuild {
+        root: PathBuf,
     },
 }
 
@@ -470,15 +479,16 @@ pub struct WorkspaceView {
     modal_blink_task: Option<Task<()>>,
     reduced_motion: bool,
     registry: CommandRegistry,
-    search_index: Option<VaultSearchIndex>,
+    search_index: Option<std::sync::Arc<std::sync::Mutex<VaultSearchIndex>>>,
     search_index_task: Option<Task<()>>,
     pending_search_ops: Vec<SearchIndexOp>,
     session_path: Option<PathBuf>,
-    session_save_queue: std::sync::Arc<std::sync::Mutex<SessionSaveQueue>>,
-    snapshots: Option<SnapshotService>,
+    session_save: std::sync::Arc<SessionSaveCoordinator>,
+    snapshots: Option<std::sync::Arc<std::sync::Mutex<SnapshotService>>>,
     snapshot_task: Option<Task<()>>,
     pending_snapshot_dirty: Vec<String>,
-    pending_snapshot_deleted: Vec<String>,
+    cached_snapshot_branch: Option<String>,
+    cached_last_snapshot_at: Option<i64>,
     sidebar_open: bool,
     sidebar_width: f32,
     sidebar_resizing: bool,
@@ -569,13 +579,12 @@ impl WorkspaceView {
             search_index_task: None,
             pending_search_ops: Vec::new(),
             session_path: None,
-            session_save_queue: std::sync::Arc::new(std::sync::Mutex::new(
-                SessionSaveQueue::default(),
-            )),
+            session_save: std::sync::Arc::new(SessionSaveCoordinator::default()),
             snapshots: None,
             snapshot_task: None,
             pending_snapshot_dirty: Vec::new(),
-            pending_snapshot_deleted: Vec::new(),
+            cached_snapshot_branch: None,
+            cached_last_snapshot_at: None,
             sidebar_open: false,
             sidebar_width: SIDEBAR_W_DEFAULT,
             sidebar_resizing: false,
@@ -1053,7 +1062,7 @@ impl WorkspaceView {
     }
 
     pub fn set_search_index(&mut self, index: VaultSearchIndex) {
-        self.search_index = Some(index);
+        self.search_index = Some(std::sync::Arc::new(std::sync::Mutex::new(index)));
     }
 
     pub fn set_session_path(&mut self, path: PathBuf) {
@@ -1078,7 +1087,7 @@ impl WorkspaceView {
             db_path,
             stat_cache_path,
         )?;
-        self.snapshots = Some(service);
+        self.set_snapshot_service(service);
         Ok(())
     }
 
@@ -1090,20 +1099,26 @@ impl WorkspaceView {
             .root()
             .to_path_buf();
         let service = SnapshotService::open_in_memory_db(&vault_root, external_repo_dir)?;
-        self.snapshots = Some(service);
+        self.set_snapshot_service(service);
         Ok(())
     }
 
     pub fn set_snapshot_service(&mut self, service: SnapshotService) {
-        self.snapshots = Some(service);
+        self.cached_snapshot_branch = service.current_branch_name();
+        self.cached_last_snapshot_at = service.last_snapshot_at();
+        self.snapshots = Some(std::sync::Arc::new(std::sync::Mutex::new(service)));
     }
 
-    pub fn snapshot_service(&self) -> Option<&SnapshotService> {
-        self.snapshots.as_ref()
+    pub fn snapshot_service(&self) -> Option<std::sync::MutexGuard<'_, SnapshotService>> {
+        self.snapshots
+            .as_ref()
+            .and_then(|service| service.lock().ok())
     }
 
-    pub fn snapshot_service_mut(&mut self) -> Option<&mut SnapshotService> {
-        self.snapshots.as_mut()
+    pub fn snapshot_service_mut(&mut self) -> Option<std::sync::MutexGuard<'_, SnapshotService>> {
+        self.snapshots
+            .as_ref()
+            .and_then(|service| service.lock().ok())
     }
 
     pub fn set_idle_snapshot_delay(&mut self, delay: Duration) {
@@ -1258,8 +1273,11 @@ impl WorkspaceView {
                 _ => {}
             }
         }
-        if let Some(service) = self.snapshots.as_mut() {
+        if let Some(snapshots) = self.snapshots.as_ref()
+            && let Ok(mut service) = snapshots.try_lock()
+        {
             service.refresh_branch_name();
+            self.cached_snapshot_branch = service.current_branch_name();
         }
         self.refresh_backlinks_for_active(cx);
         cx.notify();
@@ -1425,14 +1443,18 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let rel = rel_path.into();
-        if let Some(service) = self.snapshots.as_mut() {
-            service.mark_dirty_file(rel);
-            self.schedule_idle_snapshot(window, cx);
-        } else if self.snapshot_task.is_some() {
-            self.pending_snapshot_dirty.push(rel);
-            self.schedule_idle_snapshot(window, cx);
+        if self.snapshots.is_none() {
+            return;
         }
+        let rel = rel_path.into();
+        if let Some(snapshots) = self.snapshots.as_ref()
+            && let Ok(mut service) = snapshots.try_lock()
+        {
+            service.mark_dirty_file(rel);
+        } else {
+            self.pending_snapshot_dirty.push(rel);
+        }
+        self.schedule_idle_snapshot(window, cx);
     }
 
     fn schedule_idle_snapshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1445,44 +1467,44 @@ impl WorkspaceView {
         }));
     }
 
-    fn drain_pending_snapshot_paths(&mut self) {
-        if let Some(service) = self.snapshots.as_mut() {
-            for rel in self.pending_snapshot_dirty.drain(..) {
-                service.mark_dirty_file(rel);
-            }
-            for rel in self.pending_snapshot_deleted.drain(..) {
-                service.mark_deleted_file(rel);
-            }
-        }
-    }
-
     fn spawn_background_snapshot(&mut self, cx: &mut Context<Self>) {
-        self.drain_pending_snapshot_paths();
-        let Some(mut service) = self.snapshots.take() else {
+        if self.snapshot_task.is_some() {
+            return;
+        }
+        let Some(snapshots) = self.snapshots.clone() else {
             return;
         };
-        if !service.has_dirty_paths() {
-            self.snapshots = Some(service);
+        let batch_dirty = std::mem::take(&mut self.pending_snapshot_dirty);
+        if batch_dirty.is_empty()
+            && let Ok(service) = snapshots.try_lock()
+            && !service.has_dirty_paths()
+        {
             return;
         }
         self.idle_snapshot_task = None;
         self.snapshot_task = Some(cx.spawn(async move |this, cx| {
-            let service = cx
+            let status_update = cx
                 .background_executor()
                 .spawn(async move {
-                    let _ = service.snapshot_dirty_now(None);
-                    service
+                    let Ok(mut service) = snapshots.lock() else {
+                        return None;
+                    };
+                    for rel in batch_dirty {
+                        service.mark_dirty_file(rel);
+                    }
+                    if service.has_dirty_paths() {
+                        let _ = service.snapshot_dirty_now(None);
+                    }
+                    Some((service.current_branch_name(), service.last_snapshot_at()))
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                view.snapshots = Some(service);
                 view.snapshot_task = None;
-                view.drain_pending_snapshot_paths();
-                if view
-                    .snapshots
-                    .as_ref()
-                    .is_some_and(SnapshotService::has_dirty_paths)
-                {
+                if let Some((branch, last_at)) = status_update {
+                    view.cached_snapshot_branch = branch;
+                    view.cached_last_snapshot_at = last_at;
+                }
+                if !view.pending_snapshot_dirty.is_empty() {
                     view.spawn_background_snapshot(cx);
                 }
                 if view.versions_panel_open {
@@ -1494,17 +1516,20 @@ impl WorkspaceView {
     }
 
     fn spawn_background_search_ops(&mut self, cx: &mut Context<Self>) {
-        if self.pending_search_ops.is_empty() {
+        if self.pending_search_ops.is_empty() || self.search_index_task.is_some() {
             return;
         }
-        let Some(mut index) = self.search_index.take() else {
+        let Some(index) = self.search_index.clone() else {
+            self.pending_search_ops.clear();
             return;
         };
         let ops = std::mem::take(&mut self.pending_search_ops);
         self.search_index_task = Some(cx.spawn(async move |this, cx| {
-            let index = cx
-                .background_executor()
+            cx.background_executor()
                 .spawn(async move {
+                    let Ok(mut guard) = index.lock() else {
+                        return;
+                    };
                     for op in ops {
                         match op {
                             SearchIndexOp::Upsert {
@@ -1512,21 +1537,30 @@ impl WorkspaceView {
                                 bytes,
                                 disk_hash,
                             } => {
-                                let _ = index.upsert_file_from_bytes(&rel, &bytes, disk_hash);
+                                let _ = guard.upsert_file_from_bytes(&rel, &bytes, disk_hash);
                             }
                             SearchIndexOp::Remove { rel } => {
-                                let _ = index.remove_file(&rel);
+                                let _ = guard.remove_file(&rel);
+                            }
+                            SearchIndexOp::Rebuild { root } => {
+                                if let Ok(rebuilt) = VaultSearchIndex::build_for_vault_root(&root) {
+                                    *guard = rebuilt;
+                                }
                             }
                         }
                     }
-                    index
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                view.search_index = Some(index);
                 view.search_index_task = None;
                 if !view.pending_search_ops.is_empty() {
                     view.spawn_background_search_ops(cx);
+                }
+                if let Some(ModalOverlay::FullTextSearch(state)) = view.modal.as_mut()
+                    && let Some(index) = view.search_index.as_ref()
+                    && let Ok(guard) = index.lock()
+                {
+                    state.refresh(Some(&guard));
                 }
                 cx.notify();
             });
@@ -1538,16 +1572,25 @@ impl WorkspaceView {
         timeout: Option<Duration>,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.drain_pending_snapshot_paths();
-        let Some(service) = self.snapshots.as_mut() else {
+        let Some(snapshots) = self.snapshots.clone() else {
             return false;
         };
+        let batch_dirty = std::mem::take(&mut self.pending_snapshot_dirty);
+        let Ok(mut service) = snapshots.lock() else {
+            return false;
+        };
+        for rel in batch_dirty {
+            service.mark_dirty_file(rel);
+        }
         if !service.has_dirty_paths() {
             return false;
         }
         let Ok(Some(outcome)) = service.snapshot_dirty_now(timeout) else {
             return false;
         };
+        self.cached_snapshot_branch = service.current_branch_name();
+        self.cached_last_snapshot_at = service.last_snapshot_at();
+        drop(service);
         self.idle_snapshot_task = None;
         if self.versions_panel_open {
             self.refresh_versions_panel(cx);
@@ -1669,7 +1712,12 @@ impl WorkspaceView {
                 .set_entries(None, Vec::new(), Vec::new(), Vec::new());
             return;
         };
-        let Some(service) = self.snapshots.as_mut() else {
+        let Some(snapshots) = self.snapshots.as_ref() else {
+            self.versions_panel
+                .set_entries(Some(rel), Vec::new(), Vec::new(), Vec::new());
+            return;
+        };
+        let Ok(mut service) = snapshots.lock() else {
             self.versions_panel
                 .set_entries(Some(rel), Vec::new(), Vec::new(), Vec::new());
             return;
@@ -1837,12 +1885,16 @@ impl WorkspaceView {
         let Some(target_editor) = self.workspace.focused_tab().map(|tab| tab.editor.clone()) else {
             return false;
         };
-        let Some(service) = self.snapshots.as_ref() else {
+        let Some(snapshots) = self.snapshots.as_ref() else {
+            return false;
+        };
+        let Ok(service) = snapshots.lock() else {
             return false;
         };
         let Ok(bytes) = service.read_version_bytes(&entry.blob_oid) else {
             return false;
         };
+        drop(service);
         let vim_enabled = target_editor.read(cx).vim().is_enabled();
         let mut state = EditorState::from_bytes(bytes);
         state.set_read_only(true);
@@ -1895,11 +1947,12 @@ impl WorkspaceView {
         let Some(preview) = self.version_preview.take() else {
             return false;
         };
-        let restored_text = match self
-            .snapshots
-            .as_ref()
-            .map(|service| service.read_version_utf8(&preview.entry.blob_oid))
-        {
+        let restored_text = match self.snapshots.as_ref().and_then(|snapshots| {
+            snapshots
+                .lock()
+                .ok()
+                .map(|service| service.read_version_utf8(&preview.entry.blob_oid))
+        }) {
             Some(Ok(text)) => text,
             _ => {
                 self.focus_current(window, cx);
@@ -1918,9 +1971,13 @@ impl WorkspaceView {
                 .update(cx, |editor, _| editor.state().save());
         }
 
-        if let Some(service) = self.snapshots.as_mut() {
+        if let Some(snapshots) = self.snapshots.as_ref()
+            && let Ok(mut service) = snapshots.lock()
+        {
             service.mark_dirty_file(preview.rel_path.clone());
             let _ = service.snapshot_dirty_now(None);
+            self.cached_snapshot_branch = service.current_branch_name();
+            self.cached_last_snapshot_at = service.last_snapshot_at();
         }
 
         let applied = preview.target_editor.update(cx, |editor, cx| {
@@ -2191,8 +2248,15 @@ impl WorkspaceView {
             if let Some(index) = self.backlinks_index.as_mut() {
                 index.upsert_file_text(rel_path, &body);
             }
-            if let Some(search) = self.search_index.as_mut() {
-                let _ = search.upsert_file(rel_path, &canonical);
+            if self.search_index.is_some() {
+                let bytes = body.as_bytes().to_vec();
+                let disk_hash = anthology_vault::disk_guard::DiskHash::of_bytes(&bytes);
+                self.pending_search_ops.push(SearchIndexOp::Upsert {
+                    rel: rel_path.to_path_buf(),
+                    bytes,
+                    disk_hash,
+                });
+                self.spawn_background_search_ops(cx);
             }
             self.refresh_backlinks_for_active(cx);
             cx.notify();
@@ -2262,9 +2326,9 @@ impl WorkspaceView {
         let Some(session) = self.session_snapshot(cx) else {
             return;
         };
-        let queue = self.session_save_queue.clone();
+        let coord = self.session_save.clone();
         let should_spawn = {
-            let Ok(mut guard) = queue.lock() else {
+            let Ok(mut guard) = coord.queue.lock() else {
                 return;
             };
             guard.pending = Some((path, session));
@@ -2281,8 +2345,11 @@ impl WorkspaceView {
         cx.background_executor()
             .spawn(async move {
                 loop {
+                    let Ok(_write_guard) = coord.write_lock.lock() else {
+                        break;
+                    };
                     let next = {
-                        let Ok(mut guard) = queue.lock() else {
+                        let Ok(mut guard) = coord.queue.lock() else {
                             break;
                         };
                         match guard.pending.take() {
@@ -2306,6 +2373,12 @@ impl WorkspaceView {
         let Some(session) = self.session_snapshot(cx) else {
             return;
         };
+        let Ok(_write_guard) = self.session_save.write_lock.lock() else {
+            return;
+        };
+        if let Ok(mut guard) = self.session_save.queue.lock() {
+            guard.pending = None;
+        }
         let _ = session.save(path);
     }
 
@@ -2519,10 +2592,11 @@ impl WorkspaceView {
 
     fn ensure_search_index(&mut self) {
         if self.search_index.is_none()
+            && self.search_index_task.is_none()
             && let Some(vault) = self.vault.as_deref()
             && let Ok(index) = VaultSearchIndex::build_for_vault(vault)
         {
-            self.search_index = Some(index);
+            self.search_index = Some(std::sync::Arc::new(std::sync::Mutex::new(index)));
         }
     }
 
@@ -2762,11 +2836,15 @@ impl WorkspaceView {
             if self.backlinks_index.is_some() {
                 self.backlinks_index = Some(VaultBacklinksIndex::build_for_vault(vault));
             }
-            if self.search_index.is_some()
-                && let Ok(index) = VaultSearchIndex::build_for_vault(vault)
-            {
-                self.search_index = Some(index);
+            if self.search_index.is_some() {
+                self.pending_search_ops.clear();
+                self.pending_search_ops.push(SearchIndexOp::Rebuild {
+                    root: vault_root.clone(),
+                });
             }
+        }
+        if !self.pending_search_ops.is_empty() {
+            self.spawn_background_search_ops(cx);
         }
         if self.sidebar_open {
             self.file_tree.refresh(self.vault.as_deref());
@@ -2853,11 +2931,15 @@ impl WorkspaceView {
             if self.backlinks_index.is_some() {
                 self.backlinks_index = Some(VaultBacklinksIndex::build_for_vault(vault));
             }
-            if self.search_index.is_some()
-                && let Ok(index) = VaultSearchIndex::build_for_vault(vault)
-            {
-                self.search_index = Some(index);
+            if self.search_index.is_some() {
+                self.pending_search_ops.clear();
+                self.pending_search_ops.push(SearchIndexOp::Rebuild {
+                    root: vault_root.clone(),
+                });
             }
+        }
+        if !self.pending_search_ops.is_empty() {
+            self.spawn_background_search_ops(cx);
         }
         if self.sidebar_open {
             self.file_tree.refresh(self.vault.as_deref());
@@ -3527,14 +3609,17 @@ impl WorkspaceView {
         }
 
         if key == "backspace" {
-            let search_index = self.search_index.as_ref();
+            let guard = self
+                .search_index
+                .as_ref()
+                .and_then(|index| index.lock().ok());
             if let Some(modal) = self.modal.as_mut() {
                 match modal {
                     ModalOverlay::QuickOpen(state) => {
                         state.pop_char();
                     }
                     ModalOverlay::FullTextSearch(state) => {
-                        state.pop_char(search_index);
+                        state.pop_char(guard.as_deref());
                     }
                     ModalOverlay::LinkPicker(state) => {
                         state.pop_char();
@@ -3551,9 +3636,12 @@ impl WorkspaceView {
         }
 
         if mods.alt && key.eq_ignore_ascii_case("c") {
-            let search_index = self.search_index.as_ref();
+            let guard = self
+                .search_index
+                .as_ref()
+                .and_then(|index| index.lock().ok());
             if let Some(ModalOverlay::FullTextSearch(state)) = self.modal.as_mut() {
-                state.toggle_case_sensitive(search_index);
+                state.toggle_case_sensitive(guard.as_deref());
                 cx.stop_propagation();
                 cx.notify();
                 return;
@@ -3564,11 +3652,14 @@ impl WorkspaceView {
             && !mods.alt
             && let Some(text) = printable_input(keystroke)
         {
-            let search_index = self.search_index.as_ref();
+            let guard = self
+                .search_index
+                .as_ref()
+                .and_then(|index| index.lock().ok());
             if let Some(modal) = self.modal.as_mut() {
                 match modal {
                     ModalOverlay::QuickOpen(state) => state.push_str(&text),
-                    ModalOverlay::FullTextSearch(state) => state.push_str(&text, search_index),
+                    ModalOverlay::FullTextSearch(state) => state.push_str(&text, guard.as_deref()),
                     ModalOverlay::LinkPicker(state) => state.push_str(&text),
                     ModalOverlay::RenameNote(state) => state.push_str(&text),
                     ModalOverlay::ConfirmCloseTab(_) => {}
@@ -3758,13 +3849,11 @@ impl WorkspaceView {
                             self.spawn_background_search_ops(cx);
                         }
                     }
-                    if let Some(rel) = Self::vault_rel_path(&vault_root, &path) {
-                        if let Some(service) = self.snapshots.as_mut() {
-                            service.mark_dirty_file(rel);
-                            self.spawn_background_snapshot(cx);
-                        } else if self.snapshot_task.is_some() {
-                            self.pending_snapshot_dirty.push(rel);
-                        }
+                    if let Some(rel) = Self::vault_rel_path(&vault_root, &path)
+                        && self.snapshots.is_some()
+                    {
+                        self.pending_snapshot_dirty.push(rel);
+                        self.spawn_background_snapshot(cx);
                     }
                 }
                 self.refresh_backlinks_for_active(cx);
@@ -5756,11 +5845,29 @@ impl WorkspaceView {
             .whitespace_nowrap();
         let vault_name = self.vault.as_ref().map(|vault| vault.name());
         let now_secs = now_epoch_secs();
-        let snapshot_label = self
-            .snapshots
-            .as_ref()
-            .map(|service| service.status_label(now_secs))
-            .unwrap_or_else(|| NO_SNAPSHOTS.to_owned());
+        let snapshot_label = if let Some(snapshots) = self.snapshots.as_ref() {
+            if let Ok(service) = snapshots.try_lock() {
+                service.status_label(now_secs)
+            } else {
+                match (
+                    self.cached_snapshot_branch.as_deref(),
+                    self.cached_last_snapshot_at,
+                ) {
+                    (Some(branch), Some(ts)) => {
+                        let age = crate::versions::format_relative_snapshot_age(ts, now_secs);
+                        format!("{branch} \u{00B7} snapshot {age}")
+                    }
+                    (Some(branch), None) => format!("{branch} \u{00B7} No snapshots yet"),
+                    (None, Some(ts)) => {
+                        let age = crate::versions::format_relative_snapshot_age(ts, now_secs);
+                        format!("Snapshot {age}")
+                    }
+                    (None, None) => NO_SNAPSHOTS.to_owned(),
+                }
+            }
+        } else {
+            NO_SNAPSHOTS.to_owned()
+        };
 
         if let Some(preview) = self.version_preview.as_ref() {
             let formatted = format_version_timestamp(preview.entry.timestamp, now_secs);
@@ -6424,9 +6531,12 @@ impl WorkspaceView {
                     .child("Aa")
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
-                        let index = this.search_index.as_ref();
+                        let guard = this
+                            .search_index
+                            .as_ref()
+                            .and_then(|index| index.lock().ok());
                         if let Some(ModalOverlay::FullTextSearch(state)) = this.modal.as_mut() {
-                            state.toggle_case_sensitive(index);
+                            state.toggle_case_sensitive(guard.as_deref());
                             cx.notify();
                         }
                     })),

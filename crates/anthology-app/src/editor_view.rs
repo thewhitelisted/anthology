@@ -629,14 +629,21 @@ impl EditorView {
         &self.shaped_line_cache
     }
 
-    pub fn set_today_override(&mut self, today: Date) {
-        self.today_override = Some(today);
+    fn set_today(&mut self, today: Date) -> bool {
+        self.vim.registry_mut().set_today(today);
         if self.today != today {
             self.today = today;
             self.block_height_cache.invalidate_all();
             self.layout_key = None;
+            true
+        } else {
+            false
         }
-        self.vim.registry_mut().set_today(today);
+    }
+
+    pub fn set_today_override(&mut self, today: Date) {
+        self.today_override = Some(today);
+        self.set_today(today);
     }
 
     pub fn has_inline_popover(&self) -> bool {
@@ -1059,10 +1066,7 @@ impl EditorView {
 
     fn refresh_today(&mut self) -> bool {
         let today = self.today_override.unwrap_or_else(|| local_now().date());
-        self.vim.registry_mut().set_today(today);
-        let changed = today != self.today;
-        self.today = today;
-        changed
+        self.set_today(today)
     }
 
     fn start_completion_feedback(
@@ -1661,8 +1665,7 @@ impl EditorView {
     ) -> bool {
         self.catch_up_with_other_views();
         if let Some(today) = today {
-            self.today = today;
-            self.vim.registry_mut().set_today(today);
+            self.set_today(today);
         } else {
             self.refresh_today();
         }
@@ -1707,8 +1710,7 @@ impl EditorView {
     ) -> bool {
         self.catch_up_with_other_views();
         if let Some(today) = today {
-            self.today = today;
-            self.vim.registry_mut().set_today(today);
+            self.set_today(today);
         } else {
             self.refresh_today();
         }
