@@ -3,6 +3,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::Rc;
 
+use anthology_text::Content;
+use anthology_vault::disk_guard::DiskHash;
+
 use crate::editor_state::{BufferChange, EditStamp, EditorState, ViewPosition};
 use crate::workspace::TabState;
 
@@ -160,8 +163,20 @@ impl NoteText<'_> {
         self.0.state.text()
     }
 
+    pub fn content(&self) -> Option<&Content> {
+        self.0.state.content()
+    }
+
     pub fn file_path(&self) -> Option<&Path> {
         self.0.state.file_path()
+    }
+
+    pub fn canonical_path(&self) -> Option<&Path> {
+        self.0.state.canonical_path()
+    }
+
+    pub fn disk_hash(&self) -> Option<DiskHash> {
+        self.0.state.disk_hash()
     }
 
     pub fn is_dirty(&self) -> bool {

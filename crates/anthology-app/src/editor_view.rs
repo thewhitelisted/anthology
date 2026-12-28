@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anthology_layout::{
-    BoxKind, CaretShape, CursorState, Layout, LayoutConfig, RunKind, RunStyle, TokenClass,
-    VisualLineLayout,
+    BlockHeightCache, BoxKind, CaretShape, CursorState, Layout, LayoutConfig, RunKind, RunStyle,
+    TokenClass, VisualLineLayout,
 };
 use anthology_math::MathPrimitive;
 use anthology_parse::{BlockKind, Inline, Span, TaskState};
@@ -50,7 +50,7 @@ use crate::pill::{
     IconShape, PILL_ICON_GAP, PILL_ICON_SIZE, PillIcon, invalid_token_error_message, token_class,
 };
 use crate::session::relative_session_path;
-use crate::shaper::{GpuiTextShaper, pill_geometry, pixels_to_f32};
+use crate::shaper::{GpuiTextShaper, ShapedLineCache, pill_geometry, pixels_to_f32};
 use crate::task_feedback::{CompletionFeedback, Toast};
 use crate::theme::{EditorTheme, TaskTone};
 use crate::vault::DiskVault;
@@ -266,6 +266,8 @@ pub struct EditorView {
     vault_root: Option<PathBuf>,
     inline_popover: Option<InlinePopover>,
     math_cache: Arc<MathRenderCache>,
+    shaped_line_cache: Arc<ShapedLineCache>,
+    block_height_cache: BlockHeightCache,
     snippets: SnippetStack,
     source_mode: bool,
     autosave_delay: Duration,
@@ -326,6 +328,8 @@ impl EditorView {
             vault_root: None,
             inline_popover: None,
             math_cache: Arc::new(MathRenderCache::new()),
+            shaped_line_cache: Arc::new(ShapedLineCache::new()),
+            block_height_cache: BlockHeightCache::new(),
             snippets: SnippetStack::new(),
             source_mode: false,
             autosave_delay: DEFAULT_AUTOSAVE_DELAY,
@@ -608,6 +612,8 @@ impl EditorView {
 
     pub fn set_theme(&mut self, theme: EditorTheme, cx: &mut Context<Self>) {
         self.theme = theme;
+        self.block_height_cache.invalidate_all();
+        self.layout_key = None;
         cx.notify();
     }
 
@@ -615,9 +621,21 @@ impl EditorView {
         &self.theme
     }
 
+    pub fn block_height_cache(&self) -> &BlockHeightCache {
+        &self.block_height_cache
+    }
+
+    pub fn shaped_line_cache(&self) -> &Arc<ShapedLineCache> {
+        &self.shaped_line_cache
+    }
+
     pub fn set_today_override(&mut self, today: Date) {
         self.today_override = Some(today);
-        self.today = today;
+        if self.today != today {
+            self.today = today;
+            self.block_height_cache.invalidate_all();
+            self.layout_key = None;
+        }
         self.vim.registry_mut().set_today(today);
     }
 
@@ -1951,11 +1969,17 @@ impl EditorView {
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {
-        utf16_offset_to_utf8(&self.note.text().text(), offset)
+        self.note
+            .text()
+            .content()
+            .map_or(0, |content| content.utf16_to_utf8(offset))
     }
 
     fn offset_to_utf16(&self, offset: usize) -> usize {
-        utf8_offset_to_utf16(&self.note.text().text(), offset)
+        self.note
+            .text()
+            .content()
+            .map_or(0, |content| content.utf8_to_utf16(offset))
     }
 
     fn range_from_utf16(&self, range_utf16: &Range<usize>) -> Range<usize> {
@@ -1967,13 +1991,13 @@ impl EditorView {
     }
 
     pub fn status(&mut self) -> EditorStatus {
-        let state = self.note.state();
+        let mut state = self.note.state();
         let (line, column) = state.caret_line_column().unwrap_or((1, 1));
-        let text = state.text();
-        let word_count = count_words(&text);
+        let word_count = state.word_count();
         let head = state.selection().head;
         let enabled = self.vim.is_enabled();
-        let search_match_count = if enabled {
+        let search_match_count = if enabled && self.vim.engine().search_highlight_active() {
+            let text = state.text();
             self.vim.engine().search_match_status(&text, head)
         } else {
             None
@@ -2204,14 +2228,14 @@ impl EntityInputHandler for EditorView {
 struct PaintedTextRun {
     origin: Point<Pixels>,
     line_height: Pixels,
-    shaped: ShapedLine,
+    shaped: Arc<ShapedLine>,
 }
 
 struct PaintedInlineBox {
     background: PaintQuad,
     label_origin: Point<Pixels>,
     label_height: Pixels,
-    label: ShapedLine,
+    label: Arc<ShapedLine>,
 }
 
 struct PaintedPath {
@@ -2368,13 +2392,14 @@ impl Element for EditorCanvasElement {
     ) -> Self::PrepaintState {
         let total_width = pixels_to_f32(bounds.size.width).max(120.0);
         let height = pixels_to_f32(bounds.size.height).max(120.0);
-        let (theme, today, math_cache, source_mode, num_opt, rel_opt) = {
+        let (theme, today, math_cache, shaped_line_cache, source_mode, num_opt, rel_opt) = {
             let view = self.editor.read(cx);
             let (num, rel) = view.line_number_mode();
             (
                 view.theme.clone(),
                 view.today,
                 view.math_cache.clone(),
+                view.shaped_line_cache.clone(),
                 view.source_mode,
                 num,
                 rel,
@@ -2391,11 +2416,12 @@ impl Element for EditorCanvasElement {
             max_width: Some(width),
             viewport_height: height,
         };
-        let shaper = GpuiTextShaper::with_math_cache(
+        let shaper = GpuiTextShaper::with_caches(
             window.text_system().clone(),
             theme.clone(),
             today,
             math_cache.clone(),
+            shaped_line_cache,
         );
         let (layout_key, layout) = self.editor.update(cx, |view, _| {
             let (stamp, cursor) = {
@@ -2421,7 +2447,8 @@ impl Element for EditorCanvasElement {
                     if source_mode {
                         view.note.state().build_source_layout(&shaper, config)
                     } else {
-                        view.note.state().build_layout(&shaper, config)
+                        let state = view.note.state();
+                        state.build_layout_cached(&mut view.block_height_cache, &shaper, config)
                     }
                 })
                 .map(|mut layout| {
@@ -2520,11 +2547,11 @@ impl Element for EditorCanvasElement {
         let mut strike_quads = Vec::new();
         let body_sample = shaper.shape_styled_text("x", RunStyle::BODY);
 
-        for line in layout.lines() {
+        let all_lines = layout.lines();
+        let first_visible = all_lines.partition_point(|line| line.y + line.height < scroll_y);
+        let end_visible = all_lines.partition_point(|line| line.y <= scroll_y + height);
+        for line in &all_lines[first_visible..end_visible] {
             let line_top = line.y - scroll_y;
-            if line_top + line.height < 0.0 || line_top > height {
-                continue;
-            }
 
             let hang = heading_hang_offset(line);
 

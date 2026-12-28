@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anthology_parse::{Inline, parse};
@@ -122,9 +122,18 @@ fn note_display_name(path: &Path) -> String {
     }
 }
 
-fn format_task_item(row: &Row, section: SectionKind, today: Date) -> AgendaTaskItem {
-    let (title, inline_tags) = split_title_and_inline_tags(&row.text);
+fn format_task_item(
+    row: &Row,
+    section: SectionKind,
+    today: Date,
+    parsed_tasks: &HashMap<PathBuf, HashMap<usize, (String, Vec<String>)>>,
+) -> AgendaTaskItem {
     let rel_path = row.loc.path.path().to_path_buf();
+    let (title, inline_tags) = parsed_tasks
+        .get(&rel_path)
+        .and_then(|file_map| file_map.get(&row.loc.byte_offset))
+        .cloned()
+        .unwrap_or_else(|| split_title_and_inline_tags(&row.text));
     let note_name = note_display_name(&rel_path);
     let placement = row.dates.placement();
 
@@ -210,6 +219,8 @@ fn read_note_bytes_and_text(full_path: &Path) -> Option<(Vec<u8>, String)> {
 pub struct AgendaState {
     index: AgendaIndex,
     indexed_files: HashMap<PathBuf, Vec<u8>>,
+    parsed_tasks: HashMap<PathBuf, HashMap<usize, (String, Vec<String>)>>,
+    open_task_files: HashSet<PathBuf>,
     collapsed: [bool; 4],
     selected: usize,
 }
@@ -220,6 +231,8 @@ impl AgendaState {
         Self {
             index: AgendaIndex::new(task_date),
             indexed_files: HashMap::new(),
+            parsed_tasks: HashMap::new(),
+            open_task_files: HashSet::new(),
             collapsed: [false, false, false, true],
             selected: 0,
         }
@@ -230,11 +243,38 @@ impl AgendaState {
         for entry in collect_vault_notes(vault) {
             let full_path = vault.root().join(&entry.path);
             if let Some((bytes, body)) = read_note_bytes_and_text(&full_path) {
-                state.refresh_file_from_bytes(&entry.path, bytes, &body);
+                state.ingest_file_from_bytes(&entry.path, bytes, &body);
             }
         }
         state.select_first_task_or_header();
         state
+    }
+
+    fn ingest_rows(&mut self, rel_path: &Path, rows: Vec<Row>) {
+        let path_buf = rel_path.to_path_buf();
+        let has_open = rows.iter().any(|row| row.state == TaskState::Open);
+        if has_open {
+            self.open_task_files.insert(path_buf.clone());
+        } else {
+            self.open_task_files.remove(&path_buf);
+        }
+        if rows.is_empty() {
+            self.parsed_tasks.remove(&path_buf);
+        } else {
+            let mut file_parsed = HashMap::with_capacity(rows.len());
+            for row in &rows {
+                file_parsed.insert(row.loc.byte_offset, split_title_and_inline_tags(&row.text));
+            }
+            self.parsed_tasks.insert(path_buf, file_parsed);
+        }
+        let vault_path = VaultPath::new(rel_path);
+        let _ = self.index.apply_file(&vault_path, rows);
+    }
+
+    fn ingest_file_from_bytes(&mut self, rel_path: &Path, bytes: Vec<u8>, body: &str) {
+        self.indexed_files.insert(rel_path.to_path_buf(), bytes);
+        let rows = rows_from_text(rel_path, body);
+        self.ingest_rows(rel_path, rows);
     }
 
     pub fn indexed_bytes(&self, rel_path: &Path) -> Option<&[u8]> {
@@ -253,10 +293,7 @@ impl AgendaState {
     }
 
     pub fn refresh_file_from_bytes(&mut self, rel_path: &Path, bytes: Vec<u8>, body: &str) {
-        self.indexed_files.insert(rel_path.to_path_buf(), bytes);
-        let vault_path = VaultPath::new(rel_path);
-        let rows = rows_from_text(rel_path, body);
-        let _ = self.index.apply_file(&vault_path, rows);
+        self.ingest_file_from_bytes(rel_path, bytes, body);
         self.clamp_selection();
     }
 
@@ -264,9 +301,14 @@ impl AgendaState {
         self.refresh_file_from_bytes(rel_path, body.as_bytes().to_vec(), body);
     }
 
+    pub fn remove_file(&mut self, rel_path: &Path) {
+        self.indexed_files.remove(rel_path);
+        self.ingest_rows(rel_path, Vec::new());
+        self.clamp_selection();
+    }
+
     pub fn refresh_file_from_disk(&mut self, vault_root: &Path, rel_path: &Path) {
         let full_path = vault_root.join(rel_path);
-        let vault_path = VaultPath::new(rel_path);
         let rows = match read_note_bytes_and_text(&full_path) {
             Some((bytes, body)) => {
                 self.indexed_files.insert(rel_path.to_path_buf(), bytes);
@@ -277,7 +319,7 @@ impl AgendaState {
                 Vec::new()
             }
         };
-        let _ = self.index.apply_file(&vault_path, rows);
+        self.ingest_rows(rel_path, rows);
         self.clamp_selection();
     }
 
@@ -297,12 +339,7 @@ impl AgendaState {
     }
 
     pub fn open_task_note_count(&self) -> usize {
-        self.index
-            .rows()
-            .filter(|row| row.state == TaskState::Open)
-            .map(|row| row.loc.path.path())
-            .collect::<BTreeSet<_>>()
-            .len()
+        self.open_task_files.len()
     }
 
     pub fn is_section_collapsed(&self, kind: SectionKind) -> bool {
@@ -326,28 +363,43 @@ impl AgendaState {
             SectionKind::Overdue => self
                 .index
                 .overdue()
-                .map(|row| format_task_item(row, kind, today))
+                .map(|row| format_task_item(row, kind, today, &self.parsed_tasks))
                 .collect(),
             SectionKind::Today => self
                 .index
                 .today_rows()
-                .map(|row| format_task_item(row, kind, today))
+                .map(|row| format_task_item(row, kind, today, &self.parsed_tasks))
                 .collect(),
             SectionKind::Upcoming => self
                 .index
                 .upcoming()
-                .map(|row| format_task_item(row, kind, today))
+                .map(|row| format_task_item(row, kind, today, &self.parsed_tasks))
                 .collect(),
             SectionKind::Inbox => self
                 .index
                 .inbox()
-                .map(|row| format_task_item(row, kind, today))
+                .map(|row| format_task_item(row, kind, today, &self.parsed_tasks))
                 .collect(),
         }
     }
 
+    pub fn visible_count(&self) -> usize {
+        let mut total = 0usize;
+        for kind in SECTION_ORDER {
+            let count = self.index.count(kind);
+            if count == 0 {
+                continue;
+            }
+            total += 1;
+            if !self.is_section_collapsed(kind) {
+                total += count;
+            }
+        }
+        total
+    }
+
     pub fn visible_items(&self) -> Vec<AgendaNavItem> {
-        let mut items = Vec::new();
+        let mut items = Vec::with_capacity(self.visible_count());
         for kind in SECTION_ORDER {
             let count = self.index.count(kind);
             if count == 0 {
@@ -374,7 +426,42 @@ impl AgendaState {
     }
 
     pub fn selected_item(&self) -> Option<AgendaNavItem> {
-        self.visible_items().into_iter().nth(self.selected)
+        let mut remaining = self.selected;
+        let today = self.index.today();
+        for kind in SECTION_ORDER {
+            let count = self.index.count(kind);
+            if count == 0 {
+                continue;
+            }
+            let collapsed = self.is_section_collapsed(kind);
+            if remaining == 0 {
+                return Some(AgendaNavItem::Section {
+                    kind,
+                    count,
+                    flagged: self.index.flagged(kind),
+                    collapsed,
+                });
+            }
+            remaining -= 1;
+            if !collapsed {
+                if remaining < count {
+                    let row = match kind {
+                        SectionKind::Overdue => self.index.overdue().nth(remaining),
+                        SectionKind::Today => self.index.today_rows().nth(remaining),
+                        SectionKind::Upcoming => self.index.upcoming().nth(remaining),
+                        SectionKind::Inbox => self.index.inbox().nth(remaining),
+                    }?;
+                    return Some(AgendaNavItem::Task(format_task_item(
+                        row,
+                        kind,
+                        today,
+                        &self.parsed_tasks,
+                    )));
+                }
+                remaining -= count;
+            }
+        }
+        None
     }
 
     pub fn selected_task(&self) -> Option<AgendaTaskItem> {
@@ -385,7 +472,7 @@ impl AgendaState {
     }
 
     pub fn select(&mut self, index: usize) -> bool {
-        let len = self.visible_items().len();
+        let len = self.visible_count();
         if index < len {
             self.selected = index;
             true
@@ -395,19 +482,24 @@ impl AgendaState {
     }
 
     pub fn select_first_task_or_header(&mut self) {
-        let items = self.visible_items();
-        if let Some(pos) = items
-            .iter()
-            .position(|item| matches!(item, AgendaNavItem::Task(_)))
-        {
-            self.selected = pos;
-        } else {
-            self.selected = 0;
+        let mut idx = 0usize;
+        for kind in SECTION_ORDER {
+            let count = self.index.count(kind);
+            if count == 0 {
+                continue;
+            }
+            let collapsed = self.is_section_collapsed(kind);
+            idx += 1;
+            if !collapsed {
+                self.selected = idx;
+                return;
+            }
         }
+        self.selected = 0;
     }
 
     pub fn move_up(&mut self) {
-        let len = self.visible_items().len();
+        let len = self.visible_count();
         if len == 0 {
             self.selected = 0;
             return;
@@ -416,7 +508,7 @@ impl AgendaState {
     }
 
     pub fn move_down(&mut self) {
-        let len = self.visible_items().len();
+        let len = self.visible_count();
         if len == 0 {
             self.selected = 0;
             return;
@@ -431,7 +523,7 @@ impl AgendaState {
     }
 
     pub fn select_last(&mut self) {
-        let len = self.visible_items().len();
+        let len = self.visible_count();
         self.selected = len.saturating_sub(1);
     }
 
@@ -462,7 +554,7 @@ impl AgendaState {
     }
 
     fn clamp_selection(&mut self) {
-        let len = self.visible_items().len();
+        let len = self.visible_count();
         if len == 0 {
             self.selected = 0;
         } else if self.selected >= len {

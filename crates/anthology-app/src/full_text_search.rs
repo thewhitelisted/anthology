@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use anthology_vault::db::{FileRecord, VaultDb};
-use anthology_vault::disk_guard::read_guarded;
+use anthology_vault::disk_guard::{DiskHash, read_guarded};
 
 use crate::fuzzy_finder::collect_vault_notes;
 use crate::vault::VaultSource;
@@ -47,10 +47,19 @@ impl VaultSearchIndex {
 
     pub fn upsert_file(&mut self, rel_path: &Path, full_path: &Path) -> Result<(), String> {
         let read = read_guarded(full_path).map_err(|err| err.to_string())?;
-        let (bom_len, raw) = if let Some(stripped) = read.bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        self.upsert_file_from_bytes(rel_path, &read.bytes, read.disk_hash)
+    }
+
+    pub fn upsert_file_from_bytes(
+        &mut self,
+        rel_path: &Path,
+        bytes: &[u8],
+        disk_hash: DiskHash,
+    ) -> Result<(), String> {
+        let (bom_len, raw) = if let Some(stripped) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
             (3u8, stripped)
         } else {
-            (0u8, read.bytes.as_slice())
+            (0u8, bytes)
         };
         let Ok(body) = std::str::from_utf8(raw) else {
             return Ok(());
@@ -59,10 +68,10 @@ impl VaultSearchIndex {
         let record = FileRecord {
             path: path_str.clone(),
             folded_path: path_str.to_lowercase(),
-            disk_hash: read.disk_hash,
+            disk_hash,
             mtime_ns: 0,
             ctime_ns: 0,
-            size: read.bytes.len() as u64,
+            size: bytes.len() as u64,
             inode: 0,
             bom_len,
             stale: false,
