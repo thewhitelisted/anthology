@@ -3925,7 +3925,8 @@ impl WorkspaceView {
             .filter(|rel| vault_root.join(rel).is_file())
             .or_else(|| {
                 let vault = self.vault.as_deref()?;
-                let needle = trimmed.trim_end_matches(".md").to_ascii_lowercase();
+                let lowered = trimmed.to_ascii_lowercase();
+                let needle = lowered.trim_end_matches(".md");
                 collect_vault_notes(vault)
                     .into_iter()
                     .find(|entry| {

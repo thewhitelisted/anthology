@@ -299,6 +299,7 @@ fn cmd_click_and_cmd_shift_click_links_work_while_plain_click_never_navigates(
 ) {
     let dir = seed_vault();
     let (workspace, cx) = open_workspace(cx, dir.path(), "projects/hub.md");
+    cx.update(|window, _| window.activate_window());
     cx.simulate_window_resize(cx.window_handle(), gpui::size(px(1000.0), px(700.0)));
     cx.run_until_parked();
 
@@ -358,6 +359,7 @@ fn cmd_click_and_cmd_shift_click_links_work_while_plain_click_never_navigates(
 fn cmd_click_external_url_and_wikilink_and_cmd_hover_cursor(cx: &mut TestAppContext) {
     let dir = seed_vault();
     let (workspace, cx) = open_workspace(cx, dir.path(), "projects/hub.md");
+    cx.update(|window, _| window.activate_window());
     cx.simulate_window_resize(cx.window_handle(), gpui::size(px(1000.0), px(700.0)));
     cx.run_until_parked();
 
@@ -458,6 +460,7 @@ fn cmd_v_paste_works_in_link_picker_and_quick_open_modals(cx: &mut TestAppContex
 fn versions_panel_scrolls_and_modal_wheel_scroll_moves_selection(cx: &mut TestAppContext) {
     let dir = seed_vault();
     let (workspace, cx) = open_workspace(cx, dir.path(), "projects/hub.md");
+    cx.update(|window, _| window.activate_window());
     cx.simulate_window_resize(cx.window_handle(), gpui::size(px(1000.0), px(700.0)));
     cx.run_until_parked();
 
@@ -491,6 +494,7 @@ fn versions_panel_scrolls_and_modal_wheel_scroll_moves_selection(cx: &mut TestAp
 fn date_popover_tabs_switch_kind_and_support_paste_editing(cx: &mut TestAppContext) {
     let dir = seed_vault();
     let (workspace, cx) = open_workspace(cx, dir.path(), "projects/hub.md");
+    cx.update(|window, _| window.activate_window());
     cx.simulate_window_resize(cx.window_handle(), gpui::size(px(1000.0), px(700.0)));
     cx.run_until_parked();
 
@@ -543,8 +547,9 @@ fn modal_restores_file_tree_focus_and_confirm_close_supports_cmd_d(cx: &mut Test
 
     cx.dispatch_action(ToggleSidebar);
     cx.run_until_parked();
-    workspace.update_in(cx, |ws, window, _| {
+    workspace.update_in(cx, |ws, window, cx| {
         ws.focus_file_tree(window);
+        cx.notify();
     });
     cx.run_until_parked();
     assert!(workspace.read_with(cx, |ws, _| ws.is_sidebar_open()));
@@ -590,4 +595,79 @@ fn modal_restores_file_tree_focus_and_confirm_close_supports_cmd_d(cx: &mut Test
     cx.simulate_keystrokes("cmd-d");
     cx.run_until_parked();
     assert_eq!(workspace.read_with(cx, |ws, _| ws.active_modal()), None);
+}
+
+#[gpui::test]
+fn cmd_hover_state_clears_on_cmd_click_pointer_leave_and_blur(cx: &mut TestAppContext) {
+    let dir = seed_vault();
+    let (workspace, cx) = open_workspace(cx, dir.path(), "projects/hub.md");
+    cx.update(|window, _| window.activate_window());
+    cx.simulate_window_resize(cx.window_handle(), gpui::size(px(1000.0), px(700.0)));
+    cx.run_until_parked();
+
+    let text = focused_text(&workspace, cx);
+    let rust_off = text.find("Rust").expect("Rust link");
+    let rust_pt = screen_point_for_offset(&workspace, cx, rust_off);
+
+    cx.simulate_mouse_move(rust_pt, None, Modifiers::command());
+    cx.run_until_parked();
+    let (cursor, has_hint) = workspace.read_with(cx, |ws, cx| {
+        let ed = ws.focused_editor().expect("editor").read(cx);
+        (ed.hovered_cursor(), ed.hovered_link().is_some())
+    });
+    assert_eq!(cursor, CursorStyle::PointingHand);
+    assert!(has_hint);
+
+    cx.simulate_mouse_down(rust_pt, MouseButton::Left, Modifiers::command());
+    cx.simulate_mouse_up(rust_pt, MouseButton::Left, Modifiers::command());
+    cx.run_until_parked();
+    let (cursor_after_click, has_hint_after_click) = workspace.read_with(cx, |ws, cx| {
+        let ed = ws.focused_editor().expect("editor").read(cx);
+        (ed.hovered_cursor(), ed.hovered_link().is_some())
+    });
+    assert_eq!(cursor_after_click, CursorStyle::IBeam);
+    assert!(!has_hint_after_click);
+
+    cx.simulate_mouse_move(rust_pt, None, Modifiers::command());
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |ws, cx| {
+        ws.focused_editor()
+            .expect("editor")
+            .read(cx)
+            .hovered_link()
+            .is_some()
+    }));
+
+    cx.simulate_mouse_move(point(px(2.0), px(2.0)), None, Modifiers::command());
+    cx.run_until_parked();
+    let (cursor_after_leave, has_hint_after_leave) = workspace.read_with(cx, |ws, cx| {
+        let ed = ws.focused_editor().expect("editor").read(cx);
+        (ed.hovered_cursor(), ed.hovered_link().is_some())
+    });
+    assert_eq!(cursor_after_leave, CursorStyle::IBeam);
+    assert!(!has_hint_after_leave);
+
+    cx.simulate_mouse_move(rust_pt, None, Modifiers::command());
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |ws, cx| {
+        ws.focused_editor()
+            .expect("editor")
+            .read(cx)
+            .hovered_link()
+            .is_some()
+    }));
+
+    cx.dispatch_action(ToggleSidebar);
+    cx.run_until_parked();
+    workspace.update_in(cx, |ws, window, cx| {
+        ws.focus_file_tree(window);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let (cursor_after_blur, has_hint_after_blur) = workspace.read_with(cx, |ws, cx| {
+        let ed = ws.focused_editor().expect("editor").read(cx);
+        (ed.hovered_cursor(), ed.hovered_link().is_some())
+    });
+    assert_eq!(cursor_after_blur, CursorStyle::IBeam);
+    assert!(!has_hint_after_blur);
 }

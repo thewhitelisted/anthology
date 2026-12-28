@@ -315,7 +315,6 @@ pub struct EditorView {
     last_layout: Option<Layout>,
     last_bounds: Option<Bounds<Pixels>>,
     last_root_bounds: Option<Bounds<Pixels>>,
-    blur_subscribed: bool,
     hovered_cursor: CursorStyle,
     hovered_link: Option<ResolvedLinkAt>,
     last_mouse_position: Option<Point<Pixels>>,
@@ -385,7 +384,6 @@ impl EditorView {
             last_layout: None,
             last_bounds: None,
             last_root_bounds: None,
-            blur_subscribed: false,
             hovered_cursor: CursorStyle::IBeam,
             hovered_link: None,
             last_mouse_position: None,
@@ -1209,14 +1207,21 @@ impl EditorView {
         if self.subscriptions.is_empty() {
             let focus_handle = self.focus_handle.clone();
             self.subscriptions
-                .push(cx.observe_window_activation(window, |view, _, cx| {
+                .push(cx.observe_window_activation(window, |view, window, cx| {
                     view.refresh_today();
+                    if !window.is_window_active() {
+                        view.clear_hover_state(true, cx);
+                    }
                     cx.notify();
                 }));
             self.subscriptions
                 .push(cx.on_focus_in(&focus_handle, window, |_, _, cx| cx.notify()));
             self.subscriptions
-                .push(cx.on_blur(&focus_handle, window, |_, _, cx| cx.notify()));
+                .push(cx.on_blur(&focus_handle, window, |view, _, cx| {
+                    view.clear_hover_state(true, cx);
+                    view.inline_popover = None;
+                    cx.notify();
+                }));
         }
         let focused = self.focus_handle.is_focused(window) && window.is_window_active();
         self.blink.set_focused(focused, now);
@@ -2090,12 +2095,15 @@ impl EditorView {
         ) else {
             return;
         };
-        if event.modifiers.platform
-            && event.click_count == 1
-            && let Some(link) = self.note.state().link_at_point(layout, x, y)
-        {
+        let clicked_link = if event.modifiers.platform && event.click_count == 1 {
+            self.note.state().link_at_point(layout, x, y)
+        } else {
+            None
+        };
+        if let Some(link) = clicked_link {
             self.inline_popover = None;
             self.drag_tracker.end();
+            self.clear_hover_state(false, cx);
             cx.emit(EditorEvent::LinkClicked {
                 destination: link.destination,
                 split: event.modifiers.shift,
@@ -2152,6 +2160,18 @@ impl EditorView {
                 );
                 cx.notify();
             }
+        }
+    }
+
+    fn clear_hover_state(&mut self, clear_platform: bool, cx: &mut Context<Self>) {
+        self.last_mouse_position = None;
+        if clear_platform {
+            self.platform_held = false;
+        }
+        if self.hovered_link.is_some() || self.hovered_cursor != CursorStyle::IBeam {
+            self.hovered_link = None;
+            self.hovered_cursor = CursorStyle::IBeam;
+            cx.notify();
         }
     }
 
@@ -4292,16 +4312,6 @@ impl EditorView {
 
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.blur_subscribed {
-            self.blur_subscribed = true;
-            let focus_handle = self.focus_handle.clone();
-            let sub = cx.on_blur(&focus_handle, window, |this, _, cx| {
-                if this.inline_popover.take().is_some() {
-                    cx.notify();
-                }
-            });
-            self.subscriptions.push(sub);
-        }
         self.sync_animation_state(window, cx);
         let (has_conflict, is_deleted, non_utf8_view, download_state, generic_read_only) = {
             let state = self.note.state();
@@ -4413,6 +4423,7 @@ impl Render for EditorView {
         } else {
             root = root.child(
                 div()
+                    .id("editor-canvas-viewport")
                     .flex_1()
                     .w_full()
                     .overflow_hidden()
@@ -4421,6 +4432,11 @@ impl Render for EditorView {
                     .px(px(76.0))
                     .py(px(28.0))
                     .cursor(self.hovered_cursor)
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if !*hovered {
+                            this.clear_hover_state(false, cx);
+                        }
+                    }))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                     .on_mouse_move(cx.listener(Self::on_mouse_move))
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
