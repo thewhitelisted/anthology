@@ -3,6 +3,9 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::integrity::{
+    CONFLICT_BANNER_TEXT, ConflictDiff, DELETED_BANNER_TEXT, DownloadState, NonUtf8View,
+};
 use crate::pill::token_class;
 use crate::workspace::TabState;
 use anthology_layout::{
@@ -144,6 +147,9 @@ pub struct EditorState {
     source: DocumentSource,
     status_message: String,
     conflict: Option<Box<SaveConflict>>,
+    deleted_on_disk: bool,
+    non_utf8_view: Option<NonUtf8View>,
+    download_state: Option<DownloadState>,
     read_only_override: bool,
 }
 
@@ -158,6 +164,14 @@ impl EditorState {
 
     pub fn open_file(path: &Path) -> Result<Self, ReadError> {
         Ok(Self::from_read(path, disk_guard::read_guarded(path)?))
+    }
+
+    pub fn open_uncreated(path: PathBuf) -> Self {
+        let source = DocumentSource::File {
+            path,
+            disk_hash: None,
+        };
+        Self::from_loaded(TextBuffer::load(Vec::new()), source)
     }
 
     pub fn from_read(path: &Path, read: GuardedRead) -> Self {
@@ -190,11 +204,15 @@ impl EditorState {
                     source,
                     status_message,
                     conflict: None,
+                    deleted_on_disk: false,
+                    non_utf8_view: None,
+                    download_state: None,
                     read_only_override: false,
                 }
             }
             Loaded::ReadOnly(read_only) => {
-                let offset = read_only.error().file_offset;
+                let view = NonUtf8View::from_bytes(read_only.bytes());
+                let status_message = view.status_bar_text();
                 Self {
                     generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
                     changes: Vec::new(),
@@ -206,8 +224,11 @@ impl EditorState {
                     followed: None,
                     edit_at_caret: false,
                     source,
-                    status_message: format!("Read-only: invalid UTF-8 at file byte {offset}"),
+                    status_message,
                     conflict: None,
+                    deleted_on_disk: false,
+                    non_utf8_view: Some(view),
+                    download_state: None,
                     read_only_override: false,
                 }
             }
@@ -352,8 +373,175 @@ impl EditorState {
         self.conflict.as_deref()
     }
 
+    pub fn is_deleted_on_disk(&self) -> bool {
+        self.deleted_on_disk
+    }
+
+    pub fn mark_deleted_on_disk(&mut self) {
+        self.deleted_on_disk = true;
+        self.conflict = None;
+        self.status_message = DELETED_BANNER_TEXT.to_owned();
+    }
+
+    pub fn is_non_utf8(&self) -> bool {
+        matches!(self.buffer, BufferState::ReadOnly(_))
+    }
+
+    pub fn non_utf8_view(&self) -> Option<&NonUtf8View> {
+        self.non_utf8_view.as_ref()
+    }
+
+    pub fn download_state(&self) -> Option<&DownloadState> {
+        self.download_state.as_ref()
+    }
+
+    pub fn set_download_state(&mut self, state: Option<DownloadState>) {
+        self.download_state = state;
+    }
+
+    pub fn should_autosave(&self) -> bool {
+        !self.is_read_only()
+            && self.conflict.is_none()
+            && !self.deleted_on_disk
+            && self.download_state.is_none()
+            && self.is_dirty()
+            && matches!(
+                self.source,
+                DocumentSource::File {
+                    disk_hash: Some(_),
+                    ..
+                }
+            )
+    }
+
+    pub fn trigger_external_conflict(&mut self, disk_bytes: Vec<u8>) {
+        let Some(path) = self.file_path().map(Path::to_path_buf) else {
+            return;
+        };
+        let actual = DiskHash::of_bytes(&disk_bytes);
+        let expected = self.disk_hash().unwrap_or(actual);
+        self.deleted_on_disk = false;
+        self.conflict = Some(Box::new(SaveConflict {
+            path,
+            expected,
+            actual,
+            disk_bytes,
+        }));
+        self.status_message = CONFLICT_BANNER_TEXT.to_owned();
+    }
+
+    pub fn conflict_diff(&self) -> Option<ConflictDiff> {
+        let conflict = self.conflict.as_deref()?;
+        let disk_raw = conflict
+            .disk_bytes
+            .strip_prefix(&[0xEF, 0xBB, 0xBF])
+            .unwrap_or(&conflict.disk_bytes);
+        let disk_text = String::from_utf8_lossy(disk_raw);
+        let buffer_text = self.text();
+        Some(ConflictDiff::compute(&disk_text, &buffer_text))
+    }
+
+    pub fn resolve_conflict_take_theirs(&mut self) -> Result<Option<Vec<AppliedEdit>>, ReadError> {
+        self.reload_from_disk_with_edits()
+    }
+
+    pub fn resolve_conflict_keep_mine(&mut self) -> Result<SaveOutcome, EditorSaveError> {
+        if self.is_read_only() {
+            self.status_message = "Cannot save read-only file".to_owned();
+            return Err(EditorSaveError::ReadOnly);
+        }
+        let banner_hash = match &self.conflict {
+            Some(conflict) => conflict.actual,
+            None => return self.save(),
+        };
+        let bytes = match &self.buffer {
+            BufferState::Editable(buf) => buf.to_bytes(),
+            BufferState::ReadOnly(_) => return Err(EditorSaveError::ReadOnly),
+        };
+        let path = match &self.source {
+            DocumentSource::File { path, .. } => path.clone(),
+            DocumentSource::Scratch => return Err(EditorSaveError::NoFilePath),
+        };
+        match disk_guard::save_guarded(&path, banner_hash, &bytes) {
+            Ok(outcome) => {
+                if let BufferState::Editable(buf) = &mut self.buffer {
+                    buf.mark_saved();
+                }
+                self.source = DocumentSource::File {
+                    path: path.clone(),
+                    disk_hash: Some(outcome.disk_hash),
+                };
+                self.conflict = None;
+                self.deleted_on_disk = false;
+                self.status_message = format!("Saved {}", path.display());
+                Ok(outcome)
+            }
+            Err(SaveError::Conflict(new_conflict)) => {
+                self.status_message = format!(
+                    "Save blocked: {} modified on disk again",
+                    new_conflict.path.display()
+                );
+                self.conflict = Some(new_conflict.clone());
+                Err(EditorSaveError::Conflict(new_conflict))
+            }
+            Err(SaveError::NotFound { path }) => {
+                self.mark_deleted_on_disk();
+                Err(EditorSaveError::Save(SaveError::NotFound { path }))
+            }
+            Err(err) => {
+                self.status_message = format!("Save failed: {err}");
+                Err(EditorSaveError::Save(err))
+            }
+        }
+    }
+
+    pub fn save_to_recreate(&mut self) -> Result<SaveOutcome, EditorSaveError> {
+        if self.is_read_only() {
+            self.status_message = "Cannot save read-only file".to_owned();
+            return Err(EditorSaveError::ReadOnly);
+        }
+        let bytes = match &self.buffer {
+            BufferState::Editable(buf) => buf.to_bytes(),
+            BufferState::ReadOnly(_) => return Err(EditorSaveError::ReadOnly),
+        };
+        let path = match &self.source {
+            DocumentSource::File { path, .. } => path.clone(),
+            DocumentSource::Scratch => return Err(EditorSaveError::NoFilePath),
+        };
+        match disk_guard::save_new(&path, &bytes) {
+            Ok(outcome) => {
+                if let BufferState::Editable(buf) = &mut self.buffer {
+                    buf.mark_saved();
+                }
+                self.source = DocumentSource::File {
+                    path: path.clone(),
+                    disk_hash: Some(outcome.disk_hash),
+                };
+                self.deleted_on_disk = false;
+                self.conflict = None;
+                self.status_message = format!("Recreated {}", path.display());
+                Ok(outcome)
+            }
+            Err(SaveError::AlreadyExists { path: existing }) => {
+                if let Ok(read) = disk_guard::read_guarded(&existing) {
+                    self.trigger_external_conflict(read.bytes);
+                    if let Some(conflict) = self.conflict.clone() {
+                        return Err(EditorSaveError::Conflict(conflict));
+                    }
+                }
+                Err(EditorSaveError::Save(SaveError::AlreadyExists {
+                    path: existing,
+                }))
+            }
+            Err(err) => {
+                self.status_message = format!("Recreate failed: {err}");
+                Err(EditorSaveError::Save(err))
+            }
+        }
+    }
+
     pub fn close_state(&self) -> TabState {
-        if self.conflict.is_some() {
+        if self.conflict.is_some() || self.deleted_on_disk {
             TabState::Conflicted
         } else if self.is_dirty() {
             TabState::Unsaved
@@ -848,6 +1036,11 @@ impl EditorState {
             );
             return Err(EditorSaveError::Conflict(conflict.clone()));
         }
+        if self.deleted_on_disk {
+            let path = self.file_path().map(Path::to_path_buf).unwrap_or_default();
+            self.status_message = DELETED_BANNER_TEXT.to_owned();
+            return Err(EditorSaveError::Save(SaveError::NotFound { path }));
+        }
         let bytes = match &self.buffer {
             BufferState::Editable(buf) => buf.to_bytes(),
             BufferState::ReadOnly(_) => {
@@ -879,6 +1072,7 @@ impl EditorState {
                     disk_hash: Some(outcome.disk_hash),
                 };
                 self.conflict = None;
+                self.deleted_on_disk = false;
                 self.status_message = format!("Saved {}", path.display());
                 Ok(outcome)
             }
@@ -889,6 +1083,10 @@ impl EditorState {
                 );
                 self.conflict = Some(conflict.clone());
                 Err(EditorSaveError::Conflict(conflict))
+            }
+            Err(SaveError::NotFound { path }) => {
+                self.mark_deleted_on_disk();
+                Err(EditorSaveError::Save(SaveError::NotFound { path }))
             }
             Err(err) => {
                 self.status_message = format!("Save failed: {err}");
@@ -950,6 +1148,8 @@ impl EditorState {
                         disk_hash: Some(read.disk_hash),
                     };
                     self.conflict = None;
+                    self.deleted_on_disk = false;
+                    self.download_state = None;
                     let mapped = map_offset(&applied, self.cursor.selection.head, Bias::Before);
                     self.after_edit(&applied, mapped);
                     self.status_message = format!("Reloaded {}", path.display());

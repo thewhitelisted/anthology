@@ -10,6 +10,7 @@ use anthology_vim::{CommandCatalogue, CommandName, Invocation};
 use jiff::civil::Date;
 
 use crate::editor_state::EditorState;
+use crate::integrity::DELETED_CLOSE;
 use crate::list_editing::toggle_lines;
 use crate::task_line::Kind;
 use crate::workspace_view::CONFLICTED_CLOSE;
@@ -258,6 +259,10 @@ impl CommandRegistry {
             "file.close" => {
                 if state.conflict().is_some() {
                     state.set_status_message(CONFLICTED_CLOSE);
+                    return CommandResult::noop();
+                }
+                if state.is_deleted_on_disk() {
+                    state.set_status_message(DELETED_CLOSE);
                     return CommandResult::noop();
                 }
                 if state.is_dirty() && state.file_path().is_some() {

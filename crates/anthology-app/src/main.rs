@@ -146,6 +146,7 @@ fn main() -> ExitCode {
                             &paths.db_path,
                             Some(paths.stat_cache_path),
                         );
+                        let _ = view.start_watcher(cx);
                     }
                     if state.open_picker {
                         view.open_vault_picker(window, cx);

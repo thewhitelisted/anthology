@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 use anthology_git::{DEFAULT_HEAD_HISTORY_LIMIT, VersionSource};
 use anthology_vault::agenda::{Priority, SectionKind};
 use anthology_vault::dates::MONTHS;
+use anthology_vault::disk_guard;
 use anthology_vault::registry::store::VaultId;
+use anthology_vault::watcher::{Kind, WatchBatch, WatchEvent, WatchMessage, Watcher};
 use anthology_vim::CommandName;
 use gpui::{
     Animation, AnimationExt, App, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight,
@@ -25,6 +27,10 @@ use crate::editor_state::EditorState;
 use crate::editor_view::{EditorEvent, EditorView, Quit};
 use crate::full_text_search::{FullTextSearchState, VaultSearchIndex};
 use crate::fuzzy_finder::collect_vault_notes;
+use crate::integrity::{
+    BANNER_H, DEFAULT_AUTOSAVE_DELAY, DELETED_CLOSE, DownloadState, IndexingProgress,
+    TAB_DOWNLOAD_RING, evicted_banner_text, reveal_in_finder,
+};
 use crate::launch::window_title;
 use crate::links_ui::{
     LinkPickerContext, LinkPickerItem, LinkPickerState, RenameError, RenameModalState,
@@ -292,6 +298,12 @@ pub struct WorkspaceView {
     backlinks_state: BacklinksPanelState,
     toast_message: Option<String>,
     toast_task: Option<Task<()>>,
+    autosave_delay: Duration,
+    watcher: Option<Watcher>,
+    watcher_task: Option<Task<()>>,
+    evicted_files_count: usize,
+    evicted_notice_dismissed: bool,
+    indexing_progress: Option<IndexingProgress>,
 }
 
 impl WorkspaceView {
@@ -350,6 +362,12 @@ impl WorkspaceView {
             backlinks_state: BacklinksPanelState::new(),
             toast_message: None,
             toast_task: None,
+            autosave_delay: DEFAULT_AUTOSAVE_DELAY,
+            watcher: None,
+            watcher_task: None,
+            evicted_files_count: 0,
+            evicted_notice_dismissed: false,
+            indexing_progress: None,
         };
         if let Some(state) = initial {
             let tab = view.make_tab(NoteView::open(state), window, cx);
@@ -1233,6 +1251,252 @@ impl WorkspaceView {
 
     pub fn set_idle_snapshot_delay(&mut self, delay: Duration) {
         self.idle_snapshot_delay = delay;
+    }
+
+    pub fn set_autosave_delay(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        self.autosave_delay = delay;
+        for pane in self.workspace.panes() {
+            for tab in pane.tabs() {
+                tab.editor.update(cx, |editor, _| {
+                    editor.set_autosave_delay(delay);
+                });
+            }
+        }
+    }
+
+    pub fn start_watcher(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        let Some(root) = self.vault.as_ref().map(|v| v.root().to_path_buf()) else {
+            return Err("no vault open".to_owned());
+        };
+        let (watcher, rx) = Watcher::start(&root).map_err(|err| err.to_string())?;
+        self.watcher = Some(watcher);
+        self.watcher_task = Some(cx.spawn(async move |this, cx| {
+            let mut rx = rx;
+            loop {
+                let (next, returned_rx) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let msg = rx.recv().ok();
+                        (msg, rx)
+                    })
+                    .await;
+                rx = returned_rx;
+                let Some(message) = next else {
+                    break;
+                };
+                let updated = this.update(cx, |view, cx| {
+                    view.handle_watch_message(message, cx);
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        }));
+        Ok(())
+    }
+
+    pub fn has_live_watcher(&self) -> bool {
+        self.watcher.is_some()
+    }
+
+    pub fn set_evicted_file_count(&mut self, count: usize, cx: &mut Context<Self>) {
+        self.evicted_files_count = count;
+        if count == 0 {
+            self.evicted_notice_dismissed = false;
+        }
+        cx.notify();
+    }
+
+    pub fn evicted_file_count(&self) -> usize {
+        self.evicted_files_count
+    }
+
+    pub fn is_evicted_banner_visible(&self) -> bool {
+        self.evicted_files_count > 0 && !self.evicted_notice_dismissed
+    }
+
+    pub fn dismiss_evicted_banner(&mut self, cx: &mut Context<Self>) {
+        self.evicted_notice_dismissed = true;
+        cx.notify();
+    }
+
+    pub fn evicted_banner_text(&self) -> Option<String> {
+        self.is_evicted_banner_visible()
+            .then(|| evicted_banner_text(self.evicted_files_count))
+    }
+
+    pub fn set_indexing_progress(
+        &mut self,
+        progress: Option<IndexingProgress>,
+        cx: &mut Context<Self>,
+    ) {
+        self.indexing_progress = progress;
+        cx.notify();
+    }
+
+    pub fn indexing_progress(&self) -> Option<IndexingProgress> {
+        self.indexing_progress
+    }
+
+    pub fn indexing_label(&self) -> Option<String> {
+        self.indexing_progress.map(IndexingProgress::label)
+    }
+
+    pub fn handle_watch_message(&mut self, message: WatchMessage, cx: &mut Context<Self>) {
+        match message {
+            WatchMessage::Batch(batch) => self.handle_watch_batch(batch, cx),
+            WatchMessage::Own(_) => {}
+            WatchMessage::RootLost => {
+                self.notice = Some("Vault folder was moved or deleted".to_owned());
+                cx.notify();
+            }
+            WatchMessage::Stopped(err) => {
+                self.notice = Some(format!("File watcher stopped: {err}"));
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn handle_watch_batch(&mut self, batch: WatchBatch, cx: &mut Context<Self>) {
+        if !batch.table.is_empty() {
+            let evicted = batch
+                .table
+                .iter()
+                .filter(|(_, meta)| meta.online_only)
+                .count();
+            self.evicted_files_count = evicted;
+            if evicted == 0 {
+                self.evicted_notice_dismissed = false;
+            }
+        }
+        let Some(vault_root) = self.vault.as_ref().map(|v| v.root().to_path_buf()) else {
+            cx.notify();
+            return;
+        };
+
+        for event in batch.events {
+            match event {
+                WatchEvent::Changed { now } | WatchEvent::Created { now }
+                    if now.kind == Kind::File =>
+                {
+                    let full_path = vault_root.join(&now.path);
+                    self.handle_external_file_changed(&full_path, cx);
+                    self.refresh_vault_file(&now.path, cx);
+                }
+                WatchEvent::Removed { was } if was.kind == Kind::File => {
+                    let full_path = vault_root.join(&was.path);
+                    self.handle_external_file_removed(&full_path, cx);
+                    self.remove_vault_file(&was.path, cx);
+                }
+                WatchEvent::Renamed { from, to, .. } => {
+                    if from.kind == Kind::File {
+                        let old_full = vault_root.join(&from.path);
+                        self.handle_external_file_removed(&old_full, cx);
+                        self.remove_vault_file(&from.path, cx);
+                    }
+                    if to.kind == Kind::File {
+                        self.refresh_vault_file(&to.path, cx);
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.refresh_backlinks_for_active(cx);
+        cx.notify();
+    }
+
+    fn tabs_for_path(&self, target: &Path, cx: &App) -> Vec<Entity<EditorView>> {
+        let canonical = normalize_path_for_match(target);
+        let mut editors: Vec<Entity<EditorView>> = Vec::new();
+        for pane in self.workspace.panes() {
+            for tab in pane.tabs() {
+                let matches = tab
+                    .editor
+                    .read(cx)
+                    .note()
+                    .text()
+                    .file_path()
+                    .is_some_and(|open| {
+                        open == target
+                            || open == canonical
+                            || normalize_path_for_match(open) == canonical
+                    });
+                if matches {
+                    editors.push(tab.editor.clone());
+                }
+            }
+        }
+        editors
+    }
+
+    fn handle_external_file_changed(&mut self, full_path: &Path, cx: &mut Context<Self>) {
+        let editors = self.tabs_for_path(full_path, cx);
+        if editors.is_empty() {
+            return;
+        }
+        let Ok(read) = disk_guard::read_guarded(full_path) else {
+            return;
+        };
+        let mut handled: Vec<Entity<EditorView>> = Vec::new();
+        for editor in editors {
+            let already_handled = handled
+                .iter()
+                .any(|prev| prev.read(cx).note().shows_same_note(editor.read(cx).note()));
+            if already_handled {
+                editor.update(cx, |_, cx| cx.notify());
+                continue;
+            }
+            handled.push(editor.clone());
+            editor.update(cx, |editor, cx| {
+                let (same_hash, is_dirty, has_conflict, is_deleted) = {
+                    let state = editor.state();
+                    (
+                        state.disk_hash() == Some(read.disk_hash),
+                        state.is_dirty(),
+                        state.conflict().is_some(),
+                        state.is_deleted_on_disk(),
+                    )
+                };
+                if same_hash && !has_conflict && !is_deleted {
+                    return;
+                }
+                if !is_dirty && !has_conflict && !is_deleted {
+                    editor.apply_external_reload(cx);
+                } else {
+                    editor.cancel_autosave();
+                    editor.state().trigger_external_conflict(read.bytes.clone());
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    fn handle_external_file_removed(&mut self, full_path: &Path, cx: &mut Context<Self>) {
+        let editors = self.tabs_for_path(full_path, cx);
+        for editor in editors {
+            editor.update(cx, |editor, cx| {
+                editor.cancel_autosave();
+                editor.state().mark_deleted_on_disk();
+                cx.notify();
+            });
+        }
+    }
+
+    fn remove_vault_file(&mut self, rel_path: &Path, cx: &mut Context<Self>) {
+        if let Some(vault) = self.vault.as_deref() {
+            let root = vault.root().to_path_buf();
+            if let Some(agenda) = self.agenda_state.as_mut() {
+                agenda.refresh_file_from_disk(&root, rel_path);
+            }
+            if let Some(index) = self.backlinks_index.as_mut() {
+                index.remove_file(rel_path);
+            }
+            if let Some(search) = self.search_index.as_mut() {
+                let _ = search.remove_file(rel_path);
+            }
+        }
+        self.refresh_backlinks_for_active(cx);
+        cx.notify();
     }
 
     pub fn versions_panel_open(&self) -> bool {
@@ -2802,8 +3066,10 @@ impl WorkspaceView {
     fn make_tab(&mut self, note: NoteView, window: &mut Window, cx: &mut Context<Self>) -> Tab {
         let vault_root = self.vault.as_ref().map(|v| v.root().to_path_buf());
         let today_override = self.today_override;
+        let autosave_delay = self.autosave_delay;
         let editor = cx.new(|cx| {
             let mut view = EditorView::new(note, cx);
+            view.set_autosave_delay(autosave_delay);
             if let Some(root) = vault_root {
                 view.set_vault_root(root);
             }
@@ -2973,12 +3239,28 @@ impl WorkspaceView {
     fn refuse(&mut self, pane: usize, index: usize, closing: Closing, cx: &mut Context<Self>) {
         let editor = self.workspace.panes()[pane].tabs()[index].editor.clone();
         editor.update(cx, |editor, cx| {
-            if let Some(message) = refused_close_message(closing, editor.vim().is_enabled()) {
+            let is_deleted = editor.note().text().is_deleted_on_disk();
+            if is_deleted {
+                editor.state().set_status_message(DELETED_CLOSE);
+            } else if let Some(message) = refused_close_message(closing, editor.vim().is_enabled())
+            {
                 editor.state().set_status_message(message);
             }
             cx.notify();
         });
         cx.notify();
+    }
+
+    pub fn request_close_tab(
+        &mut self,
+        pane: usize,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(closing) = self.closing_tab(pane, index, cx) {
+            self.close(closing, window, cx);
+        }
     }
 
     fn close_tab(
@@ -3056,14 +3338,30 @@ impl WorkspaceView {
         let active = pane_ref.active_index();
         for (index, tab) in pane_ref.tabs().iter().enumerate() {
             let editor = tab.editor.read(cx);
-            let (title, dirty) = {
+            let (title, dirty, is_non_utf8, is_downloading) = {
                 let text = editor.note().text();
-                (tab_title(text.file_path()), text.is_dirty())
+                (
+                    tab_title(text.file_path()),
+                    text.is_dirty(),
+                    text.is_non_utf8(),
+                    matches!(
+                        text.download_state(),
+                        Some(DownloadState::Downloading { .. })
+                    ),
+                )
             };
             let is_active = active == Some(index);
             let target = tab.editor.clone();
             let close_target = tab.editor.clone();
-            let marker = if dirty {
+            let marker = if is_downloading {
+                div()
+                    .id(("tab-downloading", index))
+                    .w(px(TAB_DOWNLOAD_RING))
+                    .h(px(TAB_DOWNLOAD_RING))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(theme.accent)
+            } else if dirty {
                 div()
                     .id(("tab-dirty", index))
                     .text_color(theme.text_muted)
@@ -3079,7 +3377,7 @@ impl WorkspaceView {
                         if let Some((pane, index)) =
                             this.workspace.position_of(|tab| tab.editor == close_target)
                         {
-                            this.close_tab(pane, index, window, cx);
+                            this.request_close_tab(pane, index, window, cx);
                         }
                     }))
             };
@@ -3095,8 +3393,16 @@ impl WorkspaceView {
                     .rounded(px(6.0))
                     .text_size(px(12.5))
                     .font_weight(FontWeight::MEDIUM)
-                    .when(is_active, |tab| tab.bg(theme.bg).text_color(theme.text))
+                    .when(is_active && !is_downloading, |tab| {
+                        tab.bg(theme.bg).text_color(theme.text)
+                    })
+                    .when(is_active && is_downloading, |tab| {
+                        tab.bg(theme.bg).text_color(theme.text_muted)
+                    })
                     .when(!is_active, |tab| tab.text_color(theme.text_muted))
+                    .when(is_non_utf8, |tab| {
+                        tab.child(div().text_size(px(11.0)).child("\u{1F512}"))
+                    })
                     .child(SharedString::from(title))
                     .child(marker)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -3236,7 +3542,13 @@ impl WorkspaceView {
             .gap(px(2.0))
             .overflow_y_scroll();
 
-        if items.is_empty() {
+        if let Some(progress) = self.indexing_progress {
+            list =
+                list.child(self.render_indexing_progress(
+                    progress,
+                    "Scanning vault notes to build the Agenda.",
+                ));
+        } else if items.is_empty() {
             list = list.child(
                 div()
                     .py(px(24.0))
@@ -3553,8 +3865,121 @@ impl WorkspaceView {
                     .bg(theme.chrome)
                     .text_size(px(11.0))
                     .text_color(theme.text_muted)
-                    .child("\u{2191}\u{2193}/jk move \u{00B7} \u{2190}\u{2192}/hl fold \u{00B7} \u{2423}/x done \u{00B7} \u{21A9} open \u{00B7} \u{2318}J close"),
+                    .child(if self.indexing_progress.is_some() {
+                        "\u{2318}J back to editor"
+                    } else {
+                        "\u{2191}\u{2193}/jk move \u{00B7} \u{2190}\u{2192}/hl fold \u{00B7} \u{2423}/x done \u{00B7} \u{21A9} open \u{00B7} \u{2318}J close"
+                    }),
             )
+    }
+
+    fn render_indexing_progress(
+        &self,
+        progress: IndexingProgress,
+        explanation: &'static str,
+    ) -> gpui::AnyElement {
+        let theme = &self.theme;
+        let pct = (progress.fraction() * 100.0).clamp(0.0, 100.0);
+        div()
+            .id("indexing-progress")
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .px(px(12.0))
+            .py(px(20.0))
+            .font_family(theme.ui_font_family)
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.text)
+                    .child(SharedString::from(progress.label())),
+            )
+            .child(
+                div()
+                    .w(px(220.0))
+                    .h(px(4.0))
+                    .rounded(px(2.0))
+                    .bg(theme.border)
+                    .overflow_hidden()
+                    .child(div().h_full().w(px(220.0 * (pct / 100.0))).bg(theme.accent)),
+            )
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(theme.text_muted)
+                    .child(explanation),
+            )
+            .into_any_element()
+    }
+
+    fn render_evicted_banner(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let text = self.evicted_banner_text()?;
+        let theme = &self.theme;
+        let vault_root = self.vault.as_ref().map(|v| v.root().to_path_buf());
+        Some(
+            div()
+                .id("evicted-files-banner")
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .gap(px(12.0))
+                .w_full()
+                .min_h(px(BANNER_H))
+                .px(px(16.0))
+                .py(px(6.0))
+                .bg(theme.accent_soft)
+                .border_b_1()
+                .border_color(theme.accent_line)
+                .font_family(theme.ui_font_family)
+                .text_size(px(12.5))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_color(theme.text)
+                        .child(SharedString::from(text)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .when_some(vault_root, |el, root| {
+                            el.child(
+                                div()
+                                    .id("evicted-show-in-finder")
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .rounded(px(5.0))
+                                    .border_1()
+                                    .border_color(theme.accent_line)
+                                    .text_color(theme.accent)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("Show in Finder")
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        cx.stop_propagation();
+                                        let _ = reveal_in_finder(&root);
+                                    })),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id("evicted-dismiss")
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .text_color(theme.text_muted)
+                                .child(CLOSE_CROSS)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.dismiss_evicted_banner(cx);
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_backlinks_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3578,7 +4003,11 @@ impl WorkspaceView {
             .gap(px(4.0))
             .overflow_y_scroll();
 
-        if self.backlinks_state.target_path().is_none() {
+        if let Some(progress) = self.indexing_progress {
+            list = list.child(
+                self.render_indexing_progress(progress, "Scanning vault links to build Backlinks."),
+            );
+        } else if self.backlinks_state.target_path().is_none() {
             list = list.child(
                 div()
                     .px(px(8.0))
@@ -3771,6 +4200,17 @@ impl WorkspaceView {
             );
             return bar.child(fields.join(" \u{00B7} "));
         };
+        let non_utf8_status = {
+            let text = tab.editor.read(cx).note().text();
+            text.non_utf8_invalid_count()
+                .map(|n| format!("Not UTF-8 \u{00B7} read-only \u{00B7} {n} invalid bytes"))
+        };
+        if let Some(non_utf8_label) = non_utf8_status {
+            let mut fields: Vec<String> = vault_name.map(str::to_owned).into_iter().collect();
+            fields.push(snapshot_label);
+            fields.push(non_utf8_label);
+            return bar.child(fields.join(" \u{00B7} "));
+        }
         let status = tab.editor.update(cx, |editor, _| editor.status());
         if let Some(mode) = status.vim_mode {
             bar = bar.child(
@@ -4420,7 +4860,12 @@ impl WorkspaceView {
             },
             ModalOverlay::FullTextSearch(state) => {
                 let (start, end) = visible_window(state.selected_index(), state.matches().len());
-                if state.query().trim().is_empty() {
+                if let Some(progress) = self.indexing_progress {
+                    list = list.child(self.render_indexing_progress(
+                        progress,
+                        "Building full-text index across vault notes.",
+                    ));
+                } else if state.query().trim().is_empty() {
                     list = list.child(empty_modal_row(theme, "Type to search notes"));
                 } else if state.matches().is_empty() {
                     list = list.child(empty_modal_row(theme, "No matching notes"));
@@ -4780,6 +5225,18 @@ fn render_highlighted_snippet(
     })
 }
 
+fn normalize_path_for_match(path: &Path) -> PathBuf {
+    if let Ok(resolved) = fs::canonicalize(path) {
+        return resolved;
+    }
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+        && let Ok(resolved_parent) = fs::canonicalize(parent)
+    {
+        return resolved_parent.join(name);
+    }
+    path.to_path_buf()
+}
+
 fn printable_input(keystroke: &gpui::Keystroke) -> Option<String> {
     if let Some(ch) = keystroke.key_char.as_deref()
         && !ch.is_empty()
@@ -4915,6 +5372,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::on_toggle_versions_panel))
             .on_action(cx.listener(Self::on_toggle_agenda))
             .on_action(cx.listener(Self::on_toggle_backlinks))
+            .children(self.render_evicted_banner(cx))
             .child(body)
             .child(self.render_status_bar(cx))
             .when_some(self.toast_message.clone(), |root, toast| {
