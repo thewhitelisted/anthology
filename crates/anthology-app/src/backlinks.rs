@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -7,7 +7,7 @@ use anthology_vault::disk_guard::read_guarded;
 use anthology_vault::links::{FilePath, FileSet, Volume};
 
 use crate::fuzzy_finder::collect_vault_notes;
-use crate::vault::VaultSource;
+use crate::vault::{DiskVault, VaultSource};
 
 const SNIPPET_CONTEXT_CHARS: usize = 36;
 
@@ -156,6 +156,7 @@ pub struct VaultBacklinksIndex {
     volume: Volume,
     files: BTreeMap<FilePath, Vec<ParsedNoteLink>>,
     file_set: FileSet,
+    inbound: HashMap<FilePath, BTreeSet<FilePath>>,
 }
 
 impl VaultBacklinksIndex {
@@ -167,6 +168,7 @@ impl VaultBacklinksIndex {
             volume,
             files: BTreeMap::new(),
             file_set: FileSet::new(volume, std::iter::empty()),
+            inbound: HashMap::new(),
         }
     }
 
@@ -184,13 +186,22 @@ impl VaultBacklinksIndex {
         index
     }
 
+    pub fn build_for_vault_root(root: &Path) -> Self {
+        match DiskVault::open(root) {
+            Ok(vault) => Self::build_for_vault(&vault),
+            Err(_) => Self::empty(),
+        }
+    }
+
     pub fn upsert_file_text(&mut self, rel_path: &Path, body: &str) {
         let Some(path) = normalized_file_path(rel_path) else {
             return;
         };
         let links = parse_note_links(body);
         if let Some(existing) = self.canonical_key(&path) {
-            self.files.insert(existing, links);
+            self.remove_source_from_inbound(&existing);
+            self.files.insert(existing.clone(), links);
+            self.add_source_to_inbound(&existing);
         } else {
             self.files.insert(path, links);
             self.rebuild_file_set();
@@ -221,8 +232,16 @@ impl VaultBacklinksIndex {
         let Some(target) = self.canonical_key(&raw_target) else {
             return Vec::new();
         };
+        let Some(sources) = self.inbound.get(&target) else {
+            return Vec::new();
+        };
         let mut entries = Vec::new();
-        for (source_path, links) in &self.files {
+        for source_path in sources {
+            let Some(links) = self.files.get(source_path) else {
+                continue;
+            };
+            let source_buf = PathBuf::from(source_path.as_str());
+            let (source_title, source_folder) = note_title_and_folder(&source_buf);
             for link in links {
                 if self
                     .file_set
@@ -230,13 +249,11 @@ impl VaultBacklinksIndex {
                     .as_ref()
                     == Some(&target)
                 {
-                    let source_buf = PathBuf::from(source_path.as_str());
-                    let (source_title, source_folder) = note_title_and_folder(&source_buf);
                     entries.push(BacklinkEntry {
-                        source_path: source_buf,
+                        source_path: source_buf.clone(),
                         source_display: source_path.as_str().to_owned(),
-                        source_title,
-                        source_folder,
+                        source_title: source_title.clone(),
+                        source_folder: source_folder.clone(),
                         label: link.label.clone(),
                         line: link.line,
                         byte_offset: link.byte_offset,
@@ -260,8 +277,49 @@ impl VaultBacklinksIndex {
             .cloned()
     }
 
+    fn remove_source_from_inbound(&mut self, source_path: &FilePath) {
+        let Some(old_links) = self.files.get(source_path) else {
+            return;
+        };
+        for link in old_links {
+            if let Some(target) = self.file_set.resolve(source_path, &link.target_raw)
+                && let Some(sources) = self.inbound.get_mut(&target)
+            {
+                sources.remove(source_path);
+                if sources.is_empty() {
+                    self.inbound.remove(&target);
+                }
+            }
+        }
+    }
+
+    fn add_source_to_inbound(&mut self, source_path: &FilePath) {
+        let Some(links) = self.files.get(source_path) else {
+            return;
+        };
+        for link in links {
+            if let Some(target) = self.file_set.resolve(source_path, &link.target_raw) {
+                self.inbound
+                    .entry(target)
+                    .or_default()
+                    .insert(source_path.clone());
+            }
+        }
+    }
+
     fn rebuild_file_set(&mut self) {
         self.file_set = FileSet::new(self.volume, self.files.keys().cloned());
+        self.inbound.clear();
+        for (source_path, links) in &self.files {
+            for link in links {
+                if let Some(target) = self.file_set.resolve(source_path, &link.target_raw) {
+                    self.inbound
+                        .entry(target)
+                        .or_default()
+                        .insert(source_path.clone());
+                }
+            }
+        }
     }
 }
 

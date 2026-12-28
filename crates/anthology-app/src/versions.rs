@@ -218,6 +218,7 @@ pub struct SnapshotService {
     stat_cache_path: Option<PathBuf>,
     dirty: BTreeMap<String, DirtyPath>,
     last_snapshot_at: Option<i64>,
+    cached_branch_name: Option<String>,
     last_skipped_large: Vec<SkippedFile>,
     head_commits_cache: HashMap<(String, Option<String>), Vec<VersionEntry>>,
     diff_stats_cache: HashMap<(Option<String>, String), LineDiffStats>,
@@ -238,12 +239,14 @@ impl SnapshotService {
             .map_err(|err| err.to_string())?;
         let (db, _) = VaultDb::open(db_path).map_err(|err| err.to_string())?;
         let last_snapshot_at = Self::read_tip_timestamp(&engine);
+        let cached_branch_name = Self::read_branch_name(&engine);
         Ok(Self {
             engine,
             db,
             stat_cache_path,
             dirty: BTreeMap::new(),
             last_snapshot_at,
+            cached_branch_name,
             last_skipped_large: Vec::new(),
             head_commits_cache: HashMap::new(),
             diff_stats_cache: HashMap::new(),
@@ -255,16 +258,26 @@ impl SnapshotService {
             .map_err(|err| err.to_string())?;
         let (db, _) = VaultDb::open_in_memory().map_err(|err| err.to_string())?;
         let last_snapshot_at = Self::read_tip_timestamp(&engine);
+        let cached_branch_name = Self::read_branch_name(&engine);
         Ok(Self {
             engine,
             db,
             stat_cache_path: None,
             dirty: BTreeMap::new(),
             last_snapshot_at,
+            cached_branch_name,
             last_skipped_large: Vec::new(),
             head_commits_cache: HashMap::new(),
             diff_stats_cache: HashMap::new(),
         })
+    }
+
+    fn read_branch_name(engine: &SnapshotEngine) -> Option<String> {
+        if !matches!(engine.snapshot_repo().kind(), RepoKind::Existing { .. }) {
+            return None;
+        }
+        let head = engine.snapshot_repo().repo().head().ok()?;
+        head.shorthand().map(str::to_owned)
     }
 
     fn read_tip_timestamp(engine: &SnapshotEngine) -> Option<i64> {
@@ -312,14 +325,11 @@ impl SnapshotService {
     }
 
     pub fn current_branch_name(&self) -> Option<String> {
-        if !matches!(
-            self.engine.snapshot_repo().kind(),
-            RepoKind::Existing { .. }
-        ) {
-            return None;
-        }
-        let head = self.engine.snapshot_repo().repo().head().ok()?;
-        head.shorthand().map(str::to_owned)
+        self.cached_branch_name.clone()
+    }
+
+    pub fn refresh_branch_name(&mut self) {
+        self.cached_branch_name = Self::read_branch_name(&self.engine);
     }
 
     pub fn status_label(&self, now_secs: i64) -> String {
@@ -394,12 +404,14 @@ impl SnapshotService {
         if let Some(path) = self.stat_cache_path.as_deref() {
             let _ = self.engine.stat_cache().save(path);
         }
+        self.refresh_branch_name();
     }
 
     pub fn rebuild_versions_cache(&mut self) -> Result<usize, GitError> {
         let mut sink = VaultDbVersionSink::new(&mut self.db);
         let count = rebuild_versions_from_ref(self.engine.snapshot_repo(), &mut sink)?;
         self.last_snapshot_at = Self::read_tip_timestamp(&self.engine);
+        self.refresh_branch_name();
         Ok(count)
     }
 

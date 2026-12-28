@@ -8,7 +8,7 @@ use gpui::{
     rgba,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TaskTone {
     Active,
     Done,

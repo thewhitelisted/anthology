@@ -18,33 +18,37 @@ pub fn clamp_sidebar_width(width: f32) -> f32 {
 }
 
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
-    let mut ai = a.chars().peekable();
-    let mut bi = b.chars().peekable();
+    let mut ai = a.char_indices().peekable();
+    let mut bi = b.char_indices().peekable();
 
     loop {
         match (ai.peek().copied(), bi.peek().copied()) {
             (None, None) => return a.cmp(b),
             (None, Some(_)) => return Ordering::Less,
             (Some(_), None) => return Ordering::Greater,
-            (Some(ac), Some(bc)) if ac.is_ascii_digit() && bc.is_ascii_digit() => {
-                let mut a_digits = String::new();
-                while let Some(&c) = ai.peek() {
+            (Some((a_start, ac)), Some((b_start, bc)))
+                if ac.is_ascii_digit() && bc.is_ascii_digit() =>
+            {
+                let mut a_end = a_start;
+                while let Some(&(idx, c)) = ai.peek() {
                     if c.is_ascii_digit() {
-                        a_digits.push(c);
+                        a_end = idx + c.len_utf8();
                         ai.next();
                     } else {
                         break;
                     }
                 }
-                let mut b_digits = String::new();
-                while let Some(&c) = bi.peek() {
+                let mut b_end = b_start;
+                while let Some(&(idx, c)) = bi.peek() {
                     if c.is_ascii_digit() {
-                        b_digits.push(c);
+                        b_end = idx + c.len_utf8();
                         bi.next();
                     } else {
                         break;
                     }
                 }
+                let a_digits = &a[a_start..a_end];
+                let b_digits = &b[b_start..b_end];
                 let a_trimmed = a_digits.trim_start_matches('0');
                 let b_trimmed = b_digits.trim_start_matches('0');
                 let num_ord = a_trimmed
@@ -59,10 +63,8 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
                     return len_ord;
                 }
             }
-            (Some(ac), Some(bc)) => {
-                let a_low = ac.to_lowercase().to_string();
-                let b_low = bc.to_lowercase().to_string();
-                let ord = a_low.cmp(&b_low);
+            (Some((_, ac)), Some((_, bc))) => {
+                let ord = ac.to_lowercase().cmp(bc.to_lowercase());
                 if ord != Ordering::Equal {
                     return ord;
                 }

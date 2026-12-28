@@ -156,6 +156,23 @@ impl Layout {
         }
     }
 
+    pub(crate) fn from_parts(
+        lines: Vec<VisualLineLayout>,
+        reveal: RevealState,
+        math_errors: Vec<MathErrorSpan>,
+        viewport_height: f32,
+        total_height: f32,
+    ) -> Self {
+        Self {
+            lines,
+            reveal,
+            math_errors,
+            viewport_height: sanitize_non_negative(viewport_height),
+            first_visible_index: 0,
+            total_height,
+        }
+    }
+
     pub fn build_source<S: TextShaper>(
         text: &Content,
         document: &Document,

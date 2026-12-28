@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anthology_layout::{
-    BoxKind, CaretShape, CursorState, Layout, LayoutConfig, RunKind, RunStyle, TokenClass,
-    VisualLineLayout,
+    BlockHeightCache, BoxKind, CaretShape, CursorState, Layout, LayoutConfig, RunKind, RunStyle,
+    TokenClass, VisualLineLayout,
 };
 use anthology_math::MathPrimitive;
 use anthology_parse::{BlockKind, Inline, Span, TaskState};
@@ -52,7 +52,7 @@ use crate::pill::{
     IconShape, PILL_ICON_GAP, PILL_ICON_SIZE, PillIcon, invalid_token_error_message, token_class,
 };
 use crate::session::relative_session_path;
-use crate::shaper::{GpuiTextShaper, pill_geometry, pixels_to_f32};
+use crate::shaper::{GpuiTextShaper, ShapedLineCache, pill_geometry, pixels_to_f32};
 use crate::task_feedback::{CompletionFeedback, Toast};
 use crate::theme::{EditorTheme, TaskTone};
 use crate::vault::DiskVault;
@@ -268,6 +268,8 @@ pub struct EditorView {
     vault_root: Option<PathBuf>,
     inline_popover: Option<InlinePopover>,
     math_cache: Arc<MathRenderCache>,
+    shaped_line_cache: Arc<ShapedLineCache>,
+    block_height_cache: BlockHeightCache,
     snippets: SnippetStack,
     source_mode: bool,
     autosave_delay: Duration,
@@ -328,6 +330,8 @@ impl EditorView {
             vault_root: None,
             inline_popover: None,
             math_cache: Arc::new(MathRenderCache::new()),
+            shaped_line_cache: Arc::new(ShapedLineCache::new()),
+            block_height_cache: BlockHeightCache::new(),
             snippets: SnippetStack::new(),
             source_mode: false,
             autosave_delay: DEFAULT_AUTOSAVE_DELAY,
@@ -610,6 +614,8 @@ impl EditorView {
 
     pub fn set_theme(&mut self, theme: EditorTheme, cx: &mut Context<Self>) {
         self.theme = theme;
+        self.block_height_cache.invalidate_all();
+        self.layout_key = None;
         cx.notify();
     }
 
@@ -617,10 +623,29 @@ impl EditorView {
         &self.theme
     }
 
+    pub fn block_height_cache(&self) -> &BlockHeightCache {
+        &self.block_height_cache
+    }
+
+    pub fn shaped_line_cache(&self) -> &Arc<ShapedLineCache> {
+        &self.shaped_line_cache
+    }
+
+    fn set_today(&mut self, today: Date) -> bool {
+        self.vim.registry_mut().set_today(today);
+        if self.today != today {
+            self.today = today;
+            self.block_height_cache.invalidate_all();
+            self.layout_key = None;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn set_today_override(&mut self, today: Date) {
         self.today_override = Some(today);
-        self.today = today;
-        self.vim.registry_mut().set_today(today);
+        self.set_today(today);
     }
 
     pub fn has_inline_popover(&self) -> bool {
@@ -1057,10 +1082,7 @@ impl EditorView {
 
     fn refresh_today(&mut self) -> bool {
         let today = self.today_override.unwrap_or_else(|| local_now().date());
-        self.vim.registry_mut().set_today(today);
-        let changed = today != self.today;
-        self.today = today;
-        changed
+        self.set_today(today)
     }
 
     fn start_completion_feedback(
@@ -1659,8 +1681,7 @@ impl EditorView {
     ) -> bool {
         self.catch_up_with_other_views();
         if let Some(today) = today {
-            self.today = today;
-            self.vim.registry_mut().set_today(today);
+            self.set_today(today);
         } else {
             self.refresh_today();
         }
@@ -1705,8 +1726,7 @@ impl EditorView {
     ) -> bool {
         self.catch_up_with_other_views();
         if let Some(today) = today {
-            self.today = today;
-            self.vim.registry_mut().set_today(today);
+            self.set_today(today);
         } else {
             self.refresh_today();
         }
@@ -1967,11 +1987,17 @@ impl EditorView {
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {
-        utf16_offset_to_utf8(&self.note.text().text(), offset)
+        self.note
+            .text()
+            .content()
+            .map_or(0, |content| content.utf16_to_utf8(offset))
     }
 
     fn offset_to_utf16(&self, offset: usize) -> usize {
-        utf8_offset_to_utf16(&self.note.text().text(), offset)
+        self.note
+            .text()
+            .content()
+            .map_or(0, |content| content.utf8_to_utf16(offset))
     }
 
     fn range_from_utf16(&self, range_utf16: &Range<usize>) -> Range<usize> {
@@ -1983,13 +2009,13 @@ impl EditorView {
     }
 
     pub fn status(&mut self) -> EditorStatus {
-        let state = self.note.state();
+        let mut state = self.note.state();
         let (line, column) = state.caret_line_column().unwrap_or((1, 1));
-        let text = state.text();
-        let word_count = count_words(&text);
+        let word_count = state.word_count();
         let head = state.selection().head;
         let enabled = self.vim.is_enabled();
-        let search_match_count = if enabled {
+        let search_match_count = if enabled && self.vim.engine().search_highlight_active() {
+            let text = state.text();
             self.vim.engine().search_match_status(&text, head)
         } else {
             None
@@ -2220,14 +2246,14 @@ impl EntityInputHandler for EditorView {
 struct PaintedTextRun {
     origin: Point<Pixels>,
     line_height: Pixels,
-    shaped: ShapedLine,
+    shaped: Arc<ShapedLine>,
 }
 
 struct PaintedInlineBox {
     background: PaintQuad,
     label_origin: Point<Pixels>,
     label_height: Pixels,
-    label: ShapedLine,
+    label: Arc<ShapedLine>,
 }
 
 struct PaintedPath {
@@ -2384,13 +2410,14 @@ impl Element for EditorCanvasElement {
     ) -> Self::PrepaintState {
         let total_width = pixels_to_f32(bounds.size.width).max(120.0);
         let height = pixels_to_f32(bounds.size.height).max(120.0);
-        let (theme, today, math_cache, source_mode, num_opt, rel_opt) = {
+        let (theme, today, math_cache, shaped_line_cache, source_mode, num_opt, rel_opt) = {
             let view = self.editor.read(cx);
             let (num, rel) = view.line_number_mode();
             (
                 view.theme.clone(),
                 view.today,
                 view.math_cache.clone(),
+                view.shaped_line_cache.clone(),
                 view.source_mode,
                 num,
                 rel,
@@ -2407,11 +2434,12 @@ impl Element for EditorCanvasElement {
             max_width: Some(width),
             viewport_height: height,
         };
-        let shaper = GpuiTextShaper::with_math_cache(
+        let shaper = GpuiTextShaper::with_caches(
             window.text_system().clone(),
             theme.clone(),
             today,
             math_cache.clone(),
+            shaped_line_cache,
         );
         let (layout_key, layout) = self.editor.update(cx, |view, _| {
             let (stamp, cursor) = {
@@ -2437,7 +2465,8 @@ impl Element for EditorCanvasElement {
                     if source_mode {
                         view.note.state().build_source_layout(&shaper, config)
                     } else {
-                        view.note.state().build_layout(&shaper, config)
+                        let state = view.note.state();
+                        state.build_layout_cached(&mut view.block_height_cache, &shaper, config)
                     }
                 })
                 .map(|mut layout| {
@@ -2536,20 +2565,27 @@ impl Element for EditorCanvasElement {
         let mut strike_quads = Vec::new();
         let body_sample = shaper.shape_styled_text("x", RunStyle::BODY);
 
-        let lines_slice = layout.lines();
-        let mut idx = 0usize;
-        while idx < lines_slice.len() {
-            if !lines_slice[idx].block_style.in_fenced_code {
+        let all_lines = layout.lines();
+        let first_visible = all_lines.partition_point(|line| line.y + line.height < scroll_y);
+        let end_visible = all_lines.partition_point(|line| line.y <= scroll_y + height);
+
+        let mut scan_start = first_visible;
+        while scan_start > 0 && all_lines[scan_start - 1].block_style.in_fenced_code {
+            scan_start -= 1;
+        }
+        let mut idx = scan_start;
+        while idx < end_visible {
+            if !all_lines[idx].block_style.in_fenced_code {
                 idx += 1;
                 continue;
             }
             let start_idx = idx;
-            while idx + 1 < lines_slice.len() && lines_slice[idx + 1].block_style.in_fenced_code {
+            while idx + 1 < all_lines.len() && all_lines[idx + 1].block_style.in_fenced_code {
                 idx += 1;
             }
             let end_idx = idx;
-            let first = &lines_slice[start_idx];
-            let last = &lines_slice[end_idx];
+            let first = &all_lines[start_idx];
+            let last = &all_lines[end_idx];
             let pad_y = 6.0_f32;
             let box_top = first.y - scroll_y - pad_y;
             let box_bottom = last.y + last.height - scroll_y + pad_y;
@@ -2596,11 +2632,8 @@ impl Element for EditorCanvasElement {
             idx += 1;
         }
 
-        for line in lines_slice {
+        for line in &all_lines[first_visible..end_visible] {
             let line_top = line.y - scroll_y;
-            if line_top + line.height < 0.0 || line_top > height {
-                continue;
-            }
 
             let hang = heading_hang_offset(line);
 
@@ -3805,21 +3838,26 @@ impl EditorView {
 
     fn render_inline_math_chip(&self) -> Option<gpui::AnyElement> {
         let note = self.note.text();
-        let text = note.text();
+        let content = note.content()?;
         let caret = note.cursor_offset();
-        let doc = anthology_parse::parse(&text);
+        let doc = note.document();
         let mut active_tex: Option<String> = None;
         for block in doc.blocks() {
+            let block_span = block.span();
+            if caret < block_span.start || caret > block_span.end {
+                continue;
+            }
             for node in block.nodes() {
                 for inline in &node.inlines {
                     if let Inline::Math {
                         span,
-                        content,
+                        content: math_content,
                         display: false,
                     } = inline
                         && span.start <= caret
                         && caret <= span.end
-                        && let Some(raw) = text.get(content.span.start..content.span.end)
+                        && let Ok(raw) =
+                            content.slice(math_content.span.start..math_content.span.end)
                     {
                         let trimmed = raw.trim();
                         if !trimmed.is_empty() {
@@ -3859,13 +3897,18 @@ impl EditorView {
         let chip_h = rendered.height.max(18.0);
         let rendered_for_paint = rendered.clone();
         let paint_theme = theme.clone();
+        let math_cache = self.math_cache.clone();
+        let line_cache = self.shaped_line_cache.clone();
+        let today = self.today;
         let math_canvas = canvas(
             move |_, _, _| (),
             move |bounds, _, window, cx| {
-                let shaper = GpuiTextShaper::new(
+                let shaper = GpuiTextShaper::with_caches(
                     window.text_system().clone(),
                     paint_theme.clone(),
-                    local_now().date(),
+                    today,
+                    math_cache.clone(),
+                    line_cache.clone(),
                 );
                 for prim in &rendered_for_paint.primitives {
                     match prim {

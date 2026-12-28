@@ -288,6 +288,44 @@ impl Content {
         self.rope.len_bytes()
     }
 
+    pub fn utf8_to_utf16(&self, utf8_offset: usize) -> usize {
+        if utf8_offset >= self.rope.len_bytes() {
+            return self.rope.len_utf16_cu();
+        }
+        let mut char_idx = self.rope.byte_to_char(utf8_offset);
+        if self.rope.char_to_byte(char_idx) < utf8_offset {
+            char_idx += 1;
+        }
+        self.rope.char_to_utf16_cu(char_idx)
+    }
+
+    pub fn utf16_to_utf8(&self, utf16_offset: usize) -> usize {
+        if utf16_offset >= self.rope.len_utf16_cu() {
+            return self.rope.len_bytes();
+        }
+        let mut char_idx = self.rope.utf16_cu_to_char(utf16_offset);
+        if self.rope.char_to_utf16_cu(char_idx) < utf16_offset && char_idx < self.rope.len_chars() {
+            char_idx += 1;
+        }
+        self.rope.char_to_byte(char_idx)
+    }
+
+    pub fn word_count(&self) -> usize {
+        let mut count = 0usize;
+        let mut in_word = false;
+        for chunk in self.rope.chunks() {
+            for ch in chunk.chars() {
+                if ch.is_whitespace() {
+                    in_word = false;
+                } else if !in_word {
+                    in_word = true;
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
     pub fn is_empty(&self) -> bool {
         self.rope.len_bytes() == 0
     }

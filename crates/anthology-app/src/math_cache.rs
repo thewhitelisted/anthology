@@ -28,12 +28,54 @@ pub struct MathCacheStats {
     pub entries: usize,
 }
 
+struct CacheEntry {
+    tex: String,
+    value: CacheValue,
+    last_used: u64,
+}
+
 #[derive(Default)]
 struct CacheInner {
-    buckets: HashMap<MathCacheKey, Vec<(String, CacheValue)>>,
+    buckets: HashMap<MathCacheKey, Vec<CacheEntry>>,
     entry_count: usize,
+    clock: u64,
     hits: u64,
     misses: u64,
+}
+
+impl CacheInner {
+    fn next_tick(&mut self) -> u64 {
+        self.clock = self.clock.wrapping_add(1);
+        self.clock
+    }
+
+    fn evict_lru_half(&mut self) {
+        if self.entry_count < MAX_CACHE_ENTRIES {
+            return;
+        }
+        let mut timestamps: Vec<u64> = self
+            .buckets
+            .values()
+            .flat_map(|entries| entries.iter().map(|entry| entry.last_used))
+            .collect();
+        if timestamps.is_empty() {
+            self.entry_count = 0;
+            return;
+        }
+        let cut_index = timestamps.len() / 2;
+        let (_, &mut cutoff, _) = timestamps.select_nth_unstable(cut_index);
+        let mut remaining = 0usize;
+        self.buckets.retain(|_, entries| {
+            entries.retain(|entry| entry.last_used > cutoff);
+            remaining += entries.len();
+            !entries.is_empty()
+        });
+        if remaining >= MAX_CACHE_ENTRIES {
+            self.buckets.clear();
+            remaining = 0;
+        }
+        self.entry_count = remaining;
+    }
 }
 
 pub struct MathRenderCache {
@@ -67,13 +109,16 @@ impl MathRenderCache {
             color_bits: pack_hsla(color),
         };
 
-        if let Ok(mut guard) = self.inner.lock()
-            && let Some(entries) = guard.buckets.get(&key)
-            && let Some((_, cached)) = entries.iter().find(|(k, _)| k == tex)
-        {
-            let res = cached.clone();
-            guard.hits += 1;
-            return res;
+        if let Ok(mut guard) = self.inner.lock() {
+            let tick = guard.next_tick();
+            if let Some(entries) = guard.buckets.get_mut(&key)
+                && let Some(entry) = entries.iter_mut().find(|entry| entry.tex == tex)
+            {
+                entry.last_used = tick;
+                let res = entry.value.clone();
+                guard.hits += 1;
+                return res;
+            }
         }
 
         let style = if display {
@@ -85,15 +130,22 @@ impl MathRenderCache {
 
         if let Ok(mut guard) = self.inner.lock() {
             guard.misses += 1;
-            if guard.entry_count >= MAX_CACHE_ENTRIES {
-                guard.buckets.clear();
-                guard.entry_count = 0;
+            let tick = guard.next_tick();
+            if let Some(entries) = guard.buckets.get_mut(&key)
+                && let Some(entry) = entries.iter_mut().find(|entry| entry.tex == tex)
+            {
+                entry.value = computed.clone();
+                entry.last_used = tick;
+                return computed;
             }
-            guard
-                .buckets
-                .entry(key)
-                .or_default()
-                .push((tex.to_owned(), computed.clone()));
+            if guard.entry_count >= MAX_CACHE_ENTRIES {
+                guard.evict_lru_half();
+            }
+            guard.buckets.entry(key).or_default().push(CacheEntry {
+                tex: tex.to_owned(),
+                value: computed.clone(),
+                last_used: tick,
+            });
             guard.entry_count += 1;
         }
         computed

@@ -1,5 +1,6 @@
+use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anthology_layout::{
     BoxKind, BoxSize, InlineBoxKind, LineMetrics, MathErrorInfo, MathMeasure, RunStyle, TextShaper,
@@ -22,23 +23,200 @@ pub const PILL_FONT_SIZE: f32 = 11.5;
 pub const PILL_PADDING_X: f32 = 6.0;
 pub const PILL_MARGIN_X: f32 = 2.0;
 const COMPACT_BOX_HEIGHT: f32 = 21.5;
+const MAX_SHAPED_LINE_CACHE_ENTRIES: usize = 2048;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum ShapedKind {
+    Styled {
+        style: RunStyle,
+        tone: TaskTone,
+        is_dark: bool,
+        body_font_size_bits: u32,
+    },
+    PillToken {
+        tone: TaskTone,
+        is_dark: bool,
+        body_font_size_bits: u32,
+    },
+    PillText {
+        color_bits: u32,
+        is_dark: bool,
+        body_font_size_bits: u32,
+    },
+    MathGlyph {
+        font_size_bits: u32,
+        style: MathFontStyle,
+        color_bits: u32,
+    },
+    GutterNumber {
+        active: bool,
+        is_dark: bool,
+    },
+    CodeLabel {
+        is_dark: bool,
+    },
+    CodeLine {
+        is_dark: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ShapedLineKey {
+    kind: ShapedKind,
+    text: String,
+}
+
+struct ShapedLineEntry {
+    shaped: Arc<ShapedLine>,
+    last_used: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShapedLineCacheStats {
+    pub hits: u64,
+    pub misses: u64,
+    pub entries: usize,
+}
+
+#[derive(Default)]
+struct ShapedLineCacheInner {
+    entries: HashMap<ShapedLineKey, ShapedLineEntry>,
+    clock: u64,
+    hits: u64,
+    misses: u64,
+}
+
+impl ShapedLineCacheInner {
+    fn next_tick(&mut self) -> u64 {
+        self.clock = self.clock.wrapping_add(1);
+        self.clock
+    }
+
+    fn evict_lru_half(&mut self) {
+        if self.entries.len() < MAX_SHAPED_LINE_CACHE_ENTRIES {
+            return;
+        }
+        let mut timestamps: Vec<u64> = self.entries.values().map(|e| e.last_used).collect();
+        if timestamps.is_empty() {
+            return;
+        }
+        let cut_index = timestamps.len() / 2;
+        let (_, &mut cutoff, _) = timestamps.select_nth_unstable(cut_index);
+        self.entries.retain(|_, entry| entry.last_used > cutoff);
+        if self.entries.len() >= MAX_SHAPED_LINE_CACHE_ENTRIES {
+            self.entries.clear();
+        }
+    }
+}
+
+pub struct ShapedLineCache {
+    inner: Mutex<ShapedLineCacheInner>,
+}
+
+impl Default for ShapedLineCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ShapedLineCache {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(ShapedLineCacheInner::default()),
+        }
+    }
+
+    fn get_or_shape(
+        &self,
+        kind: ShapedKind,
+        text: &str,
+        build: impl FnOnce() -> ShapedLine,
+    ) -> Arc<ShapedLine> {
+        let key = ShapedLineKey {
+            kind,
+            text: text.to_owned(),
+        };
+        if let Ok(mut guard) = self.inner.lock() {
+            let tick = guard.next_tick();
+            if let Some(entry) = guard.entries.get_mut(&key) {
+                entry.last_used = tick;
+                let res = entry.shaped.clone();
+                guard.hits += 1;
+                return res;
+            }
+        }
+        let shaped = Arc::new(build());
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.misses += 1;
+            let tick = guard.next_tick();
+            if guard.entries.len() >= MAX_SHAPED_LINE_CACHE_ENTRIES {
+                guard.evict_lru_half();
+            }
+            guard.entries.insert(
+                key,
+                ShapedLineEntry {
+                    shaped: shaped.clone(),
+                    last_used: tick,
+                },
+            );
+        }
+        shaped
+    }
+
+    pub fn stats(&self) -> ShapedLineCacheStats {
+        self.inner.lock().map_or(
+            ShapedLineCacheStats {
+                hits: 0,
+                misses: 0,
+                entries: 0,
+            },
+            |guard| ShapedLineCacheStats {
+                hits: guard.hits,
+                misses: guard.misses,
+                entries: guard.entries.len(),
+            },
+        )
+    }
+
+    pub fn clear(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.entries.clear();
+        }
+    }
+}
+
+fn pack_hsla(color: Hsla) -> u32 {
+    let rgba = color.to_rgb();
+    let r = (rgba.r.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let g = (rgba.g.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let b = (rgba.b.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let a = (rgba.a.clamp(0.0, 1.0) * 255.0).round() as u32;
+    (r << 24) | (g << 16) | (b << 8) | a
+}
 
 pub struct GpuiTextShaper {
     text_system: Arc<WindowTextSystem>,
     theme: EditorTheme,
     today: Date,
     math_cache: Arc<MathRenderCache>,
+    line_cache: Arc<ShapedLineCache>,
 }
 
 pub struct ShapedPill {
     pub label: PillLabel,
     pub look: PillLook,
-    pub text: ShapedLine,
+    pub text: Arc<ShapedLine>,
 }
 
 impl GpuiTextShaper {
     pub fn new(text_system: Arc<WindowTextSystem>, theme: EditorTheme, today: Date) -> Self {
-        Self::with_math_cache(text_system, theme, today, Arc::new(MathRenderCache::new()))
+        Self::with_caches(
+            text_system,
+            theme,
+            today,
+            Arc::new(MathRenderCache::new()),
+            Arc::new(ShapedLineCache::new()),
+        )
     }
 
     pub fn with_math_cache(
@@ -47,16 +225,37 @@ impl GpuiTextShaper {
         today: Date,
         math_cache: Arc<MathRenderCache>,
     ) -> Self {
+        Self::with_caches(
+            text_system,
+            theme,
+            today,
+            math_cache,
+            Arc::new(ShapedLineCache::new()),
+        )
+    }
+
+    pub fn with_caches(
+        text_system: Arc<WindowTextSystem>,
+        theme: EditorTheme,
+        today: Date,
+        math_cache: Arc<MathRenderCache>,
+        line_cache: Arc<ShapedLineCache>,
+    ) -> Self {
         Self {
             text_system,
             theme,
             today,
             math_cache,
+            line_cache,
         }
     }
 
     pub fn math_cache(&self) -> &Arc<MathRenderCache> {
         &self.math_cache
+    }
+
+    pub fn line_cache(&self) -> &Arc<ShapedLineCache> {
+        &self.line_cache
     }
 
     pub fn math_font_size(&self, display: bool) -> f32 {
@@ -74,95 +273,118 @@ impl GpuiTextShaper {
         font_size: f32,
         style: MathFontStyle,
         color: Hsla,
-    ) -> ShapedLine {
-        let safe_text = sanitize_single_line(text);
-        let run = TextRun {
-            len: safe_text.len(),
-            font: self.theme.math_font(style),
-            color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
+    ) -> Arc<ShapedLine> {
+        let kind = ShapedKind::MathGlyph {
+            font_size_bits: font_size.to_bits(),
+            style,
+            color_bits: pack_hsla(color),
         };
-        let runs = if safe_text.is_empty() {
-            Vec::new()
-        } else {
-            vec![run]
-        };
-        self.text_system
-            .shape_line(SharedString::from(safe_text), px(font_size), &runs, None)
+        self.line_cache.get_or_shape(kind, text, || {
+            let safe_text = sanitize_single_line(text);
+            let run = TextRun {
+                len: safe_text.len(),
+                font: self.theme.math_font(style),
+                color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let runs = if safe_text.is_empty() {
+                Vec::new()
+            } else {
+                vec![run]
+            };
+            self.text_system
+                .shape_line(SharedString::from(safe_text), px(font_size), &runs, None)
+        })
     }
 
     pub fn theme(&self) -> &EditorTheme {
         &self.theme
     }
 
-    pub fn shape_styled_text(&self, text: &str, style: RunStyle) -> ShapedLine {
+    pub fn shape_styled_text(&self, text: &str, style: RunStyle) -> Arc<ShapedLine> {
         self.shape_styled_text_with_tone(text, style, TaskTone::Active)
     }
 
-    pub fn shape_gutter_number(&self, text: &str, active: bool) -> ShapedLine {
-        let safe_text = sanitize_single_line(text);
-        let color = if active {
-            self.theme.text
-        } else {
-            self.theme.syntax
+    pub fn shape_gutter_number(&self, text: &str, active: bool) -> Arc<ShapedLine> {
+        let kind = ShapedKind::GutterNumber {
+            active,
+            is_dark: self.theme.is_dark,
         };
-        let run = TextRun {
-            len: safe_text.len(),
-            font: self.theme.font_for_style(RunStyle::SyntaxRevealed),
-            color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let runs = if safe_text.is_empty() {
-            Vec::new()
-        } else {
-            vec![run]
-        };
-        self.text_system
-            .shape_line(SharedString::from(safe_text), px(12.0), &runs, None)
-    }
-
-    pub fn shape_code_label(&self, text: &str) -> ShapedLine {
-        let safe_text = sanitize_single_line(text);
-        let run = TextRun {
-            len: safe_text.len(),
-            font: gpui::font(self.theme.ui_font_family),
-            color: self.theme.text_muted,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        let runs = if safe_text.is_empty() {
-            Vec::new()
-        } else {
-            vec![run]
-        };
-        self.text_system
-            .shape_line(SharedString::from(safe_text), px(11.5), &runs, None)
-    }
-
-    pub fn shape_code_line(&self, text: &str) -> ShapedLine {
-        let safe_text = sanitize_single_line(text);
-        let font = self.theme.font_for_style(RunStyle::Code);
-        let font_size = px(13.0);
-        let spans = highlight_code_spans(&safe_text, &self.theme);
-        let runs: Vec<TextRun> = spans
-            .into_iter()
-            .filter(|(range, _)| !range.is_empty())
-            .map(|(range, color)| TextRun {
-                len: range.len(),
-                font: font.clone(),
+        self.line_cache.get_or_shape(kind, text, || {
+            let safe_text = sanitize_single_line(text);
+            let color = if active {
+                self.theme.text
+            } else {
+                self.theme.syntax
+            };
+            let run = TextRun {
+                len: safe_text.len(),
+                font: self.theme.font_for_style(RunStyle::SyntaxRevealed),
                 color,
                 background_color: None,
                 underline: None,
                 strikethrough: None,
-            })
-            .collect();
-        self.text_system
-            .shape_line(SharedString::from(safe_text), font_size, &runs, None)
+            };
+            let runs = if safe_text.is_empty() {
+                Vec::new()
+            } else {
+                vec![run]
+            };
+            self.text_system
+                .shape_line(SharedString::from(safe_text), px(12.0), &runs, None)
+        })
+    }
+
+    pub fn shape_code_label(&self, text: &str) -> Arc<ShapedLine> {
+        let kind = ShapedKind::CodeLabel {
+            is_dark: self.theme.is_dark,
+        };
+        self.line_cache.get_or_shape(kind, text, || {
+            let safe_text = sanitize_single_line(text);
+            let run = TextRun {
+                len: safe_text.len(),
+                font: gpui::font(self.theme.ui_font_family),
+                color: self.theme.text_muted,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let runs = if safe_text.is_empty() {
+                Vec::new()
+            } else {
+                vec![run]
+            };
+            self.text_system
+                .shape_line(SharedString::from(safe_text), px(11.5), &runs, None)
+        })
+    }
+
+    pub fn shape_code_line(&self, text: &str) -> Arc<ShapedLine> {
+        let kind = ShapedKind::CodeLine {
+            is_dark: self.theme.is_dark,
+        };
+        self.line_cache.get_or_shape(kind, text, || {
+            let safe_text = sanitize_single_line(text);
+            let font = self.theme.font_for_style(RunStyle::Code);
+            let font_size = px(13.0);
+            let spans = highlight_code_spans(&safe_text, &self.theme);
+            let runs: Vec<TextRun> = spans
+                .into_iter()
+                .filter(|(range, _)| !range.is_empty())
+                .map(|(range, color)| TextRun {
+                    len: range.len(),
+                    font: font.clone(),
+                    color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                })
+                .collect();
+            self.text_system
+                .shape_line(SharedString::from(safe_text), font_size, &runs, None)
+        })
     }
 
     pub fn shape_styled_text_with_tone(
@@ -170,37 +392,45 @@ impl GpuiTextShaper {
         text: &str,
         style: RunStyle,
         tone: TaskTone,
-    ) -> ShapedLine {
-        let safe_text = sanitize_single_line(text);
-        let font_size = self.theme.font_size_for_style(style);
-        let color = self.theme.text_color(style, tone);
-        let background_color = matches!(style, RunStyle::Code).then_some(self.theme.code_bg);
-        let underline = self
-            .theme
-            .text_underline(style, tone)
-            .map(|line| UnderlineStyle {
-                color: Some(line.color),
-                thickness: px(1.0),
-                wavy: line.wavy,
-            });
-        let run = TextRun {
-            len: safe_text.len(),
-            font: self.theme.font_for_style(style),
-            color,
-            background_color,
-            underline,
-            strikethrough: None,
+    ) -> Arc<ShapedLine> {
+        let kind = ShapedKind::Styled {
+            style,
+            tone,
+            is_dark: self.theme.is_dark,
+            body_font_size_bits: self.theme.body_font_size.to_bits(),
         };
-        let runs = if safe_text.is_empty() {
-            Vec::new()
-        } else {
-            vec![run]
-        };
-        self.text_system
-            .shape_line(SharedString::from(safe_text), font_size, &runs, None)
+        self.line_cache.get_or_shape(kind, text, || {
+            let safe_text = sanitize_single_line(text);
+            let font_size = self.theme.font_size_for_style(style);
+            let color = self.theme.text_color(style, tone);
+            let background_color = matches!(style, RunStyle::Code).then_some(self.theme.code_bg);
+            let underline = self
+                .theme
+                .text_underline(style, tone)
+                .map(|line| UnderlineStyle {
+                    color: Some(line.color),
+                    thickness: px(1.0),
+                    wavy: line.wavy,
+                });
+            let run = TextRun {
+                len: safe_text.len(),
+                font: self.theme.font_for_style(style),
+                color,
+                background_color,
+                underline,
+                strikethrough: None,
+            };
+            let runs = if safe_text.is_empty() {
+                Vec::new()
+            } else {
+                vec![run]
+            };
+            self.text_system
+                .shape_line(SharedString::from(safe_text), font_size, &runs, None)
+        })
     }
 
-    pub fn shape_box_label(&self, kind: &BoxKind) -> ShapedLine {
+    pub fn shape_box_label(&self, kind: &BoxKind) -> Arc<ShapedLine> {
         let label = box_label_text(kind.as_shaper_kind());
         let style = box_label_style(kind.as_shaper_kind());
         self.shape_styled_text(&label, style)
@@ -213,24 +443,38 @@ impl GpuiTextShaper {
         ShapedPill { label, look, text }
     }
 
-    fn shape_pill_text(&self, text: &str, color: Hsla) -> ShapedLine {
-        let safe_text = sanitize_single_line(text);
-        self.shape_pill_font_spans(safe_text.clone(), &[(0..safe_text.len(), color)])
+    fn shape_pill_text(&self, text: &str, color: Hsla) -> Arc<ShapedLine> {
+        let kind = ShapedKind::PillText {
+            color_bits: pack_hsla(color),
+            is_dark: self.theme.is_dark,
+            body_font_size_bits: self.theme.body_font_size.to_bits(),
+        };
+        self.line_cache.get_or_shape(kind, text, || {
+            let safe_text = sanitize_single_line(text);
+            self.shape_pill_font_spans(safe_text.clone(), &[(0..safe_text.len(), color)])
+        })
     }
 
-    pub fn shape_pill_token(&self, text: &str, tone: TaskTone) -> ShapedLine {
-        let safe_text = sanitize_single_line(text);
-        let struck = self.theme.struck_text_color(tone);
-        let spans: Vec<(Range<usize>, Hsla)> = pill_token_parts(&safe_text)
-            .into_iter()
-            .map(|(range, part)| {
-                (
-                    range,
-                    struck.unwrap_or_else(|| self.theme.pill_part_color(part)),
-                )
-            })
-            .collect();
-        self.shape_pill_font_spans(safe_text, &spans)
+    pub fn shape_pill_token(&self, text: &str, tone: TaskTone) -> Arc<ShapedLine> {
+        let kind = ShapedKind::PillToken {
+            tone,
+            is_dark: self.theme.is_dark,
+            body_font_size_bits: self.theme.body_font_size.to_bits(),
+        };
+        self.line_cache.get_or_shape(kind, text, || {
+            let safe_text = sanitize_single_line(text);
+            let struck = self.theme.struck_text_color(tone);
+            let spans: Vec<(Range<usize>, Hsla)> = pill_token_parts(&safe_text)
+                .into_iter()
+                .map(|(range, part)| {
+                    (
+                        range,
+                        struck.unwrap_or_else(|| self.theme.pill_part_color(part)),
+                    )
+                })
+                .collect();
+            self.shape_pill_font_spans(safe_text, &spans)
+        })
     }
 
     fn shape_pill_font_spans(&self, text: String, spans: &[(Range<usize>, Hsla)]) -> ShapedLine {

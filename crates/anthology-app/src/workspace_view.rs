@@ -447,6 +447,32 @@ struct VersionPreview {
     entry: VersionListItem,
 }
 
+#[derive(Default)]
+struct SessionSaveQueue {
+    pending: Option<(PathBuf, Session)>,
+    running: bool,
+}
+
+#[derive(Default)]
+struct SessionSaveCoordinator {
+    write_lock: std::sync::Mutex<()>,
+    queue: std::sync::Mutex<SessionSaveQueue>,
+}
+
+enum SearchIndexOp {
+    Upsert {
+        rel: PathBuf,
+        bytes: Vec<u8>,
+        disk_hash: anthology_vault::disk_guard::DiskHash,
+    },
+    Remove {
+        rel: PathBuf,
+    },
+    Rebuild {
+        root: PathBuf,
+    },
+}
+
 pub struct WorkspaceView {
     vault: Option<Box<dyn VaultSource>>,
     vault_id: Option<VaultId>,
@@ -465,9 +491,16 @@ pub struct WorkspaceView {
     modal_blink_task: Option<Task<()>>,
     reduced_motion: bool,
     registry: CommandRegistry,
-    search_index: Option<VaultSearchIndex>,
+    search_index: Option<std::sync::Arc<std::sync::Mutex<VaultSearchIndex>>>,
+    search_index_task: Option<Task<()>>,
+    pending_search_ops: Vec<SearchIndexOp>,
     session_path: Option<PathBuf>,
-    snapshots: Option<SnapshotService>,
+    session_save: std::sync::Arc<SessionSaveCoordinator>,
+    snapshots: Option<std::sync::Arc<std::sync::Mutex<SnapshotService>>>,
+    snapshot_task: Option<Task<()>>,
+    pending_snapshot_dirty: Vec<String>,
+    cached_snapshot_branch: Option<String>,
+    cached_last_snapshot_at: Option<i64>,
     sidebar_open: bool,
     sidebar_width: f32,
     sidebar_resizing: bool,
@@ -490,6 +523,7 @@ pub struct WorkspaceView {
     backlinks_open: bool,
     backlinks_focus: FocusHandle,
     backlinks_index: Option<VaultBacklinksIndex>,
+    backlinks_build_task: Option<Task<()>>,
     backlinks_state: BacklinksPanelState,
     toast_message: Option<String>,
     toast_task: Option<Task<()>>,
@@ -554,8 +588,15 @@ impl WorkspaceView {
             reduced_motion,
             registry: CommandRegistry::new(),
             search_index: None,
+            search_index_task: None,
+            pending_search_ops: Vec::new(),
             session_path: None,
+            session_save: std::sync::Arc::new(SessionSaveCoordinator::default()),
             snapshots: None,
+            snapshot_task: None,
+            pending_snapshot_dirty: Vec::new(),
+            cached_snapshot_branch: None,
+            cached_last_snapshot_at: None,
             sidebar_open: false,
             sidebar_width: SIDEBAR_W_DEFAULT,
             sidebar_resizing: false,
@@ -578,6 +619,7 @@ impl WorkspaceView {
             backlinks_open: false,
             backlinks_focus: cx.focus_handle(),
             backlinks_index: None,
+            backlinks_build_task: None,
             backlinks_state: BacklinksPanelState::new(),
             toast_message: None,
             toast_task: None,
@@ -1032,7 +1074,7 @@ impl WorkspaceView {
     }
 
     pub fn set_search_index(&mut self, index: VaultSearchIndex) {
-        self.search_index = Some(index);
+        self.search_index = Some(std::sync::Arc::new(std::sync::Mutex::new(index)));
     }
 
     pub fn set_session_path(&mut self, path: PathBuf) {
@@ -1057,7 +1099,7 @@ impl WorkspaceView {
             db_path,
             stat_cache_path,
         )?;
-        self.snapshots = Some(service);
+        self.set_snapshot_service(service);
         Ok(())
     }
 
@@ -1069,20 +1111,26 @@ impl WorkspaceView {
             .root()
             .to_path_buf();
         let service = SnapshotService::open_in_memory_db(&vault_root, external_repo_dir)?;
-        self.snapshots = Some(service);
+        self.set_snapshot_service(service);
         Ok(())
     }
 
     pub fn set_snapshot_service(&mut self, service: SnapshotService) {
-        self.snapshots = Some(service);
+        self.cached_snapshot_branch = service.current_branch_name();
+        self.cached_last_snapshot_at = service.last_snapshot_at();
+        self.snapshots = Some(std::sync::Arc::new(std::sync::Mutex::new(service)));
     }
 
-    pub fn snapshot_service(&self) -> Option<&SnapshotService> {
-        self.snapshots.as_ref()
+    pub fn snapshot_service(&self) -> Option<std::sync::MutexGuard<'_, SnapshotService>> {
+        self.snapshots
+            .as_ref()
+            .and_then(|service| service.lock().ok())
     }
 
-    pub fn snapshot_service_mut(&mut self) -> Option<&mut SnapshotService> {
-        self.snapshots.as_mut()
+    pub fn snapshot_service_mut(&mut self) -> Option<std::sync::MutexGuard<'_, SnapshotService>> {
+        self.snapshots
+            .as_ref()
+            .and_then(|service| service.lock().ok())
     }
 
     pub fn set_idle_snapshot_delay(&mut self, delay: Duration) {
@@ -1216,29 +1264,82 @@ impl WorkspaceView {
                     if now.kind == Kind::File =>
                 {
                     let full_path = vault_root.join(&now.path);
-                    self.handle_external_file_changed(&full_path, cx);
-                    self.refresh_vault_file(&now.path, cx);
+                    self.handle_watched_file_upsert(&now.path, &full_path, cx);
                 }
                 WatchEvent::Removed { was } if was.kind == Kind::File => {
                     let full_path = vault_root.join(&was.path);
                     self.handle_external_file_removed(&full_path, cx);
-                    self.remove_vault_file(&was.path, cx);
+                    self.remove_vault_file_quiet(&was.path, cx);
                 }
                 WatchEvent::Renamed { from, to, .. } => {
                     if from.kind == Kind::File {
                         let old_full = vault_root.join(&from.path);
                         self.handle_external_file_removed(&old_full, cx);
-                        self.remove_vault_file(&from.path, cx);
+                        self.remove_vault_file_quiet(&from.path, cx);
                     }
                     if to.kind == Kind::File {
-                        self.refresh_vault_file(&to.path, cx);
+                        let new_full = vault_root.join(&to.path);
+                        self.handle_watched_file_upsert(&to.path, &new_full, cx);
                     }
                 }
                 _ => {}
             }
         }
+        if let Some(snapshots) = self.snapshots.as_ref()
+            && let Ok(mut service) = snapshots.try_lock()
+        {
+            service.refresh_branch_name();
+            self.cached_snapshot_branch = service.current_branch_name();
+        }
         self.refresh_backlinks_for_active(cx);
         cx.notify();
+    }
+
+    fn handle_watched_file_upsert(
+        &mut self,
+        rel_path: &Path,
+        full_path: &Path,
+        cx: &mut Context<Self>,
+    ) {
+        let editors = self.tabs_for_path(full_path, cx);
+        let need_index = self.agenda_state.is_some()
+            || self.backlinks_index.is_some()
+            || self.search_index.is_some()
+            || self.search_index_task.is_some();
+        if editors.is_empty() && !need_index {
+            return;
+        }
+        let Ok(read) = disk_guard::read_guarded(full_path) else {
+            if need_index {
+                self.remove_vault_file_quiet(rel_path, cx);
+            }
+            return;
+        };
+        if !editors.is_empty() {
+            self.apply_external_file_changed(&editors, &read, cx);
+        }
+        if need_index {
+            let raw = read
+                .bytes
+                .strip_prefix(&[0xEF, 0xBB, 0xBF])
+                .unwrap_or(read.bytes.as_slice());
+            if let Ok(body) = std::str::from_utf8(raw) {
+                if let Some(agenda) = self.agenda_state.as_mut() {
+                    agenda.refresh_file_from_bytes(rel_path, read.bytes.clone(), body);
+                }
+                if let Some(index) = self.backlinks_index.as_mut() {
+                    index.upsert_file_text(rel_path, body);
+                }
+                if self.search_index.is_some() || self.search_index_task.is_some() {
+                    self.pending_search_ops.push(SearchIndexOp::Upsert {
+                        rel: rel_path.to_path_buf(),
+                        bytes: read.bytes,
+                        disk_hash: read.disk_hash,
+                    });
+                    self.spawn_background_search_ops(cx);
+                }
+            }
+        }
     }
 
     fn tabs_for_path(&self, target: &Path, cx: &App) -> Vec<Entity<EditorView>> {
@@ -1246,17 +1347,12 @@ impl WorkspaceView {
         let mut editors: Vec<Entity<EditorView>> = Vec::new();
         for pane in self.workspace.panes() {
             for tab in pane.tabs() {
-                let matches = tab
-                    .editor
-                    .read(cx)
-                    .note()
-                    .text()
-                    .file_path()
-                    .is_some_and(|open| {
-                        open == target
-                            || open == canonical
-                            || normalize_path_for_match(open) == canonical
-                    });
+                let editor = tab.editor.read(cx);
+                let text = editor.note().text();
+                let matches = text.canonical_path().is_some_and(|c| c == canonical)
+                    || text
+                        .file_path()
+                        .is_some_and(|open| open == target || open == canonical);
                 if matches {
                     editors.push(tab.editor.clone());
                 }
@@ -1265,14 +1361,12 @@ impl WorkspaceView {
         editors
     }
 
-    fn handle_external_file_changed(&mut self, full_path: &Path, cx: &mut Context<Self>) {
-        let editors = self.tabs_for_path(full_path, cx);
-        if editors.is_empty() {
-            return;
-        }
-        let Ok(read) = disk_guard::read_guarded(full_path) else {
-            return;
-        };
+    fn apply_external_file_changed(
+        &mut self,
+        editors: &[Entity<EditorView>],
+        read: &disk_guard::GuardedRead,
+        cx: &mut Context<Self>,
+    ) {
         let mut handled: Vec<Entity<EditorView>> = Vec::new();
         for editor in editors {
             let already_handled = handled
@@ -1318,21 +1412,19 @@ impl WorkspaceView {
         }
     }
 
-    fn remove_vault_file(&mut self, rel_path: &Path, cx: &mut Context<Self>) {
-        if let Some(vault) = self.vault.as_deref() {
-            let root = vault.root().to_path_buf();
-            if let Some(agenda) = self.agenda_state.as_mut() {
-                agenda.refresh_file_from_disk(&root, rel_path);
-            }
-            if let Some(index) = self.backlinks_index.as_mut() {
-                index.remove_file(rel_path);
-            }
-            if let Some(search) = self.search_index.as_mut() {
-                let _ = search.remove_file(rel_path);
-            }
+    fn remove_vault_file_quiet(&mut self, rel_path: &Path, cx: &mut Context<Self>) {
+        if let Some(agenda) = self.agenda_state.as_mut() {
+            agenda.remove_file(rel_path);
         }
-        self.refresh_backlinks_for_active(cx);
-        cx.notify();
+        if let Some(index) = self.backlinks_index.as_mut() {
+            index.remove_file(rel_path);
+        }
+        if self.search_index.is_some() || self.search_index_task.is_some() {
+            self.pending_search_ops.push(SearchIndexOp::Remove {
+                rel: rel_path.to_path_buf(),
+            });
+            self.spawn_background_search_ops(cx);
+        }
     }
 
     pub fn versions_panel_open(&self) -> bool {
@@ -1363,10 +1455,18 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(service) = self.snapshots.as_mut() {
-            service.mark_dirty_file(rel_path);
-            self.schedule_idle_snapshot(window, cx);
+        if self.snapshots.is_none() {
+            return;
         }
+        let rel = rel_path.into();
+        if let Some(snapshots) = self.snapshots.as_ref()
+            && let Ok(mut service) = snapshots.try_lock()
+        {
+            service.mark_dirty_file(rel);
+        } else {
+            self.pending_snapshot_dirty.push(rel);
+        }
+        self.schedule_idle_snapshot(window, cx);
     }
 
     fn schedule_idle_snapshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1374,7 +1474,107 @@ impl WorkspaceView {
         self.idle_snapshot_task = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(delay).await;
             let _ = this.update(cx, |view, cx| {
-                view.trigger_snapshot_if_dirty(None, cx);
+                view.spawn_background_snapshot(cx);
+            });
+        }));
+    }
+
+    fn spawn_background_snapshot(&mut self, cx: &mut Context<Self>) {
+        if self.snapshot_task.is_some() {
+            return;
+        }
+        let Some(snapshots) = self.snapshots.clone() else {
+            return;
+        };
+        let batch_dirty = std::mem::take(&mut self.pending_snapshot_dirty);
+        if batch_dirty.is_empty()
+            && let Ok(service) = snapshots.try_lock()
+            && !service.has_dirty_paths()
+        {
+            return;
+        }
+        self.idle_snapshot_task = None;
+        self.snapshot_task = Some(cx.spawn(async move |this, cx| {
+            let status_update = cx
+                .background_executor()
+                .spawn(async move {
+                    let Ok(mut service) = snapshots.lock() else {
+                        return None;
+                    };
+                    for rel in batch_dirty {
+                        service.mark_dirty_file(rel);
+                    }
+                    if service.has_dirty_paths() {
+                        let _ = service.snapshot_dirty_now(None);
+                    }
+                    Some((service.current_branch_name(), service.last_snapshot_at()))
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.snapshot_task = None;
+                if let Some((branch, last_at)) = status_update {
+                    view.cached_snapshot_branch = branch;
+                    view.cached_last_snapshot_at = last_at;
+                }
+                if !view.pending_snapshot_dirty.is_empty() {
+                    view.spawn_background_snapshot(cx);
+                }
+                if view.versions_panel_open {
+                    view.refresh_versions_panel(cx);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn spawn_background_search_ops(&mut self, cx: &mut Context<Self>) {
+        if self.pending_search_ops.is_empty() || self.search_index_task.is_some() {
+            return;
+        }
+        let Some(index) = self.search_index.clone() else {
+            self.pending_search_ops.clear();
+            return;
+        };
+        let ops = std::mem::take(&mut self.pending_search_ops);
+        self.search_index_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .spawn(async move {
+                    let Ok(mut guard) = index.lock() else {
+                        return;
+                    };
+                    for op in ops {
+                        match op {
+                            SearchIndexOp::Upsert {
+                                rel,
+                                bytes,
+                                disk_hash,
+                            } => {
+                                let _ = guard.upsert_file_from_bytes(&rel, &bytes, disk_hash);
+                            }
+                            SearchIndexOp::Remove { rel } => {
+                                let _ = guard.remove_file(&rel);
+                            }
+                            SearchIndexOp::Rebuild { root } => {
+                                if let Ok(rebuilt) = VaultSearchIndex::build_for_vault_root(&root) {
+                                    *guard = rebuilt;
+                                }
+                            }
+                        }
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.search_index_task = None;
+                if !view.pending_search_ops.is_empty() {
+                    view.spawn_background_search_ops(cx);
+                }
+                if let Some(ModalOverlay::FullTextSearch(state)) = view.modal.as_mut()
+                    && let Some(index) = view.search_index.as_ref()
+                    && let Ok(guard) = index.lock()
+                {
+                    state.refresh(Some(&guard));
+                }
+                cx.notify();
             });
         }));
     }
@@ -1384,15 +1584,25 @@ impl WorkspaceView {
         timeout: Option<Duration>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(service) = self.snapshots.as_mut() else {
+        let Some(snapshots) = self.snapshots.clone() else {
             return false;
         };
+        let batch_dirty = std::mem::take(&mut self.pending_snapshot_dirty);
+        let Ok(mut service) = snapshots.lock() else {
+            return false;
+        };
+        for rel in batch_dirty {
+            service.mark_dirty_file(rel);
+        }
         if !service.has_dirty_paths() {
             return false;
         }
         let Ok(Some(outcome)) = service.snapshot_dirty_now(timeout) else {
             return false;
         };
+        self.cached_snapshot_branch = service.current_branch_name();
+        self.cached_last_snapshot_at = service.last_snapshot_at();
+        drop(service);
         self.idle_snapshot_task = None;
         if self.versions_panel_open {
             self.refresh_versions_panel(cx);
@@ -1478,12 +1688,25 @@ impl WorkspaceView {
         self.agenda_state = Some(state);
     }
 
-    fn ensure_backlinks_index(&mut self) {
-        if self.backlinks_index.is_none()
-            && let Some(vault) = self.vault.as_deref()
-        {
-            self.backlinks_index = Some(VaultBacklinksIndex::build_for_vault(vault));
+    fn spawn_backlinks_build(&mut self, cx: &mut Context<Self>) {
+        if self.backlinks_index.is_some() || self.backlinks_build_task.is_some() {
+            return;
         }
+        let Some(root) = self.vault.as_deref().map(|v| v.root().to_path_buf()) else {
+            return;
+        };
+        self.backlinks_build_task = Some(cx.spawn(async move |this, cx| {
+            let index = cx
+                .background_executor()
+                .spawn(async move { VaultBacklinksIndex::build_for_vault_root(&root) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.backlinks_build_task = None;
+                view.backlinks_index = Some(index);
+                view.refresh_backlinks_for_active(cx);
+                cx.notify();
+            });
+        }));
     }
 
     fn active_note_rel_path(&self, cx: &App) -> Option<PathBuf> {
@@ -1501,7 +1724,12 @@ impl WorkspaceView {
                 .set_entries(None, Vec::new(), Vec::new(), Vec::new());
             return;
         };
-        let Some(service) = self.snapshots.as_mut() else {
+        let Some(snapshots) = self.snapshots.as_ref() else {
+            self.versions_panel
+                .set_entries(Some(rel), Vec::new(), Vec::new(), Vec::new());
+            return;
+        };
+        let Ok(mut service) = snapshots.lock() else {
             self.versions_panel
                 .set_entries(Some(rel), Vec::new(), Vec::new(), Vec::new());
             return;
@@ -1521,25 +1749,54 @@ impl WorkspaceView {
         }
     }
 
-    fn refresh_backlinks_for_active(&mut self, cx: &App) {
-        self.ensure_backlinks_index();
+    fn refresh_backlinks_for_active(&mut self, cx: &mut Context<Self>) {
+        if !self.backlinks_open {
+            return;
+        }
+        if self.backlinks_index.is_none() {
+            self.spawn_backlinks_build(cx);
+            return;
+        }
         let active = self.active_note_rel_path(cx);
         self.backlinks_state
             .refresh(active.as_deref(), self.backlinks_index.as_ref());
     }
 
     pub fn refresh_vault_file(&mut self, rel_path: &Path, cx: &mut Context<Self>) {
-        if let Some(vault) = self.vault.as_deref() {
-            let root = vault.root().to_path_buf();
+        if let Some(root) = self.vault.as_deref().map(|v| v.root().to_path_buf()) {
             let full = root.join(rel_path);
-            if let Some(agenda) = self.agenda_state.as_mut() {
-                agenda.refresh_file_from_disk(&root, rel_path);
-            }
-            if let Some(index) = self.backlinks_index.as_mut() {
-                index.upsert_file_from_disk(rel_path, &full);
-            }
-            if let Some(search) = self.search_index.as_mut() {
-                let _ = search.upsert_file(rel_path, &full);
+            let need_index = self.agenda_state.is_some()
+                || self.backlinks_index.is_some()
+                || self.search_index.is_some()
+                || self.search_index_task.is_some();
+            if need_index {
+                match disk_guard::read_guarded(&full) {
+                    Ok(read) => {
+                        let raw = read
+                            .bytes
+                            .strip_prefix(&[0xEF, 0xBB, 0xBF])
+                            .unwrap_or(read.bytes.as_slice());
+                        if let Ok(body) = std::str::from_utf8(raw) {
+                            if let Some(agenda) = self.agenda_state.as_mut() {
+                                agenda.refresh_file_from_bytes(rel_path, read.bytes.clone(), body);
+                            }
+                            if let Some(index) = self.backlinks_index.as_mut() {
+                                index.upsert_file_text(rel_path, body);
+                            }
+                            if self.search_index.is_some() || self.search_index_task.is_some() {
+                                self.pending_search_ops.push(SearchIndexOp::Upsert {
+                                    rel: rel_path.to_path_buf(),
+                                    bytes: read.bytes,
+                                    disk_hash: read.disk_hash,
+                                });
+                                self.spawn_background_search_ops(cx);
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        self.remove_vault_file_quiet(rel_path, cx);
+                    }
+                }
             }
         }
         self.refresh_backlinks_for_active(cx);
@@ -1642,12 +1899,16 @@ impl WorkspaceView {
         let Some(target_editor) = self.workspace.focused_tab().map(|tab| tab.editor.clone()) else {
             return false;
         };
-        let Some(service) = self.snapshots.as_ref() else {
+        let Some(snapshots) = self.snapshots.as_ref() else {
+            return false;
+        };
+        let Ok(service) = snapshots.lock() else {
             return false;
         };
         let Ok(bytes) = service.read_version_bytes(&entry.blob_oid) else {
             return false;
         };
+        drop(service);
         let vim_enabled = target_editor.read(cx).vim().is_enabled();
         let mut state = EditorState::from_bytes(bytes);
         state.set_read_only(true);
@@ -1700,11 +1961,12 @@ impl WorkspaceView {
         let Some(preview) = self.version_preview.take() else {
             return false;
         };
-        let restored_text = match self
-            .snapshots
-            .as_ref()
-            .map(|service| service.read_version_utf8(&preview.entry.blob_oid))
-        {
+        let restored_text = match self.snapshots.as_ref().and_then(|snapshots| {
+            snapshots
+                .lock()
+                .ok()
+                .map(|service| service.read_version_utf8(&preview.entry.blob_oid))
+        }) {
             Some(Ok(text)) => text,
             _ => {
                 self.focus_current(window, cx);
@@ -1723,9 +1985,13 @@ impl WorkspaceView {
                 .update(cx, |editor, _| editor.state().save());
         }
 
-        if let Some(service) = self.snapshots.as_mut() {
+        if let Some(snapshots) = self.snapshots.as_ref()
+            && let Ok(mut service) = snapshots.lock()
+        {
             service.mark_dirty_file(preview.rel_path.clone());
             let _ = service.snapshot_dirty_now(None);
+            self.cached_snapshot_branch = service.current_branch_name();
+            self.cached_last_snapshot_at = service.last_snapshot_at();
         }
 
         let applied = preview.target_editor.update(cx, |editor, cx| {
@@ -1996,8 +2262,15 @@ impl WorkspaceView {
             if let Some(index) = self.backlinks_index.as_mut() {
                 index.upsert_file_text(rel_path, &body);
             }
-            if let Some(search) = self.search_index.as_mut() {
-                let _ = search.upsert_file(rel_path, &canonical);
+            if self.search_index.is_some() {
+                let bytes = body.as_bytes().to_vec();
+                let disk_hash = anthology_vault::disk_guard::DiskHash::of_bytes(&bytes);
+                self.pending_search_ops.push(SearchIndexOp::Upsert {
+                    rel: rel_path.to_path_buf(),
+                    bytes,
+                    disk_hash,
+                });
+                self.spawn_background_search_ops(cx);
             }
             self.refresh_backlinks_for_active(cx);
             cx.notify();
@@ -2061,12 +2334,65 @@ impl WorkspaceView {
     }
 
     pub fn save_session(&self, cx: &App) {
+        let Some(path) = self.session_path.clone() else {
+            return;
+        };
+        let Some(session) = self.session_snapshot(cx) else {
+            return;
+        };
+        let coord = self.session_save.clone();
+        let should_spawn = {
+            let Ok(mut guard) = coord.queue.lock() else {
+                return;
+            };
+            guard.pending = Some((path, session));
+            if guard.running {
+                false
+            } else {
+                guard.running = true;
+                true
+            }
+        };
+        if !should_spawn {
+            return;
+        }
+        cx.background_executor()
+            .spawn(async move {
+                loop {
+                    let Ok(_write_guard) = coord.write_lock.lock() else {
+                        break;
+                    };
+                    let next = {
+                        let Ok(mut guard) = coord.queue.lock() else {
+                            break;
+                        };
+                        match guard.pending.take() {
+                            Some(item) => item,
+                            None => {
+                                guard.running = false;
+                                break;
+                            }
+                        }
+                    };
+                    let _ = next.1.save(&next.0);
+                }
+            })
+            .detach();
+    }
+
+    fn save_session_sync(&self, cx: &App) {
         let Some(path) = self.session_path.as_ref() else {
             return;
         };
         let Some(session) = self.session_snapshot(cx) else {
             return;
         };
+        let Ok(_write_guard) = self.session_save.write_lock.lock() else {
+            return;
+        };
+        if let Ok(mut guard) = self.session_save.queue.lock() {
+            guard.pending = None;
+        }
         let _ = session.save(path);
     }
 
@@ -2213,15 +2539,10 @@ impl WorkspaceView {
 
     fn find_tab_by_path(&self, canonical: &Path, cx: &App) -> Option<(usize, usize)> {
         self.workspace.position_of(|tab| {
-            tab.editor
-                .read(cx)
-                .note()
-                .text()
-                .file_path()
-                .is_some_and(|open| {
-                    open == canonical
-                        || fs::canonicalize(open).is_ok_and(|resolved| resolved == canonical)
-                })
+            let editor = tab.editor.read(cx);
+            let text = editor.note().text();
+            text.canonical_path().is_some_and(|c| c == canonical)
+                || text.file_path().is_some_and(|open| open == canonical)
         })
     }
 
@@ -2231,7 +2552,7 @@ impl WorkspaceView {
             closing
         else {
             self.trigger_snapshot_if_dirty(Some(QUIT_SNAPSHOT_TIMEOUT), cx);
-            self.save_session(cx);
+            self.save_session_sync(cx);
             return true;
         };
         self.version_preview = None;
@@ -2259,7 +2580,7 @@ impl WorkspaceView {
         if !allowed {
             window.activate_window();
             self.trigger_snapshot_if_dirty(Some(QUIT_SNAPSHOT_TIMEOUT), cx);
-            self.save_session(cx);
+            self.save_session_sync(cx);
         }
         allowed
     }
@@ -2285,10 +2606,11 @@ impl WorkspaceView {
 
     fn ensure_search_index(&mut self) {
         if self.search_index.is_none()
+            && self.search_index_task.is_none()
             && let Some(vault) = self.vault.as_deref()
             && let Ok(index) = VaultSearchIndex::build_for_vault(vault)
         {
-            self.search_index = Some(index);
+            self.search_index = Some(std::sync::Arc::new(std::sync::Mutex::new(index)));
         }
     }
 
@@ -2528,11 +2850,15 @@ impl WorkspaceView {
             if self.backlinks_index.is_some() {
                 self.backlinks_index = Some(VaultBacklinksIndex::build_for_vault(vault));
             }
-            if self.search_index.is_some()
-                && let Ok(index) = VaultSearchIndex::build_for_vault(vault)
-            {
-                self.search_index = Some(index);
+            if self.search_index.is_some() {
+                self.pending_search_ops.clear();
+                self.pending_search_ops.push(SearchIndexOp::Rebuild {
+                    root: vault_root.clone(),
+                });
             }
+        }
+        if !self.pending_search_ops.is_empty() {
+            self.spawn_background_search_ops(cx);
         }
         if self.sidebar_open {
             self.file_tree.refresh(self.vault.as_deref());
@@ -2619,11 +2945,15 @@ impl WorkspaceView {
             if self.backlinks_index.is_some() {
                 self.backlinks_index = Some(VaultBacklinksIndex::build_for_vault(vault));
             }
-            if self.search_index.is_some()
-                && let Ok(index) = VaultSearchIndex::build_for_vault(vault)
-            {
-                self.search_index = Some(index);
+            if self.search_index.is_some() {
+                self.pending_search_ops.clear();
+                self.pending_search_ops.push(SearchIndexOp::Rebuild {
+                    root: vault_root.clone(),
+                });
             }
+        }
+        if !self.pending_search_ops.is_empty() {
+            self.spawn_background_search_ops(cx);
         }
         if self.sidebar_open {
             self.file_tree.refresh(self.vault.as_deref());
@@ -3308,14 +3638,17 @@ impl WorkspaceView {
         }
 
         if key == "backspace" {
-            let search_index = self.search_index.as_ref();
+            let guard = self
+                .search_index
+                .as_ref()
+                .and_then(|index| index.lock().ok());
             if let Some(modal) = self.modal.as_mut() {
                 match modal {
                     ModalOverlay::QuickOpen(state) => {
                         state.pop_char();
                     }
                     ModalOverlay::FullTextSearch(state) => {
-                        state.pop_char(search_index);
+                        state.pop_char(guard.as_deref());
                     }
                     ModalOverlay::LinkPicker(state) => {
                         state.pop_char();
@@ -3332,9 +3665,12 @@ impl WorkspaceView {
         }
 
         if mods.alt && key.eq_ignore_ascii_case("c") {
-            let search_index = self.search_index.as_ref();
+            let guard = self
+                .search_index
+                .as_ref()
+                .and_then(|index| index.lock().ok());
             if let Some(ModalOverlay::FullTextSearch(state)) = self.modal.as_mut() {
-                state.toggle_case_sensitive(search_index);
+                state.toggle_case_sensitive(guard.as_deref());
                 cx.stop_propagation();
                 cx.notify();
                 return;
@@ -3345,11 +3681,14 @@ impl WorkspaceView {
             && !mods.alt
             && let Some(text) = printable_input(keystroke)
         {
-            let search_index = self.search_index.as_ref();
+            let guard = self
+                .search_index
+                .as_ref()
+                .and_then(|index| index.lock().ok());
             if let Some(modal) = self.modal.as_mut() {
                 match modal {
                     ModalOverlay::QuickOpen(state) => state.push_str(&text),
-                    ModalOverlay::FullTextSearch(state) => state.push_str(&text, search_index),
+                    ModalOverlay::FullTextSearch(state) => state.push_str(&text, guard.as_deref()),
                     ModalOverlay::LinkPicker(state) => state.push_str(&text),
                     ModalOverlay::RenameNote(state) => state.push_str(&text),
                     ModalOverlay::ConfirmCloseTab(_) => {}
@@ -3491,35 +3830,59 @@ impl WorkspaceView {
                 }
             }
             EditorEvent::Saved => {
-                if let Some(vault_root) = self.vault.as_ref().map(|v| v.root().to_path_buf())
-                    && let Some(path) = editor
+                let vault_root = self.vault.as_ref().map(|v| v.root().to_path_buf());
+                let saved_path = {
+                    editor
                         .read(cx)
                         .note()
                         .text()
                         .file_path()
                         .map(Path::to_path_buf)
-                {
+                };
+                if let (Some(vault_root), Some(path)) = (vault_root, saved_path) {
                     if let Some(rel) = vault_relative_path(&vault_root, &path) {
-                        let body = editor.read(cx).note().text().text();
-                        if let Some(index) = self.search_index.as_mut() {
-                            let _ = index.upsert_file(&rel, &path);
+                        let need_body =
+                            self.agenda_state.is_some() || self.backlinks_index.is_some();
+                        let need_search =
+                            self.search_index.is_some() || self.search_index_task.is_some();
+                        let (body_opt, search_payload) = if need_body || need_search {
+                            let ed = editor.read(cx);
+                            let text_state = ed.note().text();
+                            let body_opt = need_body.then(|| text_state.text());
+                            let search_payload = if need_search {
+                                text_state
+                                    .content()
+                                    .zip(text_state.disk_hash())
+                                    .map(|(content, disk_hash)| (content.to_bytes(), disk_hash))
+                            } else {
+                                None
+                            };
+                            (body_opt, search_payload)
+                        } else {
+                            (None, None)
+                        };
+                        if let Some(body) = body_opt {
+                            if let Some(agenda) = self.agenda_state.as_mut() {
+                                agenda.refresh_file_from_text(&rel, &body);
+                            }
+                            if let Some(backlinks) = self.backlinks_index.as_mut() {
+                                backlinks.upsert_file_text(&rel, &body);
+                            }
                         }
-                        if let Some(agenda) = self.agenda_state.as_mut() {
-                            agenda.refresh_file_from_text(&rel, &body);
-                        }
-                        if let Some(backlinks) = self.backlinks_index.as_mut() {
-                            backlinks.upsert_file_text(&rel, &body);
+                        if let Some((bytes, disk_hash)) = search_payload {
+                            self.pending_search_ops.push(SearchIndexOp::Upsert {
+                                rel,
+                                bytes,
+                                disk_hash,
+                            });
+                            self.spawn_background_search_ops(cx);
                         }
                     }
                     if let Some(rel) = Self::vault_rel_path(&vault_root, &path)
-                        && let Some(service) = self.snapshots.as_mut()
+                        && self.snapshots.is_some()
                     {
-                        service.mark_dirty_file(rel);
-                        let _ = service.snapshot_dirty_now(None);
-                        self.idle_snapshot_task = None;
-                        if self.versions_panel_open {
-                            self.refresh_versions_panel(cx);
-                        }
+                        self.pending_snapshot_dirty.push(rel);
+                        self.spawn_background_snapshot(cx);
                     }
                 }
                 self.refresh_backlinks_for_active(cx);
@@ -5725,11 +6088,29 @@ impl WorkspaceView {
         let theme = &self.theme;
         let vault_name = self.vault.as_ref().map(|vault| vault.name());
         let now_secs = now_epoch_secs();
-        let snapshot_label = self
-            .snapshots
-            .as_ref()
-            .map(|service| service.status_label(now_secs))
-            .unwrap_or_else(|| NO_SNAPSHOTS.to_owned());
+        let snapshot_label = if let Some(snapshots) = self.snapshots.as_ref() {
+            if let Ok(service) = snapshots.try_lock() {
+                service.status_label(now_secs)
+            } else {
+                match (
+                    self.cached_snapshot_branch.as_deref(),
+                    self.cached_last_snapshot_at,
+                ) {
+                    (Some(branch), Some(ts)) => {
+                        let age = crate::versions::format_relative_snapshot_age(ts, now_secs);
+                        format!("{branch} \u{00B7} snapshot {age}")
+                    }
+                    (Some(branch), None) => format!("{branch} \u{00B7} No snapshots yet"),
+                    (None, Some(ts)) => {
+                        let age = crate::versions::format_relative_snapshot_age(ts, now_secs);
+                        format!("Snapshot {age}")
+                    }
+                    (None, None) => NO_SNAPSHOTS.to_owned(),
+                }
+            }
+        } else {
+            NO_SNAPSHOTS.to_owned()
+        };
         let has_snapshots = snapshot_label != NO_SNAPSHOTS;
 
         let mut left = div()
@@ -6539,9 +6920,12 @@ impl WorkspaceView {
                         .child("Aa")
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
-                            let index = this.search_index.as_ref();
+                            let guard = this
+                                .search_index
+                                .as_ref()
+                                .and_then(|index| index.lock().ok());
                             if let Some(ModalOverlay::FullTextSearch(state)) = this.modal.as_mut() {
-                                state.toggle_case_sensitive(index);
+                                state.toggle_case_sensitive(guard.as_deref());
                                 cx.notify();
                             }
                         })),
@@ -6567,9 +6951,12 @@ impl WorkspaceView {
                         .child("Tasks only")
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
-                            let index = this.search_index.as_ref();
+                            let guard = this
+                                .search_index
+                                .as_ref()
+                                .and_then(|index| index.lock().ok());
                             if let Some(ModalOverlay::FullTextSearch(state)) = this.modal.as_mut() {
-                                state.toggle_tasks_only(index);
+                                state.toggle_tasks_only(guard.as_deref());
                                 cx.notify();
                             }
                         })),
