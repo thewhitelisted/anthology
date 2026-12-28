@@ -27,6 +27,10 @@ pub struct Session {
     pub version: u32,
     pub focused_pane: usize,
     pub panes: Vec<SessionPane>,
+    #[serde(default)]
+    pub sidebar_open: bool,
+    #[serde(default)]
+    pub sidebar_width: Option<u32>,
 }
 
 impl Default for Session {
@@ -41,6 +45,8 @@ impl Session {
             version: SESSION_VERSION,
             focused_pane: 0,
             panes: Vec::new(),
+            sidebar_open: false,
+            sidebar_width: None,
         }
     }
 

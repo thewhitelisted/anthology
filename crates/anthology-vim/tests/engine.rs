@@ -223,6 +223,7 @@ impl Harness {
                     self.ran_commands.push(inv.name.as_str().to_owned());
                     Vec::new()
                 }
+                Effect::OpenFile { .. } => Vec::new(),
             };
             if !applied.is_empty() {
                 let text = self.buffer.text();

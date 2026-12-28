@@ -8,6 +8,7 @@ pub mod date_popover;
 pub mod editor_state;
 pub mod editor_view;
 pub mod emphasis_word;
+pub mod file_tree;
 pub mod fonts;
 pub mod full_text_search;
 pub mod fuzzy_finder;
@@ -55,11 +56,17 @@ pub use editor_state::{
     MOUSE_DRAG_THRESHOLD_PX, MouseDragTracker, ViewPosition,
 };
 pub use editor_view::{
-    CancelTask, ConflictKeepMine, ConflictTakeTheirs, EditorEvent, EditorStatus, EditorView, Quit,
-    ShiftTab, ToggleBulletLine, ToggleTask, ToggleTaskLine, bind_editor_keys, editor_key_bindings,
-    heading_hang_offset, resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
+    CancelTask, ConflictKeepMine, ConflictTakeTheirs, Copy, Cut, EditorEvent, EditorStatus,
+    EditorView, Paste, Quit, Redo, Save, SelectAll, ShiftTab, ToggleBulletLine, ToggleTask,
+    ToggleTaskLine, Undo, bind_editor_keys, editor_key_bindings, heading_hang_offset,
+    resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
 };
 pub use emphasis_word::{emphasis_delimiters, emphasis_word_at};
+pub use file_tree::{
+    FileTreeRow, FileTreeState, InlineRenameState, SIDEBAR_W_DEFAULT, SIDEBAR_W_MAX, SIDEBAR_W_MIN,
+    TREE_HOVER_EXPAND_MS, TREE_ICON, TREE_INDENT, TREE_ROW_H, clamp_sidebar_width, natural_cmp,
+    sort_entries_natural,
+};
 pub use fonts::{BUNDLED_BODY_FAMILY, load_bundled_fonts};
 pub use full_text_search::{FullTextSearchState, SearchMatch, VaultSearchIndex};
 pub use fuzzy_finder::{FileEntry, FileFinderState, FileMatch, collect_vault_notes, rank_files};
@@ -75,7 +82,7 @@ pub use links_ui::{
     LinkPickerContext, LinkPickerItem, LinkPickerState, RenameError, RenameModalState,
     RenameOutcome, create_note_in_folder, detect_url, detect_wikilink_trigger, escape_link_label,
     find_link_at_caret, format_note_link, format_url_link, preview_new_note_rel_path,
-    rename_note_in_vault, sanitize_note_stem,
+    rename_note_in_vault, rename_note_in_vault_to_rel, sanitize_note_stem,
 };
 pub use math_cache::{MathCacheStats, MathRenderCache};
 pub use math_snippets::{
@@ -108,8 +115,9 @@ pub use versions::{
 pub use vim_host::{VimHost, VimStepReport};
 pub use workspace::{Closing, Pane, TabState, Workspace};
 pub use workspace_view::{
-    AGENDA_MAX_W, AGENDA_ROW_H, AGENDA_SECTION_H, ActiveModal, CloseActiveTab, NewNote,
-    OpenCommandPalette, OpenFileFinder, OpenFullTextSearch, OpenLinkPicker, OpenVaultPicker,
-    RenameNote, SIDE_PANEL_W, SplitRight, ToggleAgenda, ToggleBacklinks, ToggleVersionsPanel,
-    WorkspaceView, allows_quit, bind_quit, bind_workspace_keys,
+    AGENDA_MAX_W, AGENDA_ROW_H, AGENDA_SECTION_H, ActiveModal, CloseActiveTab, ConfirmCloseState,
+    NewNote, OpenCommandPalette, OpenFileFinder, OpenFullTextSearch, OpenLinkPicker,
+    OpenVaultPicker, RenameNote, RevealCurrentNote, SIDE_PANEL_W, SplitRight, ToggleAgenda,
+    ToggleBacklinks, ToggleSidebar, ToggleTheme, ToggleVersionsPanel, WorkspaceView, allows_quit,
+    bind_quit, bind_workspace_keys, prepare_app_quit, register_app_menus,
 };

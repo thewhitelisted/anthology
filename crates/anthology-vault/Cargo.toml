@@ -24,7 +24,12 @@ thiserror = "2"
 unicode-normalization = "0.1.26"
 
 [dev-dependencies]
+criterion = { workspace = true }
 test-knobs = { path = "../../tools/test-knobs" }
 lake-build = { path = "../../tools/lake-build" }
 proptest = "1.12.0"
 tempfile = "3"
+
+[[bench]]
+name = "vault_bench"
+harness = false

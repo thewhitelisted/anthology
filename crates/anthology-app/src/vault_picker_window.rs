@@ -6,8 +6,9 @@ use anthology_vault::registry::Dirs;
 use anthology_vault::registry::store::VaultId;
 use gpui::{
     App, Bounds, Context, Div, FocusHandle, Focusable, FontWeight, Hsla, IntoElement, KeyDownEvent,
-    MouseButton, PathPromptOptions, SharedString, TitlebarOptions, Window, WindowBounds,
-    WindowControlArea, WindowHandle, WindowOptions, div, point, prelude::*, px, rgba, size,
+    MouseButton, PathPromptOptions, SharedString, Subscription, TitlebarOptions, Window,
+    WindowBounds, WindowControlArea, WindowHandle, WindowOptions, div, point, prelude::*, px, rgba,
+    size,
 };
 
 use crate::launch::window_title;
@@ -23,6 +24,7 @@ use crate::workspace_view::{CLOSE_CROSS, CloseActiveTab, WorkspaceView};
 
 pub struct VaultPickerWindow {
     theme: EditorTheme,
+    _appearance_sub: Subscription,
     controller: Option<VaultRegistryController>,
     state: VaultPickerState,
     focus_handle: FocusHandle,
@@ -47,8 +49,13 @@ impl VaultPickerWindow {
         state.error = error;
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle);
+        let appearance_sub = cx.observe_window_appearance(window, |view, window, cx| {
+            view.theme = EditorTheme::for_appearance(window.appearance());
+            cx.notify();
+        });
         Self {
-            theme: EditorTheme::default(),
+            theme: EditorTheme::for_appearance(window.appearance()),
+            _appearance_sub: appearance_sub,
             controller,
             state,
             focus_handle,

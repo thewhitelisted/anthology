@@ -156,6 +156,110 @@ impl Layout {
         }
     }
 
+    pub fn build_source<S: TextShaper>(
+        text: &Content,
+        document: &Document,
+        cursor: CursorState,
+        shaper: &S,
+        config: LayoutConfig,
+    ) -> Self {
+        let reveal = compute_reveal(text, document, cursor);
+        let max_width = config.max_width.filter(|w| w.is_finite() && *w > 0.0);
+        let viewport_height = sanitize_non_negative(config.viewport_height);
+        let base_height = sanitize_positive(shaper.line_metrics(RunStyle::BODY).line_height, 1.0);
+
+        let mut lines: Vec<VisualLineLayout> = Vec::new();
+        let line_count = text.line_count();
+
+        for logical_line in 0..line_count {
+            let Ok(line_range) = text.line_range(logical_line) else {
+                break;
+            };
+            let content_range = text
+                .line_content_range(logical_line)
+                .unwrap_or_else(|_| line_range.clone());
+            let block_style = LineBlockStyle::default();
+
+            if content_range.is_empty() {
+                lines.push(VisualLineLayout {
+                    range: VisualLine::new(line_range.start, line_range.end),
+                    logical_line,
+                    runs: Vec::new(),
+                    stops: vec![CaretStop {
+                        offset: line_range.start,
+                        x: 0.0,
+                    }],
+                    y: 0.0,
+                    width: 0.0,
+                    height: base_height,
+                    is_collapsed: false,
+                    block_style,
+                    strike: None,
+                });
+            } else {
+                let logical_runs = vec![crate::runs::LogicalRun {
+                    range: content_range.clone(),
+                    kind: RunKind::Text(RunStyle::BODY),
+                    pill_slot: false,
+                }];
+                let units = build_wrap_units(text, &logical_runs, shaper, base_height);
+                wrap_units_into_lines(
+                    &units,
+                    LineWrapContext {
+                        logical_line,
+                        line_range,
+                        content_range,
+                        base_height,
+                        start_x: 0.0,
+                        block_style,
+                        max_width,
+                    },
+                    &mut lines,
+                );
+            }
+        }
+
+        if lines.is_empty() {
+            lines.push(VisualLineLayout {
+                range: VisualLine::new(0, 0),
+                logical_line: 0,
+                runs: Vec::new(),
+                stops: vec![CaretStop { offset: 0, x: 0.0 }],
+                y: 0.0,
+                width: 0.0,
+                height: base_height,
+                is_collapsed: false,
+                block_style: LineBlockStyle::default(),
+                strike: None,
+            });
+        }
+
+        if let Some(last) = lines.last_mut()
+            && !last.is_collapsed
+            && last.stops.last().map(|s| s.offset) != Some(last.range.end)
+        {
+            last.stops.push(CaretStop {
+                offset: last.range.end,
+                x: last.width,
+            });
+        }
+
+        let mut y = 0.0_f32;
+        for line in &mut lines {
+            line.y = y;
+            y += line.height;
+        }
+
+        Self {
+            lines,
+            reveal,
+            math_errors: Vec::new(),
+            viewport_height,
+            first_visible_index: 0,
+            total_height: y,
+        }
+    }
+
     pub fn math_errors(&self) -> &[MathErrorSpan] {
         &self.math_errors
     }

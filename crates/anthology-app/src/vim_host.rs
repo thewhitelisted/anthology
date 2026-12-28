@@ -26,6 +26,7 @@ pub struct VimStepReport {
     pub consumed: bool,
     pub actions: Vec<CommandAction>,
     pub jump: Option<Location>,
+    pub open_file: Option<(String, bool)>,
     pub mutated: bool,
     pub saved: bool,
     pub repeat_completions: Vec<RepeatCompletion>,
@@ -194,6 +195,10 @@ impl VimHost {
 
     pub fn engine(&self) -> &VimEngine {
         &self.engine
+    }
+
+    pub fn engine_mut(&mut self) -> &mut VimEngine {
+        &mut self.engine
     }
 
     pub fn registry(&self) -> &CommandRegistry {
@@ -543,6 +548,7 @@ impl VimHost {
             consumed: outcome.consumed,
             actions: Vec::new(),
             jump: None,
+            open_file: None,
             mutated: false,
             saved: false,
             repeat_completions: Vec::new(),
@@ -624,6 +630,9 @@ impl VimHost {
                         report.actions.push(action);
                     }
                     report.repeat_completions.extend(result.repeat_completions);
+                }
+                Effect::OpenFile { path, split } => {
+                    report.open_file = Some((path, split));
                 }
             }
         }
@@ -841,6 +850,7 @@ fn apply_default_bindings(config: &mut VimConfig) {
         ("<leader>tD", "task.date_popover"),
         ("<leader>ll", "link.insert"),
         ("<leader>r", "file.rename"),
+        ("<leader>u", "view.source_mode"),
         ("gl", "link.insert"),
     ];
     for mode in [MapMode::Normal, MapMode::Visual] {
