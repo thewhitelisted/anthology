@@ -17,10 +17,10 @@ use anthology_vault::writeback::{
 };
 use anthology_vim::{CommandName, Location, NoteId, import_vimrc};
 use gpui::{
-    Animation, AnimationExt, App, Context, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
-    KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, MouseMoveEvent, MouseUpEvent, OsAction,
-    SharedString, Subscription, Task, Window, WindowControlArea, actions, div, ease_out_quint,
-    prelude::*, px,
+    Animation, AnimationExt, App, ClipboardItem, Context, Entity, FocusHandle, Focusable,
+    FontWeight, IntoElement, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, MouseMoveEvent,
+    MouseUpEvent, OsAction, ScrollHandle, ScrollWheelEvent, SharedString, Subscription, Task,
+    Window, WindowControlArea, actions, div, ease_out_quint, prelude::*, px,
 };
 use jiff::civil::Date;
 
@@ -50,10 +50,11 @@ use crate::integrity::{
     BANNER_H, DEFAULT_AUTOSAVE_DELAY, DELETED_CLOSE, DownloadState, IndexingProgress,
     TAB_DOWNLOAD_RING, evicted_banner_text, reveal_in_finder,
 };
+use crate::line_input::{LineEditOutcome, LineInput};
 use crate::links_ui::{
-    LinkPickerContext, LinkPickerItem, LinkPickerState, RenameError, RenameModalState,
-    RenameOutcome, create_note_in_folder, find_external_url_at_caret, find_link_at_caret,
-    format_note_link, format_url_link, is_external_url, rename_note_in_vault,
+    LinkDestination, LinkPickerContext, LinkPickerItem, LinkPickerState, RenameError,
+    RenameModalState, RenameOutcome, create_note_in_folder, find_external_url_at_caret,
+    find_link_at_caret, format_note_link, format_url_link, is_external_url, rename_note_in_vault,
     rename_note_in_vault_to_rel, resolve_ex_edit_path, undo_rename_in_vault,
 };
 use crate::note_views::NoteView;
@@ -447,6 +448,15 @@ struct VersionPreview {
     entry: VersionListItem,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModalReturnFocus {
+    Editor,
+    FileTree,
+    Backlinks,
+    Versions,
+    Agenda,
+}
+
 #[derive(Default)]
 struct SessionSaveQueue {
     pending: Option<(PathBuf, Session)>,
@@ -486,6 +496,9 @@ pub struct WorkspaceView {
     focus_handle: FocusHandle,
     modal_focus: FocusHandle,
     modal: Option<ModalOverlay>,
+    modal_input: LineInput,
+    modal_return_focus: Option<ModalReturnFocus>,
+    modal_scroll_accum: f32,
     modal_open_id: u64,
     modal_blink: CaretBlink,
     modal_blink_task: Option<Task<()>>,
@@ -504,14 +517,17 @@ pub struct WorkspaceView {
     sidebar_open: bool,
     sidebar_width: f32,
     sidebar_resizing: bool,
+    sidebar_resize_offset: f32,
     file_tree: FileTreeState,
     file_tree_focus: FocusHandle,
+    file_tree_scroll: ScrollHandle,
     tree_drag_source: Option<PathBuf>,
     tree_hover_expand_folder: Option<PathBuf>,
     tree_hover_expand_task: Option<Task<()>>,
     versions_panel_open: bool,
     versions_panel: VersionsPanelState,
     versions_panel_focus: FocusHandle,
+    versions_scroll: ScrollHandle,
     version_preview: Option<VersionPreview>,
     idle_snapshot_delay: Duration,
     idle_snapshot_task: Option<Task<()>>,
@@ -519,9 +535,11 @@ pub struct WorkspaceView {
     today_override: Option<Date>,
     agenda_open: bool,
     agenda_focus: FocusHandle,
+    agenda_scroll: ScrollHandle,
     agenda_state: Option<AgendaState>,
     backlinks_open: bool,
     backlinks_focus: FocusHandle,
+    backlinks_scroll: ScrollHandle,
     backlinks_index: Option<VaultBacklinksIndex>,
     backlinks_build_task: Option<Task<()>>,
     backlinks_state: BacklinksPanelState,
@@ -582,6 +600,9 @@ impl WorkspaceView {
             focus_handle: cx.focus_handle(),
             modal_focus: cx.focus_handle(),
             modal: None,
+            modal_input: LineInput::default(),
+            modal_return_focus: None,
+            modal_scroll_accum: 0.0,
             modal_open_id: 0,
             modal_blink,
             modal_blink_task: None,
@@ -600,14 +621,17 @@ impl WorkspaceView {
             sidebar_open: false,
             sidebar_width: SIDEBAR_W_DEFAULT,
             sidebar_resizing: false,
+            sidebar_resize_offset: 0.0,
             file_tree: FileTreeState::new(),
             file_tree_focus: cx.focus_handle(),
+            file_tree_scroll: ScrollHandle::new(),
             tree_drag_source: None,
             tree_hover_expand_folder: None,
             tree_hover_expand_task: None,
             versions_panel_open: false,
             versions_panel: VersionsPanelState::new(),
             versions_panel_focus: cx.focus_handle(),
+            versions_scroll: ScrollHandle::new(),
             version_preview: None,
             idle_snapshot_delay: IDLE_SNAPSHOT_DELAY,
             idle_snapshot_task: None,
@@ -615,9 +639,11 @@ impl WorkspaceView {
             today_override: None,
             agenda_open: false,
             agenda_focus: cx.focus_handle(),
+            agenda_scroll: ScrollHandle::new(),
             agenda_state: None,
             backlinks_open: false,
             backlinks_focus: cx.focus_handle(),
+            backlinks_scroll: ScrollHandle::new(),
             backlinks_index: None,
             backlinks_build_task: None,
             backlinks_state: BacklinksPanelState::new(),
@@ -825,7 +851,7 @@ impl WorkspaceView {
         if matches!(self.modal, Some(ModalOverlay::ConfirmCloseTab(_))) {
             self.modal = None;
             self.stop_modal_blink();
-            self.focus_current(window, cx);
+            self.restore_modal_return_focus(window, cx);
             cx.notify();
             true
         } else {
@@ -2037,6 +2063,7 @@ impl WorkspaceView {
 
         if key == "down" || (!mods.shift && !mods.control && !mods.alt && key == "j") {
             self.versions_panel.move_down();
+            self.scroll_versions_selected_into_view();
             cx.stop_propagation();
             cx.notify();
             return;
@@ -2044,6 +2071,7 @@ impl WorkspaceView {
 
         if key == "up" || (!mods.shift && !mods.control && !mods.alt && key == "k") {
             self.versions_panel.move_up();
+            self.scroll_versions_selected_into_view();
             cx.stop_propagation();
             cx.notify();
             return;
@@ -2051,6 +2079,7 @@ impl WorkspaceView {
 
         if key == "home" || (!mods.shift && !mods.control && !mods.alt && key == "g") {
             self.versions_panel.select_first();
+            self.scroll_versions_selected_into_view();
             cx.stop_propagation();
             cx.notify();
             return;
@@ -2058,6 +2087,7 @@ impl WorkspaceView {
 
         if key == "end" || (mods.shift && !mods.control && !mods.alt && key == "g") {
             self.versions_panel.select_last();
+            self.scroll_versions_selected_into_view();
             cx.stop_propagation();
             cx.notify();
             return;
@@ -2639,6 +2669,66 @@ impl WorkspaceView {
         };
     }
 
+    fn versions_scroll_child_index(&self, selected: usize) -> usize {
+        let snap_count = self.versions_panel.snapshots().len();
+        if snap_count > 0 {
+            if selected < snap_count {
+                1 + selected
+            } else {
+                2 + selected
+            }
+        } else {
+            1 + selected
+        }
+    }
+
+    fn scroll_versions_selected_into_view(&self) {
+        if self.versions_panel.total_items() == 0 {
+            return;
+        }
+        let child_ix = self.versions_scroll_child_index(self.versions_panel.selected_index());
+        self.versions_scroll.scroll_to_item(child_ix);
+    }
+
+    fn capture_modal_return_focus(&mut self, window: &Window) {
+        if self.modal.is_some() {
+            return;
+        }
+        self.modal_return_focus = Some(
+            if self.sidebar_open && self.file_tree_focus.is_focused(window) {
+                ModalReturnFocus::FileTree
+            } else if self.backlinks_open && self.backlinks_focus.is_focused(window) {
+                ModalReturnFocus::Backlinks
+            } else if self.versions_panel_open && self.versions_panel_focus.is_focused(window) {
+                ModalReturnFocus::Versions
+            } else if self.agenda_open && self.agenda_focus.is_focused(window) {
+                ModalReturnFocus::Agenda
+            } else {
+                ModalReturnFocus::Editor
+            },
+        );
+    }
+
+    fn restore_modal_return_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.modal_return_focus.take() {
+            Some(ModalReturnFocus::FileTree) if self.sidebar_open => {
+                window.focus(&self.file_tree_focus);
+            }
+            Some(ModalReturnFocus::Backlinks) if self.backlinks_open => {
+                window.focus(&self.backlinks_focus);
+            }
+            Some(ModalReturnFocus::Versions) if self.versions_panel_open => {
+                window.focus(&self.versions_panel_focus);
+            }
+            Some(ModalReturnFocus::Agenda) if self.agenda_open => {
+                window.focus(&self.agenda_focus);
+            }
+            _ => {
+                self.focus_current(window, cx);
+            }
+        }
+    }
+
     fn open_quick_open(
         &mut self,
         mode: QuickOpenMode,
@@ -2651,20 +2741,30 @@ impl WorkspaceView {
                 return;
             }
             match mode {
-                QuickOpenMode::Files => state.set_query(""),
-                QuickOpenMode::Commands => state.set_query(">"),
+                QuickOpenMode::Files => {
+                    state.set_query("");
+                    self.modal_input.set_text("");
+                }
+                QuickOpenMode::Commands => {
+                    state.set_query(">");
+                    self.modal_input.set_text(">");
+                }
             }
+            self.modal_scroll_accum = 0.0;
             self.reset_modal_blink(window, cx);
             window.focus(&self.modal_focus);
             cx.notify();
             return;
         }
+        self.capture_modal_return_focus(window);
         let initial_query = match mode {
             QuickOpenMode::Files => "",
             QuickOpenMode::Commands => ">",
         };
         let state =
             QuickOpenState::from_workspace(self.vault.as_deref(), &self.registry, initial_query);
+        self.modal_input.set_text(initial_query);
+        self.modal_scroll_accum = 0.0;
         self.modal_open_id = self.modal_open_id.wrapping_add(1);
         self.modal = Some(ModalOverlay::QuickOpen(state));
         self.reset_modal_blink(window, cx);
@@ -2677,7 +2777,10 @@ impl WorkspaceView {
             self.close_modal(window, cx);
             return;
         }
+        self.capture_modal_return_focus(window);
         self.ensure_search_index();
+        self.modal_input.set_text("");
+        self.modal_scroll_accum = 0.0;
         self.modal_open_id = self.modal_open_id.wrapping_add(1);
         self.modal = Some(ModalOverlay::FullTextSearch(FullTextSearchState::new()));
         self.reset_modal_blink(window, cx);
@@ -2690,12 +2793,12 @@ impl WorkspaceView {
             self.close_modal(window, cx);
             return;
         }
-        let Some(vault) = self.vault.as_deref() else {
-            return;
-        };
         let Some(editor) = self.workspace.focused_tab().map(|tab| tab.editor.clone()) else {
             return;
         };
+        if self.vault.is_none() {
+            return;
+        }
         let Some((context, initial_query)) = editor.update(cx, |ed, _| {
             let state = ed.state();
             let sel_range = state.selected_range();
@@ -2730,10 +2833,16 @@ impl WorkspaceView {
         }) else {
             return;
         };
+        self.capture_modal_return_focus(window);
         let target_folder_rel = self
             .active_note_rel_path(cx)
             .and_then(|rel| rel.parent().map(Path::to_path_buf))
             .unwrap_or_default();
+        self.modal_input.set_text(initial_query.clone());
+        self.modal_scroll_accum = 0.0;
+        let Some(vault) = self.vault.as_deref() else {
+            return;
+        };
         let state = LinkPickerState::from_vault(context, vault, target_folder_rel, initial_query);
         self.modal_open_id = self.modal_open_id.wrapping_add(1);
         self.modal = Some(ModalOverlay::LinkPicker(state));
@@ -2750,7 +2859,11 @@ impl WorkspaceView {
         let Some(old_rel) = self.active_note_rel_path(cx) else {
             return;
         };
+        self.capture_modal_return_focus(window);
         let state = RenameModalState::new(old_rel);
+        self.modal_input.set_text(state.query.clone());
+        self.modal_input.select_all();
+        self.modal_scroll_accum = 0.0;
         self.modal_open_id = self.modal_open_id.wrapping_add(1);
         self.modal = Some(ModalOverlay::RenameNote(state));
         self.reset_modal_blink(window, cx);
@@ -3002,7 +3115,7 @@ impl WorkspaceView {
     fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal.take().is_some() {
             self.stop_modal_blink();
-            self.focus_current(window, cx);
+            self.restore_modal_return_focus(window, cx);
             cx.notify();
         }
     }
@@ -3125,6 +3238,7 @@ impl WorkspaceView {
         if key == "up" || (!mods.control && !mods.alt && key == "k") {
             if let Some(agenda) = self.agenda_state.as_mut() {
                 agenda.move_up();
+                self.agenda_scroll.scroll_to_item(agenda.selected_index());
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -3134,6 +3248,7 @@ impl WorkspaceView {
         if key == "down" || (!mods.control && !mods.alt && key == "j") {
             if let Some(agenda) = self.agenda_state.as_mut() {
                 agenda.move_down();
+                self.agenda_scroll.scroll_to_item(agenda.selected_index());
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -3147,6 +3262,7 @@ impl WorkspaceView {
                 } else {
                     agenda.select_first();
                 }
+                self.agenda_scroll.scroll_to_item(agenda.selected_index());
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -3336,6 +3452,8 @@ impl WorkspaceView {
 
         if key == "up" || (!mods.control && !mods.alt && key == "k") {
             self.backlinks_state.move_up();
+            self.backlinks_scroll
+                .scroll_to_item(self.backlinks_state.selected_index());
             cx.stop_propagation();
             cx.notify();
             return;
@@ -3343,6 +3461,8 @@ impl WorkspaceView {
 
         if key == "down" || (!mods.control && !mods.alt && key == "j") {
             self.backlinks_state.move_down();
+            self.backlinks_scroll
+                .scroll_to_item(self.backlinks_state.selected_index());
             cx.stop_propagation();
             cx.notify();
             return;
@@ -3354,6 +3474,8 @@ impl WorkspaceView {
             } else {
                 self.backlinks_state.select_first();
             }
+            self.backlinks_scroll
+                .scroll_to_item(self.backlinks_state.selected_index());
             cx.stop_propagation();
             cx.notify();
         }
@@ -3587,6 +3709,9 @@ impl WorkspaceView {
             } else if key == "enter" {
                 self.confirm_close_save(window, cx);
                 cx.stop_propagation();
+            } else if mods.platform && (key.eq_ignore_ascii_case("d") || key == "backspace") {
+                self.confirm_close_discard(window, cx);
+                cx.stop_propagation();
             }
             return;
         }
@@ -3603,13 +3728,9 @@ impl WorkspaceView {
             return;
         }
 
-        if mods.platform {
-            return;
-        }
-
         self.reset_modal_blink(window, cx);
 
-        if key == "up" || (mods.control && matches!(key, "p" | "k")) {
+        if !mods.platform && (key == "up" || (mods.control && matches!(key, "p" | "k"))) {
             if let Some(modal) = self.modal.as_mut() {
                 match modal {
                     ModalOverlay::QuickOpen(state) => state.move_up(),
@@ -3623,7 +3744,7 @@ impl WorkspaceView {
             return;
         }
 
-        if key == "down" || (mods.control && matches!(key, "n" | "j")) {
+        if !mods.platform && (key == "down" || (mods.control && matches!(key, "n" | "j"))) {
             if let Some(modal) = self.modal.as_mut() {
                 match modal {
                     ModalOverlay::QuickOpen(state) => state.move_down(),
@@ -3637,34 +3758,7 @@ impl WorkspaceView {
             return;
         }
 
-        if key == "backspace" {
-            let guard = self
-                .search_index
-                .as_ref()
-                .and_then(|index| index.lock().ok());
-            if let Some(modal) = self.modal.as_mut() {
-                match modal {
-                    ModalOverlay::QuickOpen(state) => {
-                        state.pop_char();
-                    }
-                    ModalOverlay::FullTextSearch(state) => {
-                        state.pop_char(guard.as_deref());
-                    }
-                    ModalOverlay::LinkPicker(state) => {
-                        state.pop_char();
-                    }
-                    ModalOverlay::RenameNote(state) => {
-                        state.pop_char();
-                    }
-                    ModalOverlay::ConfirmCloseTab(_) => {}
-                }
-            }
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
-
-        if mods.alt && key.eq_ignore_ascii_case("c") {
+        if mods.alt && !mods.platform && key.eq_ignore_ascii_case("c") {
             let guard = self
                 .search_index
                 .as_ref()
@@ -3677,24 +3771,92 @@ impl WorkspaceView {
             }
         }
 
-        if !mods.control
-            && !mods.alt
-            && let Some(text) = printable_input(keystroke)
-        {
-            let guard = self
-                .search_index
-                .as_ref()
-                .and_then(|index| index.lock().ok());
-            if let Some(modal) = self.modal.as_mut() {
-                match modal {
-                    ModalOverlay::QuickOpen(state) => state.push_str(&text),
-                    ModalOverlay::FullTextSearch(state) => state.push_str(&text, guard.as_deref()),
-                    ModalOverlay::LinkPicker(state) => state.push_str(&text),
-                    ModalOverlay::RenameNote(state) => state.push_str(&text),
-                    ModalOverlay::ConfirmCloseTab(_) => {}
+        let text_input = if !mods.control && !mods.alt && !mods.platform {
+            printable_input(keystroke)
+        } else {
+            None
+        };
+        let clipboard_text = if mods.platform && key.eq_ignore_ascii_case("v") {
+            cx.read_from_clipboard().and_then(|item| item.text())
+        } else {
+            None
+        };
+        let mut copied: Option<String> = None;
+        let outcome = self.modal_input.handle_key_edit(
+            key,
+            mods.platform,
+            mods.alt,
+            mods.control,
+            mods.shift,
+            text_input.as_deref(),
+            || clipboard_text,
+            |s| copied = Some(s),
+        );
+        if let Some(s) = copied {
+            cx.write_to_clipboard(ClipboardItem::new_string(s));
+        }
+        match outcome {
+            LineEditOutcome::Changed => {
+                let updated = self.modal_input.text().to_owned();
+                let guard = self
+                    .search_index
+                    .as_ref()
+                    .and_then(|index| index.lock().ok());
+                if let Some(modal) = self.modal.as_mut() {
+                    match modal {
+                        ModalOverlay::QuickOpen(state) => state.set_query(updated),
+                        ModalOverlay::FullTextSearch(state) => {
+                            state.set_query(updated, guard.as_deref())
+                        }
+                        ModalOverlay::LinkPicker(state) => state.set_query(updated),
+                        ModalOverlay::RenameNote(state) => state.set_query(updated),
+                        ModalOverlay::ConfirmCloseTab(_) => {}
+                    }
                 }
+                cx.stop_propagation();
+                cx.notify();
             }
-            cx.stop_propagation();
+            LineEditOutcome::Copied => {
+                cx.stop_propagation();
+            }
+            LineEditOutcome::Ignored => {}
+        }
+    }
+
+    fn on_modal_scroll_wheel(
+        &mut self,
+        event: &ScrollWheelEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        let delta = event.delta.pixel_delta(px(MODAL_ROW_H));
+        self.modal_scroll_accum += -f32::from(delta.y);
+        let step_px = MODAL_ROW_H * 0.6;
+        let mut changed = false;
+        if let Some(modal) = self.modal.as_mut() {
+            while self.modal_scroll_accum >= step_px {
+                self.modal_scroll_accum -= step_px;
+                match modal {
+                    ModalOverlay::QuickOpen(state) => state.move_down(),
+                    ModalOverlay::FullTextSearch(state) => state.move_down(),
+                    ModalOverlay::LinkPicker(state) => state.move_down(),
+                    ModalOverlay::RenameNote(_) | ModalOverlay::ConfirmCloseTab(_) => break,
+                }
+                changed = true;
+            }
+            while self.modal_scroll_accum <= -step_px {
+                self.modal_scroll_accum += step_px;
+                match modal {
+                    ModalOverlay::QuickOpen(state) => state.move_up(),
+                    ModalOverlay::FullTextSearch(state) => state.move_up(),
+                    ModalOverlay::LinkPicker(state) => state.move_up(),
+                    ModalOverlay::RenameNote(_) | ModalOverlay::ConfirmCloseTab(_) => break,
+                }
+                changed = true;
+            }
+        }
+        if changed {
             cx.notify();
         }
     }
@@ -3906,6 +4068,14 @@ impl WorkspaceView {
             EditorEvent::OpenFileRequested { path, split } => {
                 self.execute_ex_open_file(path, *split, window, cx);
             }
+            EditorEvent::LinkClicked { destination, split } => match destination {
+                LinkDestination::External(url) => {
+                    self.open_external_url(url, window, cx);
+                }
+                LinkDestination::Note(target) => {
+                    self.open_note_link_target(target, *split, window, cx);
+                }
+            },
             EditorEvent::Action(action) => match action {
                 CommandAction::NewNote => {
                     self.create_new_note(window, cx);
@@ -4080,17 +4250,12 @@ impl WorkspaceView {
         let Some(editor) = self.focused_editor().cloned() else {
             return false;
         };
-        let (text, doc, caret, current_path) = {
+        let (text, doc, caret) = {
             let ed = editor.read(cx);
             let note = ed.note().text();
             let text = note.text();
             let doc = anthology_parse::parse(&text);
-            (
-                text,
-                doc,
-                note.cursor_offset(),
-                note.file_path().map(Path::to_path_buf),
-            )
+            (text, doc, note.cursor_offset())
         };
         let Some(link) = find_link_at_caret(&text, &doc, caret) else {
             self.show_toast("No link under cursor", window, cx);
@@ -4100,8 +4265,20 @@ impl WorkspaceView {
             self.show_toast("Use gx to open external URLs", window, cx);
             return false;
         }
-        let target_no_frag = link
-            .target
+        self.open_note_link_target(&link.target, split, window, cx)
+    }
+
+    pub fn open_note_link_target(
+        &mut self,
+        raw_target: &str,
+        split: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let current_path = self
+            .focused_editor()
+            .and_then(|ed| ed.read(cx).note().text().file_path().map(Path::to_path_buf));
+        let target_no_frag = raw_target
             .split('#')
             .next()
             .unwrap_or("")
@@ -4132,23 +4309,49 @@ impl WorkspaceView {
                 resolve_ex_edit_path(&vault_root, current_path.as_deref(), &candidate_raw)
             }
         };
-        let rel = match rel_candidate {
-            Ok(rel) => rel,
-            Err(_) => {
-                self.show_toast(format!("Missing note: {candidate_raw}"), window, cx);
-                return false;
-            }
-        };
-        if !vault_root.join(&rel).is_file() {
-            self.show_toast(format!("Missing note: {}", rel.display()), window, cx);
+        let resolved_rel = rel_candidate
+            .ok()
+            .filter(|rel| vault_root.join(rel).is_file())
+            .or_else(|| {
+                let vault = self.vault.as_deref()?;
+                let lowered = trimmed.to_ascii_lowercase();
+                let needle = lowered.trim_end_matches(".md");
+                collect_vault_notes(vault)
+                    .into_iter()
+                    .find(|entry| {
+                        entry.title.to_ascii_lowercase() == needle
+                            || entry.display.to_ascii_lowercase() == needle
+                    })
+                    .map(|entry| entry.path)
+            });
+        let Some(rel) = resolved_rel else {
+            self.show_toast(format!("Missing note: {candidate_raw}"), window, cx);
             return false;
-        }
+        };
         let origin = self.current_jump_origin(cx);
         let opened = self.open_note_path(&rel, split, None, window, cx);
         if opened && let Some((loc, list)) = origin {
             self.push_jump_into_focused(loc, list, cx);
         }
         opened
+    }
+
+    pub fn open_external_url(
+        &mut self,
+        url: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let url = url.to_owned();
+        self.last_external_url = Some(url.clone());
+        if !self.suppress_external_open
+            && let Err(err) = Command::new("open").arg(&url).spawn()
+        {
+            self.show_toast(format!("Failed to open {url}: {err}"), window, cx);
+            return None;
+        }
+        self.show_toast(format!("Opened {url}"), window, cx);
+        Some(url)
     }
 
     pub fn open_external_url_under_cursor(
@@ -4168,15 +4371,7 @@ impl WorkspaceView {
             self.show_toast("No external URL under cursor", window, cx);
             return None;
         };
-        self.last_external_url = Some(url.clone());
-        if !self.suppress_external_open
-            && let Err(err) = Command::new("open").arg(&url).spawn()
-        {
-            self.show_toast(format!("Failed to open {url}: {err}"), window, cx);
-            return None;
-        }
-        self.show_toast(format!("Opened {url}"), window, cx);
-        Some(url)
+        self.open_external_url(&url, window, cx)
     }
 
     pub fn focus_pane_direction(
@@ -4252,6 +4447,7 @@ impl WorkspaceView {
                 if vim_enabled {
                     self.refuse(pane, index, closing, cx);
                 } else {
+                    self.capture_modal_return_focus(window);
                     let title = tab_title(editor.read(cx).note().text().file_path());
                     self.modal_open_id = self.modal_open_id.wrapping_add(1);
                     self.modal = Some(ModalOverlay::ConfirmCloseTab(ConfirmCloseState {
@@ -4369,22 +4565,35 @@ impl WorkspaceView {
                 cx.notify();
                 return;
             }
-            if key == "backspace" {
-                if let Some(rename) = self.file_tree.inline_rename_mut() {
-                    rename.backspace();
-                }
-                cx.stop_propagation();
-                cx.notify();
-                return;
+            let text_input = if !mods.control && !mods.alt && !mods.platform {
+                printable_input(keystroke)
+            } else {
+                None
+            };
+            let clipboard_text = if mods.platform && key.eq_ignore_ascii_case("v") {
+                cx.read_from_clipboard().and_then(|item| item.text())
+            } else {
+                None
+            };
+            let mut copied: Option<String> = None;
+            let outcome = if let Some(rename) = self.file_tree.inline_rename_mut() {
+                rename.handle_key_edit(
+                    key,
+                    mods.platform,
+                    mods.alt,
+                    mods.control,
+                    mods.shift,
+                    text_input.as_deref(),
+                    || clipboard_text,
+                    |s| copied = Some(s),
+                )
+            } else {
+                LineEditOutcome::Ignored
+            };
+            if let Some(s) = copied {
+                cx.write_to_clipboard(ClipboardItem::new_string(s));
             }
-            if !mods.control
-                && !mods.alt
-                && !mods.platform
-                && let Some(text) = printable_input(keystroke)
-            {
-                if let Some(rename) = self.file_tree.inline_rename_mut() {
-                    rename.push_str(&text);
-                }
+            if outcome != LineEditOutcome::Ignored {
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -4451,6 +4660,9 @@ impl WorkspaceView {
 
         if key == "up" {
             self.file_tree.move_up();
+            if let Some(ix) = self.file_tree.selected_index() {
+                self.file_tree_scroll.scroll_to_item(ix);
+            }
             cx.stop_propagation();
             cx.notify();
             return;
@@ -4458,6 +4670,9 @@ impl WorkspaceView {
 
         if key == "down" {
             self.file_tree.move_down();
+            if let Some(ix) = self.file_tree.selected_index() {
+                self.file_tree_scroll.scroll_to_item(ix);
+            }
             cx.stop_propagation();
             cx.notify();
             return;
@@ -4984,6 +5199,7 @@ impl WorkspaceView {
             .px(px(6.0))
             .gap(px(1.0))
             .overflow_y_scroll()
+            .track_scroll(&self.file_tree_scroll)
             .can_drop(|dragged, _, _| {
                 dragged.downcast_ref::<DraggedNote>().is_some_and(|note| {
                     FileTreeState::can_drop_note_on_folder(&note.rel_path, Path::new(""))
@@ -5254,8 +5470,9 @@ impl WorkspaceView {
             .cursor_col_resize()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
                     this.sidebar_resizing = true;
+                    this.sidebar_resize_offset = f32::from(event.position.x) - this.sidebar_width;
                     cx.stop_propagation();
                 }),
             );
@@ -5337,7 +5554,8 @@ impl WorkspaceView {
             .px(px(28.0))
             .py(px(12.0))
             .gap(px(2.0))
-            .overflow_y_scroll();
+            .overflow_y_scroll()
+            .track_scroll(&self.agenda_scroll);
 
         if let Some(progress) = self.indexing_progress {
             list =
@@ -5944,7 +6162,8 @@ impl WorkspaceView {
             .w_full()
             .p(px(8.0))
             .gap(px(4.0))
-            .overflow_y_scroll();
+            .overflow_y_scroll()
+            .track_scroll(&self.backlinks_scroll);
 
         if let Some(progress) = self.indexing_progress {
             list = list.child(
@@ -6066,6 +6285,13 @@ impl WorkspaceView {
             .border_color(theme.border)
             .font_family(theme.ui_font_family)
             .track_focus(&self.backlinks_focus)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.backlinks_focus);
+                    cx.notify();
+                }),
+            )
             .on_key_down(cx.listener(Self::on_backlinks_key_down))
             .child(self.render_right_panel_header(false, cx))
             .child(list)
@@ -6347,6 +6573,7 @@ impl WorkspaceView {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.versions_scroll)
             .py(px(6.0));
 
         if panel.is_indexing() {
@@ -6519,6 +6746,13 @@ impl WorkspaceView {
             .border_color(theme.border)
             .font_family(theme.ui_font_family)
             .track_focus(&self.versions_panel_focus)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.versions_panel_focus);
+                    cx.notify();
+                }),
+            )
             .on_key_down(cx.listener(Self::on_versions_panel_key_down))
             .child(header)
             .child(body)
@@ -6828,6 +7062,18 @@ impl WorkspaceView {
         };
 
         let is_bare_command_prefix = matches!(modal, ModalOverlay::QuickOpen(_)) && query == ">";
+        let modal_has_selection =
+            self.modal_input.text() == query && self.modal_input.has_selection();
+        let modal_before = if self.modal_input.text() == query {
+            self.modal_input.before_cursor().to_owned()
+        } else {
+            query.to_owned()
+        };
+        let modal_after = if self.modal_input.text() == query {
+            self.modal_input.after_cursor().to_owned()
+        } else {
+            String::new()
+        };
         let leading_icon = match modal {
             ModalOverlay::QuickOpen(state) => match state.mode() {
                 QuickOpenMode::Files => Icon::Search.render(15.0, theme.text_muted),
@@ -6862,16 +7108,34 @@ impl WorkspaceView {
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(2.0))
                             .text_size(px(16.0))
                             .when(query.is_empty(), |el| {
-                                el.child(caret_bar())
-                                    .child(div().text_color(theme.text_muted).child(placeholder))
+                                el.child(caret_bar()).child(
+                                    div()
+                                        .pl(px(2.0))
+                                        .text_color(theme.text_muted)
+                                        .child(placeholder),
+                                )
                             })
-                            .when(!query.is_empty(), |el| {
+                            .when(!query.is_empty() && modal_has_selection, |el| {
+                                el.child(
+                                    div()
+                                        .px(px(2.0))
+                                        .rounded(px(3.0))
+                                        .bg(theme.accent_soft)
+                                        .text_color(theme.text)
+                                        .child(SharedString::from(query.to_owned())),
+                                )
+                            })
+                            .when(!query.is_empty() && !modal_has_selection, |el| {
                                 el.text_color(theme.text)
-                                    .child(SharedString::from(query.to_owned()))
+                                    .when(!modal_before.is_empty(), |el| {
+                                        el.child(SharedString::from(modal_before.clone()))
+                                    })
                                     .child(caret_bar())
+                                    .when(!modal_after.is_empty(), |el| {
+                                        el.child(SharedString::from(modal_after.clone()))
+                                    })
                                     .when(is_bare_command_prefix, |el| {
                                         el.child(
                                             div()
@@ -7460,6 +7724,7 @@ impl WorkspaceView {
             .track_focus(&self.modal_focus)
             .on_key_down(cx.listener(Self::on_modal_key_down))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll_wheel(cx.listener(Self::on_modal_scroll_wheel))
             .child(input_row)
             .child(list)
             .child(
@@ -7782,11 +8047,23 @@ impl Render for WorkspaceView {
             .track_focus(&self.focus_handle)
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 if this.sidebar_resizing {
-                    this.sidebar_width = clamp_sidebar_width(f32::from(event.position.x));
+                    this.sidebar_width = clamp_sidebar_width(
+                        f32::from(event.position.x) - this.sidebar_resize_offset,
+                    );
                     cx.notify();
                 }
             }))
             .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if this.sidebar_resizing {
+                        this.sidebar_resizing = false;
+                        this.save_session(cx);
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
                     if this.sidebar_resizing {

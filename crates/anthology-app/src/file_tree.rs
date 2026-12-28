@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::fuzzy_finder::is_markdown_path;
+use crate::line_input::{LineEditOutcome, LineInput};
 use crate::vault::{Entry, EntryKind, VaultSource};
 
 pub const SIDEBAR_W_DEFAULT: f32 = 240.0;
@@ -127,6 +128,7 @@ pub struct InlineRenameState {
     pub rel_path: PathBuf,
     pub text: String,
     pub all_selected: bool,
+    input: LineInput,
 }
 
 impl InlineRenameState {
@@ -140,28 +142,61 @@ impl InlineRenameState {
             .or_else(|| stem.strip_suffix(".MD"))
             .unwrap_or(&stem)
             .to_owned();
+        let mut input = LineInput::new(text.clone());
+        input.select_all();
         Self {
             rel_path,
             text,
             all_selected: true,
+            input,
         }
+    }
+
+    pub fn input(&self) -> &LineInput {
+        &self.input
+    }
+
+    fn sync_from_input(&mut self) {
+        self.text = self.input.text().to_owned();
+        self.all_selected = !self.text.is_empty() && self.input.selection() == (0..self.text.len());
     }
 
     pub fn push_str(&mut self, s: &str) {
-        if self.all_selected {
-            self.text.clear();
-            self.all_selected = false;
-        }
-        self.text.push_str(s);
+        let _ = self.input.insert_str(s);
+        self.sync_from_input();
     }
 
     pub fn backspace(&mut self) {
-        if self.all_selected {
-            self.text.clear();
-            self.all_selected = false;
-        } else {
-            self.text.pop();
+        let _ = self.input.backspace();
+        self.sync_from_input();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_key_edit(
+        &mut self,
+        key: &str,
+        platform: bool,
+        alt: bool,
+        control: bool,
+        shift: bool,
+        text_input: Option<&str>,
+        clipboard_read: impl FnOnce() -> Option<String>,
+        clipboard_write: impl FnOnce(String),
+    ) -> LineEditOutcome {
+        let outcome = self.input.handle_key_edit(
+            key,
+            platform,
+            alt,
+            control,
+            shift,
+            text_input,
+            clipboard_read,
+            clipboard_write,
+        );
+        if outcome == LineEditOutcome::Changed {
+            self.sync_from_input();
         }
+        outcome
     }
 }
 

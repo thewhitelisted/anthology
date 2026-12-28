@@ -50,6 +50,7 @@ fn parse_year_month_hint(input: &str) -> Option<(i16, i8)> {
     }
 }
 
+use crate::line_input::LineInput;
 use crate::pill::PillFace;
 
 pub const DATE_POPOVER_W: f32 = 296.0;
@@ -102,7 +103,7 @@ pub enum DatePopoverPreview {
 pub struct DatePopoverState {
     trigger: DatePopoverTrigger,
     kind: DatePopoverKind,
-    query: String,
+    input: LineInput,
     today: Date,
     existing_sched: Option<Date>,
     view_year: i16,
@@ -114,7 +115,7 @@ impl DatePopoverState {
         Self {
             trigger: DatePopoverTrigger::InlineAt { trigger_start },
             kind: DatePopoverKind::Scheduled,
-            query: String::new(),
+            input: LineInput::default(),
             today,
             existing_sched,
             view_year: today.year(),
@@ -137,7 +138,7 @@ impl DatePopoverState {
         Self {
             trigger: DatePopoverTrigger::ReplaceToken { range },
             kind,
-            query: initial,
+            input: LineInput::new(initial),
             today,
             existing_sched,
             view_year,
@@ -149,7 +150,7 @@ impl DatePopoverState {
         Self {
             trigger: DatePopoverTrigger::InsertAt { offset },
             kind: DatePopoverKind::Scheduled,
-            query: String::new(),
+            input: LineInput::default(),
             today,
             existing_sched,
             view_year: today.year(),
@@ -169,8 +170,20 @@ impl DatePopoverState {
         self.kind
     }
 
+    pub fn set_kind(&mut self, kind: DatePopoverKind) {
+        self.kind = kind;
+    }
+
     pub fn query(&self) -> &str {
-        &self.query
+        self.input.text()
+    }
+
+    pub fn input(&self) -> &LineInput {
+        &self.input
+    }
+
+    pub fn input_mut(&mut self) -> &mut LineInput {
+        &mut self.input
     }
 
     pub fn today(&self) -> Date {
@@ -178,26 +191,22 @@ impl DatePopoverState {
     }
 
     pub fn set_query(&mut self, query: impl Into<String>) {
-        self.query = query.into();
+        self.input.set_text(query);
         self.sync_calendar_to_query();
     }
 
     pub fn push_str(&mut self, text: &str) {
-        self.query.push_str(text);
+        let _ = self.input.insert_str(text);
         self.sync_calendar_to_query();
     }
 
     pub fn pop_char(&mut self) -> bool {
-        if self.query.pop().is_some() {
+        if self.input.backspace() {
             self.sync_calendar_to_query();
             true
         } else {
             false
         }
-    }
-
-    pub fn set_kind(&mut self, kind: DatePopoverKind) {
-        self.kind = kind;
     }
 
     pub fn cycle_kind(&mut self) {
@@ -251,7 +260,7 @@ impl DatePopoverState {
     }
 
     pub fn selected_date(&self) -> Option<Date> {
-        let trimmed = self.query.trim();
+        let trimmed = self.input.text().trim();
         if trimmed.is_empty() {
             return None;
         }
@@ -266,7 +275,7 @@ impl DatePopoverState {
         if self.kind == DatePopoverKind::Repeat {
             self.kind = DatePopoverKind::Scheduled;
         }
-        self.query = format_date(date);
+        self.input.set_text(format_date(date));
         self.view_year = date.year();
         self.view_month = date.month();
     }
@@ -276,7 +285,7 @@ impl DatePopoverState {
             return Vec::new();
         }
         let mut candidates = Vec::new();
-        let (_, rest) = strip_kind_prefix(&self.query);
+        let (_, rest) = strip_kind_prefix(self.input.text());
         if let Some((year, month)) = parse_year_month_hint(rest)
             && let Ok(first) = Date::new(year, month, 1)
         {
@@ -318,11 +327,12 @@ impl DatePopoverState {
         out
     }
 
-    fn sync_calendar_to_query(&mut self) {
+    pub fn sync_calendar_to_query(&mut self) {
         if let Some(date) = self.selected_date() {
             self.view_year = date.year();
             self.view_month = date.month();
-        } else if let Some((year, month)) = parse_year_month_hint(strip_kind_prefix(&self.query).1)
+        } else if let Some((year, month)) =
+            parse_year_month_hint(strip_kind_prefix(self.input.text()).1)
         {
             self.view_year = year;
             self.view_month = month;
@@ -330,7 +340,7 @@ impl DatePopoverState {
     }
 
     pub fn effective_kind(&self) -> DatePopoverKind {
-        let (override_kind, rest) = strip_kind_prefix(&self.query);
+        let (override_kind, rest) = strip_kind_prefix(self.input.text());
         if let Some(kind) = override_kind {
             return kind;
         }
@@ -342,7 +352,7 @@ impl DatePopoverState {
     }
 
     pub fn preview(&self) -> DatePopoverPreview {
-        let trimmed = self.query.trim();
+        let trimmed = self.input.text().trim();
         if trimmed.is_empty() {
             return DatePopoverPreview::Empty;
         }

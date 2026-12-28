@@ -6,8 +6,9 @@ use anthology_vault::registry::Dirs;
 use anthology_vault::registry::store::VaultId;
 use gpui::{
     App, Bounds, Context, Div, FocusHandle, Focusable, FontWeight, IntoElement, KeyDownEvent,
-    MouseButton, PathPromptOptions, SharedString, Subscription, TitlebarOptions, Window,
-    WindowBounds, WindowControlArea, WindowHandle, WindowOptions, div, point, prelude::*, px, size,
+    MouseButton, PathPromptOptions, ScrollHandle, SharedString, Subscription, TitlebarOptions,
+    Window, WindowBounds, WindowControlArea, WindowHandle, WindowOptions, div, point, prelude::*,
+    px, size,
 };
 
 use crate::a11y::{LABEL_REMOVE_MISSING_VAULT, a11y_tooltip};
@@ -29,6 +30,7 @@ pub struct VaultPickerWindow {
     controller: Option<VaultRegistryController>,
     state: VaultPickerState,
     focus_handle: FocusHandle,
+    sidebar_scroll: ScrollHandle,
     start_watcher: bool,
 }
 
@@ -60,6 +62,7 @@ impl VaultPickerWindow {
             controller,
             state,
             focus_handle,
+            sidebar_scroll: ScrollHandle::new(),
             start_watcher: false,
         }
     }
@@ -682,15 +685,19 @@ impl VaultPickerWindow {
             return;
         }
 
-        if key == "up" {
+        if key == "up" || (!mods.control && !mods.alt && !mods.platform && key == "k") {
             self.state.move_up();
+            self.sidebar_scroll
+                .scroll_to_item(1 + self.state.selected_recent);
             cx.stop_propagation();
             cx.notify();
             return;
         }
 
-        if key == "down" {
+        if key == "down" || (!mods.control && !mods.alt && !mods.platform && key == "j") {
             self.state.move_down();
+            self.sidebar_scroll
+                .scroll_to_item(1 + self.state.selected_recent);
             cx.stop_propagation();
             cx.notify();
             return;
@@ -720,6 +727,7 @@ impl VaultPickerWindow {
             .min_h_0()
             .w_full()
             .overflow_y_scroll()
+            .track_scroll(&self.sidebar_scroll)
             .px(px(32.0))
             .py(px(28.0))
             .flex()

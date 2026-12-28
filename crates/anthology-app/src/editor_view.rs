@@ -16,10 +16,10 @@ use gpui::{
     App, BorderStyle, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
     FontWeight, GlobalElementId, Hsla, IntoElement, KeyBinding, KeyDownEvent, Keystroke, LayoutId,
-    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, PathBuilder,
-    Pixels, Point, ScrollWheelEvent, ShapedLine, SharedString, Style, Subscription, Task,
-    UTF16Selection, Window, actions, canvas, div, fill, point, prelude::*, px, quad, relative,
-    size,
+    Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PaintQuad, PathBuilder, Pixels, Point, ScrollWheelEvent, ShapedLine, SharedString, Style,
+    Subscription, Task, UTF16Selection, Window, actions, canvas, div, fill, point, prelude::*, px,
+    quad, relative, size,
 };
 use jiff::civil::Date;
 
@@ -38,10 +38,11 @@ use crate::integrity::{
     DELETED_BANNER_TEXT, DOWNLOAD_FAILED_TEXT, DOWNLOADING_TEXT, DiffItem, DiffLineKind,
     DownloadState, NonUtf8Span, NonUtf8View, reveal_in_finder,
 };
+use crate::line_input::LineEditOutcome;
 use crate::links_ui::{
-    LINK_PICKER_MAX_ROWS, LINK_PICKER_ROW_H, LINK_PICKER_W, LinkPickerContext, LinkPickerItem,
-    LinkPickerState, create_note_in_folder, detect_wikilink_trigger, format_note_link,
-    format_url_link,
+    LINK_PICKER_MAX_ROWS, LINK_PICKER_ROW_H, LINK_PICKER_W, LinkDestination, LinkPickerContext,
+    LinkPickerItem, LinkPickerState, ResolvedLinkAt, create_note_in_folder,
+    detect_wikilink_trigger, format_note_link, format_url_link,
 };
 use crate::list_editing::enter;
 use crate::math_cache::{DISPLAY_MATH_SPACE_ABOVE, INLINE_MATH_PAD_X, MathRenderCache};
@@ -190,13 +191,75 @@ pub fn editor_key_bindings() -> Vec<KeyBinding> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditorEvent {
-    CloseRequested { force: bool },
+    CloseRequested {
+        force: bool,
+    },
     Saved,
     NoteCreated(PathBuf),
     Action(CommandAction),
     JumpRequested(Location),
-    OpenFileRequested { path: String, split: bool },
+    OpenFileRequested {
+        path: String,
+        split: bool,
+    },
+    LinkClicked {
+        destination: LinkDestination,
+        split: bool,
+    },
     EscapeUnhandled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OverlayScrollbarGeometry {
+    pub track_top: f32,
+    pub track_height: f32,
+    pub thumb_top: f32,
+    pub thumb_height: f32,
+    pub max_scroll: f32,
+}
+
+pub const SCROLLBAR_TRACK_MARGIN_Y: f32 = 4.0;
+pub const SCROLLBAR_THUMB_MIN_H: f32 = 28.0;
+
+pub fn overlay_scrollbar_geometry(
+    scroll_y: f32,
+    total_height: f32,
+    viewport_height: f32,
+) -> Option<OverlayScrollbarGeometry> {
+    if total_height <= viewport_height + 1.0 || viewport_height <= SCROLLBAR_TRACK_MARGIN_Y * 2.0 {
+        return None;
+    }
+    let track_top = SCROLLBAR_TRACK_MARGIN_Y;
+    let track_height = (viewport_height - SCROLLBAR_TRACK_MARGIN_Y * 2.0).max(1.0);
+    let max_scroll = (total_height - viewport_height).max(1.0);
+    let ratio = (viewport_height / total_height).clamp(0.0, 1.0);
+    let thumb_height =
+        (track_height * ratio).clamp(SCROLLBAR_THUMB_MIN_H.min(track_height), track_height);
+    let travel = (track_height - thumb_height).max(0.0);
+    let frac = (scroll_y / max_scroll).clamp(0.0, 1.0);
+    let thumb_top = track_top + frac * travel;
+    Some(OverlayScrollbarGeometry {
+        track_top,
+        track_height,
+        thumb_top,
+        thumb_height,
+        max_scroll,
+    })
+}
+
+pub fn collapsed_display_math_center_offset(line: &VisualLineLayout, content_width: f32) -> f32 {
+    if !line.is_collapsed {
+        return 0.0;
+    }
+    let is_display_math = line
+        .runs
+        .first()
+        .is_some_and(|run| matches!(run.kind, RunKind::InlineBox(BoxKind::DisplayMath { .. })));
+    if is_display_math {
+        ((content_width - line.width) * 0.5).max(0.0)
+    } else {
+        0.0
+    }
 }
 
 enum InlinePopover {
@@ -252,6 +315,15 @@ pub struct EditorView {
     theme: EditorTheme,
     last_layout: Option<Layout>,
     last_bounds: Option<Bounds<Pixels>>,
+    last_root_bounds: Option<Bounds<Pixels>>,
+    hovered_cursor: CursorStyle,
+    hovered_link: Option<ResolvedLinkAt>,
+    last_mouse_position: Option<Point<Pixels>>,
+    platform_held: bool,
+    popover_scroll_accum: f32,
+    scrollbar_dragging: bool,
+    scrollbar_drag_offset_y: f32,
+    scrollbar_hovered: bool,
     drag_tracker: MouseDragTracker,
     mouse: MouseSelection,
     marked_range: Option<Range<usize>>,
@@ -314,6 +386,15 @@ impl EditorView {
             theme: EditorTheme::default(),
             last_layout: None,
             last_bounds: None,
+            last_root_bounds: None,
+            hovered_cursor: CursorStyle::IBeam,
+            hovered_link: None,
+            last_mouse_position: None,
+            platform_held: false,
+            popover_scroll_accum: 0.0,
+            scrollbar_dragging: false,
+            scrollbar_drag_offset_y: 0.0,
+            scrollbar_hovered: false,
             drag_tracker: MouseDragTracker::default(),
             mouse: MouseSelection::default(),
             marked_range: None,
@@ -343,6 +424,43 @@ impl EditorView {
 
     pub fn is_source_mode(&self) -> bool {
         self.source_mode
+    }
+
+    pub fn hovered_cursor(&self) -> CursorStyle {
+        self.hovered_cursor
+    }
+
+    pub fn hovered_link(&self) -> Option<&ResolvedLinkAt> {
+        self.hovered_link.as_ref()
+    }
+
+    pub fn last_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.last_bounds
+    }
+
+    pub fn last_layout(&self) -> Option<&Layout> {
+        self.last_layout.as_ref()
+    }
+
+    pub fn inline_popover_date_kind(&self) -> Option<DatePopoverKind> {
+        match self.inline_popover.as_ref() {
+            Some(InlinePopover::Date(d)) => Some(d.effective_kind()),
+            _ => None,
+        }
+    }
+
+    pub fn inline_popover_date_query(&self) -> Option<&str> {
+        match self.inline_popover.as_ref() {
+            Some(InlinePopover::Date(d)) => Some(d.query()),
+            _ => None,
+        }
+    }
+
+    pub fn set_inline_date_popover_kind(&mut self, kind: DatePopoverKind, cx: &mut Context<Self>) {
+        if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut() {
+            date_pop.set_kind(kind);
+            cx.notify();
+        }
     }
 
     pub fn reduced_motion(&self) -> bool {
@@ -958,9 +1076,10 @@ impl EditorView {
         }
         let key = keystroke.key.as_str();
         let mods = keystroke.modifiers;
-        if mods.platform {
-            return false;
-        }
+        let is_non_inline_date = matches!(
+            self.inline_popover.as_ref(),
+            Some(InlinePopover::Date(d)) if !d.is_inline()
+        );
 
         if key == "escape" || (mods.control && matches!(key, "[" | "c")) {
             self.inline_popover = None;
@@ -975,7 +1094,7 @@ impl EditorView {
             return true;
         }
 
-        if key == "tab" && !mods.control && !mods.alt {
+        if key == "tab" && !mods.control && !mods.alt && !mods.platform {
             match self.inline_popover.as_mut() {
                 Some(InlinePopover::Link(_)) => {
                     self.confirm_inline_popover(cx);
@@ -990,25 +1109,9 @@ impl EditorView {
             return true;
         }
 
-        if (key == "up" || (mods.control && matches!(key, "p" | "k")))
-            && let Some(InlinePopover::Link(picker)) = self.inline_popover.as_mut()
-        {
-            picker.move_up();
-            cx.stop_propagation();
-            cx.notify();
-            return true;
-        }
-
-        if (key == "down" || (mods.control && matches!(key, "n" | "j")))
-            && let Some(InlinePopover::Link(picker)) = self.inline_popover.as_mut()
-        {
-            picker.move_down();
-            cx.stop_propagation();
-            cx.notify();
-            return true;
-        }
-
         if mods.alt
+            && !mods.platform
+            && !mods.control
             && matches!(key, "left" | "right")
             && let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
         {
@@ -1022,21 +1125,9 @@ impl EditorView {
             return true;
         }
 
-        let is_non_inline_date = matches!(
-            self.inline_popover.as_ref(),
-            Some(InlinePopover::Date(d)) if !d.is_inline()
-        );
         if is_non_inline_date {
-            if key == "backspace" {
-                if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut() {
-                    date_pop.pop_char();
-                }
-                cx.stop_propagation();
-                cx.notify();
-                return true;
-            }
-            if !mods.control && !mods.alt {
-                let text = keystroke
+            let text_input = if !mods.control && !mods.alt && !mods.platform {
+                keystroke
                     .key_char
                     .as_deref()
                     .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
@@ -1057,16 +1148,68 @@ impl EditorView {
                                 None
                             }
                         }
-                    });
-                if let Some(text) = text {
-                    if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut() {
-                        date_pop.push_str(&text);
-                    }
-                    cx.stop_propagation();
-                    cx.notify();
-                    return true;
+                    })
+            } else {
+                None
+            };
+            let clipboard_text = if mods.platform && key.eq_ignore_ascii_case("v") {
+                cx.read_from_clipboard().and_then(|item| item.text())
+            } else {
+                None
+            };
+            let mut copied: Option<String> = None;
+            let outcome = if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
+            {
+                let res = date_pop.input_mut().handle_key_edit(
+                    key,
+                    mods.platform,
+                    mods.alt,
+                    mods.control,
+                    mods.shift,
+                    text_input.as_deref(),
+                    || clipboard_text,
+                    |s| copied = Some(s),
+                );
+                if res == LineEditOutcome::Changed {
+                    date_pop.sync_calendar_to_query();
                 }
+                res
+            } else {
+                LineEditOutcome::Ignored
+            };
+            if let Some(s) = copied {
+                cx.write_to_clipboard(ClipboardItem::new_string(s));
             }
+            if outcome != LineEditOutcome::Ignored {
+                cx.stop_propagation();
+                cx.notify();
+                return true;
+            }
+            if mods.platform {
+                return false;
+            }
+        }
+
+        if mods.platform {
+            return false;
+        }
+
+        if (key == "up" || (mods.control && matches!(key, "p" | "k")))
+            && let Some(InlinePopover::Link(picker)) = self.inline_popover.as_mut()
+        {
+            picker.move_up();
+            cx.stop_propagation();
+            cx.notify();
+            return true;
+        }
+
+        if (key == "down" || (mods.control && matches!(key, "n" | "j")))
+            && let Some(InlinePopover::Link(picker)) = self.inline_popover.as_mut()
+        {
+            picker.move_down();
+            cx.stop_propagation();
+            cx.notify();
+            return true;
         }
 
         false
@@ -1107,14 +1250,21 @@ impl EditorView {
         if self.subscriptions.is_empty() {
             let focus_handle = self.focus_handle.clone();
             self.subscriptions
-                .push(cx.observe_window_activation(window, |view, _, cx| {
+                .push(cx.observe_window_activation(window, |view, window, cx| {
                     view.refresh_today();
+                    if !window.is_window_active() {
+                        view.clear_hover_state(true, cx);
+                    }
                     cx.notify();
                 }));
             self.subscriptions
                 .push(cx.on_focus_in(&focus_handle, window, |_, _, cx| cx.notify()));
             self.subscriptions
-                .push(cx.on_blur(&focus_handle, window, |_, _, cx| cx.notify()));
+                .push(cx.on_blur(&focus_handle, window, |view, _, cx| {
+                    view.clear_hover_state(true, cx);
+                    view.inline_popover = None;
+                    cx.notify();
+                }));
         }
         let focused = self.focus_handle.is_focused(window) && window.is_window_active();
         self.blink.set_focused(focused, now);
@@ -1242,6 +1392,13 @@ impl EditorView {
     }
 
     fn on_delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
+            && !date_pop.is_inline()
+        {
+            let _ = date_pop.input_mut().delete_forward();
+            cx.notify();
+            return;
+        }
         self.catch_up_with_other_views();
         self.marked_range = None;
         let applied = self.note.state().delete_forward_with_edits();
@@ -1364,6 +1521,13 @@ impl EditorView {
     }
 
     fn on_left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
+            && !date_pop.is_inline()
+        {
+            date_pop.input_mut().move_left(false);
+            cx.notify();
+            return;
+        }
         self.marked_range = None;
         self.note.state().move_left(false);
         self.snippets
@@ -1372,6 +1536,13 @@ impl EditorView {
     }
 
     fn on_right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
+            && !date_pop.is_inline()
+        {
+            date_pop.input_mut().move_right(false);
+            cx.notify();
+            return;
+        }
         self.marked_range = None;
         self.note.state().move_right(false);
         self.snippets
@@ -1380,12 +1551,26 @@ impl EditorView {
     }
 
     fn on_select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
+            && !date_pop.is_inline()
+        {
+            date_pop.input_mut().move_left(true);
+            cx.notify();
+            return;
+        }
         self.marked_range = None;
         self.note.state().move_left(true);
         cx.notify();
     }
 
     fn on_select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
+            && !date_pop.is_inline()
+        {
+            date_pop.input_mut().move_right(true);
+            cx.notify();
+            return;
+        }
         self.marked_range = None;
         self.note.state().move_right(true);
         cx.notify();
@@ -1436,12 +1621,26 @@ impl EditorView {
     }
 
     fn on_line_start(&mut self, _: &LineStart, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
+            && !date_pop.is_inline()
+        {
+            date_pop.input_mut().move_home(false);
+            cx.notify();
+            return;
+        }
         self.marked_range = None;
         self.note.state().move_line_start(false);
         cx.notify();
     }
 
     fn on_line_end(&mut self, _: &LineEnd, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
+            && !date_pop.is_inline()
+        {
+            date_pop.input_mut().move_end(false);
+            cx.notify();
+            return;
+        }
         self.marked_range = None;
         self.note.state().move_line_end(false);
         cx.notify();
@@ -1453,18 +1652,39 @@ impl EditorView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
+            && !date_pop.is_inline()
+        {
+            date_pop.input_mut().move_home(true);
+            cx.notify();
+            return;
+        }
         self.marked_range = None;
         self.note.state().move_line_start(true);
         cx.notify();
     }
 
     fn on_select_line_end(&mut self, _: &SelectLineEnd, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
+            && !date_pop.is_inline()
+        {
+            date_pop.input_mut().move_end(true);
+            cx.notify();
+            return;
+        }
         self.marked_range = None;
         self.note.state().move_line_end(true);
         cx.notify();
     }
 
     fn on_select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
+            && !date_pop.is_inline()
+        {
+            date_pop.input_mut().select_all();
+            cx.notify();
+            return;
+        }
         self.marked_range = None;
         self.note.state().select_all();
         cx.notify();
@@ -1532,12 +1752,29 @@ impl EditorView {
     }
 
     fn on_copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_ref()
+            && !date_pop.is_inline()
+        {
+            if let Some(text) = date_pop.input().copy_text() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            return;
+        }
         if let Some(text) = self.note.state().selected_text() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
 
     fn on_cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
+            && !date_pop.is_inline()
+        {
+            if let Some(text) = date_pop.input_mut().cut_text() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                cx.notify();
+            }
+            return;
+        }
         self.catch_up_with_other_views();
         let selected = self.note.state().selected_text();
         if let Some(text) = selected {
@@ -1555,6 +1792,15 @@ impl EditorView {
     }
 
     fn on_paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
+            && !date_pop.is_inline()
+        {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                let _ = date_pop.input_mut().insert_str(&text);
+                cx.notify();
+            }
+            return;
+        }
         self.catch_up_with_other_views();
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.marked_range = None;
@@ -1792,11 +2038,13 @@ impl EditorView {
         let bounds = self.last_bounds.as_ref()?;
         let layout = self.last_layout.as_ref()?;
         let gutter_w = self.gutter_width();
+        let width = (pixels_to_f32(bounds.size.width) - gutter_w).max(0.0);
         let raw_x = pixels_to_f32(position.x - bounds.left()) - gutter_w;
         let local_y = pixels_to_f32(position.y - bounds.top()) + self.note.state().scroll_y();
         let line = layout.line_at_y(local_y);
         let hang = heading_hang_offset(line);
-        Some((raw_x + hang, local_y))
+        let math_center = collapsed_display_math_center_offset(line, width);
+        Some((raw_x + hang - math_center, local_y))
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1875,16 +2123,35 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        cx.stop_propagation();
         window.focus(&self.focus_handle);
         self.catch_up_with_other_views();
         self.blink.input(Instant::now());
         self.marked_range = None;
+        self.last_mouse_position = Some(event.position);
+        self.platform_held = event.modifiers.platform;
         let (Some((x, y)), Some(layout)) = (
             self.local_point_for_mouse(event.position),
             self.last_layout.as_ref(),
         ) else {
             return;
         };
+        let clicked_link = if event.modifiers.platform && event.click_count == 1 {
+            self.note.state().link_at_point(layout, x, y)
+        } else {
+            None
+        };
+        if let Some(link) = clicked_link {
+            self.inline_popover = None;
+            self.drag_tracker.end();
+            self.clear_hover_state(false, cx);
+            cx.emit(EditorEvent::LinkClicked {
+                destination: link.destination,
+                split: event.modifiers.shift,
+            });
+            cx.notify();
+            return;
+        }
         let press = Press {
             x,
             y,
@@ -1937,11 +2204,130 @@ impl EditorView {
         }
     }
 
+    fn clear_hover_state(&mut self, clear_platform: bool, cx: &mut Context<Self>) {
+        self.last_mouse_position = None;
+        if clear_platform {
+            self.platform_held = false;
+        }
+        if self.hovered_link.is_some() || self.hovered_cursor != CursorStyle::IBeam {
+            self.hovered_link = None;
+            self.hovered_cursor = CursorStyle::IBeam;
+            cx.notify();
+        }
+    }
+
+    fn update_hover_state(
+        &mut self,
+        position: Point<Pixels>,
+        platform: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let (next_cursor, next_link) = if self.scrollbar_dragging || self.scrollbar_hovered {
+            (CursorStyle::Arrow, None)
+        } else if let (Some((x, y)), Some(layout)) = (
+            self.local_point_for_mouse(position),
+            self.last_layout.as_ref(),
+        ) {
+            let state = self.note.state();
+            if platform && let Some(link) = state.link_at_point(layout, x, y) {
+                (CursorStyle::PointingHand, Some(link))
+            } else if state.is_clickable_at_point(layout, x, y) {
+                (CursorStyle::PointingHand, None)
+            } else {
+                (CursorStyle::IBeam, None)
+            }
+        } else {
+            (CursorStyle::IBeam, None)
+        };
+        if self.hovered_cursor != next_cursor || self.hovered_link != next_link {
+            self.hovered_cursor = next_cursor;
+            self.hovered_link = next_link;
+            cx.notify();
+        }
+    }
+
+    fn on_modifiers_changed(
+        &mut self,
+        event: &ModifiersChangedEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.platform_held = event.modifiers.platform;
+        if let Some(pos) = self.last_mouse_position {
+            self.update_hover_state(pos, event.modifiers.platform, cx);
+        } else if !event.modifiers.platform
+            && (self.hovered_link.is_some() || self.hovered_cursor == CursorStyle::PointingHand)
+        {
+            self.hovered_link = None;
+            self.hovered_cursor = CursorStyle::IBeam;
+            cx.notify();
+        }
+    }
+
+    fn current_scrollbar_geometry(&self) -> Option<(OverlayScrollbarGeometry, Bounds<Pixels>)> {
+        let layout = self.last_layout.as_ref()?;
+        let bounds = self.last_root_bounds.or(self.last_bounds)?;
+        let viewport_h = pixels_to_f32(bounds.size.height);
+        let geom = overlay_scrollbar_geometry(
+            self.note.text().scroll_y(),
+            layout.total_height(),
+            viewport_h,
+        )?;
+        Some((geom, bounds))
+    }
+
+    fn apply_scrollbar_thumb_top(&mut self, thumb_top: f32, geom: OverlayScrollbarGeometry) {
+        let travel = (geom.track_height - geom.thumb_height).max(0.0);
+        let next_scroll = if travel <= 0.0 {
+            0.0
+        } else {
+            (((thumb_top - geom.track_top) / travel).clamp(0.0, 1.0)) * geom.max_scroll
+        };
+        self.note.state().set_scroll_y(next_scroll);
+        if let Some(layout) = self.last_layout.as_mut() {
+            self.note.state().apply_scroll(layout);
+        }
+    }
+
+    fn on_scrollbar_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        let Some((geom, bounds)) = self.current_scrollbar_geometry() else {
+            return;
+        };
+        let local_y = pixels_to_f32(event.position.y - bounds.top());
+        if local_y >= geom.thumb_top && local_y <= geom.thumb_top + geom.thumb_height {
+            self.scrollbar_dragging = true;
+            self.scrollbar_drag_offset_y = local_y - geom.thumb_top;
+        } else {
+            let target_top = local_y - geom.thumb_height * 0.5;
+            self.apply_scrollbar_thumb_top(target_top, geom);
+            self.scrollbar_dragging = true;
+            self.scrollbar_drag_offset_y = geom.thumb_height * 0.5;
+        }
+        cx.notify();
+    }
+
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.last_mouse_position = Some(event.position);
+        self.platform_held = event.modifiers.platform;
+        if self.scrollbar_dragging {
+            if let Some((geom, bounds)) = self.current_scrollbar_geometry() {
+                let local_y = pixels_to_f32(event.position.y - bounds.top());
+                self.apply_scrollbar_thumb_top(local_y - self.scrollbar_drag_offset_y, geom);
+                cx.notify();
+            }
+            return;
+        }
         if !self.drag_tracker.update(
             pixels_to_f32(event.position.x),
             pixels_to_f32(event.position.y),
         ) {
+            self.update_hover_state(event.position, event.modifiers.platform, cx);
             return;
         }
         let (Some((x, y)), Some(layout)) = (
@@ -1960,8 +2346,40 @@ impl EditorView {
         cx.notify();
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.drag_tracker.end();
+        if self.scrollbar_dragging {
+            self.scrollbar_dragging = false;
+            cx.notify();
+        }
+    }
+
+    fn on_link_popover_scroll_wheel(
+        &mut self,
+        event: &ScrollWheelEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        let delta = event.delta.pixel_delta(px(LINK_PICKER_ROW_H));
+        self.popover_scroll_accum += -pixels_to_f32(delta.y);
+        let step_px = LINK_PICKER_ROW_H * 0.6;
+        let mut changed = false;
+        if let Some(InlinePopover::Link(picker)) = self.inline_popover.as_mut() {
+            while self.popover_scroll_accum >= step_px {
+                self.popover_scroll_accum -= step_px;
+                picker.move_down();
+                changed = true;
+            }
+            while self.popover_scroll_accum <= -step_px {
+                self.popover_scroll_accum += step_px;
+                picker.move_up();
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
     }
 
     fn on_scroll_wheel(
@@ -3209,27 +3627,46 @@ impl Element for EditorCanvasElement {
 }
 
 impl EditorView {
+    fn canvas_offset_in_root(&self) -> (f32, f32, f32, f32) {
+        match (self.last_bounds.as_ref(), self.last_root_bounds.as_ref()) {
+            (Some(bounds), Some(root_bounds)) => (
+                pixels_to_f32(bounds.left() - root_bounds.left()),
+                pixels_to_f32(bounds.top() - root_bounds.top()),
+                pixels_to_f32(root_bounds.size.width),
+                pixels_to_f32(root_bounds.size.height),
+            ),
+            (Some(bounds), None) => (
+                76.0,
+                28.0,
+                pixels_to_f32(bounds.size.width) + 152.0,
+                pixels_to_f32(bounds.size.height) + 56.0,
+            ),
+            _ => (76.0, 28.0, 800.0, 600.0),
+        }
+    }
+
     fn render_inline_popover(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let popover = self.inline_popover.as_ref()?;
         let theme = &self.theme;
         let caret = self.note.text().cursor_offset();
-        let (anchor_x, anchor_y_below, anchor_y_above, viewport_h) =
-            match (self.last_layout.as_ref(), self.last_bounds.as_ref()) {
-                (Some(layout), Some(bounds)) => {
-                    let line = layout.visual_line_layout_at(caret);
-                    let scroll_y = self.note.text().scroll_y();
-                    let x = layout.x_of(caret) - heading_hang_offset(line);
-                    let top = line.y - scroll_y;
-                    let bottom = top + line.height;
-                    (
-                        76.0 + x.max(0.0),
-                        28.0 + bottom + 4.0,
-                        (28.0 + top - 4.0).max(8.0),
-                        pixels_to_f32(bounds.size.height),
-                    )
-                }
-                _ => (84.0, 64.0, 24.0, 600.0),
-            };
+        let (canvas_x, canvas_y, root_w, root_h) = self.canvas_offset_in_root();
+        let (anchor_x, anchor_y_below, anchor_y_above, viewport_h) = match self.last_layout.as_ref()
+        {
+            Some(layout) => {
+                let line = layout.visual_line_layout_at(caret);
+                let scroll_y = self.note.text().scroll_y();
+                let x = layout.x_of(caret) - heading_hang_offset(line) + self.gutter_width();
+                let top = line.y - scroll_y;
+                let bottom = top + line.height;
+                (
+                    canvas_x + x.max(0.0),
+                    canvas_y + bottom + 4.0,
+                    (canvas_y + top - 4.0).max(8.0),
+                    root_h,
+                )
+            }
+            None => (canvas_x + 8.0, canvas_y + 36.0, 24.0, root_h),
+        };
 
         match popover {
             InlinePopover::Link(picker) => {
@@ -3385,7 +3822,9 @@ impl EditorView {
                     div()
                         .id("inline-link-popover")
                         .absolute()
-                        .left(px(anchor_x.min(380.0)))
+                        .left(px(
+                            anchor_x.clamp(8.0, (root_w - LINK_PICKER_W - 8.0).max(8.0))
+                        ))
                         .top(px(top))
                         .w(px(LINK_PICKER_W))
                         .bg(theme.surface)
@@ -3394,6 +3833,7 @@ impl EditorView {
                         .overflow_hidden()
                         .font_family(theme.ui_font_family)
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_scroll_wheel(cx.listener(Self::on_link_popover_scroll_wheel))
                         .child(
                             div()
                                 .px(px(10.0))
@@ -3778,7 +4218,9 @@ impl EditorView {
                     div()
                         .id("inline-date-popover")
                         .absolute()
-                        .left(px(anchor_x.min(420.0)))
+                        .left(px(
+                            anchor_x.clamp(8.0, (root_w - DATE_POPOVER_W - 8.0).max(8.0))
+                        ))
                         .top(px(top))
                         .w(px(DATE_POPOVER_W))
                         .bg(theme.surface)
@@ -4528,7 +4970,29 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::on_cancel_task))
             .on_action(cx.listener(Self::on_conflict_take_theirs))
             .on_action(cx.listener(Self::on_conflict_keep_mine))
-            .on_key_down(cx.listener(Self::on_key_down));
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.inline_popover.take().is_some() {
+                        cx.notify();
+                    }
+                }),
+            )
+            .child({
+                let editor = cx.entity();
+                canvas(
+                    move |bounds, _, cx| {
+                        editor.update(cx, |view, _| {
+                            view.last_root_bounds = Some(bounds);
+                        });
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0()
+            });
 
         if has_conflict {
             root = root.child(self.render_conflict_banner_and_diff(cx));
@@ -4562,6 +5026,7 @@ impl Render for EditorView {
         } else {
             root = root.child(
                 div()
+                    .id("editor-canvas-viewport")
                     .flex_1()
                     .w_full()
                     .overflow_hidden()
@@ -4569,7 +5034,12 @@ impl Render for EditorView {
                     .justify_center()
                     .px(px(76.0))
                     .py(px(28.0))
-                    .cursor(CursorStyle::IBeam)
+                    .cursor(self.hovered_cursor)
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if !*hovered {
+                            this.clear_hover_state(false, cx);
+                        }
+                    }))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                     .on_mouse_move(cx.listener(Self::on_mouse_move))
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -4623,27 +5093,95 @@ impl Render for EditorView {
             }
         }
 
+        if let Some((geom, _)) = self.current_scrollbar_geometry() {
+            let active = self.scrollbar_dragging || self.scrollbar_hovered;
+            let thumb_w = if active { 8.0 } else { 6.0 };
+            let thumb_color = if active {
+                self.theme.text_muted.alpha(0.55)
+            } else {
+                self.theme.text_muted.alpha(0.32)
+            };
+            root = root.child(
+                div()
+                    .id("editor-overlay-scrollbar")
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(px(14.0))
+                    .cursor(CursorStyle::Arrow)
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if this.scrollbar_hovered != *hovered {
+                            this.scrollbar_hovered = *hovered;
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(Self::on_scrollbar_mouse_down),
+                    )
+                    .on_mouse_move(cx.listener(Self::on_mouse_move))
+                    .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+                    .child(
+                        div()
+                            .absolute()
+                            .right(px(3.0))
+                            .top(px(geom.thumb_top))
+                            .w(px(thumb_w))
+                            .h(px(geom.thumb_height))
+                            .rounded(px(thumb_w * 0.5))
+                            .bg(thumb_color),
+                    ),
+            );
+        }
+
+        if let Some(link) = self.hovered_link.as_ref() {
+            root = root.child(
+                div()
+                    .id("editor-link-hover-hint")
+                    .absolute()
+                    .left(px(12.0))
+                    .bottom(px(10.0))
+                    .max_w(px(480.0))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .bg(self.theme.surface)
+                    .border_1()
+                    .border_color(self.theme.border_strong)
+                    .shadow_md()
+                    .font_family(self.theme.ui_font_family)
+                    .text_size(px(11.5))
+                    .text_color(self.theme.text_secondary)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(SharedString::from(link.destination.hover_hint())),
+            );
+        }
+
         if let Some(popover) = self.render_inline_popover(cx) {
             root = root.child(popover);
         } else if let Some(err_msg) = self.active_error_tooltip() {
             let caret = self.note.text().cursor_offset();
+            let (canvas_x, canvas_y, root_w, _) = self.canvas_offset_in_root();
             let (tip_x, tip_y) = match self.last_layout.as_ref() {
                 Some(layout) => {
                     let line = layout.visual_line_layout_at(caret);
                     let scroll_y = self.note.text().scroll_y();
                     let x = layout.x_of(caret) - heading_hang_offset(line) + self.gutter_width();
                     (
-                        76.0 + x.max(0.0),
-                        28.0 + (line.y - scroll_y) + line.height + 4.0,
+                        canvas_x + x.max(0.0),
+                        canvas_y + (line.y - scroll_y) + line.height + 4.0,
                     )
                 }
-                None => (84.0, 56.0),
+                None => (canvas_x + 8.0, canvas_y + 28.0),
             };
             root = root.child(
                 div()
                     .id("editor-error-tooltip")
                     .absolute()
-                    .left(px(tip_x.min(420.0)))
+                    .left(px(tip_x.clamp(8.0, (root_w - 368.0).max(8.0))))
                     .top(px(tip_y.max(8.0)))
                     .max_w(px(360.0))
                     .px(px(8.0))

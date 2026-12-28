@@ -18,6 +18,7 @@ pub mod icons;
 pub mod integrity;
 pub mod launch;
 pub mod layout_adapter;
+pub mod line_input;
 pub mod links_ui;
 pub mod list_editing;
 pub mod math_cache;
@@ -74,9 +75,10 @@ pub use editor_state::{
 };
 pub use editor_view::{
     CancelTask, ConflictKeepMine, ConflictTakeTheirs, Copy, Cut, EditorEvent, EditorStatus,
-    EditorView, Paste, Quit, Redo, Save, SelectAll, ShiftTab, ToggleBulletLine, ToggleTask,
-    ToggleTaskLine, Undo, bind_editor_keys, editor_key_bindings, heading_hang_offset,
-    resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
+    EditorView, OverlayScrollbarGeometry, Paste, Quit, Redo, Save, SelectAll, ShiftTab,
+    ToggleBulletLine, ToggleTask, ToggleTaskLine, Undo, bind_editor_keys,
+    collapsed_display_math_center_offset, editor_key_bindings, heading_hang_offset,
+    overlay_scrollbar_geometry, resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
 };
 pub use emphasis_word::{emphasis_delimiters, emphasis_word_at};
 pub use file_tree::{
@@ -94,12 +96,14 @@ pub use integrity::{
     NonUtf8View, TAB_DOWNLOAD_RING, evicted_banner_text, reveal_in_finder,
 };
 pub use layout_adapter::VimLayoutAdapter;
+pub use line_input::{LineEditOutcome, LineInput};
 pub use links_ui::{
     CreatedNote, ExistingLink, LINK_PICKER_MAX_ROWS, LINK_PICKER_ROW_H, LINK_PICKER_W,
-    LinkPickerContext, LinkPickerItem, LinkPickerState, RenameError, RenameModalState,
-    RenameOutcome, create_note_in_folder, detect_url, detect_wikilink_trigger, escape_link_label,
-    find_link_at_caret, format_note_link, format_url_link, preview_new_note_rel_path,
-    rename_note_in_vault, rename_note_in_vault_to_rel, sanitize_note_stem,
+    LinkDestination, LinkPickerContext, LinkPickerItem, LinkPickerState, RenameError,
+    RenameModalState, RenameOutcome, ResolvedLinkAt, create_note_in_folder, detect_url,
+    detect_wikilink_trigger, escape_link_label, find_any_link_at, find_link_at_caret,
+    format_note_link, format_url_link, preview_new_note_rel_path, rename_note_in_vault,
+    rename_note_in_vault_to_rel, sanitize_note_stem,
 };
 pub use math_cache::{MathCacheStats, MathRenderCache};
 pub use math_snippets::{
