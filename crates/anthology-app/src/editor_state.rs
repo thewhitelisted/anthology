@@ -9,7 +9,7 @@ use crate::integrity::{
 use crate::pill::token_class;
 use crate::workspace::TabState;
 use anthology_layout::{
-    BoxKind, CaretShape, CursorState, Layout, LayoutConfig, RunKind, TextShaper,
+    BlockHeightCache, BoxKind, CaretShape, CursorState, Layout, LayoutConfig, RunKind, TextShaper,
 };
 use anthology_parse::{BlockKind, Document, Edit as ParseEdit, parse, reparse};
 use anthology_text::{
@@ -151,6 +151,8 @@ pub struct EditorState {
     non_utf8_view: Option<NonUtf8View>,
     download_state: Option<DownloadState>,
     read_only_override: bool,
+    cached_word_count: Option<(EditStamp, usize)>,
+    canonical_path: Option<PathBuf>,
 }
 
 impl EditorState {
@@ -187,6 +189,12 @@ impl EditorState {
     }
 
     fn from_loaded(loaded: Loaded, source: DocumentSource) -> Self {
+        let canonical_path = match &source {
+            DocumentSource::Scratch => None,
+            DocumentSource::File { path, .. } => {
+                Some(std::fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
+            }
+        };
         match loaded {
             Loaded::Editable(buffer) => {
                 let document = parse(&buffer.text());
@@ -212,6 +220,8 @@ impl EditorState {
                     non_utf8_view: None,
                     download_state: None,
                     read_only_override: false,
+                    cached_word_count: None,
+                    canonical_path,
                 }
             }
             Loaded::ReadOnly(read_only) => {
@@ -234,6 +244,8 @@ impl EditorState {
                     non_utf8_view: Some(view),
                     download_state: None,
                     read_only_override: false,
+                    cached_word_count: None,
+                    canonical_path,
                 }
             }
         }
@@ -339,6 +351,10 @@ impl EditorState {
             DocumentSource::Scratch => None,
             DocumentSource::File { path, .. } => Some(path.as_path()),
         }
+    }
+
+    pub fn canonical_path(&self) -> Option<&Path> {
+        self.canonical_path.as_deref()
     }
 
     pub fn disk_hash(&self) -> Option<DiskHash> {
@@ -475,6 +491,8 @@ impl EditorState {
                     path: path.clone(),
                     disk_hash: Some(outcome.disk_hash),
                 };
+                self.canonical_path =
+                    Some(std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone()));
                 self.conflict = None;
                 self.deleted_on_disk = false;
                 self.status_message = format!("Saved {}", path.display());
@@ -573,9 +591,42 @@ impl EditorState {
         self.content().map(Content::text).unwrap_or_default()
     }
 
+    pub fn word_count(&mut self) -> usize {
+        let Some(stamp) = self.edit_stamp() else {
+            return 0;
+        };
+        if let Some((cached_stamp, count)) = self.cached_word_count
+            && cached_stamp == stamp
+        {
+            return count;
+        }
+        let count = self.content().map_or(0, Content::word_count);
+        self.cached_word_count = Some((stamp, count));
+        count
+    }
+
     pub fn build_layout<S: TextShaper>(&self, shaper: &S, config: LayoutConfig) -> Option<Layout> {
         let content = self.content()?;
         let mut layout = Layout::build(
+            content,
+            &self.document,
+            self.cursor,
+            shaper,
+            config,
+            token_class,
+        );
+        self.apply_scroll(&mut layout);
+        Some(layout)
+    }
+
+    pub fn build_layout_cached<S: TextShaper>(
+        &self,
+        cache: &mut BlockHeightCache,
+        shaper: &S,
+        config: LayoutConfig,
+    ) -> Option<Layout> {
+        let content = self.content()?;
+        let mut layout = cache.sync_layout(
             content,
             &self.document,
             self.cursor,
@@ -689,6 +740,8 @@ impl EditorState {
     }
 
     pub fn rebind_file_path(&mut self, new_path: PathBuf) {
+        self.canonical_path =
+            Some(std::fs::canonicalize(&new_path).unwrap_or_else(|_| new_path.clone()));
         if let DocumentSource::File { path, .. } = &mut self.source {
             *path = new_path;
         }
@@ -1112,6 +1165,8 @@ impl EditorState {
                     path: path.clone(),
                     disk_hash: Some(outcome.disk_hash),
                 };
+                self.canonical_path =
+                    Some(std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone()));
                 self.conflict = None;
                 self.deleted_on_disk = false;
                 self.status_message = format!("Saved {}", path.display());
@@ -1153,6 +1208,8 @@ impl EditorState {
                     path: path.clone(),
                     disk_hash: Some(outcome.disk_hash),
                 };
+                self.canonical_path =
+                    Some(std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone()));
                 self.conflict = None;
                 self.status_message = format!("Saved {}", path.display());
                 Ok(outcome)

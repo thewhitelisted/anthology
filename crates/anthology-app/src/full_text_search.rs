@@ -3,10 +3,10 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use anthology_vault::db::{FileRecord, VaultDb};
-use anthology_vault::disk_guard::read_guarded;
+use anthology_vault::disk_guard::{DiskHash, read_guarded};
 
 use crate::fuzzy_finder::collect_vault_notes;
-use crate::vault::VaultSource;
+use crate::vault::{DiskVault, VaultSource};
 
 pub const DEFAULT_SEARCH_LIMIT: usize = 50;
 const MAX_MATCHES_PER_NOTE: usize = 8;
@@ -41,16 +41,30 @@ impl VaultSearchIndex {
         Ok(index)
     }
 
+    pub fn build_for_vault_root(root: &Path) -> Result<Self, String> {
+        let vault = DiskVault::open(root).map_err(|err| err.to_string())?;
+        Self::build_for_vault(&vault)
+    }
+
     pub fn db(&self) -> &VaultDb {
         &self.db
     }
 
     pub fn upsert_file(&mut self, rel_path: &Path, full_path: &Path) -> Result<(), String> {
         let read = read_guarded(full_path).map_err(|err| err.to_string())?;
-        let (bom_len, raw) = if let Some(stripped) = read.bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        self.upsert_file_from_bytes(rel_path, &read.bytes, read.disk_hash)
+    }
+
+    pub fn upsert_file_from_bytes(
+        &mut self,
+        rel_path: &Path,
+        bytes: &[u8],
+        disk_hash: DiskHash,
+    ) -> Result<(), String> {
+        let (bom_len, raw) = if let Some(stripped) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
             (3u8, stripped)
         } else {
-            (0u8, read.bytes.as_slice())
+            (0u8, bytes)
         };
         let Ok(body) = std::str::from_utf8(raw) else {
             return Ok(());
@@ -59,10 +73,10 @@ impl VaultSearchIndex {
         let record = FileRecord {
             path: path_str.clone(),
             folded_path: path_str.to_lowercase(),
-            disk_hash: read.disk_hash,
+            disk_hash,
             mtime_ns: 0,
             ctime_ns: 0,
-            size: read.bytes.len() as u64,
+            size: bytes.len() as u64,
             inode: 0,
             bom_len,
             stale: false,
@@ -88,6 +102,16 @@ impl VaultSearchIndex {
     }
 
     pub fn search(&self, query: &str, case_sensitive: bool, limit: usize) -> Vec<SearchMatch> {
+        self.search_filtered(query, case_sensitive, false, limit)
+    }
+
+    pub fn search_filtered(
+        &self,
+        query: &str,
+        case_sensitive: bool,
+        tasks_only: bool,
+        limit: usize,
+    ) -> Vec<SearchMatch> {
         let trimmed = query.trim();
         if trimmed.is_empty() || limit == 0 {
             return Vec::new();
@@ -97,9 +121,15 @@ impl VaultSearchIndex {
         };
         let mut results = Vec::new();
         for (hit, body) in hits {
-            let line_hits = find_line_matches(&body, trimmed, case_sensitive, MAX_MATCHES_PER_NOTE);
+            let line_hits = find_line_matches(
+                &body,
+                trimmed,
+                case_sensitive,
+                tasks_only,
+                MAX_MATCHES_PER_NOTE,
+            );
             if line_hits.is_empty() {
-                if !case_sensitive {
+                if !case_sensitive && !tasks_only {
                     results.push(SearchMatch {
                         path: PathBuf::from(&hit.path),
                         display_path: hit.path,
@@ -137,23 +167,42 @@ fn find_line_matches(
     body: &str,
     query: &str,
     case_sensitive: bool,
+    tasks_only: bool,
     max_matches: usize,
 ) -> Vec<LineMatch> {
-    let mut matches = find_term_matches(body, &[query], case_sensitive, max_matches);
+    let mut matches = find_term_matches(body, &[query], case_sensitive, tasks_only, max_matches);
     if !matches.is_empty() {
         return matches;
     }
     let terms: Vec<&str> = query.split_whitespace().filter(|t| !t.is_empty()).collect();
     if terms.len() > 1 {
-        matches = find_term_matches(body, &terms, case_sensitive, max_matches);
+        matches = find_term_matches(body, &terms, case_sensitive, tasks_only, max_matches);
     }
     matches
+}
+
+fn is_task_markdown_line(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    let Some(rest) = trimmed
+        .strip_prefix("- ")
+        .or_else(|| trimmed.strip_prefix("* "))
+        .or_else(|| trimmed.strip_prefix("+ "))
+    else {
+        return false;
+    };
+    let bytes = rest.as_bytes();
+    bytes.len() >= 4
+        && bytes[0] == b'['
+        && matches!(bytes[1], b' ' | b'x' | b'X' | b'-')
+        && bytes[2] == b']'
+        && bytes[3] == b' '
 }
 
 fn find_term_matches(
     body: &str,
     terms: &[&str],
     case_sensitive: bool,
+    tasks_only: bool,
     max_matches: usize,
 ) -> Vec<LineMatch> {
     let lowered_terms: Vec<String> = if case_sensitive {
@@ -167,8 +216,9 @@ fn find_term_matches(
 
     for (line_number, raw_line) in (1usize..).zip(body.split_inclusive('\n')) {
         let line_text = raw_line.trim_end_matches(['\r', '\n']);
-        if let Some((rel_start, rel_end)) =
-            first_match_in_line(line_text, terms, &lowered_terms, case_sensitive)
+        if (!tasks_only || is_task_markdown_line(line_text))
+            && let Some((rel_start, rel_end)) =
+                first_match_in_line(line_text, terms, &lowered_terms, case_sensitive)
         {
             let (snippet, highlight) = build_snippet(line_text, rel_start..rel_end);
             out.push(LineMatch {
@@ -283,6 +333,7 @@ fn char_to_byte(text: &str, char_index: usize) -> usize {
 pub struct FullTextSearchState {
     query: String,
     case_sensitive: bool,
+    tasks_only: bool,
     matches: Vec<SearchMatch>,
     selected: usize,
 }
@@ -298,6 +349,7 @@ impl FullTextSearchState {
         Self {
             query: String::new(),
             case_sensitive: false,
+            tasks_only: false,
             matches: Vec::new(),
             selected: 0,
         }
@@ -309,6 +361,10 @@ impl FullTextSearchState {
 
     pub fn case_sensitive(&self) -> bool {
         self.case_sensitive
+    }
+
+    pub fn tasks_only(&self) -> bool {
+        self.tasks_only
     }
 
     pub fn matches(&self) -> &[SearchMatch] {
@@ -355,9 +411,19 @@ impl FullTextSearchState {
         self.refresh(index);
     }
 
+    pub fn toggle_tasks_only(&mut self, index: Option<&VaultSearchIndex>) {
+        self.tasks_only = !self.tasks_only;
+        self.refresh(index);
+    }
+
     pub fn refresh(&mut self, index: Option<&VaultSearchIndex>) {
         self.matches = match index {
-            Some(index) => index.search(&self.query, self.case_sensitive, DEFAULT_SEARCH_LIMIT),
+            Some(index) => index.search_filtered(
+                &self.query,
+                self.case_sensitive,
+                self.tasks_only,
+                DEFAULT_SEARCH_LIMIT,
+            ),
             None => Vec::new(),
         };
         self.selected = 0;

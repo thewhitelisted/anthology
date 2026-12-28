@@ -5,7 +5,50 @@ use anthology_text::Content;
 use anthology_vault::dates::{MONTHS, format_date, parse_date};
 use anthology_vault::nldate::{NlOutcome, parse_nl_date};
 use anthology_vault::tasks::task_line_tokens;
-use jiff::civil::Date;
+use jiff::civil::{Date, Weekday};
+
+const FULL_MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+fn short_weekday(weekday: Weekday) -> &'static str {
+    match weekday {
+        Weekday::Monday => "Mon",
+        Weekday::Tuesday => "Tue",
+        Weekday::Wednesday => "Wed",
+        Weekday::Thursday => "Thu",
+        Weekday::Friday => "Fri",
+        Weekday::Saturday => "Sat",
+        Weekday::Sunday => "Sun",
+    }
+}
+
+fn format_suggestion_label(date: Date) -> String {
+    let month = MONTHS[usize::from(date.month().unsigned_abs()) - 1];
+    format!("{} {month} {}", short_weekday(date.weekday()), date.day())
+}
+
+fn parse_year_month_hint(input: &str) -> Option<(i16, i8)> {
+    let mut parts = input.trim().split('-');
+    let year: i16 = parts.next()?.parse().ok()?;
+    let month: i8 = parts.next()?.parse().ok()?;
+    if (1900..=2999).contains(&year) && (1..=12).contains(&month) {
+        Some((year, month))
+    } else {
+        None
+    }
+}
 
 use crate::line_input::LineInput;
 use crate::pill::PillFace;
@@ -63,6 +106,8 @@ pub struct DatePopoverState {
     input: LineInput,
     today: Date,
     existing_sched: Option<Date>,
+    view_year: i16,
+    view_month: i8,
 }
 
 impl DatePopoverState {
@@ -73,6 +118,8 @@ impl DatePopoverState {
             input: LineInput::default(),
             today,
             existing_sched,
+            view_year: today.year(),
+            view_month: today.month(),
         }
     }
 
@@ -83,12 +130,19 @@ impl DatePopoverState {
         existing_sched: Option<Date>,
     ) -> Self {
         let (kind, initial) = split_existing_token(raw_token);
+        let (view_year, view_month) = parse_date(&initial)
+            .ok()
+            .map(|d| (d.year(), d.month()))
+            .or_else(|| parse_year_month_hint(&initial))
+            .unwrap_or((today.year(), today.month()));
         Self {
             trigger: DatePopoverTrigger::ReplaceToken { range },
             kind,
             input: LineInput::new(initial),
             today,
             existing_sched,
+            view_year,
+            view_month,
         }
     }
 
@@ -99,6 +153,8 @@ impl DatePopoverState {
             input: LineInput::default(),
             today,
             existing_sched,
+            view_year: today.year(),
+            view_month: today.month(),
         }
     }
 
@@ -136,18 +192,151 @@ impl DatePopoverState {
 
     pub fn set_query(&mut self, query: impl Into<String>) {
         self.input.set_text(query);
+        self.sync_calendar_to_query();
     }
 
     pub fn push_str(&mut self, text: &str) {
         let _ = self.input.insert_str(text);
+        self.sync_calendar_to_query();
     }
 
     pub fn pop_char(&mut self) -> bool {
-        self.input.backspace()
+        if self.input.backspace() {
+            self.sync_calendar_to_query();
+            true
+        } else {
+            false
+        }
     }
 
     pub fn cycle_kind(&mut self) {
         self.kind = self.kind.cycle();
+    }
+
+    pub fn prev_month(&mut self) {
+        if self.view_month <= 1 {
+            self.view_year = self.view_year.saturating_sub(1);
+            self.view_month = 12;
+        } else {
+            self.view_month -= 1;
+        }
+    }
+
+    pub fn next_month(&mut self) {
+        if self.view_month >= 12 {
+            self.view_year = self.view_year.saturating_add(1);
+            self.view_month = 1;
+        } else {
+            self.view_month += 1;
+        }
+    }
+
+    pub fn calendar_month(&self) -> (i16, i8) {
+        (self.view_year, self.view_month)
+    }
+
+    pub fn calendar_month_label(&self) -> String {
+        let month_idx = usize::from(self.view_month.unsigned_abs()).saturating_sub(1);
+        let month_name = FULL_MONTHS.get(month_idx).copied().unwrap_or("January");
+        format!("{month_name} {}", self.view_year)
+    }
+
+    pub fn calendar_cells(&self) -> Vec<Option<Date>> {
+        let Ok(first) = Date::new(self.view_year, self.view_month, 1) else {
+            return Vec::new();
+        };
+        let leading = usize::from(first.weekday().to_monday_zero_offset().unsigned_abs());
+        let days = first.days_in_month();
+        let mut cells = vec![None; leading];
+        for day in 1..=days {
+            if let Ok(date) = Date::new(self.view_year, self.view_month, day) {
+                cells.push(Some(date));
+            }
+        }
+        while !cells.len().is_multiple_of(7) {
+            cells.push(None);
+        }
+        cells
+    }
+
+    pub fn selected_date(&self) -> Option<Date> {
+        let trimmed = self.input.text().trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let (_, rest) = strip_kind_prefix(trimmed);
+        match parse_nl_date(rest, self.today, self.existing_sched).ok()? {
+            NlOutcome::Date(date) => Some(date),
+            NlOutcome::Repeat { sched, .. } => sched,
+        }
+    }
+
+    pub fn select_date(&mut self, date: Date) {
+        if self.kind == DatePopoverKind::Repeat {
+            self.kind = DatePopoverKind::Scheduled;
+        }
+        self.input.set_text(format_date(date));
+        self.view_year = date.year();
+        self.view_month = date.month();
+    }
+
+    pub fn suggestions(&self) -> Vec<(String, Date)> {
+        if !matches!(self.preview(), DatePopoverPreview::Invalid { .. }) {
+            return Vec::new();
+        }
+        let mut candidates = Vec::new();
+        let (_, rest) = strip_kind_prefix(self.input.text());
+        if let Some((year, month)) = parse_year_month_hint(rest)
+            && let Ok(first) = Date::new(year, month, 1)
+        {
+            let max_day = first.days_in_month();
+            if let Ok(last) = Date::new(year, month, max_day) {
+                candidates.push(last);
+            }
+            let (next_year, next_month) = if month == 12 {
+                (year.saturating_add(1), 1)
+            } else {
+                (year, month + 1)
+            };
+            if let Ok(mut next_first) = Date::new(next_year, next_month, 1) {
+                if matches!(next_first.weekday(), Weekday::Saturday | Weekday::Sunday)
+                    && let Ok(mon) = next_first.tomorrow()
+                {
+                    next_first = if mon.weekday() == Weekday::Sunday {
+                        mon.tomorrow().unwrap_or(mon)
+                    } else {
+                        mon
+                    };
+                }
+                candidates.push(next_first);
+            }
+        }
+        candidates.push(self.today);
+        if let Ok(tomorrow) = self.today.tomorrow() {
+            candidates.push(tomorrow);
+        }
+        let mut out = Vec::new();
+        for date in candidates {
+            if !out.iter().any(|(_, existing)| *existing == date) {
+                out.push((format_suggestion_label(date), date));
+                if out.len() >= 3 {
+                    break;
+                }
+            }
+        }
+        out
+    }
+
+    pub fn sync_calendar_to_query(&mut self) {
+        if let Some(date) = self.selected_date() {
+            self.view_year = date.year();
+            self.view_month = date.month();
+        } else if let Some((year, month)) =
+            parse_year_month_hint(strip_kind_prefix(self.input.text()).1)
+        {
+            self.view_year = year;
+            self.view_month = month;
+        }
     }
 
     pub fn effective_kind(&self) -> DatePopoverKind {
@@ -363,4 +552,34 @@ pub fn is_editable_date_pill(token: &str) -> bool {
         || token.starts_with("@sched(")
         || token.starts_with("@every(")
         || token.starts_with("@after(")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_iso_date_opens_hinted_month_and_offers_suggestions() {
+        let today = Date::new(2026, 12, 4).expect("valid today");
+        let mut pop = DatePopoverState::for_token(0..16, "@due(2026-02-30)", today, None);
+        assert_eq!(pop.calendar_month(), (2026, 2));
+        assert_eq!(pop.calendar_month_label(), "February 2026");
+
+        let cells = pop.calendar_cells();
+        assert_eq!(cells.len() % 7, 0);
+        let non_empty: Vec<Date> = cells.into_iter().flatten().collect();
+        assert_eq!(non_empty.len(), 28);
+        assert_eq!(non_empty[0], Date::new(2026, 2, 1).expect("valid"));
+
+        let suggestions = pop.suggestions();
+        assert!(!suggestions.is_empty());
+        assert_eq!(suggestions[0].1, Date::new(2026, 2, 28).expect("valid"));
+
+        pop.prev_month();
+        assert_eq!(pop.calendar_month(), (2026, 1));
+        pop.prev_month();
+        assert_eq!(pop.calendar_month(), (2025, 12));
+        pop.next_month();
+        assert_eq!(pop.calendar_month(), (2026, 1));
+    }
 }

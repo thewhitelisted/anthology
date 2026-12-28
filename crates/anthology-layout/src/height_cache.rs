@@ -5,9 +5,11 @@ use std::ops::Range;
 use anthology_parse::{Block, BlockKind, Document, Inline};
 use anthology_text::Content;
 
-use crate::layout::{LayoutConfig, VisualLine, VisualLineLayout, layout_line_range};
+use crate::layout::{
+    CaretStop, Layout, LayoutConfig, VisualLine, VisualLineLayout, layout_line_range,
+};
 use crate::reveal::{CursorState, RevealState, compute_reveal, span_line_bounds};
-use crate::runs::{DocumentDecorations, TokenClassifier};
+use crate::runs::{DocumentDecorations, InlineRun, LineBlockStyle, MathErrorSpan, TokenClassifier};
 use crate::shaper::{RunStyle, TextShaper, sanitize_positive};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -25,12 +27,20 @@ struct BlockCacheKey {
 struct CachedRelativeLine {
     rel_start: usize,
     rel_end: usize,
+    rel_logical_line: usize,
+    runs: Vec<InlineRun>,
+    stops: Vec<CaretStop>,
+    width: f32,
     height: f32,
+    is_collapsed: bool,
+    block_style: LineBlockStyle,
+    strike: Option<(f32, f32)>,
 }
 
 #[derive(Debug, Clone)]
 struct CachedMetrics {
     lines: Vec<CachedRelativeLine>,
+    math_errors: Vec<MathErrorSpan>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -168,6 +178,171 @@ impl BlockHeightCache {
         self.total_visual_lines = visual_index;
         self.last_stats = stats;
         stats
+    }
+
+    pub fn sync_layout<S: TextShaper>(
+        &mut self,
+        text: &Content,
+        document: &Document,
+        cursor: CursorState,
+        shaper: &S,
+        config: LayoutConfig,
+        classify: TokenClassifier,
+    ) -> Layout {
+        let reveal = compute_reveal(text, document, cursor);
+        let max_width = config.max_width.filter(|w| w.is_finite() && *w > 0.0);
+        let max_width_bits = max_width.map(f32::to_bits);
+        let classify_addr = classify as usize;
+        let segments = partition_segments(text, document);
+
+        let mut next_entries = Vec::with_capacity(segments.len());
+        let mut next_cache = HashMap::with_capacity(segments.len());
+        let mut stats = CacheSyncStats::default();
+        let mut y = 0.0_f32;
+        let mut visual_index = 0usize;
+        let text_len = text.len_bytes();
+        let mut lines: Vec<VisualLineLayout> = Vec::with_capacity(self.total_visual_lines);
+        let mut math_errors: Vec<MathErrorSpan> = Vec::new();
+
+        for seg in segments {
+            let key = build_key(
+                text,
+                &seg,
+                &reveal,
+                max_width_bits,
+                classify_addr,
+                seg.byte_range.end == text_len,
+            );
+            let metrics = if let Some(hit) = self.cache.get(&key) {
+                stats.hits += 1;
+                hit.clone()
+            } else {
+                stats.misses += 1;
+                compute_segment_metrics(text, &seg, &reveal, shaper, max_width, classify)
+            };
+            next_cache.insert(key, metrics.clone());
+
+            let base = seg.byte_range.start;
+            let logical_base = seg.logical_lines.start;
+            let y_start = y;
+            let visual_start = visual_index;
+            let mut line_heights = Vec::with_capacity(metrics.lines.len());
+            let mut line_ranges = Vec::with_capacity(metrics.lines.len());
+
+            for err in &metrics.math_errors {
+                math_errors.push(MathErrorSpan {
+                    span: (base + err.span.start)..(base + err.span.end),
+                    error_range: (base + err.error_range.start)..(base + err.error_range.end),
+                    message: err.message.clone(),
+                    display: err.display,
+                });
+            }
+
+            for line in &metrics.lines {
+                let line_y = y;
+                y += line.height;
+                let range = VisualLine::new(base + line.rel_start, base + line.rel_end);
+                line_heights.push(line.height);
+                line_ranges.push(range);
+                let runs = line
+                    .runs
+                    .iter()
+                    .map(|run| InlineRun {
+                        range: (base + run.range.start)..(base + run.range.end),
+                        kind: run.kind.clone(),
+                        x: run.x,
+                        width: run.width,
+                    })
+                    .collect();
+                let stops = line
+                    .stops
+                    .iter()
+                    .map(|stop| CaretStop {
+                        offset: base + stop.offset,
+                        x: stop.x,
+                    })
+                    .collect();
+                lines.push(VisualLineLayout {
+                    range,
+                    logical_line: logical_base + line.rel_logical_line,
+                    runs,
+                    stops,
+                    y: line_y,
+                    width: line.width,
+                    height: line.height,
+                    is_collapsed: line.is_collapsed,
+                    block_style: line.block_style,
+                    strike: line.strike,
+                });
+                visual_index += 1;
+            }
+            next_entries.push(CachedBlock {
+                byte_range: seg.byte_range,
+                logical_lines: seg.logical_lines,
+                visual_lines: visual_start..visual_index,
+                y_start,
+                height: y - y_start,
+                line_heights,
+                line_ranges,
+                key,
+            });
+        }
+
+        if next_entries.is_empty() {
+            let base_height =
+                sanitize_positive(shaper.line_metrics(RunStyle::BODY).line_height, 1.0);
+            let key = BlockCacheKey {
+                content_hash: 0,
+                ast_hash: 0,
+                reveal_hash: 0,
+                max_width_bits,
+                classify_addr,
+                is_gap: true,
+                at_eof: true,
+            };
+            next_entries.push(CachedBlock {
+                byte_range: 0..0,
+                logical_lines: 0..1,
+                visual_lines: 0..1,
+                y_start: 0.0,
+                height: base_height,
+                line_heights: vec![base_height],
+                line_ranges: vec![VisualLine::new(0, 0)],
+                key,
+            });
+            lines.push(VisualLineLayout {
+                range: VisualLine::new(0, 0),
+                logical_line: 0,
+                runs: Vec::new(),
+                stops: vec![CaretStop { offset: 0, x: 0.0 }],
+                y: 0.0,
+                width: 0.0,
+                height: base_height,
+                is_collapsed: false,
+                block_style: LineBlockStyle::default(),
+                strike: None,
+            });
+            y = base_height;
+            visual_index = 1;
+        }
+
+        if let Some(last) = lines.last_mut()
+            && !last.is_collapsed
+            && last.stops.last().map(|s| s.offset) != Some(last.range.end)
+        {
+            last.stops.push(CaretStop {
+                offset: last.range.end,
+                x: last.width,
+            });
+        }
+
+        self.entries = next_entries;
+        self.cache = next_cache;
+        self.total_height = y;
+        self.total_visual_lines = visual_index;
+        self.last_stats = stats;
+
+        Layout::from_parts(lines, reveal, math_errors, config.viewport_height, y)
     }
 
     pub fn invalidate_all(&mut self) {
@@ -365,15 +540,50 @@ fn compute_segment_metrics<S: TextShaper>(
         &mut visual_lines,
     );
     let base = seg.byte_range.start;
+    let logical_base = seg.logical_lines.start;
+    let math_errors = decorations
+        .math_errors
+        .into_iter()
+        .map(|err| MathErrorSpan {
+            span: err.span.start.saturating_sub(base)..err.span.end.saturating_sub(base),
+            error_range: err.error_range.start.saturating_sub(base)
+                ..err.error_range.end.saturating_sub(base),
+            message: err.message,
+            display: err.display,
+        })
+        .collect();
     let lines = visual_lines
         .into_iter()
         .map(|vl| CachedRelativeLine {
             rel_start: vl.range.start.saturating_sub(base),
             rel_end: vl.range.end.saturating_sub(base),
+            rel_logical_line: vl.logical_line.saturating_sub(logical_base),
+            runs: vl
+                .runs
+                .into_iter()
+                .map(|run| InlineRun {
+                    range: run.range.start.saturating_sub(base)..run.range.end.saturating_sub(base),
+                    kind: run.kind,
+                    x: run.x,
+                    width: run.width,
+                })
+                .collect(),
+            stops: vl
+                .stops
+                .into_iter()
+                .map(|stop| CaretStop {
+                    offset: stop.offset.saturating_sub(base),
+                    x: stop.x,
+                })
+                .collect(),
+            width: vl.width,
             height: vl.height,
+            is_collapsed: vl.is_collapsed,
+            block_style: vl.block_style,
+            strike: vl.strike,
         })
         .collect();
-    CachedMetrics { lines }
+    CachedMetrics { lines, math_errors }
 }
 
 struct FnvHasher(u64);

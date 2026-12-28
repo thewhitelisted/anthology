@@ -226,7 +226,7 @@ fn save_and_tab_switch_trigger_snapshots_and_populate_versions_panel(cx: &mut Te
     );
 
     workspace.update_in(cx, |ws, _, cx| {
-        if let Some(service) = ws.snapshot_service_mut() {
+        if let Some(mut service) = ws.snapshot_service_mut() {
             service.mark_dirty_file("note.md");
         }
         ws.trigger_snapshot_if_dirty(None, cx);
@@ -324,7 +324,7 @@ fn versions_panel_keyboard_nav_preview_and_esc_level_7_in_standard_and_vim_modes
     workspace.update_in(cx, |ws, _, cx| {
         let editor = ws.focused_editor().expect("editor").clone();
         editor.update(cx, |ed, cx| ed.set_vim_enabled(false, cx));
-        if let Some(service) = ws.snapshot_service_mut() {
+        if let Some(mut service) = ws.snapshot_service_mut() {
             service.mark_dirty_file("note.md");
         }
         ws.trigger_snapshot_if_dirty(None, cx);
@@ -336,7 +336,7 @@ fn versions_panel_keyboard_nav_preview_and_esc_level_7_in_standard_and_vim_modes
         editor.update(cx, |ed, _| {
             let _ = ed.state().reload_from_disk();
         });
-        if let Some(service) = ws.snapshot_service_mut() {
+        if let Some(mut service) = ws.snapshot_service_mut() {
             service.mark_dirty_file("note.md");
         }
         ws.trigger_snapshot_if_dirty(None, cx);
@@ -426,7 +426,7 @@ fn restore_takes_pre_snapshot_and_is_undoable_as_one_transaction(cx: &mut TestAp
     workspace.update_in(cx, |ws, _, cx| {
         let editor = ws.focused_editor().expect("editor").clone();
         editor.update(cx, |ed, cx| ed.set_vim_enabled(false, cx));
-        if let Some(service) = ws.snapshot_service_mut() {
+        if let Some(mut service) = ws.snapshot_service_mut() {
             service.mark_dirty_file("note.md");
         }
         ws.trigger_snapshot_if_dirty(None, cx);
@@ -513,7 +513,7 @@ fn preview_clears_on_split_right_pane_focus_switch_and_refused_window_close(
     );
 
     workspace.update_in(cx, |ws, _, cx| {
-        if let Some(service) = ws.snapshot_service_mut() {
+        if let Some(mut service) = ws.snapshot_service_mut() {
             service.mark_dirty_file("note.md");
             service.mark_dirty_file("other.md");
         }

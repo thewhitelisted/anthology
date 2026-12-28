@@ -5,23 +5,24 @@ use std::path::{Path, PathBuf};
 use anthology_vault::registry::Dirs;
 use anthology_vault::registry::store::VaultId;
 use gpui::{
-    App, Bounds, Context, Div, FocusHandle, Focusable, FontWeight, Hsla, IntoElement, KeyDownEvent,
+    App, Bounds, Context, Div, FocusHandle, Focusable, FontWeight, IntoElement, KeyDownEvent,
     MouseButton, PathPromptOptions, ScrollHandle, SharedString, Subscription, TitlebarOptions,
     Window, WindowBounds, WindowControlArea, WindowHandle, WindowOptions, div, point, prelude::*,
-    px, rgba, size,
+    px, size,
 };
 
 use crate::a11y::{LABEL_REMOVE_MISSING_VAULT, a11y_tooltip};
+use crate::icons::Icon;
 use crate::launch::window_title;
 use crate::theme::EditorTheme;
 use crate::vault::{DiskVault, VaultSource};
 use crate::vault_picker::{
-    FolderPickOrigin, LocateAction, MISSING_LABEL, PICKER_HEADER, SHEET_W, VAULT_PICKER_SIDEBAR_W,
-    VAULT_PICKER_TITLEBAR_H, VAULT_PICKER_WIN_H, VAULT_PICKER_WIN_W, VaultPickerState,
-    VaultRegistryController, VaultSheet, format_last_opened, shorten_home_path,
+    FolderPickOrigin, LocateAction, MISSING_LABEL, PICKER_HEADER, SHEET_W, VAULT_PICKER_TITLEBAR_H,
+    VAULT_PICKER_WIN_H, VAULT_PICKER_WIN_W, VaultPickerState, VaultRegistryController, VaultSheet,
+    format_last_opened, shorten_home_path,
 };
 use crate::versions::now_epoch_secs;
-use crate::workspace_view::{CLOSE_CROSS, CloseActiveTab, WorkspaceView};
+use crate::workspace_view::{CloseActiveTab, WorkspaceView};
 
 pub struct VaultPickerWindow {
     theme: EditorTheme,
@@ -647,11 +648,25 @@ impl VaultPickerWindow {
         let key = event.keystroke.key.as_str();
         let mods = event.keystroke.modifiers;
 
-        if self.state.sheet.is_some() {
+        if let Some(sheet) = self.state.sheet.clone() {
             if key == "escape" {
                 self.state.sheet = None;
                 cx.stop_propagation();
                 cx.notify();
+            } else if key == "enter" {
+                match sheet {
+                    VaultSheet::ConfirmRemoveMissing { .. } | VaultSheet::LowOverlap { .. } => {
+                        self.dismiss_sheet(cx);
+                    }
+                    VaultSheet::Refusal { origin, .. } => {
+                        self.dismiss_sheet(cx);
+                        self.prompt_for_vault_folder(origin, window, cx);
+                    }
+                    VaultSheet::AlreadyRegistered { .. } => {
+                        self.resolve_already_registered_open(window, cx);
+                    }
+                }
+                cx.stop_propagation();
             }
             return;
         }
@@ -700,563 +715,474 @@ impl VaultPickerWindow {
         }
     }
 
-    fn render_sidebar(&self, now: i64, cx: &mut Context<Self>) -> Div {
+    fn render_content(&self, now: i64, cx: &mut Context<Self>) -> Div {
         let theme = self.theme.clone();
+        let hover_bg = theme.hover;
+        let hover_danger_bg = theme.danger_soft;
+        let hover_danger_text = theme.danger;
 
-        let mut recent_items: Vec<gpui::AnyElement> = Vec::new();
-        if self.state.recent.is_empty() {
-            recent_items.push(
+        let mut body = div()
+            .id("vault-picker-body")
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.sidebar_scroll)
+            .px(px(32.0))
+            .py(px(28.0))
+            .flex()
+            .flex_col()
+            .gap(px(20.0))
+            .child(
                 div()
-                    .px(px(8.0))
-                    .py(px(8.0))
-                    .text_size(px(12.0))
-                    .text_color(theme.text_muted)
-                    .child("No recent vaults yet.")
-                    .into_any_element(),
+                    .flex()
+                    .flex_row()
+                    .items_baseline()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .font_family(theme.body_font_family)
+                            .text_size(px(28.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(PICKER_HEADER),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(theme.text_muted)
+                            .child("One vault per window"),
+                    ),
+            )
+            .when_some(self.state.error.clone(), |el, error| {
+                el.child(
+                    div()
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(6.0))
+                        .bg(theme.danger_soft)
+                        .border_1()
+                        .border_color(theme.danger_line)
+                        .text_size(px(12.5))
+                        .text_color(theme.danger)
+                        .child(SharedString::from(error)),
+                )
+            });
+
+        if self.state.recent.is_empty() && self.state.missing.is_empty() {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.0))
+                    .py(px(48.0))
+                    .px(px(24.0))
+                    .rounded(px(10.0))
+                    .bg(theme.surface_2)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(Icon::Folder.render(24.0, theme.text_muted))
+                    .child(
+                        div()
+                            .text_size(px(15.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child("No vaults yet"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(theme.text_muted)
+                            .child(
+                                "Create a new vault or open an existing folder of Markdown files.",
+                            ),
+                    ),
             );
         } else {
-            for (index, item) in self.state.recent.iter().enumerate() {
-                let selected = index == self.state.selected_recent;
-                let vault_id = item.id;
-                let vault_path = item.path.clone();
-                let notes_label = if item.note_count == 1 {
-                    "1 note".to_owned()
-                } else {
-                    format!("{} notes", item.note_count)
-                };
-                let opened_label = format_last_opened(item.last_opened, now);
-                let meta_line = format!("{notes_label} \u{00B7} {opened_label}");
-                let display_path = shorten_home_path(&item.path);
-                let hover_bg = theme.chrome;
-
-                let row = div()
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .px(px(10.0))
-                    .py(px(8.0))
-                    .gap(px(2.0))
-                    .rounded(px(6.0))
-                    .border_1()
-                    .cursor_pointer()
-                    .when(selected, |el| {
-                        el.bg(theme.accent_soft).border_color(theme.accent_line)
-                    })
-                    .when(!selected, |el| {
-                        el.border_color(Hsla::transparent_black())
-                            .hover(move |s| s.bg(hover_bg))
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                            this.state.select_recent(index);
-                            if event.click_count >= 2 {
-                                this.open_vault_by_id(vault_id, &vault_path, window, cx);
-                            } else {
-                                cx.notify();
-                            }
-                        }),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(SharedString::from(item.name.clone())),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .font_family(theme.mono_font_family)
-                            .text_size(px(11.0))
-                            .text_color(theme.text_muted)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(SharedString::from(display_path)),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .pt(px(2.0))
-                            .text_size(px(11.0))
-                            .text_color(theme.text_muted)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(SharedString::from(meta_line)),
-                    );
-                recent_items.push(row.into_any_element());
-            }
-        }
-
-        let missing_section = if self.state.missing.is_empty() {
-            None
-        } else {
-            let mut list = div()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .w_full()
-                .pt(px(10.0))
-                .border_t_1()
-                .border_color(theme.border)
-                .child(
+            if !self.state.recent.is_empty() {
+                let mut recent_list = div().flex().flex_col().gap(px(2.0)).w_full().child(
                     div()
-                        .px(px(8.0))
-                        .text_size(px(11.0))
+                        .px(px(10.0))
+                        .pb(px(4.0))
+                        .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.warning)
-                        .child("Missing vaults"),
+                        .text_color(theme.text_secondary)
+                        .child("Recent"),
                 );
 
-            for (missing_idx, item) in self.state.missing.iter().enumerate() {
-                let missing_id = item.id;
-                let display_path = shorten_home_path(&item.last_path);
-                let hover_surface = theme.chrome;
-                let hover_danger_bg = theme.danger_soft;
-                let hover_danger_border = theme.danger_line;
-                let hover_danger_text = theme.danger;
+                for (index, item) in self.state.recent.iter().enumerate() {
+                    let selected = index == self.state.selected_recent;
+                    let vault_id = item.id;
+                    let vault_path = item.path.clone();
+                    let notes_label = if item.note_count == 1 {
+                        "1 note".to_owned()
+                    } else {
+                        format!("{} notes", item.note_count)
+                    };
+                    let status_suffix = if self.is_vault_open_in_workspace(item.id, cx) {
+                        "open in another window".to_owned()
+                    } else {
+                        format_last_opened(item.last_opened, now)
+                    };
+                    let meta_line = format!("{notes_label} \u{00B7} {status_suffix}");
+                    let display_path = shorten_home_path(&item.path);
 
-                let card = div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .w_full()
-                    .p(px(8.0))
-                    .rounded(px(6.0))
-                    .bg(theme.warning_soft)
-                    .border_1()
-                    .border_color(theme.warning_line)
-                    .child(
+                    recent_list = recent_list.child(
                         div()
+                            .id(("recent-vault-row", index))
                             .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .min_w_0()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(16.0))
+                            .w_full()
+                            .px(px(12.0))
+                            .py(px(10.0))
+                            .rounded(px(8.0))
+                            .cursor_pointer()
+                            .when(selected, |el| el.bg(theme.accent_soft))
+                            .when(!selected, |el| el.hover(move |s| s.bg(hover_bg)))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(
+                                    move |this, event: &gpui::MouseDownEvent, window, cx| {
+                                        this.state.select_recent(index);
+                                        if event.click_count >= 2 {
+                                            this.open_vault_by_id(
+                                                vault_id,
+                                                &vault_path,
+                                                window,
+                                                cx,
+                                            );
+                                        } else {
+                                            cx.notify();
+                                        }
+                                    },
+                                ),
+                            )
                             .child(
                                 div()
                                     .flex()
                                     .flex_row()
                                     .items_center()
-                                    .gap(px(5.0))
+                                    .gap(px(12.0))
                                     .min_w_0()
+                                    .flex_1()
+                                    .child(Icon::Folder.render(16.0, theme.text_muted))
                                     .child(
                                         div()
-                                            .text_size(px(12.5))
-                                            .text_color(theme.warning)
-                                            .child("\u{26A0}"),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(1.0))
                                             .min_w_0()
-                                            .text_size(px(12.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.text)
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis()
-                                            .child(SharedString::from(item.name.clone())),
+                                            .flex_1()
+                                            .child(
+                                                div()
+                                                    .text_size(px(14.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(theme.text)
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .text_ellipsis()
+                                                    .child(SharedString::from(item.name.clone())),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .text_color(theme.text_muted)
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .text_ellipsis()
+                                                    .child(SharedString::from(display_path)),
+                                            ),
                                     ),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.0))
-                                    .text_color(theme.warning)
-                                    .child(MISSING_LABEL),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .font_family(theme.mono_font_family)
-                                    .text_size(px(10.5))
+                                    .flex_none()
+                                    .text_size(px(12.0))
                                     .text_color(theme.text_muted)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(SharedString::from(display_path)),
+                                    .child(SharedString::from(meta_line)),
                             ),
-                    )
-                    .child(
+                    );
+                }
+                body = body.child(recent_list);
+            }
+
+            if !self.state.missing.is_empty() {
+                let mut missing_list = div().flex().flex_col().gap(px(4.0)).w_full().child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .px(px(10.0))
+                        .pb(px(4.0))
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.warning)
+                                .child("Missing vaults"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(theme.text_muted)
+                                .child(SharedString::from(self.state.missing.len().to_string())),
+                        ),
+                );
+
+                for (missing_idx, item) in self.state.missing.iter().enumerate() {
+                    let missing_id = item.id;
+                    let display_path = shorten_home_path(&item.last_path);
+                    let subtitle = format!("{display_path} \u{00B7} {MISSING_LABEL}");
+
+                    missing_list = missing_list.child(
                         div()
+                            .id(("missing-vault-row", missing_idx))
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(6.0))
+                            .justify_between()
+                            .gap(px(12.0))
+                            .w_full()
+                            .px(px(12.0))
+                            .py(px(10.0))
+                            .rounded(px(8.0))
                             .child(
                                 div()
-                                    .flex_1()
-                                    .h(px(24.0))
-                                    .px(px(8.0))
                                     .flex()
+                                    .flex_row()
                                     .items_center()
-                                    .justify_center()
-                                    .rounded(px(5.0))
-                                    .bg(theme.surface)
-                                    .border_1()
-                                    .border_color(theme.border_strong)
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text)
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(hover_surface))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, window, cx| {
-                                            this.prompt_for_vault_folder(
-                                                FolderPickOrigin::Locate(missing_id),
-                                                window,
-                                                cx,
-                                            );
-                                        }),
-                                    )
-                                    .child("Locate folder\u{2026}"),
+                                    .gap(px(12.0))
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(Icon::AlertTriangle.render(16.0, theme.warning))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(1.0))
+                                            .min_w_0()
+                                            .flex_1()
+                                            .child(
+                                                div()
+                                                    .text_size(px(14.0))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(theme.text_secondary)
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .text_ellipsis()
+                                                    .child(SharedString::from(item.name.clone())),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(12.0))
+                                                    .text_color(theme.text_muted)
+                                                    .overflow_hidden()
+                                                    .whitespace_nowrap()
+                                                    .text_ellipsis()
+                                                    .child(SharedString::from(subtitle)),
+                                            ),
+                                    ),
                             )
                             .child(
                                 div()
-                                    .id(("missing-vault-remove", missing_idx))
-                                    .w(px(24.0))
-                                    .h(px(24.0))
                                     .flex()
+                                    .flex_row()
                                     .items_center()
-                                    .justify_center()
-                                    .rounded(px(5.0))
-                                    .bg(theme.surface)
-                                    .border_1()
-                                    .border_color(theme.border_strong)
-                                    .text_size(px(13.0))
-                                    .text_color(theme.text_secondary)
-                                    .cursor_pointer()
-                                    .hover(move |s| {
-                                        s.bg(hover_danger_bg)
-                                            .border_color(hover_danger_border)
-                                            .text_color(hover_danger_text)
-                                    })
-                                    .tooltip(a11y_tooltip(
-                                        LABEL_REMOVE_MISSING_VAULT,
-                                        theme.clone(),
-                                    ))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, _, _, cx| {
-                                            this.request_remove_missing_vault(missing_id, cx);
-                                        }),
+                                    .gap(px(8.0))
+                                    .flex_none()
+                                    .child(
+                                        div()
+                                            .id(("missing-vault-locate", missing_idx))
+                                            .h(px(28.0))
+                                            .px(px(12.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(6.0))
+                                            .bg(theme.surface)
+                                            .border_1()
+                                            .border_color(theme.border_strong)
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.text)
+                                            .cursor_pointer()
+                                            .hover(move |s| s.bg(hover_bg))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |this, _, window, cx| {
+                                                    this.prompt_for_vault_folder(
+                                                        FolderPickOrigin::Locate(missing_id),
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }),
+                                            )
+                                            .child("Locate folder\u{2026}"),
                                     )
-                                    .child(CLOSE_CROSS),
+                                    .child(
+                                        div()
+                                            .id(("missing-vault-remove", missing_idx))
+                                            .w(px(26.0))
+                                            .h(px(26.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(6.0))
+                                            .cursor_pointer()
+                                            .hover(move |s| {
+                                                s.bg(hover_danger_bg).text_color(hover_danger_text)
+                                            })
+                                            .tooltip(a11y_tooltip(
+                                                LABEL_REMOVE_MISSING_VAULT,
+                                                theme.clone(),
+                                            ))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.request_remove_missing_vault(
+                                                        missing_id, cx,
+                                                    );
+                                                }),
+                                            )
+                                            .child(Icon::Close.render(13.0, theme.text_muted)),
+                                    ),
                             ),
                     );
-                list = list.child(card);
+                }
+                body = body.child(missing_list);
             }
-            Some(list)
-        };
+        }
 
-        let has_recent = !self.state.recent.is_empty();
+        let selected = self.state.selected_vault().cloned();
+        let primary_open_label = self.state.primary_open_label();
 
-        div()
-            .w(px(VAULT_PICKER_SIDEBAR_W))
-            .h_full()
-            .flex()
-            .flex_col()
-            .min_h_0()
-            .bg(theme.surface_2)
-            .border_r_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .id("vault-picker-sidebar-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.sidebar_scroll)
-                    .p(px(10.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .px(px(8.0))
-                            .pb(px(2.0))
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text_muted)
-                            .child("Recent vaults"),
-                    )
-                    .children(recent_items)
-                    .children(missing_section),
-            )
-            .when(has_recent, |el| {
-                el.child(
-                    div()
-                        .px(px(12.0))
-                        .py(px(8.0))
-                        .border_t_1()
-                        .border_color(theme.border)
-                        .text_size(px(10.5))
-                        .text_color(theme.text_muted)
-                        .child(
-                            "\u{2191}\u{2193} select \u{00B7} \u{21A9} open \u{00B7} \u{2318}\u{21A9} new window",
-                        ),
-                )
-            })
-    }
-
-    fn render_action_row(
-        &self,
-        title: &'static str,
-        description: &'static str,
-        button_label: &'static str,
-        primary: bool,
-        on_click: impl Fn(&mut Self, &gpui::MouseDownEvent, &mut Window, &mut Context<Self>) + 'static,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let theme = self.theme.clone();
-        let secondary_hover = theme.surface_2;
-        div()
+        let bottom_bar = div()
             .flex()
             .flex_row()
             .items_center()
             .justify_between()
-            .gap(px(16.0))
             .w_full()
-            .py(px(10.0))
+            .px(px(32.0))
+            .py(px(14.0))
+            .bg(theme.bg)
+            .border_t_1()
+            .border_color(theme.border)
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .min_w_0()
-                    .flex_1()
+                    .text_size(px(12.0))
+                    .text_color(theme.text_muted)
                     .child(
-                        div()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.text)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(theme.text_muted)
-                            .child(description),
+                        "\u{2191}\u{2193} select \u{00B7} \u{21A9} open \u{00B7} \u{2318}\u{21A9} open in new window",
                     ),
             )
             .child(
                 div()
-                    .px(px(14.0))
-                    .h(px(30.0))
                     .flex()
+                    .flex_row()
                     .items_center()
-                    .justify_center()
-                    .rounded(px(6.0))
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .whitespace_nowrap()
-                    .cursor_pointer()
-                    .when(primary, |el| {
-                        el.bg(theme.accent)
-                            .text_color(theme.accent_ink)
-                            .hover(|s| s.opacity(0.9))
-                    })
-                    .when(!primary, |el| {
-                        el.bg(theme.surface)
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .id("vault-picker-new")
+                            .h(px(32.0))
+                            .px(px(14.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(7.0))
+                            .bg(theme.surface)
                             .border_1()
                             .border_color(theme.border_strong)
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.text)
-                            .hover(move |s| s.bg(secondary_hover))
-                    })
-                    .on_mouse_down(MouseButton::Left, cx.listener(on_click))
-                    .child(button_label),
-            )
-    }
-
-    fn render_main_pane(&self, cx: &mut Context<Self>) -> Div {
-        let theme = self.theme.clone();
-        let selected = self.state.selected_vault().cloned();
-        let primary_open_label = self.state.primary_open_label();
-        let version_label = format!("Version {}", env!("CARGO_PKG_VERSION"));
-        let has_selected = selected.is_some();
-
-        let selected_section = selected.map(|item| {
-            let vault_id = item.id;
-            let vault_path = item.path.clone();
-            let display_path = shorten_home_path(&item.path);
-            let notes_label = if item.note_count == 1 {
-                "1 note".to_owned()
-            } else {
-                format!("{} notes", item.note_count)
-            };
-
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .w_full()
-                .p(px(14.0))
-                .rounded(px(8.0))
-                .bg(theme.surface)
-                .border_1()
-                .border_color(theme.border)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0))
-                        .min_w_0()
-                        .child(
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover_bg))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    this.prompt_for_vault_folder(
+                                        FolderPickOrigin::NewVault,
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .child("New vault\u{2026}"),
+                    )
+                    .child(
+                        div()
+                            .id("vault-picker-open-folder")
+                            .h(px(32.0))
+                            .px(px(14.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(7.0))
+                            .bg(theme.surface)
+                            .border_1()
+                            .border_color(theme.border_strong)
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover_bg))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, window, cx| {
+                                    this.prompt_for_vault_folder(
+                                        FolderPickOrigin::OpenFolder,
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .child("Open folder\u{2026}"),
+                    )
+                    .when_some(selected, |el, item| {
+                        let vault_id = item.id;
+                        let vault_path = item.path.clone();
+                        el.child(
                             div()
-                                .text_size(px(14.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text)
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(SharedString::from(item.name)),
+                                .id("vault-picker-open-primary")
+                                .h(px(32.0))
+                                .px(px(16.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(7.0))
+                                .bg(theme.accent)
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.accent_ink)
+                                .cursor_pointer()
+                                .hover(|s| s.opacity(0.9))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.open_vault_by_id(vault_id, &vault_path, window, cx);
+                                    }),
+                                )
+                                .child(SharedString::from(primary_open_label)),
                         )
-                        .child(
-                            div()
-                                .font_family(theme.mono_font_family)
-                                .text_size(px(11.5))
-                                .text_color(theme.text_muted)
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(SharedString::from(display_path)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(theme.text_secondary)
-                                .child(SharedString::from(notes_label)),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(32.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(6.0))
-                        .bg(theme.accent)
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(theme.accent_ink)
-                        .cursor_pointer()
-                        .hover(|s| s.opacity(0.9))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, _, window, cx| {
-                                this.open_vault_by_id(vault_id, &vault_path, window, cx);
-                            }),
-                        )
-                        .child(SharedString::from(primary_open_label)),
-                )
-        });
-
-        let open_folder_row = self.render_action_row(
-            "Open folder as vault",
-            "Choose an existing folder of Markdown files.",
-            "Open folder\u{2026}",
-            false,
-            |this, _, window, cx| {
-                this.prompt_for_vault_folder(FolderPickOrigin::OpenFolder, window, cx);
-            },
-            cx,
-        );
-
-        let new_vault_row = self.render_action_row(
-            "Create new vault",
-            "Create a new folder for your notes.",
-            "New vault\u{2026}",
-            !has_selected,
-            |this, _, window, cx| {
-                this.prompt_for_vault_folder(FolderPickOrigin::NewVault, window, cx);
-            },
-            cx,
-        );
+                    }),
+            );
 
         div()
             .flex_1()
-            .min_w_0()
-            .h_full()
+            .min_h_0()
+            .w_full()
             .flex()
             .flex_col()
-            .justify_between()
-            .p(px(28.0))
             .bg(theme.bg)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(16.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .font_family(theme.body_font_family)
-                                    .text_size(px(26.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text)
-                                    .child("Anthology"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(theme.text_muted)
-                                    .child(SharedString::from(version_label)),
-                            ),
-                    )
-                    .when_some(self.state.error.clone(), |el, error| {
-                        el.child(
-                            div()
-                                .px(px(10.0))
-                                .py(px(8.0))
-                                .rounded(px(6.0))
-                                .bg(theme.danger_soft)
-                                .border_1()
-                                .border_color(theme.danger_line)
-                                .text_size(px(12.0))
-                                .text_color(theme.danger)
-                                .child(SharedString::from(error)),
-                        )
-                    })
-                    .children(selected_section)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .w_full()
-                            .when(has_selected, |el| {
-                                el.pt(px(8.0)).border_t_1().border_color(theme.border)
-                            })
-                            .child(new_vault_row)
-                            .child(
-                                div()
-                                    .w_full()
-                                    .border_t_1()
-                                    .border_color(theme.border)
-                                    .child(open_folder_row),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(theme.text_muted)
-                    .child("Each vault opens in its own window."),
-            )
+            .child(body)
+            .child(bottom_bar)
     }
 
     fn render_sheet(&self, sheet: &VaultSheet, cx: &mut Context<Self>) -> Div {
@@ -1266,11 +1192,6 @@ impl VaultPickerWindow {
         let path_line = shorten_home_path(sheet.folder_path());
         let secondary_hover = theme.surface_2;
         let danger_hover = theme.danger_soft;
-
-        let is_warning = matches!(
-            sheet,
-            VaultSheet::ConfirmRemoveMissing { .. } | VaultSheet::LowOverlap { .. }
-        );
 
         let buttons = match sheet {
             VaultSheet::ConfirmRemoveMissing { .. } => div()
@@ -1538,6 +1459,15 @@ impl VaultPickerWindow {
                 ),
         };
 
+        let sheet_icon = match sheet {
+            VaultSheet::ConfirmRemoveMissing { .. } => {
+                Icon::AlertTriangle.render(22.0, theme.danger)
+            }
+            VaultSheet::LowOverlap { .. } => Icon::AlertTriangle.render(22.0, theme.warning),
+            VaultSheet::AlreadyRegistered { .. } => Icon::Folder.render(22.0, theme.text_muted),
+            VaultSheet::Refusal { .. } => Icon::AlertTriangle.render(22.0, theme.text_secondary),
+        };
+
         div()
             .absolute()
             .inset_0()
@@ -1545,44 +1475,34 @@ impl VaultPickerWindow {
             .flex()
             .items_center()
             .justify_center()
-            .bg(rgba(0x1D1C1A40))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
+            .bg(theme.scrim)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.dismiss_sheet(cx);
+                }),
+            )
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .w(px(SHEET_W))
-                    .p(px(20.0))
+                    .p(px(22.0))
                     .gap(px(12.0))
                     .rounded(px(10.0))
                     .bg(theme.surface)
-                    .border_1()
-                    .border_color(theme.border_strong)
-                    .shadow_lg()
+                    .shadow(theme.popover_shadows())
                     .font_family(theme.ui_font_family)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(sheet_icon)
                     .child(
                         div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .when(is_warning, |el| {
-                                el.child(
-                                    div()
-                                        .text_size(px(15.0))
-                                        .text_color(theme.warning)
-                                        .child("\u{26A0}"),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .text_size(px(14.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text)
-                                    .child(SharedString::from(title)),
-                            ),
+                            .text_size(px(15.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(SharedString::from(title)),
                     )
                     .child(
                         div()
@@ -1592,12 +1512,12 @@ impl VaultPickerWindow {
                     )
                     .child(
                         div()
-                            .px(px(8.0))
-                            .py(px(6.0))
-                            .rounded(px(5.0))
+                            .px(px(10.0))
+                            .py(px(8.0))
+                            .rounded(px(6.0))
                             .bg(theme.surface_2)
                             .font_family(theme.mono_font_family)
-                            .text_size(px(11.5))
+                            .text_size(px(12.0))
                             .text_color(theme.text_muted)
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -1687,16 +1607,7 @@ impl Render for VaultPickerWindow {
             .on_action(cx.listener(Self::on_close_window))
             .on_key_down(cx.listener(Self::on_key_down))
             .child(titlebar)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .flex()
-                    .flex_row()
-                    .child(self.render_sidebar(now, cx))
-                    .child(self.render_main_pane(cx)),
-            )
+            .child(self.render_content(now, cx))
             .children(sheet)
     }
 }

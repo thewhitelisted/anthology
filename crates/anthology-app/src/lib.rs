@@ -14,6 +14,7 @@ pub mod file_tree;
 pub mod fonts;
 pub mod full_text_search;
 pub mod fuzzy_finder;
+pub mod icons;
 pub mod integrity;
 pub mod launch;
 pub mod layout_adapter;

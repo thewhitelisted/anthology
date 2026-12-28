@@ -81,9 +81,35 @@ impl QuickOpenState {
         &self.command_matches
     }
 
+    pub fn create_note_title(&self) -> Option<&str> {
+        if self.mode() != QuickOpenMode::Files {
+            return None;
+        }
+        let trimmed = self.query.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let lowered = trimmed.to_lowercase();
+        let has_exact = self.files.iter().any(|entry| {
+            entry.title.to_lowercase() == lowered || entry.display.to_lowercase() == lowered
+        });
+        if has_exact { None } else { Some(trimmed) }
+    }
+
+    pub fn selected_create_note_title(&self) -> Option<&str> {
+        let title = self.create_note_title()?;
+        if self.selected == self.file_matches.len() {
+            Some(title)
+        } else {
+            None
+        }
+    }
+
     pub fn result_count(&self) -> usize {
         match self.mode() {
-            QuickOpenMode::Files => self.file_matches.len(),
+            QuickOpenMode::Files => {
+                self.file_matches.len() + usize::from(self.create_note_title().is_some())
+            }
             QuickOpenMode::Commands => self.command_matches.len(),
         }
     }

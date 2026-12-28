@@ -3,9 +3,12 @@ use anthology_math::MathFontStyle;
 
 use crate::pill::PillState;
 use crate::shaper::{PILL_FONT_SIZE, PillPart};
-use gpui::{Font, FontStyle, FontWeight, Hsla, Pixels, WindowAppearance, font, px, rgb, rgba};
+use gpui::{
+    BoxShadow, Font, FontStyle, FontWeight, Hsla, Pixels, WindowAppearance, font, point, px, rgb,
+    rgba,
+};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TaskTone {
     Active,
     Done,
@@ -42,21 +45,30 @@ pub struct EditorTheme {
     pub text_secondary: Hsla,
     pub text_muted: Hsla,
     pub syntax: Hsla,
+    pub faint: Hsla,
     pub accent: Hsla,
     pub accent_ink: Hsla,
     pub accent_soft: Hsla,
     pub accent_line: Hsla,
     pub link: Hsla,
+    pub link_underline: Hsla,
     pub selection: Hsla,
     pub caret: Hsla,
     pub cursor_line: Hsla,
     pub code_bg: Hsla,
+    pub code_kw: Hsla,
+    pub code_str: Hsla,
+    pub code_num: Hsla,
+    pub code_com: Hsla,
+    pub code_fn: Hsla,
     pub danger: Hsla,
     pub danger_soft: Hsla,
     pub danger_line: Hsla,
     pub warning: Hsla,
     pub warning_soft: Hsla,
     pub warning_line: Hsla,
+    pub success: Hsla,
+    pub success_soft: Hsla,
     pub diff_add_bg: Hsla,
     pub diff_add_text: Hsla,
     pub diff_add_mark: Hsla,
@@ -94,7 +106,11 @@ impl EditorTheme {
     pub fn text_underline(&self, style: RunStyle, tone: TaskTone) -> Option<TextUnderline> {
         match style {
             RunStyle::LinkLabel(_) => Some(TextUnderline {
-                color: self.text_color(style, tone),
+                color: if tone == TaskTone::Active {
+                    self.link_underline
+                } else {
+                    self.text_color(style, tone)
+                },
                 wavy: false,
             }),
             RunStyle::InvalidToken => Some(TextUnderline {
@@ -106,6 +122,52 @@ impl EditorTheme {
                 wavy: true,
             }),
             _ => None,
+        }
+    }
+
+    pub fn popover_shadows(&self) -> Vec<BoxShadow> {
+        if self.is_dark {
+            vec![
+                BoxShadow {
+                    color: rgba(0xFFFFFF1F).into(),
+                    offset: point(px(0.0), px(0.0)),
+                    blur_radius: px(0.0),
+                    spread_radius: px(0.5),
+                },
+                BoxShadow {
+                    color: rgba(0x00000080).into(),
+                    offset: point(px(0.0), px(14.0)),
+                    blur_radius: px(36.0),
+                    spread_radius: px(0.0),
+                },
+                BoxShadow {
+                    color: rgba(0x0000004D).into(),
+                    offset: point(px(0.0), px(2.0)),
+                    blur_radius: px(6.0),
+                    spread_radius: px(0.0),
+                },
+            ]
+        } else {
+            vec![
+                BoxShadow {
+                    color: rgba(0x00000024).into(),
+                    offset: point(px(0.0), px(0.0)),
+                    blur_radius: px(0.0),
+                    spread_radius: px(0.5),
+                },
+                BoxShadow {
+                    color: rgba(0x00000021).into(),
+                    offset: point(px(0.0), px(12.0)),
+                    blur_radius: px(32.0),
+                    spread_radius: px(0.0),
+                },
+                BoxShadow {
+                    color: rgba(0x0000000F).into(),
+                    offset: point(px(0.0), px(2.0)),
+                    blur_radius: px(6.0),
+                    spread_radius: px(0.0),
+                },
+            ]
         }
     }
 
@@ -173,21 +235,30 @@ impl EditorTheme {
             text_secondary: rgb(0x4C4A45).into(),
             text_muted: rgb(0x68655F).into(),
             syntax: rgb(0x6E6A63).into(),
+            faint: rgb(0xB9B6AF).into(),
             accent: rgb(0x2E59B5).into(),
             accent_ink: rgb(0xFFFFFF).into(),
             accent_soft: rgb(0xE7EDF9).into(),
             accent_line: rgba(0x2E59B552).into(),
             link: rgb(0x2A56B0).into(),
+            link_underline: rgba(0x2A56B061).into(),
             selection: rgb(0xD5E0F6).into(),
             caret: rgb(0x2E59B5).into(),
             cursor_line: rgba(0x2E59B50D).into(),
             code_bg: rgb(0xF4F3EF).into(),
+            code_kw: rgb(0x2E59B5).into(),
+            code_str: rgb(0x2A7548).into(),
+            code_num: rgb(0x8F560A).into(),
+            code_com: rgb(0x6E6A63).into(),
+            code_fn: rgb(0x6A3FA6).into(),
             danger: rgb(0xB3322A).into(),
             danger_soft: rgb(0xFBEAE7).into(),
             danger_line: rgba(0xB3322A61).into(),
             warning: rgb(0x8F560A).into(),
             warning_soft: rgb(0xFBF1E0).into(),
             warning_line: rgba(0x8F560A61).into(),
+            success: rgb(0x2A7548).into(),
+            success_soft: rgb(0xE4F2E9).into(),
             diff_add_bg: rgb(0xE3F2E7).into(),
             diff_add_text: rgb(0x1D6638).into(),
             diff_add_mark: rgb(0xBFE3CA).into(),
@@ -221,21 +292,30 @@ impl EditorTheme {
             text_secondary: rgb(0xBDBAB3).into(),
             text_muted: rgb(0x999690).into(),
             syntax: rgb(0x9C9992).into(),
+            faint: rgb(0x5C5A56).into(),
             accent: rgb(0x86A8F0).into(),
             accent_ink: rgb(0x14213D).into(),
             accent_soft: rgb(0x212C44).into(),
             accent_line: rgba(0x86A8F066).into(),
             link: rgb(0x8DAEF2).into(),
+            link_underline: rgba(0x8DAEF266).into(),
             selection: rgb(0x2E3D60).into(),
             caret: rgb(0x9DB8F4).into(),
             cursor_line: rgba(0x86A8F00F).into(),
             code_bg: rgb(0x232321).into(),
+            code_kw: rgb(0x8DAEF2).into(),
+            code_str: rgb(0x8FCBA4).into(),
+            code_num: rgb(0xE2AA55).into(),
+            code_com: rgb(0x9C9992).into(),
+            code_fn: rgb(0xC3A6F0).into(),
             danger: rgb(0xF07D72).into(),
             danger_soft: rgb(0x3A2320).into(),
             danger_line: rgba(0xF07D726B).into(),
             warning: rgb(0xE2AA55).into(),
             warning_soft: rgb(0x372B1A).into(),
             warning_line: rgba(0xE2AA556B).into(),
+            success: rgb(0x74C493).into(),
+            success_soft: rgb(0x1E3226).into(),
             diff_add_bg: rgb(0x1C3024).into(),
             diff_add_text: rgb(0x8FD3A8).into(),
             diff_add_mark: rgb(0x2A4A35).into(),
