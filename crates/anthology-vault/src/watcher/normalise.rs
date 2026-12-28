@@ -159,6 +159,9 @@ impl<F: FsView> Disk<'_, F> {
     }
 
     fn excluded(&self, path: &Path) -> bool {
+        if self.unreadable.is_empty() && self.opaque.is_empty() {
+            return false;
+        }
         path.ancestors().any(|a| {
             (self.unreadable.contains_key(a) && !self.opaque.contains(a))
                 || (a != path && self.opaque.contains(a))
@@ -167,20 +170,25 @@ impl<F: FsView> Disk<'_, F> {
 }
 
 pub fn walk_roots(touched: &Touched) -> BTreeSet<PathBuf> {
-    let candidates: BTreeSet<&PathBuf> = touched
-        .rescan
-        .iter()
-        .filter(|r| r.as_os_str().is_empty() || wanted(r))
-        .chain(touched.paths.iter().filter(|p| wanted(p)))
-        .collect();
+    let mut candidates: HashSet<&Path> =
+        HashSet::with_capacity(touched.rescan.len() + touched.paths.len());
+    for r in &touched.rescan {
+        if r.as_os_str().is_empty() {
+            return BTreeSet::from([PathBuf::new()]);
+        }
+        if wanted(r) {
+            candidates.insert(r.as_path());
+        }
+    }
+    for p in &touched.paths {
+        if wanted(p) {
+            candidates.insert(p.as_path());
+        }
+    }
     candidates
         .iter()
-        .filter(|root| {
-            !candidates
-                .iter()
-                .any(|other| other != *root && root.starts_with(other))
-        })
-        .map(|root| (*root).clone())
+        .filter(|root| !root.ancestors().skip(1).any(|a| candidates.contains(a)))
+        .map(|root| (*root).to_path_buf())
         .collect()
 }
 
@@ -222,19 +230,22 @@ fn grow<F: FsView>(
     shadow: &Shadow,
     disk: &mut Disk<'_, F>,
     scope: &BTreeSet<PathBuf>,
+    held: &mut HashSet<u64>,
     frontier: &[PathBuf],
 ) -> BTreeSet<PathBuf> {
     for path in frontier {
         disk.observe(path);
+        if let Some(m) = disk.get(path) {
+            held.insert(m.ino);
+        }
     }
-    let held: HashSet<u64> = scope
-        .iter()
-        .filter_map(|p| disk.get(p))
-        .map(|m| m.ino)
-        .collect();
     let mut add = BTreeSet::new();
     for path in frontier {
-        add.extend(path.ancestors().skip(1).map(Path::to_path_buf));
+        for ancestor in path.ancestors().skip(1) {
+            if !ancestor.as_os_str().is_empty() && !scope.contains(ancestor) {
+                add.insert(ancestor.to_path_buf());
+            }
+        }
         let old = shadow.get(path).copied();
         let new = disk.get(path).copied();
         if disk.readable(path) && !same_object(old.as_ref(), new.as_ref()) {
@@ -336,9 +347,10 @@ fn pass<F: FsView>(shadow: &mut Shadow, touched: &Touched, fs: &F) -> Pass {
         names: HashMap::new(),
     };
     let mut scope = seeds(shadow, touched, &mut disk);
+    let mut held = HashSet::with_capacity(scope.len());
     let mut frontier: Vec<PathBuf> = scope.iter().cloned().collect();
     while !frontier.is_empty() {
-        let add = grow(shadow, &mut disk, &scope, &frontier);
+        let add = grow(shadow, &mut disk, &scope, &mut held, &frontier);
         scope.extend(add.iter().cloned());
         frontier = add.into_iter().collect();
     }

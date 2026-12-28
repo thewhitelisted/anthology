@@ -11,6 +11,7 @@ pub mod emphasis_word;
 pub mod fonts;
 pub mod full_text_search;
 pub mod fuzzy_finder;
+pub mod integrity;
 pub mod launch;
 pub mod layout_adapter;
 pub mod links_ui;
@@ -54,14 +55,20 @@ pub use editor_state::{
     MOUSE_DRAG_THRESHOLD_PX, MouseDragTracker, ViewPosition,
 };
 pub use editor_view::{
-    CancelTask, EditorEvent, EditorStatus, EditorView, Quit, ShiftTab, ToggleBulletLine,
-    ToggleTask, ToggleTaskLine, bind_editor_keys, editor_key_bindings, heading_hang_offset,
-    resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
+    CancelTask, ConflictKeepMine, ConflictTakeTheirs, EditorEvent, EditorStatus, EditorView, Quit,
+    ShiftTab, ToggleBulletLine, ToggleTask, ToggleTaskLine, bind_editor_keys, editor_key_bindings,
+    heading_hang_offset, resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
 };
 pub use emphasis_word::{emphasis_delimiters, emphasis_word_at};
 pub use fonts::{BUNDLED_BODY_FAMILY, load_bundled_fonts};
 pub use full_text_search::{FullTextSearchState, SearchMatch, VaultSearchIndex};
 pub use fuzzy_finder::{FileEntry, FileFinderState, FileMatch, collect_vault_notes, rank_files};
+pub use integrity::{
+    BANNER_H, BYTE_MARKER_RADIUS, CONFLICT_BANNER_TEXT, ConflictDiff, DEFAULT_AUTOSAVE_DELAY,
+    DELETED_BANNER_TEXT, DELETED_CLOSE, DOWNLOAD_FAILED_TEXT, DOWNLOADING_TEXT, DiffItem, DiffLine,
+    DiffLineKind, DiffSegment, DownloadState, IndexingProgress, NonUtf8Line, NonUtf8Span,
+    NonUtf8View, TAB_DOWNLOAD_RING, evicted_banner_text, reveal_in_finder,
+};
 pub use layout_adapter::VimLayoutAdapter;
 pub use links_ui::{
     CreatedNote, ExistingLink, LINK_PICKER_MAX_ROWS, LINK_PICKER_ROW_H, LINK_PICKER_W,

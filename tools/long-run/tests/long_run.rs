@@ -27,16 +27,37 @@ fn long_run(dir: &Path, script: &str, env: &[(&str, &str)], args: &[&str]) -> Ou
         .stderr(Stdio::piped())
         .spawn()
         .expect("long-run starts");
+    let mut stdout_pipe = long_run.stdout.take().expect("stdout pipe");
+    let mut stderr_pipe = long_run.stderr.take().expect("stderr pipe");
+    let stdout_thread = thread::spawn(move || {
+        let mut buf = Vec::new();
+        stdout_pipe.read_to_end(&mut buf).expect("read stdout");
+        buf
+    });
+    let stderr_thread = thread::spawn(move || {
+        let mut buf = Vec::new();
+        stderr_pipe.read_to_end(&mut buf).expect("read stderr");
+        buf
+    });
     let pid = long_run.id().to_string();
-    while long_run.try_wait().expect("try_wait").is_none() {
+    let status = loop {
+        if let Some(status) = long_run.try_wait().expect("try_wait") {
+            break status;
+        }
         if cpu_seconds(&pid) >= 2.0 {
             long_run.kill().expect("kill long-run");
             long_run.wait().expect("wait for long-run");
             panic!("long-run used 2 s of CPU time without ending, so it never will");
         }
         thread::sleep(Duration::from_millis(50));
+    };
+    let stdout = stdout_thread.join().expect("stdout reader");
+    let stderr = stderr_thread.join().expect("stderr reader");
+    Output {
+        status,
+        stdout,
+        stderr,
     }
-    long_run.wait_with_output().expect("long-run's output")
 }
 
 fn cpu_seconds(pid: &str) -> f64 {
@@ -236,7 +257,10 @@ fn cargo_is_stopped_when_its_output_cannot_be_kept() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "{stderr}");
     assert!(stderr.contains("output.log"), "{stderr}");
-    assert!(stderr.contains("cargo was stopped"), "{stderr}");
+    assert!(
+        stderr.contains("cargo was stopped (signal: 9"),
+        "expected SIGKILL in {stderr}"
+    );
     assert_eq!(running, [""; 0], "still running after long-run gave up");
 }
 
@@ -342,7 +366,10 @@ fn cargo_and_its_children_are_stopped_when_the_log_breaks() {
     );
     assert!(!output.status.success(), "{stderr}");
     assert!(stderr.contains("output.log"), "{stderr}");
-    assert!(stderr.contains("cargo was stopped"), "{stderr}");
+    assert!(
+        stderr.contains("cargo was stopped (signal: 9"),
+        "expected SIGKILL in {stderr}"
+    );
     assert_eq!(running, [""; 0], "still running after long-run gave up");
 }
 
@@ -428,4 +455,79 @@ fn cargo_that_has_already_ended_is_reaped_when_long_runs_output_breaks() {
         "cargo was stopped (exit status: 3)"
     };
     assert!(stderr.ends_with(&format!("; {stopped}\n")), "{stderr}");
+}
+
+#[test]
+fn large_output_does_not_deadlock_the_test_helper() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let script = "i=0; while [ $i -lt 2000 ]; do printf '%0128d\\n' $i; i=$((i + 1)); done";
+    let output = long_run(
+        dir.path(),
+        script,
+        &[("ANTHOLOGY_SEED", "1")],
+        &["big", "--", "test"],
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stdout.len() > 200_000);
+}
+
+#[test]
+fn failing_or_missing_rustc_is_recorded_in_the_header() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let bad_rustc = dir.path().join("bad-rustc");
+    fs::write(&bad_rustc, "#!/bin/sh\necho 'bad flag' >&2\nexit 2\n").expect("bad rustc");
+    fs::set_permissions(&bad_rustc, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let output = long_run_command(
+        dir.path(),
+        "echo ok",
+        &[("ANTHOLOGY_SEED", "1")],
+        &["bad-rustc", "--", "test"],
+    )
+    .env("RUSTC", &bad_rustc)
+    .output()
+    .expect("long-run runs");
+    assert!(output.status.success(), "{output:?}");
+    let header = read(&dir.path().join("long-run/bad-rustc/run.txt"));
+    assert!(
+        header.contains("toolchain: unknown: rustc -V failed with exit status: 2: bad flag\n"),
+        "{header}"
+    );
+
+    let missing_output = long_run_command(
+        dir.path(),
+        "echo ok",
+        &[("ANTHOLOGY_SEED", "1")],
+        &["missing-rustc", "--", "test"],
+    )
+    .env("RUSTC", dir.path().join("no-such-rustc"))
+    .output()
+    .expect("long-run runs");
+    assert!(missing_output.status.success(), "{missing_output:?}");
+    let missing_header = read(&dir.path().join("long-run/missing-rustc/run.txt"));
+    assert!(
+        missing_header.contains("toolchain: unknown: rustc -V did not start:"),
+        "{missing_header}"
+    );
+}
+
+#[test]
+fn closed_stdout_before_header_exits_without_panicking() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let (reader, writer) = std::io::pipe().expect("pipe");
+    drop(reader);
+    let output = long_run_command(
+        dir.path(),
+        "touch started",
+        &[("ANTHOLOGY_SEED", "1")],
+        &["closed", "--", "test"],
+    )
+    .stdout(Stdio::from(writer))
+    .stderr(Stdio::piped())
+    .output()
+    .expect("long-run runs");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("long-run's own output"), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert!(!dir.path().join("started").exists());
 }

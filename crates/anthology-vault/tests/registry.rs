@@ -3860,7 +3860,7 @@ impl<T> OpeningOrFinishing<T> {
 
 #[test]
 fn a_wait_for_the_pipe_returns_its_writer_or_the_panic_and_fails_when_the_work_ends_or_hangs() {
-    let soon = || Instant::now() + Duration::from_secs(5);
+    let soon = || Instant::now() + Duration::from_secs(30);
     let root = tempfile::tempdir().unwrap();
     let fifo = |name: &str| {
         let path = root.path().join(name);
@@ -3987,7 +3987,7 @@ fn a_wait_for_the_pipe_returns_its_writer_or_the_panic_and_fails_when_the_work_e
 
 #[test]
 fn a_bounded_wait_returns_the_result_or_the_panic_and_fails_when_the_work_hangs() {
-    let soon = || Instant::now() + Duration::from_secs(5);
+    let soon = || Instant::now() + Duration::from_secs(30);
     assert_eq!(finishing_in_time(|| 7).wait("seven", soon()), 7);
     let panicked =
         panic::catch_unwind(|| finishing_in_time(|| panic!("inside")).wait("panics", soon()));

@@ -110,7 +110,12 @@ fn main() -> ExitCode {
         .detach();
 
         if startup_state.open_picker {
-            let _ = VaultPickerWindow::open_window(startup_state.registry, false, cx);
+            let _ = VaultPickerWindow::open_window_with_watcher(
+                startup_state.registry,
+                false,
+                true,
+                cx,
+            );
             return;
         }
 
@@ -152,6 +157,7 @@ fn main() -> ExitCode {
                             &paths.db_path,
                             Some(paths.stat_cache_path),
                         );
+                        let _ = view.start_watcher(cx);
                     }
                     view
                 })

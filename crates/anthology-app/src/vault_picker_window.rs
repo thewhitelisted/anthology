@@ -26,6 +26,7 @@ pub struct VaultPickerWindow {
     controller: Option<VaultRegistryController>,
     state: VaultPickerState,
     focus_handle: FocusHandle,
+    start_watcher: bool,
 }
 
 impl VaultPickerWindow {
@@ -51,6 +52,7 @@ impl VaultPickerWindow {
             controller,
             state,
             focus_handle,
+            start_watcher: false,
         }
     }
 
@@ -59,10 +61,20 @@ impl VaultPickerWindow {
         can_dismiss: bool,
         cx: &mut App,
     ) -> gpui::Result<WindowHandle<Self>> {
+        Self::open_window_with_watcher(controller, can_dismiss, false, cx)
+    }
+
+    pub fn open_window_with_watcher(
+        controller: Option<VaultRegistryController>,
+        can_dismiss: bool,
+        start_watcher: bool,
+        cx: &mut App,
+    ) -> gpui::Result<WindowHandle<Self>> {
         for existing in cx.windows() {
             if let Some(handle) = existing.downcast::<Self>() {
                 let _ = handle.update(cx, |view, window, cx| {
                     view.state.can_dismiss = can_dismiss;
+                    view.start_watcher = view.start_watcher || start_watcher;
                     view.refresh(cx);
                     view.focus(window);
                     window.activate_window();
@@ -89,7 +101,13 @@ impl VaultPickerWindow {
                 }),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| Self::new(controller_opt.take(), can_dismiss, window, cx)),
+            |window, cx| {
+                cx.new(|cx| {
+                    let mut view = Self::new(controller_opt.take(), can_dismiss, window, cx);
+                    view.start_watcher = start_watcher;
+                    view
+                })
+            },
         )?;
         let _ = window.update(cx, |view, window, cx| {
             view.focus(window);
@@ -186,6 +204,7 @@ impl VaultPickerWindow {
         let paths = self.controller.as_ref().map(|ctrl| ctrl.vault_paths(id));
         let title = window_title(Some(disk_vault.name()));
         let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
+        let start_watcher = self.start_watcher;
         let mut vault_opt = Some(disk_vault);
         let opened = cx.open_window(
             WindowOptions {
@@ -218,6 +237,9 @@ impl VaultPickerWindow {
                             &paths.db_path,
                             Some(paths.stat_cache_path),
                         );
+                    }
+                    if start_watcher {
+                        let _ = view.start_watcher(cx);
                     }
                     view
                 })
@@ -439,15 +461,24 @@ impl VaultPickerWindow {
             Some(VaultSheet::ConfirmRemoveMissing { vault_id, .. }) => *vault_id,
             _ => return,
         };
-        let result = self
-            .controller
-            .as_mut()
-            .map(|controller| controller.remove_vault(vault_id));
         self.state.sheet = None;
-        if let Some(Err(err)) = result {
-            self.state.error = Some(err.to_string());
+        let Some(controller) = self.controller.as_mut() else {
+            self.state.error = Some("Vault registry is unavailable.".to_owned());
+            cx.notify();
+            return;
+        };
+        match controller.remove_vault(vault_id) {
+            Ok(()) => {
+                self.refresh(cx);
+            }
+            Err(err) => {
+                if let Ok((recent, missing)) = controller.list_vaults() {
+                    self.state.refresh(recent, missing);
+                }
+                self.state.error = Some(err.to_string());
+                cx.notify();
+            }
         }
-        self.refresh(cx);
     }
 
     pub fn confirm_low_overlap_locate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -534,13 +565,19 @@ impl VaultPickerWindow {
         if origin == FolderPickOrigin::NewVault {
             let parent = Self::default_new_vault_parent();
             let receiver = cx.prompt_for_new_path(&parent, Some("My Vault"));
-            cx.spawn_in(window, async move |this, cx| {
-                let Ok(Ok(Some(folder))) = receiver.await else {
-                    return;
-                };
-                let _ = this.update_in(cx, |view, window, cx| {
-                    view.submit_new_vault_folder(&folder, window, cx);
-                });
+            cx.spawn_in(window, async move |this, cx| match receiver.await {
+                Ok(Ok(Some(folder))) => {
+                    let _ = this.update_in(cx, |view, window, cx| {
+                        view.submit_new_vault_folder(&folder, window, cx);
+                    });
+                }
+                Ok(Ok(None)) | Err(_) => {}
+                Ok(Err(err)) => {
+                    let _ = this.update(cx, |view, cx| {
+                        view.state.error = Some(err.to_string());
+                        cx.notify();
+                    });
+                }
             })
             .detach();
             return;
@@ -557,24 +594,30 @@ impl VaultPickerWindow {
             multiple: false,
             prompt: Some(prompt.into()),
         });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = receiver.await else {
-                return;
-            };
-            let Some(folder) = paths.into_iter().next() else {
-                return;
-            };
-            let _ = this.update_in(cx, |view, window, cx| match origin {
-                FolderPickOrigin::OpenFolder => {
-                    view.submit_open_folder(&folder, window, cx);
-                }
-                FolderPickOrigin::Locate(missing_id) => {
-                    view.submit_locate_folder(missing_id, &folder, window, cx);
-                }
-                FolderPickOrigin::NewVault => {
-                    view.submit_new_vault_folder(&folder, window, cx);
-                }
-            });
+        cx.spawn_in(window, async move |this, cx| match receiver.await {
+            Ok(Ok(Some(paths))) => {
+                let Some(folder) = paths.into_iter().next() else {
+                    return;
+                };
+                let _ = this.update_in(cx, |view, window, cx| match origin {
+                    FolderPickOrigin::OpenFolder => {
+                        view.submit_open_folder(&folder, window, cx);
+                    }
+                    FolderPickOrigin::Locate(missing_id) => {
+                        view.submit_locate_folder(missing_id, &folder, window, cx);
+                    }
+                    FolderPickOrigin::NewVault => {
+                        view.submit_new_vault_folder(&folder, window, cx);
+                    }
+                });
+            }
+            Ok(Ok(None)) | Err(_) => {}
+            Ok(Err(err)) => {
+                let _ = this.update(cx, |view, cx| {
+                    view.state.error = Some(err.to_string());
+                    cx.notify();
+                });
+            }
         })
         .detach();
     }
@@ -1482,10 +1525,14 @@ impl VaultPickerWindow {
         div()
             .absolute()
             .inset_0()
+            .occlude()
             .flex()
             .items_center()
             .justify_center()
             .bg(rgba(0x1D1C1A40))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
             .child(
                 div()
                     .flex()

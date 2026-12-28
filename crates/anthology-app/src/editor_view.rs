@@ -2,7 +2,7 @@ use std::cell::RefMut;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anthology_layout::{
     BoxKind, CaretShape, CursorState, Layout, LayoutConfig, RunKind, RunStyle, VisualLineLayout,
@@ -29,6 +29,11 @@ use crate::date_popover::{
     existing_sched_on_line, is_task_line_at,
 };
 use crate::editor_state::{BufferChange, EditStamp, EditorState, MouseDragTracker};
+use crate::integrity::{
+    BANNER_H, BYTE_MARKER_RADIUS, CONFLICT_BANNER_TEXT, DEFAULT_AUTOSAVE_DELAY,
+    DELETED_BANNER_TEXT, DOWNLOAD_FAILED_TEXT, DOWNLOADING_TEXT, DiffItem, DiffLineKind,
+    DownloadState, NonUtf8Span, NonUtf8View, reveal_in_finder,
+};
 use crate::links_ui::{
     LINK_PICKER_MAX_ROWS, LINK_PICKER_ROW_H, LINK_PICKER_W, LinkPickerContext, LinkPickerItem,
     LinkPickerState, create_note_in_folder, detect_wikilink_trigger, format_note_link,
@@ -81,6 +86,8 @@ actions!(
         CancelTask,
         ToggleTaskLine,
         ToggleBulletLine,
+        ConflictTakeTheirs,
+        ConflictKeepMine,
         Quit,
     ]
 );
@@ -167,6 +174,8 @@ pub fn editor_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-alt-enter", CancelTask, None),
         KeyBinding::new("cmd-l", ToggleTaskLine, None),
         KeyBinding::new("cmd-shift-l", ToggleBulletLine, None),
+        KeyBinding::new("alt-cmd-t", ConflictTakeTheirs, None),
+        KeyBinding::new("alt-cmd-k", ConflictKeepMine, None),
         KeyBinding::new("cmd-q", Quit, None),
     ]
 }
@@ -219,6 +228,10 @@ pub struct EditorView {
     inline_popover: Option<InlinePopover>,
     math_cache: Arc<MathRenderCache>,
     snippets: SnippetStack,
+    autosave_delay: Duration,
+    autosave_task: Option<Task<()>>,
+    last_autosave_stamp: Option<EditStamp>,
+    conflict_diff_expanded: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -244,6 +257,7 @@ impl EditorView {
         if let Some(err) = vim.last_config_error() {
             note.state().set_status_message(err.to_owned());
         }
+        let initial_stamp = note.state().edit_stamp();
         Self {
             note,
             vim,
@@ -268,7 +282,148 @@ impl EditorView {
             inline_popover: None,
             math_cache: Arc::new(MathRenderCache::new()),
             snippets: SnippetStack::new(),
+            autosave_delay: DEFAULT_AUTOSAVE_DELAY,
+            autosave_task: None,
+            last_autosave_stamp: initial_stamp,
+            conflict_diff_expanded: true,
         }
+    }
+
+    pub fn set_autosave_delay(&mut self, delay: Duration) {
+        self.autosave_delay = delay;
+    }
+
+    pub fn autosave_delay(&self) -> Duration {
+        self.autosave_delay
+    }
+
+    pub fn has_pending_autosave(&self) -> bool {
+        self.autosave_task.is_some()
+    }
+
+    pub fn cancel_autosave(&mut self) {
+        self.autosave_task = None;
+    }
+
+    pub fn schedule_autosave_if_needed(&mut self, cx: &mut Context<Self>) {
+        let (stamp, should_save) = {
+            let state = self.note.state();
+            (state.edit_stamp(), state.should_autosave())
+        };
+        if !should_save {
+            self.autosave_task = None;
+            self.last_autosave_stamp = stamp;
+            return;
+        }
+        if stamp == self.last_autosave_stamp {
+            return;
+        }
+        self.last_autosave_stamp = stamp;
+        let delay = self.autosave_delay;
+        self.autosave_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |view, cx| {
+                view.run_autosave(cx);
+            });
+        }));
+    }
+
+    fn run_autosave(&mut self, cx: &mut Context<Self>) {
+        self.autosave_task = None;
+        if !self.note.state().should_autosave() {
+            return;
+        }
+        let saved = self.note.state().save().is_ok();
+        self.last_autosave_stamp = self.note.state().edit_stamp();
+        if saved {
+            cx.emit(EditorEvent::Saved);
+        }
+        cx.notify();
+    }
+
+    pub fn flush_autosave(&mut self, cx: &mut Context<Self>) -> bool {
+        self.autosave_task = None;
+        if !self.note.state().should_autosave() {
+            return false;
+        }
+        let saved = self.note.state().save().is_ok();
+        self.last_autosave_stamp = self.note.state().edit_stamp();
+        if saved {
+            cx.emit(EditorEvent::Saved);
+        }
+        cx.notify();
+        saved
+    }
+
+    pub fn is_conflict_diff_expanded(&self) -> bool {
+        self.conflict_diff_expanded
+    }
+
+    pub fn toggle_conflict_diff(&mut self, cx: &mut Context<Self>) {
+        self.conflict_diff_expanded = !self.conflict_diff_expanded;
+        cx.notify();
+    }
+
+    pub fn resolve_conflict_take_theirs(&mut self, cx: &mut Context<Self>) -> bool {
+        self.catch_up_with_other_views();
+        self.marked_range = None;
+        self.snippets.clear();
+        self.autosave_task = None;
+        let reloaded = self.note.state().resolve_conflict_take_theirs();
+        let ok = match reloaded {
+            Ok(Some(applied)) => {
+                self.vim.notify_edited(&applied);
+                self.vim.settle_normal_caret(&mut self.note.state());
+                true
+            }
+            Ok(None) | Err(_) => false,
+        };
+        self.last_autosave_stamp = self.note.state().edit_stamp();
+        self.conflict_diff_expanded = true;
+        cx.notify();
+        ok
+    }
+
+    pub fn resolve_conflict_keep_mine(&mut self, cx: &mut Context<Self>) -> bool {
+        self.autosave_task = None;
+        let ok = self.note.state().resolve_conflict_keep_mine().is_ok();
+        self.last_autosave_stamp = self.note.state().edit_stamp();
+        if ok {
+            self.conflict_diff_expanded = true;
+            cx.emit(EditorEvent::Saved);
+        }
+        cx.notify();
+        ok
+    }
+
+    pub fn save_to_recreate(&mut self, cx: &mut Context<Self>) -> bool {
+        self.autosave_task = None;
+        let ok = self.note.state().save_to_recreate().is_ok();
+        self.last_autosave_stamp = self.note.state().edit_stamp();
+        if ok {
+            cx.emit(EditorEvent::Saved);
+        }
+        cx.notify();
+        ok
+    }
+
+    pub fn apply_external_reload(&mut self, cx: &mut Context<Self>) -> bool {
+        self.catch_up_with_other_views();
+        self.marked_range = None;
+        self.snippets.clear();
+        self.autosave_task = None;
+        let reloaded = self.note.state().reload_from_disk_with_edits();
+        let ok = match reloaded {
+            Ok(Some(applied)) => {
+                self.vim.notify_edited(&applied);
+                self.vim.settle_normal_caret(&mut self.note.state());
+                true
+            }
+            Ok(None) | Err(_) => false,
+        };
+        self.last_autosave_stamp = self.note.state().edit_stamp();
+        cx.notify();
+        ok
     }
 
     pub fn set_vault_root(&mut self, root: PathBuf) {
@@ -761,6 +916,7 @@ impl EditorView {
         let stamp = self.note.state().edit_stamp();
         self.feedback
             .take_if(|feedback| !feedback.is_live(stamp, now));
+        self.schedule_autosave_if_needed(cx);
         self.refresh_today();
         if self.date_watch.is_none() {
             self.date_watch = Some(cx.spawn_in(window, async move |this, cx| {
@@ -1112,10 +1268,34 @@ impl EditorView {
     }
 
     fn on_save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
+        self.autosave_task = None;
         if self.note.state().save().is_ok() {
+            self.last_autosave_stamp = self.note.state().edit_stamp();
             cx.emit(EditorEvent::Saved);
         }
         cx.notify();
+    }
+
+    fn on_conflict_take_theirs(
+        &mut self,
+        _: &ConflictTakeTheirs,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.note.state().conflict().is_some() {
+            self.resolve_conflict_take_theirs(cx);
+        }
+    }
+
+    fn on_conflict_keep_mine(
+        &mut self,
+        _: &ConflictKeepMine,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.note.state().conflict().is_some() {
+            self.resolve_conflict_keep_mine(cx);
+        }
     }
 
     fn on_reload(&mut self, _: &Reload, _: &mut Window, cx: &mut Context<Self>) {
@@ -2855,17 +3035,475 @@ impl EditorView {
             }
         }
     }
+    fn render_conflict_banner_and_diff(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = &self.theme;
+        let diff = self.note.text().conflict_diff();
+        let expanded = self.conflict_diff_expanded;
+        let toggle_label = if expanded { "Hide diff" } else { "Show diff" };
+
+        let banner = div()
+            .id("conflict-banner")
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .w_full()
+            .min_h(px(BANNER_H))
+            .px(px(16.0))
+            .py(px(6.0))
+            .bg(theme.warning_soft)
+            .border_b_1()
+            .border_color(theme.warning_line)
+            .font_family(theme.ui_font_family)
+            .text_size(px(12.5))
+            .child(
+                div()
+                    .flex_1()
+                    .text_color(theme.warning)
+                    .child(CONFLICT_BANNER_TEXT),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .id("conflict-toggle-diff")
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(5.0))
+                            .border_1()
+                            .border_color(theme.warning_line)
+                            .text_color(theme.warning)
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(toggle_label)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_conflict_diff(cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("conflict-take-theirs")
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded(px(5.0))
+                            .border_1()
+                            .border_color(theme.warning_line)
+                            .text_color(theme.text)
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("Take theirs (\u{2325}\u{2318}T)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.resolve_conflict_take_theirs(cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("conflict-keep-mine")
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded(px(5.0))
+                            .bg(theme.accent)
+                            .text_color(theme.accent_ink)
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("Keep mine (\u{2325}\u{2318}K)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.resolve_conflict_keep_mine(cx);
+                            })),
+                    ),
+            );
+
+        let mut container = div().flex().flex_col().w_full().child(banner);
+
+        if expanded && let Some(diff) = diff {
+            let header = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_between()
+                .w_full()
+                .px(px(16.0))
+                .py(px(5.0))
+                .bg(theme.surface_2)
+                .border_b_1()
+                .border_color(theme.border)
+                .font_family(theme.ui_font_family)
+                .text_size(px(11.5))
+                .child(
+                    div()
+                        .text_color(theme.text_secondary)
+                        .child("Disk \u{2192} Your buffer (Keep mine keeps + lines)"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(8.0))
+                        .font_family(theme.mono_font_family)
+                        .child(
+                            div()
+                                .text_color(theme.diff_add_text)
+                                .child(SharedString::from(format!("+{}", diff.added))),
+                        )
+                        .child(
+                            div()
+                                .text_color(theme.diff_del_text)
+                                .child(SharedString::from(format!("\u{2212}{}", diff.deleted))),
+                        ),
+                );
+
+            let mut rows = div()
+                .id("conflict-diff-rows")
+                .flex()
+                .flex_col()
+                .w_full()
+                .max_h(px(260.0))
+                .overflow_y_scroll()
+                .bg(theme.surface)
+                .border_b_1()
+                .border_color(theme.border)
+                .font_family(theme.mono_font_family)
+                .text_size(px(12.0));
+
+            for item in diff.items {
+                match item {
+                    DiffItem::Collapsed { count } => {
+                        rows = rows.child(
+                            div()
+                                .w_full()
+                                .px(px(16.0))
+                                .py(px(3.0))
+                                .bg(theme.surface_2)
+                                .text_color(theme.text_muted)
+                                .text_size(px(11.0))
+                                .child(SharedString::from(format!(
+                                    "\u{22EF} {count} unchanged lines"
+                                ))),
+                        );
+                    }
+                    DiffItem::Line(line) => {
+                        let (row_bg, text_color, mark_bg, prefix) = match line.kind {
+                            DiffLineKind::Context => {
+                                (theme.surface, theme.text_secondary, theme.surface, " ")
+                            }
+                            DiffLineKind::Added => (
+                                theme.diff_add_bg,
+                                theme.diff_add_text,
+                                theme.diff_add_mark,
+                                "+",
+                            ),
+                            DiffLineKind::Deleted => (
+                                theme.diff_del_bg,
+                                theme.diff_del_text,
+                                theme.diff_del_mark,
+                                "\u{2212}",
+                            ),
+                        };
+                        let old_no = line.disk_line.map(|n| n.to_string()).unwrap_or_default();
+                        let new_no = line.buffer_line.map(|n| n.to_string()).unwrap_or_default();
+                        let mut text_el = div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .flex_1()
+                            .text_color(text_color);
+                        for seg in line.segments {
+                            if seg.emphasized {
+                                text_el = text_el.child(
+                                    div()
+                                        .bg(mark_bg)
+                                        .rounded(px(2.0))
+                                        .child(SharedString::from(seg.text)),
+                                );
+                            } else {
+                                text_el = text_el.child(SharedString::from(seg.text));
+                            }
+                        }
+                        rows = rows.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .w_full()
+                                .px(px(12.0))
+                                .py(px(2.0))
+                                .bg(row_bg)
+                                .child(
+                                    div()
+                                        .w(px(32.0))
+                                        .text_color(theme.text_muted)
+                                        .child(SharedString::from(old_no)),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(32.0))
+                                        .text_color(theme.text_muted)
+                                        .child(SharedString::from(new_no)),
+                                )
+                                .child(div().w(px(12.0)).text_color(text_color).child(prefix))
+                                .child(text_el),
+                        );
+                    }
+                }
+            }
+
+            container = container.child(header).child(rows);
+        }
+
+        container.into_any_element()
+    }
+
+    fn render_deleted_banner(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = &self.theme;
+        div()
+            .id("deleted-on-disk-banner")
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .w_full()
+            .min_h(px(BANNER_H))
+            .px(px(16.0))
+            .py(px(6.0))
+            .bg(theme.warning_soft)
+            .border_b_1()
+            .border_color(theme.warning_line)
+            .font_family(theme.ui_font_family)
+            .text_size(px(12.5))
+            .child(div().text_color(theme.warning).child(DELETED_BANNER_TEXT))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .id("deleted-save-recreate")
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded(px(5.0))
+                            .bg(theme.accent)
+                            .text_color(theme.accent_ink)
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("Save to recreate")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.save_to_recreate(cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("deleted-close-tab")
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded(px(5.0))
+                            .border_1()
+                            .border_color(theme.warning_line)
+                            .text_color(theme.text)
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("Close")
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.stop_propagation();
+                                cx.emit(EditorEvent::CloseRequested { force: true });
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_non_utf8_banner(
+        &self,
+        view: &NonUtf8View,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = &self.theme;
+        let path = self.note.text().file_path().map(Path::to_path_buf);
+        div()
+            .id("non-utf8-banner")
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .w_full()
+            .min_h(px(BANNER_H))
+            .px(px(16.0))
+            .py(px(6.0))
+            .bg(theme.surface_2)
+            .border_b_1()
+            .border_color(theme.border)
+            .font_family(theme.ui_font_family)
+            .text_size(px(12.5))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .flex_1()
+                    .text_color(theme.text_secondary)
+                    .child("\u{1F512}")
+                    .child(SharedString::from(view.banner_text())),
+            )
+            .when_some(path, |el, target| {
+                el.child(
+                    div()
+                        .id("non-utf8-reveal")
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .rounded(px(5.0))
+                        .border_1()
+                        .border_color(theme.border_strong)
+                        .text_color(theme.text)
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("Reveal in Finder")
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            let _ = reveal_in_finder(&target);
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_non_utf8_viewer(&self, view: &NonUtf8View) -> gpui::AnyElement {
+        let theme = &self.theme;
+        let mut container = div()
+            .id("non-utf8-viewer")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .w_full()
+            .overflow_y_scroll()
+            .px(px(76.0))
+            .py(px(28.0))
+            .gap(px(4.0))
+            .font_family(theme.mono_font_family)
+            .text_size(px(13.5));
+
+        for line in &view.lines {
+            let mut row = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(2.0))
+                .w_full()
+                .max_w(px(theme.max_measure))
+                .child(
+                    div()
+                        .w(px(36.0))
+                        .text_size(px(11.5))
+                        .text_color(theme.text_muted)
+                        .child(SharedString::from(line.line_number.to_string())),
+                );
+            for span in &line.spans {
+                match span {
+                    NonUtf8Span::Text(text) => {
+                        row = row.child(
+                            div()
+                                .text_color(theme.text)
+                                .child(SharedString::from(text.clone())),
+                        );
+                    }
+                    NonUtf8Span::BadByte { byte, .. } => {
+                        row = row.child(
+                            div()
+                                .px(px(4.0))
+                                .py(px(1.0))
+                                .rounded(px(BYTE_MARKER_RADIUS))
+                                .bg(theme.warning_soft)
+                                .border_1()
+                                .border_color(theme.warning_line)
+                                .font_family(theme.mono_font_family)
+                                .text_size(px(10.5))
+                                .text_color(theme.warning)
+                                .child(SharedString::from(NonUtf8Span::hex_label(*byte))),
+                        );
+                    }
+                }
+            }
+            container = container.child(row);
+        }
+
+        container.into_any_element()
+    }
+
+    fn render_download_placeholder(
+        &self,
+        state: &DownloadState,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let theme = &self.theme;
+        let mut center = div()
+            .id("download-placeholder")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .gap(px(12.0))
+            .w_full()
+            .font_family(theme.ui_font_family);
+        match state {
+            DownloadState::Downloading { .. } => {
+                center = center.child(
+                    div()
+                        .text_size(px(14.0))
+                        .text_color(theme.text_muted)
+                        .child(DOWNLOADING_TEXT),
+                );
+            }
+            DownloadState::Failed { .. } => {
+                center = center
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .text_color(theme.text_secondary)
+                            .child(DOWNLOAD_FAILED_TEXT),
+                    )
+                    .child(
+                        div()
+                            .id("download-retry")
+                            .px(px(12.0))
+                            .py(px(5.0))
+                            .rounded(px(6.0))
+                            .bg(theme.accent)
+                            .text_color(theme.accent_ink)
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("Retry")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.apply_external_reload(cx);
+                            })),
+                    );
+            }
+        }
+        center.into_any_element()
+    }
 }
 
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_animation_state(window, cx);
-        let has_conflict = self.note.state().conflict().is_some();
-        let is_read_only = self.note.state().is_read_only();
-        let banner_text = if has_conflict || is_read_only {
-            Some(self.note.state().status_message().to_owned())
-        } else {
-            None
+        let (has_conflict, is_deleted, non_utf8_view, download_state, generic_read_only) = {
+            let state = self.note.state();
+            (
+                state.conflict().is_some(),
+                state.is_deleted_on_disk(),
+                state.non_utf8_view().cloned(),
+                state.download_state().cloned(),
+                state.is_read_only() && !state.is_non_utf8(),
+            )
         };
 
         let mut root = div()
@@ -2908,49 +3546,66 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::on_toggle_task_line))
             .on_action(cx.listener(Self::on_toggle_bullet_line))
             .on_action(cx.listener(Self::on_cancel_task))
+            .on_action(cx.listener(Self::on_conflict_take_theirs))
+            .on_action(cx.listener(Self::on_conflict_keep_mine))
             .on_key_down(cx.listener(Self::on_key_down));
 
-        if let Some(banner) = banner_text {
-            root = root.child(
-                div()
-                    .w_full()
-                    .px(px(16.0))
-                    .py(px(8.0))
-                    .bg(self.theme.danger_soft)
-                    .border_b_1()
-                    .border_color(self.theme.danger)
-                    .font_family(self.theme.ui_font_family)
-                    .text_color(self.theme.danger)
-                    .text_size(px(13.0))
-                    .child(banner),
-            );
-        }
-
-        root = root.child(
-            div()
-                .flex_1()
-                .w_full()
-                .overflow_hidden()
-                .flex()
-                .justify_center()
-                .px(px(76.0))
-                .py(px(28.0))
-                .cursor(CursorStyle::IBeam)
-                .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-                .on_mouse_move(cx.listener(Self::on_mouse_move))
-                .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-                .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-                .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
-                .child(
+        if has_conflict {
+            root = root.child(self.render_conflict_banner_and_diff(cx));
+        } else if is_deleted {
+            root = root.child(self.render_deleted_banner(cx));
+        } else if let Some(view) = non_utf8_view.as_ref() {
+            root = root.child(self.render_non_utf8_banner(view, cx));
+        } else if generic_read_only {
+            let banner = self.note.state().status_message().to_owned();
+            if !banner.is_empty() {
+                root = root.child(
                     div()
                         .w_full()
-                        .max_w(px(self.theme.max_measure))
-                        .h_full()
-                        .child(EditorCanvasElement {
-                            editor: cx.entity(),
-                        }),
-                ),
-        );
+                        .px(px(16.0))
+                        .py(px(8.0))
+                        .bg(self.theme.surface_2)
+                        .border_b_1()
+                        .border_color(self.theme.border)
+                        .font_family(self.theme.ui_font_family)
+                        .text_color(self.theme.text_secondary)
+                        .text_size(px(13.0))
+                        .child(banner),
+                );
+            }
+        }
+
+        if let Some(dl) = download_state.as_ref() {
+            root = root.child(self.render_download_placeholder(dl, cx));
+        } else if let Some(view) = non_utf8_view.as_ref() {
+            root = root.child(self.render_non_utf8_viewer(view));
+        } else {
+            root = root.child(
+                div()
+                    .flex_1()
+                    .w_full()
+                    .overflow_hidden()
+                    .flex()
+                    .justify_center()
+                    .px(px(76.0))
+                    .py(px(28.0))
+                    .cursor(CursorStyle::IBeam)
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+                    .on_mouse_move(cx.listener(Self::on_mouse_move))
+                    .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+                    .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(self.theme.max_measure))
+                            .h_full()
+                            .child(EditorCanvasElement {
+                                editor: cx.entity(),
+                            }),
+                    ),
+            );
+        }
 
         if self.vim.is_enabled()
             && let Some(layout) = self.last_layout.as_ref()

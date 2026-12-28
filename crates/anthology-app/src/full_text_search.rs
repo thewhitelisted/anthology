@@ -79,6 +79,14 @@ impl VaultSearchIndex {
         Ok(())
     }
 
+    pub fn remove_file(&mut self, rel_path: &Path) -> Result<(), String> {
+        let path_str = rel_path.to_string_lossy().replace('\\', "/");
+        self.db
+            .delete_file(&path_str)
+            .map(|_| ())
+            .map_err(|err| err.to_string())
+    }
+
     pub fn search(&self, query: &str, case_sensitive: bool, limit: usize) -> Vec<SearchMatch> {
         let trimmed = query.trim();
         if trimmed.is_empty() || limit == 0 {
