@@ -18,7 +18,8 @@ use gpui::{
     FontWeight, GlobalElementId, Hsla, IntoElement, KeyBinding, KeyDownEvent, Keystroke, LayoutId,
     Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, PathBuilder,
     Pixels, Point, ScrollWheelEvent, ShapedLine, SharedString, Style, Subscription, Task,
-    UTF16Selection, Window, actions, div, fill, point, prelude::*, px, quad, relative, size,
+    UTF16Selection, Window, actions, canvas, div, fill, point, prelude::*, px, quad, relative,
+    size,
 };
 use jiff::civil::Date;
 
@@ -31,6 +32,7 @@ use crate::date_popover::{
     existing_sched_on_line, is_task_line_at,
 };
 use crate::editor_state::{BufferChange, EditStamp, EditorState, MouseDragTracker};
+use crate::icons::Icon;
 use crate::integrity::{
     BANNER_H, BYTE_MARKER_RADIUS, CONFLICT_BANNER_TEXT, DEFAULT_AUTOSAVE_DELAY,
     DELETED_BANNER_TEXT, DOWNLOAD_FAILED_TEXT, DOWNLOADING_TEXT, DiffItem, DiffLineKind,
@@ -976,6 +978,20 @@ impl EditorView {
             && let Some(InlinePopover::Link(picker)) = self.inline_popover.as_mut()
         {
             picker.move_down();
+            cx.stop_propagation();
+            cx.notify();
+            return true;
+        }
+
+        if mods.alt
+            && matches!(key, "left" | "right")
+            && let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
+        {
+            if key == "left" {
+                date_pop.prev_month();
+            } else {
+                date_pop.next_month();
+            }
             cx.stop_propagation();
             cx.notify();
             return true;
@@ -2520,7 +2536,67 @@ impl Element for EditorCanvasElement {
         let mut strike_quads = Vec::new();
         let body_sample = shaper.shape_styled_text("x", RunStyle::BODY);
 
-        for line in layout.lines() {
+        let lines_slice = layout.lines();
+        let mut idx = 0usize;
+        while idx < lines_slice.len() {
+            if !lines_slice[idx].block_style.in_fenced_code {
+                idx += 1;
+                continue;
+            }
+            let start_idx = idx;
+            while idx + 1 < lines_slice.len() && lines_slice[idx + 1].block_style.in_fenced_code {
+                idx += 1;
+            }
+            let end_idx = idx;
+            let first = &lines_slice[start_idx];
+            let last = &lines_slice[end_idx];
+            let pad_y = 6.0_f32;
+            let box_top = first.y - scroll_y - pad_y;
+            let box_bottom = last.y + last.height - scroll_y + pad_y;
+            if box_bottom >= 0.0 && box_top <= height {
+                block_decorations.push(quad(
+                    Bounds::new(
+                        point(content_left - px(12.0), bounds.top() + px(box_top)),
+                        size(content_w + px(24.0), px((box_bottom - box_top).max(1.0))),
+                    ),
+                    px(8.0),
+                    theme.code_bg,
+                    px(0.0),
+                    Hsla::transparent_black(),
+                    BorderStyle::Solid,
+                ));
+                if let Ok(first_range) = content.line_content_range(first.logical_line)
+                    && let Ok(fence_line) = content.slice(first_range)
+                {
+                    let trimmed = fence_line.trim();
+                    let lang = trimmed
+                        .strip_prefix("```")
+                        .or_else(|| trimmed.strip_prefix("~~~"))
+                        .map(|rest| {
+                            rest.trim_start_matches(['`', '~'])
+                                .split_whitespace()
+                                .next()
+                                .unwrap_or("")
+                        })
+                        .unwrap_or("");
+                    if !lang.is_empty() {
+                        let shaped_lang = shaper.shape_code_label(lang);
+                        let lang_x = (width - pixels_to_f32(shaped_lang.width) + 2.0).max(0.0);
+                        text_runs.push(PaintedTextRun {
+                            origin: point(
+                                content_left + px(lang_x),
+                                bounds.top() + px(box_top + 6.0),
+                            ),
+                            line_height: px(16.0),
+                            shaped: shaped_lang,
+                        });
+                    }
+                }
+            }
+            idx += 1;
+        }
+
+        for line in lines_slice {
             let line_top = line.y - scroll_y;
             if line_top + line.height < 0.0 || line_top > height {
                 continue;
@@ -2535,12 +2611,8 @@ impl Element for EditorCanvasElement {
                 && let Some(label) =
                     line_number_label(line.logical_line, caret_logical_line, num_opt, rel_opt)
             {
-                let style = if line.logical_line == caret_logical_line {
-                    RunStyle::BODY
-                } else {
-                    RunStyle::SyntaxRevealed
-                };
-                let shaped = shaper.shape_styled_text(&label, style);
+                let shaped =
+                    shaper.shape_gutter_number(&label, line.logical_line == caret_logical_line);
                 let num_x = (gutter_w - 10.0 - pixels_to_f32(shaped.width)).max(0.0);
                 text_runs.push(PaintedTextRun {
                     origin: point(bounds.left() + px(num_x), bounds.top() + px(line_top)),
@@ -2549,24 +2621,22 @@ impl Element for EditorCanvasElement {
                 });
             }
 
-            if line.block_style.in_fenced_code {
-                block_decorations.push(fill(
-                    Bounds::new(
-                        point(content_left - px(8.0), bounds.top() + px(line_top)),
-                        size(content_w + px(16.0), px(line.height)),
-                    ),
-                    theme.code_bg,
-                ));
-            }
-
             if line.block_style.blockquote_depth > 0 {
-                block_decorations.push(fill(
-                    Bounds::new(
-                        point(content_left + px(2.0), bounds.top() + px(line_top)),
-                        size(px(3.0), px(line.height)),
-                    ),
-                    theme.accent.alpha(0.55),
-                ));
+                for depth in 0..line.block_style.blockquote_depth {
+                    let bar_x = 2.0 + (depth as f32) * 14.0;
+                    let bar_color = if depth == 0 {
+                        theme.accent_line
+                    } else {
+                        theme.border_strong
+                    };
+                    block_decorations.push(fill(
+                        Bounds::new(
+                            point(content_left + px(bar_x), bounds.top() + px(line_top)),
+                            size(px(2.5), px(line.height)),
+                        ),
+                        bar_color,
+                    ));
+                }
             }
 
             if line.block_style.is_thematic_break
@@ -2674,6 +2744,8 @@ impl Element for EditorCanvasElement {
                         {
                             let shaped = if *style == RunStyle::PillToken {
                                 shaper.shape_pill_token(&slice, tone)
+                            } else if line.block_style.in_fenced_code && *style == RunStyle::Code {
+                                shaper.shape_code_line(&slice)
                             } else {
                                 shaper.shape_styled_text_with_tone(&slice, *style, tone)
                             };
@@ -2722,7 +2794,7 @@ impl Element for EditorCanvasElement {
                                 if let Some(path) = build_checkmark_path(cb_origin, cb_size) {
                                     checkbox_paths.push(PaintedPath {
                                         path,
-                                        color: theme.surface,
+                                        color: theme.accent_ink,
                                     });
                                 }
                             }
@@ -3158,6 +3230,7 @@ impl EditorView {
                     for (idx, item) in items[start..end].iter().enumerate() {
                         let abs_idx = start + idx;
                         let is_selected = abs_idx == selected;
+                        let hover_bg = theme.hover;
                         let row = match item {
                             LinkPickerItem::Note(m) => div()
                                 .id(("inline-link-row", abs_idx))
@@ -3167,17 +3240,44 @@ impl EditorView {
                                 .justify_between()
                                 .h(px(LINK_PICKER_ROW_H))
                                 .px(px(10.0))
+                                .mx(px(4.0))
+                                .rounded(px(5.0))
                                 .gap(px(8.0))
+                                .cursor_pointer()
                                 .when(is_selected, |el| el.bg(theme.accent_soft))
+                                .when(!is_selected, |el| el.hover(move |s| s.bg(hover_bg)))
                                 .child(
                                     div()
-                                        .text_size(px(13.0))
-                                        .text_color(theme.text)
-                                        .child(SharedString::from(m.entry.title.clone())),
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .min_w_0()
+                                        .flex_1()
+                                        .child(Icon::FileText.render(
+                                            13.0,
+                                            if is_selected {
+                                                theme.accent
+                                            } else {
+                                                theme.text_muted
+                                            },
+                                        ))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_ellipsis()
+                                                .text_size(px(13.0))
+                                                .text_color(theme.text)
+                                                .child(SharedString::from(m.entry.title.clone())),
+                                        ),
                                 )
                                 .when(!m.entry.folder.is_empty(), |el| {
                                     el.child(
                                         div()
+                                            .flex_none()
                                             .text_size(px(11.5))
                                             .text_color(theme.text_muted)
                                             .child(SharedString::from(m.entry.folder.clone())),
@@ -3194,8 +3294,12 @@ impl EditorView {
                                 .justify_between()
                                 .h(px(LINK_PICKER_ROW_H))
                                 .px(px(10.0))
+                                .mx(px(4.0))
+                                .rounded(px(5.0))
                                 .gap(px(8.0))
+                                .cursor_pointer()
                                 .when(is_selected, |el| el.bg(theme.accent_soft))
+                                .when(!is_selected, |el| el.hover(move |s| s.bg(hover_bg)))
                                 .child(
                                     div()
                                         .text_size(px(13.0))
@@ -3220,7 +3324,13 @@ impl EditorView {
                                 .items_center()
                                 .h(px(LINK_PICKER_ROW_H))
                                 .px(px(10.0))
+                                .mx(px(4.0))
+                                .rounded(px(5.0))
+                                .gap(px(6.0))
+                                .cursor_pointer()
                                 .when(is_selected, |el| el.bg(theme.accent_soft))
+                                .when(!is_selected, |el| el.hover(move |s| s.bg(hover_bg)))
+                                .child(Icon::Link.render(13.0, theme.accent))
                                 .child(
                                     div()
                                         .text_size(px(13.0))
@@ -3246,16 +3356,15 @@ impl EditorView {
                         .top(px(top))
                         .w(px(LINK_PICKER_W))
                         .bg(theme.surface)
-                        .border_1()
-                        .border_color(theme.border_strong)
-                        .rounded(px(8.0))
-                        .shadow_lg()
+                        .rounded(px(10.0))
+                        .shadow(theme.popover_shadows())
+                        .overflow_hidden()
                         .font_family(theme.ui_font_family)
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
                             div()
                                 .px(px(10.0))
-                                .py(px(5.0))
+                                .py(px(6.0))
                                 .border_b_1()
                                 .border_color(theme.border)
                                 .text_size(px(11.0))
@@ -3267,7 +3376,8 @@ impl EditorView {
                         .child(
                             div()
                                 .px(px(10.0))
-                                .py(px(4.0))
+                                .py(px(5.0))
+                                .bg(theme.surface_2)
                                 .border_t_1()
                                 .border_color(theme.border)
                                 .text_size(px(11.0))
@@ -3278,56 +3388,357 @@ impl EditorView {
                 )
             }
             InlinePopover::Date(date_pop) => {
-                let est_h = 136.0;
+                let suggestions = date_pop.suggestions();
+                let est_h = if suggestions.is_empty() { 320.0 } else { 368.0 };
                 let top = if anchor_y_below + est_h > viewport_h && anchor_y_above > est_h {
                     anchor_y_above - est_h
                 } else {
                     anchor_y_below
                 };
                 let effective = date_pop.effective_kind();
+                let hover_bg = theme.hover;
                 let mut kind_tabs = div()
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(4.0))
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .border_b_1()
-                    .border_color(theme.border);
-                for kind in [
+                    .gap(px(2.0))
+                    .p(px(3.0))
+                    .rounded(px(7.0))
+                    .bg(theme.surface_2);
+                for (tab_idx, kind) in [
                     DatePopoverKind::Scheduled,
                     DatePopoverKind::Due,
                     DatePopoverKind::Repeat,
-                ] {
+                ]
+                .into_iter()
+                .enumerate()
+                {
                     let active = kind == effective;
+                    let icon = match kind {
+                        DatePopoverKind::Scheduled => Icon::Calendar,
+                        DatePopoverKind::Due => Icon::Flag,
+                        DatePopoverKind::Repeat => Icon::Repeat,
+                    };
+                    let icon_color = if active { theme.text } else { theme.text_muted };
                     kind_tabs = kind_tabs.child(
                         div()
+                            .id(("date-kind-tab", tab_idx))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
                             .px(px(8.0))
-                            .py(px(2.0))
-                            .rounded(px(4.0))
+                            .py(px(3.0))
+                            .rounded(px(5.0))
                             .text_size(px(11.5))
                             .font_weight(FontWeight::MEDIUM)
+                            .cursor_pointer()
                             .when(active, |el| {
-                                el.bg(theme.accent_soft).text_color(theme.accent)
+                                el.bg(theme.surface)
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .text_color(theme.text)
                             })
-                            .when(!active, |el| el.text_color(theme.text_muted))
-                            .child(kind.label()),
+                            .when(!active, |el| {
+                                el.text_color(theme.text_muted)
+                                    .hover(move |s| s.bg(hover_bg))
+                            })
+                            .child(icon.render(12.0, icon_color))
+                            .child(kind.label())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(InlinePopover::Date(p)) = this.inline_popover.as_mut() {
+                                    p.set_kind(kind);
+                                }
+                                cx.notify();
+                            })),
                     );
                 }
 
-                let (headline, token_line) = match date_pop.preview() {
-                    DatePopoverPreview::Empty => (
-                        "Type a date (tomorrow, +3d, every 2w)".to_owned(),
-                        "writes nothing".to_owned(),
-                    ),
+                let preview = date_pop.preview();
+                let preview_block = match preview {
+                    DatePopoverPreview::Empty => div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.text_secondary)
+                                .child("Type a date (tomorrow, +3d, every 2w)"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(theme.text_muted)
+                                .child("or pick a day below"),
+                        ),
                     DatePopoverPreview::Valid {
                         header,
                         canonical_token,
-                    } => (header, format!("writes {canonical_token}")),
-                    DatePopoverPreview::Invalid { message } => (
-                        format!("Not a date yet \u{00B7} {message}"),
-                        "writes nothing \u{00B7} \u{21A9} does nothing".to_owned(),
-                    ),
+                    } => div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .child(SharedString::from(header)),
+                        )
+                        .child(
+                            div()
+                                .font_family(theme.mono_font_family)
+                                .text_size(px(11.5))
+                                .text_color(theme.accent)
+                                .child(SharedString::from(canonical_token)),
+                        ),
+                    DatePopoverPreview::Invalid { message } => {
+                        let mut block = div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .px(px(12.0))
+                            .py(px(6.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_baseline()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.text)
+                                            .child("Not a date yet"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(theme.text_muted)
+                                            .child(SharedString::from(message)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(theme.text_muted)
+                                    .child("\u{21A9} does nothing until it parses"),
+                            );
+                        if !suggestions.is_empty() {
+                            let mut pills =
+                                div().flex().flex_row().flex_wrap().gap(px(5.0)).pt(px(2.0));
+                            for (s_idx, (label, date)) in suggestions.iter().enumerate() {
+                                let picked_date = *date;
+                                pills = pills.child(
+                                    div()
+                                        .id(("date-suggestion", s_idx))
+                                        .px(px(8.0))
+                                        .py(px(3.0))
+                                        .rounded(px(5.0))
+                                        .bg(theme.surface)
+                                        .border_1()
+                                        .border_color(theme.border_strong)
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme.text)
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(hover_bg))
+                                        .child(SharedString::from(label.clone()))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            if let Some(InlinePopover::Date(p)) =
+                                                this.inline_popover.as_mut()
+                                            {
+                                                p.select_date(picked_date);
+                                            }
+                                            this.confirm_inline_popover(cx);
+                                        })),
+                                );
+                            }
+                            block = block
+                                .child(
+                                    div()
+                                        .pt(px(4.0))
+                                        .text_size(px(11.0))
+                                        .text_color(theme.text_muted)
+                                        .child("Did you mean"),
+                                )
+                                .child(pills);
+                        }
+                        block
+                    }
+                };
+
+                let today = date_pop.today();
+                let selected_date = date_pop.selected_date();
+                let month_label = date_pop.calendar_month_label();
+                let cells = date_pop.calendar_cells();
+
+                let cal_header = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .px(px(12.0))
+                    .pt(px(8.0))
+                    .pb(px(4.0))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text)
+                            .child(SharedString::from(month_label)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .id("date-cal-prev")
+                                    .px(px(5.0))
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .text_size(px(11.5))
+                                    .text_color(theme.text_muted)
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(hover_bg))
+                                    .child("\u{2039}")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if let Some(InlinePopover::Date(p)) =
+                                            this.inline_popover.as_mut()
+                                        {
+                                            p.prev_month();
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("date-cal-next")
+                                    .px(px(5.0))
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .text_size(px(11.5))
+                                    .text_color(theme.text_muted)
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(hover_bg))
+                                    .child("\u{203A}")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if let Some(InlinePopover::Date(p)) =
+                                            this.inline_popover.as_mut()
+                                        {
+                                            p.next_month();
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(theme.text_muted)
+                                    .child("\u{2325}\u{2190} \u{2192} month"),
+                            ),
+                    );
+
+                let mut weekday_row = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .px(px(10.0))
+                    .py(px(2.0));
+                for wd in ["M", "T", "W", "T", "F", "S", "S"] {
+                    weekday_row = weekday_row.child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .h(px(20.0))
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.text_muted)
+                            .child(wd),
+                    );
+                }
+
+                let mut grid = div()
+                    .flex()
+                    .flex_col()
+                    .px(px(10.0))
+                    .pb(px(8.0))
+                    .gap(px(2.0));
+                for (week_idx, week) in cells.chunks(7).enumerate() {
+                    let mut week_row = div().flex().flex_row().items_center();
+                    for (day_col, cell) in week.iter().enumerate() {
+                        let cell_id = week_idx * 7 + day_col;
+                        if let Some(date) = cell {
+                            let picked = *date;
+                            let is_today = picked == today;
+                            let is_selected = selected_date == Some(picked);
+                            week_row = week_row.child(
+                                div().flex_1().flex().items_center().justify_center().child(
+                                    div()
+                                        .id(("date-cal-day", cell_id))
+                                        .w(px(26.0))
+                                        .h(px(26.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_full()
+                                        .text_size(px(12.0))
+                                        .cursor_pointer()
+                                        .when(is_selected, |el| {
+                                            el.bg(theme.accent)
+                                                .text_color(theme.accent_ink)
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                        })
+                                        .when(!is_selected && is_today, |el| {
+                                            el.border_1()
+                                                .border_color(theme.accent_line)
+                                                .text_color(theme.accent)
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .hover(move |s| s.bg(hover_bg))
+                                        })
+                                        .when(!is_selected && !is_today, |el| {
+                                            el.text_color(theme.text).hover(move |s| s.bg(hover_bg))
+                                        })
+                                        .child(SharedString::from(picked.day().to_string()))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            if let Some(InlinePopover::Date(p)) =
+                                                this.inline_popover.as_mut()
+                                            {
+                                                p.select_date(picked);
+                                            }
+                                            this.confirm_inline_popover(cx);
+                                        })),
+                                ),
+                            );
+                        } else {
+                            week_row = week_row.child(div().flex_1().h(px(26.0)));
+                        }
+                    }
+                    grid = grid.child(week_row);
+                }
+
+                let footer_text = if date_pop.is_inline() {
+                    "\u{21A9} insert \u{00B7} \u{21E5} kind \u{00B7} \u{2325}\u{2190}\u{2192} month \u{00B7} esc keep"
+                } else {
+                    "\u{21A9} replace \u{00B7} \u{21E5} kind \u{00B7} \u{2325}\u{2190}\u{2192} month \u{00B7} esc leave"
                 };
 
                 Some(
@@ -3338,66 +3749,197 @@ impl EditorView {
                         .top(px(top))
                         .w(px(DATE_POPOVER_W))
                         .bg(theme.surface)
-                        .border_1()
-                        .border_color(theme.border_strong)
-                        .rounded(px(8.0))
-                        .shadow_lg()
+                        .rounded(px(10.0))
+                        .shadow(theme.popover_shadows())
+                        .overflow_hidden()
                         .font_family(theme.ui_font_family)
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(kind_tabs)
+                        .child(div().px(px(10.0)).pt(px(10.0)).pb(px(6.0)).child(kind_tabs))
                         .when(!date_pop.is_inline(), |el| {
                             el.child(
-                                div()
-                                    .px(px(10.0))
-                                    .py(px(6.0))
-                                    .border_b_1()
-                                    .border_color(theme.border)
-                                    .text_size(px(13.0))
-                                    .text_color(theme.text)
-                                    .child(SharedString::from(if date_pop.query().is_empty() {
-                                        "tomorrow, +3d, every 2w...".to_owned()
-                                    } else {
-                                        date_pop.query().to_owned()
-                                    })),
+                                div().px(px(12.0)).pb(px(6.0)).child(
+                                    div()
+                                        .px(px(10.0))
+                                        .py(px(6.0))
+                                        .rounded(px(6.0))
+                                        .bg(theme.bg)
+                                        .border_1()
+                                        .border_color(theme.accent_line)
+                                        .font_family(theme.mono_font_family)
+                                        .text_size(px(13.0))
+                                        .text_color(if date_pop.query().is_empty() {
+                                            theme.text_muted
+                                        } else {
+                                            theme.text
+                                        })
+                                        .child(SharedString::from(
+                                            if date_pop.query().is_empty() {
+                                                "tomorrow, +3d, every 2w\u{2026}".to_owned()
+                                            } else {
+                                                date_pop.query().to_owned()
+                                            },
+                                        )),
+                                ),
                             )
                         })
+                        .child(preview_block)
+                        .child(cal_header)
+                        .child(weekday_row)
+                        .child(grid)
                         .child(
                             div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .px(px(10.0))
-                                .py(px(8.0))
-                                .child(
-                                    div()
-                                        .text_size(px(14.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.text)
-                                        .child(SharedString::from(headline)),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(theme.accent)
-                                        .child(SharedString::from(token_line)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .px(px(10.0))
-                                .py(px(4.0))
+                                .px(px(12.0))
+                                .py(px(6.0))
+                                .bg(theme.surface_2)
                                 .border_t_1()
                                 .border_color(theme.border)
-                                .text_size(px(11.0))
+                                .text_size(px(10.5))
                                 .text_color(theme.text_muted)
-                                .child(
-                                    "\u{21A9} insert \u{00B7} \u{21E5} kind \u{00B7} esc keep text",
-                                ),
+                                .child(footer_text),
                         )
                         .into_any_element(),
                 )
             }
         }
+    }
+
+    fn render_inline_math_chip(&self) -> Option<gpui::AnyElement> {
+        let note = self.note.text();
+        let text = note.text();
+        let caret = note.cursor_offset();
+        let doc = anthology_parse::parse(&text);
+        let mut active_tex: Option<String> = None;
+        for block in doc.blocks() {
+            for node in block.nodes() {
+                for inline in &node.inlines {
+                    if let Inline::Math {
+                        span,
+                        content,
+                        display: false,
+                    } = inline
+                        && span.start <= caret
+                        && caret <= span.end
+                        && let Some(raw) = text.get(content.span.start..content.span.end)
+                    {
+                        let trimmed = raw.trim();
+                        if !trimmed.is_empty() {
+                            active_tex = Some(trimmed.to_owned());
+                            break;
+                        }
+                    }
+                }
+                if active_tex.is_some() {
+                    break;
+                }
+            }
+            if active_tex.is_some() {
+                break;
+            }
+        }
+        let tex = active_tex?;
+        let theme = self.theme.clone();
+        let font_size = theme.body_font_size * 1.02;
+        let rendered = self
+            .math_cache
+            .render(&tex, false, font_size, theme.text)
+            .ok()?;
+        let (chip_x, chip_y) = match self.last_layout.as_ref() {
+            Some(layout) => {
+                let line = layout.visual_line_layout_at(caret);
+                let scroll_y = note.scroll_y();
+                let x = layout.x_of(caret) - heading_hang_offset(line) + self.gutter_width();
+                (
+                    76.0 + x.max(0.0),
+                    28.0 + (line.y - scroll_y) + line.height + 6.0,
+                )
+            }
+            None => (84.0, 56.0),
+        };
+        let chip_w = rendered.width.max(18.0);
+        let chip_h = rendered.height.max(18.0);
+        let rendered_for_paint = rendered.clone();
+        let paint_theme = theme.clone();
+        let math_canvas = canvas(
+            move |_, _, _| (),
+            move |bounds, _, window, cx| {
+                let shaper = GpuiTextShaper::new(
+                    window.text_system().clone(),
+                    paint_theme.clone(),
+                    local_now().date(),
+                );
+                for prim in &rendered_for_paint.primitives {
+                    match prim {
+                        MathPrimitive::GlyphRun {
+                            x,
+                            y,
+                            text,
+                            font_size,
+                            style,
+                        } => {
+                            let shaped =
+                                shaper.shape_math_glyph(text, *font_size, *style, paint_theme.text);
+                            let lh = (*font_size * 1.2).max(12.0);
+                            let base = run_baseline_offset(&shaped, lh);
+                            let _ = shaped.paint(
+                                point(bounds.left() + px(*x), bounds.top() + px(*y - base)),
+                                px(lh),
+                                window,
+                                cx,
+                            );
+                        }
+                        MathPrimitive::Rule {
+                            x,
+                            y,
+                            width,
+                            height,
+                        } => {
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    point(bounds.left() + px(*x), bounds.top() + px(*y)),
+                                    size(px(*width), px(*height)),
+                                ),
+                                paint_theme.text,
+                            ));
+                        }
+                        MathPrimitive::StrokePath {
+                            points,
+                            stroke_width,
+                        } => {
+                            let mut builder = PathBuilder::stroke(px(*stroke_width));
+                            let mut pts = points.iter().map(|&(px_x, px_y)| {
+                                point(bounds.left() + px(px_x), bounds.top() + px(px_y))
+                            });
+                            if let Some(first) = pts.next() {
+                                builder.move_to(first);
+                                for pt in pts {
+                                    builder.line_to(pt);
+                                }
+                                if let Ok(path) = builder.build() {
+                                    window.paint_path(path, paint_theme.text);
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        )
+        .w(px(chip_w))
+        .h(px(chip_h));
+
+        Some(
+            div()
+                .id("inline-math-chip")
+                .absolute()
+                .left(px(chip_x.min(460.0)))
+                .top(px(chip_y.max(8.0)))
+                .px(px(10.0))
+                .py(px(6.0))
+                .rounded(px(8.0))
+                .bg(theme.surface)
+                .shadow(theme.popover_shadows())
+                .child(math_canvas)
+                .into_any_element(),
+        )
     }
     fn render_conflict_banner_and_diff(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = &self.theme;
@@ -3405,6 +3947,7 @@ impl EditorView {
         let expanded = self.conflict_diff_expanded;
         let toggle_label = if expanded { "Hide diff" } else { "Show diff" };
 
+        let hover_bg = theme.hover;
         let banner = div()
             .id("conflict-banner")
             .flex()
@@ -3423,8 +3966,13 @@ impl EditorView {
             .text_size(px(12.5))
             .child(
                 div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
                     .flex_1()
                     .text_color(theme.warning)
+                    .child(Icon::AlertTriangle.render(14.0, theme.warning))
                     .child(CONFLICT_BANNER_TEXT),
             )
             .child(
@@ -3443,6 +3991,8 @@ impl EditorView {
                             .border_color(theme.warning_line)
                             .text_color(theme.warning)
                             .font_weight(FontWeight::MEDIUM)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover_bg))
                             .child(toggle_label)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
@@ -3459,6 +4009,8 @@ impl EditorView {
                             .border_color(theme.warning_line)
                             .text_color(theme.text)
                             .font_weight(FontWeight::MEDIUM)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover_bg))
                             .child("Take theirs (\u{2325}\u{2318}T)")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
@@ -3474,6 +4026,8 @@ impl EditorView {
                             .bg(theme.accent)
                             .text_color(theme.accent_ink)
                             .font_weight(FontWeight::MEDIUM)
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.9))
                             .child("Keep mine (\u{2325}\u{2318}K)")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
@@ -3625,6 +4179,7 @@ impl EditorView {
 
     fn render_deleted_banner(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = &self.theme;
+        let hover_bg = theme.hover;
         div()
             .id("deleted-on-disk-banner")
             .flex()
@@ -3641,7 +4196,16 @@ impl EditorView {
             .border_color(theme.warning_line)
             .font_family(theme.ui_font_family)
             .text_size(px(12.5))
-            .child(div().text_color(theme.warning).child(DELETED_BANNER_TEXT))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .text_color(theme.warning)
+                    .child(Icon::AlertTriangle.render(14.0, theme.warning))
+                    .child(DELETED_BANNER_TEXT),
+            )
             .child(
                 div()
                     .flex()
@@ -3657,6 +4221,8 @@ impl EditorView {
                             .bg(theme.accent)
                             .text_color(theme.accent_ink)
                             .font_weight(FontWeight::MEDIUM)
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.9))
                             .child("Save to recreate")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
@@ -3673,6 +4239,8 @@ impl EditorView {
                             .border_color(theme.warning_line)
                             .text_color(theme.text)
                             .font_weight(FontWeight::MEDIUM)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(hover_bg))
                             .child("Close")
                             .on_click(cx.listener(|_, _, _, cx| {
                                 cx.stop_propagation();
@@ -3689,6 +4257,7 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let theme = &self.theme;
+        let hover_bg = theme.hover;
         let path = self.note.text().file_path().map(Path::to_path_buf);
         div()
             .id("non-utf8-banner")
@@ -3714,7 +4283,7 @@ impl EditorView {
                     .gap(px(8.0))
                     .flex_1()
                     .text_color(theme.text_secondary)
-                    .child("\u{1F512}")
+                    .child(Icon::Lock.render(14.0, theme.text_secondary))
                     .child(SharedString::from(view.banner_text())),
             )
             .when_some(path, |el, target| {
@@ -3724,10 +4293,13 @@ impl EditorView {
                         .px(px(10.0))
                         .py(px(4.0))
                         .rounded(px(5.0))
+                        .bg(theme.surface)
                         .border_1()
                         .border_color(theme.border_strong)
                         .text_color(theme.text)
                         .font_weight(FontWeight::MEDIUM)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
                         .child("Reveal in Finder")
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.stop_propagation();
@@ -4043,6 +4615,8 @@ impl Render for EditorView {
                     .text_color(self.theme.danger)
                     .child(SharedString::from(err_msg)),
             );
+        } else if let Some(math_chip) = self.render_inline_math_chip() {
+            root = root.child(math_chip);
         }
 
         root
