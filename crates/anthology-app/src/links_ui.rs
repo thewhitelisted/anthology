@@ -346,6 +346,163 @@ pub fn find_external_url_at_caret(text: &str, doc: &Document, caret: usize) -> O
     None
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkDestination {
+    External(String),
+    Note(String),
+}
+
+impl LinkDestination {
+    pub fn display_target(&self) -> &str {
+        match self {
+            Self::External(url) => url.as_str(),
+            Self::Note(target) => target.as_str(),
+        }
+    }
+
+    pub fn hover_hint(&self) -> String {
+        match self {
+            Self::External(url) => format!("{url}  \u{00B7}  \u{2318} click to open"),
+            Self::Note(target) => {
+                format!(
+                    "{target}  \u{00B7}  \u{2318} click to open \u{00B7} \u{2318}\u{21E7} split"
+                )
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedLinkAt {
+    pub span: Range<usize>,
+    pub destination: LinkDestination,
+}
+
+pub fn find_any_link_at(text: &str, doc: &Document, offset: usize) -> Option<ResolvedLinkAt> {
+    if offset >= text.len() {
+        return None;
+    }
+    for block in doc.blocks() {
+        let block_span = block.span();
+        if offset < block_span.start || offset >= block_span.end {
+            continue;
+        }
+        if matches!(
+            block.kind(),
+            BlockKind::FencedCode { .. }
+                | BlockKind::DisplayMath { .. }
+                | BlockKind::Frontmatter(_)
+                | BlockKind::Html
+        ) {
+            return None;
+        }
+        for node in block.nodes() {
+            for inline in &node.inlines {
+                match inline {
+                    Inline::Code { span, .. } if span.start <= offset && offset < span.end => {
+                        return None;
+                    }
+                    Inline::Link {
+                        span,
+                        image: false,
+                        target,
+                        ..
+                    } if span.start <= offset && offset < span.end => {
+                        let raw = text.get(target.start..target.end)?.trim();
+                        if raw.is_empty() {
+                            return None;
+                        }
+                        let destination = if is_external_url(raw) {
+                            LinkDestination::External(raw.to_owned())
+                        } else {
+                            LinkDestination::Note(raw.to_owned())
+                        };
+                        return Some(ResolvedLinkAt {
+                            span: span.start..span.end,
+                            destination,
+                        });
+                    }
+                    Inline::Autolink { span, target }
+                        if span.start <= offset && offset < span.end =>
+                    {
+                        let raw = text.get(target.start..target.end)?.trim();
+                        if is_external_url(raw) {
+                            return Some(ResolvedLinkAt {
+                                span: span.start..span.end,
+                                destination: LinkDestination::External(raw.to_owned()),
+                            });
+                        }
+                    }
+                    Inline::EmailAutolink { span, address }
+                        if span.start <= offset && offset < span.end =>
+                    {
+                        let raw = text.get(address.start..address.end)?.trim();
+                        if !raw.is_empty() {
+                            return Some(ResolvedLinkAt {
+                                span: span.start..span.end,
+                                destination: LinkDestination::External(format!("mailto:{raw}")),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    find_wikilink_at(text, offset)
+}
+
+fn find_wikilink_at(text: &str, offset: usize) -> Option<ResolvedLinkAt> {
+    if offset >= text.len() {
+        return None;
+    }
+    let line_start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+    let line_end = text[offset..].find('\n').map_or(text.len(), |i| offset + i);
+    let line = &text[line_start..line_end];
+    let rel = offset - line_start;
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i + 3 < bytes.len() {
+        if bytes[i] == b'[' && bytes[i + 1] == b'[' {
+            let content_start = i + 2;
+            let mut j = content_start;
+            while j + 1 < bytes.len() {
+                if bytes[j] == b']' && bytes[j + 1] == b']' {
+                    let close_end = j + 2;
+                    if rel >= i && rel < close_end {
+                        let inner = line[content_start..j].trim();
+                        let target = inner.split('|').next().unwrap_or("").trim();
+                        if !target.is_empty() && !target.contains('[') && !target.contains(']') {
+                            let destination = if is_external_url(target) {
+                                LinkDestination::External(target.to_owned())
+                            } else {
+                                LinkDestination::Note(target.to_owned())
+                            };
+                            return Some(ResolvedLinkAt {
+                                span: (line_start + i)..(line_start + close_end),
+                                destination,
+                            });
+                        }
+                    }
+                    i = close_end;
+                    break;
+                }
+                if bytes[j] == b'[' {
+                    i = j;
+                    break;
+                }
+                j += 1;
+            }
+            if j + 1 >= bytes.len() {
+                break;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
 pub fn resolve_ex_edit_path(
     vault_root: &Path,
     current_note: Option<&Path>,

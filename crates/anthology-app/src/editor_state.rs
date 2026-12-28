@@ -662,6 +662,32 @@ impl EditorState {
         }
     }
 
+    pub fn is_clickable_at_point(&self, layout: &Layout, x: f32, y: f32) -> bool {
+        self.checkbox_range_at_point(layout, x, y).is_some()
+            || self.date_pill_at_point(layout, x, y).is_some()
+    }
+
+    pub fn link_at_point(
+        &self,
+        layout: &Layout,
+        x: f32,
+        y: f32,
+    ) -> Option<crate::links_ui::ResolvedLinkAt> {
+        let content = self.content()?;
+        let (line, run) = layout.run_at_point(x, y)?;
+        if !matches!(run.kind, RunKind::Text(_)) {
+            return None;
+        }
+        let offset = line
+            .stops
+            .iter()
+            .rev()
+            .find(|stop| run.range.contains(&stop.offset) && stop.x <= x)
+            .map_or(run.range.start, |stop| stop.offset);
+        let text = content.text();
+        crate::links_ui::find_any_link_at(&text, &self.document, offset)
+    }
+
     pub fn rebind_file_path(&mut self, new_path: PathBuf) {
         if let DocumentSource::File { path, .. } = &mut self.source {
             *path = new_path;

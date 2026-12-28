@@ -7,6 +7,7 @@ use anthology_vault::nldate::{NlOutcome, parse_nl_date};
 use anthology_vault::tasks::task_line_tokens;
 use jiff::civil::Date;
 
+use crate::line_input::LineInput;
 use crate::pill::PillFace;
 
 pub const DATE_POPOVER_W: f32 = 296.0;
@@ -59,7 +60,7 @@ pub enum DatePopoverPreview {
 pub struct DatePopoverState {
     trigger: DatePopoverTrigger,
     kind: DatePopoverKind,
-    query: String,
+    input: LineInput,
     today: Date,
     existing_sched: Option<Date>,
 }
@@ -69,7 +70,7 @@ impl DatePopoverState {
         Self {
             trigger: DatePopoverTrigger::InlineAt { trigger_start },
             kind: DatePopoverKind::Scheduled,
-            query: String::new(),
+            input: LineInput::default(),
             today,
             existing_sched,
         }
@@ -85,7 +86,7 @@ impl DatePopoverState {
         Self {
             trigger: DatePopoverTrigger::ReplaceToken { range },
             kind,
-            query: initial,
+            input: LineInput::new(initial),
             today,
             existing_sched,
         }
@@ -95,7 +96,7 @@ impl DatePopoverState {
         Self {
             trigger: DatePopoverTrigger::InsertAt { offset },
             kind: DatePopoverKind::Scheduled,
-            query: String::new(),
+            input: LineInput::default(),
             today,
             existing_sched,
         }
@@ -113,8 +114,20 @@ impl DatePopoverState {
         self.kind
     }
 
+    pub fn set_kind(&mut self, kind: DatePopoverKind) {
+        self.kind = kind;
+    }
+
     pub fn query(&self) -> &str {
-        &self.query
+        self.input.text()
+    }
+
+    pub fn input(&self) -> &LineInput {
+        &self.input
+    }
+
+    pub fn input_mut(&mut self) -> &mut LineInput {
+        &mut self.input
     }
 
     pub fn today(&self) -> Date {
@@ -122,15 +135,15 @@ impl DatePopoverState {
     }
 
     pub fn set_query(&mut self, query: impl Into<String>) {
-        self.query = query.into();
+        self.input.set_text(query);
     }
 
     pub fn push_str(&mut self, text: &str) {
-        self.query.push_str(text);
+        let _ = self.input.insert_str(text);
     }
 
     pub fn pop_char(&mut self) -> bool {
-        self.query.pop().is_some()
+        self.input.backspace()
     }
 
     pub fn cycle_kind(&mut self) {
@@ -138,7 +151,7 @@ impl DatePopoverState {
     }
 
     pub fn effective_kind(&self) -> DatePopoverKind {
-        let (override_kind, rest) = strip_kind_prefix(&self.query);
+        let (override_kind, rest) = strip_kind_prefix(self.input.text());
         if let Some(kind) = override_kind {
             return kind;
         }
@@ -150,7 +163,7 @@ impl DatePopoverState {
     }
 
     pub fn preview(&self) -> DatePopoverPreview {
-        let trimmed = self.query.trim();
+        let trimmed = self.input.text().trim();
         if trimmed.is_empty() {
             return DatePopoverPreview::Empty;
         }

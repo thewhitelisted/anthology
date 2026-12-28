@@ -6,9 +6,9 @@ use anthology_vault::registry::Dirs;
 use anthology_vault::registry::store::VaultId;
 use gpui::{
     App, Bounds, Context, Div, FocusHandle, Focusable, FontWeight, Hsla, IntoElement, KeyDownEvent,
-    MouseButton, PathPromptOptions, SharedString, Subscription, TitlebarOptions, Window,
-    WindowBounds, WindowControlArea, WindowHandle, WindowOptions, div, point, prelude::*, px, rgba,
-    size,
+    MouseButton, PathPromptOptions, ScrollHandle, SharedString, Subscription, TitlebarOptions,
+    Window, WindowBounds, WindowControlArea, WindowHandle, WindowOptions, div, point, prelude::*,
+    px, rgba, size,
 };
 
 use crate::a11y::{LABEL_REMOVE_MISSING_VAULT, a11y_tooltip};
@@ -29,6 +29,7 @@ pub struct VaultPickerWindow {
     controller: Option<VaultRegistryController>,
     state: VaultPickerState,
     focus_handle: FocusHandle,
+    sidebar_scroll: ScrollHandle,
     start_watcher: bool,
 }
 
@@ -60,6 +61,7 @@ impl VaultPickerWindow {
             controller,
             state,
             focus_handle,
+            sidebar_scroll: ScrollHandle::new(),
             start_watcher: false,
         }
     }
@@ -668,15 +670,19 @@ impl VaultPickerWindow {
             return;
         }
 
-        if key == "up" {
+        if key == "up" || (!mods.control && !mods.alt && !mods.platform && key == "k") {
             self.state.move_up();
+            self.sidebar_scroll
+                .scroll_to_item(1 + self.state.selected_recent);
             cx.stop_propagation();
             cx.notify();
             return;
         }
 
-        if key == "down" {
+        if key == "down" || (!mods.control && !mods.alt && !mods.platform && key == "j") {
             self.state.move_down();
+            self.sidebar_scroll
+                .scroll_to_item(1 + self.state.selected_recent);
             cx.stop_propagation();
             cx.notify();
             return;
@@ -697,15 +703,16 @@ impl VaultPickerWindow {
     fn render_sidebar(&self, now: i64, cx: &mut Context<Self>) -> Div {
         let theme = self.theme.clone();
 
-        let mut recent_list = div().flex().flex_col().gap(px(2.0)).w_full();
+        let mut recent_items: Vec<gpui::AnyElement> = Vec::new();
         if self.state.recent.is_empty() {
-            recent_list = recent_list.child(
+            recent_items.push(
                 div()
                     .px(px(8.0))
                     .py(px(8.0))
                     .text_size(px(12.0))
                     .text_color(theme.text_muted)
-                    .child("No recent vaults yet."),
+                    .child("No recent vaults yet.")
+                    .into_any_element(),
             );
         } else {
             for (index, item) in self.state.recent.iter().enumerate() {
@@ -786,7 +793,7 @@ impl VaultPickerWindow {
                             .text_ellipsis()
                             .child(SharedString::from(meta_line)),
                     );
-                recent_list = recent_list.child(row);
+                recent_items.push(row.into_any_element());
             }
         }
 
@@ -969,25 +976,21 @@ impl VaultPickerWindow {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.sidebar_scroll)
                     .p(px(10.0))
                     .flex()
                     .flex_col()
-                    .gap(px(12.0))
+                    .gap(px(4.0))
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .px(px(8.0))
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text_muted)
-                                    .child("Recent vaults"),
-                            )
-                            .child(recent_list),
+                            .px(px(8.0))
+                            .pb(px(2.0))
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.text_muted)
+                            .child("Recent vaults"),
                     )
+                    .children(recent_items)
                     .children(missing_section),
             )
             .when(has_recent, |el| {
