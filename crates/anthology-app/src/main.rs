@@ -89,6 +89,7 @@ fn startup(arg: Option<PathBuf>) -> Result<Startup, String> {
 }
 
 fn main() -> ExitCode {
+    anthology_app::crash_log::install_panic_hook();
     let startup_state = match startup(env::args_os().nth(1).map(PathBuf::from)) {
         Ok(startup) => startup,
         Err(err) => {

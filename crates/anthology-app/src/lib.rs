@@ -1,9 +1,11 @@
+pub mod a11y;
 pub mod agenda_view;
 pub mod backlinks;
 pub mod caret_blink;
 pub mod clock;
 pub mod command_palette;
 pub mod command_registry;
+pub mod crash_log;
 pub mod date_popover;
 pub mod editor_state;
 pub mod editor_view;
@@ -35,6 +37,15 @@ pub mod vim_host;
 pub mod workspace;
 pub mod workspace_view;
 
+pub use a11y::{
+    A11yTooltip, LABEL_AGENDA_CHECKBOX, LABEL_AGENDA_REPEAT, LABEL_CLOSE_DIRTY_TAB,
+    LABEL_CLOSE_TAB, LABEL_CLOSE_VERSIONS_PANEL, LABEL_DISMISS_NOTICE, LABEL_HIDE_SIDEBAR,
+    LABEL_READ_ONLY_NON_UTF8, LABEL_REMOVE_MISSING_VAULT, LABEL_SHOW_SIDEBAR,
+    LABEL_TAB_DOWNLOADING, LABEL_TOGGLE_AGENDA, LABEL_TOGGLE_BACKLINKS, LABEL_TOGGLE_VERSIONS,
+    REDUCED_MOTION_ENV, a11y_tooltip, agenda_ignored_token_label, agenda_section_flagged_label,
+    modal_animation_duration, parse_reduced_motion_value, prefers_reduced_motion,
+    resolve_reduced_motion,
+};
 pub use agenda_view::{
     AgendaNavItem, AgendaState, AgendaTaskItem, SECTION_ORDER, section_title,
     split_title_and_inline_tags,
@@ -45,6 +56,11 @@ pub use command_palette::{CommandMatch, CommandPaletteState, rank_commands};
 pub use command_registry::{
     CommandAction, CommandInfo, CommandRegistry, CommandResult, RepeatCompletion, TaskCommand,
     repeat_completion_toast,
+};
+pub use crash_log::{
+    CrashReport, DEFAULT_MAX_CRASH_LOGS, crash_log_dir_for_home, crash_log_filename,
+    default_crash_log_dir, install_panic_hook, install_panic_hook_in, is_crash_log_filename,
+    prune_crash_logs, write_crash_log,
 };
 pub use date_popover::{
     DATE_POPOVER_W, DatePopoverKind, DatePopoverPreview, DatePopoverState, DatePopoverTrigger,

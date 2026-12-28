@@ -126,6 +126,9 @@ pub fn kind(path: &str) -> Kind {
     {
         return Kind::NoComments;
     }
+    if path.starts_with("packaging/macos/") && matches!(extension, Some("plist" | "entitlements")) {
+        return Kind::NoComments;
+    }
     match name {
         ".gitignore" => return Kind::IgnoreFile,
         "Cargo.lock" | "LICENSE-APACHE" | "LICENSE-MIT" | "lean-toolchain" | ".gitkeep" => {

@@ -22,6 +22,7 @@ use gpui::{
 };
 use jiff::civil::Date;
 
+use crate::a11y::prefers_reduced_motion;
 use crate::caret_blink::CaretBlink;
 use crate::clock::{local_now, until_next_date_check};
 use crate::command_registry::{CommandAction, RepeatCompletion, TaskCommand};
@@ -299,6 +300,9 @@ impl EditorView {
             note.state().set_status_message(err.to_owned());
         }
         let initial_stamp = note.state().edit_stamp();
+        let now = Instant::now();
+        let mut blink = CaretBlink::new(now);
+        blink.set_reduced_motion(prefers_reduced_motion(), now);
         Self {
             note,
             vim,
@@ -310,7 +314,7 @@ impl EditorView {
             mouse: MouseSelection::default(),
             marked_range: None,
             layout_key: None,
-            blink: CaretBlink::new(Instant::now()),
+            blink,
             last_input_key: None,
             feedback: None,
             toast: None,
@@ -333,6 +337,14 @@ impl EditorView {
 
     pub fn is_source_mode(&self) -> bool {
         self.source_mode
+    }
+
+    pub fn reduced_motion(&self) -> bool {
+        self.blink.reduced_motion()
+    }
+
+    pub fn set_reduced_motion(&mut self, reduced: bool) {
+        self.blink.set_reduced_motion(reduced, Instant::now());
     }
 
     pub fn set_source_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
