@@ -53,6 +53,47 @@ pub struct CommandInfo {
     pub shortcut: Option<String>,
 }
 
+impl CommandInfo {
+    pub fn category(&self) -> &'static str {
+        let name = self.name.as_str();
+        if name.starts_with("task.") {
+            return "Tasks";
+        }
+        if name.starts_with("file.") || name.starts_with("note.") || name.starts_with("vault.") {
+            return "File";
+        }
+        if name.starts_with("edit.")
+            || name.starts_with("list.")
+            || name == "view.source_mode"
+            || name == "view.toggle_caret_shape"
+        {
+            return "Editor";
+        }
+        if name.starts_with("view.")
+            || name.starts_with("agenda.")
+            || name.starts_with("backlinks.")
+            || name.starts_with("versions.")
+            || name.starts_with("sidebar.")
+            || name.starts_with("theme.")
+        {
+            return "View";
+        }
+        if name.starts_with("link.") || name.starts_with("date.") || name.starts_with("math.") {
+            return "Insert";
+        }
+        if name.starts_with("window.") || name.starts_with("pane.") {
+            return "Window";
+        }
+        if name.starts_with("search.") {
+            return "Search";
+        }
+        if name.starts_with("vim.") {
+            return "Vim";
+        }
+        "General"
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskCommand {
     Toggle,
