@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::Rc;
 
+use anthology_parse::Document;
 use anthology_text::Content;
 use anthology_vault::disk_guard::DiskHash;
 
@@ -165,6 +166,10 @@ impl NoteText<'_> {
 
     pub fn content(&self) -> Option<&Content> {
         self.0.state.content()
+    }
+
+    pub fn document(&self) -> &Document {
+        self.0.state.document()
     }
 
     pub fn file_path(&self) -> Option<&Path> {
