@@ -21,6 +21,9 @@ pub enum CommandAction {
     ToggleVersions,
     ToggleAgenda,
     ToggleBacklinks,
+    ToggleSidebar,
+    RevealCurrentNote,
+    ToggleTheme,
     NewNote,
     CloseTab,
     ForceCloseTab,
@@ -154,6 +157,12 @@ impl CommandRegistry {
                 "Open vault\u{2026}",
                 Some("\u{21E7}\u{2318}O"),
             ),
+            (
+                "sidebar.toggle",
+                "Toggle File Tree",
+                Some("\u{2303}\u{2318}S"),
+            ),
+            ("sidebar.reveal", "Reveal Current Note", None),
             ("agenda.toggle", "Toggle Agenda", Some("\u{2318}J")),
             (
                 "backlinks.toggle",
@@ -166,6 +175,7 @@ impl CommandRegistry {
                 "Toggle Previous Versions",
                 Some("\u{2325}\u{2318}H"),
             ),
+            ("theme.toggle", "Toggle Dark Mode", None),
             ("view.toggle_vim", "Toggle Vim mode", None),
             (
                 "view.toggle_caret_shape",
@@ -283,10 +293,13 @@ impl CommandRegistry {
             "palette.open" => CommandResult::action(CommandAction::OpenCommandPalette),
             "search.open" => CommandResult::action(CommandAction::OpenFullTextSearch),
             "vault.picker" => CommandResult::action(CommandAction::OpenVaultPicker),
+            "sidebar.toggle" => CommandResult::action(CommandAction::ToggleSidebar),
+            "sidebar.reveal" => CommandResult::action(CommandAction::RevealCurrentNote),
             "agenda.toggle" => CommandResult::action(CommandAction::ToggleAgenda),
             "backlinks.toggle" => CommandResult::action(CommandAction::ToggleBacklinks),
             "workspace.split_right" => CommandResult::action(CommandAction::SplitRight),
             "versions.toggle" => CommandResult::action(CommandAction::ToggleVersions),
+            "theme.toggle" => CommandResult::action(CommandAction::ToggleTheme),
             "view.toggle_vim" => CommandResult::action(CommandAction::ToggleVim),
             "view.toggle_caret_shape" => {
                 state.toggle_caret_shape();

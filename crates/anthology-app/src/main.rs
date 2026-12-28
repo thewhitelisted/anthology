@@ -8,7 +8,7 @@ use anthology_app::vault_picker::{VaultPaths, VaultRegistryController, vault_pat
 use anthology_app::versions::now_epoch_secs;
 use anthology_app::{
     EditorState, WorkspaceView, bind_editor_keys, bind_quit, bind_workspace_keys,
-    load_bundled_fonts,
+    load_bundled_fonts, register_app_menus,
 };
 use anthology_vault::registry::Dirs;
 use anthology_vault::registry::store::VaultId;
@@ -102,6 +102,7 @@ fn main() -> ExitCode {
         bind_editor_keys(cx);
         bind_workspace_keys(cx);
         bind_quit(cx);
+        register_app_menus(cx);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit();

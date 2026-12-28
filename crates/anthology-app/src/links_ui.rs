@@ -727,6 +727,25 @@ pub fn rename_note_in_vault(
     new_name_or_rel: &str,
 ) -> Result<RenameOutcome, RenameError> {
     let new_rel = resolve_rename_destination(old_rel, new_name_or_rel)?;
+    rename_note_in_vault_to_rel(vault_root, old_rel, &new_rel)
+}
+
+pub fn rename_note_in_vault_to_rel(
+    vault_root: &Path,
+    old_rel: &Path,
+    new_rel: &Path,
+) -> Result<RenameOutcome, RenameError> {
+    if new_rel.as_os_str().is_empty() {
+        return Err(RenameError::EmptyName);
+    }
+    if !is_vault_relative(new_rel) || is_hidden(new_rel) {
+        return Err(RenameError::InvalidPath(
+            new_rel.to_string_lossy().into_owned(),
+        ));
+    }
+    if new_rel == old_rel {
+        return Err(RenameError::Unchanged);
+    }
     let old_str = old_rel.to_string_lossy().replace('\\', "/");
     let new_str = new_rel.to_string_lossy().replace('\\', "/");
     let old_fp = FilePath::new(&old_str).map_err(|_| RenameError::InvalidPath(old_str.clone()))?;
@@ -774,7 +793,7 @@ pub fn rename_note_in_vault(
     let renamed = rewrite_vault(&link_spans, &change, &notes);
 
     let old_abs = vault_root.join(old_rel);
-    let new_abs = vault_root.join(&new_rel);
+    let new_abs = vault_root.join(new_rel);
     if let Some(parent) = new_abs.parent() {
         fs::create_dir_all(parent).map_err(RenameError::Io)?;
     }
@@ -793,7 +812,7 @@ pub fn rename_note_in_vault(
     let files_updated = renamed.edits.len();
     Ok(RenameOutcome {
         old_rel: old_rel.to_path_buf(),
-        new_rel,
+        new_rel: new_rel.to_path_buf(),
         old_abs,
         new_abs,
         links_updated,
