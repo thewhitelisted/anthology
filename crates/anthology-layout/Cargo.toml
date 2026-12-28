@@ -10,8 +10,13 @@ anthology-parse = { path = "../anthology-parse" }
 anthology-text = { path = "../anthology-text" }
 
 [dev-dependencies]
+criterion = { workspace = true }
 proptest = "1"
 test-knobs = { path = "../../tools/test-knobs" }
+
+[[bench]]
+name = "layout_bench"
+harness = false
 
 [lints]
 workspace = true
