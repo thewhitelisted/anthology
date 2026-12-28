@@ -10,6 +10,7 @@ use anthology_vim::{CommandCatalogue, CommandName, Invocation};
 use jiff::civil::Date;
 
 use crate::editor_state::EditorState;
+use crate::integrity::DELETED_CLOSE;
 use crate::list_editing::toggle_lines;
 use crate::task_line::Kind;
 use crate::workspace_view::CONFLICTED_CLOSE;
@@ -22,11 +23,16 @@ pub enum CommandAction {
     ToggleBacklinks,
     ToggleSourceMode,
     ImportVimConfig,
+    ToggleSidebar,
+    RevealCurrentNote,
+    ToggleTheme,
+    NewNote,
     CloseTab,
     ForceCloseTab,
     OpenFileFinder,
     OpenCommandPalette,
     OpenFullTextSearch,
+    OpenVaultPicker,
     OpenLinkPicker,
     OpenDatePopover,
     RenameNote,
@@ -143,6 +149,7 @@ impl CommandRegistry {
                 "Line \u{2194} bullet",
                 Some("\u{21E7}\u{2318}L"),
             ),
+            ("file.new", "New note", Some("\u{2318}N")),
             ("task.date_popover", "Set task date", None),
             ("link.insert", "Insert link", Some("\u{2318}K")),
             ("link.follow", "Follow link", None),
@@ -158,6 +165,17 @@ impl CommandRegistry {
             ("finder.open", "Find file", Some("\u{2318}P")),
             ("palette.open", "Command palette", Some("\u{21E7}\u{2318}P")),
             ("search.open", "Full-text search", Some("\u{21E7}\u{2318}F")),
+            (
+                "vault.picker",
+                "Open vault\u{2026}",
+                Some("\u{21E7}\u{2318}O"),
+            ),
+            (
+                "sidebar.toggle",
+                "Toggle File Tree",
+                Some("\u{2303}\u{2318}S"),
+            ),
+            ("sidebar.reveal", "Reveal Current Note", None),
             ("agenda.toggle", "Toggle Agenda", Some("\u{2318}J")),
             (
                 "backlinks.toggle",
@@ -175,6 +193,7 @@ impl CommandRegistry {
                 "Toggle Previous Versions",
                 Some("\u{2325}\u{2318}H"),
             ),
+            ("theme.toggle", "Toggle Dark Mode", None),
             ("view.toggle_vim", "Toggle Vim mode", None),
             ("vim.import_config", "Import .vimrc config", None),
             (
@@ -256,6 +275,7 @@ impl CommandRegistry {
             ),
             "task.toggle_line" => toggle_line_kind(Kind::Task, invocation, state),
             "task.toggle_bullet" => toggle_line_kind(Kind::Bullet, invocation, state),
+            "file.new" => CommandResult::action(CommandAction::NewNote),
             "task.date_popover" => CommandResult::action(CommandAction::OpenDatePopover),
             "link.insert" => CommandResult::action(CommandAction::OpenLinkPicker),
             "link.follow" | "link.follow_file" => {
@@ -280,6 +300,10 @@ impl CommandRegistry {
                     state.set_status_message(CONFLICTED_CLOSE);
                     return CommandResult::noop();
                 }
+                if state.is_deleted_on_disk() {
+                    state.set_status_message(DELETED_CLOSE);
+                    return CommandResult::noop();
+                }
                 if state.is_dirty() && state.file_path().is_some() {
                     match state.save() {
                         Ok(_) => CommandResult::action(CommandAction::CloseTab),
@@ -297,6 +321,9 @@ impl CommandRegistry {
             "finder.open" => CommandResult::action(CommandAction::OpenFileFinder),
             "palette.open" => CommandResult::action(CommandAction::OpenCommandPalette),
             "search.open" => CommandResult::action(CommandAction::OpenFullTextSearch),
+            "vault.picker" => CommandResult::action(CommandAction::OpenVaultPicker),
+            "sidebar.toggle" => CommandResult::action(CommandAction::ToggleSidebar),
+            "sidebar.reveal" => CommandResult::action(CommandAction::RevealCurrentNote),
             "agenda.toggle" => CommandResult::action(CommandAction::ToggleAgenda),
             "backlinks.toggle" => CommandResult::action(CommandAction::ToggleBacklinks),
             "workspace.split_right" => CommandResult::action(CommandAction::SplitRight),
@@ -306,6 +333,7 @@ impl CommandRegistry {
             "window.focus_down" => CommandResult::action(CommandAction::WindowFocusDown),
             "window.focus_next" => CommandResult::action(CommandAction::WindowFocusNext),
             "versions.toggle" => CommandResult::action(CommandAction::ToggleVersions),
+            "theme.toggle" => CommandResult::action(CommandAction::ToggleTheme),
             "view.toggle_vim" => CommandResult::action(CommandAction::ToggleVim),
             "vim.import_config" => CommandResult::action(CommandAction::ImportVimConfig),
             "view.source_mode" => CommandResult::action(CommandAction::ToggleSourceMode),

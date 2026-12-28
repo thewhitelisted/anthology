@@ -1,5 +1,5 @@
 use std::fmt;
-use std::ops::Index;
+use std::ops::{Index, Range};
 
 use crate::seq::Blocks;
 
@@ -106,6 +106,44 @@ impl Content {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct BlockRef<'a> {
+    offset: usize,
+    block: &'a Block,
+}
+
+impl<'a> BlockRef<'a> {
+    pub fn offset(&self) -> usize {
+        self.offset
+    }
+
+    pub fn span(&self) -> Span {
+        self.block.span().shifted(self.offset as isize)
+    }
+
+    pub fn kind(&self) -> &'a BlockKind {
+        self.block.kind()
+    }
+
+    pub fn relative(&self) -> &'a Block {
+        self.block
+    }
+
+    pub fn node_span(&self, node: &BlockNode) -> Span {
+        node.span.shifted(self.offset as isize)
+    }
+
+    pub fn inline_span(&self, inline: &Inline) -> Span {
+        inline.span().shifted(self.offset as isize)
+    }
+
+    pub fn to_owned_block(&self) -> Block {
+        let mut block = self.block.clone();
+        block.shift(self.offset as isize);
+        block
+    }
+}
+
 #[derive(Clone)]
 pub struct Document {
     pub len: usize,
@@ -124,6 +162,36 @@ impl Document {
 
     pub fn block(&self, index: usize) -> Option<Block> {
         self.blocks.get(index).map(|b| b.absolute())
+    }
+
+    pub fn block_at(&self, pos: usize) -> Option<Block> {
+        self.block_index_at(pos).and_then(|i| self.block(i))
+    }
+
+    pub fn block_ref(&self, index: usize) -> Option<BlockRef<'_>> {
+        self.blocks.get(index).map(|b| BlockRef {
+            offset: b.start,
+            block: b.block,
+        })
+    }
+
+    pub fn block_ref_at(&self, pos: usize) -> Option<BlockRef<'_>> {
+        self.block_index_at(pos).and_then(|i| self.block_ref(i))
+    }
+
+    pub fn blocks_in_range(&self, range: Range<usize>) -> Vec<Block> {
+        let mut out = Vec::new();
+        self.visit_blocks_in_range(range, |b| out.push(b.to_owned_block()));
+        out
+    }
+
+    pub fn visit_blocks_in_range(&self, range: Range<usize>, mut f: impl FnMut(BlockRef<'_>)) {
+        self.blocks.visit_range(range, &mut |located| {
+            f(BlockRef {
+                offset: located.start,
+                block: located.block,
+            });
+        });
     }
 
     pub fn block_index_at(&self, pos: usize) -> Option<usize> {

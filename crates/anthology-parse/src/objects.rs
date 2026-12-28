@@ -24,8 +24,13 @@ impl TextObject {
     }
 }
 
-fn objects_in_block(block: &Block, kind: ObjectKind) -> Vec<TextObject> {
-    let object = |outer, inner| TextObject { kind, outer, inner };
+fn objects_in_block(block: &Block, offset: usize, kind: ObjectKind) -> Vec<TextObject> {
+    let delta = offset as isize;
+    let object = |outer: Span, inner: Span| TextObject {
+        kind,
+        outer: outer.shifted(delta),
+        inner: inner.shifted(delta),
+    };
     let mut found = Vec::new();
     for node in block.nodes() {
         match (kind, &node.kind) {
@@ -111,7 +116,7 @@ impl Document {
     fn block_objects(&self, index: usize, kind: ObjectKind) -> Vec<TextObject> {
         self.blocks
             .get(index)
-            .map(|located| objects_in_block(&located.absolute(), kind))
+            .map(|located| objects_in_block(located.block, located.start, kind))
             .unwrap_or_default()
     }
 

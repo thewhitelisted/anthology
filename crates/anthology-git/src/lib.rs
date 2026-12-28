@@ -9,7 +9,8 @@ pub mod tree;
 pub use error::GitError;
 pub use history::{
     DEFAULT_HEAD_HISTORY_LIMIT, LineDiffStats, VersionEntry, VersionSource, diff_blob_stats,
-    list_file_snapshots, list_head_commits, read_blob, read_blob_utf8, rebuild_versions_from_ref,
+    last_snapshot_paths_at, list_file_snapshots, list_head_commits, read_blob, read_blob_utf8,
+    rebuild_versions_from_ref, snapshot_count_at,
 };
 pub use repo::{
     DEFAULT_AUTHOR_EMAIL, DEFAULT_AUTHOR_NAME, RepoKind, SNAPSHOT_REF, SnapshotRepo,

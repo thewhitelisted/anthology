@@ -1,0 +1,53 @@
+[workspace]
+resolver = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "forbid"
+undocumented_unsafe_blocks = "forbid"
+dbg_macro = "forbid"
+todo = "forbid"
+unimplemented = "forbid"
+
+[package]
+name = "anthology-fuzz"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+anthology-math = { path = "../crates/anthology-math" }
+anthology-parse = { path = "../crates/anthology-parse" }
+anthology-vault = { path = "../crates/anthology-vault" }
+jiff = { version = "1.0.3", default-features = false, features = ["std"] }
+libfuzzer-sys = "0.4"
+
+[[bin]]
+name = "parse_incremental"
+path = "fuzz_targets/parse_incremental.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "writeback"
+path = "fuzz_targets/writeback.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "math_parse"
+path = "fuzz_targets/math_parse.rs"
+test = false
+doc = false
+bench = false
+
+[lints]
+workspace = true

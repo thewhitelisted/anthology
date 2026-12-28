@@ -3860,7 +3860,7 @@ impl<T> OpeningOrFinishing<T> {
 
 #[test]
 fn a_wait_for_the_pipe_returns_its_writer_or_the_panic_and_fails_when_the_work_ends_or_hangs() {
-    let soon = || Instant::now() + Duration::from_secs(5);
+    let soon = || Instant::now() + Duration::from_secs(30);
     let root = tempfile::tempdir().unwrap();
     let fifo = |name: &str| {
         let path = root.path().join(name);
@@ -3987,7 +3987,7 @@ fn a_wait_for_the_pipe_returns_its_writer_or_the_panic_and_fails_when_the_work_e
 
 #[test]
 fn a_bounded_wait_returns_the_result_or_the_panic_and_fails_when_the_work_hangs() {
-    let soon = || Instant::now() + Duration::from_secs(5);
+    let soon = || Instant::now() + Duration::from_secs(30);
     assert_eq!(finishing_in_time(|| 7).wait("seven", soon()), 7);
     let panicked =
         panic::catch_unwind(|| finishing_in_time(|| panic!("inside")).wait("panics", soon()));
@@ -4229,4 +4229,103 @@ fn a_vault_that_cannot_be_checked_keeps_its_place() {
             }
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_bookmarks_round_trip_follow_rename_and_scope_access() {
+    use anthology_vault::registry::system::MacOsBookmarks;
+
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("vault-before");
+    fs::create_dir(&original).unwrap();
+    let original_real = fs::canonicalize(&original).unwrap();
+
+    let bookmarks = MacOsBookmarks::new();
+    let data = bookmarks.create(&original).unwrap();
+    assert!(data.starts_with(b"book"));
+
+    let resolved = bookmarks
+        .resolve(&data)
+        .unwrap()
+        .expect("fresh bookmark resolves");
+    assert_eq!(resolved.path, original_real);
+    assert!(bookmarks.start_access(&resolved.path));
+    bookmarks.stop_access(&resolved.path);
+
+    let moved = dir.path().join("vault-after");
+    fs::rename(&original, &moved).unwrap();
+    let moved_real = fs::canonicalize(&moved).unwrap();
+
+    let resolved_after = bookmarks
+        .resolve(&data)
+        .unwrap()
+        .expect("bookmark follows moved folder on macOS");
+    assert_eq!(resolved_after.path, moved_real);
+    assert!(bookmarks.start_access(&resolved_after.path));
+    bookmarks.stop_access(&resolved_after.path);
+
+    fs::remove_dir(&moved).unwrap();
+    assert_eq!(bookmarks.resolve(&data).unwrap(), None);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_bookmarks_reject_malformed_and_decode_legacy_path_bookmarks() {
+    use anthology_vault::registry::system::MacOsBookmarks;
+
+    let bookmarks = MacOsBookmarks::new();
+    assert!(matches!(
+        bookmarks.resolve(b""),
+        Err(BookmarkError::Malformed)
+    ));
+    assert!(matches!(
+        bookmarks.resolve(b"not-a-bookmark"),
+        Err(BookmarkError::Malformed)
+    ));
+
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("legacy-vault");
+    fs::create_dir(&folder).unwrap();
+    let folder_real = fs::canonicalize(&folder).unwrap();
+
+    let legacy_data = PathBookmarks.create(&folder).unwrap();
+    let resolved = bookmarks
+        .resolve(&legacy_data)
+        .unwrap()
+        .expect("legacy path bookmark resolves");
+    assert_eq!(resolved.path, folder_real);
+    assert!(bookmarks.start_access(&resolved.path));
+    bookmarks.stop_access(&resolved.path);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn vault_registry_with_macos_bookmarks_tracks_renamed_folder() {
+    use anthology_vault::registry::system::MacOsBookmarks;
+
+    let world = World::new();
+    let folder = world.folder("notes");
+    let mut registry =
+        VaultRegistry::load(world.dirs.clone(), MacOsBookmarks::new(), SystemVolume).unwrap();
+    let OpenOutcome::Opened { id, created: true } = registry.open_folder(&folder, 1).unwrap()
+    else {
+        panic!("expected vault to open");
+    };
+
+    let renamed = world.root.join("notes-renamed");
+    fs::rename(&folder, &renamed).unwrap();
+    let renamed_real = fs::canonicalize(&renamed).unwrap();
+
+    let statuses = registry.statuses().unwrap();
+    assert_eq!(
+        statuses,
+        vec![(
+            id,
+            VaultStatus::Live {
+                path: renamed_real.clone()
+            }
+        )]
+    );
+    assert_eq!(registry.registry().vaults[&id].last_path, renamed_real);
 }

@@ -30,7 +30,7 @@ use lines::{content_end, line_start, next_line_start};
 use seq::Blocks;
 
 pub use model::{
-    Ancestors, Block, BlockKind, BlockNode, Children, Content, Diagnostic, Document,
+    Ancestors, Block, BlockKind, BlockNode, BlockRef, Children, Content, Diagnostic, Document,
     EmphasisMarker, Frontmatter, Inline, LineSpan, ListItem, Preorder, Priority, Span, Task,
     TaskState,
 };

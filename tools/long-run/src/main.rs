@@ -12,11 +12,11 @@ use rustix::process::{Pid, Signal, kill_process_group};
 fn main() -> ExitCode {
     match run() {
         Ok(name) => {
-            println!("long run {name}: clean");
+            let _ = writeln!(io::stdout(), "long run {name}: clean");
             ExitCode::SUCCESS
         }
         Err(message) => {
-            eprintln!("{message}");
+            let _ = writeln!(io::stderr(), "{message}");
             ExitCode::FAILURE
         }
     }
@@ -137,8 +137,13 @@ fn run() -> Result<String, String> {
     fs::create_dir_all(&dir).map_err(failed_at("create"))?;
     let header = header(&plan.name, &commit(), &toolchain(), &env, &plan.cargo);
     fs::write(dir.join("run.txt"), &header).map_err(failed_at("write run.txt"))?;
-    print!("{header}");
-    println!("seed {seed}");
+    {
+        let mut shown = io::stdout().lock();
+        shown
+            .write_all(header.as_bytes())
+            .and_then(|()| writeln!(shown, "seed {seed}"))
+            .map_err(failed_at("long-run's own output"))?;
+    }
 
     let (reader, writer) = io::pipe().map_err(failed_at("pipe"))?;
     let mut child = {

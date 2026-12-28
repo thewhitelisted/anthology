@@ -442,6 +442,54 @@ fn a_realistic_note_matches_the_reference_at_every_offset() {
     check_queries(&text, &parse(&text)).unwrap();
 }
 
+#[test]
+fn ranged_block_walk_matches_full_scan_across_offsets_and_ranges() {
+    let text = note::realistic_note(4_000);
+    let doc = parse(&text);
+    let all = doc.blocks();
+    assert!(all.len() > 20);
+
+    for offset in 0..=text.len() {
+        let expected = all
+            .iter()
+            .find(|b| b.span().start <= offset && offset < b.span().end);
+        assert_eq!(doc.block_at(offset).as_ref(), expected);
+        assert_eq!(
+            doc.block_ref_at(offset)
+                .map(|b| b.to_owned_block())
+                .as_ref(),
+            expected
+        );
+    }
+
+    let sample_points: Vec<usize> = (0..=text.len()).step_by(97).chain([text.len()]).collect();
+    for &start in &sample_points {
+        for &end in &sample_points {
+            let expected: Vec<_> = all
+                .iter()
+                .filter(|b| start < end && b.span().start < end && start < b.span().end)
+                .cloned()
+                .collect();
+            let got = doc.blocks_in_range(start..end);
+            assert_eq!(got, expected, "range {start}..{end}");
+            let mut visited = 0usize;
+            doc.visit_blocks_in_range(start..end, |b| {
+                assert_eq!(b.span(), expected[visited].span());
+                visited += 1;
+            });
+            assert_eq!(visited, expected.len(), "visited count for {start}..{end}");
+        }
+    }
+
+    let mid = &all[all.len() / 2];
+    let mut visited = 0usize;
+    doc.visit_blocks_in_range(mid.span().start..mid.span().end, |b| {
+        assert_eq!(b.span(), mid.span());
+        visited += 1;
+    });
+    assert_eq!(visited, 1);
+}
+
 fn markdownish() -> impl Strategy<Value = String> {
     prop::collection::vec(prop::sample::select(FRAGMENTS), 0..30).prop_map(|parts| parts.concat())
 }

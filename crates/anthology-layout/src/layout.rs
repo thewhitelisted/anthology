@@ -103,107 +103,15 @@ impl Layout {
         let viewport_height = sanitize_non_negative(config.viewport_height);
 
         let mut lines: Vec<VisualLineLayout> = Vec::new();
-        let line_count = text.line_count();
-        let text_len = text.len_bytes();
-        let mut logical_line = 0;
-
-        while logical_line < line_count {
-            let Ok(line_range) = text.line_range(logical_line) else {
-                break;
-            };
-
-            if let Some(collapsed) = decorations.collapsed.get(&logical_line)
-                && collapsed.range.start == line_range.start
-                && collapsed_ends_on_line_boundary(text, collapsed.range.end, text_len)
-            {
-                let box_size = measure_box_kind(shaper, &collapsed.box_kind);
-                let width = sanitize_non_negative(box_size.width);
-                let default_h =
-                    sanitize_positive(shaper.line_metrics(RunStyle::BODY).line_height, 1.0);
-                let height = sanitize_positive(box_size.height, default_h);
-                let range = VisualLine::new(collapsed.range.start, collapsed.range.end);
-                lines.push(VisualLineLayout {
-                    range,
-                    logical_line,
-                    runs: vec![InlineRun {
-                        range: collapsed.range.clone(),
-                        kind: RunKind::InlineBox(collapsed.box_kind.clone()),
-                        x: 0.0,
-                        width,
-                    }],
-                    stops: vec![CaretStop {
-                        offset: range.start,
-                        x: 0.0,
-                    }],
-                    y: 0.0,
-                    width,
-                    height,
-                    is_collapsed: true,
-                    block_style: decorations.block_style(logical_line),
-                    strike: None,
-                });
-
-                while logical_line < line_count
-                    && text
-                        .line_range(logical_line)
-                        .is_ok_and(|r| r.start < collapsed.range.end)
-                {
-                    logical_line += 1;
-                }
-                continue;
-            }
-
-            let content_range = text
-                .line_content_range(logical_line)
-                .unwrap_or_else(|_| line_range.clone());
-            let base_style = decorations.base_style(logical_line);
-            let block_style = decorations.block_style(logical_line);
-            let base_height = sanitize_positive(shaper.line_metrics(base_style).line_height, 1.0);
-            let start_x = blockquote_line_start_x(
-                text,
-                logical_line,
-                block_style.blockquote_depth,
-                reveal.is_line_touched(logical_line),
-                shaper,
-            );
-
-            if content_range.is_empty() {
-                lines.push(VisualLineLayout {
-                    range: VisualLine::new(line_range.start, line_range.end),
-                    logical_line,
-                    runs: Vec::new(),
-                    stops: vec![CaretStop {
-                        offset: line_range.start,
-                        x: start_x,
-                    }],
-                    y: 0.0,
-                    width: start_x,
-                    height: base_height,
-                    is_collapsed: false,
-                    block_style,
-                    strike: None,
-                });
-            } else {
-                let logical_runs =
-                    decorations.runs_for_line(text, logical_line, content_range.clone());
-                let units = build_wrap_units(text, &logical_runs, shaper, base_height);
-                wrap_units_into_lines(
-                    &units,
-                    LineWrapContext {
-                        logical_line,
-                        line_range,
-                        content_range,
-                        base_height,
-                        start_x,
-                        block_style,
-                        max_width,
-                    },
-                    &mut lines,
-                );
-            }
-
-            logical_line += 1;
-        }
+        layout_line_range(
+            text,
+            &decorations,
+            &reveal,
+            shaper,
+            max_width,
+            0..text.line_count(),
+            &mut lines,
+        );
 
         if lines.is_empty() {
             let base_height =
@@ -954,7 +862,7 @@ fn blockquote_line_start_x<S: TextShaper>(
     if is_touched {
         return BLOCKQUOTE_BAR_GUTTER;
     }
-    let prefix_w = if let Some(prefix_range) = blockquote_prefix_range(text, line)
+    let prefix_w = if let Some(prefix_range) = blockquote_prefix_range(text, line, depth)
         && let Ok(slice) = text.slice(prefix_range.clone())
         && !slice.is_empty()
     {
@@ -978,19 +886,25 @@ fn blockquote_line_start_x<S: TextShaper>(
 }
 
 fn find_inline_math_inner(document: &Document, run_range: &Range<usize>) -> Option<Range<usize>> {
-    for block in document.blocks() {
-        for node in block.nodes() {
+    let mut found = None;
+    document.visit_blocks_in_range(run_range.clone(), |block| {
+        if found.is_some() {
+            return;
+        }
+        let offset = block.offset();
+        for node in block.relative().nodes() {
             for inline in &node.inlines {
                 if let Inline::Math { span, content, .. } = inline
-                    && span.start == run_range.start
-                    && span.end == run_range.end
+                    && offset + span.start == run_range.start
+                    && offset + span.end == run_range.end
                 {
-                    return Some(content.span.start..content.span.end);
+                    found = Some((offset + content.span.start)..(offset + content.span.end));
+                    return;
                 }
             }
         }
-    }
-    None
+    });
+    found
 }
 
 fn fallback_inline_math_inner(text: &Content, run_range: &Range<usize>) -> Range<usize> {
@@ -1011,17 +925,133 @@ fn find_display_math_content(
     document: &Document,
     run_range: &Range<usize>,
 ) -> Option<(Span, Vec<LineSpan>)> {
-    for block in document.blocks() {
-        for node in block.nodes() {
+    let mut found = None;
+    document.visit_blocks_in_range(run_range.clone(), |block| {
+        if found.is_some() {
+            return;
+        }
+        let owned = block.to_owned_block();
+        for node in owned.nodes() {
             if let BlockKind::DisplayMath { content, .. } = &node.kind
                 && node.span.start < run_range.end
                 && run_range.start < node.span.end
             {
-                return Some((content.span, content.lines.clone()));
+                found = Some((content.span, content.lines.clone()));
+                return;
             }
         }
+    });
+    found
+}
+
+pub(crate) fn layout_line_range<S: TextShaper>(
+    text: &Content,
+    decorations: &DocumentDecorations,
+    reveal: &RevealState,
+    shaper: &S,
+    max_width: Option<f32>,
+    logical_lines: Range<usize>,
+    out: &mut Vec<VisualLineLayout>,
+) {
+    let line_end = logical_lines.end.min(text.line_count());
+    let text_len = text.len_bytes();
+    let mut logical_line = logical_lines.start;
+
+    while logical_line < line_end {
+        let Ok(line_range) = text.line_range(logical_line) else {
+            break;
+        };
+
+        if let Some(collapsed) = decorations.collapsed.get(&logical_line)
+            && collapsed.range.start == line_range.start
+            && collapsed_ends_on_line_boundary(text, collapsed.range.end, text_len)
+        {
+            let box_size = measure_box_kind(shaper, &collapsed.box_kind);
+            let width = sanitize_non_negative(box_size.width);
+            let default_h = sanitize_positive(shaper.line_metrics(RunStyle::BODY).line_height, 1.0);
+            let height = sanitize_positive(box_size.height, default_h);
+            let range = VisualLine::new(collapsed.range.start, collapsed.range.end);
+            out.push(VisualLineLayout {
+                range,
+                logical_line,
+                runs: vec![InlineRun {
+                    range: collapsed.range.clone(),
+                    kind: RunKind::InlineBox(collapsed.box_kind.clone()),
+                    x: 0.0,
+                    width,
+                }],
+                stops: vec![CaretStop {
+                    offset: range.start,
+                    x: 0.0,
+                }],
+                y: 0.0,
+                width,
+                height,
+                is_collapsed: true,
+                block_style: decorations.block_style(logical_line),
+                strike: None,
+            });
+
+            while logical_line < line_end
+                && text
+                    .line_range(logical_line)
+                    .is_ok_and(|r| r.start < collapsed.range.end)
+            {
+                logical_line += 1;
+            }
+            continue;
+        }
+
+        let content_range = text
+            .line_content_range(logical_line)
+            .unwrap_or_else(|_| line_range.clone());
+        let base_style = decorations.base_style(logical_line);
+        let block_style = decorations.block_style(logical_line);
+        let base_height = sanitize_positive(shaper.line_metrics(base_style).line_height, 1.0);
+        let start_x = blockquote_line_start_x(
+            text,
+            logical_line,
+            block_style.blockquote_depth,
+            reveal.is_line_touched(logical_line),
+            shaper,
+        );
+
+        if content_range.is_empty() {
+            out.push(VisualLineLayout {
+                range: VisualLine::new(line_range.start, line_range.end),
+                logical_line,
+                runs: Vec::new(),
+                stops: vec![CaretStop {
+                    offset: line_range.start,
+                    x: start_x,
+                }],
+                y: 0.0,
+                width: start_x,
+                height: base_height,
+                is_collapsed: false,
+                block_style,
+                strike: None,
+            });
+        } else {
+            let logical_runs = decorations.runs_for_line(text, logical_line, content_range.clone());
+            let units = build_wrap_units(text, &logical_runs, shaper, base_height);
+            wrap_units_into_lines(
+                &units,
+                LineWrapContext {
+                    logical_line,
+                    line_range,
+                    content_range,
+                    base_height,
+                    start_x,
+                    block_style,
+                    max_width,
+                },
+                out,
+            );
+        }
+
+        logical_line += 1;
     }
-    None
 }
 
 fn proportional_grapheme_in_range(text: &Content, range: Range<usize>, rel_x: f32) -> usize {

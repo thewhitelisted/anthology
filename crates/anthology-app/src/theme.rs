@@ -3,7 +3,7 @@ use anthology_math::MathFontStyle;
 
 use crate::pill::PillState;
 use crate::shaper::{PILL_FONT_SIZE, PillPart};
-use gpui::{Font, FontStyle, FontWeight, Hsla, Pixels, font, px, rgb, rgba};
+use gpui::{Font, FontStyle, FontWeight, Hsla, Pixels, WindowAppearance, font, px, rgb, rgba};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskTone {
@@ -30,10 +30,12 @@ impl TaskTone {
 
 #[derive(Debug, Clone)]
 pub struct EditorTheme {
+    pub is_dark: bool,
     pub bg: Hsla,
     pub chrome: Hsla,
     pub surface: Hsla,
     pub surface_2: Hsla,
+    pub hover: Hsla,
     pub border: Hsla,
     pub border_strong: Hsla,
     pub text: Hsla,
@@ -53,12 +55,18 @@ pub struct EditorTheme {
     pub danger_soft: Hsla,
     pub danger_line: Hsla,
     pub warning: Hsla,
+    pub warning_soft: Hsla,
     pub warning_line: Hsla,
+    pub diff_add_bg: Hsla,
     pub diff_add_text: Hsla,
+    pub diff_add_mark: Hsla,
+    pub diff_del_bg: Hsla,
     pub diff_del_text: Hsla,
+    pub diff_del_mark: Hsla,
     pub pill_border: Hsla,
     pub pill_text: Hsla,
     pub tag_bg: Hsla,
+    pub scrim: Hsla,
     pub body_font_family: &'static str,
     pub mono_font_family: &'static str,
     pub ui_font_family: &'static str,
@@ -146,11 +154,19 @@ pub struct PillLook {
 
 impl Default for EditorTheme {
     fn default() -> Self {
+        Self::light()
+    }
+}
+
+impl EditorTheme {
+    pub fn light() -> Self {
         Self {
+            is_dark: false,
             bg: rgb(0xFCFCFB).into(),
             chrome: rgb(0xF1F0ED).into(),
             surface: rgb(0xFFFFFF).into(),
             surface_2: rgb(0xF6F5F2).into(),
+            hover: rgba(0x0000000C).into(),
             border: rgb(0xE4E2DD).into(),
             border_strong: rgb(0xCFCCC5).into(),
             text: rgb(0x1D1C1A).into(),
@@ -165,17 +181,23 @@ impl Default for EditorTheme {
             selection: rgb(0xD5E0F6).into(),
             caret: rgb(0x2E59B5).into(),
             cursor_line: rgba(0x2E59B50D).into(),
-            code_bg: rgb(0xF6F5F2).into(),
+            code_bg: rgb(0xF4F3EF).into(),
             danger: rgb(0xB3322A).into(),
             danger_soft: rgb(0xFBEAE7).into(),
             danger_line: rgba(0xB3322A61).into(),
             warning: rgb(0x8F560A).into(),
+            warning_soft: rgb(0xFBF1E0).into(),
             warning_line: rgba(0x8F560A61).into(),
+            diff_add_bg: rgb(0xE3F2E7).into(),
             diff_add_text: rgb(0x1D6638).into(),
+            diff_add_mark: rgb(0xBFE3CA).into(),
+            diff_del_bg: rgb(0xFBE6E2).into(),
             diff_del_text: rgb(0xA0291F).into(),
+            diff_del_mark: rgb(0xF3C3BC).into(),
             pill_border: rgb(0xDBD8D2).into(),
             pill_text: rgb(0x5A5752).into(),
             tag_bg: rgb(0xEFEEEA).into(),
+            scrim: rgba(0xF0EFEC73).into(),
             body_font_family: crate::fonts::BUNDLED_BODY_FAMILY,
             mono_font_family: "Menlo",
             ui_font_family: ".SystemUIFont",
@@ -184,9 +206,62 @@ impl Default for EditorTheme {
             max_measure: 680.0,
         }
     }
-}
 
-impl EditorTheme {
+    pub fn dark() -> Self {
+        Self {
+            is_dark: true,
+            bg: rgb(0x1B1B1A).into(),
+            chrome: rgb(0x232321).into(),
+            surface: rgb(0x2A2A28).into(),
+            surface_2: rgb(0x20201F).into(),
+            hover: rgba(0xFFFFFF0D).into(),
+            border: rgb(0x353431).into(),
+            border_strong: rgb(0x4A4844).into(),
+            text: rgb(0xE8E6E1).into(),
+            text_secondary: rgb(0xBDBAB3).into(),
+            text_muted: rgb(0x999690).into(),
+            syntax: rgb(0x9C9992).into(),
+            accent: rgb(0x86A8F0).into(),
+            accent_ink: rgb(0x14213D).into(),
+            accent_soft: rgb(0x212C44).into(),
+            accent_line: rgba(0x86A8F066).into(),
+            link: rgb(0x8DAEF2).into(),
+            selection: rgb(0x2E3D60).into(),
+            caret: rgb(0x9DB8F4).into(),
+            cursor_line: rgba(0x86A8F00F).into(),
+            code_bg: rgb(0x232321).into(),
+            danger: rgb(0xF07D72).into(),
+            danger_soft: rgb(0x3A2320).into(),
+            danger_line: rgba(0xF07D726B).into(),
+            warning: rgb(0xE2AA55).into(),
+            warning_soft: rgb(0x372B1A).into(),
+            warning_line: rgba(0xE2AA556B).into(),
+            diff_add_bg: rgb(0x1C3024).into(),
+            diff_add_text: rgb(0x8FD3A8).into(),
+            diff_add_mark: rgb(0x2A4A35).into(),
+            diff_del_bg: rgb(0x3A201D).into(),
+            diff_del_text: rgb(0xF29A90).into(),
+            diff_del_mark: rgb(0x5A2C27).into(),
+            pill_border: rgb(0x43423E).into(),
+            pill_text: rgb(0xB3B0A9).into(),
+            tag_bg: rgb(0x2E2E2B).into(),
+            scrim: rgba(0x0A0A0A47).into(),
+            body_font_family: crate::fonts::BUNDLED_BODY_FAMILY,
+            mono_font_family: "Menlo",
+            ui_font_family: ".SystemUIFont",
+            body_font_size: 17.0,
+            body_line_height: 28.0,
+            max_measure: 680.0,
+        }
+    }
+
+    pub fn for_appearance(appearance: WindowAppearance) -> Self {
+        match appearance {
+            WindowAppearance::Dark | WindowAppearance::VibrantDark => Self::dark(),
+            WindowAppearance::Light | WindowAppearance::VibrantLight => Self::light(),
+        }
+    }
+
     fn body_font(&self, weight: FontWeight, emphasis: Emphasis) -> Font {
         Font {
             weight: if emphasis.bold {
