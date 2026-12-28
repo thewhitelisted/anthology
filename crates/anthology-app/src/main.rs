@@ -3,91 +3,93 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anthology_app::launch::{start_from, window_title};
-use anthology_app::session::SESSION_FILE_NAME;
 use anthology_app::vault::{DiskVault, VaultSource};
+use anthology_app::vault_picker::{VaultPaths, VaultRegistryController, vault_paths_for_id};
+use anthology_app::versions::now_epoch_secs;
 use anthology_app::{
     EditorState, WorkspaceView, bind_editor_keys, bind_quit, bind_workspace_keys,
     load_bundled_fonts, register_app_menus,
 };
 use anthology_vault::registry::Dirs;
+use anthology_vault::registry::store::VaultId;
 use gpui::{
     App, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px,
     size,
 };
 
-struct VaultPaths {
-    session_path: PathBuf,
-    external_repo_dir: PathBuf,
-    db_path: PathBuf,
-    stat_cache_path: PathBuf,
-}
-
-fn default_vault_paths(vault_root: &Path) -> Option<VaultPaths> {
-    let home = env::var_os("HOME")?;
-    let dirs = Dirs::for_home(Path::new(&home));
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for byte in vault_root.as_os_str().as_encoded_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    let id = format!("{hash:016x}");
-    let support_dir = dirs.app_support.join("vaults").join(&id);
-    let cache_dir = dirs.caches.join(&id);
-    Some(VaultPaths {
-        session_path: support_dir.join(SESSION_FILE_NAME),
-        external_repo_dir: support_dir.join("repo.git"),
-        db_path: cache_dir.join("index.db"),
-        stat_cache_path: cache_dir.join("stat_cache.json"),
-    })
-}
-
-const SAMPLE_NOTE: &str = "\
----
-tags: [anthology, prototype]
-aliases: [GPUI Prototype]
----
-# Anthology Live Preview Prototype
-
-Move the cursor into `inline code`, [a markdown link](notes/target.md), or $E = mc^2$ to reveal raw syntax.
-
-- [ ] Review soft-wrapped text shaping and mouse hit-testing @due(2026-12-15) !high #m3
-- [x] Verify LayoutQuery adapter with anthology-vim check_layout
-
-$$
-\\int_0^1 x^2 \\, dx = \\frac{1}{3}
-$$
-
-> Press Cmd-Shift-B to toggle Bar vs Block caret reveal, Cmd-Z / Cmd-Shift-Z to undo/redo, and Cmd-S to save.
-";
-
 struct Startup {
     vault: Option<DiskVault>,
+    vault_id: Option<VaultId>,
+    vault_paths: Option<VaultPaths>,
     note: Option<EditorState>,
     notice: Option<String>,
+    open_picker: bool,
+    registry: Option<VaultRegistryController>,
+}
+
+fn default_dirs() -> Option<Dirs> {
+    let home = env::var_os("HOME")?;
+    Some(Dirs::for_home(Path::new(&home)))
 }
 
 fn startup(arg: Option<PathBuf>) -> Result<Startup, String> {
-    let Some(arg) = arg else {
+    let mut registry =
+        default_dirs().and_then(|dirs| VaultRegistryController::load_default(dirs).ok());
+
+    if let Some(arg) = arg {
+        let started = start_from(&arg)?;
+        let (vault_id, vault_paths) = match registry.as_mut() {
+            Some(controller) => {
+                match controller.open_folder(started.vault.root(), now_epoch_secs()) {
+                    Ok(Ok((id, _, _))) => {
+                        let paths = vault_paths_for_id(controller.dirs(), id);
+                        (Some(id), Some(paths))
+                    }
+                    _ => (None, None),
+                }
+            }
+            None => (None, None),
+        };
         return Ok(Startup {
-            vault: None,
-            note: Some(EditorState::from_text(SAMPLE_NOTE)),
-            notice: None,
+            vault: Some(started.vault),
+            vault_id,
+            vault_paths,
+            note: started.note,
+            notice: started.notice,
+            open_picker: false,
+            registry,
         });
-    };
-    let started = start_from(&arg)?;
+    }
+
+    if let Some(controller) = registry.as_mut()
+        && let Ok(Some((id, path))) = controller.last_opened_live_vault()
+        && let Ok(vault) = DiskVault::open(&path)
+    {
+        let paths = vault_paths_for_id(controller.dirs(), id);
+        return Ok(Startup {
+            vault: Some(vault),
+            vault_id: Some(id),
+            vault_paths: Some(paths),
+            note: None,
+            notice: None,
+            open_picker: false,
+            registry,
+        });
+    }
+
     Ok(Startup {
-        vault: Some(started.vault),
-        note: started.note,
-        notice: started.notice,
+        vault: None,
+        vault_id: None,
+        vault_paths: None,
+        note: None,
+        notice: None,
+        open_picker: true,
+        registry,
     })
 }
 
 fn main() -> ExitCode {
-    let Startup {
-        vault,
-        note,
-        notice,
-    } = match startup(env::args_os().nth(1).map(PathBuf::from)) {
+    let startup_state = match startup(env::args_os().nth(1).map(PathBuf::from)) {
         Ok(startup) => startup,
         Err(err) => {
             eprintln!("anthology-app: {err}");
@@ -109,8 +111,8 @@ fn main() -> ExitCode {
         .detach();
 
         let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
-        let title = window_title(vault.as_ref().map(DiskVault::name));
-        let mut startup = Some((vault, note, notice));
+        let title = window_title(startup_state.vault.as_ref().map(DiskVault::name));
+        let mut startup = Some(startup_state);
         let window = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -122,13 +124,20 @@ fn main() -> ExitCode {
                 ..Default::default()
             },
             |window, cx| {
-                let (vault, note, notice) = startup.take().unwrap_or((None, None, None));
-                let had_explicit_note = note.is_some();
-                let vault_paths = vault.as_ref().and_then(|v| default_vault_paths(v.root()));
-                let vault = vault.map(|vault| Box::new(vault) as Box<dyn VaultSource>);
+                let Some(state) = startup.take() else {
+                    return cx.new(|cx| WorkspaceView::new(None, None, None, window, cx));
+                };
+                let had_explicit_note = state.note.is_some();
+                let vault = state.vault.map(|v| Box::new(v) as Box<dyn VaultSource>);
                 cx.new(|cx| {
-                    let mut view = WorkspaceView::new(vault, note, notice, window, cx);
-                    if let Some(paths) = vault_paths {
+                    let mut view = WorkspaceView::new(vault, state.note, state.notice, window, cx);
+                    if let Some(id) = state.vault_id {
+                        view.set_vault_id(id);
+                    }
+                    if let Some(registry) = state.registry {
+                        view.set_vault_registry(registry);
+                    }
+                    if let Some(paths) = state.vault_paths {
                         if !had_explicit_note {
                             view.restore_session_file(&paths.session_path, window, cx);
                         }
@@ -138,6 +147,10 @@ fn main() -> ExitCode {
                             &paths.db_path,
                             Some(paths.stat_cache_path),
                         );
+                        let _ = view.start_watcher(cx);
+                    }
+                    if state.open_picker {
+                        view.open_vault_picker(window, cx);
                     }
                     view
                 })

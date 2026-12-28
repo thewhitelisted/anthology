@@ -12,6 +12,7 @@ pub mod file_tree;
 pub mod fonts;
 pub mod full_text_search;
 pub mod fuzzy_finder;
+pub mod integrity;
 pub mod launch;
 pub mod layout_adapter;
 pub mod links_ui;
@@ -28,6 +29,7 @@ pub mod task_feedback;
 pub mod task_line;
 pub mod theme;
 pub mod vault;
+pub mod vault_picker;
 pub mod versions;
 pub mod vim_host;
 pub mod workspace;
@@ -53,10 +55,10 @@ pub use editor_state::{
     MOUSE_DRAG_THRESHOLD_PX, MouseDragTracker, ViewPosition,
 };
 pub use editor_view::{
-    CancelTask, Copy, Cut, EditorEvent, EditorStatus, EditorView, Paste, Quit, Redo, Save,
-    SelectAll, ShiftTab, ToggleBulletLine, ToggleTask, ToggleTaskLine, Undo, bind_editor_keys,
-    editor_key_bindings, heading_hang_offset, resolve_ime_selection, utf8_offset_to_utf16,
-    utf16_offset_to_utf8,
+    CancelTask, ConflictKeepMine, ConflictTakeTheirs, Copy, Cut, EditorEvent, EditorStatus,
+    EditorView, Paste, Quit, Redo, Save, SelectAll, ShiftTab, ToggleBulletLine, ToggleTask,
+    ToggleTaskLine, Undo, bind_editor_keys, editor_key_bindings, heading_hang_offset,
+    resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
 };
 pub use emphasis_word::{emphasis_delimiters, emphasis_word_at};
 pub use file_tree::{
@@ -67,6 +69,12 @@ pub use file_tree::{
 pub use fonts::{BUNDLED_BODY_FAMILY, load_bundled_fonts};
 pub use full_text_search::{FullTextSearchState, SearchMatch, VaultSearchIndex};
 pub use fuzzy_finder::{FileEntry, FileFinderState, FileMatch, collect_vault_notes, rank_files};
+pub use integrity::{
+    BANNER_H, BYTE_MARKER_RADIUS, CONFLICT_BANNER_TEXT, ConflictDiff, DEFAULT_AUTOSAVE_DELAY,
+    DELETED_BANNER_TEXT, DELETED_CLOSE, DOWNLOAD_FAILED_TEXT, DOWNLOADING_TEXT, DiffItem, DiffLine,
+    DiffLineKind, DiffSegment, DownloadState, IndexingProgress, NonUtf8Line, NonUtf8Span,
+    NonUtf8View, TAB_DOWNLOAD_RING, evicted_banner_text, reveal_in_finder,
+};
 pub use layout_adapter::VimLayoutAdapter;
 pub use links_ui::{
     CreatedNote, ExistingLink, LINK_PICKER_MAX_ROWS, LINK_PICKER_ROW_H, LINK_PICKER_W,
@@ -89,6 +97,12 @@ pub use session::{
 pub use shaper::GpuiTextShaper;
 pub use task_feedback::{CompletionFeedback, Toast};
 pub use theme::{EditorTheme, TaskTone};
+pub use vault_picker::{
+    DiskSnapshotInspector, DynBookmarks, DynVolume, EMPTY_VAULT_HELPER, FolderPickOrigin,
+    LocateAction, MISSING_LABEL, MissingVaultItem, PICKER_HEADER, PICKER_W, RecentVaultItem,
+    RefusalKind, SHEET_W, SnapshotInspector, VaultPaths, VaultPickerState, VaultRegistryController,
+    VaultSheet, create_new_note_in_dir, format_last_opened, vault_display_name, vault_paths_for_id,
+};
 pub use versions::{
     IDLE_SNAPSHOT_DELAY, PANEL_HEADER_H, QUIT_SNAPSHOT_TIMEOUT, SnapshotService, VERSION_ROW_H,
     VaultDbVersionSink, VersionListItem, VersionsPanelState, format_relative_snapshot_age,
@@ -98,8 +112,8 @@ pub use vim_host::{VimHost, VimStepReport};
 pub use workspace::{Closing, Pane, TabState, Workspace};
 pub use workspace_view::{
     AGENDA_MAX_W, AGENDA_ROW_H, AGENDA_SECTION_H, ActiveModal, CloseActiveTab, ConfirmCloseState,
-    NewNote, OpenCommandPalette, OpenFileFinder, OpenFullTextSearch, OpenLinkPicker, RenameNote,
-    RevealCurrentNote, SIDE_PANEL_W, SplitRight, ToggleAgenda, ToggleBacklinks, ToggleSidebar,
-    ToggleTheme, ToggleVersionsPanel, WorkspaceView, allows_quit, bind_quit, bind_workspace_keys,
-    prepare_app_quit, register_app_menus,
+    NewNote, OpenCommandPalette, OpenFileFinder, OpenFullTextSearch, OpenLinkPicker,
+    OpenVaultPicker, RenameNote, RevealCurrentNote, SIDE_PANEL_W, SplitRight, ToggleAgenda,
+    ToggleBacklinks, ToggleSidebar, ToggleTheme, ToggleVersionsPanel, WorkspaceView, allows_quit,
+    bind_quit, bind_workspace_keys, prepare_app_quit, register_app_menus,
 };

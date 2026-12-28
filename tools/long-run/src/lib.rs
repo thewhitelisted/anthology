@@ -209,8 +209,10 @@ fn skip_control_string(chars: &mut Peekable<Chars>) {
                 return;
             }
             '\u{1b}' => {
-                chars.next();
-                if chars.peek() == Some(&'\\') {
+                let mut lookahead = chars.clone();
+                lookahead.next();
+                if lookahead.peek() == Some(&'\\') {
+                    chars.next();
                     chars.next();
                 }
                 return;
@@ -488,6 +490,22 @@ mod tests {
             ("OSC ended by BEL", "a\u{1b}]0;title\u{7}b", "ab"),
             ("OSC ended by ST", "a\u{1b}]8;;https://x\u{1b}\\b", "ab"),
             ("OSC ended by C1 ST", "a\u{1b}]0;t\u{9c}b", "ab"),
+            (
+                "OSC interrupted by CSI",
+                "a\u{1b}]0;title\u{1b}[31mb\u{1b}[0mc",
+                "abc",
+            ),
+            ("OSC interrupted by ESC at end", "a\u{1b}]0;t\u{1b}", "a"),
+            (
+                "OSC interrupted by ESC newline",
+                "a\u{1b}]0;t\u{1b}\nb",
+                "a\nb",
+            ),
+            ("C1 DCS ended by ST", "a\u{90}q#0\u{9c}b", "ab"),
+            ("C1 SOS ended by ST", "a\u{98}msg\u{9c}b", "ab"),
+            ("C1 OSC ended by BEL", "a\u{9d}0;title\u{7}b", "ab"),
+            ("C1 PM ended by ST", "a\u{9e}priv\u{9c}b", "ab"),
+            ("C1 APC ended by ST", "a\u{9f}app\u{9c}b", "ab"),
             ("DCS ended by ST", "a\u{1b}Pq#0\u{1b}\\b", "ab"),
             ("ESC ( B, libtest's reset", "a\u{1b}(Bb", "ab"),
             ("ESC with two intermediates", "a\u{1b}$(Cb", "ab"),
@@ -577,6 +595,26 @@ mod tests {
                  `-p anthology-vault --test crashes`\n"
             ),
             "{text}"
+        );
+    }
+
+    #[test]
+    fn cargo_errors_keeps_indented_lines_only_under_a_failed_list() {
+        assert_eq!(
+            cargo_errors(
+                "    indented before\n\
+                 error: single line\n    \
+                 indented after non-listing\n\
+                 error: 1 target failed:\n    \
+                 `-p x`\n\
+                 plain\n    \
+                 indented after plain\n"
+            ),
+            vec![
+                "error: single line",
+                "error: 1 target failed:",
+                "    `-p x`",
+            ]
         );
     }
 }

@@ -10,6 +10,7 @@ use anthology_vim::{CommandCatalogue, CommandName, Invocation};
 use jiff::civil::Date;
 
 use crate::editor_state::EditorState;
+use crate::integrity::DELETED_CLOSE;
 use crate::list_editing::toggle_lines;
 use crate::task_line::Kind;
 use crate::workspace_view::CONFLICTED_CLOSE;
@@ -29,6 +30,7 @@ pub enum CommandAction {
     OpenFileFinder,
     OpenCommandPalette,
     OpenFullTextSearch,
+    OpenVaultPicker,
     OpenLinkPicker,
     OpenDatePopover,
     RenameNote,
@@ -138,9 +140,9 @@ impl CommandRegistry {
                 "Line \u{2194} bullet",
                 Some("\u{21E7}\u{2318}L"),
             ),
+            ("file.new", "New note", Some("\u{2318}N")),
             ("task.date_popover", "Set task date", None),
             ("link.insert", "Insert link", Some("\u{2318}K")),
-            ("file.new", "New note", Some("\u{2318}N")),
             ("file.rename", "Rename Note", Some("F2")),
             ("file.save", "Save file", Some("\u{2318}S")),
             ("file.reload", "Reload file", Some("\u{2318}R")),
@@ -150,6 +152,11 @@ impl CommandRegistry {
             ("finder.open", "Find file", Some("\u{2318}P")),
             ("palette.open", "Command palette", Some("\u{21E7}\u{2318}P")),
             ("search.open", "Full-text search", Some("\u{21E7}\u{2318}F")),
+            (
+                "vault.picker",
+                "Open vault\u{2026}",
+                Some("\u{21E7}\u{2318}O"),
+            ),
             (
                 "sidebar.toggle",
                 "Toggle File Tree",
@@ -244,9 +251,9 @@ impl CommandRegistry {
             ),
             "task.toggle_line" => toggle_line_kind(Kind::Task, invocation, state),
             "task.toggle_bullet" => toggle_line_kind(Kind::Bullet, invocation, state),
+            "file.new" => CommandResult::action(CommandAction::NewNote),
             "task.date_popover" => CommandResult::action(CommandAction::OpenDatePopover),
             "link.insert" => CommandResult::action(CommandAction::OpenLinkPicker),
-            "file.new" => CommandResult::action(CommandAction::NewNote),
             "file.rename" => CommandResult::action(CommandAction::RenameNote),
             "file.save" => {
                 let mut result = CommandResult::noop();
@@ -262,6 +269,10 @@ impl CommandRegistry {
             "file.close" => {
                 if state.conflict().is_some() {
                     state.set_status_message(CONFLICTED_CLOSE);
+                    return CommandResult::noop();
+                }
+                if state.is_deleted_on_disk() {
+                    state.set_status_message(DELETED_CLOSE);
                     return CommandResult::noop();
                 }
                 if state.is_dirty() && state.file_path().is_some() {
@@ -281,6 +292,7 @@ impl CommandRegistry {
             "finder.open" => CommandResult::action(CommandAction::OpenFileFinder),
             "palette.open" => CommandResult::action(CommandAction::OpenCommandPalette),
             "search.open" => CommandResult::action(CommandAction::OpenFullTextSearch),
+            "vault.picker" => CommandResult::action(CommandAction::OpenVaultPicker),
             "sidebar.toggle" => CommandResult::action(CommandAction::ToggleSidebar),
             "sidebar.reveal" => CommandResult::action(CommandAction::RevealCurrentNote),
             "agenda.toggle" => CommandResult::action(CommandAction::ToggleAgenda),

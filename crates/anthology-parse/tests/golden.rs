@@ -1546,3 +1546,24 @@ fn frontmatter_appears_and_disappears_through_edits_below_the_first_line() {
         BlockKind::Frontmatter(_)
     ));
 }
+
+#[test]
+fn empty_nested_list_item_follows_commonmark_until_text_arrives() {
+    golden(
+        "- a\n  - ",
+        r#########"list "- a\n  - "
+  item d0 "-" "- a\n  - "
+    h2 "a" "a\n  - "
+"#########,
+    );
+    golden(
+        "- a\n  - b",
+        r#########"list "- a\n  - b"
+  item d0 "-" "- a\n  - b"
+    para "a\n"
+    list "- b"
+      item d1 "-" "- b"
+        para "b"
+"#########,
+    );
+}
