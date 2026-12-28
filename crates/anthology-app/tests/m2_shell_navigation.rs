@@ -570,6 +570,7 @@ fn modal_caret_is_visible_on_open_blinks_and_resets_on_input(cx: &mut TestAppCon
     let alpha_path = fs::canonicalize(dir.path().join("projects/alpha.md")).expect("canon alpha");
     let state = EditorState::open_file(&alpha_path).expect("open alpha");
     let (workspace, cx) = open_vault_workspace(cx, dir.path(), Some(state));
+    workspace.update(cx, |ws, cx| ws.set_reduced_motion(false, cx));
 
     assert!(!workspace.read_with(cx, |ws, _| ws.modal_caret_visible(Instant::now())));
 

@@ -11,6 +11,7 @@ use gpui::{
     size,
 };
 
+use crate::a11y::{LABEL_REMOVE_MISSING_VAULT, a11y_tooltip};
 use crate::launch::window_title;
 use crate::theme::EditorTheme;
 use crate::vault::{DiskVault, VaultSource};
@@ -809,7 +810,7 @@ impl VaultPickerWindow {
                         .child("Missing vaults"),
                 );
 
-            for item in &self.state.missing {
+            for (missing_idx, item) in self.state.missing.iter().enumerate() {
                 let missing_id = item.id;
                 let display_path = shorten_home_path(&item.last_path);
                 let hover_surface = theme.chrome;
@@ -915,6 +916,7 @@ impl VaultPickerWindow {
                             )
                             .child(
                                 div()
+                                    .id(("missing-vault-remove", missing_idx))
                                     .w(px(24.0))
                                     .h(px(24.0))
                                     .flex()
@@ -932,6 +934,10 @@ impl VaultPickerWindow {
                                             .border_color(hover_danger_border)
                                             .text_color(hover_danger_text)
                                     })
+                                    .tooltip(a11y_tooltip(
+                                        LABEL_REMOVE_MISSING_VAULT,
+                                        theme.clone(),
+                                    ))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |this, _, _, cx| {

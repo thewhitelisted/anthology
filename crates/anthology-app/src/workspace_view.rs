@@ -24,6 +24,13 @@ use gpui::{
 };
 use jiff::civil::Date;
 
+use crate::a11y::{
+    LABEL_AGENDA_CHECKBOX, LABEL_AGENDA_REPEAT, LABEL_CLOSE_DIRTY_TAB, LABEL_CLOSE_TAB,
+    LABEL_CLOSE_VERSIONS_PANEL, LABEL_DISMISS_NOTICE, LABEL_HIDE_SIDEBAR, LABEL_READ_ONLY_NON_UTF8,
+    LABEL_SHOW_SIDEBAR, LABEL_TAB_DOWNLOADING, LABEL_TOGGLE_AGENDA, LABEL_TOGGLE_BACKLINKS,
+    LABEL_TOGGLE_VERSIONS, a11y_tooltip, agenda_ignored_token_label, agenda_section_flagged_label,
+    prefers_reduced_motion,
+};
 use crate::agenda_view::{AgendaNavItem, AgendaState, section_title};
 use crate::backlinks::{BacklinksPanelState, VaultBacklinksIndex};
 use crate::caret_blink::CaretBlink;
@@ -444,6 +451,7 @@ pub struct WorkspaceView {
     modal_open_id: u64,
     modal_blink: CaretBlink,
     modal_blink_task: Option<Task<()>>,
+    reduced_motion: bool,
     registry: CommandRegistry,
     search_index: Option<VaultSearchIndex>,
     session_path: Option<PathBuf>,
@@ -511,6 +519,10 @@ impl WorkspaceView {
         });
         let initial_theme = EditorTheme::for_appearance(window.appearance());
         let vault_note_count = vault.as_deref().map_or(0, |v| collect_vault_notes(v).len());
+        let reduced_motion = prefers_reduced_motion();
+        let now = Instant::now();
+        let mut modal_blink = CaretBlink::new(now);
+        modal_blink.set_reduced_motion(reduced_motion, now);
         let mut view = Self {
             vault,
             vault_id: None,
@@ -525,8 +537,9 @@ impl WorkspaceView {
             modal_focus: cx.focus_handle(),
             modal: None,
             modal_open_id: 0,
-            modal_blink: CaretBlink::new(Instant::now()),
+            modal_blink,
             modal_blink_task: None,
+            reduced_motion,
             registry: CommandRegistry::new(),
             search_index: None,
             session_path: None,
@@ -984,6 +997,26 @@ impl WorkspaceView {
 
     pub fn modal_caret_visible(&self, at: Instant) -> bool {
         self.modal.is_some() && self.modal_blink.visible(at)
+    }
+
+    pub fn reduced_motion(&self) -> bool {
+        self.reduced_motion
+    }
+
+    pub fn set_reduced_motion(&mut self, reduced: bool, cx: &mut Context<Self>) {
+        self.reduced_motion = reduced;
+        self.modal_blink.set_reduced_motion(reduced, Instant::now());
+        if reduced {
+            self.modal_blink_task = None;
+        }
+        for pane in self.workspace.panes() {
+            for tab in pane.tabs() {
+                tab.editor.update(cx, |editor, _| {
+                    editor.set_reduced_motion(reduced);
+                });
+            }
+        }
+        cx.notify();
     }
 
     pub fn set_search_index(&mut self, index: VaultSearchIndex) {
@@ -4160,6 +4193,7 @@ impl WorkspaceView {
                     .text_color(theme.text_muted)
                     .hover(|s| s.bg(theme.hover))
                     .child("\u{25EB}")
+                    .tooltip(a11y_tooltip(LABEL_SHOW_SIDEBAR, theme.clone()))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
@@ -4194,11 +4228,13 @@ impl WorkspaceView {
                     .rounded_full()
                     .border_2()
                     .border_color(theme.accent)
+                    .tooltip(a11y_tooltip(LABEL_TAB_DOWNLOADING, theme.clone()))
             } else if dirty {
                 div()
                     .id(("tab-dirty", index))
                     .text_color(theme.text_muted)
                     .child(tab_marker(dirty))
+                    .tooltip(a11y_tooltip(LABEL_CLOSE_DIRTY_TAB, theme.clone()))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
@@ -4214,6 +4250,7 @@ impl WorkspaceView {
                     .id(("tab-close", index))
                     .text_color(theme.text_muted)
                     .child(tab_marker(dirty))
+                    .tooltip(a11y_tooltip(LABEL_CLOSE_TAB, theme.clone()))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
@@ -4244,7 +4281,13 @@ impl WorkspaceView {
                     })
                     .when(!is_active, |tab| tab.text_color(theme.text_muted))
                     .when(is_non_utf8, |tab| {
-                        tab.child(div().text_size(px(11.0)).child("\u{1F512}"))
+                        tab.child(
+                            div()
+                                .id(("tab-lock", index))
+                                .text_size(px(11.0))
+                                .child("\u{1F512}")
+                                .tooltip(a11y_tooltip(LABEL_READ_ONLY_NON_UTF8, theme.clone())),
+                        )
                     })
                     .child(SharedString::from(title))
                     .child(marker)
@@ -4306,6 +4349,7 @@ impl WorkspaceView {
                             })
                             .when(!agenda_active, |btn| btn.text_color(theme.text_muted))
                             .child("Agenda")
+                            .tooltip(a11y_tooltip(LABEL_TOGGLE_AGENDA, theme.clone()))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
@@ -4327,6 +4371,7 @@ impl WorkspaceView {
                             })
                             .when(!backlinks_active, |btn| btn.text_color(theme.text_muted))
                             .child(SharedString::from(backlinks_label))
+                            .tooltip(a11y_tooltip(LABEL_TOGGLE_BACKLINKS, theme.clone()))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
@@ -4348,6 +4393,7 @@ impl WorkspaceView {
                             })
                             .when(!versions_active, |btn| btn.text_color(theme.text_muted))
                             .child("Versions")
+                            .tooltip(a11y_tooltip(LABEL_TOGGLE_VERSIONS, theme.clone()))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
@@ -4398,6 +4444,7 @@ impl WorkspaceView {
                     .bg(theme.accent_soft)
                     .text_color(theme.accent)
                     .child("\u{25EB}")
+                    .tooltip(a11y_tooltip(LABEL_HIDE_SIDEBAR, theme.clone()))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
@@ -4854,11 +4901,18 @@ impl WorkspaceView {
                                                 .child(SharedString::from(count.to_string())),
                                         )
                                         .when(flagged > 0, |el| {
-                                            el.child(div().text_color(theme.danger).child(
-                                                SharedString::from(format!(
-                                                    "\u{00B7} \u{26A0} {flagged}"
-                                                )),
-                                            ))
+                                            el.child(
+                                                div()
+                                                    .id(("agenda-section-flagged", idx))
+                                                    .text_color(theme.danger)
+                                                    .tooltip(a11y_tooltip(
+                                                        agenda_section_flagged_label(flagged),
+                                                        theme.clone(),
+                                                    ))
+                                                    .child(SharedString::from(format!(
+                                                        "\u{00B7} \u{26A0} {flagged}"
+                                                    ))),
+                                            )
                                         }),
                                 )
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -4906,6 +4960,7 @@ impl WorkspaceView {
                                 .border_1()
                                 .border_color(theme.border_strong)
                                 .bg(theme.surface)
+                                .tooltip(a11y_tooltip(LABEL_AGENDA_CHECKBOX, theme.clone()))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
@@ -4936,9 +4991,11 @@ impl WorkspaceView {
                         if task.repeat.is_some() {
                             left = left.child(
                                 div()
+                                    .id(("agenda-repeat", idx))
                                     .flex_none()
                                     .text_size(px(12.0))
                                     .text_color(theme.text_muted)
+                                    .tooltip(a11y_tooltip(LABEL_AGENDA_REPEAT, theme.clone()))
                                     .child("\u{21BB}"),
                             );
                         }
@@ -4946,9 +5003,14 @@ impl WorkspaceView {
                         if task.flagged {
                             left = left.child(
                                 div()
+                                    .id(("agenda-flagged", idx))
                                     .flex_none()
                                     .text_size(px(12.0))
                                     .text_color(theme.danger)
+                                    .tooltip(a11y_tooltip(
+                                        agenda_ignored_token_label(None),
+                                        theme.clone(),
+                                    ))
                                     .child("\u{26A0}"),
                             );
                         }
@@ -5211,6 +5273,7 @@ impl WorkspaceView {
                                 .py(px(2.0))
                                 .rounded(px(4.0))
                                 .text_color(theme.text_muted)
+                                .tooltip(a11y_tooltip(LABEL_DISMISS_NOTICE, theme.clone()))
                                 .child(CLOSE_CROSS)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     cx.stop_propagation();
@@ -5588,6 +5651,7 @@ impl WorkspaceView {
                     .rounded(px(4.0))
                     .text_size(px(13.0))
                     .text_color(theme.text_muted)
+                    .tooltip(a11y_tooltip(LABEL_CLOSE_VERSIONS_PANEL, theme.clone()))
                     .child(CLOSE_CROSS)
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
@@ -6412,7 +6476,7 @@ impl WorkspaceView {
             ModalOverlay::ConfirmCloseTab(_) => unreachable!(),
         }
 
-        let card = div()
+        let card_base = div()
             .id("workspace-modal-card")
             .w(px(width))
             .bg(theme.surface)
@@ -6438,41 +6502,53 @@ impl WorkspaceView {
                     .text_size(px(11.0))
                     .text_color(theme.text_muted)
                     .child(footer),
-            )
-            .with_animation(
-                ("modal-card-open", self.modal_open_id),
-                Animation::new(Duration::from_millis(MODAL_ANIM_MS)).with_easing(ease_out_quint()),
-                |card, delta| {
-                    let offset_y = MODAL_ANIM_SLIDE_PX * (1.0 - delta);
-                    card.mt(px(offset_y)).opacity(0.25 + 0.75 * delta)
-                },
             );
-
-        Some(
-            div()
-                .id("workspace-modal-scrim")
-                .absolute()
-                .inset_0()
-                .flex()
-                .flex_col()
-                .items_center()
-                .pt(px(MODAL_TOP))
-                .bg(theme.scrim)
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, window, cx| {
-                        this.close_modal(window, cx);
-                    }),
+        let card = if self.reduced_motion {
+            card_base.into_any_element()
+        } else {
+            card_base
+                .with_animation(
+                    ("modal-card-open", self.modal_open_id),
+                    Animation::new(Duration::from_millis(MODAL_ANIM_MS))
+                        .with_easing(ease_out_quint()),
+                    |card, delta| {
+                        let offset_y = MODAL_ANIM_SLIDE_PX * (1.0 - delta);
+                        card.mt(px(offset_y)).opacity(0.25 + 0.75 * delta)
+                    },
                 )
-                .child(card)
+                .into_any_element()
+        };
+
+        let scrim_base = div()
+            .id("workspace-modal-scrim")
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .pt(px(MODAL_TOP))
+            .bg(theme.scrim)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.close_modal(window, cx);
+                }),
+            )
+            .child(card);
+        let scrim = if self.reduced_motion {
+            scrim_base.into_any_element()
+        } else {
+            scrim_base
                 .with_animation(
                     ("modal-scrim-open", self.modal_open_id),
                     Animation::new(Duration::from_millis(MODAL_ANIM_MS))
                         .with_easing(ease_out_quint()),
                     |scrim, delta| scrim.opacity(delta),
                 )
-                .into_any_element(),
-        )
+                .into_any_element()
+        };
+
+        Some(scrim)
     }
 }
 

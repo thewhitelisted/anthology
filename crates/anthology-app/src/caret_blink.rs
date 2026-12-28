@@ -9,6 +9,7 @@ pub struct CaretBlink {
     last_input: Instant,
     focused: bool,
     composing: bool,
+    reduced_motion: bool,
 }
 
 impl CaretBlink {
@@ -17,7 +18,19 @@ impl CaretBlink {
             last_input: now,
             focused: true,
             composing: false,
+            reduced_motion: false,
         }
+    }
+
+    pub fn reduced_motion(&self) -> bool {
+        self.reduced_motion
+    }
+
+    pub fn set_reduced_motion(&mut self, reduced_motion: bool, now: Instant) {
+        if self.reduced_motion && !reduced_motion {
+            self.last_input = now;
+        }
+        self.reduced_motion = reduced_motion;
     }
 
     pub fn input(&mut self, now: Instant) {
@@ -42,7 +55,7 @@ impl CaretBlink {
         if !self.focused {
             return false;
         }
-        if self.composing {
+        if self.composing || self.reduced_motion {
             return true;
         }
         match self.blink_phase(now) {
@@ -52,7 +65,7 @@ impl CaretBlink {
     }
 
     pub fn next_change(&self, now: Instant) -> Option<Duration> {
-        if !self.focused || self.composing {
+        if !self.focused || self.composing || self.reduced_motion {
             return None;
         }
         let since = now.saturating_duration_since(self.last_input);
