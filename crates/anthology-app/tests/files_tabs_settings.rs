@@ -13,7 +13,7 @@ use anthology_app::{
 };
 use anthology_layout::{Emphasis, RunStyle};
 use anthology_vim::{CommandName, Invocation};
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, Focusable, TestAppContext, VisualTestContext, point, px};
 
 fn open_vault_workspace<'a>(
     cx: &'a mut TestAppContext,
@@ -453,5 +453,111 @@ fn workspace_settings_persist_theme_zoom_global_vim_and_line_numbers(cx: &mut Te
         assert_eq!(ws.settings().theme, ThemePreference::System);
         assert!(ws.reset_zoom(window, cx));
         assert!((ws.settings().body_font_size - DEFAULT_BODY_FONT_SIZE).abs() < f32::EPSILON);
+    });
+}
+
+#[gpui::test]
+fn folder_rename_undo_reverts_descendant_links_and_rebinds_open_tab(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::create_dir_all(dir.path().join("Projects/Sub")).expect("mkdir");
+    fs::write(
+        dir.path().join("Projects/Sub/Plan.md"),
+        "Back to [Index](../../Index.md)\n",
+    )
+    .expect("write plan");
+    fs::write(
+        dir.path().join("Index.md"),
+        "See [Plan](Projects/Sub/Plan.md)\n",
+    )
+    .expect("write index");
+
+    let (ws, cx) = open_vault_workspace(cx, dir.path(), Some("Projects/Sub/Plan.md"));
+    ws.update_in(cx, |ws, window, cx| {
+        ws.toggle_sidebar(window, cx);
+        let vault = ws.vault().map(|v| v.root().to_path_buf());
+        assert!(vault.is_some());
+        let disk = DiskVault::open(dir.path()).expect("open vault");
+        ws.file_tree_mut()
+            .expand_folder(Path::new("Projects"), Some(&disk));
+        ws.rename_entry_inline(Path::new("Projects"), true, false, "Work", window, cx)
+            .expect("rename folder");
+        assert!(ws.file_tree().is_expanded(Path::new("Work")));
+    });
+
+    assert!(dir.path().join("Work/Sub/Plan.md").is_file());
+    assert!(
+        fs::read_to_string(dir.path().join("Index.md"))
+            .expect("read index")
+            .contains("Work/Sub/Plan.md")
+    );
+
+    ws.update_in(cx, |ws, window, cx| {
+        ws.undo_last_rename(window, cx).expect("undo folder rename");
+        assert!(ws.file_tree().is_expanded(Path::new("Projects")));
+    });
+
+    assert!(dir.path().join("Projects/Sub/Plan.md").is_file());
+    assert!(!dir.path().join("Work").exists());
+    assert!(
+        fs::read_to_string(dir.path().join("Index.md"))
+            .expect("read index")
+            .contains("Projects/Sub/Plan.md")
+    );
+    ws.read_with(cx, |ws, cx| {
+        let active_path = ws
+            .focused_editor()
+            .expect("focused editor")
+            .read(cx)
+            .note()
+            .text()
+            .file_path()
+            .expect("file path")
+            .to_path_buf();
+        assert!(active_path.ends_with("Projects/Sub/Plan.md"));
+    });
+}
+
+#[gpui::test]
+fn failed_new_folder_and_failed_trash_surface_errors_and_restore_focus(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let trash = tempfile::tempdir().expect("trash");
+    fs::write(dir.path().join("Keep.md"), "# Keep\n").expect("write keep");
+
+    let (ws, cx) = open_vault_workspace(cx, dir.path(), Some("Keep.md"));
+    ws.update_in(cx, |ws, window, cx| {
+        ws.set_trash_dir_override(Some(trash.path().to_path_buf()));
+        let created = ws.new_folder_in_folder(Path::new(".hidden"), window, cx);
+        assert!(created.is_none());
+        assert!(
+            ws.toast_message()
+                .is_some_and(|msg| msg.starts_with("Failed to create folder:"))
+        );
+
+        ws.request_trash_entry(PathBuf::from("DoesNotExist.md"), false, window, cx);
+        assert_eq!(ws.active_modal(), Some(ActiveModal::ConfirmTrash));
+        assert!(ws.confirm_trash_execute(window, cx).is_err());
+        assert_eq!(ws.active_modal(), None);
+        let editor_focused = ws
+            .focused_editor()
+            .is_some_and(|ed| ed.read(cx).focus_handle(cx).is_focused(window));
+        assert!(editor_focused);
+    });
+}
+
+#[gpui::test]
+fn context_menu_dismisses_on_escape_keystroke(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::write(dir.path().join("Keep.md"), "# Keep\n").expect("write keep");
+
+    let (ws, cx) = open_vault_workspace(cx, dir.path(), Some("Keep.md"));
+    ws.update_in(cx, |ws, window, cx| {
+        ws.open_file_tree_empty_context_menu(point(px(40.0), px(40.0)), window, cx);
+        assert!(ws.has_context_menu());
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    ws.read_with(cx, |ws, _| {
+        assert!(!ws.has_context_menu());
     });
 }

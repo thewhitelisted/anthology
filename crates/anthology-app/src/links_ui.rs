@@ -1197,6 +1197,8 @@ pub fn undo_rename_in_vault(
     for file_edit in &outcome.rewritten_files {
         let current_rel = if file_edit.rel_path == outcome.new_rel {
             outcome.old_rel.clone()
+        } else if let Ok(suffix) = file_edit.rel_path.strip_prefix(&outcome.new_rel) {
+            outcome.old_rel.join(suffix)
         } else {
             file_edit.rel_path.clone()
         };

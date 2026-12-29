@@ -670,6 +670,7 @@ pub struct WorkspaceView {
     _bounds_sub: Subscription,
     closed_tabs: Vec<PathBuf>,
     context_menu: Option<ContextMenuState>,
+    context_menu_focus: FocusHandle,
     trash_dir_override: Option<PathBuf>,
     focus_handle: FocusHandle,
     modal_focus: FocusHandle,
@@ -786,6 +787,7 @@ impl WorkspaceView {
             _bounds_sub: bounds_sub,
             closed_tabs: Vec::new(),
             context_menu: None,
+            context_menu_focus: cx.focus_handle(),
             trash_dir_override: None,
             focus_handle: cx.focus_handle(),
             modal_focus: cx.focus_handle(),
@@ -1087,6 +1089,10 @@ impl WorkspaceView {
         &mut self.file_tree
     }
 
+    pub fn has_context_menu(&self) -> bool {
+        self.context_menu.is_some()
+    }
+
     pub fn focus_file_tree(&self, window: &mut Window) {
         if self.sidebar_open {
             window.focus(&self.file_tree_focus);
@@ -1158,7 +1164,13 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Option<PathBuf> {
         let vault_root = self.vault.as_ref()?.root().to_path_buf();
-        let created_rel = create_folder_in_vault(&vault_root, parent_rel).ok()?;
+        let created_rel = match create_folder_in_vault(&vault_root, parent_rel) {
+            Ok(rel) => rel,
+            Err(err) => {
+                self.show_toast(format!("Failed to create folder: {err}"), window, cx);
+                return None;
+            }
+        };
         if !self.sidebar_open {
             self.sidebar_open = true;
             self.save_session(cx);
@@ -1244,11 +1256,17 @@ impl WorkspaceView {
             return Err("no vault open".to_owned());
         };
         let abs_path = vault_root.join(&state.rel_path);
-        let trashed = match self.trash_dir_override.as_deref() {
+        let trashed = match match self.trash_dir_override.as_deref() {
             Some(dir) => move_to_trash_in(&abs_path, dir),
             None => move_to_trash(&abs_path),
-        }
-        .map_err(|err| err.to_string())?;
+        } {
+            Ok(path) => path,
+            Err(err) => {
+                self.restore_modal_return_focus(window, cx);
+                cx.notify();
+                return Err(err.to_string());
+            }
+        };
 
         let mut to_close: Vec<(usize, usize)> = Vec::new();
         for (pane_idx, pane) in self.workspace.panes().iter().enumerate() {
@@ -3761,16 +3779,26 @@ impl WorkspaceView {
 
         let restored_canon =
             fs::canonicalize(&undone.restored_abs).unwrap_or_else(|_| undone.restored_abs.clone());
+        let is_folder_restore = undone.restored_abs.is_dir();
         for (editor, rel) in tab_rels {
             if rel == outcome.new_rel {
                 editor.update(cx, |ed, cx| {
                     ed.rebind_and_reload(restored_canon.clone(), cx);
+                });
+            } else if is_folder_restore && let Ok(suffix) = rel.strip_prefix(&outcome.new_rel) {
+                let restored_child = restored_canon.join(suffix);
+                editor.update(cx, |ed, cx| {
+                    ed.rebind_and_reload(restored_child, cx);
                 });
             } else if undone.reverted_rel_paths.contains(&rel) {
                 editor.update(cx, |ed, cx| {
                     ed.reload_after_external_rewrite(cx);
                 });
             }
+        }
+        if is_folder_restore {
+            self.file_tree
+                .remap_expanded_folder(&outcome.new_rel, &outcome.old_rel);
         }
 
         if let Some(vault) = self.vault.as_deref() {
@@ -6202,12 +6230,12 @@ impl WorkspaceView {
                     )
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
                             cx.stop_propagation();
                             if let Some((pane, index)) =
                                 this.workspace.position_of(|tab| tab.editor == right_target)
                             {
-                                this.open_tab_context_menu(pane, index, event.position, cx);
+                                this.open_tab_context_menu(pane, index, event.position, window, cx);
                             }
                         }),
                     )
@@ -6475,9 +6503,9 @@ impl WorkspaceView {
             .track_scroll(&self.file_tree_scroll)
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    this.open_file_tree_empty_context_menu(event.position, cx);
+                    this.open_file_tree_empty_context_menu(event.position, window, cx);
                 }),
             )
             .can_drop(|dragged, _, _| {
@@ -6586,6 +6614,7 @@ impl WorkspaceView {
                                 this.open_file_tree_folder_context_menu(
                                     right_path.clone(),
                                     event.position,
+                                    window,
                                     cx,
                                 );
                             }),
@@ -6757,6 +6786,7 @@ impl WorkspaceView {
                                             right_file_path.clone(),
                                             is_md,
                                             event.position,
+                                            window,
                                             cx,
                                         );
                                     },
@@ -9544,6 +9574,13 @@ impl Render for WorkspaceView {
             .text_color(theme.text)
             .key_context("AnthologyWorkspace")
             .track_focus(&self.focus_handle)
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if this.context_menu.is_some() && event.keystroke.key == "escape" {
+                    this.context_menu = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 if this.sidebar_resizing {
                     this.sidebar_width = clamp_sidebar_width(
@@ -9781,6 +9818,7 @@ impl WorkspaceView {
         rel_path: PathBuf,
         is_markdown: bool,
         position: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let parent_folder = rel_path.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -9856,6 +9894,7 @@ impl WorkspaceView {
             },
         ]);
         self.context_menu = Some(ContextMenuState { position, items });
+        window.focus(&self.context_menu_focus);
         cx.notify();
     }
 
@@ -9863,6 +9902,7 @@ impl WorkspaceView {
         &mut self,
         rel_path: PathBuf,
         position: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let items = vec![
@@ -9906,12 +9946,14 @@ impl WorkspaceView {
             },
         ];
         self.context_menu = Some(ContextMenuState { position, items });
+        window.focus(&self.context_menu_focus);
         cx.notify();
     }
 
-    fn open_file_tree_empty_context_menu(
+    pub fn open_file_tree_empty_context_menu(
         &mut self,
         position: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let items = vec![
@@ -9936,6 +9978,7 @@ impl WorkspaceView {
             },
         ];
         self.context_menu = Some(ContextMenuState { position, items });
+        window.focus(&self.context_menu_focus);
         cx.notify();
     }
 
@@ -9944,6 +9987,7 @@ impl WorkspaceView {
         pane: usize,
         index: usize,
         position: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let rel_path = self
@@ -10016,7 +10060,15 @@ impl WorkspaceView {
             ]);
         }
         self.context_menu = Some(ContextMenuState { position, items });
+        window.focus(&self.context_menu_focus);
         cx.notify();
+    }
+
+    fn close_context_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            self.focus_current(window, cx);
+            cx.notify();
+        }
     }
 
     fn execute_context_menu_action(
@@ -10175,25 +10227,23 @@ impl WorkspaceView {
                 .occlude()
                 .absolute()
                 .inset_0()
-                .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                .track_focus(&self.context_menu_focus)
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
-                        this.context_menu = None;
+                        this.close_context_menu(window, cx);
                         cx.stop_propagation();
-                        cx.notify();
                     }
                 }))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.context_menu = None;
-                        cx.notify();
+                    cx.listener(|this, _, window, cx| {
+                        this.close_context_menu(window, cx);
                     }),
                 )
                 .on_mouse_down(
                     MouseButton::Right,
-                    cx.listener(|this, _, _, cx| {
-                        this.context_menu = None;
-                        cx.notify();
+                    cx.listener(|this, _, window, cx| {
+                        this.close_context_menu(window, cx);
                     }),
                 )
                 .child(popup)
