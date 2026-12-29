@@ -254,8 +254,8 @@ fn a_valid_done_token_is_a_quiet_check_pill_that_reveals_per_token() {
         "- [x] shipped @done(2026-12-14) @done(2026-12-01) @done(2027-12-14) @due(2026-12-20)\n";
     for (token, label) in [
         ("@done(2026-12-14)", "✓ Today"),
-        ("@done(2026-12-01)", "✓ Dec 1"),
-        ("@done(2027-12-14)", "✓ Dec 14, 2027"),
+        ("@done(2026-12-01)", "✓ Tue Dec 1"),
+        ("@done(2027-12-14)", "✓ Tue Dec 14, 2027"),
     ] {
         let start = find(text, token);
         let range = start..start + token.len();

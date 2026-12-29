@@ -59,6 +59,58 @@ use crate::theme::{EditorTheme, TaskTone};
 use crate::vault::DiskVault;
 use crate::vim_host::{VimHost, selection_ranges_for_paint};
 
+const EDITOR_PADDING_X: f32 = 52.0;
+
+fn render_fuzzy_highlighted(text: &str, indices: &[u32], theme: &EditorTheme) -> impl IntoElement {
+    let mut row = div().flex().flex_row().items_center();
+    let mut current = String::new();
+    let mut in_match = false;
+
+    for (char_idx, ch) in text.chars().enumerate() {
+        let matched = indices.binary_search(&(char_idx as u32)).is_ok();
+        if matched != in_match && !current.is_empty() {
+            let segment = std::mem::take(&mut current);
+            row = if in_match {
+                row.child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.accent)
+                        .border_b_1()
+                        .border_color(theme.accent_line)
+                        .child(SharedString::from(segment)),
+                )
+            } else {
+                row.child(
+                    div()
+                        .text_color(theme.text)
+                        .child(SharedString::from(segment)),
+                )
+            };
+        }
+        in_match = matched;
+        current.push(ch);
+    }
+    if !current.is_empty() {
+        row = if in_match {
+            row.child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.accent)
+                    .border_b_1()
+                    .border_color(theme.accent_line)
+                    .child(SharedString::from(current)),
+            )
+        } else {
+            row.child(
+                div()
+                    .text_color(theme.text)
+                    .child(SharedString::from(current)),
+            )
+        };
+    }
+    row
+}
+
 actions!(
     anthology_editor,
     [
@@ -2266,7 +2318,7 @@ impl EditorView {
 
     fn current_scrollbar_geometry(&self) -> Option<(OverlayScrollbarGeometry, Bounds<Pixels>)> {
         let layout = self.last_layout.as_ref()?;
-        let bounds = self.last_root_bounds.or(self.last_bounds)?;
+        let bounds = self.last_bounds.or(self.last_root_bounds)?;
         let viewport_h = pixels_to_f32(bounds.size.height);
         let geom = overlay_scrollbar_geometry(
             self.note.text().scroll_y(),
@@ -3004,26 +3056,13 @@ impl Element for EditorCanvasElement {
             let end_idx = idx;
             let first = &all_lines[start_idx];
             let last = &all_lines[end_idx];
-            let pad_y = 6.0_f32;
-            let box_top = first.y - scroll_y - pad_y;
-            let box_bottom = last.y + last.height - scroll_y + pad_y;
-            if box_bottom >= 0.0 && box_top <= height {
-                block_decorations.push(quad(
-                    Bounds::new(
-                        point(content_left - px(12.0), bounds.top() + px(box_top)),
-                        size(content_w + px(24.0), px((box_bottom - box_top).max(1.0))),
-                    ),
-                    px(8.0),
-                    theme.code_bg,
-                    px(0.0),
-                    Hsla::transparent_black(),
-                    BorderStyle::Solid,
-                ));
-                if let Ok(first_range) = content.line_content_range(first.logical_line)
-                    && let Ok(fence_line) = content.slice(first_range)
-                {
+            let lang = content
+                .line_content_range(first.logical_line)
+                .ok()
+                .and_then(|first_range| content.slice(first_range).ok())
+                .map(|fence_line| {
                     let trimmed = fence_line.trim();
-                    let lang = trimmed
+                    trimmed
                         .strip_prefix("```")
                         .or_else(|| trimmed.strip_prefix("~~~"))
                         .map(|rest| {
@@ -3031,20 +3070,46 @@ impl Element for EditorCanvasElement {
                                 .split_whitespace()
                                 .next()
                                 .unwrap_or("")
+                                .to_owned()
                         })
-                        .unwrap_or("");
-                    if !lang.is_empty() {
-                        let shaped_lang = shaper.shape_code_label(lang);
-                        let lang_x = (width - pixels_to_f32(shaped_lang.width) + 2.0).max(0.0);
-                        text_runs.push(PaintedTextRun {
-                            origin: point(
-                                content_left + px(lang_x),
-                                bounds.top() + px(box_top + 6.0),
-                            ),
-                            line_height: px(16.0),
-                            shaped: shaped_lang,
-                        });
-                    }
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default();
+            let first_is_hidden_fence =
+                !first.runs.is_empty() && first.runs.iter().all(|r| r.kind == RunKind::Hidden);
+            let pad_top = if !lang.is_empty() && first_is_hidden_fence {
+                18.0_f32
+            } else {
+                6.0_f32
+            };
+            let pad_bottom = 6.0_f32;
+            let box_top = first.y - scroll_y - pad_top;
+            let box_bottom = last.y + last.height - scroll_y + pad_bottom;
+            if box_bottom >= 0.0 && box_top <= height {
+                let (border_w, border_color) = if theme.is_dark {
+                    (px(1.0), theme.border)
+                } else {
+                    (px(0.0), Hsla::transparent_black())
+                };
+                block_decorations.push(quad(
+                    Bounds::new(
+                        point(content_left, bounds.top() + px(box_top)),
+                        size(content_w, px((box_bottom - box_top).max(1.0))),
+                    ),
+                    px(8.0),
+                    theme.code_bg,
+                    border_w,
+                    border_color,
+                    BorderStyle::Solid,
+                ));
+                if !lang.is_empty() {
+                    let shaped_lang = shaper.shape_code_label(&lang);
+                    let lang_x = (width - pixels_to_f32(shaped_lang.width) - 10.0).max(0.0);
+                    text_runs.push(PaintedTextRun {
+                        origin: point(content_left + px(lang_x), bounds.top() + px(box_top + 4.0)),
+                        line_height: px(16.0),
+                        shaped: shaped_lang,
+                    });
                 }
             }
             idx += 1;
@@ -3636,12 +3701,12 @@ impl EditorView {
                 pixels_to_f32(root_bounds.size.height),
             ),
             (Some(bounds), None) => (
-                76.0,
+                EDITOR_PADDING_X,
                 28.0,
-                pixels_to_f32(bounds.size.width) + 152.0,
+                pixels_to_f32(bounds.size.width) + EDITOR_PADDING_X * 2.0,
                 pixels_to_f32(bounds.size.height) + 56.0,
             ),
-            _ => (76.0, 28.0, 800.0, 600.0),
+            _ => (EDITOR_PADDING_X, 28.0, 800.0, 600.0),
         }
     }
 
@@ -3672,7 +3737,7 @@ impl EditorView {
             InlinePopover::Link(picker) => {
                 let items = picker.items();
                 let visible_count = items.len().clamp(1, LINK_PICKER_MAX_ROWS);
-                let est_h = 26.0 + (visible_count as f32) * LINK_PICKER_ROW_H + 26.0;
+                let est_h = (visible_count as f32) * LINK_PICKER_ROW_H + 34.0;
                 let top = if anchor_y_below + est_h > viewport_h && anchor_y_above > est_h {
                     anchor_y_above - est_h
                 } else {
@@ -3738,10 +3803,12 @@ impl EditorView {
                                                 .min_w_0()
                                                 .overflow_hidden()
                                                 .whitespace_nowrap()
-                                                .text_ellipsis()
                                                 .text_size(px(13.0))
-                                                .text_color(theme.text)
-                                                .child(SharedString::from(m.entry.title.clone())),
+                                                .child(render_fuzzy_highlighted(
+                                                    &m.entry.title,
+                                                    &m.indices,
+                                                    theme,
+                                                )),
                                         ),
                                 )
                                 .when(!m.entry.folder.is_empty(), |el| {
@@ -3834,17 +3901,6 @@ impl EditorView {
                         .font_family(theme.ui_font_family)
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_scroll_wheel(cx.listener(Self::on_link_popover_scroll_wheel))
-                        .child(
-                            div()
-                                .px(px(10.0))
-                                .py(px(6.0))
-                                .border_b_1()
-                                .border_color(theme.border)
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.text_muted)
-                                .child(SharedString::from(picker.header())),
-                        )
                         .child(list)
                         .child(
                             div()
@@ -4231,6 +4287,61 @@ impl EditorView {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(div().px(px(10.0)).pt(px(10.0)).pb(px(6.0)).child(kind_tabs))
                         .when(!date_pop.is_inline(), |el| {
+                            let input = date_pop.input();
+                            let input_text = input.text();
+                            let caret_color = theme.caret;
+                            let caret_bar = move || div().w(px(1.5)).h(px(15.0)).bg(caret_color);
+                            let content_el = if input_text.is_empty() {
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .child(caret_bar())
+                                    .child(
+                                        div()
+                                            .pl(px(2.0))
+                                            .text_color(theme.text_muted)
+                                            .child("tomorrow, +3d, every 2w\u{2026}"),
+                                    )
+                            } else if input.has_selection() {
+                                let sel = input.selection();
+                                let before = input_text[..sel.start].to_owned();
+                                let selected = input_text[sel.start..sel.end].to_owned();
+                                let after = input_text[sel.end..].to_owned();
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .text_color(theme.text)
+                                    .when(!before.is_empty(), |row| {
+                                        row.child(SharedString::from(before))
+                                    })
+                                    .child(
+                                        div()
+                                            .rounded(px(2.0))
+                                            .bg(theme.accent_soft)
+                                            .text_color(theme.text)
+                                            .child(SharedString::from(selected)),
+                                    )
+                                    .when(!after.is_empty(), |row| {
+                                        row.child(SharedString::from(after))
+                                    })
+                            } else {
+                                let before = input.before_cursor().to_owned();
+                                let after = input.after_cursor().to_owned();
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .text_color(theme.text)
+                                    .when(!before.is_empty(), |row| {
+                                        row.child(SharedString::from(before))
+                                    })
+                                    .child(caret_bar())
+                                    .when(!after.is_empty(), |row| {
+                                        row.child(SharedString::from(after))
+                                    })
+                            };
                             el.child(
                                 div().px(px(12.0)).pb(px(6.0)).child(
                                     div()
@@ -4242,18 +4353,7 @@ impl EditorView {
                                         .border_color(theme.accent_line)
                                         .font_family(theme.mono_font_family)
                                         .text_size(px(13.0))
-                                        .text_color(if date_pop.query().is_empty() {
-                                            theme.text_muted
-                                        } else {
-                                            theme.text
-                                        })
-                                        .child(SharedString::from(
-                                            if date_pop.query().is_empty() {
-                                                "tomorrow, +3d, every 2w\u{2026}".to_owned()
-                                            } else {
-                                                date_pop.query().to_owned()
-                                            },
-                                        )),
+                                        .child(content_el),
                                 ),
                             )
                         })
@@ -4323,20 +4423,29 @@ impl EditorView {
             .math_cache
             .render(&tex, false, font_size, theme.text)
             .ok()?;
+        let chip_w = rendered.width.max(18.0);
+        let chip_h = rendered.height.max(18.0);
+        let outer_w = chip_w + 20.0;
+        let outer_h = chip_h + 12.0;
+        let (canvas_x, canvas_y, root_w, root_h) = self.canvas_offset_in_root();
         let (chip_x, chip_y) = match self.last_layout.as_ref() {
             Some(layout) => {
                 let line = layout.visual_line_layout_at(caret);
                 let scroll_y = note.scroll_y();
                 let x = layout.x_of(caret) - heading_hang_offset(line) + self.gutter_width();
-                (
-                    76.0 + x.max(0.0),
-                    28.0 + (line.y - scroll_y) + line.height + 6.0,
-                )
+                let anchor_x = canvas_x + x.max(0.0);
+                let y_below = canvas_y + (line.y - scroll_y) + line.height + 6.0;
+                let y_above = canvas_y + (line.y - scroll_y) - outer_h - 6.0;
+                let clamped_x = anchor_x.clamp(8.0, (root_w - outer_w - 8.0).max(8.0));
+                let clamped_y = if y_below + outer_h > root_h - 8.0 && y_above >= 8.0 {
+                    y_above
+                } else {
+                    y_below.clamp(8.0, (root_h - outer_h - 8.0).max(8.0))
+                };
+                (clamped_x, clamped_y)
             }
-            None => (84.0, 56.0),
+            None => (canvas_x + 8.0, canvas_y + 36.0),
         };
-        let chip_w = rendered.width.max(18.0);
-        let chip_h = rendered.height.max(18.0);
         let rendered_for_paint = rendered.clone();
         let paint_theme = theme.clone();
         let math_cache = self.math_cache.clone();
@@ -4415,8 +4524,8 @@ impl EditorView {
             div()
                 .id("inline-math-chip")
                 .absolute()
-                .left(px(chip_x.min(460.0)))
-                .top(px(chip_y.max(8.0)))
+                .left(px(chip_x))
+                .top(px(chip_y))
                 .px(px(10.0))
                 .py(px(6.0))
                 .rounded(px(8.0))
@@ -4801,10 +4910,11 @@ impl EditorView {
             .id("non-utf8-viewer")
             .flex()
             .flex_col()
+            .items_center()
             .flex_1()
             .w_full()
             .overflow_y_scroll()
-            .px(px(76.0))
+            .px(px(EDITOR_PADDING_X))
             .py(px(28.0))
             .gap(px(4.0))
             .font_family(theme.mono_font_family)
@@ -4876,12 +4986,35 @@ impl EditorView {
             .font_family(theme.ui_font_family);
         match state {
             DownloadState::Downloading { .. } => {
-                center = center.child(
-                    div()
-                        .text_size(px(14.0))
-                        .text_color(theme.text_muted)
-                        .child(DOWNLOADING_TEXT),
-                );
+                center = center
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(36.0))
+                            .h(px(36.0))
+                            .rounded_full()
+                            .border_2()
+                            .border_color(theme.accent_line)
+                            .bg(theme.accent_soft)
+                            .child(Icon::Cloud.render(18.0, theme.accent)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .text_color(theme.text_muted)
+                            .child(DOWNLOADING_TEXT),
+                    )
+                    .child(
+                        div()
+                            .w(px(140.0))
+                            .h(px(3.0))
+                            .rounded(px(2.0))
+                            .bg(theme.border)
+                            .overflow_hidden()
+                            .child(div().h_full().w(px(56.0)).bg(theme.accent)),
+                    );
             }
             DownloadState::Failed { .. } => {
                 center = center
@@ -4901,6 +5034,8 @@ impl EditorView {
                             .text_color(theme.accent_ink)
                             .text_size(px(12.5))
                             .font_weight(FontWeight::MEDIUM)
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.9))
                             .child("Retry")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
@@ -5024,15 +5159,16 @@ impl Render for EditorView {
         } else if let Some(view) = non_utf8_view.as_ref() {
             root = root.child(self.render_non_utf8_viewer(view));
         } else {
-            root = root.child(
+            let mut canvas_area = div().relative().flex().flex_1().min_h_0().w_full().child(
                 div()
                     .id("editor-canvas-viewport")
                     .flex_1()
                     .w_full()
+                    .h_full()
                     .overflow_hidden()
                     .flex()
                     .justify_center()
-                    .px(px(76.0))
+                    .px(px(EDITOR_PADDING_X))
                     .py(px(28.0))
                     .cursor(self.hovered_cursor)
                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
@@ -5055,6 +5191,49 @@ impl Render for EditorView {
                             }),
                     ),
             );
+            if let Some((geom, _)) = self.current_scrollbar_geometry() {
+                let active = self.scrollbar_dragging || self.scrollbar_hovered;
+                let thumb_w = if active { 8.0 } else { 6.0 };
+                let thumb_color = if active {
+                    self.theme.text_muted.alpha(0.55)
+                } else {
+                    self.theme.text_muted.alpha(0.32)
+                };
+                canvas_area = canvas_area.child(
+                    div()
+                        .id("editor-overlay-scrollbar")
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .w(px(14.0))
+                        .cursor(CursorStyle::Arrow)
+                        .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                            if this.scrollbar_hovered != *hovered {
+                                this.scrollbar_hovered = *hovered;
+                                cx.notify();
+                            }
+                        }))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(Self::on_scrollbar_mouse_down),
+                        )
+                        .on_mouse_move(cx.listener(Self::on_mouse_move))
+                        .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+                        .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+                        .child(
+                            div()
+                                .absolute()
+                                .right(px(3.0))
+                                .top(px(geom.thumb_top))
+                                .w(px(thumb_w))
+                                .h(px(geom.thumb_height))
+                                .rounded(px(thumb_w * 0.5))
+                                .bg(thumb_color),
+                        ),
+                );
+            }
+            root = root.child(canvas_area);
         }
 
         if self.vim.is_enabled()
@@ -5091,49 +5270,6 @@ impl Render for EditorView {
                 }
                 root = root.child(strip);
             }
-        }
-
-        if let Some((geom, _)) = self.current_scrollbar_geometry() {
-            let active = self.scrollbar_dragging || self.scrollbar_hovered;
-            let thumb_w = if active { 8.0 } else { 6.0 };
-            let thumb_color = if active {
-                self.theme.text_muted.alpha(0.55)
-            } else {
-                self.theme.text_muted.alpha(0.32)
-            };
-            root = root.child(
-                div()
-                    .id("editor-overlay-scrollbar")
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right_0()
-                    .w(px(14.0))
-                    .cursor(CursorStyle::Arrow)
-                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                        if this.scrollbar_hovered != *hovered {
-                            this.scrollbar_hovered = *hovered;
-                            cx.notify();
-                        }
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(Self::on_scrollbar_mouse_down),
-                    )
-                    .on_mouse_move(cx.listener(Self::on_mouse_move))
-                    .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
-                    .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-                    .child(
-                        div()
-                            .absolute()
-                            .right(px(3.0))
-                            .top(px(geom.thumb_top))
-                            .w(px(thumb_w))
-                            .h(px(geom.thumb_height))
-                            .rounded(px(thumb_w * 0.5))
-                            .bg(thumb_color),
-                    ),
-            );
         }
 
         if let Some(link) = self.hovered_link.as_ref() {

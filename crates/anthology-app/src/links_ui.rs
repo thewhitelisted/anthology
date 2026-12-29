@@ -721,6 +721,17 @@ impl LinkPickerState {
         &self.items
     }
 
+    pub fn total_files(&self) -> usize {
+        self.files.len()
+    }
+
+    pub fn note_match_count(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|item| matches!(item, LinkPickerItem::Note(_)))
+            .count()
+    }
+
     pub fn selected_index(&self) -> usize {
         self.selected
     }
