@@ -9,8 +9,8 @@ use anthology_layout::{
     TokenClass, VisualLineLayout,
 };
 use anthology_math::MathPrimitive;
-use anthology_parse::{BlockKind, Inline, Span, TaskState};
-use anthology_text::INDENT;
+use anthology_parse::{BlockKind, Document, Inline, Span, TaskState};
+use anthology_text::{Edit, INDENT};
 use anthology_vim::{CommandName, Input, Invocation, Location, Mode, NoteId};
 use gpui::{
     App, BorderStyle, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
@@ -32,19 +32,20 @@ use crate::date_popover::{
     existing_sched_on_line, is_task_line_at,
 };
 use crate::editor_state::{BufferChange, EditStamp, EditorState, MouseDragTracker};
+use crate::find_bar::{FindBarField, FindBarState};
 use crate::icons::Icon;
 use crate::integrity::{
     BANNER_H, BYTE_MARKER_RADIUS, CONFLICT_BANNER_TEXT, DEFAULT_AUTOSAVE_DELAY,
     DELETED_BANNER_TEXT, DOWNLOAD_FAILED_TEXT, DOWNLOADING_TEXT, DiffItem, DiffLineKind,
     DownloadState, NonUtf8Span, NonUtf8View, reveal_in_finder,
 };
-use crate::line_input::LineEditOutcome;
+use crate::line_input::{LineEditOutcome, LineInput};
 use crate::links_ui::{
     LINK_PICKER_MAX_ROWS, LINK_PICKER_ROW_H, LINK_PICKER_W, LinkDestination, LinkPickerContext,
     LinkPickerItem, LinkPickerState, ResolvedLinkAt, create_note_in_folder,
     detect_wikilink_trigger, format_note_link, format_url_link,
 };
-use crate::list_editing::enter;
+use crate::list_editing::{enter, outdent_lines, try_indent_lines};
 use crate::math_cache::{DISPLAY_MATH_SPACE_ABOVE, INLINE_MATH_PAD_X, MathRenderCache};
 use crate::math_snippets::{SnippetStack, SnippetTabOutcome};
 use crate::mouse_selection::{MouseSelection, Press, PressOutcome};
@@ -64,6 +65,10 @@ actions!(
     [
         Backspace,
         Delete,
+        DeleteWordBackward,
+        DeleteWordForward,
+        DeleteToLineStart,
+        DeleteToLineEnd,
         Enter,
         Tab,
         ShiftTab,
@@ -76,10 +81,18 @@ actions!(
         SelectRight,
         SelectUp,
         SelectDown,
+        WordLeft,
+        WordRight,
+        SelectWordLeft,
+        SelectWordRight,
         LineStart,
         LineEnd,
         SelectLineStart,
         SelectLineEnd,
+        DocumentStart,
+        DocumentEnd,
+        SelectDocumentStart,
+        SelectDocumentEnd,
         SelectAll,
         Undo,
         Redo,
@@ -88,6 +101,14 @@ actions!(
         Copy,
         Cut,
         Paste,
+        ToggleBold,
+        ToggleItalic,
+        ToggleCode,
+        ToggleStrikethrough,
+        OpenFind,
+        OpenFindReplace,
+        FindNext,
+        FindPrev,
         ToggleCaretShape,
         ToggleSourceMode,
         ToggleTask,
@@ -149,6 +170,10 @@ pub fn editor_key_bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new(BACKSPACE_KEY, Backspace, None),
         KeyBinding::new("delete", Delete, None),
+        KeyBinding::new("alt-backspace", DeleteWordBackward, None),
+        KeyBinding::new("alt-delete", DeleteWordForward, None),
+        KeyBinding::new("cmd-backspace", DeleteToLineStart, None),
+        KeyBinding::new("cmd-delete", DeleteToLineEnd, None),
         KeyBinding::new(ENTER_KEY, Enter, None),
         KeyBinding::new(TAB_KEY, Tab, None),
         KeyBinding::new("shift-tab", ShiftTab, None),
@@ -161,6 +186,10 @@ pub fn editor_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-right", SelectRight, None),
         KeyBinding::new("shift-up", SelectUp, None),
         KeyBinding::new("shift-down", SelectDown, None),
+        KeyBinding::new("alt-left", WordLeft, None),
+        KeyBinding::new("alt-right", WordRight, None),
+        KeyBinding::new("alt-shift-left", SelectWordLeft, None),
+        KeyBinding::new("alt-shift-right", SelectWordRight, None),
         KeyBinding::new("home", LineStart, None),
         KeyBinding::new("end", LineEnd, None),
         KeyBinding::new("cmd-left", LineStart, None),
@@ -169,6 +198,10 @@ pub fn editor_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-end", SelectLineEnd, None),
         KeyBinding::new("cmd-shift-left", SelectLineStart, None),
         KeyBinding::new("cmd-shift-right", SelectLineEnd, None),
+        KeyBinding::new("cmd-up", DocumentStart, None),
+        KeyBinding::new("cmd-down", DocumentEnd, None),
+        KeyBinding::new("cmd-shift-up", SelectDocumentStart, None),
+        KeyBinding::new("cmd-shift-down", SelectDocumentEnd, None),
         KeyBinding::new("cmd-a", SelectAll, None),
         KeyBinding::new("cmd-z", Undo, None),
         KeyBinding::new("cmd-shift-z", Redo, None),
@@ -177,6 +210,15 @@ pub fn editor_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-c", Copy, None),
         KeyBinding::new("cmd-x", Cut, None),
         KeyBinding::new("cmd-v", Paste, None),
+        KeyBinding::new("cmd-b", ToggleBold, None),
+        KeyBinding::new("cmd-i", ToggleItalic, None),
+        KeyBinding::new("cmd-`", ToggleCode, None),
+        KeyBinding::new("cmd-shift-c", ToggleCode, None),
+        KeyBinding::new("cmd-shift-x", ToggleStrikethrough, None),
+        KeyBinding::new("cmd-f", OpenFind, None),
+        KeyBinding::new("cmd-alt-f", OpenFindReplace, None),
+        KeyBinding::new("cmd-g", FindNext, None),
+        KeyBinding::new("cmd-shift-g", FindPrev, None),
         KeyBinding::new("cmd-shift-b", ToggleCaretShape, None),
         KeyBinding::new("cmd-alt-u", ToggleSourceMode, None),
         KeyBinding::new("cmd-enter", ToggleTask, None),
@@ -267,6 +309,13 @@ enum InlinePopover {
     Date(DatePopoverState),
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct EditorContextMenuState {
+    pub x: f32,
+    pub y: f32,
+    pub link: Option<ResolvedLinkAt>,
+}
+
 pub const LINE_NUMBER_GUTTER_W: f32 = 42.0;
 
 pub fn count_words(text: &str) -> usize {
@@ -339,6 +388,8 @@ pub struct EditorView {
     today_override: Option<Date>,
     vault_root: Option<PathBuf>,
     inline_popover: Option<InlinePopover>,
+    find_bar: Option<FindBarState>,
+    context_menu: Option<EditorContextMenuState>,
     math_cache: Arc<MathRenderCache>,
     shaped_line_cache: Arc<ShapedLineCache>,
     block_height_cache: BlockHeightCache,
@@ -410,6 +461,8 @@ impl EditorView {
             today_override: None,
             vault_root: None,
             inline_popover: None,
+            find_bar: None,
+            context_menu: None,
             math_cache: Arc::new(MathRenderCache::new()),
             shaped_line_cache: Arc::new(ShapedLineCache::new()),
             block_height_cache: BlockHeightCache::new(),
@@ -512,11 +565,175 @@ impl EditorView {
     }
 
     pub fn search_match_ranges(&self) -> Vec<Range<usize>> {
+        if let Some(find_bar) = self.find_bar.as_ref() {
+            return find_bar.matches().to_vec();
+        }
         if !self.vim.is_enabled() {
             return Vec::new();
         }
         let text = self.note.text().text();
         self.vim.engine().search_matches(&text)
+    }
+
+    pub fn find_bar(&self) -> Option<&FindBarState> {
+        self.find_bar.as_ref()
+    }
+
+    pub fn find_bar_mut(&mut self) -> Option<&mut FindBarState> {
+        self.find_bar.as_mut()
+    }
+
+    pub fn has_context_menu(&self) -> bool {
+        self.context_menu.is_some()
+    }
+
+    pub fn context_menu(&self) -> Option<&EditorContextMenuState> {
+        self.context_menu.as_ref()
+    }
+
+    pub fn open_context_menu_at(
+        &mut self,
+        x: f32,
+        y: f32,
+        link: Option<ResolvedLinkAt>,
+        cx: &mut Context<Self>,
+    ) {
+        self.inline_popover = None;
+        self.context_menu = Some(EditorContextMenuState { x, y, link });
+        cx.notify();
+    }
+
+    pub fn dismiss_context_menu(&mut self, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn sync_find_bar_matches(&mut self, prefer_offset: usize, scroll_to_active: bool) {
+        let text = self.note.state().text();
+        let active_range = if let Some(fb) = self.find_bar.as_mut() {
+            fb.recompute_matches(&text, prefer_offset);
+            fb.active_match_range()
+        } else {
+            None
+        };
+        if scroll_to_active && let Some(range) = active_range {
+            self.focus_find_match_range(range);
+        }
+    }
+
+    fn focus_find_match_range(&mut self, range: Range<usize>) {
+        self.note.state().set_caret(range.start);
+        if let Some(layout) = self.last_layout.as_mut() {
+            self.note.state().follow_caret(layout);
+        }
+    }
+
+    pub fn open_find(&mut self, replace: bool, cx: &mut Context<Self>) {
+        self.catch_up_with_other_views();
+        self.context_menu = None;
+        self.inline_popover = None;
+        let single_line_sel = self
+            .note
+            .state()
+            .selected_text()
+            .filter(|s| !s.is_empty() && !s.contains('\n') && !s.contains('\r'));
+        let prefer = self.note.state().selected_range().start;
+        if let Some(fb) = self.find_bar.as_mut() {
+            if replace {
+                fb.set_replace_open(true);
+            }
+            if let Some(sel) = single_line_sel {
+                fb.set_query(sel);
+            }
+            fb.set_active_field(FindBarField::Query);
+            fb.query_input_mut().select_all();
+        } else {
+            self.find_bar = Some(FindBarState::new(single_line_sel.as_deref(), replace));
+        }
+        self.sync_find_bar_matches(prefer, true);
+        cx.notify();
+    }
+
+    pub fn close_find(&mut self, cx: &mut Context<Self>) {
+        if self.find_bar.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn find_next(&mut self, cx: &mut Context<Self>) {
+        let range = self.find_bar.as_mut().and_then(FindBarState::next_match);
+        if let Some(range) = range {
+            self.focus_find_match_range(range);
+            cx.notify();
+        }
+    }
+
+    pub fn find_prev(&mut self, cx: &mut Context<Self>) {
+        let range = self.find_bar.as_mut().and_then(FindBarState::prev_match);
+        if let Some(range) = range {
+            self.focus_find_match_range(range);
+            cx.notify();
+        }
+    }
+
+    pub fn replace_current_match(&mut self, cx: &mut Context<Self>) -> bool {
+        self.catch_up_with_other_views();
+        if self.note.state().is_read_only() {
+            return false;
+        }
+        let (range, replacement) = {
+            let Some(fb) = self.find_bar.as_ref() else {
+                return false;
+            };
+            let Some(range) = fb.active_match_range() else {
+                return false;
+            };
+            (range, fb.replacement().to_owned())
+        };
+        let next_prefer = range.start + replacement.len();
+        let Some(applied) = self
+            .note
+            .state()
+            .replace_range_with_edits(range, &replacement)
+        else {
+            return false;
+        };
+        self.snippets.on_edited(&applied);
+        self.vim.notify_edited(&applied);
+        self.sync_find_bar_matches(next_prefer, true);
+        cx.notify();
+        true
+    }
+
+    pub fn replace_all_matches(&mut self, cx: &mut Context<Self>) -> usize {
+        self.catch_up_with_other_views();
+        if self.note.state().is_read_only() {
+            return 0;
+        }
+        let (matches, replacement) = {
+            let Some(fb) = self.find_bar.as_ref() else {
+                return 0;
+            };
+            if fb.matches().is_empty() {
+                return 0;
+            }
+            (fb.matches().to_vec(), fb.replacement().to_owned())
+        };
+        let count = matches.len();
+        let edits: Vec<Edit> = matches
+            .into_iter()
+            .map(|r| Edit::new(r, replacement.clone()))
+            .collect();
+        let Some(applied) = self.note.state().replace_ranges_with_edits(&edits) else {
+            return 0;
+        };
+        self.snippets.on_edited(&applied);
+        self.vim.notify_edited(&applied);
+        let head = self.note.state().selection().head;
+        self.sync_find_bar_matches(head, false);
+        cx.notify();
+        count
     }
 
     pub fn active_error_tooltip(&self) -> Option<String> {
@@ -1367,7 +1584,21 @@ impl EditorView {
         routed
     }
 
+    fn find_bar_after_input_edit(&mut self, query_edited: bool) {
+        if query_edited {
+            let prefer = self.note.state().selection().head;
+            self.sync_find_bar_matches(prefer, true);
+        }
+    }
+
     fn on_backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(fb) = self.find_bar.as_mut() {
+            let is_query = fb.active_field() == FindBarField::Query;
+            let _ = fb.active_input_mut().backspace();
+            self.find_bar_after_input_edit(is_query);
+            cx.notify();
+            return;
+        }
         if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
             && !date_pop.is_inline()
         {
@@ -1380,7 +1611,9 @@ impl EditorView {
         }
         self.catch_up_with_other_views();
         self.marked_range = None;
-        let applied = self.note.state().backspace_with_edits();
+        let applied = self
+            .try_backspace_empty_pair()
+            .or_else(|| self.note.state().backspace_with_edits());
         if let Some(applied) = applied {
             self.snippets.on_edited(&applied);
             self.snippets
@@ -1391,7 +1624,144 @@ impl EditorView {
         }
     }
 
+    fn try_handle_auto_pair(&mut self, new_text: &str) -> bool {
+        self.catch_up_with_other_views();
+        if new_text.len() != 1 || self.note.state().is_read_only() {
+            return false;
+        }
+        let ch = new_text.as_bytes()[0];
+        let (sel, text, in_code_or_verbatim) = {
+            let state = self.note.state();
+            let sel = state.selected_range();
+            let text = state.text();
+            let in_code = is_in_code_or_verbatim(state.document(), sel.start);
+            (sel, text, in_code)
+        };
+
+        if !sel.is_empty() {
+            let Some(close) = auto_close_pair(ch) else {
+                return false;
+            };
+            if in_code_or_verbatim {
+                return false;
+            }
+            let selected = text.get(sel.clone()).unwrap_or_default().to_owned();
+            let wrapped = format!("{}{selected}{}", ch as char, close as char);
+            let applied = self
+                .note
+                .state()
+                .replace_range_with_edits(sel.clone(), &wrapped);
+            if let Some(applied) = applied {
+                self.note
+                    .state()
+                    .set_selection(sel.start + 1, sel.start + 1 + selected.len());
+                self.snippets.on_edited(&applied);
+                self.snippets
+                    .on_cursor_moved(self.note.state().selection().head);
+                self.vim.mark_insert_session_external_edit();
+                self.vim.notify_edited(&applied);
+                return true;
+            }
+            return false;
+        }
+
+        let caret = sel.start;
+        if ch == b'['
+            && caret >= 1
+            && text.as_bytes().get(caret - 1) == Some(&b'[')
+            && text.as_bytes().get(caret) == Some(&b']')
+        {
+            let applied = self
+                .note
+                .state()
+                .replace_range_with_edits(caret..caret + 1, "[");
+            if let Some(applied) = applied {
+                self.note.state().set_caret(caret + 1);
+                self.snippets.on_edited(&applied);
+                self.snippets
+                    .on_cursor_moved(self.note.state().selection().head);
+                self.vim.mark_insert_session_external_edit();
+                self.vim.notify_edited(&applied);
+                self.handle_text_inserted_for_popovers("[");
+                return true;
+            }
+            return false;
+        }
+
+        if is_closing_delim(ch)
+            && text.as_bytes().get(caret) == Some(&ch)
+            && !in_code_or_verbatim
+            && !is_escaped_at(&text, caret)
+        {
+            self.note.state().set_caret(caret + 1);
+            self.snippets
+                .on_cursor_moved(self.note.state().selection().head);
+            return true;
+        }
+
+        let Some(close) = auto_close_pair(ch) else {
+            return false;
+        };
+        if in_code_or_verbatim
+            || is_escaped_at(&text, caret)
+            || !next_char_allows_autoclose(&text, caret)
+        {
+            return false;
+        }
+        if ch == b'[' && caret >= 1 && text.as_bytes().get(caret - 1) == Some(&b'[') {
+            return false;
+        }
+        let pair = format!("{}{}", ch as char, close as char);
+        let applied = self
+            .note
+            .state()
+            .replace_range_with_edits(caret..caret, &pair);
+        if let Some(applied) = applied {
+            self.note.state().set_caret(caret + 1);
+            self.snippets.on_edited(&applied);
+            self.snippets
+                .on_cursor_moved(self.note.state().selection().head);
+            self.vim.mark_insert_session_external_edit();
+            self.vim.notify_edited(&applied);
+            self.handle_text_inserted_for_popovers(new_text);
+            return true;
+        }
+        false
+    }
+
+    fn try_backspace_empty_pair(&mut self) -> Option<Vec<anthology_text::AppliedEdit>> {
+        self.catch_up_with_other_views();
+        if self.vim.is_enabled() && self.vim.mode() != Mode::Insert {
+            return None;
+        }
+        let range = self.note.state().selected_range();
+        if !range.is_empty() {
+            return None;
+        }
+        let text = self.note.state().text();
+        let caret = range.start;
+        if caret == 0 || caret >= text.len() {
+            return None;
+        }
+        let prev = text.as_bytes()[caret - 1];
+        let next = text.as_bytes()[caret];
+        if auto_close_pair(prev) == Some(next) {
+            return self
+                .note
+                .state()
+                .replace_range_with_edits((caret - 1)..(caret + 1), "");
+        }
+        None
+    }
+
     fn on_delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(fb) = self.find_bar.as_mut() {
+            let is_query = fb.active_field() == FindBarField::Query;
+            let _ = fb.active_input_mut().delete_forward();
+            self.find_bar_after_input_edit(is_query);
+            cx.notify();
+            return;
+        }
         if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
             && !date_pop.is_inline()
         {
@@ -1411,7 +1781,124 @@ impl EditorView {
         }
     }
 
+    fn on_delete_word_backward(
+        &mut self,
+        _: &DeleteWordBackward,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(fb) = self.find_bar.as_mut() {
+            let is_query = fb.active_field() == FindBarField::Query;
+            let _ = fb.active_input_mut().delete_word_backward();
+            self.find_bar_after_input_edit(is_query);
+            cx.notify();
+            return;
+        }
+        if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
+            && !date_pop.is_inline()
+        {
+            let _ = date_pop.input_mut().delete_word_backward();
+            cx.notify();
+            return;
+        }
+        self.catch_up_with_other_views();
+        self.marked_range = None;
+        let applied = self.note.state().delete_word_backward_with_edits();
+        if let Some(applied) = applied {
+            self.snippets.on_edited(&applied);
+            self.snippets
+                .on_cursor_moved(self.note.state().selection().head);
+            self.vim.notify_edited(&applied);
+            self.sync_inline_popover_after_edit();
+            cx.notify();
+        }
+    }
+
+    fn on_delete_word_forward(
+        &mut self,
+        _: &DeleteWordForward,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.find_bar.is_some() {
+            return;
+        }
+        self.catch_up_with_other_views();
+        self.marked_range = None;
+        let applied = self.note.state().delete_word_forward_with_edits();
+        if let Some(applied) = applied {
+            self.snippets.on_edited(&applied);
+            self.snippets
+                .on_cursor_moved(self.note.state().selection().head);
+            self.vim.notify_edited(&applied);
+            cx.notify();
+        }
+    }
+
+    fn on_delete_to_line_start(
+        &mut self,
+        _: &DeleteToLineStart,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(fb) = self.find_bar.as_mut() {
+            let is_query = fb.active_field() == FindBarField::Query;
+            let _ = fb.active_input_mut().delete_to_start();
+            self.find_bar_after_input_edit(is_query);
+            cx.notify();
+            return;
+        }
+        if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
+            && !date_pop.is_inline()
+        {
+            let _ = date_pop.input_mut().delete_to_start();
+            cx.notify();
+            return;
+        }
+        self.catch_up_with_other_views();
+        self.marked_range = None;
+        let applied = self.note.state().delete_to_line_start_with_edits();
+        if let Some(applied) = applied {
+            self.snippets.on_edited(&applied);
+            self.snippets
+                .on_cursor_moved(self.note.state().selection().head);
+            self.vim.notify_edited(&applied);
+            self.sync_inline_popover_after_edit();
+            cx.notify();
+        }
+    }
+
+    fn on_delete_to_line_end(
+        &mut self,
+        _: &DeleteToLineEnd,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.find_bar.is_some() {
+            return;
+        }
+        self.catch_up_with_other_views();
+        self.marked_range = None;
+        let applied = self.note.state().delete_to_line_end_with_edits();
+        if let Some(applied) = applied {
+            self.snippets.on_edited(&applied);
+            self.snippets
+                .on_cursor_moved(self.note.state().selection().head);
+            self.vim.notify_edited(&applied);
+            cx.notify();
+        }
+    }
+
     fn on_enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(fb) = self.find_bar.as_ref() {
+            match fb.active_field() {
+                FindBarField::Query => self.find_next(cx),
+                FindBarField::Replacement => {
+                    self.replace_current_match(cx);
+                }
+            }
+            return;
+        }
         if self.inline_popover.is_some() {
             self.confirm_inline_popover(cx);
             return;
@@ -1432,6 +1919,11 @@ impl EditorView {
     }
 
     fn on_tab(&mut self, _: &Tab, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(fb) = self.find_bar.as_mut() {
+            fb.toggle_field();
+            cx.notify();
+            return;
+        }
         if let Some(popover) = self.inline_popover.as_mut() {
             match popover {
                 InlinePopover::Link(_) => {
@@ -1461,6 +1953,15 @@ impl EditorView {
             }
             SnippetTabOutcome::NotHandled => {}
         }
+        let indented = try_indent_lines(&mut self.note.state());
+        if let Some(applied) = indented {
+            self.snippets.on_edited(&applied);
+            self.snippets
+                .on_cursor_moved(self.note.state().selection().head);
+            self.vim.notify_edited(&applied);
+            cx.notify();
+            return;
+        }
         let range = self.note.state().selected_range();
         let applied = self.note.state().replace_range_with_edits(range, INDENT);
         if let Some(applied) = applied {
@@ -1473,6 +1974,11 @@ impl EditorView {
     }
 
     fn on_shift_tab(&mut self, _: &ShiftTab, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(fb) = self.find_bar.as_mut() {
+            fb.toggle_field();
+            cx.notify();
+            return;
+        }
         let shift_tab = Keystroke {
             modifiers: Modifiers {
                 shift: true,
@@ -1493,10 +1999,28 @@ impl EditorView {
             .is_some()
         {
             cx.notify();
+            return;
+        }
+        let outdented = outdent_lines(&mut self.note.state());
+        if let Some(applied) = outdented {
+            self.snippets.on_edited(&applied);
+            self.snippets
+                .on_cursor_moved(self.note.state().selection().head);
+            self.vim.notify_edited(&applied);
+            cx.notify();
         }
     }
 
-    fn on_escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_escape(&mut self, _: &Escape, window: &mut Window, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            cx.notify();
+            return;
+        }
+        if self.find_bar.take().is_some() {
+            window.focus(&self.focus_handle);
+            cx.notify();
+            return;
+        }
         if self.marked_range.is_none()
             && !self.vim.engine().confirm_active()
             && self.inline_popover.take().is_some()
@@ -1521,6 +2045,11 @@ impl EditorView {
     }
 
     fn on_left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(fb) = self.find_bar.as_mut() {
+            fb.active_input_mut().move_left(false);
+            cx.notify();
+            return;
+        }
         if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
             && !date_pop.is_inline()
         {
@@ -1536,6 +2065,11 @@ impl EditorView {
     }
 
     fn on_right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(fb) = self.find_bar.as_mut() {
+            fb.active_input_mut().move_right(false);
+            cx.notify();
+            return;
+        }
         if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
             && !date_pop.is_inline()
         {
@@ -1551,6 +2085,11 @@ impl EditorView {
     }
 
     fn on_select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(fb) = self.find_bar.as_mut() {
+            fb.active_input_mut().move_left(true);
+            cx.notify();
+            return;
+        }
         if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
             && !date_pop.is_inline()
         {
@@ -1564,6 +2103,11 @@ impl EditorView {
     }
 
     fn on_select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(fb) = self.find_bar.as_mut() {
+            fb.active_input_mut().move_right(true);
+            cx.notify();
+            return;
+        }
         if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
             && !date_pop.is_inline()
         {
@@ -1573,6 +2117,69 @@ impl EditorView {
         }
         self.marked_range = None;
         self.note.state().move_right(true);
+        cx.notify();
+    }
+
+    fn on_word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(fb) = self.find_bar.as_mut() {
+            fb.active_input_mut().move_word_left(false);
+            cx.notify();
+            return;
+        }
+        if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut() {
+            date_pop.prev_month();
+            cx.notify();
+            return;
+        }
+        self.marked_range = None;
+        self.note.state().move_word_left(false);
+        self.snippets
+            .on_cursor_moved(self.note.state().selection().head);
+        cx.notify();
+    }
+
+    fn on_word_right(&mut self, _: &WordRight, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(fb) = self.find_bar.as_mut() {
+            fb.active_input_mut().move_word_right(false);
+            cx.notify();
+            return;
+        }
+        if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut() {
+            date_pop.next_month();
+            cx.notify();
+            return;
+        }
+        self.marked_range = None;
+        self.note.state().move_word_right(false);
+        self.snippets
+            .on_cursor_moved(self.note.state().selection().head);
+        cx.notify();
+    }
+
+    fn on_select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(fb) = self.find_bar.as_mut() {
+            fb.active_input_mut().move_word_left(true);
+            cx.notify();
+            return;
+        }
+        self.marked_range = None;
+        self.note.state().move_word_left(true);
+        cx.notify();
+    }
+
+    fn on_select_word_right(
+        &mut self,
+        _: &SelectWordRight,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(fb) = self.find_bar.as_mut() {
+            fb.active_input_mut().move_word_right(true);
+            cx.notify();
+            return;
+        }
+        self.marked_range = None;
+        self.note.state().move_word_right(true);
         cx.notify();
     }
 
@@ -1621,6 +2228,11 @@ impl EditorView {
     }
 
     fn on_line_start(&mut self, _: &LineStart, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(fb) = self.find_bar.as_mut() {
+            fb.active_input_mut().move_home(false);
+            cx.notify();
+            return;
+        }
         if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
             && !date_pop.is_inline()
         {
@@ -1634,6 +2246,11 @@ impl EditorView {
     }
 
     fn on_line_end(&mut self, _: &LineEnd, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(fb) = self.find_bar.as_mut() {
+            fb.active_input_mut().move_end(false);
+            cx.notify();
+            return;
+        }
         if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
             && !date_pop.is_inline()
         {
@@ -1652,6 +2269,11 @@ impl EditorView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(fb) = self.find_bar.as_mut() {
+            fb.active_input_mut().move_home(true);
+            cx.notify();
+            return;
+        }
         if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
             && !date_pop.is_inline()
         {
@@ -1665,6 +2287,11 @@ impl EditorView {
     }
 
     fn on_select_line_end(&mut self, _: &SelectLineEnd, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(fb) = self.find_bar.as_mut() {
+            fb.active_input_mut().move_end(true);
+            cx.notify();
+            return;
+        }
         if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
             && !date_pop.is_inline()
         {
@@ -1677,7 +2304,62 @@ impl EditorView {
         cx.notify();
     }
 
+    fn on_document_start(&mut self, _: &DocumentStart, _: &mut Window, cx: &mut Context<Self>) {
+        if self.find_bar.is_some() {
+            return;
+        }
+        self.marked_range = None;
+        self.note.state().move_document_start(false);
+        self.snippets
+            .on_cursor_moved(self.note.state().selection().head);
+        cx.notify();
+    }
+
+    fn on_document_end(&mut self, _: &DocumentEnd, _: &mut Window, cx: &mut Context<Self>) {
+        if self.find_bar.is_some() {
+            return;
+        }
+        self.marked_range = None;
+        self.note.state().move_document_end(false);
+        self.snippets
+            .on_cursor_moved(self.note.state().selection().head);
+        cx.notify();
+    }
+
+    fn on_select_document_start(
+        &mut self,
+        _: &SelectDocumentStart,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.find_bar.is_some() {
+            return;
+        }
+        self.marked_range = None;
+        self.note.state().move_document_start(true);
+        cx.notify();
+    }
+
+    fn on_select_document_end(
+        &mut self,
+        _: &SelectDocumentEnd,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.find_bar.is_some() {
+            return;
+        }
+        self.marked_range = None;
+        self.note.state().move_document_end(true);
+        cx.notify();
+    }
+
     fn on_select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(fb) = self.find_bar.as_mut() {
+            fb.active_input_mut().select_all();
+            cx.notify();
+            return;
+        }
         if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
             && !date_pop.is_inline()
         {
@@ -1752,6 +2434,12 @@ impl EditorView {
     }
 
     fn on_copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(fb) = self.find_bar.as_ref() {
+            if let Some(text) = fb.active_input().copy_text() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            return;
+        }
         if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_ref()
             && !date_pop.is_inline()
         {
@@ -1766,6 +2454,15 @@ impl EditorView {
     }
 
     fn on_cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(fb) = self.find_bar.as_mut() {
+            let is_query = fb.active_field() == FindBarField::Query;
+            if let Some(text) = fb.active_input_mut().cut_text() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                self.find_bar_after_input_edit(is_query);
+                cx.notify();
+            }
+            return;
+        }
         if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
             && !date_pop.is_inline()
         {
@@ -1792,6 +2489,15 @@ impl EditorView {
     }
 
     fn on_paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(fb) = self.find_bar.as_mut() {
+            let is_query = fb.active_field() == FindBarField::Query;
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                let _ = fb.active_input_mut().insert_str(&text);
+                self.find_bar_after_input_edit(is_query);
+                cx.notify();
+            }
+            return;
+        }
         if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
             && !date_pop.is_inline()
         {
@@ -1805,7 +2511,18 @@ impl EditorView {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.marked_range = None;
             let range = self.note.state().selected_range();
-            let applied = self.note.state().replace_range_with_edits(range, &text);
+            let replacement = if !range.is_empty()
+                && let Some(selected) = self.note.state().selected_text()
+                && let Some(link) = paste_url_over_selection(&selected, &text)
+            {
+                link
+            } else {
+                text
+            };
+            let applied = self
+                .note
+                .state()
+                .replace_range_with_edits(range, &replacement);
             if let Some(applied) = applied {
                 self.snippets.on_edited(&applied);
                 self.snippets
@@ -1814,6 +2531,48 @@ impl EditorView {
                 cx.notify();
             }
         }
+    }
+
+    fn on_toggle_bold(&mut self, _: &ToggleBold, _: &mut Window, cx: &mut Context<Self>) {
+        self.run_command("format.bold", cx);
+    }
+
+    fn on_toggle_italic(&mut self, _: &ToggleItalic, _: &mut Window, cx: &mut Context<Self>) {
+        self.run_command("format.italic", cx);
+    }
+
+    fn on_toggle_code(&mut self, _: &ToggleCode, _: &mut Window, cx: &mut Context<Self>) {
+        self.run_command("format.code", cx);
+    }
+
+    fn on_toggle_strikethrough(
+        &mut self,
+        _: &ToggleStrikethrough,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.run_command("format.strikethrough", cx);
+    }
+
+    fn on_open_find(&mut self, _: &OpenFind, _: &mut Window, cx: &mut Context<Self>) {
+        self.open_find(false, cx);
+    }
+
+    fn on_open_find_replace(
+        &mut self,
+        _: &OpenFindReplace,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_find(true, cx);
+    }
+
+    fn on_find_next(&mut self, _: &FindNext, _: &mut Window, cx: &mut Context<Self>) {
+        self.find_next(cx);
+    }
+
+    fn on_find_prev(&mut self, _: &FindPrev, _: &mut Window, cx: &mut Context<Self>) {
+        self.find_prev(cx);
     }
 
     fn on_toggle_caret_shape(
@@ -1904,6 +2663,12 @@ impl EditorView {
             }
             CommandAction::OpenDatePopover => {
                 self.open_date_popover(cx);
+            }
+            CommandAction::OpenFind => {
+                self.open_find(false, cx);
+            }
+            CommandAction::OpenFindReplace => {
+                self.open_find(true, cx);
             }
             CommandAction::CloseTab => cx.emit(EditorEvent::CloseRequested { force: false }),
             CommandAction::ForceCloseTab => {
@@ -2047,9 +2812,101 @@ impl EditorView {
         Some((raw_x + hang - math_center, local_y))
     }
 
-    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn handle_find_bar_key_down(
+        &mut self,
+        keystroke: &Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.find_bar.is_none() {
+            return false;
+        }
+        let key = keystroke.key.as_str();
+        let mods = keystroke.modifiers;
+        if key == "escape" || (mods.control && matches!(key, "[" | "c")) {
+            self.find_bar = None;
+            window.focus(&self.focus_handle);
+            cx.stop_propagation();
+            cx.notify();
+            return true;
+        }
+        if key == "enter" && mods.shift && !mods.platform && !mods.alt && !mods.control {
+            self.find_prev(cx);
+            cx.stop_propagation();
+            return true;
+        }
+        if key == "enter" && !mods.platform && !mods.alt && !mods.control {
+            let field = self.find_bar.as_ref().map(FindBarState::active_field);
+            match field {
+                Some(FindBarField::Query) => self.find_next(cx),
+                Some(FindBarField::Replacement) => {
+                    self.replace_current_match(cx);
+                }
+                None => {}
+            }
+            cx.stop_propagation();
+            return true;
+        }
+        let text_input = if !mods.control && !mods.alt && !mods.platform {
+            keystroke
+                .key_char
+                .as_deref()
+                .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+                .map(str::to_owned)
+        } else {
+            None
+        };
+        let is_query = self
+            .find_bar
+            .as_ref()
+            .is_some_and(|fb| fb.active_field() == FindBarField::Query);
+        let outcome = if let Some(fb) = self.find_bar.as_mut() {
+            let mut copied: Option<String> = None;
+            let outcome = fb.active_input_mut().handle_key_edit(
+                key,
+                mods.platform,
+                mods.alt,
+                mods.control,
+                mods.shift,
+                text_input.as_deref(),
+                || cx.read_from_clipboard().and_then(|item| item.text()),
+                |text| {
+                    copied = Some(text);
+                },
+            );
+            if let Some(text) = copied {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            outcome
+        } else {
+            LineEditOutcome::Ignored
+        };
+        if outcome != LineEditOutcome::Ignored {
+            if outcome == LineEditOutcome::Changed {
+                self.find_bar_after_input_edit(is_query);
+            }
+            cx.stop_propagation();
+            cx.notify();
+            return true;
+        }
+        cx.stop_propagation();
+        true
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.catch_up_with_other_views();
         self.blink.input(Instant::now());
+        if self.context_menu.is_some() {
+            if event.keystroke.key == "escape" {
+                self.context_menu = None;
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
+        if self.handle_find_bar_key_down(&event.keystroke, window, cx) {
+            return;
+        }
         if self.handle_popover_key_down(&event.keystroke, cx) {
             return;
         }
@@ -2125,6 +2982,7 @@ impl EditorView {
     ) {
         cx.stop_propagation();
         window.focus(&self.focus_handle);
+        self.context_menu = None;
         self.catch_up_with_other_views();
         self.blink.input(Instant::now());
         self.marked_range = None;
@@ -2202,6 +3060,54 @@ impl EditorView {
                 cx.notify();
             }
         }
+    }
+
+    fn on_right_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.stop_propagation();
+        window.focus(&self.focus_handle);
+        self.catch_up_with_other_views();
+        self.inline_popover = None;
+        self.drag_tracker.end();
+        let (link, clicked_offset) = match (
+            self.local_point_for_mouse(event.position),
+            self.last_layout.as_ref(),
+        ) {
+            (Some((local_x, local_y)), Some(layout)) => {
+                let state = self.note.state();
+                (
+                    state.link_at_point(layout, local_x, local_y),
+                    Some(state.hit_test_point(layout, local_x, local_y)),
+                )
+            }
+            _ => (None, None),
+        };
+        if let Some(offset) = clicked_offset {
+            let sel = self.note.state().selected_range();
+            if sel.is_empty() || offset < sel.start || offset > sel.end {
+                self.note.state().set_caret(offset);
+            }
+        }
+        let (menu_x, menu_y) = match self.last_root_bounds.as_ref() {
+            Some(root_bounds) => (
+                pixels_to_f32(event.position.x - root_bounds.left()),
+                pixels_to_f32(event.position.y - root_bounds.top()),
+            ),
+            None => (
+                pixels_to_f32(event.position.x),
+                pixels_to_f32(event.position.y),
+            ),
+        };
+        self.context_menu = Some(EditorContextMenuState {
+            x: menu_x,
+            y: menu_y,
+            link,
+        });
+        cx.notify();
     }
 
     fn clear_hover_state(&mut self, clear_platform: bool, cx: &mut Context<Self>) {
@@ -2517,6 +3423,15 @@ impl EntityInputHandler for EditorView {
         cx: &mut Context<Self>,
     ) {
         self.catch_up_with_other_views();
+        if let Some(fb) = self.find_bar.as_mut() {
+            self.marked_range = None;
+            let is_query = fb.active_field() == FindBarField::Query;
+            if fb.active_input_mut().insert_str(new_text) {
+                self.find_bar_after_input_edit(is_query);
+                cx.notify();
+            }
+            return;
+        }
         if let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_mut()
             && !date_pop.is_inline()
         {
@@ -2548,11 +3463,18 @@ impl EntityInputHandler for EditorView {
                 return;
             }
             if matches!(self.vim.mode(), Mode::Insert | Mode::Replace) {
+                let is_plain_insert = self.vim.mode() == Mode::Insert
+                    && range_utf16.is_none()
+                    && self.marked_range.is_none();
                 let clear_range = range_utf16
                     .as_ref()
                     .map(|r| self.range_from_utf16(r))
                     .or_else(|| self.marked_range.take());
                 self.marked_range = None;
+                if is_plain_insert && self.try_handle_auto_pair(new_text) {
+                    cx.notify();
+                    return;
+                }
                 if let Some(range) = clear_range
                     && !range.is_empty()
                     && let Some(applied) = self.note.state().replace_range_with_edits(range, "")
@@ -2573,6 +3495,13 @@ impl EntityInputHandler for EditorView {
                 }
                 return;
             }
+        }
+        if range_utf16.is_none()
+            && self.marked_range.is_none()
+            && self.try_handle_auto_pair(new_text)
+        {
+            cx.notify();
+            return;
         }
         let range = range_utf16
             .as_ref()
@@ -2950,11 +3879,12 @@ impl Element for EditorCanvasElement {
         let caret_logical_line = head_line.logical_line;
         let content_left = bounds.left() + px(gutter_w);
         let content_w = px(width);
-        let search_matches = if view.vim.is_enabled() && view.vim.engine().search_highlight_active()
-        {
-            view.vim.engine().search_matches(&content.text())
+        let (search_matches, active_find_match) = if let Some(fb) = view.find_bar.as_ref() {
+            (fb.matches().to_vec(), fb.active_match_range())
+        } else if view.vim.is_enabled() && view.vim.engine().search_highlight_active() {
+            (view.vim.engine().search_matches(&content.text()), None)
         } else {
-            Vec::new()
+            (Vec::new(), None)
         };
 
         let cursor_line_top = head_line.y - scroll_y;
@@ -3130,7 +4060,10 @@ impl Element for EditorCanvasElement {
                     } else {
                         (layout.x_of(end_off) - hang).max(x0 + 2.0)
                     };
-                    let is_current = head >= match_range.start && head < match_range.end;
+                    let is_current = match active_find_match.as_ref() {
+                        Some(active) => active == match_range,
+                        None => head >= match_range.start && head < match_range.end,
+                    };
                     let color = if is_current {
                         theme.accent.alpha(0.45)
                     } else {
@@ -4858,6 +5791,808 @@ impl EditorView {
         container.into_any_element()
     }
 
+    fn render_find_bar(
+        &self,
+        is_read_only: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let fb = self.find_bar.as_ref()?;
+        let theme = &self.theme;
+        let query_active = fb.active_field() == FindBarField::Query;
+        let replace_active = fb.active_field() == FindBarField::Replacement;
+        let replace_open = fb.is_replace_open();
+        let case_sensitive = fb.is_case_sensitive();
+        let count_label = fb.match_count_label();
+        let no_matches = !fb.query().is_empty() && fb.matches().is_empty();
+        let has_matches = !fb.matches().is_empty();
+
+        let render_input = |input: &LineInput, placeholder: &'static str, active: bool| {
+            let text = input.text();
+            if text.is_empty() {
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .child(
+                        div()
+                            .w(px(if active { 1.5 } else { 0.0 }))
+                            .h(px(14.0))
+                            .bg(theme.accent),
+                    )
+                    .child(div().text_color(theme.text_muted).child(placeholder))
+            } else if active {
+                let sel = input.selection();
+                if !sel.is_empty() {
+                    let before = text[..sel.start].to_owned();
+                    let selected = text[sel.clone()].to_owned();
+                    let after = text[sel.end..].to_owned();
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .child(before)
+                        .child(div().bg(theme.selection).rounded(px(2.0)).child(selected))
+                        .child(after)
+                } else {
+                    let before = input.before_cursor().to_owned();
+                    let after = input.after_cursor().to_owned();
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .child(before)
+                        .child(div().w(px(1.5)).h(px(14.0)).bg(theme.accent))
+                        .child(after)
+                }
+            } else {
+                div().child(text.to_owned())
+            }
+        };
+
+        let find_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .id("find-bar-toggle-replace")
+                    .w(px(20.0))
+                    .h(px(24.0))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::PointingHand)
+                    .text_color(theme.text_secondary)
+                    .hover(|s| s.bg(theme.hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(fb) = this.find_bar.as_mut() {
+                                fb.toggle_replace_open();
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .child(if replace_open { "\u{2304}" } else { "\u{203A}" }),
+            )
+            .child(
+                div()
+                    .id("find-bar-query-input")
+                    .flex_1()
+                    .min_w(px(160.0))
+                    .h(px(26.0))
+                    .px(px(8.0))
+                    .rounded(px(5.0))
+                    .bg(theme.bg)
+                    .border_1()
+                    .border_color(if query_active {
+                        theme.accent
+                    } else {
+                        theme.border
+                    })
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_size(px(12.5))
+                    .text_color(theme.text)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(fb) = this.find_bar.as_mut() {
+                                fb.set_active_field(FindBarField::Query);
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .child(render_input(fb.query_input(), "Find", query_active)),
+            )
+            .when(!count_label.is_empty(), |row| {
+                row.child(
+                    div()
+                        .id("find-bar-match-count")
+                        .min_w(px(62.0))
+                        .text_size(px(11.5))
+                        .text_color(if no_matches {
+                            theme.danger
+                        } else {
+                            theme.text_muted
+                        })
+                        .whitespace_nowrap()
+                        .child(count_label),
+                )
+            })
+            .child(
+                div()
+                    .id("find-bar-case-toggle")
+                    .h(px(24.0))
+                    .px(px(6.0))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::PointingHand)
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .bg(if case_sensitive {
+                        theme.accent_soft
+                    } else {
+                        Hsla::transparent_black()
+                    })
+                    .border_1()
+                    .border_color(if case_sensitive {
+                        theme.accent_line
+                    } else {
+                        Hsla::transparent_black()
+                    })
+                    .text_color(if case_sensitive {
+                        theme.accent
+                    } else {
+                        theme.text_secondary
+                    })
+                    .hover(|s| s.bg(theme.hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(fb) = this.find_bar.as_mut() {
+                                fb.toggle_case_sensitive();
+                            }
+                            let prefer = this.note.state().selection().head;
+                            this.sync_find_bar_matches(prefer, true);
+                            cx.notify();
+                        }),
+                    )
+                    .child("Aa"),
+            )
+            .child(
+                div()
+                    .id("find-bar-prev")
+                    .w(px(22.0))
+                    .h(px(24.0))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::PointingHand)
+                    .text_color(if has_matches {
+                        theme.text_secondary
+                    } else {
+                        theme.faint
+                    })
+                    .hover(|s| s.bg(theme.hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.find_prev(cx);
+                        }),
+                    )
+                    .child("\u{2191}"),
+            )
+            .child(
+                div()
+                    .id("find-bar-next")
+                    .w(px(22.0))
+                    .h(px(24.0))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::PointingHand)
+                    .text_color(if has_matches {
+                        theme.text_secondary
+                    } else {
+                        theme.faint
+                    })
+                    .hover(|s| s.bg(theme.hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.find_next(cx);
+                        }),
+                    )
+                    .child("\u{2193}"),
+            )
+            .child(
+                div()
+                    .id("find-bar-close")
+                    .w(px(22.0))
+                    .h(px(24.0))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor(CursorStyle::PointingHand)
+                    .text_color(theme.text_secondary)
+                    .hover(|s| s.bg(theme.hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.find_bar = None;
+                            window.focus(&this.focus_handle);
+                            cx.notify();
+                        }),
+                    )
+                    .child("\u{00D7}"),
+            );
+
+        let mut panel = div()
+            .id("editor-find-bar")
+            .occlude()
+            .absolute()
+            .top(px(10.0))
+            .right(px(16.0))
+            .w(px(390.0))
+            .p(px(8.0))
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .rounded(px(8.0))
+            .bg(theme.surface)
+            .border_1()
+            .border_color(theme.border_strong)
+            .shadow(theme.popover_shadows())
+            .font_family(theme.ui_font_family)
+            .text_size(px(12.5))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| {
+                    cx.stop_propagation();
+                }),
+            )
+            .child(find_row);
+
+        if replace_open {
+            let can_replace = has_matches && !is_read_only;
+            let replace_row = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .pl(px(26.0))
+                .child(
+                    div()
+                        .id("find-bar-replace-input")
+                        .flex_1()
+                        .min_w(px(160.0))
+                        .h(px(26.0))
+                        .px(px(8.0))
+                        .rounded(px(5.0))
+                        .bg(theme.bg)
+                        .border_1()
+                        .border_color(if replace_active {
+                            theme.accent
+                        } else {
+                            theme.border
+                        })
+                        .flex()
+                        .items_center()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_size(px(12.5))
+                        .text_color(theme.text)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(fb) = this.find_bar.as_mut() {
+                                    fb.set_active_field(FindBarField::Replacement);
+                                    cx.notify();
+                                }
+                            }),
+                        )
+                        .child(render_input(
+                            fb.replacement_input(),
+                            "Replace",
+                            replace_active,
+                        )),
+                )
+                .child(
+                    div()
+                        .id("find-bar-replace-one")
+                        .h(px(24.0))
+                        .px(px(8.0))
+                        .rounded(px(4.0))
+                        .border_1()
+                        .border_color(theme.border)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor(if can_replace {
+                            CursorStyle::PointingHand
+                        } else {
+                            CursorStyle::Arrow
+                        })
+                        .text_size(px(11.5))
+                        .text_color(if can_replace { theme.text } else { theme.faint })
+                        .when(can_replace, |el| el.hover(|s| s.bg(theme.hover)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.replace_current_match(cx);
+                            }),
+                        )
+                        .child("Replace"),
+                )
+                .child(
+                    div()
+                        .id("find-bar-replace-all")
+                        .h(px(24.0))
+                        .px(px(8.0))
+                        .rounded(px(4.0))
+                        .border_1()
+                        .border_color(theme.border)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor(if can_replace {
+                            CursorStyle::PointingHand
+                        } else {
+                            CursorStyle::Arrow
+                        })
+                        .text_size(px(11.5))
+                        .text_color(if can_replace { theme.text } else { theme.faint })
+                        .when(can_replace, |el| el.hover(|s| s.bg(theme.hover)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.replace_all_matches(cx);
+                            }),
+                        )
+                        .child("Replace All"),
+                );
+            panel = panel.child(replace_row);
+        }
+
+        Some(panel.into_any_element())
+    }
+
+    fn render_context_menu(
+        &self,
+        has_selection: bool,
+        is_read_only: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let menu = self.context_menu.as_ref()?.clone();
+        let theme = &self.theme;
+        let (_, _, root_w, root_h) = self.canvas_offset_in_root();
+        let is_internal_link = menu
+            .link
+            .as_ref()
+            .is_some_and(|l| matches!(l.destination, LinkDestination::Note(_)));
+
+        let link_rows = match &menu.link {
+            Some(_) if is_internal_link => 3,
+            Some(_) => 2,
+            None => 0,
+        };
+        let menu_w = 220.0;
+        let menu_h = ((link_rows + 8) as f32) * 28.0 + if link_rows > 0 { 22.0 } else { 12.0 };
+        let clamped_x = menu.x.clamp(8.0, (root_w - menu_w - 8.0).max(8.0));
+        let clamped_y = menu.y.clamp(8.0, (root_h - menu_h - 8.0).max(8.0));
+
+        let sep = || div().w_full().h(px(1.0)).my(px(4.0)).bg(theme.border);
+
+        let mut items = div()
+            .id("editor-context-menu")
+            .occlude()
+            .absolute()
+            .left(px(clamped_x))
+            .top(px(clamped_y))
+            .w(px(menu_w))
+            .py(px(4.0))
+            .rounded(px(8.0))
+            .bg(theme.surface)
+            .border_1()
+            .border_color(theme.border_strong)
+            .shadow(theme.popover_shadows())
+            .font_family(theme.ui_font_family)
+            .text_size(px(12.5))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| {
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|_, _, _, cx| {
+                    cx.stop_propagation();
+                }),
+            );
+
+        if let Some(link) = menu.link.clone() {
+            let dest_open = link.destination.clone();
+            items = items.child(
+                div()
+                    .id("ctx-open-link")
+                    .h(px(28.0))
+                    .px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor(CursorStyle::PointingHand)
+                    .text_color(theme.text)
+                    .hover(|s| s.bg(theme.hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.context_menu = None;
+                            cx.emit(EditorEvent::LinkClicked {
+                                destination: dest_open.clone(),
+                                split: false,
+                            });
+                            cx.notify();
+                        }),
+                    )
+                    .child("Open Link"),
+            );
+            if is_internal_link {
+                let dest_split = link.destination.clone();
+                items = items.child(
+                    div()
+                        .id("ctx-open-link-split")
+                        .h(px(28.0))
+                        .px(px(12.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .cursor(CursorStyle::PointingHand)
+                        .text_color(theme.text)
+                        .hover(|s| s.bg(theme.hover))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.context_menu = None;
+                                cx.emit(EditorEvent::LinkClicked {
+                                    destination: dest_split.clone(),
+                                    split: true,
+                                });
+                                cx.notify();
+                            }),
+                        )
+                        .child("Open in Split"),
+                );
+            }
+            let target_str = link.destination.display_target().to_owned();
+            items = items.child(
+                div()
+                    .id("ctx-copy-link-target")
+                    .h(px(28.0))
+                    .px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor(CursorStyle::PointingHand)
+                    .text_color(theme.text)
+                    .hover(|s| s.bg(theme.hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.context_menu = None;
+                            cx.write_to_clipboard(ClipboardItem::new_string(target_str.clone()));
+                            cx.notify();
+                        }),
+                    )
+                    .child("Copy Link Target"),
+            );
+            items = items.child(sep());
+        }
+
+        let cut_enabled = has_selection && !is_read_only;
+        let copy_enabled = has_selection;
+        let paste_enabled = !is_read_only;
+
+        items = items
+            .child(
+                div()
+                    .id("ctx-cut")
+                    .h(px(28.0))
+                    .px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor(if cut_enabled {
+                        CursorStyle::PointingHand
+                    } else {
+                        CursorStyle::Arrow
+                    })
+                    .text_color(if cut_enabled { theme.text } else { theme.faint })
+                    .when(cut_enabled, |el| el.hover(|s| s.bg(theme.hover)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.context_menu = None;
+                            if cut_enabled {
+                                this.on_cut(&Cut, window, cx);
+                            } else {
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .child("Cut")
+                    .child(
+                        div()
+                            .text_color(theme.text_muted)
+                            .text_size(px(11.5))
+                            .child("\u{2318}X"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("ctx-copy")
+                    .h(px(28.0))
+                    .px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor(if copy_enabled {
+                        CursorStyle::PointingHand
+                    } else {
+                        CursorStyle::Arrow
+                    })
+                    .text_color(if copy_enabled {
+                        theme.text
+                    } else {
+                        theme.faint
+                    })
+                    .when(copy_enabled, |el| el.hover(|s| s.bg(theme.hover)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.context_menu = None;
+                            if copy_enabled {
+                                this.on_copy(&Copy, window, cx);
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .child("Copy")
+                    .child(
+                        div()
+                            .text_color(theme.text_muted)
+                            .text_size(px(11.5))
+                            .child("\u{2318}C"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("ctx-paste")
+                    .h(px(28.0))
+                    .px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor(if paste_enabled {
+                        CursorStyle::PointingHand
+                    } else {
+                        CursorStyle::Arrow
+                    })
+                    .text_color(if paste_enabled {
+                        theme.text
+                    } else {
+                        theme.faint
+                    })
+                    .when(paste_enabled, |el| el.hover(|s| s.bg(theme.hover)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.context_menu = None;
+                            if paste_enabled {
+                                this.on_paste(&Paste, window, cx);
+                            } else {
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    .child("Paste")
+                    .child(
+                        div()
+                            .text_color(theme.text_muted)
+                            .text_size(px(11.5))
+                            .child("\u{2318}V"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("ctx-select-all")
+                    .h(px(28.0))
+                    .px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor(CursorStyle::PointingHand)
+                    .text_color(theme.text)
+                    .hover(|s| s.bg(theme.hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.context_menu = None;
+                            this.on_select_all(&SelectAll, window, cx);
+                        }),
+                    )
+                    .child("Select All")
+                    .child(
+                        div()
+                            .text_color(theme.text_muted)
+                            .text_size(px(11.5))
+                            .child("\u{2318}A"),
+                    ),
+            )
+            .child(sep())
+            .child(
+                div()
+                    .id("ctx-bold")
+                    .h(px(28.0))
+                    .px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor(CursorStyle::PointingHand)
+                    .text_color(theme.text)
+                    .hover(|s| s.bg(theme.hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.context_menu = None;
+                            this.run_command("format.bold", cx);
+                        }),
+                    )
+                    .child("Bold")
+                    .child(
+                        div()
+                            .text_color(theme.text_muted)
+                            .text_size(px(11.5))
+                            .child("\u{2318}B"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("ctx-italic")
+                    .h(px(28.0))
+                    .px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor(CursorStyle::PointingHand)
+                    .text_color(theme.text)
+                    .hover(|s| s.bg(theme.hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.context_menu = None;
+                            this.run_command("format.italic", cx);
+                        }),
+                    )
+                    .child("Italic")
+                    .child(
+                        div()
+                            .text_color(theme.text_muted)
+                            .text_size(px(11.5))
+                            .child("\u{2318}I"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("ctx-insert-link")
+                    .h(px(28.0))
+                    .px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor(CursorStyle::PointingHand)
+                    .text_color(theme.text)
+                    .hover(|s| s.bg(theme.hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.context_menu = None;
+                            cx.emit(EditorEvent::Action(CommandAction::OpenLinkPicker));
+                            cx.notify();
+                        }),
+                    )
+                    .child("Insert Link")
+                    .child(
+                        div()
+                            .text_color(theme.text_muted)
+                            .text_size(px(11.5))
+                            .child("\u{2318}K"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("ctx-toggle-task")
+                    .h(px(28.0))
+                    .px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor(CursorStyle::PointingHand)
+                    .text_color(theme.text)
+                    .hover(|s| s.bg(theme.hover))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.context_menu = None;
+                            this.run_command("task.toggle_line", cx);
+                        }),
+                    )
+                    .child("Toggle Task")
+                    .child(
+                        div()
+                            .text_color(theme.text_muted)
+                            .text_size(px(11.5))
+                            .child("\u{2318}L"),
+                    ),
+            );
+
+        Some(
+            div()
+                .id("editor-context-menu-backdrop")
+                .occlude()
+                .absolute()
+                .inset_0()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.context_menu = None;
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.context_menu = None;
+                        cx.notify();
+                    }),
+                )
+                .child(items)
+                .into_any_element(),
+        )
+    }
+
     fn render_download_placeholder(
         &self,
         state: &DownloadState,
@@ -4916,7 +6651,15 @@ impl EditorView {
 impl Render for EditorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_animation_state(window, cx);
-        let (has_conflict, is_deleted, non_utf8_view, download_state, generic_read_only) = {
+        let (
+            has_conflict,
+            is_deleted,
+            non_utf8_view,
+            download_state,
+            generic_read_only,
+            is_read_only,
+            has_selection,
+        ) = {
             let state = self.note.state();
             (
                 state.conflict().is_some(),
@@ -4924,6 +6667,8 @@ impl Render for EditorView {
                 state.non_utf8_view().cloned(),
                 state.download_state().cloned(),
                 state.is_read_only() && !state.is_non_utf8(),
+                state.is_read_only(),
+                !state.selected_range().is_empty(),
             )
         };
 
@@ -4938,6 +6683,10 @@ impl Render for EditorView {
             .track_focus(&self.focus_handle(cx))
             .on_action(cx.listener(Self::on_backspace))
             .on_action(cx.listener(Self::on_delete))
+            .on_action(cx.listener(Self::on_delete_word_backward))
+            .on_action(cx.listener(Self::on_delete_word_forward))
+            .on_action(cx.listener(Self::on_delete_to_line_start))
+            .on_action(cx.listener(Self::on_delete_to_line_end))
             .on_action(cx.listener(Self::on_enter))
             .on_action(cx.listener(Self::on_tab))
             .on_action(cx.listener(Self::on_shift_tab))
@@ -4950,10 +6699,18 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::on_select_right))
             .on_action(cx.listener(Self::on_select_up))
             .on_action(cx.listener(Self::on_select_down))
+            .on_action(cx.listener(Self::on_word_left))
+            .on_action(cx.listener(Self::on_word_right))
+            .on_action(cx.listener(Self::on_select_word_left))
+            .on_action(cx.listener(Self::on_select_word_right))
             .on_action(cx.listener(Self::on_line_start))
             .on_action(cx.listener(Self::on_line_end))
             .on_action(cx.listener(Self::on_select_line_start))
             .on_action(cx.listener(Self::on_select_line_end))
+            .on_action(cx.listener(Self::on_document_start))
+            .on_action(cx.listener(Self::on_document_end))
+            .on_action(cx.listener(Self::on_select_document_start))
+            .on_action(cx.listener(Self::on_select_document_end))
             .on_action(cx.listener(Self::on_select_all))
             .on_action(cx.listener(Self::on_undo))
             .on_action(cx.listener(Self::on_redo))
@@ -4962,6 +6719,14 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::on_copy))
             .on_action(cx.listener(Self::on_cut))
             .on_action(cx.listener(Self::on_paste))
+            .on_action(cx.listener(Self::on_toggle_bold))
+            .on_action(cx.listener(Self::on_toggle_italic))
+            .on_action(cx.listener(Self::on_toggle_code))
+            .on_action(cx.listener(Self::on_toggle_strikethrough))
+            .on_action(cx.listener(Self::on_open_find))
+            .on_action(cx.listener(Self::on_open_find_replace))
+            .on_action(cx.listener(Self::on_find_next))
+            .on_action(cx.listener(Self::on_find_prev))
             .on_action(cx.listener(Self::on_toggle_caret_shape))
             .on_action(cx.listener(Self::on_toggle_source_mode))
             .on_action(cx.listener(Self::on_toggle_task))
@@ -5041,6 +6806,7 @@ impl Render for EditorView {
                         }
                     }))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
                     .on_mouse_move(cx.listener(Self::on_mouse_move))
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
                     .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -5200,6 +6966,100 @@ impl Render for EditorView {
             root = root.child(math_chip);
         }
 
+        if let Some(find_bar) = self.render_find_bar(is_read_only, cx) {
+            root = root.child(find_bar);
+        }
+
+        if let Some(context_menu) = self.render_context_menu(has_selection, is_read_only, cx) {
+            root = root.child(context_menu);
+        }
+
         root
     }
+}
+
+fn paste_url_over_selection(selected: &str, clipboard: &str) -> Option<String> {
+    if selected.is_empty() || selected.contains('\n') || selected.contains('\r') {
+        return None;
+    }
+    let trimmed = clipboard.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    let sel_trimmed = selected.trim();
+    if sel_trimmed.starts_with("http://") || sel_trimmed.starts_with("https://") {
+        return None;
+    }
+    Some(format_url_link(trimmed, Some(selected)))
+}
+
+fn auto_close_pair(ch: u8) -> Option<u8> {
+    match ch {
+        b'(' => Some(b')'),
+        b'[' => Some(b']'),
+        b'{' => Some(b'}'),
+        b'"' => Some(b'"'),
+        b'`' => Some(b'`'),
+        b'$' => Some(b'$'),
+        _ => None,
+    }
+}
+
+fn is_closing_delim(ch: u8) -> bool {
+    matches!(ch, b')' | b']' | b'}' | b'"' | b'`' | b'$')
+}
+
+fn is_escaped_at(text: &str, offset: usize) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = offset.min(bytes.len());
+    let mut backslashes = 0usize;
+    while i > 0 && bytes[i - 1] == b'\\' {
+        backslashes += 1;
+        i -= 1;
+    }
+    backslashes % 2 == 1
+}
+
+fn next_char_allows_autoclose(text: &str, offset: usize) -> bool {
+    let Some(next) = text.get(offset..).and_then(|s| s.chars().next()) else {
+        return true;
+    };
+    next.is_whitespace()
+        || matches!(
+            next,
+            ')' | ']' | '}' | ',' | '.' | ';' | ':' | '"' | '`' | '$'
+        )
+}
+
+fn is_in_code_or_verbatim(document: &Document, offset: usize) -> bool {
+    for block in document.blocks() {
+        let span = block.span();
+        if offset < span.start || offset > span.end {
+            continue;
+        }
+        for node in block.nodes() {
+            if matches!(
+                node.kind,
+                BlockKind::FencedCode { .. }
+                    | BlockKind::IndentedCode { .. }
+                    | BlockKind::Frontmatter(_)
+                    | BlockKind::Html
+            ) && offset >= node.span.start
+                && offset <= node.span.end
+            {
+                return true;
+            }
+            for inline in &node.inlines {
+                if let Inline::Code { span, .. } = inline
+                    && offset > span.start
+                    && offset < span.end
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
