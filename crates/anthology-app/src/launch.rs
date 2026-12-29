@@ -1,10 +1,52 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::editor_state::EditorState;
 use crate::vault::{DiskVault, VaultSource, is_text_file, resolve_launch};
 use anthology_vault::disk_guard::read_guarded;
 
 pub const APP_NAME: &str = "Anthology";
+
+pub fn file_url_to_path(raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let encoded = if let Some(rest) = trimmed.strip_prefix("file://") {
+        if let Some(after_host) = rest.strip_prefix("localhost/") {
+            format!("/{after_host}")
+        } else if rest.starts_with('/') {
+            rest.to_owned()
+        } else {
+            return None;
+        }
+    } else if trimmed.starts_with('/') {
+        return Some(PathBuf::from(trimmed));
+    } else {
+        return None;
+    };
+    let bytes = encoded.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex, 16)
+        {
+            out.push(val);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    let decoded = String::from_utf8(out).ok()?;
+    if decoded.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(decoded))
+    }
+}
 
 pub struct Startup {
     pub vault: DiskVault,

@@ -214,7 +214,27 @@ impl VaultPickerWindow {
         let dirs = self.controller.as_ref().map(|ctrl| ctrl.dirs().clone());
         let paths = self.controller.as_ref().map(|ctrl| ctrl.vault_paths(id));
         let title = window_title(Some(disk_vault.name()));
-        let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
+        let bounds = paths
+            .as_ref()
+            .and_then(|p| crate::session::Session::load(&p.session_path))
+            .and_then(|s| s.window_bounds)
+            .and_then(crate::session::SessionWindowBounds::validated)
+            .map(|b| {
+                Bounds::new(
+                    point(px(b.x as f32), px(b.y as f32)),
+                    size(px(b.width as f32), px(b.height as f32)),
+                )
+            })
+            .unwrap_or_else(|| {
+                Bounds::centered(
+                    None,
+                    size(
+                        px(crate::session::WINDOW_DEFAULT_W as f32),
+                        px(crate::session::WINDOW_DEFAULT_H as f32),
+                    ),
+                    cx,
+                )
+            });
         let start_watcher = self.start_watcher;
         let mut vault_opt = Some(disk_vault);
         let opened = cx.open_window(
@@ -234,6 +254,7 @@ impl VaultPickerWindow {
                     .map(|v| Box::new(v) as Box<dyn VaultSource>);
                 cx.new(|cx| {
                     let mut view = WorkspaceView::new(vault, None, None, window, cx);
+                    view.load_default_settings(window, cx);
                     view.set_vault_id(id);
                     if let Some(dirs) = dirs.clone()
                         && let Ok(controller) = VaultRegistryController::load_default(dirs)
