@@ -126,6 +126,7 @@ actions!(
         ToggleVersionsPanel,
         ToggleAgenda,
         ToggleBacklinks,
+        ToggleOutline,
     ]
 );
 
@@ -210,6 +211,7 @@ pub fn bind_workspace_keys(cx: &mut App) {
         KeyBinding::new("cmd-j", ToggleAgenda, None),
         KeyBinding::new("cmd-shift-a", ToggleAgenda, None),
         KeyBinding::new("cmd-alt-b", ToggleBacklinks, None),
+        KeyBinding::new("cmd-alt-o", ToggleOutline, None),
     ]);
 }
 
@@ -265,6 +267,7 @@ pub fn register_app_menus(cx: &mut App) {
                 MenuItem::action("Toggle Sidebar", ToggleSidebar),
                 MenuItem::action("Toggle Agenda", ToggleAgenda),
                 MenuItem::action("Toggle Backlinks", ToggleBacklinks),
+                MenuItem::action("Toggle Document Outline", ToggleOutline),
                 MenuItem::action("Toggle Versions", ToggleVersionsPanel),
                 MenuItem::action("Toggle Source Mode", ToggleSourceMode),
                 MenuItem::separator(),
@@ -982,11 +985,13 @@ impl WorkspaceView {
         self.apply_theme(theme, cx);
         let vim_enabled = self.settings.vim_enabled;
         let line_numbers = self.settings.line_numbers;
+        let show_outline = self.settings.show_outline;
         for pane in self.workspace.panes() {
             for tab in pane.tabs() {
                 tab.editor.update(cx, |ed, cx| {
                     ed.set_vim_enabled(vim_enabled, cx);
                     ed.set_line_numbers(line_numbers, cx);
+                    ed.set_outline_enabled(show_outline, cx);
                 });
             }
         }
@@ -1031,6 +1036,16 @@ impl WorkspaceView {
     ) {
         let mut next = self.settings.clone();
         next.line_numbers = mode;
+        self.apply_settings(next, true, window, cx);
+    }
+
+    pub fn show_outline(&self) -> bool {
+        self.settings.show_outline
+    }
+
+    pub fn toggle_outline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut next = self.settings.clone();
+        next.show_outline = !next.show_outline;
         self.apply_settings(next, true, window, cx);
     }
 
@@ -4390,6 +4405,15 @@ impl WorkspaceView {
         self.toggle_backlinks(window, cx);
     }
 
+    fn on_toggle_outline(
+        &mut self,
+        _: &ToggleOutline,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_outline(window, cx);
+    }
+
     fn on_agenda_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -5231,6 +5255,7 @@ impl WorkspaceView {
                 .focused_editor()
                 .is_some_and(|ed| ed.read(cx).vim().is_enabled());
         let line_numbers = self.settings.line_numbers;
+        let show_outline = self.settings.show_outline;
         let assigned_id = note
             .text()
             .file_path()
@@ -5249,6 +5274,7 @@ impl WorkspaceView {
                 view.set_vim_enabled(true, cx);
             }
             view.set_line_numbers(line_numbers, cx);
+            view.set_outline_enabled(show_outline, cx);
             if let Some(root) = vault_root {
                 view.set_vault_root(root);
             }
@@ -5454,6 +5480,7 @@ impl WorkspaceView {
                 CommandAction::ToggleTheme => self.toggle_theme(window, cx),
                 CommandAction::ToggleAgenda => self.toggle_agenda(window, cx),
                 CommandAction::ToggleBacklinks => self.toggle_backlinks(window, cx),
+                CommandAction::ToggleOutline => self.toggle_outline(window, cx),
                 CommandAction::SplitRight => self.on_split_right(&SplitRight, window, cx),
                 CommandAction::ToggleVersions => self.toggle_versions_panel(window, cx),
                 CommandAction::ImportVimConfig => {
@@ -10497,6 +10524,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::on_toggle_versions_panel))
             .on_action(cx.listener(Self::on_toggle_agenda))
             .on_action(cx.listener(Self::on_toggle_backlinks))
+            .on_action(cx.listener(Self::on_toggle_outline))
             .child(titlebar)
             .children(self.render_evicted_banner(cx))
             .child(body)
@@ -11097,6 +11125,7 @@ impl WorkspaceView {
         let current_font = self.settings.body_font_size;
         let current_vim = self.settings.vim_enabled;
         let current_lines = self.settings.line_numbers;
+        let current_outline = self.settings.show_outline;
 
         let theme_options = [
             ("System", ThemePreference::System, "settings-theme-system"),
@@ -11315,6 +11344,34 @@ impl WorkspaceView {
                 this.toggle_global_vim(window, cx);
             }));
 
+        let outline_toggle = div()
+            .id("settings-outline-toggle")
+            .px(px(12.0))
+            .h(px(26.0))
+            .flex()
+            .items_center()
+            .rounded(px(6.0))
+            .border_1()
+            .cursor_pointer()
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .when(current_outline, |el| {
+                el.bg(theme.accent)
+                    .border_color(theme.accent)
+                    .text_color(theme.accent_ink)
+            })
+            .when(!current_outline, |el| {
+                el.bg(theme.surface_2)
+                    .border_color(theme.border_strong)
+                    .text_color(theme.text_secondary)
+                    .hover(move |s| s.bg(hover_bg))
+            })
+            .child(if current_outline { "Enabled" } else { "Off" })
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.toggle_outline(window, cx);
+            }));
+
         let sheet = div()
             .id("settings-sheet")
             .flex()
@@ -11418,6 +11475,20 @@ impl WorkspaceView {
                             .child("Line Numbers"),
                     )
                     .child(lines_group),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(theme.text)
+                            .child("Document Outline"),
+                    )
+                    .child(outline_toggle),
             );
 
         div()

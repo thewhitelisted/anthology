@@ -1,0 +1,178 @@
+use std::fs;
+use std::path::Path;
+
+use anthology_app::vault::{DiskVault, VaultSource};
+use anthology_app::{
+    CommandAction, CommandRegistry, EditorState, OUTLINE_RAIL_W, ToggleOutline, WorkspaceView,
+    bind_editor_keys, bind_quit, bind_workspace_keys, extract_document_headings,
+    outline_right_inset,
+};
+use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size};
+use jiff::civil::{Date, date};
+
+const TODAY: Date = date(2026, 12, 15);
+
+fn long_document_with_headings() -> String {
+    let mut doc = String::new();
+    doc.push_str("# Overview\n\n");
+    for i in 0..22 {
+        doc.push_str(&format!(
+            "Paragraph {i} in the overview section with enough prose to scroll.\n\n"
+        ));
+    }
+    doc.push_str("## Architecture\n\n");
+    for i in 0..22 {
+        doc.push_str(&format!(
+            "Paragraph {i} in the architecture section with detailed notes.\n\n"
+        ));
+    }
+    doc.push_str("### Deep Dive\n\n");
+    for i in 0..22 {
+        doc.push_str(&format!(
+            "Paragraph {i} in the deep dive section near the bottom.\n\n"
+        ));
+    }
+    doc.push_str("## Conclusion\n\nFinal thoughts at the end of the note.\n");
+    doc
+}
+
+fn seed_vault_with_doc(content: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::create_dir_all(dir.path().join("notes")).expect("mkdir");
+    fs::write(dir.path().join("notes/guide.md"), content).expect("write guide");
+    fs::write(
+        dir.path().join("notes/single.md"),
+        "# Only One Heading\n\nBody.\n",
+    )
+    .expect("write single");
+    dir
+}
+
+fn open_workspace<'a>(
+    cx: &'a mut TestAppContext,
+    root: &Path,
+    initial_rel: &str,
+) -> (Entity<WorkspaceView>, &'a mut VisualTestContext) {
+    cx.update(|cx| {
+        bind_editor_keys(cx);
+        bind_workspace_keys(cx);
+        bind_quit(cx);
+    });
+    let vault = DiskVault::open(root).expect("open vault");
+    let initial = EditorState::open_file(&root.join(initial_rel)).expect("open note");
+    let (workspace, cx) = cx.add_window_view(|window, cx| {
+        let mut view = WorkspaceView::new(
+            Some(Box::new(vault) as Box<dyn VaultSource>),
+            Some(initial),
+            None,
+            window,
+            cx,
+        );
+        view.set_today(TODAY);
+        view.sync_today_to_editors(cx);
+        view.set_suppress_external_open(true);
+        view.focus_current(window, cx);
+        view
+    });
+    cx.run_until_parked();
+    (workspace, cx)
+}
+
+#[test]
+fn command_registry_registers_toggle_outline() {
+    let registry = CommandRegistry::new();
+    let info = registry
+        .entries()
+        .into_iter()
+        .find(|cmd| cmd.name.as_str() == "view.toggle_outline")
+        .expect("view.toggle_outline command");
+    assert_eq!(info.label, "Toggle document outline");
+    assert_eq!(info.shortcut.as_deref(), Some("\u{2325}\u{2318}O"));
+
+    let mut state = EditorState::from_text("# A\n\n## B\n");
+    let inv = anthology_vim::Invocation {
+        name: anthology_vim::CommandName::new("view.toggle_outline").expect("cmd"),
+        count: None,
+    };
+    let result = registry.execute(&inv, &mut state);
+    assert_eq!(result.action, Some(CommandAction::ToggleOutline));
+}
+
+#[gpui::test]
+fn clicking_outline_heading_jumps_caret_and_scroll_and_toggle_hides_rail(cx: &mut TestAppContext) {
+    let content = long_document_with_headings();
+    let dir = seed_vault_with_doc(&content);
+    let (workspace, cx) = open_workspace(cx, dir.path(), "notes/guide.md");
+
+    cx.simulate_resize(size(px(1480.0), px(640.0)));
+    cx.run_until_parked();
+
+    let editor = workspace.read_with(cx, |w, _| w.focused_editor().cloned().expect("editor"));
+    assert!(editor.read_with(cx, |v, _| v.is_outline_visible()));
+
+    let headings = editor.read_with(cx, |v, _| v.outline_headings());
+    assert_eq!(headings.len(), 4);
+    assert_eq!(headings[2].title, "Deep Dive");
+
+    let (pane_right, pane_top, right_margin) = editor.read_with(cx, |v, _| {
+        let bounds = v.root_bounds().expect("root bounds");
+        let pane_w = f32::from(bounds.size.width);
+        let text_col_w = v.theme().max_measure + 28.0;
+        let margin = ((pane_w - text_col_w) * 0.5).max(0.0);
+        (f32::from(bounds.right()), f32::from(bounds.top()), margin)
+    });
+    let right_inset = outline_right_inset(right_margin).expect("outline fits");
+    let rail_left = pane_right - right_inset - OUTLINE_RAIL_W;
+    let third_row_y = pane_top + 36.0 + 26.0 + 2.0 * (16.8 + 7.0) + 8.0;
+    let click_pt = point(px(rail_left + 40.0), px(third_row_y));
+
+    cx.simulate_mouse_down(click_pt, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(click_pt, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+
+    let (caret, scroll_y, active_idx) = editor.read_with(cx, |v, _| {
+        (
+            v.note().text().cursor_offset(),
+            v.note().text().scroll_y(),
+            v.active_outline_heading_index(),
+        )
+    });
+    assert_eq!(caret, headings[2].content_offset);
+    assert!(scroll_y > 100.0);
+    assert_eq!(active_idx, Some(2));
+
+    cx.simulate_keystrokes("cmd-alt-o");
+    cx.run_until_parked();
+    assert!(!workspace.read_with(cx, |w, _| w.show_outline()));
+    assert!(!editor.read_with(cx, |v, _| v.is_outline_visible()));
+
+    cx.dispatch_action(ToggleOutline);
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |w, _| w.show_outline()));
+    assert!(editor.read_with(cx, |v, _| v.is_outline_visible()));
+
+    cx.simulate_resize(size(px(900.0), px(640.0)));
+    cx.run_until_parked();
+    assert!(!editor.read_with(cx, |v, _| v.is_outline_visible()));
+
+    cx.simulate_resize(size(px(1480.0), px(640.0)));
+    cx.run_until_parked();
+    assert!(editor.read_with(cx, |v, _| v.is_outline_visible()));
+}
+
+#[gpui::test]
+fn outline_hidden_when_document_has_fewer_than_two_headings(cx: &mut TestAppContext) {
+    let dir = seed_vault_with_doc("# First\n\n## Second\n");
+    let (workspace, cx) = open_workspace(cx, dir.path(), "notes/single.md");
+
+    cx.simulate_resize(size(px(1480.0), px(640.0)));
+    cx.run_until_parked();
+
+    let editor = workspace.read_with(cx, |w, _| w.focused_editor().cloned().expect("editor"));
+    let doc_headings = editor.read_with(cx, |v, _| {
+        let note = v.note().text();
+        extract_document_headings(note.document(), &note.text())
+    });
+    assert_eq!(doc_headings.len(), 1);
+    assert!(!editor.read_with(cx, |v, _| v.is_outline_visible()));
+}
