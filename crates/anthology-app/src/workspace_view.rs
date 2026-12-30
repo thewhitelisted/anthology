@@ -134,6 +134,14 @@ pub const TAB_H: f32 = 28.0;
 pub const PANE_TAB_H: f32 = 24.0;
 pub const STATUSBAR_H: f32 = 26.0;
 pub const TRAFFIC_LIGHTS_W: f32 = 86.0;
+pub const TITLEBAR_ICON_BTN_W: f32 = 28.0;
+pub const TITLEBAR_SIDEBAR_BTN_MR: f32 = 4.0;
+pub const TITLEBAR_PR: f32 = 8.0;
+pub const TITLEBAR_RIGHT_ICON_GAP: f32 = 2.0;
+pub const TITLEBAR_LEFT_CHROME_W: f32 =
+    TRAFFIC_LIGHTS_W + TITLEBAR_ICON_BTN_W + TITLEBAR_SIDEBAR_BTN_MR;
+pub const TITLEBAR_RIGHT_CHROME_W: f32 =
+    TITLEBAR_ICON_BTN_W * 3.0 + TITLEBAR_RIGHT_ICON_GAP * 2.0 + TITLEBAR_PR;
 pub const INACTIVE_PANE_OPACITY: f32 = 0.92;
 pub const PALETTE_W: f32 = 640.0;
 pub const SEARCH_W: f32 = 760.0;
@@ -436,6 +444,24 @@ pub fn refused_close_message(closing: Closing, vim_enabled: bool) -> Option<&'st
 
 pub fn tab_marker(dirty: bool) -> &'static str {
     if dirty { UNSAVED_DOT } else { CLOSE_CROSS }
+}
+
+pub fn split_titlebar_spacers(
+    sidebar_open: bool,
+    sidebar_width: f32,
+    right_panel_open: bool,
+) -> (f32, f32) {
+    let left = if sidebar_open {
+        (sidebar_width - TITLEBAR_LEFT_CHROME_W).max(0.0)
+    } else {
+        0.0
+    };
+    let right = if right_panel_open {
+        (SIDE_PANEL_W - TITLEBAR_RIGHT_CHROME_W).max(0.0)
+    } else {
+        0.0
+    };
+    (left, right)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -6385,17 +6411,19 @@ impl WorkspaceView {
         let theme = &self.theme;
         let hover_bg = theme.hover;
         let sidebar_open = self.sidebar_open;
+        let pane_count = self.workspace.panes().len();
+        let is_split = !self.agenda_open && pane_count > 1;
         let mut strip = div()
             .id("workspace-titlebar")
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(2.0))
+            .when(!is_split, |el| el.gap(px(2.0)))
             .w_full()
             .h(px(TITLEBAR_H))
             .flex_none()
             .pl(px(TRAFFIC_LIGHTS_W))
-            .pr(px(8.0))
+            .pr(px(TITLEBAR_PR))
             .bg(theme.chrome)
             .border_b_1()
             .border_color(theme.border)
@@ -6410,11 +6438,12 @@ impl WorkspaceView {
                 div()
                     .id("titlebar-sidebar-toggle")
                     .flex()
+                    .flex_none()
                     .items_center()
                     .justify_center()
-                    .w(px(28.0))
+                    .w(px(TITLEBAR_ICON_BTN_W))
                     .h(px(TAB_H))
-                    .mr(px(4.0))
+                    .mr(px(TITLEBAR_SIDEBAR_BTN_MR))
                     .rounded(px(6.0))
                     .cursor_pointer()
                     .when(sidebar_open, |btn| {
@@ -6443,7 +6472,6 @@ impl WorkspaceView {
                         this.toggle_sidebar(window, cx);
                     })),
             );
-        let pane_count = self.workspace.panes().len();
         if self.agenda_open {
             strip = strip.child(
                 div()
@@ -6542,12 +6570,25 @@ impl WorkspaceView {
             );
             strip = strip.child(pane_strip);
         } else {
+            let right_panel_open =
+                self.is_backlinks_panel_visible() || self.is_versions_panel_visible();
+            let (left_spacer_w, right_spacer_w) =
+                split_titlebar_spacers(sidebar_open, self.sidebar_width, right_panel_open);
+            if left_spacer_w > 0.0 {
+                strip = strip.child(
+                    div()
+                        .id("titlebar-split-left-spacer")
+                        .w(px(left_spacer_w))
+                        .h_full()
+                        .flex_none()
+                        .window_control_area(WindowControlArea::Drag),
+                );
+            }
             let focused_pane = self.workspace.focused_pane();
             let mut split_strips = div()
                 .flex()
                 .flex_row()
                 .items_center()
-                .gap(px(6.0))
                 .flex_1()
                 .min_w_0()
                 .h_full();
@@ -6565,6 +6606,7 @@ impl WorkspaceView {
                     .flex_row()
                     .items_center()
                     .gap(px(2.0))
+                    .px(px(6.0))
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -6605,6 +6647,16 @@ impl WorkspaceView {
                 split_strips = split_strips.child(pane_strip);
             }
             strip = strip.child(split_strips);
+            if right_spacer_w > 0.0 {
+                strip = strip.child(
+                    div()
+                        .id("titlebar-split-right-spacer")
+                        .w(px(right_spacer_w))
+                        .h_full()
+                        .flex_none()
+                        .window_control_area(WindowControlArea::Drag),
+                );
+            }
         }
 
         let context_ok = self.right_panel_context_available();
@@ -6614,9 +6666,10 @@ impl WorkspaceView {
         let backlinks_btn = div()
             .id("titlebar-backlinks-toggle")
             .flex()
+            .flex_none()
             .items_center()
             .justify_center()
-            .w(px(28.0))
+            .w(px(TITLEBAR_ICON_BTN_W))
             .h(px(TAB_H))
             .rounded(px(6.0))
             .child(Icon::Link.render(
@@ -6651,9 +6704,10 @@ impl WorkspaceView {
         let versions_btn = div()
             .id("toggle-versions-button")
             .flex()
+            .flex_none()
             .items_center()
             .justify_center()
-            .w(px(28.0))
+            .w(px(TITLEBAR_ICON_BTN_W))
             .h(px(TAB_H))
             .rounded(px(6.0))
             .child(Icon::History.render(
@@ -6689,15 +6743,17 @@ impl WorkspaceView {
             div()
                 .flex()
                 .flex_row()
+                .flex_none()
                 .items_center()
-                .gap(px(2.0))
+                .gap(px(TITLEBAR_RIGHT_ICON_GAP))
                 .child(
                     div()
                         .id("titlebar-agenda-toggle")
                         .flex()
+                        .flex_none()
                         .items_center()
                         .justify_center()
-                        .w(px(28.0))
+                        .w(px(TITLEBAR_ICON_BTN_W))
                         .h(px(TAB_H))
                         .rounded(px(6.0))
                         .cursor_pointer()

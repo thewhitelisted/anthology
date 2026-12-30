@@ -1,8 +1,9 @@
 use std::path::Path;
 
 use anthology_app::workspace_view::{
-    CONFLICTED_CLOSE, INACTIVE_PANE_OPACITY, LIVE_PREVIEW, NO_SNAPSHOTS, PANE_TAB_H, STATUSBAR_H,
-    TITLEBAR_H, UNSAVED_CLOSE, UNSAVED_CLOSE_VIM, refused_close_message, status_fields, tab_title,
+    CONFLICTED_CLOSE, INACTIVE_PANE_OPACITY, LIVE_PREVIEW, NO_SNAPSHOTS, PANE_TAB_H, SIDE_PANEL_W,
+    STATUSBAR_H, TITLEBAR_H, TITLEBAR_LEFT_CHROME_W, TITLEBAR_RIGHT_CHROME_W, UNSAVED_CLOSE,
+    UNSAVED_CLOSE_VIM, refused_close_message, split_titlebar_spacers, status_fields, tab_title,
 };
 use anthology_app::{Closing, EditorState, NoteView, TabState};
 
@@ -153,4 +154,27 @@ fn a_read_only_note_has_no_status_position() {
     let state = EditorState::open_file(&path).expect("open");
     assert!(state.is_read_only());
     assert_eq!(state.caret_line_column(), None);
+}
+
+#[test]
+fn split_titlebar_spacers_align_tabs_with_editor_panes() {
+    let sidebar_w = 240.0;
+
+    assert_eq!(split_titlebar_spacers(false, sidebar_w, false), (0.0, 0.0));
+
+    let (left, right) = split_titlebar_spacers(true, sidebar_w, false);
+    assert_eq!(left, sidebar_w - TITLEBAR_LEFT_CHROME_W);
+    assert_eq!(TITLEBAR_LEFT_CHROME_W + left, sidebar_w);
+    assert_eq!(right, 0.0);
+
+    let (left, right) = split_titlebar_spacers(false, sidebar_w, true);
+    assert_eq!(left, 0.0);
+    assert_eq!(right, SIDE_PANEL_W - TITLEBAR_RIGHT_CHROME_W);
+    assert_eq!(TITLEBAR_RIGHT_CHROME_W + right, SIDE_PANEL_W);
+
+    let (left, right) = split_titlebar_spacers(true, sidebar_w, true);
+    assert_eq!(TITLEBAR_LEFT_CHROME_W + left, sidebar_w);
+    assert_eq!(TITLEBAR_RIGHT_CHROME_W + right, SIDE_PANEL_W);
+
+    assert_eq!(split_titlebar_spacers(true, 80.0, false), (0.0, 0.0));
 }
