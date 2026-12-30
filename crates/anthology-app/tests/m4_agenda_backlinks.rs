@@ -576,6 +576,17 @@ fn right_panel_hides_during_agenda_and_restores_on_close(cx: &mut TestAppContext
 
     cx.dispatch_action(ToggleBacklinks);
     cx.run_until_parked();
+    assert!(workspace.read_with(cx, |ws, _| ws.is_agenda_open()));
+    assert!(!workspace.read_with(cx, |ws, _| ws.is_backlinks_panel_visible()));
+    assert!(!workspace.read_with(cx, |ws, _| ws.is_versions_panel_visible()));
+
+    cx.dispatch_action(ToggleVersionsPanel);
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |ws, _| ws.is_agenda_open()));
+    assert!(!workspace.read_with(cx, |ws, _| ws.is_versions_panel_visible()));
+
+    cx.dispatch_action(ToggleAgenda);
+    cx.run_until_parked();
     assert!(!workspace.read_with(cx, |ws, _| ws.is_agenda_open()));
-    assert!(workspace.read_with(cx, |ws, _| ws.is_backlinks_panel_visible()));
+    assert!(workspace.read_with(cx, |ws, _| ws.is_versions_panel_visible()));
 }

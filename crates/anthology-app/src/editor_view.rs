@@ -58,7 +58,7 @@ use crate::settings::LineNumbersMode;
 use crate::shaper::{GpuiTextShaper, ShapedLineCache, pill_geometry, pixels_to_f32};
 use crate::task_feedback::{CompletionFeedback, Toast};
 use crate::theme::{EditorTheme, TaskTone};
-use crate::ui_chrome::{render_keybind_footer, render_keycap};
+use crate::ui_chrome::{render_keybind_footer_compact, render_keycap};
 use crate::vault::DiskVault;
 use crate::vim_host::{VimHost, selection_ranges_for_paint};
 
@@ -4676,8 +4676,8 @@ impl EditorView {
                 let bottom = top + line.height;
                 (
                     canvas_x + x.max(0.0),
-                    canvas_y + bottom + 4.0,
-                    (canvas_y + top - 4.0).max(8.0),
+                    canvas_y + bottom + 6.0,
+                    (canvas_y + top - 6.0).max(8.0),
                     root_h,
                 )
             }
@@ -4688,11 +4688,13 @@ impl EditorView {
             InlinePopover::Link(picker) => {
                 let items = picker.items();
                 let visible_count = items.len().clamp(1, LINK_PICKER_MAX_ROWS);
-                let est_h = (visible_count as f32) * LINK_PICKER_ROW_H + 34.0;
-                let top = if anchor_y_below + est_h > viewport_h && anchor_y_above > est_h {
-                    anchor_y_above - est_h
+                let est_h = (visible_count as f32) * LINK_PICKER_ROW_H + 38.0;
+                let place_above = anchor_y_below + est_h > viewport_h - 8.0
+                    && anchor_y_above > (viewport_h - anchor_y_below);
+                let avail_h = if place_above {
+                    (anchor_y_above - 8.0).max(160.0)
                 } else {
-                    anchor_y_below
+                    (viewport_h - anchor_y_below - 8.0).max(160.0)
                 };
 
                 let mut list = div().flex().flex_col().py(px(4.0));
@@ -4843,8 +4845,12 @@ impl EditorView {
                         .left(px(
                             anchor_x.clamp(8.0, (root_w - LINK_PICKER_W - 8.0).max(8.0))
                         ))
-                        .top(px(top))
+                        .when(place_above, |el| {
+                            el.bottom(px((viewport_h - anchor_y_above).max(8.0)))
+                        })
+                        .when(!place_above, |el| el.top(px(anchor_y_below)))
                         .w(px(LINK_PICKER_W))
+                        .max_h(px(avail_h))
                         .bg(theme.surface)
                         .rounded(px(10.0))
                         .shadow(theme.popover_shadows())
@@ -4853,7 +4859,7 @@ impl EditorView {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_scroll_wheel(cx.listener(Self::on_link_popover_scroll_wheel))
                         .child(list)
-                        .child(render_keybind_footer(
+                        .child(render_keybind_footer_compact(
                             &[("\u{21A9}", "insert"), ("Esc", "keep text")],
                             None,
                             theme,
@@ -4863,11 +4869,18 @@ impl EditorView {
             }
             InlinePopover::Date(date_pop) => {
                 let suggestions = date_pop.suggestions();
-                let est_h = if suggestions.is_empty() { 320.0 } else { 368.0 };
-                let top = if anchor_y_below + est_h > viewport_h && anchor_y_above > est_h {
-                    anchor_y_above - est_h
+                let base_h = if date_pop.is_inline() { 340.0 } else { 384.0 };
+                let est_h = if suggestions.is_empty() {
+                    base_h
                 } else {
-                    anchor_y_below
+                    base_h + 52.0
+                };
+                let place_above = anchor_y_below + est_h > viewport_h - 8.0
+                    && anchor_y_above > (viewport_h - anchor_y_below);
+                let avail_h = if place_above {
+                    (anchor_y_above - 8.0).max(160.0)
+                } else {
+                    (viewport_h - anchor_y_below - 8.0).max(160.0)
                 };
                 let effective = date_pop.effective_kind();
                 let hover_bg = theme.hover;
@@ -5234,8 +5247,12 @@ impl EditorView {
                         .left(px(
                             anchor_x.clamp(8.0, (root_w - DATE_POPOVER_W - 8.0).max(8.0))
                         ))
-                        .top(px(top))
+                        .when(place_above, |el| {
+                            el.bottom(px((viewport_h - anchor_y_above).max(8.0)))
+                        })
+                        .when(!place_above, |el| el.top(px(anchor_y_below)))
                         .w(px(DATE_POPOVER_W))
+                        .max_h(px(avail_h))
                         .bg(theme.surface)
                         .rounded(px(10.0))
                         .shadow(theme.popover_shadows())
@@ -5318,7 +5335,7 @@ impl EditorView {
                         .child(cal_header)
                         .child(weekday_row)
                         .child(grid)
-                        .child(render_keybind_footer(footer_hints, None, theme))
+                        .child(render_keybind_footer_compact(footer_hints, None, theme))
                         .into_any_element(),
                 )
             }

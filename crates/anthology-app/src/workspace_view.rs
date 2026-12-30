@@ -69,7 +69,7 @@ use crate::session::{
 };
 use crate::settings::{AppSettings, LineNumbersMode, ThemePreference, default_settings_path};
 use crate::theme::EditorTheme;
-use crate::ui_chrome::{render_keybind_footer, render_keycap};
+use crate::ui_chrome::{render_keybind_footer, render_keybind_footer_compact, render_keycap};
 use crate::vault::VaultSource;
 use crate::vault_picker::{
     EMPTY_VAULT_HELPER, VaultRegistryController, create_new_note_in_dir, format_with_commas,
@@ -134,7 +134,7 @@ pub const TITLEBAR_H: f32 = 40.0;
 pub const TAB_H: f32 = 28.0;
 pub const PANE_TAB_H: f32 = 24.0;
 pub const STATUSBAR_H: f32 = 26.0;
-pub const TRAFFIC_LIGHTS_W: f32 = 78.0;
+pub const TRAFFIC_LIGHTS_W: f32 = 86.0;
 pub const INACTIVE_PANE_OPACITY: f32 = 0.92;
 pub const PALETTE_W: f32 = 640.0;
 pub const SEARCH_W: f32 = 760.0;
@@ -2641,25 +2641,15 @@ impl WorkspaceView {
     }
 
     pub fn toggle_versions_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.agenda_open && self.workspace.focused_tab().is_some() {
-            self.agenda_open = false;
-            self.versions_panel_open = true;
-            self.backlinks_open = false;
-            self.refresh_versions_panel(cx);
-            if self.modal.is_none() {
-                window.focus(&self.versions_panel_focus);
-            }
-            cx.notify();
+        if !self.right_panel_context_available() {
             return;
         }
         self.versions_panel_open = !self.versions_panel_open;
         if self.versions_panel_open {
             self.backlinks_open = false;
-            if self.right_panel_context_available() {
-                self.refresh_versions_panel(cx);
-                if self.modal.is_none() {
-                    window.focus(&self.versions_panel_focus);
-                }
+            self.refresh_versions_panel(cx);
+            if self.modal.is_none() {
+                window.focus(&self.versions_panel_focus);
             }
         } else {
             self.focus_current(window, cx);
@@ -2693,25 +2683,15 @@ impl WorkspaceView {
     }
 
     pub fn toggle_backlinks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.agenda_open && self.workspace.focused_tab().is_some() {
-            self.agenda_open = false;
-            self.backlinks_open = true;
-            self.versions_panel_open = false;
-            self.refresh_backlinks_for_active(cx);
-            if self.modal.is_none() {
-                window.focus(&self.backlinks_focus);
-            }
-            cx.notify();
+        if !self.right_panel_context_available() {
             return;
         }
         self.backlinks_open = !self.backlinks_open;
         if self.backlinks_open {
             self.versions_panel_open = false;
-            if self.right_panel_context_available() {
-                self.refresh_backlinks_for_active(cx);
-                if self.modal.is_none() {
-                    window.focus(&self.backlinks_focus);
-                }
+            self.refresh_backlinks_for_active(cx);
+            if self.modal.is_none() {
+                window.focus(&self.backlinks_focus);
             }
         } else {
             self.focus_current(window, cx);
@@ -6471,10 +6451,83 @@ impl WorkspaceView {
         );
 
         let context_ok = self.right_panel_context_available();
-        let agenda_over_note = self.agenda_open && self.workspace.focused_tab().is_some();
         let agenda_active = self.agenda_open;
         let backlinks_active = self.backlinks_open && context_ok;
         let versions_active = self.versions_panel_open && context_ok;
+        let backlinks_btn = div()
+            .id("titlebar-backlinks-toggle")
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(28.0))
+            .h(px(TAB_H))
+            .rounded(px(6.0))
+            .child(Icon::Link.render(
+                15.0,
+                if backlinks_active {
+                    theme.accent
+                } else {
+                    theme.text_muted
+                },
+            ))
+            .tooltip(a11y_tooltip(
+                if context_ok {
+                    LABEL_TOGGLE_BACKLINKS
+                } else if self.agenda_open {
+                    "Backlinks unavailable in Agenda"
+                } else {
+                    "Open a note to view Backlinks"
+                },
+                theme.clone(),
+            ))
+            .when(context_ok, |btn| {
+                btn.cursor_pointer()
+                    .when(backlinks_active, |b| b.bg(theme.accent_soft))
+                    .when(!backlinks_active, |b| b.hover(move |s| s.bg(hover_bg)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_backlinks(window, cx);
+                    }))
+            })
+            .when(!context_ok, |btn| btn.opacity(0.35));
+        let versions_btn = div()
+            .id("toggle-versions-button")
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(28.0))
+            .h(px(TAB_H))
+            .rounded(px(6.0))
+            .child(Icon::History.render(
+                15.0,
+                if versions_active {
+                    theme.accent
+                } else {
+                    theme.text_muted
+                },
+            ))
+            .tooltip(a11y_tooltip(
+                if context_ok {
+                    LABEL_TOGGLE_VERSIONS
+                } else if self.agenda_open {
+                    "Versions unavailable in Agenda"
+                } else {
+                    "Open a note to view Previous Versions"
+                },
+                theme.clone(),
+            ))
+            .when(context_ok, |btn| {
+                btn.cursor_pointer()
+                    .when(versions_active, |b| b.bg(theme.accent_soft))
+                    .when(!versions_active, |b| b.hover(move |s| s.bg(hover_bg)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_versions_panel(window, cx);
+                    }))
+            })
+            .when(!context_ok, |btn| btn.opacity(0.35));
         strip.child(
             div()
                 .flex()
@@ -6508,80 +6561,8 @@ impl WorkspaceView {
                             this.toggle_agenda(window, cx);
                         })),
                 )
-                .child(
-                    div()
-                        .id("titlebar-backlinks-toggle")
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .w(px(28.0))
-                        .h(px(TAB_H))
-                        .rounded(px(6.0))
-                        .cursor_pointer()
-                        .when(!context_ok, |btn| btn.opacity(0.45))
-                        .when(backlinks_active, |btn| btn.bg(theme.accent_soft))
-                        .when(!backlinks_active, |btn| btn.hover(move |s| s.bg(hover_bg)))
-                        .child(Icon::Link.render(
-                            15.0,
-                            if backlinks_active {
-                                theme.accent
-                            } else {
-                                theme.text_muted
-                            },
-                        ))
-                        .tooltip(a11y_tooltip(
-                            if context_ok {
-                                LABEL_TOGGLE_BACKLINKS
-                            } else if agenda_over_note {
-                                "Switch to note & view Backlinks"
-                            } else {
-                                "Open a note to view Backlinks"
-                            },
-                            theme.clone(),
-                        ))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.toggle_backlinks(window, cx);
-                        })),
-                )
-                .child(
-                    div()
-                        .id("toggle-versions-button")
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .w(px(28.0))
-                        .h(px(TAB_H))
-                        .rounded(px(6.0))
-                        .cursor_pointer()
-                        .when(!context_ok, |btn| btn.opacity(0.45))
-                        .when(versions_active, |btn| btn.bg(theme.accent_soft))
-                        .when(!versions_active, |btn| btn.hover(move |s| s.bg(hover_bg)))
-                        .child(Icon::History.render(
-                            15.0,
-                            if versions_active {
-                                theme.accent
-                            } else {
-                                theme.text_muted
-                            },
-                        ))
-                        .tooltip(a11y_tooltip(
-                            if context_ok {
-                                LABEL_TOGGLE_VERSIONS
-                            } else if agenda_over_note {
-                                "Switch to note & view Previous Versions"
-                            } else {
-                                "Open a note to view Previous Versions"
-                            },
-                            theme.clone(),
-                        ))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.toggle_versions_panel(window, cx);
-                        })),
-                ),
+                .child(backlinks_btn)
+                .child(versions_btn),
         )
     }
 
@@ -7152,13 +7133,8 @@ impl WorkspaceView {
                 }),
             );
 
-        let sidebar_footer = render_keybind_footer(
-            &[
-                ("\u{2191}\u{2193}", ""),
-                ("\u{21A9}", "open"),
-                ("F2", "rename"),
-                ("\u{2318}N", "new"),
-            ],
+        let sidebar_footer = render_keybind_footer_compact(
+            &[("\u{21A9}", "open"), ("F2", "rename"), ("\u{2318}N", "new")],
             None,
             theme,
         );
@@ -8026,7 +8002,7 @@ impl WorkspaceView {
             .on_key_down(cx.listener(Self::on_backlinks_key_down))
             .child(self.render_right_panel_header(false, cx))
             .child(list)
-            .child(render_keybind_footer(
+            .child(render_keybind_footer_compact(
                 &[
                     ("\u{2191}\u{2193}", "select"),
                     ("\u{21A9}", "open"),
@@ -8530,7 +8506,7 @@ impl WorkspaceView {
             large_files_section = Some(section);
         }
 
-        let footer = render_keybind_footer(
+        let footer = render_keybind_footer_compact(
             &[
                 ("\u{2191}\u{2193}", "step"),
                 ("\u{21A9}", "restore"),

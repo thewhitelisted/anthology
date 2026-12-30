@@ -135,7 +135,7 @@ pub use settings::{
 pub use shaper::GpuiTextShaper;
 pub use task_feedback::{CompletionFeedback, Toast};
 pub use theme::{EditorTheme, TaskTone};
-pub use ui_chrome::{render_keybind_footer, render_keycap};
+pub use ui_chrome::{render_keybind_footer, render_keybind_footer_compact, render_keycap};
 pub use vault_picker::{
     DiskSnapshotInspector, DynBookmarks, DynVolume, EMPTY_VAULT_HELPER, FolderPickOrigin,
     LocateAction, MISSING_LABEL, MissingVaultItem, PICKER_HEADER, PICKER_W, RecentVaultItem,

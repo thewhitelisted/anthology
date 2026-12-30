@@ -4,34 +4,38 @@ use crate::theme::EditorTheme;
 
 pub fn render_keycap(label: &str, theme: &EditorTheme) -> Div {
     div()
-        .h(px(18.0))
-        .min_w(px(18.0))
-        .px(px(5.0))
+        .h(px(16.0))
+        .min_w(px(16.0))
+        .px(px(4.0))
         .flex()
         .flex_none()
         .items_center()
         .justify_center()
-        .rounded(px(4.0))
+        .rounded(px(3.5))
         .bg(theme.surface_2)
         .border_1()
         .border_b_2()
         .border_color(theme.border_strong)
-        .text_size(px(10.5))
+        .text_size(px(10.0))
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.text_secondary)
         .child(SharedString::from(label.to_owned()))
 }
 
-pub fn render_keybind_footer(
+fn render_keybind_footer_with_spacing(
     hints: &[(&str, &str)],
     right_text: Option<&str>,
     theme: &EditorTheme,
+    pad_x: f32,
+    pair_gap: f32,
+    inner_gap: f32,
+    label_size: f32,
 ) -> Div {
     let mut left = div()
         .flex()
         .flex_row()
         .items_center()
-        .gap(px(12.0))
+        .gap(px(pair_gap))
         .min_w_0()
         .overflow_hidden();
 
@@ -41,12 +45,12 @@ pub fn render_keybind_footer(
             .flex_row()
             .flex_none()
             .items_center()
-            .gap(px(4.0))
+            .gap(px(inner_gap))
             .child(render_keycap(key, theme));
         if !action.is_empty() {
             pair = pair.child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(px(label_size))
                     .text_color(theme.text_muted)
                     .whitespace_nowrap()
                     .child(SharedString::from((*action).to_owned())),
@@ -60,11 +64,11 @@ pub fn render_keybind_footer(
         .flex_row()
         .items_center()
         .justify_between()
-        .gap(px(12.0))
+        .gap(px(pair_gap))
         .w_full()
         .h(px(30.0))
         .flex_none()
-        .px(px(12.0))
+        .px(px(pad_x))
         .bg(theme.surface_2)
         .border_t_1()
         .border_color(theme.border)
@@ -74,10 +78,26 @@ pub fn render_keybind_footer(
             bar.child(
                 div()
                     .flex_none()
-                    .text_size(px(11.0))
+                    .text_size(px(label_size))
                     .text_color(theme.text_muted)
                     .whitespace_nowrap()
                     .child(SharedString::from(text.to_owned())),
             )
         })
+}
+
+pub fn render_keybind_footer(
+    hints: &[(&str, &str)],
+    right_text: Option<&str>,
+    theme: &EditorTheme,
+) -> Div {
+    render_keybind_footer_with_spacing(hints, right_text, theme, 12.0, 12.0, 4.0, 11.0)
+}
+
+pub fn render_keybind_footer_compact(
+    hints: &[(&str, &str)],
+    right_text: Option<&str>,
+    theme: &EditorTheme,
+) -> Div {
+    render_keybind_footer_with_spacing(hints, right_text, theme, 8.0, 8.0, 3.5, 10.5)
 }
