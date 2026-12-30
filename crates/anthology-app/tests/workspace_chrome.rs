@@ -2,8 +2,9 @@ use std::path::Path;
 
 use anthology_app::workspace_view::{
     CONFLICTED_CLOSE, INACTIVE_PANE_OPACITY, LIVE_PREVIEW, NO_SNAPSHOTS, PANE_TAB_H, SIDE_PANEL_W,
-    STATUSBAR_H, TITLEBAR_H, TITLEBAR_LEFT_CHROME_W, TITLEBAR_RIGHT_CHROME_W, UNSAVED_CLOSE,
-    UNSAVED_CLOSE_VIM, refused_close_message, split_titlebar_spacers, status_fields, tab_title,
+    STATUSBAR_H, TITLEBAR_H, TITLEBAR_LEFT_CHROME_W, TITLEBAR_RIGHT_CHROME_W,
+    TITLEBAR_SPLIT_TAB_PAD, UNSAVED_CLOSE, UNSAVED_CLOSE_VIM, refused_close_message,
+    split_titlebar_geometry, status_fields, tab_title,
 };
 use anthology_app::{Closing, EditorState, NoteView, TabState};
 
@@ -157,24 +158,62 @@ fn a_read_only_note_has_no_status_position() {
 }
 
 #[test]
-fn split_titlebar_spacers_align_tabs_with_editor_panes() {
-    let sidebar_w = 240.0;
+fn split_titlebar_geometry_aligns_midpoint_across_all_panel_states() {
+    let window_w = 1320.0;
+    let sidebar_w = 220.0;
+    let cases = [
+        (
+            false,
+            false,
+            0.0,
+            0.0,
+            TITLEBAR_LEFT_CHROME_W,
+            TITLEBAR_RIGHT_CHROME_W,
+        ),
+        (
+            true,
+            false,
+            sidebar_w,
+            0.0,
+            TITLEBAR_SPLIT_TAB_PAD,
+            TITLEBAR_RIGHT_CHROME_W,
+        ),
+        (
+            false,
+            true,
+            0.0,
+            SIDE_PANEL_W,
+            TITLEBAR_LEFT_CHROME_W,
+            TITLEBAR_SPLIT_TAB_PAD,
+        ),
+        (
+            true,
+            true,
+            sidebar_w,
+            SIDE_PANEL_W,
+            TITLEBAR_SPLIT_TAB_PAD,
+            TITLEBAR_SPLIT_TAB_PAD,
+        ),
+    ];
+    for (sidebar_open, right_panel_open, expected_left, expected_right, expected_pl, expected_pr) in
+        cases
+    {
+        let geom = split_titlebar_geometry(sidebar_open, sidebar_w, right_panel_open);
+        assert_eq!(geom.left_spacer_w, expected_left);
+        assert_eq!(geom.right_spacer_w, expected_right);
+        assert_eq!(geom.first_pane_pl, expected_pl);
+        assert_eq!(geom.last_pane_pr, expected_pr);
 
-    assert_eq!(split_titlebar_spacers(false, sidebar_w, false), (0.0, 0.0));
+        let editor_left = if sidebar_open { sidebar_w } else { 0.0 };
+        let editor_right = window_w - if right_panel_open { SIDE_PANEL_W } else { 0.0 };
+        let editor_mid = (editor_left + editor_right) / 2.0;
 
-    let (left, right) = split_titlebar_spacers(true, sidebar_w, false);
-    assert_eq!(left, sidebar_w - TITLEBAR_LEFT_CHROME_W);
-    assert_eq!(TITLEBAR_LEFT_CHROME_W + left, sidebar_w);
-    assert_eq!(right, 0.0);
+        let titlebar_left = geom.left_spacer_w;
+        let titlebar_right = window_w - geom.right_spacer_w;
+        let titlebar_mid = (titlebar_left + titlebar_right) / 2.0;
 
-    let (left, right) = split_titlebar_spacers(false, sidebar_w, true);
-    assert_eq!(left, 0.0);
-    assert_eq!(right, SIDE_PANEL_W - TITLEBAR_RIGHT_CHROME_W);
-    assert_eq!(TITLEBAR_RIGHT_CHROME_W + right, SIDE_PANEL_W);
-
-    let (left, right) = split_titlebar_spacers(true, sidebar_w, true);
-    assert_eq!(TITLEBAR_LEFT_CHROME_W + left, sidebar_w);
-    assert_eq!(TITLEBAR_RIGHT_CHROME_W + right, SIDE_PANEL_W);
-
-    assert_eq!(split_titlebar_spacers(true, 80.0, false), (0.0, 0.0));
+        assert_eq!(titlebar_mid, editor_mid);
+        assert!(titlebar_left + geom.first_pane_pl >= TITLEBAR_LEFT_CHROME_W);
+        assert!(geom.right_spacer_w + geom.last_pane_pr >= TITLEBAR_RIGHT_CHROME_W);
+    }
 }

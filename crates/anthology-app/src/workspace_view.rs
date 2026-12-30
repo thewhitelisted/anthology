@@ -138,6 +138,7 @@ pub const TITLEBAR_ICON_BTN_W: f32 = 28.0;
 pub const TITLEBAR_SIDEBAR_BTN_MR: f32 = 4.0;
 pub const TITLEBAR_PR: f32 = 8.0;
 pub const TITLEBAR_RIGHT_ICON_GAP: f32 = 2.0;
+pub const TITLEBAR_SPLIT_TAB_PAD: f32 = 6.0;
 pub const TITLEBAR_LEFT_CHROME_W: f32 =
     TRAFFIC_LIGHTS_W + TITLEBAR_ICON_BTN_W + TITLEBAR_SIDEBAR_BTN_MR;
 pub const TITLEBAR_RIGHT_CHROME_W: f32 =
@@ -446,22 +447,29 @@ pub fn tab_marker(dirty: bool) -> &'static str {
     if dirty { UNSAVED_DOT } else { CLOSE_CROSS }
 }
 
-pub fn split_titlebar_spacers(
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SplitTitlebarGeometry {
+    pub left_spacer_w: f32,
+    pub right_spacer_w: f32,
+    pub first_pane_pl: f32,
+    pub last_pane_pr: f32,
+}
+
+pub fn split_titlebar_geometry(
     sidebar_open: bool,
     sidebar_width: f32,
     right_panel_open: bool,
-) -> (f32, f32) {
-    let left = if sidebar_open {
-        (sidebar_width - TITLEBAR_LEFT_CHROME_W).max(0.0)
-    } else {
-        0.0
-    };
-    let right = if right_panel_open {
-        (SIDE_PANEL_W - TITLEBAR_RIGHT_CHROME_W).max(0.0)
-    } else {
-        0.0
-    };
-    (left, right)
+) -> SplitTitlebarGeometry {
+    let left_spacer_w = if sidebar_open { sidebar_width } else { 0.0 };
+    let right_spacer_w = if right_panel_open { SIDE_PANEL_W } else { 0.0 };
+    let first_pane_pl = (TITLEBAR_LEFT_CHROME_W - left_spacer_w).max(TITLEBAR_SPLIT_TAB_PAD);
+    let last_pane_pr = (TITLEBAR_RIGHT_CHROME_W - right_spacer_w).max(TITLEBAR_SPLIT_TAB_PAD);
+    SplitTitlebarGeometry {
+        left_spacer_w,
+        right_spacer_w,
+        first_pane_pl,
+        last_pane_pr,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -6413,17 +6421,55 @@ impl WorkspaceView {
         let sidebar_open = self.sidebar_open;
         let pane_count = self.workspace.panes().len();
         let is_split = !self.agenda_open && pane_count > 1;
+        let sidebar_toggle_btn = div()
+            .id("titlebar-sidebar-toggle")
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .w(px(TITLEBAR_ICON_BTN_W))
+            .h(px(TAB_H))
+            .when(!is_split, |btn| btn.mr(px(TITLEBAR_SIDEBAR_BTN_MR)))
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .when(sidebar_open, |btn| {
+                btn.bg(theme.surface).border_1().border_color(theme.border)
+            })
+            .when(!sidebar_open, |btn| btn.hover(move |s| s.bg(hover_bg)))
+            .child(Icon::Sidebar.render(
+                15.0,
+                if sidebar_open {
+                    theme.text
+                } else {
+                    theme.text_muted
+                },
+            ))
+            .tooltip(a11y_tooltip(
+                if sidebar_open {
+                    LABEL_HIDE_SIDEBAR
+                } else {
+                    LABEL_SHOW_SIDEBAR
+                },
+                theme.clone(),
+            ))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.toggle_sidebar(window, cx);
+            }));
+
         let mut strip = div()
             .id("workspace-titlebar")
+            .relative()
             .flex()
             .flex_row()
             .items_center()
-            .when(!is_split, |el| el.gap(px(2.0)))
+            .when(!is_split, |el| {
+                el.gap(px(2.0)).pl(px(TRAFFIC_LIGHTS_W)).pr(px(TITLEBAR_PR))
+            })
             .w_full()
             .h(px(TITLEBAR_H))
             .flex_none()
-            .pl(px(TRAFFIC_LIGHTS_W))
-            .pr(px(TITLEBAR_PR))
             .bg(theme.chrome)
             .border_b_1()
             .border_color(theme.border)
@@ -6433,46 +6479,9 @@ impl WorkspaceView {
                 if event.click_count() == 2 {
                     window.titlebar_double_click();
                 }
-            })
-            .child(
-                div()
-                    .id("titlebar-sidebar-toggle")
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .w(px(TITLEBAR_ICON_BTN_W))
-                    .h(px(TAB_H))
-                    .mr(px(TITLEBAR_SIDEBAR_BTN_MR))
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .when(sidebar_open, |btn| {
-                        btn.bg(theme.surface).border_1().border_color(theme.border)
-                    })
-                    .when(!sidebar_open, |btn| btn.hover(move |s| s.bg(hover_bg)))
-                    .child(Icon::Sidebar.render(
-                        15.0,
-                        if sidebar_open {
-                            theme.text
-                        } else {
-                            theme.text_muted
-                        },
-                    ))
-                    .tooltip(a11y_tooltip(
-                        if sidebar_open {
-                            LABEL_HIDE_SIDEBAR
-                        } else {
-                            LABEL_SHOW_SIDEBAR
-                        },
-                        theme.clone(),
-                    ))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.toggle_sidebar(window, cx);
-                    })),
-            );
+            });
         if self.agenda_open {
+            strip = strip.child(sidebar_toggle_btn);
             strip = strip.child(
                 div()
                     .id("titlebar-agenda-tab")
@@ -6523,6 +6532,7 @@ impl WorkspaceView {
                     .window_control_area(WindowControlArea::Drag),
             );
         } else if pane_count == 1 {
+            strip = strip.child(sidebar_toggle_btn);
             let pane_ref = &self.workspace.panes()[0];
             let active = pane_ref.active_index();
             let mut pane_strip = div()
@@ -6572,13 +6582,12 @@ impl WorkspaceView {
         } else {
             let right_panel_open =
                 self.is_backlinks_panel_visible() || self.is_versions_panel_visible();
-            let (left_spacer_w, right_spacer_w) =
-                split_titlebar_spacers(sidebar_open, self.sidebar_width, right_panel_open);
-            if left_spacer_w > 0.0 {
+            let geom = split_titlebar_geometry(sidebar_open, self.sidebar_width, right_panel_open);
+            if geom.left_spacer_w > 0.0 {
                 strip = strip.child(
                     div()
                         .id("titlebar-split-left-spacer")
-                        .w(px(left_spacer_w))
+                        .w(px(geom.left_spacer_w))
                         .h_full()
                         .flex_none()
                         .window_control_area(WindowControlArea::Drag),
@@ -6600,13 +6609,22 @@ impl WorkspaceView {
                 let pane_ref = &self.workspace.panes()[pane];
                 let active = pane_ref.active_index();
                 let pane_focused = pane == focused_pane;
+                let pane_pl = if pane == 0 {
+                    geom.first_pane_pl
+                } else {
+                    TITLEBAR_SPLIT_TAB_PAD
+                };
+                let pane_pr = if pane + 1 == pane_count {
+                    geom.last_pane_pr
+                } else {
+                    TITLEBAR_SPLIT_TAB_PAD
+                };
                 let mut pane_strip = div()
                     .id(("titlebar-pane-tabs", pane))
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(2.0))
-                    .px(px(6.0))
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -6644,19 +6662,40 @@ impl WorkspaceView {
                         .h_full()
                         .window_control_area(WindowControlArea::Drag),
                 );
-                split_strips = split_strips.child(pane_strip);
+                split_strips = split_strips.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .pl(px(pane_pl))
+                        .pr(px(pane_pr))
+                        .child(pane_strip),
+                );
             }
             strip = strip.child(split_strips);
-            if right_spacer_w > 0.0 {
+            if geom.right_spacer_w > 0.0 {
                 strip = strip.child(
                     div()
                         .id("titlebar-split-right-spacer")
-                        .w(px(right_spacer_w))
+                        .w(px(geom.right_spacer_w))
                         .h_full()
                         .flex_none()
                         .window_control_area(WindowControlArea::Drag),
                 );
             }
+            strip = strip.child(
+                div()
+                    .absolute()
+                    .left(px(TRAFFIC_LIGHTS_W))
+                    .top_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .child(sidebar_toggle_btn),
+            );
         }
 
         let context_ok = self.right_panel_context_available();
@@ -6739,44 +6778,56 @@ impl WorkspaceView {
                     }))
             })
             .when(!context_ok, |btn| btn.opacity(0.35));
-        strip.child(
-            div()
-                .flex()
-                .flex_row()
-                .flex_none()
-                .items_center()
-                .gap(px(TITLEBAR_RIGHT_ICON_GAP))
-                .child(
-                    div()
-                        .id("titlebar-agenda-toggle")
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .w(px(TITLEBAR_ICON_BTN_W))
-                        .h(px(TAB_H))
-                        .rounded(px(6.0))
-                        .cursor_pointer()
-                        .when(agenda_active, |btn| btn.bg(theme.accent_soft))
-                        .when(!agenda_active, |btn| btn.hover(move |s| s.bg(hover_bg)))
-                        .child(Icon::Agenda.render(
-                            15.0,
-                            if agenda_active {
-                                theme.accent
-                            } else {
-                                theme.text_muted
-                            },
-                        ))
-                        .tooltip(a11y_tooltip(LABEL_TOGGLE_AGENDA, theme.clone()))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.toggle_agenda(window, cx);
-                        })),
-                )
-                .child(backlinks_btn)
-                .child(versions_btn),
-        )
+        let right_icons = div()
+            .flex()
+            .flex_row()
+            .flex_none()
+            .items_center()
+            .gap(px(TITLEBAR_RIGHT_ICON_GAP))
+            .child(
+                div()
+                    .id("titlebar-agenda-toggle")
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .w(px(TITLEBAR_ICON_BTN_W))
+                    .h(px(TAB_H))
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .when(agenda_active, |btn| btn.bg(theme.accent_soft))
+                    .when(!agenda_active, |btn| btn.hover(move |s| s.bg(hover_bg)))
+                    .child(Icon::Agenda.render(
+                        15.0,
+                        if agenda_active {
+                            theme.accent
+                        } else {
+                            theme.text_muted
+                        },
+                    ))
+                    .tooltip(a11y_tooltip(LABEL_TOGGLE_AGENDA, theme.clone()))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_agenda(window, cx);
+                    })),
+            )
+            .child(backlinks_btn)
+            .child(versions_btn);
+        if is_split {
+            strip.child(
+                div()
+                    .absolute()
+                    .right(px(TITLEBAR_PR))
+                    .top_0()
+                    .bottom_0()
+                    .flex()
+                    .items_center()
+                    .child(right_icons),
+            )
+        } else {
+            strip.child(right_icons)
+        }
     }
 
     fn render_file_tree_sidebar(
