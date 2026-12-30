@@ -10265,7 +10265,7 @@ impl Render for WorkspaceView {
                 } else if pane == focused && self.is_empty_vault_screen_visible() {
                     content = content.child(self.render_empty_vault_screen(cx));
                 }
-                let pane_col = div()
+                let mut pane_col = div()
                     .flex()
                     .flex_col()
                     .flex_1()
@@ -10274,6 +10274,14 @@ impl Render for WorkspaceView {
                     .when(pane > 0, |column| {
                         column.border_l_1().border_color(theme.border)
                     });
+                if pane_count > 1 {
+                    let indicator_color = if pane == focused {
+                        theme.accent.alpha(0.75)
+                    } else {
+                        gpui::Hsla::transparent_black()
+                    };
+                    pane_col = pane_col.child(div().w_full().h(px(2.0)).bg(indicator_color));
+                }
                 panes = panes.child(pane_col.child(content));
             }
             panes

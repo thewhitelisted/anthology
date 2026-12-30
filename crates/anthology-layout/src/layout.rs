@@ -709,6 +709,21 @@ struct LineWrapContext {
     max_width: Option<f32>,
 }
 
+fn task_continuation_x(units: &[WrapUnit], start_x: f32, task_text_start: Option<usize>) -> f32 {
+    let Some(text_start) = task_text_start else {
+        return start_x;
+    };
+    let mut x = start_x;
+    for unit in units {
+        if unit.range.start < text_start || unit.is_whitespace {
+            x += unit.lead + unit.width + unit.trail;
+        } else {
+            break;
+        }
+    }
+    x
+}
+
 fn wrap_units_into_lines(
     units: &[WrapUnit],
     ctx: LineWrapContext,
@@ -733,14 +748,20 @@ fn wrap_units_into_lines(
         return;
     }
 
+    let continuation_x = task_continuation_x(units, ctx.start_x, ctx.block_style.task_text_start);
+    let cont_start_x = ctx.max_width.map_or(continuation_x, |max_w| {
+        continuation_x.min((max_w * 0.5).max(ctx.start_x))
+    });
+
     let mut line_start_unit = 0usize;
-    let mut cur_x = ctx.start_x;
+    let mut line_start_x = ctx.start_x;
+    let mut cur_x = line_start_x;
     let mut last_break_unit: Option<usize> = None;
 
     for i in 0..units.len() {
         let unit = &units[i];
         if let Some(max_w) = ctx.max_width {
-            while cur_x > ctx.start_x && cur_x + unit.lead + unit.width + unit.trail > max_w {
+            while cur_x > line_start_x && cur_x + unit.lead + unit.width + unit.trail > max_w {
                 let split_at = match last_break_unit {
                     Some(brk) if brk > line_start_unit && brk <= i => brk,
                     _ => i,
@@ -748,13 +769,15 @@ fn wrap_units_into_lines(
                 emit_visual_line(
                     &units[line_start_unit..split_at],
                     &ctx,
+                    line_start_x,
                     units[line_start_unit].range.start,
                     units[split_at - 1].range.end,
                     None,
                     out,
                 );
                 line_start_unit = split_at;
-                cur_x = ctx.start_x;
+                line_start_x = cont_start_x;
+                cur_x = line_start_x;
                 last_break_unit = None;
                 for (offset_idx, carried) in units[line_start_unit..i].iter().enumerate() {
                     cur_x += carried.lead + carried.width + carried.trail;
@@ -773,6 +796,7 @@ fn wrap_units_into_lines(
     emit_visual_line(
         &units[line_start_unit..],
         &ctx,
+        line_start_x,
         units[line_start_unit].range.start,
         ctx.line_range.end,
         Some(ctx.content_range.end),
@@ -783,6 +807,7 @@ fn wrap_units_into_lines(
 fn emit_visual_line(
     slice: &[WrapUnit],
     ctx: &LineWrapContext,
+    start_x: f32,
     start: usize,
     end: usize,
     end_stop_offset: Option<usize>,
@@ -790,7 +815,7 @@ fn emit_visual_line(
 ) {
     let mut runs: Vec<InlineRun> = Vec::new();
     let mut stops: Vec<CaretStop> = Vec::with_capacity(slice.len() + 1);
-    let mut x = ctx.start_x;
+    let mut x = start_x;
     let mut boundary_x = x;
     let mut prev_trail = 0.0_f32;
     let mut height = ctx.base_height;
