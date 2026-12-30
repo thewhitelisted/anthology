@@ -69,7 +69,7 @@ use crate::session::{
 };
 use crate::settings::{AppSettings, LineNumbersMode, ThemePreference, default_settings_path};
 use crate::theme::EditorTheme;
-use crate::ui_chrome::{render_keybind_footer, render_keybind_footer_compact, render_keycap};
+use crate::ui_chrome::{render_keybind_footer, render_keycap};
 use crate::vault::VaultSource;
 use crate::vault_picker::{
     EMPTY_VAULT_HELPER, VaultRegistryController, create_new_note_in_dir, format_with_commas,
@@ -6089,7 +6089,7 @@ impl WorkspaceView {
         index: usize,
         tab: &Tab,
         is_active: bool,
-        compact: bool,
+        pane_focused: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = &self.theme;
@@ -6110,7 +6110,6 @@ impl WorkspaceView {
         let target = tab.editor.clone();
         let close_target = tab.editor.clone();
         let group_name = SharedString::from(format!("tab-group-{pane}-{index}"));
-        let tab_h = if compact { PANE_TAB_H - 4.0 } else { TAB_H };
         let marker = if is_downloading {
             div()
                 .id(("tab-downloading", pane * 1024 + index))
@@ -6210,24 +6209,31 @@ impl WorkspaceView {
             .flex_row()
             .items_center()
             .gap(px(6.0))
-            .h(px(tab_h))
+            .h(px(TAB_H))
             .max_w(px(210.0))
-            .px(px(if compact { 8.0 } else { 10.0 }))
-            .rounded(px(if compact { 5.0 } else { 6.0 }))
-            .text_size(px(if compact { 11.5 } else { 12.5 }))
+            .px(px(10.0))
+            .rounded(px(6.0))
+            .text_size(px(12.5))
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
-            .when(is_active && !is_downloading, |tab| {
+            .when(is_active && pane_focused && !is_downloading, |tab| {
                 tab.bg(theme.surface)
                     .border_1()
                     .border_color(theme.border)
                     .text_color(theme.text)
             })
-            .when(is_active && is_downloading, |tab| {
+            .when(is_active && pane_focused && is_downloading, |tab| {
                 tab.bg(theme.surface)
                     .border_1()
                     .border_color(theme.border)
                     .text_color(theme.text_muted)
+            })
+            .when(is_active && !pane_focused, |tab| {
+                tab.bg(theme.surface_2)
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_color(theme.text_secondary)
+                    .hover(move |s| s.text_color(tab_text_hover))
             })
             .when(!is_active, |tab| {
                 tab.text_color(theme.text_muted)
@@ -6426,8 +6432,14 @@ impl WorkspaceView {
             );
             let pane_ref = &self.workspace.panes()[0];
             for (index, tab) in pane_ref.tabs().iter().enumerate() {
-                strip = strip.child(self.render_tab_item(0, index, tab, false, false, cx));
+                strip = strip.child(self.render_tab_item(0, index, tab, false, true, cx));
             }
+            strip = strip.child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .window_control_area(WindowControlArea::Drag),
+            );
         } else if pane_count == 1 {
             let pane_ref = &self.workspace.panes()[0];
             let active = pane_ref.active_index();
@@ -6437,18 +6449,64 @@ impl WorkspaceView {
                     index,
                     tab,
                     active == Some(index),
-                    false,
+                    true,
                     cx,
                 ));
             }
-        }
-
-        strip = strip.child(
-            div()
+            strip = strip.child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .window_control_area(WindowControlArea::Drag),
+            );
+        } else {
+            let focused_pane = self.workspace.focused_pane();
+            let mut split_strips = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
                 .flex_1()
-                .h_full()
-                .window_control_area(WindowControlArea::Drag),
-        );
+                .min_w_0()
+                .h_full();
+            for pane in 0..pane_count {
+                if pane > 0 {
+                    split_strips = split_strips
+                        .child(div().w(px(1.0)).h(px(18.0)).flex_none().bg(theme.border));
+                }
+                let pane_ref = &self.workspace.panes()[pane];
+                let active = pane_ref.active_index();
+                let pane_focused = pane == focused_pane;
+                let mut pane_strip = div()
+                    .id(("titlebar-pane-tabs", pane))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(2.0))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden();
+                for (index, tab) in pane_ref.tabs().iter().enumerate() {
+                    pane_strip = pane_strip.child(self.render_tab_item(
+                        pane,
+                        index,
+                        tab,
+                        active == Some(index),
+                        pane_focused,
+                        cx,
+                    ));
+                }
+                pane_strip = pane_strip.child(
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .window_control_area(WindowControlArea::Drag),
+                );
+                split_strips = split_strips.child(pane_strip);
+            }
+            strip = strip.child(split_strips);
+        }
 
         let context_ok = self.right_panel_context_available();
         let agenda_active = self.agenda_open;
@@ -6564,40 +6622,6 @@ impl WorkspaceView {
                 .child(backlinks_btn)
                 .child(versions_btn),
         )
-    }
-
-    fn render_pane_tab_strip(
-        &self,
-        pane: usize,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let theme = &self.theme;
-        let mut strip = div()
-            .id(("pane-tab-strip", pane))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(2.0))
-            .h(px(PANE_TAB_H))
-            .flex_none()
-            .px(px(6.0))
-            .bg(theme.surface_2)
-            .border_b_1()
-            .border_color(theme.border)
-            .font_family(theme.ui_font_family);
-        let pane_ref = &self.workspace.panes()[pane];
-        let active = pane_ref.active_index();
-        for (index, tab) in pane_ref.tabs().iter().enumerate() {
-            strip = strip.child(self.render_tab_item(
-                pane,
-                index,
-                tab,
-                active == Some(index),
-                true,
-                cx,
-            ));
-        }
-        strip
     }
 
     fn render_file_tree_sidebar(
@@ -7133,12 +7157,6 @@ impl WorkspaceView {
                 }),
             );
 
-        let sidebar_footer = render_keybind_footer_compact(
-            &[("\u{21A9}", "open"), ("F2", "rename"), ("\u{2318}N", "new")],
-            None,
-            theme,
-        );
-
         div()
             .id("file-tree-sidebar")
             .flex()
@@ -7161,8 +7179,7 @@ impl WorkspaceView {
                     .min_w_0()
                     .h_full()
                     .child(header)
-                    .child(list)
-                    .child(sidebar_footer),
+                    .child(list),
             )
             .child(resize_handle)
     }
@@ -8002,15 +8019,6 @@ impl WorkspaceView {
             .on_key_down(cx.listener(Self::on_backlinks_key_down))
             .child(self.render_right_panel_header(false, cx))
             .child(list)
-            .child(render_keybind_footer_compact(
-                &[
-                    ("\u{2191}\u{2193}", "select"),
-                    ("\u{21A9}", "open"),
-                    ("\u{2318}\u{21A9}", "split"),
-                ],
-                None,
-                theme,
-            ))
     }
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -8506,16 +8514,6 @@ impl WorkspaceView {
             large_files_section = Some(section);
         }
 
-        let footer = render_keybind_footer_compact(
-            &[
-                ("\u{2191}\u{2193}", "step"),
-                ("\u{21A9}", "restore"),
-                ("Esc", "current"),
-            ],
-            None,
-            theme,
-        );
-
         div()
             .id("previous-versions-panel")
             .flex()
@@ -8539,7 +8537,6 @@ impl WorkspaceView {
             .child(header)
             .child(body)
             .children(large_files_section)
-            .child(footer)
     }
 
     fn render_version_row(
@@ -10149,7 +10146,7 @@ impl Render for WorkspaceView {
                 } else if pane == focused && self.is_empty_vault_screen_visible() {
                     content = content.child(self.render_empty_vault_screen(cx));
                 }
-                let mut pane_col = div()
+                let pane_col = div()
                     .flex()
                     .flex_col()
                     .flex_1()
@@ -10158,9 +10155,6 @@ impl Render for WorkspaceView {
                     .when(pane > 0, |column| {
                         column.border_l_1().border_color(theme.border)
                     });
-                if pane_count > 1 {
-                    pane_col = pane_col.child(self.render_pane_tab_strip(pane, cx));
-                }
                 panes = panes.child(pane_col.child(content));
             }
             panes
