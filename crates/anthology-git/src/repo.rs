@@ -149,14 +149,15 @@ impl SnapshotRepo {
     }
 
     pub fn is_ignored(&self, vault_rel: &str) -> bool {
-        let Ok(repo_rel) = self.to_repo_path(vault_rel) else {
-            return false;
-        };
         match &self.kind {
-            RepoKind::Existing { .. } => self
-                .repo
-                .is_path_ignored(Path::new(&repo_rel))
-                .unwrap_or(false),
+            RepoKind::Existing { .. } => {
+                let Ok(repo_rel) = self.to_repo_path(vault_rel) else {
+                    return false;
+                };
+                self.repo
+                    .is_path_ignored(Path::new(&repo_rel))
+                    .unwrap_or(false)
+            }
             RepoKind::ExternalBare { .. } => false,
         }
     }
@@ -198,6 +199,17 @@ fn read_precompose_unicode(repo: &Repository, default: bool) -> bool {
 pub fn normalize_vault_rel(rel: &str, precompose_unicode: bool) -> Result<String, GitError> {
     if rel.is_empty() || rel.contains('\0') {
         return Err(GitError::InvalidRelativePath(rel.to_owned()));
+    }
+    if rel.is_ascii()
+        && !rel.starts_with('/')
+        && !rel.ends_with('/')
+        && !rel.contains("//")
+        && !rel.contains('\\')
+        && rel
+            .split('/')
+            .all(|c| !c.is_empty() && c != "." && c != "..")
+    {
+        return Ok(rel.to_owned());
     }
     normalize_rel_components(Path::new(rel), precompose_unicode)
 }

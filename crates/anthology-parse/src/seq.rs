@@ -299,10 +299,10 @@ impl Blocks {
         found
     }
 
-    pub(crate) fn visit_range(
-        &self,
+    pub(crate) fn visit_range<'a>(
+        &'a self,
         range: std::ops::Range<usize>,
-        f: &mut impl FnMut(Located<'_>),
+        f: &mut impl FnMut(Located<'a>),
     ) {
         if range.start >= range.end {
             return;

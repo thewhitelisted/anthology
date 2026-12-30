@@ -98,64 +98,94 @@ pub fn compute_reveal(text: &Content, document: &Document, cursor: CursorState) 
     let mut revealed_blocks = Vec::new();
     let mut raw_ranges: Vec<Range<usize>> = Vec::new();
 
-    for block in document.blocks() {
-        for (idx, node) in block.nodes().iter().enumerate() {
-            collect_block_reveal(
-                text,
-                &block,
-                idx,
-                node,
-                selection,
-                cursor.shape,
-                &active_ranges,
-                &touched_lines,
-                &mut revealed_inlines,
-                &mut revealed_blocks,
-                &mut raw_ranges,
-            );
+    let len = text.len_bytes();
+    let mut query_start = len;
+    let mut query_end = 0usize;
+    if let Some(&first_line) = touched_lines.first()
+        && let Ok(r) = text.line_range(first_line)
+    {
+        query_start = query_start.min(r.start);
+        query_end = query_end.max(r.end);
+    }
+    if let Some(&last_line) = touched_lines.last()
+        && let Ok(r) = text.line_range(last_line)
+    {
+        query_start = query_start.min(r.start);
+        query_end = query_end.max(r.end);
+    }
+    query_start = query_start.min(selection.head);
+    query_end = query_end.max(selection.head.saturating_add(1).min(len));
+    for r in &active_ranges {
+        query_start = query_start.min(r.start);
+        query_end = query_end.max(r.end);
+    }
 
-            let own_line = task_line(text, &block, idx);
+    if query_start < query_end {
+        document.visit_blocks_in_range(query_start..query_end, |block_ref| {
+            let block = block_ref.to_owned_block();
+            for (idx, node) in block.nodes().iter().enumerate() {
+                collect_block_reveal(
+                    text,
+                    &block,
+                    idx,
+                    node,
+                    selection,
+                    cursor.shape,
+                    &active_ranges,
+                    &touched_lines,
+                    &mut revealed_inlines,
+                    &mut revealed_blocks,
+                    &mut raw_ranges,
+                );
 
-            for inline in &node.inlines {
-                let span = inline.span();
-                if span.start >= span.end || span.end > text.len_bytes() {
-                    continue;
-                }
-                match inline {
-                    Inline::Code { .. }
-                    | Inline::Math { .. }
-                    | Inline::Link { .. }
-                    | Inline::Autolink { .. }
-                    | Inline::EmailAutolink { .. }
-                    | Inline::Html { .. }
-                    | Inline::Emphasis { .. }
-                    | Inline::Strong { .. } => {
-                        if inline_is_revealed(span, selection, cursor.shape, &active_ranges) {
-                            revealed_inlines.push(span);
-                            raw_ranges.push(span.start..span.end);
-                        }
+                let mut own_line_loaded = false;
+                let mut own_line: Option<Range<usize>> = None;
+
+                for inline in &node.inlines {
+                    let span = inline.span();
+                    if span.start >= span.end || span.end > len {
+                        continue;
                     }
-                    Inline::TaskToken { .. } | Inline::Priority { .. } => {
-                        if on_task_line(span, own_line.as_ref())
-                            && inline_is_revealed(span, selection, cursor.shape, &active_ranges)
-                        {
-                            if !revealed_inlines.contains(&span) {
+                    match inline {
+                        Inline::Code { .. }
+                        | Inline::Math { .. }
+                        | Inline::Link { .. }
+                        | Inline::Autolink { .. }
+                        | Inline::EmailAutolink { .. }
+                        | Inline::Html { .. }
+                        | Inline::Emphasis { .. }
+                        | Inline::Strong { .. } => {
+                            if inline_is_revealed(span, selection, cursor.shape, &active_ranges) {
                                 revealed_inlines.push(span);
+                                raw_ranges.push(span.start..span.end);
                             }
-                            raw_ranges.push(span.start..span.end);
                         }
-                    }
-                    Inline::Tag { .. } => {
-                        if inline_is_revealed(span, selection, cursor.shape, &active_ranges) {
-                            if !revealed_inlines.contains(&span) {
-                                revealed_inlines.push(span);
+                        Inline::TaskToken { .. } | Inline::Priority { .. } => {
+                            if inline_is_revealed(span, selection, cursor.shape, &active_ranges) {
+                                if !own_line_loaded {
+                                    own_line = task_line(text, &block, idx);
+                                    own_line_loaded = true;
+                                }
+                                if on_task_line(span, own_line.as_ref()) {
+                                    if !revealed_inlines.contains(&span) {
+                                        revealed_inlines.push(span);
+                                    }
+                                    raw_ranges.push(span.start..span.end);
+                                }
                             }
-                            raw_ranges.push(span.start..span.end);
+                        }
+                        Inline::Tag { .. } => {
+                            if inline_is_revealed(span, selection, cursor.shape, &active_ranges) {
+                                if !revealed_inlines.contains(&span) {
+                                    revealed_inlines.push(span);
+                                }
+                                raw_ranges.push(span.start..span.end);
+                            }
                         }
                     }
                 }
             }
-        }
+        });
     }
 
     let ranges = normalize_revealed_ranges(text, raw_ranges);
@@ -510,19 +540,13 @@ pub(crate) fn span_line_bounds(text: &Content, span: Span) -> Option<(usize, usi
     if span.start >= span.end || span.end > text.len_bytes() {
         return None;
     }
-    let first = line_of_offset(text, span.start)?;
-    let last_offset = text
-        .prev_grapheme_boundary(span.end)
-        .ok()
-        .flatten()
-        .unwrap_or(span.start);
-    let last = line_of_offset(text, last_offset).unwrap_or(first);
+    let first = text.line_of_byte(span.start);
+    let last = text.line_of_byte(span.end - 1);
     Some((first, last))
 }
 
 pub(crate) fn line_of_offset(text: &Content, offset: usize) -> Option<usize> {
-    let clamped = snap_to_grapheme_back(text, offset);
-    text.line_column(clamped).ok().map(|(line, _)| line)
+    Some(text.line_of_byte(offset))
 }
 
 pub(crate) fn snap_to_grapheme_back(text: &Content, offset: usize) -> usize {

@@ -16,17 +16,41 @@ pub fn apply_tree_changes(
     base_tree: Option<Oid>,
     changes: &BTreeMap<String, TreeChange>,
 ) -> Result<Oid, GitError> {
-    match apply_tree_changes_inner(repo, base_tree, changes, true)? {
+    let entries: Vec<(&str, TreeChange)> = changes.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    match apply_tree_changes_inner(repo, base_tree, &entries, "", true, None)? {
         Some(oid) => Ok(oid),
         None => Ok(repo.treebuilder(None)?.write()?),
     }
 }
 
-fn apply_tree_changes_inner(
+pub(crate) fn apply_tree_changes_with_diff(
     repo: &Repository,
     base_tree: Option<Oid>,
     changes: &BTreeMap<String, TreeChange>,
+) -> Result<(Oid, Vec<(String, Oid)>), GitError> {
+    let entries: Vec<(&str, TreeChange)> = changes.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    let mut changed_blobs = Vec::with_capacity(entries.len());
+    let oid = match apply_tree_changes_inner(
+        repo,
+        base_tree,
+        &entries,
+        "",
+        true,
+        Some(&mut changed_blobs),
+    )? {
+        Some(oid) => oid,
+        None => repo.treebuilder(None)?.write()?,
+    };
+    Ok((oid, changed_blobs))
+}
+
+fn apply_tree_changes_inner(
+    repo: &Repository,
+    base_tree: Option<Oid>,
+    changes: &[(&str, TreeChange)],
+    prefix: &str,
     is_root: bool,
+    mut changed_blobs: Option<&mut Vec<(String, Oid)>>,
 ) -> Result<Option<Oid>, GitError> {
     if changes.is_empty() {
         return Ok(base_tree);
@@ -39,22 +63,34 @@ fn apply_tree_changes_inner(
     let mut builder = repo.treebuilder(base_tree_obj.as_ref())?;
 
     let mut direct: Vec<(&str, TreeChange)> = Vec::new();
-    let mut nested: BTreeMap<&str, BTreeMap<String, TreeChange>> = BTreeMap::new();
+    let mut nested: BTreeMap<&str, Vec<(&str, TreeChange)>> = BTreeMap::new();
 
-    for (path, change) in changes {
+    for &(path, change) in changes {
         if let Some((head, tail)) = path.split_once('/') {
-            nested
-                .entry(head)
-                .or_default()
-                .insert(tail.to_owned(), *change);
+            nested.entry(head).or_default().push((tail, change));
         } else {
-            direct.push((path.as_str(), *change));
+            direct.push((path, change));
         }
     }
 
     for (name, change) in direct {
         match change {
             TreeChange::Upsert { oid, file_mode } => {
+                if let Some(out) = changed_blobs.as_deref_mut() {
+                    let unchanged = builder.get(name)?.is_some_and(|entry| {
+                        entry.kind() == Some(ObjectType::Blob)
+                            && entry.id() == oid
+                            && entry.filemode() == file_mode
+                    });
+                    if !unchanged && !oid.is_zero() {
+                        let full = if prefix.is_empty() {
+                            name.to_owned()
+                        } else {
+                            format!("{prefix}/{name}")
+                        };
+                        out.push((full, oid));
+                    }
+                }
                 builder.insert(name, oid, file_mode)?;
             }
             TreeChange::Remove => {
@@ -73,7 +109,19 @@ fn apply_tree_changes_inner(
                 None
             }
         });
-        match apply_tree_changes_inner(repo, existing_sub, &sub_changes, false)? {
+        let sub_prefix = if prefix.is_empty() {
+            dir_name.to_owned()
+        } else {
+            format!("{prefix}/{dir_name}")
+        };
+        match apply_tree_changes_inner(
+            repo,
+            existing_sub,
+            &sub_changes,
+            &sub_prefix,
+            false,
+            changed_blobs.as_deref_mut(),
+        )? {
             Some(sub_oid) => {
                 builder.insert(dir_name, sub_oid, 0o040000)?;
             }

@@ -193,7 +193,15 @@ fn decode(file_bytes: &[u8]) -> Result<(bool, &str), InvalidUtf8> {
 }
 
 fn rope_is_char_boundary(rope: &Rope, offset: usize) -> bool {
-    offset <= rope.len_bytes() && rope.char_to_byte(rope.byte_to_char(offset)) == offset
+    let len = rope.len_bytes();
+    if offset == 0 || offset == len {
+        return true;
+    }
+    if offset > len {
+        return false;
+    }
+    let (chunk, chunk_start, _, _) = rope.chunk_at_byte(offset);
+    chunk.is_char_boundary(offset - chunk_start)
 }
 
 fn check_range(rope: &Rope, range: &Range<usize>) -> Result<(), RangeError> {
@@ -279,9 +287,35 @@ impl Content {
 
     pub fn slice(&self, range: Range<usize>) -> Result<String, RangeError> {
         check_range(&self.rope, &range)?;
-        let start_char = self.rope.byte_to_char(range.start);
-        let end_char = self.rope.byte_to_char(range.end);
-        Ok(self.rope.slice(start_char..end_char).to_string())
+        Ok(self.rope.byte_slice(range.start..range.end).to_string())
+    }
+
+    pub fn for_each_chunk_in_range(
+        &self,
+        range: Range<usize>,
+        mut f: impl FnMut(&str),
+    ) -> Result<(), RangeError> {
+        check_range(&self.rope, &range)?;
+        for chunk in self.rope.byte_slice(range.start..range.end).chunks() {
+            f(chunk);
+        }
+        Ok(())
+    }
+
+    pub fn copy_bytes_into(&self, out: &mut Vec<u8>) {
+        out.clear();
+        out.reserve(self.rope.len_bytes());
+        for chunk in self.rope.chunks() {
+            out.extend_from_slice(chunk.as_bytes());
+        }
+    }
+
+    pub fn line_start_byte(&self, line: usize) -> usize {
+        self.rope.line_to_byte(line.min(self.rope.len_lines()))
+    }
+
+    pub fn line_of_byte(&self, offset: usize) -> usize {
+        self.rope.byte_to_line(offset.min(self.rope.len_bytes()))
     }
 
     pub fn len_bytes(&self) -> usize {
