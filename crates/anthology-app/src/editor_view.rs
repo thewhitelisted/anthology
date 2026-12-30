@@ -5213,14 +5213,14 @@ impl EditorView {
 
                 let footer_hints: &[(&str, &str)] = if date_pop.is_inline() {
                     &[
-                        ("\u{21A9}", "insert"),
+                        ("\u{21A9}", "add"),
                         ("\u{21E5}", "kind"),
                         ("\u{2325}\u{2190}\u{2192}", "month"),
                         ("Esc", "keep"),
                     ]
                 } else {
                     &[
-                        ("\u{21A9}", "replace"),
+                        ("\u{21A9}", "set"),
                         ("\u{21E5}", "kind"),
                         ("\u{2325}\u{2190}\u{2192}", "month"),
                         ("Esc", "leave"),

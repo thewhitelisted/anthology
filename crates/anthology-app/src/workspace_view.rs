@@ -4341,10 +4341,8 @@ impl WorkspaceView {
         if self.panel_ctrl_w_pending {
             self.panel_ctrl_w_pending = false;
             if matches!(key, "q" | "c") && !mods.alt && !mods.platform {
-                self.agenda_open = false;
-                self.focus_current(window, cx);
+                self.toggle_agenda(window, cx);
                 cx.stop_propagation();
-                cx.notify();
             }
             return;
         }
@@ -4356,10 +4354,8 @@ impl WorkspaceView {
         }
 
         if key == "escape" {
-            self.agenda_open = false;
-            self.focus_current(window, cx);
+            self.toggle_agenda(window, cx);
             cx.stop_propagation();
-            cx.notify();
             return;
         }
 
@@ -6475,6 +6471,7 @@ impl WorkspaceView {
         );
 
         let context_ok = self.right_panel_context_available();
+        let agenda_over_note = self.agenda_open && self.workspace.focused_tab().is_some();
         let agenda_active = self.agenda_open;
         let backlinks_active = self.backlinks_open && context_ok;
         let versions_active = self.versions_panel_open && context_ok;
@@ -6535,6 +6532,8 @@ impl WorkspaceView {
                         .tooltip(a11y_tooltip(
                             if context_ok {
                                 LABEL_TOGGLE_BACKLINKS
+                            } else if agenda_over_note {
+                                "Switch to note & view Backlinks"
                             } else {
                                 "Open a note to view Backlinks"
                             },
@@ -6570,6 +6569,8 @@ impl WorkspaceView {
                         .tooltip(a11y_tooltip(
                             if context_ok {
                                 LABEL_TOGGLE_VERSIONS
+                            } else if agenda_over_note {
+                                "Switch to note & view Previous Versions"
                             } else {
                                 "Open a note to view Previous Versions"
                             },
