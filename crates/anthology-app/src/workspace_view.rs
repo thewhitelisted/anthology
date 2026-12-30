@@ -6670,9 +6670,17 @@ impl WorkspaceView {
                         .flex_1()
                         .min_w_0()
                         .h_full()
-                        .pl(px(pane_pl))
-                        .pr(px(pane_pr))
-                        .child(pane_strip),
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .w_full()
+                                .h_full()
+                                .pl(px(pane_pl))
+                                .pr(px(pane_pr))
+                                .child(pane_strip),
+                        ),
                 );
             }
             strip = strip.child(split_strips);
