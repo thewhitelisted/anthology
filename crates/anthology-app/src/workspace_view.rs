@@ -69,6 +69,7 @@ use crate::session::{
 };
 use crate::settings::{AppSettings, LineNumbersMode, ThemePreference, default_settings_path};
 use crate::theme::EditorTheme;
+use crate::ui_chrome::{render_keybind_footer, render_keycap};
 use crate::vault::VaultSource;
 use crate::vault_picker::{
     EMPTY_VAULT_HELPER, VaultRegistryController, create_new_note_in_dir, format_with_commas,
@@ -2457,6 +2458,18 @@ impl WorkspaceView {
         self.backlinks_open
     }
 
+    pub fn right_panel_context_available(&self) -> bool {
+        !self.agenda_open && self.workspace.focused_tab().is_some()
+    }
+
+    pub fn is_backlinks_panel_visible(&self) -> bool {
+        self.backlinks_open && self.right_panel_context_available()
+    }
+
+    pub fn is_versions_panel_visible(&self) -> bool {
+        self.versions_panel_open && self.right_panel_context_available()
+    }
+
     pub fn agenda_state(&self) -> Option<&AgendaState> {
         self.agenda_state.as_ref()
     }
@@ -2470,7 +2483,7 @@ impl WorkspaceView {
     }
 
     pub fn focus_backlinks(&self, window: &mut Window) {
-        if self.backlinks_open {
+        if self.is_backlinks_panel_visible() {
             window.focus(&self.backlinks_focus);
         }
     }
@@ -2628,11 +2641,26 @@ impl WorkspaceView {
     }
 
     pub fn toggle_versions_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agenda_open && self.workspace.focused_tab().is_some() {
+            self.agenda_open = false;
+            self.versions_panel_open = true;
+            self.backlinks_open = false;
+            self.refresh_versions_panel(cx);
+            if self.modal.is_none() {
+                window.focus(&self.versions_panel_focus);
+            }
+            cx.notify();
+            return;
+        }
         self.versions_panel_open = !self.versions_panel_open;
         if self.versions_panel_open {
             self.backlinks_open = false;
-            self.refresh_versions_panel(cx);
-            window.focus(&self.versions_panel_focus);
+            if self.right_panel_context_available() {
+                self.refresh_versions_panel(cx);
+                if self.modal.is_none() {
+                    window.focus(&self.versions_panel_focus);
+                }
+            }
         } else {
             self.focus_current(window, cx);
         }
@@ -2642,6 +2670,12 @@ impl WorkspaceView {
     pub fn toggle_agenda(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.agenda_open {
             self.agenda_open = false;
+            if self.is_backlinks_panel_visible() {
+                self.refresh_backlinks_for_active(cx);
+            }
+            if self.is_versions_panel_visible() {
+                self.refresh_versions_panel(cx);
+            }
             self.focus_current(window, cx);
             cx.notify();
             return;
@@ -2659,12 +2693,25 @@ impl WorkspaceView {
     }
 
     pub fn toggle_backlinks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agenda_open && self.workspace.focused_tab().is_some() {
+            self.agenda_open = false;
+            self.backlinks_open = true;
+            self.versions_panel_open = false;
+            self.refresh_backlinks_for_active(cx);
+            if self.modal.is_none() {
+                window.focus(&self.backlinks_focus);
+            }
+            cx.notify();
+            return;
+        }
         self.backlinks_open = !self.backlinks_open;
         if self.backlinks_open {
             self.versions_panel_open = false;
-            self.refresh_backlinks_for_active(cx);
-            if self.modal.is_none() && !self.agenda_open {
-                window.focus(&self.backlinks_focus);
+            if self.right_panel_context_available() {
+                self.refresh_backlinks_for_active(cx);
+                if self.modal.is_none() {
+                    window.focus(&self.backlinks_focus);
+                }
             }
         } else {
             self.focus_current(window, cx);
@@ -3495,10 +3542,10 @@ impl WorkspaceView {
             Some(ModalReturnFocus::FileTree) if self.sidebar_open => {
                 window.focus(&self.file_tree_focus);
             }
-            Some(ModalReturnFocus::Backlinks) if self.backlinks_open => {
+            Some(ModalReturnFocus::Backlinks) if self.is_backlinks_panel_visible() => {
                 window.focus(&self.backlinks_focus);
             }
-            Some(ModalReturnFocus::Versions) if self.versions_panel_open => {
+            Some(ModalReturnFocus::Versions) if self.is_versions_panel_visible() => {
                 window.focus(&self.versions_panel_focus);
             }
             Some(ModalReturnFocus::Agenda) if self.agenda_open => {
@@ -5647,10 +5694,10 @@ impl WorkspaceView {
                 self.workspace.focus_pane(current + 1);
                 self.focus_current(window, cx);
                 cx.notify();
-            } else if self.backlinks_open {
+            } else if self.is_backlinks_panel_visible() {
                 window.focus(&self.backlinks_focus);
                 cx.notify();
-            } else if self.versions_panel_open {
+            } else if self.is_versions_panel_visible() {
                 window.focus(&self.versions_panel_focus);
                 cx.notify();
             }
@@ -6114,10 +6161,11 @@ impl WorkspaceView {
                 .tooltip(a11y_tooltip(LABEL_CLOSE_DIRTY_TAB, theme.clone()))
                 .child(
                     div()
-                        .text_size(px(9.0))
-                        .text_color(theme.text_muted)
-                        .group_hover(group_name.clone(), |s| s.opacity(0.0))
-                        .child(tab_marker(dirty)),
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .rounded_full()
+                        .bg(theme.text_muted)
+                        .group_hover(group_name.clone(), |s| s.opacity(0.0)),
                 )
                 .child(
                     div()
@@ -6391,6 +6439,7 @@ impl WorkspaceView {
                             .rounded(px(4.0))
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
+                            .tooltip(a11y_tooltip("Close Agenda (\u{2318}J)", theme.clone()))
                             .child(Icon::Close.render(11.0, theme.text_muted))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -6425,9 +6474,10 @@ impl WorkspaceView {
                 .window_control_area(WindowControlArea::Drag),
         );
 
+        let context_ok = self.right_panel_context_available();
         let agenda_active = self.agenda_open;
-        let backlinks_active = self.backlinks_open;
-        let versions_active = self.versions_panel_open;
+        let backlinks_active = self.backlinks_open && context_ok;
+        let versions_active = self.versions_panel_open && context_ok;
         strip.child(
             div()
                 .flex()
@@ -6471,6 +6521,7 @@ impl WorkspaceView {
                         .h(px(TAB_H))
                         .rounded(px(6.0))
                         .cursor_pointer()
+                        .when(!context_ok, |btn| btn.opacity(0.45))
                         .when(backlinks_active, |btn| btn.bg(theme.accent_soft))
                         .when(!backlinks_active, |btn| btn.hover(move |s| s.bg(hover_bg)))
                         .child(Icon::Link.render(
@@ -6481,7 +6532,14 @@ impl WorkspaceView {
                                 theme.text_muted
                             },
                         ))
-                        .tooltip(a11y_tooltip(LABEL_TOGGLE_BACKLINKS, theme.clone()))
+                        .tooltip(a11y_tooltip(
+                            if context_ok {
+                                LABEL_TOGGLE_BACKLINKS
+                            } else {
+                                "Open a note to view Backlinks"
+                            },
+                            theme.clone(),
+                        ))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
@@ -6498,6 +6556,7 @@ impl WorkspaceView {
                         .h(px(TAB_H))
                         .rounded(px(6.0))
                         .cursor_pointer()
+                        .when(!context_ok, |btn| btn.opacity(0.45))
                         .when(versions_active, |btn| btn.bg(theme.accent_soft))
                         .when(!versions_active, |btn| btn.hover(move |s| s.bg(hover_bg)))
                         .child(Icon::History.render(
@@ -6508,7 +6567,14 @@ impl WorkspaceView {
                                 theme.text_muted
                             },
                         ))
-                        .tooltip(a11y_tooltip(LABEL_TOGGLE_VERSIONS, theme.clone()))
+                        .tooltip(a11y_tooltip(
+                            if context_ok {
+                                LABEL_TOGGLE_VERSIONS
+                            } else {
+                                "Open a note to view Previous Versions"
+                            },
+                            theme.clone(),
+                        ))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
@@ -7085,20 +7151,16 @@ impl WorkspaceView {
                 }),
             );
 
-        let sidebar_footer = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .h(px(30.0))
-            .px(px(10.0))
-            .border_t_1()
-            .border_color(theme.border)
-            .text_size(px(10.5))
-            .text_color(theme.text_muted)
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .child("\u{2191}\u{2193} \u{2190}\u{2192} \u{00B7} \u{21A9} open \u{00B7} F2 rename \u{00B7} \u{2318}N new");
+        let sidebar_footer = render_keybind_footer(
+            &[
+                ("\u{2191}\u{2193}", ""),
+                ("\u{21A9}", "open"),
+                ("F2", "rename"),
+                ("\u{2318}N", "new"),
+            ],
+            None,
+            theme,
+        );
 
         div()
             .id("file-tree-sidebar")
@@ -7300,7 +7362,7 @@ impl WorkspaceView {
                                 div()
                                     .flex()
                                     .flex_row()
-                                    .items_baseline()
+                                    .items_center()
                                     .gap(px(8.0))
                                     .px(px(10.0))
                                     .pt(px(if is_first_group { 6.0 } else { 10.0 }))
@@ -7523,7 +7585,7 @@ impl WorkspaceView {
                 div()
                     .flex()
                     .flex_row()
-                    .items_baseline()
+                    .items_end()
                     .justify_between()
                     .w_full()
                     .max_w(px(AGENDA_MAX_W))
@@ -7536,7 +7598,7 @@ impl WorkspaceView {
                         div()
                             .flex()
                             .flex_row()
-                            .items_baseline()
+                            .items_end()
                             .gap(px(10.0))
                             .child(
                                 div()
@@ -7547,6 +7609,7 @@ impl WorkspaceView {
                             )
                             .child(
                                 div()
+                                    .pb(px(3.0))
                                     .text_size(px(13.0))
                                     .text_color(theme.text_muted)
                                     .child(SharedString::from(date_str)),
@@ -7554,32 +7617,28 @@ impl WorkspaceView {
                     )
                     .child(
                         div()
+                            .pb(px(3.0))
                             .text_size(px(12.0))
                             .text_color(theme.text_muted)
                             .child(SharedString::from(summary)),
                     ),
             )
             .child(list)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .w_full()
-                    .h(px(30.0))
-                    .px(px(16.0))
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .bg(theme.chrome)
-                    .text_size(px(11.0))
-                    .text_color(theme.text_muted)
-                    .child(if self.indexing_progress.is_some() {
-                        "\u{2318}J back to editor"
-                    } else {
-                        "\u{2191}\u{2193}/jk move \u{00B7} \u{2190}\u{2192}/hl fold \u{00B7} \u{2423}/x done \u{00B7} \u{21A9} open \u{00B7} \u{2318}J close"
-                    }),
-            )
+            .child(if self.indexing_progress.is_some() {
+                render_keybind_footer(&[("\u{2318}J", "back to editor")], None, theme)
+            } else {
+                render_keybind_footer(
+                    &[
+                        ("\u{2191}\u{2193}", "move"),
+                        ("\u{2190}\u{2192}", "fold"),
+                        ("\u{2423}", "done"),
+                        ("\u{21A9}", "open"),
+                        ("\u{2318}J", "close"),
+                    ],
+                    None,
+                    theme,
+                )
+            })
     }
 
     fn render_indexing_progress(
@@ -7665,8 +7724,10 @@ impl WorkspaceView {
                             el.child(
                                 div()
                                     .id("evicted-show-in-finder")
-                                    .px(px(8.0))
-                                    .py(px(4.0))
+                                    .flex()
+                                    .items_center()
+                                    .h(px(24.0))
+                                    .px(px(10.0))
                                     .rounded(px(5.0))
                                     .bg(theme.surface)
                                     .border_1()
@@ -7756,6 +7817,7 @@ impl WorkspaceView {
                                 el.text_color(theme.text_muted)
                                     .hover(move |s| s.bg(hover_bg))
                             })
+                            .tooltip(a11y_tooltip("Backlinks (\u{2325}\u{2318}B)", theme.clone()))
                             .child("Backlinks")
                             .when(backlinks_count > 0, |el| {
                                 el.child(
@@ -7793,6 +7855,10 @@ impl WorkspaceView {
                                 el.text_color(theme.text_muted)
                                     .hover(move |s| s.bg(hover_bg))
                             })
+                            .tooltip(a11y_tooltip(
+                                "Previous Versions (\u{2325}\u{2318}H)",
+                                theme.clone(),
+                            ))
                             .child("Versions")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
@@ -7959,19 +8025,15 @@ impl WorkspaceView {
             .on_key_down(cx.listener(Self::on_backlinks_key_down))
             .child(self.render_right_panel_header(false, cx))
             .child(list)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .h(px(30.0))
-                    .px(px(12.0))
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .text_size(px(11.0))
-                    .text_color(theme.text_muted)
-                    .child("\u{2191}\u{2193} select \u{00B7} \u{21A9} open \u{00B7} \u{2318}\u{21A9} open in split"),
-            )
+            .child(render_keybind_footer(
+                &[
+                    ("\u{2191}\u{2193}", "select"),
+                    ("\u{21A9}", "open"),
+                    ("\u{2318}\u{21A9}", "split"),
+                ],
+                None,
+                theme,
+            ))
     }
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -8029,6 +8091,10 @@ impl WorkspaceView {
                     .rounded(px(4.0))
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
+                    .tooltip(a11y_tooltip(
+                        "Switch Vault (\u{21E7}\u{2318}O)",
+                        theme.clone(),
+                    ))
                     .child(Icon::Folder.render(12.0, theme.text_muted))
                     .child(SharedString::from(name))
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -8049,6 +8115,10 @@ impl WorkspaceView {
                 .rounded(px(4.0))
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
+                .tooltip(a11y_tooltip(
+                    "Previous Versions (\u{2325}\u{2318}H)",
+                    theme.clone(),
+                ))
                 .child(
                     div()
                         .w(px(6.0))
@@ -8145,6 +8215,10 @@ impl WorkspaceView {
                             .rounded(px(4.0))
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
+                            .tooltip(a11y_tooltip(
+                                "Toggle Source Mode (\u{2325}\u{2318}U)",
+                                theme.clone(),
+                            ))
                             .child(if status.source_mode {
                                 SOURCE_MODE
                             } else {
@@ -8232,7 +8306,9 @@ impl WorkspaceView {
                         div()
                             .id("preview-back-to-current")
                             .flex()
+                            .flex_row()
                             .items_center()
+                            .gap(px(6.0))
                             .h(px(24.0))
                             .px(px(10.0))
                             .rounded(px(5.0))
@@ -8243,7 +8319,8 @@ impl WorkspaceView {
                             .text_color(theme.text)
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
-                            .child("Back to current esc")
+                            .child("Back to current")
+                            .child(render_keycap("Esc", theme))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.exit_version_preview(window, cx);
@@ -8378,14 +8455,7 @@ impl WorkspaceView {
             }
         }
 
-        let mut footer = div()
-            .flex()
-            .flex_col()
-            .border_t_1()
-            .border_color(theme.border)
-            .px(px(12.0))
-            .py(px(6.0))
-            .gap(px(4.0));
+        let mut large_files_section: Option<gpui::Div> = None;
 
         if !panel.large_files().is_empty() {
             let count = panel.large_files().len();
@@ -8399,33 +8469,41 @@ impl WorkspaceView {
             } else {
                 format!("{count} large files aren't kept in history")
             };
-            footer = footer.child(
-                div()
-                    .id("versions-large-files-toggle")
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.0))
-                    .rounded(px(4.0))
-                    .text_size(px(11.0))
-                    .text_color(theme.text_muted)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
-                    .child(chevron_icon.render(11.0, theme.text_muted))
-                    .child(SharedString::from(notice))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.versions_panel.toggle_large_files();
-                        cx.notify();
-                    })),
-            );
+            let mut section = div()
+                .flex()
+                .flex_col()
+                .border_t_1()
+                .border_color(theme.border)
+                .px(px(12.0))
+                .py(px(6.0))
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .id("versions-large-files-toggle")
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .rounded(px(4.0))
+                        .text_size(px(11.0))
+                        .text_color(theme.text_muted)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .child(chevron_icon.render(11.0, theme.text_muted))
+                        .child(SharedString::from(notice))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.versions_panel.toggle_large_files();
+                            cx.notify();
+                        })),
+                );
             if panel.large_files_expanded() {
                 for skipped in panel.large_files() {
                     let size_label = skipped
                         .size
                         .map(format_byte_size)
                         .unwrap_or_else(|| ">10 MiB".to_owned());
-                    footer = footer.child(
+                    section = section.child(
                         div()
                             .flex()
                             .flex_row()
@@ -8448,15 +8526,17 @@ impl WorkspaceView {
                     );
                 }
             }
+            large_files_section = Some(section);
         }
 
-        footer = footer.child(
-            div()
-                .text_size(px(11.0))
-                .text_color(theme.text_muted)
-                .child(
-                    "\u{2191}\u{2193} step through \u{00B7} \u{21A9} restore \u{00B7} esc current",
-                ),
+        let footer = render_keybind_footer(
+            &[
+                ("\u{2191}\u{2193}", "step"),
+                ("\u{21A9}", "restore"),
+                ("Esc", "current"),
+            ],
+            None,
+            theme,
         );
 
         div()
@@ -8481,6 +8561,7 @@ impl WorkspaceView {
             .on_key_down(cx.listener(Self::on_versions_panel_key_down))
             .child(header)
             .child(body)
+            .children(large_files_section)
             .child(footer)
     }
 
@@ -8850,7 +8931,13 @@ impl WorkspaceView {
                 .h(px(18.0))
                 .when(caret_visible, |el| el.bg(caret_color))
         };
-        let (width, placeholder, count_label, query, footer) = match modal {
+        let (width, placeholder, count_label, query, footer_hints): (
+            f32,
+            &str,
+            String,
+            &str,
+            &[(&str, &str)],
+        ) = match modal {
             ModalOverlay::QuickOpen(state) => match state.mode() {
                 QuickOpenMode::Files => (
                     PALETTE_W,
@@ -8861,14 +8948,24 @@ impl WorkspaceView {
                         format_with_commas(state.total_files())
                     ),
                     state.query(),
-                    "\u{2191}\u{2193} navigate \u{00B7} \u{21A9} open \u{00B7} \u{2318}\u{21A9} split \u{00B7} > commands \u{00B7} esc close",
+                    &[
+                        ("\u{2191}\u{2193}", "navigate"),
+                        ("\u{21A9}", "open"),
+                        ("\u{2318}\u{21A9}", "split"),
+                        (">", "commands"),
+                        ("Esc", "close"),
+                    ],
                 ),
                 QuickOpenMode::Commands => (
                     PALETTE_W,
                     "Type a command\u{2026}",
                     format!("{} commands", state.command_matches().len()),
                     state.query(),
-                    "\u{2191}\u{2193} select \u{00B7} \u{21A9} run \u{00B7} \u{232B} on empty: back to files",
+                    &[
+                        ("\u{2191}\u{2193}", "select"),
+                        ("\u{21A9}", "run"),
+                        ("\u{232B}", "files"),
+                    ],
                 ),
             },
             ModalOverlay::FullTextSearch(state) => (
@@ -8880,7 +8977,12 @@ impl WorkspaceView {
                     format_with_commas(state.note_count())
                 ),
                 state.query(),
-                "\u{2191}\u{2193} select \u{00B7} \u{21A9} open at line \u{00B7} \u{2318}\u{21A9} open in split \u{00B7} \u{2325}C case",
+                &[
+                    ("\u{2191}\u{2193}", "select"),
+                    ("\u{21A9}", "open"),
+                    ("\u{2318}\u{21A9}", "split"),
+                    ("\u{2325}C", "case"),
+                ],
             ),
             ModalOverlay::LinkPicker(state) => (
                 PALETTE_W,
@@ -8891,7 +8993,11 @@ impl WorkspaceView {
                     format_with_commas(state.total_files())
                 ),
                 state.query(),
-                "\u{2191}\u{2193} navigate \u{00B7} \u{21A9} link \u{00B7} esc cancel",
+                &[
+                    ("\u{2191}\u{2193}", "navigate"),
+                    ("\u{21A9}", "link"),
+                    ("Esc", "cancel"),
+                ],
             ),
             ModalOverlay::RenameNote(state) => (
                 PALETTE_W,
@@ -8901,7 +9007,7 @@ impl WorkspaceView {
                     state.old_rel.to_string_lossy().replace('\\', "/")
                 ),
                 state.query.as_str(),
-                "\u{21A9} rename \u{00B7} esc cancel",
+                &[("\u{21A9}", "rename"), ("Esc", "cancel")],
             ),
             ModalOverlay::ConfirmCloseTab(_)
             | ModalOverlay::ConfirmTrash(_)
@@ -9039,8 +9145,10 @@ impl WorkspaceView {
                 .child(
                     div()
                         .id("search-case-toggle")
-                        .px(px(7.0))
-                        .py(px(2.0))
+                        .flex()
+                        .items_center()
+                        .h(px(22.0))
+                        .px(px(8.0))
                         .rounded(px(5.0))
                         .border_1()
                         .cursor_pointer()
@@ -9054,6 +9162,7 @@ impl WorkspaceView {
                                 .text_color(theme.text_muted)
                                 .hover(move |s| s.bg(hover_bg))
                         })
+                        .tooltip(a11y_tooltip("Match Case", theme.clone()))
                         .child("Aa")
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
@@ -9070,8 +9179,10 @@ impl WorkspaceView {
                 .child(
                     div()
                         .id("search-tasks-only-toggle")
+                        .flex()
+                        .items_center()
+                        .h(px(22.0))
                         .px(px(8.0))
-                        .py(px(2.0))
                         .rounded(px(5.0))
                         .border_1()
                         .cursor_pointer()
@@ -9085,6 +9196,7 @@ impl WorkspaceView {
                                 .text_color(theme.text_muted)
                                 .hover(move |s| s.bg(hover_bg))
                         })
+                        .tooltip(a11y_tooltip("Filter to task lines", theme.clone()))
                         .child("Tasks only")
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
@@ -9277,21 +9389,7 @@ impl WorkspaceView {
                                             ),
                                     )
                                     .when_some(item.info.shortcut.clone(), |row, shortcut| {
-                                        row.child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .h(px(20.0))
-                                                .px(px(6.0))
-                                                .rounded(px(4.0))
-                                                .bg(theme.surface_2)
-                                                .border_1()
-                                                .border_b_2()
-                                                .border_color(theme.border)
-                                                .text_size(px(11.0))
-                                                .text_color(theme.text_secondary)
-                                                .child(SharedString::from(shortcut)),
-                                        )
+                                        row.child(render_keycap(&shortcut, theme))
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
@@ -9360,21 +9458,7 @@ impl WorkspaceView {
                                                     ),
                                             )
                                             .when_some(info.shortcut.clone(), |row, shortcut| {
-                                                row.child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .h(px(20.0))
-                                                        .px(px(6.0))
-                                                        .rounded(px(4.0))
-                                                        .bg(theme.surface_2)
-                                                        .border_1()
-                                                        .border_b_2()
-                                                        .border_color(theme.border)
-                                                        .text_size(px(11.0))
-                                                        .text_color(theme.text_secondary)
-                                                        .child(SharedString::from(shortcut)),
-                                                )
+                                                row.child(render_keycap(&shortcut, theme))
                                             })
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
@@ -9726,24 +9810,11 @@ impl WorkspaceView {
             })
             .child(input_row)
             .child(list)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .h(px(30.0))
-                    .px(px(14.0))
-                    .bg(theme.surface_2)
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .text_size(px(11.0))
-                    .text_color(theme.text_muted)
-                    .child(footer)
-                    .when_some(footer_right, |bar, extra| {
-                        bar.child(SharedString::from(extra))
-                    }),
-            );
+            .child(render_keybind_footer(
+                footer_hints,
+                footer_right.as_deref(),
+                theme,
+            ));
         let card = if self.reduced_motion {
             card_base.into_any_element()
         } else {
@@ -10122,10 +10193,10 @@ impl Render for WorkspaceView {
             body = body.child(self.render_file_tree_sidebar(window, cx));
         }
         body = body.child(main_area);
-        if self.backlinks_open {
+        if self.is_backlinks_panel_visible() {
             body = body.child(self.render_backlinks_panel(window, cx));
         }
-        if self.versions_panel_open {
+        if self.is_versions_panel_visible() {
             body = body.child(self.render_versions_panel(cx));
         }
         div()
@@ -10256,8 +10327,10 @@ impl Render for WorkspaceView {
                                     box_el.child(
                                         div()
                                             .id("workspace-toast-undo")
+                                            .flex()
+                                            .items_center()
+                                            .h(px(24.0))
                                             .px(px(8.0))
-                                            .py(px(3.0))
                                             .rounded(px(5.0))
                                             .text_size(px(12.5))
                                             .font_weight(FontWeight::MEDIUM)
@@ -10336,20 +10409,7 @@ impl WorkspaceView {
                         .text_color(theme.text)
                         .child(label),
                 )
-                .child(
-                    div()
-                        .px(px(6.0))
-                        .h(px(18.0))
-                        .flex()
-                        .items_center()
-                        .rounded(px(4.0))
-                        .bg(theme.surface_2)
-                        .border_1()
-                        .border_color(theme.border_strong)
-                        .text_size(px(11.0))
-                        .text_color(theme.text_secondary)
-                        .child(shortcut),
-                );
+                .child(render_keycap(shortcut, &theme));
             action_list = action_list.child(row);
         }
 
@@ -10844,7 +10904,7 @@ impl WorkspaceView {
             .items_center()
             .p(px(2.0))
             .gap(px(2.0))
-            .rounded(px(7.0))
+            .rounded(px(6.0))
             .bg(theme.surface_2)
             .border_1()
             .border_color(theme.border);
@@ -10857,7 +10917,7 @@ impl WorkspaceView {
                     .h(px(24.0))
                     .flex()
                     .items_center()
-                    .rounded(px(5.0))
+                    .rounded(px(4.0))
                     .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
@@ -10898,7 +10958,7 @@ impl WorkspaceView {
             .items_center()
             .p(px(2.0))
             .gap(px(2.0))
-            .rounded(px(7.0))
+            .rounded(px(6.0))
             .bg(theme.surface_2)
             .border_1()
             .border_color(theme.border);
@@ -10911,7 +10971,7 @@ impl WorkspaceView {
                     .h(px(24.0))
                     .flex()
                     .items_center()
-                    .rounded(px(5.0))
+                    .rounded(px(4.0))
                     .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
@@ -10953,6 +11013,10 @@ impl WorkspaceView {
                     .text_color(theme.text)
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
+                    .tooltip(a11y_tooltip(
+                        "Decrease Font Size (\u{2318}-)",
+                        theme.clone(),
+                    ))
                     .child("-")
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
@@ -10987,6 +11051,10 @@ impl WorkspaceView {
                     .text_color(theme.text)
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
+                    .tooltip(a11y_tooltip(
+                        "Increase Font Size (\u{2318}+)",
+                        theme.clone(),
+                    ))
                     .child("+")
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
@@ -11082,6 +11150,7 @@ impl WorkspaceView {
                             .rounded(px(5.0))
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
+                            .tooltip(a11y_tooltip("Close Settings (Esc)", theme.clone()))
                             .child(Icon::Close.render(12.0, theme.text_muted))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
@@ -11176,7 +11245,7 @@ impl WorkspaceView {
             .items_center()
             .gap(px(10.0))
             .w(px(320.0))
-            .p(px(22.0))
+            .p(px(20.0))
             .bg(theme.surface)
             .rounded(px(10.0))
             .border_1()
@@ -11204,7 +11273,7 @@ impl WorkspaceView {
                     div()
                         .id("about-close")
                         .px(px(14.0))
-                        .h(px(28.0))
+                        .h(px(30.0))
                         .flex()
                         .items_center()
                         .rounded(px(6.0))

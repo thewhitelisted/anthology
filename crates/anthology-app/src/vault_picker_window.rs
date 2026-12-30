@@ -15,11 +15,13 @@ use crate::a11y::{LABEL_REMOVE_MISSING_VAULT, a11y_tooltip};
 use crate::icons::Icon;
 use crate::launch::window_title;
 use crate::theme::EditorTheme;
+use crate::ui_chrome::render_keybind_footer;
 use crate::vault::{DiskVault, VaultSource};
 use crate::vault_picker::{
-    FolderPickOrigin, LocateAction, MISSING_LABEL, PICKER_HEADER, SHEET_W, VAULT_PICKER_TITLEBAR_H,
-    VAULT_PICKER_WIN_H, VAULT_PICKER_WIN_W, VaultPickerState, VaultRegistryController, VaultSheet,
-    format_last_opened, format_with_commas, shorten_home_path,
+    FolderPickOrigin, LocateAction, MISSING_LABEL, PICKER_HEADER, SHEET_W, VAULT_PICKER_MIN_H,
+    VAULT_PICKER_MIN_W, VAULT_PICKER_TITLEBAR_H, VAULT_PICKER_WIN_H, VAULT_PICKER_WIN_W,
+    VaultPickerState, VaultRegistryController, VaultSheet, format_last_opened, format_with_commas,
+    shorten_home_path,
 };
 use crate::versions::now_epoch_secs;
 use crate::workspace_view::{CloseActiveTab, WorkspaceView};
@@ -104,6 +106,7 @@ impl VaultPickerWindow {
         let window = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(VAULT_PICKER_MIN_W), px(VAULT_PICKER_MIN_H))),
                 is_movable: true,
                 titlebar: Some(TitlebarOptions {
                     title: Some("Anthology".into()),
@@ -240,6 +243,10 @@ impl VaultPickerWindow {
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(
+                    px(crate::session::WINDOW_MIN_W as f32),
+                    px(crate::session::WINDOW_MIN_H as f32),
+                )),
                 is_movable: true,
                 titlebar: Some(TitlebarOptions {
                     title: Some(title.into()),
@@ -758,7 +765,7 @@ impl VaultPickerWindow {
                 div()
                     .flex()
                     .flex_row()
-                    .items_baseline()
+                    .items_end()
                     .gap(px(12.0))
                     .child(
                         div()
@@ -770,6 +777,7 @@ impl VaultPickerWindow {
                     )
                     .child(
                         div()
+                            .pb(px(4.0))
                             .text_size(px(13.0))
                             .text_color(theme.text_muted)
                             .child("One vault per window"),
@@ -1020,7 +1028,7 @@ impl VaultPickerWindow {
                                     .child(
                                         div()
                                             .id(("missing-vault-locate", missing_idx))
-                                            .h(px(28.0))
+                                            .h(px(26.0))
                                             .px(px(12.0))
                                             .flex()
                                             .items_center()
@@ -1087,36 +1095,30 @@ impl VaultPickerWindow {
             .flex()
             .flex_row()
             .items_center()
-            .justify_between()
+            .justify_end()
             .w_full()
             .px(px(32.0))
-            .py(px(14.0))
+            .py(px(12.0))
             .bg(theme.bg)
             .border_t_1()
             .border_color(theme.border)
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(theme.text_muted)
-                    .child(
-                        "\u{2191}\u{2193} select \u{00B7} \u{21A9} open \u{00B7} \u{2318}\u{21A9} open in new window",
-                    ),
-            )
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap(px(8.0))
+                    .flex_shrink_0()
                     .child(
                         div()
                             .id("vault-picker-new")
-                            .h(px(32.0))
+                            .h(px(30.0))
                             .px(px(14.0))
                             .flex()
+                            .flex_shrink_0()
                             .items_center()
                             .justify_center()
-                            .rounded(px(7.0))
+                            .rounded(px(6.0))
                             .bg(theme.surface)
                             .border_1()
                             .border_color(theme.border_strong)
@@ -1140,12 +1142,13 @@ impl VaultPickerWindow {
                     .child(
                         div()
                             .id("vault-picker-open-folder")
-                            .h(px(32.0))
+                            .h(px(30.0))
                             .px(px(14.0))
                             .flex()
+                            .flex_shrink_0()
                             .items_center()
                             .justify_center()
-                            .rounded(px(7.0))
+                            .rounded(px(6.0))
                             .bg(theme.surface)
                             .border_1()
                             .border_color(theme.border_strong)
@@ -1172,12 +1175,14 @@ impl VaultPickerWindow {
                         el.child(
                             div()
                                 .id("vault-picker-open-primary")
-                                .h(px(32.0))
-                                .px(px(16.0))
+                                .h(px(30.0))
+                                .max_w(px(220.0))
+                                .px(px(14.0))
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .rounded(px(7.0))
+                                .overflow_hidden()
+                                .rounded(px(6.0))
                                 .bg(theme.accent)
                                 .text_size(px(13.0))
                                 .font_weight(FontWeight::MEDIUM)
@@ -1190,10 +1195,27 @@ impl VaultPickerWindow {
                                         this.open_vault_by_id(vault_id, &vault_path, window, cx);
                                     }),
                                 )
-                                .child(SharedString::from(primary_open_label)),
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
+                                        .child(SharedString::from(primary_open_label)),
+                                ),
                         )
                     }),
             );
+
+        let keybind_footer = render_keybind_footer(
+            &[
+                ("\u{2191}\u{2193}", "select"),
+                ("\u{21A9}", "open"),
+                ("\u{2318}\u{21A9}", "open in new window"),
+            ],
+            None,
+            &theme,
+        );
 
         div()
             .flex_1()
@@ -1204,6 +1226,7 @@ impl VaultPickerWindow {
             .bg(theme.bg)
             .child(body)
             .child(bottom_bar)
+            .child(keybind_footer)
     }
 
     fn render_sheet(&self, sheet: &VaultSheet, cx: &mut Context<Self>) -> Div {
@@ -1224,8 +1247,8 @@ impl VaultPickerWindow {
                 .w_full()
                 .child(
                     div()
-                        .px(px(12.0))
-                        .h(px(28.0))
+                        .px(px(14.0))
+                        .h(px(30.0))
                         .flex()
                         .items_center()
                         .rounded(px(6.0))
@@ -1247,8 +1270,8 @@ impl VaultPickerWindow {
                 )
                 .child(
                     div()
-                        .px(px(12.0))
-                        .h(px(28.0))
+                        .px(px(14.0))
+                        .h(px(30.0))
                         .flex()
                         .items_center()
                         .rounded(px(6.0))
@@ -1277,8 +1300,8 @@ impl VaultPickerWindow {
                     .w_full()
                     .child(
                         div()
-                            .px(px(12.0))
-                            .h(px(28.0))
+                            .px(px(14.0))
+                            .h(px(30.0))
                             .flex()
                             .items_center()
                             .rounded(px(6.0))
@@ -1300,8 +1323,8 @@ impl VaultPickerWindow {
                     )
                     .child(
                         div()
-                            .px(px(12.0))
-                            .h(px(28.0))
+                            .px(px(14.0))
+                            .h(px(30.0))
                             .flex()
                             .items_center()
                             .rounded(px(6.0))
@@ -1436,8 +1459,8 @@ impl VaultPickerWindow {
                 .w_full()
                 .child(
                     div()
-                        .px(px(12.0))
-                        .h(px(28.0))
+                        .px(px(14.0))
+                        .h(px(30.0))
                         .flex()
                         .items_center()
                         .rounded(px(6.0))
@@ -1459,8 +1482,8 @@ impl VaultPickerWindow {
                 )
                 .child(
                     div()
-                        .px(px(12.0))
-                        .h(px(28.0))
+                        .px(px(14.0))
+                        .h(px(30.0))
                         .flex()
                         .items_center()
                         .rounded(px(6.0))
@@ -1508,7 +1531,7 @@ impl VaultPickerWindow {
                     .flex()
                     .flex_col()
                     .w(px(SHEET_W))
-                    .p(px(22.0))
+                    .p(px(20.0))
                     .gap(px(12.0))
                     .rounded(px(10.0))
                     .bg(theme.surface)
@@ -1586,6 +1609,7 @@ impl Render for VaultPickerWindow {
             .when(self.state.can_dismiss, |el| {
                 el.child(
                     div()
+                        .id("vault-picker-dismiss")
                         .px(px(6.0))
                         .py(px(2.0))
                         .rounded(px(4.0))
@@ -1593,6 +1617,7 @@ impl Render for VaultPickerWindow {
                         .text_color(theme.text_muted)
                         .cursor_pointer()
                         .hover(move |s| s.bg(esc_hover))
+                        .tooltip(a11y_tooltip("Close (Esc)", theme.clone()))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|_, _, window, _| {

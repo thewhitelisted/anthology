@@ -23,9 +23,11 @@ pub const MISSING_LABEL: &str = "folder not found";
 pub const SHEET_W: f32 = 420.0;
 pub const PICKER_W: f32 = 580.0;
 pub const VAULT_PICKER_WIN_W: f32 = 680.0;
-pub const VAULT_PICKER_WIN_H: f32 = 480.0;
+pub const VAULT_PICKER_WIN_H: f32 = 500.0;
+pub const VAULT_PICKER_MIN_W: f32 = 640.0;
+pub const VAULT_PICKER_MIN_H: f32 = 440.0;
 pub const VAULT_PICKER_SIDEBAR_W: f32 = 260.0;
-pub const VAULT_PICKER_TITLEBAR_H: f32 = 38.0;
+pub const VAULT_PICKER_TITLEBAR_H: f32 = 40.0;
 pub const EMPTY_VAULT_HELPER: &str =
     "Create a note or add Markdown files to this folder to get started.";
 

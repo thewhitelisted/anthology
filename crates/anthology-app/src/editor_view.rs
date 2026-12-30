@@ -23,7 +23,7 @@ use gpui::{
 };
 use jiff::civil::Date;
 
-use crate::a11y::prefers_reduced_motion;
+use crate::a11y::{a11y_tooltip, prefers_reduced_motion};
 use crate::caret_blink::CaretBlink;
 use crate::clock::{local_now, until_next_date_check};
 use crate::command_registry::{CommandAction, RepeatCompletion, TaskCommand};
@@ -58,6 +58,7 @@ use crate::settings::LineNumbersMode;
 use crate::shaper::{GpuiTextShaper, ShapedLineCache, pill_geometry, pixels_to_f32};
 use crate::task_feedback::{CompletionFeedback, Toast};
 use crate::theme::{EditorTheme, TaskTone};
+use crate::ui_chrome::{render_keybind_footer, render_keycap};
 use crate::vault::DiskVault;
 use crate::vim_host::{VimHost, selection_ranges_for_paint};
 
@@ -4852,17 +4853,11 @@ impl EditorView {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_scroll_wheel(cx.listener(Self::on_link_popover_scroll_wheel))
                         .child(list)
-                        .child(
-                            div()
-                                .px(px(10.0))
-                                .py(px(5.0))
-                                .bg(theme.surface_2)
-                                .border_t_1()
-                                .border_color(theme.border)
-                                .text_size(px(11.0))
-                                .text_color(theme.text_muted)
-                                .child("\u{21A9} insert \u{00B7} esc keep text"),
-                        )
+                        .child(render_keybind_footer(
+                            &[("\u{21A9}", "insert"), ("Esc", "keep text")],
+                            None,
+                            theme,
+                        ))
                         .into_any_element(),
                 )
             }
@@ -4882,7 +4877,7 @@ impl EditorView {
                     .items_center()
                     .gap(px(2.0))
                     .p(px(3.0))
-                    .rounded(px(7.0))
+                    .rounded(px(6.0))
                     .bg(theme.surface_2);
                 for (tab_idx, kind) in [
                     DatePopoverKind::Scheduled,
@@ -4990,7 +4985,7 @@ impl EditorView {
                                 div()
                                     .flex()
                                     .flex_row()
-                                    .items_baseline()
+                                    .items_center()
                                     .gap(px(6.0))
                                     .child(
                                         div()
@@ -5093,6 +5088,10 @@ impl EditorView {
                                     .text_color(theme.text_muted)
                                     .cursor_pointer()
                                     .hover(move |s| s.bg(hover_bg))
+                                    .tooltip(a11y_tooltip(
+                                        "Previous month (\u{2325}\u{2190})",
+                                        theme.clone(),
+                                    ))
                                     .child("\u{2039}")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         cx.stop_propagation();
@@ -5114,6 +5113,10 @@ impl EditorView {
                                     .text_color(theme.text_muted)
                                     .cursor_pointer()
                                     .hover(move |s| s.bg(hover_bg))
+                                    .tooltip(a11y_tooltip(
+                                        "Next month (\u{2325}\u{2192})",
+                                        theme.clone(),
+                                    ))
                                     .child("\u{203A}")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         cx.stop_propagation();
@@ -5124,12 +5127,6 @@ impl EditorView {
                                         }
                                         cx.notify();
                                     })),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(theme.text_muted)
-                                    .child("\u{2325}\u{2190} \u{2192} month"),
                             ),
                     );
 
@@ -5214,10 +5211,20 @@ impl EditorView {
                     grid = grid.child(week_row);
                 }
 
-                let footer_text = if date_pop.is_inline() {
-                    "\u{21A9} insert \u{00B7} \u{21E5} kind \u{00B7} \u{2325}\u{2190}\u{2192} month \u{00B7} esc keep"
+                let footer_hints: &[(&str, &str)] = if date_pop.is_inline() {
+                    &[
+                        ("\u{21A9}", "insert"),
+                        ("\u{21E5}", "kind"),
+                        ("\u{2325}\u{2190}\u{2192}", "month"),
+                        ("Esc", "keep"),
+                    ]
                 } else {
-                    "\u{21A9} replace \u{00B7} \u{21E5} kind \u{00B7} \u{2325}\u{2190}\u{2192} month \u{00B7} esc leave"
+                    &[
+                        ("\u{21A9}", "replace"),
+                        ("\u{21E5}", "kind"),
+                        ("\u{2325}\u{2190}\u{2192}", "month"),
+                        ("Esc", "leave"),
+                    ]
                 };
 
                 Some(
@@ -5311,17 +5318,7 @@ impl EditorView {
                         .child(cal_header)
                         .child(weekday_row)
                         .child(grid)
-                        .child(
-                            div()
-                                .px(px(12.0))
-                                .py(px(6.0))
-                                .bg(theme.surface_2)
-                                .border_t_1()
-                                .border_color(theme.border)
-                                .text_size(px(10.5))
-                                .text_color(theme.text_muted)
-                                .child(footer_text),
-                        )
+                        .child(render_keybind_footer(footer_hints, None, theme))
                         .into_any_element(),
                 )
             }
@@ -5528,8 +5525,10 @@ impl EditorView {
                     .child(
                         div()
                             .id("conflict-toggle-diff")
-                            .px(px(8.0))
-                            .py(px(4.0))
+                            .flex()
+                            .items_center()
+                            .h(px(24.0))
+                            .px(px(10.0))
                             .rounded(px(5.0))
                             .border_1()
                             .border_color(theme.warning_line)
@@ -5546,8 +5545,12 @@ impl EditorView {
                     .child(
                         div()
                             .id("conflict-take-theirs")
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .h(px(24.0))
                             .px(px(10.0))
-                            .py(px(4.0))
                             .rounded(px(5.0))
                             .border_1()
                             .border_color(theme.warning_line)
@@ -5555,7 +5558,8 @@ impl EditorView {
                             .font_weight(FontWeight::MEDIUM)
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
-                            .child("Take theirs (\u{2325}\u{2318}T)")
+                            .child("Take theirs")
+                            .child(render_keycap("\u{2325}\u{2318}T", theme))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.resolve_conflict_take_theirs(cx);
@@ -5564,15 +5568,20 @@ impl EditorView {
                     .child(
                         div()
                             .id("conflict-keep-mine")
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.0))
+                            .h(px(24.0))
                             .px(px(10.0))
-                            .py(px(4.0))
                             .rounded(px(5.0))
                             .bg(theme.accent)
                             .text_color(theme.accent_ink)
                             .font_weight(FontWeight::MEDIUM)
                             .cursor_pointer()
                             .hover(|s| s.opacity(0.9))
-                            .child("Keep mine (\u{2325}\u{2318}K)")
+                            .child("Keep mine")
+                            .child(render_keycap("\u{2325}\u{2318}K", theme))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.resolve_conflict_keep_mine(cx);
@@ -5759,8 +5768,10 @@ impl EditorView {
                     .child(
                         div()
                             .id("deleted-save-recreate")
+                            .flex()
+                            .items_center()
+                            .h(px(24.0))
                             .px(px(10.0))
-                            .py(px(4.0))
                             .rounded(px(5.0))
                             .bg(theme.accent)
                             .text_color(theme.accent_ink)
@@ -5776,8 +5787,10 @@ impl EditorView {
                     .child(
                         div()
                             .id("deleted-close-tab")
+                            .flex()
+                            .items_center()
+                            .h(px(24.0))
                             .px(px(10.0))
-                            .py(px(4.0))
                             .rounded(px(5.0))
                             .border_1()
                             .border_color(theme.warning_line)
@@ -5834,8 +5847,10 @@ impl EditorView {
                 el.child(
                     div()
                         .id("non-utf8-reveal")
+                        .flex()
+                        .items_center()
+                        .h(px(24.0))
                         .px(px(10.0))
-                        .py(px(4.0))
                         .rounded(px(5.0))
                         .bg(theme.surface)
                         .border_1()
@@ -5985,14 +6000,18 @@ impl EditorView {
                 div()
                     .id("find-bar-toggle-replace")
                     .w(px(20.0))
-                    .h(px(24.0))
-                    .rounded(px(4.0))
+                    .h(px(26.0))
+                    .rounded(px(5.0))
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor(CursorStyle::PointingHand)
                     .text_color(theme.text_secondary)
                     .hover(|s| s.bg(theme.hover))
+                    .tooltip(a11y_tooltip(
+                        "Toggle Replace (\u{2325}\u{2318}F)",
+                        theme.clone(),
+                    ))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
@@ -6056,9 +6075,9 @@ impl EditorView {
             .child(
                 div()
                     .id("find-bar-case-toggle")
-                    .h(px(24.0))
+                    .h(px(26.0))
                     .px(px(6.0))
-                    .rounded(px(4.0))
+                    .rounded(px(5.0))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -6082,6 +6101,7 @@ impl EditorView {
                         theme.text_secondary
                     })
                     .hover(|s| s.bg(theme.hover))
+                    .tooltip(a11y_tooltip("Match Case", theme.clone()))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
@@ -6099,9 +6119,9 @@ impl EditorView {
             .child(
                 div()
                     .id("find-bar-prev")
-                    .w(px(22.0))
-                    .h(px(24.0))
-                    .rounded(px(4.0))
+                    .w(px(24.0))
+                    .h(px(26.0))
+                    .rounded(px(5.0))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -6112,6 +6132,10 @@ impl EditorView {
                         theme.faint
                     })
                     .hover(|s| s.bg(theme.hover))
+                    .tooltip(a11y_tooltip(
+                        "Previous Match (\u{21E7}\u{2318}G)",
+                        theme.clone(),
+                    ))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
@@ -6124,9 +6148,9 @@ impl EditorView {
             .child(
                 div()
                     .id("find-bar-next")
-                    .w(px(22.0))
-                    .h(px(24.0))
-                    .rounded(px(4.0))
+                    .w(px(24.0))
+                    .h(px(26.0))
+                    .rounded(px(5.0))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -6137,6 +6161,7 @@ impl EditorView {
                         theme.faint
                     })
                     .hover(|s| s.bg(theme.hover))
+                    .tooltip(a11y_tooltip("Next Match (\u{2318}G)", theme.clone()))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, _, cx| {
@@ -6149,15 +6174,16 @@ impl EditorView {
             .child(
                 div()
                     .id("find-bar-close")
-                    .w(px(22.0))
-                    .h(px(24.0))
-                    .rounded(px(4.0))
+                    .w(px(24.0))
+                    .h(px(26.0))
+                    .rounded(px(5.0))
                     .flex()
                     .items_center()
                     .justify_center()
                     .cursor(CursorStyle::PointingHand)
                     .text_color(theme.text_secondary)
                     .hover(|s| s.bg(theme.hover))
+                    .tooltip(a11y_tooltip("Close Find (Esc)", theme.clone()))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, _, window, cx| {
@@ -6244,9 +6270,9 @@ impl EditorView {
                 .child(
                     div()
                         .id("find-bar-replace-one")
-                        .h(px(24.0))
+                        .h(px(26.0))
                         .px(px(8.0))
-                        .rounded(px(4.0))
+                        .rounded(px(5.0))
                         .border_1()
                         .border_color(theme.border)
                         .flex()
@@ -6260,6 +6286,7 @@ impl EditorView {
                         .text_size(px(11.5))
                         .text_color(if can_replace { theme.text } else { theme.faint })
                         .when(can_replace, |el| el.hover(|s| s.bg(theme.hover)))
+                        .tooltip(a11y_tooltip("Replace Match", theme.clone()))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
@@ -6272,9 +6299,9 @@ impl EditorView {
                 .child(
                     div()
                         .id("find-bar-replace-all")
-                        .h(px(24.0))
+                        .h(px(26.0))
                         .px(px(8.0))
-                        .rounded(px(4.0))
+                        .rounded(px(5.0))
                         .border_1()
                         .border_color(theme.border)
                         .flex()
@@ -6288,6 +6315,7 @@ impl EditorView {
                         .text_size(px(11.5))
                         .text_color(if can_replace { theme.text } else { theme.faint })
                         .when(can_replace, |el| el.hover(|s| s.bg(theme.hover)))
+                        .tooltip(a11y_tooltip("Replace All", theme.clone()))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
@@ -6779,9 +6807,11 @@ impl EditorView {
                     .child(
                         div()
                             .id("download-retry")
-                            .px(px(12.0))
-                            .py(px(5.0))
-                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .h(px(24.0))
+                            .px(px(10.0))
+                            .rounded(px(5.0))
                             .bg(theme.accent)
                             .text_color(theme.accent_ink)
                             .text_size(px(12.5))

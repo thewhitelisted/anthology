@@ -9,8 +9,8 @@ use crate::vault::is_listed;
 
 pub const SESSION_VERSION: u32 = 1;
 pub const SESSION_FILE_NAME: &str = "session.json";
-pub const WINDOW_MIN_W: u32 = 640;
-pub const WINDOW_MIN_H: u32 = 420;
+pub const WINDOW_MIN_W: u32 = 760;
+pub const WINDOW_MIN_H: u32 = 480;
 pub const WINDOW_DEFAULT_W: u32 = 1100;
 pub const WINDOW_DEFAULT_H: u32 = 720;
 pub const WINDOW_MAX_DIM: u32 = 16384;
