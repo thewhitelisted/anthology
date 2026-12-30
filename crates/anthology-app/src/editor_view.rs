@@ -4039,10 +4039,15 @@ impl Element for EditorCanvasElement {
                 } else {
                     (px(0.0), Hsla::transparent_black())
                 };
+                let code_pad_x = 14.0_f32;
+                let box_left = (content_left - px(code_pad_x)).max(bounds.left() + px(4.0));
+                let box_right =
+                    (content_left + content_w + px(code_pad_x)).min(bounds.right() - px(4.0));
+                let box_w = (box_right - box_left).max(px(1.0));
                 block_decorations.push(quad(
                     Bounds::new(
-                        point(content_left, bounds.top() + px(box_top)),
-                        size(content_w, px((box_bottom - box_top).max(1.0))),
+                        point(box_left, bounds.top() + px(box_top)),
+                        size(box_w, px((box_bottom - box_top).max(1.0))),
                     ),
                     px(8.0),
                     theme.code_bg,
@@ -4052,9 +4057,11 @@ impl Element for EditorCanvasElement {
                 ));
                 if !lang.is_empty() {
                     let shaped_lang = shaper.shape_code_label(&lang);
-                    let lang_x = (width - pixels_to_f32(shaped_lang.width) - 10.0).max(0.0);
+                    let lang_x =
+                        (pixels_to_f32(box_w) - pixels_to_f32(shaped_lang.width) - code_pad_x)
+                            .max(0.0);
                     text_runs.push(PaintedTextRun {
-                        origin: point(content_left + px(lang_x), bounds.top() + px(box_top + 4.0)),
+                        origin: point(box_left + px(lang_x), bounds.top() + px(box_top + 4.0)),
                         line_height: px(16.0),
                         shaped: shaped_lang,
                     });
@@ -4437,15 +4444,20 @@ impl Element for EditorCanvasElement {
                     }
                     RunKind::InlineBox(box_kind) => {
                         let label = shaper.shape_box_label(box_kind);
-                        let (bg, border, inset_x, inset_y) = match box_kind {
+                        let is_frontmatter = matches!(box_kind, BoxKind::Frontmatter { .. });
+                        let (bg, border, border_w, inset_x, inset_y) = match box_kind {
                             BoxKind::InlineMath { .. } | BoxKind::DisplayMath { .. } => {
-                                (theme.accent_soft, theme.accent, 0.0_f32, 2.0_f32)
+                                (theme.accent_soft, theme.accent, px(1.0), 0.0_f32, 2.0_f32)
                             }
-                            BoxKind::Frontmatter { .. } => {
-                                (theme.chrome, theme.pill_border, 0.0_f32, 2.0_f32)
-                            }
+                            BoxKind::Frontmatter { .. } => (
+                                Hsla::transparent_black(),
+                                Hsla::transparent_black(),
+                                px(0.0),
+                                0.0_f32,
+                                2.0_f32,
+                            ),
                             BoxKind::Checkbox { .. } | BoxKind::TaskPill { .. } => {
-                                (theme.surface, theme.pill_border, 0.0_f32, 2.0_f32)
+                                (theme.surface, theme.pill_border, px(1.0), 0.0_f32, 2.0_f32)
                             }
                         };
                         let box_w = (run.width - inset_x * 2.0).max(16.0);
@@ -4458,9 +4470,19 @@ impl Element for EditorCanvasElement {
                             ),
                             size(px(box_w), px(box_h)),
                         );
-                        let background =
-                            quad(box_bounds, px(5.0), bg, px(1.0), border, BorderStyle::Solid);
-                        let label_x = box_x + ((box_w - pixels_to_f32(label.width)) * 0.5).max(2.0);
+                        let background = quad(
+                            box_bounds,
+                            px(5.0),
+                            bg,
+                            border_w,
+                            border,
+                            BorderStyle::Solid,
+                        );
+                        let label_x = if is_frontmatter {
+                            box_x
+                        } else {
+                            box_x + ((box_w - pixels_to_f32(label.width)) * 0.5).max(2.0)
+                        };
                         inline_boxes.push(PaintedInlineBox {
                             background,
                             label_origin: point(

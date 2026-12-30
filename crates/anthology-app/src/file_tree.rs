@@ -570,6 +570,18 @@ impl FileTreeState {
         true
     }
 
+    pub fn folder_item_count(&self, folder: &Path) -> Option<usize> {
+        self.children_cache.get(folder).map(|entries| {
+            entries
+                .iter()
+                .filter(|child| {
+                    child.kind == EntryKind::File
+                        && (self.show_all_files || is_markdown_path(&child.path))
+                })
+                .count()
+        })
+    }
+
     fn load_folder(&mut self, folder: &Path, vault: &dyn VaultSource) -> bool {
         match vault.list(folder) {
             Ok(mut entries) => {

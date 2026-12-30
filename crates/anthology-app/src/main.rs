@@ -147,6 +147,7 @@ fn open_workspace_window(startup_state: Startup, cx: &mut App) {
                 if let Some(paths) = state.vault_paths {
                     if !had_explicit_note {
                         view.restore_session_file(&paths.session_path, window, cx);
+                        view.open_first_vault_note_if_empty(window, cx);
                     }
                     view.set_session_path(paths.session_path);
                     let _ = view.init_snapshots(

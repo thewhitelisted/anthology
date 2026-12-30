@@ -72,8 +72,7 @@ use crate::theme::EditorTheme;
 use crate::ui_chrome::{render_keybind_footer, render_keycap};
 use crate::vault::VaultSource;
 use crate::vault_picker::{
-    EMPTY_VAULT_HELPER, VaultRegistryController, create_new_note_in_dir, format_with_commas,
-    shorten_home_path,
+    VaultRegistryController, create_new_note_in_dir, format_with_commas, shorten_home_path,
 };
 use crate::vault_picker_window::{VaultPickerWindow, default_registry_controller};
 use crate::versions::{
@@ -715,6 +714,7 @@ pub struct WorkspaceView {
     file_tree: FileTreeState,
     file_tree_focus: FocusHandle,
     file_tree_scroll: ScrollHandle,
+    tab_scrolls: Vec<ScrollHandle>,
     tree_drag_source: Option<PathBuf>,
     tree_drag_ghost: Option<Entity<DraggedNoteGhost>>,
     tree_hover_expand_folder: Option<PathBuf>,
@@ -835,6 +835,7 @@ impl WorkspaceView {
             file_tree: FileTreeState::new(),
             file_tree_focus: cx.focus_handle(),
             file_tree_scroll: ScrollHandle::new(),
+            tab_scrolls: vec![ScrollHandle::new()],
             tree_drag_source: None,
             tree_drag_ghost: None,
             tree_hover_expand_folder: None,
@@ -1141,6 +1142,32 @@ impl WorkspaceView {
         }
         self.save_session(cx);
         cx.notify();
+    }
+
+    fn sync_file_tree_to_active(&mut self, cx: &App) {
+        if let Some(rel) = self.active_note_rel_path(cx) {
+            self.file_tree.select_path(&rel);
+        }
+    }
+
+    fn ensure_tab_scrolls(&mut self) {
+        let needed = self.workspace.panes().len().max(1);
+        while self.tab_scrolls.len() < needed {
+            self.tab_scrolls.push(ScrollHandle::new());
+        }
+    }
+
+    fn scroll_active_tab_into_view(&mut self, pane: usize) {
+        self.ensure_tab_scrolls();
+        if let Some(active) = self
+            .workspace
+            .panes()
+            .get(pane)
+            .and_then(|p| p.active_index())
+            && let Some(handle) = self.tab_scrolls.get(pane)
+        {
+            handle.scroll_to_item(active);
+        }
     }
 
     pub fn reveal_current_note(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -1463,6 +1490,9 @@ impl WorkspaceView {
         self.trigger_snapshot_if_dirty(None, cx);
         self.version_preview = None;
         self.agenda_open = false;
+        let focused = self.workspace.focused_pane();
+        self.scroll_active_tab_into_view(focused);
+        self.sync_file_tree_to_active(cx);
         if self.versions_panel_open {
             self.refresh_versions_panel(cx);
         }
@@ -3297,7 +3327,23 @@ impl WorkspaceView {
         let Some(session) = Session::load(path) else {
             return 0;
         };
-        self.restore_session(&session, window, cx)
+        let skipped = self.restore_session(&session, window, cx);
+        self.sync_file_tree_to_active(cx);
+        skipped
+    }
+
+    pub fn open_first_vault_note_if_empty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab_count() > 0 {
+            return;
+        }
+        let first_rel = self
+            .vault
+            .as_deref()
+            .and_then(|v| collect_vault_notes(v).into_iter().next())
+            .map(|entry| entry.path);
+        if let Some(rel) = first_rel {
+            self.open_note_path(&rel, false, None, window, cx);
+        }
     }
 
     pub fn open_note_path(
@@ -3322,6 +3368,8 @@ impl WorkspaceView {
             self.version_preview = None;
             self.agenda_open = false;
             self.workspace.activate_tab(pane, index);
+            self.scroll_active_tab_into_view(pane);
+            self.sync_file_tree_to_active(cx);
             if let Some(offset) = caret_offset {
                 let editor = self.workspace.panes()[pane].tabs()[index].editor.clone();
                 editor.update(cx, |editor, cx| editor.jump_to_offset(offset, cx));
@@ -3365,6 +3413,9 @@ impl WorkspaceView {
         } else {
             self.workspace.open_tab(tab);
         }
+        let focused = self.workspace.focused_pane();
+        self.scroll_active_tab_into_view(focused);
+        self.sync_file_tree_to_active(cx);
         if self.versions_panel_open {
             self.refresh_versions_panel(cx);
         }
@@ -6207,10 +6258,11 @@ impl WorkspaceView {
             .group(group_name)
             .flex()
             .flex_row()
+            .flex_shrink_0()
             .items_center()
             .gap(px(6.0))
             .h(px(TAB_H))
-            .max_w(px(210.0))
+            .max_w(px(180.0))
             .px(px(10.0))
             .rounded(px(6.0))
             .text_size(px(12.5))
@@ -6316,6 +6368,8 @@ impl WorkspaceView {
                     this.version_preview = None;
                     this.agenda_open = false;
                     this.workspace.activate_tab(pane, index);
+                    this.scroll_active_tab_into_view(pane);
+                    this.sync_file_tree_to_active(cx);
                     if this.versions_panel_open {
                         this.refresh_versions_panel(cx);
                     }
@@ -6443,8 +6497,34 @@ impl WorkspaceView {
         } else if pane_count == 1 {
             let pane_ref = &self.workspace.panes()[0];
             let active = pane_ref.active_index();
+            let mut pane_strip = div()
+                .id("titlebar-tabs-scroll-0")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(2.0))
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .overflow_x_scroll()
+                .track_scroll(&self.tab_scrolls[0])
+                .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+                    let delta = event.delta.pixel_delta(px(20.0));
+                    let dx = if f32::from(delta.x).abs() > f32::from(delta.y).abs() {
+                        delta.x
+                    } else {
+                        delta.y
+                    };
+                    if let Some(handle) = this.tab_scrolls.first() {
+                        let mut offset = handle.offset();
+                        let max_x = handle.max_offset().width;
+                        offset.x = (offset.x + dx).clamp(-max_x, px(0.0));
+                        handle.set_offset(offset);
+                        cx.notify();
+                    }
+                }));
             for (index, tab) in pane_ref.tabs().iter().enumerate() {
-                strip = strip.child(self.render_tab_item(
+                pane_strip = pane_strip.child(self.render_tab_item(
                     0,
                     index,
                     tab,
@@ -6453,12 +6533,14 @@ impl WorkspaceView {
                     cx,
                 ));
             }
-            strip = strip.child(
+            pane_strip = pane_strip.child(
                 div()
                     .flex_1()
+                    .min_w(px(16.0))
                     .h_full()
                     .window_control_area(WindowControlArea::Drag),
             );
+            strip = strip.child(pane_strip);
         } else {
             let focused_pane = self.workspace.focused_pane();
             let mut split_strips = div()
@@ -6486,7 +6568,23 @@ impl WorkspaceView {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .overflow_hidden();
+                    .overflow_x_scroll()
+                    .track_scroll(&self.tab_scrolls[pane])
+                    .on_scroll_wheel(cx.listener(move |this, event: &ScrollWheelEvent, _, cx| {
+                        let delta = event.delta.pixel_delta(px(20.0));
+                        let dx = if f32::from(delta.x).abs() > f32::from(delta.y).abs() {
+                            delta.x
+                        } else {
+                            delta.y
+                        };
+                        if let Some(handle) = this.tab_scrolls.get(pane) {
+                            let mut offset = handle.offset();
+                            let max_x = handle.max_offset().width;
+                            offset.x = (offset.x + dx).clamp(-max_x, px(0.0));
+                            handle.set_offset(offset);
+                            cx.notify();
+                        }
+                    }));
                 for (index, tab) in pane_ref.tabs().iter().enumerate() {
                     pane_strip = pane_strip.child(self.render_tab_item(
                         pane,
@@ -6500,6 +6598,7 @@ impl WorkspaceView {
                 pane_strip = pane_strip.child(
                     div()
                         .flex_1()
+                        .min_w(px(16.0))
                         .h_full()
                         .window_control_area(WindowControlArea::Drag),
                 );
@@ -6705,12 +6804,6 @@ impl WorkspaceView {
                                 cx.stop_propagation();
                                 this.toggle_sidebar_all_files(cx);
                             })),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(theme.text_muted)
-                            .child("\u{2303}\u{2318}S"),
                     ),
             );
 
@@ -6810,8 +6903,9 @@ impl WorkspaceView {
                         .text_color(theme.text)
                         .cursor_pointer()
                         .when(is_selected && tree_focused, |el| el.bg(theme.accent_soft))
-                        .when(is_selected && !tree_focused, |el| el.bg(theme.hover))
-                        .when(!is_selected, |el| el.hover(move |s| s.bg(hover_bg)))
+                        .when(!(is_selected && tree_focused), |el| {
+                            el.hover(move |s| s.bg(hover_bg))
+                        })
                         .when(is_dragging, |el| el.opacity(0.45))
                         .can_drop(move |dragged, _, _| {
                             dragged.downcast_ref::<DraggedNote>().is_some_and(|entry| {
@@ -6936,6 +7030,20 @@ impl WorkspaceView {
                                     .whitespace_nowrap()
                                     .text_ellipsis()
                                     .child(SharedString::from(name.clone())),
+                            )
+                            .when_some(
+                                self.file_tree
+                                    .folder_item_count(rel_path)
+                                    .filter(|&count| count > 0),
+                                |el, count| {
+                                    el.child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(px(11.0))
+                                            .text_color(theme.text_muted)
+                                            .child(SharedString::from(count.to_string())),
+                                    )
+                                },
                             );
                     }
                     list = list.child(folder_el);
@@ -6980,8 +7088,11 @@ impl WorkspaceView {
                         .cursor_pointer()
                         .when(is_current, |el| el.font_weight(FontWeight::MEDIUM))
                         .when(is_selected && tree_focused, |el| el.bg(theme.accent_soft))
-                        .when(is_selected && !tree_focused, |el| el.bg(theme.hover))
-                        .when(!is_selected, |el| el.hover(move |s| s.bg(hover_bg)))
+                        .when(is_current && !tree_focused, |el| el.bg(theme.hover))
+                        .when(
+                            !(is_selected && tree_focused) && !(is_current && !tree_focused),
+                            |el| el.hover(move |s| s.bg(hover_bg)),
+                        )
                         .when(is_dragging, |el| el.opacity(0.45))
                         .child(
                             (if is_md { Icon::FileText } else { Icon::File })
@@ -8170,11 +8281,13 @@ impl WorkspaceView {
                     );
                 }
                 if !status.message.is_empty() {
-                    right = right.child(
-                        div()
-                            .text_color(theme.text_secondary)
-                            .child(SharedString::from(status.message)),
-                    );
+                    right = right
+                        .child(
+                            div()
+                                .text_color(theme.text_secondary)
+                                .child(SharedString::from(status.message)),
+                        )
+                        .child(div().text_color(theme.faint).child("\u{00B7}"));
                 }
                 right = right
                     .child(
@@ -8220,7 +8333,12 @@ impl WorkspaceView {
         } else if let Some(notice) = self.notice.as_deref() {
             right = right.child(SharedString::from(notice.to_owned()));
         } else {
-            right = right.child("0 notes");
+            let count_label = if self.vault_note_count == 1 {
+                "1 note".to_owned()
+            } else {
+                format!("{} notes", format_with_commas(self.vault_note_count))
+            };
+            right = right.child(SharedString::from(count_label));
         }
 
         div()
@@ -10097,6 +10215,7 @@ impl Render for WorkspaceView {
             self.tree_drag_ghost = None;
         }
         let theme = self.theme.clone();
+        self.ensure_tab_scrolls();
         let focused = self.workspace.focused_pane();
         let titlebar = self.render_titlebar(cx);
         let main_area = if self.agenda_open {
@@ -10341,7 +10460,7 @@ impl WorkspaceView {
             ("Open another vault", "\u{21E7}\u{2318}O", 3usize),
         ];
 
-        let mut action_list = div().flex().flex_col().gap(px(6.0)).w(px(300.0));
+        let mut action_list = div().flex().flex_col().gap(px(2.0)).w(px(300.0));
         for (label, shortcut, kind) in actions {
             let row = div()
                 .id(("empty-vault-action", kind))
@@ -10349,12 +10468,9 @@ impl WorkspaceView {
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .h(px(32.0))
+                .h(px(34.0))
                 .px(px(12.0))
                 .rounded(px(6.0))
-                .bg(theme.surface)
-                .border_1()
-                .border_color(theme.border)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
                 .on_mouse_down(
@@ -10384,6 +10500,8 @@ impl WorkspaceView {
             action_list = action_list.child(row);
         }
 
+        let subtitle = format!("Notes live as plain .md files in {path_text}");
+
         div()
             .flex()
             .flex_col()
@@ -10391,31 +10509,24 @@ impl WorkspaceView {
             .size_full()
             .items_center()
             .justify_center()
-            .gap(px(12.0))
+            .gap(px(10.0))
             .bg(theme.bg)
             .font_family(theme.ui_font_family)
             .child(
                 div()
+                    .font_family(theme.body_font_family)
                     .text_size(px(22.0))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::BOLD)
                     .text_color(theme.text)
                     .child(SharedString::from(heading)),
             )
             .child(
                 div()
-                    .font_family(theme.mono_font_family)
-                    .text_size(px(12.0))
+                    .text_size(px(13.0))
                     .text_color(theme.text_muted)
-                    .child(SharedString::from(path_text)),
+                    .child(SharedString::from(subtitle)),
             )
-            .child(div().pt(px(8.0)).child(action_list))
-            .child(
-                div()
-                    .pt(px(4.0))
-                    .text_size(px(12.0))
-                    .text_color(theme.text_muted)
-                    .child(EMPTY_VAULT_HELPER),
-            )
+            .child(div().pt(px(10.0)).child(action_list))
     }
 
     fn open_file_tree_file_context_menu(
