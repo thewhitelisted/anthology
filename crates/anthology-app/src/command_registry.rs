@@ -419,7 +419,11 @@ impl CommandRegistry {
                 }
             }
             "file.save_and_close" => match state.save() {
-                Ok(_) => CommandResult::action(CommandAction::CloseTab),
+                Ok(_) => {
+                    let mut result = CommandResult::action(CommandAction::CloseTab);
+                    result.saved = true;
+                    result
+                }
                 Err(_) => CommandResult::noop(),
             },
             "file.force_close" => CommandResult::action(CommandAction::ForceCloseTab),

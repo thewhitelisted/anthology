@@ -71,9 +71,7 @@ use crate::settings::{AppSettings, LineNumbersMode, ThemePreference, default_set
 use crate::theme::EditorTheme;
 use crate::ui_chrome::{render_keybind_footer, render_keycap};
 use crate::vault::VaultSource;
-use crate::vault_picker::{
-    VaultRegistryController, create_new_note_in_dir, format_with_commas, shorten_home_path,
-};
+use crate::vault_picker::{VaultRegistryController, format_with_commas, shorten_home_path};
 use crate::vault_picker_window::{VaultPickerWindow, default_registry_controller};
 use crate::versions::{
     IDLE_SNAPSHOT_DELAY, PANEL_HEADER_H, QUIT_SNAPSHOT_TIMEOUT, SnapshotService, VERSION_ROW_H,
@@ -489,6 +487,7 @@ pub struct ConfirmCloseState {
     pub pane: usize,
     pub index: usize,
     pub title: String,
+    pub is_draft: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1219,24 +1218,68 @@ impl WorkspaceView {
         found
     }
 
+    fn next_draft_display_name(&self, cx: &App) -> String {
+        let mut used = std::collections::HashSet::new();
+        for pane in self.workspace.panes() {
+            for tab in pane.tabs() {
+                if let Some(name) = tab.editor.read(cx).note().text().draft_display_name() {
+                    used.insert(name.to_owned());
+                }
+            }
+        }
+        let mut attempt = 1usize;
+        loop {
+            let candidate = if attempt == 1 {
+                "Untitled".to_owned()
+            } else {
+                format!("Untitled {attempt}")
+            };
+            if !used.contains(&candidate) {
+                return candidate;
+            }
+            attempt += 1;
+        }
+    }
+
+    fn open_draft_in_dir(
+        &mut self,
+        target_dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> String {
+        let display_name = self.next_draft_display_name(cx);
+        let state = EditorState::new_draft(target_dir, display_name.clone());
+        let note = NoteView::open(state);
+        let tab = self.make_tab(note, window, cx);
+        self.agenda_open = false;
+        self.version_preview = None;
+        self.workspace.open_tab(tab);
+        self.refresh_backlinks_for_active(cx);
+        self.focus_current(window, cx);
+        self.save_session(cx);
+        cx.notify();
+        display_name
+    }
+
     pub fn new_note_in_folder(
         &mut self,
         folder_rel: &Path,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<PathBuf> {
+    ) -> Option<String> {
         let vault_root = self.vault.as_ref()?.root().to_path_buf();
-        let created = create_note_in_folder(&vault_root, folder_rel, "Untitled").ok()?;
-        self.agenda_open = false;
-        self.refresh_vault_note_count();
-        self.refresh_vault_file(&created.rel_path, cx);
-        self.open_note_path(&created.rel_path, false, None, window, cx);
-        if self.sidebar_open {
-            self.file_tree.refresh(self.vault.as_deref());
-            self.file_tree
-                .reveal_path(&created.rel_path, self.vault.as_deref());
+        if !folder_rel.as_os_str().is_empty()
+            && (!anthology_vault::watcher::is_vault_relative(folder_rel)
+                || anthology_vault::watcher::is_hidden(folder_rel))
+        {
+            return None;
         }
-        Some(created.rel_path)
+        let target_dir = if folder_rel.as_os_str().is_empty() {
+            vault_root
+        } else {
+            vault_root.join(folder_rel)
+        };
+        Some(self.open_draft_in_dir(target_dir, window, cx))
     }
 
     pub fn new_folder_in_folder(
@@ -1629,6 +1672,7 @@ impl WorkspaceView {
         });
         match save_res {
             Ok(_) => {
+                self.handle_editor_saved(&editor, cx);
                 self.close_tab(state.pane, state.index, window, cx);
                 true
             }
@@ -1721,29 +1765,28 @@ impl WorkspaceView {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<PathBuf> {
+    ) -> Option<String> {
         let vault_root = self.vault.as_ref()?.root().to_path_buf();
         let target_dir = if !self.agenda_open
             && let Some(editor) = self.workspace.focused_tab().map(|tab| &tab.editor)
-            && let Some(file_path) = editor.read(cx).note().text().file_path()
-            && let Some(parent) = file_path.parent()
-            && parent.starts_with(&vault_root)
         {
-            parent.to_path_buf()
+            let text = editor.read(cx).note().text();
+            if let Some(file_path) = text.file_path()
+                && let Some(parent) = file_path.parent()
+                && parent.starts_with(&vault_root)
+            {
+                parent.to_path_buf()
+            } else if let Some(draft_dir) = text.draft_target_dir()
+                && draft_dir.starts_with(&vault_root)
+            {
+                draft_dir.to_path_buf()
+            } else {
+                vault_root
+            }
         } else {
             vault_root
         };
-        let created = create_new_note_in_dir(&target_dir).ok()?;
-        self.agenda_open = false;
-        self.refresh_vault_note_count();
-        self.open_note_path(&created, false, Some(0), window, cx);
-        if self.sidebar_open {
-            self.file_tree.refresh(self.vault.as_deref());
-            if let Some(rel) = self.active_note_rel_path(cx) {
-                self.file_tree.reveal_path(&rel, self.vault.as_deref());
-            }
-        }
-        Some(created)
+        Some(self.open_draft_in_dir(target_dir, window, cx))
     }
 
     fn on_new_note(&mut self, _: &NewNote, window: &mut Window, cx: &mut Context<Self>) {
@@ -5290,6 +5333,74 @@ impl WorkspaceView {
         }
     }
 
+    fn handle_editor_saved(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
+        let vault_root = self.vault.as_ref().map(|v| v.root().to_path_buf());
+        let (note_id, saved_path) = {
+            let ed = editor.read(cx);
+            (
+                ed.vim().note_id(),
+                ed.note().text().file_path().map(Path::to_path_buf),
+            )
+        };
+        if let (Some(vault_root), Some(path)) = (vault_root, saved_path) {
+            let newly_materialized = !self.note_paths.contains_key(&note_id);
+            if newly_materialized {
+                let canonical = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                self.note_paths.insert(note_id, canonical);
+                self.refresh_vault_note_count();
+            }
+            if let Some(rel) = vault_relative_path(&vault_root, &path) {
+                let need_body = self.agenda_state.is_some() || self.backlinks_index.is_some();
+                let need_search = self.search_index.is_some() || self.search_index_task.is_some();
+                let (body_opt, search_payload) = if need_body || need_search {
+                    let ed = editor.read(cx);
+                    let text_state = ed.note().text();
+                    let body_opt = need_body.then(|| text_state.text());
+                    let search_payload = if need_search {
+                        text_state
+                            .content()
+                            .zip(text_state.disk_hash())
+                            .map(|(content, disk_hash)| (content.to_bytes(), disk_hash))
+                    } else {
+                        None
+                    };
+                    (body_opt, search_payload)
+                } else {
+                    (None, None)
+                };
+                if let Some(body) = body_opt {
+                    if let Some(agenda) = self.agenda_state.as_mut() {
+                        agenda.refresh_file_from_text(&rel, &body);
+                    }
+                    if let Some(backlinks) = self.backlinks_index.as_mut() {
+                        backlinks.upsert_file_text(&rel, &body);
+                    }
+                }
+                if let Some((bytes, disk_hash)) = search_payload {
+                    self.pending_search_ops.push(SearchIndexOp::Upsert {
+                        rel: rel.clone(),
+                        bytes,
+                        disk_hash,
+                    });
+                    self.spawn_background_search_ops(cx);
+                }
+                if newly_materialized && self.sidebar_open {
+                    self.file_tree.refresh(self.vault.as_deref());
+                    self.file_tree.reveal_path(&rel, self.vault.as_deref());
+                }
+            }
+            if let Some(rel) = Self::vault_rel_path(&vault_root, &path)
+                && self.snapshots.is_some()
+            {
+                self.pending_snapshot_dirty.push(rel);
+                self.spawn_background_snapshot(cx);
+            }
+        }
+        self.refresh_backlinks_for_active(cx);
+        self.save_session(cx);
+        cx.notify();
+    }
+
     fn on_editor_event(
         &mut self,
         editor: &Entity<EditorView>,
@@ -5310,64 +5421,7 @@ impl WorkspaceView {
                 }
             }
             EditorEvent::Saved => {
-                let vault_root = self.vault.as_ref().map(|v| v.root().to_path_buf());
-                let saved_path = {
-                    editor
-                        .read(cx)
-                        .note()
-                        .text()
-                        .file_path()
-                        .map(Path::to_path_buf)
-                };
-                if let (Some(vault_root), Some(path)) = (vault_root, saved_path) {
-                    if let Some(rel) = vault_relative_path(&vault_root, &path) {
-                        let need_body =
-                            self.agenda_state.is_some() || self.backlinks_index.is_some();
-                        let need_search =
-                            self.search_index.is_some() || self.search_index_task.is_some();
-                        let (body_opt, search_payload) = if need_body || need_search {
-                            let ed = editor.read(cx);
-                            let text_state = ed.note().text();
-                            let body_opt = need_body.then(|| text_state.text());
-                            let search_payload = if need_search {
-                                text_state
-                                    .content()
-                                    .zip(text_state.disk_hash())
-                                    .map(|(content, disk_hash)| (content.to_bytes(), disk_hash))
-                            } else {
-                                None
-                            };
-                            (body_opt, search_payload)
-                        } else {
-                            (None, None)
-                        };
-                        if let Some(body) = body_opt {
-                            if let Some(agenda) = self.agenda_state.as_mut() {
-                                agenda.refresh_file_from_text(&rel, &body);
-                            }
-                            if let Some(backlinks) = self.backlinks_index.as_mut() {
-                                backlinks.upsert_file_text(&rel, &body);
-                            }
-                        }
-                        if let Some((bytes, disk_hash)) = search_payload {
-                            self.pending_search_ops.push(SearchIndexOp::Upsert {
-                                rel,
-                                bytes,
-                                disk_hash,
-                            });
-                            self.spawn_background_search_ops(cx);
-                        }
-                    }
-                    if let Some(rel) = Self::vault_rel_path(&vault_root, &path)
-                        && self.snapshots.is_some()
-                    {
-                        self.pending_snapshot_dirty.push(rel);
-                        self.spawn_background_snapshot(cx);
-                    }
-                }
-                self.refresh_backlinks_for_active(cx);
-                self.save_session(cx);
-                cx.notify();
+                self.handle_editor_saved(editor, cx);
             }
             EditorEvent::NoteCreated(rel_path) => {
                 self.refresh_vault_file(rel_path, cx);
@@ -5807,12 +5861,25 @@ impl WorkspaceView {
                     self.refuse(pane, index, closing, cx);
                 } else {
                     self.capture_modal_return_focus(window);
-                    let title = tab_title(editor.read(cx).note().text().file_path());
+                    let (title, is_draft) = {
+                        let ed = editor.read(cx);
+                        let text = ed.note().text();
+                        if text.is_draft() {
+                            (
+                                text.draft_preview_filename()
+                                    .unwrap_or_else(|| "Untitled.md".to_owned()),
+                                true,
+                            )
+                        } else {
+                            (tab_title(text.file_path()), false)
+                        }
+                    };
                     self.modal_open_id = self.modal_open_id.wrapping_add(1);
                     self.modal = Some(ModalOverlay::ConfirmCloseTab(ConfirmCloseState {
                         pane,
                         index,
                         title,
+                        is_draft,
                     }));
                     self.stop_modal_blink();
                     window.focus(&self.modal_focus);
@@ -6182,8 +6249,12 @@ impl WorkspaceView {
         let editor = tab.editor.read(cx);
         let (title, dirty, is_non_utf8, is_downloading) = {
             let text = editor.note().text();
+            let title = text
+                .draft_display_name()
+                .map(str::to_owned)
+                .unwrap_or_else(|| tab_title(text.file_path()));
             (
-                tab_title(text.file_path()),
+                title,
                 text.is_dirty(),
                 text.is_non_utf8(),
                 matches!(
@@ -9020,16 +9091,21 @@ impl WorkspaceView {
                         .text_size(px(15.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text)
-                        .child(SharedString::from(format!(
-                            "Save changes to '{}'?",
-                            state.title
-                        ))),
+                        .child(SharedString::from(if state.is_draft {
+                            format!("Save \"{}\"?", state.title)
+                        } else {
+                            format!("Save changes to '{}'?", state.title)
+                        })),
                 )
                 .child(
                     div()
                         .text_size(px(13.0))
                         .text_color(theme.text_secondary)
-                        .child("Your unsaved changes will be lost if you don't save them."),
+                        .child(if state.is_draft {
+                            "Your draft will be lost if you don't save it."
+                        } else {
+                            "Your unsaved changes will be lost if you don't save them."
+                        }),
                 )
                 .child(
                     div()
