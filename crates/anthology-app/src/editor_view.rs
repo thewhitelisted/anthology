@@ -52,8 +52,8 @@ use crate::mouse_selection::{MouseSelection, Press, PressOutcome};
 use crate::note_views::NoteView;
 use crate::outline::{
     OUTLINE_MIN_HEADINGS, OUTLINE_RAIL_W, OUTLINE_SCROLL_TOP_OFFSET, OutlineHeading,
-    active_heading_index, available_right_margin, extract_document_headings, heading_indent_px,
-    outline_right_inset,
+    active_heading_index, available_left_margin, extract_document_headings, heading_indent_px,
+    outline_left_inset,
 };
 use crate::pill::{
     IconShape, PILL_ICON_GAP, PILL_ICON_SIZE, PillIcon, invalid_token_error_message, token_class,
@@ -643,13 +643,13 @@ impl EditorView {
         extract_document_headings(note.document(), &text)
     }
 
-    fn outline_right_margin(&self) -> f32 {
+    fn outline_left_margin(&self) -> f32 {
         let Some(root_bounds) = self.last_root_bounds else {
             return 0.0;
         };
         let pane_width = pixels_to_f32(root_bounds.size.width);
         let text_column_width = self.theme.max_measure + CODE_BLOCK_PAD_X * 2.0;
-        available_right_margin(pane_width, text_column_width)
+        (available_left_margin(pane_width, text_column_width) - self.gutter_width()).max(0.0)
     }
 
     pub fn is_outline_visible(&self) -> bool {
@@ -662,7 +662,7 @@ impl EditorView {
                 return false;
             }
         }
-        if outline_right_inset(self.outline_right_margin()).is_none() {
+        if outline_left_inset(self.outline_left_margin()).is_none() {
             return false;
         }
         self.outline_headings().len() >= OUTLINE_MIN_HEADINGS
@@ -722,18 +722,14 @@ impl EditorView {
         if !self.outline_enabled {
             return None;
         }
-        let right_inset = outline_right_inset(self.outline_right_margin())?;
+        let left_inset = outline_left_inset(self.outline_left_margin())?;
         let headings = self.outline_headings();
         if headings.len() < OUTLINE_MIN_HEADINGS {
             return None;
         }
         let min_level = headings.iter().map(|h| h.level).min().unwrap_or(1);
         let active_idx = active_heading_index(&headings, self.active_outline_offset());
-        let top_offset = match self.find_bar.as_ref() {
-            Some(fb) if fb.is_replace_open() => 104.0,
-            Some(_) => 68.0,
-            None => 36.0,
-        };
+        let top_offset = 36.0;
         let pane_height = self
             .last_root_bounds
             .map_or(600.0, |b| pixels_to_f32(b.size.height));
@@ -787,7 +783,7 @@ impl EditorView {
                 .id("editor-contents-outline")
                 .absolute()
                 .top(px(top_offset))
-                .right(px(right_inset))
+                .left(px(left_inset))
                 .w(px(OUTLINE_RAIL_W))
                 .flex()
                 .flex_col()

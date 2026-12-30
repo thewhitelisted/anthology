@@ -1,7 +1,7 @@
 use anthology_parse::{BlockKind, Document};
 
 pub const OUTLINE_RAIL_W: f32 = 168.0;
-pub const OUTLINE_MIN_RIGHT_MARGIN: f32 = 196.0;
+pub const OUTLINE_MIN_LEFT_MARGIN: f32 = 196.0;
 pub const OUTLINE_MIN_HEADINGS: usize = 2;
 pub const OUTLINE_INDENT_STEP: f32 = 10.0;
 pub const OUTLINE_MAX_INDENT_LEVELS: u8 = 4;
@@ -69,18 +69,23 @@ pub fn heading_indent_px(level: u8, min_level: u8) -> f32 {
     ) * OUTLINE_INDENT_STEP
 }
 
-pub fn available_right_margin(pane_width: f32, text_column_width: f32) -> f32 {
+pub fn available_left_margin(pane_width: f32, text_column_width: f32) -> f32 {
     if !pane_width.is_finite() || !text_column_width.is_finite() {
         return 0.0;
     }
     ((pane_width - text_column_width) * 0.5).max(0.0)
 }
 
-pub fn outline_right_inset(right_margin: f32) -> Option<f32> {
-    if !right_margin.is_finite() || right_margin < OUTLINE_MIN_RIGHT_MARGIN {
+pub fn outline_left_inset(left_margin: f32) -> Option<f32> {
+    if !left_margin.is_finite() || left_margin < OUTLINE_MIN_LEFT_MARGIN {
         return None;
     }
-    Some(((right_margin - OUTLINE_RAIL_W) * 0.5).clamp(16.0, 48.0))
+    let max_inset = (left_margin - OUTLINE_RAIL_W - 12.0).max(0.0);
+    Some(
+        ((left_margin - OUTLINE_RAIL_W) * 0.5)
+            .clamp(16.0, 44.0)
+            .min(max_inset),
+    )
 }
 
 #[cfg(test)]
@@ -202,13 +207,13 @@ mod tests {
     }
 
     #[test]
-    fn right_margin_and_indent_geometry() {
-        assert_eq!(available_right_margin(1200.0, 748.0), 226.0);
-        assert_eq!(available_right_margin(600.0, 748.0), 0.0);
-        assert_eq!(outline_right_inset(195.9), None);
-        assert_eq!(outline_right_inset(196.0), Some(16.0));
-        assert_eq!(outline_right_inset(240.0), Some(36.0));
-        assert_eq!(outline_right_inset(400.0), Some(48.0));
+    fn left_margin_and_indent_geometry() {
+        assert_eq!(available_left_margin(1200.0, 748.0), 226.0);
+        assert_eq!(available_left_margin(600.0, 748.0), 0.0);
+        assert_eq!(outline_left_inset(195.9), None);
+        assert_eq!(outline_left_inset(196.0), Some(16.0));
+        assert_eq!(outline_left_inset(240.0), Some(36.0));
+        assert_eq!(outline_left_inset(400.0), Some(44.0));
         assert_eq!(heading_indent_px(2, 2), 0.0);
         assert_eq!(heading_indent_px(3, 2), 10.0);
         assert_eq!(heading_indent_px(6, 1), 40.0);

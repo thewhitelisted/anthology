@@ -3,9 +3,9 @@ use std::path::Path;
 
 use anthology_app::vault::{DiskVault, VaultSource};
 use anthology_app::{
-    CommandAction, CommandRegistry, EditorState, OUTLINE_RAIL_W, ToggleOutline, WorkspaceView,
+    CommandAction, CommandRegistry, EditorState, LineNumbersMode, ToggleOutline, WorkspaceView,
     bind_editor_keys, bind_quit, bind_workspace_keys, extract_document_headings,
-    outline_right_inset,
+    outline_left_inset,
 };
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size};
 use jiff::civil::{Date, date};
@@ -114,15 +114,15 @@ fn clicking_outline_heading_jumps_caret_and_scroll_and_toggle_hides_rail(cx: &mu
     assert_eq!(headings.len(), 4);
     assert_eq!(headings[2].title, "Deep Dive");
 
-    let (pane_right, pane_top, right_margin) = editor.read_with(cx, |v, _| {
+    let (pane_left, pane_top, left_margin) = editor.read_with(cx, |v, _| {
         let bounds = v.root_bounds().expect("root bounds");
         let pane_w = f32::from(bounds.size.width);
         let text_col_w = v.theme().max_measure + 28.0;
-        let margin = ((pane_w - text_col_w) * 0.5).max(0.0);
-        (f32::from(bounds.right()), f32::from(bounds.top()), margin)
+        let margin = (((pane_w - text_col_w) * 0.5).max(0.0) - v.gutter_width()).max(0.0);
+        (f32::from(bounds.left()), f32::from(bounds.top()), margin)
     });
-    let right_inset = outline_right_inset(right_margin).expect("outline fits");
-    let rail_left = pane_right - right_inset - OUTLINE_RAIL_W;
+    let left_inset = outline_left_inset(left_margin).expect("outline fits");
+    let rail_left = pane_left + left_inset;
     let third_row_y = pane_top + 36.0 + 26.0 + 2.0 * (16.8 + 7.0) + 8.0;
     let click_pt = point(px(rail_left + 40.0), px(third_row_y));
 
@@ -158,6 +158,22 @@ fn clicking_outline_heading_jumps_caret_and_scroll_and_toggle_hides_rail(cx: &mu
     cx.simulate_resize(size(px(1480.0), px(640.0)));
     cx.run_until_parked();
     assert!(editor.read_with(cx, |v, _| v.is_outline_visible()));
+
+    editor.update(cx, |v, cx| {
+        v.set_line_numbers(LineNumbersMode::Absolute, cx);
+    });
+    cx.simulate_resize(size(px(1400.0), px(640.0)));
+    cx.run_until_parked();
+    let margin_with_gutter = editor.read_with(cx, |v, _| {
+        let bounds = v.root_bounds().expect("root bounds");
+        let pane_w = f32::from(bounds.size.width);
+        let text_col_w = v.theme().max_measure + 28.0;
+        (((pane_w - text_col_w) * 0.5).max(0.0) - v.gutter_width()).max(0.0)
+    });
+    assert_eq!(
+        editor.read_with(cx, |v, _| v.is_outline_visible()),
+        outline_left_inset(margin_with_gutter).is_some()
+    );
 }
 
 #[gpui::test]

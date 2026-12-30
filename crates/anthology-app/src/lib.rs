@@ -123,9 +123,9 @@ pub use math_snippets::{
 pub use mouse_selection::{MouseSelection, Press, PressOutcome};
 pub use note_views::{NoteText, NoteView};
 pub use outline::{
-    OUTLINE_INDENT_STEP, OUTLINE_MAX_INDENT_LEVELS, OUTLINE_MIN_HEADINGS, OUTLINE_MIN_RIGHT_MARGIN,
+    OUTLINE_INDENT_STEP, OUTLINE_MAX_INDENT_LEVELS, OUTLINE_MIN_HEADINGS, OUTLINE_MIN_LEFT_MARGIN,
     OUTLINE_RAIL_W, OUTLINE_SCROLL_TOP_OFFSET, OutlineHeading, active_heading_index,
-    available_right_margin, extract_document_headings, heading_indent_px, outline_right_inset,
+    available_left_margin, extract_document_headings, heading_indent_px, outline_left_inset,
 };
 pub use quick_open::{QuickOpenMode, QuickOpenState};
 pub use session::{
