@@ -63,6 +63,7 @@ use crate::vault::DiskVault;
 use crate::vim_host::{VimHost, selection_ranges_for_paint};
 
 const EDITOR_PADDING_X: f32 = 52.0;
+pub const CODE_BLOCK_PAD_X: f32 = 14.0;
 
 fn render_fuzzy_highlighted(text: &str, indices: &[u32], theme: &EditorTheme) -> impl IntoElement {
     let mut row = div().flex().flex_row().items_center();
@@ -632,6 +633,10 @@ impl EditorView {
         } else {
             0.0
         }
+    }
+
+    pub fn content_left_offset(&self) -> f32 {
+        CODE_BLOCK_PAD_X + self.gutter_width()
     }
 
     pub fn search_match_ranges(&self) -> Vec<Range<usize>> {
@@ -2872,9 +2877,10 @@ impl EditorView {
     fn local_point_for_mouse(&mut self, position: Point<Pixels>) -> Option<(f32, f32)> {
         let bounds = self.last_bounds.as_ref()?;
         let layout = self.last_layout.as_ref()?;
-        let gutter_w = self.gutter_width();
-        let width = (pixels_to_f32(bounds.size.width) - gutter_w).max(0.0);
-        let raw_x = pixels_to_f32(position.x - bounds.left()) - gutter_w;
+        let content_offset_x = self.content_left_offset();
+        let width =
+            (pixels_to_f32(bounds.size.width) - content_offset_x - CODE_BLOCK_PAD_X).max(0.0);
+        let raw_x = pixels_to_f32(position.x - bounds.left()) - content_offset_x;
         let local_y = pixels_to_f32(position.y - bounds.top()) + self.note.state().scroll_y();
         let line = layout.line_at_y(local_y);
         let hang = heading_hang_offset(line);
@@ -3640,8 +3646,9 @@ impl EntityInputHandler for EditorView {
         let line = layout.visual_line_layout_at(range.start);
         let hang = heading_hang_offset(line);
         let scroll_y = self.note.state().scroll_y();
-        let x0 = layout.x_of(range.start) - hang + self.gutter_width();
-        let x1 = (layout.x_of(range.end) - hang + self.gutter_width()).max(x0 + 2.0);
+        let content_offset_x = self.content_left_offset();
+        let x0 = layout.x_of(range.start) - hang + content_offset_x;
+        let x1 = (layout.x_of(range.end) - hang + content_offset_x).max(x0 + 2.0);
         let top = line.y - scroll_y;
         Some(Bounds::from_corners(
             point(bounds.left() + px(x0), bounds.top() + px(top)),
@@ -3846,7 +3853,7 @@ impl Element for EditorCanvasElement {
         } else {
             0.0
         };
-        let width = (total_width - gutter_w).max(120.0);
+        let width = (total_width - gutter_w - CODE_BLOCK_PAD_X * 2.0).max(120.0);
         let config = LayoutConfig {
             max_width: Some(width),
             viewport_height: height,
@@ -3947,7 +3954,7 @@ impl Element for EditorCanvasElement {
         let head_line = layout.visual_line_layout_at(head);
         let head_hang = heading_hang_offset(head_line);
         let caret_logical_line = head_line.logical_line;
-        let content_left = bounds.left() + px(gutter_w);
+        let content_left = bounds.left() + px(CODE_BLOCK_PAD_X + gutter_w);
         let content_w = px(width);
         let (search_matches, active_find_match) = if let Some(fb) = view.find_bar.as_ref() {
             (fb.matches().to_vec(), fb.active_match_range())
@@ -4039,10 +4046,9 @@ impl Element for EditorCanvasElement {
                 } else {
                     (px(0.0), Hsla::transparent_black())
                 };
-                let code_pad_x = 14.0_f32;
-                let box_left = (content_left - px(code_pad_x)).max(bounds.left() + px(4.0));
+                let box_left = (content_left - px(CODE_BLOCK_PAD_X)).max(bounds.left());
                 let box_right =
-                    (content_left + content_w + px(code_pad_x)).min(bounds.right() - px(4.0));
+                    (content_left + content_w + px(CODE_BLOCK_PAD_X)).min(bounds.right());
                 let box_w = (box_right - box_left).max(px(1.0));
                 block_decorations.push(quad(
                     Bounds::new(
@@ -4057,9 +4063,10 @@ impl Element for EditorCanvasElement {
                 ));
                 if !lang.is_empty() {
                     let shaped_lang = shaper.shape_code_label(&lang);
-                    let lang_x =
-                        (pixels_to_f32(box_w) - pixels_to_f32(shaped_lang.width) - code_pad_x)
-                            .max(0.0);
+                    let lang_x = (pixels_to_f32(box_w)
+                        - pixels_to_f32(shaped_lang.width)
+                        - CODE_BLOCK_PAD_X)
+                        .max(0.0);
                     text_runs.push(PaintedTextRun {
                         origin: point(box_left + px(lang_x), bounds.top() + px(box_top + 4.0)),
                         line_height: px(16.0),
@@ -4674,12 +4681,12 @@ impl EditorView {
                 pixels_to_f32(root_bounds.size.height),
             ),
             (Some(bounds), None) => (
-                EDITOR_PADDING_X,
+                EDITOR_PADDING_X - CODE_BLOCK_PAD_X,
                 28.0,
-                pixels_to_f32(bounds.size.width) + EDITOR_PADDING_X * 2.0,
+                pixels_to_f32(bounds.size.width) + (EDITOR_PADDING_X - CODE_BLOCK_PAD_X) * 2.0,
                 pixels_to_f32(bounds.size.height) + 56.0,
             ),
-            _ => (EDITOR_PADDING_X, 28.0, 800.0, 600.0),
+            _ => (EDITOR_PADDING_X - CODE_BLOCK_PAD_X, 28.0, 800.0, 600.0),
         }
     }
 
@@ -4693,7 +4700,7 @@ impl EditorView {
             Some(layout) => {
                 let line = layout.visual_line_layout_at(caret);
                 let scroll_y = self.note.text().scroll_y();
-                let x = layout.x_of(caret) - heading_hang_offset(line) + self.gutter_width();
+                let x = layout.x_of(caret) - heading_hang_offset(line) + self.content_left_offset();
                 let top = line.y - scroll_y;
                 let bottom = top + line.height;
                 (
@@ -5418,7 +5425,7 @@ impl EditorView {
             Some(layout) => {
                 let line = layout.visual_line_layout_at(caret);
                 let scroll_y = note.scroll_y();
-                let x = layout.x_of(caret) - heading_hang_offset(line) + self.gutter_width();
+                let x = layout.x_of(caret) - heading_hang_offset(line) + self.content_left_offset();
                 let anchor_x = canvas_x + x.max(0.0);
                 let y_below = canvas_y + (line.y - scroll_y) + line.height + 6.0;
                 let y_above = canvas_y + (line.y - scroll_y) - outer_h - 6.0;
@@ -7019,7 +7026,7 @@ impl Render for EditorView {
                     .overflow_hidden()
                     .flex()
                     .justify_center()
-                    .px(px(EDITOR_PADDING_X))
+                    .px(px(EDITOR_PADDING_X - CODE_BLOCK_PAD_X))
                     .py(px(28.0))
                     .cursor(self.hovered_cursor)
                     .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
@@ -7036,7 +7043,7 @@ impl Render for EditorView {
                     .child(
                         div()
                             .w_full()
-                            .max_w(px(self.theme.max_measure))
+                            .max_w(px(self.theme.max_measure + CODE_BLOCK_PAD_X * 2.0))
                             .h_full()
                             .child(EditorCanvasElement {
                                 editor: cx.entity(),
@@ -7157,7 +7164,8 @@ impl Render for EditorView {
                 Some(layout) => {
                     let line = layout.visual_line_layout_at(caret);
                     let scroll_y = self.note.text().scroll_y();
-                    let x = layout.x_of(caret) - heading_hang_offset(line) + self.gutter_width();
+                    let x =
+                        layout.x_of(caret) - heading_hang_offset(line) + self.content_left_offset();
                     (
                         canvas_x + x.max(0.0),
                         canvas_y + (line.y - scroll_y) + line.height + 4.0,

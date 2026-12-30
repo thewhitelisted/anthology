@@ -108,7 +108,7 @@ fn screen_point_for_offset(
         let bounds = ed.last_bounds().expect("painted bounds");
         let layout = ed.last_layout().expect("painted layout");
         let line = layout.visual_line_layout_at(offset);
-        let x = layout.x_of(offset) + ed.gutter_width() + 4.0;
+        let x = layout.x_of(offset) + ed.content_left_offset() + 4.0;
         let y = line.y - ed.note().text().scroll_y() + line.height * 0.5;
         point(bounds.left() + px(x), bounds.top() + px(y))
     })
@@ -670,4 +670,44 @@ fn cmd_hover_state_clears_on_cmd_click_pointer_leave_and_blur(cx: &mut TestAppCo
     });
     assert_eq!(cursor_after_blur, CursorStyle::IBeam);
     assert!(!has_hint_after_blur);
+}
+
+#[gpui::test]
+fn fenced_code_block_click_hit_testing_matches_padded_content_origin(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let note = "Intro line\n\n```rust\nfn main() {\n    println!(\"hi\");\n}\n```\n";
+    fs::write(dir.path().join("code.md"), note).expect("write note");
+    let (workspace, cx) = open_workspace(cx, dir.path(), "code.md");
+
+    let main_off = note.find("main").expect("main");
+    let (click_pt, content_offset) = workspace.read_with(cx, |ws, cx| {
+        let ed = ws.focused_editor().expect("editor").read(cx);
+        let bounds = ed.last_bounds().expect("painted bounds");
+        let layout = ed.last_layout().expect("painted layout");
+        let line = layout.visual_line_layout_at(main_off);
+        let x = ed.content_left_offset() + layout.x_of(main_off) + 2.0;
+        let y = line.y - ed.note().text().scroll_y() + line.height * 0.5;
+        (
+            point(bounds.left() + px(x), bounds.top() + px(y)),
+            ed.content_left_offset(),
+        )
+    });
+    assert!(content_offset >= 14.0);
+
+    cx.simulate_mouse_down(click_pt, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(click_pt, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+
+    let caret = workspace.read_with(cx, |ws, cx| {
+        ws.focused_editor()
+            .expect("editor")
+            .read(cx)
+            .note()
+            .text()
+            .cursor_offset()
+    });
+    assert!(
+        caret >= main_off && caret <= main_off + 2,
+        "expected caret near main ({main_off}), got {caret}"
+    );
 }

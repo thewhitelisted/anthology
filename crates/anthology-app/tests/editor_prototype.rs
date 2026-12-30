@@ -1462,3 +1462,72 @@ fn adjacent_short_and_long_pills_have_uniform_padding_and_equal_gaps_in_both_sta
     let label_w = last.0.chars().count() as f32 * PILL_TEST_LABEL_W;
     assert_eq!(active.x_of(last.3.end), boxes[3].2 + label_w);
 }
+
+#[test]
+fn wrapped_task_continuation_indents_to_task_text_start_and_hit_tests_accurately() {
+    let text = "- [ ] Ship the release checklist with trailing metadata #release !high @due(2026-12-20)\nPlain\n";
+    let mut editor = EditorState::from_text(text);
+    let plain_off = text.find("Plain").expect("plain");
+    editor.set_caret(plain_off);
+
+    let shaper = MonospaceShaper::new(8.0, 20.0);
+    let layout = editor
+        .build_layout(
+            &shaper,
+            LayoutConfig {
+                max_width: Some(260.0),
+                viewport_height: 400.0,
+            },
+        )
+        .expect("layout");
+
+    let task_lines: Vec<_> = layout
+        .lines()
+        .iter()
+        .filter(|line| line.logical_line == 0)
+        .collect();
+    assert!(
+        task_lines.len() >= 2,
+        "expected task line to wrap into 2+ visual lines, got {}",
+        task_lines.len()
+    );
+
+    let ship_off = text.find("Ship").expect("Ship");
+    let task_text_x = layout.x_of(ship_off);
+    assert!(
+        task_text_x >= 40.0,
+        "expected task text start after checkbox + space, got {task_text_x}"
+    );
+
+    for (sub_idx, cont_line) in task_lines.iter().enumerate().skip(1) {
+        let first_run = cont_line.runs.first().expect("continuation run");
+        assert!(
+            (first_run.x - task_text_x).abs() < 1e-3,
+            "sub-line {sub_idx} run.x={} != task_text_x={task_text_x}",
+            first_run.x
+        );
+        let first_stop = cont_line.stops.first().expect("continuation stop");
+        assert!(
+            (first_stop.x - task_text_x).abs() < 1e-3,
+            "sub-line {sub_idx} stop.x={} != task_text_x={task_text_x}",
+            first_stop.x
+        );
+        assert!(
+            (layout.x_of(cont_line.range.start) - task_text_x).abs() < 1e-3,
+            "sub-line {sub_idx} x_of(start) != task_text_x"
+        );
+    }
+
+    let cont = task_lines[1];
+    let cont_mid_y = cont.y + cont.height * 0.5;
+    let margin_hit = editor.hit_test_point(&layout, 2.0, cont_mid_y);
+    assert_eq!(margin_hit, cont.range.start);
+
+    let target_stop = cont
+        .stops
+        .iter()
+        .find(|s| s.offset > cont.range.start && s.x > task_text_x + 12.0)
+        .expect("interior stop on continuation line");
+    let hit = editor.hit_test_point(&layout, target_stop.x, cont_mid_y);
+    assert_eq!(hit, target_stop.offset);
+}
