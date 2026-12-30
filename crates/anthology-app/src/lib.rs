@@ -11,6 +11,7 @@ pub mod editor_state;
 pub mod editor_view;
 pub mod emphasis_word;
 pub mod file_tree;
+pub mod find_bar;
 pub mod fonts;
 pub mod full_text_search;
 pub mod fuzzy_finder;
@@ -75,9 +76,13 @@ pub use editor_state::{
     MOUSE_DRAG_THRESHOLD_PX, MouseDragTracker, ViewPosition,
 };
 pub use editor_view::{
-    CancelTask, ConflictKeepMine, ConflictTakeTheirs, Copy, Cut, EditorEvent, EditorStatus,
-    EditorView, OverlayScrollbarGeometry, Paste, Quit, Redo, Save, SelectAll, ShiftTab,
-    ToggleBulletLine, ToggleSourceMode, ToggleTask, ToggleTaskLine, Undo, bind_editor_keys,
+    CancelTask, ConflictKeepMine, ConflictTakeTheirs, Copy, Cut, DeleteToLineEnd,
+    DeleteToLineStart, DeleteWordBackward, DeleteWordForward, DocumentEnd, DocumentStart,
+    EditorContextMenuState, EditorEvent, EditorStatus, EditorView, FindNext, FindPrev, OpenFind,
+    OpenFindReplace, OverlayScrollbarGeometry, Paste, Quit, Redo, Save, SelectAll,
+    SelectDocumentEnd, SelectDocumentStart, SelectWordLeft, SelectWordRight, ShiftTab, ToggleBold,
+    ToggleBulletLine, ToggleCode, ToggleItalic, ToggleSourceMode, ToggleStrikethrough, ToggleTask,
+    ToggleTaskLine, Undo, WordLeft, WordRight, bind_editor_keys,
     collapsed_display_math_center_offset, editor_key_bindings, heading_hang_offset,
     overlay_scrollbar_geometry, resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
 };
@@ -88,6 +93,7 @@ pub use file_tree::{
     create_folder_in_vault, default_trash_dir, duplicate_file_in_vault, move_to_trash,
     move_to_trash_in, natural_cmp, sanitize_entry_name, sort_entries_natural,
 };
+pub use find_bar::{FindBarField, FindBarState, find_all_matches};
 pub use fonts::{BUNDLED_BODY_FAMILY, load_bundled_fonts};
 pub use full_text_search::{FullTextSearchState, SearchMatch, VaultSearchIndex};
 pub use fuzzy_finder::{FileEntry, FileFinderState, FileMatch, collect_vault_notes, rank_files};

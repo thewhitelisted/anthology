@@ -5312,6 +5312,8 @@ impl WorkspaceView {
                 CommandAction::WindowFocusDown => self.focus_pane_direction(1, window, cx),
                 CommandAction::WindowFocusNext => self.cycle_pane_focus(window, cx),
                 CommandAction::OpenDatePopover
+                | CommandAction::OpenFind
+                | CommandAction::OpenFindReplace
                 | CommandAction::ToggleVim
                 | CommandAction::ToggleSourceMode
                 | CommandAction::CloseTab

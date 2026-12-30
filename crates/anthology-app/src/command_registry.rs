@@ -45,6 +45,8 @@ pub enum CommandAction {
     OpenFileFinder,
     OpenCommandPalette,
     OpenFullTextSearch,
+    OpenFind,
+    OpenFindReplace,
     OpenVaultPicker,
     OpenLinkPicker,
     OpenDatePopover,
@@ -76,6 +78,7 @@ impl CommandInfo {
             return "File";
         }
         if name.starts_with("edit.")
+            || name.starts_with("format.")
             || name.starts_with("list.")
             || name == "view.source_mode"
             || name == "view.toggle_caret_shape"
@@ -240,6 +243,20 @@ impl CommandRegistry {
             ("finder.open", "Find file", Some("\u{2318}P")),
             ("palette.open", "Command palette", Some("\u{21E7}\u{2318}P")),
             ("search.open", "Full-text search", Some("\u{21E7}\u{2318}F")),
+            ("search.find", "Find in Note", Some("\u{2318}F")),
+            (
+                "search.find_replace",
+                "Find and Replace",
+                Some("\u{2325}\u{2318}F"),
+            ),
+            ("format.bold", "Toggle Bold", Some("\u{2318}B")),
+            ("format.italic", "Toggle Italic", Some("\u{2318}I")),
+            ("format.code", "Toggle Inline Code", Some("\u{2318}`")),
+            (
+                "format.strikethrough",
+                "Toggle Strikethrough",
+                Some("\u{21E7}\u{2318}X"),
+            ),
             (
                 "vault.picker",
                 "Open vault\u{2026}",
@@ -409,6 +426,24 @@ impl CommandRegistry {
             "finder.open" => CommandResult::action(CommandAction::OpenFileFinder),
             "palette.open" => CommandResult::action(CommandAction::OpenCommandPalette),
             "search.open" => CommandResult::action(CommandAction::OpenFullTextSearch),
+            "search.find" => CommandResult::action(CommandAction::OpenFind),
+            "search.find_replace" => CommandResult::action(CommandAction::OpenFindReplace),
+            "format.bold" => match state.toggle_inline_format("**") {
+                Some(applied) => CommandResult::edited(applied),
+                None => CommandResult::noop(),
+            },
+            "format.italic" => match state.toggle_inline_format("*") {
+                Some(applied) => CommandResult::edited(applied),
+                None => CommandResult::noop(),
+            },
+            "format.code" => match state.toggle_inline_format("`") {
+                Some(applied) => CommandResult::edited(applied),
+                None => CommandResult::noop(),
+            },
+            "format.strikethrough" => match state.toggle_inline_format("~~") {
+                Some(applied) => CommandResult::edited(applied),
+                None => CommandResult::noop(),
+            },
             "vault.picker" => CommandResult::action(CommandAction::OpenVaultPicker),
             "sidebar.toggle" => CommandResult::action(CommandAction::ToggleSidebar),
             "sidebar.reveal" => CommandResult::action(CommandAction::RevealCurrentNote),
