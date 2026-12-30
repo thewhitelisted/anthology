@@ -5,7 +5,7 @@ use anthology_parse::{Block as ParsedBlock, BlockKind, Document, parse};
 use anthology_text::{AppliedEdit, Bias, Content, Edit, map_offset};
 
 use crate::editor_state::EditorState;
-use crate::task_line::{Block, Kind, Line, Reader, continue_line, toggle};
+use crate::task_line::{Block, Continued, Kind, Line, Reader, continue_line, toggle};
 
 struct Blocks(Vec<ParsedBlock>);
 
@@ -290,6 +290,176 @@ pub fn toggle_lines(
     Some(applied)
 }
 
+fn parse_ordered_prefix(content: &[u8]) -> Option<(&[u8], u64, u8, &[u8])> {
+    let indent_len = leading_ws(content);
+    let (indent, rest) = content.split_at(indent_len);
+    let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+    if !(1..=9).contains(&digits) {
+        return None;
+    }
+    let &delim = rest.get(digits)?;
+    if delim != b'.' && delim != b')' {
+        return None;
+    }
+    let after_delim = &rest[digits + 1..];
+    if after_delim
+        .first()
+        .is_some_and(|&b| b != b' ' && b != b'\t')
+    {
+        return None;
+    }
+    let num: u64 = std::str::from_utf8(&rest[..digits]).ok()?.parse().ok()?;
+    let sep_len = leading_ws(after_delim);
+    let body = &after_delim[sep_len..];
+    Some((indent, num, delim, body))
+}
+
+fn continue_ordered_line(line: &Line, caret: usize) -> Option<Continued> {
+    if line.block != Block::Prose || !line.parsed_item || caret < line.quote_len {
+        return None;
+    }
+    let text = line.text.as_slice();
+    let quote = &text[..line.quote_len.min(text.len())];
+    let content = &text[line.quote_len.min(text.len())..];
+    let (indent, num, delim, body) = parse_ordered_prefix(content)?;
+    let cut = caret.min(text.len());
+    let body_start = text.len() - body.len();
+    if cut < body_start {
+        return Some(Continued {
+            lines: vec![quote.to_vec(), text.to_vec()],
+            caret_line: 1,
+            caret_col: cut,
+        });
+    }
+    if body.is_empty() {
+        let result_line = match &line.parent_indent {
+            None => quote.to_vec(),
+            Some(parent) => [quote, parent.as_slice(), &content[indent.len()..]].concat(),
+        };
+        let caret_col = result_line.len();
+        return Some(Continued {
+            lines: vec![result_line],
+            caret_line: 0,
+            caret_col,
+        });
+    }
+    let (before, after) = text.split_at(cut);
+    let moved = &after[leading_ws(after)..];
+    let next_marker = format!("{}{} ", num.saturating_add(1), delim as char);
+    let prefix = [quote, indent, next_marker.as_bytes()].concat();
+    let caret_col = prefix.len();
+    Some(Continued {
+        lines: vec![before.to_vec(), [prefix, moved.to_vec()].concat()],
+        caret_line: 1,
+        caret_col,
+    })
+}
+
+fn is_list_or_task_line(text: &[u8]) -> bool {
+    let mut rest = text;
+    loop {
+        let ws = leading_ws(rest);
+        if rest.get(ws) == Some(&b'>') {
+            rest = &rest[ws + 1..];
+            if rest.first() == Some(&b' ') {
+                rest = &rest[1..];
+            }
+        } else {
+            break;
+        }
+    }
+    let ws = leading_ws(rest);
+    let after = &rest[ws..];
+    if let Some((&marker, tail)) = after.split_first()
+        && matches!(marker, b'-' | b'*' | b'+')
+        && tail.first().is_none_or(|&b| b == b' ' || b == b'\t')
+    {
+        return true;
+    }
+    parse_ordered_prefix(rest).is_some()
+}
+
+fn selection_line_span(state: &EditorState) -> Option<(usize, usize)> {
+    let content = state.content()?;
+    let sel = state.selection();
+    let low = sel.anchor.min(sel.head);
+    let high = sel.anchor.max(sel.head);
+    let start_line = content.line_column(low).ok()?.0;
+    if low == high {
+        return Some((start_line, start_line));
+    }
+    let end_line = match content.line_column(high) {
+        Ok((line, 0)) if line > start_line => line - 1,
+        Ok((line, _)) => line,
+        Err(_) => start_line,
+    };
+    Some((start_line, end_line.max(start_line)))
+}
+
+pub fn try_indent_lines(state: &mut EditorState) -> Option<Vec<AppliedEdit>> {
+    if state.is_read_only() {
+        return None;
+    }
+    let (start_line, end_line) = selection_line_span(state)?;
+    let sel = state.selection();
+    let content = state.content()?;
+    if start_line == end_line {
+        let range = content.line_content_range(start_line).ok()?;
+        let line_text = content.slice(range).ok()?;
+        if !is_list_or_task_line(line_text.as_bytes()) {
+            return None;
+        }
+    }
+    let mut edits = Vec::new();
+    for line in start_line..=end_line {
+        let start = content.line_range(line).ok()?.start;
+        edits.push(Edit::new(start..start, "  "));
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    let applied = state.replace_ranges_with_edits(&edits)?;
+    let new_anchor = map_offset(&applied, sel.anchor, Bias::After);
+    let new_head = map_offset(&applied, sel.head, Bias::After);
+    if sel.anchor == sel.head {
+        state.set_caret(new_head);
+    } else {
+        state.set_selection(new_anchor, new_head);
+    }
+    Some(applied)
+}
+
+pub fn outdent_lines(state: &mut EditorState) -> Option<Vec<AppliedEdit>> {
+    if state.is_read_only() {
+        return None;
+    }
+    let (start_line, end_line) = selection_line_span(state)?;
+    let sel = state.selection();
+    let content = state.content()?;
+    let mut edits = Vec::new();
+    for line in start_line..=end_line {
+        let range = content.line_content_range(line).ok()?;
+        let line_text = content.slice(range.clone()).ok()?;
+        if line_text.starts_with("  ") {
+            edits.push(Edit::new(range.start..range.start + 2, ""));
+        } else if line_text.starts_with(' ') || line_text.starts_with('\t') {
+            edits.push(Edit::new(range.start..range.start + 1, ""));
+        }
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    let applied = state.replace_ranges_with_edits(&edits)?;
+    let new_anchor = map_offset(&applied, sel.anchor, Bias::Before);
+    let new_head = map_offset(&applied, sel.head, Bias::Before);
+    if sel.anchor == sel.head {
+        state.set_caret(new_head);
+    } else {
+        state.set_selection(new_anchor, new_head);
+    }
+    Some(applied)
+}
+
 pub fn continue_at_caret(state: &mut EditorState) -> Option<Vec<AppliedEdit>> {
     if state.is_read_only() {
         return None;
@@ -300,7 +470,7 @@ pub fn continue_at_caret(state: &mut EditorState) -> Option<Vec<AppliedEdit>> {
     let line_ending = content.line_ending().as_str();
     let range = content.line_content_range(line).ok()?;
     let model = line_models(state)?.swap_remove(line);
-    let result = continue_line(&model, col);
+    let result = continue_ordered_line(&model, col).unwrap_or_else(|| continue_line(&model, col));
     let new = result.lines.join(line_ending.as_bytes());
     let caret_offset = result.lines[..result.caret_line]
         .iter()

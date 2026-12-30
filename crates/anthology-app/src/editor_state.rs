@@ -889,6 +889,188 @@ impl EditorState {
         }
     }
 
+    pub fn move_word_left(&mut self, extend: bool) {
+        let Some(content) = self.content() else {
+            return;
+        };
+        let text = content.text();
+        let head = snap_grapheme_back(content, self.cursor.selection.head);
+        let target = prev_word_boundary(&text, head);
+        if extend {
+            self.extend_selection_to(target);
+        } else {
+            self.set_caret(target);
+        }
+    }
+
+    pub fn move_word_right(&mut self, extend: bool) {
+        let Some(content) = self.content() else {
+            return;
+        };
+        let text = content.text();
+        let head = snap_grapheme_back(content, self.cursor.selection.head);
+        let target = next_word_boundary(&text, head);
+        if extend {
+            self.extend_selection_to(target);
+        } else {
+            self.set_caret(target);
+        }
+    }
+
+    pub fn move_document_start(&mut self, extend: bool) {
+        if self.content().is_none() {
+            return;
+        }
+        if extend {
+            self.extend_selection_to(0);
+        } else {
+            self.set_caret(0);
+        }
+    }
+
+    pub fn move_document_end(&mut self, extend: bool) {
+        let Some(content) = self.content() else {
+            return;
+        };
+        let end = content.len_bytes();
+        if extend {
+            self.extend_selection_to(end);
+        } else {
+            self.set_caret(end);
+        }
+    }
+
+    pub fn delete_word_backward_with_edits(&mut self) -> Option<Vec<AppliedEdit>> {
+        let range = self.selected_range();
+        let delete_range = if !range.is_empty() {
+            range
+        } else {
+            let content = self.content()?;
+            let text = content.text();
+            let head = snap_grapheme_back(content, self.cursor.selection.head);
+            if head == 0 {
+                return None;
+            }
+            let prev = prev_word_boundary(&text, head);
+            if prev == head {
+                return None;
+            }
+            prev..head
+        };
+        self.replace_range_with_edits(delete_range, "")
+    }
+
+    pub fn delete_word_forward_with_edits(&mut self) -> Option<Vec<AppliedEdit>> {
+        let range = self.selected_range();
+        let delete_range = if !range.is_empty() {
+            range
+        } else {
+            let content = self.content()?;
+            let text = content.text();
+            let head = snap_grapheme_back(content, self.cursor.selection.head);
+            if head >= text.len() {
+                return None;
+            }
+            let next = next_word_boundary(&text, head);
+            if next == head {
+                return None;
+            }
+            head..next
+        };
+        self.replace_range_with_edits(delete_range, "")
+    }
+
+    pub fn delete_to_line_start_with_edits(&mut self) -> Option<Vec<AppliedEdit>> {
+        let range = self.selected_range();
+        let delete_range = if !range.is_empty() {
+            range
+        } else {
+            let content = self.content()?;
+            let head = snap_grapheme_back(content, self.cursor.selection.head);
+            let (line, _) = content.line_column(head).ok()?;
+            let line_start = content.line_range(line).ok()?.start;
+            if head <= line_start {
+                return None;
+            }
+            line_start..head
+        };
+        self.replace_range_with_edits(delete_range, "")
+    }
+
+    pub fn delete_to_line_end_with_edits(&mut self) -> Option<Vec<AppliedEdit>> {
+        let range = self.selected_range();
+        let delete_range = if !range.is_empty() {
+            range
+        } else {
+            let content = self.content()?;
+            let head = snap_grapheme_back(content, self.cursor.selection.head);
+            let (line, _) = content.line_column(head).ok()?;
+            let line_end = content.line_content_range(line).ok()?.end;
+            if head >= line_end {
+                return None;
+            }
+            head..line_end
+        };
+        self.replace_range_with_edits(delete_range, "")
+    }
+
+    pub fn toggle_inline_format(&mut self, marker: &str) -> Option<Vec<AppliedEdit>> {
+        if self.is_read_only() || marker.is_empty() {
+            return None;
+        }
+        let content = self.content()?;
+        let text = content.text();
+        let sel = self.selected_range();
+        let m = marker.len();
+
+        if !sel.is_empty() {
+            let selected = text.get(sel.clone())?.to_owned();
+            if has_surrounding_marker(&text, sel.start, sel.end, marker) {
+                let replace_start = sel.start - m;
+                let replace_end = sel.end + m;
+                let applied =
+                    self.replace_range_with_edits(replace_start..replace_end, &selected)?;
+                self.set_selection(replace_start, replace_start + selected.len());
+                return Some(applied);
+            }
+            if has_inner_marker(&selected, marker) {
+                let inner = selected[m..selected.len() - m].to_owned();
+                let applied = self.replace_range_with_edits(sel.clone(), &inner)?;
+                self.set_selection(sel.start, sel.start + inner.len());
+                return Some(applied);
+            }
+            let wrapped = format!("{marker}{selected}{marker}");
+            let applied = self.replace_range_with_edits(sel.clone(), &wrapped)?;
+            self.set_selection(sel.start + m, sel.start + m + selected.len());
+            return Some(applied);
+        }
+
+        let pos = sel.start;
+        if has_surrounding_marker(&text, pos, pos, marker) {
+            let applied = self.replace_range_with_edits((pos - m)..(pos + m), "")?;
+            self.set_caret(pos - m);
+            return Some(applied);
+        }
+
+        if let Some((w_start, w_end)) = word_range_at(&text, pos) {
+            let word = text[w_start..w_end].to_owned();
+            if has_surrounding_marker(&text, w_start, w_end, marker) {
+                let applied = self.replace_range_with_edits((w_start - m)..(w_end + m), &word)?;
+                self.set_caret(pos.saturating_sub(m));
+                return Some(applied);
+            }
+            let wrapped = format!("{marker}{word}{marker}");
+            let applied = self.replace_range_with_edits(w_start..w_end, &wrapped)?;
+            self.set_caret(pos + m);
+            return Some(applied);
+        }
+
+        let empty_pair = format!("{marker}{marker}");
+        let applied = self.replace_range_with_edits(pos..pos, &empty_pair)?;
+        self.set_caret(pos + m);
+        Some(applied)
+    }
+
     pub fn move_up_in_layout(&mut self, layout: &Layout, extend: bool) {
         let Some(content) = self.content() else {
             return;
@@ -1492,4 +1674,126 @@ pub fn snap_grapheme_back(content: &Content, offset: usize) -> usize {
             .flatten()
             .unwrap_or(0)
     }
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+fn snap_str_char_back(text: &str, offset: usize) -> usize {
+    let mut off = offset.min(text.len());
+    while off > 0 && !text.is_char_boundary(off) {
+        off -= 1;
+    }
+    off
+}
+
+fn prev_word_boundary(text: &str, offset: usize) -> usize {
+    let start = snap_str_char_back(text, offset);
+    let slice = &text[..start];
+    let mut iter = slice.char_indices().rev().peekable();
+    while let Some(&(_, ch)) = iter.peek() {
+        if ch.is_whitespace() {
+            iter.next();
+        } else {
+            break;
+        }
+    }
+    let Some(&(last_idx, last_ch)) = iter.peek() else {
+        return 0;
+    };
+    let word_kind = is_word_char(last_ch);
+    let mut boundary = last_idx;
+    for (idx, ch) in iter {
+        if is_word_char(ch) == word_kind && !ch.is_whitespace() {
+            boundary = idx;
+        } else {
+            break;
+        }
+    }
+    boundary
+}
+
+fn next_word_boundary(text: &str, offset: usize) -> usize {
+    let start = snap_str_char_back(text, offset);
+    let slice = &text[start..];
+    let mut iter = slice.char_indices().peekable();
+    while let Some(&(_, ch)) = iter.peek() {
+        if ch.is_whitespace() {
+            iter.next();
+        } else {
+            break;
+        }
+    }
+    let Some(&(_, first_ch)) = iter.peek() else {
+        return text.len();
+    };
+    let word_kind = is_word_char(first_ch);
+    for (idx, ch) in iter {
+        if is_word_char(ch) != word_kind || ch.is_whitespace() {
+            return start + idx;
+        }
+    }
+    text.len()
+}
+
+fn has_surrounding_marker(text: &str, start: usize, end: usize, marker: &str) -> bool {
+    let m = marker.len();
+    if start < m || end + m > text.len() {
+        return false;
+    }
+    if text.get(start - m..start) != Some(marker) || text.get(end..end + m) != Some(marker) {
+        return false;
+    }
+    if marker == "*" {
+        let double_before = start >= 2 && text.get(start - 2..start) == Some("**");
+        let double_after = end + 2 <= text.len() && text.get(end..end + 2) == Some("**");
+        if double_before && double_after {
+            let triple_before = start >= 3 && text.get(start - 3..start) == Some("***");
+            let triple_after = end + 3 <= text.len() && text.get(end..end + 3) == Some("***");
+            return triple_before && triple_after;
+        }
+    }
+    true
+}
+
+fn has_inner_marker(selected: &str, marker: &str) -> bool {
+    let m = marker.len();
+    if selected.len() < 2 * m || !selected.starts_with(marker) || !selected.ends_with(marker) {
+        return false;
+    }
+    if marker == "*"
+        && selected.starts_with("**")
+        && selected.ends_with("**")
+        && !(selected.starts_with("***") && selected.ends_with("***"))
+    {
+        return false;
+    }
+    true
+}
+
+fn word_range_at(text: &str, pos: usize) -> Option<(usize, usize)> {
+    let pos = snap_str_char_back(text, pos);
+    let before_is_word = text[..pos].chars().next_back().is_some_and(is_word_char);
+    let after_is_word = text[pos..].chars().next().is_some_and(is_word_char);
+    if !before_is_word && !after_is_word {
+        return None;
+    }
+    let mut start = pos;
+    for (idx, ch) in text[..pos].char_indices().rev() {
+        if is_word_char(ch) {
+            start = idx;
+        } else {
+            break;
+        }
+    }
+    let mut end = pos;
+    for (rel, ch) in text[pos..].char_indices() {
+        if is_word_char(ch) {
+            end = pos + rel + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    (start < end).then_some((start, end))
 }

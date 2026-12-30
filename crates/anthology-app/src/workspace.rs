@@ -143,6 +143,51 @@ impl<T> Workspace<T> {
         true
     }
 
+    pub fn activate_tab_in_focused(&mut self, index: usize) -> bool {
+        self.activate_tab(self.focused, index)
+    }
+
+    pub fn next_tab(&mut self) -> bool {
+        let pane = &mut self.panes[self.focused];
+        if pane.tabs.len() <= 1 {
+            return false;
+        }
+        pane.active = (pane.active + 1) % pane.tabs.len();
+        true
+    }
+
+    pub fn prev_tab(&mut self) -> bool {
+        let pane = &mut self.panes[self.focused];
+        if pane.tabs.len() <= 1 {
+            return false;
+        }
+        pane.active = if pane.active == 0 {
+            pane.tabs.len() - 1
+        } else {
+            pane.active - 1
+        };
+        true
+    }
+
+    pub fn move_tab(&mut self, pane: usize, from: usize, to: usize) -> bool {
+        let Some(target) = self.panes.get_mut(pane) else {
+            return false;
+        };
+        if from >= target.tabs.len() || to >= target.tabs.len() || from == to {
+            return false;
+        }
+        let tab = target.tabs.remove(from);
+        target.tabs.insert(to, tab);
+        if target.active == from {
+            target.active = to;
+        } else if from < target.active && target.active <= to {
+            target.active -= 1;
+        } else if to <= target.active && target.active < from {
+            target.active += 1;
+        }
+        true
+    }
+
     pub fn close_tab(&mut self, pane: usize, index: usize) -> Option<T> {
         let target = self.panes.get_mut(pane)?;
         if index >= target.tabs.len() {

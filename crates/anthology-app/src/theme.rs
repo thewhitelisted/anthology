@@ -2,6 +2,7 @@ use anthology_layout::{Emphasis, LineBlockStyle, RunStyle};
 use anthology_math::MathFontStyle;
 
 use crate::pill::PillState;
+use crate::settings::{AppSettings, DEFAULT_BODY_FONT_SIZE};
 use crate::shaper::{PILL_FONT_SIZE, PillPart};
 use gpui::{
     BoxShadow, Font, FontStyle, FontWeight, Hsla, Pixels, WindowAppearance, font, point, px, rgb,
@@ -345,6 +346,21 @@ impl EditorTheme {
         }
     }
 
+    pub fn with_body_font_size(mut self, size: f32) -> Self {
+        self.set_body_font_size(size);
+        self
+    }
+
+    pub fn set_body_font_size(&mut self, size: f32) {
+        let clamped = AppSettings::clamp_font_size(size);
+        self.body_font_size = clamped;
+        self.body_line_height = (clamped * (28.0 / DEFAULT_BODY_FONT_SIZE)).round();
+    }
+
+    pub fn font_scale(&self) -> f32 {
+        self.body_font_size / DEFAULT_BODY_FONT_SIZE
+    }
+
     fn body_font(&self, weight: FontWeight, emphasis: Emphasis) -> Font {
         Font {
             weight: if emphasis.bold {
@@ -396,18 +412,19 @@ impl EditorTheme {
     }
 
     pub fn font_size_for_style(&self, style: RunStyle) -> Pixels {
+        let scale = self.font_scale();
         let size = match style {
-            RunStyle::Heading(1, _) => 31.0,
-            RunStyle::Heading(2, _) => 22.0,
-            RunStyle::Heading(3, _) => 18.5,
-            RunStyle::Heading(..) => 17.0,
+            RunStyle::Heading(1, _) => 31.0 * scale,
+            RunStyle::Heading(2, _) => 22.0 * scale,
+            RunStyle::Heading(3, _) => 18.5 * scale,
+            RunStyle::Heading(..) => self.body_font_size,
             RunStyle::Code => self.body_font_size * 0.84,
             RunStyle::SyntaxRevealed | RunStyle::ListMarker => self.body_font_size * 0.82,
             RunStyle::MathSource
             | RunStyle::MathError
             | RunStyle::Frontmatter
-            | RunStyle::CollapsedSummary => 13.0,
-            RunStyle::PillToken | RunStyle::InvalidToken => PILL_FONT_SIZE,
+            | RunStyle::CollapsedSummary => 13.0 * scale,
+            RunStyle::PillToken | RunStyle::InvalidToken => PILL_FONT_SIZE * scale,
             RunStyle::Body(_) | RunStyle::LinkLabel(_) | RunStyle::BlockQuote(_) => {
                 self.body_font_size
             }
@@ -416,17 +433,18 @@ impl EditorTheme {
     }
 
     pub fn line_height_for_style(&self, style: RunStyle) -> f32 {
+        let scale = self.font_scale();
         match style {
-            RunStyle::Heading(1, _) => 39.0,
-            RunStyle::Heading(2, _) => 29.0,
-            RunStyle::Heading(3, _) => 25.0,
-            RunStyle::Heading(..) => 26.0,
+            RunStyle::Heading(1, _) => 39.0 * scale,
+            RunStyle::Heading(2, _) => 29.0 * scale,
+            RunStyle::Heading(3, _) => 25.0 * scale,
+            RunStyle::Heading(..) => 26.0 * scale,
             RunStyle::Code
             | RunStyle::SyntaxRevealed
             | RunStyle::ListMarker
             | RunStyle::MathSource
             | RunStyle::MathError
-            | RunStyle::Frontmatter => 21.5,
+            | RunStyle::Frontmatter => 21.5 * scale,
             _ => self.body_line_height,
         }
     }

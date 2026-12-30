@@ -192,6 +192,7 @@ fn session_json_round_trips_and_rejects_corrupt_or_wrong_version() {
         ],
         sidebar_open: false,
         sidebar_width: None,
+        window_bounds: None,
     };
     session.save(&path).expect("save session");
     let loaded = Session::load(&path).expect("load session");
@@ -495,6 +496,7 @@ fn session_restore_clamps_stale_cursor_offsets_on_shrunk_utf8_files(cx: &mut Tes
         }],
         sidebar_open: false,
         sidebar_width: None,
+        window_bounds: None,
     };
     stale.save(&session_path).expect("save stale session");
 

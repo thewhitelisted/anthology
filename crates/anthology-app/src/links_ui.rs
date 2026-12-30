@@ -1208,6 +1208,8 @@ pub fn undo_rename_in_vault(
     for file_edit in &outcome.rewritten_files {
         let current_rel = if file_edit.rel_path == outcome.new_rel {
             outcome.old_rel.clone()
+        } else if let Ok(suffix) = file_edit.rel_path.strip_prefix(&outcome.new_rel) {
+            outcome.old_rel.join(suffix)
         } else {
             file_edit.rel_path.clone()
         };
@@ -1231,5 +1233,146 @@ pub fn undo_rename_in_vault(
         files_reverted,
         files_skipped,
         reverted_rel_paths,
+    })
+}
+
+pub fn rename_non_markdown_file_in_vault_to_rel(
+    vault_root: &Path,
+    old_rel: &Path,
+    new_rel: &Path,
+) -> Result<RenameOutcome, RenameError> {
+    if new_rel.as_os_str().is_empty() {
+        return Err(RenameError::EmptyName);
+    }
+    if !is_vault_relative(new_rel) || is_hidden(new_rel) {
+        return Err(RenameError::InvalidPath(
+            new_rel.to_string_lossy().into_owned(),
+        ));
+    }
+    if new_rel == old_rel {
+        return Err(RenameError::Unchanged);
+    }
+    let old_abs = vault_root.join(old_rel);
+    let new_abs = vault_root.join(new_rel);
+    if let Some(parent) = new_abs.parent() {
+        fs::create_dir_all(parent).map_err(RenameError::Io)?;
+    }
+    move_without_overwriting(&old_abs, &new_abs).map_err(RenameError::Move)?;
+    Ok(RenameOutcome {
+        old_rel: old_rel.to_path_buf(),
+        new_rel: new_rel.to_path_buf(),
+        old_abs,
+        new_abs,
+        links_updated: 0,
+        files_updated: 0,
+        rewritten_rel_paths: Vec::new(),
+        rewritten_files: Vec::new(),
+    })
+}
+
+pub fn rename_folder_in_vault_to_rel(
+    vault_root: &Path,
+    old_rel: &Path,
+    new_rel: &Path,
+) -> Result<RenameOutcome, RenameError> {
+    if new_rel.as_os_str().is_empty() {
+        return Err(RenameError::EmptyName);
+    }
+    if !is_vault_relative(new_rel) || is_hidden(new_rel) {
+        return Err(RenameError::InvalidPath(
+            new_rel.to_string_lossy().into_owned(),
+        ));
+    }
+    if new_rel == old_rel {
+        return Err(RenameError::Unchanged);
+    }
+    if new_rel.starts_with(old_rel) {
+        return Err(RenameError::InvalidPath(
+            new_rel.to_string_lossy().into_owned(),
+        ));
+    }
+
+    let volume = Volume {
+        case_sensitive: false,
+    };
+    let before_files = collect_all_visible_files(vault_root).map_err(RenameError::Io)?;
+    let mut after_files = Vec::with_capacity(before_files.len());
+    let mut moves = Vec::new();
+    for file in &before_files {
+        let rel = PathBuf::from(file.as_str());
+        if let Ok(suffix) = rel.strip_prefix(old_rel) {
+            let moved_rel = new_rel.join(suffix);
+            let moved_str = moved_rel.to_string_lossy().replace('\\', "/");
+            let new_fp =
+                FilePath::new(&moved_str).map_err(|_| RenameError::InvalidPath(moved_str))?;
+            moves.push(Move {
+                old: file.clone(),
+                new: new_fp.clone(),
+            });
+            after_files.push(new_fp);
+        } else {
+            after_files.push(file.clone());
+        }
+    }
+
+    let renamed_edits = if moves.is_empty() {
+        Vec::new()
+    } else {
+        let before_set = Arc::new(FileSet::new(volume, before_files.clone()));
+        let after_set = Arc::new(FileSet::new(volume, after_files));
+        let change = Change::new(before_set, after_set, &moves, &[]);
+        let mut notes = Vec::new();
+        for file in &before_files {
+            let rel_path = PathBuf::from(file.as_str());
+            if !is_markdown_path(&rel_path) {
+                continue;
+            }
+            let abs = vault_root.join(&rel_path);
+            let Ok(text) = fs::read_to_string(&abs) else {
+                continue;
+            };
+            notes.push(Note {
+                path: file.clone(),
+                text,
+                index: IndexState::Current,
+                online_only: false,
+            });
+        }
+        rewrite_vault(&link_spans, &change, &notes).edits
+    };
+
+    let old_abs = vault_root.join(old_rel);
+    let new_abs = vault_root.join(new_rel);
+    if let Some(parent) = new_abs.parent() {
+        fs::create_dir_all(parent).map_err(RenameError::Io)?;
+    }
+    move_without_overwriting(&old_abs, &new_abs).map_err(RenameError::Move)?;
+
+    let mut links_updated = 0usize;
+    let mut rewritten_rel_paths = Vec::with_capacity(renamed_edits.len());
+    let mut rewritten_files = Vec::with_capacity(renamed_edits.len());
+    for edit in &renamed_edits {
+        let target_rel = PathBuf::from(edit.new.as_str());
+        let target_abs = vault_root.join(&target_rel);
+        fs::write(&target_abs, edit.wrote.as_bytes()).map_err(RenameError::Io)?;
+        links_updated += count_changed_links(&edit.was, &edit.wrote);
+        rewritten_rel_paths.push(target_rel.clone());
+        rewritten_files.push(RenameFileEdit {
+            rel_path: target_rel,
+            before: edit.was.clone(),
+            after: edit.wrote.clone(),
+        });
+    }
+
+    let files_updated = renamed_edits.len();
+    Ok(RenameOutcome {
+        old_rel: old_rel.to_path_buf(),
+        new_rel: new_rel.to_path_buf(),
+        old_abs,
+        new_abs,
+        links_updated,
+        files_updated,
+        rewritten_rel_paths,
+        rewritten_files,
     })
 }
