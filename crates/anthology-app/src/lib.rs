@@ -29,6 +29,7 @@ pub mod note_views;
 pub mod pill;
 pub mod quick_open;
 pub mod session;
+pub mod settings;
 pub mod shaper;
 pub mod task_feedback;
 pub mod task_line;
@@ -80,16 +81,17 @@ pub use editor_view::{
     EditorContextMenuState, EditorEvent, EditorStatus, EditorView, FindNext, FindPrev, OpenFind,
     OpenFindReplace, OverlayScrollbarGeometry, Paste, Quit, Redo, Save, SelectAll,
     SelectDocumentEnd, SelectDocumentStart, SelectWordLeft, SelectWordRight, ShiftTab, ToggleBold,
-    ToggleBulletLine, ToggleCode, ToggleItalic, ToggleStrikethrough, ToggleTask, ToggleTaskLine,
-    Undo, WordLeft, WordRight, bind_editor_keys, collapsed_display_math_center_offset,
-    editor_key_bindings, heading_hang_offset, overlay_scrollbar_geometry, resolve_ime_selection,
-    utf8_offset_to_utf16, utf16_offset_to_utf8,
+    ToggleBulletLine, ToggleCode, ToggleItalic, ToggleSourceMode, ToggleStrikethrough, ToggleTask,
+    ToggleTaskLine, Undo, WordLeft, WordRight, bind_editor_keys,
+    collapsed_display_math_center_offset, editor_key_bindings, heading_hang_offset,
+    overlay_scrollbar_geometry, resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
 };
 pub use emphasis_word::{emphasis_delimiters, emphasis_word_at};
 pub use file_tree::{
     FileTreeRow, FileTreeState, InlineRenameState, SIDEBAR_W_DEFAULT, SIDEBAR_W_MAX, SIDEBAR_W_MIN,
-    TREE_HOVER_EXPAND_MS, TREE_ICON, TREE_INDENT, TREE_ROW_H, clamp_sidebar_width, natural_cmp,
-    sort_entries_natural,
+    TREE_HOVER_EXPAND_MS, TREE_ICON, TREE_INDENT, TREE_ROW_H, clamp_sidebar_width,
+    create_folder_in_vault, default_trash_dir, duplicate_file_in_vault, move_to_trash,
+    move_to_trash_in, natural_cmp, sanitize_entry_name, sort_entries_natural,
 };
 pub use find_bar::{FindBarField, FindBarState, find_all_matches};
 pub use fonts::{BUNDLED_BODY_FAMILY, load_bundled_fonts};
@@ -108,8 +110,9 @@ pub use links_ui::{
     LinkDestination, LinkPickerContext, LinkPickerItem, LinkPickerState, RenameError,
     RenameModalState, RenameOutcome, ResolvedLinkAt, create_note_in_folder, detect_url,
     detect_wikilink_trigger, escape_link_label, find_any_link_at, find_link_at_caret,
-    format_note_link, format_url_link, preview_new_note_rel_path, rename_note_in_vault,
-    rename_note_in_vault_to_rel, sanitize_note_stem,
+    format_note_link, format_url_link, preview_new_note_rel_path, rename_folder_in_vault_to_rel,
+    rename_non_markdown_file_in_vault_to_rel, rename_note_in_vault, rename_note_in_vault_to_rel,
+    sanitize_note_stem,
 };
 pub use math_cache::{MathCacheStats, MathRenderCache};
 pub use math_snippets::{
@@ -120,7 +123,13 @@ pub use note_views::{NoteText, NoteView};
 pub use quick_open::{QuickOpenMode, QuickOpenState};
 pub use session::{
     RestoredPane, RestoredSession, RestoredTab, SESSION_FILE_NAME, SESSION_VERSION, Session,
-    SessionPane, SessionTab, relative_session_path, resolve_session,
+    SessionPane, SessionTab, SessionWindowBounds, WINDOW_DEFAULT_H, WINDOW_DEFAULT_W, WINDOW_MIN_H,
+    WINDOW_MIN_W, relative_session_path, resolve_session,
+};
+pub use settings::{
+    AppSettings, DEFAULT_BODY_FONT_SIZE, FONT_ZOOM_STEP, LineNumbersMode, MAX_BODY_FONT_SIZE,
+    MIN_BODY_FONT_SIZE, SETTINGS_FILE_NAME, SETTINGS_VERSION, ThemePreference,
+    default_settings_path, settings_path_for_home,
 };
 pub use shaper::GpuiTextShaper;
 pub use task_feedback::{CompletionFeedback, Toast};
@@ -142,9 +151,12 @@ pub use versions::{
 pub use vim_host::{VimHost, VimStepReport};
 pub use workspace::{Closing, Pane, TabState, Workspace};
 pub use workspace_view::{
-    AGENDA_MAX_W, AGENDA_ROW_H, AGENDA_SECTION_H, ActiveModal, CloseActiveTab, ConfirmCloseState,
-    NewNote, OpenCommandPalette, OpenFileFinder, OpenFullTextSearch, OpenLinkPicker,
-    OpenVaultPicker, RenameNote, RevealCurrentNote, SIDE_PANEL_W, SplitRight, ToggleAgenda,
-    ToggleBacklinks, ToggleSidebar, ToggleTheme, ToggleVersionsPanel, WorkspaceView, allows_quit,
-    bind_quit, bind_workspace_keys, prepare_app_quit, register_app_menus,
+    AGENDA_MAX_W, AGENDA_ROW_H, AGENDA_SECTION_H, AboutAnthology, ActiveModal, CloseActiveTab,
+    ConfirmCloseState, ConfirmTrashState, CopyLink, CopyRelativePath, DeleteEntry, DuplicateNote,
+    HideApp, MAX_CLOSED_TABS, MinimizeWindow, NewFolder, NewNote, NextTab, OpenCommandPalette,
+    OpenFileFinder, OpenFullTextSearch, OpenLinkPicker, OpenSettings, OpenVaultPicker, PrevTab,
+    RenameNote, ReopenClosedTab, ResetZoom, RevealCurrentNote, RevealInFinder, SIDE_PANEL_W,
+    SplitRight, ToggleAgenda, ToggleBacklinks, ToggleFullScreen, ToggleSidebar, ToggleTheme,
+    ToggleVersionsPanel, WorkspaceView, ZoomIn, ZoomOut, allows_quit, bind_quit,
+    bind_workspace_keys, prepare_app_quit, register_app_menus,
 };

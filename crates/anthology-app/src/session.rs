@@ -9,6 +9,36 @@ use crate::vault::is_listed;
 
 pub const SESSION_VERSION: u32 = 1;
 pub const SESSION_FILE_NAME: &str = "session.json";
+pub const WINDOW_MIN_W: u32 = 640;
+pub const WINDOW_MIN_H: u32 = 420;
+pub const WINDOW_DEFAULT_W: u32 = 1100;
+pub const WINDOW_DEFAULT_H: u32 = 720;
+pub const WINDOW_MAX_DIM: u32 = 16384;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionWindowBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl SessionWindowBounds {
+    pub fn validated(self) -> Option<Self> {
+        if self.width == 0 || self.height == 0 {
+            return None;
+        }
+        if !(-10_000..=20_000).contains(&self.x) || !(-10_000..=20_000).contains(&self.y) {
+            return None;
+        }
+        Some(Self {
+            x: self.x,
+            y: self.y,
+            width: self.width.clamp(WINDOW_MIN_W, WINDOW_MAX_DIM),
+            height: self.height.clamp(WINDOW_MIN_H, WINDOW_MAX_DIM),
+        })
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionTab {
@@ -31,6 +61,8 @@ pub struct Session {
     pub sidebar_open: bool,
     #[serde(default)]
     pub sidebar_width: Option<u32>,
+    #[serde(default)]
+    pub window_bounds: Option<SessionWindowBounds>,
 }
 
 impl Default for Session {
@@ -47,6 +79,7 @@ impl Session {
             panes: Vec::new(),
             sidebar_open: false,
             sidebar_width: None,
+            window_bounds: None,
         }
     }
 

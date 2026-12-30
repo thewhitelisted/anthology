@@ -54,6 +54,7 @@ use crate::pill::{
     IconShape, PILL_ICON_GAP, PILL_ICON_SIZE, PillIcon, invalid_token_error_message, token_class,
 };
 use crate::session::relative_session_path;
+use crate::settings::LineNumbersMode;
 use crate::shaper::{GpuiTextShaper, ShapedLineCache, pill_geometry, pixels_to_f32};
 use crate::task_feedback::{CompletionFeedback, Toast};
 use crate::theme::{EditorTheme, TaskTone};
@@ -399,6 +400,7 @@ pub struct EditorView {
     autosave_task: Option<Task<()>>,
     last_autosave_stamp: Option<EditStamp>,
     conflict_diff_expanded: bool,
+    line_numbers: LineNumbersMode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -472,6 +474,7 @@ impl EditorView {
             autosave_task: None,
             last_autosave_stamp: initial_stamp,
             conflict_diff_expanded: true,
+            line_numbers: LineNumbersMode::Off,
         }
     }
 
@@ -550,9 +553,23 @@ impl EditorView {
         &mut self.vim
     }
 
+    pub fn set_line_numbers(&mut self, mode: LineNumbersMode, cx: &mut Context<Self>) {
+        if self.line_numbers != mode {
+            self.line_numbers = mode;
+            self.layout_key = None;
+            cx.notify();
+        }
+    }
+
     pub fn line_number_mode(&self) -> (bool, bool) {
-        let cfg = self.vim.engine().config();
-        (cfg.number, cfg.relativenumber)
+        match self.line_numbers {
+            LineNumbersMode::Off => {
+                let cfg = self.vim.engine().config();
+                (cfg.number, cfg.relativenumber)
+            }
+            LineNumbersMode::Absolute => (true, false),
+            LineNumbersMode::Relative => (true, true),
+        }
     }
 
     pub fn gutter_width(&self) -> f32 {
