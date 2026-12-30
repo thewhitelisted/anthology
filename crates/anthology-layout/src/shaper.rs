@@ -224,6 +224,35 @@ impl TextShaper for MonospaceShaper {
             }
         }
     }
+
+    fn shape_run(&self, text: &str, _style: RunStyle, grapheme_offsets: &[usize]) -> Vec<f32> {
+        let mut xs = Vec::with_capacity(grapheme_offsets.len());
+        if grapheme_offsets.is_empty() {
+            return xs;
+        }
+        let mut cur = 0.0_f32;
+        xs.push(cur);
+        let bytes = text.as_bytes();
+        let tab_width = self.char_width * (self.tab_spaces as f32);
+        let char_width = self.char_width;
+        for pair in grapheme_offsets.windows(2) {
+            let start = pair[0];
+            let end = pair[1];
+            let w = if end <= start || end > bytes.len() {
+                0.0
+            } else {
+                let slice = &bytes[start..end];
+                match slice {
+                    b"\n" | b"\r\n" => 0.0,
+                    b"\t" => tab_width,
+                    _ => char_width,
+                }
+            };
+            cur += w;
+            xs.push(cur);
+        }
+        xs
+    }
 }
 
 pub(crate) fn sanitize_non_negative(value: f32) -> f32 {

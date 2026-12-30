@@ -102,7 +102,7 @@ impl Layout {
         let max_width = config.max_width.filter(|w| w.is_finite() && *w > 0.0);
         let viewport_height = sanitize_non_negative(config.viewport_height);
 
-        let mut lines: Vec<VisualLineLayout> = Vec::new();
+        let mut lines: Vec<VisualLineLayout> = Vec::with_capacity(text.line_count());
         layout_line_range(
             text,
             &decorations,
@@ -185,7 +185,9 @@ impl Layout {
         let viewport_height = sanitize_non_negative(config.viewport_height);
         let base_height = sanitize_positive(shaper.line_metrics(RunStyle::BODY).line_height, 1.0);
 
-        let mut lines: Vec<VisualLineLayout> = Vec::new();
+        let mut lines: Vec<VisualLineLayout> = Vec::with_capacity(text.line_count());
+        let mut units: Vec<WrapUnit> = Vec::new();
+        let mut rel_offsets: Vec<usize> = Vec::new();
         let line_count = text.line_count();
 
         for logical_line in 0..line_count {
@@ -214,12 +216,20 @@ impl Layout {
                     strike: None,
                 });
             } else {
-                let logical_runs = vec![crate::runs::LogicalRun {
+                let logical_runs = [crate::runs::LogicalRun {
                     range: content_range.clone(),
                     kind: RunKind::Text(RunStyle::BODY),
                     pill_slot: false,
+                    measured_box: None,
                 }];
-                let units = build_wrap_units(text, &logical_runs, shaper, base_height);
+                build_wrap_units(
+                    text,
+                    &logical_runs,
+                    shaper,
+                    base_height,
+                    &mut units,
+                    &mut rel_offsets,
+                );
                 wrap_units_into_lines(
                     &units,
                     LineWrapContext {
@@ -525,6 +535,21 @@ impl Layout {
     }
 }
 
+enum GraphemeStarts {
+    Single(usize),
+    Many(Vec<usize>),
+}
+
+impl GraphemeStarts {
+    #[inline]
+    fn as_slice(&self) -> &[usize] {
+        match self {
+            Self::Single(x) => std::slice::from_ref(x),
+            Self::Many(v) => v.as_slice(),
+        }
+    }
+}
+
 struct WrapUnit {
     range: Range<usize>,
     kind: RunKind,
@@ -534,7 +559,7 @@ struct WrapUnit {
     ink: Option<(f32, f32)>,
     height: f32,
     is_whitespace: bool,
-    grapheme_starts: Vec<usize>,
+    grapheme_starts: GraphemeStarts,
 }
 
 fn measure_box_kind<S: TextShaper>(shaper: &S, box_kind: &BoxKind) -> BoxSize {
@@ -578,25 +603,43 @@ fn grapheme_boundaries_in(text: &Content, range: Range<usize>) -> Vec<usize> {
     offsets
 }
 
+fn fill_ascii_rel_offsets(bytes: &[u8], out: &mut Vec<usize>) {
+    out.clear();
+    out.reserve(bytes.len() + 1);
+    out.push(0);
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+            i += 2;
+        } else {
+            i += 1;
+        }
+        out.push(i);
+    }
+}
+
 fn build_wrap_units<S: TextShaper>(
     text: &Content,
     logical_runs: &[LogicalRun],
     shaper: &S,
     base_height: f32,
-) -> Vec<WrapUnit> {
-    let mut units = Vec::new();
+    units: &mut Vec<WrapUnit>,
+    rel_offsets: &mut Vec<usize>,
+) {
+    units.clear();
+    let text_len = text.len_bytes();
 
     for run in logical_runs {
         if run.range.start >= run.range.end {
             continue;
         }
-        let boundaries = grapheme_boundaries_in(text, run.range.clone());
-        if boundaries.len() < 2 {
-            continue;
-        }
 
         match &run.kind {
             RunKind::Hidden => {
+                let boundaries = grapheme_boundaries_in(text, run.range.clone());
+                if boundaries.len() < 2 {
+                    continue;
+                }
                 for pair in boundaries.windows(2) {
                     units.push(WrapUnit {
                         range: pair[0]..pair[1],
@@ -607,12 +650,18 @@ fn build_wrap_units<S: TextShaper>(
                         ink: None,
                         height: base_height,
                         is_whitespace: false,
-                        grapheme_starts: vec![pair[0]],
+                        grapheme_starts: GraphemeStarts::Single(pair[0]),
                     });
                 }
             }
             RunKind::InlineBox(box_kind) => {
-                let size = measure_box_kind(shaper, box_kind);
+                let boundaries = grapheme_boundaries_in(text, run.range.clone());
+                if boundaries.len() < 2 {
+                    continue;
+                }
+                let size = run
+                    .measured_box
+                    .unwrap_or_else(|| measure_box_kind(shaper, box_kind));
                 let width = sanitize_non_negative(size.width);
                 let ink = match box_kind {
                     BoxKind::Checkbox { .. } => None,
@@ -622,7 +671,11 @@ fn build_wrap_units<S: TextShaper>(
                     }
                 };
                 let height = sanitize_positive(size.height, base_height).max(base_height);
-                let grapheme_starts = boundaries[..boundaries.len() - 1].to_vec();
+                let grapheme_starts = if boundaries.len() == 2 {
+                    GraphemeStarts::Single(boundaries[0])
+                } else {
+                    GraphemeStarts::Many(boundaries[..boundaries.len() - 1].to_vec())
+                };
                 units.push(WrapUnit {
                     range: run.range.clone(),
                     kind: RunKind::InlineBox(box_kind.clone()),
@@ -637,17 +690,33 @@ fn build_wrap_units<S: TextShaper>(
             }
             RunKind::Text(style) => {
                 let slice = text.slice(run.range.clone()).unwrap_or_default();
-                let rel_offsets: Vec<usize> = boundaries
-                    .iter()
-                    .map(|&abs| abs - run.range.start)
-                    .collect();
-                let raw_xs = shaper.shape_run(&slice, *style, &rel_offsets);
+                if slice.is_ascii()
+                    && (run.range.end == text_len || text.is_grapheme_boundary(run.range.end))
+                {
+                    fill_ascii_rel_offsets(slice.as_bytes(), rel_offsets);
+                } else {
+                    rel_offsets.clear();
+                    for abs in grapheme_boundaries_in(text, run.range.clone()) {
+                        rel_offsets.push(abs - run.range.start);
+                    }
+                }
+                if rel_offsets.len() < 2 {
+                    continue;
+                }
+                let raw_xs = shaper.shape_run(&slice, *style, rel_offsets);
                 let line_h =
                     sanitize_positive(shaper.line_metrics(*style).line_height, base_height)
                         .max(base_height);
-                let glyph_widths = monotone_widths(&raw_xs, boundaries.len() - 1);
+                let count = rel_offsets.len() - 1;
                 let (lead, trail) = if run.pill_slot {
-                    let raw_width = glyph_widths.iter().sum::<f32>();
+                    let mut raw_width = 0.0_f32;
+                    let mut prev_x = 0.0_f32;
+                    for idx in 0..count {
+                        let next_raw = raw_xs.get(idx + 1).copied().unwrap_or(prev_x);
+                        let next_x = sanitize_non_negative(next_raw).max(prev_x);
+                        raw_width += (next_x - prev_x).max(0.0);
+                        prev_x = next_x;
+                    }
                     let slot_width = sanitize_non_negative(
                         shaper
                             .measure_box(InlineBoxKind::TaskPill { text: &slice })
@@ -658,18 +727,27 @@ fn build_wrap_units<S: TextShaper>(
                 } else {
                     (0.0, 0.0)
                 };
-                let last_idx = glyph_widths.len() - 1;
+                let last_idx = count - 1;
+                let base_offset = run.range.start;
+                let slice_bytes = slice.as_bytes();
+                units.reserve(count);
 
-                for (idx, pair) in boundaries.windows(2).enumerate() {
-                    let cluster = slice
-                        .get(rel_offsets[idx]..rel_offsets[idx + 1])
-                        .unwrap_or("");
-                    let is_whitespace = cluster == " " || cluster == "\t";
+                let mut prev_x = 0.0_f32;
+                for idx in 0..count {
+                    let rel_s = rel_offsets[idx];
+                    let rel_e = rel_offsets[idx + 1];
+                    let is_whitespace =
+                        rel_e == rel_s + 1 && matches!(slice_bytes.get(rel_s), Some(b' ' | b'\t'));
+                    let next_raw = raw_xs.get(idx + 1).copied().unwrap_or(prev_x);
+                    let next_x = sanitize_non_negative(next_raw).max(prev_x);
+                    let glyph = (next_x - prev_x).max(0.0);
+                    prev_x = next_x;
                     let unit_lead = if idx == 0 { lead } else { 0.0 };
-                    let glyph = glyph_widths[idx];
+                    let abs_s = base_offset + rel_s;
+                    let abs_e = base_offset + rel_e;
 
                     units.push(WrapUnit {
-                        range: pair[0]..pair[1],
+                        range: abs_s..abs_e,
                         kind: RunKind::Text(*style),
                         lead: unit_lead,
                         width: glyph,
@@ -677,26 +755,12 @@ fn build_wrap_units<S: TextShaper>(
                         ink: (!is_whitespace).then_some((unit_lead, unit_lead + glyph)),
                         height: line_h,
                         is_whitespace,
-                        grapheme_starts: vec![pair[0]],
+                        grapheme_starts: GraphemeStarts::Single(abs_s),
                     });
                 }
             }
         }
     }
-
-    units
-}
-
-fn monotone_widths(raw_xs: &[f32], count: usize) -> Vec<f32> {
-    let mut widths = Vec::with_capacity(count);
-    let mut prev_x = 0.0_f32;
-    for idx in 0..count {
-        let next_raw = raw_xs.get(idx + 1).copied().unwrap_or(prev_x);
-        let next_x = sanitize_non_negative(next_raw).max(prev_x);
-        widths.push((next_x - prev_x).max(0.0));
-        prev_x = next_x;
-    }
-    widths
 }
 
 struct LineWrapContext {
@@ -834,7 +898,7 @@ fn emit_visual_line(
             strike = Some(strike.map_or(span, |(s, e)| (s.min(span.0), e.max(span.1))));
         }
         x += unit.lead;
-        for (idx, &offset) in unit.grapheme_starts.iter().enumerate() {
+        for (idx, &offset) in unit.grapheme_starts.as_slice().iter().enumerate() {
             let stop_x = if idx == 0 && unit.lead <= 0.0 {
                 boundary_x
             } else {
@@ -998,6 +1062,8 @@ pub(crate) fn layout_line_range<S: TextShaper>(
     let line_end = logical_lines.end.min(text.line_count());
     let text_len = text.len_bytes();
     let mut logical_line = logical_lines.start;
+    let mut units: Vec<WrapUnit> = Vec::new();
+    let mut rel_offsets: Vec<usize> = Vec::new();
 
     while logical_line < line_end {
         let Ok(line_range) = text.line_range(logical_line) else {
@@ -1008,7 +1074,9 @@ pub(crate) fn layout_line_range<S: TextShaper>(
             && collapsed.range.start == line_range.start
             && collapsed_ends_on_line_boundary(text, collapsed.range.end, text_len)
         {
-            let box_size = measure_box_kind(shaper, &collapsed.box_kind);
+            let box_size = collapsed
+                .measured_box
+                .unwrap_or_else(|| measure_box_kind(shaper, &collapsed.box_kind));
             let width = sanitize_non_negative(box_size.width);
             let default_h = sanitize_positive(shaper.line_metrics(RunStyle::BODY).line_height, 1.0);
             let height = sanitize_positive(box_size.height, default_h);
@@ -1076,7 +1144,14 @@ pub(crate) fn layout_line_range<S: TextShaper>(
             });
         } else {
             let logical_runs = decorations.runs_for_line(text, logical_line, content_range.clone());
-            let units = build_wrap_units(text, &logical_runs, shaper, base_height);
+            build_wrap_units(
+                text,
+                &logical_runs,
+                shaper,
+                base_height,
+                &mut units,
+                &mut rel_offsets,
+            );
             wrap_units_into_lines(
                 &units,
                 LineWrapContext {

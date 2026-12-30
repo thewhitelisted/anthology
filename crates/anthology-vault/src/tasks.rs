@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use anthology_parse::{Block, BlockKind, Inline, Span, line_content, parse};
+use anthology_parse::{Block, BlockKind, Document, Inline, Span, line_content, parse};
 
 use crate::agenda::{Priority, TaskState};
 use crate::agenda_index::{Loc, Row, VaultPath};
@@ -141,15 +141,24 @@ fn state(s: anthology_parse::TaskState) -> TaskState {
 }
 
 fn title(text: &str, from: usize, to: usize, known: &[Span]) -> String {
-    let mut out = String::new();
+    let mut out = String::with_capacity(to.saturating_sub(from));
     let mut at = from;
+    let mut need_space = false;
+    let mut push_segment = |seg: &str| {
+        for word in seg.split_whitespace() {
+            if need_space {
+                out.push(' ');
+            }
+            out.push_str(word);
+            need_space = true;
+        }
+    };
     for span in known {
-        out.push_str(&text[at..span.start]);
-        out.push(' ');
+        push_segment(&text[at..span.start]);
         at = span.end;
     }
-    out.push_str(&text[at..to]);
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    push_segment(&text[at..to]);
+    out
 }
 
 fn past_max(dates: &TaskDates, repeat: Option<RepeatRule>) -> bool {
@@ -162,8 +171,22 @@ fn past_max(dates: &TaskDates, repeat: Option<RepeatRule>) -> bool {
 }
 
 pub fn task_lines(text: &str) -> Vec<TaskLine> {
+    let doc = parse(text);
+    task_lines_from_doc(text, &doc)
+}
+
+pub fn task_lines_from_doc(text: &str, document: &Document) -> Vec<TaskLine> {
     let mut out: Vec<TaskLine> = Vec::new();
-    for block in parse(text).blocks() {
+    document.visit_blocks_in_range(0..document.len, |block_ref| {
+        let rel = block_ref.relative();
+        let has_task = rel
+            .nodes()
+            .iter()
+            .any(|n| matches!(&n.kind, BlockKind::ListItem(item) if item.task.is_some()));
+        if !has_task {
+            return;
+        }
+        let block = block_ref.to_owned_block();
         let inlines: Vec<&Inline> = block
             .preorder()
             .flat_map(|idx| block[idx].inlines.iter())
@@ -195,6 +218,6 @@ pub fn task_lines(text: &str) -> Vec<TaskLine> {
                 text: title(text, task.checkbox.end, line.end, &tokens.known),
             });
         }
-    }
+    });
     out
 }

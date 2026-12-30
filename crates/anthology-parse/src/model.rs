@@ -185,7 +185,11 @@ impl Document {
         out
     }
 
-    pub fn visit_blocks_in_range(&self, range: Range<usize>, mut f: impl FnMut(BlockRef<'_>)) {
+    pub fn visit_blocks_in_range<'a>(
+        &'a self,
+        range: Range<usize>,
+        mut f: impl FnMut(BlockRef<'a>),
+    ) {
         self.blocks.visit_range(range, &mut |located| {
             f(BlockRef {
                 offset: located.start,

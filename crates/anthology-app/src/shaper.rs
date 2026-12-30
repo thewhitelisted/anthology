@@ -60,12 +60,6 @@ enum ShapedKind {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct ShapedLineKey {
-    kind: ShapedKind,
-    text: String,
-}
-
 struct ShapedLineEntry {
     shaped: Arc<ShapedLine>,
     last_used: u64,
@@ -80,7 +74,8 @@ pub struct ShapedLineCacheStats {
 
 #[derive(Default)]
 struct ShapedLineCacheInner {
-    entries: HashMap<ShapedLineKey, ShapedLineEntry>,
+    entries: HashMap<ShapedKind, HashMap<String, ShapedLineEntry>>,
+    count: usize,
     clock: u64,
     hits: u64,
     misses: u64,
@@ -93,18 +88,30 @@ impl ShapedLineCacheInner {
     }
 
     fn evict_lru_half(&mut self) {
-        if self.entries.len() < MAX_SHAPED_LINE_CACHE_ENTRIES {
+        if self.count < MAX_SHAPED_LINE_CACHE_ENTRIES {
             return;
         }
-        let mut timestamps: Vec<u64> = self.entries.values().map(|e| e.last_used).collect();
+        let mut timestamps: Vec<u64> = Vec::with_capacity(self.count);
+        for bucket in self.entries.values() {
+            for entry in bucket.values() {
+                timestamps.push(entry.last_used);
+            }
+        }
         if timestamps.is_empty() {
             return;
         }
         let cut_index = timestamps.len() / 2;
         let (_, &mut cutoff, _) = timestamps.select_nth_unstable(cut_index);
-        self.entries.retain(|_, entry| entry.last_used > cutoff);
-        if self.entries.len() >= MAX_SHAPED_LINE_CACHE_ENTRIES {
+        let mut remaining = 0usize;
+        self.entries.retain(|_, bucket| {
+            bucket.retain(|_, entry| entry.last_used > cutoff);
+            remaining += bucket.len();
+            !bucket.is_empty()
+        });
+        self.count = remaining;
+        if self.count >= MAX_SHAPED_LINE_CACHE_ENTRIES {
             self.entries.clear();
+            self.count = 0;
         }
     }
 }
@@ -132,13 +139,9 @@ impl ShapedLineCache {
         text: &str,
         build: impl FnOnce() -> ShapedLine,
     ) -> Arc<ShapedLine> {
-        let key = ShapedLineKey {
-            kind,
-            text: text.to_owned(),
-        };
         if let Ok(mut guard) = self.inner.lock() {
             let tick = guard.next_tick();
-            if let Some(entry) = guard.entries.get_mut(&key) {
+            if let Some(entry) = guard.entries.get_mut(&kind).and_then(|b| b.get_mut(text)) {
                 entry.last_used = tick;
                 let res = entry.shaped.clone();
                 guard.hits += 1;
@@ -149,16 +152,22 @@ impl ShapedLineCache {
         if let Ok(mut guard) = self.inner.lock() {
             guard.misses += 1;
             let tick = guard.next_tick();
-            if guard.entries.len() >= MAX_SHAPED_LINE_CACHE_ENTRIES {
+            if guard.count >= MAX_SHAPED_LINE_CACHE_ENTRIES {
                 guard.evict_lru_half();
             }
-            guard.entries.insert(
-                key,
-                ShapedLineEntry {
-                    shaped: shaped.clone(),
-                    last_used: tick,
-                },
-            );
+            let bucket = guard.entries.entry(kind).or_default();
+            let existed = bucket
+                .insert(
+                    text.to_owned(),
+                    ShapedLineEntry {
+                        shaped: shaped.clone(),
+                        last_used: tick,
+                    },
+                )
+                .is_some();
+            if !existed {
+                guard.count += 1;
+            }
         }
         shaped
     }
@@ -173,7 +182,7 @@ impl ShapedLineCache {
             |guard| ShapedLineCacheStats {
                 hits: guard.hits,
                 misses: guard.misses,
-                entries: guard.entries.len(),
+                entries: guard.count,
             },
         )
     }
@@ -181,6 +190,7 @@ impl ShapedLineCache {
     pub fn clear(&self) {
         if let Ok(mut guard) = self.inner.lock() {
             guard.entries.clear();
+            guard.count = 0;
         }
     }
 }

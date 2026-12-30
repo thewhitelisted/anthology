@@ -1,5 +1,6 @@
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
 
 use anthology_parse::{Block, BlockKind, BlockNode, Document, Inline, Span, TaskState};
@@ -10,7 +11,75 @@ use crate::reveal::{
     snap_to_grapheme_back, snap_to_grapheme_forward, span_line_bounds, task_line,
     transient_nested_list_item_marker,
 };
-use crate::shaper::{Emphasis, InlineBoxKind, MathErrorInfo, MathMeasure, RunStyle, TextShaper};
+use crate::shaper::{
+    BoxSize, Emphasis, InlineBoxKind, MathErrorInfo, MathMeasure, RunStyle, TextShaper,
+};
+
+pub(crate) struct FastHasher(u64);
+
+impl Default for FastHasher {
+    #[inline]
+    fn default() -> Self {
+        Self(0xcbf29ce484222325)
+    }
+}
+
+impl FastHasher {
+    const K: u64 = 0x517cc1b727220a95;
+
+    #[inline]
+    fn add_word(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(Self::K);
+    }
+}
+
+impl Hasher for FastHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        while bytes.len() >= 8 {
+            let word = u64::from_ne_bytes([
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            ]);
+            self.add_word(word);
+            bytes = &bytes[8..];
+        }
+        if bytes.len() >= 4 {
+            let word = u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            self.add_word(u64::from(word));
+            bytes = &bytes[4..];
+        }
+        for &b in bytes {
+            self.add_word(u64::from(b));
+        }
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.add_word(i as u64);
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.add_word(i);
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.add_word(u64::from(i));
+    }
+
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.add_word(u64::from(i));
+    }
+}
+
+pub(crate) type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BoxKind {
@@ -91,27 +160,29 @@ pub struct LineBlockStyle {
     pub task_text_start: Option<usize>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LogicalRun {
     pub range: Range<usize>,
     pub kind: RunKind,
     pub pill_slot: bool,
+    pub measured_box: Option<BoxSize>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CollapsedBlock {
     pub range: Range<usize>,
     pub box_kind: BoxKind,
+    pub measured_box: Option<BoxSize>,
 }
 
-type LineMarks<T> = BTreeMap<usize, Vec<(Range<usize>, T)>>;
+type LineMarks<T> = FastMap<usize, Vec<(Range<usize>, T)>>;
 
 pub(crate) struct DocumentDecorations {
-    pub collapsed: BTreeMap<usize, CollapsedBlock>,
+    pub collapsed: FastMap<usize, CollapsedBlock>,
     pub math_errors: Vec<MathErrorSpan>,
-    line_styles: BTreeMap<usize, RunStyle>,
-    line_block_styles: BTreeMap<usize, LineBlockStyle>,
-    line_decorations: BTreeMap<usize, Vec<LogicalRun>>,
+    line_styles: FastMap<usize, RunStyle>,
+    line_block_styles: FastMap<usize, LineBlockStyle>,
+    line_decorations: FastMap<usize, Vec<LogicalRun>>,
     line_emphasis: LineMarks<Emphasis>,
 }
 
@@ -133,12 +204,12 @@ impl DocumentDecorations {
         shaper: &S,
         classify: TokenClassifier,
     ) -> Self {
-        let mut collapsed = BTreeMap::new();
+        let mut collapsed = FastMap::default();
         let mut math_errors = Vec::new();
-        let mut line_styles = BTreeMap::new();
-        let mut line_block_styles: BTreeMap<usize, LineBlockStyle> = BTreeMap::new();
-        let mut line_decorations: BTreeMap<usize, Vec<LogicalRun>> = BTreeMap::new();
-        let mut line_emphasis: LineMarks<Emphasis> = BTreeMap::new();
+        let mut line_styles = FastMap::default();
+        let mut line_block_styles: FastMap<usize, LineBlockStyle> = FastMap::default();
+        let mut line_decorations: FastMap<usize, Vec<LogicalRun>> = FastMap::default();
+        let mut line_emphasis: LineMarks<Emphasis> = FastMap::default();
         let len = text.len_bytes();
 
         for block in blocks {
@@ -185,6 +256,7 @@ impl DocumentDecorations {
                                             tags: fm.tags.clone(),
                                             aliases: fm.aliases.clone(),
                                         },
+                                        measured_box: None,
                                     },
                                 );
                             }
@@ -202,12 +274,13 @@ impl DocumentDecorations {
                                     .slice(content.span.start..content.span.end)
                                     .unwrap_or_default();
                                 match shaper.measure_math(&tex, true) {
-                                    MathMeasure::Box(_) => {
+                                    MathMeasure::Box(size) => {
                                         collapsed.insert(
                                             first_line,
                                             CollapsedBlock {
                                                 range: start..end,
                                                 box_kind: BoxKind::DisplayMath { tex },
+                                                measured_box: Some(size),
                                             },
                                         );
                                         continue;
@@ -248,9 +321,16 @@ impl DocumentDecorations {
                     );
                 }
 
-                let own_line = task_line(text, &block, idx);
+                let mut own_line_loaded = false;
+                let mut own_line: Option<Range<usize>> = None;
 
                 for inline in &node.inlines {
+                    if !own_line_loaded
+                        && matches!(inline, Inline::TaskToken { .. } | Inline::Priority { .. })
+                    {
+                        own_line = task_line(text, &block, idx);
+                        own_line_loaded = true;
+                    }
                     collect_inline_decorations(
                         text,
                         inline,
@@ -315,6 +395,17 @@ impl DocumentDecorations {
         if content_range.is_empty() {
             return Vec::new();
         }
+        let line_decs = self.line_decorations.get(&line);
+        let line_emps = self.line_emphasis.get(&line);
+        if line_decs.is_none() && line_emps.is_none() {
+            return vec![LogicalRun {
+                range: content_range,
+                kind: RunKind::Text(base),
+                pill_slot: false,
+                measured_box: None,
+            }];
+        }
+
         let clamp = |range: &Range<usize>| {
             let s = snap_to_grapheme_back(text, range.start.max(content_range.start))
                 .max(content_range.start);
@@ -323,41 +414,47 @@ impl DocumentDecorations {
             (s < e).then_some(s..e)
         };
 
-        let mut clamped: Vec<LogicalRun> = self
-            .line_decorations
-            .get(&line)
-            .into_iter()
-            .flatten()
-            .filter_map(|run| {
-                clamp(&run.range).map(|range| LogicalRun {
-                    range,
-                    kind: run.kind.clone(),
-                    pill_slot: run.pill_slot,
-                })
-            })
-            .collect();
-
-        clamped.sort_by_key(|r| (Reverse(r.range.len()), decoration_precedence(&r.kind)));
-
-        let marks: Vec<(Range<usize>, Emphasis)> = self
-            .line_emphasis
-            .get(&line)
-            .into_iter()
-            .flatten()
-            .filter_map(|(range, emphasis)| clamp(range).map(|r| (r, *emphasis)))
-            .collect();
-
         let mut segments = vec![LogicalRun {
             range: content_range.clone(),
             kind: RunKind::Text(base),
             pill_slot: false,
+            measured_box: None,
         }];
 
-        for dec in clamped {
-            segments = paint_decoration(segments, dec);
+        if let Some(decs) = line_decs {
+            let mut clamped: Vec<LogicalRun> = decs
+                .iter()
+                .filter_map(|run| {
+                    clamp(&run.range).map(|range| LogicalRun {
+                        range,
+                        kind: run.kind.clone(),
+                        pill_slot: run.pill_slot,
+                        measured_box: run.measured_box,
+                    })
+                })
+                .collect();
+
+            clamped.sort_by_key(|r| (Reverse(r.range.len()), decoration_precedence(&r.kind)));
+
+            let mut scratch = Vec::with_capacity(clamped.len() * 2 + 2);
+            for dec in clamped {
+                paint_decoration_into(&mut segments, dec, &mut scratch);
+                std::mem::swap(&mut segments, &mut scratch);
+            }
+            segments = coalesce_runs(segments);
         }
 
-        coalesce_runs(apply_emphasis(coalesce_runs(segments), &marks))
+        if let Some(emps) = line_emps {
+            let marks: Vec<(Range<usize>, Emphasis)> = emps
+                .iter()
+                .filter_map(|(range, emphasis)| clamp(range).map(|r| (r, *emphasis)))
+                .collect();
+            if !marks.is_empty() {
+                segments = coalesce_runs(apply_emphasis(segments, &marks));
+            }
+        }
+
+        segments
     }
 }
 
@@ -370,11 +467,15 @@ fn decoration_precedence(kind: &RunKind) -> u8 {
     }
 }
 
-fn paint_decoration(segments: Vec<LogicalRun>, dec: LogicalRun) -> Vec<LogicalRun> {
-    let mut out = Vec::with_capacity(segments.len() + 2);
+fn paint_decoration_into(
+    segments: &mut Vec<LogicalRun>,
+    dec: LogicalRun,
+    out: &mut Vec<LogicalRun>,
+) {
+    out.clear();
     let mut placed = false;
 
-    for seg in segments {
+    for seg in segments.drain(..) {
         if seg.range.end <= dec.range.start {
             out.push(seg);
             continue;
@@ -392,6 +493,7 @@ fn paint_decoration(segments: Vec<LogicalRun>, dec: LogicalRun) -> Vec<LogicalRu
                 range: seg.range.start..dec.range.start,
                 kind: seg.kind.clone(),
                 pill_slot: seg.pill_slot,
+                measured_box: seg.measured_box,
             });
         }
         if !placed {
@@ -403,6 +505,7 @@ fn paint_decoration(segments: Vec<LogicalRun>, dec: LogicalRun) -> Vec<LogicalRu
                 range: dec.range.end..seg.range.end,
                 kind: seg.kind,
                 pill_slot: seg.pill_slot,
+                measured_box: seg.measured_box,
             });
         }
     }
@@ -410,8 +513,6 @@ fn paint_decoration(segments: Vec<LogicalRun>, dec: LogicalRun) -> Vec<LogicalRu
     if !placed {
         out.push(dec);
     }
-
-    out
 }
 
 fn apply_emphasis(
@@ -449,6 +550,7 @@ fn apply_emphasis(
                 range: piece[0]..piece[1],
                 kind: RunKind::Text(style.with_emphasis(emphasis)),
                 pill_slot: false,
+                measured_box: None,
             });
         }
     }
@@ -479,7 +581,7 @@ fn record_line_block_style(
     kind: &BlockKind,
     first_line: usize,
     last_line: usize,
-    out: &mut BTreeMap<usize, LineBlockStyle>,
+    out: &mut FastMap<usize, LineBlockStyle>,
 ) {
     match kind {
         BlockKind::BlockQuote => {
@@ -553,7 +655,7 @@ fn collect_block_decorations(
     last_line: usize,
     bq_depth: u8,
     reveal: &RevealState,
-    out: &mut BTreeMap<usize, Vec<LogicalRun>>,
+    out: &mut FastMap<usize, Vec<LogicalRun>>,
 ) {
     match &node.kind {
         BlockKind::Heading { content, .. } => {
@@ -689,7 +791,7 @@ fn collect_inline_decorations<S: TextShaper>(
     reveal: &RevealState,
     shaper: &S,
     classify: TokenClassifier,
-    out: &mut BTreeMap<usize, Vec<LogicalRun>>,
+    out: &mut FastMap<usize, Vec<LogicalRun>>,
     emphasis_out: &mut LineMarks<Emphasis>,
     math_errors: &mut Vec<MathErrorSpan>,
 ) {
@@ -768,19 +870,20 @@ fn collect_inline_decorations<S: TextShaper>(
                     .slice(content.span.start..content.span.end)
                     .unwrap_or_default();
                 match shaper.measure_math(&tex, *display) {
-                    MathMeasure::Box(_) => {
+                    MathMeasure::Box(size) => {
                         let box_kind = if *display {
                             BoxKind::DisplayMath { tex }
                         } else {
                             BoxKind::InlineMath { tex }
                         };
                         let kind = RunKind::InlineBox(box_kind);
-                        push_span_across_lines(
+                        push_span_across_lines_with_box(
                             text,
                             first_line,
                             last_line,
                             span.start..span.end,
                             &kind,
+                            Some(size),
                             out,
                         );
                     }
@@ -920,7 +1023,7 @@ fn collect_inline_decorations<S: TextShaper>(
             let raw = text.slice(span.start..span.end).unwrap_or_default();
             match classify(&raw) {
                 TokenClass::Pill => {
-                    push_pill_slot(text, first_line, last_line, span, revealed, out);
+                    push_pill_slot_raw(text, first_line, last_line, span, raw, revealed, out);
                 }
                 TokenClass::Invalid => push_span_across_lines(
                     text,
@@ -999,9 +1102,21 @@ fn push_pill_slot(
     last_line: usize,
     span: Span,
     revealed: bool,
-    out: &mut BTreeMap<usize, Vec<LogicalRun>>,
+    out: &mut FastMap<usize, Vec<LogicalRun>>,
 ) {
     let raw = text.slice(span.start..span.end).unwrap_or_default();
+    push_pill_slot_raw(text, first_line, last_line, span, raw, revealed, out);
+}
+
+fn push_pill_slot_raw(
+    text: &Content,
+    first_line: usize,
+    last_line: usize,
+    span: Span,
+    raw: String,
+    revealed: bool,
+    out: &mut FastMap<usize, Vec<LogicalRun>>,
+) {
     let kind = if revealed {
         RunKind::Text(RunStyle::PillToken)
     } else {
@@ -1018,6 +1133,7 @@ fn push_pill_slot(
                 range: s..e,
                 kind: kind.clone(),
                 pill_slot: true,
+                measured_box: None,
             });
         }
     }
@@ -1029,7 +1145,19 @@ fn push_span_across_lines(
     last_line: usize,
     range: Range<usize>,
     kind: &RunKind,
-    out: &mut BTreeMap<usize, Vec<LogicalRun>>,
+    out: &mut FastMap<usize, Vec<LogicalRun>>,
+) {
+    push_span_across_lines_with_box(text, first_line, last_line, range, kind, None, out);
+}
+
+fn push_span_across_lines_with_box(
+    text: &Content,
+    first_line: usize,
+    last_line: usize,
+    range: Range<usize>,
+    kind: &RunKind,
+    measured_box: Option<BoxSize>,
+    out: &mut FastMap<usize, Vec<LogicalRun>>,
 ) {
     if range.start >= range.end {
         return;
@@ -1041,13 +1169,18 @@ fn push_span_across_lines(
         let s = range.start.max(lc.start);
         let e = range.end.min(lc.end);
         if s < e {
-            push_dec(out, line, s..e, kind.clone());
+            out.entry(line).or_default().push(LogicalRun {
+                range: s..e,
+                kind: kind.clone(),
+                pill_slot: false,
+                measured_box,
+            });
         }
     }
 }
 
 fn push_dec(
-    out: &mut BTreeMap<usize, Vec<LogicalRun>>,
+    out: &mut FastMap<usize, Vec<LogicalRun>>,
     line: usize,
     range: Range<usize>,
     kind: RunKind,
@@ -1057,6 +1190,7 @@ fn push_dec(
             range,
             kind,
             pill_slot: false,
+            measured_box: None,
         });
     }
 }
@@ -1070,6 +1204,7 @@ mod tests {
             range,
             kind: RunKind::Text(style),
             pill_slot: false,
+            measured_box: None,
         }
     }
 
@@ -1079,6 +1214,7 @@ mod tests {
             range: 4..8,
             kind: RunKind::Text(RunStyle::PillToken),
             pill_slot: true,
+            measured_box: None,
         };
         let segments = vec![
             text(0..4, RunStyle::BODY),

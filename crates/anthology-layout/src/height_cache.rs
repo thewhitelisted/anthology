@@ -1,15 +1,18 @@
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
+use std::sync::Arc;
 
-use anthology_parse::{Block, BlockKind, Document, Inline};
+use anthology_parse::{Block, BlockKind, BlockRef, Document, Inline};
 use anthology_text::Content;
 
 use crate::layout::{
     CaretStop, Layout, LayoutConfig, VisualLine, VisualLineLayout, layout_line_range,
 };
 use crate::reveal::{CursorState, RevealState, compute_reveal, span_line_bounds};
-use crate::runs::{DocumentDecorations, InlineRun, LineBlockStyle, MathErrorSpan, TokenClassifier};
+use crate::runs::{
+    DocumentDecorations, FastHasher, FastMap, InlineRun, LineBlockStyle, MathErrorSpan,
+    TokenClassifier,
+};
 use crate::shaper::{RunStyle, TextShaper, sanitize_positive};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -64,16 +67,82 @@ pub struct CacheSyncStats {
 #[derive(Debug, Clone, Default)]
 pub struct BlockHeightCache {
     entries: Vec<CachedBlock>,
-    cache: HashMap<BlockCacheKey, CachedMetrics>,
+    cache: FastMap<BlockCacheKey, Arc<CachedMetrics>>,
     total_height: f32,
     total_visual_lines: usize,
     last_stats: CacheSyncStats,
+    text_scratch: Vec<u8>,
 }
 
-struct Segment {
+enum SegmentBlocks<'a> {
+    Empty,
+    One(BlockRef<'a>),
+    Many(Vec<BlockRef<'a>>),
+}
+
+impl<'a> SegmentBlocks<'a> {
+    fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Empty => 0,
+            Self::One(_) => 1,
+            Self::Many(v) => v.len(),
+        }
+    }
+
+    fn push(&mut self, block: BlockRef<'a>) {
+        match self {
+            Self::Empty => *self = Self::One(block),
+            Self::One(first) => *self = Self::Many(vec![*first, block]),
+            Self::Many(v) => v.push(block),
+        }
+    }
+
+    fn as_slice(&self) -> &[BlockRef<'a>] {
+        match self {
+            Self::Empty => &[],
+            Self::One(b) => std::slice::from_ref(b),
+            Self::Many(v) => v.as_slice(),
+        }
+    }
+
+    fn to_owned_blocks(&self) -> Vec<Block> {
+        self.as_slice()
+            .iter()
+            .map(BlockRef::to_owned_block)
+            .collect()
+    }
+}
+
+struct Segment<'a> {
     logical_lines: Range<usize>,
     byte_range: Range<usize>,
-    blocks: Vec<Block>,
+    blocks: SegmentBlocks<'a>,
+}
+
+fn take_reusable_entry(
+    old_entries: &mut [CachedBlock],
+    used: &mut [bool],
+    idx: usize,
+    key: BlockCacheKey,
+) -> Option<(Vec<f32>, Vec<VisualLine>, usize)> {
+    for probe in [idx, idx.wrapping_sub(1), idx + 1] {
+        if let Some(entry) = old_entries.get_mut(probe)
+            && !used[probe]
+            && entry.key == key
+        {
+            used[probe] = true;
+            return Some((
+                std::mem::take(&mut entry.line_heights),
+                std::mem::take(&mut entry.line_ranges),
+                entry.byte_range.start,
+            ));
+        }
+    }
+    None
 }
 
 impl BlockHeightCache {
@@ -96,16 +165,22 @@ impl BlockHeightCache {
         let classify_addr = classify as usize;
         let segments = partition_segments(text, document);
 
+        let mut text_bytes = std::mem::take(&mut self.text_scratch);
+        text.copy_bytes_into(&mut text_bytes);
+
+        let mut old_entries = std::mem::take(&mut self.entries);
+        let mut used = vec![false; old_entries.len()];
         let mut next_entries = Vec::with_capacity(segments.len());
-        let mut next_cache = HashMap::with_capacity(segments.len());
+        let mut next_cache: FastMap<BlockCacheKey, Arc<CachedMetrics>> =
+            FastMap::with_capacity_and_hasher(document.block_count() + 4, Default::default());
         let mut stats = CacheSyncStats::default();
         let mut y = 0.0_f32;
         let mut visual_index = 0usize;
-        let text_len = text.len_bytes();
+        let text_len = text_bytes.len();
 
-        for seg in segments {
+        for (seg_idx, seg) in segments.into_iter().enumerate() {
             let key = build_key(
-                text,
+                &text_bytes,
                 &seg,
                 &reveal,
                 max_width_bits,
@@ -114,37 +189,70 @@ impl BlockHeightCache {
             );
             let metrics = if let Some(hit) = self.cache.get(&key) {
                 stats.hits += 1;
-                hit.clone()
+                next_cache.entry(key).or_insert_with(|| Arc::clone(hit));
+                hit
             } else {
                 stats.misses += 1;
-                compute_segment_metrics(text, &seg, &reveal, shaper, max_width, classify)
+                let computed = Arc::new(compute_segment_metrics(
+                    text, &seg, &reveal, shaper, max_width, classify,
+                ));
+                next_cache.entry(key).or_insert(computed)
             };
-            next_cache.insert(key, metrics.clone());
 
             let y_start = y;
             let visual_start = visual_index;
-            let mut line_heights = Vec::with_capacity(metrics.lines.len());
-            let mut line_ranges = Vec::with_capacity(metrics.lines.len());
-            for line in &metrics.lines {
-                y += line.height;
-                line_heights.push(line.height);
-                line_ranges.push(VisualLine::new(
-                    seg.byte_range.start + line.rel_start,
-                    seg.byte_range.start + line.rel_end,
-                ));
-                visual_index += 1;
+            if let Some((line_heights, mut line_ranges, old_base)) =
+                take_reusable_entry(&mut old_entries, &mut used, seg_idx, key)
+                && line_heights.len() == metrics.lines.len()
+            {
+                let new_base = seg.byte_range.start;
+                if old_base != new_base {
+                    let delta = new_base.wrapping_sub(old_base);
+                    for vr in &mut line_ranges {
+                        vr.start = vr.start.wrapping_add(delta);
+                        vr.end = vr.end.wrapping_add(delta);
+                    }
+                }
+                for &h in &line_heights {
+                    y += h;
+                }
+                visual_index += line_heights.len();
+                next_entries.push(CachedBlock {
+                    byte_range: seg.byte_range,
+                    logical_lines: seg.logical_lines,
+                    visual_lines: visual_start..visual_index,
+                    y_start,
+                    height: y - y_start,
+                    line_heights,
+                    line_ranges,
+                    key,
+                });
+            } else {
+                let mut line_heights = Vec::with_capacity(metrics.lines.len());
+                let mut line_ranges = Vec::with_capacity(metrics.lines.len());
+                for line in &metrics.lines {
+                    y += line.height;
+                    line_heights.push(line.height);
+                    line_ranges.push(VisualLine::new(
+                        seg.byte_range.start + line.rel_start,
+                        seg.byte_range.start + line.rel_end,
+                    ));
+                    visual_index += 1;
+                }
+                next_entries.push(CachedBlock {
+                    byte_range: seg.byte_range,
+                    logical_lines: seg.logical_lines,
+                    visual_lines: visual_start..visual_index,
+                    y_start,
+                    height: y - y_start,
+                    line_heights,
+                    line_ranges,
+                    key,
+                });
             }
-            next_entries.push(CachedBlock {
-                byte_range: seg.byte_range,
-                logical_lines: seg.logical_lines,
-                visual_lines: visual_start..visual_index,
-                y_start,
-                height: y - y_start,
-                line_heights,
-                line_ranges,
-                key,
-            });
         }
+
+        self.text_scratch = text_bytes;
 
         if next_entries.is_empty() {
             let base_height =
@@ -195,18 +303,22 @@ impl BlockHeightCache {
         let classify_addr = classify as usize;
         let segments = partition_segments(text, document);
 
+        let mut text_bytes = std::mem::take(&mut self.text_scratch);
+        text.copy_bytes_into(&mut text_bytes);
+
         let mut next_entries = Vec::with_capacity(segments.len());
-        let mut next_cache = HashMap::with_capacity(segments.len());
+        let mut next_cache: FastMap<BlockCacheKey, Arc<CachedMetrics>> =
+            FastMap::with_capacity_and_hasher(document.block_count() + 4, Default::default());
         let mut stats = CacheSyncStats::default();
         let mut y = 0.0_f32;
         let mut visual_index = 0usize;
-        let text_len = text.len_bytes();
+        let text_len = text_bytes.len();
         let mut lines: Vec<VisualLineLayout> = Vec::with_capacity(self.total_visual_lines);
         let mut math_errors: Vec<MathErrorSpan> = Vec::new();
 
         for seg in segments {
             let key = build_key(
-                text,
+                &text_bytes,
                 &seg,
                 &reveal,
                 max_width_bits,
@@ -215,12 +327,15 @@ impl BlockHeightCache {
             );
             let metrics = if let Some(hit) = self.cache.get(&key) {
                 stats.hits += 1;
-                hit.clone()
+                next_cache.entry(key).or_insert_with(|| Arc::clone(hit));
+                hit
             } else {
                 stats.misses += 1;
-                compute_segment_metrics(text, &seg, &reveal, shaper, max_width, classify)
+                let computed = Arc::new(compute_segment_metrics(
+                    text, &seg, &reveal, shaper, max_width, classify,
+                ));
+                next_cache.entry(key).or_insert(computed)
             };
-            next_cache.insert(key, metrics.clone());
 
             let base = seg.byte_range.start;
             let logical_base = seg.logical_lines.start;
@@ -336,6 +451,7 @@ impl BlockHeightCache {
             });
         }
 
+        self.text_scratch = text_bytes;
         self.entries = next_entries;
         self.cache = next_cache;
         self.total_height = y;
@@ -465,16 +581,17 @@ impl BlockHeightCache {
     }
 }
 
-fn partition_segments(text: &Content, document: &Document) -> Vec<Segment> {
+fn partition_segments<'a>(text: &Content, document: &'a Document) -> Vec<Segment<'a>> {
     let line_count = text.line_count();
-    let mut grouped: Vec<(Range<usize>, Vec<Block>)> = Vec::new();
-    for block in document.blocks() {
+    let mut grouped: Vec<(Range<usize>, SegmentBlocks<'a>)> =
+        Vec::with_capacity(document.block_count());
+    document.visit_blocks_in_range(0..document.len, |block| {
         let Some((first_line, last_line)) = span_line_bounds(text, block.span()) else {
-            continue;
+            return;
         };
         let line_range = first_line..(last_line + 1).min(line_count);
         if line_range.is_empty() {
-            continue;
+            return;
         }
         if let Some((prev_range, prev_blocks)) = grouped.last_mut()
             && line_range.start < prev_range.end
@@ -482,53 +599,58 @@ fn partition_segments(text: &Content, document: &Document) -> Vec<Segment> {
             prev_range.end = prev_range.end.max(line_range.end);
             prev_blocks.push(block);
         } else {
-            grouped.push((line_range, vec![block]));
+            grouped.push((line_range, SegmentBlocks::One(block)));
         }
-    }
+    });
 
-    let mut segments = Vec::new();
+    let mut segments = Vec::with_capacity(grouped.len() * 2 + 1);
     let mut cursor_line = 0usize;
+    let mut cursor_byte = 0usize;
     for (line_range, blocks) in grouped {
         if cursor_line < line_range.start {
-            segments.push(make_segment(
-                text,
-                cursor_line..line_range.start,
-                Vec::new(),
-            ));
+            let end_byte = text.line_start_byte(line_range.start);
+            segments.push(Segment {
+                logical_lines: cursor_line..line_range.start,
+                byte_range: cursor_byte..end_byte,
+                blocks: SegmentBlocks::Empty,
+            });
+            cursor_byte = end_byte;
         }
+        let end_byte = text.line_start_byte(line_range.end);
         cursor_line = line_range.end;
-        segments.push(make_segment(text, line_range, blocks));
+        segments.push(Segment {
+            logical_lines: line_range,
+            byte_range: cursor_byte..end_byte,
+            blocks,
+        });
+        cursor_byte = end_byte;
     }
     if cursor_line < line_count {
-        segments.push(make_segment(text, cursor_line..line_count, Vec::new()));
+        let end_byte = text.len_bytes();
+        segments.push(Segment {
+            logical_lines: cursor_line..line_count,
+            byte_range: cursor_byte..end_byte,
+            blocks: SegmentBlocks::Empty,
+        });
     }
     segments
 }
 
-fn make_segment(text: &Content, logical_lines: Range<usize>, blocks: Vec<Block>) -> Segment {
-    let start = text.line_range(logical_lines.start).map_or(0, |r| r.start);
-    let end = logical_lines
-        .end
-        .checked_sub(1)
-        .and_then(|last| text.line_range(last).ok())
-        .map_or(start, |r| r.end);
-    Segment {
-        logical_lines,
-        byte_range: start..end,
-        blocks,
-    }
-}
-
 fn compute_segment_metrics<S: TextShaper>(
     text: &Content,
-    seg: &Segment,
+    seg: &Segment<'_>,
     reveal: &RevealState,
     shaper: &S,
     max_width: Option<f32>,
     classify: TokenClassifier,
 ) -> CachedMetrics {
-    let decorations =
-        DocumentDecorations::build_for_blocks(text, seg.blocks.clone(), reveal, shaper, classify);
+    let decorations = DocumentDecorations::build_for_blocks(
+        text,
+        seg.blocks.to_owned_blocks(),
+        reveal,
+        shaper,
+        classify,
+    );
     let mut visual_lines: Vec<VisualLineLayout> = Vec::new();
     layout_line_range(
         text,
@@ -586,58 +708,54 @@ fn compute_segment_metrics<S: TextShaper>(
     CachedMetrics { lines, math_errors }
 }
 
-struct FnvHasher(u64);
-
-impl FnvHasher {
-    const fn new() -> Self {
-        Self(0xcbf29ce484222325)
-    }
-}
-
-impl Hasher for FnvHasher {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.0 ^= u64::from(b);
-            self.0 = self.0.wrapping_mul(0x100000001b3);
-        }
-    }
-}
-
 fn build_key(
-    text: &Content,
-    seg: &Segment,
+    text_bytes: &[u8],
+    seg: &Segment<'_>,
     reveal: &RevealState,
     max_width_bits: Option<u32>,
     classify_addr: usize,
     at_eof: bool,
 ) -> BlockCacheKey {
-    let mut content_hasher = FnvHasher::new();
-    let slice = text.slice(seg.byte_range.clone()).unwrap_or_default();
-    slice.hash(&mut content_hasher);
+    let mut content_hasher = FastHasher::default();
+    if let Some(slice) = text_bytes.get(seg.byte_range.clone()) {
+        content_hasher.write(slice);
+    }
     seg.logical_lines.len().hash(&mut content_hasher);
 
-    let mut ast_hasher = FnvHasher::new();
-    let base = seg.byte_range.start;
-    seg.blocks.len().hash(&mut ast_hasher);
-    for block in &seg.blocks {
-        block.len().hash(&mut ast_hasher);
-        for node in block.nodes() {
-            node.span.start.saturating_sub(base).hash(&mut ast_hasher);
-            node.span.end.saturating_sub(base).hash(&mut ast_hasher);
-            hash_block_kind(&node.kind, base, &mut ast_hasher);
-            node.inlines.len().hash(&mut ast_hasher);
-            for inline in &node.inlines {
-                hash_inline(inline, base, &mut ast_hasher);
+    let ast_hash = if seg.blocks.is_empty() {
+        0
+    } else {
+        let mut ast_hasher = FastHasher::default();
+        let base = seg.byte_range.start;
+        seg.blocks.len().hash(&mut ast_hasher);
+        for block_ref in seg.blocks.as_slice() {
+            let block_offset = block_ref.offset();
+            let rel = block_ref.relative();
+            rel.len().hash(&mut ast_hasher);
+            for node in rel.nodes() {
+                node.span
+                    .start
+                    .saturating_add(block_offset)
+                    .saturating_sub(base)
+                    .hash(&mut ast_hasher);
+                node.span
+                    .end
+                    .saturating_add(block_offset)
+                    .saturating_sub(base)
+                    .hash(&mut ast_hasher);
+                hash_block_kind(&node.kind, block_offset, base, &mut ast_hasher);
+                node.inlines.len().hash(&mut ast_hasher);
+                for inline in &node.inlines {
+                    hash_inline(inline, block_offset, base, &mut ast_hasher);
+                }
             }
         }
-    }
+        ast_hasher.finish()
+    };
 
-    let mut reveal_hasher = FnvHasher::new();
+    let base = seg.byte_range.start;
     let first_line = seg.logical_lines.start;
+    let mut reveal_hasher = FastHasher::default();
     for line in reveal.touched_lines_in(seg.logical_lines.clone()) {
         (line - first_line).hash(&mut reveal_hasher);
     }
@@ -658,7 +776,7 @@ fn build_key(
 
     BlockCacheKey {
         content_hash: content_hasher.finish(),
-        ast_hash: ast_hasher.finish(),
+        ast_hash,
         reveal_hash: reveal_hasher.finish(),
         max_width_bits,
         classify_addr,
@@ -667,48 +785,53 @@ fn build_key(
     }
 }
 
-fn hash_block_kind(kind: &BlockKind, base: usize, h: &mut impl Hasher) {
+#[inline]
+fn rel_pos(pos: usize, block_offset: usize, base: usize) -> usize {
+    pos.saturating_add(block_offset).saturating_sub(base)
+}
+
+fn hash_block_kind(kind: &BlockKind, block_offset: usize, base: usize, h: &mut impl Hasher) {
     std::mem::discriminant(kind).hash(h);
     match kind {
         BlockKind::Frontmatter(fm) => {
-            fm.yaml.start.saturating_sub(base).hash(h);
-            fm.yaml.end.saturating_sub(base).hash(h);
+            rel_pos(fm.yaml.start, block_offset, base).hash(h);
+            rel_pos(fm.yaml.end, block_offset, base).hash(h);
             fm.tags.hash(h);
             fm.aliases.hash(h);
         }
         BlockKind::Heading { level, content } => {
             level.hash(h);
-            content.span.start.saturating_sub(base).hash(h);
-            content.span.end.saturating_sub(base).hash(h);
+            rel_pos(content.span.start, block_offset, base).hash(h);
+            rel_pos(content.span.end, block_offset, base).hash(h);
             content.lines.len().hash(h);
         }
         BlockKind::List { ordered } => ordered.hash(h),
         BlockKind::ListItem(item) => {
             item.depth.hash(h);
-            item.marker.start.saturating_sub(base).hash(h);
-            item.marker.end.saturating_sub(base).hash(h);
+            rel_pos(item.marker.start, block_offset, base).hash(h);
+            rel_pos(item.marker.end, block_offset, base).hash(h);
             if let Some(task) = item.task {
                 std::mem::discriminant(&task.state).hash(h);
-                task.checkbox.start.saturating_sub(base).hash(h);
-                task.checkbox.end.saturating_sub(base).hash(h);
+                rel_pos(task.checkbox.start, block_offset, base).hash(h);
+                rel_pos(task.checkbox.end, block_offset, base).hash(h);
             }
         }
         BlockKind::FencedCode { info, content } => {
             if let Some(span) = info {
-                span.start.saturating_sub(base).hash(h);
-                span.end.saturating_sub(base).hash(h);
+                rel_pos(span.start, block_offset, base).hash(h);
+                rel_pos(span.end, block_offset, base).hash(h);
             }
-            content.span.start.saturating_sub(base).hash(h);
-            content.span.end.saturating_sub(base).hash(h);
+            rel_pos(content.span.start, block_offset, base).hash(h);
+            rel_pos(content.span.end, block_offset, base).hash(h);
         }
         BlockKind::IndentedCode { content } => {
-            content.span.start.saturating_sub(base).hash(h);
-            content.span.end.saturating_sub(base).hash(h);
+            rel_pos(content.span.start, block_offset, base).hash(h);
+            rel_pos(content.span.end, block_offset, base).hash(h);
         }
         BlockKind::DisplayMath { content, closed } => {
             closed.hash(h);
-            content.span.start.saturating_sub(base).hash(h);
-            content.span.end.saturating_sub(base).hash(h);
+            rel_pos(content.span.start, block_offset, base).hash(h);
+            rel_pos(content.span.end, block_offset, base).hash(h);
         }
         BlockKind::Paragraph
         | BlockKind::BlockQuote
@@ -718,27 +841,27 @@ fn hash_block_kind(kind: &BlockKind, base: usize, h: &mut impl Hasher) {
     }
 }
 
-fn hash_inline(inline: &Inline, base: usize, h: &mut impl Hasher) {
+fn hash_inline(inline: &Inline, block_offset: usize, base: usize, h: &mut impl Hasher) {
     std::mem::discriminant(inline).hash(h);
     let span = inline.span();
-    span.start.saturating_sub(base).hash(h);
-    span.end.saturating_sub(base).hash(h);
+    rel_pos(span.start, block_offset, base).hash(h);
+    rel_pos(span.end, block_offset, base).hash(h);
     match inline {
         Inline::Math {
             display, content, ..
         } => {
             display.hash(h);
-            content.span.start.saturating_sub(base).hash(h);
-            content.span.end.saturating_sub(base).hash(h);
+            rel_pos(content.span.start, block_offset, base).hash(h);
+            rel_pos(content.span.end, block_offset, base).hash(h);
         }
         Inline::Code { content, .. } => {
-            content.span.start.saturating_sub(base).hash(h);
-            content.span.end.saturating_sub(base).hash(h);
+            rel_pos(content.span.start, block_offset, base).hash(h);
+            rel_pos(content.span.end, block_offset, base).hash(h);
         }
         Inline::Link { label, image, .. } => {
             image.hash(h);
-            label.start.saturating_sub(base).hash(h);
-            label.end.saturating_sub(base).hash(h);
+            rel_pos(label.start, block_offset, base).hash(h);
+            rel_pos(label.end, block_offset, base).hash(h);
         }
         Inline::Emphasis {
             content, marker, ..
@@ -747,8 +870,8 @@ fn hash_inline(inline: &Inline, base: usize, h: &mut impl Hasher) {
             content, marker, ..
         } => {
             marker.hash(h);
-            content.start.saturating_sub(base).hash(h);
-            content.end.saturating_sub(base).hash(h);
+            rel_pos(content.start, block_offset, base).hash(h);
+            rel_pos(content.end, block_offset, base).hash(h);
         }
         _ => {}
     }
