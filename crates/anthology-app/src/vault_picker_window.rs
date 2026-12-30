@@ -19,7 +19,7 @@ use crate::vault::{DiskVault, VaultSource};
 use crate::vault_picker::{
     FolderPickOrigin, LocateAction, MISSING_LABEL, PICKER_HEADER, SHEET_W, VAULT_PICKER_TITLEBAR_H,
     VAULT_PICKER_WIN_H, VAULT_PICKER_WIN_W, VaultPickerState, VaultRegistryController, VaultSheet,
-    format_last_opened, shorten_home_path,
+    format_last_opened, format_with_commas, shorten_home_path,
 };
 use crate::versions::now_epoch_secs;
 use crate::workspace_view::{CloseActiveTab, WorkspaceView};
@@ -840,7 +840,7 @@ impl VaultPickerWindow {
                     let notes_label = if item.note_count == 1 {
                         "1 note".to_owned()
                     } else {
-                        format!("{} notes", item.note_count)
+                        format!("{} notes", format_with_commas(item.note_count))
                     };
                     let status_suffix = if self.is_vault_open_in_workspace(item.id, cx) {
                         "open in another window".to_owned()
@@ -1576,20 +1576,13 @@ impl Render for VaultPickerWindow {
             .flex()
             .flex_row()
             .items_center()
-            .justify_between()
+            .justify_end()
             .pl(px(78.0))
             .pr(px(14.0))
             .bg(theme.chrome)
             .border_b_1()
             .border_color(theme.border)
             .window_control_area(WindowControlArea::Drag)
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.text_secondary)
-                    .child(PICKER_HEADER),
-            )
             .when(self.state.can_dismiss, |el| {
                 el.child(
                     div()

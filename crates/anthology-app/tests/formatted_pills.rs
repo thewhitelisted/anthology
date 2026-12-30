@@ -103,16 +103,16 @@ fn every_pill_slot_is_its_formatted_label_plus_uniform_padding_and_margins() {
     assert_eq!(names, TOKENS);
     let expected_label_widths = [
         9.0 + 4.0 + 5.0 * PILL_W,
+        9.0 + 4.0 + 12.0 * PILL_W,
+        9.0 + 4.0 + 13.0 * PILL_W,
+        9.0 + 4.0 + 15.0 * PILL_W,
         9.0 + 4.0 + 8.0 * PILL_W,
-        9.0 + 4.0 + 5.0 * PILL_W,
-        9.0 + 4.0 + 11.0 * PILL_W,
-        10.0 * PILL_W,
-        10.0 * PILL_W,
-        5.0 * PILL_W,
-        4.0 * PILL_W,
-        4.0 * PILL_W,
+        9.0 + 4.0 + 8.0 * PILL_W,
+        6.0 * PILL_W,
+        3.0 * PILL_W,
+        3.0 * PILL_W,
         2.0 * PILL_W,
-        7.0 * PILL_W,
+        11.0 * PILL_W,
     ];
     for ((name, run), expected) in found.iter().zip(expected_label_widths) {
         let label = pill_label(name, TODAY);
@@ -142,9 +142,9 @@ fn every_pill_slot_is_its_formatted_label_plus_uniform_padding_and_margins() {
 fn dated_pills_are_narrower_than_their_raw_tokens() {
     for token in [
         "@sched(2026-12-13)",
-        "@due(2026-12-14)",
-        "@due(2026-12-05)",
-        "@sched(2027-12-05)",
+        "@sched(2026-12-14)",
+        "@sched(2026-12-05)",
+        "@due(2026-12-13)",
     ] {
         let slot = pill_box_width(token, TODAY, label_w);
         assert!(slot < label_w(token), "{token}: {slot}");
@@ -220,18 +220,21 @@ fn local_midnight_rollover_relabels_and_recolours_dated_pills() {
     assert_eq!(
         widths(&before),
         [
-            pill_footprint_width(13.0 + 5.0 * PILL_W),
+            pill_footprint_width(13.0 + 9.0 * PILL_W),
             pill_footprint_width(13.0 + 8.0 * PILL_W)
         ]
     );
     assert_eq!(
         widths(&after),
         [
-            pill_footprint_width(13.0 + 6.0 * PILL_W),
+            pill_footprint_width(13.0 + 14.0 * PILL_W),
             pill_footprint_width(13.0 + 5.0 * PILL_W)
         ]
     );
-    assert_eq!(pill_label("@due(2026-12-13)", next_day).text, "Dec 13");
+    assert_eq!(
+        pill_label("@due(2026-12-13)", next_day).text,
+        "Due Sun Dec 13"
+    );
     assert_eq!(pill_label("@sched(2026-12-14)", next_day).text, "Today");
     assert_eq!(
         pill_state("@due(2026-12-13)", TODAY, TaskTone::Active),

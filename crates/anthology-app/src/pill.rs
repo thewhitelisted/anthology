@@ -1,7 +1,7 @@
 use anthology_layout::TokenClass;
 use anthology_parse::Priority;
-use anthology_vault::dates::{MONTHS, RepeatRule, parse_date, parse_interval};
-use jiff::civil::Date;
+use anthology_vault::dates::{MONTHS, RepeatRule, Unit, parse_date, parse_interval};
+use jiff::civil::{Date, Weekday};
 
 use crate::theme::TaskTone;
 
@@ -80,6 +80,7 @@ pub fn invalid_token_error_message(token: &str) -> Option<String> {
 pub enum PillIcon {
     Calendar,
     Flag,
+    Repeat,
 }
 
 pub const PILL_ICON_SIZE: f32 = 9.0;
@@ -152,7 +153,44 @@ impl PillIcon {
                     (1.0 + ICON_STROKE, 5.5),
                 ]),
             ],
+            Self::Repeat => vec![
+                IconShape::Outline {
+                    x: 0.5,
+                    y: 1.5,
+                    w: s - 1.0,
+                    h: s - 3.0,
+                    radius: 2.0,
+                    stroke: ICON_STROKE,
+                },
+                IconShape::Polygon(vec![(s - 2.5, 0.0), (s - 0.5, 1.5), (s - 2.5, 3.0)]),
+                IconShape::Polygon(vec![(2.5, s - 3.0), (0.5, s - 1.5), (2.5, s)]),
+            ],
         }
+    }
+}
+
+fn short_weekday(weekday: Weekday) -> &'static str {
+    match weekday {
+        Weekday::Monday => "Mon",
+        Weekday::Tuesday => "Tue",
+        Weekday::Wednesday => "Wed",
+        Weekday::Thursday => "Thu",
+        Weekday::Friday => "Fri",
+        Weekday::Saturday => "Sat",
+        Weekday::Sunday => "Sun",
+    }
+}
+
+fn repeat_label(rule: RepeatRule) -> String {
+    match rule {
+        RepeatRule::Every(interval) => match (interval.count.get(), interval.unit) {
+            (1, Unit::Day) => "Daily".to_owned(),
+            (1, Unit::Week) => "Weekly".to_owned(),
+            (1, Unit::Month) => "Monthly".to_owned(),
+            (1, Unit::Year) => "Yearly".to_owned(),
+            _ => format!("Every {interval}"),
+        },
+        RepeatRule::After(interval) => format!("After {interval}"),
     }
 }
 
@@ -165,11 +203,16 @@ pub struct PillLabel {
 pub fn pill_label(token: &str, today: Date) -> PillLabel {
     let (icon, text) = match PillFace::of(token) {
         PillFace::Scheduled(date) => (Some(PillIcon::Calendar), date_label(date, today)),
-        PillFace::Due(date) => (Some(PillIcon::Flag), date_label(date, today)),
-        PillFace::Repeat(RepeatRule::Every(interval)) => (None, format!("↻ every {interval}")),
-        PillFace::Repeat(RepeatRule::After(interval)) => (None, format!("↻ after {interval}")),
+        PillFace::Due(date) => (
+            Some(PillIcon::Flag),
+            format!("Due {}", date_label(date, today)),
+        ),
+        PillFace::Repeat(rule) => (Some(PillIcon::Repeat), repeat_label(rule)),
         PillFace::Done(date) => (None, format!("✓ {}", date_label(date, today))),
-        PillFace::Priority(_) | PillFace::Tag | PillFace::Raw => (None, token.to_owned()),
+        PillFace::Priority(Priority::High) => (None, "! High".to_owned()),
+        PillFace::Priority(Priority::Med) => (None, "Med".to_owned()),
+        PillFace::Priority(Priority::Low) => (None, "Low".to_owned()),
+        PillFace::Tag | PillFace::Raw => (None, token.to_owned()),
     };
     PillLabel { icon, text }
 }
@@ -181,11 +224,12 @@ pub fn date_label(date: Date, today: Date) -> String {
     if today.tomorrow().ok() == Some(date) {
         return "Tomorrow".to_owned();
     }
+    let wd = short_weekday(date.weekday());
     let month = MONTHS[usize::from(date.month().unsigned_abs()) - 1];
     if date.year() == today.year() {
-        format!("{month} {}", date.day())
+        format!("{wd} {month} {}", date.day())
     } else {
-        format!("{month} {}, {}", date.day(), date.year())
+        format!("{wd} {month} {}, {}", date.day(), date.year())
     }
 }
 
@@ -229,15 +273,15 @@ mod tests {
         let cases = [
             (date(2026, 12, 13), "Today"),
             (date(2026, 12, 14), "Tomorrow"),
-            (date(2026, 12, 12), "Dec 12"),
-            (date(2026, 12, 15), "Dec 15"),
-            (date(2026, 1, 1), "Jan 1"),
-            (date(2026, 12, 31), "Dec 31"),
-            (date(2027, 1, 1), "Jan 1, 2027"),
-            (date(2027, 12, 5), "Dec 5, 2027"),
-            (date(2025, 12, 13), "Dec 13, 2025"),
-            (date(9999, 12, 31), "Dec 31, 9999"),
-            (date(0, 2, 29), "Feb 29, 0"),
+            (date(2026, 12, 12), "Sat Dec 12"),
+            (date(2026, 12, 15), "Tue Dec 15"),
+            (date(2026, 1, 1), "Thu Jan 1"),
+            (date(2026, 12, 31), "Thu Dec 31"),
+            (date(2027, 1, 1), "Fri Jan 1, 2027"),
+            (date(2027, 12, 5), "Sun Dec 5, 2027"),
+            (date(2025, 12, 13), "Sat Dec 13, 2025"),
+            (date(9999, 12, 31), "Fri Dec 31, 9999"),
+            (date(0, 2, 29), "Tue Feb 29, 0"),
         ];
         for (day, label) in cases {
             assert_eq!(date_label(day, TODAY), label, "{day}");
@@ -245,7 +289,10 @@ mod tests {
         assert_eq!(date_label(date(2027, 1, 1), date(2026, 12, 31)), "Tomorrow");
         assert_eq!(date_label(date(2024, 2, 29), date(2024, 2, 28)), "Tomorrow");
         assert_eq!(date_label(date(9999, 12, 31), date(9999, 12, 31)), "Today");
-        assert_eq!(date_label(date(9999, 12, 30), date(9999, 12, 31)), "Dec 30");
+        assert_eq!(
+            date_label(date(9999, 12, 30), date(9999, 12, 31)),
+            "Thu Dec 30"
+        );
     }
 
     #[test]
@@ -261,26 +308,39 @@ mod tests {
         );
         assert_eq!(
             label("@due(2026-12-14)"),
-            icon(Some(PillIcon::Flag), "Tomorrow")
+            icon(Some(PillIcon::Flag), "Due Tomorrow")
         );
         assert_eq!(
             label("@due(2026-12-05)"),
-            icon(Some(PillIcon::Flag), "Dec 5")
+            icon(Some(PillIcon::Flag), "Due Sat Dec 5")
         );
         assert_eq!(
             label("@sched(2027-12-05)"),
-            icon(Some(PillIcon::Calendar), "Dec 5, 2027")
+            icon(Some(PillIcon::Calendar), "Sun Dec 5, 2027")
         );
-        assert_eq!(label("@every(2w)"), icon(None, "↻ every 2w"));
-        assert_eq!(label("@after(1w)"), icon(None, "↻ after 1w"));
-        assert_eq!(label("@every(10d)"), icon(None, "↻ every 10d"));
+        assert_eq!(label("@every(1w)"), icon(Some(PillIcon::Repeat), "Weekly"));
+        assert_eq!(label("@every(1d)"), icon(Some(PillIcon::Repeat), "Daily"));
+        assert_eq!(label("@every(1m)"), icon(Some(PillIcon::Repeat), "Monthly"));
+        assert_eq!(label("@every(1y)"), icon(Some(PillIcon::Repeat), "Yearly"));
+        assert_eq!(
+            label("@every(2w)"),
+            icon(Some(PillIcon::Repeat), "Every 2w")
+        );
+        assert_eq!(
+            label("@after(1w)"),
+            icon(Some(PillIcon::Repeat), "After 1w")
+        );
+        assert_eq!(
+            label("@every(10d)"),
+            icon(Some(PillIcon::Repeat), "Every 10d")
+        );
         assert_eq!(label("@done(2026-12-13)"), icon(None, "✓ Today"));
-        assert_eq!(label("@done(2026-12-01)"), icon(None, "✓ Dec 1"));
-        assert_eq!(label("@done(2027-12-14)"), icon(None, "✓ Dec 14, 2027"));
+        assert_eq!(label("@done(2026-12-01)"), icon(None, "✓ Tue Dec 1"));
+        assert_eq!(label("@done(2027-12-14)"), icon(None, "✓ Tue Dec 14, 2027"));
+        assert_eq!(label("!high"), icon(None, "! High"));
+        assert_eq!(label("!med"), icon(None, "Med"));
+        assert_eq!(label("!low"), icon(None, "Low"));
         for raw in [
-            "!high",
-            "!med",
-            "!low",
             "#tag",
             "#a/b",
             "@due(2026-02-30)",
@@ -426,7 +486,7 @@ mod tests {
 
     #[test]
     fn icon_shapes_stay_inside_the_icon_square() {
-        for icon in [PillIcon::Calendar, PillIcon::Flag] {
+        for icon in [PillIcon::Calendar, PillIcon::Flag, PillIcon::Repeat] {
             let shapes = icon.shapes();
             assert!(!shapes.is_empty());
             let inside = |x: f32, y: f32| {
@@ -456,7 +516,7 @@ mod tests {
             pill_state(token, tomorrow, TaskTone::Active),
             PillState::Overdue
         );
-        assert_eq!(pill_label(token, TODAY).text, "Today");
-        assert_eq!(pill_label(token, tomorrow).text, "Dec 13");
+        assert_eq!(pill_label(token, TODAY).text, "Due Today");
+        assert_eq!(pill_label(token, tomorrow).text, "Due Sun Dec 13");
     }
 }

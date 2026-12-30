@@ -135,6 +135,22 @@ pub fn shorten_home_path(path: &Path) -> String {
     shorten_path_with_home(path, home.as_deref())
 }
 
+pub fn format_with_commas(n: usize) -> String {
+    let digits = n.to_string();
+    let len = digits.len();
+    if len <= 3 {
+        return digits;
+    }
+    let mut out = String::with_capacity(len + (len - 1) / 3);
+    for (idx, ch) in digits.chars().enumerate() {
+        if idx > 0 && (len - idx).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 pub fn format_last_opened(last_opened: Option<i64>, now: i64) -> String {
     let Some(ts) = last_opened else {
         return "Never opened".to_owned();

@@ -175,7 +175,7 @@ fn agenda_partitions_four_sections_inline_tags_and_roll_forward_badge() {
     );
     assert_eq!(
         overdue[0].when_label.as_deref(),
-        Some("Due Dec 12 \u{00B7} 3d")
+        Some("Due Sat Dec 12 \u{00B7} 3d")
     );
 
     let today = state.section_items(SectionKind::Today);
@@ -190,14 +190,14 @@ fn agenda_partitions_four_sections_inline_tags_and_roll_forward_badge() {
         .expect("rolled task");
     assert_eq!(rolled.scheduled_days_ago, Some(3));
     assert_eq!(rolled.when_label.as_deref(), Some("Scheduled 3d ago"));
-    assert_eq!(rolled.due_badge.as_deref(), Some("Due Dec 20"));
+    assert_eq!(rolled.due_badge.as_deref(), Some("Due Sun Dec 20"));
     assert_eq!(rolled.inline_tags, vec!["#ops"]);
 
     let upcoming = state.section_items(SectionKind::Upcoming);
     assert_eq!(upcoming.len(), 1);
     assert_eq!(upcoming[0].title, "Plan Q1 benchmarks");
-    assert_eq!(upcoming[0].when_label.as_deref(), Some("Dec 18"));
-    assert_eq!(upcoming[0].due_badge.as_deref(), Some("Due Dec 24"));
+    assert_eq!(upcoming[0].when_label.as_deref(), Some("Fri Dec 18"));
+    assert_eq!(upcoming[0].due_badge.as_deref(), Some("Due Thu Dec 24"));
     assert_eq!(upcoming[0].inline_tags, vec!["#perf"]);
 
     let inbox = state.section_items(SectionKind::Inbox);

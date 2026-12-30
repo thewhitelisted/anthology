@@ -81,6 +81,7 @@ pub struct EditorTheme {
     pub tag_bg: Hsla,
     pub scrim: Hsla,
     pub body_font_family: &'static str,
+    pub math_font_family: &'static str,
     pub mono_font_family: &'static str,
     pub ui_font_family: &'static str,
     pub body_font_size: f32,
@@ -271,6 +272,7 @@ impl EditorTheme {
             tag_bg: rgb(0xEFEEEA).into(),
             scrim: rgba(0xF0EFEC73).into(),
             body_font_family: crate::fonts::BUNDLED_BODY_FAMILY,
+            math_font_family: "STIX Two Math",
             mono_font_family: "Menlo",
             ui_font_family: ".SystemUIFont",
             body_font_size: 17.0,
@@ -328,6 +330,7 @@ impl EditorTheme {
             tag_bg: rgb(0x2E2E2B).into(),
             scrim: rgba(0x0A0A0A47).into(),
             body_font_family: crate::fonts::BUNDLED_BODY_FAMILY,
+            math_font_family: "STIX Two Math",
             mono_font_family: "Menlo",
             ui_font_family: ".SystemUIFont",
             body_font_size: 17.0,
@@ -376,11 +379,16 @@ impl EditorTheme {
 
     pub fn math_font(&self, style: MathFontStyle) -> Font {
         match style {
-            MathFontStyle::MathItalic => self.body_font(FontWeight::NORMAL, Emphasis::ITALIC),
-            MathFontStyle::MathRoman | MathFontStyle::TextRoman => {
-                self.body_font(FontWeight::NORMAL, Emphasis::NONE)
-            }
-            MathFontStyle::MathBold => self.body_font(FontWeight::BOLD, Emphasis::NONE),
+            MathFontStyle::MathItalic => Font {
+                style: FontStyle::Italic,
+                ..font(self.math_font_family)
+            },
+            MathFontStyle::MathRoman => font(self.math_font_family),
+            MathFontStyle::TextRoman => self.body_font(FontWeight::NORMAL, Emphasis::NONE),
+            MathFontStyle::MathBold => Font {
+                weight: FontWeight::BOLD,
+                ..font(self.math_font_family)
+            },
         }
     }
 
