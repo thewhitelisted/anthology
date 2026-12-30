@@ -165,7 +165,7 @@ impl VimHost {
             state.set_caret_shape(Self::caret_shape_for_mode(self.engine.mode()));
             let head = state.selection().head;
             state.set_caret(head);
-            state.set_status_message("Vim mode enabled");
+            state.set_status_message("");
         } else {
             if state.is_undo_session_open() {
                 state.close_undo_session();
@@ -175,7 +175,7 @@ impl VimHost {
                 state.set_caret(sel.head);
             }
             state.set_caret_shape(CaretShape::Bar);
-            state.set_status_message("Vim mode disabled");
+            state.set_status_message("");
         }
     }
 

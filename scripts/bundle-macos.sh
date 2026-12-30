@@ -68,6 +68,7 @@ fi
 INFO_PLIST_SRC="${REPO_ROOT}/packaging/macos/Info.plist"
 ENTITLEMENTS="${REPO_ROOT}/packaging/macos/Anthology.entitlements"
 ICON_SRC="${REPO_ROOT}/crates/anthology-app/assets/brand/macos/Anthology.icns"
+ICONSET_SRC="${REPO_ROOT}/crates/anthology-app/assets/brand/macos/AppIcon.iconset"
 FONTS_SRC="${REPO_ROOT}/crates/anthology-app/assets/fonts"
 
 if [[ "${SKIP_BUILD}" -eq 0 ]]; then
@@ -101,6 +102,8 @@ printf 'APPL????' > "${CONTENTS_DIR}/PkgInfo"
 
 if [[ -f "${ICON_SRC}" ]]; then
   cp "${ICON_SRC}" "${RESOURCES_DIR}/Anthology.icns"
+elif [[ -d "${ICONSET_SRC}" ]]; then
+  iconutil -c icns "${ICONSET_SRC}" -o "${RESOURCES_DIR}/Anthology.icns"
 fi
 
 if [[ -d "${FONTS_SRC}" ]]; then

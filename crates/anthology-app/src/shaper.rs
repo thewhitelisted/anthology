@@ -702,7 +702,7 @@ pub fn box_label_text(kind: InlineBoxKind<'_>) -> String {
             }
         }
         InlineBoxKind::Frontmatter { tags, aliases } => {
-            format!("Properties · {tags} tags · {aliases} aliases")
+            format!("\u{203A} Properties \u{00B7} {tags} tags \u{00B7} {aliases} aliases")
         }
         InlineBoxKind::Checkbox { state } => match state {
             TaskState::Open => "[ ]".to_owned(),

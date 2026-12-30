@@ -5,8 +5,8 @@ use anthology_app::vault::{DiskVault, VaultSource};
 use anthology_app::{
     AGENDA_MAX_W, AGENDA_ROW_H, AGENDA_SECTION_H, AgendaNavItem, AgendaState, CommandAction,
     CommandRegistry, EditorState, OpenCommandPalette, SIDE_PANEL_W, ToggleAgenda, ToggleBacklinks,
-    VaultBacklinksIndex, WorkspaceView, bind_editor_keys, bind_quit, bind_workspace_keys,
-    rank_commands,
+    ToggleVersionsPanel, VaultBacklinksIndex, WorkspaceView, bind_editor_keys, bind_quit,
+    bind_workspace_keys, rank_commands,
 };
 use anthology_vault::agenda::{Priority, SectionKind};
 use anthology_vim::{CommandName, Invocation};
@@ -531,4 +531,62 @@ fn backlinks_index_matches_and_upserts_case_insensitively() {
     let target_hits = index.backlinks_for(Path::new("projects/target.md"));
     assert_eq!(target_hits.len(), 1);
     assert_eq!(target_hits[0].source_display, "projects/Core.md");
+}
+
+#[gpui::test]
+fn right_panel_hides_during_agenda_and_restores_on_close(cx: &mut TestAppContext) {
+    let dir = seed_m4_vault();
+    let (workspace, cx) = open_workspace(cx, dir.path(), Some("projects/core.md"));
+
+    cx.dispatch_action(ToggleBacklinks);
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |ws, _| ws.is_backlinks_open()));
+    assert!(workspace.read_with(cx, |ws, _| ws.is_backlinks_panel_visible()));
+
+    cx.dispatch_action(ToggleAgenda);
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |ws, _| ws.is_agenda_open()));
+    assert!(workspace.read_with(cx, |ws, _| ws.is_backlinks_open()));
+    assert!(!workspace.read_with(cx, |ws, _| ws.is_backlinks_panel_visible()));
+
+    cx.dispatch_action(ToggleAgenda);
+    cx.run_until_parked();
+    assert!(!workspace.read_with(cx, |ws, _| ws.is_agenda_open()));
+    assert!(workspace.read_with(cx, |ws, _| ws.is_backlinks_panel_visible()));
+
+    cx.dispatch_action(ToggleVersionsPanel);
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |ws, _| ws.versions_panel_open()));
+    assert!(workspace.read_with(cx, |ws, _| ws.is_versions_panel_visible()));
+
+    cx.dispatch_action(ToggleAgenda);
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |ws, _| ws.is_agenda_open()));
+    assert!(workspace.read_with(cx, |ws, _| ws.versions_panel_open()));
+    assert!(!workspace.read_with(cx, |ws, _| ws.is_versions_panel_visible()));
+
+    cx.dispatch_action(ToggleAgenda);
+    cx.run_until_parked();
+    assert!(!workspace.read_with(cx, |ws, _| ws.is_agenda_open()));
+    assert!(workspace.read_with(cx, |ws, _| ws.is_versions_panel_visible()));
+
+    cx.dispatch_action(ToggleAgenda);
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |ws, _| ws.is_agenda_open()));
+
+    cx.dispatch_action(ToggleBacklinks);
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |ws, _| ws.is_agenda_open()));
+    assert!(!workspace.read_with(cx, |ws, _| ws.is_backlinks_panel_visible()));
+    assert!(!workspace.read_with(cx, |ws, _| ws.is_versions_panel_visible()));
+
+    cx.dispatch_action(ToggleVersionsPanel);
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |ws, _| ws.is_agenda_open()));
+    assert!(!workspace.read_with(cx, |ws, _| ws.is_versions_panel_visible()));
+
+    cx.dispatch_action(ToggleAgenda);
+    cx.run_until_parked();
+    assert!(!workspace.read_with(cx, |ws, _| ws.is_agenda_open()));
+    assert!(workspace.read_with(cx, |ws, _| ws.is_versions_panel_visible()));
 }

@@ -5,7 +5,9 @@ use std::process::ExitCode;
 use std::sync::mpsc;
 
 use anthology_app::launch::{file_url_to_path, start_from, window_title};
-use anthology_app::session::{Session, SessionWindowBounds, WINDOW_DEFAULT_H, WINDOW_DEFAULT_W};
+use anthology_app::session::{
+    Session, SessionWindowBounds, WINDOW_DEFAULT_H, WINDOW_DEFAULT_W, WINDOW_MIN_H, WINDOW_MIN_W,
+};
 use anthology_app::vault::{DiskVault, VaultSource};
 use anthology_app::vault_picker::{VaultPaths, VaultRegistryController, vault_paths_for_id};
 use anthology_app::versions::now_epoch_secs;
@@ -118,6 +120,7 @@ fn open_workspace_window(startup_state: Startup, cx: &mut App) {
     let window = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(WINDOW_MIN_W as f32), px(WINDOW_MIN_H as f32))),
             is_movable: true,
             titlebar: Some(TitlebarOptions {
                 title: Some(title.into()),
@@ -144,6 +147,7 @@ fn open_workspace_window(startup_state: Startup, cx: &mut App) {
                 if let Some(paths) = state.vault_paths {
                     if !had_explicit_note {
                         view.restore_session_file(&paths.session_path, window, cx);
+                        view.open_first_vault_note_if_empty(window, cx);
                     }
                     view.set_session_path(paths.session_path);
                     let _ = view.init_snapshots(

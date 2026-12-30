@@ -201,7 +201,7 @@ impl EditorState {
                 let initial_caret = initial_caret_offset(&buffer, &document);
                 let status_message = match &source {
                     DocumentSource::Scratch => "Scratch buffer".to_owned(),
-                    DocumentSource::File { path, .. } => format!("Opened {}", path.display()),
+                    DocumentSource::File { .. } => String::new(),
                 };
                 Self {
                     generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),

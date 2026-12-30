@@ -69,10 +69,10 @@ use crate::session::{
 };
 use crate::settings::{AppSettings, LineNumbersMode, ThemePreference, default_settings_path};
 use crate::theme::EditorTheme;
+use crate::ui_chrome::{render_keybind_footer, render_keycap};
 use crate::vault::VaultSource;
 use crate::vault_picker::{
-    EMPTY_VAULT_HELPER, VaultRegistryController, create_new_note_in_dir, format_with_commas,
-    shorten_home_path,
+    VaultRegistryController, create_new_note_in_dir, format_with_commas, shorten_home_path,
 };
 use crate::vault_picker_window::{VaultPickerWindow, default_registry_controller};
 use crate::versions::{
@@ -133,7 +133,7 @@ pub const TITLEBAR_H: f32 = 40.0;
 pub const TAB_H: f32 = 28.0;
 pub const PANE_TAB_H: f32 = 24.0;
 pub const STATUSBAR_H: f32 = 26.0;
-pub const TRAFFIC_LIGHTS_W: f32 = 78.0;
+pub const TRAFFIC_LIGHTS_W: f32 = 86.0;
 pub const INACTIVE_PANE_OPACITY: f32 = 0.92;
 pub const PALETTE_W: f32 = 640.0;
 pub const SEARCH_W: f32 = 760.0;
@@ -714,6 +714,7 @@ pub struct WorkspaceView {
     file_tree: FileTreeState,
     file_tree_focus: FocusHandle,
     file_tree_scroll: ScrollHandle,
+    tab_scrolls: Vec<ScrollHandle>,
     tree_drag_source: Option<PathBuf>,
     tree_drag_ghost: Option<Entity<DraggedNoteGhost>>,
     tree_hover_expand_folder: Option<PathBuf>,
@@ -834,6 +835,7 @@ impl WorkspaceView {
             file_tree: FileTreeState::new(),
             file_tree_focus: cx.focus_handle(),
             file_tree_scroll: ScrollHandle::new(),
+            tab_scrolls: vec![ScrollHandle::new()],
             tree_drag_source: None,
             tree_drag_ghost: None,
             tree_hover_expand_folder: None,
@@ -1140,6 +1142,32 @@ impl WorkspaceView {
         }
         self.save_session(cx);
         cx.notify();
+    }
+
+    fn sync_file_tree_to_active(&mut self, cx: &App) {
+        if let Some(rel) = self.active_note_rel_path(cx) {
+            self.file_tree.select_path(&rel);
+        }
+    }
+
+    fn ensure_tab_scrolls(&mut self) {
+        let needed = self.workspace.panes().len().max(1);
+        while self.tab_scrolls.len() < needed {
+            self.tab_scrolls.push(ScrollHandle::new());
+        }
+    }
+
+    fn scroll_active_tab_into_view(&mut self, pane: usize) {
+        self.ensure_tab_scrolls();
+        if let Some(active) = self
+            .workspace
+            .panes()
+            .get(pane)
+            .and_then(|p| p.active_index())
+            && let Some(handle) = self.tab_scrolls.get(pane)
+        {
+            handle.scroll_to_item(active);
+        }
     }
 
     pub fn reveal_current_note(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -1462,6 +1490,9 @@ impl WorkspaceView {
         self.trigger_snapshot_if_dirty(None, cx);
         self.version_preview = None;
         self.agenda_open = false;
+        let focused = self.workspace.focused_pane();
+        self.scroll_active_tab_into_view(focused);
+        self.sync_file_tree_to_active(cx);
         if self.versions_panel_open {
             self.refresh_versions_panel(cx);
         }
@@ -2457,6 +2488,18 @@ impl WorkspaceView {
         self.backlinks_open
     }
 
+    pub fn right_panel_context_available(&self) -> bool {
+        !self.agenda_open && self.workspace.focused_tab().is_some()
+    }
+
+    pub fn is_backlinks_panel_visible(&self) -> bool {
+        self.backlinks_open && self.right_panel_context_available()
+    }
+
+    pub fn is_versions_panel_visible(&self) -> bool {
+        self.versions_panel_open && self.right_panel_context_available()
+    }
+
     pub fn agenda_state(&self) -> Option<&AgendaState> {
         self.agenda_state.as_ref()
     }
@@ -2470,7 +2513,7 @@ impl WorkspaceView {
     }
 
     pub fn focus_backlinks(&self, window: &mut Window) {
-        if self.backlinks_open {
+        if self.is_backlinks_panel_visible() {
             window.focus(&self.backlinks_focus);
         }
     }
@@ -2628,11 +2671,16 @@ impl WorkspaceView {
     }
 
     pub fn toggle_versions_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.right_panel_context_available() {
+            return;
+        }
         self.versions_panel_open = !self.versions_panel_open;
         if self.versions_panel_open {
             self.backlinks_open = false;
             self.refresh_versions_panel(cx);
-            window.focus(&self.versions_panel_focus);
+            if self.modal.is_none() {
+                window.focus(&self.versions_panel_focus);
+            }
         } else {
             self.focus_current(window, cx);
         }
@@ -2642,6 +2690,12 @@ impl WorkspaceView {
     pub fn toggle_agenda(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.agenda_open {
             self.agenda_open = false;
+            if self.is_backlinks_panel_visible() {
+                self.refresh_backlinks_for_active(cx);
+            }
+            if self.is_versions_panel_visible() {
+                self.refresh_versions_panel(cx);
+            }
             self.focus_current(window, cx);
             cx.notify();
             return;
@@ -2659,11 +2713,14 @@ impl WorkspaceView {
     }
 
     pub fn toggle_backlinks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.right_panel_context_available() {
+            return;
+        }
         self.backlinks_open = !self.backlinks_open;
         if self.backlinks_open {
             self.versions_panel_open = false;
             self.refresh_backlinks_for_active(cx);
-            if self.modal.is_none() && !self.agenda_open {
+            if self.modal.is_none() {
                 window.focus(&self.backlinks_focus);
             }
         } else {
@@ -3270,7 +3327,23 @@ impl WorkspaceView {
         let Some(session) = Session::load(path) else {
             return 0;
         };
-        self.restore_session(&session, window, cx)
+        let skipped = self.restore_session(&session, window, cx);
+        self.sync_file_tree_to_active(cx);
+        skipped
+    }
+
+    pub fn open_first_vault_note_if_empty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab_count() > 0 {
+            return;
+        }
+        let first_rel = self
+            .vault
+            .as_deref()
+            .and_then(|v| collect_vault_notes(v).into_iter().next())
+            .map(|entry| entry.path);
+        if let Some(rel) = first_rel {
+            self.open_note_path(&rel, false, None, window, cx);
+        }
     }
 
     pub fn open_note_path(
@@ -3295,6 +3368,8 @@ impl WorkspaceView {
             self.version_preview = None;
             self.agenda_open = false;
             self.workspace.activate_tab(pane, index);
+            self.scroll_active_tab_into_view(pane);
+            self.sync_file_tree_to_active(cx);
             if let Some(offset) = caret_offset {
                 let editor = self.workspace.panes()[pane].tabs()[index].editor.clone();
                 editor.update(cx, |editor, cx| editor.jump_to_offset(offset, cx));
@@ -3338,6 +3413,9 @@ impl WorkspaceView {
         } else {
             self.workspace.open_tab(tab);
         }
+        let focused = self.workspace.focused_pane();
+        self.scroll_active_tab_into_view(focused);
+        self.sync_file_tree_to_active(cx);
         if self.versions_panel_open {
             self.refresh_versions_panel(cx);
         }
@@ -3495,10 +3573,10 @@ impl WorkspaceView {
             Some(ModalReturnFocus::FileTree) if self.sidebar_open => {
                 window.focus(&self.file_tree_focus);
             }
-            Some(ModalReturnFocus::Backlinks) if self.backlinks_open => {
+            Some(ModalReturnFocus::Backlinks) if self.is_backlinks_panel_visible() => {
                 window.focus(&self.backlinks_focus);
             }
-            Some(ModalReturnFocus::Versions) if self.versions_panel_open => {
+            Some(ModalReturnFocus::Versions) if self.is_versions_panel_visible() => {
                 window.focus(&self.versions_panel_focus);
             }
             Some(ModalReturnFocus::Agenda) if self.agenda_open => {
@@ -4294,10 +4372,8 @@ impl WorkspaceView {
         if self.panel_ctrl_w_pending {
             self.panel_ctrl_w_pending = false;
             if matches!(key, "q" | "c") && !mods.alt && !mods.platform {
-                self.agenda_open = false;
-                self.focus_current(window, cx);
+                self.toggle_agenda(window, cx);
                 cx.stop_propagation();
-                cx.notify();
             }
             return;
         }
@@ -4309,10 +4385,8 @@ impl WorkspaceView {
         }
 
         if key == "escape" {
-            self.agenda_open = false;
-            self.focus_current(window, cx);
+            self.toggle_agenda(window, cx);
             cx.stop_propagation();
-            cx.notify();
             return;
         }
 
@@ -5647,10 +5721,10 @@ impl WorkspaceView {
                 self.workspace.focus_pane(current + 1);
                 self.focus_current(window, cx);
                 cx.notify();
-            } else if self.backlinks_open {
+            } else if self.is_backlinks_panel_visible() {
                 window.focus(&self.backlinks_focus);
                 cx.notify();
-            } else if self.versions_panel_open {
+            } else if self.is_versions_panel_visible() {
                 window.focus(&self.versions_panel_focus);
                 cx.notify();
             }
@@ -6066,7 +6140,7 @@ impl WorkspaceView {
         index: usize,
         tab: &Tab,
         is_active: bool,
-        compact: bool,
+        pane_focused: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let theme = &self.theme;
@@ -6087,7 +6161,6 @@ impl WorkspaceView {
         let target = tab.editor.clone();
         let close_target = tab.editor.clone();
         let group_name = SharedString::from(format!("tab-group-{pane}-{index}"));
-        let tab_h = if compact { PANE_TAB_H - 4.0 } else { TAB_H };
         let marker = if is_downloading {
             div()
                 .id(("tab-downloading", pane * 1024 + index))
@@ -6114,10 +6187,11 @@ impl WorkspaceView {
                 .tooltip(a11y_tooltip(LABEL_CLOSE_DIRTY_TAB, theme.clone()))
                 .child(
                     div()
-                        .text_size(px(9.0))
-                        .text_color(theme.text_muted)
-                        .group_hover(group_name.clone(), |s| s.opacity(0.0))
-                        .child(tab_marker(dirty)),
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .rounded_full()
+                        .bg(theme.text_muted)
+                        .group_hover(group_name.clone(), |s| s.opacity(0.0)),
                 )
                 .child(
                     div()
@@ -6184,26 +6258,34 @@ impl WorkspaceView {
             .group(group_name)
             .flex()
             .flex_row()
+            .flex_shrink_0()
             .items_center()
             .gap(px(6.0))
-            .h(px(tab_h))
-            .max_w(px(210.0))
-            .px(px(if compact { 8.0 } else { 10.0 }))
-            .rounded(px(if compact { 5.0 } else { 6.0 }))
-            .text_size(px(if compact { 11.5 } else { 12.5 }))
+            .h(px(TAB_H))
+            .max_w(px(180.0))
+            .px(px(10.0))
+            .rounded(px(6.0))
+            .text_size(px(12.5))
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
-            .when(is_active && !is_downloading, |tab| {
+            .when(is_active && pane_focused && !is_downloading, |tab| {
                 tab.bg(theme.surface)
                     .border_1()
                     .border_color(theme.border)
                     .text_color(theme.text)
             })
-            .when(is_active && is_downloading, |tab| {
+            .when(is_active && pane_focused && is_downloading, |tab| {
                 tab.bg(theme.surface)
                     .border_1()
                     .border_color(theme.border)
                     .text_color(theme.text_muted)
+            })
+            .when(is_active && !pane_focused, |tab| {
+                tab.bg(theme.surface_2)
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_color(theme.text_secondary)
+                    .hover(move |s| s.text_color(tab_text_hover))
             })
             .when(!is_active, |tab| {
                 tab.text_color(theme.text_muted)
@@ -6286,6 +6368,8 @@ impl WorkspaceView {
                     this.version_preview = None;
                     this.agenda_open = false;
                     this.workspace.activate_tab(pane, index);
+                    this.scroll_active_tab_into_view(pane);
+                    this.sync_file_tree_to_active(cx);
                     if this.versions_panel_open {
                         this.refresh_versions_panel(cx);
                     }
@@ -6391,6 +6475,7 @@ impl WorkspaceView {
                             .rounded(px(4.0))
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
+                            .tooltip(a11y_tooltip("Close Agenda (\u{2318}J)", theme.clone()))
                             .child(Icon::Close.render(11.0, theme.text_muted))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -6401,33 +6486,205 @@ impl WorkspaceView {
             );
             let pane_ref = &self.workspace.panes()[0];
             for (index, tab) in pane_ref.tabs().iter().enumerate() {
-                strip = strip.child(self.render_tab_item(0, index, tab, false, false, cx));
+                strip = strip.child(self.render_tab_item(0, index, tab, false, true, cx));
             }
+            strip = strip.child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .window_control_area(WindowControlArea::Drag),
+            );
         } else if pane_count == 1 {
             let pane_ref = &self.workspace.panes()[0];
             let active = pane_ref.active_index();
+            let mut pane_strip = div()
+                .id("titlebar-tabs-scroll-0")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(2.0))
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .overflow_x_scroll()
+                .track_scroll(&self.tab_scrolls[0])
+                .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+                    let delta = event.delta.pixel_delta(px(20.0));
+                    let dx = if f32::from(delta.x).abs() > f32::from(delta.y).abs() {
+                        delta.x
+                    } else {
+                        delta.y
+                    };
+                    if let Some(handle) = this.tab_scrolls.first() {
+                        let mut offset = handle.offset();
+                        let max_x = handle.max_offset().width;
+                        offset.x = (offset.x + dx).clamp(-max_x, px(0.0));
+                        handle.set_offset(offset);
+                        cx.notify();
+                    }
+                }));
             for (index, tab) in pane_ref.tabs().iter().enumerate() {
-                strip = strip.child(self.render_tab_item(
+                pane_strip = pane_strip.child(self.render_tab_item(
                     0,
                     index,
                     tab,
                     active == Some(index),
-                    false,
+                    true,
                     cx,
                 ));
             }
+            pane_strip = pane_strip.child(
+                div()
+                    .flex_1()
+                    .min_w(px(16.0))
+                    .h_full()
+                    .window_control_area(WindowControlArea::Drag),
+            );
+            strip = strip.child(pane_strip);
+        } else {
+            let focused_pane = self.workspace.focused_pane();
+            let mut split_strips = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .flex_1()
+                .min_w_0()
+                .h_full();
+            for pane in 0..pane_count {
+                if pane > 0 {
+                    split_strips = split_strips
+                        .child(div().w(px(1.0)).h(px(18.0)).flex_none().bg(theme.border));
+                }
+                let pane_ref = &self.workspace.panes()[pane];
+                let active = pane_ref.active_index();
+                let pane_focused = pane == focused_pane;
+                let mut pane_strip = div()
+                    .id(("titlebar-pane-tabs", pane))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(2.0))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_x_scroll()
+                    .track_scroll(&self.tab_scrolls[pane])
+                    .on_scroll_wheel(cx.listener(move |this, event: &ScrollWheelEvent, _, cx| {
+                        let delta = event.delta.pixel_delta(px(20.0));
+                        let dx = if f32::from(delta.x).abs() > f32::from(delta.y).abs() {
+                            delta.x
+                        } else {
+                            delta.y
+                        };
+                        if let Some(handle) = this.tab_scrolls.get(pane) {
+                            let mut offset = handle.offset();
+                            let max_x = handle.max_offset().width;
+                            offset.x = (offset.x + dx).clamp(-max_x, px(0.0));
+                            handle.set_offset(offset);
+                            cx.notify();
+                        }
+                    }));
+                for (index, tab) in pane_ref.tabs().iter().enumerate() {
+                    pane_strip = pane_strip.child(self.render_tab_item(
+                        pane,
+                        index,
+                        tab,
+                        active == Some(index),
+                        pane_focused,
+                        cx,
+                    ));
+                }
+                pane_strip = pane_strip.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(16.0))
+                        .h_full()
+                        .window_control_area(WindowControlArea::Drag),
+                );
+                split_strips = split_strips.child(pane_strip);
+            }
+            strip = strip.child(split_strips);
         }
 
-        strip = strip.child(
-            div()
-                .flex_1()
-                .h_full()
-                .window_control_area(WindowControlArea::Drag),
-        );
-
+        let context_ok = self.right_panel_context_available();
         let agenda_active = self.agenda_open;
-        let backlinks_active = self.backlinks_open;
-        let versions_active = self.versions_panel_open;
+        let backlinks_active = self.backlinks_open && context_ok;
+        let versions_active = self.versions_panel_open && context_ok;
+        let backlinks_btn = div()
+            .id("titlebar-backlinks-toggle")
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(28.0))
+            .h(px(TAB_H))
+            .rounded(px(6.0))
+            .child(Icon::Link.render(
+                15.0,
+                if backlinks_active {
+                    theme.accent
+                } else {
+                    theme.text_muted
+                },
+            ))
+            .tooltip(a11y_tooltip(
+                if context_ok {
+                    LABEL_TOGGLE_BACKLINKS
+                } else if self.agenda_open {
+                    "Backlinks unavailable in Agenda"
+                } else {
+                    "Open a note to view Backlinks"
+                },
+                theme.clone(),
+            ))
+            .when(context_ok, |btn| {
+                btn.cursor_pointer()
+                    .when(backlinks_active, |b| b.bg(theme.accent_soft))
+                    .when(!backlinks_active, |b| b.hover(move |s| s.bg(hover_bg)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_backlinks(window, cx);
+                    }))
+            })
+            .when(!context_ok, |btn| btn.opacity(0.35));
+        let versions_btn = div()
+            .id("toggle-versions-button")
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(28.0))
+            .h(px(TAB_H))
+            .rounded(px(6.0))
+            .child(Icon::History.render(
+                15.0,
+                if versions_active {
+                    theme.accent
+                } else {
+                    theme.text_muted
+                },
+            ))
+            .tooltip(a11y_tooltip(
+                if context_ok {
+                    LABEL_TOGGLE_VERSIONS
+                } else if self.agenda_open {
+                    "Versions unavailable in Agenda"
+                } else {
+                    "Open a note to view Previous Versions"
+                },
+                theme.clone(),
+            ))
+            .when(context_ok, |btn| {
+                btn.cursor_pointer()
+                    .when(versions_active, |b| b.bg(theme.accent_soft))
+                    .when(!versions_active, |b| b.hover(move |s| s.bg(hover_bg)))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_versions_panel(window, cx);
+                    }))
+            })
+            .when(!context_ok, |btn| btn.opacity(0.35));
         strip.child(
             div()
                 .flex()
@@ -6461,95 +6718,9 @@ impl WorkspaceView {
                             this.toggle_agenda(window, cx);
                         })),
                 )
-                .child(
-                    div()
-                        .id("titlebar-backlinks-toggle")
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .w(px(28.0))
-                        .h(px(TAB_H))
-                        .rounded(px(6.0))
-                        .cursor_pointer()
-                        .when(backlinks_active, |btn| btn.bg(theme.accent_soft))
-                        .when(!backlinks_active, |btn| btn.hover(move |s| s.bg(hover_bg)))
-                        .child(Icon::Link.render(
-                            15.0,
-                            if backlinks_active {
-                                theme.accent
-                            } else {
-                                theme.text_muted
-                            },
-                        ))
-                        .tooltip(a11y_tooltip(LABEL_TOGGLE_BACKLINKS, theme.clone()))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.toggle_backlinks(window, cx);
-                        })),
-                )
-                .child(
-                    div()
-                        .id("toggle-versions-button")
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .w(px(28.0))
-                        .h(px(TAB_H))
-                        .rounded(px(6.0))
-                        .cursor_pointer()
-                        .when(versions_active, |btn| btn.bg(theme.accent_soft))
-                        .when(!versions_active, |btn| btn.hover(move |s| s.bg(hover_bg)))
-                        .child(Icon::History.render(
-                            15.0,
-                            if versions_active {
-                                theme.accent
-                            } else {
-                                theme.text_muted
-                            },
-                        ))
-                        .tooltip(a11y_tooltip(LABEL_TOGGLE_VERSIONS, theme.clone()))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.toggle_versions_panel(window, cx);
-                        })),
-                ),
+                .child(backlinks_btn)
+                .child(versions_btn),
         )
-    }
-
-    fn render_pane_tab_strip(
-        &self,
-        pane: usize,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let theme = &self.theme;
-        let mut strip = div()
-            .id(("pane-tab-strip", pane))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(2.0))
-            .h(px(PANE_TAB_H))
-            .flex_none()
-            .px(px(6.0))
-            .bg(theme.surface_2)
-            .border_b_1()
-            .border_color(theme.border)
-            .font_family(theme.ui_font_family);
-        let pane_ref = &self.workspace.panes()[pane];
-        let active = pane_ref.active_index();
-        for (index, tab) in pane_ref.tabs().iter().enumerate() {
-            strip = strip.child(self.render_tab_item(
-                pane,
-                index,
-                tab,
-                active == Some(index),
-                true,
-                cx,
-            ));
-        }
-        strip
     }
 
     fn render_file_tree_sidebar(
@@ -6633,12 +6804,6 @@ impl WorkspaceView {
                                 cx.stop_propagation();
                                 this.toggle_sidebar_all_files(cx);
                             })),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(theme.text_muted)
-                            .child("\u{2303}\u{2318}S"),
                     ),
             );
 
@@ -6738,8 +6903,9 @@ impl WorkspaceView {
                         .text_color(theme.text)
                         .cursor_pointer()
                         .when(is_selected && tree_focused, |el| el.bg(theme.accent_soft))
-                        .when(is_selected && !tree_focused, |el| el.bg(theme.hover))
-                        .when(!is_selected, |el| el.hover(move |s| s.bg(hover_bg)))
+                        .when(!(is_selected && tree_focused), |el| {
+                            el.hover(move |s| s.bg(hover_bg))
+                        })
                         .when(is_dragging, |el| el.opacity(0.45))
                         .can_drop(move |dragged, _, _| {
                             dragged.downcast_ref::<DraggedNote>().is_some_and(|entry| {
@@ -6864,6 +7030,20 @@ impl WorkspaceView {
                                     .whitespace_nowrap()
                                     .text_ellipsis()
                                     .child(SharedString::from(name.clone())),
+                            )
+                            .when_some(
+                                self.file_tree
+                                    .folder_item_count(rel_path)
+                                    .filter(|&count| count > 0),
+                                |el, count| {
+                                    el.child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(px(11.0))
+                                            .text_color(theme.text_muted)
+                                            .child(SharedString::from(count.to_string())),
+                                    )
+                                },
                             );
                     }
                     list = list.child(folder_el);
@@ -6908,8 +7088,11 @@ impl WorkspaceView {
                         .cursor_pointer()
                         .when(is_current, |el| el.font_weight(FontWeight::MEDIUM))
                         .when(is_selected && tree_focused, |el| el.bg(theme.accent_soft))
-                        .when(is_selected && !tree_focused, |el| el.bg(theme.hover))
-                        .when(!is_selected, |el| el.hover(move |s| s.bg(hover_bg)))
+                        .when(is_current && !tree_focused, |el| el.bg(theme.hover))
+                        .when(
+                            !(is_selected && tree_focused) && !(is_current && !tree_focused),
+                            |el| el.hover(move |s| s.bg(hover_bg)),
+                        )
                         .when(is_dragging, |el| el.opacity(0.45))
                         .child(
                             (if is_md { Icon::FileText } else { Icon::File })
@@ -7085,21 +7268,6 @@ impl WorkspaceView {
                 }),
             );
 
-        let sidebar_footer = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .h(px(30.0))
-            .px(px(10.0))
-            .border_t_1()
-            .border_color(theme.border)
-            .text_size(px(10.5))
-            .text_color(theme.text_muted)
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .child("\u{2191}\u{2193} \u{2190}\u{2192} \u{00B7} \u{21A9} open \u{00B7} F2 rename \u{00B7} \u{2318}N new");
-
         div()
             .id("file-tree-sidebar")
             .flex()
@@ -7122,8 +7290,7 @@ impl WorkspaceView {
                     .min_w_0()
                     .h_full()
                     .child(header)
-                    .child(list)
-                    .child(sidebar_footer),
+                    .child(list),
             )
             .child(resize_handle)
     }
@@ -7300,7 +7467,7 @@ impl WorkspaceView {
                                 div()
                                     .flex()
                                     .flex_row()
-                                    .items_baseline()
+                                    .items_center()
                                     .gap(px(8.0))
                                     .px(px(10.0))
                                     .pt(px(if is_first_group { 6.0 } else { 10.0 }))
@@ -7523,7 +7690,7 @@ impl WorkspaceView {
                 div()
                     .flex()
                     .flex_row()
-                    .items_baseline()
+                    .items_end()
                     .justify_between()
                     .w_full()
                     .max_w(px(AGENDA_MAX_W))
@@ -7536,7 +7703,7 @@ impl WorkspaceView {
                         div()
                             .flex()
                             .flex_row()
-                            .items_baseline()
+                            .items_end()
                             .gap(px(10.0))
                             .child(
                                 div()
@@ -7547,6 +7714,7 @@ impl WorkspaceView {
                             )
                             .child(
                                 div()
+                                    .pb(px(3.0))
                                     .text_size(px(13.0))
                                     .text_color(theme.text_muted)
                                     .child(SharedString::from(date_str)),
@@ -7554,32 +7722,28 @@ impl WorkspaceView {
                     )
                     .child(
                         div()
+                            .pb(px(3.0))
                             .text_size(px(12.0))
                             .text_color(theme.text_muted)
                             .child(SharedString::from(summary)),
                     ),
             )
             .child(list)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .w_full()
-                    .h(px(30.0))
-                    .px(px(16.0))
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .bg(theme.chrome)
-                    .text_size(px(11.0))
-                    .text_color(theme.text_muted)
-                    .child(if self.indexing_progress.is_some() {
-                        "\u{2318}J back to editor"
-                    } else {
-                        "\u{2191}\u{2193}/jk move \u{00B7} \u{2190}\u{2192}/hl fold \u{00B7} \u{2423}/x done \u{00B7} \u{21A9} open \u{00B7} \u{2318}J close"
-                    }),
-            )
+            .child(if self.indexing_progress.is_some() {
+                render_keybind_footer(&[("\u{2318}J", "back to editor")], None, theme)
+            } else {
+                render_keybind_footer(
+                    &[
+                        ("\u{2191}\u{2193}", "move"),
+                        ("\u{2190}\u{2192}", "fold"),
+                        ("\u{2423}", "done"),
+                        ("\u{21A9}", "open"),
+                        ("\u{2318}J", "close"),
+                    ],
+                    None,
+                    theme,
+                )
+            })
     }
 
     fn render_indexing_progress(
@@ -7665,8 +7829,10 @@ impl WorkspaceView {
                             el.child(
                                 div()
                                     .id("evicted-show-in-finder")
-                                    .px(px(8.0))
-                                    .py(px(4.0))
+                                    .flex()
+                                    .items_center()
+                                    .h(px(24.0))
+                                    .px(px(10.0))
                                     .rounded(px(5.0))
                                     .bg(theme.surface)
                                     .border_1()
@@ -7756,6 +7922,7 @@ impl WorkspaceView {
                                 el.text_color(theme.text_muted)
                                     .hover(move |s| s.bg(hover_bg))
                             })
+                            .tooltip(a11y_tooltip("Backlinks (\u{2325}\u{2318}B)", theme.clone()))
                             .child("Backlinks")
                             .when(backlinks_count > 0, |el| {
                                 el.child(
@@ -7793,6 +7960,10 @@ impl WorkspaceView {
                                 el.text_color(theme.text_muted)
                                     .hover(move |s| s.bg(hover_bg))
                             })
+                            .tooltip(a11y_tooltip(
+                                "Previous Versions (\u{2325}\u{2318}H)",
+                                theme.clone(),
+                            ))
                             .child("Versions")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
@@ -7959,19 +8130,6 @@ impl WorkspaceView {
             .on_key_down(cx.listener(Self::on_backlinks_key_down))
             .child(self.render_right_panel_header(false, cx))
             .child(list)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .h(px(30.0))
-                    .px(px(12.0))
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .text_size(px(11.0))
-                    .text_color(theme.text_muted)
-                    .child("\u{2191}\u{2193} select \u{00B7} \u{21A9} open \u{00B7} \u{2318}\u{21A9} open in split"),
-            )
     }
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -8029,6 +8187,10 @@ impl WorkspaceView {
                     .rounded(px(4.0))
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
+                    .tooltip(a11y_tooltip(
+                        "Switch Vault (\u{21E7}\u{2318}O)",
+                        theme.clone(),
+                    ))
                     .child(Icon::Folder.render(12.0, theme.text_muted))
                     .child(SharedString::from(name))
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -8049,6 +8211,10 @@ impl WorkspaceView {
                 .rounded(px(4.0))
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
+                .tooltip(a11y_tooltip(
+                    "Previous Versions (\u{2325}\u{2318}H)",
+                    theme.clone(),
+                ))
                 .child(
                     div()
                         .w(px(6.0))
@@ -8115,11 +8281,13 @@ impl WorkspaceView {
                     );
                 }
                 if !status.message.is_empty() {
-                    right = right.child(
-                        div()
-                            .text_color(theme.text_secondary)
-                            .child(SharedString::from(status.message)),
-                    );
+                    right = right
+                        .child(
+                            div()
+                                .text_color(theme.text_secondary)
+                                .child(SharedString::from(status.message)),
+                        )
+                        .child(div().text_color(theme.faint).child("\u{00B7}"));
                 }
                 right = right
                     .child(
@@ -8145,6 +8313,10 @@ impl WorkspaceView {
                             .rounded(px(4.0))
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
+                            .tooltip(a11y_tooltip(
+                                "Toggle Source Mode (\u{2325}\u{2318}U)",
+                                theme.clone(),
+                            ))
                             .child(if status.source_mode {
                                 SOURCE_MODE
                             } else {
@@ -8161,7 +8333,12 @@ impl WorkspaceView {
         } else if let Some(notice) = self.notice.as_deref() {
             right = right.child(SharedString::from(notice.to_owned()));
         } else {
-            right = right.child("0 notes");
+            let count_label = if self.vault_note_count == 1 {
+                "1 note".to_owned()
+            } else {
+                format!("{} notes", format_with_commas(self.vault_note_count))
+            };
+            right = right.child(SharedString::from(count_label));
         }
 
         div()
@@ -8232,7 +8409,9 @@ impl WorkspaceView {
                         div()
                             .id("preview-back-to-current")
                             .flex()
+                            .flex_row()
                             .items_center()
+                            .gap(px(6.0))
                             .h(px(24.0))
                             .px(px(10.0))
                             .rounded(px(5.0))
@@ -8243,7 +8422,8 @@ impl WorkspaceView {
                             .text_color(theme.text)
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
-                            .child("Back to current esc")
+                            .child("Back to current")
+                            .child(render_keycap("Esc", theme))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.exit_version_preview(window, cx);
@@ -8378,14 +8558,7 @@ impl WorkspaceView {
             }
         }
 
-        let mut footer = div()
-            .flex()
-            .flex_col()
-            .border_t_1()
-            .border_color(theme.border)
-            .px(px(12.0))
-            .py(px(6.0))
-            .gap(px(4.0));
+        let mut large_files_section: Option<gpui::Div> = None;
 
         if !panel.large_files().is_empty() {
             let count = panel.large_files().len();
@@ -8399,33 +8572,41 @@ impl WorkspaceView {
             } else {
                 format!("{count} large files aren't kept in history")
             };
-            footer = footer.child(
-                div()
-                    .id("versions-large-files-toggle")
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.0))
-                    .rounded(px(4.0))
-                    .text_size(px(11.0))
-                    .text_color(theme.text_muted)
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(hover_bg))
-                    .child(chevron_icon.render(11.0, theme.text_muted))
-                    .child(SharedString::from(notice))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.versions_panel.toggle_large_files();
-                        cx.notify();
-                    })),
-            );
+            let mut section = div()
+                .flex()
+                .flex_col()
+                .border_t_1()
+                .border_color(theme.border)
+                .px(px(12.0))
+                .py(px(6.0))
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .id("versions-large-files-toggle")
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .rounded(px(4.0))
+                        .text_size(px(11.0))
+                        .text_color(theme.text_muted)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover_bg))
+                        .child(chevron_icon.render(11.0, theme.text_muted))
+                        .child(SharedString::from(notice))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.versions_panel.toggle_large_files();
+                            cx.notify();
+                        })),
+                );
             if panel.large_files_expanded() {
                 for skipped in panel.large_files() {
                     let size_label = skipped
                         .size
                         .map(format_byte_size)
                         .unwrap_or_else(|| ">10 MiB".to_owned());
-                    footer = footer.child(
+                    section = section.child(
                         div()
                             .flex()
                             .flex_row()
@@ -8448,16 +8629,8 @@ impl WorkspaceView {
                     );
                 }
             }
+            large_files_section = Some(section);
         }
-
-        footer = footer.child(
-            div()
-                .text_size(px(11.0))
-                .text_color(theme.text_muted)
-                .child(
-                    "\u{2191}\u{2193} step through \u{00B7} \u{21A9} restore \u{00B7} esc current",
-                ),
-        );
 
         div()
             .id("previous-versions-panel")
@@ -8481,7 +8654,7 @@ impl WorkspaceView {
             .on_key_down(cx.listener(Self::on_versions_panel_key_down))
             .child(header)
             .child(body)
-            .child(footer)
+            .children(large_files_section)
     }
 
     fn render_version_row(
@@ -8850,7 +9023,13 @@ impl WorkspaceView {
                 .h(px(18.0))
                 .when(caret_visible, |el| el.bg(caret_color))
         };
-        let (width, placeholder, count_label, query, footer) = match modal {
+        let (width, placeholder, count_label, query, footer_hints): (
+            f32,
+            &str,
+            String,
+            &str,
+            &[(&str, &str)],
+        ) = match modal {
             ModalOverlay::QuickOpen(state) => match state.mode() {
                 QuickOpenMode::Files => (
                     PALETTE_W,
@@ -8861,14 +9040,24 @@ impl WorkspaceView {
                         format_with_commas(state.total_files())
                     ),
                     state.query(),
-                    "\u{2191}\u{2193} navigate \u{00B7} \u{21A9} open \u{00B7} \u{2318}\u{21A9} split \u{00B7} > commands \u{00B7} esc close",
+                    &[
+                        ("\u{2191}\u{2193}", "navigate"),
+                        ("\u{21A9}", "open"),
+                        ("\u{2318}\u{21A9}", "split"),
+                        (">", "commands"),
+                        ("Esc", "close"),
+                    ],
                 ),
                 QuickOpenMode::Commands => (
                     PALETTE_W,
                     "Type a command\u{2026}",
                     format!("{} commands", state.command_matches().len()),
                     state.query(),
-                    "\u{2191}\u{2193} select \u{00B7} \u{21A9} run \u{00B7} \u{232B} on empty: back to files",
+                    &[
+                        ("\u{2191}\u{2193}", "select"),
+                        ("\u{21A9}", "run"),
+                        ("\u{232B}", "files"),
+                    ],
                 ),
             },
             ModalOverlay::FullTextSearch(state) => (
@@ -8880,7 +9069,12 @@ impl WorkspaceView {
                     format_with_commas(state.note_count())
                 ),
                 state.query(),
-                "\u{2191}\u{2193} select \u{00B7} \u{21A9} open at line \u{00B7} \u{2318}\u{21A9} open in split \u{00B7} \u{2325}C case",
+                &[
+                    ("\u{2191}\u{2193}", "select"),
+                    ("\u{21A9}", "open"),
+                    ("\u{2318}\u{21A9}", "split"),
+                    ("\u{2325}C", "case"),
+                ],
             ),
             ModalOverlay::LinkPicker(state) => (
                 PALETTE_W,
@@ -8891,7 +9085,11 @@ impl WorkspaceView {
                     format_with_commas(state.total_files())
                 ),
                 state.query(),
-                "\u{2191}\u{2193} navigate \u{00B7} \u{21A9} link \u{00B7} esc cancel",
+                &[
+                    ("\u{2191}\u{2193}", "navigate"),
+                    ("\u{21A9}", "link"),
+                    ("Esc", "cancel"),
+                ],
             ),
             ModalOverlay::RenameNote(state) => (
                 PALETTE_W,
@@ -8901,7 +9099,7 @@ impl WorkspaceView {
                     state.old_rel.to_string_lossy().replace('\\', "/")
                 ),
                 state.query.as_str(),
-                "\u{21A9} rename \u{00B7} esc cancel",
+                &[("\u{21A9}", "rename"), ("Esc", "cancel")],
             ),
             ModalOverlay::ConfirmCloseTab(_)
             | ModalOverlay::ConfirmTrash(_)
@@ -9039,8 +9237,10 @@ impl WorkspaceView {
                 .child(
                     div()
                         .id("search-case-toggle")
-                        .px(px(7.0))
-                        .py(px(2.0))
+                        .flex()
+                        .items_center()
+                        .h(px(22.0))
+                        .px(px(8.0))
                         .rounded(px(5.0))
                         .border_1()
                         .cursor_pointer()
@@ -9054,6 +9254,7 @@ impl WorkspaceView {
                                 .text_color(theme.text_muted)
                                 .hover(move |s| s.bg(hover_bg))
                         })
+                        .tooltip(a11y_tooltip("Match Case", theme.clone()))
                         .child("Aa")
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
@@ -9070,8 +9271,10 @@ impl WorkspaceView {
                 .child(
                     div()
                         .id("search-tasks-only-toggle")
+                        .flex()
+                        .items_center()
+                        .h(px(22.0))
                         .px(px(8.0))
-                        .py(px(2.0))
                         .rounded(px(5.0))
                         .border_1()
                         .cursor_pointer()
@@ -9085,6 +9288,7 @@ impl WorkspaceView {
                                 .text_color(theme.text_muted)
                                 .hover(move |s| s.bg(hover_bg))
                         })
+                        .tooltip(a11y_tooltip("Filter to task lines", theme.clone()))
                         .child("Tasks only")
                         .on_click(cx.listener(|this, _, _, cx| {
                             cx.stop_propagation();
@@ -9277,21 +9481,7 @@ impl WorkspaceView {
                                             ),
                                     )
                                     .when_some(item.info.shortcut.clone(), |row, shortcut| {
-                                        row.child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .h(px(20.0))
-                                                .px(px(6.0))
-                                                .rounded(px(4.0))
-                                                .bg(theme.surface_2)
-                                                .border_1()
-                                                .border_b_2()
-                                                .border_color(theme.border)
-                                                .text_size(px(11.0))
-                                                .text_color(theme.text_secondary)
-                                                .child(SharedString::from(shortcut)),
-                                        )
+                                        row.child(render_keycap(&shortcut, theme))
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
@@ -9360,21 +9550,7 @@ impl WorkspaceView {
                                                     ),
                                             )
                                             .when_some(info.shortcut.clone(), |row, shortcut| {
-                                                row.child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .h(px(20.0))
-                                                        .px(px(6.0))
-                                                        .rounded(px(4.0))
-                                                        .bg(theme.surface_2)
-                                                        .border_1()
-                                                        .border_b_2()
-                                                        .border_color(theme.border)
-                                                        .text_size(px(11.0))
-                                                        .text_color(theme.text_secondary)
-                                                        .child(SharedString::from(shortcut)),
-                                                )
+                                                row.child(render_keycap(&shortcut, theme))
                                             })
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 cx.stop_propagation();
@@ -9726,24 +9902,11 @@ impl WorkspaceView {
             })
             .child(input_row)
             .child(list)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .h(px(30.0))
-                    .px(px(14.0))
-                    .bg(theme.surface_2)
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .text_size(px(11.0))
-                    .text_color(theme.text_muted)
-                    .child(footer)
-                    .when_some(footer_right, |bar, extra| {
-                        bar.child(SharedString::from(extra))
-                    }),
-            );
+            .child(render_keybind_footer(
+                footer_hints,
+                footer_right.as_deref(),
+                theme,
+            ));
         let card = if self.reduced_motion {
             card_base.into_any_element()
         } else {
@@ -10052,6 +10215,7 @@ impl Render for WorkspaceView {
             self.tree_drag_ghost = None;
         }
         let theme = self.theme.clone();
+        self.ensure_tab_scrolls();
         let focused = self.workspace.focused_pane();
         let titlebar = self.render_titlebar(cx);
         let main_area = if self.agenda_open {
@@ -10101,7 +10265,7 @@ impl Render for WorkspaceView {
                 } else if pane == focused && self.is_empty_vault_screen_visible() {
                     content = content.child(self.render_empty_vault_screen(cx));
                 }
-                let mut pane_col = div()
+                let pane_col = div()
                     .flex()
                     .flex_col()
                     .flex_1()
@@ -10110,9 +10274,6 @@ impl Render for WorkspaceView {
                     .when(pane > 0, |column| {
                         column.border_l_1().border_color(theme.border)
                     });
-                if pane_count > 1 {
-                    pane_col = pane_col.child(self.render_pane_tab_strip(pane, cx));
-                }
                 panes = panes.child(pane_col.child(content));
             }
             panes
@@ -10122,10 +10283,10 @@ impl Render for WorkspaceView {
             body = body.child(self.render_file_tree_sidebar(window, cx));
         }
         body = body.child(main_area);
-        if self.backlinks_open {
+        if self.is_backlinks_panel_visible() {
             body = body.child(self.render_backlinks_panel(window, cx));
         }
-        if self.versions_panel_open {
+        if self.is_versions_panel_visible() {
             body = body.child(self.render_versions_panel(cx));
         }
         div()
@@ -10256,8 +10417,10 @@ impl Render for WorkspaceView {
                                     box_el.child(
                                         div()
                                             .id("workspace-toast-undo")
+                                            .flex()
+                                            .items_center()
+                                            .h(px(24.0))
                                             .px(px(8.0))
-                                            .py(px(3.0))
                                             .rounded(px(5.0))
                                             .text_size(px(12.5))
                                             .font_weight(FontWeight::MEDIUM)
@@ -10297,7 +10460,7 @@ impl WorkspaceView {
             ("Open another vault", "\u{21E7}\u{2318}O", 3usize),
         ];
 
-        let mut action_list = div().flex().flex_col().gap(px(6.0)).w(px(300.0));
+        let mut action_list = div().flex().flex_col().gap(px(2.0)).w(px(300.0));
         for (label, shortcut, kind) in actions {
             let row = div()
                 .id(("empty-vault-action", kind))
@@ -10305,12 +10468,9 @@ impl WorkspaceView {
                 .flex_row()
                 .items_center()
                 .justify_between()
-                .h(px(32.0))
+                .h(px(34.0))
                 .px(px(12.0))
                 .rounded(px(6.0))
-                .bg(theme.surface)
-                .border_1()
-                .border_color(theme.border)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
                 .on_mouse_down(
@@ -10336,22 +10496,11 @@ impl WorkspaceView {
                         .text_color(theme.text)
                         .child(label),
                 )
-                .child(
-                    div()
-                        .px(px(6.0))
-                        .h(px(18.0))
-                        .flex()
-                        .items_center()
-                        .rounded(px(4.0))
-                        .bg(theme.surface_2)
-                        .border_1()
-                        .border_color(theme.border_strong)
-                        .text_size(px(11.0))
-                        .text_color(theme.text_secondary)
-                        .child(shortcut),
-                );
+                .child(render_keycap(shortcut, &theme));
             action_list = action_list.child(row);
         }
+
+        let subtitle = format!("Notes live as plain .md files in {path_text}");
 
         div()
             .flex()
@@ -10360,31 +10509,24 @@ impl WorkspaceView {
             .size_full()
             .items_center()
             .justify_center()
-            .gap(px(12.0))
+            .gap(px(10.0))
             .bg(theme.bg)
             .font_family(theme.ui_font_family)
             .child(
                 div()
+                    .font_family(theme.body_font_family)
                     .text_size(px(22.0))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::BOLD)
                     .text_color(theme.text)
                     .child(SharedString::from(heading)),
             )
             .child(
                 div()
-                    .font_family(theme.mono_font_family)
-                    .text_size(px(12.0))
+                    .text_size(px(13.0))
                     .text_color(theme.text_muted)
-                    .child(SharedString::from(path_text)),
+                    .child(SharedString::from(subtitle)),
             )
-            .child(div().pt(px(8.0)).child(action_list))
-            .child(
-                div()
-                    .pt(px(4.0))
-                    .text_size(px(12.0))
-                    .text_color(theme.text_muted)
-                    .child(EMPTY_VAULT_HELPER),
-            )
+            .child(div().pt(px(10.0)).child(action_list))
     }
 
     fn open_file_tree_file_context_menu(
@@ -10844,7 +10986,7 @@ impl WorkspaceView {
             .items_center()
             .p(px(2.0))
             .gap(px(2.0))
-            .rounded(px(7.0))
+            .rounded(px(6.0))
             .bg(theme.surface_2)
             .border_1()
             .border_color(theme.border);
@@ -10857,7 +10999,7 @@ impl WorkspaceView {
                     .h(px(24.0))
                     .flex()
                     .items_center()
-                    .rounded(px(5.0))
+                    .rounded(px(4.0))
                     .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
@@ -10898,7 +11040,7 @@ impl WorkspaceView {
             .items_center()
             .p(px(2.0))
             .gap(px(2.0))
-            .rounded(px(7.0))
+            .rounded(px(6.0))
             .bg(theme.surface_2)
             .border_1()
             .border_color(theme.border);
@@ -10911,7 +11053,7 @@ impl WorkspaceView {
                     .h(px(24.0))
                     .flex()
                     .items_center()
-                    .rounded(px(5.0))
+                    .rounded(px(4.0))
                     .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .cursor_pointer()
@@ -10953,6 +11095,10 @@ impl WorkspaceView {
                     .text_color(theme.text)
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
+                    .tooltip(a11y_tooltip(
+                        "Decrease Font Size (\u{2318}-)",
+                        theme.clone(),
+                    ))
                     .child("-")
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
@@ -10987,6 +11133,10 @@ impl WorkspaceView {
                     .text_color(theme.text)
                     .cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
+                    .tooltip(a11y_tooltip(
+                        "Increase Font Size (\u{2318}+)",
+                        theme.clone(),
+                    ))
                     .child("+")
                     .on_click(cx.listener(|this, _, window, cx| {
                         cx.stop_propagation();
@@ -11082,6 +11232,7 @@ impl WorkspaceView {
                             .rounded(px(5.0))
                             .cursor_pointer()
                             .hover(move |s| s.bg(hover_bg))
+                            .tooltip(a11y_tooltip("Close Settings (Esc)", theme.clone()))
                             .child(Icon::Close.render(12.0, theme.text_muted))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
@@ -11176,7 +11327,7 @@ impl WorkspaceView {
             .items_center()
             .gap(px(10.0))
             .w(px(320.0))
-            .p(px(22.0))
+            .p(px(20.0))
             .bg(theme.surface)
             .rounded(px(10.0))
             .border_1()
@@ -11204,7 +11355,7 @@ impl WorkspaceView {
                     div()
                         .id("about-close")
                         .px(px(14.0))
-                        .h(px(28.0))
+                        .h(px(30.0))
                         .flex()
                         .items_center()
                         .rounded(px(6.0))
