@@ -1,3 +1,4 @@
+mod fast_map;
 mod height_cache;
 mod layout;
 mod reveal;

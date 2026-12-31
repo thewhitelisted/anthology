@@ -927,9 +927,9 @@ impl TextShaper for SlotShaper {
             InlineBoxKind::InlineMath { tex } => {
                 BoxSize::new(tex.chars().count() as f32 * SLOT_CHAR_W, 20.0)
             }
-            InlineBoxKind::DisplayMath { .. } | InlineBoxKind::Frontmatter { .. } => {
-                BoxSize::new(240.0, 40.0)
-            }
+            InlineBoxKind::DisplayMath { .. }
+            | InlineBoxKind::Frontmatter { .. }
+            | InlineBoxKind::Image { .. } => BoxSize::new(240.0, 40.0),
         }
     }
 }

@@ -149,9 +149,22 @@ pub fn compute_reveal(text: &Content, document: &Document, cursor: CursorState) 
                         continue;
                     }
                     match inline {
+                        Inline::Link { image: true, .. } => {
+                            let on_touched_line = span_line_bounds(text, span).is_some_and(
+                                |(first_line, last_line)| {
+                                    touched_lines.range(first_line..=last_line).next().is_some()
+                                },
+                            );
+                            if on_touched_line
+                                || inline_is_revealed(span, selection, cursor.shape, &active_ranges)
+                            {
+                                revealed_inlines.push(span);
+                                raw_ranges.push(span.start..span.end);
+                            }
+                        }
                         Inline::Code { .. }
                         | Inline::Math { .. }
-                        | Inline::Link { .. }
+                        | Inline::Link { image: false, .. }
                         | Inline::Autolink { .. }
                         | Inline::EmailAutolink { .. }
                         | Inline::Html { .. }
