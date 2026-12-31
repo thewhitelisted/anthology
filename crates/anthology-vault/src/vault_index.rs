@@ -81,6 +81,7 @@ impl VaultIndex {
             .into_iter()
             .map(|meta| (meta.path.clone(), meta))
             .collect();
+        let mut to_upsert: Vec<FileRecord> = Vec::new();
 
         let mut stack = vec![PathBuf::new()];
         while let Some(folder) = stack.pop() {
@@ -119,13 +120,14 @@ impl VaultIndex {
                 let size = meta.len();
                 let inode = meta.ino();
 
-                if let Some(prev) = existing.remove(&path_str)
+                if let Some(prev) = existing.get(&path_str)
                     && prev.mtime_ns != 0
                     && prev.mtime_ns == mtime_ns
                     && prev.ctime_ns == ctime_ns
                     && prev.size == size
                     && prev.inode == inode
                 {
+                    existing.remove(&path_str);
                     continue;
                 }
 
@@ -142,13 +144,18 @@ impl VaultIndex {
                     inode,
                     self.volume,
                 ) {
-                    let _ = self.db.upsert_file(&record);
+                    existing.remove(&path_str);
+                    to_upsert.push(record);
                 }
             }
         }
 
         for removed_path in existing.keys() {
             let _ = self.db.delete_file(removed_path);
+        }
+
+        for record in to_upsert {
+            let _ = self.db.upsert_file(&record);
         }
 
         Ok(())
@@ -193,6 +200,8 @@ impl VaultIndex {
             self.volume,
         ) {
             self.db.upsert_file(&record)?;
+        } else {
+            let _ = self.remove_file(rel_path);
         }
         Ok(())
     }
@@ -423,6 +432,75 @@ mod tests {
         assert_eq!(
             reopened.load_open_tasks().expect("persisted tasks").len(),
             1
+        );
+    }
+
+    #[test]
+    fn case_only_rename_preserves_backlinks_from_unchanged_note() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let upper = dir.path().join("Notes.md");
+        let tmp = dir.path().join("Notes.tmp");
+        let lower = dir.path().join("notes.md");
+        fs::write(&upper, "# Notes\n").expect("write Notes.md");
+        fs::write(
+            dir.path().join("overview.md"),
+            "# Overview\n\nSee [Notes](Notes.md).\n",
+        )
+        .expect("write overview.md");
+
+        let mut index = VaultIndex::open_in_memory().expect("open");
+        index.sync_vault_root(dir.path()).expect("initial sync");
+        let before = index
+            .backlinks_with_body(Path::new("Notes.md"))
+            .expect("before");
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].0.source_path, "overview.md");
+
+        fs::rename(&upper, &tmp).expect("rename to tmp");
+        fs::rename(&tmp, &lower).expect("rename to lowercase");
+        index
+            .sync_vault_root(dir.path())
+            .expect("sync after rename");
+
+        let after_lower = index
+            .backlinks_with_body(Path::new("notes.md"))
+            .expect("after lower");
+        assert_eq!(after_lower.len(), 1);
+        assert_eq!(after_lower[0].0.source_path, "overview.md");
+
+        let after_upper = index
+            .backlinks_with_body(Path::new("Notes.md"))
+            .expect("after upper");
+        assert_eq!(after_upper.len(), 1);
+        assert_eq!(after_upper[0].0.source_path, "overview.md");
+    }
+
+    #[test]
+    fn sync_removes_file_that_becomes_invalid_utf8() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let note = dir.path().join("note.md");
+        fs::write(&note, "searchable alpha\n").expect("write note");
+
+        let mut index = VaultIndex::open_in_memory().expect("open");
+        index.sync_vault_root(dir.path()).expect("initial sync");
+        assert_eq!(
+            index.search_fts_with_body("alpha", 10).expect("fts").len(),
+            1
+        );
+
+        fs::write(&note, [0xFFu8, 0xFE, 0xFD]).expect("write invalid utf8");
+        index.sync_vault_root(dir.path()).expect("resync");
+        assert!(
+            index
+                .search_fts_with_body("alpha", 10)
+                .expect("fts after invalid")
+                .is_empty()
+        );
+        assert!(
+            index
+                .file_bytes(Path::new("note.md"))
+                .expect("file_bytes")
+                .is_none()
         );
     }
 }

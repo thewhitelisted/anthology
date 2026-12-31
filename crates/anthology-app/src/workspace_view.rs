@@ -1915,9 +1915,7 @@ impl WorkspaceView {
     }
 
     pub fn set_search_index(&mut self, index: VaultSearchIndex) {
-        if self.vault_index.is_none() {
-            self.vault_index = Some(index.shared());
-        }
+        self.vault_index = Some(index.shared());
         self.search_index = Some(std::sync::Arc::new(std::sync::Mutex::new(index)));
     }
 
