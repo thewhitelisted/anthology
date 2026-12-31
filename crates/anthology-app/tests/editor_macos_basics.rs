@@ -440,3 +440,82 @@ fn right_click_context_menu_opens_and_dismisses_on_escape(cx: &mut TestAppContex
     cx.simulate_keystrokes("escape");
     assert!(!editor.read_with(cx, |v, _| v.has_context_menu()));
 }
+
+#[test]
+fn ordered_list_enter_after_single_multi_and_trailing_newline_paste() {
+    let mut single = EditorState::from_text("1. ");
+    single.set_caret(3);
+    assert!(single.replace_range(3..3, "pasted item"));
+    assert!(enter(&mut single).is_some());
+    assert_eq!(single.text(), "1. pasted item\n2. ");
+    assert_eq!(single.selection().head, single.text().len());
+
+    let mut multi = EditorState::from_text("1. ");
+    multi.set_caret(3);
+    assert!(multi.replace_range(3..3, "first line\nsecond line"));
+    assert!(enter(&mut multi).is_some());
+    assert_eq!(multi.text(), "1. first line\nsecond line\n2. ");
+    assert_eq!(multi.selection().head, multi.text().len());
+
+    let mut indented_multi = EditorState::from_text("  1. ");
+    indented_multi.set_caret(5);
+    assert!(indented_multi.replace_range(5..5, "alpha\nbeta"));
+    assert!(enter(&mut indented_multi).is_some());
+    assert_eq!(indented_multi.text(), "  1. alpha\nbeta\n  2. ");
+    assert_eq!(indented_multi.selection().head, indented_multi.text().len());
+
+    let mut trailing = EditorState::from_text("1. ");
+    trailing.set_caret(3);
+    assert!(trailing.replace_range(3..3, "pasted item\n"));
+    assert!(enter(&mut trailing).is_some());
+    assert_eq!(trailing.text(), "1. pasted item\n\n");
+    assert_eq!(trailing.selection().head, trailing.text().len());
+
+    let mut heading = EditorState::from_text("1. ");
+    heading.set_caret(3);
+    assert!(heading.replace_range(3..3, "# Heading"));
+    assert!(enter(&mut heading).is_some());
+    assert_eq!(heading.text(), "1. # Heading\n2. ");
+    assert_eq!(heading.selection().head, heading.text().len());
+}
+
+#[gpui::test]
+fn ordered_list_gpui_paste_single_multi_crlf_and_trailing_newline_then_enter(
+    cx: &mut TestAppContext,
+) {
+    let dir = seed_vault();
+    fs::write(dir.path().join("notes/list.md"), "1. ").expect("write list");
+    let (workspace, cx) = open_workspace(cx, dir.path(), "notes/list.md");
+    let editor = workspace.read_with(cx, |w, _| w.focused_editor().cloned().expect("editor"));
+    editor.update(cx, |v, cx| {
+        v.set_vim_enabled(false, cx);
+        v.state().set_caret(3);
+    });
+
+    cx.write_to_clipboard(ClipboardItem::new_string("single item".to_owned()));
+    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        editor.read_with(cx, |v, _| v.note().text().text()),
+        "1. single item\n2. "
+    );
+
+    cx.write_to_clipboard(ClipboardItem::new_string("line one\r\nline two".to_owned()));
+    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        editor.read_with(cx, |v, _| v.note().text().text()),
+        "1. single item\n2. line one\nline two\n3. "
+    );
+
+    cx.write_to_clipboard(ClipboardItem::new_string("trailing\r\n".to_owned()));
+    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(
+        editor.read_with(cx, |v, _| v.note().text().text()),
+        "1. single item\n2. line one\nline two\n3. trailing\n\n"
+    );
+}

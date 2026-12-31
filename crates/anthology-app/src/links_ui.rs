@@ -1078,6 +1078,34 @@ fn count_changed_links(was: &str, wrote: &str) -> usize {
     }
 }
 
+fn is_same_inode(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
+            (Ok(ma), Ok(mb)) => ma.dev() == mb.dev() && ma.ino() == mb.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (a, b);
+        false
+    }
+}
+
+fn move_entry_preserving_case(from: &Path, to: &Path) -> Result<(), MoveError> {
+    if is_same_inode(from, to) {
+        fs::rename(from, to).map_err(|source| MoveError::Io {
+            from: from.to_path_buf(),
+            to: to.to_path_buf(),
+            source,
+        })
+    } else {
+        move_without_overwriting(from, to)
+    }
+}
+
 pub fn rename_note_in_vault(
     vault_root: &Path,
     old_rel: &Path,
@@ -1154,7 +1182,7 @@ pub fn rename_note_in_vault_to_rel(
     if let Some(parent) = new_abs.parent() {
         fs::create_dir_all(parent).map_err(RenameError::Io)?;
     }
-    move_without_overwriting(&old_abs, &new_abs).map_err(RenameError::Move)?;
+    move_entry_preserving_case(&old_abs, &new_abs).map_err(RenameError::Move)?;
 
     let mut links_updated = 0usize;
     let mut rewritten_rel_paths = Vec::with_capacity(renamed.edits.len());
@@ -1191,7 +1219,7 @@ pub fn undo_rename_in_vault(
 ) -> Result<UndoRenameOutcome, RenameUndoError> {
     let old_abs = vault_root.join(&outcome.old_rel);
     let new_abs = vault_root.join(&outcome.new_rel);
-    if old_abs.exists() {
+    if old_abs.exists() && !is_same_inode(&old_abs, &new_abs) {
         return Err(RenameUndoError::DestinationExists(outcome.old_rel.clone()));
     }
     if !new_abs.exists() {
@@ -1200,7 +1228,7 @@ pub fn undo_rename_in_vault(
     if let Some(parent) = old_abs.parent() {
         fs::create_dir_all(parent).map_err(RenameUndoError::Io)?;
     }
-    move_without_overwriting(&new_abs, &old_abs).map_err(RenameUndoError::Move)?;
+    move_entry_preserving_case(&new_abs, &old_abs).map_err(RenameUndoError::Move)?;
 
     let mut files_reverted = 0usize;
     let mut files_skipped = 0usize;
@@ -1257,7 +1285,7 @@ pub fn rename_non_markdown_file_in_vault_to_rel(
     if let Some(parent) = new_abs.parent() {
         fs::create_dir_all(parent).map_err(RenameError::Io)?;
     }
-    move_without_overwriting(&old_abs, &new_abs).map_err(RenameError::Move)?;
+    move_entry_preserving_case(&old_abs, &new_abs).map_err(RenameError::Move)?;
     Ok(RenameOutcome {
         old_rel: old_rel.to_path_buf(),
         new_rel: new_rel.to_path_buf(),
@@ -1346,7 +1374,7 @@ pub fn rename_folder_in_vault_to_rel(
     if let Some(parent) = new_abs.parent() {
         fs::create_dir_all(parent).map_err(RenameError::Io)?;
     }
-    move_without_overwriting(&old_abs, &new_abs).map_err(RenameError::Move)?;
+    move_entry_preserving_case(&old_abs, &new_abs).map_err(RenameError::Move)?;
 
     let mut links_updated = 0usize;
     let mut rewritten_rel_paths = Vec::with_capacity(renamed_edits.len());

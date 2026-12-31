@@ -1115,18 +1115,32 @@ impl EditorView {
 
     pub fn rebind_and_reload(&mut self, new_path: PathBuf, cx: &mut Context<Self>) {
         self.catch_up_with_other_views();
+        self.autosave_task = None;
         self.note.state().rebind_file_path(new_path);
-        if let Ok(Some(applied)) = self.note.state().reload_from_disk_with_edits() {
+        let reloaded = self.note.state().reload_from_disk_with_edits();
+        if let Ok(Some(applied)) = reloaded {
             self.vim.notify_edited(&applied);
+            self.vim.settle_normal_caret(&mut self.note.state());
         }
+        self.last_autosave_stamp = self.note.state().edit_stamp();
+        self.block_height_cache.invalidate_all();
+        self.layout_key = None;
+        self.last_layout = None;
         cx.notify();
     }
 
     pub fn reload_after_external_rewrite(&mut self, cx: &mut Context<Self>) {
         self.catch_up_with_other_views();
-        if let Ok(Some(applied)) = self.note.state().reload_from_disk_with_edits() {
+        self.autosave_task = None;
+        let reloaded = self.note.state().reload_from_disk_with_edits();
+        if let Ok(Some(applied)) = reloaded {
             self.vim.notify_edited(&applied);
+            self.vim.settle_normal_caret(&mut self.note.state());
         }
+        self.last_autosave_stamp = self.note.state().edit_stamp();
+        self.block_height_cache.invalidate_all();
+        self.layout_key = None;
+        self.last_layout = None;
         cx.notify();
     }
 
@@ -2451,8 +2465,14 @@ impl EditorView {
         self.catch_up_with_other_views();
         self.marked_range = None;
         self.snippets.clear();
-        if let Some(applied) = self.note.state().undo_with_edits() {
+        let applied = self.note.state().undo_with_edits();
+        if let Some(applied) = applied {
             self.vim.notify_edited(&applied);
+            self.vim.settle_normal_caret(&mut self.note.state());
+            if self.find_bar.is_some() {
+                let head = self.note.state().selection().head;
+                self.sync_find_bar_matches(head, false);
+            }
             cx.notify();
         }
     }
@@ -2461,8 +2481,14 @@ impl EditorView {
         self.catch_up_with_other_views();
         self.marked_range = None;
         self.snippets.clear();
-        if let Some(applied) = self.note.state().redo_with_edits() {
+        let applied = self.note.state().redo_with_edits();
+        if let Some(applied) = applied {
             self.vim.notify_edited(&applied);
+            self.vim.settle_normal_caret(&mut self.note.state());
+            if self.find_bar.is_some() {
+                let head = self.note.state().selection().head;
+                self.sync_find_bar_matches(head, false);
+            }
             cx.notify();
         }
     }
@@ -2586,13 +2612,20 @@ impl EditorView {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             self.marked_range = None;
             let range = self.note.state().selected_range();
+            let line_ending = self
+                .note
+                .state()
+                .content()
+                .map(|c| c.line_ending().as_str())
+                .unwrap_or("\n");
+            let normalized = normalize_paste_line_endings(&text, line_ending);
             let replacement = if !range.is_empty()
                 && let Some(selected) = self.note.state().selected_text()
-                && let Some(link) = paste_url_over_selection(&selected, &text)
+                && let Some(link) = paste_url_over_selection(&selected, &normalized)
             {
                 link
             } else {
-                text
+                normalized
             };
             let applied = self
                 .note
@@ -2602,6 +2635,7 @@ impl EditorView {
                 self.snippets.on_edited(&applied);
                 self.snippets
                     .on_cursor_moved(self.note.state().selection().head);
+                self.vim.mark_insert_session_external_edit();
                 self.vim.notify_edited(&applied);
                 cx.notify();
             }
@@ -2692,13 +2726,42 @@ impl EditorView {
     pub fn apply_restored_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
         self.catch_up_with_other_views();
         self.marked_range = None;
+        self.snippets.clear();
+        self.inline_popover = None;
+        self.context_menu = None;
+        self.autosave_task = None;
+        self.vim.reset_to_normal(&mut self.note.state());
         let Some(applied) = self.note.state().replace_all_as_transaction(text) else {
             return false;
         };
         self.vim.notify_edited(&applied);
         self.vim.settle_normal_caret(&mut self.note.state());
+        self.block_height_cache.invalidate_all();
+        self.layout_key = None;
+        self.last_layout = None;
+        if self.find_bar.is_some() {
+            self.sync_find_bar_matches(0, false);
+        }
         cx.notify();
         true
+    }
+
+    pub fn sync_after_shared_restore(&mut self, cx: &mut Context<Self>) {
+        self.catch_up_with_other_views();
+        self.marked_range = None;
+        self.snippets.clear();
+        self.inline_popover = None;
+        self.context_menu = None;
+        self.vim.reset_to_normal(&mut self.note.state());
+        self.vim.settle_normal_caret(&mut self.note.state());
+        self.block_height_cache.invalidate_all();
+        self.layout_key = None;
+        self.last_layout = None;
+        if self.find_bar.is_some() {
+            let head = self.note.state().selection().head;
+            self.sync_find_bar_matches(head, false);
+        }
+        cx.notify();
     }
 
     pub fn execute_command(&mut self, name: &CommandName, cx: &mut Context<Self>) {
@@ -7206,6 +7269,27 @@ impl Render for EditorView {
 
         root
     }
+}
+
+fn normalize_paste_line_endings(text: &str, line_ending: &str) -> String {
+    if !text.contains('\r') && line_ending == "\n" {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            out.push_str(line_ending);
+        } else if ch == '\n' {
+            out.push_str(line_ending);
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 fn paste_url_over_selection(selected: &str, clipboard: &str) -> Option<String> {

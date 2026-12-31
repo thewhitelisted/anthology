@@ -293,7 +293,7 @@ impl VersionsPanel {
         if should_save_before_snapshot {
             let _ = preview
                 .target_editor
-                .update(cx, |editor, _| editor.state().save());
+                .update(cx, |editor, cx| editor.flush_autosave(cx));
         }
 
         if let Some(snapshots) = view.snapshots.as_ref()
@@ -308,6 +308,26 @@ impl VersionsPanel {
         let applied = preview.target_editor.update(cx, |editor, cx| {
             editor.apply_restored_text(&restored_text, cx)
         });
+        if applied {
+            let siblings: Vec<Entity<EditorView>> = view
+                .workspace
+                .panes()
+                .iter()
+                .flat_map(|pane| pane.tabs().iter())
+                .filter(|tab| {
+                    tab.editor != preview.target_editor
+                        && tab
+                            .editor
+                            .read(cx)
+                            .note()
+                            .shows_same_note(preview.target_editor.read(cx).note())
+                })
+                .map(|tab| tab.editor.clone())
+                .collect();
+            for sibling in siblings {
+                sibling.update(cx, |editor, cx| editor.sync_after_shared_restore(cx));
+            }
+        }
         if view.versions.open {
             view.refresh_versions_panel(cx);
         }
@@ -454,6 +474,7 @@ impl VersionsPanel {
                             .hover(move |s| s.bg(hover_bg))
                             .child("Back to current")
                             .child(render_keycap("Esc", theme))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.exit_version_preview(window, cx);
@@ -474,6 +495,7 @@ impl VersionsPanel {
                             .cursor_pointer()
                             .hover(|s| s.opacity(0.9))
                             .child("Restore this version")
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.restore_previewed_version(window, cx);

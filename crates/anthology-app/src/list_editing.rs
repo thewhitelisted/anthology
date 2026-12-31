@@ -75,6 +75,20 @@ impl Blocks {
                 })
         })
     }
+
+    fn enclosing_item_marker(&self, line: Range<usize>) -> Option<usize> {
+        let mut best: Option<(usize, usize)> = None;
+        for (block, idx) in self.covering(line) {
+            if let BlockKind::ListItem(item) = &block[idx].kind {
+                let span = block[idx].span;
+                let span_len = span.end.saturating_sub(span.start);
+                if best.is_none_or(|(_, best_len)| span_len < best_len) {
+                    best = Some((item.marker.start, span_len));
+                }
+            }
+        }
+        best.map(|(marker_start, _)| marker_start)
+    }
 }
 
 fn quote_prefix(text: &[u8], depth: usize) -> (usize, usize) {
@@ -235,15 +249,31 @@ pub fn line_models(state: &EditorState) -> Option<Vec<Line>> {
 }
 
 fn line_edit(range: Range<usize>, old: &[u8], new: &[u8]) -> Option<Edit> {
-    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let mut prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    while prefix > 0
+        && (old.get(prefix).is_some_and(|&b| (b & 0xC0) == 0x80)
+            || new.get(prefix).is_some_and(|&b| (b & 0xC0) == 0x80))
+    {
+        prefix -= 1;
+    }
     let room = old.len().min(new.len()) - prefix;
-    let suffix = old
+    let mut suffix = old
         .iter()
         .rev()
         .zip(new.iter().rev())
         .take(room)
         .take_while(|(a, b)| a == b)
         .count();
+    while suffix > 0
+        && (old
+            .get(old.len() - suffix)
+            .is_some_and(|&b| (b & 0xC0) == 0x80)
+            || new
+                .get(new.len() - suffix)
+                .is_some_and(|&b| (b & 0xC0) == 0x80))
+    {
+        suffix -= 1;
+    }
     let inserted = String::from_utf8(new[prefix..new.len() - suffix].to_vec()).ok()?;
     Some(Edit::new(
         range.start + prefix..range.end - suffix,
@@ -315,7 +345,7 @@ fn parse_ordered_prefix(content: &[u8]) -> Option<(&[u8], u64, u8, &[u8])> {
 }
 
 fn continue_ordered_line(line: &Line, caret: usize) -> Option<Continued> {
-    if line.block != Block::Prose || !line.parsed_item || caret < line.quote_len {
+    if line.block == Block::Verbatim || !line.parsed_item || caret < line.quote_len {
         return None;
     }
     let text = line.text.as_slice();
@@ -460,6 +490,51 @@ pub fn outdent_lines(state: &mut EditorState) -> Option<Vec<AppliedEdit>> {
     Some(applied)
 }
 
+fn continue_enclosing_ordered_line(
+    document: &Document,
+    lines: &Lines,
+    models: &[Line],
+    line_idx: usize,
+    caret: usize,
+) -> Option<Continued> {
+    let model = models.get(line_idx)?;
+    if model.block == Block::Verbatim || model.parsed_item || caret < model.quote_len {
+        return None;
+    }
+    let content = &model.text[model.quote_len.min(model.text.len())..];
+    if content.iter().all(|&b| b == b' ' || b == b'\t') {
+        return None;
+    }
+    let starts = lines.starts(&lines.texts);
+    let line_range = starts[line_idx]..starts[line_idx] + model.text.len();
+    let blocks = Blocks::of(document);
+    let marker_start = blocks.enclosing_item_marker(line_range)?;
+    let marker_line = starts
+        .partition_point(|&start| start <= marker_start)
+        .checked_sub(1)?;
+    if marker_line == line_idx {
+        return None;
+    }
+    let marker_model = models.get(marker_line)?;
+    if marker_model.quote_len != model.quote_len {
+        return None;
+    }
+    let marker_quote = &marker_model.text[..marker_model.quote_len.min(marker_model.text.len())];
+    let marker_content = &marker_model.text[marker_model.quote_len.min(marker_model.text.len())..];
+    let (indent, num, delim, _) = parse_ordered_prefix(marker_content)?;
+    let cut = caret.min(model.text.len());
+    let (before, after) = model.text.split_at(cut);
+    let moved = &after[leading_ws(after)..];
+    let next_marker = format!("{}{} ", num.saturating_add(1), delim as char);
+    let prefix = [marker_quote, indent, next_marker.as_bytes()].concat();
+    let caret_col = prefix.len();
+    Some(Continued {
+        lines: vec![before.to_vec(), [prefix, moved.to_vec()].concat()],
+        caret_line: 1,
+        caret_col,
+    })
+}
+
 pub fn continue_at_caret(state: &mut EditorState) -> Option<Vec<AppliedEdit>> {
     if state.is_read_only() {
         return None;
@@ -469,8 +544,12 @@ pub fn continue_at_caret(state: &mut EditorState) -> Option<Vec<AppliedEdit>> {
     let (line, col) = content.line_column(head).ok()?;
     let line_ending = content.line_ending().as_str();
     let range = content.line_content_range(line).ok()?;
-    let model = line_models(state)?.swap_remove(line);
-    let result = continue_ordered_line(&model, col).unwrap_or_else(|| continue_line(&model, col));
+    let lines = Lines::of(content)?;
+    let models = lines.readings(state.document(), &lines.texts);
+    let model = models.get(line)?;
+    let result = continue_ordered_line(model, col)
+        .or_else(|| continue_enclosing_ordered_line(state.document(), &lines, &models, line, col))
+        .unwrap_or_else(|| continue_line(model, col));
     let new = result.lines.join(line_ending.as_bytes());
     let caret_offset = result.lines[..result.caret_line]
         .iter()

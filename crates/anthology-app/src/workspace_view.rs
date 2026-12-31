@@ -710,6 +710,12 @@ impl WorkspaceView {
         let bounds_sub = cx.observe_window_bounds(window, |view, window, cx| {
             view.capture_window_bounds(window, cx);
         });
+        let sidebar_focus = cx.focus_handle();
+        let sidebar_blur_sub = cx.on_blur(&sidebar_focus, window, |this, window, cx| {
+            SidebarPanel::handle_blur(this, window, cx);
+        });
+        let mut sidebar = SidebarPanel::new(sidebar_focus);
+        sidebar.set_blur_subscription(sidebar_blur_sub);
         let settings = AppSettings::default();
         let initial_theme = Self::theme_for_settings(&settings, window.appearance());
         let initial_window_bounds = Self::read_window_bounds(window);
@@ -757,7 +763,7 @@ impl WorkspaceView {
             pending_snapshot_dirty: Vec::new(),
             cached_snapshot_branch: None,
             cached_last_snapshot_at: None,
-            sidebar: SidebarPanel::new(cx.focus_handle()),
+            sidebar,
             tab_scrolls: vec![ScrollHandle::new()],
             versions: VersionsPanel::new(cx.focus_handle()),
             idle_snapshot_delay: IDLE_SNAPSHOT_DELAY,
@@ -3257,6 +3263,10 @@ impl WorkspaceView {
         if self.vault.is_some() {
             self.sync_vault_index_rebuild(&vault_root);
         }
+        self.versions.clear_preview();
+        if self.versions.is_open() {
+            self.refresh_versions_panel(cx);
+        }
         self.sidebar
             .refresh_and_reveal_if_open(&outcome.new_rel, self.vault.as_deref());
         self.refresh_backlinks_for_active(cx);
@@ -3344,6 +3354,10 @@ impl WorkspaceView {
 
         if self.vault.is_some() {
             self.sync_vault_index_rebuild(&vault_root);
+        }
+        self.versions.clear_preview();
+        if self.versions.is_open() {
+            self.refresh_versions_panel(cx);
         }
         self.sidebar
             .refresh_and_reveal_if_open(&outcome.old_rel, self.vault.as_deref());
@@ -3483,12 +3497,14 @@ impl WorkspaceView {
     }
 
     fn on_rename_note(&mut self, _: &RenameNote, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sidebar.is_open_and_focused(window)
-            && self.modal.is_none()
-            && self.sidebar.file_tree_mut().start_inline_rename()
-        {
-            cx.notify();
-            return;
+        if self.sidebar.is_open_and_focused(window) && self.modal.is_none() {
+            if self.sidebar.file_tree().inline_rename().is_some() {
+                return;
+            }
+            if self.sidebar.file_tree_mut().start_inline_rename() {
+                cx.notify();
+                return;
+            }
         }
         self.open_rename_modal(window, cx);
     }

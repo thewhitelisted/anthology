@@ -354,6 +354,34 @@ impl VimHost {
         }
     }
 
+    pub fn reset_to_normal(&mut self, state: &mut EditorState) {
+        if state.is_undo_session_open() {
+            state.close_undo_session();
+        }
+        self.snippets.clear();
+        self.insert_session_range = None;
+        self.insert_session_used_snippet = false;
+        if self.enabled {
+            if self.engine.mode() != Mode::Normal
+                || !self.engine.pending().is_empty()
+                || self.engine.confirm_active()
+            {
+                let config = self.engine.config().clone();
+                let registers = self.engine.registers().clone();
+                let jumplist = self.engine.jumplist().clone();
+                let mut fresh = VimEngine::new(config);
+                *fresh.registers_mut() = registers;
+                *fresh.jumplist_mut() = jumplist;
+                self.engine = fresh;
+            }
+            state.set_caret_shape(Self::caret_shape_for_mode(self.engine.mode()));
+            let sel = state.selection();
+            if sel.kind != SelectionKind::Exclusive {
+                state.set_caret(sel.head);
+            }
+        }
+    }
+
     fn typed_line_break(&self, input: &Input, state: &EditorState) -> Option<Edit> {
         let Input::Key(key) = input else {
             return None;

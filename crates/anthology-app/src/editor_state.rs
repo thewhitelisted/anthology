@@ -1149,8 +1149,12 @@ impl EditorState {
         if self.is_read_only() {
             return None;
         }
+        if self.is_undo_session_open() {
+            self.close_undo_session();
+        }
+        let normalized = text.strip_prefix('\u{feff}').unwrap_or(text);
         let len = self.content()?.len_bytes();
-        let applied = self.replace_range_with_edits(0..len, text)?;
+        let applied = self.replace_range_with_edits(0..len, normalized)?;
         self.set_caret(0);
         Some(applied)
     }
