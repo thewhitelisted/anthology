@@ -1,10 +1,12 @@
 use std::fs;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use anthology_vault::agenda::{Priority, SectionKind};
 use anthology_vault::agenda_index::{Action as AgendaAction, TaskDate, VaultPath};
 use anthology_vault::dates::MONTHS;
 use anthology_vault::disk_guard::read_guarded;
+use anthology_vault::vault_index::VaultIndex;
 use anthology_vault::writeback::{
     Request as WriteBackRequest, Verdict, apply_to_disk, body_of, run as run_writeback, stored_at,
 };
@@ -95,6 +97,36 @@ impl AgendaPanel {
         self.state = Some(state);
     }
 
+    pub fn ensure_state_from_shared(
+        &mut self,
+        vault_index: Option<Arc<Mutex<VaultIndex>>>,
+        today: Date,
+    ) {
+        if let Some(agenda) = self.state.as_mut() {
+            if agenda.today() != today {
+                agenda.set_today(today);
+            }
+            return;
+        }
+        let state = match vault_index {
+            Some(shared) => AgendaState::from_shared(shared, today),
+            None => AgendaState::empty(today),
+        };
+        self.state = Some(state);
+    }
+
+    pub fn reload_from_shared(&mut self) {
+        if let Some(agenda) = self.state.as_mut() {
+            agenda.reload_from_shared();
+        }
+    }
+
+    pub fn sync_file_from_shared(&mut self, rel_path: &Path) {
+        if let Some(agenda) = self.state.as_mut() {
+            agenda.sync_file_from_shared(rel_path);
+        }
+    }
+
     pub fn rebuild_if_loaded(&mut self, vault: &dyn VaultSource, today: Date) {
         if self.state.is_some() {
             self.state = Some(AgendaState::build_for_vault(vault, today));
@@ -131,7 +163,7 @@ impl AgendaPanel {
         }
     }
 
-    pub fn indexed_bytes(&self, rel_path: &Path) -> Option<&[u8]> {
+    pub fn indexed_bytes(&self, rel_path: &Path) -> Option<Vec<u8>> {
         self.state
             .as_ref()
             .and_then(|agenda| agenda.indexed_bytes(rel_path))
@@ -178,7 +210,8 @@ impl AgendaPanel {
         }
         view.clear_modal();
         let today = view.current_today();
-        view.agenda.ensure_state(view.vault.as_deref(), today);
+        let shared = view.ensure_vault_index();
+        view.agenda.ensure_state_from_shared(shared, today);
         Self::sync_open_tabs(view, cx);
         if let Some(agenda) = view.agenda.state.as_mut() {
             agenda.select_first_task_or_header();
@@ -257,7 +290,7 @@ impl AgendaPanel {
                 }
             }
         } else {
-            let indexed_bytes = match view.agenda.indexed_bytes(rel_path).map(<[u8]>::to_vec) {
+            let indexed_bytes = match view.agenda.indexed_bytes(rel_path) {
                 Some(bytes) => bytes,
                 None => match read_guarded(&canonical) {
                     Ok(guarded) => guarded.bytes,
@@ -286,12 +319,10 @@ impl AgendaPanel {
                     let body = std::str::from_utf8(body_of(&disk.outcome.file))
                         .ok()
                         .map(str::to_owned);
-                    if let Some(text) = body.as_deref() {
-                        view.agenda.refresh_file_from_bytes(
-                            rel_path,
-                            disk.outcome.file.clone(),
-                            text,
-                        );
+                    if let (Some(agenda), Some(text)) =
+                        (view.agenda.state.as_mut(), body.as_deref())
+                    {
+                        agenda.refresh_file_from_bytes(rel_path, disk.outcome.file.clone(), text);
                         agenda_refreshed = true;
                     }
                     body
@@ -310,10 +341,7 @@ impl AgendaPanel {
         };
 
         if let Some(body) = updated_text {
-            if !agenda_refreshed {
-                view.agenda.refresh_file_from_text(rel_path, &body);
-            }
-            view.update_indexes_after_text_write(rel_path, &body, cx);
+            view.update_indexes_after_text_write(rel_path, &body, agenda_refreshed, cx);
             cx.notify();
             true
         } else {

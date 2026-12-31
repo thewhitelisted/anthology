@@ -1,6 +1,8 @@
 use std::ops::Range;
 
-use anthology_parse::{Block, BlockKind, Document, Inline, Span, line_content, parse};
+use anthology_parse::{
+    Block, BlockKind, Document, Inline, Span, is_on_task_line, parse, task_line_range,
+};
 
 use crate::agenda::{Priority, TaskState};
 use crate::agenda_index::{Loc, Row, VaultPath};
@@ -52,15 +54,14 @@ fn tokens_in(inlines: &[&Inline], text: &str, line: Range<usize>) -> TaskLineTok
         invalid: 0,
         known: Vec::new(),
     };
-    let on_line = |span: &Span| span.start >= line.start && span.end <= line.end;
     {
         for inline in inlines {
             match inline {
-                Inline::Priority { span, level } if on_line(span) => {
+                Inline::Priority { span, level } if is_on_task_line(*span, Some(&line)) => {
                     tokens.known.push(*span);
                     tokens.priority.get_or_insert(priority(*level));
                 }
-                Inline::TaskToken { span, name, arg } if on_line(span) => {
+                Inline::TaskToken { span, name, arg } if is_on_task_line(*span, Some(&line)) => {
                     let (Some(name), Some(arg)) = (name.slice(text), arg.slice(text)) else {
                         continue;
                     };
@@ -199,7 +200,7 @@ pub fn task_lines_from_doc(text: &str, document: &Document) -> Vec<TaskLine> {
             let Some(task) = item.task else {
                 continue;
             };
-            let line = line_content(text, task.checkbox.start);
+            let line = task_line_range(text, task);
             let from = inlines.partition_point(|i| i.span().start < line.start);
             let to = inlines.partition_point(|i| i.span().start < line.end);
             let tokens = tokens_in(&inlines[from..to], text, line.clone());

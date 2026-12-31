@@ -3,13 +3,14 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
 
-use anthology_parse::{Block, BlockKind, BlockNode, Document, Inline, Span, TaskState};
+use anthology_parse::{
+    Block, BlockKind, BlockNode, Document, Inline, Span, TaskState, is_on_task_line,
+};
 use anthology_text::Content;
 
 use crate::reveal::{
-    RevealState, blockquote_depth, blockquote_prefix_range, line_of_offset, on_task_line,
-    snap_to_grapheme_back, snap_to_grapheme_forward, span_line_bounds, task_line,
-    transient_nested_list_item_marker,
+    RevealState, blockquote_depth, blockquote_prefix_range, line_of_offset, snap_to_grapheme_back,
+    snap_to_grapheme_forward, span_line_bounds, task_line, transient_nested_list_item_marker,
 };
 use crate::shaper::{
     BoxSize, Emphasis, InlineBoxKind, MathErrorInfo, MathMeasure, RunStyle, TextShaper,
@@ -1017,7 +1018,7 @@ fn collect_inline_decorations<S: TextShaper>(
             );
         }
         Inline::TaskToken { .. } => {
-            if !on_task_line(span, task_line) {
+            if !is_on_task_line(span, task_line) {
                 return;
             }
             let raw = text.slice(span.start..span.end).unwrap_or_default();
@@ -1037,7 +1038,7 @@ fn collect_inline_decorations<S: TextShaper>(
             }
         }
         Inline::Priority { .. } => {
-            if !on_task_line(span, task_line) {
+            if !is_on_task_line(span, task_line) {
                 return;
             }
             push_pill_slot(text, first_line, last_line, span, revealed, out);

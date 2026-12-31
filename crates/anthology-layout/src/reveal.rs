@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use anthology_parse::{Block, BlockKind, BlockNode, Document, Inline, Span};
+use anthology_parse::{
+    Block, BlockKind, BlockNode, Document, Inline, Span, enclosing_task, is_on_task_line,
+};
 use anthology_text::{Content, Selection, SelectionKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,7 +168,7 @@ pub fn compute_reveal(text: &Content, document: &Document, cursor: CursorState) 
                                     own_line = task_line(text, &block, idx);
                                     own_line_loaded = true;
                                 }
-                                if on_task_line(span, own_line.as_ref()) {
+                                if is_on_task_line(span, own_line.as_ref()) {
                                     if !revealed_inlines.contains(&span) {
                                         revealed_inlines.push(span);
                                     }
@@ -340,18 +342,9 @@ fn collect_block_reveal(
 }
 
 pub(crate) fn task_line(text: &Content, block: &Block, node_idx: usize) -> Option<Range<usize>> {
-    let task = std::iter::once(node_idx)
-        .chain(block.ancestors(node_idx))
-        .find_map(|idx| match &block.node(idx)?.kind {
-            BlockKind::ListItem(item) => Some(item.task),
-            _ => None,
-        })??;
+    let task = enclosing_task(block, node_idx)?;
     text.line_content_range(line_of_offset(text, task.checkbox.start)?)
         .ok()
-}
-
-pub(crate) fn on_task_line(span: Span, task_line: Option<&Range<usize>>) -> bool {
-    task_line.is_some_and(|line| line.start <= span.start && span.end <= line.end)
 }
 
 pub(crate) fn blockquote_depth(block: &Block, node_idx: usize) -> u8 {
