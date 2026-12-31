@@ -13,13 +13,13 @@ use anthology_parse::{BlockKind, Document, Inline, Span, TaskState};
 use anthology_text::{Edit, INDENT};
 use anthology_vim::{CommandName, Input, Invocation, Location, Mode, NoteId};
 use gpui::{
-    App, BorderStyle, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    FontWeight, GlobalElementId, Hsla, IntoElement, KeyBinding, KeyDownEvent, Keystroke, LayoutId,
-    Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PaintQuad, PathBuilder, Pixels, Point, ScrollWheelEvent, ShapedLine, SharedString, Style,
-    Subscription, Task, UTF16Selection, Window, actions, canvas, div, fill, point, prelude::*, px,
-    quad, relative, size,
+    App, BorderStyle, Bounds, ClipboardItem, Context, Corners, CursorStyle, Element, ElementId,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle,
+    Focusable, FontWeight, GlobalElementId, Hsla, IntoElement, KeyBinding, KeyDownEvent, Keystroke,
+    LayoutId, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PaintQuad, PathBuilder, Pixels, Point, RenderImage, ScrollWheelEvent, ShapedLine,
+    SharedString, Style, Subscription, Task, UTF16Selection, Window, actions, canvas, div, fill,
+    point, prelude::*, px, quad, relative, size,
 };
 use jiff::civil::Date;
 
@@ -34,6 +34,11 @@ use crate::date_popover::{
 use crate::editor_state::{BufferChange, EditStamp, EditorState, MouseDragTracker};
 use crate::find_bar::{FindBarField, FindBarState};
 use crate::icons::Icon;
+use crate::images::{
+    IMAGE_CORNER_RADIUS, IMAGE_MARGIN_Y, IMAGE_MAX_HEIGHT, ImageCache, ImageLookup,
+    ImageRequestKey, clipboard_image, image_display_size, image_placeholder_label,
+    import_dropped_images, save_clipboard_image,
+};
 use crate::integrity::{
     BANNER_H, BYTE_MARKER_RADIUS, CONFLICT_BANNER_TEXT, DEFAULT_AUTOSAVE_DELAY,
     DELETED_BANNER_TEXT, DOWNLOAD_FAILED_TEXT, DOWNLOADING_TEXT, DiffItem, DiffLineKind,
@@ -447,6 +452,7 @@ pub struct EditorView {
     context_menu: Option<EditorContextMenuState>,
     math_cache: Arc<MathRenderCache>,
     shaped_line_cache: Arc<ShapedLineCache>,
+    image_cache: Arc<ImageCache>,
     block_height_cache: BlockHeightCache,
     snippets: SnippetStack,
     source_mode: bool,
@@ -466,6 +472,7 @@ struct LayoutKey {
     today: Date,
     source_mode: bool,
     gutter_active: bool,
+    image_generation: u64,
 }
 
 type InputKey = (Option<EditStamp>, CursorState, Option<Range<usize>>);
@@ -521,6 +528,7 @@ impl EditorView {
             context_menu: None,
             math_cache: Arc::new(MathRenderCache::new()),
             shaped_line_cache: Arc::new(ShapedLineCache::new()),
+            image_cache: Arc::new(ImageCache::new()),
             block_height_cache: BlockHeightCache::new(),
             snippets: SnippetStack::new(),
             source_mode: false,
@@ -1020,6 +1028,82 @@ impl EditorView {
 
     pub fn set_vault_root(&mut self, root: PathBuf) {
         self.vault_root = Some(root);
+        self.image_cache.invalidate_resolved();
+        self.block_height_cache.invalidate_all();
+        self.layout_key = None;
+    }
+
+    pub fn image_cache(&self) -> &Arc<ImageCache> {
+        &self.image_cache
+    }
+
+    fn schedule_image_loads(&mut self, pending: Vec<ImageRequestKey>, cx: &mut Context<Self>) {
+        if pending.is_empty() {
+            return;
+        }
+        let cache = self.image_cache.clone();
+        cx.spawn(async move |this, cx| {
+            let cache_bg = cache.clone();
+            cx.background_executor()
+                .spawn(async move {
+                    for key in pending {
+                        cache_bg.load_request(&key);
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.block_height_cache.invalidate_all();
+                view.layout_key = None;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn handle_external_image_drop(
+        &mut self,
+        paths: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(vault_root) = self.vault_root.clone() else {
+            return false;
+        };
+        self.catch_up_with_other_views();
+        if self.note.state().is_read_only() {
+            return false;
+        }
+        let Ok(snippets) = import_dropped_images(&vault_root, paths) else {
+            return false;
+        };
+        if snippets.is_empty() {
+            return false;
+        }
+        let insertion = snippets.join("\n");
+        self.marked_range = None;
+        let range = self.note.state().selected_range();
+        let applied = self
+            .note
+            .state()
+            .replace_range_with_edits(range, &insertion);
+        if let Some(applied) = applied {
+            self.snippets.on_edited(&applied);
+            self.snippets
+                .on_cursor_moved(self.note.state().selection().head);
+            self.vim.notify_edited(&applied);
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn on_drop_external_paths(
+        &mut self,
+        paths: &ExternalPaths,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.handle_external_image_drop(paths.paths(), cx);
     }
 
     pub fn set_theme(&mut self, theme: EditorTheme, cx: &mut Context<Self>) {
@@ -2583,27 +2667,59 @@ impl EditorView {
             return;
         }
         self.catch_up_with_other_views();
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.marked_range = None;
-            let range = self.note.state().selected_range();
-            let replacement = if !range.is_empty()
-                && let Some(selected) = self.note.state().selected_text()
-                && let Some(link) = paste_url_over_selection(&selected, &text)
+        if let Some(item) = cx.read_from_clipboard() {
+            if let Some(clip_img) = clipboard_image(&item)
+                && let Some(vault_root) = self.vault_root.clone()
             {
-                link
-            } else {
-                text
-            };
-            let applied = self
-                .note
-                .state()
-                .replace_range_with_edits(range, &replacement);
-            if let Some(applied) = applied {
-                self.snippets.on_edited(&applied);
-                self.snippets
-                    .on_cursor_moved(self.note.state().selection().head);
-                self.vim.notify_edited(&applied);
-                cx.notify();
+                let note_path = self.note.text().file_path().map(Path::to_path_buf);
+                let now = local_now();
+                let timestamp = format!(
+                    "{:04}{:02}{:02}-{:02}{:02}{:02}",
+                    now.year(),
+                    now.month(),
+                    now.day(),
+                    now.hour(),
+                    now.minute(),
+                    now.second()
+                );
+                if let Ok(markdown) =
+                    save_clipboard_image(&vault_root, note_path.as_deref(), &clip_img, &timestamp)
+                {
+                    self.marked_range = None;
+                    let range = self.note.state().selected_range();
+                    let applied = self.note.state().replace_range_with_edits(range, &markdown);
+                    if let Some(applied) = applied {
+                        self.snippets.on_edited(&applied);
+                        self.snippets
+                            .on_cursor_moved(self.note.state().selection().head);
+                        self.vim.notify_edited(&applied);
+                        cx.notify();
+                    }
+                    return;
+                }
+            }
+            if let Some(text) = item.text() {
+                self.marked_range = None;
+                let range = self.note.state().selected_range();
+                let replacement = if !range.is_empty()
+                    && let Some(selected) = self.note.state().selected_text()
+                    && let Some(link) = paste_url_over_selection(&selected, &text)
+                {
+                    link
+                } else {
+                    text
+                };
+                let applied = self
+                    .note
+                    .state()
+                    .replace_range_with_edits(range, &replacement);
+                if let Some(applied) = applied {
+                    self.snippets.on_edited(&applied);
+                    self.snippets
+                        .on_cursor_moved(self.note.state().selection().head);
+                    self.vim.notify_edited(&applied);
+                    cx.notify();
+                }
             }
         }
     }
@@ -3685,6 +3801,13 @@ struct PaintedPath {
     color: Hsla,
 }
 
+struct PaintedImage {
+    bounds: Bounds<Pixels>,
+    corner_radii: Corners<Pixels>,
+    image: Arc<RenderImage>,
+    border: PaintQuad,
+}
+
 struct EditorPrepaintState {
     layout: Option<Layout>,
     layout_key: LayoutKey,
@@ -3693,6 +3816,7 @@ struct EditorPrepaintState {
     selection_quads: Vec<PaintQuad>,
     text_runs: Vec<PaintedTextRun>,
     inline_boxes: Vec<PaintedInlineBox>,
+    painted_images: Vec<PaintedImage>,
     math_quads: Vec<PaintQuad>,
     math_paths: Vec<PaintedPath>,
     math_glyphs: Vec<PaintedTextRun>,
@@ -3834,7 +3958,18 @@ impl Element for EditorCanvasElement {
     ) -> Self::PrepaintState {
         let total_width = pixels_to_f32(bounds.size.width).max(120.0);
         let height = pixels_to_f32(bounds.size.height).max(120.0);
-        let (theme, today, math_cache, shaped_line_cache, source_mode, num_opt, rel_opt) = {
+        let (
+            theme,
+            today,
+            math_cache,
+            shaped_line_cache,
+            image_cache,
+            note_path,
+            vault_root,
+            source_mode,
+            num_opt,
+            rel_opt,
+        ) = {
             let view = self.editor.read(cx);
             let (num, rel) = view.line_number_mode();
             (
@@ -3842,6 +3977,9 @@ impl Element for EditorCanvasElement {
                 view.today,
                 view.math_cache.clone(),
                 view.shaped_line_cache.clone(),
+                view.image_cache.clone(),
+                view.note.text().file_path().map(Path::to_path_buf),
+                view.vault_root.clone(),
                 view.source_mode,
                 num,
                 rel,
@@ -3864,7 +4002,14 @@ impl Element for EditorCanvasElement {
             today,
             math_cache.clone(),
             shaped_line_cache,
+        )
+        .with_image_context(
+            image_cache.clone(),
+            note_path.clone(),
+            vault_root.clone(),
+            width,
         );
+        let image_generation = image_cache.generation();
         let (layout_key, layout) = self.editor.update(cx, |view, _| {
             let (stamp, cursor) = {
                 let state = view.note.state();
@@ -3878,6 +4023,7 @@ impl Element for EditorCanvasElement {
                 today,
                 source_mode,
                 gutter_active,
+                image_generation,
             };
             let cached = if view.layout_key == Some(key) {
                 view.last_layout.take()
@@ -3915,6 +4061,7 @@ impl Element for EditorCanvasElement {
                 selection_quads: Vec::new(),
                 text_runs: Vec::new(),
                 inline_boxes: Vec::new(),
+                painted_images: Vec::new(),
                 math_quads: Vec::new(),
                 math_paths: Vec::new(),
                 math_glyphs: Vec::new(),
@@ -3936,6 +4083,7 @@ impl Element for EditorCanvasElement {
                 selection_quads: Vec::new(),
                 text_runs: Vec::new(),
                 inline_boxes: Vec::new(),
+                painted_images: Vec::new(),
                 math_quads: Vec::new(),
                 math_paths: Vec::new(),
                 math_glyphs: Vec::new(),
@@ -3980,6 +4128,7 @@ impl Element for EditorCanvasElement {
         let mut selection_quads = Vec::new();
         let mut text_runs = Vec::new();
         let mut inline_boxes = Vec::new();
+        let mut painted_images = Vec::new();
         let mut math_quads = Vec::new();
         let mut math_paths = Vec::new();
         let mut math_glyphs = Vec::new();
@@ -4449,6 +4598,79 @@ impl Element for EditorCanvasElement {
                             }
                         }
                     }
+                    RunKind::InlineBox(BoxKind::Image { target, .. }) => {
+                        let lookup = image_cache.lookup_or_queue(
+                            note_path.as_deref(),
+                            vault_root.as_deref(),
+                            target,
+                        );
+                        match lookup {
+                            ImageLookup::Ready {
+                                image,
+                                width: nat_w,
+                                height: nat_h,
+                            } => {
+                                let avail_h = (line.height - IMAGE_MARGIN_Y * 2.0).max(16.0);
+                                let (disp_w, disp_h) = image_display_size(
+                                    nat_w,
+                                    nat_h,
+                                    run.width.min(width),
+                                    avail_h.min(IMAGE_MAX_HEIGHT),
+                                );
+                                let img_bounds = Bounds::new(
+                                    point(
+                                        content_left + px(run_x),
+                                        bounds.top() + px(line_top + IMAGE_MARGIN_Y),
+                                    ),
+                                    size(px(disp_w), px(disp_h)),
+                                );
+                                let border = quad(
+                                    img_bounds,
+                                    px(IMAGE_CORNER_RADIUS),
+                                    Hsla::transparent_black(),
+                                    px(1.0),
+                                    theme.border,
+                                    BorderStyle::Solid,
+                                );
+                                painted_images.push(PaintedImage {
+                                    bounds: img_bounds,
+                                    corner_radii: Corners::all(px(IMAGE_CORNER_RADIUS)),
+                                    image,
+                                    border,
+                                });
+                            }
+                            other => {
+                                let msg = image_placeholder_label(&other);
+                                let label = shaper.shape_code_label(&msg);
+                                let card_h = (line.height - IMAGE_MARGIN_Y * 2.0).max(28.0);
+                                let card_w = run.width.min(width).max(160.0);
+                                let card_bounds = Bounds::new(
+                                    point(
+                                        content_left + px(run_x),
+                                        bounds.top() + px(line_top + IMAGE_MARGIN_Y),
+                                    ),
+                                    size(px(card_w), px(card_h)),
+                                );
+                                let background = quad(
+                                    card_bounds,
+                                    px(IMAGE_CORNER_RADIUS),
+                                    theme.surface_2,
+                                    px(1.0),
+                                    theme.border,
+                                    BorderStyle::Solid,
+                                );
+                                inline_boxes.push(PaintedInlineBox {
+                                    background,
+                                    label_origin: point(
+                                        content_left + px(run_x + 12.0),
+                                        bounds.top() + px(line_top + IMAGE_MARGIN_Y),
+                                    ),
+                                    label_height: px(card_h),
+                                    label,
+                                });
+                            }
+                        }
+                    }
                     RunKind::InlineBox(box_kind) => {
                         let label = shaper.shape_box_label(box_kind);
                         let is_frontmatter = matches!(box_kind, BoxKind::Frontmatter { .. });
@@ -4463,7 +4685,9 @@ impl Element for EditorCanvasElement {
                                 0.0_f32,
                                 2.0_f32,
                             ),
-                            BoxKind::Checkbox { .. } | BoxKind::TaskPill { .. } => {
+                            BoxKind::Checkbox { .. }
+                            | BoxKind::TaskPill { .. }
+                            | BoxKind::Image { .. } => {
                                 (theme.surface, theme.pill_border, px(1.0), 0.0_f32, 2.0_f32)
                             }
                         };
@@ -4571,6 +4795,7 @@ impl Element for EditorCanvasElement {
             selection_quads,
             text_runs,
             inline_boxes,
+            painted_images,
             math_quads,
             math_paths,
             math_glyphs,
@@ -4619,6 +4844,11 @@ impl Element for EditorCanvasElement {
                 .paint(item.label_origin, item.label_height, window, cx);
         }
 
+        for img in prepaint.painted_images.drain(..) {
+            let _ = window.paint_image(img.bounds, img.corner_radii, img.image, 0, false);
+            window.paint_quad(img.border);
+        }
+
         for mq in prepaint.math_quads.drain(..) {
             window.paint_quad(mq);
         }
@@ -4663,10 +4893,14 @@ impl Element for EditorCanvasElement {
 
         let layout = prepaint.layout.take();
         let layout_key = prepaint.layout_key;
-        self.editor.update(cx, |view, _| {
+        self.editor.update(cx, |view, cx| {
             view.layout_key = layout.is_some().then_some(layout_key);
             view.last_layout = layout;
             view.last_bounds = Some(bounds);
+            let pending = view.image_cache.take_pending();
+            if !pending.is_empty() {
+                view.schedule_image_loads(pending, cx);
+            }
         });
     }
 }
@@ -6965,6 +7199,7 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::on_conflict_keep_mine))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
+            .on_drop(cx.listener(Self::on_drop_external_paths))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {

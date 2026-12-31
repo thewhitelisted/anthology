@@ -100,6 +100,10 @@ pub enum BoxKind {
     TaskPill {
         text: String,
     },
+    Image {
+        alt: String,
+        target: String,
+    },
 }
 
 impl BoxKind {
@@ -113,6 +117,7 @@ impl BoxKind {
             },
             Self::Checkbox { state } => InlineBoxKind::Checkbox { state: *state },
             Self::TaskPill { text } => InlineBoxKind::TaskPill { text },
+            Self::Image { alt, target } => InlineBoxKind::Image { alt, target },
         }
     }
 }
@@ -902,36 +907,90 @@ fn collect_inline_decorations<S: TextShaper>(
                 }
             }
         }
-        Inline::Link { label, .. } => {
-            let delim = if revealed {
-                RunKind::Text(RunStyle::SyntaxRevealed)
+        Inline::Link {
+            image,
+            label,
+            target,
+            ..
+        } => {
+            if *image {
+                let image_revealed = revealed || reveal.touches_line_range(first_line, last_line);
+                if image_revealed {
+                    let delim = RunKind::Text(RunStyle::SyntaxRevealed);
+                    push_span_across_lines(
+                        text,
+                        first_line,
+                        last_line,
+                        span.start..label.start,
+                        &delim,
+                        out,
+                    );
+                    push_span_across_lines(
+                        text,
+                        first_line,
+                        last_line,
+                        label.start..label.end,
+                        &RunKind::Text(RunStyle::LinkLabel(Emphasis::NONE)),
+                        out,
+                    );
+                    push_span_across_lines(
+                        text,
+                        first_line,
+                        last_line,
+                        label.end..span.end,
+                        &delim,
+                        out,
+                    );
+                } else {
+                    let alt = text.slice(label.start..label.end).unwrap_or_default();
+                    let target_str = text.slice(target.start..target.end).unwrap_or_default();
+                    let box_kind = BoxKind::Image {
+                        alt,
+                        target: target_str,
+                    };
+                    let size = shaper.measure_box(box_kind.as_shaper_kind());
+                    let kind = RunKind::InlineBox(box_kind);
+                    push_span_across_lines_with_box(
+                        text,
+                        first_line,
+                        last_line,
+                        span.start..span.end,
+                        &kind,
+                        Some(size),
+                        out,
+                    );
+                }
             } else {
-                RunKind::Hidden
-            };
-            push_span_across_lines(
-                text,
-                first_line,
-                last_line,
-                span.start..label.start,
-                &delim,
-                out,
-            );
-            push_span_across_lines(
-                text,
-                first_line,
-                last_line,
-                label.start..label.end,
-                &RunKind::Text(RunStyle::LinkLabel(Emphasis::NONE)),
-                out,
-            );
-            push_span_across_lines(
-                text,
-                first_line,
-                last_line,
-                label.end..span.end,
-                &delim,
-                out,
-            );
+                let delim = if revealed {
+                    RunKind::Text(RunStyle::SyntaxRevealed)
+                } else {
+                    RunKind::Hidden
+                };
+                push_span_across_lines(
+                    text,
+                    first_line,
+                    last_line,
+                    span.start..label.start,
+                    &delim,
+                    out,
+                );
+                push_span_across_lines(
+                    text,
+                    first_line,
+                    last_line,
+                    label.start..label.end,
+                    &RunKind::Text(RunStyle::LinkLabel(Emphasis::NONE)),
+                    out,
+                );
+                push_span_across_lines(
+                    text,
+                    first_line,
+                    last_line,
+                    label.end..span.end,
+                    &delim,
+                    out,
+                );
+            }
         }
         Inline::Autolink { target, .. }
         | Inline::EmailAutolink {
