@@ -11,7 +11,6 @@ use crate::images::{
     IMAGE_CORNER_RADIUS, IMAGE_MARGIN_Y, IMAGE_MAX_HEIGHT, ImageCache, ImageLookup,
     clipboard_image, image_display_size, image_placeholder_label, save_clipboard_image,
 };
-use crate::links_ui::format_url_link;
 use crate::shaper::GpuiTextShaper;
 use crate::theme::EditorTheme;
 
@@ -136,21 +135,4 @@ pub(crate) fn save_clipboard_image_markdown(
         now.second()
     );
     save_clipboard_image(vault_root, note_path, &clip_img, &timestamp).ok()
-}
-
-pub(crate) fn paste_url_over_selection(selected: &str, clipboard: &str) -> Option<String> {
-    if selected.is_empty() || selected.contains('\n') || selected.contains('\r') {
-        return None;
-    }
-    let trimmed = clipboard.trim();
-    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://"))
-        || trimmed.chars().any(char::is_whitespace)
-    {
-        return None;
-    }
-    let sel_trimmed = selected.trim();
-    if sel_trimmed.starts_with("http://") || sel_trimmed.starts_with("https://") {
-        return None;
-    }
-    Some(format_url_link(trimmed, Some(selected)))
 }

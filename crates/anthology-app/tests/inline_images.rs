@@ -1,5 +1,6 @@
 use std::fs;
 use std::io::Cursor;
+use std::path::Path;
 
 use anthology_app::{
     EditorState, EditorView, IMAGE_MARGIN_Y, IMAGE_MAX_HEIGHT, IMAGE_PLACEHOLDER_HEIGHT,
@@ -7,8 +8,8 @@ use anthology_app::{
 };
 use anthology_layout::{BoxKind, RunKind};
 use gpui::{
-    AppContext, ClipboardItem, Focusable, Image, ImageFormat, TestAppContext, VisualContext,
-    VisualTestContext, px, size,
+    AppContext, ClipboardItem, Entity, Focusable, Image, ImageFormat, TestAppContext,
+    VisualContext, VisualTestContext, px, size,
 };
 use image::{ImageBuffer, ImageFormat as ImgFmt, Rgba};
 use tempfile::tempdir;
@@ -211,4 +212,108 @@ fn clipboard_image_paste_and_external_drop_insert_markdown_and_save_attachments(
         "unexpected drop markdown: {after_drop}"
     );
     assert!(vault.join("attachments/wireframe.png").is_file());
+}
+
+fn open_focused<'a>(
+    cx: &'a mut TestAppContext,
+    vault: &Path,
+    body: &str,
+    vim: bool,
+) -> (Entity<EditorView>, &'a mut VisualTestContext) {
+    let note_path = vault.join("note.md");
+    fs::write(&note_path, body).expect("write note");
+    cx.update(bind_editor_keys);
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        let state = EditorState::open_file(&note_path).expect("open note");
+        let mut view = EditorView::new(NoteView::open(state), cx);
+        view.set_vault_root(vault.to_path_buf());
+        view.set_vim_enabled(vim, cx);
+        view.focus_handle(cx).focus(window);
+        view
+    });
+    cx.run_until_parked();
+    (editor, cx)
+}
+
+fn assert_insert_session_repeats_with_dot(
+    cx: &mut TestAppContext,
+    insert: impl FnOnce(&Entity<EditorView>, &mut VisualTestContext),
+) -> String {
+    let vault = tempdir().expect("tempdir");
+    let (editor, cx) = open_focused(cx, vault.path(), "a\nb\n", true);
+    cx.simulate_keystrokes("i x");
+    insert(&editor, cx);
+    cx.simulate_keystrokes("y escape");
+    let once = editor.update(cx, |view, _| view.state().text());
+    let session = once
+        .strip_suffix("a\nb\n")
+        .expect("inserted before the first line")
+        .to_owned();
+    let external = session
+        .strip_prefix('x')
+        .and_then(|rest| rest.strip_suffix('y'))
+        .expect("typed text surrounds the external text")
+        .to_owned();
+
+    cx.simulate_keystrokes("j 0 .");
+    let twice = editor.update(cx, |view, _| view.state().text());
+    assert_eq!(twice, format!("{session}a\n{session}b\n"));
+    external
+}
+
+#[gpui::test]
+fn dot_repeats_an_insert_session_containing_pasted_text(cx: &mut TestAppContext) {
+    let external = assert_insert_session_repeats_with_dot(cx, |_, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string("clip".to_owned()));
+        cx.dispatch_action(Paste);
+    });
+    assert_eq!(external, "clip");
+}
+
+#[gpui::test]
+fn dot_repeats_an_insert_session_containing_a_pasted_image(cx: &mut TestAppContext) {
+    let external = assert_insert_session_repeats_with_dot(cx, |_, cx| {
+        let image = Image::from_bytes(ImageFormat::Png, make_png(24, 16));
+        cx.write_to_clipboard(ClipboardItem::new_image(&image));
+        cx.dispatch_action(Paste);
+    });
+    assert!(
+        external.starts_with("![](attachments/note-") && external.ends_with(".png)"),
+        "unexpected paste markdown: {external}"
+    );
+}
+
+#[gpui::test]
+fn dot_repeats_an_insert_session_containing_a_dropped_image(cx: &mut TestAppContext) {
+    let desktop = tempdir().expect("tempdir");
+    let source = desktop.path().join("shot.png");
+    fs::write(&source, make_png(32, 24)).expect("write dropped");
+    let external = assert_insert_session_repeats_with_dot(cx, |editor, cx| {
+        editor.update(cx, |view, cx| {
+            assert!(view.handle_external_image_drop(std::slice::from_ref(&source), cx));
+        });
+    });
+    assert_eq!(external, "![shot](attachments/shot.png)");
+}
+
+#[gpui::test]
+fn text_paste_and_multi_image_drop_use_the_line_ending_of_the_note(cx: &mut TestAppContext) {
+    let desktop = tempdir().expect("tempdir");
+    let sources = ["one.png", "two.png"].map(|name| desktop.path().join(name));
+    for source in &sources {
+        fs::write(source, make_png(8, 8)).expect("write dropped");
+    }
+    let vault = tempdir().expect("tempdir");
+    let (editor, cx) = open_focused(cx, vault.path(), "a\r\nb\r\n", false);
+
+    cx.write_to_clipboard(ClipboardItem::new_string("p\nq\r\nr\r".to_owned()));
+    cx.dispatch_action(Paste);
+    editor.update(cx, |view, cx| {
+        assert!(view.handle_external_image_drop(&sources, cx));
+    });
+
+    assert_eq!(
+        editor.update(cx, |view, _| view.state().text()),
+        "p\r\nq\r\nr\r\n![one](attachments/one.png)\r\n![two](attachments/two.png)a\r\nb\r\n"
+    );
 }

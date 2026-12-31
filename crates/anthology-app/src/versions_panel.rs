@@ -8,12 +8,13 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 
+mod preview_banner;
+
 use crate::command_registry::CommandAction;
 use crate::editor_state::EditorState;
 use crate::editor_view::{EditorEvent, EditorView};
 use crate::icons::Icon;
 use crate::note_views::NoteView;
-use crate::ui_chrome::render_keycap;
 use crate::versions::{
     SnapshotService, VERSION_ROW_H, VersionListItem, VersionsPanelState, format_byte_size,
     format_version_timestamp, now_epoch_secs,
@@ -293,7 +294,7 @@ impl VersionsPanel {
         if should_save_before_snapshot {
             let _ = preview
                 .target_editor
-                .update(cx, |editor, _| editor.state().save());
+                .update(cx, |editor, cx| editor.flush_autosave(cx));
         }
 
         if let Some(snapshots) = view.snapshots.as_ref()
@@ -308,6 +309,26 @@ impl VersionsPanel {
         let applied = preview.target_editor.update(cx, |editor, cx| {
             editor.apply_restored_text(&restored_text, cx)
         });
+        if applied {
+            let siblings: Vec<Entity<EditorView>> = view
+                .workspace
+                .panes()
+                .iter()
+                .flat_map(|pane| pane.tabs().iter())
+                .filter(|tab| {
+                    tab.editor != preview.target_editor
+                        && tab
+                            .editor
+                            .read(cx)
+                            .note()
+                            .shows_same_note(preview.target_editor.read(cx).note())
+                })
+                .map(|tab| tab.editor.clone())
+                .collect();
+            for sibling in siblings {
+                sibling.update(cx, |editor, cx| editor.sync_after_shared_restore(cx));
+            }
+        }
         if view.versions.open {
             view.refresh_versions_panel(cx);
         }
@@ -390,96 +411,6 @@ impl VersionsPanel {
             cx.stop_propagation();
             cx.notify();
         }
-    }
-
-    pub(crate) fn render_preview_banner(
-        view: &WorkspaceView,
-        preview: &VersionPreview,
-        cx: &mut Context<WorkspaceView>,
-    ) -> impl IntoElement + use<> {
-        let theme = view.theme();
-        let hover_bg = theme.hover;
-        let formatted = format_version_timestamp(preview.entry.timestamp, now_epoch_secs());
-        let label = format!(
-            "Previewing {} \u{00B7} {} \u{00B7} read-only",
-            formatted,
-            preview.entry.source_label()
-        );
-        div()
-            .id("version-preview-banner")
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .w_full()
-            .h(px(36.0))
-            .px(px(16.0))
-            .bg(theme.accent_soft)
-            .border_b_1()
-            .border_color(theme.accent_line)
-            .font_family(theme.ui_font_family)
-            .text_size(px(12.5))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .text_color(theme.text)
-                    .child(Icon::History.render(14.0, theme.accent))
-                    .child(SharedString::from(label)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .id("preview-back-to-current")
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0))
-                            .h(px(24.0))
-                            .px(px(10.0))
-                            .rounded(px(5.0))
-                            .bg(theme.surface)
-                            .border_1()
-                            .border_color(theme.border_strong)
-                            .text_size(px(12.0))
-                            .text_color(theme.text)
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(hover_bg))
-                            .child("Back to current")
-                            .child(render_keycap("Esc", theme))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.exit_version_preview(window, cx);
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("preview-restore-version")
-                            .flex()
-                            .items_center()
-                            .h(px(24.0))
-                            .px(px(10.0))
-                            .rounded(px(5.0))
-                            .bg(theme.accent)
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.accent_ink)
-                            .cursor_pointer()
-                            .hover(|s| s.opacity(0.9))
-                            .child("Restore this version")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.restore_previewed_version(window, cx);
-                            })),
-                    ),
-            )
     }
 
     pub(crate) fn render(
