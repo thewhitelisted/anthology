@@ -95,6 +95,7 @@ dependencies = [
  "anthology-vault",
  "anthology-vim",
  "gpui",
+ "image",
  "jiff",
  "lake-build",
  "nucleo-matcher",

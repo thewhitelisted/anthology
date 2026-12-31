@@ -1,6 +1,4 @@
 use std::cmp::Reverse;
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
 
 use anthology_parse::{
@@ -8,6 +6,7 @@ use anthology_parse::{
 };
 use anthology_text::Content;
 
+pub(crate) use crate::fast_map::{FastHasher, FastMap};
 use crate::reveal::{
     RevealState, blockquote_depth, blockquote_prefix_range, line_of_offset, snap_to_grapheme_back,
     snap_to_grapheme_forward, span_line_bounds, task_line, transient_nested_list_item_marker,
@@ -15,72 +14,6 @@ use crate::reveal::{
 use crate::shaper::{
     BoxSize, Emphasis, InlineBoxKind, MathErrorInfo, MathMeasure, RunStyle, TextShaper,
 };
-
-pub(crate) struct FastHasher(u64);
-
-impl Default for FastHasher {
-    #[inline]
-    fn default() -> Self {
-        Self(0xcbf29ce484222325)
-    }
-}
-
-impl FastHasher {
-    const K: u64 = 0x517cc1b727220a95;
-
-    #[inline]
-    fn add_word(&mut self, word: u64) {
-        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(Self::K);
-    }
-}
-
-impl Hasher for FastHasher {
-    #[inline]
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    #[inline]
-    fn write(&mut self, mut bytes: &[u8]) {
-        while bytes.len() >= 8 {
-            let word = u64::from_ne_bytes([
-                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-            ]);
-            self.add_word(word);
-            bytes = &bytes[8..];
-        }
-        if bytes.len() >= 4 {
-            let word = u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-            self.add_word(u64::from(word));
-            bytes = &bytes[4..];
-        }
-        for &b in bytes {
-            self.add_word(u64::from(b));
-        }
-    }
-
-    #[inline]
-    fn write_usize(&mut self, i: usize) {
-        self.add_word(i as u64);
-    }
-
-    #[inline]
-    fn write_u64(&mut self, i: u64) {
-        self.add_word(i);
-    }
-
-    #[inline]
-    fn write_u32(&mut self, i: u32) {
-        self.add_word(u64::from(i));
-    }
-
-    #[inline]
-    fn write_u8(&mut self, i: u8) {
-        self.add_word(u64::from(i));
-    }
-}
-
-pub(crate) type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BoxKind {
@@ -100,6 +33,10 @@ pub enum BoxKind {
     TaskPill {
         text: String,
     },
+    Image {
+        alt: String,
+        target: String,
+    },
 }
 
 impl BoxKind {
@@ -113,6 +50,7 @@ impl BoxKind {
             },
             Self::Checkbox { state } => InlineBoxKind::Checkbox { state: *state },
             Self::TaskPill { text } => InlineBoxKind::TaskPill { text },
+            Self::Image { alt, target } => InlineBoxKind::Image { alt, target },
         }
     }
 }
@@ -902,36 +840,90 @@ fn collect_inline_decorations<S: TextShaper>(
                 }
             }
         }
-        Inline::Link { label, .. } => {
-            let delim = if revealed {
-                RunKind::Text(RunStyle::SyntaxRevealed)
+        Inline::Link {
+            image,
+            label,
+            target,
+            ..
+        } => {
+            if *image {
+                let image_revealed = revealed || reveal.touches_line_range(first_line, last_line);
+                if image_revealed {
+                    let delim = RunKind::Text(RunStyle::SyntaxRevealed);
+                    push_span_across_lines(
+                        text,
+                        first_line,
+                        last_line,
+                        span.start..label.start,
+                        &delim,
+                        out,
+                    );
+                    push_span_across_lines(
+                        text,
+                        first_line,
+                        last_line,
+                        label.start..label.end,
+                        &RunKind::Text(RunStyle::LinkLabel(Emphasis::NONE)),
+                        out,
+                    );
+                    push_span_across_lines(
+                        text,
+                        first_line,
+                        last_line,
+                        label.end..span.end,
+                        &delim,
+                        out,
+                    );
+                } else {
+                    let alt = text.slice(label.start..label.end).unwrap_or_default();
+                    let target_str = text.slice(target.start..target.end).unwrap_or_default();
+                    let box_kind = BoxKind::Image {
+                        alt,
+                        target: target_str,
+                    };
+                    let size = shaper.measure_box(box_kind.as_shaper_kind());
+                    let kind = RunKind::InlineBox(box_kind);
+                    push_span_across_lines_with_box(
+                        text,
+                        first_line,
+                        last_line,
+                        span.start..span.end,
+                        &kind,
+                        Some(size),
+                        out,
+                    );
+                }
             } else {
-                RunKind::Hidden
-            };
-            push_span_across_lines(
-                text,
-                first_line,
-                last_line,
-                span.start..label.start,
-                &delim,
-                out,
-            );
-            push_span_across_lines(
-                text,
-                first_line,
-                last_line,
-                label.start..label.end,
-                &RunKind::Text(RunStyle::LinkLabel(Emphasis::NONE)),
-                out,
-            );
-            push_span_across_lines(
-                text,
-                first_line,
-                last_line,
-                label.end..span.end,
-                &delim,
-                out,
-            );
+                let delim = if revealed {
+                    RunKind::Text(RunStyle::SyntaxRevealed)
+                } else {
+                    RunKind::Hidden
+                };
+                push_span_across_lines(
+                    text,
+                    first_line,
+                    last_line,
+                    span.start..label.start,
+                    &delim,
+                    out,
+                );
+                push_span_across_lines(
+                    text,
+                    first_line,
+                    last_line,
+                    label.start..label.end,
+                    &RunKind::Text(RunStyle::LinkLabel(Emphasis::NONE)),
+                    out,
+                );
+                push_span_across_lines(
+                    text,
+                    first_line,
+                    last_line,
+                    label.end..span.end,
+                    &delim,
+                    out,
+                );
+            }
         }
         Inline::Autolink { target, .. }
         | Inline::EmailAutolink {

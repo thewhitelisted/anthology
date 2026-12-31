@@ -14,10 +14,10 @@ use anthology_vault::watcher::{Kind, WatchBatch, WatchEvent, WatchMessage, Watch
 use anthology_vim::{CommandName, Location, NoteId, import_vimrc};
 use gpui::{
     Animation, AnimationExt, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, Font,
-    FontFeatures, FontWeight, HighlightStyle, IntoElement, KeyBinding, KeyDownEvent, Menu,
-    MenuItem, MouseButton, MouseMoveEvent, MouseUpEvent, OsAction, ScrollHandle, ScrollWheelEvent,
-    SharedString, StyledText, Subscription, Task, UnderlineStyle, Window, WindowControlArea,
-    actions, div, ease_out_quint, font, prelude::*, px,
+    FontFeatures, FontWeight, IntoElement, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton,
+    MouseMoveEvent, MouseUpEvent, OsAction, ScrollHandle, ScrollWheelEvent, SharedString,
+    Subscription, Task, Window, WindowControlArea, actions, div, ease_out_quint, font, prelude::*,
+    px,
 };
 use jiff::civil::Date;
 
@@ -125,6 +125,14 @@ actions!(
         ToggleOutline,
     ]
 );
+
+mod snippet_helpers;
+
+use snippet_helpers::{
+    empty_modal_row, normalize_path_for_match, render_backlink_snippet, render_highlighted_chars,
+    render_search_snippet, visible_window,
+};
+pub(crate) use snippet_helpers::{printable_input, render_line_input_text};
 
 pub const TITLEBAR_H: f32 = 40.0;
 pub const TAB_H: f32 = 28.0;
@@ -713,6 +721,12 @@ impl WorkspaceView {
         let bounds_sub = cx.observe_window_bounds(window, |view, window, cx| {
             view.capture_window_bounds(window, cx);
         });
+        let sidebar_focus = cx.focus_handle();
+        let sidebar_blur_sub = cx.on_blur(&sidebar_focus, window, |this, window, cx| {
+            SidebarPanel::handle_blur(this, window, cx);
+        });
+        let mut sidebar = SidebarPanel::new(sidebar_focus);
+        sidebar.set_blur_subscription(sidebar_blur_sub);
         let settings = AppSettings::default();
         let initial_theme = Self::theme_for_settings(&settings, window.appearance());
         let initial_window_bounds = Self::read_window_bounds(window);
@@ -760,7 +774,7 @@ impl WorkspaceView {
             pending_snapshot_dirty: Vec::new(),
             cached_snapshot_branch: None,
             cached_last_snapshot_at: None,
-            sidebar: SidebarPanel::new(cx.focus_handle()),
+            sidebar,
             tab_scrolls: vec![ScrollHandle::new()],
             versions: VersionsPanel::new(cx.focus_handle()),
             idle_snapshot_delay: IDLE_SNAPSHOT_DELAY,
@@ -3262,6 +3276,10 @@ impl WorkspaceView {
         if self.vault.is_some() {
             self.sync_vault_index_rebuild(&vault_root);
         }
+        self.versions.clear_preview();
+        if self.versions.is_open() {
+            self.refresh_versions_panel(cx);
+        }
         self.sidebar
             .refresh_and_reveal_if_open(&outcome.new_rel, self.vault.as_deref());
         self.refresh_backlinks_for_active(cx);
@@ -3349,6 +3367,10 @@ impl WorkspaceView {
 
         if self.vault.is_some() {
             self.sync_vault_index_rebuild(&vault_root);
+        }
+        self.versions.clear_preview();
+        if self.versions.is_open() {
+            self.refresh_versions_panel(cx);
         }
         self.sidebar
             .refresh_and_reveal_if_open(&outcome.old_rel, self.vault.as_deref());
@@ -3488,12 +3510,14 @@ impl WorkspaceView {
     }
 
     fn on_rename_note(&mut self, _: &RenameNote, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sidebar.is_open_and_focused(window)
-            && self.modal.is_none()
-            && self.sidebar.file_tree_mut().start_inline_rename()
-        {
-            cx.notify();
-            return;
+        if self.sidebar.is_open_and_focused(window) && self.modal.is_none() {
+            if self.sidebar.file_tree().inline_rename().is_some() {
+                return;
+            }
+            if self.sidebar.file_tree_mut().start_inline_rename() {
+                cx.notify();
+                return;
+            }
         }
         self.open_rename_modal(window, cx);
     }
@@ -7609,237 +7633,6 @@ pub(crate) fn vault_relative_path(vault_root: &Path, file_path: &Path) -> Option
     }
     let canonical_root = fs::canonicalize(vault_root).ok()?;
     relative_session_path(&canonical_root, &canonical_file).map(PathBuf::from)
-}
-
-fn empty_modal_row(theme: &EditorTheme, message: &'static str) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .h(px(MODAL_ROW_H))
-        .px(px(16.0))
-        .text_size(px(13.0))
-        .text_color(theme.text_muted)
-        .child(message)
-}
-
-fn visible_window(selected: usize, total: usize) -> (usize, usize) {
-    if total <= MODAL_VISIBLE_ROWS {
-        return (0, total);
-    }
-    let half = MODAL_VISIBLE_ROWS / 2;
-    let start = selected
-        .saturating_sub(half)
-        .min(total - MODAL_VISIBLE_ROWS);
-    (start, start + MODAL_VISIBLE_ROWS)
-}
-
-fn render_highlighted_chars(text: &str, indices: &[u32], theme: &EditorTheme) -> impl IntoElement {
-    let mut row = div().flex().flex_row().items_center();
-    let mut current = String::new();
-    let mut in_match = false;
-
-    for (char_idx, ch) in text.chars().enumerate() {
-        let matched = indices.binary_search(&(char_idx as u32)).is_ok();
-        if matched != in_match && !current.is_empty() {
-            row = push_styled_run(row, std::mem::take(&mut current), in_match, theme);
-        }
-        in_match = matched;
-        current.push(ch);
-    }
-    if !current.is_empty() {
-        row = push_styled_run(row, current, in_match, theme);
-    }
-    row
-}
-
-fn push_styled_run(
-    row: gpui::Div,
-    segment: String,
-    highlighted: bool,
-    theme: &EditorTheme,
-) -> gpui::Div {
-    if highlighted {
-        row.child(
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.accent)
-                .border_b_1()
-                .border_color(theme.accent_line)
-                .child(SharedString::from(segment)),
-        )
-    } else {
-        row.child(
-            div()
-                .text_color(theme.text)
-                .child(SharedString::from(segment)),
-        )
-    }
-}
-
-pub(crate) fn render_line_input_text(
-    input: &LineInput,
-    theme: &EditorTheme,
-    caret_visible: bool,
-    caret_h: f32,
-) -> gpui::Div {
-    let text = input.text();
-    let caret_color = theme.caret;
-    let caret_bar = move || {
-        div()
-            .w(px(1.5))
-            .h(px(caret_h))
-            .when(caret_visible, |el| el.bg(caret_color))
-    };
-    if input.has_selection() {
-        let sel = input.selection();
-        let before = text[..sel.start].to_owned();
-        let selected = text[sel.start..sel.end].to_owned();
-        let after = text[sel.end..].to_owned();
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .text_color(theme.text)
-            .when(!before.is_empty(), |el| {
-                el.child(SharedString::from(before))
-            })
-            .child(
-                div()
-                    .rounded(px(2.0))
-                    .bg(theme.accent_soft)
-                    .text_color(theme.text)
-                    .child(SharedString::from(selected)),
-            )
-            .when(!after.is_empty(), |el| el.child(SharedString::from(after)))
-    } else {
-        let before = input.before_cursor().to_owned();
-        let after = input.after_cursor().to_owned();
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .text_color(theme.text)
-            .when(!before.is_empty(), |el| {
-                el.child(SharedString::from(before))
-            })
-            .child(caret_bar())
-            .when(!after.is_empty(), |el| el.child(SharedString::from(after)))
-    }
-}
-
-fn render_backlink_snippet(
-    snippet: &str,
-    highlight: &std::ops::Range<usize>,
-    theme: &EditorTheme,
-) -> impl IntoElement {
-    let valid_range = highlight.start < highlight.end
-        && highlight.end <= snippet.len()
-        && snippet.is_char_boundary(highlight.start)
-        && snippet.is_char_boundary(highlight.end);
-    let styled = if valid_range {
-        StyledText::new(snippet.to_owned()).with_highlights([(
-            highlight.clone(),
-            HighlightStyle {
-                color: Some(theme.link),
-                underline: Some(UnderlineStyle {
-                    color: Some(theme.link_underline),
-                    thickness: px(1.0),
-                    wavy: false,
-                }),
-                ..Default::default()
-            },
-        )])
-    } else {
-        StyledText::new(snippet.to_owned())
-    };
-    div()
-        .w_full()
-        .font_family(theme.body_font_family)
-        .text_size(px(13.0))
-        .line_height(px(19.0))
-        .text_color(theme.text_secondary)
-        .child(styled)
-}
-
-fn render_search_snippet(
-    snippet: &str,
-    highlight: Option<&std::ops::Range<usize>>,
-    theme: &EditorTheme,
-) -> impl IntoElement {
-    let base = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .font_family(theme.body_font_family)
-        .text_size(px(13.0))
-        .text_color(theme.text_secondary)
-        .overflow_hidden()
-        .whitespace_nowrap();
-
-    let Some(range) = highlight else {
-        return base.child(SharedString::from(snippet.to_owned()));
-    };
-    if range.start > range.end
-        || range.end > snippet.len()
-        || !snippet.is_char_boundary(range.start)
-        || !snippet.is_char_boundary(range.end)
-    {
-        return base.child(SharedString::from(snippet.to_owned()));
-    }
-
-    let before = &snippet[..range.start];
-    let matched = &snippet[range.start..range.end];
-    let after = &snippet[range.end..];
-
-    base.when(!before.is_empty(), |el| {
-        el.child(SharedString::from(before.to_owned()))
-    })
-    .child(
-        div()
-            .bg(theme.selection)
-            .text_color(theme.text)
-            .font_weight(FontWeight::SEMIBOLD)
-            .rounded(px(2.0))
-            .child(SharedString::from(matched.to_owned())),
-    )
-    .when(!after.is_empty(), |el| {
-        el.child(SharedString::from(after.to_owned()))
-    })
-}
-
-fn normalize_path_for_match(path: &Path) -> PathBuf {
-    if let Ok(resolved) = fs::canonicalize(path) {
-        return resolved;
-    }
-    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
-        && let Ok(resolved_parent) = fs::canonicalize(parent)
-    {
-        return resolved_parent.join(name);
-    }
-    path.to_path_buf()
-}
-
-pub(crate) fn printable_input(keystroke: &gpui::Keystroke) -> Option<String> {
-    if let Some(ch) = keystroke.key_char.as_deref()
-        && !ch.is_empty()
-        && !ch.chars().any(char::is_control)
-    {
-        return Some(ch.to_owned());
-    }
-    if keystroke.key == "space" {
-        return Some(" ".to_owned());
-    }
-    let mut chars = keystroke.key.chars();
-    let first = chars.next()?;
-    if chars.next().is_none() && !first.is_control() {
-        if keystroke.modifiers.shift {
-            Some(first.to_uppercase().collect())
-        } else {
-            Some(first.to_string())
-        }
-    } else {
-        None
-    }
 }
 
 impl Focusable for WorkspaceView {

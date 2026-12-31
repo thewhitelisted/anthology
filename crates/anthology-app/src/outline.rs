@@ -1,5 +1,6 @@
 use std::time::Instant;
 
+use anthology_layout::Layout;
 use anthology_parse::{BlockKind, Document};
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -186,15 +187,20 @@ impl EditorView {
         self.note.state().set_caret(target);
         self.blink.input(Instant::now());
         window.focus(&self.focus_handle);
-        if let Some(layout) = self.last_layout.as_mut() {
-            self.note.state().follow_caret(layout);
-            let line = layout.visual_line_layout_at(target);
-            let max_scroll = (layout.total_height() - layout.viewport_height()).max(0.0);
-            let target_scroll = (line.y - OUTLINE_SCROLL_TOP_OFFSET).clamp(0.0, max_scroll);
-            self.note.state().set_scroll_y(target_scroll);
-            self.note.state().apply_scroll(layout);
-        }
+        self.outline_jump_pending = true;
         cx.notify();
+    }
+
+    pub(crate) fn finish_outline_jump(&mut self, layout: &mut Layout) {
+        if !std::mem::take(&mut self.outline_jump_pending) {
+            return;
+        }
+        let mut state = self.note.state();
+        let line = layout.visual_line_layout_at(state.selection().head);
+        let max_scroll = (layout.total_height() - layout.viewport_height()).max(0.0);
+        let target_scroll = (line.y - OUTLINE_SCROLL_TOP_OFFSET).clamp(0.0, max_scroll);
+        state.set_scroll_y(target_scroll);
+        state.apply_scroll(layout);
     }
 
     pub(crate) fn render_root_bounds_tracker(&self, cx: &mut Context<Self>) -> gpui::AnyElement {

@@ -5,7 +5,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AppContext, ClipboardItem, Context, Entity, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window, div, px,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
 
 use crate::a11y::a11y_tooltip;
@@ -15,11 +15,12 @@ use crate::file_tree::{
 };
 use crate::icons::Icon;
 use crate::line_input::LineEditOutcome;
+use crate::links_ui::RenameError;
 use crate::theme::EditorTheme;
 use crate::vault::VaultSource;
-use crate::workspace_view::{
-    ContextMenuAction, ContextMenuItem, WorkspaceView, printable_input, render_line_input_text,
-};
+mod context_menu;
+
+use crate::workspace_view::{WorkspaceView, printable_input, render_line_input_text};
 
 #[derive(Debug, Clone)]
 struct DraggedNote {
@@ -91,6 +92,7 @@ pub struct SidebarPanel {
     drag_ghost: Option<Entity<DraggedNoteGhost>>,
     hover_expand_folder: Option<PathBuf>,
     hover_expand_task: Option<Task<()>>,
+    _blur_sub: Option<Subscription>,
 }
 
 impl SidebarPanel {
@@ -107,7 +109,12 @@ impl SidebarPanel {
             drag_ghost: None,
             hover_expand_folder: None,
             hover_expand_task: None,
+            _blur_sub: None,
         }
+    }
+
+    pub fn set_blur_subscription(&mut self, sub: Subscription) {
+        self._blur_sub = Some(sub);
     }
 
     pub fn is_open(&self) -> bool {
@@ -291,6 +298,44 @@ impl SidebarPanel {
         }));
     }
 
+    pub(crate) fn commit_inline_rename(
+        view: &mut WorkspaceView,
+        cancel_if_empty: bool,
+        window: &mut Window,
+        cx: &mut Context<WorkspaceView>,
+    ) {
+        let Some(rename) = view.sidebar.file_tree.take_inline_rename() else {
+            return;
+        };
+        if cancel_if_empty && rename.text.trim().is_empty() {
+            return;
+        }
+        match view.rename_entry_inline(
+            &rename.rel_path,
+            rename.is_folder,
+            rename.is_markdown,
+            &rename.text,
+            window,
+            cx,
+        ) {
+            Ok(_) | Err(RenameError::Unchanged) => {}
+            Err(err) => {
+                view.show_error_toast(err.to_string(), window, cx);
+            }
+        }
+    }
+
+    pub(crate) fn handle_blur(
+        view: &mut WorkspaceView,
+        window: &mut Window,
+        cx: &mut Context<WorkspaceView>,
+    ) {
+        if view.sidebar.file_tree.inline_rename().is_some() {
+            Self::commit_inline_rename(view, true, window, cx);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn handle_key_down(
         view: &mut WorkspaceView,
         event: &KeyDownEvent,
@@ -312,18 +357,7 @@ impl SidebarPanel {
                 return;
             }
             if key == "enter" {
-                if let Some(rename) = view.sidebar.file_tree.take_inline_rename()
-                    && let Err(err) = view.rename_entry_inline(
-                        &rename.rel_path,
-                        rename.is_folder,
-                        rename.is_markdown,
-                        &rename.text,
-                        window,
-                        cx,
-                    )
-                {
-                    view.show_error_toast(err.to_string(), window, cx);
-                }
+                Self::commit_inline_rename(view, false, window, cx);
                 cx.stop_propagation();
                 cx.notify();
                 return;
@@ -359,6 +393,8 @@ impl SidebarPanel {
             if outcome != LineEditOutcome::Ignored {
                 cx.stop_propagation();
                 cx.notify();
+            } else if !mods.platform {
+                cx.stop_propagation();
             }
             return;
         }
@@ -477,169 +513,6 @@ impl SidebarPanel {
             cx.stop_propagation();
             cx.notify();
         }
-    }
-
-    pub(crate) fn open_file_context_menu(
-        view: &mut WorkspaceView,
-        rel_path: PathBuf,
-        is_markdown: bool,
-        position: gpui::Point<gpui::Pixels>,
-        window: &mut Window,
-        cx: &mut Context<WorkspaceView>,
-    ) {
-        let parent_folder = rel_path.parent().map(Path::to_path_buf).unwrap_or_default();
-        let mut items = vec![ContextMenuItem::Action {
-            label: "Open",
-            shortcut: None,
-            destructive: false,
-            action: ContextMenuAction::OpenFile(rel_path.clone(), false),
-        }];
-        if is_markdown {
-            items.push(ContextMenuItem::Action {
-                label: "Open in Split",
-                shortcut: None,
-                destructive: false,
-                action: ContextMenuAction::OpenFile(rel_path.clone(), true),
-            });
-        }
-        items.extend([
-            ContextMenuItem::Separator,
-            ContextMenuItem::Action {
-                label: "New Note",
-                shortcut: Some("\u{2318}N"),
-                destructive: false,
-                action: ContextMenuAction::NewNoteInFolder(parent_folder.clone()),
-            },
-            ContextMenuItem::Action {
-                label: "New Folder",
-                shortcut: Some("\u{21E7}\u{2318}N"),
-                destructive: false,
-                action: ContextMenuAction::NewFolderInFolder(parent_folder),
-            },
-            ContextMenuItem::Separator,
-            ContextMenuItem::Action {
-                label: "Rename",
-                shortcut: Some("F2"),
-                destructive: false,
-                action: ContextMenuAction::RenameTreeEntry(rel_path.clone()),
-            },
-            ContextMenuItem::Action {
-                label: "Duplicate",
-                shortcut: None,
-                destructive: false,
-                action: ContextMenuAction::DuplicateFile(rel_path.clone()),
-            },
-            ContextMenuItem::Action {
-                label: "Reveal in Finder",
-                shortcut: None,
-                destructive: false,
-                action: ContextMenuAction::RevealInFinder(rel_path.clone()),
-            },
-            ContextMenuItem::Action {
-                label: "Copy Relative Path",
-                shortcut: None,
-                destructive: false,
-                action: ContextMenuAction::CopyRelativePath(rel_path.clone()),
-            },
-        ]);
-        if is_markdown {
-            items.push(ContextMenuItem::Action {
-                label: "Copy Link",
-                shortcut: None,
-                destructive: false,
-                action: ContextMenuAction::CopyLink(rel_path.clone()),
-            });
-        }
-        items.extend([
-            ContextMenuItem::Separator,
-            ContextMenuItem::Action {
-                label: "Move to Trash\u{2026}",
-                shortcut: Some("\u{2318}\u{232B}"),
-                destructive: true,
-                action: ContextMenuAction::TrashEntry(rel_path, false),
-            },
-        ]);
-        view.set_context_menu(position, items, window, cx);
-    }
-
-    pub(crate) fn open_folder_context_menu(
-        view: &mut WorkspaceView,
-        rel_path: PathBuf,
-        position: gpui::Point<gpui::Pixels>,
-        window: &mut Window,
-        cx: &mut Context<WorkspaceView>,
-    ) {
-        let items = vec![
-            ContextMenuItem::Action {
-                label: "New Note",
-                shortcut: Some("\u{2318}N"),
-                destructive: false,
-                action: ContextMenuAction::NewNoteInFolder(rel_path.clone()),
-            },
-            ContextMenuItem::Action {
-                label: "New Folder",
-                shortcut: Some("\u{21E7}\u{2318}N"),
-                destructive: false,
-                action: ContextMenuAction::NewFolderInFolder(rel_path.clone()),
-            },
-            ContextMenuItem::Separator,
-            ContextMenuItem::Action {
-                label: "Rename",
-                shortcut: Some("F2"),
-                destructive: false,
-                action: ContextMenuAction::RenameTreeEntry(rel_path.clone()),
-            },
-            ContextMenuItem::Action {
-                label: "Reveal in Finder",
-                shortcut: None,
-                destructive: false,
-                action: ContextMenuAction::RevealInFinder(rel_path.clone()),
-            },
-            ContextMenuItem::Action {
-                label: "Copy Relative Path",
-                shortcut: None,
-                destructive: false,
-                action: ContextMenuAction::CopyRelativePath(rel_path.clone()),
-            },
-            ContextMenuItem::Separator,
-            ContextMenuItem::Action {
-                label: "Move to Trash\u{2026}",
-                shortcut: Some("\u{2318}\u{232B}"),
-                destructive: true,
-                action: ContextMenuAction::TrashEntry(rel_path, true),
-            },
-        ];
-        view.set_context_menu(position, items, window, cx);
-    }
-
-    pub(crate) fn open_empty_context_menu(
-        view: &mut WorkspaceView,
-        position: gpui::Point<gpui::Pixels>,
-        window: &mut Window,
-        cx: &mut Context<WorkspaceView>,
-    ) {
-        let items = vec![
-            ContextMenuItem::Action {
-                label: "New Note",
-                shortcut: Some("\u{2318}N"),
-                destructive: false,
-                action: ContextMenuAction::NewNoteInFolder(PathBuf::new()),
-            },
-            ContextMenuItem::Action {
-                label: "New Folder",
-                shortcut: Some("\u{21E7}\u{2318}N"),
-                destructive: false,
-                action: ContextMenuAction::NewFolderInFolder(PathBuf::new()),
-            },
-            ContextMenuItem::Separator,
-            ContextMenuItem::Action {
-                label: "Reveal in Finder",
-                shortcut: None,
-                destructive: false,
-                action: ContextMenuAction::RevealInFinder(PathBuf::new()),
-            },
-        ];
-        view.set_context_menu(position, items, window, cx);
     }
 
     pub(crate) fn render(
@@ -878,6 +751,20 @@ impl SidebarPanel {
                             }),
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
+                            if this
+                                .sidebar
+                                .file_tree
+                                .inline_rename()
+                                .is_some_and(|r| r.rel_path == click_path)
+                            {
+                                this.sidebar.focus(window);
+                                cx.stop_propagation();
+                                cx.notify();
+                                return;
+                            }
+                            if this.sidebar.file_tree.inline_rename().is_some() {
+                                Self::commit_inline_rename(this, true, window, cx);
+                            }
                             this.sidebar.file_tree.select_path(&click_path);
                             this.sidebar
                                 .file_tree
@@ -906,6 +793,7 @@ impl SidebarPanel {
                                 .border_1()
                                 .border_color(theme.accent)
                                 .text_color(theme.text)
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .child(rename_el),
                         );
                     } else {
@@ -1032,6 +920,7 @@ impl SidebarPanel {
                                 .border_1()
                                 .border_color(theme.accent)
                                 .text_color(theme.text)
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .child(rename_el),
                         );
                     } else {
@@ -1098,6 +987,20 @@ impl SidebarPanel {
                             )
                             .on_click(cx.listener(
                                 move |this, event: &gpui::ClickEvent, window, cx| {
+                                    if this
+                                        .sidebar
+                                        .file_tree
+                                        .inline_rename()
+                                        .is_some_and(|r| r.rel_path == click_path)
+                                    {
+                                        this.sidebar.focus(window);
+                                        cx.stop_propagation();
+                                        cx.notify();
+                                        return;
+                                    }
+                                    if this.sidebar.file_tree.inline_rename().is_some() {
+                                        Self::commit_inline_rename(this, true, window, cx);
+                                    }
                                     this.sidebar.file_tree.select_path(&click_path);
                                     if is_md {
                                         this.open_note_path(

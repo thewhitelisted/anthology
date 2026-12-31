@@ -3,11 +3,14 @@ use std::path::Path;
 
 use anthology_app::vault::{DiskVault, VaultSource};
 use anthology_app::{
-    CommandAction, CommandRegistry, EditorState, LineNumbersMode, ToggleOutline, WorkspaceView,
-    bind_editor_keys, bind_quit, bind_workspace_keys, extract_document_headings,
-    outline_left_inset,
+    CommandAction, CommandRegistry, EditorState, EditorView, LineNumbersMode,
+    OUTLINE_SCROLL_TOP_OFFSET, ToggleOutline, WorkspaceView, bind_editor_keys, bind_quit,
+    bind_workspace_keys, extract_document_headings, outline_left_inset,
 };
-use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{
+    Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px,
+    size,
+};
 use jiff::civil::{Date, date};
 
 const TODAY: Date = date(2026, 12, 15);
@@ -191,4 +194,97 @@ fn outline_hidden_when_document_has_fewer_than_two_headings(cx: &mut TestAppCont
     });
     assert_eq!(doc_headings.len(), 1);
     assert!(!editor.read_with(cx, |v, _| v.is_outline_visible()));
+}
+
+fn outline_row_point(
+    editor: &Entity<EditorView>,
+    row: usize,
+    cx: &mut VisualTestContext,
+) -> Point<Pixels> {
+    editor.read_with(cx, |v, _| {
+        let bounds = v.root_bounds().expect("root bounds");
+        let pane_w = f32::from(bounds.size.width);
+        let text_col_w = v.theme().max_measure + 28.0;
+        let margin = (((pane_w - text_col_w) * 0.5).max(0.0) - v.gutter_width()).max(0.0);
+        let left_inset = outline_left_inset(margin).expect("outline fits");
+        point(
+            bounds.left() + px(left_inset + 40.0),
+            bounds.top() + px(36.0 + 26.0 + row as f32 * (16.8 + 7.0) + 8.0),
+        )
+    })
+}
+
+fn write_png(path: &Path, width: u32, height: u32) {
+    image::RgbaImage::from_pixel(width, height, image::Rgba([40, 140, 220, 255]))
+        .save(path)
+        .expect("write png");
+}
+
+#[gpui::test]
+fn outline_jump_lands_on_heading_when_leaving_an_image_changes_the_height_above(
+    cx: &mut TestAppContext,
+) {
+    let content = long_document_with_headings().replacen(
+        "# Overview\n\n",
+        "# Overview\n\n![tall](tall.png)\n\n",
+        1,
+    );
+    let dir = seed_vault_with_doc(&content);
+    write_png(&dir.path().join("notes/tall.png"), 300, 1200);
+    let (workspace, cx) = open_workspace(cx, dir.path(), "notes/guide.md");
+    cx.simulate_resize(size(px(1480.0), px(640.0)));
+    cx.run_until_parked();
+    let editor = workspace.read_with(cx, |w, _| w.focused_editor().cloned().expect("editor"));
+    let concealed_height =
+        editor.read_with(cx, |v, _| v.last_layout().expect("layout").total_height());
+
+    let image_offset = content.find("![tall]").expect("image");
+    editor.update(cx, |v, cx| {
+        v.state().set_caret(image_offset + 2);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let revealed_height =
+        editor.read_with(cx, |v, _| v.last_layout().expect("layout").total_height());
+    assert!(concealed_height > revealed_height + 200.0);
+
+    let target = editor.read_with(cx, |v, _| v.outline_headings()[1].content_offset);
+    let row = outline_row_point(&editor, 1, cx);
+    cx.simulate_click(row, Modifiers::none());
+    cx.run_until_parked();
+
+    editor.read_with(cx, |v, _| {
+        assert_eq!(v.note().text().cursor_offset(), target);
+        let layout = v.last_layout().expect("layout");
+        assert_eq!(layout.total_height(), concealed_height);
+        let top = layout.visual_line_layout_at(target).y - v.note().text().scroll_y();
+        assert!(
+            (top - OUTLINE_SCROLL_TOP_OFFSET).abs() < 1.0,
+            "heading is {top}px below the top of the viewport"
+        );
+    });
+}
+
+#[gpui::test]
+fn outline_rows_follow_restored_text(cx: &mut TestAppContext) {
+    let dir = seed_vault_with_doc("# First\n\n## Second\n");
+    let (workspace, cx) = open_workspace(cx, dir.path(), "notes/guide.md");
+    cx.simulate_resize(size(px(1480.0), px(640.0)));
+    cx.run_until_parked();
+    let editor = workspace.read_with(cx, |w, _| w.focused_editor().cloned().expect("editor"));
+
+    let restored = "Intro moved every heading.\n\n# Alpha\n\n## Beta\n\n## Gamma\n";
+    editor.update(cx, |v, cx| assert!(v.apply_restored_text(restored, cx)));
+    cx.run_until_parked();
+
+    let row = outline_row_point(&editor, 2, cx);
+    cx.simulate_click(row, Modifiers::none());
+    cx.run_until_parked();
+    editor.read_with(cx, |v, _| {
+        assert_eq!(
+            v.note().text().cursor_offset(),
+            restored.find("Gamma").expect("gamma")
+        );
+        assert_eq!(v.active_outline_heading_index(), Some(2));
+    });
 }

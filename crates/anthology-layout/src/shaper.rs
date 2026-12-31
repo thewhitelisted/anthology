@@ -110,6 +110,7 @@ pub enum InlineBoxKind<'a> {
     Frontmatter { tags: usize, aliases: usize },
     Checkbox { state: TaskState },
     TaskPill { text: &'a str },
+    Image { alt: &'a str, target: &'a str },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -221,6 +222,9 @@ impl TextShaper for MonospaceShaper {
             InlineBoxKind::TaskPill { text } => {
                 let cols = text.chars().count().max(1) as f32;
                 BoxSize::new(cols * self.char_width, self.line_height)
+            }
+            InlineBoxKind::Image { .. } => {
+                BoxSize::new(self.char_width * 24.0, self.line_height * 6.0)
             }
         }
     }

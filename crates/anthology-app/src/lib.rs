@@ -4,10 +4,13 @@ pub mod agenda_view;
 pub mod backlinks;
 pub mod caret_blink;
 pub mod clock;
+mod code_highlight;
 pub mod command_palette;
 pub mod command_registry;
 pub mod crash_log;
 pub mod date_popover;
+mod editor_banners;
+mod editor_images;
 pub mod editor_state;
 pub mod editor_view;
 pub mod emphasis_word;
@@ -17,6 +20,7 @@ pub mod fonts;
 pub mod full_text_search;
 pub mod fuzzy_finder;
 pub mod icons;
+pub mod images;
 pub mod integrity;
 pub mod launch;
 pub mod layout_adapter;
@@ -103,6 +107,14 @@ pub use find_bar::{FindBarField, FindBarState, find_all_matches};
 pub use fonts::{BUNDLED_BODY_FAMILY, load_bundled_fonts};
 pub use full_text_search::{FullTextSearchState, SearchMatch, VaultSearchIndex};
 pub use fuzzy_finder::{FileEntry, FileFinderState, FileMatch, collect_vault_notes, rank_files};
+pub use images::{
+    ATTACHMENTS_DIR, IMAGE_CORNER_RADIUS, IMAGE_LOADING_HEIGHT, IMAGE_MARGIN_Y, IMAGE_MAX_HEIGHT,
+    IMAGE_PLACEHOLDER_HEIGHT, ImageCache, ImageLookup, ImageRequestKey, ImageResolveError,
+    clipboard_image, decode_image_bytes, decode_percent_path, encode_clipboard_image_as_png,
+    encode_markdown_path, image_display_size, image_placeholder_label, import_dropped_images,
+    is_supported_image_extension, note_slug, resolve_image_path, save_clipboard_image,
+    unique_attachment_path,
+};
 pub use integrity::{
     BANNER_H, BYTE_MARKER_RADIUS, CONFLICT_BANNER_TEXT, ConflictDiff, DEFAULT_AUTOSAVE_DELAY,
     DELETED_BANNER_TEXT, DELETED_CLOSE, DOWNLOAD_FAILED_TEXT, DOWNLOADING_TEXT, DiffItem, DiffLine,

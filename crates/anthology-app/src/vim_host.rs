@@ -5,13 +5,11 @@ use std::path::{Path, PathBuf};
 
 use anthology_layout::{CaretShape, Layout};
 use anthology_parse::Span;
-use anthology_text::{
-    AppliedEdit, Bias, Edit, Loaded, Selection, SelectionKind, TextBuffer, VisualKind, map_offset,
-};
+use anthology_text::{AppliedEdit, Bias, Edit, SelectionKind, TextBuffer, VisualKind, map_offset};
 use anthology_vim::{
-    BufferEffect, CommandName, ConfigError, Context, Continuation, Effect, Engine, Input, Key,
-    KeyCode, KeyMapping, Location, MapMode, MapTarget, Mode, Modifiers, NoteId, Operator,
-    RecordedChange, VimConfig, VimEngine, clamp_normal_caret, parse_key_sequence, snap_grapheme,
+    BufferEffect, ConfigError, Context, Continuation, Effect, Engine, Input, Key, KeyCode,
+    Location, Mode, Modifiers, NoteId, Operator, RecordedChange, VimConfig, VimEngine,
+    clamp_normal_caret, snap_grapheme,
 };
 use gpui::Keystroke;
 
@@ -20,6 +18,11 @@ use crate::editor_state::EditorState;
 use crate::layout_adapter::VimLayoutAdapter;
 use crate::list_editing::{continue_at_caret, replay_typed};
 use crate::math_snippets::{SnippetStack, SnippetTabOutcome};
+
+mod helpers;
+
+use helpers::{OverSelection, apply_default_bindings, empty_buffer, over_selection};
+pub use helpers::{selection_caret_only, selection_ranges_for_paint};
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct VimStepReport {
@@ -351,6 +354,34 @@ impl VimHost {
         let caret = clamp_normal_caret(content, head);
         if caret != head || state.selection().anchor != head {
             state.set_caret(caret);
+        }
+    }
+
+    pub fn reset_to_normal(&mut self, state: &mut EditorState) {
+        if state.is_undo_session_open() {
+            state.close_undo_session();
+        }
+        self.snippets.clear();
+        self.insert_session_range = None;
+        self.insert_session_used_snippet = false;
+        if self.enabled {
+            if self.engine.mode() != Mode::Normal
+                || !self.engine.pending().is_empty()
+                || self.engine.confirm_active()
+            {
+                let config = self.engine.config().clone();
+                let registers = self.engine.registers().clone();
+                let jumplist = self.engine.jumplist().clone();
+                let mut fresh = VimEngine::new(config);
+                *fresh.registers_mut() = registers;
+                *fresh.jumplist_mut() = jumplist;
+                self.engine = fresh;
+            }
+            state.set_caret_shape(Self::caret_shape_for_mode(self.engine.mode()));
+            let sel = state.selection();
+            if sel.kind != SelectionKind::Exclusive {
+                state.set_caret(sel.head);
+            }
         }
     }
 
@@ -798,96 +829,4 @@ impl VimHost {
             }
         }
     }
-}
-
-enum OverSelection {
-    Delete,
-    ThenEngine(Input),
-}
-
-fn over_selection(input: &Input, mode: Mode) -> Option<OverSelection> {
-    if !matches!(mode, Mode::Insert | Mode::Replace) {
-        return None;
-    }
-    let typed = match input {
-        Input::Text(text) if text.is_empty() => return Some(OverSelection::Delete),
-        Input::Text(text) => text.clone(),
-        Input::Key(key) if !key.modifiers().ctrl && !key.modifiers().alt => match key.code() {
-            KeyCode::Backspace | KeyCode::Delete => return Some(OverSelection::Delete),
-            KeyCode::Enter => {
-                let enter = Key::new(KeyCode::Enter, Modifiers::NONE)
-                    .expect("an unmodified Enter is a valid key");
-                return Some(OverSelection::ThenEngine(Input::Key(enter)));
-            }
-            KeyCode::Tab if mode == Mode::Insert => {
-                let tab = Key::new(KeyCode::Tab, Modifiers::NONE)
-                    .expect("an unmodified Tab is a valid key");
-                return Some(OverSelection::ThenEngine(Input::Key(tab)));
-            }
-            KeyCode::Tab => "\t".to_owned(),
-            KeyCode::Char(c) => c.to_string(),
-            _ => return None,
-        },
-        _ => return None,
-    };
-    Some(OverSelection::ThenEngine(Input::Text(typed)))
-}
-
-fn empty_buffer() -> TextBuffer {
-    match TextBuffer::load(Vec::new()) {
-        Loaded::Editable(buf) => buf,
-        Loaded::ReadOnly(_) => unreachable!(),
-    }
-}
-
-fn apply_default_bindings(config: &mut VimConfig) {
-    let leader = config.leader;
-    let defaults = [
-        ("<leader>tt", "task.toggle"),
-        ("<leader>tc", "task.cancel"),
-        ("<leader>tl", "task.toggle_line"),
-        ("<leader>tb", "task.toggle_bullet"),
-        ("<leader>tD", "task.date_popover"),
-        ("<leader>ll", "link.insert"),
-        ("<leader>r", "file.rename"),
-        ("<leader>u", "view.source_mode"),
-        ("gl", "link.insert"),
-    ];
-    for mode in [MapMode::Normal, MapMode::Visual] {
-        let list = config.maps.entry(mode).or_default();
-        for (lhs_str, cmd_str) in defaults {
-            if let (Ok(lhs), Ok(cmd)) = (
-                parse_key_sequence(lhs_str, leader),
-                CommandName::new(cmd_str),
-            ) && !list.iter().any(|m| m.lhs == lhs)
-            {
-                list.push(KeyMapping {
-                    lhs,
-                    rhs: MapTarget::Command(cmd),
-                });
-            }
-        }
-    }
-}
-
-pub fn selection_ranges_for_paint(state: &EditorState) -> Vec<std::ops::Range<usize>> {
-    let sel = state.selection();
-    if let Some(content) = state.content()
-        && let Ok(ranges) = sel.ranges(content)
-    {
-        if sel.kind != SelectionKind::Exclusive {
-            return ranges;
-        }
-        return ranges.into_iter().filter(|r| !r.is_empty()).collect();
-    }
-    let single = state.selected_range();
-    if single.is_empty() {
-        Vec::new()
-    } else {
-        vec![single]
-    }
-}
-
-pub fn selection_caret_only(offset: usize) -> Selection {
-    Selection::caret(offset)
 }
