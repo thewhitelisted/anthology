@@ -13,11 +13,11 @@ use anthology_parse::{BlockKind, Document, Inline, Span, TaskState};
 use anthology_text::{Edit, INDENT};
 use anthology_vim::{CommandName, Input, Invocation, Location, Mode, NoteId};
 use gpui::{
-    App, BorderStyle, Bounds, ClipboardItem, Context, Corners, CursorStyle, Element, ElementId,
+    App, BorderStyle, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle,
     Focusable, FontWeight, GlobalElementId, Hsla, IntoElement, KeyBinding, KeyDownEvent, Keystroke,
     LayoutId, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, PathBuilder, Pixels, Point, RenderImage, ScrollWheelEvent, ShapedLine,
+    MouseUpEvent, PaintQuad, PathBuilder, Pixels, Point, ScrollWheelEvent, ShapedLine,
     SharedString, Style, Subscription, Task, UTF16Selection, Window, actions, canvas, div, fill,
     point, prelude::*, px, quad, relative, size,
 };
@@ -31,18 +31,20 @@ use crate::date_popover::{
     DATE_POPOVER_W, DatePopoverKind, DatePopoverPreview, DatePopoverState, DatePopoverTrigger,
     existing_sched_on_line, is_task_line_at,
 };
+use crate::editor_banners::{
+    render_fuzzy_highlighted, render_non_utf8_banner, render_non_utf8_viewer,
+};
+use crate::editor_images::{
+    PaintedImage, PrepaintedImageRun, paste_url_over_selection, prepaint_inline_image,
+    save_clipboard_image_markdown,
+};
 use crate::editor_state::{BufferChange, EditStamp, EditorState, MouseDragTracker};
 use crate::find_bar::{FindBarField, FindBarState};
 use crate::icons::Icon;
-use crate::images::{
-    IMAGE_CORNER_RADIUS, IMAGE_MARGIN_Y, IMAGE_MAX_HEIGHT, ImageCache, ImageLookup,
-    ImageRequestKey, clipboard_image, image_display_size, image_placeholder_label,
-    import_dropped_images, save_clipboard_image,
-};
+use crate::images::{ImageCache, ImageRequestKey, import_dropped_images};
 use crate::integrity::{
-    BANNER_H, BYTE_MARKER_RADIUS, CONFLICT_BANNER_TEXT, DEFAULT_AUTOSAVE_DELAY,
-    DELETED_BANNER_TEXT, DOWNLOAD_FAILED_TEXT, DOWNLOADING_TEXT, DiffItem, DiffLineKind,
-    DownloadState, NonUtf8Span, NonUtf8View, reveal_in_finder,
+    BANNER_H, CONFLICT_BANNER_TEXT, DEFAULT_AUTOSAVE_DELAY, DELETED_BANNER_TEXT,
+    DOWNLOAD_FAILED_TEXT, DOWNLOADING_TEXT, DiffItem, DiffLineKind, DownloadState, NonUtf8View,
 };
 use crate::line_input::{LineEditOutcome, LineInput};
 use crate::links_ui::{
@@ -69,56 +71,6 @@ use crate::vim_host::{VimHost, selection_ranges_for_paint};
 
 const EDITOR_PADDING_X: f32 = 52.0;
 pub const CODE_BLOCK_PAD_X: f32 = 14.0;
-
-fn render_fuzzy_highlighted(text: &str, indices: &[u32], theme: &EditorTheme) -> impl IntoElement {
-    let mut row = div().flex().flex_row().items_center();
-    let mut current = String::new();
-    let mut in_match = false;
-
-    for (char_idx, ch) in text.chars().enumerate() {
-        let matched = indices.binary_search(&(char_idx as u32)).is_ok();
-        if matched != in_match && !current.is_empty() {
-            let segment = std::mem::take(&mut current);
-            row = if in_match {
-                row.child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.accent)
-                        .border_b_1()
-                        .border_color(theme.accent_line)
-                        .child(SharedString::from(segment)),
-                )
-            } else {
-                row.child(
-                    div()
-                        .text_color(theme.text)
-                        .child(SharedString::from(segment)),
-                )
-            };
-        }
-        in_match = matched;
-        current.push(ch);
-    }
-    if !current.is_empty() {
-        row = if in_match {
-            row.child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.accent)
-                    .border_b_1()
-                    .border_color(theme.accent_line)
-                    .child(SharedString::from(current)),
-            )
-        } else {
-            row.child(
-                div()
-                    .text_color(theme.text)
-                    .child(SharedString::from(current)),
-            )
-        };
-    }
-    row
-}
 
 actions!(
     anthology_editor,
@@ -2668,35 +2620,21 @@ impl EditorView {
         }
         self.catch_up_with_other_views();
         if let Some(item) = cx.read_from_clipboard() {
-            if let Some(clip_img) = clipboard_image(&item)
-                && let Some(vault_root) = self.vault_root.clone()
-            {
-                let note_path = self.note.text().file_path().map(Path::to_path_buf);
-                let now = local_now();
-                let timestamp = format!(
-                    "{:04}{:02}{:02}-{:02}{:02}{:02}",
-                    now.year(),
-                    now.month(),
-                    now.day(),
-                    now.hour(),
-                    now.minute(),
-                    now.second()
-                );
-                if let Ok(markdown) =
-                    save_clipboard_image(&vault_root, note_path.as_deref(), &clip_img, &timestamp)
-                {
-                    self.marked_range = None;
-                    let range = self.note.state().selected_range();
-                    let applied = self.note.state().replace_range_with_edits(range, &markdown);
-                    if let Some(applied) = applied {
-                        self.snippets.on_edited(&applied);
-                        self.snippets
-                            .on_cursor_moved(self.note.state().selection().head);
-                        self.vim.notify_edited(&applied);
-                        cx.notify();
-                    }
-                    return;
+            let clip_md = self.vault_root.as_deref().and_then(|root| {
+                save_clipboard_image_markdown(&item, root, self.note.text().file_path())
+            });
+            if let Some(markdown) = clip_md {
+                self.marked_range = None;
+                let range = self.note.state().selected_range();
+                let applied = self.note.state().replace_range_with_edits(range, &markdown);
+                if let Some(applied) = applied {
+                    self.snippets.on_edited(&applied);
+                    self.snippets
+                        .on_cursor_moved(self.note.state().selection().head);
+                    self.vim.notify_edited(&applied);
+                    cx.notify();
                 }
+                return;
             }
             if let Some(text) = item.text() {
                 self.marked_range = None;
@@ -3801,13 +3739,6 @@ struct PaintedPath {
     color: Hsla,
 }
 
-struct PaintedImage {
-    bounds: Bounds<Pixels>,
-    corner_radii: Corners<Pixels>,
-    image: Arc<RenderImage>,
-    border: PaintQuad,
-}
-
 struct EditorPrepaintState {
     layout: Option<Layout>,
     layout_key: LayoutKey,
@@ -4599,74 +4530,28 @@ impl Element for EditorCanvasElement {
                         }
                     }
                     RunKind::InlineBox(BoxKind::Image { target, .. }) => {
-                        let lookup = image_cache.lookup_or_queue(
+                        match prepaint_inline_image(
+                            &image_cache,
                             note_path.as_deref(),
                             vault_root.as_deref(),
                             target,
-                        );
-                        match lookup {
-                            ImageLookup::Ready {
-                                image,
-                                width: nat_w,
-                                height: nat_h,
-                            } => {
-                                let avail_h = (line.height - IMAGE_MARGIN_Y * 2.0).max(16.0);
-                                let (disp_w, disp_h) = image_display_size(
-                                    nat_w,
-                                    nat_h,
-                                    run.width.min(width),
-                                    avail_h.min(IMAGE_MAX_HEIGHT),
-                                );
-                                let img_bounds = Bounds::new(
-                                    point(
-                                        content_left + px(run_x),
-                                        bounds.top() + px(line_top + IMAGE_MARGIN_Y),
-                                    ),
-                                    size(px(disp_w), px(disp_h)),
-                                );
-                                let border = quad(
-                                    img_bounds,
-                                    px(IMAGE_CORNER_RADIUS),
-                                    Hsla::transparent_black(),
-                                    px(1.0),
-                                    theme.border,
-                                    BorderStyle::Solid,
-                                );
-                                painted_images.push(PaintedImage {
-                                    bounds: img_bounds,
-                                    corner_radii: Corners::all(px(IMAGE_CORNER_RADIUS)),
-                                    image,
-                                    border,
-                                });
-                            }
-                            other => {
-                                let msg = image_placeholder_label(&other);
-                                let label = shaper.shape_code_label(&msg);
-                                let card_h = (line.height - IMAGE_MARGIN_Y * 2.0).max(28.0);
-                                let card_w = run.width.min(width).max(160.0);
-                                let card_bounds = Bounds::new(
-                                    point(
-                                        content_left + px(run_x),
-                                        bounds.top() + px(line_top + IMAGE_MARGIN_Y),
-                                    ),
-                                    size(px(card_w), px(card_h)),
-                                );
-                                let background = quad(
-                                    card_bounds,
-                                    px(IMAGE_CORNER_RADIUS),
-                                    theme.surface_2,
-                                    px(1.0),
-                                    theme.border,
-                                    BorderStyle::Solid,
-                                );
+                            &shaper,
+                            &theme,
+                            content_left,
+                            bounds.top(),
+                            run_x,
+                            run.width,
+                            width,
+                            line_top,
+                            line.height,
+                        ) {
+                            PrepaintedImageRun::Image(img) => painted_images.push(img),
+                            PrepaintedImageRun::Placeholder(card) => {
                                 inline_boxes.push(PaintedInlineBox {
-                                    background,
-                                    label_origin: point(
-                                        content_left + px(run_x + 12.0),
-                                        bounds.top() + px(line_top + IMAGE_MARGIN_Y),
-                                    ),
-                                    label_height: px(card_h),
-                                    label,
+                                    background: card.background,
+                                    label_origin: card.label_origin,
+                                    label_height: card.label_height,
+                                    label: card.label,
                                 });
                             }
                         }
@@ -6088,129 +5973,16 @@ impl EditorView {
             .into_any_element()
     }
 
-    fn render_non_utf8_banner(
-        &self,
-        view: &NonUtf8View,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let theme = &self.theme;
-        let hover_bg = theme.hover;
-        let path = self.note.text().file_path().map(Path::to_path_buf);
-        div()
-            .id("non-utf8-banner")
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .w_full()
-            .min_h(px(BANNER_H))
-            .px(px(16.0))
-            .py(px(6.0))
-            .bg(theme.surface_2)
-            .border_b_1()
-            .border_color(theme.border)
-            .font_family(theme.ui_font_family)
-            .text_size(px(12.5))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .flex_1()
-                    .text_color(theme.text_secondary)
-                    .child(Icon::Lock.render(14.0, theme.text_secondary))
-                    .child(SharedString::from(view.banner_text())),
-            )
-            .when_some(path, |el, target| {
-                el.child(
-                    div()
-                        .id("non-utf8-reveal")
-                        .flex()
-                        .items_center()
-                        .h(px(24.0))
-                        .px(px(10.0))
-                        .rounded(px(5.0))
-                        .bg(theme.surface)
-                        .border_1()
-                        .border_color(theme.border_strong)
-                        .text_color(theme.text)
-                        .font_weight(FontWeight::MEDIUM)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg))
-                        .child("Reveal in Finder")
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.stop_propagation();
-                            let _ = reveal_in_finder(&target);
-                        })),
-                )
-            })
-            .into_any_element()
+    fn render_non_utf8_banner(&self, view: &NonUtf8View) -> gpui::AnyElement {
+        render_non_utf8_banner(
+            &self.theme,
+            view,
+            self.note.text().file_path().map(Path::to_path_buf),
+        )
     }
 
     fn render_non_utf8_viewer(&self, view: &NonUtf8View) -> gpui::AnyElement {
-        let theme = &self.theme;
-        let mut container = div()
-            .id("non-utf8-viewer")
-            .flex()
-            .flex_col()
-            .items_center()
-            .flex_1()
-            .w_full()
-            .overflow_y_scroll()
-            .px(px(EDITOR_PADDING_X))
-            .py(px(28.0))
-            .gap(px(4.0))
-            .font_family(theme.mono_font_family)
-            .text_size(px(13.5));
-
-        for line in &view.lines {
-            let mut row = div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(px(2.0))
-                .w_full()
-                .max_w(px(theme.max_measure))
-                .child(
-                    div()
-                        .w(px(36.0))
-                        .text_size(px(11.5))
-                        .text_color(theme.text_muted)
-                        .child(SharedString::from(line.line_number.to_string())),
-                );
-            for span in &line.spans {
-                match span {
-                    NonUtf8Span::Text(text) => {
-                        row = row.child(
-                            div()
-                                .text_color(theme.text)
-                                .child(SharedString::from(text.clone())),
-                        );
-                    }
-                    NonUtf8Span::BadByte { byte, .. } => {
-                        row = row.child(
-                            div()
-                                .px(px(4.0))
-                                .py(px(1.0))
-                                .rounded(px(BYTE_MARKER_RADIUS))
-                                .bg(theme.warning_soft)
-                                .border_1()
-                                .border_color(theme.warning_line)
-                                .font_family(theme.mono_font_family)
-                                .text_size(px(10.5))
-                                .text_color(theme.warning)
-                                .child(SharedString::from(NonUtf8Span::hex_label(*byte))),
-                        );
-                    }
-                }
-            }
-            container = container.child(row);
-        }
-
-        container.into_any_element()
+        render_non_utf8_viewer(&self.theme, view, EDITOR_PADDING_X)
     }
 
     fn render_find_bar(
@@ -7227,7 +6999,7 @@ impl Render for EditorView {
         } else if is_deleted {
             root = root.child(self.render_deleted_banner(cx));
         } else if let Some(view) = non_utf8_view.as_ref() {
-            root = root.child(self.render_non_utf8_banner(view, cx));
+            root = root.child(self.render_non_utf8_banner(view));
         } else if generic_read_only {
             let banner = self.note.state().status_message().to_owned();
             if !banner.is_empty() {
@@ -7441,23 +7213,6 @@ impl Render for EditorView {
 
         root
     }
-}
-
-fn paste_url_over_selection(selected: &str, clipboard: &str) -> Option<String> {
-    if selected.is_empty() || selected.contains('\n') || selected.contains('\r') {
-        return None;
-    }
-    let trimmed = clipboard.trim();
-    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://"))
-        || trimmed.chars().any(char::is_whitespace)
-    {
-        return None;
-    }
-    let sel_trimmed = selected.trim();
-    if sel_trimmed.starts_with("http://") || sel_trimmed.starts_with("https://") {
-        return None;
-    }
-    Some(format_url_link(trimmed, Some(selected)))
 }
 
 fn auto_close_pair(ch: u8) -> Option<u8> {
