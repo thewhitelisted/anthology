@@ -2074,6 +2074,50 @@ mod spelling {
     }
 
     #[test]
+    fn an_own_operation_restamps_a_link_respelled_outside_which_then_returns_unchanged() {
+        let restamped = Meta {
+            ctime_ns: file(3).ctime_ns + 1,
+            ..file(3)
+        };
+        for renames in [true, false] {
+            let mut shadow = shadow_of(&[("a.md", file(3)), ("b.md", file(3))]);
+            let respelled = if renames {
+                fs_of(&[("A.md", restamped), ("c.md", restamped)])
+            } else {
+                fs_of(&[("A.md", restamped)])
+            };
+            let pass = Spelled::new(&respelled);
+            let mut own = Recorder::new(&mut shadow, &pass);
+            if renames {
+                own.renamed(Path::new("b.md"), Path::new("c.md"))
+                    .expect("recorded rename");
+            } else {
+                own.removed(Path::new("b.md")).expect("recorded removal");
+            }
+
+            let mut still_respelled = shadow.clone();
+            let batch = normalise(
+                &mut still_respelled,
+                &touched(&["a.md", "A.md", "b.md", "c.md"]),
+                &pass,
+            );
+            assert_eq!(sorted_events(&batch), ["renamed a.md -> A.md file"]);
+
+            let returned = if renames {
+                fs_of(&[("a.md", restamped), ("c.md", restamped)])
+            } else {
+                fs_of(&[("a.md", restamped)])
+            };
+            let batch = normalise(
+                &mut shadow,
+                &touched(&["a.md", "A.md", "b.md", "c.md"]),
+                &Spelled::new(&returned),
+            );
+            assert_eq!(batch.events, [], "renames: {renames}");
+        }
+    }
+
+    #[test]
     fn an_own_rename_or_removal_through_a_misspelled_source_drops_the_stored_spelling() {
         let disk = fs_of(&[("y.md", file(3))]);
         let mut shadow = shadow_of(&[("x.md", file(3))]);

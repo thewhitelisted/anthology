@@ -376,9 +376,7 @@ fn relink<F: FsView>(shadow: &mut Shadow, fs: &F, inos: &BTreeSet<u64>) {
             .filter_map(|p| Some((p.clone(), *shadow.get(p)?)))
             .collect();
         for (link, known) in links {
-            if let Observed::Present { exact, meta, .. } = fs.observe(&link)
-                && exact == link
-            {
+            if let Observed::Present { meta, .. } = fs.observe(&link) {
                 shadow.insert(link, restamped_by(&meta, known));
             }
         }
