@@ -1,4 +1,16 @@
+use std::time::Instant;
+
 use anthology_parse::{BlockKind, Document};
+use gpui::prelude::FluentBuilder;
+use gpui::{
+    Bounds, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
+    Pixels, StatefulInteractiveElement, Styled, Window, canvas, div, px,
+};
+
+use crate::editor_view::{CODE_BLOCK_PAD_X, EditorView};
+use crate::shaper::pixels_to_f32;
+use crate::ui_chrome::render_settings_row;
+use crate::workspace_view::{ToggleOutline, WorkspaceView};
 
 pub const OUTLINE_RAIL_W: f32 = 168.0;
 pub const OUTLINE_MIN_LEFT_MARGIN: f32 = 196.0;
@@ -86,6 +98,267 @@ pub fn outline_left_inset(left_margin: f32) -> Option<f32> {
             .clamp(16.0, 44.0)
             .min(max_inset),
     )
+}
+
+impl EditorView {
+    pub fn outline_enabled(&self) -> bool {
+        self.outline_enabled
+    }
+
+    pub fn root_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.last_root_bounds
+    }
+
+    pub fn set_outline_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if self.outline_enabled != enabled {
+            self.outline_enabled = enabled;
+            cx.notify();
+        }
+    }
+
+    pub fn outline_headings(&self) -> Vec<OutlineHeading> {
+        let note = self.note.text();
+        let text = note.text();
+        extract_document_headings(note.document(), &text)
+    }
+
+    fn outline_left_margin(&self) -> f32 {
+        let Some(root_bounds) = self.last_root_bounds else {
+            return 0.0;
+        };
+        let pane_width = pixels_to_f32(root_bounds.size.width);
+        let text_column_width = self.theme.max_measure + CODE_BLOCK_PAD_X * 2.0;
+        (available_left_margin(pane_width, text_column_width) - self.gutter_width()).max(0.0)
+    }
+
+    pub fn is_outline_visible(&self) -> bool {
+        if !self.outline_enabled {
+            return false;
+        }
+        {
+            let state = self.note.text();
+            if state.download_state().is_some() || state.is_non_utf8() {
+                return false;
+            }
+        }
+        if outline_left_inset(self.outline_left_margin()).is_none() {
+            return false;
+        }
+        self.outline_headings().len() >= OUTLINE_MIN_HEADINGS
+    }
+
+    fn active_outline_offset(&self) -> usize {
+        let caret = self.note.text().cursor_offset();
+        let Some(layout) = self.last_layout.as_ref() else {
+            return caret;
+        };
+        let scroll_y = self.note.text().scroll_y();
+        let viewport_h = layout.viewport_height();
+        let caret_line = layout.visual_line_layout_at(caret);
+        if caret_line.y + caret_line.height >= scroll_y && caret_line.y <= scroll_y + viewport_h {
+            return caret;
+        }
+        let lines = layout.lines();
+        let idx = lines
+            .partition_point(|line| line.y + line.height < scroll_y + OUTLINE_SCROLL_TOP_OFFSET);
+        lines
+            .get(idx)
+            .or_else(|| lines.last())
+            .map_or(caret, |line| line.range.start)
+    }
+
+    pub fn active_outline_heading_index(&self) -> Option<usize> {
+        let headings = self.outline_headings();
+        active_heading_index(&headings, self.active_outline_offset())
+    }
+
+    pub fn jump_to_heading(
+        &mut self,
+        byte_offset: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = self.note.state().text();
+        let mut target = byte_offset.min(text.len());
+        while target > 0 && !text.is_char_boundary(target) {
+            target -= 1;
+        }
+        self.note.state().set_caret(target);
+        self.blink.input(Instant::now());
+        window.focus(&self.focus_handle);
+        if let Some(layout) = self.last_layout.as_mut() {
+            self.note.state().follow_caret(layout);
+            let line = layout.visual_line_layout_at(target);
+            let max_scroll = (layout.total_height() - layout.viewport_height()).max(0.0);
+            let target_scroll = (line.y - OUTLINE_SCROLL_TOP_OFFSET).clamp(0.0, max_scroll);
+            self.note.state().set_scroll_y(target_scroll);
+            self.note.state().apply_scroll(layout);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn render_root_bounds_tracker(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let editor = cx.entity();
+        canvas(
+            move |bounds, _, cx| {
+                editor.update(cx, |view, cx| {
+                    let prev_width = view.last_root_bounds.map(|b| b.size.width);
+                    view.last_root_bounds = Some(bounds);
+                    if prev_width != Some(bounds.size.width) && view.outline_enabled {
+                        cx.notify();
+                    }
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0()
+        .into_any_element()
+    }
+
+    pub(crate) fn render_contents_outline(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        if !self.outline_enabled {
+            return None;
+        }
+        let left_inset = outline_left_inset(self.outline_left_margin())?;
+        let headings = self.outline_headings();
+        if headings.len() < OUTLINE_MIN_HEADINGS {
+            return None;
+        }
+        let min_level = headings.iter().map(|h| h.level).min().unwrap_or(1);
+        let active_idx = active_heading_index(&headings, self.active_outline_offset());
+        let top_offset = 36.0;
+        let pane_height = self
+            .last_root_bounds
+            .map_or(600.0, |b| pixels_to_f32(b.size.height));
+        let max_list_h = (pane_height - top_offset - 56.0).max(120.0);
+
+        let text_color = self.theme.text;
+        let muted_color = self.theme.text_muted;
+        let ui_font = self.theme.ui_font_family;
+
+        let mut list = div()
+            .id("editor-contents-outline-list")
+            .flex()
+            .flex_col()
+            .gap(px(7.0))
+            .w_full()
+            .max_h(px(max_list_h))
+            .overflow_y_scroll();
+
+        for (idx, heading) in headings.iter().enumerate() {
+            let is_active = active_idx == Some(idx);
+            let indent = heading_indent_px(heading.level, min_level);
+            let target_offset = heading.content_offset;
+            let row = div()
+                .id(("editor-outline-heading", idx))
+                .w_full()
+                .pl(px(indent))
+                .font_family(ui_font)
+                .text_size(px(12.0))
+                .line_height(px(16.8))
+                .cursor_pointer()
+                .when(is_active, |el| {
+                    el.text_color(text_color).font_weight(FontWeight::MEDIUM)
+                })
+                .when(!is_active, |el| {
+                    el.text_color(muted_color)
+                        .hover(move |s| s.text_color(text_color))
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.jump_to_heading(target_offset, window, cx);
+                    }),
+                )
+                .child(heading.title.clone());
+            list = list.child(row);
+        }
+
+        Some(
+            div()
+                .id("editor-contents-outline")
+                .absolute()
+                .top(px(top_offset))
+                .left(px(left_inset))
+                .w(px(OUTLINE_RAIL_W))
+                .flex()
+                .flex_col()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(
+                    div()
+                        .font_family(ui_font)
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(text_color)
+                        .mb(px(10.0))
+                        .child("Contents"),
+                )
+                .child(list)
+                .into_any_element(),
+        )
+    }
+}
+
+impl WorkspaceView {
+    pub fn show_outline(&self) -> bool {
+        self.settings().show_outline
+    }
+
+    pub fn toggle_outline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut next = self.settings().clone();
+        next.show_outline = !next.show_outline;
+        self.apply_settings(next, true, window, cx);
+    }
+
+    pub(crate) fn on_toggle_outline(
+        &mut self,
+        _: &ToggleOutline,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_outline(window, cx);
+    }
+
+    pub(crate) fn render_outline_settings_row(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = self.theme();
+        let hover_bg = theme.hover;
+        let current_outline = self.settings().show_outline;
+        let outline_toggle = div()
+            .id("settings-outline-toggle")
+            .px(px(12.0))
+            .h(px(26.0))
+            .flex()
+            .items_center()
+            .rounded(px(6.0))
+            .border_1()
+            .cursor_pointer()
+            .text_size(px(12.0))
+            .font_weight(FontWeight::MEDIUM)
+            .when(current_outline, |el| {
+                el.bg(theme.accent)
+                    .border_color(theme.accent)
+                    .text_color(theme.accent_ink)
+            })
+            .when(!current_outline, |el| {
+                el.bg(theme.surface_2)
+                    .border_color(theme.border_strong)
+                    .text_color(theme.text_secondary)
+                    .hover(move |s| s.bg(hover_bg))
+            })
+            .child(if current_outline { "Enabled" } else { "Off" })
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.toggle_outline(window, cx);
+            }));
+        render_settings_row("Document Outline", outline_toggle, theme)
+    }
 }
 
 #[cfg(test)]

@@ -12,7 +12,7 @@ use crate::model::{Content, EmphasisMarker, Inline, LineSpan, Priority, Span};
 struct C {
     pos: usize,
     ch: char,
-    len: usize,
+    len: u32,
 }
 
 struct Opener {
@@ -70,22 +70,52 @@ struct Scanner {
     token_fails_before: usize,
 }
 
+fn has_inline_trigger(bytes: &[u8]) -> bool {
+    bytes.iter().any(|&b| {
+        matches!(
+            b,
+            b'\\' | b'`' | b'$' | b'<' | b'[' | b'!' | b']' | b'#' | b'@' | b'*' | b'_'
+        )
+    })
+}
+
 pub(crate) fn scan(text: &str, segments: &[Span], tokens: bool) -> Vec<Inline> {
-    let mut chars = Vec::new();
+    let total_bytes: usize = segments.iter().map(|s| s.end - s.start).sum();
+    if total_bytes == 0 {
+        return Vec::new();
+    }
+    if !segments
+        .iter()
+        .any(|s| has_inline_trigger(&text.as_bytes()[s.start..s.end]))
+    {
+        return Vec::new();
+    }
+    let mut chars = Vec::with_capacity(total_bytes + segments.len().saturating_sub(1));
     for (i, seg) in segments.iter().enumerate() {
         if i > 0 {
             let prev = segments[i - 1].end;
             chars.push(C {
                 pos: prev,
                 ch: '\n',
-                len: next_line_start(text, prev) - prev,
+                len: (next_line_start(text, prev) - prev) as u32,
             });
         }
-        chars.extend(text[seg.start..seg.end].char_indices().map(|(off, ch)| C {
-            pos: seg.start + off,
-            ch,
-            len: ch.len_utf8(),
-        }));
+        let seg_str = &text[seg.start..seg.end];
+        if seg_str.is_ascii() {
+            for (off, &b) in seg_str.as_bytes().iter().enumerate() {
+                chars.push(C {
+                    pos: seg.start + off,
+                    ch: b as char,
+                    len: 1,
+                });
+            }
+        } else {
+            chars.extend(seg_str.char_indices().map(|(off, ch)| C {
+                pos: seg.start + off,
+                ch,
+                len: ch.len_utf8() as u32,
+            }));
+        }
     }
     let end = segments.last().map_or(0, |s| s.end);
     let mut scanner = Scanner {
@@ -107,34 +137,52 @@ pub(crate) fn scan(text: &str, segments: &[Span], tokens: bool) -> Vec<Inline> {
         token_fails_before: 0,
     };
     scanner.run();
-    let mut dropped = std::mem::take(&mut scanner.dropped);
-    dropped.sort_unstable();
-    let mut out: Vec<Inline> = scanner
-        .out
-        .into_vec()
-        .into_iter()
-        .enumerate()
-        .filter(|(k, _)| dropped.binary_search(k).is_err())
-        .map(|(_, inline)| inline)
-        .collect();
-    out.sort_by_key(|inline| (inline.span().start, Reverse(inline.span().end)));
+    let mut out: Vec<Inline> = if scanner.dropped.is_empty() {
+        scanner.out.into_vec()
+    } else {
+        let mut dropped = std::mem::take(&mut scanner.dropped);
+        dropped.sort_unstable();
+        scanner
+            .out
+            .into_vec()
+            .into_iter()
+            .enumerate()
+            .filter(|(k, _)| dropped.binary_search(k).is_err())
+            .map(|(_, inline)| inline)
+            .collect()
+    };
+    if out.len() > 1 {
+        out.sort_by_key(|inline| (inline.span().start, Reverse(inline.span().end)));
+    }
     out
 }
 
 pub(crate) fn is_tag_char(ch: char) -> bool {
-    matches!(ch, '_' | '-' | '/') || is_letter(ch) || is_mark_or_digit(ch)
+    if ch.is_ascii() {
+        return ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '/');
+    }
+    is_letter(ch) || is_mark_or_digit(ch)
 }
 
 pub(crate) fn is_letter(ch: char) -> bool {
+    if ch.is_ascii() {
+        return ch.is_ascii_alphabetic();
+    }
     ch.general_category_group() == GeneralCategoryGroup::Letter
 }
 
 pub(crate) fn is_mark_or_digit(ch: char) -> bool {
+    if ch.is_ascii() {
+        return ch.is_ascii_digit();
+    }
     ch.general_category_group() == GeneralCategoryGroup::Mark
         || ch.general_category() == GeneralCategory::DecimalNumber
 }
 
 pub(crate) fn is_cm_punct(ch: char) -> bool {
+    if ch.is_ascii() {
+        return ch.is_ascii_punctuation();
+    }
     matches!(
         ch.general_category_group(),
         GeneralCategoryGroup::Punctuation | GeneralCategoryGroup::Symbol
@@ -142,8 +190,10 @@ pub(crate) fn is_cm_punct(ch: char) -> bool {
 }
 
 pub(crate) fn is_cm_whitespace(ch: char) -> bool {
-    matches!(ch, '\t' | '\n' | '\x0C' | '\r')
-        || ch.general_category() == GeneralCategory::SpaceSeparator
+    if ch.is_ascii() {
+        return matches!(ch, ' ' | '\t' | '\n' | '\x0C' | '\r');
+    }
+    ch.general_category() == GeneralCategory::SpaceSeparator
 }
 
 fn is_space_tab_or_eol(ch: char) -> bool {
@@ -176,6 +226,9 @@ fn rule_of_three_allows(opener: &DelimNode, closer: &DelimNode) -> bool {
 }
 
 pub(crate) fn normalize_tag(name: &str) -> String {
+    if name.is_ascii() {
+        return name.to_owned();
+    }
     name.nfc().collect()
 }
 
@@ -200,7 +253,7 @@ impl Scanner {
     fn span(&self, a: usize, b: usize) -> Span {
         let start = self.pos(a);
         match b.checked_sub(1).and_then(|last| self.chars.get(last)) {
-            Some(last) if b > a => Span::new(start, last.pos + last.len),
+            Some(last) if b > a => Span::new(start, last.pos + last.len as usize),
             _ => Span::new(start, start),
         }
     }
@@ -216,7 +269,7 @@ impl Scanner {
             }
         }
         let end = match b.checked_sub(1).map(|last| self.chars[last]) {
-            Some(last) if last.ch != '\n' => last.pos + last.len,
+            Some(last) if last.ch != '\n' => last.pos + last.len as usize,
             _ => start,
         };
         lines.push(LineSpan::new(start, end, 0));

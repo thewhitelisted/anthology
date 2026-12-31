@@ -96,6 +96,32 @@ pub fn line_content(text: &str, pos: usize) -> std::ops::Range<usize> {
     line_start(text, pos)..content_end(text, pos)
 }
 
+pub fn enclosing_task(block: &Block, node_idx: usize) -> Option<Task> {
+    std::iter::once(node_idx)
+        .chain(block.ancestors(node_idx))
+        .find_map(|idx| match &block.node(idx)?.kind {
+            BlockKind::ListItem(item) => Some(item.task),
+            _ => None,
+        })?
+}
+
+pub fn task_line_range(text: &str, task: Task) -> std::ops::Range<usize> {
+    line_content(text, task.checkbox.start)
+}
+
+pub fn is_on_task_line(span: Span, task_line: Option<&std::ops::Range<usize>>) -> bool {
+    task_line.is_some_and(|line| line.start <= span.start && span.end <= line.end)
+}
+
+pub fn task_line_of_node(
+    text: &str,
+    block: &Block,
+    node_idx: usize,
+) -> Option<std::ops::Range<usize>> {
+    let task = enclosing_task(block, node_idx)?;
+    Some(task_line_range(text, task))
+}
+
 pub fn parse(text: &str) -> Document {
     let (mut blocks, diagnostics, body_start) =
         located_frontmatter(text, frontmatter::locate(text));
@@ -234,4 +260,55 @@ pub(crate) fn splice_parts(previous: &Document, text: &str, edit: Edit) -> Optio
         fresh: plan.fresh.iter().map(|(b, _)| b.span()).collect(),
         resume: plan.resume.map(|(i, _)| i),
     })
+}
+
+#[cfg(test)]
+mod task_line_rule_tests {
+    use super::*;
+
+    #[test]
+    fn enclosing_task_and_line_range_agree_across_line_endings() {
+        for sep in ["\n", "\r\n", "\r"] {
+            let text = format!("- [ ] task @due(2026-12-15){sep}  @sched(2026-12-20){sep}");
+            let doc = parse(&text);
+            let mut on_line = Vec::new();
+            let mut off_line = Vec::new();
+            for block in doc.blocks() {
+                for idx in block.preorder() {
+                    let line = task_line_of_node(&text, &block, idx);
+                    for inline in &block[idx].inlines {
+                        if let Inline::TaskToken { span, .. } = inline {
+                            if is_on_task_line(*span, line.as_ref()) {
+                                on_line.push(span.slice(&text).unwrap_or(""));
+                            } else {
+                                off_line.push(span.slice(&text).unwrap_or(""));
+                            }
+                        }
+                    }
+                }
+            }
+            assert_eq!(on_line, vec!["@due(2026-12-15)"]);
+            assert_eq!(off_line, vec!["@sched(2026-12-20)"]);
+        }
+    }
+
+    #[test]
+    fn nested_non_task_bullet_does_not_inherit_parent_task_line() {
+        let text = "- [ ] parent\n  - bullet @due(2026-12-16)\n  - [ ] child @due(2026-12-15)\n";
+        let doc = parse(text);
+        let mut counted = Vec::new();
+        for block in doc.blocks() {
+            for idx in block.preorder() {
+                let line = task_line_of_node(text, &block, idx);
+                for inline in &block[idx].inlines {
+                    if let Inline::TaskToken { span, .. } = inline
+                        && is_on_task_line(*span, line.as_ref())
+                    {
+                        counted.push(span.slice(text).unwrap_or(""));
+                    }
+                }
+            }
+        }
+        assert_eq!(counted, vec!["@due(2026-12-15)"]);
+    }
 }

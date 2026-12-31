@@ -161,6 +161,22 @@ fn bench_vault(c: &mut Criterion) {
     let today = TaskDate::new(Date::constant(2026, 12, 15)).expect("valid date");
     let mut agenda = build_agenda_from_vault(&root, &note_paths, today);
 
+    let sqlite_dir = TempDir::new().expect("sqlite temp dir");
+    let (mut disk_db, _) =
+        VaultDb::open(sqlite_dir.path().join("index.sqlite")).expect("open sqlite db");
+    let mut disk_index = Index::new();
+    let startup_out = disk_index.step(
+        &env,
+        &files,
+        &Msg::Startup {
+            table: table.clone(),
+            unreadable: unreadable.clone(),
+        },
+        BASE_TIME_NS,
+    );
+    store::save(&mut disk_db, &mut disk_index, &startup_out.writes).expect("save sqlite index");
+    let mut disk_round = 0usize;
+
     let mut group = c.benchmark_group("anthology_vault");
     group.bench_function(
         format!("incremental_reindex_1_file_{note_count}_notes"),
@@ -192,6 +208,50 @@ fn bench_vault(c: &mut Criterion) {
                 let writes = index.step(&env, &files, &msg, BASE_TIME_NS + i128::from(rev));
                 store::save(&mut db, &mut index, &writes.writes).expect("save incremental");
                 black_box(writes.writes.len())
+            });
+        },
+    );
+
+    group.bench_function(
+        format!("single_note_update_and_sqlite_tables_{note_count}_notes"),
+        |b| {
+            b.iter(|| {
+                disk_round += 1;
+                let at = (disk_round * 7919) % note_count;
+                let rel = &note_paths[at];
+                let idx_path = path_of(rel);
+                let next = (at + 1) % note_count;
+                let body = format!(
+                    "---\ntags: [area{}, project{}]\naliases: [Note {at}]\n---\n\n\
+                     # Note {at} v{disk_round}\n\n\
+                     See [next](../area-{:02}/note-{next:05}.md).\n\n\
+                     - [ ] Task 0 v{disk_round} @due(2026-12-16) !high #work\n\
+                     - [ ] Task 1 v{disk_round} @due(2026-12-17) #planning\n",
+                    at % 10,
+                    at % 17,
+                    next % 10,
+                );
+                fs::write(root.join(rel), &body).expect("write updated note");
+                let meta = Meta {
+                    kind: Kind::File,
+                    ino: at as u64 + 1,
+                    size: body.len() as u64,
+                    mtime_ns: BASE_TIME_NS + (disk_round as i128) * 1_000_000_000,
+                    ctime_ns: BASE_TIME_NS + (disk_round as i128) * 1_000_000_000,
+                    online_only: false,
+                };
+                let msg = Msg::Batch {
+                    reports: vec![Report {
+                        event: Event::Changed(idx_path, Kind::File),
+                        stat: Some(meta),
+                    }],
+                    rescanned: Vec::new(),
+                    unreadable: Vec::new(),
+                    listed: Vec::new(),
+                };
+                let out = disk_index.step(&env, &files, &msg, BASE_TIME_NS + (disk_round as i128));
+                store::save(&mut disk_db, &mut disk_index, &out.writes).expect("save sqlite");
+                black_box((out.writes.len(), out.agenda.len()))
             });
         },
     );

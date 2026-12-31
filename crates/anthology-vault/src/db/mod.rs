@@ -438,6 +438,118 @@ impl VaultDb {
         Ok(out)
     }
 
+    pub fn tasks_for_path(&self, path: &str) -> Result<Vec<IndexedTask>, DbError> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT
+                 t.id,
+                 t.file_id,
+                 f.path,
+                 f.folded_path,
+                 t.byte_offset,
+                 t.line_hash,
+                 t.status,
+                 t.text,
+                 t.parent_heading,
+                 t.sched,
+                 t.due,
+                 t.repeat_kind,
+                 t.repeat_unit,
+                 t.repeat_count,
+                 t.priority,
+                 t.flagged,
+                 t.inline_tags
+             FROM tasks t
+             INNER JOIN files f ON f.id = t.file_id
+             WHERE f.path = ?1
+             ORDER BY t.byte_offset ASC",
+        )?;
+        let mut rows = stmt.query(params![path])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            out.push(decode_indexed_task(row)?);
+        }
+        Ok(out)
+    }
+
+    pub fn canonical_path_for_folded(&self, folded_path: &str) -> Result<Option<String>, DbError> {
+        self.conn
+            .prepare_cached(
+                "SELECT path FROM files WHERE folded_path = ?1 ORDER BY id ASC LIMIT 1",
+            )?
+            .query_row(params![folded_path], |row| row.get(0))
+            .optional()
+            .map_err(DbError::from)
+    }
+
+    pub fn file_body(&self, path: &str) -> Result<Option<(u8, String)>, DbError> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT f.bom_len, n.body
+             FROM files f
+             INNER JOIN fts_notes n ON n.rowid = f.id
+             WHERE f.path = ?1",
+        )?;
+        let mut rows = stmt.query(params![path])?;
+        match rows.next()? {
+            Some(row) => {
+                let bom_i64: i64 = row.get(0)?;
+                let bom_len = match bom_i64 {
+                    0 => 0u8,
+                    3 => 3u8,
+                    other => {
+                        return Err(DbError::InvalidStoredData {
+                            column: "files.bom_len",
+                            detail: format!("unexpected bom_len {other}"),
+                        });
+                    }
+                };
+                let body: String = row.get(1)?;
+                Ok(Some((bom_len, body)))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub fn backlinks_with_body(
+        &self,
+        target_folded: &str,
+    ) -> Result<Vec<(Backlink, String)>, DbError> {
+        let target_file_id: Option<i64> = self
+            .conn
+            .prepare_cached("SELECT id FROM files WHERE folded_path = ?1 ORDER BY id ASC LIMIT 1")?
+            .query_row(params![target_folded], |row| row.get(0))
+            .optional()?;
+        let Some(target_file_id) = target_file_id else {
+            return Ok(Vec::new());
+        };
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT
+                 l.id,
+                 l.source_file_id,
+                 f.path,
+                 f.folded_path,
+                 l.target_raw,
+                 l.target_folded,
+                 l.target_file_id,
+                 l.label,
+                 l.byte_start,
+                 l.byte_end,
+                 n.body
+             FROM links l
+             INNER JOIN files f ON f.id = l.source_file_id
+             INNER JOIN fts_notes n ON n.rowid = f.id
+             WHERE l.target_file_id = ?1
+             ORDER BY f.path ASC, l.byte_start ASC",
+        )?;
+        let mut rows = stmt.query(params![target_file_id])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            let backlink = decode_backlink(row)?;
+            let body: String = row.get(10)?;
+            out.push((backlink, body));
+        }
+        Ok(out)
+    }
+
     pub fn backlinks_for(&self, target_folded: &str) -> Result<Vec<Backlink>, DbError> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT

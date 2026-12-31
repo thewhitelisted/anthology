@@ -15,13 +15,19 @@ fn bad(column: &'static str, detail: impl Into<String>) -> DbError {
 }
 
 pub fn encode_path(p: &[Name]) -> Vec<u8> {
-    let mut out = Vec::new();
+    let cap: usize = p.iter().map(|n| 4 + n.len()).sum();
+    let mut out = Vec::with_capacity(cap);
+    encode_path_into(p, &mut out);
+    out
+}
+
+fn encode_path_into(p: &[Name], out: &mut Vec<u8>) {
+    out.clear();
     for n in p {
         let len = u32::try_from(n.len()).expect("a file name is shorter than 4 GiB");
         out.extend_from_slice(&len.to_be_bytes());
         out.extend_from_slice(n);
     }
-    out
 }
 
 fn decode_path(column: &'static str, mut bytes: &[u8]) -> Result<Path, DbError> {
@@ -126,7 +132,9 @@ fn forget(tx: &Transaction, ino: u64) -> Result<(), DbError> {
 
 fn put_known(tx: &Transaction, ino: u64, k: &Known) -> Result<(), DbError> {
     let stat = k.stat.as_ref();
-    let parts: Vec<&[u8]> = k.content.chunks(PART_BYTES).collect();
+    let parts_count = k.content.chunks(PART_BYTES).count();
+    let mtime = stat.map(|m| time_bytes(m.mtime_ns));
+    let ctime = stat.map(|m| time_bytes(m.ctime_ns));
     forget(tx, ino)?;
     tx.prepare_cached(
         "INSERT INTO index_memory
@@ -139,16 +147,16 @@ fn put_known(tx: &Transaction, ino: u64, k: &Known) -> Result<(), DbError> {
         stat.map(|m| ino_code(m.ino)),
         stat.map(|m| kind_code(m.kind)),
         stat.map(|m| size_code(m.size)).transpose()?,
-        stat.map(|m| time_bytes(m.mtime_ns).to_vec()),
-        stat.map(|m| time_bytes(m.ctime_ns).to_vec()),
+        mtime.as_ref().map(|b| b.as_slice()),
+        ctime.as_ref().map(|b| b.as_slice()),
         stat.map(|m| i64::from(m.online_only)),
-        i64::try_from(parts.len()).expect("fewer than 2^63 parts"),
+        i64::try_from(parts_count).expect("fewer than 2^63 parts"),
         time_bytes(k.since).as_slice(),
         i64::from(k.borrowed),
     ])?;
     let mut insert =
         tx.prepare_cached("INSERT INTO index_memory_parts (ino, n, part) VALUES (?1, ?2, ?3)")?;
-    for (n, part) in parts.iter().enumerate() {
+    for (n, part) in k.content.chunks(PART_BYTES).enumerate() {
         let n = i64::try_from(n).expect("fewer than 2^63 parts");
         insert.execute(params![ino_code(ino), n, part])?;
     }
@@ -157,6 +165,7 @@ fn put_known(tx: &Transaction, ino: u64, k: &Known) -> Result<(), DbError> {
 
 fn put_row(tx: &Transaction, key: i64, p: &Path, row: &Row) -> Result<(), DbError> {
     let encoded = encode_path(p);
+    let hash = row.content.as_ref().map(|c| DiskHash::of_bytes(c));
     tx.prepare_cached("DELETE FROM index_links WHERE path = ?1")?
         .execute(params![&encoded])?;
     tx.prepare_cached(
@@ -165,22 +174,22 @@ fn put_row(tx: &Transaction, key: i64, p: &Path, row: &Row) -> Result<(), DbErro
     .execute(params![
         &encoded,
         key,
-        row.content
-            .as_ref()
-            .map(|c| DiskHash::of_bytes(c).as_bytes().to_vec()),
+        hash.as_ref().map(|h| h.as_bytes().as_slice()),
         i64::from(row.stale),
     ])?;
-    let mut insert = tx.prepare_cached(
-        "INSERT INTO index_links (path, n, link, target) VALUES (?1, ?2, ?3, ?4)",
-    )?;
-    for (n, (l, t)) in row.links.iter().enumerate() {
-        let n = i64::try_from(n).expect("a note has fewer than 2^63 links");
-        insert.execute(params![
-            &encoded,
-            n,
-            &l[..],
-            t.as_ref().map(|t| encode_path(t))
-        ])?;
+    if !row.links.is_empty() {
+        let mut insert = tx.prepare_cached(
+            "INSERT INTO index_links (path, n, link, target) VALUES (?1, ?2, ?3, ?4)",
+        )?;
+        let mut target_buf = Vec::new();
+        for (n, (l, t)) in row.links.iter().enumerate() {
+            let n = i64::try_from(n).expect("a note has fewer than 2^63 links");
+            let target_slice = t.as_ref().map(|t| {
+                encode_path_into(t, &mut target_buf);
+                target_buf.as_slice()
+            });
+            insert.execute(params![&encoded, n, &l[..], target_slice])?;
+        }
     }
     Ok(())
 }
@@ -322,28 +331,113 @@ pub fn save_all(db: &mut VaultDb, index: &mut Index) -> Result<(), DbError> {
     let tx = db
         .connection_mut()
         .transaction_with_behavior(TransactionBehavior::Immediate)?;
-    for table in [
-        "index_links",
-        "index_rows",
-        "index_files",
-        "index_folders",
-        "index_memory_parts",
-        "index_memory",
-    ] {
-        tx.execute(&format!("DELETE FROM {table}"), [])?;
+    tx.execute_batch(
+        "DELETE FROM index_links;
+         DELETE FROM index_rows;
+         DELETE FROM index_files;
+         DELETE FROM index_folders;
+         DELETE FROM index_memory_parts;
+         DELETE FROM index_memory;
+         DELETE FROM index_unreadable;",
+    )?;
+    let mut path_buf = Vec::with_capacity(128);
+    let mut target_buf = Vec::with_capacity(128);
+    {
+        let mut stmt = tx.prepare_cached(
+            "INSERT INTO index_files (path, seq, ino, kind, size, mtime, ctime, online_only)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        )?;
+        for (key, p, m) in index.files_keyed() {
+            encode_path_into(p, &mut path_buf);
+            let mtime = time_bytes(m.mtime_ns);
+            let ctime = time_bytes(m.ctime_ns);
+            stmt.execute(params![
+                path_buf.as_slice(),
+                key,
+                ino_code(m.ino),
+                kind_code(m.kind),
+                size_code(m.size)?,
+                mtime.as_slice(),
+                ctime.as_slice(),
+                i64::from(m.online_only),
+            ])?;
+        }
     }
-    for (key, p, m) in index.files_keyed() {
-        put_file(&tx, key, p, m)?;
+    {
+        let mut stmt =
+            tx.prepare_cached("INSERT INTO index_folders (path, seq, ino) VALUES (?1, ?2, ?3)")?;
+        for (key, p, ino) in index.folders_keyed() {
+            encode_path_into(p, &mut path_buf);
+            stmt.execute(params![path_buf.as_slice(), key, ino_code(*ino)])?;
+        }
     }
-    for (key, p, ino) in index.folders_keyed() {
-        put_folder(&tx, key, p, *ino)?;
+    {
+        let mut stmt_mem = tx.prepare_cached(
+            "INSERT INTO index_memory
+             (ino, stat_ino, stat_kind, stat_size, stat_mtime, stat_ctime, stat_online, parts,
+              since, borrowed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        )?;
+        let mut stmt_part =
+            tx.prepare_cached("INSERT INTO index_memory_parts (ino, n, part) VALUES (?1, ?2, ?3)")?;
+        for (&ino, k) in index.memory() {
+            let stat = k.stat.as_ref();
+            let parts_count = k.content.chunks(PART_BYTES).count();
+            let mtime = stat.map(|m| time_bytes(m.mtime_ns));
+            let ctime = stat.map(|m| time_bytes(m.ctime_ns));
+            let since = time_bytes(k.since);
+            stmt_mem.execute(params![
+                ino_code(ino),
+                stat.map(|m| ino_code(m.ino)),
+                stat.map(|m| kind_code(m.kind)),
+                stat.map(|m| size_code(m.size)).transpose()?,
+                mtime.as_ref().map(|b| b.as_slice()),
+                ctime.as_ref().map(|b| b.as_slice()),
+                stat.map(|m| i64::from(m.online_only)),
+                i64::try_from(parts_count).expect("fewer than 2^63 parts"),
+                since.as_slice(),
+                i64::from(k.borrowed),
+            ])?;
+            for (n, part) in k.content.chunks(PART_BYTES).enumerate() {
+                let n = i64::try_from(n).expect("fewer than 2^63 parts");
+                stmt_part.execute(params![ino_code(ino), n, part])?;
+            }
+        }
     }
-    for (ino, k) in index.memory() {
-        put_known(&tx, *ino, k)?;
+    {
+        let mut stmt =
+            tx.prepare_cached("INSERT INTO index_unreadable (pos, path) VALUES (?1, ?2)")?;
+        for (n, p) in index.unreadable().iter().enumerate() {
+            let n = i64::try_from(n).expect("fewer than 2^63 unreadable paths");
+            encode_path_into(p, &mut path_buf);
+            stmt.execute(params![n, path_buf.as_slice()])?;
+        }
     }
-    put_unreadable(&tx, index)?;
-    for (key, p, row) in index.rows_keyed() {
-        put_row(&tx, key, p, row)?;
+    {
+        let mut stmt_row = tx.prepare_cached(
+            "INSERT INTO index_rows (path, seq, content_hash, stale) VALUES (?1, ?2, ?3, ?4)",
+        )?;
+        let mut stmt_link = tx.prepare_cached(
+            "INSERT INTO index_links (path, n, link, target) VALUES (?1, ?2, ?3, ?4)",
+        )?;
+        for (key, p, row) in index.rows_keyed() {
+            encode_path_into(p, &mut path_buf);
+            let hash = row.content.as_ref().map(|c| DiskHash::of_bytes(c));
+            stmt_row.execute(params![
+                path_buf.as_slice(),
+                key,
+                hash.as_ref().map(|h| h.as_bytes().as_slice()),
+                i64::from(row.stale),
+            ])?;
+            for (n, (l, t)) in row.links.iter().enumerate() {
+                let n = i64::try_from(n).expect("a note has fewer than 2^63 links");
+                let target_slice = t.as_ref().map(|t| {
+                    encode_path_into(t, &mut target_buf);
+                    target_buf.as_slice()
+                });
+                stmt_link.execute(params![path_buf.as_slice(), n, &l[..], target_slice])?;
+            }
+        }
     }
     tx.commit()?;
     index.clear_journal();

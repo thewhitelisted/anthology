@@ -757,10 +757,11 @@ impl Index {
                     .unwrap_or_else(|| self.rows.contains(t))
             })
         };
-        let linked = |p: &Path, mut row: Row| -> Row {
+        let mut cached_tasks: HashMap<Path, (Content, Vec<E::Task>)> = HashMap::new();
+        let mut linked = |p: &Path, mut row: Row| -> Row {
             if let Some(c) = &row.content {
-                row.links = env
-                    .parse(c)
+                let parsed = env.parse(c);
+                row.links = parsed
                     .links
                     .into_iter()
                     .map(|l| {
@@ -768,6 +769,7 @@ impl Index {
                         (l, t)
                     })
                     .collect();
+                cached_tasks.insert(p.clone(), (c.clone(), parsed.tasks));
             }
             row
         };
@@ -865,13 +867,18 @@ impl Index {
             if back.as_ref().is_some_and(|b| &b.path == p) {
                 continue;
             }
-            outside(
-                env,
-                p,
-                old_content[p].as_ref(),
-                content_now(p).as_ref(),
-                &mut out.agenda,
-            );
+            let old = old_content[p].as_ref();
+            let new = content_now(p);
+            if old != new.as_ref() {
+                let tasks = match (new.as_ref(), cached_tasks.remove(p)) {
+                    (Some(c), Some((cached_c, tasks))) if &cached_c == c => tasks,
+                    _ => tasks_of(env, new.as_ref()),
+                };
+                out.agenda.push(Change::External {
+                    path: p.clone(),
+                    tasks,
+                });
+            }
         }
         out
     }

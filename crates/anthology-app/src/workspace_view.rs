@@ -6,16 +6,11 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anthology_git::{DEFAULT_HEAD_HISTORY_LIMIT, VersionSource};
-use anthology_vault::agenda::{Priority, SectionKind};
-use anthology_vault::agenda_index::{Action as AgendaAction, TaskDate, VaultPath};
-use anthology_vault::dates::MONTHS;
-use anthology_vault::disk_guard::{self, read_guarded};
+use anthology_vault::agenda_index::{Action as AgendaAction, TaskDate};
+use anthology_vault::disk_guard;
 use anthology_vault::registry::store::VaultId;
+use anthology_vault::vault_index::VaultIndex;
 use anthology_vault::watcher::{Kind, WatchBatch, WatchEvent, WatchMessage, Watcher};
-use anthology_vault::writeback::{
-    Request as WriteBackRequest, Verdict, apply_to_disk, body_of, run as run_writeback, stored_at,
-};
 use anthology_vim::{CommandName, Location, NoteId, import_vimrc};
 use gpui::{
     Animation, AnimationExt, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, Font,
@@ -27,12 +22,14 @@ use gpui::{
 use jiff::civil::Date;
 
 use crate::a11y::{
-    LABEL_AGENDA_CHECKBOX, LABEL_AGENDA_REPEAT, LABEL_CLOSE_DIRTY_TAB, LABEL_CLOSE_TAB,
-    LABEL_DISMISS_NOTICE, LABEL_HIDE_SIDEBAR, LABEL_READ_ONLY_NON_UTF8, LABEL_SHOW_SIDEBAR,
-    LABEL_TAB_DOWNLOADING, LABEL_TOGGLE_AGENDA, LABEL_TOGGLE_BACKLINKS, LABEL_TOGGLE_VERSIONS,
-    a11y_tooltip, agenda_ignored_token_label, agenda_section_flagged_label, prefers_reduced_motion,
+    LABEL_CLOSE_DIRTY_TAB, LABEL_CLOSE_TAB, LABEL_DISMISS_NOTICE, LABEL_HIDE_SIDEBAR,
+    LABEL_READ_ONLY_NON_UTF8, LABEL_SHOW_SIDEBAR, LABEL_TAB_DOWNLOADING, LABEL_TOGGLE_AGENDA,
+    LABEL_TOGGLE_BACKLINKS, LABEL_TOGGLE_VERSIONS, a11y_tooltip, prefers_reduced_motion,
 };
-use crate::agenda_view::{AgendaNavItem, AgendaState, section_title};
+pub use crate::agenda_panel::{
+    AGENDA_CHECKBOX_SIZE, AGENDA_MAX_W, AGENDA_ROW_H, AGENDA_SECTION_H, AgendaPanel,
+};
+use crate::agenda_view::AgendaState;
 use crate::backlinks::{BacklinksPanelState, VaultBacklinksIndex};
 use crate::caret_blink::CaretBlink;
 use crate::clock::local_now;
@@ -42,9 +39,8 @@ use crate::editor_view::{
     Copy, Cut, EditorEvent, EditorView, Paste, Quit, Redo, Save, SelectAll, ToggleSourceMode, Undo,
 };
 use crate::file_tree::{
-    FileTreeRow, FileTreeState, SIDEBAR_W_DEFAULT, TREE_HOVER_EXPAND_MS, TREE_ICON, TREE_INDENT,
-    TREE_ROW_H, clamp_sidebar_width, create_folder_in_vault, duplicate_file_in_vault,
-    move_to_trash, move_to_trash_in, sanitize_entry_name,
+    FileTreeRow, FileTreeState, create_folder_in_vault, duplicate_file_in_vault, move_to_trash,
+    move_to_trash_in, sanitize_entry_name,
 };
 use crate::full_text_search::{FullTextSearchState, VaultSearchIndex};
 use crate::fuzzy_finder::collect_vault_notes;
@@ -62,24 +58,24 @@ use crate::links_ui::{
     rename_note_in_vault_to_rel, resolve_ex_edit_path, undo_rename_in_vault,
 };
 use crate::note_views::NoteView;
-use crate::pill::{PillState, date_label};
 use crate::quick_open::{QuickOpenMode, QuickOpenState};
 use crate::session::{
     Session, SessionPane, SessionTab, SessionWindowBounds, relative_session_path, resolve_session,
 };
 use crate::settings::{AppSettings, LineNumbersMode, ThemePreference, default_settings_path};
+use crate::sidebar_panel::SidebarPanel;
 use crate::theme::EditorTheme;
-use crate::ui_chrome::{render_keybind_footer, render_keycap};
+use crate::ui_chrome::{render_keybind_footer, render_keycap, render_settings_row};
 use crate::vault::VaultSource;
 use crate::vault_picker::{
     VaultRegistryController, create_new_note_in_dir, format_with_commas, shorten_home_path,
 };
 use crate::vault_picker_window::{VaultPickerWindow, default_registry_controller};
 use crate::versions::{
-    IDLE_SNAPSHOT_DELAY, PANEL_HEADER_H, QUIT_SNAPSHOT_TIMEOUT, SnapshotService, VERSION_ROW_H,
-    VersionListItem, VersionsPanelState, format_byte_size, format_version_timestamp,
-    now_epoch_secs,
+    IDLE_SNAPSHOT_DELAY, PANEL_HEADER_H, QUIT_SNAPSHOT_TIMEOUT, SnapshotService, VersionListItem,
+    VersionsPanelState, format_version_timestamp, now_epoch_secs,
 };
+use crate::versions_panel::VersionsPanel;
 use crate::workspace::{Closing, TabState, Workspace};
 
 actions!(
@@ -148,10 +144,6 @@ pub const INACTIVE_PANE_OPACITY: f32 = 0.92;
 pub const PALETTE_W: f32 = 640.0;
 pub const SEARCH_W: f32 = 760.0;
 pub const SIDE_PANEL_W: f32 = 300.0;
-pub const AGENDA_MAX_W: f32 = 860.0;
-pub const AGENDA_ROW_H: f32 = 34.0;
-pub const AGENDA_SECTION_H: f32 = 30.0;
-pub const AGENDA_CHECKBOX_SIZE: f32 = 14.0;
 pub const MODAL_TOP: f32 = 68.0;
 pub const MODAL_INPUT_H: f32 = 48.0;
 pub const MODAL_ROW_H: f32 = 34.0;
@@ -509,7 +501,7 @@ pub struct ConfirmTrashState {
 }
 
 #[derive(Debug, Clone)]
-enum ContextMenuAction {
+pub(crate) enum ContextMenuAction {
     OpenFile(PathBuf, bool),
     NewNoteInFolder(PathBuf),
     NewFolderInFolder(PathBuf),
@@ -526,7 +518,7 @@ enum ContextMenuAction {
 }
 
 #[derive(Debug, Clone)]
-enum ContextMenuItem {
+pub(crate) enum ContextMenuItem {
     Action {
         label: &'static str,
         shortcut: Option<&'static str>,
@@ -540,64 +532,6 @@ enum ContextMenuItem {
 struct ContextMenuState {
     position: gpui::Point<gpui::Pixels>,
     items: Vec<ContextMenuItem>,
-}
-
-#[derive(Debug, Clone)]
-struct DraggedNote {
-    rel_path: PathBuf,
-    label: String,
-    is_folder: bool,
-    is_markdown: bool,
-}
-
-struct DraggedNoteGhost {
-    label: String,
-    is_folder: bool,
-    target_folder: Option<String>,
-    theme: EditorTheme,
-}
-
-impl Render for DraggedNoteGhost {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let subtitle = match self.target_folder.as_deref() {
-            Some(folder) if !folder.is_empty() => format!("Move to {folder}"),
-            _ if self.is_folder => "Move folder".to_owned(),
-            _ => "Move file".to_owned(),
-        };
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.0))
-            .px(px(10.0))
-            .py(px(5.0))
-            .rounded(px(7.0))
-            .bg(self.theme.surface)
-            .shadow(self.theme.popover_shadows())
-            .font_family(self.theme.ui_font_family)
-            .text_size(px(12.5))
-            .child(
-                (if self.is_folder {
-                    Icon::Folder
-                } else {
-                    Icon::FileText
-                })
-                .render(13.0, self.theme.accent),
-            )
-            .child(
-                div()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(self.theme.text)
-                    .child(SharedString::from(self.label.clone())),
-            )
-            .child(
-                div()
-                    .pl(px(4.0))
-                    .text_size(px(11.5))
-                    .text_color(self.theme.text_muted)
-                    .child(SharedString::from(subtitle)),
-            )
-    }
 }
 
 #[derive(Clone)]
@@ -644,8 +578,8 @@ enum ModalOverlay {
     About,
 }
 
-struct Tab {
-    editor: Entity<EditorView>,
+pub(crate) struct Tab {
+    pub(crate) editor: Entity<EditorView>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -660,14 +594,6 @@ impl Tab {
             .note()
             .shows_same_note(other.editor.read(cx).note())
     }
-}
-
-struct VersionPreview {
-    rel_path: String,
-    target_editor: Entity<EditorView>,
-    preview_editor: Entity<EditorView>,
-    _subscription: Subscription,
-    entry: VersionListItem,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -691,26 +617,12 @@ struct SessionSaveCoordinator {
     queue: std::sync::Mutex<SessionSaveQueue>,
 }
 
-enum SearchIndexOp {
-    Upsert {
-        rel: PathBuf,
-        bytes: Vec<u8>,
-        disk_hash: anthology_vault::disk_guard::DiskHash,
-    },
-    Remove {
-        rel: PathBuf,
-    },
-    Rebuild {
-        root: PathBuf,
-    },
-}
-
 pub struct WorkspaceView {
-    vault: Option<Box<dyn VaultSource>>,
+    pub(crate) vault: Option<Box<dyn VaultSource>>,
     vault_id: Option<VaultId>,
     vault_note_count: usize,
     vault_registry: Option<VaultRegistryController>,
-    workspace: Workspace<Tab>,
+    pub(crate) workspace: Workspace<Tab>,
     notice: Option<String>,
     theme: EditorTheme,
     theme_override: Option<bool>,
@@ -733,43 +645,26 @@ pub struct WorkspaceView {
     modal_blink: CaretBlink,
     modal_blink_task: Option<Task<()>>,
     reduced_motion: bool,
-    registry: CommandRegistry,
+    pub(crate) registry: CommandRegistry,
+    vault_db_path: Option<PathBuf>,
+    vault_index: Option<std::sync::Arc<std::sync::Mutex<VaultIndex>>>,
     search_index: Option<std::sync::Arc<std::sync::Mutex<VaultSearchIndex>>>,
-    search_index_task: Option<Task<()>>,
-    pending_search_ops: Vec<SearchIndexOp>,
     session_path: Option<PathBuf>,
     session_save: std::sync::Arc<SessionSaveCoordinator>,
-    snapshots: Option<std::sync::Arc<std::sync::Mutex<SnapshotService>>>,
+    pub(crate) snapshots: Option<std::sync::Arc<std::sync::Mutex<SnapshotService>>>,
     snapshot_task: Option<Task<()>>,
     pending_snapshot_dirty: Vec<String>,
-    cached_snapshot_branch: Option<String>,
-    cached_last_snapshot_at: Option<i64>,
-    sidebar_open: bool,
-    sidebar_width: f32,
-    sidebar_resizing: bool,
-    sidebar_resize_offset: f32,
-    file_tree: FileTreeState,
-    file_tree_focus: FocusHandle,
-    file_tree_scroll: ScrollHandle,
+    pub(crate) cached_snapshot_branch: Option<String>,
+    pub(crate) cached_last_snapshot_at: Option<i64>,
+    pub(crate) sidebar: SidebarPanel,
     tab_scrolls: Vec<ScrollHandle>,
-    tree_drag_source: Option<PathBuf>,
-    tree_drag_ghost: Option<Entity<DraggedNoteGhost>>,
-    tree_hover_expand_folder: Option<PathBuf>,
-    tree_hover_expand_task: Option<Task<()>>,
-    versions_panel_open: bool,
-    versions_panel: VersionsPanelState,
-    versions_panel_focus: FocusHandle,
-    versions_scroll: ScrollHandle,
-    version_preview: Option<VersionPreview>,
+    pub(crate) versions: VersionsPanel,
     idle_snapshot_delay: Duration,
     idle_snapshot_task: Option<Task<()>>,
     _window_activation_sub: Subscription,
     today_override: Option<Date>,
-    agenda_open: bool,
-    agenda_focus: FocusHandle,
-    agenda_scroll: ScrollHandle,
-    agenda_state: Option<AgendaState>,
-    backlinks_open: bool,
+    pub(crate) agenda: AgendaPanel,
+    pub(crate) backlinks_open: bool,
     backlinks_focus: FocusHandle,
     backlinks_scroll: ScrollHandle,
     backlinks_index: Option<VaultBacklinksIndex>,
@@ -783,7 +678,7 @@ pub struct WorkspaceView {
     note_ids: HashMap<PathBuf, NoteId>,
     note_paths: HashMap<NoteId, PathBuf>,
     next_note_id: u64,
-    panel_ctrl_w_pending: bool,
+    pub(crate) panel_ctrl_w_pending: bool,
     last_external_url: Option<String>,
     suppress_external_open: bool,
     autosave_delay: Duration,
@@ -855,9 +750,9 @@ impl WorkspaceView {
             modal_blink_task: None,
             reduced_motion,
             registry: CommandRegistry::new(),
+            vault_db_path: None,
+            vault_index: None,
             search_index: None,
-            search_index_task: None,
-            pending_search_ops: Vec::new(),
             session_path: None,
             session_save: std::sync::Arc::new(SessionSaveCoordinator::default()),
             snapshots: None,
@@ -865,31 +760,14 @@ impl WorkspaceView {
             pending_snapshot_dirty: Vec::new(),
             cached_snapshot_branch: None,
             cached_last_snapshot_at: None,
-            sidebar_open: false,
-            sidebar_width: SIDEBAR_W_DEFAULT,
-            sidebar_resizing: false,
-            sidebar_resize_offset: 0.0,
-            file_tree: FileTreeState::new(),
-            file_tree_focus: cx.focus_handle(),
-            file_tree_scroll: ScrollHandle::new(),
+            sidebar: SidebarPanel::new(cx.focus_handle()),
             tab_scrolls: vec![ScrollHandle::new()],
-            tree_drag_source: None,
-            tree_drag_ghost: None,
-            tree_hover_expand_folder: None,
-            tree_hover_expand_task: None,
-            versions_panel_open: false,
-            versions_panel: VersionsPanelState::new(),
-            versions_panel_focus: cx.focus_handle(),
-            versions_scroll: ScrollHandle::new(),
-            version_preview: None,
+            versions: VersionsPanel::new(cx.focus_handle()),
             idle_snapshot_delay: IDLE_SNAPSHOT_DELAY,
             idle_snapshot_task: None,
             _window_activation_sub: window_activation_sub,
             today_override: None,
-            agenda_open: false,
-            agenda_focus: cx.focus_handle(),
-            agenda_scroll: ScrollHandle::new(),
-            agenda_state: None,
+            agenda: AgendaPanel::new(cx.focus_handle()),
             backlinks_open: false,
             backlinks_focus: cx.focus_handle(),
             backlinks_scroll: ScrollHandle::new(),
@@ -1039,16 +917,6 @@ impl WorkspaceView {
         self.apply_settings(next, true, window, cx);
     }
 
-    pub fn show_outline(&self) -> bool {
-        self.settings.show_outline
-    }
-
-    pub fn toggle_outline(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut next = self.settings.clone();
-        next.show_outline = !next.show_outline;
-        self.apply_settings(next, true, window, cx);
-    }
-
     pub fn zoom_in(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut next = self.settings.clone();
         if !next.zoom_in() {
@@ -1129,35 +997,33 @@ impl WorkspaceView {
                 tab.editor.update(cx, |ed, cx| ed.set_theme(t, cx));
             }
         }
-        if let Some(preview) = self.version_preview.as_ref() {
+        if let Some(preview_editor) = self.versions.preview_editor() {
             let t = theme.clone();
-            preview
-                .preview_editor
-                .update(cx, |ed, cx| ed.set_theme(t, cx));
+            preview_editor.update(cx, |ed, cx| ed.set_theme(t, cx));
         }
         cx.notify();
     }
 
     pub fn is_sidebar_open(&self) -> bool {
-        self.sidebar_open
+        self.sidebar.is_open()
     }
 
     pub fn sidebar_width(&self) -> f32 {
-        self.sidebar_width
+        self.sidebar.width()
     }
 
     pub fn set_sidebar_width(&mut self, width: f32, cx: &mut Context<Self>) {
-        self.sidebar_width = clamp_sidebar_width(width);
+        self.sidebar.set_width(width);
         self.save_session(cx);
         cx.notify();
     }
 
     pub fn file_tree(&self) -> &FileTreeState {
-        &self.file_tree
+        self.sidebar.file_tree()
     }
 
     pub fn file_tree_mut(&mut self) -> &mut FileTreeState {
-        &mut self.file_tree
+        self.sidebar.file_tree_mut()
     }
 
     pub fn has_context_menu(&self) -> bool {
@@ -1165,37 +1031,27 @@ impl WorkspaceView {
     }
 
     pub fn focus_file_tree(&self, window: &mut Window) {
-        if self.sidebar_open {
-            window.focus(&self.file_tree_focus);
-        }
+        self.sidebar.focus_if_open(window);
     }
 
     pub fn is_file_tree_focused(&self, window: &Window) -> bool {
-        self.file_tree_focus.is_focused(window)
+        self.sidebar.is_focused(window)
     }
 
     pub fn toggle_sidebar_all_files(&mut self, cx: &mut Context<Self>) {
-        self.file_tree.toggle_show_all_files(self.vault.as_deref());
+        self.sidebar
+            .file_tree_mut()
+            .toggle_show_all_files(self.vault.as_deref());
         cx.notify();
     }
 
     pub fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sidebar_open = !self.sidebar_open;
-        if self.sidebar_open {
-            self.file_tree.refresh(self.vault.as_deref());
-            if let Some(rel) = self.active_note_rel_path(cx) {
-                self.file_tree.expand_ancestors(&rel, self.vault.as_deref());
-            }
-        } else if self.file_tree_focus.is_focused(window) {
-            self.focus_current(window, cx);
-        }
-        self.save_session(cx);
-        cx.notify();
+        SidebarPanel::toggle(self, window, cx);
     }
 
     fn sync_file_tree_to_active(&mut self, cx: &App) {
         if let Some(rel) = self.active_note_rel_path(cx) {
-            self.file_tree.select_path(&rel);
+            self.sidebar.file_tree_mut().select_path(&rel);
         }
     }
 
@@ -1220,18 +1076,7 @@ impl WorkspaceView {
     }
 
     pub fn reveal_current_note(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(rel) = self.active_note_rel_path(cx) else {
-            return false;
-        };
-        if !self.sidebar_open {
-            self.sidebar_open = true;
-        }
-        self.file_tree.refresh(self.vault.as_deref());
-        let found = self.file_tree.reveal_path(&rel, self.vault.as_deref());
-        window.focus(&self.file_tree_focus);
-        self.save_session(cx);
-        cx.notify();
-        found
+        SidebarPanel::reveal_current_note(self, window, cx)
     }
 
     pub fn new_note_in_folder(
@@ -1242,15 +1087,12 @@ impl WorkspaceView {
     ) -> Option<PathBuf> {
         let vault_root = self.vault.as_ref()?.root().to_path_buf();
         let created = create_note_in_folder(&vault_root, folder_rel, "Untitled").ok()?;
-        self.agenda_open = false;
+        self.agenda.set_open(false);
         self.refresh_vault_note_count();
         self.refresh_vault_file(&created.rel_path, cx);
         self.open_note_path(&created.rel_path, false, None, window, cx);
-        if self.sidebar_open {
-            self.file_tree.refresh(self.vault.as_deref());
-            self.file_tree
-                .reveal_path(&created.rel_path, self.vault.as_deref());
-        }
+        self.sidebar
+            .refresh_and_reveal_if_open(&created.rel_path, self.vault.as_deref());
         Some(created.rel_path)
     }
 
@@ -1268,15 +1110,18 @@ impl WorkspaceView {
                 return None;
             }
         };
-        if !self.sidebar_open {
-            self.sidebar_open = true;
+        if !self.sidebar.is_open() {
+            self.sidebar.set_open(true);
             self.save_session(cx);
         }
-        self.file_tree.refresh(self.vault.as_deref());
-        self.file_tree
+        self.sidebar.file_tree_mut().refresh(self.vault.as_deref());
+        self.sidebar
+            .file_tree_mut()
             .reveal_path(&created_rel, self.vault.as_deref());
-        self.file_tree.start_inline_rename_for_path(&created_rel);
-        window.focus(&self.file_tree_focus);
+        self.sidebar
+            .file_tree_mut()
+            .start_inline_rename_for_path(&created_rel);
+        self.sidebar.focus(window);
         cx.notify();
         Some(created_rel)
     }
@@ -1286,8 +1131,8 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<PathBuf> {
-        let parent_rel = if self.sidebar_open && self.file_tree_focus.is_focused(window) {
-            self.file_tree.target_folder_for_new_note()
+        let parent_rel = if self.sidebar.is_open_and_focused(window) {
+            self.sidebar.file_tree().target_folder_for_new_note()
         } else {
             self.active_note_rel_path(cx)
                 .and_then(|rel| rel.parent().map(Path::to_path_buf))
@@ -1386,26 +1231,13 @@ impl WorkspaceView {
         for (pane_idx, tab_idx) in to_close.into_iter().rev() {
             let _ = self.workspace.close_tab(pane_idx, tab_idx);
         }
-        self.version_preview = None;
+        self.versions.clear_preview();
         self.refresh_vault_note_count();
-        self.file_tree.refresh(self.vault.as_deref());
-        if let Some(vault) = self.vault.as_deref() {
-            let today = self.current_today();
-            if self.agenda_state.is_some() {
-                self.agenda_state = Some(AgendaState::build_for_vault(vault, today));
-            }
-            if self.backlinks_index.is_some() {
-                self.backlinks_index = Some(VaultBacklinksIndex::build_for_vault(vault));
-            }
-            if self.search_index.is_some() {
-                self.pending_search_ops.clear();
-                self.pending_search_ops.push(SearchIndexOp::Rebuild {
-                    root: vault_root.clone(),
-                });
-                self.spawn_background_search_ops(cx);
-            }
+        self.sidebar.file_tree_mut().refresh(self.vault.as_deref());
+        if self.vault.is_some() {
+            self.sync_vault_index_rebuild(&vault_root);
         }
-        if self.versions_panel_open {
+        if self.versions.is_open() {
             self.refresh_versions_panel(cx);
         }
         self.refresh_backlinks_for_active(cx);
@@ -1428,11 +1260,8 @@ impl WorkspaceView {
             duplicate_file_in_vault(&vault_root, rel_path).map_err(|err| err.to_string())?;
         self.refresh_vault_note_count();
         self.refresh_vault_file(&duplicated_rel, cx);
-        if self.sidebar_open {
-            self.file_tree.refresh(self.vault.as_deref());
-            self.file_tree
-                .reveal_path(&duplicated_rel, self.vault.as_deref());
-        }
+        self.sidebar
+            .refresh_and_reveal_if_open(&duplicated_rel, self.vault.as_deref());
         if crate::fuzzy_finder::is_markdown_path(&duplicated_rel) {
             self.open_note_path(&duplicated_rel, false, None, window, cx);
         }
@@ -1537,12 +1366,12 @@ impl WorkspaceView {
 
     fn after_tab_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.trigger_snapshot_if_dirty(None, cx);
-        self.version_preview = None;
-        self.agenda_open = false;
+        self.versions.clear_preview();
+        self.agenda.set_open(false);
         let focused = self.workspace.focused_pane();
         self.scroll_active_tab_into_view(focused);
         self.sync_file_tree_to_active(cx);
-        if self.versions_panel_open {
+        if self.versions.is_open() {
             self.refresh_versions_panel(cx);
         }
         self.refresh_backlinks_for_active(cx);
@@ -1693,7 +1522,7 @@ impl WorkspaceView {
     }
 
     pub fn is_empty_vault_screen_visible(&self) -> bool {
-        self.vault.is_some() && !self.agenda_open && self.tab_count() == 0
+        self.vault.is_some() && !self.agenda.is_open() && self.tab_count() == 0
     }
 
     pub fn empty_vault_heading(&self) -> Option<String> {
@@ -1738,7 +1567,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Option<PathBuf> {
         let vault_root = self.vault.as_ref()?.root().to_path_buf();
-        let target_dir = if !self.agenda_open
+        let target_dir = if !self.agenda.is_open()
             && let Some(editor) = self.workspace.focused_tab().map(|tab| &tab.editor)
             && let Some(file_path) = editor.read(cx).note().text().file_path()
             && let Some(parent) = file_path.parent()
@@ -1749,21 +1578,23 @@ impl WorkspaceView {
             vault_root
         };
         let created = create_new_note_in_dir(&target_dir).ok()?;
-        self.agenda_open = false;
+        self.agenda.set_open(false);
         self.refresh_vault_note_count();
         self.open_note_path(&created, false, Some(0), window, cx);
-        if self.sidebar_open {
-            self.file_tree.refresh(self.vault.as_deref());
+        if self.sidebar.is_open() {
+            self.sidebar.file_tree_mut().refresh(self.vault.as_deref());
             if let Some(rel) = self.active_note_rel_path(cx) {
-                self.file_tree.reveal_path(&rel, self.vault.as_deref());
+                self.sidebar
+                    .file_tree_mut()
+                    .reveal_path(&rel, self.vault.as_deref());
             }
         }
         Some(created)
     }
 
     fn on_new_note(&mut self, _: &NewNote, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sidebar_open && self.file_tree_focus.is_focused(window) {
-            let folder = self.file_tree.target_folder_for_new_note();
+        if self.sidebar.is_open_and_focused(window) {
+            let folder = self.sidebar.file_tree().target_folder_for_new_note();
             self.new_note_in_folder(&folder, window, cx);
             return;
         }
@@ -1956,6 +1787,7 @@ impl WorkspaceView {
     }
 
     pub fn set_search_index(&mut self, index: VaultSearchIndex) {
+        self.vault_index = Some(index.shared());
         self.search_index = Some(std::sync::Arc::new(std::sync::Mutex::new(index)));
     }
 
@@ -1969,6 +1801,7 @@ impl WorkspaceView {
         db_path: &Path,
         stat_cache_path: Option<PathBuf>,
     ) -> Result<(), String> {
+        self.vault_db_path = Some(db_path.to_path_buf());
         let vault_root = self
             .vault
             .as_ref()
@@ -2184,10 +2017,10 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let editors = self.tabs_for_path(full_path, cx);
-        let need_index = self.agenda_state.is_some()
+        let need_index = self.vault_index.is_some()
+            || self.agenda.has_state()
             || self.backlinks_index.is_some()
-            || self.search_index.is_some()
-            || self.search_index_task.is_some();
+            || self.search_index.is_some();
         if editors.is_empty() && !need_index {
             return;
         }
@@ -2201,26 +2034,12 @@ impl WorkspaceView {
             self.apply_external_file_changed(&editors, &read, cx);
         }
         if need_index {
-            let raw = read
-                .bytes
-                .strip_prefix(&[0xEF, 0xBB, 0xBF])
-                .unwrap_or(read.bytes.as_slice());
-            if let Ok(body) = std::str::from_utf8(raw) {
-                if let Some(agenda) = self.agenda_state.as_mut() {
-                    agenda.refresh_file_from_bytes(rel_path, read.bytes.clone(), body);
-                }
-                if let Some(index) = self.backlinks_index.as_mut() {
-                    index.upsert_file_text(rel_path, body);
-                }
-                if self.search_index.is_some() || self.search_index_task.is_some() {
-                    self.pending_search_ops.push(SearchIndexOp::Upsert {
-                        rel: rel_path.to_path_buf(),
-                        bytes: read.bytes,
-                        disk_hash: read.disk_hash,
-                    });
-                    self.spawn_background_search_ops(cx);
-                }
+            if let Some(shared) = self.vault_index.as_ref()
+                && let Ok(mut guard) = shared.lock()
+            {
+                let _ = guard.upsert_file_from_bytes(rel_path, &read.bytes, read.disk_hash);
             }
+            self.agenda.sync_file_from_shared(rel_path);
         }
     }
 
@@ -2294,41 +2113,33 @@ impl WorkspaceView {
         }
     }
 
-    fn remove_vault_file_quiet(&mut self, rel_path: &Path, cx: &mut Context<Self>) {
-        if let Some(agenda) = self.agenda_state.as_mut() {
-            agenda.remove_file(rel_path);
+    fn remove_vault_file_quiet(&mut self, rel_path: &Path, _cx: &mut Context<Self>) {
+        if let Some(shared) = self.vault_index.as_ref()
+            && let Ok(mut guard) = shared.lock()
+        {
+            let _ = guard.remove_file(rel_path);
         }
-        if let Some(index) = self.backlinks_index.as_mut() {
-            index.remove_file(rel_path);
-        }
-        if self.search_index.is_some() || self.search_index_task.is_some() {
-            self.pending_search_ops.push(SearchIndexOp::Remove {
-                rel: rel_path.to_path_buf(),
-            });
-            self.spawn_background_search_ops(cx);
-        }
+        self.agenda.sync_file_from_shared(rel_path);
     }
 
     pub fn versions_panel_open(&self) -> bool {
-        self.versions_panel_open
+        self.versions.is_open()
     }
 
     pub fn versions_panel(&self) -> &VersionsPanelState {
-        &self.versions_panel
+        self.versions.state()
     }
 
     pub fn is_previewing_version(&self) -> bool {
-        self.version_preview.is_some()
+        self.versions.is_previewing()
     }
 
     pub fn preview_editor(&self) -> Option<&Entity<EditorView>> {
-        self.version_preview
-            .as_ref()
-            .map(|preview| &preview.preview_editor)
+        self.versions.preview_editor()
     }
 
     pub fn previewed_version(&self) -> Option<&VersionListItem> {
-        self.version_preview.as_ref().map(|preview| &preview.entry)
+        self.versions.previewed_version()
     }
 
     pub fn mark_path_dirty(
@@ -2401,60 +2212,8 @@ impl WorkspaceView {
                 if !view.pending_snapshot_dirty.is_empty() {
                     view.spawn_background_snapshot(cx);
                 }
-                if view.versions_panel_open {
+                if view.versions.is_open() {
                     view.refresh_versions_panel(cx);
-                }
-                cx.notify();
-            });
-        }));
-    }
-
-    fn spawn_background_search_ops(&mut self, cx: &mut Context<Self>) {
-        if self.pending_search_ops.is_empty() || self.search_index_task.is_some() {
-            return;
-        }
-        let Some(index) = self.search_index.clone() else {
-            self.pending_search_ops.clear();
-            return;
-        };
-        let ops = std::mem::take(&mut self.pending_search_ops);
-        self.search_index_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .spawn(async move {
-                    let Ok(mut guard) = index.lock() else {
-                        return;
-                    };
-                    for op in ops {
-                        match op {
-                            SearchIndexOp::Upsert {
-                                rel,
-                                bytes,
-                                disk_hash,
-                            } => {
-                                let _ = guard.upsert_file_from_bytes(&rel, &bytes, disk_hash);
-                            }
-                            SearchIndexOp::Remove { rel } => {
-                                let _ = guard.remove_file(&rel);
-                            }
-                            SearchIndexOp::Rebuild { root } => {
-                                if let Ok(rebuilt) = VaultSearchIndex::build_for_vault_root(&root) {
-                                    *guard = rebuilt;
-                                }
-                            }
-                        }
-                    }
-                })
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                view.search_index_task = None;
-                if !view.pending_search_ops.is_empty() {
-                    view.spawn_background_search_ops(cx);
-                }
-                if let Some(ModalOverlay::FullTextSearch(state)) = view.modal.as_mut()
-                    && let Some(index) = view.search_index.as_ref()
-                    && let Ok(guard) = index.lock()
-                {
-                    state.refresh(Some(&guard));
                 }
                 cx.notify();
             });
@@ -2486,7 +2245,7 @@ impl WorkspaceView {
         self.cached_last_snapshot_at = service.last_snapshot_at();
         drop(service);
         self.idle_snapshot_task = None;
-        if self.versions_panel_open {
+        if self.versions.is_open() {
             self.refresh_versions_panel(cx);
         }
         cx.notify();
@@ -2509,9 +2268,7 @@ impl WorkspaceView {
     pub fn set_today(&mut self, today: Date) {
         self.today_override = Some(today);
         self.registry.set_today(today);
-        if let Some(agenda) = self.agenda_state.as_mut() {
-            agenda.set_today(today);
-        }
+        self.agenda.set_today(today);
     }
 
     pub fn sync_today_to_editors(&mut self, cx: &mut Context<Self>) {
@@ -2525,12 +2282,58 @@ impl WorkspaceView {
         }
     }
 
-    fn current_today(&self) -> Date {
+    pub(crate) fn current_today(&self) -> Date {
         self.today_override.unwrap_or_else(|| local_now().date())
     }
 
+    pub(crate) fn has_modal(&self) -> bool {
+        self.modal.is_some()
+    }
+
+    pub(crate) fn clear_modal(&mut self) {
+        self.modal = None;
+        self.stop_modal_blink();
+    }
+
+    pub(crate) fn set_immediate_error_toast(&mut self, msg: String, cx: &mut Context<Self>) {
+        self.pending_rename_undo = None;
+        self.toast_message = Some(msg);
+        self.toast_kind = ToastKind::Error;
+        cx.notify();
+    }
+
+    pub(crate) fn update_indexes_after_text_write(
+        &mut self,
+        rel_path: &Path,
+        body: &str,
+        agenda_refreshed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !agenda_refreshed {
+            if let Some(shared) = self.vault_index.as_ref()
+                && let Ok(mut guard) = shared.lock()
+            {
+                let _ = guard.upsert_file_text(rel_path, body);
+            }
+            self.agenda.sync_file_from_shared(rel_path);
+        }
+        self.refresh_backlinks_for_active(cx);
+    }
+
+    pub(crate) fn set_context_menu(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        items: Vec<ContextMenuItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu = Some(ContextMenuState { position, items });
+        window.focus(&self.context_menu_focus);
+        cx.notify();
+    }
+
     pub fn is_agenda_open(&self) -> bool {
-        self.agenda_open
+        self.agenda.is_open()
     }
 
     pub fn is_backlinks_open(&self) -> bool {
@@ -2538,7 +2341,7 @@ impl WorkspaceView {
     }
 
     pub fn right_panel_context_available(&self) -> bool {
-        !self.agenda_open && self.workspace.focused_tab().is_some()
+        !self.agenda.is_open() && self.workspace.focused_tab().is_some()
     }
 
     pub fn is_backlinks_panel_visible(&self) -> bool {
@@ -2546,15 +2349,15 @@ impl WorkspaceView {
     }
 
     pub fn is_versions_panel_visible(&self) -> bool {
-        self.versions_panel_open && self.right_panel_context_available()
+        self.versions.is_open() && self.right_panel_context_available()
     }
 
     pub fn agenda_state(&self) -> Option<&AgendaState> {
-        self.agenda_state.as_ref()
+        self.agenda.state()
     }
 
     pub fn agenda_state_mut(&mut self) -> Option<&mut AgendaState> {
-        self.agenda_state.as_mut()
+        self.agenda.state_mut()
     }
 
     pub fn backlinks_state(&self) -> &BacklinksPanelState {
@@ -2567,36 +2370,78 @@ impl WorkspaceView {
         }
     }
 
-    fn ensure_agenda_state(&mut self) {
-        let today = self.current_today();
-        if let Some(agenda) = self.agenda_state.as_mut() {
-            if agenda.today() != today {
-                agenda.set_today(today);
-            }
-            return;
+    pub(crate) fn ensure_vault_index(
+        &mut self,
+    ) -> Option<std::sync::Arc<std::sync::Mutex<VaultIndex>>> {
+        if let Some(shared) = self.vault_index.as_ref() {
+            return Some(shared.clone());
         }
-        let state = match self.vault.as_deref() {
-            Some(vault) => AgendaState::build_for_vault(vault, today),
-            None => AgendaState::empty(today),
+        let root = self.vault.as_deref()?.root().to_path_buf();
+        let mut index = match self.vault_db_path.as_deref() {
+            Some(path) => VaultIndex::open(path)
+                .or_else(|_| VaultIndex::open_in_memory())
+                .ok()?,
+            None => VaultIndex::open_in_memory().ok()?,
         };
-        self.agenda_state = Some(state);
+        index.sync_vault_root(&root).ok()?;
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(index));
+        self.vault_index = Some(shared.clone());
+        Some(shared)
     }
 
+    fn sync_vault_index_rebuild(&mut self, root: &Path) {
+        if let Some(shared) = self.vault_index.as_ref()
+            && let Ok(mut guard) = shared.lock()
+        {
+            let _ = guard.sync_vault_root(root);
+        }
+        self.agenda.reload_from_shared();
+    }
     fn spawn_backlinks_build(&mut self, cx: &mut Context<Self>) {
         if self.backlinks_index.is_some() || self.backlinks_build_task.is_some() {
+            return;
+        }
+        if let Some(shared) = self.vault_index.clone() {
+            self.backlinks_index = Some(VaultBacklinksIndex::from_shared(shared));
+            let active = self.active_note_rel_path(cx);
+            self.backlinks_state
+                .refresh(active.as_deref(), self.backlinks_index.as_ref());
             return;
         }
         let Some(root) = self.vault.as_deref().map(|v| v.root().to_path_buf()) else {
             return;
         };
+        let db_path = self.vault_db_path.clone();
         self.backlinks_build_task = Some(cx.spawn(async move |this, cx| {
-            let index = cx
+            let shared = cx
                 .background_executor()
-                .spawn(async move { VaultBacklinksIndex::build_for_vault_root(&root) })
+                .spawn(async move {
+                    let mut index = match db_path.as_deref() {
+                        Some(path) => VaultIndex::open(path)
+                            .or_else(|_| VaultIndex::open_in_memory())
+                            .ok()?,
+                        None => VaultIndex::open_in_memory().ok()?,
+                    };
+                    index.sync_vault_root(&root).ok()?;
+                    Some(std::sync::Arc::new(std::sync::Mutex::new(index)))
+                })
                 .await;
             let _ = this.update(cx, |view, cx| {
                 view.backlinks_build_task = None;
-                view.backlinks_index = Some(index);
+                let shared = match (view.vault_index.clone(), shared) {
+                    (Some(existing), _) => existing,
+                    (None, Some(built)) => {
+                        view.vault_index = Some(built.clone());
+                        built
+                    }
+                    (None, None) => {
+                        view.backlinks_index = Some(VaultBacklinksIndex::empty());
+                        view.refresh_backlinks_for_active(cx);
+                        cx.notify();
+                        return;
+                    }
+                };
+                view.backlinks_index = Some(VaultBacklinksIndex::from_shared(shared));
                 view.refresh_backlinks_for_active(cx);
                 cx.notify();
             });
@@ -2613,37 +2458,10 @@ impl WorkspaceView {
 
     pub fn refresh_versions_panel(&mut self, cx: &App) {
         let rel_path = self.focused_rel_path(cx);
-        let Some(rel) = rel_path else {
-            self.versions_panel
-                .set_entries(None, Vec::new(), Vec::new(), Vec::new());
-            return;
-        };
-        let Some(snapshots) = self.snapshots.as_ref() else {
-            self.versions_panel
-                .set_entries(Some(rel), Vec::new(), Vec::new(), Vec::new());
-            return;
-        };
-        let Ok(mut service) = snapshots.lock() else {
-            self.versions_panel
-                .set_entries(Some(rel), Vec::new(), Vec::new(), Vec::new());
-            return;
-        };
-        let large = service.large_skipped_files().to_vec();
-        match service.load_versions_for_path(&rel, DEFAULT_HEAD_HISTORY_LIMIT) {
-            Ok((snapshots, git_commits)) => {
-                self.versions_panel.set_indexing(false);
-                self.versions_panel
-                    .set_entries(Some(rel), snapshots, git_commits, large);
-            }
-            Err(_) => {
-                self.versions_panel.set_indexing(false);
-                self.versions_panel
-                    .set_entries(Some(rel), Vec::new(), Vec::new(), large);
-            }
-        }
+        self.versions.refresh(rel_path, self.snapshots.as_ref());
     }
 
-    fn refresh_backlinks_for_active(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_backlinks_for_active(&mut self, cx: &mut Context<Self>) {
         if !self.backlinks_open {
             return;
         }
@@ -2659,106 +2477,29 @@ impl WorkspaceView {
     pub fn refresh_vault_file(&mut self, rel_path: &Path, cx: &mut Context<Self>) {
         if let Some(root) = self.vault.as_deref().map(|v| v.root().to_path_buf()) {
             let full = root.join(rel_path);
-            let need_index = self.agenda_state.is_some()
+            let need_index = self.vault_index.is_some()
+                || self.agenda.has_state()
                 || self.backlinks_index.is_some()
-                || self.search_index.is_some()
-                || self.search_index_task.is_some();
+                || self.search_index.is_some();
             if need_index {
-                match disk_guard::read_guarded(&full) {
-                    Ok(read) => {
-                        let raw = read
-                            .bytes
-                            .strip_prefix(&[0xEF, 0xBB, 0xBF])
-                            .unwrap_or(read.bytes.as_slice());
-                        if let Ok(body) = std::str::from_utf8(raw) {
-                            if let Some(agenda) = self.agenda_state.as_mut() {
-                                agenda.refresh_file_from_bytes(rel_path, read.bytes.clone(), body);
-                            }
-                            if let Some(index) = self.backlinks_index.as_mut() {
-                                index.upsert_file_text(rel_path, body);
-                            }
-                            if self.search_index.is_some() || self.search_index_task.is_some() {
-                                self.pending_search_ops.push(SearchIndexOp::Upsert {
-                                    rel: rel_path.to_path_buf(),
-                                    bytes: read.bytes,
-                                    disk_hash: read.disk_hash,
-                                });
-                                self.spawn_background_search_ops(cx);
-                            }
-                        }
-                    }
-                    Err(_) => {
-                        self.remove_vault_file_quiet(rel_path, cx);
-                    }
+                if let Some(shared) = self.vault_index.as_ref()
+                    && let Ok(mut guard) = shared.lock()
+                {
+                    let _ = guard.upsert_file_from_disk(rel_path, &full);
                 }
+                self.agenda.sync_file_from_shared(rel_path);
             }
         }
         self.refresh_backlinks_for_active(cx);
         cx.notify();
     }
 
-    fn sync_open_tabs_into_agenda(&mut self, cx: &App) {
-        let Some(vault_root) = self.vault.as_ref().map(|v| v.root().to_path_buf()) else {
-            return;
-        };
-        let Some(agenda) = self.agenda_state.as_mut() else {
-            return;
-        };
-        for pane in self.workspace.panes() {
-            for tab in pane.tabs() {
-                let editor = tab.editor.read(cx);
-                let text = editor.note().text();
-                let Some(file_path) = text.file_path() else {
-                    continue;
-                };
-                if let Some(rel) = vault_relative_path(&vault_root, file_path) {
-                    let body = text.text();
-                    agenda.refresh_file_from_text(&rel, &body);
-                }
-            }
-        }
-    }
-
     pub fn toggle_versions_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.right_panel_context_available() {
-            return;
-        }
-        self.versions_panel_open = !self.versions_panel_open;
-        if self.versions_panel_open {
-            self.backlinks_open = false;
-            self.refresh_versions_panel(cx);
-            if self.modal.is_none() {
-                window.focus(&self.versions_panel_focus);
-            }
-        } else {
-            self.focus_current(window, cx);
-        }
-        cx.notify();
+        VersionsPanel::toggle(self, window, cx);
     }
 
     pub fn toggle_agenda(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.agenda_open {
-            self.agenda_open = false;
-            if self.is_backlinks_panel_visible() {
-                self.refresh_backlinks_for_active(cx);
-            }
-            if self.is_versions_panel_visible() {
-                self.refresh_versions_panel(cx);
-            }
-            self.focus_current(window, cx);
-            cx.notify();
-            return;
-        }
-        self.modal = None;
-        self.stop_modal_blink();
-        self.ensure_agenda_state();
-        self.sync_open_tabs_into_agenda(cx);
-        if let Some(agenda) = self.agenda_state.as_mut() {
-            agenda.select_first_task_or_header();
-        }
-        self.agenda_open = true;
-        window.focus(&self.agenda_focus);
-        cx.notify();
+        AgendaPanel::toggle(self, window, cx);
     }
 
     pub fn toggle_backlinks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2767,7 +2508,7 @@ impl WorkspaceView {
         }
         self.backlinks_open = !self.backlinks_open;
         if self.backlinks_open {
-            self.versions_panel_open = false;
+            self.versions.set_open(false);
             self.refresh_backlinks_for_active(cx);
             if self.modal.is_none() {
                 window.focus(&self.backlinks_focus);
@@ -2792,10 +2533,7 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(entry) = self.versions_panel.selected_item().cloned() else {
-            return false;
-        };
-        self.open_version_preview(entry, window, cx)
+        VersionsPanel::preview_selected(self, window, cx)
     }
 
     pub fn open_version_preview(
@@ -2804,61 +2542,11 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(target_editor) = self.workspace.focused_tab().map(|tab| tab.editor.clone()) else {
-            return false;
-        };
-        let Some(snapshots) = self.snapshots.as_ref() else {
-            return false;
-        };
-        let Ok(service) = snapshots.lock() else {
-            return false;
-        };
-        let Ok(bytes) = service.read_version_bytes(&entry.blob_oid) else {
-            return false;
-        };
-        drop(service);
-        let vim_enabled = target_editor.read(cx).vim().is_enabled();
-        let mut state = EditorState::from_bytes(bytes);
-        state.set_read_only(true);
-        state.set_status_message("Read-only preview");
-        let preview_theme = self.theme.clone();
-        let preview_editor = cx.new(|cx| {
-            let mut view = EditorView::new(NoteView::open(state), cx);
-            view.set_theme(preview_theme, cx);
-            view.set_vim_enabled(vim_enabled, cx);
-            view
-        });
-        let subscription = cx.subscribe_in(
-            &preview_editor,
-            window,
-            |this, _, event: &EditorEvent, window, cx| match event {
-                EditorEvent::EscapeUnhandled => {
-                    this.exit_version_preview(window, cx);
-                }
-                EditorEvent::Action(CommandAction::ToggleVersions) => {
-                    this.toggle_versions_panel(window, cx);
-                }
-                _ => {}
-            },
-        );
-        let rel_path = entry.path.clone();
-        self.version_preview = Some(VersionPreview {
-            rel_path,
-            target_editor,
-            preview_editor: preview_editor.clone(),
-            _subscription: subscription,
-            entry,
-        });
-        window.focus(&preview_editor.focus_handle(cx));
-        cx.notify();
-        true
+        VersionsPanel::open_preview(self, entry, window, cx)
     }
 
     pub fn exit_version_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.version_preview.take().is_some() {
-            self.focus_current(window, cx);
-            cx.notify();
-        }
+        VersionsPanel::exit_preview(self, window, cx);
     }
 
     pub fn restore_previewed_version(
@@ -2866,127 +2554,7 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(preview) = self.version_preview.take() else {
-            return false;
-        };
-        let restored_text = match self.snapshots.as_ref().and_then(|snapshots| {
-            snapshots
-                .lock()
-                .ok()
-                .map(|service| service.read_version_utf8(&preview.entry.blob_oid))
-        }) {
-            Some(Ok(text)) => text,
-            _ => {
-                self.focus_current(window, cx);
-                cx.notify();
-                return false;
-            }
-        };
-
-        let should_save_before_snapshot = preview.target_editor.read_with(cx, |editor, _| {
-            let text = editor.note().text();
-            text.close_state() == TabState::Unsaved && text.file_path().is_some()
-        });
-        if should_save_before_snapshot {
-            let _ = preview
-                .target_editor
-                .update(cx, |editor, _| editor.state().save());
-        }
-
-        if let Some(snapshots) = self.snapshots.as_ref()
-            && let Ok(mut service) = snapshots.lock()
-        {
-            service.mark_dirty_file(preview.rel_path.clone());
-            let _ = service.snapshot_dirty_now(None);
-            self.cached_snapshot_branch = service.current_branch_name();
-            self.cached_last_snapshot_at = service.last_snapshot_at();
-        }
-
-        let applied = preview.target_editor.update(cx, |editor, cx| {
-            editor.apply_restored_text(&restored_text, cx)
-        });
-        if self.versions_panel_open {
-            self.refresh_versions_panel(cx);
-        }
-        window.focus(&preview.target_editor.focus_handle(cx));
-        cx.notify();
-        applied
-    }
-
-    fn on_versions_panel_key_down(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.versions_panel_open {
-            return;
-        }
-        let keystroke = &event.keystroke;
-        let key = keystroke.key.as_str();
-        let mods = keystroke.modifiers;
-
-        if mods.platform {
-            return;
-        }
-
-        if key == "escape" {
-            self.focus_current(window, cx);
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
-
-        if key == "enter" {
-            self.preview_selected_version(window, cx);
-            cx.stop_propagation();
-            return;
-        }
-
-        if key == "down" || (!mods.shift && !mods.control && !mods.alt && key == "j") {
-            self.versions_panel.move_down();
-            self.scroll_versions_selected_into_view();
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
-
-        if key == "up" || (!mods.shift && !mods.control && !mods.alt && key == "k") {
-            self.versions_panel.move_up();
-            self.scroll_versions_selected_into_view();
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
-
-        if key == "home" || (!mods.shift && !mods.control && !mods.alt && key == "g") {
-            self.versions_panel.select_first();
-            self.scroll_versions_selected_into_view();
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
-
-        if key == "end" || (mods.shift && !mods.control && !mods.alt && key == "g") {
-            self.versions_panel.select_last();
-            self.scroll_versions_selected_into_view();
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
-
-        if key == "left" || (!mods.shift && !mods.control && !mods.alt && key == "h") {
-            self.versions_panel.collapse_large_files();
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
-
-        if key == "right" || (!mods.shift && !mods.control && !mods.alt && key == "l") {
-            self.versions_panel.expand_large_files();
-            cx.stop_propagation();
-            cx.notify();
-        }
+        VersionsPanel::restore_previewed(self, window, cx)
     }
 
     pub fn toggle_agenda_task(
@@ -3036,164 +2604,7 @@ impl WorkspaceView {
         action: AgendaAction,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(vault_root) = self.vault.as_ref().map(|v| v.root().to_path_buf()) else {
-            return false;
-        };
-        let full_path = vault_root.join(rel_path);
-        let canonical = fs::canonicalize(&full_path).unwrap_or(full_path.clone());
-        let today = self.current_today();
-        self.registry.set_today(today);
-        let Ok(task_date) = TaskDate::new(today) else {
-            return false;
-        };
-        let vault_path = VaultPath::new(rel_path);
-
-        let mut agenda_refreshed = false;
-        let updated_text = if let Some((pane, index)) = self.find_tab_by_path(&canonical, cx) {
-            let editor = self.workspace.panes()[pane].tabs()[index].editor.clone();
-            match action {
-                AgendaAction::Done => {
-                    let mutated = editor.update(cx, |editor, cx| {
-                        editor.toggle_task_at(byte_offset, Some(today), cx)
-                    });
-                    if !mutated {
-                        return false;
-                    }
-                    Some(editor.read(cx).note().text().text())
-                }
-                AgendaAction::Cancel => {
-                    let mutated = editor.update(cx, |editor, cx| {
-                        editor.cancel_task_at(byte_offset, Some(today), cx)
-                    });
-                    if !mutated {
-                        return false;
-                    }
-                    Some(editor.read(cx).note().text().text())
-                }
-                other => {
-                    let current_text = editor.read(cx).note().text().text();
-                    let bytes = current_text.as_bytes();
-                    let stored = stored_at(bytes, byte_offset);
-                    let request = WriteBackRequest::Act {
-                        stored,
-                        today: task_date,
-                        action: other,
-                    };
-                    let outcome = run_writeback(&vault_path, bytes, &request);
-                    match outcome.verdict {
-                        Verdict::Written(_) => {
-                            let Ok(next_text) = std::str::from_utf8(body_of(&outcome.file)) else {
-                                return false;
-                            };
-                            let replaced = editor.update(cx, |editor, cx| {
-                                editor.replace_buffer_text_preserving_save(next_text, cx)
-                            });
-                            if !replaced {
-                                return false;
-                            }
-                            Some(next_text.to_owned())
-                        }
-                        Verdict::Refused(_) | Verdict::Aborted(_) => None,
-                    }
-                }
-            }
-        } else {
-            let indexed_bytes = match self
-                .agenda_state
-                .as_ref()
-                .and_then(|agenda| agenda.indexed_bytes(rel_path))
-                .map(<[u8]>::to_vec)
-            {
-                Some(bytes) => bytes,
-                None => match read_guarded(&canonical) {
-                    Ok(guarded) => guarded.bytes,
-                    Err(err) => {
-                        self.pending_rename_undo = None;
-                        self.toast_message = Some(err.to_string());
-                        self.toast_kind = ToastKind::Error;
-                        cx.notify();
-                        return false;
-                    }
-                },
-            };
-            let stored = stored_at(&indexed_bytes, byte_offset);
-            let request = WriteBackRequest::Act {
-                stored,
-                today: task_date,
-                action,
-            };
-            let disk = match apply_to_disk(&canonical, &vault_path, &request) {
-                Ok(disk) => disk,
-                Err(err) => {
-                    if let Some(agenda) = self.agenda_state.as_mut() {
-                        agenda.refresh_file_from_disk(&vault_root, rel_path);
-                    }
-                    self.pending_rename_undo = None;
-                    self.toast_message = Some(err.to_string());
-                    self.toast_kind = ToastKind::Error;
-                    cx.notify();
-                    return false;
-                }
-            };
-            match disk.outcome.verdict {
-                Verdict::Written(_) => {
-                    let body = std::str::from_utf8(body_of(&disk.outcome.file))
-                        .ok()
-                        .map(str::to_owned);
-                    if let (Some(agenda), Some(text)) =
-                        (self.agenda_state.as_mut(), body.as_deref())
-                    {
-                        agenda.refresh_file_from_bytes(rel_path, disk.outcome.file.clone(), text);
-                        agenda_refreshed = true;
-                    }
-                    body
-                }
-                Verdict::Refused(refusal) => {
-                    if let Some(agenda) = self.agenda_state.as_mut() {
-                        agenda.refresh_file_from_disk(&vault_root, rel_path);
-                    }
-                    self.pending_rename_undo = None;
-                    self.toast_message = Some(refusal.to_string());
-                    self.toast_kind = ToastKind::Error;
-                    cx.notify();
-                    None
-                }
-                Verdict::Aborted(abort) => {
-                    if let Some(agenda) = self.agenda_state.as_mut() {
-                        agenda.refresh_file_from_disk(&vault_root, rel_path);
-                    }
-                    self.pending_rename_undo = None;
-                    self.toast_message = Some(abort.to_string());
-                    self.toast_kind = ToastKind::Error;
-                    cx.notify();
-                    None
-                }
-            }
-        };
-
-        if let Some(body) = updated_text {
-            if !agenda_refreshed && let Some(agenda) = self.agenda_state.as_mut() {
-                agenda.refresh_file_from_text(rel_path, &body);
-            }
-            if let Some(index) = self.backlinks_index.as_mut() {
-                index.upsert_file_text(rel_path, &body);
-            }
-            if self.search_index.is_some() {
-                let bytes = body.as_bytes().to_vec();
-                let disk_hash = anthology_vault::disk_guard::DiskHash::of_bytes(&bytes);
-                self.pending_search_ops.push(SearchIndexOp::Upsert {
-                    rel: rel_path.to_path_buf(),
-                    bytes,
-                    disk_hash,
-                });
-                self.spawn_background_search_ops(cx);
-            }
-            self.refresh_backlinks_for_active(cx);
-            cx.notify();
-            true
-        } else {
-            false
-        }
+        AgendaPanel::apply_action(self, rel_path, byte_offset, action, cx)
     }
 
     pub fn session_snapshot(&self, cx: &App) -> Option<Session> {
@@ -3244,8 +2655,8 @@ impl WorkspaceView {
             version: crate::session::SESSION_VERSION,
             focused_pane,
             panes,
-            sidebar_open: self.sidebar_open,
-            sidebar_width: Some(self.sidebar_width.round() as u32),
+            sidebar_open: self.sidebar.is_open(),
+            sidebar_width: Some(self.sidebar.width().round() as u32),
             window_bounds: self.window_bounds,
         })
     }
@@ -3348,21 +2759,18 @@ impl WorkspaceView {
         }
 
         if let Some(width) = session.sidebar_width {
-            self.sidebar_width = clamp_sidebar_width(width as f32);
+            self.sidebar.set_width(width as f32);
         }
-        self.sidebar_open = session.sidebar_open;
+        self.sidebar.set_open(session.sidebar_open);
         if !built_panes.is_empty() {
             self.workspace
                 .replace_panes(built_panes, restored.focused_pane);
             self.refresh_backlinks_for_active(cx);
             self.focus_current(window, cx);
         }
-        if self.sidebar_open {
-            self.file_tree.refresh(self.vault.as_deref());
-            if let Some(rel) = self.active_note_rel_path(cx) {
-                self.file_tree.expand_ancestors(&rel, self.vault.as_deref());
-            }
-        }
+        let active_rel = self.active_note_rel_path(cx);
+        self.sidebar
+            .refresh_and_expand_ancestors_if_open(active_rel.as_deref(), self.vault.as_deref());
         cx.notify();
         restored.skipped
     }
@@ -3414,8 +2822,8 @@ impl WorkspaceView {
 
         if !split && let Some((pane, index)) = self.find_tab_by_path(&canonical, cx) {
             self.trigger_snapshot_if_dirty(None, cx);
-            self.version_preview = None;
-            self.agenda_open = false;
+            self.versions.clear_preview();
+            self.agenda.set_open(false);
             self.workspace.activate_tab(pane, index);
             self.scroll_active_tab_into_view(pane);
             self.sync_file_tree_to_active(cx);
@@ -3423,7 +2831,7 @@ impl WorkspaceView {
                 let editor = self.workspace.panes()[pane].tabs()[index].editor.clone();
                 editor.update(cx, |editor, cx| editor.jump_to_offset(offset, cx));
             }
-            if self.versions_panel_open {
+            if self.versions.is_open() {
                 self.refresh_versions_panel(cx);
             }
             self.refresh_backlinks_for_active(cx);
@@ -3455,8 +2863,8 @@ impl WorkspaceView {
 
         let tab = self.make_tab(note, window, cx);
         self.trigger_snapshot_if_dirty(None, cx);
-        self.version_preview = None;
-        self.agenda_open = false;
+        self.versions.clear_preview();
+        self.agenda.set_open(false);
         if split && self.workspace.focused_tab().is_some() {
             self.workspace.split_right(move |_| tab);
         } else {
@@ -3465,7 +2873,7 @@ impl WorkspaceView {
         let focused = self.workspace.focused_pane();
         self.scroll_active_tab_into_view(focused);
         self.sync_file_tree_to_active(cx);
-        if self.versions_panel_open {
+        if self.versions.is_open() {
             self.refresh_versions_panel(cx);
         }
         self.refresh_backlinks_for_active(cx);
@@ -3475,7 +2883,7 @@ impl WorkspaceView {
         true
     }
 
-    fn find_tab_by_path(&self, canonical: &Path, cx: &App) -> Option<(usize, usize)> {
+    pub(crate) fn find_tab_by_path(&self, canonical: &Path, cx: &App) -> Option<(usize, usize)> {
         self.workspace.position_of(|tab| {
             let editor = tab.editor.read(cx);
             let text = editor.note().text();
@@ -3493,7 +2901,7 @@ impl WorkspaceView {
             self.save_session_sync(cx);
             return true;
         };
-        self.version_preview = None;
+        self.versions.clear_preview();
         self.workspace.activate_tab(pane, index);
         self.focus_current(window, cx);
         self.refuse(pane, index, closing, cx);
@@ -3528,12 +2936,12 @@ impl WorkspaceView {
             window.focus(&self.modal_focus);
             return;
         }
-        if self.agenda_open {
-            window.focus(&self.agenda_focus);
+        if self.agenda.is_open() {
+            self.agenda.focus(window);
             return;
         }
-        if let Some(preview) = self.version_preview.as_ref() {
-            window.focus(&preview.preview_editor.focus_handle(cx));
+        if let Some(preview_editor) = self.versions.preview_editor() {
+            window.focus(&preview_editor.focus_handle(cx));
             return;
         }
         match self.workspace.focused_tab() {
@@ -3544,11 +2952,11 @@ impl WorkspaceView {
 
     fn ensure_search_index(&mut self) {
         if self.search_index.is_none()
-            && self.search_index_task.is_none()
-            && let Some(vault) = self.vault.as_deref()
-            && let Ok(index) = VaultSearchIndex::build_for_vault(vault)
+            && let Some(shared) = self.ensure_vault_index()
         {
-            self.search_index = Some(std::sync::Arc::new(std::sync::Mutex::new(index)));
+            self.search_index = Some(std::sync::Arc::new(std::sync::Mutex::new(
+                VaultSearchIndex::from_shared(shared),
+            )));
         }
     }
 
@@ -3577,59 +2985,36 @@ impl WorkspaceView {
         };
     }
 
-    fn versions_scroll_child_index(&self, selected: usize) -> usize {
-        let snap_count = self.versions_panel.snapshots().len();
-        if snap_count > 0 {
-            if selected < snap_count {
-                1 + selected
-            } else {
-                2 + selected
-            }
-        } else {
-            1 + selected
-        }
-    }
-
-    fn scroll_versions_selected_into_view(&self) {
-        if self.versions_panel.total_items() == 0 {
-            return;
-        }
-        let child_ix = self.versions_scroll_child_index(self.versions_panel.selected_index());
-        self.versions_scroll.scroll_to_item(child_ix);
-    }
-
     fn capture_modal_return_focus(&mut self, window: &Window) {
         if self.modal.is_some() {
             return;
         }
-        self.modal_return_focus = Some(
-            if self.sidebar_open && self.file_tree_focus.is_focused(window) {
-                ModalReturnFocus::FileTree
-            } else if self.backlinks_open && self.backlinks_focus.is_focused(window) {
-                ModalReturnFocus::Backlinks
-            } else if self.versions_panel_open && self.versions_panel_focus.is_focused(window) {
-                ModalReturnFocus::Versions
-            } else if self.agenda_open && self.agenda_focus.is_focused(window) {
-                ModalReturnFocus::Agenda
-            } else {
-                ModalReturnFocus::Editor
-            },
-        );
+        self.modal_return_focus = Some(if self.sidebar.is_open_and_focused(window) {
+            ModalReturnFocus::FileTree
+        } else if self.backlinks_open && self.backlinks_focus.is_focused(window) {
+            ModalReturnFocus::Backlinks
+        } else if self.versions.is_open() && self.versions.is_focused(window) {
+            ModalReturnFocus::Versions
+        } else if self.agenda.is_open() && self.agenda.is_focused(window) {
+            ModalReturnFocus::Agenda
+        } else {
+            ModalReturnFocus::Editor
+        });
     }
 
     fn restore_modal_return_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.modal_return_focus.take() {
-            Some(ModalReturnFocus::FileTree) if self.sidebar_open => {
-                window.focus(&self.file_tree_focus);
+            Some(ModalReturnFocus::FileTree) if self.sidebar.is_open() => {
+                self.sidebar.focus(window);
             }
             Some(ModalReturnFocus::Backlinks) if self.is_backlinks_panel_visible() => {
                 window.focus(&self.backlinks_focus);
             }
             Some(ModalReturnFocus::Versions) if self.is_versions_panel_visible() => {
-                window.focus(&self.versions_panel_focus);
+                self.versions.focus(window);
             }
-            Some(ModalReturnFocus::Agenda) if self.agenda_open => {
-                window.focus(&self.agenda_focus);
+            Some(ModalReturnFocus::Agenda) if self.agenda.is_open() => {
+                self.agenda.focus(window);
             }
             _ => {
                 self.focus_current(window, cx);
@@ -3869,33 +3254,16 @@ impl WorkspaceView {
             }
         }
         if is_folder_move {
-            self.file_tree
+            self.sidebar
+                .file_tree_mut()
                 .remap_expanded_folder(&outcome.old_rel, &outcome.new_rel);
         }
 
-        if let Some(vault) = self.vault.as_deref() {
-            let today = self.current_today();
-            if self.agenda_state.is_some() {
-                self.agenda_state = Some(AgendaState::build_for_vault(vault, today));
-            }
-            if self.backlinks_index.is_some() {
-                self.backlinks_index = Some(VaultBacklinksIndex::build_for_vault(vault));
-            }
-            if self.search_index.is_some() {
-                self.pending_search_ops.clear();
-                self.pending_search_ops.push(SearchIndexOp::Rebuild {
-                    root: vault_root.clone(),
-                });
-            }
+        if self.vault.is_some() {
+            self.sync_vault_index_rebuild(&vault_root);
         }
-        if !self.pending_search_ops.is_empty() {
-            self.spawn_background_search_ops(cx);
-        }
-        if self.sidebar_open {
-            self.file_tree.refresh(self.vault.as_deref());
-            self.file_tree
-                .reveal_path(&outcome.new_rel, self.vault.as_deref());
-        }
+        self.sidebar
+            .refresh_and_reveal_if_open(&outcome.new_rel, self.vault.as_deref());
         self.refresh_backlinks_for_active(cx);
         self.save_session(cx);
         let toast = outcome.toast_message();
@@ -3974,33 +3342,16 @@ impl WorkspaceView {
             }
         }
         if is_folder_restore {
-            self.file_tree
+            self.sidebar
+                .file_tree_mut()
                 .remap_expanded_folder(&outcome.new_rel, &outcome.old_rel);
         }
 
-        if let Some(vault) = self.vault.as_deref() {
-            let today = self.current_today();
-            if self.agenda_state.is_some() {
-                self.agenda_state = Some(AgendaState::build_for_vault(vault, today));
-            }
-            if self.backlinks_index.is_some() {
-                self.backlinks_index = Some(VaultBacklinksIndex::build_for_vault(vault));
-            }
-            if self.search_index.is_some() {
-                self.pending_search_ops.clear();
-                self.pending_search_ops.push(SearchIndexOp::Rebuild {
-                    root: vault_root.clone(),
-                });
-            }
+        if self.vault.is_some() {
+            self.sync_vault_index_rebuild(&vault_root);
         }
-        if !self.pending_search_ops.is_empty() {
-            self.spawn_background_search_ops(cx);
-        }
-        if self.sidebar_open {
-            self.file_tree.refresh(self.vault.as_deref());
-            self.file_tree
-                .reveal_path(&outcome.old_rel, self.vault.as_deref());
-        }
+        self.sidebar
+            .refresh_and_reveal_if_open(&outcome.old_rel, self.vault.as_deref());
         self.refresh_backlinks_for_active(cx);
         self.save_session(cx);
         self.pending_rename_undo = None;
@@ -4137,10 +3488,9 @@ impl WorkspaceView {
     }
 
     fn on_rename_note(&mut self, _: &RenameNote, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sidebar_open
-            && self.file_tree_focus.is_focused(window)
+        if self.sidebar.is_open_and_focused(window)
             && self.modal.is_none()
-            && self.file_tree.start_inline_rename()
+            && self.sidebar.file_tree_mut().start_inline_rename()
         {
             cx.notify();
             return;
@@ -4153,8 +3503,8 @@ impl WorkspaceView {
     }
 
     fn on_delete_entry(&mut self, _: &DeleteEntry, window: &mut Window, cx: &mut Context<Self>) {
-        if self.sidebar_open && self.file_tree_focus.is_focused(window) {
-            match self.file_tree.selected_row().cloned() {
+        if self.sidebar.is_open_and_focused(window) {
+            match self.sidebar.file_tree().selected_row().cloned() {
                 Some(FileTreeRow::Folder { rel_path, .. }) => {
                     self.request_trash_entry(rel_path, true, window, cx);
                     return;
@@ -4177,10 +3527,10 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sidebar_open
-            && self.file_tree_focus.is_focused(window)
+        if self.sidebar.is_open_and_focused(window)
             && let Some(rel) = self
-                .file_tree
+                .sidebar
+                .file_tree()
                 .selected_row()
                 .and_then(|row| row.rel_path().map(Path::to_path_buf))
         {
@@ -4200,8 +3550,8 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = if self.sidebar_open && self.file_tree_focus.is_focused(window) {
-            match self.file_tree.selected_row() {
+        let target = if self.sidebar.is_open_and_focused(window) {
+            match self.sidebar.file_tree().selected_row() {
                 Some(FileTreeRow::File { rel_path, .. }) => Some(rel_path.clone()),
                 _ => None,
             }
@@ -4221,8 +3571,9 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let target = if self.sidebar_open && self.file_tree_focus.is_focused(window) {
-            self.file_tree
+        let target = if self.sidebar.is_open_and_focused(window) {
+            self.sidebar
+                .file_tree()
                 .selected_row()
                 .and_then(|row| row.rel_path().map(Path::to_path_buf))
         } else {
@@ -4234,8 +3585,8 @@ impl WorkspaceView {
     }
 
     fn on_copy_link(&mut self, _: &CopyLink, window: &mut Window, cx: &mut Context<Self>) {
-        let target = if self.sidebar_open && self.file_tree_focus.is_focused(window) {
-            match self.file_tree.selected_row() {
+        let target = if self.sidebar.is_open_and_focused(window) {
+            match self.sidebar.file_tree().selected_row() {
                 Some(FileTreeRow::File { rel_path, .. }) => Some(rel_path.clone()),
                 _ => None,
             }
@@ -4405,211 +3756,6 @@ impl WorkspaceView {
         self.toggle_backlinks(window, cx);
     }
 
-    fn on_toggle_outline(
-        &mut self,
-        _: &ToggleOutline,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.toggle_outline(window, cx);
-    }
-
-    fn on_agenda_key_down(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.agenda_open || self.modal.is_some() {
-            return;
-        }
-        let keystroke = &event.keystroke;
-        let key = keystroke.key.as_str();
-        let mods = keystroke.modifiers;
-
-        if self.panel_ctrl_w_pending {
-            self.panel_ctrl_w_pending = false;
-            if matches!(key, "q" | "c") && !mods.alt && !mods.platform {
-                self.toggle_agenda(window, cx);
-                cx.stop_propagation();
-            }
-            return;
-        }
-
-        if mods.control && !mods.alt && !mods.platform && key.eq_ignore_ascii_case("w") {
-            self.panel_ctrl_w_pending = true;
-            cx.stop_propagation();
-            return;
-        }
-
-        if key == "escape" {
-            self.toggle_agenda(window, cx);
-            cx.stop_propagation();
-            return;
-        }
-
-        if mods.platform {
-            if key == "enter"
-                && let Some(task) = self
-                    .agenda_state
-                    .as_ref()
-                    .and_then(AgendaState::selected_task)
-            {
-                let rel_path = task.rel_path;
-                let offset = task.byte_offset;
-                self.agenda_open = false;
-                self.open_note_path(&rel_path, true, Some(offset), window, cx);
-                cx.stop_propagation();
-            }
-            return;
-        }
-
-        if key == "up" || (!mods.control && !mods.alt && key == "k") {
-            if let Some(agenda) = self.agenda_state.as_mut() {
-                agenda.move_up();
-                self.agenda_scroll.scroll_to_item(agenda.selected_index());
-                cx.stop_propagation();
-                cx.notify();
-            }
-            return;
-        }
-
-        if key == "down" || (!mods.control && !mods.alt && key == "j") {
-            if let Some(agenda) = self.agenda_state.as_mut() {
-                agenda.move_down();
-                self.agenda_scroll.scroll_to_item(agenda.selected_index());
-                cx.stop_propagation();
-                cx.notify();
-            }
-            return;
-        }
-
-        if !mods.control && !mods.alt && key.eq_ignore_ascii_case("g") {
-            if let Some(agenda) = self.agenda_state.as_mut() {
-                if mods.shift {
-                    agenda.select_last();
-                } else {
-                    agenda.select_first();
-                }
-                self.agenda_scroll.scroll_to_item(agenda.selected_index());
-                cx.stop_propagation();
-                cx.notify();
-            }
-            return;
-        }
-
-        if key == "left" || (!mods.control && !mods.alt && key == "h") {
-            if let Some(agenda) = self.agenda_state.as_mut() {
-                agenda.collapse_selected();
-                cx.stop_propagation();
-                cx.notify();
-            }
-            return;
-        }
-
-        if key == "right" || (!mods.control && !mods.alt && key == "l") {
-            if let Some(agenda) = self.agenda_state.as_mut() {
-                agenda.expand_selected();
-                cx.stop_propagation();
-                cx.notify();
-            }
-            return;
-        }
-
-        if key == "enter" {
-            let selected = self
-                .agenda_state
-                .as_ref()
-                .and_then(AgendaState::selected_item);
-            match selected {
-                Some(AgendaNavItem::Task(task)) => {
-                    let origin = self.current_jump_origin(cx);
-                    self.agenda_open = false;
-                    if self.open_note_path(
-                        &task.rel_path,
-                        false,
-                        Some(task.byte_offset),
-                        window,
-                        cx,
-                    ) && let Some((loc, list)) = origin
-                    {
-                        self.push_jump_into_focused(loc, list, cx);
-                    }
-                }
-                Some(AgendaNavItem::Section { kind, .. }) => {
-                    if let Some(agenda) = self.agenda_state.as_mut() {
-                        agenda.toggle_section(kind);
-                    }
-                    cx.notify();
-                }
-                None => {}
-            }
-            cx.stop_propagation();
-            return;
-        }
-
-        if key == "space"
-            && !mods.control
-            && !mods.alt
-            && !mods.shift
-            && let Some(task) = self
-                .agenda_state
-                .as_ref()
-                .and_then(AgendaState::selected_task)
-        {
-            self.toggle_agenda_task(&task.rel_path, task.byte_offset, cx);
-            cx.stop_propagation();
-            return;
-        }
-
-        if !mods.control
-            && !mods.alt
-            && !mods.shift
-            && key == "x"
-            && let Some(task) = self
-                .agenda_state
-                .as_ref()
-                .and_then(AgendaState::selected_task)
-        {
-            self.cancel_agenda_task(&task.rel_path, task.byte_offset, cx);
-            cx.stop_propagation();
-            return;
-        }
-
-        if !mods.control
-            && !mods.alt
-            && (key == "D" || (mods.shift && key.eq_ignore_ascii_case("d")))
-            && let Some(task) = self
-                .agenda_state
-                .as_ref()
-                .and_then(AgendaState::selected_task)
-        {
-            self.defer_agenda_task_one_day(&task.rel_path, task.byte_offset, cx);
-            cx.stop_propagation();
-            return;
-        }
-
-        if !mods.control
-            && !mods.alt
-            && !mods.shift
-            && key == "d"
-            && let Some(task) = self
-                .agenda_state
-                .as_ref()
-                .and_then(AgendaState::selected_task)
-        {
-            let rel_path = task.rel_path;
-            let offset = task.byte_offset;
-            self.agenda_open = false;
-            if self.open_note_path(&rel_path, false, Some(offset), window, cx)
-                && let Some(editor) = self.focused_editor().cloned()
-            {
-                editor.update(cx, |ed, cx| ed.open_date_popover(cx));
-            }
-            cx.stop_propagation();
-        }
-    }
-
     fn on_backlinks_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -4631,8 +3777,8 @@ impl WorkspaceView {
                         self.focus_current(window, cx);
                         cx.stop_propagation();
                     }
-                    "l" if self.versions_panel_open => {
-                        window.focus(&self.versions_panel_focus);
+                    "l" if self.versions.is_open() => {
+                        self.versions.focus(window);
                         cx.stop_propagation();
                     }
                     "q" | "c" => {
@@ -4662,7 +3808,7 @@ impl WorkspaceView {
 
         if key == "enter" {
             if let Some(entry) = self.backlinks_state.selected_entry().cloned() {
-                self.agenda_open = false;
+                self.agenda.set_open(false);
                 self.open_note_path(
                     &entry.source_path,
                     mods.platform,
@@ -4853,7 +3999,7 @@ impl WorkspaceView {
                     {
                         match create_note_in_folder(&root, Path::new(""), &title) {
                             Ok(created) => {
-                                self.file_tree.refresh(self.vault.as_deref());
+                                self.sidebar.file_tree_mut().refresh(self.vault.as_deref());
                                 self.open_note_path(&created.rel_path, split, None, window, cx);
                             }
                             Err(err) => {
@@ -5212,7 +4358,10 @@ impl WorkspaceView {
         id
     }
 
-    fn current_jump_origin(&self, cx: &App) -> Option<(Location, anthology_vim::JumpList)> {
+    pub(crate) fn current_jump_origin(
+        &self,
+        cx: &App,
+    ) -> Option<(Location, anthology_vim::JumpList)> {
         let editor = self.focused_editor()?;
         let ed = editor.read(cx);
         let loc = Location {
@@ -5223,7 +4372,7 @@ impl WorkspaceView {
         Some((loc, list))
     }
 
-    fn push_jump_into_focused(
+    pub(crate) fn push_jump_into_focused(
         &self,
         origin: Location,
         mut list: anthology_vim::JumpList,
@@ -5291,18 +4440,18 @@ impl WorkspaceView {
                 let pane_changed = this.workspace.focused_pane() != pane;
                 this.workspace.focus_pane(pane);
                 if pane_changed {
-                    this.version_preview = None;
+                    this.versions.clear_preview();
                     this.trigger_snapshot_if_dirty(None, cx);
-                    if this.versions_panel_open {
+                    if this.versions.is_open() {
                         this.refresh_versions_panel(cx);
                     }
                 } else if this
-                    .version_preview
-                    .as_ref()
+                    .versions
+                    .preview()
                     .is_some_and(|preview| preview.target_editor != watched)
                 {
-                    this.version_preview = None;
-                    if this.versions_panel_open {
+                    this.versions.clear_preview();
+                    if this.versions.is_open() {
                         this.refresh_versions_panel(cx);
                     }
                 }
@@ -5347,41 +4496,31 @@ impl WorkspaceView {
                 };
                 if let (Some(vault_root), Some(path)) = (vault_root, saved_path) {
                     if let Some(rel) = vault_relative_path(&vault_root, &path) {
-                        let need_body =
-                            self.agenda_state.is_some() || self.backlinks_index.is_some();
-                        let need_search =
-                            self.search_index.is_some() || self.search_index_task.is_some();
-                        let (body_opt, search_payload) = if need_body || need_search {
+                        let need_index = self.vault_index.is_some()
+                            || self.agenda.has_state()
+                            || self.backlinks_index.is_some()
+                            || self.search_index.is_some();
+                        if need_index {
                             let ed = editor.read(cx);
                             let text_state = ed.note().text();
-                            let body_opt = need_body.then(|| text_state.text());
-                            let search_payload = if need_search {
-                                text_state
-                                    .content()
-                                    .zip(text_state.disk_hash())
-                                    .map(|(content, disk_hash)| (content.to_bytes(), disk_hash))
+                            if let Some((content, disk_hash)) =
+                                text_state.content().zip(text_state.disk_hash())
+                            {
+                                let bytes = content.to_bytes();
+                                if let Some(shared) = self.vault_index.as_ref()
+                                    && let Ok(mut guard) = shared.lock()
+                                {
+                                    let _ = guard.upsert_file_from_bytes(&rel, &bytes, disk_hash);
+                                }
                             } else {
-                                None
-                            };
-                            (body_opt, search_payload)
-                        } else {
-                            (None, None)
-                        };
-                        if let Some(body) = body_opt {
-                            if let Some(agenda) = self.agenda_state.as_mut() {
-                                agenda.refresh_file_from_text(&rel, &body);
+                                let body = text_state.text();
+                                if let Some(shared) = self.vault_index.as_ref()
+                                    && let Ok(mut guard) = shared.lock()
+                                {
+                                    let _ = guard.upsert_file_text(&rel, &body);
+                                }
                             }
-                            if let Some(backlinks) = self.backlinks_index.as_mut() {
-                                backlinks.upsert_file_text(&rel, &body);
-                            }
-                        }
-                        if let Some((bytes, disk_hash)) = search_payload {
-                            self.pending_search_ops.push(SearchIndexOp::Upsert {
-                                rel,
-                                bytes,
-                                disk_hash,
-                            });
-                            self.spawn_background_search_ops(cx);
+                            self.agenda.sync_file_from_shared(&rel);
                         }
                     }
                     if let Some(rel) = Self::vault_rel_path(&vault_root, &path)
@@ -5397,9 +4536,7 @@ impl WorkspaceView {
             }
             EditorEvent::NoteCreated(rel_path) => {
                 self.refresh_vault_file(rel_path, cx);
-                if self.sidebar_open {
-                    self.file_tree.refresh(self.vault.as_deref());
-                }
+                self.sidebar.refresh_if_open(self.vault.as_deref());
             }
             EditorEvent::JumpRequested(loc) => {
                 let source_list = editor.read(cx).vim().engine().jumplist().clone();
@@ -5540,8 +4677,8 @@ impl WorkspaceView {
             let state = EditorState::new_uncreated_file(full);
             let tab = self.make_tab(NoteView::open(state), window, cx);
             self.trigger_snapshot_if_dirty(None, cx);
-            self.version_preview = None;
-            self.agenda_open = false;
+            self.versions.clear_preview();
+            self.agenda.set_open(false);
             if split && self.workspace.focused_tab().is_some() {
                 self.workspace.split_right(move |_| tab);
             } else {
@@ -5773,8 +4910,8 @@ impl WorkspaceView {
                 self.workspace.focus_pane(current - 1);
                 self.focus_current(window, cx);
                 cx.notify();
-            } else if self.sidebar_open {
-                window.focus(&self.file_tree_focus);
+            } else if self.sidebar.is_open() {
+                self.sidebar.focus(window);
                 cx.notify();
             }
         } else if delta > 0 {
@@ -5786,7 +4923,7 @@ impl WorkspaceView {
                 window.focus(&self.backlinks_focus);
                 cx.notify();
             } else if self.is_versions_panel_visible() {
-                window.focus(&self.versions_panel_focus);
+                self.versions.focus(window);
                 cx.notify();
             }
         }
@@ -5877,7 +5014,7 @@ impl WorkspaceView {
         self.toggle_theme(window, cx);
     }
 
-    fn open_non_markdown_file(
+    pub(crate) fn open_non_markdown_file(
         &mut self,
         rel_path: &Path,
         window: &mut Window,
@@ -5889,221 +5026,6 @@ impl WorkspaceView {
         let abs = vault.root().join(rel_path);
         if let Err(err) = Command::new("open").arg(abs).spawn() {
             self.show_error_toast(format!("Could not open file: {err}"), window, cx);
-        }
-    }
-
-    fn schedule_tree_hover_expand(
-        &mut self,
-        folder: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.file_tree.is_expanded(&folder) {
-            return;
-        }
-        if self.tree_hover_expand_folder.as_ref() == Some(&folder) {
-            return;
-        }
-        self.tree_hover_expand_folder = Some(folder.clone());
-        self.tree_hover_expand_task = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(TREE_HOVER_EXPAND_MS))
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                if view.tree_hover_expand_folder.as_ref() == Some(&folder) {
-                    view.file_tree.expand_folder(&folder, view.vault.as_deref());
-                    view.tree_hover_expand_folder = None;
-                    view.tree_hover_expand_task = None;
-                    cx.notify();
-                }
-            });
-        }));
-    }
-
-    fn on_file_tree_key_down(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.sidebar_open || self.modal.is_some() {
-            return;
-        }
-        let keystroke = &event.keystroke;
-        let key = keystroke.key.as_str();
-        let mods = keystroke.modifiers;
-
-        if self.file_tree.inline_rename().is_some() {
-            if key == "escape" {
-                self.file_tree.cancel_inline_rename();
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
-            if key == "enter" {
-                if let Some(rename) = self.file_tree.take_inline_rename()
-                    && let Err(err) = self.rename_entry_inline(
-                        &rename.rel_path,
-                        rename.is_folder,
-                        rename.is_markdown,
-                        &rename.text,
-                        window,
-                        cx,
-                    )
-                {
-                    self.show_error_toast(err.to_string(), window, cx);
-                }
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
-            let text_input = if !mods.control && !mods.alt && !mods.platform {
-                printable_input(keystroke)
-            } else {
-                None
-            };
-            let clipboard_text = if mods.platform && key.eq_ignore_ascii_case("v") {
-                cx.read_from_clipboard().and_then(|item| item.text())
-            } else {
-                None
-            };
-            let mut copied: Option<String> = None;
-            let outcome = if let Some(rename) = self.file_tree.inline_rename_mut() {
-                rename.handle_key_edit(
-                    key,
-                    mods.platform,
-                    mods.alt,
-                    mods.control,
-                    mods.shift,
-                    text_input.as_deref(),
-                    || clipboard_text,
-                    |s| copied = Some(s),
-                )
-            } else {
-                LineEditOutcome::Ignored
-            };
-            if let Some(s) = copied {
-                cx.write_to_clipboard(ClipboardItem::new_string(s));
-            }
-            if outcome != LineEditOutcome::Ignored {
-                cx.stop_propagation();
-                cx.notify();
-            }
-            return;
-        }
-
-        if key == "escape" {
-            self.focus_current(window, cx);
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
-
-        if mods.platform && mods.shift && key.eq_ignore_ascii_case("n") {
-            let folder = self.file_tree.target_folder_for_new_note();
-            self.new_folder_in_folder(&folder, window, cx);
-            cx.stop_propagation();
-            return;
-        }
-
-        if mods.platform && key == "backspace" {
-            match self.file_tree.selected_row().cloned() {
-                Some(FileTreeRow::Folder { rel_path, .. }) => {
-                    self.request_trash_entry(rel_path, true, window, cx);
-                    cx.stop_propagation();
-                    return;
-                }
-                Some(FileTreeRow::File { rel_path, .. }) => {
-                    self.request_trash_entry(rel_path, false, window, cx);
-                    cx.stop_propagation();
-                    return;
-                }
-                _ => {}
-            }
-        }
-
-        if mods.platform && key.eq_ignore_ascii_case("n") {
-            let folder = self.file_tree.target_folder_for_new_note();
-            self.new_note_in_folder(&folder, window, cx);
-            cx.stop_propagation();
-            return;
-        }
-
-        if key == "f2" {
-            if self.file_tree.start_inline_rename() {
-                cx.stop_propagation();
-                cx.notify();
-            }
-            return;
-        }
-
-        if key == "enter" {
-            let split = mods.platform;
-            let selected = self.file_tree.selected_row().cloned();
-            match selected {
-                Some(FileTreeRow::Folder { rel_path, .. }) => {
-                    self.file_tree
-                        .toggle_folder(&rel_path, self.vault.as_deref());
-                    cx.notify();
-                }
-                Some(FileTreeRow::File {
-                    rel_path,
-                    is_markdown: true,
-                    ..
-                }) => {
-                    self.open_note_path(&rel_path, split, None, window, cx);
-                }
-                Some(FileTreeRow::File {
-                    rel_path,
-                    is_markdown: false,
-                    ..
-                }) => {
-                    self.open_non_markdown_file(&rel_path, window, cx);
-                }
-                Some(FileTreeRow::EmptyVaultNewNote) => {
-                    self.new_note_in_folder(Path::new(""), window, cx);
-                }
-                _ => {}
-            }
-            cx.stop_propagation();
-            return;
-        }
-
-        if mods.platform {
-            return;
-        }
-
-        if key == "up" {
-            self.file_tree.move_up();
-            if let Some(ix) = self.file_tree.selected_index() {
-                self.file_tree_scroll.scroll_to_item(ix);
-            }
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
-
-        if key == "down" {
-            self.file_tree.move_down();
-            if let Some(ix) = self.file_tree.selected_index() {
-                self.file_tree_scroll.scroll_to_item(ix);
-            }
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
-
-        if key == "left" {
-            self.file_tree.handle_left(self.vault.as_deref());
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
-
-        if key == "right" {
-            self.file_tree.handle_right(self.vault.as_deref());
-            cx.stop_propagation();
-            cx.notify();
         }
     }
 
@@ -6142,7 +5064,7 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         self.trigger_snapshot_if_dirty(None, cx);
-        self.version_preview = None;
+        self.versions.clear_preview();
         if let Some(closed) = self.workspace.close_tab(pane, index) {
             if let Some(path) = closed
                 .editor
@@ -6159,7 +5081,7 @@ impl WorkspaceView {
                     self.closed_tabs.drain(0..overflow);
                 }
             }
-            if self.versions_panel_open {
+            if self.versions.is_open() {
                 self.refresh_versions_panel(cx);
             }
             self.refresh_backlinks_for_active(cx);
@@ -6179,8 +5101,8 @@ impl WorkspaceView {
         };
         let tab = self.make_tab(note, window, cx);
         if self.workspace.split_right(move |_| tab) {
-            self.version_preview = None;
-            if self.versions_panel_open {
+            self.versions.clear_preview();
+            if self.versions.is_open() {
                 self.refresh_versions_panel(cx);
             }
             self.focus_current(window, cx);
@@ -6426,12 +5348,12 @@ impl WorkspaceView {
                 if let Some((pane, index)) = this.workspace.position_of(|tab| tab.editor == target)
                 {
                     this.trigger_snapshot_if_dirty(None, cx);
-                    this.version_preview = None;
-                    this.agenda_open = false;
+                    this.versions.clear_preview();
+                    this.agenda.set_open(false);
                     this.workspace.activate_tab(pane, index);
                     this.scroll_active_tab_into_view(pane);
                     this.sync_file_tree_to_active(cx);
-                    if this.versions_panel_open {
+                    if this.versions.is_open() {
                         this.refresh_versions_panel(cx);
                     }
                     this.refresh_backlinks_for_active(cx);
@@ -6445,9 +5367,9 @@ impl WorkspaceView {
     fn render_titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = &self.theme;
         let hover_bg = theme.hover;
-        let sidebar_open = self.sidebar_open;
+        let sidebar_open = self.sidebar.is_open();
         let pane_count = self.workspace.panes().len();
-        let is_split = !self.agenda_open && pane_count > 1;
+        let is_split = !self.agenda.is_open() && pane_count > 1;
         let sidebar_toggle_btn = div()
             .id("titlebar-sidebar-toggle")
             .flex()
@@ -6507,7 +5429,7 @@ impl WorkspaceView {
                     window.titlebar_double_click();
                 }
             });
-        if self.agenda_open {
+        if self.agenda.is_open() {
             strip = strip.child(sidebar_toggle_btn);
             strip = strip.child(
                 div()
@@ -6609,7 +5531,8 @@ impl WorkspaceView {
         } else {
             let right_panel_open =
                 self.is_backlinks_panel_visible() || self.is_versions_panel_visible();
-            let geom = split_titlebar_geometry(sidebar_open, self.sidebar_width, right_panel_open);
+            let geom =
+                split_titlebar_geometry(sidebar_open, self.sidebar.width(), right_panel_open);
             if geom.left_spacer_w > 0.0 {
                 strip = strip.child(
                     div()
@@ -6734,9 +5657,9 @@ impl WorkspaceView {
         }
 
         let context_ok = self.right_panel_context_available();
-        let agenda_active = self.agenda_open;
+        let agenda_active = self.agenda.is_open();
         let backlinks_active = self.backlinks_open && context_ok;
-        let versions_active = self.versions_panel_open && context_ok;
+        let versions_active = self.versions.is_open() && context_ok;
         let backlinks_btn = div()
             .id("titlebar-backlinks-toggle")
             .flex()
@@ -6757,7 +5680,7 @@ impl WorkspaceView {
             .tooltip(a11y_tooltip(
                 if context_ok {
                     LABEL_TOGGLE_BACKLINKS
-                } else if self.agenda_open {
+                } else if self.agenda.is_open() {
                     "Backlinks unavailable in Agenda"
                 } else {
                     "Open a note to view Backlinks"
@@ -6795,7 +5718,7 @@ impl WorkspaceView {
             .tooltip(a11y_tooltip(
                 if context_ok {
                     LABEL_TOGGLE_VERSIONS
-                } else if self.agenda_open {
+                } else if self.agenda.is_open() {
                     "Versions unavailable in Agenda"
                 } else {
                     "Open a note to view Previous Versions"
@@ -6865,1030 +5788,7 @@ impl WorkspaceView {
         }
     }
 
-    fn render_file_tree_sidebar(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let theme = &self.theme;
-        let tree_focused = self.file_tree_focus.is_focused(window);
-        let active_rel = self.active_note_rel_path(cx);
-        let selected_idx = self.file_tree.selected_index();
-        let show_all = self.file_tree.show_all_files();
-        let inline_rename = self.file_tree.inline_rename().cloned();
-        let drag_source = self.tree_drag_source.clone();
-
-        let hover_bg = theme.hover;
-        let vault_label = self
-            .vault
-            .as_ref()
-            .map(|v| v.name().to_owned())
-            .unwrap_or_else(|| "Vault".to_owned());
-        let root_target_label = vault_label.clone();
-
-        let header = div()
-            .id("file-tree-header")
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .h(px(34.0))
-            .px(px(12.0))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.text_secondary)
-                    .child(SharedString::from(vault_label)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .flex_none()
-                    .child(
-                        div()
-                            .id("sidebar-all-files-toggle")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(22.0))
-                            .h(px(22.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .when(show_all, |btn| btn.bg(theme.accent_soft))
-                            .when(!show_all, |btn| btn.hover(move |s| s.bg(hover_bg)))
-                            .child(Icon::Sliders.render(
-                                13.0,
-                                if show_all {
-                                    theme.accent
-                                } else {
-                                    theme.text_muted
-                                },
-                            ))
-                            .tooltip(a11y_tooltip(
-                                if show_all {
-                                    "Showing all files"
-                                } else {
-                                    "Showing Markdown notes"
-                                },
-                                theme.clone(),
-                            ))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.toggle_sidebar_all_files(cx);
-                            })),
-                    ),
-            );
-
-        let mut list = div()
-            .id("file-tree-list")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .py(px(6.0))
-            .px(px(6.0))
-            .gap(px(1.0))
-            .overflow_y_scroll()
-            .track_scroll(&self.file_tree_scroll)
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.open_file_tree_empty_context_menu(event.position, window, cx);
-                }),
-            )
-            .can_drop(|dragged, _, _| {
-                dragged.downcast_ref::<DraggedNote>().is_some_and(|entry| {
-                    FileTreeState::can_drop_entry_on_folder(
-                        &entry.rel_path,
-                        entry.is_folder,
-                        Path::new(""),
-                    )
-                })
-            })
-            .on_drag_move::<DraggedNote>(cx.listener(move |this, _, _, cx| {
-                if let Some(ghost) = this.tree_drag_ghost.as_ref() {
-                    let target = root_target_label.clone();
-                    ghost.update(cx, |g, cx| {
-                        if g.target_folder.as_deref() != Some(target.as_str()) {
-                            g.target_folder = Some(target);
-                            cx.notify();
-                        }
-                    });
-                }
-            }))
-            .on_drop(cx.listener(|this, dragged: &DraggedNote, window, cx| {
-                this.tree_drag_source = None;
-                this.tree_drag_ghost = None;
-                this.tree_hover_expand_folder = None;
-                this.tree_hover_expand_task = None;
-                if let Err(err) = this.move_entry_to_folder(
-                    &dragged.rel_path,
-                    dragged.is_folder,
-                    dragged.is_markdown,
-                    Path::new(""),
-                    window,
-                    cx,
-                ) {
-                    this.show_error_toast(err.to_string(), window, cx);
-                }
-            }));
-
-        for (idx, row) in self.file_tree.rows().iter().enumerate() {
-            let is_selected = selected_idx == Some(idx);
-            match row {
-                FileTreeRow::Folder {
-                    rel_path,
-                    name,
-                    depth,
-                    expanded,
-                } => {
-                    let is_dragging = drag_source.as_deref() == Some(rel_path.as_path());
-                    let is_renaming = inline_rename
-                        .as_ref()
-                        .is_some_and(|r| r.rel_path == *rel_path);
-                    let folder_path = rel_path.clone();
-                    let click_path = rel_path.clone();
-                    let right_path = rel_path.clone();
-                    let drop_path = rel_path.clone();
-                    let can_drop_path = rel_path.clone();
-                    let hover_path = rel_path.clone();
-                    let chevron_icon = if *expanded {
-                        Icon::ChevronDown
-                    } else {
-                        Icon::ChevronRight
-                    };
-                    let indent = 8.0 + (*depth as f32) * TREE_INDENT;
-                    let accent_soft = theme.accent_soft;
-                    let accent_line = theme.accent_line;
-                    let mut folder_el = div()
-                        .id(("file-tree-folder", idx))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(5.0))
-                        .h(px(TREE_ROW_H))
-                        .pl(px(indent))
-                        .pr(px(8.0))
-                        .rounded(px(6.0))
-                        .text_size(px(13.0))
-                        .text_color(theme.text)
-                        .cursor_pointer()
-                        .when(is_selected && tree_focused, |el| el.bg(theme.accent_soft))
-                        .when(!(is_selected && tree_focused), |el| {
-                            el.hover(move |s| s.bg(hover_bg))
-                        })
-                        .when(is_dragging, |el| el.opacity(0.45))
-                        .can_drop(move |dragged, _, _| {
-                            dragged.downcast_ref::<DraggedNote>().is_some_and(|entry| {
-                                FileTreeState::can_drop_entry_on_folder(
-                                    &entry.rel_path,
-                                    entry.is_folder,
-                                    &can_drop_path,
-                                )
-                            })
-                        })
-                        .drag_over::<DraggedNote>(move |style, _, _, _| {
-                            style.bg(accent_soft).border_1().border_color(accent_line)
-                        })
-                        .on_drag_move::<DraggedNote>(cx.listener({
-                            let folder_name = name.clone();
-                            move |this, _, window, cx| {
-                                this.schedule_tree_hover_expand(hover_path.clone(), window, cx);
-                                if let Some(ghost) = this.tree_drag_ghost.as_ref() {
-                                    let target = folder_name.clone();
-                                    ghost.update(cx, |g, cx| {
-                                        if g.target_folder.as_deref() != Some(target.as_str()) {
-                                            g.target_folder = Some(target);
-                                            cx.notify();
-                                        }
-                                    });
-                                }
-                            }
-                        }))
-                        .on_drop(cx.listener(move |this, dragged: &DraggedNote, window, cx| {
-                            this.tree_drag_source = None;
-                            this.tree_drag_ghost = None;
-                            this.tree_hover_expand_folder = None;
-                            this.tree_hover_expand_task = None;
-                            if let Err(err) = this.move_entry_to_folder(
-                                &dragged.rel_path,
-                                dragged.is_folder,
-                                dragged.is_markdown,
-                                &drop_path,
-                                window,
-                                cx,
-                            ) {
-                                this.show_error_toast(err.to_string(), window, cx);
-                            }
-                        }))
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                                cx.stop_propagation();
-                                this.file_tree.select_path(&right_path);
-                                window.focus(&this.file_tree_focus);
-                                this.open_file_tree_folder_context_menu(
-                                    right_path.clone(),
-                                    event.position,
-                                    window,
-                                    cx,
-                                );
-                            }),
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.file_tree.select_path(&click_path);
-                            this.file_tree
-                                .toggle_folder(&folder_path, this.vault.as_deref());
-                            window.focus(&this.file_tree_focus);
-                            cx.notify();
-                        }))
-                        .child(chevron_icon.render(12.0, theme.text_muted))
-                        .child(Icon::Folder.render(TREE_ICON, theme.text_muted));
-
-                    if is_renaming {
-                        let rename_el = if let Some(rename) = inline_rename.as_ref() {
-                            render_line_input_text(rename.input(), theme, true, 14.0)
-                        } else {
-                            div()
-                        };
-                        folder_el = folder_el.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .px(px(4.0))
-                                .py(px(1.0))
-                                .rounded(px(3.0))
-                                .bg(theme.surface)
-                                .border_1()
-                                .border_color(theme.accent)
-                                .text_color(theme.text)
-                                .child(rename_el),
-                        );
-                    } else {
-                        let drag_payload = DraggedNote {
-                            rel_path: rel_path.clone(),
-                            label: name.clone(),
-                            is_folder: true,
-                            is_markdown: false,
-                        };
-                        let ghost_theme = theme.clone();
-                        let weak_view = cx.entity().downgrade();
-                        folder_el = folder_el
-                            .on_drag(drag_payload, move |dragged, _, _, cx| {
-                                let label = dragged.label.clone();
-                                let theme = ghost_theme.clone();
-                                let ghost = cx.new(|_| DraggedNoteGhost {
-                                    label,
-                                    is_folder: true,
-                                    target_folder: None,
-                                    theme,
-                                });
-                                let ghost_ref = ghost.clone();
-                                let source_path = dragged.rel_path.clone();
-                                let _ = weak_view.update(cx, |this, cx| {
-                                    this.tree_drag_source = Some(source_path);
-                                    this.tree_drag_ghost = Some(ghost_ref);
-                                    cx.notify();
-                                });
-                                ghost
-                            })
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(SharedString::from(name.clone())),
-                            )
-                            .when_some(
-                                self.file_tree
-                                    .folder_item_count(rel_path)
-                                    .filter(|&count| count > 0),
-                                |el, count| {
-                                    el.child(
-                                        div()
-                                            .flex_none()
-                                            .text_size(px(11.0))
-                                            .text_color(theme.text_muted)
-                                            .child(SharedString::from(count.to_string())),
-                                    )
-                                },
-                            );
-                    }
-                    list = list.child(folder_el);
-                }
-                FileTreeRow::File {
-                    rel_path,
-                    display_name,
-                    depth,
-                    is_markdown,
-                    ..
-                } => {
-                    let is_current = active_rel.as_deref() == Some(rel_path.as_path());
-                    let is_dragging = drag_source.as_deref() == Some(rel_path.as_path());
-                    let is_renaming = inline_rename
-                        .as_ref()
-                        .is_some_and(|r| r.rel_path == *rel_path);
-                    let indent = 8.0 + (*depth as f32) * TREE_INDENT;
-                    let click_path = rel_path.clone();
-                    let is_md = *is_markdown;
-                    let icon_color = if is_current {
-                        theme.accent
-                    } else {
-                        theme.text_muted
-                    };
-                    let label_color = if is_md {
-                        theme.text
-                    } else {
-                        theme.text_secondary
-                    };
-                    let mut row_el = div()
-                        .id(("file-tree-file", idx))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .h(px(TREE_ROW_H))
-                        .pl(px(indent + 17.0))
-                        .pr(px(8.0))
-                        .rounded(px(6.0))
-                        .text_size(px(13.0))
-                        .text_color(label_color)
-                        .cursor_pointer()
-                        .when(is_current, |el| el.font_weight(FontWeight::MEDIUM))
-                        .when(is_selected && tree_focused, |el| el.bg(theme.accent_soft))
-                        .when(is_current && !tree_focused, |el| el.bg(theme.hover))
-                        .when(
-                            !(is_selected && tree_focused) && !(is_current && !tree_focused),
-                            |el| el.hover(move |s| s.bg(hover_bg)),
-                        )
-                        .when(is_dragging, |el| el.opacity(0.45))
-                        .child(
-                            (if is_md { Icon::FileText } else { Icon::File })
-                                .render(TREE_ICON, icon_color),
-                        );
-
-                    if is_renaming {
-                        let rename_el = if let Some(rename) = inline_rename.as_ref() {
-                            render_line_input_text(rename.input(), theme, true, 14.0)
-                        } else {
-                            div()
-                        };
-                        row_el = row_el.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .px(px(4.0))
-                                .py(px(1.0))
-                                .rounded(px(3.0))
-                                .bg(theme.surface)
-                                .border_1()
-                                .border_color(theme.accent)
-                                .text_color(theme.text)
-                                .child(rename_el),
-                        );
-                    } else {
-                        row_el = row_el.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(SharedString::from(display_name.clone())),
-                        );
-                    }
-
-                    if !is_renaming {
-                        let drag_payload = DraggedNote {
-                            rel_path: rel_path.clone(),
-                            label: display_name.clone(),
-                            is_folder: false,
-                            is_markdown: is_md,
-                        };
-                        let ghost_theme = theme.clone();
-                        let weak_view = cx.entity().downgrade();
-                        row_el = row_el.on_drag(drag_payload, move |dragged, _, _, cx| {
-                            let label = dragged.label.clone();
-                            let theme = ghost_theme.clone();
-                            let ghost = cx.new(|_| DraggedNoteGhost {
-                                label,
-                                is_folder: false,
-                                target_folder: None,
-                                theme,
-                            });
-                            let ghost_ref = ghost.clone();
-                            let source_path = dragged.rel_path.clone();
-                            let _ = weak_view.update(cx, |this, cx| {
-                                this.tree_drag_source = Some(source_path);
-                                this.tree_drag_ghost = Some(ghost_ref);
-                                cx.notify();
-                            });
-                            ghost
-                        });
-                    }
-
-                    let right_file_path = rel_path.clone();
-                    list = list.child(
-                        row_el
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(
-                                    move |this, event: &gpui::MouseDownEvent, window, cx| {
-                                        cx.stop_propagation();
-                                        this.file_tree.select_path(&right_file_path);
-                                        window.focus(&this.file_tree_focus);
-                                        this.open_file_tree_file_context_menu(
-                                            right_file_path.clone(),
-                                            is_md,
-                                            event.position,
-                                            window,
-                                            cx,
-                                        );
-                                    },
-                                ),
-                            )
-                            .on_click(cx.listener(
-                                move |this, event: &gpui::ClickEvent, window, cx| {
-                                    this.file_tree.select_path(&click_path);
-                                    if is_md {
-                                        this.open_note_path(
-                                            &click_path,
-                                            event.modifiers().platform,
-                                            None,
-                                            window,
-                                            cx,
-                                        );
-                                    } else {
-                                        this.open_non_markdown_file(&click_path, window, cx);
-                                        window.focus(&this.file_tree_focus);
-                                        cx.notify();
-                                    }
-                                },
-                            )),
-                    );
-                }
-                FileTreeRow::EmptyFolder { depth, label, .. } => {
-                    let indent = 8.0 + (*depth as f32) * TREE_INDENT + 17.0;
-                    list = list.child(
-                        div()
-                            .id(("file-tree-empty-folder", idx))
-                            .flex()
-                            .items_center()
-                            .h(px(TREE_ROW_H))
-                            .pl(px(indent))
-                            .pr(px(8.0))
-                            .text_size(px(12.0))
-                            .text_color(theme.text_muted)
-                            .child(SharedString::from(label.clone())),
-                    );
-                }
-                FileTreeRow::EmptyVaultMessage => {
-                    list = list.child(
-                        div()
-                            .id("file-tree-empty-vault")
-                            .flex()
-                            .items_center()
-                            .h(px(TREE_ROW_H))
-                            .px(px(10.0))
-                            .text_size(px(12.5))
-                            .text_color(theme.text_muted)
-                            .child("No notes yet"),
-                    );
-                }
-                FileTreeRow::EmptyVaultNewNote => {
-                    list = list.child(
-                        div()
-                            .id("file-tree-empty-new-note")
-                            .flex()
-                            .items_center()
-                            .h(px(TREE_ROW_H))
-                            .px(px(10.0))
-                            .rounded(px(5.0))
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.accent)
-                            .when(is_selected && tree_focused, |el| el.bg(theme.accent_soft))
-                            .when(is_selected && !tree_focused, |el| el.bg(theme.hover))
-                            .child("New note \u{2318}N")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.new_note_in_folder(Path::new(""), window, cx);
-                            })),
-                    );
-                }
-            }
-        }
-
-        let resize_hover = theme.accent_line;
-        let resize_handle = div()
-            .id("file-tree-resize-handle")
-            .w(px(4.0))
-            .h_full()
-            .flex_none()
-            .cursor_col_resize()
-            .hover(move |s| s.bg(resize_hover))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                    this.sidebar_resizing = true;
-                    this.sidebar_resize_offset = f32::from(event.position.x) - this.sidebar_width;
-                    cx.stop_propagation();
-                }),
-            );
-
-        div()
-            .id("file-tree-sidebar")
-            .flex()
-            .flex_row()
-            .flex_none()
-            .w(px(self.sidebar_width))
-            .h_full()
-            .bg(theme.surface_2)
-            .border_r_1()
-            .border_color(theme.border)
-            .font_family(theme.ui_font_family)
-            .key_context("AnthologyFileTree")
-            .track_focus(&self.file_tree_focus)
-            .on_key_down(cx.listener(Self::on_file_tree_key_down))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .child(header)
-                    .child(list),
-            )
-            .child(resize_handle)
-    }
-
-    fn render_agenda_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = &self.theme;
-        let today = self.current_today();
-        let month = MONTHS[usize::from(today.month().unsigned_abs()) - 1];
-        let date_str = format!("{month} {}, {}", today.day(), today.year());
-
-        let (open_tasks, note_count, items, selected_index) = match self.agenda_state.as_ref() {
-            Some(agenda) => (
-                agenda.total_open_tasks(),
-                agenda.open_task_note_count(),
-                agenda.visible_items(),
-                agenda.selected_index(),
-            ),
-            None => (0, 0, Vec::new(), 0),
-        };
-        let summary = format!(
-            "{open_tasks} open {} in {note_count} {}",
-            if open_tasks == 1 { "task" } else { "tasks" },
-            if note_count == 1 { "note" } else { "notes" }
-        );
-
-        let tag_look = theme.pill_look(PillState::Tag);
-        let mut list = div()
-            .id("agenda-list")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .max_w(px(AGENDA_MAX_W))
-            .px(px(28.0))
-            .py(px(12.0))
-            .gap(px(2.0))
-            .overflow_y_scroll()
-            .track_scroll(&self.agenda_scroll);
-
-        if let Some(progress) = self.indexing_progress {
-            list =
-                list.child(self.render_indexing_progress(
-                    progress,
-                    "Scanning vault notes to build the Agenda.",
-                ));
-        } else if items.is_empty() {
-            list = list.child(
-                div()
-                    .py(px(24.0))
-                    .text_size(px(14.0))
-                    .text_color(theme.text_muted)
-                    .child("No open tasks in this vault."),
-            );
-        } else {
-            let mut last_upcoming_date: Option<Date> = None;
-            let hover_bg = theme.hover;
-            for (idx, item) in items.into_iter().enumerate() {
-                let is_selected = idx == selected_index;
-                match item {
-                    AgendaNavItem::Section {
-                        kind,
-                        count,
-                        flagged,
-                        collapsed,
-                    } => {
-                        if kind != SectionKind::Upcoming {
-                            last_upcoming_date = None;
-                        }
-                        let is_overdue = kind == SectionKind::Overdue;
-                        let chevron_icon = if collapsed {
-                            Icon::ChevronRight
-                        } else {
-                            Icon::ChevronDown
-                        };
-                        let header_color = if is_overdue {
-                            theme.danger
-                        } else {
-                            theme.text_secondary
-                        };
-                        let rule_color = if is_overdue {
-                            theme.danger_line
-                        } else {
-                            theme.border
-                        };
-                        list = list.child(
-                            div()
-                                .id(("agenda-section", idx))
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .h(px(AGENDA_SECTION_H))
-                                .mt(px(if idx == 0 { 0.0 } else { 10.0 }))
-                                .px(px(8.0))
-                                .rounded(px(5.0))
-                                .border_b_1()
-                                .border_color(rule_color)
-                                .cursor_pointer()
-                                .when(is_selected, |el| el.bg(theme.accent_soft))
-                                .when(!is_selected, |el| el.hover(move |s| s.bg(hover_bg)))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(6.0))
-                                        .text_size(px(12.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(header_color)
-                                        .child(chevron_icon.render(12.0, header_color))
-                                        .child(section_title(kind))
-                                        .child(
-                                            div()
-                                                .text_color(if is_overdue {
-                                                    theme.danger
-                                                } else {
-                                                    theme.text_muted
-                                                })
-                                                .font_weight(FontWeight::NORMAL)
-                                                .child(SharedString::from(count.to_string())),
-                                        )
-                                        .when(flagged > 0, |el| {
-                                            el.child(
-                                                div()
-                                                    .id(("agenda-section-flagged", idx))
-                                                    .flex()
-                                                    .flex_row()
-                                                    .items_center()
-                                                    .gap(px(4.0))
-                                                    .text_color(theme.danger)
-                                                    .tooltip(a11y_tooltip(
-                                                        agenda_section_flagged_label(flagged),
-                                                        theme.clone(),
-                                                    ))
-                                                    .child("\u{00B7}")
-                                                    .child(
-                                                        Icon::AlertTriangle
-                                                            .render(12.0, theme.danger),
-                                                    )
-                                                    .child(SharedString::from(flagged.to_string())),
-                                            )
-                                        }),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    if let Some(agenda) = this.agenda_state.as_mut() {
-                                        agenda.select(idx);
-                                        agenda.toggle_section(kind);
-                                    }
-                                    cx.notify();
-                                })),
-                        );
-                    }
-                    AgendaNavItem::Task(task) => {
-                        if task.section == SectionKind::Upcoming
-                            && let Some(placed) = task.dates.placement()
-                            && last_upcoming_date != Some(placed)
-                        {
-                            let is_first_group = last_upcoming_date.is_none();
-                            last_upcoming_date = Some(placed);
-                            let label = date_label(placed, today);
-                            let days_ahead = today
-                                .until(placed)
-                                .ok()
-                                .map(|span| span.get_days())
-                                .unwrap_or(0);
-                            let rel_suffix = if days_ahead > 1 && placed.year() == today.year() {
-                                Some(format!("in {days_ahead} days"))
-                            } else {
-                                None
-                            };
-                            list = list.child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .px(px(10.0))
-                                    .pt(px(if is_first_group { 6.0 } else { 10.0 }))
-                                    .pb(px(2.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.text_secondary)
-                                            .child(SharedString::from(label)),
-                                    )
-                                    .when_some(rel_suffix, |el, suffix| {
-                                        el.child(
-                                            div()
-                                                .text_size(px(11.5))
-                                                .text_color(theme.text_muted)
-                                                .child(SharedString::from(suffix)),
-                                        )
-                                    }),
-                            );
-                        }
-
-                        let jump_path = task.rel_path.clone();
-                        let jump_offset = task.byte_offset;
-                        let toggle_path = task.rel_path.clone();
-                        let toggle_offset = task.byte_offset;
-                        let is_overdue = task.section == SectionKind::Overdue;
-
-                        let priority_badge = match task.priority {
-                            Some(Priority::High) => Some(("!", theme.warning)),
-                            Some(Priority::Med) => Some(("\u{00B7}", theme.text_secondary)),
-                            Some(Priority::Low) => Some(("\u{2193}", theme.text_muted)),
-                            None => None,
-                        };
-
-                        let mut left = div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .min_w_0()
-                            .flex_1();
-
-                        left = left.child(
-                            div()
-                                .w(px(14.0))
-                                .flex()
-                                .flex_none()
-                                .items_center()
-                                .justify_center()
-                                .when_some(priority_badge, |slot, (mark, color)| {
-                                    slot.text_size(px(12.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(color)
-                                        .child(mark)
-                                }),
-                        );
-
-                        let checkbox_hover_border = theme.accent;
-                        left = left.child(
-                            div()
-                                .id(("agenda-checkbox", idx))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .w(px(AGENDA_CHECKBOX_SIZE))
-                                .h(px(AGENDA_CHECKBOX_SIZE))
-                                .flex_none()
-                                .rounded(px(3.5))
-                                .border_1()
-                                .border_color(theme.border_strong)
-                                .bg(theme.surface)
-                                .cursor_pointer()
-                                .hover(move |s| s.border_color(checkbox_hover_border))
-                                .tooltip(a11y_tooltip(LABEL_AGENDA_CHECKBOX, theme.clone()))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.toggle_agenda_task(&toggle_path, toggle_offset, cx);
-                                })),
-                        );
-
-                        left = left.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(13.5))
-                                .text_color(theme.text)
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(SharedString::from(task.title)),
-                        );
-
-                        if task.repeat.is_some() {
-                            left = left.child(
-                                div()
-                                    .id(("agenda-repeat", idx))
-                                    .flex_none()
-                                    .tooltip(a11y_tooltip(LABEL_AGENDA_REPEAT, theme.clone()))
-                                    .child(Icon::Repeat.render(12.0, theme.text_muted)),
-                            );
-                        }
-
-                        if task.flagged {
-                            left = left.child(
-                                div()
-                                    .id(("agenda-flagged", idx))
-                                    .flex_none()
-                                    .tooltip(a11y_tooltip(
-                                        agenda_ignored_token_label(None),
-                                        theme.clone(),
-                                    ))
-                                    .child(Icon::AlertTriangle.render(12.0, theme.danger)),
-                            );
-                        }
-
-                        for tag in task.inline_tags {
-                            left = left.child(
-                                div()
-                                    .flex_none()
-                                    .px(px(6.0))
-                                    .py(px(1.0))
-                                    .rounded(px(4.0))
-                                    .bg(tag_look.fill)
-                                    .text_size(px(11.0))
-                                    .text_color(tag_look.text)
-                                    .child(SharedString::from(tag)),
-                            );
-                        }
-
-                        let mut right = div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .flex_none()
-                            .pl(px(12.0));
-
-                        if task.section != SectionKind::Upcoming
-                            && let Some(when_label) = task.when_label
-                        {
-                            right = right.child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .when(is_overdue, |el| {
-                                        el.font_weight(FontWeight::MEDIUM).text_color(theme.danger)
-                                    })
-                                    .when(!is_overdue, |el| el.text_color(theme.text_muted))
-                                    .child(SharedString::from(when_label)),
-                            );
-                        }
-
-                        if let Some(due_badge) = task.due_badge {
-                            right = right.child(
-                                div()
-                                    .px(px(6.0))
-                                    .py(px(1.0))
-                                    .rounded(px(4.0))
-                                    .border_1()
-                                    .border_color(theme.pill_border)
-                                    .text_size(px(11.0))
-                                    .text_color(theme.pill_text)
-                                    .child(SharedString::from(due_badge)),
-                            );
-                        }
-
-                        right = right.child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(theme.text_muted)
-                                .child(SharedString::from(task.note_name)),
-                        );
-
-                        list = list.child(
-                            div()
-                                .id(("agenda-task", idx))
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .justify_between()
-                                .h(px(AGENDA_ROW_H))
-                                .px(px(10.0))
-                                .rounded(px(6.0))
-                                .cursor_pointer()
-                                .when(is_selected, |row| row.bg(theme.accent_soft))
-                                .when(!is_selected, |row| row.hover(move |s| s.bg(hover_bg)))
-                                .child(left)
-                                .child(right)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.agenda_open = false;
-                                    this.open_note_path(
-                                        &jump_path,
-                                        false,
-                                        Some(jump_offset),
-                                        window,
-                                        cx,
-                                    );
-                                })),
-                        );
-                    }
-                }
-            }
-        }
-
-        div()
-            .id("agenda-view")
-            .flex()
-            .flex_col()
-            .items_center()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .bg(theme.bg)
-            .font_family(theme.ui_font_family)
-            .track_focus(&self.agenda_focus)
-            .on_key_down(cx.listener(Self::on_agenda_key_down))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_end()
-                    .justify_between()
-                    .w_full()
-                    .max_w(px(AGENDA_MAX_W))
-                    .px(px(28.0))
-                    .pt(px(20.0))
-                    .pb(px(10.0))
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_end()
-                            .gap(px(10.0))
-                            .child(
-                                div()
-                                    .text_size(px(22.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.text)
-                                    .child("Agenda"),
-                            )
-                            .child(
-                                div()
-                                    .pb(px(3.0))
-                                    .text_size(px(13.0))
-                                    .text_color(theme.text_muted)
-                                    .child(SharedString::from(date_str)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .pb(px(3.0))
-                            .text_size(px(12.0))
-                            .text_color(theme.text_muted)
-                            .child(SharedString::from(summary)),
-                    ),
-            )
-            .child(list)
-            .child(if self.indexing_progress.is_some() {
-                render_keybind_footer(&[("\u{2318}J", "back to editor")], None, theme)
-            } else {
-                render_keybind_footer(
-                    &[
-                        ("\u{2191}\u{2193}", "move"),
-                        ("\u{2190}\u{2192}", "fold"),
-                        ("\u{2423}", "done"),
-                        ("\u{21A9}", "open"),
-                        ("\u{2318}J", "close"),
-                    ],
-                    None,
-                    theme,
-                )
-            })
-    }
-
-    fn render_indexing_progress(
+    pub(crate) fn render_indexing_progress(
         &self,
         progress: IndexingProgress,
         explanation: &'static str,
@@ -8013,7 +5913,7 @@ impl WorkspaceView {
         )
     }
 
-    fn render_right_panel_header(
+    pub(crate) fn render_right_panel_header(
         &self,
         versions_active: bool,
         cx: &mut Context<Self>,
@@ -8109,7 +6009,7 @@ impl WorkspaceView {
                             .child("Versions")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
-                                if !this.versions_panel_open {
+                                if !this.versions.is_open() {
                                     this.toggle_versions_panel(window, cx);
                                 }
                             })),
@@ -8243,7 +6143,7 @@ impl WorkspaceView {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.backlinks_state.select(idx);
-                            this.agenda_open = false;
+                            this.agenda.set_open(false);
                             this.open_note_path(&source_path, false, Some(offset), window, cx);
                         })),
                 );
@@ -8383,7 +6283,7 @@ impl WorkspaceView {
             .flex_none()
             .whitespace_nowrap();
 
-        if let Some(preview) = self.version_preview.as_ref() {
+        if let Some(preview) = self.versions.preview() {
             let formatted = format_version_timestamp(preview.entry.timestamp, now_secs);
             right = right.child(SharedString::from(format!(
                 "{formatted} \u{00B7} read-only preview"
@@ -8502,406 +6402,6 @@ impl WorkspaceView {
             .overflow_hidden()
             .child(left)
             .child(right)
-    }
-
-    fn render_preview_banner(
-        &self,
-        preview: &VersionPreview,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let theme = &self.theme;
-        let hover_bg = theme.hover;
-        let formatted = format_version_timestamp(preview.entry.timestamp, now_epoch_secs());
-        let label = format!(
-            "Previewing {} \u{00B7} {} \u{00B7} read-only",
-            formatted,
-            preview.entry.source_label()
-        );
-        div()
-            .id("version-preview-banner")
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .w_full()
-            .h(px(36.0))
-            .px(px(16.0))
-            .bg(theme.accent_soft)
-            .border_b_1()
-            .border_color(theme.accent_line)
-            .font_family(theme.ui_font_family)
-            .text_size(px(12.5))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .text_color(theme.text)
-                    .child(Icon::History.render(14.0, theme.accent))
-                    .child(SharedString::from(label)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .id("preview-back-to-current")
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(6.0))
-                            .h(px(24.0))
-                            .px(px(10.0))
-                            .rounded(px(5.0))
-                            .bg(theme.surface)
-                            .border_1()
-                            .border_color(theme.border_strong)
-                            .text_size(px(12.0))
-                            .text_color(theme.text)
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(hover_bg))
-                            .child("Back to current")
-                            .child(render_keycap("Esc", theme))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.exit_version_preview(window, cx);
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("preview-restore-version")
-                            .flex()
-                            .items_center()
-                            .h(px(24.0))
-                            .px(px(10.0))
-                            .rounded(px(5.0))
-                            .bg(theme.accent)
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.accent_ink)
-                            .cursor_pointer()
-                            .hover(|s| s.opacity(0.9))
-                            .child("Restore this version")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.restore_previewed_version(window, cx);
-                            })),
-                    ),
-            )
-    }
-
-    fn render_versions_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = &self.theme;
-        let hover_bg = theme.hover;
-        let now_secs = now_epoch_secs();
-        let panel = &self.versions_panel;
-        let selected = panel.selected_index();
-
-        let header = self.render_right_panel_header(true, cx);
-
-        let mut body = div()
-            .id("versions-list")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .track_scroll(&self.versions_scroll)
-            .py(px(6.0));
-
-        if panel.is_indexing() {
-            body = body.child(
-                div()
-                    .px(px(12.0))
-                    .py(px(12.0))
-                    .text_size(px(12.5))
-                    .text_color(theme.text_muted)
-                    .child("Indexing history\u{2026}"),
-            );
-        } else if panel.total_items() == 0 {
-            body = body.child(
-                div()
-                    .px(px(12.0))
-                    .py(px(12.0))
-                    .text_size(px(12.5))
-                    .text_color(theme.text_muted)
-                    .child("No previous versions yet"),
-            );
-        } else {
-            let mut global_idx = 0usize;
-            if !panel.snapshots().is_empty() {
-                body = body.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .px(px(12.0))
-                        .py(px(4.0))
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.text_secondary)
-                        .child("Auto-snapshots")
-                        .child(
-                            div()
-                                .font_weight(FontWeight::NORMAL)
-                                .text_color(theme.text_muted)
-                                .child(SharedString::from(panel.snapshots().len().to_string())),
-                        ),
-                );
-                for item in panel.snapshots() {
-                    let row_idx = global_idx;
-                    global_idx += 1;
-                    body = body.child(self.render_version_row(
-                        row_idx,
-                        item,
-                        row_idx == selected,
-                        now_secs,
-                        cx,
-                    ));
-                }
-            }
-            if !panel.git_commits().is_empty() {
-                body = body.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .px(px(12.0))
-                        .pt(px(10.0))
-                        .pb(px(4.0))
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.text_secondary)
-                        .child("Git commits")
-                        .child(
-                            div()
-                                .font_weight(FontWeight::NORMAL)
-                                .text_color(theme.text_muted)
-                                .child(SharedString::from(panel.git_commits().len().to_string())),
-                        ),
-                );
-                for item in panel.git_commits() {
-                    let row_idx = global_idx;
-                    global_idx += 1;
-                    body = body.child(self.render_version_row(
-                        row_idx,
-                        item,
-                        row_idx == selected,
-                        now_secs,
-                        cx,
-                    ));
-                }
-            }
-        }
-
-        let mut large_files_section: Option<gpui::Div> = None;
-
-        if !panel.large_files().is_empty() {
-            let count = panel.large_files().len();
-            let chevron_icon = if panel.large_files_expanded() {
-                Icon::ChevronDown
-            } else {
-                Icon::ChevronRight
-            };
-            let notice = if count == 1 {
-                "1 large file isn't kept in history".to_owned()
-            } else {
-                format!("{count} large files aren't kept in history")
-            };
-            let mut section = div()
-                .flex()
-                .flex_col()
-                .border_t_1()
-                .border_color(theme.border)
-                .px(px(12.0))
-                .py(px(6.0))
-                .gap(px(4.0))
-                .child(
-                    div()
-                        .id("versions-large-files-toggle")
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(4.0))
-                        .rounded(px(4.0))
-                        .text_size(px(11.0))
-                        .text_color(theme.text_muted)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg))
-                        .child(chevron_icon.render(11.0, theme.text_muted))
-                        .child(SharedString::from(notice))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.versions_panel.toggle_large_files();
-                            cx.notify();
-                        })),
-                );
-            if panel.large_files_expanded() {
-                for skipped in panel.large_files() {
-                    let size_label = skipped
-                        .size
-                        .map(format_byte_size)
-                        .unwrap_or_else(|| ">10 MiB".to_owned());
-                    section = section.child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .pl(px(14.0))
-                            .text_size(px(11.0))
-                            .text_color(theme.text_muted)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(SharedString::from(skipped.path.clone())),
-                            )
-                            .child(div().flex_none().child(SharedString::from(size_label))),
-                    );
-                }
-            }
-            large_files_section = Some(section);
-        }
-
-        div()
-            .id("previous-versions-panel")
-            .flex()
-            .flex_col()
-            .w(px(SIDE_PANEL_W))
-            .h_full()
-            .flex_none()
-            .bg(theme.surface_2)
-            .border_l_1()
-            .border_color(theme.border)
-            .font_family(theme.ui_font_family)
-            .track_focus(&self.versions_panel_focus)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    window.focus(&this.versions_panel_focus);
-                    cx.notify();
-                }),
-            )
-            .on_key_down(cx.listener(Self::on_versions_panel_key_down))
-            .child(header)
-            .child(body)
-            .children(large_files_section)
-    }
-
-    fn render_version_row(
-        &self,
-        index: usize,
-        item: &VersionListItem,
-        selected: bool,
-        now_secs: i64,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let theme = &self.theme;
-        let hover_bg = theme.hover;
-        let timestamp_label = format_version_timestamp(item.timestamp, now_secs);
-        let (icon, subtitle) = match item.source {
-            VersionSource::Snapshot => (Icon::History, "Auto-snapshot".to_owned()),
-            VersionSource::GitCommit => (
-                Icon::GitCommit,
-                format!("{} \u{00B7} {}", item.short_oid(), item.summary),
-            ),
-        };
-        let stats_el = item.stats.map(|stats| {
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(4.0))
-                .flex_none()
-                .font_family(theme.mono_font_family)
-                .text_size(px(11.0))
-                .child(
-                    div()
-                        .text_color(theme.diff_add_text)
-                        .child(SharedString::from(format!("+{}", stats.added))),
-                )
-                .child(
-                    div()
-                        .text_color(theme.diff_del_text)
-                        .child(SharedString::from(format!("\u{2212}{}", stats.removed))),
-                )
-        });
-        let entry = item.clone();
-        div()
-            .id(("version-row", index))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.0))
-            .h(px(VERSION_ROW_H))
-            .px(px(10.0))
-            .mx(px(6.0))
-            .rounded(px(6.0))
-            .cursor_pointer()
-            .when(selected, |row| row.bg(theme.accent_soft))
-            .when(!selected, |row| row.hover(move |s| s.bg(hover_bg)))
-            .child(icon.render(
-                14.0,
-                if selected {
-                    theme.accent
-                } else {
-                    theme.text_muted
-                },
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .justify_center()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.text)
-                                    .child(SharedString::from(timestamp_label)),
-                            )
-                            .children(stats_el),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(theme.text_muted)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(SharedString::from(subtitle)),
-                    ),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.versions_panel.select(index);
-                this.open_version_preview(entry.clone(), window, cx);
-            }))
     }
 
     fn render_modal(&self, now: Instant, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
@@ -10099,7 +7599,7 @@ impl WorkspaceView {
     }
 }
 
-fn vault_relative_path(vault_root: &Path, file_path: &Path) -> Option<PathBuf> {
+pub(crate) fn vault_relative_path(vault_root: &Path, file_path: &Path) -> Option<PathBuf> {
     if let Some(rel) = relative_session_path(vault_root, file_path) {
         return Some(PathBuf::from(rel));
     }
@@ -10176,7 +7676,7 @@ fn push_styled_run(
     }
 }
 
-fn render_line_input_text(
+pub(crate) fn render_line_input_text(
     input: &LineInput,
     theme: &EditorTheme,
     caret_visible: bool,
@@ -10319,7 +7819,7 @@ fn normalize_path_for_match(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-fn printable_input(keystroke: &gpui::Keystroke) -> Option<String> {
+pub(crate) fn printable_input(keystroke: &gpui::Keystroke) -> Option<String> {
     if let Some(ch) = keystroke.key_char.as_deref()
         && !ch.is_empty()
         && !ch.chars().any(char::is_control)
@@ -10352,29 +7852,26 @@ impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Instant::now();
         self.schedule_modal_blink(now, window, cx);
-        if self.tree_drag_source.is_some() && !cx.has_active_drag() {
-            self.tree_drag_source = None;
-            self.tree_drag_ghost = None;
-        }
+        self.sidebar.clear_stale_drag(cx.has_active_drag());
         let theme = self.theme.clone();
         self.ensure_tab_scrolls();
         let focused = self.workspace.focused_pane();
         let titlebar = self.render_titlebar(cx);
-        let main_area = if self.agenda_open {
+        let main_area = if self.agenda.is_open() {
             div()
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .child(self.render_agenda_view(cx))
+                .child(AgendaPanel::render(self, cx))
         } else {
             let pane_count = self.workspace.panes().len();
             let mut panes = div().flex().flex_row().flex_1().min_w_0().h_full();
             for pane in 0..pane_count {
                 let preview_banner_and_editor = self
-                    .version_preview
-                    .as_ref()
+                    .versions
+                    .preview()
                     .filter(|preview| {
                         pane == focused
                             && self.workspace.panes()[pane]
@@ -10383,7 +7880,7 @@ impl Render for WorkspaceView {
                     })
                     .map(|preview| {
                         (
-                            self.render_preview_banner(preview, cx),
+                            VersionsPanel::render_preview_banner(self, preview, cx),
                             preview.preview_editor.clone(),
                         )
                     });
@@ -10429,15 +7926,15 @@ impl Render for WorkspaceView {
             panes
         };
         let mut body = div().flex().flex_row().flex_1().w_full().min_h_0();
-        if self.sidebar_open {
-            body = body.child(self.render_file_tree_sidebar(window, cx));
+        if self.sidebar.is_open() {
+            body = body.child(SidebarPanel::render(self, window, cx));
         }
         body = body.child(main_area);
         if self.is_backlinks_panel_visible() {
             body = body.child(self.render_backlinks_panel(window, cx));
         }
         if self.is_versions_panel_visible() {
-            body = body.child(self.render_versions_panel(cx));
+            body = body.child(VersionsPanel::render(self, cx));
         }
         div()
             .relative()
@@ -10456,18 +7953,14 @@ impl Render for WorkspaceView {
                 }
             }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                if this.sidebar_resizing {
-                    this.sidebar_width = clamp_sidebar_width(
-                        f32::from(event.position.x) - this.sidebar_resize_offset,
-                    );
+                if this.sidebar.update_resize(f32::from(event.position.x)) {
                     cx.notify();
                 }
             }))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                    if this.sidebar_resizing {
-                        this.sidebar_resizing = false;
+                    if this.sidebar.finish_resize() {
                         this.save_session(cx);
                         cx.notify();
                     }
@@ -10476,8 +7969,7 @@ impl Render for WorkspaceView {
             .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                    if this.sidebar_resizing {
-                        this.sidebar_resizing = false;
+                    if this.sidebar.finish_resize() {
                         this.save_session(cx);
                         cx.notify();
                     }
@@ -10680,173 +8172,13 @@ impl WorkspaceView {
             .child(div().pt(px(10.0)).child(action_list))
     }
 
-    fn open_file_tree_file_context_menu(
-        &mut self,
-        rel_path: PathBuf,
-        is_markdown: bool,
-        position: gpui::Point<gpui::Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let parent_folder = rel_path.parent().map(Path::to_path_buf).unwrap_or_default();
-        let mut items = vec![ContextMenuItem::Action {
-            label: "Open",
-            shortcut: None,
-            destructive: false,
-            action: ContextMenuAction::OpenFile(rel_path.clone(), false),
-        }];
-        if is_markdown {
-            items.push(ContextMenuItem::Action {
-                label: "Open in Split",
-                shortcut: None,
-                destructive: false,
-                action: ContextMenuAction::OpenFile(rel_path.clone(), true),
-            });
-        }
-        items.extend([
-            ContextMenuItem::Separator,
-            ContextMenuItem::Action {
-                label: "New Note",
-                shortcut: Some("\u{2318}N"),
-                destructive: false,
-                action: ContextMenuAction::NewNoteInFolder(parent_folder.clone()),
-            },
-            ContextMenuItem::Action {
-                label: "New Folder",
-                shortcut: Some("\u{21E7}\u{2318}N"),
-                destructive: false,
-                action: ContextMenuAction::NewFolderInFolder(parent_folder),
-            },
-            ContextMenuItem::Separator,
-            ContextMenuItem::Action {
-                label: "Rename",
-                shortcut: Some("F2"),
-                destructive: false,
-                action: ContextMenuAction::RenameTreeEntry(rel_path.clone()),
-            },
-            ContextMenuItem::Action {
-                label: "Duplicate",
-                shortcut: None,
-                destructive: false,
-                action: ContextMenuAction::DuplicateFile(rel_path.clone()),
-            },
-            ContextMenuItem::Action {
-                label: "Reveal in Finder",
-                shortcut: None,
-                destructive: false,
-                action: ContextMenuAction::RevealInFinder(rel_path.clone()),
-            },
-            ContextMenuItem::Action {
-                label: "Copy Relative Path",
-                shortcut: None,
-                destructive: false,
-                action: ContextMenuAction::CopyRelativePath(rel_path.clone()),
-            },
-        ]);
-        if is_markdown {
-            items.push(ContextMenuItem::Action {
-                label: "Copy Link",
-                shortcut: None,
-                destructive: false,
-                action: ContextMenuAction::CopyLink(rel_path.clone()),
-            });
-        }
-        items.extend([
-            ContextMenuItem::Separator,
-            ContextMenuItem::Action {
-                label: "Move to Trash\u{2026}",
-                shortcut: Some("\u{2318}\u{232B}"),
-                destructive: true,
-                action: ContextMenuAction::TrashEntry(rel_path, false),
-            },
-        ]);
-        self.context_menu = Some(ContextMenuState { position, items });
-        window.focus(&self.context_menu_focus);
-        cx.notify();
-    }
-
-    fn open_file_tree_folder_context_menu(
-        &mut self,
-        rel_path: PathBuf,
-        position: gpui::Point<gpui::Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let items = vec![
-            ContextMenuItem::Action {
-                label: "New Note",
-                shortcut: Some("\u{2318}N"),
-                destructive: false,
-                action: ContextMenuAction::NewNoteInFolder(rel_path.clone()),
-            },
-            ContextMenuItem::Action {
-                label: "New Folder",
-                shortcut: Some("\u{21E7}\u{2318}N"),
-                destructive: false,
-                action: ContextMenuAction::NewFolderInFolder(rel_path.clone()),
-            },
-            ContextMenuItem::Separator,
-            ContextMenuItem::Action {
-                label: "Rename",
-                shortcut: Some("F2"),
-                destructive: false,
-                action: ContextMenuAction::RenameTreeEntry(rel_path.clone()),
-            },
-            ContextMenuItem::Action {
-                label: "Reveal in Finder",
-                shortcut: None,
-                destructive: false,
-                action: ContextMenuAction::RevealInFinder(rel_path.clone()),
-            },
-            ContextMenuItem::Action {
-                label: "Copy Relative Path",
-                shortcut: None,
-                destructive: false,
-                action: ContextMenuAction::CopyRelativePath(rel_path.clone()),
-            },
-            ContextMenuItem::Separator,
-            ContextMenuItem::Action {
-                label: "Move to Trash\u{2026}",
-                shortcut: Some("\u{2318}\u{232B}"),
-                destructive: true,
-                action: ContextMenuAction::TrashEntry(rel_path, true),
-            },
-        ];
-        self.context_menu = Some(ContextMenuState { position, items });
-        window.focus(&self.context_menu_focus);
-        cx.notify();
-    }
-
     pub fn open_file_tree_empty_context_menu(
         &mut self,
         position: gpui::Point<gpui::Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let items = vec![
-            ContextMenuItem::Action {
-                label: "New Note",
-                shortcut: Some("\u{2318}N"),
-                destructive: false,
-                action: ContextMenuAction::NewNoteInFolder(PathBuf::new()),
-            },
-            ContextMenuItem::Action {
-                label: "New Folder",
-                shortcut: Some("\u{21E7}\u{2318}N"),
-                destructive: false,
-                action: ContextMenuAction::NewFolderInFolder(PathBuf::new()),
-            },
-            ContextMenuItem::Separator,
-            ContextMenuItem::Action {
-                label: "Reveal in Finder",
-                shortcut: None,
-                destructive: false,
-                action: ContextMenuAction::RevealInFinder(PathBuf::new()),
-            },
-        ];
-        self.context_menu = Some(ContextMenuState { position, items });
-        window.focus(&self.context_menu_focus);
-        cx.notify();
+        SidebarPanel::open_empty_context_menu(self, position, window, cx);
     }
 
     fn open_tab_context_menu(
@@ -10960,8 +8292,12 @@ impl WorkspaceView {
                 self.new_folder_in_folder(&folder, window, cx);
             }
             ContextMenuAction::RenameTreeEntry(rel) => {
-                if self.file_tree.start_inline_rename_for_path(&rel) {
-                    window.focus(&self.file_tree_focus);
+                if self
+                    .sidebar
+                    .file_tree_mut()
+                    .start_inline_rename_for_path(&rel)
+                {
+                    self.sidebar.focus(window);
                     cx.notify();
                 }
             }
@@ -11125,7 +8461,6 @@ impl WorkspaceView {
         let current_font = self.settings.body_font_size;
         let current_vim = self.settings.vim_enabled;
         let current_lines = self.settings.line_numbers;
-        let current_outline = self.settings.show_outline;
 
         let theme_options = [
             ("System", ThemePreference::System, "settings-theme-system"),
@@ -11344,34 +8679,6 @@ impl WorkspaceView {
                 this.toggle_global_vim(window, cx);
             }));
 
-        let outline_toggle = div()
-            .id("settings-outline-toggle")
-            .px(px(12.0))
-            .h(px(26.0))
-            .flex()
-            .items_center()
-            .rounded(px(6.0))
-            .border_1()
-            .cursor_pointer()
-            .text_size(px(12.0))
-            .font_weight(FontWeight::MEDIUM)
-            .when(current_outline, |el| {
-                el.bg(theme.accent)
-                    .border_color(theme.accent)
-                    .text_color(theme.accent_ink)
-            })
-            .when(!current_outline, |el| {
-                el.bg(theme.surface_2)
-                    .border_color(theme.border_strong)
-                    .text_color(theme.text_secondary)
-                    .hover(move |s| s.bg(hover_bg))
-            })
-            .child(if current_outline { "Enabled" } else { "Off" })
-            .on_click(cx.listener(|this, _, window, cx| {
-                cx.stop_propagation();
-                this.toggle_outline(window, cx);
-            }));
-
         let sheet = div()
             .id("settings-sheet")
             .flex()
@@ -11420,76 +8727,11 @@ impl WorkspaceView {
                             })),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(theme.text)
-                            .child("Theme"),
-                    )
-                    .child(theme_group),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(theme.text)
-                            .child("Font Size"),
-                    )
-                    .child(font_controls),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(theme.text)
-                            .child("Vim Mode"),
-                    )
-                    .child(vim_toggle),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(theme.text)
-                            .child("Line Numbers"),
-                    )
-                    .child(lines_group),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(theme.text)
-                            .child("Document Outline"),
-                    )
-                    .child(outline_toggle),
-            );
+            .child(render_settings_row("Theme", theme_group, theme))
+            .child(render_settings_row("Font Size", font_controls, theme))
+            .child(render_settings_row("Vim Mode", vim_toggle, theme))
+            .child(render_settings_row("Line Numbers", lines_group, theme))
+            .child(self.render_outline_settings_row(cx));
 
         div()
             .id("settings-backdrop")

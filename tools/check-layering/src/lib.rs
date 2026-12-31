@@ -1,3 +1,7 @@
+pub mod ownership;
+pub mod ratchet;
+pub mod scan;
+
 pub const UI_PACKAGES: &[&str] = &["gpui", "wgpu", "winit", "parley", "cosmic-text", "metal"];
 
 pub const MARKDOWN_ORACLES: &[&str] = &["comrak", "pulldown-cmark"];

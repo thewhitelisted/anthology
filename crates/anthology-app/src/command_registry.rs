@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::ops::{Range, RangeInclusive};
 
-use anthology_parse::{BlockKind, Span, TaskState};
+use anthology_parse::{BlockKind, Span, TaskState, task_line_range};
 use anthology_text::{AppliedEdit, Content, Edit, Selection, SelectionKind};
 use anthology_vault::dates::{format_date, parse_date};
 use anthology_vault::repeat::{TaskDates, advance};
@@ -610,9 +610,7 @@ fn execute_task_command(
                 && let Ok((task_line, _)) = content.line_column(task.checkbox.start)
                 && line_span.contains(&task_line)
             {
-                let line_content = content
-                    .line_content_range(task_line)
-                    .unwrap_or(task.checkbox.start..text.len());
+                let line_content = task_line_range(&text, task);
                 let tokens = task_line_tokens(&block, &text, line_content.clone());
                 match (command, task.state) {
                     (TaskCommand::Cancel, TaskState::Open | TaskState::Done) => {
