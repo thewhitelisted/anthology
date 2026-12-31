@@ -2878,12 +2878,13 @@ mod spelling {
     #[test]
     fn an_own_operation_on_one_hard_link_restamps_a_link_respelled_outside() {
         type Own = fn(&mut Recorder<'_, Spelled<'_, ModelFs>>) -> Result<(), WatchError>;
+        type Listed = Vec<(&'static str, Meta)>;
         let stamped = Meta {
             ctime_ns: 2,
             ..file(3)
         };
         let recorded = [("a.md", file(3)), ("b.md", file(3)), ("c.md", file(4))];
-        let operations: [(&str, Vec<(&str, Meta)>, Own); 5] = [
+        let operations: [(&str, Listed, Own); 5] = [
             (
                 "rename a link",
                 vec![("d.md", stamped), ("c.md", file(4))],
@@ -2917,32 +2918,52 @@ mod spelling {
                 online_only: true,
                 ..stamped
             };
-            for (then, link, expected) in [
-                ("A.md", stamped, vec!["renamed a.md -> A.md file"]),
-                ("a.md", stamped, vec![]),
-                ("a.md", edited, vec!["changed a.md file"]),
-                ("a.md", evicted, vec!["changed a.md file"]),
+            let listed = |link: Meta, spelling: &'static str| -> Listed {
+                rest.iter()
+                    .map(|&(p, m)| (p, if m.ino == link.ino { link } else { m }))
+                    .chain([(spelling, link)])
+                    .collect()
+            };
+            for (during, then, later, event) in [
+                (stamped, "A.md", stamped, Some("renamed a.md -> A.md file")),
+                (stamped, "a.md", stamped, None),
+                (stamped, "a.md", edited, Some("changed a.md file")),
+                (stamped, "a.md", evicted, Some("changed a.md file")),
+                (
+                    edited,
+                    "A.md",
+                    edited,
+                    Some("renamed a.md -> A.md file +content"),
+                ),
+                (edited, "a.md", edited, Some("changed a.md file")),
+                (evicted, "A.md", evicted, Some("renamed a.md -> A.md file")),
+                (evicted, "a.md", evicted, Some("changed a.md file")),
             ] {
-                let mut at_own = rest.clone();
-                at_own.push(("A.md", stamped));
+                let known = Meta {
+                    ctime_ns: during.ctime_ns,
+                    ..file(3)
+                };
                 let mut shadow = shadow_of(&recorded);
                 own(&mut Recorder::new(
                     &mut shadow,
-                    &Spelled::new(&fs_of(&at_own)),
+                    &Spelled::new(&fs_of(&listed(during, "A.md"))),
                 ))
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
-                assert_eq!(shadow.get(Path::new("a.md")), Some(&stamped), "{name}");
+                assert_eq!(shadow.get(Path::new("a.md")), Some(&known), "{name}");
                 assert_eq!(shadow.get(Path::new("A.md")), None, "{name}");
 
-                let mut later: Vec<(&str, Meta)> = rest
-                    .iter()
-                    .map(|&(p, m)| (p, if m.ino == link.ino { link } else { m }))
-                    .collect();
-                later.push((then, link));
-                let batch = run(&mut shadow, &rescan(), &fs_of(&later));
-                let mut events = sorted_events(&batch);
-                events.retain(|e| !e.starts_with("changed d.md"));
-                assert_eq!(events, expected, "{name}, then listed as {then}");
+                let batch = run(&mut shadow, &rescan(), &fs_of(&listed(later, then)));
+                let new_link = rest.iter().any(|(p, _)| *p == "d.md");
+                let mut expected: Vec<&str> = event.into_iter().collect();
+                if new_link && later != known {
+                    expected.push("changed d.md file");
+                }
+                expected.sort_unstable();
+                assert_eq!(
+                    sorted_events(&batch),
+                    expected,
+                    "{name} with {during:?}, then {later:?} at {then}"
+                );
             }
 
             let mut replaced = rest.clone();
