@@ -139,10 +139,11 @@ pub use math_snippets::{
 pub use mouse_selection::{MouseSelection, Press, PressOutcome};
 pub use note_views::{NoteText, NoteView};
 pub use outline::{
-    OUTLINE_INDENT_STEP, OUTLINE_MARKER_GAP, OUTLINE_MAX_INDENT_LEVELS, OUTLINE_MAX_INSET,
-    OUTLINE_MIN_HEADINGS, OUTLINE_MIN_INSET, OUTLINE_RAIL_MIN_W, OUTLINE_RAIL_W,
-    OUTLINE_SCROLL_TOP_OFFSET, OutlineHeading, OutlineRail, active_heading_index,
-    available_left_margin, extract_document_headings, heading_indent_px, outline_rail,
+    OUTLINE_INDENT_STEP, OUTLINE_MARKER_GAP, OUTLINE_MAX_INDENT_LEVELS, OUTLINE_MIN_HEADINGS,
+    OUTLINE_MIN_INSET, OUTLINE_MIN_PANE_H, OUTLINE_RAIL_MIN_W, OUTLINE_RAIL_W,
+    OUTLINE_SCROLL_TOP_OFFSET, OutlineHeading, OutlineRail, OutlineRow, active_heading_index,
+    available_left_margin, extract_document_headings, heading_indent_px, listed_outline_start,
+    outline_rail, outline_scroll_to_show,
 };
 pub use quick_open::{QuickOpenMode, QuickOpenState};
 pub use session::{

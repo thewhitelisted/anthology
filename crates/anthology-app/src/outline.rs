@@ -4,8 +4,8 @@ use anthology_layout::Layout;
 use anthology_parse::{BlockKind, Document};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Bounds, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    Pixels, StatefulInteractiveElement, Styled, Window, canvas, div, px,
+    Bounds, Context, FontWeight, InteractiveElement, ParentElement, Pixels,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 
 use crate::editor_view::{CODE_BLOCK_PAD_X, EditorView, HEADING_HANG_MAX};
@@ -13,14 +13,21 @@ use crate::shaper::pixels_to_f32;
 use crate::ui_chrome::render_settings_row;
 use crate::workspace_view::{ToggleOutline, WorkspaceView};
 
-pub const OUTLINE_RAIL_W: f32 = 168.0;
+mod rail;
+mod rows;
+mod titles;
+
+pub(crate) use rail::OutlineRailState;
+pub use rows::{OutlineRow, listed_outline_start, outline_scroll_to_show};
+
+pub const OUTLINE_RAIL_W: f32 = 200.0;
 pub const OUTLINE_RAIL_MIN_W: f32 = 104.0;
-pub const OUTLINE_MIN_INSET: f32 = 16.0;
-pub const OUTLINE_MAX_INSET: f32 = 44.0;
-pub const OUTLINE_MARKER_GAP: f32 = 8.0;
+pub const OUTLINE_MIN_INSET: f32 = 14.0;
+pub const OUTLINE_MARKER_GAP: f32 = 4.0;
+pub const OUTLINE_MIN_PANE_H: f32 = 160.0;
 pub const OUTLINE_MIN_HEADINGS: usize = 2;
 pub const OUTLINE_INDENT_STEP: f32 = 10.0;
-pub const OUTLINE_MAX_INDENT_LEVELS: u8 = 4;
+pub const OUTLINE_MAX_INDENT_LEVELS: u8 = 2;
 pub const OUTLINE_SCROLL_TOP_OFFSET: f32 = 12.0;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,18 +49,7 @@ pub fn extract_document_headings(document: &Document, text: &str) -> Vec<Outline
         for idx in relative.preorder() {
             let node = &relative[idx];
             if let BlockKind::Heading { level, content } = &node.kind {
-                let mut parts = Vec::with_capacity(content.lines.len());
-                for line in &content.lines {
-                    let start = base.saturating_add(line.start);
-                    let end = base.saturating_add(line.end);
-                    if let Some(slice) = text.get(start..end) {
-                        let trimmed = slice.trim();
-                        if !trimmed.is_empty() {
-                            parts.push(trimmed);
-                        }
-                    }
-                }
-                let title = parts.join(" ");
+                let title = titles::heading_title(text, base, content, &node.inlines);
                 if title.is_empty() {
                     continue;
                 }
@@ -103,14 +99,13 @@ pub fn outline_rail(left_margin: f32) -> Option<OutlineRail> {
         return None;
     }
     let right_limit = left_margin + CODE_BLOCK_PAD_X - HEADING_HANG_MAX - OUTLINE_MARKER_GAP;
-    let width = (right_limit - OUTLINE_MIN_INSET).min(OUTLINE_RAIL_W);
-    if width < OUTLINE_RAIL_MIN_W {
-        return None;
-    }
-    let left = ((left_margin - OUTLINE_RAIL_W) * 0.5)
-        .clamp(OUTLINE_MIN_INSET, OUTLINE_MAX_INSET)
-        .min(right_limit - width);
-    Some(OutlineRail { left, width })
+    let width = (right_limit - OUTLINE_MIN_INSET)
+        .min(OUTLINE_RAIL_W)
+        .floor();
+    (width >= OUTLINE_RAIL_MIN_W).then_some(OutlineRail {
+        left: right_limit - width,
+        width,
+    })
 }
 
 impl EditorView {
@@ -157,7 +152,15 @@ impl EditorView {
         if outline_rail(self.outline_left_margin()).is_none() {
             return false;
         }
-        self.outline_headings().len() >= OUTLINE_MIN_HEADINGS
+        if self
+            .outline_rail
+            .area_height
+            .is_none_or(|height| height < OUTLINE_MIN_PANE_H)
+        {
+            return false;
+        }
+        let headings = self.outline_headings();
+        headings.len() - listed_outline_start(&headings) >= OUTLINE_MIN_HEADINGS
     }
 
     fn active_outline_offset(&self) -> usize {
@@ -218,113 +221,13 @@ impl EditorView {
     }
 
     pub(crate) fn render_root_bounds_tracker(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let editor = cx.entity();
-        canvas(
-            move |bounds, _, cx| {
-                editor.update(cx, |view, cx| {
-                    let prev_width = view.last_root_bounds.map(|b| b.size.width);
-                    view.last_root_bounds = Some(bounds);
-                    if prev_width != Some(bounds.size.width) && view.outline_enabled {
-                        cx.notify();
-                    }
-                });
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .inset_0()
-        .into_any_element()
-    }
-
-    pub(crate) fn render_contents_outline(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Option<gpui::AnyElement> {
-        if !self.outline_enabled {
-            return None;
-        }
-        let rail = outline_rail(self.outline_left_margin())?;
-        let headings = self.outline_headings();
-        if headings.len() < OUTLINE_MIN_HEADINGS {
-            return None;
-        }
-        let min_level = headings.iter().map(|h| h.level).min().unwrap_or(1);
-        let active_idx = active_heading_index(&headings, self.active_outline_offset());
-        let top_offset = 36.0;
-        let pane_height = self
-            .last_root_bounds
-            .map_or(600.0, |b| pixels_to_f32(b.size.height));
-        let max_list_h = (pane_height - top_offset - 56.0).max(120.0);
-
-        let text_color = self.theme.text;
-        let muted_color = self.theme.text_muted;
-        let ui_font = self.theme.ui_font_family;
-
-        let mut list = div()
-            .id("editor-contents-outline-list")
-            .flex()
-            .flex_col()
-            .gap(px(7.0))
-            .w_full()
-            .max_h(px(max_list_h))
-            .overflow_y_scroll();
-
-        for (idx, heading) in headings.iter().enumerate() {
-            let is_active = active_idx == Some(idx);
-            let indent = heading_indent_px(heading.level, min_level);
-            let target_offset = heading.content_offset;
-            let row = div()
-                .id(("editor-outline-heading", idx))
-                .w_full()
-                .pl(px(indent))
-                .font_family(ui_font)
-                .text_size(px(12.0))
-                .line_height(px(16.8))
-                .cursor_pointer()
-                .when(is_active, |el| {
-                    el.text_color(text_color)
-                        .font_weight(FontWeight::MEDIUM)
-                        .debug_selector(|| "editor-outline-active-heading".to_owned())
-                })
-                .when(!is_active, |el| {
-                    el.text_color(muted_color)
-                        .hover(move |s| s.text_color(text_color))
-                })
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.jump_to_heading(target_offset, window, cx);
-                    }),
-                )
-                .child(heading.title.clone());
-            list = list.child(row);
-        }
-
-        Some(
-            div()
-                .id("editor-contents-outline")
-                .absolute()
-                .top(px(top_offset))
-                .left(px(rail.left))
-                .w(px(rail.width))
-                .flex()
-                .flex_col()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                })
-                .child(
-                    div()
-                        .font_family(ui_font)
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(text_color)
-                        .mb(px(10.0))
-                        .child("Contents"),
-                )
-                .child(list)
-                .into_any_element(),
-        )
+        self.bounds_tracker(cx, |view, bounds, cx| {
+            let prev_width = view.last_root_bounds.map(|b| b.size.width);
+            view.last_root_bounds = Some(bounds);
+            if prev_width != Some(bounds.size.width) && view.outline_enabled {
+                cx.notify();
+            }
+        })
     }
 }
 
@@ -506,17 +409,18 @@ mod tests {
         assert_eq!(available_left_margin(1200.0, 748.0), 226.0);
         assert_eq!(available_left_margin(600.0, 748.0), 0.0);
         let rail = |margin| outline_rail(margin).map(|rail| (rail.left, rail.width));
-        assert_eq!(rail(185.9), None);
-        assert_eq!(rail(186.0), Some((16.0, 104.0)));
-        assert_eq!(rail(196.0), Some((16.0, 114.0)));
-        assert_eq!(rail(250.0), Some((16.0, 168.0)));
-        assert_eq!(rail(260.0), Some((26.0, 168.0)));
-        assert_eq!(rail(400.0), Some((44.0, 168.0)));
+        assert_eq!(rail(179.9), None);
+        assert_eq!(rail(180.0), Some((14.0, 104.0)));
+        assert_eq!(rail(196.0), Some((14.0, 120.0)));
+        assert_eq!(rail(196.5), Some((14.5, 120.0)));
+        assert_eq!(rail(276.0), Some((14.0, 200.0)));
+        assert_eq!(rail(400.0), Some((138.0, 200.0)));
         assert_eq!(rail(f32::NAN), None);
         assert_eq!(rail(f32::INFINITY), None);
         assert_eq!(heading_indent_px(2, 2), 0.0);
         assert_eq!(heading_indent_px(3, 2), 10.0);
-        assert_eq!(heading_indent_px(6, 1), 40.0);
+        assert_eq!(heading_indent_px(4, 2), 20.0);
+        assert_eq!(heading_indent_px(6, 1), 20.0);
     }
 
     #[test]

@@ -98,6 +98,8 @@ pub struct A11yTooltip {
 impl Render for A11yTooltip {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .debug_selector(|| "a11y-tooltip".to_owned())
+            .max_w(px(420.0))
             .px(px(8.0))
             .py(px(4.0))
             .rounded(px(5.0))

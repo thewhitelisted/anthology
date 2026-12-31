@@ -78,6 +78,7 @@ use editing_helpers::{
 const EDITOR_PADDING_X: f32 = 52.0;
 pub const CODE_BLOCK_PAD_X: f32 = 14.0;
 pub const HEADING_HANG_MAX: f32 = 72.0;
+pub(crate) const CANVAS_PAD_Y: f32 = 28.0;
 
 actions!(
     anthology_editor,
@@ -422,6 +423,7 @@ pub struct EditorView {
     line_numbers: LineNumbersMode,
     pub(crate) outline_enabled: bool,
     pub(crate) outline_jump_pending: bool,
+    pub(crate) outline_rail: crate::outline::OutlineRailState,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -500,6 +502,7 @@ impl EditorView {
             line_numbers: LineNumbersMode::Off,
             outline_enabled: true,
             outline_jump_pending: false,
+            outline_rail: Default::default(),
         }
     }
 
@@ -3836,7 +3839,7 @@ pub fn heading_hang_offset(line: &VisualLineLayout) -> f32 {
     0.0
 }
 
-fn run_baseline_offset(shaped: &ShapedLine, line_height: f32) -> f32 {
+pub(crate) fn run_baseline_offset(shaped: &ShapedLine, line_height: f32) -> f32 {
     (line_height + pixels_to_f32(shaped.ascent) - pixels_to_f32(shaped.descent)) * 0.5
 }
 
@@ -7091,7 +7094,7 @@ impl Render for EditorView {
                         .flex()
                         .justify_center()
                         .px(px(EDITOR_PADDING_X - CODE_BLOCK_PAD_X))
-                        .py(px(28.0))
+                        .py(px(CANVAS_PAD_Y))
                         .cursor(self.hovered_cursor)
                         .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                             if !*hovered {
@@ -7114,7 +7117,8 @@ impl Render for EditorView {
                                 }),
                         ),
                 )
-                .children(self.render_contents_outline(cx));
+                .child(self.render_outline_area_tracker(cx))
+                .children(self.render_contents_outline(window, cx));
             if let Some((geom, _)) = self.current_scrollbar_geometry() {
                 let active = self.scrollbar_dragging || self.scrollbar_hovered;
                 let thumb_w = if active { 8.0 } else { 6.0 };
