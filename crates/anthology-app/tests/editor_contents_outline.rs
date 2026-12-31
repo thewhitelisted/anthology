@@ -7,9 +7,10 @@ use anthology_app::{
     OUTLINE_SCROLL_TOP_OFFSET, ToggleOutline, WorkspaceView, bind_editor_keys, bind_quit,
     bind_workspace_keys, extract_document_headings, outline_left_inset,
 };
+use anthology_vim::Mode;
 use gpui::{
-    Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px,
-    size,
+    Entity, EntityInputHandler, Modifiers, MouseButton, Pixels, Point, ScrollDelta,
+    ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, point, px, size,
 };
 use jiff::civil::{Date, date};
 
@@ -287,4 +288,108 @@ fn outline_rows_follow_restored_text(cx: &mut TestAppContext) {
         );
         assert_eq!(v.active_outline_heading_index(), Some(2));
     });
+}
+
+fn open_long_guide<'a>(
+    cx: &'a mut TestAppContext,
+    root: &Path,
+) -> (Entity<EditorView>, &'a mut VisualTestContext) {
+    let (workspace, cx) = open_workspace(cx, root, "notes/guide.md");
+    cx.simulate_resize(size(px(1480.0), px(640.0)));
+    cx.run_until_parked();
+    let editor = workspace.read_with(cx, |w, _| w.focused_editor().cloned().expect("editor"));
+    (editor, cx)
+}
+
+#[gpui::test]
+fn first_frame_after_an_outline_click_paints_the_clicked_heading_as_active(
+    cx: &mut TestAppContext,
+) {
+    let dir = seed_vault_with_doc(&long_document_with_headings());
+    let (editor, cx) = open_long_guide(cx, dir.path());
+
+    for row in [2, 0, 1] {
+        let position = outline_row_point(&editor, row, cx);
+        cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
+        let painted = cx
+            .debug_bounds("editor-outline-active-heading")
+            .expect("an active heading is painted");
+        assert!(
+            painted.contains(&position),
+            "row {row} was clicked at {position:?} but {painted:?} is painted as active"
+        );
+        cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
+    }
+}
+
+#[gpui::test]
+fn scrolling_after_an_outline_jump_is_not_undone_by_the_next_paint(cx: &mut TestAppContext) {
+    let dir = seed_vault_with_doc(&long_document_with_headings());
+    let (editor, cx) = open_long_guide(cx, dir.path());
+    let row = outline_row_point(&editor, 1, cx);
+    cx.simulate_click(row, Modifiers::none());
+    cx.run_until_parked();
+    let jumped = editor.read_with(cx, |v, _| v.note().text().scroll_y());
+    assert!(jumped > 100.0);
+
+    let center = editor.read_with(cx, |v, _| v.root_bounds().expect("root bounds").center());
+    cx.simulate_event(ScrollWheelEvent {
+        position: center,
+        delta: ScrollDelta::Pixels(point(px(0.0), px(-400.0))),
+        modifiers: Modifiers::none(),
+        touch_phase: TouchPhase::Moved,
+    });
+    editor.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    assert_eq!(
+        editor.read_with(cx, |v, _| v.note().text().scroll_y()),
+        jumped + 400.0
+    );
+}
+
+#[gpui::test]
+fn outline_click_closes_popover_and_context_menu_and_ends_composition(cx: &mut TestAppContext) {
+    let dir = seed_vault_with_doc(&long_document_with_headings());
+    let (editor, cx) = open_long_guide(cx, dir.path());
+
+    editor.update(cx, |v, cx| v.open_date_popover(cx));
+    cx.run_until_parked();
+    assert!(editor.read_with(cx, |v, _| v.inline_date_popover().is_some()));
+    let row = outline_row_point(&editor, 1, cx);
+    cx.simulate_click(row, Modifiers::none());
+    assert!(!editor.read_with(cx, |v, _| v.has_inline_popover()));
+
+    editor.update(cx, |v, cx| v.open_context_menu_at(700.0, 300.0, None, cx));
+    editor.update_in(cx, |v, window, cx| {
+        v.jump_to_heading(0, window, cx);
+        assert!(!v.has_context_menu());
+        v.replace_and_mark_text_in_range(None, "x", None, window, cx);
+        assert!(v.marked_text_range(window, cx).is_some());
+        v.jump_to_heading(0, window, cx);
+        assert!(v.marked_text_range(window, cx).is_none());
+    });
+}
+
+#[gpui::test]
+fn outline_click_leaves_visual_mode_with_a_plain_caret_on_the_heading(cx: &mut TestAppContext) {
+    let dir = seed_vault_with_doc(&long_document_with_headings());
+    let (editor, cx) = open_long_guide(cx, dir.path());
+    editor.update(cx, |v, cx| v.set_vim_enabled(true, cx));
+    cx.simulate_keystrokes("v l l");
+    assert!(matches!(
+        editor.read_with(cx, |v, _| v.vim().mode()),
+        Mode::Visual(_)
+    ));
+
+    let target = editor.read_with(cx, |v, _| v.outline_headings()[1].content_offset);
+    let row = outline_row_point(&editor, 1, cx);
+    cx.simulate_click(row, Modifiers::none());
+    editor.update(cx, |v, _| {
+        assert_eq!(v.vim().mode(), Mode::Normal);
+        assert_eq!(v.note().text().cursor_offset(), target);
+        assert!(v.state().selected_range().is_empty());
+    });
+    cx.simulate_keystrokes("x");
+    let text = editor.read_with(cx, |v, _| v.note().text().text());
+    assert!(text.contains("## rchitecture\n"));
 }

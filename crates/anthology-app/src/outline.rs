@@ -150,6 +150,9 @@ impl EditorView {
 
     fn active_outline_offset(&self) -> usize {
         let caret = self.note.text().cursor_offset();
+        if self.outline_jump_pending {
+            return caret;
+        }
         let Some(layout) = self.last_layout.as_ref() else {
             return caret;
         };
@@ -184,11 +187,10 @@ impl EditorView {
         while target > 0 && !text.is_char_boundary(target) {
             target -= 1;
         }
-        self.note.state().set_caret(target);
+        self.dismiss_overlays_and_jump_to_offset(target, cx);
         self.blink.input(Instant::now());
         window.focus(&self.focus_handle);
         self.outline_jump_pending = true;
-        cx.notify();
     }
 
     pub(crate) fn finish_outline_jump(&mut self, layout: &mut Layout) {
@@ -268,7 +270,9 @@ impl EditorView {
                 .line_height(px(16.8))
                 .cursor_pointer()
                 .when(is_active, |el| {
-                    el.text_color(text_color).font_weight(FontWeight::MEDIUM)
+                    el.text_color(text_color)
+                        .font_weight(FontWeight::MEDIUM)
+                        .debug_selector(|| "editor-outline-active-heading".to_owned())
                 })
                 .when(!is_active, |el| {
                     el.text_color(muted_color)

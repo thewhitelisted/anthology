@@ -2761,6 +2761,20 @@ impl EditorView {
         cx.notify();
     }
 
+    pub(crate) fn dismiss_overlays_and_jump_to_offset(
+        &mut self,
+        offset: usize,
+        cx: &mut Context<Self>,
+    ) {
+        self.catch_up_with_other_views();
+        self.inline_popover = None;
+        self.context_menu = None;
+        self.vim.leave_visual(offset, &mut self.note.state());
+        self.jump_to_offset(offset, cx);
+        self.snippets
+            .on_cursor_moved(self.note.state().selection().head);
+    }
+
     pub fn apply_restored_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
         self.catch_up_with_other_views();
         self.marked_range = None;
