@@ -2876,6 +2876,109 @@ mod spelling {
     }
 
     #[test]
+    fn an_own_operation_on_one_hard_link_restamps_a_link_respelled_outside() {
+        type Own = fn(&mut Recorder<'_, Spelled<'_, ModelFs>>) -> Result<(), WatchError>;
+        type Listed = Vec<(&'static str, Meta)>;
+        let stamped = Meta {
+            ctime_ns: 2,
+            ..file(3)
+        };
+        let recorded = [("a.md", file(3)), ("b.md", file(3)), ("c.md", file(4))];
+        let operations: [(&str, Listed, Own); 5] = [
+            (
+                "rename a link",
+                vec![("d.md", stamped), ("c.md", file(4))],
+                |own| own.renamed(Path::new("b.md"), Path::new("d.md")),
+            ),
+            ("rename over a link", vec![("b.md", file(4))], |own| {
+                own.renamed(Path::new("c.md"), Path::new("b.md"))
+            }),
+            ("remove a link", vec![("c.md", file(4))], |own| {
+                own.removed(Path::new("b.md"))
+            }),
+            (
+                "replace a link",
+                vec![("b.md", file(5)), ("c.md", file(4))],
+                |own| own.wrote(Path::new("b.md"), file(5)),
+            ),
+            (
+                "replace a link in a batch",
+                vec![("b.md", file(5)), ("c.md", file(4))],
+                |own| own.wrote_all(&[(PathBuf::from("b.md"), file(5))]),
+            ),
+        ];
+        for (name, rest, own) in operations {
+            let edited = Meta {
+                size: 9,
+                mtime_ns: 3,
+                ctime_ns: 3,
+                ..file(3)
+            };
+            let evicted = Meta {
+                online_only: true,
+                ..stamped
+            };
+            let listed = |link: Meta, spelling: &'static str| -> Listed {
+                rest.iter()
+                    .map(|&(p, m)| (p, if m.ino == link.ino { link } else { m }))
+                    .chain([(spelling, link)])
+                    .collect()
+            };
+            for (during, then, later, event) in [
+                (stamped, "A.md", stamped, Some("renamed a.md -> A.md file")),
+                (stamped, "a.md", stamped, None),
+                (stamped, "a.md", edited, Some("changed a.md file")),
+                (stamped, "a.md", evicted, Some("changed a.md file")),
+                (
+                    edited,
+                    "A.md",
+                    edited,
+                    Some("renamed a.md -> A.md file +content"),
+                ),
+                (edited, "a.md", edited, Some("changed a.md file")),
+                (evicted, "A.md", evicted, Some("renamed a.md -> A.md file")),
+                (evicted, "a.md", evicted, Some("changed a.md file")),
+            ] {
+                let known = Meta {
+                    ctime_ns: during.ctime_ns,
+                    ..file(3)
+                };
+                let mut shadow = shadow_of(&recorded);
+                own(&mut Recorder::new(
+                    &mut shadow,
+                    &Spelled::new(&fs_of(&listed(during, "A.md"))),
+                ))
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert_eq!(shadow.get(Path::new("a.md")), Some(&known), "{name}");
+                assert_eq!(shadow.get(Path::new("A.md")), None, "{name}");
+
+                let batch = run(&mut shadow, &rescan(), &fs_of(&listed(later, then)));
+                let new_link = rest.iter().any(|(p, _)| *p == "d.md");
+                let mut expected: Vec<&str> = event.into_iter().collect();
+                if new_link && later != known {
+                    expected.push("changed d.md file");
+                }
+                expected.sort_unstable();
+                assert_eq!(
+                    sorted_events(&batch),
+                    expected,
+                    "{name} with {during:?}, then {later:?} at {then}"
+                );
+            }
+
+            let mut replaced = rest.clone();
+            replaced.push(("A.md", Meta { ino: 8, ..stamped }));
+            let mut shadow = shadow_of(&recorded);
+            own(&mut Recorder::new(
+                &mut shadow,
+                &Spelled::new(&fs_of(&replaced)),
+            ))
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(shadow.get(Path::new("a.md")), Some(&file(3)), "{name}");
+        }
+    }
+
+    #[test]
     fn an_external_delete_then_an_own_create_under_another_spelling_is_reported_as_a_rename() {
         let disk = fs_of(&[("a.md", file(9))]);
         let mut shadow = shadow_of(&[("A.md", file(3))]);
