@@ -170,6 +170,7 @@ fn every_lean_suite_is_audited_and_ci_runs_every_lean_program() {
 #[test]
 fn ci_runs_every_required_check() {
     assert_none(&workflow::violations(&read(workflow::PATH)));
+    assert_none(&workflow::retry_violations(&read(workflow::RETRY_PATH)));
 }
 
 fn design_tokens() -> serde_json::Value {
