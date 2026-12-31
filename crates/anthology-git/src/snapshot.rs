@@ -7,11 +7,10 @@ use std::time::{Duration, Instant};
 use git2::{ErrorCode, Oid, Repository};
 
 use crate::error::GitError;
-use crate::history::diff_tree_versions;
 use crate::repo::{SNAPSHOT_REF, SnapshotRepo};
-use crate::stat_cache::{StatCache, StatCacheEntry, lstat_path};
-use crate::traits::{DirtyEntry, EntryKind, VersionSink};
-use crate::tree::{TreeChange, apply_tree_changes, collect_tree_blob_paths};
+use crate::stat_cache::{DiskStat, StatCache, StatCacheEntry, lstat_path};
+use crate::traits::{DirtyEntry, EntryKind, FileVersionRecord, VersionSink};
+use crate::tree::{TreeChange, apply_tree_changes_with_diff, collect_tree_blob_paths};
 
 pub const MAX_NON_MARKDOWN_BYTES: u64 = 10 * 1024 * 1024;
 const NANOS_PER_SEC: i128 = 1_000_000_000;
@@ -432,33 +431,27 @@ impl SnapshotEngine {
         files_hashed: &mut usize,
         cache_hits: &mut usize,
     ) -> Result<(), GitError> {
-        if has_symlink_component(self.repo.vault_root(), rel_path)? {
-            skipped.push(SkippedFile {
-                path: rel_path.to_owned(),
-                size: None,
-                reason: SkipReason::Symlink,
-            });
-            return Ok(());
-        }
-        let abs_path = self.repo.vault_root().join(rel_path);
-        let Some(stat) = lstat_path(&abs_path)? else {
-            self.stat_cache.remove(repo_path);
-            changes.insert(repo_path.to_owned(), TreeChange::Remove);
-            return Ok(());
+        let (abs_path, stat) = match lstat_checked_path(self.repo.vault_root(), rel_path)? {
+            CheckedPath::Symlink => {
+                skipped.push(SkippedFile {
+                    path: rel_path.to_owned(),
+                    size: None,
+                    reason: SkipReason::Symlink,
+                });
+                return Ok(());
+            }
+            CheckedPath::Missing => {
+                self.stat_cache.remove(repo_path);
+                changes.insert(repo_path.to_owned(), TreeChange::Remove);
+                return Ok(());
+            }
+            CheckedPath::Present(path, stat) => (path, stat),
         };
         if stat.online_only {
             skipped.push(SkippedFile {
                 path: rel_path.to_owned(),
                 size: Some(stat.size),
                 reason: SkipReason::OnlineOnly,
-            });
-            return Ok(());
-        }
-        if stat.is_symlink {
-            skipped.push(SkippedFile {
-                path: rel_path.to_owned(),
-                size: None,
-                reason: SkipReason::Symlink,
             });
             return Ok(());
         }
@@ -583,7 +576,8 @@ impl SnapshotEngine {
                 None => None,
             };
 
-            let new_tree_oid = apply_tree_changes(self.repo.repo(), prev_tree_oid, changes)?;
+            let (new_tree_oid, changed_blobs) =
+                apply_tree_changes_with_diff(self.repo.repo(), prev_tree_oid, changes)?;
 
             let no_initial_content = prev_tree_oid.is_none()
                 && changes
@@ -609,25 +603,26 @@ impl SnapshotEngine {
                 message,
             ) {
                 Ok(commit_oid) => {
-                    let prev_tree = match prev_tree_oid {
-                        Some(oid) => Some(self.repo.repo().find_tree(oid)?),
-                        None => None,
-                    };
-                    let new_tree = self.repo.repo().find_tree(new_tree_oid)?;
-                    let versions = diff_tree_versions(
-                        &self.repo,
-                        prev_tree.as_ref(),
-                        &new_tree,
-                        commit_oid,
-                        timestamp_secs,
-                    )?;
+                    let commit_oid_str = commit_oid.to_string();
+                    let mut versions = Vec::with_capacity(changed_blobs.len());
+                    for (repo_rel, blob_oid) in changed_blobs {
+                        let Some(vault_rel) = self.repo.from_repo_path(&repo_rel) else {
+                            continue;
+                        };
+                        versions.push(FileVersionRecord {
+                            path: vault_rel,
+                            commit_oid: commit_oid_str.clone(),
+                            blob_oid: blob_oid.to_string(),
+                            timestamp: timestamp_secs,
+                        });
+                    }
                     let versions_recorded = versions.len();
                     if !versions.is_empty() {
                         sink.record_versions(&versions)
                             .map_err(|err| GitError::VersionSink(err.to_string()))?;
                     }
                     return Ok(SnapshotOutcome {
-                        commit_oid: Some(commit_oid.to_string()),
+                        commit_oid: Some(commit_oid_str),
                         tree_oid: new_tree_oid.to_string(),
                         files_hashed,
                         cache_hits,
@@ -644,17 +639,27 @@ impl SnapshotEngine {
     }
 }
 
-fn has_symlink_component(vault_root: &Path, rel_path: &str) -> Result<bool, GitError> {
+enum CheckedPath {
+    Symlink,
+    Missing,
+    Present(std::path::PathBuf, DiskStat),
+}
+
+fn lstat_checked_path(vault_root: &Path, rel_path: &str) -> Result<CheckedPath, GitError> {
     let mut current = vault_root.to_path_buf();
+    let mut last_stat = None;
     for component in rel_path.split('/') {
         current.push(component);
         match lstat_path(&current)? {
-            Some(stat) if stat.is_symlink => return Ok(true),
-            Some(_) => {}
-            None => return Ok(false),
+            Some(stat) if stat.is_symlink => return Ok(CheckedPath::Symlink),
+            Some(stat) => last_stat = Some(stat),
+            None => return Ok(CheckedPath::Missing),
         }
     }
-    Ok(false)
+    match last_stat {
+        Some(stat) => Ok(CheckedPath::Present(current, stat)),
+        None => Ok(CheckedPath::Missing),
+    }
 }
 
 fn check_deadline(deadline: Option<Instant>) -> Result<(), GitError> {

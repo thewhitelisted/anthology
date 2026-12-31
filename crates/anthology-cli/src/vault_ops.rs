@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use anthology_parse::{BlockKind, line_content, parse};
+use anthology_parse::{BlockKind, parse, task_line_range};
 use anthology_text::Edit as TextEdit;
 use anthology_vault::agenda::{Priority, Task, agenda};
 use anthology_vault::dates::{format_date, parse_date};
@@ -679,7 +679,7 @@ pub fn run_done(
             let Some(task) = item.task else {
                 continue;
             };
-            let line = line_content(text, task.checkbox.start);
+            let line = task_line_range(text, task);
             if line == target_range {
                 matched = Some((block, task, line));
                 break;

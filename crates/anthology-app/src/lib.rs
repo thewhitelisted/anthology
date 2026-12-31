@@ -1,12 +1,16 @@
 pub mod a11y;
+pub mod agenda_panel;
 pub mod agenda_view;
 pub mod backlinks;
 pub mod caret_blink;
 pub mod clock;
+mod code_highlight;
 pub mod command_palette;
 pub mod command_registry;
 pub mod crash_log;
 pub mod date_popover;
+mod editor_banners;
+mod editor_images;
 pub mod editor_state;
 pub mod editor_view;
 pub mod emphasis_word;
@@ -16,6 +20,7 @@ pub mod fonts;
 pub mod full_text_search;
 pub mod fuzzy_finder;
 pub mod icons;
+pub mod images;
 pub mod integrity;
 pub mod launch;
 pub mod layout_adapter;
@@ -31,6 +36,7 @@ pub mod quick_open;
 pub mod session;
 pub mod settings;
 pub mod shaper;
+pub mod sidebar_panel;
 pub mod task_feedback;
 pub mod task_line;
 pub mod theme;
@@ -39,6 +45,7 @@ pub mod vault;
 pub mod vault_picker;
 pub mod vault_picker_window;
 pub mod versions;
+pub mod versions_panel;
 pub mod vim_host;
 pub mod workspace;
 pub mod workspace_view;
@@ -52,6 +59,7 @@ pub use a11y::{
     modal_animation_duration, parse_reduced_motion_value, prefers_reduced_motion,
     resolve_reduced_motion,
 };
+pub use agenda_panel::AgendaPanel;
 pub use agenda_view::{
     AgendaNavItem, AgendaState, AgendaTaskItem, SECTION_ORDER, section_title,
     split_title_and_inline_tags,
@@ -100,6 +108,14 @@ pub use find_bar::{FindBarField, FindBarState, find_all_matches};
 pub use fonts::{BUNDLED_BODY_FAMILY, load_bundled_fonts};
 pub use full_text_search::{FullTextSearchState, SearchMatch, VaultSearchIndex};
 pub use fuzzy_finder::{FileEntry, FileFinderState, FileMatch, collect_vault_notes, rank_files};
+pub use images::{
+    ATTACHMENTS_DIR, IMAGE_CORNER_RADIUS, IMAGE_LOADING_HEIGHT, IMAGE_MARGIN_Y, IMAGE_MAX_HEIGHT,
+    IMAGE_PLACEHOLDER_HEIGHT, ImageCache, ImageLookup, ImageRequestKey, ImageResolveError,
+    clipboard_image, decode_image_bytes, decode_percent_path, encode_clipboard_image_as_png,
+    encode_markdown_path, image_display_size, image_placeholder_label, import_dropped_images,
+    is_supported_image_extension, note_slug, resolve_image_path, save_clipboard_image,
+    unique_attachment_path,
+};
 pub use integrity::{
     BANNER_H, BYTE_MARKER_RADIUS, CONFLICT_BANNER_TEXT, ConflictDiff, DEFAULT_AUTOSAVE_DELAY,
     DELETED_BANNER_TEXT, DELETED_CLOSE, DOWNLOAD_FAILED_TEXT, DOWNLOADING_TEXT, DiffItem, DiffLine,
@@ -135,6 +151,7 @@ pub use settings::{
     default_settings_path, settings_path_for_home,
 };
 pub use shaper::GpuiTextShaper;
+pub use sidebar_panel::SidebarPanel;
 pub use task_feedback::{CompletionFeedback, Toast};
 pub use theme::{EditorTheme, TaskTone};
 pub use ui_chrome::{render_keybind_footer, render_keybind_footer_compact, render_keycap};
@@ -153,6 +170,7 @@ pub use versions::{
     VaultDbVersionSink, VersionListItem, VersionsPanelState, format_relative_snapshot_age,
     format_version_timestamp,
 };
+pub use versions_panel::VersionsPanel;
 pub use vim_host::{VimHost, VimStepReport};
 pub use workspace::{Closing, Pane, TabState, Workspace};
 pub use workspace_view::{

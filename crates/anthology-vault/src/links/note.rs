@@ -1,4 +1,4 @@
-use anthology_parse::{Inline, parse};
+use anthology_parse::{Document, Inline, parse};
 
 use super::change::Change;
 use super::files::FileSet;
@@ -26,20 +26,25 @@ pub type Scan<'a> = &'a dyn Fn(&str) -> Vec<LinkSpan>;
 
 pub fn link_spans(text: &str) -> Vec<LinkSpan> {
     let document = parse(text);
+    link_spans_from_doc(&document)
+}
+
+pub fn link_spans_from_doc(document: &Document) -> Vec<LinkSpan> {
     let mut spans = Vec::new();
-    for block in document.blocks() {
-        for node in block.nodes() {
+    document.visit_blocks_in_range(0..document.len, |block_ref| {
+        let offset = block_ref.offset();
+        for node in block_ref.relative().nodes() {
             for inline in &node.inlines {
                 if let Inline::Link { target, angle, .. } = inline {
                     spans.push(LinkSpan {
-                        start: target.start,
-                        end: target.end,
+                        start: offset + target.start,
+                        end: offset + target.end,
                         angle: *angle,
                     });
                 }
             }
         }
-    }
+    });
     spans
 }
 

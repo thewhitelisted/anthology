@@ -11,13 +11,23 @@ use crate::workspace::TabState;
 use anthology_layout::{
     BlockHeightCache, BoxKind, CaretShape, CursorState, Layout, LayoutConfig, RunKind, TextShaper,
 };
-use anthology_parse::{BlockKind, Document, Edit as ParseEdit, parse, reparse};
+use anthology_parse::{Document, Edit as ParseEdit, parse, reparse};
 use anthology_text::{
     AppliedEdit, Bias, Content, Edit, Loaded, ReadOnlyText, Selection, SelectionKind, TextBuffer,
     map_offset,
 };
 use anthology_vault::disk_guard::{
     self, DiskHash, GuardedRead, ReadError, SaveConflict, SaveError, SaveOutcome,
+};
+
+mod draft;
+mod text_helpers;
+
+pub use draft::{derive_draft_stem, resolve_draft_save_path};
+pub use text_helpers::snap_grapheme_back;
+use text_helpers::{
+    earliest_changed_start, edits_touch_line_of, has_inner_marker, has_surrounding_marker,
+    initial_caret_offset, next_word_boundary, prev_word_boundary, snap_char_back, word_range_at,
 };
 
 pub const MOUSE_DRAG_THRESHOLD_PX: f32 = 5.0;
@@ -182,14 +192,6 @@ impl EditorState {
 
     pub fn new_uncreated_file(path: PathBuf) -> Self {
         Self::open_uncreated(path)
-    }
-
-    pub fn new_draft(target_dir: PathBuf, display_name: String) -> Self {
-        let source = DocumentSource::Draft {
-            target_dir,
-            display_name,
-        };
-        Self::from_loaded(TextBuffer::load(Vec::new()), source)
     }
 
     pub fn from_read(path: &Path, read: GuardedRead) -> Self {
@@ -363,31 +365,6 @@ impl EditorState {
             DocumentSource::Scratch | DocumentSource::Draft { .. } => None,
             DocumentSource::File { path, .. } => Some(path.as_path()),
         }
-    }
-
-    pub fn is_draft(&self) -> bool {
-        matches!(self.source, DocumentSource::Draft { .. })
-    }
-
-    pub fn draft_target_dir(&self) -> Option<&Path> {
-        match &self.source {
-            DocumentSource::Draft { target_dir, .. } => Some(target_dir.as_path()),
-            _ => None,
-        }
-    }
-
-    pub fn draft_display_name(&self) -> Option<&str> {
-        match &self.source {
-            DocumentSource::Draft { display_name, .. } => Some(display_name.as_str()),
-            _ => None,
-        }
-    }
-
-    pub fn draft_preview_filename(&self) -> Option<String> {
-        let target_dir = self.draft_target_dir()?;
-        let path = resolve_draft_save_path(target_dir, &self.text());
-        path.file_name()
-            .map(|name| name.to_string_lossy().into_owned())
     }
 
     pub fn canonical_path(&self) -> Option<&Path> {
@@ -1193,8 +1170,12 @@ impl EditorState {
         if self.is_read_only() {
             return None;
         }
+        if self.is_undo_session_open() {
+            self.close_undo_session();
+        }
+        let normalized = text.strip_prefix('\u{feff}').unwrap_or(text);
         let len = self.content()?.len_bytes();
-        let applied = self.replace_range_with_edits(0..len, text)?;
+        let applied = self.replace_range_with_edits(0..len, normalized)?;
         self.set_caret(0);
         Some(applied)
     }
@@ -1376,47 +1357,7 @@ impl EditorState {
             }
             DocumentSource::Draft { target_dir, .. } => {
                 let target_dir = target_dir.clone();
-                if let Err(err) = std::fs::create_dir_all(&target_dir) {
-                    let save_err = SaveError::Io {
-                        path: target_dir,
-                        source: err,
-                    };
-                    self.status_message = format!("Save failed: {save_err}");
-                    return Err(EditorSaveError::Save(save_err));
-                }
-                let text = self.text();
-                let stem = derive_draft_stem(&text);
-                let mut attempt = next_draft_attempt(&target_dir, &stem);
-                loop {
-                    let file_name = draft_filename_for_attempt(&stem, attempt);
-                    let candidate = target_dir.join(file_name);
-                    match disk_guard::save_new(&candidate, &bytes) {
-                        Ok(outcome) => {
-                            if let BufferState::Editable(buf) = &mut self.buffer {
-                                buf.mark_saved();
-                            }
-                            self.source = DocumentSource::File {
-                                path: candidate.clone(),
-                                disk_hash: Some(outcome.disk_hash),
-                            };
-                            self.canonical_path = Some(
-                                std::fs::canonicalize(&candidate)
-                                    .unwrap_or_else(|_| candidate.clone()),
-                            );
-                            self.conflict = None;
-                            self.deleted_on_disk = false;
-                            self.status_message = format!("Saved {}", candidate.display());
-                            return Ok(outcome);
-                        }
-                        Err(SaveError::AlreadyExists { .. }) => {
-                            attempt += 1;
-                        }
-                        Err(err) => {
-                            self.status_message = format!("Save failed: {err}");
-                            return Err(EditorSaveError::Save(err));
-                        }
-                    }
-                }
+                return self.save_draft(target_dir, &bytes);
             }
             DocumentSource::File { path, disk_hash } => (path.clone(), *disk_hash),
         };
@@ -1707,306 +1648,4 @@ impl EditorState {
             parse(&text)
         };
     }
-}
-
-fn initial_caret_offset(content: &Content, document: &Document) -> usize {
-    if let Some(first) = document.blocks().first()
-        && matches!(first.kind(), BlockKind::Frontmatter(_))
-    {
-        return snap_grapheme_back(content, first.span().end);
-    }
-    0
-}
-
-fn edits_touch_line_of(content: &Content, applied: &[AppliedEdit], offset: usize) -> bool {
-    let line_of = |at: usize| content.line_column(at).map(|(line, _)| line).ok();
-    let Some(caret_line) = line_of(offset) else {
-        return false;
-    };
-    applied.iter().enumerate().any(|(idx, edit)| {
-        let later = &applied[idx + 1..];
-        let start = line_of(map_offset(later, edit.inserted.start, Bias::Before));
-        let end = line_of(map_offset(later, edit.inserted.end, Bias::After));
-        matches!((start, end), (Some(s), Some(e)) if s <= caret_line && caret_line <= e)
-    })
-}
-
-fn earliest_changed_start(applied: &[AppliedEdit], fallback: usize) -> usize {
-    if applied.is_empty() {
-        return fallback;
-    }
-    applied
-        .iter()
-        .enumerate()
-        .map(|(idx, edit)| map_offset(&applied[idx + 1..], edit.inserted.start, Bias::Before))
-        .min()
-        .unwrap_or(fallback)
-}
-
-fn snap_char_back(content: &Content, offset: usize) -> usize {
-    let mut off = offset.min(content.len_bytes());
-    while off > 0 && !content.is_char_boundary(off) {
-        off -= 1;
-    }
-    off
-}
-
-pub fn snap_grapheme_back(content: &Content, offset: usize) -> usize {
-    let off = snap_char_back(content, offset);
-    if content.is_grapheme_boundary(off) {
-        off
-    } else {
-        content
-            .prev_grapheme_boundary(off)
-            .ok()
-            .flatten()
-            .unwrap_or(0)
-    }
-}
-
-fn is_word_char(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_'
-}
-
-fn snap_str_char_back(text: &str, offset: usize) -> usize {
-    let mut off = offset.min(text.len());
-    while off > 0 && !text.is_char_boundary(off) {
-        off -= 1;
-    }
-    off
-}
-
-fn prev_word_boundary(text: &str, offset: usize) -> usize {
-    let start = snap_str_char_back(text, offset);
-    let slice = &text[..start];
-    let mut iter = slice.char_indices().rev().peekable();
-    while let Some(&(_, ch)) = iter.peek() {
-        if ch.is_whitespace() {
-            iter.next();
-        } else {
-            break;
-        }
-    }
-    let Some(&(last_idx, last_ch)) = iter.peek() else {
-        return 0;
-    };
-    let word_kind = is_word_char(last_ch);
-    let mut boundary = last_idx;
-    for (idx, ch) in iter {
-        if is_word_char(ch) == word_kind && !ch.is_whitespace() {
-            boundary = idx;
-        } else {
-            break;
-        }
-    }
-    boundary
-}
-
-fn next_word_boundary(text: &str, offset: usize) -> usize {
-    let start = snap_str_char_back(text, offset);
-    let slice = &text[start..];
-    let mut iter = slice.char_indices().peekable();
-    while let Some(&(_, ch)) = iter.peek() {
-        if ch.is_whitespace() {
-            iter.next();
-        } else {
-            break;
-        }
-    }
-    let Some(&(_, first_ch)) = iter.peek() else {
-        return text.len();
-    };
-    let word_kind = is_word_char(first_ch);
-    for (idx, ch) in iter {
-        if is_word_char(ch) != word_kind || ch.is_whitespace() {
-            return start + idx;
-        }
-    }
-    text.len()
-}
-
-fn has_surrounding_marker(text: &str, start: usize, end: usize, marker: &str) -> bool {
-    let m = marker.len();
-    if start < m || end + m > text.len() {
-        return false;
-    }
-    if text.get(start - m..start) != Some(marker) || text.get(end..end + m) != Some(marker) {
-        return false;
-    }
-    if marker == "*" {
-        let double_before = start >= 2 && text.get(start - 2..start) == Some("**");
-        let double_after = end + 2 <= text.len() && text.get(end..end + 2) == Some("**");
-        if double_before && double_after {
-            let triple_before = start >= 3 && text.get(start - 3..start) == Some("***");
-            let triple_after = end + 3 <= text.len() && text.get(end..end + 3) == Some("***");
-            return triple_before && triple_after;
-        }
-    }
-    true
-}
-
-fn has_inner_marker(selected: &str, marker: &str) -> bool {
-    let m = marker.len();
-    if selected.len() < 2 * m || !selected.starts_with(marker) || !selected.ends_with(marker) {
-        return false;
-    }
-    if marker == "*"
-        && selected.starts_with("**")
-        && selected.ends_with("**")
-        && !(selected.starts_with("***") && selected.ends_with("***"))
-    {
-        return false;
-    }
-    true
-}
-
-fn word_range_at(text: &str, pos: usize) -> Option<(usize, usize)> {
-    let pos = snap_str_char_back(text, pos);
-    let before_is_word = text[..pos].chars().next_back().is_some_and(is_word_char);
-    let after_is_word = text[pos..].chars().next().is_some_and(is_word_char);
-    if !before_is_word && !after_is_word {
-        return None;
-    }
-    let mut start = pos;
-    for (idx, ch) in text[..pos].char_indices().rev() {
-        if is_word_char(ch) {
-            start = idx;
-        } else {
-            break;
-        }
-    }
-    let mut end = pos;
-    for (rel, ch) in text[pos..].char_indices() {
-        if is_word_char(ch) {
-            end = pos + rel + ch.len_utf8();
-        } else {
-            break;
-        }
-    }
-    (start < end).then_some((start, end))
-}
-
-const DRAFT_MAX_STEM_CHARS: usize = 60;
-
-fn skip_leading_frontmatter(text: &str) -> &str {
-    let mut lines = text.split_inclusive('\n');
-    let Some(first) = lines.next() else {
-        return text;
-    };
-    if first.trim_end_matches(['\r', '\n']) != "---" {
-        return text;
-    }
-    let mut consumed = first.len();
-    for line in lines {
-        consumed += line.len();
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if trimmed == "---" || trimmed == "..." {
-            return &text[consumed..];
-        }
-    }
-    text
-}
-
-fn extract_atx_heading(line: &str) -> Option<&str> {
-    let trimmed_start = line.trim_start_matches(' ');
-    if line.len() - trimmed_start.len() > 3 {
-        return None;
-    }
-    let hashes = trimmed_start.bytes().take_while(|&b| b == b'#').count();
-    if hashes == 0 || hashes > 6 {
-        return None;
-    }
-    let rest = &trimmed_start[hashes..];
-    if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
-        return None;
-    }
-    let rest = rest.trim();
-    let without_closing = rest.trim_end_matches('#');
-    let content = if without_closing.len() < rest.len()
-        && (without_closing.is_empty() || without_closing.ends_with([' ', '\t']))
-    {
-        without_closing.trim()
-    } else {
-        rest
-    };
-    (!content.is_empty()).then_some(content)
-}
-
-fn sanitize_draft_stem(raw: &str) -> String {
-    let filtered: String = raw
-        .chars()
-        .filter(|&c| {
-            !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') && !c.is_control()
-        })
-        .collect();
-    let collapsed = filtered.split_whitespace().collect::<Vec<_>>().join(" ");
-    let trimmed = collapsed.trim_matches(['.', ' ']);
-    let trimmed_bytes = trimmed.as_bytes();
-    let without_ext = if trimmed_bytes
-        .len()
-        .checked_sub(3)
-        .and_then(|start| trimmed_bytes.get(start..))
-        .is_some_and(|tail| tail.eq_ignore_ascii_case(b".md"))
-    {
-        trimmed[..trimmed.len() - 3].trim_end_matches(['.', ' '])
-    } else {
-        trimmed
-    };
-    let capped: String = without_ext.chars().take(DRAFT_MAX_STEM_CHARS).collect();
-    let final_stem = capped.trim_matches(['.', ' ']);
-    if final_stem.is_empty() {
-        "Untitled".to_owned()
-    } else {
-        final_stem.to_owned()
-    }
-}
-
-pub fn derive_draft_stem(text: &str) -> String {
-    if text.trim().is_empty() {
-        return "Untitled".to_owned();
-    }
-    let body = skip_leading_frontmatter(text);
-    for line in body.lines() {
-        if let Some(heading) = extract_atx_heading(line) {
-            return sanitize_draft_stem(heading);
-        }
-    }
-    for line in body.lines() {
-        let trimmed = line.trim();
-        if !trimmed.is_empty() {
-            return sanitize_draft_stem(trimmed);
-        }
-    }
-    "Untitled".to_owned()
-}
-
-fn draft_filename_for_attempt(stem: &str, attempt: usize) -> String {
-    if attempt <= 1 {
-        format!("{stem}.md")
-    } else {
-        format!("{stem} {attempt}.md")
-    }
-}
-
-fn next_draft_attempt(target_dir: &Path, stem: &str) -> usize {
-    let mut existing = std::collections::HashSet::new();
-    if let Ok(entries) = std::fs::read_dir(target_dir) {
-        for entry in entries.flatten() {
-            existing.insert(entry.file_name().to_string_lossy().to_lowercase());
-        }
-    }
-    let mut attempt = 1usize;
-    loop {
-        let candidate = draft_filename_for_attempt(stem, attempt);
-        if !existing.contains(&candidate.to_lowercase()) {
-            return attempt;
-        }
-        attempt += 1;
-    }
-}
-
-pub fn resolve_draft_save_path(target_dir: &Path, text: &str) -> PathBuf {
-    let stem = derive_draft_stem(text);
-    let attempt = next_draft_attempt(target_dir, &stem);
-    target_dir.join(draft_filename_for_attempt(&stem, attempt))
 }

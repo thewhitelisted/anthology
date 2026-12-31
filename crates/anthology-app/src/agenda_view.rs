@@ -1,16 +1,18 @@
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use anthology_parse::{Inline, parse};
 use anthology_vault::agenda::{Priority, SectionKind, TaskState};
-use anthology_vault::agenda_index::{AgendaIndex, Row, TaskDate, VaultPath};
+use anthology_vault::agenda_index::{AgendaIndex, Loc, Row, TaskDate, VaultPath};
 use anthology_vault::dates::RepeatRule;
-use anthology_vault::disk_guard::read_guarded;
+use anthology_vault::db::IndexedTask;
+use anthology_vault::disk_guard::DiskHash;
 use anthology_vault::repeat::TaskDates;
-use anthology_vault::tasks::task_lines;
+use anthology_vault::vault_index::VaultIndex;
 use jiff::civil::Date;
 
-use crate::fuzzy_finder::collect_vault_notes;
 use crate::pill::date_label;
 use crate::vault::VaultSource;
 
@@ -197,40 +199,63 @@ fn format_task_item(
     }
 }
 
-fn rows_from_text(rel_path: &Path, body: &str) -> Vec<Row> {
-    let vault_path = VaultPath::new(rel_path);
-    task_lines(body)
-        .into_iter()
-        .map(|task| task.at(vault_path.clone()))
-        .collect()
+fn row_from_indexed(task: IndexedTask) -> Row {
+    Row {
+        loc: Loc {
+            path: VaultPath::new(PathBuf::from(task.path)),
+            byte_offset: task.byte_offset,
+        },
+        state: task.status,
+        priority: task.priority,
+        dates: task.dates,
+        repeat: task.repeat,
+        invalid_tokens: u32::from(task.flagged),
+        repeat_past_max: false,
+        text: task.text,
+    }
 }
 
-fn read_note_bytes_and_text(full_path: &Path) -> Option<(Vec<u8>, String)> {
-    let read = read_guarded(full_path).ok()?;
-    let raw = read
-        .bytes
-        .strip_prefix(&[0xEF, 0xBB, 0xBF])
-        .unwrap_or(read.bytes.as_slice());
-    let body = std::str::from_utf8(raw).ok()?.to_owned();
-    Some((read.bytes, body))
-}
-
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AgendaState {
+    vault_index: Arc<Mutex<VaultIndex>>,
     index: AgendaIndex,
-    indexed_files: HashMap<PathBuf, Vec<u8>>,
     parsed_tasks: HashMap<PathBuf, HashMap<usize, (String, Vec<String>)>>,
     open_task_files: HashSet<PathBuf>,
     collapsed: [bool; 4],
     selected: usize,
 }
 
+impl fmt::Debug for AgendaState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AgendaState")
+            .field("selected", &self.selected)
+            .field("collapsed", &self.collapsed)
+            .finish()
+    }
+}
+
 impl AgendaState {
+    pub fn from_shared(vault_index: Arc<Mutex<VaultIndex>>, today: Date) -> Self {
+        let task_date = TaskDate::new(today).expect("today is within canonical civil date range");
+        let mut state = Self {
+            vault_index,
+            index: AgendaIndex::new(task_date),
+            parsed_tasks: HashMap::new(),
+            open_task_files: HashSet::new(),
+            collapsed: [false, false, false, true],
+            selected: 0,
+        };
+        state.reload_from_shared();
+        state.select_first_task_or_header();
+        state
+    }
+
     pub fn empty(today: Date) -> Self {
+        let vault_index = VaultIndex::open_in_memory().expect("in-memory vault index");
         let task_date = TaskDate::new(today).expect("today is within canonical civil date range");
         Self {
+            vault_index: Arc::new(Mutex::new(vault_index)),
             index: AgendaIndex::new(task_date),
-            indexed_files: HashMap::new(),
             parsed_tasks: HashMap::new(),
             open_task_files: HashSet::new(),
             collapsed: [false, false, false, true],
@@ -239,15 +264,50 @@ impl AgendaState {
     }
 
     pub fn build_for_vault(vault: &dyn VaultSource, today: Date) -> Self {
-        let mut state = Self::empty(today);
-        for entry in collect_vault_notes(vault) {
-            let full_path = vault.root().join(&entry.path);
-            if let Some((bytes, body)) = read_note_bytes_and_text(&full_path) {
-                state.ingest_file_from_bytes(&entry.path, bytes, &body);
-            }
+        let Ok(mut vault_index) = VaultIndex::open_in_memory() else {
+            return Self::empty(today);
+        };
+        if vault_index.sync_vault_root(vault.root()).is_err() {
+            return Self::empty(today);
         }
-        state.select_first_task_or_header();
-        state
+        Self::from_shared(Arc::new(Mutex::new(vault_index)), today)
+    }
+
+    pub fn reload_from_shared(&mut self) {
+        let today = self.index.today();
+        let task_date = TaskDate::new(today).expect("today is within canonical civil date range");
+        self.index = AgendaIndex::new(task_date);
+        self.parsed_tasks.clear();
+        self.open_task_files.clear();
+        let tasks = self
+            .vault_index
+            .lock()
+            .ok()
+            .and_then(|guard| guard.load_open_tasks().ok())
+            .unwrap_or_default();
+        let mut by_file: HashMap<PathBuf, Vec<Row>> = HashMap::new();
+        for task in tasks {
+            let rel = PathBuf::from(&task.path);
+            by_file.entry(rel).or_default().push(row_from_indexed(task));
+        }
+        for (rel, rows) in by_file {
+            self.ingest_rows(&rel, rows);
+        }
+        self.clamp_selection();
+    }
+
+    pub fn sync_file_from_shared(&mut self, rel_path: &Path) {
+        let rows = self
+            .vault_index
+            .lock()
+            .ok()
+            .and_then(|guard| guard.tasks_for_path(rel_path).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(row_from_indexed)
+            .collect();
+        self.ingest_rows(rel_path, rows);
+        self.clamp_selection();
     }
 
     fn ingest_rows(&mut self, rel_path: &Path, rows: Vec<Row>) {
@@ -271,14 +331,13 @@ impl AgendaState {
         let _ = self.index.apply_file(&vault_path, rows);
     }
 
-    fn ingest_file_from_bytes(&mut self, rel_path: &Path, bytes: Vec<u8>, body: &str) {
-        self.indexed_files.insert(rel_path.to_path_buf(), bytes);
-        let rows = rows_from_text(rel_path, body);
-        self.ingest_rows(rel_path, rows);
-    }
-
-    pub fn indexed_bytes(&self, rel_path: &Path) -> Option<&[u8]> {
-        self.indexed_files.get(rel_path).map(Vec::as_slice)
+    pub fn indexed_bytes(&self, rel_path: &Path) -> Option<Vec<u8>> {
+        self.vault_index
+            .lock()
+            .ok()?
+            .file_bytes(rel_path)
+            .ok()
+            .flatten()
     }
 
     pub fn today(&self) -> Date {
@@ -292,35 +351,35 @@ impl AgendaState {
         }
     }
 
-    pub fn refresh_file_from_bytes(&mut self, rel_path: &Path, bytes: Vec<u8>, body: &str) {
-        self.ingest_file_from_bytes(rel_path, bytes, body);
-        self.clamp_selection();
+    pub fn refresh_file_from_bytes(&mut self, rel_path: &Path, bytes: Vec<u8>, _body: &str) {
+        let disk_hash = DiskHash::of_bytes(&bytes);
+        if let Ok(mut guard) = self.vault_index.lock() {
+            let _ = guard.upsert_file_from_bytes(rel_path, &bytes, disk_hash);
+        }
+        self.sync_file_from_shared(rel_path);
     }
 
     pub fn refresh_file_from_text(&mut self, rel_path: &Path, body: &str) {
-        self.refresh_file_from_bytes(rel_path, body.as_bytes().to_vec(), body);
+        if let Ok(mut guard) = self.vault_index.lock() {
+            let _ = guard.upsert_file_text(rel_path, body);
+        }
+        self.sync_file_from_shared(rel_path);
     }
 
     pub fn remove_file(&mut self, rel_path: &Path) {
-        self.indexed_files.remove(rel_path);
+        if let Ok(mut guard) = self.vault_index.lock() {
+            let _ = guard.remove_file(rel_path);
+        }
         self.ingest_rows(rel_path, Vec::new());
         self.clamp_selection();
     }
 
     pub fn refresh_file_from_disk(&mut self, vault_root: &Path, rel_path: &Path) {
         let full_path = vault_root.join(rel_path);
-        let rows = match read_note_bytes_and_text(&full_path) {
-            Some((bytes, body)) => {
-                self.indexed_files.insert(rel_path.to_path_buf(), bytes);
-                rows_from_text(rel_path, &body)
-            }
-            None => {
-                self.indexed_files.remove(rel_path);
-                Vec::new()
-            }
-        };
-        self.ingest_rows(rel_path, rows);
-        self.clamp_selection();
+        if let Ok(mut guard) = self.vault_index.lock() {
+            let _ = guard.upsert_file_from_disk(rel_path, &full_path);
+        }
+        self.sync_file_from_shared(rel_path);
     }
 
     pub fn count(&self, kind: SectionKind) -> usize {

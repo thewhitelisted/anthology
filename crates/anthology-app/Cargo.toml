@@ -26,6 +26,7 @@ anthology-text = { path = "../anthology-text" }
 anthology-vault = { path = "../anthology-vault" }
 anthology-vim = { path = "../anthology-vim" }
 gpui = { version = "0.2.2", features = ["runtime_shaders"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff"] }
 jiff = { version = "1.0.3", default-features = false, features = ["std", "tz-system"] }
 nucleo-matcher = "0.3"
 serde = { version = "1.0.229", features = ["derive"] }

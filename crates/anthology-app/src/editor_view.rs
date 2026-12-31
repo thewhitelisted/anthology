@@ -9,17 +9,17 @@ use anthology_layout::{
     TokenClass, VisualLineLayout,
 };
 use anthology_math::MathPrimitive;
-use anthology_parse::{BlockKind, Document, Inline, Span, TaskState};
+use anthology_parse::{BlockKind, Inline, Span, TaskState};
 use anthology_text::{Edit, INDENT};
 use anthology_vim::{CommandName, Input, Invocation, Location, Mode, NoteId};
 use gpui::{
     App, BorderStyle, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId,
-    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
-    FontWeight, GlobalElementId, Hsla, IntoElement, KeyBinding, KeyDownEvent, Keystroke, LayoutId,
-    Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PaintQuad, PathBuilder, Pixels, Point, ScrollWheelEvent, ShapedLine, SharedString, Style,
-    Subscription, Task, UTF16Selection, Window, actions, canvas, div, fill, point, prelude::*, px,
-    quad, relative, size,
+    ElementInputHandler, Entity, EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle,
+    Focusable, FontWeight, GlobalElementId, Hsla, IntoElement, KeyBinding, KeyDownEvent, Keystroke,
+    LayoutId, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PaintQuad, PathBuilder, Pixels, Point, ScrollWheelEvent, ShapedLine,
+    SharedString, Style, Subscription, Task, UTF16Selection, Window, actions, canvas, div, fill,
+    point, prelude::*, px, quad, relative, size,
 };
 use jiff::civil::Date;
 
@@ -31,13 +31,19 @@ use crate::date_popover::{
     DATE_POPOVER_W, DatePopoverKind, DatePopoverPreview, DatePopoverState, DatePopoverTrigger,
     existing_sched_on_line, is_task_line_at,
 };
+use crate::editor_banners::{
+    render_fuzzy_highlighted, render_non_utf8_banner, render_non_utf8_viewer,
+};
+use crate::editor_images::{
+    PaintedImage, PrepaintedImageRun, prepaint_inline_image, save_clipboard_image_markdown,
+};
 use crate::editor_state::{BufferChange, EditStamp, EditorState, MouseDragTracker};
 use crate::find_bar::{FindBarField, FindBarState};
 use crate::icons::Icon;
+use crate::images::{ImageCache, ImageRequestKey, import_dropped_images};
 use crate::integrity::{
-    BANNER_H, BYTE_MARKER_RADIUS, CONFLICT_BANNER_TEXT, DEFAULT_AUTOSAVE_DELAY,
-    DELETED_BANNER_TEXT, DOWNLOAD_FAILED_TEXT, DOWNLOADING_TEXT, DiffItem, DiffLineKind,
-    DownloadState, NonUtf8Span, NonUtf8View, reveal_in_finder,
+    BANNER_H, CONFLICT_BANNER_TEXT, DEFAULT_AUTOSAVE_DELAY, DELETED_BANNER_TEXT,
+    DOWNLOAD_FAILED_TEXT, DOWNLOADING_TEXT, DiffItem, DiffLineKind, DownloadState, NonUtf8View,
 };
 use crate::line_input::{LineEditOutcome, LineInput};
 use crate::links_ui::{
@@ -62,58 +68,17 @@ use crate::ui_chrome::{render_keybind_footer_compact, render_keycap};
 use crate::vault::DiskVault;
 use crate::vim_host::{VimHost, selection_ranges_for_paint};
 
+mod editing_helpers;
+mod smart_paste;
+
+use editing_helpers::{
+    auto_close_pair, is_closing_delim, is_escaped_at, is_in_code_or_verbatim,
+    next_char_allows_autoclose, normalize_paste_line_endings,
+};
+pub use smart_paste::smart_paste_text;
+
 const EDITOR_PADDING_X: f32 = 52.0;
 pub const CODE_BLOCK_PAD_X: f32 = 14.0;
-
-fn render_fuzzy_highlighted(text: &str, indices: &[u32], theme: &EditorTheme) -> impl IntoElement {
-    let mut row = div().flex().flex_row().items_center();
-    let mut current = String::new();
-    let mut in_match = false;
-
-    for (char_idx, ch) in text.chars().enumerate() {
-        let matched = indices.binary_search(&(char_idx as u32)).is_ok();
-        if matched != in_match && !current.is_empty() {
-            let segment = std::mem::take(&mut current);
-            row = if in_match {
-                row.child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.accent)
-                        .border_b_1()
-                        .border_color(theme.accent_line)
-                        .child(SharedString::from(segment)),
-                )
-            } else {
-                row.child(
-                    div()
-                        .text_color(theme.text)
-                        .child(SharedString::from(segment)),
-                )
-            };
-        }
-        in_match = matched;
-        current.push(ch);
-    }
-    if !current.is_empty() {
-        row = if in_match {
-            row.child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.accent)
-                    .border_b_1()
-                    .border_color(theme.accent_line)
-                    .child(SharedString::from(current)),
-            )
-        } else {
-            row.child(
-                div()
-                    .text_color(theme.text)
-                    .child(SharedString::from(current)),
-            )
-        };
-    }
-    row
-}
 
 actions!(
     anthology_editor,
@@ -447,6 +412,7 @@ pub struct EditorView {
     context_menu: Option<EditorContextMenuState>,
     math_cache: Arc<MathRenderCache>,
     shaped_line_cache: Arc<ShapedLineCache>,
+    image_cache: Arc<ImageCache>,
     block_height_cache: BlockHeightCache,
     snippets: SnippetStack,
     source_mode: bool,
@@ -466,6 +432,7 @@ struct LayoutKey {
     today: Date,
     source_mode: bool,
     gutter_active: bool,
+    image_generation: u64,
 }
 
 type InputKey = (Option<EditStamp>, CursorState, Option<Range<usize>>);
@@ -521,6 +488,7 @@ impl EditorView {
             context_menu: None,
             math_cache: Arc::new(MathRenderCache::new()),
             shaped_line_cache: Arc::new(ShapedLineCache::new()),
+            image_cache: Arc::new(ImageCache::new()),
             block_height_cache: BlockHeightCache::new(),
             snippets: SnippetStack::new(),
             source_mode: false,
@@ -1020,6 +988,66 @@ impl EditorView {
 
     pub fn set_vault_root(&mut self, root: PathBuf) {
         self.vault_root = Some(root);
+        self.image_cache.invalidate_resolved();
+        self.block_height_cache.invalidate_all();
+        self.layout_key = None;
+    }
+
+    pub fn image_cache(&self) -> &Arc<ImageCache> {
+        &self.image_cache
+    }
+
+    fn schedule_image_loads(&mut self, pending: Vec<ImageRequestKey>, cx: &mut Context<Self>) {
+        if pending.is_empty() {
+            return;
+        }
+        let cache = self.image_cache.clone();
+        cx.spawn(async move |this, cx| {
+            let cache_bg = cache.clone();
+            cx.background_executor()
+                .spawn(async move {
+                    for key in pending {
+                        cache_bg.load_request(&key);
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.block_height_cache.invalidate_all();
+                view.layout_key = None;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn handle_external_image_drop(
+        &mut self,
+        paths: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(vault_root) = self.vault_root.clone() else {
+            return false;
+        };
+        self.catch_up_with_other_views();
+        if self.note.state().is_read_only() {
+            return false;
+        }
+        let Ok(snippets) = import_dropped_images(&vault_root, paths) else {
+            return false;
+        };
+        if snippets.is_empty() {
+            return false;
+        }
+        self.insert_external_text(&snippets.join("\n"), cx)
+    }
+
+    fn on_drop_external_paths(
+        &mut self,
+        paths: &ExternalPaths,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.handle_external_image_drop(paths.paths(), cx);
     }
 
     pub fn set_theme(&mut self, theme: EditorTheme, cx: &mut Context<Self>) {
@@ -1115,28 +1143,42 @@ impl EditorView {
 
     pub fn rebind_and_reload(&mut self, new_path: PathBuf, cx: &mut Context<Self>) {
         self.catch_up_with_other_views();
+        self.autosave_task = None;
         self.note.state().rebind_file_path(new_path);
-        if let Ok(Some(applied)) = self.note.state().reload_from_disk_with_edits() {
+        let reloaded = self.note.state().reload_from_disk_with_edits();
+        if let Ok(Some(applied)) = reloaded {
             self.vim.notify_edited(&applied);
+            self.vim.settle_normal_caret(&mut self.note.state());
         }
+        self.last_autosave_stamp = self.note.state().edit_stamp();
+        self.block_height_cache.invalidate_all();
+        self.layout_key = None;
+        self.last_layout = None;
         cx.notify();
     }
 
     pub fn reload_after_external_rewrite(&mut self, cx: &mut Context<Self>) {
         self.catch_up_with_other_views();
-        if let Ok(Some(applied)) = self.note.state().reload_from_disk_with_edits() {
+        self.autosave_task = None;
+        let reloaded = self.note.state().reload_from_disk_with_edits();
+        if let Ok(Some(applied)) = reloaded {
             self.vim.notify_edited(&applied);
+            self.vim.settle_normal_caret(&mut self.note.state());
         }
+        self.last_autosave_stamp = self.note.state().edit_stamp();
+        self.block_height_cache.invalidate_all();
+        self.layout_key = None;
+        self.last_layout = None;
         cx.notify();
     }
 
     fn active_note_rel(&self) -> Option<PathBuf> {
         let root = self.vault_root.as_deref()?;
         let note_text = self.note.text();
-        let path = note_text.file_path()?;
-        relative_session_path(root, path)
+        let path = note_text.link_base_path()?;
+        relative_session_path(root, &path)
             .or_else(|| {
-                let canon_file = std::fs::canonicalize(path).ok()?;
+                let canon_file = std::fs::canonicalize(&path).ok()?;
                 let canon_root = std::fs::canonicalize(root).ok()?;
                 relative_session_path(&canon_root, &canon_file)
             })
@@ -2451,8 +2493,14 @@ impl EditorView {
         self.catch_up_with_other_views();
         self.marked_range = None;
         self.snippets.clear();
-        if let Some(applied) = self.note.state().undo_with_edits() {
+        let applied = self.note.state().undo_with_edits();
+        if let Some(applied) = applied {
             self.vim.notify_edited(&applied);
+            self.vim.settle_normal_caret(&mut self.note.state());
+            if self.find_bar.is_some() {
+                let head = self.note.state().selection().head;
+                self.sync_find_bar_matches(head, false);
+            }
             cx.notify();
         }
     }
@@ -2461,8 +2509,14 @@ impl EditorView {
         self.catch_up_with_other_views();
         self.marked_range = None;
         self.snippets.clear();
-        if let Some(applied) = self.note.state().redo_with_edits() {
+        let applied = self.note.state().redo_with_edits();
+        if let Some(applied) = applied {
             self.vim.notify_edited(&applied);
+            self.vim.settle_normal_caret(&mut self.note.state());
+            if self.find_bar.is_some() {
+                let head = self.note.state().selection().head;
+                self.sync_find_bar_matches(head, false);
+            }
             cx.notify();
         }
     }
@@ -2583,26 +2637,48 @@ impl EditorView {
             return;
         }
         self.catch_up_with_other_views();
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.marked_range = None;
-            let range = self.note.state().selected_range();
-            let replacement = {
-                let state = self.note.state();
-                let doc_text = state.text();
-                smart_paste_text(&doc_text, state.document(), range.clone(), &text)
-            };
-            let applied = self
-                .note
-                .state()
-                .replace_range_with_edits(range, &replacement);
-            if let Some(applied) = applied {
-                self.snippets.on_edited(&applied);
-                self.snippets
-                    .on_cursor_moved(self.note.state().selection().head);
-                self.vim.notify_edited(&applied);
-                cx.notify();
+        if let Some(item) = cx.read_from_clipboard() {
+            let clip_md = self.vault_root.as_deref().and_then(|root| {
+                save_clipboard_image_markdown(&item, root, self.note.text().file_path())
+            });
+            if let Some(markdown) = clip_md {
+                self.insert_external_text(&markdown, cx);
+                return;
+            }
+            if let Some(text) = item.text() {
+                let pasted = {
+                    let state = self.note.state();
+                    let range = state.selected_range();
+                    smart_paste_text(&state.text(), state.document(), range, &text)
+                };
+                self.insert_external_text(&pasted, cx);
             }
         }
+    }
+
+    fn insert_external_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        self.catch_up_with_other_views();
+        self.marked_range = None;
+        let (range, line_ending) = {
+            let state = self.note.state();
+            let line_ending = state.content().map_or("\n", |c| c.line_ending().as_str());
+            (state.selected_range(), line_ending)
+        };
+        let normalized = normalize_paste_line_endings(text, line_ending);
+        let applied = self
+            .note
+            .state()
+            .replace_range_with_edits(range, &normalized);
+        let Some(applied) = applied else {
+            return false;
+        };
+        self.snippets.on_edited(&applied);
+        self.snippets
+            .on_cursor_moved(self.note.state().selection().head);
+        self.vim.mark_insert_session_external_edit();
+        self.vim.notify_edited(&applied);
+        cx.notify();
+        true
     }
 
     fn on_toggle_bold(&mut self, _: &ToggleBold, _: &mut Window, cx: &mut Context<Self>) {
@@ -2689,13 +2765,42 @@ impl EditorView {
     pub fn apply_restored_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
         self.catch_up_with_other_views();
         self.marked_range = None;
+        self.snippets.clear();
+        self.inline_popover = None;
+        self.context_menu = None;
+        self.autosave_task = None;
+        self.vim.reset_to_normal(&mut self.note.state());
         let Some(applied) = self.note.state().replace_all_as_transaction(text) else {
             return false;
         };
         self.vim.notify_edited(&applied);
         self.vim.settle_normal_caret(&mut self.note.state());
+        self.block_height_cache.invalidate_all();
+        self.layout_key = None;
+        self.last_layout = None;
+        if self.find_bar.is_some() {
+            self.sync_find_bar_matches(0, false);
+        }
         cx.notify();
         true
+    }
+
+    pub fn sync_after_shared_restore(&mut self, cx: &mut Context<Self>) {
+        self.catch_up_with_other_views();
+        self.marked_range = None;
+        self.snippets.clear();
+        self.inline_popover = None;
+        self.context_menu = None;
+        self.vim.reset_to_normal(&mut self.note.state());
+        self.vim.settle_normal_caret(&mut self.note.state());
+        self.block_height_cache.invalidate_all();
+        self.layout_key = None;
+        self.last_layout = None;
+        if self.find_bar.is_some() {
+            let head = self.note.state().selection().head;
+            self.sync_find_bar_matches(head, false);
+        }
+        cx.notify();
     }
 
     pub fn execute_command(&mut self, name: &CommandName, cx: &mut Context<Self>) {
@@ -2707,7 +2812,6 @@ impl EditorView {
         };
         self.refresh_today();
         let previous_status = self.note.state().status_message().to_owned();
-        let was_dirty = self.note.state().is_dirty();
         let result = self
             .vim
             .registry()
@@ -2715,9 +2819,7 @@ impl EditorView {
         self.vim.notify_edited(&result.applied);
         self.vim.settle_normal_caret(&mut self.note.state());
         self.start_completion_feedback(previous_status, result.repeat_completions);
-        if result.saved
-            || (name.as_str() == "file.save" && was_dirty && !self.note.state().is_dirty())
-        {
+        if result.saved {
             cx.emit(EditorEvent::Saved);
         }
         if let Some(action) = result.action {
@@ -3692,6 +3794,7 @@ struct EditorPrepaintState {
     selection_quads: Vec<PaintQuad>,
     text_runs: Vec<PaintedTextRun>,
     inline_boxes: Vec<PaintedInlineBox>,
+    painted_images: Vec<PaintedImage>,
     math_quads: Vec<PaintQuad>,
     math_paths: Vec<PaintedPath>,
     math_glyphs: Vec<PaintedTextRun>,
@@ -3833,7 +3936,18 @@ impl Element for EditorCanvasElement {
     ) -> Self::PrepaintState {
         let total_width = pixels_to_f32(bounds.size.width).max(120.0);
         let height = pixels_to_f32(bounds.size.height).max(120.0);
-        let (theme, today, math_cache, shaped_line_cache, source_mode, num_opt, rel_opt) = {
+        let (
+            theme,
+            today,
+            math_cache,
+            shaped_line_cache,
+            image_cache,
+            note_path,
+            vault_root,
+            source_mode,
+            num_opt,
+            rel_opt,
+        ) = {
             let view = self.editor.read(cx);
             let (num, rel) = view.line_number_mode();
             (
@@ -3841,6 +3955,9 @@ impl Element for EditorCanvasElement {
                 view.today,
                 view.math_cache.clone(),
                 view.shaped_line_cache.clone(),
+                view.image_cache.clone(),
+                view.note.text().link_base_path(),
+                view.vault_root.clone(),
                 view.source_mode,
                 num,
                 rel,
@@ -3863,7 +3980,14 @@ impl Element for EditorCanvasElement {
             today,
             math_cache.clone(),
             shaped_line_cache,
+        )
+        .with_image_context(
+            image_cache.clone(),
+            note_path.clone(),
+            vault_root.clone(),
+            width,
         );
+        let image_generation = image_cache.generation();
         let (layout_key, layout) = self.editor.update(cx, |view, _| {
             let (stamp, cursor) = {
                 let state = view.note.state();
@@ -3877,6 +4001,7 @@ impl Element for EditorCanvasElement {
                 today,
                 source_mode,
                 gutter_active,
+                image_generation,
             };
             let cached = if view.layout_key == Some(key) {
                 view.last_layout.take()
@@ -3914,6 +4039,7 @@ impl Element for EditorCanvasElement {
                 selection_quads: Vec::new(),
                 text_runs: Vec::new(),
                 inline_boxes: Vec::new(),
+                painted_images: Vec::new(),
                 math_quads: Vec::new(),
                 math_paths: Vec::new(),
                 math_glyphs: Vec::new(),
@@ -3935,6 +4061,7 @@ impl Element for EditorCanvasElement {
                 selection_quads: Vec::new(),
                 text_runs: Vec::new(),
                 inline_boxes: Vec::new(),
+                painted_images: Vec::new(),
                 math_quads: Vec::new(),
                 math_paths: Vec::new(),
                 math_glyphs: Vec::new(),
@@ -3979,6 +4106,7 @@ impl Element for EditorCanvasElement {
         let mut selection_quads = Vec::new();
         let mut text_runs = Vec::new();
         let mut inline_boxes = Vec::new();
+        let mut painted_images = Vec::new();
         let mut math_quads = Vec::new();
         let mut math_paths = Vec::new();
         let mut math_glyphs = Vec::new();
@@ -4448,6 +4576,33 @@ impl Element for EditorCanvasElement {
                             }
                         }
                     }
+                    RunKind::InlineBox(BoxKind::Image { target, .. }) => {
+                        match prepaint_inline_image(
+                            &image_cache,
+                            note_path.as_deref(),
+                            vault_root.as_deref(),
+                            target,
+                            &shaper,
+                            &theme,
+                            content_left,
+                            bounds.top(),
+                            run_x,
+                            run.width,
+                            width,
+                            line_top,
+                            line.height,
+                        ) {
+                            PrepaintedImageRun::Image(img) => painted_images.push(img),
+                            PrepaintedImageRun::Placeholder(card) => {
+                                inline_boxes.push(PaintedInlineBox {
+                                    background: card.background,
+                                    label_origin: card.label_origin,
+                                    label_height: card.label_height,
+                                    label: card.label,
+                                });
+                            }
+                        }
+                    }
                     RunKind::InlineBox(box_kind) => {
                         let label = shaper.shape_box_label(box_kind);
                         let is_frontmatter = matches!(box_kind, BoxKind::Frontmatter { .. });
@@ -4462,7 +4617,9 @@ impl Element for EditorCanvasElement {
                                 0.0_f32,
                                 2.0_f32,
                             ),
-                            BoxKind::Checkbox { .. } | BoxKind::TaskPill { .. } => {
+                            BoxKind::Checkbox { .. }
+                            | BoxKind::TaskPill { .. }
+                            | BoxKind::Image { .. } => {
                                 (theme.surface, theme.pill_border, px(1.0), 0.0_f32, 2.0_f32)
                             }
                         };
@@ -4570,6 +4727,7 @@ impl Element for EditorCanvasElement {
             selection_quads,
             text_runs,
             inline_boxes,
+            painted_images,
             math_quads,
             math_paths,
             math_glyphs,
@@ -4618,6 +4776,11 @@ impl Element for EditorCanvasElement {
                 .paint(item.label_origin, item.label_height, window, cx);
         }
 
+        for img in prepaint.painted_images.drain(..) {
+            let _ = window.paint_image(img.bounds, img.corner_radii, img.image, 0, false);
+            window.paint_quad(img.border);
+        }
+
         for mq in prepaint.math_quads.drain(..) {
             window.paint_quad(mq);
         }
@@ -4662,10 +4825,14 @@ impl Element for EditorCanvasElement {
 
         let layout = prepaint.layout.take();
         let layout_key = prepaint.layout_key;
-        self.editor.update(cx, |view, _| {
+        self.editor.update(cx, |view, cx| {
             view.layout_key = layout.is_some().then_some(layout_key);
             view.last_layout = layout;
             view.last_bounds = Some(bounds);
+            let pending = view.image_cache.take_pending();
+            if !pending.is_empty() {
+                view.schedule_image_loads(pending, cx);
+            }
         });
     }
 }
@@ -5853,129 +6020,16 @@ impl EditorView {
             .into_any_element()
     }
 
-    fn render_non_utf8_banner(
-        &self,
-        view: &NonUtf8View,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let theme = &self.theme;
-        let hover_bg = theme.hover;
-        let path = self.note.text().file_path().map(Path::to_path_buf);
-        div()
-            .id("non-utf8-banner")
-            .flex()
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(px(12.0))
-            .w_full()
-            .min_h(px(BANNER_H))
-            .px(px(16.0))
-            .py(px(6.0))
-            .bg(theme.surface_2)
-            .border_b_1()
-            .border_color(theme.border)
-            .font_family(theme.ui_font_family)
-            .text_size(px(12.5))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .flex_1()
-                    .text_color(theme.text_secondary)
-                    .child(Icon::Lock.render(14.0, theme.text_secondary))
-                    .child(SharedString::from(view.banner_text())),
-            )
-            .when_some(path, |el, target| {
-                el.child(
-                    div()
-                        .id("non-utf8-reveal")
-                        .flex()
-                        .items_center()
-                        .h(px(24.0))
-                        .px(px(10.0))
-                        .rounded(px(5.0))
-                        .bg(theme.surface)
-                        .border_1()
-                        .border_color(theme.border_strong)
-                        .text_color(theme.text)
-                        .font_weight(FontWeight::MEDIUM)
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg))
-                        .child("Reveal in Finder")
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.stop_propagation();
-                            let _ = reveal_in_finder(&target);
-                        })),
-                )
-            })
-            .into_any_element()
+    fn render_non_utf8_banner(&self, view: &NonUtf8View) -> gpui::AnyElement {
+        render_non_utf8_banner(
+            &self.theme,
+            view,
+            self.note.text().file_path().map(Path::to_path_buf),
+        )
     }
 
     fn render_non_utf8_viewer(&self, view: &NonUtf8View) -> gpui::AnyElement {
-        let theme = &self.theme;
-        let mut container = div()
-            .id("non-utf8-viewer")
-            .flex()
-            .flex_col()
-            .items_center()
-            .flex_1()
-            .w_full()
-            .overflow_y_scroll()
-            .px(px(EDITOR_PADDING_X))
-            .py(px(28.0))
-            .gap(px(4.0))
-            .font_family(theme.mono_font_family)
-            .text_size(px(13.5));
-
-        for line in &view.lines {
-            let mut row = div()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .items_center()
-                .gap(px(2.0))
-                .w_full()
-                .max_w(px(theme.max_measure))
-                .child(
-                    div()
-                        .w(px(36.0))
-                        .text_size(px(11.5))
-                        .text_color(theme.text_muted)
-                        .child(SharedString::from(line.line_number.to_string())),
-                );
-            for span in &line.spans {
-                match span {
-                    NonUtf8Span::Text(text) => {
-                        row = row.child(
-                            div()
-                                .text_color(theme.text)
-                                .child(SharedString::from(text.clone())),
-                        );
-                    }
-                    NonUtf8Span::BadByte { byte, .. } => {
-                        row = row.child(
-                            div()
-                                .px(px(4.0))
-                                .py(px(1.0))
-                                .rounded(px(BYTE_MARKER_RADIUS))
-                                .bg(theme.warning_soft)
-                                .border_1()
-                                .border_color(theme.warning_line)
-                                .font_family(theme.mono_font_family)
-                                .text_size(px(10.5))
-                                .text_color(theme.warning)
-                                .child(SharedString::from(NonUtf8Span::hex_label(*byte))),
-                        );
-                    }
-                }
-            }
-            container = container.child(row);
-        }
-
-        container.into_any_element()
+        render_non_utf8_viewer(&self.theme, view, EDITOR_PADDING_X)
     }
 
     fn render_find_bar(
@@ -6964,6 +7018,7 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::on_conflict_keep_mine))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
+            .on_drop(cx.listener(Self::on_drop_external_paths))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -6991,7 +7046,7 @@ impl Render for EditorView {
         } else if is_deleted {
             root = root.child(self.render_deleted_banner(cx));
         } else if let Some(view) = non_utf8_view.as_ref() {
-            root = root.child(self.render_non_utf8_banner(view, cx));
+            root = root.child(self.render_non_utf8_banner(view));
         } else if generic_read_only {
             let banner = self.note.state().status_message().to_owned();
             if !banner.is_empty() {
@@ -7205,236 +7260,4 @@ impl Render for EditorView {
 
         root
     }
-}
-
-fn extract_single_http_url(clipboard: &str) -> Option<&str> {
-    let trimmed = clipboard.trim();
-    let after_scheme = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"))?;
-    if after_scheme.is_empty()
-        || trimmed.chars().any(char::is_whitespace)
-        || trimmed.contains('<')
-        || trimmed.contains('>')
-    {
-        return None;
-    }
-    Some(trimmed)
-}
-
-fn paste_url_over_selection(selected: &str, clipboard: &str) -> Option<String> {
-    if selected.is_empty() || selected.contains('\n') || selected.contains('\r') {
-        return None;
-    }
-    let trimmed = extract_single_http_url(clipboard)?;
-    let sel_trimmed = selected.trim();
-    if sel_trimmed.starts_with("http://") || sel_trimmed.starts_with("https://") {
-        return None;
-    }
-    Some(format_url_link(trimmed, Some(selected)))
-}
-
-fn is_closing_fence_line(line: &str) -> bool {
-    let trimmed = line.trim_start_matches(' ');
-    if line.len() - trimmed.len() > 3 {
-        return false;
-    }
-    let Some(first) = trimmed.as_bytes().first().copied() else {
-        return false;
-    };
-    if first != b'`' && first != b'~' {
-        return false;
-    }
-    let fence_len = trimmed.bytes().take_while(|&b| b == first).count();
-    fence_len >= 3 && trimmed[fence_len..].trim().is_empty()
-}
-
-fn is_in_markdown_link_destination(before: &str) -> bool {
-    let bytes = before.as_bytes();
-    let mut depth = 0usize;
-    let mut i = bytes.len();
-    while i > 0 {
-        i -= 1;
-        match bytes[i] {
-            b')' => depth += 1,
-            b'(' => {
-                if depth > 0 {
-                    depth -= 1;
-                } else {
-                    return i > 0 && bytes[i - 1] == b']';
-                }
-            }
-            _ => {}
-        }
-    }
-    false
-}
-
-fn is_in_angle_brackets(before: &str) -> bool {
-    for ch in before.chars().rev() {
-        if ch == '<' {
-            return true;
-        }
-        if ch == '>' || ch.is_whitespace() {
-            return false;
-        }
-    }
-    false
-}
-
-fn is_paste_url_suppressed(text: &str, document: &Document, offset: usize) -> bool {
-    let offset = offset.min(text.len());
-    for block in document.blocks() {
-        let span = block.span();
-        if offset < span.start || offset > span.end {
-            continue;
-        }
-        for node in block.nodes() {
-            if matches!(
-                node.kind,
-                BlockKind::FencedCode { .. }
-                    | BlockKind::IndentedCode { .. }
-                    | BlockKind::Frontmatter(_)
-                    | BlockKind::Html
-                    | BlockKind::DisplayMath { .. }
-            ) && offset >= node.span.start
-                && offset <= node.span.end
-            {
-                let at_trailing_newline_end = offset == node.span.end
-                    && node.span.end > node.span.start
-                    && text.as_bytes().get(node.span.end - 1) == Some(&b'\n');
-                if at_trailing_newline_end {
-                    let closed = match node.kind {
-                        BlockKind::FencedCode { .. } => {
-                            let block_text = &text[node.span.start..node.span.end];
-                            let mut lines = block_text.lines();
-                            let _ = lines.next();
-                            lines.last().is_some_and(is_closing_fence_line)
-                        }
-                        BlockKind::IndentedCode { .. }
-                        | BlockKind::Frontmatter(_)
-                        | BlockKind::Html
-                        | BlockKind::DisplayMath { .. } => true,
-                        _ => false,
-                    };
-                    if closed {
-                        continue;
-                    }
-                }
-                return true;
-            }
-            for inline in &node.inlines {
-                match inline {
-                    Inline::Code { span, .. } if offset > span.start && offset < span.end => {
-                        return true;
-                    }
-                    Inline::Link { target, .. }
-                        if offset >= target.start && offset <= target.end =>
-                    {
-                        return true;
-                    }
-                    Inline::Autolink { span, .. } | Inline::EmailAutolink { span, .. }
-                        if offset > span.start && offset < span.end =>
-                    {
-                        return true;
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    let line_start = text[..offset].rfind('\n').map_or(0, |pos| pos + 1);
-    let before = &text[line_start..offset];
-    is_in_markdown_link_destination(before) || is_in_angle_brackets(before)
-}
-
-pub fn smart_paste_text(
-    text: &str,
-    document: &Document,
-    range: Range<usize>,
-    clipboard: &str,
-) -> String {
-    if !range.is_empty() {
-        if let Some(selected) = text.get(range)
-            && let Some(link) = paste_url_over_selection(selected, clipboard)
-        {
-            return link;
-        }
-        return clipboard.to_owned();
-    }
-    if let Some(url) = extract_single_http_url(clipboard)
-        && !is_paste_url_suppressed(text, document, range.start)
-    {
-        return format!("<{url}>");
-    }
-    clipboard.to_owned()
-}
-
-fn auto_close_pair(ch: u8) -> Option<u8> {
-    match ch {
-        b'(' => Some(b')'),
-        b'[' => Some(b']'),
-        b'{' => Some(b'}'),
-        b'"' => Some(b'"'),
-        b'`' => Some(b'`'),
-        b'$' => Some(b'$'),
-        _ => None,
-    }
-}
-
-fn is_closing_delim(ch: u8) -> bool {
-    matches!(ch, b')' | b']' | b'}' | b'"' | b'`' | b'$')
-}
-
-fn is_escaped_at(text: &str, offset: usize) -> bool {
-    let bytes = text.as_bytes();
-    let mut i = offset.min(bytes.len());
-    let mut backslashes = 0usize;
-    while i > 0 && bytes[i - 1] == b'\\' {
-        backslashes += 1;
-        i -= 1;
-    }
-    backslashes % 2 == 1
-}
-
-fn next_char_allows_autoclose(text: &str, offset: usize) -> bool {
-    let Some(next) = text.get(offset..).and_then(|s| s.chars().next()) else {
-        return true;
-    };
-    next.is_whitespace()
-        || matches!(
-            next,
-            ')' | ']' | '}' | ',' | '.' | ';' | ':' | '"' | '`' | '$'
-        )
-}
-
-fn is_in_code_or_verbatim(document: &Document, offset: usize) -> bool {
-    for block in document.blocks() {
-        let span = block.span();
-        if offset < span.start || offset > span.end {
-            continue;
-        }
-        for node in block.nodes() {
-            if matches!(
-                node.kind,
-                BlockKind::FencedCode { .. }
-                    | BlockKind::IndentedCode { .. }
-                    | BlockKind::Frontmatter(_)
-                    | BlockKind::Html
-            ) && offset >= node.span.start
-                && offset <= node.span.end
-            {
-                return true;
-            }
-            for inline in &node.inlines {
-                if let Inline::Code { span, .. } = inline
-                    && offset > span.start
-                    && offset < span.end
-                {
-                    return true;
-                }
-            }
-        }
-    }
-    false
 }

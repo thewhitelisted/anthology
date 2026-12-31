@@ -15,10 +15,11 @@ use anthology_vault::links::{
 };
 use anthology_vault::watcher::{is_hidden, is_vault_relative};
 
-use crate::fuzzy_finder::{
-    FileEntry, FileMatch, collect_vault_notes, is_markdown_path, rank_files,
-};
-use crate::vault::VaultSource;
+mod picker;
+
+pub use picker::{LinkPickerContext, LinkPickerItem, LinkPickerState};
+
+use crate::fuzzy_finder::is_markdown_path;
 
 pub const MAX_FILENAME_BYTES: usize = 255;
 pub const LINK_PICKER_W: f32 = 360.0;
@@ -33,7 +34,7 @@ fn trim_end_dots_and_spaces(s: &str) -> &str {
     s.trim_end_matches(['.', ' '])
 }
 
-fn truncate_grapheme_safe(s: &str, max_bytes: usize) -> &str {
+pub(crate) fn truncate_grapheme_safe(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes {
         return s;
     }
@@ -78,7 +79,7 @@ pub fn sanitize_note_stem(raw: &str, suffix_bytes: usize) -> String {
     }
 }
 
-fn existing_folder_keys(folder_abs: &Path, volume: Volume) -> HashSet<String> {
+pub(crate) fn existing_folder_keys(folder_abs: &Path, volume: Volume) -> HashSet<String> {
     let mut keys = HashSet::new();
     let Ok(entries) = fs::read_dir(folder_abs) else {
         return keys;
@@ -639,212 +640,6 @@ pub fn detect_wikilink_trigger(text: &str, doc: &Document, caret: usize) -> Opti
     Some(line_start + rel_pos)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LinkPickerContext {
-    InsertAtCaret { offset: usize },
-    WrapSelection { range: Range<usize>, label: String },
-    EditLink { outer: Range<usize>, label: String },
-    InlineTrigger { trigger_start: usize },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LinkPickerItem {
-    Url(String),
-    Note(FileMatch),
-    Create {
-        raw_title: String,
-        rel_path: PathBuf,
-    },
-}
-
-#[derive(Debug, Clone)]
-pub struct LinkPickerState {
-    context: LinkPickerContext,
-    query: String,
-    files: Vec<FileEntry>,
-    items: Vec<LinkPickerItem>,
-    selected: usize,
-    vault_root: PathBuf,
-    target_folder_rel: PathBuf,
-}
-
-impl LinkPickerState {
-    pub fn new(
-        context: LinkPickerContext,
-        vault_root: PathBuf,
-        target_folder_rel: PathBuf,
-        files: Vec<FileEntry>,
-        initial_query: impl Into<String>,
-    ) -> Self {
-        let mut state = Self {
-            context,
-            query: initial_query.into(),
-            files,
-            items: Vec::new(),
-            selected: 0,
-            vault_root,
-            target_folder_rel,
-        };
-        state.refresh();
-        state
-    }
-
-    pub fn from_vault(
-        context: LinkPickerContext,
-        vault: &dyn VaultSource,
-        target_folder_rel: PathBuf,
-        initial_query: impl Into<String>,
-    ) -> Self {
-        let files = collect_vault_notes(vault);
-        Self::new(
-            context,
-            vault.root().to_path_buf(),
-            target_folder_rel,
-            files,
-            initial_query,
-        )
-    }
-
-    pub fn context(&self) -> &LinkPickerContext {
-        &self.context
-    }
-
-    pub fn is_inline(&self) -> bool {
-        matches!(self.context, LinkPickerContext::InlineTrigger { .. })
-    }
-
-    pub fn query(&self) -> &str {
-        &self.query
-    }
-
-    pub fn items(&self) -> &[LinkPickerItem] {
-        &self.items
-    }
-
-    pub fn total_files(&self) -> usize {
-        self.files.len()
-    }
-
-    pub fn note_match_count(&self) -> usize {
-        self.items
-            .iter()
-            .filter(|item| matches!(item, LinkPickerItem::Note(_)))
-            .count()
-    }
-
-    pub fn selected_index(&self) -> usize {
-        self.selected
-    }
-
-    pub fn selected_item(&self) -> Option<&LinkPickerItem> {
-        self.items.get(self.selected)
-    }
-
-    pub fn target_folder_rel(&self) -> &Path {
-        &self.target_folder_rel
-    }
-
-    pub fn header(&self) -> String {
-        match &self.context {
-            LinkPickerContext::WrapSelection { label, .. } => format!("Link \"{label}\""),
-            LinkPickerContext::EditLink { label, .. } => format!("Edit link \"{label}\""),
-            LinkPickerContext::InsertAtCaret { .. } => "Insert link".to_owned(),
-            LinkPickerContext::InlineTrigger { .. } => {
-                if self.query.trim().is_empty() {
-                    "Recent".to_owned()
-                } else {
-                    "Link to note".to_owned()
-                }
-            }
-        }
-    }
-
-    pub fn set_query(&mut self, query: impl Into<String>) {
-        self.query = query.into();
-        self.refresh();
-    }
-
-    pub fn push_str(&mut self, text: &str) {
-        self.query.push_str(text);
-        self.refresh();
-    }
-
-    pub fn pop_char(&mut self) -> bool {
-        if self.query.pop().is_some() {
-            self.refresh();
-            true
-        } else {
-            false
-        }
-    }
-
-    pub fn move_up(&mut self) {
-        let len = self.items.len();
-        if len == 0 {
-            self.selected = 0;
-            return;
-        }
-        if self.selected == 0 {
-            self.selected = len - 1;
-        } else {
-            self.selected -= 1;
-        }
-    }
-
-    pub fn move_down(&mut self) {
-        let len = self.items.len();
-        if len == 0 {
-            self.selected = 0;
-            return;
-        }
-        self.selected = (self.selected + 1) % len;
-    }
-
-    pub fn select(&mut self, index: usize) -> bool {
-        if index < self.items.len() {
-            self.selected = index;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn refresh(&mut self) {
-        self.items.clear();
-        let trimmed = self.query.trim();
-        let detected_url = if !self.is_inline() {
-            detect_url(trimmed)
-        } else {
-            None
-        };
-        if let Some(url) = &detected_url {
-            self.items.push(LinkPickerItem::Url(url.clone()));
-        }
-        let matches = rank_files(&self.files, trimmed);
-        let has_exact = !trimmed.is_empty()
-            && matches.iter().any(|m| {
-                m.entry.title.eq_ignore_ascii_case(trimmed)
-                    || m.entry.display.eq_ignore_ascii_case(trimmed)
-            });
-        for m in matches {
-            self.items.push(LinkPickerItem::Note(m));
-        }
-        if !trimmed.is_empty() && detected_url.is_none() && !has_exact {
-            let folder_abs = if self.target_folder_rel.as_os_str().is_empty() {
-                self.vault_root.clone()
-            } else {
-                self.vault_root.join(&self.target_folder_rel)
-            };
-            let rel_path = preview_new_note_rel_path(&folder_abs, &self.target_folder_rel, trimmed);
-            self.items.push(LinkPickerItem::Create {
-                raw_title: trimmed.to_owned(),
-                rel_path,
-            });
-        }
-        self.selected = 0;
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct RenameModalState {
     pub old_rel: PathBuf,
@@ -1078,6 +873,34 @@ fn count_changed_links(was: &str, wrote: &str) -> usize {
     }
 }
 
+fn is_same_inode(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
+            (Ok(ma), Ok(mb)) => ma.dev() == mb.dev() && ma.ino() == mb.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (a, b);
+        false
+    }
+}
+
+fn move_entry_preserving_case(from: &Path, to: &Path) -> Result<(), MoveError> {
+    if is_same_inode(from, to) {
+        fs::rename(from, to).map_err(|source| MoveError::Io {
+            from: from.to_path_buf(),
+            to: to.to_path_buf(),
+            source,
+        })
+    } else {
+        move_without_overwriting(from, to)
+    }
+}
+
 pub fn rename_note_in_vault(
     vault_root: &Path,
     old_rel: &Path,
@@ -1154,7 +977,7 @@ pub fn rename_note_in_vault_to_rel(
     if let Some(parent) = new_abs.parent() {
         fs::create_dir_all(parent).map_err(RenameError::Io)?;
     }
-    move_without_overwriting(&old_abs, &new_abs).map_err(RenameError::Move)?;
+    move_entry_preserving_case(&old_abs, &new_abs).map_err(RenameError::Move)?;
 
     let mut links_updated = 0usize;
     let mut rewritten_rel_paths = Vec::with_capacity(renamed.edits.len());
@@ -1191,7 +1014,7 @@ pub fn undo_rename_in_vault(
 ) -> Result<UndoRenameOutcome, RenameUndoError> {
     let old_abs = vault_root.join(&outcome.old_rel);
     let new_abs = vault_root.join(&outcome.new_rel);
-    if old_abs.exists() {
+    if old_abs.exists() && !is_same_inode(&old_abs, &new_abs) {
         return Err(RenameUndoError::DestinationExists(outcome.old_rel.clone()));
     }
     if !new_abs.exists() {
@@ -1200,7 +1023,7 @@ pub fn undo_rename_in_vault(
     if let Some(parent) = old_abs.parent() {
         fs::create_dir_all(parent).map_err(RenameUndoError::Io)?;
     }
-    move_without_overwriting(&new_abs, &old_abs).map_err(RenameUndoError::Move)?;
+    move_entry_preserving_case(&new_abs, &old_abs).map_err(RenameUndoError::Move)?;
 
     let mut files_reverted = 0usize;
     let mut files_skipped = 0usize;
@@ -1257,7 +1080,7 @@ pub fn rename_non_markdown_file_in_vault_to_rel(
     if let Some(parent) = new_abs.parent() {
         fs::create_dir_all(parent).map_err(RenameError::Io)?;
     }
-    move_without_overwriting(&old_abs, &new_abs).map_err(RenameError::Move)?;
+    move_entry_preserving_case(&old_abs, &new_abs).map_err(RenameError::Move)?;
     Ok(RenameOutcome {
         old_rel: old_rel.to_path_buf(),
         new_rel: new_rel.to_path_buf(),
@@ -1346,7 +1169,7 @@ pub fn rename_folder_in_vault_to_rel(
     if let Some(parent) = new_abs.parent() {
         fs::create_dir_all(parent).map_err(RenameError::Io)?;
     }
-    move_without_overwriting(&old_abs, &new_abs).map_err(RenameError::Move)?;
+    move_entry_preserving_case(&old_abs, &new_abs).map_err(RenameError::Move)?;
 
     let mut links_updated = 0usize;
     let mut rewritten_rel_paths = Vec::with_capacity(renamed_edits.len());

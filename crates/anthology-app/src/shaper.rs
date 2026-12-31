@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anthology_layout::{
@@ -10,6 +11,11 @@ use anthology_parse::TaskState;
 use gpui::{Hsla, Pixels, ShapedLine, SharedString, TextRun, UnderlineStyle, WindowTextSystem, px};
 use jiff::civil::Date;
 
+use crate::code_highlight::highlight_code_spans;
+use crate::images::{
+    IMAGE_LOADING_HEIGHT, IMAGE_MARGIN_Y, IMAGE_MAX_HEIGHT, IMAGE_PLACEHOLDER_HEIGHT, ImageCache,
+    ImageLookup, image_display_size, image_placeholder_label,
+};
 use crate::math_cache::{
     DISPLAY_MATH_SPACE_ABOVE, DISPLAY_MATH_SPACE_BELOW, INLINE_MATH_PAD_X, MATH_DISPLAY_SCALE,
     MATH_INLINE_SCALE, MathRenderCache,
@@ -60,12 +66,6 @@ enum ShapedKind {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct ShapedLineKey {
-    kind: ShapedKind,
-    text: String,
-}
-
 struct ShapedLineEntry {
     shaped: Arc<ShapedLine>,
     last_used: u64,
@@ -80,7 +80,8 @@ pub struct ShapedLineCacheStats {
 
 #[derive(Default)]
 struct ShapedLineCacheInner {
-    entries: HashMap<ShapedLineKey, ShapedLineEntry>,
+    entries: HashMap<ShapedKind, HashMap<String, ShapedLineEntry>>,
+    count: usize,
     clock: u64,
     hits: u64,
     misses: u64,
@@ -93,18 +94,30 @@ impl ShapedLineCacheInner {
     }
 
     fn evict_lru_half(&mut self) {
-        if self.entries.len() < MAX_SHAPED_LINE_CACHE_ENTRIES {
+        if self.count < MAX_SHAPED_LINE_CACHE_ENTRIES {
             return;
         }
-        let mut timestamps: Vec<u64> = self.entries.values().map(|e| e.last_used).collect();
+        let mut timestamps: Vec<u64> = Vec::with_capacity(self.count);
+        for bucket in self.entries.values() {
+            for entry in bucket.values() {
+                timestamps.push(entry.last_used);
+            }
+        }
         if timestamps.is_empty() {
             return;
         }
         let cut_index = timestamps.len() / 2;
         let (_, &mut cutoff, _) = timestamps.select_nth_unstable(cut_index);
-        self.entries.retain(|_, entry| entry.last_used > cutoff);
-        if self.entries.len() >= MAX_SHAPED_LINE_CACHE_ENTRIES {
+        let mut remaining = 0usize;
+        self.entries.retain(|_, bucket| {
+            bucket.retain(|_, entry| entry.last_used > cutoff);
+            remaining += bucket.len();
+            !bucket.is_empty()
+        });
+        self.count = remaining;
+        if self.count >= MAX_SHAPED_LINE_CACHE_ENTRIES {
             self.entries.clear();
+            self.count = 0;
         }
     }
 }
@@ -132,13 +145,9 @@ impl ShapedLineCache {
         text: &str,
         build: impl FnOnce() -> ShapedLine,
     ) -> Arc<ShapedLine> {
-        let key = ShapedLineKey {
-            kind,
-            text: text.to_owned(),
-        };
         if let Ok(mut guard) = self.inner.lock() {
             let tick = guard.next_tick();
-            if let Some(entry) = guard.entries.get_mut(&key) {
+            if let Some(entry) = guard.entries.get_mut(&kind).and_then(|b| b.get_mut(text)) {
                 entry.last_used = tick;
                 let res = entry.shaped.clone();
                 guard.hits += 1;
@@ -149,16 +158,22 @@ impl ShapedLineCache {
         if let Ok(mut guard) = self.inner.lock() {
             guard.misses += 1;
             let tick = guard.next_tick();
-            if guard.entries.len() >= MAX_SHAPED_LINE_CACHE_ENTRIES {
+            if guard.count >= MAX_SHAPED_LINE_CACHE_ENTRIES {
                 guard.evict_lru_half();
             }
-            guard.entries.insert(
-                key,
-                ShapedLineEntry {
-                    shaped: shaped.clone(),
-                    last_used: tick,
-                },
-            );
+            let bucket = guard.entries.entry(kind).or_default();
+            let existed = bucket
+                .insert(
+                    text.to_owned(),
+                    ShapedLineEntry {
+                        shaped: shaped.clone(),
+                        last_used: tick,
+                    },
+                )
+                .is_some();
+            if !existed {
+                guard.count += 1;
+            }
         }
         shaped
     }
@@ -173,7 +188,7 @@ impl ShapedLineCache {
             |guard| ShapedLineCacheStats {
                 hits: guard.hits,
                 misses: guard.misses,
-                entries: guard.entries.len(),
+                entries: guard.count,
             },
         )
     }
@@ -181,6 +196,7 @@ impl ShapedLineCache {
     pub fn clear(&self) {
         if let Ok(mut guard) = self.inner.lock() {
             guard.entries.clear();
+            guard.count = 0;
         }
     }
 }
@@ -200,6 +216,10 @@ pub struct GpuiTextShaper {
     today: Date,
     math_cache: Arc<MathRenderCache>,
     line_cache: Arc<ShapedLineCache>,
+    image_cache: Option<Arc<ImageCache>>,
+    note_path: Option<PathBuf>,
+    vault_root: Option<PathBuf>,
+    max_image_width: f32,
 }
 
 pub struct ShapedPill {
@@ -247,7 +267,27 @@ impl GpuiTextShaper {
             today,
             math_cache,
             line_cache,
+            image_cache: None,
+            note_path: None,
+            vault_root: None,
+            max_image_width: 680.0,
         }
+    }
+
+    pub fn with_image_context(
+        mut self,
+        image_cache: Arc<ImageCache>,
+        note_path: Option<PathBuf>,
+        vault_root: Option<PathBuf>,
+        max_image_width: f32,
+    ) -> Self {
+        self.image_cache = Some(image_cache);
+        self.note_path = note_path;
+        self.vault_root = vault_root;
+        if max_image_width.is_finite() && max_image_width > 0.0 {
+            self.max_image_width = max_image_width;
+        }
+        self
     }
 
     pub fn math_cache(&self) -> &Arc<MathRenderCache> {
@@ -570,6 +610,38 @@ impl TextShaper for GpuiTextShaper {
             InlineBoxKind::TaskPill { text } => pill_box_size(text, self.today, |label| {
                 f32::from(self.shape_pill_text(label, self.theme.pill_text).width)
             }),
+            InlineBoxKind::Image { target, .. } => {
+                let max_w = self.max_image_width.max(120.0);
+                let Some(cache) = self.image_cache.as_ref() else {
+                    return BoxSize::new(
+                        max_w.min(280.0),
+                        IMAGE_PLACEHOLDER_HEIGHT + IMAGE_MARGIN_Y * 2.0,
+                    );
+                };
+                match cache.lookup_or_queue(
+                    self.note_path.as_deref(),
+                    self.vault_root.as_deref(),
+                    target,
+                ) {
+                    ImageLookup::Ready { width, height, .. } => {
+                        let (display_w, display_h) =
+                            image_display_size(width, height, max_w, IMAGE_MAX_HEIGHT);
+                        BoxSize::new(display_w, display_h + IMAGE_MARGIN_Y * 2.0)
+                    }
+                    lookup @ ImageLookup::Loading => {
+                        let label = image_placeholder_label(&lookup);
+                        let label_w = f32::from(self.shape_code_label(&label).width);
+                        let card_w = (label_w + 28.0).clamp(180.0, max_w);
+                        BoxSize::new(card_w, IMAGE_LOADING_HEIGHT + IMAGE_MARGIN_Y * 2.0)
+                    }
+                    lookup @ (ImageLookup::NotFound { .. } | ImageLookup::Failed { .. }) => {
+                        let label = image_placeholder_label(&lookup);
+                        let label_w = f32::from(self.shape_code_label(&label).width);
+                        let card_w = (label_w + 28.0).clamp(200.0, max_w);
+                        BoxSize::new(card_w, IMAGE_PLACEHOLDER_HEIGHT + IMAGE_MARGIN_Y * 2.0)
+                    }
+                }
+            }
         }
     }
 
@@ -710,6 +782,13 @@ pub fn box_label_text(kind: InlineBoxKind<'_>) -> String {
             TaskState::Cancelled => "[-]".to_owned(),
         },
         InlineBoxKind::TaskPill { text } => text.to_owned(),
+        InlineBoxKind::Image { alt, target } => {
+            if alt.trim().is_empty() {
+                target.to_owned()
+            } else {
+                alt.to_owned()
+            }
+        }
     }
 }
 
@@ -720,7 +799,8 @@ fn box_label_style(kind: InlineBoxKind<'_>) -> RunStyle {
         }
         InlineBoxKind::Frontmatter { .. }
         | InlineBoxKind::Checkbox { .. }
-        | InlineBoxKind::TaskPill { .. } => RunStyle::CollapsedSummary,
+        | InlineBoxKind::TaskPill { .. }
+        | InlineBoxKind::Image { .. } => RunStyle::CollapsedSummary,
     }
 }
 
@@ -746,149 +826,6 @@ fn sanitize_non_negative(value: f32) -> f32 {
 
 pub fn pixels_to_f32(value: Pixels) -> f32 {
     f32::from(value)
-}
-
-const CODE_KEYWORDS: &[&str] = &[
-    "as",
-    "assert",
-    "async",
-    "await",
-    "break",
-    "catch",
-    "class",
-    "const",
-    "continue",
-    "crate",
-    "def",
-    "default",
-    "elif",
-    "else",
-    "enum",
-    "export",
-    "false",
-    "fn",
-    "for",
-    "from",
-    "function",
-    "if",
-    "impl",
-    "import",
-    "in",
-    "let",
-    "loop",
-    "match",
-    "mod",
-    "move",
-    "mut",
-    "None",
-    "not",
-    "null",
-    "Ok",
-    "or",
-    "pub",
-    "ref",
-    "return",
-    "self",
-    "Self",
-    "Some",
-    "struct",
-    "trait",
-    "true",
-    "True",
-    "False",
-    "try",
-    "type",
-    "undefined",
-    "use",
-    "var",
-    "where",
-    "while",
-    "with",
-    "yield",
-    "and",
-    "Err",
-];
-
-fn highlight_code_spans(line: &str, theme: &EditorTheme) -> Vec<(Range<usize>, Hsla)> {
-    let bytes = line.as_bytes();
-    let len = bytes.len();
-    let mut i = 0usize;
-    let mut spans: Vec<(Range<usize>, Hsla)> = Vec::new();
-    let default_color = theme.text_secondary;
-
-    let push_span = |spans: &mut Vec<(Range<usize>, Hsla)>, range: Range<usize>, color: Hsla| {
-        if range.is_empty() {
-            return;
-        }
-        if let Some((prev_range, prev_color)) = spans.last_mut()
-            && *prev_color == color
-            && prev_range.end == range.start
-        {
-            prev_range.end = range.end;
-            return;
-        }
-        spans.push((range, color));
-    };
-
-    while i < len {
-        let b = bytes[i];
-        if b == b'#' || (b == b'/' && i + 1 < len && bytes[i + 1] == b'/') {
-            push_span(&mut spans, i..len, theme.code_com);
-            break;
-        }
-        if b == b'"' || b == b'\'' {
-            let quote = b;
-            let start = i;
-            i += 1;
-            while i < len {
-                if bytes[i] == b'\\' && i + 1 < len {
-                    i += 2;
-                    continue;
-                }
-                if bytes[i] == quote {
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            push_span(&mut spans, start..i, theme.code_str);
-            continue;
-        }
-        if b.is_ascii_digit() {
-            let start = i;
-            i += 1;
-            while i < len
-                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.' || bytes[i] == b'_')
-            {
-                i += 1;
-            }
-            push_span(&mut spans, start..i, theme.code_num);
-            continue;
-        }
-        if b.is_ascii_alphabetic() || b == b'_' {
-            let start = i;
-            i += 1;
-            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                i += 1;
-            }
-            let word = &line[start..i];
-            let next_is_call = i < len && bytes[i] == b'(';
-            let color = if CODE_KEYWORDS.contains(&word) {
-                theme.code_kw
-            } else if next_is_call {
-                theme.code_fn
-            } else {
-                default_color
-            };
-            push_span(&mut spans, start..i, color);
-            continue;
-        }
-        let ch_len = line[i..].chars().next().map_or(1, char::len_utf8);
-        push_span(&mut spans, i..(i + ch_len), default_color);
-        i += ch_len;
-    }
-
-    spans
 }
 
 #[cfg(test)]

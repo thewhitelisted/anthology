@@ -13,7 +13,7 @@ use anthology_app::{
     sort_entries_natural,
 };
 use anthology_vim::{CommandName, Invocation};
-use gpui::{Entity, Hsla, TestAppContext, VisualTestContext, WindowAppearance, rgb};
+use gpui::{Entity, Focusable, Hsla, TestAppContext, VisualTestContext, WindowAppearance, rgb};
 
 struct CountingVault {
     inner: DiskVault,
@@ -665,6 +665,15 @@ fn file_tree_enter_opens_note_and_cmd_n_creates_in_selected_folder(cx: &mut Test
     cx.simulate_keystrokes("cmd-s");
     cx.run_until_parked();
     assert!(dir.path().join("inbox/Untitled.md").exists());
+    assert_eq!(
+        workspace.read_with(cx, |ws, _| {
+            ws.file_tree()
+                .selected_row()
+                .and_then(FileTreeRow::rel_path)
+                .map(Path::to_path_buf)
+        }),
+        Some(PathBuf::from("inbox/Untitled.md"))
+    );
 
     workspace.update_in(cx, |ws, window, _| ws.focus_file_tree(window));
     workspace.update(cx, |ws, _| {
@@ -683,4 +692,134 @@ fn file_tree_enter_opens_note_and_cmd_n_creates_in_selected_folder(cx: &mut Test
             .and_then(Path::file_name)
             .is_some_and(|n| n == "beta.md")
     );
+}
+
+#[gpui::test]
+fn file_tree_inline_rename_f2_cancel_unchanged_blur_case_only_and_undo(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::write(dir.path().join("alpha.md"), "# Alpha\n").expect("write alpha");
+    fs::write(dir.path().join("hub.md"), "Link to [Alpha](alpha.md)\n").expect("write hub");
+
+    let (workspace, cx) = open_vault_workspace(cx, dir.path(), Some("alpha.md"));
+    cx.dispatch_action(ToggleSidebar);
+    cx.run_until_parked();
+    workspace.update_in(cx, |ws, window, _| ws.focus_file_tree(window));
+    workspace.update(cx, |ws, _| {
+        ws.file_tree_mut().select_path(Path::new("alpha.md"));
+    });
+    cx.run_until_parked();
+
+    cx.simulate_keystrokes("f2");
+    cx.run_until_parked();
+    assert_eq!(
+        workspace.read_with(cx, |ws, _| ws
+            .file_tree()
+            .inline_rename()
+            .map(|r| r.text.clone())),
+        Some("alpha".to_owned())
+    );
+
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |ws, _| ws.file_tree().inline_rename().is_none()));
+    assert!(workspace.read_with(cx, |ws, _| ws.toast_message().is_none()));
+
+    cx.simulate_keystrokes("f2");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("temp");
+    cx.simulate_keystrokes("f2");
+    cx.run_until_parked();
+    assert_eq!(workspace.read_with(cx, |ws, _| ws.active_modal()), None);
+    assert_eq!(
+        workspace.read_with(cx, |ws, _| ws
+            .file_tree()
+            .inline_rename()
+            .map(|r| r.text.clone())),
+        Some("temp".to_owned())
+    );
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |ws, _| ws.file_tree().inline_rename().is_none()));
+    assert!(dir.path().join("alpha.md").exists());
+
+    cx.simulate_keystrokes("f2");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("renamed");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    assert!(!dir.path().join("alpha.md").exists());
+    assert!(dir.path().join("renamed.md").exists());
+    let active_name = workspace.read_with(cx, |ws, cx| {
+        ws.focused_editor().and_then(|ed| {
+            ed.read(cx)
+                .note()
+                .text()
+                .file_path()
+                .and_then(Path::file_name)
+                .map(|n| n.to_string_lossy().into_owned())
+        })
+    });
+    assert_eq!(active_name.as_deref(), Some("renamed.md"));
+    assert_eq!(
+        fs::read_to_string(dir.path().join("hub.md")).expect("hub"),
+        "Link to [Alpha](<renamed.md>)\n"
+    );
+
+    workspace.update_in(cx, |ws, window, cx| {
+        ws.undo_last_rename(window, cx).expect("undo rename");
+    });
+    cx.run_until_parked();
+    assert!(dir.path().join("alpha.md").exists());
+    assert!(!dir.path().join("renamed.md").exists());
+    assert_eq!(
+        fs::read_to_string(dir.path().join("hub.md")).expect("hub reverted"),
+        "Link to [Alpha](alpha.md)\n"
+    );
+
+    workspace.update_in(cx, |ws, window, cx| {
+        window.activate_window();
+        assert!(
+            ws.file_tree_mut()
+                .start_inline_rename_for_path(Path::new("alpha.md"))
+        );
+        ws.focus_file_tree(window);
+        cx.notify();
+    });
+    cx.update(|window, cx| {
+        let _ = window.draw(cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("blurred");
+    cx.run_until_parked();
+    let editor_focus = focused_editor(&workspace, cx).read_with(cx, |ed, cx| ed.focus_handle(cx));
+    cx.update(|window, cx| {
+        window.focus(&editor_focus);
+        let _ = window.draw(cx);
+    });
+    cx.run_until_parked();
+    assert!(workspace.read_with(cx, |ws, _| ws.file_tree().inline_rename().is_none()));
+    assert!(dir.path().join("blurred.md").exists());
+
+    workspace.update_in(cx, |ws, window, cx| {
+        ws.rename_entry_inline(Path::new("blurred.md"), false, true, "Blurred", window, cx)
+            .expect("case-only rename");
+    });
+    cx.run_until_parked();
+    let names: Vec<String> = fs::read_dir(dir.path())
+        .expect("read dir")
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .collect();
+    assert!(names.iter().any(|n| n == "Blurred.md"));
+
+    workspace.update_in(cx, |ws, window, cx| {
+        ws.undo_last_rename(window, cx)
+            .expect("undo case-only rename");
+    });
+    cx.run_until_parked();
+    let names_after: Vec<String> = fs::read_dir(dir.path())
+        .expect("read dir")
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .collect();
+    assert!(names_after.iter().any(|n| n == "blurred.md"));
 }

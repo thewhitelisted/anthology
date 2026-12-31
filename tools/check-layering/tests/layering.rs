@@ -2,6 +2,14 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use check_layering::ownership::{
+    APP_DIR_WALK_ALLOWLIST, TASK_TOKEN_FORMAT_ALLOWLIST, check_app_dir_walking,
+    check_task_token_ownership,
+};
+use check_layering::ratchet::{
+    GRANDFATHERED_FILE_LINES, MAX_FILE_LINES, check_file_size_ratchet, collect_source_files,
+    count_lines,
+};
 use check_layering::{
     GRAPHEME_OWNER, GRAPHEME_SEGMENTER, SEPARATED, UI_MEMBER, cargo_failure_message,
     forbidden_ropey_features, listed_in, markdown_oracles_in, package_names, resolved_features_of,
@@ -278,5 +286,59 @@ fn detects_a_direct_user_of_the_segmenter_but_not_a_transitive_one() {
     assert_eq!(
         segmenter_users(&fixture("segmenter")),
         ["anthology-parse depends on unicode-segmentation"]
+    );
+}
+
+fn repo_root() -> PathBuf {
+    manifest_dir().join("../..")
+}
+
+#[test]
+fn file_size_ratchet_holds_across_workspace() {
+    let sources = collect_source_files(&repo_root()).expect("collect workspace .rs source files");
+    assert!(
+        !sources.is_empty(),
+        "collected zero .rs source files under crates/*/src and tools/*/src"
+    );
+    let counts: Vec<(&str, usize)> = sources
+        .iter()
+        .map(|(path, content)| (path.as_str(), count_lines(content)))
+        .collect();
+    let violations = check_file_size_ratchet(&counts, GRANDFATHERED_FILE_LINES, MAX_FILE_LINES);
+    assert!(
+        violations.is_empty(),
+        "File-size ratchet violations (max {MAX_FILE_LINES} lines per .rs source file):\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn only_allowlisted_app_files_walk_directories() {
+    let sources = collect_source_files(&repo_root()).expect("collect workspace .rs source files");
+    let refs: Vec<(&str, &str)> = sources
+        .iter()
+        .map(|(path, content)| (path.as_str(), content.as_str()))
+        .collect();
+    let violations = check_app_dir_walking(&refs, APP_DIR_WALK_ALLOWLIST);
+    assert!(
+        violations.is_empty(),
+        "anthology-vault owns vault directory walking; anthology-app files outside \
+         APP_DIR_WALK_ALLOWLIST must not call read_dir or WalkDir:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn only_anthology_parse_and_sanctioned_formatters_handle_task_tokens() {
+    let sources = collect_source_files(&repo_root()).expect("collect workspace .rs source files");
+    let refs: Vec<(&str, &str)> = sources
+        .iter()
+        .map(|(path, content)| (path.as_str(), content.as_str()))
+        .collect();
+    let violations = check_task_token_ownership(&refs, TASK_TOKEN_FORMAT_ALLOWLIST);
+    assert!(
+        violations.is_empty(),
+        "anthology-parse owns task-line range helpers and task token scanning:\n{}",
+        violations.join("\n")
     );
 }

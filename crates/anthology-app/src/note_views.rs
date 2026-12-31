@@ -1,6 +1,6 @@
 use std::cell::{Ref, RefCell, RefMut};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use anthology_parse::Document;
@@ -190,6 +190,10 @@ impl NoteText<'_> {
 
     pub fn draft_preview_filename(&self) -> Option<String> {
         self.0.state.draft_preview_filename()
+    }
+
+    pub fn link_base_path(&self) -> Option<PathBuf> {
+        self.0.state.link_base_path()
     }
 
     pub fn canonical_path(&self) -> Option<&Path> {

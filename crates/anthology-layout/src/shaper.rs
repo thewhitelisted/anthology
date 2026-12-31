@@ -110,6 +110,7 @@ pub enum InlineBoxKind<'a> {
     Frontmatter { tags: usize, aliases: usize },
     Checkbox { state: TaskState },
     TaskPill { text: &'a str },
+    Image { alt: &'a str, target: &'a str },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -222,7 +223,39 @@ impl TextShaper for MonospaceShaper {
                 let cols = text.chars().count().max(1) as f32;
                 BoxSize::new(cols * self.char_width, self.line_height)
             }
+            InlineBoxKind::Image { .. } => {
+                BoxSize::new(self.char_width * 24.0, self.line_height * 6.0)
+            }
         }
+    }
+
+    fn shape_run(&self, text: &str, _style: RunStyle, grapheme_offsets: &[usize]) -> Vec<f32> {
+        let mut xs = Vec::with_capacity(grapheme_offsets.len());
+        if grapheme_offsets.is_empty() {
+            return xs;
+        }
+        let mut cur = 0.0_f32;
+        xs.push(cur);
+        let bytes = text.as_bytes();
+        let tab_width = self.char_width * (self.tab_spaces as f32);
+        let char_width = self.char_width;
+        for pair in grapheme_offsets.windows(2) {
+            let start = pair[0];
+            let end = pair[1];
+            let w = if end <= start || end > bytes.len() {
+                0.0
+            } else {
+                let slice = &bytes[start..end];
+                match slice {
+                    b"\n" | b"\r\n" => 0.0,
+                    b"\t" => tab_width,
+                    _ => char_width,
+                }
+            };
+            cur += w;
+            xs.push(cur);
+        }
+        xs
     }
 }
 

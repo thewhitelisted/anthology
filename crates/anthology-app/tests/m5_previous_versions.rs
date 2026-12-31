@@ -13,7 +13,7 @@ use anthology_git::{
     DirtyPath, SnapshotEngine, SnapshotOptions, StatCache, VersionSource, rebuild_versions_from_ref,
 };
 use anthology_vault::db::VaultDb;
-use anthology_vim::CommandName;
+use anthology_vim::{CommandName, Mode};
 use gpui::{Entity, Focusable, TestAppContext, VisualTestContext};
 
 fn seed_vault() -> tempfile::TempDir {
@@ -603,5 +603,157 @@ fn preview_clears_on_split_right_pane_focus_switch_and_refused_window_close(
     assert!(
         unsaved_focused,
         "refused window close must focus the unsaved editor"
+    );
+}
+
+#[gpui::test]
+fn rollback_undo_redo_typing_save_and_split_sync_work_in_normal_and_vim_mode(
+    cx: &mut TestAppContext,
+) {
+    let vault_dir = seed_vault();
+    let repo_dir = tempfile::tempdir().expect("repo dir");
+    let note_path = vault_dir.path().join("note.md");
+
+    let (workspace, cx) = open_vault_with_snapshots(
+        cx,
+        vault_dir.path(),
+        &repo_dir.path().join("repo.git"),
+        &note_path,
+    );
+
+    workspace.update_in(cx, |ws, _, cx| {
+        let editor = ws.focused_editor().expect("editor").clone();
+        editor.update(cx, |ed, cx| ed.set_vim_enabled(false, cx));
+        if let Some(mut service) = ws.snapshot_service_mut() {
+            service.mark_dirty_file("note.md");
+        }
+        ws.trigger_snapshot_if_dirty(None, cx);
+    });
+
+    let pane0_editor = workspace.read_with(cx, |ws, _| ws.focused_editor().cloned().expect("p0"));
+    cx.dispatch_action(SplitRight);
+    cx.run_until_parked();
+    assert_eq!(workspace.read_with(cx, |ws, _| ws.pane_count()), 2);
+
+    workspace.update_in(cx, |ws, _, cx| {
+        let editor = ws.focused_editor().expect("editor").clone();
+        editor.update(cx, |ed, _| {
+            ed.state()
+                .replace_all_as_transaction("# Note\n\nEdited before rollback.\n");
+        });
+    });
+
+    workspace.update_in(cx, |ws, window, cx| {
+        ws.toggle_versions_panel(window, cx);
+        assert!(ws.preview_selected_version(window, cx));
+    });
+    cx.run_until_parked();
+
+    workspace.update_in(cx, |ws, window, cx| {
+        assert!(ws.restore_previewed_version(window, cx));
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        focused_text(&workspace, cx),
+        "# Note\n\nVersion one line.\n"
+    );
+    let pane0_text = pane0_editor.read_with(cx, |ed, _| ed.note().text().text());
+    assert_eq!(pane0_text, "# Note\n\nVersion one line.\n");
+
+    cx.simulate_keystrokes("cmd-z");
+    cx.run_until_parked();
+    assert_eq!(
+        focused_text(&workspace, cx),
+        "# Note\n\nEdited before rollback.\n"
+    );
+
+    cx.simulate_keystrokes("cmd-shift-z");
+    cx.run_until_parked();
+    assert_eq!(
+        focused_text(&workspace, cx),
+        "# Note\n\nVersion one line.\n"
+    );
+
+    cx.simulate_keystrokes("X");
+    cx.run_until_parked();
+    assert_eq!(
+        focused_text(&workspace, cx),
+        "X# Note\n\nVersion one line.\n"
+    );
+
+    cx.simulate_keystrokes("cmd-s");
+    cx.run_until_parked();
+    assert_eq!(
+        fs::read_to_string(&note_path).expect("saved note"),
+        "X# Note\n\nVersion one line.\n"
+    );
+
+    workspace.update_in(cx, |ws, window, cx| {
+        let editor = ws.focused_editor().expect("editor").clone();
+        editor.update(cx, |ed, cx| ed.set_vim_enabled(true, cx));
+        window.focus(&editor.focus_handle(cx));
+    });
+    cx.run_until_parked();
+
+    cx.simulate_keystrokes("i");
+    cx.simulate_keystrokes("V");
+    cx.run_until_parked();
+    let vim_mode_before = workspace.read_with(cx, |ws, cx| {
+        ws.focused_editor().expect("editor").read(cx).vim().mode()
+    });
+    assert_eq!(vim_mode_before, Mode::Insert);
+    assert_eq!(
+        focused_text(&workspace, cx),
+        "XV# Note\n\nVersion one line.\n"
+    );
+
+    workspace.update_in(cx, |ws, window, cx| {
+        ws.refresh_versions_panel(cx);
+        let oldest = ws
+            .versions_panel()
+            .snapshots()
+            .last()
+            .cloned()
+            .expect("oldest snapshot");
+        assert!(ws.open_version_preview(oldest, window, cx));
+    });
+    cx.run_until_parked();
+
+    workspace.update_in(cx, |ws, window, cx| {
+        assert!(ws.restore_previewed_version(window, cx));
+    });
+    cx.run_until_parked();
+
+    let (vim_mode_after, undo_open) = workspace.read_with(cx, |ws, cx| {
+        let ed = ws.focused_editor().expect("editor").read(cx);
+        (ed.vim().mode(), ed.vim().engine().undo_session_open())
+    });
+    assert_eq!(vim_mode_after, Mode::Normal);
+    assert!(!undo_open);
+    assert_eq!(
+        focused_text(&workspace, cx),
+        "# Note\n\nVersion one line.\n"
+    );
+
+    cx.simulate_keystrokes("u");
+    cx.run_until_parked();
+    assert_eq!(
+        focused_text(&workspace, cx),
+        "XV# Note\n\nVersion one line.\n"
+    );
+
+    cx.simulate_keystrokes("cmd-shift-z");
+    cx.run_until_parked();
+    assert_eq!(
+        focused_text(&workspace, cx),
+        "# Note\n\nVersion one line.\n"
+    );
+
+    cx.simulate_keystrokes("cmd-s");
+    cx.run_until_parked();
+    assert_eq!(
+        fs::read_to_string(&note_path).expect("saved vim note"),
+        "# Note\n\nVersion one line.\n"
     );
 }
