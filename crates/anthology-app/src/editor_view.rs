@@ -77,6 +77,7 @@ use editing_helpers::{
 
 const EDITOR_PADDING_X: f32 = 52.0;
 pub const CODE_BLOCK_PAD_X: f32 = 14.0;
+pub const HEADING_HANG_MAX: f32 = 72.0;
 
 actions!(
     anthology_editor,
@@ -3830,7 +3831,7 @@ pub fn heading_hang_offset(line: &VisualLineLayout) -> f32 {
     if let Some(first) = line.runs.first()
         && first.kind == RunKind::Text(RunStyle::SyntaxRevealed)
     {
-        return first.width.min(72.0);
+        return first.width.min(HEADING_HANG_MAX);
     }
     0.0
 }

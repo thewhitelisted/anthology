@@ -8,13 +8,16 @@ use gpui::{
     Pixels, StatefulInteractiveElement, Styled, Window, canvas, div, px,
 };
 
-use crate::editor_view::{CODE_BLOCK_PAD_X, EditorView};
+use crate::editor_view::{CODE_BLOCK_PAD_X, EditorView, HEADING_HANG_MAX};
 use crate::shaper::pixels_to_f32;
 use crate::ui_chrome::render_settings_row;
 use crate::workspace_view::{ToggleOutline, WorkspaceView};
 
 pub const OUTLINE_RAIL_W: f32 = 168.0;
-pub const OUTLINE_MIN_LEFT_MARGIN: f32 = 196.0;
+pub const OUTLINE_RAIL_MIN_W: f32 = 104.0;
+pub const OUTLINE_MIN_INSET: f32 = 16.0;
+pub const OUTLINE_MAX_INSET: f32 = 44.0;
+pub const OUTLINE_MARKER_GAP: f32 = 8.0;
 pub const OUTLINE_MIN_HEADINGS: usize = 2;
 pub const OUTLINE_INDENT_STEP: f32 = 10.0;
 pub const OUTLINE_MAX_INDENT_LEVELS: u8 = 4;
@@ -89,16 +92,25 @@ pub fn available_left_margin(pane_width: f32, text_column_width: f32) -> f32 {
     ((pane_width - text_column_width) * 0.5).max(0.0)
 }
 
-pub fn outline_left_inset(left_margin: f32) -> Option<f32> {
-    if !left_margin.is_finite() || left_margin < OUTLINE_MIN_LEFT_MARGIN {
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OutlineRail {
+    pub left: f32,
+    pub width: f32,
+}
+
+pub fn outline_rail(left_margin: f32) -> Option<OutlineRail> {
+    if !left_margin.is_finite() {
         return None;
     }
-    let max_inset = (left_margin - OUTLINE_RAIL_W - 12.0).max(0.0);
-    Some(
-        ((left_margin - OUTLINE_RAIL_W) * 0.5)
-            .clamp(16.0, 44.0)
-            .min(max_inset),
-    )
+    let right_limit = left_margin + CODE_BLOCK_PAD_X - HEADING_HANG_MAX - OUTLINE_MARKER_GAP;
+    let width = (right_limit - OUTLINE_MIN_INSET).min(OUTLINE_RAIL_W);
+    if width < OUTLINE_RAIL_MIN_W {
+        return None;
+    }
+    let left = ((left_margin - OUTLINE_RAIL_W) * 0.5)
+        .clamp(OUTLINE_MIN_INSET, OUTLINE_MAX_INSET)
+        .min(right_limit - width);
+    Some(OutlineRail { left, width })
 }
 
 impl EditorView {
@@ -142,7 +154,7 @@ impl EditorView {
                 return false;
             }
         }
-        if outline_left_inset(self.outline_left_margin()).is_none() {
+        if outline_rail(self.outline_left_margin()).is_none() {
             return false;
         }
         self.outline_headings().len() >= OUTLINE_MIN_HEADINGS
@@ -231,7 +243,7 @@ impl EditorView {
         if !self.outline_enabled {
             return None;
         }
-        let left_inset = outline_left_inset(self.outline_left_margin())?;
+        let rail = outline_rail(self.outline_left_margin())?;
         let headings = self.outline_headings();
         if headings.len() < OUTLINE_MIN_HEADINGS {
             return None;
@@ -294,8 +306,8 @@ impl EditorView {
                 .id("editor-contents-outline")
                 .absolute()
                 .top(px(top_offset))
-                .left(px(left_inset))
-                .w(px(OUTLINE_RAIL_W))
+                .left(px(rail.left))
+                .w(px(rail.width))
                 .flex()
                 .flex_col()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -493,12 +505,38 @@ mod tests {
     fn left_margin_and_indent_geometry() {
         assert_eq!(available_left_margin(1200.0, 748.0), 226.0);
         assert_eq!(available_left_margin(600.0, 748.0), 0.0);
-        assert_eq!(outline_left_inset(195.9), None);
-        assert_eq!(outline_left_inset(196.0), Some(16.0));
-        assert_eq!(outline_left_inset(240.0), Some(36.0));
-        assert_eq!(outline_left_inset(400.0), Some(44.0));
+        let rail = |margin| outline_rail(margin).map(|rail| (rail.left, rail.width));
+        assert_eq!(rail(185.9), None);
+        assert_eq!(rail(186.0), Some((16.0, 104.0)));
+        assert_eq!(rail(196.0), Some((16.0, 114.0)));
+        assert_eq!(rail(250.0), Some((16.0, 168.0)));
+        assert_eq!(rail(260.0), Some((26.0, 168.0)));
+        assert_eq!(rail(400.0), Some((44.0, 168.0)));
+        assert_eq!(rail(f32::NAN), None);
+        assert_eq!(rail(f32::INFINITY), None);
         assert_eq!(heading_indent_px(2, 2), 0.0);
         assert_eq!(heading_indent_px(3, 2), 10.0);
         assert_eq!(heading_indent_px(6, 1), 40.0);
+    }
+
+    #[test]
+    fn rail_stays_clear_of_the_widest_hanging_marker_at_every_margin() {
+        let mut shown = 0;
+        for tenth in 0..8000_u16 {
+            let margin = f32::from(tenth) * 0.1;
+            let Some(rail) = outline_rail(margin) else {
+                assert_eq!(shown, 0, "the rail hides again at margin {margin}");
+                continue;
+            };
+            shown += 1;
+            let marker_left = margin + CODE_BLOCK_PAD_X - HEADING_HANG_MAX;
+            assert!(
+                rail.left + rail.width <= marker_left - OUTLINE_MARKER_GAP + 0.01,
+                "margin {margin}: {rail:?} reaches the marker at {marker_left}"
+            );
+            assert!(rail.left >= OUTLINE_MIN_INSET - 0.01);
+            assert!((OUTLINE_RAIL_MIN_W..=OUTLINE_RAIL_W).contains(&rail.width));
+        }
+        assert!(shown > 0);
     }
 }

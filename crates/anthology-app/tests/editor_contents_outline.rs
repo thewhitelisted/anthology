@@ -5,11 +5,11 @@ use anthology_app::vault::{DiskVault, VaultSource};
 use anthology_app::{
     CommandAction, CommandRegistry, EditorState, EditorView, LineNumbersMode,
     OUTLINE_SCROLL_TOP_OFFSET, ToggleOutline, WorkspaceView, bind_editor_keys, bind_quit,
-    bind_workspace_keys, extract_document_headings, outline_left_inset,
+    bind_workspace_keys, extract_document_headings, heading_hang_offset, outline_rail,
 };
 use anthology_vim::Mode;
 use gpui::{
-    Entity, EntityInputHandler, Modifiers, MouseButton, Pixels, Point, ScrollDelta,
+    Bounds, Entity, EntityInputHandler, Modifiers, MouseButton, Pixels, Point, ScrollDelta,
     ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, point, px, size,
 };
 use jiff::civil::{Date, date};
@@ -125,7 +125,7 @@ fn clicking_outline_heading_jumps_caret_and_scroll_and_toggle_hides_rail(cx: &mu
         let margin = (((pane_w - text_col_w) * 0.5).max(0.0) - v.gutter_width()).max(0.0);
         (f32::from(bounds.left()), f32::from(bounds.top()), margin)
     });
-    let left_inset = outline_left_inset(left_margin).expect("outline fits");
+    let left_inset = outline_rail(left_margin).expect("outline fits").left;
     let rail_left = pane_left + left_inset;
     let third_row_y = pane_top + 36.0 + 26.0 + 2.0 * (16.8 + 7.0) + 8.0;
     let click_pt = point(px(rail_left + 40.0), px(third_row_y));
@@ -176,7 +176,7 @@ fn clicking_outline_heading_jumps_caret_and_scroll_and_toggle_hides_rail(cx: &mu
     });
     assert_eq!(
         editor.read_with(cx, |v, _| v.is_outline_visible()),
-        outline_left_inset(margin_with_gutter).is_some()
+        outline_rail(margin_with_gutter).is_some()
     );
 }
 
@@ -207,7 +207,7 @@ fn outline_row_point(
         let pane_w = f32::from(bounds.size.width);
         let text_col_w = v.theme().max_measure + 28.0;
         let margin = (((pane_w - text_col_w) * 0.5).max(0.0) - v.gutter_width()).max(0.0);
-        let left_inset = outline_left_inset(margin).expect("outline fits");
+        let left_inset = outline_rail(margin).expect("outline fits").left;
         point(
             bounds.left() + px(left_inset + 40.0),
             bounds.top() + px(36.0 + 26.0 + row as f32 * (16.8 + 7.0) + 8.0),
@@ -392,4 +392,103 @@ fn outline_click_leaves_visual_mode_with_a_plain_caret_on_the_heading(cx: &mut T
     cx.simulate_keystrokes("x");
     let text = editor.read_with(cx, |v, _| v.note().text().text());
     assert!(text.contains("## rchitecture\n"));
+}
+
+fn painted_rail_and_marker(
+    editor: &Entity<EditorView>,
+    offset: usize,
+    cx: &mut VisualTestContext,
+) -> Option<(Bounds<Pixels>, f32)> {
+    editor.update(cx, |v, cx| {
+        v.state().set_caret(offset);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    if !editor.read_with(cx, |v, _| v.is_outline_visible()) {
+        return None;
+    }
+    let row = cx
+        .debug_bounds("editor-outline-active-heading")
+        .expect("active row is painted");
+    let marker_left = editor.read_with(cx, |v, _| {
+        let line = v
+            .last_layout()
+            .expect("layout")
+            .visual_line_layout_at(offset);
+        let hang = heading_hang_offset(line);
+        assert!(hang > 0.0, "the marker hangs while the caret is on it");
+        f32::from(v.last_bounds().expect("canvas bounds").left()) + v.content_left_offset() - hang
+    });
+    Some((row, marker_left))
+}
+
+#[gpui::test]
+fn default_window_rail_stops_before_a_revealed_h4_marker(cx: &mut TestAppContext) {
+    let content = "# Top\n\n#### Alpha heading that fills the whole rail width too\n\nBody.\n";
+    let dir = seed_vault_with_doc(content);
+    let (editor, cx) = open_long_guide(cx, dir.path());
+    cx.simulate_resize(size(px(1100.0), px(720.0)));
+    cx.run_until_parked();
+
+    let offset = content.find("Alpha").expect("heading");
+    let (row, marker_left) =
+        painted_rail_and_marker(&editor, offset, cx).expect("rail shows in the default window");
+    assert_eq!(
+        editor.read_with(cx, |v, _| v.root_bounds().expect("root").size.width),
+        px(1100.0)
+    );
+    assert!(
+        f32::from(row.right()) <= marker_left,
+        "rail row {row:?} runs under the marker at {marker_left}"
+    );
+}
+
+#[gpui::test]
+fn rail_clears_every_heading_marker_and_holds_still_as_the_caret_moves(cx: &mut TestAppContext) {
+    let titles = [
+        "One", "Two", "Three", "Four", "Five", "Six", "Bold", "Spaced", "Indented", "Listed",
+    ];
+    let content = concat!(
+        "# One\n\n## Two\n\n### Three\n\n#### Four\n\n##### Five\n\n###### Six\n\n",
+        "###### **Bold** title\n\n######    Spaced\n\n   ###### Indented\n\n- ###### Listed\n",
+    );
+    let dir = seed_vault_with_doc(content);
+    let (editor, cx) = open_long_guide(cx, dir.path());
+
+    let mut shown_with_numbers = 0;
+    for body_size in [12.0, 17.0, 22.0, 28.0] {
+        for numbers in [LineNumbersMode::Off, LineNumbersMode::Absolute] {
+            editor.update(cx, |v, cx| {
+                let theme = v.theme().clone().with_body_font_size(body_size);
+                v.set_theme(theme, cx);
+                v.set_line_numbers(numbers, cx);
+            });
+            for width in [1000.0, 1080.0, 1100.0, 1170.0, 1220.0, 1480.0] {
+                cx.simulate_resize(size(px(width), px(1200.0)));
+                cx.run_until_parked();
+                let mut rows = Vec::new();
+                for title in titles {
+                    let offset = content.find(title).expect("title") + 1;
+                    let Some((row, marker_left)) = painted_rail_and_marker(&editor, offset, cx)
+                    else {
+                        continue;
+                    };
+                    assert!(
+                        f32::from(row.right()) <= marker_left,
+                        "{title} at {body_size}px in {width}px, numbers {numbers:?}: \
+                         {row:?} runs under the marker at {marker_left}"
+                    );
+                    rows.push((row.left(), row.right()));
+                }
+                assert!(rows.windows(2).all(|pair| pair[0] == pair[1]), "{rows:?}");
+                if numbers == LineNumbersMode::Off && width >= 1100.0 {
+                    assert_eq!(rows.len(), titles.len());
+                }
+                if numbers == LineNumbersMode::Absolute {
+                    shown_with_numbers += rows.len();
+                }
+            }
+        }
+    }
+    assert!(shown_with_numbers > 0);
 }
