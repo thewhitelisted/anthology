@@ -1,12 +1,13 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
-use anthology_vault::db::{FileRecord, VaultDb};
-use anthology_vault::disk_guard::{DiskHash, read_guarded};
+use anthology_vault::db::VaultDb;
+use anthology_vault::disk_guard::DiskHash;
+use anthology_vault::vault_index::VaultIndex;
 
-use crate::fuzzy_finder::collect_vault_notes;
-use crate::vault::{DiskVault, VaultSource};
+use crate::vault::VaultSource;
 
 pub const DEFAULT_SEARCH_LIMIT: usize = 50;
 const MAX_MATCHES_PER_NOTE: usize = 8;
@@ -23,36 +24,37 @@ pub struct SearchMatch {
 }
 
 pub struct VaultSearchIndex {
-    db: VaultDb,
+    index: Arc<Mutex<VaultIndex>>,
 }
 
 impl VaultSearchIndex {
+    pub fn from_shared(index: Arc<Mutex<VaultIndex>>) -> Self {
+        Self { index }
+    }
+
+    pub fn shared(&self) -> Arc<Mutex<VaultIndex>> {
+        self.index.clone()
+    }
+
     pub fn from_db(db: VaultDb) -> Self {
-        Self { db }
+        Self::from_shared(Arc::new(Mutex::new(VaultIndex::from_db(db))))
     }
 
     pub fn build_for_vault(vault: &dyn VaultSource) -> Result<Self, String> {
-        let (db, _) = VaultDb::open_in_memory().map_err(|err| err.to_string())?;
-        let mut index = Self { db };
-        for entry in collect_vault_notes(vault) {
-            let full_path = vault.root().join(&entry.path);
-            let _ = index.upsert_file(&entry.path, &full_path);
-        }
-        Ok(index)
+        Self::build_for_vault_root(vault.root())
     }
 
     pub fn build_for_vault_root(root: &Path) -> Result<Self, String> {
-        let vault = DiskVault::open(root).map_err(|err| err.to_string())?;
-        Self::build_for_vault(&vault)
-    }
-
-    pub fn db(&self) -> &VaultDb {
-        &self.db
+        let mut index = VaultIndex::open_in_memory().map_err(|err| err.to_string())?;
+        index.sync_vault_root(root).map_err(|err| err.to_string())?;
+        Ok(Self::from_shared(Arc::new(Mutex::new(index))))
     }
 
     pub fn upsert_file(&mut self, rel_path: &Path, full_path: &Path) -> Result<(), String> {
-        let read = read_guarded(full_path).map_err(|err| err.to_string())?;
-        self.upsert_file_from_bytes(rel_path, &read.bytes, read.disk_hash)
+        let mut guard = self.index.lock().map_err(|err| err.to_string())?;
+        guard
+            .upsert_file_from_disk(rel_path, full_path)
+            .map_err(|err| err.to_string())
     }
 
     pub fn upsert_file_from_bytes(
@@ -61,42 +63,16 @@ impl VaultSearchIndex {
         bytes: &[u8],
         disk_hash: DiskHash,
     ) -> Result<(), String> {
-        let (bom_len, raw) = if let Some(stripped) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-            (3u8, stripped)
-        } else {
-            (0u8, bytes)
-        };
-        let Ok(body) = std::str::from_utf8(raw) else {
-            return Ok(());
-        };
-        let path_str = rel_path.to_string_lossy().replace('\\', "/");
-        let record = FileRecord {
-            path: path_str.clone(),
-            folded_path: path_str.to_lowercase(),
-            disk_hash,
-            mtime_ns: 0,
-            ctime_ns: 0,
-            size: bytes.len() as u64,
-            inode: 0,
-            bom_len,
-            stale: false,
-            indexed_at: 0,
-            body: body.to_owned(),
-            aliases: Vec::new(),
-            links: Vec::new(),
-            tags: Vec::new(),
-            tasks: Vec::new(),
-        };
-        self.db
-            .upsert_file(&record)
-            .map_err(|err| err.to_string())?;
-        Ok(())
+        let mut guard = self.index.lock().map_err(|err| err.to_string())?;
+        guard
+            .upsert_file_from_bytes(rel_path, bytes, disk_hash)
+            .map_err(|err| err.to_string())
     }
 
     pub fn remove_file(&mut self, rel_path: &Path) -> Result<(), String> {
-        let path_str = rel_path.to_string_lossy().replace('\\', "/");
-        self.db
-            .delete_file(&path_str)
+        let mut guard = self.index.lock().map_err(|err| err.to_string())?;
+        guard
+            .remove_file(rel_path)
             .map(|_| ())
             .map_err(|err| err.to_string())
     }
@@ -116,9 +92,13 @@ impl VaultSearchIndex {
         if trimmed.is_empty() || limit == 0 {
             return Vec::new();
         }
-        let Ok(hits) = self.db.search_fts_with_body(trimmed, limit) else {
+        let Ok(guard) = self.index.lock() else {
             return Vec::new();
         };
+        let Ok(hits) = guard.search_fts_with_body(trimmed, limit) else {
+            return Vec::new();
+        };
+        drop(guard);
         let mut results = Vec::new();
         for (hit, body) in hits {
             let line_hits = find_line_matches(

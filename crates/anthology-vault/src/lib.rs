@@ -11,5 +11,6 @@ pub mod registry;
 pub mod repeat;
 pub mod save_batch;
 pub mod tasks;
+pub mod vault_index;
 pub mod watcher;
 pub mod writeback;

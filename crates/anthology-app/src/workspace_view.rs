@@ -12,6 +12,7 @@ use anthology_vault::agenda_index::{Action as AgendaAction, TaskDate, VaultPath}
 use anthology_vault::dates::MONTHS;
 use anthology_vault::disk_guard::{self, read_guarded};
 use anthology_vault::registry::store::VaultId;
+use anthology_vault::vault_index::VaultIndex;
 use anthology_vault::watcher::{Kind, WatchBatch, WatchEvent, WatchMessage, Watcher};
 use anthology_vault::writeback::{
     Request as WriteBackRequest, Verdict, apply_to_disk, body_of, run as run_writeback, stored_at,
@@ -688,20 +689,6 @@ struct SessionSaveCoordinator {
     queue: std::sync::Mutex<SessionSaveQueue>,
 }
 
-enum SearchIndexOp {
-    Upsert {
-        rel: PathBuf,
-        bytes: Vec<u8>,
-        disk_hash: anthology_vault::disk_guard::DiskHash,
-    },
-    Remove {
-        rel: PathBuf,
-    },
-    Rebuild {
-        root: PathBuf,
-    },
-}
-
 pub struct WorkspaceView {
     vault: Option<Box<dyn VaultSource>>,
     vault_id: Option<VaultId>,
@@ -731,9 +718,9 @@ pub struct WorkspaceView {
     modal_blink_task: Option<Task<()>>,
     reduced_motion: bool,
     registry: CommandRegistry,
+    vault_db_path: Option<PathBuf>,
+    vault_index: Option<std::sync::Arc<std::sync::Mutex<VaultIndex>>>,
     search_index: Option<std::sync::Arc<std::sync::Mutex<VaultSearchIndex>>>,
-    search_index_task: Option<Task<()>>,
-    pending_search_ops: Vec<SearchIndexOp>,
     session_path: Option<PathBuf>,
     session_save: std::sync::Arc<SessionSaveCoordinator>,
     snapshots: Option<std::sync::Arc<std::sync::Mutex<SnapshotService>>>,
@@ -852,9 +839,9 @@ impl WorkspaceView {
             modal_blink_task: None,
             reduced_motion,
             registry: CommandRegistry::new(),
+            vault_db_path: None,
+            vault_index: None,
             search_index: None,
-            search_index_task: None,
-            pending_search_ops: Vec::new(),
             session_path: None,
             session_save: std::sync::Arc::new(SessionSaveCoordinator::default()),
             snapshots: None,
@@ -1374,21 +1361,8 @@ impl WorkspaceView {
         self.version_preview = None;
         self.refresh_vault_note_count();
         self.file_tree.refresh(self.vault.as_deref());
-        if let Some(vault) = self.vault.as_deref() {
-            let today = self.current_today();
-            if self.agenda_state.is_some() {
-                self.agenda_state = Some(AgendaState::build_for_vault(vault, today));
-            }
-            if self.backlinks_index.is_some() {
-                self.backlinks_index = Some(VaultBacklinksIndex::build_for_vault(vault));
-            }
-            if self.search_index.is_some() {
-                self.pending_search_ops.clear();
-                self.pending_search_ops.push(SearchIndexOp::Rebuild {
-                    root: vault_root.clone(),
-                });
-                self.spawn_background_search_ops(cx);
-            }
+        if self.vault.is_some() {
+            self.sync_vault_index_rebuild(&vault_root);
         }
         if self.versions_panel_open {
             self.refresh_versions_panel(cx);
@@ -1941,6 +1915,9 @@ impl WorkspaceView {
     }
 
     pub fn set_search_index(&mut self, index: VaultSearchIndex) {
+        if self.vault_index.is_none() {
+            self.vault_index = Some(index.shared());
+        }
         self.search_index = Some(std::sync::Arc::new(std::sync::Mutex::new(index)));
     }
 
@@ -1954,6 +1931,7 @@ impl WorkspaceView {
         db_path: &Path,
         stat_cache_path: Option<PathBuf>,
     ) -> Result<(), String> {
+        self.vault_db_path = Some(db_path.to_path_buf());
         let vault_root = self
             .vault
             .as_ref()
@@ -2169,10 +2147,10 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let editors = self.tabs_for_path(full_path, cx);
-        let need_index = self.agenda_state.is_some()
+        let need_index = self.vault_index.is_some()
+            || self.agenda_state.is_some()
             || self.backlinks_index.is_some()
-            || self.search_index.is_some()
-            || self.search_index_task.is_some();
+            || self.search_index.is_some();
         if editors.is_empty() && !need_index {
             return;
         }
@@ -2186,25 +2164,13 @@ impl WorkspaceView {
             self.apply_external_file_changed(&editors, &read, cx);
         }
         if need_index {
-            let raw = read
-                .bytes
-                .strip_prefix(&[0xEF, 0xBB, 0xBF])
-                .unwrap_or(read.bytes.as_slice());
-            if let Ok(body) = std::str::from_utf8(raw) {
-                if let Some(agenda) = self.agenda_state.as_mut() {
-                    agenda.refresh_file_from_bytes(rel_path, read.bytes.clone(), body);
-                }
-                if let Some(index) = self.backlinks_index.as_mut() {
-                    index.upsert_file_text(rel_path, body);
-                }
-                if self.search_index.is_some() || self.search_index_task.is_some() {
-                    self.pending_search_ops.push(SearchIndexOp::Upsert {
-                        rel: rel_path.to_path_buf(),
-                        bytes: read.bytes,
-                        disk_hash: read.disk_hash,
-                    });
-                    self.spawn_background_search_ops(cx);
-                }
+            if let Some(shared) = self.vault_index.as_ref()
+                && let Ok(mut guard) = shared.lock()
+            {
+                let _ = guard.upsert_file_from_bytes(rel_path, &read.bytes, read.disk_hash);
+            }
+            if let Some(agenda) = self.agenda_state.as_mut() {
+                agenda.sync_file_from_shared(rel_path);
             }
         }
     }
@@ -2279,18 +2245,14 @@ impl WorkspaceView {
         }
     }
 
-    fn remove_vault_file_quiet(&mut self, rel_path: &Path, cx: &mut Context<Self>) {
+    fn remove_vault_file_quiet(&mut self, rel_path: &Path, _cx: &mut Context<Self>) {
+        if let Some(shared) = self.vault_index.as_ref()
+            && let Ok(mut guard) = shared.lock()
+        {
+            let _ = guard.remove_file(rel_path);
+        }
         if let Some(agenda) = self.agenda_state.as_mut() {
-            agenda.remove_file(rel_path);
-        }
-        if let Some(index) = self.backlinks_index.as_mut() {
-            index.remove_file(rel_path);
-        }
-        if self.search_index.is_some() || self.search_index_task.is_some() {
-            self.pending_search_ops.push(SearchIndexOp::Remove {
-                rel: rel_path.to_path_buf(),
-            });
-            self.spawn_background_search_ops(cx);
+            agenda.sync_file_from_shared(rel_path);
         }
     }
 
@@ -2388,58 +2350,6 @@ impl WorkspaceView {
                 }
                 if view.versions_panel_open {
                     view.refresh_versions_panel(cx);
-                }
-                cx.notify();
-            });
-        }));
-    }
-
-    fn spawn_background_search_ops(&mut self, cx: &mut Context<Self>) {
-        if self.pending_search_ops.is_empty() || self.search_index_task.is_some() {
-            return;
-        }
-        let Some(index) = self.search_index.clone() else {
-            self.pending_search_ops.clear();
-            return;
-        };
-        let ops = std::mem::take(&mut self.pending_search_ops);
-        self.search_index_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .spawn(async move {
-                    let Ok(mut guard) = index.lock() else {
-                        return;
-                    };
-                    for op in ops {
-                        match op {
-                            SearchIndexOp::Upsert {
-                                rel,
-                                bytes,
-                                disk_hash,
-                            } => {
-                                let _ = guard.upsert_file_from_bytes(&rel, &bytes, disk_hash);
-                            }
-                            SearchIndexOp::Remove { rel } => {
-                                let _ = guard.remove_file(&rel);
-                            }
-                            SearchIndexOp::Rebuild { root } => {
-                                if let Ok(rebuilt) = VaultSearchIndex::build_for_vault_root(&root) {
-                                    *guard = rebuilt;
-                                }
-                            }
-                        }
-                    }
-                })
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                view.search_index_task = None;
-                if !view.pending_search_ops.is_empty() {
-                    view.spawn_background_search_ops(cx);
-                }
-                if let Some(ModalOverlay::FullTextSearch(state)) = view.modal.as_mut()
-                    && let Some(index) = view.search_index.as_ref()
-                    && let Ok(guard) = index.lock()
-                {
-                    state.refresh(Some(&guard));
                 }
                 cx.notify();
             });
@@ -2552,6 +2462,34 @@ impl WorkspaceView {
         }
     }
 
+    fn ensure_vault_index(&mut self) -> Option<std::sync::Arc<std::sync::Mutex<VaultIndex>>> {
+        if let Some(shared) = self.vault_index.as_ref() {
+            return Some(shared.clone());
+        }
+        let root = self.vault.as_deref()?.root().to_path_buf();
+        let mut index = match self.vault_db_path.as_deref() {
+            Some(path) => VaultIndex::open(path)
+                .or_else(|_| VaultIndex::open_in_memory())
+                .ok()?,
+            None => VaultIndex::open_in_memory().ok()?,
+        };
+        index.sync_vault_root(&root).ok()?;
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(index));
+        self.vault_index = Some(shared.clone());
+        Some(shared)
+    }
+
+    fn sync_vault_index_rebuild(&mut self, root: &Path) {
+        if let Some(shared) = self.vault_index.as_ref()
+            && let Ok(mut guard) = shared.lock()
+        {
+            let _ = guard.sync_vault_root(root);
+        }
+        if let Some(agenda) = self.agenda_state.as_mut() {
+            agenda.reload_from_shared();
+        }
+    }
+
     fn ensure_agenda_state(&mut self) {
         let today = self.current_today();
         if let Some(agenda) = self.agenda_state.as_mut() {
@@ -2560,8 +2498,8 @@ impl WorkspaceView {
             }
             return;
         }
-        let state = match self.vault.as_deref() {
-            Some(vault) => AgendaState::build_for_vault(vault, today),
+        let state = match self.ensure_vault_index() {
+            Some(shared) => AgendaState::from_shared(shared, today),
             None => AgendaState::empty(today),
         };
         self.agenda_state = Some(state);
@@ -2571,17 +2509,47 @@ impl WorkspaceView {
         if self.backlinks_index.is_some() || self.backlinks_build_task.is_some() {
             return;
         }
+        if let Some(shared) = self.vault_index.clone() {
+            self.backlinks_index = Some(VaultBacklinksIndex::from_shared(shared));
+            let active = self.active_note_rel_path(cx);
+            self.backlinks_state
+                .refresh(active.as_deref(), self.backlinks_index.as_ref());
+            return;
+        }
         let Some(root) = self.vault.as_deref().map(|v| v.root().to_path_buf()) else {
             return;
         };
+        let db_path = self.vault_db_path.clone();
         self.backlinks_build_task = Some(cx.spawn(async move |this, cx| {
-            let index = cx
+            let shared = cx
                 .background_executor()
-                .spawn(async move { VaultBacklinksIndex::build_for_vault_root(&root) })
+                .spawn(async move {
+                    let mut index = match db_path.as_deref() {
+                        Some(path) => VaultIndex::open(path)
+                            .or_else(|_| VaultIndex::open_in_memory())
+                            .ok()?,
+                        None => VaultIndex::open_in_memory().ok()?,
+                    };
+                    index.sync_vault_root(&root).ok()?;
+                    Some(std::sync::Arc::new(std::sync::Mutex::new(index)))
+                })
                 .await;
             let _ = this.update(cx, |view, cx| {
                 view.backlinks_build_task = None;
-                view.backlinks_index = Some(index);
+                let shared = match (view.vault_index.clone(), shared) {
+                    (Some(existing), _) => existing,
+                    (None, Some(built)) => {
+                        view.vault_index = Some(built.clone());
+                        built
+                    }
+                    (None, None) => {
+                        view.backlinks_index = Some(VaultBacklinksIndex::empty());
+                        view.refresh_backlinks_for_active(cx);
+                        cx.notify();
+                        return;
+                    }
+                };
+                view.backlinks_index = Some(VaultBacklinksIndex::from_shared(shared));
                 view.refresh_backlinks_for_active(cx);
                 cx.notify();
             });
@@ -2644,37 +2612,18 @@ impl WorkspaceView {
     pub fn refresh_vault_file(&mut self, rel_path: &Path, cx: &mut Context<Self>) {
         if let Some(root) = self.vault.as_deref().map(|v| v.root().to_path_buf()) {
             let full = root.join(rel_path);
-            let need_index = self.agenda_state.is_some()
+            let need_index = self.vault_index.is_some()
+                || self.agenda_state.is_some()
                 || self.backlinks_index.is_some()
-                || self.search_index.is_some()
-                || self.search_index_task.is_some();
+                || self.search_index.is_some();
             if need_index {
-                match disk_guard::read_guarded(&full) {
-                    Ok(read) => {
-                        let raw = read
-                            .bytes
-                            .strip_prefix(&[0xEF, 0xBB, 0xBF])
-                            .unwrap_or(read.bytes.as_slice());
-                        if let Ok(body) = std::str::from_utf8(raw) {
-                            if let Some(agenda) = self.agenda_state.as_mut() {
-                                agenda.refresh_file_from_bytes(rel_path, read.bytes.clone(), body);
-                            }
-                            if let Some(index) = self.backlinks_index.as_mut() {
-                                index.upsert_file_text(rel_path, body);
-                            }
-                            if self.search_index.is_some() || self.search_index_task.is_some() {
-                                self.pending_search_ops.push(SearchIndexOp::Upsert {
-                                    rel: rel_path.to_path_buf(),
-                                    bytes: read.bytes,
-                                    disk_hash: read.disk_hash,
-                                });
-                                self.spawn_background_search_ops(cx);
-                            }
-                        }
-                    }
-                    Err(_) => {
-                        self.remove_vault_file_quiet(rel_path, cx);
-                    }
+                if let Some(shared) = self.vault_index.as_ref()
+                    && let Ok(mut guard) = shared.lock()
+                {
+                    let _ = guard.upsert_file_from_disk(rel_path, &full);
+                }
+                if let Some(agenda) = self.agenda_state.as_mut() {
+                    agenda.sync_file_from_shared(rel_path);
                 }
             }
         }
@@ -3087,7 +3036,6 @@ impl WorkspaceView {
                 .agenda_state
                 .as_ref()
                 .and_then(|agenda| agenda.indexed_bytes(rel_path))
-                .map(<[u8]>::to_vec)
             {
                 Some(bytes) => bytes,
                 None => match read_guarded(&canonical) {
@@ -3157,21 +3105,15 @@ impl WorkspaceView {
         };
 
         if let Some(body) = updated_text {
-            if !agenda_refreshed && let Some(agenda) = self.agenda_state.as_mut() {
-                agenda.refresh_file_from_text(rel_path, &body);
-            }
-            if let Some(index) = self.backlinks_index.as_mut() {
-                index.upsert_file_text(rel_path, &body);
-            }
-            if self.search_index.is_some() {
-                let bytes = body.as_bytes().to_vec();
-                let disk_hash = anthology_vault::disk_guard::DiskHash::of_bytes(&bytes);
-                self.pending_search_ops.push(SearchIndexOp::Upsert {
-                    rel: rel_path.to_path_buf(),
-                    bytes,
-                    disk_hash,
-                });
-                self.spawn_background_search_ops(cx);
+            if !agenda_refreshed {
+                if let Some(shared) = self.vault_index.as_ref()
+                    && let Ok(mut guard) = shared.lock()
+                {
+                    let _ = guard.upsert_file_text(rel_path, &body);
+                }
+                if let Some(agenda) = self.agenda_state.as_mut() {
+                    agenda.sync_file_from_shared(rel_path);
+                }
             }
             self.refresh_backlinks_for_active(cx);
             cx.notify();
@@ -3529,11 +3471,11 @@ impl WorkspaceView {
 
     fn ensure_search_index(&mut self) {
         if self.search_index.is_none()
-            && self.search_index_task.is_none()
-            && let Some(vault) = self.vault.as_deref()
-            && let Ok(index) = VaultSearchIndex::build_for_vault(vault)
+            && let Some(shared) = self.ensure_vault_index()
         {
-            self.search_index = Some(std::sync::Arc::new(std::sync::Mutex::new(index)));
+            self.search_index = Some(std::sync::Arc::new(std::sync::Mutex::new(
+                VaultSearchIndex::from_shared(shared),
+            )));
         }
     }
 
@@ -3858,23 +3800,8 @@ impl WorkspaceView {
                 .remap_expanded_folder(&outcome.old_rel, &outcome.new_rel);
         }
 
-        if let Some(vault) = self.vault.as_deref() {
-            let today = self.current_today();
-            if self.agenda_state.is_some() {
-                self.agenda_state = Some(AgendaState::build_for_vault(vault, today));
-            }
-            if self.backlinks_index.is_some() {
-                self.backlinks_index = Some(VaultBacklinksIndex::build_for_vault(vault));
-            }
-            if self.search_index.is_some() {
-                self.pending_search_ops.clear();
-                self.pending_search_ops.push(SearchIndexOp::Rebuild {
-                    root: vault_root.clone(),
-                });
-            }
-        }
-        if !self.pending_search_ops.is_empty() {
-            self.spawn_background_search_ops(cx);
+        if self.vault.is_some() {
+            self.sync_vault_index_rebuild(&vault_root);
         }
         if self.sidebar_open {
             self.file_tree.refresh(self.vault.as_deref());
@@ -3963,23 +3890,8 @@ impl WorkspaceView {
                 .remap_expanded_folder(&outcome.new_rel, &outcome.old_rel);
         }
 
-        if let Some(vault) = self.vault.as_deref() {
-            let today = self.current_today();
-            if self.agenda_state.is_some() {
-                self.agenda_state = Some(AgendaState::build_for_vault(vault, today));
-            }
-            if self.backlinks_index.is_some() {
-                self.backlinks_index = Some(VaultBacklinksIndex::build_for_vault(vault));
-            }
-            if self.search_index.is_some() {
-                self.pending_search_ops.clear();
-                self.pending_search_ops.push(SearchIndexOp::Rebuild {
-                    root: vault_root.clone(),
-                });
-            }
-        }
-        if !self.pending_search_ops.is_empty() {
-            self.spawn_background_search_ops(cx);
+        if self.vault.is_some() {
+            self.sync_vault_index_rebuild(&vault_root);
         }
         if self.sidebar_open {
             self.file_tree.refresh(self.vault.as_deref());
@@ -5321,41 +5233,33 @@ impl WorkspaceView {
                 };
                 if let (Some(vault_root), Some(path)) = (vault_root, saved_path) {
                     if let Some(rel) = vault_relative_path(&vault_root, &path) {
-                        let need_body =
-                            self.agenda_state.is_some() || self.backlinks_index.is_some();
-                        let need_search =
-                            self.search_index.is_some() || self.search_index_task.is_some();
-                        let (body_opt, search_payload) = if need_body || need_search {
+                        let need_index = self.vault_index.is_some()
+                            || self.agenda_state.is_some()
+                            || self.backlinks_index.is_some()
+                            || self.search_index.is_some();
+                        if need_index {
                             let ed = editor.read(cx);
                             let text_state = ed.note().text();
-                            let body_opt = need_body.then(|| text_state.text());
-                            let search_payload = if need_search {
-                                text_state
-                                    .content()
-                                    .zip(text_state.disk_hash())
-                                    .map(|(content, disk_hash)| (content.to_bytes(), disk_hash))
+                            if let Some((content, disk_hash)) =
+                                text_state.content().zip(text_state.disk_hash())
+                            {
+                                let bytes = content.to_bytes();
+                                if let Some(shared) = self.vault_index.as_ref()
+                                    && let Ok(mut guard) = shared.lock()
+                                {
+                                    let _ = guard.upsert_file_from_bytes(&rel, &bytes, disk_hash);
+                                }
                             } else {
-                                None
-                            };
-                            (body_opt, search_payload)
-                        } else {
-                            (None, None)
-                        };
-                        if let Some(body) = body_opt {
+                                let body = text_state.text();
+                                if let Some(shared) = self.vault_index.as_ref()
+                                    && let Ok(mut guard) = shared.lock()
+                                {
+                                    let _ = guard.upsert_file_text(&rel, &body);
+                                }
+                            }
                             if let Some(agenda) = self.agenda_state.as_mut() {
-                                agenda.refresh_file_from_text(&rel, &body);
+                                agenda.sync_file_from_shared(&rel);
                             }
-                            if let Some(backlinks) = self.backlinks_index.as_mut() {
-                                backlinks.upsert_file_text(&rel, &body);
-                            }
-                        }
-                        if let Some((bytes, disk_hash)) = search_payload {
-                            self.pending_search_ops.push(SearchIndexOp::Upsert {
-                                rel,
-                                bytes,
-                                disk_hash,
-                            });
-                            self.spawn_background_search_ops(cx);
                         }
                     }
                     if let Some(rel) = Self::vault_rel_path(&vault_root, &path)
