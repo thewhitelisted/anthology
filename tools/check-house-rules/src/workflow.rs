@@ -37,6 +37,11 @@ const HARMLESS_STEP_KEYS: &[&str] = &["name", "id", "timeout-minutes"];
 
 const REFUSED_JOB_KEYS: &[&str] = &["if", "continue-on-error", "needs", "defaults", "strategy"];
 
+const ALLOWED_DRAFT_SKIP_IF: &str =
+    "github.event_name != 'pull_request' || !github.event.pull_request.draft";
+
+const DRAFT_SKIP_JOBS: &[&str] = &["Rust", "Rust-Lean"];
+
 const HARMLESS_VARIABLES: &[&str] = &["CARGO_NET_OFFLINE", "CARGO_TERM_COLOR", "RUST_BACKTRACE"];
 
 const RULE: &str = "tools/check-house-rules/src/workflow.rs";
@@ -95,7 +100,12 @@ fn shown_name<'a>(key: &'a Yaml, job: &'a Yaml) -> Option<&'a str> {
 
 fn job_violations(name: &str, job: &Yaml, steps: &[&str]) -> Vec<String> {
     let mut found = variable_violations(&format!("the job {name}"), &job["env"]);
-    for key in REFUSED_JOB_KEYS.iter().filter(|key| is_set(job, key)) {
+    for key in REFUSED_JOB_KEYS.iter().filter(|key| {
+        is_set(job, key)
+            && !(**key == "if"
+                && DRAFT_SKIP_JOBS.contains(&name)
+                && job["if"].as_str() == Some(ALLOWED_DRAFT_SKIP_IF))
+    }) {
         found.push(format!(
             "{PATH}: `{key}` on the job {name} can skip its required steps, hide their failure or \
              change the name of the job. Remove `{key}`. The required steps must stay in this job; \
@@ -248,7 +258,10 @@ mod tests {
                 format!("{run}        env:\n          LAKE: \"true\"\n"),
             ),
             (run, String::new()),
-            (job, format!("{job}    if: false\n")),
+            (
+                &format!("{job}    if: {ALLOWED_DRAFT_SKIP_IF}\n"),
+                format!("{job}    if: false\n"),
+            ),
             (job, format!("{job}    \"continue-on-error\": true\n")),
             (
                 "jobs:\n",
@@ -354,6 +367,7 @@ mod tests {
     fn a_job_with_required_steps_must_not_be_skipped_or_renamed() {
         for job in ["Rust", "Rust-Lean", "Lean"] {
             let name = format!("    name: {job}\n");
+            let draft_if = format!("{name}    if: {ALLOWED_DRAFT_SKIP_IF}\n");
             for (key, value) in [
                 ("if", "failure()"),
                 ("continue-on-error", "true"),
@@ -361,11 +375,19 @@ mod tests {
                 ("defaults", "{ run: { shell: \"bash {0} || true\" } }"),
                 ("strategy", "{ matrix: { os: [a, b] } }"),
             ] {
-                let found = changed(&name, &format!("{name}    {key}: {value}\n"));
+                let found = if key == "if" && DRAFT_SKIP_JOBS.contains(&job) {
+                    changed(&draft_if, &format!("{name}    if: {value}\n"))
+                } else {
+                    changed(&name, &format!("{name}    {key}: {value}\n"))
+                };
                 assert_eq!(found.len(), 1, "{job} {key}: {found:?}");
                 let start = format!("{PATH}: `{key}` on the job {job} can skip");
                 assert!(found[0].starts_with(&start), "{}", found[0]);
                 assert!(found[0].contains("The required steps must stay in this job"));
+            }
+            if !DRAFT_SKIP_JOBS.contains(&job) {
+                let found = changed(&name, &draft_if);
+                assert_eq!(found.len(), 1, "{job} draft skip: {found:?}");
             }
             let off = format!("{name}    continue-on-error: false\n");
             assert_eq!(changed(&name, &off), [""; 0]);
