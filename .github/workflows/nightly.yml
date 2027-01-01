@@ -186,10 +186,21 @@ jobs:
           --skip time_grows_with_the_size_of_unlikely_input
           --skip agenda_index_timing_on_full_vault
 
+      - name: The crates that CI tests only on Linux
+        id: portable
+        if: ${{ !cancelled() && (steps.links.outcome == 'success' || steps.links.outcome == 'failure') }}
+        run: >-
+          cargo run --locked --release -p long-run --
+          portable --
+          test --release --locked --no-fail-fast
+          -p anthology-parse -p anthology-math -p anthology-vim -p anthology-layout
+          -p test-knobs
+
       - name: Save the failing seeds
         if: >-
           always() && (steps.links.outcome == 'failure' || steps.links.outcome == 'cancelled'
-          || steps.vault.outcome == 'failure' || steps.vault.outcome == 'cancelled')
+          || steps.vault.outcome == 'failure' || steps.vault.outcome == 'cancelled'
+          || steps.portable.outcome == 'failure' || steps.portable.outcome == 'cancelled')
         uses: actions/upload-artifact@v4
         with:
           name: long-run-macos-${{ github.run_id }}-${{ github.run_attempt }}

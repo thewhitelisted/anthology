@@ -1,6 +1,12 @@
 pub mod commits;
+pub mod gate;
+pub mod github;
 pub mod lean_suites;
+pub mod nightly;
 pub mod pr;
+pub mod required_jobs;
+pub mod retry;
+pub mod same_tree;
 pub mod scan;
 pub mod tokens;
 pub mod workflow;
