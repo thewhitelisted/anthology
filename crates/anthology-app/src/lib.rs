@@ -140,8 +140,9 @@ pub use mouse_selection::{MouseSelection, Press, PressOutcome};
 pub use note_views::{NoteText, NoteView};
 pub use outline::{
     OUTLINE_MIN_HEADINGS, OUTLINE_SCROLL_TOP_OFFSET, OutlineHeading, OutlineInk, OutlinePlace,
-    OutlineRow, OutlineSpace, active_heading_index, available_left_margin,
-    extract_document_headings, listed_outline_heading, main_outline_level, outline_scroll_to_show,
+    OutlineRow, OutlineSpace, OutlineTitleClip, OutlineTitlePaint, active_heading_index,
+    available_left_margin, extract_document_headings, listed_outline_heading, main_outline_level,
+    outline_scroll_to_show,
 };
 pub use quick_open::{QuickOpenMode, QuickOpenState};
 pub use session::{

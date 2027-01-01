@@ -86,9 +86,33 @@ fn cut_title(text: &str, room: f32, measure: &impl MeasureTitle) -> (String, boo
     (cut(end), true)
 }
 
-fn title_lines(title: &str, room: f32, measure: &impl MeasureTitle) -> (Vec<String>, bool) {
+pub(super) fn is_right_to_left(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{590}'..='\u{8ff}'
+            | '\u{fb1d}'..='\u{fdff}'
+            | '\u{fe70}'..='\u{fefe}'
+            | '\u{10800}'..='\u{10fff}'
+            | '\u{1e800}'..='\u{1efff}'
+    )
+}
+
+fn break_in_reading_order(title: &str, room: f32, measure: &impl MeasureTitle) -> usize {
+    let fits = |end: &usize| measure.width(title[..*end].trim_end()) <= room;
+    let words: Vec<usize> = title.match_indices(' ').map(|(at, _)| at + 1).collect();
+    if let Some(last) = words.partition_point(fits).checked_sub(1) {
+        return words[last];
+    }
+    let ends: Vec<usize> = title.char_indices().map(|(at, _)| at).collect();
+    let end = ends.partition_point(fits).checked_sub(1);
+    whole_graphemes(title, end.map_or(0, |last| ends[last]))
+}
+
+fn split_title(title: &str, room: f32, measure: &impl MeasureTitle) -> (Vec<String>, bool) {
     let rest_at = if measure.width(title) <= room {
         None
+    } else if title.chars().any(is_right_to_left) {
+        Some(break_in_reading_order(title, room, measure)).filter(|at| *at > 0)
     } else {
         measure.first_break(title, room)
     };
@@ -104,10 +128,25 @@ fn title_lines(title: &str, room: f32, measure: &impl MeasureTitle) -> (Vec<Stri
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct TitleLines {
+    pub(super) title: SharedString,
+    pub(super) lines: Vec<SharedString>,
+    pub(super) is_clipped: bool,
+}
+
+pub(super) fn title_lines(title: &str, room: f32, measure: &impl MeasureTitle) -> TitleLines {
+    let (lines, is_clipped) = split_title(title, room, measure);
+    TitleLines {
+        title: title.to_owned().into(),
+        lines: lines.into_iter().map(SharedString::from).collect(),
+        is_clipped,
+    }
+}
+
 pub(super) fn build_rows(
     headings: &[OutlineHeading],
-    room: f32,
-    measure: &impl MeasureTitle,
+    mut shown: impl FnMut(&str) -> TitleLines,
 ) -> Vec<OutlineRow> {
     let main = main_outline_level(headings);
     let mut top = 0.0;
@@ -116,10 +155,14 @@ pub(super) fn build_rows(
         .enumerate()
         .filter(|(_, heading)| Some(heading.level) == main)
         .map(|(at, heading)| {
-            let (lines, is_clipped) = title_lines(&heading.title, room, measure);
+            let TitleLines {
+                title,
+                lines,
+                is_clipped,
+            } = shown(&heading.title);
             let row = OutlineRow {
-                title: heading.title.clone().into(),
-                lines: lines.into_iter().map(SharedString::from).collect(),
+                title,
+                lines,
                 is_clipped,
                 top,
                 heading: at,
@@ -203,7 +246,9 @@ mod tests {
         ] {
             assert_eq!(main_outline_level(&headings(levels)), main, "{levels:?}");
         }
-        let rows = build_rows(&headings(&[1, 2, 3, 2, 4, 2]), 50.0, &Monospace);
+        let rows = build_rows(&headings(&[1, 2, 3, 2, 4, 2]), |title| {
+            title_lines(title, 50.0, &Monospace)
+        });
         let listed: Vec<usize> = rows.iter().map(|row| row.heading).collect();
         assert_eq!(listed, [1, 3, 5]);
     }
@@ -232,7 +277,7 @@ mod tests {
     fn rows_are_one_or_two_lines_tall_without_gaps() {
         let mut note = headings(&[2, 2, 2]);
         note[1].title = "Sync without a server".to_owned();
-        let rows = build_rows(&note, 12.0, &Monospace);
+        let rows = build_rows(&note, |title| title_lines(title, 12.0, &Monospace));
         let heights: Vec<f32> = rows.iter().map(OutlineRow::height).collect();
         assert_eq!(heights, [22.0, 36.0, 22.0]);
         let tops: Vec<f32> = rows.iter().map(|row| row.top).collect();
@@ -241,7 +286,7 @@ mod tests {
 
     #[test]
     fn long_titles_stop_at_two_lines_with_an_ellipsis() {
-        let split = |title: &str, room| title_lines(title, room, &Monospace);
+        let split = |title: &str, room| split_title(title, room, &Monospace);
         let lines =
             |text: &[&str]| -> Vec<String> { text.iter().map(|line| (*line).to_owned()).collect() };
         assert_eq!(split("Short", 10.0), (lines(&["Short"]), false));
@@ -270,6 +315,48 @@ mod tests {
                     .iter()
                     .all(|line| line.chars().count() <= usize::from(room))
             );
+        }
+    }
+
+    struct BreaksFromTheLeftEdge;
+
+    impl MeasureTitle for BreaksFromTheLeftEdge {
+        fn width(&self, text: &str) -> f32 {
+            Monospace.width(text)
+        }
+
+        fn first_break(&self, text: &str, room: f32) -> Option<usize> {
+            let from_end = text.char_indices().rev().nth(room as usize);
+            from_end.map(|(at, _)| at)
+        }
+    }
+
+    #[test]
+    fn right_to_left_titles_break_in_reading_order_and_fit_the_room() {
+        let split = |title: &str, room| split_title(title, room, &BreaksFromTheLeftEdge);
+        let word = "\u{5db}\u{5ea}\u{5d9}\u{5d1}\u{5d4}";
+        let title = [word; 6].join(" ");
+        let (lines, is_clipped) = split(&title, 12.0);
+        assert_eq!(
+            lines,
+            [format!("{word} {word}"), format!("{word} {word}\u{2026}")]
+        );
+        assert!(is_clipped);
+        let long_word = "\u{645}\u{627}\u{647}\u{648}".repeat(5);
+        for title in [
+            title.as_str(),
+            &long_word,
+            &format!("{word} 2026 notes {word} v2 {word} {word}"),
+            &format!("Meeting with {word} about {word}?"),
+        ] {
+            for room in 4..40_u16 {
+                let (lines, _) = split(title, f32::from(room));
+                assert!(lines.len() <= 2);
+                assert!(title.starts_with(lines[0].trim_end_matches('\u{2026}')));
+                for line in &lines {
+                    assert!(line.chars().count() <= usize::from(room), "{line:?}");
+                }
+            }
         }
     }
 

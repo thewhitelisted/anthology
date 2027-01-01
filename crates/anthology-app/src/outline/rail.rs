@@ -1,39 +1,41 @@
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, Bounds, ContentMask, Context, Entity, Font, Hsla, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, ScrollHandle, ShapedLine, SharedString,
-    StatefulInteractiveElement, Styled, TextRun, Window, canvas, div, fill, font,
-    linear_color_stop, linear_gradient, point, px,
+    AnyElement, App, Bounds, ContentMask, Context, Entity, Font, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Window, canvas, div, fill, linear_color_stop, linear_gradient, point, px,
 };
 
 use super::fit::{OutlineInk, OutlinePlace, OutlineSpace};
 use super::hold::{heading_at_caret, only_changed_at};
+use super::measure::{
+    MeasuredTitle, ROW_FONT_SIZE, RowFonts, WindowText, list_ink, measure_title, title_run,
+};
 use super::rows::{
-    MeasureTitle, OUTLINE_ROW_LINE_H, OUTLINE_ROW_PAD_Y, OutlineRow, build_rows,
-    listed_outline_heading, outline_scroll_to_show,
+    OUTLINE_ROW_LINE_H, OUTLINE_ROW_PAD_Y, OutlineRow, build_rows, listed_outline_heading,
+    outline_scroll_to_show,
 };
 use super::{OutlineHeading, active_heading_index};
 use crate::a11y::a11y_tooltip;
 use crate::editor_state::EditStamp;
-use crate::editor_view::{EditorView, heading_hang_offset, run_baseline_offset};
+use crate::editor_view::{EditorView, heading_hang_offset};
 use crate::shaper::pixels_to_f32;
-use crate::theme::SYSTEM_UI_MEDIUM;
 use anthology_layout::RunStyle;
 
-const ROW_FONT_SIZE: f32 = 11.5;
 const EDGE_FADE_H: f32 = 28.0;
 const MARKER_CLEARANCE: f32 = 6.0;
 const MARKER_FADE_W: f32 = 24.0;
 
-type ContentKey = (Option<EditStamp>, f32);
+type ContentKey = (Option<EditStamp>, MeasureKey);
+type MeasureKey = (f32, &'static str);
 type CaretKey = (Option<EditStamp>, usize);
 
 struct RailContent {
     headings: Vec<OutlineHeading>,
+    titles: HashMap<SharedString, Rc<MeasuredTitle>>,
     rows: Vec<OutlineRow>,
-    fonts: RowFonts,
     ink: OutlineInk,
 }
 
@@ -62,191 +64,56 @@ pub(crate) struct OutlineRailState {
     followed: Option<Followed>,
 }
 
-struct RowFonts {
-    rest: Font,
-    current: Font,
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OutlineTitleClip {
+    pub mask: Bounds<Pixels>,
+    pub fade: Bounds<Pixels>,
 }
 
-impl RowFonts {
-    fn new(family: &'static str) -> Self {
-        Self {
-            rest: font(family),
-            current: Font {
-                weight: SYSTEM_UI_MEDIUM,
-                ..font(family)
-            },
-        }
-    }
-
-    fn of_row(&self, is_current: bool) -> &Font {
-        if is_current {
-            &self.current
-        } else {
-            &self.rest
-        }
-    }
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutlineTitlePaint {
+    pub lines: Vec<SharedString>,
+    pub font: Font,
+    pub clip: Option<OutlineTitleClip>,
 }
 
-fn title_run(font: &Font, color: Hsla, len: usize) -> TextRun {
-    TextRun {
-        len,
-        font: font.clone(),
-        color,
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    }
-}
-
-struct RowText<'a> {
-    window: &'a Window,
-    font: &'a Font,
-}
-
-struct LineInk {
-    left: f32,
-    right: f32,
-    top: f32,
-    bottom: f32,
-}
-
-impl RowText<'_> {
-    fn shape(&self, text: &str) -> ShapedLine {
-        self.window.text_system().shape_line(
-            SharedString::from(text.to_owned()),
-            px(ROW_FONT_SIZE),
-            &[title_run(self.font, gpui::black(), text.len())],
-            None,
-        )
-    }
-
-    fn ink(&self, text: &str) -> LineInk {
-        let shaped = self.shape(text);
-        let width = pixels_to_f32(shaped.width);
-        let baseline = run_baseline_offset(&shaped, OUTLINE_ROW_LINE_H);
-        let system = self.window.text_system();
-        let font_id = system.resolve_font(self.font);
-        let glyph = |ch: char| {
-            system
-                .typographic_bounds(font_id, px(ROW_FONT_SIZE), ch)
-                .ok()
-                .map(|bounds| bounds.map(pixels_to_f32))
-        };
-        let left = text.chars().next().and_then(glyph);
-        let right = text
-            .char_indices()
-            .next_back()
-            .and_then(|(at, ch)| Some(pixels_to_f32(shaped.x_for_index(at)) + glyph(ch)?.right()));
-        let visible = || {
-            text.chars()
-                .filter(|ch| !ch.is_whitespace())
-                .filter_map(glyph)
-        };
-        LineInk {
-            left: left.map_or(0.0, |bounds| bounds.origin.x),
-            right: right.unwrap_or(width),
-            top: baseline
-                - visible()
-                    .map(|bounds| bounds.origin.y + bounds.size.height)
-                    .reduce(f32::max)
-                    .unwrap_or(baseline),
-            bottom: baseline
-                - visible()
-                    .map(|bounds| bounds.origin.y)
-                    .reduce(f32::min)
-                    .unwrap_or(0.0),
-        }
-    }
-}
-
-impl MeasureTitle for RowText<'_> {
-    fn width(&self, text: &str) -> f32 {
-        pixels_to_f32(self.shape(text).width)
-    }
-
-    fn first_break(&self, text: &str, room: f32) -> Option<usize> {
-        let lines = self
-            .window
-            .text_system()
-            .shape_text(
-                SharedString::from(text.to_owned()),
-                px(ROW_FONT_SIZE),
-                &[title_run(self.font, gpui::black(), text.len())],
-                Some(px(room)),
-                None,
-            )
-            .ok()?;
-        let line = lines.first()?;
-        let boundary = line.wrap_boundaries().first()?;
-        let run = line.runs().get(boundary.run_ix)?;
-        Some(run.glyphs.get(boundary.glyph_ix)?.index)
-    }
-}
-
-fn list_ink(rows: &[OutlineRow], rest: &RowText, current: &RowText) -> OutlineInk {
-    let lines = || rows.iter().flat_map(|row| &row.lines);
-    let right = |text: &RowText| {
-        lines()
-            .map(|line| text.ink(line).right)
-            .fold(0.0_f32, f32::max)
-    };
-    let first = rows.first().and_then(|row| row.lines.first());
-    let last = rows.last();
-    OutlineInk {
-        left: lines()
-            .map(|line| rest.ink(line).left)
-            .reduce(f32::min)
-            .unwrap_or(0.0),
-        right_rest: right(rest),
-        right_current: right(current),
-        top: OUTLINE_ROW_PAD_Y + first.map_or(0.0, |line| rest.ink(line).top),
-        bottom: last.map_or(0.0, |row| {
-            let last_line_top = row.bottom() - OUTLINE_ROW_PAD_Y - OUTLINE_ROW_LINE_H;
-            last_line_top + row.lines.last().map_or(0.0, |line| rest.ink(line).bottom)
-        }),
+fn title_clip(text: Bounds<Pixels>, limit: Pixels) -> OutlineTitleClip {
+    let (top, bottom) = (text.top() - px(4.0), text.bottom() + px(4.0));
+    let left = text.left() - px(4.0);
+    OutlineTitleClip {
+        mask: Bounds::from_corners(point(left, top), point(limit.max(left), bottom)),
+        fade: Bounds::from_corners(point(limit - px(MARKER_FADE_W), top), point(limit, bottom)),
     }
 }
 
 fn paint_title(
     editor: &Entity<EditorView>,
-    lines: &[SharedString],
-    font: &Font,
+    row: usize,
     bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let view = editor.read(cx);
     let page = view.theme.bg;
-    let limit = view.outline_text_limit(bounds);
-    let mask = limit.map(|limit| ContentMask {
-        bounds: Bounds::from_corners(
-            point(bounds.left() - px(4.0), bounds.top() - px(4.0)),
-            point(
-                limit.max(bounds.left() - px(4.0)),
-                bounds.bottom() + px(4.0),
-            ),
-        ),
-    });
+    let Some(OutlineTitlePaint { lines, font, clip }) = view.outline_title_paint(row, bounds)
+    else {
+        return;
+    };
     let color = window.text_style().color;
+    let mask = clip.map(|clip| ContentMask { bounds: clip.mask });
     window.with_content_mask(mask, |window| {
         let mut origin = bounds.origin;
         for line in lines {
-            let shaped = window.text_system().shape_line(
-                line.clone(),
-                px(ROW_FONT_SIZE),
-                &[title_run(font, color, line.len())],
-                None,
-            );
+            let run = title_run(&font, color, line.len());
+            let shaped = window
+                .text_system()
+                .shape_line(line, px(ROW_FONT_SIZE), &[run], None);
             let _ = shaped.paint(origin, px(OUTLINE_ROW_LINE_H), window, cx);
             origin.y += px(OUTLINE_ROW_LINE_H);
         }
-        if let Some(limit) = limit {
-            let fade = Bounds::from_corners(
-                point(limit - px(MARKER_FADE_W), bounds.top() - px(4.0)),
-                point(limit, bounds.bottom() + px(4.0)),
-            );
+        if let Some(clip) = clip {
             window.paint_quad(fill(
-                fade,
+                clip.fade,
                 linear_gradient(
                     90.0,
                     linear_color_stop(page.opacity(0.0), 0.0),
@@ -292,6 +159,23 @@ impl EditorView {
             .content
             .as_ref()
             .map_or(&[], |(_, content)| &content.rows)
+    }
+
+    pub fn outline_title_paint(
+        &self,
+        row: usize,
+        text: Bounds<Pixels>,
+    ) -> Option<OutlineTitlePaint> {
+        let is_current = self.outline_rail.followed.map(|followed| followed.row) == Some(row);
+        Some(OutlineTitlePaint {
+            lines: self.outline_rows().get(row)?.lines.clone(),
+            font: RowFonts::new(self.theme.ui_font_family)
+                .of_row(is_current)
+                .clone(),
+            clip: self
+                .outline_text_limit(text)
+                .map(|limit| title_clip(text, limit)),
+        })
     }
 
     pub fn outline_text_limit(&self, text: Bounds<Pixels>) -> Option<Pixels> {
@@ -344,25 +228,35 @@ impl EditorView {
     }
 
     fn outline_content(&mut self, room: f32, window: &Window) -> Rc<RailContent> {
-        let key = (self.note.text().edit_stamp(), room);
-        if let Some((cached, content)) = &self.outline_rail.content
-            && *cached == key
-        {
-            return content.clone();
-        }
-        let fonts = RowFonts::new(self.theme.ui_font_family);
-        let text = |is_current| RowText {
-            window,
-            font: fonts.of_row(is_current),
+        let measure_key = (room, self.theme.ui_font_family);
+        let key = (self.note.text().edit_stamp(), measure_key);
+        let known = match &self.outline_rail.content {
+            Some((cached, content)) if *cached == key => return content.clone(),
+            Some(((_, measured_for), content)) if *measured_for == measure_key => {
+                Some(&content.titles)
+            }
+            _ => None,
         };
-        let current = text(true);
+        let fonts = RowFonts::new(self.theme.ui_font_family);
+        let measure = WindowText::new(window.text_system());
         let headings = self.outline_headings();
-        let rows = build_rows(&headings, room, &current);
+        let mut titles: HashMap<SharedString, Rc<MeasuredTitle>> = HashMap::new();
+        let rows = build_rows(&headings, |title| {
+            if let Some(measured) = titles.get(title) {
+                return measured.shown.clone();
+            }
+            let measured = known
+                .and_then(|known| known.get(title).cloned())
+                .unwrap_or_else(|| Rc::new(measure_title(title, room, &fonts, &measure)));
+            let shown = measured.shown.clone();
+            titles.insert(shown.title.clone(), measured);
+            shown
+        });
         let content = Rc::new(RailContent {
-            ink: list_ink(&rows, &text(false), &current),
+            ink: list_ink(&rows, |row| &titles[&row.title]),
             headings,
+            titles,
             rows,
-            fonts,
         });
         self.outline_rail.content = Some((key, content.clone()));
         content
@@ -444,8 +338,6 @@ impl EditorView {
             let is_current = current == Some(idx);
             let target_offset = row.target_offset;
             let editor = cx.entity();
-            let lines = row.lines.clone();
-            let row_font = content.fonts.of_row(is_current).clone();
             let title = div()
                 .debug_selector(move || format!("editor-outline-title-{idx}"))
                 .w_full()
@@ -454,7 +346,7 @@ impl EditorView {
                     canvas(
                         |_, _, _| (),
                         move |bounds, (), window, cx| {
-                            paint_title(&editor, &lines, &row_font, bounds, window, cx);
+                            paint_title(&editor, idx, bounds, window, cx);
                         },
                     )
                     .size_full(),
@@ -547,27 +439,5 @@ impl EditorView {
             state.scroll.set_offset(point(px(0.0), px(-scroll)));
         }
         scroll
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use gpui::FontWeight;
-
-    use super::*;
-
-    #[test]
-    fn rows_differ_only_in_weight_and_every_run_keeps_its_row_font() {
-        let fonts = RowFonts::new(".SystemUIFont");
-        assert_eq!(fonts.of_row(false).weight, FontWeight::NORMAL);
-        assert_eq!(fonts.of_row(true).weight, SYSTEM_UI_MEDIUM);
-        assert_eq!(fonts.of_row(true).family, fonts.of_row(false).family);
-        for is_current in [false, true] {
-            let font = fonts.of_row(is_current);
-            let measured = title_run(font, gpui::black(), 5);
-            let painted = title_run(font, gpui::white(), 5);
-            assert_eq!(measured.font, *font);
-            assert_eq!(painted.font, *font);
-        }
     }
 }

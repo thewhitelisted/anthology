@@ -15,12 +15,14 @@ use crate::workspace_view::{ToggleOutline, WorkspaceView};
 
 mod fit;
 mod hold;
+mod measure;
 mod rail;
 mod rows;
 mod titles;
 
 pub use fit::{OutlineInk, OutlinePlace, OutlineSpace};
 pub(crate) use rail::OutlineRailState;
+pub use rail::{OutlineTitleClip, OutlineTitlePaint};
 pub use rows::{OutlineRow, listed_outline_heading, main_outline_level, outline_scroll_to_show};
 
 pub const OUTLINE_MIN_HEADINGS: usize = 2;
