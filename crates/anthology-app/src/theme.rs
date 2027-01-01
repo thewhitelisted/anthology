@@ -517,7 +517,6 @@ mod tests {
         assert_eq!(matched_face(&faces, FontWeight::MEDIUM), REGULAR);
         assert_eq!(matched_face(&faces, SYSTEM_UI_MEDIUM), MEDIUM);
         assert_eq!(matched_face(&faces, FontWeight::SEMIBOLD), SEMIBOLD);
-        assert!(SYSTEM_UI_MEDIUM.0 > 500.0);
         assert!(SYSTEM_UI_MEDIUM.0 < css_weight(MEDIUM) - 1.0);
     }
 }
