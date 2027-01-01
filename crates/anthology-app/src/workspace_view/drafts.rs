@@ -2,10 +2,13 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use anthology_vim::NoteId;
-use gpui::{App, Context, Entity, SharedString, Window, div, prelude::*};
+use gpui::{App, Context, Entity, SharedString, Window, div, prelude::*, px};
 
 use super::{WorkspaceView, vault_relative_path};
-use crate::draft_recovery::{DraftRecoveryStore, ReopenedDrafts, StoredDraft, is_same_folder};
+use crate::a11y::a11y_tooltip;
+use crate::draft_recovery::{
+    DraftRecoveryStore, RecoveryProblem, ReopenedDrafts, StoredDraft, is_same_folder,
+};
 use crate::editor_state::EditorState;
 use crate::editor_view::EditorView;
 use crate::note_views::NoteView;
@@ -206,14 +209,33 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let mut messages: Vec<String> = Vec::new();
+        if store.take_lost_marker() {
+            self.add_draft_notice("Unsaved text was lost at an earlier quit");
+            messages.push(
+                "Unsaved draft text was lost at an earlier quit because it could not be written to disk."
+                    .to_owned(),
+            );
+        }
         match store.prepare() {
-            Ok(()) => self.reopen_stored_drafts(&store, window, cx),
-            Err(err) => {
-                store.log_failure(&format!("the draft recovery folder cannot be used: {err}"));
-                self.draft_notice = Some("Draft recovery folder cannot be used".to_owned());
-                let message = format!("The draft recovery folder cannot be used. {err}");
-                self.show_error_toast(message, window, cx);
+            Ok(()) => {}
+            Err(RecoveryProblem::DiskFull) => {
+                store.log_failure("no space could be reserved for drafts: the disk is full");
+                self.add_draft_notice("Disk is full: unsaved drafts may be lost at quit");
+                messages.push("The disk is full. Unsaved drafts may be lost at quit.".to_owned());
             }
+            Err(RecoveryProblem::Unusable(err)) => {
+                store.log_failure(&format!("the draft recovery folder cannot be used: {err}"));
+                self.add_draft_notice("Draft recovery folder cannot be used");
+                messages.push(format!("The draft recovery folder cannot be used. {err}"));
+            }
+        }
+        let mut is_error = !messages.is_empty();
+        is_error |= self.reopen_stored_drafts(&store, &mut messages, window, cx);
+        if is_error {
+            self.show_error_toast(messages.join(" "), window, cx);
+        } else if !messages.is_empty() {
+            self.show_toast(messages.join(" "), window, cx);
         }
         self.draft_recovery = Some(store);
     }
@@ -221,11 +243,12 @@ impl WorkspaceView {
     fn reopen_stored_drafts(
         &mut self,
         store: &DraftRecoveryStore,
+        notice: &mut Vec<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let Some(vault_root) = self.vault.as_ref().map(|v| v.root().to_path_buf()) else {
-            return;
+            return false;
         };
         let mut reopened = 0usize;
         let mut unreadable = 0usize;
@@ -266,7 +289,6 @@ impl WorkspaceView {
             self.open_draft_state(state, window, cx);
             reopened += 1;
         }
-        let mut notice: Vec<String> = Vec::new();
         if reopened > 0 {
             notice.push(match reopened {
                 1 => {
@@ -288,42 +310,46 @@ impl WorkspaceView {
                 "Unsaved drafts are waiting in: {}.",
                 joined(&waiting)
             ));
-            self.draft_notice = Some(match waiting.len() {
+            self.add_draft_notice(match waiting.len() {
                 1 => format!("Drafts waiting in {}", joined(&waiting)),
                 n => format!("Drafts waiting in {n} other vaults"),
             });
         }
         if unreadable > 0 {
-            self.draft_notice = Some("Some recovered drafts could not be read".to_owned());
+            self.add_draft_notice("Some recovered drafts could not be read");
             notice.push(format!(
                 "Some recovered drafts ({unreadable}) could not be read. They are kept in {}.",
                 store.dir().display()
             ));
         }
-        if unreadable > 0 {
-            self.show_error_toast(notice.join(" "), window, cx);
-        } else if !notice.is_empty() {
-            self.show_toast(notice.join(" "), window, cx);
-        }
+        unreadable > 0
     }
 
-    pub fn draft_notice(&self) -> Option<&str> {
-        self.draft_notice.as_deref()
+    fn add_draft_notice(&mut self, notice: impl Into<SharedString>) {
+        self.draft_notices.push(notice.into());
+    }
+
+    pub fn draft_notices(&self) -> &[SharedString] {
+        &self.draft_notices
     }
 
     pub(super) fn render_draft_notice(
         &self,
-        notice: String,
+        notice: SharedString,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         div()
-            .id("statusbar-draft-notice")
+            .id(notice.clone())
+            .debug_selector(|| "statusbar-draft-notice".to_owned())
+            .max_w(px(300.0))
+            .truncate()
             .cursor_pointer()
+            .tooltip(a11y_tooltip(notice.clone(), self.theme.clone()))
             .text_color(self.theme.text_secondary)
-            .child(SharedString::from(notice))
-            .on_click(cx.listener(|this, _, _, cx| {
+            .child(notice.clone())
+            .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                this.draft_notice = None;
+                this.draft_notices.retain(|shown| *shown != notice);
                 cx.notify();
             }))
     }
@@ -340,7 +366,7 @@ impl WorkspaceView {
                     let message =
                         format!("the latest text of an unsaved draft was lost at quit: {reason}");
                     match store {
-                        Some(store) => store.log_failure(&message),
+                        Some(store) => store.report_lost_draft(&message),
                         None => eprintln!("anthology-app: {message}"),
                     }
                 }

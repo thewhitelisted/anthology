@@ -17,6 +17,7 @@ use crate::links_ui::existing_folder_keys;
 pub const DRAFT_RECOVERY_DIR_NAME: &str = "draft-recovery";
 pub const DRAFT_RECOVERY_LOG_NAME: &str = "draft-recovery.log";
 pub const RESERVE_FILE_NAME: &str = "reserve";
+pub const LOST_MARKER_FILE_NAME: &str = "lost";
 pub const RESERVE_BYTES: u64 = 1024 * 1024;
 const RECORD_VERSION: u32 = 1;
 const RECORD_PREFIX: &str = "draft-";
@@ -48,12 +49,20 @@ pub struct StoredDraft {
 }
 
 pub type RecordWriter = fn(&Path, &[u8]) -> Result<(), SaveError>;
+pub type ModeSetter = fn(&Path, u32) -> io::Result<()>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecoveryProblem {
+    DiskFull,
+    Unusable(String),
+}
 
 #[derive(Debug, Clone)]
 pub struct DraftRecoveryStore {
     dir: PathBuf,
     log_dir: Option<PathBuf>,
     writer: RecordWriter,
+    mode_setter: ModeSetter,
 }
 
 impl DraftRecoveryStore {
@@ -62,6 +71,14 @@ impl DraftRecoveryStore {
             dir,
             log_dir,
             writer: |path, bytes| disk_guard::save_new(path, bytes).map(drop),
+            mode_setter: |path, mode| fs::set_permissions(path, Permissions::from_mode(mode)),
+        }
+    }
+
+    pub fn with_mode_setter(self, mode_setter: ModeSetter) -> Self {
+        Self {
+            mode_setter,
+            ..self
         }
     }
 
@@ -80,16 +97,31 @@ impl DraftRecoveryStore {
         &self.dir
     }
 
-    pub fn prepare(&self) -> Result<(), String> {
-        self.open_private_folder()
-            .map_err(|err| format!("{}: {err}", self.dir.display()))?;
-        if let Err(err) = self.fill_reserve() {
-            self.log_failure(&format!("no space could be reserved for drafts: {err}"));
-        }
-        Ok(())
+    pub fn prepare(&self) -> Result<(), RecoveryProblem> {
+        let folder = self.open_private_folder().map_err(|err| {
+            if is_full(&err) {
+                RecoveryProblem::DiskFull
+            } else {
+                RecoveryProblem::Unusable(format!("{}: {err}", self.dir.display()))
+            }
+        })?;
+        let _ = folder.lock();
+        self.fill_reserve().map_err(|err| {
+            if is_out_of_space(&err) {
+                RecoveryProblem::DiskFull
+            } else {
+                RecoveryProblem::Unusable(err.to_string())
+            }
+        })
     }
 
-    fn open_private_folder(&self) -> io::Result<()> {
+    fn make_private(&self, path: &Path, mode: u32) {
+        if fs::symlink_metadata(path).is_ok_and(|meta| !meta.is_symlink()) {
+            let _ = (self.mode_setter)(path, mode);
+        }
+    }
+
+    fn open_private_folder(&self) -> io::Result<File> {
         if let Some(parent) = self.dir.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -100,8 +132,8 @@ impl DraftRecoveryStore {
         if !fs::metadata(&self.dir)?.is_dir() {
             return Err(ErrorKind::NotADirectory.into());
         }
-        fs::set_permissions(&self.dir, Permissions::from_mode(0o700))?;
-        File::open(&self.dir).map(drop)
+        self.make_private(&self.dir, 0o700);
+        File::open(&self.dir)
     }
 
     fn fill_reserve(&self) -> Result<(), SaveError> {
@@ -112,7 +144,7 @@ impl DraftRecoveryStore {
             return Ok(());
         }
         let _ = fs::remove_file(&path);
-        disk_guard::save_new(&path, &vec![0xA5; RESERVE_BYTES as usize]).map(drop)
+        (self.writer)(&path, &vec![0xA5; RESERVE_BYTES as usize])
     }
 
     fn write_or_use_reserve(&self, path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
@@ -139,7 +171,7 @@ impl DraftRecoveryStore {
             let path = self.dir.join(name);
             match self.write_or_use_reserve(&path, &bytes) {
                 Ok(()) => {
-                    let _ = fs::set_permissions(&path, Permissions::from_mode(0o600));
+                    self.make_private(&path, 0o600);
                     return Ok(StoredDraft { path, record });
                 }
                 Err(SaveError::AlreadyExists { .. }) => attempt += 1,
@@ -167,6 +199,18 @@ impl DraftRecoveryStore {
             .collect()
     }
 
+    pub fn report_lost_draft(&self, message: &str) {
+        let _ = self.write_or_use_reserve(&self.dir.join(LOST_MARKER_FILE_NAME), &[]);
+        self.log_failure(message);
+    }
+
+    pub fn take_lost_marker(&self) -> bool {
+        let path = self.dir.join(LOST_MARKER_FILE_NAME);
+        let found = fs::symlink_metadata(&path).is_ok();
+        let _ = fs::remove_file(path);
+        found
+    }
+
     pub fn log_failure(&self, message: &str) {
         let line = format!("{} {message}\n", local_now().timestamp());
         eprint!("anthology-app: {line}");
@@ -182,8 +226,14 @@ impl DraftRecoveryStore {
 }
 
 fn is_out_of_space(err: &SaveError) -> bool {
-    matches!(err, SaveError::Io { source, .. }
-        if matches!(source.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded))
+    matches!(err, SaveError::Io { source, .. } if is_full(source))
+}
+
+fn is_full(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        ErrorKind::StorageFull | ErrorKind::QuotaExceeded
+    )
 }
 
 pub fn is_same_folder(a: &Path, b: &Path) -> bool {

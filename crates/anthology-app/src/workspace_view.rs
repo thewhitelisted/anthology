@@ -663,7 +663,7 @@ pub struct WorkspaceView {
     search_index: Option<std::sync::Arc<std::sync::Mutex<VaultSearchIndex>>>,
     session_path: Option<PathBuf>,
     draft_recovery: Option<DraftRecoveryStore>,
-    draft_notice: Option<String>,
+    draft_notices: Vec<SharedString>,
     session_save: std::sync::Arc<SessionSaveCoordinator>,
     pub(crate) snapshots: Option<std::sync::Arc<std::sync::Mutex<SnapshotService>>>,
     snapshot_task: Option<Task<()>>,
@@ -775,7 +775,7 @@ impl WorkspaceView {
             search_index: None,
             session_path: None,
             draft_recovery: None,
-            draft_notice: None,
+            draft_notices: Vec::new(),
             session_save: std::sync::Arc::new(SessionSaveCoordinator::default()),
             snapshots: None,
             snapshot_task: None,
@@ -6298,9 +6298,6 @@ impl WorkspaceView {
             .gap(px(10.0))
             .flex_none()
             .whitespace_nowrap();
-        if let Some(notice) = self.draft_notice.clone() {
-            right = right.child(self.render_draft_notice(notice, cx));
-        }
 
         if let Some(preview) = self.versions.preview() {
             let formatted = format_version_timestamp(preview.entry.timestamp, now_secs);
@@ -6345,6 +6342,7 @@ impl WorkspaceView {
                     right = right
                         .child(
                             div()
+                                .debug_selector(|| "statusbar-message".to_owned())
                                 .text_color(theme.text_secondary)
                                 .child(SharedString::from(status.message)),
                         )
@@ -6400,6 +6398,9 @@ impl WorkspaceView {
                 format!("{} notes", format_with_commas(self.vault_note_count))
             };
             right = right.child(SharedString::from(count_label));
+        }
+        for notice in self.draft_notices.clone() {
+            right = right.child(self.render_draft_notice(notice, cx));
         }
 
         div()
