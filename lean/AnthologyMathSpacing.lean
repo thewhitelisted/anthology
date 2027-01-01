@@ -1,6 +1,7 @@
 import AnthologyMathSpacing.Model
 import AnthologyMathSpacing.Spec
 import AnthologyMathSpacing.Theorems
+import AnthologyMathSpacing.Unique
 import AnthologyMathSpacing.Witnesses
 import AnthologyMathSpacing.Wrong
 import AnthologyMathSpacing.Protocol

@@ -194,6 +194,21 @@ def NoOuterSpace (p : Policy) : Prop :=
   ∀ m s pre c w, ∃ a, (row p m s (pre ++ [.atom c w])).placed.getLast? = some a ∧
     (row p m s (pre ++ [.atom c w])).width = a.x + w
 
+abbrev RowFunction := Metrics → Style → List Item → Row
+
+structure DeterminesRow (f : RowFunction) : Prop where
+  classes : ∀ m s items, (f m s items).placed.map Placed.cls = texDemote (classes items)
+  gaps : ∀ m s items i l r, (f m s items).placed[i]? = some l →
+    (f m s items).placed[i + 1]? = some r → r.gap = (bookCell l.cls r.cls).mu r.style
+  first : ∀ m s items a, (f m s items).placed.head? = some a → a.gap = 0
+  atoms : ∀ m s pre c w post,
+    let placed := (f m s (pre ++ .atom c w :: post)).placed
+    let n := (AnthologyMathSpacing.classes pre).length
+    ∃ a, placed[n]? = some a ∧ a.style = styleAfter s pre ∧ a.width = w ∧
+      a.x = atomWidths pre + explicitWidth m s pre + gapWidths m (placed.take (n + 1))
+  width : ∀ m s items, (f m s items).width =
+    atomWidths items + explicitWidth m s items + gapWidths m (f m s items).placed
+
 def ExplicitSpaceIsTransparent (p : Policy) : Prop :=
   ∀ m s items,
     (row p m s items).placed.map (fun a => (a.cls, a.style, a.gap)) =

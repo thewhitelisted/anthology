@@ -1,3 +1,4 @@
+import AnthologyMathSpacing.Unique
 import AnthologyMathSpacing.Witnesses
 
 namespace AnthologyMathSpacing.Wrong
@@ -488,6 +489,13 @@ theorem wrong_root_index_one_size_down_breaks_settling :
 theorem wrong_style_switch_as_atom_breaks_examples :
     ¬ DocumentedExamples { styleFillsStart := true } := by
   unfold DocumentedExamples
+  decide +kernel
+
+theorem wrong_style_switch_as_atom_does_not_determine_row :
+    ¬ DeterminesRow (row { styleFillsStart := true }) := by
+  intro h
+  have := h.first sample T [.style .display, .atom .op 5] ⟨.op, D, 3, 30, 5⟩ (by decide +kernel)
+  revert this
   decide +kernel
 
 end AnthologyMathSpacing.Wrong
