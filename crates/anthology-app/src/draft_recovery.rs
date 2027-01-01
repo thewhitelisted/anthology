@@ -8,9 +8,9 @@ use anthology_vault::disk_guard::{self, SaveError};
 use anthology_vault::links::Volume;
 use anthology_vault::registry::Dirs;
 use gpui::Global;
-use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
+use crate::clock::local_now;
 use crate::links_ui::existing_folder_keys;
 
 pub const DRAFT_RECOVERY_DIR_NAME: &str = "draft-recovery";
@@ -69,7 +69,7 @@ impl DraftRecoveryStore {
     pub fn write(&self, record: DraftRecord) -> Result<StoredDraft, String> {
         let bytes = serde_json::to_vec_pretty(&record).map_err(|err| err.to_string())?;
         fs::create_dir_all(&self.dir).map_err(|err| format!("{}: {err}", self.dir.display()))?;
-        let millis = Timestamp::now().as_millisecond();
+        let millis = local_now().timestamp().as_millisecond();
         let pid = process::id();
         let mut attempt = 1usize;
         loop {
@@ -103,7 +103,7 @@ impl DraftRecoveryStore {
     }
 
     pub fn log_failure(&self, message: &str) {
-        let line = format!("{} {message}\n", Timestamp::now());
+        let line = format!("{} {message}\n", local_now().timestamp());
         eprint!("anthology-app: {line}");
         if let Some(dir) = self.log_dir.as_deref() {
             let _ = fs::create_dir_all(dir);
