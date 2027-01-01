@@ -2,7 +2,9 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use anthology_parse::{Document, Span, parse};
-use anthology_text::{INDENT, Loaded, Selection, TextBuffer, VisualKind};
+use anthology_text::{
+    AppliedEdit, Bias, INDENT, Loaded, Selection, TextBuffer, VisualKind, map_offset,
+};
 use anthology_vim::{
     BufferEffect, ClipboardMode, CommandCatalogue, CommandName, ConfigError, ConfirmState, Context,
     Effect, Engine, Input, Key, KeyCode, LayoutQuery, Mode, Modifiers, NoteId, StepOutcome,
@@ -200,8 +202,14 @@ impl Harness {
                     self.buffer.close_session().expect("close undo session");
                     Vec::new()
                 }
-                Effect::Buffer(BufferEffect::Undo) => self.buffer.undo().unwrap_or_default(),
-                Effect::Buffer(BufferEffect::Redo) => self.buffer.redo().unwrap_or_default(),
+                Effect::Buffer(BufferEffect::Undo) => {
+                    let undone = self.buffer.undo();
+                    self.caret_to_earliest_change(undone)
+                }
+                Effect::Buffer(BufferEffect::Redo) => {
+                    let redone = self.buffer.redo();
+                    self.caret_to_earliest_change(redone)
+                }
                 Effect::Select(sel) => {
                     sel.ranges(&self.buffer)
                         .expect("engine emits grapheme-aligned selection");
@@ -234,6 +242,20 @@ impl Harness {
         }
         self.engine = engine;
         effects
+    }
+
+    fn caret_to_earliest_change(&mut self, applied: Option<Vec<AppliedEdit>>) -> Vec<AppliedEdit> {
+        let Some(applied) = applied else {
+            return Vec::new();
+        };
+        let caret = applied
+            .iter()
+            .enumerate()
+            .map(|(i, edit)| map_offset(&applied[i + 1..], edit.inserted.start, Bias::Before))
+            .min()
+            .unwrap_or(self.selection.head);
+        self.selection = Selection::caret(anthology_vim::snap_grapheme(&self.buffer, caret));
+        applied
     }
 
     fn key(&mut self, ch: char) -> Vec<Effect> {
@@ -774,6 +796,23 @@ j = "gj"
     assert!(h.engine.pending().is_empty());
 }
 
+const CRLF_NOTE: &str = "# Title\r\n€a $x+1$ [link](b.md)\r\n\r\n```\ncode\n```\n";
+
+#[test]
+fn undo_and_redo_put_the_caret_at_the_earliest_change() {
+    let mut h = Harness::new(CRLF_NOTE);
+    h.keys("lxw");
+    assert_eq!(h.selection, Selection::caret("#Title\r\n".len()));
+    h.key('u');
+    assert_eq!(h.buffer.text(), CRLF_NOTE);
+    assert_eq!(h.selection, Selection::caret(1));
+    h.keys("ww");
+    assert_eq!(h.selection, Selection::caret("# Title\r\n".len()));
+    h.ctrl('r');
+    assert_eq!(h.buffer.text(), CRLF_NOTE.replacen("# ", "#", 1));
+    assert_eq!(h.selection, Selection::caret(1));
+}
+
 fn any_input() -> impl Strategy<Value = Input> {
     prop_oneof![
         8 => prop::sample::select(&[
@@ -798,7 +837,7 @@ proptest! {
         inputs in prop::collection::vec(any_input(), 1..40),
         read_only in any::<bool>(),
     ) {
-        let mut h = Harness::new("# Title\r\n€a $x+1$ [link](b.md)\r\n\r\n```\ncode\n```\n");
+        let mut h = Harness::new(CRLF_NOTE);
         h.read_only = read_only;
         for input in inputs {
             let effects = h.feed(input);

@@ -1,5 +1,7 @@
 name: CI
 
+run-name: "${{ github.event_name == 'pull_request' && format('{0} [tested {1}]', github.event.pull_request.title, github.sha) || '' }}"
+
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -12,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ (github.ref == 'refs/heads/main' || github.run_attempt > 1) && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
@@ -51,24 +53,21 @@ jobs:
       - name: Run layering tests
         run: cargo test -p check-layering --locked
 
-      - name: Run Linux-compatible clippy
+      - name: Run clippy on the checks
         run: cargo clippy -p check-house-rules -p check-layering --all-targets --locked -- -D warnings
 
-  rust:
-    name: Rust
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: macos-latest
+  rust-linux:
+    name: Rust on Linux
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
+          components: clippy
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
@@ -78,31 +77,41 @@ jobs:
           cargo fetch --locked
           echo "CARGO_NET_OFFLINE=true" >> "$GITHUB_ENV"
 
-      - name: Check pull request metadata
-        run: cargo run --locked -p check-house-rules -- --pr-check
-
-      - name: Check formatting
-        run: cargo fmt --all --check
-
       - name: Run clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        run: >-
+          cargo clippy
+          -p anthology-parse
+          -p anthology-math
+          -p anthology-vim
+          -p anthology-layout
+          -p test-knobs
+          -p anthology-text
+          -p anthology-git
+          -p lake-build
+          -p long-run
+          --all-targets --locked -- -D warnings
 
-      - name: Run workspace tests
-        run: cargo test --workspace --locked
+      - name: Run tests
+        run: >-
+          cargo test
+          -p anthology-parse
+          -p anthology-math
+          -p anthology-vim
+          -p anthology-layout
+          -p test-knobs
+          -p anthology-text
+          -p anthology-git
+          -p lake-build
+          -p long-run
+          --locked
 
-      - name: Check crate layering
-        run: cargo test -p check-layering --locked
-
-  rust-lean:
-    name: Rust-Lean
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
-    runs-on: macos-latest
+  rust-lean-linux:
+    name: Rust-Lean on Linux
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -141,7 +150,135 @@ jobs:
             ${{ runner.os }}-lake-
 
       - name: Compare Rust with the Lean models
-        run: cargo run --locked -p check-house-rules
+        run: cargo run --locked -p check-house-rules -- --compare linux
+
+  same-tree:
+    name: Same tree
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      proved: ${{ steps.proof.outputs.proved }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Look for a pull request run that passed on this tree
+        id: proof
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: cargo run --locked -p check-house-rules -- --same-tree
+
+  rust-macos:
+    name: Rust on macOS
+    needs: same-tree
+    if: >-
+      !cancelled()
+      && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+      && needs.same-tree.outputs.proved != 'true'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Fetch dependencies
+        run: |
+          cargo fetch --locked
+          echo "CARGO_NET_OFFLINE=true" >> "$GITHUB_ENV"
+
+      - name: Run clippy
+        run: >-
+          cargo clippy --workspace
+          --exclude anthology-parse
+          --exclude anthology-math
+          --exclude anthology-vim
+          --exclude anthology-layout
+          --exclude test-knobs
+          --exclude check-house-rules
+          --exclude check-layering
+          --all-targets --locked -- -D warnings
+
+      - name: Run tests
+        run: >-
+          cargo test --workspace
+          --exclude anthology-parse
+          --exclude anthology-math
+          --exclude anthology-vim
+          --exclude anthology-layout
+          --exclude test-knobs
+          --exclude check-house-rules
+          --exclude check-layering
+          --locked
+
+  rust-lean-macos:
+    name: Rust-Lean on macOS
+    needs: same-tree
+    if: >-
+      !cancelled()
+      && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+      && needs.same-tree.outputs.proved != 'true'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Fetch dependencies
+        run: |
+          cargo fetch --locked
+          echo "CARGO_NET_OFFLINE=true" >> "$GITHUB_ENV"
+
+      - name: Install elan
+        shell: bash
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Lean toolchain
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan/toolchains
+          key: ${{ runner.os }}-elan-${{ hashFiles('lean/lean-toolchain') }}
+
+      - name: Install Lean toolchain
+        shell: bash
+        run: elan toolchain install "$(tr -d '[:space:]' < lean/lean-toolchain)"
+
+      - name: Cache Lake build
+        uses: actions/cache@v4
+        with:
+          path: lean/.lake/build
+          key: ${{ runner.os }}-lake-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
+          restore-keys: |
+            ${{ runner.os }}-lake-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
+            ${{ runner.os }}-lake-
+
+      - name: Compare Rust with the Lean models
+        run: cargo run --locked -p check-house-rules -- --compare macos
 
   lean:
     name: Lean
@@ -192,3 +329,44 @@ jobs:
       - name: Refuse unproved index statements outside a draft
         if: github.event_name != 'pull_request' || !github.event.pull_request.draft
         run: tools/lean-audit.sh --merge-gate
+
+  gate:
+    name: ${{ github.event.pull_request.draft && 'Draft checks' || 'Merge gate' }}
+    needs: [fast, rust-linux, rust-lean-linux, lean, same-tree, rust-macos, rust-lean-macos]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Require every job
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: cargo run --locked -p check-house-rules -- --merge-gate
+
+  rust:
+    name: ${{ github.event.pull_request.draft && 'Draft checks (Rust)' || 'Rust' }}
+    needs: gate
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Repeat the merge gate
+        run: test "${{ needs.gate.result }}" = success
+
+  rust-lean:
+    name: ${{ github.event.pull_request.draft && 'Draft checks (Rust-Lean)' || 'Rust-Lean' }}
+    needs: gate
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Repeat the merge gate
+        run: test "${{ needs.gate.result }}" = success
