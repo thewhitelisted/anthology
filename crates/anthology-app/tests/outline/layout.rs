@@ -275,12 +275,12 @@ fn nothing_moves_when_the_current_row_changes_or_the_note_scrolls(cx: &mut TestA
 
     for (title, row) in [
         ("The short", 0),
-        ("Why local", 1),
         ("What we give", 1),
-        ("Deeper still", 1),
         ("Sync", 2),
-        ("Writing back", 3),
+        ("Deeper still", 1),
         ("Locate", 3),
+        ("Why local", 1),
+        ("Writing back", 3),
         ("Search", 4),
         ("End.", 5),
     ] {
