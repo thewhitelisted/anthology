@@ -116,11 +116,17 @@ After MVP (still v1):
   * **Oversized carry-forward:** if a previously snapshotted non-Markdown file grows > `10 MiB`, keep its last snapshotted blob in the tree (never record a false deletion) and surface a warning/log so the user knows new edits aren't being snapshotted; if later genuinely deleted on disk, remove it from the tree normally. If only oversized files changed (resulting root tree identical to the previous snapshot), skip creating a no-op snapshot.
 * **Incremental hashing:**
   * During normal editing, the file watcher (FSEvents) and Anthology's own writes feed a **dirty-path set**. A snapshot is attempted only when the set is non-empty, and only dirty paths are rehashed; unchanged subtrees reuse the previous snapshot's tree OIDs.
-  * If the resulting root tree OID equals the previous snapshot's, **no commit is written**.
+  * If the resulting root tree OID equals the previous snapshot's, **no commit is written**, except before a restore (see Previous versions).
   * A **stat cache** (`path → (mtime_ns, ctime_ns, size, inode, blob_oid)`) lives in `~/Library/Caches/Anthology/<vault-id>/`. The full-vault stat scan runs only at startup (in the background, off the launch path) and on reconciliation (crash recovery, FSEvents `MustScanSubDirs`/overflow). A cache miss just rehashes; all stat fields must match for a hit, so false *hits* can't happen.
   * **Racy-clean rule** (as in Git's index): an entry whose `mtime_ns` is ≥ the time the cache entry was written is treated as dirty and rehashed.
 * **Ref update:** compare-and-swap — update `refs/anthology/snapshots` only if it still points at the parent Anthology built on (gitoxide ref transaction). On conflict, rebuild on the new tip and retry.
-* **Triggers & quit timeout:** 30–60 s of idle, plus window blur, tab switch, and quit. Independent of the ~300 ms autosave. On quit, flush dirty open notes to disk before starting the quit snapshot and enforce a 2 s timeout on the quit snapshot; update the ref atomically only after tree/blobs finish, and on timeout or cancellation leave the previous snapshot intact and clean up any temporary staging or lock files so the next launch never hits a stale lock.
+* **When a version is made:** autosave (~300 ms) only marks a note dirty; it never makes a version.
+  * **Automatic versions** are tried 45 s after the last edit, on window blur and on tab switch or close, but at least 5 minutes after the last version. An attempt that comes too early waits; while notes stay dirty, one is made as soon as the 5 minutes are over, so non-stop typing gives one version every 5 minutes.
+  * **Forced versions** ignore the 5 minutes: quit, window close, **Save Version** (View menu, command palette), before a restore, and before text in the editor is replaced from disk.
+  * The state is kept per vault and shared by its windows. The time of the last version is read from the snapshot history at launch.
+  * An attempt that fails or takes longer than 10 s leaves its notes dirty for the next attempt.
+  * The decision logic is modelled in Lean, and the Rust is differential-tested against the model.
+* **Quit timeout:** On quit, flush dirty open notes to disk before starting the quit snapshot and enforce a 2 s timeout on the quit snapshot; update the ref atomically only after tree/blobs finish, and on timeout or cancellation leave the previous snapshot intact and clean up any temporary staging or lock files so the next launch never hits a stale lock.
 * **Identity:** repo/global `user.name`/`user.email`; if unset, `Anthology <anthology@localhost>` for Anthology's commits only.
 * **No history rewriting** in MVP (no squashing, no gc of snapshots).
 * **Remotes:** default `git push` does not send `refs/anthology/*`; `git push --mirror` would. Documented, not prevented.
@@ -130,13 +136,14 @@ After MVP (still v1):
 
 ### Previous versions (MVP history UI)
 
-* **Data source:** a SQLite table `file_versions(path, commit_oid, blob_oid, timestamp)`, written whenever a snapshot changes a file's blob. The panel is a single query, not a history walk.
+* **Data source:** a SQLite table `file_versions(path, commit_oid, blob_oid, timestamp, restore_point)`, written whenever a snapshot changes a file's blob. The panel is a single query, not a history walk.
   * The table is a **derived cache**: if the DB is wiped or the schema bumps, it's rebuilt on a background worker by walking `refs/anthology/snapshots`, never on the launch path. If the user opens the panel before it finishes, it shows "Indexing history…".
-  * Only commits where this file's blob OID changed are listed. No rename-following in MVP.
+  * Only commits where this file's blob OID changed are listed, plus the versions recorded before a restore of this file. No rename-following in MVP.
 * **Git commits fallback:** for pre-existing repos, the panel also shows a separate **"Git commits"** section (below **"Auto-snapshots"**): the last 50 `HEAD` commits that touched the file, walked lazily on first open and cached. The two sections are not merged or deduplicated.
 * **Badge:** each entry shows `+N / -M` lines **relative to the previous version of that file** (what changed at that point), computed lazily for visible rows only.
 * **Preview before restore:** clicking an entry opens a read-only preview of that version with a **Restore this version** button. No blind restores.
-* **Safe restore:** before restoring, take a snapshot of the current state; then apply the restored text through the normal editor buffer as one edit transaction, so `Cmd-Z` reverts it.
+* **Safe restore:** before restoring, always record a version of the current state, marked as a restore point, even if nothing changed since the last version. Typing is blocked while it is recorded. If it can't be recorded, nothing is restored and a message says so. Then apply the restored text through the normal editor buffer as one edit transaction, so `Cmd-Z` reverts it.
+* **Replacing text from disk:** "Take theirs" and reloading a note record the editor's text as a version first. If that fails, the editor keeps its text and a message says so. Repeated changes from outside to a note that was not edited here in between record only the first time.
 
 ### Math
 
