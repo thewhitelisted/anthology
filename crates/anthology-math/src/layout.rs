@@ -451,7 +451,15 @@ fn build_box(
             MathBox::new(x, ascent, descent, items)
         }
         MathNode::Accent { accent, body } => {
+            let body = sole_node(body);
             let mut body_box = build_box(body, fonts, font_size, display, style_override);
+            let is_rule = matches!(accent, AccentKind::Overline | AccentKind::Underline);
+            if is_rule || body_box.items.len() != 1 {
+                body_box.italic = 0.0;
+            }
+            if is_rule {
+                body_box.accent_x = None;
+            }
             let rule_h = (font_size * 0.06).max(1.0);
             match accent {
                 AccentKind::Overline => {
@@ -578,6 +586,16 @@ fn build_box(
 
             MathBox::new(total_w, -top_y, total_h + top_y, items)
         }
+    }
+}
+
+fn sole_node(node: &MathNode) -> &MathNode {
+    match node {
+        MathNode::Row(items) => match items.as_slice() {
+            [item] => sole_node(item),
+            _ => node,
+        },
+        _ => node,
     }
 }
 

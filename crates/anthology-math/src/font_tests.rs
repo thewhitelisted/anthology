@@ -292,7 +292,10 @@ const TEX_TEXT: [TextRow; 9] = [
     (r"\text{∥}", &[(MathFont::Math, "∥", 0.0)], 0.535),
 ];
 
-const TEX_ACCENTS: [(&str, [f32; 4]); 21] = [
+const TEX_ACCENTS: [(&str, [f32; 4]); 24] = [
+    (r"\hat{+}", [0.219, -0.752, 0.501, -0.599]),
+    (r"\hat{12}", [0.354, -0.838, 0.636, -0.685]),
+    (r"\hat{\underline{f}}", [0.147, -0.905, 0.429, -0.752]),
     ("\\hat{x}", [0.204, -0.674, 0.486, -0.521]),
     ("\\hat{X}", [0.289, -0.851, 0.571, -0.698]),
     ("\\hat{i}", [0.079, -0.859, 0.361, -0.706]),
@@ -338,7 +341,9 @@ const SPACING_MARKS: [(char, char); 10] = [
     ('\u{030C}', '\u{02C7}'),
 ];
 
-const FORMULAS: [&str; 25] = [
+const FORMULAS: [&str; 27] = [
+    r"\text{x ∈ S}",
+    r"\hat{+}",
     "E = mc^2",
     r"\sum_{i=1}^{n} i = \frac{n(n+1)}{2}",
     r"\hat{\Sigma} = BFB^\top + D",
@@ -501,6 +506,11 @@ fn italic_corrections_apply_where_tex_applies_them() {
         ("f^2", 1, 0.597),
         ("f)", 1, 0.597),
         (r"\left( f \right)", 2, 0.934),
+        (r"\hat{f}x", 2, 0.597),
+        (r"\hat{\hat{f}}x", 3, 0.577),
+        (r"\widehat{xf}x", 3, 1.146),
+        (r"\overline{f}x", 2, 0.577),
+        (r"\underline{f}x", 2, 0.577),
     ] {
         let rendered = render(tex, MathStyle::Inline);
         let MathPrimitive::GlyphRun { x, .. } = &rendered.primitives[index] else {
@@ -564,6 +574,7 @@ fn spacing_marks_have_the_outline_of_their_combining_mark() {
 fn a_wide_accent_takes_the_widest_variant_that_fits() {
     for (tex, width) in [
         (r"\widehat{x}", 0.282),
+        (r"\widehat{p}", 0.574),
         (r"\widehat{m}", 0.574),
         (r"\widehat{abc}", 1.002),
         (r"\widehat{abcdefg}", 2.385),
@@ -660,4 +671,51 @@ fn marks_and_joiners_stay_in_the_run_of_their_base() {
             .collect();
         assert_eq!(runs, expected, "{tex:?}");
     }
+}
+
+#[test]
+fn stacked_marks_rise_above_each_other() {
+    let ink = FONTS
+        .run(MathFont::Text, "x\u{301}\u{302}")
+        .ink
+        .expect("the run has ink");
+    close(ink.top, -1.007, "top");
+    close(ink.bottom, 0.0, "bottom");
+}
+
+#[test]
+fn outlines_keep_the_order_of_their_control_points() {
+    let arrow = FONTS.math_outline(FONTS.accent_glyph('\u{20D7}', None).0);
+    let expected = [[-0.112, -0.771], [-0.102, -0.762], [-0.102, -0.748]];
+    let OutlineSegment::CurveTo(first, second, to) = arrow[4] else {
+        panic!("the fifth segment is {:?}", arrow[4]);
+    };
+    for (actual, expected) in [first, second, to].into_iter().zip(expected) {
+        assert!((actual[0] - expected[0]).abs() < 1e-4, "{arrow:?}");
+        assert!((actual[1] - expected[1]).abs() < 1e-4, "{arrow:?}");
+    }
+}
+
+#[test]
+fn a_rule_over_an_accented_letter_clears_the_accent() {
+    let rendered = render(r"\overline{\hat{X}}", MathStyle::Inline);
+    let [
+        MathPrimitive::GlyphRun { y: baseline, .. },
+        mark,
+        MathPrimitive::Rule { y, .. },
+    ] = rendered.primitives.as_slice()
+    else {
+        panic!("paints {:?}", rendered.primitives);
+    };
+    close((y - baseline) / SIZE, -0.951, "rule");
+    close((painted(mark).top - y) / SIZE, 0.1, "clearance");
+}
+
+#[test]
+fn a_braced_operator_keeps_its_space() {
+    let rendered = render("x{+}y", MathStyle::Inline);
+    let MathPrimitive::GlyphRun { x, .. } = &rendered.primitives[2] else {
+        panic!("paints {:?}", rendered.primitives);
+    };
+    close(x / SIZE, 1.449, "y");
 }
