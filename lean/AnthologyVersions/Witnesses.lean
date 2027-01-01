@@ -6,27 +6,40 @@ open AnthologyVersions
 
 def small : Config := { interval := 10, gap := 30 }
 
-def edit (t : Nat) : Event := ⟨.edit, t, .wrote⟩
+def fresh : Launch := ⟨0, none⟩
 
-def idle (t : Nat) (r : Result := .wrote) : Event := ⟨.trigger .idle, t, r⟩
+def recent : Launch := ⟨0, some 0⟩
 
-def blur (t : Nat) (r : Result := .wrote) : Event := ⟨.trigger .blur, t, r⟩
+def edit (t : Nat) : Event := ⟨.edit, t⟩
 
-def quit (t : Nat) (r : Result := .wrote) : Event := ⟨.trigger .quit, t, r⟩
+def idle (t : Nat) : Event := ⟨.trigger .idle, t⟩
 
-def restore (t : Nat) (r : Result := .wrote) : Event := ⟨.trigger .beforeRestore, t, r⟩
+def blur (t : Nat) : Event := ⟨.trigger .blur, t⟩
 
-def tick (t : Nat) (r : Result := .wrote) : Event := ⟨.tick, t, r⟩
+def tab (t : Nat) : Event := ⟨.trigger .tabSwitch, t⟩
 
-def yes (e : Event) : Entry := ⟨e, true⟩
+def quit (t : Nat) : Event := ⟨.trigger .quit, t⟩
 
-def no (e : Event) : Entry := ⟨e, false⟩
+def restore (t : Nat) : Event := ⟨.trigger .beforeRestore, t⟩
 
-def logOf (now : Nat) (last : Option Nat) (es : List Event) : List Entry :=
-  logWith .correct small (startWith .correct small now last) es
+def tick (t : Nat) : Event := ⟨.tick, t⟩
 
-def writes (t : List Entry) : List Nat :=
-  (t.filter fun x => x.taken && x.event.result == .wrote).map Entry.now
+def done (t : Nat) : Event := ⟨.finished .treeChanged, t⟩
+
+def same (t : Nat) : Event := ⟨.finished .treeSame, t⟩
+
+def failed (t : Nat) : Event := ⟨.finished .error, t⟩
+
+def version (id time day : Nat) (restorePoint : Bool := false) : Version :=
+  { id, time, day, restorePoint }
+
+def logOf (a : Launch) (es : List Event) : List Entry :=
+  logWith .correct small (startWith .correct small a) es
+
+def starts (t : List Entry) : List Nat := (t.filter (·.began.isSome)).map Entry.now
+
+def answers (a : Launch) (es : List Event) : List (Nat × Purpose) :=
+  (logOf a es).filterMap fun x => x.began.map fun q => (x.now, q)
 
 theorem parameters_are_five_and_thirty_minutes :
     ({} : Config).interval = 5 * 60 * 1000 ∧ ({} : Config).gap = 30 * 60 * 1000 := by
@@ -38,107 +51,171 @@ theorem cause_classes :
   decide
 
 theorem typing_saved_every_ten_seconds_for_half_an_hour :
-    writes (logWith .correct {} (start {} 0 none)
-      ((List.range 180).flatMap fun i => [edit (10000 * i + 1), tick (10000 * i + 10000)])) =
+    starts (logWith .correct {} (start {} fresh) ((List.range 180).flatMap fun i =>
+      [edit (10000 * i + 1), tick (10000 * i + 10000), done (10000 * i + 10000)])) =
         [310000, 620000, 930000, 1240000, 1550000] := by
   decide +kernel
 
 theorem switching_tabs_after_every_edit_for_half_an_hour :
-    writes (logWith .correct {} (start {} 0 (some 0))
-      ((List.range 180).flatMap fun i => [edit (10000 * i + 1), blur (10000 * i + 10000)])) =
+    starts (logWith .correct {} (start {} recent) ((List.range 180).flatMap fun i =>
+      [edit (10000 * i + 1), tab (10000 * i + 10000), done (10000 * i + 10000)])) =
         [300000, 600000, 900000, 1200000, 1500000, 1800000] := by
   decide +kernel
 
-theorem sat_spacing :
-    LogOf .correct small [no (edit 0), yes (quit 1), no (edit 2), no (blur 3), yes (tick 11)] ∧
-    (quit 1).result ≠ .unchanged ∧ (tick 11).kind.automatic = true ∧
-    Steady [0, 1, 2, 3, 11] := by
-  refine ⟨⟨0, none, [edit 0, quit 1, edit 2, blur 3, tick 11], by decide +kernel⟩, ?_⟩
-  simp [Steady, quit, tick, Kind.automatic]
+theorem spacing_across_clock_steps :
+    answers ⟨100, some 95⟩ [edit 100, quit 101, done 101, edit 102, blur 40, tick 48, tick 49] =
+      [(101, .changes), (49, .changes)] ∧
+    answers ⟨100, some 95⟩
+      [edit 100, quit 101, done 101, edit 102, blur 90000, done 90000, edit 90001, blur 90002] =
+      [(101, .changes), (90000, .changes)] := by
+  decide +kernel
 
-theorem sat_spacing_across_clock_steps :
-    logOf 100 (some 95) [edit 100, quit 101, edit 102, blur 40, tick 48, tick 49] =
-      [no (edit 100), yes (quit 101), no (edit 102), no (blur 40), no (tick 48), yes (tick 49)] ∧
-    logOf 100 (some 95) [edit 100, quit 101, edit 102, blur 90000, edit 90001, blur 90002] =
-      [no (edit 100), yes (quit 101), no (edit 102), yes (blur 90000), no (edit 90001),
-        no (blur 90002)] := by
+theorem interval_runs_from_the_start_of_an_attempt :
+    answers fresh [edit 0, blur 0, edit 1, done 6, blur 9, tick 10] =
+      [(0, .changes), (10, .changes)] := by
   decide +kernel
 
 theorem unchanged_attempt_does_not_restart_interval :
-    logOf 0 none [edit 0, blur 1 .unchanged, edit 2, blur 3] =
-      [no (edit 0), yes (blur 1 .unchanged), no (edit 2), yes (blur 3)] := by
+    answers fresh [edit 0, blur 1, same 2, edit 3, blur 4] = [(1, .changes), (4, .changes)] := by
   decide +kernel
 
-theorem sat_launch_spacing :
-    logOf 7 (some 5) [edit 8, blur 9, tick 14, tick 15] =
-      [no (edit 8), no (blur 9), no (tick 14), yes (tick 15)] ∧ Steady [5, 7, 8, 9, 14, 15] := by
-  refine ⟨by decide +kernel, ?_⟩
-  simp [Steady]
-
-theorem launch_after_clock_went_back_waits_one_interval :
-    logOf 7 (some 5000) [edit 8, tick 17, tick 18] =
-      [no (edit 8), no (tick 17), yes (tick 18)] := by
+theorem launch_cases :
+    answers fresh [edit 1, blur 1] = [(1, .changes)] ∧
+    answers ⟨100, some 20⟩ [edit 100, blur 100] = [(100, .changes)] ∧
+    answers ⟨7, some 5⟩ [edit 8, blur 9, tick 14, tick 15] = [(15, .changes)] ∧
+    answers ⟨7, some 5000⟩ [edit 8, blur 9, tick 16, tick 17] = [(17, .changes)] := by
   decide +kernel
 
-theorem sat_unsaved :
-    Unsaved [no (edit 0), yes (quit 1 .failed), no (blur 2)] ∧
-    logOf 0 none [edit 0, quit 1 .failed, blur 2, quit 3] =
-      [no (edit 0), yes (quit 1 .failed), no (blur 2), yes (quit 3)] ∧
-    (quit 3).kind.isForced = true := by
-  refine ⟨⟨[], no (edit 0), _, rfl, rfl, ?_⟩, by decide +kernel, rfl⟩
-  simp [Uncaptured, no, yes, quit, Entry.result]
-
-theorem clean_triggers_take_nothing :
-    logOf 0 none [quit 1, blur 2, tick 500, restore 501, edit 502, restore 503, quit 504] =
-      [no (quit 1), no (blur 2), no (tick 500), no (restore 501), no (edit 502),
-        yes (restore 503), no (quit 504)] := by
+theorem clean_triggers_take_nothing_but_restore :
+    answers fresh [quit 1, blur 2, tick 500, restore 501, same 502, quit 503] =
+      [(501, .restorePoint)] := by
   decide +kernel
 
-theorem sat_change_bound :
-    logOf 0 (some 0) [edit 1, edit 5, edit 9, tick 10, tick 11] =
-      [no (edit 1), no (edit 5), no (edit 9), no (tick 10), yes (tick 11)] ∧
-    small.interval ≤ travel (edit 1).now [5, 9, 10, 11] := by
+theorem restore_waits_for_its_version :
+    (logOf fresh [restore 1, same 2, restore 3, failed 4, edit 5, restore 6, done 7]).map
+      (fun x => (x.recorded, x.mayRestore)) =
+      [(none, false), (some .restorePoint, true), (none, false), (none, false), (none, false),
+        (none, false), (some .restorePoint, true)] := by
   decide +kernel
 
-theorem sat_step_cannot_block :
-    logOf 100 none [edit 100, tick 50, tick 59, tick 60] =
-      [no (edit 100), no (tick 50), no (tick 59), yes (tick 60)] ∧
-    (tick 50).now + small.interval ≤ (tick 60).now ∧ Steady [50, 59, 60] := by
-  refine ⟨by decide +kernel, by decide, ?_⟩
-  simp [Steady]
-
-theorem sat_failure_retried :
-    logOf 0 none [edit 0, blur 1 .failed, tick 2, tick 10, tick 11] =
-      [no (edit 0), yes (blur 1 .failed), no (tick 2), no (tick 10), yes (tick 11)] ∧
-    small.interval ≤ travel (blur 1).now [2, 10, 11] := by
+theorem restore_during_a_flight_starts_when_it_ends :
+    answers fresh [edit 0, blur 0, restore 1, done 2, same 3] =
+      [(0, .changes), (2, .restorePoint)] ∧
+    (logOf fresh [edit 0, blur 0, restore 1, done 2, same 3]).map Entry.mayRestore =
+      [false, false, false, false, true] := by
   decide +kernel
 
-theorem sat_trigger_served :
-    logOf 0 none [edit 0, quit 0, edit 4, blur 4 .unchanged, edit 5, idle 6, tick 9, tick 10] =
-      [no (edit 0), yes (quit 0), no (edit 4), no (blur 4 .unchanged), no (edit 5), no (idle 6),
-        no (tick 9), yes (tick 10)] ∧
-    (idle 6).kind.notices = true ∧ (tick 10).kind ≠ .edit ∧
-    small.interval ≤ travel (quit 0).now [4, 4, 5, 6, 9, 10] := by
+theorem quit_during_a_flight :
+    answers fresh [edit 0, blur 0, quit 1, done 2] = [(0, .changes)] ∧
+    answers fresh [edit 0, blur 0, edit 1, quit 1, done 2] = [(0, .changes), (2, .changes)] ∧
+    answers fresh [edit 0, blur 0, quit 1, failed 2] = [(0, .changes), (2, .changes)] := by
   decide +kernel
 
-theorem sat_tick_reasons :
-    logOf 0 none [edit 0, tick 9, tick 10] = [no (edit 0), no (tick 9), yes (tick 10)] ∧
-    logOf 0 (some 0) [edit 5, blur 6, tick 10] = [no (edit 5), no (blur 6), yes (tick 10)] := by
+theorem trigger_during_a_flight_is_remembered :
+    answers fresh [edit 0, blur 0, edit 1, blur 2, done 3, tick 9, tick 10] =
+      [(0, .changes), (10, .changes)] := by
+  decide +kernel
+
+theorem failed_flight_keeps_old_and_new_edits :
+    answers fresh [edit 0, blur 1, edit 2, failed 3, tick 10, tick 11] =
+      [(1, .changes), (11, .changes)] ∧
+    answers fresh [edit 0, blur 1, failed 3, quit 4] = [(1, .changes), (4, .changes)] := by
   decide +kernel
 
 theorem young_change_after_a_quiet_hour_waits_for_a_trigger :
-    logOf 0 (some 0) [tick 3600, edit 3601, tick 3602, idle 3603] =
-      [no (tick 3600), no (edit 3601), no (tick 3602), yes (idle 3603)] := by
+    answers recent [tick 3600, edit 3601, tick 3602, idle 3603] = [(3603, .changes)] := by
+  decide +kernel
+
+def Reaches (q : Config → Launch → List Entry → Entry → Bool) : Prop :=
+  ∃ a es, (splits (logOf a es)).any (fun s => q small a s.1 s.2.1) = true
+
+theorem sat_automatic_spacing : Reaches fun c _ pre y =>
+    decide (Unforced pre y ∧ y.kind = .tick ∧ RestedSinceAttempts c (arrived pre y)) &&
+      pre.any fun x => x.recorded.isSome :=
+  ⟨recent, [edit 0, quit 1, done 2, edit 3, blur 4, tick 11], by decide +kernel⟩
+
+theorem sat_forced_always : Reaches fun _ _ pre y => decide (y.kind.isForced = true ∧
+    inFlight pre = none ∧ Unsaved (arrived pre y)) :=
+  ⟨recent, [edit 1, quit 2], by decide +kernel⟩
+
+theorem sat_due_trigger : Reaches fun c a pre y => decide (y.kind.notices = true ∧
+    inFlight pre = none ∧ Unsaved (arrived pre y) ∧ RestedSinceAttempts c (arrived pre y) ∧
+    RestedSinceLaunch c a (arrived pre y)) :=
+  ⟨recent, [edit 1, blur 10], by decide +kernel⟩
+
+theorem sat_need_served : Reaches fun c a pre y => decide (y.kind.outcome? ≠ none ∧
+    inFlight (arrived pre y) = none ∧ ¬ Owed pre ∧ Reason c (arrived pre y) ∧
+    RestedSinceAttempts c (arrived pre y) ∧ RestedSinceLaunch c a (arrived pre y)) :=
+  ⟨fresh, [edit 0, blur 0, edit 1, blur 2, same 3], by decide +kernel⟩
+
+theorem sat_forced_after_flight : Reaches fun _ _ pre y => decide (y.kind.outcome? ≠ none ∧
+    Owed pre ∧ ¬ RestoreOwed pre ∧ Unsaved (arrived pre y)) :=
+  ⟨fresh, [edit 0, blur 0, edit 1, quit 1, done 2], by decide +kernel⟩
+
+theorem sat_restore_after_flight : Reaches fun _ _ pre y => decide (y.kind.outcome? ≠ none ∧
+    RestoreOwed pre ∧ ¬ Unsaved (arrived pre y)) :=
+  ⟨fresh, [edit 0, blur 0, restore 1, done 2], by decide +kernel⟩
+
+theorem sat_one_at_a_time : Reaches fun _ _ pre y => decide (inFlight (arrived pre y) ≠ none ∧
+    y.kind.isForced = true ∧ Unsaved (arrived pre y)) :=
+  ⟨fresh, [edit 0, blur 0, edit 1, quit 1], by decide +kernel⟩
+
+theorem sat_steady_spacing :
+    let t := logOf fresh [edit 0, quit 1, done 1, edit 2, blur 3, tick 11]
+    t[1]?.map Entry.began = some (some .changes) ∧ t[5]?.map Entry.began = some (some .changes) ∧
+      Steady (readings t) ∧ Counted ⟨quit 1, some .changes, none, false⟩ (t.drop 2) := by
+  decide +kernel
+
+theorem sat_change_bound :
+    (logOf recent [edit 1, edit 5, edit 9, tick 10, tick 11]).map Entry.began =
+      [none, none, none, none, some .changes] ∧
+    small.interval ≤ travel 1 [5, 9, 10, 11] := by
+  decide +kernel
+
+theorem sat_step_cannot_block :
+    (logOf ⟨100, none⟩ [edit 100, tick 50, tick 59, tick 60]).map Entry.began =
+      [none, none, none, some .changes] ∧ Steady [50, 59, 60] := by
+  decide +kernel
+
+theorem sat_trigger_served :
+    (logOf recent [edit 5, blur 6, tick 9, tick 10]).map Entry.began =
+      [none, none, none, some .changes] := by
+  decide +kernel
+
+theorem sat_failure_retried :
+    (logOf fresh [edit 0, blur 1, failed 2, tick 10, tick 11]).map Entry.began =
+      [none, some .changes, none, none, some .changes] ∧
+    Unsaved (arrived (logOf fresh [edit 0]) ⟨blur 1, none, none, false⟩) ∧
+    outcomeOf ((logOf fresh [edit 0, blur 1, failed 2, tick 10, tick 11]).drop 2) = some .error ∧
+    small.interval ≤ travel 1 [2, 10, 11] := by
+  decide +kernel
+
+theorem sat_edit_during_flight :
+    (logOf fresh [edit 0, blur 0, edit 1, done 2, quit 3]).map Entry.began =
+      [none, some .changes, none, none, some .changes] ∧
+    outcomeOf ((logOf fresh [edit 0, blur 0, edit 1]).drop 2) = none := by
   decide +kernel
 
 theorem sat_wake :
-    wake small { dirty := true, wanted := true, waited := 4, age := 1, seen := 7, mark := 3 } = some 6 ∧
-    wake small { dirty := true, wanted := false, waited := 4, age := 1, seen := 7, mark := 3 } = some 9 ∧
-    wake small { waited := 4, seen := 7, mark := 3 } = none := by
+    wake small { dirty := true, wanted := true, waited := 4, age := 1, seen := 7 } = some 6 ∧
+    wake small { dirty := true, wanted := false, waited := 4, age := 1, seen := 7 } = some 9 ∧
+    wake small { waited := 4, seen := 7 } = none := by
   decide
 
-def version (id time day : Nat) (restorePoint : Bool := false) : Version :=
-  { id, time, day, restorePoint }
+theorem sat_restore_versions_shown :
+    let t := logOf fresh [edit 0, quit 1, done 1, restore 5, same 6, edit 7, quit 8, done 8]
+    (historyOf (fun i => i) (fun _ => 0) t).map (fun v => (v.id, v.restorePoint)) =
+      [(7, false), (4, true), (2, false)] ∧
+    (sessions small (historyOf (fun i => i) (fun _ => 0) t)).map (·.versions.map Version.id) =
+      [[7], [4, 2]] := by
+  decide +kernel
+
+theorem sat_baseline_of_a_page :
+    (pageWith .correct small true [version 2 80 0, version 1 40 0]).map (·.2) =
+      [.version (version 1 40 0), .notLoaded] ∧
+    (pageWith .correct small false [version 2 80 0, version 1 40 0]).map (·.2) =
+      [.version (version 1 40 0), .beginning] := by
+  decide +kernel
 
 def history : List Version :=
   [version 9 200 1, version 8 190 1, version 7 185 1 true, version 6 184 1, version 5 150 1,

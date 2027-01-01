@@ -1,5 +1,8 @@
 import AnthologyVersions.Model
 import AnthologyVersions.Spec
+import AnthologyVersions.Cadence
+import AnthologyVersions.Rules
+import AnthologyVersions.Consequences
 import AnthologyVersions.Theorems
 import AnthologyVersions.Witnesses
 import AnthologyVersions.Wrong

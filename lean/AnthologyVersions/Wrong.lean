@@ -4,155 +4,186 @@ namespace AnthologyVersions.Examples
 
 open AnthologyVersions
 
-theorem snapshots_the_clean_state : ¬ OnlyUnsavedChanges { skipClean := false } := by
-  intro h
-  obtain ⟨a, x, m, e, -⟩ := h small _ [] (yes (quit 5)) [] ⟨0, none, [quit 5], rfl⟩
-    (by decide +kernel) rfl
-  simp at e
+theorem breaks {p : Policy} {r : Rule} [∀ c a pre y, Decidable (r c a pre y)] (a : Launch)
+    (es : List Event)
+    (h : decide (Always r small a (logWith p small (startWith p small a) es)) = false) :
+    ¬ Keeps p r := fun k => absurd (k small a es) (of_decide_eq_false h)
 
-theorem quit_waits_for_the_interval : ¬ ForcedAlways { forcedAtOnce := false } := by
-  intro h
-  have := h small _ [no (edit 1)] (no (quit 2)) [] ⟨0, some 0, [edit 1, quit 2], rfl⟩
-    (by decide +kernel) rfl ⟨[], _, [], rfl, rfl, by simp [Uncaptured]⟩
-  exact absurd this (by decide)
+theorem clean_state_snapshotted : ¬ Keeps { skipClean := false } OnlyUnsavedChanges :=
+  breaks fresh [quit 1] (by decide +kernel)
 
-theorem no_minimum_interval_breaks_automatic_spacing : ¬ AutomaticSpacing { holdsInterval := false } := by
-  intro h
-  have := h small _ [no (edit 0)] (yes (blur 1)) [no (edit 2)] (yes (blur 3)) [] ⟨0, none, [edit 0, blur 1, edit 2, blur 3], rfl⟩
-    (by decide +kernel) rfl (by decide) rfl rfl
-  revert this
-  decide +kernel
+theorem quit_waits_for_the_interval : ¬ Keeps { forcedAtOnce := false } ForcedAlways :=
+  breaks recent [edit 1, quit 2] (by decide +kernel)
 
-theorem failure_retried_at_once_breaks_automatic_spacing : ¬ AutomaticSpacing { failureRestartsInterval := false } := by
-  intro h
-  have := h small _ [no (edit 0)] (yes (blur 1 .failed)) [] (yes (blur 2)) [] ⟨0, none, [edit 0, blur 1 .failed, blur 2], rfl⟩
-    (by decide +kernel) rfl (by decide) rfl rfl
-  revert this
-  decide +kernel
+theorem no_minimum_interval_after_an_attempt : ¬ Keeps { holdsInterval := false } AutomaticSpacing :=
+  breaks fresh [edit 0, blur 1, done 1, edit 2, blur 3] (by decide +kernel)
+
+theorem no_minimum_interval_after_launch : ¬ Keeps { holdsInterval := false } LaunchSpacing :=
+  breaks recent [edit 1, blur 2] (by decide +kernel)
+
+theorem refused_trigger_forgotten : ¬ Keeps { remembers := false } NeedServedWhenDue :=
+  breaks recent [edit 5, blur 6, tick 10] (by decide +kernel)
+
+theorem trigger_remembered_while_clean : ¬ Keeps { remembersOnlyDirty := false } TickNeedsReason :=
+  breaks fresh [blur 1, edit 2, tick 3] (by decide +kernel)
+
+theorem trigger_during_flight_forgotten : ¬ Keeps { remembersInFlight := false } NeedServedWhenDue :=
+  breaks fresh [edit 0, blur 0, edit 1, blur 2, done 3, tick 10] (by decide +kernel)
+
+theorem tick_takes_any_change : ¬ Keeps { tickNeedsReason := false } TickNeedsReason :=
+  breaks fresh [edit 2, tick 3] (by decide +kernel)
+
+theorem no_ageing : ¬ Keeps { ages := false } NeedServedWhenDue :=
+  breaks fresh [edit 0, tick 10] (by decide +kernel)
+
+theorem age_restarted_by_each_edit : ¬ Keeps { ageFromFirstEdit := false } NeedServedWhenDue :=
+  breaks fresh [edit 0, edit 5, tick 10] (by decide +kernel)
+
+theorem failure_counts_as_saved : ¬ Keeps { keepsFailed := false } ForcedAlways :=
+  breaks fresh [edit 0, blur 0, failed 1, quit 2] (by decide +kernel)
+
+theorem failure_retried_at_once : ¬ Keeps { failureRestartsInterval := false } AutomaticSpacing :=
+  breaks fresh [edit 0, blur 1, failed 2, blur 3] (by decide +kernel)
+
+theorem unchanged_attempt_restarts_interval : ¬ Keeps { unchangedKeepsInterval := false } DueTriggerTakenAtOnce :=
+  breaks fresh [edit 0, blur 1, same 2, edit 3, blur 4] (by decide +kernel)
+
+theorem last_version_forgotten_at_launch : ¬ Keeps { atLaunch := .alwaysDue } LaunchSpacing :=
+  breaks recent [edit 1, blur 2] (by decide +kernel)
+
+theorem launch_waits_although_there_is_no_version : ¬ Keeps { atLaunch := .alwaysWaits } DueTriggerTakenAtOnce :=
+  breaks fresh [edit 1, blur 2] (by decide +kernel)
+
+theorem launch_waits_although_the_last_version_is_old : ¬ Keeps { atLaunch := .alwaysWaits } DueTriggerTakenAtOnce :=
+  breaks ⟨100, some 20⟩ [edit 101, blur 102] (by decide +kernel)
+
+theorem time_since_snapshot_blocks_after_a_step : ¬ Keeps { clock := .sinceSnapshot } NeedServedWhenDue :=
+  breaks ⟨100, none⟩ [edit 100, tick 50, tick 60] (by decide +kernel)
+
+theorem time_since_a_future_version_blocks_at_launch : ¬ Keeps { clock := .sinceSnapshot } DueTriggerTakenAtOnce :=
+  breaks ⟨7, some 5000⟩ [edit 8, blur 17] (by decide +kernel)
+
+theorem backward_step_counts_as_due : ¬ Keeps { clock := .backwardIsDue } AutomaticSpacing :=
+  breaks ⟨100, none⟩ [edit 100, quit 100, done 100, edit 100, blur 99] (by decide +kernel)
+
+theorem due_idle_left_for_later : ¬ Keeps { takesDueTrigger := false } DueTriggerTakenAtOnce :=
+  breaks fresh [edit 1, idle 2] (by decide +kernel)
+
+theorem due_blur_left_for_later : ¬ Keeps { takesDueTrigger := false } DueTriggerTakenAtOnce :=
+  breaks fresh [edit 1, blur 2] (by decide +kernel)
+
+theorem due_tab_left_for_later : ¬ Keeps { takesDueTrigger := false } DueTriggerTakenAtOnce :=
+  breaks fresh [edit 1, tab 2] (by decide +kernel)
+
+theorem edit_takes_until_the_first_attempt : ¬ Keeps { editsNeverTake := false } EditsNeverTake :=
+  breaks fresh [edit 1] (by decide +kernel)
+
+theorem two_in_flight : ¬ Keeps { oneAtATime := false } OneAtATime :=
+  breaks fresh [edit 0, quit 0, edit 1, quit 1] (by decide +kernel)
+
+theorem edits_during_flight_cleared_at_the_end : ¬ Keeps { keepsEditsInFlight := false } ForcedAlways :=
+  breaks fresh [edit 0, blur 0, edit 1, done 2, quit 3] (by decide +kernel)
+
+theorem forced_trigger_during_flight_dropped : ¬ Keeps { servesForcedAfterFlight := false } ForcedServedAfterFlight :=
+  breaks fresh [edit 0, blur 0, edit 1, quit 1, done 2] (by decide +kernel)
+
+theorem restore_during_flight_dropped : ¬ Keeps { servesForcedAfterFlight := false } RestoreAlwaysRecorded :=
+  breaks fresh [edit 0, blur 0, restore 1, done 2] (by decide +kernel)
+
+theorem restore_skipped_when_clean : ¬ Keeps { restoresWhenClean := false } RestoreAlwaysRecorded :=
+  breaks fresh [restore 1] (by decide +kernel)
+
+theorem restore_skipped_on_an_unchanged_tree : ¬ Keeps { restoreWritesSameTree := false } RestoreAlwaysRecorded :=
+  breaks fresh [restore 1, same 2] (by decide +kernel)
+
+theorem restore_version_not_marked : ¬ Keeps { marksRestorePoint := false } RestoreAlwaysRecorded :=
+  breaks fresh [restore 1] (by decide +kernel)
+
+theorem other_versions_marked_as_restore_points : ¬ Keeps { marksOnlyRestores := false } OnlyRestoresMark :=
+  breaks fresh [edit 1, quit 2] (by decide +kernel)
+
+theorem unchanged_tree_recorded : ¬ Keeps { skipsSameTree := false } VersionsRecorded :=
+  breaks fresh [edit 1, quit 2, same 3] (by decide +kernel)
+
+theorem restore_proceeds_after_a_failure : ¬ Keeps { restoreNeedsVersion := false } RestoreNeedsVersion :=
+  breaks fresh [restore 1, failed 2] (by decide +kernel)
 
 theorem no_minimum_interval_breaks_steady_spacing : ¬ SteadySpacing { holdsInterval := false } := by
   intro h
-  have := h small _ [no (edit 0)] (yes (blur 1)) [no (edit 2)] (yes (blur 3)) [] ⟨0, none, [edit 0, blur 1, edit 2, blur 3], rfl⟩
-    (by decide +kernel) (by simp [Steady, readings, logWith, Entry.now, edit, blur]) rfl (by decide) rfl rfl
-  revert this
-  decide +kernel
-
-theorem failure_retried_at_once_breaks_steady_spacing : ¬ SteadySpacing { failureRestartsInterval := false } := by
-  intro h
-  have := h small _ [no (edit 0)] (yes (blur 1 .failed)) [] (yes (blur 2)) [] ⟨0, none, [edit 0, blur 1 .failed, blur 2], rfl⟩
-    (by decide +kernel) (by simp [Steady, readings, logWith, Entry.now, edit, blur]) rfl (by decide) rfl rfl
-  revert this
-  decide +kernel
-
-theorem backward_step_counts_as_due_breaks_automatic_spacing : ¬ AutomaticSpacing { clock := .backwardIsDue } := by
-  intro h
-  have := h small _ [no (edit 100)] (yes (quit 100)) [no (edit 100)] (yes (blur 99)) [] ⟨100, none, [edit 100, quit 100, edit 100, blur 99], rfl⟩
-    (by decide +kernel) rfl (by decide) rfl rfl
-  revert this
-  decide +kernel
-
-theorem no_minimum_interval_breaks_launch_spacing : ¬ LaunchSpacing { holdsInterval := false } := by
-  intro h
-  have := h small 1 0 [edit 1, blur 2] [no (edit 1)] (yes (blur 2)) [] (by decide +kernel)
-    (by simp [Steady, readings, Entry.now, no, yes, edit, blur]) rfl rfl
-  revert this
-  decide +kernel
-
-theorem last_version_forgotten_at_launch : ¬ LaunchSpacing { readsLastVersion := false } := by
-  intro h
-  have := h small 1 0 [edit 1, blur 2] [no (edit 1)] (yes (blur 2)) [] (by decide +kernel)
-    (by simp [Steady, readings, Entry.now, no, yes, edit, blur]) rfl rfl
+  have := h small fresh [edit 0, blur 1, done 1, edit 2, blur 3] [⟨edit 0, none, none, false⟩] ⟨blur 1, some .changes, none, false⟩ [⟨done 1, none, some .changes, false⟩, ⟨edit 2, none, none, false⟩] ⟨blur 3, some .changes, none, false⟩ [] (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
   revert this
   decide +kernel
 
 theorem no_ageing_breaks_change_bound : ¬ ChangeBound { ages := false } := by
   intro h
-  have := h small _ [] (no (edit 0)) [no (tick 0)] (no (tick 10)) [] ⟨0, none, [edit 0, tick 0, tick 10], rfl⟩
-    (by decide +kernel) rfl (by decide) (by decide +kernel)
+  have := h small fresh [edit 0, tick 10] [] ⟨edit 0, none, none, false⟩ [] ⟨tick 10, none, none, false⟩ [] (by decide +kernel) rfl (by decide) (by decide +kernel) (by decide +kernel)
   revert this
   decide +kernel
 
 theorem age_restarted_by_each_edit_breaks_change_bound : ¬ ChangeBound { ageFromFirstEdit := false } := by
   intro h
-  have := h small _ [] (no (edit 0)) [no (edit 5)] (no (tick 10)) [] ⟨0, none, [edit 0, edit 5, tick 10], rfl⟩
-    (by decide +kernel) rfl (by decide) (by decide +kernel)
-  revert this
-  decide +kernel
-
-theorem no_ageing_breaks_step_cannot_block : ¬ StepCannotBlock { ages := false } := by
-  intro h
-  have := h small _ [] (no (edit 0)) [] (no (tick 0)) [] (no (tick 10)) [] ⟨0, none, [edit 0, tick 0, tick 10], rfl⟩
-    (by decide +kernel) rfl (by decide) (by simp [Steady, readings, Entry.now, no, tick]) (by decide)
-  revert this
-  decide +kernel
-
-theorem age_restarted_by_each_edit_breaks_step_cannot_block : ¬ StepCannotBlock { ageFromFirstEdit := false } := by
-  intro h
-  have := h small _ [] (no (edit 0)) [] (no (tick 0)) [no (edit 5)] (no (tick 10)) [] ⟨0, none, [edit 0, tick 0, edit 5, tick 10], rfl⟩
-    (by decide +kernel) rfl (by decide) (by simp [Steady, readings, Entry.now, no, tick, edit]) (by decide)
-  revert this
-  decide +kernel
-
-theorem time_since_snapshot_breaks_change_bound : ¬ ChangeBound { clock := .sinceSnapshot } := by
-  intro h
-  have := h small _ [] (no (edit 100)) [no (tick 50)] (no (tick 60)) [] ⟨100, none, [edit 100, tick 50, tick 60], rfl⟩
-    (by decide +kernel) rfl (by decide) (by decide +kernel)
+  have := h small fresh [edit 0, edit 5, tick 10] [] ⟨edit 0, none, none, false⟩ [⟨edit 5, none, none, false⟩] ⟨tick 10, none, none, false⟩ [] (by decide +kernel) rfl (by decide) (by decide +kernel) (by decide +kernel)
   revert this
   decide +kernel
 
 theorem time_since_snapshot_breaks_step_cannot_block : ¬ StepCannotBlock { clock := .sinceSnapshot } := by
   intro h
-  have := h small _ [] (no (edit 100)) [] (no (tick 50)) [] (no (tick 60)) [] ⟨100, none, [edit 100, tick 50, tick 60], rfl⟩
-    (by decide +kernel) rfl (by decide) (by simp [Steady, readings, Entry.now, no, tick]) (by decide)
+  have := h small ⟨100, none⟩ [edit 100, tick 50, tick 60] [] ⟨edit 100, none, none, false⟩ [] ⟨tick 50, none, none, false⟩ [] ⟨tick 60, none, none, false⟩ [] (by decide +kernel) rfl (by decide) (by decide +kernel) (by decide +kernel) (by decide +kernel)
   revert this
   decide +kernel
 
-theorem failure_counts_as_captured : ¬ FailureRetried { keepsFailed := false } := by
+theorem refused_trigger_forgotten_breaks_trigger_served : ¬ TriggerServed { remembers := false } := by
   intro h
-  have := h small _ [no (edit 0)] (yes (quit 0 .failed)) [] (no (tick 10)) [] ⟨0, none, [edit 0, quit 0 .failed, tick 10], rfl⟩
-    (by decide +kernel) rfl rfl (by decide) (by decide +kernel)
+  have := h small recent [edit 5, blur 6, tick 10] [] ⟨edit 5, none, none, false⟩ [] ⟨blur 6, none, none, false⟩ [] ⟨tick 10, none, none, false⟩ [] (by decide +kernel) rfl rfl rfl (by decide +kernel) (by decide +kernel) (by decide +kernel)
   revert this
   decide +kernel
 
-theorem refused_trigger_is_forgotten : ¬ TriggerServed { remembers := false } := by
+theorem failure_counts_as_saved_breaks_failure_retried : ¬ FailureRetried { keepsFailed := false } := by
   intro h
-  have := h small _ [no (edit 0)] (yes (quit 0)) [] (no (edit 5)) [] (no (blur 6)) [] (no (tick 10)) [] ⟨0, none, [edit 0, quit 0, edit 5, blur 6, tick 10], rfl⟩
-    (by decide +kernel) rfl (by decide) (by simp) rfl rfl (by decide) (by decide +kernel)
+  have := h small fresh [edit 0, blur 0, failed 1, tick 10] [⟨edit 0, none, none, false⟩] ⟨blur 0, some .changes, none, false⟩ [⟨failed 1, none, none, false⟩] ⟨tick 10, none, none, false⟩ [] (by decide +kernel) (by decide) (by decide +kernel) (by decide +kernel) (by decide) (by decide +kernel)
   revert this
   decide +kernel
 
-theorem trigger_remembered_while_clean : ¬ TickNeedsReason { remembersOnlyDirty := false } := by
+theorem edits_cleared_at_the_end_breaks_edit_during_flight_kept : ¬ EditDuringFlightKept { keepsEditsInFlight := false } := by
   intro h
-  obtain ⟨a, x, m, e, hx, -, hr⟩ := h small _ [no (blur 1), no (edit 2)] (yes (tick 3)) []
-    ⟨0, none, [blur 1, edit 2, tick 3], rfl⟩ (by decide +kernel) rfl rfl
-  match a, e with
-  | [], e =>
-    simp at e
-    simp [← e.1, no, blur, Entry.kind] at hx
-  | [_], e =>
-    simp at e
-    obtain ⟨-, rfl, rfl⟩ := e
-    revert hr
-    decide +kernel
-  | _ :: _ :: _, e => simp at e
+  have := h small fresh [edit 0, blur 0, edit 1, done 2, quit 3] [⟨edit 0, none, none, false⟩] ⟨blur 0, some .changes, none, false⟩ [] ⟨edit 1, none, none, false⟩ [] ⟨done 2, none, some .changes, false⟩ [] ⟨quit 3, none, none, false⟩ [] (by decide +kernel) (by decide) (by decide +kernel) rfl (by decide) rfl
+  revert this
+  decide +kernel
 
-theorem tick_takes_any_change : ¬ TickNeedsReason { tickNeedsReason := false } := by
+theorem failure_counts_as_saved_breaks_failed_flight_keeps_old_edits : ¬ FailedFlightKeepsOldEdits { keepsFailed := false } := by
   intro h
-  obtain ⟨a, x, m, e, hx, -, hr⟩ := h small _ [no (edit 2)] (yes (tick 3)) []
-    ⟨0, none, [edit 2, tick 3], rfl⟩ (by decide +kernel) rfl rfl
-  match a, e with
-  | [], e =>
-    simp at e
-    obtain ⟨rfl, rfl⟩ := e
-    revert hr
-    decide +kernel
-  | _ :: _, e => simp at e
+  have := h small fresh [edit 0, blur 0, failed 1, quit 2] [⟨edit 0, none, none, false⟩] ⟨blur 0, some .changes, none, false⟩ [] ⟨failed 1, none, none, false⟩ [] ⟨quit 2, none, none, false⟩ [] (by decide +kernel) (by decide) (by decide +kernel) (by decide +kernel) rfl rfl
+  revert this
+  decide +kernel
+
+theorem restore_version_folded : ¬ RestoreVersionsShown { splitsAtRestorePoint := false } := by
+  intro h
+  have := h small fresh [restore 1, same 2, edit 3, quit 4, done 5] (fun i => i) (fun _ => 0) 1
+    (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
 
 theorem wake_ignores_elapsed_time : ¬ WakeExact { wakeSubtractsElapsed := false } := by
   intro h
-  have := h small { dirty := true, wanted := true, waited := 5, seen := 0, mark := 0 }
+  have := h small { dirty := true, wanted := true, waited := 5, seen := 0 } rfl
   simp only [wakeWith, small] at this
-  have := (this 5 .wrote).1 (by decide +kernel)
+  have := (this 5).1 (by decide +kernel)
+  revert this
+  decide
+
+theorem state_kept_per_window_breaks_spacing_and_one_at_a_time :
+    let split := perWindowLog small (start small fresh) (start small fresh)
+    ¬ Always AutomaticSpacing small fresh
+      (split [(true, edit 0), (true, blur 0), (true, done 0), (false, edit 1), (false, blur 1)]) ∧
+    ¬ Always OneAtATime small fresh
+      (split [(true, edit 0), (true, blur 0), (false, edit 1), (false, blur 1)]) := by
+  decide +kernel
+
+theorem missing_baseline_taken_for_the_beginning :
+    ¬ BaselineNeverGuessed { knowsMoreHistory := false } := by
+  intro h
+  have := (h small [version 1 40 0] [version 0 0 0] [] [version 1 40 0] .beginning []
+    (by decide +kernel)).1.1 rfl
   revert this
   decide
 

@@ -13,12 +13,9 @@ def parseKind : String → Option Kind
   | "restore" => some (.trigger .beforeRestore)
   | "replace" => some (.trigger .beforeReplace)
   | "manual" => some (.trigger .manual)
-  | _ => none
-
-def parseResult : String → Option Result
-  | "wrote" => some .wrote
-  | "unchanged" => some .unchanged
-  | "failed" => some .failed
+  | "changed" => some (.finished .treeChanged)
+  | "same" => some (.finished .treeSame)
+  | "failed" => some (.finished .error)
   | _ => none
 
 def parseBit : String → Option Bool
@@ -31,8 +28,8 @@ def parseMaybe (s : String) : Option (Option Nat) :=
 
 def parseEvent (s : String) : Option Event :=
   match s.splitOn ":" with
-  | [kindS, nowS, resultS] => do
-    pure ⟨← parseKind kindS, ← nowS.toNat?, ← parseResult resultS⟩
+  | [kindS, nowS] => do
+    pure ⟨← parseKind kindS, ← nowS.toNat?⟩
   | _ => none
 
 def parseVersion (s : String) : Option Version :=
@@ -45,43 +42,54 @@ def showBit (b : Bool) : String := if b then "1" else "0"
 
 def showMaybe (n : Option Nat) : String := (n.map toString).getD "-"
 
-def showAnswer (c : Config) (took : Bool) (s : State) : String :=
+def showPurpose : Option Purpose → String
+  | none => "-"
+  | some .changes => "c"
+  | some .restorePoint => "r"
+
+def showAnswer (c : Config) (x : Entry) (s : State) : String :=
   String.intercalate ":"
-    [showBit took, showBit s.dirty, showBit s.wanted, toString s.waited, toString s.age,
-      showMaybe (wake c s)]
+    [showPurpose x.began, showPurpose x.recorded, showBit x.mayRestore, showMaybe (wake c s)]
 
 def cadenceAnswers (c : Config) : State → List Event → List String
   | _, [] => []
   | s, e :: es =>
     let next := step c s e
-    showAnswer c (taken .correct c s e) next :: cadenceAnswers c next es
+    showAnswer c (entryWith .correct c s e) next :: cadenceAnswers c next es
 
-def showSession (s : Session) : String :=
-  String.intercalate "," (s.versions.map fun v => toString v.id) ++ "/" ++
-    showMaybe (s.baseline.map Version.id)
+def showBaseline : Baseline → String
+  | .version v => toString v.id
+  | .beginning => "-"
+  | .notLoaded => "?"
+
+def showSession (s : List Version × Baseline) : String :=
+  String.intercalate "," (s.1.map fun v => toString v.id) ++ "/" ++ showBaseline s.2
 
 def runLine (line : String) : String :=
   let answer := match (line.splitOn " ").filter (· ≠ "") with
     | "CADENCE" :: intervalS :: nowS :: lastS :: eventSs => do
       let c : Config := { interval := ← intervalS.toNat? }
       let es ← eventSs.mapM parseEvent
-      pure (String.intercalate " " (cadenceAnswers c (start c (← nowS.toNat?) (← parseMaybe lastS)) es))
-    | "SESSIONS" :: gapS :: versionSs => do
+      pure (String.intercalate " " (cadenceAnswers c (start c ⟨← nowS.toNat?, ← parseMaybe lastS⟩) es))
+    | "SESSIONS" :: gapS :: moreS :: versionSs => do
       let c : Config := { gap := ← gapS.toNat? }
-      pure (String.intercalate " " ((sessions c (← versionSs.mapM parseVersion)).map showSession))
+      pure (String.intercalate " " 
+        ((pageWith .correct c (← parseBit moreS) (← versionSs.mapM parseVersion)).map showSession))
     | _ => none
   answer.getD ("BAD " ++ line)
 
-#guard runLine "CADENCE 10 0 0 edit:5:wrote blur:6:wrote tick:9:wrote tick:10:wrote" ==
-  "0:1:0:5:0:10 0:1:1:6:1:4 0:1:1:9:4:1 1:0:0:0:0:-"
+#guard runLine "CADENCE 10 0 0 edit:5 blur:6 tick:9 tick:10 edit:11 changed:12 quit:13" ==
+  "-:-:0:10 -:-:0:4 -:-:0:1 c:-:0:- -:-:0:- -:c:0:9 c:-:0:-"
 
-#guard runLine "CADENCE 10 100 - edit:100:wrote quit:101:failed tick:50:wrote tick:60:unchanged" ==
-  "0:1:0:10:0:10 1:1:0:0:1:10 0:1:0:0:1:10 1:0:0:10:0:-"
+#guard runLine "CADENCE 10 0 - restore:1 same:2 restore:3 failed:4" ==
+  "r:-:0:- -:r:1:- r:-:0:- -:-:0:-"
 
-#guard runLine "SESSIONS 30 9:200:1:0 8:190:1:0 7:185:1:1 6:100:1:0" == "9,8/7 7/6 6/-"
+#guard runLine "SESSIONS 30 0 9:200:1:0 8:190:1:0 7:185:1:1 6:100:1:0" == "9,8/7 7/6 6/-"
 
-#guard runLine "SESSIONS 30" == ""
+#guard runLine "SESSIONS 30 1 9:200:1:0 6:100:1:0" == "9/6 6/?"
 
-#guard runLine "SESSIONS 30 x" == "BAD SESSIONS 30 x"
+#guard runLine "SESSIONS 30 0" == ""
+
+#guard runLine "SESSIONS 30 0 x" == "BAD SESSIONS 30 0 x"
 
 end AnthologyVersions
