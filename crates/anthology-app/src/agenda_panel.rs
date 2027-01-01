@@ -25,6 +25,17 @@ use crate::workspace_view::{WorkspaceView, vault_relative_path};
 
 mod actions;
 
+pub const AGENDA_FOOTER_HINTS: &[(&str, &str)] = &[
+    ("\u{2191}\u{2193}", "move"),
+    ("\u{2190}\u{2192}", "fold"),
+    ("\u{2423}", "done"),
+    ("D", "defer"),
+    ("\u{21E7}D", "+1 day"),
+    ("X", "cancel"),
+    ("\u{21A9}", "open"),
+    ("\u{2318}J", "close"),
+];
+
 pub const AGENDA_MAX_W: f32 = 860.0;
 pub const AGENDA_ROW_H: f32 = 34.0;
 pub const AGENDA_SECTION_H: f32 = 30.0;
@@ -862,17 +873,7 @@ impl AgendaPanel {
             .child(if view.indexing_progress().is_some() {
                 render_keybind_footer(&[("\u{2318}J", "back to editor")], None, theme)
             } else {
-                render_keybind_footer(
-                    &[
-                        ("\u{2191}\u{2193}", "move"),
-                        ("\u{2190}\u{2192}", "fold"),
-                        ("\u{2423}", "done"),
-                        ("\u{21A9}", "open"),
-                        ("\u{2318}J", "close"),
-                    ],
-                    None,
-                    theme,
-                )
+                render_keybind_footer(AGENDA_FOOTER_HINTS, None, theme)
             })
     }
 }

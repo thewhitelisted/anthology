@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::Path;
 
+use anthology_app::agenda_panel::AGENDA_FOOTER_HINTS;
 use anthology_app::vault::{DiskVault, VaultSource};
 use anthology_app::{
     CommandRegistry, DatePopoverKind, DatePopoverPreview, DatePopoverState, EditorState,
@@ -10,8 +11,8 @@ use anthology_vault::agenda_index::{Action, TaskDate, VaultPath};
 use anthology_vault::dates::parse_interval;
 use anthology_vault::writeback::{Request, body_of, run, stored_at};
 use gpui::{
-    AppContext, Entity, EntityInputHandler, Modifiers, TestAppContext, VisualContext,
-    VisualTestContext, point, px, size,
+    AppContext, Entity, EntityInputHandler, Modifiers, Pixels, Point, TestAppContext,
+    VisualContext, VisualTestContext, point, px, size,
 };
 use jiff::civil::{Date, date};
 
@@ -106,16 +107,20 @@ impl Opened<'_> {
         }
     }
 
-    fn click_pill(&mut self, token: &str) {
-        let offset = self.text().find(token).expect("token");
-        let at = self.editor.read_with(self.cx, |ed, _| {
+    fn point_at(&mut self, needle: &str) -> Point<Pixels> {
+        let offset = self.text().find(needle).expect("needle");
+        self.editor.read_with(self.cx, |ed, _| {
             let bounds = ed.last_bounds().expect("bounds");
             let layout = ed.last_layout().expect("layout");
             let line = layout.visual_line_layout_at(offset);
             let x = layout.x_of(offset) + ed.content_left_offset() + 6.0;
             let y = line.y - ed.note().text().scroll_y() + line.height * 0.5;
             point(bounds.left() + px(x), bounds.top() + px(y))
-        });
+        })
+    }
+
+    fn click_pill(&mut self, token: &str) {
+        let at = self.point_at(token);
         self.cx.simulate_click(at, Modifiers::none());
         self.cx.run_until_parked();
         assert!(self.popover_open(), "clicking {token} opens its popover");
@@ -371,16 +376,21 @@ fn agenda_defer_sets_the_sched_of_the_task(cx: &mut TestAppContext) {
     }
 }
 
-fn toggle_both_ways(text: &str, offset: usize) -> (String, String) {
+fn act_both_ways(
+    text: &str,
+    offset: usize,
+    command: TaskCommand,
+    action: Action,
+) -> (String, String) {
     let mut state = EditorState::from_text(text);
     let mut registry = CommandRegistry::new();
     registry.set_today(TODAY);
-    let _ = registry.execute_task_at(TaskCommand::Toggle, offset, &mut state);
+    let _ = registry.execute_task_at(command, offset, &mut state);
     let bytes = text.as_bytes();
     let request = Request::Act {
         stored: stored_at(bytes, offset),
         today: TaskDate::new(TODAY).expect("today"),
-        action: Action::Done,
+        action,
     };
     let outcome = run(&VaultPath::new(Path::new("note.md")), bytes, &request);
     let written = String::from_utf8(body_of(&outcome.file).to_vec()).expect("utf-8");
@@ -405,7 +415,7 @@ fn completing_a_repeat_in_the_editor_matches_the_agenda() {
     ] {
         let marker = text.find("- [ ]").expect("task");
         let offset = text[..marker].rfind('\n').map_or(0, |at| at + 1);
-        let (editor, agenda) = toggle_both_ways(text, offset);
+        let (editor, agenda) = act_both_ways(text, offset, TaskCommand::Toggle, Action::Done);
         assert_eq!(editor, agenda, "{text:?}");
     }
 }
@@ -451,6 +461,24 @@ fn undoing_the_typed_text_closes_its_popover(cx: &mut TestAppContext) {
     }
     assert_eq!(note.text(), body);
     assert!(!note.popover_open());
+}
+
+#[test]
+fn the_agenda_footer_shows_every_action_key() {
+    let keys: Vec<&str> = AGENDA_FOOTER_HINTS.iter().map(|(key, _)| *key).collect();
+    assert_eq!(
+        keys,
+        [
+            "\u{2191}\u{2193}",
+            "\u{2190}\u{2192}",
+            "\u{2423}",
+            "D",
+            "\u{21E7}D",
+            "X",
+            "\u{21A9}",
+            "\u{2318}J"
+        ]
+    );
 }
 
 #[gpui::test]
