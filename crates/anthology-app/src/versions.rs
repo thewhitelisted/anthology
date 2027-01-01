@@ -1,16 +1,19 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anthology_git::{
-    DEFAULT_HEAD_HISTORY_LIMIT, DirtyPath, FileVersionRecord, GitError, LineDiffStats, RepoKind,
-    SkipReason, SkippedFile, SnapshotEngine, SnapshotOptions, SnapshotOutcome, StatCache,
+    CommitGate, DEFAULT_HEAD_HISTORY_LIMIT, DirtyPath, FileVersionRecord, GitError, LineDiffStats,
+    RepoKind, SkipReason, SkippedFile, SnapshotEngine, SnapshotOptions, SnapshotOutcome, StatCache,
     VersionEntry, VersionSink, VersionSource, diff_blob_stats, list_head_commits, read_blob,
     read_blob_utf8, rebuild_versions_from_ref,
 };
 use anthology_vault::db::{DbError, FileVersion, VaultDb};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
+
+use crate::version_queue::Attempt;
 
 pub const IDLE_SNAPSHOT_DELAY: Duration = Duration::from_secs(45);
 pub const QUIT_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -39,6 +42,7 @@ impl VersionSink for VaultDbVersionSink<'_> {
                 commit_oid: record.commit_oid.clone(),
                 blob_oid: record.blob_oid.clone(),
                 timestamp: record.timestamp,
+                restore_point: record.restore_point,
             })
             .collect();
         self.db.record_file_versions(&entries)
@@ -59,6 +63,7 @@ pub struct VersionListItem {
     pub summary: String,
     pub source: VersionSource,
     pub stats: Option<LineDiffStats>,
+    pub restore_point: bool,
 }
 
 impl VersionListItem {
@@ -216,7 +221,7 @@ pub struct SnapshotService {
     engine: SnapshotEngine,
     db: VaultDb,
     stat_cache_path: Option<PathBuf>,
-    dirty: BTreeMap<String, DirtyPath>,
+    index_stale: bool,
     last_snapshot_at: Option<i64>,
     cached_branch_name: Option<String>,
     last_skipped_large: Vec<SkippedFile>,
@@ -244,7 +249,7 @@ impl SnapshotService {
             engine,
             db,
             stat_cache_path,
-            dirty: BTreeMap::new(),
+            index_stale: false,
             last_snapshot_at,
             cached_branch_name,
             last_skipped_large: Vec::new(),
@@ -263,7 +268,7 @@ impl SnapshotService {
             engine,
             db,
             stat_cache_path: None,
-            dirty: BTreeMap::new(),
+            index_stale: false,
             last_snapshot_at,
             cached_branch_name,
             last_skipped_large: Vec::new(),
@@ -298,24 +303,6 @@ impl SnapshotService {
         &mut self.db
     }
 
-    pub fn mark_dirty_file(&mut self, rel_path: impl Into<String>) {
-        let rel = rel_path.into();
-        self.dirty.insert(rel.clone(), DirtyPath::file(rel));
-    }
-
-    pub fn mark_deleted_file(&mut self, rel_path: impl Into<String>) {
-        let rel = rel_path.into();
-        self.dirty.insert(rel.clone(), DirtyPath::deleted(rel));
-    }
-
-    pub fn has_dirty_paths(&self) -> bool {
-        !self.dirty.is_empty()
-    }
-
-    pub fn dirty_count(&self) -> usize {
-        self.dirty.len()
-    }
-
     pub fn last_snapshot_at(&self) -> Option<i64> {
         self.last_snapshot_at
     }
@@ -332,22 +319,6 @@ impl SnapshotService {
         self.cached_branch_name = Self::read_branch_name(&self.engine);
     }
 
-    pub fn status_label(&self, now_secs: i64) -> String {
-        let branch = self.current_branch_name();
-        match (branch, self.last_snapshot_at) {
-            (Some(branch), Some(ts)) => {
-                let age = format_relative_snapshot_age(ts, now_secs);
-                format!("{branch} \u{00B7} snapshot {age}")
-            }
-            (Some(branch), None) => format!("{branch} \u{00B7} No snapshots yet"),
-            (None, Some(ts)) => {
-                let age = format_relative_snapshot_age(ts, now_secs);
-                format!("Snapshot {age}")
-            }
-            (None, None) => crate::workspace_view::NO_SNAPSHOTS.to_owned(),
-        }
-    }
-
     fn next_snapshot_ns(&self) -> i128 {
         let now = now_epoch_ns();
         let min_ns = self
@@ -357,21 +328,38 @@ impl SnapshotService {
         now.max(min_ns)
     }
 
-    pub fn snapshot_dirty_now(
+    pub fn record(
         &mut self,
+        attempt: &Attempt,
         timeout: Option<Duration>,
-    ) -> Result<Option<SnapshotOutcome>, GitError> {
-        if self.dirty.is_empty() {
-            return Ok(None);
-        }
-        let batch: Vec<DirtyPath> = self.dirty.values().cloned().collect();
+        gate: Option<Arc<CommitGate>>,
+    ) -> Result<SnapshotOutcome, GitError> {
         let mut options = SnapshotOptions::at(self.next_snapshot_ns());
         options.timeout = timeout;
+        options.gate = gate;
+        options.texts = attempt.texts.clone();
+        options.restore_point = attempt.restore.clone();
+        self.snapshot_paths(&attempt.paths, &options)
+    }
+
+    pub fn record_paths(&mut self, paths: &[&str]) -> Result<SnapshotOutcome, GitError> {
+        let options = SnapshotOptions::at(self.next_snapshot_ns());
+        self.snapshot_paths(paths, &options)
+    }
+
+    fn snapshot_paths<P: AsRef<str>>(
+        &mut self,
+        paths: &[P],
+        options: &SnapshotOptions,
+    ) -> Result<SnapshotOutcome, GitError> {
+        let batch: Vec<DirtyPath> = paths
+            .iter()
+            .map(|path| DirtyPath::file(path.as_ref()))
+            .collect();
         let mut sink = VaultDbVersionSink::new(&mut self.db);
-        let outcome = self.engine.snapshot_dirty(&batch, &options, &mut sink)?;
-        self.dirty.clear();
+        let outcome = self.engine.snapshot_dirty(&batch, options, &mut sink)?;
         self.record_outcome(&outcome, options.now_ns);
-        Ok(Some(outcome))
+        Ok(outcome)
     }
 
     pub fn snapshot_full_now(
@@ -382,12 +370,12 @@ impl SnapshotService {
         options.timeout = timeout;
         let mut sink = VaultDbVersionSink::new(&mut self.db);
         let outcome = self.engine.snapshot_full(&options, &mut sink)?;
-        self.dirty.clear();
         self.record_outcome(&outcome, options.now_ns);
         Ok(outcome)
     }
 
     fn record_outcome(&mut self, outcome: &SnapshotOutcome, now_ns: i128) {
+        self.index_stale |= outcome.index_error.is_some();
         if outcome.commit_oid.is_some() {
             self.last_snapshot_at =
                 Some(i64::try_from(now_ns.div_euclid(1_000_000_000)).unwrap_or(0));
@@ -410,6 +398,7 @@ impl SnapshotService {
     pub fn rebuild_versions_cache(&mut self) -> Result<usize, GitError> {
         let mut sink = VaultDbVersionSink::new(&mut self.db);
         let count = rebuild_versions_from_ref(self.engine.snapshot_repo(), &mut sink)?;
+        self.index_stale = false;
         self.last_snapshot_at = Self::read_tip_timestamp(&self.engine);
         self.refresh_branch_name();
         Ok(count)
@@ -417,7 +406,9 @@ impl SnapshotService {
 
     pub fn ensure_versions_indexed(&mut self) -> Result<bool, GitError> {
         let cached = self.db.count_file_versions().unwrap_or(0);
-        if cached == 0 && self.engine.snapshot_repo().snapshot_tip()?.is_some() {
+        if (cached == 0 || self.index_stale)
+            && self.engine.snapshot_repo().snapshot_tip()?.is_some()
+        {
             self.rebuild_versions_cache()?;
             return Ok(true);
         }
@@ -448,6 +439,7 @@ impl SnapshotService {
                 summary: "Auto-snapshot".to_owned(),
                 source: VersionSource::Snapshot,
                 stats,
+                restore_point: row.restore_point,
             });
         }
 
@@ -485,6 +477,7 @@ impl SnapshotService {
                 summary: entry.summary.clone(),
                 source: VersionSource::GitCommit,
                 stats,
+                restore_point: false,
             });
         }
 

@@ -69,6 +69,9 @@ use crate::vim_host::{VimHost, selection_ranges_for_paint};
 
 mod editing_helpers;
 mod math_paint;
+mod replacing;
+
+pub use replacing::Replacement;
 
 use editing_helpers::{
     auto_close_pair, is_closing_delim, is_escaped_at, is_in_code_or_verbatim,
@@ -256,6 +259,7 @@ pub enum EditorEvent {
         force: bool,
     },
     Saved,
+    BeforeReplace(Replacement),
     NoteCreated(PathBuf),
     Action(CommandAction),
     JumpRequested(Location),
@@ -418,6 +422,7 @@ pub struct EditorView {
     autosave_delay: Duration,
     autosave_task: Option<Task<()>>,
     last_autosave_stamp: Option<EditStamp>,
+    asks_before_replacing: bool,
     conflict_diff_expanded: bool,
     line_numbers: LineNumbersMode,
 }
@@ -494,6 +499,7 @@ impl EditorView {
             autosave_delay: DEFAULT_AUTOSAVE_DELAY,
             autosave_task: None,
             last_autosave_stamp: initial_stamp,
+            asks_before_replacing: false,
             conflict_diff_expanded: true,
             line_numbers: LineNumbersMode::Off,
         }
@@ -2536,7 +2542,7 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         if self.note.state().conflict().is_some() {
-            self.resolve_conflict_take_theirs(cx);
+            self.ask_to_replace(Replacement::TakeTheirs, cx);
         }
     }
 
@@ -2552,6 +2558,10 @@ impl EditorView {
     }
 
     fn on_reload(&mut self, _: &Reload, _: &mut Window, cx: &mut Context<Self>) {
+        self.ask_to_replace(Replacement::Reload, cx);
+    }
+
+    fn reload_now(&mut self, cx: &mut Context<Self>) {
         self.catch_up_with_other_views();
         self.marked_range = None;
         self.snippets.clear();
@@ -2816,7 +2826,7 @@ impl EditorView {
         self.vim.notify_edited(&result.applied);
         self.vim.settle_normal_caret(&mut self.note.state());
         self.start_completion_feedback(previous_status, result.repeat_completions);
-        if name.as_str() == "file.save" && was_dirty && !self.note.state().is_dirty() {
+        if result.saved && was_dirty && !self.note.state().is_dirty() {
             cx.emit(EditorEvent::Saved);
         }
         if let Some(action) = result.action {
@@ -2843,6 +2853,7 @@ impl EditorView {
             CommandAction::OpenFindReplace => {
                 self.open_find(true, cx);
             }
+            CommandAction::ReloadFile => self.ask_to_replace(Replacement::Reload, cx),
             CommandAction::CloseTab => cx.emit(EditorEvent::CloseRequested { force: false }),
             CommandAction::ForceCloseTab => {
                 cx.emit(EditorEvent::CloseRequested { force: true });
@@ -5680,7 +5691,7 @@ impl EditorView {
                             .child(render_keycap("\u{2325}\u{2318}T", theme))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.resolve_conflict_take_theirs(cx);
+                                this.ask_to_replace(Replacement::TakeTheirs, cx);
                             })),
                     )
                     .child(
@@ -6853,7 +6864,7 @@ impl Render for EditorView {
                 state.is_deleted_on_disk(),
                 state.non_utf8_view().cloned(),
                 state.download_state().cloned(),
-                state.is_read_only() && !state.is_non_utf8(),
+                state.is_read_only() && !state.is_non_utf8() && !state.is_held(),
                 state.is_read_only(),
                 !state.selected_range().is_empty(),
             )

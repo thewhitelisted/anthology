@@ -159,6 +159,7 @@ pub struct EditorState {
     non_utf8_view: Option<NonUtf8View>,
     download_state: Option<DownloadState>,
     read_only_override: bool,
+    held: bool,
     cached_word_count: Option<(EditStamp, usize)>,
     canonical_path: Option<PathBuf>,
 }
@@ -228,6 +229,7 @@ impl EditorState {
                     non_utf8_view: None,
                     download_state: None,
                     read_only_override: false,
+                    held: false,
                     cached_word_count: None,
                     canonical_path,
                 }
@@ -252,6 +254,7 @@ impl EditorState {
                     non_utf8_view: Some(view),
                     download_state: None,
                     read_only_override: false,
+                    held: false,
                     cached_word_count: None,
                     canonical_path,
                 }
@@ -260,7 +263,19 @@ impl EditorState {
     }
 
     pub fn is_read_only(&self) -> bool {
-        self.read_only_override || matches!(self.buffer, BufferState::ReadOnly(_))
+        self.held || !self.can_be_saved()
+    }
+
+    fn can_be_saved(&self) -> bool {
+        !self.read_only_override && matches!(self.buffer, BufferState::Editable(_))
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.held
+    }
+
+    pub fn set_held(&mut self, held: bool) {
+        self.held = held;
     }
 
     pub fn set_read_only(&mut self, read_only: bool) {
@@ -1313,7 +1328,7 @@ impl EditorState {
     }
 
     pub fn save(&mut self) -> Result<SaveOutcome, EditorSaveError> {
-        if self.is_read_only() {
+        if !self.can_be_saved() {
             self.status_message = "Cannot save read-only file".to_owned();
             return Err(EditorSaveError::ReadOnly);
         }

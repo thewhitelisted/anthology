@@ -188,6 +188,10 @@ impl NoteText<'_> {
         self.0.state.is_dirty()
     }
 
+    pub fn is_held(&self) -> bool {
+        self.0.state.is_held()
+    }
+
     pub fn close_state(&self) -> TabState {
         self.0.state.close_state()
     }

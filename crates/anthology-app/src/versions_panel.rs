@@ -19,8 +19,7 @@ use crate::versions::{
     SnapshotService, VERSION_ROW_H, VersionListItem, VersionsPanelState, format_byte_size,
     format_version_timestamp, now_epoch_secs,
 };
-use crate::workspace::TabState;
-use crate::workspace_view::{SIDE_PANEL_W, WorkspaceView};
+use crate::workspace_view::{Restore, SIDE_PANEL_W, WorkspaceView};
 
 pub(crate) struct VersionPreview {
     pub(crate) rel_path: String,
@@ -207,10 +206,7 @@ impl VersionsPanel {
         let Some(target_editor) = view.workspace.focused_tab().map(|tab| tab.editor.clone()) else {
             return false;
         };
-        let Some(snapshots) = view.snapshots.as_ref() else {
-            return false;
-        };
-        let Ok(service) = snapshots.lock() else {
+        let Some(service) = view.snapshot_service(cx) else {
             return false;
         };
         let Ok(bytes) = service.read_version_bytes(&entry.blob_oid) else {
@@ -273,68 +269,20 @@ impl VersionsPanel {
         let Some(preview) = view.versions.preview.take() else {
             return false;
         };
-        let restored_text = match view.snapshots.as_ref().and_then(|snapshots| {
-            snapshots
-                .lock()
-                .ok()
-                .map(|service| service.read_version_utf8(&preview.entry.blob_oid))
-        }) {
-            Some(Ok(text)) => text,
-            _ => {
-                view.focus_current(window, cx);
-                cx.notify();
-                return false;
-            }
-        };
-
-        let should_save_before_snapshot = preview.target_editor.read_with(cx, |editor, _| {
-            let text = editor.note().text();
-            text.close_state() == TabState::Unsaved && text.file_path().is_some()
-        });
-        if should_save_before_snapshot {
-            let _ = preview
-                .target_editor
-                .update(cx, |editor, cx| editor.flush_autosave(cx));
-        }
-
-        if let Some(snapshots) = view.snapshots.as_ref()
-            && let Ok(mut service) = snapshots.lock()
-        {
-            service.mark_dirty_file(preview.rel_path.clone());
-            let _ = service.snapshot_dirty_now(None);
-            view.cached_snapshot_branch = service.current_branch_name();
-            view.cached_last_snapshot_at = service.last_snapshot_at();
-        }
-
-        let applied = preview.target_editor.update(cx, |editor, cx| {
-            editor.apply_restored_text(&restored_text, cx)
-        });
-        if applied {
-            let siblings: Vec<Entity<EditorView>> = view
-                .workspace
-                .panes()
-                .iter()
-                .flat_map(|pane| pane.tabs().iter())
-                .filter(|tab| {
-                    tab.editor != preview.target_editor
-                        && tab
-                            .editor
-                            .read(cx)
-                            .note()
-                            .shows_same_note(preview.target_editor.read(cx).note())
-                })
-                .map(|tab| tab.editor.clone())
-                .collect();
-            for sibling in siblings {
-                sibling.update(cx, |editor, cx| editor.sync_after_shared_restore(cx));
-            }
-        }
-        if view.versions.open {
-            view.refresh_versions_panel(cx);
-        }
+        let text = view
+            .snapshot_service(cx)
+            .and_then(|service| service.read_version_utf8(&preview.entry.blob_oid).ok());
         window.focus(&preview.target_editor.focus_handle(cx));
         cx.notify();
-        applied
+        let Some(text) = text else {
+            return false;
+        };
+        let restore = Restore {
+            editor: preview.target_editor,
+            rel_path: preview.rel_path,
+            text,
+        };
+        view.restore_version(restore, window, cx)
     }
 
     pub(crate) fn handle_key_down(

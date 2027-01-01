@@ -1,6 +1,8 @@
+use std::cell::Cell;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::rc::Rc;
 use std::time::Duration;
 
 use anthology_app::vault::{DiskVault, VaultSource};
@@ -10,11 +12,14 @@ use anthology_app::{
     bind_quit, bind_workspace_keys,
 };
 use anthology_git::{
-    DirtyPath, SnapshotEngine, SnapshotOptions, StatCache, VersionSource, rebuild_versions_from_ref,
+    DirtyPath, SNAPSHOT_INTERVAL_MS, SnapshotEngine, SnapshotOptions, StatCache, VersionSource,
+    rebuild_versions_from_ref,
 };
 use anthology_vault::db::VaultDb;
 use anthology_vim::{CommandName, Mode};
-use gpui::{Entity, Focusable, TestAppContext, VisualTestContext};
+use gpui::{Context, Entity, Focusable, TestAppContext, VisualTestContext};
+
+const FAKE_START_MS: u64 = 4_000_000_000_000;
 
 fn seed_vault() -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -45,13 +50,36 @@ fn open_vault_with_snapshots<'a>(
             window,
             cx,
         );
-        view.init_snapshots_in_memory(&external)
+        view.init_snapshots_in_memory(&external, window, cx)
             .expect("init snapshots");
         view.focus_current(window, cx);
         view
     });
     cx.run_until_parked();
     (workspace, cx)
+}
+
+fn record_now(ws: &WorkspaceView, paths: &[&str], cx: &mut Context<WorkspaceView>) {
+    for path in paths {
+        ws.mark_path_dirty(*path, cx);
+    }
+    let versions = ws.vault_versions().expect("versions").clone();
+    versions.update(cx, |versions, cx| {
+        versions.save_now(cx);
+    });
+}
+
+fn use_fake_clock(workspace: &Entity<WorkspaceView>, cx: &mut VisualTestContext) -> Rc<Cell<u64>> {
+    let now = Rc::new(Cell::new(FAKE_START_MS));
+    let clock = Rc::clone(&now);
+    workspace.update(cx, |ws, cx| {
+        ws.vault_versions()
+            .expect("versions")
+            .update(cx, |versions, _| {
+                versions.restart_with_clock(Rc::new(move || clock.get()));
+            });
+    });
+    now
 }
 
 fn focused_text(workspace: &Entity<WorkspaceView>, cx: &mut VisualTestContext) -> String {
@@ -174,16 +202,14 @@ fn snapshot_service_lists_auto_snapshots_and_git_commits_with_diff_stats() {
         SnapshotService::open_in_memory_db(vault_dir.path(), &repo_dir.path().join("repo.git"))
             .expect("open service");
 
-    service.mark_dirty_file("note.md");
-    service.snapshot_dirty_now(None).expect("snap 1");
+    service.record_paths(&["note.md"]).expect("snap 1");
 
     fs::write(
         vault_dir.path().join("note.md"),
         "# Note\n\nVersion one line.\nSnapshot replaced line.\nExtra line.\n",
     )
     .expect("write snap v2");
-    service.mark_dirty_file("note.md");
-    service.snapshot_dirty_now(None).expect("snap 2");
+    service.record_paths(&["note.md"]).expect("snap 2");
 
     let (snapshots, git_commits) = service
         .load_versions_for_path("note.md", 50)
@@ -213,7 +239,7 @@ fn command_registry_registers_versions_toggle() {
 }
 
 #[gpui::test]
-fn save_and_tab_switch_trigger_snapshots_and_populate_versions_panel(cx: &mut TestAppContext) {
+fn saving_gives_no_version_and_a_tab_switch_gives_one_after_five_minutes(cx: &mut TestAppContext) {
     let vault_dir = seed_vault();
     let repo_dir = tempfile::tempdir().expect("repo dir");
     let note_path = vault_dir.path().join("note.md");
@@ -225,12 +251,11 @@ fn save_and_tab_switch_trigger_snapshots_and_populate_versions_panel(cx: &mut Te
         &note_path,
     );
 
+    let clock = use_fake_clock(&workspace, cx);
     workspace.update_in(cx, |ws, _, cx| {
-        if let Some(mut service) = ws.snapshot_service_mut() {
-            service.mark_dirty_file("note.md");
-        }
-        ws.trigger_snapshot_if_dirty(None, cx);
+        record_now(ws, &["note.md"], cx);
     });
+    cx.run_until_parked();
 
     workspace.update_in(cx, |ws, _, cx| {
         let editor = ws.focused_editor().expect("editor").clone();
@@ -244,13 +269,29 @@ fn save_and_tab_switch_trigger_snapshots_and_populate_versions_panel(cx: &mut Te
     });
     cx.run_until_parked();
 
+    workspace.update_in(cx, |ws, window, cx| {
+        ws.open_note_path(&other_path, false, None, window, cx);
+        ws.open_note_path(&note_path, false, None, window, cx);
+    });
+    cx.run_until_parked();
+    workspace.read_with(cx, |ws, cx| {
+        let count = ws
+            .snapshot_service(cx)
+            .expect("service")
+            .db()
+            .count_file_versions();
+        assert_eq!(count.expect("count"), 1);
+        assert!(ws.vault_versions().expect("versions").read(cx).is_dirty());
+    });
+    clock.set(clock.get() + SNAPSHOT_INTERVAL_MS);
+
     fs::write(
         &note_path,
         "# Note\n\nVersion one line.\nAdded on save.\nTab switch edit.\n",
     )
     .expect("write before tab switch");
     workspace.update_in(cx, |ws, window, cx| {
-        ws.mark_path_dirty("note.md", window, cx);
+        ws.mark_path_dirty("note.md", cx);
         ws.open_note_path(&other_path, false, None, window, cx);
     });
     cx.run_until_parked();
@@ -263,11 +304,11 @@ fn save_and_tab_switch_trigger_snapshots_and_populate_versions_panel(cx: &mut Te
 
     workspace.read_with(cx, |ws, _| {
         assert!(ws.versions_panel_open());
-        assert_eq!(ws.versions_panel().snapshots().len(), 3);
+        assert_eq!(ws.versions_panel().snapshots().len(), 2);
         let latest_stats = ws.versions_panel().snapshots()[0]
             .stats
             .expect("latest stats");
-        assert_eq!(latest_stats.added, 1);
+        assert_eq!(latest_stats.added, 2);
         assert_eq!(latest_stats.removed, 0);
     });
 }
@@ -284,18 +325,22 @@ fn idle_timer_snapshots_dirty_paths(cx: &mut TestAppContext) {
         &note_path,
     );
 
-    workspace.update_in(cx, |ws, window, cx| {
-        ws.set_idle_snapshot_delay(Duration::from_millis(50));
-        ws.mark_path_dirty("note.md", window, cx);
+    workspace.update_in(cx, |ws, _, cx| {
+        ws.vault_versions()
+            .expect("versions")
+            .update(cx, |versions, _| {
+                versions.set_idle_delay(Duration::from_millis(50));
+            });
+        ws.mark_path_dirty("note.md", cx);
     });
 
     cx.background_executor
         .advance_clock(Duration::from_millis(60));
     cx.run_until_parked();
 
-    workspace.read_with(cx, |ws, _| {
-        let service = ws.snapshot_service().expect("service");
-        assert!(!service.has_dirty_paths());
+    workspace.read_with(cx, |ws, cx| {
+        let service = ws.snapshot_service(cx).expect("service");
+        assert!(!ws.vault_versions().expect("versions").read(cx).is_dirty());
         assert_eq!(
             service
                 .db()
@@ -324,11 +369,9 @@ fn versions_panel_keyboard_nav_preview_and_esc_level_7_in_standard_and_vim_modes
     workspace.update_in(cx, |ws, _, cx| {
         let editor = ws.focused_editor().expect("editor").clone();
         editor.update(cx, |ed, cx| ed.set_vim_enabled(false, cx));
-        if let Some(mut service) = ws.snapshot_service_mut() {
-            service.mark_dirty_file("note.md");
-        }
-        ws.trigger_snapshot_if_dirty(None, cx);
+        record_now(ws, &["note.md"], cx);
     });
+    cx.run_until_parked();
 
     fs::write(&note_path, "# Note\n\nVersion two content.\n").expect("write v2");
     workspace.update_in(cx, |ws, _, cx| {
@@ -336,11 +379,9 @@ fn versions_panel_keyboard_nav_preview_and_esc_level_7_in_standard_and_vim_modes
         editor.update(cx, |ed, _| {
             let _ = ed.state().reload_from_disk();
         });
-        if let Some(mut service) = ws.snapshot_service_mut() {
-            service.mark_dirty_file("note.md");
-        }
-        ws.trigger_snapshot_if_dirty(None, cx);
+        record_now(ws, &["note.md"], cx);
     });
+    cx.run_until_parked();
     cx.run_until_parked();
 
     cx.dispatch_action(ToggleVersionsPanel);
@@ -426,11 +467,9 @@ fn restore_takes_pre_snapshot_and_is_undoable_as_one_transaction(cx: &mut TestAp
     workspace.update_in(cx, |ws, _, cx| {
         let editor = ws.focused_editor().expect("editor").clone();
         editor.update(cx, |ed, cx| ed.set_vim_enabled(false, cx));
-        if let Some(mut service) = ws.snapshot_service_mut() {
-            service.mark_dirty_file("note.md");
-        }
-        ws.trigger_snapshot_if_dirty(None, cx);
+        record_now(ws, &["note.md"], cx);
     });
+    cx.run_until_parked();
 
     workspace.update_in(cx, |ws, _, cx| {
         let editor = ws.focused_editor().expect("editor").clone();
@@ -465,8 +504,8 @@ fn restore_takes_pre_snapshot_and_is_undoable_as_one_transaction(cx: &mut TestAp
         "# Note\n\nVersion one line.\n"
     );
 
-    workspace.read_with(cx, |ws, _| {
-        let service = ws.snapshot_service().expect("service");
+    workspace.read_with(cx, |ws, cx| {
+        let service = ws.snapshot_service(cx).expect("service");
         let versions = service
             .db()
             .list_file_versions("note.md")
@@ -512,13 +551,11 @@ fn preview_clears_on_split_right_pane_focus_switch_and_refused_window_close(
         &note_path,
     );
 
+    let clock = use_fake_clock(&workspace, cx);
     workspace.update_in(cx, |ws, _, cx| {
-        if let Some(mut service) = ws.snapshot_service_mut() {
-            service.mark_dirty_file("note.md");
-            service.mark_dirty_file("other.md");
-        }
-        ws.trigger_snapshot_if_dirty(None, cx);
+        record_now(ws, &["note.md", "other.md"], cx);
     });
+    cx.run_until_parked();
 
     workspace.update_in(cx, |ws, window, cx| {
         ws.toggle_versions_panel(window, cx);
@@ -553,9 +590,10 @@ fn preview_clears_on_split_right_pane_focus_switch_and_refused_window_close(
     assert!(workspace.read_with(cx, |ws, _| ws.is_previewing_version()));
 
     fs::write(&other_path, "# Other\n\nSecond pane switch edit.\n").expect("write other 2");
-    workspace.update_in(cx, |ws, window, cx| {
-        ws.mark_path_dirty("other.md", window, cx);
+    workspace.update_in(cx, |ws, _, cx| {
+        ws.mark_path_dirty("other.md", cx);
     });
+    clock.set(clock.get() + SNAPSHOT_INTERVAL_MS);
     let first_focus = first_pane_editor.read_with(cx, |ed, cx| ed.focus_handle(cx));
     assert_eq!(workspace.read_with(cx, |ws, _| ws.pane_count()), 2);
     cx.update(|window, cx| {
@@ -565,14 +603,14 @@ fn preview_clears_on_split_right_pane_focus_switch_and_refused_window_close(
     });
     cx.run_until_parked();
     assert!(cx.update(|window, _| first_focus.is_focused(window)));
-    workspace.read_with(cx, |ws, _| {
+    workspace.read_with(cx, |ws, cx| {
         assert!(
             !ws.is_previewing_version(),
             "focusing another pane must clear active version preview"
         );
         assert!(
-            !ws.snapshot_service().expect("service").has_dirty_paths(),
-            "focusing another pane must trigger snapshot for dirty paths"
+            !ws.vault_versions().expect("versions").read(cx).is_dirty(),
+            "focusing another pane must record dirty paths once five minutes have passed"
         );
         assert_eq!(ws.versions_panel().rel_path(), Some("note.md"));
     });
@@ -624,11 +662,9 @@ fn rollback_undo_redo_typing_save_and_split_sync_work_in_normal_and_vim_mode(
     workspace.update_in(cx, |ws, _, cx| {
         let editor = ws.focused_editor().expect("editor").clone();
         editor.update(cx, |ed, cx| ed.set_vim_enabled(false, cx));
-        if let Some(mut service) = ws.snapshot_service_mut() {
-            service.mark_dirty_file("note.md");
-        }
-        ws.trigger_snapshot_if_dirty(None, cx);
+        record_now(ws, &["note.md"], cx);
     });
+    cx.run_until_parked();
 
     let pane0_editor = workspace.read_with(cx, |ws, _| ws.focused_editor().cloned().expect("p0"));
     cx.dispatch_action(SplitRight);

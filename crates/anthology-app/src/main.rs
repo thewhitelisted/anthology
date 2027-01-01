@@ -149,12 +149,8 @@ fn open_workspace_window(startup_state: Startup, cx: &mut App) {
                         view.restore_session_file(&paths.session_path, window, cx);
                         view.open_first_vault_note_if_empty(window, cx);
                     }
-                    view.set_session_path(paths.session_path);
-                    let _ = view.init_snapshots(
-                        &paths.external_repo_dir,
-                        &paths.db_path,
-                        Some(paths.stat_cache_path),
-                    );
+                    view.set_session_path(paths.session_path.clone());
+                    let _ = view.init_vault_snapshots(&paths, window, cx);
                     let _ = view.start_watcher(cx);
                 }
                 view
