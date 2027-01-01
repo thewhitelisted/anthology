@@ -292,8 +292,9 @@ const TEX_TEXT: [TextRow; 9] = [
     (r"\text{∥}", &[(MathFont::Math, "∥", 0.0)], 0.535),
 ];
 
-const TEX_ACCENTS: [(&str, [f32; 4]); 24] = [
+const TEX_ACCENTS: [(&str, [f32; 4]); 25] = [
     (r"\hat{+}", [0.219, -0.752, 0.501, -0.599]),
+    (r"\hat{{+}}", [0.219, -0.752, 0.501, -0.599]),
     (r"\hat{12}", [0.354, -0.838, 0.636, -0.685]),
     (r"\hat{\underline{f}}", [0.147, -0.905, 0.429, -0.752]),
     ("\\hat{x}", [0.204, -0.674, 0.486, -0.521]),
@@ -658,6 +659,13 @@ fn marks_and_joiners_stay_in_the_run_of_their_base() {
             vec![(MathFont::Text, "a\u{200D}b\u{200C}c")],
         ),
         ("\\text{∈\u{200D}}", vec![(MathFont::Math, "∈\u{200D}")]),
+        ("\\text{\u{200D}a}", vec![(MathFont::Text, "a")]),
+        ("\\text{\u{200C}\u{200D}∈}", vec![(MathFont::Math, "∈")]),
+        (
+            "\\text{\u{200D}\u{301}}",
+            vec![(MathFont::Text, "\u{200D}\u{301}")],
+        ),
+        ("\\text{\u{200D}}", vec![]),
         ("\\textbf{∈\u{301}}", vec![(MathFont::Math, "∈\u{301}")]),
     ] {
         let rendered = render(tex, MathStyle::Inline);

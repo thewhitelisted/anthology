@@ -24,6 +24,9 @@ pub fn split_by_font(
 ) -> Result<Vec<TextRun>, MissingGlyph> {
     let mut runs: Vec<TextRun> = Vec::new();
     for (start, cluster) in graphemes(text) {
+        if cluster.chars().all(is_joiner) {
+            continue;
+        }
         let font = font_of(cluster, preferred, fonts)
             .map_err(|(at, ch)| MissingGlyph { ch, at: start + at })?;
         match runs.last_mut() {
@@ -54,7 +57,7 @@ fn font_of(
 fn first_missing(cluster: &str, font: MathFont, fonts: &MathFonts) -> Option<(usize, char)> {
     cluster
         .char_indices()
-        .find(|(at, ch)| (*at == 0 || !is_joiner(*ch)) && !fonts.has_glyph(font, *ch))
+        .find(|(_, ch)| !is_joiner(*ch) && !fonts.has_glyph(font, *ch))
 }
 
 fn is_joiner(ch: char) -> bool {
