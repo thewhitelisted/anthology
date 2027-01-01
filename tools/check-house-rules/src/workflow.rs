@@ -43,12 +43,6 @@ pub fn violations(workflow: &str) -> Vec<String> {
         ));
     }
     found.extend(header_violations(PATH, "HEADER", &workflow, HEADER));
-    if is_set(&workflow, "defaults") {
-        found.push(format!(
-            "{PATH}: `defaults` can hide the failure of a required step: remove it"
-        ));
-    }
-    found.extend(variable_violations("the workflow", &workflow["env"]));
     for required in REQUIRED_JOBS {
         let jobs: Vec<(&Yaml, &Yaml)> = workflow["jobs"]
             .as_hash()
@@ -114,12 +108,19 @@ fn header_violations(path: &str, rule: &str, workflow: &Yaml, header: &str) -> V
     let Ok(header) = parse(header) else {
         return vec![format!("{rule} in {JOBS_RULE} is not valid YAML")];
     };
-    entries_except(&header, &[])
+    let mut found: Vec<String> = entries_except(&header, &[])
         .into_iter()
         .filter_map(|(key, value)| Some((key?, value)))
         .filter(|(key, value)| workflow[*key] != **value)
         .map(|(key, _)| format!("{path}: `{key}` must be as in {rule} in {JOBS_RULE}"))
-        .collect()
+        .collect();
+    if is_set(workflow, "defaults") {
+        found.push(format!(
+            "{path}: `defaults` can hide the failure of a required step: remove it"
+        ));
+    }
+    found.extend(variable_violations(path, "the workflow", &workflow["env"]));
+    found
 }
 
 fn shown_name<'a>(key: &'a Yaml, job: &'a Yaml) -> Option<&'a str> {
@@ -136,7 +137,7 @@ fn shown_name<'a>(key: &'a Yaml, job: &'a Yaml) -> Option<&'a str> {
 
 fn job_violations(path: &str, required: &Job, job: &Yaml) -> Vec<String> {
     let name = required.name;
-    let mut found = variable_violations(&format!("the job {name}"), &job["env"]);
+    let mut found = variable_violations(path, &format!("the job {name}"), &job["env"]);
     let wanted = parse(required.keys).unwrap_or(Yaml::BadValue);
     let wanted = entries_except(&wanted, &[]);
     let present = entries_except(job, HARMLESS_JOB_KEYS);
@@ -164,7 +165,7 @@ fn job_violations(path: &str, required: &Job, job: &Yaml) -> Vec<String> {
     found
 }
 
-fn variable_violations(place: &str, env: &Yaml) -> Vec<String> {
+fn variable_violations(path: &str, place: &str, env: &Yaml) -> Vec<String> {
     let refused: Vec<&str> = match env {
         Yaml::BadValue | Yaml::Null => Vec::new(),
         Yaml::Hash(variables) => variables
@@ -178,7 +179,7 @@ fn variable_violations(place: &str, env: &Yaml) -> Vec<String> {
         .into_iter()
         .map(|name| {
             format!(
-                "{PATH}: {name} in `env` of {place} can change how much the required steps test. \
+                "{path}: {name} in `env` of {place} can change how much the required steps test. \
                  Remove it, or set it only on an extra step. If it has no effect on the tests and \
                  lints, add it to HARMLESS_VARIABLES in {RULE}."
             )
@@ -537,6 +538,24 @@ mod tests {
             let found = retry_violations(&good.replace(from, to));
             assert_eq!(found.len(), 1, "{to}: {found:?}");
         }
+        for (added, place) in [
+            (
+                "defaults:\n  run:\n    shell: bash {0} || true\n",
+                "`defaults`",
+            ),
+            (
+                "env:\n  CARGO_BUILD_RUSTC_WRAPPER: ./wrap\n",
+                "`env` of the workflow",
+            ),
+            ("env: ${{ fromJSON(vars.ENV) }}\n", "`env` of the workflow"),
+        ] {
+            let found = retry_violations(&good.replace("jobs:\n", &format!("{added}jobs:\n")));
+            assert_eq!(found.len(), 1, "{added}: {found:?}");
+            assert!(found[0].starts_with(RETRY_PATH), "{}", found[0]);
+            assert!(found[0].contains(place), "{}", found[0]);
+        }
+        let harmless = good.replace("jobs:\n", "env:\n  CARGO_TERM_COLOR: always\njobs:\n");
+        assert_eq!(retry_violations(&harmless), [""; 0]);
         assert_eq!(retry_violations("a: [").len(), 1);
         assert!(!retry_violations("").is_empty());
     }
