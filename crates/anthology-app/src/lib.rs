@@ -157,7 +157,7 @@ pub use settings::{
 pub use shaper::GpuiTextShaper;
 pub use sidebar_panel::SidebarPanel;
 pub use task_feedback::{CompletionFeedback, Toast};
-pub use theme::{EditorTheme, TaskTone};
+pub use theme::{EditorTheme, SYSTEM_UI_MEDIUM, TaskTone};
 pub use ui_chrome::{render_keybind_footer, render_keybind_footer_compact, render_keycap};
 pub use vault_picker::{
     DiskSnapshotInspector, DynBookmarks, DynVolume, EMPTY_VAULT_HELPER, FolderPickOrigin,

@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, Bounds, ContentMask, Context, Entity, Font, FontWeight, InteractiveElement,
+    AnyElement, App, Bounds, ContentMask, Context, Entity, Font, Hsla, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Pixels, ScrollHandle, ShapedLine, SharedString,
     StatefulInteractiveElement, Styled, TextRun, Window, canvas, div, fill, font,
     linear_color_stop, linear_gradient, point, px,
@@ -19,11 +19,10 @@ use crate::a11y::a11y_tooltip;
 use crate::editor_state::EditStamp;
 use crate::editor_view::{EditorView, heading_hang_offset, run_baseline_offset};
 use crate::shaper::pixels_to_f32;
+use crate::theme::SYSTEM_UI_MEDIUM;
 use anthology_layout::RunStyle;
 
 const ROW_FONT_SIZE: f32 = 11.5;
-const REST_WEIGHT: FontWeight = FontWeight::NORMAL;
-const CURRENT_WEIGHT: FontWeight = FontWeight::MEDIUM;
 const EDGE_FADE_H: f32 = 28.0;
 const MARKER_CLEARANCE: f32 = 6.0;
 const MARKER_FADE_W: f32 = 24.0;
@@ -34,6 +33,7 @@ type CaretKey = (Option<EditStamp>, usize);
 struct RailContent {
     headings: Vec<OutlineHeading>,
     rows: Vec<OutlineRow>,
+    fonts: RowFonts,
     ink: OutlineInk,
 }
 
@@ -62,18 +62,36 @@ pub(crate) struct OutlineRailState {
     followed: Option<Followed>,
 }
 
-fn row_font(family: &'static str, weight: FontWeight) -> Font {
-    Font {
-        weight,
-        ..font(family)
+struct RowFonts {
+    rest: Font,
+    current: Font,
+}
+
+impl RowFonts {
+    fn new(family: &'static str) -> Self {
+        Self {
+            rest: font(family),
+            current: Font {
+                weight: SYSTEM_UI_MEDIUM,
+                ..font(family)
+            },
+        }
+    }
+
+    fn of_row(&self, is_current: bool) -> &Font {
+        if is_current {
+            &self.current
+        } else {
+            &self.rest
+        }
     }
 }
 
-fn title_run(font: &Font, len: usize) -> TextRun {
+fn title_run(font: &Font, color: Hsla, len: usize) -> TextRun {
     TextRun {
         len,
         font: font.clone(),
-        color: gpui::black(),
+        color,
         background_color: None,
         underline: None,
         strikethrough: None,
@@ -82,7 +100,7 @@ fn title_run(font: &Font, len: usize) -> TextRun {
 
 struct RowText<'a> {
     window: &'a Window,
-    font: Font,
+    font: &'a Font,
 }
 
 struct LineInk {
@@ -97,7 +115,7 @@ impl RowText<'_> {
         self.window.text_system().shape_line(
             SharedString::from(text.to_owned()),
             px(ROW_FONT_SIZE),
-            &[title_run(&self.font, text.len())],
+            &[title_run(self.font, gpui::black(), text.len())],
             None,
         )
     }
@@ -107,7 +125,7 @@ impl RowText<'_> {
         let width = pixels_to_f32(shaped.width);
         let baseline = run_baseline_offset(&shaped, OUTLINE_ROW_LINE_H);
         let system = self.window.text_system();
-        let font_id = system.resolve_font(&self.font);
+        let font_id = system.resolve_font(self.font);
         let glyph = |ch: char| {
             system
                 .typographic_bounds(font_id, px(ROW_FONT_SIZE), ch)
@@ -153,7 +171,7 @@ impl MeasureTitle for RowText<'_> {
             .shape_text(
                 SharedString::from(text.to_owned()),
                 px(ROW_FONT_SIZE),
-                &[title_run(&self.font, text.len())],
+                &[title_run(self.font, gpui::black(), text.len())],
                 Some(px(room)),
                 None,
             )
@@ -192,6 +210,7 @@ fn list_ink(rows: &[OutlineRow], rest: &RowText, current: &RowText) -> OutlineIn
 fn paint_title(
     editor: &Entity<EditorView>,
     lines: &[SharedString],
+    font: &Font,
     bounds: Bounds<Pixels>,
     window: &mut Window,
     cx: &mut App,
@@ -208,14 +227,14 @@ fn paint_title(
             ),
         ),
     });
-    let style = window.text_style();
+    let color = window.text_style().color;
     window.with_content_mask(mask, |window| {
         let mut origin = bounds.origin;
         for line in lines {
             let shaped = window.text_system().shape_line(
                 line.clone(),
                 px(ROW_FONT_SIZE),
-                &[style.to_run(line.len())],
+                &[title_run(font, color, line.len())],
                 None,
             );
             let _ = shaped.paint(origin, px(OUTLINE_ROW_LINE_H), window, cx);
@@ -331,18 +350,19 @@ impl EditorView {
         {
             return content.clone();
         }
-        let family = self.theme.ui_font_family;
-        let text = |weight| RowText {
+        let fonts = RowFonts::new(self.theme.ui_font_family);
+        let text = |is_current| RowText {
             window,
-            font: row_font(family, weight),
+            font: fonts.of_row(is_current),
         };
-        let current = text(CURRENT_WEIGHT);
+        let current = text(true);
         let headings = self.outline_headings();
         let rows = build_rows(&headings, room, &current);
         let content = Rc::new(RailContent {
-            ink: list_ink(&rows, &text(REST_WEIGHT), &current),
+            ink: list_ink(&rows, &text(false), &current),
             headings,
             rows,
+            fonts,
         });
         self.outline_rail.content = Some((key, content.clone()));
         content
@@ -425,6 +445,7 @@ impl EditorView {
             let target_offset = row.target_offset;
             let editor = cx.entity();
             let lines = row.lines.clone();
+            let row_font = content.fonts.of_row(is_current).clone();
             let title = div()
                 .debug_selector(move || format!("editor-outline-title-{idx}"))
                 .w_full()
@@ -433,7 +454,7 @@ impl EditorView {
                     canvas(
                         |_, _, _| (),
                         move |bounds, (), window, cx| {
-                            paint_title(&editor, &lines, bounds, window, cx);
+                            paint_title(&editor, &lines, &row_font, bounds, window, cx);
                         },
                     )
                     .size_full(),
@@ -444,12 +465,6 @@ impl EditorView {
                 .flex_none()
                 .w_full()
                 .h(px(row.height()))
-                .font_family(self.theme.ui_font_family)
-                .font_weight(if is_current {
-                    CURRENT_WEIGHT
-                } else {
-                    REST_WEIGHT
-                })
                 .cursor_pointer()
                 .text_color(if is_current { text_color } else { muted_color })
                 .hover(move |style| style.text_color(text_color))
@@ -532,5 +547,27 @@ impl EditorView {
             state.scroll.set_offset(point(px(0.0), px(-scroll)));
         }
         scroll
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::FontWeight;
+
+    use super::*;
+
+    #[test]
+    fn rows_differ_only_in_weight_and_every_run_keeps_its_row_font() {
+        let fonts = RowFonts::new(".SystemUIFont");
+        assert_eq!(fonts.of_row(false).weight, FontWeight::NORMAL);
+        assert_eq!(fonts.of_row(true).weight, SYSTEM_UI_MEDIUM);
+        assert_eq!(fonts.of_row(true).family, fonts.of_row(false).family);
+        for is_current in [false, true] {
+            let font = fonts.of_row(is_current);
+            let measured = title_run(font, gpui::black(), 5);
+            let painted = title_run(font, gpui::white(), 5);
+            assert_eq!(measured.font, *font);
+            assert_eq!(painted.font, *font);
+        }
     }
 }

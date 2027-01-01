@@ -1,4 +1,4 @@
-use anthology_app::{OutlineRow, ToggleSidebar};
+use anthology_app::{OutlineRow, SYSTEM_UI_MEDIUM, ToggleSidebar};
 use gpui::{Font, FontWeight, TextRun, font};
 
 use super::*;
@@ -77,7 +77,7 @@ fn list_ink(editor: &Entity<EditorView>, cx: &mut VisualTestContext) -> Ink {
     for (idx, row) in listed.iter().enumerate() {
         let bounds = row_bounds(idx, cx);
         let weight = if current == Some(bounds) {
-            FontWeight::MEDIUM
+            SYSTEM_UI_MEDIUM
         } else {
             FontWeight::NORMAL
         };
