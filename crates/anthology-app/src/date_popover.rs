@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use anthology_parse::{BlockKind, Document};
 use anthology_text::Content;
-use anthology_vault::dates::{MONTHS, format_date, parse_date};
+use anthology_vault::dates::{MONTHS, RepeatRule, format_date, parse_date};
 use anthology_vault::nldate::{NlError, NlOutcome, parse_nl_date};
 use anthology_vault::tasks::task_line_tokens;
 use jiff::civil::{Date, Weekday};
@@ -106,6 +106,7 @@ pub struct DatePopoverState {
     input: LineInput,
     today: Date,
     existing_sched: Option<Date>,
+    original_rule: Option<RepeatRule>,
     view_year: i16,
     view_month: i8,
 }
@@ -124,6 +125,7 @@ impl DatePopoverState {
             input: LineInput::default(),
             today,
             existing_sched,
+            original_rule: None,
             view_year: today.year(),
             view_month: today.month(),
         }
@@ -144,6 +146,7 @@ impl DatePopoverState {
         Self {
             trigger: DatePopoverTrigger::ReplaceToken { range },
             kind,
+            original_rule: repeat_rule_of(&initial, today),
             input: LineInput::new(initial),
             today,
             existing_sched,
@@ -159,6 +162,7 @@ impl DatePopoverState {
             input: LineInput::default(),
             today,
             existing_sched,
+            original_rule: None,
             view_year: today.year(),
             view_month: today.month(),
         }
@@ -266,9 +270,12 @@ impl DatePopoverState {
     }
 
     pub fn selected_date(&self) -> Option<Date> {
-        match self.reading()?.outcome.ok()? {
+        let reading = self.reading()?;
+        match reading.outcome.ok()? {
             NlOutcome::Date(date) => Some(date),
-            NlOutcome::Repeat { sched, .. } => sched,
+            NlOutcome::Repeat { rule, sched } => self
+                .sched_to_write(&reading.phrase, rule, sched)
+                .or(self.existing_sched),
         }
     }
 
@@ -354,6 +361,21 @@ impl DatePopoverState {
         self.kind
     }
 
+    fn sched_to_write(
+        &self,
+        phrase: &str,
+        rule: RepeatRule,
+        proposed: Option<Date>,
+    ) -> Option<Date> {
+        if names_weekday(phrase) {
+            return proposed;
+        }
+        if self.existing_sched.is_some() || self.original_rule == Some(rule) {
+            return None;
+        }
+        proposed
+    }
+
     fn reading(&self) -> Option<Reading> {
         let trimmed = self.input.text().trim();
         if trimmed.is_empty() {
@@ -379,17 +401,31 @@ impl DatePopoverState {
             return DatePopoverPreview::Empty;
         };
         match reading.outcome {
-            Ok(outcome) => {
-                let canonical = format_canonical_outcome(
-                    outcome,
-                    reading.kind,
-                    self.existing_sched,
-                    &reading.phrase,
-                );
-                let header = format_outcome_header(outcome, self.today);
+            Ok(NlOutcome::Date(date)) => {
+                let iso = format_date(date);
                 DatePopoverPreview::Valid {
-                    header,
-                    canonical_token: canonical,
+                    header: format_human_date(date, self.today),
+                    canonical_token: match reading.kind {
+                        DatePopoverKind::Due => format!("@due({iso})"),
+                        DatePopoverKind::Scheduled | DatePopoverKind::Repeat => {
+                            format!("@sched({iso})")
+                        }
+                    },
+                }
+            }
+            Ok(NlOutcome::Repeat { rule, sched }) => {
+                let written = self.sched_to_write(&reading.phrase, rule, sched);
+                DatePopoverPreview::Valid {
+                    header: match written.or(self.existing_sched) {
+                        Some(date) => {
+                            format!("{rule} \u{00B7} {}", format_human_date(date, self.today))
+                        }
+                        None => rule.to_string(),
+                    },
+                    canonical_token: match written {
+                        Some(date) => format!("{rule} @sched({})", format_date(date)),
+                        None => rule.to_string(),
+                    },
                 }
             }
             Err(err) => DatePopoverPreview::Invalid {
@@ -437,6 +473,13 @@ fn split_existing_token(raw: &str) -> (DatePopoverKind, String) {
     (DatePopoverKind::Scheduled, String::new())
 }
 
+fn repeat_rule_of(phrase: &str, today: Date) -> Option<RepeatRule> {
+    match parse_nl_date(phrase, today, None) {
+        Ok(NlOutcome::Repeat { rule, .. }) => Some(rule),
+        _ => None,
+    }
+}
+
 fn names_repeat(input: &str) -> bool {
     input.split_whitespace().next().is_some_and(|word| {
         ["every", "after"]
@@ -460,62 +503,30 @@ fn strip_kind_prefix(input: &str) -> (Option<DatePopoverKind>, &str) {
     (None, trimmed)
 }
 
-fn format_canonical_outcome(
-    outcome: NlOutcome,
-    kind: DatePopoverKind,
-    existing_sched: Option<Date>,
-    rest: &str,
-) -> String {
-    match outcome {
-        NlOutcome::Date(date) => {
-            let iso = format_date(date);
-            match kind {
-                DatePopoverKind::Due => format!("@due({iso})"),
-                DatePopoverKind::Scheduled | DatePopoverKind::Repeat => format!("@sched({iso})"),
-            }
-        }
-        NlOutcome::Repeat { rule, sched } => {
-            let is_every_weekday = rest
-                .trim()
-                .to_ascii_lowercase()
-                .strip_prefix("every ")
-                .is_some_and(|arg| {
-                    matches!(
-                        arg.trim(),
-                        "mon"
-                            | "monday"
-                            | "tue"
-                            | "tuesday"
-                            | "wed"
-                            | "wednesday"
-                            | "thu"
-                            | "thursday"
-                            | "fri"
-                            | "friday"
-                            | "sat"
-                            | "saturday"
-                            | "sun"
-                            | "sunday"
-                    )
-                });
-            match sched {
-                Some(sched_date) if is_every_weekday || existing_sched.is_none() => {
-                    format!("{rule} @sched({})", format_date(sched_date))
-                }
-                _ => rule.to_string(),
-            }
-        }
-    }
-}
-
-fn format_outcome_header(outcome: NlOutcome, today: Date) -> String {
-    match outcome {
-        NlOutcome::Date(date) => format_human_date(date, today),
-        NlOutcome::Repeat { rule, sched } => match sched {
-            Some(date) => format!("{rule} \u{00B7} {}", format_human_date(date, today)),
-            None => rule.to_string(),
-        },
-    }
+fn names_weekday(phrase: &str) -> bool {
+    phrase
+        .trim()
+        .to_ascii_lowercase()
+        .strip_prefix("every ")
+        .is_some_and(|arg| {
+            matches!(
+                arg.trim(),
+                "mon"
+                    | "monday"
+                    | "tue"
+                    | "tuesday"
+                    | "wed"
+                    | "wednesday"
+                    | "thu"
+                    | "thursday"
+                    | "fri"
+                    | "friday"
+                    | "sat"
+                    | "saturday"
+                    | "sun"
+                    | "sunday"
+            )
+        })
 }
 
 fn format_human_date(date: Date, today: Date) -> String {
