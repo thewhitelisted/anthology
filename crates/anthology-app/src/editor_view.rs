@@ -8,7 +8,6 @@ use anthology_layout::{
     BlockHeightCache, BoxKind, CaretShape, CursorState, Layout, LayoutConfig, RunKind, RunStyle,
     TokenClass, VisualLineLayout,
 };
-use anthology_math::MathPrimitive;
 use anthology_parse::{BlockKind, Inline, Span, TaskState};
 use anthology_text::{Edit, INDENT};
 use anthology_vim::{CommandName, Input, Invocation, Location, Mode, NoteId};
@@ -69,11 +68,13 @@ use crate::vault::DiskVault;
 use crate::vim_host::{VimHost, selection_ranges_for_paint};
 
 mod editing_helpers;
+mod math_paint;
 
 use editing_helpers::{
     auto_close_pair, is_closing_delim, is_escaped_at, is_in_code_or_verbatim,
     next_char_allows_autoclose, normalize_paste_line_endings, paste_url_over_selection,
 };
+use math_paint::{MathPaintItem, math_paint_items};
 
 const EDITOR_PADDING_X: f32 = 52.0;
 pub const CODE_BLOCK_PAD_X: f32 = 14.0;
@@ -4505,69 +4506,17 @@ impl Element for EditorCanvasElement {
                                     line_top + (target_base - rendered.baseline).max(0.0),
                                 )
                             };
-                            for prim in &rendered.primitives {
-                                match prim {
-                                    MathPrimitive::GlyphRun {
-                                        x,
-                                        y,
-                                        text,
-                                        font_size,
-                                        style,
-                                    } => {
-                                        let shaped = shaper
-                                            .shape_math_glyph(text, *font_size, *style, math_color);
-                                        let lh = (*font_size * 1.2).max(12.0);
-                                        let base = run_baseline_offset(&shaped, lh);
-                                        math_glyphs.push(PaintedTextRun {
-                                            origin: point(
-                                                content_left + px(box_x + *x),
-                                                bounds.top() + px(box_y + *y - base),
-                                            ),
-                                            line_height: px(lh),
-                                            shaped,
-                                        });
-                                    }
-                                    MathPrimitive::Rule {
-                                        x,
-                                        y,
-                                        width,
-                                        height,
-                                    } => {
-                                        math_quads.push(fill(
-                                            Bounds::new(
-                                                point(
-                                                    content_left + px(box_x + *x),
-                                                    bounds.top() + px(box_y + *y),
-                                                ),
-                                                size(px(*width), px(*height)),
-                                            ),
-                                            math_color,
-                                        ));
-                                    }
-                                    MathPrimitive::StrokePath {
-                                        points,
-                                        stroke_width,
-                                    } => {
-                                        let mut builder = PathBuilder::stroke(px(*stroke_width));
-                                        let mut pts = points.iter().map(|&(px_x, px_y)| {
-                                            point(
-                                                content_left + px(box_x + px_x),
-                                                bounds.top() + px(box_y + px_y),
-                                            )
-                                        });
-                                        if let Some(first) = pts.next() {
-                                            builder.move_to(first);
-                                            for pt in pts {
-                                                builder.line_to(pt);
-                                            }
-                                            if let Ok(path) = builder.build() {
-                                                math_paths.push(PaintedPath {
-                                                    path,
-                                                    color: math_color,
-                                                });
-                                            }
-                                        }
-                                    }
+                            for item in math_paint_items(
+                                &rendered,
+                                &shaper,
+                                point(content_left, bounds.top()),
+                                (box_x, box_y),
+                                math_color,
+                            ) {
+                                match item {
+                                    MathPaintItem::Glyphs(run) => math_glyphs.push(run),
+                                    MathPaintItem::Rule(quad) => math_quads.push(quad),
+                                    MathPaintItem::Path(path) => math_paths.push(path),
                                 }
                             }
                         }
@@ -5616,58 +5565,19 @@ impl EditorView {
                     math_cache.clone(),
                     line_cache.clone(),
                 );
-                for prim in &rendered_for_paint.primitives {
-                    match prim {
-                        MathPrimitive::GlyphRun {
-                            x,
-                            y,
-                            text,
-                            font_size,
-                            style,
-                        } => {
-                            let shaped =
-                                shaper.shape_math_glyph(text, *font_size, *style, paint_theme.text);
-                            let lh = (*font_size * 1.2).max(12.0);
-                            let base = run_baseline_offset(&shaped, lh);
-                            let _ = shaped.paint(
-                                point(bounds.left() + px(*x), bounds.top() + px(*y - base)),
-                                px(lh),
-                                window,
-                                cx,
-                            );
+                for item in math_paint_items(
+                    &rendered_for_paint,
+                    &shaper,
+                    bounds.origin,
+                    (0.0, 0.0),
+                    paint_theme.text,
+                ) {
+                    match item {
+                        MathPaintItem::Glyphs(run) => {
+                            let _ = run.shaped.paint(run.origin, run.line_height, window, cx);
                         }
-                        MathPrimitive::Rule {
-                            x,
-                            y,
-                            width,
-                            height,
-                        } => {
-                            window.paint_quad(fill(
-                                Bounds::new(
-                                    point(bounds.left() + px(*x), bounds.top() + px(*y)),
-                                    size(px(*width), px(*height)),
-                                ),
-                                paint_theme.text,
-                            ));
-                        }
-                        MathPrimitive::StrokePath {
-                            points,
-                            stroke_width,
-                        } => {
-                            let mut builder = PathBuilder::stroke(px(*stroke_width));
-                            let mut pts = points.iter().map(|&(px_x, px_y)| {
-                                point(bounds.left() + px(px_x), bounds.top() + px(px_y))
-                            });
-                            if let Some(first) = pts.next() {
-                                builder.move_to(first);
-                                for pt in pts {
-                                    builder.line_to(pt);
-                                }
-                                if let Ok(path) = builder.build() {
-                                    window.paint_path(path, paint_theme.text);
-                                }
-                            }
-                        }
+                        MathPaintItem::Rule(quad) => window.paint_quad(quad),
+                        MathPaintItem::Path(path) => window.paint_path(path.path, path.color),
                     }
                 }
             },

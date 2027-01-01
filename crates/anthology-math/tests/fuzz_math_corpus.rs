@@ -1,17 +1,20 @@
+mod support;
+
 use anthology_math::{
     MAX_NESTING_DEPTH, MAX_TEX_BYTES, MathStyle, hash_tex, render_math, validate_math,
 };
+use support::FONTS;
 
 fn check_tex(tex: &str) {
     let _ = hash_tex(tex);
     for style in [MathStyle::Inline, MathStyle::Display] {
-        if let Err(err) = validate_math(tex, style) {
+        if let Err(err) = validate_math(tex, style, &FONTS) {
             assert!(err.span.start <= err.span.end);
             assert!(err.span.end <= tex.len());
             assert!(tex.is_char_boundary(err.span.start));
             assert!(tex.is_char_boundary(err.span.end));
         }
-        match render_math(tex, style, 17.0) {
+        match render_math(tex, style, 17.0, &FONTS) {
             Ok(rendered) => {
                 assert!(rendered.width.is_finite() && rendered.width >= 0.0);
                 assert!(rendered.height.is_finite() && rendered.height >= 0.0);

@@ -103,7 +103,7 @@ pub use file_tree::{
     move_to_trash_in, natural_cmp, sanitize_entry_name, sort_entries_natural,
 };
 pub use find_bar::{FindBarField, FindBarState, find_all_matches};
-pub use fonts::{BUNDLED_BODY_FAMILY, load_bundled_fonts};
+pub use fonts::{BUNDLED_BODY_FAMILY, BUNDLED_MATH_FAMILY, load_bundled_fonts, math_fonts};
 pub use full_text_search::{FullTextSearchState, SearchMatch, VaultSearchIndex};
 pub use fuzzy_finder::{FileEntry, FileFinderState, FileMatch, collect_vault_notes, rank_files};
 pub use images::{

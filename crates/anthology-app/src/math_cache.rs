@@ -4,6 +4,8 @@ use std::sync::{Arc, Mutex};
 use anthology_math::{MathError, MathStyle, RenderedMath, hash_tex, render_math};
 use gpui::Hsla;
 
+use crate::fonts::math_fonts;
+
 pub const MATH_INLINE_SCALE: f32 = 1.02;
 pub const MATH_DISPLAY_SCALE: f32 = 0.97;
 pub const DISPLAY_MATH_SPACE_ABOVE: f32 = 14.0;
@@ -126,7 +128,7 @@ impl MathRenderCache {
         } else {
             MathStyle::Inline
         };
-        let computed = render_math(tex, style, font_size).map(Arc::new);
+        let computed = render_math(tex, style, font_size, math_fonts()).map(Arc::new);
 
         if let Ok(mut guard) = self.inner.lock() {
             guard.misses += 1;

@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use anthology_text::{Edit, Loaded, PositionError, TextBuffer, UNICODE_VERSION};
+use anthology_text::{Edit, Loaded, PositionError, TextBuffer, UNICODE_VERSION, graphemes};
 use proptest::prelude::*;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -90,6 +90,13 @@ fn reference_boundaries(text: &str) -> BTreeSet<usize> {
 }
 
 fn check_against(buffer: &TextBuffer, text: &str, boundaries: &BTreeSet<usize>) {
+    let clusters: Vec<(usize, &str)> = graphemes(text).collect();
+    let starts: BTreeSet<usize> = clusters.iter().map(|(start, _)| *start).collect();
+    let mut expected = boundaries.clone();
+    expected.remove(&text.len());
+    assert_eq!(starts, expected, "starts of the graphemes of {text:?}");
+    let joined: String = clusters.iter().map(|(_, cluster)| *cluster).collect();
+    assert_eq!(joined, text);
     assert_eq!(buffer.text(), text);
     for offset in 0..=text.len() + 1 {
         let expected = boundaries.contains(&offset);

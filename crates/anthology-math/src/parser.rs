@@ -1,5 +1,8 @@
 use std::ops::Range;
 
+use crate::alphabet::StyleKind;
+use crate::fonts::{MathFont, MathFonts};
+use crate::text_runs::{TextRun, split_by_font};
 use crate::{MathError, MathStyle};
 
 pub const MAX_TEX_BYTES: usize = 16_384;
@@ -12,10 +15,8 @@ pub enum MathNode {
     Number(String),
     Operator(String),
     Symbol(String),
-    Text {
-        text: String,
-        bold: bool,
-    },
+    Function(String),
+    Text(Vec<TextRun>),
     Styled {
         style: StyleKind,
         body: Box<MathNode>,
@@ -57,15 +58,6 @@ pub enum MathNode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StyleKind {
-    Roman,
-    Bold,
-    Italic,
-    Blackboard,
-    Calligraphic,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpaceKind {
     NegThin,
     Thin,
@@ -77,12 +69,8 @@ pub enum SpaceKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccentKind {
-    Hat,
-    Bar,
-    Tilde,
-    Vec,
-    Dot,
-    DDot,
+    Mark(char),
+    WideMark(char),
     Overline,
     Underline,
 }
@@ -105,15 +93,17 @@ struct Parser<'a> {
     pos: usize,
     depth: usize,
     display: bool,
+    fonts: &'a MathFonts,
 }
 
-pub fn parse_tex(src: &str, style: MathStyle) -> Result<MathNode, MathError> {
-    parse_tex_with_depth(src, style, 0)
+pub fn parse_tex(src: &str, style: MathStyle, fonts: &MathFonts) -> Result<MathNode, MathError> {
+    parse_tex_with_depth(src, style, fonts, 0)
 }
 
 fn parse_tex_with_depth(
     src: &str,
     style: MathStyle,
+    fonts: &MathFonts,
     initial_depth: usize,
 ) -> Result<MathNode, MathError> {
     if src.len() > MAX_TEX_BYTES {
@@ -132,9 +122,21 @@ fn parse_tex_with_depth(
         pos: 0,
         depth: initial_depth,
         display: style == MathStyle::Display,
+        fonts,
     };
     let nodes = parser.parse_sequence(StopCondition::Eof)?;
     Ok(MathNode::Row(nodes))
+}
+
+fn missing_glyph(font: MathFont, ch: char, start: usize) -> MathError {
+    let name = match font {
+        MathFont::Math => "math",
+        MathFont::Text | MathFont::TextBold => "text",
+    };
+    MathError {
+        message: format!("missing glyph in {name} font: '{ch}'"),
+        span: start..start + ch.len_utf8(),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -313,8 +315,7 @@ impl<'a> Parser<'a> {
                         self.pos += 1;
                         count += 1;
                     }
-                    let primes = "\u{2032}".repeat(count);
-                    let prime_node = MathNode::Symbol(primes);
+                    let prime_node = MathNode::Symbol(primes(count));
                     sup = Some(match sup {
                         Some(existing) => Box::new(MathNode::Row(vec![*existing, prime_node])),
                         None => Box::new(prime_node),
@@ -406,6 +407,8 @@ impl<'a> Parser<'a> {
                 self.pos += 1;
                 let ch = match b {
                     b'-' => "\u{2212}",
+                    b':' => "\u{2236}",
+                    b'*' => "\u{2217}",
                     _ => &self.src[start..self.pos],
                 };
                 Ok(MathNode::Operator(ch.to_owned()))
@@ -426,11 +429,8 @@ impl<'a> Parser<'a> {
             });
         };
         self.pos += ch.len_utf8();
-        if !is_supported_math_char(ch) {
-            return Err(MathError {
-                message: format!("missing glyph in math font: '{ch}'"),
-                span: start..self.pos,
-            });
+        if !self.fonts.has_glyph(MathFont::Math, ch) {
+            return Err(missing_glyph(MathFont::Math, ch, start));
         }
         Ok(ch)
     }
@@ -533,6 +533,7 @@ impl<'a> Parser<'a> {
                     let sub = parse_tex_with_depth(
                         &self.src[idx_start..idx_end],
                         MathStyle::Inline,
+                        self.fonts,
                         self.depth,
                     )
                     .map_err(|err| MathError {
@@ -550,72 +551,24 @@ impl<'a> Parser<'a> {
                     body: Box::new(body),
                 })
             }
-            "text" | "textrm" | "textbf" | "operatorname" => {
-                let text = self.parse_raw_text_group(cmd_span)?;
-                Ok(MathNode::Text {
-                    text,
-                    bold: cmd == "textbf",
-                })
+            "operatorname" => {
+                let runs = self.parse_text_runs(cmd_span, MathFont::Math)?;
+                Ok(MathNode::Function(
+                    runs.into_iter().map(|run| run.text).collect(),
+                ))
             }
-            "mathrm" | "mathsf" | "mathtt" => {
-                self.enter_depth(cmd_span.clone())?;
-                let body = self.parse_required_arg(cmd_span)?;
-                self.exit_depth();
-                Ok(MathNode::Styled {
-                    style: StyleKind::Roman,
-                    body: Box::new(body),
-                })
-            }
-            "mathbf" | "boldsymbol" => {
-                self.enter_depth(cmd_span.clone())?;
-                let body = self.parse_required_arg(cmd_span)?;
-                self.exit_depth();
-                Ok(MathNode::Styled {
-                    style: StyleKind::Bold,
-                    body: Box::new(body),
-                })
-            }
-            "mathit" => {
-                self.enter_depth(cmd_span.clone())?;
-                let body = self.parse_required_arg(cmd_span)?;
-                self.exit_depth();
-                Ok(MathNode::Styled {
-                    style: StyleKind::Italic,
-                    body: Box::new(body),
-                })
-            }
-            "mathbb" => {
-                self.enter_depth(cmd_span.clone())?;
-                let body = self.parse_required_arg(cmd_span)?;
-                self.exit_depth();
-                Ok(MathNode::Styled {
-                    style: StyleKind::Blackboard,
-                    body: Box::new(body),
-                })
-            }
-            "mathcal" | "mathscr" => {
-                self.enter_depth(cmd_span.clone())?;
-                let body = self.parse_required_arg(cmd_span)?;
-                self.exit_depth();
-                Ok(MathNode::Styled {
-                    style: StyleKind::Calligraphic,
-                    body: Box::new(body),
-                })
-            }
+            "text" | "textrm" => Ok(MathNode::Text(
+                self.parse_text_runs(cmd_span, MathFont::Text)?,
+            )),
+            "textbf" => Ok(MathNode::Text(
+                self.parse_text_runs(cmd_span, MathFont::TextBold)?,
+            )),
             "boxed" => {
                 self.enter_depth(cmd_span.clone())?;
                 let body = self.parse_required_arg(cmd_span)?;
                 self.exit_depth();
                 Ok(MathNode::Boxed(Box::new(body)))
             }
-            "hat" | "widehat" => self.parse_accent(AccentKind::Hat, cmd_span),
-            "bar" => self.parse_accent(AccentKind::Bar, cmd_span),
-            "tilde" | "widetilde" => self.parse_accent(AccentKind::Tilde, cmd_span),
-            "vec" => self.parse_accent(AccentKind::Vec, cmd_span),
-            "dot" => self.parse_accent(AccentKind::Dot, cmd_span),
-            "ddot" => self.parse_accent(AccentKind::DDot, cmd_span),
-            "overline" => self.parse_accent(AccentKind::Overline, cmd_span),
-            "underline" => self.parse_accent(AccentKind::Underline, cmd_span),
             "left" => {
                 self.enter_depth(cmd_span.clone())?;
                 let left = self.parse_delimiter(cmd_span.clone())?;
@@ -644,6 +597,18 @@ impl<'a> Parser<'a> {
                 Ok(MathNode::Row(Vec::new()))
             }
             _ => {
+                if let Some(style) = lookup_alphabet(cmd) {
+                    self.enter_depth(cmd_span.clone())?;
+                    let body = self.parse_required_arg(cmd_span)?;
+                    self.exit_depth();
+                    return Ok(MathNode::Styled {
+                        style,
+                        body: Box::new(body),
+                    });
+                }
+                if let Some(accent) = lookup_accent(cmd) {
+                    return self.parse_accent(accent, cmd_span);
+                }
                 if let Some((sym, limits)) = lookup_big_op(cmd) {
                     return Ok(MathNode::BigOp {
                         symbol: sym.to_owned(),
@@ -653,10 +618,7 @@ impl<'a> Parser<'a> {
                     });
                 }
                 if let Some(op_name) = lookup_named_function(cmd) {
-                    return Ok(MathNode::Text {
-                        text: op_name.to_owned(),
-                        bold: false,
-                    });
+                    return Ok(MathNode::Function(op_name.to_owned()));
                 }
                 if let Some(sym) = lookup_symbol(cmd) {
                     return Ok(MathNode::Symbol(sym.to_owned()));
@@ -683,7 +645,18 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_raw_text_group(&mut self, err_span: Range<usize>) -> Result<String, MathError> {
+    fn parse_text_runs(
+        &mut self,
+        err_span: Range<usize>,
+        font: MathFont,
+    ) -> Result<Vec<TextRun>, MathError> {
+        let range = self.parse_raw_group(err_span)?;
+        let text = self.src[range.clone()].replace(|ch: char| ch.is_ascii_whitespace(), " ");
+        split_by_font(&text, font, self.fonts)
+            .map_err(|missing| missing_glyph(font, missing.ch, range.start + missing.at))
+    }
+
+    fn parse_raw_group(&mut self, err_span: Range<usize>) -> Result<Range<usize>, MathError> {
         self.skip_ws();
         if self.peek() != Some(b'{') {
             return Err(MathError {
@@ -694,34 +667,15 @@ impl<'a> Parser<'a> {
         let open_pos = self.pos;
         self.pos += 1;
         let mut depth = 1usize;
-        let mut out = String::new();
-        while self.pos < self.bytes.len() {
-            let ch_start = self.pos;
-            let Some(ch) = self.src[ch_start..].chars().next() else {
-                break;
-            };
-            self.pos += ch.len_utf8();
-            match ch {
-                '{' => {
-                    depth += 1;
-                    out.push(ch);
-                }
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Ok(out);
-                    }
-                    out.push(ch);
-                }
-                _ => {
-                    if !is_supported_math_char(ch) {
-                        return Err(MathError {
-                            message: format!("missing glyph in math font: '{ch}'"),
-                            span: ch_start..self.pos,
-                        });
-                    }
-                    out.push(ch);
-                }
+        while let Some(byte) = self.peek() {
+            self.pos += 1;
+            match byte {
+                b'{' => depth += 1,
+                b'}' => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                return Ok(open_pos + 1..self.pos - 1);
             }
         }
         Err(MathError {
@@ -804,8 +758,9 @@ impl<'a> Parser<'a> {
 
     fn parse_environment(&mut self, begin_span: Range<usize>) -> Result<MathNode, MathError> {
         self.enter_depth(begin_span.clone())?;
-        let env_name = self.parse_raw_text_group(begin_span.clone())?;
-        let kind = match env_name.as_str() {
+        let name_range = self.parse_raw_group(begin_span.clone())?;
+        let env_name = &self.src[name_range];
+        let kind = match env_name {
             "matrix" | "smallmatrix" | "array" => MatrixKind::Plain,
             "pmatrix" => MatrixKind::Paren,
             "bmatrix" => MatrixKind::Bracket,
@@ -826,7 +781,7 @@ impl<'a> Parser<'a> {
         if env_name == "array" {
             self.skip_ws();
             if self.peek() == Some(b'{') {
-                let _ = self.parse_raw_text_group(begin_span.clone())?;
+                self.parse_raw_group(begin_span.clone())?;
             }
         }
 
@@ -834,7 +789,7 @@ impl<'a> Parser<'a> {
         let mut current_row: Vec<MathNode> = Vec::new();
 
         loop {
-            let cell_items = self.parse_sequence(StopCondition::EndEnv(&env_name))?;
+            let cell_items = self.parse_sequence(StopCondition::EndEnv(env_name))?;
             current_row.push(MathNode::Row(cell_items));
             self.skip_ws();
             if self.peek() == Some(b'&') {
@@ -852,7 +807,8 @@ impl<'a> Parser<'a> {
             if self.looking_at_command("end") {
                 let end_start = self.pos;
                 self.pos += 4;
-                let end_name = self.parse_raw_text_group(end_start..self.pos)?;
+                let name_range = self.parse_raw_group(end_start..self.pos)?;
+                let end_name = &self.src[name_range];
                 if end_name != env_name {
                     self.exit_depth();
                     return Err(MathError {
@@ -877,29 +833,51 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn is_supported_math_char(ch: char) -> bool {
-    let cp = ch as u32;
-    if ch.is_ascii() {
-        return true;
+fn primes(count: usize) -> String {
+    match count {
+        1 => "\u{2032}".to_owned(),
+        2 => "\u{2033}".to_owned(),
+        3 => "\u{2034}".to_owned(),
+        4 => "\u{2057}".to_owned(),
+        _ => "\u{2032}".repeat(count),
     }
-    matches!(
-        cp,
-        0x00A0..=0x024F
-            | 0x0370..=0x03FF
-            | 0x2000..=0x206F
-            | 0x2070..=0x209F
-            | 0x2100..=0x214F
-            | 0x2190..=0x21FF
-            | 0x2200..=0x22FF
-            | 0x2300..=0x23FF
-            | 0x25A0..=0x25FF
-            | 0x27C0..=0x27EF
-            | 0x27F0..=0x27FF
-            | 0x2900..=0x297F
-            | 0x2980..=0x29FF
-            | 0x2A00..=0x2AFF
-            | 0x1D400..=0x1D7FF
-    )
+}
+
+fn lookup_alphabet(cmd: &str) -> Option<StyleKind> {
+    match cmd {
+        "mathrm" => Some(StyleKind::Roman),
+        "mathbf" => Some(StyleKind::Bold),
+        "boldsymbol" => Some(StyleKind::BoldItalic),
+        "mathit" => Some(StyleKind::Italic),
+        "mathsf" => Some(StyleKind::SansSerif),
+        "mathtt" => Some(StyleKind::Monospace),
+        "mathbb" => Some(StyleKind::Blackboard),
+        "mathcal" | "mathscr" => Some(StyleKind::Calligraphic),
+        "mathfrak" => Some(StyleKind::Fraktur),
+        _ => None,
+    }
+}
+
+fn lookup_accent(cmd: &str) -> Option<AccentKind> {
+    match cmd {
+        "grave" => Some(AccentKind::Mark('\u{0300}')),
+        "acute" => Some(AccentKind::Mark('\u{0301}')),
+        "hat" => Some(AccentKind::Mark('\u{0302}')),
+        "tilde" => Some(AccentKind::Mark('\u{0303}')),
+        "bar" => Some(AccentKind::Mark('\u{0304}')),
+        "breve" => Some(AccentKind::Mark('\u{0306}')),
+        "dot" => Some(AccentKind::Mark('\u{0307}')),
+        "ddot" => Some(AccentKind::Mark('\u{0308}')),
+        "mathring" => Some(AccentKind::Mark('\u{030A}')),
+        "check" => Some(AccentKind::Mark('\u{030C}')),
+        "vec" => Some(AccentKind::Mark('\u{20D7}')),
+        "dddot" => Some(AccentKind::Mark('\u{20DB}')),
+        "widehat" => Some(AccentKind::WideMark('\u{0302}')),
+        "widetilde" => Some(AccentKind::WideMark('\u{0303}')),
+        "overline" => Some(AccentKind::Overline),
+        "underline" => Some(AccentKind::Underline),
+        _ => None,
+    }
 }
 
 fn lookup_big_op(cmd: &str) -> Option<(&'static str, bool)> {
@@ -1021,9 +999,11 @@ fn lookup_symbol(cmd: &str) -> Option<&'static str> {
         "to" | "rightarrow" => Some("\u{2192}"),
         "leftarrow" | "gets" => Some("\u{2190}"),
         "leftrightarrow" => Some("\u{2194}"),
-        "Rightarrow" | "implies" => Some("\u{21D2}"),
+        "Rightarrow" => Some("\u{21D2}"),
+        "implies" => Some("\u{27F9}"),
         "Leftarrow" => Some("\u{21D0}"),
-        "Leftrightarrow" | "iff" => Some("\u{21D4}"),
+        "Leftrightarrow" => Some("\u{21D4}"),
+        "iff" => Some("\u{27FA}"),
         "mapsto" => Some("\u{21A6}"),
         "langle" => Some("\u{27E8}"),
         "rangle" => Some("\u{27E9}"),
@@ -1031,8 +1011,10 @@ fn lookup_symbol(cmd: &str) -> Option<&'static str> {
         "rfloor" => Some("\u{230B}"),
         "lceil" => Some("\u{2308}"),
         "rceil" => Some("\u{2309}"),
-        "vert" | "mid" => Some("|"),
-        "Vert" | "parallel" => Some("\u{2016}"),
+        "vert" => Some("|"),
+        "mid" => Some("\u{2223}"),
+        "Vert" => Some("\u{2016}"),
+        "parallel" => Some("\u{2225}"),
         "ell" => Some("\u{2113}"),
         "hbar" => Some("\u{210F}"),
         "Re" => Some("\u{211C}"),
@@ -1048,7 +1030,7 @@ fn lookup_symbol(cmd: &str) -> Option<&'static str> {
         "star" => Some("\u{22C6}"),
         "ast" => Some("\u{2217}"),
         "prime" => Some("\u{2032}"),
-        "perp" => Some("\u{22A5}"),
+        "perp" => Some("\u{27C2}"),
         "angle" => Some("\u{2220}"),
         "triangle" => Some("\u{25B3}"),
         "square" => Some("\u{25A1}"),

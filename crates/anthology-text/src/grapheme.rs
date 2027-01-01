@@ -1,7 +1,11 @@
 use ropey::Rope;
-use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
+use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete, UnicodeSegmentation};
 
 pub const UNICODE_VERSION: (u64, u64, u64) = unicode_segmentation::UNICODE_VERSION;
+
+pub fn graphemes(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.grapheme_indices(true)
+}
 
 fn chunk_ending_at(rope: &Rope, end: usize) -> (&str, usize) {
     let (chunk, chunk_start, _, _) = rope.chunk_at_byte(end - 1);
