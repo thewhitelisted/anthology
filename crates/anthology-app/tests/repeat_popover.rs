@@ -499,3 +499,60 @@ fn a_long_repeat_token_stays_inside_the_popover(cx: &mut TestAppContext) {
         );
     }
 }
+
+#[test]
+fn cancelling_a_repeat_in_the_editor_matches_the_agenda() {
+    for text in [
+        "- [ ] Run @every(1w)  \n",
+        "- a\r\n  - [ ] 日本 @after(1m) @sched(2026-01-31) @due(2026-02-01)\r\n",
+        "- [ ] Run @every(1w) @sched(9999-12-31)\n",
+    ] {
+        let marker = text.find("- [ ]").expect("task");
+        let offset = text[..marker].rfind('\n').map_or(0, |at| at + 1);
+        let (editor, agenda) = act_both_ways(text, offset, TaskCommand::Cancel, Action::Cancel);
+        assert_eq!(editor, agenda, "{text:?}");
+        assert_eq!(editor, text.replace("[ ]", "[-]"));
+    }
+}
+
+#[test]
+fn a_repeat_word_without_an_interval_writes_nothing() {
+    for query in ["every", "every ", "after", "EVERY"] {
+        for kind in [DatePopoverKind::Scheduled, DatePopoverKind::Repeat] {
+            let mut pop = DatePopoverState::for_inline_at(0, TODAY, None);
+            pop.set_kind(kind);
+            pop.set_query(query);
+            assert!(
+                matches!(pop.preview(), DatePopoverPreview::Invalid { .. }),
+                "{query:?}"
+            );
+            assert_eq!(pop.write(), None);
+            assert_eq!(pop.suggestions(), Vec::new(), "{query:?} on {kind:?}");
+        }
+    }
+}
+
+#[gpui::test]
+fn clicking_away_closes_the_popover_and_writes_nothing(cx: &mut TestAppContext) {
+    let body = "# Note\n\n- [ ] Run @every(2w)\n\nlast line\n";
+    let mut note = open(cx, body);
+    note.click_pill("@every(2w)");
+    note.replace_query("every 3w");
+    let at = note.point_at("Note");
+    note.cx.simulate_click(at, Modifiers::none());
+    note.cx.run_until_parked();
+    assert!(!note.popover_open());
+    assert_eq!(note.text(), body);
+
+    note.jump_after("@every(2w)");
+    note.type_text(" @every 3w");
+    assert!(note.popover_open());
+    let at = note.point_at("Note");
+    note.cx.simulate_click(at, Modifiers::none());
+    note.cx.run_until_parked();
+    assert!(!note.popover_open());
+    assert_eq!(
+        note.text(),
+        body.replace("@every(2w)", "@every(2w) @every 3w")
+    );
+}

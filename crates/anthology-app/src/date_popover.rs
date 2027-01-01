@@ -386,8 +386,7 @@ impl DatePopoverState {
         if let Some(kind) = override_kind {
             return kind;
         }
-        let lower = rest.trim().to_ascii_lowercase();
-        if lower.starts_with("every ") || lower.starts_with("after ") {
+        if names_repeat(rest) {
             return DatePopoverKind::Repeat;
         }
         self.kind
