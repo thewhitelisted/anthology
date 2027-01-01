@@ -314,6 +314,45 @@ fn a_date_set_right_after_a_word_still_counts(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn agenda_defer_sets_the_sched_of_the_task(cx: &mut TestAppContext) {
+    for (body, expected) in [
+        (
+            "# Note\n\n- [ ] Run @every(2w) @sched(2026-12-14)\n",
+            "# Note\n\n- [ ] Run @every(2w) @sched(2026-12-16)\n",
+        ),
+        (
+            "# Note\r\n\r\n- [ ] Run @every(2w) @due(2026-12-14)  \r\n",
+            "# Note\r\n\r\n- [ ] Run @every(2w) @due(2026-12-14) @sched(2026-12-16)  \r\n",
+        ),
+        (
+            "# Note\n\n- a\n  - [ ] 日本 @after(1w) `b\n    c` d\n",
+            "# Note\n\n- a\n  - [ ] @sched(2026-12-16) 日本 @after(1w) `b\n    c` d\n",
+        ),
+    ] {
+        let mut note = open(cx, body);
+        let (workspace, cx) = (note.workspace.clone(), &mut *note.cx);
+        workspace.update_in(cx, |ws, window, cx| ws.toggle_agenda(window, cx));
+        cx.run_until_parked();
+        let found = (0..6).any(|_| {
+            let on_task = workspace.read_with(cx, |ws, _| {
+                ws.agenda_state()
+                    .is_some_and(|a| a.selected_task().is_some())
+            });
+            if !on_task {
+                cx.simulate_keystrokes("right down");
+                cx.run_until_parked();
+            }
+            on_task
+        });
+        assert!(found);
+        note.keys("d");
+        assert!(note.popover_open());
+        note.keys("t o m o r r o w enter");
+        assert_eq!(note.text(), expected);
+    }
+}
+
+#[gpui::test]
 fn undoing_the_typed_text_closes_its_popover(cx: &mut TestAppContext) {
     let body = "# Note\n\n- [ ] Run \n";
     let mut note = open(cx, body);

@@ -1,12 +1,49 @@
 use std::ops::Range;
 
 use anthology_text::Edit;
+use anthology_vault::agenda_index::Action;
 use anthology_vault::dates::format_date;
+
+use gpui::Context;
 
 use super::{EditorView, InlinePopover};
 use crate::date_popover::{DatePopoverState, DatePopoverTrigger, sched_token_on_line};
+use crate::sched_placement::new_sched_offset;
 
 impl EditorView {
+    pub fn open_defer_popover(
+        &mut self,
+        line_start: usize,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.catch_up_with_other_views();
+        self.refresh_today();
+        let existing = {
+            let state = self.note.state();
+            state
+                .content()
+                .and_then(|c| sched_token_on_line(c, state.document(), line_start))
+        };
+        let date_pop = match existing {
+            Some((span, date)) => {
+                let token = format!("@sched({})", format_date(date));
+                let mut date_pop =
+                    DatePopoverState::for_token(span, &token, self.today, Some(date));
+                date_pop.input_mut().select_all();
+                date_pop
+            }
+            None => {
+                let text = self.note.text().text();
+                let offset = new_sched_offset(&text, line_start, self.today, Action::DeferOneDay)?;
+                DatePopoverState::for_insert(offset, self.today, None)
+            }
+        };
+        self.inline_popover = Some(InlinePopover::Date(date_pop));
+        self.popover_opened_at = self.note.state().edit_stamp();
+        cx.notify();
+        Ok(())
+    }
+
     pub(super) fn write_date_popover(&mut self, date_pop: &DatePopoverState) -> bool {
         let Some(write) = date_pop.write() else {
             return false;

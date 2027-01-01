@@ -413,7 +413,10 @@ impl AgendaPanel {
             if view.open_note_path(&rel_path, false, Some(offset), window, cx)
                 && let Some(editor) = view.focused_editor().cloned()
             {
-                editor.update(cx, |ed, cx| ed.open_date_popover(cx));
+                let opened = editor.update(cx, |ed, cx| ed.open_defer_popover(offset, cx));
+                if let Err(reason) = opened {
+                    view.set_immediate_error_toast(reason, cx);
+                }
             }
             cx.stop_propagation();
         }

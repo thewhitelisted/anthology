@@ -33,6 +33,7 @@ pub mod mouse_selection;
 pub mod note_views;
 pub mod pill;
 pub mod quick_open;
+mod sched_placement;
 pub mod session;
 pub mod settings;
 pub mod shaper;
