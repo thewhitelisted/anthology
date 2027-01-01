@@ -3,11 +3,12 @@ use std::path::Path;
 
 use anthology_app::vault::{DiskVault, VaultSource};
 use anthology_app::{
-    DatePopoverKind, DatePopoverPreview, DatePopoverState, EditorState, EditorView, WorkspaceView,
-    bind_editor_keys, bind_quit, bind_workspace_keys,
+    CommandRegistry, DatePopoverKind, DatePopoverPreview, DatePopoverState, EditorState,
+    EditorView, TaskCommand, WorkspaceView, bind_editor_keys, bind_quit, bind_workspace_keys,
 };
-use anthology_vault::agenda_index::Action;
+use anthology_vault::agenda_index::{Action, TaskDate, VaultPath};
 use anthology_vault::dates::parse_interval;
+use anthology_vault::writeback::{Request, body_of, run, stored_at};
 use gpui::{
     AppContext, Entity, EntityInputHandler, Modifiers, TestAppContext, VisualContext,
     VisualTestContext, point, px, size,
@@ -367,6 +368,45 @@ fn agenda_defer_sets_the_sched_of_the_task(cx: &mut TestAppContext) {
         assert!(note.popover_open());
         note.keys("t o m o r r o w enter");
         assert_eq!(note.text(), expected);
+    }
+}
+
+fn toggle_both_ways(text: &str, offset: usize) -> (String, String) {
+    let mut state = EditorState::from_text(text);
+    let mut registry = CommandRegistry::new();
+    registry.set_today(TODAY);
+    let _ = registry.execute_task_at(TaskCommand::Toggle, offset, &mut state);
+    let bytes = text.as_bytes();
+    let request = Request::Act {
+        stored: stored_at(bytes, offset),
+        today: TaskDate::new(TODAY).expect("today"),
+        action: Action::Done,
+    };
+    let outcome = run(&VaultPath::new(Path::new("note.md")), bytes, &request);
+    let written = String::from_utf8(body_of(&outcome.file).to_vec()).expect("utf-8");
+    (state.text(), written)
+}
+
+#[test]
+fn completing_a_repeat_in_the_editor_matches_the_agenda() {
+    for text in [
+        "- [ ] Run @every(1w)\n",
+        "- [ ] Run @every(1w)  \n",
+        "- [ ] Run @every(1w)\t\r\nnext\r\n",
+        "- [ ] Run @after(1m) @sched(2026-01-31)\n",
+        "- [ ] Run @every(1m) @due(2026-11-30)\n",
+        "- [ ] Run @every(1y) @sched(2024-02-29) @due(2024-03-01)\n",
+        "- [ ] Run @every(1w) `code\n  more` end\n",
+        "- [ ] Run @every(1w) [link\n  more](a.md)\n",
+        "- a\n  - [ ] 日本 @every(1w)   \n    wrapped @sched(2026-01-01)\n",
+        "- [ ] Run @every(1w) \\\n  wrapped\n",
+        "- [ ] Run @every(1w) @sched(9999-12-31)\n",
+        "- [ ] @every(1w)\n",
+    ] {
+        let marker = text.find("- [ ]").expect("task");
+        let offset = text[..marker].rfind('\n').map_or(0, |at| at + 1);
+        let (editor, agenda) = toggle_both_ways(text, offset);
+        assert_eq!(editor, agenda, "{text:?}");
     }
 }
 

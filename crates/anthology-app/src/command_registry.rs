@@ -3,6 +3,7 @@ use std::ops::{Range, RangeInclusive};
 
 use anthology_parse::{BlockKind, Span, TaskState, task_line_range};
 use anthology_text::{AppliedEdit, Content, Edit, Selection, SelectionKind};
+use anthology_vault::agenda_index::Action;
 use anthology_vault::dates::{format_date, parse_date};
 use anthology_vault::repeat::{TaskDates, advance};
 use anthology_vault::tasks::task_line_tokens;
@@ -12,6 +13,7 @@ use jiff::civil::Date;
 use crate::editor_state::EditorState;
 use crate::integrity::DELETED_CLOSE;
 use crate::list_editing::toggle_lines;
+use crate::sched_placement::new_sched_offset;
 use crate::task_line::Kind;
 use crate::workspace_view::CONFLICTED_CLOSE;
 
@@ -639,9 +641,21 @@ fn execute_task_command(
                                     ));
                                 }
                                 (None, Some(new_sched)) => {
-                                    advanced.push((line_content.end, 1));
+                                    let at = match new_sched_offset(
+                                        &text,
+                                        line_content.start,
+                                        today,
+                                        Action::Done,
+                                    ) {
+                                        Ok(at) => at,
+                                        Err(reason) => {
+                                            state.set_status_message(reason);
+                                            return CommandResult::noop();
+                                        }
+                                    };
+                                    advanced.push((at, 1));
                                     edits.push(Edit::new(
-                                        line_content.end..line_content.end,
+                                        at..at,
                                         format!(" @sched({})", format_date(new_sched)),
                                     ));
                                 }
