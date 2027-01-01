@@ -67,6 +67,7 @@ use crate::ui_chrome::{render_keybind_footer_compact, render_keycap};
 use crate::vault::DiskVault;
 use crate::vim_host::{VimHost, selection_ranges_for_paint};
 
+mod date_confirm;
 mod editing_helpers;
 mod math_paint;
 
@@ -1370,29 +1371,8 @@ impl EditorView {
                 true
             }
             InlinePopover::Date(date_pop) => {
-                let Some(token) = date_pop.canonical_token() else {
+                if !self.write_date_popover(&date_pop) {
                     self.inline_popover = Some(InlinePopover::Date(date_pop));
-                    cx.notify();
-                    return true;
-                };
-                let range = match *date_pop.trigger() {
-                    DatePopoverTrigger::InlineAt { trigger_start } => {
-                        let caret = self.note.state().selection().head;
-                        trigger_start..caret.max(trigger_start)
-                    }
-                    DatePopoverTrigger::ReplaceToken { ref range } => range.clone(),
-                    DatePopoverTrigger::InsertAt { offset } => offset..offset,
-                };
-                let end = range.start + token.len();
-                let applied = self.note.state().replace_range_with_edits(range, &token);
-                if let Some(applied) = applied {
-                    self.note.state().set_caret(end);
-                    self.vim.mark_insert_session_external_edit();
-                    self.vim.notify_edited(&applied);
-                    self.vim.settle_normal_caret(&mut self.note.state());
-                    self.snippets.on_edited(&applied);
-                    let head = self.note.state().selection().head;
-                    self.snippets.on_cursor_moved(head);
                 }
                 cx.notify();
                 true

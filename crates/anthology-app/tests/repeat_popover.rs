@@ -6,7 +6,10 @@ use anthology_app::{
     bind_editor_keys, bind_quit, bind_workspace_keys,
 };
 use anthology_vault::dates::parse_interval;
-use gpui::{Entity, Modifiers, TestAppContext, VisualContext, VisualTestContext, point, px, size};
+use gpui::{
+    AppContext, Entity, EntityInputHandler, Modifiers, TestAppContext, VisualContext,
+    VisualTestContext, point, px, size,
+};
 use jiff::civil::{Date, date};
 
 const TODAY: Date = date(2026, 12, 15);
@@ -62,14 +65,42 @@ impl Opened<'_> {
             .read_with(self.cx, |ed, _| ed.note().text().text())
     }
 
+    fn caret(&mut self) -> usize {
+        self.editor
+            .read_with(self.cx, |ed, _| ed.note().text().cursor_offset())
+    }
+
     fn popover_open(&mut self) -> bool {
         self.editor
             .read_with(self.cx, |ed, _| ed.inline_date_popover().is_some())
     }
 
+    fn jump_after(&mut self, needle: &str) {
+        let at = self.text().find(needle).expect("needle") + needle.len();
+        self.editor.update(self.cx, |ed, cx| {
+            ed.jump_to_offset(at, cx);
+        });
+        self.cx.run_until_parked();
+    }
+
     fn keys(&mut self, keys: &str) {
         self.cx.simulate_keystrokes(keys);
         self.cx.run_until_parked();
+    }
+
+    fn type_text(&mut self, text: &str) {
+        let editor = self.editor.clone();
+        for ch in text.chars() {
+            let typed = ch.to_string();
+            self.cx
+                .update_window(self.cx.window_handle(), |_, window, app| {
+                    editor.update(app, |ed, cx| {
+                        ed.replace_text_in_range(None, &typed, window, cx);
+                    });
+                })
+                .expect("window");
+            self.cx.run_until_parked();
+        }
     }
 
     fn click_pill(&mut self, token: &str) {
@@ -85,6 +116,17 @@ impl Opened<'_> {
         self.cx.simulate_click(at, Modifiers::none());
         self.cx.run_until_parked();
         assert!(self.popover_open(), "clicking {token} opens its popover");
+    }
+
+    fn replace_query(&mut self, query: &str) {
+        self.keys("cmd-a");
+        self.type_text(query);
+        assert_eq!(
+            self.editor.read_with(self.cx, |ed, _| ed
+                .inline_popover_date_query()
+                .map(str::to_owned)),
+            Some(query.to_owned())
+        );
     }
 }
 
@@ -186,4 +228,40 @@ fn confirming_an_unchanged_repeat_pill_leaves_the_note_alone(cx: &mut TestAppCon
         assert_eq!(note.text(), body);
         assert!(!note.popover_open());
     }
+}
+
+#[gpui::test]
+fn every_weekday_moves_the_existing_sched_in_one_undo_step(cx: &mut TestAppContext) {
+    for (body, expected) in [
+        (
+            "# Note\r\n\r\n- [ ] Café @sched(2026-12-20) @every(2w) !high\r\n",
+            "# Note\r\n\r\n- [ ] Café @sched(2026-12-21) @every(1w) !high\r\n",
+        ),
+        (
+            "# Note\n\n- [ ] a\n  - [ ] 日本 @every(2w) text @sched(2026-12-20)\n",
+            "# Note\n\n- [ ] a\n  - [ ] 日本 @every(1w) text @sched(2026-12-21)\n",
+        ),
+    ] {
+        let mut note = open(cx, body);
+        note.click_pill("@every(2w)");
+        note.replace_query("every mon");
+        note.keys("enter");
+        assert_eq!(note.text(), expected);
+        let after_token = expected.find("@every(1w)").expect("token") + "@every(1w)".len();
+        assert_eq!(note.caret(), after_token);
+        note.keys("cmd-z");
+        assert_eq!(note.text(), body);
+    }
+}
+
+#[gpui::test]
+fn typed_every_weekday_moves_the_existing_sched(cx: &mut TestAppContext) {
+    let mut note = open(cx, "# Note\n\n- [ ] Run  @sched(2026-12-20)\n");
+    note.jump_after("Run ");
+    note.type_text("@every mon");
+    note.keys("enter");
+    assert_eq!(
+        note.text(),
+        "# Note\n\n- [ ] Run @every(1w) @sched(2026-12-21)\n"
+    );
 }

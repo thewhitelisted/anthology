@@ -113,6 +113,12 @@ pub struct DatePopoverState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DateWrite {
+    pub token: String,
+    pub moved_sched: Option<Date>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct PickedDay {
     query: String,
     date: Date,
@@ -459,6 +465,22 @@ impl DatePopoverState {
         }
     }
 
+    pub fn write(&self) -> Option<DateWrite> {
+        let reading = self.reading()?;
+        if let Ok(NlOutcome::Repeat { rule, sched }) = reading.outcome
+            && self.existing_sched.is_some()
+        {
+            return Some(DateWrite {
+                token: rule.to_string(),
+                moved_sched: self.sched_to_write(&reading.phrase, rule, sched),
+            });
+        }
+        self.canonical_token().map(|token| DateWrite {
+            token,
+            moved_sched: None,
+        })
+    }
+
     pub fn canonical_token(&self) -> Option<String> {
         match self.preview() {
             DatePopoverPreview::Valid {
@@ -601,6 +623,14 @@ pub fn is_task_line_at(content: &Content, doc: &Document, offset: usize) -> bool
 }
 
 pub fn existing_sched_on_line(content: &Content, doc: &Document, offset: usize) -> Option<Date> {
+    sched_token_on_line(content, doc, offset).map(|(_, date)| date)
+}
+
+pub fn sched_token_on_line(
+    content: &Content,
+    doc: &Document,
+    offset: usize,
+) -> Option<(Range<usize>, Date)> {
     let (line_idx, _) = content.line_column(offset).ok()?;
     let line_range = content.line_content_range(line_idx).ok()?;
     let full = content.text();
@@ -609,7 +639,8 @@ pub fn existing_sched_on_line(content: &Content, doc: &Document, offset: usize) 
         line_range.start >= span.start && line_range.start < span.end
     })?;
     let tokens = task_line_tokens(&block, &full, line_range.start..line_range.end);
-    tokens.sched.and_then(|(_, raw)| parse_date(&raw).ok())
+    let (span, raw) = tokens.sched?;
+    Some((span.start..span.end, parse_date(&raw).ok()?))
 }
 
 pub fn is_editable_date_pill(token: &str) -> bool {

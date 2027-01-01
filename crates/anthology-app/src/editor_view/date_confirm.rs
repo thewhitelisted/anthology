@@ -1,0 +1,62 @@
+use std::ops::Range;
+
+use anthology_text::Edit;
+use anthology_vault::dates::format_date;
+
+use super::EditorView;
+use crate::date_popover::{DatePopoverState, DatePopoverTrigger, sched_token_on_line};
+
+impl EditorView {
+    pub(super) fn write_date_popover(&mut self, date_pop: &DatePopoverState) -> bool {
+        let Some(write) = date_pop.write() else {
+            return false;
+        };
+        let range = self.date_popover_range(date_pop);
+        let moved = write.moved_sched.map(|date| {
+            let token = format!("@sched({})", format_date(date));
+            let state = self.note.state();
+            let found = state
+                .content()
+                .and_then(|c| sched_token_on_line(c, state.document(), range.start))
+                .map(|(span, _)| span)
+                .filter(|span| span.end <= range.start || span.start >= range.end);
+            (found, token)
+        });
+        let (token, sched_edit) = match moved {
+            Some((Some(span), sched)) => (write.token, Some(Edit::new(span, sched))),
+            Some((None, sched)) => (format!("{} {sched}", write.token), None),
+            None => (write.token, None),
+        };
+        let mut end = range.start + token.len();
+        if let Some(edit) = &sched_edit
+            && edit.range.end <= range.start
+        {
+            end = end + edit.text.len() - edit.range.len();
+        }
+        let mut edits = vec![Edit::new(range, token)];
+        edits.extend(sched_edit);
+        edits.sort_by_key(|edit| edit.range.start);
+        let applied = self.note.state().replace_ranges_with_edits(&edits);
+        if let Some(applied) = applied {
+            self.note.state().set_caret(end);
+            self.vim.mark_insert_session_external_edit();
+            self.vim.notify_edited(&applied);
+            self.vim.settle_normal_caret(&mut self.note.state());
+            self.snippets.on_edited(&applied);
+            let head = self.note.state().selection().head;
+            self.snippets.on_cursor_moved(head);
+        }
+        true
+    }
+
+    fn date_popover_range(&self, date_pop: &DatePopoverState) -> Range<usize> {
+        match date_pop.trigger() {
+            DatePopoverTrigger::InlineAt { trigger_start } => {
+                let caret = self.note.text().cursor_offset();
+                *trigger_start..caret.max(*trigger_start)
+            }
+            DatePopoverTrigger::ReplaceToken { range } => range.clone(),
+            DatePopoverTrigger::InsertAt { offset } => *offset..*offset,
+        }
+    }
+}
