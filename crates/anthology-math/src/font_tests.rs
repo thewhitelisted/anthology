@@ -658,6 +658,13 @@ fn marks_and_joiners_stay_in_the_run_of_their_base() {
             vec![(MathFont::Text, "a\u{200D}b\u{200C}c")],
         ),
         ("\\text{∈\u{200D}}", vec![(MathFont::Math, "∈\u{200D}")]),
+        ("\\text{\u{200D}a}", vec![(MathFont::Text, "a")]),
+        ("\\text{\u{200C}\u{200D}∈}", vec![(MathFont::Math, "∈")]),
+        (
+            "\\text{\u{200D}\u{301}}",
+            vec![(MathFont::Text, "\u{200D}\u{301}")],
+        ),
+        ("\\text{\u{200D}}", vec![]),
         ("\\textbf{∈\u{301}}", vec![(MathFont::Math, "∈\u{301}")]),
     ] {
         let rendered = render(tex, MathStyle::Inline);
