@@ -50,7 +50,7 @@ const CONSTRUCTS: [(Class, &str); 8] = [
     ),
 ];
 
-const TEX_GAPS: [(&str, &[f32]); 104] = [
+const TEX_GAPS: [(&str, &[f32]); 105] = [
     (r"x+y", &[0.232, 0.222]),
     (r"x-y=z", &[0.232, 0.222, 0.293, 0.278]),
     (r"-x", &[0.000]),
@@ -139,6 +139,7 @@ const TEX_GAPS: [(&str, &[f32]); 104] = [
     (r"\sum x", &[0.167]),
     (r"f\sum x", &[0.187, 0.167]),
     (r"\limsup x", &[0.167]),
+    (r"f\lim x", &[0.167, 0.167]),
     (r"\scriptstyle a+c=b", &[0.000, 0.000, 0.000, 0.000]),
     (r"\scriptstyle a,b", &[0.000, 0.000]),
     (r"\scriptstyle a\sin b", &[0.117, 0.117]),
@@ -336,5 +337,57 @@ fn explicit_space_is_reserved() {
     ] {
         let rendered = render(tex, MathStyle::Inline);
         close(rendered.width / SIZE, width, tex);
+    }
+}
+
+#[test]
+fn explicit_space_in_scripts_is_the_one_tex_leaves() {
+    for (tex, expected) in [
+        (r"x^{a\colon b}", vec![0.078, 0.233]),
+        (r"x_{a\colon b}", vec![0.078, 0.233]),
+        (r"x^{a\implies b}", vec![0.194, 0.194]),
+        (r"x^{a\quad b}", vec![1.0]),
+        (r"x^{a\ b}", vec![0.233]),
+    ] {
+        let actual = gaps(&render(tex, MathStyle::Inline));
+        assert_eq!(actual.len(), expected.len() + 1, "{tex}");
+        for (actual, expected) in actual[1..].iter().zip(expected) {
+            close(*actual, expected, tex);
+        }
+    }
+}
+
+#[test]
+fn glyphs_have_the_size_of_their_style() {
+    for (tex, expected) in [
+        (r"\scriptstyle a", 0.7),
+        (r"\scriptstyle\textstyle a", 1.0),
+        (r"\frac{a}{2}", 0.72),
+    ] {
+        let rendered = render(tex, MathStyle::Inline);
+        let size = rendered
+            .primitives
+            .iter()
+            .find_map(|primitive| match primitive {
+                MathPrimitive::GlyphRun { font_size, .. } => Some(*font_size),
+                _ => None,
+            });
+        close(size.unwrap_or_default() / SIZE, expected, tex);
+    }
+}
+
+#[test]
+fn a_rule_over_negative_space_has_no_width() {
+    for tex in [r"\overline{\!}", r"\underline{\!}"] {
+        let rendered = render(tex, MathStyle::Inline);
+        let widths: Vec<f32> = rendered
+            .primitives
+            .iter()
+            .filter_map(|primitive| match primitive {
+                MathPrimitive::Rule { width, .. } => Some(*width),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(widths, [0.0], "{tex}");
     }
 }
