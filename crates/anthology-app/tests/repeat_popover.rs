@@ -299,6 +299,22 @@ fn a_popover_never_writes_over_text_that_changed_beneath_it(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn a_hand_typed_token_closes_the_popover(cx: &mut TestAppContext) {
+    let mut note = open(cx, "# Note\n\n- [ ] Run \n");
+    note.jump_after("Run ");
+    note.type_text("@every(2w)");
+    assert_eq!(note.text(), "# Note\n\n- [ ] Run @every(2w)\n");
+    assert!(!note.popover_open());
+    note.keys("enter");
+    assert!(
+        note.text()
+            .starts_with("# Note\n\n- [ ] Run @every(2w)\n- [ ] "),
+        "{:?}",
+        note.text()
+    );
+}
+
+#[gpui::test]
 fn a_date_set_right_after_a_word_still_counts(cx: &mut TestAppContext) {
     let mut note = open(cx, "# Note\n\n- [ ] Run fast\n");
     note.jump_after("Run");

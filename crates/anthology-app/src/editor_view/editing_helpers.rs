@@ -52,6 +52,10 @@ pub(super) fn auto_close_pair(ch: u8) -> Option<u8> {
     }
 }
 
+pub(super) fn is_closed_token(typed: &str) -> bool {
+    typed.contains('(') && typed.ends_with(')')
+}
+
 pub(super) fn is_closing_delim(ch: u8) -> bool {
     matches!(ch, b')' | b']' | b'}' | b'"' | b'`' | b'$')
 }

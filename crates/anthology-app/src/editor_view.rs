@@ -72,7 +72,7 @@ mod editing_helpers;
 mod math_paint;
 
 use editing_helpers::{
-    auto_close_pair, is_closing_delim, is_escaped_at, is_in_code_or_verbatim,
+    auto_close_pair, is_closed_token, is_closing_delim, is_escaped_at, is_in_code_or_verbatim,
     next_char_allows_autoclose, normalize_paste_line_endings, paste_url_over_selection,
 };
 use math_paint::{MathPaintItem, math_paint_items};
@@ -1253,7 +1253,7 @@ impl EditorView {
                         false
                     } else {
                         let query = &text[query_start..caret];
-                        if query.contains('\n') {
+                        if query.contains('\n') || is_closed_token(query) {
                             false
                         } else {
                             date_pop.set_query(query);
@@ -1797,6 +1797,7 @@ impl EditorView {
             self.note.state().set_caret(caret + 1);
             self.snippets
                 .on_cursor_moved(self.note.state().selection().head);
+            self.sync_inline_popover_after_edit();
             return true;
         }
 
