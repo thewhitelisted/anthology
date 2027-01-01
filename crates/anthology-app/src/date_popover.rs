@@ -282,7 +282,9 @@ impl DatePopoverState {
     }
 
     pub fn suggestions(&self) -> Vec<(String, Date)> {
-        if !matches!(self.preview(), DatePopoverPreview::Invalid { .. }) {
+        if self.effective_kind() == DatePopoverKind::Repeat
+            || !matches!(self.preview(), DatePopoverPreview::Invalid { .. })
+        {
             return Vec::new();
         }
         let mut candidates = Vec::new();

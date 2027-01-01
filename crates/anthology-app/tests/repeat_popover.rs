@@ -3,6 +3,10 @@ use jiff::civil::{Date, date};
 
 const TODAY: Date = date(2026, 12, 15);
 
+fn token_state(raw: &str, sched: Option<Date>) -> DatePopoverState {
+    DatePopoverState::for_token(0..raw.len(), raw, TODAY, sched)
+}
+
 #[test]
 fn repeat_kind_reads_a_bare_interval_or_weekday_as_a_repeat() {
     for (query, expected) in [
@@ -29,5 +33,14 @@ fn repeat_kind_never_writes_a_plain_date() {
             "{query}: {:?}",
             pop.preview()
         );
+    }
+}
+
+#[test]
+fn an_invalid_repeat_offers_no_dates() {
+    for raw in ["@every(0w)", "@after(x)", "@every()"] {
+        let pop = token_state(raw, None);
+        assert!(matches!(pop.preview(), DatePopoverPreview::Invalid { .. }));
+        assert_eq!(pop.suggestions(), Vec::new(), "{raw}");
     }
 }
