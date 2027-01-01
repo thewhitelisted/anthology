@@ -1,8 +1,21 @@
 pub struct Job {
     pub key: &'static str,
     pub name: &'static str,
+    pub draft_name: Option<&'static str>,
     pub keys: &'static str,
     pub steps: &'static [&'static str],
+}
+
+impl Job {
+    pub fn yaml_name(&self) -> String {
+        match self.draft_name {
+            None => self.name.to_owned(),
+            Some(draft) => format!(
+                "${{{{ github.event.pull_request.draft && '{draft}' || '{}' }}}}",
+                self.name
+            ),
+        }
+    }
 }
 
 pub const LINUX_CLIPPY: &str = "run: >-\n  cargo clippy -p anthology-parse -p anthology-math \
@@ -43,6 +56,7 @@ pub const REQUIRED_JOBS: &[Job] = &[
     Job {
         key: "fast",
         name: "Fast checks",
+        draft_name: None,
         keys: LINUX_KEYS,
         steps: &[
             "run: cargo run --locked -p check-house-rules -- --pr-check",
@@ -55,18 +69,21 @@ pub const REQUIRED_JOBS: &[Job] = &[
     Job {
         key: "rust-linux",
         name: "Rust on Linux",
+        draft_name: None,
         keys: LINUX_KEYS,
         steps: &[LINUX_CLIPPY, LINUX_TESTS],
     },
     Job {
         key: "rust-lean-linux",
         name: "Rust-Lean on Linux",
+        draft_name: None,
         keys: LINUX_KEYS,
         steps: &["run: cargo run --locked -p check-house-rules -- --compare linux"],
     },
     Job {
         key: "same-tree",
         name: "Same tree",
+        draft_name: None,
         keys: "runs-on: ubuntu-latest\n\
                if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n\
                permissions:\n  actions: read\n  contents: read\n\
@@ -79,18 +96,21 @@ pub const REQUIRED_JOBS: &[Job] = &[
     Job {
         key: "rust-macos",
         name: "Rust on macOS",
+        draft_name: None,
         keys: MACOS_KEYS,
         steps: &[MACOS_CLIPPY, MACOS_TESTS],
     },
     Job {
         key: "rust-lean-macos",
         name: "Rust-Lean on macOS",
+        draft_name: None,
         keys: MACOS_KEYS,
         steps: &["run: cargo run --locked -p check-house-rules -- --compare macos"],
     },
     Job {
         key: "lean",
         name: "Lean",
+        draft_name: None,
         keys: LINUX_KEYS,
         steps: &[
             "run: lake build\nworking-directory: lean",
@@ -100,6 +120,7 @@ pub const REQUIRED_JOBS: &[Job] = &[
     Job {
         key: "gate",
         name: "Merge gate",
+        draft_name: Some("Draft checks"),
         keys: "runs-on: ubuntu-latest\nif: always()\nneeds: [fast, rust-linux, rust-lean-linux, \
                lean, same-tree, rust-macos, rust-lean-macos]",
         steps: &[
@@ -110,12 +131,14 @@ pub const REQUIRED_JOBS: &[Job] = &[
     Job {
         key: "rust",
         name: "Rust",
+        draft_name: Some("Draft checks (Rust)"),
         keys: REPEAT_KEYS,
         steps: &[REPEAT_STEP],
     },
     Job {
         key: "rust-lean",
         name: "Rust-Lean",
+        draft_name: Some("Draft checks (Rust-Lean)"),
         keys: REPEAT_KEYS,
         steps: &[REPEAT_STEP],
     },
@@ -125,8 +148,8 @@ pub const HEADER: &str = "run-name: \"${{ github.event_name == 'pull_request' &&
      format('{0} [tested {1}]', github.event.pull_request.title, github.sha) || '' }}\"\n\
      permissions:\n  contents: read\n\
      concurrency:\n  \
-     group: ${{ github.workflow }}-${{ github.ref }}${{ github.run_attempt > 1 && \
-     format('-again-{0}', github.run_id) || '' }}\n  \
+     group: ${{ github.workflow }}-${{ github.ref }}${{ (github.ref == 'refs/heads/main' \
+     || github.run_attempt > 1) && format('-{0}', github.run_id) || '' }}\n  \
      cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}\n";
 
 pub const RETRY_HEADER: &str = "on:\n  workflow_run:\n    workflows: [CI]\n    types: [completed]\n\
@@ -137,6 +160,7 @@ pub const RETRY_HEADER: &str = "on:\n  workflow_run:\n    workflows: [CI]\n    t
 pub const RETRY_JOB: Job = Job {
     key: "retry",
     name: "Retry dropped macOS jobs",
+    draft_name: None,
     keys: "runs-on: ubuntu-latest\nif: >-\n  \
            github.event.workflow_run.conclusion == 'failure' \
            && github.event.workflow_run.run_attempt == 1 \
@@ -144,7 +168,8 @@ pub const RETRY_JOB: Job = Job {
            permissions:\n  actions: write\n  checks: read\n  contents: read",
     steps: &[
         "uses: actions/checkout@v4\nwith:\n  persist-credentials: false",
-        "run: cargo run --locked -p check-house-rules -- --retry-dropped \"$RUN\"\n\
+        "run: cargo build --locked -p check-house-rules",
+        "run: target/debug/check-house-rules --retry-dropped \"$RUN\"\n\
          env:\n  GH_TOKEN: ${{ github.token }}\n  RUN: ${{ github.event.workflow_run.id }}",
     ],
 };

@@ -51,10 +51,11 @@ pub fn dropped_jobs(
         return Err("the run was already tried again".to_owned());
     }
     let number = this["run_number"].as_u64().ok_or("the run has no number")?;
-    let superseded = runs.iter().any(|other| {
-        other["head_branch"] == this["head_branch"]
-            && other["run_number"].as_u64().is_none_or(|n| n > number)
-    });
+    let superseded = this["event"] != "push"
+        && runs.iter().any(|other| {
+            other["head_branch"] == this["head_branch"]
+                && other["run_number"].as_u64().is_none_or(|n| n > number)
+        });
     if superseded {
         return Err("the branch has a newer run".to_owned());
     }
@@ -94,11 +95,12 @@ mod tests {
             "runs": {"workflow_runs": [
                 {"id": 11, "run_number": 7, "head_branch": "other"},
                 {
-                    "id": 10, "run_number": 6, "run_attempt": 1, "head_branch": "main",
+                    "id": 10, "run_number": 6, "run_attempt": 1, "head_branch": "fix",
+                    "event": "pull_request",
                     "path": workflow::PATH, "status": "completed", "conclusion": "failure",
                     "head_repository": {"full_name": "o/r"},
                 },
-                {"id": 9, "run_number": 5, "head_branch": "main"},
+                {"id": 9, "run_number": 5, "head_branch": "fix"},
             ]},
         })
     }
@@ -123,6 +125,24 @@ mod tests {
         let mut no_runner = world();
         no_runner["jobs"]["jobs"][1]["runner_id"] = json!(null);
         assert!(found(&no_runner).is_ok());
+    }
+
+    #[test]
+    fn a_newer_push_to_main_does_not_stop_the_retry() {
+        let mut newer = world();
+        newer["runs"]["workflow_runs"][0]["head_branch"] = json!("fix");
+        assert!(found(&newer).is_err());
+        newer["runs"]["workflow_runs"][1]["event"] = json!("push");
+        assert!(found(&newer).is_ok());
+    }
+
+    #[test]
+    fn a_dropped_job_that_is_not_on_macos_is_not_tried_again() {
+        for name in ["Lean", "Rust on Linux", FOLLOWERS[0]] {
+            let mut other = world();
+            other["jobs"]["jobs"][1]["name"] = json!(name);
+            assert_eq!(found(&other), Err(format!("{name} ended with cancelled")));
+        }
     }
 
     #[test]
@@ -201,7 +221,7 @@ mod tests {
             ),
             (
                 "/runs/workflow_runs/0/head_branch",
-                json!("main"),
+                json!("fix"),
                 "newer run",
             ),
         ] {

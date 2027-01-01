@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}${{ github.run_attempt > 1 && format('-again-{0}', github.run_id) || '' }}
+  group: ${{ github.workflow }}-${{ github.ref }}${{ (github.ref == 'refs/heads/main' || github.run_attempt > 1) && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
@@ -331,7 +331,7 @@ jobs:
         run: tools/lean-audit.sh --merge-gate
 
   gate:
-    name: Merge gate
+    name: ${{ github.event.pull_request.draft && 'Draft checks' || 'Merge gate' }}
     needs: [fast, rust-linux, rust-lean-linux, lean, same-tree, rust-macos, rust-lean-macos]
     if: always()
     runs-on: ubuntu-latest
@@ -352,7 +352,7 @@ jobs:
         run: cargo run --locked -p check-house-rules -- --merge-gate
 
   rust:
-    name: Rust
+    name: ${{ github.event.pull_request.draft && 'Draft checks (Rust)' || 'Rust' }}
     needs: gate
     if: always()
     runs-on: ubuntu-latest
@@ -362,7 +362,7 @@ jobs:
         run: test "${{ needs.gate.result }}" = success
 
   rust-lean:
-    name: Rust-Lean
+    name: ${{ github.event.pull_request.draft && 'Draft checks (Rust-Lean)' || 'Rust-Lean' }}
     needs: gate
     if: always()
     runs-on: ubuntu-latest

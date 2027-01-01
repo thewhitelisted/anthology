@@ -110,8 +110,12 @@ fn look_for_same_tree() -> Result<String, String> {
     }
     let repository = variable("GITHUB_REPOSITORY")?;
     let pushed = variable("GITHUB_SHA")?;
+    let this_run = variable("GITHUB_RUN_ID")?;
+    let this_run: u64 = this_run
+        .parse()
+        .map_err(|error| format!("{this_run:?}: {error}"))?;
     let output = variable("GITHUB_OUTPUT")?;
-    match same_tree::proof(&repository, &pushed, &github::api) {
+    match same_tree::proof(&repository, &pushed, this_run, &github::api) {
         Ok(proof) => {
             OpenOptions::new()
                 .append(true)

@@ -37,9 +37,8 @@ pub fn verdict(event: Event, needs: &Value) -> Result<String, String> {
         return Err(format!("not passed: {}", linux.join(", ")));
     }
     if event == Event::DraftPullRequest {
-        return Err(
-            "a draft does not run the macOS jobs, so it cannot pass: mark it ready for review"
-                .to_owned(),
+        return Ok(
+            "the Linux jobs passed; the macOS jobs wait until the draft is ready".to_owned(),
         );
     }
     let macos = not_passed(MACOS);
@@ -81,16 +80,15 @@ mod tests {
     ];
 
     #[test]
-    fn a_draft_fails_and_the_run_after_it_is_ready_must_run_the_macos_jobs() {
+    fn a_draft_needs_the_linux_jobs_and_the_run_after_it_is_ready_the_macos_jobs_too() {
         let draft = json!({"pull_request": {"draft": true}});
         let ready = json!({"pull_request": {"draft": false}});
         let draft = event("pull_request", "refs/pull/197/merge", &draft).expect("draft");
         let ready = event("pull_request", "refs/pull/197/merge", &ready).expect("ready");
         let skipped = needs("skipped", "skipped", json!(null));
-        assert!(verdict(draft, &skipped).is_err());
+        assert!(verdict(draft, &skipped).is_ok());
         assert!(verdict(ready, &skipped).is_err());
         assert!(verdict(ready, &needs("success", "skipped", json!(null))).is_ok());
-        assert!(verdict(draft, &needs("success", "success", json!("true"))).is_err());
     }
 
     #[test]
@@ -123,6 +121,9 @@ mod tests {
         }
         for event in EVENTS {
             for job in LINUX.iter().chain(MACOS) {
+                if event == Event::DraftPullRequest && MACOS.contains(job) {
+                    continue;
+                }
                 for bad in ["failure", "cancelled", "skipped", "", "Success"] {
                     let mut changed = good.clone();
                     changed[*job]["result"] = json!(bad);
@@ -142,7 +143,7 @@ mod tests {
     #[test]
     fn skipped_macos_jobs_pass_only_on_main_with_a_proof() {
         let proved = needs("skipped", "success", json!("true"));
-        for event in EVENTS {
+        for event in [Event::PullRequest, Event::PushToMain, Event::Other] {
             assert_eq!(
                 verdict(event, &proved).is_ok(),
                 event == Event::PushToMain,

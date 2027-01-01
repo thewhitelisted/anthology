@@ -1,13 +1,17 @@
+use jiff::SignedDuration;
 use serde_json::Value;
 
-use crate::github::{MACOS_JOBS, has_runner, has_steps, latest_jobs, list, must_be};
+use crate::github::{MACOS_JOBS, has_runner, has_steps, latest_jobs, list, must_be, time};
 use crate::workflow;
 
 const TESTED: &str = " [tested ";
 
+const OLDEST: SignedDuration = SignedDuration::from_hours(24);
+
 pub fn proof(
     repository: &str,
     pushed: &str,
+    this_run: u64,
     get: &dyn Fn(&str) -> Result<Value, String>,
 ) -> Result<String, String> {
     let pushed = commit(repository, pushed, get)?;
@@ -35,6 +39,10 @@ pub fn proof(
             tested.tree, pushed.tree
         ));
     }
+    let now = time(
+        &get(&format!("repos/{repository}/actions/runs/{this_run}"))?,
+        "run_started_at",
+    )?;
     let jobs = latest_jobs(repository, id, get)?;
     for name in MACOS_JOBS {
         let named: Vec<&Value> = jobs.iter().filter(|job| job["name"] == *name).collect();
@@ -46,6 +54,12 @@ pub fn proof(
             .map_err(|reason| format!("{name} in run {id}: {reason}"))?;
         if !has_runner(job) || !job["steps"].is_array() || !has_steps(job) {
             return Err(format!("{name} in run {id} never ran"));
+        }
+        let age = now.duration_since(time(job, "started_at")?);
+        if age.is_negative() || age > OLDEST {
+            return Err(format!(
+                "{name} in run {id} started {age:#} before this run"
+            ));
         }
     }
     Ok(format!("run {id} passed on the same tree {}", pushed.tree))
@@ -112,6 +126,7 @@ mod tests {
     fn job(name: &str) -> Value {
         json!({
             "name": name, "status": "completed", "conclusion": "success", "runner_id": 7,
+            "started_at": "2026-12-31T14:00:00Z",
             "steps": [{"name": "Set up job", "conclusion": "success"}],
         })
     }
@@ -129,6 +144,7 @@ mod tests {
                 },
                 {"id": 8, "run_number": 1, "conclusion": "failure"},
             ]},
+            "now": {"run_started_at": "2027-01-01T14:00:00Z"},
             "jobs": {"total_count": 3, "jobs": [job("Lean"), job(MACOS_JOBS[0]), job(MACOS_JOBS[1])]},
         })
     }
@@ -143,6 +159,8 @@ mod tests {
             "tested"
         } else if path == runs {
             "runs"
+        } else if path == "repos/o/r/actions/runs/20" {
+            "now"
         } else if path == "repos/o/r/actions/runs/9/jobs?filter=latest&per_page=100" {
             "jobs"
         } else {
@@ -152,7 +170,7 @@ mod tests {
     }
 
     fn proved(world: &Value) -> Result<String, String> {
-        proof("o/r", PUSHED, &|path| answer(world, path))
+        proof("o/r", PUSHED, 20, &|path| answer(world, path))
     }
 
     #[test]
@@ -246,6 +264,28 @@ mod tests {
             ("/jobs/jobs/1/runner_id", json!(null), "never ran"),
             ("/jobs/jobs/1/steps", json!([]), "never ran"),
             ("/jobs/jobs/1/steps", json!(null), "never ran"),
+            (
+                "/jobs/jobs/1/started_at",
+                json!("2026-12-31T13:59:59Z"),
+                "before this run",
+            ),
+            (
+                "/jobs/jobs/2/started_at",
+                json!("2026-12-31T13:59:59Z"),
+                "before this run",
+            ),
+            (
+                "/jobs/jobs/1/started_at",
+                json!("2027-01-01T14:00:01Z"),
+                "before this run",
+            ),
+            ("/jobs/jobs/1/started_at", json!(null), "not a time"),
+            ("/now/run_started_at", json!("today"), "not a time"),
+            (
+                "/now/run_started_at",
+                json!("2027-01-01T14:00:01Z"),
+                "before this run",
+            ),
         ] {
             let mut changed = world();
             *changed.pointer_mut(at).expect("the field exists") = value;
@@ -256,7 +296,7 @@ mod tests {
 
     #[test]
     fn an_error_in_any_request_is_not_a_proof() {
-        for broken in ["pushed", "tested", "runs", "jobs"] {
+        for broken in ["pushed", "tested", "runs", "now", "jobs"] {
             let good = world();
             let get = |path: &str| {
                 let found = answer(&good, path)?;
@@ -266,7 +306,7 @@ mod tests {
                 Ok(found)
             };
             assert_eq!(
-                proof("o/r", PUSHED, &get),
+                proof("o/r", PUSHED, 20, &get),
                 Err("HTTP 403".to_owned()),
                 "{broken}"
             );

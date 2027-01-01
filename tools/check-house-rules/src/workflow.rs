@@ -63,6 +63,14 @@ pub fn violations(workflow: &str) -> Vec<String> {
                     required.name, required.key
                 ));
             }
+            if required.draft_name.is_some() && job["name"] != Yaml::String(required.yaml_name()) {
+                found.push(format!(
+                    "{PATH}: the job {} must have this name, so that a draft does not report the \
+                     check that a merge waits for: {}",
+                    required.name,
+                    required.yaml_name()
+                ));
+            }
             found.extend(job_violations(PATH, required, job));
         } else {
             found.push(format!(
@@ -90,6 +98,15 @@ pub fn retry_violations(workflow: &str) -> Vec<String> {
     }
     let job = &workflow["jobs"][RETRY_JOB.key];
     found.extend(job_violations(RETRY_PATH, &RETRY_JOB, job));
+    let steps = job["steps"].as_vec().map_or(0, Vec::len);
+    if steps != RETRY_JOB.steps.len() {
+        found.push(format!(
+            "{RETRY_PATH}: the job {} holds a write token, so it may have only its {} steps, not \
+             {steps}",
+            RETRY_JOB.key,
+            RETRY_JOB.steps.len()
+        ));
+    }
     found
 }
 
@@ -108,7 +125,12 @@ fn header_violations(path: &str, rule: &str, workflow: &Yaml, header: &str) -> V
 fn shown_name<'a>(key: &'a Yaml, job: &'a Yaml) -> Option<&'a str> {
     match &job["name"] {
         Yaml::BadValue | Yaml::Null => key.as_str(),
-        name => name.as_str(),
+        name => name.as_str().map(|name| {
+            REQUIRED_JOBS
+                .iter()
+                .find(|required| required.yaml_name() == name)
+                .map_or(name, |required| required.name)
+        }),
     }
 }
 
@@ -224,11 +246,15 @@ mod tests {
         violations(&good.replace(from, to))
     }
 
+    fn name_line(job_name: &str) -> String {
+        let job = REQUIRED_JOBS.iter().find(|job| job.name == job_name);
+        let name = job.expect("a required job").yaml_name();
+        format!("    name: {name}\n")
+    }
+
     fn section(job_name: &str) -> String {
         let good = ci();
-        let start = good
-            .find(&format!("    name: {job_name}\n"))
-            .expect("job header exists");
+        let start = good.find(&name_line(job_name)).expect("job header exists");
         let mut lines = good[start..].split_inclusive('\n');
         lines
             .by_ref()
@@ -343,11 +369,12 @@ mod tests {
     #[test]
     fn the_required_jobs_keep_their_names_and_keys() {
         for Job { name: job, key, .. } in REQUIRED_JOBS {
-            let name = format!("    name: {job}\n");
+            let name = name_line(job);
             for to in [
                 format!("    name: {job} checks\n"),
                 format!("    name: {}\n", job.to_uppercase()),
                 format!("    name: {job} ${{{{ matrix.os }}}}\n"),
+                format!("{name}    steps: []\n  copy:\n    name: {job}\n"),
                 format!("{name}    steps: []\n  copy:\n{name}"),
             ] {
                 assert_eq!(changed(&name, &to), [job_name_violation(job)], "{to}");
@@ -355,6 +382,26 @@ mod tests {
             let found = changed(&format!("  {key}:\n{name}"), &format!("  other:\n{name}"));
             assert_eq!(found.len(), 1, "{found:?}");
             assert!(found[0].contains(&format!("must have the key `{key}`")));
+        }
+    }
+
+    #[test]
+    fn a_draft_never_reports_a_check_that_a_merge_waits_for() {
+        let on_drafts: Vec<&Job> = REQUIRED_JOBS
+            .iter()
+            .filter(|job| job.draft_name.is_some())
+            .collect();
+        assert_eq!(
+            on_drafts.iter().map(|job| job.name).collect::<Vec<_>>(),
+            FOLLOWERS
+        );
+        for job in on_drafts {
+            let draft = job.draft_name.expect("a name for drafts");
+            assert!(REQUIRED_JOBS.iter().all(|other| other.name != draft));
+            let plain = format!("    name: {}\n", job.name);
+            let found = changed(&name_line(job.name), &plain);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0].contains("must have this name"), "{}", found[0]);
         }
     }
 
@@ -437,7 +484,16 @@ mod tests {
                 "  cancel-in-progress: true\n",
                 "concurrency",
             ),
-            ("github.run_attempt > 1 && ", "", "concurrency"),
+            (
+                "(github.ref == 'refs/heads/main' || github.run_attempt > 1)",
+                "github.run_attempt > 1",
+                "concurrency",
+            ),
+            (
+                "(github.ref == 'refs/heads/main' || github.run_attempt > 1)",
+                "github.ref == 'refs/heads/main'",
+                "concurrency",
+            ),
         ] {
             let found = changed(from, to);
             assert_eq!(found.len(), 1, "{to}: {found:?}");
@@ -472,6 +528,10 @@ mod tests {
                 "cancel-in-progress: ${{ true }}",
             ),
             ("jobs:\n", "jobs:\n  other:\n    steps: []\n"),
+            (
+                "    steps:\n",
+                "    steps:\n      - uses: dtolnay/rust-toolchain@stable\n",
+            ),
         ] {
             assert_eq!(good.matches(from).count(), 1, "{from}");
             let found = retry_violations(&good.replace(from, to));
@@ -563,7 +623,7 @@ mod tests {
         let places = [
             ("jobs:\n", "", "the workflow"),
             ("    name: Rust on macOS\n", "    ", "the job Rust on macOS"),
-            ("    name: Merge gate\n", "    ", "the job Merge gate"),
+            (&name_line("Merge gate"), "    ", "the job Merge gate"),
             ("    name: Lean\n", "    ", "the job Lean"),
         ];
         for (at, indent, place) in places {

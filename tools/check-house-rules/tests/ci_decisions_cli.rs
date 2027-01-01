@@ -32,6 +32,7 @@ impl Runner {
             .env("PATH", format!("{}:{path}", self.dir.display()))
             .env("GITHUB_REPOSITORY", "o/r")
             .env("GITHUB_SHA", PUSHED)
+            .env("GITHUB_RUN_ID", "20")
             .env("GITHUB_REF", "refs/heads/main")
             .env("GITHUB_EVENT_NAME", "push")
             .env("GITHUB_EVENT_PATH", self.dir.join("event.json"))
@@ -58,7 +59,7 @@ fn gh_that_knows_a_passed_run() -> String {
     };
     let job = |name: &str| {
         format!(
-            r#"{{"name":"{name}","status":"completed","conclusion":"success","runner_id":3,"steps":[{{}}]}}"#
+            r#"{{"name":"{name}","status":"completed","conclusion":"success","runner_id":3,"started_at":"2026-12-31T14:00:00Z","steps":[{{}}]}}"#
         )
     };
     format!(
@@ -66,6 +67,7 @@ fn gh_that_knows_a_passed_run() -> String {
 */git/commits/{PUSHED}) echo '{}' ;;
 */git/commits/{TESTED}) echo '{}' ;;
 */ci.yml/runs*) echo '{{"workflow_runs":[{{"id":9,"run_number":1,"event":"pull_request","path":".github/workflows/ci.yml","head_sha":"{HEAD}","head_repository":{{"full_name":"o/r"}},"status":"completed","conclusion":"success","display_title":"fix: a [tested {TESTED}]"}}]}}' ;;
+*/actions/runs/20) echo '{{"run_started_at":"2026-12-31T15:00:00Z"}}' ;;
 */runs/9/jobs*) echo '{{"total_count":2,"jobs":[{},{}]}}' ;;
 *) exit 1 ;;
 esac"#,
@@ -125,7 +127,13 @@ fn needs(macos: &str) -> String {
 fn the_merge_gate_exits_with_the_verdict() {
     let pull_request = |draft: bool| format!(r#"{{"pull_request":{{"draft":{draft}}}}}"#);
     for (name, event, needs, passes) in [
-        ("draft", pull_request(true), needs("skipped"), false),
+        ("draft", pull_request(true), needs("skipped"), true),
+        (
+            "ready_skipped",
+            pull_request(false),
+            needs("skipped"),
+            false,
+        ),
         ("ready", pull_request(false), needs("success"), true),
         ("dropped", pull_request(false), needs("cancelled"), false),
         ("no_event", String::new(), needs("success"), false),

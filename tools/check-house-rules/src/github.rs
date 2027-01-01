@@ -1,5 +1,6 @@
 use std::process::Command;
 
+use jiff::Timestamp;
 use serde_json::Value;
 
 pub const MACOS_JOBS: &[&str] = &["Rust on macOS", "Rust-Lean on macOS"];
@@ -39,6 +40,12 @@ pub fn must_be(value: &Value, key: &str, wanted: &str) -> Result<(), String> {
     }
     let found = found.map_or_else(|| "missing".to_owned(), Value::to_string);
     Err(format!("{key} is {found}, not {wanted:?}"))
+}
+
+pub fn time(value: &Value, key: &str) -> Result<Timestamp, String> {
+    let text = value[key].as_str().unwrap_or_default();
+    text.parse()
+        .map_err(|error| format!("{key} is not a time: {error}"))
 }
 
 pub fn list<'a>(answer: &'a Value, key: &str) -> Result<&'a [Value], String> {

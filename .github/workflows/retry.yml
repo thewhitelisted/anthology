@@ -30,14 +30,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Fetch dependencies
-        run: cargo fetch --locked
+      - name: Build the check without the token
+        run: cargo build --locked -p check-house-rules
 
       - name: Retry once if a macOS job never got a runner
         env:
           GH_TOKEN: ${{ github.token }}
           RUN: ${{ github.event.workflow_run.id }}
-        run: cargo run --locked -p check-house-rules -- --retry-dropped "$RUN"
+        run: target/debug/check-house-rules --retry-dropped "$RUN"
