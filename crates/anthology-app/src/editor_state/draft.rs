@@ -1,10 +1,14 @@
-use std::path::{Path, PathBuf};
+use std::io;
+use std::ops::Range;
+use std::path::{Component, Path, PathBuf};
 
+use anthology_parse::{BlockKind, parse};
 use anthology_text::TextBuffer;
 use anthology_vault::disk_guard::{self, SaveError, SaveOutcome};
 use anthology_vault::links::Volume;
 
 use super::{BufferState, DocumentSource, EditorSaveError, EditorState};
+use crate::draft_recovery::{DraftRecord, DraftRecoveryStore, StoredDraft};
 use crate::links_ui::{existing_folder_keys, sanitize_note_stem, truncate_grapheme_safe};
 
 const DRAFT_MAX_STEM_CHARS: usize = 60;
@@ -53,7 +57,7 @@ fn extract_atx_heading(line: &str) -> Option<&str> {
     (!content.is_empty()).then_some(content)
 }
 
-fn sanitize_draft_stem(raw: &str) -> String {
+fn sanitize_draft_stem(raw: &str) -> Option<String> {
     let filtered: String = raw
         .chars()
         .filter(|&c| {
@@ -61,33 +65,54 @@ fn sanitize_draft_stem(raw: &str) -> String {
         })
         .collect();
     let collapsed = filtered.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.trim_matches(['.', ' ']).is_empty() {
+        return None;
+    }
     let stem = sanitize_note_stem(&collapsed, 0);
     let cap = stem
         .char_indices()
         .nth(DRAFT_MAX_STEM_CHARS)
         .map_or(stem.len(), |(at, _)| at);
-    truncate_grapheme_safe(&stem, cap)
-        .trim_end_matches(['.', ' '])
-        .to_owned()
+    let capped = truncate_grapheme_safe(&stem, cap).trim_end_matches(['.', ' ']);
+    (!capped.is_empty()).then(|| capped.to_owned())
+}
+
+fn lines_outside_fences(text: &str) -> Vec<&str> {
+    let document = parse(text);
+    let fences: Vec<Range<usize>> = document
+        .blocks()
+        .iter()
+        .flat_map(|block| block.nodes())
+        .filter(|node| matches!(node.kind, BlockKind::FencedCode { .. }))
+        .map(|node| node.span.start..node.span.end)
+        .collect();
+    let mut start = text.len() - skip_leading_frontmatter(text).len();
+    text[start..]
+        .split_inclusive('\n')
+        .filter_map(|raw| {
+            let line = raw.trim_end_matches(['\r', '\n']);
+            let span = start..start + line.len();
+            start += raw.len();
+            let fenced = fences
+                .iter()
+                .any(|fence| span.start < fence.end && fence.start < span.end.max(span.start + 1));
+            (!fenced).then_some(line)
+        })
+        .collect()
+}
+
+fn is_heading_line(line: &str) -> bool {
+    extract_atx_heading(line).is_some() || line.trim().trim_start_matches('#').is_empty()
 }
 
 pub fn derive_draft_stem(text: &str) -> String {
-    if text.trim().is_empty() {
-        return "Untitled".to_owned();
-    }
-    let body = skip_leading_frontmatter(text);
-    for line in body.lines() {
-        if let Some(heading) = extract_atx_heading(line) {
-            return sanitize_draft_stem(heading);
-        }
-    }
-    for line in body.lines() {
-        let trimmed = line.trim();
-        if !trimmed.is_empty() {
-            return sanitize_draft_stem(trimmed);
-        }
-    }
-    "Untitled".to_owned()
+    let lines = lines_outside_fences(text);
+    let headings = lines.iter().filter_map(|line| extract_atx_heading(line));
+    let plain = lines.iter().copied().filter(|line| !is_heading_line(line));
+    headings
+        .chain(plain)
+        .find_map(sanitize_draft_stem)
+        .unwrap_or_else(|| "Untitled".to_owned())
 }
 
 fn draft_filename_for_attempt(stem: &str, attempt: usize) -> String {
@@ -116,13 +141,53 @@ pub fn resolve_draft_save_path(target_dir: &Path, text: &str) -> PathBuf {
     target_dir.join(draft_filename_for_attempt(&stem, attempt))
 }
 
+fn create_folders_below(vault_root: &Path, target_dir: &Path) -> Result<(), (PathBuf, io::Error)> {
+    let failed = |path: &Path, kind: io::ErrorKind| (path.to_path_buf(), io::Error::from(kind));
+    if !vault_root.is_dir() {
+        return Err(failed(vault_root, io::ErrorKind::NotFound));
+    }
+    let below = target_dir
+        .strip_prefix(vault_root)
+        .map_err(|_| failed(target_dir, io::ErrorKind::InvalidInput))?;
+    let mut folder = vault_root.to_path_buf();
+    for part in below.components() {
+        let Component::Normal(name) = part else {
+            return Err(failed(target_dir, io::ErrorKind::InvalidInput));
+        };
+        folder.push(name);
+        match std::fs::create_dir(&folder) {
+            Err(err) if err.kind() != io::ErrorKind::AlreadyExists => return Err((folder, err)),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 impl EditorState {
-    pub fn new_draft(target_dir: PathBuf, display_name: String) -> Self {
+    pub fn new_draft(vault_root: PathBuf, target_dir: PathBuf, display_name: String) -> Self {
         let source = DocumentSource::Draft {
+            vault_root,
             target_dir,
             display_name,
+            stored: None,
         };
         Self::from_loaded(TextBuffer::load(Vec::new()), source)
+    }
+
+    pub fn reopened_draft(
+        vault_root: PathBuf,
+        target_dir: PathBuf,
+        display_name: String,
+        stored: StoredDraft,
+    ) -> Self {
+        let bytes = stored.record.text.clone().into_bytes();
+        let source = DocumentSource::Draft {
+            vault_root,
+            target_dir,
+            display_name,
+            stored: Some(Box::new(stored)),
+        };
+        Self::from_loaded(TextBuffer::load(bytes), source)
     }
 
     pub fn is_draft(&self) -> bool {
@@ -156,6 +221,7 @@ impl EditorState {
             DocumentSource::Draft {
                 target_dir,
                 display_name,
+                ..
             } => Some(target_dir.join(format!("{display_name}.md"))),
             DocumentSource::File { path, .. } => Some(path.clone()),
         }
@@ -173,16 +239,74 @@ impl EditorState {
         }
     }
 
-    pub(super) fn save_draft(
+    pub fn keep_draft_for_next_launch(
         &mut self,
-        target_dir: PathBuf,
-        bytes: &[u8],
-    ) -> Result<SaveOutcome, EditorSaveError> {
-        if let Err(source) = std::fs::create_dir_all(&target_dir) {
-            return Err(self.draft_save_failed(SaveError::Io {
-                path: target_dir,
-                source,
-            }));
+        store: Option<&DraftRecoveryStore>,
+    ) -> Result<(), String> {
+        if !self.is_dirty() {
+            return Ok(());
+        }
+        let text = self.text();
+        let (record, already_stored) = match &self.source {
+            DocumentSource::Draft {
+                vault_root,
+                target_dir,
+                stored,
+                ..
+            } => match stored.as_deref() {
+                Some(old) if old.record.text == text || text.trim().is_empty() => return Ok(()),
+                Some(old) => {
+                    let mut record = old.record.clone();
+                    record.text = text;
+                    if Path::new(&record.vault_root) == vault_root {
+                        record.target_dir = target_dir.to_string_lossy().into_owned();
+                    }
+                    (record, true)
+                }
+                None => (DraftRecord::new(vault_root, target_dir, text), false),
+            },
+            _ => return Ok(()),
+        };
+        let save_error = if already_stored {
+            "the draft was recovered earlier".to_owned()
+        } else {
+            match self.save() {
+                Ok(_) => return Ok(()),
+                Err(EditorSaveError::Save(SaveError::Io { source, .. })) => source.to_string(),
+                Err(_) => "the save was refused".to_owned(),
+            }
+        };
+        let written = store
+            .ok_or_else(|| "no recovery folder is set".to_owned())
+            .and_then(|store| store.write(record))
+            .map_err(|err| format!("save: {save_error}; recovery: {err}"))?;
+        self.forget_stored_draft();
+        if let DocumentSource::Draft { stored, .. } = &mut self.source {
+            *stored = Some(Box::new(written));
+        }
+        Ok(())
+    }
+
+    pub fn forget_stored_draft(&mut self) {
+        if let DocumentSource::Draft { stored, .. } = &mut self.source
+            && let Some(old) = stored.take()
+        {
+            let _ = std::fs::remove_file(old.path);
+        }
+    }
+
+    pub(super) fn save_draft(&mut self, bytes: &[u8]) -> Result<SaveOutcome, EditorSaveError> {
+        let DocumentSource::Draft {
+            vault_root,
+            target_dir,
+            ..
+        } = &self.source
+        else {
+            return Err(EditorSaveError::NoFilePath);
+        };
+        let target_dir = target_dir.clone();
+        if let Err((path, source)) = create_folders_below(vault_root, &target_dir) {
+            return Err(self.draft_save_failed(SaveError::Io { path, source }));
         }
         let stem = derive_draft_stem(&self.text());
         let mut attempt = next_draft_attempt(&target_dir, &stem);
@@ -196,6 +320,7 @@ impl EditorState {
                     self.canonical_path =
                         Some(std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone()));
                     self.status_message = format!("Saved {}", path.display());
+                    self.forget_stored_draft();
                     self.source = DocumentSource::File {
                         path,
                         disk_hash: Some(outcome.disk_hash),

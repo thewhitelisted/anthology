@@ -34,6 +34,7 @@ use crate::backlinks::{BacklinksPanelState, VaultBacklinksIndex};
 use crate::caret_blink::CaretBlink;
 use crate::clock::local_now;
 use crate::command_registry::{CommandAction, CommandRegistry};
+use crate::draft_recovery::DraftRecoveryStore;
 use crate::editor_state::EditorState;
 use crate::editor_view::{
     Copy, Cut, EditorEvent, EditorView, Paste, Quit, Redo, Save, SelectAll, ToggleSourceMode, Undo,
@@ -124,6 +125,7 @@ actions!(
 );
 
 mod drafts;
+mod launch;
 mod snippet_helpers;
 
 use snippet_helpers::{
@@ -655,6 +657,7 @@ pub struct WorkspaceView {
     vault_index: Option<std::sync::Arc<std::sync::Mutex<VaultIndex>>>,
     search_index: Option<std::sync::Arc<std::sync::Mutex<VaultSearchIndex>>>,
     session_path: Option<PathBuf>,
+    draft_recovery: Option<DraftRecoveryStore>,
     session_save: std::sync::Arc<SessionSaveCoordinator>,
     pub(crate) snapshots: Option<std::sync::Arc<std::sync::Mutex<SnapshotService>>>,
     snapshot_task: Option<Task<()>>,
@@ -765,6 +768,7 @@ impl WorkspaceView {
             vault_index: None,
             search_index: None,
             session_path: None,
+            draft_recovery: None,
             session_save: std::sync::Arc::new(SessionSaveCoordinator::default()),
             snapshots: None,
             snapshot_task: None,
@@ -2874,11 +2878,8 @@ impl WorkspaceView {
         for pane in self.workspace.panes() {
             for tab in pane.tabs() {
                 let state = tab.editor.read(cx).note().text().close_state();
-                let can_save = {
-                    let text = tab.editor.read(cx).note().text();
-                    text.file_path().is_some() || text.is_draft()
-                };
-                if state == TabState::Unsaved && can_save {
+                let has_file = tab.editor.read(cx).note().text().file_path().is_some();
+                if state == TabState::Unsaved && has_file {
                     let _ = tab.editor.update(cx, |ed, cx| {
                         let res = ed.state().save();
                         cx.notify();
@@ -2887,6 +2888,7 @@ impl WorkspaceView {
                 }
             }
         }
+        self.keep_drafts_on_forced_quit(cx);
         let allowed = self.allows_window_close(window, cx);
         if !allowed {
             window.activate_window();
@@ -4651,7 +4653,7 @@ impl WorkspaceView {
         };
         let current_note = self
             .focused_editor()
-            .and_then(|ed| ed.read(cx).note().text().file_path().map(Path::to_path_buf));
+            .and_then(|ed| ed.read(cx).note().text().link_base_path());
         let rel = match resolve_ex_edit_path(&vault_root, current_note.as_deref(), raw_path) {
             Ok(rel) => rel,
             Err(err) => {
@@ -5084,6 +5086,7 @@ impl WorkspaceView {
                     self.closed_tabs.drain(0..overflow);
                 }
             }
+            self.forget_discarded_draft(&closed.editor, cx);
             if self.versions.is_open() {
                 self.refresh_versions_panel(cx);
             }

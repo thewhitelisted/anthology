@@ -5,12 +5,16 @@ use anthology_vim::NoteId;
 use gpui::{App, Context, Entity, Window};
 
 use super::{WorkspaceView, vault_relative_path};
+use crate::draft_recovery::{DraftRecoveryStore, ReopenedDrafts, StoredDraft};
 use crate::editor_state::EditorState;
 use crate::editor_view::EditorView;
 use crate::note_views::NoteView;
+use crate::vault_picker::vault_display_name;
+
+const REOPENED_DRAFT_STATUS: &str = "Recovered draft, not saved to the vault yet";
 
 impl WorkspaceView {
-    fn next_draft_display_name(&self, cx: &App) -> String {
+    fn next_draft_display_name(&self, base: &str, cx: &App) -> String {
         let mut used = HashSet::new();
         for pane in self.workspace.panes() {
             for tab in pane.tabs() {
@@ -22,9 +26,9 @@ impl WorkspaceView {
         let mut attempt = 1usize;
         loop {
             let candidate = if attempt == 1 {
-                "Untitled".to_owned()
+                base.to_owned()
             } else {
-                format!("Untitled {attempt}")
+                format!("{base} {attempt}")
             };
             if !used.contains(&candidate) {
                 return candidate;
@@ -35,12 +39,23 @@ impl WorkspaceView {
 
     fn open_draft_in_dir(
         &mut self,
+        vault_root: PathBuf,
         target_dir: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> String {
-        let display_name = self.next_draft_display_name(cx);
-        let state = EditorState::new_draft(target_dir, display_name.clone());
+        let display_name = self.next_draft_display_name("Untitled", cx);
+        let state = EditorState::new_draft(vault_root, target_dir, display_name.clone());
+        self.open_draft_state(state, window, cx);
+        display_name
+    }
+
+    fn open_draft_state(
+        &mut self,
+        state: EditorState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let note = NoteView::open(state);
         let tab = self.make_tab(note, window, cx);
         self.trigger_snapshot_if_dirty(None, cx);
@@ -55,7 +70,6 @@ impl WorkspaceView {
         self.focus_current(window, cx);
         self.save_session(cx);
         cx.notify();
-        display_name
     }
 
     pub fn new_note_in_folder(
@@ -72,11 +86,11 @@ impl WorkspaceView {
             return None;
         }
         let target_dir = if folder_rel.as_os_str().is_empty() {
-            vault_root
+            vault_root.clone()
         } else {
             vault_root.join(folder_rel)
         };
-        Some(self.open_draft_in_dir(target_dir, window, cx))
+        Some(self.open_draft_in_dir(vault_root, target_dir, window, cx))
     }
 
     pub fn create_new_note(
@@ -99,12 +113,12 @@ impl WorkspaceView {
             {
                 draft_dir.to_path_buf()
             } else {
-                vault_root
+                vault_root.clone()
             }
         } else {
-            vault_root
+            vault_root.clone()
         };
-        Some(self.open_draft_in_dir(target_dir, window, cx))
+        Some(self.open_draft_in_dir(vault_root, target_dir, window, cx))
     }
 
     pub(super) fn active_link_base_rel(&self, cx: &App) -> Option<PathBuf> {
@@ -179,6 +193,117 @@ impl WorkspaceView {
         }
         if self.versions.is_open() {
             self.refresh_versions_panel(cx);
+        }
+    }
+
+    pub fn enable_draft_recovery(
+        &mut self,
+        store: DraftRecoveryStore,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reopen_stored_drafts(&store, window, cx);
+        self.draft_recovery = Some(store);
+    }
+
+    fn reopen_stored_drafts(
+        &mut self,
+        store: &DraftRecoveryStore,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(vault_root) = self.vault.as_ref().map(|v| v.root().to_path_buf()) else {
+            return;
+        };
+        let mut reopened = 0usize;
+        let mut unreadable = 0usize;
+        let mut waiting: Vec<String> = Vec::new();
+        for (path, record) in store.pending() {
+            if cx.default_global::<ReopenedDrafts>().0.contains(&path) {
+                continue;
+            }
+            let Some(record) = record else {
+                unreadable += 1;
+                continue;
+            };
+            let home = PathBuf::from(&record.vault_root);
+            let target = PathBuf::from(&record.target_dir);
+            let target_dir = if home == vault_root && target.starts_with(&vault_root) {
+                target
+            } else if home != vault_root && home.is_dir() {
+                let name = vault_display_name(&home);
+                if !waiting.contains(&name) {
+                    waiting.push(name);
+                }
+                continue;
+            } else {
+                vault_root.clone()
+            };
+            cx.default_global::<ReopenedDrafts>().0.insert(path.clone());
+            let name = self.next_draft_display_name("Recovered draft", cx);
+            let stored = StoredDraft { path, record };
+            let mut state =
+                EditorState::reopened_draft(vault_root.clone(), target_dir, name, stored);
+            state.set_status_message(REOPENED_DRAFT_STATUS);
+            self.open_draft_state(state, window, cx);
+            reopened += 1;
+        }
+        let mut notice: Vec<String> = Vec::new();
+        if reopened > 0 {
+            notice.push(match reopened {
+                1 => {
+                    "Recovered 1 unsaved draft from an earlier quit. Save it to keep it.".to_owned()
+                }
+                n => format!(
+                    "Recovered {n} unsaved drafts from an earlier quit. Save them to keep them."
+                ),
+            });
+        }
+        if !waiting.is_empty() {
+            notice.push(format!(
+                "Unsaved drafts are waiting in: {}.",
+                waiting.join(", ")
+            ));
+        }
+        if unreadable > 0 {
+            notice.push(format!(
+                "Some recovered drafts ({unreadable}) could not be read. They are kept in {}.",
+                store.dir().display()
+            ));
+        }
+        if unreadable > 0 {
+            self.show_error_toast(notice.join(" "), window, cx);
+        } else if !notice.is_empty() {
+            self.show_toast(notice.join(" "), window, cx);
+        }
+    }
+
+    pub(super) fn keep_drafts_on_forced_quit(&mut self, cx: &mut Context<Self>) {
+        let store = self.draft_recovery.as_ref();
+        for pane in self.workspace.panes() {
+            for tab in pane.tabs() {
+                let kept = tab.editor.update(cx, |editor, cx| {
+                    cx.notify();
+                    editor.state().keep_draft_for_next_launch(store)
+                });
+                if let Err(reason) = kept {
+                    let message =
+                        format!("the latest text of an unsaved draft was lost at quit: {reason}");
+                    match store {
+                        Some(store) => store.log_failure(&message),
+                        None => eprintln!("anthology-app: {message}"),
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn forget_discarded_draft(&self, closed: &Entity<EditorView>, cx: &mut App) {
+        let still_open = self
+            .note_id_of_open_view(closed.read(cx).note(), cx)
+            .is_some();
+        if !still_open {
+            closed.update(cx, |editor, _| editor.state().forget_stored_draft());
         }
     }
 }

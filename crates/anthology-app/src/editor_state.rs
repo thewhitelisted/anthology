@@ -3,6 +3,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::draft_recovery::StoredDraft;
 use crate::integrity::{
     CONFLICT_BANNER_TEXT, ConflictDiff, DELETED_BANNER_TEXT, DownloadState, NonUtf8View,
 };
@@ -78,8 +79,10 @@ pub enum BufferState {
 pub enum DocumentSource {
     Scratch,
     Draft {
+        vault_root: PathBuf,
         target_dir: PathBuf,
         display_name: String,
+        stored: Option<Box<StoredDraft>>,
     },
     File {
         path: PathBuf,
@@ -379,8 +382,8 @@ impl EditorState {
     }
 
     pub fn is_dirty(&self) -> bool {
-        if matches!(self.source, DocumentSource::Draft { .. }) {
-            return !self.text().trim().is_empty();
+        if let DocumentSource::Draft { stored, .. } = &self.source {
+            return stored.is_some() || !self.text().trim().is_empty();
         }
         match &self.buffer {
             BufferState::Editable(buf) => buf.is_dirty(),
@@ -1355,10 +1358,7 @@ impl EditorState {
                 self.status_message = "Scratch buffer has no file path".to_owned();
                 return Err(EditorSaveError::NoFilePath);
             }
-            DocumentSource::Draft { target_dir, .. } => {
-                let target_dir = target_dir.clone();
-                return self.save_draft(target_dir, &bytes);
-            }
+            DocumentSource::Draft { .. } => return self.save_draft(&bytes),
             DocumentSource::File { path, disk_hash } => (path.clone(), *disk_hash),
         };
 

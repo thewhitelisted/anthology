@@ -9,6 +9,7 @@ pub mod command_palette;
 pub mod command_registry;
 pub mod crash_log;
 pub mod date_popover;
+pub mod draft_recovery;
 mod editor_banners;
 mod editor_images;
 pub mod editor_state;
@@ -160,9 +161,8 @@ pub use vault_picker::{
     LocateAction, MISSING_LABEL, MissingVaultItem, PICKER_HEADER, PICKER_W, RecentVaultItem,
     RefusalKind, SHEET_W, SnapshotInspector, VAULT_PICKER_MIN_H, VAULT_PICKER_MIN_W,
     VAULT_PICKER_SIDEBAR_W, VAULT_PICKER_TITLEBAR_H, VAULT_PICKER_WIN_H, VAULT_PICKER_WIN_W,
-    VaultPaths, VaultPickerState, VaultRegistryController, VaultSheet, create_new_note_in_dir,
-    format_last_opened, shorten_home_path, shorten_path_with_home, vault_display_name,
-    vault_paths_for_id,
+    VaultPaths, VaultPickerState, VaultRegistryController, VaultSheet, format_last_opened,
+    shorten_home_path, shorten_path_with_home, vault_display_name, vault_paths_for_id,
 };
 pub use vault_picker_window::{VaultPickerWindow, default_registry_controller};
 pub use versions::{

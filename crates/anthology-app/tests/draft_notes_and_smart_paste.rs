@@ -97,6 +97,17 @@ fn derive_draft_stem_handles_headings_first_lines_sanitization_and_length_cap() 
     assert_eq!(derive_draft_stem("# ///:::***..."), "Untitled");
     assert_eq!(derive_draft_stem("# Notes.md"), "Notes");
 
+    assert_eq!(
+        derive_draft_stem("```sh\n# install\n```\n## Setup"),
+        "Setup"
+    );
+    assert_eq!(derive_draft_stem("```sh\n# install\n```\nHello"), "Hello");
+    assert_eq!(derive_draft_stem("- a\n  ~~~\n  # nested\n  ~~~\n"), "- a");
+    assert_eq!(derive_draft_stem("```sh\n# install\n"), "Untitled");
+    assert_eq!(derive_draft_stem("# ???\nReal title"), "Real title");
+    let stacked = format!("# e{}\nPlain", "\u{301}".repeat(80));
+    assert_eq!(derive_draft_stem(&stacked), "Plain");
+
     let long_heading = format!("# {}", "a".repeat(90));
     let stem = derive_draft_stem(&long_heading);
     assert_eq!(stem.chars().count(), 60);
