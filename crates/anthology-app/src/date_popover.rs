@@ -107,6 +107,7 @@ pub struct DatePopoverState {
     today: Date,
     existing_sched: Option<Date>,
     original_rule: Option<RepeatRule>,
+    replaces_sched: bool,
     picked_day: Option<PickedDay>,
     view_year: i16,
     view_month: i8,
@@ -139,6 +140,7 @@ impl DatePopoverState {
             today,
             existing_sched,
             original_rule: None,
+            replaces_sched: false,
             picked_day: None,
             view_year: today.year(),
             view_month: today.month(),
@@ -161,6 +163,9 @@ impl DatePopoverState {
             trigger: DatePopoverTrigger::ReplaceToken { range },
             kind,
             original_rule: repeat_rule_of(&initial, today),
+            replaces_sched: kind == DatePopoverKind::Scheduled
+                && existing_sched.is_some()
+                && parse_date(&initial).ok() == existing_sched,
             picked_day: None,
             input: LineInput::new(initial),
             today,
@@ -178,6 +183,7 @@ impl DatePopoverState {
             today,
             existing_sched,
             original_rule: None,
+            replaces_sched: false,
             picked_day: None,
             view_year: today.year(),
             view_month: today.month(),
@@ -401,6 +407,9 @@ impl DatePopoverState {
         if names_weekday(phrase) {
             return proposed;
         }
+        if self.replaces_sched {
+            return self.existing_sched;
+        }
         if self.existing_sched.is_some() || self.original_rule == Some(rule) {
             return None;
         }
@@ -469,6 +478,7 @@ impl DatePopoverState {
         let reading = self.reading()?;
         if let Ok(NlOutcome::Repeat { rule, sched }) = reading.outcome
             && self.existing_sched.is_some()
+            && !self.replaces_sched
         {
             return Some(DateWrite {
                 token: rule.to_string(),

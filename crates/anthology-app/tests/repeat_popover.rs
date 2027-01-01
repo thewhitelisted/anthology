@@ -265,3 +265,15 @@ fn typed_every_weekday_moves_the_existing_sched(cx: &mut TestAppContext) {
         "# Note\n\n- [ ] Run @every(1w) @sched(2026-12-21)\n"
     );
 }
+
+#[gpui::test]
+fn turning_a_sched_pill_into_a_repeat_keeps_its_date(cx: &mut TestAppContext) {
+    let mut note = open(cx, "# Note\n\n- [ ] Run @sched(2026-12-20)\n");
+    note.click_pill("@sched(2026-12-20)");
+    note.replace_query("every 2w");
+    note.keys("enter");
+    assert_eq!(
+        note.text(),
+        "# Note\n\n- [ ] Run @every(2w) @sched(2026-12-20)\n"
+    );
+}
