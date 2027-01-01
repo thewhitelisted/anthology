@@ -3,18 +3,24 @@ use std::borrow::Cow;
 use gpui::TextSystem;
 
 pub const BUNDLED_BODY_FAMILY: &str = "Source Serif 4";
+pub const BUNDLED_MATH_FAMILY: &str = "STIX Two Math";
 
-const BUNDLED_BODY_FACES: [&[u8]; 6] = [
-    include_bytes!("../assets/fonts/SourceSerif4-Regular.otf"),
+const BODY_REGULAR: &[u8] = include_bytes!("../assets/fonts/SourceSerif4-Regular.otf");
+const BODY_BOLD: &[u8] = include_bytes!("../assets/fonts/SourceSerif4-Bold.otf");
+const MATH_REGULAR: &[u8] = include_bytes!("../assets/fonts/stix-two-math/STIXTwoMath-Regular.otf");
+
+const BUNDLED_FACES: [&[u8]; 7] = [
+    BODY_REGULAR,
     include_bytes!("../assets/fonts/SourceSerif4-It.otf"),
     include_bytes!("../assets/fonts/SourceSerif4-Semibold.otf"),
     include_bytes!("../assets/fonts/SourceSerif4-SemiboldIt.otf"),
-    include_bytes!("../assets/fonts/SourceSerif4-Bold.otf"),
+    BODY_BOLD,
     include_bytes!("../assets/fonts/SourceSerif4-BoldIt.otf"),
+    MATH_REGULAR,
 ];
 
 pub fn load_bundled_fonts(text_system: &TextSystem) {
     text_system
-        .add_fonts(BUNDLED_BODY_FACES.map(Cow::Borrowed).to_vec())
-        .unwrap_or_else(|err| panic!("the bundled {BUNDLED_BODY_FAMILY} faces load: {err}"));
+        .add_fonts(BUNDLED_FACES.map(Cow::Borrowed).to_vec())
+        .unwrap_or_else(|err| panic!("the bundled fonts load: {err}"));
 }
