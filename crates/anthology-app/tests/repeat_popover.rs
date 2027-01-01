@@ -452,3 +452,22 @@ fn undoing_the_typed_text_closes_its_popover(cx: &mut TestAppContext) {
     assert_eq!(note.text(), body);
     assert!(!note.popover_open());
 }
+
+#[gpui::test]
+fn a_long_repeat_token_stays_inside_the_popover(cx: &mut TestAppContext) {
+    let mut note = open(cx, "# Note\n\n- [ ] Run @sched(2026-12-20)\n");
+    note.click_pill("@sched(2026-12-20)");
+    for query in ["tomorrow", "every 2w", "every 12m"] {
+        note.replace_query(query);
+        let header = note.cx.debug_bounds("date-popover-header").expect("header");
+        let token = note.cx.debug_bounds("date-popover-token").expect("token");
+        let popover = note.cx.debug_bounds("date-popover").expect("popover");
+        assert!(token.right() <= popover.right() - px(12.0), "{query}");
+        assert!(header.size.height < px(24.0), "{query}: {header:?}");
+        assert!(token.size.height < px(24.0), "{query}: {token:?}");
+        assert!(
+            header.right() <= token.left() || header.bottom() <= token.top(),
+            "{query}: {header:?} {token:?}"
+        );
+    }
+}

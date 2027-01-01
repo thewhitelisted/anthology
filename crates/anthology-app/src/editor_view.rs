@@ -5096,12 +5096,15 @@ impl EditorView {
                     } => div()
                         .flex()
                         .flex_row()
+                        .flex_wrap()
+                        .gap_x(px(8.0))
                         .items_center()
                         .justify_between()
                         .px(px(12.0))
                         .py(px(6.0))
                         .child(
                             div()
+                                .debug_selector(|| "date-popover-header".to_owned())
                                 .text_size(px(13.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.text)
@@ -5109,6 +5112,7 @@ impl EditorView {
                         )
                         .child(
                             div()
+                                .debug_selector(|| "date-popover-token".to_owned())
                                 .font_family(theme.mono_font_family)
                                 .text_size(px(11.5))
                                 .text_color(theme.accent)
@@ -5370,6 +5374,7 @@ impl EditorView {
                 Some(
                     div()
                         .id("inline-date-popover")
+                        .debug_selector(|| "date-popover".to_owned())
                         .absolute()
                         .left(px(
                             anchor_x.clamp(8.0, (root_w - DATE_POPOVER_W - 8.0).max(8.0))
