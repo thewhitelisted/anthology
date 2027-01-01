@@ -126,6 +126,19 @@ impl Opened<'_> {
         assert!(self.popover_open(), "clicking {token} opens its popover");
     }
 
+    fn redraw(&mut self) {
+        self.cx.update(|window, _| window.refresh());
+        self.cx.run_until_parked();
+    }
+
+    fn click_day(&mut self, day: &'static str) {
+        self.redraw();
+        let at = self.cx.debug_bounds(day).expect("day").center();
+        self.cx.simulate_click(at, Modifiers::none());
+        self.cx.run_until_parked();
+        assert!(!self.popover_open());
+    }
+
     fn replace_query(&mut self, query: &str) {
         self.keys("cmd-a");
         self.type_text(query);
@@ -487,6 +500,7 @@ fn a_long_repeat_token_stays_inside_the_popover(cx: &mut TestAppContext) {
     note.click_pill("@sched(2026-12-20)");
     for query in ["tomorrow", "every 2w", "every 12m"] {
         note.replace_query(query);
+        note.redraw();
         let header = note.cx.debug_bounds("date-popover-header").expect("header");
         let token = note.cx.debug_bounds("date-popover-token").expect("token");
         let popover = note.cx.debug_bounds("date-popover").expect("popover");
@@ -554,5 +568,28 @@ fn clicking_away_closes_the_popover_and_writes_nothing(cx: &mut TestAppContext) 
     assert_eq!(
         note.text(),
         body.replace("@every(2w)", "@every(2w) @every 3w")
+    );
+}
+
+#[gpui::test]
+fn clicking_a_day_dates_the_repeat(cx: &mut TestAppContext) {
+    let mut note = open(
+        cx,
+        "# Note\n\n- [ ] Run @sched(2026-12-20) @every(2w) soon\n",
+    );
+    note.click_pill("@every(2w)");
+    note.click_day("date-day-24");
+    assert_eq!(
+        note.text(),
+        "# Note\n\n- [ ] Run @sched(2026-12-24) @every(2w) soon\n"
+    );
+
+    let mut note = open(cx, "# Note\n\n- [ ] Run \n");
+    note.jump_after("Run ");
+    note.type_text("@after 1m");
+    note.click_day("date-day-31");
+    assert_eq!(
+        note.text(),
+        "# Note\n\n- [ ] Run @after(1m) @sched(2026-12-31)\n"
     );
 }

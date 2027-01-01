@@ -5313,6 +5313,7 @@ impl EditorView {
                                 div().flex_1().flex().items_center().justify_center().child(
                                     div()
                                         .id(("date-cal-day", cell_id))
+                                        .debug_selector(|| format!("date-day-{}", picked.day()))
                                         .w(px(26.0))
                                         .h(px(26.0))
                                         .flex()
