@@ -200,6 +200,11 @@ mod tests {
                 json!([{"sha": HEAD}, {"sha": BASE}]),
                 "did not test a merge",
             ),
+            (
+                "/tested/parents",
+                json!([{"sha": BASE}, {"sha": HEAD}, {"sha": OTHER}]),
+                "did not test a merge",
+            ),
             ("/runs", json!({}), "no list workflow_runs"),
             ("/runs/workflow_runs", json!([]), "no pull request run"),
             ("/runs/workflow_runs/0/event", json!("push"), "/event"),

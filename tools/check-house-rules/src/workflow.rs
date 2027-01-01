@@ -63,7 +63,7 @@ pub fn violations(workflow: &str) -> Vec<String> {
                     required.name, required.key
                 ));
             }
-            if required.draft_name.is_some() && job["name"] != Yaml::String(required.yaml_name()) {
+            if job["name"] != Yaml::String(required.yaml_name()) {
                 found.push(format!(
                     "{PATH}: the job {} must have this name, so that a draft does not report the \
                      check that a merge waits for: {}",

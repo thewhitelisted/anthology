@@ -63,7 +63,7 @@ pub fn latest_jobs(
     let path = format!("repos/{repository}/actions/runs/{run}/jobs?filter=latest&per_page=100");
     let answer = get(&path)?;
     let jobs = list(&answer, "jobs")?;
-    if jobs.is_empty() || answer["total_count"].as_u64() != Some(jobs.len() as u64) {
+    if answer["total_count"].as_u64() != Some(jobs.len() as u64) {
         return Err(format!("the list of jobs of run {run} is not complete"));
     }
     Ok(jobs.to_vec())

@@ -137,6 +137,16 @@ mod tests {
     }
 
     #[test]
+    fn a_run_of_the_same_branch_without_a_number_counts_as_newer() {
+        let mut unclear = world();
+        unclear["runs"]["workflow_runs"][2]["run_number"] = json!(null);
+        assert_eq!(
+            found(&unclear),
+            Err("the branch has a newer run".to_owned())
+        );
+    }
+
+    #[test]
     fn a_dropped_job_that_is_not_on_macos_is_not_tried_again() {
         for name in ["Lean", "Rust on Linux", FOLLOWERS[0]] {
             let mut other = world();
@@ -183,6 +193,7 @@ mod tests {
             ("/jobs/total_count", json!(100), "not complete"),
             ("/notes", json!(null), "HTTP 403"),
             ("/notes", json!([]), "not dropped"),
+            ("/notes/0/annotation_level", json!("notice"), "not dropped"),
             (
                 "/notes/0/message",
                 json!("The operation was canceled."),
