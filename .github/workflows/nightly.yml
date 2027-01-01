@@ -194,6 +194,7 @@ jobs:
           portable --
           test --release --locked --no-fail-fast
           -p anthology-parse -p anthology-math -p anthology-vim -p anthology-layout
+          -p test-knobs
 
       - name: Save the failing seeds
         if: >-

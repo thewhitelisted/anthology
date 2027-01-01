@@ -35,6 +35,13 @@ pub const MACOS_TESTS: &str = "run: >-\n  cargo test --workspace --exclude antho
      --exclude anthology-math --exclude anthology-vim --exclude anthology-layout \
      --exclude test-knobs --exclude check-house-rules --exclude check-layering --locked";
 
+pub const NIGHTLY_MACOS_KEYS: &str = "needs: seed\nruns-on: macos-latest";
+
+pub const NIGHTLY_PORTABLE_KEYS: &str = "if: ${{ !cancelled() && (steps.links.outcome == 'success' \
+     || steps.links.outcome == 'failure') }}\n\
+     run: >-\n  cargo run --locked --release -p long-run -- portable -- \
+     test --release --locked --no-fail-fast";
+
 pub const HOUSE_RULES_TESTS: &str = "run: cargo test -p check-house-rules --locked";
 
 pub const LAYERING_TESTS: &str = "run: cargo test -p check-layering --locked";

@@ -187,7 +187,7 @@ fn variable_violations(path: &str, place: &str, env: &Yaml) -> Vec<String> {
         .collect()
 }
 
-fn parse(source: &str) -> Result<Yaml, ScanError> {
+pub(crate) fn parse(source: &str) -> Result<Yaml, ScanError> {
     let mut documents = YamlLoader::load_from_str(source)?;
     Ok(documents.pop().unwrap_or(Yaml::BadValue))
 }
@@ -201,7 +201,7 @@ fn is_off(key: &str, value: &Yaml) -> bool {
     key == "continue-on-error" && value.as_bool() == Some(false)
 }
 
-fn has_step(job: &Yaml, required: &str) -> bool {
+pub(crate) fn has_step(job: &Yaml, required: &str) -> bool {
     parse(required).is_ok_and(|required| {
         let required = entries_except(&required, &[]);
         job["steps"]
@@ -212,7 +212,10 @@ fn has_step(job: &Yaml, required: &str) -> bool {
     })
 }
 
-fn entries_except<'a>(parent: &'a Yaml, ignored: &[&str]) -> BTreeMap<Option<&'a str>, &'a Yaml> {
+pub(crate) fn entries_except<'a>(
+    parent: &'a Yaml,
+    ignored: &[&str],
+) -> BTreeMap<Option<&'a str>, &'a Yaml> {
     parent
         .as_hash()
         .into_iter()
@@ -227,6 +230,7 @@ mod tests {
     use super::*;
     use crate::gate;
     use crate::github::MACOS_JOBS;
+    use crate::nightly;
     use crate::required_jobs::{
         FAST_CLIPPY, HOUSE_RULES_TESTS, LAYERING_TESTS, LINUX_CLIPPY, LINUX_TESTS, MACOS_CLIPPY,
         MACOS_KEYS, MACOS_TESTS, REPEAT_KEYS,
@@ -563,12 +567,7 @@ mod tests {
     #[test]
     fn every_crate_left_out_on_macos_is_checked_on_linux() {
         let named = |command: &'static str, option: &str| -> BTreeSet<&'static str> {
-            let words: Vec<&str> = command.split_whitespace().collect();
-            words
-                .windows(2)
-                .filter(|pair| pair[0] == option)
-                .map(|pair| pair[1])
-                .collect()
+            nightly::named(command, option).into_iter().collect()
         };
         let left_out = named(MACOS_TESTS, "--exclude");
         assert_eq!(named(MACOS_CLIPPY, "--exclude"), left_out);
