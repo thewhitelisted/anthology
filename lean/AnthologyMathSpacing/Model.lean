@@ -30,6 +30,8 @@ inductive Part where
   | den
   | radical
   | accent
+  | underline
+  | rootIndex
   deriving Repr, DecidableEq
 
 structure Metrics where
@@ -83,6 +85,8 @@ structure Policy where
   scriptShrinks : Bool := true
   floorHolds : Bool := true
   radicalKeepsSize : Bool := true
+  rootIndexSmallest : Bool := true
+  rootIndexUncramps : Bool := true
   supKeepsCramped : Bool := true
   cramping : List Part := [.sub, .den, .radical, .accent]
   demotesRow : Bool := true
@@ -92,6 +96,7 @@ structure Policy where
   gapMuFollowsStyle : Bool := true
   spaceMuFollowsStyle : Bool := true
   switchUncramps : Bool := true
+  styleFillsStart : Bool := false
   leading : Nat := 0
   trailing : Nat := 0
 
@@ -151,11 +156,14 @@ def childSize (p : Policy) (part : Part) (size : Size) : Size :=
   | .sup | .sub => smaller p size
   | .num | .den => if p.displayNumIsText && size = .display then .text else smaller p size
   | .radical => if p.radicalKeepsSize then size else .text
-  | .accent => size
+  | .accent | .underline => size
+  | .rootIndex => if p.rootIndexSmallest then .scriptScript else smaller p size
 
 def child (p : Policy) (part : Part) (s : Style) : Style :=
   { size := childSize p part s.size
-    cramped := p.cramping.contains part || (s.cramped && (p.supKeepsCramped || part != .sup)) }
+    cramped := p.cramping.contains part ||
+      (s.cramped && (p.supKeepsCramped || part != .sup) &&
+        !(p.rootIndexUncramps && part == .rootIndex)) }
 
 def descend (p : Policy) (parts : List Part) (s : Style) : Style :=
   parts.foldl (fun t part => child p part t) s
@@ -195,7 +203,9 @@ def place (p : Policy) (m : Metrics) (base : Style) (s : Style) (previous : Opti
   | .kern n :: rest, cs =>
     place p m base s (if p.gapAcrossSpace then previous else none) (x + n) rest cs
   | .style size :: rest, cs =>
-    place p m base { size, cramped := !p.switchUncramps && s.cramped } previous x rest cs
+    let s := { size, cramped := !p.switchUncramps && s.cramped }
+    place p m base s (if p.styleFillsStart && previous.isNone then some (.ord, s) else previous)
+      x rest cs
   | .atom c w :: rest, cs =>
     let c := cs.headD c
     let gap := gapAfter p previous c s

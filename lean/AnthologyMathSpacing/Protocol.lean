@@ -14,7 +14,7 @@ def styleNames : List (String × Style) :=
 
 def partNames : List (String × Part) :=
   [("sup", .sup), ("sub", .sub), ("num", .num), ("den", .den), ("radical", .radical),
-    ("accent", .accent)]
+    ("accent", .accent), ("underline", .underline), ("rootindex", .rootIndex)]
 
 def nameOf {α : Type} [BEq α] (names : List (String × α)) (value : α) : String :=
   ((names.find? fun entry => entry.2 == value).map Prod.fst).getD "?"

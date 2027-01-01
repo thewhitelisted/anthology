@@ -115,6 +115,8 @@ def bookStyles : Part → List Style
   | .den => [T', T', S', S', SS', SS', SS', SS']
   | .radical => [D', D', T', T', S', S', SS', SS']
   | .accent => [D', D', T', T', S', S', SS', SS']
+  | .underline => [D, D', T, T', S, S', SS, SS']
+  | .rootIndex => [SS, SS, SS, SS, SS, SS, SS, SS]
 
 def StylesMatchBook (p : Policy) : Prop := ∀ part, styles.map (child p part) = bookStyles part
 
@@ -125,21 +127,26 @@ def Size.depth : Size → Nat
   | .scriptScript => 3
 
 def shrinks : Part → Bool
-  | .sup | .sub | .num | .den => true
-  | .radical | .accent => false
+  | .sup | .sub | .num | .den | .rootIndex => true
+  | .radical | .accent | .underline => false
 
 def cramps : Part → Bool
   | .sub | .den | .radical | .accent => true
-  | .sup | .num => false
+  | .sup | .num | .underline | .rootIndex => false
 
 def StylesNeverGrow (p : Policy) : Prop :=
   ∀ parts s, s.size.depth ≤ (descend p parts s).size.depth
 
 def StylesSettle (p : Policy) : Prop :=
-  ∀ parts s, 3 ≤ parts.countP shrinks → (descend p parts s).size = .scriptScript
+  ∀ parts s, 3 ≤ parts.countP shrinks ∨ .rootIndex ∈ parts →
+    (descend p parts s).size = .scriptScript
 
 def CrampedStays (p : Policy) : Prop :=
-  ∀ parts s, (descend p parts s).cramped = (s.cramped || parts.any cramps)
+  ∀ parts s, .rootIndex ∉ parts →
+    (descend p parts s).cramped = (s.cramped || parts.any cramps)
+
+def RootIndexStartsAfresh (p : Policy) : Prop :=
+  ∀ outer inner s, descend p (outer ++ .rootIndex :: inner) s = descend p inner SS
 
 def styleAfter (s : Style) (items : List Item) : Style :=
   items.foldl (fun t i => match i with
@@ -182,8 +189,8 @@ def WidthIsSum (p : Policy) : Prop :=
     atomWidths items + explicitWidth m s items + gapWidths m (row p m s items).placed
 
 def NoOuterSpace (p : Policy) : Prop :=
-  (∀ m s c w rest, ∃ a, (row p m s (.atom c w :: rest)).placed.head? = some a ∧
-    a.gap = 0 ∧ a.x = 0) ∧
+  (∀ m s items a, (row p m s items).placed.head? = some a → a.gap = 0) ∧
+  (∀ m s c w rest, ∃ a, (row p m s (.atom c w :: rest)).placed.head? = some a ∧ a.x = 0) ∧
   ∀ m s pre c w, ∃ a, (row p m s (pre ++ [.atom c w])).placed.getLast? = some a ∧
     (row p m s (pre ++ [.atom c w])).width = a.x + w
 
@@ -214,6 +221,7 @@ def DocumentedExamples (p : Policy) : Prop :=
   gapsOfClasses p (child p .sup T) [.ord, .bin, .op, .ord] = [0, 0, 0, 3] ∧
   gapsOfClasses p (child p .num D) [.ord, .bin, .ord] = [0, 4, 4] ∧
   gapsOf p T [unit .ord, .mu 3, unit .bin, unit .ord] = [0, 4, 4] ∧
+  gapsOf p T [.style .display, unit .op, unit .ord] = [0, 3] ∧
   gapsOf p T [unit .ord, .style .script, unit .rel, .style .text, unit .ord] = [0, 0, 5] ∧
   (row p sample T [unit .ord, .mu (-3), unit .rel, .style .script, .mu 4, .kern 9, unit .ord]).width =
     357 ∧

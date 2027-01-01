@@ -21,6 +21,23 @@ theorem sat_three_shrinking_parts :
     (descend .correct [.num, .accent, .num, .sup] D).size = .scriptScript := by
   decide +kernel
 
+theorem sat_root_index_part :
+    Part.rootIndex ∈ [Part.radical, .rootIndex] ∧
+    descend .correct [.radical, .rootIndex] D' = SS ∧
+    descend .correct [.rootIndex, .sub] D = SS' := by
+  decide +kernel
+
+theorem sat_no_root_index :
+    Part.rootIndex ∉ [Part.sub, .underline, .sup] ∧
+    descend .correct [.sub, .underline, .sup] T = SS' := by
+  decide +kernel
+
+theorem sat_first_atom_after_style_switch :
+    (row .correct sample T [.style .display, .atom .op 5]).placed.head? =
+      some ⟨.op, D, 0, 0, 5⟩ ∧
+    (row .correct sample T [.style .display, .atom .op 5]).width = 5 := by
+  decide +kernel
+
 theorem two_shrinking_parts_are_not_enough :
     [Part.num, .num].countP shrinks = 2 ∧
     (descend .correct [.num, .num] D).size = .script := by

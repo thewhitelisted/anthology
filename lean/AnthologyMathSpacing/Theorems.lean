@@ -208,22 +208,40 @@ theorem descend_depth (parts : List Part) (s : Style) :
     · have := hc.2 hp
       simp only [ite_true]; omega
 
+theorem root_index_starts_afresh : RootIndexStartsAfresh .correct := by
+  intro outer inner s
+  have h : ∀ t, child .correct .rootIndex t = SS := by
+    intro t
+    simp [child, childSize, Policy.correct, SS]
+  simp only [descend, List.foldl_append, List.foldl_cons, h]
+
 theorem styles_settle : StylesSettle .correct := by
   intro parts s h
-  have hd := descend_depth parts s
-  generalize (descend .correct parts s).size = size at hd ⊢
-  cases size <;> simp only [Size.depth] at hd ⊢ <;> omega
+  rcases h with h | h
+  · have hd := descend_depth parts s
+    generalize (descend .correct parts s).size = size at hd ⊢
+    cases size <;> simp only [Size.depth] at hd ⊢ <;> omega
+  · obtain ⟨outer, inner, rfl⟩ := List.append_of_mem h
+    rw [root_index_starts_afresh]
+    have hd := styles_never_grow inner SS
+    generalize (descend .correct inner SS).size = size at hd ⊢
+    cases size <;> simp only [Size.depth, SS] at hd ⊢ <;> omega
+
+theorem child_cramped (part : Part) (s : Style) (h : .rootIndex ≠ part) :
+    (child .correct part s).cramped = (s.cramped || cramps part) := by
+  obtain ⟨size, cramped⟩ := s
+  cases part <;> cases cramped <;> first | rfl | exact absurd rfl h
 
 theorem cramped_stays : CrampedStays .correct := by
   intro parts
   induction parts with
-  | nil => intro s; simp [descend]
+  | nil => intro s _; simp [descend]
   | cons part rest ih =>
-    intro s
-    have h := ih (child .correct part s)
+    intro s hn
+    simp only [List.mem_cons, not_or] at hn
+    have h := ih (child .correct part s) hn.2
     simp only [descend, List.foldl_cons] at h ⊢
-    rw [h]
-    cases part <;> simp [child, cramps, Policy.correct]
+    rw [h, child_cramped part s hn.1, List.any_cons, Bool.or_assoc]
 
 theorem explicitWidth_cons (m : Metrics) (s : Style) (i : Item) (rest : List Item) :
     explicitWidth m s (i :: rest) =
@@ -383,9 +401,12 @@ theorem explicitWidth_snoc_atom (m : Metrics) (c : Cls) (w : Int) (pre : List It
   | cons i rest ih => intro s; rw [List.cons_append, explicitWidth_cons, explicitWidth_cons, ih]
 
 theorem no_outer_space : NoOuterSpace .correct := by
-  constructor
+  refine ⟨?_, ?_, ?_⟩
+  · intro m s items a h
+    rw [List.head?_eq_getElem?] at h
+    exact place_head_gap _ _ _ _ _ _ _ _ h
   · intro m s c w rest
-    exact ⟨_, rfl, rfl, by simp [gapAfter, Policy.correct]⟩
+    exact ⟨_, rfl, by simp [gapAfter, Policy.correct]⟩
   · intro m s pre c w
     obtain ⟨a, h1, _, _, h4⟩ := atoms_placed m s pre c w []
     have hl : (row .correct m s (pre ++ [.atom c w])).placed.length = (classes pre).length + 1 := by

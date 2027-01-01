@@ -195,7 +195,7 @@ theorem wrong_script_of_script_breaks_styles :
 theorem wrong_script_of_script_breaks_settling :
     ¬ StylesSettle { scriptShrinks := false } := by
   intro h
-  have := h [.sup, .sup, .sup] T (by decide)
+  have := h [.sup, .sup, .sup] T (Or.inl (by decide))
   revert this
   decide +kernel
 
@@ -209,7 +209,7 @@ theorem wrong_growing_floor_breaks_never_grow :
 theorem wrong_growing_floor_breaks_settling :
     ¬ StylesSettle { floorHolds := false } := by
   intro h
-  have := h [.sup, .sup, .sup] T (by decide)
+  have := h [.sup, .sup, .sup] T (Or.inl (by decide))
   revert this
   decide +kernel
 
@@ -223,7 +223,7 @@ theorem wrong_radical_resets_size_breaks_never_grow :
 theorem wrong_superscript_uncramps_breaks_cramped_stays :
     ¬ CrampedStays { supKeepsCramped := false } := by
   intro h
-  have := h [.sup] T'
+  have := h [.sup] T' (by decide)
   revert this
   decide +kernel
 
@@ -231,7 +231,7 @@ theorem wrong_uncramped_part_breaks_cramped_stays :
     ∀ part ∈ Policy.correct.cramping,
       ¬ CrampedStays { cramping := Policy.correct.cramping.erase part } := by
   intro part hp h
-  have := h [part] T
+  have := h [part] T (by clear h; revert part; decide)
   clear h
   revert this
   revert part
@@ -250,7 +250,7 @@ theorem wrong_uncramped_part_breaks_styles :
 theorem wrong_superscript_cramps_breaks_cramped_stays :
     ¬ CrampedStays { cramping := .sup :: Policy.correct.cramping } := by
   intro h
-  have := h [.sup] T
+  have := h [.sup] T (by decide)
   revert this
   decide +kernel
 
@@ -349,15 +349,21 @@ theorem wrong_style_change_keeps_cramped_breaks_positions :
 theorem wrong_leading_space_breaks_outer_space :
     ¬ NoOuterSpace { leading := 3 } := by
   intro h
-  obtain ⟨a, ha, hg, _⟩ := h.1 sample T .op 100 []
-  have w := (congrArg (Option.map Placed.gap) ha).trans (congrArg some hg)
-  revert w
+  have := h.1 sample T [unit .op] ⟨.op, T, 3, 30, 100⟩ (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_style_switch_as_atom_breaks_outer_space :
+    ¬ NoOuterSpace { styleFillsStart := true } := by
+  intro h
+  have := h.1 sample T [.style .display, .atom .op 5] ⟨.op, D, 3, 30, 5⟩ (by decide +kernel)
+  revert this
   decide +kernel
 
 theorem wrong_trailing_space_breaks_outer_space :
     ¬ NoOuterSpace { trailing := 3 } := by
   intro h
-  obtain ⟨a, ha, hw⟩ := h.2 sample T [] .op 100
+  obtain ⟨a, ha, hw⟩ := h.2.2 sample T [] .op 100
   have w := (congrArg (Option.map fun b => b.x + 100) ha).trans (congrArg some hw.symm)
   revert w
   decide +kernel
@@ -399,6 +405,88 @@ theorem wrong_space_in_row_size_breaks_examples :
 
 theorem wrong_trailing_space_breaks_examples :
     ¬ DocumentedExamples { trailing := 3 } := by
+  unfold DocumentedExamples
+  decide +kernel
+
+theorem wrong_numerator_cramps_breaks_styles :
+    ¬ StylesMatchBook { cramping := .num :: Policy.correct.cramping } := by
+  intro h
+  have := h .num
+  revert this
+  decide +kernel
+
+theorem wrong_numerator_cramps_breaks_cramped_stays :
+    ¬ CrampedStays { cramping := .num :: Policy.correct.cramping } := by
+  intro h
+  have := h [.num] T (by decide)
+  revert this
+  decide +kernel
+
+theorem wrong_underline_cramps_breaks_styles :
+    ¬ StylesMatchBook { cramping := .underline :: Policy.correct.cramping } := by
+  intro h
+  have := h .underline
+  revert this
+  decide +kernel
+
+theorem wrong_underline_cramps_breaks_cramped_stays :
+    ¬ CrampedStays { cramping := .underline :: Policy.correct.cramping } := by
+  intro h
+  have := h [.underline] T (by decide)
+  revert this
+  decide +kernel
+
+theorem wrong_root_index_keeps_cramped_breaks_styles :
+    ¬ StylesMatchBook { rootIndexUncramps := false } := by
+  intro h
+  have := h .rootIndex
+  revert this
+  decide +kernel
+
+theorem wrong_root_index_keeps_cramped_breaks_root_index :
+    ¬ RootIndexStartsAfresh { rootIndexUncramps := false } := by
+  intro h
+  have := h [] [] T'
+  revert this
+  decide +kernel
+
+theorem wrong_root_index_cramps_breaks_styles :
+    ¬ StylesMatchBook { cramping := .rootIndex :: Policy.correct.cramping } := by
+  intro h
+  have := h .rootIndex
+  revert this
+  decide +kernel
+
+theorem wrong_root_index_cramps_breaks_root_index :
+    ¬ RootIndexStartsAfresh { cramping := .rootIndex :: Policy.correct.cramping } := by
+  intro h
+  have := h [] [] T
+  revert this
+  decide +kernel
+
+theorem wrong_root_index_one_size_down_breaks_styles :
+    ¬ StylesMatchBook { rootIndexSmallest := false } := by
+  intro h
+  have := h .rootIndex
+  revert this
+  decide +kernel
+
+theorem wrong_root_index_one_size_down_breaks_root_index :
+    ¬ RootIndexStartsAfresh { rootIndexSmallest := false } := by
+  intro h
+  have := h [] [] T
+  revert this
+  decide +kernel
+
+theorem wrong_root_index_one_size_down_breaks_settling :
+    ¬ StylesSettle { rootIndexSmallest := false } := by
+  intro h
+  have := h [.rootIndex] T (Or.inr (by decide))
+  revert this
+  decide +kernel
+
+theorem wrong_style_switch_as_atom_breaks_examples :
+    ¬ DocumentedExamples { styleFillsStart := true } := by
   unfold DocumentedExamples
   decide +kernel
 
