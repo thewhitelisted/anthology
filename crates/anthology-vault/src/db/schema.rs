@@ -1,4 +1,4 @@
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;
 
 pub(crate) const REQUIRED_TABLES: &[&str] = &[
     "files",
@@ -104,6 +104,7 @@ CREATE TABLE file_versions (
     commit_oid TEXT NOT NULL,
     blob_oid TEXT NOT NULL,
     timestamp INTEGER NOT NULL,
+    restore_point INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (path, commit_oid)
 );
 

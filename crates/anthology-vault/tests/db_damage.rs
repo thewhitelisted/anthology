@@ -115,6 +115,7 @@ fn version(i: usize) -> FileVersion {
         commit_oid: format!("{i:040x}"),
         blob_oid: format!("{:040x}", 7 * i),
         timestamp: 1_700_000_000 + i as i64,
+        restore_point: false,
     }
 }
 
@@ -869,7 +870,7 @@ fn an_index_that_another_program_builds_at_the_same_time_is_kept() {
         other
             .execute_batch(&format!(
                 "BEGIN IMMEDIATE; {build}; PRAGMA user_version = {SCHEMA_VERSION};
-                 INSERT INTO file_versions VALUES ('kept', 'a', 'b', 1);"
+                 INSERT INTO file_versions VALUES ('kept', 'a', 'b', 1, 0);"
             ))
             .expect("build the index");
         let mut may_recreate = true;

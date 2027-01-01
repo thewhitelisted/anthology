@@ -213,6 +213,7 @@ fn version_one_database(db_path: &std::path::Path, drop_index_tables: bool) {
         commit_oid: "c".repeat(40),
         blob_oid: "b".repeat(40),
         timestamp: 1,
+        restore_point: false,
     })
     .expect("record a version");
     if drop_index_tables {
@@ -775,30 +776,35 @@ fn file_versions_orders_newest_first_and_deduplicates() {
             commit_oid: "commit_b".to_owned(),
             blob_oid: "blob_2".to_owned(),
             timestamp: 200,
+            restore_point: false,
         },
         FileVersion {
             path: "Note.md".to_owned(),
             commit_oid: "commit_a".to_owned(),
             blob_oid: "blob_1".to_owned(),
             timestamp: 200,
+            restore_point: false,
         },
         FileVersion {
             path: "Note.md".to_owned(),
             commit_oid: "commit_c".to_owned(),
             blob_oid: "blob_3".to_owned(),
             timestamp: 300,
+            restore_point: false,
         },
         FileVersion {
             path: "Note.md".to_owned(),
             commit_oid: "commit_old".to_owned(),
             blob_oid: "blob_0".to_owned(),
             timestamp: 100,
+            restore_point: false,
         },
         FileVersion {
             path: "Other.md".to_owned(),
             commit_oid: "commit_x".to_owned(),
             blob_oid: "blob_x".to_owned(),
             timestamp: 999,
+            restore_point: false,
         },
     ];
     for entry in &entries {
@@ -817,6 +823,7 @@ fn file_versions_orders_newest_first_and_deduplicates() {
         commit_oid: "commit_old".to_owned(),
         blob_oid: "blob_0_updated".to_owned(),
         timestamp: 400,
+        restore_point: false,
     })
     .expect("dedup update");
 
@@ -1464,24 +1471,28 @@ fn file_versions_batch_insert_limit_count_and_clear() {
             commit_oid: "commit1".to_owned(),
             blob_oid: "blob1".to_owned(),
             timestamp: 1_700_000_100,
+            restore_point: false,
         },
         FileVersion {
             path: "notes/a.md".to_owned(),
             commit_oid: "commit2".to_owned(),
             blob_oid: "blob2".to_owned(),
             timestamp: 1_700_000_300,
+            restore_point: false,
         },
         FileVersion {
             path: "notes/a.md".to_owned(),
             commit_oid: "commit3".to_owned(),
             blob_oid: "blob3".to_owned(),
             timestamp: 1_700_000_200,
+            restore_point: false,
         },
         FileVersion {
             path: "notes/b.md".to_owned(),
             commit_oid: "commit2".to_owned(),
             blob_oid: "blob_b".to_owned(),
             timestamp: 1_700_000_300,
+            restore_point: false,
         },
     ];
     db.record_file_versions(&batch).expect("batch insert");
@@ -1510,9 +1521,12 @@ fn file_versions_batch_insert_limit_count_and_clear() {
         commit_oid: "commit2".to_owned(),
         blob_oid: "blob2_updated".to_owned(),
         timestamp: 1_700_000_400,
+        restore_point: true,
     })
     .expect("upsert");
     let updated = db.list_file_versions("notes/a.md").expect("after upsert");
+    let marked: Vec<bool> = updated.iter().map(|v| v.restore_point).collect();
+    assert_eq!(marked.iter().filter(|&&marked| marked).count(), 1);
     assert_eq!(updated.len(), 3);
     assert_eq!(updated[0].blob_oid, "blob2_updated");
     assert_eq!(updated[0].timestamp, 1_700_000_400);

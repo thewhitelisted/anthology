@@ -708,16 +708,18 @@ impl VaultDb {
 
     pub fn record_file_version(&mut self, entry: &FileVersion) -> Result<(), DbError> {
         self.conn.execute(
-            "INSERT INTO file_versions (path, commit_oid, blob_oid, timestamp)
-             VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO file_versions (path, commit_oid, blob_oid, timestamp, restore_point)
+             VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(path, commit_oid) DO UPDATE SET
                  blob_oid = excluded.blob_oid,
-                 timestamp = excluded.timestamp",
+                 timestamp = excluded.timestamp,
+                 restore_point = excluded.restore_point",
             params![
                 &entry.path,
                 &entry.commit_oid,
                 &entry.blob_oid,
                 entry.timestamp,
+                entry.restore_point,
             ],
         )?;
         Ok(())
@@ -730,11 +732,12 @@ impl VaultDb {
         let tx = self.conn.transaction()?;
         {
             let mut stmt = tx.prepare_cached(
-                "INSERT INTO file_versions (path, commit_oid, blob_oid, timestamp)
-                 VALUES (?1, ?2, ?3, ?4)
+                "INSERT INTO file_versions (path, commit_oid, blob_oid, timestamp, restore_point)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(path, commit_oid) DO UPDATE SET
                      blob_oid = excluded.blob_oid,
-                     timestamp = excluded.timestamp",
+                     timestamp = excluded.timestamp,
+                 restore_point = excluded.restore_point",
             )?;
             for entry in entries {
                 stmt.execute(params![
@@ -742,6 +745,7 @@ impl VaultDb {
                     &entry.commit_oid,
                     &entry.blob_oid,
                     entry.timestamp,
+                    entry.restore_point,
                 ])?;
             }
         }
@@ -763,7 +767,7 @@ impl VaultDb {
 
     pub fn list_file_versions(&self, path: &str) -> Result<Vec<FileVersion>, DbError> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT path, commit_oid, blob_oid, timestamp
+            "SELECT path, commit_oid, blob_oid, timestamp, restore_point
              FROM file_versions
              WHERE path = ?1
              ORDER BY timestamp DESC, commit_oid ASC",
@@ -776,6 +780,7 @@ impl VaultDb {
                 commit_oid: row.get(1)?,
                 blob_oid: row.get(2)?,
                 timestamp: row.get(3)?,
+                restore_point: row.get(4)?,
             });
         }
         Ok(out)
@@ -791,7 +796,7 @@ impl VaultDb {
         }
         let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
         let mut stmt = self.conn.prepare_cached(
-            "SELECT path, commit_oid, blob_oid, timestamp
+            "SELECT path, commit_oid, blob_oid, timestamp, restore_point
              FROM file_versions
              WHERE path = ?1
              ORDER BY timestamp DESC, commit_oid ASC
@@ -805,6 +810,7 @@ impl VaultDb {
                 commit_oid: row.get(1)?,
                 blob_oid: row.get(2)?,
                 timestamp: row.get(3)?,
+                restore_point: row.get(4)?,
             });
         }
         Ok(out)
