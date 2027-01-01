@@ -1,5 +1,5 @@
 use anthology_layout::{Emphasis, LineBlockStyle, RunStyle};
-use anthology_math::MathFontStyle;
+use anthology_math::MathFont;
 
 use crate::pill::PillState;
 use crate::settings::{AppSettings, DEFAULT_BODY_FONT_SIZE};
@@ -377,18 +377,11 @@ impl EditorTheme {
         }
     }
 
-    pub fn math_font(&self, style: MathFontStyle) -> Font {
-        match style {
-            MathFontStyle::MathItalic => Font {
-                style: FontStyle::Italic,
-                ..font(self.math_font_family)
-            },
-            MathFontStyle::MathRoman => font(self.math_font_family),
-            MathFontStyle::TextRoman => self.body_font(FontWeight::NORMAL, Emphasis::NONE),
-            MathFontStyle::MathBold => Font {
-                weight: FontWeight::BOLD,
-                ..font(self.math_font_family)
-            },
+    pub fn math_font(&self, font_kind: MathFont) -> Font {
+        match font_kind {
+            MathFont::Math => font(self.math_font_family),
+            MathFont::Text => self.body_font(FontWeight::NORMAL, Emphasis::NONE),
+            MathFont::TextBold => self.body_font(FontWeight::NORMAL, Emphasis::BOLD),
         }
     }
 

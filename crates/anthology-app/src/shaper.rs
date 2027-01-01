@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use anthology_layout::{
     BoxKind, BoxSize, InlineBoxKind, LineMetrics, MathErrorInfo, MathMeasure, RunStyle, TextShaper,
 };
-use anthology_math::MathFontStyle;
+use anthology_math::MathFont;
 use anthology_parse::TaskState;
 use gpui::{Hsla, Pixels, ShapedLine, SharedString, TextRun, UnderlineStyle, WindowTextSystem, px};
 use jiff::civil::Date;
@@ -51,7 +51,7 @@ enum ShapedKind {
     },
     MathGlyph {
         font_size_bits: u32,
-        style: MathFontStyle,
+        font: MathFont,
         color_bits: u32,
     },
     GutterNumber {
@@ -311,19 +311,19 @@ impl GpuiTextShaper {
         &self,
         text: &str,
         font_size: f32,
-        style: MathFontStyle,
+        font: MathFont,
         color: Hsla,
     ) -> Arc<ShapedLine> {
         let kind = ShapedKind::MathGlyph {
             font_size_bits: font_size.to_bits(),
-            style,
+            font,
             color_bits: pack_hsla(color),
         };
         self.line_cache.get_or_shape(kind, text, || {
             let safe_text = sanitize_single_line(text);
             let run = TextRun {
                 len: safe_text.len(),
-                font: self.theme.math_font(style),
+                font: self.theme.math_font(font),
                 color,
                 background_color: None,
                 underline: None,

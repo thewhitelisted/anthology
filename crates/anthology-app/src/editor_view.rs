@@ -4516,7 +4516,7 @@ impl Element for EditorCanvasElement {
                                 match item {
                                     MathPaintItem::Glyphs(run) => math_glyphs.push(run),
                                     MathPaintItem::Rule(quad) => math_quads.push(quad),
-                                    MathPaintItem::Stroke(path) => math_paths.push(path),
+                                    MathPaintItem::Path(path) => math_paths.push(path),
                                 }
                             }
                         }
@@ -5577,7 +5577,7 @@ impl EditorView {
                             let _ = run.shaped.paint(run.origin, run.line_height, window, cx);
                         }
                         MathPaintItem::Rule(quad) => window.paint_quad(quad),
-                        MathPaintItem::Stroke(path) => window.paint_path(path.path, path.color),
+                        MathPaintItem::Path(path) => window.paint_path(path.path, path.color),
                     }
                 }
             },

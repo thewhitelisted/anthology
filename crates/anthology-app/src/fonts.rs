@@ -1,5 +1,7 @@
 use std::borrow::Cow;
+use std::sync::LazyLock;
 
+use anthology_math::{MathFontData, MathFonts};
 use gpui::TextSystem;
 
 pub const BUNDLED_BODY_FAMILY: &str = "Source Serif 4";
@@ -18,6 +20,19 @@ const BUNDLED_FACES: [&[u8]; 7] = [
     include_bytes!("../assets/fonts/SourceSerif4-BoldIt.otf"),
     MATH_REGULAR,
 ];
+
+static MATH_FONTS: LazyLock<MathFonts> = LazyLock::new(|| {
+    MathFonts::new(MathFontData {
+        math: MATH_REGULAR,
+        text: BODY_REGULAR,
+        text_bold: BODY_BOLD,
+    })
+    .unwrap_or_else(|err| panic!("the bundled math fonts load: {err}"))
+});
+
+pub fn math_fonts() -> &'static MathFonts {
+    &MATH_FONTS
+}
 
 pub fn load_bundled_fonts(text_system: &TextSystem) {
     text_system
