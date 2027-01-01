@@ -4,13 +4,18 @@ compile_error!(
 );
 
 mod alphabet;
+mod classes;
 #[cfg(test)]
 mod font_tests;
 mod fonts;
 mod layout;
+mod matrix;
 mod parser;
-#[allow(dead_code)]
+mod row;
+#[cfg(test)]
+mod row_tests;
 mod spacing;
+mod symbols;
 mod text_runs;
 
 use std::ops::Range;

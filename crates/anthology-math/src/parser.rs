@@ -1,7 +1,15 @@
+mod environment;
+
 use std::ops::Range;
 
 use crate::alphabet::StyleKind;
+use crate::classes::class_of;
 use crate::fonts::{MathFont, MathFonts};
+use crate::spacing::{Class, Size};
+use crate::symbols::{
+    lookup_accent, lookup_alphabet, lookup_big_op, lookup_named_function, lookup_sized_delimiter,
+    lookup_symbol, primes,
+};
 use crate::text_runs::{TextRun, split_by_font};
 use crate::{MathError, MathStyle};
 
@@ -11,17 +19,23 @@ pub const MAX_NESTING_DEPTH: usize = 64;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MathNode {
     Row(Vec<MathNode>),
-    Ident(String),
-    Number(String),
-    Operator(String),
-    Symbol(String),
+    Spliced(Vec<MathNode>),
+    Atom {
+        text: String,
+        class: Class,
+    },
+    Fence {
+        text: String,
+        class: Class,
+    },
     Function(String),
     Text(Vec<TextRun>),
     Styled {
         style: StyleKind,
         body: Box<MathNode>,
     },
-    Space(SpaceKind),
+    Space(Space),
+    Style(Size),
     Frac {
         num: Box<MathNode>,
         den: Box<MathNode>,
@@ -58,13 +72,11 @@ pub enum MathNode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SpaceKind {
-    NegThin,
-    Thin,
-    Medium,
-    Thick,
-    Quad,
-    QQuad,
+pub enum Space {
+    Mu(i64),
+    MuOutsideScripts(i64),
+    Quads(u8),
+    Word,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,8 +88,17 @@ pub enum AccentKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MatrixKind {
     Plain,
+    Small,
+    Array(Vec<Align>),
     Paren,
     Bracket,
     Brace,
@@ -85,6 +106,34 @@ pub enum MatrixKind {
     DoubleBar,
     Cases,
     Aligned,
+}
+
+impl MathNode {
+    fn atom(text: &str) -> Self {
+        let class = text.chars().next().map_or(Class::Ord, class_of);
+        Self::Atom {
+            text: text.to_owned(),
+            class,
+        }
+    }
+
+    fn group(mut items: Vec<Self>) -> Self {
+        match items.as_slice() {
+            [item] if item.stands_for_its_group() => items.remove(0),
+            _ => Self::Row(items),
+        }
+    }
+
+    fn stands_for_its_group(&self) -> bool {
+        match self {
+            Self::Atom { text, class } => *class == Class::Ord && text.chars().count() == 1,
+            Self::Accent { accent, .. } => {
+                matches!(accent, AccentKind::Mark(_) | AccentKind::WideMark(_))
+            }
+            Self::Styled { style, body } => style.joins_the_row() && body.stands_for_its_group(),
+            _ => false,
+        }
+    }
 }
 
 struct Parser<'a> {
@@ -278,7 +327,7 @@ impl<'a> Parser<'a> {
     fn parse_atom_with_scripts(&mut self) -> Result<MathNode, MathError> {
         self.skip_ws();
         let base_start = self.pos;
-        let base = self.parse_atom()?;
+        let mut base = self.parse_atom()?;
         let mut sub: Option<Box<MathNode>> = None;
         let mut sup: Option<Box<MathNode>> = None;
 
@@ -315,13 +364,23 @@ impl<'a> Parser<'a> {
                         self.pos += 1;
                         count += 1;
                     }
-                    let prime_node = MathNode::Symbol(primes(count));
+                    let prime_node = MathNode::atom(&primes(count));
                     sup = Some(match sup {
                         Some(existing) => Box::new(MathNode::Row(vec![*existing, prime_node])),
                         None => Box::new(prime_node),
                     });
                 }
-                _ => break,
+                _ => match &mut base {
+                    MathNode::BigOp { limits, .. } if self.looking_at_command("limits") => {
+                        self.pos += "\\limits".len();
+                        *limits = true;
+                    }
+                    MathNode::BigOp { limits, .. } if self.looking_at_command("nolimits") => {
+                        self.pos += "\\nolimits".len();
+                        *limits = false;
+                    }
+                    _ => break,
+                },
             }
         }
 
@@ -379,7 +438,11 @@ impl<'a> Parser<'a> {
                 self.pos += 1;
                 let items = self.parse_sequence(StopCondition::CloseBrace)?;
                 self.exit_depth();
-                Ok(MathNode::Row(items))
+                Ok(MathNode::group(items))
+            }
+            b'~' => {
+                self.pos += 1;
+                Ok(MathNode::Space(Space::Word))
             }
             b'\\' => self.parse_command(),
             b'^' | b'_' => Err(MathError {
@@ -396,11 +459,14 @@ impl<'a> Parser<'a> {
                     }
                 }
                 self.pos = end;
-                Ok(MathNode::Number(self.src[start..end].to_owned()))
+                Ok(MathNode::Atom {
+                    text: self.src[start..end].to_owned(),
+                    class: Class::Ord,
+                })
             }
             b'a'..=b'z' | b'A'..=b'Z' => {
                 self.pos += 1;
-                Ok(MathNode::Ident(self.src[start..self.pos].to_owned()))
+                Ok(MathNode::atom(&self.src[start..self.pos]))
             }
             b'+' | b'-' | b'=' | b'<' | b'>' | b':' | b';' | b',' | b'.' | b'!' | b'?' | b'/'
             | b'*' | b'|' | b'(' | b')' | b'[' | b']' => {
@@ -411,11 +477,11 @@ impl<'a> Parser<'a> {
                     b'*' => "\u{2217}",
                     _ => &self.src[start..self.pos],
                 };
-                Ok(MathNode::Operator(ch.to_owned()))
+                Ok(MathNode::atom(ch))
             }
             _ => {
                 let ch = self.next_char_checked()?;
-                Ok(MathNode::Symbol(ch.to_string()))
+                Ok(MathNode::atom(&ch.to_string()))
             }
         }
     }
@@ -454,14 +520,14 @@ impl<'a> Parser<'a> {
             };
             self.pos += ch.len_utf8();
             return match ch {
-                ',' => Ok(MathNode::Space(SpaceKind::Thin)),
-                ':' => Ok(MathNode::Space(SpaceKind::Medium)),
-                ';' => Ok(MathNode::Space(SpaceKind::Thick)),
-                '!' => Ok(MathNode::Space(SpaceKind::NegThin)),
-                ' ' => Ok(MathNode::Space(SpaceKind::Medium)),
-                '{' | '}' | '%' | '$' | '&' | '#' | '_' => Ok(MathNode::Symbol(ch.to_string())),
-                '|' => Ok(MathNode::Symbol("\u{2016}".to_owned())),
-                '\\' => Ok(MathNode::Space(SpaceKind::Quad)),
+                ',' => Ok(MathNode::Space(Space::Mu(3))),
+                ':' => Ok(MathNode::Space(Space::Mu(4))),
+                ';' => Ok(MathNode::Space(Space::Mu(5))),
+                '!' => Ok(MathNode::Space(Space::Mu(-3))),
+                ' ' => Ok(MathNode::Space(Space::Word)),
+                '{' | '}' | '%' | '$' | '&' | '#' | '_' => Ok(MathNode::atom(&ch.to_string())),
+                '|' => Ok(MathNode::atom("\u{2016}")),
+                '\\' => Ok(MathNode::Space(Space::Quads(1))),
                 _ => Err(MathError {
                     message: format!("unknown command: \\{ch}"),
                     span: start..self.pos,
@@ -590,13 +656,44 @@ impl<'a> Parser<'a> {
                 })
             }
             "begin" => self.parse_environment(cmd_span),
-            "quad" => Ok(MathNode::Space(SpaceKind::Quad)),
-            "qquad" => Ok(MathNode::Space(SpaceKind::QQuad)),
-            "displaystyle" | "textstyle" | "scriptstyle" | "limits" | "nolimits" | "big"
-            | "Big" | "bigg" | "Bigg" | "bigl" | "bigr" | "Bigl" | "Bigr" => {
-                Ok(MathNode::Row(Vec::new()))
-            }
+            "quad" => Ok(MathNode::Space(Space::Quads(1))),
+            "qquad" => Ok(MathNode::Space(Space::Quads(2))),
+            "displaystyle" => Ok(MathNode::Style(Size::Display)),
+            "textstyle" => Ok(MathNode::Style(Size::Text)),
+            "scriptstyle" => Ok(MathNode::Style(Size::Script)),
+            "limits" | "nolimits" => Ok(MathNode::Spliced(Vec::new())),
+            "colon" => Ok(MathNode::Spliced(vec![
+                MathNode::Space(Space::Mu(2)),
+                MathNode::Fence {
+                    text: String::new(),
+                    class: Class::Punct,
+                },
+                MathNode::Space(Space::MuOutsideScripts(-3)),
+                MathNode::Atom {
+                    text: "\u{2236}".to_owned(),
+                    class: Class::Ord,
+                },
+                MathNode::Space(Space::Mu(6)),
+            ])),
+            "implies" | "iff" => Ok(MathNode::Spliced(vec![
+                MathNode::Space(Space::Mu(5)),
+                MathNode::atom(if cmd == "iff" { "\u{27FA}" } else { "\u{27F9}" }),
+                MathNode::Space(Space::Mu(5)),
+            ])),
+            "mod" => Ok(MathNode::Spliced(vec![
+                MathNode::Space(Space::Mu(if self.display { 18 } else { 12 })),
+                MathNode::Row(vec![MathNode::Function(cmd.to_owned())]),
+                MathNode::Space(Space::Mu(6)),
+            ])),
             _ => {
+                if let Some(class) = lookup_sized_delimiter(cmd) {
+                    let after_command = self.pos;
+                    let Ok(text) = self.parse_delimiter(cmd_span) else {
+                        self.pos = after_command;
+                        return Ok(MathNode::Spliced(Vec::new()));
+                    };
+                    return Ok(MathNode::Fence { text, class });
+                }
                 if let Some(style) = lookup_alphabet(cmd) {
                     self.enter_depth(cmd_span.clone())?;
                     let body = self.parse_required_arg(cmd_span)?;
@@ -621,7 +718,7 @@ impl<'a> Parser<'a> {
                     return Ok(MathNode::Function(op_name.to_owned()));
                 }
                 if let Some(sym) = lookup_symbol(cmd) {
-                    return Ok(MathNode::Symbol(sym.to_owned()));
+                    return Ok(MathNode::atom(sym));
                 }
                 Err(MathError {
                     message: format!("unknown command: \\{cmd}"),
@@ -651,7 +748,8 @@ impl<'a> Parser<'a> {
         font: MathFont,
     ) -> Result<Vec<TextRun>, MathError> {
         let range = self.parse_raw_group(err_span)?;
-        let text = self.src[range.clone()].replace(|ch: char| ch.is_ascii_whitespace(), " ");
+        let text =
+            self.src[range.clone()].replace(|ch: char| ch.is_ascii_whitespace() || ch == '~', " ");
         split_by_font(&text, font, self.fonts)
             .map_err(|missing| missing_glyph(font, missing.ch, range.start + missing.at))
     }
@@ -682,363 +780,5 @@ impl<'a> Parser<'a> {
             message: "unclosed '{' in text argument".to_owned(),
             span: open_pos..self.pos,
         })
-    }
-
-    fn parse_delimiter(&mut self, err_span: Range<usize>) -> Result<String, MathError> {
-        self.skip_ws();
-        let Some(b) = self.peek() else {
-            return Err(MathError {
-                message: "expected delimiter".to_owned(),
-                span: err_span,
-            });
-        };
-        match b {
-            b'.' => {
-                self.pos += 1;
-                Ok(String::new())
-            }
-            b'(' | b')' | b'[' | b']' | b'|' | b'/' => {
-                self.pos += 1;
-                Ok((b as char).to_string())
-            }
-            b'\\' => {
-                let start = self.pos;
-                self.pos += 1;
-                match self.peek() {
-                    Some(b'{') => {
-                        self.pos += 1;
-                        Ok("{".to_owned())
-                    }
-                    Some(b'}') => {
-                        self.pos += 1;
-                        Ok("}".to_owned())
-                    }
-                    Some(b'|') => {
-                        self.pos += 1;
-                        Ok("\u{2016}".to_owned())
-                    }
-                    Some(c) if c.is_ascii_alphabetic() => {
-                        let name_start = self.pos;
-                        while self.peek().is_some_and(|ch| ch.is_ascii_alphabetic()) {
-                            self.pos += 1;
-                        }
-                        let name = &self.src[name_start..self.pos];
-                        match name {
-                            "langle" => Ok("\u{27E8}".to_owned()),
-                            "rangle" => Ok("\u{27E9}".to_owned()),
-                            "lfloor" => Ok("\u{230A}".to_owned()),
-                            "rfloor" => Ok("\u{230B}".to_owned()),
-                            "lceil" => Ok("\u{2308}".to_owned()),
-                            "rceil" => Ok("\u{2309}".to_owned()),
-                            "vert" => Ok("|".to_owned()),
-                            "Vert" => Ok("\u{2016}".to_owned()),
-                            _ => Err(MathError {
-                                message: format!("invalid delimiter: \\{name}"),
-                                span: start..self.pos,
-                            }),
-                        }
-                    }
-                    _ => Err(MathError {
-                        message: "invalid delimiter".to_owned(),
-                        span: start..self.pos,
-                    }),
-                }
-            }
-            _ => {
-                let start = self.pos;
-                let ch = self.src[start..].chars().next().unwrap_or('\u{FFFD}');
-                let end = start + ch.len_utf8();
-                Err(MathError {
-                    message: format!("invalid delimiter: '{ch}'"),
-                    span: start..end,
-                })
-            }
-        }
-    }
-
-    fn parse_environment(&mut self, begin_span: Range<usize>) -> Result<MathNode, MathError> {
-        self.enter_depth(begin_span.clone())?;
-        let name_range = self.parse_raw_group(begin_span.clone())?;
-        let env_name = &self.src[name_range];
-        let kind = match env_name {
-            "matrix" | "smallmatrix" | "array" => MatrixKind::Plain,
-            "pmatrix" => MatrixKind::Paren,
-            "bmatrix" => MatrixKind::Bracket,
-            "Bmatrix" => MatrixKind::Brace,
-            "vmatrix" => MatrixKind::Bar,
-            "Vmatrix" => MatrixKind::DoubleBar,
-            "cases" => MatrixKind::Cases,
-            "aligned" | "align" | "align*" | "gathered" | "split" => MatrixKind::Aligned,
-            _ => {
-                self.exit_depth();
-                return Err(MathError {
-                    message: format!("unknown environment: {env_name}"),
-                    span: begin_span,
-                });
-            }
-        };
-
-        if env_name == "array" {
-            self.skip_ws();
-            if self.peek() == Some(b'{') {
-                self.parse_raw_group(begin_span.clone())?;
-            }
-        }
-
-        let mut rows: Vec<Vec<MathNode>> = Vec::new();
-        let mut current_row: Vec<MathNode> = Vec::new();
-
-        loop {
-            let cell_items = self.parse_sequence(StopCondition::EndEnv(env_name))?;
-            current_row.push(MathNode::Row(cell_items));
-            self.skip_ws();
-            if self.peek() == Some(b'&') {
-                self.pos += 1;
-                continue;
-            }
-            if self.bytes.get(self.pos) == Some(&b'\\')
-                && self.bytes.get(self.pos + 1) == Some(&b'\\')
-            {
-                self.pos += 2;
-                rows.push(current_row);
-                current_row = Vec::new();
-                continue;
-            }
-            if self.looking_at_command("end") {
-                let end_start = self.pos;
-                self.pos += 4;
-                let name_range = self.parse_raw_group(end_start..self.pos)?;
-                let end_name = &self.src[name_range];
-                if end_name != env_name {
-                    self.exit_depth();
-                    return Err(MathError {
-                        message: format!(
-                            "mismatched environment: expected \\end{{{env_name}}}, found \\end{{{end_name}}}"
-                        ),
-                        span: end_start..self.pos,
-                    });
-                }
-                rows.push(current_row);
-                break;
-            }
-            self.exit_depth();
-            return Err(MathError {
-                message: format!("unclosed environment '\\begin{{{env_name}}}'"),
-                span: begin_span,
-            });
-        }
-
-        self.exit_depth();
-        Ok(MathNode::Matrix { kind, rows })
-    }
-}
-
-fn primes(count: usize) -> String {
-    match count {
-        1 => "\u{2032}".to_owned(),
-        2 => "\u{2033}".to_owned(),
-        3 => "\u{2034}".to_owned(),
-        4 => "\u{2057}".to_owned(),
-        _ => "\u{2032}".repeat(count),
-    }
-}
-
-fn lookup_alphabet(cmd: &str) -> Option<StyleKind> {
-    match cmd {
-        "mathrm" => Some(StyleKind::Roman),
-        "mathbf" => Some(StyleKind::Bold),
-        "boldsymbol" => Some(StyleKind::BoldItalic),
-        "mathit" => Some(StyleKind::Italic),
-        "mathsf" => Some(StyleKind::SansSerif),
-        "mathtt" => Some(StyleKind::Monospace),
-        "mathbb" => Some(StyleKind::Blackboard),
-        "mathcal" | "mathscr" => Some(StyleKind::Calligraphic),
-        "mathfrak" => Some(StyleKind::Fraktur),
-        _ => None,
-    }
-}
-
-fn lookup_accent(cmd: &str) -> Option<AccentKind> {
-    match cmd {
-        "grave" => Some(AccentKind::Mark('\u{0300}')),
-        "acute" => Some(AccentKind::Mark('\u{0301}')),
-        "hat" => Some(AccentKind::Mark('\u{0302}')),
-        "tilde" => Some(AccentKind::Mark('\u{0303}')),
-        "bar" => Some(AccentKind::Mark('\u{0304}')),
-        "breve" => Some(AccentKind::Mark('\u{0306}')),
-        "dot" => Some(AccentKind::Mark('\u{0307}')),
-        "ddot" => Some(AccentKind::Mark('\u{0308}')),
-        "mathring" => Some(AccentKind::Mark('\u{030A}')),
-        "check" => Some(AccentKind::Mark('\u{030C}')),
-        "vec" => Some(AccentKind::Mark('\u{20D7}')),
-        "dddot" => Some(AccentKind::Mark('\u{20DB}')),
-        "widehat" => Some(AccentKind::WideMark('\u{0302}')),
-        "widetilde" => Some(AccentKind::WideMark('\u{0303}')),
-        "overline" => Some(AccentKind::Overline),
-        "underline" => Some(AccentKind::Underline),
-        _ => None,
-    }
-}
-
-fn lookup_big_op(cmd: &str) -> Option<(&'static str, bool)> {
-    match cmd {
-        "sum" => Some(("\u{2211}", true)),
-        "prod" => Some(("\u{220F}", true)),
-        "coprod" => Some(("\u{2210}", true)),
-        "int" => Some(("\u{222B}", false)),
-        "iint" => Some(("\u{222C}", false)),
-        "iiint" => Some(("\u{222D}", false)),
-        "oint" => Some(("\u{222E}", false)),
-        "bigcup" => Some(("\u{22C3}", true)),
-        "bigcap" => Some(("\u{22C2}", true)),
-        "bigoplus" => Some(("\u{2A01}", true)),
-        "bigotimes" => Some(("\u{2A02}", true)),
-        "bigvee" => Some(("\u{22C1}", true)),
-        "bigwedge" => Some(("\u{22C0}", true)),
-        "lim" => Some(("lim", true)),
-        "limsup" => Some(("lim sup", true)),
-        "liminf" => Some(("lim inf", true)),
-        "sup" => Some(("sup", true)),
-        "inf" => Some(("inf", true)),
-        "max" => Some(("max", true)),
-        "min" => Some(("min", true)),
-        _ => None,
-    }
-}
-
-fn lookup_named_function(cmd: &str) -> Option<&str> {
-    match cmd {
-        "sin" | "cos" | "tan" | "cot" | "sec" | "csc" | "arcsin" | "arccos" | "arctan" | "sinh"
-        | "cosh" | "tanh" | "coth" | "log" | "ln" | "exp" | "det" | "dim" | "ker" | "gcd"
-        | "arg" | "deg" | "hom" | "Pr" | "mod" => Some(cmd),
-        _ => None,
-    }
-}
-
-fn lookup_symbol(cmd: &str) -> Option<&'static str> {
-    match cmd {
-        "alpha" => Some("\u{03B1}"),
-        "beta" => Some("\u{03B2}"),
-        "gamma" => Some("\u{03B3}"),
-        "delta" => Some("\u{03B4}"),
-        "epsilon" => Some("\u{03F5}"),
-        "varepsilon" => Some("\u{03B5}"),
-        "zeta" => Some("\u{03B6}"),
-        "eta" => Some("\u{03B7}"),
-        "theta" => Some("\u{03B8}"),
-        "vartheta" => Some("\u{03D1}"),
-        "iota" => Some("\u{03B9}"),
-        "kappa" => Some("\u{03BA}"),
-        "lambda" => Some("\u{03BB}"),
-        "mu" => Some("\u{03BC}"),
-        "nu" => Some("\u{03BD}"),
-        "xi" => Some("\u{03BE}"),
-        "pi" => Some("\u{03C0}"),
-        "varpi" => Some("\u{03D6}"),
-        "rho" => Some("\u{03C1}"),
-        "varrho" => Some("\u{03F1}"),
-        "sigma" => Some("\u{03C3}"),
-        "varsigma" => Some("\u{03C2}"),
-        "tau" => Some("\u{03C4}"),
-        "upsilon" => Some("\u{03C5}"),
-        "phi" => Some("\u{03D5}"),
-        "varphi" => Some("\u{03C6}"),
-        "chi" => Some("\u{03C7}"),
-        "psi" => Some("\u{03C8}"),
-        "omega" => Some("\u{03C9}"),
-        "Gamma" => Some("\u{0393}"),
-        "Delta" => Some("\u{0394}"),
-        "Theta" => Some("\u{0398}"),
-        "Lambda" => Some("\u{039B}"),
-        "Xi" => Some("\u{039E}"),
-        "Pi" => Some("\u{03A0}"),
-        "Sigma" => Some("\u{03A3}"),
-        "Upsilon" => Some("\u{03A5}"),
-        "Phi" => Some("\u{03A6}"),
-        "Psi" => Some("\u{03A8}"),
-        "Omega" => Some("\u{03A9}"),
-        "pm" => Some("\u{00B1}"),
-        "mp" => Some("\u{2213}"),
-        "times" => Some("\u{00D7}"),
-        "div" => Some("\u{00F7}"),
-        "cdot" => Some("\u{22C5}"),
-        "cdots" => Some("\u{22EF}"),
-        "ldots" | "dots" => Some("\u{2026}"),
-        "vdots" => Some("\u{22EE}"),
-        "ddots" => Some("\u{22F1}"),
-        "leq" | "le" => Some("\u{2264}"),
-        "geq" | "ge" => Some("\u{2265}"),
-        "neq" | "ne" => Some("\u{2260}"),
-        "approx" => Some("\u{2248}"),
-        "equiv" => Some("\u{2261}"),
-        "sim" => Some("\u{223C}"),
-        "simeq" => Some("\u{2243}"),
-        "cong" => Some("\u{2245}"),
-        "propto" => Some("\u{221D}"),
-        "infty" => Some("\u{221E}"),
-        "partial" => Some("\u{2202}"),
-        "nabla" => Some("\u{2207}"),
-        "forall" => Some("\u{2200}"),
-        "exists" => Some("\u{2203}"),
-        "nexists" => Some("\u{2204}"),
-        "in" => Some("\u{2208}"),
-        "notin" => Some("\u{2209}"),
-        "ni" => Some("\u{220B}"),
-        "subset" => Some("\u{2282}"),
-        "subseteq" => Some("\u{2286}"),
-        "supset" => Some("\u{2283}"),
-        "supseteq" => Some("\u{2287}"),
-        "cup" => Some("\u{222A}"),
-        "cap" => Some("\u{2229}"),
-        "emptyset" => Some("\u{2205}"),
-        "varnothing" => Some("\u{2205}"),
-        "setminus" => Some("\u{2216}"),
-        "land" | "wedge" => Some("\u{2227}"),
-        "lor" | "vee" => Some("\u{2228}"),
-        "neg" | "lnot" => Some("\u{00AC}"),
-        "to" | "rightarrow" => Some("\u{2192}"),
-        "leftarrow" | "gets" => Some("\u{2190}"),
-        "leftrightarrow" => Some("\u{2194}"),
-        "Rightarrow" => Some("\u{21D2}"),
-        "implies" => Some("\u{27F9}"),
-        "Leftarrow" => Some("\u{21D0}"),
-        "Leftrightarrow" => Some("\u{21D4}"),
-        "iff" => Some("\u{27FA}"),
-        "mapsto" => Some("\u{21A6}"),
-        "langle" => Some("\u{27E8}"),
-        "rangle" => Some("\u{27E9}"),
-        "lfloor" => Some("\u{230A}"),
-        "rfloor" => Some("\u{230B}"),
-        "lceil" => Some("\u{2308}"),
-        "rceil" => Some("\u{2309}"),
-        "vert" => Some("|"),
-        "mid" => Some("\u{2223}"),
-        "Vert" => Some("\u{2016}"),
-        "parallel" => Some("\u{2225}"),
-        "ell" => Some("\u{2113}"),
-        "hbar" => Some("\u{210F}"),
-        "Re" => Some("\u{211C}"),
-        "Im" => Some("\u{2111}"),
-        "aleph" => Some("\u{2135}"),
-        "wp" => Some("\u{2118}"),
-        "circ" => Some("\u{2218}"),
-        "bullet" => Some("\u{2022}"),
-        "oplus" => Some("\u{2295}"),
-        "otimes" => Some("\u{2297}"),
-        "dagger" => Some("\u{2020}"),
-        "ddagger" => Some("\u{2021}"),
-        "star" => Some("\u{22C6}"),
-        "ast" => Some("\u{2217}"),
-        "prime" => Some("\u{2032}"),
-        "perp" => Some("\u{27C2}"),
-        "angle" => Some("\u{2220}"),
-        "triangle" => Some("\u{25B3}"),
-        "square" => Some("\u{25A1}"),
-        "top" => Some("\u{22A4}"),
-        "bot" => Some("\u{22A5}"),
-        "therefore" => Some("\u{2234}"),
-        "because" => Some("\u{2235}"),
-        "degree" => Some("\u{00B0}"),
-        _ => None,
     }
 }

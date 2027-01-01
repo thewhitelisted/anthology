@@ -18,7 +18,6 @@ pub const GRANDFATHERED_FILE_LINES: &[(&str, usize)] = &[
     ("crates/anthology-layout/src/height_cache.rs", 878),
     ("crates/anthology-layout/src/layout.rs", 1204),
     ("crates/anthology-layout/src/runs.rs", 1240),
-    ("crates/anthology-math/src/parser.rs", 1062),
     ("crates/anthology-parse/src/conformance.rs", 802),
     ("crates/anthology-parse/src/differential.rs", 1755),
     ("crates/anthology-parse/src/exhaustive.rs", 1071),

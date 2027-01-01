@@ -3,7 +3,7 @@ use crate::tests::FONTS;
 use crate::{MathPrimitive, MathStyle, OutlineSegment, RenderedMath, render_math};
 
 const TOLERANCE: f32 = 0.005;
-const SIZE: f32 = 100.0;
+pub const SIZE: f32 = 100.0;
 
 type GlyphRow = (char, i32, i32, Option<i32>, [i32; 4]);
 
@@ -329,7 +329,7 @@ const SHAPED_RUNS: [(MathFont, &str, f32); 6] = [
     (MathFont::Math, "lim sup", 3.157),
 ];
 
-const SPACING_MARKS: [(char, char); 10] = [
+pub const SPACING_MARKS: [(char, char); 10] = [
     ('\u{0300}', '\u{0060}'),
     ('\u{0301}', '\u{00B4}'),
     ('\u{0302}', '\u{02C6}'),
@@ -372,14 +372,14 @@ const FORMULAS: [&str; 27] = [
     r"\overline{AB} \underline{x}",
 ];
 
-fn close(actual: f32, expected: f32, what: &str) {
+pub fn close(actual: f32, expected: f32, what: &str) {
     assert!(
         (actual - expected).abs() <= TOLERANCE,
         "{what}: {actual} is not {expected}"
     );
 }
 
-fn render(tex: &str, style: MathStyle) -> RenderedMath {
+pub fn render(tex: &str, style: MathStyle) -> RenderedMath {
     render_math(tex, style, SIZE, &FONTS).unwrap_or_else(|err| panic!("{tex} renders: {err:?}"))
 }
 
@@ -717,13 +717,4 @@ fn a_rule_over_an_accented_letter_clears_the_accent() {
     };
     close((y - baseline) / SIZE, -0.951, "rule");
     close((painted(mark).top - y) / SIZE, 0.1, "clearance");
-}
-
-#[test]
-fn a_braced_operator_keeps_its_space() {
-    let rendered = render("x{+}y", MathStyle::Inline);
-    let MathPrimitive::GlyphRun { x, .. } = &rendered.primitives[2] else {
-        panic!("paints {:?}", rendered.primitives);
-    };
-    close(x / SIZE, 1.449, "y");
 }

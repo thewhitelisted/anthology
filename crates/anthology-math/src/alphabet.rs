@@ -11,6 +11,12 @@ pub enum StyleKind {
     Monospace,
 }
 
+impl StyleKind {
+    pub fn joins_the_row(self) -> bool {
+        !matches!(self, Self::Roman | Self::Italic | Self::BoldItalic)
+    }
+}
+
 const ITALIC_LATIN: u32 = 0x1D434;
 const BOLD_GREEK: u32 = 0x1D6A8;
 const ITALIC_GREEK: u32 = 0x1D6E2;
