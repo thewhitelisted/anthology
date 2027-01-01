@@ -27,7 +27,9 @@ impl EditorView {
             Some((None, sched)) => (format!("{} {sched}", write.token), None),
             None => (write.token, None),
         };
-        let mut end = range.start + token.len();
+        let (lead, trail) = self.spaces_around(date_pop, &range);
+        let mut end = range.start + lead.len() + token.len();
+        let token = format!("{lead}{token}{trail}");
         if let Some(edit) = &sched_edit
             && edit.range.end <= range.start
         {
@@ -47,6 +49,23 @@ impl EditorView {
             self.snippets.on_cursor_moved(head);
         }
         true
+    }
+
+    fn spaces_around(
+        &self,
+        date_pop: &DatePopoverState,
+        range: &Range<usize>,
+    ) -> (&'static str, &'static str) {
+        if !matches!(date_pop.trigger(), DatePopoverTrigger::InsertAt { .. }) {
+            return ("", "");
+        }
+        let text = self.note.text().text();
+        let touches = |neighbour: Option<char>| neighbour.is_some_and(|c| !c.is_whitespace());
+        let space = |needed: bool| if needed { " " } else { "" };
+        (
+            space(touches(text[..range.start].chars().next_back())),
+            space(touches(text[range.end..].chars().next())),
+        )
     }
 
     pub(super) fn close_outdated_date_popover(&mut self) {

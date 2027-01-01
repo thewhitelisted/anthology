@@ -299,6 +299,21 @@ fn a_popover_never_writes_over_text_that_changed_beneath_it(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn a_date_set_right_after_a_word_still_counts(cx: &mut TestAppContext) {
+    let mut note = open(cx, "# Note\n\n- [ ] Run fast\n");
+    note.jump_after("Run");
+    note.editor
+        .update(note.cx, |ed, cx| ed.open_date_popover(cx));
+    note.cx.run_until_parked();
+    note.type_text("every 2w");
+    note.keys("enter");
+    assert_eq!(
+        note.text(),
+        "# Note\n\n- [ ] Run @every(2w) @sched(2026-12-15) fast\n"
+    );
+}
+
+#[gpui::test]
 fn undoing_the_typed_text_closes_its_popover(cx: &mut TestAppContext) {
     let body = "# Note\n\n- [ ] Run \n";
     let mut note = open(cx, body);
