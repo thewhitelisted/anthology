@@ -182,9 +182,11 @@ fn ink_sides(
     )
 }
 
+type GlyphBounds = HashMap<(FontId, char), Option<Bounds<f32>>>;
+
 pub(super) struct WindowText<'a> {
     system: &'a WindowTextSystem,
-    glyphs: RefCell<HashMap<(FontId, char), Option<Bounds<f32>>>>,
+    glyphs: RefCell<GlyphBounds>,
 }
 
 impl<'a> WindowText<'a> {
