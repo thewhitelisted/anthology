@@ -107,8 +107,15 @@ pub struct DatePopoverState {
     today: Date,
     existing_sched: Option<Date>,
     original_rule: Option<RepeatRule>,
+    picked_day: Option<PickedDay>,
     view_year: i16,
     view_month: i8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PickedDay {
+    query: String,
+    date: Date,
 }
 
 struct Reading {
@@ -126,6 +133,7 @@ impl DatePopoverState {
             today,
             existing_sched,
             original_rule: None,
+            picked_day: None,
             view_year: today.year(),
             view_month: today.month(),
         }
@@ -147,6 +155,7 @@ impl DatePopoverState {
             trigger: DatePopoverTrigger::ReplaceToken { range },
             kind,
             original_rule: repeat_rule_of(&initial, today),
+            picked_day: None,
             input: LineInput::new(initial),
             today,
             existing_sched,
@@ -163,6 +172,7 @@ impl DatePopoverState {
             today,
             existing_sched,
             original_rule: None,
+            picked_day: None,
             view_year: today.year(),
             view_month: today.month(),
         }
@@ -280,12 +290,22 @@ impl DatePopoverState {
     }
 
     pub fn select_date(&mut self, date: Date) {
-        if self.kind == DatePopoverKind::Repeat {
+        self.view_year = date.year();
+        self.view_month = date.month();
+        if matches!(
+            self.reading().map(|reading| reading.outcome),
+            Some(Ok(NlOutcome::Repeat { .. }))
+        ) {
+            self.picked_day = Some(PickedDay {
+                query: self.input.text().to_owned(),
+                date,
+            });
+            return;
+        }
+        if self.effective_kind() == DatePopoverKind::Repeat {
             self.kind = DatePopoverKind::Scheduled;
         }
         self.input.set_text(format_date(date));
-        self.view_year = date.year();
-        self.view_month = date.month();
     }
 
     pub fn suggestions(&self) -> Vec<(String, Date)> {
@@ -367,6 +387,11 @@ impl DatePopoverState {
         rule: RepeatRule,
         proposed: Option<Date>,
     ) -> Option<Date> {
+        if let Some(picked) = &self.picked_day
+            && picked.query == self.input.text()
+        {
+            return Some(picked.date);
+        }
         if names_weekday(phrase) {
             return proposed;
         }

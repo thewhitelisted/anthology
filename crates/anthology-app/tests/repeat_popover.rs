@@ -139,6 +139,35 @@ fn an_unchanged_repeat_keeps_its_exact_token() {
 }
 
 #[test]
+fn picking_a_day_keeps_the_repeat() {
+    for (raw, sched) in [
+        ("@every(2w)", None),
+        ("@every(2w)", Some(date(2026, 12, 20))),
+        ("@after(1m)", None),
+    ] {
+        let mut pop = token_state(raw, sched);
+        pop.select_date(date(2027, 1, 31));
+        assert_eq!(pop.effective_kind(), DatePopoverKind::Repeat);
+        assert_eq!(pop.selected_date(), Some(date(2027, 1, 31)));
+        assert_eq!(
+            pop.canonical_token(),
+            Some(format!("{raw} @sched(2027-01-31)"))
+        );
+    }
+}
+
+#[test]
+fn typing_after_picking_a_day_drops_the_pick() {
+    let mut pop = token_state("@every(2w)", None);
+    pop.select_date(date(2027, 1, 31));
+    pop.set_query("every mon");
+    assert_eq!(
+        pop.canonical_token().as_deref(),
+        Some("@every(1w) @sched(2026-12-21)")
+    );
+}
+
+#[test]
 fn an_invalid_repeat_offers_no_dates() {
     for raw in ["@every(0w)", "@after(x)", "@every()"] {
         let pop = token_state(raw, None);
