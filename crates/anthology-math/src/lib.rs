@@ -9,6 +9,8 @@ mod font_tests;
 mod fonts;
 mod layout;
 mod parser;
+#[allow(dead_code)]
+mod spacing;
 mod text_runs;
 
 use std::ops::Range;

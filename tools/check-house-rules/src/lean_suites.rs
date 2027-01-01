@@ -10,7 +10,7 @@ pub const LINKS_SIZE: &str = "ANTHOLOGY_LINKS_SIZE";
 
 const LINKS_SIZES: &[&str] = &["small", "large"];
 
-pub const LINUX_PACKAGES: &[&str] = &["anthology-parse", "anthology-vim"];
+pub const LINUX_PACKAGES: &[&str] = &["anthology-math", "anthology-parse", "anthology-vim"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Comparison {
@@ -106,6 +106,11 @@ pub const COMPARISONS: &[Comparison] = &[
         "anthology-vault",
         "anthology-writeback-model",
         "lean_writeback_model_matches_rust",
+    ),
+    comparison(
+        "anthology-math",
+        "anthology-math-spacing-model",
+        "spacing::lean_tests::lean_spacing_model_matches_rust",
     ),
 ];
 
