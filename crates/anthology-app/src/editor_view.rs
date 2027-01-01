@@ -77,8 +77,6 @@ use editing_helpers::{
 
 const EDITOR_PADDING_X: f32 = 52.0;
 pub const CODE_BLOCK_PAD_X: f32 = 14.0;
-pub const HEADING_HANG_MAX: f32 = 72.0;
-pub(crate) const CANVAS_PAD_Y: f32 = 28.0;
 
 actions!(
     anthology_editor,
@@ -3834,7 +3832,7 @@ pub fn heading_hang_offset(line: &VisualLineLayout) -> f32 {
     if let Some(first) = line.runs.first()
         && first.kind == RunKind::Text(RunStyle::SyntaxRevealed)
     {
-        return first.width.min(HEADING_HANG_MAX);
+        return first.width.min(72.0);
     }
     0.0
 }
@@ -7094,7 +7092,7 @@ impl Render for EditorView {
                         .flex()
                         .justify_center()
                         .px(px(EDITOR_PADDING_X - CODE_BLOCK_PAD_X))
-                        .py(px(CANVAS_PAD_Y))
+                        .py(px(28.0))
                         .cursor(self.hovered_cursor)
                         .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                             if !*hovered {

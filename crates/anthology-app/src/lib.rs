@@ -88,11 +88,11 @@ pub use editor_state::{
 pub use editor_view::{
     CancelTask, ConflictKeepMine, ConflictTakeTheirs, Copy, Cut, DeleteToLineEnd,
     DeleteToLineStart, DeleteWordBackward, DeleteWordForward, DocumentEnd, DocumentStart,
-    EditorContextMenuState, EditorEvent, EditorStatus, EditorView, FindNext, FindPrev,
-    HEADING_HANG_MAX, OpenFind, OpenFindReplace, OverlayScrollbarGeometry, Paste, Quit, Redo, Save,
-    SelectAll, SelectDocumentEnd, SelectDocumentStart, SelectWordLeft, SelectWordRight, ShiftTab,
-    ToggleBold, ToggleBulletLine, ToggleCode, ToggleItalic, ToggleSourceMode, ToggleStrikethrough,
-    ToggleTask, ToggleTaskLine, Undo, WordLeft, WordRight, bind_editor_keys,
+    EditorContextMenuState, EditorEvent, EditorStatus, EditorView, FindNext, FindPrev, OpenFind,
+    OpenFindReplace, OverlayScrollbarGeometry, Paste, Quit, Redo, Save, SelectAll,
+    SelectDocumentEnd, SelectDocumentStart, SelectWordLeft, SelectWordRight, ShiftTab, ToggleBold,
+    ToggleBulletLine, ToggleCode, ToggleItalic, ToggleSourceMode, ToggleStrikethrough, ToggleTask,
+    ToggleTaskLine, Undo, WordLeft, WordRight, bind_editor_keys,
     collapsed_display_math_center_offset, editor_key_bindings, heading_hang_offset,
     overlay_scrollbar_geometry, resolve_ime_selection, utf8_offset_to_utf16, utf16_offset_to_utf8,
 };
@@ -139,11 +139,9 @@ pub use math_snippets::{
 pub use mouse_selection::{MouseSelection, Press, PressOutcome};
 pub use note_views::{NoteText, NoteView};
 pub use outline::{
-    OUTLINE_INDENT_STEP, OUTLINE_MARKER_GAP, OUTLINE_MAX_INDENT_LEVELS, OUTLINE_MIN_HEADINGS,
-    OUTLINE_MIN_INSET, OUTLINE_MIN_PANE_H, OUTLINE_RAIL_MIN_W, OUTLINE_RAIL_W,
-    OUTLINE_SCROLL_TOP_OFFSET, OutlineHeading, OutlineRail, OutlineRow, active_heading_index,
-    available_left_margin, extract_document_headings, heading_indent_px, listed_outline_start,
-    outline_rail, outline_scroll_to_show,
+    OUTLINE_MIN_HEADINGS, OUTLINE_SCROLL_TOP_OFFSET, OutlineHeading, OutlineInk, OutlinePlace,
+    OutlineRow, OutlineSpace, active_heading_index, available_left_margin,
+    extract_document_headings, listed_outline_heading, main_outline_level, outline_scroll_to_show,
 };
 pub use quick_open::{QuickOpenMode, QuickOpenState};
 pub use session::{

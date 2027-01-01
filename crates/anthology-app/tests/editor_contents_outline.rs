@@ -5,15 +5,17 @@ use anthology_app::vault::{DiskVault, VaultSource};
 use anthology_app::{
     CommandAction, CommandRegistry, EditorState, EditorView, LineNumbersMode,
     OUTLINE_SCROLL_TOP_OFFSET, ToggleOutline, WorkspaceView, bind_editor_keys, bind_quit,
-    bind_workspace_keys, extract_document_headings, heading_hang_offset, listed_outline_start,
-    outline_rail,
+    bind_workspace_keys, extract_document_headings, heading_hang_offset,
 };
 use anthology_vim::Mode;
 use gpui::{
     Bounds, Entity, EntityInputHandler, Modifiers, MouseButton, Pixels, Point, ScrollDelta,
-    ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, point, px, size,
+    ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, Window, point, px, size,
 };
 use jiff::civil::{Date, date};
+
+#[path = "outline/layout.rs"]
+mod layout;
 
 const TODAY: Date = date(2026, 12, 15);
 
@@ -119,7 +121,7 @@ fn clicking_outline_heading_jumps_caret_and_scroll_and_toggle_hides_rail(cx: &mu
     assert_eq!(headings.len(), 4);
     assert_eq!(headings[2].title, "Deep Dive");
 
-    let click_pt = outline_row_point(&editor, 2, cx);
+    let click_pt = outline_row_point(&editor, 1, cx);
 
     cx.simulate_mouse_down(click_pt, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_up(click_pt, MouseButton::Left, Modifiers::none());
@@ -132,9 +134,9 @@ fn clicking_outline_heading_jumps_caret_and_scroll_and_toggle_hides_rail(cx: &mu
             v.active_outline_heading_index(),
         )
     });
-    assert_eq!(caret, headings[2].content_offset);
+    assert_eq!(caret, headings[1].content_offset);
     assert!(scroll_y > 100.0);
-    assert_eq!(active_idx, Some(2));
+    assert_eq!(active_idx, Some(1));
 
     cx.simulate_keystrokes("cmd-alt-o");
     cx.run_until_parked();
@@ -159,16 +161,13 @@ fn clicking_outline_heading_jumps_caret_and_scroll_and_toggle_hides_rail(cx: &mu
     });
     cx.simulate_resize(size(px(1400.0), px(640.0)));
     cx.run_until_parked();
-    let margin_with_gutter = editor.read_with(cx, |v, _| {
-        let bounds = v.root_bounds().expect("root bounds");
-        let pane_w = f32::from(bounds.size.width);
-        let text_col_w = v.theme().max_measure + 28.0;
-        (((pane_w - text_col_w) * 0.5).max(0.0) - v.gutter_width()).max(0.0)
-    });
-    assert_eq!(
-        editor.read_with(cx, |v, _| v.is_outline_visible()),
-        outline_rail(margin_with_gutter).is_some()
-    );
+    assert!(editor.read_with(cx, |v, _| v.is_outline_visible()));
+    cx.simulate_resize(size(px(1070.0), px(640.0)));
+    cx.run_until_parked();
+    assert!(!editor.read_with(cx, |v, _| v.is_outline_visible()));
+    editor.update(cx, |v, cx| v.set_line_numbers(LineNumbersMode::Off, cx));
+    cx.run_until_parked();
+    assert!(editor.read_with(cx, |v, _| v.is_outline_visible()));
 }
 
 #[gpui::test]
@@ -198,15 +197,8 @@ fn painted(selector: &'static str, cx: &mut VisualTestContext) -> Bounds<Pixels>
     repainted_bounds(selector, cx).unwrap_or_else(|| panic!("{selector} is not painted"))
 }
 
-fn row_bounds(listed: usize, cx: &mut VisualTestContext) -> Bounds<Pixels> {
-    let selector = [
-        "editor-outline-row-0",
-        "editor-outline-row-1",
-        "editor-outline-row-2",
-        "editor-outline-row-3",
-        "editor-outline-row-4",
-    ][listed];
-    painted(selector, cx)
+fn row_bounds(row: usize, cx: &mut VisualTestContext) -> Bounds<Pixels> {
+    painted(format!("editor-outline-row-{row}").leak(), cx)
 }
 
 fn outline_row_point(
@@ -214,9 +206,13 @@ fn outline_row_point(
     heading: usize,
     cx: &mut VisualTestContext,
 ) -> Point<Pixels> {
-    let start = editor.read_with(cx, |v, _| listed_outline_start(&v.outline_headings()));
-    let listed = heading.checked_sub(start).expect("heading is listed");
-    row_bounds(listed, cx).center()
+    let row = editor.read_with(cx, |v, _| {
+        v.outline_rows()
+            .iter()
+            .position(|row| row.heading == heading)
+            .expect("heading is listed")
+    });
+    row_bounds(row, cx).center()
 }
 
 fn write_png(path: &Path, width: u32, height: u32) {
@@ -312,7 +308,7 @@ fn first_frame_after_an_outline_click_paints_the_clicked_heading_as_active(
     let dir = seed_vault_with_doc(&long_document_with_headings());
     let (editor, cx) = open_long_guide(cx, dir.path());
 
-    for row in [2, 3, 1] {
+    for row in [3, 1, 3] {
         let position = outline_row_point(&editor, row, cx);
         cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
         let painted = cx
@@ -398,104 +394,6 @@ fn outline_click_leaves_visual_mode_with_a_plain_caret_on_the_heading(cx: &mut T
     assert!(text.contains("## rchitecture\n"));
 }
 
-fn painted_rail_and_marker(
-    editor: &Entity<EditorView>,
-    offset: usize,
-    cx: &mut VisualTestContext,
-) -> Option<(Bounds<Pixels>, f32)> {
-    editor.update(cx, |v, cx| {
-        v.state().set_caret(offset);
-        cx.notify();
-    });
-    cx.run_until_parked();
-    if !editor.read_with(cx, |v, _| v.is_outline_visible()) {
-        return None;
-    }
-    let row = row_bounds(0, cx);
-    let marker_left = editor.read_with(cx, |v, _| {
-        let line = v
-            .last_layout()
-            .expect("layout")
-            .visual_line_layout_at(offset);
-        let hang = heading_hang_offset(line);
-        assert!(hang > 0.0, "the marker hangs while the caret is on it");
-        f32::from(v.last_bounds().expect("canvas bounds").left()) + v.content_left_offset() - hang
-    });
-    Some((row, marker_left))
-}
-
-#[gpui::test]
-fn default_window_rail_stops_before_a_revealed_h4_marker(cx: &mut TestAppContext) {
-    let content =
-        "# Top\n\n#### Alpha heading that fills the whole rail width too\n\nBody.\n\n## Other\n";
-    let dir = seed_vault_with_doc(content);
-    let (editor, cx) = open_long_guide(cx, dir.path());
-    cx.simulate_resize(size(px(1100.0), px(720.0)));
-    cx.run_until_parked();
-
-    let offset = content.find("Alpha").expect("heading");
-    let (row, marker_left) =
-        painted_rail_and_marker(&editor, offset, cx).expect("rail shows in the default window");
-    assert_eq!(
-        editor.read_with(cx, |v, _| v.root_bounds().expect("root").size.width),
-        px(1100.0)
-    );
-    assert!(
-        f32::from(row.right()) <= marker_left,
-        "rail row {row:?} runs under the marker at {marker_left}"
-    );
-}
-
-#[gpui::test]
-fn rail_clears_every_heading_marker_and_holds_still_as_the_caret_moves(cx: &mut TestAppContext) {
-    let titles = [
-        "One", "Two", "Three", "Four", "Five", "Six", "Bold", "Spaced", "Indented", "Listed",
-    ];
-    let content = concat!(
-        "# One\n\n## Two\n\n### Three\n\n#### Four\n\n##### Five\n\n###### Six\n\n",
-        "###### **Bold** title\n\n######    Spaced\n\n   ###### Indented\n\n- ###### Listed\n",
-    );
-    let dir = seed_vault_with_doc(content);
-    let (editor, cx) = open_long_guide(cx, dir.path());
-
-    let mut shown_with_numbers = 0;
-    for body_size in [12.0, 17.0, 22.0, 28.0] {
-        for numbers in [LineNumbersMode::Off, LineNumbersMode::Absolute] {
-            editor.update(cx, |v, cx| {
-                let theme = v.theme().clone().with_body_font_size(body_size);
-                v.set_theme(theme, cx);
-                v.set_line_numbers(numbers, cx);
-            });
-            for width in [1000.0, 1080.0, 1100.0, 1170.0, 1220.0, 1480.0] {
-                cx.simulate_resize(size(px(width), px(1200.0)));
-                cx.run_until_parked();
-                let mut rows = Vec::new();
-                for title in titles {
-                    let offset = content.find(title).expect("title") + 1;
-                    let Some((row, marker_left)) = painted_rail_and_marker(&editor, offset, cx)
-                    else {
-                        continue;
-                    };
-                    assert!(
-                        f32::from(row.right()) <= marker_left,
-                        "{title} at {body_size}px in {width}px, numbers {numbers:?}: \
-                         {row:?} runs under the marker at {marker_left}"
-                    );
-                    rows.push((row.left(), row.right()));
-                }
-                assert!(rows.windows(2).all(|pair| pair[0] == pair[1]), "{rows:?}");
-                if numbers == LineNumbersMode::Off && width >= 1100.0 {
-                    assert_eq!(rows.len(), titles.len());
-                }
-                if numbers == LineNumbersMode::Absolute {
-                    shown_with_numbers += rows.len();
-                }
-            }
-        }
-    }
-    assert!(shown_with_numbers > 0);
-}
-
 fn set_caret_on(editor: &Entity<EditorView>, offset: usize, cx: &mut VisualTestContext) {
     editor.update(cx, |v, cx| {
         v.state().set_caret(offset);
@@ -510,7 +408,9 @@ fn a_note_needs_two_headings_besides_a_hidden_title(cx: &mut TestAppContext) {
         ("# Title\n\n## Only\n", false),
         ("# Title\n\n## One\n\n## Two\n", true),
         ("# One\n\n# Two\n", true),
-        ("## One\n\n# Two\n", true),
+        ("## One\n\n# Two\n", false),
+        ("## One\n\n# Two\n\n## Three\n", true),
+        ("# Title\n\n## Only\n\n### One\n\n### Two\n", true),
     ] {
         let dir = seed_vault_with_doc(content);
         let (editor, cx) = open_long_guide(cx, dir.path());
@@ -533,120 +433,10 @@ fn no_row_is_marked_while_the_caret_is_in_the_hidden_title_section(cx: &mut Test
     let (editor, cx) = open_long_guide(cx, dir.path());
     assert!(repainted_bounds("editor-outline-row-0", cx).is_some());
     assert!(repainted_bounds("editor-outline-active-heading", cx).is_none());
-    assert!(repainted_bounds("editor-outline-active-bar", cx).is_none());
 
     set_caret_on(&editor, content.find("Two").expect("heading"), cx);
-    let bar = painted("editor-outline-active-bar", cx);
-    assert!(row_bounds(1, cx).top() < bar.top() && bar.bottom() < row_bounds(1, cx).bottom());
-}
-
-#[gpui::test]
-fn changing_the_active_row_moves_nothing_and_the_bar_keeps_to_the_rail(cx: &mut TestAppContext) {
-    let content = concat!(
-        "# Title\n\n## Short\n\n### A heading long enough to need a second line\n\n",
-        "#### Deeper\n\n## A top level heading that runs on far past the two lines it is allowed\n\n",
-        "## Last\n",
-    );
-    let dir = seed_vault_with_doc(content);
-    let (editor, cx) = open_long_guide(cx, dir.path());
-    cx.simulate_resize(size(px(1100.0), px(720.0)));
-    cx.run_until_parked();
-
-    let rows = |cx: &mut VisualTestContext| -> Vec<Bounds<Pixels>> {
-        (0..5).map(|row| row_bounds(row, cx)).collect()
-    };
-    let before = rows(cx);
-    let left = before[0].left();
-    let heights: Vec<f32> = before.iter().map(|b| f32::from(b.size.height)).collect();
-    assert_eq!(heights, [25.0, 40.0, 25.0, 40.0, 25.0]);
-    let gaps: Vec<f32> = before
-        .windows(2)
-        .map(|pair| f32::from(pair[1].top() - pair[0].bottom()))
-        .collect();
-    assert_eq!(gaps, [0.0, 0.0, 7.0, 0.0]);
-    assert!(before.iter().all(|b| b.size.width == px(120.0)));
-    for (row, indent) in [
-        ("editor-outline-title-0", 0.0),
-        ("editor-outline-title-1", 10.0),
-        ("editor-outline-title-2", 20.0),
-    ] {
-        assert_eq!(painted(row, cx).left(), left + px(indent));
-    }
-    for (row, lines) in [
-        ("editor-outline-title-1", 2.0),
-        ("editor-outline-title-3", 2.0),
-    ] {
-        assert_eq!(painted(row, cx).size.height, px(15.0 * lines));
-    }
-
-    for (row, title) in ["Short", "A heading", "Deeper", "A top", "Last"]
-        .into_iter()
-        .enumerate()
-    {
-        set_caret_on(&editor, content.find(title).expect("heading"), cx);
-        assert_eq!(rows(cx), before);
-        let bar = painted("editor-outline-active-bar", cx);
-        assert_eq!(bar.left(), left - px(9.0));
-        assert_eq!(bar.size.width, px(2.0));
-        assert_eq!(bar.top(), before[row].top() + px(6.0));
-        assert_eq!(bar.size.height, before[row].size.height - px(12.0));
-        assert!(bar.left() >= px(0.0));
-    }
-}
-
-#[gpui::test]
-fn the_first_row_shares_the_baseline_of_the_note_title(cx: &mut TestAppContext) {
-    let dir = seed_vault_with_doc(&long_document_with_headings());
-    let (editor, cx) = open_long_guide(cx, dir.path());
-    for body_size in [12.0, 17.0, 28.0] {
-        editor.update(cx, |v, cx| {
-            let theme = v.theme().clone().with_body_font_size(body_size);
-            v.set_theme(theme, cx);
-        });
-        cx.run_until_parked();
-        let row = row_bounds(0, cx);
-        let (title_top, title_h, title_size) = editor.read_with(cx, |v, _| {
-            let line = &v.last_layout().expect("layout").lines()[0];
-            (
-                f32::from(v.last_bounds().expect("canvas").top()) + line.y,
-                line.height,
-                31.0 * v.theme().font_scale(),
-            )
-        });
-        let half_rise = |font_size: f32| {
-            let shaped = cx.update(|window, _| {
-                window.text_system().shape_line(
-                    "H".into(),
-                    px(font_size),
-                    &[gpui::TextRun {
-                        len: 1,
-                        font: gpui::font("any"),
-                        color: gpui::black(),
-                        background_color: None,
-                        underline: None,
-                        strikethrough: None,
-                    }],
-                    None,
-                )
-            });
-            (f32::from(shaped.ascent) - f32::from(shaped.descent)) * 0.5
-        };
-        let mut half_rise = half_rise;
-        let title_baseline = title_top + title_h * 0.5 + half_rise(title_size);
-        let row_baseline = f32::from(row.top()) + 5.0 + 7.5 + half_rise(12.0);
-        assert!(
-            (title_baseline - row_baseline).abs() <= 0.5,
-            "{body_size}: title {title_baseline}, row {row_baseline}"
-        );
-    }
-
-    let row = row_bounds(0, cx);
-    editor.update(cx, |v, cx| {
-        v.state().set_scroll_y(300.0);
-        cx.notify();
-    });
-    cx.run_until_parked();
-    assert_eq!(row_bounds(0, cx), row);
+    let active = painted("editor-outline-active-heading", cx);
+    assert_eq!(active, row_bounds(1, cx));
 }
 
 fn many_headings() -> String {
@@ -682,7 +472,7 @@ fn a_long_list_follows_the_active_row_and_leaves_the_users_scroll_alone(cx: &mut
         set_caret_on(&editor, offset, cx);
         let active = painted("editor-outline-active-heading", cx);
         assert!(
-            active.top() >= first.top() && active.bottom() <= list_bottom - px(24.0),
+            active.top() >= first.top() && active.bottom() <= list_bottom - px(48.0),
             "section {section} is at {active:?}"
         );
     }
@@ -703,7 +493,7 @@ fn a_long_list_follows_the_active_row_and_leaves_the_users_scroll_alone(cx: &mut
     let next = content.find("Section 1\n").expect("section");
     set_caret_on(&editor, next, cx);
     let active = painted("editor-outline-active-heading", cx);
-    assert!(active.top() >= first.top() && active.bottom() <= list_bottom - px(24.0));
+    assert!(active.top() >= first.top() && active.bottom() <= list_bottom - px(48.0));
 }
 
 #[gpui::test]

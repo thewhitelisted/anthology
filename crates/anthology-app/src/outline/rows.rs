@@ -2,32 +2,30 @@ use anthology_text::{Loaded, TextBuffer};
 use gpui::SharedString;
 
 use crate::editor_state::snap_grapheme_back;
-use crate::outline::{OutlineHeading, heading_indent_px};
+use crate::outline::{OUTLINE_MIN_HEADINGS, OutlineHeading};
 
-pub const OUTLINE_ROW_LINE_H: f32 = 15.0;
-pub const OUTLINE_ROW_PAD_Y: f32 = 5.0;
-pub const OUTLINE_ROW_MAX_LINES: usize = 2;
-pub const OUTLINE_GROUP_GAP: f32 = 7.0;
+pub const OUTLINE_ROW_LINE_H: f32 = 14.0;
+pub const OUTLINE_ROW_PAD_Y: f32 = 4.0;
 const ELLIPSIS: char = '\u{2026}';
+const LONGEST_STUB: usize = 2;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct OutlineRow {
     pub title: SharedString,
-    pub shown: SharedString,
-    pub lines: usize,
-    pub indent: f32,
-    pub gap_above: f32,
+    pub lines: Vec<SharedString>,
+    pub is_clipped: bool,
     pub top: f32,
+    pub heading: usize,
     pub target_offset: usize,
 }
 
 impl OutlineRow {
-    pub fn is_clipped(&self) -> bool {
-        self.shown != self.title
+    pub fn text_height(&self) -> f32 {
+        OUTLINE_ROW_LINE_H * self.lines.len() as f32
     }
 
     pub fn height(&self) -> f32 {
-        OUTLINE_ROW_PAD_Y * 2.0 + OUTLINE_ROW_LINE_H * self.lines as f32
+        OUTLINE_ROW_PAD_Y * 2.0 + self.text_height()
     }
 
     pub fn bottom(&self) -> f32 {
@@ -35,10 +33,23 @@ impl OutlineRow {
     }
 }
 
-pub fn listed_outline_start(headings: &[OutlineHeading]) -> usize {
-    let title_is_only_h1 = headings.first().is_some_and(|first| first.level == 1)
-        && headings.iter().filter(|heading| heading.level == 1).count() == 1;
-    usize::from(title_is_only_h1)
+pub(super) trait MeasureTitle {
+    fn width(&self, text: &str) -> f32;
+    fn first_break(&self, text: &str, room: f32) -> Option<usize>;
+}
+
+pub fn main_outline_level(headings: &[OutlineHeading]) -> Option<u8> {
+    (1..=6)
+        .find(|level| headings.iter().filter(|h| h.level == *level).count() >= OUTLINE_MIN_HEADINGS)
+}
+
+pub fn listed_outline_heading(headings: &[OutlineHeading], current: usize) -> Option<usize> {
+    let main = main_outline_level(headings)?;
+    let nearest = headings
+        .get(..=current)?
+        .iter()
+        .rposition(|heading| heading.level <= main)?;
+    (headings[nearest].level == main).then_some(nearest)
 }
 
 fn whole_graphemes(title: &str, end: usize) -> usize {
@@ -50,45 +61,74 @@ fn whole_graphemes(title: &str, end: usize) -> usize {
     }
 }
 
-fn clamp_title(title: &str, line_count: impl Fn(&str) -> usize) -> (String, usize) {
-    let lines = line_count(title).max(1);
-    if lines <= OUTLINE_ROW_MAX_LINES {
-        return (title.to_owned(), lines);
+fn cut_title(text: &str, room: f32, measure: &impl MeasureTitle) -> (String, bool) {
+    if measure.width(text) <= room {
+        return (text.to_owned(), false);
     }
-    let clipped = |end: usize| format!("{}{ELLIPSIS}", title[..end].trim_end());
-    let ends: Vec<usize> = title.char_indices().map(|(at, _)| at).collect();
-    let fitting = ends.partition_point(|&end| line_count(&clipped(end)) <= OUTLINE_ROW_MAX_LINES);
+    let cut = |end: usize| {
+        let kept = text[..end].trim_end().trim_end_matches([',', ';', ':']);
+        format!("{kept}{ELLIPSIS}")
+    };
+    let ends: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+    let fitting = ends.partition_point(|&end| measure.width(&cut(end)) <= room);
     let end = fitting.checked_sub(1).map_or(0, |last| ends[last]);
-    let shown = clipped(whole_graphemes(title, end));
-    let lines = line_count(&shown).clamp(1, OUTLINE_ROW_MAX_LINES);
-    (shown, lines)
+    let end = whole_graphemes(text, end);
+    let end = match text[..end].rfind(' ') {
+        Some(space)
+            if space > 0
+                && !text[end..].starts_with(' ')
+                && text[space + 1..end].chars().count() <= LONGEST_STUB =>
+        {
+            space
+        }
+        _ => end,
+    };
+    (cut(end), true)
+}
+
+fn title_lines(title: &str, room: f32, measure: &impl MeasureTitle) -> (Vec<String>, bool) {
+    let rest_at = if measure.width(title) <= room {
+        None
+    } else {
+        measure.first_break(title, room)
+    };
+    match rest_at {
+        Some(at) if !title[at..].trim_start().is_empty() => {
+            let (rest, is_clipped) = cut_title(title[at..].trim_start(), room, measure);
+            (vec![title[..at].trim_end().to_owned(), rest], is_clipped)
+        }
+        _ => {
+            let (line, is_clipped) = cut_title(title, room, measure);
+            (vec![line], is_clipped)
+        }
+    }
 }
 
 pub(super) fn build_rows(
-    listed: &[OutlineHeading],
-    width: f32,
-    line_count: impl Fn(&str, f32) -> usize,
+    headings: &[OutlineHeading],
+    room: f32,
+    measure: &impl MeasureTitle,
 ) -> Vec<OutlineRow> {
-    let min_level = listed.iter().map(|h| h.level).min().unwrap_or(1);
-    let mut rows: Vec<OutlineRow> = Vec::with_capacity(listed.len());
-    let mut previous_level = min_level;
-    for heading in listed {
-        let indent = heading_indent_px(heading.level, min_level);
-        let starts_group = heading.level == min_level && previous_level > min_level;
-        let gap_above = if starts_group { OUTLINE_GROUP_GAP } else { 0.0 };
-        let (shown, lines) = clamp_title(&heading.title, |text| line_count(text, width - indent));
-        rows.push(OutlineRow {
-            title: heading.title.clone().into(),
-            shown: shown.into(),
-            lines,
-            indent,
-            gap_above,
-            top: rows.last().map_or(0.0, OutlineRow::bottom) + gap_above,
-            target_offset: heading.content_offset,
-        });
-        previous_level = heading.level;
-    }
-    rows
+    let main = main_outline_level(headings);
+    let mut top = 0.0;
+    headings
+        .iter()
+        .enumerate()
+        .filter(|(_, heading)| Some(heading.level) == main)
+        .map(|(at, heading)| {
+            let (lines, is_clipped) = title_lines(&heading.title, room, measure);
+            let row = OutlineRow {
+                title: heading.title.clone().into(),
+                lines: lines.into_iter().map(SharedString::from).collect(),
+                is_clipped,
+                top,
+                heading: at,
+                target_offset: heading.content_offset,
+            };
+            top = row.bottom();
+            row
+        })
+        .collect()
 }
 
 pub fn outline_scroll_to_show(
@@ -125,90 +165,120 @@ mod tests {
             .collect()
     }
 
-    fn words_per_line(limit: usize) -> impl Fn(&str) -> usize {
-        move |text| {
-            let mut lines = 1;
-            let mut used = 0;
-            for word in text.split(' ') {
-                let len = word.chars().count();
-                if used > 0 && used + 1 + len > limit {
-                    lines += 1;
-                    used = 0;
+    struct Monospace;
+
+    impl MeasureTitle for Monospace {
+        fn width(&self, text: &str) -> f32 {
+            text.chars().count() as f32
+        }
+
+        fn first_break(&self, text: &str, room: f32) -> Option<usize> {
+            let mut word_start = None;
+            let mut previous = '\0';
+            for (count, (at, ch)) in text.char_indices().enumerate() {
+                if previous == ' ' && ch != ' ' {
+                    word_start = Some(at);
                 }
-                used += len + usize::from(used > 0);
-                while used > limit {
-                    lines += 1;
-                    used -= limit;
+                if (count + 1) as f32 > room && ch != ' ' {
+                    return Some(word_start.unwrap_or(at));
                 }
+                previous = ch;
             }
-            lines
+            None
         }
     }
 
     #[test]
-    fn only_a_leading_sole_h1_is_left_out_of_the_list() {
-        for (levels, start) in [
-            (&[][..], 0),
-            (&[1], 1),
-            (&[1, 2, 3], 1),
-            (&[1, 3, 3], 1),
-            (&[1, 2, 1], 0),
-            (&[2, 1, 2], 0),
-            (&[2, 3], 0),
+    fn the_shallowest_repeated_level_is_listed() {
+        for (levels, main) in [
+            (&[][..], None),
+            (&[1], None),
+            (&[1, 2], None),
+            (&[2, 1], None),
+            (&[1, 2, 2, 3, 3], Some(2)),
+            (&[1, 2, 3, 3], Some(3)),
+            (&[1, 2, 1], Some(1)),
+            (&[2, 3, 2], Some(2)),
+            (&[1, 4, 4, 6, 6], Some(4)),
         ] {
-            assert_eq!(listed_outline_start(&headings(levels)), start, "{levels:?}");
+            assert_eq!(main_outline_level(&headings(levels)), main, "{levels:?}");
         }
+        let rows = build_rows(&headings(&[1, 2, 3, 2, 4, 2]), 50.0, &Monospace);
+        let listed: Vec<usize> = rows.iter().map(|row| row.heading).collect();
+        assert_eq!(listed, [1, 3, 5]);
     }
 
     #[test]
-    fn rows_have_fixed_heights_indents_and_group_gaps() {
-        let rows = build_rows(&headings(&[2, 3, 4, 6, 3, 2, 2, 4, 2]), 120.0, |_, _| 1);
-        let indents: Vec<f32> = rows.iter().map(|row| row.indent).collect();
-        assert_eq!(indents, [0.0, 10.0, 20.0, 20.0, 10.0, 0.0, 0.0, 20.0, 0.0]);
-        let tops: Vec<f32> = rows.iter().map(|row| row.top).collect();
+    fn a_deeper_heading_marks_the_listed_heading_it_belongs_to() {
+        let note = headings(&[1, 2, 3, 4, 2, 3, 1, 3]);
+        let marked: Vec<Option<usize>> =
+            (0..8).map(|at| listed_outline_heading(&note, at)).collect();
+        assert_eq!(main_outline_level(&note), Some(1));
+        assert_eq!(marked, [0, 0, 0, 0, 0, 0, 6, 6].map(Some).to_vec());
+        let note = headings(&[1, 3, 2, 3, 4, 2, 6]);
+        let marked: Vec<Option<usize>> =
+            (0..7).map(|at| listed_outline_heading(&note, at)).collect();
         assert_eq!(
-            tops,
-            [0.0, 25.0, 50.0, 75.0, 100.0, 132.0, 157.0, 182.0, 214.0]
+            marked,
+            [None, None, Some(2), Some(2), Some(2), Some(5), Some(5)]
         );
-        assert!(rows.iter().all(|row| row.height() == 25.0));
-        let two_line = build_rows(&headings(&[2, 3]), 120.0, |_, _| 2);
-        assert_eq!(two_line[0].height(), 40.0);
-        assert_eq!(two_line[1].top, 40.0);
+        let after_appendix = headings(&[2, 2, 1, 3]);
+        assert_eq!(listed_outline_heading(&after_appendix, 1), Some(1));
+        assert_eq!(listed_outline_heading(&after_appendix, 2), None);
+        assert_eq!(listed_outline_heading(&after_appendix, 3), None);
     }
 
     #[test]
-    fn titles_wrap_in_the_width_left_after_their_indent() {
-        let widths = std::cell::RefCell::new(Vec::new());
-        build_rows(&headings(&[2, 3, 6]), 120.0, |_, width| {
-            widths.borrow_mut().push(width);
-            1
-        });
-        assert_eq!(*widths.borrow(), [120.0, 110.0, 100.0]);
+    fn rows_are_one_or_two_lines_tall_without_gaps() {
+        let mut note = headings(&[2, 2, 2]);
+        note[1].title = "Sync without a server".to_owned();
+        let rows = build_rows(&note, 12.0, &Monospace);
+        let heights: Vec<f32> = rows.iter().map(OutlineRow::height).collect();
+        assert_eq!(heights, [22.0, 36.0, 22.0]);
+        let tops: Vec<f32> = rows.iter().map(|row| row.top).collect();
+        assert_eq!(tops, [0.0, 22.0, 58.0]);
     }
 
     #[test]
     fn long_titles_stop_at_two_lines_with_an_ellipsis() {
-        let count = words_per_line(10);
-        assert_eq!(clamp_title("Short", &count), ("Short".to_owned(), 1));
+        let split = |title: &str, room| title_lines(title, room, &Monospace);
+        let lines =
+            |text: &[&str]| -> Vec<String> { text.iter().map(|line| (*line).to_owned()).collect() };
+        assert_eq!(split("Short", 10.0), (lines(&["Short"]), false));
         assert_eq!(
-            clamp_title("Exactly ten more", &count),
-            ("Exactly ten more".to_owned(), 2)
+            split("Exactly ten more", 11.0),
+            (lines(&["Exactly ten", "more"]), false)
         );
         let title = "Writing back safely while another editor has the note open";
-        let (shown, lines) = clamp_title(title, &count);
-        assert_eq!(lines, 2);
-        assert_eq!(count(&shown), 2);
-        assert_eq!(shown, "Writing back safe\u{2026}");
+        assert_eq!(
+            split(title, 15.0),
+            (lines(&["Writing back", "safely while\u{2026}"]), true)
+        );
+        assert_eq!(
+            split("Ones too two, three and", 8.0),
+            (lines(&["Ones too", "two\u{2026}"]), true)
+        );
+        assert_eq!(
+            split("Incomprehensibilities", 10.0),
+            (lines(&["Incomprehe", "nsibiliti\u{2026}"]), true)
+        );
+        for room in 4..40_u16 {
+            let (lines, _) = split(title, f32::from(room));
+            assert!(lines.len() <= 2);
+            assert!(
+                lines
+                    .iter()
+                    .all(|line| line.chars().count() <= usize::from(room))
+            );
+        }
     }
 
     #[test]
-    fn a_clipped_title_never_splits_a_grapheme() {
+    fn a_cut_title_never_splits_a_grapheme() {
         let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
-        let title = family.repeat(12);
-        let (shown, _) = clamp_title(&title, words_per_line(8));
-        let kept = shown.strip_suffix('\u{2026}').expect("ellipsis");
-        assert!(!kept.is_empty());
-        assert_eq!(kept, family.repeat(kept.len() / family.len()));
+        let (cut, is_clipped) = cut_title(&family.repeat(12), 13.0, &Monospace);
+        assert!(is_clipped);
+        assert_eq!(cut, format!("{}\u{2026}", family.repeat(2)));
     }
 
     #[test]
