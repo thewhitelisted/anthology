@@ -3,7 +3,7 @@ use std::ops::Range;
 use anthology_text::Edit;
 use anthology_vault::dates::format_date;
 
-use super::EditorView;
+use super::{EditorView, InlinePopover};
 use crate::date_popover::{DatePopoverState, DatePopoverTrigger, sched_token_on_line};
 
 impl EditorView {
@@ -47,6 +47,26 @@ impl EditorView {
             self.snippets.on_cursor_moved(head);
         }
         true
+    }
+
+    pub(super) fn close_outdated_date_popover(&mut self) {
+        let Some(InlinePopover::Date(date_pop)) = self.inline_popover.as_ref() else {
+            return;
+        };
+        let current = match *date_pop.trigger() {
+            DatePopoverTrigger::InlineAt { trigger_start } => {
+                let caret = self.note.text().cursor_offset();
+                let text = self.note.text().text();
+                text.get(trigger_start..caret)
+                    .is_some_and(|typed| typed.starts_with('@') && !typed.contains('\n'))
+            }
+            DatePopoverTrigger::ReplaceToken { .. } | DatePopoverTrigger::InsertAt { .. } => {
+                self.popover_opened_at == self.note.state().edit_stamp()
+            }
+        };
+        if !current {
+            self.inline_popover = None;
+        }
     }
 
     fn date_popover_range(&self, date_pop: &DatePopoverState) -> Range<usize> {

@@ -408,6 +408,7 @@ pub struct EditorView {
     today_override: Option<Date>,
     vault_root: Option<PathBuf>,
     inline_popover: Option<InlinePopover>,
+    popover_opened_at: Option<EditStamp>,
     find_bar: Option<FindBarState>,
     context_menu: Option<EditorContextMenuState>,
     math_cache: Arc<MathRenderCache>,
@@ -484,6 +485,7 @@ impl EditorView {
             today_override: None,
             vault_root: None,
             inline_popover: None,
+            popover_opened_at: None,
             find_bar: None,
             context_menu: None,
             math_cache: Arc::new(MathRenderCache::new()),
@@ -1116,6 +1118,7 @@ impl EditorView {
         };
         let state = DatePopoverState::for_insert(caret, self.today, existing_sched);
         self.inline_popover = Some(InlinePopover::Date(state));
+        self.popover_opened_at = self.note.state().edit_stamp();
         cx.notify();
     }
 
@@ -1313,6 +1316,7 @@ impl EditorView {
 
     fn confirm_inline_popover(&mut self, cx: &mut Context<Self>) -> bool {
         self.catch_up_with_other_views();
+        self.close_outdated_date_popover();
         let Some(popover) = self.inline_popover.take() else {
             return false;
         };
@@ -1559,6 +1563,7 @@ impl EditorView {
 
     fn sync_animation_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.catch_up_with_other_views();
+        self.close_outdated_date_popover();
         let now = Instant::now();
         if self.subscriptions.is_empty() {
             let focus_handle = self.focus_handle.clone();
@@ -3200,6 +3205,7 @@ impl EditorView {
                         self.today,
                         existing_sched,
                     )));
+                    self.popover_opened_at = self.note.state().edit_stamp();
                     self.drag_tracker.end();
                     cx.notify();
                     return;

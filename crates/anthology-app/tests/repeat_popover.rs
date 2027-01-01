@@ -277,3 +277,39 @@ fn turning_a_sched_pill_into_a_repeat_keeps_its_date(cx: &mut TestAppContext) {
         "# Note\n\n- [ ] Run @every(2w) @sched(2026-12-20)\n"
     );
 }
+
+#[gpui::test]
+fn a_popover_never_writes_over_text_that_changed_beneath_it(cx: &mut TestAppContext) {
+    let mut note = open(cx, "# Note\n\n- [ ] Run @every(2w) soon\n");
+    note.jump_after("# Note");
+    note.type_text(" abcdefgh");
+    note.click_pill("@every(2w)");
+    note.keys("cmd-z");
+    let before = note.text();
+    if note.popover_open() {
+        note.replace_query("every 3w");
+    }
+    note.keys("enter");
+    let after = note.text();
+    assert!(
+        after.contains("- [ ] Run @every("),
+        "{before:?} -> {after:?}"
+    );
+    assert!(after.contains(") soon\n"), "{before:?} -> {after:?}");
+}
+
+#[gpui::test]
+fn undoing_the_typed_text_closes_its_popover(cx: &mut TestAppContext) {
+    let body = "# Note\n\n- [ ] Run \n";
+    let mut note = open(cx, body);
+    note.jump_after("Run ");
+    note.type_text("@every 2w");
+    for _ in 0..20 {
+        if note.text() == body {
+            break;
+        }
+        note.keys("cmd-z");
+    }
+    assert_eq!(note.text(), body);
+    assert!(!note.popover_open());
+}
