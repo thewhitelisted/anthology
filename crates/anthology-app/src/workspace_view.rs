@@ -306,6 +306,11 @@ pub fn prepare_app_quit(cx: &mut App) -> bool {
     let active = cx.active_window();
     let mut windows = cx.windows();
     windows.sort_by_key(|window| Some(*window) != active);
+    for window in &windows {
+        if let Some(workspace) = window.downcast::<WorkspaceView>() {
+            let _ = workspace.update(cx, |view, _, cx| view.keep_drafts_on_forced_quit(cx));
+        }
+    }
     let mut all_clean = true;
     for window in windows {
         let Some(workspace) = window.downcast::<WorkspaceView>() else {
@@ -658,6 +663,7 @@ pub struct WorkspaceView {
     search_index: Option<std::sync::Arc<std::sync::Mutex<VaultSearchIndex>>>,
     session_path: Option<PathBuf>,
     draft_recovery: Option<DraftRecoveryStore>,
+    draft_notice: Option<String>,
     session_save: std::sync::Arc<SessionSaveCoordinator>,
     pub(crate) snapshots: Option<std::sync::Arc<std::sync::Mutex<SnapshotService>>>,
     snapshot_task: Option<Task<()>>,
@@ -769,6 +775,7 @@ impl WorkspaceView {
             search_index: None,
             session_path: None,
             draft_recovery: None,
+            draft_notice: None,
             session_save: std::sync::Arc::new(SessionSaveCoordinator::default()),
             snapshots: None,
             snapshot_task: None,
@@ -2888,7 +2895,6 @@ impl WorkspaceView {
                 }
             }
         }
-        self.keep_drafts_on_forced_quit(cx);
         let allowed = self.allows_window_close(window, cx);
         if !allowed {
             window.activate_window();
@@ -6292,6 +6298,9 @@ impl WorkspaceView {
             .gap(px(10.0))
             .flex_none()
             .whitespace_nowrap();
+        if let Some(notice) = self.draft_notice.clone() {
+            right = right.child(self.render_draft_notice(notice, cx));
+        }
 
         if let Some(preview) = self.versions.preview() {
             let formatted = format_version_timestamp(preview.entry.timestamp, now_secs);

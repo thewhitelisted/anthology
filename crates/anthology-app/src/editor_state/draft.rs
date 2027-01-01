@@ -254,10 +254,14 @@ impl EditorState {
                 stored,
                 ..
             } => match stored.as_deref() {
-                Some(old) if old.record.text == text || text.trim().is_empty() => return Ok(()),
                 Some(old) => {
                     let mut record = old.record.clone();
-                    record.text = text;
+                    if !text.trim().is_empty() {
+                        record.text = text;
+                    }
+                    if record.text == old.record.text && old.path.is_file() {
+                        return Ok(());
+                    }
                     if Path::new(&record.vault_root) == vault_root {
                         record.target_dir = target_dir.to_string_lossy().into_owned();
                     }

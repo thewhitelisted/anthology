@@ -1,17 +1,21 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use anthology_vim::NoteId;
-use gpui::{App, Context, Entity, Window};
+use gpui::{App, Context, Entity, SharedString, Window, div, prelude::*};
 
 use super::{WorkspaceView, vault_relative_path};
-use crate::draft_recovery::{DraftRecoveryStore, ReopenedDrafts, StoredDraft};
+use crate::draft_recovery::{DraftRecoveryStore, ReopenedDrafts, StoredDraft, is_same_folder};
 use crate::editor_state::EditorState;
 use crate::editor_view::EditorView;
 use crate::note_views::NoteView;
 use crate::vault_picker::vault_display_name;
 
 const REOPENED_DRAFT_STATUS: &str = "Recovered draft, not saved to the vault yet";
+
+fn joined(names: &BTreeSet<String>) -> String {
+    names.iter().cloned().collect::<Vec<_>>().join(", ")
+}
 
 impl WorkspaceView {
     fn next_draft_display_name(&self, base: &str, cx: &App) -> String {
@@ -202,7 +206,15 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.reopen_stored_drafts(&store, window, cx);
+        match store.prepare() {
+            Ok(()) => self.reopen_stored_drafts(&store, window, cx),
+            Err(err) => {
+                store.log_failure(&format!("the draft recovery folder cannot be used: {err}"));
+                self.draft_notice = Some("Draft recovery folder cannot be used".to_owned());
+                let message = format!("The draft recovery folder cannot be used. {err}");
+                self.show_error_toast(message, window, cx);
+            }
+        }
         self.draft_recovery = Some(store);
     }
 
@@ -217,34 +229,40 @@ impl WorkspaceView {
         };
         let mut reopened = 0usize;
         let mut unreadable = 0usize;
-        let mut waiting: Vec<String> = Vec::new();
+        let mut waiting: BTreeSet<String> = BTreeSet::new();
+        let mut moved_from: BTreeSet<String> = BTreeSet::new();
         for (path, record) in store.pending() {
             if cx.default_global::<ReopenedDrafts>().0.contains(&path) {
                 continue;
             }
-            let Some(record) = record else {
+            let Some(mut record) = record else {
                 unreadable += 1;
                 continue;
             };
             let home = PathBuf::from(&record.vault_root);
-            let target = PathBuf::from(&record.target_dir);
-            let target_dir = if home == vault_root && target.starts_with(&vault_root) {
-                target
-            } else if home != vault_root && home.is_dir() {
-                let name = vault_display_name(&home);
-                if !waiting.contains(&name) {
-                    waiting.push(name);
+            let mut status = REOPENED_DRAFT_STATUS.to_owned();
+            let mut target_dir = vault_root.clone();
+            if is_same_folder(&home, &vault_root) {
+                if let Ok(below) = Path::new(&record.target_dir).strip_prefix(&home) {
+                    target_dir.extend(below);
                 }
-                continue;
+                record.vault_root = vault_root.to_string_lossy().into_owned();
+                record.target_dir = target_dir.to_string_lossy().into_owned();
             } else {
-                vault_root.clone()
-            };
+                let name = vault_display_name(&home);
+                if home.is_dir() {
+                    waiting.insert(name);
+                    continue;
+                }
+                status = format!("Recovered draft from {name}, not saved to this vault yet");
+                moved_from.insert(name);
+            }
             cx.default_global::<ReopenedDrafts>().0.insert(path.clone());
             let name = self.next_draft_display_name("Recovered draft", cx);
             let stored = StoredDraft { path, record };
             let mut state =
                 EditorState::reopened_draft(vault_root.clone(), target_dir, name, stored);
-            state.set_status_message(REOPENED_DRAFT_STATUS);
+            state.set_status_message(status);
             self.open_draft_state(state, window, cx);
             reopened += 1;
         }
@@ -259,13 +277,24 @@ impl WorkspaceView {
                 ),
             });
         }
+        if !moved_from.is_empty() {
+            notice.push(format!(
+                "This includes drafts from a vault that was not found: {}.",
+                joined(&moved_from)
+            ));
+        }
         if !waiting.is_empty() {
             notice.push(format!(
                 "Unsaved drafts are waiting in: {}.",
-                waiting.join(", ")
+                joined(&waiting)
             ));
+            self.draft_notice = Some(match waiting.len() {
+                1 => format!("Drafts waiting in {}", joined(&waiting)),
+                n => format!("Drafts waiting in {n} other vaults"),
+            });
         }
         if unreadable > 0 {
+            self.draft_notice = Some("Some recovered drafts could not be read".to_owned());
             notice.push(format!(
                 "Some recovered drafts ({unreadable}) could not be read. They are kept in {}.",
                 store.dir().display()
@@ -276,6 +305,27 @@ impl WorkspaceView {
         } else if !notice.is_empty() {
             self.show_toast(notice.join(" "), window, cx);
         }
+    }
+
+    pub fn draft_notice(&self) -> Option<&str> {
+        self.draft_notice.as_deref()
+    }
+
+    pub(super) fn render_draft_notice(
+        &self,
+        notice: String,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        div()
+            .id("statusbar-draft-notice")
+            .cursor_pointer()
+            .text_color(self.theme.text_secondary)
+            .child(SharedString::from(notice))
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.draft_notice = None;
+                cx.notify();
+            }))
     }
 
     pub(super) fn keep_drafts_on_forced_quit(&mut self, cx: &mut Context<Self>) {

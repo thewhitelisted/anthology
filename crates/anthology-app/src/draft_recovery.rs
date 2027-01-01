@@ -1,6 +1,7 @@
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions, Permissions};
+use std::io::{self, ErrorKind, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process;
 
@@ -15,6 +16,8 @@ use crate::links_ui::existing_folder_keys;
 
 pub const DRAFT_RECOVERY_DIR_NAME: &str = "draft-recovery";
 pub const DRAFT_RECOVERY_LOG_NAME: &str = "draft-recovery.log";
+pub const RESERVE_FILE_NAME: &str = "reserve";
+pub const RESERVE_BYTES: u64 = 1024 * 1024;
 const RECORD_VERSION: u32 = 1;
 const RECORD_PREFIX: &str = "draft-";
 const RECORD_SUFFIX: &str = ".json";
@@ -44,15 +47,26 @@ pub struct StoredDraft {
     pub record: DraftRecord,
 }
 
+pub type RecordWriter = fn(&Path, &[u8]) -> Result<(), SaveError>;
+
 #[derive(Debug, Clone)]
 pub struct DraftRecoveryStore {
     dir: PathBuf,
     log_dir: Option<PathBuf>,
+    writer: RecordWriter,
 }
 
 impl DraftRecoveryStore {
     pub fn new(dir: PathBuf, log_dir: Option<PathBuf>) -> Self {
-        Self { dir, log_dir }
+        Self {
+            dir,
+            log_dir,
+            writer: |path, bytes| disk_guard::save_new(path, bytes).map(drop),
+        }
+    }
+
+    pub fn with_writer(self, writer: RecordWriter) -> Self {
+        Self { writer, ..self }
     }
 
     pub fn for_dirs(dirs: &Dirs) -> Self {
@@ -66,17 +80,68 @@ impl DraftRecoveryStore {
         &self.dir
     }
 
+    pub fn prepare(&self) -> Result<(), String> {
+        self.open_private_folder()
+            .map_err(|err| format!("{}: {err}", self.dir.display()))?;
+        if let Err(err) = self.fill_reserve() {
+            self.log_failure(&format!("no space could be reserved for drafts: {err}"));
+        }
+        Ok(())
+    }
+
+    fn open_private_folder(&self) -> io::Result<()> {
+        if let Some(parent) = self.dir.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        match fs::DirBuilder::new().mode(0o700).create(&self.dir) {
+            Err(err) if err.kind() != ErrorKind::AlreadyExists => return Err(err),
+            _ => {}
+        }
+        if !fs::metadata(&self.dir)?.is_dir() {
+            return Err(ErrorKind::NotADirectory.into());
+        }
+        fs::set_permissions(&self.dir, Permissions::from_mode(0o700))?;
+        File::open(&self.dir).map(drop)
+    }
+
+    fn fill_reserve(&self) -> Result<(), SaveError> {
+        let path = self.dir.join(RESERVE_FILE_NAME);
+        let filled = fs::symlink_metadata(&path)
+            .is_ok_and(|meta| meta.len() == RESERVE_BYTES && meta.blocks() * 512 >= RESERVE_BYTES);
+        if filled {
+            return Ok(());
+        }
+        let _ = fs::remove_file(&path);
+        disk_guard::save_new(&path, &vec![0xA5; RESERVE_BYTES as usize]).map(drop)
+    }
+
+    fn write_or_use_reserve(&self, path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
+        match (self.writer)(path, bytes) {
+            Err(err)
+                if is_out_of_space(&err)
+                    && fs::remove_file(self.dir.join(RESERVE_FILE_NAME)).is_ok() =>
+            {
+                (self.writer)(path, bytes)
+            }
+            result => result,
+        }
+    }
+
     pub fn write(&self, record: DraftRecord) -> Result<StoredDraft, String> {
         let bytes = serde_json::to_vec_pretty(&record).map_err(|err| err.to_string())?;
-        fs::create_dir_all(&self.dir).map_err(|err| format!("{}: {err}", self.dir.display()))?;
+        self.open_private_folder()
+            .map_err(|err| format!("{}: {err}", self.dir.display()))?;
         let millis = local_now().timestamp().as_millisecond();
         let pid = process::id();
         let mut attempt = 1usize;
         loop {
             let name = format!("{RECORD_PREFIX}{millis:014}-{pid}-{attempt:04}{RECORD_SUFFIX}");
             let path = self.dir.join(name);
-            match disk_guard::save_new(&path, &bytes) {
-                Ok(_) => return Ok(StoredDraft { path, record }),
+            match self.write_or_use_reserve(&path, &bytes) {
+                Ok(()) => {
+                    let _ = fs::set_permissions(&path, Permissions::from_mode(0o600));
+                    return Ok(StoredDraft { path, record });
+                }
                 Err(SaveError::AlreadyExists { .. }) => attempt += 1,
                 Err(err) => return Err(err.to_string()),
             }
@@ -114,6 +179,19 @@ impl DraftRecoveryStore {
                 .and_then(|mut file| file.write_all(line.as_bytes()));
         }
     }
+}
+
+fn is_out_of_space(err: &SaveError) -> bool {
+    matches!(err, SaveError::Io { source, .. }
+        if matches!(source.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded))
+}
+
+pub fn is_same_folder(a: &Path, b: &Path) -> bool {
+    a == b
+        || fs::metadata(a)
+            .ok()
+            .zip(fs::metadata(b).ok())
+            .is_some_and(|(a, b)| (a.dev(), a.ino()) == (b.dev(), b.ino()))
 }
 
 fn read_record(path: &Path) -> Option<DraftRecord> {
