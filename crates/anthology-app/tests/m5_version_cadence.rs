@@ -574,7 +574,37 @@ fn two_windows_on_one_vault_share_one_state(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_interval_survives_a_relaunch(cx: &mut TestAppContext) {
+fn a_relaunch_reads_the_last_version_from_the_history(cx: &mut TestAppContext) {
+    let vault = Vault::new();
+    let (before, recorded) = {
+        let (open, cx) = open(&vault, cx);
+        open.type_text("one", cx);
+        open.save_version(cx);
+        let recorded = open
+            .versions
+            .read_with(cx, |versions, _| versions.status().last_snapshot_at);
+        cx.update(|window, _| window.remove_window());
+        (open.versions.entity_id(), recorded)
+    };
+    assert!(recorded.is_some());
+    cx.run_until_parked();
+    let (workspace, cx) = open_window(&vault, cx);
+    workspace.update(cx, |ws, cx| {
+        let versions = ws.vault_versions().expect("versions").clone();
+        assert_ne!(versions.entity_id(), before);
+        assert_eq!(versions.read(cx).status().last_snapshot_at, recorded);
+        fs::write(vault.note(), "changed\n").expect("write");
+        versions.update(cx, |versions, cx| {
+            versions.edit("note.md", cx);
+            versions.trigger(Cause::Blur, cx);
+            assert!(!versions.is_recording());
+            assert!(versions.is_dirty());
+        });
+    });
+}
+
+#[gpui::test]
+fn the_next_version_waits_five_minutes_after_the_last_one_in_the_history(cx: &mut TestAppContext) {
     let vault = Vault::new();
     let (open, cx) = open(&vault, cx);
     open.type_text("one", cx);
