@@ -5,7 +5,8 @@ use anthology_layout::{Emphasis, RunStyle};
 use anthology_math::{MathFont, MathPrimitive, MathStyle, render_math};
 use gpui::{Application, FontStyle, FontWeight, TextSystem, px};
 
-const MATH_ROWS: [&str; 10] = [
+const MATH_ROWS: [&str; 11] = [
+    r"\text{x ∈ S}\textbf{A ⊆ B}",
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
     r"\alpha\beta\gamma\delta\epsilon\zeta\eta\theta\lambda\mu\pi\sigma\phi\omega",
     r"\Gamma\Delta\Theta\Lambda\Sigma\Phi\Omega\partial\nabla\infty",

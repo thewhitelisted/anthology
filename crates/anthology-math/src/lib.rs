@@ -9,6 +9,7 @@ mod font_tests;
 mod fonts;
 mod layout;
 mod parser;
+mod text_runs;
 
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};

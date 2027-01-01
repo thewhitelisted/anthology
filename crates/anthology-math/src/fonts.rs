@@ -87,7 +87,9 @@ impl MathFonts {
     }
 
     pub(crate) fn has_glyph(&self, font: MathFont, ch: char) -> bool {
-        self.face(font).glyph_index(ch).is_some()
+        self.face(font)
+            .glyph_index(ch)
+            .is_some_and(|glyph| glyph.0 != 0)
     }
 
     pub fn advance(&self, font: MathFont, text: &str) -> f32 {

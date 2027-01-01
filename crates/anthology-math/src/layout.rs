@@ -1,6 +1,7 @@
 use crate::alphabet::{StyleKind, styled_char};
 use crate::fonts::{Ink, MathFont, MathFonts, RunMetrics};
 use crate::parser::{AccentKind, MathNode, MatrixKind, SpaceKind};
+use crate::text_runs::TextRun;
 use crate::{GlyphOutline, MathPrimitive, MathStyle, RenderedMath};
 
 struct Item {
@@ -228,14 +229,7 @@ fn build_box(
         | MathNode::Operator(text)
         | MathNode::Symbol(text) => math_box(text, fonts, font_size, style_override),
         MathNode::Function(name) => run_box(name, fonts, font_size, MathFont::Math),
-        MathNode::Text { text, bold } => {
-            let font = if *bold {
-                MathFont::TextBold
-            } else {
-                MathFont::Text
-            };
-            run_box(text, fonts, font_size, font)
-        }
+        MathNode::Text(runs) => text_box(runs, fonts, font_size),
         MathNode::Styled { style, body } => {
             build_box(body, fonts, font_size, display, Some(*style))
         }
@@ -595,6 +589,17 @@ fn run_box(text: &str, fonts: &MathFonts, font_size: f32, font: MathFont) -> Mat
     let metrics = fonts.run(font, text);
     let item = Item::run(text.to_owned(), font, font_size, &metrics, (0.0, 0.0));
     nominal_box(metrics.advance * font_size, font_size, vec![item])
+}
+
+fn text_box(runs: &[TextRun], fonts: &MathFonts, font_size: f32) -> MathBox {
+    let mut out = nominal_box(0.0, font_size, Vec::new());
+    for run in runs {
+        let mut child = run_box(&run.text, fonts, font_size, run.font);
+        child.shift(out.width, 0.0);
+        out.width += child.width;
+        out.items.extend(child.items);
+    }
+    out
 }
 
 fn math_box(text: &str, fonts: &MathFonts, font_size: f32, style: Option<StyleKind>) -> MathBox {

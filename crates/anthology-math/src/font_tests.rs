@@ -230,6 +230,68 @@ const TEX_ROWS: [(&str, f32, &[f32]); 23] = [
     ("\\mathcal{A} f", 1.375, &[0.000, 0.798]),
 ];
 
+type TextRow = (&'static str, &'static [(MathFont, &'static str, f32)], f32);
+
+const TEX_TEXT: [TextRow; 9] = [
+    (
+        r"\text{x ∈ S}",
+        &[
+            (MathFont::Text, "x ", 0.0),
+            (MathFont::Math, "∈", 0.759),
+            (MathFont::Text, " S", 1.479),
+        ],
+        2.224,
+    ),
+    (
+        r"\textrm{AV ∈ AV}",
+        &[
+            (MathFont::Text, "AV ", 0.0),
+            (MathFont::Math, "∈", 1.413),
+            (MathFont::Text, " AV", 2.133),
+        ],
+        3.585,
+    ),
+    (
+        r"\textbf{A ∈ B}",
+        &[
+            (MathFont::TextBold, "A ", 0.0),
+            (MathFont::Math, "∈", 0.889),
+            (MathFont::TextBold, " B", 1.609),
+        ],
+        2.474,
+    ),
+    (
+        r"\textbf{A ⊆ B}",
+        &[
+            (MathFont::TextBold, "A ", 0.0),
+            (MathFont::Math, "⊆", 0.889),
+            (MathFont::TextBold, " B", 1.609),
+        ],
+        2.474,
+    ),
+    (
+        r"\text{a ⇒ b}",
+        &[
+            (MathFont::Text, "a ", 0.0),
+            (MathFont::Math, "⇒", 0.742),
+            (MathFont::Text, " b", 1.629),
+        ],
+        2.439,
+    ),
+    (
+        r"\text{10⁻³}",
+        &[
+            (MathFont::Text, "10", 0.0),
+            (MathFont::Math, "⁻", 1.0),
+            (MathFont::Text, "³", 1.536),
+        ],
+        1.906,
+    ),
+    (r"\text{ℝ}", &[(MathFont::Math, "ℝ", 0.0)], 0.729),
+    (r"\text{∀}", &[(MathFont::Math, "∀", 0.0)], 0.573),
+    (r"\text{∥}", &[(MathFont::Math, "∥", 0.0)], 0.535),
+];
+
 const TEX_ACCENTS: [(&str, [f32; 4]); 21] = [
     ("\\hat{x}", [0.204, -0.674, 0.486, -0.521]),
     ("\\hat{X}", [0.289, -0.851, 0.571, -0.698]),
@@ -547,5 +609,55 @@ fn the_reserved_box_is_exactly_what_is_painted() {
             close(left / SIZE, 0.0, tex);
             close(right / SIZE, rendered.width / SIZE, tex);
         }
+    }
+}
+
+#[test]
+fn text_takes_each_character_from_the_text_font_or_else_the_math_font() {
+    for (tex, expected, width) in TEX_TEXT {
+        let rendered = render(tex, MathStyle::Inline);
+        assert_eq!(rendered.primitives.len(), expected.len(), "{tex}");
+        for (primitive, (expected_font, expected_text, expected_x)) in
+            rendered.primitives.iter().zip(expected)
+        {
+            let MathPrimitive::GlyphRun { x, text, font, .. } = primitive else {
+                panic!("{tex} paints {primitive:?}");
+            };
+            assert_eq!((font, text.as_str()), (expected_font, *expected_text));
+            close(x / SIZE, *expected_x, tex);
+        }
+        close(rendered.width / SIZE, width, tex);
+    }
+}
+
+#[test]
+fn marks_and_joiners_stay_in_the_run_of_their_base() {
+    for (tex, expected) in [
+        ("\\text{e\u{301}a}", vec![(MathFont::Text, "e\u{301}a")]),
+        (
+            "\\text{ax\u{20D7}b}",
+            vec![
+                (MathFont::Text, "a"),
+                (MathFont::Math, "x\u{20D7}"),
+                (MathFont::Text, "b"),
+            ],
+        ),
+        (
+            "\\text{a\u{200D}b\u{200C}c}",
+            vec![(MathFont::Text, "a\u{200D}b\u{200C}c")],
+        ),
+        ("\\text{∈\u{200D}}", vec![(MathFont::Math, "∈\u{200D}")]),
+        ("\\textbf{∈\u{301}}", vec![(MathFont::Math, "∈\u{301}")]),
+    ] {
+        let rendered = render(tex, MathStyle::Inline);
+        let runs: Vec<_> = rendered
+            .primitives
+            .iter()
+            .map(|primitive| match primitive {
+                MathPrimitive::GlyphRun { text, font, .. } => (*font, text.as_str()),
+                other => panic!("{tex:?} paints {other:?}"),
+            })
+            .collect();
+        assert_eq!(runs, expected, "{tex:?}");
     }
 }

@@ -6,6 +6,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+anthology-text = { path = "../anthology-text" }
 rustybuzz = "0.20.1"
 
 [lints]

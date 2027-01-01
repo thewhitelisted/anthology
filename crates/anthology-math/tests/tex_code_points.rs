@@ -435,6 +435,27 @@ fn a_character_without_a_glyph_is_an_error_at_that_character() {
             "missing glyph in text font: '\u{4E2D}'",
             7..10,
         ),
+        (
+            "\\textbf{\u{2208} \u{4E2D}}",
+            "missing glyph in text font: '\u{4E2D}'",
+            12..15,
+        ),
+        (
+            "\\text{\u{18F}\u{20D7}}",
+            "missing glyph in text font: '\u{20D7}'",
+            8..11,
+        ),
+        (
+            "\\text{\u{2208}\u{345}}",
+            "missing glyph in text font: '\u{345}'",
+            9..11,
+        ),
+        ("x\u{FFFF}", "missing glyph in math font: '\u{FFFF}'", 1..4),
+        (
+            "\\text{\u{FFFF}}",
+            "missing glyph in text font: '\u{FFFF}'",
+            6..9,
+        ),
         ("x\u{1}", "missing glyph in math font: '\u{1}'", 1..2),
     ] {
         let err = render_math(tex, MathStyle::Inline, 20.0, &FONTS).expect_err("no glyph");

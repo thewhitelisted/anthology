@@ -2,6 +2,7 @@ use std::ops::Range;
 
 use crate::alphabet::StyleKind;
 use crate::fonts::{MathFont, MathFonts};
+use crate::text_runs::{TextRun, split_by_font};
 use crate::{MathError, MathStyle};
 
 pub const MAX_TEX_BYTES: usize = 16_384;
@@ -15,10 +16,7 @@ pub enum MathNode {
     Operator(String),
     Symbol(String),
     Function(String),
-    Text {
-        text: String,
-        bold: bool,
-    },
+    Text(Vec<TextRun>),
     Styled {
         style: StyleKind,
         body: Box<MathNode>,
@@ -128,6 +126,17 @@ fn parse_tex_with_depth(
     };
     let nodes = parser.parse_sequence(StopCondition::Eof)?;
     Ok(MathNode::Row(nodes))
+}
+
+fn missing_glyph(font: MathFont, ch: char, start: usize) -> MathError {
+    let name = match font {
+        MathFont::Math => "math",
+        MathFont::Text | MathFont::TextBold => "text",
+    };
+    MathError {
+        message: format!("missing glyph in {name} font: '{ch}'"),
+        span: start..start + ch.len_utf8(),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -420,22 +429,10 @@ impl<'a> Parser<'a> {
             });
         };
         self.pos += ch.len_utf8();
-        self.check_glyph(MathFont::Math, ch, start)?;
-        Ok(ch)
-    }
-
-    fn check_glyph(&self, font: MathFont, ch: char, start: usize) -> Result<(), MathError> {
-        if self.fonts.has_glyph(font, ch) {
-            return Ok(());
+        if !self.fonts.has_glyph(MathFont::Math, ch) {
+            return Err(missing_glyph(MathFont::Math, ch, start));
         }
-        let name = match font {
-            MathFont::Math => "math",
-            MathFont::Text | MathFont::TextBold => "text",
-        };
-        Err(MathError {
-            message: format!("missing glyph in {name} font: '{ch}'"),
-            span: start..self.pos,
-        })
+        Ok(ch)
     }
 
     fn parse_command(&mut self) -> Result<MathNode, MathError> {
@@ -555,17 +552,17 @@ impl<'a> Parser<'a> {
                 })
             }
             "operatorname" => {
-                let name = self.parse_raw_text_group(cmd_span, MathFont::Math)?;
-                Ok(MathNode::Function(name))
+                let runs = self.parse_text_runs(cmd_span, MathFont::Math)?;
+                Ok(MathNode::Function(
+                    runs.into_iter().map(|run| run.text).collect(),
+                ))
             }
-            "text" | "textrm" => Ok(MathNode::Text {
-                text: self.parse_raw_text_group(cmd_span, MathFont::Text)?,
-                bold: false,
-            }),
-            "textbf" => Ok(MathNode::Text {
-                text: self.parse_raw_text_group(cmd_span, MathFont::TextBold)?,
-                bold: true,
-            }),
+            "text" | "textrm" => Ok(MathNode::Text(
+                self.parse_text_runs(cmd_span, MathFont::Text)?,
+            )),
+            "textbf" => Ok(MathNode::Text(
+                self.parse_text_runs(cmd_span, MathFont::TextBold)?,
+            )),
             "boxed" => {
                 self.enter_depth(cmd_span.clone())?;
                 let body = self.parse_required_arg(cmd_span)?;
@@ -648,11 +645,18 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn parse_raw_text_group(
+    fn parse_text_runs(
         &mut self,
         err_span: Range<usize>,
         font: MathFont,
-    ) -> Result<String, MathError> {
+    ) -> Result<Vec<TextRun>, MathError> {
+        let range = self.parse_raw_group(err_span)?;
+        let text = self.src[range.clone()].replace(|ch: char| ch.is_ascii_whitespace(), " ");
+        split_by_font(&text, font, self.fonts)
+            .map_err(|missing| missing_glyph(font, missing.ch, range.start + missing.at))
+    }
+
+    fn parse_raw_group(&mut self, err_span: Range<usize>) -> Result<Range<usize>, MathError> {
         self.skip_ws();
         if self.peek() != Some(b'{') {
             return Err(MathError {
@@ -663,30 +667,15 @@ impl<'a> Parser<'a> {
         let open_pos = self.pos;
         self.pos += 1;
         let mut depth = 1usize;
-        let mut out = String::new();
-        while self.pos < self.bytes.len() {
-            let ch_start = self.pos;
-            let Some(ch) = self.src[ch_start..].chars().next() else {
-                break;
-            };
-            self.pos += ch.len_utf8();
-            match ch {
-                '{' => {
-                    depth += 1;
-                    out.push(ch);
-                }
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Ok(out);
-                    }
-                    out.push(ch);
-                }
-                _ if ch.is_ascii_whitespace() => out.push(' '),
-                _ => {
-                    self.check_glyph(font, ch, ch_start)?;
-                    out.push(ch);
-                }
+        while let Some(byte) = self.peek() {
+            self.pos += 1;
+            match byte {
+                b'{' => depth += 1,
+                b'}' => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 {
+                return Ok(open_pos + 1..self.pos - 1);
             }
         }
         Err(MathError {
@@ -769,8 +758,9 @@ impl<'a> Parser<'a> {
 
     fn parse_environment(&mut self, begin_span: Range<usize>) -> Result<MathNode, MathError> {
         self.enter_depth(begin_span.clone())?;
-        let env_name = self.parse_raw_text_group(begin_span.clone(), MathFont::Text)?;
-        let kind = match env_name.as_str() {
+        let name_range = self.parse_raw_group(begin_span.clone())?;
+        let env_name = &self.src[name_range];
+        let kind = match env_name {
             "matrix" | "smallmatrix" | "array" => MatrixKind::Plain,
             "pmatrix" => MatrixKind::Paren,
             "bmatrix" => MatrixKind::Bracket,
@@ -791,7 +781,7 @@ impl<'a> Parser<'a> {
         if env_name == "array" {
             self.skip_ws();
             if self.peek() == Some(b'{') {
-                let _ = self.parse_raw_text_group(begin_span.clone(), MathFont::Text)?;
+                self.parse_raw_group(begin_span.clone())?;
             }
         }
 
@@ -799,7 +789,7 @@ impl<'a> Parser<'a> {
         let mut current_row: Vec<MathNode> = Vec::new();
 
         loop {
-            let cell_items = self.parse_sequence(StopCondition::EndEnv(&env_name))?;
+            let cell_items = self.parse_sequence(StopCondition::EndEnv(env_name))?;
             current_row.push(MathNode::Row(cell_items));
             self.skip_ws();
             if self.peek() == Some(b'&') {
@@ -817,7 +807,8 @@ impl<'a> Parser<'a> {
             if self.looking_at_command("end") {
                 let end_start = self.pos;
                 self.pos += 4;
-                let end_name = self.parse_raw_text_group(end_start..self.pos, MathFont::Text)?;
+                let name_range = self.parse_raw_group(end_start..self.pos)?;
+                let end_name = &self.src[name_range];
                 if end_name != env_name {
                     self.exit_depth();
                     return Err(MathError {
