@@ -444,6 +444,15 @@ fn row_text_ends_before_a_revealed_marker_and_returns_afterwards(cx: &mut TestAp
                     let reach = px(body_size * 0.41 + 6.0);
                     let is_level = text.top() < middle + reach && text.bottom() > middle - reach;
                     let is_near = text.right() > marker_left - px(6.0);
+                    let clip = editor
+                        .read_with(cx, |v, _| v.outline_title_paint(idx, text))
+                        .expect("the row is painted")
+                        .clip;
+                    assert_eq!(clip.map(|clip| clip.fade.right()), limit);
+                    assert_eq!(
+                        clip.map(|clip| clip.mask.right()),
+                        limit.map(|limit| limit.max(text.left() - px(4.0)))
+                    );
                     if is_level && is_near {
                         let limit = limit.expect("the row is shortened");
                         let clearance = f32::from(marker_left - limit);

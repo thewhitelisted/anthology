@@ -16,6 +16,8 @@ use jiff::civil::{Date, date};
 
 #[path = "outline/layout.rs"]
 mod layout;
+#[path = "outline/reuse.rs"]
+mod reuse;
 
 const TODAY: Date = date(2026, 12, 15);
 
