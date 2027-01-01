@@ -40,6 +40,8 @@ impl AgendaPanel {
                         editor.toggle_task_at(byte_offset, Some(today), cx)
                     });
                     if !mutated {
+                        let text = editor.read(cx).note().text().text();
+                        show_refusal(view, &text, byte_offset, task_date, action, cx);
                         return false;
                     }
                     Some(editor.read(cx).note().text().text())
@@ -49,6 +51,8 @@ impl AgendaPanel {
                         editor.cancel_task_at(byte_offset, Some(today), cx)
                     });
                     if !mutated {
+                        let text = editor.read(cx).note().text().text();
+                        show_refusal(view, &text, byte_offset, task_date, action, cx);
                         return false;
                     }
                     Some(editor.read(cx).note().text().text())
@@ -76,7 +80,14 @@ impl AgendaPanel {
                             }
                             Some(next_text.to_owned())
                         }
-                        Verdict::Refused(_) | Verdict::Aborted(_) => None,
+                        Verdict::Refused(refusal) => {
+                            view.set_immediate_error_toast(refusal.to_string(), cx);
+                            None
+                        }
+                        Verdict::Aborted(abort) => {
+                            view.set_immediate_error_toast(abort.to_string(), cx);
+                            None
+                        }
                     }
                 }
             }
@@ -139,4 +150,26 @@ impl AgendaPanel {
             false
         }
     }
+}
+
+fn show_refusal(
+    view: &mut WorkspaceView,
+    text: &str,
+    byte_offset: usize,
+    today: TaskDate,
+    action: AgendaAction,
+    cx: &mut Context<WorkspaceView>,
+) {
+    let bytes = text.as_bytes();
+    let request = WriteBackRequest::Act {
+        stored: stored_at(bytes, byte_offset),
+        today,
+        action,
+    };
+    let reason = match run_writeback(&VaultPath::new(Path::new("")), bytes, &request).verdict {
+        Verdict::Refused(refusal) => refusal.to_string(),
+        Verdict::Aborted(abort) => abort.to_string(),
+        Verdict::Written(_) => return,
+    };
+    view.set_immediate_error_toast(reason, cx);
 }

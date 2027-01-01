@@ -1,10 +1,12 @@
 use std::fs;
+use std::path::Path;
 
 use anthology_app::vault::{DiskVault, VaultSource};
 use anthology_app::{
     DatePopoverKind, DatePopoverPreview, DatePopoverState, EditorState, EditorView, WorkspaceView,
     bind_editor_keys, bind_quit, bind_workspace_keys,
 };
+use anthology_vault::agenda_index::Action;
 use anthology_vault::dates::parse_interval;
 use gpui::{
     AppContext, Entity, EntityInputHandler, Modifiers, TestAppContext, VisualContext,
@@ -365,6 +367,33 @@ fn agenda_defer_sets_the_sched_of_the_task(cx: &mut TestAppContext) {
         assert!(note.popover_open());
         note.keys("t o m o r r o w enter");
         assert_eq!(note.text(), expected);
+    }
+}
+
+#[gpui::test]
+fn a_refused_agenda_action_says_why_for_an_open_note(cx: &mut TestAppContext) {
+    let body = "- [ ] Run @every(1w) @sched(9999-12-31)\n";
+    for (action, reason) in [
+        (
+            Action::Done,
+            "Can't advance: next date would be past 9999-12-31",
+        ),
+        (
+            Action::DeferOneDay,
+            "Can't defer: the next day would be past 9999-12-31",
+        ),
+    ] {
+        let mut note = open(cx, body);
+        let done = note.workspace.clone().update(note.cx, |ws, cx| {
+            ws.apply_agenda_action(Path::new("note.md"), 0, action, cx)
+        });
+        assert!(!done);
+        assert_eq!(note.text(), body);
+        assert_eq!(
+            note.workspace
+                .read_with(note.cx, |ws, _| ws.toast_message().map(str::to_owned)),
+            Some(reason.to_owned())
+        );
     }
 }
 
