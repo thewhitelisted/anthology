@@ -3,7 +3,7 @@ use std::ops::Range;
 use anthology_parse::{BlockKind, Document};
 use anthology_text::Content;
 use anthology_vault::dates::{MONTHS, format_date, parse_date};
-use anthology_vault::nldate::{NlOutcome, parse_nl_date};
+use anthology_vault::nldate::{NlError, NlOutcome, parse_nl_date};
 use anthology_vault::tasks::task_line_tokens;
 use jiff::civil::{Date, Weekday};
 
@@ -108,6 +108,12 @@ pub struct DatePopoverState {
     existing_sched: Option<Date>,
     view_year: i16,
     view_month: i8,
+}
+
+struct Reading {
+    kind: DatePopoverKind,
+    phrase: String,
+    outcome: Result<NlOutcome, NlError>,
 }
 
 impl DatePopoverState {
@@ -260,12 +266,7 @@ impl DatePopoverState {
     }
 
     pub fn selected_date(&self) -> Option<Date> {
-        let trimmed = self.input.text().trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let (_, rest) = strip_kind_prefix(trimmed);
-        match parse_nl_date(rest, self.today, self.existing_sched).ok()? {
+        match self.reading()?.outcome.ok()? {
             NlOutcome::Date(date) => Some(date),
             NlOutcome::Repeat { sched, .. } => sched,
         }
@@ -351,17 +352,38 @@ impl DatePopoverState {
         self.kind
     }
 
-    pub fn preview(&self) -> DatePopoverPreview {
+    fn reading(&self) -> Option<Reading> {
         let trimmed = self.input.text().trim();
         if trimmed.is_empty() {
-            return DatePopoverPreview::Empty;
+            return None;
         }
-        let (override_kind, rest) = strip_kind_prefix(trimmed);
-        let effective = override_kind.unwrap_or(self.kind);
-        match parse_nl_date(rest, self.today, self.existing_sched) {
+        let (_, rest) = strip_kind_prefix(trimmed);
+        let kind = self.effective_kind();
+        let phrase = if kind == DatePopoverKind::Repeat && !names_repeat(rest) {
+            format!("every {rest}")
+        } else {
+            rest.to_owned()
+        };
+        let outcome = parse_nl_date(&phrase, self.today, self.existing_sched);
+        Some(Reading {
+            kind,
+            phrase,
+            outcome,
+        })
+    }
+
+    pub fn preview(&self) -> DatePopoverPreview {
+        let Some(reading) = self.reading() else {
+            return DatePopoverPreview::Empty;
+        };
+        match reading.outcome {
             Ok(outcome) => {
-                let canonical =
-                    format_canonical_outcome(outcome, effective, self.existing_sched, rest);
+                let canonical = format_canonical_outcome(
+                    outcome,
+                    reading.kind,
+                    self.existing_sched,
+                    &reading.phrase,
+                );
                 let header = format_outcome_header(outcome, self.today);
                 DatePopoverPreview::Valid {
                     header,
@@ -411,6 +433,14 @@ fn split_existing_token(raw: &str) -> (DatePopoverKind, String) {
         return (DatePopoverKind::Repeat, format!("after {inner}"));
     }
     (DatePopoverKind::Scheduled, String::new())
+}
+
+fn names_repeat(input: &str) -> bool {
+    input.split_whitespace().next().is_some_and(|word| {
+        ["every", "after"]
+            .iter()
+            .any(|w| word.eq_ignore_ascii_case(w))
+    })
 }
 
 fn strip_kind_prefix(input: &str) -> (Option<DatePopoverKind>, &str) {
