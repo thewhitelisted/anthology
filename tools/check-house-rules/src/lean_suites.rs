@@ -53,6 +53,10 @@ pub const COMPARISONS: &[(&str, &str)] = &[
         "anthology-writeback-model",
         "lean_writeback_model_matches_rust",
     ),
+    (
+        "anthology-versions-model",
+        "lean_cadence_model_matches_rust",
+    ),
 ];
 
 pub struct LeanTree<'a> {

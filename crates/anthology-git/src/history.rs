@@ -8,6 +8,7 @@ use crate::traits::{FileVersionRecord, VersionSink};
 use crate::tree::{collect_tree_blob_paths, lookup_blob_in_tree};
 
 pub const DEFAULT_HEAD_HISTORY_LIMIT: usize = 50;
+const RESTORE_POINT_TRAILER: &str = "Anthology-Restore-Point: ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VersionSource {
@@ -195,13 +196,19 @@ pub fn rebuild_versions_from_ref<S: VersionSink>(
             None => None,
         };
         let tree = repo.find_tree(tree_oid)?;
-        let records = diff_tree_versions(
+        let restored = match commit.message().and_then(restore_point_of_message) {
+            Some(repo_path) => {
+                lookup_blob_in_tree(repo, tree_oid, &repo_path)?.map(|(oid, _)| (repo_path, oid))
+            }
+            None => None,
+        };
+        let records = version_records(
             snapshot_repo,
-            prev_tree.as_ref(),
-            &tree,
+            changed_blobs_between(repo, prev_tree.as_ref(), &tree)?,
+            restored.as_ref().map(|(path, oid)| (path.as_str(), *oid)),
             commit_oid,
             commit.time().seconds(),
-        )?;
+        );
         if !records.is_empty() {
             total += records.len();
             sink.record_versions(&records)
@@ -213,18 +220,13 @@ pub fn rebuild_versions_from_ref<S: VersionSink>(
     Ok(total)
 }
 
-pub(crate) fn diff_tree_versions(
-    snapshot_repo: &SnapshotRepo,
+fn changed_blobs_between(
+    repo: &Repository,
     parent_tree: Option<&Tree<'_>>,
     commit_tree: &Tree<'_>,
-    commit_oid: Oid,
-    timestamp: i64,
-) -> Result<Vec<FileVersionRecord>, GitError> {
-    let diff = snapshot_repo
-        .repo()
-        .diff_tree_to_tree(parent_tree, Some(commit_tree), None)?;
-    let commit_oid_str = commit_oid.to_string();
-    let mut records = Vec::new();
+) -> Result<Vec<(String, Oid)>, GitError> {
+    let diff = repo.diff_tree_to_tree(parent_tree, Some(commit_tree), None)?;
+    let mut changed = Vec::new();
     for delta in diff.deltas() {
         if !matches!(
             delta.status(),
@@ -236,21 +238,54 @@ pub(crate) fn diff_tree_versions(
         let Some(repo_rel) = new_file.path().and_then(|p| p.to_str()) else {
             continue;
         };
-        let Some(vault_rel) = snapshot_repo.from_repo_path(repo_rel) else {
-            continue;
-        };
-        let blob_oid = new_file.id();
-        if blob_oid.is_zero() {
-            continue;
+        if !new_file.id().is_zero() {
+            changed.push((repo_rel.to_owned(), new_file.id()));
         }
-        records.push(FileVersionRecord {
-            path: vault_rel,
-            commit_oid: commit_oid_str.clone(),
-            blob_oid: blob_oid.to_string(),
-            timestamp,
-        });
     }
-    Ok(records)
+    Ok(changed)
+}
+
+pub(crate) fn version_records(
+    snapshot_repo: &SnapshotRepo,
+    mut changed_blobs: Vec<(String, Oid)>,
+    restored: Option<(&str, Oid)>,
+    commit_oid: Oid,
+    timestamp: i64,
+) -> Vec<FileVersionRecord> {
+    if let Some((repo_path, oid)) = restored
+        && !changed_blobs.iter().any(|(path, _)| path == repo_path)
+    {
+        changed_blobs.push((repo_path.to_owned(), oid));
+    }
+    let commit_oid = commit_oid.to_string();
+    changed_blobs
+        .into_iter()
+        .filter_map(|(repo_rel, blob_oid)| {
+            Some(FileVersionRecord {
+                path: snapshot_repo.from_repo_path(&repo_rel)?,
+                commit_oid: commit_oid.clone(),
+                blob_oid: blob_oid.to_string(),
+                timestamp,
+                restore_point: restored.is_some_and(|(path, _)| path == repo_rel),
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn message_with_restore_point(
+    message: &str,
+    repo_path: &str,
+) -> Result<String, GitError> {
+    let path = serde_json::to_string(repo_path)?;
+    Ok(format!("{message}\n\n{RESTORE_POINT_TRAILER}{path}"))
+}
+
+pub fn restore_point_of_message(message: &str) -> Option<String> {
+    let (_, trailers) = message.trim_end().rsplit_once("\n\n")?;
+    let path = trailers
+        .lines()
+        .find_map(|line| line.strip_prefix(RESTORE_POINT_TRAILER))?;
+    serde_json::from_str(path).ok()
 }
 
 fn open_existing_snapshot_repo(

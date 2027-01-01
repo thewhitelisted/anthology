@@ -103,6 +103,8 @@ pub struct FileVersionRecord {
     pub commit_oid: String,
     pub blob_oid: String,
     pub timestamp: i64,
+    #[serde(default)]
+    pub restore_point: bool,
 }
 
 pub trait VersionSink {

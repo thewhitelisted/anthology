@@ -2,18 +2,24 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use git2::{ErrorCode, Oid, Repository};
 
 use crate::error::GitError;
+use crate::gate::CommitGate;
+use crate::history::{message_with_restore_point, version_records};
 use crate::repo::{SNAPSHOT_REF, SnapshotRepo};
 use crate::stat_cache::{DiskStat, StatCache, StatCacheEntry, lstat_path};
-use crate::traits::{DirtyEntry, EntryKind, FileVersionRecord, VersionSink};
-use crate::tree::{TreeChange, apply_tree_changes_with_diff, collect_tree_blob_paths};
+use crate::traits::{DirtyEntry, EntryKind, VersionSink};
+use crate::tree::{
+    TreeChange, apply_tree_changes_with_diff, collect_tree_blob_paths, lookup_blob_in_tree,
+};
 
 pub const MAX_NON_MARKDOWN_BYTES: u64 = 10 * 1024 * 1024;
 const NANOS_PER_SEC: i128 = 1_000_000_000;
+const REGULAR_FILE_MODE: i32 = 0o100_644;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SkipReason {
@@ -38,6 +44,9 @@ pub struct SnapshotOptions {
     pub timeout: Option<Duration>,
     pub max_cas_retries: usize,
     pub message: Option<String>,
+    pub restore_point: Option<String>,
+    pub texts: BTreeMap<String, Arc<[u8]>>,
+    pub gate: Option<Arc<CommitGate>>,
 }
 
 impl SnapshotOptions {
@@ -47,6 +56,9 @@ impl SnapshotOptions {
             timeout: None,
             max_cas_retries: 3,
             message: None,
+            restore_point: None,
+            texts: BTreeMap::new(),
+            gate: None,
         }
     }
 
@@ -63,6 +75,7 @@ pub struct SnapshotOutcome {
     pub cache_hits: usize,
     pub versions_recorded: usize,
     pub skipped: Vec<SkippedFile>,
+    pub index_error: Option<String>,
 }
 
 pub fn is_markdown_path(rel_path: &str) -> bool {
@@ -172,7 +185,7 @@ impl SnapshotEngine {
             .as_deref()
             .unwrap_or("anthology: auto-snapshot");
 
-        if dirty.is_empty() {
+        if dirty.is_empty() && options.restore_point.is_none() && options.texts.is_empty() {
             let tree_oid = match self.repo.snapshot_tree_oid()? {
                 Some(oid) => oid,
                 None => self.repo.repo().treebuilder(None)?.write()?,
@@ -184,6 +197,7 @@ impl SnapshotEngine {
                 cache_hits: 0,
                 versions_recorded: 0,
                 skipped: Vec::new(),
+                index_error: None,
             });
         }
 
@@ -192,9 +206,18 @@ impl SnapshotEngine {
         let mut files_hashed = 0usize;
         let mut cache_hits = 0usize;
 
+        for (rel_path, bytes) in &options.texts {
+            check_deadline(deadline)?;
+            self.process_text(rel_path, bytes, &mut changes, &mut skipped)?;
+            files_hashed += 1;
+        }
+
         for entry in dirty {
             check_deadline(deadline)?;
             let rel_path = entry.rel_path();
+            if options.texts.contains_key(rel_path) {
+                continue;
+            }
             if is_git_metadata_path(rel_path) {
                 skipped.push(SkippedFile {
                     path: rel_path.to_owned(),
@@ -258,9 +281,9 @@ impl SnapshotEngine {
 
         self.commit_changes_with_cas(
             &changes,
+            options,
             timestamp_secs,
             message,
-            options.max_cas_retries,
             deadline,
             files_hashed,
             cache_hits,
@@ -315,9 +338,9 @@ impl SnapshotEngine {
 
         self.commit_changes_with_cas(
             &changes,
+            options,
             timestamp_secs,
             message,
-            options.max_cas_retries,
             deadline,
             files_hashed,
             cache_hits,
@@ -558,15 +581,23 @@ impl SnapshotEngine {
     fn commit_changes_with_cas<S: VersionSink>(
         &self,
         changes: &BTreeMap<String, TreeChange>,
+        options: &SnapshotOptions,
         timestamp_secs: i64,
         message: &str,
-        max_cas_retries: usize,
         deadline: Option<Instant>,
         files_hashed: usize,
         cache_hits: usize,
         skipped: Vec<SkippedFile>,
         sink: &mut S,
     ) -> Result<SnapshotOutcome, GitError> {
+        let restore_path = match options.restore_point.as_deref() {
+            Some(rel_path) => Some(self.restore_point_path(rel_path, &skipped)?),
+            None => None,
+        };
+        let message = match restore_path.as_deref() {
+            Some(repo_path) => message_with_restore_point(message, repo_path)?,
+            None => message.to_owned(),
+        };
         let mut attempt = 0usize;
         loop {
             check_deadline(deadline)?;
@@ -583,7 +614,8 @@ impl SnapshotEngine {
                 && changes
                     .values()
                     .all(|change| matches!(change, TreeChange::Remove));
-            if prev_tree_oid == Some(new_tree_oid) || no_initial_content {
+            if restore_path.is_none() && (prev_tree_oid == Some(new_tree_oid) || no_initial_content)
+            {
                 return Ok(SnapshotOutcome {
                     commit_oid: None,
                     tree_oid: new_tree_oid.to_string(),
@@ -591,51 +623,118 @@ impl SnapshotEngine {
                     cache_hits,
                     versions_recorded: 0,
                     skipped,
+                    index_error: None,
                 });
             }
+            let restored = match restore_path.as_deref() {
+                Some(repo_path) => lookup_blob_in_tree(self.repo.repo(), new_tree_oid, repo_path)?
+                    .map(|(oid, _)| (repo_path, oid)),
+                None => None,
+            };
 
             check_deadline(deadline)?;
+            if options.gate.as_ref().is_some_and(|gate| !gate.enter()) {
+                return Err(GitError::Abandoned);
+            }
             match commit_tree_cas(
                 &self.repo,
                 parent_oid,
                 new_tree_oid,
                 timestamp_secs,
-                message,
+                &message,
             ) {
                 Ok(commit_oid) => {
-                    let commit_oid_str = commit_oid.to_string();
-                    let mut versions = Vec::with_capacity(changed_blobs.len());
-                    for (repo_rel, blob_oid) in changed_blobs {
-                        let Some(vault_rel) = self.repo.from_repo_path(&repo_rel) else {
-                            continue;
-                        };
-                        versions.push(FileVersionRecord {
-                            path: vault_rel,
-                            commit_oid: commit_oid_str.clone(),
-                            blob_oid: blob_oid.to_string(),
-                            timestamp: timestamp_secs,
-                        });
-                    }
-                    let versions_recorded = versions.len();
-                    if !versions.is_empty() {
+                    let versions = version_records(
+                        &self.repo,
+                        changed_blobs,
+                        restored,
+                        commit_oid,
+                        timestamp_secs,
+                    );
+                    let index_error = if versions.is_empty() {
+                        None
+                    } else {
                         sink.record_versions(&versions)
-                            .map_err(|err| GitError::VersionSink(err.to_string()))?;
-                    }
+                            .err()
+                            .map(|err| err.to_string())
+                    };
                     return Ok(SnapshotOutcome {
-                        commit_oid: Some(commit_oid_str),
+                        commit_oid: Some(commit_oid.to_string()),
                         tree_oid: new_tree_oid.to_string(),
                         files_hashed,
                         cache_hits,
-                        versions_recorded,
+                        versions_recorded: versions.len(),
                         skipped,
+                        index_error,
                     });
                 }
-                Err(GitError::CasConflict { .. }) if attempt < max_cas_retries => {
+                Err(GitError::CasConflict { .. }) if attempt < options.max_cas_retries => {
                     attempt += 1;
                 }
                 Err(err) => return Err(err),
             }
         }
+    }
+
+    fn restore_point_path(
+        &self,
+        rel_path: &str,
+        skipped: &[SkippedFile],
+    ) -> Result<String, GitError> {
+        if let Some(file) = skipped.iter().find(|file| file.path == rel_path) {
+            return Err(GitError::RestorePointSkipped {
+                path: rel_path.to_owned(),
+                reason: format!("{:?}", file.reason),
+            });
+        }
+        self.repo.to_repo_path(rel_path)
+    }
+
+    fn process_text(
+        &self,
+        rel_path: &str,
+        bytes: &[u8],
+        changes: &mut BTreeMap<String, TreeChange>,
+        skipped: &mut Vec<SkippedFile>,
+    ) -> Result<(), GitError> {
+        let size = bytes.len() as u64;
+        let reason = if is_git_metadata_path(rel_path) {
+            Some(SkipReason::GitMetadata)
+        } else if self.repo.is_ignored(rel_path) {
+            Some(SkipReason::Ignored)
+        } else if !is_markdown_path(rel_path) && size > MAX_NON_MARKDOWN_BYTES {
+            Some(SkipReason::ExceedsSizeLimit)
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            skipped.push(SkippedFile {
+                path: rel_path.to_owned(),
+                size: Some(size),
+                reason,
+            });
+            return Ok(());
+        }
+        let file_mode = match lstat_checked_path(self.repo.vault_root(), rel_path)? {
+            CheckedPath::Symlink => {
+                skipped.push(SkippedFile {
+                    path: rel_path.to_owned(),
+                    size: Some(size),
+                    reason: SkipReason::Symlink,
+                });
+                return Ok(());
+            }
+            CheckedPath::Present(_, stat) if !stat.is_dir => stat.file_mode as i32,
+            CheckedPath::Present(..) | CheckedPath::Missing => REGULAR_FILE_MODE,
+        };
+        changes.insert(
+            self.repo.to_repo_path(rel_path)?,
+            TreeChange::Upsert {
+                oid: self.repo.repo().blob(bytes)?,
+                file_mode,
+            },
+        );
+        Ok(())
     }
 }
 

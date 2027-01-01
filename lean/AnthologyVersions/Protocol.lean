@@ -73,7 +73,7 @@ def runLine (line : String) : String :=
       pure (String.intercalate " " (cadenceAnswers c (start c ⟨← nowS.toNat?, ← parseMaybe lastS⟩) es))
     | "SESSIONS" :: gapS :: moreS :: versionSs => do
       let c : Config := { gap := ← gapS.toNat? }
-      pure (String.intercalate " " 
+      pure (String.intercalate " "
         ((pageWith .correct c (← parseBit moreS) (← versionSs.mapM parseVersion)).map showSession))
     | _ => none
   answer.getD ("BAD " ++ line)

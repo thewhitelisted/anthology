@@ -17,6 +17,7 @@ unicode-normalization = "0.1.26"
 
 [dev-dependencies]
 criterion = { workspace = true }
+lake-build = { path = "../../tools/lake-build" }
 tempfile = "3"
 
 [[bench]]
