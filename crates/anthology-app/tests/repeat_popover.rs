@@ -693,10 +693,13 @@ fn completing_many_repeats_stays_quick() {
         .collect();
     text.push_str("- [ ] Last @every(1w) `x\n  y` z\n");
     let started = Instant::now();
+    act_both_ways(&text, 0, TaskCommand::Toggle, Action::Done);
+    let one = started.elapsed();
+    let started = Instant::now();
     let after = toggle_all(&text);
-    let took = started.elapsed();
+    let all = started.elapsed();
     assert_eq!(after.matches("@sched(2026-12-22)").count(), 801);
-    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert!(all < one * 100, "{all:?} against {one:?} for one");
 }
 
 #[gpui::test]
