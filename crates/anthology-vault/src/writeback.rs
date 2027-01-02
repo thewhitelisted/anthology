@@ -740,20 +740,18 @@ fn in_order(mut a: Vec<Splice>, mut b: Vec<Splice>) -> Vec<Splice> {
     }
 }
 
-fn cut_token(text: &[u8], t: &Token) -> Splice {
-    let loose = text
-        .get(t.span.end)
-        .is_none_or(|&b| is_blank(b) || is_eol(b));
+pub fn cut_span(text: &[u8], span: Span) -> Splice {
+    let loose = text.get(span.end).is_none_or(|&b| is_blank(b) || is_eol(b));
     let blank_before = text
-        .get(t.span.start.saturating_sub(1))
+        .get(span.start.saturating_sub(1))
         .is_some_and(|&b| is_blank(b));
     let start = if loose && blank_before {
-        t.span.start.saturating_sub(1)
+        span.start.saturating_sub(1)
     } else {
-        t.span.start
+        span.start
     };
     Splice {
-        span: Span::new(start, t.span.end),
+        span: Span::new(start, span.end),
         put: Vec::new(),
     }
 }
@@ -777,13 +775,13 @@ fn plans(text: &[u8], r: &TaskSyntax, old: &Row, new: &Row, action: Action) -> V
             invalid_tokens(text, r)
                 .into_iter()
                 .take(1)
-                .map(|t| cut_token(text, &t))
+                .map(|t| cut_span(text, t.span))
                 .collect(),
         ],
         Action::RemoveRepeatToken => vec![
             repeat_tokens(text, r)
                 .into_iter()
-                .map(|(t, _)| cut_token(text, &t))
+                .map(|(t, _)| cut_span(text, t.span))
                 .collect(),
         ],
     }

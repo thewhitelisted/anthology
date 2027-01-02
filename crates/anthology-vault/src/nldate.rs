@@ -14,6 +14,7 @@ pub enum NlOutcome {
     Repeat {
         rule: RepeatRule,
         sched: Option<Date>,
+        on_weekday: bool,
     },
 }
 
@@ -24,8 +25,11 @@ impl NlOutcome {
             NlOutcome::Repeat {
                 rule,
                 sched: Some(sched),
+                ..
             } => format!("{rule} @sched({})", format_date(*sched)),
-            NlOutcome::Repeat { rule, sched: None } => rule.to_string(),
+            NlOutcome::Repeat {
+                rule, sched: None, ..
+            } => rule.to_string(),
         }
     }
 }
@@ -99,10 +103,12 @@ pub fn parse_nl_date(
                 Some(weekday) => NlOutcome::Repeat {
                     rule: RepeatRule::Every(one_week()),
                     sched: Some(next_weekday(today, weekday)?),
+                    on_weekday: true,
                 },
                 None => NlOutcome::Repeat {
                     rule: RepeatRule::Every(parse_interval(word).map_err(NlError::Interval)?),
                     sched: Some(existing_sched.unwrap_or(today)),
+                    on_weekday: false,
                 },
             };
             (outcome, 1)
@@ -114,6 +120,7 @@ pub fn parse_nl_date(
                 NlOutcome::Repeat {
                     rule: RepeatRule::After(interval),
                     sched: None,
+                    on_weekday: false,
                 },
                 1,
             )
