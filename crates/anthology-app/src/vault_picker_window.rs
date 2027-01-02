@@ -268,18 +268,12 @@ impl VaultPickerWindow {
                         view.set_vault_registry(controller);
                     }
                     if let Some(paths) = paths.clone() {
-                        view.restore_session_file(&paths.session_path, window, cx);
-                        view.open_first_vault_note_if_empty(window, cx);
-                        view.set_session_path(paths.session_path);
-                        let _ = view.init_snapshots(
-                            &paths.external_repo_dir,
-                            &paths.db_path,
-                            Some(paths.stat_cache_path),
-                        );
+                        view.open_vault_state(paths, true, window, cx);
                     }
                     if start_watcher {
                         let _ = view.start_watcher(cx);
                     }
+                    view.reopen_drafts_kept_in(dirs.clone(), window, cx);
                     view
                 })
             },

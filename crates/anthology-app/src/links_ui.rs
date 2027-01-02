@@ -34,7 +34,7 @@ fn trim_end_dots_and_spaces(s: &str) -> &str {
     s.trim_end_matches(['.', ' '])
 }
 
-fn truncate_grapheme_safe(s: &str, max_bytes: usize) -> &str {
+pub(crate) fn truncate_grapheme_safe(s: &str, max_bytes: usize) -> &str {
     if s.len() <= max_bytes {
         return s;
     }
@@ -79,7 +79,7 @@ pub fn sanitize_note_stem(raw: &str, suffix_bytes: usize) -> String {
     }
 }
 
-fn existing_folder_keys(folder_abs: &Path, volume: Volume) -> HashSet<String> {
+pub(crate) fn existing_folder_keys(folder_abs: &Path, volume: Volume) -> HashSet<String> {
     let mut keys = HashSet::new();
     let Ok(entries) = fs::read_dir(folder_abs) else {
         return keys;
