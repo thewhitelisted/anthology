@@ -13,6 +13,8 @@ mod exhaustive;
 mod frontmatter;
 mod inline;
 #[cfg(test)]
+mod lazy_title;
+#[cfg(test)]
 mod lean_diff;
 mod lines;
 mod model;
