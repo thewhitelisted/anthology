@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Cursor;
 use std::path::Path;
 
 use anthology_app::vault::DiskVault;
@@ -12,10 +13,20 @@ use gpui::{
     ClipboardItem, Entity, Focusable, Image, ImageFormat, Keystroke, TestAppContext,
     VisualTestContext,
 };
+use image::{DynamicImage, ImageBuffer, Rgba};
 
 const URL: &str = "https://example.com";
 const PLAIN: &str = "cmd-alt-shift-v";
 const SMART: &str = "cmd-v";
+
+fn make_png() -> Vec<u8> {
+    let pixel = ImageBuffer::from_pixel(8, 8, Rgba([40u8, 140, 220, 255]));
+    let mut bytes = Cursor::new(Vec::new());
+    DynamicImage::ImageRgba8(pixel)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .expect("encode png");
+    bytes.into_inner()
+}
 
 fn open<'a>(
     cx: &'a mut TestAppContext,
@@ -197,7 +208,7 @@ fn a_read_only_note_refuses_it(cx: &mut TestAppContext) {
 fn an_image_without_text_pastes_nothing_and_saves_no_file(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().expect("tempdir");
     let (editor, cx) = open(cx, dir.path(), b"ab\n", false);
-    let image = Image::from_bytes(ImageFormat::Png, vec![1, 2, 3]);
+    let image = Image::from_bytes(ImageFormat::Png, make_png());
     cx.write_to_clipboard(ClipboardItem::new_image(&image));
     cx.simulate_keystrokes(PLAIN);
     assert_eq!(text(&editor, cx), "ab\n");
