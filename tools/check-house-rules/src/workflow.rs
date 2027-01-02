@@ -192,7 +192,7 @@ pub(crate) fn parse(source: &str) -> Result<Yaml, ScanError> {
     Ok(documents.pop().unwrap_or(Yaml::BadValue))
 }
 
-fn is_set(parent: &Yaml, key: &str) -> bool {
+pub(crate) fn is_set(parent: &Yaml, key: &str) -> bool {
     let value = &parent[key];
     !value.is_badvalue() && !is_off(key, value)
 }
@@ -201,15 +201,17 @@ fn is_off(key: &str, value: &Yaml) -> bool {
     key == "continue-on-error" && value.as_bool() == Some(false)
 }
 
-pub(crate) fn has_step(job: &Yaml, required: &str) -> bool {
-    parse(required).is_ok_and(|required| {
-        let required = entries_except(&required, &[]);
-        job["steps"]
-            .as_vec()
-            .into_iter()
-            .flatten()
-            .any(|step| entries_except(step, HARMLESS_STEP_KEYS) == required)
-    })
+pub(crate) fn step_index(job: &Yaml, required: &str) -> Option<usize> {
+    let required = parse(required).ok()?;
+    let required = entries_except(&required, &[]);
+    job["steps"]
+        .as_vec()?
+        .iter()
+        .position(|step| entries_except(step, HARMLESS_STEP_KEYS) == required)
+}
+
+fn has_step(job: &Yaml, required: &str) -> bool {
+    step_index(job, required).is_some()
 }
 
 pub(crate) fn entries_except<'a>(
