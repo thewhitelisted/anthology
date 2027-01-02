@@ -328,7 +328,7 @@ fn list_or_item(kind: &BlockKind) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Anc {
+pub(crate) enum Anc {
     Quote,
     Item {
         width: usize,
@@ -345,7 +345,7 @@ fn char_end(col: usize, c: u8) -> usize {
     }
 }
 
-fn walk(line: &[u8], ls: usize, outer: &[Anc]) -> (usize, usize, usize) {
+pub(crate) fn walk(line: &[u8], ls: usize, outer: &[Anc]) -> (usize, usize, usize) {
     let (mut i, mut col, mut ccol) = (0, 0, 0);
     for (k, a) in outer.iter().enumerate() {
         match *a {
@@ -441,7 +441,7 @@ fn item_anc(text: &str, marker: crate::Span, outer: &[Anc]) -> Anc {
     }
 }
 
-fn inner(text: &str, kind: &BlockKind, outer: &[Anc]) -> Vec<Anc> {
+pub(crate) fn inner(text: &str, kind: &BlockKind, outer: &[Anc]) -> Vec<Anc> {
     let mut inner = outer.to_vec();
     match kind {
         BlockKind::BlockQuote => inner.push(Anc::Quote),
@@ -632,7 +632,7 @@ fn lazy_line_completes_definition(text: &str, ours: &[Block], theirs: &[Block]) 
     (!spans.is_empty()
         && (ours == theirs || same_up_to_span_quirks(text, &ours, &theirs))
         && !matches!(comrak, Verdict::Mismatch(_)))
-        || (lazy_setext_destination(text) && matches!(comrak, Verdict::Agree))
+        || (crate::lazy_title::lazy_setext_destination(text) && matches!(comrak, Verdict::Agree))
 }
 
 fn partial_tab_start(text: &str, ours: usize, theirs: usize) -> bool {
@@ -734,18 +734,6 @@ fn same_up_to_line_quirks(text: &str, ours: &BlockKind, theirs: &BlockKind) -> b
     }
 }
 
-fn lazy_setext_destination(text: &str) -> bool {
-    let lines: Vec<&str> = text.split('\n').collect();
-    lines.windows(2).any(|w| {
-        let next = w[1]
-            .trim_start_matches([' ', '\t', '>', '-', '*', '+'])
-            .trim();
-        w[0].trim_end().ends_with("]:")
-            && !next.is_empty()
-            && (next.bytes().all(|c| c == b'=') || next.bytes().all(|c| c == b'-'))
-    })
-}
-
 pub(crate) const HAND_CHECKED: &[&str] = &[
     "- \t[b]:\n===\n      -\n<x-y>\n",
     "> a\nlazy\n<a href=\"x\">\r\n -\t[b]:\n===\n",
@@ -837,6 +825,8 @@ pub(crate) fn pulldown_verdict(text: &str) -> Verdict {
         "pulldown: garbled list marker after a quote and tab"
     } else if lazy_line_completes_definition(text, &ours, &theirs) {
         "pulldown: lazy setext-like line not taken as a definition destination"
+    } else if crate::lazy_title::explains(text, &ours, &theirs) {
+        crate::lazy_title::CLASS
     } else {
         return Verdict::Mismatch(format!(
             "{text:?}\nours:\n{}pulldown:\n{}",
