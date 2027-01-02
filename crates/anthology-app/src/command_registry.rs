@@ -47,6 +47,7 @@ pub enum CommandAction {
     OpenFullTextSearch,
     OpenFind,
     OpenFindReplace,
+    PasteWithoutFormatting,
     OpenVaultPicker,
     OpenLinkPicker,
     OpenDatePopover,
@@ -300,6 +301,11 @@ impl CommandRegistry {
             ),
             ("edit.undo", "Undo", Some("\u{2318}Z")),
             ("edit.redo", "Redo", Some("\u{21E7}\u{2318}Z")),
+            (
+                "edit.paste_plain",
+                "Paste Without Formatting",
+                Some("\u{21E7}\u{2325}\u{2318}V"),
+            ),
         ];
         for &(name, label, shortcut) in builtins {
             if let Ok(cmd) = CommandName::new(name) {
@@ -468,6 +474,7 @@ impl CommandRegistry {
                 state.toggle_caret_shape();
                 CommandResult::noop()
             }
+            "edit.paste_plain" => CommandResult::action(CommandAction::PasteWithoutFormatting),
             "edit.undo" => match state.undo_with_edits() {
                 Some(applied) => CommandResult::edited(applied),
                 None => CommandResult::noop(),

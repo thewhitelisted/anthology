@@ -37,7 +37,8 @@ use crate::command_registry::{CommandAction, CommandRegistry};
 use crate::draft_recovery::DraftRecoveryStore;
 use crate::editor_state::EditorState;
 use crate::editor_view::{
-    Copy, Cut, EditorEvent, EditorView, Paste, Quit, Redo, Save, SelectAll, ToggleSourceMode, Undo,
+    Copy, Cut, EditorEvent, EditorView, Paste, PasteWithoutFormatting, Quit, Redo, Save, SelectAll,
+    ToggleSourceMode, Undo,
 };
 use crate::file_tree::{
     FileTreeRow, FileTreeState, create_folder_in_vault, duplicate_file_in_vault, move_to_trash,
@@ -251,6 +252,7 @@ pub fn register_app_menus(cx: &mut App) {
                 MenuItem::os_action("Cut", Cut, OsAction::Cut),
                 MenuItem::os_action("Copy", Copy, OsAction::Copy),
                 MenuItem::os_action("Paste", Paste, OsAction::Paste),
+                MenuItem::action("Paste Without Formatting", PasteWithoutFormatting),
                 MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
                 MenuItem::separator(),
                 MenuItem::action("Find in Vault", OpenFullTextSearch),
@@ -4635,6 +4637,7 @@ impl WorkspaceView {
                 CommandAction::OpenDatePopover
                 | CommandAction::OpenFind
                 | CommandAction::OpenFindReplace
+                | CommandAction::PasteWithoutFormatting
                 | CommandAction::ToggleVim
                 | CommandAction::ToggleSourceMode
                 | CommandAction::CloseTab

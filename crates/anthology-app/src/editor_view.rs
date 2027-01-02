@@ -122,6 +122,7 @@ actions!(
         Copy,
         Cut,
         Paste,
+        PasteWithoutFormatting,
         ToggleBold,
         ToggleItalic,
         ToggleCode,
@@ -231,6 +232,7 @@ pub fn editor_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-c", Copy, None),
         KeyBinding::new("cmd-x", Cut, None),
         KeyBinding::new("cmd-v", Paste, None),
+        KeyBinding::new("cmd-alt-shift-v", PasteWithoutFormatting, None),
         KeyBinding::new("cmd-b", ToggleBold, None),
         KeyBinding::new("cmd-i", ToggleItalic, None),
         KeyBinding::new("cmd-`", ToggleCode, None),
@@ -2619,6 +2621,19 @@ impl EditorView {
     }
 
     fn on_paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        self.paste(true, cx);
+    }
+
+    fn on_paste_without_formatting(
+        &mut self,
+        _: &PasteWithoutFormatting,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.paste(false, cx);
+    }
+
+    fn paste(&mut self, formatted: bool, cx: &mut Context<Self>) {
         if let Some(fb) = self.find_bar.as_mut() {
             let is_query = fb.active_field() == FindBarField::Query;
             if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
@@ -2639,7 +2654,8 @@ impl EditorView {
         }
         self.catch_up_with_other_views();
         if let Some(item) = cx.read_from_clipboard() {
-            let clip_md = self.vault_root.as_deref().and_then(|root| {
+            let image_root = self.vault_root.as_deref().filter(|_| formatted);
+            let clip_md = image_root.and_then(|root| {
                 save_clipboard_image_markdown(&item, root, self.note.text().file_path())
             });
             if let Some(markdown) = clip_md {
@@ -2647,10 +2663,12 @@ impl EditorView {
                 return;
             }
             if let Some(text) = item.text() {
-                let pasted = {
+                let pasted = if formatted {
                     let state = self.note.state();
                     let range = state.selected_range();
                     smart_paste_text(&state.text(), state.document(), range, &text)
+                } else {
+                    text
                 };
                 self.insert_external_text(&pasted, cx);
             }
@@ -2847,6 +2865,7 @@ impl EditorView {
             CommandAction::OpenFindReplace => {
                 self.open_find(true, cx);
             }
+            CommandAction::PasteWithoutFormatting => self.paste(false, cx),
             CommandAction::CloseTab => cx.emit(EditorEvent::CloseRequested { force: false }),
             CommandAction::ForceCloseTab => {
                 cx.emit(EditorEvent::CloseRequested { force: true });
@@ -6910,6 +6929,7 @@ impl Render for EditorView {
             .on_action(cx.listener(Self::on_copy))
             .on_action(cx.listener(Self::on_cut))
             .on_action(cx.listener(Self::on_paste))
+            .on_action(cx.listener(Self::on_paste_without_formatting))
             .on_action(cx.listener(Self::on_toggle_bold))
             .on_action(cx.listener(Self::on_toggle_italic))
             .on_action(cx.listener(Self::on_toggle_code))
