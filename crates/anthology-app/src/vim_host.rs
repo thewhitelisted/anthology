@@ -647,7 +647,14 @@ impl VimHost {
                 }
                 Effect::Run(invocation) => {
                     let result = self.registry.execute(&invocation, state);
-                    self.settle_normal_caret(state);
+                    match state.selection().kind {
+                        SelectionKind::Visual(kind)
+                            if matches!(result.action, Some(CommandAction::OpenLinkPicker)) =>
+                        {
+                            self.enter_visual(kind, state);
+                        }
+                        _ => self.settle_normal_caret(state),
+                    }
                     if !result.applied.is_empty() {
                         self.notify_edited(&result.applied);
                     }

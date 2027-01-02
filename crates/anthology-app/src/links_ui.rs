@@ -16,8 +16,10 @@ use anthology_vault::links::{
 use anthology_vault::watcher::{is_hidden, is_vault_relative};
 
 mod picker;
+mod selected_text;
 
 pub use picker::{LinkPickerContext, LinkPickerItem, LinkPickerState};
+pub(crate) use selected_text::{link_picker_start, with_label_as_written};
 
 use crate::fuzzy_finder::is_markdown_path;
 

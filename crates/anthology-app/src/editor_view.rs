@@ -1133,6 +1133,7 @@ impl EditorView {
         let end = range.start + link_text.len();
         let applied = self.note.state().replace_range_with_edits(range, link_text);
         if let Some(applied) = applied {
+            self.vim.leave_visual(end, &mut self.note.state());
             self.note.state().set_caret(end);
             self.vim.mark_insert_session_external_edit();
             self.vim.notify_edited(&applied);

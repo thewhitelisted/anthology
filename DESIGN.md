@@ -160,15 +160,19 @@ Right panel, Backlinks tab (⌥⌘B). **Linked mentions only** (no unlinked ment
 - Every insertion or edit is **one undo step** (⌘Z).
 
 ### ⌘K — link the selection
-Opens the finder shell (§5) in **link mode**. Header line above the input names the action; input placeholder "Link to note or paste URL". Rows are notes (same fuzzy match and ranking as ⌘P). When the input holds a URL, the first row becomes "Link to <url>" and is selected.
+Opens the finder shell (§5) in **link mode**. Header line above the input names the action; input placeholder "Link to note or paste URL". Rows are notes (same fuzzy match and ranking as ⌘P). When the input holds a URL, the first row becomes "Link to <url>" and is selected. Last row: **Create note "<query>"** as in ⌘P, when no note has that exact name; the note goes in the folder of the note being edited, or in the draft's folder (vault root if the draft has none).
 | Context | Header | Choosing a note writes | ↩ on a URL writes |
 |---|---|---|---|
 | Text selected | Link "<selection>" | `[selection](<path.md>)` | `[selection](url)` |
 | No selection | Insert link | `[Note title](<path.md>)` at the caret | `[url](url)` |
 | Caret inside a link | Edit link "<label>" | label kept, target replaced | label kept, target replaced |
 - Editing an existing link pre-fills the input with the current target as written (path or URL), fully selected.
-- A selection spanning more than one line: ⌘K does nothing (system beep).
-- ⇥ is not used in link mode (it means "insert link" only in plain ⌘P). Esc cancels with no change.
+- Selected text fills the input, fully selected: typing replaces it, ↩ uses it. It is matched as plain text (`!`, `^`, `$` have no search meaning). Only the query is tidied: outer spaces and the marks of bold, italic and code are left out (`**Plan**` → `Plan`). The label stays exactly the selected text. Selected spaces give an empty query.
+- `/`, `:` and `..` in a selection never choose a folder; the filename rules in `SPEC.md` apply.
+- A selection inside one link edits that link; its label is kept as written.
+- A whole selected line (triple-click, `V`) links the line's text without its line break, list marker, checkbox, `#` or `>`.
+- A selection spanning more than one line, or crossing the edge of a link or image: ⌘K does nothing (system beep).
+- ⇥ is not used in link mode (it means "insert link" only in plain ⌘P). Esc cancels with no change to the text or the selection.
 - Footer: `↩ link` · `esc cancel`.
 - ⌘K does not clash with ⌥⌘K (conflict: Keep mine): different modifiers, and the conflict keys only act while the conflict banner is shown.
 
@@ -177,7 +181,7 @@ Opens the finder shell (§5) in **link mode**. Header line above the input names
 - **Size:** `size.link_picker_w` wide; rows `size.link_picker_row_h`; at most `size.link_picker_max_rows` visible, then the list scrolls; no input field (the query lives in the text); one-line footer `↩ insert · esc keep text` (`type.ui_hint`).
 - **Row anatomy:** doc icon · note title (`type.ui_row`, matched characters at `type.ui_row.match_weight` + accent underline) · folder path right-aligned, truncated from the left (`type.ui_row_secondary`). Selected row: `accent-soft`.
 - **Empty query** (just `[[`): section label "Recent" and the most recently opened notes.
-- **No match:** a single row "Create note '<query>'" with the sanitized filename it will create (same rules as the finder's create row). ↩ creates the note and inserts the link.
+- **No match:** a single row "Create note '<query>'" with the sanitized filename it will create (same rules and folder as the ⌘K create row). ↩ creates the note and inserts the link.
 - ↑↓ select · ↩ or ⇥ insert. The `[[` plus the query is replaced by `[Note title](<path.md>)`.
 - **Esc** closes the picker and leaves the literal text typed so far (`[[query`). Moving the caret out of the `[[…` run, or typing a newline, also closes it the same way.
 - **Does nothing** inside code spans, fenced code, inline or display math, frontmatter, and an existing link's target `(…)`.
