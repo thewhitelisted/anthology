@@ -107,6 +107,11 @@ pub const COMPARISONS: &[Comparison] = &[
         "anthology-writeback-model",
         "lean_writeback_model_matches_rust",
     ),
+    comparison(
+        "anthology-git",
+        "anthology-versions-model",
+        "lean_cadence_model_matches_rust",
+    ),
 ];
 
 pub fn comparisons_on(platform: &str) -> Result<Vec<Comparison>, String> {

@@ -221,4 +221,5 @@ pub struct FileVersion {
     pub commit_oid: String,
     pub blob_oid: String,
     pub timestamp: i64,
+    pub restore_point: bool,
 }

@@ -6,6 +6,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use anthology_git::Cause;
 use anthology_vault::agenda_index::{Action as AgendaAction, TaskDate};
 use anthology_vault::disk_guard;
 use anthology_vault::registry::store::VaultId;
@@ -16,8 +17,8 @@ use gpui::{
     Animation, AnimationExt, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, Font,
     FontFeatures, FontWeight, IntoElement, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton,
     MouseMoveEvent, MouseUpEvent, OsAction, ScrollHandle, ScrollWheelEvent, SharedString,
-    Subscription, Task, Window, WindowControlArea, actions, div, ease_out_quint, font, prelude::*,
-    px,
+    Subscription, Task, Window, WindowControlArea, WindowHandle, actions, div, ease_out_quint,
+    font, prelude::*, px,
 };
 use jiff::civil::Date;
 
@@ -37,7 +38,8 @@ use crate::command_registry::{CommandAction, CommandRegistry};
 use crate::draft_recovery::DraftRecoveryStore;
 use crate::editor_state::EditorState;
 use crate::editor_view::{
-    Copy, Cut, EditorEvent, EditorView, Paste, Quit, Redo, Save, SelectAll, ToggleSourceMode, Undo,
+    Copy, Cut, EditorEvent, EditorView, Paste, Quit, Redo, Replacement, Save, SelectAll,
+    ToggleSourceMode, Undo,
 };
 use crate::file_tree::{
     FileTreeRow, FileTreeState, create_folder_in_vault, duplicate_file_in_vault, move_to_trash,
@@ -71,11 +73,13 @@ use crate::vault::VaultSource;
 use crate::vault_picker::{VaultRegistryController, format_with_commas, shorten_home_path};
 use crate::vault_picker_window::{VaultPickerWindow, default_registry_controller};
 use crate::versions::{
-    IDLE_SNAPSHOT_DELAY, PANEL_HEADER_H, QUIT_SNAPSHOT_TIMEOUT, SnapshotService, VersionListItem,
-    VersionsPanelState, format_version_timestamp, now_epoch_secs,
+    PANEL_HEADER_H, VersionListItem, VersionsPanelState, format_version_timestamp, now_epoch_secs,
 };
 use crate::versions_panel::VersionsPanel;
 use crate::workspace::{Closing, TabState, Workspace};
+
+pub(crate) use version_flow::Restore;
+use version_flow::VersionFlow;
 
 actions!(
     anthology_workspace,
@@ -119,6 +123,7 @@ actions!(
         RevealCurrentNote,
         ToggleTheme,
         ToggleVersionsPanel,
+        SaveVersion,
         ToggleAgenda,
         ToggleBacklinks,
     ]
@@ -127,6 +132,7 @@ actions!(
 mod drafts;
 mod launch;
 mod snippet_helpers;
+mod version_flow;
 
 use snippet_helpers::{
     empty_modal_row, normalize_path_for_match, render_backlink_snippet, render_highlighted_chars,
@@ -267,6 +273,7 @@ pub fn register_app_menus(cx: &mut App) {
                 MenuItem::action("Toggle Agenda", ToggleAgenda),
                 MenuItem::action("Toggle Backlinks", ToggleBacklinks),
                 MenuItem::action("Toggle Versions", ToggleVersionsPanel),
+                MenuItem::action("Save Version", SaveVersion),
                 MenuItem::action("Toggle Source Mode", ToggleSourceMode),
                 MenuItem::separator(),
                 MenuItem::action("Command Palette", OpenCommandPalette),
@@ -303,40 +310,61 @@ pub fn bind_quit(cx: &mut App) {
 }
 
 pub fn prepare_app_quit(cx: &mut App) -> bool {
-    let active = cx.active_window();
-    let mut windows = cx.windows();
-    windows.sort_by_key(|window| Some(*window) != active);
+    version_flow::continue_quit(cx);
+    let windows = workspaces_active_first(cx);
     for window in &windows {
-        if let Some(workspace) = window.downcast::<WorkspaceView>() {
-            let _ = workspace.update(cx, |view, _, cx| view.keep_drafts_on_forced_quit(cx));
-        }
+        let _ = window.update(cx, |view, _, cx| view.keep_drafts_on_forced_quit(cx));
+    }
+    for window in &windows {
+        let _ = window.update(cx, |view, _, cx| view.save_files_before_quit(cx));
     }
     let mut all_clean = true;
-    for window in windows {
-        let Some(workspace) = window.downcast::<WorkspaceView>() else {
-            continue;
-        };
-        if let Ok(clean) =
-            workspace.update(cx, |view, window, cx| view.prepare_for_app_quit(window, cx))
-            && !clean
-        {
-            all_clean = false;
-        }
+    for window in &windows {
+        let may_close = window.update(cx, |view, window, cx| {
+            let may_close = view.may_close_window(window, cx);
+            if !may_close {
+                window.activate_window();
+            }
+            may_close
+        });
+        all_clean &= may_close.unwrap_or(true);
     }
+    finish_windows_before_quit(&windows, cx);
+    version_flow::end_quit(cx);
     all_clean
 }
 
-pub fn allows_quit(cx: &mut App) -> bool {
+fn workspaces_active_first(cx: &App) -> Vec<WindowHandle<WorkspaceView>> {
     let active = cx.active_window();
     let mut windows = cx.windows();
     windows.sort_by_key(|window| Some(*window) != active);
+    windows
+        .into_iter()
+        .filter_map(|window| window.downcast::<WorkspaceView>())
+        .collect()
+}
+
+fn finish_windows_before_quit(windows: &[WindowHandle<WorkspaceView>], cx: &mut App) {
     for window in windows {
-        let Some(workspace) = window.downcast::<WorkspaceView>() else {
-            continue;
-        };
-        let allowed = workspace
+        let _ = window.update(cx, |view, _, cx| view.trigger_version(Cause::Quit, cx));
+    }
+    for window in windows {
+        let _ = window.update(cx, |view, _, cx| {
+            view.finish_versions_before(Cause::Quit, cx)
+        });
+    }
+    for window in windows {
+        let _ = window.update(cx, |view, _, cx| view.save_session_sync(cx));
+    }
+}
+
+pub fn allows_quit(cx: &mut App) -> bool {
+    version_flow::begin_quit(cx);
+    let windows = workspaces_active_first(cx);
+    for window in &windows {
+        let allowed = window
             .update(cx, |view, window, cx| {
-                let allowed = view.allows_window_close(window, cx);
+                let allowed = view.may_close_window(window, cx);
                 if !allowed {
                     window.activate_window();
                 }
@@ -344,9 +372,11 @@ pub fn allows_quit(cx: &mut App) -> bool {
             })
             .expect("a listed window is open and not mid-update outside its own handlers");
         if !allowed {
+            version_flow::end_quit(cx);
             return false;
         }
     }
+    finish_windows_before_quit(&windows, cx);
     true
 }
 
@@ -665,16 +695,10 @@ pub struct WorkspaceView {
     draft_recovery: Option<DraftRecoveryStore>,
     draft_notices: Vec<SharedString>,
     session_save: std::sync::Arc<SessionSaveCoordinator>,
-    pub(crate) snapshots: Option<std::sync::Arc<std::sync::Mutex<SnapshotService>>>,
-    snapshot_task: Option<Task<()>>,
-    pending_snapshot_dirty: Vec<String>,
-    pub(crate) cached_snapshot_branch: Option<String>,
-    pub(crate) cached_last_snapshot_at: Option<i64>,
+    version_flow: VersionFlow,
     pub(crate) sidebar: SidebarPanel,
     tab_scrolls: Vec<ScrollHandle>,
     pub(crate) versions: VersionsPanel,
-    idle_snapshot_delay: Duration,
-    idle_snapshot_task: Option<Task<()>>,
     _window_activation_sub: Subscription,
     today_override: Option<Date>,
     pub(crate) agenda: AgendaPanel,
@@ -718,7 +742,7 @@ impl WorkspaceView {
         });
         let window_activation_sub = cx.observe_window_activation(window, |view, window, cx| {
             if !window.is_window_active() {
-                view.trigger_snapshot_if_dirty(None, cx);
+                view.trigger_version(Cause::Blur, cx);
             }
         });
         let appearance_sub = cx.observe_window_appearance(window, |view, window, cx| {
@@ -777,16 +801,10 @@ impl WorkspaceView {
             draft_recovery: None,
             draft_notices: Vec::new(),
             session_save: std::sync::Arc::new(SessionSaveCoordinator::default()),
-            snapshots: None,
-            snapshot_task: None,
-            pending_snapshot_dirty: Vec::new(),
-            cached_snapshot_branch: None,
-            cached_last_snapshot_at: None,
+            version_flow: VersionFlow::default(),
             sidebar,
             tab_scrolls: vec![ScrollHandle::new()],
             versions: VersionsPanel::new(cx.focus_handle()),
-            idle_snapshot_delay: IDLE_SNAPSHOT_DELAY,
-            idle_snapshot_task: None,
             _window_activation_sub: window_activation_sub,
             today_override: None,
             agenda: AgendaPanel::new(cx.focus_handle()),
@@ -1368,7 +1386,7 @@ impl WorkspaceView {
     }
 
     fn after_tab_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.trigger_snapshot_if_dirty(None, cx);
+        self.trigger_version(Cause::TabSwitch, cx);
         self.versions.clear_preview();
         self.agenda.set_open(false);
         let focused = self.workspace.focused_pane();
@@ -1768,63 +1786,6 @@ impl WorkspaceView {
         self.session_path = Some(path);
     }
 
-    pub fn init_snapshots(
-        &mut self,
-        external_repo_dir: &Path,
-        db_path: &Path,
-        stat_cache_path: Option<PathBuf>,
-    ) -> Result<(), String> {
-        self.vault_db_path = Some(db_path.to_path_buf());
-        let vault_root = self
-            .vault
-            .as_ref()
-            .ok_or_else(|| "no active vault".to_owned())?
-            .root()
-            .to_path_buf();
-        let service = SnapshotService::open_for_vault(
-            &vault_root,
-            external_repo_dir,
-            db_path,
-            stat_cache_path,
-        )?;
-        self.set_snapshot_service(service);
-        Ok(())
-    }
-
-    pub fn init_snapshots_in_memory(&mut self, external_repo_dir: &Path) -> Result<(), String> {
-        let vault_root = self
-            .vault
-            .as_ref()
-            .ok_or_else(|| "no active vault".to_owned())?
-            .root()
-            .to_path_buf();
-        let service = SnapshotService::open_in_memory_db(&vault_root, external_repo_dir)?;
-        self.set_snapshot_service(service);
-        Ok(())
-    }
-
-    pub fn set_snapshot_service(&mut self, service: SnapshotService) {
-        self.cached_snapshot_branch = service.current_branch_name();
-        self.cached_last_snapshot_at = service.last_snapshot_at();
-        self.snapshots = Some(std::sync::Arc::new(std::sync::Mutex::new(service)));
-    }
-
-    pub fn snapshot_service(&self) -> Option<std::sync::MutexGuard<'_, SnapshotService>> {
-        self.snapshots
-            .as_ref()
-            .and_then(|service| service.lock().ok())
-    }
-
-    pub fn snapshot_service_mut(&mut self) -> Option<std::sync::MutexGuard<'_, SnapshotService>> {
-        self.snapshots
-            .as_ref()
-            .and_then(|service| service.lock().ok())
-    }
-
-    pub fn set_idle_snapshot_delay(&mut self, delay: Duration) {
-        self.idle_snapshot_delay = delay;
-    }
-
     pub fn set_autosave_delay(&mut self, delay: Duration, cx: &mut Context<Self>) {
         self.autosave_delay = delay;
         for pane in self.workspace.panes() {
@@ -1973,12 +1934,7 @@ impl WorkspaceView {
                 _ => {}
             }
         }
-        if let Some(snapshots) = self.snapshots.as_ref()
-            && let Ok(mut service) = snapshots.try_lock()
-        {
-            service.refresh_branch_name();
-            self.cached_snapshot_branch = service.current_branch_name();
-        }
+        self.refresh_version_branch(cx);
         self.refresh_backlinks_for_active(cx);
         cx.notify();
     }
@@ -2065,7 +2021,7 @@ impl WorkspaceView {
                     return;
                 }
                 if !is_dirty && !has_conflict && !is_deleted {
-                    editor.apply_external_reload(cx);
+                    editor.ask_to_replace(Replacement::FollowDisk, cx);
                 } else {
                     editor.cancel_autosave();
                     editor.state().trigger_external_conflict(read.bytes.clone());
@@ -2115,122 +2071,12 @@ impl WorkspaceView {
         self.versions.previewed_version()
     }
 
-    pub fn mark_path_dirty(
-        &mut self,
-        rel_path: impl Into<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.snapshots.is_none() {
-            return;
-        }
-        let rel = rel_path.into();
-        if let Some(snapshots) = self.snapshots.as_ref()
-            && let Ok(mut service) = snapshots.try_lock()
-        {
-            service.mark_dirty_file(rel);
-        } else {
-            self.pending_snapshot_dirty.push(rel);
-        }
-        self.schedule_idle_snapshot(window, cx);
-    }
-
-    fn schedule_idle_snapshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let delay = self.idle_snapshot_delay;
-        self.idle_snapshot_task = Some(cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor().timer(delay).await;
-            let _ = this.update(cx, |view, cx| {
-                view.spawn_background_snapshot(cx);
-            });
-        }));
-    }
-
-    fn spawn_background_snapshot(&mut self, cx: &mut Context<Self>) {
-        if self.snapshot_task.is_some() {
-            return;
-        }
-        let Some(snapshots) = self.snapshots.clone() else {
-            return;
-        };
-        let batch_dirty = std::mem::take(&mut self.pending_snapshot_dirty);
-        if batch_dirty.is_empty()
-            && let Ok(service) = snapshots.try_lock()
-            && !service.has_dirty_paths()
-        {
-            return;
-        }
-        self.idle_snapshot_task = None;
-        self.snapshot_task = Some(cx.spawn(async move |this, cx| {
-            let status_update = cx
-                .background_executor()
-                .spawn(async move {
-                    let Ok(mut service) = snapshots.lock() else {
-                        return None;
-                    };
-                    for rel in batch_dirty {
-                        service.mark_dirty_file(rel);
-                    }
-                    if service.has_dirty_paths() {
-                        let _ = service.snapshot_dirty_now(None);
-                    }
-                    Some((service.current_branch_name(), service.last_snapshot_at()))
-                })
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                view.snapshot_task = None;
-                if let Some((branch, last_at)) = status_update {
-                    view.cached_snapshot_branch = branch;
-                    view.cached_last_snapshot_at = last_at;
-                }
-                if !view.pending_snapshot_dirty.is_empty() {
-                    view.spawn_background_snapshot(cx);
-                }
-                if view.versions.is_open() {
-                    view.refresh_versions_panel(cx);
-                }
-                cx.notify();
-            });
-        }));
-    }
-
-    pub fn trigger_snapshot_if_dirty(
-        &mut self,
-        timeout: Option<Duration>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(snapshots) = self.snapshots.clone() else {
-            return false;
-        };
-        let batch_dirty = std::mem::take(&mut self.pending_snapshot_dirty);
-        let Ok(mut service) = snapshots.lock() else {
-            return false;
-        };
-        for rel in batch_dirty {
-            service.mark_dirty_file(rel);
-        }
-        if !service.has_dirty_paths() {
-            return false;
-        }
-        let Ok(Some(outcome)) = service.snapshot_dirty_now(timeout) else {
-            return false;
-        };
-        self.cached_snapshot_branch = service.current_branch_name();
-        self.cached_last_snapshot_at = service.last_snapshot_at();
-        drop(service);
-        self.idle_snapshot_task = None;
-        if self.versions.is_open() {
-            self.refresh_versions_panel(cx);
-        }
-        cx.notify();
-        outcome.commit_oid.is_some()
-    }
-
     fn vault_rel_path(vault_root: &Path, file_path: &Path) -> Option<String> {
         vault_relative_path(vault_root, file_path)
             .map(|rel| rel.to_string_lossy().replace('\\', "/"))
     }
 
-    fn focused_rel_path(&self, cx: &App) -> Option<String> {
+    pub(crate) fn focused_rel_path(&self, cx: &App) -> Option<String> {
         let vault_root = self.vault.as_ref()?.root();
         let editor = self.workspace.focused_tab()?.editor.read(cx);
         let text = editor.note().text();
@@ -2429,9 +2275,8 @@ impl WorkspaceView {
         vault_relative_path(vault_root, file_path)
     }
 
-    pub fn refresh_versions_panel(&mut self, cx: &App) {
-        let rel_path = self.focused_rel_path(cx);
-        self.versions.refresh(rel_path, self.snapshots.as_ref());
+    pub fn refresh_versions_panel(&mut self, cx: &mut Context<Self>) {
+        VersionsPanel::refresh(self, cx);
     }
 
     pub(crate) fn refresh_backlinks_for_active(&mut self, cx: &mut Context<Self>) {
@@ -2499,6 +2344,10 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         self.toggle_versions_panel(window, cx);
+    }
+
+    fn on_save_version(&mut self, _: &SaveVersion, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_version(window, cx);
     }
 
     pub fn preview_selected_version(
@@ -2794,7 +2643,7 @@ impl WorkspaceView {
         let canonical = fs::canonicalize(&full_path).unwrap_or(full_path);
 
         if !split && let Some((pane, index)) = self.find_tab_by_path(&canonical, cx) {
-            self.trigger_snapshot_if_dirty(None, cx);
+            self.trigger_version(Cause::TabSwitch, cx);
             self.versions.clear_preview();
             self.agenda.set_open(false);
             self.workspace.activate_tab(pane, index);
@@ -2835,7 +2684,7 @@ impl WorkspaceView {
         };
 
         let tab = self.make_tab(note, window, cx);
-        self.trigger_snapshot_if_dirty(None, cx);
+        self.trigger_version(Cause::TabSwitch, cx);
         self.versions.clear_preview();
         self.agenda.set_open(false);
         if split && self.workspace.focused_tab().is_some() {
@@ -2866,12 +2715,19 @@ impl WorkspaceView {
     }
 
     pub fn allows_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let may_close = self.may_close_window(window, cx);
+        if may_close {
+            self.finish_versions_before(Cause::WindowClose, cx);
+            self.save_session_sync(cx);
+        }
+        may_close
+    }
+
+    fn may_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let closing = self.workspace.closing_window(|tab| tab.state(cx));
         let (Closing::KeepUnsaved { pane, index } | Closing::KeepConflicted { pane, index }) =
             closing
         else {
-            self.trigger_snapshot_if_dirty(Some(QUIT_SNAPSHOT_TIMEOUT), cx);
-            self.save_session_sync(cx);
             return true;
         };
         self.versions.clear_preview();
@@ -2881,27 +2737,21 @@ impl WorkspaceView {
         false
     }
 
-    pub fn prepare_for_app_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        for pane in self.workspace.panes() {
-            for tab in pane.tabs() {
-                let state = tab.editor.read(cx).note().text().close_state();
-                let has_file = tab.editor.read(cx).note().text().file_path().is_some();
-                if state == TabState::Unsaved && has_file {
-                    let _ = tab.editor.update(cx, |ed, cx| {
-                        let res = ed.state().save();
-                        cx.notify();
-                        res
-                    });
+    fn save_files_before_quit(&self, cx: &mut Context<Self>) {
+        for editor in self.open_editors() {
+            let state = editor.read(cx).note().text().close_state();
+            let has_file = editor.read(cx).note().text().file_path().is_some();
+            if state == TabState::Unsaved && has_file {
+                let saved = editor.update(cx, |ed, cx| {
+                    let res = ed.state().save();
+                    cx.notify();
+                    res.is_ok()
+                });
+                if saved {
+                    self.mark_editor_dirty(&editor, cx);
                 }
             }
         }
-        let allowed = self.allows_window_close(window, cx);
-        if !allowed {
-            window.activate_window();
-            self.trigger_snapshot_if_dirty(Some(QUIT_SNAPSHOT_TIMEOUT), cx);
-            self.save_session_sync(cx);
-        }
-        allowed
     }
 
     pub fn focus_current(&self, window: &mut Window, cx: &mut App) {
@@ -3194,6 +3044,7 @@ impl WorkspaceView {
                     if let Err(err) = save_res {
                         return Err(RenameError::SaveFailed(err.to_string()));
                     }
+                    self.mark_editor_dirty(&tab.editor, cx);
                 }
                 if let Some(open_path) = tab
                     .editor
@@ -3218,11 +3069,13 @@ impl WorkspaceView {
                 editor.update(cx, |ed, cx| {
                     ed.rebind_and_reload(new_canon.clone(), cx);
                 });
+                self.mark_editor_dirty(&editor, cx);
             } else if is_folder_move && let Ok(suffix) = rel.strip_prefix(&outcome.old_rel) {
                 let moved_abs = new_canon.join(suffix);
                 editor.update(cx, |ed, cx| {
                     ed.rebind_and_reload(moved_abs, cx);
                 });
+                self.mark_editor_dirty(&editor, cx);
             } else if outcome.rewritten_rel_paths.contains(&rel) {
                 editor.update(cx, |ed, cx| {
                     ed.reload_after_external_rewrite(cx);
@@ -3281,6 +3134,7 @@ impl WorkspaceView {
                     if let Err(err) = save_res {
                         return Err(format!("cannot undo rename before saving: {err}"));
                     }
+                    self.mark_editor_dirty(&tab.editor, cx);
                 }
                 if let Some(open_path) = tab
                     .editor
@@ -3314,11 +3168,13 @@ impl WorkspaceView {
                 editor.update(cx, |ed, cx| {
                     ed.rebind_and_reload(restored_canon.clone(), cx);
                 });
+                self.mark_editor_dirty(&editor, cx);
             } else if is_folder_restore && let Ok(suffix) = rel.strip_prefix(&outcome.new_rel) {
                 let restored_child = restored_canon.join(suffix);
                 editor.update(cx, |ed, cx| {
                     ed.rebind_and_reload(restored_child, cx);
                 });
+                self.mark_editor_dirty(&editor, cx);
             } else if undone.reverted_rel_paths.contains(&rel) {
                 editor.update(cx, |ed, cx| {
                     ed.reload_after_external_rewrite(cx);
@@ -3966,6 +3822,10 @@ impl WorkspaceView {
                 self.toggle_versions_panel(window, cx);
                 return;
             }
+            "versions.save" => {
+                self.save_version(window, cx);
+                return;
+            }
             _ => {}
         }
         if let Some(editor) = self.workspace.focused_tab().map(|tab| tab.editor.clone()) {
@@ -4415,6 +4275,7 @@ impl WorkspaceView {
                 view.set_vim_enabled(true, cx);
             }
             view.set_line_numbers(line_numbers, cx);
+            view.set_asks_before_replacing(true);
             if let Some(root) = vault_root {
                 view.set_vault_root(root);
             }
@@ -4432,7 +4293,7 @@ impl WorkspaceView {
                 this.workspace.focus_pane(pane);
                 if pane_changed {
                     this.versions.clear_preview();
-                    this.trigger_snapshot_if_dirty(None, cx);
+                    this.trigger_version(Cause::TabSwitch, cx);
                     if this.versions.is_open() {
                         this.refresh_versions_panel(cx);
                     }
@@ -4496,12 +4357,7 @@ impl WorkspaceView {
                     self.agenda.sync_file_from_shared(&rel);
                 }
             }
-            if let Some(rel) = Self::vault_rel_path(&vault_root, &path)
-                && self.snapshots.is_some()
-            {
-                self.pending_snapshot_dirty.push(rel);
-                self.spawn_background_snapshot(cx);
-            }
+            self.mark_editor_dirty(editor, cx);
         }
         if materialized {
             self.reveal_materialized_draft(editor, cx);
@@ -4532,6 +4388,9 @@ impl WorkspaceView {
             }
             EditorEvent::Saved => {
                 self.handle_editor_saved(editor, cx);
+            }
+            EditorEvent::BeforeReplace(replacement) => {
+                self.before_replace(editor, *replacement, window, cx);
             }
             EditorEvent::NoteCreated(rel_path) => {
                 self.refresh_vault_file(rel_path, cx);
@@ -4618,6 +4477,7 @@ impl WorkspaceView {
                 CommandAction::ToggleBacklinks => self.toggle_backlinks(window, cx),
                 CommandAction::SplitRight => self.on_split_right(&SplitRight, window, cx),
                 CommandAction::ToggleVersions => self.toggle_versions_panel(window, cx),
+                CommandAction::SaveVersion => self.save_version(window, cx),
                 CommandAction::ImportVimConfig => {
                     let _ = self.import_vim_config_from(None, None, window, cx);
                 }
@@ -4637,6 +4497,7 @@ impl WorkspaceView {
                 | CommandAction::OpenFindReplace
                 | CommandAction::ToggleVim
                 | CommandAction::ToggleSourceMode
+                | CommandAction::ReloadFile
                 | CommandAction::CloseTab
                 | CommandAction::ForceCloseTab => {}
             },
@@ -4674,7 +4535,7 @@ impl WorkspaceView {
         } else {
             let state = EditorState::new_uncreated_file(full);
             let tab = self.make_tab(NoteView::open(state), window, cx);
-            self.trigger_snapshot_if_dirty(None, cx);
+            self.trigger_version(Cause::TabSwitch, cx);
             self.versions.clear_preview();
             self.agenda.set_open(false);
             if split && self.workspace.focused_tab().is_some() {
@@ -4996,7 +4857,7 @@ impl WorkspaceView {
             }
             Closing::KeepConflicted { pane, index } => self.refuse(pane, index, closing, cx),
             Closing::Window => {
-                self.trigger_snapshot_if_dirty(Some(QUIT_SNAPSHOT_TIMEOUT), cx);
+                self.finish_versions_before(Cause::WindowClose, cx);
                 self.save_session(cx);
                 window.remove_window();
             }
@@ -5074,7 +4935,7 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.trigger_snapshot_if_dirty(None, cx);
+        self.trigger_version(Cause::TabSwitch, cx);
         self.versions.clear_preview();
         if let Some(closed) = self.workspace.close_tab(pane, index) {
             if let Some(path) = closed
@@ -5363,7 +5224,7 @@ impl WorkspaceView {
                 cx.stop_propagation();
                 if let Some((pane, index)) = this.workspace.position_of(|tab| tab.editor == target)
                 {
-                    this.trigger_snapshot_if_dirty(None, cx);
+                    this.trigger_version(Cause::TabSwitch, cx);
                     this.versions.clear_preview();
                     this.agenda.set_open(false);
                     this.workspace.activate_tab(pane, index);
@@ -6199,29 +6060,7 @@ impl WorkspaceView {
         };
         let vault_name = self.vault.as_ref().map(|vault| vault.name().to_owned());
         let now_secs = now_epoch_secs();
-        let snapshot_label = if let Some(snapshots) = self.snapshots.as_ref() {
-            if let Ok(service) = snapshots.try_lock() {
-                service.status_label(now_secs)
-            } else {
-                match (
-                    self.cached_snapshot_branch.as_deref(),
-                    self.cached_last_snapshot_at,
-                ) {
-                    (Some(branch), Some(ts)) => {
-                        let age = crate::versions::format_relative_snapshot_age(ts, now_secs);
-                        format!("{branch} \u{00B7} snapshot {age}")
-                    }
-                    (Some(branch), None) => format!("{branch} \u{00B7} No snapshots yet"),
-                    (None, Some(ts)) => {
-                        let age = crate::versions::format_relative_snapshot_age(ts, now_secs);
-                        format!("Snapshot {age}")
-                    }
-                    (None, None) => NO_SNAPSHOTS.to_owned(),
-                }
-            }
-        } else {
-            NO_SNAPSHOTS.to_owned()
-        };
+        let snapshot_label = self.version_status_label(now_secs, cx);
         let has_snapshots = snapshot_label != NO_SNAPSHOTS;
 
         let mut left = div()
@@ -7808,6 +7647,7 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::on_open_link_picker))
             .on_action(cx.listener(Self::on_rename_note))
             .on_action(cx.listener(Self::on_toggle_versions_panel))
+            .on_action(cx.listener(Self::on_save_version))
             .on_action(cx.listener(Self::on_toggle_agenda))
             .on_action(cx.listener(Self::on_toggle_backlinks))
             .child(titlebar)

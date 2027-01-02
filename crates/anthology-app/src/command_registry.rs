@@ -19,6 +19,8 @@ use crate::workspace_view::CONFLICTED_CLOSE;
 pub enum CommandAction {
     ToggleVim,
     ToggleVersions,
+    SaveVersion,
+    ReloadFile,
     ToggleAgenda,
     ToggleBacklinks,
     ToggleSourceMode,
@@ -280,6 +282,7 @@ impl CommandRegistry {
             ("window.focus_up", "Focus pane up", None),
             ("window.focus_down", "Focus pane down", None),
             ("window.focus_next", "Cycle pane focus", None),
+            ("versions.save", "Save Version", None),
             (
                 "versions.toggle",
                 "Toggle Previous Versions",
@@ -396,10 +399,7 @@ impl CommandRegistry {
                 }
                 result
             }
-            "file.reload" => match state.reload_from_disk_with_edits() {
-                Ok(Some(applied)) => CommandResult::edited(applied),
-                _ => CommandResult::noop(),
-            },
+            "file.reload" => CommandResult::action(CommandAction::ReloadFile),
             "file.close" => {
                 if state.conflict().is_some() {
                     state.set_status_message(CONFLICTED_CLOSE);
@@ -411,7 +411,10 @@ impl CommandRegistry {
                 }
                 if state.is_dirty() && state.file_path().is_some() {
                     match state.save() {
-                        Ok(_) => CommandResult::action(CommandAction::CloseTab),
+                        Ok(_) => CommandResult {
+                            saved: true,
+                            ..CommandResult::action(CommandAction::CloseTab)
+                        },
                         Err(_) => CommandResult::noop(),
                     }
                 } else {
@@ -419,11 +422,10 @@ impl CommandRegistry {
                 }
             }
             "file.save_and_close" => match state.save() {
-                Ok(_) => {
-                    let mut result = CommandResult::action(CommandAction::CloseTab);
-                    result.saved = true;
-                    result
-                }
+                Ok(_) => CommandResult {
+                    saved: true,
+                    ..CommandResult::action(CommandAction::CloseTab)
+                },
                 Err(_) => CommandResult::noop(),
             },
             "file.force_close" => CommandResult::action(CommandAction::ForceCloseTab),
@@ -459,6 +461,7 @@ impl CommandRegistry {
             "window.focus_up" => CommandResult::action(CommandAction::WindowFocusUp),
             "window.focus_down" => CommandResult::action(CommandAction::WindowFocusDown),
             "window.focus_next" => CommandResult::action(CommandAction::WindowFocusNext),
+            "versions.save" => CommandResult::action(CommandAction::SaveVersion),
             "versions.toggle" => CommandResult::action(CommandAction::ToggleVersions),
             "theme.toggle" => CommandResult::action(CommandAction::ToggleTheme),
             "view.toggle_vim" => CommandResult::action(CommandAction::ToggleVim),

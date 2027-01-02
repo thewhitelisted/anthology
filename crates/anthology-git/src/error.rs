@@ -27,6 +27,12 @@ pub enum GitError {
     },
     #[error("snapshot timed out before ref update")]
     Timeout,
+    #[error("snapshot was given up before its commit")]
+    Abandoned,
+    #[error("no version of {path} could be recorded before restoring it ({reason})")]
+    RestorePointSkipped { path: String, reason: String },
+    #[error("{path} has no text to record before restoring it")]
+    RestorePointMissing { path: String },
     #[error("version sink error: {0}")]
     VersionSink(String),
 }

@@ -213,6 +213,7 @@ fn version_one_database(db_path: &std::path::Path, drop_index_tables: bool) {
         commit_oid: "c".repeat(40),
         blob_oid: "b".repeat(40),
         timestamp: 1,
+        restore_point: false,
     })
     .expect("record a version");
     if drop_index_tables {
@@ -775,30 +776,35 @@ fn file_versions_orders_newest_first_and_deduplicates() {
             commit_oid: "commit_b".to_owned(),
             blob_oid: "blob_2".to_owned(),
             timestamp: 200,
+            restore_point: false,
         },
         FileVersion {
             path: "Note.md".to_owned(),
             commit_oid: "commit_a".to_owned(),
             blob_oid: "blob_1".to_owned(),
             timestamp: 200,
+            restore_point: false,
         },
         FileVersion {
             path: "Note.md".to_owned(),
             commit_oid: "commit_c".to_owned(),
             blob_oid: "blob_3".to_owned(),
             timestamp: 300,
+            restore_point: false,
         },
         FileVersion {
             path: "Note.md".to_owned(),
             commit_oid: "commit_old".to_owned(),
             blob_oid: "blob_0".to_owned(),
             timestamp: 100,
+            restore_point: false,
         },
         FileVersion {
             path: "Other.md".to_owned(),
             commit_oid: "commit_x".to_owned(),
             blob_oid: "blob_x".to_owned(),
             timestamp: 999,
+            restore_point: false,
         },
     ];
     for entry in &entries {
@@ -817,6 +823,7 @@ fn file_versions_orders_newest_first_and_deduplicates() {
         commit_oid: "commit_old".to_owned(),
         blob_oid: "blob_0_updated".to_owned(),
         timestamp: 400,
+        restore_point: false,
     })
     .expect("dedup update");
 
@@ -1454,7 +1461,7 @@ fn a_tag_is_stored_exactly_when_it_has_no_span_or_a_whole_one_in_order() {
 }
 
 #[test]
-fn file_versions_batch_insert_limit_count_and_clear() {
+fn file_versions_record_limit_count_and_replace() {
     let (mut db, _) = VaultDb::open_in_memory().expect("in-memory");
     assert_eq!(db.count_file_versions().expect("empty count"), 0);
 
@@ -1464,27 +1471,32 @@ fn file_versions_batch_insert_limit_count_and_clear() {
             commit_oid: "commit1".to_owned(),
             blob_oid: "blob1".to_owned(),
             timestamp: 1_700_000_100,
+            restore_point: false,
         },
         FileVersion {
             path: "notes/a.md".to_owned(),
             commit_oid: "commit2".to_owned(),
             blob_oid: "blob2".to_owned(),
             timestamp: 1_700_000_300,
+            restore_point: false,
         },
         FileVersion {
             path: "notes/a.md".to_owned(),
             commit_oid: "commit3".to_owned(),
             blob_oid: "blob3".to_owned(),
             timestamp: 1_700_000_200,
+            restore_point: false,
         },
         FileVersion {
             path: "notes/b.md".to_owned(),
             commit_oid: "commit2".to_owned(),
             blob_oid: "blob_b".to_owned(),
             timestamp: 1_700_000_300,
+            restore_point: false,
         },
     ];
-    db.record_file_versions(&batch).expect("batch insert");
+    db.record_commit_versions(&batch, Some("unseen"), "commit3")
+        .expect("batch insert");
     assert_eq!(db.count_file_versions().expect("count"), 4);
 
     let all_a = db.list_file_versions("notes/a.md").expect("list a");
@@ -1510,18 +1522,74 @@ fn file_versions_batch_insert_limit_count_and_clear() {
         commit_oid: "commit2".to_owned(),
         blob_oid: "blob2_updated".to_owned(),
         timestamp: 1_700_000_400,
+        restore_point: true,
     })
     .expect("upsert");
     let updated = db.list_file_versions("notes/a.md").expect("after upsert");
+    let marked: Vec<bool> = updated.iter().map(|v| v.restore_point).collect();
+    assert_eq!(marked.iter().filter(|&&marked| marked).count(), 1);
     assert_eq!(updated.len(), 3);
     assert_eq!(updated[0].blob_oid, "blob2_updated");
     assert_eq!(updated[0].timestamp, 1_700_000_400);
 
-    db.clear_file_versions().expect("clear");
+    assert_eq!(db.indexed_version_tip().expect("no tip"), None);
+    for (parent, commit, stored) in [
+        (None, "first", "first"),
+        (Some("first"), "second", "second"),
+        (Some("first"), "branched", "second"),
+        (None, "unrelated", "second"),
+    ] {
+        db.record_commit_versions(&[], parent, commit)
+            .expect("record");
+        let tip = db.indexed_version_tip().expect("tip");
+        assert_eq!(tip.as_deref(), Some(stored), "{commit}");
+    }
+
+    db.replace_file_versions(&batch[..1], Some("rebuilt"))
+        .expect("replace");
+    assert_eq!(db.count_file_versions().expect("replaced"), 1);
+    let tip = db.indexed_version_tip().expect("tip");
+    assert_eq!(tip.as_deref(), Some("rebuilt"));
+
+    db.replace_file_versions(&[], None).expect("clear");
     assert_eq!(db.count_file_versions().expect("after clear"), 0);
+    assert_eq!(db.indexed_version_tip().expect("cleared tip"), None);
     assert!(
         db.list_file_versions("notes/a.md")
             .expect("empty")
             .is_empty()
     );
+}
+
+#[test]
+fn rows_and_tip_are_stored_together_or_not_at_all() {
+    let (mut db, _) = VaultDb::open_in_memory().expect("in-memory");
+    let version = |commit: &str| FileVersion {
+        path: "note.md".to_owned(),
+        commit_oid: commit.to_owned(),
+        blob_oid: "blob".to_owned(),
+        timestamp: 1,
+        restore_point: false,
+    };
+    db.record_commit_versions(&[version("one")], None, "one")
+        .expect("record");
+    for table in ["version_index", "file_versions"] {
+        db.connection()
+            .execute_batch(&format!(
+                "CREATE TRIGGER refuse BEFORE INSERT ON {table}
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;"
+            ))
+            .expect("refuse writes");
+        let recorded = db.record_commit_versions(&[version("two")], Some("one"), "two");
+        assert!(recorded.is_err(), "{table}");
+        let replaced = db.replace_file_versions(&[version("two")], Some("two"));
+        assert!(replaced.is_err(), "{table}");
+        db.connection()
+            .execute_batch("DROP TRIGGER refuse;")
+            .expect("allow writes");
+        let rows = db.list_file_versions("note.md").expect("list");
+        assert_eq!(rows, [version("one")], "{table}");
+        let tip = db.indexed_version_tip().expect("tip");
+        assert_eq!(tip.as_deref(), Some("one"), "{table}");
+    }
 }

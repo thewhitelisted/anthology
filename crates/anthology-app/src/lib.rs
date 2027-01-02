@@ -46,6 +46,9 @@ pub mod ui_chrome;
 pub mod vault;
 pub mod vault_picker;
 pub mod vault_picker_window;
+pub mod vault_versions;
+pub mod version_queue;
+pub mod version_worker;
 pub mod versions;
 pub mod versions_panel;
 pub mod vim_host;
@@ -85,14 +88,14 @@ pub use date_popover::{
 };
 pub use editor_state::{
     BufferChange, BufferState, DocumentSource, EditStamp, EditorSaveError, EditorState,
-    MOUSE_DRAG_THRESHOLD_PX, MouseDragTracker, ViewPosition, derive_draft_stem,
-    resolve_draft_save_path,
+    MOUSE_DRAG_THRESHOLD_PX, MouseDragTracker, OldText, ReloadError, ViewPosition,
+    derive_draft_stem, resolve_draft_save_path,
 };
 pub use editor_view::{
     CancelTask, CaretRect, ConflictKeepMine, ConflictTakeTheirs, Copy, Cut, DeleteToLineEnd,
     DeleteToLineStart, DeleteWordBackward, DeleteWordForward, DocumentEnd, DocumentStart,
     EditorContextMenuState, EditorEvent, EditorStatus, EditorView, FindNext, FindPrev, OpenFind,
-    OpenFindReplace, OverlayScrollbarGeometry, Paste, Quit, Redo, Save, SelectAll,
+    OpenFindReplace, OverlayScrollbarGeometry, Paste, Quit, Redo, Replacement, Save, SelectAll,
     SelectDocumentEnd, SelectDocumentStart, SelectWordLeft, SelectWordRight, ShiftTab, ToggleBold,
     ToggleBulletLine, ToggleCode, ToggleItalic, ToggleSourceMode, ToggleStrikethrough, ToggleTask,
     ToggleTaskLine, Undo, WordLeft, WordRight, bind_editor_keys, caret_rect,

@@ -1,11 +1,12 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use anthology_git::{DEFAULT_HEAD_HISTORY_LIMIT, VersionSource};
+use anthology_git::VersionSource;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, ParentElement, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, px,
 };
 
 mod preview_banner;
@@ -15,12 +16,17 @@ use crate::editor_state::EditorState;
 use crate::editor_view::{EditorEvent, EditorView};
 use crate::icons::Icon;
 use crate::note_views::NoteView;
+use crate::version_worker::{lock_if_free, lock_until};
 use crate::versions::{
-    SnapshotService, VERSION_ROW_H, VersionListItem, VersionsPanelState, format_byte_size,
+    Listed, VERSION_ROW_H, VersionListItem, VersionsPanelState, format_byte_size,
     format_version_timestamp, now_epoch_secs,
 };
-use crate::workspace::TabState;
-use crate::workspace_view::{SIDE_PANEL_W, WorkspaceView};
+use crate::workspace_view::{Restore, SIDE_PANEL_W, WorkspaceView};
+
+const BUSY_RETRY: Duration = Duration::from_millis(50);
+const INDEXING_NOTICE_AFTER: Duration = Duration::from_millis(200);
+const LONGEST_PREVIEW_WAIT: Duration = Duration::from_millis(100);
+const PREVIEW_BUSY: &str = "The version history is busy. Try again in a moment";
 
 pub(crate) struct VersionPreview {
     pub(crate) rel_path: String,
@@ -28,6 +34,7 @@ pub(crate) struct VersionPreview {
     pub(crate) preview_editor: Entity<EditorView>,
     pub(crate) _subscription: Subscription,
     pub(crate) entry: VersionListItem,
+    text: Option<String>,
 }
 
 pub struct VersionsPanel {
@@ -36,6 +43,8 @@ pub struct VersionsPanel {
     focus: FocusHandle,
     scroll: ScrollHandle,
     preview: Option<VersionPreview>,
+    load: Option<Task<()>>,
+    indexing_notice: Option<Task<()>>,
 }
 
 impl VersionsPanel {
@@ -46,6 +55,8 @@ impl VersionsPanel {
             focus,
             scroll: ScrollHandle::new(),
             preview: None,
+            load: None,
+            indexing_notice: None,
         }
     }
 
@@ -110,6 +121,10 @@ impl VersionsPanel {
         }
     }
 
+    fn is_loading(&self) -> bool {
+        self.indexing_notice.is_some()
+    }
+
     pub fn scroll_child_index(&self, selected: usize) -> usize {
         let snap_count = self.state.snapshots().len();
         if snap_count > 0 {
@@ -131,39 +146,53 @@ impl VersionsPanel {
         self.scroll.scroll_to_item(child_ix);
     }
 
-    pub fn refresh(
-        &mut self,
-        rel_path: Option<String>,
-        snapshots: Option<&Arc<Mutex<SnapshotService>>>,
-    ) {
-        let Some(rel) = rel_path else {
-            self.state
-                .set_entries(None, Vec::new(), Vec::new(), Vec::new());
+    pub(crate) fn refresh(view: &mut WorkspaceView, cx: &mut Context<WorkspaceView>) {
+        let rel_path = view.focused_rel_path(cx);
+        let (Some(rel_path), Some(service)) = (rel_path.clone(), view.version_service(cx)) else {
+            view.versions.show(rel_path, Listed::default());
+            view.versions.load = None;
             return;
         };
-        let Some(snapshots) = snapshots else {
-            self.state
-                .set_entries(Some(rel), Vec::new(), Vec::new(), Vec::new());
-            return;
-        };
-        let Ok(mut service) = snapshots.lock() else {
-            self.state
-                .set_entries(Some(rel), Vec::new(), Vec::new(), Vec::new());
-            return;
-        };
-        let large = service.large_skipped_files().to_vec();
-        match service.load_versions_for_path(&rel, DEFAULT_HEAD_HISTORY_LIMIT) {
-            Ok((snapshots, git_commits)) => {
-                self.state.set_indexing(false);
-                self.state
-                    .set_entries(Some(rel), snapshots, git_commits, large);
-            }
-            Err(_) => {
-                self.state.set_indexing(false);
-                self.state
-                    .set_entries(Some(rel), Vec::new(), Vec::new(), large);
-            }
+        if view.versions.state.rel_path() != Some(rel_path.as_str()) {
+            view.versions
+                .show(Some(rel_path.clone()), Listed::default());
+            view.versions.indexing_notice = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(INDEXING_NOTICE_AFTER).await;
+                let _ = this.update(cx, |view, cx| {
+                    view.versions.state.set_indexing(true);
+                    cx.notify();
+                });
+            }));
         }
+        view.versions.load = Some(cx.spawn(async move |this, cx| {
+            let listed = loop {
+                let service = Arc::clone(&service);
+                let rel_path = rel_path.clone();
+                let listed = cx
+                    .background_executor()
+                    .spawn(async move { lock_if_free(&service).map(|mut s| s.list(&rel_path)) })
+                    .await;
+                if let Some(listed) = listed {
+                    break listed;
+                }
+                cx.background_executor().timer(BUSY_RETRY).await;
+            };
+            let _ = this.update(cx, |view, cx| {
+                view.versions.show(Some(rel_path), listed);
+                cx.notify();
+            });
+        }));
+    }
+
+    fn show(&mut self, rel_path: Option<String>, listed: Listed) {
+        self.indexing_notice = None;
+        self.state.set_indexing(false);
+        self.state.set_entries(
+            rel_path,
+            listed.snapshots,
+            listed.git_commits,
+            listed.large_files,
+        );
     }
 
     pub(crate) fn toggle(
@@ -207,10 +236,11 @@ impl VersionsPanel {
         let Some(target_editor) = view.workspace.focused_tab().map(|tab| tab.editor.clone()) else {
             return false;
         };
-        let Some(snapshots) = view.snapshots.as_ref() else {
+        let Some(service) = view.version_service(cx) else {
             return false;
         };
-        let Ok(service) = snapshots.lock() else {
+        let Some(service) = lock_until(&service, Instant::now() + LONGEST_PREVIEW_WAIT) else {
+            view.show_error_toast(PREVIEW_BUSY, window, cx);
             return false;
         };
         let Ok(bytes) = service.read_version_bytes(&entry.blob_oid) else {
@@ -218,6 +248,7 @@ impl VersionsPanel {
         };
         drop(service);
         let vim_enabled = target_editor.read(cx).vim().is_enabled();
+        let text = String::from_utf8(bytes.clone()).ok();
         let mut state = EditorState::from_bytes(bytes);
         state.set_read_only(true);
         state.set_status_message("Read-only preview");
@@ -248,6 +279,7 @@ impl VersionsPanel {
             preview_editor: preview_editor.clone(),
             _subscription: subscription,
             entry,
+            text,
         });
         window.focus(&preview_editor.focus_handle(cx));
         cx.notify();
@@ -273,68 +305,17 @@ impl VersionsPanel {
         let Some(preview) = view.versions.preview.take() else {
             return false;
         };
-        let restored_text = match view.snapshots.as_ref().and_then(|snapshots| {
-            snapshots
-                .lock()
-                .ok()
-                .map(|service| service.read_version_utf8(&preview.entry.blob_oid))
-        }) {
-            Some(Ok(text)) => text,
-            _ => {
-                view.focus_current(window, cx);
-                cx.notify();
-                return false;
-            }
-        };
-
-        let should_save_before_snapshot = preview.target_editor.read_with(cx, |editor, _| {
-            let text = editor.note().text();
-            text.close_state() == TabState::Unsaved && text.file_path().is_some()
-        });
-        if should_save_before_snapshot {
-            let _ = preview
-                .target_editor
-                .update(cx, |editor, cx| editor.flush_autosave(cx));
-        }
-
-        if let Some(snapshots) = view.snapshots.as_ref()
-            && let Ok(mut service) = snapshots.lock()
-        {
-            service.mark_dirty_file(preview.rel_path.clone());
-            let _ = service.snapshot_dirty_now(None);
-            view.cached_snapshot_branch = service.current_branch_name();
-            view.cached_last_snapshot_at = service.last_snapshot_at();
-        }
-
-        let applied = preview.target_editor.update(cx, |editor, cx| {
-            editor.apply_restored_text(&restored_text, cx)
-        });
-        if applied {
-            let siblings: Vec<Entity<EditorView>> = view
-                .workspace
-                .panes()
-                .iter()
-                .flat_map(|pane| pane.tabs().iter())
-                .filter(|tab| {
-                    tab.editor != preview.target_editor
-                        && tab
-                            .editor
-                            .read(cx)
-                            .note()
-                            .shows_same_note(preview.target_editor.read(cx).note())
-                })
-                .map(|tab| tab.editor.clone())
-                .collect();
-            for sibling in siblings {
-                sibling.update(cx, |editor, cx| editor.sync_after_shared_restore(cx));
-            }
-        }
-        if view.versions.open {
-            view.refresh_versions_panel(cx);
-        }
         window.focus(&preview.target_editor.focus_handle(cx));
         cx.notify();
-        applied
+        let Some(text) = preview.text else {
+            return false;
+        };
+        let restore = Restore {
+            editor: preview.target_editor,
+            rel_path: preview.rel_path,
+            text,
+        };
+        view.restore_version(restore, window, cx)
     }
 
     pub(crate) fn handle_key_down(
@@ -444,7 +425,7 @@ impl VersionsPanel {
                     .text_color(theme.text_muted)
                     .child("Indexing history\u{2026}"),
             );
-        } else if panel.total_items() == 0 {
+        } else if panel.total_items() == 0 && !view.versions.is_loading() {
             body = body.child(
                 div()
                     .px(px(12.0))

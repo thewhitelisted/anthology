@@ -1,10 +1,11 @@
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
+use anthology_git::Cause;
 use anthology_vim::NoteId;
 use gpui::{App, Context, Entity, SharedString, Window, div, prelude::*, px};
 
-use super::{WorkspaceView, vault_relative_path};
+use super::{ToastKind, WorkspaceView, vault_relative_path};
 use crate::a11y::a11y_tooltip;
 use crate::draft_recovery::{
     DraftRecoveryStore, RecoveryProblem, ReopenedDrafts, StoredDraft, is_same_folder,
@@ -65,7 +66,7 @@ impl WorkspaceView {
     ) {
         let note = NoteView::open(state);
         let tab = self.make_tab(note, window, cx);
-        self.trigger_snapshot_if_dirty(None, cx);
+        self.trigger_version(Cause::TabSwitch, cx);
         self.versions.clear_preview();
         self.agenda.set_open(false);
         self.workspace.open_tab(tab);
@@ -185,7 +186,11 @@ impl WorkspaceView {
         true
     }
 
-    pub(super) fn reveal_materialized_draft(&mut self, editor: &Entity<EditorView>, cx: &App) {
+    pub(super) fn reveal_materialized_draft(
+        &mut self,
+        editor: &Entity<EditorView>,
+        cx: &mut Context<Self>,
+    ) {
         self.refresh_vault_note_count();
         let rel = {
             let text = editor.read(cx).note().text();
@@ -232,6 +237,13 @@ impl WorkspaceView {
         }
         let mut is_error = !messages.is_empty();
         is_error |= self.reopen_stored_drafts(&store, &mut messages, window, cx);
+        if !messages.is_empty()
+            && self.toast_kind == ToastKind::Error
+            && let Some(shown) = self.toast_message.take()
+        {
+            messages.insert(0, shown);
+            is_error = true;
+        }
         if is_error {
             self.show_error_toast(messages.join(" "), window, cx);
         } else if !messages.is_empty() {
@@ -358,10 +370,14 @@ impl WorkspaceView {
         let store = self.draft_recovery.as_ref();
         for pane in self.workspace.panes() {
             for tab in pane.tabs() {
+                let was_draft = tab.editor.read(cx).note().text().is_draft();
                 let kept = tab.editor.update(cx, |editor, cx| {
                     cx.notify();
                     editor.state().keep_draft_for_next_launch(store)
                 });
+                if was_draft {
+                    self.mark_editor_dirty(&tab.editor, cx);
+                }
                 if let Err(reason) = kept {
                     let message =
                         format!("the latest text of an unsaved draft was lost at quit: {reason}");

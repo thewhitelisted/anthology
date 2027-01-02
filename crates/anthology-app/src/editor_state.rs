@@ -98,6 +98,27 @@ pub enum EditorSaveError {
     Save(SaveError),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OldText {
+    HasVersion,
+    OnlyUndo,
+}
+
+#[derive(Debug)]
+pub enum ReloadError {
+    Read(ReadError),
+    NotText,
+}
+
+impl fmt::Display for ReloadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read(err) => write!(f, "{err}"),
+            Self::NotText => write!(f, "the file on disk is not text"),
+        }
+    }
+}
+
 impl fmt::Display for EditorSaveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -168,6 +189,7 @@ pub struct EditorState {
     non_utf8_view: Option<NonUtf8View>,
     download_state: Option<DownloadState>,
     read_only_override: bool,
+    held: bool,
     cached_word_count: Option<(EditStamp, usize)>,
     canonical_path: Option<PathBuf>,
 }
@@ -237,6 +259,7 @@ impl EditorState {
                     non_utf8_view: None,
                     download_state: None,
                     read_only_override: false,
+                    held: false,
                     cached_word_count: None,
                     canonical_path,
                 }
@@ -261,6 +284,7 @@ impl EditorState {
                     non_utf8_view: Some(view),
                     download_state: None,
                     read_only_override: false,
+                    held: false,
                     cached_word_count: None,
                     canonical_path,
                 }
@@ -269,7 +293,19 @@ impl EditorState {
     }
 
     pub fn is_read_only(&self) -> bool {
-        self.read_only_override || matches!(self.buffer, BufferState::ReadOnly(_))
+        self.held || !self.can_be_saved()
+    }
+
+    fn can_be_saved(&self) -> bool {
+        !self.read_only_override && matches!(self.buffer, BufferState::Editable(_))
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.held
+    }
+
+    pub fn set_held(&mut self, held: bool) {
+        self.held = held;
     }
 
     pub fn set_read_only(&mut self, read_only: bool) {
@@ -479,10 +515,6 @@ impl EditorState {
         let disk_text = String::from_utf8_lossy(disk_raw);
         let buffer_text = self.text();
         Some(ConflictDiff::compute(&disk_text, &buffer_text))
-    }
-
-    pub fn resolve_conflict_take_theirs(&mut self) -> Result<Option<Vec<AppliedEdit>>, ReadError> {
-        self.reload_from_disk_with_edits()
     }
 
     pub fn resolve_conflict_keep_mine(&mut self) -> Result<SaveOutcome, EditorSaveError> {
@@ -1329,7 +1361,7 @@ impl EditorState {
     }
 
     pub fn save(&mut self) -> Result<SaveOutcome, EditorSaveError> {
-        if self.is_read_only() {
+        if !self.can_be_saved() {
             self.status_message = "Cannot save read-only file".to_owned();
             return Err(EditorSaveError::ReadOnly);
         }
@@ -1432,12 +1464,19 @@ impl EditorState {
         }
     }
 
-    pub fn reload_from_disk(&mut self) -> Result<bool, ReadError> {
+    pub fn reload_from_disk(&mut self) -> Result<bool, ReloadError> {
         self.reload_from_disk_with_edits()
             .map(|applied| applied.is_some())
     }
 
-    pub fn reload_from_disk_with_edits(&mut self) -> Result<Option<Vec<AppliedEdit>>, ReadError> {
+    pub fn reload_from_disk_with_edits(&mut self) -> Result<Option<Vec<AppliedEdit>>, ReloadError> {
+        self.reload_replacing(OldText::OnlyUndo)
+    }
+
+    pub fn reload_replacing(
+        &mut self,
+        old_text: OldText,
+    ) -> Result<Option<Vec<AppliedEdit>>, ReloadError> {
         let Some(path) = self.file_path().map(Path::to_path_buf) else {
             return Ok(None);
         };
@@ -1445,7 +1484,7 @@ impl EditorState {
             Ok(read) => read,
             Err(err) => {
                 self.status_message = format!("Reload failed: {err}");
-                return Err(err);
+                return Err(ReloadError::Read(err));
             }
         };
         match &mut self.buffer {
@@ -1463,6 +1502,11 @@ impl EditorState {
                     self.after_edit(&applied, mapped);
                     self.status_message = format!("Reloaded {}", path.display());
                     Ok(Some(applied))
+                }
+                Err(_) if old_text == OldText::OnlyUndo => {
+                    let err = ReloadError::NotText;
+                    self.status_message = format!("Reload failed: {err}");
+                    Err(err)
                 }
                 Err(_) => {
                     let source = DocumentSource::File {

@@ -380,11 +380,11 @@ fn the_versions_panel_follows_a_draft_from_no_history_to_its_saved_file(cx: &mut
     let snapshots = tempdir().expect("tempdir");
     let (workspace, cx) = open_workspace(cx, dir.path());
     workspace.update_in(cx, |ws, window, cx| {
-        ws.init_snapshots_in_memory(&snapshots.path().join("repo.git"))
+        ws.init_snapshots_in_memory(&snapshots.path().join("repo.git"), window, cx)
             .expect("init snapshots");
         assert!(ws.open_note_path(Path::new("a.md"), false, None, window, cx));
-        ws.mark_path_dirty("a.md", window, cx);
-        ws.trigger_snapshot_if_dirty(None, cx);
+        ws.mark_path_dirty("a.md", cx);
+        ws.save_version(window, cx);
         ws.toggle_versions_panel(window, cx);
     });
     cx.run_until_parked();
@@ -401,6 +401,7 @@ fn the_versions_panel_follows_a_draft_from_no_history_to_its_saved_file(cx: &mut
         let name = anthology_vim::CommandName::new("file.save").expect("command");
         ed.execute_command(&name, cx);
     });
+    workspace.update_in(cx, |ws, window, cx| ws.save_version(window, cx));
     cx.run_until_parked();
     assert_eq!(listed(cx), 1);
 }

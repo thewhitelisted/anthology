@@ -1,6 +1,6 @@
 use std::fs;
 
-use anthology_app::{BufferChange, EditorState, NoteView};
+use anthology_app::{BufferChange, EditorState, NoteView, OldText, ReloadError};
 use anthology_layout::{LayoutConfig, MonospaceShaper};
 use anthology_text::{AppliedEdit, Selection, SelectionKind, VisualKind};
 
@@ -160,7 +160,12 @@ fn a_reload_that_replaces_the_buffer_resets_other_views() {
     b.state().set_caret(8);
     b.state().set_scroll_y(30.0);
     fs::write(&path, b"bad \xFF bytes").expect("write");
-    assert!(a.state().reload_from_disk().expect("reload"));
+    let refused = a.state().reload_from_disk();
+    assert!(matches!(refused, Err(ReloadError::NotText)));
+    assert_eq!(a.text().text(), "hello world");
+    assert_eq!(caret(&mut b), 8);
+    let replaced = a.state().reload_replacing(OldText::HasVersion);
+    assert!(replaced.expect("reload").is_some());
     assert!(a.state().is_read_only());
     assert_eq!(caret(&mut b), 0);
     assert_eq!(b.state().scroll_y(), 0.0);
@@ -339,7 +344,7 @@ fn fn_bodies(source: &str) -> Vec<(String, String)> {
 
 const NOTE_STATE: &str = "self.note.state()";
 
-const TEXT_CHANGING_STATE_METHODS: [&str; 8] = [
+const TEXT_CHANGING_STATE_METHODS: [&str; 9] = [
     "insert_text",
     "replace_range",
     "insert_newline",
@@ -348,6 +353,7 @@ const TEXT_CHANGING_STATE_METHODS: [&str; 8] = [
     "undo",
     "redo",
     "reload_from_disk",
+    "reload_replacing",
 ];
 
 const CALLEES_THAT_ONLY_MOVE_THE_CARET: [&str; 3] = ["set_enabled", "drag", "try_shift_tab"];
@@ -415,9 +421,12 @@ fn paths_that_edit_before_catching_up(source: &str) -> (Vec<String>, usize) {
 
 #[test]
 fn every_editor_view_path_that_edits_or_tells_vim_of_an_edit_catches_up_with_other_views_first() {
-    let (late, checked) = paths_that_edit_before_catching_up(include_str!("../src/editor_view.rs"));
+    let (late, checked) = paths_that_edit_before_catching_up(concat!(
+        include_str!("../src/editor_view.rs"),
+        include_str!("../src/editor_view/replacing.rs"),
+    ));
     assert_eq!(late, Vec::<String>::new());
-    assert_eq!(checked, 37);
+    assert_eq!(checked, 35);
 }
 
 #[test]

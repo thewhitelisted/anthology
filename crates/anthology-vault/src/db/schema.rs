@@ -1,4 +1,4 @@
-pub const SCHEMA_VERSION: i32 = 2;
+pub const SCHEMA_VERSION: i32 = 3;
 
 pub(crate) const REQUIRED_TABLES: &[&str] = &[
     "files",
@@ -8,6 +8,7 @@ pub(crate) const REQUIRED_TABLES: &[&str] = &[
     "tasks",
     "fts_notes",
     "file_versions",
+    "version_index",
     "index_files",
     "index_folders",
     "index_unreadable",
@@ -104,10 +105,16 @@ CREATE TABLE file_versions (
     commit_oid TEXT NOT NULL,
     blob_oid TEXT NOT NULL,
     timestamp INTEGER NOT NULL,
+    restore_point INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (path, commit_oid)
 );
 
 CREATE INDEX idx_file_versions_path_ts ON file_versions(path, timestamp DESC);
+
+CREATE TABLE version_index (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    tip TEXT NOT NULL
+);
 
 CREATE TABLE index_files (
     path BLOB PRIMARY KEY,

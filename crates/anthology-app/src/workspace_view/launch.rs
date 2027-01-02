@@ -5,6 +5,8 @@ use super::WorkspaceView;
 use crate::draft_recovery::DraftRecoveryStore;
 use crate::vault_picker::VaultPaths;
 
+const VERSIONS_NOT_OPENED: &str = "Versions could not be opened, so none are kept for now.";
+
 impl WorkspaceView {
     pub fn open_vault_state(
         &mut self,
@@ -17,12 +19,11 @@ impl WorkspaceView {
             self.restore_session_file(&paths.session_path, window, cx);
             self.open_first_vault_note_if_empty(window, cx);
         }
-        self.set_session_path(paths.session_path);
-        let _ = self.init_snapshots(
-            &paths.external_repo_dir,
-            &paths.db_path,
-            Some(paths.stat_cache_path),
-        );
+        self.set_session_path(paths.session_path.clone());
+        if let Err(error) = self.init_vault_snapshots(&paths, window, cx) {
+            eprintln!("anthology: versions could not be opened: {error}");
+            self.show_error_toast(VERSIONS_NOT_OPENED, window, cx);
+        }
     }
 
     pub fn reopen_drafts_kept_in(
