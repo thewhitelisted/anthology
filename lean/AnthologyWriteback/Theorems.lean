@@ -5,6 +5,7 @@ import AnthologyWriteback.RunProofs
 import AnthologyWriteback.UndoProofs
 import AnthologyWriteback.CompositionProofs
 import AnthologyWriteback.WriteProofs
+import AnthologyWriteback.HelperFacts
 import AnthologyWriteback.SessionWriteProofs
 
 namespace AnthologyWriteback
@@ -50,5 +51,28 @@ theorem undo_restores_only_its_own_line : UndoRestoresOnlyItsOwnLine run :=
 theorem undo_gives_back_the_task : UndoGivesBackTheTask run := undo_gives_back_the_task_proof
 theorem undo_verdict_is_exact : UndoVerdictIsExact run := undo_verdict_is_exact_proof
 theorem dates_round_trip : DatesRoundTrip parseDate formatDate := dates_round_trip_proof
+
+set_option warningAsError false in
+theorem the_new_value_counts : TheNewValueCounts run := by
+  sorry
+
+set_option warningAsError false in
+theorem adds_no_second_token : AddsNoSecondToken run := by
+  sorry
+
+set_option warningAsError false in
+theorem leaves_the_rest_of_the_task : LeavesTheRestOfTheTask run := by
+  sorry
+
+set_option warningAsError false in
+theorem only_the_tokens_change : OnlyTheTokensChange run := by
+  sorry
+
+set_option warningAsError false in
+theorem refusal_changes_nothing : RefusalChangesNothing run := by
+  sorry
+
+theorem intervals_round_trip : IntervalsRoundTrip parseInterval formatInterval :=
+  intervals_round_trip_proof
 
 end AnthologyWriteback

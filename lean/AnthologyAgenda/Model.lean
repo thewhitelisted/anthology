@@ -145,6 +145,8 @@ inductive Action where
   | cancel
   | removeInvalid
   | removeRepeat
+  | setRepeat (rule : Rule) (sched : Option Date)
+  | setDue (date : Date)
 deriving DecidableEq, Repr
 
 inductive Refusal where
@@ -191,6 +193,8 @@ def applyAction (checkDue checkDefer : Bool) (today : Date) (t : Task) : Action 
   | .removeRepeat =>
     if t.pastMax then .updated { t with rule := none, pastMax := false }
     else .refused .noSuchToken
+  | .setRepeat rule sched => .updated { t with rule := some rule, sched := sched.or t.sched }
+  | .setDue d => .updated { t with due := some d }
 
 def replaceLoc (tasks : List Task) (t : Task) : List Task :=
   tasks.map (fun x => if x.loc = t.loc then t else x)

@@ -307,6 +307,30 @@ theorem wrong_picking_a_date_deletes_due_fails_acts : ¬ ActsAsNamed (fun today 
     | _ => applyAction true true today t a) := fun h =>
   absurd ((h dec7 (both dec5 dec7)).2.1 dec7) (by decide +kernel)
 
+theorem wrong_a_new_repeat_deletes_due_fails_sets : ¬ SetsWhatWasAsked (fun today t a =>
+    match a with
+    | .setRepeat rule sched => .updated { t with rule := some rule, sched := sched.or t.sched, due := none }
+    | _ => applyAction true true today t a) := fun h =>
+  absurd ((h dec7 (both dec5 dec7)).2.1 (.every ⟨1, .week⟩)) (by decide +kernel)
+
+theorem wrong_a_new_repeat_deletes_sched_fails_sets : ¬ SetsWhatWasAsked (fun today t a =>
+    match a with
+    | .setRepeat rule sched => .updated { t with rule := some rule, sched := sched }
+    | _ => applyAction true true today t a) := fun h =>
+  absurd ((h dec7 (both dec5 dec7)).2.1 (.every ⟨1, .week⟩)) (by decide +kernel)
+
+theorem wrong_a_new_repeat_keeps_the_old_date_fails_sets : ¬ SetsWhatWasAsked (fun today t a =>
+    match a with
+    | .setRepeat rule sched => .updated { t with rule := some rule, sched := t.sched.or sched }
+    | _ => applyAction true true today t a) := fun h =>
+  absurd ((h dec7 (both dec5 dec7)).1 (.every ⟨1, .week⟩) dec7) (by decide +kernel)
+
+theorem wrong_a_new_due_date_moves_sched_fails_sets : ¬ SetsWhatWasAsked (fun today t a =>
+    match a with
+    | .setDue x => .updated { t with sched := some x, due := some x }
+    | _ => applyAction true true today t a) := fun h =>
+  absurd ((h dec7 (both dec5 dec7)).2.2 dec7) (by decide +kernel)
+
 def completesWithoutDue (today : Date) (t : Task) (a : Action) : Local :=
   match applyAction true true today t a with
   | .updated new => .updated { new with due := t.due }

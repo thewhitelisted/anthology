@@ -423,6 +423,22 @@ theorem wrong_reads_backwards_fails_decimal_value :
 theorem wrong_the_word_due_fails_word_sched : ¬ IsTheWordSched dueName := fun h =>
   absurd (show dueName = "sched".toList.map (fun c => UInt8.ofNat c.toNat) from h) (by decide)
 
+theorem wrong_the_word_sched_fails_word_due : ¬ IsTheWord "due" schedName := by decide
+
+theorem wrong_the_word_after_fails_word_every : ¬ IsTheWord "every" afterName := by decide
+
+theorem wrong_the_word_every_fails_word_after : ¬ IsTheWord "after" everyName := by decide
+
+theorem wrong_sixteen_bits_fails_thirty_two : ¬ FitsInThirtyTwoBits 65535 := fun h =>
+  absurd ((h 65536).2 (by decide)) (by decide)
+
+theorem wrong_no_z_fails_small_letter : ¬ IsASmallLetter (fun c => lowercase c && c != 122) :=
+  fun h => absurd ((h 122).2 ⟨25, by decide, by decide⟩) (by decide)
+
+theorem wrong_unit_first_fails_count_and_unit :
+    ¬ WritesCountAndUnit (fun i => (formatInterval i).reverse) := fun h =>
+  absurd (h 2 .week (by decide) (by decide)) (by decide +kernel)
+
 def twoTokens (name arg : Bytes) : Bytes × TaskSyntax :=
   let one := [64] ++ name ++ [40] ++ arg ++ [41]
   ([91, 32, 93] ++ one ++ one,

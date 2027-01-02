@@ -1110,6 +1110,8 @@ private theorem replayAt_loc (ps : List AnthologyAgenda.Pending) (l : AnthologyA
               cases hr : acc.rule with
               | none => rw [hr] at h; cases h; rfl
               | some r => rw [hr] at h; dsimp only at h; split at h <;> cases h <;> rfl
+            | setRepeat _ _ => rw [ha] at h; cases h; rfl
+            | setDue _ => rw [ha] at h; cases h; rfl
             | cancel => rw [ha] at h; unfold AnthologyAgenda.applyAction at h; dsimp only at h; cases h; rfl
             | defer d => rw [ha] at h; unfold AnthologyAgenda.applyAction at h; dsimp only at h; cases h; rfl
             | deferDay => rw [ha] at h; unfold AnthologyAgenda.applyAction at h; dsimp only at h; split at h <;> cases h <;> rfl

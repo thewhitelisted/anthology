@@ -32,6 +32,78 @@ theorem schedName_is_the_word_sched : IsTheWordSched schedName := by
   unfold IsTheWordSched
   decide
 
+def IsTheWord (word : String) (name : Bytes) : Prop :=
+  name = word.toList.map (fun c => UInt8.ofNat c.toNat)
+
+instance (word : String) (name : Bytes) : Decidable (IsTheWord word name) := by
+  unfold IsTheWord
+  infer_instance
+
+theorem dueName_is_the_word_due : IsTheWord "due" dueName := by decide
+
+theorem everyName_is_the_word_every : IsTheWord "every" everyName := by decide
+
+theorem afterName_is_the_word_after : IsTheWord "after" afterName := by decide
+
+def FitsInThirtyTwoBits (most : Int) : Prop := ∀ n : Int, n ≤ most ↔ n < 2 ^ 32
+
+theorem maxCount_fits_in_thirty_two_bits : FitsInThirtyTwoBits maxCount := by
+  intro n
+  simp only [maxCount]
+  omega
+
+def IsASmallLetter (is : UInt8 → Bool) : Prop :=
+  ∀ c : UInt8, is c = true ↔ ∃ n : Nat, n < 26 ∧ c = UInt8.ofNat (97 + n)
+
+theorem lowercase_is_a_small_letter : IsASmallLetter lowercase := by
+  have small : ∀ n : Fin 256, lowercase (UInt8.ofNat n) = true ↔
+      ∃ k : Nat, k < 26 ∧ UInt8.ofNat n = UInt8.ofNat (97 + k) := by decide +kernel
+  intro c
+  have := small ⟨c.toNat, c.toNat_lt⟩
+  simpa using this
+
+def WritesCountAndUnit (write : Interval → Bytes) : Prop :=
+  ∀ (count : Nat) (unit : TimeUnit), 1 ≤ count → count ≤ 4294967295 →
+    write ⟨count, unit⟩ = decimal count ++ [unitLetter unit]
+
+theorem toDigits_is_decimal (n : Nat) :
+    (Nat.toDigits 10 n).map (fun c => UInt8.ofNat c.toNat) = decimal n := by
+  have digit : ∀ k : Fin 10, UInt8.ofNat (Nat.digitChar k).toNat = digitByte k := by decide
+  induction n using Nat.strongRecOn with
+  | ind n ih =>
+    rw [Nat.toDigits_eq_ite (by decide), decimal]
+    split
+    · rename_i small
+      simpa using digit ⟨n, small⟩
+    · rw [List.map_append, ih (n / 10) (by omega)]
+      simpa using digit ⟨n % 10, by omega⟩
+
+theorem writes_count_and_unit : WritesCountAndUnit formatInterval := by
+  intro count unit _ _
+  have letter : unitByte unit = unitLetter unit := by cases unit <;> rfl
+  simp [formatInterval, toDigits_is_decimal, letter]
+
+theorem intervals_round_trip_proof : IntervalsRoundTrip parseInterval formatInterval := by
+  have counted : ∀ i : Interval, 1 ≤ i.count → i = ⟨(i.count.toNat : Int), i.unit⟩ := by
+    rintro ⟨count, unit⟩ one
+    simp only at one ⊢
+    rw [Int.toNat_of_nonneg (by omega)]
+  constructor
+  · rintro i ⟨one, most⟩
+    simp only [maxCount] at most
+    have same := counted i one
+    rw [same]
+    exact (reads_count_and_unit.1 _ _ _).2
+      ⟨by omega, by omega, writes_count_and_unit _ _ (by omega) (by omega)⟩
+  · intro arg i read
+    have one := reads_count_and_unit.2 arg i read
+    have same := counted i one
+    rw [same] at read
+    obtain ⟨low, high, written⟩ := (reads_count_and_unit.1 _ _ _).1 read
+    refine ⟨⟨one, by simp only [maxCount]; omega⟩, ?_⟩
+    rw [same, written]
+    exact writes_count_and_unit _ _ low high
+
 def ListsTheTokensThatSay {α : Type} [DecidableEq α] (says : α → Meaning)
     (list : Bytes → TaskSyntax → List (Token × α)) : Prop :=
   ∀ (text : Bytes) (r : TaskSyntax), ((list text r).map (·.1)).Sublist (r.lineTokens text) ∧

@@ -10,7 +10,9 @@ def boundedDocs : List Bytes :=
     twoRepeats, twoTasks, twoTasksNotUtf8]
 
 def boundedActions : List Action :=
-  [.done, .cancel, .deferDay, .defer (d 2026 12 20), .removeInvalid, .removeRepeat]
+  [.done, .cancel, .deferDay, .defer (d 2026 12 20), .removeInvalid, .removeRepeat,
+    .setRepeat (.after ⟨2, .day⟩) none, .setRepeat (.every ⟨1, .week⟩) (some (d 2026 12 20)),
+    .setDue (d 2026 12 20)]
 
 def checkLocateOne (held file : Bytes) (offset : Nat) : Bool :=
   let s := storedAt held offset

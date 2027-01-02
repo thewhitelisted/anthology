@@ -47,6 +47,16 @@ def ActsAsNamed (act : ActionFn) : Prop :=
       (past → act today t .done = .refused .repeatPastMax) ∧
       (¬ past → act today t .done = .updated { t with sched := next.sched, due := next.due })
 
+def SetsWhatWasAsked (act : ActionFn) : Prop :=
+  ∀ (today : Date) (t : Task),
+    (∀ rule d, act today t (.setRepeat rule (some d)) =
+      .updated { t with rule := some rule, sched := some d }) ∧
+    (∀ rule, act today t (.setRepeat rule none) = .updated { t with rule := some rule }) ∧
+    ∀ d, act today t (.setDue d) = .updated { t with due := some d }
+
+theorem sets_what_was_asked : SetsWhatWasAsked (applyAction true true) := fun _ _ =>
+  ⟨fun _ _ => rfl, fun _ => rfl, fun _ => rfl⟩
+
 theorem acts_as_named : ActsAsNamed (applyAction true true) := by
   intro today t
   refine ⟨rfl, fun _ => rfl, fun h => by simp [applyAction, h], fun h => by simp [applyAction, h],
@@ -312,6 +322,8 @@ theorem applyAction_keeps_loc {today : Date} {t new : Task} {a : Action}
   · cases h; rfl
   · split at h <;> cases h; rfl
   · split at h <;> cases h; rfl
+  · cases h; rfl
+  · cases h; rfl
 
 theorem replayOne_loc (p : Pending) (t : Task) : (replayOne p t).loc = t.loc := by
   unfold replayOne

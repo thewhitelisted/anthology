@@ -206,6 +206,39 @@ theorem due_edits {text : Bytes} {e : Entry}
     rw [h] at tokens
     simp [setDue, h, dueEdits, ← tokens]
 
+theorem rule_text (rule : Rule) : tokenText (.repeats rule) = ruleText rule := by
+  cases rule <;> rfl
+
+theorem sched_text (d : Date) : 32 :: tokenText (.sched d) = schedText d := rfl
+
+theorem places_are {text : Bytes} {r : TaskSyntax} (ok : lineOk text r = true) :
+    places text r = [lineEnd text r, r.checkbox.stop] := by
+  simp [places, one_place_at_the_end text r (box_inside ok).1 (box_inside ok).2]
+
+theorem put_due_edits {path : Nat} {text : Bytes} {r : TaskSyntax} (ok : lineOk text r = true)
+    (new : Task) (d : Date) :
+    putDue text r d = permitted text r (taskOf path text r) new (.setDue d) := by
+  have tokens := due_tokens text r
+  have read : (taskOf path text r).due = (dueTokens text r).head?.map (·.2) := rfl
+  cases h : dueTokens text r with
+  | nil => simp [putDue, permitted, h, read, places_are ok, insertToken, insertAt, dueText, tokenText]
+  | cons x rest =>
+    rw [h] at tokens
+    simp [putDue, permitted, h, read, setDue, dueEdits, ← tokens]
+
+theorem put_repeat_edits {path : Nat} {text : Bytes} {r : TaskSyntax} (ok : lineOk text r = true)
+    (new : Task) (rule : Rule) (to : Option Date) :
+    putRepeat text r rule to = permitted text r (taskOf path text r) new (.setRepeat rule to) := by
+  have tokens := repeat_tokens text r
+  have schedTokens_ := sched_tokens text r
+  have read : (taskOf path text r).rule = (repeatTokens text r).head?.map (·.2) := rfl
+  have readSched : (taskOf path text r).sched = (schedTokens text r).head?.map (·.2) := rfl
+  cases h : repeatTokens text r <;> rw [h] at tokens <;> cases to <;>
+    cases h' : schedTokens text r <;> rw [h'] at schedTokens_ <;>
+    simp [putRepeat, putRule, permitted, ruleEdits, schedEdits, h, h', read, readSched, setSched,
+      places_are ok, one_place_at_the_end text r (box_inside ok).1 (box_inside ok).2, insertToken,
+      insertAt, rule_text, sched_text, inOrder, ← tokens, ← schedTokens_]
+
 theorem acted {e : Entry} {today : Date} {a : Action} {new : Task} (h : new ∈ outcomes e today a) :
     applyAction true true today e.task a = .updated new := by
   unfold outcomes at h
@@ -229,9 +262,16 @@ theorem plans_the_permitted_edits : PlansThePermittedEdits plans := by
   show plans text r (entryOf path text r).task new a =
     permitted text r (entryOf path text r).task new a
   have invalid : (entryOf path text r).task.invalid = (invalidTokens text r).length := rfl
+  have setsRepeat := put_repeat_edits (path := path) ok new
+  have setsDue := put_due_edits (path := path) ok new
+  change ∀ rule to, putRepeat text r rule to =
+    permitted text r (entryOf path text r).task new (.setRepeat rule to) at setsRepeat
+  change ∀ d, putDue text r d = permitted text r (entryOf path text r).task new (.setDue d) at setsDue
   generalize (entryOf path text r).task = old at *
   cases a with
   | cancel => rfl
+  | setRepeat rule to => exact setsRepeat rule to
+  | setDue d => exact setsDue d
   | defer d =>
     cases does
     simp [plans, permitted, sched]

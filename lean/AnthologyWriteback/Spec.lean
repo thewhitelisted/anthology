@@ -215,6 +215,24 @@ def cutEdit (text : Bytes) (t : Token) : Splice :=
     if isBlank prev then ⟨⟨t.span.start - 1, t.span.stop⟩, []⟩ else ⟨t.span, []⟩
   | none, _ => ⟨t.span, []⟩
 
+def tokenText : Meaning → Bytes
+  | .sched d => [64] ++ schedName ++ [40] ++ formatDate d ++ [41]
+  | .due d => [64] ++ dueName ++ [40] ++ formatDate d ++ [41]
+  | .repeats (.every i) => [64] ++ everyName ++ [40] ++ formatInterval i ++ [41]
+  | .repeats (.after i) => [64] ++ afterName ++ [40] ++ formatInterval i ++ [41]
+  | .invalid => []
+
+def places (text : Bytes) (r : TaskSyntax) : List Nat :=
+  ((List.range (r.lineStop text + 1)).drop r.checkbox.stop).filter (beforeTrailingBlanks text r) ++
+    [r.checkbox.stop]
+
+def insertAt (m : Meaning) (at_ : Nat) : Splice := ⟨⟨at_, at_⟩, 32 :: tokenText m⟩
+
+def ruleEdits (text : Bytes) (r : TaskSyntax) (old : Task) (rule : Rule) : List Splice :=
+  if old.rule.isSome then
+    ((meaningTokens text r Meaning.isRepeat).take 1).map (fun t => ⟨t.span, tokenText (.repeats rule)⟩)
+  else (places text r).map (insertAt (.repeats rule))
+
 def permitted (text : Bytes) (r : TaskSyntax) (old new : Task) : Action → List (List Splice)
   | .done =>
     if old.rule.isNone then [[markAs r 120]]
@@ -233,6 +251,17 @@ def permitted (text : Bytes) (r : TaskSyntax) (old new : Task) : Action → List
   | .removeInvalid =>
     ((meaningTokens text r Meaning.isInvalid).take 1).map (fun t => [cutEdit text t])
   | .removeRepeat => [(meaningTokens text r Meaning.isRepeat).map (cutEdit text)]
+  | .setRepeat rule none => (ruleEdits text r old rule).map (fun x => [x])
+  | .setRepeat rule (some d) =>
+    if old.rule.isNone && old.sched.isNone then
+      (places text r).map (fun at_ => [insertAt (.repeats rule) at_, insertAt (.sched d) at_])
+    else
+      (ruleEdits text r old rule).flatMap (fun x =>
+        (schedEdits text r old d).map (fun y =>
+          if x.span.start ≤ y.span.start then [x, y] else [y, x]))
+  | .setDue d =>
+    (if old.due.isSome then dueEdits text r d else (places text r).map (insertAt (.due d))).map
+      (fun x => [x])
 
 def carried (offset oldLen newLen : Nat) (x : Facts) : Facts :=
   if x.offset < offset then x
@@ -711,10 +740,41 @@ def actedSyntax (r : TaskSyntax) (old : Task) (a : Action) (edits : List Splice)
     status := actedStatus old r.status a
     tokens := early.map (shiftToken edits) ++ added ++ late.map (shiftToken edits) }
 
+def landings (added removed : Nat) : List Splice → List (Nat × Bytes)
+  | [] => []
+  | s :: rest =>
+    (s.span.start + added - removed, s.put) ::
+      landings (added + s.put.length) (removed + (s.span.stop - s.span.start)) rest
+
+def writtenToken (at_ : Nat) (put : Bytes) : Option Token :=
+  let start := at_ + (put.takeWhile (· != 64)).length
+  let stop := at_ + put.length
+  let nameStop := start + 1 + (((put.dropWhile (· != 64)).drop 1).takeWhile lowercase).length
+  if put.contains 64 then
+    some ⟨⟨start, stop⟩, ⟨start + 1, nameStop⟩, ⟨nameStop + 1, stop - 1⟩⟩
+  else none
+
+def placeToken (tokens : List Token) (new : Token) : List Token :=
+  tokens.filter (fun t => decide (t.span.stop ≤ new.span.start)) ++
+    new :: tokens.filter (fun t => !decide (t.span.stop ≤ new.span.start))
+
+def setSyntax (r : TaskSyntax) (edits : List Splice) : TaskSyntax :=
+  let kept := r.tokens.filter (fun t => edits.all (fun e => e.span != t.span))
+  let written := (landings 0 0 edits).filterMap (fun x => writtenToken x.1 x.2)
+  { shiftTask edits r with tokens := written.foldl placeToken (kept.map (shiftToken edits)) }
+
+def setsTokens : Action → Bool
+  | .setRepeat _ _ => true
+  | .setDue _ => true
+  | _ => false
+
+def syntaxAfter (r : TaskSyntax) (old : Task) (a : Action) (edits : List Splice) : TaskSyntax :=
+  if setsTokens a then setSyntax r edits else actedSyntax r old a edits
+
 def SeesOnlyTheEdit (parse : Parser) (text : Bytes) (r : TaskSyntax) (old : Task) (a : Action)
     (edits : List Splice) : Prop :=
   parse (splice text edits) =
-    ⟨(parse text).tasks.map (fun x => if x = r then actedSyntax r old a edits else shiftTask edits x),
+    ⟨(parse text).tasks.map (fun x => if x = r then syntaxAfter r old a edits else shiftTask edits x),
       (parse text).marks.map (fun m => { m with spans := m.spans.map (shiftSpan edits) })⟩
 
 instance (parse : Parser) (text : Bytes) (r : TaskSyntax) (old : Task) (a : Action)
@@ -743,30 +803,137 @@ def tokenSpans (t : Token) : List Span := [t.span, t.name, t.arg]
 def taskSpans (r : TaskSyntax) : List Span :=
   r.checkbox :: r.tokens.flatMap tokenSpans ++ r.priorities.map (·.1)
 
-def editStandsAlone (text : Bytes) (parsed : Parsed) (r : TaskSyntax) (edits : List Splice) : Bool :=
+def changesToken (a : Action) (e : Splice) (t : Token) : Bool :=
+  if setsTokens a then t.arg == e.span || t.span == e.span else cuts e t || t.arg == e.span
+
+def editStandsAlone (text : Bytes) (parsed : Parsed) (r : TaskSyntax) (a : Action)
+    (edits : List Splice) : Bool :=
   (parsed.tasks.all (fun x => x == r || (taskSpans x).all (clearOf text edits))) &&
     r.priorities.all (fun p => clearOf text edits p.1) &&
-    r.tokens.all (fun t => edits.any (fun e => cuts e t || t.arg == e.span) ||
+    r.tokens.all (fun t => edits.any (fun e => changesToken a e t) ||
       (tokenSpans t).all (clearOf text edits)) &&
     parsed.marks.all (fun m => m.spans.all (clearOf text edits))
 
-def deferInRange : Action → Prop
+def intervalInRange (i : Interval) : Prop := 1 ≤ i.count ∧ i.count ≤ maxCount
+
+instance (i : Interval) : Decidable (intervalInRange i) := by
+  unfold intervalInRange
+  infer_instance
+
+def actionInRange : Action → Prop
   | .defer d => InRange d
+  | .setRepeat rule sched => intervalInRange (ruleInterval rule) ∧ ∀ d ∈ sched, InRange d
+  | .setDue d => InRange d
   | _ => True
 
-instance (a : Action) : Decidable (deferInRange a) := by
-  cases a <;> unfold deferInRange <;> infer_instance
+instance (a : Action) : Decidable (actionInRange a) := by
+  cases a <;> unfold actionInRange <;> infer_instance
 
 def WritesWhenTheParserSeesOnlyTheEdit (w : RunFn) : Prop :=
   ∀ (parse : Parser) (path : Nat) (file : Bytes) (s : Stored) (today : Date) (a : Action)
     (e : Entry) (new : Task) (edits : List Splice),
     let text := bodyOf file
     isUtf8 file = true → IsStoredTask file (entriesOf parse path text) s e →
-    taskOk text e.source = true → InRange today → deferInRange a → new ∈ outcomes e today a →
+    taskOk text e.source = true → InRange today → actionInRange a → new ∈ outcomes e today a →
     edits ∈ permitted text e.source e.task new a →
-    editStandsAlone text (parse text) e.source edits = true →
+    editStandsAlone text (parse text) e.source a edits = true →
     SeesOnlyTheEdit parse text e.source e.task a edits →
     (w parse path file (.act s today a)).verdict.isWritten = true
+
+def asked : Action → List Meaning
+  | .setRepeat rule sched => .repeats rule :: sched.toList.map .sched
+  | .setDue d => [.due d]
+  | _ => []
+
+def sameKind : Meaning → Meaning → Bool
+  | .sched _ => Meaning.isSched
+  | .due _ => Meaning.isDue
+  | .repeats _ => Meaning.isRepeat
+  | .invalid => Meaning.isInvalid
+
+def validTokens (text : Bytes) (r : TaskSyntax) (m : Meaning) : List Token :=
+  meaningTokens text r (sameKind m)
+
+def WritesTheTask (w : RunFn) (parse : Parser) (path : Nat) (file : Bytes) (s : Stored)
+    (today : Date) (a : Action) (before after : Entry) : Prop :=
+  let entries := entriesOf parse path (bodyOf file)
+  let next := bodyOf (w parse path file (.act s today a)).file
+  (w parse path file (.act s today a)).verdict.isWritten = true ∧
+    (before, after) ∈ entries.zip (entriesOf parse path next) ∧ IsStoredTask file entries s before
+
+instance (w : RunFn) (parse : Parser) (path : Nat) (file : Bytes) (s : Stored) (today : Date)
+    (a : Action) (before after : Entry) :
+    Decidable (WritesTheTask w parse path file s today a before after) := by
+  unfold WritesTheTask
+  infer_instance
+
+def TheNewValueCounts (w : RunFn) : Prop :=
+  ∀ (parse : Parser) (path : Nat) (file : Bytes) (s : Stored) (today : Date) (a : Action)
+    (before after : Entry), WritesTheTask w parse path file s today a before after →
+    let next := bodyOf (w parse path file (.act s today a)).file
+    ∀ m ∈ asked a, (validTokens next after.source m).head?.bind (meaning next) = some m
+
+def ReadsTheEditAlone (parse : Parser) (path : Nat) (text : Bytes) (e : Entry) (today : Date)
+    (a : Action) : Prop :=
+  ∀ new ∈ outcomes e today a, ∀ edits ∈ permitted text e.source e.task new a,
+    faithful parse path text e (reflag new) edits = true →
+    editStandsAlone text (parse text) e.source a edits = true ∧
+      SeesOnlyTheEdit parse text e.source e.task a edits
+
+instance (parse : Parser) (path : Nat) (text : Bytes) (e : Entry) (today : Date) (a : Action) :
+    Decidable (ReadsTheEditAlone parse path text e today a) := by
+  unfold ReadsTheEditAlone
+  infer_instance
+
+def AddsNoSecondToken (w : RunFn) : Prop :=
+  ∀ (parse : Parser) (path : Nat) (file : Bytes) (s : Stored) (today : Date) (a : Action)
+    (before after : Entry), WritesTheTask w parse path file s today a before after →
+    let text := bodyOf file
+    let next := bodyOf (w parse path file (.act s today a)).file
+    taskOk text before.source = true → ReadsTheEditAlone parse path text before today a →
+    ∀ m ∈ asked a, (validTokens next after.source m).length =
+      max 1 (validTokens text before.source m).length
+
+def LeavesTheRestOfTheTask (w : RunFn) : Prop :=
+  ∀ (parse : Parser) (path : Nat) (file : Bytes) (s : Stored) (today : Date) (a : Action)
+    (before after : Entry), WritesTheTask w parse path file s today a before after →
+    let old := before.task
+    let new := after.task
+    (∀ rule sched, a = .setRepeat rule sched →
+      new.due = old.due ∧ (sched = none → new.sched = old.sched)) ∧
+    (∀ d, a = .setDue d → new.sched = old.sched ∧ new.rule = old.rule) ∧
+    (setsTokens a = true → (new.loc, new.status, new.prio, new.invalid, new.text) =
+      (old.loc, old.status, old.prio, old.invalid, old.text))
+
+def outside (text : Bytes) (spans : List Span) : Bytes :=
+  (text.zipIdx.filter (fun x => !spans.any (fun s => decide (s.start ≤ x.2 ∧ x.2 < s.stop)))).map
+    (·.1)
+
+def OnlyTheTokensChange (w : RunFn) : Prop :=
+  ∀ (parse : Parser) (path : Nat) (file : Bytes) (s : Stored) (today : Date) (a : Action)
+    (before after : Entry), WritesTheTask w parse path file s today a before after →
+    setsTokens a = true → taskOk (bodyOf file) before.source = true →
+    let text := bodyOf file
+    let result := (w parse path file (.act s today a)).file
+    let next := bodyOf result
+    let first := fun m => (validTokens text before.source m).head?
+    bomOf result = bomOf file ∧
+    ∃ spans : List Span,
+      spans.map (slice next) =
+        (asked a).map (fun m => (if (first m).isNone then [32] else []) ++ tokenText m) ∧
+      (∀ x ∈ spans, before.offset < x.start ∧ x.stop ≤ before.offset + after.line.length) ∧
+      outside next spans = outside text (((asked a).filterMap first).map (·.span))
+
+def RefusalChangesNothing (w : RunFn) : Prop :=
+  ∀ (parse : Parser) (path : Nat) (file : Bytes) (s : Stored) (today : Date) (a : Action),
+    setsTokens a = true →
+    let r := w parse path file (.act s today a)
+    (∀ why, r.verdict = .refused why → why = .notOnAgenda) ∧
+    (r.verdict.isWritten = false → r.file = file)
+
+def IntervalsRoundTrip (read : Bytes → Option Interval) (write : Interval → Bytes) : Prop :=
+  (∀ i : Interval, intervalInRange i → read (write i) = some i) ∧
+    (∀ (arg : Bytes) (i : Interval), read arg = some i → intervalInRange i ∧ write i = arg)
 
 def DatesRoundTrip (read : Bytes → Option Date) (write : Date → Bytes) : Prop :=
   (∀ d : Date, InRange d → read (write d) = some d) ∧

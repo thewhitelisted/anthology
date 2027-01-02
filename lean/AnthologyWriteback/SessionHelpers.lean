@@ -733,6 +733,8 @@ theorem applyAction_loc {cd cf : Bool} {today : Date} {x t' : Task} {a : Action}
     · cases h
     · rw [← Local.updated.inj h]
   | cancel => dsimp only [applyAction] at h; rw [← Local.updated.inj h]
+  | setRepeat _ _ => dsimp only [applyAction] at h; rw [← Local.updated.inj h]
+  | setDue _ => dsimp only [applyAction] at h; rw [← Local.updated.inj h]
   | removeInvalid =>
     dsimp only [applyAction] at h
     split at h

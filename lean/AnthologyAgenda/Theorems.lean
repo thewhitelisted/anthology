@@ -80,6 +80,8 @@ theorem rpm_iff (today : Date) (t : Task) (a : Action) :
   · simp [Local.refusal]
   · split <;> simp [Local.refusal]
   · split <;> simp [Local.refusal]
+  · simp [Local.refusal]
+  · simp [Local.refusal]
 
 theorem dpm_iff (today : Date) (t : Task) (a : Action) :
     (applyAction true true today t a).refusal = some .deferPastMax ↔
@@ -93,6 +95,8 @@ theorem dpm_iff (today : Date) (t : Task) (a : Action) :
   · simp [Local.refusal]
   · split <;> simp [Local.refusal]
   · split <;> simp [Local.refusal]
+  · simp [Local.refusal]
+  · simp [Local.refusal]
 
 theorem refusal_exact : RefusalExact {} := by
   intro init t0 ops loc a hw

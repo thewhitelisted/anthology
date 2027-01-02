@@ -17,6 +17,8 @@ import AnthologyWriteback.Theorems
 import AnthologyWriteback.Examples
 import AnthologyWriteback.Witnesses
 import AnthologyWriteback.WrongModels
+import AnthologyWriteback.SetWitnesses
+import AnthologyWriteback.SetWrongModels
 import AnthologyWriteback.Facts
 import AnthologyWriteback.HelperFacts
 import AnthologyWriteback.WriteFacts

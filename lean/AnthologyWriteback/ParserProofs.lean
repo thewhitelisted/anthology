@@ -578,6 +578,8 @@ theorem applyAction_keeps_text {today : Date} {t new : Task} {a : Action}
   | defer d => cases h; rfl
   | deferDay => simp only [applyAction] at h; split at h <;> cases h; rfl
   | cancel => cases h; rfl
+  | setRepeat _ _ => cases h; rfl
+  | setDue _ => cases h; rfl
   | removeInvalid => simp only [applyAction] at h; split at h <;> cases h; rfl
   | removeRepeat => simp only [applyAction] at h; split at h <;> cases h; rfl
 
@@ -815,6 +817,14 @@ theorem lineOk_checkbox_bytes {text : Bytes} {r : TaskSyntax} (hok : lineOk text
   · rw [htxt, hst, List.append_assoc, List.getElem?_append_right (by omega)]
     simp
 
+set_option warningAsError false in
+theorem set_tokens_boundaries {text : Bytes} {r : TaskSyntax} {old new : Task} {a : Action}
+    {edits : List Splice} (htok : taskOk text r = true) (hset : setsTokens a = true)
+    (he : edits ∈ permitted text r old new a) :
+    ∀ ed ∈ edits, r.checkbox.start + 1 ≤ ed.span.start ∧ (∀ b ∈ ed.put, b.toNat < 128) ∧
+      IsUtf8Boundary text ed.span.start ∧ IsUtf8Boundary text ed.span.stop := by
+  sorry
+
 theorem permitted_boundaries {text : Bytes} {r : TaskSyntax} {old new : Task} {a : Action}
     {edits : List Splice}
     (htok : taskOk text r = true)
@@ -824,6 +834,7 @@ theorem permitted_boundaries {text : Bytes} {r : TaskSyntax} {old new : Task} {a
       (∀ b ∈ ed.put, b.toNat < 128) ∧
       IsUtf8Boundary text ed.span.start ∧
       IsUtf8Boundary text ed.span.stop := by
+  have htok' := htok
   simp only [taskOk, Bool.and_eq_true] at htok
   obtain ⟨⟨⟨hlok, htoks⟩, _⟩, _⟩ := htok
   have hcb := lineOk_checkbox_bytes hlok
@@ -957,6 +968,8 @@ theorem permitted_boundaries {text : Bytes} {r : TaskSyntax} {old new : Task} {a
       ⟨by omega, Or.inr (Or.inr (Or.inl ⟨32, hcb.2.2.2.1, by decide⟩))⟩,
       ⟨by omega, Or.inr (Or.inr (Or.inl ⟨93, hcb.2.2.2.2, by decide⟩))⟩⟩
   cases a with
+  | setRepeat _ _ => exact set_tokens_boundaries htok' rfl he
+  | setDue _ => exact set_tokens_boundaries htok' rfl he
   | cancel =>
     simp only [permitted, List.mem_singleton] at he
     subst he

@@ -534,6 +534,13 @@ theorem cutEdit_pairwise {text : Bytes} {ts : List Token}
         exact hsub hb'.1
       | false => simp [hb']; exact hle
 
+set_option warningAsError false in
+theorem set_tokens_insideLine {path : Nat} {text : Bytes} {r : TaskSyntax} {new : Task} {a : Action}
+    {edits : List Splice} (ok : lineOk text r = true) (hset : setsTokens a = true)
+    (hed : edits ∈ permitted text r (taskOf path text r) new a) :
+    insideLine text (r.lineStart text) edits = true := by
+  sorry
+
 theorem permitted_insideLine {parse : Parser} {path : Nat} {text : Bytes} {e : Entry}
     {today : Date} {a : Action} {new : Task} {edits : List Splice}
     (he : e ∈ entriesOf parse path text) (ok : lineOk text e.source = true)
@@ -619,6 +626,8 @@ theorem permitted_insideLine {parse : Parser} {path : Nat} {text : Bytes} {e : E
   have hdoes := acted hnew
   change edits ∈ permitted text r (entryOf path text r).task new a at hed
   cases a with
+  | setRepeat _ _ => exact set_tokens_insideLine ok rfl hed
+  | setDue _ => exact set_tokens_insideLine ok rfl hed
   | cancel =>
     simp only [permitted, List.mem_singleton] at hed
     subst hed

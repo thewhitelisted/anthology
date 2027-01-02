@@ -311,6 +311,24 @@ def lineEnd (text : Bytes) (r : TaskSyntax) : Nat :=
 
 def schedText (d : Date) : Bytes := [32, 64] ++ schedName ++ [40] ++ formatDate d ++ [41]
 
+def unitByte : TimeUnit → UInt8
+  | .day => 100
+  | .week => 119
+  | .month => 109
+  | .year => 121
+
+def formatInterval (i : Interval) : Bytes :=
+  (Nat.toDigits 10 i.count.toNat).map (fun c => UInt8.ofNat c.toNat) ++ [unitByte i.unit]
+
+def ruleName : Rule → Bytes
+  | .every _ => everyName
+  | .after _ => afterName
+
+def ruleText (rule : Rule) : Bytes :=
+  [64] ++ ruleName rule ++ [40] ++ formatInterval (ruleInterval rule) ++ [41]
+
+def dueText (d : Date) : Bytes := [64] ++ dueName ++ [40] ++ formatDate d ++ [41]
+
 def setSched (text : Bytes) (r : TaskSyntax) : Option Date → List (List Splice)
   | none => [[]]
   | some d =>
@@ -328,6 +346,24 @@ def inOrder (a b : List Splice) : List Splice :=
   | [x], [y] => if x.span.start ≤ y.span.start then [x, y] else [y, x]
   | _, _ => a ++ b
 
+def insertToken (text : Bytes) (r : TaskSyntax) (token : Bytes) : List (List Splice) :=
+  [lineEnd text r, r.checkbox.stop].map (fun p => [⟨⟨p, p⟩, 32 :: token⟩])
+
+def putRule (text : Bytes) (r : TaskSyntax) (rule : Rule) : List (List Splice) :=
+  match (repeatTokens text r).head? with
+  | some (t, _) => [[⟨t.span, ruleText rule⟩]]
+  | none => insertToken text r (ruleText rule)
+
+def putRepeat (text : Bytes) (r : TaskSyntax) (rule : Rule) (to : Option Date) :
+    List (List Splice) :=
+  let rules := putRule text r rule
+  let scheds := setSched text r to
+  if rules.length = scheds.length then List.zipWith inOrder rules scheds
+  else rules.flatMap (fun x => scheds.map (inOrder x))
+
+def putDue (text : Bytes) (r : TaskSyntax) (d : Date) : List (List Splice) :=
+  if (dueTokens text r).isEmpty then insertToken text r (dueText d) else [setDue text r (some d)]
+
 def cutToken (text : Bytes) (t : Token) : Splice :=
   let loose := (text[t.span.stop]?).all (fun b => isBlank b || isEol b)
   let blankBefore := (text[t.span.start - 1]?).any isBlank
@@ -342,6 +378,8 @@ def plans (text : Bytes) (r : TaskSyntax) (old new : Task) : Action → List (Li
   | .deferDay => setSched text r new.sched
   | .removeInvalid => [((invalidTokens text r).map (cutToken text)).take 1]
   | .removeRepeat => [(repeatTokens text r).map (fun t => cutToken text t.1)]
+  | .setRepeat rule to => putRepeat text r rule to
+  | .setDue d => putDue text r d
 
 def insideLine (text : Bytes) (offset : Nat) (edits : List Splice) : Bool :=
   !edits.isEmpty &&

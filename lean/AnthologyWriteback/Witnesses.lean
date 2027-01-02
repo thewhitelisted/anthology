@@ -923,9 +923,9 @@ def livenessHolds (parser : Parser) (held file : Bytes) (offset : Nat) (a : Acti
   (entriesOf parser 1 (bodyOf held)).any (fun clicked => clicked.offset == offset &&
     now.any (fun e => isUtf8 file &&
       decide (IsStoredTask file now (storedAt held clicked.offset) e) && taskOk text e.source &&
-      decide (InRange today) && decide (deferInRange a) && (outcomes e today a).any (fun new =>
+      decide (InRange today) && decide (actionInRange a) && (outcomes e today a).any (fun new =>
         (permitted text e.source e.task new a).any (fun edits =>
-          editStandsAlone text (parser text) e.source edits &&
+          editStandsAlone text (parser text) e.source a edits &&
             decide (SeesOnlyTheEdit parser text e.source e.task a edits)))))
 
 theorem sat_parser_sees_only_the_edit :
@@ -949,7 +949,7 @@ def borrowedB : TaskSyntax := ⟨⟨10, 13⟩, .open_, [⟨⟨14, 33⟩, ⟨15, 
 
 theorem sat_borrowed_priority_is_excluded :
     taskOk borrowed borrowedB = true ∧
-      editStandsAlone borrowed ⟨[borrowedA, borrowedB], []⟩ borrowedB
+      editStandsAlone borrowed ⟨[borrowedA, borrowedB], []⟩ borrowedB .removeInvalid
         [⟨⟨13, 33⟩, []⟩] = false := by
   decide +kernel
 

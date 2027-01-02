@@ -160,7 +160,7 @@ theorem task_dates_inRange_and_rule_pos (path : Nat) (text : Bytes) (r : TaskSyn
 
 theorem new_dates_inRange {path : Nat} {text : Bytes} {r : TaskSyntax} {today : Date}
     {a : Action} {new : Task}
-    (htoday : InRange today) (hdefer : deferInRange a)
+    (htoday : InRange today) (hdefer : actionInRange a)
     (hnew : new ∈ outcomes (entryOf path text r) today a) :
     (∀ d, new.sched = some d → InRange d) ∧ (∀ d, new.due = some d → InRange d) := by
   have hact : applyAction true true today (taskOf path text r) a = .updated new := acted hnew
@@ -180,6 +180,15 @@ theorem new_dates_inRange {path : Nat} {text : Bytes} {r : TaskSyntax} {today : 
   | defer d =>
     cases hact
     exact ⟨fun d' h => by cases h; exact hdefer, hd_old⟩
+  | setDue d =>
+    cases hact
+    exact ⟨hs_old, fun d' h => by cases h; exact hdefer⟩
+  | setRepeat rule sched =>
+    cases hact
+    refine ⟨fun d' h => ?_, hd_old⟩
+    cases sched with
+    | none => exact hs_old d' h
+    | some d => cases h; exact hdefer.2 _ rfl
   | deferDay =>
     simp only [applyAction] at hact
     split at hact

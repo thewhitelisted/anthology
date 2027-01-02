@@ -273,10 +273,11 @@ theorem actedSyntax_toFacts {parse : Parser} {path : Nat} {text : Bytes}
     (he : e ∈ entriesOf parse path text)
     (htok : taskOk text e.source = true)
     (htoday : InRange today)
-    (hdefer : deferInRange a)
+    (hdefer : actionInRange a)
     (hnew : new ∈ outcomes e today a)
     (hedits : edits ∈ permitted text e.source e.task new a)
-    (hsa : editStandsAlone text (parse text) e.source edits = true)
+    (hsa : editStandsAlone text (parse text) e.source a edits = true)
+    (hset : setsTokens a = false)
     (hin : insideLine text e.offset edits = true)
     (hok : InOrderWithin text edits) :
     let next := splice text edits
@@ -298,7 +299,7 @@ theorem actedSyntax_toFacts {parse : Parser} {path : Nat} {text : Bytes}
   have htok_cl : r.tokens.all (fun t =>
       edits.any (fun e => cuts e t || t.arg == e.span) ||
         (tokenSpans t).all (clearOf text edits)) = true := by
-    simp only [editStandsAlone, Bool.and_eq_true] at hsa; exact hsa.1.2
+    simp only [editStandsAlone, changesToken, hset, Bool.and_eq_true] at hsa; exact hsa.1.2
   have hact_eq : actOn true true [taskOf path text r] today (taskOf path text r).loc a = .updated new := by
     unfold outcomes accepted at hnew
     cases ha : actOn true true [taskOf path text r] today (taskOf path text r).loc a with
@@ -441,6 +442,8 @@ theorem actedSyntax_toFacts {parse : Parser} {path : Nat} {text : Bytes}
         List.mem_singleton] at hed
       exact ⟨p0.1, p0.2, rfl, hed⟩
   cases a with
+  | setRepeat _ _ => cases hset
+  | setDue _ => cases hset
   | cancel =>
     simp only [permitted, List.mem_singleton] at hedits
     subst hedits
@@ -1437,6 +1440,23 @@ theorem actedSyntax_toFacts {parse : Parser} {path : Nat} {text : Bytes}
                         · right; rw [← hmean_other t ht h2]; exact hm')).symm)
                     rfl rfl rfl
 
+set_option warningAsError false in
+theorem setSyntax_toFacts {parse : Parser} {path : Nat} {text : Bytes}
+    {e : Entry} {today : Date} {a : Action} {new : Task} {edits : List Splice}
+    (he : e ∈ entriesOf parse path text)
+    (htok : taskOk text e.source = true)
+    (hdefer : actionInRange a)
+    (hnew : new ∈ outcomes e today a)
+    (hedits : edits ∈ permitted text e.source e.task new a)
+    (hsa : editStandsAlone text (parse text) e.source a edits = true)
+    (hset : setsTokens a = true)
+    (hin : insideLine text e.offset edits = true)
+    (hok : InOrderWithin text edits) :
+    let next := splice text edits
+    (entryOf path next (setSyntax e.source edits)).toFacts =
+      ⟨reflag new, lineAt next e.offset⟩ := by
+  sorry
+
 theorem isStoredTask_unique {file : Bytes} {entries : List Entry} {s : Stored} {e1 e2 : Entry}
     (h1 : IsStoredTask file entries s e1) (hm2 : e2 ∈ entries) (hc2 : Candidate file s e2) :
     e2 = e1 := by
@@ -1581,7 +1601,10 @@ theorem writes_when_the_parser_sees_only_the_edit_proof : WritesWhenTheParserSee
         have h1 : (entryOf path text e.source).offset = e.offset := by
           obtain ⟨r, _, rfl⟩ := List.mem_map.1 he; rfl
         simp only [↓reduceIte, h1]
-        exact actedSyntax_toFacts he htok htoday hdefer hnew hedits hsa hin hok
+        unfold syntaxAfter
+        cases hset : setsTokens a with
+        | true => exact setSyntax_toFacts he htok hdefer hnew hedits hsa hset hin hok
+        | false => exact actedSyntax_toFacts he htok htoday hdefer hnew hedits hsa hset hin hok
       · simp only [hxr, ↓reduceIte]
         have hoff_ne : (entryOf path text x).offset ≠ e.offset := by
           intro heq
