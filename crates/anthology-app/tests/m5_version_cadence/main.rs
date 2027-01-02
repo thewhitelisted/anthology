@@ -1,3 +1,4 @@
+mod drafts;
 mod index;
 mod panel;
 mod quitting;

@@ -35,6 +35,7 @@ use crate::backlinks::{BacklinksPanelState, VaultBacklinksIndex};
 use crate::caret_blink::CaretBlink;
 use crate::clock::local_now;
 use crate::command_registry::{CommandAction, CommandRegistry};
+use crate::draft_recovery::DraftRecoveryStore;
 use crate::editor_state::EditorState;
 use crate::editor_view::{
     Copy, Cut, EditorEvent, EditorView, Paste, Quit, Redo, Replacement, Save, SelectAll,
@@ -69,9 +70,7 @@ use crate::sidebar_panel::SidebarPanel;
 use crate::theme::EditorTheme;
 use crate::ui_chrome::{render_keybind_footer, render_keycap};
 use crate::vault::VaultSource;
-use crate::vault_picker::{
-    VaultRegistryController, create_new_note_in_dir, format_with_commas, shorten_home_path,
-};
+use crate::vault_picker::{VaultRegistryController, format_with_commas, shorten_home_path};
 use crate::vault_picker_window::{VaultPickerWindow, default_registry_controller};
 use crate::versions::{
     PANEL_HEADER_H, VersionListItem, VersionsPanelState, format_version_timestamp, now_epoch_secs,
@@ -130,6 +129,8 @@ actions!(
     ]
 );
 
+mod drafts;
+mod launch;
 mod snippet_helpers;
 mod version_flow;
 
@@ -311,6 +312,9 @@ pub fn bind_quit(cx: &mut App) {
 pub fn prepare_app_quit(cx: &mut App) -> bool {
     version_flow::continue_quit(cx);
     let windows = workspaces_active_first(cx);
+    for window in &windows {
+        let _ = window.update(cx, |view, _, cx| view.keep_drafts_on_forced_quit(cx));
+    }
     for window in &windows {
         let _ = window.update(cx, |view, _, cx| view.save_files_before_quit(cx));
     }
@@ -521,6 +525,7 @@ pub struct ConfirmCloseState {
     pub pane: usize,
     pub index: usize,
     pub title: String,
+    pub is_draft: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -687,6 +692,8 @@ pub struct WorkspaceView {
     vault_index: Option<std::sync::Arc<std::sync::Mutex<VaultIndex>>>,
     search_index: Option<std::sync::Arc<std::sync::Mutex<VaultSearchIndex>>>,
     session_path: Option<PathBuf>,
+    draft_recovery: Option<DraftRecoveryStore>,
+    draft_notices: Vec<SharedString>,
     session_save: std::sync::Arc<SessionSaveCoordinator>,
     version_flow: VersionFlow,
     pub(crate) sidebar: SidebarPanel,
@@ -791,6 +798,8 @@ impl WorkspaceView {
             vault_index: None,
             search_index: None,
             session_path: None,
+            draft_recovery: None,
+            draft_notices: Vec::new(),
             session_save: std::sync::Arc::new(SessionSaveCoordinator::default()),
             version_flow: VersionFlow::default(),
             sidebar,
@@ -1108,23 +1117,6 @@ impl WorkspaceView {
         SidebarPanel::reveal_current_note(self, window, cx)
     }
 
-    pub fn new_note_in_folder(
-        &mut self,
-        folder_rel: &Path,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<PathBuf> {
-        let vault_root = self.vault.as_ref()?.root().to_path_buf();
-        let created = create_note_in_folder(&vault_root, folder_rel, "Untitled").ok()?;
-        self.agenda.set_open(false);
-        self.refresh_vault_note_count();
-        self.refresh_vault_file(&created.rel_path, cx);
-        self.open_note_path(&created.rel_path, false, None, window, cx);
-        self.sidebar
-            .refresh_and_reveal_if_open(&created.rel_path, self.vault.as_deref());
-        Some(created.rel_path)
-    }
-
     pub fn new_folder_in_folder(
         &mut self,
         parent_rel: &Path,
@@ -1163,7 +1155,7 @@ impl WorkspaceView {
         let parent_rel = if self.sidebar.is_open_and_focused(window) {
             self.sidebar.file_tree().target_folder_for_new_note()
         } else {
-            self.active_note_rel_path(cx)
+            self.active_link_base_rel(cx)
                 .and_then(|rel| rel.parent().map(Path::to_path_buf))
                 .unwrap_or_default()
         };
@@ -1502,7 +1494,7 @@ impl WorkspaceView {
         });
         match save_res {
             Ok(_) => {
-                self.mark_editor_dirty(&editor, cx);
+                self.handle_editor_saved(&editor, cx);
                 self.close_tab(state.pane, state.index, window, cx);
                 true
             }
@@ -1589,37 +1581,6 @@ impl WorkspaceView {
             cx,
         );
         cx.notify();
-    }
-
-    pub fn create_new_note(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<PathBuf> {
-        let vault_root = self.vault.as_ref()?.root().to_path_buf();
-        let target_dir = if !self.agenda.is_open()
-            && let Some(editor) = self.workspace.focused_tab().map(|tab| &tab.editor)
-            && let Some(file_path) = editor.read(cx).note().text().file_path()
-            && let Some(parent) = file_path.parent()
-            && parent.starts_with(&vault_root)
-        {
-            parent.to_path_buf()
-        } else {
-            vault_root
-        };
-        let created = create_new_note_in_dir(&target_dir).ok()?;
-        self.agenda.set_open(false);
-        self.refresh_vault_note_count();
-        self.open_note_path(&created, false, Some(0), window, cx);
-        if self.sidebar.is_open() {
-            self.sidebar.file_tree_mut().refresh(self.vault.as_deref());
-            if let Some(rel) = self.active_note_rel_path(cx) {
-                self.sidebar
-                    .file_tree_mut()
-                    .reveal_path(&rel, self.vault.as_deref());
-            }
-        }
-        Some(created)
     }
 
     fn on_new_note(&mut self, _: &NewNote, window: &mut Window, cx: &mut Context<Self>) {
@@ -2990,7 +2951,7 @@ impl WorkspaceView {
         };
         self.capture_modal_return_focus(window);
         let target_folder_rel = self
-            .active_note_rel_path(cx)
+            .active_link_base_rel(cx)
             .and_then(|rel| rel.parent().map(Path::to_path_buf))
             .unwrap_or_default();
         self.modal_input.set_text(initial_query.clone());
@@ -3070,8 +3031,11 @@ impl WorkspaceView {
                         "unresolved conflict banner".to_owned(),
                     ));
                 }
-                let is_dirty = tab.editor.read(cx).note().text().is_dirty();
-                if is_dirty {
+                let needs_save = {
+                    let text = tab.editor.read(cx).note().text();
+                    text.is_dirty() && !text.is_draft()
+                };
+                if needs_save {
                     let save_res = tab.editor.update(cx, |ed, cx| {
                         let res = ed.state().save();
                         cx.notify();
@@ -3122,6 +3086,7 @@ impl WorkspaceView {
             self.sidebar
                 .file_tree_mut()
                 .remap_expanded_folder(&outcome.old_rel, &outcome.new_rel);
+            self.retarget_drafts(&outcome.old_rel, &outcome.new_rel, cx);
         }
 
         if self.vault.is_some() {
@@ -3156,8 +3121,11 @@ impl WorkspaceView {
         let mut tab_rels: Vec<(Entity<EditorView>, PathBuf)> = Vec::new();
         for pane in self.workspace.panes() {
             for tab in pane.tabs() {
-                let is_dirty = tab.editor.read(cx).note().text().is_dirty();
-                if is_dirty {
+                let needs_save = {
+                    let text = tab.editor.read(cx).note().text();
+                    text.is_dirty() && !text.is_draft()
+                };
+                if needs_save {
                     let save_res = tab.editor.update(cx, |ed, cx| {
                         let res = ed.state().save();
                         cx.notify();
@@ -3217,6 +3185,7 @@ impl WorkspaceView {
             self.sidebar
                 .file_tree_mut()
                 .remap_expanded_folder(&outcome.new_rel, &outcome.old_rel);
+            self.retarget_drafts(&outcome.new_rel, &outcome.old_rel, cx);
         }
 
         if self.vault.is_some() {
@@ -3916,6 +3885,7 @@ impl WorkspaceView {
             }
             ModalOverlay::LinkPicker(state) => {
                 let current_rel = self.active_note_rel_path(cx);
+                let link_base_rel = self.active_link_base_rel(cx);
                 let (range, explicit_label) = match state.context() {
                     LinkPickerContext::WrapSelection { range, label } => {
                         (range.clone(), Some(label.clone()))
@@ -3932,7 +3902,7 @@ impl WorkspaceView {
                     Some(LinkPickerItem::Note(m)) => {
                         let label = explicit_label.as_deref().unwrap_or(&m.entry.title);
                         Some(format_note_link(
-                            current_rel.as_deref(),
+                            link_base_rel.as_deref(),
                             &m.entry.path,
                             label,
                         ))
@@ -3947,7 +3917,7 @@ impl WorkspaceView {
                                 Ok(created) => {
                                     let label = explicit_label.as_deref().unwrap_or(&created.title);
                                     let link = format_note_link(
-                                        current_rel.as_deref(),
+                                        link_base_rel.as_deref(),
                                         &created.rel_path,
                                         label,
                                     );
@@ -4290,6 +4260,7 @@ impl WorkspaceView {
             .text()
             .file_path()
             .map(|p| self.note_id_for_path(p))
+            .or_else(|| self.note_id_of_open_view(&note, cx))
             .unwrap_or_else(|| {
                 let id = NoteId(self.next_note_id);
                 self.next_note_id += 1;
@@ -4348,6 +4319,56 @@ impl WorkspaceView {
         }
     }
 
+    fn handle_editor_saved(&mut self, editor: &Entity<EditorView>, cx: &mut Context<Self>) {
+        let materialized = self.adopt_materialized_draft(editor, cx);
+        let vault_root = self.vault.as_ref().map(|v| v.root().to_path_buf());
+        let saved_path = {
+            editor
+                .read(cx)
+                .note()
+                .text()
+                .file_path()
+                .map(Path::to_path_buf)
+        };
+        if let (Some(vault_root), Some(path)) = (vault_root, saved_path) {
+            if let Some(rel) = vault_relative_path(&vault_root, &path) {
+                let need_index = self.vault_index.is_some()
+                    || self.agenda.has_state()
+                    || self.backlinks_index.is_some()
+                    || self.search_index.is_some();
+                if need_index {
+                    let ed = editor.read(cx);
+                    let text_state = ed.note().text();
+                    if let Some((content, disk_hash)) =
+                        text_state.content().zip(text_state.disk_hash())
+                    {
+                        let bytes = content.to_bytes();
+                        if let Some(shared) = self.vault_index.as_ref()
+                            && let Ok(mut guard) = shared.lock()
+                        {
+                            let _ = guard.upsert_file_from_bytes(&rel, &bytes, disk_hash);
+                        }
+                    } else {
+                        let body = text_state.text();
+                        if let Some(shared) = self.vault_index.as_ref()
+                            && let Ok(mut guard) = shared.lock()
+                        {
+                            let _ = guard.upsert_file_text(&rel, &body);
+                        }
+                    }
+                    self.agenda.sync_file_from_shared(&rel);
+                }
+            }
+            self.mark_editor_dirty(editor, cx);
+        }
+        if materialized {
+            self.reveal_materialized_draft(editor, cx);
+        }
+        self.refresh_backlinks_for_active(cx);
+        self.save_session(cx);
+        cx.notify();
+    }
+
     fn on_editor_event(
         &mut self,
         editor: &Entity<EditorView>,
@@ -4368,49 +4389,7 @@ impl WorkspaceView {
                 }
             }
             EditorEvent::Saved => {
-                let vault_root = self.vault.as_ref().map(|v| v.root().to_path_buf());
-                let saved_path = {
-                    editor
-                        .read(cx)
-                        .note()
-                        .text()
-                        .file_path()
-                        .map(Path::to_path_buf)
-                };
-                if let (Some(vault_root), Some(path)) = (vault_root, saved_path) {
-                    if let Some(rel) = vault_relative_path(&vault_root, &path) {
-                        let need_index = self.vault_index.is_some()
-                            || self.agenda.has_state()
-                            || self.backlinks_index.is_some()
-                            || self.search_index.is_some();
-                        if need_index {
-                            let ed = editor.read(cx);
-                            let text_state = ed.note().text();
-                            if let Some((content, disk_hash)) =
-                                text_state.content().zip(text_state.disk_hash())
-                            {
-                                let bytes = content.to_bytes();
-                                if let Some(shared) = self.vault_index.as_ref()
-                                    && let Ok(mut guard) = shared.lock()
-                                {
-                                    let _ = guard.upsert_file_from_bytes(&rel, &bytes, disk_hash);
-                                }
-                            } else {
-                                let body = text_state.text();
-                                if let Some(shared) = self.vault_index.as_ref()
-                                    && let Ok(mut guard) = shared.lock()
-                                {
-                                    let _ = guard.upsert_file_text(&rel, &body);
-                                }
-                            }
-                            self.agenda.sync_file_from_shared(&rel);
-                        }
-                    }
-                    self.mark_editor_dirty(editor, cx);
-                }
-                self.refresh_backlinks_for_active(cx);
-                self.save_session(cx);
-                cx.notify();
+                self.handle_editor_saved(editor, cx);
             }
             EditorEvent::BeforeReplace(replacement) => {
                 self.before_replace(editor, *replacement, window, cx);
@@ -4543,7 +4522,7 @@ impl WorkspaceView {
         };
         let current_note = self
             .focused_editor()
-            .and_then(|ed| ed.read(cx).note().text().file_path().map(Path::to_path_buf));
+            .and_then(|ed| ed.read(cx).note().text().link_base_path());
         let rel = match resolve_ex_edit_path(&vault_root, current_note.as_deref(), raw_path) {
             Ok(rel) => rel,
             Err(err) => {
@@ -4682,7 +4661,7 @@ impl WorkspaceView {
     ) -> bool {
         let current_path = self
             .focused_editor()
-            .and_then(|ed| ed.read(cx).note().text().file_path().map(Path::to_path_buf));
+            .and_then(|ed| ed.read(cx).note().text().link_base_path());
         let target_no_frag = raw_target
             .split('#')
             .next()
@@ -4853,12 +4832,25 @@ impl WorkspaceView {
                     self.refuse(pane, index, closing, cx);
                 } else {
                     self.capture_modal_return_focus(window);
-                    let title = tab_title(editor.read(cx).note().text().file_path());
+                    let (title, is_draft) = {
+                        let ed = editor.read(cx);
+                        let text = ed.note().text();
+                        if text.is_draft() {
+                            (
+                                text.draft_preview_filename()
+                                    .unwrap_or_else(|| "Untitled.md".to_owned()),
+                                true,
+                            )
+                        } else {
+                            (tab_title(text.file_path()), false)
+                        }
+                    };
                     self.modal_open_id = self.modal_open_id.wrapping_add(1);
                     self.modal = Some(ModalOverlay::ConfirmCloseTab(ConfirmCloseState {
                         pane,
                         index,
                         title,
+                        is_draft,
                     }));
                     self.stop_modal_blink();
                     window.focus(&self.modal_focus);
@@ -4963,6 +4955,7 @@ impl WorkspaceView {
                     self.closed_tabs.drain(0..overflow);
                 }
             }
+            self.forget_discarded_draft(&closed.editor, cx);
             if self.versions.is_open() {
                 self.refresh_versions_panel(cx);
             }
@@ -5013,8 +5006,12 @@ impl WorkspaceView {
         let editor = tab.editor.read(cx);
         let (title, dirty, is_non_utf8, is_downloading) = {
             let text = editor.note().text();
+            let title = text
+                .draft_display_name()
+                .map(str::to_owned)
+                .unwrap_or_else(|| tab_title(text.file_path()));
             (
-                tab_title(text.file_path()),
+                title,
                 text.is_dirty(),
                 text.is_non_utf8(),
                 matches!(
@@ -6186,6 +6183,7 @@ impl WorkspaceView {
                     right = right
                         .child(
                             div()
+                                .debug_selector(|| "statusbar-message".to_owned())
                                 .text_color(theme.text_secondary)
                                 .child(SharedString::from(status.message)),
                         )
@@ -6241,6 +6239,9 @@ impl WorkspaceView {
                 format!("{} notes", format_with_commas(self.vault_note_count))
             };
             right = right.child(SharedString::from(count_label));
+        }
+        for notice in self.draft_notices.clone() {
+            right = right.child(self.render_draft_notice(notice, cx));
         }
 
         div()
@@ -6407,16 +6408,21 @@ impl WorkspaceView {
                         .text_size(px(15.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.text)
-                        .child(SharedString::from(format!(
-                            "Save changes to '{}'?",
-                            state.title
-                        ))),
+                        .child(SharedString::from(if state.is_draft {
+                            format!("Save \"{}\"?", state.title)
+                        } else {
+                            format!("Save changes to '{}'?", state.title)
+                        })),
                 )
                 .child(
                     div()
                         .text_size(px(13.0))
                         .text_color(theme.text_secondary)
-                        .child("Your unsaved changes will be lost if you don't save them."),
+                        .child(if state.is_draft {
+                            "Your draft will be lost if you don't save it."
+                        } else {
+                            "Your unsaved changes will be lost if you don't save them."
+                        }),
                 )
                 .child(
                     div()

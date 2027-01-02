@@ -145,14 +145,10 @@ fn open_workspace_window(startup_state: Startup, cx: &mut App) {
                     view.set_vault_registry(registry);
                 }
                 if let Some(paths) = state.vault_paths {
-                    if !had_explicit_note {
-                        view.restore_session_file(&paths.session_path, window, cx);
-                        view.open_first_vault_note_if_empty(window, cx);
-                    }
-                    view.set_session_path(paths.session_path.clone());
-                    let _ = view.init_vault_snapshots(&paths, window, cx);
+                    view.open_vault_state(paths, !had_explicit_note, window, cx);
                     let _ = view.start_watcher(cx);
                 }
+                view.reopen_drafts_kept_in(default_dirs(), window, cx);
                 view
             })
         },

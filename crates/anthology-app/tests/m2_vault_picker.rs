@@ -916,6 +916,30 @@ fn empty_vault_screen_shows_heading_and_creates_notes_via_cmd_n(cx: &mut TestApp
     workspace.read_with(cx, |ws, cx| {
         assert!(!ws.is_empty_vault_screen_visible());
         assert_eq!(ws.tab_count(), 1);
+        let ed = ws.focused_editor().expect("editor").read(cx);
+        let text = ed.note().text();
+        assert!(text.is_draft());
+        assert_eq!(text.draft_display_name(), Some("Untitled"));
+        assert!(text.file_path().is_none());
+    });
+    assert!(!empty_dir.join("Untitled.md").exists());
+
+    cx.dispatch_action(NewNote);
+    cx.run_until_parked();
+    workspace.read_with(cx, |ws, cx| {
+        assert_eq!(ws.tab_count(), 2);
+        let ed = ws.focused_editor().expect("editor").read(cx);
+        let text = ed.note().text();
+        assert!(text.is_draft());
+        assert_eq!(text.draft_display_name(), Some("Untitled 2"));
+        assert!(text.file_path().is_none());
+    });
+    assert!(!empty_dir.join("Untitled.md").exists());
+    assert!(!empty_dir.join("Untitled 2.md").exists());
+
+    cx.dispatch_action(anthology_app::Save);
+    cx.run_until_parked();
+    workspace.read_with(cx, |ws, cx| {
         let path = ws
             .focused_editor()
             .expect("editor")
@@ -923,32 +947,14 @@ fn empty_vault_screen_shows_heading_and_creates_notes_via_cmd_n(cx: &mut TestApp
             .note()
             .text()
             .file_path()
-            .expect("file path")
+            .expect("saved file path")
             .to_path_buf();
         assert_eq!(
             path.file_name().and_then(|n| n.to_str()),
             Some("Untitled.md")
         );
     });
-
-    cx.dispatch_action(NewNote);
-    cx.run_until_parked();
-    workspace.read_with(cx, |ws, cx| {
-        assert_eq!(ws.tab_count(), 2);
-        let path = ws
-            .focused_editor()
-            .expect("editor")
-            .read(cx)
-            .note()
-            .text()
-            .file_path()
-            .expect("file path")
-            .to_path_buf();
-        assert_eq!(
-            path.file_name().and_then(|n| n.to_str()),
-            Some("Untitled 2.md")
-        );
-    });
+    assert!(empty_dir.join("Untitled.md").exists());
 }
 
 #[gpui::test]

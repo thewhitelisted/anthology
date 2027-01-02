@@ -3,6 +3,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::draft_recovery::StoredDraft;
 use crate::integrity::{
     CONFLICT_BANNER_TEXT, ConflictDiff, DELETED_BANNER_TEXT, DownloadState, NonUtf8View,
 };
@@ -20,8 +21,10 @@ use anthology_vault::disk_guard::{
     self, DiskHash, GuardedRead, ReadError, SaveConflict, SaveError, SaveOutcome,
 };
 
+mod draft;
 mod text_helpers;
 
+pub use draft::{derive_draft_stem, resolve_draft_save_path};
 pub use text_helpers::snap_grapheme_back;
 use text_helpers::{
     earliest_changed_start, edits_touch_line_of, has_inner_marker, has_surrounding_marker,
@@ -75,6 +78,12 @@ pub enum BufferState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DocumentSource {
     Scratch,
+    Draft {
+        vault_root: PathBuf,
+        target_dir: PathBuf,
+        display_name: String,
+        stored: Option<Box<StoredDraft>>,
+    },
     File {
         path: PathBuf,
         disk_hash: Option<DiskHash>,
@@ -199,7 +208,7 @@ impl EditorState {
 
     fn from_loaded(loaded: Loaded, source: DocumentSource) -> Self {
         let canonical_path = match &source {
-            DocumentSource::Scratch => None,
+            DocumentSource::Scratch | DocumentSource::Draft { .. } => None,
             DocumentSource::File { path, .. } => {
                 Some(std::fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
             }
@@ -210,7 +219,7 @@ impl EditorState {
                 let initial_caret = initial_caret_offset(&buffer, &document);
                 let status_message = match &source {
                     DocumentSource::Scratch => "Scratch buffer".to_owned(),
-                    DocumentSource::File { .. } => String::new(),
+                    DocumentSource::Draft { .. } | DocumentSource::File { .. } => String::new(),
                 };
                 Self {
                     generation: NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
@@ -371,7 +380,7 @@ impl EditorState {
 
     pub fn file_path(&self) -> Option<&Path> {
         match &self.source {
-            DocumentSource::Scratch => None,
+            DocumentSource::Scratch | DocumentSource::Draft { .. } => None,
             DocumentSource::File { path, .. } => Some(path.as_path()),
         }
     }
@@ -382,12 +391,15 @@ impl EditorState {
 
     pub fn disk_hash(&self) -> Option<DiskHash> {
         match &self.source {
-            DocumentSource::Scratch => None,
+            DocumentSource::Scratch | DocumentSource::Draft { .. } => None,
             DocumentSource::File { disk_hash, .. } => *disk_hash,
         }
     }
 
     pub fn is_dirty(&self) -> bool {
+        if let DocumentSource::Draft { stored, .. } = &self.source {
+            return stored.is_some() || !self.text().trim().is_empty();
+        }
         match &self.buffer {
             BufferState::Editable(buf) => buf.is_dirty(),
             BufferState::ReadOnly(_) => false,
@@ -503,7 +515,9 @@ impl EditorState {
         };
         let path = match &self.source {
             DocumentSource::File { path, .. } => path.clone(),
-            DocumentSource::Scratch => return Err(EditorSaveError::NoFilePath),
+            DocumentSource::Scratch | DocumentSource::Draft { .. } => {
+                return Err(EditorSaveError::NoFilePath);
+            }
         };
         match disk_guard::save_guarded(&path, banner_hash, &bytes) {
             Ok(outcome) => {
@@ -551,7 +565,9 @@ impl EditorState {
         };
         let path = match &self.source {
             DocumentSource::File { path, .. } => path.clone(),
-            DocumentSource::Scratch => return Err(EditorSaveError::NoFilePath),
+            DocumentSource::Scratch | DocumentSource::Draft { .. } => {
+                return Err(EditorSaveError::NoFilePath);
+            }
         };
         match disk_guard::save_new(&path, &bytes) {
             Ok(outcome) => {
@@ -1357,6 +1373,7 @@ impl EditorState {
                 self.status_message = "Scratch buffer has no file path".to_owned();
                 return Err(EditorSaveError::NoFilePath);
             }
+            DocumentSource::Draft { .. } => return self.save_draft(&bytes),
             DocumentSource::File { path, disk_hash } => (path.clone(), *disk_hash),
         };
 

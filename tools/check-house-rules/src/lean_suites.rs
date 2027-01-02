@@ -10,59 +10,127 @@ pub const LINKS_SIZE: &str = "ANTHOLOGY_LINKS_SIZE";
 
 const LINKS_SIZES: &[&str] = &["small", "large"];
 
-pub const COMPARISONS: &[(&str, &str)] = &[
-    ("anthology-model", "lean_model_matches_rust"),
-    ("anthology-watch-model", "lean_watch_model_matches_rust"),
-    (
+pub const LINUX_PACKAGES: &[&str] = &["anthology-parse", "anthology-vim"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Comparison {
+    pub package: &'static str,
+    pub program: &'static str,
+    pub test: &'static str,
+}
+
+const fn comparison(
+    package: &'static str,
+    program: &'static str,
+    test: &'static str,
+) -> Comparison {
+    Comparison {
+        package,
+        program,
+        test,
+    }
+}
+
+pub const COMPARISONS: &[Comparison] = &[
+    comparison(
+        "anthology-vault",
+        "anthology-model",
+        "lean_model_matches_rust",
+    ),
+    comparison(
+        "anthology-vault",
+        "anthology-watch-model",
+        "lean_watch_model_matches_rust",
+    ),
+    comparison(
+        "anthology-vault",
         "anthology-watch-runs",
         "lean_watch_runs_work_through_the_wrapper_at_a_shallow_depth",
     ),
-    (
+    comparison(
+        "anthology-vault",
         "anthology-watch-runs",
         "lean_mirror::the_bounded_check_of_watcher_runs_holds_for_the_rust_watcher_and_recorder",
     ),
-    (
+    comparison(
+        "anthology-vault",
         "anthology-watch-run-model",
         "lean_runs::lean_watch_run_model_matches_the_watcher_and_the_recorder",
     ),
-    ("anthology-agenda-model", "agenda_index_matches_lean_model"),
-    (
+    comparison(
+        "anthology-vault",
+        "anthology-agenda-model",
+        "agenda_index_matches_lean_model",
+    ),
+    comparison(
+        "anthology-vault",
         "anthology-links-model",
         "lean_diff::lean_links_model_matches_rust",
     ),
-    (
+    comparison(
+        "anthology-parse",
         "anthology-parse-model",
         "lean_diff::lean_model_matches_rust",
     ),
-    (
+    comparison(
+        "anthology-parse",
         "anthology-parse-check",
         "lean_diff::t2b_checker_accepts_the_spec_examples_and_enumerated_documents_and_catches_every_wrong_builder",
     ),
-    ("anthology-vim-model", "lean_vim_model_matches_rust"),
-    (
+    comparison(
+        "anthology-vim",
+        "anthology-vim-model",
+        "lean_vim_model_matches_rust",
+    ),
+    comparison(
+        "anthology-app",
         "anthology-taskline-model",
         "lean_task_line_model_matches_rust",
     ),
-    (
+    comparison(
+        "anthology-app",
         "anthology-taskline-model",
         "recorded_readings_match_the_production_reader",
     ),
-    ("anthology-vim-model", "emphasis_word_matches_lean_model"),
-    ("anthology-index-model", "lean_index_model_matches_rust"),
-    (
+    comparison(
+        "anthology-app",
+        "anthology-vim-model",
+        "emphasis_word_matches_lean_model",
+    ),
+    comparison(
+        "anthology-vault",
+        "anthology-index-model",
+        "lean_index_model_matches_rust",
+    ),
+    comparison(
+        "anthology-vault",
         "anthology-writeback-model",
         "lean_writeback_model_matches_rust",
     ),
-    (
+    comparison(
+        "anthology-git",
         "anthology-versions-model",
         "lean_cadence_model_matches_rust",
     ),
 ];
 
+pub fn comparisons_on(platform: &str) -> Result<Vec<Comparison>, String> {
+    let on_linux = match platform {
+        "linux" => true,
+        "macos" => false,
+        _ => return Err(format!("the platform is linux or macos, not {platform:?}")),
+    };
+    Ok(COMPARISONS
+        .iter()
+        .filter(|comparison| LINUX_PACKAGES.contains(&comparison.package) == on_linux)
+        .copied()
+        .collect())
+}
+
 pub struct LeanTree<'a> {
     pub lakefile: &'a str,
     pub audit: &'a str,
-    pub comparisons: &'a [(&'a str, &'a str)],
+    pub comparisons: &'a [Comparison],
     pub modules: BTreeMap<String, String>,
     pub rust: &'a [String],
 }
@@ -114,8 +182,8 @@ pub fn violations(tree: &LeanTree) -> Vec<String> {
         let tests: Vec<&str> = tree
             .comparisons
             .iter()
-            .filter(|(program, _)| program == executable)
-            .map(|(_, test)| *test)
+            .filter(|comparison| comparison.program == *executable)
+            .map(|comparison| comparison.test)
             .collect();
         let uses = |test: &&str| {
             tree.rust.iter().any(|source| {
@@ -145,14 +213,16 @@ pub fn links_size(asked: Option<OsString>) -> Result<&'static str, String> {
 
 pub fn comparison_command(
     root: &Path,
-    comparisons: &[(&str, &str)],
+    comparisons: &[Comparison],
     links_size: &'static str,
 ) -> Command {
     let mut command = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    let packages: BTreeSet<&str> = comparisons.iter().map(|c| c.package).collect();
     command
-        .args(["test", "--release", "--workspace", "--locked"])
+        .args(["test", "--release", "--locked"])
+        .args(packages.iter().flat_map(|package| ["-p", package]))
         .args(["--no-fail-fast", "--", "--ignored", "--exact"])
-        .args(comparisons.iter().map(|(_, test)| test))
+        .args(comparisons.iter().map(|comparison| comparison.test))
         .current_dir(root)
         .env("ANTHOLOGY_CHECK_DEPTH", "3")
         .env(LINKS_SIZE, links_size)
@@ -160,13 +230,10 @@ pub fn comparison_command(
     command
 }
 
-pub fn comparisons_not_passed<'a>(
-    comparisons: &[(&str, &'a str)],
-    test_output: &str,
-) -> Vec<&'a str> {
+pub fn comparisons_not_passed(comparisons: &[Comparison], test_output: &str) -> Vec<&'static str> {
     comparisons
         .iter()
-        .map(|(_, test)| *test)
+        .map(|comparison| comparison.test)
         .filter(|test| {
             let passed = format!("test {test} ... ok");
             test_output.lines().filter(|line| *line == passed).count() != 1
@@ -266,7 +333,10 @@ root = "Main"
         violations(&LeanTree {
             lakefile,
             audit,
-            comparisons: &[("a-model", "a_matches_rust"), ("a-soak", "deep::soak")],
+            comparisons: &[
+                comparison("a", "a-model", "a_matches_rust"),
+                comparison("a", "a-soak", "deep::soak"),
+            ],
             modules: modules
                 .iter()
                 .map(|(name, source)| ((*name).to_owned(), (*source).to_owned()))
@@ -364,8 +434,63 @@ root = "Main"
     }
 
     #[test]
+    fn each_comparison_runs_on_exactly_one_platform() {
+        let linux = comparisons_on("linux").expect("linux");
+        let macos = comparisons_on("macos").expect("macos");
+        let package = |wanted: &str| {
+            let on_linux = linux.iter().any(|comparison| comparison.package == wanted);
+            let on_macos = macos.iter().any(|comparison| comparison.package == wanted);
+            (on_linux, on_macos)
+        };
+        for name in LINUX_PACKAGES {
+            assert_eq!(package(name), (true, false), "{name}");
+        }
+        for name in ["anthology-app", "anthology-vault"] {
+            assert_eq!(package(name), (false, true), "{name}");
+        }
+        assert_eq!(linux.len() + macos.len(), COMPARISONS.len());
+        assert!(comparisons_on("Linux").is_err());
+    }
+
+    #[test]
+    fn only_the_packages_with_a_comparison_are_built() {
+        let command = comparison_command(
+            Path::new("."),
+            &[
+                comparison("b", "b", "b_test"),
+                comparison("a", "a", "a_test"),
+                comparison("b", "b", "other"),
+            ],
+            "small",
+        );
+        let args: Vec<&OsStr> = command.get_args().collect();
+        assert_eq!(
+            args,
+            [
+                "test",
+                "--release",
+                "--locked",
+                "-p",
+                "a",
+                "-p",
+                "b",
+                "--no-fail-fast",
+                "--",
+                "--ignored",
+                "--exact",
+                "b_test",
+                "a_test",
+                "other",
+            ]
+        );
+    }
+
+    #[test]
     fn a_comparison_counts_only_if_it_passed_once() {
-        let comparisons = [("a", "a_test"), ("b", "deep::b_test")];
+        let comparisons = [
+            comparison("a", "a", "a_test"),
+            comparison("b", "b", "deep::b_test"),
+        ];
         let good = "test a_test ... ok\n\nrunning 1 test\ntest deep::b_test ... ok\n";
         assert_eq!(comparisons_not_passed(&comparisons, good), [""; 0]);
         for bad in [

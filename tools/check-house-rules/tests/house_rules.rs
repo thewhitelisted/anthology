@@ -7,7 +7,7 @@ use check_house_rules::commits::{
 };
 use check_house_rules::lean_suites::{self, COMPARISONS, LeanTree};
 use check_house_rules::{
-    Kind, LINT_EXCEPTIONS, PROSE_FILES, file_violation, kind, manifest_violation,
+    Kind, LINT_EXCEPTIONS, PROSE_FILES, file_violation, kind, manifest_violation, nightly,
     repository_root as root, scan, source_violations, tokens, workflow,
 };
 
@@ -170,6 +170,8 @@ fn every_lean_suite_is_audited_and_ci_runs_every_lean_program() {
 #[test]
 fn ci_runs_every_required_check() {
     assert_none(&workflow::violations(&read(workflow::PATH)));
+    assert_none(&workflow::retry_violations(&read(workflow::RETRY_PATH)));
+    assert_none(&nightly::violations(&read(nightly::PATH)));
 }
 
 fn design_tokens() -> serde_json::Value {
