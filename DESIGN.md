@@ -31,6 +31,17 @@ Never show a half-built list that looks complete.
 - Cursor line gets a `cursor-line` background tint.
 - **Multi-click:** double-click selects a word (a run of letters, digits and `_`, or a run of punctuation, whitespace or emoji) and triple-click the whole logical line; dragging or Shift-clicking after either extends by that unit, double-clicking a pill reveals it and selects its raw token, and checkboxes stay toggles.
 
+### Title
+- The filename without `.md`, in the H1 style, above the text. Wraps like a heading; a right-to-left title is right-aligned. Every pane on the note shows the same title.
+- **Editing:** the caret goes into the title itself: no box, no field. All panes keep the old name until the commit.
+- **One line under the title while editing** (a small popover, `e2`, placed by the global rule in §1), only when there is something to say:
+  - the name will change: `↩ rename and update 14 links · esc cancel`; without links, `↩ rename · esc cancel`;
+  - a character cannot be in a filename: `Will be named "AB"`;
+  - the name cannot be used, in `danger`, as soon as that is known: `A note called "Shrinkage" is already in this folder` · `Enter a name` · `This note is read-only` · `Still indexing. Try again in a moment` · `This disk can't rename notes safely` · `The heading can't hold this name` · `This disk treats that as the same name` · `Couldn't rename this note`.
+- **Leaving with a name that cannot be used:** the old name returns and the same message shows as a toast. While indexing, the typed name and the message stay instead.
+- **New note:** the caret is in the empty title, with the placeholder "Untitled" in `text-3`.
+- **First heading equal to the filename:** only the title shows; the heading's line appears, in its usual caret-inside form, while the text has the focus and the caret or a selection is on it, and always in Source mode (SPEC "Title").
+
 ### Elements
 | Element | Caret elsewhere | Caret inside |
 |---|---|---|
@@ -229,7 +240,7 @@ The file tree is the exception: it reads the filesystem, not the index, so it wo
     - When the main working tree can't be found from the repository (e.g. `--separate-git-dir` without `core.worktree`), the body is "Open the main working tree instead." It never names the git directory.
     - When the main repository is bare (`core.bare = true`), the body is "Its main repository is bare, so there is no main working tree to open."
 - **Empty vault**: centred "<Vault> is empty", path, key-capped actions (New note ⌘N, Find or create ⌘P, Command palette ⇧⌘P, Open another vault ⇧⌘O), one helper line.
-- **Rename toast**: "Renamed to 'Itô calculus' · Updated 14 links in 9 files" + **Undo button** (moves the files back and inverts only the edits Anthology made, see SPEC "Rename rewrite"; not ⌘Z).
+- **Rename toast**: "Renamed to 'Itô calculus' · Updated 14 links in 9 files" + **Undo button** (moves the files back and inverts only the edits Anthology made, see SPEC "Rename rewrite"; not ⌘Z). A changed heading is not counted; if no link changed, the toast says only "Renamed to 'Itô calculus'".
   - Undo that leaves broken or redirected links: the toast says how many notes have links to check, and lists them.
   - Undo refused because another file is in the way: error toast "Can't undo: another file is now at '{path}'". Nothing changes.
 
@@ -272,13 +283,13 @@ Avoid every standard macOS text-editing shortcut.
 | ⌥⌘↩ | Cancel task (editor) |
 | ⌘L | Line ↔ task (editor) |
 | ⇧⌘L | Line ↔ bullet (editor) |
-| ⌘N | New note (current note's folder; in the tree, the selected folder) |
+| ⌘N | New note, caret in the title (current note's folder; in the tree, the selected folder) |
 | ⇧⌘O | Open vault |
 | ⌃⌘M | Insert display math |
 | ⌘K | Link selection / insert link / edit the link at the caret (finder in link mode) |
 | `[[` | Typed trigger: inline link picker (not a chord) |
 | ⌥⌘K / ⌥⌘T | Conflict: Keep mine / Take theirs |
-| F2 | Rename note (editor or tree) |
+| F2 | Rename note (editor: focuses the title; tree: inline) |
 
 Not bound: ⌘E (macOS "Use Selection for Find"), ⌥→ (word-right), ⌘. (macOS Cancel), ⌘Z for toasts.
 
