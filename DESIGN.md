@@ -73,7 +73,7 @@ Typing `@` on a task line opens it, anchored at the token. Placement follows the
 - Month calendar: today has an `accent-line` ring; chosen day is filled `accent`. ↑↓ ±1 day, ⌥←/→ month.
 - Inputs: "next tue", "+3d", "every mon", "dec 5".
 - ↩ writes the canonical token. **Esc keeps the typed text as plain text.**
-- **Unparseable input** ("dec 32"): no red. Header "Not a date yet" + the input; token line "writes nothing · ↩ does nothing"; ↩ hint greyed; "Did you mean" suggestion pills (↑↓ moves through them); calendar shows no selection.
+- **Unparseable input** ("dec 32"): no red. Header "Not a date yet" + the input; ↩ hint greyed; "Did you mean" suggestion pills (↑↓ moves through them); calendar shows no selection.
 - `@` followed by words that never became a token is prose. No flag, ever.
 
 ### Invalid tokens (token-shaped but unreadable)
@@ -193,7 +193,7 @@ Opens the finder shell (§5) in **link mode**. Header line above the input names
 - **Post-MVP, do not build:** diff toggle, side-by-side diff, timeline scrubber.
 
 ### Conflict and deleted-on-disk banners
-- **Conflict banner:** shown when the file changed on disk while the buffer has unsaved edits. `warning-soft` banner: "This note changed on disk while you had unsaved edits. Nothing is lost until you choose." · Hide diff · **Take theirs (⌥⌘T)** · **Keep mine (⌥⌘K, primary)**.
+- **Conflict banner:** shown when the file changed on disk while the buffer has unsaved edits. `warning-soft` banner: "This note changed on disk while you were editing." · Hide diff · **Take theirs (⌥⌘T)** · **Keep mine (⌥⌘K, primary)**.
   Inline diff **direction: disk → your buffer** (so "Keep mine" keeps the + lines). Diff: header with timestamps and +N/−M, collapsed unchanged-line gaps, line numbers, `diff-*-bg` lines, `diff-*-mark` changed words.
 - **Deleted-on-disk banner:** shown when an open tab's file is deleted externally (clean or dirty), keeping the tab open: "Deleted on disk — [Save to recreate] [Close]". Autosave is paused while either banner is active (guard and resolution rules in `SPEC.md`).
 
@@ -208,12 +208,12 @@ Post-MVP: "Save UTF-8 copy…".
 - Evicted notes are not counted as complete in indexes: the index counter includes them in its total until they're read.
 
 ### Cold cache
-Backlinks, Agenda and full-text search show **"Indexing… (412 / 10,000)"** with a progress bar and one explanatory line instead of partial results. While the Agenda is indexing, its footer shows only `⌘J back to editor` (no action keys).
+Backlinks, Agenda and full-text search show **"Indexing… (412 / 10,000)"** with a progress bar instead of partial results. While the Agenda is indexing, its footer shows only `⌘J back to editor` (no action keys).
 The file tree is the exception: it reads the filesystem, not the index, so it works immediately.
 
 ## 7. Vaults, empty state, rename
 
-- **Vault picker**: "Open a vault · One vault per window". Recent vaults (name, path, note count, last opened). **Missing vaults** section (amber ⚠, "folder not found"): **Locate folder…** and ×.
+- **Vault picker**: "Open a vault". Recent vaults (name, path, note count, last opened). **Missing vaults** section (amber ⚠, "folder not found"): **Locate folder…** and ×.
   ↑↓ select · ↩ open · ⌘↩ open in new window. Footer: New vault… · Open folder… · Open <name> (primary).
 - **× on a missing vault** opens a confirmation sheet (with a `warning` icon): "Remove 'Archive 2025' from Anthology? Its snapshot history will be **permanently deleted and can't be recovered**. The folder and its Git history aren't touched, if you find them later." Buttons: "Delete History and Remove" (destructive: `danger` text and border) · **Cancel (default, rightmost)**.
 - **Locate folder…** opens the standard folder picker, then checks the chosen folder in this order:

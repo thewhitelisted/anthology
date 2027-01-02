@@ -162,7 +162,10 @@ fn drafts_that_cannot_be_saved_at_a_forced_quit_come_back_at_the_next_launch(
     home.unblock_work_folder();
     let (workspace, cx) = launch(second, &home.vault(), home.store());
     assert_eq!(tab_count(&workspace, cx), 2);
-    assert!(toast(&workspace, cx).contains("Recovered 2 unsaved drafts"));
+    assert_eq!(
+        toast(&workspace, cx),
+        "Recovered 2 unsaved drafts from an earlier quit."
+    );
     assert_eq!(home.kept().len(), 2, "kept until saved or discarded");
     let editor = focused(&workspace, cx);
     editor.read_with(cx, |ed, _| {

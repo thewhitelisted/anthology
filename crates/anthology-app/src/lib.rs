@@ -157,12 +157,12 @@ pub use task_feedback::{CompletionFeedback, Toast};
 pub use theme::{EditorTheme, TaskTone};
 pub use ui_chrome::{render_keybind_footer, render_keybind_footer_compact, render_keycap};
 pub use vault_picker::{
-    DiskSnapshotInspector, DynBookmarks, DynVolume, EMPTY_VAULT_HELPER, FolderPickOrigin,
-    LocateAction, MISSING_LABEL, MissingVaultItem, PICKER_HEADER, PICKER_W, RecentVaultItem,
-    RefusalKind, SHEET_W, SnapshotInspector, VAULT_PICKER_MIN_H, VAULT_PICKER_MIN_W,
-    VAULT_PICKER_SIDEBAR_W, VAULT_PICKER_TITLEBAR_H, VAULT_PICKER_WIN_H, VAULT_PICKER_WIN_W,
-    VaultPaths, VaultPickerState, VaultRegistryController, VaultSheet, format_last_opened,
-    shorten_home_path, shorten_path_with_home, vault_display_name, vault_paths_for_id,
+    DiskSnapshotInspector, DynBookmarks, DynVolume, FolderPickOrigin, LocateAction, MISSING_LABEL,
+    MissingVaultItem, PICKER_W, RecentVaultItem, RefusalKind, SHEET_W, SnapshotInspector,
+    VAULT_PICKER_MIN_H, VAULT_PICKER_MIN_W, VAULT_PICKER_SIDEBAR_W, VAULT_PICKER_TITLEBAR_H,
+    VAULT_PICKER_WIN_H, VAULT_PICKER_WIN_W, VaultPaths, VaultPickerState, VaultRegistryController,
+    VaultSheet, format_last_opened, shorten_home_path, shorten_path_with_home, vault_display_name,
+    vault_paths_for_id,
 };
 pub use vault_picker_window::{VaultPickerWindow, default_registry_controller};
 pub use versions::{

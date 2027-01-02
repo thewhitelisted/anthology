@@ -167,7 +167,7 @@ pub const UNSAVED_DOT: &str = "\u{25CF}";
 pub const CLOSE_CROSS: &str = "\u{00D7}";
 pub const UNSAVED_CLOSE_VIM: &str = "Unsaved changes (use :w to save or :q! to discard)";
 pub const UNSAVED_CLOSE: &str = "Unsaved changes. Save with \u{2318}S";
-pub const CONFLICTED_CLOSE: &str = "Cannot close: unresolved conflict banner";
+pub const CONFLICTED_CLOSE: &str = "Choose a version before closing";
 
 pub const MAX_CLOSED_TABS: usize = 20;
 
@@ -5804,11 +5804,7 @@ impl WorkspaceView {
         }
     }
 
-    pub(crate) fn render_indexing_progress(
-        &self,
-        progress: IndexingProgress,
-        explanation: &'static str,
-    ) -> gpui::AnyElement {
+    pub(crate) fn render_indexing_progress(&self, progress: IndexingProgress) -> gpui::AnyElement {
         let theme = &self.theme;
         let pct = (progress.fraction() * 100.0).clamp(0.0, 100.0);
         div()
@@ -5834,12 +5830,6 @@ impl WorkspaceView {
                     .bg(theme.border)
                     .overflow_hidden()
                     .child(div().h_full().w(px(220.0 * (pct / 100.0))).bg(theme.accent)),
-            )
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(theme.text_muted)
-                    .child(explanation),
             )
             .into_any_element()
     }
@@ -6059,9 +6049,7 @@ impl WorkspaceView {
             .track_scroll(&self.backlinks_scroll);
 
         if let Some(progress) = self.indexing_progress {
-            list = list.child(
-                self.render_indexing_progress(progress, "Scanning vault links to build Backlinks."),
-            );
+            list = list.child(self.render_indexing_progress(progress));
         } else if self.backlinks_state.target_path().is_none() {
             list = list.child(
                 div()
@@ -6069,7 +6057,7 @@ impl WorkspaceView {
                     .py(px(12.0))
                     .text_size(px(12.5))
                     .text_color(theme.text_muted)
-                    .child("Open a vault note to inspect backlinks."),
+                    .child("Open a note to see its backlinks"),
             );
         } else if entries.is_empty() {
             list = list.child(
@@ -6078,7 +6066,7 @@ impl WorkspaceView {
                     .py(px(12.0))
                     .text_size(px(12.5))
                     .text_color(theme.text_muted)
-                    .child("No linked mentions."),
+                    .child("No backlinks"),
             );
         } else {
             list = list.child(
@@ -6429,11 +6417,6 @@ impl WorkspaceView {
         let theme = &self.theme;
         let hover_bg = theme.hover;
         if let ModalOverlay::ConfirmTrash(state) = modal {
-            let subtitle = if state.is_folder {
-                "This folder and its contents will be moved to the Trash. You can restore them from Finder."
-            } else {
-                "You can restore this file from the Trash in Finder."
-            };
             let sheet = div()
                 .id("confirm-trash-sheet")
                 .flex()
@@ -6458,12 +6441,14 @@ impl WorkspaceView {
                             state.name
                         ))),
                 )
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(theme.text_secondary)
-                        .child(subtitle),
-                )
+                .when(state.is_folder, |sheet| {
+                    sheet.child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(theme.text_secondary)
+                            .child("Everything inside goes too."),
+                    )
+                })
                 .child(
                     div()
                         .flex()
@@ -6817,6 +6802,8 @@ impl WorkspaceView {
             | ModalOverlay::About => unreachable!(),
         };
 
+        let awaiting_search = self.indexing_progress.is_none()
+            && matches!(modal, ModalOverlay::FullTextSearch(state) if state.query().trim().is_empty());
         let mut input_row = div()
             .flex()
             .flex_row()
@@ -6824,8 +6811,9 @@ impl WorkspaceView {
             .justify_between()
             .h(px(MODAL_INPUT_H))
             .px(px(16.0))
-            .border_b_1()
-            .border_color(theme.border)
+            .when(!awaiting_search, |row| {
+                row.border_b_1().border_color(theme.border)
+            })
             .child(
                 div()
                     .flex()
@@ -7236,12 +7224,7 @@ impl WorkspaceView {
                 let all_matches = state.matches();
                 let (start, end) = visible_window(state.selected_index(), all_matches.len());
                 if let Some(progress) = self.indexing_progress {
-                    list = list.child(self.render_indexing_progress(
-                        progress,
-                        "Building full-text index across vault notes.",
-                    ));
-                } else if state.query().trim().is_empty() {
-                    list = list.child(empty_modal_row(theme, "Type to search notes"));
+                    list = list.child(self.render_indexing_progress(progress));
                 } else if all_matches.is_empty() {
                     list = list.child(empty_modal_row(theme, "No matching notes"));
                 } else {
@@ -7568,7 +7551,7 @@ impl WorkspaceView {
                 )
             })
             .child(input_row)
-            .child(list)
+            .when(!awaiting_search, |card| card.child(list))
             .child(render_keybind_footer(
                 footer_hints,
                 footer_right.as_deref(),
@@ -7936,8 +7919,6 @@ impl WorkspaceView {
             action_list = action_list.child(row);
         }
 
-        let subtitle = format!("Notes live as plain .md files in {path_text}");
-
         div()
             .flex()
             .flex_col()
@@ -7960,7 +7941,7 @@ impl WorkspaceView {
                 div()
                     .text_size(px(13.0))
                     .text_color(theme.text_muted)
-                    .child(SharedString::from(subtitle)),
+                    .child(SharedString::from(path_text)),
             )
             .child(div().pt(px(10.0)).child(action_list))
     }

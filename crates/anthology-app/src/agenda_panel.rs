@@ -591,18 +591,14 @@ impl AgendaPanel {
             .track_scroll(&view.agenda.scroll);
 
         if let Some(progress) = view.indexing_progress() {
-            list =
-                list.child(view.render_indexing_progress(
-                    progress,
-                    "Scanning vault notes to build the Agenda.",
-                ));
+            list = list.child(view.render_indexing_progress(progress));
         } else if items.is_empty() {
             list = list.child(
                 div()
                     .py(px(24.0))
                     .text_size(px(14.0))
                     .text_color(theme.text_muted)
-                    .child("No open tasks in this vault."),
+                    .child("No open tasks"),
             );
         } else {
             let mut last_upcoming_date: Option<Date> = None;

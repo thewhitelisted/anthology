@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use anthology_app::vault::{DiskVault, VaultSource};
 use anthology_app::{
     CloseActiveTab, CommandAction, CommandRegistry, DiskSnapshotInspector, EditorState,
-    FolderPickOrigin, NewNote, OpenVaultPicker, PICKER_HEADER, RefusalKind, SHEET_W,
-    SnapshotInspector, VaultPickerWindow, VaultRegistryController, VaultSheet, WorkspaceView,
-    bind_editor_keys, bind_quit, bind_workspace_keys, shorten_path_with_home,
+    FolderPickOrigin, NewNote, OpenVaultPicker, RefusalKind, SHEET_W, SnapshotInspector,
+    VaultPickerWindow, VaultRegistryController, VaultSheet, WorkspaceView, bind_editor_keys,
+    bind_quit, bind_workspace_keys, shorten_path_with_home,
 };
 use anthology_vault::registry::Dirs;
 use anthology_vault::registry::store::VaultId;
@@ -175,7 +175,6 @@ fn sheet_width_and_commands_match_design_tokens() {
     let tokens: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(path).expect("tokens")).expect("json");
     assert_eq!(tokens["size"]["sheet_w"].as_f64(), Some(f64::from(SHEET_W)));
-    assert_eq!(PICKER_HEADER, "Open a vault \u{00B7} One vault per window");
 
     let registry = CommandRegistry::new();
     let picker_cmd = CommandName::new("vault.picker").expect("valid command");

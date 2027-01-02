@@ -757,25 +757,11 @@ impl VaultPickerWindow {
             .gap(px(20.0))
             .child(
                 div()
-                    .flex()
-                    .flex_row()
-                    .items_end()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .font_family(theme.body_font_family)
-                            .text_size(px(24.0))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(theme.text)
-                            .child("Open a vault"),
-                    )
-                    .child(
-                        div()
-                            .pb(px(3.0))
-                            .text_size(px(13.0))
-                            .text_color(theme.text_muted)
-                            .child("One vault per window"),
-                    ),
+                    .font_family(theme.body_font_family)
+                    .text_size(px(24.0))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(theme.text)
+                    .child("Open a vault"),
             )
             .when_some(self.state.error.clone(), |el, error| {
                 el.child(
@@ -818,9 +804,7 @@ impl VaultPickerWindow {
                         div()
                             .text_size(px(13.0))
                             .text_color(theme.text_muted)
-                            .child(
-                                "Create a new vault or open an existing folder of Markdown files.",
-                            ),
+                            .child("Create one or open a folder of Markdown files."),
                     ),
             );
         } else {

@@ -291,12 +291,8 @@ impl WorkspaceView {
         }
         if reopened > 0 {
             notice.push(match reopened {
-                1 => {
-                    "Recovered 1 unsaved draft from an earlier quit. Save it to keep it.".to_owned()
-                }
-                n => format!(
-                    "Recovered {n} unsaved drafts from an earlier quit. Save them to keep them."
-                ),
+                1 => "Recovered 1 unsaved draft from an earlier quit.".to_owned(),
+                n => format!("Recovered {n} unsaved drafts from an earlier quit."),
             });
         }
         if !moved_from.is_empty() {

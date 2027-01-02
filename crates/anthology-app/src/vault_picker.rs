@@ -17,7 +17,6 @@ use crate::fuzzy_finder::collect_vault_notes;
 use crate::session::SESSION_FILE_NAME;
 use crate::vault::DiskVault;
 
-pub const PICKER_HEADER: &str = "Open a vault \u{00B7} One vault per window";
 pub const MISSING_LABEL: &str = "folder not found";
 pub const SHEET_W: f32 = 420.0;
 pub const PICKER_W: f32 = 580.0;
@@ -27,8 +26,6 @@ pub const VAULT_PICKER_MIN_W: f32 = 640.0;
 pub const VAULT_PICKER_MIN_H: f32 = 440.0;
 pub const VAULT_PICKER_SIDEBAR_W: f32 = 260.0;
 pub const VAULT_PICKER_TITLEBAR_H: f32 = 40.0;
-pub const EMPTY_VAULT_HELPER: &str =
-    "Create a note or add Markdown files to this folder to get started.";
 
 pub struct DynBookmarks(pub Box<dyn Bookmarks>);
 

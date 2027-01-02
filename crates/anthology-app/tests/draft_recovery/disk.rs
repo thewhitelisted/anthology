@@ -181,7 +181,10 @@ fn a_disk_full_before_launch_is_reported_until_space_can_be_reserved(
     assert_eq!(tab_count(&workspace, cx), 1, "stored drafts still reopen");
     let message = toast(&workspace, cx);
     assert!(message.contains("The disk is full."), "{message}");
-    assert!(message.contains("Recovered 1 unsaved draft"), "{message}");
+    assert!(
+        message.ends_with("Recovered 1 unsaved draft from an earlier quit."),
+        "{message}"
+    );
     cx.executor().advance_clock(Duration::from_secs(10));
     cx.run_until_parked();
     assert_eq!(toast(&workspace, cx), "");

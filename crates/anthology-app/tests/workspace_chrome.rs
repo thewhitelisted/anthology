@@ -42,15 +42,15 @@ fn a_refused_unsaved_close_names_the_save_of_the_current_mode() {
 }
 
 #[test]
-fn a_refused_conflicted_close_names_the_banner_in_both_modes() {
+fn a_refused_conflicted_close_asks_for_a_version_in_both_modes() {
     let conflicted = Closing::KeepConflicted { pane: 1, index: 0 };
     for vim in [false, true] {
         assert_eq!(
             refused_close_message(conflicted, vim),
-            Some("Cannot close: unresolved conflict banner")
+            Some("Choose a version before closing")
         );
     }
-    assert_eq!(CONFLICTED_CLOSE, "Cannot close: unresolved conflict banner");
+    assert_eq!(CONFLICTED_CLOSE, "Choose a version before closing");
 }
 
 #[test]

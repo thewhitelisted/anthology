@@ -5088,25 +5088,7 @@ impl EditorView {
 
                 let preview = date_pop.preview();
                 let preview_block = match preview {
-                    DatePopoverPreview::Empty => div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .px(px(12.0))
-                        .py(px(6.0))
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text_secondary)
-                                .child("Type a date (tomorrow, +3d, every 2w)"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(theme.text_muted)
-                                .child("or pick a day below"),
-                        ),
+                    DatePopoverPreview::Empty => div(),
                     DatePopoverPreview::Valid {
                         header,
                         canonical_token,
@@ -5157,12 +5139,6 @@ impl EditorView {
                                             .text_color(theme.text_muted)
                                             .child(SharedString::from(message)),
                                     ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(theme.text_muted)
-                                    .child("\u{21A9} does nothing until it parses"),
                             );
                         if !suggestions.is_empty() {
                             let mut pills =
@@ -5730,7 +5706,7 @@ impl EditorView {
                 .child(
                     div()
                         .text_color(theme.text_secondary)
-                        .child("Disk \u{2192} Your buffer (Keep mine keeps + lines)"),
+                        .child("\u{2212} on disk   + yours"),
                 )
                 .child(
                     div()
