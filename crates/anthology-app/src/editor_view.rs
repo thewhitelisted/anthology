@@ -931,26 +931,6 @@ impl EditorView {
         cx.notify();
     }
 
-    pub fn resolve_conflict_take_theirs(&mut self, cx: &mut Context<Self>) -> bool {
-        self.catch_up_with_other_views();
-        self.marked_range = None;
-        self.snippets.clear();
-        self.autosave_task = None;
-        let reloaded = self.note.state().resolve_conflict_take_theirs();
-        let ok = match reloaded {
-            Ok(Some(applied)) => {
-                self.vim.notify_edited(&applied);
-                self.vim.settle_normal_caret(&mut self.note.state());
-                true
-            }
-            Ok(None) | Err(_) => false,
-        };
-        self.last_autosave_stamp = self.note.state().edit_stamp();
-        self.conflict_diff_expanded = true;
-        cx.notify();
-        ok
-    }
-
     pub fn resolve_conflict_keep_mine(&mut self, cx: &mut Context<Self>) -> bool {
         self.autosave_task = None;
         let ok = self.note.state().resolve_conflict_keep_mine().is_ok();
@@ -970,25 +950,6 @@ impl EditorView {
         if ok {
             cx.emit(EditorEvent::Saved);
         }
-        cx.notify();
-        ok
-    }
-
-    pub fn apply_external_reload(&mut self, cx: &mut Context<Self>) -> bool {
-        self.catch_up_with_other_views();
-        self.marked_range = None;
-        self.snippets.clear();
-        self.autosave_task = None;
-        let reloaded = self.note.state().reload_from_disk_with_edits();
-        let ok = match reloaded {
-            Ok(Some(applied)) => {
-                self.vim.notify_edited(&applied);
-                self.vim.settle_normal_caret(&mut self.note.state());
-                true
-            }
-            Ok(None) | Err(_) => false,
-        };
-        self.last_autosave_stamp = self.note.state().edit_stamp();
         cx.notify();
         ok
     }
@@ -2561,16 +2522,6 @@ impl EditorView {
 
     fn on_reload(&mut self, _: &Reload, _: &mut Window, cx: &mut Context<Self>) {
         self.ask_to_replace(Replacement::Reload, cx);
-    }
-
-    fn reload_now(&mut self, cx: &mut Context<Self>) {
-        self.catch_up_with_other_views();
-        self.marked_range = None;
-        self.snippets.clear();
-        if let Ok(Some(applied)) = self.note.state().reload_from_disk_with_edits() {
-            self.vim.notify_edited(&applied);
-        }
-        cx.notify();
     }
 
     fn on_copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
@@ -6841,7 +6792,7 @@ impl EditorView {
                             .child("Retry")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.apply_external_reload(cx);
+                                this.ask_to_replace(Replacement::Reload, cx);
                             })),
                     );
             }

@@ -7,7 +7,7 @@ use anthology_git::Cause;
 use anthology_vault::disk_guard::{self, DiskHash, GuardedRead};
 use gpui::{App, Context, Entity, Focusable, Global, Subscription, Task, Window};
 
-use crate::editor_state::EditStamp;
+use crate::editor_state::{EditStamp, OldText, ReloadError};
 use crate::editor_view::{EditorView, Replacement};
 use crate::note_views::NoteText;
 use crate::vault_picker::VaultPaths;
@@ -29,6 +29,10 @@ const RESTORE_MOVING: &str = "The note kept changing, so nothing was restored";
 const REPLACE_UNRECORDED: &str = "Your version could not be recorded, so your text was kept";
 const REPLACE_UNVERSIONED: &str =
     "This note can\u{2019}t have versions, so no version was kept. Undo brings your text back";
+const REPLACE_WITHOUT_VERSIONS: &str =
+    "Versions are not available, so no version was kept. Undo brings your text back";
+const REPLACE_NOT_TEXT: &str =
+    "The file on disk is not text and no version can be kept, so your text was kept";
 const VERSION_SAVED: &str = "Version saved";
 const VERSION_UNCHANGED: &str = "No changes since the last version";
 const VERSION_FAILED: &str = "The version could not be saved";
@@ -84,6 +88,11 @@ impl Seen {
 fn changed_on_disk(text: &NoteText<'_>) -> Option<GuardedRead> {
     let read = disk_guard::read_guarded(text.file_path()?).ok()?;
     (text.disk_hash() != Some(read.disk_hash)).then_some(read)
+}
+
+fn editable_text(editor: &Entity<EditorView>, cx: &App) -> Option<Vec<u8>> {
+    let text = editor.read(cx).note().text();
+    text.content().map(|content| content.to_bytes())
 }
 
 pub(crate) struct Restore {
@@ -170,9 +179,6 @@ impl WorkspaceView {
         self.version_flow._events =
             Some(cx.subscribe_in(&versions, window, Self::on_versions_event));
         self.version_flow.versions = Some(versions);
-        for editor in self.open_editors() {
-            editor.update(cx, |editor, _| editor.set_asks_before_replacing(true));
-        }
         Ok(())
     }
 
@@ -478,27 +484,25 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = editor
-            .read(cx)
-            .note()
-            .text()
-            .content()
-            .map(|content| Arc::from(content.to_bytes()));
-        let (Some(versions), Some(rel_path), Some(text)) = (
-            self.vault_versions().cloned(),
-            self.editor_rel_path(editor, cx),
-            text,
-        ) else {
-            editor.update(cx, |editor, cx| editor.replace_now(replacement, cx));
+        let rel_path = self.editor_rel_path(editor, cx);
+        let came_from_outside = replacement == Replacement::FollowDisk
+            && rel_path.as_ref().is_some_and(|rel_path| {
+                self.version_flow.from_outside.get(rel_path)
+                    == Some(&editor.read(cx).note().text().edit_stamp())
+            });
+        if came_from_outside {
+            let replaced = self.replace_editor_text(editor, replacement, OldText::OnlyUndo, cx);
+            if !matches!(replaced, Err(ReloadError::NotText)) {
+                return;
+            }
+        }
+        let text = editable_text(editor, cx).map(|text| Arc::from(text.as_slice()));
+        let (Some(versions), Some(rel_path), Some(text)) =
+            (self.vault_versions().cloned(), rel_path, text)
+        else {
+            self.replace_if_kept(editor, replacement, Some(OldText::OnlyUndo), window, cx);
             return;
         };
-        let came_from_outside = replacement == Replacement::FollowDisk
-            && self.version_flow.from_outside.get(&rel_path)
-                == Some(&editor.read(cx).note().text().edit_stamp());
-        if came_from_outside {
-            self.replace_editor_text(editor, rel_path, replacement, cx);
-            return;
-        }
         if replacement != Replacement::FollowDisk {
             self.version_flow.replaces.retain(|pending| {
                 pending.rel_path != rel_path || pending.replacement != Replacement::FollowDisk
@@ -539,86 +543,97 @@ impl WorkspaceView {
     ) {
         let PendingReplace {
             editor,
-            rel_path,
             replacement,
             stamp,
             ..
         } = pending;
-        let may_replace = settlement != Settlement::Failed;
+        let old_text = match settlement {
+            Settlement::Recorded | Settlement::Unchanged => Some(OldText::HasVersion),
+            Settlement::NeverVersioned => Some(OldText::OnlyUndo),
+            Settlement::Failed => None,
+        };
         if replacement != Replacement::FollowDisk {
             editor.update(cx, |editor, cx| editor.release_typing(cx));
         }
         if !self.is_open(&editor) {
             return;
         }
-        if !may_replace {
-            self.show_error_toast(REPLACE_UNRECORDED, window, cx);
-        }
-        let replaced = if replacement == Replacement::FollowDisk {
-            let unedited = editor.read(cx).note().text().edit_stamp() == stamp;
-            if may_replace && !unedited && self.follow_missed_change(&editor, window, cx) {
-                return;
-            }
-            self.follow_disk_after_recording(&editor, rel_path, may_replace, cx)
-        } else {
-            may_replace && self.replace_editor_text(&editor, rel_path, replacement, cx)
+        let edited = editor.read(cx).note().text().edit_stamp() != stamp;
+        let ask_again = match replacement {
+            Replacement::FollowDisk => edited && old_text.is_some(),
+            Replacement::TakeTheirs | Replacement::Reload => old_text.is_none(),
         };
-        if replaced {
-            if settlement == Settlement::NeverVersioned {
-                self.show_toast(REPLACE_UNVERSIONED, window, cx);
-            }
-            self.follow_missed_change(&editor, window, cx);
+        if ask_again && self.follow_missed_change(&editor, window, cx) {
+            return;
         }
+        self.replace_if_kept(&editor, replacement, old_text, window, cx);
+        self.follow_missed_change(&editor, window, cx);
     }
 
-    fn follow_disk_after_recording(
+    fn replace_if_kept(
         &mut self,
         editor: &Entity<EditorView>,
-        rel_path: String,
-        may_replace: bool,
+        replacement: Replacement,
+        old_text: Option<OldText>,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        let on_disk = {
-            let text = editor.read(cx).note().text();
-            if text.close_state() == TabState::Conflicted {
-                return false;
-            }
-            changed_on_disk(&text)
+    ) {
+        let on_disk = changed_on_disk(&editor.read(cx).note().text());
+        let state = editor.read(cx).note().text().close_state();
+        let follows = replacement == Replacement::FollowDisk;
+        if follows && (state == TabState::Conflicted || on_disk.is_none()) {
+            return;
+        }
+        let before = editable_text(editor, cx);
+        let refusal = match old_text {
+            None => Some(REPLACE_UNRECORDED),
+            Some(_) if follows && state != TabState::Clean => None,
+            Some(old_text) => match self.replace_editor_text(editor, replacement, old_text, cx) {
+                Ok(()) => {
+                    let text_changed = before.is_some() && before != editable_text(editor, cx);
+                    if old_text == OldText::OnlyUndo && text_changed {
+                        let notice = if self.vault_versions().is_some() {
+                            REPLACE_UNVERSIONED
+                        } else {
+                            REPLACE_WITHOUT_VERSIONS
+                        };
+                        self.show_toast(notice, window, cx);
+                    }
+                    return;
+                }
+                Err(ReloadError::NotText) => Some(REPLACE_NOT_TEXT),
+                Err(ReloadError::Read(_)) => return,
+            },
         };
-        let Some(on_disk) = on_disk else {
-            return false;
-        };
-        let is_clean = editor.read(cx).note().text().close_state() == TabState::Clean;
-        if may_replace && is_clean {
-            self.replace_editor_text(editor, rel_path, Replacement::FollowDisk, cx)
-        } else {
+        if let Some(refusal) = refusal {
+            self.show_error_toast(refusal, window, cx);
+        }
+        if follows && let Some(on_disk) = on_disk {
             editor.update(cx, |editor, cx| {
                 editor.cancel_autosave();
                 editor.state().trigger_external_conflict(on_disk.bytes);
                 cx.notify();
             });
-            false
         }
     }
 
     fn replace_editor_text(
         &mut self,
         editor: &Entity<EditorView>,
-        rel_path: String,
         replacement: Replacement,
+        old_text: OldText,
         cx: &mut Context<Self>,
-    ) -> bool {
-        editor.update(cx, |editor, cx| editor.replace_now(replacement, cx));
-        let text = editor.read(cx).note().text();
-        if text.close_state() != TabState::Clean {
-            return false;
+    ) -> Result<(), ReloadError> {
+        let replaced = editor.update(cx, |editor, cx| {
+            editor.replace_now(replacement, old_text, cx)
+        })?;
+        if replaced && let Some(rel_path) = self.editor_rel_path(editor, cx) {
+            let stamp = editor.read(cx).note().text().edit_stamp();
+            self.version_flow
+                .from_outside
+                .insert(rel_path.clone(), stamp);
+            self.mark_path_dirty(rel_path, cx);
         }
-        let stamp = text.edit_stamp();
-        drop(text);
-        self.version_flow
-            .from_outside
-            .insert(rel_path.clone(), stamp);
-        self.mark_path_dirty(rel_path, cx);
-        true
+        Ok(())
     }
 }

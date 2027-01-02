@@ -5,7 +5,7 @@ use anthology_git::Cause;
 use anthology_vim::NoteId;
 use gpui::{App, Context, Entity, SharedString, Window, div, prelude::*, px};
 
-use super::{WorkspaceView, vault_relative_path};
+use super::{ToastKind, WorkspaceView, vault_relative_path};
 use crate::a11y::a11y_tooltip;
 use crate::draft_recovery::{
     DraftRecoveryStore, RecoveryProblem, ReopenedDrafts, StoredDraft, is_same_folder,
@@ -237,6 +237,13 @@ impl WorkspaceView {
         }
         let mut is_error = !messages.is_empty();
         is_error |= self.reopen_stored_drafts(&store, &mut messages, window, cx);
+        if !messages.is_empty()
+            && self.toast_kind == ToastKind::Error
+            && let Some(shown) = self.toast_message.take()
+        {
+            messages.insert(0, shown);
+            is_error = true;
+        }
         if is_error {
             self.show_error_toast(messages.join(" "), window, cx);
         } else if !messages.is_empty() {

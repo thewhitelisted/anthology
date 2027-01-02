@@ -1,67 +1,10 @@
 use std::fs;
-use std::process::Command;
 use std::time::Duration;
 
 use anthology_app::Replacement;
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::TestAppContext;
 
-use crate::support::{FIRST, Open, Vault, open, versions_of};
-
-fn ignore_the_note(vault: &Vault) {
-    let made = Command::new("git")
-        .args(["init", "--quiet"])
-        .current_dir(vault.dir.path())
-        .status()
-        .expect("run git");
-    assert!(made.success());
-    fs::write(vault.dir.path().join(".gitignore"), "note.md\n").expect("ignore");
-}
-
-fn expect_notice_and_undo(open: &Open, mine: &str, cx: &mut VisualTestContext) {
-    let toast = open.toast(cx);
-    assert!(toast.contains("no version was kept"), "{toast}");
-    assert!(toast.contains("Undo"), "{toast}");
-    assert!(open.history(cx).is_empty());
-    assert!(!open.is_held(cx));
-    open.editor
-        .update(cx, |editor, _| assert!(editor.state().undo()));
-    assert_eq!(open.text(cx), mine);
-}
-
-#[gpui::test]
-fn taking_theirs_on_an_ignored_note_says_that_no_version_was_kept(cx: &mut TestAppContext) {
-    let vault = Vault::new();
-    ignore_the_note(&vault);
-    let (open, cx) = open(&vault, cx);
-    open.type_at_start("mine ", cx);
-    open.external_change(&vault, "theirs\n", cx);
-    open.ask(Replacement::TakeTheirs, cx);
-    cx.run_until_parked();
-    assert_eq!(open.text(cx), "theirs\n");
-    expect_notice_and_undo(&open, &format!("mine {FIRST}"), cx);
-}
-
-#[gpui::test]
-fn reloading_an_ignored_note_says_that_no_version_was_kept(cx: &mut TestAppContext) {
-    let vault = Vault::new();
-    ignore_the_note(&vault);
-    let (open, cx) = open(&vault, cx);
-    open.type_text("unsaved", cx);
-    open.run("file.reload", cx);
-    assert_eq!(open.text(cx), FIRST);
-    expect_notice_and_undo(&open, &format!("{FIRST}unsaved"), cx);
-}
-
-#[gpui::test]
-fn following_the_disk_on_an_ignored_note_says_that_no_version_was_kept(cx: &mut TestAppContext) {
-    let vault = Vault::new();
-    ignore_the_note(&vault);
-    let (open, cx) = open(&vault, cx);
-    open.external_change(&vault, "theirs\n", cx);
-    cx.run_until_parked();
-    assert_eq!(open.text(cx), "theirs\n");
-    expect_notice_and_undo(&open, FIRST, cx);
-}
+use crate::support::{FIRST, Vault, open, versions_of};
 
 #[gpui::test]
 fn taking_theirs_is_not_lost_while_an_outside_change_waits(cx: &mut TestAppContext) {
@@ -77,6 +20,21 @@ fn taking_theirs_is_not_lost_while_an_outside_change_waits(cx: &mut TestAppConte
     assert_eq!(open.text(cx), "second theirs\n");
     let mine = format!("mine {FIRST}");
     assert!(versions_of(&open.history(cx)).contains(&mine.as_str()));
+}
+
+#[gpui::test]
+fn an_outside_change_missed_during_a_failed_reload_is_followed(cx: &mut TestAppContext) {
+    let vault = Vault::new();
+    let (open, cx) = open(&vault, cx);
+    open.ask(Replacement::Reload, cx);
+    open.forget_the_attempt(cx);
+    open.external_change(&vault, "theirs\n", cx);
+    cx.run_until_parked();
+    assert_eq!(open.text(cx), FIRST);
+    open.pass(Duration::from_secs(21), cx);
+    assert!(!open.is_held(cx));
+    assert_eq!(open.text(cx), "theirs\n");
+    assert_eq!(versions_of(&open.history(cx)), [FIRST]);
 }
 
 #[gpui::test]

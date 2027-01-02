@@ -4275,6 +4275,7 @@ impl WorkspaceView {
                 view.set_vim_enabled(true, cx);
             }
             view.set_line_numbers(line_numbers, cx);
+            view.set_asks_before_replacing(true);
             if let Some(root) = vault_root {
                 view.set_vault_root(root);
             }
@@ -4283,9 +4284,6 @@ impl WorkspaceView {
             }
             view
         });
-        if self.vault_versions().is_some() {
-            editor.update(cx, |editor, _| editor.set_asks_before_replacing(true));
-        }
         let closing = cx.subscribe_in(&editor, window, Self::on_editor_event);
         let focus = editor.focus_handle(cx);
         let watched = editor.clone();

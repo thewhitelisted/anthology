@@ -7,8 +7,9 @@ use anthology_app::{
     BANNER_H, BYTE_MARKER_RADIUS, CONFLICT_BANNER_TEXT, CommandRegistry, ConflictDiff,
     ConflictKeepMine, ConflictTakeTheirs, DEFAULT_AUTOSAVE_DELAY, DELETED_BANNER_TEXT,
     DELETED_CLOSE, DiffItem, DiffLineKind, DownloadState, EditorState, IndexingProgress,
-    NonUtf8Span, NonUtf8View, TAB_DOWNLOAD_RING, ToggleAgenda, ToggleBacklinks, VaultSearchIndex,
-    WorkspaceView, bind_editor_keys, bind_quit, bind_workspace_keys, evicted_banner_text,
+    NonUtf8Span, NonUtf8View, Replacement, TAB_DOWNLOAD_RING, ToggleAgenda, ToggleBacklinks,
+    VaultSearchIndex, WorkspaceView, bind_editor_keys, bind_quit, bind_workspace_keys,
+    evicted_banner_text,
 };
 use anthology_vault::watcher::{Item, Kind, Meta, WatchBatch, WatchEvent};
 use anthology_vim::CommandName;
@@ -540,7 +541,10 @@ fn online_only_banner_dismiss_and_cold_cache_indexing_states(cx: &mut TestAppCon
     });
     cx.run_until_parked();
     editor.update(cx, |ed, cx| {
-        assert!(ed.apply_external_reload(cx));
+        ed.ask_to_replace(Replacement::Reload, cx);
+    });
+    cx.run_until_parked();
+    editor.update(cx, |ed, _| {
         assert!(ed.state().download_state().is_none());
     });
 

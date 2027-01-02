@@ -86,8 +86,8 @@ pub use date_popover::{
 };
 pub use editor_state::{
     BufferChange, BufferState, DocumentSource, EditStamp, EditorSaveError, EditorState,
-    MOUSE_DRAG_THRESHOLD_PX, MouseDragTracker, ViewPosition, derive_draft_stem,
-    resolve_draft_save_path,
+    MOUSE_DRAG_THRESHOLD_PX, MouseDragTracker, OldText, ReloadError, ViewPosition,
+    derive_draft_stem, resolve_draft_save_path,
 };
 pub use editor_view::{
     CancelTask, ConflictKeepMine, ConflictTakeTheirs, Copy, Cut, DeleteToLineEnd,

@@ -4,6 +4,7 @@ mod panel;
 mod quitting;
 mod replacing;
 mod support;
+mod unversioned;
 
 use std::fs;
 use std::rc::Rc;

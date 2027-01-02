@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::fs;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -46,11 +47,23 @@ impl Vault {
     }
 }
 
-pub(crate) struct Open {
+pub(crate) struct Shown {
     pub(crate) workspace: Entity<WorkspaceView>,
-    pub(crate) versions: Entity<VaultVersions>,
     pub(crate) editor: Entity<EditorView>,
+}
+
+pub(crate) struct Open {
+    shown: Shown,
+    pub(crate) versions: Entity<VaultVersions>,
     pub(crate) clock: Rc<Cell<u64>>,
+}
+
+impl Deref for Open {
+    type Target = Shown;
+
+    fn deref(&self) -> &Shown {
+        &self.shown
+    }
 }
 
 pub(crate) fn open_window<'a>(
@@ -72,13 +85,26 @@ pub(crate) fn open_window_with<'a>(
         &mut Context<WorkspaceView>,
     ) -> Result<(), String>,
 ) -> (Entity<WorkspaceView>, &'a mut VisualTestContext) {
+    open_note_with(vault, &vault.note(), cx, init)
+}
+
+pub(crate) fn open_note_with<'a>(
+    vault: &Vault,
+    note: &Path,
+    cx: &'a mut TestAppContext,
+    init: impl FnOnce(
+        &mut WorkspaceView,
+        &mut Window,
+        &mut Context<WorkspaceView>,
+    ) -> Result<(), String>,
+) -> (Entity<WorkspaceView>, &'a mut VisualTestContext) {
     cx.update(|cx| {
         bind_editor_keys(cx);
         bind_workspace_keys(cx);
         bind_quit(cx);
     });
     let source = DiskVault::open(vault.dir.path()).expect("open vault");
-    let state = EditorState::open_file(&vault.note()).expect("open note");
+    let state = EditorState::open_file(note).expect("open note");
     let (workspace, cx) = cx.add_window_view(|window, cx| {
         let source = Some(Box::new(source) as Box<dyn VaultSource>);
         let mut view = WorkspaceView::new(source, Some(state), None, window, cx);
@@ -95,32 +121,34 @@ pub(crate) fn open<'a>(
     cx: &'a mut TestAppContext,
 ) -> (Open, &'a mut VisualTestContext) {
     let (workspace, cx) = open_window(vault, cx);
-    let (versions, editor) = workspace.read_with(cx, |ws, _| {
-        (
-            ws.vault_versions().expect("versions").clone(),
-            ws.focused_editor().expect("editor").clone(),
-        )
-    });
+    let versions = workspace.read_with(cx, |ws, _| ws.vault_versions().expect("versions").clone());
     let clock = Rc::new(Cell::new(START_MS));
     let now = Rc::clone(&clock);
     versions.update(cx, |versions, _| {
         versions.restart_with_clock(Rc::new(move || now.get()));
     });
     let open = Open {
-        workspace,
+        shown: Shown::of(workspace, cx),
         versions,
-        editor,
         clock,
     };
     (open, cx)
 }
 
-impl Open {
-    pub(crate) fn pass(&self, time: Duration, cx: &mut VisualTestContext) {
-        self.clock
-            .set(self.clock.get() + u64::try_from(time.as_millis()).expect("short"));
-        cx.background_executor.advance_clock(time);
-        cx.run_until_parked();
+impl Shown {
+    pub(crate) fn of(workspace: Entity<WorkspaceView>, cx: &mut VisualTestContext) -> Self {
+        let editor = workspace.read_with(cx, |ws, _| ws.focused_editor().expect("editor").clone());
+        Self { workspace, editor }
+    }
+
+    pub(crate) fn undo(&self, cx: &mut VisualTestContext) {
+        self.editor
+            .update(cx, |editor, _| assert!(editor.state().undo()));
+    }
+
+    pub(crate) fn has_conflict(&self, cx: &mut VisualTestContext) -> bool {
+        self.editor
+            .update(cx, |editor, _| editor.state().conflict().is_some())
     }
 
     pub(crate) fn type_text(&self, text: &str, cx: &mut VisualTestContext) {
@@ -140,15 +168,67 @@ impl Open {
         cx.run_until_parked();
     }
 
+    pub(crate) fn text(&self, cx: &mut VisualTestContext) -> String {
+        self.editor
+            .read_with(cx, |editor, _| editor.note().text().text())
+    }
+
+    pub(crate) fn type_at_start(&self, text: &str, cx: &mut VisualTestContext) {
+        self.editor.update(cx, |editor, _| {
+            editor.state().set_caret(0);
+            editor.state().insert_text(text);
+        });
+    }
+
+    pub(crate) fn ask(&self, replacement: Replacement, cx: &mut VisualTestContext) {
+        self.editor
+            .update(cx, |editor, cx| editor.ask_to_replace(replacement, cx));
+    }
+
+    pub(crate) fn is_held(&self, cx: &mut VisualTestContext) -> bool {
+        self.editor
+            .update(cx, |editor, _| editor.state().is_read_only())
+    }
+
+    pub(crate) fn toast(&self, cx: &mut VisualTestContext) -> String {
+        self.workspace.read_with(cx, |ws, _| {
+            ws.toast_message().unwrap_or_default().to_owned()
+        })
+    }
+
+    pub(crate) fn external_change(
+        &self,
+        vault: &Vault,
+        text: impl AsRef<[u8]>,
+        cx: &mut VisualTestContext,
+    ) {
+        fs::write(vault.note(), text).expect("write outside");
+        self.workspace.update(cx, |ws, cx| {
+            ws.handle_watch_batch(
+                WatchBatch {
+                    events: vec![WatchEvent::Changed {
+                        now: Item::new(Path::new("note.md"), Kind::File),
+                    }],
+                    ..WatchBatch::default()
+                },
+                cx,
+            );
+        });
+    }
+}
+
+impl Open {
+    pub(crate) fn pass(&self, time: Duration, cx: &mut VisualTestContext) {
+        self.clock
+            .set(self.clock.get() + u64::try_from(time.as_millis()).expect("short"));
+        cx.background_executor.advance_clock(time);
+        cx.run_until_parked();
+    }
+
     pub(crate) fn save_version(&self, cx: &mut VisualTestContext) {
         self.workspace
             .update_in(cx, |ws, window, cx| ws.save_version(window, cx));
         cx.run_until_parked();
-    }
-
-    pub(crate) fn text(&self, cx: &mut VisualTestContext) -> String {
-        self.editor
-            .read_with(cx, |editor, _| editor.note().text().text())
     }
 
     pub(crate) fn history(&self, cx: &mut VisualTestContext) -> Vec<(String, bool)> {
@@ -207,23 +287,6 @@ impl Open {
         cx.run_until_parked();
     }
 
-    pub(crate) fn type_at_start(&self, text: &str, cx: &mut VisualTestContext) {
-        self.editor.update(cx, |editor, _| {
-            editor.state().set_caret(0);
-            editor.state().insert_text(text);
-        });
-    }
-
-    pub(crate) fn ask(&self, replacement: Replacement, cx: &mut VisualTestContext) {
-        self.editor
-            .update(cx, |editor, cx| editor.ask_to_replace(replacement, cx));
-    }
-
-    pub(crate) fn is_held(&self, cx: &mut VisualTestContext) -> bool {
-        self.editor
-            .update(cx, |editor, _| editor.state().is_read_only())
-    }
-
     pub(crate) fn hold_history(&self, time: Duration, cx: &mut VisualTestContext) -> Busy {
         let service = self
             .versions
@@ -237,27 +300,6 @@ impl Open {
         });
         wait.recv().expect("taken");
         Busy { release, holder }
-    }
-
-    pub(crate) fn toast(&self, cx: &mut VisualTestContext) -> String {
-        self.workspace.read_with(cx, |ws, _| {
-            ws.toast_message().unwrap_or_default().to_owned()
-        })
-    }
-
-    pub(crate) fn external_change(&self, vault: &Vault, text: &str, cx: &mut VisualTestContext) {
-        fs::write(vault.note(), text).expect("write outside");
-        self.workspace.update(cx, |ws, cx| {
-            ws.handle_watch_batch(
-                WatchBatch {
-                    events: vec![WatchEvent::Changed {
-                        now: Item::new(Path::new("note.md"), Kind::File),
-                    }],
-                    ..WatchBatch::default()
-                },
-                cx,
-            );
-        });
     }
 }
 
