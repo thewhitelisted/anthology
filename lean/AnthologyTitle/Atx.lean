@@ -150,8 +150,22 @@ theorem split_start (l : List Char) :
       subst hd
       simpa using hc
 
-structure Closing (tail : List Char) : Prop where
-  parts : ∃ a m z, tail = a ++ m ++ z ∧ AllSpace a ∧ AllHash m ∧ AllSpace z ∧ (m ≠ [] → a ≠ [])
+def NotClosed (name : List Char) : Prop :=
+  ∃ body hashes, name = body ++ hashes ∧ AllHash hashes ∧ body ≠ [] ∧ EndsPlain isSpace body ∧
+    EndsPlain (· == '#') body
+
+structure Closing (name tail : List Char) : Prop where
+  parts : ∃ a m z, tail = a ++ m ++ z ∧ AllSpace a ∧ AllHash m ∧ AllSpace z ∧ (m ≠ [] → a ≠ []) ∧
+    (m = [] → NotClosed name)
+
+theorem ends_append {test : Char → Bool} {x name : List Char} (hn : name ≠ [])
+    (h : EndsPlain test name) : EndsPlain test (x ++ name) := by
+  intro c hc
+  apply h c
+  rw [List.getLast?_append] at hc
+  cases hl : name.getLast? with
+  | none => exact absurd (List.getLast?_eq_none_iff.1 hl) hn
+  | some d => simpa [hl] using hc
 
 def spaceAt (b : List Char) (i : Nat) : Bool :=
   match b[i]? with
@@ -168,28 +182,32 @@ theorem spaceAt_some {b : List Char} {i : Nat} {c : Char} (h : b[i]? = some c) :
     spaceAt b i = isSpace c := by simp [spaceAt, h]
 
 theorem atxEnd_closing (x name tail : List Char) (hn : name ≠ []) (h1 : EndsPlain isSpace name)
-    (h2 : EndsPlain (· == '#') name) (ht : Closing tail) :
+    (ht : Closing name tail) :
     atxEnd (x ++ name ++ tail) x.length = (x ++ name).length := by
-  obtain ⟨a, m, z, rfl, ha, hm, hz, hma⟩ := ht.parts
-  have last : ∀ {t : Char → Bool}, EndsPlain t name → EndsPlain t (x ++ name) := by
-    intro t h c hc
-    apply h c
-    rw [List.getLast?_append] at hc
-    cases hl : name.getLast? with
-    | none => exact absurd (List.getLast?_eq_none_iff.1 hl) hn
-    | some d => simpa [hl] using hc
+  obtain ⟨a, m, z, rfl, ha, hm, hz, hma, hbare⟩ := ht.parts
+  have last : ∀ {t : Char → Bool}, EndsPlain t name → EndsPlain t (x ++ name) :=
+    fun h => ends_append hn h
   have t1 := trimEnd_run (x ++ name) a (m ++ z) x.length ha (by simp) (.inr (last h1))
   by_cases hm0 : m = []
   · subst hm0
     have t2 := trimEnd_run (x ++ name) (a ++ z) [] x.length
       (by intro c hc; exact (List.mem_append.1 hc).elim (ha c) (hz c)) (by simp)
       (.inr (last h1))
-    have t3 := hashEnd_stop (x ++ name) (a ++ z) x.length (.inr (last h2))
     have t4 := trimEnd_stop (x ++ name) (a ++ z) x.length (.inr (last h1))
+    obtain ⟨body, hs, rfl, hhs, hb0, hb1, hb2⟩ := hbare rfl
+    have t3 := hashEnd_run (x ++ body) hs (a ++ z) x.length hhs (by simp)
+      (.inr (ends_append hb0 hb2))
+    obtain ⟨y, d, hy⟩ := (List.eq_nil_or_concat body).resolve_left hb0
+    have hd : isSpace d = false := hb1 d (by simp [hy])
+    have t5 : (x ++ body ++ hs ++ a ++ z)[(x ++ body).length - 1]? = some d := by
+      have : x ++ body ++ hs ++ a ++ z = (x ++ y) ++ d :: (hs ++ a ++ z) := by simp [hy]
+      rw [this, show (x ++ body).length - 1 = (x ++ y).length by simp [hy]]
+      exact getElem?_mid _ _ _
+    have hne : ((x ++ body).length == x.length) = false := by simpa using hb0
     unfold atxEnd
-    simp only [List.append_nil, ← List.append_assoc] at t1 t2 t3 t4 ⊢
-    rw [t2, t3]
-    simp only [Nat.lt_irrefl, decide_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    simp only [List.append_nil, ← List.append_assoc] at t1 t2 t3 t4 t5 ⊢
+    rw [t2, t3, spaceAt_some t5]
+    simp only [hne, hd, Bool.or_self, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
     exact t4
   · have ha0 := hma hm0
     have mlast : EndsPlain isSpace (x ++ name ++ a ++ m) := by
@@ -231,7 +249,7 @@ theorem atxEnd_closing (x name tail : List Char) (hn : name ≠ []) (h1 : EndsPl
     exact t1
 
 theorem atxEnd_shape (x r : List Char) (h : x.length < atxEnd (x ++ r) x.length) :
-    ∃ name tail, r = name ++ tail ∧ name ≠ [] ∧ EndsPlain isSpace name ∧ Closing tail ∧
+    ∃ name tail, r = name ++ tail ∧ name ≠ [] ∧ EndsPlain isSpace name ∧ Closing name tail ∧
       atxEnd (x ++ r) x.length = (x ++ name).length := by
   obtain ⟨u, z, rfl, hz, hu⟩ := split_end isSpace r
   have pre : ∀ {t : Char → Bool} {w : List Char}, EndsPlain t w →
@@ -251,12 +269,12 @@ theorem atxEnd_shape (x r : List Char) (h : x.length < atxEnd (x ++ r) x.length)
   have hm' : AllHash m := fun c hc => by simpa using hm c hc
   have t2 := hashEnd_run (x ++ k) m z x.length hm' (by simp) (pre hk)
   have t3 := trimEnd_stop (x ++ (k ++ m)) z x.length (pre hu)
-  have whole : ∀ n, n = (x ++ (k ++ m)).length → x.length < n →
+  have whole : ∀ n, n = (x ++ (k ++ m)).length → x.length < n → NotClosed (k ++ m) →
       ∃ name tail, k ++ m ++ z = name ++ tail ∧ name ≠ [] ∧ EndsPlain isSpace name ∧
-        Closing tail ∧ n = (x ++ name).length := by
-    intro n hn hx
+        Closing name tail ∧ n = (x ++ name).length := by
+    intro n hn hx hclosed
     refine ⟨k ++ m, z, rfl, ?_, hu, ⟨[], [], z, rfl, by simp [AllSpace], by simp [AllHash], hz,
-      by simp⟩, hn⟩
+      by simp, fun _ => hclosed⟩, hn⟩
     intro h0
     rw [h0] at hn
     simp at hn
@@ -277,7 +295,10 @@ theorem atxEnd_shape (x r : List Char) (h : x.length < atxEnd (x ++ r) x.length)
       rintro rfl
       simp at hval
       omega
-    refine ⟨name, a ++ m ++ z, by simp, hn0, hname, ⟨a, m, z, rfl, ha, hm', hz, ?_⟩, hval.symm⟩
+    refine ⟨name, a ++ m ++ z, by simp, hn0, hname, ⟨a, m, z, rfl, ha, hm', hz, ?_, ?_⟩, hval.symm⟩
+    rotate_left
+    · rintro rfl
+      exact absurd hc.1 (by simp)
     rintro hm0 rfl
     rcases hc.2 with hc | hc
     · exact hn0 (by simpa using hc)
@@ -287,8 +308,34 @@ theorem atxEnd_shape (x r : List Char) (h : x.length < atxEnd (x ++ r) x.length)
       have e2 : (x ++ name ++ []).length - 1 = (x ++ y).length := by simp [hy]
       rw [e1, e2, spaceAt_some (getElem?_mid (x ++ y) d (m ++ z))] at hc
       simp [hd] at hc
-  · rw [t3] at hval
-    exact whole n hval.symm h
+  · rename_i hc
+    rw [t3] at hval
+    refine whole n hval.symm h ?_
+    have hkm : k ++ m ≠ [] := by
+      intro h0
+      rw [show x ++ k ++ m = x ++ (k ++ m) by simp, h0] at hval
+      simp at hval
+      omega
+    by_cases hm0 : m = []
+    · subst hm0
+      exact ⟨k, [], rfl, hm', by simpa using hkm, by simpa using hu, hk⟩
+    · have hlt : (x ++ k).length < (x ++ k ++ m).length := by
+        have := List.length_pos_iff.2 hm0
+        simp; omega
+      simp only [hlt, decide_true, Bool.true_and, Bool.or_eq_true, beq_iff_eq, not_or,
+        Bool.not_eq_true] at hc
+      have hk0 : k ≠ [] := by
+        rintro rfl
+        exact hc.1 (by simp)
+      refine ⟨k, m, rfl, hm', hk0, ?_, hk⟩
+      intro d hd
+      obtain ⟨y, e, hy⟩ := (List.eq_nil_or_concat k).resolve_left hk0
+      have he : e = d := by simpa [hy] using hd
+      have e1 : x ++ k ++ m ++ z = (x ++ y) ++ e :: (m ++ z) := by simp [hy]
+      have e2 : (x ++ k).length - 1 = (x ++ y).length := by simp [hy]
+      have := hc.2
+      rw [e1, e2, spaceAt_some (getElem?_mid (x ++ y) e (m ++ z)), he] at this
+      exact this
 
 theorem nsGo_run (lead r : List Char) (c : Char) (p col : Nat) (h : AllSpace lead)
     (hc : isSpace c = false) :
@@ -370,7 +417,7 @@ theorem atx_shape {w : List Char} {at_ s e : Nat} (h : atx w at_ = some (1, s, e
     (hat : at_ ≤ w.length) :
     ∃ gap name tail, w = w.take at_ ++ '#' :: gap ++ name ++ tail ∧ AllSpace gap ∧ gap ≠ [] ∧
       name ≠ [] ∧ (∀ c, name.head? = some c → isSpace c = false) ∧ EndsPlain isSpace name ∧
-      Closing tail ∧ s = at_ + 1 + gap.length ∧ e = s + name.length := by
+      Closing name tail ∧ s = at_ + 1 + gap.length ∧ e = s + name.length := by
   have hw : w = w.take at_ ++ w.drop at_ := (List.take_append_drop _ _).symm
   have hlen : (w.take at_).length = at_ := by simp [hat]
   generalize w.take at_ = lead at *

@@ -3,25 +3,31 @@ import AnthologyLinks.Examples
 
 namespace AnthologyTitle.Examples
 
-open AnthologyLinks (Bytes Name Path Volume Note rewriteVault undoNote)
+open AnthologyLinks (Bytes Name Path Volume Note Result)
 open AnthologyLinks.Examples (b path insensitive sensitive scan)
 open AnthologyParse.Model (buildText Tree Tag)
 
-def trimmed (test : UInt8 → Bool) (t : Bytes) : Bytes :=
-  ((t.dropWhile test).reverse.dropWhile test).reverse
+def clean (typed : Bytes) : Name := cleanTitle (List.take longestStem) typed
 
-def clean (typed : Bytes) : Name :=
-  trimmed (fun c => c == 32 || c == 46) (typed.filter (fun c => c != 47 && c != 58 && 32 ≤ c))
+def cleaned (typed : String) : String :=
+  String.ofList ((clean (b typed)).map (fun c => Char.ofNat c.toNat))
 
-def situation : Situation where
+#guard ["New plan", " .Old. ", "a/b\\c:d", "Plan.MD", "Plan .md", ".md", "a.md.md", "C#", "\tA\nB"].map
+    cleaned = ["New plan", "Old", "abcd", "Plan", "Plan", "md", "a.md", "C#", "AB"]
+#guard ["", "  ", " / ", "..", "\\:", ". .md ."].map cleaned = ["", "", "", "", "", "md"]
+#guard clean (b "é") = b "é"
+#guard (clean (List.replicate 300 97)).length = 252
+
+def request : Request where
   before := b "Old"
   typed := b "New"
   current := b "Old"
-  folder := [b "Old.md", b "Taken.md"]
   writable := true
   indexReady := true
   movesAreSafe := true
-  text := b "# Old\ntext"
+
+def situation : Situation :=
+  { request with folder := [b "Old.md", b "Taken.md"], text := b "# Old\ntext" }
 
 def hidden (text name : String) : Option Bytes :=
   (titleHeading insensitive (b text) (b name)).map (fun h => h.name (b text))
@@ -47,11 +53,16 @@ def edited (text name stem : String) : Option Bytes :=
 #guard hidden "#\n" "" = none
 #guard hidden "# Old\r\ntext" "Old" = some (b "Old")
 #guard hidden "# C#\n" "C#" = some (b "C#")
+#guard titleHeading insensitive (bom ++ b "# Old") (b "Old") = none
+#guard (titleHeading insensitive (afterBom (bom ++ b "# Old")) (b "Old")).isSome
+#guard fileBytes (bom ++ b "# Old") (b "# New") = bom ++ b "# New"
 
 #guard edited "#  Old ##\r\n# Old\n" "old" "New plan" = some (b "#  New plan ##\r\n# Old\n")
 #guard edited "# Old" "Old" "C#" = some (b "# C#")
 #guard edited "# Old" "Old" "C #" = none
 #guard edited "# Old" "Old" "#" = none
+#guard edited "# Old" "Old" "##" = none
+#guard edited "# Old ##" "Old" "C #" = some (b "# C # ##")
 #guard edited "# Old" "Old" "- a" = some (b "# - a")
 
 def outcome (s : Situation) : Decision := decideTitle insensitive clean s
@@ -63,6 +74,8 @@ def outcome (s : Situation) : Decision := decideTitle insensitive clean s
 #guard outcome { situation with typed := b " Old." } = .keep
 #guard outcome { situation with typed := b "a/b" } = .rename (b "ab")
 #guard outcome { situation with typed := b "OLD" } = .rename (b "OLD")
+#guard outcome { situation with typed := b "a\\b" } = .rename (b "ab")
+#guard outcome { situation with typed := b "C#" } = .rename (b "C#")
 #guard outcome { situation with typed := b " / " } = .refuse .empty
 #guard outcome { situation with typed := b "taken" } = .refuse .taken
 #guard outcome { situation with writable := false } = .refuse .readOnly
@@ -81,17 +94,63 @@ def files : List Path := notes.map (·.path)
 
 def texts (ns : List Note) : List (Path × Bytes) := ns.map (fun n => (n.path, n.text))
 
-def renamedTexts : Option (List (Path × Bytes)) :=
-  (retitle scan insensitive files notes (path "a") (b "Old") (b "New")).map (fun r => texts r.notes)
+def source : Path := path "a/Old.md"
+def target : Path := path "a/New.md"
 
-def undoneTexts : Option (List (Path × Bytes)) :=
-  (retitle scan insensitive files notes (path "a") (b "Old") (b "New")).map (fun r =>
-    texts (r.notes.map (undoNote insensitive (titleChange files (path "a") (b "Old") (b "New"))
-      r.edits)))
+def renamed : Option Result := retitle scan insensitive files notes source target (b "Old") (b "New")
+
+def renamedTexts : Option (List (Path × Bytes)) := renamed.map (fun r => texts r.notes)
+
+def undone (change : Note → Note) : Option (List (Path × Bytes) × List Path) :=
+  renamed.bind (fun r =>
+    let after := r.notes.map change
+    let now := after.map (·.path)
+    (undoRetitle scan insensitive files source target (b "Old") (b "New") r.edits r.strays now now
+      files after).map (fun u => (texts u.notes, u.skipped.map (·.1))))
+
+def typing (more : String) (n : Note) : Note :=
+  if n.path == target then { n with text := n.text ++ b more, indexed := some (n.text ++ b more) }
+  else n
+
+def saying (text : String) (n : Note) : Note :=
+  if n.path == target then { n with text := b text, indexed := some (b text) } else n
 
 #guard renamedTexts = some
-  [(path "a/New.md", b "# New\n[me](<New.md>)"), (path "b.md", b "[x](<a/New.md>)")]
-#guard undoneTexts = some (texts notes)
+  [(target, b "# New\n[me](<New.md>)"), (path "b.md", b "[x](<a/New.md>)")]
+#guard undone id = some (texts notes, [])
+#guard undone (typing " x") = some
+  ([(source, b "# Old\n[me](<New.md>) x"), (path "b.md", b "[x](<a/Old.md>)")], [source])
+#guard undone (saying "\n #  new ##\nx") = some
+  ([(source, b "\n #  Old ##\nx"), (path "b.md", b "[x](<a/Old.md>)")], [source])
+#guard undone (saying "# Newer\nx") = some
+  ([(source, b "# Newer\nx"), (path "b.md", b "[x](<a/Old.md>)")], [source])
+
+def plainNotes : List Note := [note "a/Old.md" "# Old\ntext"]
+
+#guard ((retitle scan insensitive [source] plainNotes source target (b "Old") (b "New")).bind (fun r =>
+    let after := r.notes.map (typing " x")
+    (undoRetitle scan insensitive [source] source target (b "Old") (b "New") r.edits r.strays
+      [target] [target] [source] after).map (fun u => (texts u.notes, u.skipped)))) =
+  some ([(source, b "# Old\ntext x")], [])
+
+#guard (retitle scan insensitive files notes source (path "New.md") (b "Old") (b "New")).map
+    (fun r => texts r.notes) =
+  some [(path "New.md", b "# New\n[me](<New.md>)"), (path "b.md", b "[x](<New.md>)")]
+
+def committed (t : Trigger) (disk : Disk) (q : Request) : Option (List (Path × Bytes)) × Field :=
+  let c := commit scan insensitive clean t disk q files notes (path "a")
+  (c.written.map (fun r => texts r.notes), c.field)
+
+#guard committed .confirm .moved request = (renamedTexts, ⟨b "New", false, none⟩)
+#guard committed .confirm .stopped request = (none, ⟨b "New", true, some .failed⟩)
+#guard committed .leave .stopped request = (none, ⟨b "Old", false, some .failed⟩)
+#guard committed .leave .moved { request with indexReady := false } =
+  (none, ⟨b "New", false, some .indexing⟩)
+#guard committed .leave .moved { request with typed := b "Old" } = (none, ⟨b "Old", false, none⟩)
+#guard committed .confirm .moved { request with before := b "No", current := b "No" } =
+  (none, ⟨b "New", true, some .failed⟩)
+#guard (commit scan insensitive clean .confirm .moved request (path "a/new.md" :: files)
+  (note "a/new.md" "" :: notes) (path "a")).field.message = some .taken
 
 def words (alphabet : List Char) : Nat → List (List Char)
   | 0 => [[]]

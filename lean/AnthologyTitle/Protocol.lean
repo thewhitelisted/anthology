@@ -55,6 +55,7 @@ def showReason : Reason → String
   | .accentForm => "accent-form"
   | .taken => "taken"
   | .heading => "heading"
+  | .failed => "failed"
 
 def showDecision : Decision → String
   | .keep => "KEEP"
@@ -103,6 +104,21 @@ def answer (line : String) : Option String :=
       headingNames s.text ++ editedNames s.text stem
     pure (answering keys names (String.intercalate " | "
       [showDecision d, showField (fieldAfter .confirm s d), showField (fieldAfter .leave s d)]))
+  | ["CLEAN", typedS, cutS] => do
+    let typed ← parseBytes typedS
+    let cut ← cutS.toNat?
+    pure (showBytes (cleanTitle (fun t => if t.length ≤ longestStem then t else t.take cut) typed))
+  | ["UNDO", keysS, wasS, textS, oldS, stemS] => do
+    let keys ← parseKeys keysS
+    let was ← parseBytes wasS
+    let text ← parseBytes textS
+    let old ← parseBytes oldS
+    let stem ← parseBytes stemS
+    let names := old :: stem :: headingNames was ++ headingNames text ++
+      (headingNames was).flatMap (editedNames text)
+    let edit := ⟨[old], [stem], was, text ++ [0]⟩
+    pure (answering keys names (((undoHeading (keys.volume false) [old] [stem] old stem [edit]
+      ⟨[stem], text, some text, false⟩).map showBytes).getD "NONE"))
   | _ => none
 
 def runLine (line : String) : String := (answer line).getD ("BAD " ++ line)
@@ -114,6 +130,11 @@ def runLine (line : String) : String := (answer line).getD ("BAD " ++ line)
   "RENAME 85 | 85 0 _ | 85 0 _"
 #guard runLine "DECIDE 84:116;85:117;84,46,109,100:1;85,46,109,100:2 0 0 1 1 84 85 85 84 - 84,46,109,100" =
   "REFUSE read-only | 85 1 read-only | 84 0 read-only"
+#guard runLine "DECIDE 84:116;85:117;84,46,109,100:1;85,46,109,100:2 0 1 0 1 84 85 85 84 - 84,46,109,100" =
+  "REFUSE indexing | 85 1 indexing | 85 0 indexing"
+#guard runLine "CLEAN 32,65,92,66,46,77,68 252" = "65,66"
+#guard runLine "UNDO 84:84;85:85 35,32,84 35,32,85,10,120 84 85" = "35,32,84,10,120"
+#guard runLine "UNDO 84:84;85:85;86:86 35,32,84 35,32,86 84 85" = "NONE"
 #guard runLine "nonsense" = "BAD nonsense"
 
 end AnthologyTitle

@@ -4,6 +4,7 @@ import AnthologyTitle.Lines
 import AnthologyTitle.Atx
 import AnthologyTitle.Headings
 import AnthologyTitle.Theorems
+import AnthologyTitle.Clean
 import AnthologyTitle.Commit
 import AnthologyTitle.Examples
 import AnthologyTitle.Wrong

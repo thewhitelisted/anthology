@@ -3,7 +3,8 @@ import AnthologyParse.Build
 
 namespace AnthologyTitle
 
-open AnthologyLinks (Bytes Name Path Volume Scan Note Edit Move Change Result renames rewriteVault)
+open AnthologyLinks (Bytes Name Path Volume Scan Note Edit Change Result Stray Skip Undone renames
+  rewriteVault undoNote undoSkip undo)
 open AnthologyParse.Model (toLines lineText isSpace indentOf nonspace atx)
 
 structure Policy where
@@ -26,9 +27,23 @@ structure Policy where
   stopsOnRefusal : Bool := true
   keepsMarkers : Bool := true
   readsBack : Bool := true
-  takesPlainNames : Bool := true
+  takesClosedNames : Bool := true
   recordsOriginal : Bool := true
   rewritesLinks : Bool := true
+  editsHeading : Bool := true
+  keepsNoteText : Bool := true
+  looksInFolder : Bool := true
+  keepsTypedWhileIndexing : Bool := true
+  writesRename : Bool := true
+  keepWritesNothing : Bool := true
+  reportsFailure : Bool := true
+  undoesHeading : Bool := true
+  undoKeepsTyping : Bool := true
+  undoesOnlyItsNote : Bool := true
+  stripsBackslash : Bool := true
+  leavesBlankEmpty : Bool := true
+  keepsOtherBytes : Bool := true
+  keepsBom : Bool := true
 deriving DecidableEq, Repr
 
 def Policy.correct : Policy := {}
@@ -106,21 +121,24 @@ def editHeadingWith (p : Policy) (v : Volume) (text : Bytes) (h : Heading) (stem
     Option Bytes :=
   let after := replaceHeading p text h stem
   if p.readsBack && (titleHeadingWith p v after stem).map (fun k => k.name after) != some stem then none
-  else if !p.takesPlainNames && stem.contains 32 then none
+  else if !p.takesClosedNames && endsWithHash stem then none
   else some after
 
 def dotMd : Bytes := [46, 109, 100]
 
 def fileName (stem : Name) : Name := stem ++ dotMd
 
-structure Situation where
+structure Request where
   before : Name
   typed : Bytes
   current : Name
-  folder : List Name
   writable : Bool
   indexReady : Bool
   movesAreSafe : Bool
+deriving DecidableEq, Repr
+
+structure Situation extends Request where
+  folder : List Name
   text : Bytes
 deriving DecidableEq, Repr
 
@@ -132,6 +150,7 @@ inductive Reason where
   | accentForm
   | taken
   | heading
+  | failed
 deriving DecidableEq, Repr
 
 inductive Decision where
@@ -182,12 +201,28 @@ def fieldAfterWith (p : Policy) (t : Trigger) (s : Situation) : Decision → Fie
   | .refuse why =>
     match t with
     | .confirm => ⟨if p.keepsTypedText then s.typed else s.current, true, some why⟩
-    | .leave => ⟨s.current, false, if p.saysWhyOnLeave then some why else none⟩
+    | .leave => ⟨if why == .indexing && p.keepsTypedWhileIndexing then s.typed else s.current, false,
+      if p.saysWhyOnLeave then some why else none⟩
 
 def notePath (folder : Path) (stem : Name) : Path := folder ++ [fileName stem]
 
-def titleChange (files : List Path) (folder : Path) (old stem : Name) : Change :=
-  renames files [⟨notePath folder old, notePath folder stem⟩] []
+def entriesIn (v : Volume) (folder : Path) (files : List Path) : List Name :=
+  files.filterMap (fun f =>
+    if (v.key f).take folder.length == v.key folder then f[folder.length]? else none)
+
+def textAt (notes : List Note) (at_ : Path) : Bytes :=
+  match notes.find? (fun n => n.path == at_) with
+  | some n => if n.onlineOnly then [] else n.text
+  | none => []
+
+def situationWith (p : Policy) (v : Volume) (files : List Path) (notes : List Note) (folder : Path)
+    (q : Request) : Situation :=
+  { q with
+    folder := if p.looksInFolder then entriesIn v folder files else []
+    text := textAt notes (notePath folder q.current) }
+
+def renameChange (files : List Path) (source target : Path) : Change :=
+  renames files [⟨source, target⟩] []
 
 def retext (at_ : Path) (text : Bytes) (n : Note) : Note :=
   if n.path == at_ then { n with text := text, indexed := n.indexed.map (fun _ => text) } else n
@@ -201,21 +236,70 @@ def plainRename (p : Policy) (scan : Scan) (v : Volume) (c : Change) (notes : Li
   else ⟨notes.map (fun n => { n with path := c.move n.path }), [], [], []⟩
 
 def retitleWith (p : Policy) (scan : Scan) (v : Volume) (files : List Path) (notes : List Note)
-    (folder : Path) (old stem : Name) : Option Result :=
-  let source := notePath folder old
-  let target := notePath folder stem
-  let r := plainRename p scan v (titleChange files folder old stem) notes
+    (source target : Path) (old stem : Name) : Option Result :=
+  let r := plainRename p scan v (renameChange files source target) notes
   match notes.find? (fun n => n.path == source), r.notes.find? (fun n => n.path == target) with
   | some was, some now =>
-    match titleHeadingWith p v now.text old with
-    | none => some r
-    | some h =>
-      if now.onlineOnly then none
-      else (editHeadingWith p v now.text h stem).map (fun text =>
-        { r with
-          notes := r.notes.map (retext target text)
-          edits := recordWith p source target was.text now.text text r.edits })
-  | _, _ => some r
+    if now.onlineOnly || !p.editsHeading then some r
+    else
+      match titleHeadingWith p v now.text old with
+      | none => some r
+      | some h =>
+        (editHeadingWith p v now.text h stem).map (fun edited =>
+          let text := if p.keepsNoteText then edited else []
+          { r with
+            notes := r.notes.map (retext target text)
+            edits := recordWith p source target was.text now.text text r.edits })
+  | _, _ => none
+
+def restoreNameWith (p : Policy) (v : Volume) (text : Bytes) (now : Heading) (name rest : Bytes) :
+    Bytes :=
+  (editHeadingWith p v text now name).getD
+    (text.take now.start ++ (name ++ rest) ++ text.drop now.lineStop)
+
+def undoHeadingWith (p : Policy) (v : Volume) (source target : Path) (old stem : Name)
+    (edits : List Edit) (n : Note) : Option Bytes :=
+  if !p.undoesHeading || (n.path != target && p.undoesOnlyItsNote) || n.onlineOnly ||
+      edits.any (fun e => e.intact n) then none
+  else
+    (edits.find? (fun e => e.old == source && e.new == target)).bind (fun e =>
+      (titleHeadingWith p v e.was old).bind (fun was =>
+        (titleHeadingWith p v n.text stem).map (fun now =>
+          if p.undoKeepsTyping then
+            restoreNameWith p v n.text now (was.name e.was) (slice e.was was.stop was.lineStop)
+          else e.was)))
+
+def undoNoteWith (p : Policy) (v : Volume) (c : Change) (source target : Path) (old stem : Name)
+    (edits : List Edit) (n : Note) : Note :=
+  let u := undoNote v c edits n
+  match undoHeadingWith p v source target old stem edits n with
+  | some text => { u with text := text, indexed := n.indexed.map (fun _ => text) }
+  | none => u
+
+def onlyHeadingChanged (v : Volume) (old stem : Name) (e : Edit) : Bool :=
+  match titleHeadingWith .correct v e.was old with
+  | some h => editHeadingWith .correct v e.was h stem == some e.wrote
+  | none => false
+
+def undoSkipWith (p : Policy) (v : Volume) (source target : Path) (old stem : Name)
+    (edits : List Edit) (notes : List Note) (e : Edit) : Option (Path × Skip) :=
+  if e.old == source && onlyHeadingChanged v old stem e &&
+      notes.any (fun n => (undoHeadingWith p v source target old stem edits n).isSome) then none
+  else undoSkip notes e
+
+def undoRetitleWith (p : Policy) (scan : Scan) (v : Volume) (files : List Path)
+    (source target : Path) (old stem : Name) (edits : List Edit) (recorded : List Stray)
+    (here visible visible' : List Path) (notes : List Note) : Option Undone :=
+  let c := renameChange files source target
+  (undo scan v c edits recorded here visible visible' notes).map (fun u =>
+    { u with
+      notes := notes.map (undoNoteWith p v c source target old stem edits)
+      skipped := edits.filterMap (undoSkipWith p v source target old stem edits notes) })
+
+inductive Disk where
+  | stopped
+  | moved
+deriving DecidableEq, Repr
 
 structure Committed where
   written : Option Result
@@ -223,23 +307,73 @@ structure Committed where
 deriving DecidableEq, Repr
 
 def commitWith (p : Policy) (scan : Scan) (v : Volume) (clean : Bytes → Name) (t : Trigger)
-    (s : Situation) (files : List Path) (notes : List Note) (folder : Path) : Committed :=
-  let write := retitleWith p scan v files notes folder s.current
+    (disk : Disk) (q : Request) (files : List Path) (notes : List Note) (folder : Path) :
+    Committed :=
+  let s := situationWith p v files notes folder q
+  let source := notePath folder q.current
+  let write := fun stem =>
+    retitleWith p scan v files notes source (notePath folder stem) q.current stem
   match decideWith p v clean s with
-  | .keep => ⟨none, fieldAfterWith p t s .keep⟩
+  | .keep =>
+    ⟨if p.keepWritesNothing then none else write (clean q.typed), fieldAfterWith p t s .keep⟩
   | .refuse why =>
-    ⟨if p.stopsOnRefusal then none else write (clean s.typed), fieldAfterWith p t s (.refuse why)⟩
+    ⟨if p.stopsOnRefusal then none else write (clean q.typed), fieldAfterWith p t s (.refuse why)⟩
   | .rename stem =>
-    match write stem with
-    | some r => ⟨some r, fieldAfterWith p t s (.rename stem)⟩
-    | none => ⟨none, fieldAfterWith p t s (.refuse .heading)⟩
+    if disk == .stopped then
+      ⟨none, fieldAfterWith p t s (if p.reportsFailure then .refuse .failed else .rename stem)⟩
+    else
+      match write stem with
+      | some r => ⟨if p.writesRename then some r else none, fieldAfterWith p t s (.rename stem)⟩
+      | none =>
+        ⟨none, fieldAfterWith p t s
+          (.refuse (if notes.any (fun n => n.path == source) then .heading else .failed))⟩
+
+def dropControls : Bytes → Bytes
+  | [] => []
+  | [b] => if b < 32 || b == 127 then [] else [b]
+  | b :: c :: rest =>
+    if b == 194 && 128 ≤ c && c ≤ 159 then dropControls rest
+    else if b < 32 || b == 127 then dropControls (c :: rest)
+    else b :: dropControls (c :: rest)
+
+def isForbidden (p : Policy) (b : UInt8) : Bool :=
+  b == 47 || b == 58 || (b == 92 && p.stripsBackslash) || (b == 35 && !p.keepsOtherBytes)
+
+def isEdge (b : UInt8) : Bool := b == 32 || b == 46
+
+def trimEnds (t : Bytes) : Bytes := (t.reverse.dropWhile isEdge).reverse
+
+def lowerByte (b : UInt8) : UInt8 := if 65 ≤ b && b ≤ 90 then b + 32 else b
+
+def withoutMd (t : Bytes) : Bytes :=
+  if (t.drop (t.length - 3)).map lowerByte == dotMd then trimEnds (t.take (t.length - 3)) else t
+
+def longestStem : Nat := 252
+
+def cleanTitleWith (p : Policy) (cut : Bytes → Bytes) (typed : Bytes) : Name :=
+  let allowed := (dropControls typed).filter (fun b => !isForbidden p b)
+  let stem := trimEnds (cut (withoutMd (trimEnds (allowed.dropWhile isEdge))))
+  if stem.isEmpty && !p.leavesBlankEmpty then [85, 110, 116, 105, 116, 108, 101, 100] else stem
+
+def bom : Bytes := [239, 187, 191]
+
+def afterBom (raw : Bytes) : Bytes := if raw.take 3 == bom then raw.drop 3 else raw
+
+def fileBytesWith (p : Policy) (raw text : Bytes) : Bytes :=
+  if raw.take 3 == bom && p.keepsBom then bom ++ text else text
 
 def firstHeading := firstHeadingWith .correct
 def titleHeading := titleHeadingWith .correct
 def editHeading := editHeadingWith .correct
 def decideTitle := decideWith .correct
 def fieldAfter := fieldAfterWith .correct
+def situationOf := situationWith .correct
 def retitle := retitleWith .correct
+def undoHeading := undoHeadingWith .correct
+def undoTitledNote := undoNoteWith .correct
+def undoRetitle := undoRetitleWith .correct
+def cleanTitle := cleanTitleWith .correct
+def fileBytes := fileBytesWith .correct
 def commit := commitWith .correct
 
 end AnthologyTitle

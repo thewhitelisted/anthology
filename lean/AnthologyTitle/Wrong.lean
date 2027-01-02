@@ -2,8 +2,9 @@ import AnthologyTitle.Examples
 
 namespace AnthologyTitle
 
+open AnthologyLinks (Path Result)
 open AnthologyLinks.Examples (b path insensitive sensitive scan)
-open Examples (clean situation notes files)
+open Examples (clean request situation notes files source target)
 
 theorem wrong_any_level_hides_a_subheading :
     ¬ HiddenLineIsOnlyTheTitle { onlyLevelOne := false } := by
@@ -60,10 +61,10 @@ theorem wrong_not_reading_back_loses_the_match :
   rw [none] at hk
   cases hk
 
-theorem wrong_fussy_edit_refuses_a_plain_name :
-    ¬ PlainNamesAlwaysFit { takesPlainNames := false } := by
+theorem wrong_fussy_edit_refuses_a_closing_hash :
+    ¬ PlainNamesAlwaysFit { takesClosedNames := false } := by
   intro h
-  have := h insensitive (b "# T") (b "T") (b "U V") ⟨0, 2, 3, 3⟩ (by decide +kernel)
+  have := h insensitive (b "# T") (b "T") (b "C#") ⟨0, 2, 3, 3⟩ (by decide +kernel)
     (by unfold PlainName; decide +kernel)
   revert this
   decide +kernel
@@ -136,49 +137,226 @@ theorem wrong_dropping_the_typed_text : ¬ RefusalKeepsTypedText { keepsTypedTex
   revert this
   decide +kernel
 
-theorem wrong_leaving_silently : ¬ LeavingRestoresAndSaysWhy { saysWhyOnLeave := false } := by
+theorem wrong_leaving_silently : ¬ LeavingSaysWhy { saysWhyOnLeave := false } := by
   intro h
   have := h insensitive clean { situation with typed := b "Taken" } .taken (by decide +kernel)
   revert this
   decide +kernel
 
-theorem wrong_writing_after_a_refusal :
-    ¬ MessageMeansNothingWritten { stopsOnRefusal := false } := by
+theorem wrong_dropping_the_name_while_indexing :
+    ¬ LeavingSaysWhy { keepsTypedWhileIndexing := false } := by
   intro h
-  have := h scan insensitive clean .confirm { situation with typed := b "Taken" } files notes
-    (path "a") (by decide +kernel)
+  have := h insensitive clean { situation with indexReady := false } .indexing (by decide +kernel)
   revert this
   decide +kernel
 
-theorem wrong_moving_without_links : ¬ SameAsPlainRename { rewritesLinks := false } := by
+def writes (p : Policy) (disk : Disk) (q : Request) : Bool :=
+  (commitWith p scan insensitive clean .confirm disk q files notes (path "a")).written.isSome
+
+def decides (p : Policy) (q : Request) : Decision :=
+  decideWith p insensitive clean (situationWith p insensitive files notes (path "a") q)
+
+theorem wrong_write {p : Policy} {q : Request} (h1 : writes p .moved q = true)
+    (h2 : ∀ stem, decides p q ≠ .rename stem) : ¬ CommitWritesExactlyTheRename p := by
   intro h
-  have hs : (retitleWith { rewritesLinks := false } scan insensitive files notes (path "a")
+  obtain ⟨r, hr⟩ := Option.isSome_iff_exists.1 h1
+  obtain ⟨_, stem, hs, _⟩ := (h scan insensitive clean .confirm .moved q files notes (path "a") r).1 hr
+  exact h2 stem hs
+
+theorem wrong_writing_after_a_refusal :
+    ¬ CommitWritesExactlyTheRename { stopsOnRefusal := false } := by
+  refine wrong_write (q := { request with writable := false })
+    (by decide +kernel) ?_
+  rw [show decides { stopsOnRefusal := false }
+    { request with writable := false } = .refuse .readOnly by decide +kernel]
+  simp
+
+theorem wrong_writing_an_unchanged_title :
+    ¬ CommitWritesExactlyTheRename { keepWritesNothing := false } := by
+  refine wrong_write (q := { request with before := b "Junk", typed := b "Junk" })
+    (by decide +kernel) ?_
+  rw [show decides { keepWritesNothing := false }
+    { request with before := b "Junk", typed := b "Junk" } = .keep by decide +kernel]
+  simp
+
+theorem wrong_never_writing : ¬ CommitWritesExactlyTheRename { writesRename := false } := by
+  intro h
+  have hs : (retitleWith { writesRename := false } scan insensitive files notes source target
       (b "Old") (b "New")).isSome := by decide +kernel
   obtain ⟨r, hr⟩ := Option.isSome_iff_exists.1 hs
-  have := (h scan insensitive files notes (path "a") (b "Old") (b "New") r hr).2.2.2.1
-  have differs : (retitleWith { rewritesLinks := false } scan insensitive files notes (path "a")
-      (b "Old") (b "New")).map (fun r => r.notes.filter (fun n =>
-        n.path != notePath (path "a") (b "New"))) ≠
-      some ((AnthologyLinks.rewriteVault scan insensitive
-        (titleChange files (path "a") (b "Old") (b "New")) notes).notes.filter (fun n =>
-          n.path != notePath (path "a") (b "New"))) := by decide +kernel
-  rw [hr] at differs
-  exact differs (congrArg some this)
+  have hw := (h scan insensitive clean .confirm .moved request files notes (path "a") r).2
+    ⟨rfl, b "New", by decide +kernel, hr⟩
+  have : writes { writesRename := false } .moved request = false := by decide +kernel
+  simp [writes, hw] at this
+
+theorem wrong_showing_the_new_name_without_writing :
+    ¬ CommitShowsWhatHappened { writesRename := false } := by
+  intro h
+  obtain ⟨why, hw⟩ := (h scan insensitive clean .confirm .moved request files notes (path "a")).2.2
+    (by unfold Unchanged; decide +kernel) (by decide +kernel)
+  have := congrArg Field.message hw
+  revert this
+  cases why <;> decide +kernel
+
+theorem wrong_hiding_a_failure : ¬ CommitShowsWhatHappened { reportsFailure := false } := by
+  intro h
+  obtain ⟨why, hw⟩ := (h scan insensitive clean .confirm .stopped request files notes (path "a")).2.2
+    (by unfold Unchanged; decide +kernel) (by decide +kernel)
+  have := congrArg Field.message hw
+  revert this
+  cases why <;> decide +kernel
+
+theorem wrong_calling_its_own_name_taken : ¬ CommitMessagesAreTrue { skipsItself := false } := by
+  intro h
+  obtain ⟨_, file, h1, h2, h3⟩ := h scan insensitive clean .confirm .moved
+    { request with typed := b "OLD" } files notes (path "a") .taken (by decide +kernel)
+  have only : ∀ f ∈ (situationOf insensitive files notes (path "a") request).folder,
+      f ≠ fileName (b "Old") → insensitive.key [f] ≠ insensitive.key [fileName (clean (b "OLD"))] := by
+    decide +kernel
+  exact only file h1 h2 h3
+
+def crowded : List AnthologyLinks.Note := Examples.note "a/New.md" "" :: notes
+
+def crowdedFiles : List Path := path "a/New.md" :: files
+
+def unseen : Option Result :=
+  (commitWith { looksInFolder := false } scan insensitive clean .confirm .moved request crowdedFiles
+    crowded (path "a")).written
+
+theorem wrong_not_looking_in_the_folder : ¬ CommitKeepsPathsApart { looksInFolder := false } := by
+  intro h
+  have shared : unseen.map (fun r => decide (r.notes.map (fun n => insensitive.key n.path)).Nodup) =
+      some false := by decide +kernel
+  cases hr : unseen with
+  | none => simp [hr] at shared
+  | some r =>
+    have inFiles : ∀ n ∈ crowded, n.path ∈ crowdedFiles := by decide +kernel
+    have distinct : (crowded.map (fun n => insensitive.key n.path)).Nodup := by decide +kernel
+    have apart := h scan insensitive clean .confirm .moved request crowdedFiles crowded (path "a") r
+      inFiles distinct hr
+    rw [hr, Option.map_some, Option.some.injEq, decide_eq_false_iff_not] at shared
+    exact shared apart
+
+theorem wrong_moving_without_links : ¬ SameAsPlainRename { rewritesLinks := false } := by
+  intro h
+  have hs : (retitleWith { rewritesLinks := false } scan insensitive files notes source target
+      (b "Old") (b "New")).isSome := by decide +kernel
+  have := (h scan insensitive files notes source target (b "Old") (b "New") _
+    (Option.some_get hs).symm).2.2.2.1
+  revert hs this
+  decide +kernel
+
+theorem wrong_follow {p : Policy}
+    (h : (retitleWith p scan insensitive files notes source target (b "Old") (b "New")).map
+      (fun r => r.notes[0]?.map (·.text)) ≠ some (some (b "# New\n[me](<New.md>)"))) :
+    ¬ HeadingFollowsTheName p := by
+  intro hp
+  let now := Examples.note "a/New.md" "# Old\n[me](<New.md>)"
+  have := (hp scan insensitive files notes source target (b "Old") (b "New") 0
+    (Examples.note "a/Old.md" "# Old\n[me](<Old.md>)") now (by decide +kernel) (by decide +kernel) rfl
+    (by decide +kernel) (by decide +kernel)).2
+  rw [show (if (Examples.note "a/Old.md" "# Old\n[me](<Old.md>)").onlineOnly then none
+    else titleHeading insensitive now.text (b "Old")) = some ⟨0, 2, 5, 5⟩ by decide +kernel] at this
+  have edited : editHeading insensitive now.text ⟨0, 2, 5, 5⟩ (b "New") =
+      some (b "# New\n[me](<New.md>)") := by decide +kernel
+  simp only [edited, Option.map_some] at this
+  apply h
+  have := congrArg (Option.map (Option.map (·.text))) this
+  simpa [Option.map_map, Function.comp_def] using this
+
+theorem wrong_wiping_the_note : ¬ HeadingFollowsTheName { keepsNoteText := false } :=
+  wrong_follow (by decide +kernel)
+
+theorem wrong_never_editing_the_heading : ¬ HeadingFollowsTheName { editsHeading := false } :=
+  wrong_follow (by decide +kernel)
 
 theorem wrong_recording_the_linked_text : ¬ OneUndoRestoresTheNote { recordsOriginal := false } := by
   intro h
-  have hs : (retitleWith { recordsOriginal := false } scan insensitive files notes (path "a")
+  have hs : (retitleWith { recordsOriginal := false } scan insensitive files notes source target
       (b "Old") (b "New")).isSome := by decide +kernel
-  obtain ⟨r, hr⟩ := Option.isSome_iff_exists.1 hs
-  obtain ⟨m, hm, _, _, ht⟩ := h scan insensitive files notes (path "a") (b "Old") (b "New") r 0
-    (Examples.note "a/Old.md" "# Old\n[me](<Old.md>)") (by decide +kernel) (by decide +kernel) hr rfl
+  have h0 : ((retitleWith { recordsOriginal := false } scan insensitive files notes source target
+      (b "Old") (b "New")).get hs).notes[0]? =
+      some (Examples.note "a/New.md" "# New\n[me](<New.md>)") := by revert hs; decide +kernel
+  obtain ⟨m, hm, _, _, ht⟩ := h scan insensitive files notes source target (b "Old") (b "New") _ 0
+    (Examples.note "a/Old.md" "# Old\n[me](<Old.md>)") (by decide +kernel) (by decide +kernel)
+    (Option.some_get hs).symm rfl (by decide +kernel)
+  have hn : m = Examples.note "a/New.md" "# New\n[me](<New.md>)" :=
+    Option.some.inj (hm.symm.trans h0)
+  subst hn
+  clear hm h0
+  revert hs ht
+  decide +kernel
+
+theorem wrong_undo {p : Policy}
+    (hs : (retitleWith p scan insensitive files notes source target (b "Old") (b "New")).isSome)
+    (hm : ((retitleWith p scan insensitive files notes source target (b "Old") (b "New")).get
+      hs).notes[0]? = some (Examples.note "a/New.md" "# New\n[me](<New.md>)"))
+    (ht : (undoNoteWith p insensitive (renameChange files source target) source target (b "Old")
+      (b "New") ((retitleWith p scan insensitive files notes source target (b "Old") (b "New")).get
+        hs).edits (Examples.note "a/New.md" "# New\n[me](<New.md>) x")).text ≠
+      b "# Old\n[me](<New.md>) x") :
+    ¬ UndoRestoresTheHeading p := by
+  intro h
+  have := (h scan insensitive files notes source target (b "Old") (b "New") _ 0
+    (Examples.note "a/Old.md" "# Old\n[me](<Old.md>)")
+    (Examples.note "a/New.md" "# New\n[me](<New.md>)")
+    (Examples.note "a/New.md" "# New\n[me](<New.md>) x") ⟨0, 2, 5, 5⟩ ⟨0, 2, 5, 5⟩
+    (by decide +kernel) (by decide +kernel) (Option.some_get hs).symm rfl (by decide +kernel) hm
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl rfl (by decide +kernel)).2.2
     (by decide +kernel)
-  have differs : (retitleWith { recordsOriginal := false } scan insensitive files notes (path "a")
-      (b "Old") (b "New")).bind (fun r => r.notes[0]?.map (fun m =>
-        (AnthologyLinks.undoNote insensitive (titleChange files (path "a") (b "Old") (b "New"))
-          r.edits m).text)) ≠ some (b "# Old\n[me](<Old.md>)") := by decide +kernel
-  rw [hr] at differs
-  simp only [Option.bind_some, hm, Option.map_some, ht] at differs
-  exact differs rfl
+  refine ht ((this.2.2 (by unfold PlainName; decide +kernel)).trans ?_)
+  decide +kernel
+
+theorem wrong_undo_gives_up_after_typing : ¬ UndoRestoresTheHeading { undoesHeading := false } :=
+  wrong_undo (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
+theorem wrong_undo_drops_what_was_typed : ¬ UndoRestoresTheHeading { undoKeepsTyping := false } :=
+  wrong_undo (by decide +kernel) (by decide +kernel) (by decide +kernel)
+
+theorem wrong_undo_edits_another_note : ¬ SameAsPlainUndo { undoesOnlyItsNote := false } := by
+  intro h
+  let edits : List AnthologyLinks.Edit := [⟨source, target, b "# Old", b "# New"⟩]
+  let now := [Examples.note "a/New.md" "# New", Examples.note "b.md" "# New"]
+  let paths := now.map (·.path)
+  have same := h scan insensitive files source target (b "Old") (b "New") edits [] paths paths files now
+  have differs : (undoRetitleWith { undoesOnlyItsNote := false } scan insensitive files source target
+      (b "Old") (b "New") edits [] paths paths files now).bind (·.notes[1]?) ≠
+      (AnthologyLinks.undo scan insensitive (renameChange files source target) edits [] paths paths
+        files now).bind (·.notes[1]?) := by decide +kernel
+  split at same
+  · rename_i h1 h2
+    rw [h1, h2] at differs
+    exact differs rfl
+  · rename_i h1 h2
+    rw [h1, h2] at differs
+    exact differs (same.2.2.2.1 1 (Examples.note "b.md" "# New") rfl (.inl (by decide +kernel)))
+  · exact same
+
+theorem cuts_take : Cuts (List.take longestStem) :=
+  fun t => ⟨List.take_prefix _ _, by simp; omega⟩
+
+theorem wrong_keeping_a_backslash : ¬ CleanNamesAreFileNames { stripsBackslash := false } := by
+  intro h
+  have := (h _ (b "a\\b") cuts_take).1 92 (by decide +kernel)
+  exact this.2.1 rfl
+
+theorem wrong_naming_a_blank_title : ¬ BlankTitlesStayEmpty { leavesBlankEmpty := false } := by
+  intro h
+  have := h _ (b " ") cuts_take (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_stripping_an_ordinary_byte : ¬ GoodNamesStay { keepsOtherBytes := false } := by
+  intro h
+  have := h id (b "C#") rfl (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
+theorem wrong_dropping_the_bom : ¬ FilesKeepTheirBom { keepsBom := false } := by
+  intro h
+  have := (h bom []).1
+  revert this
+  decide +kernel
 
 end AnthologyTitle

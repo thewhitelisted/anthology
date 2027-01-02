@@ -54,7 +54,7 @@ structure HeadingLine (w lead gap name tail : List Char) : Prop where
   name_ne : name ≠ []
   name_start : ∀ c, name.head? = some c → isSpace c = false
   name_end : EndsPlain isSpace name
-  closing : Closing tail
+  closing : Closing name tail
 
 theorem headingOfLine_shape {at_ : Nat} {l : List Char} {h : Heading}
     (hh : headingOfLine .correct at_ l = some h) (hb : (lineText l).all isSpace = false) :
@@ -90,7 +90,7 @@ theorem headingOfLine_shape {at_ : Nat} {l : List Char} {h : Heading}
       · cases hh
 
 theorem headingOfLine_of_shape {at_ : Nat} {l lead gap name tail : List Char}
-    (h : HeadingLine (lineText l) lead gap name tail) (hh : EndsPlain (· == '#') name) :
+    (h : HeadingLine (lineText l) lead gap name tail) :
     headingOfLine .correct at_ l = some ⟨at_, at_ + (lead.length + 1 + gap.length),
       at_ + (lead.length + 1 + gap.length + name.length), at_ + (lineText l).length⟩ := by
   unfold headingOfLine
@@ -107,7 +107,7 @@ theorem headingOfLine_of_shape {at_ : Nat} {l lead gap name tail : List Char}
     | nil => exact absurd rfl hn0
     | cons x n => simpa using hc
   have e3 := atx_level_one lead gap (name ++ tail) hg hg0 hr
-  rw [← List.append_assoc, atxEnd_closing _ name tail hn0 hnl hh ht] at e3
+  rw [← List.append_assoc, atxEnd_closing _ name tail hn0 hnl ht] at e3
   have hpos := List.length_pos_iff.2 hn0
   rw [e2, e3]
   simp only [Nat.not_le.2 hi, ↓reduceIte, beq_self_eq_true, Bool.true_or, Bool.true_and]
@@ -228,7 +228,7 @@ theorem firstHeading_of {text : Bytes} {x post : List (List Char)} {l lead gap n
     (hls : toLines (asChars text) = x ++ l :: post)
     (hk : frontmatterLines (x ++ l :: post) ≤ x.length)
     (hb : ∀ a ∈ x.drop (frontmatterLines (x ++ l :: post)), (lineText a).all isSpace = true)
-    (hl : HeadingLine (lineText l) lead gap name tail) (hh : EndsPlain (· == '#') name) :
+    (hl : HeadingLine (lineText l) lead gap name tail) :
     firstHeadingWith .correct text = some ⟨total x, total x + (lead.length + 1 + gap.length),
       total x + (lead.length + 1 + gap.length + name.length), total x + (lineText l).length⟩ := by
   unfold firstHeadingWith
@@ -247,7 +247,7 @@ theorem firstHeading_of {text : Bytes} {x post : List (List Char)} {l lead gap n
       rw [hn, List.take_append_of_le_length hk]
       simp only [total, ← List.sum_append, ← List.map_append, List.take_append_drop]
     rw [this]
-    exact headingOfLine_of_shape hl hh
+    exact headingOfLine_of_shape hl
 
 theorem lineText_all_blank {a : List Char} (h : (lineText a).all isSpace = true) :
     ∀ c ∈ a, isSpace c = true ∨ c = '\n' ∨ c = '\r' := by

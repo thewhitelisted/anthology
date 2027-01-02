@@ -127,40 +127,100 @@ theorem only_blank_lines_above_the_title : OnlyBlankLinesAboveTheTitle .correct 
   · rw [charOf_inj (b := 10) h1]; rfl
   · rw [charOf_inj (b := 13) h1]; rfl
 
-theorem plain_chars {stem : Name} (h : PlainName stem) :
-    NoBreak (asChars stem) ∧ asChars stem ≠ [] ∧
-    (∀ c, (asChars stem).head? = some c → isSpace c = false) ∧
-    EndsPlain isSpace (asChars stem) ∧ EndsPlain (· == '#') (asChars stem) := by
-  obtain ⟨h0, h1, h2, h3, h4⟩ := h
-  have sp : ∀ b ∈ stem, b ≠ 32 → isSpace (Char.ofNat b.toNat) = false := by
-    intro b hb hne
-    cases hs : isSpace (Char.ofNat b.toNat) with
-    | false => rfl
-    | true =>
-      rcases space_byte hs with rfl | rfl
-      · exact absurd rfl hne
-      · exact absurd (h4 _ hb) (by decide)
-  refine ⟨?_, by simpa [asChars] using h0, ?_, ?_, ?_⟩
-  · intro c hc
-    obtain ⟨b, hb, rfl⟩ := List.mem_map.1 hc
-    constructor
-    · intro e; rw [charOf_inj (b := 10) e] at hb; exact absurd (h4 _ hb) (by decide)
-    · intro e; rw [charOf_inj (b := 13) e] at hb; exact absurd (h4 _ hb) (by decide)
-  · intro c hc
-    simp only [asChars, List.head?_map, Option.map_eq_some_iff] at hc
-    obtain ⟨b, hb, rfl⟩ := hc
-    exact sp b (List.mem_of_head? hb) (by rintro rfl; exact h1 hb)
-  · intro c hc
-    simp only [asChars, List.getLast?_map, Option.map_eq_some_iff] at hc
-    obtain ⟨b, hb, rfl⟩ := hc
-    exact sp b (List.mem_of_getLast? hb) (by rintro rfl; exact h2 hb)
-  · intro c hc
-    simp only [asChars, List.getLast?_map, Option.map_eq_some_iff] at hc
-    obtain ⟨b, hb, rfl⟩ := hc
+theorem beforeHashes_split (stem : Name) :
+    ∃ hashes, stem = beforeHashes stem ++ hashes ∧ (∀ b ∈ hashes, b = 35) ∧
+      (beforeHashes stem).getLast? ≠ some 35 := by
+  refine ⟨(stem.reverse.takeWhile (· == 35)).reverse, ?_, ?_, ?_⟩
+  · rw [beforeHashes, ← List.reverse_append, List.takeWhile_append_dropWhile, List.reverse_reverse]
+  · intro b hb
+    have := List.all_eq_true.1 (List.all_takeWhile (p := (· == 35)) (l := stem.reverse)) b
+      (List.mem_reverse.1 hb)
+    simpa using this
+  · rw [beforeHashes, List.getLast?_reverse]
+    intro h
+    have := List.head?_dropWhile_not (· == (35 : UInt8)) stem.reverse
+    rw [h] at this
+    simp at this
+
+theorem ends_of_last {t : Bytes} {test : Char → Bool}
+    (h : ∀ b, t.getLast? = some b → test (Char.ofNat b.toNat) = false) :
+    EndsPlain test (asChars t) := by
+  intro c hc
+  simp only [asChars, List.getLast?_map, Option.map_eq_some_iff] at hc
+  obtain ⟨b, hb, rfl⟩ := hc
+  exact h b hb
+
+theorem not_space {b : UInt8} (h1 : b ≠ 32) (h2 : b ≠ 9) :
+    isSpace (Char.ofNat b.toNat) = false := by
+  cases hs : isSpace (Char.ofNat b.toNat) with
+  | false => rfl
+  | true => exact (space_byte hs).elim (fun h => absurd h h1) (fun h => absurd h h2)
+
+theorem not_closed {stem : Name} (h0 : stem ≠ []) (h1 : stem.getLast? ≠ some 32)
+    (h2 : stem.getLast? ≠ some 9) (h3 : closesHeading stem = false) :
+    NotClosed (asChars stem) := by
+  obtain ⟨hashes, hs, hh, hl⟩ := beforeHashes_split stem
+  have hplain : EndsPlain (· == '#') (asChars (beforeHashes stem)) := by
+    apply ends_of_last
+    intro b hb
     simp only [beq_eq_false_iff_ne]
     intro e
     rw [charOf_inj (b := 35) e] at hb
-    simp [endsWithHash, hb] at h3
+    exact hl hb
+  have hall : AllHash (asChars hashes) := by
+    intro c hc
+    obtain ⟨b, hb, rfl⟩ := List.mem_map.1 hc
+    rw [hh b hb]; rfl
+  have key : beforeHashes stem ≠ [] ∧ (beforeHashes stem).getLast? ≠ some 32 ∧
+      (beforeHashes stem).getLast? ≠ some 9 := by
+    by_cases hn : hashes = []
+    · rw [hn, List.append_nil] at hs
+      rw [← hs]; exact ⟨h0, h1, h2⟩
+    · have he : endsWithHash stem = true := by
+        obtain ⟨y, c, hy⟩ := (List.eq_nil_or_concat hashes).resolve_left hn
+        have hc := hh c (by simp [hy])
+        unfold endsWithHash
+        rw [hs, hy]; simp [hc]
+      simp only [closesHeading, he, Bool.true_and, Bool.or_eq_false_iff, beq_eq_false_iff_ne,
+        List.isEmpty_eq_false_iff] at h3
+      exact ⟨h3.1.1, h3.1.2, h3.2⟩
+  refine ⟨asChars (beforeHashes stem), asChars hashes, ?_, hall, by simpa [asChars] using key.1, ?_,
+    hplain⟩
+  · rw [← asChars_append, ← hs]
+  · apply ends_of_last
+    intro b hb
+    exact not_space (by rintro rfl; exact key.2.1 hb) (by rintro rfl; exact key.2.2 hb)
+
+theorem plain_chars {stem : Name} (h : PlainName stem) :
+    NoBreak (asChars stem) ∧ asChars stem ≠ [] ∧
+    (∀ c, (asChars stem).head? = some c → isSpace c = false) ∧
+    EndsPlain isSpace (asChars stem) ∧ NotClosed (asChars stem) := by
+  obtain ⟨h0, h1, h1', h2, h2', h3, h4⟩ := h
+  refine ⟨?_, by simpa [asChars] using h0, ?_, ?_, not_closed h0 h2 h2' h3⟩
+  · intro c hc
+    obtain ⟨b, hb, rfl⟩ := List.mem_map.1 hc
+    constructor
+    · intro e; exact (h4 _ hb).1 (charOf_inj (b := 10) e)
+    · intro e; exact (h4 _ hb).2 (charOf_inj (b := 13) e)
+  · intro c hc
+    simp only [asChars, List.head?_map, Option.map_eq_some_iff] at hc
+    obtain ⟨b, hb, rfl⟩ := hc
+    exact not_space (by rintro rfl; exact h1 hb) (by rintro rfl; exact h1' hb)
+  · apply ends_of_last
+    intro b hb
+    exact not_space (by rintro rfl; exact h2 hb) (by rintro rfl; exact h2' hb)
+
+theorem closing_noBreak {name tail : List Char} (h : Closing name tail) : NoBreak tail := by
+  obtain ⟨a, m, z, rfl, ha, hm, hz, _⟩ := h.parts
+  have sp : ∀ {l}, AllSpace l → NoBreak l := fun hl c hc =>
+    ⟨by rintro rfl; exact absurd (hl _ hc) (by decide),
+      by rintro rfl; exact absurd (hl _ hc) (by decide)⟩
+  intro c hc
+  simp only [List.mem_append] at hc
+  rcases hc with (hc | hc) | hc
+  · exact sp ha c hc
+  · rw [hm c hc]; exact ⟨by decide, by decide⟩
+  · exact sp hz c hc
 
 theorem slice_replaced (t stem : Bytes) (a b : Nat) (ha : a ≤ t.length) :
     slice (t.take a ++ stem ++ t.drop b) a (a + stem.length) = stem := by
@@ -170,27 +230,31 @@ theorem slice_replaced (t stem : Bytes) (a b : Nat) (ha : a ≤ t.length) :
   rw [h2, List.take_left]
   exact List.drop_left' h1
 
-theorem edited_heading {text : Bytes} {h : Heading} {stem : Name}
-    (hf : firstHeadingWith .correct text = some h) (hp : PlainName stem) :
-    ∃ k, firstHeadingWith .correct (text.take h.start ++ stem ++ text.drop h.stop) = some k ∧
-      k.name (text.take h.start ++ stem ++ text.drop h.stop) = stem := by
+theorem edited_line {text : Bytes} {h : Heading} {stem rest : Bytes}
+    (hf : firstHeadingWith .correct text = some h) (p1 : NoBreak (asChars stem))
+    (p2 : asChars stem ≠ []) (p3 : ∀ c, (asChars stem).head? = some c → isSpace c = false)
+    (p4 : EndsPlain isSpace (asChars stem)) (hc : Closing (asChars stem) (asChars rest)) :
+    ∃ k, firstHeadingWith .correct
+        (text.take h.start ++ (stem ++ rest) ++ text.drop h.lineStop) = some k ∧
+      k.start = h.start ∧ k.stop = h.start + stem.length ∧
+      k.lineStop = h.start + stem.length + rest.length ∧
+      k.name (text.take h.start ++ (stem ++ rest) ++ text.drop h.lineStop) = stem := by
   obtain ⟨x, l, post, lead, gap, nm, tail, f⟩ := firstHeading_found hf
   obtain ⟨e, hle, ht⟩ := text_of_found f
-  obtain ⟨p1, p2, p3, p4, p5⟩ := plain_chars hp
   obtain ⟨w, e', hl, hn, he, hall⟩ := toLines_edit f.lines
   have hw : lineText l = w := by rw [hl, lineText_line hn he]
   have hee : e' = e := List.append_cancel_left (hl.symm.trans (by rw [← hw]; exact hle))
   subst hee
   have hws := f.line.shape
   rw [hw] at hws
-  let w' := lead ++ '#' :: gap ++ asChars stem ++ tail
+  let w' := lead ++ '#' :: gap ++ asChars stem ++ asChars rest
   have hn' : NoBreak w' := by
-    intro c hc
-    simp only [w', List.mem_append] at hc
-    rcases hc with (hc | hc) | hc
-    · exact hn c (by rw [hws]; simp only [List.mem_append]; exact .inl (.inl hc))
-    · exact p1 c hc
-    · exact hn c (by rw [hws]; simp only [List.mem_append]; exact .inr hc)
+    intro c hc'
+    simp only [w', List.mem_append] at hc'
+    rcases hc' with (hc' | hc') | hc'
+    · exact hn c (by rw [hws]; simp only [List.mem_append]; exact .inl (.inl hc'))
+    · exact p1 c hc'
+    · exact closing_noBreak hc c hc'
   have hhead : w'.head? = w.head? := by
     rw [hws]; simp only [w']
     cases lead <;> simp
@@ -199,43 +263,102 @@ theorem edited_heading {text : Bytes} {h : Heading} {stem : Name}
   have htot := total_flatten x
   have hsum : x.flatten.length = (x.map List.length).sum := List.length_flatten
   have hst : h.start = (x.flatten ++ (lead ++ '#' :: gap)).length := by rw [f.at_]; simp; omega
-  have hsp : h.stop = (x.flatten ++ (lead ++ '#' :: gap) ++ nm).length := by
-    rw [f.at_]; simp; omega
+  have hsp : h.lineStop = (x.flatten ++ (lead ++ '#' :: gap ++ nm ++ tail)).length := by
+    rw [f.at_, List.length_append, ← f.line.shape]
+    simp only [htot]
   have t1 : asChars (text.take h.start) = x.flatten ++ (lead ++ '#' :: gap) := by
     rw [asChars, List.map_take, ← asChars, ht, hst]
     rw [show x.flatten ++ (lead ++ '#' :: gap ++ nm ++ tail ++ e') ++ post.flatten =
       (x.flatten ++ (lead ++ '#' :: gap)) ++ (nm ++ tail ++ e' ++ post.flatten) by simp,
       List.take_left]
-  have t2 : asChars (text.drop h.stop) = tail ++ e' ++ post.flatten := by
+  have t2 : asChars (text.drop h.lineStop) = e' ++ post.flatten := by
     rw [asChars, List.map_drop, ← asChars, ht, hsp]
     rw [show x.flatten ++ (lead ++ '#' :: gap ++ nm ++ tail ++ e') ++ post.flatten =
-      (x.flatten ++ (lead ++ '#' :: gap) ++ nm) ++ (tail ++ e' ++ post.flatten) by simp,
+      (x.flatten ++ (lead ++ '#' :: gap ++ nm ++ tail)) ++ (e' ++ post.flatten) by simp,
       List.drop_left]
-  have hafter : asChars (text.take h.start ++ stem ++ text.drop h.stop) =
+  have hafter : asChars (text.take h.start ++ (stem ++ rest) ++ text.drop h.lineStop) =
       x.flatten ++ (w' ++ e') ++ post.flatten := by
-    rw [asChars_append, asChars_append, t1, t2]; simp [w']
-  have hl' : HeadingLine (lineText (w' ++ e')) lead gap (asChars stem) tail := by
+    rw [asChars_append, asChars_append, asChars_append, t1, t2]; simp [w']
+  have hl' : HeadingLine (lineText (w' ++ e')) lead gap (asChars stem) (asChars rest) := by
     rw [hline']
-    refine ⟨rfl, f.line.lead_space, ?_, f.line.gap_space, f.line.gap_ne, p2, p3, p4, f.line.closing⟩
+    refine ⟨rfl, f.line.lead_space, ?_, f.line.gap_space, f.line.gap_ne, p2, p3, p4, hc⟩
     have hi := f.line.indent
     rw [f.line.shape] at hi
     rw [show lead ++ '#' :: gap ++ nm ++ tail = lead ++ '#' :: (gap ++ nm ++ tail) by simp] at hi
-    rw [show w' = lead ++ '#' :: (gap ++ asChars stem ++ tail) by simp [w'],
+    rw [show w' = lead ++ '#' :: (gap ++ asChars stem ++ asChars rest) by simp [w'],
       indentOf_lead lead (gap ++ nm ++ tail) _ '#' f.line.lead_space (by decide)]
     exact hi
   have hfence : isFence (w' ++ e') = isFence l := by
     rw [heading_not_fence hl', heading_not_fence f.line]
   have hk := frontmatterLines_edit x post hfence
   have res := firstHeading_of (x := x) (post := post) (l := w' ++ e') (hafter ▸ hlines)
-    (by rw [hk]; exact f.fences) (by rw [hk]; exact f.blank) hl' p5
-  refine ⟨_, res, ?_⟩
+    (by rw [hk]; exact f.fences) (by rw [hk]; exact f.blank) hl'
   have hle : h.start ≤ text.length := by
     have := congrArg List.length ht
     rw [asChars_length] at this
     rw [this, hst]; simp
-  have := slice_replaced text stem h.start h.stop hle
-  rw [f.at_] at this ⊢
-  simpa [Heading.name, asChars_length, Nat.add_assoc] using this
+  have hs : h.start = total x + (lead.length + 1 + gap.length) := by rw [f.at_]
+  refine ⟨_, res, hs.symm, by simp only [hs, asChars_length]; omega, ?_, ?_⟩
+  · simp only [hline', hs, w', List.length_append, List.length_cons, asChars_length]; omega
+  · have hh : (text.take h.start).length = h.start := by simp [hle]
+    have e2 : slice (text.take h.start ++ (stem ++ rest) ++ text.drop h.lineStop) h.start
+        (h.start + stem.length) = stem := by
+      unfold slice
+      rw [show text.take h.start ++ (stem ++ rest) ++ text.drop h.lineStop =
+        (text.take h.start ++ stem) ++ (rest ++ text.drop h.lineStop) by simp,
+        List.take_left' (by simp [hle]), List.drop_left' hh]
+    rw [hs] at e2
+    simpa only [Heading.name, hs, asChars_length, Nat.add_assoc] using e2
+
+theorem closing_of_slice {text : Bytes} {h : Heading}
+    (hf : firstHeadingWith .correct text = some h) :
+    NoBreak (asChars (h.name text)) ∧ asChars (h.name text) ≠ [] ∧
+    (∀ c, (asChars (h.name text)).head? = some c → isSpace c = false) ∧
+    EndsPlain isSpace (asChars (h.name text)) ∧
+    Closing (asChars (h.name text)) (asChars (slice text h.stop h.lineStop)) ∧
+    text.drop h.stop = slice text h.stop h.lineStop ++ text.drop h.lineStop := by
+  obtain ⟨x, l, post, lead, gap, nm, tail, f⟩ := firstHeading_found hf
+  obtain ⟨e, hle, ht⟩ := text_of_found f
+  obtain ⟨w, e', hl, hn, he, _⟩ := toLines_edit f.lines
+  have hw : lineText l = w := by rw [hl, lineText_line hn he]
+  have hws := f.line.shape
+  rw [hw] at hws
+  have htot := total_flatten x
+  have hsum : x.flatten.length = (x.map List.length).sum := List.length_flatten
+  have hlen : (lineText l).length = lead.length + 1 + gap.length + nm.length + tail.length := by
+    rw [f.line.shape]; simp; omega
+  have c1 : asChars (h.name text) = nm := by
+    apply chars_cut (x := x.flatten ++ (lead ++ '#' :: gap)) (z := tail ++ e ++ post.flatten)
+      (by rw [ht]; simp)
+    · rw [f.at_]; simp; omega
+    · rw [f.at_]; simp; omega
+  have c2 : asChars (slice text h.stop h.lineStop) = tail := by
+    apply chars_cut (x := x.flatten ++ (lead ++ '#' :: gap ++ nm)) (z := e ++ post.flatten)
+      (by rw [ht]; simp)
+    · rw [f.at_]; simp; omega
+    · rw [f.at_]; simp; omega
+  rw [c1, c2]
+  refine ⟨?_, f.line.name_ne, f.line.name_start, f.line.name_end, f.line.closing, ?_⟩
+  · intro c hc
+    exact hn c (by rw [hws]; simp [hc])
+  · have hsl : h.stop ≤ h.lineStop := by rw [f.at_]; simp only; omega
+    have := List.take_append_drop (h.lineStop - h.stop) (text.drop h.stop)
+    rw [List.drop_drop, show h.stop + (h.lineStop - h.stop) = h.lineStop by omega] at this
+    rw [slice, List.drop_take]
+    exact this.symm
+
+theorem edited_heading {text : Bytes} {h : Heading} {stem : Name}
+    (hf : firstHeadingWith .correct text = some h) (hp : PlainName stem) :
+    ∃ k, firstHeadingWith .correct (text.take h.start ++ stem ++ text.drop h.stop) = some k ∧
+      k.name (text.take h.start ++ stem ++ text.drop h.stop) = stem := by
+  obtain ⟨p1, p2, p3, p4, p5⟩ := plain_chars hp
+  obtain ⟨_, _, _, _, ⟨a, m, z, ht, ha, hm, hz, hma, _⟩, hdrop⟩ := closing_of_slice hf
+  obtain ⟨k, hk, _, _, _, hn⟩ := edited_line (rest := slice text h.stop h.lineStop) hf p1 p2 p3 p4
+    ⟨a, m, z, ht, ha, hm, hz, hma, fun _ => p5⟩
+  have e : text.take h.start ++ stem ++ text.drop h.stop =
+      text.take h.start ++ (stem ++ slice text h.stop h.lineStop) ++ text.drop h.lineStop := by
+    rw [hdrop]; simp
+  exact ⟨k, by rw [e]; exact hk, by rw [e]; exact hn⟩
 
 theorem plain_names_always_fit : PlainNamesAlwaysFit .correct := by
   intro v text name stem h hh hp
@@ -335,7 +458,7 @@ theorem own_headings_are_found : OwnHeadingsAreFound .correct := by
   have hl : HeadingLine (lineText (w ++ ['\n'])) [] [' '] (asChars stem) [] := by
     rw [hlt]
     refine ⟨by simp [w], by simp [AllSpace], ?_, by simp [AllSpace, isSpace], by simp, p2, p3, p4,
-      ⟨[], [], [], rfl, by simp [AllSpace], by simp [AllHash], by simp [AllSpace], by simp⟩⟩
+      ⟨[], [], [], rfl, by simp [AllSpace], by simp [AllHash], by simp [AllSpace], by simp, fun _ => p5⟩⟩
     have := indentOf_lead [] [] (' ' :: asChars stem) '#' (by simp [AllSpace]) (by decide)
     simp only [List.nil_append] at this
     simp only [w]
@@ -365,7 +488,7 @@ theorem own_headings_are_found : OwnHeadingsAreFound .correct := by
           rw [List.length_eq_zero_iff.1 this.symm] at hlast
           simp at hlast)
   obtain ⟨x, h1, h2, h3⟩ := hx
-  have res := firstHeading_of h1 (by omega) (by rw [h3]; simp) hl p5
+  have res := firstHeading_of h1 (by omega) (by rw [h3]; simp) hl
   rw [Option.isSome_iff_exists]
   refine ⟨_, titleHeading_iff.2 ⟨res, ?_⟩⟩
   rw [← hkey]
