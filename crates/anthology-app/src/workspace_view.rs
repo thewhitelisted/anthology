@@ -17,7 +17,7 @@ use gpui::{
     FontFeatures, FontWeight, IntoElement, KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton,
     MouseMoveEvent, MouseUpEvent, OsAction, ScrollHandle, ScrollWheelEvent, SharedString,
     Subscription, Task, Window, WindowControlArea, actions, div, ease_out_quint, font, prelude::*,
-    px,
+    px, relative,
 };
 use jiff::civil::Date;
 
@@ -54,9 +54,9 @@ use crate::line_input::{LineEditOutcome, LineInput};
 use crate::links_ui::{
     LinkDestination, LinkPickerContext, LinkPickerItem, LinkPickerState, RenameError,
     RenameModalState, RenameOutcome, create_note_in_folder, find_external_url_at_caret,
-    find_link_at_caret, format_note_link, format_url_link, is_external_url,
+    find_link_at_caret, format_note_link, format_url_link, is_external_url, link_picker_start,
     rename_folder_in_vault_to_rel, rename_non_markdown_file_in_vault_to_rel, rename_note_in_vault,
-    rename_note_in_vault_to_rel, resolve_ex_edit_path, undo_rename_in_vault,
+    rename_note_in_vault_to_rel, resolve_ex_edit_path, undo_rename_in_vault, with_label_as_written,
 };
 use crate::note_views::NoteView;
 use crate::quick_open::{QuickOpenMode, QuickOpenState};
@@ -129,8 +129,8 @@ mod launch;
 mod snippet_helpers;
 
 use snippet_helpers::{
-    empty_modal_row, normalize_path_for_match, render_backlink_snippet, render_highlighted_chars,
-    render_search_snippet, visible_window,
+    empty_modal_row, normalize_path_for_match, one_line, render_backlink_snippet,
+    render_highlighted_chars, render_search_snippet, visible_window,
 };
 pub(crate) use snippet_helpers::{printable_input, render_line_input_text};
 
@@ -3065,46 +3065,15 @@ impl WorkspaceView {
         if self.vault.is_none() {
             return;
         }
-        let Some((context, initial_query)) = editor.update(cx, |ed, _| {
-            let state = ed.state();
-            let sel_range = state.selected_range();
-            if !sel_range.is_empty() {
-                let text = state.selected_text().unwrap_or_default();
-                if text.contains('\n') {
-                    return None;
-                }
-                return Some((
-                    LinkPickerContext::WrapSelection {
-                        range: sel_range,
-                        label: text,
-                    },
-                    String::new(),
-                ));
-            }
-            let caret = state.selection().head;
-            let full_text = state.text();
-            if let Some(existing) = find_link_at_caret(&full_text, state.document(), caret) {
-                return Some((
-                    LinkPickerContext::EditLink {
-                        outer: existing.outer,
-                        label: existing.label,
-                    },
-                    existing.target,
-                ));
-            }
-            Some((
-                LinkPickerContext::InsertAtCaret { offset: caret },
-                String::new(),
-            ))
-        }) else {
+        let Some((context, initial_query)) =
+            editor.update(cx, |ed, _| link_picker_start(&ed.state()))
+        else {
             return;
         };
         self.capture_modal_return_focus(window);
-        let target_folder_rel = self
-            .active_link_base_rel(cx)
-            .and_then(|rel| rel.parent().map(Path::to_path_buf))
-            .unwrap_or_default();
+        let target_folder_rel = editor.read(cx).current_folder_rel();
         self.modal_input.set_text(initial_query.clone());
+        self.modal_input.select_all();
         self.modal_scroll_accum = 0.0;
         let Some(vault) = self.vault.as_deref() else {
             return;
@@ -3988,7 +3957,12 @@ impl WorkspaceView {
                         state.selected_create_note_title().map(str::to_owned)
                         && let Some(root) = self.vault.as_ref().map(|v| v.root().to_path_buf())
                     {
-                        match create_note_in_folder(&root, Path::new(""), &title) {
+                        let folder = self
+                            .focused_editor()
+                            .filter(|_| !self.agenda.is_open())
+                            .map(|editor| editor.read(cx).current_folder_rel())
+                            .unwrap_or_default();
+                        match create_note_in_folder(&root, &folder, &title) {
                             Ok(created) => {
                                 self.sidebar.file_tree_mut().refresh(self.vault.as_deref());
                                 self.open_note_path(&created.rel_path, split, None, window, cx);
@@ -4038,6 +4012,7 @@ impl WorkspaceView {
                         (*trigger_start..*trigger_start, None)
                     }
                 };
+                let edits_link = matches!(state.context(), LinkPickerContext::EditLink { .. });
                 let replacement = match state.selected_item() {
                     Some(LinkPickerItem::Note(m)) => {
                         let label = explicit_label.as_deref().unwrap_or(&m.entry.title);
@@ -4071,6 +4046,12 @@ impl WorkspaceView {
                         }
                     }
                     None => None,
+                };
+                let replacement = match explicit_label {
+                    Some(label) if edits_link => {
+                        replacement.map(|link| with_label_as_written(link, &label))
+                    }
+                    _ => replacement,
                 };
                 if let (Some(link_text), Some(editor)) = (
                     replacement,
@@ -6850,7 +6831,10 @@ impl WorkspaceView {
                                 )
                             })
                             .when(!query.is_empty() && modal_has_selection, |el| {
-                                el.text_color(theme.text)
+                                el.min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_color(theme.text)
                                     .when(!modal_sel_before.is_empty(), |el| {
                                         el.child(SharedString::from(modal_sel_before.clone()))
                                     })
@@ -7405,7 +7389,8 @@ impl WorkspaceView {
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.accent)
                                         .child(Icon::Link.render(14.0, theme.accent))
-                                        .child(SharedString::from(format!("Link to {url}"))),
+                                        .min_w_0()
+                                        .child(one_line(format!("Link to {url}"))),
                                 ),
                             LinkPickerItem::Note(m) => div()
                                 .id(("link-picker-note", abs_idx))
@@ -7488,12 +7473,15 @@ impl WorkspaceView {
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(theme.accent)
                                         .child(Icon::FileText.render(14.0, theme.accent))
-                                        .child(SharedString::from(format!(
-                                            "Create note \"{raw_title}\""
-                                        ))),
+                                        .min_w_0()
+                                        .child(one_line(format!("Create note \"{raw_title}\""))),
                                 )
                                 .child(
                                     div()
+                                        .flex_none()
+                                        .max_w(relative(0.5))
+                                        .pl(px(12.0))
+                                        .truncate()
                                         .text_size(px(12.0))
                                         .text_color(theme.text_muted)
                                         .child(SharedString::from(
@@ -7564,7 +7552,7 @@ impl WorkspaceView {
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.text)
                         .child(Icon::Link.render(13.0, theme.accent))
-                        .child(SharedString::from(header_text)),
+                        .child(one_line(header_text)),
                 )
             })
             .child(input_row)

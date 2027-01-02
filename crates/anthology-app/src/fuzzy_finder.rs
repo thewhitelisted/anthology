@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
+use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 
 use crate::vault::{EntryKind, VaultSource};
@@ -74,6 +74,21 @@ pub fn collect_vault_notes(vault: &dyn VaultSource) -> Vec<FileEntry> {
 }
 
 pub fn rank_files(entries: &[FileEntry], query: &str) -> Vec<FileMatch> {
+    let pattern = Pattern::parse(query.trim(), CaseMatching::Smart, Normalization::Smart);
+    rank_by(entries, query, &pattern)
+}
+
+pub fn rank_files_literally(entries: &[FileEntry], query: &str) -> Vec<FileMatch> {
+    let pattern = Pattern::new(
+        query.trim(),
+        CaseMatching::Smart,
+        Normalization::Smart,
+        AtomKind::Fuzzy,
+    );
+    rank_by(entries, query, &pattern)
+}
+
+fn rank_by(entries: &[FileEntry], query: &str, pattern: &Pattern) -> Vec<FileMatch> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         let mut results: Vec<FileMatch> = entries
@@ -90,7 +105,6 @@ pub fn rank_files(entries: &[FileEntry], query: &str) -> Vec<FileMatch> {
     }
 
     let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
-    let pattern = Pattern::parse(trimmed, CaseMatching::Smart, Normalization::Smart);
     let mut utf32_buf = Vec::new();
     let mut indices = Vec::new();
     let mut matches = Vec::new();

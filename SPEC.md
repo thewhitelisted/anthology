@@ -57,7 +57,7 @@ After MVP (still v1):
 
 * **Link form:** relative, angle-bracketed: `[label](<../Projects/My Note.md>)`. Renames/moves rewrite links **into** and **out of** the moved file.
 * **Frontmatter:** YAML frontmatter supported; hidden in live preview on inactive lines. `tags:` and `aliases:` are indexed.
-* **New note location:** same folder as the current note; if no note is focused (e.g. Agenda), vault root.
+* **New note location:** same folder as the current note, also for notes created from ⌘P, ⌘K and `[[` (a draft uses the folder it will be saved in); if no note is focused (e.g. Agenda), vault root.
 * **Filenames & note creation:** title as typed (`My Note.md`), with the raw title kept as the `# Title` heading. Sanitization strips `/`, `:`, control characters, and leading/trailing `.` and spaces; strips trailing `.md` case-insensitively and re-trims trailing `.` and spaces after both `.md` stripping and UTF-8/grapheme-safe truncation so `<stem><suffix>.md <= 255` bytes; applies `"Untitled"` fallback last if empty. Collisions are checked case- and Unicode-fold-insensitively using the vault's filename normalizer (so creation, links, and the watcher agree) and append ` 2`, ` 3`, … . Files are always created atomically via `O_CREAT | O_EXCL` (`create_new(true)`) with `EEXIST` retry (` 2`, ` 3`, …) so concurrent external writes cannot be overwritten.
 
 ### Tasks
@@ -336,7 +336,7 @@ Structural jump motions (Normal & Visual, accept counts; chosen to avoid conflic
   * `gF` — preserved with standard Vim semantics (follow note link under cursor and jump to a trailing `:line` number if present).
   * `Ctrl-W f` / `Ctrl-W gf` — follow note link under cursor in a split / new tab (standard Vim).
   * `gx` — open **external URL** under cursor in the default browser.
-  * `gl` — same as `⌘K` (in Visual: link selection; in Normal: edit link under cursor, or insert link at cursor).
+  * `gl` — same as `⌘K` (in Visual: link the highlighted text, then return to Normal; in Normal: edit link under cursor, or insert link at cursor).
   * `Enter` keeps standard Vim behavior (first non-blank character of next line).
 * **`<Space>` Leader** (default leader `" "`, configurable; active only in the editor in Normal and Visual mode, so in the Agenda, File Tree and other panels `␣` keeps its own meaning, e.g. Done in the Agenda; all task actions live under `<Space>t` without claiming top-level keys):
   * **Tasks (`<Space>t`):** `<Space>tt` toggle done (identical semantics to `⌘↩`, see "Tasks" above), `<Space>tc` cancel (`[-]`, `⌥⌘↩`), `<Space>tl` line ↔ task (`⌘L`), `<Space>tb` line ↔ bullet (`⇧⌘L`), `<Space>td` defer +1d (`@sched`), `<Space>tD` open `@` date popover, `<Space>tp` cycle priority (`none` → `!high` → `!med` → `!low` → `none`), `<Space>tf` fix invalid token on line. All `<Space>t` mutations support Visual selections as a single atomic undoable transaction.

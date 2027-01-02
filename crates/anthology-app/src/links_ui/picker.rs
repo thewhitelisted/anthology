@@ -1,7 +1,7 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use crate::fuzzy_finder::{FileEntry, FileMatch, collect_vault_notes, rank_files};
+use crate::fuzzy_finder::{FileEntry, FileMatch, collect_vault_notes, rank_files_literally};
 use crate::vault::VaultSource;
 
 use super::{detect_url, preview_new_note_rel_path};
@@ -187,7 +187,7 @@ impl LinkPickerState {
         if let Some(url) = &detected_url {
             self.items.push(LinkPickerItem::Url(url.clone()));
         }
-        let matches = rank_files(&self.files, trimmed);
+        let matches = rank_files_literally(&self.files, trimmed);
         let has_exact = !trimmed.is_empty()
             && matches.iter().any(|m| {
                 m.entry.title.eq_ignore_ascii_case(trimmed)

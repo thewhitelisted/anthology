@@ -12,6 +12,10 @@ use crate::theme::EditorTheme;
 
 use super::{MODAL_ROW_H, MODAL_VISIBLE_ROWS};
 
+pub(super) fn one_line(text: String) -> impl IntoElement {
+    div().truncate().child(SharedString::from(text))
+}
+
 pub(super) fn empty_modal_row(theme: &EditorTheme, message: &'static str) -> impl IntoElement {
     div()
         .flex()
