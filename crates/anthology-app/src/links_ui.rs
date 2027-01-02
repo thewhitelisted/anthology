@@ -753,6 +753,8 @@ pub enum RenameError {
     InvalidPath(String),
     Unchanged,
     SaveFailed(String),
+    Conflicted { note: String },
+    DeletedOnDisk { note: String },
     Move(MoveError),
     Io(io::Error),
 }
@@ -766,6 +768,13 @@ impl fmt::Display for RenameError {
             Self::SaveFailed(reason) => {
                 write!(f, "cannot rename before saving open notes: {reason}")
             }
+            Self::Conflicted { note } => {
+                write!(f, "Choose a version of \"{note}\" before renaming")
+            }
+            Self::DeletedOnDisk { note } => write!(
+                f,
+                "\"{note}\" was deleted on disk. Save or close it before renaming."
+            ),
             Self::Move(err) => write!(f, "{err}"),
             Self::Io(err) => write!(f, "{err}"),
         }

@@ -4,8 +4,7 @@ use std::process::Command;
 use std::time::Duration;
 
 pub const DEFAULT_AUTOSAVE_DELAY: Duration = Duration::from_millis(300);
-pub const CONFLICT_BANNER_TEXT: &str =
-    "This note changed on disk while you had unsaved edits. Nothing is lost until you choose.";
+pub const CONFLICT_BANNER_TEXT: &str = "This note changed on disk while you were editing.";
 pub const DELETED_BANNER_TEXT: &str = "Deleted on disk";
 pub const DELETED_CLOSE: &str = "Cannot close: note was deleted on disk";
 pub const DOWNLOADING_TEXT: &str = "Downloading from iCloud\u{2026}";

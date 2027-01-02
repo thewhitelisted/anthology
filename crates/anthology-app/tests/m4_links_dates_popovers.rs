@@ -12,7 +12,8 @@ use anthology_app::{
 use anthology_parse::parse;
 use anthology_vim::{CommandName, Invocation, Mode};
 use gpui::{
-    AppContext, Entity, EntityInputHandler, TestAppContext, VisualContext, VisualTestContext,
+    AppContext, Bounds, Entity, EntityInputHandler, Pixels, TestAppContext, VisualContext,
+    VisualTestContext, px, size,
 };
 use jiff::civil::{Date, date};
 
@@ -668,4 +669,105 @@ fn file_rename_aborts_without_data_loss_when_dirty_tab_has_disk_conflict(cx: &mu
         focused_text(&workspace, cx).contains("UNSAVED USER EDIT"),
         "in-memory unsaved edits must not be overwritten"
     );
+
+    let blocked = cx
+        .update_window(cx.window_handle(), |_, window, app| {
+            workspace.update(app, |ws, cx| {
+                ws.rename_active_note("archive/conflict.md", window, cx)
+            })
+        })
+        .expect("update window")
+        .expect_err("an open conflict blocks the rename");
+    assert_eq!(
+        blocked.to_string(),
+        "Choose a version of \"core.md\" before renaming"
+    );
+}
+
+#[gpui::test]
+fn a_blocked_rename_names_the_first_blocking_note_and_what_to_do(cx: &mut TestAppContext) {
+    let dir = seed_vault();
+    let (workspace, cx) = open_workspace(cx, dir.path(), Some("projects/core.md"));
+    let core = workspace
+        .read_with(cx, |ws, _| ws.focused_editor().cloned())
+        .expect("core");
+    workspace.update_in(cx, |ws, window, cx| {
+        assert!(ws.open_note_path(Path::new("journal/daily.md"), false, None, window, cx));
+    });
+    let daily = workspace
+        .read_with(cx, |ws, _| ws.focused_editor().cloned())
+        .expect("daily");
+    let rename = |cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |ws, window, cx| {
+            ws.rename_note_path(Path::new("projects/alpha.md"), "beta", window, cx)
+                .expect_err("blocked")
+                .to_string()
+        })
+    };
+    let deleted =
+        |note: &str| format!("\"{note}\" was deleted on disk. Save or close it before renaming.");
+
+    daily.update(cx, |ed, _| ed.state().mark_deleted_on_disk());
+    assert_eq!(rename(cx), deleted("daily.md"));
+
+    core.update(cx, |ed, _| {
+        ed.state().trigger_external_conflict(b"# Other\n".to_vec());
+    });
+    assert_eq!(
+        rename(cx),
+        "Choose a version of \"core.md\" before renaming"
+    );
+
+    core.update(cx, |ed, _| ed.state().mark_deleted_on_disk());
+    daily.update(cx, |ed, _| {
+        ed.state().trigger_external_conflict(b"# Other\n".to_vec());
+    });
+    assert_eq!(rename(cx), deleted("core.md"));
+    assert!(dir.path().join("projects/alpha.md").is_file());
+}
+
+fn popover_part(cx: &mut VisualTestContext, part: &'static str) -> Option<Bounds<Pixels>> {
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    cx.debug_bounds(part)
+}
+
+#[gpui::test]
+fn a_typed_at_sign_shows_date_examples_in_a_row_as_tall_as_a_parsed_date(cx: &mut TestAppContext) {
+    let dir = seed_vault();
+    let (workspace, cx) = open_workspace(cx, dir.path(), Some("projects/alpha.md"));
+    cx.simulate_window_resize(cx.window_handle(), size(px(1000.0), px(800.0)));
+    let editor = workspace
+        .read_with(cx, |ws, _| ws.focused_editor().cloned())
+        .expect("editor");
+    let caret = focused_text(&workspace, cx)
+        .find("Ship feature ")
+        .expect("task")
+        + "Ship feature ".len();
+    editor.update(cx, |ed, cx| ed.jump_to_offset(caret, cx));
+
+    type_into_focused_editor(&workspace, cx, "@");
+    assert!(popover_part(cx, "date-popover-examples").is_some());
+    let calendar = popover_part(cx, "date-popover-calendar").expect("calendar");
+
+    type_into_focused_editor(&workspace, cx, "tomorrow");
+    editor.read_with(cx, |ed, _| {
+        assert_eq!(ed.inline_popover_date_query(), Some("tomorrow"));
+    });
+    let parsed = popover_part(cx, "date-popover-calendar").expect("calendar");
+    assert_eq!(parsed.origin.y, calendar.origin.y);
+}
+
+#[gpui::test]
+fn an_empty_date_field_leaves_the_examples_to_its_placeholder(cx: &mut TestAppContext) {
+    let dir = seed_vault();
+    let (workspace, cx) = open_workspace(cx, dir.path(), Some("projects/alpha.md"));
+    cx.simulate_window_resize(cx.window_handle(), size(px(1000.0), px(800.0)));
+    let editor = workspace
+        .read_with(cx, |ws, _| ws.focused_editor().cloned())
+        .expect("editor");
+    editor.update(cx, |ed, cx| ed.open_date_popover(cx));
+
+    assert!(popover_part(cx, "date-popover-calendar").is_some());
+    assert!(popover_part(cx, "date-popover-examples").is_none());
 }

@@ -184,6 +184,7 @@ const ENTER_KEY: &str = "enter";
 const TAB_KEY: &str = "tab";
 const BACKSPACE_KEY: &str = "backspace";
 const ESCAPE_KEY: &str = "escape";
+const DATE_EXAMPLES: &str = "tomorrow, +3d, every 2w\u{2026}";
 
 pub fn bind_editor_keys(cx: &mut App) {
     cx.bind_keys(editor_key_bindings());
@@ -5064,25 +5065,14 @@ impl EditorView {
 
                 let preview = date_pop.preview();
                 let preview_block = match preview {
-                    DatePopoverPreview::Empty => div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
+                    DatePopoverPreview::Empty if date_pop.is_inline() => div()
+                        .debug_selector(|| "date-popover-examples".to_owned())
                         .px(px(12.0))
                         .py(px(6.0))
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme.text_secondary)
-                                .child("Type a date (tomorrow, +3d, every 2w)"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(theme.text_muted)
-                                .child("or pick a day below"),
-                        ),
+                        .text_size(px(13.5))
+                        .text_color(theme.text_muted)
+                        .child(DATE_EXAMPLES),
+                    DatePopoverPreview::Empty => div(),
                     DatePopoverPreview::Valid {
                         header,
                         canonical_token,
@@ -5133,12 +5123,6 @@ impl EditorView {
                                             .text_color(theme.text_muted)
                                             .child(SharedString::from(message)),
                                     ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(theme.text_muted)
-                                    .child("\u{21A9} does nothing until it parses"),
                             );
                         if !suggestions.is_empty() {
                             let mut pills =
@@ -5191,6 +5175,7 @@ impl EditorView {
                 let cells = date_pop.calendar_cells();
 
                 let cal_header = div()
+                    .debug_selector(|| "date-popover-calendar".to_owned())
                     .flex()
                     .flex_row()
                     .items_center()
@@ -5395,7 +5380,7 @@ impl EditorView {
                                         div()
                                             .pl(px(2.0))
                                             .text_color(theme.text_muted)
-                                            .child("tomorrow, +3d, every 2w\u{2026}"),
+                                            .child(DATE_EXAMPLES),
                                     )
                             } else if input.has_selection() {
                                 let sel = input.selection();
@@ -5706,7 +5691,7 @@ impl EditorView {
                 .child(
                     div()
                         .text_color(theme.text_secondary)
-                        .child("Disk \u{2192} Your buffer (Keep mine keeps + lines)"),
+                        .child("\u{2212} on disk   + yours"),
                 )
                 .child(
                     div()

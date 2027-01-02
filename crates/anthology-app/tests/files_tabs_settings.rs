@@ -346,6 +346,28 @@ fn workspace_new_folder_starts_inline_rename_and_folder_rename_rewrites_links(
     });
 }
 
+fn trash_sheet_shows(cx: &mut TestAppContext, entry: &str, is_folder: bool) -> bool {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::create_dir_all(dir.path().join("Docs")).expect("mkdir");
+    fs::write(dir.path().join("Keep.md"), "# Keep\n").expect("write keep");
+    let (ws, cx) = open_vault_workspace(cx, dir.path(), None);
+    ws.update_in(cx, |ws, window, cx| {
+        ws.request_trash_entry(PathBuf::from(entry), is_folder, window, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("confirm-trash-sheet").is_some());
+    cx.debug_bounds("Everything inside goes too.").is_some()
+}
+
+#[gpui::test]
+fn only_a_folder_trash_sheet_says_its_contents_go_too(
+    folder: &mut TestAppContext,
+    file: &mut TestAppContext,
+) {
+    assert!(trash_sheet_shows(folder, "Docs", true));
+    assert!(!trash_sheet_shows(file, "Keep.md", false));
+}
+
 #[gpui::test]
 fn workspace_trash_confirmation_moves_to_trash_and_closes_tabs(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().expect("tempdir");

@@ -6,10 +6,10 @@ use anthology_app::caret_blink::{BLINK_OFF, INPUT_HOLD};
 use anthology_app::vault::{DiskVault, VaultSource};
 use anthology_app::workspace_view::{PALETTE_W, SEARCH_W};
 use anthology_app::{
-    ActiveModal, CommandRegistry, EditorState, FileEntry, FullTextSearchState, OpenCommandPalette,
-    OpenFileFinder, OpenFullTextSearch, QuickOpenMode, Session, SessionPane, SessionTab,
-    SplitRight, VaultSearchIndex, WorkspaceView, bind_editor_keys, bind_quit, bind_workspace_keys,
-    collect_vault_notes, rank_commands, rank_files,
+    ActiveModal, CommandRegistry, EditorState, FileEntry, FullTextSearchState, IndexingProgress,
+    OpenCommandPalette, OpenFileFinder, OpenFullTextSearch, QuickOpenMode, Session, SessionPane,
+    SessionTab, SplitRight, VaultSearchIndex, WorkspaceView, bind_editor_keys, bind_quit,
+    bind_workspace_keys, collect_vault_notes, rank_commands, rank_files,
 };
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
@@ -337,6 +337,33 @@ fn command_palette_filters_and_executes_registered_commands(cx: &mut TestAppCont
     );
     cx.simulate_keystrokes("escape");
     assert_eq!(workspace.read_with(cx, |ws, _| ws.active_modal()), None);
+}
+
+#[gpui::test]
+fn an_empty_search_has_no_results_list_until_a_query_is_typed(cx: &mut TestAppContext) {
+    let dir = seed_vault();
+    let (_workspace, cx) = open_vault_workspace(cx, dir.path(), None);
+    cx.dispatch_action(OpenFullTextSearch);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("workspace-modal-card").is_some());
+    assert!(cx.debug_bounds("workspace-modal-list").is_none());
+
+    cx.simulate_keystrokes("T a r g e t");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("workspace-modal-list").is_some());
+}
+
+#[gpui::test]
+fn an_empty_search_still_shows_indexing_progress(cx: &mut TestAppContext) {
+    let dir = seed_vault();
+    let (workspace, cx) = open_vault_workspace(cx, dir.path(), None);
+    workspace.update(cx, |ws, cx| {
+        ws.set_indexing_progress(Some(IndexingProgress::new(1, 3)), cx);
+    });
+    cx.dispatch_action(OpenFullTextSearch);
+    cx.run_until_parked();
+    assert_eq!(modal_query(&workspace, cx).as_deref(), Some(""));
+    assert!(cx.debug_bounds("indexing-progress").is_some());
 }
 
 #[gpui::test]

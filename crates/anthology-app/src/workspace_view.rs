@@ -58,7 +58,7 @@ use crate::links_ui::{
     rename_folder_in_vault_to_rel, rename_non_markdown_file_in_vault_to_rel, rename_note_in_vault,
     rename_note_in_vault_to_rel, resolve_ex_edit_path, undo_rename_in_vault,
 };
-use crate::note_views::NoteView;
+use crate::note_views::{NoteText, NoteView};
 use crate::quick_open::{QuickOpenMode, QuickOpenState};
 use crate::session::{
     Session, SessionPane, SessionTab, SessionWindowBounds, relative_session_path, resolve_session,
@@ -167,7 +167,8 @@ pub const UNSAVED_DOT: &str = "\u{25CF}";
 pub const CLOSE_CROSS: &str = "\u{00D7}";
 pub const UNSAVED_CLOSE_VIM: &str = "Unsaved changes (use :w to save or :q! to discard)";
 pub const UNSAVED_CLOSE: &str = "Unsaved changes. Save with \u{2318}S";
-pub const CONFLICTED_CLOSE: &str = "Cannot close: unresolved conflict banner";
+pub const CONFLICTED_CLOSE: &str = "Choose a version before closing";
+const TRASH_FOLDER_BODY: &str = "Everything inside goes too.";
 
 pub const MAX_CLOSED_TABS: usize = 20;
 
@@ -358,6 +359,22 @@ pub fn tab_title(file: Option<&Path>) -> String {
         }
         None => "Scratch".to_owned(),
     }
+}
+
+fn rename_block(text: NoteText<'_>) -> Option<RenameError> {
+    if text.close_state() != TabState::Conflicted {
+        return None;
+    }
+    let note = text
+        .file_path()
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Some(if text.has_conflict() {
+        RenameError::Conflicted { note }
+    } else {
+        RenameError::DeletedOnDisk { note }
+    })
 }
 
 pub fn status_fields(
@@ -3175,11 +3192,8 @@ impl WorkspaceView {
         let mut tab_rels: Vec<(Entity<EditorView>, PathBuf)> = Vec::new();
         for pane in self.workspace.panes() {
             for tab in pane.tabs() {
-                let close_state = tab.editor.read(cx).note().text().close_state();
-                if close_state == TabState::Conflicted {
-                    return Err(RenameError::SaveFailed(
-                        "unresolved conflict banner".to_owned(),
-                    ));
+                if let Some(blocked) = rename_block(tab.editor.read(cx).note().text()) {
+                    return Err(blocked);
                 }
                 let needs_save = {
                     let text = tab.editor.read(cx).note().text();
@@ -5804,15 +5818,12 @@ impl WorkspaceView {
         }
     }
 
-    pub(crate) fn render_indexing_progress(
-        &self,
-        progress: IndexingProgress,
-        explanation: &'static str,
-    ) -> gpui::AnyElement {
+    pub(crate) fn render_indexing_progress(&self, progress: IndexingProgress) -> gpui::AnyElement {
         let theme = &self.theme;
         let pct = (progress.fraction() * 100.0).clamp(0.0, 100.0);
         div()
             .id("indexing-progress")
+            .debug_selector(|| "indexing-progress".to_owned())
             .flex()
             .flex_col()
             .gap(px(8.0))
@@ -5834,12 +5845,6 @@ impl WorkspaceView {
                     .bg(theme.border)
                     .overflow_hidden()
                     .child(div().h_full().w(px(220.0 * (pct / 100.0))).bg(theme.accent)),
-            )
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(theme.text_muted)
-                    .child(explanation),
             )
             .into_any_element()
     }
@@ -6059,9 +6064,7 @@ impl WorkspaceView {
             .track_scroll(&self.backlinks_scroll);
 
         if let Some(progress) = self.indexing_progress {
-            list = list.child(
-                self.render_indexing_progress(progress, "Scanning vault links to build Backlinks."),
-            );
+            list = list.child(self.render_indexing_progress(progress));
         } else if self.backlinks_state.target_path().is_none() {
             list = list.child(
                 div()
@@ -6069,7 +6072,7 @@ impl WorkspaceView {
                     .py(px(12.0))
                     .text_size(px(12.5))
                     .text_color(theme.text_muted)
-                    .child("Open a vault note to inspect backlinks."),
+                    .child("Open a note to see its backlinks"),
             );
         } else if entries.is_empty() {
             list = list.child(
@@ -6078,7 +6081,7 @@ impl WorkspaceView {
                     .py(px(12.0))
                     .text_size(px(12.5))
                     .text_color(theme.text_muted)
-                    .child("No linked mentions."),
+                    .child("No backlinks"),
             );
         } else {
             list = list.child(
@@ -6429,13 +6432,9 @@ impl WorkspaceView {
         let theme = &self.theme;
         let hover_bg = theme.hover;
         if let ModalOverlay::ConfirmTrash(state) = modal {
-            let subtitle = if state.is_folder {
-                "This folder and its contents will be moved to the Trash. You can restore them from Finder."
-            } else {
-                "You can restore this file from the Trash in Finder."
-            };
             let sheet = div()
                 .id("confirm-trash-sheet")
+                .debug_selector(|| "confirm-trash-sheet".to_owned())
                 .flex()
                 .flex_col()
                 .gap(px(12.0))
@@ -6458,12 +6457,15 @@ impl WorkspaceView {
                             state.name
                         ))),
                 )
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(theme.text_secondary)
-                        .child(subtitle),
-                )
+                .when(state.is_folder, |sheet| {
+                    sheet.child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(theme.text_secondary)
+                            .debug_selector(|| TRASH_FOLDER_BODY.to_owned())
+                            .child(TRASH_FOLDER_BODY),
+                    )
+                })
                 .child(
                     div()
                         .flex()
@@ -6817,6 +6819,8 @@ impl WorkspaceView {
             | ModalOverlay::About => unreachable!(),
         };
 
+        let awaiting_search = self.indexing_progress.is_none()
+            && matches!(modal, ModalOverlay::FullTextSearch(state) if state.query().trim().is_empty());
         let mut input_row = div()
             .flex()
             .flex_row()
@@ -6824,8 +6828,9 @@ impl WorkspaceView {
             .justify_between()
             .h(px(MODAL_INPUT_H))
             .px(px(16.0))
-            .border_b_1()
-            .border_color(theme.border)
+            .when(!awaiting_search, |row| {
+                row.border_b_1().border_color(theme.border)
+            })
             .child(
                 div()
                     .flex()
@@ -6974,7 +6979,11 @@ impl WorkspaceView {
         input_row = input_row.child(right_controls);
 
         let mut footer_right: Option<String> = None;
-        let mut list = div().flex().flex_col().py(px(6.0));
+        let mut list = div()
+            .debug_selector(|| "workspace-modal-list".to_owned())
+            .flex()
+            .flex_col()
+            .py(px(6.0));
         match modal {
             ModalOverlay::QuickOpen(state) => match state.mode() {
                 QuickOpenMode::Files => {
@@ -7236,12 +7245,7 @@ impl WorkspaceView {
                 let all_matches = state.matches();
                 let (start, end) = visible_window(state.selected_index(), all_matches.len());
                 if let Some(progress) = self.indexing_progress {
-                    list = list.child(self.render_indexing_progress(
-                        progress,
-                        "Building full-text index across vault notes.",
-                    ));
-                } else if state.query().trim().is_empty() {
-                    list = list.child(empty_modal_row(theme, "Type to search notes"));
+                    list = list.child(self.render_indexing_progress(progress));
                 } else if all_matches.is_empty() {
                     list = list.child(empty_modal_row(theme, "No matching notes"));
                 } else {
@@ -7538,6 +7542,7 @@ impl WorkspaceView {
 
         let card_base = div()
             .id("workspace-modal-card")
+            .debug_selector(|| "workspace-modal-card".to_owned())
             .w(px(width))
             .bg(theme.surface)
             .rounded(px(10.0))
@@ -7568,7 +7573,7 @@ impl WorkspaceView {
                 )
             })
             .child(input_row)
-            .child(list)
+            .when(!awaiting_search, |card| card.child(list))
             .child(render_keybind_footer(
                 footer_hints,
                 footer_right.as_deref(),
@@ -7936,8 +7941,6 @@ impl WorkspaceView {
             action_list = action_list.child(row);
         }
 
-        let subtitle = format!("Notes live as plain .md files in {path_text}");
-
         div()
             .flex()
             .flex_col()
@@ -7960,7 +7963,7 @@ impl WorkspaceView {
                 div()
                     .text_size(px(13.0))
                     .text_color(theme.text_muted)
-                    .child(SharedString::from(subtitle)),
+                    .child(SharedString::from(path_text)),
             )
             .child(div().pt(px(10.0)).child(action_list))
     }
