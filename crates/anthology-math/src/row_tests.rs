@@ -50,7 +50,7 @@ const CONSTRUCTS: [(Class, &str); 8] = [
     ),
 ];
 
-const TEX_GAPS: [(&str, &[f32]); 105] = [
+const TEX_GAPS: [(&str, &[f32]); 121] = [
     (r"x+y", &[0.232, 0.222]),
     (r"x-y=z", &[0.232, 0.222, 0.293, 0.278]),
     (r"-x", &[0.000]),
@@ -122,6 +122,22 @@ const TEX_GAPS: [(&str, &[f32]); 105] = [
     (r"a,\ldots,b", &[0.000, 0.167, 0.167, 0.167]),
     (r"\cdots x", &[0.167]),
     (r"f\mathrm{x}", &[0.000]),
+    (r"f\mathrm{\top}", &[0.020]),
+    (r"\ell\mathrm{\top}", &[0.025]),
+    (r"f\mathrm{\top x}", &[0.000, 0.000]),
+    (r"f\mathrm{2}", &[0.000]),
+    (r"f\mathrm{+}", &[0.000]),
+    (r"f\mathrm{/}", &[0.020]),
+    (r"f\mathrm{\mathbf{x}}", &[0.020]),
+    (r"f\mathrm{\mathbf{xx}}", &[0.000, 0.000]),
+    (r"f\mathrm{\mathit{\top}}", &[0.020]),
+    (r"f\mathbf{\mathrm{\top}}", &[0.020]),
+    (r"f\mathbf{\mathrm{x}}", &[0.000]),
+    (r"f\mathit{\top}", &[0.020]),
+    (r"f\boldsymbol{\top}", &[0.000]),
+    (r"\left(a+\right)", &[0.000, 0.000, 0.000]),
+    (r"Vx_i", &[0.100, 0.000]),
+    (r"fx^2", &[0.020, 0.010]),
     (r"f\mathcal{X}", &[0.020]),
     (r"\boldsymbol{f}x", &[0.000]),
     (r"\left( f \right)", &[0.000, 0.000]),

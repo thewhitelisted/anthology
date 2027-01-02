@@ -218,11 +218,23 @@ impl MathNode {
             Self::Atom { class, .. } => *class != Class::Inner,
             Self::BigOp { symbol, .. } => symbol.chars().count() == 1,
             Self::Script { base, .. } => base.starts_with_a_glyph(),
-            Self::Styled { style, body } => {
-                style.joins_the_row()
-                    && items_of(body)
-                        .first()
-                        .is_some_and(Self::starts_with_a_glyph)
+            Self::Styled { style, body } => match (style, items_of(body)) {
+                (StyleKind::Roman | StyleKind::Italic, [only]) => only.is_a_math_symbol(),
+                (_, [first, ..]) => style.joins_the_row() && first.starts_with_a_glyph(),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    fn is_a_math_symbol(&self) -> bool {
+        match self {
+            Self::Atom { text, .. } => {
+                self.stands_for_its_group() && !text.chars().all(|ch| ch.is_ascii_alphanumeric())
+            }
+            Self::Styled { style, .. } => {
+                (!style.joins_the_row() || self.stands_for_its_group())
+                    && self.starts_with_a_glyph()
             }
             _ => false,
         }
