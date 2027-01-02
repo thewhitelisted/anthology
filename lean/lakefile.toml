@@ -1,5 +1,5 @@
 name = "anthology_model"
-defaultTargets = ["SharedDefinitions", "AnthologyModel", "anthology-model", "AnthologyWatch", "anthology-watch-model", "anthology-watch-runs", "anthology-watch-run-model", "AnthologyAgenda", "anthology-agenda-model", "AnthologyLinks", "anthology-links-model", "AnthologyIndex", "anthology-index-model", "AnthologyWriteback", "anthology-writeback-model", "AnthologyParse", "anthology-parse-model", "anthology-parse-check", "AnthologyVim", "anthology-vim-model", "AnthologyTaskLine", "anthology-taskline-model", "AnthologyMathSpacing", "anthology-math-spacing-model"]
+defaultTargets = ["SharedDefinitions", "AnthologyModel", "anthology-model", "AnthologyWatch", "anthology-watch-model", "anthology-watch-runs", "anthology-watch-run-model", "AnthologyAgenda", "anthology-agenda-model", "AnthologyLinks", "anthology-links-model", "AnthologyIndex", "anthology-index-model", "AnthologyWriteback", "anthology-writeback-model", "AnthologyParse", "anthology-parse-model", "anthology-parse-check", "AnthologyVim", "anthology-vim-model", "AnthologyTaskLine", "anthology-taskline-model", "AnthologyMathSpacing", "anthology-math-spacing-model", "AnthologyMathPlacement", "anthology-math-placement-model"]
 
 [leanOptions]
 warningAsError = true
@@ -33,6 +33,9 @@ name = "AnthologyTaskLine"
 
 [[lean_lib]]
 name = "AnthologyMathSpacing"
+
+[[lean_lib]]
+name = "AnthologyMathPlacement"
 
 [[lean_exe]]
 name = "anthology-model"
@@ -88,3 +91,7 @@ root = "TaskLineMain"
 [[lean_exe]]
 name = "anthology-math-spacing-model"
 root = "MathSpacingMain"
+
+[[lean_exe]]
+name = "anthology-math-placement-model"
+root = "MathPlacementMain"
