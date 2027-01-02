@@ -81,7 +81,7 @@ fn the_first_save_of_a_draft_counts_as_a_change(cx: &mut TestAppContext) {
 fn a_quit_keeps_drafts_then_saves_notes_then_makes_versions_then_saves_sessions(
     cx: &mut TestAppContext,
 ) {
-    let vaults = [Vault::new(), Vault::new()];
+    let vaults: [Vault; 5] = std::array::from_fn(|_| Vault::new());
     let notes = vaults.each_ref().map(Vault::note);
     let homes = vaults
         .each_ref()
@@ -135,7 +135,7 @@ fn a_quit_keeps_drafts_then_saves_notes_then_makes_versions_then_saves_sessions(
     busy.into_iter().for_each(Busy::end);
 
     let seen = |home: &PathBuf| fs::read_to_string(home.join(SAVED_BEFORE_DRAFT)).expect("a draft");
-    assert_eq!(homes.each_ref().map(seen), ["0", "0"]);
+    assert_eq!(homes.each_ref().map(seen), ["0"; 5]);
     assert!(saved_after < QUIT_SNAPSHOT_TIMEOUT, "{saved_after:?}");
     assert!(!session_came_early);
     assert!(sessions.iter().all(|session| session.exists()));

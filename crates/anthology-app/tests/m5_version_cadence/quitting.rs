@@ -32,7 +32,7 @@ fn text_saved_by_the_quit_itself_gets_a_version(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn every_window_is_saved_before_any_window_waits_for_its_history(cx: &mut TestAppContext) {
-    let vaults = [Vault::new(), Vault::new()];
+    let vaults: [Vault; 5] = std::array::from_fn(|_| Vault::new());
     let mut busy = Vec::new();
     for vault in &vaults {
         let (open, cx) = open(vault, cx);
