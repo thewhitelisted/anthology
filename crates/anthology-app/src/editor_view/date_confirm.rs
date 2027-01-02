@@ -2,12 +2,11 @@ use std::ops::Range;
 
 use anthology_text::Edit;
 use anthology_vault::agenda_index::Action;
-use anthology_vault::dates::format_date;
 
 use gpui::Context;
 
 use super::{EditorView, InlinePopover};
-use crate::date_popover::{DatePopoverState, DatePopoverTrigger, sched_token_on_line};
+use crate::date_popover::{DatePopoverState, DatePopoverTrigger, sched_token, sched_token_on_line};
 use crate::sched_placement::new_sched_offset;
 
 impl EditorView {
@@ -26,7 +25,7 @@ impl EditorView {
         };
         let date_pop = match existing {
             Some((span, date)) => {
-                let token = format!("@sched({})", format_date(date));
+                let token = sched_token(date);
                 let mut date_pop =
                     DatePopoverState::for_token(span, &token, self.today, Some(date));
                 date_pop.input_mut().select_all();
@@ -50,7 +49,7 @@ impl EditorView {
         };
         let range = self.date_popover_range(date_pop);
         let moved = write.moved_sched.map(|date| {
-            let token = format!("@sched({})", format_date(date));
+            let token = sched_token(date);
             let state = self.note.state();
             let found = state
                 .content()

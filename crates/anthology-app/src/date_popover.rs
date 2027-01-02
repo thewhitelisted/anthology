@@ -559,6 +559,10 @@ fn strip_kind_prefix(input: &str) -> (Option<DatePopoverKind>, &str) {
     (None, trimmed)
 }
 
+pub(crate) fn sched_token(date: Date) -> String {
+    format!("@sched({})", format_date(date))
+}
+
 fn names_weekday(phrase: &str) -> bool {
     phrase
         .trim()
