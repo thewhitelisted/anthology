@@ -31,6 +31,17 @@ Never show a half-built list that looks complete.
 - Cursor line gets a `cursor-line` background tint.
 - **Multi-click:** double-click selects a word (a run of letters, digits and `_`, or a run of punctuation, whitespace or emoji) and triple-click the whole logical line; dragging or Shift-clicking after either extends by that unit, double-clicking a pill reveals it and selects its raw token, and checkboxes stay toggles.
 
+### Title
+- The filename without `.md`, in the H1 style, above the text. Wraps like a heading; a right-to-left title is right-aligned. Every pane on the note shows the same title.
+- **Editing:** the caret goes into the title itself: no box, no field. All panes keep the old name until the commit.
+- **One line under the title while editing** (a small popover, `e2`, placed by the global rule in §1), only when there is something to say:
+  - the name will change: `↩ rename and update 14 links · esc cancel`; without links, `↩ rename · esc cancel`;
+  - a character cannot be in a filename: `Will be named "AB"`;
+  - the name cannot be used, in `danger`, as soon as that is known: `A note called "Shrinkage" is already in this folder` · `Enter a name` · `This note is read-only` · `Still indexing. Try again in a moment` · `This disk can't rename notes safely` · `The heading can't hold this name` · `Only the accent encoding differs`.
+- **Leaving with a name that cannot be used:** the old name returns and the same message shows as a toast.
+- **New note:** the caret is in the empty title, with the placeholder "Untitled" in `text-3`.
+- **First heading equal to the filename:** only the title shows; the heading's line appears, in its usual caret-inside form, while the caret or a selection is on it, and always in Source mode (SPEC "Title").
+
 ### Elements
 | Element | Caret elsewhere | Caret inside |
 |---|---|---|
@@ -272,13 +283,13 @@ Avoid every standard macOS text-editing shortcut.
 | ⌥⌘↩ | Cancel task (editor) |
 | ⌘L | Line ↔ task (editor) |
 | ⇧⌘L | Line ↔ bullet (editor) |
-| ⌘N | New note (current note's folder; in the tree, the selected folder) |
+| ⌘N | New note, caret in the title (current note's folder; in the tree, the selected folder) |
 | ⇧⌘O | Open vault |
 | ⌃⌘M | Insert display math |
 | ⌘K | Link selection / insert link / edit the link at the caret (finder in link mode) |
 | `[[` | Typed trigger: inline link picker (not a chord) |
 | ⌥⌘K / ⌥⌘T | Conflict: Keep mine / Take theirs |
-| F2 | Rename note (editor or tree) |
+| F2 | Rename note (editor: focuses the title; tree: inline) |
 
 Not bound: ⌘E (macOS "Use Selection for Find"), ⌥→ (word-right), ⌘. (macOS Cancel), ⌘Z for toasts.
 
