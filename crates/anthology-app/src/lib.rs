@@ -4,6 +4,7 @@ pub mod agenda_view;
 pub mod backlinks;
 pub mod caret_blink;
 pub mod clock;
+mod cluster_stops;
 mod code_highlight;
 pub mod command_palette;
 pub mod command_registry;
@@ -66,6 +67,7 @@ pub use agenda_view::{
 };
 pub use backlinks::{BacklinkEntry, BacklinksPanelState, VaultBacklinksIndex};
 pub use caret_blink::CaretBlink;
+pub use cluster_stops::cluster_stops;
 pub use command_palette::{CommandMatch, CommandPaletteState, rank_commands};
 pub use command_registry::{
     CommandAction, CommandInfo, CommandRegistry, CommandResult, RepeatCompletion, TaskCommand,
