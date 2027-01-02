@@ -223,6 +223,18 @@ mod tests {
     }
 
     #[test]
+    fn spaced_primes_do_not_nest() {
+        let primes = MAX_TEX_BYTES / 2;
+        for tex in [
+            format!("f{}", "' ".repeat(primes - 1)),
+            format!("f^a{}", "' ".repeat(primes - 2)),
+        ] {
+            let rendered = render_math(&tex, MathStyle::Inline, 16.0);
+            assert!(rendered.is_ok(), "{rendered:?}");
+        }
+    }
+
+    #[test]
     fn sqrt_index_and_non_ascii_errors_report_exact_char_boundary_spans() {
         let err = render_math(r"\sqrt[\bad]{x}", MathStyle::Inline, 17.0).expect_err("bad idx");
         assert!(err.message.contains("unknown command"));

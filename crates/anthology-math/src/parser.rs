@@ -124,7 +124,7 @@ impl MathNode {
         }
     }
 
-    fn stands_for_its_group(&self) -> bool {
+    pub fn stands_for_its_group(&self) -> bool {
         match self {
             Self::Atom { text, class } => *class == Class::Ord && text.chars().count() == 1,
             Self::Accent { accent, .. } => {
@@ -326,10 +326,9 @@ impl<'a> Parser<'a> {
 
     fn parse_atom_with_scripts(&mut self) -> Result<MathNode, MathError> {
         self.skip_ws();
-        let base_start = self.pos;
         let mut base = self.parse_atom()?;
         let mut sub: Option<Box<MathNode>> = None;
-        let mut sup: Option<Box<MathNode>> = None;
+        let mut sup: Vec<MathNode> = Vec::new();
 
         loop {
             self.skip_ws();
@@ -349,14 +348,14 @@ impl<'a> Parser<'a> {
                 Some(b'^') => {
                     let op_start = self.pos;
                     self.pos += 1;
-                    if sup.is_some() {
+                    if !sup.is_empty() {
                         return Err(MathError {
                             message: "double superscript".to_owned(),
                             span: op_start..op_start + 1,
                         });
                     }
                     let arg = self.parse_required_arg(op_start..op_start + 1)?;
-                    sup = Some(Box::new(arg));
+                    sup.push(arg);
                 }
                 Some(b'\'') => {
                     let mut count = 0usize;
@@ -364,11 +363,7 @@ impl<'a> Parser<'a> {
                         self.pos += 1;
                         count += 1;
                     }
-                    let prime_node = MathNode::atom(&primes(count));
-                    sup = Some(match sup {
-                        Some(existing) => Box::new(MathNode::Row(vec![*existing, prime_node])),
-                        None => Box::new(prime_node),
-                    });
+                    sup.push(MathNode::atom(&primes(count)));
                 }
                 _ => match &mut base {
                     MathNode::BigOp { limits, .. } if self.looking_at_command("limits") => {
@@ -384,6 +379,11 @@ impl<'a> Parser<'a> {
             }
         }
 
+        let sup = match sup.len() {
+            0 => None,
+            1 => sup.pop().map(Box::new),
+            _ => Some(Box::new(MathNode::Row(sup))),
+        };
         if sub.is_none() && sup.is_none() {
             return Ok(base);
         }
@@ -403,7 +403,6 @@ impl<'a> Parser<'a> {
             });
         }
 
-        let _ = base_start;
         Ok(MathNode::Script {
             base: Box::new(base),
             sub,
