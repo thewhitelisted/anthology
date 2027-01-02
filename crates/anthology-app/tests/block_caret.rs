@@ -19,6 +19,7 @@ impl ProportionalShaper {
             RunStyle::Heading(1, _) => 1.8,
             RunStyle::Heading(..) => 1.3,
             RunStyle::Code | RunStyle::SyntaxRevealed | RunStyle::ListMarker => 0.84,
+            RunStyle::CodeBlock => 0.76,
             RunStyle::PillToken | RunStyle::InvalidToken => 0.7,
             _ => 1.0,
         }
@@ -227,8 +228,8 @@ fn a_line_end_gets_the_width_of_a_letter_in_the_style_of_the_line() {
             ("ab\n\ncd\n", 3, 1.0),
             ("ab\n", 3, 1.0),
             ("# ab\n", 4, 1.8),
-            ("```\nab\n\ncd\n```\n", 6, 0.84),
-            ("```\nab\n\ncd\n```\n", 7, 0.84),
+            ("```\nab\n\ncd\n```\n", 6, 0.76),
+            ("```\nab\n\ncd\n```\n", 7, 0.76),
         ] {
             assert_close(
                 block_width(text, offset, None, zoom),

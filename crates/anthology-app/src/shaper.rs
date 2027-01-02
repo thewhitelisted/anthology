@@ -64,6 +64,7 @@ enum ShapedKind {
     },
     CodeLine {
         is_dark: bool,
+        body_font_size_bits: u32,
     },
 }
 
@@ -405,11 +406,12 @@ impl GpuiTextShaper {
     pub fn shape_code_line(&self, text: &str) -> Arc<ShapedLine> {
         let kind = ShapedKind::CodeLine {
             is_dark: self.theme.is_dark,
+            body_font_size_bits: self.theme.body_font_size.to_bits(),
         };
         self.line_cache.get_or_shape(kind, text, || {
             let safe_text = sanitize_single_line(text);
-            let font = self.theme.font_for_style(RunStyle::Code);
-            let font_size = px(13.0);
+            let font = self.theme.font_for_style(RunStyle::CodeBlock);
+            let font_size = self.theme.font_size_for_style(RunStyle::CodeBlock);
             let spans = highlight_code_spans(&safe_text, &self.theme);
             let runs: Vec<TextRun> = spans
                 .into_iter()

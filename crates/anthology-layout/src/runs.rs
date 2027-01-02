@@ -574,7 +574,8 @@ fn record_line_block_style(
 fn base_style_for_node(node: &BlockNode) -> Option<RunStyle> {
     match &node.kind {
         BlockKind::Heading { level, .. } => Some(RunStyle::Heading(*level, Emphasis::NONE)),
-        BlockKind::FencedCode { .. } | BlockKind::IndentedCode { .. } => Some(RunStyle::Code),
+        BlockKind::FencedCode { .. } => Some(RunStyle::CodeBlock),
+        BlockKind::IndentedCode { .. } => Some(RunStyle::Code),
         BlockKind::Frontmatter(_) => Some(RunStyle::Frontmatter),
         BlockKind::DisplayMath { .. } => Some(RunStyle::MathSource),
         BlockKind::BlockQuote => Some(RunStyle::BlockQuote(Emphasis::NONE)),
