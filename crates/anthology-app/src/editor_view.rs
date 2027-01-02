@@ -51,7 +51,7 @@ use crate::links_ui::{
     detect_wikilink_trigger, format_note_link, format_url_link,
 };
 use crate::list_editing::{enter, outdent_lines, try_indent_lines};
-use crate::math_cache::{DISPLAY_MATH_SPACE_ABOVE, INLINE_MATH_PAD_X, MathRenderCache};
+use crate::math_cache::{DISPLAY_MATH_SPACE_ABOVE, MathRenderCache};
 use crate::math_snippets::{SnippetStack, SnippetTabOutcome};
 use crate::mouse_selection::{MouseSelection, Press, PressOutcome};
 use crate::note_views::NoteView;
@@ -4501,15 +4501,12 @@ impl Element for EditorCanvasElement {
                                 )
                             } else if is_display {
                                 (
-                                    run_x + INLINE_MATH_PAD_X,
+                                    run_x,
                                     line_top + ((line.height - rendered.height) * 0.5).max(0.0),
                                 )
                             } else {
                                 let target_base = run_baseline_offset(&body_sample, line.height);
-                                (
-                                    run_x + INLINE_MATH_PAD_X,
-                                    line_top + (target_base - rendered.baseline).max(0.0),
-                                )
+                                (run_x, line_top + (target_base - rendered.baseline).max(0.0))
                             };
                             for item in math_paint_items(
                                 &rendered,

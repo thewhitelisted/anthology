@@ -434,3 +434,38 @@ fn gpui_non_vim_escape_dismisses_snippet_and_paste_cut_keep_stops_aligned(cx: &m
         7
     );
 }
+
+#[gpui::test]
+fn maths_in_a_sentence_has_no_padding_of_its_own(cx: &mut TestAppContext) {
+    let cx = cx.add_empty_window();
+    cx.update(|window, _| {
+        let cache = Arc::new(MathRenderCache::new());
+        let theme = EditorTheme::default();
+        let shaper = GpuiTextShaper::with_math_cache(
+            window.text_system().clone(),
+            theme.clone(),
+            Date::constant(2026, 12, 25),
+            cache.clone(),
+        );
+        for (src, display) in [("Let $A$, be", false), ("Let $$A$$, be", true)] {
+            let state = EditorState::from_text(src);
+            let layout = state
+                .build_layout(&shaper, LayoutConfig::default())
+                .expect("layout");
+            let run = layout.lines()[0]
+                .runs
+                .iter()
+                .find(|run| matches!(run.kind, RunKind::InlineBox(_)))
+                .expect("a formula");
+            let rendered = cache
+                .render("A", display, shaper.math_font_size(display), theme.text)
+                .expect("valid");
+            assert!(
+                (run.width - rendered.width).abs() < 1e-3,
+                "{src}: {} is not {}",
+                run.width,
+                rendered.width
+            );
+        }
+    });
+}

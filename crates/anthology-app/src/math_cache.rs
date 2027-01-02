@@ -10,7 +10,6 @@ pub const MATH_INLINE_SCALE: f32 = 1.02;
 pub const MATH_DISPLAY_SCALE: f32 = 0.97;
 pub const DISPLAY_MATH_SPACE_ABOVE: f32 = 14.0;
 pub const DISPLAY_MATH_SPACE_BELOW: f32 = 18.0;
-pub const INLINE_MATH_PAD_X: f32 = 4.0;
 const MAX_CACHE_ENTRIES: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

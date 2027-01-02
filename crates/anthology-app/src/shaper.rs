@@ -18,8 +18,8 @@ use crate::images::{
     ImageLookup, image_display_size, image_placeholder_label,
 };
 use crate::math_cache::{
-    DISPLAY_MATH_SPACE_ABOVE, DISPLAY_MATH_SPACE_BELOW, INLINE_MATH_PAD_X, MATH_DISPLAY_SCALE,
-    MATH_INLINE_SCALE, MathRenderCache,
+    DISPLAY_MATH_SPACE_ABOVE, DISPLAY_MATH_SPACE_BELOW, MATH_DISPLAY_SCALE, MATH_INLINE_SCALE,
+    MathRenderCache,
 };
 use crate::pill::{PILL_ICON_GAP, PILL_ICON_SIZE, PillLabel, pill_label, pill_state};
 use crate::theme::{EditorTheme, PillLook, TaskTone};
@@ -572,12 +572,12 @@ impl TextShaper for GpuiTextShaper {
                 if display {
                     let h = rendered.height + DISPLAY_MATH_SPACE_ABOVE + DISPLAY_MATH_SPACE_BELOW;
                     MathMeasure::Box(BoxSize::new(
-                        rendered.width + INLINE_MATH_PAD_X * 2.0,
+                        rendered.width,
                         h.max(self.theme.body_line_height * 1.6),
                     ))
                 } else {
                     MathMeasure::Box(BoxSize::new(
-                        rendered.width + INLINE_MATH_PAD_X * 2.0,
+                        rendered.width,
                         rendered.height.max(self.theme.body_line_height),
                     ))
                 }
