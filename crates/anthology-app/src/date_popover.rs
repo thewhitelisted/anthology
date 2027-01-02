@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use anthology_parse::{BlockKind, Document};
+use anthology_parse::{BlockKind, Document, Inline};
 use anthology_text::Content;
 use anthology_vault::dates::{MONTHS, RepeatRule, format_date, parse_date};
 use anthology_vault::nldate::{NlError, NlOutcome, parse_nl_date};
@@ -97,6 +97,9 @@ pub enum DatePopoverPreview {
     Invalid {
         message: String,
     },
+    Refused {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +111,7 @@ pub struct DatePopoverState {
     existing_sched: Option<Date>,
     original_rule: Option<RepeatRule>,
     replaces_sched: bool,
+    keeps_due: bool,
     picked_day: Option<PickedDay>,
     view_year: i16,
     view_month: i8,
@@ -127,7 +131,6 @@ struct PickedDay {
 
 struct Reading {
     kind: DatePopoverKind,
-    phrase: String,
     outcome: Result<NlOutcome, NlError>,
 }
 
@@ -141,6 +144,7 @@ impl DatePopoverState {
             existing_sched,
             original_rule: None,
             replaces_sched: false,
+            keeps_due: false,
             picked_day: None,
             view_year: today.year(),
             view_month: today.month(),
@@ -166,6 +170,7 @@ impl DatePopoverState {
             replaces_sched: kind == DatePopoverKind::Scheduled
                 && existing_sched.is_some()
                 && parse_date(&initial).ok() == existing_sched,
+            keeps_due: false,
             picked_day: None,
             input: LineInput::new(initial),
             today,
@@ -184,14 +189,25 @@ impl DatePopoverState {
             existing_sched,
             original_rule: None,
             replaces_sched: false,
+            keeps_due: false,
             picked_day: None,
             view_year: today.year(),
             view_month: today.month(),
         }
     }
 
+    pub fn keeping_due(mut self) -> Self {
+        self.keeps_due = true;
+        self
+    }
+
     pub fn trigger(&self) -> &DatePopoverTrigger {
         &self.trigger
+    }
+
+    pub(crate) fn removes_token(&self) -> bool {
+        matches!(self.trigger, DatePopoverTrigger::ReplaceToken { .. })
+            && self.input.text().is_empty()
     }
 
     pub fn is_inline(&self) -> bool {
@@ -295,8 +311,12 @@ impl DatePopoverState {
         let reading = self.reading()?;
         match reading.outcome.ok()? {
             NlOutcome::Date(date) => Some(date),
-            NlOutcome::Repeat { rule, sched } => self
-                .sched_to_write(&reading.phrase, rule, sched)
+            NlOutcome::Repeat {
+                rule,
+                sched,
+                on_weekday,
+            } => self
+                .sched_to_write(rule, sched, on_weekday)
                 .or(self.existing_sched),
         }
     }
@@ -394,16 +414,16 @@ impl DatePopoverState {
 
     fn sched_to_write(
         &self,
-        phrase: &str,
         rule: RepeatRule,
         proposed: Option<Date>,
+        on_weekday: bool,
     ) -> Option<Date> {
         if let Some(picked) = &self.picked_day
             && picked.query == self.input.text()
         {
             return Some(picked.date);
         }
-        if names_weekday(phrase) {
+        if on_weekday {
             return proposed;
         }
         if self.replaces_sched {
@@ -428,11 +448,7 @@ impl DatePopoverState {
             rest.to_owned()
         };
         let outcome = parse_nl_date(&phrase, self.today, self.existing_sched);
-        Some(Reading {
-            kind,
-            phrase,
-            outcome,
-        })
+        Some(Reading { kind, outcome })
     }
 
     pub fn preview(&self) -> DatePopoverPreview {
@@ -440,6 +456,11 @@ impl DatePopoverState {
             return DatePopoverPreview::Empty;
         };
         match reading.outcome {
+            Ok(NlOutcome::Date(_)) if self.keeps_due && reading.kind == DatePopoverKind::Due => {
+                DatePopoverPreview::Refused {
+                    message: "Defer can't change a due date".to_owned(),
+                }
+            }
             Ok(NlOutcome::Date(date)) => {
                 let iso = format_date(date);
                 DatePopoverPreview::Valid {
@@ -452,8 +473,12 @@ impl DatePopoverState {
                     },
                 }
             }
-            Ok(NlOutcome::Repeat { rule, sched }) => {
-                let written = self.sched_to_write(&reading.phrase, rule, sched);
+            Ok(NlOutcome::Repeat {
+                rule,
+                sched,
+                on_weekday,
+            }) => {
+                let written = self.sched_to_write(rule, sched, on_weekday);
                 DatePopoverPreview::Valid {
                     header: match written.or(self.existing_sched) {
                         Some(date) => {
@@ -475,19 +500,31 @@ impl DatePopoverState {
 
     pub fn write(&self) -> Option<DateWrite> {
         let reading = self.reading()?;
-        if let Ok(NlOutcome::Repeat { rule, sched }) = reading.outcome
+        if let Ok(NlOutcome::Repeat {
+            rule,
+            sched,
+            on_weekday,
+        }) = reading.outcome
             && self.existing_sched.is_some()
             && !self.replaces_sched
         {
             return Some(DateWrite {
                 token: rule.to_string(),
-                moved_sched: self.sched_to_write(&reading.phrase, rule, sched),
+                moved_sched: self.sched_to_write(rule, sched, on_weekday),
             });
         }
         self.canonical_token().map(|token| DateWrite {
             token,
             moved_sched: None,
         })
+    }
+
+    pub(crate) fn sched_written(&self) -> Option<Date> {
+        let reading = self.reading()?;
+        match reading.outcome {
+            Ok(NlOutcome::Date(date)) if reading.kind != DatePopoverKind::Due => Some(date),
+            _ => None,
+        }
     }
 
     pub fn canonical_token(&self) -> Option<String> {
@@ -563,32 +600,6 @@ pub(crate) fn sched_token(date: Date) -> String {
     format!("@sched({})", format_date(date))
 }
 
-fn names_weekday(phrase: &str) -> bool {
-    phrase
-        .trim()
-        .to_ascii_lowercase()
-        .strip_prefix("every ")
-        .is_some_and(|arg| {
-            matches!(
-                arg.trim(),
-                "mon"
-                    | "monday"
-                    | "tue"
-                    | "tuesday"
-                    | "wed"
-                    | "wednesday"
-                    | "thu"
-                    | "thursday"
-                    | "fri"
-                    | "friday"
-                    | "sat"
-                    | "saturday"
-                    | "sun"
-                    | "sunday"
-            )
-        })
-}
-
 fn format_human_date(date: Date, today: Date) -> String {
     let month = MONTHS[usize::from(date.month().unsigned_abs()) - 1];
     if date.year() == today.year() {
@@ -654,6 +665,24 @@ pub fn sched_token_on_line(
     let tokens = task_line_tokens(&block, &full, line_range.start..line_range.end);
     let (span, raw) = tokens.sched?;
     Some((span.start..span.end, parse_date(&raw).ok()?))
+}
+
+pub(crate) fn task_token_at(doc: &Document, offset: usize) -> Option<Range<usize>> {
+    doc.blocks().into_iter().find_map(|block| {
+        let span = block.span();
+        if offset < span.start || offset >= span.end {
+            return None;
+        }
+        block
+            .preorder()
+            .flat_map(|idx| block[idx].inlines.iter())
+            .find_map(|inline| match inline {
+                Inline::TaskToken { span, .. } if span.start <= offset && offset < span.end => {
+                    Some(span.start..span.end)
+                }
+                _ => None,
+            })
+    })
 }
 
 pub fn is_editable_date_pill(token: &str) -> bool {

@@ -3,17 +3,17 @@ use std::ops::{Range, RangeInclusive};
 
 use anthology_parse::{BlockKind, Span, TaskState, task_line_range};
 use anthology_text::{AppliedEdit, Content, Edit, Selection, SelectionKind};
-use anthology_vault::agenda_index::Action;
 use anthology_vault::dates::{format_date, parse_date};
 use anthology_vault::repeat::{TaskDates, advance};
 use anthology_vault::tasks::task_line_tokens;
 use anthology_vim::{CommandCatalogue, CommandName, Invocation};
 use jiff::civil::Date;
 
+use crate::date_popover::sched_token;
 use crate::editor_state::EditorState;
 use crate::integrity::DELETED_CLOSE;
 use crate::list_editing::toggle_lines;
-use crate::sched_placement::new_sched_offset;
+use crate::sched_placement::place_scheds;
 use crate::task_line::Kind;
 use crate::workspace_view::CONFLICTED_CLOSE;
 
@@ -596,6 +596,8 @@ fn execute_task_command(
 
     let mut edits: Vec<Edit> = Vec::new();
     let mut completions: Vec<PendingCompletion> = Vec::new();
+    let mut unplaced: Vec<(usize, Date)> = Vec::new();
+    let mut unplaced_completions: Vec<usize> = Vec::new();
 
     for block in state.document().blocks() {
         for idx in block.preorder() {
@@ -641,23 +643,8 @@ fn execute_task_command(
                                     ));
                                 }
                                 (None, Some(new_sched)) => {
-                                    let at = match new_sched_offset(
-                                        &text,
-                                        line_content.start,
-                                        today,
-                                        Action::Done,
-                                    ) {
-                                        Ok(at) => at,
-                                        Err(reason) => {
-                                            state.set_status_message(reason);
-                                            return CommandResult::noop();
-                                        }
-                                    };
-                                    advanced.push((at, 1));
-                                    edits.push(Edit::new(
-                                        at..at,
-                                        format!(" @sched({})", format_date(new_sched)),
-                                    ));
+                                    unplaced.push((line_content.start, new_sched));
+                                    unplaced_completions.push(completions.len());
                                 }
                                 _ => {}
                             }
@@ -685,6 +672,25 @@ fn execute_task_command(
                         push_done_removals(&mut edits, &text, &line_content, &tokens.done_spans);
                     }
                 }
+            }
+        }
+    }
+
+    if let Some(today) = today
+        && !unplaced.is_empty()
+    {
+        match place_scheds(&text, &unplaced, today) {
+            Ok(places) => {
+                for ((at, (_, date)), index) in
+                    places.into_iter().zip(unplaced).zip(unplaced_completions)
+                {
+                    completions[index].advanced.push((at, 1));
+                    edits.push(Edit::new(at..at, format!(" {}", sched_token(date))));
+                }
+            }
+            Err(reason) => {
+                state.set_status_message(reason);
+                return CommandResult::noop();
             }
         }
     }

@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use anthology_app::agenda_panel::AGENDA_FOOTER_HINTS;
 use anthology_app::vault::{DiskVault, VaultSource};
@@ -10,6 +11,7 @@ use anthology_app::{
 use anthology_vault::agenda_index::{Action, TaskDate, VaultPath};
 use anthology_vault::dates::parse_interval;
 use anthology_vault::writeback::{Request, body_of, run, stored_at};
+use anthology_vim::{CommandName, Invocation};
 use gpui::{
     AppContext, Entity, EntityInputHandler, Modifiers, Pixels, Point, TestAppContext,
     VisualContext, VisualTestContext, point, px, size,
@@ -124,6 +126,36 @@ impl Opened<'_> {
         self.cx.simulate_click(at, Modifiers::none());
         self.cx.run_until_parked();
         assert!(self.popover_open(), "clicking {token} opens its popover");
+    }
+
+    fn set_task_date(&mut self, after: &str) {
+        self.jump_after(after);
+        self.editor
+            .update(self.cx, |ed, cx| ed.open_date_popover(cx));
+        self.cx.run_until_parked();
+    }
+
+    fn select_agenda_task(&mut self) {
+        let (workspace, cx) = (self.workspace.clone(), &mut *self.cx);
+        workspace.update_in(cx, |ws, window, cx| ws.toggle_agenda(window, cx));
+        cx.run_until_parked();
+        let found = (0..6).any(|_| {
+            let on_task = workspace.read_with(cx, |ws, _| {
+                ws.agenda_state()
+                    .is_some_and(|a| a.selected_task().is_some())
+            });
+            if !on_task {
+                cx.simulate_keystrokes("right down");
+                cx.run_until_parked();
+            }
+            on_task
+        });
+        assert!(found);
+    }
+
+    fn toast(&mut self) -> Option<String> {
+        self.workspace
+            .read_with(self.cx, |ws, _| ws.toast_message().map(str::to_owned))
     }
 
     fn redraw(&mut self) {
@@ -336,18 +368,335 @@ fn a_hand_typed_token_closes_the_popover(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_date_set_right_after_a_word_still_counts(cx: &mut TestAppContext) {
-    let mut note = open(cx, "# Note\n\n- [ ] Run fast\n");
-    note.jump_after("Run");
+fn setting_a_date_never_splits_a_word(cx: &mut TestAppContext) {
+    for (body, after, query, expected) in [
+        (
+            "# Note\n\n- [ ] Run fast\n",
+            "- [ ] Ru",
+            "every 2w",
+            "# Note\n\n- [ ] Run fast @every(2w) @sched(2026-12-15)\n",
+        ),
+        (
+            "# Note\n\n- [ ] Run fast  \n",
+            "- [ ] Ru",
+            "tomorrow",
+            "# Note\n\n- [ ] Run fast @sched(2026-12-16)  \n",
+        ),
+        (
+            "# Note\n\n- [ ] 日本 `b\n  c` d\n",
+            "- [ ] ",
+            "tomorrow",
+            "# Note\n\n- [ ] @sched(2026-12-16) 日本 `b\n  c` d\n",
+        ),
+        (
+            "# Note\n\nplain café words\n",
+            "plain ca",
+            "tomorrow",
+            "# Note\n\nplain café @sched(2026-12-16) words\n",
+        ),
+        (
+            "# Note\n\nplain words\n",
+            "plain ",
+            "tomorrow",
+            "# Note\n\nplain words @sched(2026-12-16)\n",
+        ),
+    ] {
+        let mut note = open(cx, body);
+        note.set_task_date(after);
+        note.type_text(query);
+        note.keys("enter");
+        assert_eq!(note.text(), expected);
+        note.keys("cmd-z");
+        assert_eq!(note.text(), body);
+    }
+}
+
+#[gpui::test]
+fn setting_a_date_in_vim_normal_mode_leaves_the_word_whole(cx: &mut TestAppContext) {
+    let mut note = open(cx, "# Note\n\n- [ ] Run\n");
     note.editor
-        .update(note.cx, |ed, cx| ed.open_date_popover(cx));
-    note.cx.run_until_parked();
-    note.type_text("every 2w");
+        .update(note.cx, |ed, cx| ed.set_vim_enabled(true, cx));
+    note.set_task_date("- [ ] Ru");
+    note.keys("t o m o r r o w enter");
+    assert_eq!(note.text(), "# Note\n\n- [ ] Run @sched(2026-12-16)\n");
+}
+
+#[gpui::test]
+fn setting_a_date_on_a_finished_task_says_why_not(cx: &mut TestAppContext) {
+    let body = "# Note\n\n- [x] Run\n";
+    let mut note = open(cx, body);
+    note.set_task_date("Run");
+    assert!(!note.popover_open());
+    assert_eq!(note.text(), body);
+    let message = note.editor.read_with(note.cx, |ed, _| {
+        ed.note().text().status_message().to_owned()
+    });
+    assert_eq!(message, "the task is not an open task on the Agenda");
+}
+
+#[gpui::test]
+fn a_typed_date_replaces_the_one_that_counts(cx: &mut TestAppContext) {
+    for (body, after, typed, expected) in [
+        (
+            "# Note\n\n- [ ] Run @sched(2026-12-20)\n",
+            "@sched(2026-12-20)",
+            " @tomorrow",
+            "# Note\n\n- [ ] Run @sched(2026-12-16)\n",
+        ),
+        (
+            "# Note\r\n\r\n- [ ] 日本  end @sched(2026-12-20) !high\r\n",
+            "日本 ",
+            "@tomorrow",
+            "# Note\r\n\r\n- [ ] 日本 end @sched(2026-12-16) !high\r\n",
+        ),
+    ] {
+        let mut note = open(cx, body);
+        note.jump_after(after);
+        note.type_text(typed);
+        assert!(note.popover_open());
+        let typed_text = note.text();
+        note.keys("enter");
+        assert_eq!(note.text(), expected);
+        note.keys("cmd-z");
+        assert_eq!(note.text(), typed_text);
+    }
+}
+
+#[gpui::test]
+fn setting_a_date_replaces_the_one_that_counts(cx: &mut TestAppContext) {
+    let mut note = open(cx, "# Note\n\n- [ ] Run @sched(2026-12-20) @every(1w)\n");
+    note.set_task_date("@every(1w)");
+    note.type_text("tomorrow");
     note.keys("enter");
     assert_eq!(
         note.text(),
-        "# Note\n\n- [ ] Run @every(2w) @sched(2026-12-15) fast\n"
+        "# Note\n\n- [ ] Run @sched(2026-12-16) @every(1w)\n"
     );
+}
+
+#[gpui::test]
+fn a_day_picked_on_an_empty_repeat_replaces_the_sched(cx: &mut TestAppContext) {
+    let mut note = open(cx, "# Note\n\n- [ ] Run  @sched(2026-12-20)\n");
+    note.jump_after("Run ");
+    note.type_text("@");
+    note.keys("tab tab");
+    assert_eq!(
+        note.editor
+            .read_with(note.cx, |ed, _| ed.inline_popover_date_kind()),
+        Some(DatePopoverKind::Repeat)
+    );
+    note.click_day("date-day-24");
+    assert_eq!(note.text(), "# Note\n\n- [ ] Run @sched(2026-12-24)\n");
+}
+
+#[gpui::test]
+fn clicking_an_invalid_token_opens_it_with_its_raw_argument(cx: &mut TestAppContext) {
+    for (token, kind, query) in [
+        ("@every(0w)", DatePopoverKind::Repeat, "every 0w"),
+        ("@sched(fri)", DatePopoverKind::Scheduled, "fri"),
+        ("@due(2026-02-30)", DatePopoverKind::Due, "2026-02-30"),
+    ] {
+        let mut note = open(cx, &format!("# Note\n\n- [ ] Run **{token}** soon\n"));
+        note.click_pill(token);
+        let (found_kind, found_query) = note.editor.read_with(note.cx, |ed, _| {
+            (
+                ed.inline_popover_date_kind(),
+                ed.inline_popover_date_query().map(str::to_owned),
+            )
+        });
+        assert_eq!(found_kind, Some(kind));
+        assert_eq!(found_query.as_deref(), Some(query));
+    }
+    let mut note = open(cx, "# Note\n\n- [ ] Run @sched(fri) soon\n");
+    note.click_pill("@sched(fri)");
+    note.keys("enter");
+    assert_eq!(note.text(), "# Note\n\n- [ ] Run @sched(2026-12-18) soon\n");
+    let mut note = open(cx, "# Note\n\n- [ ] Run @done(x) soon\n");
+    let at = note.point_at("@done(x)");
+    note.cx.simulate_click(at, Modifiers::none());
+    note.cx.run_until_parked();
+    assert!(!note.popover_open());
+}
+
+#[gpui::test]
+fn backspace_in_the_empty_field_removes_the_token(cx: &mut TestAppContext) {
+    for (body, token, expected) in [
+        (
+            "# Note\r\n\r\n- [ ] Café @sched(2026-12-20) !high\r\n",
+            "@sched(2026-12-20)",
+            "# Note\r\n\r\n- [ ] Café !high\r\n",
+        ),
+        (
+            "# Note\n\n- [ ] Run @every(0w)\n",
+            "@every(0w)",
+            "# Note\n\n- [ ] Run\n",
+        ),
+    ] {
+        let mut note = open(cx, body);
+        note.click_pill(token);
+        note.keys("cmd-a backspace");
+        assert_eq!(note.text(), body);
+        assert!(note.popover_open());
+        note.keys("backspace");
+        assert_eq!(note.text(), expected);
+        assert!(!note.popover_open());
+        note.keys("cmd-z");
+        assert_eq!(note.text(), body);
+    }
+    let body = "# Note\n\n- [ ] Run\n";
+    let mut note = open(cx, body);
+    note.set_task_date("Run");
+    note.keys("backspace");
+    assert!(note.popover_open());
+    assert_eq!(note.text(), body);
+}
+
+#[test]
+fn a_weekday_repeat_moves_the_sched_however_it_is_spaced() {
+    for query in ["every mon", "every\u{00A0}mon", " EVERY  Monday "] {
+        let mut pop = token_state("@every(2w)", Some(date(2026, 12, 20)));
+        pop.set_query(query);
+        assert_eq!(
+            pop.write().and_then(|write| write.moved_sched),
+            Some(date(2026, 12, 21)),
+            "{query:?}"
+        );
+    }
+}
+
+#[test]
+fn a_picked_day_replaces_an_unreadable_repeat() {
+    let mut pop = token_state("@every(0w)", None);
+    pop.select_date(date(2026, 12, 24));
+    assert_eq!(pop.effective_kind(), DatePopoverKind::Scheduled);
+    assert_eq!(pop.canonical_token().as_deref(), Some("@sched(2026-12-24)"));
+}
+
+#[test]
+fn a_repeat_shows_the_sched_it_keeps() {
+    let pop = token_state("@every(2w)", Some(date(2026, 12, 20)));
+    assert_eq!(pop.selected_date(), Some(date(2026, 12, 20)));
+}
+
+#[gpui::test]
+fn a_second_sched_turned_into_a_repeat_leaves_the_first(cx: &mut TestAppContext) {
+    let mut note = open(
+        cx,
+        "# Note\n\n- [ ] Run @sched(2026-12-20) @sched(2026-12-22)\n",
+    );
+    note.click_pill("@sched(2026-12-22)");
+    note.replace_query("every 2w");
+    note.keys("enter");
+    assert_eq!(
+        note.text(),
+        "# Note\n\n- [ ] Run @sched(2026-12-20) @every(2w)\n"
+    );
+}
+
+#[gpui::test]
+fn agenda_defer_refuses_a_deadline(cx: &mut TestAppContext) {
+    for body in [
+        "# Note\n\n- [ ] Run @sched(2026-12-14) @due(2026-12-20)\n",
+        "# Note\n\n- [ ] Run @due(2026-12-14)\n",
+    ] {
+        let mut note = open(cx, body);
+        note.select_agenda_task();
+        note.keys("d");
+        note.replace_query("due fri");
+        assert_eq!(
+            note.editor.read_with(note.cx, |ed, _| ed
+                .inline_date_popover()
+                .map(DatePopoverState::preview)),
+            Some(DatePopoverPreview::Refused {
+                message: "Defer can't change a due date".to_owned()
+            })
+        );
+        note.keys("enter");
+        assert_eq!(note.text(), body);
+        assert!(note.popover_open());
+    }
+}
+
+#[gpui::test]
+fn a_refused_defer_says_why(cx: &mut TestAppContext) {
+    let mut note = open(cx, "- [ ] Run @due(2026-12-14)\n");
+    note.workspace.update(note.cx, |ws, cx| {
+        ws.set_today(date(9999, 12, 31));
+        ws.sync_today_to_editors(cx);
+    });
+    note.select_agenda_task();
+    note.keys("d");
+    assert!(!note.popover_open());
+    assert_eq!(
+        note.toast().as_deref(),
+        Some("Can't defer: the next day would be past 9999-12-31")
+    );
+}
+
+#[gpui::test]
+fn a_refused_cancel_says_why(cx: &mut TestAppContext) {
+    let body = "plain\n";
+    let mut note = open(cx, body);
+    let done = note.workspace.clone().update(note.cx, |ws, cx| {
+        ws.apply_agenda_action(Path::new("note.md"), 0, Action::Cancel, cx)
+    });
+    assert!(!done);
+    assert_eq!(note.text(), body);
+    assert_eq!(
+        note.toast().as_deref(),
+        Some("the task was not found in the note")
+    );
+}
+
+fn toggle_all(text: &str) -> String {
+    let mut state = EditorState::from_text(text);
+    state.select_all();
+    let mut registry = CommandRegistry::new();
+    registry.set_today(TODAY);
+    let toggle = Invocation {
+        name: CommandName::new("task.toggle").expect("command name"),
+        count: None,
+    };
+    assert!(registry.execute(&toggle, &mut state).mutated);
+    state.text()
+}
+
+fn toggle_each(text: &str) -> String {
+    let mut text = text.to_owned();
+    let mut starts: Vec<usize> = text
+        .match_indices("- [ ]")
+        .map(|(at, _)| text[..at].rfind('\n').map_or(0, |end| end + 1))
+        .collect();
+    starts.reverse();
+    for at in starts {
+        text = act_both_ways(&text, at, TaskCommand::Toggle, Action::Done).1;
+    }
+    text
+}
+
+#[test]
+fn completing_many_repeats_matches_completing_each() {
+    for text in [
+        "- [ ] a @every(1w)\n- [ ] b @every(2d)  \n- [ ] c\n- [ ] d @after(1m) @sched(2026-12-01)\n",
+        "- [ ] a @every(1w)\r\n- [ ] 日本 @every(2d) `x\r\n  y` z\r\n- [ ] c @after(1m)\t\r\n",
+        "- [ ] a @every(1w) `x\n  y` z\n\n- [ ] b @every(1w) [q\n  r](s.md)\n- [ ] c @every(1w)\n",
+        "- [ ] @every(1w)\n  - [ ] b @every(1w) @due(2026-11-30)\n  - [ ] c @every(1w) \\\n    more\n",
+    ] {
+        assert_eq!(toggle_all(text), toggle_each(text), "{text:?}");
+    }
+}
+
+#[test]
+fn completing_many_repeats_stays_quick() {
+    let mut text: String = (0..800)
+        .map(|n| format!("- [ ] Task {n} @every(1w)\n"))
+        .collect();
+    text.push_str("- [ ] Last @every(1w) `x\n  y` z\n");
+    let started = Instant::now();
+    let after = toggle_all(&text);
+    let took = started.elapsed();
+    assert_eq!(after.matches("@sched(2026-12-22)").count(), 801);
+    assert!(took < Duration::from_secs(5), "{took:?}");
 }
 
 #[gpui::test]
@@ -367,21 +716,7 @@ fn agenda_defer_sets_the_sched_of_the_task(cx: &mut TestAppContext) {
         ),
     ] {
         let mut note = open(cx, body);
-        let (workspace, cx) = (note.workspace.clone(), &mut *note.cx);
-        workspace.update_in(cx, |ws, window, cx| ws.toggle_agenda(window, cx));
-        cx.run_until_parked();
-        let found = (0..6).any(|_| {
-            let on_task = workspace.read_with(cx, |ws, _| {
-                ws.agenda_state()
-                    .is_some_and(|a| a.selected_task().is_some())
-            });
-            if !on_task {
-                cx.simulate_keystrokes("right down");
-                cx.run_until_parked();
-            }
-            on_task
-        });
-        assert!(found);
+        note.select_agenda_task();
         note.keys("d");
         assert!(note.popover_open());
         note.keys("t o m o r r o w enter");

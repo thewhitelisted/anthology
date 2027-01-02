@@ -9,7 +9,8 @@ use crate::integrity::{
 use crate::pill::token_class;
 use crate::workspace::TabState;
 use anthology_layout::{
-    BlockHeightCache, BoxKind, CaretShape, CursorState, Layout, LayoutConfig, RunKind, TextShaper,
+    BlockHeightCache, BoxKind, CaretShape, CursorState, Layout, LayoutConfig, RunKind, RunStyle,
+    TextShaper,
 };
 use anthology_parse::{Document, Edit as ParseEdit, parse, reparse};
 use anthology_text::{
@@ -716,6 +717,11 @@ impl EditorState {
                 if crate::date_popover::is_editable_date_pill(text) =>
             {
                 Some((run.range.clone(), text.clone()))
+            }
+            RunKind::Text(RunStyle::InvalidToken) => {
+                let range = crate::date_popover::task_token_at(&self.document, run.range.start)?;
+                let token = self.content()?.slice(range.start..range.end).ok()?;
+                crate::date_popover::is_editable_date_pill(&token).then_some((range, token))
             }
             _ => None,
         }

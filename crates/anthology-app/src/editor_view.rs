@@ -1106,22 +1106,6 @@ impl EditorView {
         }
     }
 
-    pub fn open_date_popover(&mut self, cx: &mut Context<Self>) {
-        self.catch_up_with_other_views();
-        self.refresh_today();
-        let caret = self.note.state().selection().head;
-        let existing_sched = {
-            let state = self.note.state();
-            state
-                .content()
-                .and_then(|c| existing_sched_on_line(c, state.document(), caret))
-        };
-        let state = DatePopoverState::for_insert(caret, self.today, existing_sched);
-        self.inline_popover = Some(InlinePopover::Date(state));
-        self.popover_opened_at = self.note.state().edit_stamp();
-        cx.notify();
-    }
-
     pub fn apply_link_replacement(
         &mut self,
         range: Range<usize>,
@@ -1442,6 +1426,12 @@ impl EditorView {
             return true;
         }
 
+        if is_non_inline_date && key == "backspace" && self.backspace_removes_date_token() {
+            cx.stop_propagation();
+            cx.notify();
+            return true;
+        }
+
         if is_non_inline_date {
             let text_input = if !mods.control && !mods.alt && !mods.platform {
                 keystroke
@@ -1697,6 +1687,10 @@ impl EditorView {
             let is_query = fb.active_field() == FindBarField::Query;
             let _ = fb.active_input_mut().backspace();
             self.find_bar_after_input_edit(is_query);
+            cx.notify();
+            return;
+        }
+        if self.backspace_removes_date_token() {
             cx.notify();
             return;
         }
@@ -5118,6 +5112,12 @@ impl EditorView {
                                 .text_color(theme.accent)
                                 .child(SharedString::from(canonical_token)),
                         ),
+                    DatePopoverPreview::Refused { message } => div()
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .text_size(px(12.5))
+                        .text_color(theme.text_secondary)
+                        .child(SharedString::from(message)),
                     DatePopoverPreview::Invalid { message } => {
                         let mut block = div()
                             .flex()
@@ -5362,6 +5362,13 @@ impl EditorView {
                         ("\u{21E5}", "kind"),
                         ("\u{2325}\u{2190}\u{2192}", "month"),
                         ("Esc", "keep"),
+                    ]
+                } else if date_pop.removes_token() {
+                    &[
+                        ("\u{232B}", "remove"),
+                        ("\u{21E5}", "kind"),
+                        ("\u{2325}\u{2190}\u{2192}", "month"),
+                        ("Esc", "leave"),
                     ]
                 } else {
                     &[
