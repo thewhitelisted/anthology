@@ -146,19 +146,26 @@ pub(super) fn list_ink<'a>(
     }
 }
 
+struct PlacedGlyph {
+    x: f32,
+    index: usize,
+    is_emoji: bool,
+}
+
 fn ink_sides(
     text: &str,
-    glyphs: &[(f32, usize)],
+    glyphs: &[PlacedGlyph],
     width: f32,
     glyph_sides: impl Fn(char) -> Option<(f32, f32)>,
 ) -> (f32, f32) {
     let sides = || {
-        glyphs.iter().filter_map(|&(x, index)| {
-            let ch = text.get(index..)?.chars().next()?;
+        glyphs.iter().filter_map(|glyph| {
+            let x = glyph.x;
+            let ch = text.get(glyph.index..)?.chars().next()?;
             if ch.is_whitespace() {
                 return None;
             }
-            let own = if is_right_to_left(ch) {
+            let own = if glyph.is_emoji || is_right_to_left(ch) {
                 None
             } else {
                 glyph_sides(ch)
@@ -168,7 +175,7 @@ fn ink_sides(
                 None => {
                     let next = glyphs
                         .iter()
-                        .map(|&(next, _)| next)
+                        .map(|next| next.x)
                         .filter(|next| *next > x)
                         .fold(width, f32::min);
                     (x, next)
@@ -245,11 +252,15 @@ impl MeasureText for WindowText<'_> {
     fn ink(&self, font: &Font, text: &str) -> LineInk {
         let shaped = self.shape(font, text);
         let font_id = self.system.resolve_font(font);
-        let glyphs: Vec<(f32, usize)> = shaped
+        let glyphs: Vec<PlacedGlyph> = shaped
             .runs
             .iter()
             .flat_map(|run| &run.glyphs)
-            .map(|glyph| (pixels_to_f32(glyph.position.x), glyph.index))
+            .map(|glyph| PlacedGlyph {
+                x: pixels_to_f32(glyph.position.x),
+                index: glyph.index,
+                is_emoji: glyph.is_emoji,
+            })
             .collect();
         let (left, right) = ink_sides(text, &glyphs, pixels_to_f32(shaped.width), |ch| {
             self.glyph(font_id, ch)
@@ -352,12 +363,16 @@ mod tests {
     }
 
     fn sides(text: &str, visual: &[usize]) -> (f32, f32) {
-        let glyphs: Vec<(f32, usize)> = visual
+        let glyphs: Vec<PlacedGlyph> = visual
             .iter()
             .enumerate()
             .map(|(at, &nth)| {
                 let (index, _) = text.char_indices().nth(nth).expect("character");
-                (at as f32 * 7.0, index)
+                PlacedGlyph {
+                    x: at as f32 * 7.0,
+                    index,
+                    is_emoji: false,
+                }
             })
             .collect();
         ink_sides(text, &glyphs, glyphs.len() as f32 * 7.0, |ch| match ch {
@@ -391,5 +406,80 @@ mod tests {
             assert_eq!(sides(text, visual), expected, "{text:?}");
         }
         assert_eq!(ink_sides("", &[], 0.0, |_| None), (0.0, 0.0));
+    }
+
+    #[test]
+    fn an_emoji_drawn_for_several_characters_is_as_wide_as_its_advance() {
+        for emoji in [
+            "1\u{fe0f}\u{20e3}",
+            "\u{2122}\u{fe0f}",
+            "\u{2764}\u{fe0f}",
+            "\u{1f1ec}\u{1f1e7}",
+            "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+            "\u{1f44d}\u{1f3fd}",
+        ] {
+            let sides = |text: &str| {
+                let mut glyphs = Vec::new();
+                let (mut x, mut index) = (0.0, 0);
+                while let Some(ch) = text[index..].chars().next() {
+                    let is_emoji = text[index..].starts_with(emoji);
+                    glyphs.push(PlacedGlyph { x, index, is_emoji });
+                    x += if is_emoji { 15.0 } else { 7.0 };
+                    index += if is_emoji { emoji.len() } else { ch.len_utf8() };
+                }
+                ink_sides(text, &glyphs, x, |_| Some((0.5, 6.0)))
+            };
+            assert_eq!(sides(&format!("Go {emoji}")), (0.5, 36.0), "{emoji}");
+            assert_eq!(sides(&format!("{emoji}{emoji}")), (0.0, 30.0), "{emoji}");
+            assert_eq!(sides(&format!("{emoji} Go")), (0.0, 35.0), "{emoji}");
+            assert_eq!(sides(&format!("a{emoji}\u{2026}")), (0.5, 28.0), "{emoji}");
+        }
+    }
+
+    #[gpui::test]
+    fn the_list_is_wide_enough_for_rows_that_end_in_an_emoji(cx: &mut gpui::TestAppContext) {
+        let fonts = RowFonts::new(".SystemUIFont");
+        cx.add_empty_window().update(|window, _| {
+            let measure = WindowText::new(window.text_system());
+            for emoji in [
+                "\u{1f600}",
+                "\u{1f1ec}\u{1f1e7}",
+                "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+                "\u{1f44d}\u{1f3fd}",
+            ] {
+                for (title, line_count) in [
+                    (format!("Go {emoji}"), 1),
+                    (format!("Go on, writers {emoji}"), 2),
+                ] {
+                    let measured = measure_title(&title, 104.0, &fonts, &measure);
+                    let lines = &measured.shown.lines;
+                    assert_eq!(lines.len(), line_count, "{title}");
+                    let last = lines.last().expect("a line");
+                    assert!(last.ends_with(emoji), "{title}");
+                    for is_current in [false, true] {
+                        let font = fonts.of_row(is_current);
+                        assert_eq!(
+                            measure.ink(font, last).right,
+                            measure.width(font, last),
+                            "{title}"
+                        );
+                    }
+                }
+                let title = format!("Go on, writers {}", emoji.repeat(9));
+                let measured = measure_title(&title, 104.0, &fonts, &measure);
+                assert!(measured.shown.is_clipped);
+                for line in &measured.shown.lines {
+                    let shaped = measure.shape(fonts.of_row(true), line);
+                    let emoji_end = shaped
+                        .runs
+                        .iter()
+                        .flat_map(|run| &run.glyphs)
+                        .filter(|glyph| glyph.is_emoji)
+                        .map(|glyph| pixels_to_f32(glyph.position.x) + ROW_FONT_SIZE * 1.2)
+                        .fold(0.0, f32::max);
+                    assert!(measured.ink.right_current >= emoji_end, "{title}");
+                }
+            }
+        });
     }
 }
