@@ -42,8 +42,6 @@ fn lock_file(lean_dir: &Path) -> io::Result<File> {
 #[cfg(test)]
 mod tests {
     use std::fs::TryLockError;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::PathBuf;
     use std::process::{Child, Stdio};
     use std::thread;
     use std::time::{Duration, Instant};
@@ -53,11 +51,17 @@ mod tests {
     const CHILD: &str = "ANTHOLOGY_LAKE_BUILD_CHILD";
     const THREADS: usize = 4;
 
-    fn fake_lake(dir: &Path, script: &str) -> PathBuf {
-        let lake = dir.join("fake-lake");
-        fs::write(&lake, format!("#!/bin/sh\n{script}\n")).expect("script");
-        fs::set_permissions(&lake, fs::Permissions::from_mode(0o755)).expect("chmod");
-        lake
+    fn fake_lake(dir: &Path, script: &str) {
+        let written_by_a_child_so_no_fork_here_inherits_it = Command::new("sh")
+            .args([
+                "-c",
+                "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$0\" && chmod 755 \"$0\"",
+            ])
+            .arg(dir.join("fake-lake"))
+            .arg(script)
+            .status()
+            .expect("sh");
+        assert!(written_by_a_child_so_no_fork_here_inherits_it.success());
     }
 
     fn build_in(dir: &Path) -> io::Result<()> {
@@ -132,6 +136,21 @@ mod tests {
         fs::write(dir.join("finish"), "").expect("finish");
         build_in(dir).expect("the lock is free again");
         assert!(dir.join("finished").exists());
+    }
+
+    #[test]
+    fn a_fake_lake_can_run_while_other_threads_start_processes() {
+        thread::scope(|scope| {
+            for _ in 0..THREADS {
+                scope.spawn(|| {
+                    for _ in 0..100 {
+                        let temp = tempfile::tempdir().expect("temp dir");
+                        fake_lake(temp.path(), "exit 0");
+                        build_in(temp.path()).expect("the script is not open for writing");
+                    }
+                });
+            }
+        });
     }
 
     #[test]

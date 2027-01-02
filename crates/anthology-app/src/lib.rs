@@ -4,6 +4,7 @@ pub mod agenda_view;
 pub mod backlinks;
 pub mod caret_blink;
 pub mod clock;
+mod cluster_stops;
 mod code_highlight;
 pub mod command_palette;
 pub mod command_registry;
@@ -70,6 +71,7 @@ pub use agenda_view::{
 };
 pub use backlinks::{BacklinkEntry, BacklinksPanelState, VaultBacklinksIndex};
 pub use caret_blink::CaretBlink;
+pub use cluster_stops::cluster_stops;
 pub use command_palette::{CommandMatch, CommandPaletteState, rank_commands};
 pub use command_registry::{
     CommandAction, CommandInfo, CommandRegistry, CommandResult, RepeatCompletion, TaskCommand,
@@ -90,13 +92,13 @@ pub use editor_state::{
     derive_draft_stem, resolve_draft_save_path,
 };
 pub use editor_view::{
-    CancelTask, ConflictKeepMine, ConflictTakeTheirs, Copy, Cut, DeleteToLineEnd,
+    CancelTask, CaretRect, ConflictKeepMine, ConflictTakeTheirs, Copy, Cut, DeleteToLineEnd,
     DeleteToLineStart, DeleteWordBackward, DeleteWordForward, DocumentEnd, DocumentStart,
     EditorContextMenuState, EditorEvent, EditorStatus, EditorView, FindNext, FindPrev, OpenFind,
     OpenFindReplace, OverlayScrollbarGeometry, Paste, Quit, Redo, Replacement, Save, SelectAll,
     SelectDocumentEnd, SelectDocumentStart, SelectWordLeft, SelectWordRight, ShiftTab, ToggleBold,
     ToggleBulletLine, ToggleCode, ToggleItalic, ToggleSourceMode, ToggleStrikethrough, ToggleTask,
-    ToggleTaskLine, Undo, WordLeft, WordRight, bind_editor_keys,
+    ToggleTaskLine, Undo, WordLeft, WordRight, bind_editor_keys, caret_rect,
     collapsed_display_math_center_offset, editor_key_bindings, heading_hang_offset,
     overlay_scrollbar_geometry, resolve_ime_selection, smart_paste_text, utf8_offset_to_utf16,
     utf16_offset_to_utf8,
