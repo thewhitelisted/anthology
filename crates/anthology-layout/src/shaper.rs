@@ -39,6 +39,7 @@ pub enum RunStyle {
     Body(Emphasis),
     Heading(u8, Emphasis),
     Code,
+    CodeBlock,
     SyntaxRevealed,
     LinkLabel(Emphasis),
     MathSource,

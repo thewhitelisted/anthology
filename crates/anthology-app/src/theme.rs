@@ -396,6 +396,7 @@ impl EditorTheme {
         match style {
             RunStyle::Heading(_, emphasis) => self.body_font(FontWeight::SEMIBOLD, emphasis),
             RunStyle::Code
+            | RunStyle::CodeBlock
             | RunStyle::SyntaxRevealed
             | RunStyle::ListMarker
             | RunStyle::MathSource
@@ -420,7 +421,8 @@ impl EditorTheme {
             RunStyle::Heading(..) => self.body_font_size,
             RunStyle::Code => self.body_font_size * 0.84,
             RunStyle::SyntaxRevealed | RunStyle::ListMarker => self.body_font_size * 0.82,
-            RunStyle::MathSource
+            RunStyle::CodeBlock
+            | RunStyle::MathSource
             | RunStyle::MathError
             | RunStyle::Frontmatter
             | RunStyle::CollapsedSummary => 13.0 * scale,
@@ -440,6 +442,7 @@ impl EditorTheme {
             RunStyle::Heading(3, _) => 25.0 * scale,
             RunStyle::Heading(..) => 26.0 * scale,
             RunStyle::Code
+            | RunStyle::CodeBlock
             | RunStyle::SyntaxRevealed
             | RunStyle::ListMarker
             | RunStyle::MathSource
@@ -452,7 +455,7 @@ impl EditorTheme {
     pub fn color_for_style(&self, style: RunStyle) -> Hsla {
         match style {
             RunStyle::Body(_) | RunStyle::Heading(..) => self.text,
-            RunStyle::Code => self.text_secondary,
+            RunStyle::Code | RunStyle::CodeBlock => self.text_secondary,
             RunStyle::SyntaxRevealed | RunStyle::Frontmatter | RunStyle::PillToken => self.syntax,
             RunStyle::LinkLabel(_) => self.link,
             RunStyle::MathSource => self.accent,

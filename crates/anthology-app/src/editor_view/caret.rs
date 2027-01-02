@@ -53,7 +53,7 @@ fn line_end_style(line: &VisualLineLayout) -> RunStyle {
         RunKind::Hidden | RunKind::InlineBox(_) => None,
     });
     last.unwrap_or(if line.block_style.in_fenced_code {
-        RunStyle::Code
+        RunStyle::CodeBlock
     } else {
         RunStyle::BODY
     })

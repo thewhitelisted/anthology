@@ -4354,7 +4354,7 @@ impl Element for EditorCanvasElement {
                         {
                             let shaped = if *style == RunStyle::PillToken {
                                 shaper.shape_pill_token(&slice, tone)
-                            } else if line.block_style.in_fenced_code && *style == RunStyle::Code {
+                            } else if *style == RunStyle::CodeBlock {
                                 shaper.shape_code_line(&slice)
                             } else {
                                 shaper.shape_styled_text_with_tone(&slice, *style, tone)
