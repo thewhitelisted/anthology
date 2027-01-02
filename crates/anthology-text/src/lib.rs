@@ -10,7 +10,7 @@ pub use buffer::{
 pub use error::{
     InvalidUtf8, PositionError, RangeError, ReplaceRangesError, SessionError, TransactionError,
 };
-pub use grapheme::UNICODE_VERSION;
+pub use grapheme::{UNICODE_VERSION, graphemes};
 pub use selection::{SelectUnit, Selection, SelectionKind, VisualKind};
 
 pub const INDENT: &str = "    ";

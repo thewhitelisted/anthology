@@ -3,12 +3,25 @@ compile_error!(
     "anthology-math relies on catch_unwind to turn MiTeX parser panics into math errors; build with panic = \"unwind\""
 );
 
+mod alphabet;
+mod classes;
+#[cfg(test)]
+mod font_tests;
+mod fonts;
 mod layout;
+mod matrix;
 mod parser;
+mod row;
+#[cfg(test)]
+mod row_tests;
+mod spacing;
+mod symbols;
+mod text_runs;
 
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+pub use fonts::{MathFont, MathFontData, MathFontError, MathFonts, OutlineSegment};
 pub use parser::{MAX_NESTING_DEPTH, MAX_TEX_BYTES};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -17,12 +30,13 @@ pub enum MathStyle {
     Display,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum MathFontStyle {
-    MathItalic,
-    MathRoman,
-    MathBold,
-    TextRoman,
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlyphOutline {
+    pub x: f32,
+    pub y: f32,
+    pub font_size: f32,
+    pub glyph: u16,
+    pub segments: Vec<OutlineSegment>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -32,7 +46,7 @@ pub enum MathPrimitive {
         y: f32,
         text: String,
         font_size: f32,
-        style: MathFontStyle,
+        font: MathFont,
     },
     Rule {
         x: f32,
@@ -44,6 +58,7 @@ pub enum MathPrimitive {
         points: Vec<(f32, f32)>,
         stroke_width: f32,
     },
+    Outline(GlyphOutline),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,9 +84,9 @@ pub fn hash_tex(tex: &str) -> u64 {
     hash
 }
 
-pub fn validate_math(tex: &str, style: MathStyle) -> Result<(), MathError> {
+pub fn validate_math(tex: &str, style: MathStyle, fonts: &MathFonts) -> Result<(), MathError> {
     catch_unwind(AssertUnwindSafe(|| {
-        parser::parse_tex(tex, style).map(|_| ())
+        parser::parse_tex(tex, style, fonts).map(|_| ())
     }))
     .unwrap_or_else(|_| {
         Err(MathError {
@@ -81,15 +96,20 @@ pub fn validate_math(tex: &str, style: MathStyle) -> Result<(), MathError> {
     })
 }
 
-pub fn render_math(tex: &str, style: MathStyle, font_size: f32) -> Result<RenderedMath, MathError> {
+pub fn render_math(
+    tex: &str,
+    style: MathStyle,
+    font_size: f32,
+    fonts: &MathFonts,
+) -> Result<RenderedMath, MathError> {
     let size = if font_size.is_finite() && font_size > 0.0 {
         font_size
     } else {
         17.0
     };
     catch_unwind(AssertUnwindSafe(|| {
-        let ast = parser::parse_tex(tex, style)?;
-        Ok(layout::layout_node(&ast, style, size))
+        let ast = parser::parse_tex(tex, style, fonts)?;
+        Ok(layout::layout_node(&ast, style, size, fonts))
     }))
     .unwrap_or_else(|_| {
         Err(MathError {
@@ -101,7 +121,28 @@ pub fn render_math(tex: &str, style: MathStyle, font_size: f32) -> Result<Render
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
     use super::*;
+
+    pub(crate) static FONTS: LazyLock<MathFonts> = LazyLock::new(|| {
+        MathFonts::new(MathFontData {
+            math: include_bytes!(
+                "../../anthology-app/assets/fonts/stix-two-math/STIXTwoMath-Regular.otf"
+            ),
+            text: include_bytes!("../../anthology-app/assets/fonts/SourceSerif4-Regular.otf"),
+            text_bold: include_bytes!("../../anthology-app/assets/fonts/SourceSerif4-Bold.otf"),
+        })
+        .expect("the bundled fonts are readable")
+    });
+
+    fn render_math(tex: &str, style: MathStyle, font_size: f32) -> Result<RenderedMath, MathError> {
+        super::render_math(tex, style, font_size, &FONTS)
+    }
+
+    fn validate_math(tex: &str, style: MathStyle) -> Result<(), MathError> {
+        super::validate_math(tex, style, &FONTS)
+    }
 
     #[test]
     fn renders_core_spec_constructs() {
@@ -179,6 +220,18 @@ mod tests {
         let deep_hat = format!("{}x", "\\hat ".repeat(MAX_NESTING_DEPTH + 2));
         let err = validate_math(&deep_hat, MathStyle::Inline).expect_err("deep hat");
         assert!(err.message.contains("nesting depth"));
+    }
+
+    #[test]
+    fn spaced_primes_do_not_nest() {
+        let primes = MAX_TEX_BYTES / 2;
+        for tex in [
+            format!("f{}", "' ".repeat(primes - 1)),
+            format!("f^a{}", "' ".repeat(primes - 2)),
+        ] {
+            let rendered = render_math(&tex, MathStyle::Inline, 16.0);
+            assert!(rendered.is_ok(), "{rendered:?}");
+        }
     }
 
     #[test]

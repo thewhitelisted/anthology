@@ -147,6 +147,12 @@ dependencies = [
 [[package]]
 name = "anthology-math"
 version = "0.1.0"
+dependencies = [
+ "anthology-text",
+ "lake-build",
+ "proptest",
+ "rustybuzz 0.20.1",
+]
 
 [[package]]
 name = "anthology-parse"
