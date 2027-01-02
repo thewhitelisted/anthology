@@ -1,11 +1,13 @@
 use crate::alphabet::{StyleKind, styled_char};
-use crate::fonts::{Ink, MathFont, MathFonts, RunMetrics};
+use crate::fonts::{Constants, Ink, MathFont, MathFonts, RunMetrics};
 use crate::matrix::lay_out_matrix;
 use crate::parser::{AccentKind, MathNode};
 use crate::row::{Row, lay_out_group, lay_out_list};
 use crate::spacing::{Part, Size, Style};
 use crate::text_runs::TextRun;
 use crate::{GlyphOutline, MathPrimitive, MathStyle, RenderedMath};
+
+const MIN_SCRIPT_SIZE: f32 = 8.0;
 
 #[derive(Clone, Copy)]
 pub struct Context<'a> {
@@ -43,28 +45,21 @@ impl Context<'_> {
         Self { alphabet, ..self }
     }
 
-    fn child(self, part: Part, font_size: f32) -> Self {
-        let style = self.style.child(part);
-        let sizes = match style.size {
-            Size::Display | Size::Text => sizes_from(font_size),
-            Size::Script => [self.sizes[0], font_size, script_size(font_size)],
-            Size::ScriptScript => [self.sizes[0], self.sizes[1], font_size],
-        };
+    fn child(self, part: Part) -> Self {
         Self {
-            sizes,
-            style,
+            style: self.style.child(part),
             ..self
         }
     }
 }
 
-fn script_size(font_size: f32) -> f32 {
-    (font_size * 0.7).max(8.0)
-}
-
-fn sizes_from(text: f32) -> [f32; 3] {
-    let script = script_size(text);
-    [text, script, script_size(script)]
+fn sizes_from(text: f32, constants: &Constants) -> [f32; 3] {
+    let scaled = |scale: f32| (text * scale).max(MIN_SCRIPT_SIZE.min(text));
+    [
+        text,
+        scaled(constants.script_scale),
+        scaled(constants.script_script_scale),
+    ]
 }
 
 pub struct Item {
@@ -231,7 +226,7 @@ pub fn layout_node(
     let context = Context {
         fonts,
         base: font_size,
-        sizes: sizes_from(font_size),
+        sizes: sizes_from(font_size, &fonts.constants),
         style: Style {
             size: match style {
                 MathStyle::Display => Size::Display,
@@ -267,6 +262,7 @@ pub fn layout_node(
 
 pub fn build_box(node: &MathNode, context: Context<'_>) -> MathBox {
     let fonts = context.fonts;
+    let constants = &fonts.constants;
     let font_size = context.size();
     let display = context.style.size == Size::Display;
     match node {
@@ -286,17 +282,12 @@ pub fn build_box(node: &MathNode, context: Context<'_>) -> MathBox {
             }
         }
         MathNode::Frac { num, den } => {
-            let child_size = if display {
-                font_size * 0.88
-            } else {
-                font_size * 0.72
-            };
-            let mut num_box = lay_out_group(num, context.child(Part::Num, child_size));
-            let mut den_box = lay_out_group(den, context.child(Part::Den, child_size));
+            let mut num_box = lay_out_group(num, context.child(Part::Num));
+            let mut den_box = lay_out_group(den, context.child(Part::Den));
             let pad_x = font_size * 0.12;
             let gap = font_size * 0.12;
-            let rule_h = (font_size * 0.06).max(1.0);
-            let axis_y = -font_size * 0.26;
+            let rule_h = (font_size * constants.fraction_rule).max(1.0);
+            let axis_y = -font_size * constants.axis_height;
             let inner_w = num_box.width.max(den_box.width);
             let total_w = inner_w + pad_x * 2.0;
 
@@ -322,8 +313,8 @@ pub fn build_box(node: &MathNode, context: Context<'_>) -> MathBox {
             MathBox::new(total_w, ascent, descent, items)
         }
         MathNode::Sqrt { index, body } => {
-            let mut body_box = lay_out_group(body, context.child(Part::Radical, font_size));
-            let rule_h = (font_size * 0.06).max(1.0);
+            let mut body_box = lay_out_group(body, context.child(Part::Radical));
+            let rule_h = (font_size * constants.radical_rule).max(1.0);
             let top_gap = font_size * 0.14;
             let overbar_y = -(body_box.ascent + top_gap);
             let hook_w = font_size * 0.52;
@@ -331,8 +322,7 @@ pub fn build_box(node: &MathNode, context: Context<'_>) -> MathBox {
             let mut items = Vec::new();
 
             if let Some(idx_node) = index {
-                let mut idx_box =
-                    lay_out_group(idx_node, context.child(Part::RootIndex, font_size * 0.55));
+                let mut idx_box = lay_out_group(idx_node, context.child(Part::RootIndex));
                 left_pad = (idx_box.width - hook_w * 0.35).max(0.0);
                 idx_box.shift(0.0, overbar_y + idx_box.ascent * 0.6);
                 items.extend(idx_box.items);
@@ -362,27 +352,27 @@ pub fn build_box(node: &MathNode, context: Context<'_>) -> MathBox {
         }
         MathNode::Script { base, sub, sup } => {
             let base_box = build_box(base, context);
-            let script_size = script_size(font_size);
+            let after_script = font_size * constants.space_after_script;
             let mut items = base_box.items;
             let mut extra_w = 0.0_f32;
             let mut ascent = base_box.ascent;
             let mut descent = base_box.descent;
 
             if let Some(sup_node) = sup {
-                let mut sup_box = lay_out_group(sup_node, context.child(Part::Sup, script_size));
+                let mut sup_box = lay_out_group(sup_node, context.child(Part::Sup));
                 let sup_y = -(base_box.ascent * 0.55 + sup_box.descent * 0.5);
                 let sup_x = base_box.width + base_box.italic;
                 sup_box.shift(sup_x, sup_y);
-                extra_w = extra_w.max(base_box.italic + sup_box.width);
+                extra_w = extra_w.max(base_box.italic + sup_box.width + after_script);
                 ascent = ascent.max(-sup_y + sup_box.ascent);
                 items.extend(sup_box.items);
             }
 
             if let Some(sub_node) = sub {
-                let mut sub_box = lay_out_group(sub_node, context.child(Part::Sub, script_size));
+                let mut sub_box = lay_out_group(sub_node, context.child(Part::Sub));
                 let sub_y = base_box.descent.max(font_size * 0.18) + sub_box.ascent * 0.45;
                 sub_box.shift(base_box.width, sub_y);
-                extra_w = extra_w.max(sub_box.width);
+                extra_w = extra_w.max(sub_box.width + after_script);
                 descent = descent.max(sub_y + sub_box.descent);
                 items.extend(sub_box.items);
             }
@@ -401,11 +391,10 @@ pub fn build_box(node: &MathNode, context: Context<'_>) -> MathBox {
                 font_size
             };
             let mut op_box = run_box(symbol, fonts, op_size, MathFont::Math);
-            let script_size = (font_size * 0.68).max(8.0);
-
+            let after_script = font_size * constants.space_after_script;
             if *limits && (sub.is_some() || sup.is_some()) {
                 let limit = |node: &Option<Box<MathNode>>, part| {
-                    let context = context.child(part, script_size);
+                    let context = context.child(part);
                     node.as_ref().map(|node| lay_out_group(node, context))
                 };
                 let mut sup_box = limit(sup, Part::Sup);
@@ -440,18 +429,18 @@ pub fn build_box(node: &MathNode, context: Context<'_>) -> MathBox {
                 let mut ascent = op_box.ascent;
                 let mut descent = op_box.descent;
                 if let Some(sup_node) = sup {
-                    let mut s = lay_out_group(sup_node, context.child(Part::Sup, script_size));
+                    let mut s = lay_out_group(sup_node, context.child(Part::Sup));
                     let y = -(op_box.ascent * 0.55);
                     s.shift(op_box.width, y);
-                    extra_w = extra_w.max(s.width);
+                    extra_w = extra_w.max(s.width + after_script);
                     ascent = ascent.max(-y + s.ascent);
                     items.extend(s.items);
                 }
                 if let Some(sub_node) = sub {
-                    let mut s = lay_out_group(sub_node, context.child(Part::Sub, script_size));
+                    let mut s = lay_out_group(sub_node, context.child(Part::Sub));
                     let y = op_box.descent + s.ascent * 0.45;
                     s.shift(op_box.width, y);
-                    extra_w = extra_w.max(s.width);
+                    extra_w = extra_w.max(s.width + after_script);
                     descent = descent.max(y + s.descent);
                     items.extend(s.items);
                 }
@@ -478,7 +467,7 @@ pub fn build_box(node: &MathNode, context: Context<'_>) -> MathBox {
                 AccentKind::Underline => Part::Underline,
                 _ => Part::Accent,
             };
-            let mut body_box = lay_out_list(sole_node(body), context.child(part, font_size));
+            let mut body_box = lay_out_list(sole_node(body), context.child(part));
             let is_rule = matches!(accent, AccentKind::Overline | AccentKind::Underline);
             if is_rule || body_box.items.len() != 1 {
                 body_box.italic = 0.0;
@@ -488,17 +477,19 @@ pub fn build_box(node: &MathNode, context: Context<'_>) -> MathBox {
                 body_box.width = body_box.width.max(0.0);
             }
             body_box.keeps_italic = true;
-            let rule_h = (font_size * 0.06).max(1.0);
+            let rule_h = |thickness: f32| (font_size * thickness).max(1.0);
             match accent {
                 AccentKind::Overline => {
                     let y = -(body_box.ascent + font_size * 0.1);
-                    let rule = Item::rule(0.0, y, body_box.width, rule_h);
+                    let height = rule_h(constants.overbar_rule);
+                    let rule = Item::rule(0.0, y, body_box.width, height);
                     body_box.items.push(rule);
                     body_box.ascent += font_size * 0.16;
                 }
                 AccentKind::Underline => {
                     let y = body_box.descent + font_size * 0.08;
-                    let rule = Item::rule(0.0, y, body_box.width, rule_h);
+                    let height = rule_h(constants.underbar_rule);
+                    let rule = Item::rule(0.0, y, body_box.width, height);
                     body_box.items.push(rule);
                     body_box.descent += font_size * 0.16;
                 }
@@ -584,7 +575,7 @@ fn place_mark(body: &mut MathBox, mark: char, wide: bool, fonts: &MathFonts, fon
         return;
     };
     let x = body.accent_x.unwrap_or(body.width * 0.5) - metrics.accent_x * font_size;
-    let y = (fonts.accent_base_height() * font_size - body_top).min(0.0);
+    let y = (fonts.constants.accent_base_height * font_size - body_top).min(0.0);
     let spacing = spacing_mark(mark)
         .filter(|_| is_base)
         .and_then(|spacing| Some((spacing, fonts.run(MathFont::Math, spacing).ink?)));

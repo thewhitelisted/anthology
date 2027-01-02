@@ -50,7 +50,7 @@ const CONSTRUCTS: [(Class, &str); 8] = [
     ),
 ];
 
-const TEX_GAPS: [(&str, &[f32]); 121] = [
+const TEX_GAPS: [(&str, &[f32]); 127] = [
     (r"x+y", &[0.232, 0.222]),
     (r"x-y=z", &[0.232, 0.222, 0.293, 0.278]),
     (r"-x", &[0.000]),
@@ -137,6 +137,12 @@ const TEX_GAPS: [(&str, &[f32]); 121] = [
     (r"f\boldsymbol{\top}", &[0.000]),
     (r"\left(a+\right)", &[0.000, 0.000, 0.000]),
     (r"Vx_i", &[0.100, 0.000]),
+    (r"x^2y", &[0.010, 0.040]),
+    (r"x_1+y", &[0.000, 0.262, 0.222]),
+    (r"\sin^2x", &[0.000, 0.207]),
+    (r"\sum_ix", &[0.000, 0.207]),
+    (r"\sum^2x", &[0.000, 0.207]),
+    (r"(x)^2y", &[0.000, 0.010, 0.000, 0.040]),
     (r"fx^2", &[0.020, 0.010]),
     (r"f\mathcal{X}", &[0.020]),
     (r"\boldsymbol{f}x", &[0.000]),
@@ -375,12 +381,19 @@ fn explicit_space_in_scripts_is_the_one_tex_leaves() {
 
 #[test]
 fn glyphs_have_the_size_of_their_style() {
-    for (tex, expected) in [
-        (r"\scriptstyle a", 0.7),
-        (r"\scriptstyle\textstyle a", 1.0),
-        (r"\frac{a}{2}", 0.72),
+    for (tex, style, expected) in [
+        (r"\scriptstyle a", MathStyle::Inline, 0.7),
+        (r"\scriptstyle\textstyle a", MathStyle::Inline, 1.0),
+        (r"\frac{a}{2}", MathStyle::Inline, 0.7),
+        (r"\frac{a}{2}", MathStyle::Display, 1.0),
+        (r"\frac{\frac{a}{2}}{2}", MathStyle::Display, 0.7),
+        (r"\frac{\frac{a}{2}}{2}", MathStyle::Inline, 0.55),
+        (r"{}^{x}", MathStyle::Display, 0.7),
+        (r"{}^{{}^{x}}", MathStyle::Display, 0.55),
+        (r"{}^{{}^{{}^{x}}}", MathStyle::Display, 0.55),
+        (r"\sqrt[a]{2}", MathStyle::Display, 0.55),
     ] {
-        let rendered = render(tex, MathStyle::Inline);
+        let rendered = render(tex, style);
         let size = rendered
             .primitives
             .iter()
@@ -405,5 +418,27 @@ fn a_rule_over_negative_space_has_no_width() {
             })
             .collect();
         assert_eq!(widths, [0.0], "{tex}");
+    }
+}
+
+#[test]
+fn rules_have_the_thickness_of_the_font() {
+    for tex in [r"\frac{a}{b}", r"\overline{a}", r"\underline{a}"] {
+        let rendered = render(tex, MathStyle::Inline);
+        let rules: Vec<(f32, f32)> = rendered
+            .primitives
+            .iter()
+            .filter_map(|primitive| match primitive {
+                MathPrimitive::Rule { y, height, .. } => Some((*y, *height)),
+                _ => None,
+            })
+            .collect();
+        let [(y, height)] = rules.as_slice() else {
+            panic!("{tex} paints {rules:?}");
+        };
+        close(height / SIZE, 0.068, tex);
+        if tex.starts_with(r"\frac") {
+            close((rendered.baseline - y - height * 0.5) / SIZE, 0.258, tex);
+        }
     }
 }

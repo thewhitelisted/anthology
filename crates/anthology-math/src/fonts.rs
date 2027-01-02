@@ -58,7 +58,38 @@ pub(crate) struct RunMetrics {
     pub ink: Option<Ink>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Constants {
+    pub script_scale: f32,
+    pub script_script_scale: f32,
+    pub space_after_script: f32,
+    pub axis_height: f32,
+    pub accent_base_height: f32,
+    pub fraction_rule: f32,
+    pub radical_rule: f32,
+    pub overbar_rule: f32,
+    pub underbar_rule: f32,
+}
+
+impl Constants {
+    fn read(table: math::Constants<'_>, scale: f32) -> Self {
+        let length = |value: math::MathValue<'_>| f32::from(value.value) * scale;
+        Self {
+            script_scale: f32::from(table.script_percent_scale_down()) / 100.0,
+            script_script_scale: f32::from(table.script_script_percent_scale_down()) / 100.0,
+            space_after_script: length(table.space_after_script()),
+            axis_height: length(table.axis_height()),
+            accent_base_height: length(table.accent_base_height()),
+            fraction_rule: length(table.fraction_rule_thickness()),
+            radical_rule: length(table.radical_rule_thickness()),
+            overbar_rule: length(table.overbar_rule_thickness()),
+            underbar_rule: length(table.underbar_rule_thickness()),
+        }
+    }
+}
+
 pub struct MathFonts {
+    pub(crate) constants: Constants,
     math: Face<'static>,
     math_table: math::Table<'static>,
     text: Face<'static>,
@@ -70,7 +101,9 @@ impl MathFonts {
         let face = |bytes, font| Face::from_slice(bytes, 0).ok_or(MathFontError::Unreadable(font));
         let math = face(data.math, MathFont::Math)?;
         let math_table = math.tables().math.ok_or(MathFontError::NoMathTable)?;
+        let constants = math_table.constants.ok_or(MathFontError::NoMathTable)?;
         Ok(Self {
+            constants: Constants::read(constants, em_scale(&math)),
             math,
             math_table,
             text: face(data.text, MathFont::Text)?,
@@ -155,12 +188,6 @@ impl MathFonts {
                 .unwrap_or(plain.accent_x),
             ..plain
         }
-    }
-
-    pub(crate) fn accent_base_height(&self) -> f32 {
-        self.math_table.constants.map_or(0.0, |constants| {
-            f32::from(constants.accent_base_height().value) * em_scale(&self.math)
-        })
     }
 
     pub(crate) fn accent_glyph(&self, mark: char, max_width: Option<f32>) -> (GlyphId, bool) {
