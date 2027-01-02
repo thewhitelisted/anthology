@@ -389,4 +389,22 @@ mod tests {
         });
         assert_eq!(versions_made(&vault, cx), 0);
     }
+    #[gpui::test]
+    fn all_windows_share_one_extra_wait_for_commits_that_have_begun(cx: &mut TestAppContext) {
+        let vaults: Vec<Vault> = (0..5).map(|_| vault(cx)).collect();
+        let started = Instant::now();
+        for vault in &vaults {
+            vault.versions.update(cx, |versions, cx| {
+                versions.start_thread = |job, _| {
+                    assert!(job.start_commit());
+                    Ok(())
+                };
+                versions.edit("note.md", cx);
+                assert!(!versions.finish_before(Cause::Quit, started, cx));
+            });
+        }
+        let took = started.elapsed();
+        assert!(took >= COMMIT_GRACE, "{took:?}");
+        assert!(took < COMMIT_GRACE * 4, "{took:?}");
+    }
 }

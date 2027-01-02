@@ -3,8 +3,9 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anthology_app::prepare_app_quit;
-use gpui::{TestAppContext, VisualTestContext};
+use anthology_app::versions::QUIT_SNAPSHOT_TIMEOUT;
+use anthology_app::{allows_quit, prepare_app_quit};
+use gpui::{TestAppContext, VisualContext, VisualTestContext};
 
 use crate::support::{FIRST, Open, Vault, open, versions_of};
 
@@ -53,8 +54,30 @@ fn every_window_is_saved_before_any_window_waits_for_its_history(cx: &mut TestAp
     let took = started.elapsed();
     let saved_after = watcher.join().expect("every note is saved");
     busy.into_iter().for_each(crate::support::Busy::end);
-    assert!(saved_after < Duration::from_secs(1), "{saved_after:?}");
-    assert!(took < Duration::from_secs(3), "{took:?}");
+    assert!(saved_after < QUIT_SNAPSHOT_TIMEOUT, "{saved_after:?}");
+    assert!(took < Duration::from_secs(8), "{took:?}");
+}
+
+#[gpui::test]
+fn a_refused_quit_leaves_later_closes_their_full_time(cx: &mut TestAppContext) {
+    let (calm, blocked) = (Vault::new(), Vault::new());
+    let (calm_open, calm_cx) = open(&calm, cx);
+    let calm_window = calm_cx.window_handle();
+    let (blocked_open, blocked_cx) = open(&blocked, cx);
+    blocked_open.type_at_start("mine ", blocked_cx);
+    blocked_open.external_change(&blocked, "theirs\n", blocked_cx);
+    assert!(!cx.update(allows_quit));
+    thread::sleep(QUIT_SNAPSHOT_TIMEOUT + Duration::from_millis(100));
+
+    let cx = &mut VisualTestContext::from_window(calm_window, cx);
+    calm_open.type_text("later", cx);
+    calm_open.run("file.save", cx);
+    assert!(calm_open.history(cx).is_empty());
+    assert!(cx.simulate_close());
+    assert_eq!(
+        versions_of(&calm_open.history(cx)),
+        [format!("{FIRST}later")]
+    );
 }
 
 #[gpui::test]

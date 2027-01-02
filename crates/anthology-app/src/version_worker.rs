@@ -82,6 +82,11 @@ impl Job {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn start_commit(&self) -> bool {
+        self.gate.enter()
+    }
+
     pub fn token(&self) -> AttemptToken {
         self.token
     }

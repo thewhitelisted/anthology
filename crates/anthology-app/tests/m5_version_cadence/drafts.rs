@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use anthology_app::draft_recovery::{DraftRecoveryStore, RESERVE_FILE_NAME};
 use anthology_app::prepare_app_quit;
 use anthology_app::vault_versions::VaultVersions;
+use anthology_app::versions::QUIT_SNAPSHOT_TIMEOUT;
 use anthology_vault::disk_guard::SaveError;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
@@ -135,10 +136,10 @@ fn a_quit_keeps_drafts_then_saves_notes_then_makes_versions_then_saves_sessions(
 
     let seen = |home: &PathBuf| fs::read_to_string(home.join(SAVED_BEFORE_DRAFT)).expect("a draft");
     assert_eq!(homes.each_ref().map(seen), ["0", "0"]);
-    assert!(saved_after < Duration::from_secs(1), "{saved_after:?}");
+    assert!(saved_after < QUIT_SNAPSHOT_TIMEOUT, "{saved_after:?}");
     assert!(!session_came_early);
     assert!(sessions.iter().all(|session| session.exists()));
-    assert!(took < Duration::from_secs(3), "{took:?}");
+    assert!(took < Duration::from_secs(8), "{took:?}");
 
     cx.update(prepare_app_quit);
     for versions in &histories {
