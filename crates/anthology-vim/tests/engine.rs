@@ -796,6 +796,23 @@ j = "gj"
     assert!(h.engine.pending().is_empty());
 }
 
+#[test]
+fn undo_and_redo_of_several_edits_put_the_caret_at_the_first_of_them() {
+    let text = "one cat\ntwo cat\nsix cat\nend\n";
+    let mut h = Harness::new(text);
+    h.keys(":%s/cat/mouse/g");
+    h.enter();
+    let replaced = text.replace("cat", "mouse");
+    assert_eq!(h.buffer.text(), replaced);
+    for (key, expected) in [('u', text), ('r', &replaced)] {
+        h.selection = Selection::caret(h.buffer.text().len() - 2);
+        let applied = if key == 'u' { h.key(key) } else { h.ctrl(key) };
+        assert_eq!(applied.len(), 1);
+        assert_eq!(h.buffer.text(), expected);
+        assert_eq!(h.selection, Selection::caret("one ".len()));
+    }
+}
+
 const CRLF_NOTE: &str = "# Title\r\n€a $x+1$ [link](b.md)\r\n\r\n```\ncode\n```\n";
 
 #[test]
